@@ -1745,7 +1745,7 @@ notes = "U17 and U24 (2026-11-28, the user): a stale ARM_IPI_DDB (an IPI entry, 
 rust = "sys/bsd/arch/arm64/arm64/db_trace.rs"
 lz = ["sys/arch/arm64/arm64/db_trace.rs"]
 status = "redesigned"
-notes = "U28 (2026-11-28): db_get_value reads through bsd's KcopyToken (kcopy) and a faulting word ends the trace with the C's lines in the debugger (LZ's plain load panicked on trace 0x8). M2: db_stack_trace_print from a given frame (db_stack_dump); M4: the trace from ddb_regs (tf_x[29], tf_elr); no symbols (addresses printed, no interrupt/trap markers, xtask symbolize offline), db_get_value is a plain read; the C's double count decrement is kept; /t (tfind, switchframe), stacktrace_save_at/utrace are M5"
+notes = "U28 (2026-11-28): db_get_value reads through bsd's KcopyToken (kcopy, its trace use in sys/hal/mem/trust.rs) and a faulting word ends the trace with the C's lines in the debugger, naming the word that faulted (LZ's plain load panicked on trace 0x8); the plain load stays only for a panic's own trace with no thread running (docs/SCAFFOLDING.md). M2: db_stack_trace_print from a given frame (db_stack_dump); M4: the trace from ddb_regs (tf_x[29], tf_elr); no symbols (addresses printed, no interrupt/trap markers, xtask symbolize offline); the C's double count decrement is kept; /t (tfind, switchframe), stacktrace_save_at/utrace are M5"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/fpu.rs"
@@ -2002,7 +2002,8 @@ kind = "moved"
 rust = "sys/hal/arch/arm64/include/pcb.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/pcb.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "U28 (2026-11-28): db_link, db_idepth and db_fault, hal's per-thread state of ddb's recoverable call (hal::cpu::trap::DbCallToken), after the C's members; not copied by a fork"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/pci_machdep.rs"
@@ -2893,7 +2894,7 @@ rust = "sys/bsd/ddb/db_command.rs"
 lz = ["sys/ddb/db_command.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/vm/meter.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/thread.rs", "sys/kernel/base/log.rs", "sys/kernel/fs/nfs/nfs_debug.rs", "sys/hal/arch/arm64/trap.rs"]
-notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::call_recoverable (its transmute and unsafe gone), a fault in the called function printing the C's lines and returning to the prompt (LZ panicked)"
+notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_register), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn kept as the record of the call's convention, pinned to one word by an assertion. Stays adapted: redesigned would need the module forbid, and db_addr_as (show mbuf/socket/route/tdb at an operator's address) and DB_LAST_COMMAND keep their unsafe until ddb moves (N9)"
 license = "Mach notice"
 
 [[module]]
@@ -14292,7 +14293,7 @@ reason = "hal runtime, written new (N3.3 fix-up): printf(9) for the crates above
 [[extra]]
 rust = "sys/hal/cpu/trap.rs"
 crate = "hal"
-reason = "hal runtime, written new (N4.8b): what the machine's trap code asks the kernel (decision 56 E2: KernelFault, the page fault of a kernel-mode trap alone, FaultSource without User; the seven methods for a trap from user mode are kernel::trap's door, called by entry): the trap handler registration (the fault on the chosen map, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast (since decision 56 E1 the whole of ast(): kernel::trap::ast), mi_child_return), the CpuHooks (ci_flush_bp, ci_serror, fault()'s ci_panicbuf) and the Debugger (db_ktrap); forbid, 0 unsafe; bridges.toml TrapHandler, CpuHooks, Debugger; N4.8b b3: proc_pc and proc_stack, PROC_PC/PROC_STACK of the running thread (arm64: its UserFrame; the host: a test's registers), replacing ProcGlue::proc_pc and proc_stack; N7.abi2 (decision 53): handler() pub, for kernel::syscall::syscall_return; U17: db_enter marks the debugger IPI's entry on its CPU (IPI_ENTRY) and take_ipi_entry lets bsd's db_ktrap tell that trap from a breakpoint (its rule, a stale IPI on a running CPU, stays in bsd)"
+reason = "hal runtime, written new (N4.8b): what the machine's trap code asks the kernel (decision 56 E2: KernelFault, the page fault of a kernel-mode trap alone, FaultSource without User; the seven methods for a trap from user mode are kernel::trap's door, called by entry): the trap handler registration (the fault on the chosen map, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast (since decision 56 E1 the whole of ast(): kernel::trap::ast), mi_child_return), the CpuHooks (ci_flush_bp, ci_serror, fault()'s ci_panicbuf) and the Debugger (db_ktrap); forbid, 0 unsafe; bridges.toml TrapHandler, CpuHooks, Debugger; N4.8b b3: proc_pc and proc_stack, PROC_PC/PROC_STACK of the running thread (arm64: its UserFrame; the host: a test's registers), replacing ProcGlue::proc_pc and proc_stack; N7.abi2 (decision 53): handler() pub, for kernel::syscall::syscall_return; U17: db_enter marks the debugger IPI's entry on its CPU (IPI_ENTRY) and take_ipi_entry lets bsd's db_ktrap tell that trap from a breakpoint (its rule, a stale IPI on a running CPU, stays in bsd); U28 (the user's option B, 2026-11-28): DbCallToken (take-once, bsd's boot takes it for ddb's call; its call runs the operator's address through the machine's per-thread checkpoint), Faulted with FaultCause and KernelException (the fault as data, its Display the C's lines, printed by ddb), and db_call_recovery, the rule the machine's trap applies before resuming at a ddb call's fault target (the call's interrupt depth, the link a frame above the fault on the same stack); no unsafe here, the trampoline and its one call are sys/hal/arch/arm64/trap.rs's"
 
 [[extra]]
 rust = "sys/hal/cpu/usertrap.rs"

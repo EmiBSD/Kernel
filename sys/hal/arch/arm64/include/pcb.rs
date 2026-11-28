@@ -36,12 +36,21 @@
 //! arm64 `<machine/pcb.h>`: the process control block.
 //!
 //! Upstream: sys/arch/arm64/include/pcb.h @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/include/pcb.rs@e8249449d905
 //!
 //! Status: `ported` (M5).
 //!
 //! ## Deviations
 //! - The fields the context switch and the fault paths write are `Cell`s; the FPU state is
 //!   plain data the FPU instructions read and write through a pointer.
+//!
+//! ## Redesign
+//! - U28 (the user's option B, 2026-11-28): three members after the C's, `hal`'s own
+//!   (`pub(crate)`): ddb's recoverable `call`'s per-thread checkpoint link (`db_link`), the
+//!   interrupt depth that call started at (`db_idepth`) and the fault the trap recovered
+//!   into it (`db_fault`), for `hal::cpu::trap::DbCallToken`'s trampoline
+//!   (`sys/hal/arch/arm64/trap.rs`). Zero bytes are none, as a fresh u-area is, and
+//!   `copy_from` (a fork) gives the child none: the checkpoint is the calling thread's.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr;
@@ -76,6 +85,18 @@ pub struct Pcb {
     pub pcb_sve_ffr: Cell<u16>,
     /// `pcb_tcb`.
     pub pcb_tcb: Cell<*mut ()>,
+    /// `hal`'s (U28, not the C's): the checkpoint of this thread's innermost live ddb `call`,
+    /// the address of the trampoline's frame on this thread's stack (`hal_db_call`, which
+    /// links it on entry and puts the previous one back on both paths out), 0 for none. Read
+    /// only by the trap's recovery and the trampoline's fault target; never copied by a fork.
+    pub(crate) db_link: Cell<usize>,
+    /// `hal`'s (U28): the `ci_idepth` that innermost call started at, the depth at which the
+    /// trap honours its fault target.
+    pub(crate) db_idepth: Cell<u32>,
+    /// `hal`'s (U28): the fault the trap recovered into that call's target, for the call to
+    /// hand back, as words (`trap.rs`'s `DbFaultWords`: the cause, `ESR_EL1`, `FAR_EL1`,
+    /// `ELR_EL1`), the cause 0 for none: zero bytes are "none", as a fresh u-area is.
+    pub(crate) db_fault: Cell<[u64; 4]>,
 }
 
 // SAFETY: a thread's pcb is written by that thread's CPU (the context switch, the fault
@@ -94,6 +115,9 @@ impl Pcb {
             pcb_sve_p: UnsafeCell::new([0; 16]),
             pcb_sve_ffr: Cell::new(0),
             pcb_tcb: Cell::new(ptr::null_mut()),
+            db_link: Cell::new(0),
+            db_idepth: Cell::new(0),
+            db_fault: Cell::new([0; 4]),
         }
     }
 
@@ -111,6 +135,12 @@ impl Pcb {
         }
         self.pcb_sve_ffr.set(other.pcb_sve_ffr.get());
         self.pcb_tcb.set(other.pcb_tcb.get());
+        // A ddb `call`'s checkpoint is the calling thread's stack, not the child's: the child
+        // starts with none (a fault target it inherits in `pcb_onfault` then finds no link,
+        // and the trap panics instead of loading one).
+        self.db_link.set(0);
+        self.db_idepth.set(0);
+        self.db_fault.set([0; 4]);
     }
 }
 

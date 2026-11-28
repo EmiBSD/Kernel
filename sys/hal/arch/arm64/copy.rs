@@ -41,6 +41,10 @@
 //!
 //! ## Deviations
 //! - No retguard.
+//! - `kcopy` (`kcopy_in`, `kcopy_out`, `copy_raw`) with no thread running on the CPU
+//!   (`ci_curpcb` null) answers `EFAULT` without entering the routine, which would store its
+//!   fault handler through the null pcb; the C faults there (U28's review). `copyin` and
+//!   `copyout` run only for a user process, never without a thread.
 //!
 //! ## Redesign
 //! - N4.8b: from `bsd` (`sys/arch/arm64/arm64/copy.rs`, `copystr.rs`, reached by `hal` through
@@ -57,6 +61,7 @@ use core::arch::global_asm;
 use core::mem::offset_of;
 
 use super::include::pcb::Pcb;
+use super::switch::with_curpcb;
 use crate::cpu::CORE_CURPCB;
 use crate::user::RawCopy;
 use sysdefs::base::errno::Errno;
@@ -93,6 +98,18 @@ mod sym {
             len: usize,
             done: *mut usize,
         ) -> i32;
+    }
+}
+
+/// `EFAULT` when no thread runs on this CPU (`ci_curpcb` null: early boot, a CPU before its
+/// idle thread): the routines arm the running thread's `pcb_onfault`, which a null pcb has
+/// not, so they are not entered (U28's review: the C's `kcopy` stores through
+/// `curcpu()->ci_curpcb` unchecked and faults at `pcb_onfault`'s offset instead).
+fn no_thread_efault() -> Result<(), Errno> {
+    if with_curpcb(|pcb| pcb.is_none()) {
+        Err(Errno::EFAULT)
+    } else {
+        Ok(())
     }
 }
 
@@ -167,6 +184,7 @@ pub(crate) fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
 /// `hal`, `kernel::vm::aobj::UAO_FLAG_HALVIEW`), or what the `hal::user::KcopyToken`'s holder
 /// vouches for.
 pub(crate) unsafe fn kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
+    no_thread_efault()?;
     let s = core::ptr::with_exposed_provenance::<u8>(kva);
     // SAFETY: the routine reads the caller's range (its guarantee: no Rust object written
     // meanwhile; a fault exits through `pcb_onfault` with `EFAULT`) and writes `buf`, borrowed
@@ -183,6 +201,7 @@ pub(crate) unsafe fn kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
 /// the foreign pages of a `hal::user::ForeignWindow`, or what the `hal::user::KcopyToken`'s
 /// holder vouches for.
 pub(crate) unsafe fn kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
+    no_thread_efault()?;
     let d = core::ptr::with_exposed_provenance_mut::<u8>(kva);
     // SAFETY: the routine reads `buf` (borrowed for the call, never past its length) and
     // writes the caller's range, which by its guarantee is no Rust object's memory; a fault
@@ -209,6 +228,7 @@ pub(crate) unsafe fn copy_raw(
     dst: usize,
     len: usize,
 ) -> Result<(), Errno> {
+    no_thread_efault()?;
     let s = core::ptr::with_exposed_provenance::<u8>(src);
     let d = core::ptr::with_exposed_provenance_mut::<u8>(dst);
     // SAFETY: the kernel sides are the caller's (its guarantee: no Rust object referenced

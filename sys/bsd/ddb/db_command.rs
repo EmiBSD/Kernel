@@ -85,18 +85,23 @@
 //!
 //! ## Deviations
 //! - U28 (the user, 2026-11-28, option B): `call` (`db_fncall`) runs its function through
-//!   `hal::cpu::trap::call_recoverable`, so a fault in it prints what the C prints (the trap's
-//!   `attempt to execute user address 0x8 from EL1` for a user address, then `Faulted in
-//!   DDB; continuing...`) and returns to this level's prompt, with the session as it was;
-//!   LZ panicked there. The C recovers through `db_recover`'s `longjmp` out of its trap entry
-//!   (ddb/db_command.c:729-731, :753-760; arm64 db_interface.c:142-144), which abandons
-//!   the debugger's own frames too; here only the called function's are abandoned. A fault
-//!   at a kernel address, which the C does not recover (it panics), comes back too, with the
-//!   second line only. The C's `fault()` claims `panicstr` for the first line; this does
-//!   not. The recovery is the trap's at `ci_idepth == 0` only, as the C's (a session on a CPU
-//!   stopped by an IPI still panics on a faulting `call`). Faults in other commands are not
-//!   recovered: `x` and `w` do not read memory (`db_get_value`/`db_put_value` not ported),
-//!   and `trace ADDR` reads through a copy that cannot fault (arm64's `db_trace`).
+//!   `hal::cpu::trap::DbCallToken::call` (the token taken at boot, [`db_call_take`]), so a
+//!   fault in it prints what the C prints (for a user address the trap's `attempt to execute
+//!   user address 0x8 from EL1`; for a kernel exception such as a misaligned pc `fault()`'s
+//!   line and the syndrome line; then `Faulted in DDB; continuing...`), with `db_printf`,
+//!   and returns to this level's prompt, with the session as it was; LZ panicked there. The
+//!   C recovers through `db_recover`'s `longjmp` out of its trap entry (ddb/db_command.c:
+//!   729-731, :753-760; arm64 db_interface.c:142-144), which abandons the debugger's own
+//!   frames too; here only the called function's are abandoned. The C recovers at any
+//!   interrupt depth; here the trap honours the call at the depth it started at, so a
+//!   session on a CPU stopped by an IPI recovers too, and a fault in an interrupt taken during
+//!   the call panics. A fault at a kernel address or by an unprivileged access, which the C
+//!   does not recover (it panics), comes back too, with the second line only. The C's
+//!   `fault()` claims `panicstr` for the first line; this claims nothing. Both print the
+//!   lines with `db_printf` (the message buffer too while `ddb.log` is set). Faults in
+//!   other commands are not recovered: `x` and `w` do not read memory
+//!   (`db_get_value`/`db_put_value` not ported), and `trace ADDR` reads through `kcopy`
+//!   (arm64's `db_trace`, its own deviation).
 //! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock not held" when ddb was
 //!   entered on a CPU that does not hold the kernel lock (the tid hash opens only through
 //!   the lock's reader).
@@ -135,6 +140,8 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::sys::staticcell::StaticCell;
+use hal::cpu::trap::DbCallToken;
+use hal::sync::once::OnceStatic;
 
 use crate::ddb::db_expr::db_expression;
 use crate::ddb::db_lex::{
@@ -154,7 +161,7 @@ use crate::kern::kern_xxx::reboot;
 use crate::kern::proc_glue::tfind;
 use crate::kern::subr_log::Buf;
 use crate::kern::subr_pool::{PoolWalkPr, pool_walk};
-use crate::kern::subr_prf::{Str, db_printf, panicstr_message};
+use crate::kern::subr_prf::{Str, db_printf, panic, panicstr_message};
 use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::kern::uipc_socket::so_print;
 use crate::machine::Machine;
@@ -950,8 +957,56 @@ pub fn db_error(s: Option<&str>) -> DbError {
     DbError
 }
 
-/// The type `db_fncall` calls a function as: ten `long` arguments, a `long` result (what
-/// `hal::cpu::trap::call_recoverable` calls the operator's address as).
+/// How long [`db_call_take`] waits for a concurrent first taker's store before it calls the
+/// token stolen.
+const DB_CALL_TAKE_SPINS: u32 = 1 << 20;
+
+/// The one `hal::cpu::trap::DbCallToken`, `call`'s (U28).
+static DB_CALL: OnceStatic<&'static DbCallToken> = OnceStatic::new();
+
+/// Takes `hal`'s one `DbCallToken` for ddb's `call`. `hal_bridges_register` calls it beside
+/// `kcopy_take`, before any code of the kernel or ABI crates runs, so none of them can hold
+/// the token (a call of any kernel address); another call keeps what is held. `panic(9)`
+/// when the token is gone and was not stored here: someone else took it.
+pub fn db_call_take() {
+    if DB_CALL.get().is_some() {
+        return;
+    }
+    if let Some(t) = DbCallToken::take() {
+        let _ = DB_CALL.set(t);
+        return;
+    }
+    // Taken already: by a first caller about to store it (two host test threads at once), or
+    // by someone else.
+    for _ in 0..DB_CALL_TAKE_SPINS {
+        if DB_CALL.get().is_some() {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    panic(format_args!(
+        "ddb: hal's call token was taken outside bsd's boot"
+    ));
+}
+
+/// The token [`db_call_take`] stored at boot (the host tests, which have no boot, take it
+/// here).
+fn db_call_token() -> &'static DbCallToken {
+    if let Some(t) = DB_CALL.get() {
+        return t;
+    }
+    db_call_take();
+    match DB_CALL.get() {
+        Some(t) => t,
+        None => panic(format_args!("ddb: no call token")),
+    }
+}
+
+/// The type `db_fncall` calls a function as in the C (`db_expr_t (*func)(db_expr_t, ...)`,
+/// ten `long` arguments, a `long` result): the signature `hal::cpu::trap::DbCallToken::call`
+/// calls the operator's address with (eight arguments in registers, two on the stack). Kept
+/// as the record of that convention; the assertion at the end pins it to one machine word,
+/// the address the operator types.
 type DbFncallFn = extern "C" fn(
     DbExpr,
     DbExpr,
@@ -1012,10 +1067,10 @@ fn db_fncall(_addr: DbExpr, _have_addr: bool, _count: DbExpr, _modif: &[u8]) -> 
     // The function of ten `long`s at the operator's address, as the C; a fault in it comes
     // back here (U28, see the module's deviations).
     let words: [u64; 10] = core::array::from_fn(|i| args[i] as u64);
-    let retval = match hal::cpu::trap::call_recoverable(fn_addr as usize, words) {
+    let retval = match db_call_token().call(fn_addr as usize, words) {
         Ok(v) => v as DbExpr,
         Err(f) => {
-            f.report();
+            db_printf(format_args!("{f}"));
             return Err(db_error(Some("Faulted in DDB; continuing...\n")));
         }
     };
@@ -1234,7 +1289,7 @@ pub fn db_print_loc_and_inst(loc: DbAddr) {
     db_printf(format_args!("{loc:#x}\n"));
     let _ = unported!("db_print_loc_and_inst (db_examine.c: symbols, disassembler)");
 }
-// The address `call` hands `hal::cpu::trap::call_recoverable` is a pointer to a function of
+// The address `call` hands `hal::cpu::trap::DbCallToken::call` is a pointer to a function of
 // `DbFncallFn`'s type: one machine word, as the address it is typed as.
 const _: () = assert!(size_of::<DbFncallFn>() == size_of::<usize>());
 /* </CODE> */

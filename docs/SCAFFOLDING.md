@@ -326,6 +326,13 @@ Locations are on `main` at the commit that last edited this file.
 | `BsdMachineBoot` and its registration under `bsd_machine_boot` (`sys/bsd/build.rs`'s `ARCH_OPTIONS`, amd64 and the host), and the kernel's `MachineBoot` items under `not(all(target_os = "none", target_arch = "aarch64"))` | `sys/bsd/kern/hal_bridges.rs:407`, `sys/kernel/base/reboot.rs` | amd64's `boot()` is still `bsd`'s machdep (frozen), and a host test's kernel panic must still end through the host's `Machine::boot` | N10 (the `MachineBoot` row of `bridges.toml`) |
 | `ConfigGlue::boothowto{,_or}`, now a hop back to the kernel's own `BOOTHOWTO` through `bsd`'s re-export | `sys/kernel/dev/autoconf.rs:217`, `:230` | the autoconf tests give each machine double its own `boothowto`; one process-wide static would couple them | with `ConfigGlue` (N9.1) |
 
+## ddb's recoverable call and trace (U28)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `db_get_value`'s plain load for a panic's own trace with no thread running on the CPU | `sys/bsd/arch/arm64/arm64/db_trace.rs` (`db_get_value`) | `kcopy` recovers a fault through the running thread's `pcb_onfault` and answers `EFAULT` without a thread, so early boot's panic traces would print nothing; in the debugger the word goes through `kcopy` | When `kcopy` has a recovery that needs no thread (a per-CPU fault target), or N9 with ddb |
+| `hal::cpu::trap::DbCallToken::call` has no amd64 arm (no method under `x86_64` with `target_os = "none"`) | `sys/hal/cpu/trap.rs` (`DbCallToken`) | Decision 44: nothing of amd64 is written before N10; amd64's ddb `call` (`sys/bsd/ddb/db_command.rs`'s `db_fncall`) does not build until then | N10 (amd64's trampoline beside arm64's `hal_db_call`) |
+
 ## Arriving
 
 Nothing announced.

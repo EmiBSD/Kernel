@@ -52,7 +52,19 @@
 //! `/dev/mem`: its holder vouches that every address it
 //! passes is a kernel buffer of the length copied that its builder owns for the copy
 //! (`struct uio`'s contract), nothing here checks it, and it goes with `UioMove` (N7). The
-//! other is a `hal::user::ForeignWindow`, which the kernel map's token alone mints
+//! same holder passes it a third kind of address (U28): arm64 ddb's `db_get_value`
+//! (`db_trace`'s), which reads with `kcopy_in` the words of a frame chain that starts at a
+//! trap frame, at a panic's own frame or at the address the debugger's operator typed after
+//! `trace`. Nobody vouches for those addresses: ddb trusts its operator, as the C's
+//! `db_read_bytes` does, and the copy only reads, into a word of the caller's, as bytes (an
+//! address that is device memory is read like any other, as in the C); a page that is not
+//! mapped is `EFAULT`, so a bad address ends the trace instead of the kernel. A
+//! second, separate right is the `hal::cpu::trap::DbCallToken` (U28), taken once by the
+//! same boot step for ddb's `call` alone: its holder passes only the address the operator
+//! typed after `call`, which `hal` calls as a function of ten words through a per-thread
+//! checkpoint whose faults come back as data; what that function does is the operator's,
+//! nothing here checks it, and it goes with ddb when the debugger moves into `hal` (N9). The
+//! next is a `hal::user::ForeignWindow`, which the kernel map's token alone mints
 //! (`KernelMapper::foreign_window`): nothing checks the range, so a window is a write to any
 //! kernel address its maker names, the strongest primitive the token gives. The token's
 //! contract (as for `kenter`'s addresses, which no check here could establish either): its

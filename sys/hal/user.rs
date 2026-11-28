@@ -522,8 +522,12 @@ impl UserPtr<u32> {
 /// The holder's contract (decision 30's documented trust, `sys/hal/mem/trust.rs`): every address
 /// it passes is a kernel buffer of at least the length copied that its builder owns for the
 /// copy (a `UIO_SYSSPACE` iovec's, `struct uio`'s contract), holding no Rust object that
-/// something else references during the copy; nothing here can check it. A page that is
-/// not mapped is `EFAULT` (`pcb_onfault`), as the C's `kcopy`. Gone with `UioMove` at N7.
+/// something else references during the copy; nothing here can check it. The same holder's
+/// arm64 ddb reads its trace's words with [`KcopyToken::kcopy_in`] at addresses its operator
+/// may have typed (U28: only reads, into its own word; that use's terms are in
+/// `sys/hal/mem/trust.rs`). A page that is not mapped is `EFAULT` (`pcb_onfault`), as the
+/// C's `kcopy`, and so is any copy with no thread running on the CPU. Gone with `UioMove` at
+/// N7.
 pub struct KcopyToken {
     _private: (),
 }

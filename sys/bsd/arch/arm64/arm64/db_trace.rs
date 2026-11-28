@@ -61,22 +61,28 @@
 //!   its return addresses as numbers, as the C does for an address without a symbol, and the
 //!   "--- interrupt ---" / "--- trap ---" markers, which hinge on symbol names, cannot appear.
 //!   `cargo xtask symbolize` turns the addresses into names offline.
-//! - `db_get_value` reads through `kcopy` (`bsd`'s `KcopyToken`), so a word that faults ends
-//!   the trace (U28): in the debugger with the C's lines (the trap's `attempt to access user
-//!   address 0x8 from EL1` for a user address, then `Faulted in DDB; continuing...`), and
-//!   back to the prompt, as the C's `db_read_bytes` fault does through `db_recover`'s
-//!   `longjmp`; outside it (a panic's trace) silently. LZ read the word with a plain load,
-//!   which panicked on `trace 0x8`. A fault at a kernel address, which the C does not recover,
-//!   ends the trace too, with the second line only. Before the first thread runs (early boot,
-//!   no pcb for `kcopy`'s `pcb_onfault`) the word is read with LZ's plain load, so a fault
-//!   there still panics. The checks against the previous frame are the same as the C's.
+//! - `db_get_value` reads through `kcopy` (`bsd`'s `KcopyToken`, whose contract names ddb's
+//!   trace as its second holder: `sys/hal/mem/trust.rs`), so a word that faults ends the
+//!   trace (U28): in the debugger with the C's lines, printed with `db_printf` (the trap's
+//!   `attempt to access user address 0x8 from EL1` for a user address, naming the word that
+//!   faulted, then `Faulted in DDB; continuing...`), and back to the prompt, as the C's
+//!   `db_read_bytes` fault does through `db_recover`'s `longjmp`; outside it (a panic's
+//!   trace) silently. LZ read the word with a plain load, which panicked on `trace 0x8`. A
+//!   fault at a kernel address, which the C does not recover, ends the trace too, with the
+//!   second line only. With no thread running on the CPU (`ci_curpcb` null: early boot, a
+//!   CPU before its idle thread) `kcopy` answers `EFAULT`, so in the debugger the trace ends
+//!   there as on a fault; a panic's own trace then (its frame chain from its own frame
+//!   address, outside the debugger) is read with LZ's plain load, so a bad link there still
+//!   faults in the panic, as the C's (docs/SCAFFOLDING.md, until `kcopy` has a recovery
+//!   without a thread). The checks against the previous frame are the same as the C's.
 //! - The C decrements `count` twice per frame (`while (count--)` and `--count`); so does
 //!   this, on a signed counter, so the two behave alike at the limit.
 //!
 //! ## Redesign
 //! - U28: `db_get_value` reads through `kcopy` and answers `None` for a word that faults (the
-//!   deviation above); LZ's plain load stays for the time before the first thread only;
-//!   everything else is LZ's.
+//!   deviation above), and the trace's fault report names the word that faulted; LZ's
+//!   plain load stays for a panic's own trace with no thread running only; everything else
+//!   is LZ's.
 
 use crate::arch::arm64::arm64::db_interface::DDB_REGS;
 use crate::kern::init_main::DB_ACTIVE;
@@ -84,6 +90,7 @@ use crate::kern::kern_subr::kcopy_token;
 use crate::machine::db_machdep::PrFn;
 use crate::unported;
 use core::sync::atomic::Ordering;
+use hal::cpu::trap::{FaultCause, Faulted};
 
 /// `INKERNEL(va)`.
 fn inkernel(va: usize) -> bool {
@@ -94,13 +101,20 @@ fn inkernel(va: usize) -> bool {
 /// the module's deviations). The words are a frame chain's, or at the address the operator
 /// gave `trace`: read as bytes by `kcopy`, never as a Rust object.
 fn db_get_value(addr: usize) -> Option<usize> {
-    if hal::cpu::curcpu().curpcb().is_null() {
-        // No thread runs yet (early boot): `kcopy` needs the running thread's pcb for its
-        // `pcb_onfault`, so the word is read as LZ read it.
-        // SAFETY: before the first thread the only traces are of the boot CPU's own stack (a
-        // panic's `db_stack_trace_print` from its frame address, ddb's at boot), whose frame
-        // chain the caller walks with each frame checked to lie in kernel space above the
-        // previous one, so the word is in mapped stack memory.
+    if hal::cpu::curcpu().curpcb().is_null() && !DB_ACTIVE.load(Ordering::Relaxed) {
+        // A panic's own trace with no thread running (early boot, a CPU before its idle
+        // thread): `kcopy` has no `pcb_onfault` to recover with and answers `EFAULT`, so the
+        // word is read as LZ read it (docs/SCAFFOLDING.md). In the debugger (an operator's
+        // `trace ADDR`, or `trace` at `boot -d`) the word goes through `kcopy` below and the
+        // trace ends there.
+        // SAFETY: outside the debugger the only caller is `panic`'s `db_stack_dump`, which
+        // starts at its own frame address (`Machine::frame_address()`), so the first words
+        // are the panicking CPU's live stack, mapped; every next frame is the saved frame
+        // pointer of the one before, which the caller checks to lie in kernel space above
+        // the previous frame before reading it. A frame pointer the kernel itself corrupted
+        // can still name unmapped kernel memory: that load faults in the panic (the C's
+        // `db_read_bytes` does the same, a double panic), it never reads a Rust object
+        // another reference is writing (the stack words are read volatile, as bytes).
         return Some(unsafe { core::ptr::read_volatile(addr as *const usize) });
     }
     let mut word = [0u8; size_of::<usize>()];
@@ -110,15 +124,22 @@ fn db_get_value(addr: usize) -> Option<usize> {
         .map(|()| usize::from_ne_bytes(word))
 }
 
-/// A word of the trace faulted at `addr`: in the debugger, the C's lines (the trap's for a user
-/// address, then `db_error`'s); outside it, nothing.
+/// The word at `addr` faulted: in the debugger, the C's lines (the trap's for a user address,
+/// a data access at that word, then `db_error`'s), with `pr`; outside it, nothing.
 fn db_trace_fault(addr: usize, pr: PrFn) {
     if DB_ACTIVE.load(Ordering::Relaxed) {
-        hal::cpu::trap::Faulted {
+        let cause = if inkernel(addr) {
+            FaultCause::Abort
+        } else {
+            FaultCause::UserAddress { exe: false }
+        };
+        let fault = Faulted {
+            cause,
+            esr: 0,
             far: addr as u64,
-            exe: false,
-        }
-        .report();
+            elr: 0,
+        };
+        pr(format_args!("{fault}"));
         pr(format_args!("Faulted in DDB; continuing...\n"));
     }
 }
@@ -151,8 +172,12 @@ pub fn db_stack_trace_print(addr: usize, have_addr: bool, count: usize, modif: &
         frame = regs.tf_x[29] as usize;
         lr = regs.tf_elr as usize;
     } else {
-        let (Some(f), Some(l)) = (db_get_value(addr), db_get_value(addr.wrapping_add(8))) else {
+        let Some(f) = db_get_value(addr) else {
             db_trace_fault(addr, pr);
+            return;
+        };
+        let Some(l) = db_get_value(addr.wrapping_add(8)) else {
+            db_trace_fault(addr.wrapping_add(8), pr);
             return;
         };
         frame = f;
