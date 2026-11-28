@@ -238,6 +238,7 @@ start_mmu:
 
 	ret
 
+	/* Dead: no caller since hal's hal_switch_mmu_kernel (N3.1); N7.2c c1 deletes it. */
 	.globl switch_mmu_kernel
 switch_mmu_kernel:
 	dsb	sy

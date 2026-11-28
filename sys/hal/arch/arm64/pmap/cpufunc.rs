@@ -112,7 +112,9 @@
 //! - CVE-2025-10263 (`CPTAG_REPEAT_TLBI`): each broadcast flush issues its `tlbi; dsb ish`
 //!   a second time unless every CPU identified so far is unlisted (`hal::cpu::ident`, whose
 //!   deviations hold U31's sticky rule); the C NOPs the repeat in the text instead.
-//!   `hal_switch_mmu_kernel`, which runs once per boot, always repeats, as the C's
+//!   `hal_switch_mmu_kernel` always repeats: it runs once per CPU, on the boot CPU from
+//!   `pmap_bootstrap` (`backend.rs`, `switch_mmu_kernel_table`) and on each secondary in its
+//!   hatch (`bsd`'s `cpu.rs`), each before that CPU identifies, as the C's
 //!   `switch_mmu_kernel` does before any CPU has identified.
 //! - The cache line sizes are read from `CTR_EL0` inside each operation, as LZ does; the C
 //!   loads the `dcache_line_size`/`idcache_line_size` that `cpu.c` probed from it at boot.
@@ -134,8 +136,8 @@
 //! - N7.2c c0 (U30): the CVE-2025-10263 workaround, which LZ computed and dropped (no CPU had
 //!   it, no `unported!` said so). No code is patched: the four flushes read [`REPEAT_TLBI`]
 //!   and skip the second `tlbi; dsb ish` with one `cbz` when it says so, and only
-//!   [`settle_tlbi_repeat`] writes it, from the identifying CPU's own `MIDR_EL1`
-//!   (`hal::cpu::ident::settle_tlbi_repeat`). Cost against the C: on an unlisted CPU a byte
+//!   [`settle_tlbi_repeat`] writes it, from the identifying CPU's own `MIDR_EL1`, which it
+//!   reads itself (called by `hal::cpu::ident::settle_tlbi_repeat`). Cost against the C: on an unlisted CPU a byte
 //!   load and a taken branch where the C runs two NOPs; on a listed one the same second
 //!   `tlbi`. The flushes are on decision 43's paths (`pmap_remove`, `pmap_protect`, the
 //!   fault): measured at the milestone close.
@@ -195,11 +197,11 @@ unsafe extern "C" {
 /// `hal::cpu::ident::TlbiRepeat::settle` leaves it, which only [`settle_tlbi_repeat`] calls.
 static REPEAT_TLBI: TlbiRepeat = TlbiRepeat::new();
 
-/// `cpu_mitigate_cve_2025_10263(ci)`'s effect: settles [`REPEAT_TLBI`] for the identifying
-/// CPU, whose `MIDR_EL1` is `midr` (read on that CPU by `hal::cpu::ident::settle_tlbi_repeat`,
-/// the only caller).
-pub(crate) fn settle_tlbi_repeat(midr: u64) {
-    REPEAT_TLBI.settle(midr);
+/// `cpu_mitigate_cve_2025_10263(ci)`'s effect: settles [`REPEAT_TLBI`] for the CPU running
+/// this, from its own `MIDR_EL1`, read here: no caller in `hal` can hand it a model
+/// (`hal::cpu::ident::settle_tlbi_repeat` is the only caller).
+pub(crate) fn settle_tlbi_repeat() {
+    REPEAT_TLBI.settle(super::super::usertrap::midr());
 }
 
 /// The virtual address of `hal_switch_mmu_kernel` in the kernel text.

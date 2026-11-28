@@ -96,8 +96,10 @@
 //! - `cpu_mitigate_cve_2025_10263` patches nothing: its list and its effect are `hal`'s
 //!   (`hal::cpu::ident::settle_tlbi_repeat`, N7.2c c0), which reads this CPU's `MIDR_EL1` and
 //!   settles the flag the pmap's four broadcast flushes read. Once a listed CPU has
-//!   identified the repeat stays on (U31: the C's `codepatch_nop` at `cpu.c:641` switches it
-//!   off for the whole machine when an unlisted CPU identifies after a listed one).
+//!   identified the repeat is on, in either order (U31: the C's `codepatch_nop` at
+//!   `cpu.c:641` NOPs it for the whole machine when any unlisted CPU identifies and never
+//!   writes it back, so a listed core loses it whether it identifies before the unlisted one
+//!   or after it, e.g. after an unlisted boot CPU).
 //! - `hw.model` is `CPU_MODEL` here; `kern_sysctl.rs` does not read it yet.
 //! - `NKSTAT` is 0: `pseudo-device kstat` is not configured (`dev/kstat.c` is not ported);
 //!   `cpu_kstat_attach`/`cpu_opp_kstat_attach` report it and their callers never run.

@@ -39,16 +39,17 @@
 //! which decides whether every broadcast TLB invalidation of the pmap is issued twice. The
 //! list of affected processors and the rule that turns each CPU's identification into the
 //! machine's setting are here, host-tested; the setting itself is the pmap's
-//! (`arch/arm64/pmap/cpufunc.rs`, `REPEAT_TLBI`), and [`settle_tlbi_repeat`] is its only
-//! writer. arm64 and the host (the list and the rule); amd64's shootdown is an IPI and has no
+//! (`arch/arm64/pmap/cpufunc.rs`, `REPEAT_TLBI`), whose only writer reads the model from the
+//! running CPU's register ([`settle_tlbi_repeat`]). arm64 and the host (the list and the rule); amd64's shootdown is an IPI and has no
 //! such erratum (N10).
 //!
 //! Upstream: sys/arch/arm64/arm64/cpu.c @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/cpu.rs@e8249449d905
 //!
-//! What the C does: every broadcast invalidation (`cpufunc_asm.S`'s four `cpu_tlb_flush*`,
-//! `locore.S`'s `start_mmu`, `switch_mmu_kernel` and the spin-table hatch) is
-//! `tlbi; dsb ish` twice, the second pair between `CODEPATCH_START` and
+//! What the C does: every broadcast invalidation (`cpufunc_asm.S`'s four `cpu_tlb_flush*`;
+//! `locore.S`'s `start_mmu`, which every CPU runs, the spin-table hatch included through its
+//! `bl start_mmu` at `:448`, its `switch_mmu_kernel`, and `HIBERNATE`'s `cpu_park`,
+//! `:471-520`, not configured here) is `tlbi; dsb ish` twice, the second pair between `CODEPATCH_START` and
 //! `CODEPATCH_END(CPTAG_REPEAT_TLBI)`; `cpu_identify` calls `cpu_mitigate_cve_2025_10263(ci)`
 //! on each CPU as it identifies (the boot CPU at its attach, each secondary on itself in
 //! `cpu_init_secondary`), and for a processor not on the list `codepatch_nop` overwrites the
@@ -57,25 +58,29 @@
 //!
 //! ## Deviations
 //! - U31 (the user, 2026-11-28: "corrige todos los bugs de LZ y/o OpenBSD y documéntalo"):
-//!   once a listed processor has identified the repeat stays on, whatever identifies later.
-//!   The C (`cpu.c:641`, `codepatch_nop(CPTAG_REPEAT_TLBI)` for every CPU the switch does not
-//!   return for) switches the repeat off for the whole machine as soon as one unlisted CPU
-//!   identifies, also when a listed one identified before it: on a machine with unlike cores
-//!   (an unlisted little core beside a Cortex-X2, say) the listed core then runs without the
-//!   workaround it needs. Here `NotNeeded` is only reached while no listed CPU has identified
-//!   ([`TlbiRepeat::settle`]): stricter than the C on such machines only, the same on every
-//!   machine whose cores are all listed or all unlisted (QEMU's Cortex-A72: unlisted;
-//!   `neoverse-n2`: listed).
+//!   on a machine with one listed CPU the repeat is on once that CPU has identified, in
+//!   either order. The C (`cpu.c:641`, `codepatch_nop(CPTAG_REPEAT_TLBI)` for every CPU the
+//!   switch does not return for) NOPs the repeat in the text for the whole machine as soon as
+//!   one unlisted CPU identifies, and nothing writes it back, so on a machine with unlike
+//!   cores the listed one runs without the workaround whichever identifies first: an unlisted
+//!   little core after a Cortex-X2 patches it out under the X2; an unlisted boot CPU (a
+//!   Cortex-A510 r1p2, say) patches it out at cpu0's identification, before the X2 beside it
+//!   starts, and the X2's own identification returns without restoring it. Here the flag only
+//!   rises ([`TlbiRepeat::settle`], one `fetch_max`): `NotNeeded` while no listed CPU has
+//!   identified, `Needed` from the first one on, so both orders end with the repeat. Stricter
+//!   than the C on such machines only, the same on every machine whose cores are all listed
+//!   or all unlisted (QEMU's Cortex-A72: unlisted; `neoverse-n2`: listed).
 //! - Kept from the C: between an application processor's start and its own identification,
 //!   a machine whose boot CPU is unlisted runs without the repeat, while the new CPU, which
-//!   may be a listed one, already takes part in the broadcasts (the C has patched the text by
-//!   then, and never restores it).
+//!   may be a listed one, already takes part in the broadcasts (in the C the text stays
+//!   patched after it too, U31).
 //!
 //! ## Redesign
 //! - No code is patched (LZ computed the choice and dropped it, `let _ = keep;`, so no CPU
 //!   ever had the repeat and no `unported!` said so: N7.2c c0, U30). The repeat is a branch
 //!   in each broadcast flush on a flag of the pmap ([`TlbiRepeat`]), settled by `hal` from the
-//!   running CPU's own `MIDR_EL1`: no caller passes a model, so no safe code can switch the
+//!   running CPU's own `MIDR_EL1`: no caller passes a model (the pmap's writer reads the
+//!   register itself; only the tests hand a `TlbiRepeat` of their own a value), so no safe code can switch the
 //!   repeat off for a CPU that needs it, and the pmap's soundness argument ("after the
 //!   flush's `dsb ish` no CPU holds the old translation") rests on this list alone. A real
 //!   code patch (the C's shape: a `.codepatch` section, a writable alias of the kernel text,
@@ -96,17 +101,13 @@ pub const CPU_IMPL_ARM: u64 = 0x41;
 pub const CPU_IMPL_NVIDIA: u64 = 0x4e;
 /// `CPU_IMPL_QCOM`.
 pub const CPU_IMPL_QCOM: u64 = 0x51;
-/// `CPU_IMPL_APPLE`.
-pub const CPU_IMPL_APPLE: u64 = 0x61;
 /// `CPU_IMPL_MICROSOFT`.
 pub const CPU_IMPL_MICROSOFT: u64 = 0x6d;
 
-/// The parts (`CPU_PART_*`) the list names, and the unlisted ones its tests use.
+/// The parts (`CPU_PART_*`) the list names.
 pub mod part {
     /// `CPU_PART_CORTEX_A55`.
     pub const CORTEX_A55: u64 = 0xd05;
-    /// `CPU_PART_CORTEX_A72` (QEMU's default `cortex-a72`; not on the list).
-    pub const CORTEX_A72: u64 = 0xd08;
     /// `CPU_PART_CORTEX_A76`.
     pub const CORTEX_A76: u64 = 0xd0b;
     /// `CPU_PART_NEOVERSE_N1`.
@@ -125,8 +126,6 @@ pub mod part {
     pub const CORTEX_X1: u64 = 0xd44;
     /// `CPU_PART_CORTEX_A510`.
     pub const CORTEX_A510: u64 = 0xd46;
-    /// `CPU_PART_CORTEX_A710` (not on the list).
-    pub const CORTEX_A710: u64 = 0xd47;
     /// `CPU_PART_CORTEX_X2`.
     pub const CORTEX_X2: u64 = 0xd48;
     /// `CPU_PART_NEOVERSE_N2`.
@@ -161,10 +160,6 @@ pub mod part {
     pub const KRYO400_GOLD: u64 = 0x804;
     /// `CPU_PART_KRYO400_SILVER`.
     pub const KRYO400_SILVER: u64 = 0x805;
-
-    // Apple
-    /// `CPU_PART_FIRESTORM` (not on the list).
-    pub const FIRESTORM: u64 = 0x023;
 }
 
 use part::{
@@ -220,22 +215,22 @@ impl TlbiRepeat {
 }
 
 /// `CPU_IMPL(midr)`: the implementer.
-pub const fn cpu_impl(midr: u64) -> u64 {
+pub(crate) const fn cpu_impl(midr: u64) -> u64 {
     (midr >> 24) & 0xff
 }
 
 /// `CPU_PART(midr)`: the primary part number.
-pub const fn cpu_part(midr: u64) -> u64 {
+pub(crate) const fn cpu_part(midr: u64) -> u64 {
     (midr >> 4) & 0xfff
 }
 
 /// `CPU_VAR(midr)`: the variant (the `r` of `rNpM`).
-pub const fn cpu_var(midr: u64) -> u64 {
+pub(crate) const fn cpu_var(midr: u64) -> u64 {
     (midr >> 20) & 0xf
 }
 
 /// `CPU_REV(midr)`: the revision (the `p` of `rNpM`).
-pub const fn cpu_rev(midr: u64) -> u64 {
+pub(crate) const fn cpu_rev(midr: u64) -> u64 {
     midr & 0xf
 }
 
@@ -271,10 +266,10 @@ pub const fn tlbi_repeat_needed(midr: u64) -> bool {
 }
 
 /// `cpu_mitigate_cve_2025_10263(ci)`, called by `cpu_identify` on the CPU that identifies:
-/// settles the pmap's repeat from this CPU's own `MIDR_EL1`, read here.
+/// settles the pmap's repeat from this CPU's own `MIDR_EL1`, which the pmap's writer reads.
 #[cfg(target_os = "none")]
 pub fn settle_tlbi_repeat() {
-    crate::arch::current::pmap::cpufunc::settle_tlbi_repeat(crate::arch::current::usertrap::midr());
+    crate::arch::current::pmap::cpufunc::settle_tlbi_repeat();
 }
 /* </CODE> */
 
@@ -282,6 +277,15 @@ pub fn settle_tlbi_repeat() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `CPU_IMPL_APPLE`.
+    const CPU_IMPL_APPLE: u64 = 0x61;
+    /// `CPU_PART_CORTEX_A72` (QEMU's default `cortex-a72`; not on the list).
+    const CORTEX_A72: u64 = 0xd08;
+    /// `CPU_PART_CORTEX_A710` (not on the list).
+    const CORTEX_A710: u64 = 0xd47;
+    /// `CPU_PART_FIRESTORM` (Apple; not on the list).
+    const FIRESTORM: u64 = 0x023;
 
     /// `MIDR_EL1` of implementer `imp`, variant `var`, part `part`, revision `rev` (the
     /// architecture field 0xf, as every ARMv8 core reports).
@@ -401,10 +405,12 @@ mod tests {
         assert!(f.repeat());
     }
 
+    /// U31, the other order: an unlisted boot CPU first (the C NOPs the repeat at cpu0 and
+    /// never writes it back), then a listed one: the repeat is on again.
     #[test]
     fn a_listed_cpu_after_unlisted_ones_turns_it_back_on() {
         let f = TlbiRepeat::new();
-        f.settle(A72);
+        f.settle(A510_FIXED);
         assert!(!f.repeat());
         f.settle(X2);
         assert!(f.repeat());
@@ -412,8 +418,8 @@ mod tests {
         assert!(f.repeat());
     }
 
-    /// U31: the C NOPs the repeat at the unlisted CPU's identification (`cpu.c:641`); here a
-    /// listed one identified before it keeps it.
+    /// U31, the first order: the C NOPs the repeat at the unlisted CPU's identification
+    /// (`cpu.c:641`); here a listed one identified before it keeps it.
     #[test]
     fn an_unlisted_cpu_after_a_listed_one_does_not_switch_it_off() {
         let f = TlbiRepeat::new();

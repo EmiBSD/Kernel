@@ -43,7 +43,9 @@
 //! - No `RETGUARD_SETUP`/`RETGUARD_CHECK` (no retguard) and no `CODEPATCH_START`/
 //!   `CODEPATCH_END(CPTAG_REPEAT_TLBI)` around the repeated `tlbi` (no codepatch): the
 //!   repeat of `start_mmu` and `switch_mmu_kernel` is always issued, as the C's text before
-//!   any CPU has identified; both run once per CPU, before its identification (N7.2c c0).
+//!   any CPU has identified (N7.2c c0). `start_mmu` runs once per CPU, before its
+//!   identification; `switch_mmu_kernel` is dead (no caller since `hal`'s
+//!   `hal_switch_mmu_kernel`, N3.1) and N7.2c c1 deletes it.
 //! - `mair` is this kernel's layout (`include/pte.rs`, deviations: 0 write-back, 1
 //!   Device-nGnRE, 2 Device-nGnRnE, 3 non-cacheable, 4 write-through), and `tcr` has
 //!   `T1SZ` 16 (a 48-bit, four-level kernel half, as `arm64/pmap.rs` walks it) where the C

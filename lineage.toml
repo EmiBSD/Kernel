@@ -1690,6 +1690,11 @@ status = "redesigned"
 notes = "N7.2c c0 (U30): cpu.c's CVE-2025-10263 choice, which LZ's cpu_mitigate_cve_2025_10263 computed and dropped (let _ = keep): the list as tlbi_repeat_needed(midr) with the CPU_IMPL_*/CPU_PART_* constants and the CPU_IMPL/PART/VAR/REV decoders it needs, TlbiRepeat (Unknown 0 repeats, NotNeeded 1, Needed 2; settled by one fetch_max, so Needed is sticky: U31, stricter than cpu.c:641, which NOPs the repeat machine-wide when an unlisted CPU identifies after a listed one), and settle_tlbi_repeat() reading the running CPU's MIDR_EL1 for the pmap's flag (arch/arm64/pmap/cpufunc.rs); host-tested (the list against cpu.c:570-639, both A510 revisions, unlisted parts, the state machine); bsd's cpu_mitigate_cve_2025_10263 keeps its name and calls it (its identification tables stay bsd's until N7.2c c2); the five moved rows record cpu_identify_cleanup's userland views of the ID registers, kernel::trap's since the mrs emulation moved (bsd's cpu.rs stores into them), surfaced when this module listed cpu.rs"
 
 [[module.fn]]
+lz = "sys/arch/arm64/arm64/cpu.rs::cpu_mitigate_cve_2025_10263"
+native = ["tlbi_repeat_needed", "TlbiRepeat::settle", "settle_tlbi_repeat", "sys/hal/arch/arm64/pmap/cpufunc.rs::settle_tlbi_repeat", "sys/bsd/arch/arm64/arm64/cpu.rs::cpu_mitigate_cve_2025_10263"]
+kind = "split"
+
+[[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR0"
 native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR0"]
 kind = "moved"
