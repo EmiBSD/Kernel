@@ -104,9 +104,9 @@ pub fn sys_sysarch(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result
 }
 
 /// `reboot`: the kernel's (`kernel::base::reboot::reboot`: the clock bookkeeping stopped,
-/// `rebooting` set, the machine's `boot(9)`).
+/// `rebooting` set, the machine's `boot(9)`, arm64's the kernel's since N7.boot9).
 pub fn reboot(howto: i32) -> ! {
-    kernel::base::reboot::reboot(howto)
+    kernel::base::reboot::reboot::<crate::kern::proc_glue::BsdProcGlue>(howto)
 }
 
 /// `powerdown_task`: runs `do_powerdown` on the system task queue.

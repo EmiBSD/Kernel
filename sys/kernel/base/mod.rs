@@ -19,6 +19,10 @@
 /* <CODE> */
 //! Kernel services every subsystem uses: tasks, SMR, extents, the log, sysctl, reboot and the console printf (the kernel's groups, 2026-11-26).
 
+// boot(9) (N7.boot9): arm64's, compiled on the arm64 target and, for its tests, on an
+// aarch64 host; amd64's goes beside it at N10.
+#[cfg(target_arch = "aarch64")]
+pub mod boot;
 pub mod extent;
 pub mod log;
 pub mod prf;

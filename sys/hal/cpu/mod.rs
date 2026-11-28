@@ -60,6 +60,10 @@ pub mod sig;
 #[cfg(target_arch = "aarch64")]
 #[forbid(unsafe_code)]
 pub mod efi;
+// The emulator's exit under feature `qemu` and its outcome type (N7.boot9): arm64's
+// semihosting, the host's double; the type on every machine.
+#[forbid(unsafe_code)]
+pub mod qemu;
 // The firmware call of the SMC Calling Convention, its value class (N7.2b2a): arm64's
 // conduit, and on the host a fake firmware.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]

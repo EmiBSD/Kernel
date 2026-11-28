@@ -80,7 +80,7 @@
 //!   parameter; `SCARG(uap, k)` is `sysargs::<T>(v).k.get()` (`sys/syscallargs.rs`).
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize};
+use core::sync::atomic::{AtomicI32, AtomicUsize};
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
@@ -90,8 +90,9 @@ use crate::sys::types::Register;
 pub static PHYSMEM: AtomicUsize = AtomicUsize::new(0);
 
 /// `cold`: cold start flag, set in locore, cleared by `cpu_configure` once the devices are
-/// attached and interrupts can be taken.
-pub static COLD: AtomicBool = AtomicBool::new(true);
+/// attached and interrupts can be taken: the kernel's since N7.boot9 (its `boot(9)` sets it
+/// again on the way down), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
+pub use kernel::base::reboot::COLD;
 
 /// `safepri`: the IPL `tsleep` lowers to while cold or after a panic, to give interrupts a
 /// chance (`int safepri = 0` in each `machdep.c`).

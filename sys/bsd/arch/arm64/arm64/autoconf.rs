@@ -47,8 +47,9 @@
 //!   (`cpu.rs`) runs since M11a.
 //! - `diskconf`: `setroot` gets no boot device unless the boot MAC address ([`BOOTMAC`],
 //!   `bootmac` of `NFSCLIENT`, which the firmware hand-over would fill in and nothing does
-//!   under Limine) names an interface; `dumpconf` (`machdep.c`, crash dumps) is reported;
-//!   `HIBERNATE` is not configured.
+//!   under Limine) names an interface; `dumpconf` (`machdep.c`, crash dumps) is the
+//!   kernel's since N7.boot9 (`kernel::base::boot::dumpconf`); `HIBERNATE` is not
+//!   configured.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -108,7 +109,8 @@ pub fn diskconf() {
         part,
         crate::sys::reboot::RB_USERREQ,
     );
-    let _ = crate::unported!("dumpconf (machdep.c)");
+    // The kernel's (N7.boot9, machdep.c's, which LZ had not ported).
+    kernel::base::boot::dumpconf::<crate::kern::proc_glue::BsdProcGlue>();
     // HIBERNATE: not configured.
 }
 

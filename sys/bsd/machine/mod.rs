@@ -168,15 +168,5 @@ mod tests {
         assert_eq!(Machine::USPACE, Machine::UPAGES * Machine::PAGE_SIZE);
         const _: () = assert!(Machine::MAX_PAGE_SHIFT >= Machine::PAGE_SHIFT);
     }
-
-    #[test]
-    fn qemu_exit_statuses_are_distinct_and_odd() {
-        assert_ne!(
-            ExitStatus::Success.qemu_status(),
-            ExitStatus::Failure.qemu_status()
-        );
-        assert_eq!(ExitStatus::Success.qemu_status() % 2, 1);
-        assert_eq!(ExitStatus::Failure.qemu_status() % 2, 1);
-    }
 }
 /* </TESTS> */

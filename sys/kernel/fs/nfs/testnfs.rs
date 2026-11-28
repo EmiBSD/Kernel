@@ -247,6 +247,9 @@ impl crate::fs::spec::Devsw<G> for NfsDevsw {
         Err(Errno::ENXIO)
     }
     fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
+    fn bdev_psize(&self, _dev: i32) -> i64 {
+        0
+    }
     fn chrtoblk(&self, _dev: i32) -> i32 {
         crate::fs::bio::NODEV
     }

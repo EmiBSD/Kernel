@@ -51,26 +51,10 @@ use crate::sys::proc::Proc;
 use crate::sys::sched::SchedstatePercpu;
 use crate::sys::types::Vaddr;
 
-/// Outcome reported through [`Exit::exit`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExitStatus {
-    /// Everything the run set out to do happened.
-    Success,
-    /// The kernel gave up; the serial transcript says why when a console was available.
-    Failure,
-}
-
-impl ExitStatus {
-    /// The process exit status QEMU reports for this outcome. Odd numbers, because amd64's
-    /// `isa-debug-exit` device can only produce `(v << 1) | 1`; arm64 passes the same values
-    /// through semihosting so `xtask smoke` checks one number on both.
-    pub const fn qemu_status(self) -> u32 {
-        match self {
-            ExitStatus::Success => 33,
-            ExitStatus::Failure => 35,
-        }
-    }
-}
+/// Outcome reported through [`Exit::exit`]: `hal`'s since N7.boot9 (`hal::cpu::qemu`, which
+/// the kernel's `boot(9)` names), under its `bsd` path for `bsd`'s readers (scaffolding until
+/// N9).
+pub use hal::cpu::qemu::ExitStatus;
 
 /// The boot CPU, from the bootloader's hand-off through `cpu_startup`, and the per-CPU state.
 pub trait Cpu {

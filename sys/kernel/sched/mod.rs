@@ -301,6 +301,18 @@
 //!   a hash lookup on expiry, never on the sleep path.
 //! - `sched_barrier`'s task carries the CPU's number and signals a per-CPU generation the
 //!   caller waits on, where the C hands the task a pointer to the caller's stack state.
+//! - `sched_barrier` returns at once while ddb holds the other CPUs (`db_active`) or after a
+//!   panic (`panicstr`): `hal::cpu::past_caring`, the shortcut `tsleep` takes under
+//!   `cold || panicstr` (kern_synch.c:132). The C's `sched_barrier` (kern_sched.c:717-740)
+//!   and `cond_wait` have none, so `boot crash` from ddb on a secondary CPU waits for ever in
+//!   `if_downall` -> vio(4)'s `vio_stop` -> `intr_barrier` -> `sched_barrier(CPU0)`: the
+//!   barrier task can only run on CPU0, which ddb keeps frozen (the user's U26, 2026-11-28).
+//!   Sound: the barrier promises that no interrupt handler runs on the target CPU after it
+//!   returns, concurrently with the caller's teardown. In ddb every other CPU is frozen in
+//!   the debugger's wait loop at `splhigh` (arm64's `db_interface.rs`, LZ's deviation), so it
+//!   runs no device handler, and a handler it was running when it was frozen does not resume
+//!   before the debugger lets the CPU go, which the way down never does; after a panic the
+//!   system runs no handler of the device again before the reset `boot(9)` ends in.
 //! - The CPU sets are kept by CPU number (`hal::cpu`'s), not by `struct cpu_info`.
 //! - dt(4) is not configured: the `TRACEPOINT`s are comments, as in LZ.
 //! - The CPUs' `spc_deadproc` lists share `deadproc_mutex` (`DEAD_LOCK`) with the reaper's
@@ -1528,6 +1540,13 @@ fn barrier_unpack(w: usize) -> (usize, u64) {
     (w & 0x1ff, (w >> 9) as u64)
 }
 
+/// Whether `sched_barrier` must wait for CPU `target` from CPU `me`: not for the running CPU
+/// itself (the C's `ci == curcpu()`), and not past caring (`panicstr || db_active`, the
+/// module's deviation), when nothing runs on the target CPU again before the reset.
+fn barrier_needed(target: usize, me: usize, past_caring: bool) -> bool {
+    target != me && !past_caring
+}
+
 /// `sched_barrier(ci)`: returns once CPU `n` (the primary CPU for `None`) has gone through
 /// the scheduler, i.e. every interrupt handler it was running has finished.
 pub fn sched_barrier<G: ProcGlue>(n: Option<usize>) {
@@ -1542,7 +1561,7 @@ pub fn sched_barrier<G: ProcGlue>(n: Option<usize>) {
         },
     };
 
-    if n == hal::cpu::cpu_number() {
+    if !barrier_needed(n, hal::cpu::cpu_number(), hal::cpu::past_caring()) {
         return;
     }
 
@@ -3349,6 +3368,28 @@ pub(crate) mod tests {
         assert_eq!(seen, Some(addr_of(me.get_ref())));
         hal::cpu::thread::set_current_static::<T>(None);
         assert_eq!(SchedGlue::with_curproc(|p| p.map(addr_of)), None);
+    }
+
+    /// `sched_barrier` waits only for another CPU (kern_sched.c:731-732), and not past caring
+    /// (`db_active || panicstr`, the module's deviation): ddb's `boot crash` from a secondary
+    /// CPU would otherwise wait for the frozen primary for ever.
+    #[test]
+    fn sched_barrier_waits_only_for_another_cpu_and_not_past_caring() {
+        for (target, me, past_caring, needed) in [
+            (0, 1, false, true),
+            (1, 0, false, true),
+            (0, 0, false, false),
+            (1, 1, false, false),
+            (0, 1, true, false),
+            (1, 0, true, false),
+            (0, 0, true, false),
+        ] {
+            assert_eq!(
+                barrier_needed(target, me, past_caring),
+                needed,
+                "target {target}, me {me}, past caring {past_caring}"
+            );
+        }
     }
 }
 /* </TESTS> */
