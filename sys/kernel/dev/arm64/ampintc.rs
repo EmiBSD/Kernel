@@ -80,6 +80,18 @@
 //!   after the level) run them. The level is still restored masked, so the dispatch returns
 //!   as the C's; at most three tail passes nest (CLOCK, NET, TTY) beside the hardware chain
 //!   (`hal::cpu::intr`'s deviations give the bound).
+//! - U23 (the user, 2026-11-28): the attach and each CPU's init (`ampintc_cpuinit`) write the
+//!   CPU interface's binary point `ICPBPR` = 0, so a higher-priority interrupt preempts an
+//!   active one. The C only defines `ICPBPR`
+//!   (`reference/openbsd-src/sys/arch/arm64/dev/ampintc.c:120`) and keeps the firmware's
+//!   value, while its GICv3 driver writes `ICC_BPR1` = 0 (`agintc.c:603`, `816`). On QEMU's
+//!   virt the firmware leaves `ICPBPR` = 7
+//!   (no preemption) on CPU0 and 0 on the other CPUs, so on CPU0 an IPI cannot preempt an
+//!   active device interrupt: a non-`MPSAFE` handler there waiting for the kernel lock that a
+//!   CPU in ddb holds never takes `ARM_IPI_DDB`, and `machine ddbcpu 0` waits for ever
+//!   (`sysctl ddb.trigger=1` on CPU1, `machine startcpu 0`, `machine ddbcpu 0`: 0 of 17
+//!   boots passed before, 15 of 15 with the write; real OpenBSD 8.0 GENERIC.MP#120 arm64
+//!   hangs in the same `startcpu` and `ddbcpu` sequence at its first attempt).
 //!
 //! ## Redesign
 //! - `struct ampintc_softc` (the simplebus softc first, the bus tag and two handles, the
@@ -329,6 +341,8 @@ const DCR: Reg<Gicd, u32> = Reg::new(ICD_DCR);
 const ICTR: Reg<Gicd, u32> = Reg::new(ICD_ICTR);
 const SGIR: Reg<Gicd, u32> = Reg::new(ICD_SGIR);
 const CICR: Reg<Gicc, u32> = Reg::new(ICPICR);
+/// `ICPBPR`, the binary point (U23: written 0, the module's deviations).
+const BPR: Reg<Gicc, u32> = Reg::new(ICPBPR);
 const PMR: Reg<Gicc, u32> = Reg::new(ICPIPMR);
 const IAR: Reg<Gicc, u32> = Reg::new(ICPIAR);
 const EOIR: Reg<Gicc, u32> = Reg::new(ICPEOIR);
@@ -710,6 +724,7 @@ pub fn ampintc_attach(dev: &DevRef, fa: &FdtArgs) {
 
     // enable interrupts
     sc.d.write(DCR, 3);
+    ampintc_bpr_preempt(sc);
     sc.p.write(CICR, 1);
     hal::cpu::intr_enable();
 
@@ -882,10 +897,19 @@ fn ampintc_cpuinit(sc: &AmpintcSoftc) {
         ampintc_route(sc, irq, enable, me);
     }
 
+    ampintc_bpr_preempt(sc);
+
     // If a secondary CPU is turned off from an IPI handler and the GIC did not go through a
     // full reset (for example when we fail to suspend) the IPI might still be active. So
     // signal EOI here to make sure new interrupts will be serviced.
     sc.p.write(EOIR, sc.ipi_num.load(Ordering::Relaxed) as u32);
+}
+
+/// This CPU's binary point at 0: every priority group but the lowest bit preempts, so a
+/// higher-priority interrupt (the IPIs) preempts an active one, as agintc's `ICC_BPR1` = 0
+/// (U23, the module's deviations). The register is banked: each CPU writes its own.
+fn ampintc_bpr_preempt(sc: &AmpintcSoftc) {
+    sc.p.write(BPR, 0);
 }
 
 /// `ampintc_route_irq`: the `ic_route` hook.
@@ -1755,6 +1779,17 @@ mod tests {
         // Its argument is the softc's counted handle.
         let h = IntrHandler::Shared(ampintc_ipi_handler, MArc::erase(sc.clone()));
         assert_eq!(h.call(&ClockFrame::default(), &InIrq::host()), 1);
+    }
+
+    /// U23: the CPU interface's binary point is written 0 (preemption on), whatever the
+    /// firmware left (7 on QEMU's boot CPU).
+    #[test]
+    fn the_binary_point_is_cleared_so_an_ipi_preempts() {
+        let _g = setup();
+        let sc = softc();
+        sc.p.write(BPR, 7);
+        ampintc_bpr_preempt(sc);
+        assert_eq!(sc.p.read(BPR), 0);
     }
 
     #[test]
