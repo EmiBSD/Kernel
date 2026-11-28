@@ -141,6 +141,8 @@
 //!   `machine::fdt`'s `Fdt::set_cpuresetfn`/`set_powerdownfn`, read here with an `unsafe` each)
 //!   are the kernel's slots (`kernel::base::reboot::{cpuresetfn, powerdownfn}`), which psci(4)
 //!   fills; `boot()` reads them through the getters.
+//! - N7.boot9: the emulator exit after "The operating system has halted" is `hal`'s
+//!   (`hal::cpu::qemu::exit`; LZ's `qemu.rs` beside this file is gone).
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -232,8 +234,6 @@ use sysdefs::dev::efi::{
     EfiRuntimeServicesCode, EfiRuntimeServicesData, EfiUnusableMemory,
 };
 
-#[cfg(feature = "qemu")]
-use crate::arch::arm64::arm64::qemu;
 #[cfg(not(feature = "qemu"))]
 use crate::dev::cons::cngetc;
 #[cfg(feature = "qemu")]
@@ -1547,7 +1547,7 @@ pub fn boot(howto: i32) -> ! {
             kprintf!("Please press any key to reboot.\n\n");
             #[cfg(feature = "qemu")]
             {
-                qemu::exit(ExitStatus::Failure)
+                hal::cpu::qemu::exit(ExitStatus::Failure)
             }
             #[cfg(not(feature = "qemu"))]
             {

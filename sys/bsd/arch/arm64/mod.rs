@@ -434,7 +434,7 @@ impl Exit for Machine {
     fn exit(status: ExitStatus) -> ! {
         #[cfg(feature = "qemu")]
         {
-            arm64::qemu::exit(status)
+            hal::cpu::qemu::exit(status)
         }
         #[cfg(not(feature = "qemu"))]
         {

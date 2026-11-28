@@ -65,7 +65,8 @@
 //!   `ncpusfound` is one past the highest attached number (the per-CPU readers sum the
 //!   copies of the CPUs that ever ran: a CPU in the device tree that never attached has an
 //!   untouched copy); `panicstr || db_active` is a flag pair `bsd`'s `panic` and ddb set
-//!   ([`set_panicking`], [`set_db_active`]).
+//!   ([`set_panicking`], [`set_db_active`]); N7.boot9: [`panicking`] reads the first alone,
+//!   for the kernel's `vfs_shutdown` (its `panicstr == NULL` test).
 //! - The registry of attached cores ([`attach`], [`cores`], [`by_number`]) replaces
 //!   `CPU_INFO_FOREACH` and `cpuset_infos` for the runtime and the kernel crate, which cannot
 //!   name the machine's `cpu_info`.
@@ -500,6 +501,14 @@ pub fn set_panicking() {
 /// premise of [`set_panicking`]: ddb's entry and exit alone call it.
 pub fn set_db_active(on: bool) {
     DB_ACTIVE.store(on, Ordering::Release);
+}
+
+/// `panicstr != NULL`: the kernel panicked ([`set_panicking`]). Unlike [`past_caring`], ddb
+/// alone does not make it true: `vfs_shutdown` syncs the file systems from ddb's `boot sync`
+/// but not after a panic, as the C tests `panicstr` there.
+#[inline]
+pub fn panicking() -> bool {
+    PANICKING.load(Ordering::Acquire)
 }
 
 /// `panicstr || db_active`: after a panic or inside ddb the locks stop excluding, so a CPU

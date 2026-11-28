@@ -315,6 +315,12 @@ Locations are on `main` at the commit that last edited this file.
 | `virtio_config_found` (the transports' `config_found(self, &vma, NULL)`: a kernel `VirtioArgs` with the legacy constructor and arguments) and the shim's `config_found_typed` (a legacy bus's `Aux::Typed` offer); the virtio presenter (`present`: a `VirtioArgs` lent as `va.legacy`, nothing for 0), tried after the machine's in the shim's door | `sys/bsd/dev/pv/virtio_native.rs` (`virtio_config_found`, `present`); `sys/bsd/kern/subr_autoconf.rs` (`config_found_typed`, `present_aux`); `sys/bsd/dev/fdt/virtio_mmio.rs:413`, `sys/bsd/dev/pci/virtio_pci.rs:860` | A legacy bus offering a kernel child a typed argument; the five legacy children read the transport's struct | N7.3d (the transports); the presenter with the last legacy virtio child, the door N7.14 |
 | Two virtio cores and two copies of `virtioreg.h`'s constants: the kernel's `dev/pv/{virtio,virtioreg}.rs` and `bsd`'s `dev/pv/{virtio,virtiovar,virtioreg}.rs` | `sys/kernel/dev/pv/`, `sys/bsd/dev/pv/` | `bsd`'s core serves the legacy children and the transports (their interrupt's `virtio_check_vqs`) until they move; the kernel's serves the native children | N7.3d (the transports and `bsd`'s core), with N7.3b, N7.4c and N7.9c for the children |
 
+## boot(9)'s legacy edge (N7.boot9)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `ExitStatus`'s `bsd` path, a re-export of `hal::cpu::qemu::ExitStatus` | `sys/bsd/machine/cpu.rs:57` | `bsd`'s `machine::Exit` trait, its init's and boot entry's exits and amd64's frozen `qemu.rs` name the outcome by its `machine` path; the type is `hal`'s, which the kernel's `boot(9)` names | N9 (with `bsd`), amd64's at N10 |
+
 ## Arriving
 
 Nothing announced.

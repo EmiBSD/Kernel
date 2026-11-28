@@ -37,6 +37,9 @@ pub(crate) mod icc;
 pub mod gpr;
 pub mod include;
 pub mod pmap;
+// The emulator exit under feature `qemu`, `hal::cpu::qemu::exit`'s (N7.boot9).
+#[cfg(feature = "qemu")]
+pub(crate) mod qemu;
 // The SMCCC conduit, `hal::cpu::smccc`'s instruction (N7.2b2a).
 pub(crate) mod smccc;
 // The signal frame (N4.8b): `hal::cpu::sig`'s, on the trap code's user frame.

@@ -21,8 +21,8 @@
 //!
 //! `machdep` (boot, the early init, `consinit`), `intr` (`delay`, the IRQ controller's
 //! dispatch), `bus_space`, `db_trace` and `db_interface`
-//! (ddb-lite) are partial ports; `qemu` is the emulator exit under feature `qemu`, a project
-//! helper (`ports.toml`, `[[extra]]`). `bus_dma` (M7b) is a whole port.
+//! (ddb-lite) are partial ports; the emulator exit under feature `qemu` is `hal`'s since
+//! N7.boot9 (`hal::cpu::qemu`). `bus_dma` (M7b) is a whole port.
 
 pub mod acpi_machdep;
 pub mod autoconf;
@@ -40,7 +40,5 @@ pub mod locore;
 pub mod locore0;
 pub mod machdep;
 pub mod mem;
-#[cfg(feature = "qemu")]
-pub mod qemu;
 pub mod vm_machdep;
 /* </CODE> */
