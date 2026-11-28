@@ -55,9 +55,8 @@
 //!   checks after a panic (LZ's, kept).
 //! - With no thread on the CPU, which the C cannot have there (`reboot`'s `KASSERT` covers it
 //!   only under `diagnostic`), the sync is skipped (LZ's, kept).
-//! - `if_downall`, `uvm_shutdown`, `dumpsys` and `config_suspend_all` are reported as
-//!   unported when reached, and the spl is not raised (LZ's, carried as they are while the
-//!   module moves).
+//! - `uvm_shutdown`, `dumpsys` and `config_suspend_all` are reported as unported when
+//!   reached, and the spl is not raised (LZ's, carried as they are while the module moves).
 //!
 //! ## Redesign
 //! - N7.boot9: LZ's `boot()` of `bsd`'s `arch/arm64/arm64/machdep.rs` (reached through the
@@ -68,6 +67,9 @@
 //! - `resettodr()` (LZ: `unported!`, its routine ported, `kern_time.rs`) is the kernel's
 //!   (`kernel::time::resettodr`): the time written once to the best clock chip (on QEMU
 //!   efi0's `SetTime`) when the system syncs on the way down and the time is not bad.
+//! - `if_downall()` (LZ: `unported!`, its routine ported, `if_.rs`) is the kernel's
+//!   (`kernel::net::if_::if_downall`): every interface that is up is taken down and its
+//!   driver told (`SIOCSIFFLAGS`), under the net lock, after a non-cold panic too, as the C.
 //! - `doreset` ends in the C's `for (;;) continue;` where LZ parked the CPU with `bsd`'s
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
@@ -81,6 +83,7 @@ use sysdefs::proc::reboot::{
 use super::prf::{printf, unported};
 use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
 use crate::fs::subr::vfs_shutdown;
+use crate::net::if_::if_downall;
 use crate::proc::ProcGlue;
 use crate::time::clock::delay;
 use crate::time::resettodr;
@@ -127,7 +130,7 @@ fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
                 printf(format_args!("WARNING: not updating battery clock\n"));
             }
         }
-        let _ = unported!("if_downall");
+        if_downall();
 
         let _ = unported!("uvm_shutdown");
         COLD.store(true, Ordering::Relaxed);
