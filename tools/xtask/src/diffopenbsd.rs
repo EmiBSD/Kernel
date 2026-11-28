@@ -83,9 +83,9 @@
 //!   each wait limited by `--step-timeout SECS` (120). A wait that times out with QEMU still
 //!   running is a hang: every CPU's registers are printed twice, five seconds apart, from the
 //!   VM's monitor (`info registers -a`, `xtask: monitor>` lines: where each CPU is, and
-//!   whether it moves), then 64 words of each CPU's stack from its `SP`, the step, the
-//!   prompt and the console tail go to the log and stderr and `xtask` exits 3 (1 is any
-//!   other failure).
+//!   whether it moves), then 64 words of each CPU's stack from its `SP` (on stdout and at the
+//!   end of the log), the step, the prompt and the console tail go to the log and stderr and
+//!   `xtask` exits 3 (1 is any other failure).
 //!
 //! The OpenBSD binaries are test fixtures under `target/` only: never committed, never
 //! redistributed. Per-run files (logs, scripts, reports, the OpenBSD VM's variable store) go
@@ -841,45 +841,60 @@ fn step_wait(
         if vm.exited() {
             return Err(report.into());
         }
-        hang_dump(monitor);
+        hang_dump(monitor, log);
         return Err(Box::new(ProbeHang(format!("HANG: {report}"))));
     }
     Ok(())
 }
 
-/// A hung VM's state from its monitor `monitor`, printed as `xtask: monitor>` lines: every
-/// CPU's registers twice, five seconds apart (where each CPU is, and whether it moves), then
-/// 64 words of each CPU's stack from its `SP` (its frames, for a backtrace by hand). Best
-/// effort: a monitor error is a line.
-fn hang_dump(monitor: &Path) {
+/// A hung VM's state from its monitor `monitor`, printed as `xtask: monitor>` lines and
+/// appended to the probe's `log`: every CPU's registers twice, five seconds apart (where each
+/// CPU is, and whether it moves), then 64 words of each CPU's stack from its `SP` (its frames,
+/// for a backtrace by hand). Best effort: a monitor error is a line.
+fn hang_dump(monitor: &Path, log: &Path) {
+    let mut out = String::new();
+    let mut say = |line: String| {
+        println!("{line}");
+        out.push_str(&line);
+        out.push('\n');
+    };
     let mut last = String::new();
     for pass in 1..=2 {
-        println!("xtask: probe hang: every CPU's registers ({pass} of 2)");
+        say(format!(
+            "xtask: probe hang: every CPU's registers ({pass} of 2)"
+        ));
         match crate::hwopts::monitor_query(monitor, &["info registers -a"]) {
             Ok(text) => {
                 for line in text.lines() {
-                    println!("xtask: monitor> {line}");
+                    say(format!("xtask: monitor> {line}"));
                 }
                 last = text;
             }
-            Err(e) => println!("xtask: probe hang: no register dump: {e}"),
+            Err(e) => say(format!("xtask: probe hang: no register dump: {e}")),
         }
         if pass == 1 {
             std::thread::sleep(Duration::from_secs(5));
         }
     }
     for (cpu, sp) in stack_pointers(&last) {
-        println!("xtask: probe hang: CPU#{cpu}'s stack from SP={sp}");
+        say(format!("xtask: probe hang: CPU#{cpu}'s stack from SP={sp}"));
         let select = format!("cpu {cpu}");
         let words = format!("x /64gx 0x{sp}");
         match crate::hwopts::monitor_query(monitor, &[&select, &words]) {
             Ok(text) => {
                 for line in text.lines() {
-                    println!("xtask: monitor> {line}");
+                    say(format!("xtask: monitor> {line}"));
                 }
             }
-            Err(e) => println!("xtask: probe hang: no stack dump: {e}"),
+            Err(e) => say(format!("xtask: probe hang: no stack dump: {e}")),
         }
+    }
+    let appended = fs::OpenOptions::new()
+        .append(true)
+        .open(log)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, out.as_bytes()));
+    if let Err(e) = appended {
+        println!("xtask: probe hang: {}: {e}", log.display());
     }
 }
 
@@ -1256,6 +1271,9 @@ fn run(root: &Path, arch: Arch, kernel_dir: Option<&str>) -> Result<bool> {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use super::scenario::*;
+    use super::*;
+
     /// A hang's dump finds each CPU's stack pointer in the monitor's register listing.
     #[test]
     fn the_hang_dump_reads_each_cpu_s_sp() {
@@ -1269,9 +1287,6 @@ mod tests {
         );
         assert!(stack_pointers("no registers").is_empty());
     }
-
-    use super::scenario::*;
-    use super::*;
 
     #[test]
     fn probe_script_parses_pairs_expects_repeat_and_step() {
