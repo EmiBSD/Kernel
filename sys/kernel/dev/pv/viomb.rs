@@ -365,7 +365,7 @@ impl ViombCore {
 
         b.nentries = nvpages as i32;
         let mut i = 0usize;
-        for p in b.pglist.iter() {
+        for p in &b.pglist {
             b.pages
                 .write::<u32>(size_of::<u32>() * i, viomb_pfn(p.phys_addr()));
             i += 1;
