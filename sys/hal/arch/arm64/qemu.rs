@@ -48,10 +48,13 @@ pub(crate) fn exit(code: u32) -> ! {
     // two words `x1` points at (`block`, a local of this frame, alive for the whole
     // instruction and never written by it) and ends its process; it writes no memory the
     // compiler knows of and the instruction touches no stack (`nostack`) or flags
-    // (`preserves_flags`). Without a handler (no `-semihosting`, real hardware) the
-    // instruction raises a synchronous exception here, which the trap code reports as any
-    // other kernel trap; either way nothing in this program's memory changes, and the loop
-    // below keeps the function from returning.
+    // (`preserves_flags`). Without a semihosting handler `hlt` is UNDEFINED: the synchronous
+    // exception it raises is a kernel trap like any other, whose panic goes down through
+    // boot(9) and reaches this exit again (a recursive panic, then the halt); that case
+    // exists only for an image built with feature `qemu` and run on hardware or under a QEMU
+    // without `-semihosting-config enable=on`, which no recipe does. Either way the
+    // instruction changes nothing in this program's memory, and the loop below keeps the
+    // function from returning.
     unsafe {
         asm!(
             "hlt #0xf000",
