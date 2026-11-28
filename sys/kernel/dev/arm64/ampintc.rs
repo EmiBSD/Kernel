@@ -71,7 +71,7 @@
 //!   `bsd`'s adapter on this controller gets a 40-byte native handle (bucket 64) where LZ's
 //!   was 16 bytes, and a GICv2m frame keeps the parent's handle by value in its slot (no
 //!   `malloc` per MSI).
-//! - The dispatch's closing `ampintc_splx(s)` runs the pending soft interrupts with the
+//! - U16: the dispatch's closing `ampintc_splx(s)` runs the pending soft interrupts with the
 //!   machine's interrupts on (`ampintc_splx_in_irq`, `hal::cpu::intr::do_pending_intr_in_irq`);
 //!   the C runs them masked (`intr_disable(); ampintc_eoi(); ampintc_splx(s)`), where a
 //!   non-`MPSAFE` one waiting for the kernel lock that a CPU in ddb holds never takes
