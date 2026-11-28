@@ -71,7 +71,8 @@
 //! - Each routine is an `asm!` block instead of a `.S` entry: they are a few instructions each
 //!   and have no stack frame; the `RETGUARD` prologue has no meaning in Rust.
 //! - The `CPTAG_REPEAT_TLBI` code patch (an erratum workaround that repeats the `tlbi` at
-//!   run time on affected cores) waits for `codepatch` (M4).
+//!   run time on affected cores) is `hal`'s flag: the four flushes re-exported here are the
+//!   pmap's (`hal::arch::arm64::pmap::cpufunc`, N7.2c c0), no text is patched.
 
 use core::arch::asm;
 

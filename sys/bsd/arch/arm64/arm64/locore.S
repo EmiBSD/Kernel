@@ -208,8 +208,10 @@ start_mmu:
 	/* Clear the Monitor Debug System control register */
 	msr	mdscr_el1, xzr
 
-	/* Invalidate the TLB */
+	/* Invalidate the TLB (twice: CVE-2025-10263, CPTAG_REPEAT_TLBI) */
 	dsb	ishst
+	tlbi	vmalle1is
+	dsb	ish
 	tlbi	vmalle1is
 	dsb	ish
 	isb
@@ -236,6 +238,7 @@ start_mmu:
 
 	ret
 
+	/* Dead: no caller since hal's hal_switch_mmu_kernel (N3.1); N7.2c c1 deletes it. */
 	.globl switch_mmu_kernel
 switch_mmu_kernel:
 	dsb	sy
@@ -243,8 +246,10 @@ switch_mmu_kernel:
 	msr	ttbr1_el1, x0
 	isb
 
-	/* Invalidate the TLB */
+	/* Invalidate the TLB (twice: CVE-2025-10263, CPTAG_REPEAT_TLBI) */
 	dsb	ishst
+	tlbi	vmalle1is
+	dsb	ish
 	tlbi	vmalle1is
 	dsb	ish
 	isb

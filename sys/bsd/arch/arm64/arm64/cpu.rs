@@ -93,9 +93,13 @@
 //!   `TRAMPOLINE_VECTORS_*` number; `cpu_mitigate_spectre_bhb` hands the choice to `hal`
 //!   (`hal::arch::arm64::exception::set_bhb_mitigation`, N4.8b), whose `trampoline.S` the
 //!   return to user mode installs.
-//! - `codepatch_nop(CPTAG_REPEAT_TLBI)` has nothing to patch: the TLB invalidations never
-//!   repeat yet (`cpufunc.rs`, deviations), which is the patched state; the CPUs the C keeps
-//!   the repeat for (CVE-2025-10263, not QEMU's Cortex-A72) go without it.
+//! - `cpu_mitigate_cve_2025_10263` patches nothing: its list and its effect are `hal`'s
+//!   (`hal::cpu::ident::settle_tlbi_repeat`, N7.2c c0), which reads this CPU's `MIDR_EL1` and
+//!   settles the flag the pmap's four broadcast flushes read. Once a listed CPU has
+//!   identified the repeat is on, in either order (U31: the C's `codepatch_nop` at
+//!   `cpu.c:641` NOPs it for the whole machine when any unlisted CPU identifies and never
+//!   writes it back, so a listed core loses it whether it identifies before the unlisted one
+//!   or after it, e.g. after an unlisted boot CPU).
 //! - `hw.model` is `CPU_MODEL` here; `kern_sysctl.rs` does not read it yet.
 //! - `NKSTAT` is 0: `pseudo-device kstat` is not configured (`dev/kstat.c` is not ported);
 //!   `cpu_kstat_attach`/`cpu_opp_kstat_attach` report it and their callers never run.
@@ -1065,38 +1069,12 @@ pub fn cpu_mitigate_spectre_v4(ci: &CpuInfo) {
 /// `cpu_mitigate_cve_2025_10263`: enable mitigation for TLB invalidation vulnerabilities
 /// (CVE-2025-10263). The workaround for this vulnerability needs to be NOP-ed out on
 /// hardware that isn't vulnerable since the cost is too high.
-pub fn cpu_mitigate_cve_2025_10263(ci: &CpuInfo) {
-    let midr = ci.ci_midr.get();
-
-    let keep = match (cpu_impl(midr), cpu_part(midr)) {
-        // Vulnerable.
-        (
-            CPU_IMPL_ARM,
-            C1_PREMIUM | C1_ULTRA | CORTEX_A76 | CORTEX_A76AE | CORTEX_A77 | CORTEX_A78
-            | CORTEX_A78AE | CORTEX_A78C | CORTEX_X1 | CORTEX_X1C | CORTEX_X2 | CORTEX_X3
-            | CORTEX_X4 | CORTEX_X925 | NEOVERSE_N1 | NEOVERSE_N2 | NEOVERSE_V1 | NEOVERSE_V2
-            | NEOVERSE_V3 | NEOVERSE_V3AE,
-        ) => true,
-        // Not vulnerable, but mitigation works around ARM erratum #2441007.
-        (CPU_IMPL_ARM, CORTEX_A55) => true,
-        // Not vulnerable, but mitigation works around ARM erratum #2441009 (fixed in r1p2).
-        (CPU_IMPL_ARM, CORTEX_A510) => {
-            cpu_var(midr) == 0 || (cpu_var(midr) == 1 && cpu_rev(midr) < 2)
-        }
-        // Vulnerable.
-        (CPU_IMPL_NVIDIA, OLYMPUS) => true,
-        // Cortex-A76 derived, so probably vulnerable; Cortex-A55 derived, so ARM erratum
-        // #2441007 probably applies.
-        (CPU_IMPL_QCOM, KRYO400_GOLD | KRYO400_SILVER) => true,
-        // Vulnerable.
-        (CPU_IMPL_MICROSOFT, NEOVERSE_N2) => true,
-        _ => false,
-    };
-
-    // When not `keep`: codepatch_nop(CPTAG_REPEAT_TLBI). The TLBIs are not repeated yet
-    // (cpufunc.rs), which is what the patch makes of them; a vulnerable CPU keeps that gap
-    // (see the module's deviations).
-    let _ = keep;
+///
+/// The list (`cpu.c:570-639`) and the effect are `hal`'s, which reads the running CPU's
+/// `MIDR_EL1` itself: `cpu_identify` runs on the CPU it identifies, whose `ci_midr` it has just
+/// recorded from that register.
+pub fn cpu_mitigate_cve_2025_10263(_ci: &CpuInfo) {
+    hal::cpu::ident::settle_tlbi_repeat();
 }
 
 /// One line of ID register features: `sep` before a new feature, nothing before a `+`
