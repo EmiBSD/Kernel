@@ -75,18 +75,36 @@
 //!   queues' rings stay with the child's state, which the transport's `ChildRef` holds
 //!   (nothing detaches a virtio child): the C `dma_free`s the array, destroys its map and
 //!   frees the queues. The task queue and the sensors stay installed, as the C's.
-//! - `TAILQ_INIT(&b->bl_pglist)` at the start of a deflate is an assertion that the request's
-//!   list is empty (LZ's): every path empties it before (the inflate's interrupt joins it to
-//!   the balloon, a failed request frees it or gives it back, a deflate frees it at once or
-//!   in its interrupt). The C would forget pages a request still holds; with `DIAGNOSTIC`
-//!   the C's `uvm_pmr_getpages` asserts the same of an inflate's list.
+//! - U29 (the user's "no quiero bugs", 2026-11-28): one request at a time. The C lets the
+//!   worker run again while a request is out: a configuration change only queues the task
+//!   (`viomb_config_change`, viomb.c:243-249), the worker reads `actual` unchanged (the
+//!   interrupt that raises it has not run) and inflates again, `uvm_pglistalloc` onto the
+//!   request's list that still holds the first request's pages (viomb.c:292-299; only the
+//!   deflate clears it, :344), which `uvm_pmr_getpages` asserts empty under `DIAGNOSTIC`
+//!   (uvm_pmemrange.c:878, GENERIC's), and the array is written again while the device reads
+//!   it: the first request's frames go to the host twice and the second's never. Reachable
+//!   when the device answers after the notify returns (KVM's ioeventfd, an iothread). Here
+//!   [`ViombCore::inflate`] and [`ViombCore::deflate`] return at once while a request is out
+//!   (`BalloonReq::inflight`, set at the commit, cleared by the interrupt's dequeue), and
+//!   each interrupt queues the worker again whenever the desired size still differs from
+//!   `actual` (the C: only when it differs the same way, viomb.c:439,472), so a change the
+//!   worker skipped is done after the completion. With one request in flight the C's answer
+//!   is the same: a request that completes before the next change, the usual case, behaves as
+//!   the C's.
+//! - `TAILQ_INIT(&b->bl_pglist)` at the start of a deflate (viomb.c:344): LZ calls
+//!   `TailqHead::init`, the C's forget of whatever the list holds; this tree's adaptation to
+//!   the kernel's pages (8eb2f482) made it `kassert!(b.pglist.is_empty())`. With U29's guard
+//!   no request is out when a deflate starts, and every completed or failed request emptied
+//!   the list (the inflate's interrupt joins it to the balloon, the deflate frees it at once
+//!   or in its interrupt, a failed request frees it or gives it back), so the assertion
+//!   (`DIAGNOSTIC`) states the invariant the guard keeps; nothing is forgotten.
 //! - A request's `bus_dmamap_sync` covers at most the array: a deflate that found the balloon
 //!   empty records -1 entries, which its interrupt reads as the C's `u_int64_t`, so the C
 //!   syncs `4 * nvpages` bytes wrapped to all of its map (its sync stops at the map's end);
 //!   here the length is bounded by the array, the same bytes. `actual` is then written as the
 //!   C's arithmetic gives it (one more), in 64 bits truncated to the register's 32.
 //! - `VIRTIO_PAGE_SIZE != PAGE_SIZE` is a compile-time assertion (the C's `#error`); the
-//!   attach's run-time check is kept and never fires. How many pages one request moves is
+//!   attach's run-time check is kept, after the claim as the C's, and never fires. How many pages one request moves is
 //!   [`viomb_nvpages`], host-tested; the C computes it inline in both directions.
 //!   `VIOMBDEBUG` is empty unless `VIRTIO_DEBUG` (0, as the C's); its messages are compiled
 //!   behind `if VIRTIO_DEBUG > 0`, and [`viomb_feature_names`] is empty unless
@@ -112,11 +130,18 @@
 //!   runs `vq_done` with no `spl` of its own (the transport's handler runs at `IPL_BIO`):
 //!   one `splraise`/`splx` pair (under TCG an `ICC_PMR` write each way) and two atomics per
 //!   queue per interrupt, the empty queue of a shared vector included, a request a megabyte.
+//!   The worker's section covers what the C's `splbio()` section covers, an
+//!   `uvm_pglistalloc` or `uvm_pglistfree` of up to 256 pages (the free list's `FREE` mutex
+//!   at `IPL_VM`, nested inside), and so does the deflate's interrupt (`uvm_pglistfree`); the
+//!   lock is held across them, so the device's interrupt on another CPU spins for that long,
+//!   where in the C it waits as long for the kernel lock the worker holds (and it waits for
+//!   that lock here too, first).
 //!   Until U18 (the machine's answer to the tag's `BUS_DMA_COHERENT`, before N7.3b) the
-//!   legacy transports' memory answers "not coherent", so each of a request's four syncs of
-//!   the array and the queues' own syncs pay the per-line cache loop where the C's coherent
-//!   tag issues one barrier: at most 1 KB a request, nothing measurable at a megabyte a
-//!   request.
+//!   legacy transports' memory answers "not coherent", so the array's `PREWRITE` sync of a
+//!   request runs the per-line `dc cvac` loop over its `4 * nvpages` bytes (its `POSTWRITE`
+//!   does nothing on a non-coherent tag, `hal::dev::dma`'s `sync`), as do the queues' own
+//!   syncs, where the C's coherent tag issues one barrier each: at most 1 KB of the array a
+//!   request, nothing measurable at a megabyte a request.
 //! - `viomb_ca`/`viomb_cd` -> [`VIOMB`], a [`DriverOps`] whose probe reads the transport's
 //!   [`VirtioArgs`] back from [`Aux::Typed`]; `cfdata[]`'s row 70 names it (`Cfdata::native`)
 //!   with a stub `Cfdriver` of the name (`bsd`'s `conf/ioconf.rs`).
@@ -251,6 +276,8 @@ pub struct BalloonReq {
     pglist: Pglist,
     /// `bl_nentries`.
     nentries: i32,
+    /// A request was committed and its interrupt has not taken it back (U29: one at a time).
+    inflight: bool,
 }
 
 /// `sc_sens`: desired and current size, in bytes; `sc_sensdev`.
@@ -307,6 +334,11 @@ impl ViombCore {
     /// `viomb_inflate`: takes up to [`PGS_PER_REQ`] pages from UVM and gives their frame
     /// numbers to the host.
     fn inflate(&self, st: &mut ViombState) {
+        // U29: the request out still holds the array and its pages (the module's deviations);
+        // its interrupt queues the worker again.
+        if st.req.inflight {
+            return;
+        }
         let vq = &mut st.vq[VQ_INFLATE];
         let b = &mut st.req;
 
@@ -362,6 +394,7 @@ impl ViombCore {
             b.pages.sync(0, len, DmaSync::PREWRITE);
             vq.enqueue_p(slot, b.seg(), 0, len as u32, VRING_READ);
             vq.enqueue_commit(&*self.transport, Some(slot), VRING_NOTIFY);
+            b.inflight = true;
             return;
         }
         // err:
@@ -371,13 +404,18 @@ impl ViombCore {
     /// `viomb_deflate`: takes up to [`PGS_PER_REQ`] pages out of the balloon and gives their
     /// frame numbers back to the host.
     fn deflate(&self, st: &mut ViombState) {
+        // U29, as the inflate's.
+        if st.req.inflight {
+            return;
+        }
         let vq = &mut st.vq[VQ_DEFLATE];
         let b = &mut st.req;
 
         let nvpages = viomb_nvpages(st.actual, st.npages);
         b.nentries = nvpages as i32;
 
-        // TAILQ_INIT(&b->bl_pglist): every path emptied it (the module's deviations).
+        // TAILQ_INIT(&b->bl_pglist): no request is out, so every path emptied it (the
+        // module's deviations).
         kassert!(b.pglist.is_empty());
         for i in 0..nvpages as usize {
             let Some(p) = st.balloon.first() else {
@@ -415,6 +453,7 @@ impl ViombCore {
                 uvm_pglistfree(&b.pglist);
             }
             vq.enqueue_commit(&*self.transport, Some(slot), VRING_NOTIFY);
+            b.inflight = true;
             return;
         }
         // err:
@@ -448,6 +487,7 @@ impl ViombCore {
         if self.vq_dequeue(&mut st.vq[VQ_INFLATE]).is_err() {
             return 1;
         }
+        st.req.inflight = false;
 
         let b = &mut st.req;
         let nvpages = viomb_entries(b.nentries);
@@ -466,8 +506,9 @@ impl ViombCore {
             .write_config_4(VIRTIO_BALLOON_CONFIG_ACTUAL, actual as u32);
         self.read_config(st);
 
-        // if we have more work to do, add it to the task list
-        if st.npages > st.actual {
+        // if we have more work to do, add it to the task list (either way: U29, a change the
+        // worker skipped while this request was out)
+        if st.npages != st.actual {
             self.queue_worker();
         }
 
@@ -479,6 +520,7 @@ impl ViombCore {
         if self.vq_dequeue(&mut st.vq[VQ_DEFLATE]).is_err() {
             return 1;
         }
+        st.req.inflight = false;
 
         let b = &mut st.req;
         let nvpages = viomb_entries(b.nentries);
@@ -501,8 +543,8 @@ impl ViombCore {
             .write_config_4(VIRTIO_BALLOON_CONFIG_ACTUAL, actual as u32);
         self.read_config(st);
 
-        // if we have more work to do, add it to tasks list
-        if st.npages < st.actual {
+        // if we have more work to do, add it to tasks list (either way: U29)
+        if st.npages != st.actual {
             self.queue_worker();
         }
 
@@ -589,18 +631,19 @@ pub fn viomb_match(va: &VirtioArgs) -> i32 {
 pub fn viomb_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
     let t = (va.transport)(parent);
 
-    // fail on non-4K page size archs
-    if VIRTIO_PAGE_SIZE != PAGE_SIZE {
-        printf(format_args!(
-            "non-4K page size arch found, needs {VIRTIO_PAGE_SIZE}, got {PAGE_SIZE}\n"
-        ));
-        return;
-    }
-
     if !t.claim(dev, IPL_BIO) {
         printf(format_args!(
             "child already attached for {}; something wrong...\n",
             parent.xname()
+        ));
+        return;
+    }
+
+    // fail on non-4K page size archs (never: a compile-time assertion; the C sets sc_child
+    // after this test, the claim before it here)
+    if VIRTIO_PAGE_SIZE != PAGE_SIZE {
+        printf(format_args!(
+            "non-4K page size arch found, needs {VIRTIO_PAGE_SIZE}, got {PAGE_SIZE}\n"
         ));
         return;
     }
@@ -680,6 +723,7 @@ pub fn viomb_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
                         pages,
                         pglist: Pglist::new(),
                         nentries: 0,
+                        inflight: false,
                     },
                     balloon: Pglist::new(),
                 },
@@ -1158,6 +1202,59 @@ mod tests {
     }
 
     #[test]
+    fn a_change_while_a_request_is_out_waits_for_its_completion() {
+        // U29: the C would inflate again onto the request's list and rewrite the array the
+        // device is reading.
+        let _mem = testutil::pages_install(64 * PAGE_SIZE);
+        let a = attach(8, VIRTIO_BALLOON_F_MUST_TELL_HOST);
+        let t = a.t;
+        let core = a.core();
+        a.host_wants(3);
+        assert_eq!(t.kicks.load(Ordering::Relaxed), 1);
+        let (req, _) = a.lists();
+        assert_eq!(req.len(), 3);
+        let words0 = core.st.lock().req.pages.read::<u32>(0);
+
+        // A change before the device answers: the worker runs, nothing new is queued.
+        a.host_wants(5);
+        assert_eq!(t.kicks.load(Ordering::Relaxed), 1, "no second request");
+        assert_eq!(core.st.lock().vq[VQ_INFLATE].device().avail_idx(), 1);
+        assert_eq!(a.lists().0, req, "the request's pages untouched");
+        assert_eq!(core.st.lock().req.pages.read::<u32>(0), words0);
+        // The sensors as the worker read them, as the C's.
+        assert_eq!(core.sensors.sens[0].value.get(), 5 << 12);
+
+        // The completion: `actual` 3, short of 5, so the worker runs again for the rest.
+        let _ = a.device_takes(VQ_INFLATE);
+        assert_eq!(t.interrupt(), 1);
+        assert_eq!(config(t, VIRTIO_BALLOON_CONFIG_ACTUAL), 3);
+        taskq_barrier(&core.taskq);
+        assert_eq!(t.kicks.load(Ordering::Relaxed), 2);
+        let (req2, balloon) = a.lists();
+        assert_eq!((req2.len(), balloon.len()), (2, 3));
+        let (_, len, _, _) = a.device_takes(VQ_INFLATE);
+        assert_eq!(len, 8);
+        assert_eq!(t.interrupt(), 1);
+        assert_eq!(config(t, VIRTIO_BALLOON_CONFIG_ACTUAL), 5);
+
+        // The other way: a deflate wanted while an inflate is out is done after it.
+        a.host_wants(7);
+        a.host_wants(4);
+        assert_eq!(t.kicks.load(Ordering::Relaxed), 3, "only the inflate to 7");
+        let _ = a.device_takes(VQ_INFLATE);
+        assert_eq!(t.interrupt(), 1);
+        assert_eq!(config(t, VIRTIO_BALLOON_CONFIG_ACTUAL), 7);
+        taskq_barrier(&core.taskq);
+        let (_, len, _, _) = a.device_takes(VQ_DEFLATE);
+        assert_eq!(len, 12, "7 down to 4");
+        assert_eq!(t.interrupt(), 1);
+        assert_eq!(config(t, VIRTIO_BALLOON_CONFIG_ACTUAL), 4);
+        taskq_barrier(&core.taskq);
+        assert_eq!(t.kicks.load(Ordering::Relaxed), 4, "nothing left to do");
+        assert_eq!(a.lists().1.len(), 4);
+    }
+
+    #[test]
     fn a_short_deflate_records_one_entry_less() {
         let _mem = testutil::pages_install(64 * PAGE_SIZE);
         let a = attach(8, VIRTIO_BALLOON_F_MUST_TELL_HOST);
@@ -1206,6 +1303,35 @@ mod tests {
                 .any(|e| matches!(e, FakeEvent::SetupQueue(q) if q.index == 0 && q.addr == 0))
         );
         assert_eq!(t.dma.frees.load(Ordering::Relaxed), 1, "the ring back");
+
+        // The array (U13's message): both queues freed, the device told.
+        let (t, parent, dev, va) = prepare(8, 0);
+        t.dma.skip.store(2, Ordering::Relaxed);
+        t.dma.fail.store(1, Ordering::Relaxed);
+        VIOMB.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        assert!(t.failed.load(Ordering::Relaxed));
+        assert!(testutil::printf_count("viomb0: Can't alloc DMA memory.\n") >= 1);
+        let gone = t
+            .events()
+            .iter()
+            .filter(|e| matches!(e, FakeEvent::SetupQueue(q) if q.addr == 0))
+            .count();
+        assert_eq!(gone, 2);
+        assert_eq!(t.dma.frees.load(Ordering::Relaxed), 2, "both rings back");
+
+        // The task queue: the array and both queues freed, no message (the C's).
+        let (t, parent, dev, va) = prepare(8, 0);
+        testutil::fail_pool("taskqpl", 1);
+        VIOMB.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        testutil::fail_pool("taskqpl", 0);
+        assert!(t.failed.load(Ordering::Relaxed));
+        assert_eq!(
+            t.dma.frees.load(Ordering::Relaxed),
+            3,
+            "the array and both rings"
+        );
+        let sc = dev.softc().downcast_ref::<Viomb>().expect("viomb");
+        assert!(sc.core.get().is_none());
 
         // virtio_attach_finish: the device told both queues are gone, the child failed.
         let (t, parent, dev, va) = prepare(8, 0);

@@ -1545,7 +1545,8 @@ impl DeviceView<'_> {
 
 /// Host tests and benches: DMA memory of leaked host pages (never reused, so no test sees
 /// another's), at bus addresses of its own below the rings' limit, counting what it hands out
-/// and takes back; the next `fail` allocations answer `ENOMEM`.
+/// and takes back; after `skip` more that succeed, the next `fail` allocations answer
+/// `ENOMEM`.
 #[cfg(any(test, feature = "doubles"))]
 pub struct FakeDma {
     /// The next bus address handed out.
@@ -1556,6 +1557,8 @@ pub struct FakeDma {
     pub frees: core::sync::atomic::AtomicUsize,
     /// Allocations still to refuse.
     pub fail: core::sync::atomic::AtomicUsize,
+    /// Allocations still to grant before `fail` applies.
+    pub skip: core::sync::atomic::AtomicUsize,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -1567,6 +1570,7 @@ impl FakeDma {
             allocs: core::sync::atomic::AtomicUsize::new(0),
             frees: core::sync::atomic::AtomicUsize::new(0),
             fail: core::sync::atomic::AtomicUsize::new(0),
+            skip: core::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -1591,10 +1595,15 @@ impl DmaMemory for FakeDma {
         #[repr(C, align(4096))]
         struct Page([u8; 4096]);
 
+        let dec = |n: usize| n.checked_sub(1);
         if self
-            .fail
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-            .is_ok()
+            .skip
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, dec)
+            .is_err()
+            && self
+                .fail
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, dec)
+                .is_ok()
         {
             return Err(Errno::ENOMEM);
         }
