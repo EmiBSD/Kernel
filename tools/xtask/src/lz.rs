@@ -109,6 +109,19 @@ struct Module {
     /// v2: `hal`, `kernel` or `abi`, agreeing with the path prefix (`bridges.rs`).
     #[serde(default, rename = "crate")]
     krate: Option<String>,
+    /// U34 (the user, 2026-11-28): a `redesigned` module of `bsd` that is not `forbid` lists
+    /// here every item that still holds `unsafe` and the milestone that removes it
+    /// ([`unsafe_left_errors`]).
+    #[serde(default)]
+    unsafe_left: Vec<UnsafeLeft>,
+}
+
+/// One item of a redesigned `bsd` module that keeps `unsafe` (U34): its name (a `fn`, a
+/// `static`, ... of the file) and the `N` row of docs/ROADMAP.md that removes it.
+#[derive(Deserialize, Debug)]
+struct UnsafeLeft {
+    item: String,
+    paid_by: String,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1221,6 +1234,20 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         .map(|f| rel_of(root, f))
         .collect();
     errors.extend(redesigned_not_forbid(&lineage.modules, &core, &forbid));
+    let milestones = roadmap_milestones(
+        &fs::read_to_string(root.join("docs/ROADMAP.md"))
+            .map_err(|e| format!("docs/ROADMAP.md: {e}"))?,
+    );
+    for m in lineage.modules.iter().filter(|m| !m.unsafe_left.is_empty()) {
+        let src = fs::read_to_string(root.join(&m.rust)).unwrap_or_default();
+        let lexed = crate::unsafereport::lex_pos(&src);
+        errors.extend(unsafe_left_errors(
+            m,
+            forbid.contains(&m.rust),
+            &lexed,
+            &milestones,
+        ));
+    }
 
     for w in &warnings {
         println!("warning: {w}");
@@ -1256,7 +1283,9 @@ pub(crate) fn check(root: &Path) -> Result<()> {
 
 /// "Redesigned" means "compiles with `forbid`" (docs/ZERO_UNSAFE.md, section 5): one error
 /// per `redesigned` module outside the core whose `mod` declaration (or an ancestor's) does
-/// not carry `#[forbid(unsafe_code)]`.
+/// not carry `#[forbid(unsafe_code)]`. U34 (the user, 2026-11-28): a module of `bsd` whose
+/// row lists its remaining `unsafe` (`unsafe_left`) is let through here and checked by
+/// [`unsafe_left_errors`] instead.
 fn redesigned_not_forbid(
     modules: &[Module],
     core: &crate::unsafereport::CoreList,
@@ -1266,6 +1295,7 @@ fn redesigned_not_forbid(
         .iter()
         .filter(|m| m.status == Status::Redesigned)
         .filter(|m| !core.contains(&m.rust) && !forbid.contains(&m.rust))
+        .filter(|m| !(m.rust.starts_with("sys/bsd/") && !m.unsafe_left.is_empty()))
         .map(|m| {
             format!(
                 "[[module]] rust = \"{}\": redesigned outside unsafe-core.toml but its mod declaration is not #[forbid(unsafe_code)]; a redesigned module compiles with forbid (docs/ZERO_UNSAFE.md, section 5)",
@@ -1273,6 +1303,164 @@ fn redesigned_not_forbid(
             )
         })
         .collect()
+}
+
+/// The `N` rows of docs/ROADMAP.md's milestone table (`| **N9 Close** | ...`): `N9`, `N9.0`,
+/// `N10`, ...
+fn roadmap_milestones(roadmap: &str) -> HashSet<String> {
+    roadmap
+        .lines()
+        .filter_map(|l| l.strip_prefix("| **N"))
+        .filter_map(|rest| {
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let id = id.trim_end_matches('.');
+            (!id.is_empty()).then(|| format!("N{id}"))
+        })
+        .collect()
+}
+
+/// The name of the innermost `fn` whose signature or body holds token `i`, or of the
+/// `static`/`const` whose declaration does (`None` outside both).
+fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
+    use crate::unsafereport::matching;
+    let mut best: Option<(usize, String)> = None;
+    for (p, t) in toks.iter().enumerate().take(i + 3) {
+        let Tok::Ident(kw) = t else { continue };
+        let Some(Tok::Ident(name)) = toks.get(p + 1) else {
+            continue;
+        };
+        let end = match kw.as_str() {
+            // The body: the first `{` after the name outside the signature's brackets, or a
+            // `;` first (no body).
+            "fn" => {
+                let mut k = p + 2;
+                let mut end = None;
+                while k < toks.len() {
+                    match toks[k] {
+                        Tok::Punct('(' | '[') => k = matching(toks, k).unwrap_or(toks.len()),
+                        Tok::Punct('{') => {
+                            end = matching(toks, k);
+                            break;
+                        }
+                        Tok::Punct(';') => {
+                            end = Some(k);
+                            break;
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                end
+            }
+            "static" | "const" => toks[p..]
+                .iter()
+                .position(|t| *t == Tok::Punct(';'))
+                .map(|d| p + d),
+            _ => None,
+        };
+        // `unsafe fn name`: the keyword sits right before the item it introduces.
+        let start = if p > 0 && toks[p - 1] == Tok::Ident("unsafe".into()) {
+            p - 1
+        } else {
+            p
+        };
+        if let Some(end) = end
+            && start <= i
+            && i <= end
+            && best.as_ref().is_none_or(|(b, _)| p > *b)
+        {
+            best = Some((p, name.clone()));
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
+/// U34 (the user, 2026-11-28): a `redesigned` module of `bsd` may keep `unsafe` when its row
+/// lists every item that still holds it, with the milestone that removes it. Errors when the
+/// row is on a module that may not carry one (not `bsd`, not `redesigned`, or `forbid`, which
+/// has nothing to list); when an `unsafe` of the file's code (tests apart) is covered by no
+/// listed item (an item covers the `unsafe` inside its own `fn` or declaration, an `unsafe fn
+/// item` it introduces, and an `unsafe { .. }` block that names it); when a listed item is not
+/// defined in the file or covers no `unsafe` any more; and when `paid_by` is not an `N` row of
+/// docs/ROADMAP.md.
+fn unsafe_left_errors(
+    m: &Module,
+    is_forbid: bool,
+    lexed: &crate::unsafereport::Lexed,
+    milestones: &HashSet<String>,
+) -> Vec<String> {
+    let rel = &m.rust;
+    let mut errors = Vec::new();
+    if !rel.starts_with("sys/bsd/") || m.status != Status::Redesigned || is_forbid {
+        errors.push(format!(
+            "[[module]] rust = \"{rel}\": unsafe_left is only for a redesigned module of bsd that is not forbid (U34)"
+        ));
+        return errors;
+    }
+    let toks = &lexed.toks;
+    let listed: HashSet<&str> = m.unsafe_left.iter().map(|u| u.item.as_str()).collect();
+    let mut covering: HashSet<&str> = HashSet::new();
+    let scan = crate::unsafereport::scan(toks, false);
+    for &(i, kind, in_test) in &scan.sites {
+        if in_test {
+            continue;
+        }
+        let mut covers: Vec<&str> = Vec::new();
+        if let Some(item) = enclosing_item(toks, i)
+            && let Some(l) = listed.get(item.as_str())
+        {
+            covers.push(l);
+        }
+        if kind == crate::unsafereport::Kind::Block
+            && let Some(open) = (i + 1 < toks.len()).then_some(i + 1)
+            && toks[open] == Tok::Punct('{')
+            && let Some(close) = crate::unsafereport::matching(toks, open)
+        {
+            for t in &toks[open..=close] {
+                if let Tok::Ident(x) = t
+                    && let Some(l) = listed.get(x.as_str())
+                {
+                    covers.push(l);
+                }
+            }
+        }
+        if covers.is_empty() {
+            let line = lexed.lines.get(i).copied().unwrap_or(0);
+            errors.push(format!(
+                "{rel}:{line}: unsafe not covered by the module's unsafe_left (U34: list its item, the fn or static it sits in or names, with paid_by)"
+            ));
+        }
+        covering.extend(covers);
+    }
+    let defined = |name: &str| {
+        toks.windows(2).any(|w| {
+            matches!(&w[0], Tok::Ident(k) if matches!(k.as_str(), "fn" | "static" | "const" | "struct" | "enum" | "type" | "trait" | "union"))
+                && w[1] == Tok::Ident(name.into())
+        })
+    };
+    for u in &m.unsafe_left {
+        if !defined(&u.item) {
+            errors.push(format!(
+                "[[module]] rust = \"{rel}\": unsafe_left item {} is not defined in the file",
+                u.item
+            ));
+        } else if !covering.contains(u.item.as_str()) {
+            errors.push(format!(
+                "[[module]] rust = \"{rel}\": unsafe_left item {} holds no unsafe any more; drop it",
+                u.item
+            ));
+        }
+        if !milestones.contains(&u.paid_by) {
+            errors.push(format!(
+                "[[module]] rust = \"{rel}\": unsafe_left item {}: paid_by = \"{}\" is not an N row of docs/ROADMAP.md",
+                u.item, u.paid_by
+            ));
+        }
+    }
+    errors
 }
 
 /// The files where the adapter macros are defined, with the macros whose bodies may write
@@ -2597,6 +2785,105 @@ mod tests {
         ]
         .into();
         assert!(redesigned_not_forbid(&l.module, &core, &forbid).is_empty());
+    }
+
+    /// U34: a redesigned `bsd` module that lists its remaining `unsafe` passes the forbid
+    /// rule, and the list is checked: every `unsafe` covered, every item real and still
+    /// unsafe, `paid_by` a ROADMAP row; the row is refused outside `bsd` or on a forbid file.
+    #[test]
+    fn unsafe_left_lists_every_remaining_unsafe_item_with_its_milestone() {
+        #[derive(Deserialize)]
+        struct L {
+            module: Vec<Module>,
+        }
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/ddb/db_x.rs"
+            status = "redesigned"
+            unsafe_left = [{ item = "peek", paid_by = "N9" }, { item = "LAST", paid_by = "N9" }]
+            [[module]]
+            rust = "sys/kernel/x.rs"
+            status = "redesigned"
+            unsafe_left = [{ item = "peek", paid_by = "N9" }]
+            [[module]]
+            rust = "sys/bsd/ddb/db_x.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "peek", paid_by = "N9" },
+                { item = "LAST", paid_by = "N9" },
+                { item = "other", paid_by = "N9" },
+                { item = "gone", paid_by = "N99" },
+            ]
+        "#,
+        )
+        .unwrap();
+        let core = crate::unsafereport::CoreList::parse("[core]\npaths = []\n").unwrap();
+        // The forbid rule lets the listed bsd module through, not the kernel one.
+        let errors = redesigned_not_forbid(&l.module, &core, &HashSet::new());
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("sys/kernel/x.rs"));
+
+        let milestones = roadmap_milestones(
+            "| Milestone | Scope |\n|---|---|\n| **N9 Close** | x |\n| **N9.0 The ABI** | y |\n| **N10 amd64** (d) | z |\n",
+        );
+        assert_eq!(
+            milestones,
+            ["N9", "N9.0", "N10"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        );
+        let src = "
+            static LAST: Cell<u8> = Cell::new(0);
+            /// # Safety
+            unsafe fn peek(a: usize) -> u8 {
+                // SAFETY: x
+                unsafe { *(a as *const u8) }
+            }
+            fn show(a: usize) {
+                // SAFETY: x
+                let v = unsafe { peek(a) };
+                // SAFETY: x
+                unsafe { LAST.write(v) };
+            }
+            fn other() {}
+            #[cfg(test)]
+            mod tests {
+                fn t() { unsafe { other() } }
+            }
+        ";
+        let m = &l.module[0];
+        let lexed = crate::unsafereport::lex_pos(src);
+        assert!(
+            unsafe_left_errors(m, false, &lexed, &milestones).is_empty(),
+            "{:?}",
+            unsafe_left_errors(m, false, &lexed, &milestones)
+        );
+        // An unsafe no listed item covers (in `other`, outside the tests).
+        let more = src.replace(
+            "fn other() {}",
+            "fn other() { unsafe { core::hint::unreachable_unchecked() } }",
+        );
+        let e = unsafe_left_errors(m, false, &crate::unsafereport::lex_pos(&more), &milestones);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // A listed item that no longer holds unsafe, one not defined, a milestone not in the
+        // ROADMAP.
+        let e = unsafe_left_errors(&l.module[2], false, &lexed, &milestones);
+        assert_eq!(e.len(), 3, "{e:?}");
+        assert!(
+            e.iter().any(|x| x.contains("other holds no unsafe")),
+            "{e:?}"
+        );
+        assert!(e.iter().any(|x| x.contains("gone is not defined")), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("N99")), "{e:?}");
+        // Refused outside bsd and on a forbid module.
+        assert_eq!(
+            unsafe_left_errors(&l.module[1], false, &lexed, &milestones).len(),
+            1
+        );
+        assert_eq!(unsafe_left_errors(m, true, &lexed, &milestones).len(), 1);
     }
 
     #[test]
