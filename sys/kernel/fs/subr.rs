@@ -1788,9 +1788,9 @@ pub fn vfs_unmountall<G: ProcGlue>(p: &Thread<G>) {
             // XXX Here is a race, the next pointer is not locked.
             if let Err(error) = dounmount(mp, MNT_FORCE, p) {
                 let (name, len) = mp.mntonname();
-                let name = core::str::from_utf8(&name[..len]).unwrap_or("?");
                 crate::base::prf::printf(format_args!(
-                    "unmount of {name} failed with error {}\n",
+                    "unmount of {} failed with error {}\n",
+                    crate::base::prf::Str(&name[..len]),
                     error as i32
                 ));
                 allerror = true;

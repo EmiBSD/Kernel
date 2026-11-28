@@ -100,9 +100,7 @@
 //! - `doreset` ends in the C's `for (;;) continue;` where LZ parked the CPU with `bsd`'s
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
-use core::sync::atomic::{AtomicI32, Ordering};
-
-use core::sync::atomic::AtomicI64;
+use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 
 use hal::cpu::intr::{SplGuard, splhigh};
 use hal::vm::param::ptoa;
