@@ -1233,7 +1233,7 @@ pub(crate) mod tests {
         LOG.lock().unwrap_or_else(PoisonError::into_inner).push(s);
     }
 
-    fn take_log() -> Vec<String> {
+    pub(crate) fn take_log() -> Vec<String> {
         core::mem::take(&mut *LOG.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
@@ -1251,7 +1251,7 @@ pub(crate) mod tests {
         pri: i32,
     }
 
-    struct Driver {
+    pub(crate) struct Driver {
         name: &'static [u8],
         mode: i32,
         /// `cd_devs`, leaked with the driver.
@@ -1260,10 +1260,13 @@ pub(crate) mod tests {
         bonus: i32,
         /// `ca_detach` succeeds.
         detach_ok: bool,
-        /// A suspend of this unit is refused.
-        refuse_unit: AtomicI32,
+        /// A suspend or a power-down of this unit is refused.
+        pub(crate) refuse_unit: AtomicI32,
         /// The attach defers the rest of its configuration (`config_defer`).
         defer: AtomicBool,
+        /// The activate hands the action to the children first, then records its own (a
+        /// bus's `ca_activate`: `config_activate_children`, then the bus itself).
+        pass_down: AtomicBool,
     }
 
     fn driver_with(name: &'static [u8], mode: i32, bonus: i32, detach_ok: bool) -> &'static Driver {
@@ -1275,6 +1278,7 @@ pub(crate) mod tests {
             detach_ok,
             refuse_unit: AtomicI32::new(-1),
             defer: AtomicBool::new(false),
+            pass_down: AtomicBool::new(false),
         }))
     }
 
@@ -1343,8 +1347,15 @@ pub(crate) mod tests {
             Ok(())
         }
         fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
-            if dev.unit() == self.refuse_unit.load(Ordering::Relaxed) && act == DVACT_SUSPEND {
+            if dev.unit() == self.refuse_unit.load(Ordering::Relaxed)
+                && (act == DVACT_SUSPEND || act == DVACT_POWERDOWN)
+            {
                 return Some(Err(Errno::EBUSY));
+            }
+            if self.pass_down.load(Ordering::Relaxed)
+                && let Err(e) = config_activate_children(dev, act)
+            {
+                return Some(Err(e));
             }
             log(format!("activate {} {act}", dev.xname()));
             Some(Ok(()))
@@ -1485,7 +1496,7 @@ pub(crate) mod tests {
 
     /// A test's machine: `troot0 at root` (row 0, its driver's `cd_mode` `root_mode`) and the
     /// rows `more` makes below it.
-    struct Setup {
+    pub(crate) struct Setup {
         _mem: MutexGuard<'static, ()>,
         root: &'static Driver,
     }
@@ -1535,6 +1546,24 @@ pub(crate) mod tests {
         GLUE_DOUBLE.boothowto.store(0, Ordering::Relaxed);
         let _ = take_log();
         mem
+    }
+
+    /// The power-down walk's machine (`boot(9)`'s tests, `kernel::base::boot`, and the one
+    /// below): `tpd0 at root`, a bus whose activate walks its children first, and three
+    /// `tpc` children; the machine's guard, the children's driver and handles, the log
+    /// emptied.
+    pub(crate) fn powerdown_machine() -> (Setup, &'static Driver, Vec<DevRef>) {
+        let s = setup(b"tpd", 0);
+        s.root.pass_down.store(true, Ordering::Relaxed);
+        let child = new_driver(b"tpc", 0, 0);
+        add_row(row(child, &[0], 0, FSTATE_STAR, 0));
+        let root = config_rootfound(b"tpd", &Aux::Legacy(0)).expect("tpd0");
+        let a = args(1);
+        let kids: Vec<DevRef> = (0..3)
+            .map(|_| config_found(&root, &Aux::Typed(&a), None).expect("a child"))
+            .collect();
+        let _ = take_log();
+        (s, child, kids)
     }
 
     fn vec_of(rows: &[&'static Row]) -> Vec<&'static Row> {
@@ -1893,6 +1922,29 @@ pub(crate) mod tests {
         child.refuse_unit.store(-1, Ordering::Relaxed);
         assert_eq!(config_activate_children(&root, DVACT_SUSPEND), Ok(()));
         assert_eq!(config_suspend_all(DVACT_SUSPEND), Ok(()));
+        drop(kids);
+    }
+
+    /// `config_suspend_all(DVACT_POWERDOWN)` (subr_autoconf.c:842-869, 877-926): mainbus's
+    /// activate walks the children in order; a child that refuses stops the walk there and
+    /// its error comes back, with no resume walk (that is the suspend's alone).
+    #[test]
+    fn a_refused_powerdown_stops_the_walk_without_resuming() {
+        let (_s, child, kids) = powerdown_machine();
+        assert_eq!(config_suspend_all(DVACT_POWERDOWN), Ok(()));
+        assert_eq!(
+            take_log(),
+            [
+                format!("activate tpc0 {DVACT_POWERDOWN}"),
+                format!("activate tpc1 {DVACT_POWERDOWN}"),
+                format!("activate tpc2 {DVACT_POWERDOWN}"),
+                format!("activate tpd0 {DVACT_POWERDOWN}"),
+            ]
+        );
+        child.refuse_unit.store(1, Ordering::Relaxed);
+        assert_eq!(config_suspend_all(DVACT_POWERDOWN), Err(Errno::EBUSY));
+        assert_eq!(take_log(), [format!("activate tpc0 {DVACT_POWERDOWN}")]);
+        child.refuse_unit.store(-1, Ordering::Relaxed);
         drop(kids);
     }
 

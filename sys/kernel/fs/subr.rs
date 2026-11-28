@@ -115,9 +115,12 @@
 //!   always has `curproc`; LZ's, kept).
 //! - `vprint` is compiled under feature `diagnostic` or `debug`, `printlockedvnodes` under
 //!   `debug`, as in C. The DDB printers wait for the ddb command loop (LZ's, kept).
-//! - `vfs_unmountall`, `vfs_shutdown` and `vfs_syncwait` stay in `bsd`'s `vfs_subr.rs`, over
-//!   the kernel's `dounmount` and `sys_sync` since N5.4 (`kernel::fs::syscalls`, through
-//!   `bsd`'s `vfs_syscalls.rs`), until `sr_quiesce` moves (N7). The NFS export list
+//! - `vfs_syncwait` pushes the idle delayed writes (the cache's dirty queue,
+//!   `bio::take_dirty_buf`) and counts the busy writes before it (`bio::bufhead_busy`), where
+//!   the C counts and pushes in one walk of `bufhead` (a busy delayed write, which the C would
+//!   `bremfree`, is left to its owner): `bsd`'s, carried over with the function (N7.boot9).
+//! - `vfs_unmountall` takes the thread that unmounts (the C reads `curproc`); `boot(9)`
+//!   skips the whole sync with no thread on the CPU (its deviation). The NFS export list
 //!   (`vfs_hang_addrlist`, `vfs_export`, `vfs_export_lookup`, feature `nfsserver`) is
 //!   `kernel::fs::export` since N6.7b0; `vntblinit`'s `rn_init` has no counterpart (each export
 //!   tree is made for its key length, `kernel::net::radix`).
@@ -170,6 +173,12 @@
 //!   tables (`msdosfs`, feature `msdosfs`), appended last.
 //! - N5.8c2: [`dirent_uiomove`], msdosfs's copy-out of a `struct dirent` (N5.7c2), shared with
 //!   cd9660's `readdir`.
+//! - N7.boot9: the shutdown's trio, [`vfs_unmountall`], [`vfs_shutdown`] and
+//!   [`vfs_syncwait`] (`bsd`'s since N5.4, over the kernel's `dounmount` and `sys_sync`), is
+//!   here, for the kernel's `boot(9)`: `sr_quiesce` is softraid(4)'s third registered function
+//!   (`kernel::dev::disk`), `panicstr == NULL` is `hal::cpu::panicking` (not `past_caring`:
+//!   ddb's `boot sync` syncs, as the C), the kernel lock's release around the wait
+//!   `hal::sync::klock`'s. The reverse walk is `mountlist_safe(true)`, O(1) a step.
 
 use core::any::Any;
 use core::ptr;
@@ -189,21 +198,22 @@ use libkern::hash::siphash::SiphashKey;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Uid, major, makedev, minor};
 use sysdefs::fs::mount::{
-    Fsid, MFSNAMELEN, MNAMELEN, MNT_ASYNC, MNT_NOPERM, MNT_RDONLY, MNT_STALLED, MNT_WAIT, Statfs,
-    VB_DUPOK, VB_WAIT, VB_WRITE,
+    Fsid, MFSNAMELEN, MNAMELEN, MNT_ASYNC, MNT_FORCE, MNT_NOPERM, MNT_RDONLY, MNT_STALLED,
+    MNT_WAIT, Statfs, VB_DUPOK, VB_NOWAIT, VB_WAIT, VB_WRITE,
 };
 
 use super::bio::{self, BufVnode, DirtyPick, DirtyScan, NODEV};
 use super::buf::{B_BUSY, B_DELWRI, Buf, BufRef};
 use super::init::vfs_byname;
 use super::mount::{
-    Mount, MountLists, mountlist_is_empty, mountlist_safe_restart, vfs_busy, vfs_mount_alloc,
-    vfs_unbusy,
+    Mount, MountLists, mountlist_is_empty, mountlist_safe, mountlist_safe_restart, vfs_busy,
+    vfs_mount_alloc, vfs_unbusy,
 };
 use super::spec::{
     BySpecnext, CLONE_SHIFT, CloneBits, D_CLONE, D_TTY, SPECHSZ, Specinfo, devsw, spechash,
 };
 use super::sync::{self, SYNCDELAY, Wheel, vn_syncer_add_to_worklist};
+use super::syscalls::{dounmount, sys_sync};
 use super::vnode::{
     DOCLOSE, FORCECLOSE, IGNORECLEAN, LK_DRAIN, LK_EXCLUSIVE, LK_NOWAIT, LK_TYPE_MASK, PINOD,
     REVOKEALL, SKIPSYSTEM, V_SAVE, V_SAVEMETA, VALIASED, VBAD, VBIOERROR, VBIOONFREELIST, VBLK,
@@ -1763,6 +1773,117 @@ pub fn vfs_stall_barrier<G: ProcGlue>() {
     }
 }
 
+/// `vfs_unmountall()`: unmounts every file system, `p` the thread that does it (the C's
+/// `curproc`). The list is walked in reverse order, on the assumption that doing so avoids
+/// most dependencies; if some refused, the walk is tried once more.
+pub fn vfs_unmountall<G: ProcGlue>(p: &Thread<G>) {
+    let mut again = true;
+
+    loop {
+        let mut allerror = false;
+        for mp in mountlist_safe::<G>(true) {
+            if vfs_busy(mp, VB_WRITE | VB_NOWAIT).is_err() {
+                continue;
+            }
+            // XXX Here is a race, the next pointer is not locked.
+            if let Err(error) = dounmount(mp, MNT_FORCE, p) {
+                let (name, len) = mp.mntonname();
+                crate::base::prf::printf(format_args!(
+                    "unmount of {} failed with error {}\n",
+                    crate::base::prf::Str(&name[..len]),
+                    error as i32
+                ));
+                allerror = true;
+            }
+        }
+
+        if !allerror {
+            return;
+        }
+        crate::base::prf::printf(format_args!(
+            "WARNING: some file systems would not unmount\n"
+        ));
+        if !again {
+            return;
+        }
+        crate::base::prf::printf(format_args!("retrying\n"));
+        again = false;
+    }
+}
+
+/// `vfs_shutdown(p)`: syncs and unmounts the file systems before the system goes down
+/// (`boot(9)`); after a panic only what is already in the cache is pushed.
+pub fn vfs_shutdown<G: ProcGlue>(p: &Thread<G>) {
+    // ACCOUNTING
+    crate::proc::acct::acct_shutdown();
+
+    crate::base::prf::printf(format_args!("syncing disks..."));
+
+    if !hal::cpu::panicking() {
+        // Sync before unmount, in case we hang on something.
+        let _ = sys_sync(p);
+        vfs_unmountall(p);
+    }
+
+    // NSOFTRAID > 0: softraid(4)'s registered function, nothing without one.
+    crate::dev::disk::sr_quiesce();
+
+    if vfs_syncwait(p, true) != 0 {
+        crate::base::prf::printf(format_args!(" giving up\n"));
+    } else {
+        crate::base::prf::printf(format_args!(" done\n"));
+    }
+}
+
+/// `vfs_syncwait(p, verbose)`: a `sync()`, then up to 20 rounds of pushing the delayed writes
+/// and waiting for the busy buffers to finish; the buffers still busy (1 when the soft
+/// dependencies' allowance of 10000 pushes ran out).
+pub fn vfs_syncwait<G: ProcGlue>(p: &Thread<G>, verbose: bool) -> i32 {
+    let _ = sys_sync(p);
+
+    // Wait for sync to finish.
+    let mut dcount: i32 = 10000;
+    let mut nbusy = 0;
+    for iter in 0..20u32 {
+        nbusy = bio::bufhead_busy();
+        // With soft updates, some buffers that are written will be remarked as dirty until
+        // other buffers are written.
+        //
+        // XXX here be dragons. this should really go away but should be carefully made to go
+        // away on its own with testing.. XXX
+        while let Some(t) = bio::take_dirty_buf() {
+            nbusy += 1;
+            bio::bawrite(t);
+            let left = dcount;
+            dcount -= 1;
+            if left <= 0 {
+                if verbose {
+                    crate::base::prf::printf(format_args!("softdep "));
+                }
+                return 1;
+            }
+        }
+        if nbusy == 0 {
+            break;
+        }
+        if verbose {
+            crate::base::prf::printf(format_args!("{nbusy} "));
+        }
+        // The kernel lock let go for the wait, whole, and taken back as deep.
+        let hold_count = if hal::sync::klock::kernel_lock_held() {
+            hal::sync::klock::release_all()
+        } else {
+            0
+        };
+        crate::time::clock::delay(40000 * iter);
+        if hold_count != 0 {
+            hal::sync::klock::acquire_count(hold_count);
+        }
+    }
+
+    nbusy
+}
+
 /// Wait for all outstanding I/Os to complete (`v_numoutput`; the cache's lock is its
 /// interlock).
 pub fn vwaitforio<G: ProcGlue>(
@@ -2571,6 +2692,99 @@ mod tests {
             42_064
         };
         assert_eq!(core::mem::offset_of!(VfsTables<TestGlue>, ufs), at);
+    }
+
+    /// A mount of the test file system made by hand, last on the mount list, unbusied.
+    fn mount_by_hand() -> &'static Mount<TestGlue> {
+        let mp = vfs_mount_alloc(None, &TEST_CONF[0]);
+        vfs_unbusy(mp);
+        crate::fs::mount::mountlist_insert_tail(mp);
+        mp
+    }
+
+    /// The first mount on the list: the fixture's root.
+    fn root_mount() -> &'static Mount<TestGlue> {
+        crate::fs::mount::mountlist::<TestGlue>(false)
+            .next()
+            .expect("the root mount")
+    }
+
+    /// `vfs_shutdown` (vfs_subr.c:1801-1824) prints "syncing disks...", syncs, unmounts every
+    /// file system last mounted first (`vfs_unmountall`'s reverse walk, :1776), calls
+    /// softraid's quiesce (none registered in these tests: nothing) and ends " done" when
+    /// nothing is left busy (`vfs_syncwait`, :1829-1886).
+    #[test]
+    fn vfs_shutdown_syncs_and_unmounts_every_file_system_last_mounted_first() {
+        let (_g, p) = testfs::test_thread();
+        let root = root_mount();
+        let a = mount_by_hand();
+        let b = mount_by_hand();
+        let _ = testfs::take_unmounted();
+        let syncing = crate::testutil::printf_count("syncing disks...");
+        let done = crate::testutil::printf_count(" done\n");
+        let syncs = testfs::SYNCS.load(Ordering::SeqCst);
+        vfs_shutdown(p);
+        assert_eq!(testfs::take_unmounted(), [b.addr(), a.addr(), root.addr()]);
+        assert!(mountlist_is_empty::<TestGlue>());
+        assert!(testfs::SYNCS.load(Ordering::SeqCst) > syncs);
+        assert_eq!(
+            crate::testutil::printf_count("syncing disks..."),
+            syncing + 1
+        );
+        assert!(crate::testutil::printf_count(" done\n") > done);
+    }
+
+    /// `vfs_unmountall` (vfs_subr.c:1769-1795): a file system that will not unmount is
+    /// reported ("unmount of %s failed with error %d") and the walk retried once after the
+    /// warning; one that never unmounts is reported on both walks, and there is no third.
+    #[test]
+    fn vfs_unmountall_reports_a_refusal_and_walks_once_more() {
+        let (_g, p) = testfs::test_thread();
+        let root = root_mount();
+        let a = mount_by_hand();
+        let _ = testfs::take_unmounted();
+        let failed = crate::testutil::printf_count(" failed with error 5\n");
+        let warned =
+            crate::testutil::printf_count("WARNING: some file systems would not unmount\n");
+        let retried = crate::testutil::printf_count("retrying\n");
+        testfs::fail_unmounts(1);
+        vfs_unmountall(p);
+        assert_eq!(testfs::take_unmounted(), [a.addr(), root.addr(), a.addr()]);
+        assert!(mountlist_is_empty::<TestGlue>());
+        assert_eq!(
+            crate::testutil::printf_count(" failed with error 5\n"),
+            failed + 1
+        );
+        assert_eq!(
+            crate::testutil::printf_count("WARNING: some file systems would not unmount\n"),
+            warned + 1
+        );
+        assert_eq!(crate::testutil::printf_count("retrying\n"), retried + 1);
+
+        let c = mount_by_hand();
+        testfs::fail_unmounts(2);
+        vfs_unmountall(p);
+        assert_eq!(testfs::take_unmounted(), [c.addr(), c.addr()]);
+        assert!(c.is_listed());
+        assert_eq!(
+            crate::testutil::printf_count(" failed with error 5\n"),
+            failed + 3
+        );
+        assert_eq!(
+            crate::testutil::printf_count("WARNING: some file systems would not unmount\n"),
+            warned + 3
+        );
+        assert_eq!(crate::testutil::printf_count("retrying\n"), retried + 2);
+    }
+
+    /// `vfs_syncwait` (vfs_subr.c:1829-1886) answers 0 at once when no buffer is busy or
+    /// delayed, and syncs first.
+    #[test]
+    fn vfs_syncwait_is_zero_with_nothing_busy() {
+        let (_g, p) = testfs::test_thread();
+        let syncs = testfs::SYNCS.load(Ordering::SeqCst);
+        assert_eq!(vfs_syncwait(p, false), 0);
+        assert!(testfs::SYNCS.load(Ordering::SeqCst) > syncs);
     }
 }
 /* </TESTS> */

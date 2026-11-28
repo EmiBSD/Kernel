@@ -49,6 +49,10 @@ pub(crate) mod icc;
 pub(crate) mod klock;
 pub mod param;
 pub(crate) mod pmap;
+/// The emulator exit's double: a panic with the status (`hal::cpu::qemu`, feature `qemu`).
+#[cfg(feature = "qemu")]
+#[forbid(unsafe_code)]
+pub(crate) mod qemu;
 pub mod sig;
 /// The SMCCC conduit's double: a per-thread fake firmware (`hal::cpu::smccc`).
 pub(crate) mod smccc;

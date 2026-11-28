@@ -377,6 +377,10 @@ pub trait Devsw<G: ProcGlue>: Sync {
     ) -> Result<(), Errno>;
     /// `(*bdevsw[major(bp->b_dev)].d_strategy)(bp)`.
     fn bdev_strategy(&self, bp: IoBuf);
+    /// `(*bdevsw[major(dev)].d_psize)(dev)`: the partition's size in `DEV_BSIZE` blocks, -1
+    /// when it cannot be a dump area (not swap), 0 for a slot without the function (the C
+    /// calls only a disk's: `dumpconf`, `dumpsys`, N7.boot9).
+    fn bdev_psize(&self, dev: Dev) -> Daddr;
     /// `chrtoblk(dev)`: the block device of a character device, `NODEV` for none.
     fn chrtoblk(&self, dev: Dev) -> Dev;
     /// `iskmemdev(dev)`: `/dev/mem` or `/dev/kmem`.

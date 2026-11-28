@@ -45,6 +45,79 @@
  *
  *	@(#)kern_xxx.c	8.2 (Berkeley) 11/14/93
  */
+
+/*-
+ * Copyright (c) 1982, 1988, 1991, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ * (c) UNIX System Laboratories, Inc.
+ * All or some portions of this file are derived from material licensed
+ * to the University of California by American Telephone and Telegraph
+ * Co. or Unix System Laboratories, Inc. and are reproduced herein with
+ * the permission of UNIX System Laboratories, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)systm.h	8.4 (Berkeley) 2/23/94
+ */
+
+/*
+ * Copyright (c) 1995 Christopher G. Demetriou.  All rights reserved.
+ * Copyright (c) 1982, 1986, 1989, 1991, 1992, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ * (c) UNIX System Laboratories, Inc.
+ * All or some portions of this file are derived from material licensed
+ * to the University of California by American Telephone and Telegraph
+ * Co. or Unix System Laboratories, Inc. and are reproduced herein with
+ * the permission of UNIX System Laboratories, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)init_main.c	8.9 (Berkeley) 1/21/94
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -52,7 +125,11 @@
 //! (`reboot(2)`, `panic(9)`, ddb's `boot` commands).
 //!
 //! Upstream: sys/kern/kern_xxx.c @ 3ce1f3f79392
+//! Upstream: sys/sys/systm.h @ 3ce1f3f79392
+//! Upstream: sys/kern/init_main.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_xxx.rs@3c62ede68802
+//! LZ: sys/sys/systm.rs@e8249449d905
+//! LZ: sys/kern/init_main.rs@e8249449d905
 //!
 //! [`sys_reboot`] (`reboot(2)`: its `suser`, the secondary CPUs' stop, then `reboot`) is
 //! here since N4.8's a6, generic over the process glue; `powerbutton_event` and
@@ -60,9 +137,12 @@
 //! `kern_xxx.rs` until the system call entry moves (N4.8b).
 //!
 //! ## Redesign
-//! - `reboot` ends in the machine's `boot(9)` through the [`MachineBoot`] bridge
-//!   (bridges.toml; `bsd`'s machdep, which syncs the file systems and suspends the devices
-//!   first, until N7), registered at boot; LZ called `crate::machine::cpu::boot` directly.
+//! - `reboot` ends in the machine's `boot(9)`: on the arm64 target the kernel's own
+//!   (`kernel::base::boot::boot`, N7.boot9), called directly; elsewhere (amd64 until N10,
+//!   the host's double) through the `MachineBoot` bridge (bridges.toml), `bsd`'s machdep,
+//!   registered at boot, which the arm64 target does not compile. LZ called
+//!   `crate::machine::cpu::boot` directly. `reboot` is generic over the process glue for
+//!   the kernel's `boot`'s `vfs_shutdown(curproc)`.
 //! - `rebooting` is read by the kernel crate here ([`rebooting`]), not through `SysInfo`.
 //! - The C's `KASSERT((howto & RB_NOSYNC) || curproc != NULL)` is kept over
 //!   `hal::sync::sleep::curproc_word` (LZ's `reboot` had dropped it; the N4.8a review).
@@ -77,18 +157,28 @@
 //!   them from the kernel and `bsd`'s arm64 `boot()` reads them (LZ's two `StaticCell`s of
 //!   `machdep.rs`, written through `machine::fdt`'s `Fdt::set_cpuresetfn`/`set_powerdownfn`,
 //!   and their four `unsafe`). The last assignment wins, as the C's.
+//! - N7.boot9: `cold` and `boothowto` ([`COLD`], [`BOOTHOWTO`]: LZ's statics of `bsd`'s
+//!   `sys/systm.rs` and `kern/init_main.rs`, which re-export them under their old paths for
+//!   their 25 and 10 readers) are the kernel's, beside `rebooting`: its `boot(9)` writes
+//!   both, and the C defines them in the machine-independent and machine files the kernel
+//!   now holds (`cold` is arm64's `machdep.c`'s and amd64's `autoconf.c`'s, so its home is
+//!   machine-independent).
 
 use core::convert::Infallible;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 use hal::bridges::AlreadyRegistered;
 use hal::cpu::intr::IPL_HIGH;
 use hal::sync::mutex::Mutexed;
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::reboot::RB_NOSYNC;
 
-use crate::assert::{kassert, kpanic};
+use crate::assert::kassert;
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+use crate::assert::kpanic;
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::sched_stop_secondary_cpus;
 use crate::time::stop_periodic_resettodr;
@@ -97,7 +187,20 @@ use crate::time::stop_periodic_resettodr;
 /// any more.
 pub static REBOOTING: AtomicBool = AtomicBool::new(false);
 
-/// The machine's `boot(9)`, registered once.
+/// `cold`: if set, still working on cold-start (`int cold = 1`, arm64's `machdep.c` and
+/// amd64's `autoconf.c`): `cpu_configure` clears it once the devices are attached and
+/// interrupts can be taken, and `boot(9)` sets it again on the way down, so the drivers
+/// poll.
+pub static COLD: AtomicBool = AtomicBool::new(true);
+
+/// `boothowto` (`init_main.c`): the `RB_*` flags (`<sys/reboot.h>`) the boot loader passed,
+/// and the way down's once `boot(9)` stored them (sd(4)'s power-down reads `RB_POWERDOWN`
+/// there).
+pub static BOOTHOWTO: AtomicI32 = AtomicI32::new(0);
+
+/// The machine's `boot(9)`, registered once (not on the arm64 target, whose `boot` is the
+/// kernel's).
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 static MACHINE_BOOT: OnceStatic<&'static dyn MachineBoot> = OnceStatic::new();
 
 /// `cpuresetfn`: the function `boot(9)` calls to reset the machine, `None` until a driver
@@ -108,14 +211,17 @@ static CPURESETFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
 /// driver (psci(4)'s `SYSTEM_OFF`) assigns one.
 static POWERDOWNFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
 
-/// The machine's `boot(9)`: `bsd`'s machdep (`vfs_shutdown`, `config_suspend_all`, the
-/// halt, power-down or reset `howto` asks for). Paid by N9 (arm64's `boot()` is `machdep.rs`'s).
+/// The machine's `boot(9)` where it is still `bsd`'s machdep (amd64's, until N10, and the
+/// host's double): the sync, the halt, power-down or reset `howto` asks for. The arm64
+/// target compiles none: its `boot` is the kernel's (N7.boot9).
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 pub trait MachineBoot: Sync {
     /// `boot(howto)`: never returns.
     fn boot(&self, howto: i32) -> !;
 }
 
 /// Registers the machine's `boot(9)`, once; a second call keeps the first and names it.
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 pub fn install_machine_boot(imp: &'static dyn MachineBoot) -> Result<(), AlreadyRegistered> {
     MACHINE_BOOT
         .set(imp)
@@ -129,7 +235,7 @@ pub fn sys_reboot<G: ProcGlue>(p: &Thread<G>, opt: i32) -> Result<Infallible, Er
 
     sched_stop_secondary_cpus::<G>();
     kassert!(G::cpu_is_primary(hal::cpu::cpu_number()));
-    reboot(opt)
+    reboot::<G>(opt)
     // NOTREACHED
 }
 
@@ -161,14 +267,29 @@ pub fn rebooting() -> bool {
 
 /// `reboot`: stops the clock bookkeeping, marks the system going down and hands over to the
 /// machine's `boot(9)` with the `RB_*` flags `howto` (`<sys/reboot.h>`).
-pub fn reboot(howto: i32) -> ! {
-    reboot_flagging(howto, &REBOOTING)
+pub fn reboot<G: ProcGlue>(howto: i32) -> ! {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    let boot: fn(i32) -> ! = super::boot::boot::<G>;
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    let boot: fn(i32) -> ! = machine_boot;
+    reboot_flagging(howto, &REBOOTING, boot)
 }
 
-/// [`reboot`] with the `rebooting` flag it raises named: [`REBOOTING`] itself, or a host
+/// The machine's `boot(9)` through the `MachineBoot` bridge, or `panic(9)` before one is
+/// registered.
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+fn machine_boot(howto: i32) -> ! {
+    match MACHINE_BOOT.get() {
+        Some(m) => m.boot(howto),
+        None => kpanic(format_args!("reboot: no machine boot registered")),
+    }
+}
+
+/// [`reboot`] with the `rebooting` flag it raises named, [`REBOOTING`] itself or a host
 /// test's own (the process-wide flag stays false, which the vnode pager's tests read: its
-/// `uvn_io` error path sleeps for the end while it is set, `"uvndead"`).
-fn reboot_flagging(howto: i32, rebooting: &AtomicBool) -> ! {
+/// `uvn_io` error path sleeps for the end while it is set, `"uvndead"`), and the machine's
+/// `boot` it ends in.
+fn reboot_flagging(howto: i32, rebooting: &AtomicBool, boot: fn(i32) -> !) -> ! {
     // Syncing the file systems needs a thread to do it on.
     kassert!(howto & RB_NOSYNC != 0 || hal::sync::sleep::curproc_word() != 0);
 
@@ -176,10 +297,7 @@ fn reboot_flagging(howto: i32, rebooting: &AtomicBool) -> ! {
 
     rebooting.store(true, Ordering::Relaxed);
 
-    match MACHINE_BOOT.get() {
-        Some(m) => m.boot(howto),
-        None => kpanic(format_args!("reboot: no machine boot registered")),
-    }
+    boot(howto)
 }
 /* </CODE> */
 
@@ -204,7 +322,26 @@ mod tests {
         }
         // The test's own flag: the process-wide one stays false for the other tests.
         static FLAG: AtomicBool = AtomicBool::new(false);
-        reboot_flagging(0, &FLAG);
+        reboot_flagging(0, &FLAG, machine_boot);
+    }
+
+    /// The flag of the test below.
+    static TEST_FLAG: AtomicBool = AtomicBool::new(false);
+
+    /// The test machine's `boot(9)`: says the flags and whether `rebooting` was raised first.
+    fn test_boot(howto: i32) -> ! {
+        std::panic!(
+            "test boot {howto:#x}, rebooting {}",
+            TEST_FLAG.load(Ordering::Relaxed)
+        )
+    }
+
+    /// `reboot` (kern_xxx.c:67-76) raises `rebooting`, then ends in the machine's `boot`
+    /// with the flags it was given.
+    #[test]
+    #[should_panic(expected = "test boot 0x4, rebooting true")]
+    fn reboot_raises_the_flag_and_ends_in_the_machine_boot_with_the_flags() {
+        reboot_flagging(RB_NOSYNC, &TEST_FLAG, test_boot);
     }
 
     fn hook() {}

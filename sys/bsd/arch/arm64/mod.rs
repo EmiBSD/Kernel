@@ -102,7 +102,8 @@ impl Cpu for Machine {
     }
 
     fn boot(howto: i32) -> ! {
-        arm64::machdep::boot(howto)
+        // The kernel's boot(9) (N7.boot9), for ddb's `boot reboot` (scaffolding until N9).
+        kernel::base::boot::boot::<crate::kern::proc_glue::BsdProcGlue>(howto)
     }
 
     fn delay(usec: u32) {
@@ -434,7 +435,7 @@ impl Exit for Machine {
     fn exit(status: ExitStatus) -> ! {
         #[cfg(feature = "qemu")]
         {
-            arm64::qemu::exit(status)
+            hal::cpu::qemu::exit(status)
         }
         #[cfg(not(feature = "qemu"))]
         {

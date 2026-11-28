@@ -80,11 +80,6 @@
 //! - `consinit` runs `pluart_init_cons` only: the other `*_init_cons` are drivers for hardware
 //!   QEMU does not have (`deferred-driver`). The console's receive interrupt is
 //!   `pluart_fdt_attach`'s since M8 (`pluart* at fdt?`).
-//! - `boot`: under feature `qemu`, the wait for a key after "The operating system has halted"
-//!   is the emulator exit with the failure status, which `xtask smoke` checks after a panic.
-//!   `resettodr`, `if_downall`, `uvm_shutdown`, `dumpsys` and `config_suspend_all` are
-//!   reported as unported when reached (`vfs_shutdown` is real since M14; with no thread on
-//!   the CPU, which the C cannot have there, it is skipped).
 //! - The UEFI system table and memory map reach `initarm` through `BootInfo` (`getbootinfo`
 //!   reads efiboot's `openbsd,uefi-*` properties in `/chosen`); the system table's address,
 //!   a local in C, is not kept (efi(4) reads `/chosen` itself, as the C's), and the
@@ -141,6 +136,10 @@
 //!   `machine::fdt`'s `Fdt::set_cpuresetfn`/`set_powerdownfn`, read here with an `unsafe` each)
 //!   are the kernel's slots (`kernel::base::reboot::{cpuresetfn, powerdownfn}`), which psci(4)
 //!   fills; `boot()` reads them through the getters.
+//! - N7.boot9: `boot()` and `waittime` are the kernel's (`kernel::base::boot`, which
+//!   `Machine::boot` and `kernel::base::reboot::reboot` call), and the emulator exit after
+//!   "The operating system has halted" is `hal`'s (`hal::cpu::qemu::exit`; LZ's `qemu.rs`
+//!   beside this file is gone).
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -198,7 +197,6 @@ use crate::machine::bootinfo::BootCpu;
 use crate::machine::bootinfo::BootMp;
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
 use crate::machine::db_machdep::{db_enter, db_machine_init};
-use crate::machine::{Cpu, Machine};
 use crate::netinet::if_ether::ETHER_ADDR_LEN;
 use crate::sys::buf::bufinit;
 use crate::sys::errno::Errno;
@@ -206,9 +204,7 @@ use crate::sys::exec::{EXEC_NOBTCFI, ExecPackage, PsStrings};
 use crate::sys::param::{NCARGS, roundup};
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
-use crate::sys::reboot::{
-    RB_DUMP, RB_HALT, RB_KDB, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
-};
+use crate::sys::reboot::RB_KDB;
 use crate::sys::sysctl::SysctlBoundedArgs;
 use crate::sys::systm::PHYSMEM;
 use crate::sys::types::{Paddr, Psize, Vaddr};
@@ -220,7 +216,6 @@ use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::fdt::psci::psci_cpu_on_call;
 use kernel::dev::fdt::pscivar::{PSCI_NOT_SUPPORTED, PSCI_SUCCESS};
 use kernel::dev::ofw::fdt::fdt_take_property;
-use kernel::time::clock::delay;
 use kernel::vm::km::{KvMap, install_submap};
 use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
 use kernel::vm::map::VM_MAP_PAGEABLE;
@@ -231,13 +226,6 @@ use sysdefs::dev::efi::{
     EfiBootServicesData, EfiConventionalMemory, EfiLoaderCode, EfiLoaderData, EfiMemoryDescriptor,
     EfiRuntimeServicesCode, EfiRuntimeServicesData, EfiUnusableMemory,
 };
-
-#[cfg(feature = "qemu")]
-use crate::arch::arm64::arm64::qemu;
-#[cfg(not(feature = "qemu"))]
-use crate::dev::cons::cngetc;
-#[cfg(feature = "qemu")]
-use crate::machine::ExitStatus;
 
 /// Size of the bootstrap device map: the first GiB of physical space, identity-mapped as
 /// device memory by [`initarm`] (see the module's deviations).
@@ -320,12 +308,10 @@ static PROC0TF: StaticCell<Trapframe> = StaticCell::new(Trapframe::new());
 
 /// `cold`: if set, still working on cold-start.
 pub use crate::sys::systm::COLD;
-/// `waittime`: set once the file systems have been synced on the way down.
 /// `lid_action`: what closing the lid does (`machdep.lidaction`).
 pub static LID_ACTION: AtomicI32 = AtomicI32::new(1);
 /// `led_blink`: blink the LEDs (`machdep.led_blink`).
 pub static LED_BLINK: AtomicI32 = AtomicI32::new(1);
-static WAITTIME: AtomicI32 = AtomicI32::new(-1);
 /// Room for the relocated UEFI memory map (QEMU's has about 60 descriptors of 48 bytes).
 const MMAP_MAX: usize = 16 * 1024;
 /// `mmap`: the UEFI memory map, relocated by `initarm` (see the module's deviations).
@@ -1494,76 +1480,6 @@ pub fn cpu_idle_cycle() {
 pub fn cpu_idle_leave() {
     // SAFETY: as for `cpu_idle_cycle`.
     unsafe { enable_irq_daif() };
-}
-
-/// `boot(9)`: halts or reboots according to `howto`.
-pub fn boot(howto: i32) -> ! {
-    let mut howto = howto;
-
-    if howto & RB_RESET == 0 {
-        if COLD.load(Ordering::Relaxed) {
-            if howto & RB_USERREQ == 0 {
-                howto |= RB_HALT;
-            }
-        } else {
-            BOOTHOWTO.store(howto, Ordering::Relaxed);
-            if howto & RB_NOSYNC == 0 && WAITTIME.load(Ordering::Relaxed) < 0 {
-                WAITTIME.store(0, Ordering::Relaxed);
-                if let Some(p) = crate::machine::cpu::curproc() {
-                    crate::sys::vnode::vfs_shutdown(p);
-                }
-
-                if howto & RB_TIMEBAD == 0 {
-                    let _ = unported!("resettodr");
-                } else {
-                    kprintf!("WARNING: not updating battery clock\n");
-                }
-            }
-            let _ = unported!("if_downall");
-
-            let _ = unported!("uvm_shutdown");
-            // splhigh(): M4.
-            COLD.store(true, Ordering::Relaxed);
-
-            if howto & RB_DUMP != 0 {
-                let _ = unported!("dumpsys");
-            }
-        }
-
-        // haltsys:
-        let _ = unported!("config_suspend_all (DVACT_POWERDOWN)");
-
-        if howto & RB_HALT != 0 {
-            if howto & RB_POWERDOWN != 0 {
-                kprintf!("\nAttempting to power down...\n");
-                delay(500_000);
-                if let Some(powerdown) = kernel::base::reboot::powerdownfn() {
-                    powerdown();
-                }
-            }
-
-            kprintf!("\n");
-            kprintf!("The operating system has halted.\n");
-            kprintf!("Please press any key to reboot.\n\n");
-            #[cfg(feature = "qemu")]
-            {
-                qemu::exit(ExitStatus::Failure)
-            }
-            #[cfg(not(feature = "qemu"))]
-            {
-                cngetc();
-            }
-        }
-    }
-
-    // doreset:
-    kprintf!("rebooting...\n");
-    delay(500_000);
-    if let Some(cpureset) = kernel::base::reboot::cpuresetfn() {
-        cpureset();
-    }
-    kprintf!("reboot failed; spinning\n");
-    Machine::halt()
 }
 
 /// `cpuctl_vars[]`: the `machdep` integers `sysctl_bounded_arr` serves.

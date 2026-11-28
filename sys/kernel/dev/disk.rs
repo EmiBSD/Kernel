@@ -221,8 +221,9 @@
 //!   `B_INVAL` and `brelse`. No `&'static Buf` and no `unsafe` view of `b_data`: the bytes are
 //!   the token's. `bsd`'s drivers make the closure out of their strategy routine (the shim).
 //! - `softraid_disk_attach` (softraid callback, do not use!) is a registered `fn`
-//!   ([`softraid_hooks`]), with `sr_map_root` beside it, instead of a `bsd` import: the
-//!   kernel names nothing of `bsd`.
+//!   ([`softraid_hooks`]), with `sr_map_root` beside it (and, N7.boot9, `sr_quiesce`, for
+//!   the kernel's `vfs_shutdown`), instead of a `bsd` import: the kernel names nothing of
+//!   `bsd`.
 //! - The root choice (`setroot`, `dk_mountroot`) is the kernel's with `swapgeneric.c`'s
 //!   statics: `rootdev`, `dumpdev`, `swdevt[]` atomics, `mountroot` a [`Mountroot`] (the C's
 //!   function pointer compared with `nfs_mountroot`'s address), `bootduid`/`rootduid` one word
@@ -803,14 +804,17 @@ pub struct Nam2blk {
     pub maj: i32,
 }
 
-/// The softraid(4) callbacks (`softraid_disk_attach` and `sr_map_root`), registered by
-/// `bsd`'s `sr_attach` (the module's redesign).
+/// The softraid(4) callbacks (`softraid_disk_attach`, `sr_map_root` and `sr_quiesce`),
+/// registered by `bsd`'s `sr_attach` (the module's redesign).
 #[derive(Clone, Copy)]
 struct SoftraidHooks {
     /// `softraid_disk_attach(dk, action)`: `1` on attach, `-1` on detach.
     attach: fn(&DiskRef, i32),
     /// `sr_map_root()`: the root disk's DUID mapped to its volume's.
     map_root: fn(),
+    /// `sr_quiesce()`: the volumes' metadata saved and their I/O drained, on the way down
+    /// (`vfs_shutdown`).
+    quiesce: fn(),
 }
 
 /// The witness of `disklist`, `disk_count` and the disks' list handles (the C's kernel lock,
@@ -828,7 +832,7 @@ pub static DISK_COUNT: AtomicI32 = AtomicI32::new(0);
 /// variable. This is reset by `hw_sysctl()`.
 pub static DISK_CHANGE: AtomicI32 = AtomicI32::new(0);
 
-/// `softraid_disk_attach` (softraid callback, do not use!) and `sr_map_root`.
+/// `softraid_disk_attach` (softraid callback, do not use!), `sr_map_root` and `sr_quiesce`.
 static SOFTRAID: OnceStatic<SoftraidHooks> = OnceStatic::new();
 
 /// `softraid_disk_attach != NULL`: set by `sr_attach`, cleared by `sr_detach`.
@@ -837,8 +841,12 @@ static SOFTRAID_ON: AtomicBool = AtomicBool::new(false);
 /// `softraid_disk_attach = sr_disk_attach` (`sr_attach`): softraid(4)'s callbacks registered
 /// (the first registration's are kept: there is one softraid) and the attach hook switched
 /// on.
-pub fn softraid_hooks(attach: fn(&DiskRef, i32), map_root: fn()) {
-    let _ = SOFTRAID.set(SoftraidHooks { attach, map_root });
+pub fn softraid_hooks(attach: fn(&DiskRef, i32), map_root: fn(), quiesce: fn()) {
+    let _ = SOFTRAID.set(SoftraidHooks {
+        attach,
+        map_root,
+        quiesce,
+    });
     SOFTRAID_ON.store(true, Ordering::Relaxed);
 }
 
@@ -860,6 +868,19 @@ fn softraid_attach_hook() -> Option<fn(&DiskRef, i32)> {
 pub fn sr_map_root() {
     if let Some(h) = SOFTRAID.get() {
         (h.map_root)();
+    }
+}
+
+/// `sr_quiesce()`, when softraid(4) registered it (`vfs_shutdown`'s `NSOFTRAID > 0`):
+/// nothing before a registration, as with no softraid0 attached.
+pub fn sr_quiesce() {
+    sr_quiesce_of(&SOFTRAID);
+}
+
+/// [`sr_quiesce`] over the registration `hooks` (the process's, or a host test's own).
+fn sr_quiesce_of(hooks: &OnceStatic<SoftraidHooks>) {
+    if let Some(h) = hooks.get() {
+        (h.quiesce)();
     }
 }
 
@@ -3380,6 +3401,34 @@ mod tests {
             crate::testutil::printf_count("disk_unbusy: wd7: dk_busy < 0") - before,
             1
         );
+    }
+
+    static QUIESCES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    fn no_attach(_dk: &DiskRef, _action: i32) {}
+
+    fn no_map_root() {}
+
+    fn count_quiesce() {
+        QUIESCES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `sr_quiesce` (`vfs_shutdown`'s `NSOFTRAID > 0`) calls nothing before softraid(4)
+    /// registered, and the registered function once per call after: over a registration of
+    /// the test's own, so the process's stays as softraid-less as every other test expects.
+    #[test]
+    fn sr_quiesce_is_nothing_before_a_registration_and_the_hook_after() {
+        let hooks: OnceStatic<SoftraidHooks> = OnceStatic::new();
+        let before = QUIESCES.load(Ordering::Relaxed);
+        sr_quiesce_of(&hooks);
+        assert_eq!(QUIESCES.load(Ordering::Relaxed), before);
+        let _ = hooks.set(SoftraidHooks {
+            attach: no_attach,
+            map_root: no_map_root,
+            quiesce: count_quiesce,
+        });
+        sr_quiesce_of(&hooks);
+        assert_eq!(QUIESCES.load(Ordering::Relaxed), before + 1);
     }
 }
 /* </TESTS> */

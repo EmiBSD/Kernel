@@ -195,6 +195,8 @@
 //! - N7.2b2a: [`uvm_page_physload`] also records each segment as loaded, before any steal moves
 //!   its start, in `hal::vm::pmap::note_loaded_ram`: the RAM a firmware runtime region may not
 //!   name (`hal::cpu::efi::EfiRuntime::install` refuses it), stolen frames included.
+//! - N7.boot9: [`uvm_shutdown`] (LZ's in `bsd`'s `kern/vm_bsd.rs`, over `bsd`'s `smr_flush`)
+//!   is here, over `hal::sync::smr::barrier(true)` (`smr_flush`), for the kernel's `boot(9)`.
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem};
@@ -1129,6 +1131,13 @@ pub fn boot_segments(out: &mut [VmPhysseg; MAX_SEGS]) -> usize {
     let b = BOOT.lock();
     out[..b.n].copy_from_slice(&b.segs[..b.n]);
     b.n
+}
+
+/// `uvm_shutdown`: what the VM does on the way down (`boot(9)`): `smr_flush()`, a sleep until
+/// every SMR callback queued so far has run (nothing after a panic or in ddb).
+pub fn uvm_shutdown() {
+    // UVM_SWAP_ENCRYPT: uvm_swap_finicrypt_all(): not configured.
+    hal::sync::smr::barrier(true);
 }
 
 /// `uvm_pagealloc_pg`: gives `pg` to `owner` at `off`: basically [`uvm_pagealloc`] with the page

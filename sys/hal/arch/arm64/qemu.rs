@@ -1,0 +1,71 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! arm64's emulator exit (feature `qemu`): the Arm semihosting call `SYS_EXIT`, which ends
+//! QEMU with the status given in its parameter block, for `hal::cpu::qemu::exit`. Not an
+//! OpenBSD file.
+//!
+//! LZ: sys/arch/arm64/arm64/qemu.rs@e8249449d905
+//!
+//! ## Redesign
+//! - LZ's `qemu::exit(ExitStatus)` (`bsd`'s `arch/arm64/arm64/qemu.rs`, an `[[extra]]` there,
+//!   reached by machdep's `boot()` and `Machine::exit`) -> this function behind
+//!   `hal::cpu::qemu::exit`, so the kernel's `boot(9)` (N7.boot9) ends a smoke without naming
+//!   `bsd`. It takes the status as its number: the outcome type is the face's.
+//! - After the call, LZ parked the CPU with `bsd`'s `Machine::halt` (a masked `wfi` loop with
+//!   its own `unsafe`); here the same loop is `hal`'s existing safe pieces, the interrupt
+//!   mask's guard held for ever and [`cpu_wfi`].
+
+use core::arch::asm;
+
+use super::cpufunc::cpu_wfi;
+
+/// Semihosting operation: exit the application.
+const SYS_EXIT: u32 = 0x18;
+/// Reason code: the application stopped on its own, with the exit code in the second word.
+const ADP_STOPPED_APPLICATION_EXIT: u64 = 0x20026;
+
+/// Ends the emulator so that its process exits with `code`.
+pub(crate) fn exit(code: u32) -> ! {
+    let block: [u64; 2] = [ADP_STOPPED_APPLICATION_EXIT, u64::from(code)];
+    // SAFETY: `hlt #0xf000` is the AArch64 semihosting trap. The emulator's handler reads the
+    // two words `x1` points at (`block`, a local of this frame, alive for the whole
+    // instruction and never written by it) and ends its process; it writes no memory the
+    // compiler knows of and the instruction touches no stack (`nostack`) or flags
+    // (`preserves_flags`). Without a semihosting handler `hlt` is UNDEFINED: the synchronous
+    // exception it raises is a kernel trap like any other, whose panic goes down through
+    // boot(9) and reaches this exit again (a recursive panic, then the halt); that case
+    // exists only for an image built with feature `qemu` and run on hardware or under a QEMU
+    // without `-semihosting-config enable=on`, which no recipe does. Either way the
+    // instruction changes nothing in this program's memory, and the loop below keeps the
+    // function from returning.
+    unsafe {
+        asm!(
+            "hlt #0xf000",
+            in("w0") SYS_EXIT,
+            in("x1") block.as_ptr(),
+            options(nostack, preserves_flags)
+        );
+    }
+    let _masked = crate::cpu::intr_disable();
+    loop {
+        cpu_wfi();
+    }
+}
+/* </CODE> */

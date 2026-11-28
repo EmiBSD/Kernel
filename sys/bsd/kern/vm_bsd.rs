@@ -463,8 +463,8 @@
 //! - What `sys/uvm/`'s adapters kept for `bsd` (N3.3 to N3.4e), now here: the page system's
 //!   machine inputs (`uvm_page.c`: the segment policy and `uvm_page_physload`'s lines,
 //!   `uvm_page_init` over the machine's constraints, `uvm_pagealloc`
-//!   with the `(obj, anon)` pair, `uvm_shutdown` (N5.1: `uvm_pagealloc_multi` is the kernel's
-//!   `vm::page`'s, with the buffer cache),
+//!   with the `(obj, anon)` pair (N5.1: `uvm_pagealloc_multi` is the kernel's `vm::page`'s,
+//!   with the buffer cache; N7.boot9: `uvm_shutdown` too, for the kernel's `boot(9)`),
 //!   `paddr_is_dma_reachable`, `uvm_page_physdump`, `uvm_pmr_print`); the vnode as the
 //!   kernel's pager reaches it (`uvm_vnode.c`: `impl VnodeOps for Vnode`; N5.0: `BsdSysInfo` is
 //!   gone, the pager reads `kernel::time::tc` and `kernel::base::reboot` itself) and the
@@ -540,7 +540,6 @@ use crate::sys::proc::ProcExt;
 use crate::sys::proc::{Proc, Process};
 use crate::sys::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 use crate::sys::resourcevar::Plimit;
-use crate::sys::smr::smr_flush;
 use crate::sys::syscallargs::{
     SysKbindArgs, SysMadviseArgs, SysMimmutableArgs, SysMinheritArgs, SysMlockArgs,
     SysMlockallArgs, SysMmapArgs, SysMprotectArgs, SysMqueryArgs, SysMsyncArgs, SysMunlockArgs,
@@ -1020,12 +1019,6 @@ pub fn uvm_pmr_print() {
         }
     }
     kernel::vm::pmemrange::uvm_pmr_print(&mut Printf);
-}
-
-/// `uvm_shutdown`: what the VM does on the way down.
-pub fn uvm_shutdown() {
-    // UVM_SWAP_ENCRYPT: uvm_swap_finicrypt_all(): not configured.
-    smr_flush();
 }
 
 /// `uvm_pagealloc`: allocate vm_page from a particular free list. Returns `None` if no pages

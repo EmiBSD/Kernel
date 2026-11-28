@@ -67,7 +67,7 @@ use crate::sys::buf::lend;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
-use crate::sys::types::{Dev, major};
+use crate::sys::types::{Daddr, Dev, major};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::{
     VopAccessArgs, VopAdvlockArgs, VopCloseArgs, VopFsyncArgs, VopGetattrArgs, VopInactiveArgs,
@@ -256,6 +256,10 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
             IoBuf::Token(t) => lend(t),
         };
         (bdevsw(major(bp.dev())).d_strategy)(bp);
+    }
+
+    fn bdev_psize(&self, dev: Dev) -> Daddr {
+        bdevsw(major(dev)).d_psize.map_or(0, |psize| psize(dev))
     }
 
     fn chrtoblk(&self, dev: Dev) -> Dev {
