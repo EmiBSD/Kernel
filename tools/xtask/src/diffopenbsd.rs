@@ -81,8 +81,10 @@
 //!   prompt that is only there later, as ddb(4)'s, which polls the console), `--expect LINE`
 //!   (must be on the console at the end) and `--repeat N` (the pairs N times in one boot),
 //!   each wait limited by `--step-timeout SECS` (120). A wait that times out with QEMU still
-//!   running is a hang: the step, the prompt and the console tail go to the log and stderr and
-//!   `xtask` exits 3 (1 is any other failure).
+//!   running is a hang: every CPU's registers are printed twice, five seconds apart, from the
+//!   VM's monitor (`info registers -a`, `xtask: monitor>` lines: where each CPU is, and
+//!   whether it moves), the step, the prompt and the console tail go to the log and stderr
+//!   and `xtask` exits 3 (1 is any other failure).
 //!
 //! The OpenBSD binaries are test fixtures under `target/` only: never committed, never
 //! redistributed. Per-run files (logs, scripts, reports, the OpenBSD VM's variable store) go
@@ -816,9 +818,18 @@ fn console_tail(text: &str, n: usize) -> String {
 }
 
 /// Waits for `prompt` for `limit`. A timeout with QEMU still running is a [`ProbeHang`]
-/// naming the step, the prompt and the console tail (also appended to `log`); QEMU exiting
-/// is an ordinary error.
-fn step_wait(vm: &mut Vm, prompt: &str, what: &str, limit: Duration, log: &Path) -> Result<()> {
+/// naming the step, the prompt and the console tail (also appended to `log`), after every
+/// CPU's registers are printed twice, five seconds apart, from the VM's monitor `monitor`
+/// (`info registers -a`: where each CPU is, and whether it moves); QEMU exiting is an
+/// ordinary error.
+fn step_wait(
+    vm: &mut Vm,
+    prompt: &str,
+    what: &str,
+    limit: Duration,
+    log: &Path,
+    monitor: &Path,
+) -> Result<()> {
     if let Err(e) = vm.wait_for(prompt, limit) {
         let tail = console_tail(&vm.text(), 25);
         let report = format!(
@@ -826,24 +837,32 @@ fn step_wait(vm: &mut Vm, prompt: &str, what: &str, limit: Duration, log: &Path)
             limit.as_secs()
         );
         let _ = fs::write(log, format!("{}\n{report}\n", vm.text()));
-        return if vm.exited() {
-            Err(report.into())
-        } else {
-            Err(Box::new(ProbeHang(format!("HANG: {report}"))))
-        };
+        if vm.exited() {
+            return Err(report.into());
+        }
+        for pass in 1..=2 {
+            println!("xtask: probe hang: every CPU's registers ({pass} of 2)");
+            if let Err(e) = crate::hwopts::monitor_command(monitor, "info registers -a") {
+                println!("xtask: probe hang: no register dump: {e}");
+            }
+            if pass == 1 {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        }
+        return Err(Box::new(ProbeHang(format!("HANG: {report}"))));
     }
     Ok(())
 }
 
 /// Runs the script's pairs `repeat` times on `vm`, whose cursor sits before the prompt the
 /// first pair waits for.
-fn run_script(vm: &mut Vm, script: &ProbeScript, log: &Path) -> Result<()> {
+fn run_script(vm: &mut Vm, script: &ProbeScript, log: &Path, monitor: &Path) -> Result<()> {
     let limit = boot::time_limit(script.step);
     let total = script.sends.len();
     for round in 1..=script.repeat {
         for (i, (prompt, text)) in script.sends.iter().enumerate() {
             let what = format!("round {round}/{} step {}/{total}", script.repeat, i + 1);
-            step_wait(vm, prompt, &what, limit, log)?;
+            step_wait(vm, prompt, &what, limit, log, monitor)?;
             let text = crate::hwopts::expand_send(text);
             vm.send(&text)?;
             println!("xtask: probe round {round}: sent {text:?} (saw {prompt:?})");
@@ -851,7 +870,7 @@ fn run_script(vm: &mut Vm, script: &ProbeScript, log: &Path) -> Result<()> {
     }
     if !script.sends.is_empty() {
         // The last text's own effect: the shell comes back.
-        step_wait(vm, "# ", "after the last step", limit, log)?;
+        step_wait(vm, "# ", "after the last step", limit, log, monitor)?;
     }
     println!("xtask: probe: {} round(s) done", script.repeat);
     Ok(())
@@ -942,7 +961,7 @@ fn probe(
     if !script.is_empty() {
         vm.rewind(prompt_at);
         let script_mark = vm.mark();
-        outcome = run_script(&mut vm, script, &log);
+        outcome = run_script(&mut vm, script, &log, &sock);
         let console = vm.since(script_mark);
         if outcome.is_ok() {
             let all = vm.text();
