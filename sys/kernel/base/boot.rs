@@ -55,9 +55,9 @@
 //!   checks after a panic (LZ's, kept).
 //! - With no thread on the CPU, which the C cannot have there (`reboot`'s `KASSERT` covers it
 //!   only under `diagnostic`), the sync is skipped (LZ's, kept).
-//! - `resettodr`, `if_downall`, `uvm_shutdown`, `dumpsys` and `config_suspend_all` are
-//!   reported as unported when reached, and the spl is not raised (LZ's, carried as they are
-//!   while the module moves).
+//! - `if_downall`, `uvm_shutdown`, `dumpsys` and `config_suspend_all` are reported as
+//!   unported when reached, and the spl is not raised (LZ's, carried as they are while the
+//!   module moves).
 //!
 //! ## Redesign
 //! - N7.boot9: LZ's `boot()` of `bsd`'s `arch/arm64/arm64/machdep.rs` (reached through the
@@ -65,6 +65,9 @@
 //!   `vfs_shutdown(curproc)` (`G::with_curproc`); `reboot` calls it directly on the arm64
 //!   target, and the bridge is compiled for amd64 and the host only. `waittime` moves with
 //!   it ([`WAITTIME`]); `cold` and `boothowto` are `kernel::base::reboot`'s.
+//! - `resettodr()` (LZ: `unported!`, its routine ported, `kern_time.rs`) is the kernel's
+//!   (`kernel::time::resettodr`): the time written once to the best clock chip (on QEMU
+//!   efi0's `SetTime`) when the system syncs on the way down and the time is not bad.
 //! - `doreset` ends in the C's `for (;;) continue;` where LZ parked the CPU with `bsd`'s
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
@@ -80,6 +83,7 @@ use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
 use crate::fs::subr::vfs_shutdown;
 use crate::proc::ProcGlue;
 use crate::time::clock::delay;
+use crate::time::resettodr;
 
 /// `waittime`: below zero until the file systems were synced on the way down, so a `boot`
 /// entered again (a panic inside the sync) does not sync twice.
@@ -118,7 +122,7 @@ fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
             });
 
             if howto & RB_TIMEBAD == 0 {
-                let _ = unported!("resettodr");
+                resettodr();
             } else {
                 printf(format_args!("WARNING: not updating battery clock\n"));
             }
