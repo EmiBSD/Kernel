@@ -90,8 +90,12 @@
 //!   active device interrupt: a non-`MPSAFE` handler there waiting for the kernel lock that a
 //!   CPU in ddb holds never takes `ARM_IPI_DDB`, and `machine ddbcpu 0` waits for ever
 //!   (`sysctl ddb.trigger=1` on CPU1, `machine startcpu 0`, `machine ddbcpu 0`: 0 of 17
-//!   boots passed before, 15 of 15 with the write; real OpenBSD 8.0 GENERIC.MP#120 arm64
-//!   hangs in the same `startcpu` and `ddbcpu` sequence at its first attempt).
+//!   boots passed before, 15 of 15 with the write). The binary point is the blocker only
+//!   once the dispatch's tail runs its soft interrupts unmasked (U16, above), as here: real
+//!   OpenBSD 8.0 GENERIC.MP#120 arm64 hangs in the same `startcpu` and `ddbcpu` sequence
+//!   earlier, at U16's masked tail (CPU0 in `_kernel_lock` with every interrupt masked,
+//!   under `softintr_dispatch`, `arm_do_pending_intr` and `ampintc_irq_handler`), and its C
+//!   never writes `ICPBPR` either.
 //!
 //! ## Redesign
 //! - `struct ampintc_softc` (the simplebus softc first, the bus tag and two handles, the
