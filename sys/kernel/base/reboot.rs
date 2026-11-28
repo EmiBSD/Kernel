@@ -45,6 +45,42 @@
  *
  *	@(#)kern_xxx.c	8.2 (Berkeley) 11/14/93
  */
+
+/*-
+ * Copyright (c) 1982, 1988, 1991, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ * (c) UNIX System Laboratories, Inc.
+ * All or some portions of this file are derived from material licensed
+ * to the University of California by American Telephone and Telegraph
+ * Co. or Unix System Laboratories, Inc. and are reproduced herein with
+ * the permission of UNIX System Laboratories, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)systm.h	8.4 (Berkeley) 2/23/94
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -52,7 +88,9 @@
 //! (`reboot(2)`, `panic(9)`, ddb's `boot` commands).
 //!
 //! Upstream: sys/kern/kern_xxx.c @ 3ce1f3f79392
+//! Upstream: sys/sys/systm.h @ 3ce1f3f79392
 //! LZ: sys/kern/kern_xxx.rs@3c62ede68802
+//! LZ: sys/sys/systm.rs@e8249449d905
 //!
 //! [`sys_reboot`] (`reboot(2)`: its `suser`, the secondary CPUs' stop, then `reboot`) is
 //! here since N4.8's a6, generic over the process glue; `powerbutton_event` and
@@ -77,9 +115,15 @@
 //!   them from the kernel and `bsd`'s arm64 `boot()` reads them (LZ's two `StaticCell`s of
 //!   `machdep.rs`, written through `machine::fdt`'s `Fdt::set_cpuresetfn`/`set_powerdownfn`,
 //!   and their four `unsafe`). The last assignment wins, as the C's.
+//! - N7.boot9: `cold` and `boothowto` ([`COLD`], [`BOOTHOWTO`]: LZ's statics of `bsd`'s
+//!   `sys/systm.rs` and `kern/init_main.rs`, which re-export them under their old paths for
+//!   their 25 and 10 readers) are the kernel's, beside `rebooting`: its `boot(9)` writes
+//!   both, and the C defines them in the machine-independent and machine files the kernel
+//!   now holds (`cold` is arm64's `machdep.c`'s and amd64's `autoconf.c`'s, so its home is
+//!   machine-independent).
 
 use core::convert::Infallible;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use hal::bridges::AlreadyRegistered;
 use hal::cpu::intr::IPL_HIGH;
@@ -96,6 +140,17 @@ use crate::time::stop_periodic_resettodr;
 /// `rebooting`: set once the system started to go down, for the code that must not sleep
 /// any more.
 pub static REBOOTING: AtomicBool = AtomicBool::new(false);
+
+/// `cold`: if set, still working on cold-start (`int cold = 1`, arm64's `machdep.c` and
+/// amd64's `autoconf.c`): `cpu_configure` clears it once the devices are attached and
+/// interrupts can be taken, and `boot(9)` sets it again on the way down, so the drivers
+/// poll.
+pub static COLD: AtomicBool = AtomicBool::new(true);
+
+/// `boothowto` (`init_main.c`): the `RB_*` flags (`<sys/reboot.h>`) the boot loader passed,
+/// and the way down's once `boot(9)` stored them (sd(4)'s power-down reads `RB_POWERDOWN`
+/// there).
+pub static BOOTHOWTO: AtomicI32 = AtomicI32::new(0);
 
 /// The machine's `boot(9)`, registered once.
 static MACHINE_BOOT: OnceStatic<&'static dyn MachineBoot> = OnceStatic::new();

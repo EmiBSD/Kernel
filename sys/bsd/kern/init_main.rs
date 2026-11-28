@@ -182,8 +182,10 @@ pub const COPYRIGHT: &str = "Copyright (c) 1982, 1986, 1989, 1991, 1993\n\
 \tThe Regents of the University of California.  All rights reserved.\n\
 Copyright (c) 1995-2026 OpenBSD. All rights reserved.  https://www.OpenBSD.org\n";
 
-/// `boothowto`: the `RB_*` flags the bootloader passed (`sys/sys/reboot.rs`).
-pub static BOOTHOWTO: AtomicI32 = AtomicI32::new(0);
+/// `boothowto`: the `RB_*` flags the bootloader passed (`sys/sys/reboot.rs`): the kernel's
+/// since N7.boot9 (its `boot(9)` stores the flags of the way down), under its `bsd` path for
+/// `bsd`'s readers (scaffolding until N9).
+pub use kernel::base::reboot::BOOTHOWTO;
 /// `db_active`: running currently inside `ddb(4)`.
 pub static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// `ncpus`: number of CPUs running the kernel.

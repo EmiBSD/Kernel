@@ -320,6 +320,7 @@ Locations are on `main` at the commit that last edited this file.
 | What | Where | Why | Removed by |
 |---|---|---|---|
 | `ExitStatus`'s `bsd` path, a re-export of `hal::cpu::qemu::ExitStatus` | `sys/bsd/machine/cpu.rs:57` | `bsd`'s `machine::Exit` trait, its init's and boot entry's exits and amd64's frozen `qemu.rs` name the outcome by its `machine` path; the type is `hal`'s, which the kernel's `boot(9)` names | N9 (with `bsd`), amd64's at N10 |
+| `COLD`'s and `BOOTHOWTO`'s `bsd` paths, re-exports of `kernel::base::reboot::{COLD, BOOTHOWTO}` | `sys/bsd/sys/systm.rs:95`, `sys/bsd/kern/init_main.rs:188` | 25 `bsd` files (4 of them amd64's, frozen) read or write `cold`, and 10 `boothowto`, by LZ's paths; the kernel's `boot(9)` writes both | N9 (with `bsd`), amd64's at N10 |
 
 ## Arriving
 
