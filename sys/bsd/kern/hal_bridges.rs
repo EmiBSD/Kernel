@@ -400,16 +400,20 @@ impl kernel::time::clock::ClockHardware for BsdClockHardware {
 #[cfg(bsd_machine_clock)]
 static BSD_CLOCK_HARDWARE: BsdClockHardware = BsdClockHardware;
 
-/// The machine's `boot(9)` (`crate::machine::cpu::boot`: machdep's, which syncs the file
-/// systems and suspends the devices first), for `kernel::base::reboot::reboot`.
+/// The machine's `boot(9)` where it is still machdep's (`crate::machine::cpu::boot`:
+/// amd64's until N10, and the host's double), for `kernel::base::reboot::reboot`. arm64's is
+/// the kernel's (`kernel::base::boot`, N7.boot9), which `reboot` calls directly there.
+#[cfg(bsd_machine_boot)]
 struct BsdMachineBoot;
 
+#[cfg(bsd_machine_boot)]
 impl kernel::base::reboot::MachineBoot for BsdMachineBoot {
     fn boot(&self, howto: i32) -> ! {
         crate::machine::cpu::boot(howto)
     }
 }
 
+#[cfg(bsd_machine_boot)]
 static BSD_MACHINE_BOOT: BsdMachineBoot = BsdMachineBoot;
 
 /// Whether `hal`'s `TlbCpus` slot holds `bsd`'s CPUs (amd64's processors are started only
@@ -469,6 +473,8 @@ pub fn hal_bridges_register() {
     if !<crate::machine::Machine as crate::machine::Cpu>::KERNEL_CLOCK {
         let _ = kernel::time::clock::install_clock_hardware(&BSD_CLOCK_HARDWARE);
     }
+    // N7.boot9: boot(9) is the kernel's on arm64, which compiles no MachineBoot.
+    #[cfg(bsd_machine_boot)]
     let _ = kernel::base::reboot::install_machine_boot(&BSD_MACHINE_BOOT);
     // N5.2: the device switch (machine::conf's cdevsw[] and bdevsw[]) for the kernel's
     // special files, before the first device vnode (cdevvp of the console, the root's bdevvp).

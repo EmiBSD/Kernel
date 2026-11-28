@@ -94,10 +94,14 @@ fn date_string(epoch: i64) -> String {
 ///   (arm64's agtimer(4) since N7.2b2b): the `bsd` side of the `ClockHardware` and
 ///   `Timecounter` bridges (`kern/hal_bridges.rs`'s `BsdClockHardware`, `kern/kern_tc.rs`'s
 ///   drivers' path, `sys/timetc.rs`'s `TcEntry` link and trait implementation), N7's U14a.
+/// - `bsd_machine_boot`: the machine's `boot(9)` is `bsd`'s machdep (amd64's until N10), not
+///   the kernel's (arm64's `kernel::base::boot` since N7.boot9): the `bsd` side of the
+///   `MachineBoot` bridge (`kern/hal_bridges.rs`'s `BsdMachineBoot` and its registration).
 const ARCH_OPTIONS: &[(Option<&str>, &str, &[&str])] = &[
     (Some("ntfs"), "option_ntfs", &["amd64"]),
     (None, "acpi_x86_timers", &["amd64"]),
     (None, "bsd_machine_clock", &["amd64"]),
+    (None, "bsd_machine_boot", &["amd64"]),
 ];
 
 /// The machine interfaces only some architectures have, and the drivers written against

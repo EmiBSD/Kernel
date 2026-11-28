@@ -1,0 +1,210 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Copyright (c) 2014 Patrick Wildt <patrick@blueri.se>
+ * Copyright (c) 2021 Mark Kettenis <kettenis@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! `boot(9)` on arm64: how the system goes down once `reboot()` (or ddb's `boot reboot`)
+//! asked it to: the file systems synced once, then a power-off, a halt or a reset as `howto`
+//! (`<sys/reboot.h>`'s `RB_*`) says, by psci(4)'s functions in the kernel's two slots
+//! (`kernel::base::reboot::{powerdownfn, cpuresetfn}`).
+//!
+//! Upstream: sys/arch/arm64/arm64/machdep.c @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/arm64/machdep.rs@e8249449d905
+//!
+//! The C's two labels are two functions: [`boot`]'s steps up to `haltsys`'s
+//! `config_suspend_all` are `go_down`, `haltsys` from the halt message on is `haltsys`, and
+//! `doreset` is `doreset`; `RB_RESET` jumps to the last, a cold system to the second's start.
+//! amd64's `boot()` is N10's and goes beside this one under its own `cfg`: the C writes two
+//! functions (amd64's has an ACPI S5 prologue, a halt IPI, `acpi_powerdown`, `cnpollc` and
+//! `cpu_reset`), not one skeleton with hooks.
+//!
+//! ## Deviations
+//! - Under feature `qemu`, the wait for a key after "The operating system has halted" is the
+//!   emulator's exit with the failure status (`hal::cpu::qemu::exit`), which `xtask smoke`
+//!   checks after a panic (LZ's, kept).
+//! - With no thread on the CPU, which the C cannot have there (`reboot`'s `KASSERT` covers it
+//!   only under `diagnostic`), the sync is skipped (LZ's, kept).
+//! - `resettodr`, `if_downall`, `uvm_shutdown`, `dumpsys` and `config_suspend_all` are
+//!   reported as unported when reached, and the spl is not raised (LZ's, carried as they are
+//!   while the module moves).
+//!
+//! ## Redesign
+//! - N7.boot9: LZ's `boot()` of `bsd`'s `arch/arm64/arm64/machdep.rs` (reached through the
+//!   `MachineBoot` bridge since N4.8a) is the kernel's, generic over the process glue for
+//!   `vfs_shutdown(curproc)` (`G::with_curproc`); `reboot` calls it directly on the arm64
+//!   target, and the bridge is compiled for amd64 and the host only. `waittime` moves with
+//!   it ([`WAITTIME`]); `cold` and `boothowto` are `kernel::base::reboot`'s.
+//! - `doreset` ends in the C's `for (;;) continue;` where LZ parked the CPU with `bsd`'s
+//!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
+
+use core::sync::atomic::{AtomicI32, Ordering};
+
+use hal::cpu::intr::SplGuard;
+use sysdefs::proc::reboot::{
+    RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
+};
+
+use super::prf::{printf, unported};
+use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
+use crate::fs::subr::vfs_shutdown;
+use crate::proc::ProcGlue;
+use crate::time::clock::delay;
+
+/// `waittime`: below zero until the file systems were synced on the way down, so a `boot`
+/// entered again (a panic inside the sync) does not sync twice.
+static WAITTIME: AtomicI32 = AtomicI32::new(-1);
+
+/// `boot(9)`: halts, powers off or resets the machine as `howto` says. Never returns.
+pub fn boot<G: ProcGlue>(howto: i32) -> ! {
+    if howto & RB_RESET != 0 {
+        doreset()
+    }
+    // The spl the way down raised, if it did, is never lowered: the guard lives in this
+    // frame, which does not return.
+    let (howto, _spl) = go_down::<G>(howto);
+    haltsys(howto)
+}
+
+/// `boot` from its start to `haltsys`'s `config_suspend_all` included: on a cold system only
+/// `RB_HALT` (unless the user asked) and the devices' power-down; otherwise the flags kept,
+/// the sync once, the clock chip, the interfaces, SMR, the spl, `cold` and the dump first.
+/// The `howto` to end with, and the raised spl's guard for the caller to keep.
+fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
+    let mut howto = howto;
+    let spl = if COLD.load(Ordering::Relaxed) {
+        if howto & RB_USERREQ == 0 {
+            howto |= RB_HALT;
+        }
+        None
+    } else {
+        BOOTHOWTO.store(howto, Ordering::Relaxed);
+        if howto & RB_NOSYNC == 0 && WAITTIME.load(Ordering::Relaxed) < 0 {
+            WAITTIME.store(0, Ordering::Relaxed);
+            G::with_curproc(|p| {
+                if let Some(p) = p {
+                    vfs_shutdown(p);
+                }
+            });
+
+            if howto & RB_TIMEBAD == 0 {
+                let _ = unported!("resettodr");
+            } else {
+                printf(format_args!("WARNING: not updating battery clock\n"));
+            }
+        }
+        let _ = unported!("if_downall");
+
+        let _ = unported!("uvm_shutdown");
+        COLD.store(true, Ordering::Relaxed);
+
+        if howto & RB_DUMP != 0 {
+            let _ = unported!("dumpsys");
+        }
+        None
+    };
+
+    // haltsys:
+    let _ = unported!("config_suspend_all (DVACT_POWERDOWN)");
+    (howto, spl)
+}
+
+/// `haltsys`, from the halt on: with `RB_HALT` the power-off `RB_POWERDOWN` asks for, then
+/// the halt message and a key; then `doreset`.
+fn haltsys(howto: i32) -> ! {
+    if howto & RB_HALT != 0 {
+        if howto & RB_POWERDOWN != 0 {
+            printf(format_args!("\nAttempting to power down...\n"));
+            delay(500_000);
+            if let Some(powerdown) = powerdownfn() {
+                powerdown();
+            }
+        }
+
+        printf(format_args!("\n"));
+        printf(format_args!("The operating system has halted.\n"));
+        printf(format_args!("Please press any key to reboot.\n\n"));
+        #[cfg(feature = "qemu")]
+        {
+            hal::cpu::qemu::exit(hal::cpu::qemu::ExitStatus::Failure)
+        }
+        #[cfg(not(feature = "qemu"))]
+        {
+            let _ = hal::cons::cngetc();
+        }
+    }
+    doreset()
+}
+
+/// `doreset`: the machine's reset, then, if it returned, a spin for ever.
+fn doreset() -> ! {
+    printf(format_args!("rebooting...\n"));
+    delay(500_000);
+    if let Some(cpureset) = cpuresetfn() {
+        cpureset();
+    }
+    printf(format_args!("reboot failed; spinning\n"));
+    loop {
+        core::hint::spin_loop();
+    }
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    // `boot` itself never returns and ends in the process-wide reset slot: its steps before
+    // the end (`go_down`) are tested here; the warm order (sync, clock chip, interfaces, SMR,
+    // spl) is read against machdep.c:408-463 and run by the smokes.
+
+    use super::*;
+    use crate::fs::testfs::TestGlue;
+
+    /// A cold system (`cold` is still set in the kernel's test process: nothing clears it)
+    /// goes straight to `haltsys` (machdep.c:413-416): `RB_HALT` added unless the user asked,
+    /// `boothowto` and `waittime` untouched, no spl raised.
+    #[test]
+    fn a_cold_system_halts_unless_the_user_asked_and_keeps_its_flags() {
+        assert!(COLD.load(Ordering::Relaxed));
+        let howto_before = BOOTHOWTO.load(Ordering::Relaxed);
+        let (howto, spl) = go_down::<TestGlue>(RB_DUMP);
+        assert_eq!(howto, RB_DUMP | RB_HALT);
+        assert!(spl.is_none());
+        let (howto, spl) = go_down::<TestGlue>(RB_USERREQ);
+        assert_eq!(howto, RB_USERREQ);
+        assert!(spl.is_none());
+        assert_eq!(BOOTHOWTO.load(Ordering::Relaxed), howto_before);
+        assert_eq!(WAITTIME.load(Ordering::Relaxed), -1);
+    }
+}
+/* </TESTS> */

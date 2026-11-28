@@ -322,6 +322,9 @@ Locations are on `main` at the commit that last edited this file.
 |---|---|---|---|
 | `ExitStatus`'s `bsd` path, a re-export of `hal::cpu::qemu::ExitStatus` | `sys/bsd/machine/cpu.rs:57` | `bsd`'s `machine::Exit` trait, its init's and boot entry's exits and amd64's frozen `qemu.rs` name the outcome by its `machine` path; the type is `hal`'s, which the kernel's `boot(9)` names | N9 (with `bsd`), amd64's at N10 |
 | `COLD`'s and `BOOTHOWTO`'s `bsd` paths, re-exports of `kernel::base::reboot::{COLD, BOOTHOWTO}` | `sys/bsd/sys/systm.rs:95`, `sys/bsd/kern/init_main.rs:188` | 25 `bsd` files (4 of them amd64's, frozen) read or write `cold`, and 10 `boothowto`, by LZ's paths; the kernel's `boot(9)` writes both | N9 (with `bsd`), amd64's at N10 |
+| arm64's `Machine::boot`, a forward to `kernel::base::boot::boot::<BsdProcGlue>` | `sys/bsd/arch/arm64/mod.rs:104` | ddb's `boot reboot` calls `machine::cpu::boot` directly, as the C's `db_boot_reboot_cmd` calls `boot()`; ddb is `bsd`'s | N9 (with ddb) |
+| `BsdMachineBoot` and its registration under `bsd_machine_boot` (`sys/bsd/build.rs`'s `ARCH_OPTIONS`, amd64 and the host), and the kernel's `MachineBoot` items under `not(all(target_os = "none", target_arch = "aarch64"))` | `sys/bsd/kern/hal_bridges.rs:407`, `sys/kernel/base/reboot.rs` | amd64's `boot()` is still `bsd`'s machdep (frozen), and a host test's kernel panic must still end through the host's `Machine::boot` | N10 (the `MachineBoot` row of `bridges.toml`) |
+| `ConfigGlue::boothowto{,_or}`, now a hop back to the kernel's own `BOOTHOWTO` through `bsd`'s re-export | `sys/kernel/dev/autoconf.rs:217`, `:230` | the autoconf tests give each machine double its own `boothowto`; one process-wide static would couple them | with `ConfigGlue` (N9.1) |
 
 ## Arriving
 

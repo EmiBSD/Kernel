@@ -201,15 +201,18 @@ trait = "ClockHardware"
 for = ["sys/kernel/time/clock.rs"]
 paid_by = "N10"
 
-# bsd: the machine's boot(9) (machdep's: vfs_shutdown, config_suspend_all, the halt or reset),
-# implemented by sys/kern/hal_bridges.rs (BsdMachineBoot), for kernel::base::reboot::reboot.
-# N9 (U14, N7.2b2): arm64's boot() is machdep.rs's, N9's file; psci(4) only fills the reset and
-# power-off slots, the kernel's since N7.2b2a (kernel::base::reboot::set_cpuresetfn).
+# bsd: the machine's boot(9) (machdep's: the sync, the devices' power-down, the halt, power-off
+# or reset), implemented by sys/bsd/kern/hal_bridges.rs (BsdMachineBoot), for
+# kernel::base::reboot::reboot. N10 (U21, N7): arm64 paid at N7.boot9 (its boot() is the
+# kernel's, kernel::base::boot, which reboot calls directly on the arm64 target, where neither
+# the trait nor an implementer is compiled: BsdMachineBoot and its registration are under
+# sys/bsd/build.rs's bsd_machine_boot, amd64 and the host); amd64's boot()
+# (sys/bsd/arch/amd64/amd64/machdep.rs) and the host's double keep it until N10.
 # kernel::base::reboot::MachineBoot
 [[bridge]]
 trait = "MachineBoot"
 for = ["sys/kernel/base/reboot.rs"]
-paid_by = "N9"
+paid_by = "N10"
 
 # bsd: the hardware timecounters: the drivers' struct timecounter (sys/sys/timetc.rs:
 # acpitimer, acpihpet; agtimer(4)'s AgtimerTc until N7.2b2b), received by
