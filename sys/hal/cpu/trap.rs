@@ -163,6 +163,56 @@ pub fn cpu_halt() {
     }
 }
 
+/// A fault inside a [`call_recoverable`] call: its address (`FAR_EL1`) and whether it was an
+/// instruction fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Faulted {
+    /// The faulting address.
+    pub far: u64,
+    /// An instruction fetch (`execute`), else a data access.
+    pub exe: bool,
+}
+
+impl Faulted {
+    /// The line the C's `kdata_abort` prints, through `fault()`, before its debugger recovers a
+    /// fault at a user address (`attempt to %s user address 0x%llx from EL1`), for a
+    /// recovered fault at a user address; nothing for one at a kernel address, which the C
+    /// does not recover (it panics).
+    pub fn report(&self) {
+        if self.far >> 63 == 0 {
+            crate::prf::printf(format_args!(
+                "attempt to {} user address 0x{:x} from EL1\n",
+                if self.exe { "execute" } else { "access" },
+                self.far
+            ));
+        }
+    }
+}
+
+/// ddb's `call` (U28, the user's option B of 2026-11-28): the function at `fn_va` called
+/// with `args` (ten `long`s, as the C's `db_fncall`), its result; a fault in it ends the call
+/// with [`Faulted`] instead of a panic (the machine's checkpoint and the running thread's
+/// `pcb_onfault`, the trap's recovery). The C's ddb recovers the same faults through
+/// `db_recover`'s `longjmp` from its trap entry; here only the called function's frames are
+/// abandoned, never the debugger's. The address is the debugger's operator's: ddb trusts
+/// them, as the C. The recovery is the trap's, at `ci_idepth == 0` only, as the C's
+/// `kdata_abort`.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+pub fn call_recoverable(fn_va: usize, args: [u64; 10]) -> Result<u64, Faulted> {
+    crate::arch::current::trap::call_recoverable(fn_va, &args)
+}
+
+/// [`call_recoverable`] of the host double: a host thread cannot call a kernel address, so
+/// the call faults at once at `fn_va`.
+#[cfg(not(target_os = "none"))]
+pub fn call_recoverable(fn_va: usize, args: [u64; 10]) -> Result<u64, Faulted> {
+    let _ = args;
+    Err(Faulted {
+        far: fn_va as u64,
+        exe: true,
+    })
+}
+
 /// Per CPU, 1 while the debugger IPI's entry ([`db_enter`]) runs on it: its trap is the
 /// IPI's, which [`take_ipi_entry`] reads (and clears). Its invariant: no other trap on that
 /// CPU comes between the store and `db_ktrap`'s take. `do_el1h_sync` turns the interrupts on
@@ -341,6 +391,34 @@ mod tests {
         // The mark does not outlive the entry.
         ipi_entry(|| {});
         assert!(!take_ipi_entry());
+    }
+
+    /// U28: the host double cannot call a kernel address, so its recoverable call faults at
+    /// once, at the address it was given, as an instruction fetch; the report of a kernel
+    /// address prints nothing (the C does not recover one), of a user one the trap's line.
+    #[test]
+    fn the_host_double_s_recoverable_call_faults_at_its_address() {
+        let r = call_recoverable(0x8, [0; 10]);
+        assert_eq!(
+            r,
+            Err(Faulted {
+                far: 0x8,
+                exe: true
+            })
+        );
+        let k = call_recoverable(0xffff_0000_0000_1000, [1; 10]);
+        assert_eq!(k.map_err(|f| f.far), Err(0xffff_0000_0000_1000));
+        // The report reaches the console double without panicking either way.
+        Faulted {
+            far: 0x8,
+            exe: true,
+        }
+        .report();
+        Faulted {
+            far: 0xffff_0000_0000_1000,
+            exe: false,
+        }
+        .report();
     }
 
     /// `setregs`' writes land in the running thread's frame (the host double's registers).

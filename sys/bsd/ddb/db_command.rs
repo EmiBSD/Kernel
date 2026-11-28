@@ -84,6 +84,19 @@
 //! run commands end the loop.
 //!
 //! ## Deviations
+//! - U28 (the user, 2026-11-28, option B): `call` (`db_fncall`) runs its function through
+//!   `hal::cpu::trap::call_recoverable`, so a fault in it prints what the C prints (the trap's
+//!   `attempt to execute user address 0x8 from EL1` for a user address, then `Faulted in
+//!   DDB; continuing...`) and returns to this level's prompt, with the session as it was;
+//!   LZ panicked there. The C recovers through `db_recover`'s `longjmp` out of its trap entry
+//!   (ddb/db_command.c:729-731, :753-760; arm64 db_interface.c:142-144), which abandons
+//!   the debugger's own frames too; here only the called function's are abandoned. A fault
+//!   at a kernel address, which the C does not recover (it panics), comes back too, with the
+//!   second line only. The C's `fault()` claims `panicstr` for the first line; this does
+//!   not. The recovery is the trap's at `ci_idepth == 0` only, as the C's (a session on a CPU
+//!   stopped by an IPI still panics on a faulting `call`). Faults in other commands are not
+//!   recovered: `x` and `w` do not read memory (`db_get_value`/`db_put_value` not ported),
+//!   and `trace ADDR` reads through a copy that cannot fault (arm64's `db_trace`).
 //! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock not held" when ddb was
 //!   entered on a CPU that does not hold the kernel lock (the tid hash opens only through
 //!   the lock's reader).
@@ -937,7 +950,8 @@ pub fn db_error(s: Option<&str>) -> DbError {
     DbError
 }
 
-/// The type `db_fncall` calls a function as: ten `long` arguments, a `long` result.
+/// The type `db_fncall` calls a function as: ten `long` arguments, a `long` result (what
+/// `hal::cpu::trap::call_recoverable` calls the operator's address as).
 type DbFncallFn = extern "C" fn(
     DbExpr,
     DbExpr,
@@ -995,13 +1009,16 @@ fn db_fncall(_addr: DbExpr, _have_addr: bool, _count: DbExpr, _modif: &[u8]) -> 
     }
     db_skip_to_eol()?;
 
-    // SAFETY: the debugger's user names a kernel function taking up to ten `long`s, as in C;
-    // ddb trusts its operator. The address is not 0 (checked above), so it is a valid
-    // function pointer value.
-    let func = unsafe { core::mem::transmute::<usize, DbFncallFn>(fn_addr as usize) };
-    let retval = func(
-        args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9],
-    );
+    // The function of ten `long`s at the operator's address, as the C; a fault in it comes
+    // back here (U28, see the module's deviations).
+    let words: [u64; 10] = core::array::from_fn(|i| args[i] as u64);
+    let retval = match hal::cpu::trap::call_recoverable(fn_addr as usize, words) {
+        Ok(v) => v as DbExpr,
+        Err(f) => {
+            f.report();
+            return Err(db_error(Some("Faulted in DDB; continuing...\n")));
+        }
+    };
     let mut tmpfmt = [0u8; DB_FORMAT_BUF_SIZE];
     db_printf(format_args!(
         "{}\n",
@@ -1217,6 +1234,9 @@ pub fn db_print_loc_and_inst(loc: DbAddr) {
     db_printf(format_args!("{loc:#x}\n"));
     let _ = unported!("db_print_loc_and_inst (db_examine.c: symbols, disassembler)");
 }
+// The address `call` hands `hal::cpu::trap::call_recoverable` is a pointer to a function of
+// `DbFncallFn`'s type: one machine word, as the address it is typed as.
+const _: () = assert!(size_of::<DbFncallFn>() == size_of::<usize>());
 /* </CODE> */
 
 /* <TESTS> */

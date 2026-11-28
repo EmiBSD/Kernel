@@ -2884,7 +2884,8 @@ adapted_by = ["sys/lib/libz/base/zlib.rs", "sys/lib/libz/inflate/inflate.rs", "s
 rust = "sys/bsd/ddb/db_command.rs"
 lz = ["sys/ddb/db_command.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/meter.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/thread.rs", "sys/kernel/base/log.rs", "sys/kernel/fs/nfs/nfs_debug.rs"]
+adapted_by = ["sys/kernel/vm/meter.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/thread.rs", "sys/kernel/base/log.rs", "sys/kernel/fs/nfs/nfs_debug.rs", "sys/hal/arch/arm64/trap.rs"]
+notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::call_recoverable (its transmute and unsafe gone), a fault in the called function printing the C's lines and returning to the prompt (LZ panicked)"
 license = "Mach notice"
 
 [[module]]

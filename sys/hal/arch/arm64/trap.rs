@@ -122,6 +122,16 @@
 //!   loop to stay in, and returning would re-execute the faulting instruction (LZ's).
 //! - `kdata_abort`'s unprivileged access with no thread running uses the kernel map where the
 //!   C dereferences `p` (the trap handler's choice, `hal::cpu::trap::FaultSource::KernelUser`).
+//! - U28 (the user, 2026-11-28, option B): ddb's `call` runs its function through
+//!   [`call_recoverable`], a checkpoint and the running thread's `pcb_onfault`, so a fault in
+//!   the called function comes back to the command loop (`hal::cpu::trap::call_recoverable`'s
+//!   deviation). The recovery is `kdata_abort`'s, which honours `pcb_onfault` only at
+//!   `ci_idepth == 0`, as the C (`reference/openbsd-src/sys/arch/arm64/arm64/trap.c:209`): a
+//!   session entered from an interrupt (a CPU stopped by `ARM_IPI_DDB`, then given ddb) still
+//!   panics on a faulting `call`. The debugger runs with no recovery armed: `do_el1h_sync`
+//!   takes the running thread's `pcb_onfault` away around the debugger's trap entry (a
+//!   breakpoint, a watchpoint, a step) and gives it back after, so a ddb level entered from a
+//!   called function never resumes at that call's fault target.
 //!
 //! ## Redesign
 //! - N4.8b: from `bsd` into `hal`. LZ called `uvm_fault`, `trapsignal`, `userret`, ... by
@@ -166,9 +176,10 @@
 //!   held, to the kernel's `MAP_STACK` check: a user fault borrows the frame once instead of
 //!   twice, a system call not at all here (kept by `entry`'s `SyncTrap` calls).
 
+use core::arch::global_asm;
 use core::fmt;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, compiler_fence};
 
 use super::cpu::intr_enable;
 use super::include::armreg::{
@@ -179,8 +190,9 @@ use super::include::armreg::{
 use super::include::frame::Trapframe;
 use super::switch::with_curpcb;
 use crate::assert::hal_panic;
-use crate::cpu::trap::FaultSource;
+use crate::cpu::trap::{FaultSource, Faulted};
 use crate::cpu::{MAXCPUS, cpu_number, curcpu};
+use crate::sync::percpu::PerCpu;
 use crate::vm::param::trunc_page;
 use crate::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
@@ -399,6 +411,10 @@ fn kdata_abort(frame: &mut Trapframe, esr: u64, far: u64, exe: bool) {
     if error.is_err() {
         let onfault = pcb_onfault();
         if curcpu().idepth() == 0 && onfault != 0 {
+            // What a recoverable call reports (`call_recoverable`); a copy's recovery never
+            // reads it.
+            RECOVERED_FAR.get().store(far, Ordering::Relaxed);
+            RECOVERED_EXE.get().store(u32::from(exe), Ordering::Relaxed);
             frame.tf_elr = onfault as Register;
             return;
         }
@@ -441,7 +457,15 @@ pub(crate) extern "C" fn do_el1h_sync(frame: &mut Trapframe) {
             false
         }
         EXCP_BRK | EXCP_WATCHPT_EL1 | EXCP_SOFTSTP_EL1 => {
-            if crate::cpu::trap::debugger_ktrap(exception as i32, frame).is_none() {
+            // The debugger runs with no recovery armed (the module's deviations).
+            let onfault = with_curpcb(|pcb| pcb.map_or(0, |pcb| pcb.pcb_onfault.replace(0)));
+            let handled = crate::cpu::trap::debugger_ktrap(exception as i32, frame);
+            with_curpcb(|pcb| {
+                if let Some(pcb) = pcb {
+                    pcb.pcb_onfault.set(onfault);
+                }
+            });
+            if handled.is_none() {
                 hal_panic(format_args!("No debugger in kernel"));
             }
             // Step over permanent breakpoints.
@@ -530,6 +554,156 @@ pub(crate) extern "C" fn arm_cpu_irq(frame: &mut Trapframe) {
 /// `arm_cpu_fiq` from `handle_el1h_fiq`.
 pub(crate) extern "C" fn arm_cpu_fiq(frame: &mut Trapframe) {
     fiq(frame);
+}
+
+/// Per CPU, the address of the last fault `kdata_abort` recovered through `pcb_onfault`
+/// (`call_recoverable` reports it).
+static RECOVERED_FAR: PerCpu<AtomicU64> = PerCpu::new();
+/// Per CPU, 1 when that fault was an instruction fetch.
+static RECOVERED_EXE: PerCpu<AtomicU32> = PerCpu::new();
+
+/// What the trampoline returns: the function's result, and whether its fault target cut it
+/// short.
+#[repr(C)]
+struct DbCallResult {
+    /// The function's `x0` (0 when it faulted).
+    value: u64,
+    /// 1 when the call faulted.
+    faulted: u64,
+}
+
+// hal_db_call(fn, args, onfault): a checkpoint of x19-x30 and sp in its own frame, linked into
+// .Lhal_db_slot (the previous link kept in the frame, so calls nest), then (when `onfault`,
+// the running pcb's `pcb_onfault`, is not null) the fault target stored there, and
+// `fn(args[0], .., args[9])` called (eight arguments in x0-x7, two on the stack); returns
+// { value, 0 } with the link put back. The fault target, reached through the trap's
+// `pcb_onfault` recovery, reloads the checkpoint the link names, puts the link back and returns
+// { 0, 1 } from hal_db_call.
+global_asm!(
+    ".pushsection .bss.hal_db_slot, \"aw\", %nobits",
+    ".balign 8",
+    ".Lhal_db_slot:",
+    ".zero 8",
+    ".popsection",
+    ".text",
+    ".balign 4",
+    ".global hal_db_call",
+    ".type hal_db_call, %function",
+    "hal_db_call:",
+    "    sub sp, sp, #112",
+    "    stp x19, x20, [sp, #0]",
+    "    stp x21, x22, [sp, #16]",
+    "    stp x23, x24, [sp, #32]",
+    "    stp x25, x26, [sp, #48]",
+    "    stp x27, x28, [sp, #64]",
+    "    stp x29, x30, [sp, #80]",
+    "    add x29, sp, #80",
+    "    adrp x9, .Lhal_db_slot",
+    "    add x9, x9, :lo12:.Lhal_db_slot",
+    "    ldr x10, [x9]",
+    "    str x10, [sp, #96]",
+    "    mov x10, sp",
+    "    str x10, [x9]",
+    "    cbz x2, 1f",
+    "    adr x10, .Lhal_db_fault",
+    "    str x10, [x2]",
+    "1:",
+    "    mov x16, x0",
+    "    mov x17, x1",
+    "    ldp x10, x11, [x17, #64]",
+    "    stp x10, x11, [sp, #-16]!",
+    "    ldp x0, x1, [x17, #0]",
+    "    ldp x2, x3, [x17, #16]",
+    "    ldp x4, x5, [x17, #32]",
+    "    ldp x6, x7, [x17, #48]",
+    "    blr x16",
+    "    add sp, sp, #16",
+    "    mov x1, #0",
+    "    b 2f",
+    ".Lhal_db_fault:",
+    "    adrp x9, .Lhal_db_slot",
+    "    add x9, x9, :lo12:.Lhal_db_slot",
+    "    ldr x10, [x9]",
+    "    mov sp, x10",
+    "    mov x0, #0",
+    "    mov x1, #1",
+    "2:",
+    "    adrp x9, .Lhal_db_slot",
+    "    add x9, x9, :lo12:.Lhal_db_slot",
+    "    ldr x10, [sp, #96]",
+    "    str x10, [x9]",
+    "    ldp x19, x20, [sp, #0]",
+    "    ldp x21, x22, [sp, #16]",
+    "    ldp x23, x24, [sp, #32]",
+    "    ldp x25, x26, [sp, #48]",
+    "    ldp x27, x28, [sp, #64]",
+    "    ldp x29, x30, [sp, #80]",
+    "    add sp, sp, #112",
+    "    ret",
+    ".size hal_db_call, . - hal_db_call",
+);
+
+// SAFETY: the item names this file's routine above, `hal_db_call`, by its symbol, with the
+// AAPCS64 prototype it keeps: three arguments in x0-x2 (`fn_va`, `args`, `onfault`), the
+// two-word result in x0/x1 (`DbCallResult`, 16 bytes of two integers). On both of its paths
+// out (the function's return, and the fault target reached through the trap's `pcb_onfault`
+// recovery) it hands back x19-x30 and sp as it found them: both reload them from the 112-byte
+// frame it pushed on entry (the fault path finds that frame through `.Lhal_db_slot`, which
+// names the innermost live call's frame: each call links its frame there on entry and puts
+// the previous link back on both paths out), and pop it. d8-d15, callee-saved in the C
+// convention, are not saved: the kernel is softfloat and keeps nothing in the FP/SIMD
+// registers across a call. The caller-saved registers are dead across the call, as an
+// `extern "C"` call says. The call site states what its arguments must be.
+unsafe extern "C" {
+    /// The trampoline above: `fn_va(args[0], .., args[9])` with the checkpoint taken and
+    /// `onfault` armed.
+    fn hal_db_call(fn_va: u64, args: *const u64, onfault: *mut usize) -> DbCallResult;
+}
+
+/// ddb's `call`: the function at `fn_va` called with `args` (ten `long`s, as the C's
+/// `db_fncall`), its `x0` returned; a fault in it that `kdata_abort` recovers (`pcb_onfault`,
+/// at `ci_idepth == 0`) ends the call with [`Faulted`] instead of a panic. The running
+/// thread's previous `pcb_onfault` is put back on both paths.
+pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Faulted> {
+    let (onfault, previous) = with_curpcb(|pcb| {
+        pcb.map_or((ptr::null_mut(), 0), |pcb| {
+            (pcb.pcb_onfault.as_ptr(), pcb.pcb_onfault.get())
+        })
+    });
+    // SAFETY: `fn_va` is the address the debugger's operator typed (`db_fncall`, ddb's `call`):
+    // the C calls it as a function of ten `long`s, and ddb trusts its operator, so whether it
+    // names such a function, and what that function does, is the operator's (as before this
+    // call, where `db_fncall` transmuted the address itself). `args` is ten words, borrowed for
+    // the call, which the trampoline only reads. The trampoline takes its checkpoint (x19-x30
+    // and sp, in its own frame) before it arms `onfault` (the running thread's own
+    // `pcb_onfault`, alive while it runs, or null for none: then no fault is recovered and the
+    // call behaves as a plain call), so a fault reached through that recovery always finds the
+    // checkpoint of the innermost live call: only the CPU in ddb's command loop runs this, one
+    // at a time (`ddb_mp_mutex`'s protocol: the others are stopped or waiting), and a call made
+    // from a ddb level nested in another call links its frame above the outer one's and puts
+    // the outer link back when it ends, on both paths. What the fault path abandons is the
+    // frames the called function pushed below the trampoline's frame (the operator's choice,
+    // as the C's `longjmp` abandons them; their locks and levels stay as the fault left them,
+    // as in the C): `kdata_abort` and the exception entry return normally (`tf_elr` set to the
+    // fault target, then `eret`, which also restores the interrupt state the function had),
+    // and no frame of the debugger lies between the trampoline and the function. The
+    // debugger itself never runs with this recovery armed (`do_el1h_sync` disarms it around
+    // its trap entry), so a ddb level entered from the function cannot resume here. x19-x30
+    // and sp are reloaded from the trampoline's own frame, above every abandoned frame; a
+    // function that writes there is the operator's, as with any `call`.
+    let r = unsafe { hal_db_call(fn_va as u64, args.as_ptr(), onfault) };
+    with_curpcb(|pcb| {
+        if let Some(pcb) = pcb {
+            pcb.pcb_onfault.set(previous);
+        }
+    });
+    if r.faulted != 0 {
+        return Err(Faulted {
+            far: RECOVERED_FAR.get().load(Ordering::Relaxed),
+            exe: RECOVERED_EXE.get().load(Ordering::Relaxed) != 0,
+        });
+    }
+    Ok(r.value)
 }
 
 /* </CODE> */
