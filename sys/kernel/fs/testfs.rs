@@ -50,7 +50,7 @@ use std::vec::Vec;
 use hal::sync::rwlock::{RW_NOSLEEP, RW_READ, RW_RECURSEFAIL, RW_WRITE, RecursiveRwlock};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Dev, Ino, Mode, Uid};
+use sysdefs::base::types::{Daddr, Dev, Ino, Mode, Uid};
 use sysdefs::fs::mount::{Fid, MNT_LOCAL, Statfs};
 
 use super::cache::{cache_enter, cache_lookup};
@@ -226,6 +226,8 @@ std::thread_local! {
     static LAST_MOUNT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     /// What this thread's `VFS_MOUNT` answers ([`set_mount_error`]).
     static MOUNT_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
+    /// What this thread's block devices' `d_psize` answers ([`set_psize`]).
+    static PSIZE: core::cell::Cell<Daddr> = const { core::cell::Cell::new(0) };
     /// How many of this thread's next `VFS_UNMOUNT`s answer `EIO` ([`fail_unmounts`]).
     static UNMOUNT_FAILS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
     /// The mounts this thread's `VFS_UNMOUNT`s were asked for, in order ([`take_unmounted`]).
@@ -314,6 +316,11 @@ pub fn last_mount() -> Option<Vec<u8>> {
 /// Makes this thread's `VFS_MOUNT` fail with `e` (`None`: succeed).
 pub fn set_mount_error(e: Option<Errno>) {
     MOUNT_ERROR.with(|m| m.set(e));
+}
+
+/// Makes this thread's block devices' `d_psize` answer `blocks` (`dumpconf`'s size query).
+pub fn set_psize(blocks: Daddr) {
+    PSIZE.with(|c| c.set(blocks));
 }
 
 /// Makes this thread's next `n` `VFS_UNMOUNT`s fail with `EIO` (a file system that will not
@@ -1331,6 +1338,10 @@ impl Devsw<TestGlue> for TestDevsw {
             }
         }
     }
+    /// This thread's [`set_psize`] answer, 0 without one.
+    fn bdev_psize(&self, _dev: Dev) -> Daddr {
+        PSIZE.with(core::cell::Cell::get)
+    }
     fn chrtoblk(&self, _dev: Dev) -> Dev {
         super::bio::NODEV
     }
@@ -1380,6 +1391,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     LAST_MOUNT.with(|m| *m.borrow_mut() = None);
     MOUNT_ERROR.with(|m| m.set(None));
     UNMOUNT_FAILS.with(|c| c.set(0));
+    PSIZE.with(|c| c.set(0));
     UNMOUNTED.with(|u| u.borrow_mut().clear());
     LAST_CREATE.with(|c| c.set(None));
     OPEN_ERROR.with(|c| c.set(None));

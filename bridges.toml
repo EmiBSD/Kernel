@@ -284,11 +284,13 @@ paid_by = "N10"
 # nchrdev, nblkdev, chrtoblk, iskmemdev, iszerodev), implemented by sys/sys/specdev.rs
 # (BsdDevsw) and registered by hal_bridges_register (N5.2). Paid when the device switch moves
 # (decision 45's CharDevice), at N8: decision 51 put Devsw there, and the reorder of N7
-# (2026-11-28, U5) moves the device switch (sys/sys/conf.rs) with it.
+# (2026-11-28, U5) moves the device switch (sys/sys/conf.rs) with it. N7.boot9 (P70): one more
+# method, bdev_psize (bdevsw[].d_psize), for the kernel's dumpconf and dumpsys
+# (sys/kernel/base/boot.rs); no row opened.
 # kernel::fs::spec::Devsw
 [[bridge]]
 trait = "Devsw"
-for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs"]
+for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs"]
 paid_by = "N8"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with

@@ -1638,8 +1638,8 @@ notes = "N7.2a2 (U12, the user's B): acpi_intr_establish finds the GIC (phandle 
 rust = "sys/bsd/arch/arm64/arm64/autoconf.rs"
 lz = ["sys/arch/arm64/arm64/autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/arm64/agtimer.rs"]
-notes = "N7.2b2b: cpu_configure switches the kernel's backward-uptime check on under feature qemu (bsd's N4.8a copy of agtimer_startclock did; not in LZ). M4/M5: cpu_configure as far as the interrupts go; M7b: cpu_configure in the C's order (splhigh, softintr_init, config_rootfound(\"mainbus\"), cold = 0, spl0; the GIC and the generic timer now attach through mainbus, attach_interrupt_controller and attach_timer are gone); unmap_startup (with codepatch_disable) and cpu_identify_cleanup reported; M7b: bus_dma_init runs (then selftest bus_dma_check on mainbus_dma_tag under feature qemu); device_register (empty, as in C) through machine::autoconf; nam2blk[]; diskconf waits for disks; cold lives in sys/systm.rs; M8: diskconf (setroot without a boot device; dumpconf reported); M10e: diskconf with NFSCLIENT: the interface whose MAC is bootmac (BOOTMAC, a StaticCell nothing fills under Limine) becomes the boot device through parsedisk; M11a: cpu_identify_cleanup runs (cpu.rs); cryptox_setup (CRYPTO with arm64_has_aes) still not called"
+adapted_by = ["sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/base/boot.rs"]
+notes = "N7.2b2b: cpu_configure switches the kernel's backward-uptime check on under feature qemu (bsd's N4.8a copy of agtimer_startclock did; not in LZ). M4/M5: cpu_configure as far as the interrupts go; M7b: cpu_configure in the C's order (splhigh, softintr_init, config_rootfound(\"mainbus\"), cold = 0, spl0; the GIC and the generic timer now attach through mainbus, attach_interrupt_controller and attach_timer are gone); unmap_startup (with codepatch_disable) and cpu_identify_cleanup reported; M7b: bus_dma_init runs (then selftest bus_dma_check on mainbus_dma_tag under feature qemu); device_register (empty, as in C) through machine::autoconf; nam2blk[]; diskconf waits for disks; cold lives in sys/systm.rs; M8: diskconf (setroot without a boot device; dumpconf reported); M10e: diskconf with NFSCLIENT: the interface whose MAC is bootmac (BOOTMAC, a StaticCell nothing fills under Limine) becomes the boot device through parsedisk; M11a: cpu_identify_cleanup runs (cpu.rs); cryptox_setup (CRYPTO with arm64_has_aes) still not called; N7.boot9: diskconf calls the kernel's dumpconf (kernel::base::boot) where LZ reported it unported"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/bus_dma.rs"
@@ -10104,7 +10104,7 @@ rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge"
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -10551,7 +10551,7 @@ rust = "sys/kernel/fs/spec.rs"
 crate = "kernel"
 lz = ["sys/sys/specdev.rs", "sys/kern/spec_vnops.rs"]
 status = "redesigned"
-notes = "N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept"
+notes = "N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept; N7.boot9: Devsw gains bdev_psize ((*bdevsw[major(dev)].d_psize)(dev), 0 for a slot without one), for the kernel's dumpconf and dumpsys"
 [[module.fn]]
 lz = "sys/sys/specdev.rs::Vnodechain"
 native = ["BySpecnext"]
@@ -15763,7 +15763,7 @@ rust = "sys/kernel/base/boot.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "N7.boot9: arm64's boot(9) from bsd's machdep.rs (LZ's boot and waittime), generic over the process glue for vfs_shutdown(curproc) (G::with_curproc), in machdep.c's order with its two labels as go_down (to haltsys's config_suspend_all, handing back the raised spl's guard, which boot keeps in its frame) and haltsys/doreset; cold and boothowto are kernel::base::reboot's statics; reboot calls it directly on the arm64 target (the MachineBoot bridge compiled for amd64 and the host only) and bsd's Machine::boot forwards to it for ddb's boot reboot; under feature qemu the key wait is hal::cpu::qemu::exit(Failure); doreset ends in the C's for (;;) (LZ: bsd's Machine::halt); compiled for the arm64 target and an aarch64 host (its tests)"
+notes = "N7.boot9: arm64's boot(9) from bsd's machdep.rs (LZ's boot and waittime), generic over the process glue for vfs_shutdown(curproc) (G::with_curproc), in machdep.c's order with its two labels as go_down (to haltsys's config_suspend_all, handing back the raised spl's guard, which boot keeps in its frame) and haltsys/doreset; cold and boothowto are kernel::base::reboot's statics; reboot calls it directly on the arm64 target (the MachineBoot bridge compiled for amd64 and the host only) and bsd's Machine::boot forwards to it for ddb's boot reboot; under feature qemu the key wait is hal::cpu::qemu::exit(Failure); doreset ends in the C's for (;;) (LZ: bsd's Machine::halt); compiled for the arm64 target and an aarch64 host (its tests); N7.boot9 (U19, U25): dumpconf and dumpsys written from the C, which LZ never ported (arm64 machdep.c:511-779): dumpmag, dumpsize, dumplo, cpu_dump (ENOSYS: the C's header write is #if 0), cpu_dumpsize (1), cpu_dump_mempagecnt (0: no memory dump on arm64), ctod; dumpconf asks bdevsw[].d_psize through Devsw::bdev_psize, called by arm64's diskconf after setroot; dumpsys prints 'dump to dev M,m not possible' (nothing without a dump device), every later line of the C kept unreached as there; no LZ item, so no fn row"
 
 [[module]]
 rust = "sys/kernel/base/reboot.rs"
