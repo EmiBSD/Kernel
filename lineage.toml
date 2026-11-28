@@ -2892,10 +2892,19 @@ adapted_by = ["sys/lib/libz/base/zlib.rs", "sys/lib/libz/inflate/inflate.rs", "s
 [[module]]
 rust = "sys/bsd/ddb/db_command.rs"
 lz = ["sys/ddb/db_command.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/vm/meter.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/thread.rs", "sys/kernel/base/log.rs", "sys/kernel/fs/nfs/nfs_debug.rs", "sys/hal/arch/arm64/trap.rs"]
-notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_register, through kern_subr's take_token; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Stays adapted: redesigned would need the module forbid, and db_addr_as (show mbuf/socket/route/tdb at an operator's address) and DB_LAST_COMMAND keep their unsafe until ddb moves (N9)"
+status = "redesigned"
+unsafe_left = [
+    { item = "db_addr_as", paid_by = "N9" },
+    { item = "db_tdb_walk", paid_by = "N9" },
+    { item = "DB_LAST_COMMAND", paid_by = "N9" },
+]
+notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_register, through kern_subr's take_token; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
 license = "Mach notice"
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DbFncallFn"
+native = []
+kind = "dropped"
+reason = "U28: the type db_fncall transmuted the operator's address into; the call goes through hal::cpu::trap::DbCallToken::call, which calls the address with the same ten words, so nothing casts it any more (userland sees no difference)"
 
 [[module]]
 rust = "sys/bsd/ddb/db_expr.rs"

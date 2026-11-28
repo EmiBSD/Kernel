@@ -75,6 +75,7 @@
 //!
 //! Upstream: sys/ddb/db_command.c @ 3ce1f3f79392
 //! Upstream: sys/ddb/db_command.h @ 3ce1f3f79392
+//! LZ: sys/ddb/db_command.rs@e8249449d905
 //!
 //! `db_command_loop` prints the prompt (`ddb> `, `ddb{N}> ` with `MULTIPROCESSOR`), reads a
 //! line and hands it to `db_command`, which looks the first word up in `db_command_table`
@@ -138,6 +139,23 @@
 //!   per CPU) and names the CPU running the debugger.
 //! - `db_fncall` refuses the address 0 ("Bad function"), which Rust cannot call; any other
 //!   address is called as C does, with ten `long` arguments.
+//!
+//! ## Redesign
+//! - U28 (the user's option B, 2026-11-28): `db_fncall` no longer transmutes the operator's
+//!   address into a function (LZ's `DbFncallFn` and its `unsafe` went): it calls through
+//!   `hal::cpu::trap::DbCallToken::call`, whose fault comes back as data that this prints
+//!   with `db_printf` (the deviation above). The token is taken once at boot
+//!   ([`db_call_take`], from `hal_bridges_register`, through `kern_subr`'s `take_token`) and
+//!   held here ([`db_call_token`]), which arm64's trace also reads through.
+//! - Earlier call sites followed the kernel's redesigns (adapted before U28): `kernel::vm::
+//!   meter`'s `uvmexp_print`, `kernel::proc`'s process tables (`show proc`, `ps`),
+//!   `hal::cpu::thread`, `kernel::base::log`'s message buffer (`show msgbuf`) and
+//!   `kernel::fs::nfs::nfs_debug`'s printers.
+//! - U34 (the user, 2026-11-28): the module is redesigned but not `forbid`; `lineage.toml`
+//!   lists what still holds `unsafe` (`unsafe_left`): `db_addr_as` and its callers' typed
+//!   views of an operator's address (`show mbuf`, `socket`, `route`, `tdb`),
+//!   `db_tdb_walk`'s view of a `tdb_pool` item and `DB_LAST_COMMAND`, all until ddb moves
+//!   (N9).
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
