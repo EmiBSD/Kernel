@@ -55,8 +55,6 @@
 //!   checks after a panic (LZ's, kept).
 //! - With no thread on the CPU, which the C cannot have there (`reboot`'s `KASSERT` covers it
 //!   only under `diagnostic`), the sync is skipped (LZ's, kept).
-//! - `config_suspend_all` is reported as unported when reached (LZ's, carried as it is while
-//!   the module moves).
 //! - The variables savecore(8) reads ([`DUMPMAG`], [`DUMPSIZE`], [`DUMPLO`], with `dumpdev`,
 //!   `version`, `time_second` and `panicstr`) are not exported under their C names: savecore
 //!   finds them with `kvm_nlist(3)`, and the image's symbols are Rust's (no file of the
@@ -81,8 +79,8 @@
 //!   comment ("M4"): interrupts blocked from here to the end, never lowered (the guard is
 //!   kept in `boot`'s frame), so the power-down handlers that follow poll, as `cold = 1`
 //!   tells them.
-//! - `dumpsys()` and `dumpconf()`, which LZ never ported (`unported!("dumpsys")` here,
-//!   `unported!("dumpconf (machdep.c)")` in arm64's `autoconf.rs`), are written from the C
+//! - `dumpsys()` and `dumpconf()`, which LZ never ported (it reported `dumpsys` here and
+//!   `dumpconf (machdep.c)` in arm64's `autoconf.rs` as unported), are written from the C
 //!   (`arm64/machdep.c:511-779`, the user's U19 and U25 of 2026-11-28): [`dumpconf`] asks the
 //!   dump partition's size once at boot (`bdevsw[].d_psize`, the `Devsw` bridge's
 //!   `bdev_psize`) and places the dump at its end; `dumpsys` (`RB_DUMP`: a panic, ddb's
@@ -92,6 +90,13 @@
 //!   and prints "dump to dev M,m not possible" (nothing without a dump device), as real
 //!   OpenBSD 8.0 does. Every line of the C after that test is kept, unreached as there. The
 //!   dump that writes memory is amd64's alone (N10).
+//! - `config_suspend_all(DVACT_POWERDOWN)` (LZ: `unported!`, its routine ported,
+//!   `subr_autoconf.rs`) is the kernel's (`kernel::dev::autoconf`): every device under
+//!   mainbus told the system powers down (sd(4) flushes a dirty cache and, with
+//!   `RB_POWERDOWN` in `boothowto`, stops the disk; pci(4) puts its functions in their
+//!   lowest power state where acpi(4) asked it to), on the cold path too (the user's U20:
+//!   as the C, over a tree a panic may have cut in the middle of an attach); its answer is
+//!   ignored, as the C's.
 //! - `doreset` ends in the C's `for (;;) continue;` where LZ parked the CPU with `bsd`'s
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
@@ -107,8 +112,10 @@ use sysdefs::proc::reboot::{
     RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
 
-use super::prf::{printf, unported};
+use super::prf::printf;
 use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
+use crate::dev::autoconf::config_suspend_all;
+use crate::dev::device::DVACT_POWERDOWN;
 use crate::dev::disk::DUMPDEV;
 use crate::fs::bio::{DEV_BSHIFT, NODEV};
 use crate::fs::spec::devsw;
@@ -197,7 +204,7 @@ fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
     };
 
     // haltsys:
-    let _ = unported!("config_suspend_all (DVACT_POWERDOWN)");
+    let _ = config_suspend_all(DVACT_POWERDOWN);
     (howto, spl)
 }
 
@@ -365,19 +372,33 @@ mod tests {
 
     /// A cold system (`cold` is still set in the kernel's test process: nothing clears it)
     /// goes straight to `haltsys` (machdep.c:413-416): `RB_HALT` added unless the user asked,
-    /// `boothowto` and `waittime` untouched, no spl raised.
+    /// `boothowto` and `waittime` untouched, no spl raised; `haltsys`'s
+    /// `config_suspend_all(DVACT_POWERDOWN)` (:440) still tells every device under mainbus,
+    /// once each, a bus after its children.
     #[test]
     fn a_cold_system_halts_unless_the_user_asked_and_keeps_its_flags() {
+        let (_machine, _child, kids) = crate::dev::autoconf::tests::powerdown_machine();
         assert!(COLD.load(Ordering::Relaxed));
         let howto_before = BOOTHOWTO.load(Ordering::Relaxed);
         let (howto, spl) = go_down::<TestGlue>(RB_DUMP);
         assert_eq!(howto, RB_DUMP | RB_HALT);
         assert!(spl.is_none());
+        let pd = DVACT_POWERDOWN;
+        assert_eq!(
+            crate::dev::autoconf::tests::take_log(),
+            [
+                std::format!("activate tpc0 {pd}"),
+                std::format!("activate tpc1 {pd}"),
+                std::format!("activate tpc2 {pd}"),
+                std::format!("activate tpd0 {pd}"),
+            ]
+        );
         let (howto, spl) = go_down::<TestGlue>(RB_USERREQ);
         assert_eq!(howto, RB_USERREQ);
         assert!(spl.is_none());
         assert_eq!(BOOTHOWTO.load(Ordering::Relaxed), howto_before);
         assert_eq!(WAITTIME.load(Ordering::Relaxed), -1);
+        drop(kids);
     }
 
     /// The dump's places, with the device's size: `dumpconf` (machdep.c:597-621).
