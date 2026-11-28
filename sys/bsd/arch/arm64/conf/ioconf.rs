@@ -119,7 +119,6 @@ use crate::dev::pci::xhci_pci::XHCI_PCI_CA;
 use crate::dev::pv::if_vio::{VIO_CA, VIO_CD};
 use crate::dev::pv::vioblk::{VIOBLK_CA, VIOBLK_CD};
 use crate::dev::pv::viogpu::{VIOGPU_CA, VIOGPU_CD};
-use crate::dev::pv::viomb::{VIOMB_CA, VIOMB_CD};
 use crate::dev::pv::vioscsi::{VIOSCSI_CA, VIOSCSI_CD};
 use crate::dev::pv::virtio::VIRTIO_CD;
 use crate::dev::rd::rdattach;
@@ -173,6 +172,7 @@ use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
+use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
@@ -211,6 +211,11 @@ pub static AGTIMER_CD: Cfdriver = Cfdriver::new(b"agtimer", DV_DULL, 0);
 /// (`kernel::dev::fdt::psci::PSCI`, the row's `Cfdata::native`, N7.2b2a). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static PSCI_CD: Cfdriver = Cfdriver::new(b"psci", DV_DULL, 0);
+
+/// `viomb_cd`: the name `cfdata[70]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pv::viomb::VIOMB`, the row's `Cfdata::native`, N7.3a). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static VIOMB_CD: Cfdriver = Cfdriver::new(b"viomb", DV_DULL, 0);
 
 /// `viornd_cd`: the name `cfdata[71]` prints in UKC's listings, `CD_COCOVM` as the C's; the
 /// driver is the kernel's (`kernel::dev::pv::viornd::VIORND`, the row's `Cfdata::native`,
@@ -1220,9 +1225,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_UCOMBUS,
         0,
     ),
-    // 70: viomb* at virtio? (M16d)
+    // 70: viomb* at virtio? (M16d; the kernel's driver, N7.3a)
     Cfdata::new(
-        &VIOMB_CA,
+        &CFATTACH_NATIVE,
         &VIOMB_CD,
         0,
         FSTATE_STAR,
@@ -1231,7 +1236,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_VIRTIO,
         0,
         0,
-    ),
+    )
+    .native(&VIOMB),
     // 71: viornd* at virtio? (M16d; the kernel's driver, N7.3a)
     Cfdata::new(
         &CFATTACH_NATIVE,

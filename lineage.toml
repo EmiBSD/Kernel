@@ -4372,13 +4372,6 @@ status = "inherited"
 notes = "M16d: license: BSD-3 (Red Hat), kept whole beside viogpu.c's ISC notice in viogpu.rs; the whole header: the feature bits, virtio_gpu_ctrl_type/shm_id/formats as u32 constants, every structure #[repr(C, packed)] (GpuWire: bytes to and from the command page; sizes asserted at compile time); virtio_gpu_resp_capset's flexible capset_data[] is not a member; __le* fields are native (little-endian kernels only, as the C's typedefs); M16d: the whole file but the #if 0 viogpu_fb_probe (drm): viogpu_ca/cd, accessops, match, attach (virtio 1.x only, control and cursor queues, the command page, display info, the frame buffer in DMA memory, CREATE_2D, ATTACH_BACKING, SET_SCANOUT, rasops, wsdisplay_cnattach as the C always does, the wsdisplay child), viogpu_repaint (10 ms), vq_done, rx_soft (established, never scheduled, as in C), send_cmd (generic over the wire structures, polled), get_display_info, create_2d, set_scanout, attach_backing, transfer_to_host_2d, flush_resource, wsioctl, wsmmap, alloc_screen; deviations: the error labels are one ViogpuUnwind level, bus_dmamem_unmap gets the kva where the C passes the pointer's address, Result<(), Errno> (EIO) for the 0/1 returns, wsioctl Ok(false) for -1, selftest=fb/wscons hooks under feature qemu; arm64 ioconf viogpu* at virtio? and wsdisplay* at viogpu? (merged into the simplefb wsdisplay entry); smoke-viogpu"
 
 [[module]]
-rust = "sys/bsd/dev/pv/viomb.rs"
-lz = ["sys/dev/pv/viomb.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/vm/page.rs", "sys/kernel/vm/types.rs", "sys/kernel/dev/sensors.rs"]
-notes = "M16d: license: BSD-2 (NetBSD, two notices kept whole); the whole file: viomb_ca/cd, match, attach (inflate and deflate queues, dma_alloc'ed frame number array and its map, taskq viomb, the desired/current sensors), viomb_config_change, viomb_worker, viomb_inflate (uvm_pglistalloc below dma_constraint), viomb_deflate, viomb_read_config, viomb_vq_dequeue (Result), viomb_inflate_intr, viomb_deflate_intr; the C's quirks kept: sensors lag the last request, a short deflate records i - 1 entries, request lengths are nvpages words; deviations: VIRTIO_PAGE_SIZE == PAGE_SIZE a const assertion (the C's #error), viomb_nvpages host-tested, VIOMBDEBUG behind VIRTIO_DEBUG; viomb* at virtio? on both archs; smoke-virtio: balloon 384 of 512 MB then 512 give raw0=134217728/raw1=133169152 then 0/1048576, as OpenBSD 8.0 does at the same scale"
-
-[[module]]
 rust = "sys/bsd/dev/pv/vioscsi.rs"
 lz = ["sys/dev/pv/vioscsi.rs"]
 status = "inherited"
@@ -22574,6 +22567,98 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/dev/pv/virtiovar.rs::virtio_has_feature"
 native = ["Features::has"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/pv/viomb.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/viomb.rs"]
+status = "redesigned"
+notes = "N7.3a a2: viomb(4) in the kernel, 0 unsafe (bsd's copy deleted, the standing OK of 2026-11-07): a DriverOps (VIOMB; probe = viomb_match over the transport's VirtioArgs from Aux::Typed, 0 for any other argument); cfdata[] row 70 names it (Cfdata::native) with the stub VIOMB_CD in ioconf.rs. struct viomb_softc as ViombCore, a counted block built whole at attach (P37) that the task (set_shared), the transport's ChildRef and the node's softc Viomb hold: the transport (Box<dyn VirtioTransport>, P38), the negotiated Features, the taskq viomb (IPL_BIO, kernel-locked) and its task (an MBox<Task>), the sensors one leaked block (P39), and the two queues, the sizes, the request (the frame number array a DmaBuf, a page: P40; its pglist) and the balloon's pages in a Mutexed at IPL_BIO (P33: the worker's splbio section and both interrupts). viomb_inflate_intr/viomb_deflate_intr are VirtioChild::vq_intr of queues 0 and 1, viomb_config_change its config_change, viomb_worker a shared task function. Kept: the C's quirks (sensors lag, i - 1 entries, nvpages-word requests, VRING_READ device-writable). U13: the map's two messages read as the array's; a failed attach_finish tells the device both queues are gone and keeps the state; the deflate's TAILQ_INIT an assertion (LZ's); a sync bounded by the array where the C's wraps to its map"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::BalloonReq::dmamap"
+native = ["BalloonReq::seg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::BalloonReq::set_page"
+native = []
+kind = "dropped"
+reason = "b->bl_pages[i] = v: a range-checked DmaBuf::write of the array, in viomb_inflate's and viomb_deflate's loops"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::ViombSoftc"
+native = ["Viomb", "ViombCore", "ViombState", "ViombSensors"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::ViombSoftc::virtio"
+native = []
+kind = "dropped"
+reason = "sc->sc_virtio: the core holds its transport (Box<dyn VirtioTransport>, made from the bus's VirtioArgs), no parent softc cast"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::ViombSoftc::taskq"
+native = []
+kind = "dropped"
+reason = "sc->sc_taskq: the core holds the queue's counted handle (TaskqRef), made before the core is"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::ViombSoftc::devname"
+native = ["ViombCore::xname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::VIOMB_CA"
+native = ["VIOMB"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::VIOMB_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VIOMB_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viombdebug"
+native = []
+kind = "dropped"
+reason = "VIOMBDEBUG: each message inline behind if VIRTIO_DEBUG > 0 (0, as the C's), with the core's or the node's name"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viomb_child"
+native = []
+kind = "dropped"
+reason = "(struct viomb_softc *)vsc->sc_child: the transport's interrupt calls the child's state through its ChildRef, no cast back"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viomb_config_change"
+native = ["ViombCore::config_change"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viomb_inflate"
+native = ["ViombCore::inflate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viomb_deflate"
+native = ["ViombCore::deflate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viomb_vq_dequeue"
+native = ["ViombCore::vq_dequeue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viomb_inflate_intr"
+native = ["ViombCore::inflate_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/viomb.rs::viomb_deflate_intr"
+native = ["ViombCore::deflate_intr"]
 kind = "renamed"
 
 [[module]]
