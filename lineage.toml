@@ -15768,9 +15768,32 @@ notes = "N7.boot9: arm64's boot(9) from bsd's machdep.rs (LZ's boot and waittime
 [[module]]
 rust = "sys/kernel/base/reboot.rs"
 crate = "kernel"
-lz = ["sys/kern/kern_xxx.rs", "sys/sys/systm.rs"]
+lz = ["sys/kern/kern_xxx.rs", "sys/sys/systm.rs", "sys/kern/init_main.rs"]
 status = "redesigned"
-notes = "N4.8a: rebooting and reboot(): stop_periodic_resettodr, rebooting set, the machine's boot(9) through the MachineBoot bridge (bsd's machdep until N7); the power button's path and the SYSCALL_DEBUG printers stay bsd's kern_xxx.rs; N4.8 a6: sys_reboot (suser, sched_stop_secondary_cpus, the primary-CPU KASSERT, reboot) generic over ProcGlue; N7.boot9: cold (LZ's sys/sys/systm.rs static, so systm.rs joins the lz list) and boothowto (LZ's kern/init_main.rs) are statics here, re-exported by bsd under their old paths; N7.boot9: reboot<G> calls kernel::base::boot::boot::<G> on the arm64 target; MachineBoot, MACHINE_BOOT and install_machine_boot compiled elsewhere only (amd64 until N10, the host); reboot_flagging takes the machine's boot as a fn(i32) -> !, so its tests name their own"
+notes = "N4.8a: rebooting and reboot(): stop_periodic_resettodr, rebooting set, the machine's boot(9) through the MachineBoot bridge (bsd's machdep until N7); the power button's path and the SYSCALL_DEBUG printers stay bsd's kern_xxx.rs; N4.8 a6: sys_reboot (suser, sched_stop_secondary_cpus, the primary-CPU KASSERT, reboot) generic over ProcGlue; N7.boot9: cold (LZ's sys/sys/systm.rs static) and boothowto (LZ's sys/kern/init_main.rs static) are statics here, so both files join the lz list, re-exported by bsd under their old paths; N7.boot9: reboot<G> calls kernel::base::boot::boot::<G> on the arm64 target; MachineBoot, MACHINE_BOOT and install_machine_boot compiled elsewhere only (amd64 until N10, the host); reboot_flagging takes the machine's boot as a fn(i32) -> !, so its tests name their own"
+[[module.fn]]
+lz = "sys/kern/init_main.rs::NCPUSFOUND"
+native = ["sys/kernel/base/sysctl.rs::NCPUSFOUND"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/init_main.rs::INITPROCESS"
+native = []
+kind = "dropped"
+reason = "initprocess is a member of the kernel's process tables (kernel::proc::ProcTables::initprocess, a OnceStatic set by main when it forked init), read through ProcGlue::tables(); no global of its own (N4)"
+[[module.fn]]
+lz = "sys/kern/init_main.rs::VMSPACE0"
+native = ["sys/kernel/vm/map.rs::uvmspace_alloc_kernel"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/init_main.rs::INIT_MODULE"
+native = []
+kind = "dropped"
+reason = "the init boot module Limine handed over went with Limine (decision 57, 2026-11-26): init(8) is /sbin/init on a root, as in OpenBSD, so there is no module to record"
+[[module.fn]]
+lz = "sys/kern/init_main.rs::set_init_module"
+native = []
+kind = "dropped"
+reason = "the init boot module Limine handed over went with Limine (decision 57, 2026-11-26): init(8) is /sbin/init on a root, as in OpenBSD, so there is no module to record"
 
 [[module]]
 rust = "sys/kernel/base/task.rs"
