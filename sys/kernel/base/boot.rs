@@ -55,8 +55,8 @@
 //!   checks after a panic (LZ's, kept).
 //! - With no thread on the CPU, which the C cannot have there (`reboot`'s `KASSERT` covers it
 //!   only under `diagnostic`), the sync is skipped (LZ's, kept).
-//! - `uvm_shutdown`, `dumpsys` and `config_suspend_all` are reported as unported when
-//!   reached, and the spl is not raised (LZ's, carried as they are while the module moves).
+//! - `dumpsys` and `config_suspend_all` are reported as unported when reached (LZ's,
+//!   carried as they are while the module moves).
 //!
 //! ## Redesign
 //! - N7.boot9: LZ's `boot()` of `bsd`'s `arch/arm64/arm64/machdep.rs` (reached through the
@@ -70,12 +70,18 @@
 //! - `if_downall()` (LZ: `unported!`, its routine ported, `if_.rs`) is the kernel's
 //!   (`kernel::net::if_::if_downall`): every interface that is up is taken down and its
 //!   driver told (`SIOCSIFFLAGS`), under the net lock, after a non-cold panic too, as the C.
+//! - `uvm_shutdown()` (LZ: `unported!`; `bsd`'s `vm_bsd.rs` had it) is the kernel's
+//!   (`kernel::vm::page::uvm_shutdown`, `smr_flush`): a sleep until the SMR thread ran a
+//!   grace period, nothing after a panic or in ddb. Then `splhigh()`, which LZ left as a
+//!   comment ("M4"): interrupts blocked from here to the end, never lowered (the guard is
+//!   kept in `boot`'s frame), so the power-down handlers that follow poll, as `cold = 1`
+//!   tells them.
 //! - `doreset` ends in the C's `for (;;) continue;` where LZ parked the CPU with `bsd`'s
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::cpu::intr::SplGuard;
+use hal::cpu::intr::{SplGuard, splhigh};
 use sysdefs::proc::reboot::{
     RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
@@ -87,6 +93,7 @@ use crate::net::if_::if_downall;
 use crate::proc::ProcGlue;
 use crate::time::clock::delay;
 use crate::time::resettodr;
+use crate::vm::page::uvm_shutdown;
 
 /// `waittime`: below zero until the file systems were synced on the way down, so a `boot`
 /// entered again (a panic inside the sync) does not sync twice.
@@ -132,13 +139,14 @@ fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
         }
         if_downall();
 
-        let _ = unported!("uvm_shutdown");
+        uvm_shutdown();
+        let spl = splhigh();
         COLD.store(true, Ordering::Relaxed);
 
         if howto & RB_DUMP != 0 {
             let _ = unported!("dumpsys");
         }
-        None
+        Some(spl)
     };
 
     // haltsys:
