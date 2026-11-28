@@ -1736,8 +1736,8 @@ notes = "U17 and U24 (2026-11-28, the user): a stale ARM_IPI_DDB (an IPI entry, 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/db_trace.rs"
 lz = ["sys/arch/arm64/arm64/db_trace.rs"]
-status = "inherited"
-notes = "M2: db_stack_trace_print from a given frame (db_stack_dump); M4: the trace from ddb_regs (tf_x[29], tf_elr); no symbols (addresses printed, no interrupt/trap markers, xtask symbolize offline), db_get_value is a plain read; the C's double count decrement is kept; /t (tfind, switchframe), stacktrace_save_at/utrace are M5"
+status = "redesigned"
+notes = "U28 (2026-11-28): db_get_value reads through bsd's KcopyToken (kcopy) and a faulting word ends the trace with the C's lines in the debugger (LZ's plain load panicked on trace 0x8). M2: db_stack_trace_print from a given frame (db_stack_dump); M4: the trace from ddb_regs (tf_x[29], tf_elr); no symbols (addresses printed, no interrupt/trap markers, xtask symbolize offline), db_get_value is a plain read; the C's double count decrement is kept; /t (tfind, switchframe), stacktrace_save_at/utrace are M5"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/fpu.rs"
