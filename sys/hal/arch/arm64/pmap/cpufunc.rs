@@ -109,8 +109,11 @@
 //! CPU has done it, an `isb`.
 //!
 //! ## Deviations
-//! - The `CPTAG_REPEAT_TLBI` code patch (a second `tlbi` on cores with that erratum) is not
-//!   applied, as in LZ: `codepatch` arrives with the CPU code (N4).
+//! - CVE-2025-10263 (`CPTAG_REPEAT_TLBI`): each broadcast flush issues its `tlbi; dsb ish`
+//!   a second time unless every CPU identified so far is unlisted (`hal::cpu::ident`, whose
+//!   deviations hold U31's sticky rule); the C NOPs the repeat in the text instead.
+//!   `hal_switch_mmu_kernel`, which runs once per boot, always repeats, as the C's
+//!   `switch_mmu_kernel` does before any CPU has identified.
 //! - The cache line sizes are read from `CTR_EL0` inside each operation, as LZ does; the C
 //!   loads the `dcache_line_size`/`idcache_line_size` that `cpu.c` probed from it at boot.
 //!
@@ -126,22 +129,32 @@
 //!   physical address (`switch_mmu_kernel_table`, `pmap.c`), is `hal_switch_mmu_kernel`, a
 //!   position-independent routine of its own section; the backend calls it the same way, at
 //!   its physical address through an identity table it builds (`backend.rs`,
-//!   `switch_mmu_kernel_table`), and finds it through [`switch_routine_va`]. RETGUARD and the
-//!   `CPTAG_REPEAT_TLBI` code patch are left out, as everywhere in this kernel.
+//!   `switch_mmu_kernel_table`), and finds it through [`switch_routine_va`]. RETGUARD is left
+//!   out, as everywhere in this kernel.
+//! - N7.2c c0 (U30): the CVE-2025-10263 workaround, which LZ computed and dropped (no CPU had
+//!   it, no `unported!` said so). No code is patched: the four flushes read [`REPEAT_TLBI`]
+//!   and skip the second `tlbi; dsb ish` with one `cbz` when it says so, and only
+//!   [`settle_tlbi_repeat`] writes it, from the identifying CPU's own `MIDR_EL1`
+//!   (`hal::cpu::ident::settle_tlbi_repeat`). Cost against the C: on an unlisted CPU a byte
+//!   load and a taken branch where the C runs two NOPs; on a listed one the same second
+//!   `tlbi`. The flushes are on decision 43's paths (`pmap_remove`, `pmap_protect`, the
+//!   fault): measured at the milestone close.
 
 use core::arch::{asm, global_asm};
 use core::ptr;
 
 use crate::assert::hal_panic;
+use crate::cpu::ident::TlbiRepeat;
 use crate::vm::pmap::Pmap;
 
 // `switch_mmu_kernel` (`locore.S`): loads `TTBR1_EL1` with `x0` and drops every TLB entry of
-// every CPU (the broadcast `tlbi vmalle1is`, completed by `dsb ish`), then returns. Called
+// every CPU (the broadcast `tlbi vmalle1is`, completed by `dsb ish`, issued twice: the
+// CVE-2025-10263 repeat, always, as before any CPU has identified), then returns. Called
 // only at its physical address through the backend's identity table, so none of its
 // instructions is fetched through `TTBR1_EL1` while that register changes (the Arm ARM's
 // break-before-make for the kernel's own global entries, which the switch to the kernel's
 // tables changes in size and attributes). Position-independent: no literal, no absolute
-// address, no stack; eight instructions after a 64-byte alignment, so the routine never
+// address, no stack; ten instructions after a 64-byte alignment, so the routine never
 // crosses a page and one identity page maps it.
 global_asm!(
     ".pushsection .text.hal_switch_mmu_kernel, \"ax\", %progbits",
@@ -156,23 +169,37 @@ global_asm!(
     "dsb ishst",
     "tlbi vmalle1is",
     "dsb ish",
+    "tlbi vmalle1is",
+    "dsb ish",
     "isb",
     "ret",
     ".size hal_switch_mmu_kernel, . - hal_switch_mmu_kernel",
     ".popsection",
 );
 
-/// The routine's length in bytes: its eight instruction words.
-pub(super) const SWITCH_ROUTINE_LEN: usize = size_of::<[u32; 8]>();
+/// The routine's length in bytes: its ten instruction words.
+pub(super) const SWITCH_ROUTINE_LEN: usize = size_of::<[u32; 10]>();
 
 // SAFETY: the one item names the routine above, defined in this crate by its symbol, as its
-// eight instruction words (`.size` says the same). They lie in the kernel text, which both
+// ten instruction words (`.size` says the same). They lie in the kernel text, which both
 // boot paths and the kernel's own tables map readable and nothing ever writes, so a shared
 // view of them aliases no write; the kernel only takes its address (`switch_routine_va`).
 unsafe extern "C" {
     /// The instructions of `hal_switch_mmu_kernel`.
     #[link_name = "hal_switch_mmu_kernel"]
-    safe static HAL_SWITCH_MMU_KERNEL: [u32; 8];
+    safe static HAL_SWITCH_MMU_KERNEL: [u32; 10];
+}
+
+/// `CPTAG_REPEAT_TLBI`: whether the four broadcast flushes below issue their invalidation
+/// twice (CVE-2025-10263). The repeat until the first CPU identifies; then as
+/// `hal::cpu::ident::TlbiRepeat::settle` leaves it, which only [`settle_tlbi_repeat`] calls.
+static REPEAT_TLBI: TlbiRepeat = TlbiRepeat::new();
+
+/// `cpu_mitigate_cve_2025_10263(ci)`'s effect: settles [`REPEAT_TLBI`] for the identifying
+/// CPU, whose `MIDR_EL1` is `midr` (read on that CPU by `hal::cpu::ident::settle_tlbi_repeat`,
+/// the only caller).
+pub(crate) fn settle_tlbi_repeat(midr: u64) {
+    REPEAT_TLBI.settle(midr);
 }
 
 /// The virtual address of `hal_switch_mmu_kernel` in the kernel text.
@@ -338,62 +365,92 @@ pub(super) fn ttbr0_empty() {
     };
 }
 
-/// `cpu_tlb_flush`: drops every TLB entry of the inner-shareable domain (all CPUs).
+/// `cpu_tlb_flush`: drops every TLB entry of the inner-shareable domain (all CPUs), twice
+/// while [`REPEAT_TLBI`] says so.
 pub(crate) fn cpu_tlb_flush() {
+    let repeat = u64::from(REPEAT_TLBI.repeat());
     // SAFETY: TLB invalidation changes no mapping and no data: every later access refetches
-    // its translation from the tables, which the `dsb ishst` made visible first.
+    // its translation from the tables, which the `dsb ishst` made visible first. The second
+    // `tlbi; dsb ish`, skipped by `cbz` when `repeat` is zero, is the same invalidation
+    // again; `cbz` reads only the block's input register, leaves the flags alone and
+    // branches forward to a label inside the block.
     unsafe {
         asm!(
             "dsb ishst",
             "tlbi vmalle1is",
             "dsb ish",
+            "cbz {repeat}, 2f",
+            "tlbi vmalle1is",
+            "dsb ish",
+            "2:",
             "isb",
+            repeat = in(reg) repeat,
             options(nostack, preserves_flags),
         );
     };
 }
 
 /// `cpu_tlb_flush_asid(va)`: drops one page of one ASID on every CPU (`va` carries the ASID in
-/// bits 63:48 and the page number in 43:0).
+/// bits 63:48 and the page number in 43:0), twice while [`REPEAT_TLBI`] says so.
 pub(crate) fn cpu_tlb_flush_asid(va: u64) {
-    // SAFETY: as for `cpu_tlb_flush`; any operand is a valid invalidation.
+    let repeat = u64::from(REPEAT_TLBI.repeat());
+    // SAFETY: as for `cpu_tlb_flush`, the repeat included; any operand is a valid invalidation.
     unsafe {
         asm!(
             "dsb ishst",
-            "tlbi vae1is, {}",
+            "tlbi vae1is, {op}",
             "dsb ish",
+            "cbz {repeat}, 2f",
+            "tlbi vae1is, {op}",
+            "dsb ish",
+            "2:",
             "isb",
-            in(reg) va,
+            op = in(reg) va,
+            repeat = in(reg) repeat,
             options(nostack, preserves_flags),
         );
     };
 }
 
-/// `cpu_tlb_flush_all_asid(va)`: drops one page for every ASID on every CPU (kernel mappings).
+/// `cpu_tlb_flush_all_asid(va)`: drops one page for every ASID on every CPU (kernel mappings),
+/// twice while [`REPEAT_TLBI`] says so.
 pub(crate) fn cpu_tlb_flush_all_asid(va: u64) {
-    // SAFETY: as for `cpu_tlb_flush`.
+    let repeat = u64::from(REPEAT_TLBI.repeat());
+    // SAFETY: as for `cpu_tlb_flush`, the repeat included.
     unsafe {
         asm!(
             "dsb ishst",
-            "tlbi vaale1is, {}",
+            "tlbi vaale1is, {op}",
             "dsb ish",
+            "cbz {repeat}, 2f",
+            "tlbi vaale1is, {op}",
+            "dsb ish",
+            "2:",
             "isb",
-            in(reg) va,
+            op = in(reg) va,
+            repeat = in(reg) repeat,
             options(nostack, preserves_flags),
         );
     };
 }
 
-/// `cpu_tlb_flush_asid_all(asid)`: drops every entry of one ASID (bits 63:48) on every CPU.
+/// `cpu_tlb_flush_asid_all(asid)`: drops every entry of one ASID (bits 63:48) on every CPU,
+/// twice while [`REPEAT_TLBI`] says so.
 pub(crate) fn cpu_tlb_flush_asid_all(asid: u64) {
-    // SAFETY: as for `cpu_tlb_flush`.
+    let repeat = u64::from(REPEAT_TLBI.repeat());
+    // SAFETY: as for `cpu_tlb_flush`, the repeat included.
     unsafe {
         asm!(
             "dsb ishst",
-            "tlbi aside1is, {}",
+            "tlbi aside1is, {op}",
             "dsb ish",
+            "cbz {repeat}, 2f",
+            "tlbi aside1is, {op}",
+            "dsb ish",
+            "2:",
             "isb",
-            in(reg) asid,
+            op = in(reg) asid,
+            repeat = in(reg) repeat,
             options(nostack, preserves_flags),
         );
     };

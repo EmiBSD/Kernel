@@ -64,6 +64,12 @@ pub mod efi;
 // semihosting, the host's double; the type on every machine.
 #[forbid(unsafe_code)]
 pub mod qemu;
+// The identification of the executing CPU as far as hal's machine code depends on it
+// (N7.2c c0: the CVE-2025-10263 TLB invalidation repeat): arm64's, and on the host its list
+// and rule for the tests.
+#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+#[forbid(unsafe_code)]
+pub mod ident;
 // The firmware call of the SMC Calling Convention, its value class (N7.2b2a): arm64's
 // conduit, and on the host a fake firmware.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]

@@ -1085,7 +1085,7 @@ rust = "sys/hal/arch/arm64/pmap/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/arm64/cpufunc.rs", "sys/arch/arm64/arm64/pmap.rs", "sys/arch/arm64/arm64/locore.rs"]
 status = "redesigned"
-notes = "N3.1 commit 5: the TLB, cache and TTBR instructions the pmap uses as private asm! (split from cpufunc.rs, which keeps its own for bus_dma, efi_machdep and cpu until N4): cpu_setttb of a pmap, the empty table into TTBR0, the four inner-shareable tlbi flushes, cache_handle_range (one block per operation, line sizes from CTR_EL0); no IPI: arm64 registers no TlbCpus; N3.1 commit 8/8b: locore.S's switch_mmu_kernel as hal_switch_mmu_kernel (global_asm!, run at its physical address by the backend), cpu_ttbr1; locore.rs has no licence text (the .S holds it): locore.S's Andrew Turner block is kept whole beside the others; N4.8b: the TLB flushes and cache operations are pub(crate) for hal::arch::arm64::cpufunc, plus cpu_dcache_wb_range (dc cvac, the same macro)"
+notes = "N3.1 commit 5: the TLB, cache and TTBR instructions the pmap uses as private asm! (split from cpufunc.rs, which keeps its own for bus_dma, efi_machdep and cpu until N4): cpu_setttb of a pmap, the empty table into TTBR0, the four inner-shareable tlbi flushes, cache_handle_range (one block per operation, line sizes from CTR_EL0); no IPI: arm64 registers no TlbCpus; N3.1 commit 8/8b: locore.S's switch_mmu_kernel as hal_switch_mmu_kernel (global_asm!, run at its physical address by the backend), cpu_ttbr1; locore.rs has no licence text (the .S holds it): locore.S's Andrew Turner block is kept whole beside the others; N4.8b: the TLB flushes and cache operations are pub(crate) for hal::arch::arm64::cpufunc, plus cpu_dcache_wb_range (dc cvac, the same macro); N7.2c c0 (U30, U31): CVE-2025-10263, which LZ computed and dropped: REPEAT_TLBI (hal::cpu::ident::TlbiRepeat, settled only by settle_tlbi_repeat from the identifying CPU's MIDR_EL1), read by the four flushes, which skip their second tlbi; dsb ish with one cbz when every CPU identified so far is unlisted; hal_switch_mmu_kernel always repeats (ten words); no new unsafe"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpufunc.rs::cpu_setttb"
@@ -1664,12 +1664,12 @@ adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs"]
 rust = "sys/bsd/arch/arm64/arm64/cpu.rs"
 lz = ["sys/arch/arm64/arm64/cpu.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/arch/arm64/pmap/backend.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/hal/cpu/intr.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/trap.rs", "sys/hal/arch/arm64/exception.rs", "sys/kernel/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/fdt/psci.rs", "sys/kernel/dev/arm64/agtimer.rs"]
-notes = "N7.2a3: cpu_attach and cpu_identify record ci_mpidr and ci_midr in the core too (CpuCore::set_hwid, set_midr) for the kernel's agintc; the qemu self-check counts the kernel's agintc_ipi_count beside ampintc's. Ahead of LZ since 94d0c9ed: cpu_init's SVE setup opens FP with SVE around its write of ZCR_EL1 (the fault is OpenBSD's own, cpu.c:1844-1856); LZ adopts the same change (its 6e1e27de, not on its main yet): the sync that brings it records it as already here"
+adapted_by = ["sys/hal/arch/arm64/pmap/backend.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/hal/cpu/intr.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/trap.rs", "sys/hal/arch/arm64/exception.rs", "sys/kernel/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/fdt/psci.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/hal/cpu/ident.rs"]
+notes = "N7.2c c0: cpu_mitigate_cve_2025_10263 is one call, hal::cpu::ident::settle_tlbi_repeat (the list and the pmap's repeat flag are hal's; LZ computed the choice and dropped it). N7.2a3: cpu_attach and cpu_identify record ci_mpidr and ci_midr in the core too (CpuCore::set_hwid, set_midr) for the kernel's agintc; the qemu self-check counts the kernel's agintc_ipi_count beside ampintc's. Ahead of LZ since 94d0c9ed: cpu_init's SVE setup opens FP with SVE around its write of ZCR_EL1 (the fault is OpenBSD's own, cpu.c:1844-1856); LZ adopts the same change (its 6e1e27de, not on its main yet): the sync that brings it records it as already here"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
-adapted_by = ["sys/hal/arch/arm64/cpufunc.rs"]
+adapted_by = ["sys/hal/arch/arm64/cpufunc.rs", "sys/hal/arch/arm64/pmap/cpufunc.rs"]
 lz = ["sys/arch/arm64/arm64/cpufunc.rs"]
 status = "adapted"
 notes = "TLB invalidations and cpu_setttb as asm! blocks (no RETGUARD, no CPTAG_REPEAT_TLBI codepatch until M4); M6-b2: cpu_icache_sync_range (line sizes from CTR_EL0); M7b: cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_dcache_inv_range (unsafe: it discards dirty lines) for bus_dma, the cache_handle_range macro as dcache_range! with dcache_line_size read from CTR_EL0; M16f: cpu_idcache_wbinv_range (idcache_line_size from CTR_EL0), called by pmap_kenter_cache for non-cacheable mappings of managed pages (agintc's tables); N4.8b: cpu_wfi, the four TLB flushes and the non-discarding cache operations are hal's (hal::arch::arm64::cpufunc), re-exported; smc_call, hvc_call, cpu_setttb and cpu_dcache_inv_range stay (unsafe fn or firmware calls, until typed)"
@@ -1681,6 +1681,38 @@ lz = ["sys/arch/arm64/arm64/cpufunc.rs"]
 status = "redesigned"
 notes = "N4.8b: the cache, TLB and idle instructions for the code outside the pmap, safe for any argument: cpu_wfi (its own asm), the four TLB flushes and cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_icache_sync_range, cpu_idcache_wbinv_range over the pmap's copies (pmap/cpufunc.rs); bsd's duplicates deleted (its cpufunc.rs kept them until N4); N7.0: cpu_dcache_inv_dma, dc ivac over a hal::dev::dma::DmaBuf's own bytes (the range checked inside the buffer, whose mapping is page-aligned whole pages, so every line discarded is its own): 1 unsafe; bsd's cpu_dcache_inv_range stays for its bus_dma"
 
+
+[[module]]
+rust = "sys/hal/cpu/ident.rs"
+crate = "hal"
+lz = ["sys/arch/arm64/arm64/cpu.rs"]
+status = "redesigned"
+notes = "N7.2c c0 (U30): cpu.c's CVE-2025-10263 choice, which LZ's cpu_mitigate_cve_2025_10263 computed and dropped (let _ = keep): the list as tlbi_repeat_needed(midr) with the CPU_IMPL_*/CPU_PART_* constants and the CPU_IMPL/PART/VAR/REV decoders it needs, TlbiRepeat (Unknown 0 repeats, NotNeeded 1, Needed 2; settled by one fetch_max, so Needed is sticky: U31, stricter than cpu.c:641, which NOPs the repeat machine-wide when an unlisted CPU identifies after a listed one), and settle_tlbi_repeat() reading the running CPU's MIDR_EL1 for the pmap's flag (arch/arm64/pmap/cpufunc.rs); host-tested (the list against cpu.c:570-639, both A510 revisions, unlisted parts, the state machine); bsd's cpu_mitigate_cve_2025_10263 keeps its name and calls it (its identification tables stay bsd's until N7.2c c2); the five moved rows record cpu_identify_cleanup's userland views of the ID registers, kernel::trap's since the mrs emulation moved (bsd's cpu.rs stores into them), surfaced when this module listed cpu.rs"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR0"
+native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR1"
+native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR2"
+native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64PFR0"
+native = ["sys/kernel/trap.rs::CPU_ID_AA64PFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64PFR1"
+native = ["sys/kernel/trap.rs::CPU_ID_AA64PFR1"]
+kind = "moved"
 [[module]]
 rust = "sys/hal/arch/arm64/efi.rs"
 crate = "hal"
@@ -1764,9 +1796,10 @@ notes = "N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLO
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/locore.rs"
 lz = ["sys/arch/arm64/arm64/locore.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/hal/arch/arm64/pmap/cpufunc.rs"]
 license = "none"
-notes = "pin_check (SIGABRT through sigabort, the message by printf: no uprintf without a tty; KTRACE not configured), mi_syscall (refreshcreds, pin_check, pledge_syscall/pledge_fail, the MAP_STACK check uvm_map_inentry reported; SYSCALL_DEBUG as feature syscall_debug; KTRACE and dt(4) not configured), mi_syscall_return, mi_child_return, mi_ast (ADDUPROF reported, subr_prof.c); M11a: the kernel lock at the C's sites; M11e: SY_NOLOCK honoured as in C for the audited bodies (kern_prot.c ids, kern_sig.c sigprocmask/sigsuspend/__thrsigdivert, kern_time.c, getrlimit, futex, sched_yield, getentropy, utrace, __set_tcb/__get_tcb; the files audit: open, openat, __pledge_open, stat, lstat, fstatat, __realpath, dup, flock, lseek, kqueue, kqueue1, pipe, pipe2, getrtable, getdtablecount; the uvm audit: munmap, mprotect, minherit, kbind, and setrlimit); MULTIPROCESSOR deviation: SY_NOLOCK_DEFERRED lists the NOLOCK system calls still run under the kernel lock: after the whole M11e audit only the unported __thrsleep/__thrwakeup; host tests check the table against sysent (syscall_mi/tests.rs); M14 (A3): the boot half for boot(8)'s entry: drop_to_el1 + hyp_vectors, get_virt_delta, start_mmu, switch_mmu_kernel, mair/tcr/sctlr words (this kernel's MAIR layout, T1SZ 16), abort, esym, the page tables (+ L0 TTBR1 and the direct map's L1), initstack (64 KiB), MULTIPROCESSOR cpu_hatch_secondary (PSCI CPU_ON entry: context = the cpu_info's VA, TTBR1 from cpu.rs AP_TTBR1, then cpu_hatch_entry); no RETGUARD/CODEPATCH; hyp_vectors by adr alone (the C subtracts x29 before get_virt_delta sets it); cpu_hatch_secondary_spin/cpu_hatch_ci (spin tables) not ported"
+notes = "N7.2c c0: locore.S's start_mmu and switch_mmu_kernel issue their broadcast tlbi vmalle1is; dsb ish twice (CVE-2025-10263, the C's CPTAG_REPEAT_TLBI text before any identification), as hal's flushes do, and the deviation says so; pin_check (SIGABRT through sigabort, the message by printf: no uprintf without a tty; KTRACE not configured), mi_syscall (refreshcreds, pin_check, pledge_syscall/pledge_fail, the MAP_STACK check uvm_map_inentry reported; SYSCALL_DEBUG as feature syscall_debug; KTRACE and dt(4) not configured), mi_syscall_return, mi_child_return, mi_ast (ADDUPROF reported, subr_prof.c); M11a: the kernel lock at the C's sites; M11e: SY_NOLOCK honoured as in C for the audited bodies (kern_prot.c ids, kern_sig.c sigprocmask/sigsuspend/__thrsigdivert, kern_time.c, getrlimit, futex, sched_yield, getentropy, utrace, __set_tcb/__get_tcb; the files audit: open, openat, __pledge_open, stat, lstat, fstatat, __realpath, dup, flock, lseek, kqueue, kqueue1, pipe, pipe2, getrtable, getdtablecount; the uvm audit: munmap, mprotect, minherit, kbind, and setrlimit); MULTIPROCESSOR deviation: SY_NOLOCK_DEFERRED lists the NOLOCK system calls still run under the kernel lock: after the whole M11e audit only the unported __thrsleep/__thrwakeup; host tests check the table against sysent (syscall_mi/tests.rs); M14 (A3): the boot half for boot(8)'s entry: drop_to_el1 + hyp_vectors, get_virt_delta, start_mmu, switch_mmu_kernel, mair/tcr/sctlr words (this kernel's MAIR layout, T1SZ 16), abort, esym, the page tables (+ L0 TTBR1 and the direct map's L1), initstack (64 KiB), MULTIPROCESSOR cpu_hatch_secondary (PSCI CPU_ON entry: context = the cpu_info's VA, TTBR1 from cpu.rs AP_TTBR1, then cpu_hatch_entry); no RETGUARD/CODEPATCH; hyp_vectors by adr alone (the C subtracts x29 before get_virt_delta sets it); cpu_hatch_secondary_spin/cpu_hatch_ci (spin tables) not ported"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/locore0.rs"

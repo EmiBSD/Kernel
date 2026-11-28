@@ -208,8 +208,10 @@ start_mmu:
 	/* Clear the Monitor Debug System control register */
 	msr	mdscr_el1, xzr
 
-	/* Invalidate the TLB */
+	/* Invalidate the TLB (twice: CVE-2025-10263, CPTAG_REPEAT_TLBI) */
 	dsb	ishst
+	tlbi	vmalle1is
+	dsb	ish
 	tlbi	vmalle1is
 	dsb	ish
 	isb
@@ -243,8 +245,10 @@ switch_mmu_kernel:
 	msr	ttbr1_el1, x0
 	isb
 
-	/* Invalidate the TLB */
+	/* Invalidate the TLB (twice: CVE-2025-10263, CPTAG_REPEAT_TLBI) */
 	dsb	ishst
+	tlbi	vmalle1is
+	dsb	ish
 	tlbi	vmalle1is
 	dsb	ish
 	isb

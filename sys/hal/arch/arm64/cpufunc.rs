@@ -62,8 +62,9 @@
 //! bytes of a `hal::dev::dma::DmaBuf`, which no reference observes.
 //!
 //! ## Deviations
-//! - The `CPTAG_REPEAT_TLBI` code patch (an erratum workaround that repeats the `tlbi` on
-//!   affected cores) is not applied, as in LZ.
+//! - The `CPTAG_REPEAT_TLBI` code patch is a flag, not a patch (N7.2c c0): the four TLB
+//!   flushes, the pmap's, repeat their `tlbi; dsb ish` unless every CPU identified so far is
+//!   unlisted (`pmap/cpufunc.rs`, `hal::cpu::ident`).
 //!
 //! ## Redesign
 //! - N4.8b: from `bsd`'s `cpufunc.rs`, which kept its own copies of the pmap's routines "until
