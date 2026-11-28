@@ -2319,7 +2319,13 @@ smoke-gicv3: (build-arm64 "--features qemu") build-init-arm64 efiboot-arm64 efib
 # down (resettodr). The last arm64 boot (N7.boot9, P72) is single user: ddb's `boot crash`
 # (RB_NOSYNC | RB_DUMP, then a reset, which ends QEMU with 0 under -no-reboot) reaches
 # dumpsys, which on arm64 writes no memory, as the C's (cpu_dump_mempagecnt is 0):
-# "dump to dev M,m not possible" for the root disk's swap partition. Part of `smoke`.
+# "dump to dev M,m not possible" for the root disk's swap partition. ddb is handed to CPU1
+# first (`machine ddbcpu 1`; "Invalid cpu 1" when the trigger already landed there), so the
+# way down always runs on a secondary CPU with CPU0 frozen, and vio0 stays up (the qemu
+# selftest's ping): if_downall's vio_stop takes intr_barrier's sched_barrier to CPU0, which
+# returns at once in ddb (U26, kernel::sched's deviation). The run must end well within the
+# 68.7 s the 32-bit counter takes to wrap with CPU0 frozen, or `uptime went backwards` is
+# seen. Part of `smoke`.
 smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-power: no ramdisk image; run just userland first"; exit 1; }
@@ -2366,7 +2372,8 @@ smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
         --send-after "RETURN for sh:" --send '\n' \
         --send-after "# " --send 'sysctl ddb.console=1\n' \
         --send-after "ddb.console: 0 -> 1" --send 'sysctl ddb.trigger=1\n' \
-        --send-after "ddb{" --send 'boot crash\n' \
+        --send-after "ddb{" --send 'machine ddbcpu 1\n' \
+        --send-after "ddb{1}> " --send 'boot crash\n' \
         --expect "ddb.console: 0 -> 1" --expect "dump to dev " --expect " not possible" \
         --expect "rebooting..." \
         --reject "unported: dumpsys" --reject "The operating system has halted"
