@@ -78,9 +78,10 @@
 //!   C's `volatile` ints and longs); `cpu_info[]` is walked through `cpu_infos()`.
 //! - With `MULTIPROCESSOR`, a trap raised by the debugger IPI (`ARM_IPI_DDB`'s `db_enter()`,
 //!   marked by `hal::cpu::trap::db_enter`) is dropped when it finds its CPU running
-//!   (`ci_ddb_paused == CI_DDB_RUNNING`, read under `ddb_mp_mutex` at `db_ktrap`'s start,
-//!   `db_ipi_entry_stale`; counted nowhere), that is once the exit path of `db_enter_ddb`
-//!   has run, and the kernel goes on. The C enters from every
+//!   (`ci_ddb_paused == CI_DDB_RUNNING`, once the exit path of `db_enter_ddb` has run) or
+//!   the session ending (`ddb_state == DDB_STATE_EXITING`, U24), both read under
+//!   `ddb_mp_mutex` at `db_ktrap`'s start (`db_ipi_entry_stale`; counted nowhere), and the
+//!   kernel goes on. The C enters from every
 //!   DDB IPI: `db_stopcpu` sends a second IPI to a CPU still on its way in from the first
 //!   (`reference/openbsd-src/sys/arch/arm64/arm64/db_interface.c:507`, amd64's the same),
 //!   whose handler already took the reasons, and after `continue` that second IPI opens a new
@@ -96,15 +97,21 @@
 //!   a CPU asked, before the IPI that asks it is sent, which can only make an entry enter.
 //!   `CpuInfo` also starts at 0, which is `CI_DDB_RUNNING` (`arch/arm64/include/cpu.rs`'s
 //!   `ci_ddb_paused: AtomicI32::new(0)` and `CI_DDB_RUNNING`), outside the mutex and before
-//!   any IPI: harmless. One window stays, the C's own: a CPU still `CI_DDB_SHOULDSTOP` with
-//!   the first CPU in's IPI pending when `continue` runs, and that wins the mutex after
-//!   `db_ktrap`'s `DDB_STATE_EXITING` store (made outside it) and before the exit path's
-//!   `db_mtx_enter` in `db_enter_ddb`, reads `CI_DDB_SHOULDSTOP` and opens a new session, as
-//!   the C would. The rule is not widened to it (the user's call).
+//!   any IPI: harmless. U24 (the user, 2026-11-28) closes the C's window, which the C still
+//!   has: a CPU still `CI_DDB_SHOULDSTOP` with the first CPU in's IPI pending when
+//!   `continue` runs, that wins the mutex after `db_ktrap`'s `DDB_STATE_EXITING` store
+//!   (made outside it) and before the exit path's `db_mtx_enter` in `db_enter_ddb`, read
+//!   `CI_DDB_SHOULDSTOP` and opened a new session; it now reads `DDB_STATE_EXITING` and is
+//!   dropped. No asked entry sees `DDB_STATE_EXITING`: it is stored only when the active CPU
+//!   leaves without a `machine ddbcpu` switch (a hand-off, `startcpu` and `stopcpu` run while
+//!   the state is `DDB_STATE_RUNNING`, on any number of CPUs and nested), and a new session
+//!   begins with a non-IPI trap (a breakpoint, `sysctl ddb.trigger`, a panic's `db_enter`)
+//!   whose `db_ktrap` turns it into `DDB_STATE_NOT_RUNNING` and whose `db_enter_ddb` stores
+//!   `DDB_STATE_RUNNING` under the mutex before it sends any IPI.
 //!
 //! ## Redesign
-//! - The stale debugger IPI is dropped (the deviation above, U17, the user's decision of
-//!   2026-11-28); everything else is LZ's.
+//! - The stale debugger IPI is dropped (the deviation above, U17 and U24, the user's
+//!   decisions of 2026-11-28); everything else is LZ's.
 
 use core::sync::atomic::Ordering;
 #[cfg(feature = "multiprocessor")]
@@ -251,6 +258,7 @@ pub fn db_ktrap(type_: i32, regs: &mut DbRegs) -> bool {
         let stale = db_ipi_entry_stale(
             hal::cpu::trap::take_ipi_entry(),
             curcpu().ci_ddb_paused.load(Ordering::Relaxed),
+            DDB_STATE.load(Ordering::Relaxed),
         );
         if !stale && DDB_STATE.load(Ordering::Relaxed) == DDB_STATE_EXITING {
             DDB_STATE.store(DDB_STATE_NOT_RUNNING, Ordering::Relaxed);
@@ -323,10 +331,11 @@ fn db_ktrap_inddb(type_: i32, regs: &mut DbRegs) {
 
 /// Whether a trap is a stale debugger IPI, dropped by `db_ktrap` (the module's deviations):
 /// the IPI's entry (`ipi_entry`, `hal::cpu::trap::take_ipi_entry`) on a CPU whose
-/// `ci_ddb_paused` is `paused` = `CI_DDB_RUNNING`, which no CPU in or asked into ddb has.
+/// `ci_ddb_paused` is `paused` = `CI_DDB_RUNNING`, which no CPU in or asked into ddb has, or
+/// while `ddb_state` is `state` = `DDB_STATE_EXITING`, which no asked entry sees (U24).
 #[cfg(feature = "multiprocessor")]
-const fn db_ipi_entry_stale(ipi_entry: bool, paused: i32) -> bool {
-    ipi_entry && paused == CI_DDB_RUNNING
+const fn db_ipi_entry_stale(ipi_entry: bool, paused: i32, state: i32) -> bool {
+    ipi_entry && (paused == CI_DDB_RUNNING || state == DDB_STATE_EXITING)
 }
 
 /// `db_enter`: enters the debugger with `brk #0xf000`, which `do_el1h_sync` hands to
@@ -598,21 +607,44 @@ impl hal::cpu::trap::Debugger for DdbDebugger {
 /// The debugger `initarm` registers.
 pub static DDB_DEBUGGER: DdbDebugger = DdbDebugger;
 
-// U17's rule as a table over the five states, checked by every build (this file is built for
-// the machine only, where no host test runs): only an IPI entry that finds its CPU running is
-// stale; a `machine ddbcpu` hand-off (`CI_DDB_ENTERDDB`) and every other asked state enter,
-// and a trap not the IPI's never is.
+// U17's and U24's rule as a table over the five states and the three session states, checked
+// by every build (this file is built for the machine only, where no host test runs): an IPI
+// entry is stale on a running CPU or while the session ends; a `machine ddbcpu` hand-off
+// (`CI_DDB_ENTERDDB`) and every other asked state enter while ddb runs or starts, and a trap
+// not the IPI's never is.
 #[cfg(feature = "multiprocessor")]
 const _: () = {
-    assert!(db_ipi_entry_stale(true, CI_DDB_RUNNING));
-    assert!(!db_ipi_entry_stale(true, CI_DDB_SHOULDSTOP));
-    assert!(!db_ipi_entry_stale(true, CI_DDB_STOPPED));
-    assert!(!db_ipi_entry_stale(true, CI_DDB_ENTERDDB));
-    assert!(!db_ipi_entry_stale(true, CI_DDB_INDDB));
-    assert!(!db_ipi_entry_stale(false, CI_DDB_RUNNING));
-    assert!(!db_ipi_entry_stale(false, CI_DDB_SHOULDSTOP));
-    assert!(!db_ipi_entry_stale(false, CI_DDB_STOPPED));
-    assert!(!db_ipi_entry_stale(false, CI_DDB_ENTERDDB));
-    assert!(!db_ipi_entry_stale(false, CI_DDB_INDDB));
+    const NOT: i32 = DDB_STATE_NOT_RUNNING;
+    const RUN: i32 = DDB_STATE_RUNNING;
+    const EXIT: i32 = DDB_STATE_EXITING;
+    assert!(db_ipi_entry_stale(true, CI_DDB_RUNNING, NOT));
+    assert!(db_ipi_entry_stale(true, CI_DDB_RUNNING, RUN));
+    assert!(db_ipi_entry_stale(true, CI_DDB_RUNNING, EXIT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_SHOULDSTOP, NOT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_SHOULDSTOP, RUN));
+    assert!(db_ipi_entry_stale(true, CI_DDB_SHOULDSTOP, EXIT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_STOPPED, NOT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_STOPPED, RUN));
+    assert!(db_ipi_entry_stale(true, CI_DDB_STOPPED, EXIT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_ENTERDDB, NOT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_ENTERDDB, RUN));
+    assert!(db_ipi_entry_stale(true, CI_DDB_ENTERDDB, EXIT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_INDDB, NOT));
+    assert!(!db_ipi_entry_stale(true, CI_DDB_INDDB, RUN));
+    assert!(db_ipi_entry_stale(true, CI_DDB_INDDB, EXIT));
+    let paused = [
+        CI_DDB_RUNNING,
+        CI_DDB_SHOULDSTOP,
+        CI_DDB_STOPPED,
+        CI_DDB_ENTERDDB,
+        CI_DDB_INDDB,
+    ];
+    let mut i = 0;
+    while i < paused.len() {
+        assert!(!db_ipi_entry_stale(false, paused[i], NOT));
+        assert!(!db_ipi_entry_stale(false, paused[i], RUN));
+        assert!(!db_ipi_entry_stale(false, paused[i], EXIT));
+        i += 1;
+    }
 };
 /* </CODE> */
