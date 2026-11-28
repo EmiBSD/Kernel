@@ -1577,19 +1577,33 @@ fn poll_sendkey(serial: &str) -> Result<()> {
 /// Sends one human-monitor command `cmd` on the monitor socket `sock` and waits for its
 /// prompt (`system_powerdown`, ...).
 pub(crate) fn monitor_command(sock: &Path, cmd: &str) -> Result<()> {
+    for line in monitor_query(sock, &[cmd])?.lines() {
+        println!("xtask: monitor> {line}");
+    }
+    Ok(())
+}
+
+/// Sends the human-monitor commands `cmds` on one connection to `sock` (so a `cpu N` holds
+/// for the commands after it), each waited for, and returns what the monitor answered beyond
+/// the echoes and the prompts, one line per line.
+pub(crate) fn monitor_query(sock: &Path, cmds: &[&str]) -> Result<String> {
     let mut mon = UnixStream::connect(sock).map_err(|e| format!("{}: {e}", sock.display()))?;
     mon.set_read_timeout(Some(Duration::from_secs(10)))?;
     read_prompt(&mut mon)?;
-    writeln!(mon, "{cmd}")?;
-    let reply = read_prompt(&mut mon)?;
-    // What the monitor answered beyond the echo of the command and the prompt (`info mice`).
-    let text = String::from_utf8_lossy(&reply);
-    for line in text.lines().map(|l| l.trim_end_matches('\r').trim()) {
-        if !line.is_empty() && !line.contains('\u{1b}') && line != "(qemu)" {
-            println!("xtask: monitor> {line}");
+    let mut out = String::new();
+    for cmd in cmds {
+        writeln!(mon, "{cmd}")?;
+        let reply = read_prompt(&mut mon)?;
+        // What the monitor answered beyond the echo of the command and the prompt (`info mice`).
+        let text = String::from_utf8_lossy(&reply);
+        for line in text.lines().map(|l| l.trim_end_matches('\r').trim()) {
+            if !line.is_empty() && !line.contains('\u{1b}') && line != "(qemu)" {
+                out.push_str(line);
+                out.push('\n');
+            }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Whether a screenshot is still to be taken.

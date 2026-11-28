@@ -81,7 +81,10 @@
 //!   prompt that is only there later, as ddb(4)'s, which polls the console), `--expect LINE`
 //!   (must be on the console at the end) and `--repeat N` (the pairs N times in one boot),
 //!   each wait limited by `--step-timeout SECS` (120). A wait that times out with QEMU still
-//!   running is a hang: the step, the prompt and the console tail go to the log and stderr and
+//!   running is a hang: every CPU's registers are printed twice, five seconds apart, from the
+//!   VM's monitor (`info registers -a`, `xtask: monitor>` lines: where each CPU is, and
+//!   whether it moves), then 64 words of each CPU's stack from its `SP` (on stdout and at the
+//!   end of the log), the step, the prompt and the console tail go to the log and stderr and
 //!   `xtask` exits 3 (1 is any other failure).
 //!
 //! The OpenBSD binaries are test fixtures under `target/` only: never committed, never
@@ -816,9 +819,18 @@ fn console_tail(text: &str, n: usize) -> String {
 }
 
 /// Waits for `prompt` for `limit`. A timeout with QEMU still running is a [`ProbeHang`]
-/// naming the step, the prompt and the console tail (also appended to `log`); QEMU exiting
-/// is an ordinary error.
-fn step_wait(vm: &mut Vm, prompt: &str, what: &str, limit: Duration, log: &Path) -> Result<()> {
+/// naming the step, the prompt and the console tail (also appended to `log`), after every
+/// CPU's registers are printed twice, five seconds apart, from the VM's monitor `monitor`
+/// (`info registers -a`: where each CPU is, and whether it moves); QEMU exiting is an
+/// ordinary error.
+fn step_wait(
+    vm: &mut Vm,
+    prompt: &str,
+    what: &str,
+    limit: Duration,
+    log: &Path,
+    monitor: &Path,
+) -> Result<()> {
     if let Err(e) = vm.wait_for(prompt, limit) {
         let tail = console_tail(&vm.text(), 25);
         let report = format!(
@@ -826,24 +838,97 @@ fn step_wait(vm: &mut Vm, prompt: &str, what: &str, limit: Duration, log: &Path)
             limit.as_secs()
         );
         let _ = fs::write(log, format!("{}\n{report}\n", vm.text()));
-        return if vm.exited() {
-            Err(report.into())
-        } else {
-            Err(Box::new(ProbeHang(format!("HANG: {report}"))))
-        };
+        if vm.exited() {
+            return Err(report.into());
+        }
+        hang_dump(monitor, log);
+        return Err(Box::new(ProbeHang(format!("HANG: {report}"))));
     }
     Ok(())
 }
 
+/// A hung VM's state from its monitor `monitor`, printed as `xtask: monitor>` lines and
+/// appended to the probe's `log`: every CPU's registers twice, five seconds apart (where each
+/// CPU is, and whether it moves), then 64 words of each CPU's stack from its `SP` (its frames,
+/// for a backtrace by hand). Best effort: a monitor error is a line.
+fn hang_dump(monitor: &Path, log: &Path) {
+    let mut out = String::new();
+    let mut say = |line: String| {
+        println!("{line}");
+        out.push_str(&line);
+        out.push('\n');
+    };
+    let mut last = String::new();
+    for pass in 1..=2 {
+        say(format!(
+            "xtask: probe hang: every CPU's registers ({pass} of 2)"
+        ));
+        match crate::hwopts::monitor_query(monitor, &["info registers -a"]) {
+            Ok(text) => {
+                for line in text.lines() {
+                    say(format!("xtask: monitor> {line}"));
+                }
+                last = text;
+            }
+            Err(e) => say(format!("xtask: probe hang: no register dump: {e}")),
+        }
+        if pass == 1 {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+    for (cpu, sp) in stack_pointers(&last) {
+        say(format!("xtask: probe hang: CPU#{cpu}'s stack from SP={sp}"));
+        let select = format!("cpu {cpu}");
+        let words = format!("x /64gx 0x{sp}");
+        match crate::hwopts::monitor_query(monitor, &[&select, &words]) {
+            Ok(text) => {
+                for line in text.lines() {
+                    say(format!("xtask: monitor> {line}"));
+                }
+            }
+            Err(e) => say(format!("xtask: probe hang: no stack dump: {e}")),
+        }
+    }
+    let appended = fs::OpenOptions::new()
+        .append(true)
+        .open(log)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, out.as_bytes()));
+    if let Err(e) = appended {
+        println!("xtask: probe hang: {}: {e}", log.display());
+    }
+}
+
+/// Each CPU's number and `SP` (hex, as printed) in an `info registers -a` answer.
+fn stack_pointers(text: &str) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let mut cpu = None;
+    for line in text.lines() {
+        if let Some(n) = line.strip_prefix("CPU#") {
+            cpu = n.trim().parse::<u32>().ok();
+        }
+        if let (Some(c), Some(at)) = (cpu, line.find(" SP=")) {
+            let hex: String = line[at + 4..]
+                .chars()
+                .take_while(char::is_ascii_hexdigit)
+                .collect();
+            if !hex.is_empty() {
+                out.push((c, hex));
+                cpu = None;
+            }
+        }
+    }
+    out
+}
+
 /// Runs the script's pairs `repeat` times on `vm`, whose cursor sits before the prompt the
 /// first pair waits for.
-fn run_script(vm: &mut Vm, script: &ProbeScript, log: &Path) -> Result<()> {
+fn run_script(vm: &mut Vm, script: &ProbeScript, log: &Path, monitor: &Path) -> Result<()> {
     let limit = boot::time_limit(script.step);
     let total = script.sends.len();
     for round in 1..=script.repeat {
         for (i, (prompt, text)) in script.sends.iter().enumerate() {
             let what = format!("round {round}/{} step {}/{total}", script.repeat, i + 1);
-            step_wait(vm, prompt, &what, limit, log)?;
+            step_wait(vm, prompt, &what, limit, log, monitor)?;
             let text = crate::hwopts::expand_send(text);
             vm.send(&text)?;
             println!("xtask: probe round {round}: sent {text:?} (saw {prompt:?})");
@@ -851,7 +936,7 @@ fn run_script(vm: &mut Vm, script: &ProbeScript, log: &Path) -> Result<()> {
     }
     if !script.sends.is_empty() {
         // The last text's own effect: the shell comes back.
-        step_wait(vm, "# ", "after the last step", limit, log)?;
+        step_wait(vm, "# ", "after the last step", limit, log, monitor)?;
     }
     println!("xtask: probe: {} round(s) done", script.repeat);
     Ok(())
@@ -942,7 +1027,7 @@ fn probe(
     if !script.is_empty() {
         vm.rewind(prompt_at);
         let script_mark = vm.mark();
-        outcome = run_script(&mut vm, script, &log);
+        outcome = run_script(&mut vm, script, &log, &sock);
         let console = vm.since(script_mark);
         if outcome.is_ok() {
             let all = vm.text();
@@ -1188,6 +1273,20 @@ fn run(root: &Path, arch: Arch, kernel_dir: Option<&str>) -> Result<bool> {
 mod tests {
     use super::scenario::*;
     use super::*;
+
+    /// A hang's dump finds each CPU's stack pointer in the monitor's register listing.
+    #[test]
+    fn the_hang_dump_reads_each_cpu_s_sp() {
+        let text = "CPU#0\nPC=ffffff800045c0b0 X00=0000000000000726\nX29=ffffff8040451b80 X30=ffffff800045c08c  SP=ffffff8040451b80\nCPU#1\nPC=ffffff8000e6a160\nX29=1 X30=2  SP=ffffff8040455aa0\n";
+        assert_eq!(
+            stack_pointers(text),
+            vec![
+                (0, "ffffff8040451b80".to_string()),
+                (1, "ffffff8040455aa0".to_string())
+            ]
+        );
+        assert!(stack_pointers("no registers").is_empty());
+    }
 
     #[test]
     fn probe_script_parses_pairs_expects_repeat_and_step() {
