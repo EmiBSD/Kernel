@@ -201,49 +201,69 @@ pub fn uiomove_out(cp: &[u8], uio: &mut Uio<'_>) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The one `hal::user::KcopyToken`, `uiomove`'s for its `UIO_SYSSPACE` leg (N4.8b).
-static KCOPY: OnceStatic<&'static KcopyToken> = OnceStatic::new();
-
-/// How long [`kcopy_take`] waits for a concurrent first taker's store before it calls the
+/// How long [`take_token`] waits for a concurrent first taker's store before it calls the
 /// token stolen.
-const KCOPY_TAKE_SPINS: u32 = 1 << 20;
+const TOKEN_TAKE_SPINS: u32 = 1 << 20;
 
-/// Takes `hal`'s one `KcopyToken` for `uiomove` and `/dev/mem`. `hal_bridges_register` calls
-/// it first, before any code of the kernel or ABI crates runs, so none of them can hold the
-/// token (it is a safe copy onto any kernel address its holder names); another call keeps
-/// what is held. `panic(9)` when the token is gone and was not stored here: someone else took
-/// it.
-pub fn kcopy_take() {
-    if KCOPY.get().is_some() {
+/// Takes one of `hal`'s take-once tokens (`take`, its `take()`) into `slot`, once: the
+/// shape of [`kcopy_take`] and ddb's `db_call_take`, which `hal_bridges_register` calls
+/// first, before any code of the kernel or ABI crates runs, so none of them can hold the
+/// token. Another call keeps what is held. `panic(9)` naming `what` when the token is gone
+/// and was not stored here: someone else took it.
+pub(crate) fn take_token<T: Sync + 'static>(
+    slot: &OnceStatic<&'static T>,
+    take: fn() -> Option<&'static T>,
+    what: &str,
+) {
+    if slot.get().is_some() {
         return;
     }
-    if let Some(t) = KcopyToken::take() {
-        let _ = KCOPY.set(t);
+    if let Some(t) = take() {
+        let _ = slot.set(t);
         return;
     }
     // Taken already: by a first caller about to store it (two host test threads at once), or
     // by someone else.
-    for _ in 0..KCOPY_TAKE_SPINS {
-        if KCOPY.get().is_some() {
+    for _ in 0..TOKEN_TAKE_SPINS {
+        if slot.get().is_some() {
             return;
         }
         core::hint::spin_loop();
     }
     panic(format_args!(
-        "kcopy: hal's token was taken outside bsd's boot"
+        "{what}: hal's token was taken outside bsd's boot"
     ));
+}
+
+/// The token [`take_token`] stored in `slot` at boot (the host tests, which have no boot,
+/// take it here).
+pub(crate) fn held_token<T: Sync + 'static>(
+    slot: &OnceStatic<&'static T>,
+    take: fn() -> Option<&'static T>,
+    what: &str,
+) -> &'static T {
+    if let Some(t) = slot.get() {
+        return t;
+    }
+    take_token(slot, take, what);
+    match slot.get() {
+        Some(t) => t,
+        None => panic(format_args!("{what}: no token")),
+    }
+}
+
+/// The one `hal::user::KcopyToken`, `uiomove`'s for its `UIO_SYSSPACE` leg (N4.8b).
+static KCOPY: OnceStatic<&'static KcopyToken> = OnceStatic::new();
+
+/// Takes `hal`'s one `KcopyToken` for `uiomove` and `/dev/mem` ([`take_token`]): a safe
+/// copy onto any kernel address its holder names.
+pub fn kcopy_take() {
+    take_token(&KCOPY, KcopyToken::take, "kcopy");
 }
 
 /// The token [`kcopy_take`] stored at boot (the host tests, which have no boot, take it here).
 pub(crate) fn kcopy_token() -> &'static KcopyToken {
-    if let Some(t) = KCOPY.get() {
-        return t;
-    }
-    kcopy_take();
-    match KCOPY.get() {
-        Some(t) => t,
-        None => panic(format_args!("kcopy: no token")),
-    }
+    held_token(&KCOPY, KcopyToken::take, "kcopy")
 }
 
 /// Give next character to user as result of read.

@@ -37,6 +37,9 @@ starting point, and what userland sees never changes.
 - The target is the `kernel` crate (`docs/ZERO_UNSAFE.md` section 0, v2 since 2026-10-16): a
   module is redesigned **into `sys/kernel/`**, written from the C's behaviour with LZ's shape
   as reference, deleted from `bsd`, and never contains `unsafe` (the crate root forbids it).
+  A module redesigned inside `bsd` (a bounded fix there, such as ddb's U28) that keeps
+  `unsafe` lists every remaining item in `lineage.toml`'s `unsafe_left` with its milestone
+  (U34, the user, 2026-11-28; `lineage.md`).
   What it needs from the runtime (a lock that owns its data, a typed pool, owned memory, a
   typed user copy) lands in `sys/hal/` first, with its first user and its `docs/IDIOMS.md`
   row; what it needs from a subsystem still in `bsd` is a bridge trait registered in `hal`

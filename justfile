@@ -261,7 +261,8 @@ smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
 # Since N4.8b pin_check reports init's unpinned getpid (`init: processes ok` checks its
 # SIGABRT) with uprintf, as the C does: init has no controlling terminal, so the arm64 boot
 # rejects the console line LZ printed there ("pinsyscalls addr"); amd64's expectation of that
-# line waits for N10 (decision 44).
+# line waits for N10 (decision 44). Since U28 the arm64 `boot -d` step rejects "Faulted in DDB":
+# its `trace` runs before the first thread (no pcb), where the read must still print the frames.
 smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --expect-ramdisk \
         --expect "bsd: booted on amd64" --expect "The Regents of the University of California" \
@@ -350,6 +351,7 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
         --send-after "ddb{0}> " --send 'show registers\n' --send-after "ddb{0}> " --send 'trace\n' \
         --send-after "ddb{0}> " --send 'continue\n' \
         --expect "Stopped at" --expect "hangman" --expect " at 0x" --expect "spsr" \
+        --reject "Faulted in DDB" \
         --expect "selftest: malloc/pool stress ok"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --selftest trap --status 35 \
         --expect "panic: uvm_fault failed:" --expect "Starting stack trace..." \

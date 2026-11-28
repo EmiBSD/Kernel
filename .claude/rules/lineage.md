@@ -15,6 +15,7 @@ status = "inherited"                           # inherited | adapted | redesigne
 adapted_by = ["sys/bsd/kern/sched/runqueue.rs"] # adapted only: the redesigned modules whose API forced the change
 notes = "..."                                  # optional: LZ's wip notes carried over at N0 (what is partial)
 license = "Mach"                               # optional: a non-ISC/BSD/MIT licence, or "none"
+unsafe_left = [{ item = "db_addr_as", paid_by = "N9" }] # redesigned bsd modules only (U34, below)
 [[module.fn]]                                  # function level: only the exceptions (below)
 lz     = "sys/kern/kern_sched.rs::sched_choosecpu"
 native = ["RunQueue::choose_cpu"]              # one or more; empty for dropped
@@ -69,6 +70,16 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   exception: `sys/lib/libkern/lib.rs` is an `inherited` `[[module]]`, and it stays inherited
   with its declarations' attributes through the comparison rule above. A module that needs no redesign and is `forbid` as it stands
   may carry a per-file verdict (`reviewed`, with its reason) once the xtask supports it.
+  The amendment of U34 (the user, 2026-11-28): a module of `bsd` (`sys/bsd/`) may be
+  `redesigned` and not `forbid` when its row lists in `unsafe_left` every item that still
+  holds `unsafe` and the milestone that removes it (`item`, a `fn`, `static`, ... of the
+  file; `paid_by`, an `N` row of `docs/ROADMAP.md`). `lz check` verifies the list: every
+  `unsafe` of the file's code (tests apart) is covered by a listed item (the `fn` or `static`
+  it sits in, the `unsafe fn` it introduces, or an `unsafe { .. }` block that names the
+  item), every listed item is defined in the file and still covers one, and `paid_by` is a
+  ROADMAP row. The row is refused outside `bsd`, on a module that is not `redesigned` and on
+  a `forbid` one. It moves no budget: the counts are `unsafe-report`'s as before, and the
+  listed items stay `bsd`'s legacy until their milestone.
 - v1 (decision 9, superseded on 2026-10-16 by the bridges of decision 20: `kernel` reaches what
   is still in `bsd` only through a trait registered in `hal`, a row of `bridges.toml`; no seam
   is written any more). A seam (a safe function a legacy module exports, with the

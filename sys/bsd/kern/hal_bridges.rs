@@ -439,6 +439,10 @@ pub fn hal_bridges_register() {
     // later take gets `None`; and R5 refuses `abi` a static of interior mutability that
     // could keep one.
     crate::kern::kern_subr::kcopy_take();
+    // And ddb's `call` its token (hal::cpu::trap::DbCallToken, U28: a call of any kernel
+    // address, whose faults come back), taken here for the same reason: only the debugger's
+    // operator names those addresses.
+    crate::ddb::db_command::db_call_take();
     // And the kernel's window leg of uiomove its own token (hal::user::WindowKcopyToken,
     // N5.9t1), taken by kernel::file::uio here for the same reason.
     kernel::file::uio::window_kcopy_take();

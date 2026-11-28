@@ -326,6 +326,13 @@ Locations are on `main` at the commit that last edited this file.
 | `BsdMachineBoot` and its registration under `bsd_machine_boot` (`sys/bsd/build.rs`'s `ARCH_OPTIONS`, amd64 and the host), and the kernel's `MachineBoot` items under `not(all(target_os = "none", target_arch = "aarch64"))` | `sys/bsd/kern/hal_bridges.rs:407`, `sys/kernel/base/reboot.rs` | amd64's `boot()` is still `bsd`'s machdep (frozen), and a host test's kernel panic must still end through the host's `Machine::boot` | N10 (the `MachineBoot` row of `bridges.toml`) |
 | `ConfigGlue::boothowto{,_or}`, now a hop back to the kernel's own `BOOTHOWTO` through `bsd`'s re-export | `sys/kernel/dev/autoconf.rs:217`, `:230` | the autoconf tests give each machine double its own `boothowto`; one process-wide static would couple them | with `ConfigGlue` (N9.1) |
 
+## ddb's recoverable call and trace (U28)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `hal::cpu::trap::DbCallToken` (its `call` and `peek`), and `bsd`'s `db_call_take` and `DB_CALL` that take and hold it | `sys/hal/cpu/trap.rs` (`DbCallToken`), `sys/bsd/ddb/db_command.rs` (`db_call_take`, `DB_CALL`), `sys/bsd/kern/hal_bridges.rs` (the take) | ddb is `bsd`'s, so its right to call an operator's address and to read any address is a take-once `hal` token its boot takes, which no `forbid` crate can hold; the C's ddb calls and reads directly | N9, with ddb (`sys/hal/mem/trust.rs`: the token goes when the debugger moves into `hal`) |
+| `hal::cpu::trap::DbCallToken::call` and `peek` have no amd64 arm (no method under `x86_64` with `target_os = "none"`) | `sys/hal/cpu/trap.rs` (`DbCallToken`) | Decision 44: nothing of amd64 is written before N10; amd64's ddb `call` (`sys/bsd/ddb/db_command.rs`'s `db_fncall`) does not build until then | N10 (amd64's trampoline beside arm64's `hal_db_call`) |
+
 ## Arriving
 
 Nothing announced.

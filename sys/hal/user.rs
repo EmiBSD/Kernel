@@ -523,7 +523,8 @@ impl UserPtr<u32> {
 /// it passes is a kernel buffer of at least the length copied that its builder owns for the
 /// copy (a `UIO_SYSSPACE` iovec's, `struct uio`'s contract), holding no Rust object that
 /// something else references during the copy; nothing here can check it. A page that is
-/// not mapped is `EFAULT` (`pcb_onfault`), as the C's `kcopy`. Gone with `UioMove` at N7.
+/// not mapped is `EFAULT` (`pcb_onfault`), as the C's `kcopy`, and so is any copy with no
+/// thread running on the CPU. Gone with `UioMove` at N7.
 pub struct KcopyToken {
     _private: (),
 }

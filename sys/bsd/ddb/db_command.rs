@@ -75,6 +75,7 @@
 //!
 //! Upstream: sys/ddb/db_command.c @ 3ce1f3f79392
 //! Upstream: sys/ddb/db_command.h @ 3ce1f3f79392
+//! LZ: sys/ddb/db_command.rs@e8249449d905
 //!
 //! `db_command_loop` prints the prompt (`ddb> `, `ddb{N}> ` with `MULTIPROCESSOR`), reads a
 //! line and hands it to `db_command`, which looks the first word up in `db_command_table`
@@ -84,6 +85,27 @@
 //! run commands end the loop.
 //!
 //! ## Deviations
+//! - U28 (the user, 2026-11-28, option B): `call` (`db_fncall`) runs its function through
+//!   `hal::cpu::trap::DbCallToken::call` (the token taken at boot, [`db_call_take`]), so a
+//!   fault in it prints what the C prints (for a user address the trap's `attempt to execute
+//!   user address 0x8 from EL1`; for a kernel exception such as a misaligned pc `fault()`'s
+//!   line and the syndrome line; then `Faulted in DDB; continuing...`), with `db_printf`,
+//!   and returns to this level's prompt, with the session as it was; LZ panicked there. The
+//!   C recovers through `db_recover`'s `longjmp` out of its trap entry (ddb/db_command.c:
+//!   729-731, :753-760; arm64 db_interface.c:142-144), which abandons the debugger's own
+//!   frames too; here only the called function's are abandoned. The C recovers at any
+//!   interrupt depth; here the trap honours the call at the depth it started at, so a
+//!   session on a CPU stopped by an IPI recovers too, and a fault in an interrupt taken during
+//!   the call panics. A fault at a kernel address or by an unprivileged access, which the C
+//!   does not recover (it panics), comes back too, with the second line only. The C's
+//!   `fault()` claims `panicstr` for the first line; this claims nothing. Both print the
+//!   lines with `db_printf` (the message buffer too while `ddb.log` is set). With no thread
+//!   running on the CPU (no pcb: `boot -d`'s session at `initarm`) nothing is armed: the call
+//!   is a plain one and a fault in it is not recovered (the trap enters the debugger again,
+//!   then panics; the C recovers it through `db_recover`). `trace ADDR` reads through the same
+//!   checkpoint (`DbCallToken::peek`, arm64's `db_trace`, its own deviation); faults in other
+//!   commands are not recovered: `x` and `w` do not read memory
+//!   (`db_get_value`/`db_put_value` not ported).
 //! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock not held" when ddb was
 //!   entered on a CPU that does not hold the kernel lock (the tid hash opens only through
 //!   the lock's reader).
@@ -117,11 +139,30 @@
 //!   per CPU) and names the CPU running the debugger.
 //! - `db_fncall` refuses the address 0 ("Bad function"), which Rust cannot call; any other
 //!   address is called as C does, with ten `long` arguments.
+//!
+//! ## Redesign
+//! - U28 (the user's option B, 2026-11-28): `db_fncall` no longer transmutes the operator's
+//!   address into a function (LZ's `DbFncallFn` and its `unsafe` went): it calls through
+//!   `hal::cpu::trap::DbCallToken::call`, whose fault comes back as data that this prints
+//!   with `db_printf` (the deviation above). The token is taken once at boot
+//!   ([`db_call_take`], from `hal_bridges_register`, through `kern_subr`'s `take_token`) and
+//!   held here ([`db_call_token`]), which arm64's trace also reads through.
+//! - Earlier call sites followed the kernel's redesigns (adapted before U28): `kernel::vm::
+//!   meter`'s `uvmexp_print`, `kernel::proc`'s process tables (`show proc`, `ps`),
+//!   `hal::cpu::thread`, `kernel::base::log`'s message buffer (`show msgbuf`) and
+//!   `kernel::fs::nfs::nfs_debug`'s printers.
+//! - U34 (the user, 2026-11-28): the module is redesigned but not `forbid`; `lineage.toml`
+//!   lists what still holds `unsafe` (`unsafe_left`): `db_addr_as` and its callers' typed
+//!   views of an operator's address (`show mbuf`, `socket`, `route`, `tdb`),
+//!   `db_tdb_walk`'s view of a `tdb_pool` item and `DB_LAST_COMMAND`, all until ddb moves
+//!   (N9).
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::sys::staticcell::StaticCell;
+use hal::cpu::trap::DbCallToken;
+use hal::sync::once::OnceStatic;
 
 use crate::ddb::db_expr::db_expression;
 use crate::ddb::db_lex::{
@@ -137,6 +178,7 @@ use crate::ddb::db_run::{
 };
 use crate::ddb::db_variables::{DB_MAXOFF, db_read_variable, db_set_cmd};
 use crate::kern::init_main::PROC0;
+use crate::kern::kern_subr::{held_token, take_token};
 use crate::kern::kern_xxx::reboot;
 use crate::kern::proc_glue::tfind;
 use crate::kern::subr_log::Buf;
@@ -937,19 +979,22 @@ pub fn db_error(s: Option<&str>) -> DbError {
     DbError
 }
 
-/// The type `db_fncall` calls a function as: ten `long` arguments, a `long` result.
-type DbFncallFn = extern "C" fn(
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-) -> DbExpr;
+/// The one `hal::cpu::trap::DbCallToken`, ddb's `call` and reads (U28).
+static DB_CALL: OnceStatic<&'static DbCallToken> = OnceStatic::new();
+
+/// Takes `hal`'s one `DbCallToken` for ddb's `call` and its reads. `hal_bridges_register`
+/// calls it beside `kcopy_take`, before any code of the kernel or ABI crates runs, so none of
+/// them can hold the token (a call of any kernel address); another call keeps what is held.
+/// `panic(9)` when the token is gone and was not stored here: someone else took it.
+pub fn db_call_take() {
+    take_token(&DB_CALL, DbCallToken::take, "ddb call");
+}
+
+/// The token [`db_call_take`] stored at boot (the host tests, which have no boot, take it
+/// here): `call`'s and arm64's trace's (`db_trace`'s reads).
+pub(crate) fn db_call_token() -> &'static DbCallToken {
+    held_token(&DB_CALL, DbCallToken::take, "ddb call")
+}
 
 /// `db_fncall`: call random function: `!expr(arg,arg,arg)` or `call expr(...)`.
 fn db_fncall(_addr: DbExpr, _have_addr: bool, _count: DbExpr, _modif: &[u8]) -> DbResult {
@@ -995,13 +1040,16 @@ fn db_fncall(_addr: DbExpr, _have_addr: bool, _count: DbExpr, _modif: &[u8]) -> 
     }
     db_skip_to_eol()?;
 
-    // SAFETY: the debugger's user names a kernel function taking up to ten `long`s, as in C;
-    // ddb trusts its operator. The address is not 0 (checked above), so it is a valid
-    // function pointer value.
-    let func = unsafe { core::mem::transmute::<usize, DbFncallFn>(fn_addr as usize) };
-    let retval = func(
-        args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9],
-    );
+    // The function of ten `long`s at the operator's address, as the C; a fault in it comes
+    // back here (U28, see the module's deviations).
+    let words: [u64; 10] = core::array::from_fn(|i| args[i] as u64);
+    let retval = match db_call_token().call(fn_addr as usize, words) {
+        Ok(v) => v as DbExpr,
+        Err(f) => {
+            db_printf(format_args!("{f}"));
+            return Err(db_error(Some("Faulted in DDB; continuing...\n")));
+        }
+    };
     let mut tmpfmt = [0u8; DB_FORMAT_BUF_SIZE];
     db_printf(format_args!(
         "{}\n",

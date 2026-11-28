@@ -59,7 +59,8 @@
 //!   `fault()`'s `ci_panicbuf`, a member of the machine's `cpu_info` that only its owner
 //!   names.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::fmt;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::bridges::AlreadyRegistered;
 use crate::sync::once::OnceStatic;
@@ -161,6 +162,212 @@ pub fn cpu_halt() {
         Some(h) => h.halt(),
         None => crate::assert::hal_panic(format_args!("cpu_halt: no CPU hooks")),
     }
+}
+
+/// A kernel exception the trap reports and gives up on (the C's `we_re_toast` cases), with
+/// the line the C's `fault()` prints for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelException {
+    /// `EXCP_FP_SIMD`, `EXCP_TRAP_FP`.
+    Fp,
+    /// `EXCP_BRANCH_TGT`.
+    BranchTarget,
+    /// `EXCP_FPAC`.
+    PointerAuth,
+    /// Any other class the kernel does not handle (its `ESR_ELx_EXCEPTION`).
+    Unknown(u32),
+}
+
+impl fmt::Display for KernelException {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fp => f.write_str("FP exception in kernel"),
+            Self::BranchTarget => f.write_str("Branch target exception in kernel"),
+            // The C's spelling.
+            Self::PointerAuth => f.write_str("Pointher authentication failure in kernel"),
+            Self::Unknown(class) => write!(f, "Unknown kernel exception 0x{class:02x}"),
+        }
+    }
+}
+
+/// Why a [`DbCallToken::call`] was cut short: what the C prints before its debugger
+/// recovers the same fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultCause {
+    /// An abort at a user address by an ordinary (privileged) access: the C's `kdata_abort`
+    /// prints `attempt to %s user address 0x%llx from EL1` before it enters the debugger.
+    UserAddress {
+        /// An instruction fetch (`execute`), else a data access.
+        exe: bool,
+    },
+    /// Any other abort: at a kernel address, or by an unprivileged access (`ldtr`/`sttr`)
+    /// at a user one. The C prints nothing (it panics: U28's recorded deviation).
+    Abort,
+    /// A kernel exception: the C's `fault()` line, then `we_re_toast`'s syndrome line.
+    Exception(KernelException),
+}
+
+/// A fault inside a [`DbCallToken::call`]: its cause and the trap's registers (`ESR_EL1`,
+/// `FAR_EL1`, the faulting `ELR_EL1`). Its `Display` is what the C prints for it, for ddb
+/// to print with `db_printf` (`hal` prints nothing on a recovered fault).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Faulted {
+    /// What the C prints.
+    pub cause: FaultCause,
+    /// The syndrome.
+    pub esr: u64,
+    /// The faulting address.
+    pub far: u64,
+    /// The faulting instruction's address.
+    pub elr: u64,
+}
+
+impl fmt::Display for Faulted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.cause {
+            FaultCause::UserAddress { exe } => writeln!(
+                f,
+                "attempt to {} user address 0x{:x} from EL1",
+                if exe { "execute" } else { "access" },
+                self.far
+            ),
+            FaultCause::Abort => Ok(()),
+            // `fault()`'s line, then `we_re_toast`'s, which the C prints without a newline
+            // (its `db_error` line follows on the same line).
+            FaultCause::Exception(k) => write!(
+                f,
+                "{k}\nesr 0x{:08x} far 0x{:016x} elr 0x{:016x}",
+                self.esr, self.far, self.elr
+            ),
+        }
+    }
+}
+
+/// The right to ddb's `call` and ddb's reads (U28, the user's option B of 2026-11-28): a call
+/// of any kernel address with ten words, and a read of the word at any address, whose faults
+/// come back as [`Faulted`]. One per kernel, taken once by `bsd`'s boot
+/// (`hal_bridges_register`, beside `KcopyToken`, before any code of the kernel or ABI crates
+/// runs: their later takes get `None`), for ddb only.
+///
+/// The holder's contract (`sys/hal/mem/trust.rs`): every address it passes to
+/// [`DbCallToken::call`] is the one the debugger's operator typed after `call`, and every
+/// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, or the
+/// address typed after `trace`), which ddb trusts, as the C; nothing here checks that a
+/// `call` address names a function of ten `long`s, or what a read address holds.
+pub struct DbCallToken {
+    _private: (),
+}
+
+/// The one token.
+static DB_CALL_TOKEN: DbCallToken = DbCallToken { _private: () };
+/// Whether [`DB_CALL_TOKEN`] was taken.
+static DB_CALL_TAKEN: AtomicBool = AtomicBool::new(false);
+
+impl DbCallToken {
+    /// The token, to its first taker only; `None` afterwards.
+    pub fn take() -> Option<&'static DbCallToken> {
+        if DB_CALL_TAKEN.swap(true, Ordering::AcqRel) {
+            None
+        } else {
+            Some(&DB_CALL_TOKEN)
+        }
+    }
+
+    /// ddb's `call`: the function at `fn_va` called with `args` (ten `long`s, as the C's
+    /// `db_fncall`), its result; a fault in it ends the call with [`Faulted`] instead of a
+    /// panic (the machine's per-thread checkpoint and the running thread's `pcb_onfault`,
+    /// the trap's recovery, at the interrupt depth the call started at: see
+    /// `db_call_recovery`). The C's ddb recovers the same faults through `db_recover`'s
+    /// `longjmp` from its trap entry, at any depth; here only the called function's frames
+    /// are abandoned, never the debugger's. Before the first thread (no pcb) the call is a
+    /// plain one and a fault in it panics.
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    pub fn call(&self, fn_va: usize, args: [u64; 10]) -> Result<u64, Faulted> {
+        crate::arch::current::trap::call_recoverable(fn_va, &args)
+    }
+
+    /// ddb's read of the word at `addr` (`db_get_value`, arm64's trace): one load run through
+    /// [`DbCallToken::call`]'s checkpoint, so a fault in it comes back as [`Faulted`] at the
+    /// session's interrupt depth, as the C's `db_read_bytes` fault comes back through
+    /// `db_recover`. Before the first thread (no pcb) the load is a plain one and a fault in
+    /// it is not recovered.
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
+        crate::arch::current::trap::peek_recoverable(addr)
+    }
+
+    /// [`DbCallToken::peek`] of the host double: a host thread cannot read a kernel address,
+    /// so the read faults at once at `addr`, as a data access.
+    #[cfg(not(target_os = "none"))]
+    pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
+        let cause = if addr >> 63 == 0 {
+            FaultCause::UserAddress { exe: false }
+        } else {
+            FaultCause::Abort
+        };
+        Err(Faulted {
+            cause,
+            esr: 0,
+            far: addr as u64,
+            elr: 0,
+        })
+    }
+
+    /// [`DbCallToken::call`] of the host double: a host thread cannot call a kernel
+    /// address, so the call faults at once at `fn_va`, as an instruction fetch.
+    #[cfg(not(target_os = "none"))]
+    pub fn call(&self, fn_va: usize, args: [u64; 10]) -> Result<u64, Faulted> {
+        let _ = args;
+        let cause = if fn_va >> 63 == 0 {
+            FaultCause::UserAddress { exe: true }
+        } else {
+            FaultCause::Abort
+        };
+        Err(Faulted {
+            cause,
+            esr: 0,
+            far: fn_va as u64,
+            elr: fn_va as u64,
+        })
+    }
+}
+
+/// What the trap does with a fault while `pcb_onfault` holds a ddb call's fault target.
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DbRecovery {
+    /// Resume at the target: the call's checkpoint is a frame above the fault on this stack.
+    Resume,
+    /// Not this call's fault: the depth differs from the call's (an interrupt taken during
+    /// it), so the trap's ordinary rule applies.
+    NotHere,
+    /// The target is armed but its link is null or names no frame above the fault on this
+    /// stack (a forked child's inherited `pcb_onfault`, a corrupt pcb): `panic(9)`, and the
+    /// link is never loaded.
+    BadLink,
+}
+
+/// The rule behind [`DbRecovery`] (U28): a fault at interrupt depth `idepth`, its trap frame
+/// at `frame`, while the running thread's innermost call started at `call_idepth` and linked
+/// its checkpoint at `link`, on a kernel stack of at most `stack` bytes. The checkpoint is
+/// the calling thread's (its pcb's, per thread), and it must lie above the fault's trap frame
+/// on the same stack, 16-byte aligned, as the trampoline's frame is: the frames of the called
+/// function, then the trap's, are pushed below it.
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+pub(crate) const fn db_call_recovery(
+    idepth: u32,
+    call_idepth: u32,
+    link: usize,
+    frame: usize,
+    stack: usize,
+) -> DbRecovery {
+    if idepth != call_idepth {
+        return DbRecovery::NotHere;
+    }
+    if link == 0 || !link.is_multiple_of(16) || link <= frame || link - frame >= stack {
+        return DbRecovery::BadLink;
+    }
+    DbRecovery::Resume
 }
 
 /// Per CPU, 1 while the debugger IPI's entry ([`db_enter`]) runs on it: its trap is the
@@ -341,6 +548,102 @@ mod tests {
         // The mark does not outlive the entry.
         ipi_entry(|| {});
         assert!(!take_ipi_entry());
+    }
+
+    /// U28: the host double cannot call a kernel address, so its recoverable call faults at
+    /// once, at the address it was given, as an instruction fetch; the lines are the C's.
+    #[test]
+    fn the_host_double_s_recoverable_call_faults_at_its_address() {
+        let t = &DB_CALL_TOKEN;
+        let r = t.call(0x8, [0; 10]);
+        assert_eq!(
+            r.map_err(|f| (f.cause, f.far)),
+            Err((FaultCause::UserAddress { exe: true }, 0x8))
+        );
+        let k = t.call(0xffff_0000_0000_1000, [1; 10]);
+        assert_eq!(
+            k.map_err(|f| (f.cause, f.far)),
+            Err((FaultCause::Abort, 0xffff_0000_0000_1000))
+        );
+        let line = |f: Faulted| {
+            let mut s = std::string::String::new();
+            fmt::write(&mut s, format_args!("{f}")).unwrap();
+            s
+        };
+        assert_eq!(
+            line(r.unwrap_err()),
+            "attempt to execute user address 0x8 from EL1\n"
+        );
+        assert_eq!(line(k.unwrap_err()), "");
+        // A read (the trace's) faults as a data access: the C's `access` line.
+        assert_eq!(
+            line(t.peek(0x8).unwrap_err()),
+            "attempt to access user address 0x8 from EL1\n"
+        );
+        let toast = Faulted {
+            cause: FaultCause::Exception(KernelException::Unknown(0x22)),
+            esr: 0x8a00_0000,
+            far: 0xffff_ff80_0010_0002,
+            elr: 0xffff_ff80_0010_0002,
+        };
+        assert_eq!(
+            line(toast),
+            "Unknown kernel exception 0x22\nesr 0x8a000000 far 0xffffff8000100002 elr 0xffffff8000100002"
+        );
+    }
+
+    /// U28 (B2): a ddb call's checkpoint is honoured only at the call's own depth, and only
+    /// when the link is a frame above the fault on the same stack; a null link (a forked
+    /// child's inherited target), one below the fault, one another stack's or misaligned is
+    /// refused, never loaded.
+    #[test]
+    fn a_ddb_call_s_checkpoint_is_the_calling_thread_s_frame_above_the_fault() {
+        const STACK: usize = 6 * 4096;
+        let frame = 0xffff_ff80_0123_4000;
+        let link = frame + 0x400;
+        assert_eq!(
+            db_call_recovery(0, 0, link, frame, STACK),
+            DbRecovery::Resume
+        );
+        // A call made in a ddb session entered from an interrupt (S1): its depth, 1.
+        assert_eq!(
+            db_call_recovery(1, 1, link, frame, STACK),
+            DbRecovery::Resume
+        );
+        // An interrupt taken during the call faulted: the trap's ordinary rule.
+        assert_eq!(
+            db_call_recovery(1, 0, link, frame, STACK),
+            DbRecovery::NotHere
+        );
+        // No checkpoint on this thread (a child forked during the call).
+        assert_eq!(db_call_recovery(0, 0, 0, frame, STACK), DbRecovery::BadLink);
+        // Below the fault, at it, on another stack, misaligned.
+        assert_eq!(
+            db_call_recovery(0, 0, frame - 0x10, frame, STACK),
+            DbRecovery::BadLink
+        );
+        assert_eq!(
+            db_call_recovery(0, 0, frame, frame, STACK),
+            DbRecovery::BadLink
+        );
+        assert_eq!(
+            db_call_recovery(0, 0, frame + STACK, frame, STACK),
+            DbRecovery::BadLink
+        );
+        assert_eq!(
+            db_call_recovery(0, 0, link + 8, frame, STACK),
+            DbRecovery::BadLink
+        );
+    }
+
+    /// U28 (B1): the call's token goes to its first taker only.
+    #[test]
+    fn the_ddb_call_token_is_taken_once() {
+        assert!(
+            DbCallToken::take().is_some(),
+            "the first take gets the token"
+        );
+        assert!(DbCallToken::take().is_none(), "a second take gets nothing");
     }
 
     /// `setregs`' writes land in the running thread's frame (the host double's registers).
