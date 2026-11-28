@@ -330,8 +330,8 @@ Locations are on `main` at the commit that last edited this file.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `db_get_value`'s plain load for a panic's own trace with no thread running on the CPU | `sys/bsd/arch/arm64/arm64/db_trace.rs` (`db_get_value`) | `kcopy` recovers a fault through the running thread's `pcb_onfault` and answers `EFAULT` without a thread, so early boot's panic traces would print nothing; in the debugger the word goes through `kcopy` | When `kcopy` has a recovery that needs no thread (a per-CPU fault target), or N9 with ddb |
-| `hal::cpu::trap::DbCallToken::call` has no amd64 arm (no method under `x86_64` with `target_os = "none"`) | `sys/hal/cpu/trap.rs` (`DbCallToken`) | Decision 44: nothing of amd64 is written before N10; amd64's ddb `call` (`sys/bsd/ddb/db_command.rs`'s `db_fncall`) does not build until then | N10 (amd64's trampoline beside arm64's `hal_db_call`) |
+| `hal::cpu::trap::DbCallToken` (its `call` and `peek`), and `bsd`'s `db_call_take` and `DB_CALL` that take and hold it | `sys/hal/cpu/trap.rs` (`DbCallToken`), `sys/bsd/ddb/db_command.rs` (`db_call_take`, `DB_CALL`), `sys/bsd/kern/hal_bridges.rs` (the take) | ddb is `bsd`'s, so its right to call an operator's address and to read any address is a take-once `hal` token its boot takes, which no `forbid` crate can hold; the C's ddb calls and reads directly | N9, with ddb (`sys/hal/mem/trust.rs`: the token goes when the debugger moves into `hal`) |
+| `hal::cpu::trap::DbCallToken::call` and `peek` have no amd64 arm (no method under `x86_64` with `target_os = "none"`) | `sys/hal/cpu/trap.rs` (`DbCallToken`) | Decision 44: nothing of amd64 is written before N10; amd64's ddb `call` (`sys/bsd/ddb/db_command.rs`'s `db_fncall`) does not build until then | N10 (amd64's trampoline beside arm64's `hal_db_call`) |
 
 ## Arriving
 

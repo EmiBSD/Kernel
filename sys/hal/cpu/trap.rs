@@ -243,14 +243,17 @@ impl fmt::Display for Faulted {
     }
 }
 
-/// The right to ddb's `call` (U28, the user's option B of 2026-11-28): a call of any kernel
-/// address with ten words, whose faults come back as [`Faulted`]. One per kernel, taken once
-/// by `bsd`'s boot (`hal_bridges_register`, beside `KcopyToken`, before any code of the
-/// kernel or ABI crates runs: their later takes get `None`), for ddb's `call` command only.
+/// The right to ddb's `call` and ddb's reads (U28, the user's option B of 2026-11-28): a call
+/// of any kernel address with ten words, and a read of the word at any address, whose faults
+/// come back as [`Faulted`]. One per kernel, taken once by `bsd`'s boot
+/// (`hal_bridges_register`, beside `KcopyToken`, before any code of the kernel or ABI crates
+/// runs: their later takes get `None`), for ddb only.
 ///
-/// The holder's contract (`sys/hal/mem/trust.rs`): every address it passes is the one the
-/// debugger's operator typed after `call`, which ddb trusts, as the C; nothing here checks
-/// that it names a function of ten `long`s.
+/// The holder's contract (`sys/hal/mem/trust.rs`): every address it passes to
+/// [`DbCallToken::call`] is the one the debugger's operator typed after `call`, and every
+/// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, or the
+/// address typed after `trace`), which ddb trusts, as the C; nothing here checks that a
+/// `call` address names a function of ten `long`s, or what a read address holds.
 pub struct DbCallToken {
     _private: (),
 }
@@ -281,6 +284,33 @@ impl DbCallToken {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     pub fn call(&self, fn_va: usize, args: [u64; 10]) -> Result<u64, Faulted> {
         crate::arch::current::trap::call_recoverable(fn_va, &args)
+    }
+
+    /// ddb's read of the word at `addr` (`db_get_value`, arm64's trace): one load run through
+    /// [`DbCallToken::call`]'s checkpoint, so a fault in it comes back as [`Faulted`] at the
+    /// session's interrupt depth, as the C's `db_read_bytes` fault comes back through
+    /// `db_recover`. Before the first thread (no pcb) the load is a plain one and a fault in
+    /// it is not recovered.
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
+        crate::arch::current::trap::peek_recoverable(addr)
+    }
+
+    /// [`DbCallToken::peek`] of the host double: a host thread cannot read a kernel address,
+    /// so the read faults at once at `addr`, as a data access.
+    #[cfg(not(target_os = "none"))]
+    pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
+        let cause = if addr >> 63 == 0 {
+            FaultCause::UserAddress { exe: false }
+        } else {
+            FaultCause::Abort
+        };
+        Err(Faulted {
+            cause,
+            esr: 0,
+            far: addr as u64,
+            elr: 0,
+        })
     }
 
     /// [`DbCallToken::call`] of the host double: a host thread cannot call a kernel
@@ -545,6 +575,11 @@ mod tests {
             "attempt to execute user address 0x8 from EL1\n"
         );
         assert_eq!(line(k.unwrap_err()), "");
+        // A read (the trace's) faults as a data access: the C's `access` line.
+        assert_eq!(
+            line(t.peek(0x8).unwrap_err()),
+            "attempt to access user address 0x8 from EL1\n"
+        );
         let toast = Faulted {
             cause: FaultCause::Exception(KernelException::Unknown(0x22)),
             esr: 0x8a00_0000,
@@ -604,9 +639,11 @@ mod tests {
     /// U28 (B1): the call's token goes to its first taker only.
     #[test]
     fn the_ddb_call_token_is_taken_once() {
-        let first = DbCallToken::take();
-        assert!(DbCallToken::take().is_none());
-        let _ = first;
+        assert!(
+            DbCallToken::take().is_some(),
+            "the first take gets the token"
+        );
+        assert!(DbCallToken::take().is_none(), "a second take gets nothing");
     }
 
     /// `setregs`' writes land in the running thread's frame (the host double's registers).

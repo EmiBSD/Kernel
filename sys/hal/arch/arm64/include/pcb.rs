@@ -50,7 +50,8 @@
 //!   interrupt depth that call started at (`db_idepth`) and the fault the trap recovered
 //!   into it (`db_fault`), for `hal::cpu::trap::DbCallToken`'s trampoline
 //!   (`sys/hal/arch/arm64/trap.rs`). Zero bytes are none, as a fresh u-area is, and
-//!   `copy_from` (a fork) gives the child none: the checkpoint is the calling thread's.
+//!   `copy_from` (a fork) gives the child none, nor the call's fault target in `pcb_onfault`:
+//!   the checkpoint is the calling thread's.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr;
@@ -126,7 +127,15 @@ impl Pcb {
         self.pcb_flags.set(other.pcb_flags.get());
         self.pcb_tf.set(other.pcb_tf.get());
         self.pcb_sp.set(other.pcb_sp.get());
-        self.pcb_onfault.set(other.pcb_onfault.get());
+        // A ddb `call`'s fault target (a fork made from a called function) is the parent's
+        // checkpoint, never the child's: the child gets none, as it gets no link below.
+        let onfault = other.pcb_onfault.get();
+        let onfault = if onfault == crate::arch::arm64::trap::db_fault_target() {
+            0
+        } else {
+            onfault
+        };
+        self.pcb_onfault.set(onfault);
         // SAFETY: `other`'s FPU state is not being written (its thread is not switching, or
         // it is this thread copying its own); the copies are plain reads.
         unsafe {
@@ -136,8 +145,8 @@ impl Pcb {
         self.pcb_sve_ffr.set(other.pcb_sve_ffr.get());
         self.pcb_tcb.set(other.pcb_tcb.get());
         // A ddb `call`'s checkpoint is the calling thread's stack, not the child's: the child
-        // starts with none (a fault target it inherits in `pcb_onfault` then finds no link,
-        // and the trap panics instead of loading one).
+        // starts with none (and with no fault target, above; a target set some other way
+        // then finds no link, and the trap panics instead of loading one).
         self.db_link.set(0);
         self.db_idepth.set(0);
         self.db_fault.set([0; 4]);

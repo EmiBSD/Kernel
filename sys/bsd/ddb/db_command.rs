@@ -98,10 +98,13 @@
 //!   the call panics. A fault at a kernel address or by an unprivileged access, which the C
 //!   does not recover (it panics), comes back too, with the second line only. The C's
 //!   `fault()` claims `panicstr` for the first line; this claims nothing. Both print the
-//!   lines with `db_printf` (the message buffer too while `ddb.log` is set). Faults in
-//!   other commands are not recovered: `x` and `w` do not read memory
-//!   (`db_get_value`/`db_put_value` not ported), and `trace ADDR` reads through `kcopy`
-//!   (arm64's `db_trace`, its own deviation).
+//!   lines with `db_printf` (the message buffer too while `ddb.log` is set). With no thread
+//!   running on the CPU (no pcb: `boot -d`'s session at `initarm`) nothing is armed: the call
+//!   is a plain one and a fault in it is not recovered (the trap enters the debugger again,
+//!   then panics; the C recovers it through `db_recover`). `trace ADDR` reads through the same
+//!   checkpoint (`DbCallToken::peek`, arm64's `db_trace`, its own deviation); faults in other
+//!   commands are not recovered: `x` and `w` do not read memory
+//!   (`db_get_value`/`db_put_value` not ported).
 //! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock not held" when ddb was
 //!   entered on a CPU that does not hold the kernel lock (the tid hash opens only through
 //!   the lock's reader).
@@ -157,11 +160,12 @@ use crate::ddb::db_run::{
 };
 use crate::ddb::db_variables::{DB_MAXOFF, db_read_variable, db_set_cmd};
 use crate::kern::init_main::PROC0;
+use crate::kern::kern_subr::{held_token, take_token};
 use crate::kern::kern_xxx::reboot;
 use crate::kern::proc_glue::tfind;
 use crate::kern::subr_log::Buf;
 use crate::kern::subr_pool::{PoolWalkPr, pool_walk};
-use crate::kern::subr_prf::{Str, db_printf, panic, panicstr_message};
+use crate::kern::subr_prf::{Str, db_printf, panicstr_message};
 use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::kern::uipc_socket::so_print;
 use crate::machine::Machine;
@@ -957,68 +961,22 @@ pub fn db_error(s: Option<&str>) -> DbError {
     DbError
 }
 
-/// How long [`db_call_take`] waits for a concurrent first taker's store before it calls the
-/// token stolen.
-const DB_CALL_TAKE_SPINS: u32 = 1 << 20;
-
-/// The one `hal::cpu::trap::DbCallToken`, `call`'s (U28).
+/// The one `hal::cpu::trap::DbCallToken`, ddb's `call` and reads (U28).
 static DB_CALL: OnceStatic<&'static DbCallToken> = OnceStatic::new();
 
-/// Takes `hal`'s one `DbCallToken` for ddb's `call`. `hal_bridges_register` calls it beside
-/// `kcopy_take`, before any code of the kernel or ABI crates runs, so none of them can hold
-/// the token (a call of any kernel address); another call keeps what is held. `panic(9)`
-/// when the token is gone and was not stored here: someone else took it.
+/// Takes `hal`'s one `DbCallToken` for ddb's `call` and its reads. `hal_bridges_register`
+/// calls it beside `kcopy_take`, before any code of the kernel or ABI crates runs, so none of
+/// them can hold the token (a call of any kernel address); another call keeps what is held.
+/// `panic(9)` when the token is gone and was not stored here: someone else took it.
 pub fn db_call_take() {
-    if DB_CALL.get().is_some() {
-        return;
-    }
-    if let Some(t) = DbCallToken::take() {
-        let _ = DB_CALL.set(t);
-        return;
-    }
-    // Taken already: by a first caller about to store it (two host test threads at once), or
-    // by someone else.
-    for _ in 0..DB_CALL_TAKE_SPINS {
-        if DB_CALL.get().is_some() {
-            return;
-        }
-        core::hint::spin_loop();
-    }
-    panic(format_args!(
-        "ddb: hal's call token was taken outside bsd's boot"
-    ));
+    take_token(&DB_CALL, DbCallToken::take, "ddb call");
 }
 
 /// The token [`db_call_take`] stored at boot (the host tests, which have no boot, take it
-/// here).
-fn db_call_token() -> &'static DbCallToken {
-    if let Some(t) = DB_CALL.get() {
-        return t;
-    }
-    db_call_take();
-    match DB_CALL.get() {
-        Some(t) => t,
-        None => panic(format_args!("ddb: no call token")),
-    }
+/// here): `call`'s and arm64's trace's (`db_trace`'s reads).
+pub(crate) fn db_call_token() -> &'static DbCallToken {
+    held_token(&DB_CALL, DbCallToken::take, "ddb call")
 }
-
-/// The type `db_fncall` calls a function as in the C (`db_expr_t (*func)(db_expr_t, ...)`,
-/// ten `long` arguments, a `long` result): the signature `hal::cpu::trap::DbCallToken::call`
-/// calls the operator's address with (eight arguments in registers, two on the stack). Kept
-/// as the record of that convention; the assertion at the end pins it to one machine word,
-/// the address the operator types.
-type DbFncallFn = extern "C" fn(
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-    DbExpr,
-) -> DbExpr;
 
 /// `db_fncall`: call random function: `!expr(arg,arg,arg)` or `call expr(...)`.
 fn db_fncall(_addr: DbExpr, _have_addr: bool, _count: DbExpr, _modif: &[u8]) -> DbResult {
@@ -1289,9 +1247,6 @@ pub fn db_print_loc_and_inst(loc: DbAddr) {
     db_printf(format_args!("{loc:#x}\n"));
     let _ = unported!("db_print_loc_and_inst (db_examine.c: symbols, disassembler)");
 }
-// The address `call` hands `hal::cpu::trap::DbCallToken::call` is a pointer to a function of
-// `DbFncallFn`'s type: one machine word, as the address it is typed as.
-const _: () = assert!(size_of::<DbFncallFn>() == size_of::<usize>());
 /* </CODE> */
 
 /* <TESTS> */

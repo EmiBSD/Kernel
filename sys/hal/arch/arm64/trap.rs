@@ -643,8 +643,9 @@ fn db_fault_of(w: DbFaultWords) -> Option<Faulted> {
     })
 }
 
-/// The address `hal_db_call` arms `pcb_onfault` with, its fault target.
-fn db_fault_target() -> usize {
+/// The address `hal_db_call` arms `pcb_onfault` with, its fault target (also what a fork must
+/// not hand its child, `Pcb::copy_from`).
+pub(crate) fn db_fault_target() -> usize {
     hal_db_fault as *const () as usize
 }
 
@@ -767,6 +768,17 @@ global_asm!(
     "3:",
     "    bl {nolink}",
     ".size hal_db_call, . - hal_db_call",
+    // hal_db_peek(addr): the word at `addr`, one load (ddb's read, called only through
+    // hal_db_call, so a fault in the load is recovered there). `bti c` (hint #34, a no-op
+    // without BTI) because it is reached by `blr`.
+    ".balign 4",
+    ".global hal_db_peek",
+    ".type hal_db_peek, %function",
+    "hal_db_peek:",
+    "    hint #34",
+    "    ldr x0, [x0]",
+    "    ret",
+    ".size hal_db_peek, . - hal_db_peek",
     ci_curpcb = const CORE_CURPCB,
     db_link = const offset_of!(Pcb, db_link),
     pcb_onfault = const offset_of!(Pcb, pcb_onfault),
@@ -787,19 +799,35 @@ global_asm!(
 // callee-saved in the C convention, are not saved: the kernel is softfloat and keeps nothing
 // in the FP/SIMD registers across a call. The caller-saved registers are dead across the
 // call, as an `extern "C"` call says. The call site states what its arguments must be.
-// `hal_db_fault` is declared for its address only ([`db_fault_target`]) and never called.
+// `hal_db_fault` and `hal_db_peek` are declared for their addresses only
+// ([`db_fault_target`], [`peek_recoverable`]) and never called from Rust.
 unsafe extern "C" {
     /// The trampoline above: `fn_va(args[0], .., args[9])` with the checkpoint taken.
     fn hal_db_call(fn_va: u64, args: *const u64) -> DbCallResult;
     /// The trampoline's fault target; its address only.
     fn hal_db_fault();
+    /// ddb's one-word read, `ldr x0, [x0]; ret`; its address only, called by the trampoline.
+    fn hal_db_peek();
 }
 
-/// ddb's `call` (`hal::cpu::trap::DbCallToken::call`): the function at `fn_va` called with
-/// `args` (ten `long`s, as the C's `db_fncall`), its `x0` returned; a fault in it that the
-/// trap recovers into the trampoline's target ([`onfault_target`], at the depth the call
-/// started at) ends the call with [`Faulted`] instead of a panic. The running thread's
-/// previous `pcb_onfault` and call depth are put back on both paths.
+/// ddb's read of the word at `addr` (`hal::cpu::trap::DbCallToken::peek`, arm64's
+/// `db_get_value`): [`hal_db_peek`] run through [`call_recoverable`], so a fault in the load
+/// comes back as [`Faulted`] at the session's depth, as the C's `db_read_bytes` fault comes
+/// back through `db_recover`. With no thread running nothing is armed: the load is a plain
+/// one and a fault in it is not recovered.
+pub(crate) fn peek_recoverable(addr: usize) -> Result<u64, Faulted> {
+    let mut args = [0u64; 10];
+    args[0] = addr as u64;
+    call_recoverable(hal_db_peek as *const () as usize, &args)
+}
+
+/// ddb's `call` (`hal::cpu::trap::DbCallToken::call`) and its read ([`peek_recoverable`]):
+/// the function at `fn_va` called with `args` (ten `long`s, as the C's `db_fncall`), its
+/// `x0` returned; a fault in it that the trap recovers into the trampoline's target
+/// ([`onfault_target`], at the depth the call started at) ends the call with [`Faulted`]
+/// instead of a panic. The running thread's previous `pcb_onfault` and call depth are put
+/// back on both paths. Its two callers are the only ones: `fn_va` is the operator's address
+/// or `hal_db_peek`'s.
 pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Faulted> {
     let idepth = curcpu().idepth();
     let previous = with_curpcb(|pcb| {
@@ -811,11 +839,16 @@ pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Fa
             )
         })
     });
-    // SAFETY: `fn_va` is the address the debugger's operator typed (`db_fncall`, ddb's
-    // `call`, the only holder of the `DbCallToken` through which this runs): the C calls it as
-    // a function of ten `long`s, and ddb trusts its operator, so whether it names such a
-    // function, and what that function does, is the operator's (the token's contract,
-    // `sys/hal/mem/trust.rs`). `args` is ten words, borrowed for the call, which the
+    // SAFETY: `fn_va` is one of two (this function's two callers, both reached only through
+    // the `DbCallToken`, whose one holder is ddb). Either the address the debugger's operator
+    // typed (`db_fncall`, ddb's `call`): the C calls it as a function of ten `long`s, and ddb
+    // trusts its operator, so whether it names such a function, and what that function does,
+    // is the operator's (the token's contract, `sys/hal/mem/trust.rs`). Or `hal_db_peek`,
+    // hal's own function of one argument (one load of the word at `args[0]` and `ret`): the
+    // address ddb reads (a frame chain, a panic's own frame, or the address the operator
+    // typed after `trace`), which the token's contract leaves to ddb, as the C's
+    // `db_read_bytes` reads it; the load reads the word as bytes into a register, never as a
+    // Rust object, and a page that is not mapped is a fault recovered below. `args` is ten words, borrowed for the call, which the
     // trampoline only reads. The trampoline takes its checkpoint (x19-x30 and sp, in its own
     // frame) and links it into the running thread's pcb before it arms the target, so a fault
     // the trap recovers there always finds the checkpoint of this thread's innermost live
@@ -831,8 +864,12 @@ pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Fa
     // debugger lies between the trampoline and the function, since the debugger never runs
     // with a recovery armed (`do_el1h_sync` disarms it around its trap entry). x19-x30 and sp
     // are reloaded from the trampoline's own frame, above every abandoned frame; a function
-    // that writes there is the operator's, as with any `call`. Before the first thread (no
-    // pcb) nothing is armed and the call is a plain one.
+    // that writes there is the operator's, as with any `call`. The abandoned frames' Rust
+    // destructors never run (as no C cleanup runs past the C's `longjmp`): a guard or a
+    // pinned node on one of them that something else still links to is left as the fault
+    // found it, a dangling link when it was a stack node. That is the operator's risk of the
+    // function they called, as in the C; `hal_db_peek` pushes no frame. Before the first
+    // thread (no pcb) nothing is armed and the call is a plain one.
     let r = unsafe { hal_db_call(fn_va as u64, args.as_ptr()) };
     let recorded = with_curpcb(|pcb| {
         let pcb = pcb?;
