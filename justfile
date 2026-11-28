@@ -2312,7 +2312,14 @@ smoke-gicv3: (build-arm64 "--features qemu") build-init-arm64 efiboot-arm64 efib
 # 0xcf9 on q35), the firmware boots the kernel again, and the second session runs a command.
 # arm64 does the same through psci(4) (dev/fdt/psci.c, `psci0 at mainbus0`): `halt -p` is
 # PSCI SYSTEM_OFF (powerdownfn = psci_powerdown) and `reboot` is SYSTEM_RESET
-# (cpuresetfn = psci_reset). Part of `smoke`.
+# (cpuresetfn = psci_reset), on the device tree and (N7.boot9, P64) under `--acpi`, where
+# acpi(4) sets PCI_DOPM, so the devices' power-down (config_suspend_all(DVACT_POWERDOWN))
+# also puts the virtio PCI functions in their lowest power state first. Every arm64 run
+# rejects "can't update clock chip time": boot(9) writes the time to efi0's clock on the way
+# down (resettodr). The last arm64 boot (N7.boot9, P72) is single user: ddb's `boot crash`
+# (RB_NOSYNC | RB_DUMP, then a reset, which ends QEMU with 0 under -no-reboot) reaches
+# dumpsys, which on arm64 writes no memory, as the C's (cpu_dump_mempagecnt is 0):
+# "dump to dev M,m not possible" for the root disk's swap partition. Part of `smoke`.
 smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-power: no ramdisk image; run just userland first"; exit 1; }
@@ -2334,13 +2341,35 @@ smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
         {{disk_login}} --send-after '# ' --send 'halt -p\n' \
         --expect "psci0 at mainbus0: PSCI 1." --expect "rc: multi-user" --expect "halt -p" \
         --expect "Attempting to power down..." \
-        --reject "rebooting..." --reject "The operating system has halted"
+        --reject "rebooting..." --reject "The operating system has halted" \
+        --reject "can't update clock chip time"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --reboot --until-seen \
         {{disk_login}} --send-after '# ' --send 'reboot\n' \
         --send-after 'login:' --send 'root\n' --send-after 'Password:' --send 'emibsd\n' \
         --send-after '# ' --send 'echo m13-power-$((40+2))\n' \
         --expect "psci0 at mainbus0: PSCI 1." --expect "rebooting..." --expect "m13-power-42" \
-        --reject "The operating system has halted"
+        --reject "The operating system has halted" --reject "can't update clock chip time"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --acpi --status 0 \
+        {{disk_login}} --send-after '# ' --send 'halt -p\n' \
+        --expect "psci0 at mainbus0: PSCI 1." --expect "acpi0 at mainbus0" --expect "rc: multi-user" \
+        --expect "halt -p" --expect "Attempting to power down..." \
+        --reject "rebooting..." --reject "The operating system has halted" \
+        --reject "can't update clock chip time"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --acpi --reboot --until-seen \
+        {{disk_login}} --send-after '# ' --send 'reboot\n' \
+        --send-after 'login:' --send 'root\n' --send-after 'Password:' --send 'emibsd\n' \
+        --send-after '# ' --send 'echo m13-power-$((40+2))\n' \
+        --expect "psci0 at mainbus0: PSCI 1." --expect "acpi0 at mainbus0" --expect "rebooting..." \
+        --expect "m13-power-42" \
+        --reject "The operating system has halted" --reject "can't update clock chip time"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --status 0 \
+        --send-after "RETURN for sh:" --send '\n' \
+        --send-after "# " --send 'sysctl ddb.console=1\n' \
+        --send-after "ddb.console: 0 -> 1" --send 'sysctl ddb.trigger=1\n' \
+        --send-after "ddb{" --send 'boot crash\n' \
+        --expect "ddb.console: 0 -> 1" --expect "dump to dev " --expect " not possible" \
+        --expect "rebooting..." \
+        --reject "unported: dumpsys" --reject "The operating system has halted"
 
 # M16f: QEMU's power key on arm64 `virt` (dev/fdt/plgpio.c, gpiokeys.c, dev/ofw/ofw_gpio.c).
 # The key is the `gpio-keys` node on the PL061: plgpio(4) registers the controller, gpiokeys(4)
