@@ -97,21 +97,42 @@
 //!   a CPU asked, before the IPI that asks it is sent, which can only make an entry enter.
 //!   `CpuInfo` also starts at 0, which is `CI_DDB_RUNNING` (`arch/arm64/include/cpu.rs`'s
 //!   `ci_ddb_paused: AtomicI32::new(0)` and `CI_DDB_RUNNING`), outside the mutex and before
-//!   any IPI: harmless. U24 (the user, 2026-11-28) closes the C's window, which the C still
-//!   has: a CPU still `CI_DDB_SHOULDSTOP` with the first CPU in's IPI pending when
-//!   `continue` runs, that wins the mutex after `db_ktrap`'s `DDB_STATE_EXITING` store
-//!   (made outside it) and before the exit path's `db_mtx_enter` in `db_enter_ddb`, read
-//!   `CI_DDB_SHOULDSTOP` and opened a new session; it now reads `DDB_STATE_EXITING` and is
-//!   dropped. No asked entry sees `DDB_STATE_EXITING`: it is stored only when the active CPU
+//!   any IPI: harmless. U24 (the user, 2026-11-28) closes the C's window for IPI entries,
+//!   which the C still has: a CPU still `CI_DDB_SHOULDSTOP` with the first CPU in's IPI
+//!   pending when `continue` runs, that wins the mutex after `db_ktrap`'s
+//!   `DDB_STATE_EXITING` store (made outside it, db_interface.c:166) and before the exit
+//!   path's `db_mtx_enter` in `db_enter_ddb` (db_interface.c:444), turned `EXITING` into
+//!   `NOT_RUNNING` (db_interface.c:128-130) and opened a new session; it now reads
+//!   `DDB_STATE_EXITING` and is dropped. A non-IPI trap on a third CPU in that window still
+//!   turns `EXITING` into `NOT_RUNNING` and opens its own session, as the C: a wanted one. No asked entry sees `DDB_STATE_EXITING`: it is stored only when the active CPU
 //!   leaves without a `machine ddbcpu` switch (a hand-off, `startcpu` and `stopcpu` run while
 //!   the state is `DDB_STATE_RUNNING`, on any number of CPUs and nested), and a new session
 //!   begins with a non-IPI trap (a breakpoint, `sysctl ddb.trigger`, a panic's `db_enter`)
 //!   whose `db_ktrap` turns it into `DDB_STATE_NOT_RUNNING` and whose `db_enter_ddb` stores
 //!   `DDB_STATE_RUNNING` under the mutex before it sends any IPI.
+//! - With `MULTIPROCESSOR`, a trap nested in the session of its own CPU (a `call` of a
+//!   function that enters ddb, `db_trap_nested`: the session `DDB_STATE_RUNNING`, this CPU
+//!   its active one and `CI_DDB_INDDB`) runs its command loop and returns to the outer one:
+//!   it neither turns the state into `NOT_RUNNING` nor stores `DDB_STATE_EXITING` nor runs
+//!   `db_enter_ddb`'s exit path, and its `continue` ends its own level only (the outer
+//!   command loop goes on; a `machine ddbcpu` there still hands ddb over, from the outer
+//!   level). Its entry keeps the outer level's state: `ddb_regs` and `db_active` are the
+//!   outer level's again when it returns. The C runs a nested trap as any other
+//!   (db_interface.c:128-130, :166, :444): its exit stores `DDB_STATE_EXITING` and the exit
+//!   path sets every CPU running while the outer level is still in ddb, its `continue`
+//!   ends the outer command loop too (`db_cmd_loop_done`), and the outer level writes the
+//!   nested trap's frame (`ddb_regs`) back into its own: here that resumed the kernel at a
+//!   bad address (`call` of `db_enter`, then `continue`: `panic: uvm_fault failed` in 4 of 4
+//!   boots). With the session still running after a nested exit, a later `machine stopcpu`
+//!   would have its IPI dropped (`stopping` for ever, as U24 reads `EXITING`) and a later
+//!   `machine ddbcpu` would resume every CPU with `db_switch_cpu` left set; and with U17's
+//!   rule the C's own second, concurrent session on the other CPU (`EXITING` turned into
+//!   `NOT_RUNNING`), which breaks `ddb_regs`' one CPU at a time.
 //!
 //! ## Redesign
-//! - The stale debugger IPI is dropped (the deviation above, U17 and U24, the user's
-//!   decisions of 2026-11-28); everything else is LZ's.
+//! - The stale debugger IPI is dropped and a nested trap returns to its outer session (the
+//!   deviations above, U17 and U24, the user's decisions of 2026-11-28); everything else is
+//!   LZ's.
 
 use core::sync::atomic::Ordering;
 #[cfg(feature = "multiprocessor")]
@@ -253,23 +274,38 @@ pub fn db_ktrap(type_: i32, regs: &mut DbRegs) -> bool {
     #[cfg(feature = "multiprocessor")]
     {
         db_mtx_enter(&DDB_MP_MUTEX);
+        let state = DDB_STATE.load(Ordering::Relaxed);
+        let paused = curcpu().ci_ddb_paused.load(Ordering::Relaxed);
         // A debugger IPI that finds this CPU no longer asked to stop is stale: dropped (see
         // the module's deviations).
-        let stale = db_ipi_entry_stale(
-            hal::cpu::trap::take_ipi_entry(),
-            curcpu().ci_ddb_paused.load(Ordering::Relaxed),
-            DDB_STATE.load(Ordering::Relaxed),
-        );
-        if !stale && DDB_STATE.load(Ordering::Relaxed) == DDB_STATE_EXITING {
+        let stale = db_ipi_entry_stale(hal::cpu::trap::take_ipi_entry(), paused, state);
+        // A trap on the CPU that runs the session (a `call` of a function that enters ddb)
+        // is nested in it: the session stays as it is (see the module's deviations).
+        let nested = !stale
+            && db_trap_nested(
+                state,
+                DDB_ACTIVE_CPU.load(Ordering::Relaxed) == cpu_number(),
+                paused,
+            );
+        if !stale && !nested && state == DDB_STATE_EXITING {
             DDB_STATE.store(DDB_STATE_NOT_RUNNING, Ordering::Relaxed);
         }
         db_mtx_leave(&DDB_MP_MUTEX);
         // Held across the loop, not only around db_trap (see the module's deviations).
         let s = splhigh();
-        while !stale && db_enter_ddb() {
+        if nested {
             db_ktrap_inddb(type_, regs);
+            // Its `continue` ends this level only: the outer command loop goes on (a
+            // `machine ddbcpu` keeps the loops' end, so the outer session hands ddb over).
             if !DB_SWITCH_CPU.load(Ordering::Relaxed) {
-                DDB_STATE.store(DDB_STATE_EXITING, Ordering::Relaxed);
+                DB_CMD_LOOP_DONE.store(false, Ordering::Relaxed);
+            }
+        } else {
+            while !stale && db_enter_ddb() {
+                db_ktrap_inddb(type_, regs);
+                if !DB_SWITCH_CPU.load(Ordering::Relaxed) {
+                    DDB_STATE.store(DDB_STATE_EXITING, Ordering::Relaxed);
+                }
             }
         }
         splx(s);
@@ -311,22 +347,33 @@ fn db_ktrap_inddb(type_: i32, regs: &mut DbRegs) {
     // Should switch to kdb`s own stack here.
 
     // SAFETY: one CPU at a time runs this (the only one, or with MULTIPROCESSOR the one
-    // `db_enter_ddb` let in under `ddb_mp_mutex`); the readers (db_trace, db_trap) run below on
-    // this CPU, and it copies the frame back before another CPU is let in.
-    unsafe { DDB_REGS.write(*regs) };
+    // `db_enter_ddb` let in under `ddb_mp_mutex`, or a trap nested in that CPU's own session,
+    // which suspends the outer one on this CPU until it returns); the readers (db_trace,
+    // db_trap) run below on this CPU, and it copies the frame back, and the outer level's
+    // frame into `ddb_regs` again, before another CPU or the outer level reads it.
+    let outer = unsafe {
+        let outer = DDB_REGS.read();
+        DDB_REGS.write(*regs);
+        outer
+    };
 
     let s = splhigh();
-    DB_ACTIVE.store(true, Ordering::Relaxed);
+    // A nested trap leaves the outer level in the debugger (see the module's deviations).
+    let was_active = DB_ACTIVE.swap(true, Ordering::Relaxed);
     hal::cpu::set_db_active(true);
     cnpollc(true);
     db_trap(type_, 0 /* code */);
     cnpollc(false);
-    DB_ACTIVE.store(false, Ordering::Relaxed);
-    hal::cpu::set_db_active(false);
+    DB_ACTIVE.store(was_active, Ordering::Relaxed);
+    hal::cpu::set_db_active(was_active);
     splx(s);
 
     // SAFETY: as above; db_trap has returned and no other CPU is in the debugger yet.
-    *regs = unsafe { DDB_REGS.read() };
+    *regs = unsafe {
+        let ours = DDB_REGS.read();
+        DDB_REGS.write(outer);
+        ours
+    };
 }
 
 /// Whether a trap is a stale debugger IPI, dropped by `db_ktrap` (the module's deviations):
@@ -336,6 +383,16 @@ fn db_ktrap_inddb(type_: i32, regs: &mut DbRegs) {
 #[cfg(feature = "multiprocessor")]
 const fn db_ipi_entry_stale(ipi_entry: bool, paused: i32, state: i32) -> bool {
     ipi_entry && (paused == CI_DDB_RUNNING || state == DDB_STATE_EXITING)
+}
+
+/// Whether a trap is nested in the session its own CPU runs (`db_ktrap`, the module's
+/// deviations): the session running (`state` = `DDB_STATE_RUNNING`), this CPU its active one
+/// (`active_is_me`) and inside it (`paused` = `CI_DDB_INDDB`), as a `call` of a function that
+/// enters ddb finds it. A CPU still on its way into a hand-off (`CI_DDB_ENTERDDB`,
+/// `CI_DDB_SHOULDSTOP`) is not nested.
+#[cfg(feature = "multiprocessor")]
+const fn db_trap_nested(state: i32, active_is_me: bool, paused: i32) -> bool {
+    state == DDB_STATE_RUNNING && active_is_me && paused == CI_DDB_INDDB
 }
 
 /// `db_enter`: enters the debugger with `brk #0xf000`, which `do_el1h_sync` hands to
@@ -646,5 +703,16 @@ const _: () = {
         assert!(!db_ipi_entry_stale(false, paused[i], EXIT));
         i += 1;
     }
+    // A nested trap: only the active CPU inside its running session; never while the session
+    // starts or ends, never on another CPU, never on a CPU still entering a hand-off.
+    assert!(db_trap_nested(RUN, true, CI_DDB_INDDB));
+    assert!(!db_trap_nested(NOT, true, CI_DDB_INDDB));
+    assert!(!db_trap_nested(EXIT, true, CI_DDB_INDDB));
+    assert!(!db_trap_nested(RUN, false, CI_DDB_INDDB));
+    assert!(!db_trap_nested(RUN, true, CI_DDB_ENTERDDB));
+    assert!(!db_trap_nested(RUN, true, CI_DDB_SHOULDSTOP));
+    assert!(!db_trap_nested(RUN, true, CI_DDB_STOPPED));
+    assert!(!db_trap_nested(RUN, true, CI_DDB_RUNNING));
+    assert!(!db_trap_nested(NOT, false, CI_DDB_RUNNING));
 };
 /* </CODE> */
