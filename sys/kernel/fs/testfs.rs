@@ -226,6 +226,10 @@ std::thread_local! {
     static LAST_MOUNT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     /// What this thread's `VFS_MOUNT` answers ([`set_mount_error`]).
     static MOUNT_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
+    /// How many of this thread's next `VFS_UNMOUNT`s answer `EIO` ([`fail_unmounts`]).
+    static UNMOUNT_FAILS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    /// The mounts this thread's `VFS_UNMOUNT`s were asked for, in order ([`take_unmounted`]).
+    static UNMOUNTED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     /// This thread's last `VOP_CREATE`'s, `VOP_MKDIR`'s or `VOP_SYMLINK`'s attributes
     /// ([`last_create`]).
     static LAST_CREATE: core::cell::Cell<Option<Vattr>> = const { core::cell::Cell::new(None) };
@@ -310,6 +314,18 @@ pub fn last_mount() -> Option<Vec<u8>> {
 /// Makes this thread's `VFS_MOUNT` fail with `e` (`None`: succeed).
 pub fn set_mount_error(e: Option<Errno>) {
     MOUNT_ERROR.with(|m| m.set(e));
+}
+
+/// Makes this thread's next `n` `VFS_UNMOUNT`s fail with `EIO` (a file system that will not
+/// unmount, forced or not).
+pub fn fail_unmounts(n: u32) {
+    UNMOUNT_FAILS.with(|c| c.set(n));
+}
+
+/// The addresses of the mounts this thread's `VFS_UNMOUNT`s were asked for since the last
+/// call, in order.
+pub fn take_unmounted() -> Vec<usize> {
+    UNMOUNTED.with(|u| core::mem::take(&mut *u.borrow_mut()))
 }
 
 /// The node of this thread's tree named `name` in the directory `dir`, if it is linked.
@@ -1103,6 +1119,12 @@ impl Vfs<TestGlue> for TestFs {
         _p: &Thread<TestGlue>,
     ) -> Result<(), Errno> {
         UNMOUNTS.fetch_add(1, Ordering::SeqCst);
+        UNMOUNTED.with(|u| u.borrow_mut().push(mp.addr()));
+        let fails = UNMOUNT_FAILS.with(core::cell::Cell::get);
+        if fails > 0 {
+            UNMOUNT_FAILS.with(|c| c.set(fails - 1));
+            return Err(Errno::EIO);
+        }
         let flags = if f & sysdefs::fs::mount::MNT_FORCE != 0 {
             super::vnode::FORCECLOSE
         } else {
@@ -1357,6 +1379,8 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     ATTR.with(|a| a.set((0o755, 0)));
     LAST_MOUNT.with(|m| *m.borrow_mut() = None);
     MOUNT_ERROR.with(|m| m.set(None));
+    UNMOUNT_FAILS.with(|c| c.set(0));
+    UNMOUNTED.with(|u| u.borrow_mut().clear());
     LAST_CREATE.with(|c| c.set(None));
     OPEN_ERROR.with(|c| c.set(None));
     LAST_ACCESS_UID.with(|c| c.set(None));

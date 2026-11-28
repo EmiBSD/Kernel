@@ -2072,7 +2072,7 @@ pub fn sr_attach(_parent: Option<&Device>, self_: &Device, _aux: *mut c_void) {
     let bus = config_found(&sc.sc_dev, ptr::from_mut(&mut saa).cast(), Some(scsiprint));
     sc.sc_scsibus.set(bus.map(NonNull::cast::<ScsibusSoftc>));
 
-    kernel::dev::disk::softraid_hooks(sr_disk_attach, sr_map_root);
+    kernel::dev::disk::softraid_hooks(sr_disk_attach, sr_map_root, sr_quiesce);
 
     sr_boot_assembly(sc);
 

@@ -53,145 +53,18 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! External virtual filesystem routines that stay `bsd`'s: the shutdown's `vfs_unmountall`,
-//! `vfs_shutdown` and `vfs_syncwait` (they call `sys_sync` and `dounmount`, the kernel's since
-//! N5.4 through `vfs_syscalls.rs`, and `sr_quiesce`, `bsd`'s until N7). The vnode table, the
-//! mounts, the special-device aliases and the other helpers of `vfs_subr.c` are the kernel
-//! crate's (`kernel::fs::subr`, `kernel::fs::mount`), which `sys/vnode.rs` names for `bsd`;
-//! the NFS server's export lists (`vfs_hang_addrlist` .. `vfs_export_lookup`) are
-//! `kernel::fs::export`'s since N6.7b0. `vntblinit`'s `rn_init` has no counterpart since
-//! N6.7b1, when `bsd`'s radix tree went (each kernel tree has its key length).
+//! External virtual filesystem routines: nothing of `vfs_subr.c` is `bsd`'s any more but this
+//! file's tests (the shared VFS fixture `bsd`'s file systems and drivers run on,
+//! `kern::vfs_subr::tests::setup`). The vnode table, the mounts, the special-device aliases
+//! and the other helpers are the kernel crate's (`kernel::fs::subr`, `kernel::fs::mount`),
+//! which `sys/vnode.rs` names for `bsd`; the NFS server's export lists
+//! (`vfs_hang_addrlist` .. `vfs_export_lookup`) are `kernel::fs::export`'s since N6.7b0;
+//! the shutdown's `vfs_unmountall`, `vfs_shutdown` and `vfs_syncwait` are
+//! `kernel::fs::subr`'s since N7.boot9 (with `sr_quiesce` a registered function), for the
+//! kernel's `boot(9)`. `vntblinit`'s `rn_init` has no counterpart since N6.7b1, when `bsd`'s
+//! radix tree went (each kernel tree has its key length).
 //!
 //! Upstream: sys/kern/vfs_subr.c @ 3ce1f3f79392
-//!
-//! ## Deviations
-//! - `vfs_syncwait` pushes the idle delayed writes (the cache's dirty queue,
-//!   `kernel::fs::bio::take_dirty_buf`) and counts the busy writes before it
-//!   (`bufhead_busy`), where the C counts and pushes in one walk of `bufhead` (a busy delayed
-//!   write, which the C would `bremfree`, is left to its owner).
-
-use kernel::fs::bio;
-
-use crate::kern::subr_prf::panicstr;
-use crate::kern::vfs_syscalls::{dounmount, sys_sync};
-use crate::kprintf;
-use crate::machine::cpu::{curproc, delay};
-use crate::sys::mount::{VB_NOWAIT, VB_WRITE, mountlist_safe};
-use crate::sys::proc::Proc;
-use crate::sys::vnode::{vfs_busy, vfs_unbusy};
-
-/// Unmount all file systems. We traverse the list in reverse order under the assumption that
-/// doing so will avoid needing to worry about dependencies.
-pub fn vfs_unmountall() {
-    let mut again = true;
-
-    loop {
-        let mut allerror = false;
-        for mp in mountlist_safe(true) {
-            if vfs_busy(mp, VB_WRITE | VB_NOWAIT).is_err() {
-                continue;
-            }
-            // XXX Here is a race, the next pointer is not locked.
-            let Some(p) = curproc() else {
-                vfs_unbusy(mp);
-                continue;
-            };
-            if let Err(error) = dounmount(mp, crate::sys::mount::MNT_FORCE, p) {
-                let (name, len) = mp.mntonname();
-                kprintf!(
-                    "unmount of {} failed with error {}\n",
-                    crate::kern::subr_prf::Str(&name[..len]),
-                    error as i32
-                );
-                allerror = true;
-            }
-        }
-
-        if allerror {
-            kprintf!("WARNING: some file systems would not unmount\n");
-            if again {
-                kprintf!("retrying\n");
-                again = false;
-                continue;
-            }
-        }
-        break;
-    }
-}
-
-/// Sync and unmount file systems before shutting down.
-pub fn vfs_shutdown(p: &Proc) {
-    kernel::proc::acct::acct_shutdown();
-
-    kprintf!("syncing disks...");
-
-    if !panicstr() {
-        // Sync before unmount, in case we hang on something.
-        let mut retval = [0; 2];
-        let _ = sys_sync(p, &[0; 6], &mut retval);
-        vfs_unmountall();
-    }
-
-    // NSOFTRAID > 0
-    crate::dev::softraid::sr_quiesce();
-
-    if vfs_syncwait(p, true) != 0 {
-        kprintf!(" giving up\n");
-    } else {
-        kprintf!(" done\n");
-    }
-}
-
-/// Perform sync() operation and wait for buffers to flush; returns the buffers still busy.
-pub fn vfs_syncwait(p: &Proc, verbose: bool) -> i32 {
-    let mut retval = [0; 2];
-    let _ = sys_sync(p, &[0; 6], &mut retval);
-
-    // Wait for sync to finish.
-    let mut dcount = 10000;
-    let mut nbusy = 0;
-    for iter in 0..20u32 {
-        nbusy = bio::bufhead_busy();
-        // With soft updates, some buffers that are written will be remarked as dirty until
-        // other buffers are written.
-        //
-        // XXX here be dragons. this should really go away but should be carefully made to go
-        // away on it's own with testing.. XXX
-        while let Some(t) = bio::take_dirty_buf() {
-            nbusy += 1;
-            bio::bawrite(t);
-            dcount -= 1;
-            if dcount <= 0 {
-                if verbose {
-                    kprintf!("softdep ");
-                }
-                return 1;
-            }
-        }
-        if nbusy == 0 {
-            break;
-        }
-        if verbose {
-            kprintf!("{} ", nbusy);
-        }
-        #[cfg(feature = "multiprocessor")]
-        let hold_count = if crate::kern::kern_lock::_kernel_lock_held() {
-            crate::kern::kern_lock::__mp_release_all(&crate::kern::kern_lock::KERNEL_LOCK)
-        } else {
-            0
-        };
-        delay(40000 * iter);
-        #[cfg(feature = "multiprocessor")]
-        if hold_count != 0 {
-            crate::kern::kern_lock::__mp_acquire_count(
-                &crate::kern::kern_lock::KERNEL_LOCK,
-                hold_count,
-            );
-        }
-    }
-
-    nbusy
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -209,7 +82,6 @@ pub(crate) mod tests {
     use std::sync::MutexGuard;
     use std::{assert, assert_eq};
 
-    use super::*;
     use crate::kern::kern_descrip::{fdinit, filedesc_init};
     use crate::kern::kern_prot::crget;
     use crate::kern::proc_glue::BsdProcGlue;
@@ -218,14 +90,15 @@ pub(crate) mod tests {
     use crate::kern::vfs_init::{set_rootvnode, vfsinit};
     use crate::kern::vfs_vops::{VOP_ISLOCKED, VOP_UNLOCK};
     use crate::sys::errno::Errno;
-    use crate::sys::mount::{MNT_UNMOUNT, Mount, VB_READ, mountlist_insert_tail};
+    use crate::sys::mount::{MNT_UNMOUNT, Mount, VB_NOWAIT, VB_READ, mountlist_insert_tail};
+    use crate::sys::proc::Proc;
     use crate::sys::types::{Mode, Uid};
     use crate::sys::ucred::Ucred;
     use crate::sys::vnode::{
         FORCECLOSE, MAXVNODES, NUMVNODES, VBAD, VBIOONFREELIST, VDIR, VEXEC, VNON, VREAD, VREG,
         VT_NON, VWRITE, Vattr, Vnode, VnodeKind, checkalias, getnewvnode, insmntque, vaccess,
-        vattr_null, vdrop, vflush, vfs_getnewfsid, vfs_getvfs, vfs_isbusy, vfs_mount_alloc, vgone,
-        vhold, vput, vref, vrele,
+        vattr_null, vdrop, vflush, vfs_busy, vfs_getnewfsid, vfs_getvfs, vfs_isbusy,
+        vfs_mount_alloc, vfs_unbusy, vgone, vhold, vput, vref, vrele,
     };
 
     /// `testfs`: the file system the vfs tests mount as root.
