@@ -1355,7 +1355,9 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
                 }
                 end
             }
-            "static" | "const" => toks[p..]
+            // A declaration, `static NAME:`; never `*const T` (a raw pointer type) or
+            // `const fn`.
+            "static" | "const" if toks.get(p + 2) == Some(&Tok::Punct(':')) => toks[p..]
                 .iter()
                 .position(|t| *t == Tok::Punct(';'))
                 .map(|d| p + d),
@@ -2801,7 +2803,7 @@ mod tests {
             [[module]]
             rust = "sys/bsd/ddb/db_x.rs"
             status = "redesigned"
-            unsafe_left = [{ item = "peek", paid_by = "N9" }, { item = "LAST", paid_by = "N9" }]
+            unsafe_left = [{ item = "peek", paid_by = "N9" }, { item = "LAST", paid_by = "N9" }, { item = "walk", paid_by = "N9" }]
             [[module]]
             rust = "sys/kernel/x.rs"
             status = "redesigned"
@@ -2812,6 +2814,7 @@ mod tests {
             unsafe_left = [
                 { item = "peek", paid_by = "N9" },
                 { item = "LAST", paid_by = "N9" },
+                { item = "walk", paid_by = "N9" },
                 { item = "other", paid_by = "N9" },
                 { item = "gone", paid_by = "N99" },
             ]
@@ -2846,6 +2849,11 @@ mod tests {
                 let v = unsafe { peek(a) };
                 // SAFETY: x
                 unsafe { LAST.write(v) };
+            }
+            // A raw pointer type in the signature is no `const` item.
+            fn walk(v: *const u8, w: *const u8) {
+                // SAFETY: x
+                let _ = unsafe { &*v };
             }
             fn other() {}
             #[cfg(test)]
