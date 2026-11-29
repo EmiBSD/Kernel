@@ -4130,7 +4130,7 @@ status = "inherited"
 rust = "sys/bsd/dev/pci/if_vmx.rs"
 lz = ["sys/dev/pci/if_vmx.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/dev/intrmap.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/pci/if_vmxreg.rs"
@@ -4459,12 +4459,6 @@ notes = "M16d: the whole file (pckbd's layouts: 43 tables, 51 layouts in PCKBD_K
 rust = "sys/bsd/dev/puc/com_puc.rs"
 lz = ["sys/dev/puc/com_puc.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/pv/if_vio.rs"
-lz = ["sys/dev/pv/if_vio.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/pv/vioblk.rs"
@@ -5240,11 +5234,6 @@ adapted_by = ["sys/kernel/vm/object.rs", "sys/kernel/vm/aobj.rs", "sys/hal/vm/pa
 notes = "M8: the whole file: exec_free_package, check_exec (namei FOLLOW|LOCKLEAF|SAVENAME|EXECPATH with the cwd realpath through vfs_getcwd_common, VREG, VOP_GETATTR, MNT_NOEXEC, the execpromises/SUID refusal, MNT_NOSUID, VOP_ACCESS(VEXEC) and the x bits, VOP_OPEN, VOP_UNLOCK, the header through vn_rdwr, the exec switch with EXEC_DESTR, the entry and MAXTSIZ/lim_cur(RLIMIT_DATA) checks, bad1/bad2), sys_execve (the pathname and realpath namei buffers, single_thread_set, the NCARGS argument buffer from exec_map through kv_exec, the EXEC_HASARGL fake args, argv/envp copied with copyinstr (E2BIG), stackgap_random's sgap, the stack size check with ELF_AUX_WORDS, uvmspace_exec, ps_strings and ep_execpath below vm_minsaddr, copyargs, ps_auxinfo, the execpath copyoutstr, the pin tables into ps_pin and ps_libcpin freed, ps_comm from cn_nameptr, ps_textvp, PSI_* from EXEC_*, PS_PPWAIT, PS_SUGIDEXEC, the pledge hand-over, set[ug]id executables, the saved ids, exec_timekeep_map, exec_elf_fixup, setregs, exec_sigcode_map, p_descfd, exec_abort and free_pack_abort), copyargs, exec_sigcode_map, exec_timekeep_map (timekeep_object, the wired timekeep page kern_tc.c writes), stackgap_random, kv_exec; exec_conf.c's execsw[] (scripts, then ELF; M14) is here. exec_image(p, path, argp, envp, image) is the same body for the init boot module while there is no root file system (no vnode checks). Reported: prof_exec and stopprofclock (subr_prof.c), cancel_all_itimers (kern_time.c), cdevvp(getnulldev()) for a set[ug]id exec with stdin/stdout/stderr closed (<sys/conf.h>); KTRACE not configured; TooLs GmbH 4-clause licence accepted at M2; kern_time.c: cancel_all_itimers is real for a PS_SUGIDEXEC exec; kern_unveil.c: without execpromises sys_execve calls unveil_destroy and clears ps_uvdone; kern_event.c: knote(&ps_klist, NOTE_EXEC) is real; ; M11e: check_exec's KERNEL_LOCK/KERNEL_UNLOCK around vfs_getcwd_common are real calls; N4.8a: the timekeep object is kernel::time::tc::timekeep_object's (made, wired and published by the kernel); the removal of Limine (2026-11-26, the user): exec_image is deleted (its one caller, start_init's boot-module fallback, went with Limine's modules); execve_common has no image parameter, so every exec runs check_exec with its namei data; the dropped row is under sys/kernel/time/tc.rs, the redesigned module that lists sys/kern/kern_exec.rs (P5)"
 
 [[module]]
-rust = "sys/bsd/kern/kern_intrmap.rs"
-lz = ["sys/kern/kern_intrmap.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/kern/kern_kthread.rs"
 lz = ["sys/kern/kern_kthread.rs"]
 status = "redesigned"
@@ -5739,7 +5728,7 @@ kind = "renamed"
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs"]
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs"]
 notes = "N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's"
 
 [[module]]
@@ -8341,7 +8330,8 @@ status = "inherited"
 [[module]]
 rust = "sys/lib/sysdefs/dev/intrmap.rs"
 lz = ["sys/sys/intrmap.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/intrmap.rs"]
 
 [[module]]
 rust = "sys/lib/sysdefs/base/ioccom.rs"
@@ -14169,7 +14159,7 @@ reason = "host test helper: a fake display (emulops drawing into a character gri
 
 [[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"
-reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; no OpenBSD or LZ source; gone with the native transports (N7.3d)"
+reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); no OpenBSD or LZ source; gone with the native transports (N7.3d)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -21306,6 +21296,13 @@ status = "redesigned"
 notes = "N7.1d: diskmap(4) over the kernel's descriptor and VFS code (getvnode, fnew, fdinsert, closef, ndinit, vn_open, FileGlue::vnode_file), generic over the glue (cdevsw signatures, as fuse's); the argument an AbiPod read, the user's name through UserPtr; ni_pledge PLEDGE_RPATH and ni_unveil UNVEIL_READ kept"
 
 [[module]]
+rust = "sys/kernel/dev/bus_dma.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/include/bus.rs"]
+status = "redesigned"
+notes = "N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches"
+
+[[module]]
 rust = "sys/kernel/dev/autoconf.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_autoconf.rs"]
@@ -21443,6 +21440,84 @@ crate = "kernel"
 lz = ["sys/arch/arm64/include/intr.rs"]
 status = "redesigned"
 notes = "N7.2a1: the machine-independent interrupt handler: IntrFn (int (*)(void *)) and IntrHandler, the handler and its argument as one value (Raw: a bsd handler and its void * as an exposed address; Frame for a native handler of the NULL argument and Shared for a native softc's counted handle since N7.2a2, raw_arg gone then), IntrHandler::call applying the controllers' NULL-argument rule (the frame instead) once for both machines"
+
+[[module]]
+rust = "sys/kernel/dev/intrmap.rs"
+crate = "kernel"
+lz = ["sys/kern/kern_intrmap.rs"]
+status = "redesigned"
+notes = "N7.3b b1: intrmap(9) in the kernel, 0 unsafe (bsd's copy deleted, its 18 unsafe gone; U38: it moves now, vmx and bsd's vio call the kernel's directly, no bridge). struct intrmap_cpus is IntrCpus behind an MArc (ic_refs is its count), its CPUs an MArray of their numbers; intrmap_lock with intrmap_cpus and intrmap_ncpu is one Rwlocked (INTRMAP), the old set dropped after the lock; struct intrmap is an owned Intrmap whose drop is intrmap_destroy. intrmap_cpu answers the CPU's number (vmx takes the cpu_info by number). ci_smt_id is 0 on arm64 (cpu.c never assigns it); amd64's topology is N10's. LZ's extra walk bound has no array to bound"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::IntrmapCpus"
+native = ["IntrCpus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::IntrmapCpus::cpus"
+native = []
+kind = "dropped"
+reason = "the set's CPUs are an MArray, read as a slice without a raw-pointer view"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::Intrmap::ic"
+native = []
+kind = "dropped"
+reason = "im_cpus is the map's MArc<IntrCpus>, dereferenced safely"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::Intrmap::cpumap"
+native = []
+kind = "dropped"
+reason = "im_cpumap is the map's MArray, read as a slice without a raw-pointer view"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::INTRMAP_LOCK"
+native = ["INTRMAP"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::INTRMAP_CPUS"
+native = ["INTRMAP"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::INTRMAP_NCPU"
+native = ["INTRMAP"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::intrmap_malloc"
+native = []
+kind = "dropped"
+reason = "the set and the map are MArc and MArray values of M_DEVBUF, made with M_WAITOK; a failure the C cannot see is the same panic(9) at the site"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::intrmap_mallocarray"
+native = []
+kind = "dropped"
+reason = "the arrays are MArray values of M_DEVBUF, made with M_WAITOK; a failure the C cannot see is the same panic(9) at the site"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::intrmap_cpus_put"
+native = []
+kind = "dropped"
+reason = "refcnt_rele and the frees with the last reference are the drop of the set's MArc: in intrmap_cpus_get after the lock, and in Intrmap's drop"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::intrmap_destroy"
+native = ["Intrmap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::intrmap_count"
+native = ["Intrmap::count"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_intrmap.rs::intrmap_cpu"
+native = ["Intrmap::cpu"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/intr.rs"
@@ -22795,6 +22870,233 @@ kind = "merged"
 lz = "sys/dev/pv/virtiovar.rs::virtio_has_feature"
 native = ["Features::has"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/pv/if_vio.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/if_vio.rs"]
+status = "redesigned"
+notes = "N7.3b b2: vio(4) in the kernel, 0 unsafe (bsd's copy and its 53 unsafe deleted with the row-4 switch). struct vio_softc as VioCore, built whole at attach and leaked (MBox::leak: no ca_detach), its arpcom a block leaked at the attach's start (ether_fakeaddr before the core); the node's softc Vio names it once attached (vio_lookup for bsd's selftest, with ctrl_state, rxtick_del, enaddr). NetDriver (qstart by ifq.idx(), ioctl) and MediaCallbacks on the core; the transport's ChildRef and the two ticks (set_shared, MBox<Timeout>) hold an MArc<&'static VioCore>. Each queue pair's halves inside their locks (VioRx, VioTx: Mutexed at IPL_NET), a map and its mbuf one MbufMap (U36 = C), the transmit headers a DmaBuf per queue and the control structures another at the C's offsets (U43); the control state a Mutexed<Ctrl> with msleep's shape on the C's channel (viowait, viodone), None without CTRL_VQ. vio_queue_intr, vio_config_intr, vio_ctrl_intr as VecWork (Pair, Config, Queue); vio_rx_intr, vio_tx_intr, vio_ctrleof as VirtioChild::vq_intr by index with virtio_check_vq's test in the queue's first section (U41: the idle queue's lock). The six fixes (U39): fix 1 vio_stop's RESET after virtio_reset zeroed the features (a dead test; the stop keeps the pre-reset features, Reset wakes the waiter, an epoch makes the abandoned request ENXIO, Free before the pair count, the count only before use), fix 2 owned map arrays, fix 3 Done only from Inuse, fix 4 the device's len, num_buffers 0 and a short first buffer dropped and counted, fix 5 MQ without CTRL_VQ negotiated again without MQ, fix 6 the interrupt map a local of the attach. Kept visible: vlan(4) (U40)."
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::MapSlot"
+native = ["sys/kernel/dev/bus_dma.rs::MbufMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::MbufSlot"
+native = ["sys/kernel/dev/bus_dma.rs::MbufMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::sc"
+native = []
+kind = "dropped"
+reason = "viq_sc: every function of a queue takes the core (NetDriver's &self, the ChildRef's and the ticks' handle)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxvq"
+native = []
+kind = "dropped"
+reason = "viq_rxvq: the pair's VioRx owns its virtqueue, reached under viq_rxmtx (rx.lock().vq)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txvq"
+native = []
+kind = "dropped"
+reason = "viq_txvq: the pair's VioTx owns its virtqueue, reached under viq_txmtx (tx.lock().vq)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::ifq"
+native = []
+kind = "dropped"
+reason = "viq_ifq: a set-once member (OnceStatic<&'static Ifqueue>) read with get()"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::ifiq"
+native = []
+kind = "dropped"
+reason = "viq_ifiq: a set-once member (OnceStatic<&'static Ifiqueue>) read with get()"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::slot"
+native = []
+kind = "dropped"
+reason = "the per-queue arrays are owned MArrays, indexed with a bound check"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxdmamap_slot"
+native = []
+kind = "dropped"
+reason = "viq_rxdmamaps[i]: VioRx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxdmamap"
+native = []
+kind = "dropped"
+reason = "viq_rxdmamaps[i]: VioRx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txdmamap_slot"
+native = []
+kind = "dropped"
+reason = "viq_txdmamaps[i]: VioTx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txdmamap"
+native = []
+kind = "dropped"
+reason = "viq_txdmamaps[i]: VioTx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxmbuf"
+native = []
+kind = "dropped"
+reason = "viq_rxmbufs[i]: the mbuf a map loaded is the MbufMap's (is_loaded, unload)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txmbuf"
+native = []
+kind = "dropped"
+reason = "viq_txmbufs[i]: the mbuf a map loaded is the MbufMap's (lent, unload)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txhdr"
+native = []
+kind = "dropped"
+reason = "viq_txhdrs[slot]: the queue's header DmaBuf at slot * sizeof(struct virtio_net_hdr), written with copy_in"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::nonnull"
+native = []
+kind = "dropped"
+reason = "no raw links: the queues, the control queue and the transport are owned values"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc"
+native = ["Vio", "VioCore", "VioQueue", "VioRx", "VioTx", "Ctrl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::virtio"
+native = []
+kind = "dropped"
+reason = "sc->sc_virtio: the core holds its transport (Box<dyn VirtioTransport>, made from the bus's VirtioArgs)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::ctl_vq"
+native = []
+kind = "dropped"
+reason = "sc->sc_ctl_vq: Ctrl::vq inside the control state's Mutexed (None without CTRL_VQ)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::q"
+native = []
+kind = "dropped"
+reason = "sc->sc_q[i]: VioCore::q, an MArray indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::dma_map"
+native = []
+kind = "dropped"
+reason = "sc->sc_dma_map: no area map, each block a DmaBuf (U43)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::ifp"
+native = ["VioCore::ifp"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_dmamem_offset"
+native = []
+kind = "dropped"
+reason = "VIO_DMAMEM_OFFSET: the control structures at the VIO_CTRL_* offsets of their block, a header at slot * 12 of its queue's"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_dmamem_sync"
+native = []
+kind = "dropped"
+reason = "VIO_DMAMEM_SYNC: DmaBuf::sync of the block's own range"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_vq2q"
+native = ["vio_vq_intr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VIO_CA"
+native = ["VIO"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VIO_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VIO_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_softc"
+native = []
+kind = "dropped"
+reason = "(struct vio_softc *)ifp->if_softc: the driver object is NetDriver's and MediaCallbacks' &self; bsd's selftest finds it with vio_lookup"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_child"
+native = []
+kind = "dropped"
+reason = "(struct vio_softc *)vsc->sc_child: the transport calls the core through the ChildRef of its handle"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_alloc_dmamem"
+native = []
+kind = "dropped"
+reason = "one DmaBuf::alloc per block (U13, U43): the map, the memory, the mapping and the load in one"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_free_dmamem"
+native = []
+kind = "dropped"
+reason = "a DmaBuf is freed at its drop"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_queue_intr"
+native = ["sys/kernel/dev/pv/virtio.rs::VecWork"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_config_intr"
+native = ["sys/kernel/dev/pv/virtio.rs::VecWork"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_ctrl_intr"
+native = ["sys/kernel/dev/pv/virtio.rs::VecWork"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_media_change"
+native = ["sys/kernel/net/if_media.rs::MediaCallbacks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_free_rx_mbuf"
+native = ["sys/kernel/dev/bus_dma.rs::MbufMap::unload"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::mac_tbl_nentries"
+native = []
+kind = "dropped"
+reason = "nentries is written, never read back: vio_mac_tbl writes each table whole"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::set_mac_tbl_nentries"
+native = ["vio_mac_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::set_mac_tbl_entry"
+native = ["vio_mac_tbl"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/pv/viomb.rs"

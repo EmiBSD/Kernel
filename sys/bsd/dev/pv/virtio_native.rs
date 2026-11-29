@@ -32,7 +32,19 @@
 //! array of shadow queues, the index, size and offsets of each child queue and no ring, which
 //! `virtio_pci` reads for its notify offsets and MSI-X vectors), `sc_config_change`, and
 //! `sc_native`, the child's handle, to which `virtio_check_vq` hands each queue's interrupt.
-//! [`LegacyDmaMemory`] is the transport's `sc_dmat` as the kernel's `DmaMemory`.
+//! [`LegacyDmaMemory`] is the transport's `sc_dmat` as the kernel's `DmaMemory` and, since
+//! N7.3b, its `DmaTag` (`bus_dmamap_create`, each map a `LegacyMap`: one call of the tag's
+//! entry a method, the loaded segments copied out). `LegacyTransport::intr_establish` gives a
+//! kernel child its own vectors (vio's MSI-X): `virtio_intr_establish` with the legacy
+//! handler [`native_vec_intr`] and a leaked record of the work, whose child `attach_finish`
+//! fills; the shadow queues carry the vectors the child chose (`vq_intr_vec`).
+//!
+//! A block is coherent when the tag is ([`bus_dma_tag_coherent`], U18): the C's sync is a
+//! barrier only for a coherent tag whose map does not bounce (`arch/arm64/arm64/bus_dma.c:
+//! 578-591`), and a block's one map bounces only for pages above `dma_constraint` (without
+//! `BUS_DMA_64BIT`), which on arm64 is every address while the device tree's value is
+//! `unported!` (`arch/arm64/arm64/machdep.rs`, `initarm`): exact today; the day that value
+//! is read, a block whose map bounced must answer not coherent here.
 //!
 //! ## Deviations
 //! - A shadow queue exists from `attach_finish` on: a queue freed before it (an attach's
@@ -46,16 +58,6 @@
 //! - A kernel child whose `attach_finish` fails keeps its state alive (the transport's
 //!   `sc_native` holds it, and nothing detaches a virtio child): its buffers are not freed
 //!   where the C frees viornd's (`dma_free`).
-//! - The tag's coherence is not visible to machine-independent code, so the memory answers
-//!   not coherent: every `DmaBuf::sync` runs the per-line `dc` loop of a non-coherent tag
-//!   (`dc civac`/`dc cvac`/`dc ivac` over the synced range) where the C's coherent tag issues
-//!   one `membar_sync` (`arch/arm64/arm64/bus_dma.c:578-591`), and QEMU virt marks its virtio
-//!   nodes `dma-coherent`. Correct either way; the cost is O(the synced bytes / the line size)
-//!   per sync: for viornd's 16 bytes and one ring of 8 slots nothing measurable, but vio and
-//!   vioblk would pay it over their rings at every commit and every interrupt. Before vio
-//!   moves (N7.3b) the user decides (U18) whether the machine reports the tag's
-//!   `BUS_DMA_COHERENT` (a trait method of the machine contract) or the cost stays until the
-//!   transports are the kernel's (N7.3d, N7.5).
 
 use core::any::Any;
 use core::ffi::c_void;
@@ -65,11 +67,13 @@ use core::ptr::{self, NonNull};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use hal::cpu::intr::IPL_VM;
-use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg};
+use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg, DmaSync};
 use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
+use kernel::dev::bus_dma::{Dir, DmaMap, DmaTag, MapReq, Owner};
 use kernel::dev::device::DevRef;
 use kernel::dev::pv::virtio::{
-    ChildRef, Features, QueueSetup, VirtioArgs, VirtioFeatureName as NativeFeatureName,
+    ChildRef, Features, QueueSetup, VecWork, VirtioArgs, VirtioFeatureName as NativeFeatureName,
     VirtioTransport,
 };
 
@@ -77,32 +81,51 @@ use crate::dev::fdt::virtio_mmio::{VIRTIO_MMIO_CA, VIRTIO_MMIO_FDT_CA};
 use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
 use crate::dev::pv::virtiovar::{
     VIRTIO_CHILD_ERROR, VirtioAttachArgs, VirtioFeatureName, VirtioSoftc, virtio_get_status,
-    virtio_intr_barrier, virtio_negotiate_features, virtio_poll_intr, virtio_read_device_config_1,
-    virtio_read_device_config_2, virtio_read_device_config_4, virtio_read_device_config_8,
-    virtio_read_queue_size, virtio_set_status, virtio_setup_queue, virtio_write_device_config_1,
-    virtio_write_device_config_2, virtio_write_device_config_4, virtio_write_device_config_8,
+    virtio_intr_barrier, virtio_intr_establish, virtio_negotiate_features, virtio_poll_intr,
+    virtio_read_device_config_1, virtio_read_device_config_2, virtio_read_device_config_4,
+    virtio_read_device_config_8, virtio_read_queue_size, virtio_set_status, virtio_setup_queue,
+    virtio_write_device_config_1, virtio_write_device_config_2, virtio_write_device_config_4,
+    virtio_write_device_config_8,
 };
 use crate::kern::kern_malloc::mallocarray;
+use crate::kern::kern_sched::cpu_info_by_number;
 use crate::kern::subr_autoconf::{config_found_typed, legacy_device};
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
-    BUS_DMA_64BIT, BUS_DMA_COHERENT, BUS_DMA_NOCACHE, BUS_DMA_NOWAIT, BUS_DMA_WAITOK, BUS_DMA_ZERO,
-    BusDmaSegment, BusDmaTag, BusDmamap, bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load,
-    bus_dmamap_unload, bus_dmamem_alloc, bus_dmamem_alloc_range, bus_dmamem_free, bus_dmamem_map,
-    bus_dmamem_unmap,
+    BUS_DMA_64BIT, BUS_DMA_ALLOCNOW, BUS_DMA_COHERENT, BUS_DMA_NOCACHE, BUS_DMA_NOWAIT,
+    BUS_DMA_READ, BUS_DMA_WAITOK, BUS_DMA_WRITE, BUS_DMA_ZERO, BUS_DMASYNC_POSTREAD,
+    BUS_DMASYNC_POSTWRITE, BUS_DMASYNC_PREREAD, BUS_DMASYNC_PREWRITE, BusDmaSegment, BusDmaTag,
+    BusDmamap, bus_dma_tag_coherent, bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load,
+    bus_dmamap_load_mbuf, bus_dmamap_sync, bus_dmamap_unload, bus_dmamem_alloc,
+    bus_dmamem_alloc_range, bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap,
 };
 use crate::sys::device::Device;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_ZERO};
+use crate::sys::mbuf::Mbuf;
 
 /// The kernel's `VirtioTransport` over a legacy transport: its node, which holds its softc
-/// (the transport never detaches while it has a child, fact 6 of N7.3a's brief), and its
-/// DMA memory.
+/// (the transport never detaches while it has a child, fact 6 of N7.3a's brief), its
+/// DMA memory and the vectors its child established.
 pub struct LegacyTransport {
     /// The transport's node (`virtio28`).
     dev: DevRef,
-    /// `sc_dmat`'s memory half, made once for this child.
+    /// `sc_dmat`'s memory and map halves, made once for this child.
     dma: &'static LegacyDmaMemory,
+    /// \[`IPL_VM`\] the records of the vectors the child established, whose child
+    /// `attach_finish` names.
+    vectors: Mutexed<Vec<&'static VecRecord>>,
+}
+
+/// A vector a kernel child established on a legacy transport: the legacy handler's argument
+/// ([`native_vec_intr`]), leaked (an established interrupt is never taken back: no virtio
+/// child detaches).
+struct VecRecord {
+    /// The child, from `attach_finish` (no interrupt comes before the device is told
+    /// `DRIVER_OK`, after it).
+    child: OnceStatic<ChildRef>,
+    /// What the vector does.
+    work: VecWork,
 }
 
 impl LegacyTransport {
@@ -170,7 +193,21 @@ pub fn legacy_transport(parent: &DevRef) -> Box<dyn VirtioTransport> {
     Box::new(LegacyTransport {
         dev: parent.clone(),
         dma,
+        vectors: Mutexed::new(IPL_VM, Vec::new()),
     })
+}
+
+/// The legacy handler of a vector a kernel child established: its record's work, run
+/// against the child (0 before `attach_finish` names it).
+fn native_vec_intr(arg: *mut c_void) -> i32 {
+    // SAFETY: `intr_establish` is the only code that names this handler, and it always
+    // passes the address of a `VecRecord` that `Box::leak` then keeps for good (the record
+    // is boxed before the call, so its address does not move, and leaked once the call
+    // succeeds; a failed call establishes nothing). The legacy transport hands the handler
+    // exactly that argument, so `arg` points to a live record, which is only ever read
+    // through shared references (its child is a set-once cell).
+    let rec = unsafe { &*arg.cast_const().cast::<VecRecord>() };
+    rec.child.get().map_or(0, |c| c.run(rec.work))
 }
 
 /// The transport's `config_found(self, &vma, NULL)`: its child found with a kernel
@@ -319,6 +356,9 @@ impl VirtioTransport for LegacyTransport {
         if child.has_config_change() {
             sc.sc_config_change.set(Some(native_config_change));
         }
+        for rec in self.vectors.lock().iter() {
+            let _ = rec.child.set(child.clone());
+        }
         if sc.sc_native.set(child).is_err() {
             panic(format_args!("{}: a second native child", self.dev.xname()));
         }
@@ -332,6 +372,39 @@ impl VirtioTransport for LegacyTransport {
     }
     fn dma(&self) -> &'static dyn DmaMemory {
         self.dma
+    }
+    fn dma_maps(&self) -> &'static dyn DmaTag {
+        self.dma
+    }
+    /// `virtio_intr_establish(sc, va, vec, ci, native_vec_intr, record)`: the transport's
+    /// entry (`virtio_pci`'s MSI-X vector of the child's name; `virtio_mmio`'s `ENXIO`), on
+    /// the CPU of that number, with a record of the work, kept for `attach_finish`.
+    fn intr_establish(
+        &self,
+        va: &VirtioArgs,
+        vec: u16,
+        cpu: Option<usize>,
+        work: VecWork,
+    ) -> Result<(), Errno> {
+        // Room for the record first: once established, the vector must reach its child.
+        if self.vectors.lock().try_reserve(1).is_err() {
+            return Err(Errno::ENOMEM);
+        }
+        let rec = Box::new(VecRecord {
+            child: OnceStatic::new(),
+            work,
+        });
+        virtio_intr_establish(
+            self.sc(),
+            ptr::with_exposed_provenance_mut(va.legacy),
+            i32::from(vec),
+            cpu.and_then(cpu_info_by_number),
+            native_vec_intr,
+            ptr::from_ref(&*rec).cast_mut().cast(),
+        )?;
+        let rec: &'static VecRecord = Box::leak(rec);
+        self.vectors.lock().push(rec);
+        Ok(())
     }
     /// `sc_child = self` (the child's legacy header: a kernel node's shadow, whose
     /// `dv_cfdata` the transport's negotiation reads for the child's flags), `sc_ipl`.
@@ -352,14 +425,18 @@ impl VirtioTransport for LegacyTransport {
     }
 }
 
-/// A shadow queue given a kernel queue's index, size and ring offsets (no ring: the kernel
-/// queue's).
+/// A shadow queue given a kernel queue's index, size, ring offsets (no ring: the kernel
+/// queue's) and, when the child established it, its vector (`vq_intr_vec`, which
+/// `virtio_pci_setup_intrs` writes to the device; otherwise the transport's own).
 fn shadow_fill(vq: &crate::dev::pv::virtiovar::Virtqueue, q: &QueueSetup) {
     vq.vq_index.set(i32::from(q.index));
     vq.vq_num.set(u32::from(q.num));
     vq.vq_mask.set(u32::from(q.num).saturating_sub(1));
     vq.vq_availoffset.set(q.avail_off as i32);
     vq.vq_usedoffset.set(q.used_off as i32);
+    if let Some(v) = q.vector {
+        vq.vq_intr_vec.set(i32::from(v));
+    }
 }
 
 impl LegacyDmaMemory {
@@ -503,7 +580,7 @@ impl DmaMemory for LegacyDmaMemory {
                 addr: loaded.ds_addr as u64,
                 len: loaded.ds_len,
             },
-            coherent: false,
+            coherent: bus_dma_tag_coherent(self.tag),
             cookie: 0,
         })
     }
@@ -531,6 +608,119 @@ impl DmaMemory for LegacyDmaMemory {
             Some((block.va, block.len.min(record.seg.ds_len))),
             Some((record.map, true)),
         );
+    }
+}
+/// `sc_dmat`'s map half (N7.3b): `bus_dmamap_create` of the transport's tag, the map a
+/// [`LegacyMap`].
+impl DmaTag for LegacyDmaMemory {
+    fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno> {
+        let mut flags = if req.nowait {
+            BUS_DMA_NOWAIT
+        } else {
+            BUS_DMA_WAITOK
+        };
+        if req.allocnow {
+            flags |= BUS_DMA_ALLOCNOW;
+        }
+        if req.dma64 {
+            flags |= BUS_DMA_64BIT;
+        }
+        let nsegments = i32::try_from(req.nsegments).map_err(|_| Errno::EINVAL)?;
+        let map = bus_dmamap_create(
+            self.tag,
+            req.size,
+            nsegments,
+            req.maxsegsz,
+            req.boundary,
+            flags,
+        )?;
+        Ok(Box::new(LegacyMap { tag: self.tag, map }))
+    }
+}
+
+/// A legacy tag's map as the kernel's [`DmaMap`]: each method one call of the tag's entry,
+/// the loaded segments copied out; its drop `bus_dmamap_destroy`.
+struct LegacyMap {
+    /// The tag that made it.
+    tag: BusDmaTag,
+    /// `bus_dmamap_create`'s map, which only this value holds.
+    map: &'static BusDmamap,
+}
+
+// SAFETY: a `LegacyMap` is the one holder of its map: `map_create` moves the reference
+// `bus_dmamap_create` returned into it and keeps no copy, and the kernel's `MbufMap` owns
+// the box, every access through it (`&mut self` for the load and the unload, `&self` for the
+// sync) made by whoever holds that `MbufMap`, a driver that keeps it in the queue's
+// `Mutexed`. So moving the value to another thread moves the only way to the map's cells:
+// they are never reached from two threads at once, which is all `BusDmamap`'s missing `Sync`
+// guards against. The tag is `Sync` (its table is read-only).
+unsafe impl Send for LegacyMap {}
+
+impl DmaMap for LegacyMap {
+    /// `bus_dmamap_load_mbuf(t, map, m, BUS_DMA_WRITE | BUS_DMA_READ | BUS_DMA_NOWAIT ..)`,
+    /// then `dm_segs[0 .. dm_nsegs]` copied to `segs`.
+    fn load_mbuf(
+        &mut self,
+        _by: &Owner,
+        m: &Mbuf,
+        dir: Dir,
+        nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        let mut flags = if nowait {
+            BUS_DMA_NOWAIT
+        } else {
+            BUS_DMA_WAITOK
+        };
+        flags |= match dir {
+            Dir::ToDevice => BUS_DMA_WRITE,
+            Dir::FromDevice => BUS_DMA_READ,
+        };
+        // SAFETY: `bus_dmamap_load_mbuf`'s contract is that the chain stays allocated until
+        // `bus_dmamap_unload`. The `Owner` this call needs exists only inside the kernel's
+        // `MbufMap::load`, which gives `m` to the same `MbufMap` right after the load and
+        // hands it back only from its `unload`, which calls this map's `unload` first (or
+        // forgets it with the map when the `MbufMap` is dropped loaded): the chain outlives
+        // the loaded state.
+        unsafe { bus_dmamap_load_mbuf(self.tag, self.map, m, flags) }?;
+        let n = usize::try_from(self.map.dm_nsegs.get()).unwrap_or(0);
+        for (to, from) in segs.iter_mut().zip(self.map.dm_segs().iter().take(n)) {
+            let s = from.get();
+            *to = DmaSeg {
+                addr: s.ds_addr as u64,
+                len: s.ds_len,
+            };
+        }
+        Ok(n)
+    }
+
+    fn unload(&mut self) {
+        bus_dmamap_unload(self.tag, self.map);
+    }
+
+    fn sync(&self, off: usize, len: usize, ops: DmaSync) {
+        let has = |o: DmaSync| (ops | o) == ops;
+        let mut bits = 0;
+        for (o, b) in [
+            (DmaSync::PREREAD, BUS_DMASYNC_PREREAD),
+            (DmaSync::PREWRITE, BUS_DMASYNC_PREWRITE),
+            (DmaSync::POSTREAD, BUS_DMASYNC_POSTREAD),
+            (DmaSync::POSTWRITE, BUS_DMASYNC_POSTWRITE),
+        ] {
+            if has(o) {
+                bits |= b;
+            }
+        }
+        bus_dmamap_sync(self.tag, self.map, off, len, bits);
+    }
+}
+
+impl Drop for LegacyMap {
+    /// `bus_dmamap_destroy`.
+    fn drop(&mut self) {
+        // SAFETY: the map came from `bus_dmamap_create` on this tag and this value is its
+        // only holder (see the `Send` argument); dropping the value is its last use.
+        unsafe { bus_dmamap_destroy(self.tag, NonNull::from(self.map)) };
     }
 }
 /* </CODE> */
@@ -565,6 +755,12 @@ mod tests {
         assert!(!present(&native, &mut |a| lent = Some(a.addr())));
         assert!(!present(&5u32, &mut |a| lent = Some(a.addr())));
         assert_eq!(lent, None);
+    }
+
+    #[test]
+    fn the_host_tag_answers_not_coherent() {
+        // U18: the host's tag maps nothing and keeps the answer it gave before the query.
+        assert!(!bus_dma_tag_coherent(BusDmaTag::default()));
     }
 }
 /* </TESTS> */

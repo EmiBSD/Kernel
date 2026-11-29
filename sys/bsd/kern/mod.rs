@@ -49,7 +49,6 @@ pub mod kern_descrip;
 #[forbid(unsafe_code)]
 pub mod kern_event;
 pub mod kern_exec;
-pub mod kern_intrmap;
 #[forbid(unsafe_code)]
 pub mod kern_kthread;
 #[forbid(unsafe_code)]

@@ -842,6 +842,12 @@ impl BusDma for Machine {
     ) -> Option<Paddr> {
         None
     }
+
+    /// Not coherent: the host's tag maps nothing, and the paths its tests take answered not
+    /// coherent before the query existed.
+    fn bus_dma_tag_coherent(_t: Self::DmaTag) -> bool {
+        false
+    }
 }
 
 impl PciMachdep for Machine {

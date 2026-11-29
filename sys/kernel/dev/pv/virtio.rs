@@ -167,9 +167,9 @@
 //!   transport set before it failed. No child resets its device in N7.3a.
 //! - `virtio_check_vqs`, `virtio_log_features`, `virtio_vq_dump`, `virtio_intr_name` and
 //!   `virtio_cd` are the transports' and stay `bsd`'s (`dev/pv/virtio.rs`) until a transport
-//!   is the kernel's (N7.3d); `virtio_intr_establish` comes with its first caller (vio's
-//!   per-queue vectors, N7.3b). `VIRTIO_DEBUG` is 0, as the C's, and its messages are
-//!   compiled behind `if VIRTIO_DEBUG > 0`.
+//!   is the kernel's (N7.3d); `virtio_intr_establish` is [`VirtioTransport::intr_establish`]
+//!   since its first caller (vio's per-queue vectors, N7.3b). `VIRTIO_DEBUG` is 0, as the
+//!   C's, and its messages are compiled behind `if VIRTIO_DEBUG > 0`.
 //!
 //! ## Redesign
 //! - LZ's `struct virtqueue` was the C's, a zeroed record of `Cell`s and raw pointers into the
@@ -201,6 +201,13 @@
 //!   the drop says so once), where the C's error paths leak the whole queue; the request a
 //!   queue holds while the device has it (the C's `qe_vr_index`) is N7.4c's, with vioblk
 //!   (P43).
+//! - N7.3b: `virtio_intr_establish`'s handler and argument (vio's `vio_config_intr` with the
+//!   softc, `vio_ctrl_intr` with the control queue, `vio_queue_intr` with a `vio_queue`) ->
+//!   a [`VecWork`], data the transport's vector runs through [`ChildRef::run`]: the C has
+//!   three functions and no table. `sc_dmat`'s map half is [`VirtioTransport::dma_maps`]
+//!   (`kernel::dev::bus_dma`). `virtio_reinit_start`'s loop body is [`Virtqueue::reinit`]
+//!   and its head [`virtio_reinit_begin`], so a child whose queues sit under different locks
+//!   reinitialises each under its own (vio's `vio_stop`).
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -213,6 +220,7 @@ use sysdefs::base::errno::Errno;
 
 use crate::assert::{kdassert, kpanic};
 use crate::base::prf::printf;
+use crate::dev::bus_dma::DmaTag;
 use crate::dev::device::{Aux, DevRef, M_DEVBUF};
 use crate::dev::pv::virtioreg::{
     VIRTIO_CONFIG_DEVICE_STATUS_ACK, VIRTIO_CONFIG_DEVICE_STATUS_DRIVER,
@@ -313,9 +321,12 @@ impl Features {
     }
 }
 
-/// What `setup_queue` reads of a queue: its index, size, ring address and the two rings'
-/// offsets (`vq_index`, `vq_num`, `vq_dmamap->dm_segs[0].ds_addr`, `vq_availoffset`,
-/// `vq_usedoffset`); `addr` 0 tells the device the queue is gone.
+/// What `setup_queue` reads of a queue: its index, size, ring address, the two rings'
+/// offsets and its interrupt vector (`vq_index`, `vq_num`, `vq_dmamap->dm_segs[0].ds_addr`,
+/// `vq_availoffset`, `vq_usedoffset`, `vq_intr_vec`); `addr` 0 tells the device the queue is
+/// gone. A child of several queues that the device offers and it does not use (vio's pairs
+/// past its count) hands `virtio_attach_finish` a setup of `num` 0 for each, the C's zeroed
+/// `sc_vqs` entries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueueSetup {
     /// `vq_index`.
@@ -328,6 +339,22 @@ pub struct QueueSetup {
     pub avail_off: u32,
     /// `vq_usedoffset`: the used ring's offset in the ring.
     pub used_off: u32,
+    /// `vq_intr_vec`: the vector the child established for the queue
+    /// ([`VirtioTransport::intr_establish`]); `None`: the transport's own choice.
+    pub vector: Option<u16>,
+}
+
+/// What a vector a child established does when it fires: the three handlers of the C's
+/// multiqueue children (`vio_config_intr`, `vio_ctrl_intr`, `vio_queue_intr`), as data
+/// ([`ChildRef::run`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecWork {
+    /// The device's configuration changed: the child's `sc_config_change`.
+    Config,
+    /// `virtio_check_vq` of one queue.
+    Queue(u16),
+    /// `virtio_check_vq` of the first queue, then of the second (a pair's tx, then rx).
+    Pair(u16, u16),
 }
 
 /// Which descriptor table a request's chain is in (`qe_indirect` and `qe_desc_base`).
@@ -387,6 +414,8 @@ pub struct Virtqueue {
     event_idx: bool,
     /// The device was told the ring's address (`setup`) and not told to forget it (`free`).
     live: bool,
+    /// `vq_intr_vec`, when the child established the queue's vector itself.
+    intr_vec: Option<u16>,
 }
 
 /// The drop of a queue the device still knows has said so (once for the kernel's life).
@@ -476,6 +505,7 @@ impl Virtqueue {
             queued: 0,
             event_idx: false,
             live: false,
+            intr_vec: None,
         };
         vq.init(f);
 
@@ -573,7 +603,38 @@ impl Virtqueue {
             addr: self.ring().seg().addr,
             avail_off: self.avail_off,
             used_off: self.used_off,
+            vector: self.intr_vec,
         }
+    }
+
+    /// `vq->vq_intr_vec = v`: the queue's interrupts come on vector `v`, which the child
+    /// establishes ([`VirtioTransport::intr_establish`]); before [`virtio_attach_finish`].
+    pub fn set_intr_vec(&mut self, v: u16) {
+        self.intr_vec = Some(v);
+    }
+
+    /// `vq_used_idx == vq_avail_idx`: every request this side published has been read back
+    /// from the used ring (vio's `vio_txeof` test for a queue with nothing out).
+    pub fn all_used(&self) -> bool {
+        self.used_idx == self.avail_idx
+    }
+
+    /// One queue of [`virtio_reinit_start`], after [`virtio_reinit_begin`]: a queue whose
+    /// size changed is `panic(9)`; the queue initialised with the new features and handed to
+    /// the device again. For a child whose queues sit under different locks, each
+    /// reinitialised under its own.
+    pub fn reinit(&mut self, t: &dyn VirtioTransport, f: &Features) {
+        let n = t.read_queue_size(self.index);
+        if n != self.num {
+            kpanic(format_args!(
+                "{}: virtqueue size changed, vq index {}",
+                t.xname(),
+                self.index
+            ));
+        }
+        self.init(f);
+        let q = self.setup();
+        t.setup_queue(&q);
     }
 
     /// `vq_index`.
@@ -1254,6 +1315,20 @@ impl ChildRef {
     pub fn dev(&self) -> &DevRef {
         &self.dev
     }
+
+    /// What a vector the child established does: `sc_config_change` (0 without one), or
+    /// `virtio_check_vq` of its queue, or of both queues of a pair in order, the results
+    /// or'ed.
+    pub fn run(&self, work: VecWork) -> i32 {
+        match work {
+            VecWork::Config => self.config_change().unwrap_or(0),
+            VecWork::Queue(i) => self.check_vq(usize::from(i)),
+            VecWork::Pair(a, b) => {
+                let r = self.check_vq(usize::from(a));
+                r | self.check_vq(usize::from(b))
+            }
+        }
+    }
 }
 
 /// What a child asks of its transport: `struct virtio_ops`, entry by entry, then the softc
@@ -1312,6 +1387,22 @@ pub trait VirtioTransport: Send + Sync + 'static {
     fn intr_barrier(&self);
     /// `sc_dmat`, its memory half: what the child's rings and buffers come from.
     fn dma(&self) -> &'static dyn DmaMemory;
+    /// `sc_dmat`, its map half: what the child loads its own memory with (vio's packets).
+    fn dma_maps(&self) -> &'static dyn DmaTag;
+    /// `virtio_intr_establish(sc, va, vec, ci, fn, arg)`: the child's own interrupt vector
+    /// `vec` (only with `va.nintr > 1`; vector 0 is always the configuration change's), on
+    /// CPU `cpu` (`None`: any), doing `work`. A child that calls it allocates every vector
+    /// it needs itself, and the transport skips its automatic ones. The default is
+    /// `virtio_mmio`'s, which has one interrupt only: `ENXIO`.
+    fn intr_establish(
+        &self,
+        _va: &VirtioArgs,
+        _vec: u16,
+        _cpu: Option<usize>,
+        _work: VecWork,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
     /// `sc_child = child`, `sc_ipl = ipl`; `false` when a child is there already (the C's
     /// "already attached to something else").
     fn claim(&self, child: &DevRef, ipl: i32) -> bool;
@@ -1400,28 +1491,27 @@ pub fn virtio_attach_finish(
 /// `virtio_reinit_start`: the features negotiated again (`driver` the child's), the
 /// interrupts routed and each queue initialised and handed to the device again; a queue whose
 /// size changed is `panic(9)`. The new features, which the child keeps.
+/// [`virtio_reinit_begin`] then [`Virtqueue::reinit`] of each queue.
 pub fn virtio_reinit_start(
     t: &dyn VirtioTransport,
     driver: u64,
     vqs: &mut [&mut Virtqueue],
 ) -> Features {
+    let f = virtio_reinit_begin(t, driver);
+    for vq in vqs {
+        vq.reinit(t, &f);
+    }
+    f
+}
+
+/// The head of [`virtio_reinit_start`]: `ACK`, `DRIVER`, the features negotiated again
+/// (`driver` the child's) and the interrupts routed; the new features, which the child keeps
+/// and hands each queue's [`Virtqueue::reinit`].
+pub fn virtio_reinit_begin(t: &dyn VirtioTransport, driver: u64) -> Features {
     t.set_status(VIRTIO_CONFIG_DEVICE_STATUS_ACK);
     t.set_status(VIRTIO_CONFIG_DEVICE_STATUS_DRIVER);
     let f = t.negotiate_features(driver, None).unwrap_or_default();
     t.setup_intrs();
-    for vq in vqs {
-        let n = t.read_queue_size(vq.index);
-        if n != vq.num {
-            kpanic(format_args!(
-                "{}: virtqueue size changed, vq index {}",
-                t.xname(),
-                vq.index
-            ));
-        }
-        vq.init(&f);
-        let q = vq.setup();
-        t.setup_queue(&q);
-    }
     f
 }
 
@@ -1651,14 +1741,22 @@ pub enum FakeEvent {
 
 /// Host tests and benches: a transport over nothing, which records what its child asks
 /// (kicks counted, the attach's calls and the `setup_queue`s in order, a configuration space
-/// of 64 bytes) and whose interrupt calls the child as the C's transports do
-/// (`virtio_check_vqs`: the queues backwards).
+/// of 64 bytes, the vectors a child establishes) and whose interrupt calls the child as the
+/// C's transports do (`virtio_check_vqs`: the queues backwards).
 #[cfg(any(test, feature = "doubles"))]
 pub struct FakeTransport {
     /// The DMA memory.
     pub dma: &'static FakeDma,
-    /// The size of queues 0 to 3 (`read_queue_size`), 0 for none.
-    pub qsize: [core::sync::atomic::AtomicU16; 4],
+    /// The map half of the tag.
+    pub maps: &'static crate::dev::bus_dma::FakeDmaTag,
+    /// The size of queues 0 to 16 (`read_queue_size`), 0 for none.
+    pub qsize: [core::sync::atomic::AtomicU16; 17],
+    /// `intr_establish` works (MSI-X, `virtio_pci`'s); `ENXIO` otherwise (`virtio_mmio`'s).
+    pub msix: AtomicBool,
+    /// The vector `intr_establish` refuses with `EPERM` (-1: none).
+    pub fail_vector: core::sync::atomic::AtomicI32,
+    /// The vectors established: number, CPU, work, in order.
+    pub vectors: std::sync::Mutex<std::vec::Vec<(u16, Option<usize>, VecWork)>>,
     /// The device's features; the negotiation answers those the driver asked for, with
     /// indirect descriptors and `ANY_LAYOUT` as the C's transports add them.
     pub host_features: core::sync::atomic::AtomicU64,
@@ -1692,15 +1790,14 @@ impl FakeTransport {
     /// A leaked transport whose queue 0 has `qsize` entries, the one [`fake_transport`] makes
     /// for this thread from now on.
     pub fn make(qsize: u16, host_features: u64) -> &'static FakeTransport {
-        use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64};
+        use core::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicU64};
         let t: &'static FakeTransport = Box::leak(Box::new(FakeTransport {
             dma: Box::leak(Box::new(FakeDma::new())),
-            qsize: [
-                AtomicU16::new(qsize),
-                AtomicU16::new(0),
-                AtomicU16::new(0),
-                AtomicU16::new(0),
-            ],
+            maps: crate::dev::bus_dma::FakeDmaTag::make(),
+            qsize: core::array::from_fn(|i| AtomicU16::new(if i == 0 { qsize } else { 0 })),
+            msix: AtomicBool::new(false),
+            fail_vector: AtomicI32::new(-1),
+            vectors: std::sync::Mutex::new(std::vec::Vec::new()),
             host_features: AtomicU64::new(host_features),
             kicks: AtomicU32::new(0),
             events: std::sync::Mutex::new(std::vec::Vec::new()),
@@ -1730,6 +1827,35 @@ impl FakeTransport {
             r |= c.check_vq(i);
         }
         r
+    }
+
+    /// Vector `vec` fires: the work the child established it with, run against the child
+    /// (the legacy transport's trampoline); 0 when it has none.
+    pub fn fire(&self, vec: u16) -> i32 {
+        let work = self
+            .vectors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|v| v.0 == vec)
+            .map(|v| v.2);
+        let child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match (work, child) {
+            (Some(w), Some((c, _))) => c.run(w),
+            _ => 0,
+        }
+    }
+
+    /// The vectors established so far.
+    pub fn vectors(&self) -> std::vec::Vec<(u16, Option<usize>, VecWork)> {
+        self.vectors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The calls recorded so far.
@@ -1864,6 +1990,28 @@ impl VirtioTransport for &'static FakeTransport {
     fn dma(&self) -> &'static dyn DmaMemory {
         self.dma
     }
+    fn dma_maps(&self) -> &'static dyn DmaTag {
+        &self.maps
+    }
+    fn intr_establish(
+        &self,
+        _va: &VirtioArgs,
+        vec: u16,
+        cpu: Option<usize>,
+        work: VecWork,
+    ) -> Result<(), Errno> {
+        if !self.msix.load(Ordering::Relaxed) {
+            return Err(Errno::ENXIO);
+        }
+        if self.fail_vector.load(Ordering::Relaxed) == i32::from(vec) {
+            return Err(Errno::EPERM);
+        }
+        self.vectors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((vec, cpu, work));
+        Ok(())
+    }
     fn claim(&self, child: &DevRef, ipl: i32) -> bool {
         let mut c = self
             .claimed
@@ -1991,7 +2139,8 @@ mod tests {
                         num: n,
                         addr,
                         avail_off: avail,
-                        used_off: used
+                        used_off: used,
+                        vector: None,
                     }
                 );
             }
@@ -2588,6 +2737,100 @@ mod tests {
             )))
             .is_err()
         );
+    }
+
+    #[test]
+    fn reinit_by_queue_equals_reinit_start() {
+        // The same calls, in the same order, from the head and the per-queue form.
+        let (t, mut vq) = queue(8, 0, 1);
+        let f = virtio_reinit_start(&t, VIRTIO_F_RING_EVENT_IDX, &mut [&mut vq]);
+        let whole = t.events();
+        t.events.lock().unwrap().clear();
+        let f2 = virtio_reinit_begin(&t, VIRTIO_F_RING_EVENT_IDX);
+        vq.reinit(&t, &f2);
+        assert_eq!(f, f2);
+        assert_eq!(t.events(), whole);
+        assert!(vq.event_idx);
+        assert_eq!(vq.nfree(), 8);
+        // A changed size is still refused queue by queue.
+        t.qsize[0].store(16, Ordering::Relaxed);
+        assert!(catch_unwind(AssertUnwindSafe(|| vq.reinit(&t, &f2))).is_err());
+    }
+
+    #[test]
+    fn the_vector_rides_in_the_setup_and_all_used_tells_an_empty_queue() {
+        let (t, mut vq) = queue(8, 0, 1);
+        assert_eq!(vq.setup().vector, None);
+        vq.set_intr_vec(3);
+        assert_eq!(vq.setup().vector, Some(3));
+        let f = virtio_reinit_begin(&t, 0);
+        vq.reinit(&t, &f);
+        assert!(matches!(
+            t.events().last(),
+            Some(FakeEvent::SetupQueue(q)) if q.vector == Some(3)
+        ));
+
+        // vq_used_idx == vq_avail_idx: nothing out, then one request out, then read back.
+        assert!(vq.all_used());
+        let s = vq.enqueue_prep().unwrap();
+        vq.enqueue_reserve(s, 1).unwrap();
+        vq.enqueue_commit(&t, Some(s), true);
+        assert!(!vq.all_used());
+        vq.device().use_slot(u32::from(s), 0);
+        assert!(vq.check());
+        assert_eq!(vq.dequeue(), Ok((s, 0)));
+        assert!(vq.all_used());
+        vq.dequeue_commit(s);
+    }
+
+    #[test]
+    fn a_vector_runs_its_work_against_the_child() {
+        let (t, vq) = queue(8, 0, 1);
+        let dev = node();
+        let st = MArc::new(
+            M_DEVBUF,
+            M_NOWAIT,
+            TestChild {
+                vq: hal::sync::mutex::Mutexed::new(hal::cpu::intr::IPL_NET, vq),
+                done: AtomicU32::new(0),
+            },
+        )
+        .unwrap();
+        let c = ChildRef::of(&st, &dev);
+        assert_eq!(c.run(VecWork::Config), 7);
+        assert_eq!(c.run(VecWork::Queue(0)), 0, "an empty queue");
+        {
+            let mut vq = st.vq.lock();
+            let s = vq.enqueue_prep().unwrap();
+            vq.enqueue_reserve(s, 1).unwrap();
+            vq.enqueue_commit(&t, Some(s), true);
+            vq.device().use_slot(u32::from(s), 0);
+        }
+        // A pair: the first queue's work, then the second's, or'ed.
+        assert_eq!(c.run(VecWork::Pair(0, 0)), 1);
+        assert_eq!(st.done.load(Ordering::Relaxed), 1);
+        let p = ChildRef::of(&MArc::new(M_DEVBUF, M_NOWAIT, Plain).unwrap(), &dev);
+        assert_eq!(p.run(VecWork::Config), 0, "no configuration handler");
+
+        // The fake's vectors: ENXIO without MSI-X (virtio_mmio's answer), then recorded.
+        let va = VirtioArgs {
+            devid: 1,
+            nintr: 4,
+            transport: fake_transport,
+            legacy: 0,
+        };
+        assert_eq!(
+            t.intr_establish(&va, 0, None, VecWork::Config),
+            Err(Errno::ENXIO)
+        );
+        t.msix.store(true, Ordering::Relaxed);
+        t.fail_vector.store(2, Ordering::Relaxed);
+        assert_eq!(t.intr_establish(&va, 0, None, VecWork::Config), Ok(()));
+        assert_eq!(
+            t.intr_establish(&va, 2, Some(1), VecWork::Pair(1, 0)),
+            Err(Errno::EPERM)
+        );
+        assert_eq!(t.vectors(), std::vec![(0, None, VecWork::Config)]);
     }
 
     #[test]

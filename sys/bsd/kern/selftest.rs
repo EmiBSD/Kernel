@@ -45,7 +45,6 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::conf::param::HZ;
 use crate::dev::cons::cn_tab;
-use crate::dev::pv::if_vio::{VioCtrlState, vio_softc};
 use crate::dev::rasops::rasops::{RASOPS_CMAP, RasopsInfo};
 use crate::dev::wscons::wsdisplayvar::{
     WSATTR_HILIT, WSATTR_WSCOLORS, WSCOL_BLUE, WSCOL_WHITE, WsemuldisplaydevAttachArgs,
@@ -60,7 +59,6 @@ use crate::kern::kern_task::{
     task_add, task_del, task_set, taskq_barrier, taskq_create, taskq_destroy,
 };
 use crate::kern::kern_tc::{getuptime, nsecuptime};
-use crate::kern::kern_timeout::timeout_del;
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
 use crate::kern::subr_pool::{
     pool_cache_init, pool_cache_pool_info, pool_destroy, pool_get, pool_init, pool_put,
@@ -1832,10 +1830,14 @@ pub fn vio_check() {
     // SAFETY: `data` is a kernel `struct ifreq`, the structure SIOCSIFFLAGS encodes; there
     // is no socket, which this command does not use.
     let up = unsafe { ifioctl(ptr::null(), SIOCSIFFLAGS, ptr::from_mut(&mut ifr).cast(), p) };
-    let sc = vio_softc(ifp);
+    let Some(sc) = kernel::dev::pv::if_vio::vio_lookup(0) else {
+        kprintf!("selftest: vio FAILED: vio0 has no driver\n");
+        if_put(ifp);
+        return;
+    };
     let running = ifp.if_flags.get() & IFF_RUNNING != 0;
-    let ctrl = sc.sc_ctrl_inuse.get();
-    if up.is_err() || !running || ctrl != VioCtrlState::FREE {
+    let ctrl = sc.ctrl_state();
+    if up.is_err() || !running || ctrl != kernel::dev::pv::if_vio::VioCtrlState::Free {
         kprintf!(
             "selftest: vio FAILED: up {:?}, running {}, control queue {:?}\n",
             up,
@@ -1855,11 +1857,11 @@ pub fn vio_check() {
     );
 
     // From here on only the receive interrupt can call vio_rxeof.
-    timeout_del(&sc.sc_rxtick);
+    let _ = sc.rxtick_del();
     let ifiq = ifp.ifiq(0);
     let rx_before = kernel::net::ifq::ifiq_stats(ifiq).0;
 
-    let frame = vio_arp_request(&sc.sc_ac.ac_enaddr.get());
+    let frame = vio_arp_request(&sc.enaddr());
     let Some(m) = m_gethdr(M_DONTWAIT, MT_DATA) else {
         kprintf!("selftest: vio FAILED: m_gethdr\n");
         if_put(ifp);

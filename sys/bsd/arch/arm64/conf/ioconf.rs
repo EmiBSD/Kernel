@@ -115,7 +115,6 @@ use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::pci::uhci_pci::UHCI_PCI_CA;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
 use crate::dev::pci::xhci_pci::XHCI_PCI_CA;
-use crate::dev::pv::if_vio::{VIO_CA, VIO_CD};
 use crate::dev::pv::vioblk::{VIOBLK_CA, VIOBLK_CD};
 use crate::dev::pv::viogpu::{VIOGPU_CA, VIOGPU_CD};
 use crate::dev::pv::vioscsi::{VIOSCSI_CA, VIOSCSI_CD};
@@ -161,7 +160,8 @@ use crate::scsi::cd::{CD_CA, CD_CD};
 use crate::scsi::scsiconf::{SCSIBUS_CA, SCSIBUS_CD};
 use crate::scsi::sd::{SD_CA, SD_CD};
 use crate::sys::device::{
-    CD_COCOVM, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, FSTATE_NOTFOUND, FSTATE_STAR, Pdevinit,
+    CD_COCOVM, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET, FSTATE_NOTFOUND, FSTATE_STAR,
+    Pdevinit,
 };
 use kernel::dev::arm64::agintc::{AGINTC_CA, AGINTCMSI_CA};
 use kernel::dev::arm64::agtimer::AGTIMER;
@@ -172,6 +172,7 @@ use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
+use kernel::dev::pv::if_vio::VIO;
 use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 #[cfg(feature = "fuse")]
@@ -220,6 +221,12 @@ static CPU: CpuDriver<crate::kern::proc_glue::BsdProcGlue> = CpuDriver::new();
 /// (`kernel::dev::fdt::psci::PSCI`, the row's `Cfdata::native`, N7.2b2a). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static PSCI_CD: Cfdriver = Cfdriver::new(b"psci", DV_DULL, 0);
+
+/// `vio_cd`: the name `cfdata[4]` prints in UKC's listings, `DV_IFNET` and `CD_COCOVM` as the
+/// C's; the driver is the kernel's (`kernel::dev::pv::if_vio::VIO`, the row's
+/// `Cfdata::native`, N7.3b). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the
+/// kernel's (N9.1).
+pub static VIO_CD: Cfdriver = Cfdriver::new(b"vio", DV_IFNET, CD_COCOVM);
 
 /// `viomb_cd`: the name `cfdata[70]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::pv::viomb::VIOMB`, the row's `Cfdata::native`, N7.3a). Scaffolding
@@ -464,8 +471,19 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_FDT,
         0,
     ),
-    // 4: vio* at virtio?
-    Cfdata::new(&VIO_CA, &VIO_CD, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
+    // 4: vio* at virtio? (the kernel's driver, N7.3b)
+    Cfdata::new(
+        &CFATTACH_NATIVE,
+        &VIO_CD,
+        0,
+        FSTATE_STAR,
+        &[],
+        0,
+        PV_VIRTIO,
+        0,
+        0,
+    )
+    .native(&VIO),
     // 5: vioblk* at virtio?
     Cfdata::new(
         &VIOBLK_CA,
