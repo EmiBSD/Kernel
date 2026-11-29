@@ -1298,6 +1298,7 @@ mod tests {
     struct Wheel(
         &'static PckbcInternal,
         #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+        #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
     );
 
     impl Drop for Wheel {
@@ -1309,6 +1310,11 @@ mod tests {
 
     /// A controller with mapped (host) ports and slot data on the keyboard slot.
     fn controller() -> (&'static PckbcInternal, Wheel) {
+        // The page system's lock, then the wheel's: `timeout_startup`'s precondition (no test
+        // with a timeout queued runs beside its reset).
+        let m = kernel::testutil::MEMORY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let g = crate::kern::kern_timeout::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1328,7 +1334,7 @@ mod tests {
         t.t_slotdata[0].set(Some(NonNull::from(q)));
         timeout_set(&t.t_cleanup, pckbc_cleanup, tag_arg(t));
         timeout_set(&t.t_poll, pckbc_poll, tag_arg(t));
-        (t, Wheel(t, g))
+        (t, Wheel(t, g, m))
     }
 
     #[test]

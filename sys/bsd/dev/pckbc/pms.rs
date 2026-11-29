@@ -3312,13 +3312,20 @@ mod tests {
     }
 
     /// The timeout wheel, fresh, for the tests that add the reset timeout
-    /// (`kern_timeout.rs`'s tests share it).
-    fn timeouts() -> std::sync::MutexGuard<'static, ()> {
+    /// (`kern_timeout.rs`'s tests share it), under the page system's lock and the wheel's, in
+    /// that order: `timeout_startup`'s precondition.
+    fn timeouts() -> (
+        std::sync::MutexGuard<'static, ()>,
+        std::sync::MutexGuard<'static, ()>,
+    ) {
+        let m = kernel::testutil::MEMORY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let g = crate::kern::kern_timeout::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::kern::kern_timeout::timeout_startup();
-        g
+        (m, g)
     }
 
     fn with_synaptics(sc: &PmsSoftc) -> &SynapticsSoftc {

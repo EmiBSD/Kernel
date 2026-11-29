@@ -4355,13 +4355,17 @@ mod tests {
     use crate::sys::ucred::Ucred;
 
     /// The network test lock with fresh memory, the process tables, and pf attached (every test
-    /// resets the memory the pools draw from, so pf is attached again over it).
-    fn setup() -> MutexGuard<'static, ()> {
+    /// resets the memory the pools draw from, so pf is attached again over it); the timeout
+    /// wheel reset under its lock too (`timeout_startup`'s precondition).
+    fn setup() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
         let guard = setup_net();
+        let wheel = crate::kern::kern_timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         procinit();
         crate::kern::kern_timeout::timeout_startup();
         pfattach(1);
-        guard
+        (guard, wheel)
     }
 
     /// A thread of a process with credentials, as `fork1` would leave it.

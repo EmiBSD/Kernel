@@ -428,11 +428,18 @@ pub fn timeout_triggered(to: &Timeout) -> bool {
 /// tests it also installs the kernel's doubles of hal's bridges (the wheel's lock and its
 /// nodes' pool need them; a test that runs alone has had no other test install them) and
 /// empties the wheel (`timeout_test_reset`), as LZ's re-initialised every queue: the tests
-/// that call it rely on a wheel with nothing left by an earlier test.
+/// that call it rely on a wheel with nothing left by an earlier test. The reset takes every
+/// queued timeout off, so it runs only while no other test can have one queued: its caller
+/// holds the page system's lock (`kernel::testutil::MEMORY`, every test with real memory:
+/// the network's timers) and the wheel's (`tests::LOCK`, the drivers' and this module's),
+/// in that order. A reset under one of them could take off the live timers of a test under
+/// the other alone (if_'s, uipc_domain's under the memory; pckbc's under the wheel's).
 pub fn timeout_startup() {
     #[cfg(test)]
     {
         test_bridges();
+        tests::assert_held(&kernel::testutil::MEMORY, "kernel::testutil::MEMORY");
+        tests::assert_held(&tests::LOCK, "kern_timeout::tests::LOCK");
         kernel::time::timeout::timeout_test_reset();
     }
     kernel::time::timeout::startup(
@@ -558,16 +565,31 @@ fn registry_len() -> usize {
 /* <TESTS> */
 #[cfg(test)]
 pub(crate) mod tests {
-    // The wheel is the kernel's and global: the bsd tests that drive it (here, kern_event,
-    // kern_tc, the drivers' and pf's) serialise on `LOCK` and leave nothing pending.
+    // The wheel is the kernel's and global: the bsd tests that reset it (`timeout_startup`) or
+    // move its clock (here) hold the page system's lock and `LOCK`, in that order, so no test
+    // with a timeout queued runs beside them (every other queues one under one of the two:
+    // the network's under the memory, the drivers' under `LOCK`). These leave nothing
+    // pending. The counters' totals are still the process's: kernel threads and the tests
+    // that hold neither lock (a sleep with a timeout) count beside them, so an exact check of
+    // a total, or of an empty wheel, runs alone (`alone`).
 
     use core::sync::atomic::AtomicU32;
-    use std::sync::{Mutex as StdMutex, MutexGuard};
+    use std::sync::{Mutex as StdMutex, MutexGuard, TryLockError};
 
     use super::*;
 
     /// The wheel's lock for the bsd tests (LZ's `kern_timeout::tests::LOCK`).
     pub(crate) static LOCK: StdMutex<()> = StdMutex::new(());
+
+    /// `timeout_startup`'s precondition: `m` is held (by the caller; a lock held by another
+    /// test passes too, so a fixture that forgets one fails when it runs alone, not always).
+    pub(crate) fn assert_held(m: &StdMutex<()>, name: &str) {
+        assert!(
+            matches!(m.try_lock(), Err(TryLockError::WouldBlock)),
+            "timeout_startup's wheel reset without {name} held: it would take off the \
+             timeouts of the tests running under it"
+        );
+    }
 
     static FIRED: AtomicU32 = AtomicU32::new(0);
 
@@ -575,12 +597,17 @@ pub(crate) mod tests {
         FIRED.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn setup() -> MutexGuard<'static, ()> {
+    /// The page system's lock (only the lock: these tests' nodes come from the doubles' pool)
+    /// and the wheel's, in that order, then the wheel reset.
+    fn setup() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
+        let m = kernel::testutil::MEMORY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         kernel::testutil::install();
         timeout_startup();
         FIRED.store(0, Ordering::Relaxed);
-        g
+        (m, g)
     }
 
     #[test]
@@ -623,16 +650,23 @@ pub(crate) mod tests {
 
     #[test]
     fn startup_in_the_tests_empties_the_wheel() {
+        if !alone("startup_in_the_tests_empties_the_wheel") {
+            return;
+        }
         let _g = setup();
         static TO: Timeout = Timeout::zeroed();
         timeout_set(&TO, fire, ptr::null_mut());
         assert!(timeout_add(&TO, 5));
-        let pending = kernel::time::timeout::stats()[4];
-        // An earlier test's timeout, left pending: the next setup takes it off unrun.
+        let (pending, queued) = kernel::time::timeout::pending_and_queued();
+        assert!(pending >= 1);
+        assert_eq!(pending, queued);
+        // An earlier test's timeout, left pending: the next setup takes it off unrun, and
+        // `tos_pending` with it: none queued, none counted, as no other test runs here (a
+        // test that holds neither lock may have a sleep's timeout queued for a moment).
         timeout_startup();
         assert!(!timeout_pending(&TO));
         assert!(kernel::time::timeout::wheel_is_empty());
-        assert_eq!(kernel::time::timeout::stats()[4], pending - 1);
+        assert_eq!(kernel::time::timeout::pending_and_queued(), (0, 0));
         for _ in 0..10 {
             kernel::time::timeout::tick_once();
         }
@@ -670,8 +704,42 @@ pub(crate) mod tests {
         assert_eq!(registry_len(), before + 2);
     }
 
+    /// The variable that marks a child of [`alone`].
+    const ALONE: &str = "EMIBSD_TIMEOUT_TEST_ALONE";
+
+    /// Whether the caller, this module's test `name`, is to check the wheel's counters here:
+    /// `true` in a child of this test binary that runs `name` alone, where no other test adds,
+    /// deletes or runs a timeout, so the process's counters are the test's own. Called from
+    /// the whole run, it runs that child, asserts it passed, and returns `false` (the checks
+    /// ran there). The counters' totals are the process's, moved by every bsd test that uses
+    /// a timeout beside this one (a net test's ARP or TCP timer, a driver's), and only the
+    /// pending count has a measure of its own, the queues (`pending_and_queued`).
+    fn alone(name: &str) -> bool {
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let path = std::format!("{}::{name}", module_path!());
+        let path = path.strip_prefix("bsd::").unwrap_or(&path);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([path, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let stdout = std::string::String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{path} alone: {}\n{stdout}{}",
+            out.status,
+            std::string::String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
     #[test]
     fn timeout_set_on_a_fresh_wrapper_counts_nothing() {
+        if !alone("timeout_set_on_a_fresh_wrapper_counts_nothing") {
+            return;
+        }
         let _g = setup();
         static TO: Timeout = Timeout::zeroed();
         // The C's timeout_set touches no counter: kern.timeout_stats stays as it is.
@@ -692,6 +760,9 @@ pub(crate) mod tests {
 
     #[test]
     fn two_first_adds_of_an_initializer_add_it_once() {
+        if !alone("two_first_adds_of_an_initializer_add_it_once") {
+            return;
+        }
         let _g = setup();
         // Each round a fresh wrapper (a new leaked TIMEOUT_INITIALIZER), added by two threads
         // at once: one add returns true, the other false (the C's 0, counted `readded`).

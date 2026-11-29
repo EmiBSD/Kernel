@@ -1378,6 +1378,23 @@ pub fn wheel_is_empty() -> bool {
             .all(|q| q.is_empty(&g))
 }
 
+/// Test hook: `tos_pending` beside the number of timeouts on the wheel's queues, both read in
+/// one hold of its lock. Every queue change and its count are made under that lock together,
+/// so the two are equal whatever the tests beside the caller add, delete or run (the counters
+/// are the process's; a test cannot compare their totals). Read by the tests only.
+#[cfg(any(test, feature = "doubles"))]
+pub fn pending_and_queued() -> (u64, u64) {
+    let g = WHEEL.lock();
+    let queued: usize = QUEUES
+        .wheel
+        .iter()
+        .chain(QUEUES.wheel_kc.iter())
+        .chain([&QUEUES.new, &QUEUES.todo, &QUEUES.proc_q, &QUEUES.proc_mp])
+        .map(|q| q.iter(&g).count())
+        .sum();
+    (g.stat.tos_pending, queued as u64)
+}
+
 /// Test hook: the `TIMEOUT_PROC | TIMEOUT_MPSAFE` thread started once per process (the tests
 /// that need a thread to run a timeout; the non-MP one stays down so `TIMEOUT_PROC` timeouts
 /// stay queued for the tests that look at them). The thread is made through the test doubles'
@@ -1447,21 +1464,6 @@ pub(crate) mod tests {
     fn since(before: [i64; 12]) -> [i64; 12] {
         let now = here();
         core::array::from_fn(|i| now[i].wrapping_sub(before[i]))
-    }
-
-    /// `tos_pending` beside the number of timeouts on the wheel's queues, both read in one
-    /// hold of its lock. Every queue change and its count are made under that lock together,
-    /// so the two are equal whatever the tests beside this one add, delete or run.
-    fn pending_and_queued() -> (u64, u64) {
-        let g = WHEEL.lock();
-        let queued: usize = QUEUES
-            .wheel
-            .iter()
-            .chain(QUEUES.wheel_kc.iter())
-            .chain([&QUEUES.new, &QUEUES.todo, &QUEUES.proc_q, &QUEUES.proc_mp])
-            .map(|q| q.iter(&g).count())
-            .sum();
-        (g.stat.tos_pending, u64::try_from(queued).unwrap())
     }
 
     /// `tos_pending` counts exactly what the wheel's queues hold.
