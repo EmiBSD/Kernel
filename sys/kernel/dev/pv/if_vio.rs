@@ -79,7 +79,12 @@
 //!   `Done` is not its answer, and its finish changes nothing), `Free` comes before the pair
 //!   count, and the count is sent only by the reset that precedes use (`vio_init`'s,
 //!   `disable` 0): going down sends nothing, so `boot crash`'s `if_downall` never waits on a
-//!   device under ddb. The C sends it on the way down too.
+//!   device under ddb. The C sends it on the way down too. What changes in the race (a request
+//!   sleeping while a stop runs): the waiter answers `ENXIO` at once instead of after the 5
+//!   seconds, and its finish no longer frees the control structures under a later request.
+//!   `ifioctl`'s `NET_LOCK` serialises `vio_ioctl`'s requests and stops, so the race is not
+//!   reachable from an ioctl; the stop's features, the reinitialised slot and the pair count
+//!   after a reset are, on every `vio_init`.
 //! - Fix 2: `vio_alloc_mem`'s `destroy:` walks every queue's map arrays, NULL past the one
 //!   that failed (`if_vio.c:571-583`); here each queue's maps are owned arrays, a failure
 //!   drops what was made.
@@ -98,6 +103,19 @@
 //! - Fix 6: the attach's error path frees `sc_vqs` and `sc_q`, not `sc_intrmap`
 //!   (`if_vio.c:951-957`); here the map is a local the failure drops, its CPU set's count
 //!   given back.
+//! - Fix 7: a device that offers `MQ` with `VIRTIO_NET_CONFIG_MAX_QUEUES` 0 (the standard
+//!   requires `1..=0x8000`): the C's `intrmap_create(.., 0, ..)` answers as many queues as
+//!   CPUs while `sc_nvqs` is 1, so the queue loop and the control queue run past `sc_vqs`
+//!   (`if_vio.c:709-716,847-871`). Here a count outside the range drops `MQ` and negotiates
+//!   again, as fix 5: one queue.
+//! - Fix 8: every queue's receive maps are sized by queue 0's receive queue (`rxqsize`,
+//!   `if_vio.c:478,535,547-554`) while each queue fills its own slots: a device whose receive
+//!   queues differ in size has the C write past `viq_rxdmamaps` (only the transmit sizes are
+//!   compared, `:851-857`). Here each queue's maps are as many as its own queue's slots.
+//! - The C's `KASSERT(vioq->viq_txfree_slots > sc->sc_tx_slots_per_req)` (`if_vio.c:850`) on
+//!   the device's transmit queue size fails the attach with `%s: tx queue %d too small: %d
+//!   slots, %d a request` (the host's number, fix 4's rule) instead of a `panic(9)` under
+//!   `DIAGNOSTIC`.
 //! - The control commands without a control queue answer `ENXIO` (the C dereferences the
 //!   NULL `sc_ctl_vq`, reachable when a device offers `CTRL_RX` or `CTRL_GUEST_OFFLOADS`
 //!   without `CTRL_VQ`). `vio_iff` writes the MAC tables after its request owns the control
@@ -867,33 +885,34 @@ struct QueueMem {
     txmaps: MArray<MbufMap>,
 }
 
-/// `n` maps for `req` from `tag`, or the first error (the maps made so far dropped, fix 2).
-fn vio_maps(t: &dyn VirtioTransport, n: usize, req: &MapReq) -> Result<MArray<MbufMap>, Errno> {
+/// `n` maps for `req` from `tag`, or the first error (the maps made so far dropped, fix 2):
+/// `None` when the array itself could not be had (the C's `mallocarray` of `viq_arrays`,
+/// never with `M_WAITOK`), the tag's error otherwise.
+fn vio_maps(
+    t: &dyn VirtioTransport,
+    n: usize,
+    req: &MapReq,
+) -> Result<MArray<MbufMap>, Option<Errno>> {
     let tag = t.dma_maps();
     let Some(mut made) = MArray::new(M_DEVBUF, M_WAITOK, n, |_| None::<MbufMap>) else {
-        return Err(Errno::ENOMEM);
+        return Err(None);
     };
     for slot in made.iter_mut() {
-        *slot = Some(MbufMap::create(tag, req)?);
+        *slot = Some(MbufMap::create(tag, req).map_err(Some)?);
     }
     MArray::new(M_DEVBUF, M_WAITOK, n, |i| match made[i].take() {
         Some(m) => m,
         None => kpanic(format_args!("vio_maps: map {i} missing")),
     })
-    .ok_or(Errno::ENOMEM)
+    .ok_or(None)
 }
 
 /// `vio_alloc_mem`: the transmit headers of each queue and the control structures (U43), then
-/// each queue's receive and transmit maps; the C's message at the first failure, everything
-/// made dropped.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "vio_alloc_mem's sizes, which the C reads from its softc"
-)]
+/// each queue's receive maps (as many as its own receive queue has slots, fix 8) and
+/// transmit maps; the C's message at the first failure, everything made dropped.
 fn vio_alloc_mem(
     t: &dyn VirtioTransport,
-    nqueues: usize,
-    rxqsize: usize,
+    pairs: &[Option<(Virtqueue, Option<Virtqueue>)>],
     txqsize: usize,
     ctrl: bool,
     rx_mbuf_size: usize,
@@ -910,6 +929,7 @@ fn vio_alloc_mem(
         dma64: true,
         ..DmaReq::default()
     };
+    let nqueues = pairs.len();
     let Some(mut mem) = MArray::new(M_DEVBUF, M_WAITOK, nqueues, |_| None::<DmaBuf>) else {
         return Err(());
     };
@@ -949,12 +969,17 @@ fn vio_alloc_mem(
     let Some(mut out) = MArray::new(M_DEVBUF, M_WAITOK, nqueues, |_| None::<QueueMem>) else {
         return Err(());
     };
-    for (slot, m) in out.iter_mut().zip(mem.iter_mut()) {
+    for ((slot, m), pair) in out.iter_mut().zip(mem.iter_mut()).zip(pairs) {
+        let rxqsize = pair.as_ref().map_or(0, |(rx, _)| usize::from(rx.num()));
         let maps = vio_maps(t, rxqsize, &rxreq)
             .and_then(|rx| vio_maps(t, txqsize, &txreq).map(|tx| (rx, tx)));
         let (rxmaps, txmaps) = match maps {
             Ok(m) => m,
-            Err(e) => {
+            Err(None) => {
+                printf(format_args!("unable to allocate mem for dmamaps\n"));
+                return Err(());
+            }
+            Err(Some(e)) => {
                 printf(format_args!("dmamap creation failed, error {}\n", e as i32));
                 return Err(());
             }
@@ -1028,8 +1053,9 @@ struct Negotiated {
 }
 
 /// `vio_attach`'s negotiation loop: TSO without the guest offloads and merged buffers, an MTU
-/// past `ETHER_MAX_HARDMTU_LEN` and (fix 5) `MQ` without the control queue each drop their
-/// features and negotiate again; `None` when the transport refuses.
+/// past `ETHER_MAX_HARDMTU_LEN`, and `MQ` without the control queue (fix 5) or with a pair
+/// count outside `1..=VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX` (fix 7) each drop their features and
+/// negotiate again; `None` when the transport refuses.
 fn vio_negotiate(t: &dyn VirtioTransport, dev: &DevRef, va: &VirtioArgs) -> Option<Negotiated> {
     let (mut want_tso, mut want_mtu, mut want_mq) = (true, true, true);
     loop {
@@ -1089,8 +1115,13 @@ fn vio_negotiate(t: &dyn VirtioTransport, dev: &DevRef, va: &VirtioArgs) -> Opti
             }
         }
 
-        if f.has(VIRTIO_NET_F_MQ) && !f.has(VIRTIO_NET_F_CTRL_VQ) {
-            // Fix 5: the standard forbids MQ without the control queue, which sets the count.
+        if f.has(VIRTIO_NET_F_MQ)
+            && (!f.has(VIRTIO_NET_F_CTRL_VQ)
+                || !(1..=VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX)
+                    .contains(&t.read_config_2(VIRTIO_NET_CONFIG_MAX_QUEUES)))
+        {
+            // Fix 5: the standard forbids MQ without the control queue, which sets the count;
+            // fix 7: and a pair count outside 1..=VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX.
             want_mq = false;
             virtio_reset(t, &mut f);
             continue;
@@ -1280,7 +1311,6 @@ pub fn vio_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
             } else {
                 tx.stop_intr();
             }
-            kassert!(i32::from(tx.num()) - 1 > tx_slots_per_req);
             if i == 0 {
                 txnum = tx.num();
             }
@@ -1291,6 +1321,14 @@ pub fn vio_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
                     tx.set_intr_vec(i as u16 + 2);
                 }
                 *slot = Some(tx);
+            }
+            // KASSERT(vioq->viq_txfree_slots > sc->sc_tx_slots_per_req): the device's size.
+            if i32::from(num) - 1 <= tx_slots_per_req {
+                printf(format_args!(
+                    "{}: tx queue {i} too small: {num} slots, {tx_slots_per_req} a request\n",
+                    dev.xname()
+                ));
+                break 'err Err(());
             }
             if num != txnum {
                 printf(format_args!(
@@ -1346,15 +1384,10 @@ pub fn vio_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
         }
         Ok(())
     };
-    let rxqsize = pairs
-        .first()
-        .and_then(|p| p.as_ref())
-        .map_or(0, |(rx, _)| usize::from(rx.num()));
     let mem = match ok {
         Ok(()) => vio_alloc_mem(
             &*t,
-            nqueues,
-            rxqsize,
+            &pairs,
             usize::from(txnum),
             ctl.is_some(),
             rx_mbuf_size,
@@ -2582,8 +2615,10 @@ fn vio_ctrl_cmd(
     }
 
     let r = vio_ctrl_submit(sc, &mut c, chan, slot, epoch, timeout);
-    for &(off, len) in args {
-        c.area.sync(off, len, DmaSync::POSTWRITE);
+    if c.epoch == epoch {
+        for &(off, len) in args {
+            c.area.sync(off, len, DmaSync::POSTWRITE);
+        }
     }
     vio_ctrl_finish(&mut c, chan, epoch);
     Ok(r)
@@ -3466,11 +3501,26 @@ mod tests {
         assert!(t.events().contains(&FakeEvent::AttachFinish(5)));
         assert_eq!(sc.ctrl_state(), VioCtrlState::Reset);
         let device = Device0::start(t, sc, VIRTIO_NET_OK);
+        // The device answers the attach's late request first (or the first stop's reinit
+        // forgets it): wait for the ring to be idle, so only the inits' requests count.
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_secs() < 2 {
+            let idle = {
+                let mut c = sc.ctrl.as_ref().expect("a control queue").lock();
+                let d = c.vq.device();
+                d.used_idx() == d.avail_idx()
+            };
+            if idle {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let before = device.seen.lock().unwrap().len();
         assert_eq!(vio_init(sc), Ok(()));
         vio_stop(sc, true);
         assert_eq!(vio_init(sc), Ok(()));
         let seen = device.finish();
-        let pairs: Vec<&Vec<u8>> = seen
+        let pairs: Vec<&Vec<u8>> = seen[before..]
             .iter()
             .filter(|(c, k, _)| *c == VIRTIO_NET_CTRL_MQ && *k == VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET)
             .map(|(_, _, p)| p)
@@ -3810,6 +3860,131 @@ mod tests {
         assert!(hal::mem::pod::put(&mut data, 0, &ifr));
         assert_eq!(vio_ioctl(sc, ifp, SIOCSIFXFLAGS, &mut data), Ok(()));
         assert_eq!(ifp.if_xflags.get() & IFXF_LRO, 0);
+    }
+
+    #[test]
+    fn multiqueue_with_no_pairs_attaches_one_queue() {
+        // Fix 7: MAX_QUEUES 0 under MQ drops MQ and negotiates again.
+        let _g = crate::net::if_::tests::setup();
+        let held = testcpus::lock();
+        testcpus::set(&held, &[(0, 0), (1, 0), (2, 0), (3, 0)]);
+        let (t, parent, dev, va) = prepare(64, 3, QEMU | VIRTIO_NET_F_MQ, 10);
+        t.msix.store(true, Ordering::Relaxed);
+        attach_node(&parent, &dev, &va);
+        let sc = core_of(&dev).expect("attached");
+        let negs: Vec<u64> = t
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                FakeEvent::Negotiate(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(negs.len(), 2);
+        assert_eq!(negs[1] & VIRTIO_NET_F_MQ, 0);
+        assert_eq!(sc.q.len(), 1);
+        assert!(sc.intrmap.is_none() && sc.ctrl.is_some());
+        assert_eq!(t.vectors(), []);
+        testcpus::set(&held, &[]);
+    }
+
+    #[test]
+    fn each_queues_receive_maps_follow_its_own_size() {
+        // Fix 8: pair 1's receive queue is twice pair 0's; each gets its own number of maps.
+        let _g = crate::net::if_::tests::setup();
+        let t = FakeTransport::make(64, QEMU);
+        for (i, n) in [(1, 64), (2, 128), (3, 64)] {
+            t.qsize[i].store(n, Ordering::Relaxed);
+        }
+        let f = Features::of_active(QEMU);
+        let vq = |i, n, name| Virtqueue::alloc(&t, &f, i, n, name).expect("a queue");
+        let Some(mut pairs) = MArray::new(M_DEVBUF, M_WAITOK, 2, |_| None) else {
+            panic!("no array");
+        };
+        pairs[0] = Some((vq(0, 2, "rx"), Some(vq(1, 17, "tx"))));
+        pairs[1] = Some((vq(2, 2, "rx"), Some(vq(3, 17, "tx"))));
+        let Ok((mut mem, area)) =
+            vio_alloc_mem(&t, &pairs, 64, true, MCLBYTES, 16, ETHER_MAX_HARDMTU_LEN)
+        else {
+            panic!("vio_alloc_mem failed");
+        };
+        let lens: Vec<(usize, usize)> = mem
+            .iter_mut()
+            .map(|m| {
+                let m = m.take().expect("a queue's memory");
+                (m.rxmaps.len(), m.txmaps.len())
+            })
+            .collect();
+        assert_eq!(lens, [(64, 64), (128, 64)]);
+        assert!(area.is_some());
+        drop(mem);
+        vio_free_vqs(&t, pairs, None);
+    }
+
+    #[test]
+    fn a_transmit_queue_too_small_for_a_request_fails_the_attach() {
+        // The C's KASSERT: 16 slots, 17 a request without indirect descriptors.
+        let _g = crate::net::if_::tests::setup();
+        let (t, parent, dev, va) = prepare(16, 3, QEMU & !VIRTIO_F_RING_INDIRECT_DESC, 1);
+        attach_node(&parent, &dev, &va);
+        assert!(core_of(&dev).is_none());
+        assert!(t.failed.load(Ordering::Relaxed));
+        assert!(
+            crate::testutil::printf_count("vio0: tx queue 0 too small: 16 slots, 17 a request") > 0
+        );
+    }
+
+    #[test]
+    fn a_stop_answers_a_sleeping_request_at_once() {
+        // Fix 1's mechanism: a request sleeps on "viodone" (nobody answers); vio_stop resets
+        // the state and wakes it: ENXIO at once, not after the 5 seconds. Then the next
+        // request, answered, succeeds.
+        let _g = crate::net::if_::tests::setup();
+        let (t, sc) = attach(64, QEMU);
+        let waiter = std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let r = vio_ctrl_rx(sc, VIRTIO_NET_CTRL_RX_PROMISC, true);
+            (r, t0.elapsed())
+        });
+        let t0 = std::time::Instant::now();
+        while sc.ctrl_state() != VioCtrlState::Inuse && t0.elapsed().as_secs() < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        vio_stop(sc, false);
+        let (r, took) = waiter.join().expect("the waiter");
+        assert_eq!(r, Err(Errno::ENXIO));
+        assert!(
+            took.as_secs() < 2,
+            "the stop's Reset did not wake the request: {took:?}"
+        );
+        assert_eq!(sc.ctrl_state(), VioCtrlState::Free);
+        let dev = Device0::start(t, sc, VIRTIO_NET_OK);
+        assert_eq!(vio_ctrl_rx(sc, VIRTIO_NET_CTRL_RX_PROMISC, false), Ok(()));
+        let seen = dev.finish();
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn an_abandoned_requests_finish_changes_nothing() {
+        // The epoch: a request the reset abandoned finishes after a later request started;
+        // the later request keeps the control structures.
+        let _g = crate::net::if_::tests::setup();
+        let (_t, sc) = attach(64, QEMU);
+        let m = sc.ctrl.as_ref().expect("a control queue");
+        let chan = ctrl_chan(m);
+        let mut c = m.lock();
+        let abandoned = c.epoch;
+        vio_ctrl_wakeup(&mut c, chan, VioCtrlState::Reset);
+        assert_ne!(c.epoch, abandoned);
+        // The stop's Free, then a later request owns the structures.
+        vio_ctrl_wakeup(&mut c, chan, VioCtrlState::Free);
+        c.state = VioCtrlState::Inuse;
+        vio_ctrl_finish(&mut c, chan, abandoned);
+        assert_eq!(c.state, VioCtrlState::Inuse);
+        let current = c.epoch;
+        vio_ctrl_finish(&mut c, chan, current);
+        assert_eq!(c.state, VioCtrlState::Free);
     }
 
     #[test]
