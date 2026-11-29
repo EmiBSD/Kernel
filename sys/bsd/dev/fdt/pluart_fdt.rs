@@ -53,7 +53,6 @@ use crate::dev::ic::pluart::{
     COM_HW_SBSA, PluartSoftc, pluart_attach_common, pluart_intr, pluartcnattach,
 };
 use crate::dev::ofw::fdt::{FdtReg, OF_getpropint, OF_is_compatible, fdt_get_reg};
-use crate::dev::ofw::ofw_pinctrl::pinctrl_byname;
 use crate::kern::subr_prf::{panic, printf};
 use crate::machine::bus::bus_space_map;
 use crate::machine::fdt::{
@@ -64,6 +63,7 @@ use crate::sys::device::{CfMatch, Cfattach, Device};
 use crate::sys::termios::B115200;
 use crate::sys::ttydefaults::TTYDEF_CFLAG;
 use crate::unported;
+use kernel::dev::ofw::ofw_pinctrl::pinctrl_byname;
 
 /// `pluart_fdt_ca`.
 pub static PLUART_FDT_CA: Cfattach = Cfattach {

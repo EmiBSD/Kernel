@@ -72,7 +72,6 @@ use crate::dev::ofw::ofw_gpio::{
     GPIO_CONFIG_INPUT, gpio_controller_config_pin, gpio_controller_get_pin,
     gpio_controller_intr_establish,
 };
-use crate::dev::ofw::ofw_pinctrl::pinctrl_byname;
 use crate::kern::kern_xxx::powerbutton_event;
 use crate::kern::subr_prf::{Str, printf};
 use crate::machine::fdt::{FdtAttachArgs, lid_action};
@@ -82,6 +81,7 @@ use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, Device, Softc};
 use crate::sys::queue::{SlistEntry, SlistHead};
 use crate::sys::sensors::{Ksensor, Ksensordev, SENSOR_INDICATOR};
 use crate::unported;
+use kernel::dev::ofw::ofw_pinctrl::pinctrl_byname;
 
 /*
  * Defines from Linux, see:

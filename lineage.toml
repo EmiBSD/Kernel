@@ -3252,7 +3252,7 @@ notes = "N7.1d: diskmap(4) is the kernel's (sys/kernel/dev/diskmap.rs); this fil
 rust = "sys/bsd/dev/fdt/gpiokeys.rs"
 lz = ["sys/dev/fdt/gpiokeys.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/sensors.rs"]
+adapted_by = ["sys/kernel/dev/sensors.rs", "sys/kernel/dev/ofw/ofw_pinctrl.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/fdt/ipmi_fdt.rs"
@@ -3272,7 +3272,8 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/fdt/pluart_fdt.rs"
 lz = ["sys/dev/fdt/pluart_fdt.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ofw/ofw_pinctrl.rs"]
 notes = "M4: pluart_init_cons (fdt_find_cons + fdt_get_reg + pluartcnattach); M8: pluart_fdt_ca, pluart_fdt_match, pluart_fdt_attach (pluart* at fdt? in ioconf.rs; the machine's fdt_attach_args, fdt_intr_establish through machine::fdt); clock_enable_all/clock_get_frequency (ofw_clock.c) are reported, sc_clkfreq stays 0 so pluart_param keeps the firmware's baud rate; M16f: pinctrl_byname is ofw_pinctrl.c's"
 
 [[module]]
@@ -3983,11 +3984,6 @@ rust = "sys/bsd/dev/ofw/ofw_misc.rs"
 lz = ["sys/dev/ofw/ofw_misc.rs"]
 status = "inherited"
 notes = "M16f: register maps (regmap_register, regmap_bycompatible/bynode/byphandle, regmap_read_4/write_4; malloc'd regmaps leaked, never freed as in C) and the IOMMU half (iommu_devices, iommu_device_register (unsafe: the element is in no list), iommu_device_do_map, iommu_device_lookup_idx/lookup/lookup_pci returning Option<(phandle, cells)> instead of 0/1 and out parameters, with the property walks as pure iommus_lookup/iommu_map_lookup (host tests: widths, truncation, unknown phandle, rid ranges, iommu-map-mask), iommu_device_map_idx/map, iommu_device_mirror_idx (id_mirror an Option: smmu_fdt registers none and the C would call NULL), iommu_device_map_pci, iommu_device_do_reserve, iommu_reserve_region_pci); at most two IOMMU cells copied (the C's KASSERT bound). Left for the boards that use them (nothing calls them on QEMU virt): the interface, PHY, I2C, SFP, PWM, NVMEM, device port/endpoint/DAI, MII, mailbox and hwlock frameworks; M16f: struct regmap (opaque in the header, defined in the .c) and struct iommu_device (id_map/id_reserve fn pointers taking the cells as a slice, id_mirror an Option, id_phandle a Cell set at register), in ofw_misc.rs with the .c (same name and directory); the other frameworks' types wait with their functions"
-
-[[module]]
-rust = "sys/bsd/dev/ofw/ofw_pinctrl.rs"
-lz = ["sys/dev/ofw/ofw_pinctrl.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ofw/openfirm.rs"
@@ -21436,6 +21432,18 @@ crate = "kernel"
 lz = ["sys/dev/ofw/openfirm.rs"]
 status = "redesigned"
 notes = "N7.2b0: <dev/ofw/openfirm.h>'s re-export of the OF_* functions and OFMAXPARAM over the kernel's reader (kernel::dev::ofw::fdt); bsd's openfirm.rs stays LZ's, over bsd's adapter"
+
+[[module]]
+rust = "sys/kernel/dev/ofw/ofw_pinctrl.rs"
+crate = "kernel"
+lz = ["sys/dev/ofw/ofw_pinctrl.rs"]
+status = "redesigned"
+notes = "N7.3c: the pin controllers' registry in the kernel, 0 unsafe: struct pinctrl a function and its counted cookie (PinctrlFn over &AnyArc, decision 46), the list a hal::ds::list::List of MBox::leak'd elements (LZ's Pinctrls wrapper and its unsafe impl Sync, the insert's unsafe and the *mut c_void cookie gone); pinctrl_byid reads pinctrl-N's cells in place; bsd's copy deleted, gpiokeys and pluart_fdt import it"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_pinctrl.rs::Pinctrls"
+native = []
+kind = "dropped"
+reason = "the Sync wrapper of LZ's static list: the list is a hal::ds::list::List (atomic links), Sync itself, the static PINCTRLS"
 
 [[module]]
 rust = "sys/kernel/dev/intr.rs"
