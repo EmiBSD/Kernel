@@ -83,6 +83,7 @@ pub mod pcdisplay_subr;
 pub mod pcdisplayvar;
 pub mod pckbc;
 pub mod pckbcvar;
+#[forbid(unsafe_code)]
 pub mod pluart;
 pub mod re;
 #[forbid(unsafe_code)]

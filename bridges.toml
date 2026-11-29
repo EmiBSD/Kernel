@@ -74,18 +74,21 @@ paid_by = "N9"
 # debugger's entry from a trap (N4.8b), registered by arm64's initarm; absent, a kernel
 # breakpoint panics as the C without DDB. Paid with ddb (N9). N7.2a2: enter (db_enter, the
 # ARM_IPI_DDB of the kernel's ampintc, and since N7.2a3 of its agintc), default nothing (the
-# C without DDB).
+# C without DDB). N7.3c: console_break, a console driver's BREAK (`if (db_console)
+# db_enter()`, the kernel's pluart(4)), default nothing.
 # hal::cpu::trap::Debugger
 [[bridge]]
 trait = "Debugger"
-for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs"]
+for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
-# bsd: cnputc, cngetc, cnpollc of sys/dev/cons.rs, registered once consinit() has run.
+# bsd: cnputc, cngetc, cnpollc of sys/dev/cons.rs, registered once consinit() has run. N7.3c:
+# attached_unit, cn_tab->cn_dev of a console driver's attach (the kernel's pluart(4); the row
+# found by the driver's open, the C's loop). Paid with the console table (N7.9b).
 # hal::cons::Console
 [[bridge]]
 trait = "Console"
-for = ["sys/hal/cons.rs"]
+for = ["sys/hal/cons.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N7"
 
 # bsd: printf of sys/kern/subr_prf.rs (the console and the message buffer, under printf's lock),
@@ -100,7 +103,7 @@ paid_by = "N7"
 # hal::prf::Printf
 [[bridge]]
 trait = "Printf"
-for = ["sys/hal/prf.rs"]
+for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
 # bsd: uiomove over a Uio (sys/kern/kern_subr.rs; the Uio itself is kernel::file::uio's since
@@ -113,7 +116,7 @@ paid_by = "N9"
 # kernel::file::uio::UioMove (re-exported by kernel::file::pipe)
 [[bridge]]
 trait = "UioMove"
-for = ["sys/kernel/file/pipe.rs", "sys/kernel/vm/io.rs", "sys/kernel/tty/mod.rs"]
+for = ["sys/kernel/file/pipe.rs", "sys/kernel/vm/io.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N7"
 
 # bsd: what a file is open on and the calls the descriptors make into the subsystems still in
@@ -321,11 +324,13 @@ paid_by = "N9"
 # and the side). Paid when the console and the device switch move (N7, decision 45's CharDevice).
 # N5.3: session_has_ttyvp left it (the kernel's Session::ttyvp, D-N5.2-9), and console_access
 # (TIOCCONS's namei, vn_lock and VOP_ACCESS(VREAD) are kernel::tty's own over kernel::fs).
+# N7.3c: no method is a driver's: console_tty, console_write and console_dev are dev/cons.c's
+# (the console table, N7.9b), stop is the device switch's d_stop (N8, U5); paid with the switch.
 # kernel::tty::TtyDevsw
 [[bridge]]
 trait = "TtyDevsw"
 for = ["sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs"]
-paid_by = "N7"
+paid_by = "N8"
 
 # bsd: the members of bsd's subsystems a process, thread, group and session carry (sigacts,
 # the descriptor tables, the kqueues, the timeouts, the unveil table, the klist and its mutex,

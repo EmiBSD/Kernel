@@ -59,8 +59,14 @@
 //!   EL1, the MMU and the direct map before `initarm` runs, so the C's page-table work is done
 //!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory: `initarm`
 //!   installs one 1 GiB identity block of Device-nGnRnE memory in `TTBR0_EL1` (the lower
-//!   half, left to the kernel), through `MAIR_EL1` attribute 2, so `bus_space` can reach the
-//!   PL011. `pmap` (M3) replaces it.
+//!   half, left to the kernel), through `MAIR_EL1` attribute 2, for `bus_space`: since N7.3c
+//!   only the frame buffer's early console (`simplefb_init_cons`, through `generic_space_map`'s
+//!   identity branch, when `stdout-path` names it), until simplefb moves (N7.9a). The PL011
+//!   no longer uses it: since N7.3c `consinit` runs where the C runs it, right after
+//!   `pmap_bootstrap`, and the kernel's pluart(4) maps the console in the kernel half; before
+//!   it a line goes to the message buffer only, as in the C, and the three lines LZ's
+//!   `initarm` says before that point (the EFI memory map not relocated, a usable region too
+//!   small, a narrower `openbsd,dma-constraint`) are kept and printed right after `consinit`.
 //! - The physical memory handed to `uvm` is `BootInfo`'s usable regions (`getbootinfo`,
 //!   below), which already exclude the kernel, the device tree and the boot loader's own
 //!   data: `initarm`'s `pmap_avail_fixup` and `pmap_physload_avail` have nothing left to do,
@@ -78,7 +84,7 @@
 //!   general register here (`arm64/exception.rs`, deviations).
 //! - `consinit` runs `pluart_init_cons` only: the other `*_init_cons` are drivers for hardware
 //!   QEMU does not have (`deferred-driver`). The console's receive interrupt is
-//!   `pluart_fdt_attach`'s since M8 (`pluart* at fdt?`).
+//!   `pluart_fdt_attach`'s since M8 (`pluart* at fdt?`, the kernel's since N7.3c).
 //! - The UEFI system table and memory map reach `initarm` through `BootInfo` (`getbootinfo`
 //!   reads efiboot's `openbsd,uefi-*` properties in `/chosen`); the system table's address,
 //!   a local in C, is not kept (efi(4) reads `/chosen` itself, as the C's), and the
@@ -143,6 +149,13 @@
 //!   `Machine::boot` and `kernel::base::reboot::reboot` call), and the emulator exit after
 //!   "The operating system has halted" is `hal`'s (`hal::cpu::qemu::exit`; LZ's `qemu.rs`
 //!   beside this file is gone).
+//! - N7.3c: `consinit` moved from before the memory setup to right after `pmap_bootstrap`,
+//!   the C's place (`machdep.c`'s `initarm` calls it after `pmap_bootstrap` and before
+//!   `kmeminit_nkmempages` and `pmap_growkernel`; LZ loads the memory before the bootstrap,
+//!   the C after the console, see the deviations): the kernel's pluart(4) maps the console
+//!   with the kernel map's token there (`pmap_bootstrap_bs_map`'s place) and nothing
+//!   remaps it at `pmap_init` (LZ's `pluartcn_remap` is gone). A `panic` before it reaches
+//!   the message buffer only, as in the C.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -174,8 +187,8 @@ use crate::arch::arm64::include::pte::{
 use crate::arch::arm64::include::reg::Fpreg;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
-use crate::dev::fdt::pluart_fdt::pluart_init_cons;
 use crate::dev::fdt::simplefb::simplefb_init_cons;
+use crate::dev::ic::pluart::pluart_init_cons;
 use crate::dev::ofw::fdt::fdt_node_property_int;
 use crate::dev::ofw::fdt::{
     FdtHead, FdtNode, FdtReg, fdt_child_node, fdt_find_node, fdt_get_reg, fdt_get_size, fdt_init,
@@ -470,25 +483,16 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     }
 
     init_static_msgbuf();
-    consinit();
 
     // `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` (efiboot's softraid boot volume and
     // key, copied into `sr_bootuuid`/`sr_bootkey` under NSOFTRAID): boot(8)'s entry copies
     // them (`getbootinfo`); without them `dev/softraid.rs`'s `SR_BOOTUUID`/`SR_BOOTKEY`
     // stay zero.
-    // `openbsd,dma-constraint`: `dma_constraint` is a constant here (every address, what
-    // efiboot passes on QEMU); a narrower one is reported (see the module's deviations).
-    // SAFETY: written by `getbootinfo` before `initarm`, on this CPU.
-    if let Some((low, high)) = unsafe { BOOT_DMA_CONSTRAINT.read() }
-        && (low != 0 || high != u64::MAX)
-    {
-        kprintf!(
-            "initarm: dma constraint {:#x}-{:#x} not applied\n",
-            low,
-            high
-        );
-        let _ = unported!("dma_constraint from openbsd,dma-constraint");
-    }
+    // The lines this part of `initarm` has to say wait for the console, which the C attaches
+    // after `pmap_bootstrap` (see the module's deviations): the EFI memory map's length when
+    // it is not relocated, and the usable regions skipped for being smaller than a page.
+    let mut unrelocated: Option<usize> = None;
+    let mut too_small = 0usize;
     // The memory map efiboot puts in /chosen (see the module's deviations); the system table's
     // address, a local of `initarm` in C, is read again from `/chosen` by `mainbus` and
     // `efi_attach`.
@@ -506,7 +510,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
             // runtime services' install reads (N7.2b2a).
             let _ = hal::cpu::efi::set_boot_memory_map(efi_mmap(), m.desc_size);
         } else {
-            kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
+            unrelocated = Some(len);
             // No map for efi(4): the boot record closes empty.
             let _ = hal::cpu::efi::set_boot_memory_map(&[], 0);
         }
@@ -583,7 +587,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
 
     for r in usable() {
         if r.length.as_usize() < PAGE_SIZE {
-            kprintf!(" skipped - too small\n");
+            too_small += 1;
             continue;
         }
         let start = round_page(r.base.as_usize());
@@ -599,6 +603,31 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     // ram_end, which `pmap_bootstrap` does not read, are not passed).
     let (_, _vstart) = crate::machine::pmap::pmap_bootstrap(&params);
 
+    // The console, as the C attaches it: right after `pmap_bootstrap`, in the kernel's own
+    // map (`pmap_bootstrap_bs_map`; see the module's deviations), before `kmeminit` and
+    // `pmap_growkernel`, so nothing is printed before here but into the message buffer.
+    consinit();
+
+    if let Some(len) = unrelocated {
+        kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
+    }
+    for _ in 0..too_small {
+        kprintf!(" skipped - too small\n");
+    }
+    // `openbsd,dma-constraint`: `dma_constraint` is a constant here (every address, what
+    // efiboot passes on QEMU); a narrower one is reported (see the module's deviations).
+    // SAFETY: written by `getbootinfo` before `initarm`, on this CPU.
+    if let Some((low, high)) = unsafe { BOOT_DMA_CONSTRAINT.read() }
+        && (low != 0 || high != u64::MAX)
+    {
+        kprintf!(
+            "initarm: dma constraint {:#x}-{:#x} not applied\n",
+            low,
+            high
+        );
+        let _ = unported!("dma_constraint from openbsd,dma-constraint");
+    }
+
     // pmap_avail_fixup: nothing to fix up, the map is the bootloader's.
 
     // Make sure that we have enough KVA to initialize UVM. In particular, we need enough KVA
@@ -612,8 +641,6 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
             + ptoa(nkmempages),
     ));
 
-    // The rest of initarm (cpu_init, the FDT, the console from the device tree, ...) arrives
-    // with M4 and M5.
     db_machine_init();
 
     // Firmware doesn't load symbols: ddb_init() (db_sym.c, db_elf.c) is not ported.
@@ -1317,7 +1344,7 @@ pub fn consinit() {
 
     // amluart, cduart, com_fdt, exuart, imxuart, mvuart and qcuart consoles: hardware QEMU
     // virt does not have (deferred drivers).
-    pluart_init_cons();
+    let _ = pluart_init_cons();
     // The frame buffer is the console only when /chosen's stdout-path names it; QEMU's
     // names the PL011, so this returns at once and the display attaches as a plain one.
     simplefb_init_cons(&ARM64_BS_TAG);

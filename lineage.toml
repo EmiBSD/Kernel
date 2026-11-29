@@ -1858,7 +1858,7 @@ license = "none"
 rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault"
+notes = "M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::BOOT_MP"
 native = []
@@ -3151,7 +3151,9 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/acpi/pluart_acpi.rs"
 lz = ["sys/dev/acpi/pluart_acpi.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ic/pluart.rs"]
+notes = "N7.3c: the generic PL011 is the kernel's port (sc_port, Pluart::new after the map and before the interrupt, attach_common), the registers mapped by kernel::vm::km::map_device, the interrupt a trampoline from the softc to the port (bus_space_map's unsafe and the interrupt name's gone, the trampoline's one added); its units its own pluart_cd table's until N7.11"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/tpm.rs"
@@ -3252,7 +3254,7 @@ notes = "N7.1d: diskmap(4) is the kernel's (sys/kernel/dev/diskmap.rs); this fil
 rust = "sys/bsd/dev/fdt/gpiokeys.rs"
 lz = ["sys/dev/fdt/gpiokeys.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/sensors.rs"]
+adapted_by = ["sys/kernel/dev/sensors.rs", "sys/kernel/dev/ofw/ofw_pinctrl.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/fdt/ipmi_fdt.rs"
@@ -3269,11 +3271,6 @@ rust = "sys/bsd/dev/fdt/plgpio.rs"
 lz = ["sys/dev/fdt/plgpio.rs"]
 status = "inherited"
 
-[[module]]
-rust = "sys/bsd/dev/fdt/pluart_fdt.rs"
-lz = ["sys/dev/fdt/pluart_fdt.rs"]
-status = "inherited"
-notes = "M4: pluart_init_cons (fdt_find_cons + fdt_get_reg + pluartcnattach); M8: pluart_fdt_ca, pluart_fdt_match, pluart_fdt_attach (pluart* at fdt? in ioconf.rs; the machine's fdt_attach_args, fdt_intr_establish through machine::fdt); clock_enable_all/clock_get_frequency (ofw_clock.c) are reported, sc_clkfreq stays 0 so pluart_param keeps the firmware's baud rate; M16f: pinctrl_byname is ofw_pinctrl.c's"
 
 [[module]]
 rust = "sys/bsd/dev/fdt/simplefb.rs"
@@ -3619,8 +3616,8 @@ notes = "M16d: the whole header: PckbcInternal (Cells; tag and handles Option un
 [[module]]
 rust = "sys/bsd/dev/ic/pluart.rs"
 lz = ["sys/dev/ic/pluart.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs"]
+status = "redesigned"
+notes = "N7.3c: the glue of kernel::dev::ic::pluart (0 unsafe, forbid): PLUART (the kernel's PluartDriver over BsdProcGlue, cfdata[]'s row 6 native and the ACPI attachment's chain), pluart_cd's name for both rows, the switch's entry names over the kernel's (TtyUio as the pty's), pluartdev (cdev_tty_init(3, ..)), pluartcons and its fn(Dev) routines, pluartcnprobe/pluartcninit, and pluart_init_cons (pluart_fdt.c's, moved here beside the console table: the kernel's pluartcnattach, then com's major, set_cn_tab, cn_dev, cdevsw_set: the KLUDGE, ENXIO as the C); LZ's seventeen unsafe went with the softc and the console's StaticCells; paid by the console table (N7.9b), the switch (N8) and machdep's consinit (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/ic/re.rs"
@@ -3983,11 +3980,6 @@ rust = "sys/bsd/dev/ofw/ofw_misc.rs"
 lz = ["sys/dev/ofw/ofw_misc.rs"]
 status = "inherited"
 notes = "M16f: register maps (regmap_register, regmap_bycompatible/bynode/byphandle, regmap_read_4/write_4; malloc'd regmaps leaked, never freed as in C) and the IOMMU half (iommu_devices, iommu_device_register (unsafe: the element is in no list), iommu_device_do_map, iommu_device_lookup_idx/lookup/lookup_pci returning Option<(phandle, cells)> instead of 0/1 and out parameters, with the property walks as pure iommus_lookup/iommu_map_lookup (host tests: widths, truncation, unknown phandle, rid ranges, iommu-map-mask), iommu_device_map_idx/map, iommu_device_mirror_idx (id_mirror an Option: smmu_fdt registers none and the C would call NULL), iommu_device_map_pci, iommu_device_do_reserve, iommu_reserve_region_pci); at most two IOMMU cells copied (the C's KASSERT bound). Left for the boards that use them (nothing calls them on QEMU virt): the interface, PHY, I2C, SFP, PWM, NVMEM, device port/endpoint/DAI, MII, mailbox and hwlock frameworks; M16f: struct regmap (opaque in the header, defined in the .c) and struct iommu_device (id_map/id_reserve fn pointers taking the cells as a slice, id_mirror an Option, id_phandle a Cell set at register), in ofw_misc.rs with the .c (same name and directory); the other frameworks' types wait with their functions"
-
-[[module]]
-rust = "sys/bsd/dev/ofw/ofw_pinctrl.rs"
-lz = ["sys/dev/ofw/ofw_pinctrl.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ofw/openfirm.rs"
@@ -14143,7 +14135,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -14397,7 +14389,7 @@ reason = "hal runtime, written new (N3.3 fix-up): printf(9) for the crates above
 [[extra]]
 rust = "sys/hal/cpu/trap.rs"
 crate = "hal"
-reason = "hal runtime, written new (N4.8b): what the machine's trap code asks the kernel (decision 56 E2: KernelFault, the page fault of a kernel-mode trap alone, FaultSource without User; the seven methods for a trap from user mode are kernel::trap's door, called by entry): the trap handler registration (the fault on the chosen map, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast (since decision 56 E1 the whole of ast(): kernel::trap::ast), mi_child_return), the CpuHooks (ci_flush_bp, ci_serror, fault()'s ci_panicbuf) and the Debugger (db_ktrap); forbid, 0 unsafe; bridges.toml TrapHandler, CpuHooks, Debugger; N4.8b b3: proc_pc and proc_stack, PROC_PC/PROC_STACK of the running thread (arm64: its UserFrame; the host: a test's registers), replacing ProcGlue::proc_pc and proc_stack; N7.abi2 (decision 53): handler() pub, for kernel::syscall::syscall_return; U17: db_enter marks the debugger IPI's entry on its CPU (IPI_ENTRY) and take_ipi_entry lets bsd's db_ktrap tell that trap from a breakpoint (its rule, a stale IPI on a running CPU, stays in bsd); U28 (the user's option B, 2026-11-28): DbCallToken (take-once, bsd's boot takes it for ddb; its call runs the operator's address and its peek one hal load of a word ddb reads, both through the machine's per-thread checkpoint), Faulted with FaultCause and KernelException (the fault as data, its Display the C's lines, printed by ddb), and db_call_recovery, the rule the machine's trap applies before resuming at a ddb call's fault target (the call's interrupt depth, the link a frame above the fault on the same stack); no unsafe here, the trampoline and its one call are sys/hal/arch/arm64/trap.rs's; N7.2c c2: CpuHooks goes (flush_bp the kernel cpu(4)'s own call, serror the SError entry's MIDR test, halt the GICs' direct call of the kernel's cpu_halt, fault printf's Printf::fault)"
+reason = "hal runtime, written new (N4.8b): what the machine's trap code asks the kernel (decision 56 E2: KernelFault, the page fault of a kernel-mode trap alone, FaultSource without User; the seven methods for a trap from user mode are kernel::trap's door, called by entry): the trap handler registration (the fault on the chosen map, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast (since decision 56 E1 the whole of ast(): kernel::trap::ast), mi_child_return), the CpuHooks (ci_flush_bp, ci_serror, fault()'s ci_panicbuf) and the Debugger (db_ktrap); forbid, 0 unsafe; bridges.toml TrapHandler, CpuHooks, Debugger; N4.8b b3: proc_pc and proc_stack, PROC_PC/PROC_STACK of the running thread (arm64: its UserFrame; the host: a test's registers), replacing ProcGlue::proc_pc and proc_stack; N7.abi2 (decision 53): handler() pub, for kernel::syscall::syscall_return; U17: db_enter marks the debugger IPI's entry on its CPU (IPI_ENTRY) and take_ipi_entry lets bsd's db_ktrap tell that trap from a breakpoint (its rule, a stale IPI on a running CPU, stays in bsd); U28 (the user's option B, 2026-11-28): DbCallToken (take-once, bsd's boot takes it for ddb; its call runs the operator's address and its peek one hal load of a word ddb reads, both through the machine's per-thread checkpoint), Faulted with FaultCause and KernelException (the fault as data, its Display the C's lines, printed by ddb), and db_call_recovery, the rule the machine's trap applies before resuming at a ddb call's fault target (the call's interrupt depth, the link a frame above the fault on the same stack); no unsafe here, the trampoline and its one call are sys/hal/arch/arm64/trap.rs's; N7.2c c2: CpuHooks goes (flush_bp the kernel cpu(4)'s own call, serror the SError entry's MIDR test, halt the GICs' direct call of the kernel's cpu_halt, fault printf's Printf::fault); N7.3c: Debugger::console_break and console_break, a console driver's BREAK into ddb (if db_console db_enter, the kernel's pluart(4)), unmarked as no IPI's, default nothing"
 
 [[extra]]
 rust = "sys/hal/cpu/usertrap.rs"
@@ -14983,7 +14975,7 @@ reason = "hal runtime, written new: UserPtr<T>, the safe AbiPod trait and abi_po
 [[extra]]
 rust = "sys/hal/cons.rs"
 crate = "hal"
-reason = "hal runtime, written new: the console primitive (cnputc, cngetc, cnpollc, a fmt::Write sink) and the Console bridge; docs/ZERO_UNSAFE.md 0.1"
+reason = "hal runtime, written new: the console primitive (cnputc, cngetc, cnpollc, a fmt::Write sink) and the Console bridge; docs/ZERO_UNSAFE.md 0.1; N7.3c: Console::attached_unit and attached_unit, the cn_tab->cn_dev write of a console driver's attach (the kernel's pluart(4)), default nothing"
 
 [[extra]]
 rust = "sys/hal/mem/trust.rs"
@@ -14992,7 +14984,7 @@ reason = "hal runtime, written new: the trust boundary of the memory bridges (al
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf)"
+reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen)"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -21435,6 +21427,18 @@ status = "redesigned"
 notes = "N7.2b0: <dev/ofw/openfirm.h>'s re-export of the OF_* functions and OFMAXPARAM over the kernel's reader (kernel::dev::ofw::fdt); bsd's openfirm.rs stays LZ's, over bsd's adapter"
 
 [[module]]
+rust = "sys/kernel/dev/ofw/ofw_pinctrl.rs"
+crate = "kernel"
+lz = ["sys/dev/ofw/ofw_pinctrl.rs"]
+status = "redesigned"
+notes = "N7.3c: the pin controllers' registry in the kernel, 0 unsafe: struct pinctrl a function and its counted cookie (PinctrlFn over &AnyArc, decision 46), the list a hal::ds::list::List of MBox::leak'd elements (LZ's Pinctrls wrapper and its unsafe impl Sync, the insert's unsafe and the *mut c_void cookie gone); pinctrl_byid reads pinctrl-N's cells in place; bsd's copy deleted, gpiokeys and pluart_fdt import it"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_pinctrl.rs::Pinctrls"
+native = []
+kind = "dropped"
+reason = "the Sync wrapper of LZ's static list: the list is a hal::ds::list::List (atomic links), Sync itself, the static PINCTRLS"
+
+[[module]]
 rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/intr.rs"]
@@ -22276,6 +22280,73 @@ lz = "sys/arch/arm64/include/efivar.rs::EfiSoftc"
 native = ["EfiDev", "sys/hal/cpu/efi.rs::EfiRuntime", "EfiTodr"]
 kind = "split"
 lines = "L58-L78"
+
+[[module]]
+rust = "sys/kernel/dev/ic/pluart.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/pluart.rs"]
+status = "redesigned"
+notes = "N7.3c: pluart(4) in the kernel, 0 unsafe: struct pluart_softc as the port Pluart<G> (leaked once, MBox::leak: no detach), its registers the Mmio<Pl011> mapping, the tty of the first open, the soft interrupt and the interrupt set-once, its C-unlocked words relaxed atomics on the kernel lock and spltty (the kernel tty's rule, U47); the port is the tty's TtyDriver (t_oproc/t_param); pluart_cd's cd_devs the driver's chain of ports (PluartDriver, walked by unit, U51); the interrupt, the soft interrupt (hal::cpu::softintr::establish_shared) and the timeouts hold the port's AnyArc (PortRef); the console a OnceStatic<Mmio<Pl011>> mapped by kernel::vm::km::map_device from pmap_bootstrap on (pluartcn_remap gone, U46), cn_tab and the KLUDGE bsd's shim; cn_tab->cn_dev and the BREAK through hal::cons::attached_unit and hal::cpu::trap::console_break; two C slips fixed (U53): UART_DR_DATA & 0xff (pluartcngetc returns the data bits), the divisor in 64 bits (baud_divisor); the third kept, the user's (t_dev stored before the refusals, pluart.c:579: a refused cua open renames the tty, userland-visible); rx_push and baud_divisor pure steps for the host tests"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::PluartSoftc"
+native = ["Pluart", "PluartDev"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::PLUARTCONSIOT"
+native = ["CONS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::PLUARTCONSIOH"
+native = ["CONS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluartcons_io"
+native = ["CONS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::read4"
+native = ["Pluart"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::write4"
+native = ["Pluart"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluart_attach_common"
+native = ["Pluart::attach_common"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluart_param"
+native = ["Pluart::param"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluart_start"
+native = ["Pluart::start"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluart_sc"
+native = ["PluartDriver::port"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluartcn_remap"
+native = []
+kind = "dropped"
+reason = "not in the C: LZ mapped the early console on the boot glue's identity block and moved it into the kernel half at pmap_init; the console is mapped in the kernel half from pmap_bootstrap on (pluartcnattach through kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), so nothing remaps it"
+
+[[module]]
+rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/pluart_fdt.rs"]
+status = "redesigned"
+notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed from ofw_clock.c (U19, U52, U55: its notice in LICENSES, its Upstream line): clock_get_frequency, clock_get_frequency_idx, clock_get_frequency_cells, clock_next_clock and clock_enable_all (clock_enable_idx(node, -1)) written from the C, the clocks cells read in place; fixed-clock and fixed-factor-clock as the C, a provider's phandle answers 0 with a visible unported! (no clock_register caller); fixed: a zero clock-div and a fixed-factor cycle answer 0 (CLOCK_DEPTH); pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs)"
+[[module.fn]]
+lz = "sys/dev/fdt/pluart_fdt.rs::PLUART_FDT_CA"
+native = ["sys/kernel/dev/ic/pluart.rs::PluartDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pluart_fdt.rs::pluart_init_cons"
+native = ["sys/bsd/dev/ic/pluart.rs::pluart_init_cons"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/fdt/plrtc.rs"

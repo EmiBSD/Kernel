@@ -19,8 +19,10 @@
 /* <CODE> */
 //! Open Firmware and the flattened device tree: OpenBSD `sys/dev/ofw/` (N7.2b0): `fdt`, the
 //! reader of the bootloader's blob with the `OF_*` accessors, and `openfirm`, the interface
-//! header. `ofw_misc`, `ofw_gpio` and `ofw_pinctrl` follow with N7.2b1.
+//! header; `ofw_pinctrl`, the pin controllers' registry, with its first native reader,
+//! pluart(4) (N7.3c). `ofw_misc` and `ofw_gpio` follow with their readers.
 
 pub mod fdt;
+pub mod ofw_pinctrl;
 pub mod openfirm;
 /* </CODE> */

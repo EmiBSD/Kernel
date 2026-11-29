@@ -107,6 +107,10 @@ pub trait Debugger: Sync {
     /// `db_enter()`: enter the debugger on this CPU (an `ARM_IPI_DDB`, N7.2a2's interrupt
     /// controllers in the kernel). The default is the C without `DDB`: nothing.
     fn enter(&self) {}
+    /// A BREAK on the console's line (`pluart_intr`'s `UART_DR_BE`, `comintr`'s): `if
+    /// (db_console) db_enter()`, the console's way into the debugger (`ddb.console`), not
+    /// the debugger IPI's. The default is the C without `DDB`: nothing.
+    fn console_break(&self) {}
 }
 
 /// The registered kernel-mode fault handler.
@@ -348,6 +352,15 @@ pub fn db_enter() {
     }
 }
 
+/// A console driver saw a BREAK on its line (the kernel's pluart(4)): into the registered
+/// debugger when `ddb.console` allows it ([`Debugger::console_break`]), unmarked (the trap is
+/// no IPI's); nothing without a debugger.
+pub fn console_break() {
+    if let Some(d) = DEBUGGER.get() {
+        d.console_break();
+    }
+}
+
 /// `enter` with this CPU's IPI entry marked: the trap it raises is the debugger IPI's.
 fn ipi_entry(enter: impl FnOnce()) {
     IPI_ENTRY.get().store(1, Ordering::Relaxed);
@@ -441,6 +454,14 @@ pub use crate::arch::host::sig::set_user_regs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A console BREAK with no debugger registered (the C without `DDB`) is nothing, and
+    /// marks no IPI entry.
+    #[test]
+    fn a_console_break_without_a_debugger_is_nothing() {
+        console_break();
+        assert!(!take_ipi_entry());
+    }
 
     /// The IPI's mark is seen by its trap, once, and by no other trap (U17: the debugger tells
     /// the IPI's entry from a breakpoint by it).

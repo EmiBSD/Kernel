@@ -43,28 +43,41 @@
 //! ## Deviations
 //! - `struct pluart_acpi_softc` keeps `sc_acpi`, `sc_node` and `sc_ih` in `Cell`s
 //!   (autoconfiguration hands out zeroed softcs).
+//! - N7.3c: the generic PL011 is the kernel's port (`kernel::dev::ic::pluart`, through
+//!   `dev/ic/pluart.rs`'s names): the softc names it (`sc_port`, the C's embedded `struct
+//!   pluart_softc sc`), made once the registers are mapped and before the interrupt is
+//!   established, whose handler is a trampoline from the softc to the port's `intr`; the
+//!   registers are mapped by the kernel map's owner (`kernel::vm::km::map_device`, the
+//!   tag's `bus_space_map`). The lines and their order are the C's. Its units are this
+//!   attachment's `pluart_cd` table's, its ports on the kernel driver's chain, until N7.11.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::ptr;
+
+use hal::dev::mmio::DevCache;
+use sysdefs::base::types::Paddr;
 
 use crate::dev::acpi::acpi::{acpi_matchhids, q_table_bytes};
 use crate::dev::acpi::acpireg::{AcpiSpcr, GAS_SYSTEM_MEMORY, SPCR_SIG};
 use crate::dev::acpi::acpivar::{AcpiAttachArgs, AcpiSoftc};
 use crate::dev::acpi::amltypes::AmlNodeRef;
 use crate::dev::acpi::dsdt::cstr;
-use crate::dev::ic::pluart::{COM_HW_SBSA, PluartSoftc, pluart_attach_common, pluart_intr};
+use crate::dev::ic::pluart::{Hw, PLUART, Pl011, Pluart};
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, printf};
 use crate::machine::acpi_machdep::acpi_intr_establish;
-use crate::machine::bus::{BusAddr, bus_space_map};
+use crate::machine::bus::BusAddr;
 use crate::machine::intr::IPL_TTY;
 use crate::sys::device::{CfMatch, Cfattach, Device, Softc};
 
 /// `struct pluart_acpi_softc`.
 #[repr(C)]
 pub struct PluartAcpiSoftc {
-    /// `sc`: the generic PL011 softc, first.
-    pub sc: PluartSoftc,
+    /// `sc.sc_dev`: the device, first.
+    pub sc_dev: Device,
+    /// `sc`: the generic PL011, the kernel's port, once attached.
+    pub sc_port: Cell<Option<&'static Pluart<BsdProcGlue>>>,
     /// `sc_acpi`: acpi0.
     pub sc_acpi: Cell<*const AcpiSoftc>,
     /// `sc_node`.
@@ -75,8 +88,9 @@ pub struct PluartAcpiSoftc {
     pub sc_ih: Cell<*mut c_void>,
 }
 
-// SAFETY: `#[repr(C)]` with the device first (inside `sc`, a `Softc` itself); the other
-// members are valid as zero bits: null pointers, an unborrowed `RefCell` of `None`, 0.
+// SAFETY: `#[repr(C)]` with the device first; the other members are valid as zero bits: a
+// `Cell` of `None` (a null reference niche), null pointers, an unborrowed `RefCell` of
+// `None`, 0.
 unsafe impl Softc for PluartAcpiSoftc {}
 
 /// `pluart_acpi_ca`.
@@ -126,40 +140,58 @@ pub fn pluart_acpi_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_v
     ));
     printf(format_args!(" irq {}", aaa.aaa_irq[0]));
 
-    let Some(iot) = aaa.aaa_bst[0] else {
+    if aaa.aaa_bst[0].is_none() {
         printf(format_args!(": can't map registers\n"));
         return;
-    };
-    sc.sc.sc_iot.set(Some(iot));
+    }
     sc.sc_addr.set(aaa.aaa_addr[0] as BusAddr);
-    // SAFETY: the device's register window from its `_CRS`, which only this driver drives.
-    match unsafe { bus_space_map(iot, aaa.aaa_addr[0] as BusAddr, aaa.aaa_size[0] as usize, 0) } {
-        Ok(ioh) => sc.sc.sc_ioh.set(Some(ioh)),
+    let regs = match kernel::vm::km::map_device::<Pl011>(
+        Paddr::new(aaa.aaa_addr[0] as usize),
+        aaa.aaa_size[0] as usize,
+        DevCache::Device,
+    ) {
+        Ok(regs) => regs,
         Err(_) => {
             printf(format_args!(": can't map registers\n"));
             return;
         }
-    }
+    };
+    // `sc->sc.sc_hwflags |= COM_HW_SBSA`, which the C sets after the establishment: the
+    // port is made with its facts.
+    let port = Pluart::new(
+        &PLUART,
+        &sc.sc_dev.dv_xname.get(),
+        sc.sc_dev.dv_unit.get(),
+        regs,
+        Hw {
+            sbsa: true,
+            ..Hw::default()
+        },
+    );
+    sc.sc_port.set(Some(port));
 
-    // SAFETY: the softc is the device, alive while attached (see above).
-    let name: &'static str = unsafe { &*ptr::from_ref(sc.sc.sc_dev.xname()) };
     let Some(ih) = acpi_intr_establish(
         aaa.aaa_irq[0] as i32,
         aaa.aaa_irq_flags[0] as i32,
         IPL_TTY,
-        pluart_intr,
+        pluart_acpi_intr,
         ptr::from_ref(sc).cast_mut().cast::<c_void>(),
-        name,
+        port.xname(),
     ) else {
         printf(format_args!(": can't establish interrupt\n"));
         return;
     };
     sc.sc_ih.set(ih.as_ptr());
-    sc.sc.sc_irq.set(ih.as_ptr());
 
-    sc.sc.sc_hwflags.set(sc.sc.sc_hwflags.get() | COM_HW_SBSA);
+    port.attach_common(pluart_acpi_is_console(sc));
+}
 
-    pluart_attach_common(&sc.sc, pluart_acpi_is_console(sc));
+/// `pluart_intr` as `acpi_intr_establish`'s handler: the softc's port's interrupt.
+fn pluart_acpi_intr(arg: *mut c_void) -> i32 {
+    // SAFETY: `pluart_acpi_attach` established the interrupt with its softc, a
+    // `PluartAcpiSoftc` of `config_make_softc` that lives as long as the kernel (no detach).
+    let sc = unsafe { &*arg.cast_const().cast::<PluartAcpiSoftc>() };
+    sc.sc_port.get().map_or(0, Pluart::intr)
 }
 
 /// `pluart_acpi_is_console(sc)`: whether the SPCR names this UART's registers.

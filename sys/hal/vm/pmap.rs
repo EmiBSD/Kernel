@@ -701,7 +701,11 @@ impl Default for PageMd {
 /// the direct map that nothing else uses until it is given back to `free_ptp` (stolen frames
 /// are never given back); `md_of` answers the same `PageMd` for a frame for ever. The byte
 /// views (`sys/hal/mem/mapped.rs`) rest on `is_busy` too: it answers the page's `PG_BUSY` as the
-/// page system keeps it, which no page of `uvm_pglistalloc` and no page-table page has.
+/// page system keeps it, which no page of `uvm_pglistalloc` and no page-table page has. The
+/// early device mappings (`KernelMapper::map_device` before `uvm_page_init`) rest on `loaded`:
+/// it answers every segment loaded so far, and no segment is loaded after an early device
+/// mapping has asked whether a frame is loaded (the provider closes loading at that first
+/// question, so a frame it called unloaded never becomes RAM the page system owns).
 pub trait PhysPages: Sync {
     /// `uvm_pagealloc(NULL, 0, NULL, UVM_PGA_USERESERVE | UVM_PGA_ZERO)` for a page-table
     /// page: a zeroed frame, wired; `None` when there is none now (the caller fails under
@@ -728,6 +732,11 @@ pub trait PhysPages: Sync {
     /// `uvm.page_init_done`: whether `uvm_page_init` has run (page-table pages then come from
     /// `alloc_ptp`, before it from `steal`).
     fn page_init_done(&self) -> bool;
+    /// Whether the frame `pa` lies in a segment `uvm_page_physload` took (`vm_physmem[]`):
+    /// RAM the page system was given, which has no `PageMd` before `uvm_page_init` (`md_of`
+    /// answers `None` for every frame then); the frames `steal` handed out are outside it.
+    /// What [`KernelMapper::map_device`] refuses before the page system is up.
+    fn loaded(&self, pa: Paddr) -> bool;
 }
 
 /// The kernel image, for a machine whose pmap maps it by section and translates its addresses

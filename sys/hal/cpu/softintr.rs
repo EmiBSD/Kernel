@@ -46,6 +46,12 @@
 //! (decision 46's written reason). A handler established without `IPL_MPSAFE` runs under the
 //! kernel lock (`SIF_MPSAFE` unset), as `softclock`, `comsoft` and `pluart_softint` do.
 //!
+//! A handler of the kernel crate, which may not turn a `void *` back into its softc, is
+//! established with [`establish_shared`]: its argument is a counted handle of the softc
+//! ([`AnyArc`], named back by its type), which the entry holds from the establishment to the
+//! release and lends to each run (cloned under `softintr_lock`, so the run holds its own
+//! count with the lock let go).
+//!
 //! **Handles.** [`establish`] gives a [`SoftHandle`]: the handler's entry (a `malloc(9)` block
 //! of `M_DEVBUF`, as the C's) and its generation. An entry is never freed: one disestablished
 //! (`softintr_disestablish`, in two steps here, [`SoftHandle::disestablish`] then
@@ -72,6 +78,11 @@
 //!   mutable members a cell of that lock, and a handle cannot outlive its entry.
 //! - N4.1's `SoftIntr` bridge (the kernel's `fn()` handlers over `bsd`'s queues) is gone:
 //!   the kernel and `bsd` establish here.
+//! - N7.3c: [`establish_shared`], the `void *` softc of a kernel driver as its counted handle
+//!   (pluart(4)'s soft interrupt): the entry's argument is a [`Func`] (the raw address, or a
+//!   function of the handle the entry holds under `softintr_lock`); a run clones the handle
+//!   before the lock is left and drops it after the call (two atomics), the release drops the
+//!   entry's.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -82,6 +93,7 @@ use crate::cpu::intr::{IPL_HIGH, IPL_MPSAFE, IPL_SOFTCLOCK, IPL_SOFTNET, IPL_SOF
 use crate::ds::pin::pin_static;
 use crate::ds::pinlist::{PinEntry, PinList};
 use crate::mem::malloc::{M_NOWAIT, MBox};
+use crate::mem::pool::AnyArc;
 use crate::sync::mutex::Mutexed;
 use crate::sync::once::OnceStatic;
 use crate::sync::rwlock::Guarded;
@@ -93,6 +105,9 @@ const M_DEVBUF: i32 = 2;
 
 /// A soft interrupt handler's function (`void (*)(void *)`).
 pub type SoftintrFn = fn(*mut c_void);
+
+/// A soft interrupt handler's function over its counted argument ([`establish_shared`]).
+pub type SharedSoftintrFn = fn(&AnyArc);
 
 /// `SIF_MPSAFE`: the handler runs without the kernel lock.
 pub const SIF_MPSAFE: u16 = 0x0001;
@@ -107,13 +122,21 @@ pub const SIS_RESTART: u16 = 0x0004;
 /// How many disestablished entries the free list keeps for reuse.
 pub const FREE_SLOTS: usize = 32;
 
+/// `sih_fn` and `sih_arg`: what a run calls.
+#[derive(Clone, Copy)]
+enum Func {
+    /// A function and its `void *`, as an address with its provenance exposed (handed back
+    /// to it).
+    Raw(SoftintrFn, usize),
+    /// A function given the entry's counted argument ([`SoftintrHand::shared`]).
+    Shared(SharedSoftintrFn),
+}
+
 /// A handler's members under `softintr_lock` (`[S]`).
 #[derive(Clone, Copy)]
 struct Hand {
-    /// `sih_fn`.
-    func: SoftintrFn,
-    /// `sih_arg`, as an address with its provenance exposed (handed back to `func`).
-    arg: usize,
+    /// `sih_fn` and `sih_arg`.
+    func: Func,
     /// `sih_level`: `SOFTINTR_*`.
     level: usize,
     /// `sih_flags`: `SIF_*`.
@@ -132,6 +155,9 @@ pub struct SoftintrHand {
     generation: AtomicU32,
     /// `[S]` the handler.
     hand: Guarded<Hand>,
+    /// `[S]` the counted argument of a [`Func::Shared`] handler, held from the establishment
+    /// to the release (`None` for a raw one).
+    shared: Guarded<Option<AnyArc>>,
     /// The entry itself, for ever (it is never freed): what a walk of a queue, whose
     /// references end with the lock's guard, keeps across the handler's run.
     me: OnceStatic<&'static SoftintrHand>,
@@ -212,6 +238,19 @@ pub fn init() {
 /// scheduled; `None` when no memory can be had (`M_NOWAIT`, the C's `NULL`). A level that no
 /// soft interrupt serves is `panic(9)`, as the C's.
 pub fn establish(ipl: i32, func: SoftintrFn, arg: *mut c_void) -> Option<SoftHandle> {
+    establish_entry(ipl, Func::Raw(func, arg.expose_provenance()), None)
+}
+
+/// `softintr_establish(ipl, func, arg)` with the softc's counted handle as the argument:
+/// `func(&arg)` runs as [`establish`]'s function does; the entry holds `arg` until the
+/// handle's [`SoftHandle::release`], and each run its own clone of it. `None` (and `arg`
+/// dropped) when no memory can be had.
+pub fn establish_shared(ipl: i32, func: SharedSoftintrFn, arg: AnyArc) -> Option<SoftHandle> {
+    establish_entry(ipl, Func::Shared(func), Some(arg))
+}
+
+/// [`establish`] and [`establish_shared`]: an entry for `func` (and its counted argument).
+fn establish_entry(ipl: i32, func: Func, shared: Option<AnyArc>) -> Option<SoftHandle> {
     let mut flags = 0;
     if ipl & IPL_MPSAFE != 0 {
         flags |= SIF_MPSAFE;
@@ -224,7 +263,6 @@ pub fn establish(ipl: i32, func: SoftintrFn, arg: *mut c_void) -> Option<SoftHan
     };
     let hand = Hand {
         func,
-        arg: arg.expose_provenance(),
         level,
         flags,
         state: 0,
@@ -237,6 +275,8 @@ pub fn establish(ipl: i32, func: SoftintrFn, arg: *mut c_void) -> Option<SoftHan
         let i = g.n;
         if let Some(e) = g.slots[i].take() {
             *e.hand.get_mut(&mut g) = hand;
+            // A released entry holds no argument (the release took it).
+            *e.shared.get_mut(&mut g) = shared;
             let generation = e.generation.load(Ordering::Relaxed);
             return Some(SoftHandle {
                 hand: e,
@@ -253,6 +293,7 @@ pub fn establish(ipl: i32, func: SoftintrFn, arg: *mut c_void) -> Option<SoftHan
             sih_q: PinEntry::new(),
             generation: AtomicU32::new(0),
             hand: Guarded::new_static_mutexed(&SOFTINTR_LOCK, hand),
+            shared: Guarded::new_static_mutexed(&SOFTINTR_LOCK, shared),
             me: OnceStatic::new(),
         },
     )?;
@@ -323,12 +364,16 @@ impl SoftHandle {
         crate::assert::kassert!(h.state & (SIS_PENDING | SIS_RESTART) == 0);
         crate::assert::kassert!(h.runner == 0);
         self.hand.generation.fetch_add(1, Ordering::Relaxed);
+        let shared = self.hand.shared.get_mut(&mut g).take();
         if g.n < FREE_SLOTS {
             let i = g.n;
             g.slots[i] = Some(self.hand);
             g.n += 1;
         }
         drop(g);
+        // The entry's count of the argument, given up with the lock let go (the last one
+        // frees the softc).
+        drop(shared);
     }
 }
 
@@ -354,16 +399,22 @@ pub fn dispatch(level: usize) {
             hand.state &= !SIS_PENDING;
             hand.runner = me;
         }
+        // The run's own count of a shared handler's argument, taken while the entry's is
+        // held under the lock.
+        let shared = match h.func {
+            Func::Shared(_) => sih.shared.get(&g).clone(),
+            Func::Raw(..) => None,
+        };
         drop(g);
 
-        let arg = ptr::with_exposed_provenance_mut::<c_void>(h.arg);
         if h.flags & SIF_MPSAFE != 0 {
-            (h.func)(arg);
+            run(h.func, shared.as_ref());
         } else {
             crate::sync::klock::kernel_lock(); // KERNEL_LOCK()
-            (h.func)(arg);
+            run(h.func, shared.as_ref());
             crate::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
         }
+        drop(shared);
 
         g = SOFTINTR_LOCK.lock();
         let hand = sih.hand.get_mut(&mut g);
@@ -378,6 +429,18 @@ pub fn dispatch(level: usize) {
         UVMEXP.softs.fetch_add(1, Ordering::Relaxed);
     }
     drop(g);
+}
+
+/// `(*sih->sih_fn)(sih->sih_arg)`: a raw handler gets its address back, a shared one its
+/// handle (an entry established with [`establish_shared`] always has one).
+fn run(func: Func, shared: Option<&AnyArc>) {
+    match (func, shared) {
+        (Func::Raw(f, arg), _) => f(ptr::with_exposed_provenance_mut::<c_void>(arg)),
+        (Func::Shared(f), Some(arg)) => f(arg),
+        (Func::Shared(_), None) => hal_panic(format_args!(
+            "softintr: a shared handler without its argument"
+        )),
+    }
 }
 /* </CODE> */
 
@@ -395,6 +458,73 @@ mod tests {
     }
 
     static COUNTS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A shared handler's softc: its runs, its handle (to schedule itself again once), and
+    /// whether it was freed.
+    struct Probe {
+        runs: AtomicUsize,
+        again: OnceStatic<SoftHandle>,
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            PROBES_FREED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    static PROBES_FREED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A shared handler: counts its run; the first one schedules the handler again while it
+    /// runs (`SIS_RESTART`).
+    fn probe(arg: &AnyArc) {
+        let Some(p) = arg.downcast_ref::<Probe>() else {
+            panic!("the handler's argument is its Probe");
+        };
+        if p.runs.fetch_add(1, Ordering::Relaxed) == 0
+            && let Some(si) = p.again.get()
+        {
+            si.schedule();
+        }
+    }
+
+    #[test]
+    fn a_shared_handler_gets_its_handle_is_restarted_and_its_release_drops_it() {
+        let _q = testutil::softintr_lock();
+        testutil::install();
+        let p = crate::mem::malloc::MArc::new(
+            M_DEVBUF,
+            M_NOWAIT,
+            Probe {
+                runs: AtomicUsize::new(0),
+                again: OnceStatic::new(),
+            },
+        )
+        .unwrap();
+        let si = establish_shared(
+            IPL_SOFTCLOCK | IPL_MPSAFE,
+            probe,
+            crate::mem::malloc::MArc::erase(p.clone()),
+        )
+        .unwrap();
+        let _ = p.again.set(si);
+        let freed = PROBES_FREED.load(Ordering::Relaxed);
+        {
+            let _s = crate::cpu::intr::splhigh();
+            si.schedule();
+            assert_eq!(p.runs.load(Ordering::Relaxed), 0);
+            // The first run schedules it again: the dispatch runs it a second time.
+            dispatch(SOFTINTR_CLOCK as usize);
+            assert_eq!(p.runs.load(Ordering::Relaxed), 2);
+            let g = SOFTINTR_LOCK.lock();
+            assert!(si.check(&g).state & (SIS_PENDING | SIS_RESTART) == 0);
+        }
+        assert_eq!(si.disestablish(), None);
+        // The entry and the test hold the softc; the release gives the entry's count up.
+        drop(p);
+        assert_eq!(PROBES_FREED.load(Ordering::Relaxed), freed);
+        si.release();
+        assert_eq!(PROBES_FREED.load(Ordering::Relaxed), freed + 1);
+    }
 
     /// As [`bump`], into `NET_COUNTS`: the IPL_NONE test reads a counter no other test of
     /// this module adds to, so a concurrent test's handler cannot move its `before`.

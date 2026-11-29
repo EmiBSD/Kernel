@@ -898,7 +898,13 @@ fn smoke_once(
         .boot_line
         .as_deref()
         .map(crate::efiboot::BootTypist::new);
-    let mut cmd = qemu_command(root, arch, image, "stdio", None, &disks)?;
+    // A `{break}` in a send needs the serial multiplexer's escape (`hwopts::sends_break`).
+    let serial = if crate::hwopts::sends_break(sends) {
+        "mon:stdio"
+    } else {
+        "stdio"
+    };
+    let mut cmd = qemu_command(root, arch, image, serial, None, &disks)?;
     cmd.stdin(if !sends.is_empty() || typist.is_some() {
         Stdio::piped()
     } else {

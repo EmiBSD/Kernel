@@ -46,7 +46,7 @@
 //!
 //! The `fdt_intr_*` names of the header are `kernel::dev::arm64::intr`'s functions, as the C
 //! defines them to the `arm_intr_*_fdt` ones; `stdout_node`, `stdout_speed` and
-//! `fdt_find_cons` stay `bsd`'s `arm64/machdep.rs` with the console (N7.3c).
+//! `fdt_find_cons` stay `bsd`'s `arm64/machdep.rs` with `consinit` (machdep, N9).
 //!
 //! ## Redesign
 //! - LZ's `FdtAttachArgs<'a>` borrowed `malloc`ed arrays and two raw tag tables for the

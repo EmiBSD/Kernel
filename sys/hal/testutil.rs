@@ -105,6 +105,10 @@ static IDLE_FRAMES: Mutex<std::collections::BTreeSet<usize>> =
 /// The memory frames [`set_wired`] made wired.
 static WIRED_FRAMES: Mutex<std::collections::BTreeSet<usize>> =
     Mutex::new(std::collections::BTreeSet::new());
+/// The frames [`set_loaded`] named: frames of a loaded segment without a `PageMd`, as every
+/// frame of RAM is before `uvm_page_init`.
+static LOADED_FRAMES: Mutex<std::collections::BTreeSet<usize>> =
+    Mutex::new(std::collections::BTreeSet::new());
 /// The blocks of host memory that [`memory_frames`] handed out, the managed pages of
 /// [`FAKE_PAGES`]: the first frame's address and a `PageMd` per frame.
 static MEMORY_FRAMES: Mutex<std::vec::Vec<(usize, &'static [PageMd])>> =
@@ -443,6 +447,18 @@ impl Console for TestCons {
     }
 
     fn cnpollc(&self, _on: bool) {}
+
+    fn attached_unit(&self, driver: &'static [u8], unit: i32) {
+        lock(&CONS_UNITS).push((driver, unit));
+    }
+}
+
+/// What the console double's [`Console::attached_unit`] was told.
+static CONS_UNITS: Mutex<std::vec::Vec<(&'static [u8], i32)>> = Mutex::new(std::vec::Vec::new());
+
+/// The console double's attached units, taken.
+pub(crate) fn cons_units_take() -> std::vec::Vec<(&'static [u8], i32)> {
+    core::mem::take(&mut *lock(&CONS_UNITS))
 }
 
 /// The `printf(9)` double: every line formatted into one buffer.
@@ -590,6 +606,12 @@ pub(crate) fn set_wired(pa: Paddr) {
     lock(&WIRED_FRAMES).insert(pa.as_usize());
 }
 
+/// Makes the frame `pa` one of a loaded segment that has no `PageMd` (RAM before
+/// `uvm_page_init`), which `map_device` refuses while the page system is not up.
+pub(crate) fn set_loaded(pa: Paddr) {
+    lock(&LOADED_FRAMES).insert(pa.as_usize());
+}
+
 /// The page provider of the host pmap in `hal`'s tests: frame numbers from a counter, the
 /// page system never up (so `steal_memory` serves `bootmem`'s tests). Its managed pages are
 /// the frames of host memory [`memory_frames`] handed out (the host pmap's direct map is the
@@ -632,6 +654,10 @@ impl PhysPages for FakePages {
     }
     fn page_init_done(&self) -> bool {
         false
+    }
+    /// The memory frames and those [`set_loaded`] named.
+    fn loaded(&self, pa: Paddr) -> bool {
+        self.md_of(pa).is_some() || lock(&LOADED_FRAMES).contains(&pa.as_usize())
     }
 }
 

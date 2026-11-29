@@ -30,7 +30,7 @@
 //! path: [`VMMAP_SIZE`] (`bus_space`'s device window, whose cursor only the kernel map's token
 //! hands out since N7.0); the cache modes and the
 //! vp geometry of [`layout`] (`bus_space`, `bus_dma`, `smmu`); [`init_lower_half`] (the boot
-//! glue's `pmap_init`, after `pluartcn_remap`); [`stolen_bounds`] (`pmap_steal_memory`'s
+//! glue's `pmap_init`, after the pools); [`stolen_bounds`] (`pmap_steal_memory`'s
 //! out-parameters); [`kernel_pt0pa`] (`cpu_init` and the secondary processors' start);
 //! [`switch_mmu_kernel_table`] (the secondary processors' start, onto the kernel's tables);
 //! [`postinit`] (`cpu_startup`'s `pmap_postinit`: the trampoline's tables, N4.8d);

@@ -78,9 +78,12 @@
 //! A mapping is made only by the kernel map's token ([`KernelMapper::map_device`]): whole pages
 //! from a page-aligned physical address, entered read and write, never executable, with the
 //! memory type the caller names ([`DevCache`]), and the register block `off` bytes into the
-//! first page. Every frame is checked not to be a managed page (`PhysPages::md_of`) nor to hold
-//! the kernel image: RAM the page system hands out, and the kernel's own text and data, are
-//! never device memory. The value is the mapping: [`Mmio::read`] and
+//! first page. Every frame is checked not to be a managed page (`PhysPages::md_of`), or before
+//! the page system is up (when no frame has a `PageMd` yet) a frame of a segment it was given
+//! (`PhysPages::loaded`), nor to hold the kernel image: RAM the page system hands out, and the
+//! kernel's own text and data, are never device memory. The token exists from
+//! `pmap_bootstrap` on, so a mapping can be made from there (the early console's, as the C's
+//! `pmap_bootstrap_bs_map`), before `pmap_init`. The value is the mapping: [`Mmio::read`] and
 //! [`Mmio::write`] are `bus_space_read_N`/`bus_space_write_N`, one volatile access each, at an
 //! offset a [`Reg`] carries; [`Mmio::read_at`]/[`Mmio::write_at`] take a computed offset and
 //! check it. Only [`KernelMapper::unmap_device`] consumes it (`pmap_kremove`), so no access
@@ -353,8 +356,8 @@ impl<R: RegBlock> Mmio<R> {
     fn load<T: MmioWord>(&self, off: usize) -> T {
         let p = ptr::with_exposed_provenance::<T>(self.base + off);
         // SAFETY: the invariant: `[base, base + len)` lies in a mapping `map_device` entered
-        // onto frames none of which is a managed page or the kernel image, read and write,
-        // which stays while this
+        // onto frames none of which is a managed page (or, before the page system, a loaded
+        // segment's frame) or the kernel image, read and write, which stays while this
         // value lives (only `unmap_device`, which consumes it, removes it; the token's contract
         // keeps every other remover away from its pages, as for any `kenter` mapping). The
         // caller proved `off` (a `Reg::new` of `R`: aligned and inside `R::SIZE`, which
@@ -395,10 +398,13 @@ impl KernelMapper {
     ///
     /// `EINVAL` when `va` or `pa` is not page-aligned, `off` is not inside the first page, the
     /// range wraps, `len` is shorter than `R::SIZE`, or a typed block (`R::SIZE` above 0)
-    /// starts at an address not aligned for a `u64`. `panic(9)` before `pmap_init` (the boot
-    /// path maps the early console through its own identity window then) and when a frame is
-    /// a managed page or holds the kernel image, before any page is entered. An empty block
-    /// (`len` 0) still takes the page it starts in.
+    /// starts at an address not aligned for a `u64`. `panic(9)` when a frame is a managed page,
+    /// before the page system is up a frame of a segment it was given (`PhysPages::loaded`:
+    /// no frame has a `PageMd` then), or holds the kernel image, before any page is entered.
+    /// The token exists from `pmap_bootstrap` on, so this works from there, before `pmap_init`:
+    /// the early console's mapping (the C's `pmap_bootstrap_bs_map`, `arm64/machdep.c`), whose
+    /// page tables `device_va` grows. An empty block (`len` 0) still takes the page it starts
+    /// in.
     pub fn map_device<R: RegBlock>(
         &self,
         va: Vaddr,
@@ -407,12 +413,6 @@ impl KernelMapper {
         len: usize,
         cache: DevCache,
     ) -> Result<Mmio<R>, Errno> {
-        if !pmap::initialized() {
-            hal_panic(format_args!(
-                "map_device: {:#x} mapped before pmap_init",
-                pa.as_usize()
-            ));
-        }
         // One page at least: an empty block still takes the page it starts in, so every block
         // is a mapped address.
         let size = off
@@ -439,11 +439,20 @@ impl KernelMapper {
             return Err(Errno::EINVAL);
         }
         let pages = pmap::kernel().pages();
+        // Before `uvm_page_init` no frame has a `PageMd` (`md_of` answers `None` for all): the
+        // segments the page system was given stand for its pages then.
+        let early = !pages.page_init_done();
         for i in (0..size).step_by(PAGE_SIZE) {
             let frame = Paddr::new(pa.as_usize() + i);
             if pages.md_of(frame).is_some() {
                 hal_panic(format_args!(
                     "map_device: {:#x} is a managed page",
+                    frame.as_usize()
+                ));
+            }
+            if early && pages.loaded(frame) {
+                hal_panic(format_args!(
+                    "map_device: {:#x} is a loaded page",
                     frame.as_usize()
                 ));
             }
@@ -653,6 +662,34 @@ mod tests {
         let va = m.device_va(PAGE_SIZE).unwrap();
         let frames = testutil::memory_frames(1);
         let _ = m.map_device::<Untyped>(va, frames[0], 0, 8, DevCache::Device);
+    }
+
+    /// Before the page system is up (the test provider's `page_init_done` is false, as at
+    /// `pmap_bootstrap`) a frame of a loaded segment that has no `PageMd` yet is refused.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    #[should_panic(expected = "is a loaded page")]
+    fn a_loaded_frame_is_never_device_memory_before_the_page_system() {
+        let m = mapper();
+        let frame = device_frame();
+        testutil::set_loaded(frame);
+        let va = m.device_va(PAGE_SIZE).unwrap();
+        let _ = m.map_device::<Untyped>(va, frame, 0, 8, DevCache::Device);
+    }
+
+    /// The same moment, a frame outside every loaded segment (a device's) is mapped.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_device_frame_is_mapped_before_the_page_system() {
+        let m = mapper();
+        let frame = device_frame();
+        assert!(!pmap::kernel().pages().page_init_done());
+        let va = m.device_va(PAGE_SIZE).unwrap();
+        let regs = m
+            .map_device::<TestRegs>(va, frame, 0, TestRegs::SIZE, DevCache::Device)
+            .unwrap();
+        regs.write(R32, 0x1234_5678);
+        assert_eq!(regs.read(R32), 0x1234_5678);
     }
 }
 /* </TESTS> */

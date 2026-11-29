@@ -160,6 +160,11 @@
 //!   `uvm_pagewait` of the objects still in `bsd` (a sleep on a legacy `rw_obj` lock, until
 //!   N3.4c) stay in `bsd`'s `sys/kern/vm_bsd.rs` (`sys/uvm/uvm_page.rs` until N3.5), over
 //!   [`VmPage::set_bits`] and [`uvm_pagealloc_pg`].
+//! - Not in the C (N7.3c): [`uvm_page_physload`] `panic(9)`s, naming the segment's first
+//!   frame, when an early device mapping has already asked whether a frame is loaded
+//!   (`hal::vm::pmap::PhysPages::loaded`, before `uvm_page_init`): the C maps its early
+//!   console with no such question, and loads its segments after it (`arm64/machdep.c`);
+//!   here every segment is loaded before `pmap_bootstrap`, so no boot reaches the panic.
 //!
 //! ## Redesign
 //! - `struct vm_page`'s `uobject`/`uanon` back pointers (`Cell<*const T>`, followed by every
@@ -197,6 +202,11 @@
 //!   name (`hal::cpu::efi::EfiRuntime::install` refuses it), stolen frames included.
 //! - N7.boot9: [`uvm_shutdown`] (LZ's in `bsd`'s `kern/vm_bsd.rs`, over `bsd`'s `smr_flush`)
 //!   is here, over `hal::sync::smr::barrier(true)` (`smr_flush`), for the kernel's `boot(9)`.
+//! - N7.3c: the early device mappings' premise as the boot table's state: the provider's
+//!   `loaded` answer closes loading (`BootSegs::closed`, set and read under `BOOT`'s lock),
+//!   so no segment is loaded after a frame was called unloaded and mapped as device
+//!   registers (`hal::vm::pmap::PhysPages`'s contract); [`uvm_page_test_reset`] reopens it
+//!   with the table.
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem};
@@ -627,6 +637,9 @@ struct BootSegs {
     segs: [VmPhysseg; MAX_SEGS],
     n: usize,
     policy: SegPolicy,
+    /// Set by the first early device mapping's question (`PhysPages::loaded`): from then on
+    /// [`uvm_page_physload`] refuses a segment (`hal::vm::pmap::PhysPages`'s contract).
+    closed: bool,
 }
 
 impl BootSegs {
@@ -638,6 +651,7 @@ impl BootSegs {
                 max: MAX_SEGS,
                 strat: SegStrat::Random,
             },
+            closed: false,
         }
     }
 
@@ -766,6 +780,23 @@ pub fn vm_physmem() -> &'static [VmPhysseg] {
 /// `uvm.page_init_done`.
 pub fn page_init_done() -> bool {
     PAGE_INIT_DONE.load(Mem::Acquire)
+}
+
+/// Whether the frame `pa` lies in a segment of `vm_physmem[]` (the boot table while the
+/// system boots, the frozen one after [`uvm_page_init`]): RAM [`uvm_page_physload`] was given,
+/// minus what [`uvm_page_physsteal`] took off a segment's ends. Not a function of the C: what
+/// `hal`'s `map_device` refuses before the page system is up, when no frame has a page
+/// structure yet (`hal::vm::pmap::PhysPages::loaded`).
+pub fn uvm_physseg_loaded(pa: Paddr) -> bool {
+    let pfn = atop(pa.as_usize());
+    let inside = |seg: &VmPhysseg| (seg.start..seg.end).contains(&pfn);
+    match table() {
+        Some(t) => t.segs[..t.n].iter().any(inside),
+        None => {
+            let b = BOOT.lock();
+            b.segs[..b.n].iter().any(inside)
+        }
+    }
 }
 
 /// The page daemon's wait channel (`&uvm.pagedaemon`).
@@ -1078,6 +1109,16 @@ pub fn uvm_page_physload(
     let max = policy.max.min(MAX_SEGS);
 
     let mut b = BOOT.lock();
+    // A device mapping made before the page system asked whether its frames were loaded:
+    // a segment loaded now could hold one of them (`PhysPages::loaded`'s contract). After
+    // `uvm_page_init` the managed pages answer for themselves (the error below).
+    if b.closed && !page_init_done() {
+        drop(b);
+        kpanic(format_args!(
+            "uvm_page_physload: {:#x} loaded after an early device mapping",
+            ptoa(start)
+        ));
+    }
     let n = b.n;
 
     // do we have room?
@@ -1652,6 +1693,13 @@ impl PhysPages for PhysPagesImpl {
         PHYS_TO_VM_PAGE(pa).map(|pg| &pg.mdpage)
     }
 
+    fn loaded(&self, pa: Paddr) -> bool {
+        // An early device mapping asks: no segment may be loaded from here on (the
+        // provider's contract), or a frame called unloaded could become the page system's.
+        BOOT.lock().closed = true;
+        uvm_physseg_loaded(pa)
+    }
+
     fn is_busy(&self, pa: Paddr) -> bool {
         PHYS_TO_VM_PAGE(pa).is_some_and(|pg| pg.flags() & PG_BUSY != 0)
     }
@@ -1816,6 +1864,49 @@ mod tests {
         assert_eq!(uvm_page_physsteal(4), Some(Paddr::new(ptoa(0x100))));
         assert_eq!(boot_segments(&mut segs), 1);
         assert_eq!((segs[0].start, segs[0].end), (0x200, 0x202));
+    }
+
+    #[test]
+    fn a_loaded_frame_is_one_of_a_segment_before_and_after_init() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        assert_eq!(uvm_page_physload(0x100, 0x104, 0x100, 0x104, 0, p), Ok(()));
+        // Before the page array: no frame has a page, every frame of the segment is loaded.
+        assert!(PHYS_TO_VM_PAGE(Paddr::new(ptoa(0x101))).is_none());
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x100))));
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x103))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x104))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0xff))));
+        // A stolen frame leaves its segment.
+        assert_eq!(uvm_page_physsteal(1), Some(Paddr::new(ptoa(0x100))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x100))));
+        drop(_g);
+
+        // After `uvm_page_init`, the frozen table answers.
+        let _g = testutil::pages_setup(&[(0x100, 0x200)], &[]);
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x1ff))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x200))));
+    }
+
+    #[test]
+    #[should_panic(expected = "loaded after an early device mapping")]
+    fn a_segment_after_an_early_device_mappings_question_panics() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        assert_eq!(uvm_page_physload(0x100, 0x104, 0x100, 0x104, 0, p), Ok(()));
+        // The early mapping's question closes loading.
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x300))));
+        let _ = uvm_page_physload(0x200, 0x204, 0x200, 0x204, 0, p);
+    }
+
+    #[test]
+    fn the_reset_reopens_loading() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x300))));
+        uvm_page_test_reset();
+        assert_eq!(uvm_page_physload(0x200, 0x204, 0x200, 0x204, 0, p), Ok(()));
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x200))));
     }
 
     #[test]
