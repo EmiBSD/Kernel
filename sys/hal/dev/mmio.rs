@@ -507,8 +507,14 @@ mod tests {
     struct DevPage([u8; 4096]);
 
     fn device_frame() -> Paddr {
-        let p = Box::into_raw(Box::new(DevPage([0; 4096])));
-        Paddr::new(p.expose_provenance())
+        device_frames(1)
+    }
+
+    /// `n` contiguous such pages, leaked: a mapping of more than one page must own every
+    /// page it maps, or the next one may be another test's managed frame.
+    fn device_frames(n: usize) -> Paddr {
+        let pages: Box<[DevPage]> = (0..n).map(|_| DevPage([0; 4096])).collect();
+        Paddr::new(Box::into_raw(pages).cast::<DevPage>().expose_provenance())
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -574,7 +580,7 @@ mod tests {
         let mapper = mapper();
         let va = mapper.device_va(2 * PAGE_SIZE).unwrap();
         assert!(mapper.in_device_window(va));
-        let pa = device_frame();
+        let pa = device_frames(2);
         // A block across a page boundary takes two pages.
         let m = mapper
             .map_device::<Untyped>(va, pa, PAGE_SIZE - 8, 16, DevCache::Posted)
