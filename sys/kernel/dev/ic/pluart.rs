@@ -71,12 +71,13 @@
 //!   8-bit data field, where `pluart.c:45` masks `0xf`; the soft interrupt's `c & 0xff`
 //!   (`:547`) is it, and [`pluartcngetc`] returns the 8 data bits where the C (`:883-885`)
 //!   returns the whole register, its error flags (bits 8 to 11) as part of the character.
-//! - Fixed (C and LZ): `pluartopen` stores `tp->t_dev = dev` before its two refusals
-//!   (`pluart.c:579` against `:641-642`, `:646-649`), so a refused open of `cua00` (`EBUSY`)
-//!   left an open `tty00`'s tty named minor 128 (`ddb.console`'s `cn_dev == t_dev`,
-//!   `kern.tty`), and a waiting open of `tty00` renamed a `cua00` in use: here `t_dev` is
-//!   stored in the first open's block and again right before `l_open`, on the success path
-//!   only.
+//! - C slip kept: a refused cua open renames the tty (pluart.c:579); fixing it is
+//!   userland-visible, the user's decision. `pluartopen` stores `tp->t_dev = dev` before its
+//!   two refusals (`:641-642`, `:646-649`), so a refused open of `cua00` (`EBUSY`) leaves an
+//!   open `tty00`'s tty named minor 128 (`kern.ttys` and `pstat -t` show `cua00`,
+//!   `ddb.trigger` answers `ENODEV`, the console buffer's copy stops: `db_usrreq.c:82`,
+//!   `tty.c:1805`), and a refused non-blocking open of `tty00` renames a `cua00` in use;
+//!   kept as the C until the user decides (docs/LZ-NOTE N7.3c).
 //! - Fixed (C and LZ): the baud rate divisor `4 * sc_clkfreq / ospeed` is computed in `int`
 //!   (`pluart.c:376`): undefined above a 536,870,911 Hz clock in the C, a `dev` panic in LZ;
 //!   [`baud_divisor`] computes it in 64 bits and keeps the C's two masks.
@@ -1044,11 +1045,10 @@ pub fn pluartopen<G: ProcGlue>(
 
     // tp->t_oproc = pluart_start; tp->t_param = pluart_param.
     tp.set_driver(sc);
+    // Before the refusals below, as the C (`pluart.c:579`; the deviations).
+    tp.t_dev.set(dev);
 
     let s = if !tp.t_state_isset(TS_ISOPEN) {
-        // The first open names the tty (the C's `t_dev = dev` before both refusals: the
-        // deviations).
-        tp.t_dev.set(dev);
         tp.t_state_set(TS_WOPEN);
         ttychars(tp);
         tp.set_t_iflag(TTYDEF_IFLAG);
@@ -1131,7 +1131,6 @@ pub fn pluartopen<G: ProcGlue>(
         }
     }
     drop(s);
-    tp.t_dev.set(dev);
     linesw(tp).open(dev, tp, p)
 }
 
@@ -1565,7 +1564,7 @@ mod tests {
     }
 
     #[test]
-    fn opens_set_the_termios_and_a_refused_open_keeps_the_ttys_name() {
+    fn opens_set_the_termios_and_a_refused_open_renames_the_tty_as_the_c() {
         let _g = memory();
         let p = setup(4203);
         let sc = port(28, Hw::default());
@@ -1576,9 +1575,10 @@ mod tests {
         assert_eq!(tp.t_cflag(), TTYDEF_CFLAG);
         assert_eq!(tp.t_dev.get(), tty_dev(28));
 
-        // The cua while the tty is open: EBUSY, and the tty keeps its name (the deviations).
+        // The cua while the tty is open: EBUSY, and the C's slip kept (the deviations): the
+        // refused open has renamed the tty minor 128.
         assert_eq!(pluartopen(&DRV, cua_dev(28), 0, 0, p), Err(Errno::EBUSY));
-        assert_eq!(tp.t_dev.get(), tty_dev(28));
+        assert_eq!(tp.t_dev.get(), cua_dev(28));
         assert!(!sc.cua.load(Ordering::Relaxed));
 
         // TS_XCLUDE: only the superuser opens it again.
@@ -1626,8 +1626,8 @@ mod tests {
         );
         assert_eq!(
             tp.t_dev.get(),
-            cua_dev(28),
-            "a refused tty open renames nothing"
+            tty_dev(28),
+            "the C's slip: a refused tty open renames the cua in use"
         );
         assert_eq!(pluartclose(&DRV, cua_dev(28), 0, 0, Some(p)), Ok(()));
     }
