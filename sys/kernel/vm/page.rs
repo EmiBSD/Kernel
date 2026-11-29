@@ -160,6 +160,11 @@
 //!   `uvm_pagewait` of the objects still in `bsd` (a sleep on a legacy `rw_obj` lock, until
 //!   N3.4c) stay in `bsd`'s `sys/kern/vm_bsd.rs` (`sys/uvm/uvm_page.rs` until N3.5), over
 //!   [`VmPage::set_bits`] and [`uvm_pagealloc_pg`].
+//! - Not in the C (N7.3c): [`uvm_page_physload`] `panic(9)`s, naming the segment's first
+//!   frame, when an early device mapping has already asked whether a frame is loaded
+//!   (`hal::vm::pmap::PhysPages::loaded`, before `uvm_page_init`): the C maps its early
+//!   console with no such question, and loads its segments after it (`arm64/machdep.c`);
+//!   here every segment is loaded before `pmap_bootstrap`, so no boot reaches the panic.
 //!
 //! ## Redesign
 //! - `struct vm_page`'s `uobject`/`uanon` back pointers (`Cell<*const T>`, followed by every
@@ -197,6 +202,11 @@
 //!   name (`hal::cpu::efi::EfiRuntime::install` refuses it), stolen frames included.
 //! - N7.boot9: [`uvm_shutdown`] (LZ's in `bsd`'s `kern/vm_bsd.rs`, over `bsd`'s `smr_flush`)
 //!   is here, over `hal::sync::smr::barrier(true)` (`smr_flush`), for the kernel's `boot(9)`.
+//! - N7.3c: the early device mappings' premise as the boot table's state: the provider's
+//!   `loaded` answer closes loading (`BootSegs::closed`, set and read under `BOOT`'s lock),
+//!   so no segment is loaded after a frame was called unloaded and mapped as device
+//!   registers (`hal::vm::pmap::PhysPages`'s contract); [`uvm_page_test_reset`] reopens it
+//!   with the table.
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem};
@@ -627,6 +637,9 @@ struct BootSegs {
     segs: [VmPhysseg; MAX_SEGS],
     n: usize,
     policy: SegPolicy,
+    /// Set by the first early device mapping's question (`PhysPages::loaded`): from then on
+    /// [`uvm_page_physload`] refuses a segment (`hal::vm::pmap::PhysPages`'s contract).
+    closed: bool,
 }
 
 impl BootSegs {
@@ -638,6 +651,7 @@ impl BootSegs {
                 max: MAX_SEGS,
                 strat: SegStrat::Random,
             },
+            closed: false,
         }
     }
 
@@ -733,10 +747,6 @@ static TABLE: Link<PageTable> = Link::new();
 static PAGEQ: Mutexed<PageQueues> = Mutexed::new(IPL_VM, PageQueues::new());
 /// `uvm.page_init_done`.
 static PAGE_INIT_DONE: AtomicBool = AtomicBool::new(false);
-/// Set by the first early device mapping's question (`PhysPages::loaded`): from then on
-/// [`uvm_page_physload`] refuses a segment (`hal::vm::pmap::PhysPages`'s contract). Not in
-/// the C, which has no such check before `uvm_page_init`.
-static PHYSLOAD_CLOSED: AtomicBool = AtomicBool::new(false);
 /// `&uvm.pagedaemon`, the page daemon's wait channel (its address; the daemon is N3.5's).
 static PAGEDAEMON: u8 = 0;
 /// `pmap_steal_memory`'s provider, handed to `hal::vm::pmap::bootstrap` by the boot glue.
@@ -1095,19 +1105,20 @@ pub fn uvm_page_physload(
             kpanic(format_args!("uvm_page_physload: start >= end"));
         }
     }
+    let _ = flags; // PHYSLOAD_DEVICE matters only to the km_alloc path (module deviations).
+    let max = policy.max.min(MAX_SEGS);
+
+    let mut b = BOOT.lock();
     // A device mapping made before the page system asked whether its frames were loaded:
     // a segment loaded now could hold one of them (`PhysPages::loaded`'s contract). After
     // `uvm_page_init` the managed pages answer for themselves (the error below).
-    if PHYSLOAD_CLOSED.load(Mem::Acquire) && !page_init_done() {
+    if b.closed && !page_init_done() {
+        drop(b);
         kpanic(format_args!(
             "uvm_page_physload: {:#x} loaded after an early device mapping",
             ptoa(start)
         ));
     }
-    let _ = flags; // PHYSLOAD_DEVICE matters only to the km_alloc path (module deviations).
-    let max = policy.max.min(MAX_SEGS);
-
-    let mut b = BOOT.lock();
     let n = b.n;
 
     // do we have room?
@@ -1685,7 +1696,7 @@ impl PhysPages for PhysPagesImpl {
     fn loaded(&self, pa: Paddr) -> bool {
         // An early device mapping asks: no segment may be loaded from here on (the
         // provider's contract), or a frame called unloaded could become the page system's.
-        PHYSLOAD_CLOSED.store(true, Mem::Release);
+        BOOT.lock().closed = true;
         uvm_physseg_loaded(pa)
     }
 
@@ -1725,7 +1736,6 @@ pub fn uvm_page_test_reset() {
     *PAGEQ.lock() = PageQueues::new();
     pmemrange::uvm_pmr_cache_test_reset();
     PAGE_INIT_DONE.store(false, Mem::Release);
-    PHYSLOAD_CLOSED.store(false, Mem::Release);
     for c in [
         &UVMEXP.npages,
         &UVMEXP.free,

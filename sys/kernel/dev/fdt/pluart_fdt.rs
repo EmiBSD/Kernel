@@ -85,8 +85,8 @@
 //!   compares machdep's `stdout_node`, the node `fdt_find_cons` found and handed it.
 //! - Fixed (C): a `fixed-factor-clock` whose `clock-div` is 0 answers 0 where the C divides
 //!   by zero (`ofw_clock.c:71`), and a chain of `fixed-factor-clock`s deeper than
-//!   [`CLOCK_DEPTH`] (a cycle in a broken tree) answers 0 where the C recurses without end.
-//!   docs/LZ-NOTE N7.3c.
+//!   [`CLOCK_DEPTH`] (a cycle in a broken tree) answers 0 where the C recurses without end
+//!   (the note to LandingZone).
 //!
 //! ## Redesign
 //! - `pluart_fdt_ca` (LZ: a `Cfattach` over `PluartSoftc`, three `unsafe` for the aux and

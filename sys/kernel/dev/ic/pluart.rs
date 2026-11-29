@@ -67,7 +67,7 @@
 //! - `sc_ucr1` .. `sc_ucr4`, `sc_fifolen` (never written by the C) and the `#if 0` IMXUART code
 //!   are not members: their uses in the C are comments, kept as comments; `pluartcnpollc` is
 //!   empty, as the C's.
-//! - Fixed (C and LZ, U53; docs/LZ-NOTE N7.3c): `UART_DR_DATA(x)` is `(x) & 0xff`, the PL011's
+//! - Fixed (C and LZ, U53; the note to LandingZone): `UART_DR_DATA(x)` is `(x) & 0xff`, the PL011's
 //!   8-bit data field, where `pluart.c:45` masks `0xf`; the soft interrupt's `c & 0xff`
 //!   (`:547`) is it, and [`pluartcngetc`] returns the 8 data bits where the C (`:882`)
 //!   returns the whole register, its error flags (bits 8 to 11) as part of the character.
@@ -77,7 +77,7 @@
 //!   open `tty00`'s tty named minor 128 (`kern.ttys` and `pstat -t` show `cua00`,
 //!   `ddb.trigger` answers `ENODEV`, the console buffer's copy stops: `db_usrreq.c:82`,
 //!   `tty.c:1805`), and a refused non-blocking open of `tty00` renames a `cua00` in use;
-//!   kept as the C until the user decides (docs/LZ-NOTE N7.3c).
+//!   kept as the C until the user decides (the note to LandingZone).
 //! - Fixed (C and LZ): the baud rate divisor `4 * sc_clkfreq / ospeed` is computed in `int`
 //!   (`pluart.c:376`): undefined above a 536,870,911 Hz clock in the C, a `dev` panic in LZ;
 //!   [`baud_divisor`] computes it in 64 bits and keeps the C's two masks.
@@ -644,10 +644,9 @@ impl<G: ProcGlue> Pluart<G> {
             printf(format_args!(": rev {hwrev}, {fifolen} byte fifo\n"));
             fifolen
         } else {
-            // The SBSA UART is PL011 r1p5 compliant which implies revision 3 with a 32 byte
-            // FIFO. However, we cannot expect to configure RX/TX interrupt levels using the
-            // UARTIFLS register making it impossible to make assumptions about the number of
-            // available bytes in the FIFO. Therefore disable FIFO support for such devices.
+            // An SBSA UART claims PL011 r1p5, so revision 3 and 32 FIFO entries, but its
+            // UARTIFLS levels may not be programmable: the driver cannot know how many
+            // entries a level interrupt leaves, and runs it without the FIFO.
             printf(format_args!("\n"));
             0
         };
@@ -1483,7 +1482,12 @@ mod tests {
                 std::thread::yield_now();
             }
             tp.t_state_clr(TS_BUSY);
-            hal::sync::sleep::wakeup(ptr::from_ref(&tp.t_outq));
+            // `param` counts `sc_halt` before its sleep is set up: a wakeup in between would
+            // be lost, so wake until it is back from the sleep.
+            while sc.halt.load(Ordering::Relaxed) != 0 {
+                hal::sync::sleep::wakeup(ptr::from_ref(&tp.t_outq));
+                std::thread::yield_now();
+            }
         });
         assert_eq!(sc.param(tp, &t), Ok(()));
         waker.join().unwrap();
