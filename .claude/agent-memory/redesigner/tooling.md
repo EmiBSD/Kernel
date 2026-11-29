@@ -493,3 +493,6 @@ metadata:
 - BSD sed has no `\b`: use `perl -pi -e 's/\bx\b/y/g'` for word renames (N7.2c c2).
 - A spec-driven sub.py (`@@@ path` blocks, OLD `===` NEW) must strip one trailing newline from every block's NEW, not only the last's: a middle block's NEW ends with the newline before the next `@@@`, so each edit gained a blank line (N7.3b: two stray blank lines in vmx and a doubled blank in lineage.toml after a deletion block whose NEW was empty).
 - Kernel host tests that need mbufs or clusters (`m_clget_hdr` answering None otherwise) take `crate::net::mbuf::tests::setup()` (pub(crate): the doubles, fresh pages, `mbinit`, the cluster limit), not `testutil::install()` alone (N7.3b's bus_dma tests).
+- A slice's own clippy check without the lock's `just clippy`: `just cargo clippy -p kernel --features doubles --tests --benches > log 2>&1`, then grep the `-->` lines of your files only: the run also lists pre-existing pedantic findings and `expect` errors in other kernel test files (testnfs, extent) (N7.3b).
+- `lz trace` takes `<lz path>:<item>` with one colon (`sys/dev/pv/if_vio.rs:vio_rxeof`); two colons print `:::` and "not found" (N7.3b).
+- The worktree guard refuses `cat > <scratch>/x.py <<'EOF'` as too complex even outside the tree: Write the script and run `python3 -I` on it (N7.3b).
