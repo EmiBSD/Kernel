@@ -209,7 +209,7 @@ impl Cpu for Machine {
     }
 
     fn cpu_unidle(ci: &include::cpu::CpuInfo) {
-        arm64::cpu::cpu_unidle(ci)
+        kernel::dev::arm64::cpu::cpu_unidle(ci.ci_cpuid.get() as usize)
     }
 
     fn cpu_idle_enter() {
@@ -298,6 +298,14 @@ impl Cpu for Machine {
         ci.ci_smt_id.get()
     }
 
+    fn ci_cputype(ci: &include::cpu::CpuInfo) -> i32 {
+        kernel::dev::arm64::cpu::cputype(ci.ci_cpuid.get() as usize)
+    }
+
+    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
+        &arm64::machdep::cpu_info_alloc(unit).core
+    }
+
     fn intr_disable() -> u64 {
         include::cpu::intr_disable()
     }
@@ -317,12 +325,12 @@ impl Cpu for Machine {
     }
 
     fn cpu_boot_secondary_processors() {
-        arm64::cpu::cpu_boot_secondary_processors()
+        kernel::dev::arm64::cpu::cpu_boot_secondary_processors()
     }
 
     unsafe fn cpu_hatch(arg: usize) -> ! {
         // No boot glue starts a processor on arm64 (N7.2c c1): `hal::cpu::start` enters the
-        // processors at its own entry and lands them in `cpu.rs`'s `cpu_hatch_secondary`.
+        // processors at its own entry and lands them in the kernel's `cpu_hatch_secondary`.
         // The method stays for amd64's `mptramp` (N10).
         let _ = arg;
         crate::kern::subr_prf::panic(format_args!("cpu_hatch: arm64 hatches through hal"))
@@ -395,9 +403,7 @@ impl Pmap for Machine {
     fn pmap_switched_md(pm: &hal::vm::pmap::Pmap) {
         let ci = include::cpu::curcpu();
         ci.ci_curpm.set(pm.as_ptr());
-        if let Some(flush_bp) = ci.ci_flush_bp.get() {
-            flush_bp();
-        }
+        kernel::dev::arm64::cpu::flush_bp();
     }
 
     /// `pmap_deactivate`, on the running thread.

@@ -72,7 +72,7 @@ paid_by = "N9"
 
 # bsd: the machine's per-CPU hooks a trap calls (N4.8b): ci_flush_bp (cpu.c's choice, which
 # PSCI's psci_flush_bp rewrites on its first call), ci_serror (Apple's report) and fault()'s
-# claim of ci_panicbuf, implemented by sys/arch/arm64/arm64/cpu.rs (ArmCpuHooks) over the
+# claim of ci_panicbuf, implemented by sys/arch/arm64/arm64/machdep.rs (ArmCpuHooks, N7.2c c2: over the kernel's cpu(4)) over the
 # running CPU's cpu_info and registered by arm64's initarm. Paid when the CPU and PSCI drivers
 # move (N7). N7.2a2: halt (cpu_halt, the ARM_IPI_HALT of the kernel's ampintc, and since
 # N7.2a3 of its agintc), default panic(9); paid with cpu.c (N7.2c).

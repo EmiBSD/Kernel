@@ -49,9 +49,10 @@
 //!
 //! ## Deviations
 //! - `ci->ci_cputype` (`__HAVE_CPU_TOPOLOGY`) is `Cpu::ci_cputype`, whose default is 0 (no
-//!   topology known) until the machines port their topology probes (amd64 `identcpu.c`
-//!   `cpu_topology`, arm64 `cpu.c` `cpu_identify`): `hw.smt=0` and `hw.blockcpu` then block
-//!   no CPU.
+//!   topology known) until a machine ports its topology probe: arm64's is the kernel's
+//!   `cpu(4)`'s `cpu_classify` since N7.2c c2 (LZ computed it and reported 0; fixed); amd64's
+//!   `identcpu.c` `cpu_topology` waits for N10, where `hw.smt=0` and `hw.blockcpu` block no
+//!   CPU.
 //!
 //! ## Redesign
 //! - LZ's run queues and CPU sets were `hal::ds::list::List`s in each `cpu_info`'s

@@ -756,6 +756,25 @@ impl ProcGlue for BsdProcGlue {
         pr.ps_uvdone.set(1);
     }
 
+    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
+        <crate::machine::Machine as crate::machine::Cpu>::cpu_info_alloc(unit)
+    }
+
+    /// `sched_init_cpu(ci)` of CPU `n`'s `cpu_info` (found on `cpu_info_list`: the kernel's
+    /// `cpu_attach` numbered it, attach time only).
+    fn md_sched_init_cpu(n: usize) {
+        let mut found = None;
+        Machine::cpu_info_foreach(&mut |ci| {
+            if Machine::ci_cpuid(ci) as usize == n {
+                found = Some(ci);
+            }
+        });
+        match found {
+            Some(ci) => crate::kern::kern_sched::sched_init_cpu(ci),
+            None => crate::kern::subr_prf::panic(format_args!("sched_init_cpu: no cpu{n}")),
+        }
+    }
+
     fn cpu_unit(n: usize) -> Option<u64> {
         crate::kern::kern_sched::cpu_info_by_number(n).map(|ci| {
             u64::from(<crate::machine::Machine as crate::machine::Cpu>::cpu_info_unit(ci))

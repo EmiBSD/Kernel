@@ -59,7 +59,6 @@ use core::sync::atomic::Ordering;
 use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::bus_dma::bus_dma_init;
-use crate::arch::arm64::arm64::cpu::cpu_identify_cleanup;
 use crate::arch::arm64::arm64::machdep::COLD;
 use crate::kern::kern_softintr::softintr_init;
 use crate::kern::subr_autoconf::config_rootfound;
@@ -160,7 +159,10 @@ pub fn cpu_configure() {
 
     let _ = unported!("unmap_startup (M6)");
 
-    cpu_identify_cleanup();
+    // The kernel's cpu(4) masks the views and computes hwcap/hwcap2 (P85): exec_elf's.
+    let (hwcap, hwcap2) = kernel::dev::arm64::cpu::cpu_identify_cleanup();
+    crate::kern::exec_elf::HWCAP.store(hwcap, Ordering::Relaxed);
+    crate::kern::exec_elf::HWCAP2.store(hwcap2, Ordering::Relaxed);
 
     // CRYPTO: not configured.
 

@@ -127,7 +127,7 @@
 //!   stay here.
 //! - N7.2b2a: the boot protocol's start asked the kernel's psci(4) for the conduit and the
 //!   `CPU_ON` id and made the call with `cpufunc.rs`'s own firmware instructions. N7.2c c1:
-//!   the secondary CPUs start through `hal::cpu::start` (`cpu.rs`'s `cpu_start_secondary`),
+//!   the secondary CPUs start through `hal::cpu::start` (the kernel's `cpu(4)`, `kernel::dev::arm64::cpu::cpu_start_secondary`),
 //!   as the C's `cpu_start_secondary` starts them through psci(4) or a spin table. The boot
 //!   protocol's record (no C counterpart) keeps only `/cpus`'s count and the boot CPU's
 //!   affinity, for the boot banner's `bsd: N processors` line (EmiBSD's, which the smokes
@@ -154,10 +154,6 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::autoconf::BOOTMAC;
 use crate::arch::arm64::arm64::bus_space::ARM64_BS_TAG;
-use crate::arch::arm64::arm64::cpu;
-use crate::arch::arm64::arm64::cpu::cpu_kick;
-use crate::arch::arm64::arm64::cpu::cpu_unidle;
-use crate::arch::arm64::arm64::cpufunc::cpu_wfi;
 use crate::arch::arm64::arm64::fpu::fpu_drop;
 use crate::arch::arm64::arm64::locore0::DIRECT_BASE;
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
@@ -213,6 +209,7 @@ use hal::mem::fdtblob;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::{BootstrapParams, KernelImage};
 use hal::vm::uvmexp::UVMEXP;
+use kernel::dev::arm64::cpu;
 use kernel::dev::ofw::fdt::fdt_take_property;
 use kernel::vm::km::{KvMap, install_submap};
 use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
@@ -272,8 +269,8 @@ pub static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
 pub static UVM_MD_CONSTRAINTS: [&UvmConstraintRange; 1] = [&DMA_CONSTRAINT];
 /// The direct map covers at least this much, by the boot protocol's guarantee.
 const DIRECT_MAP_MIN_SIZE: usize = 4 << 30;
-/// `cpu_info_primary`: the boot CPU's `cpu_info`; `cpu_attach` (M4-b) fills in what
-/// `initarm` does not (`ci_cpuid`, `ci_mpidr`, the flags).
+/// `cpu_info_primary`: the boot CPU's `cpu_info`; its members `cpu.c` alone names are the
+/// kernel's `cpu(4)` record (`kernel::dev::arm64::cpu`, N7.2c c2).
 pub static CPU_INFO_PRIMARY: CpuInfo = CpuInfo::new();
 
 /// `cpu_info[MAXCPUS]`: every attached CPU by unit, `cpu_info_primary` first.
@@ -287,6 +284,38 @@ pub static CPU_INFO: [CiPtr<CpuInfo>; MAXCPUS as usize] = {
 /// boot CPU.
 pub fn cpu_info_list() -> &'static CpuInfo {
     &CPU_INFO_PRIMARY
+}
+
+/// The `cpu_info` of the application processor `unit` for the kernel's `cpu_attach`
+/// (`ProcGlue::cpu_info_alloc`): `malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, never
+/// freed (the C's live for ever), `ci_cpuid = unit`, `cpu_info[unit] = ci`, linked at
+/// `cpu_info_list`'s tail, `ncpus++` (`cpu.c:1645-1652`).
+pub fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
+    let Some(p) = crate::kern::kern_malloc::malloc(
+        size_of::<CpuInfo>(),
+        crate::sys::malloc::M_DEVBUF,
+        crate::sys::malloc::M_WAITOK | crate::sys::malloc::M_ZERO,
+    ) else {
+        crate::kern::subr_prf::panic(format_args!("cpu_attach: no memory for cpu_info"));
+    };
+    let ci = p.cast::<CpuInfo>();
+    crate::kassert!(ci.as_ptr().is_aligned());
+    // SAFETY: a fresh allocation of the right size and alignment, written once before use
+    // and never freed (the C's `cpu_info`s live forever).
+    let ci: &'static CpuInfo = unsafe {
+        ci.write(CpuInfo::new());
+        ci.as_ref()
+    };
+    ci.ci_cpuid.set(unit as u32);
+    CPU_INFO[unit].set(ci);
+    let mut last = cpu_info_list();
+    // SAFETY: the list links `cpu_info`s that live forever.
+    while let Some(next) = unsafe { last.ci_next.get().as_ref() } {
+        last = next;
+    }
+    last.ci_next.set(ci);
+    crate::kern::init_main::NCPUS.fetch_add(1, Ordering::Relaxed);
+    ci
 }
 
 /// `etext` (`conf/kernel.ld`): the address of the end of the kernel text.
@@ -403,9 +432,6 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     // locore.S points VBAR_EL1 at exception_vectors before initarm, and initarm sets
     // tpidr_el1 (and x18, the C's curcpu register) to cpu_info_primary. Here both come first,
     // so a fault anywhere below lands in do_el1h_sync and curcpu() works.
-    CPU_INFO_PRIMARY
-        .ci_self
-        .set(ptr::from_ref(&CPU_INFO_PRIMARY));
     // tpidr_el1 names the boot CPU's cpu_info, whose head is its core (hal::cpu).
     hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
     // `arm_intr_func`: `hal::cpu::intr`'s defaults until a controller attaches and installs
@@ -429,7 +455,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     hal::arch::arm64::exception::install_vectors();
     // The machine's per-CPU hooks a trap calls (`ci_flush_bp`, `ci_serror`, `fault()`'s
     // `ci_panicbuf`) and the kernel debugger's entry (`db_ktrap`), for `hal`'s trap code.
-    let _ = hal::cpu::trap::install_cpu_hooks(&crate::arch::arm64::arm64::cpu::ARM_CPU_HOOKS);
+    let _ = hal::cpu::trap::install_cpu_hooks(&ARM_CPU_HOOKS);
     let _ =
         hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
 
@@ -1076,7 +1102,7 @@ fn bootarg_mp_cpu(i: usize) -> BootCpu {
 }
 
 /// [`BootMp::start`] under boot(8): refused. arm64's processors start through
-/// `hal::cpu::start` (`cpu.rs`'s `cpu_start_secondary`, N7.2c c1), which owns the entry
+/// `hal::cpu::start` (the kernel's `cpu(4)`, N7.2c c1, c2), which owns the entry
 /// point, the context and the stack; the record's start is amd64's (N10).
 fn bootarg_mp_start(i: usize, _arg: usize) {
     crate::kern::subr_prf::panic(format_args!(
@@ -1380,7 +1406,7 @@ pub fn need_resched(ci: &CpuInfo) {
     // after it switched away for good).
     if let Some(p) = unsafe { ci.curproc_ptr().as_ref() } {
         aston(p);
-        cpu_kick(ci);
+        cpu::cpu_kick(ci.ci_cpuid.get() as usize);
     }
 }
 
@@ -1404,7 +1430,7 @@ pub fn setsoftast() {
 pub fn signotify(p: &Proc) {
     aston(p);
     if let Some(ci) = p.cpu() {
-        cpu_unidle(ci);
+        cpu::cpu_unidle(ci.ci_cpuid.get() as usize);
     }
 }
 
@@ -1419,16 +1445,11 @@ pub fn cpu_idle_enter() {
     disable_irq_daif();
 }
 
-/// `cpu_idle_cycle_fcn`: how the idle loop waits (`cpu_wfi`, or `cpu_psci_idle_cycle` when
-/// the device tree has a PSCI idle state); set at attach time before the idle loops run.
-pub static CPU_IDLE_CYCLE_FCN: StaticCell<fn()> = StaticCell::new(cpu_wfi);
-
-/// `cpu_idle_cycle`: `(*cpu_idle_cycle_fcn)()`, then let the pending interrupt in and mask
-/// again for the next check.
+/// `cpu_idle_cycle`: `(*cpu_idle_cycle_fcn)()` (the kernel's `cpu(4)`'s, `cpu_wfi` or the
+/// PSCI idle cycle `cpu_psci_init` chose), then let the pending interrupt in and mask again
+/// for the next check.
 pub fn cpu_idle_cycle() {
-    // SAFETY: written only at attach time on the boot CPU, before any idle loop runs.
-    let f = unsafe { CPU_IDLE_CYCLE_FCN.read() };
-    f();
+    cpu::cpu_idle_cycle();
     // SAFETY: the idle thread runs at IPL_NONE with nothing held: interrupts may come in.
     unsafe { enable_irq_daif() };
     disable_irq_daif();
@@ -1438,6 +1459,53 @@ pub fn cpu_idle_cycle() {
 pub fn cpu_idle_leave() {
     // SAFETY: as for `cpu_idle_cycle`.
     unsafe { enable_irq_daif() };
+}
+
+/// The machine's per-CPU hooks of `hal`'s trap code (`hal::cpu::trap::CpuHooks`), over the
+/// kernel's `cpu(4)` (N7.2c c2: `cpu.c` is the kernel's; the bridge goes in the next step).
+pub struct ArmCpuHooks;
+
+impl hal::cpu::trap::CpuHooks for ArmCpuHooks {
+    /// `curcpu()->ci_flush_bp()`: the kernel's.
+    fn flush_bp(&self) {
+        cpu::flush_bp();
+    }
+
+    /// `if (ci->ci_serror) ci->ci_serror()`: Apple's report, by the running CPU's implementer.
+    fn serror(&self) {
+        if cpu::cpu_impl(hal::cpu::ident::read().midr) == cpu::CPU_IMPL_APPLE {
+            cpu_serror_apple();
+        }
+    }
+
+    /// `fault()`: `panicstr` claimed for this CPU's `ci_panicbuf`, the message formatted
+    /// into it and printed with `db_printf` (the `DDB` build's).
+    fn fault(&self, args: core::fmt::Arguments<'_>) {
+        let ci = curcpu();
+        crate::kern::subr_prf::panicstr_claim(ci.ci_panicbuf.get().cast::<u8>());
+
+        // SAFETY: this CPU's buffer, written only by this CPU, with no other reference alive.
+        let buf = unsafe { &mut *ci.ci_panicbuf.get() };
+        crate::kern::subr_prf::vsnprintf(buf, args);
+        crate::kern::subr_prf::db_printf(format_args!("{}\n", crate::kern::subr_prf::Str(buf)));
+    }
+
+    /// `cpu_halt()`: the kernel's.
+    fn halt(&self) {
+        cpu::cpu_halt();
+    }
+}
+
+/// The hooks `initarm` registers.
+pub static ARM_CPU_HOOKS: ArmCpuHooks = ArmCpuHooks;
+
+/// `cpu_serror_apple`: Apple's L2 cache error registers.
+pub fn cpu_serror_apple() {
+    // SAFETY: barriers before reading the implementation-defined error registers.
+    unsafe { asm!("dsb sy", "isb", options(nostack, preserves_flags)) };
+    kprintf!("l2c_err_sts 0x{:x}\n", read_specialreg!("s3_3_c15_c8_0"));
+    kprintf!("l2c_err_adr 0x{:x}\n", read_specialreg!("s3_3_c15_c9_0"));
+    kprintf!("l2c_err_inf 0x{:x}\n", read_specialreg!("s3_3_c15_c10_0"));
 }
 
 /// `cpuctl_vars[]`: the `machdep` integers `sysctl_bounded_arr` serves.
