@@ -20,8 +20,9 @@
 //! The host double of a secondary CPU's start (`hal::cpu::start`'s machine half): no CPU
 //! starts. PSCI's `CPU_ON` reaches the test thread's fake firmware (`hal::cpu::smccc`'s
 //! double) with fixed stand-ins for `hal`'s entry and record, so a test sees what the
-//! firmware would be handed; a spin table's release gets the spin entry's stand-in, and the
-//! pending record is kept where [`pending`] reads it.
+//! firmware would be handed, and its status goes back as is (`hal::cpu::start` reads it); a
+//! spin table's release gets the spin entry's stand-in, and the pending record is kept where
+//! [`pending`] reads it. No decision is made here (`arch.md`: a double grows no logic).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -42,26 +43,23 @@ pub(crate) const FAKE_RECORD: u64 = 0x4800_0000;
 static AP_PENDING: AtomicU64 = AtomicU64::new(0);
 
 /// The machine half on the host: `CPU_ON` to the thread's fake firmware with the stand-ins,
-/// its status the result; a spin table's release written with the spin entry's stand-in.
+/// its status as is; a spin table's release written with the spin entry's stand-in, status 0.
 pub(crate) fn start(
     n: usize,
     hwid: u64,
     how: &StartMethod<'_>,
     _core: &'static CpuCore,
     _stack_top: usize,
-) -> Result<(), StartError> {
+) -> Result<i32, StartError> {
     let record = FAKE_RECORD + n as u64;
     match *how {
         StartMethod::Psci { conduit, cpu_on } => {
-            match super::smccc::trap(conduit, cpu_on, hwid, FAKE_ENTRY, record) as i32 {
-                0 => Ok(()),
-                status => Err(StartError::Firmware(status)),
-            }
+            Ok(super::smccc::trap(conduit, cpu_on, hwid, FAKE_ENTRY, record) as i32)
         }
         StartMethod::SpinTable { release, offset } => {
             AP_PENDING.store(record, Ordering::Release);
             release.write_at::<u64>(offset, FAKE_ENTRY_SPIN);
-            Ok(())
+            Ok(0)
         }
     }
 }

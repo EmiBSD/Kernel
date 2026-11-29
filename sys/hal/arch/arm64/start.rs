@@ -61,11 +61,14 @@
 //!   stores once the MMU is on (the C's entry reads `pagetable_l0_ttbr0` and subtracts the
 //!   offset `get_virt_delta` computed); the value is the same.
 //! - Stricter than the C: the spin table's record is taken by the CPU it names (its
-//!   `MPIDR_EL1` affinity against the record's) and only once (an exclusive pair at the
-//!   pending word with the caches on); a CPU released late, which reads the next CPU's
-//!   record, parks. The C's `cpu_hatch_ci` is one word every released CPU reads, so a CPU
-//!   that wakes after the boot CPU gave up on it and started the next one runs the next
-//!   one's `cpu_info` and stack beside it.
+//!   `MPIDR_EL1` affinity against the record's: `include/armreg.rs`'s `mpidr_names`, whose
+//!   table test the landing's Rust check uses and `start.S`'s `and`/`cmp` mirror) and only
+//!   once (an exclusive pair at the pending word with the caches on); a CPU released late,
+//!   which reads the next CPU's record, parks. The C's `cpu_hatch_ci` is one word every
+//!   released CPU reads, so a CPU that wakes after the boot CPU gave up on it and started
+//!   the next one runs the next one's `cpu_info` and stack beside it. The exclusive claim
+//!   itself is assembly, checked only by reading: no smoke reaches a spin table (QEMU's
+//!   `virt` is PSCI) and no host test runs `start.S`.
 //! - The spin table's release page is mapped by the caller (the kernel's `map_device`, which
 //!   refuses a managed frame; the C's `pmap_kenter_cache` of the zero page's slot maps any)
 //!   and `start` writes the entry through it; no smoke reaches it (QEMU's `virt` is PSCI).
@@ -120,7 +123,7 @@ use super::include::armreg::{
     PSR_M_EL1H, SCTLR_A, SCTLR_C, SCTLR_CP15BEN, SCTLR_DZE, SCTLR_EE, SCTLR_EOE, SCTLR_I,
     SCTLR_ITD, SCTLR_M, SCTLR_RES0, SCTLR_RES1, SCTLR_SA, SCTLR_SA0, SCTLR_SED, SCTLR_THEE,
     SCTLR_UCI, SCTLR_UCT, SCTLR_UMA, SCTLR_WXN, SCTLR_nTWE, SCTLR_nTWI, TCR_AS, TCR_CACHE_ATTRS,
-    TCR_SMP_ATTRS, TCR_TG0_4K, TCR_TG1_4K, tcr_t0sz, tcr_t1sz,
+    TCR_SMP_ATTRS, TCR_TG0_4K, TCR_TG1_4K, mpidr_names, tcr_t0sz, tcr_t1sz,
 };
 use super::include::pte::{MAIR_CI, MAIR_DEV_NGNRE, MAIR_DEV_NGNRNE, MAIR_WB, MAIR_WT, mair_attr};
 use super::pmap::backend::kernel_ttbr1;
@@ -263,48 +266,45 @@ fn kernel_pa(va: usize) -> Result<u64, StartError> {
 }
 
 /// `cpu_start_secondary`'s machine half for CPU `n` (`hal::cpu::start` checked the method,
-/// the core and the stack, and holds the core's claim): fills `n`'s record, writes it back
-/// to memory with the identity table's word, and starts the CPU at `hal_ap_entry` by PSCI
-/// `CPU_ON` (its status the result) or at `hal_ap_entry_spin` through the spin table's
-/// release address.
+/// the core and the stack, and holds the core's claim): every address the start needs is
+/// found first (a failure leaves the record as it was), then `n`'s record is filled and
+/// written back to memory with the identity table's word, and the CPU is started at
+/// `hal_ap_entry` by PSCI `CPU_ON` or at `hal_ap_entry_spin` through the spin table's
+/// release address. The firmware's status is the result (0 for a spin table's release),
+/// which `hal::cpu::start` reads.
 pub(crate) fn start(
     n: usize,
     hwid: u64,
     how: &StartMethod<'_>,
     core: &'static CpuCore,
     stack_top: usize,
-) -> Result<(), StartError> {
+) -> Result<i32, StartError> {
     let ttbr1 = kernel_ttbr1();
-    if ttbr1 == 0 {
+    if ttbr1 == 0 || AP_TTBR0.load(Ordering::Relaxed) == TTBR0_UNSET {
         return Err(StartError::NotMapped);
     }
     let rec = &AP_RECORDS[n];
     let rec_va = ptr::from_ref(rec).addr();
+    let rec_pa = kernel_pa(rec_va)?;
+    let entry = match *how {
+        StartMethod::Psci { .. } => kernel_pa(hal_ap_entry as *const () as usize)?,
+        StartMethod::SpinTable { .. } => kernel_pa(hal_ap_entry_spin as *const () as usize)?,
+    };
     rec.ttbr1.store(ttbr1, Ordering::Relaxed);
     rec.core.store(core.word(), Ordering::Relaxed);
     rec.stack.store(stack_top, Ordering::Relaxed);
     rec.hwid.store(hwid & MPIDR_AFF, Ordering::Release);
-    let rec_pa = kernel_pa(rec_va)?;
     // The entry reads these with its MMU and caches off (`cpu_dcache_wb_range(ci, sizeof(*ci))`).
     cpu_dcache_wb_range(rec_va, size_of::<ApRecord>());
     cpu_dcache_wb_range(ptr::from_ref(&AP_TTBR0).addr(), size_of::<u64>());
-    if AP_TTBR0.load(Ordering::Relaxed) == TTBR0_UNSET {
-        return Err(StartError::NotMapped);
-    }
     match *how {
         StartMethod::Psci { conduit, cpu_on } => {
-            let entry = kernel_pa(hal_ap_entry as *const () as usize)?;
             // `psci_cpu_on(ci->ci_mpidr, start_pa, ci_pa)`: the one call with an entry point
             // `hal`'s SMCCC trap carries (see its `// SAFETY:`): `hal_ap_entry`, this record.
-            let status = super::smccc::trap(conduit, cpu_on, hwid, entry, rec_pa) as i32;
-            if status == 0 {
-                Ok(())
-            } else {
-                Err(StartError::Firmware(status))
-            }
+            // PSCI's status is the low word of `x0`.
+            Ok(super::smccc::trap(conduit, cpu_on, hwid, entry, rec_pa) as i32)
         }
         StartMethod::SpinTable { release, offset } => {
-            let entry = kernel_pa(hal_ap_entry_spin as *const () as usize)?;
             // `cpu_hatch_ci`: the record the released CPU takes.
             AP_PENDING.store(rec_pa, Ordering::Release);
             cpu_dcache_wb_range(ptr::from_ref(&AP_PENDING).addr(), size_of::<u64>());
@@ -313,7 +313,7 @@ pub(crate) fn start(
             // SAFETY: a barrier and an event: the release address's write completes, then the
             // CPUs waiting in `wfe` (the spinning one) wake; no memory or register changes.
             unsafe { asm!("dsb sy", "sev", options(nostack, preserves_flags)) };
-            Ok(())
+            Ok(0)
         }
     }
 }
@@ -327,10 +327,8 @@ extern "C" fn hal_ap_landing(core_word: usize) -> ! {
     let Some((core, main)) = crate::cpu::start::landing(core_word) else {
         park()
     };
-    let mine = super::cpu::hwid() & MPIDR_AFF;
-    if !ptr::eq(crate::cpu::curcpu(), core)
-        || AP_RECORDS[core.number()].hwid.load(Ordering::Acquire) != mine
-    {
+    let record = AP_RECORDS[core.number()].hwid.load(Ordering::Acquire);
+    if !ptr::eq(crate::cpu::curcpu(), core) || !mpidr_names(super::cpu::hwid(), record) {
         park()
     }
     super::exception::install_vectors();

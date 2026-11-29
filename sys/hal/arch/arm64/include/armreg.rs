@@ -308,6 +308,14 @@ pub const MPIDR_AFF0: u64 = 0xFF;
 /// `MPIDR_AFF`: the affinity fields, a CPU's id in the firmware's tables.
 pub const MPIDR_AFF: u64 = MPIDR_AFF3 | MPIDR_AFF2 | MPIDR_AFF1 | MPIDR_AFF0;
 
+/// Whether the CPU whose `MPIDR_EL1` is `mpidr` is the one a firmware table's `reg` (`hwid`)
+/// names: their affinity fields are equal (`mainbus`/`cpu_attach`'s `fa_reg[0].addr ==
+/// (mpidr & MPIDR_AFF)`). The secondary start's landing checks it; `start.S`'s spin entry
+/// does the same `and` and `cmp` before it takes its record.
+pub const fn mpidr_names(mpidr: u64, hwid: u64) -> bool {
+    mpidr & MPIDR_AFF == hwid & MPIDR_AFF
+}
+
 /// `ID_AA64PFR0_GIC_SHIFT`.
 pub const ID_AA64PFR0_GIC_SHIFT: u32 = 24;
 /// `ID_AA64PFR0_GIC_BITS`.
@@ -345,6 +353,24 @@ mod tests {
         assert_eq!(iss_msr_field(esr, ISS_MSR_OP0_MASK, ISS_MSR_OP0_SHIFT), 3);
         assert_eq!(iss_msr_field(esr, ISS_MSR_RT_MASK, ISS_MSR_RT_SHIFT), 3);
         assert_eq!(iss_msr_field(esr, ISS_MSR_CRN_MASK, ISS_MSR_CRN_SHIFT), 0);
+    }
+
+    /// `mpidr_names`: the affinity fields alone (U, MT and the reserved bits ignored), Aff3
+    /// included.
+    #[test]
+    fn mpidr_names_compares_the_affinity() {
+        for (mpidr, hwid, names) in [
+            (0x8000_0000u64, 0, true), // bit 31 is RES1, not affinity
+            (0x8000_0001, 1, true),
+            (0x8000_0001, 2, false),
+            (0xc100_0000 | 0x0001_0203, 0x0001_0203, true), // U and MT set
+            (0x0000_0001_0000_0000, 0, false),              // Aff3
+            (0x0000_0001_0000_0000, 0x1_0000_0000, true),
+            (0x8000_0100, 0x0000_0001, false), // Aff1 against Aff0
+            (0x0000_ff00_0000_0000, 0, true),  // bits 63:40 are not affinity
+        ] {
+            assert_eq!(mpidr_names(mpidr, hwid), names, "{mpidr:#x} {hwid:#x}");
+        }
     }
 
     /// `accesstype`: an instruction abort executes; a data abort writes only with `WnR` set

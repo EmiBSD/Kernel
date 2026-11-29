@@ -34,9 +34,20 @@
 //! other caller.
 //!
 //! arm64 (`arch/arm64/start.rs`, `start.S`: PSCI `CPU_ON` and the spin table); the host's
-//! double records the call and answers from the test's fake firmware. amd64's start (INIT and
-//! SIPI through `mptramp`'s page, a CPU named by its APIC id, on the idle thread's stack) is
-//! its own `StartMethod` and record at N10, under the same contract.
+//! double hands `CPU_ON` to the test's fake firmware and answers its status as is.
+//!
+//! **amd64 (N10, the brief's constraint 14(1)).** Only [`start_secondary`]'s contract is
+//! common: the claim (`AP_SLOTS`), the registry and installed-core checks, the stack's
+//! ownership and the landing's lookup ([`landing`]). What is arm64's here and splits at
+//! N10: [`StartMethod`] (PSCI or a spin table) moves into `arch/arm64/start.rs` and amd64's
+//! own (INIT/SIPI through `mptramp`'s page at its fixed low address, the CPU named by its
+//! local APIC id) into `arch/amd64/start.rs`, re-exported here as
+//! `crate::arch::current::start::StartMethod`; `method_ok` and the release-offset check go
+//! with arm64's; [`ApStart`] keeps `core` and `main` and its `stack` becomes per machine
+//! (amd64 hatches on the idle thread's u-area, not a stack of its own, so its `ApStart`
+//! carries none and `STACK_MIN` and the wired-stack check are arm64's); [`StartError`]
+//! keeps its common variants and gains the machine's. Today the module compiles on arm64
+//! and the host only, so the types sit here with arm64's shape.
 //!
 //! A host-tested module of `hal` with no C counterpart of its own: `cpu.c`'s
 //! `cpu_start_secondary` and `locore.S`'s entry are what its machine half implements.
@@ -111,6 +122,10 @@ pub enum StartError {
     Firmware(i32),
 }
 
+/// `PSCI_SUCCESS`: the status of a start the firmware accepted (0 for a spin table's release
+/// too).
+const PSCI_SUCCESS: i32 = 0;
+
 /// A started core's own: its `main` and the stack it runs on, kept for good.
 struct ApSlot {
     /// What the core's landing calls.
@@ -173,7 +188,12 @@ pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(
             Ok(())
         }
     })?;
-    let r = machine::start(n, hwid, &how, core, stack_top);
+    // `return (status == PSCI_SUCCESS)`: the machine hands the firmware's status back as is.
+    let r = match machine::start(n, hwid, &how, core, stack_top) {
+        Ok(PSCI_SUCCESS) => Ok(()),
+        Ok(status) => Err(StartError::Firmware(status)),
+        Err(e) => Err(e),
+    };
     if r.is_err() {
         // The claim is released and the stack freed (outside the cell).
         let old = AP_SLOTS.update(|slots| slots[n].take());
