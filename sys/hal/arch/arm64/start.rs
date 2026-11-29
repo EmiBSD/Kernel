@@ -47,7 +47,9 @@
 //! that [`start`] made, with the physical address of its [`ApRecord`] as the context, or
 //! `hal_ap_entry_spin` from a spin table [`start`] released, which reads the record from
 //! [`AP_PENDING`]. The record's words were written by [`start`] alone, under the core's
-//! claim (`hal::cpu::start`'s), from a registered `&'static CpuCore`, an owned wired stack and
+//! claim (`hal::cpu::start`'s, keyed by the core's number, which `attach` fixes for good, so
+//! one claim names one core; a core installed on a CPU is never claimed), from a registered
+//! `&'static CpuCore`, an owned wired stack and
 //! the kernel's `TTBR1_EL1`, and cleaned to memory before the start, so the entry reads them
 //! with the MMU off. It enables the MMU on the boot CPU's identity table (which `start_mmu`
 //! kept in [`AP_TTBR0`] at boot) and the record's `TTBR1_EL1`, takes the spin table's record
@@ -66,7 +68,13 @@
 //!   once (an exclusive pair at the pending word with the caches on); a CPU released late,
 //!   which reads the next CPU's record, parks. The C's `cpu_hatch_ci` is one word every
 //!   released CPU reads, so a CPU that wakes after the boot CPU gave up on it and started
-//!   the next one runs the next one's `cpu_info` and stack beside it. The exclusive claim
+//!   the next one runs the next one's `cpu_info` and stack beside it. Kept from the C: the
+//!   pending word is one for every caller and a start overwrites it (so a CPU that never
+//!   came does not block the next one), so two spin-table starts made at once from two CPUs
+//!   leave one record pending: the other CPU parks while its start answered `Ok` (its
+//!   caller's handshake then times out, ` failed to identify`). A matter of liveness, not of
+//!   safety (each record is taken once, by its own CPU); the C's and the kernel's
+//!   `cpu_attach` start the CPUs one at a time, from the boot CPU. The exclusive claim
 //!   itself is assembly, checked only by reading: no smoke reaches a spin table (QEMU's
 //!   `virt` is PSCI) and no host test runs `start.S`.
 //! - The spin table's release page is mapped by the caller (the kernel's `map_device`, which

@@ -96,7 +96,9 @@ pub(crate) fn trap(conduit: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64
             // `start.rs`, behind `hal::cpu::start::start_secondary`) passes only `CPU_ON`
             // (`hal::cpu::smccc::is_cpu_on`), with the entry point `hal_ap_entry` (this
             // crate's code, its physical address) and the physical address of `hal`'s own
-            // record of a core it claimed once (written, cleaned to memory, before the call)
+            // record of a core it claimed once (the claim keyed by the core's number, which
+            // `attach` fixes for good; a core installed on a CPU is refused; written, cleaned
+            // to memory, before the call)
             // as the context: the firmware starts another CPU there, which runs only `hal`'s
             // entry on `hal`'s record and the stack `hal` owns; on this CPU the call returns a
             // status and touches no memory. Otherwise `call` reaches this trap only for an id

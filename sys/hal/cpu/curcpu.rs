@@ -142,6 +142,10 @@ pub struct CpuCore {
     hwid: AtomicU64,
     /// `ci_midr` (arm64): the CPU's model as its `cpu_identify` read it (0 before).
     midr: AtomicU64,
+    /// Not in the C: the core was attached ([`attach`]), set once by a compare-and-swap, so a
+    /// core has one number for good (its [`cpu_number`], and the key of `hal::cpu::start`'s
+    /// claim) whichever CPUs attach at once.
+    attached: AtomicBool,
 }
 
 impl CpuCore {
@@ -160,6 +164,7 @@ impl CpuCore {
             trampoline_vectors: AtomicUsize::new(0),
             hwid: AtomicU64::new(0),
             midr: AtomicU64::new(0),
+            attached: AtomicBool::new(false),
         }
     }
 
@@ -400,11 +405,23 @@ pub(crate) fn is_installed(core: &CpuCore) -> bool {
 
 /// Records `core` as CPU `number`'s (`cpu_attach`'s `ci->ci_cpuid = dev->dv_unit`): its
 /// [`cpu_number`] from now on, and the registry [`cores`] and [`by_number`] read. Panics for
-/// a number at or past [`MAXCPUS`] or attached twice.
+/// a number at or past [`MAXCPUS`], a number attached twice, or a core attached before (under
+/// any number: a core's number never changes, so `hal::cpu::start`'s claim, keyed by it,
+/// names one core for good, and `cpu_number()` is stable on a running CPU).
 pub fn attach(core: &'static CpuCore, number: usize) {
     if number >= MAXCPUS {
         crate::assert::hal_panic(format_args!(
             "cpu attach: number {number} is not below MAXCPUS {MAXCPUS}"
+        ));
+    }
+    if core
+        .attached
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        crate::assert::hal_panic(format_args!(
+            "cpu attach: the core of cpu{} attached again as cpu{number}",
+            core.number()
         ));
     }
     core.set_number(number);
@@ -645,6 +662,14 @@ mod tests {
         assert!(by_number(MAXCPUS - 1).is_some_and(|c| core::ptr::eq(c, core)));
         assert!(cores().any(|c| core::ptr::eq(c, core)));
         assert!(by_number(MAXCPUS).is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "attached again as cpu")]
+    fn a_core_is_attached_once() {
+        let a: &'static CpuCore = Box::leak(Box::new(CpuCore::new()));
+        attach(a, MAXCPUS - 3);
+        attach(a, MAXCPUS - 4);
     }
 
     #[test]

@@ -109,7 +109,7 @@ pub enum StartError {
     NotCpuOn,
     /// The core is not the registry's (`attach`) under its number.
     NotAttached,
-    /// The core is the running CPU's, or was started before.
+    /// The core is the running CPU's, installed on another CPU, or was started before.
     CoreInUse,
     /// The stack is pageable or smaller than the machine's `USPACE`.
     Stack,
@@ -134,7 +134,9 @@ struct ApSlot {
     _stack: KmBuf,
 }
 
-/// The claims, by CPU number: `Some` from the start (and for good once it succeeded).
+/// The claims, by CPU number: `Some` from the start (and for good once it succeeded). The
+/// number names one core for good: `attach` refuses a core attached before and a number
+/// attached before, so a claim cannot be moved to another number by renumbering its core.
 static AP_SLOTS: ReadMostly<[Option<ApSlot>; MAXCPUS]> = ReadMostly::new([const { None }; MAXCPUS]);
 
 /// Whether `how` may reach the firmware: a `CPU_ON` id, a release offset inside its mapping.
@@ -403,6 +405,27 @@ mod tests {
         .unwrap();
         assert_eq!(refused, (Err(StartError::CoreInUse), 0));
         assert!(landing(boot.word()).is_none(), "nothing claimed");
+    }
+
+    /// A started core cannot be renumbered and started again (the closing review of c1: the
+    /// claim is keyed by the core's number, which `attach` now fixes for good): the second
+    /// attach panics, the number stays, and a second start is refused.
+    #[test]
+    fn a_started_core_is_not_renumbered_and_started_again() {
+        set_firmware(Some(fake));
+        ANSWER.with(|a| a.set(0));
+        let core = core_at(188);
+        assert_eq!(start_secondary(0x188, psci(0x8400_0003), ap(core)), Ok(()));
+        let again = std::panic::catch_unwind(|| attach(core, 189));
+        assert!(again.is_err(), "a second attach of the core panics");
+        assert_eq!(core.number(), 188);
+        assert!(by_number(189).is_none());
+        assert_eq!(
+            start_secondary(0x189, psci(0x8400_0003), ap(core)),
+            Err(StartError::CoreInUse)
+        );
+        assert_eq!(seen().len(), 1, "one CPU_ON only");
+        set_firmware(None);
     }
 
     /// A PSCI 0.1 node's `cpu_on` is `CPU_ON`; its `cpu_suspend` is not.
