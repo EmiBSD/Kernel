@@ -336,7 +336,7 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
         --expect "sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >" \
         --expect "sd1 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >" \
         --expect "vio0 at virtio30: 1 queue, address 52:54:00:12:34:56" \
-        --expect ": rev 1, 16 byte fifo" --expect "pluart0: console" \
+        --expect "pluart0 at mainbus0: rev 1, 16 byte fifo" --reject "unported: pluart_fdt_attach" --expect "pluart0: console" \
         --expect "init: hello from user mode" --expect "init: argv and auxv ok" \
         --expect "init: demand-zero bss ok" --expect "init: ids and tcb ok" \
         --expect "init: fds ok" --expect "init: signals ok" --expect "init: EmiBSD 8.0" \

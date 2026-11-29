@@ -656,6 +656,7 @@ adds an operation the C's switch lacks.
 | `struct gpio_controller` (8 entries: `gc_config_pin` .. `gc_intr_barrier`, `dev/ofw/ofw_gpio.h`) | `dev/ofw/ofw_gpio.h` | `GpioController`, with its two users (`plgpio`, `gpiokeys`): no adapter, no bridge | N7.12 | not started (`bsd`'s `ofw_gpio.rs`, P25) |
 | `struct iommu_device` (`id_map`, `id_reserve`, `dev/ofw/ofw_misc.h`) | `dev/ofw/ofw_misc.h` | `Iommu`, with smmu and the kernel's DMA tag; `iommu_device_map` stays `bsd`'s legacy presenter's until then | N7.11 | not started (`bsd`'s `ofw_misc.rs`, P25) |
 | `struct pinctrl` (`pc_pinctrl` and its cookie, `dev/ofw/ofw_pinctrl.h`) | `dev/ofw/ofw_pinctrl.h` | not a trait: one function and its argument, with its first native reader (`pluart_fdt`) | N7.3c | done: `kernel::dev::ofw::ofw_pinctrl`'s `PinctrlFn` over the controller's counted cookie (`AnyArc`), no registrant yet; `bsd`'s copy deleted, gpiokeys imports it |
+| `struct clock_device` (`cd_enable`, `cd_get_frequency`, `cd_set_frequency`, `cd_set_parent`, `dev/ofw/ofw_clock.h`) | `dev/ofw/ofw_clock.h` | `ClockProvider`, with its first registrant (`clock_register`'s first ported caller) | - | not started: N7.3c reads the fixed clocks only (`kernel::dev::fdt::pluart_fdt`'s `clock_get_frequency`), a provider's phandle a visible `unported!` |
 
 Not traits: the per-architecture backends of `hal` (the pmaps, `bus_space`, `cpu_switch`) are
 `cfg`, one implementation per machine; only the host double needs a trait, and `MachineExec`,

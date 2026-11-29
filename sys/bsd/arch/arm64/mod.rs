@@ -373,12 +373,12 @@ impl Pmap for Machine {
     const DMA_CONSTRAINT: &'static UvmConstraintRange = &arm64::machdep::DMA_CONSTRAINT;
 
     /// `pmap_init`: the pools (`hal`); then, the bus space mapping through the kernel half
-    /// from here on, the console moves there before the boot glue's identity map in
-    /// `TTBR0_EL1` goes, and the lower half gets its translation registers. Last, the boot
-    /// CPU records that it runs on the kernel pmap.
+    /// from here on, the boot glue's identity map in `TTBR0_EL1` goes (the console lives in
+    /// the kernel half from `pmap_bootstrap` on, the kernel's pluart(4)), and the lower half
+    /// gets its translation registers. Last, the boot CPU records that it runs on the kernel
+    /// pmap.
     fn pmap_init_md() {
         hal::vm::pmap::init();
-        crate::dev::ic::pluart::pluartcn_remap();
         hal::arch::arm64::pmap::init_lower_half();
         // `curcpu()->ci_curpm = pmap_kernel()` (arm64 pmap.c:1409, in pmap_bootstrap once the
         // kernel's tables are live; LZ at the end of pmap_init, after TTBR0 moved to the

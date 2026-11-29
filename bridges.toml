@@ -324,11 +324,13 @@ paid_by = "N9"
 # and the side). Paid when the console and the device switch move (N7, decision 45's CharDevice).
 # N5.3: session_has_ttyvp left it (the kernel's Session::ttyvp, D-N5.2-9), and console_access
 # (TIOCCONS's namei, vn_lock and VOP_ACCESS(VREAD) are kernel::tty's own over kernel::fs).
+# N7.3c: no method is a driver's: console_tty, console_write and console_dev are dev/cons.c's
+# (the console table, N7.9b), stop is the device switch's d_stop (N8, U5); paid with the switch.
 # kernel::tty::TtyDevsw
 [[bridge]]
 trait = "TtyDevsw"
 for = ["sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs"]
-paid_by = "N7"
+paid_by = "N8"
 
 # bsd: the members of bsd's subsystems a process, thread, group and session carry (sigacts,
 # the descriptor tables, the kqueues, the timeouts, the unveil table, the klist and its mutex,

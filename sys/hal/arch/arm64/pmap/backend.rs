@@ -114,11 +114,12 @@
 //!   go through level 0.
 //! - `MAIR_EL1` indices 2, 3 and 4 are programmed by `pmap_bootstrap` around the boot loader's
 //!   0 and 1 (`include/pte.rs`, deviations); the C's `locore.S` writes the whole register.
-//! - `pmap_init`'s `TTBR0_EL1`/`TCR_EL1` switch is its own function, [`init_lower_half`]: the
-//!   console is remapped into the kernel half (`pluartcn_remap`, `bsd`'s, which needs
-//!   `pmap_initialized`) between the pools and the switch, since the boot glue's device map
-//!   lives in the lower half (the C's locore never had one there). It also resizes `T0SZ`
-//!   to `USER_SPACE_BITS`, as the C's.
+//! - `pmap_init`'s `TTBR0_EL1`/`TCR_EL1` switch is its own function, [`init_lower_half`],
+//!   which the boot glue calls after the pools: the boot glue's device map lives in the lower
+//!   half (the C's locore never had one there), and the early console does not use it (since
+//!   N7.3c the console is mapped in the kernel half from `pmap_bootstrap` on, by the kernel
+//!   map's token, as the C's `pmap_bootstrap_bs_map`). It also resizes `T0SZ` to
+//!   `USER_SPACE_BITS`, as the C's.
 //! - `vmmap` is the kernel virtual window below `virtual_avail` that `bus_space`'s
 //!   `generic_space_map` takes device mappings from ([`VMMAP`], [`VMMAP_SIZE`]), 1024 pages
 //!   where the C keeps one page (`pmap_bootstrap_bs_map`). Since N7.0 only the kernel map's
@@ -1596,8 +1597,8 @@ fn switch_space(pm: &Pmap, bits: u32) {
 /// `pmap_init`'s second half (see the deviations): now that we are in virtual address space we
 /// don't need the bootstrap mapping in `TTBR0_EL1` and can set the TCR to a more useful value:
 /// the lower half to the kernel's empty table, `T0SZ` for `USER_SPACE_BITS`, the ASID from
-/// `TTBR1_EL1` (`TCR_A1`), every TLB flushed. Called by the boot glue once the console was
-/// remapped into the kernel half, on the boot CPU.
+/// `TTBR1_EL1` (`TCR_A1`), every TLB flushed. Called by the boot glue after the pools, on the
+/// boot CPU (the console lives in the kernel half from `pmap_bootstrap` on).
 pub fn init_lower_half() {
     let pt0pa = KERNEL_PMAP.md.pt0pa();
     if pt0pa == 0 {
@@ -1606,8 +1607,8 @@ pub fn init_lower_half() {
     let set = (64 - u64::from(USER_SPACE_BITS)) | TCR_A1;
     // SAFETY: the kernel runs entirely in the upper half (`TTBR1_EL1`): the lower half goes to
     // the empty table (`pmap_bootstrap`'s zeroed page) and its walk is resized under it; the
-    // boot glue's device map there is no longer used (the console was remapped, the caller's
-    // order), and no Rust reference points into the lower half. `TCR_A1` takes the ASID from
+    // boot glue's device map there is no longer used (the console is mapped in the kernel
+    // half from `pmap_bootstrap` on), and no Rust reference points into the lower half. `TCR_A1` takes the ASID from
     // `TTBR1_EL1`, whose ASID field is the kernel's 0 here, so the kernel's translations do not
     // change; clearing `TCR_HPD` (a no-op under both boot loaders today, see the deviations)
     // makes the table descriptors' `PXNTable`/`UXNTable` count, which only take execution away

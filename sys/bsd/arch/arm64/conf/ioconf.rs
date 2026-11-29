@@ -88,13 +88,13 @@ use crate::dev::fdt::gpiokeys::{GPIOKEYS_CA, GPIOKEYS_CD};
 use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
 use crate::dev::fdt::pciecam::{PCIECAM_CA, PCIECAM_CD};
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
-use crate::dev::fdt::pluart_fdt::PLUART_FDT_CA;
+
 use crate::dev::fdt::simplefb::{SIMPLEFB_CA, SIMPLEFB_CD};
 use crate::dev::fdt::virtio_mmio::VIRTIO_MMIO_CA;
 use crate::dev::ic::ahci::AHCI_CD;
 use crate::dev::ic::mpi::MPI_CD;
 use crate::dev::ic::nvme::NVME_CD;
-use crate::dev::ic::pluart::PLUART_CD;
+use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ic::re::RE_CD;
 use crate::dev::ipmi::IPMI_CD;
 use crate::dev::mii::rgephy::{RGEPHY_CA, RGEPHY_CD};
@@ -478,9 +478,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     ),
-    // 6: pluart* at fdt?
+    // 6: pluart* at fdt? (the kernel's driver, N7.3c)
     Cfdata::new(
-        &PLUART_FDT_CA,
+        &CFATTACH_NATIVE,
         &PLUART_CD,
         0,
         FSTATE_STAR,
@@ -489,7 +489,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
+    )
+    .native(&PLUART),
     // 7: plrtc* at fdt? (the kernel's driver, N7.2b2a)
     Cfdata::new(
         &CFATTACH_NATIVE,

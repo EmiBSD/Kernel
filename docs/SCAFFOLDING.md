@@ -258,12 +258,12 @@ Locations are on `main` at the commit that last edited this file.
 |---|---|---|---|
 | The shim: `DiskSlot` (a `ReadMostly<Option<DiskRef>>` in each legacy softc) and LZ's function names over it (`disk_attach`, `disk_detach`, `disk_busy`, `disk_unbusy`, `disk_openpart`, `disk_closepart`, `disk_lookup`), with the slot's member reads (`openmask`, `label`, `label_store`, `geom`, `is_attached`); `disk_lookup(cd, unit, |dv| &xx_softc(dv).sc_dk)` takes the driver's softc accessor, so the strategy path's lookup is the slot's own disk being attached (O(1), lock-free) instead of a walk of `disklist` | `sys/sys/disk.rs` | The kernel's `Disk` holds locks that are not valid all zero, so the legacy softcs (zeroed by `config_make_softc`) hold a slot of its handle; the drivers keep their call sites | N7.4b (sd, cd), N7.7 (rd, vnd, softraid), N10 (wd, fd) |
 | `label_io`, `readdisklabel`, `writedisklabel` over a `DevTypeStrategy` | `sys/sys/disk.rs` | The legacy drivers' strategy routines take a `&'static Buf`: the closure lends the kernel's token (`lend`, `strat`, `biowait`, `token_of`) | with the drivers above |
-| `disk_gone` over `bdevsw`/`cdevsw` | `sys/sys/disk.rs` | The device switch is `bsd`'s (`Devsw`) | N7.3c |
-| `Disk::label_ptr`, `Disk::partition_ptr` | `sys/kernel/dev/disk.rs` | `DIOCGPART`'s `struct partinfo` (`bsd`'s, two raw pointers, 2 `unsafe`) points into the in-core label's words for vnd's `vndbdevsize` | N7.3c (`BlockDevice`) |
+| `disk_gone` over `bdevsw`/`cdevsw` | `sys/sys/disk.rs` | The device switch is `bsd`'s (`Devsw`) | N8 (the device switch, U5) |
+| `Disk::label_ptr`, `Disk::partition_ptr` | `sys/kernel/dev/disk.rs` | `DIOCGPART`'s `struct partinfo` (`bsd`'s, two raw pointers, 2 `unsafe`) points into the in-core label's words for vnd's `vndbdevsize` | N8 (`BlockDevice`, the device switch, U5) |
 | `softraid_hooks`, `softraid_hooks_off` (`map_root` and, N7.boot9, `quiesce` beside `attach`) | `sys/kernel/dev/disk.rs` | softraid(4) is `bsd`'s: `setroot` calls `sr_map_root`, and the kernel's `vfs_shutdown` `sr_quiesce`, through the registered `fn`s | N7.7 |
-| `ConfigGlue::nam2blk`, `swapdev`, `boothowto_or` (defaults: none, `NODEV`, nothing) | `sys/kernel/dev/autoconf.rs`, implemented by `sys/kern/subr_autoconf.rs` (`BsdConfigGlue`) | The machine's `nam2blk[]`, `conf.c`'s `swapdev` and `boothowto` are `bsd`'s: the root choice (`setroot`, `dk_mountroot`, `findblkmajor`) reads them through the glue | `swapdev` N7.3c (the device switch); `nam2blk`, `boothowto_or` N9 |
+| `ConfigGlue::nam2blk`, `swapdev`, `boothowto_or` (defaults: none, `NODEV`, nothing) | `sys/kernel/dev/autoconf.rs`, implemented by `sys/kern/subr_autoconf.rs` (`BsdConfigGlue`) | The machine's `nam2blk[]`, `conf.c`'s `swapdev` and `boothowto` are `bsd`'s: the root choice (`setroot`, `dk_mountroot`, `findblkmajor`) reads them through the glue | `swapdev` N8 (the device switch, U5); `nam2blk`, `boothowto_or` N9 |
 | `disk_attach_unit` | `sys/kernel/dev/disk.rs` | vnd(4)'s `struct device` is made by hand in `bsd` (no `cfdata`, no node in the kernel's tree): its disk attaches by name and unit | N7.7 (vnd) |
-| diskmap(4)'s five `cdevsw` entry points as concrete functions over `BsdProcGlue` | `sys/dev/diskmap.rs` | `cdevsw[90].d_ioctl` and `kern_pledge.rs`'s `DIOCMAP` arm compare one function's address; a generic's instances may differ between codegen units | N7.3c (the device switch) |
+| diskmap(4)'s five `cdevsw` entry points as concrete functions over `BsdProcGlue` | `sys/dev/diskmap.rs` | `cdevsw[90].d_ioctl` and `kern_pledge.rs`'s `DIOCMAP` arm compare one function's address; a generic's instances may differ between codegen units | N8 (the device switch, U5) |
 
 ## The device tree reader's legacy edge (N7.2b0)
 
@@ -337,6 +337,18 @@ Locations are on `main` at the commit that last edited this file.
 |---|---|---|---|
 | `hal::cpu::trap::DbCallToken` (its `call` and `peek`), and `bsd`'s `db_call_take` and `DB_CALL` that take and hold it | `sys/hal/cpu/trap.rs` (`DbCallToken`), `sys/bsd/ddb/db_command.rs` (`db_call_take`, `DB_CALL`), `sys/bsd/kern/hal_bridges.rs` (the take) | ddb is `bsd`'s, so its right to call an operator's address and to read any address is a take-once `hal` token its boot takes, which no `forbid` crate can hold; the C's ddb calls and reads directly | N9, with ddb (`sys/hal/mem/trust.rs`: the token goes when the debugger moves into `hal`) |
 | `hal::cpu::trap::DbCallToken::call` and `peek` have no amd64 arm (no method under `x86_64` with `target_os = "none"`) | `sys/hal/cpu/trap.rs` (`DbCallToken`) | Decision 44: nothing of amd64 is written before N10; amd64's ddb `call` (`sys/bsd/ddb/db_command.rs`'s `db_fncall`) does not build until then | N10 (amd64's trampoline beside arm64's `hal_db_call`) |
+
+## pluart's legacy edge (N7.3c)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The shim: `PLUART_CD` (the name `cfdata[]`'s two `pluart*` rows print), the switch's entry names `pluartopen` .. `pluarttty` over the kernel's with `PLUART` (`TtyUio` as the pty's), `PLUARTDEV` (`cdev_tty_init(3, ..)`), `PLUARTCONS` and its three `fn(Dev)` routines, `pluartcnprobe`/`pluartcninit`, `pluart_init_cons` (`fdt_find_cons`, the kernel's `pluartcnattach`, com's major, `set_cn_tab`, `cn_dev`, `cdevsw_set`: the KLUDGE) | `sys/bsd/dev/ic/pluart.rs` | The device switch (`machine/conf.rs`), the console table (`dev/cons.rs`) and `consinit`'s `fdt_find_cons` (machdep) are `bsd`'s | the `consdev` and `cn_tab` with the console table (N7.9b), the switch's row (N8), `fdt_find_cons` with machdep (N9) |
+| `static PLUART: PluartDriver<BsdProcGlue>` and row 6's `Cfdata::native(&PLUART)` with the stub name `PLUART_CD` | `sys/bsd/dev/ic/pluart.rs`, `sys/bsd/arch/arm64/conf/ioconf.rs` | `cfdata[]` is `bsd`'s | N9.1 |
+| `PluartDriver<G>`, `Pluart<G>` and the entry points generic over `ProcGlue` | `sys/kernel/dev/ic/pluart.rs` | The kernel's tty is generic over the glue (`Tty<G>`, `Thread<G>`), whose one instance is `bsd`'s | N8, with the tty's glue |
+| `PortRef<G>` and its `TypeId` compares (one per interrupt in `IntrHandler::Shared`, one per soft interrupt run with its handle's clone and drop) | `sys/kernel/dev/ic/pluart.rs` (`port_of`) | The interrupt, the soft interrupt and the timeouts name the port back by its type (no `void *` in the kernel) | N12 (with P3's `IntrHandler::Shared` row) |
+| `pluart_acpi`'s `sc_port`, its interrupt trampoline (`pluart_acpi_intr`, 1 `unsafe`) and its units in `PLUART_CD`'s legacy table beside the FDT row's | `sys/bsd/dev/acpi/pluart_acpi.rs` | acpi(4) and its attach arguments are `bsd`'s | N7.11 |
+| `hal::cons::Console::attached_unit`, `bsd`'s `BsdCons::attached_unit` (the row by `pluartopen`'s address) | `sys/hal/cons.rs`, `sys/bsd/kern/hal_bridges.rs` | `cn_tab` and the switch are `bsd`'s | N7.9b |
+| `hal::cpu::trap::Debugger::console_break`, `bsd`'s `DdbDebugger::console_break` (`DB_CONSOLE`, the machine's `db_enter`) | `sys/hal/cpu/trap.rs`, `sys/bsd/arch/arm64/arm64/db_interface.rs` | ddb and `db_console` are `bsd`'s | N9 |
 
 ## Arriving
 

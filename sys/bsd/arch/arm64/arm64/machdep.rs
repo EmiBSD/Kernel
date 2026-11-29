@@ -82,7 +82,7 @@
 //!   general register here (`arm64/exception.rs`, deviations).
 //! - `consinit` runs `pluart_init_cons` only: the other `*_init_cons` are drivers for hardware
 //!   QEMU does not have (`deferred-driver`). The console's receive interrupt is
-//!   `pluart_fdt_attach`'s since M8 (`pluart* at fdt?`).
+//!   `pluart_fdt_attach`'s since M8 (`pluart* at fdt?`, the kernel's since N7.3c).
 //! - The UEFI system table and memory map reach `initarm` through `BootInfo` (`getbootinfo`
 //!   reads efiboot's `openbsd,uefi-*` properties in `/chosen`); the system table's address,
 //!   a local in C, is not kept (efi(4) reads `/chosen` itself, as the C's), and the
@@ -150,7 +150,10 @@
 //! - N7.3c: `consinit` moved from before the memory setup to after `pmap_growkernel`, the
 //!   C's place (`machdep.c`'s `initarm` calls it between `pmap_bootstrap` and
 //!   `pmap_growkernel`; LZ's memory load and bootstrap run in the other order, see the
-//!   deviations). A `panic` before it reaches the message buffer only, as in the C.
+//!   deviations): the kernel's pluart(4) maps the console with the kernel map's token there
+//!   (`pmap_bootstrap_bs_map`'s place) and nothing remaps it at `pmap_init` (LZ's
+//!   `pluartcn_remap` is gone). A `panic` before it reaches the message buffer only, as in
+//!   the C.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -182,8 +185,8 @@ use crate::arch::arm64::include::pte::{
 use crate::arch::arm64::include::reg::Fpreg;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
-use crate::dev::fdt::pluart_fdt::pluart_init_cons;
 use crate::dev::fdt::simplefb::simplefb_init_cons;
+use crate::dev::ic::pluart::pluart_init_cons;
 use crate::dev::ofw::fdt::fdt_node_property_int;
 use crate::dev::ofw::fdt::{
     FdtHead, FdtNode, FdtReg, fdt_child_node, fdt_find_node, fdt_get_reg, fdt_get_size, fdt_init,
@@ -1339,7 +1342,7 @@ pub fn consinit() {
 
     // amluart, cduart, com_fdt, exuart, imxuart, mvuart and qcuart consoles: hardware QEMU
     // virt does not have (deferred drivers).
-    pluart_init_cons();
+    let _ = pluart_init_cons();
     // The frame buffer is the console only when /chosen's stdout-path names it; QEMU's
     // names the PL011, so this returns at once and the display attaches as a plain one.
     simplefb_init_cons(&ARM64_BS_TAG);
