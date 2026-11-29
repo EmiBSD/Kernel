@@ -470,7 +470,8 @@ paid_by = "N8"
 # if_rtrequest_dummy) and output (if_output, the kernel's if_output_ml; a default that panics,
 # the C's NULL), which LegacyNetDriver answers from the table since N6.3b2 (the route lent for
 # the call through sys/net/route.rs's as_static). Paid when the drivers move (N7: NetDevice,
-# decision 45).
+# decision 45). N7.3b: the first native hardware implementer, vio(4)'s VioCore
+# (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer.
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"
@@ -628,9 +629,11 @@ paid_by = "N8"
 
 # bsd: a driver's two media callbacks (ifm_change_cb, ifm_stat_cb), implemented by bsd's
 # LegacyMedia (sys/net/if_media.rs: one leaked M_DEVBUF box per ifmedia_init over the driver's
-# two functions: vio, em, vmx, pcn, dc, dp8390/rtl80x9, fxp, re) and handed to the kernel by
-# ifmedia_init (N6.3a2, D-N6.3a-11). A value the kernel receives, a row while bsd implements
-# it (decision 39). Paid when the drivers move (N7: their NetDevice answers both).
+# two functions: em, vmx, pcn, dc, dp8390/rtl80x9, fxp, re; vio's until N7.3b) and handed to
+# the kernel by ifmedia_init (N6.3a2, D-N6.3a-11). A value the kernel receives, a row while bsd
+# implements it (decision 39). N7.3b: vio(4)'s VioCore is the first native implementer outside
+# the tests (kernel::dev::pv::if_vio). Paid when the drivers move (N7: their NetDevice answers
+# both).
 # kernel::net::if_media::MediaCallbacks
 [[bridge]]
 trait = "MediaCallbacks"
@@ -669,7 +672,8 @@ paid_by = "N7"
 # mainbus and simplebus (kernel::dev::arm64), named by cfdata[] rows 0 and 12 (Cfdata::native).
 # N7.2b2a: psci(4) (kernel::dev::fdt::psci, row 29), efi(4) (kernel::dev::arm64::efi_machdep,
 # row 8). N7.3a: viornd(4) (kernel::dev::pv::viornd, row 71), the first child of a legacy bus,
-# and viomb(4) (kernel::dev::pv::viomb, row 70).
+# and viomb(4) (kernel::dev::pv::viomb, row 70). N7.3b: vio(4) (kernel::dev::pv::if_vio,
+# row 4).
 # kernel::dev::device::DriverOps
 [[bridge]]
 trait = "DriverOps"
@@ -685,7 +689,7 @@ paid_by = "N7"
 # kernel::dev::pv::virtio::VirtioTransport
 [[bridge]]
 trait = "VirtioTransport"
-for = ["sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/pv/viornd.rs", "sys/kernel/dev/pv/viomb.rs"]
+for = ["sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/pv/viornd.rs", "sys/kernel/dev/pv/viomb.rs", "sys/kernel/dev/pv/if_vio.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMemory for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3a): a legacy
@@ -698,6 +702,28 @@ paid_by = "N7"
 [[bridge]]
 trait = "DmaMemory"
 for = ["sys/hal/dev/dma.rs"]
+paid_by = "N7"
+
+# bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy
+# transport's sc_dmat, its map half: bus_dmamap_create of the tag, each map a LegacyMap. The
+# kernel's MbufMap (sys/kernel/dev/bus_dma.rs) makes its map through it (vio's packets). The
+# row goes with the last legacy tag a kernel driver takes (N7.3d's mainbus tag, pci N7.5,
+# the SMMU's N7.11b), when a tag of the kernel's implements it.
+# kernel::dev::bus_dma::DmaTag
+[[bridge]]
+trait = "DmaTag"
+for = ["sys/kernel/dev/bus_dma.rs"]
+paid_by = "N7"
+
+# bsd: `impl DmaMap for LegacyMap` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy tag's
+# map, each method one call of bus_dmamap_load_mbuf, bus_dmamap_unload, bus_dmamap_sync (the
+# loaded segments copied out), its drop bus_dmamap_destroy. The load is a legacy unsafe fn
+# whose contract (the chain kept until the unload) the kernel's MbufMap keeps by owning the
+# chain (Owner). The row goes with DmaTag's.
+# kernel::dev::bus_dma::DmaMap
+[[bridge]]
+trait = "DmaMap"
+for = ["sys/kernel/dev/bus_dma.rs"]
 paid_by = "N7"
 
 # bsd: `impl UkcTables for UkcIoconf` in sys/machine/autoconf.rs, handed to user_config by

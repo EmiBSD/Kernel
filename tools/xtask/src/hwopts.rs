@@ -700,10 +700,11 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The extra properties of amd64's user-network NIC (`vio0`): with `--vio-mq`, `mq=on`, so
-/// the device offers `VIRTIO_NET_F_MQ` and vio(4) takes its multiqueue path (an intrmap and
-/// one MSI-X vector per queue pair, the configuration and control vectors apart). QEMU's
-/// user network has one queue pair, so the device reports one.
+/// The extra properties of the user network's PCI NIC (`vio0`: amd64's, and arm64's on
+/// `--acpi` since N7.3b): with `--vio-mq`, `mq=on`, so the device offers `VIRTIO_NET_F_MQ`
+/// and vio(4) takes its multiqueue path (an intrmap and one MSI-X vector per queue pair, the
+/// configuration and control vectors apart). QEMU's user network has one queue pair, so the
+/// device reports one. arm64's `virtio-net-device` (virtio_mmio, one interrupt) has none.
 pub(crate) fn vio0_props() -> &'static str {
     if VIO_MQ.get().is_some() { ",mq=on" } else { "" }
 }
@@ -730,8 +731,8 @@ pub(crate) fn virtio_pci_props() -> &'static str {
 }
 
 /// The `-device` argument of the NIC on QEMU's user network (netdev `n0`, `props` its MAC
-/// when there is one): vio0, a `virtio-net-pci` on amd64 (with `--vio-mq`'s properties) and a
-/// `virtio-net-device` on arm64, or the `--nic` model.
+/// when there is one): vio0, a `virtio-net-pci` on amd64 and on arm64's `--acpi` (with
+/// `--vio-mq`'s properties) and a `virtio-net-device` on arm64, or the `--nic` model.
 pub(crate) fn user_nic(arch: Arch, props: &str) -> String {
     user_nic_arg(NIC.get().map(String::as_str), arch, props)
 }
@@ -750,7 +751,7 @@ fn user_nic_arg(nic: Option<&str>, arch: Arch, props: &str) -> String {
             vio0_props(),
             virtio_pci_props()
         ),
-        (None, Arch::Arm64) if acpi() => format!("virtio-net-pci,netdev=n0{props}"),
+        (None, Arch::Arm64) if acpi() => format!("virtio-net-pci,netdev=n0{props}{}", vio0_props()),
         (None, Arch::Arm64) => format!("virtio-net-device,netdev=n0{props}"),
     }
 }

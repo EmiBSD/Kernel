@@ -708,6 +708,10 @@ impl BusDma for Machine {
     ) -> Option<Paddr> {
         (t._dmamem_mmap)(t, segs, off, prot, flags)
     }
+
+    fn bus_dma_tag_coherent(t: Self::DmaTag) -> bool {
+        t._flags & bus::BUS_DMA_COHERENT != 0
+    }
 }
 
 impl PciMachdep for Machine {

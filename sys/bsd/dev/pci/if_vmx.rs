@@ -107,6 +107,9 @@ use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use hal::mem::malloc::MBox;
+use kernel::dev::intrmap::{Intrmap, intrmap_create};
+
 use crate::dev::pci::if_vmxreg::*;
 use crate::dev::pci::pci::{pci_intr_msix_count, pci_matchbyid};
 use crate::dev::pci::pci_map::{pci_mapreg_map, pci_mapreg_type};
@@ -114,9 +117,9 @@ use crate::dev::pci::pcidevs::{PCI_PRODUCT_VMWARE_NET_3, PCI_VENDOR_VMWARE};
 use crate::dev::pci::pcireg::{PciProductId, PciVendorId};
 use crate::dev::pci::pcivar::{PciAttachArgs, PciMatchid};
 use crate::kassert;
-use crate::kern::kern_intrmap::{Intrmap, intrmap_count, intrmap_cpu, intrmap_create};
 use crate::kern::kern_lock::{mtx_enter, mtx_enter_try, mtx_init, mtx_leave};
 use crate::kern::kern_malloc::{free, malloc, mallocarray};
+use crate::kern::kern_sched::cpu_info_by_number;
 use crate::kern::kern_timeout::{timeout_add, timeout_del, timeout_set};
 use crate::kern::subr_prf::{Str, panic, printf, snprintf};
 use crate::kern::uipc_mbuf::m_removehdr;
@@ -922,13 +925,18 @@ pub fn vmxnet3_attach(_parent: Option<&Device>, self_: &Device, aux: *mut c_void
             if msix != 0 {
                 isr = vmxnet3_intr_event;
                 let im = intrmap_create(
-                    &sc.sc_dev,
+                    sc.sc_dev.dv_unit.get() as u32,
                     msix as u32,
                     VMX_MAX_QUEUES.min(IF_MAX_VECTORS) as u32,
                     crate::sys::intrmap::INTRMAP_POWEROF2,
                 );
+                // The C's `struct intrmap *`, never destroyed (vmx has no detach): the
+                // kernel's map in a leaked `M_DEVBUF` block, so the softc's cell can hold it.
+                let Some(im) = MBox::new(M_DEVBUF, M_WAITOK, im).map(MBox::leak) else {
+                    panic(format_args!("vmx: no memory for the interrupt map"));
+                };
                 sc.sc_intrmap.set(Some(im));
-                sc.sc_nqueues.set(intrmap_count(im) as i32);
+                sc.sc_nqueues.set(im.count() as i32);
             }
         }
     }
@@ -995,7 +1003,7 @@ pub fn vmxnet3_attach(_parent: Option<&Device>, self_: &Device, aux: *mut c_void
                 pa.pa_pc,
                 ih,
                 IPL_NET | IPL_MPSAFE,
-                Some(intrmap_cpu(im, i as u32)),
+                cpu_info_by_number(im.cpu(i as u32)),
                 vmxnet3_intr_queue,
                 ptr::from_ref(q).cast_mut().cast(),
                 vmx_intr_name(&name),

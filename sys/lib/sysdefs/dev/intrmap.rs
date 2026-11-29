@@ -34,7 +34,7 @@
 
 /* <CODE> */
 //! `<sys/intrmap.h>`: spreading a device's interrupts (its rings) over the CPUs. The
-//! functions and the opaque `struct intrmap` live in `kern/kern_intrmap.rs`.
+//! functions and the opaque `struct intrmap` live in the kernel (`kernel::dev::intrmap`, N7.3b).
 //!
 //! Upstream: sys/sys/intrmap.h @ 3ce1f3f79392
 

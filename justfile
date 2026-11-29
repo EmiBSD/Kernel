@@ -2218,8 +2218,12 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
 # acpi0 there: acpimcfg maps the ECAM window, acpipci0 the PCI host bridge (`_CRS` windows, MSI
 # through the GICv2m frame), pluart0 at acpi0 becomes the console by the SPCR, and the root is
 # found on the PCI disk by its DUID. The root login sees `ncpu` CPUs and pings the host through
-# vio0 (virtio-net-pci, MSI-X). arm64 only: amd64 boots on ACPI in every smoke already. Part of
-# `smoke`.
+# vio0 (virtio-net-pci, MSI-X). arm64 only: amd64 boots on ACPI in every smoke already. N7.3b:
+# a second boot with `--vio-mq` (`mq=on`): the device offers VIRTIO_NET_F_MQ, so vio(4) takes
+# its multiqueue path (intrmap, the configuration, control and queue pair vectors it
+# establishes itself: virtio_pci prints `msix`, not `msix per-VQ`); QEMU's user network has
+# one pair, so the line still says `1 queue`, and the pair count goes over the control queue
+# before the root pings the host. Part of `smoke`.
 smoke-acpi: (build-arm64 "--features qemu") efiboot-arm64 efiboot-images-arm64
     @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
         { echo "smoke-acpi: no arm64 makefs or staged root; run just userland first"; exit 1; }
@@ -2247,6 +2251,16 @@ smoke-acpi: (build-arm64 "--features qemu") efiboot-arm64 efiboot-images-arm64
         --expect "selftest: ping 10.0.2.2: echo reply received" \
         --expect "rc: multi-user" --expect "(tty00)" --expect "login:" --expect "hw.ncpu={{ncpu}}" \
         --expect "/dev/sd0a on / type ffs (local)" \
+        --expect "1 packets transmitted, 1 packets received, 0.0% packet loss"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-manual --acpi --vio-mq \
+        --until-seen \
+        --send-after 'boot> ' --send 'boot\n' \
+        {{disk_login}} \
+        --send-after '# ' --send 'ping -c 1 10.0.2.2\n' \
+        --expect "pci0 at acpipci0" \
+        --expect "vio0 at virtio1: 1 queue, address 52:54:00:12:34:56" --expect "virtio1: msix" \
+        --reject "virtio1: msix per-VQ" --reject "ctrl queue timeout" \
+        --expect "rc: multi-user" --expect "login:" \
         --expect "1 packets transmitted, 1 packets received, 0.0% packet loss"
 
 # M16f: agintc(4), the GICv3 (arch/arm64/dev/agintc.c), on `virt,gic-version=3` (`--gic 3`,

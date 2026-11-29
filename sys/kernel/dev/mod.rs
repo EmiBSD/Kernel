@@ -20,11 +20,13 @@
 //! Devices (N7, docs/ROADMAP.md): the device tree, autoconfiguration and the driver
 //! interface (`subr_autoconf.c`, `<sys/device.h>`, N7.1a); the interrupt handler and arm64's
 //! interrupt core (N7.2a1); the drivers follow from N7.2 (the device tree's `dev/fdt`: psci(4) and
-//! plrtc(4), N7.2b2a); the virtio core and its children (`dev/pv`, N7.3a).
+//! plrtc(4), N7.2b2a); the virtio core and its children (`dev/pv`, N7.3a); intrmap(9) and
+//! `bus_dma(9)`'s map half (N7.3b).
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
 pub mod autoconf;
+pub mod bus_dma;
 pub mod clock_subr;
 pub mod device;
 pub mod disk;
@@ -36,6 +38,7 @@ pub mod fdt;
 #[cfg(target_arch = "aarch64")]
 pub mod ic;
 pub mod intr;
+pub mod intrmap;
 pub mod ofw;
 pub mod pv;
 pub mod sensors;
