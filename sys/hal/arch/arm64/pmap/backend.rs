@@ -116,10 +116,14 @@
 //!   0 and 1 (`include/pte.rs`, deviations); the C's `locore.S` writes the whole register.
 //! - `pmap_init`'s `TTBR0_EL1`/`TCR_EL1` switch is its own function, [`init_lower_half`],
 //!   which the boot glue calls after the pools: the boot glue's device map lives in the lower
-//!   half (the C's locore never had one there), and the early console does not use it (since
-//!   N7.3c the console is mapped in the kernel half from `pmap_bootstrap` on, by the kernel
-//!   map's token, as the C's `pmap_bootstrap_bs_map`). It also resizes `T0SZ` to
-//!   `USER_SPACE_BITS`, as the C's.
+//!   half (the C's locore never had one there). The serial console no longer uses it (since
+//!   N7.3c it is mapped in the kernel half from `pmap_bootstrap` on, by the kernel map's
+//!   token, as the C's `pmap_bootstrap_bs_map`), but `bsd`'s early frame buffer console still
+//!   does: `simplefb_init_cons` maps through `generic_space_map`'s identity branch
+//!   (`sys/bsd/arch/arm64/arm64/bus_space.rs`) when `/chosen`'s `stdout-path` names the
+//!   frame buffer (never on QEMU's `virt`, whose path names the PL011), and nothing remaps it
+//!   here: its owner is N7.9a (simplefb). It also resizes `T0SZ` to `USER_SPACE_BITS`, as the
+//!   C's.
 //! - `vmmap` is the kernel virtual window below `virtual_avail` that `bus_space`'s
 //!   `generic_space_map` takes device mappings from ([`VMMAP`], [`VMMAP_SIZE`]), 1024 pages
 //!   where the C keeps one page (`pmap_bootstrap_bs_map`). Since N7.0 only the kernel map's
@@ -1598,7 +1602,9 @@ fn switch_space(pm: &Pmap, bits: u32) {
 /// don't need the bootstrap mapping in `TTBR0_EL1` and can set the TCR to a more useful value:
 /// the lower half to the kernel's empty table, `T0SZ` for `USER_SPACE_BITS`, the ASID from
 /// `TTBR1_EL1` (`TCR_A1`), every TLB flushed. Called by the boot glue after the pools, on the
-/// boot CPU (the console lives in the kernel half from `pmap_bootstrap` on).
+/// boot CPU. The serial console lives in the kernel half from `pmap_bootstrap` on; an early
+/// frame buffer console of `bsd`'s (`simplefb_init_cons`, N7.9a) mapped through the lower
+/// half's device map is not moved (the deviations).
 pub fn init_lower_half() {
     let pt0pa = KERNEL_PMAP.md.pt0pa();
     if pt0pa == 0 {
@@ -1606,14 +1612,17 @@ pub fn init_lower_half() {
     }
     let set = (64 - u64::from(USER_SPACE_BITS)) | TCR_A1;
     // SAFETY: the kernel runs entirely in the upper half (`TTBR1_EL1`): the lower half goes to
-    // the empty table (`pmap_bootstrap`'s zeroed page) and its walk is resized under it; the
-    // boot glue's device map there is no longer used (the console is mapped in the kernel
-    // half from `pmap_bootstrap` on), and no Rust reference points into the lower half. `TCR_A1` takes the ASID from
-    // `TTBR1_EL1`, whose ASID field is the kernel's 0 here, so the kernel's translations do not
-    // change; clearing `TCR_HPD` (a no-op under both boot loaders today, see the deviations)
-    // makes the table descriptors' `PXNTable`/`UXNTable` count, which only take execution away
-    // from the direct map and `kernel_map`, where nothing executes, and the kernel's tables
-    // carry no `APTable`. The TLB is flushed right after. Memory is a clobber.
+    // the empty table (`pmap_bootstrap`'s zeroed page) and its walk is resized under it. No
+    // Rust reference points into the lower half: the only users of the boot glue's device map
+    // there are device-register addresses, the serial console's no longer (mapped in the
+    // kernel half from `pmap_bootstrap` on) and, when `stdout-path` names the frame buffer,
+    // `bsd`'s early `simplefb_init_cons` (N7.9a), whose volatile accesses through that address
+    // would then take a translation fault (a panic), not reach other memory. `TCR_A1` takes
+    // the ASID from `TTBR1_EL1`, whose ASID field is the kernel's 0 here, so the kernel's
+    // translations do not change; clearing `TCR_HPD` (a no-op under both boot loaders today,
+    // see the deviations) makes the table descriptors' `PXNTable`/`UXNTable` count, which only
+    // take execution away from the direct map and `kernel_map`, where nothing executes, and
+    // the kernel's tables carry no `APTable`. The TLB is flushed right after. Memory is a clobber.
     unsafe {
         core::arch::asm!(
             "msr ttbr0_el1, {pt0}",
