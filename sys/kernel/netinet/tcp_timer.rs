@@ -1295,12 +1295,9 @@ mod tests {
 
         use crate::netinet::tcp_fsm::TCPS_SYN_SENT;
 
-        // The wheel is the process's: the tests that tick it serialise on timeout's lock and
-        // kevent's, both taken before the net tests' memory, as theirs are.
+        // The wheel is the process's: the tests that tick it serialise on timeout's lock,
+        // taken before the net tests' memory, as theirs is.
         let _t = crate::time::timeout::tests::LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _e = crate::file::event::tests::WHEEL
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::time::timeout::startup(100, 10_000, 10_000_000);

@@ -4534,12 +4534,13 @@ pub(crate) mod tests {
         assert_eq!(p.fd().fd_nuserevents.load(Ordering::SeqCst), 0);
     }
 
-    /// Serialises the tests that drive the timeout wheel (one wheel per process); TCP's
-    /// wheel test (`kernel::netinet::tcp_timer`) takes it too, after `timeout`'s own.
-    pub(crate) static WHEEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+    /// The timeout wheel (one per process) for a test that ticks it: `timeout`'s tests' lock,
+    /// which every test that moves the wheel's clock takes. A lock of kqueue's own let these
+    /// ticks run `timeout`'s tests' timeouts early, beside them.
     fn wheel() -> std::sync::MutexGuard<'static, ()> {
-        let g = WHEEL.lock().unwrap_or_else(|e| e.into_inner());
+        let g = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::time::timeout::startup(100, 10_000, 10_000_000);
         g
     }

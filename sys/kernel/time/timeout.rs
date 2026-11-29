@@ -387,7 +387,7 @@ impl Timeout {
         let mut g = WHEEL.lock();
         if self.flags.load(Ordering::Relaxed) & TIMEOUT_ONQUEUE != 0 {
             PinRing::<ToList>::remove(&mut g, self);
-            g.stat.tos_pending -= 1;
+            g.stat.bump(|s| s.tos_pending -= 1);
         }
         let st = self.st.get_mut(&mut g);
         st.func = func.map(Func::Raw);
@@ -426,15 +426,15 @@ impl Timeout {
                 ring(&QUEUES.new).insert_tail(&mut g, self);
             }
             self.flags.store(f, Ordering::Relaxed);
-            g.stat.tos_readded += 1;
+            g.stat.bump(|s| s.tos_readded += 1);
             false
         } else {
             self.flags.store(f | TIMEOUT_ONQUEUE, Ordering::Relaxed);
             ring(&QUEUES.new).insert_tail(&mut g, self);
-            g.stat.tos_pending += 1;
+            g.stat.bump(|s| s.tos_pending += 1);
             true
         };
-        g.stat.tos_added += 1;
+        g.stat.bump(|s| s.tos_added += 1);
         ret
     }
 
@@ -504,15 +504,15 @@ impl Timeout {
                 ring(&QUEUES.new).insert_tail(&mut g, self);
             }
             self.flags.store(f, Ordering::Relaxed);
-            g.stat.tos_readded += 1;
+            g.stat.bump(|s| s.tos_readded += 1);
             false
         } else {
             self.flags.store(f | TIMEOUT_ONQUEUE, Ordering::Relaxed);
             ring(&QUEUES.new).insert_tail(&mut g, self);
-            g.stat.tos_pending += 1;
+            g.stat.bump(|s| s.tos_pending += 1);
             true
         };
-        g.stat.tos_added += 1;
+        g.stat.bump(|s| s.tos_added += 1);
         ret
     }
 
@@ -522,17 +522,15 @@ impl Timeout {
         let mut f = self.flags.load(Ordering::Relaxed);
         let ret = if f & TIMEOUT_ONQUEUE != 0 {
             PinRing::<ToList>::remove(&mut g, self);
-            g.stat.tos_pending -= 1;
+            g.stat.bump(|s| s.tos_pending -= 1);
             f &= !TIMEOUT_ONQUEUE;
-            g.stat.tos_cancelled += 1;
+            g.stat.bump(|s| s.tos_cancelled += 1);
             true
         } else {
             false
         };
         self.flags.store(f & !TIMEOUT_TRIGGERED, Ordering::Relaxed);
-        g.stat.tos_deleted += 1;
-        #[cfg(test)]
-        DELETED_HERE.with(|n| n.set(n.get() + 1));
+        g.stat.bump(|s| s.tos_deleted += 1);
         ret
     }
 
@@ -580,7 +578,7 @@ impl Timeout {
             Ordering::Relaxed,
         );
         ring(ctx.todo()).insert_head(&mut g, barrier);
-        g.stat.tos_pending += 1;
+        g.stat.bump(|s| s.tos_pending += 1);
         drop(g);
 
         // We know the relevant timeout context was running something and now also has the
@@ -715,6 +713,29 @@ impl Timeoutstat {
             self.tos_softclocks,
             self.tos_thread_wakeups,
         ]
+    }
+
+    /// The counters moved by `f`, under the wheel's lock (the caller's `&mut`): every change
+    /// of `tostat` goes through here. In the host tests the change is also added to the
+    /// running thread's own record, [`HERE`]: the wheel's counters are the process's, moved
+    /// by every test that adds, deletes or runs a timeout beside the one that reads them, so
+    /// a test asserts on what its own thread's calls counted. Outside the tests this is `f`.
+    #[inline]
+    fn bump(&mut self, f: impl FnOnce(&mut Self)) {
+        #[cfg(test)]
+        let before = self.as_array();
+        f(self);
+        #[cfg(test)]
+        {
+            let after = self.as_array();
+            HERE.with(|h| {
+                let mut here = h.get();
+                for ((d, a), b) in here.iter_mut().zip(after).zip(before) {
+                    *d = d.wrapping_add(a.wrapping_sub(b).cast_signed());
+                }
+                h.set(here);
+            });
+        }
     }
 }
 
@@ -1057,7 +1078,7 @@ fn run_first(
         return (g, false);
     };
     q.remove_first();
-    q.data_mut().stat.tos_pending -= 1;
+    q.data_mut().stat.bump(|s| s.tos_pending -= 1);
     (run_taken(g, ctx, call, addr), true)
 }
 
@@ -1170,21 +1191,21 @@ pub fn softclock() {
         }) else {
             break;
         };
-        bumps.apply(&mut todo.data_mut().stat);
+        todo.data_mut().stat.bump(|s| bumps.apply(s));
         match (dest, run) {
             (Dest::Queue(q), _) => {
                 todo.move_first(ring(q));
             }
             (Dest::Run, Some((call, addr))) => {
                 todo.remove_first();
-                g.stat.tos_pending -= 1;
+                g.stat.bump(|s| s.tos_pending -= 1);
                 g = run_taken(g, Ctx::Si, call, addr);
-                g.stat.tos_run_softclock += 1;
+                g.stat.bump(|s| s.tos_run_softclock += 1);
             }
             (Dest::Run, None) => {}
         }
     }
-    g.stat.tos_softclocks += 1;
+    g.stat.bump(|s| s.tos_softclocks += 1);
     let needsproc = !QUEUES.proc_q.is_empty(&g);
     let need_proc_mp = !QUEUES.proc_mp.is_empty(&g);
     drop(g);
@@ -1221,14 +1242,14 @@ fn softclock_thread_run(ctx: Ctx) -> ! {
         let _ = hal::sync::sleep::sleep_finish(INFSLP, empty);
 
         let mut g = WHEEL.lock();
-        g.stat.tos_thread_wakeups += 1;
+        g.stat.bump(|s| s.tos_thread_wakeups += 1);
         loop {
             let (ng, ran) = run_first(g, ctx);
             g = ng;
             if !ran {
                 break;
             }
-            g.stat.tos_run_thread += 1;
+            g.stat.bump(|s| s.tos_run_thread += 1);
         }
         drop(g);
     }
@@ -1297,9 +1318,11 @@ const _: () = {
 
 #[cfg(test)]
 std::thread_local! {
-    /// The `timeout_del`s the running host test thread made (a test's own count, which the
-    /// wheel's `tos_deleted`, shared by the tests that run beside it, is not).
-    static DELETED_HERE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// What the running host test thread's calls added to `tostat`, counter by counter in the
+    /// C's order ([`Timeoutstat::bump`], wrapping: a thread that runs another test's timeout
+    /// takes one off `tos_pending` it never added). A test's own counts, which the wheel's,
+    /// moved by every test that uses a timeout beside it, are not.
+    static HERE: core::cell::Cell<[i64; 12]> = const { core::cell::Cell::new([0; 12]) };
 }
 
 /// Test hooks: one hardclock's worth of wheel work (`ticks++`, the update, the soft
@@ -1338,7 +1361,8 @@ pub fn timeout_test_reset() {
         {
             b.remove_first();
             let st = b.data_mut();
-            st.stat.tos_pending = st.stat.tos_pending.saturating_sub(1);
+            st.stat
+                .bump(|s| s.tos_pending = s.tos_pending.saturating_sub(1));
         }
     }
 }
@@ -1356,10 +1380,14 @@ pub fn wheel_is_empty() -> bool {
 
 /// Test hook: the `TIMEOUT_PROC | TIMEOUT_MPSAFE` thread started once per process (the tests
 /// that need a thread to run a timeout; the non-MP one stays down so `TIMEOUT_PROC` timeouts
-/// stay queued for the tests that look at them).
+/// stay queued for the tests that look at them). The thread is made through the test doubles'
+/// thread operations, registered first (`testutil::install`, once per process): a caller that
+/// is the process's first to need them (TCP's wheel test run alone) otherwise panicked in
+/// `kthread_create`, and the once already spent left every later test without the thread.
 #[cfg(any(test, feature = "doubles"))]
 pub fn start_mp_thread_for_tests() {
     static ONCE: OnceStatic<()> = OnceStatic::new();
+    crate::testutil::install();
     if ONCE.set(()).is_ok() && thread::create(b"softclockmp", Start::SoftclockMp).is_err() {
         kpanic(format_args!("kthread_create softclock_thread_mp"));
     }
@@ -1370,8 +1398,12 @@ pub fn start_mp_thread_for_tests() {
 #[cfg(test)]
 pub(crate) mod tests {
     // The wheel is driven by hand: `ticks` and `hardclock_update` (`tick_once`), the soft
-    // interrupt by calling `softclock`, as LZ's tests did. The wheel is global: the tests
-    // serialise on `LOCK` and leave nothing pending.
+    // interrupt by calling `softclock`, as LZ's tests did. The wheel is global: every test of
+    // the crate that moves its clock serialises on `LOCK`, and these leave nothing pending.
+    // The tests of thirty other modules (nfs, TCP, IPv6, kqueue, ...) add and delete timeouts
+    // beside them without it, so the counters are asserted on this thread's own changes
+    // (`here`, `since`) or against what the queues hold, read under the wheel's lock
+    // (`pending_and_queued`), never as the process's totals.
 
     use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
     use std::sync::{Mutex as StdMutex, MutexGuard};
@@ -1381,8 +1413,9 @@ pub(crate) mod tests {
     use crate::testutil;
     use crate::time::clock::TimespecExt;
 
-    /// Serialises the tests that drive the wheel (and `kernel::time::tc`'s clock step, which moves
-    /// it).
+    /// Serialises the tests that move the wheel's clock (`tick_once`, `adjust_ticks`): these,
+    /// kqueue's and TCP's timer tests (`kernel::file::event`, `kernel::netinet::tcp_timer`),
+    /// and `kernel::time::tc`'s clock step, which moves it.
     pub(crate) static LOCK: StdMutex<()> = StdMutex::new(());
 
     static FIRED: AtomicU32 = AtomicU32::new(0);
@@ -1405,9 +1438,37 @@ pub(crate) mod tests {
         pin_static(t)
     }
 
-    /// `tos_pending`, the fifth counter.
-    fn pending_count() -> u64 {
-        stats()[4]
+    /// What this thread's calls have counted so far ([`HERE`]), in the C's order.
+    fn here() -> [i64; 12] {
+        HERE.with(core::cell::Cell::get)
+    }
+
+    /// What this thread's calls counted since `before` (a [`here`]).
+    fn since(before: [i64; 12]) -> [i64; 12] {
+        let now = here();
+        core::array::from_fn(|i| now[i].wrapping_sub(before[i]))
+    }
+
+    /// `tos_pending` beside the number of timeouts on the wheel's queues, both read in one
+    /// hold of its lock. Every queue change and its count are made under that lock together,
+    /// so the two are equal whatever the tests beside this one add, delete or run.
+    fn pending_and_queued() -> (u64, u64) {
+        let g = WHEEL.lock();
+        let queued: usize = QUEUES
+            .wheel
+            .iter()
+            .chain(QUEUES.wheel_kc.iter())
+            .chain([&QUEUES.new, &QUEUES.todo, &QUEUES.proc_q, &QUEUES.proc_mp])
+            .map(|q| q.iter(&g).count())
+            .sum();
+        (g.stat.tos_pending, u64::try_from(queued).unwrap())
+    }
+
+    /// `tos_pending` counts exactly what the wheel's queues hold.
+    #[track_caller]
+    fn assert_pending_is_queued() {
+        let (pending, queued) = pending_and_queued();
+        assert_eq!(pending, queued, "tos_pending against the queued timeouts");
     }
 
     #[test]
@@ -1439,8 +1500,9 @@ pub(crate) mod tests {
         let _g = setup();
         static TO: Timeout = Timeout::new(fire, ptr::null_mut());
         let to = pinned(&TO);
-        let before = pending_count();
+        let before = here();
         assert!(to.add(10));
+        assert_eq!(since(before)[4], 1, "counted pending");
         to.set(
             Some(fire),
             ptr::without_provenance_mut(9),
@@ -1452,12 +1514,54 @@ pub(crate) mod tests {
         assert_ne!(TO.flags.load(Ordering::Relaxed) & TIMEOUT_PROC, 0);
         assert!(to.del(), "deleted: it was pending");
         assert!(!TO.entry.is_linked());
-        assert_eq!(pending_count(), before);
+        assert_eq!(since(before)[4], 0, "no longer counted pending");
+        assert_pending_is_queued();
         // Added again (the list's "on a list already" would panic here had the set lost
         // TIMEOUT_ONQUEUE), then left as it was.
         assert!(to.add(10));
         assert!(to.del());
         to.set(Some(fire), ptr::null_mut(), KCLOCK_NONE, 0);
+    }
+
+    #[test]
+    fn tos_pending_counts_what_the_queues_hold() {
+        // The counter's arithmetic on each path that queues a timeout or takes one off,
+        // checked against the queues after every step, and against this thread's own count
+        // where no tick intervenes (a tick may run another test's timeout here).
+        let _g = setup();
+        static TO: Timeout = Timeout::new(fire, ptr::null_mut());
+        static PROC: Timeout = Timeout::unset();
+        let to = pinned(&TO);
+        assert_pending_is_queued();
+        let before = here();
+        assert!(to.add(5));
+        assert_eq!(since(before)[4], 1, "queued on new");
+        assert_pending_is_queued();
+        assert!(!to.add(2), "moved earlier");
+        assert_eq!(since(before)[4], 1, "still one");
+        assert_pending_is_queued();
+        tick_once();
+        assert!(to.pending(), "bucketed");
+        assert_pending_is_queued();
+        let before = here();
+        to.set_fresh(Some(fire), ptr::null_mut(), KCLOCK_NONE, 0);
+        assert_eq!(since(before)[4], -1, "taken back");
+        assert_pending_is_queued();
+        assert!(to.add(0));
+        tick_once();
+        assert_eq!(FIRED.load(Ordering::Relaxed), 1, "run by softclock");
+        assert!(!to.pending());
+        assert_pending_is_queued();
+        let p = pinned(&PROC);
+        p.set(Some(fire), ptr::null_mut(), KCLOCK_NONE, TIMEOUT_PROC);
+        assert!(p.add(0));
+        tick_once();
+        assert!(p.pending(), "on the softclock thread's queue");
+        assert_pending_is_queued();
+        let before = here();
+        assert!(p.del());
+        assert_eq!(since(before)[4], -1);
+        assert_pending_is_queued();
     }
 
     #[test]
@@ -1484,19 +1588,21 @@ pub(crate) mod tests {
         static TO: Timeout = Timeout::new(fire, ptr::null_mut());
         let to = pinned(&TO);
         assert!(to.add(50));
-        let before = stats();
+        let before = here();
         to.set_fresh(Some(fire), ptr::without_provenance_mut(3), KCLOCK_NONE, 0);
-        let after = stats();
+        let counted = since(before);
         assert!(!to.pending());
         assert!(!TO.entry.is_linked());
         assert_eq!(to.time(), 0);
-        assert_eq!(after[4], before[4] - 1, "no longer queued");
+        assert_eq!(counted[4], -1, "no longer queued");
         for i in [0, 1, 2, 5, 6] {
-            assert_eq!(after[i], before[i], "counter {i} untouched");
+            assert_eq!(counted[i], 0, "counter {i} untouched");
         }
+        assert_pending_is_queued();
         // A fresh one again: idle, nothing changes.
+        let after = here();
         to.set_fresh(Some(fire), ptr::null_mut(), KCLOCK_NONE, 0);
-        assert_eq!(stats(), after);
+        assert_eq!(since(after), [0; 12]);
     }
 
     #[test]
@@ -1504,10 +1610,12 @@ pub(crate) mod tests {
         let _g = setup();
         static TO: Timeout = Timeout::new(fire, ptr::null_mut());
         let to = pinned(&TO);
-        let before = pending_count();
+        let before = here();
         assert!(to.add(100));
-        assert_eq!(pending_count(), before + 1);
+        assert_eq!(since(before)[4], 1);
+        assert_pending_is_queued();
         assert!(to.del());
+        assert_eq!(since(before)[4], 0);
         tick_once();
         assert_eq!(FIRED.load(Ordering::Relaxed), 0);
         assert!(to.add(100));
@@ -1516,7 +1624,11 @@ pub(crate) mod tests {
         tick_once();
         tick_once();
         assert_eq!(FIRED.load(Ordering::Relaxed), 1);
-        assert_eq!(pending_count(), before);
+        // Run, so off its queue and no longer counted. (These ticks may also run what
+        // another test left due, on this thread: its own count is no measure here.)
+        assert!(!to.pending());
+        assert!(!TO.entry.is_linked());
+        assert_pending_is_queued();
     }
 
     #[test]
@@ -1616,34 +1728,46 @@ pub(crate) mod tests {
         let _g = setup();
         static TO: Timeout = Timeout::new(fire, ptr::null_mut());
         let to = pinned(&TO);
-        let s0 = stats();
+        let g0 = stats();
+        let s0 = here();
         assert!(to.add(10));
         assert!(!to.add(20));
         assert!(to.del());
-        let s1 = stats();
-        // added, cancelled, deleted, late, pending, readded.
-        assert_eq!(s1[0] - s0[0], 2);
-        assert_eq!(s1[1] - s0[1], 1);
-        assert_eq!(s1[2] - s0[2], 1);
-        assert_eq!(s1[4], s0[4]);
-        assert_eq!(s1[5] - s0[5], 1);
+        let d = since(s0);
+        let g1 = stats();
+        // added, cancelled, deleted, late, pending, readded: what this thread's calls counted.
+        assert_eq!(d[0], 2);
+        assert_eq!(d[1], 1);
+        assert_eq!(d[2], 1);
+        assert_eq!(d[4], 0);
+        assert_eq!(d[5], 1);
+        // `stats()` reads the wheel's counters, in the same order: the tests beside this one
+        // only add to these four.
+        for i in [0, 1, 2, 5] {
+            assert!(
+                g1[i] - g0[i] >= d[i].unsigned_abs(),
+                "counter {i} in stats()"
+            );
+        }
+        let s1 = here();
         tick_once();
         // softclocks.
-        assert_eq!(stats()[10] - s1[10], 1);
+        assert_eq!(since(s1)[10], 1);
     }
 
     #[test]
     fn a_pinned_stack_timeout_is_deleted_when_dropped() {
         let _g = setup();
-        let before = stats();
+        let before = here();
         {
             let to = core::pin::pin!(Timeout::new(fire, ptr::null_mut()));
             assert!(to.as_ref().add(5));
             assert!(to.pending());
         }
-        let after = stats();
-        assert_eq!(after[4], before[4], "no longer pending");
-        assert_eq!(after[1] - before[1], 1, "cancelled by its drop");
+        let counted = since(before);
+        assert_eq!(counted[4], 0, "no longer pending");
+        assert_eq!(counted[1], 1, "cancelled by its drop");
+        assert_pending_is_queued();
         for _ in 0..10 {
             tick_once();
         }
@@ -1675,12 +1799,9 @@ pub(crate) mod tests {
         // The waiter's own deletions (its barrier node's drop): `tos_deleted` is the wheel's,
         // which the other host tests running beside this one move.
         let waiter = std::thread::spawn(|| {
-            let before = DELETED_HERE.with(core::cell::Cell::get);
+            let before = here();
             TO.barrier();
-            (
-                RELEASE.load(Ordering::SeqCst),
-                DELETED_HERE.with(core::cell::Cell::get) - before,
-            )
+            (RELEASE.load(Ordering::SeqCst), since(before)[2])
         });
         std::thread::sleep(Duration::from_millis(50));
         assert!(!waiter.is_finished(), "the barrier returned while it ran");
