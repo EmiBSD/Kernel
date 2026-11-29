@@ -1,0 +1,618 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Copyright (c) 2003-2004 Opsycon AB Sweden.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! `bus_dma(9)`'s map half in the kernel: a map a driver loads with its own memory for the
+//! device ([`DmaMap`], the streaming entries of `struct machine_bus_dma_tag`: `_dmamap_create`,
+//! `_dmamap_load_mbuf`, `_dmamap_unload`, `_dmamap_sync`, `_dmamap_destroy`), the tag that
+//! makes one ([`DmaTag`]), and [`MbufMap`], a map that owns the packet it loaded.
+//!
+//! Upstream: sys/arch/arm64/include/bus.h @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/include/bus.rs@e8249449d905
+//!
+//! The memory half of the tag (`_dmamem_alloc_range` .. `_dmamem_free`) is
+//! `hal::dev::dma::DmaMemory`, whose block holds no Rust object. A packet's cluster is one
+//! (`kernel::net::mbuf`'s `ClusterBox`), so a loaded packet is never a `DmaBuf`: the map owns
+//! the chain instead. A [`Dir::FromDevice`] load hands nothing back until it is unloaded, so no
+//! reference to bytes the device may write can be made while it may write them, and the
+//! cluster cannot go back to its pool under the device; a [`Dir::ToDevice`] load lends the
+//! packet ([`MbufMap::lent`]: the device only reads, and a write needs `&mut`). What the
+//! device is told (the segments) is protocol, kept by that ownership; nothing here proves
+//! what a device does.
+//!
+//! The entries come with their first users: `load_mbuf` with vio(4) (N7.3b); `_dmamap_load`
+//! with vioblk's `xs->data` (N7.4c), `load_uio`, `load_raw` and `_dmamem_mmap` with theirs. A
+//! tag of the kernel's is the second implementer (N7.3d's mainbus tag, or N7.4c); until then
+//! every tag is `bsd`'s (`dev/pv/virtio_native.rs`, a `bridges.toml` row), whose load is a
+//! legacy `unsafe fn` behind this safe trait: the chain allocated until the unload is
+//! [`DmaMap`]'s documented contract (the trust boundary of decision 30's kind), which only
+//! [`MbufMap`] can call ([`Owner`]) and which it keeps by owning the chain.
+//!
+//! ## Deviations
+//! - A map's segments are copied out of the tag's map into the caller's array at the load
+//!   (`dm_segs`, `dm_nsegs`, `dm_mapsize` as [`MbufMap`]'s own members): one copy of at most
+//!   `nsegments` segments a load while the tag is `bsd`'s, none once it is the kernel's.
+//! - Stricter than the C: a tag whose load answers more segments than the map has, a segment
+//!   longer than `maxsegsz`, or lengths that do not sum to the packet's is `panic(9)` (the
+//!   kernel would tell the device memory it does not own), as `DmaBuf::alloc` checks its
+//!   provider; a second load of a loaded map is `panic(9)` (the C overwrites the map); a
+//!   loaded map dropped is a driver bug: it is not unloaded, the packet and the map are
+//!   forgotten (memory a device may still write is never reused) and the first such drop
+//!   says so.
+//!
+//! ## Redesign
+//! - LZ's `struct bus_dmamap` was the tag's own record, a `&'static` the driver kept beside
+//!   the mbuf it loaded (two parallel arrays in the driver, `viq_rxdmamaps` and
+//!   `viq_rxmbufs`), loaded and destroyed by `unsafe fn`s whose contract was the driver's to
+//!   keep; here a map is a `Box<dyn DmaMap>` its tag made, inside an [`MbufMap`] that holds
+//!   the loaded chain (the C's `viq_*mbufs[i]`) and hands it back at the unload, the map's
+//!   drop being `_dmamap_destroy`.
+
+use alloc::boxed::Box;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use hal::dev::dma::{DmaSeg, DmaSync};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray};
+use sysdefs::base::errno::Errno;
+
+use crate::assert::kpanic;
+use crate::base::prf::printf;
+use crate::dev::device::M_DEVBUF;
+use crate::net::mbuf::{Mbuf, MbufBox};
+
+/// `bus_dmamap_create`'s arguments, the flags named (`DmaReq`'s rule).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the flags mirror the C's BUS_DMA_* bits, one field each, as bus_dmamap_create takes them"
+)]
+pub struct MapReq {
+    /// `size`: the largest transfer the map loads.
+    pub size: usize,
+    /// `nsegments`: the most segments a load may use.
+    pub nsegments: usize,
+    /// `maxsegsz`: the longest segment.
+    pub maxsegsz: usize,
+    /// `boundary`: a power of two no segment crosses (0: none).
+    pub boundary: usize,
+    /// `BUS_DMA_NOWAIT`: fail rather than sleep for memory.
+    pub nowait: bool,
+    /// `BUS_DMA_ALLOCNOW`: what a bounce needs taken now.
+    pub allocnow: bool,
+    /// `BUS_DMA_64BIT`: the device reaches every address (no bounce for high memory).
+    pub dma64: bool,
+}
+
+/// A load's direction, the flag `bus_dmamap_load_mbuf` takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    /// `BUS_DMA_WRITE`: the device reads the memory (a transmit).
+    ToDevice,
+    /// `BUS_DMA_READ`: the device writes the memory (a receive).
+    FromDevice,
+}
+
+/// The proof that the caller of [`DmaMap::load_mbuf`] is an [`MbufMap`], which keeps the
+/// chain allocated and unchanged until it unloads; no other module can make one.
+pub struct Owner(());
+
+/// `bus_dmamap_t`: a map a tag made (the C's `struct bus_dmamap` with its tag's functions).
+/// Its drop is `_dmamap_destroy`.
+pub trait DmaMap: Send {
+    /// `_dmamap_load_mbuf(t, map, m, flags)`: the packet `m` loaded for a transfer `dir`
+    /// (`BUS_DMA_NOWAIT` with `nowait`); its segments written to `segs` (at least the map's
+    /// `nsegments` long), their count the answer (`dm_nsegs`). `EINVAL` when the packet is
+    /// longer than the map, `EFBIG` when it needs more segments, the map empty after an
+    /// error. The contract: the chain stays allocated and its data unchanged until
+    /// [`DmaMap::unload`] (`by` shows the caller keeps it).
+    fn load_mbuf(
+        &mut self,
+        by: &Owner,
+        m: &Mbuf,
+        dir: Dir,
+        nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno>;
+
+    /// `_dmamap_unload`: the map no longer describes a transfer.
+    fn unload(&mut self);
+
+    /// `_dmamap_sync(t, map, off, len, ops)`: `[off, off + len)` of the loaded memory made
+    /// consistent for `ops` (the cache operations and the bounce copies: the tag's whole
+    /// function).
+    fn sync(&self, off: usize, len: usize, ops: DmaSync);
+}
+
+/// `bus_dma_tag_t`, its map half: what makes a [`DmaMap`].
+pub trait DmaTag: Sync + 'static {
+    /// `_dmamap_create(t, size, nsegments, maxsegsz, boundary, flags, &map)`.
+    fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno>;
+}
+
+/// What an [`MbufMap`] holds.
+enum Held {
+    /// Nothing loaded (`viq_*mbufs[i] == NULL`).
+    Empty,
+    /// A receive: the device may write the chain; nothing is lent until the unload.
+    FromDevice(MbufBox),
+    /// A transmit: the device reads the chain, which is lent ([`MbufMap::lent`]).
+    ToDevice(MbufBox),
+}
+
+/// A map and the packet loaded in it: the C's `bus_dmamap_t` beside its `struct mbuf *` (the
+/// parallel arrays of a driver's ring), the packet owned by the map while it is loaded.
+pub struct MbufMap {
+    /// The tag's map (`_dmamap_destroy` at its drop).
+    map: Box<dyn DmaMap>,
+    /// `dm_segs`, `nsegments` long.
+    segs: MArray<DmaSeg>,
+    /// `dm_nsegs`.
+    nsegs: usize,
+    /// `dm_mapsize`.
+    mapsize: usize,
+    /// `maxsegsz`, to check the tag's answer.
+    maxsegsz: usize,
+    /// The loaded packet.
+    held: Held,
+}
+
+/// The first drop of a loaded map has said so (once for the kernel's life).
+static DROPPED_LOADED: AtomicBool = AtomicBool::new(false);
+
+impl MbufMap {
+    /// `bus_dmamap_create(tag, ..)`: an empty map for packets of up to `req.size` bytes in up
+    /// to `req.nsegments` segments; the tag's error, or `ENOMEM` for the segment array.
+    pub fn create(tag: &dyn DmaTag, req: &MapReq) -> Result<MbufMap, Errno> {
+        let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
+        let segs = MArray::new(M_DEVBUF, flags, req.nsegments, |_| DmaSeg::default())
+            .ok_or(Errno::ENOMEM)?;
+        let map = tag.map_create(req)?;
+        Ok(MbufMap {
+            map,
+            segs,
+            nsegs: 0,
+            mapsize: 0,
+            maxsegsz: req.maxsegsz,
+            held: Held::Empty,
+        })
+    }
+
+    /// `bus_dmamap_load_mbuf(t, map, m, (dir) | (nowait ? BUS_DMA_NOWAIT : 0))`: the packet
+    /// `m` loaded and kept until [`MbufMap::unload`]; the tag's error with the packet back
+    /// (`EFBIG`: the caller may defragment it and load again). `panic(9)` when the map is
+    /// loaded already or the tag's answer is not the packet's (the module's deviations).
+    #[allow(
+        clippy::result_large_err,
+        reason = "a packet the tag refused goes back to the caller whole, as the C's stays the caller's"
+    )]
+    pub fn load(&mut self, m: MbufBox, dir: Dir, nowait: bool) -> Result<(), (MbufBox, Errno)> {
+        if !matches!(self.held, Held::Empty) {
+            kpanic(format_args!("bus_dmamap_load_mbuf: the map is loaded"));
+        }
+        let n = match self
+            .map
+            .load_mbuf(&Owner(()), &m, dir, nowait, &mut self.segs)
+        {
+            Ok(n) => n,
+            Err(e) => return Err((m, e)),
+        };
+        let len = usize::try_from(m.m_pkthdr().len.get()).unwrap_or(usize::MAX);
+        let segs = self.segs.get(..n).unwrap_or_default();
+        let sum: usize = segs.iter().map(|s| s.len).sum();
+        if n == 0 || segs.len() != n || segs.iter().any(|s| s.len > self.maxsegsz) || sum != len {
+            kpanic(format_args!(
+                "bus_dmamap_load_mbuf: the tag gave {n} segments of {sum} bytes for {len}"
+            ));
+        }
+        self.nsegs = n;
+        self.mapsize = len;
+        self.held = match dir {
+            Dir::ToDevice => Held::ToDevice(m),
+            Dir::FromDevice => Held::FromDevice(m),
+        };
+        Ok(())
+    }
+
+    /// The map holds a packet (`viq_*mbufs[i] != NULL`).
+    pub fn is_loaded(&self) -> bool {
+        !matches!(self.held, Held::Empty)
+    }
+
+    /// `dm_segs[0 .. dm_nsegs]`: what the device is told.
+    pub fn segs(&self) -> &[DmaSeg] {
+        self.segs.get(..self.nsegs).unwrap_or_default()
+    }
+
+    /// `dm_mapsize`.
+    pub fn mapsize(&self) -> usize {
+        self.mapsize
+    }
+
+    /// The packet of a [`Dir::ToDevice`] load (the device only reads it): `bpf_mtap`'s after
+    /// the commit. `None` for a receive or an empty map.
+    pub fn lent(&self) -> Option<&Mbuf> {
+        match &self.held {
+            Held::ToDevice(m) => Some(m),
+            Held::FromDevice(_) | Held::Empty => None,
+        }
+    }
+
+    /// `bus_dmamap_sync(t, map, 0, map->dm_mapsize, ops)`.
+    pub fn sync(&self, ops: DmaSync) {
+        self.map.sync(0, self.mapsize, ops);
+    }
+
+    /// `bus_dmamap_unload`, and the packet back (`None`: nothing was loaded).
+    pub fn unload(&mut self) -> Option<MbufBox> {
+        let held = core::mem::replace(&mut self.held, Held::Empty);
+        let m = match held {
+            Held::Empty => return None,
+            Held::FromDevice(m) | Held::ToDevice(m) => m,
+        };
+        self.map.unload();
+        self.nsegs = 0;
+        self.mapsize = 0;
+        Some(m)
+    }
+}
+
+impl Drop for MbufMap {
+    /// `_dmamap_destroy` of an empty map; a loaded one is forgotten with its packet (the
+    /// module's deviations).
+    fn drop(&mut self) {
+        let held = core::mem::replace(&mut self.held, Held::Empty);
+        if let Held::FromDevice(m) | Held::ToDevice(m) = held {
+            core::mem::forget(m);
+            core::mem::forget(core::mem::replace(&mut self.map, Box::new(Forgotten)));
+            if !DROPPED_LOADED.swap(true, Ordering::Relaxed) {
+                printf(format_args!(
+                    "bus_dma: a loaded map dropped; its packet and map are kept\n"
+                ));
+            }
+        }
+    }
+}
+
+/// What a loaded [`MbufMap`]'s drop leaves in place of the map it forgets (a box of a
+/// zero-sized type allocates nothing); never called.
+struct Forgotten;
+
+impl DmaMap for Forgotten {
+    fn load_mbuf(
+        &mut self,
+        _by: &Owner,
+        _m: &Mbuf,
+        _dir: Dir,
+        _nowait: bool,
+        _segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
+    fn unload(&mut self) {}
+    fn sync(&self, _off: usize, _len: usize, _ops: DmaSync) {}
+}
+
+/// Host tests and benches: a tag whose maps load a chain as one segment per page of each
+/// mbuf's data (the data's own addresses as the bus's), counting what is asked; `fail`
+/// refuses that many creates with `ENOMEM`, `lie` makes the next load answer one byte more
+/// than the packet.
+#[cfg(any(test, feature = "doubles"))]
+pub struct FakeDmaTag {
+    /// Maps made.
+    pub creates: core::sync::atomic::AtomicUsize,
+    /// Maps dropped.
+    pub destroys: core::sync::atomic::AtomicUsize,
+    /// Loads that succeeded.
+    pub loads: core::sync::atomic::AtomicUsize,
+    /// Unloads.
+    pub unloads: core::sync::atomic::AtomicUsize,
+    /// Syncs, with their operations' `|`.
+    pub syncs: core::sync::atomic::AtomicUsize,
+    /// Creates still to refuse.
+    pub fail: core::sync::atomic::AtomicUsize,
+    /// The next load answers a byte too many.
+    pub lie: AtomicBool,
+}
+
+#[cfg(any(test, feature = "doubles"))]
+impl FakeDmaTag {
+    /// A tag, leaked (maps hold it for good).
+    pub fn make() -> &'static FakeDmaTag {
+        use core::sync::atomic::AtomicUsize;
+        Box::leak(Box::new(FakeDmaTag {
+            creates: AtomicUsize::new(0),
+            destroys: AtomicUsize::new(0),
+            loads: AtomicUsize::new(0),
+            unloads: AtomicUsize::new(0),
+            syncs: AtomicUsize::new(0),
+            fail: AtomicUsize::new(0),
+            lie: AtomicBool::new(false),
+        }))
+    }
+}
+
+#[cfg(any(test, feature = "doubles"))]
+impl DmaTag for &'static FakeDmaTag {
+    fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno> {
+        let dec = |n: usize| n.checked_sub(1);
+        if self
+            .fail
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, dec)
+            .is_ok()
+        {
+            return Err(Errno::ENOMEM);
+        }
+        self.creates.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(FakeMap {
+            tag: self,
+            req: *req,
+        }))
+    }
+}
+
+/// A [`FakeDmaTag`]'s map.
+#[cfg(any(test, feature = "doubles"))]
+struct FakeMap {
+    /// Its tag, for the counts.
+    tag: &'static FakeDmaTag,
+    /// What it was made for.
+    req: MapReq,
+}
+
+#[cfg(any(test, feature = "doubles"))]
+impl DmaMap for FakeMap {
+    fn load_mbuf(
+        &mut self,
+        _by: &Owner,
+        m: &Mbuf,
+        _dir: Dir,
+        _nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        use sysdefs::base::param::PAGE_SIZE;
+
+        let len = usize::try_from(m.m_pkthdr().len.get()).unwrap_or(usize::MAX);
+        if len > self.req.size {
+            return Err(Errno::EINVAL);
+        }
+        let mut n = 0;
+        let mut cur = Some(m);
+        while let Some(b) = cur {
+            let data = b.data();
+            let mut addr = data.as_ptr().addr();
+            let mut left = data.len();
+            while left > 0 {
+                let piece = left
+                    .min(PAGE_SIZE - addr % PAGE_SIZE)
+                    .min(self.req.maxsegsz);
+                let Some(seg) = segs.get_mut(n) else {
+                    return Err(Errno::EFBIG);
+                };
+                *seg = DmaSeg {
+                    addr: addr as u64,
+                    len: piece,
+                };
+                n += 1;
+                addr += piece;
+                left -= piece;
+            }
+            cur = b.m_next().get();
+        }
+        if n > self.req.nsegments {
+            return Err(Errno::EFBIG);
+        }
+        if self.tag.lie.swap(false, Ordering::Relaxed)
+            && let Some(seg) = segs.first_mut()
+        {
+            seg.len += 1;
+        }
+        self.tag.loads.fetch_add(1, Ordering::Relaxed);
+        Ok(n)
+    }
+
+    fn unload(&mut self) {
+        self.tag.unloads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn sync(&self, _off: usize, _len: usize, _ops: DmaSync) {
+        self.tag.syncs.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(any(test, feature = "doubles"))]
+impl Drop for FakeMap {
+    fn drop(&mut self) {
+        self.tag.destroys.fetch_add(1, Ordering::Relaxed);
+    }
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    // Host tests of the map that owns its packet, over FakeDmaTag: a receive lends nothing
+    // and its unload gives the same packet back; a transmit lends it; EFBIG and EINVAL give
+    // the packet back; a second load panics; a lying tag panics; a loaded map dropped is
+    // forgotten with its packet (the tag never sees the destroy) and says so once.
+
+    use std::{assert, assert_eq};
+
+    use super::*;
+    use crate::net::mbuf::tests::setup;
+    use crate::net::mbuf::{M_DONTWAIT, MCLBYTES, MChainBuilder, MT_DATA, m_clget_hdr, m_get};
+    use crate::testutil;
+
+    /// A map of `nsegs` segments of up to a page, for packets of up to `size` bytes.
+    fn map(tag: &'static FakeDmaTag, size: usize, nsegs: usize) -> MbufMap {
+        let req = MapReq {
+            size,
+            nsegments: nsegs,
+            maxsegsz: 4096,
+            nowait: true,
+            dma64: true,
+            ..MapReq::default()
+        };
+        MbufMap::create(&tag, &req).unwrap_or_else(|e| std::panic!("create: {e:?}"))
+    }
+
+    /// A cluster packet of `len` bytes.
+    fn packet(len: u32) -> MbufBox {
+        let m =
+            m_clget_hdr(M_DONTWAIT, MCLBYTES as u32).unwrap_or_else(|| std::panic!("no cluster"));
+        m.m_len().set(len);
+        m.m_pkthdr().len.set(len as i32);
+        m
+    }
+
+    #[test]
+    fn a_receive_lends_nothing_and_unload_gives_the_packet_back() {
+        let _g = setup();
+        let tag = FakeDmaTag::make();
+        let mut map = map(tag, MCLBYTES, 2);
+        let m = packet(MCLBYTES as u32);
+        let addr = m.data().as_ptr().addr();
+        assert!(map.load(m, Dir::FromDevice, true).is_ok());
+        assert!(map.is_loaded());
+        assert!(map.lent().is_none());
+        assert_eq!(map.mapsize(), MCLBYTES);
+        assert_eq!(map.segs().iter().map(|s| s.len).sum::<usize>(), MCLBYTES);
+        assert_eq!(map.segs()[0].addr, addr as u64);
+        map.sync(DmaSync::PREREAD);
+        assert_eq!(tag.syncs.load(Ordering::Relaxed), 1);
+        let back = map.unload().unwrap_or_else(|| std::panic!("nothing back"));
+        assert_eq!(back.data().as_ptr().addr(), addr);
+        assert!(!map.is_loaded());
+        assert!(map.segs().is_empty());
+        assert!(map.unload().is_none());
+        assert_eq!(tag.unloads.load(Ordering::Relaxed), 1);
+        drop(map);
+        assert_eq!(tag.destroys.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_transmit_lends_its_packet() {
+        let _g = setup();
+        let tag = FakeDmaTag::make();
+        let mut map = map(tag, MCLBYTES, 4);
+        assert!(map.load(packet(60), Dir::ToDevice, true).is_ok());
+        assert_eq!(map.lent().map(|m| m.data().len()), Some(60));
+        assert_eq!(map.segs().len(), 1);
+        assert!(map.unload().is_some());
+        assert!(map.lent().is_none());
+    }
+
+    #[test]
+    fn efbig_and_einval_give_the_packet_back() {
+        let _g = setup();
+        let tag = FakeDmaTag::make();
+        // A two-mbuf chain on one segment.
+        let mut one = map(tag, MCLBYTES * 2, 1);
+        let m = packet(100);
+        m.m_pkthdr().len.set(110);
+        let n = m_get(M_DONTWAIT, MT_DATA).unwrap_or_else(|| std::panic!("no mbuf"));
+        n.m_len().set(10);
+        let mut chain = MChainBuilder::new();
+        chain.push(m);
+        chain.push(n);
+        let m = chain.into_head().unwrap_or_else(|| std::panic!("no chain"));
+        let m = match one.load(m, Dir::ToDevice, true) {
+            Err((m, Errno::EFBIG)) => m,
+            other => std::panic!("not EFBIG: {:?}", other.err().map(|e| e.1)),
+        };
+        assert!(!one.is_loaded());
+        // Longer than the map.
+        let mut small = map(tag, 64, 4);
+        match small.load(m, Dir::ToDevice, true) {
+            Err((m, Errno::EINVAL)) => assert_eq!(m.m_pkthdr().len.get(), 110),
+            other => std::panic!("not EINVAL: {:?}", other.err().map(|e| e.1)),
+        }
+        assert_eq!(tag.loads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the map is loaded")]
+    fn a_second_load_panics() {
+        let _g = setup();
+        let tag = FakeDmaTag::make();
+        let mut map = map(tag, MCLBYTES, 2);
+        assert!(map.load(packet(60), Dir::ToDevice, true).is_ok());
+        let _ = map.load(packet(60), Dir::ToDevice, true);
+    }
+
+    #[test]
+    #[should_panic(expected = "the tag gave 1 segments of 61 bytes for 60")]
+    fn a_tag_that_lies_panics() {
+        let _g = setup();
+        let tag = FakeDmaTag::make();
+        let mut map = map(tag, MCLBYTES, 2);
+        tag.lie.store(true, Ordering::Relaxed);
+        let _ = map.load(packet(60), Dir::ToDevice, true);
+    }
+
+    #[test]
+    fn a_loaded_map_dropped_is_forgotten_and_says_so() {
+        let _g = setup();
+        let tag = FakeDmaTag::make();
+        let mut map = map(tag, MCLBYTES, 2);
+        assert!(map.load(packet(60), Dir::FromDevice, true).is_ok());
+        drop(map);
+        assert_eq!(tag.destroys.load(Ordering::Relaxed), 0);
+        assert_eq!(tag.unloads.load(Ordering::Relaxed), 0);
+        assert!(testutil::printf_count("bus_dma: a loaded map dropped") >= 1);
+    }
+
+    #[test]
+    fn a_create_the_tag_refuses_is_its_error() {
+        testutil::install();
+        let tag = FakeDmaTag::make();
+        tag.fail.store(1, Ordering::Relaxed);
+        let req = MapReq {
+            size: 64,
+            nsegments: 1,
+            maxsegsz: 64,
+            ..MapReq::default()
+        };
+        assert_eq!(MbufMap::create(&tag, &req).err(), Some(Errno::ENOMEM));
+        assert!(MbufMap::create(&tag, &req).is_ok());
+    }
+}
+/* </TESTS> */

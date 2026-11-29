@@ -21301,6 +21301,13 @@ status = "redesigned"
 notes = "N7.1d: diskmap(4) over the kernel's descriptor and VFS code (getvnode, fnew, fdinsert, closef, ndinit, vn_open, FileGlue::vnode_file), generic over the glue (cdevsw signatures, as fuse's); the argument an AbiPod read, the user's name through UserPtr; ni_pledge PLEDGE_RPATH and ni_unveil UNVEIL_READ kept"
 
 [[module]]
+rust = "sys/kernel/dev/bus_dma.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/include/bus.rs"]
+status = "redesigned"
+notes = "N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches"
+
+[[module]]
 rust = "sys/kernel/dev/autoconf.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_autoconf.rs"]
