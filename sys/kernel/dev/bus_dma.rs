@@ -316,7 +316,7 @@ impl Drop for MbufMap {
     fn drop(&mut self) {
         let held = core::mem::replace(&mut self.held, Held::Empty);
         if let Held::FromDevice(m) | Held::ToDevice(m) = held {
-            core::mem::forget(m);
+            forget_loaded(m);
             core::mem::forget(core::mem::replace(&mut self.map, Box::new(Forgotten)));
             if !DROPPED_LOADED.swap(true, Ordering::Relaxed) {
                 printf(format_args!(
@@ -325,6 +325,39 @@ impl Drop for MbufMap {
             }
         }
     }
+}
+
+/// The packet of a loaded map dropped: never freed (memory a device may still write is never
+/// reused).
+#[cfg(not(test))]
+fn forget_loaded(m: MbufBox) {
+    core::mem::forget(m);
+}
+
+/// Host tests: the packet of a loaded map dropped is kept aside instead of forgotten, so the
+/// test that drops one takes it back ([`forgotten_take`]) and frees it: the mbuf pools' counts
+/// outlive every test (testing.md) and `net::mbuf`'s tests require them at 0.
+#[cfg(test)]
+fn forget_loaded(m: MbufBox) {
+    FORGOTTEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(m);
+}
+
+/// Host tests: the packets [`forget_loaded`] kept aside.
+#[cfg(test)]
+static FORGOTTEN: std::sync::Mutex<std::vec::Vec<MbufBox>> =
+    std::sync::Mutex::new(std::vec::Vec::new());
+
+/// Host tests: the packets of the loaded maps dropped so far, taken back.
+#[cfg(test)]
+fn forgotten_take() -> std::vec::Vec<MbufBox> {
+    core::mem::take(
+        &mut *FORGOTTEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
 }
 
 /// What a loaded [`MbufMap`]'s drop leaves in place of the map it forgets (a box of a
@@ -613,13 +646,25 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the map is loaded")]
     fn a_second_load_panics() {
         let _g = setup();
         let tag = FakeDmaTag::make();
         let mut map = map(tag, MCLBYTES, 2);
         assert!(map.load(packet(60), Dir::ToDevice, true).is_ok());
-        let _ = map.load(packet(60), Dir::ToDevice, true);
+        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = map.load(packet(60), Dir::ToDevice, true);
+        }));
+        let msg = match second {
+            Ok(()) => std::panic!("a second load of a loaded map did not panic"),
+            Err(e) => e
+                .downcast_ref::<std::string::String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).into()))
+                .unwrap_or_default(),
+        };
+        assert!(msg.contains("the map is loaded"), "{msg}");
+        // The first packet is still the map's: given back, the pools' counts as found.
+        assert!(map.unload().is_some());
     }
 
     #[test]
@@ -642,6 +687,11 @@ mod tests {
         assert_eq!(tag.destroys.load(Ordering::Relaxed), 0);
         assert_eq!(tag.unloads.load(Ordering::Relaxed), 0);
         assert!(testutil::printf_count("bus_dma: a loaded map dropped") >= 1);
+        // Not freed: kept aside (the tests' form of the forget), taken back here.
+        let kept = forgotten_take();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].m_len().get(), 60);
+        drop(kept);
     }
 
     #[test]

@@ -3182,6 +3182,18 @@ mod tests {
         vio_of(dev)
     }
 
+    /// What a test that brought the interface up loaded, given back before its memory lock is
+    /// released (testing.md: the mbuf pools' counts outlive every test, and `net::mbuf`'s
+    /// tests require them at 0): `vio_stop(sc, 1)` unloads and frees every receive and
+    /// transmit buffer; the leaked core holds none afterwards.
+    fn drain(sc: &VioCore) {
+        vio_stop(sc, true);
+        for vioq in sc.q.iter() {
+            assert!(!vioq.rx.lock().maps.iter().any(MbufMap::is_loaded));
+            assert!(!vioq.tx.lock().maps.iter().any(MbufMap::is_loaded));
+        }
+    }
+
     /// `config_attach`'s call of the driver, under the kernel lock as autoconf holds it.
     fn attach_node(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
         hal::sync::klock::kernel_lock();
@@ -3427,8 +3439,8 @@ mod tests {
             ]
         );
         // The receive ring was filled and the device kicked.
-        let rx = sc.q[0].rx.lock();
-        assert!(rx.maps.iter().any(MbufMap::is_loaded));
+        assert!(sc.q[0].rx.lock().maps.iter().any(MbufMap::is_loaded));
+        drain(sc);
     }
 
     #[test]
@@ -3528,6 +3540,7 @@ mod tests {
         assert_eq!(pairs.len(), 2);
         assert!(pairs.iter().all(|p| **p == 2u16.to_ne_bytes()));
         assert_eq!(sc.ctrl_state(), VioCtrlState::Free);
+        drain(sc);
         testcpus::set(&held, &[]);
     }
 
