@@ -85,6 +85,7 @@ pub struct ApStart {
 }
 
 /// How the firmware starts the CPU (the `/cpus` node's `enable-method`).
+#[derive(Clone, Copy)]
 pub enum StartMethod<'a> {
     /// `"psci"`: PSCI `CPU_ON` through `conduit`, `cpu_on` its id (psci(4)'s `sc_cpu_on`).
     Psci {

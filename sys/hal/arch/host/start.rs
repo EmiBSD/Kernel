@@ -44,6 +44,10 @@ static AP_PENDING: AtomicU64 = AtomicU64::new(0);
 
 /// The machine half on the host: `CPU_ON` to the thread's fake firmware with the stand-ins,
 /// its status as is; a spin table's release written with the spin entry's stand-in, status 0.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "arm64's machine half's shape: its address lookups fail with NotMapped, the facade calls either"
+)]
 pub(crate) fn start(
     n: usize,
     hwid: u64,
