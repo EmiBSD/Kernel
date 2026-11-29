@@ -159,8 +159,8 @@ pub struct BootCpu {
 /// The processors and how to start them (`MULTIPROCESSOR`): the bootloader parked every
 /// application processor, and [`BootMp::start`] releases one into [`Cpu::cpu_hatch`]. This
 /// replaces amd64's `mptramp.S` with its INIT/SIPI sequence (`docs/ARCHITECTURE.md`,
-/// "Deviations"; N10). arm64 has none since N7.2c c1: its processors start through
-/// `hal::cpu::start`, and its `BootInfo::mp` is `None`.
+/// "Deviations"; N10). arm64 starts its processors through `hal::cpu::start` since N7.2c
+/// c1: its `BootInfo::mp` only counts them for the boot banner, and its `start` refuses.
 ///
 /// [`Cpu::cpu_hatch`]: crate::machine::Cpu::cpu_hatch
 #[derive(Clone, Copy)]

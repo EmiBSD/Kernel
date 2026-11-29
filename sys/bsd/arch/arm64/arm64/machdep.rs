@@ -131,7 +131,8 @@
 //!   as the C's `cpu_start_secondary` starts them through psci(4) or a spin table. The boot
 //!   protocol's record (no C counterpart) keeps only `/cpus`'s count and the boot CPU's
 //!   affinity, for the boot banner's `bsd: N processors` line (EmiBSD's, which the smokes
-//!   assert): `initarm` no longer keeps it (`BOOT_MP`), its list goes (`BOOTARG_CPUS`,
+//!   assert), now whatever the processors' `enable-method` (LZ printed it only with `/psci`):
+//!   `initarm` no longer keeps it (`BOOT_MP`), its list goes (`BOOTARG_CPUS`,
 //!   `BOOTARG_NCPUS`: `bootarg_mp_cpu` walks the tree), its start refuses (amd64's record,
 //!   N10), and `KERN_DELTA`, read only for the old entry's physical address, goes.
 //! - N7.2b2a: `cpuresetfn` and `powerdownfn` (two `StaticCell`s written through
@@ -1042,13 +1043,11 @@ fn bootarg_cpus(mut f: impl FnMut(usize, u64)) -> usize {
     n
 }
 
-/// The processors under boot(8) (`MULTIPROCESSOR`; `None` without `/psci`, as before N7.2c):
-/// `/cpus`'s `cpu` nodes, counted for the boot banner's `bsd: N processors` line. Nothing
-/// starts a processor through it on arm64 (`bootarg_mp_start`).
+/// The processors under boot(8) (`MULTIPROCESSOR`): `/cpus`'s `cpu` nodes, counted for the
+/// boot banner's `bsd: N processors` line whatever their `enable-method` (until N7.2c c1 only
+/// with `/psci`, the one way LZ started them; the spin table is real now). Nothing starts a
+/// processor through it on arm64 (`bootarg_mp_start`).
 fn bootarg_mp() -> Option<BootMp> {
-    if fdt_find_node(b"/psci").is_null() {
-        return None;
-    }
     let n = bootarg_cpus(|_, _| {});
     if n == 0 {
         return None;
