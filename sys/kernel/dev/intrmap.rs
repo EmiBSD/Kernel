@@ -308,7 +308,7 @@ fn intrmap_create_cpus(
     let mut grid = 0;
     let mut prev_grid = ic_count;
     for i in 0..ic_count {
-        if ic_count % (i + 1) != 0 {
+        if !ic_count.is_multiple_of(i + 1) {
             continue;
         }
 
@@ -332,6 +332,17 @@ fn intrmap_create_cpus(
     im
 }
 
+/// Host tests: `intrmap_cpus` forgotten, never freed (testing.md's rule for a global holding
+/// kernel memory: the set may be an earlier test's, whose memory is gone), the CPU count with
+/// it, so the next map builds a set in this test's memory; called by [`testcpus::set`], which
+/// every test that maps interrupts calls first.
+#[cfg(test)]
+pub(crate) fn intrmap_test_reset() {
+    let mut state = INTRMAP.write();
+    core::mem::forget(state.cpus.take());
+    state.ncpu = 0;
+}
+
 /// The test machine of the tests that map interrupts (this module's, vio(4)'s): the CPUs'
 /// numbers and `ci_smt_id`s, set under [`testcpus::LOCK`], which those tests hold (the set
 /// and the machine are the process's).
@@ -352,11 +363,10 @@ pub(crate) mod testcpus {
     }
 
     /// The machine's CPUs from now on (`(number, ci_smt_id)`), the global set forgotten so the
-    /// next map builds one; the caller holds [`LOCK`].
+    /// next map builds one ([`super::intrmap_test_reset`]); the caller holds [`LOCK`].
     pub(crate) fn set(_held: &MutexGuard<'static, ()>, cpus: &[(u32, u32)]) {
         *CPUS.lock().unwrap_or_else(PoisonError::into_inner) = cpus.to_vec();
-        let old = super::INTRMAP.write().cpus.take();
-        drop(old);
+        super::intrmap_test_reset();
     }
 
     /// The list itself (this module's tests: `ncpus` moved, the global set kept).
