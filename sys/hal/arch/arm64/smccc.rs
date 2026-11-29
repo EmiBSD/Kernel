@@ -82,8 +82,9 @@ pub enum Conduit {
 }
 
 /// `hvc_call(fid, a1, a2, a3)` or `smc_call(..)`: the firmware's `x0`. Only
-/// `hal::cpu::smccc::call` reaches it, for the ids it admits, and `start.rs`'s `start`, for
-/// `CPU_ON` with `hal`'s entry and record.
+/// `hal::cpu::smccc::call` reaches it, for the ids it admits, `start.rs`'s `start`, for
+/// `CPU_ON` with `hal`'s entry and record, and `hal::cpu::smccc::cpu_standby`, for a standby
+/// `CPU_SUSPEND` with no entry point.
 pub(crate) fn trap(conduit: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64 {
     let mut x0 = u64::from(fid);
     match conduit {
@@ -101,7 +102,13 @@ pub(crate) fn trap(conduit: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64
             // to memory, before the call)
             // as the context: the firmware starts another CPU there, which runs only `hal`'s
             // entry on `hal`'s record and the stack `hal` owns; on this CPU the call returns a
-            // status and touches no memory. Otherwise `call` reaches this trap only for an id
+            // status and touches no memory. `hal::cpu::smccc::cpu_standby` passes only
+            // `CPU_SUSPEND` (PSCI's or a 0.1 node's) with a standby power state, checked in
+            // the format the firmware's own `PSCI_FEATURES` reports, and 0 for the entry
+            // point and the context: a standby state returns to the next instruction and
+            // ignores both, so the firmware runs nothing at an address (a powerdown state,
+            // which would resume at the entry point, is refused before the trap). Otherwise
+            // `call` reaches this trap only for an id
             // it admits (`hal::cpu::smccc::admits`): a fast
             // call of the Arm architecture, or one of PSCI's function numbers (0x00-0x15 of
             // the standard secure services, PSCI 1.3's) that takes no entry point, or a PSCI

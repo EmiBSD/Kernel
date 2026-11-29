@@ -193,6 +193,11 @@ pub(crate) fn ncpus(attached: usize) -> usize {
     attached
 }
 
+/// `cpu_wfi()`: `wfi` (`cpufunc.rs`).
+pub(crate) fn cpu_wfi() {
+    super::cpufunc::cpu_wfi();
+}
+
 /// `READ_SPECIALREG(mpidr_el1)`: the executing CPU's Multiprocessor Affinity Register, the
 /// identifier the device tree's `/cpus` nodes and ACPI's MADT give it (`hal::cpu::hwid`).
 #[inline]

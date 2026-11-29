@@ -498,6 +498,13 @@ pub fn set_hwid(id: u64) {
     machine::set_hwid(id);
 }
 
+/// `cpu_wfi()`: the running CPU waits for an interrupt (arm64's `wfi`; on the host a
+/// spin-loop hint): the idle and halt loops' wait (`cpu_idle_cycle_fcn`,
+/// `cpu_suspend_cycle_fcn`).
+pub fn cpu_wfi() {
+    machine::cpu_wfi();
+}
+
 /// `cpu_number()`: the running CPU's index (0 before [`set_current`]).
 #[inline]
 pub fn cpu_number() -> usize {

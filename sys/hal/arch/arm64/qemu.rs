@@ -41,6 +41,30 @@ const SYS_EXIT: u32 = 0x18;
 /// Reason code: the application stopped on its own, with the exit code in the second word.
 const ADP_STOPPED_APPLICATION_EXIT: u64 = 0x20026;
 
+/// The first word at `va`, a page `hal::cpu::qemu::TlbWindow` keeps mapped (the self-check's
+/// window), read once through its translation (an `asm!` load the compiler cannot merge
+/// with another).
+pub(crate) fn read_window(va: usize) -> u32 {
+    let v: u32;
+    // SAFETY: `va` is a `TlbWindow`'s, which keeps it mapped, read-write, to one of two pages
+    // of kernel memory that live for ever (leaked slices of `AtomicU32`, initialised) from
+    // its `new` to its drop, with no gap (its `remap` replaces the entry: `kenter` over a
+    // valid entry), and this read is made through a `&TlbWindow`, so the drop, which owns
+    // the value, has not run. `va` is page-aligned (checked by `new`), so the word is aligned
+    // and inside the page: the `ldr` of an aligned word is single-copy atomic, so a
+    // concurrent atomic store into the slice is no data race. It only reads (`readonly`),
+    // uses no stack and leaves the flags alone.
+    unsafe {
+        asm!(
+            "ldr {v:w}, [{a}]",
+            a = in(reg) va,
+            v = out(reg) v,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    v
+}
+
 /// Ends the emulator so that its process exits with `code`.
 pub(crate) fn exit(code: u32) -> ! {
     let block: [u64; 2] = [ADP_STOPPED_APPLICATION_EXIT, u64::from(code)];

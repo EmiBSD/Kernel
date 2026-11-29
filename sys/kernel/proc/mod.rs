@@ -1196,6 +1196,30 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn cpu_unit(n: usize) -> Option<u64> {
         Some(n as u64)
     }
+    /// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, `cpu_info[unit] =
+    /// ci`, its link at `cpu_info_list`'s tail and `ncpus++` (`cpu.c:1645-1652`): the
+    /// `struct cpu_info` of the application processor `unit`, which lives for ever, as its
+    /// core (`hal::cpu::CpuCore`, the head the runtime reaches). The machine's `cpu_info` is
+    /// `bsd`'s until N9 (scaffolding, docs/SCAFFOLDING.md); the default, for the kernel's test
+    /// glues, is a core of its own, leaked.
+    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
+        let _ = unit;
+        match hal::mem::malloc::MBox::new(
+            crate::dev::device::M_DEVBUF,
+            hal::mem::malloc::M_WAITOK,
+            hal::cpu::CpuCore::new(),
+        ) {
+            Some(b) => hal::mem::malloc::MBox::leak(b),
+            None => crate::assert::kpanic(format_args!("cpu_attach: no memory for cpu_info")),
+        }
+    }
+    /// `sched_init_cpu(ci)` (`kern_sched.c`) for CPU `n`: its run queues, and the machine's
+    /// part (`bsd`'s: the four clock interrupts bound, the idle thread forked; scaffolding
+    /// until the scheduler's per-CPU state is the kernel's, N8). The default is the run
+    /// queues alone.
+    fn md_sched_init_cpu(n: usize) {
+        crate::sched::sched_init_cpu::<Self>(n);
+    }
 }
 
 /// A session's controlling terminal, as [`ProcGlue::session_tty`] reports it.

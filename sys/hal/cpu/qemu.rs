@@ -28,6 +28,15 @@
 //! double panics with the status (`arch/host/qemu.rs`); amd64's, `isa-debug-exit`'s one port
 //! write, is N10's (decision 44). Nothing in the name or the type says semihosting: both
 //! machines share this boundary.
+//!
+//! [`TlbWindow`] (feature `qemu`, arm64, N7.2c c2) is the kernel's self-check of the
+//! secondary CPUs' TLB shootdown (`kernel::dev::arm64::cpu`'s `selfcheck`, LZ's M11a exit
+//! criterion, not OpenBSD's): a page of kernel space mapped to one of two pages, read by a
+//! secondary CPU while the boot CPU moves it to the other, so the second read sees the new
+//! page only if the invalidation was broadcast. LZ's `bsd` self-check mapped and read the
+//! window itself with `pmap_kenter_pa`/`pmap_kremove` and raw volatile reads in `unsafe`
+//! blocks; here the mapping goes through the kernel's `KernelMapper` token and the read is
+//! `hal`'s one block (`arch/arm64/qemu.rs`), whose premise this type keeps.
 
 /// The outcome a test kernel reports through [`exit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +56,82 @@ impl ExitStatus {
             ExitStatus::Success => 33,
             ExitStatus::Failure => 35,
         }
+    }
+}
+
+/// A page of kernel space that shows one of two pages (the self-check's window, see the
+/// module's docs). From [`TlbWindow::new`] to its drop the window is always mapped, to `old`
+/// first and to `new` after [`TlbWindow::remap`] (a replacement of the entry, never a gap:
+/// `KernelMapper::kenter` replaces a valid entry and shoots it down); only the drop, which
+/// owns the value, removes it. Both pages live for ever (leaked slices).
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+pub struct TlbWindow {
+    /// The kernel's mapping token, which owns the window's space (`kernel::vm::km`).
+    mapper: &'static crate::vm::pmap::KernelMapper,
+    /// The window.
+    va: sysdefs::base::types::Vaddr,
+    /// The page the window moves to.
+    new: sysdefs::base::types::Paddr,
+}
+
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+impl TlbWindow {
+    /// The window at `va`, a page of kernel space the token's holder reserved with nothing
+    /// mapped there (`km_alloc(PAGE_SIZE, &kv_any, &kp_none, &kd_waitok)`), mapped read-write
+    /// to `old`'s page; `new`'s is the page [`TlbWindow::remap`] moves it to. `None` when a
+    /// page is not a whole, page-aligned page of the kernel's memory or `va` is not
+    /// page-aligned.
+    pub fn new(
+        mapper: &'static crate::vm::pmap::KernelMapper,
+        va: sysdefs::base::types::Vaddr,
+        old: &'static [core::sync::atomic::AtomicU32],
+        new: &'static [core::sync::atomic::AtomicU32],
+    ) -> Option<TlbWindow> {
+        let page = sysdefs::base::param::PAGE_SIZE;
+        let pa = |s: &'static [core::sync::atomic::AtomicU32]| {
+            let a = s.as_ptr().addr();
+            if !a.is_multiple_of(page) || s.len() * 4 < page {
+                return None;
+            }
+            crate::vm::pmap::kernel().extract(sysdefs::base::types::Vaddr::new(a))
+        };
+        let (old, new) = (pa(old)?, pa(new)?);
+        if !va.as_usize().is_multiple_of(page) {
+            return None;
+        }
+        mapper.kenter(
+            va,
+            old,
+            sysdefs::vm::mman::PROT_READ | sysdefs::vm::mman::PROT_WRITE,
+        );
+        Some(TlbWindow { mapper, va, new })
+    }
+
+    /// The first word of the page the window shows now, read through the window (volatile:
+    /// each read goes through the translation).
+    pub fn read(&self) -> u32 {
+        crate::arch::current::qemu::read_window(self.va.as_usize())
+    }
+
+    /// The window moved to the `new` page: the entry replaced, its old translation shot down
+    /// on every CPU (`pmap_kenter_pa` over a valid entry).
+    pub fn remap(&self) {
+        self.mapper.kenter(
+            self.va,
+            self.new,
+            sysdefs::vm::mman::PROT_READ | sysdefs::vm::mman::PROT_WRITE,
+        );
+    }
+}
+
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+impl Drop for TlbWindow {
+    /// `pmap_kremove(va, PAGE_SIZE)`: the window's space stays reserved (a boot-time test).
+    fn drop(&mut self) {
+        self.mapper.kremove(
+            self.va,
+            sysdefs::base::types::Vsize::new(sysdefs::base::param::PAGE_SIZE),
+        );
     }
 }
 

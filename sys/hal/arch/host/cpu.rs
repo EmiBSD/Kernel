@@ -191,6 +191,11 @@ std::thread_local! {
     static HWID: Cell<u64> = const { Cell::new(0) };
 }
 
+/// `cpu_wfi()` of the host double: a spin-loop hint (no CPU sleeps on the host).
+pub(crate) fn cpu_wfi() {
+    core::hint::spin_loop();
+}
+
 /// `MPIDR_EL1` of the host double: the value the calling thread's test set ([`set_hwid`]).
 #[inline]
 pub(crate) fn hwid() -> u64 {

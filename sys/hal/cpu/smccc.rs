@@ -54,7 +54,11 @@
 //! is the firmware itself, as the C trusts it, and the 0.1 ids the device tree names. `CPU_ON`
 //! is made by the code that owns the entry point and the context it hands over,
 //! `hal::cpu::start` (N7.2c c1: `hal`'s entry, `hal`'s record), which reaches the machine's
-//! trap itself after [`is_cpu_on`]; [`call`] still refuses it.
+//! trap itself after [`is_cpu_on`]; [`call`] still refuses it. `CPU_SUSPEND` reaches the
+//! firmware only as [`cpu_standby`] (N7.2c c2, the idle loop's `cpu_psci_idle_cycle`): a
+//! standby state, in the power-state format the firmware itself reports (`PSCI_FEATURES`),
+//! with no entry point and no context, which a standby state ignores (it returns to the next
+//! instruction); a powerdown state, which would resume at the entry point, is refused.
 //!
 //! The instruction is the machine's (`hal::arch::arm64::smccc`); the host double answers from
 //! a per-thread fake firmware a test installs ([`set_firmware`]).
@@ -71,7 +75,7 @@
 //!   without reaching the firmware (psci.c's `smccc()` passes any). No caller at the pin
 //!   passes one.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering, fence};
 
 pub use crate::arch::current::smccc::Conduit;
 #[cfg(not(target_os = "none"))]
@@ -265,6 +269,109 @@ pub fn takes_entry_point(fid: u32) -> bool {
 /// PSCI's `CPU_ON` (SMC32; its SMC64 form has [`SMC64`] set).
 const CPU_ON: u32 = 0x8400_0003;
 
+/// `CPU_SUSPEND` (SMC32; `| SMC64` the 64-bit form, the C's `CPU_SUSPEND`).
+const CPU_SUSPEND: u32 = 0x8400_0001;
+/// `PSCI_FEATURES`.
+const PSCI_FEATURES: u32 = 0x8400_000a;
+/// `PSCI_FEATURE_POWER_STATE_EXT`: `PSCI_FEATURES(CPU_SUSPEND)`'s extended power-state format.
+const PSCI_FEATURE_POWER_STATE_EXT: u64 = 1 << 1;
+/// `PSCI_POWER_STATE_POWERDOWN`: the original format's state type bit.
+const PSCI_POWER_STATE_POWERDOWN: u32 = 1 << 16;
+/// `PSCI_POWER_STATE_EXT_POWERDOWN`: the extended format's state type bit.
+const PSCI_POWER_STATE_EXT_POWERDOWN: u32 = 1 << 30;
+
+/// The firmware's power-state format as its `PSCI_FEATURES(CPU_SUSPEND)` said: 0 not asked
+/// yet, [`FORMAT_ORIGINAL`] or [`FORMAT_EXTENDED`]. Written only from the firmware's answer.
+static SUSPEND_FORMAT: AtomicU8 = AtomicU8::new(0);
+/// The original power-state format (also a firmware without `PSCI_FEATURES`, PSCI 0.1/0.2).
+const FORMAT_ORIGINAL: u8 = 1;
+/// The extended power-state format.
+const FORMAT_EXTENDED: u8 = 2;
+
+/// Why [`cpu_standby`] did not call the firmware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandbyRefused {
+    /// The id is not PSCI's `CPU_SUSPEND` (in either width) nor a 0.1 node's.
+    NotCpuSuspend,
+    /// The state is a powerdown state in the firmware's format: it would resume at an entry
+    /// point, and a standby call passes none.
+    Powerdown,
+}
+
+/// Whether `fid` is `CPU_SUSPEND`: PSCI's in either width, or the one a 0.1 node names (and
+/// not its `cpu_on`).
+fn is_cpu_suspend_with(fid: u32, old: Option<&Psci01Ids>) -> bool {
+    if fid & !SMC64 == CPU_SUSPEND {
+        return true;
+    }
+    old.is_some_and(|ids| fid != 0 && fid == ids.cpu_suspend && fid != ids.cpu_on)
+}
+
+/// Whether `power_state` is a powerdown state in the format `extended` says.
+const fn is_powerdown(power_state: u32, extended: bool) -> bool {
+    let bit = if extended {
+        PSCI_POWER_STATE_EXT_POWERDOWN
+    } else {
+        PSCI_POWER_STATE_POWERDOWN
+    };
+    power_state & bit != 0
+}
+
+/// `psci_cpu_suspend(power_state, 0, 0)` of `cpu_psci_idle_cycle`: the running CPU enters the
+/// standby state `power_state` through `conduit` with `cpu_suspend` (psci(4)'s
+/// `sc_cpu_suspend`) and comes back at the next instruction when it wakes; the firmware's
+/// status. Refused without a call when `cpu_suspend` is not `CPU_SUSPEND` or `power_state` is
+/// a powerdown state in the firmware's own format (`PSCI_FEATURES(CPU_SUSPEND)`, asked once;
+/// the original format when the firmware has no answer, as `cpu_psci_init` reads it).
+pub fn cpu_standby(
+    conduit: Conduit,
+    cpu_suspend: u32,
+    power_state: u32,
+) -> Result<u64, StandbyRefused> {
+    if !is_cpu_suspend_with(cpu_suspend, PSCI_0_1.current().as_ref()) {
+        return Err(StandbyRefused::NotCpuSuspend);
+    }
+    let extended = match SUSPEND_FORMAT.load(Ordering::Relaxed) {
+        FORMAT_ORIGINAL => false,
+        FORMAT_EXTENDED => true,
+        _ => {
+            // A value call (`admits` takes it): the answer is a number.
+            // `int32_t features`: the low word of `x0`.
+            let features =
+                call(conduit, PSCI_FEATURES, u64::from(CPU_SUSPEND | SMC64), 0, 0) as u32;
+            // `features == PSCI_NOT_SUPPORTED || (features & EXT) == 0`: the original format.
+            let ext =
+                features != u32::MAX && u64::from(features) & PSCI_FEATURE_POWER_STATE_EXT != 0;
+            SUSPEND_FORMAT.store(
+                if ext {
+                    FORMAT_EXTENDED
+                } else {
+                    FORMAT_ORIGINAL
+                },
+                Ordering::Relaxed,
+            );
+            ext
+        }
+    };
+    if is_powerdown(power_state, extended) {
+        return Err(StandbyRefused::Powerdown);
+    }
+    // No entry point and no context: a standby state ignores both (it returns here).
+    Ok(crate::arch::current::smccc::trap(
+        conduit,
+        cpu_suspend,
+        u64::from(power_state),
+        0,
+        0,
+    ))
+}
+
+/// Forgets the firmware's power-state format (tests: each thread's fake firmware).
+#[cfg(test)]
+fn standby_test_reset() {
+    SUSPEND_FORMAT.store(0, Ordering::Relaxed);
+}
+
 /// Whether `fid` is PSCI's `CPU_ON`, in either width, or the `cpu_on` a PSCI 0.1 node names
 /// (`old`, its record), and not that node's `cpu_suspend`: the one entry-point function
 /// `hal::cpu::start` hands the conduit, with its own entry and record.
@@ -335,6 +442,50 @@ mod tests {
     fn fake(c: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64 {
         SEEN.with(|s| s.borrow_mut().push((c, fid, a1, a2, a3)));
         0x1_0000
+    }
+
+    fn fake_ext(c: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64 {
+        SEEN.with(|s| s.borrow_mut().push((c, fid, a1, a2, a3)));
+        // PSCI_FEATURES(CPU_SUSPEND): the extended format; CPU_SUSPEND: success.
+        if fid == PSCI_FEATURES { 2 } else { 0 }
+    }
+
+    #[test]
+    fn a_standby_reaches_the_firmware_without_an_entry_point() {
+        // The serialised format cache is the process's: these cases run in one test.
+        set_firmware(Some(fake_ext));
+        SEEN.with(|s| s.borrow_mut().clear());
+        standby_test_reset();
+        // Extended format: bit 30 is the powerdown bit, bit 16 part of the state id.
+        assert_eq!(
+            cpu_standby(Conduit::Smc, 0xc400_0001, 1 << 30),
+            Err(StandbyRefused::Powerdown)
+        );
+        assert_eq!(cpu_standby(Conduit::Smc, 0xc400_0001, (1 << 16) | 3), Ok(0));
+        assert_eq!(
+            cpu_standby(Conduit::Smc, 0x8400_0003, 0),
+            Err(StandbyRefused::NotCpuSuspend)
+        );
+        let seen = SEEN.with(|s| s.borrow().clone());
+        assert_eq!(
+            seen,
+            [
+                (Conduit::Smc, PSCI_FEATURES, 0xc400_0001, 0, 0),
+                (Conduit::Smc, 0xc400_0001, (1 << 16) | 3, 0, 0),
+            ]
+        );
+        // Original format (no PSCI_FEATURES answer): bit 16 is the powerdown bit.
+        set_firmware(Some(fake));
+        standby_test_reset();
+        assert_eq!(
+            cpu_standby(Conduit::Hvc, 0x8400_0001, 1 << 16),
+            Err(StandbyRefused::Powerdown)
+        );
+        standby_test_reset();
+        set_firmware(None);
+        assert_eq!(cpu_standby(Conduit::Hvc, 0x8400_0001, 2), Ok(u64::MAX));
+        standby_test_reset();
+        SEEN.with(|s| s.borrow_mut().clear());
     }
 
     #[test]

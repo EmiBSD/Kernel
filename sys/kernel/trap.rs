@@ -294,6 +294,11 @@ pub static CPU_ID_AA64ISAR1: AtomicU64 = AtomicU64::new(0);
 /// `cpu_id_aa64isar2`.
 pub static CPU_ID_AA64ISAR2: AtomicU64 = AtomicU64::new(0);
 
+/// The views' writers among the tests (this module's and the CPU driver's,
+/// `dev::arm64::cpu`) take turns: the views are the process's.
+#[cfg(test)]
+pub(crate) static ID_VIEWS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `emulate_msr`'s answer to a program's read of `S3_0_C0_<crm>_<op2>` (op0 3, op1 0, CRn 0,
 /// which the trap checked): the value it is told, `None` for a read the kernel does not answer
 /// (then `SIGILL`). The kernel's computed views of the feature registers (`cpu_id_aa64*`),
@@ -695,6 +700,9 @@ mod tests {
     /// identification space is not answered (`SIGILL`).
     #[test]
     fn the_id_reads_answered_are_the_cs_sixteen() {
+        let _g = ID_VIEWS_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         CPU_ID_AA64PFR0.store(0x1100_0000_0011_1112, Ordering::Relaxed);
         CPU_ID_AA64PFR1.store(0x20, Ordering::Relaxed);
         CPU_ID_AA64ISAR0.store(0x0221_1000_1021_1120, Ordering::Relaxed);

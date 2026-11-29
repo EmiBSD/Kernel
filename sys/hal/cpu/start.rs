@@ -69,6 +69,10 @@ use crate::dev::mmio::{Mmio, Untyped};
 use crate::mem::kmbuf::{KmBuf, PageKind};
 use crate::sync::slot::ReadMostly;
 
+/// The size of the stack a secondary CPU starts on (`USPACE`, the C's `km_alloc(USPACE, ..)`):
+/// what the caller allocates for [`ApStart::stack`].
+pub const STACK: usize = machine::STACK_MIN;
+
 /// The function a started CPU runs on its own stack, with interrupts masked, its core
 /// installed (`curcpu()`) and the kernel's vector table: the caller's `cpu_init_secondary`.
 pub type ApMain = fn(&'static CpuCore) -> !;

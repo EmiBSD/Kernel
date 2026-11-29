@@ -2395,7 +2395,12 @@ pub fn cpu_flush_bp_noop() {}
 /// only: nothing here).
 pub fn cpu_flush_bp_psci() {
     if NPSCI > 0 {
-        psci_flush_bp(&curcpu().ci_flush_bp);
+        let f: fn() = if psci_flush_bp() {
+            kernel::dev::fdt::psci::psci_flush_bp_smccc_arch_workaround_1
+        } else {
+            kernel::dev::fdt::psci::psci_flush_bp_none
+        };
+        curcpu().ci_flush_bp.set(Some(f));
     }
 }
 
