@@ -29,9 +29,8 @@
 /*
  * The ported part of locore.S (see locore.rs): what locore0.S's boot(8) entry uses
  * (get_virt_delta, the boot page tables, initstack, esym, abort) and the signal trampoline.
- * drop_to_el1 and start_mmu are hal's (sys/hal/arch/arm64/start.S, N7.2c c1), which
- * locore0.S and cpu_hatch_secondary call; cpu_hatch_secondary, the application processors'
- * entry, stays here until cpu.rs starts them through hal. The symbols written as
+ * drop_to_el1, start_mmu and the secondary CPUs' entry (cpu_hatch_secondary) are hal's
+ * (sys/hal/arch/arm64/start.S, N7.2c c1), which locore0.S calls. The symbols written as
  * NAME between braces are filled in by locore.rs from the Rust definitions (assym.h,
  * <sys/syscall.h> in C). No RETGUARD: it does not exist in this kernel (locore.rs,
  * deviations).
@@ -204,44 +203,3 @@ sigfillsiz:
 /* Back to normal kernel code. */
 .arch_extension	nofp
 	.text
-
-	.if {MULTIPROCESSOR}
-/*
- * An application processor's entry, which PSCI CPU_ON starts at its physical address with
- * the MMU off and x0 the context machdep.rs passed: here the cpu_info's virtual address,
- * and the kernel's TTBR1_EL1 table in ap_ttbr1 (locore.rs, deviations).
- */
-	.globl cpu_hatch_secondary
-cpu_hatch_secondary:
-	/* Drop to EL1 */
-	bl	drop_to_el1
-
-	/* Get the virt -> phys offset */
-	bl	get_virt_delta
-
-	/* Set up CPU info */
-	msr	tpidr_el1, x0
-
-	/* Enable the mmu */
-	adr	x27, .Lpagetable_l0_ttbr0
-	ldr	x27, [x27]
-	sub	x27, x27, x29
-	adrp	x26, {AP_TTBR1}
-	ldr	x26, [x26, :lo12:{AP_TTBR1}]
-	bl	start_mmu
-
-	mrs	x0, tpidr_el1
-	ldr	x1, [x0, #{CI_EL1_STKEND}]
-	mov	sp, x1
-
-	adr	x1, .Lcpu_init_secondary
-	ldr	x1, [x1]
-	blr	x1
-	b	.
-
-	.align 3
-.Lcpu_init_secondary:
-	.xword	{CPU_HATCH_BOOTARG}
-.Lpagetable_l0_ttbr0:
-	.xword	pagetable_l0_ttbr0
-	.endif

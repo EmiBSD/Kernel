@@ -46,29 +46,35 @@
 //! `cpu_classify`, `cpu_match`/`cpu_attach` (`cpu0 at mainbus0 mpidr 0: ARM Cortex-A72
 //! r0p3`), `cpu_init`, the branch-predictor and SError hooks, `cpu_clockspeed`; with
 //! `MULTIPROCESSOR` `cpu_boot_secondary_processors`, `cpu_start_secondary`,
-//! `cpu_boot_secondary`, `cpu_init_secondary` (with the application processor's entry from
-//! the boot glue, `cpu_hatch_entry`), `cpu_halt`, `cpu_kick` and `cpu_unidle`; `SUSPEND`'s
+//! `cpu_start_spin_table`, `cpu_boot_secondary`, `cpu_init_secondary` (entered from `hal`'s
+//! landing through `cpu_hatch_secondary`), `cpu_halt`, `cpu_kick` and `cpu_unidle`; `SUSPEND`'s
 //! `cpu_suspend_cycle`; the operating points (`cpu_opp_*`), `cpu_psci_init` and
 //! `cpu_psci_idle_cycle`; the kstats.
 //!
 //! ## Deviations
-//! - The application processors are started through the boot protocol (`BootMp`, kept by
-//!   `initarm`), not PSCI `CPU_ON` or a spin table into `locore.S`'s `cpu_hatch_secondary`
-//!   (`docs/ARCHITECTURE.md`). `cpu_start_secondary` still reads the `enable-method` and
-//!   refuses a CPU without one, then releases the processor whose MPIDR affinity matches
-//!   the node's `reg` with its `cpu_info`; `cpu_start_spin_table` and the `cpu_hatch_ci`
-//!   physical address have nothing left to do. The processor arrives in `cpu_hatch_entry`
-//!   with the MMU on and the bootloader's tables: it does what `cpu_hatch_secondary` does
-//!   (`TPIDR_EL1`, then the MMU with the boot processor's `MAIR_EL1`, `TCR_EL1`,
-//!   `SCTLR_EL1` and `ci_ttbr1`, the last through `hal`'s `switch_mmu_kernel_table`, then
-//!   `ci_el1_stkend` as its stack) plus what `initarm` does
-//!   on the boot processor (`SPSel`, `VBAR_EL1`, the FPU trapped as `fpu_drop` leaves it),
-//!   then calls `cpu_init_secondary`. After a boot by boot(8) (M14) the `BootMp` is
-//!   `machdep.rs`'s: psci(4)'s `CPU_ON` (`kernel::dev::fdt::psci`, attached before the
-//!   processors) at `locore.S`'s `cpu_hatch_secondary`, which
-//!   brings the MMU up on `locore0.S`'s identity map and the kernel's `TTBR1_EL1` and
-//!   enters `cpu_hatch_entry` on `ci_el1_stkend` (`locore.rs`, deviations).
-//! - Not in the C: `cpu_hatch_entry` turns on the processor's generic timer event stream
+//! - N7.2c c1 (U32, U33): the application processors start as in the C, by their
+//!   `enable-method`, through `hal::cpu::start` (`docs/IDIOMS.md`, "the start of a secondary
+//!   CPU"): psci's `CPU_ON` (psci(4)'s conduit and id, `psci_cpu_on_call`) or the spin table
+//!   (`cpu_start_spin_table`), at `hal`'s entry (the C's `locore.S` `cpu_hatch_secondary` and
+//!   `cpu_hatch_secondary_spin`, now `hal`'s `start.S`) with `hal`'s record of the processor
+//!   (its core, the kernel's `TTBR1_EL1`, the stack `cpu_attach` allocated, moved into `hal`)
+//!   for the context the C's `cpu_info` physical address is. `cpu_start_secondary` answers the
+//!   firmware's status (`failed to spin up` when PSCI refuses, as the C; LZ answered true
+//!   whatever PSCI said and printed ` failed to identify` ten seconds later). `hal`'s
+//!   landing calls `cpu_hatch_secondary`, which takes this processor's `cpu_info` as
+//!   `curcpu()` does and calls `cpu_init_secondary`; LZ's own entry from the boot glue, which set up
+//!   the MMU, the tables and the stack a second time for a boot loader that no longer
+//!   exists (the boot processor's `MAIR_EL1`, `TCR_EL1`, `SCTLR_EL1` and `TTBR1_EL1` in
+//!   four statics), is gone (decision 57).
+//! - The spin table (U32, LZ started such a processor through PSCI, and none without
+//!   `/psci`): `cpu_start_spin_table` maps the release page non-cacheable with the kernel's
+//!   `map_device` where the C maps it at the zero page's slot for the CPU with
+//!   `pmap_kenter_cache`, and refuses a release page that is managed memory (the page
+//!   allocator's; the C writes it whatever it is) or one it cannot map: ` failed to spin up`.
+//!   `hal` writes its entry there and `dsb sy; sev`; the released processor takes its record
+//!   only if the record names it (`hal`'s `start.rs`, deviations). No smoke reaches it (QEMU's
+//!   `virt` is PSCI); `hal`'s host tests check the release.
+//! - Not in the C: `cpu_hatch_secondary` turns on the processor's generic timer event stream
 //!   (the kernel's `agtimer_evtstrm_enable`, a `wfe` wake-up every ~130 µs; `agtimer_startclock` keeps it
 //!   on) before `cpu_init_secondary` waits in `wfe` for `CPUF_IDENTIFY` and `CPUF_GO`. Those
 //!   waits otherwise end only on the boot processor's `sev` (the `ARM_IPI_NOP` it adds cannot
@@ -86,9 +92,6 @@
 //!   `trampoline.S`) and a no-op `ci_flush_bp`; `psci_features` (`cpu_psci_init`, only with
 //!   `cpu-idle-states`) and
 //!   `psci_cpu_suspend` (`cpu_psci_idle_cycle`) stay reported: no idle state is ever picked.
-//!   `cpu_start_secondary` starts the APs through the boot entry's `BootMp::start`, which
-//!   is psci(4)'s `psci_cpu_on` (`bootarg_mp_start`, `machdep.rs`; Limine's MP request
-//!   until its removal, 2026-11-26).
 //! - `ci_trampoline_vectors` records which `trampoline_vectors_*` table the C picks, as a
 //!   `TRAMPOLINE_VECTORS_*` number; `cpu_mitigate_spectre_bhb` hands the choice to `hal`
 //!   (`hal::arch::arm64::exception::set_bhb_mitigation`, N4.8b), whose `trampoline.S` the
@@ -155,20 +158,31 @@ use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
 use crate::kern::subr_autoconf::config_mountroot;
 use crate::kern::subr_prf::{Str, db_printf, panicstr_claim, vsnprintf};
 use crate::kern::subr_prf::{panic, snprintf};
+#[cfg(all(feature = "multiprocessor", feature = "qemu"))]
 use crate::kern::vm_bsd::km_alloc;
 use crate::kprintf;
 use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, Device};
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_TEMP, M_WAITOK, M_ZERO};
-use crate::sys::param::USPACE;
+use crate::sys::param::{PAGE_SIZE, USPACE};
 use crate::sys::queue::{ListEntry, ListHead};
 use crate::sys::sched::{CPUTYP_E, CPUTYP_L, CPUTYP_P};
 use crate::sys::task::Task;
 use crate::sys::time::timersub;
 use crate::sys::timeout::Timeout;
+#[cfg(feature = "multiprocessor")]
+use crate::sys::types::Paddr;
 use crate::unported;
 use crate::{kassert, queue_adapter};
 use hal::arch::arm64::exception::BhbMitigation;
+#[cfg(feature = "multiprocessor")]
+use hal::cpu::start::{ApStart, StartError, StartMethod, start_secondary};
+#[cfg(feature = "multiprocessor")]
+use hal::dev::mmio::{DevCache, Untyped};
+use hal::mem::kmbuf::KmBuf;
+use hal::sync::once::OnceStatic;
+#[cfg(feature = "multiprocessor")]
+use kernel::dev::fdt::psci::psci_cpu_on_call;
 #[cfg(feature = "multiprocessor")]
 use kernel::dev::fdt::psci::{psci_can_suspend, psci_cpu_off};
 use kernel::dev::fdt::psci::{
@@ -176,13 +190,14 @@ use kernel::dev::fdt::psci::{
 };
 use kernel::dev::fdt::pscivar::{PSCI_METHOD_HVC, PSCI_METHOD_SMC};
 use kernel::time::clock::{cpu_startclock, delay};
+#[cfg(all(feature = "multiprocessor", feature = "qemu"))]
 use kernel::vm::km::{KD_WAITOK, KP_ZERO, KV_ANY};
 
 #[cfg(feature = "multiprocessor")]
 #[cfg(feature = "multiprocessor")]
 use crate::arch::arm64::arm64::intr::{arm_intr_cpu_enable, arm_send_ipi};
 #[cfg(feature = "multiprocessor")]
-use crate::arch::arm64::arm64::machdep::{BOOT_MP, CPU_INFO};
+use crate::arch::arm64::arm64::machdep::CPU_INFO;
 #[cfg(feature = "multiprocessor")]
 use crate::arch::arm64::include::cpu::{CPUF_AP, CPUF_GO, intr_disable, intr_restore};
 
@@ -881,20 +896,8 @@ static OPP_TABLES: OppTables = OppTables(ListHead::new());
 /// `cpu_opp_task`: applies a new performance level from process context.
 static CPU_OPP_TASK: Task = Task::new(cpu_opp_dotask, ptr::null_mut());
 
-/// The boot processor's `MAIR_EL1`, `TCR_EL1` and `SCTLR_EL1`, which `cpu_start_secondary`
-/// hands to the application processors (what `locore.S`'s `start_mmu` programs).
-#[cfg(feature = "multiprocessor")]
-static AP_MAIR: AtomicU64 = AtomicU64::new(0);
-/// See `AP_MAIR`.
-#[cfg(feature = "multiprocessor")]
-static AP_TCR: AtomicU64 = AtomicU64::new(0);
-/// See `AP_MAIR`.
-#[cfg(feature = "multiprocessor")]
-static AP_SCTLR: AtomicU64 = AtomicU64::new(0);
-/// See `AP_MAIR`: the kernel's `TTBR1_EL1` (`ci_ttbr1`, which the processor cannot read yet).
-/// `locore.S`'s `cpu_hatch_secondary` reads it with the MMU off (boot(8)'s entry), so it
-/// exists without `MULTIPROCESSOR` too (the assembly names it either way).
-pub(crate) static AP_TTBR1: AtomicU64 = AtomicU64::new(0);
+/// The boot processor's kernel stack (`ci_el1_stkend`'s pages), kept for good as the C's.
+static BOOT_KSTACK: OnceStatic<KmBuf> = OnceStatic::new();
 
 /// `cpu_suspended`: drivers clear it to wake a suspended machine.
 pub static CPU_SUSPENDED: AtomicI32 = AtomicI32::new(0);
@@ -2045,7 +2048,10 @@ pub fn cpu_attach(_parent: Option<&Device>, dev: &Device, aux: *mut c_void) {
 
     kprintf!(" mpidr {:x}:", ci.ci_mpidr.get());
 
-    let Some(kstack) = km_alloc(USPACE, &KV_ANY, &KP_ZERO, &KD_WAITOK) else {
+    // `km_alloc(USPACE, &kv_any, &kp_zero, &kd_waitok)`, as an owned buffer: an application
+    // processor's goes to `hal::cpu::start` with the processor, for good; the boot
+    // processor's is never freed (the C's `ci_el1_stkend`, which only SUSPEND's resume reads).
+    let Some(kstack) = KmBuf::alloc_wired(kernel::vm::km::page_memory(), USPACE, true) else {
         panic(format_args!("cpu_attach: no kernel stack"));
     };
     ci.ci_el1_stkend.set(kstack.as_ptr() as usize + USPACE - 16);
@@ -2058,8 +2064,12 @@ pub fn cpu_attach(_parent: Option<&Device>, dev: &Device, aux: *mut c_void) {
 
     #[cfg(feature = "multiprocessor")]
     if !primary {
-        cpu_attach_secondary(ci);
+        cpu_attach_secondary(ci, kstack);
+    } else {
+        let _ = BOOT_KSTACK.set(kstack);
     }
+    #[cfg(not(feature = "multiprocessor"))]
+    let _ = BOOT_KSTACK.set(kstack);
 
     if primary {
         CPU_ID_AA64ISAR0.store(read_specialreg!("id_aa64isar0_el1"), Ordering::Relaxed);
@@ -2174,7 +2184,7 @@ fn cpu_info_alloc() -> &'static CpuInfo {
 /// The `CPUF_AP` half of `cpu_attach`: start the processor and wait (ten seconds at most)
 /// until it has identified itself.
 #[cfg(feature = "multiprocessor")]
-fn cpu_attach_secondary(ci: &'static CpuInfo) {
+fn cpu_attach_secondary(ci: &'static CpuInfo, kstack: KmBuf) {
     let mut buf = [0u8; 32];
     let mut spinup_data = 0u64;
     let mut spinup_method = 0;
@@ -2193,7 +2203,7 @@ fn cpu_attach_secondary(ci: &'static CpuInfo) {
         cpu_is_primary(ci),
     );
     sched_init_cpu(ci);
-    if cpu_start_secondary(ci, spinup_method, spinup_data) {
+    if cpu_start_secondary(ci, spinup_method, spinup_data, kstack) {
         ci.ci_flags.fetch_or(CPUF_IDENTIFY, Ordering::Relaxed);
         dsb_sev();
 
@@ -2431,45 +2441,54 @@ pub fn cpu_boot_secondary_processors() {
     }
 }
 
-/// `cpu_start_secondary`: hands the boot processor's MMU setup to `ci` and releases it into
-/// `cpu_hatch_entry` (see the module's deviations); false when it cannot be started.
+/// `cpu_start_spin_table`: the spin table's start of `ci` at its release address `data`,
+/// through `hal` (the C maps the release page at the zero page's slot for the CPU, writes the
+/// entry point there, `dsb sy; sev`, and unmaps it): the page mapped non-cacheable for the
+/// write, unmapped after. A release page that is managed memory (the page allocator's) is
+/// refused (see the module's deviations), as is one that cannot be mapped.
 #[cfg(feature = "multiprocessor")]
-pub fn cpu_start_secondary(ci: &'static CpuInfo, method: i32, data: u64) -> bool {
-    let _ = data; // the spin table's release address: the bootloader's business here
+fn cpu_start_spin_table(ci: &'static CpuInfo, data: u64, ap: ApStart) -> Result<(), StartError> {
+    let page = data & !(PAGE_SIZE as u64 - 1);
+    let pa = Paddr::new(page as usize);
+    if kernel::vm::page::PHYS_TO_VM_PAGE(pa).is_some() {
+        return Err(StartError::BadRelease);
+    }
+    let release = kernel::vm::km::map_device::<Untyped>(pa, PAGE_SIZE, DevCache::Uncached)
+        .map_err(|_| StartError::BadRelease)?;
+    let how = StartMethod::SpinTable {
+        release: &release,
+        offset: (data - page) as usize,
+    };
+    let r = start_secondary(ci.ci_mpidr.get(), how, ap);
+    kernel::vm::km::unmap_device(release);
+    r
+}
+
+/// `cpu_start_secondary`: starts `ci` by its `enable-method` (1 psci, 2 spin-table, with
+/// `data` the release address) through `hal::cpu::start`, on `kstack`, into
+/// [`cpu_hatch_secondary`]; false when it cannot be started, the C's `status ==
+/// PSCI_SUCCESS` for psci (see the module's deviations).
+#[cfg(feature = "multiprocessor")]
+pub fn cpu_start_secondary(ci: &'static CpuInfo, method: i32, data: u64, kstack: KmBuf) -> bool {
     ci.ci_ttbr1.set(read_specialreg!("ttbr1_el1"));
-    AP_MAIR.store(read_specialreg!("mair_el1"), Ordering::Relaxed);
-    AP_TCR.store(read_specialreg!("tcr_el1"), Ordering::Relaxed);
-    AP_SCTLR.store(read_specialreg!("sctlr_el1"), Ordering::Relaxed);
-    AP_TTBR1.store(ci.ci_ttbr1.get(), Ordering::Relaxed);
-    crate::arch::arm64::arm64::cpufunc::cpu_dcache_wb_range(
-        ptr::from_ref(ci) as usize,
-        size_of::<CpuInfo>(),
-    );
-
-    // 1: psci, 2: spin-table; both through the boot protocol, which knows them.
-    if method != 1 && method != 2 {
-        return false;
-    }
-
-    // SAFETY: `initarm` copies `BootMp` once, before any CPU but the boot one runs.
-    let Some(mp) = (unsafe { BOOT_MP.read() }) else {
-        return false;
+    let ap = ApStart {
+        core: &ci.core,
+        stack: kstack,
+        main: cpu_hatch_secondary,
     };
-    let Some(index) = mp
-        .cpus()
-        .position(|c| c.hwid & MPIDR_AFF == ci.ci_mpidr.get())
-    else {
-        return false;
+    let r = match method {
+        // psci: `psci_cpu_on(ci->ci_mpidr, start_pa, ci_pa)`, the conduit and the id psci(4)'s
+        // attach read (`PSCI_NOT_SUPPORTED` without a psci node: false).
+        1 => match psci_cpu_on_call() {
+            Some((conduit, cpu_on)) => {
+                start_secondary(ci.ci_mpidr.get(), StartMethod::Psci { conduit, cpu_on }, ap)
+            }
+            None => return false,
+        },
+        2 => cpu_start_spin_table(ci, data, ap),
+        _ => return false,
     };
-    if (mp.cpu)(index).hwid & MPIDR_AFF == mp.bsp_hwid & MPIDR_AFF {
-        return false;
-    }
-
-    // SAFETY: `index` is a processor of the boot protocol other than this one, started
-    // once (each `cpu` node attaches once), and `ci` is what `cpu_hatch_entry` expects: a
-    // `cpu_info` that lives forever, published by the protocol's release store.
-    unsafe { (mp.start)(index, ptr::from_ref(ci) as usize) };
-    true
+    r.is_ok()
 }
 
 /// `cpu_boot_secondary`: `CPUF_GO` for `ci`, an IPI in case it sleeps in `wfi`, then wait
@@ -2501,103 +2520,20 @@ pub fn cpu_boot_secondary(ci: &CpuInfo) {
     }
 }
 
-/// The application processor's entry from the boot glue (`Cpu::cpu_hatch`); `arg` is its
-/// `struct cpu_info`. Without `MULTIPROCESSOR` nothing starts one.
-///
-/// # Safety
-///
-/// Called once per application processor by the boot glue, with the `arg` the boot processor
-/// passed to `BootMp::start` (`cpu_start_secondary`).
-pub unsafe fn cpu_hatch_entry(arg: usize) -> ! {
-    #[cfg(feature = "multiprocessor")]
-    {
-        let ci = arg as *const CpuInfo;
-        let pt0pa = hal::arch::arm64::pmap::kernel_pt0pa();
-
-        let mut cpacr = read_specialreg!("cpacr_el1");
-        cpacr &= !(CPACR_FPEN_MASK | CPACR_ZEN_MASK);
-        cpacr |= CPACR_FPEN_TRAP_ALL1 | CPACR_ZEN_TRAP_ALL1;
-
-        // SAFETY: the processor's first kernel instructions, interrupts masked, on the
-        // bootloader's stack and tables, touching only the kernel image (which both sets of
-        // tables map). The kernel runs on SP_EL1 (the "EL1h" vectors, as initarm does on the
-        // boot processor). The kernel's TTBR1 tables map the upper half at the same physical
-        // addresses as the bootloader's (`pmap_bootstrap` copied their direct map, the
-        // bootloader's stack in it included, and mapped the image by section) plus what the
-        // kernel mapped since (`ci`, the kernel stacks); hal's `switch_mmu_kernel_table` loads
-        // them from its identity page, as the boot processor did, with the kernel's ASID 0
-        // (`AP_TTBR1`, what boot(8)'s `start_mmu` loaded, is that value); MAIR keeps the
-        // bootloader's attributes 0 and 1. The lower half gets the
-        // kernel's empty table, then this CPU's TLB is flushed. FP/SIMD and SVE trap at EL0
-        // and EL1 (what `fpu_drop` leaves). Then the per-CPU pointer and the kernel's vectors,
-        // so curcpu() and a fault work from here on.
-        unsafe {
-            asm!(
-                "mov {tmp}, sp",
-                "msr spsel, #1",
-                "mov sp, {tmp}",
-                "isb",
-                tmp = out(reg) _,
-                options(nomem, nostack, preserves_flags)
-            );
-            write_specialreg!("mair_el1", AP_MAIR.load(Ordering::Relaxed));
-            // Onto the kernel's tables (the switch sets the lower-half walk of its identity
-            // table, then puts TTBR0_EL1 and TCR_EL1 back as they were).
-            hal::arch::arm64::pmap::switch_mmu_kernel_table();
-            write_specialreg!("ttbr0_el1", pt0pa);
-            asm!("isb", options(nomem, nostack, preserves_flags));
-            write_specialreg!("tcr_el1", AP_TCR.load(Ordering::Relaxed));
-            asm!(
-                "isb",
-                "tlbi vmalle1",
-                "dsb nsh",
-                "isb",
-                options(nostack, preserves_flags)
-            );
-            write_specialreg!("sctlr_el1", AP_SCTLR.load(Ordering::Relaxed));
-            write_specialreg!("cpacr_el1", cpacr);
-            asm!("isb", options(nomem, nostack, preserves_flags));
-            write_specialreg!("tpidr_el1", ci as u64);
-            hal::arch::arm64::exception::install_vectors();
-            asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-
-        // Not in the C: the event stream bounds the `wfe` waits of `cpu_init_secondary`
-        // (see the module's deviations).
-        kernel::dev::arm64::agtimer::agtimer_evtstrm_enable();
-
-        // SAFETY: `cpu_start_secondary` passed a `cpu_info` that lives forever, mapped now.
-        let stkend = unsafe { (*ci).ci_el1_stkend.get() };
-        let next: extern "C" fn(*const CpuInfo) -> ! = cpu_hatch_secondary;
-        // SAFETY: the processor leaves the bootloader's stack for its own kernel stack
-        // (`ci_el1_stkend`, as locore.S's cpu_hatch_secondary does) and never comes back;
-        // a null frame record ends backtraces there.
-        unsafe {
-            asm!(
-                "mov sp, {stk}",
-                "mov x29, xzr",
-                "mov x30, xzr",
-                "br {next}",
-                stk = in(reg) stkend,
-                next = in(reg) next,
-                in("x0") ci,
-                options(noreturn)
-            )
-        }
-    }
-    #[cfg(not(feature = "multiprocessor"))]
-    {
-        let _ = arg;
-        <crate::machine::Machine as crate::machine::Cpu>::halt()
-    }
-}
-
-/// `cpu_hatch_secondary` on the kernel stack: `cpu_init_secondary`.
+/// `cpu_init_secondary`'s entry: the application processor's `main` for `hal::cpu::start`,
+/// which runs it on the stack `cpu_start_secondary` gave, with the MMU and the kernel's tables
+/// on, interrupts masked, FP and SVE trapped and `core` installed as `curcpu()`.
 #[cfg(feature = "multiprocessor")]
-extern "C" fn cpu_hatch_secondary(ci: *const CpuInfo) -> ! {
-    // SAFETY: `cpu_hatch_entry` passes the `cpu_info` the boot processor started us with.
-    let ci: &'static CpuInfo = unsafe { &*ci };
-    kassert!(ci.ci_ttbr1.get() == read_specialreg!("ttbr1_el1"));
+fn cpu_hatch_secondary(core: &'static hal::cpu::CpuCore) -> ! {
+    let ci = curcpu();
+    if !ptr::eq(&ci.core, core) {
+        panic(format_args!(
+            "cpu_hatch_secondary: not this processor's cpu_info"
+        ));
+    }
+    // Not in the C: the event stream bounds the `wfe` waits of `cpu_init_secondary` (see the
+    // module's deviations).
+    kernel::dev::arm64::agtimer::agtimer_evtstrm_enable();
     cpu_init_secondary(ci)
 }
 
