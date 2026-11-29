@@ -113,6 +113,15 @@ pub(crate) fn set_current(c: &'static CpuCore) {
     CURRENT.with(|cur| cur.set(Some(c)));
 }
 
+/// Whether `c` is installed on a live host thread ([`set_current`]'s claim).
+pub(crate) fn is_installed(c: &CpuCore) -> bool {
+    let core = core::ptr::from_ref(c).addr();
+    CLAIMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(&core)
+}
+
 /// The calling thread gives its installed core up (the switch double hands it to the next
 /// thread's host thread): the thread runs as no CPU until a core is installed again.
 pub(crate) fn release_current() {

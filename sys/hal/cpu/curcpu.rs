@@ -392,6 +392,12 @@ pub fn set_current(core: &'static CpuCore) {
     machine::set_current(core);
 }
 
+/// Whether `core` runs on a CPU as [`set_current`] installed it (arm64: the boot CPU's core;
+/// the host: a core installed on a live thread). `hal::cpu::start` refuses such a core.
+pub(crate) fn is_installed(core: &CpuCore) -> bool {
+    machine::is_installed(core)
+}
+
 /// Records `core` as CPU `number`'s (`cpu_attach`'s `ci->ci_cpuid = dev->dv_unit`): its
 /// [`cpu_number`] from now on, and the registry [`cores`] and [`by_number`] read. Panics for
 /// a number at or past [`MAXCPUS`] or attached twice.

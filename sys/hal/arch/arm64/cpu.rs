@@ -57,7 +57,7 @@
 //!   the core at its head, the part `hal` knows, and only after the boot CPU installed it.
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::cpu::CpuCore;
 
@@ -65,6 +65,10 @@ use crate::cpu::CpuCore;
 /// CPUs start (their start, `hal::cpu::start`, comes after it in the boot CPU's program
 /// order, and the firmware call or the spin table's barrier publishes it).
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// The word of the core [`set_current`] installed (the boot CPU's), 0 before: a core that
+/// runs, which `hal::cpu::start` never starts on another CPU.
+static INSTALLED_CORE: AtomicUsize = AtomicUsize::new(0);
 
 /// The running CPU's core, `None` before the boot CPU's was installed.
 #[inline]
@@ -106,7 +110,15 @@ pub(crate) fn set_current(c: &'static CpuCore) {
     unsafe {
         asm!("msr tpidr_el1, {}", in(reg) core::ptr::from_ref(c), options(nostack, preserves_flags));
     };
+    INSTALLED_CORE.store(c.word(), Ordering::Release);
     INSTALLED.store(true, Ordering::Release);
+}
+
+/// Whether `c` was installed by [`set_current`] (the boot CPU's core: the only one installed
+/// in Rust on this machine; a secondary CPU's is installed by `start.S` from a core
+/// `hal::cpu::start` claimed, which that module's claim records).
+pub(crate) fn is_installed(c: &CpuCore) -> bool {
+    INSTALLED_CORE.load(Ordering::Acquire) == c.word()
 }
 
 /// `intr_disable()`: masks IRQ and FIQ on this CPU (`msr daifset, #3`) and returns the

@@ -23,8 +23,9 @@
 //! `hal`'s; the CPU lands in the caller's safe `main(core)`.
 //!
 //! What a caller cannot do here: hand the firmware an address of its choosing (the entry
-//! point is `hal`'s own code, the context `hal`'s own record of the core), start a core twice
-//! or the running CPU's own core (two CPUs on one core would break every lock's owner word,
+//! point is `hal`'s own code, the context `hal`'s own record of the core), start a core twice,
+//! the running CPU's own core or a core installed on any CPU (the boot CPU's, which
+//! `set_current` installed: two CPUs on one core would break every lock's owner word,
 //! `hal::cpu::thread`'s E5), start a core the registry does not hold (`attach`), or give the
 //! CPU a stack it still owns or a pageable one (the stack is moved into `hal` for good; a
 //! fault on it would recurse in the fault handler). The `CPU_ON` id must be PSCI's, in either
@@ -151,7 +152,9 @@ pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(
     if !by_number(n).is_some_and(|c| ptr::eq(c, core)) {
         return Err(StartError::NotAttached);
     }
-    if ptr::eq(core, curcpu()) {
+    // The running CPU's core, and any core installed on a CPU (the boot CPU's, which no
+    // claim of this module records): two CPUs on one core would share its owner word.
+    if ptr::eq(core, curcpu()) || crate::cpu::is_installed(core) {
         return Err(StartError::CoreInUse);
     }
     if stack.kind() != PageKind::Wired || stack.len() < machine::STACK_MIN {
@@ -358,6 +361,28 @@ mod tests {
         );
         assert!(seen().is_empty());
         set_firmware(None);
+    }
+
+    /// A core installed on another CPU (the boot CPU's, which no claim of this module
+    /// records) is refused from every other CPU, before the firmware is called (B1 of c1's
+    /// review: a second CPU on cpu0's core).
+    #[test]
+    fn a_core_installed_elsewhere_is_refused() {
+        let boot = core_at(186);
+        crate::cpu::set_current(boot);
+        let other = core_at(187);
+        let refused = std::thread::spawn(move || {
+            set_firmware(Some(fake));
+            crate::cpu::set_current(other);
+            let r = start_secondary(0, psci(0x8400_0003), ap(boot));
+            let calls = seen();
+            set_firmware(None);
+            (r, calls.len())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(refused, (Err(StartError::CoreInUse), 0));
+        assert!(landing(boot.word()).is_none(), "nothing claimed");
     }
 
     /// A PSCI 0.1 node's `cpu_on` is `CPU_ON`; its `cpu_suspend` is not.
