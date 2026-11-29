@@ -634,7 +634,13 @@ impl<G: ProcGlue> Pluart<G> {
                 self.hwrev.store(rev as u8, Ordering::Relaxed);
             }
         }
-        let fifolen = if !self.hw.sbsa {
+        let fifolen = if self.hw.sbsa {
+            // An SBSA UART claims PL011 r1p5, so revision 3 and 32 FIFO entries, but its
+            // UARTIFLS levels may not be programmable: the driver cannot know how many
+            // entries a level interrupt leaves, and runs it without the FIFO.
+            printf(format_args!("\n"));
+            0
+        } else {
             let hwrev = self.hwrev.load(Ordering::Relaxed);
             let fifolen = if hwrev < 3 {
                 UART_FIFO_SIZE
@@ -643,12 +649,6 @@ impl<G: ProcGlue> Pluart<G> {
             };
             printf(format_args!(": rev {hwrev}, {fifolen} byte fifo\n"));
             fifolen
-        } else {
-            // An SBSA UART claims PL011 r1p5, so revision 3 and 32 FIFO entries, but its
-            // UARTIFLS levels may not be programmable: the driver cannot know how many
-            // entries a level interrupt leaves, and runs it without the FIFO.
-            printf(format_args!("\n"));
-            0
         };
 
         if console {

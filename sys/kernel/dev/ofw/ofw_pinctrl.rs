@@ -194,8 +194,8 @@ pub fn pinctrl_byid(node: i32, id: i32) -> i32 {
     else {
         return -1;
     };
-    for cell in cells.chunks_exact(size_of::<u32>()) {
-        pinctrl_byphandle(u32::from_be_bytes([cell[0], cell[1], cell[2], cell[3]]));
+    for cell in cells.as_chunks::<{ size_of::<u32>() }>().0 {
+        pinctrl_byphandle(u32::from_be_bytes(*cell));
     }
     0
 }

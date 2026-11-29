@@ -329,9 +329,8 @@ pub fn pluart_fdt_attach<G: ProcGlue>(
 
     let hw = pluart_fdt_hw(fa.node);
 
-    let regs = match map(&fa.bus, reg.addr, reg.size) {
-        Ok(regs) => regs,
-        Err(_) => kpanic(format_args!("pluartattach: bus_space_map failed!")),
+    let Ok(regs) = map(&fa.bus, reg.addr, reg.size) else {
+        kpanic(format_args!("pluartattach: bus_space_map failed!"))
     };
     let sc = Pluart::new(drv, xname, unit, regs, hw);
 

@@ -790,12 +790,11 @@ pub fn page_init_done() -> bool {
 pub fn uvm_physseg_loaded(pa: Paddr) -> bool {
     let pfn = atop(pa.as_usize());
     let inside = |seg: &VmPhysseg| (seg.start..seg.end).contains(&pfn);
-    match table() {
-        Some(t) => t.segs[..t.n].iter().any(inside),
-        None => {
-            let b = BOOT.lock();
-            b.segs[..b.n].iter().any(inside)
-        }
+    if let Some(t) = table() {
+        t.segs[..t.n].iter().any(inside)
+    } else {
+        let b = BOOT.lock();
+        b.segs[..b.n].iter().any(inside)
     }
 }
 
