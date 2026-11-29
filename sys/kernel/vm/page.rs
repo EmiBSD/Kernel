@@ -733,6 +733,10 @@ static TABLE: Link<PageTable> = Link::new();
 static PAGEQ: Mutexed<PageQueues> = Mutexed::new(IPL_VM, PageQueues::new());
 /// `uvm.page_init_done`.
 static PAGE_INIT_DONE: AtomicBool = AtomicBool::new(false);
+/// Set by the first early device mapping's question (`PhysPages::loaded`): from then on
+/// [`uvm_page_physload`] refuses a segment (`hal::vm::pmap::PhysPages`'s contract). Not in
+/// the C, which has no such check before `uvm_page_init`.
+static PHYSLOAD_CLOSED: AtomicBool = AtomicBool::new(false);
 /// `&uvm.pagedaemon`, the page daemon's wait channel (its address; the daemon is N3.5's).
 static PAGEDAEMON: u8 = 0;
 /// `pmap_steal_memory`'s provider, handed to `hal::vm::pmap::bootstrap` by the boot glue.
@@ -1090,6 +1094,15 @@ pub fn uvm_page_physload(
         if start >= end {
             kpanic(format_args!("uvm_page_physload: start >= end"));
         }
+    }
+    // A device mapping made before the page system asked whether its frames were loaded:
+    // a segment loaded now could hold one of them (`PhysPages::loaded`'s contract). After
+    // `uvm_page_init` the managed pages answer for themselves (the error below).
+    if PHYSLOAD_CLOSED.load(Mem::Acquire) && !page_init_done() {
+        kpanic(format_args!(
+            "uvm_page_physload: {:#x} loaded after an early device mapping",
+            ptoa(start)
+        ));
     }
     let _ = flags; // PHYSLOAD_DEVICE matters only to the km_alloc path (module deviations).
     let max = policy.max.min(MAX_SEGS);
@@ -1670,6 +1683,9 @@ impl PhysPages for PhysPagesImpl {
     }
 
     fn loaded(&self, pa: Paddr) -> bool {
+        // An early device mapping asks: no segment may be loaded from here on (the
+        // provider's contract), or a frame called unloaded could become the page system's.
+        PHYSLOAD_CLOSED.store(true, Mem::Release);
         uvm_physseg_loaded(pa)
     }
 
@@ -1709,6 +1725,7 @@ pub fn uvm_page_test_reset() {
     *PAGEQ.lock() = PageQueues::new();
     pmemrange::uvm_pmr_cache_test_reset();
     PAGE_INIT_DONE.store(false, Mem::Release);
+    PHYSLOAD_CLOSED.store(false, Mem::Release);
     for c in [
         &UVMEXP.npages,
         &UVMEXP.free,
@@ -1859,6 +1876,27 @@ mod tests {
         let _g = testutil::pages_setup(&[(0x100, 0x200)], &[]);
         assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x1ff))));
         assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x200))));
+    }
+
+    #[test]
+    #[should_panic(expected = "loaded after an early device mapping")]
+    fn a_segment_after_an_early_device_mappings_question_panics() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        assert_eq!(uvm_page_physload(0x100, 0x104, 0x100, 0x104, 0, p), Ok(()));
+        // The early mapping's question closes loading.
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x300))));
+        let _ = uvm_page_physload(0x200, 0x204, 0x200, 0x204, 0, p);
+    }
+
+    #[test]
+    fn the_reset_reopens_loading() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x300))));
+        uvm_page_test_reset();
+        assert_eq!(uvm_page_physload(0x200, 0x204, 0x200, 0x204, 0, p), Ok(()));
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x200))));
     }
 
     #[test]

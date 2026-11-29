@@ -161,8 +161,11 @@
 //! physical range as device registers (`KernelMapper::map_device`) at a virtual range its
 //! holder names, the space `KernelMapper::device_va` handed out or the holder's own
 //! `km_alloc(kv_any, kp_none)`. What `hal` checks: no frame of it is a managed page (the page
-//! provider's `md_of`) or holds the kernel image (the bootstrap's record of it), so RAM the
-//! page system hands out and the kernel's own text and data are never device memory; the mapping
+//! provider's `md_of`), before the page system is up no frame of a segment loaded so far (its
+//! `loaded`; the provider's contract: no segment is loaded after an early device mapping has
+//! asked whether a frame is loaded), and none holds the kernel image (the bootstrap's record of
+//! it), so RAM the page system hands out and the kernel's own text and data are never device
+//! memory; the mapping
 //! is read and write and never executable; it is made only there and removed only by
 //! `unmap_device`, which consumes the value. What it cannot check is the caller's word, as
 //! for `kenter`: that the virtual range is the holder's and unmapped, and that the physical
