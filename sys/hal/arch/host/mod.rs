@@ -40,12 +40,19 @@ pub(crate) mod cpu;
 /// The UEFI runtime call's double: a per-thread fake firmware (`hal::cpu::efi`).
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod efi;
+/// arm64's `<machine/elf.h>`, the `AT_HWCAP` bits `hal::cpu::ident::hwcap` names: the host
+/// double's machine identifies as arm64 (`hal::cpu::ident`).
+#[path = "../arm64/include/elf.rs"]
+pub mod elf;
 /// arm64's register names (`hal::syscall::Gpr`): the host double's machine has arm64's
 /// general registers, so the ABI's arm64 system call convention runs in its host tests
 /// (decision 53; amd64's names join at N10).
 #[path = "../arm64/gpr.rs"]
 pub mod gpr;
 pub(crate) mod icc;
+/// The identification registers' and `cpu_init`'s double: a per-thread register file
+/// (`hal::cpu::ident`).
+pub(crate) mod ident;
 pub(crate) mod klock;
 pub mod param;
 pub(crate) mod pmap;

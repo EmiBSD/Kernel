@@ -99,6 +99,12 @@
 //!   entry use (`arch/arm64/start.rs`), and the five `HCR_EL2`/`CPTR_EL2` words of
 //!   `<machine/hypervisor.h>` that `drop_to_el1` writes, beside them (so this module derives
 //!   from LZ's `include/hypervisor.rs` too, whose notice it carries). Values are the C's.
+//! - N7.2c c2: the bits `cpu_init` sets on the running CPU (`SCTLR_EL1`'s PAN, pointer
+//!   authentication and BTI bits, `TCR_A1`, the `CPACR_EL1` trap values, `DBG_MDSCR_TDCC`),
+//!   `CSSELR_EL1`'s fields (the cache geometry), and the `ID_AA64*` fields `hal` checks
+//!   itself before it sets a feature or reads `RNDR` (`arch/arm64/ident.rs`). The kernel's
+//!   CPU driver reads the rest of the header's identification fields from its own copy
+//!   (`kernel::dev::arm64::armreg`). Values are the C's.
 
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -279,6 +285,26 @@ pub const SCTLR_EOE: u64 = 0x0000_0000_0100_0000;
 pub const SCTLR_EE: u64 = 0x0000_0000_0200_0000;
 /// `SCTLR_UCI`: EL0 cache maintenance.
 pub const SCTLR_UCI: u64 = 0x0000_0000_0400_0000;
+/// `SCTLR_SPAN`: PAN is not set on exception entry to EL1 while this is set.
+pub const SCTLR_SPAN: u64 = 0x0000_0000_0080_0000;
+/// `SCTLR_EnDA`: pointer authentication with the DA key.
+#[allow(non_upper_case_globals)]
+pub const SCTLR_EnDA: u64 = 0x0000_0000_0800_0000;
+/// `SCTLR_EnIB`: pointer authentication with the IB key.
+#[allow(non_upper_case_globals)]
+pub const SCTLR_EnIB: u64 = 0x0000_0000_4000_0000;
+/// `SCTLR_EnIA`: pointer authentication with the IA key.
+#[allow(non_upper_case_globals)]
+pub const SCTLR_EnIA: u64 = 0x0000_0000_8000_0000;
+/// `SCTLR_EnDB`: pointer authentication with the DB key.
+#[allow(non_upper_case_globals)]
+pub const SCTLR_EnDB: u64 = 0x0000_0000_0000_2000;
+/// `SCTLR_BT0`: PACIxSP are not compatible with BTI at EL0.
+pub const SCTLR_BT0: u64 = 0x0000_0008_0000_0000;
+/// `SCTLR_BT1`: the same at EL1.
+pub const SCTLR_BT1: u64 = 0x0000_0010_0000_0000;
+/// `SCTLR_EPAN`: enhanced PAN.
+pub const SCTLR_EPAN: u64 = 0x0200_0000_0000_0000;
 
 /// `TCR_T0SZ_SHIFT`.
 pub const TCR_T0SZ_SHIFT: u32 = 0;
@@ -290,6 +316,8 @@ pub const fn tcr_t0sz(x: u64) -> u64 {
 pub const fn tcr_t1sz(x: u64) -> u64 {
     x << 16
 }
+/// `TCR_A1`: the ASID comes from `TTBR1_EL1`.
+pub const TCR_A1: u64 = 1 << 22;
 /// `TCR_AS`: 16-bit ASIDs.
 pub const TCR_AS: u64 = 1 << 36;
 /// `TCR_TG1_4K`: 4 KiB granules in the upper half.
@@ -327,6 +355,20 @@ pub const ICC_SRE_EL2_EN: u64 = 1 << 3;
 pub const CPACR_ZEN_MASK: u64 = 0x3 << 16;
 /// `CPACR_FPEN_MASK`: the FP/SIMD trap field of `CPACR_EL1` (0: EL0 and EL1 trap).
 pub const CPACR_FPEN_MASK: u64 = 0x3 << 20;
+/// `CPACR_ZEN_TRAP_ALL1`: SVE traps from EL0 and EL1.
+pub const CPACR_ZEN_TRAP_ALL1: u64 = 0;
+/// `CPACR_ZEN_TRAP_EL0`: SVE traps from EL0 only.
+pub const CPACR_ZEN_TRAP_EL0: u64 = 0x1 << 16;
+/// `CPACR_FPEN_TRAP_EL0`: FP/SIMD traps from EL0 only.
+pub const CPACR_FPEN_TRAP_EL0: u64 = 0x1 << 20;
+
+/// `CSSELR_IND`: `CSSELR_EL1` selects the instruction cache of its level.
+pub const CSSELR_IND: u64 = 1 << 0;
+/// `CSSELR_LEVEL_SHIFT`: `CSSELR_EL1`'s level field (the level minus one).
+pub const CSSELR_LEVEL_SHIFT: u32 = 1;
+
+/// `DBG_MDSCR_TDCC`: EL0 accesses to the debug communication channel trap.
+pub const DBG_MDSCR_TDCC: u64 = 0x1 << 12;
 
 /// `MPIDR_AFF3`.
 pub const MPIDR_AFF3: u64 = 0xFF << 32;
@@ -346,6 +388,41 @@ pub const MPIDR_AFF: u64 = MPIDR_AFF3 | MPIDR_AFF2 | MPIDR_AFF1 | MPIDR_AFF0;
 pub const fn mpidr_names(mpidr: u64, hwid: u64) -> bool {
     mpidr & MPIDR_AFF == hwid & MPIDR_AFF
 }
+
+/// `ID_AA64ISAR0_RNDR_MASK`: `RNDR`/`RNDRRS` (FEAT_RNG).
+pub const ID_AA64ISAR0_RNDR_MASK: u64 = 0xf << 60;
+/// `ID_AA64ISAR0_RNDR_IMPL`.
+pub const ID_AA64ISAR0_RNDR_IMPL: u64 = 0x1 << 60;
+/// `ID_AA64ISAR1_APA_MASK`: pointer authentication by the architected algorithm (QARMA5).
+pub const ID_AA64ISAR1_APA_MASK: u64 = 0xf << 4;
+/// `ID_AA64ISAR1_APA_PAC`.
+pub const ID_AA64ISAR1_APA_PAC: u64 = 0x1 << 4;
+/// `ID_AA64ISAR1_API_MASK`: pointer authentication by an implementation's algorithm.
+pub const ID_AA64ISAR1_API_MASK: u64 = 0xf << 8;
+/// `ID_AA64ISAR1_API_PAC`.
+pub const ID_AA64ISAR1_API_PAC: u64 = 0x1 << 8;
+/// `ID_AA64ISAR2_APA3_MASK`: pointer authentication by QARMA3.
+pub const ID_AA64ISAR2_APA3_MASK: u64 = 0xf << 12;
+/// `ID_AA64ISAR2_APA3_PAC`.
+pub const ID_AA64ISAR2_APA3_PAC: u64 = 0x1 << 12;
+/// `ID_AA64MMFR1_PAN_MASK`: privileged access never.
+pub const ID_AA64MMFR1_PAN_MASK: u64 = 0xf << 20;
+/// `ID_AA64MMFR1_PAN_IMPL`.
+pub const ID_AA64MMFR1_PAN_IMPL: u64 = 0x1 << 20;
+/// `ID_AA64MMFR1_PAN_EPAN`: enhanced PAN.
+pub const ID_AA64MMFR1_PAN_EPAN: u64 = 0x3 << 20;
+/// `ID_AA64PFR0_SVE_MASK`: the scalable vector extension.
+pub const ID_AA64PFR0_SVE_MASK: u64 = 0xf << 32;
+/// `ID_AA64PFR0_SVE_IMPL`.
+pub const ID_AA64PFR0_SVE_IMPL: u64 = 0x1 << 32;
+/// `ID_AA64PFR0_DIT_MASK`: data independent timing.
+pub const ID_AA64PFR0_DIT_MASK: u64 = 0xf << 48;
+/// `ID_AA64PFR0_DIT_IMPL`.
+pub const ID_AA64PFR0_DIT_IMPL: u64 = 0x1 << 48;
+/// `ID_AA64PFR1_BT_MASK`: branch target identification.
+pub const ID_AA64PFR1_BT_MASK: u64 = 0xf;
+/// `ID_AA64PFR1_BT_IMPL`.
+pub const ID_AA64PFR1_BT_IMPL: u64 = 0x1;
 
 /// `ID_AA64PFR0_GIC_SHIFT`.
 pub const ID_AA64PFR0_GIC_SHIFT: u32 = 24;

@@ -1687,7 +1687,8 @@ rust = "sys/hal/cpu/ident.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/arm64/cpu.rs"]
 status = "redesigned"
-notes = "N7.2c c0 (U30): cpu.c's CVE-2025-10263 choice, which LZ's cpu_mitigate_cve_2025_10263 computed and dropped (let _ = keep): the list as tlbi_repeat_needed(midr) with the CPU_IMPL_*/CPU_PART_* constants and the CPU_IMPL/PART/VAR/REV decoders it needs, TlbiRepeat (Unknown 0 repeats, NotNeeded 1, Needed 2; settled by one fetch_max, so Needed is sticky: U31, stricter than cpu.c:641, which NOPs the repeat machine-wide when an unlisted CPU identifies after a listed one), and settle_tlbi_repeat() reading the running CPU's MIDR_EL1 for the pmap's flag (arch/arm64/pmap/cpufunc.rs); host-tested (the list against cpu.c:570-639, both A510 revisions, unlisted parts, the state machine); bsd's cpu_mitigate_cve_2025_10263 keeps its name and calls it (its identification tables stay bsd's until N7.2c c2); the five moved rows record cpu_identify_cleanup's userland views of the ID registers, kernel::trap's since the mrs emulation moved (bsd's cpu.rs stores into them), surfaced when this module listed cpu.rs"
+notes = "N7.2c c0 (U30): cpu.c's CVE-2025-10263 choice, which LZ's cpu_mitigate_cve_2025_10263 computed and dropped (let _ = keep): the list as tlbi_repeat_needed(midr) with the CPU_IMPL_*/CPU_PART_* constants and the CPU_IMPL/PART/VAR/REV decoders it needs, TlbiRepeat (Unknown 0 repeats, NotNeeded 1, Needed 2; settled by one fetch_max, so Needed is sticky: U31, stricter than cpu.c:641, which NOPs the repeat machine-wide when an unlisted CPU identifies after a listed one), and settle_tlbi_repeat() reading the running CPU's MIDR_EL1 for the pmap's flag (arch/arm64/pmap/cpufunc.rs); host-tested (the list against cpu.c:570-639, both A510 revisions, unlisted parts, the state machine); bsd's cpu_mitigate_cve_2025_10263 keeps its name and calls it (its identification tables stay bsd's until N7.2c c2); the five moved rows record cpu_identify_cleanup's userland views of the ID registers, kernel::trap's since the mrs emulation moved (bsd's cpu.rs stores into them), surfaced when this module listed cpu.rs N7.2c c2: the facade of the identification for the kernel's cpu(4): IdRegs (the thirteen registers cpu_identify and cpu_attach read) and read(), read_ccsidr(level, instruction) (LZ's read_ccsidr, with the interrupts masked), rndr(reseeded) (None without RNDR on this CPU), Enable {pauth, bti, sve} and cpu_init(want) (every other bit from the running CPU's own registers; a wanted feature this CPU lacks is not set), BhbMitigation moved from arch/arm64/exception.rs (host-compiled) with set_bhb_mitigation/bhb_mitigation re-exported (the host's double records the choice in the core), hwcap (arm64's <machine/elf.h>, compiled on the host too, as hal::cpu::timer re-exports timetc.h); the machine half is sys/hal/arch/arm64/ident.rs, the host's double sys/hal/arch/host/ident.rs"
+
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::cpu_mitigate_cve_2025_10263"
@@ -1718,6 +1719,12 @@ kind = "moved"
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64PFR1"
 native = ["sys/kernel/trap.rs::CPU_ID_AA64PFR1"]
 kind = "moved"
+[[module]]
+rust = "sys/hal/arch/arm64/ident.rs"
+crate = "hal"
+lz = ["sys/arch/arm64/arm64/cpu.rs"]
+status = "redesigned"
+notes = "N7.2c c2: hal::cpu::ident's arm64 half: read() (one asm block, thirteen mrs; ID_AA64ISAR2/MMFR2/ZFR0 by encoding), read_ccsidr (CSSELR_EL1, isb, CCSIDR_EL1 under intr_disable: stricter than the C, which does not mask), rndr (ID_AA64ISAR0's RNDR field tested in the block before RNDRRS/RNDR), cpu_init(want): TTBR0 = kernel_pt0pa and TCR T0SZ/A1 in one block then cpu_tlb_flush, SCTLR's PAN/EPAN (this CPU's MMFR1), pointer authentication and BTI (wanted and this CPU's ISAR1/ISAR2/PFR1) in one read-modify-write, DIT (this CPU's PFR0), the SVE window (wanted and this CPU's PFR0; FP opened with SVE around ZCR_EL1 as LZ's kept deviation), MDSCR_EL1/OSLAR_EL1: five blocks where LZ's cpu_init had seven and its reads were READ_SPECIALREG macros"
 [[module]]
 rust = "sys/hal/arch/arm64/efi.rs"
 crate = "hal"
@@ -2036,7 +2043,7 @@ rust = "sys/hal/arch/arm64/include/armreg.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/armreg.rs", "sys/arch/arm64/include/hypervisor.rs"]
 status = "redesigned"
-notes = "N4.8b: the part of <machine/armreg.h> the trap code reads (INSN_SIZE, ESR_ELx and the exception classes, the data, brk and msr syndrome bits, DBG_MDSCR_SS, the PSR bits), with trap.c's accesstype beside the bits it decodes (host-tested through sys/hal/arch/host/mod.rs); bsd's include/armreg.rs keeps the whole header and its register macros for the CPU, timer and GIC code (N7); N7.2c c1: the SCTLR, TCR, CNTHCTL, ICC_SRE_EL2, CPACR, MPIDR_AFF and ID_AA64PFR0_GIC bits and hypervisor.h's CPTR_RES1 and HCR words start_mmu and drop_to_el1 need"
+notes = "N4.8b: the part of <machine/armreg.h> the trap code reads (INSN_SIZE, ESR_ELx and the exception classes, the data, brk and msr syndrome bits, DBG_MDSCR_SS, the PSR bits), with trap.c's accesstype beside the bits it decodes (host-tested through sys/hal/arch/host/mod.rs); bsd's include/armreg.rs keeps the whole header and its register macros for the CPU, timer and GIC code (N7); N7.2c c1: the SCTLR, TCR, CNTHCTL, ICC_SRE_EL2, CPACR, MPIDR_AFF and ID_AA64PFR0_GIC bits and hypervisor.h's CPTR_RES1 and HCR words start_mmu and drop_to_el1 need; N7.2c c2: the SCTLR PAN/EPAN, pointer authentication and BTI bits, TCR_A1, the CPACR trap values, CSSELR_EL1's fields, DBG_MDSCR_TDCC and the ID_AA64* fields hal::cpu::ident checks itself (RNDR, APA/API/APA3, PAN, SVE, DIT, BT)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/hypervisor.rs"

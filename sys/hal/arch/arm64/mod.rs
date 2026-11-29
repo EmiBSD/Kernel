@@ -33,6 +33,8 @@ pub mod exception;
 pub mod fpu;
 // The GICv3 CPU interface's system registers (N7.2a3), `hal::cpu::icc`'s.
 pub(crate) mod icc;
+// The identification registers and `cpu_init`'s writes, `hal::cpu::ident`'s (N7.2c c2).
+pub(crate) mod ident;
 // The general registers by name, which the ABI's system call convention reads (decision 53).
 pub mod gpr;
 pub mod include;

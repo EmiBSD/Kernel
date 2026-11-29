@@ -89,42 +89,11 @@ use super::include::frame::{TF_SIZE, Trapframe};
 use super::include::pcb::Pcb;
 use super::pmap::layout::TRAMP_ROOT_OFFSET;
 use super::usertrap::UserVector;
+pub use crate::cpu::ident::BhbMitigation;
 use crate::cpu::{CORE_CURPCB, CORE_TRAMPOLINE_VECTORS, CpuCore};
 
 /// The bytes of one trampoline table (`.align 11`).
 const TRAMPOLINE_TABLE: usize = 2048;
-
-/// The trampoline tables of `trampoline.S`, in its order: one per Spectre-BHB mitigation
-/// `cpu_mitigate_spectre_bhb` chooses (`trampoline_vectors_*`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BhbMitigation {
-    /// `trampoline_vectors_none`: nothing (not vulnerable, or `ECBHB`, `CSV2_HCXT`).
-    None = 0,
-    /// `trampoline_vectors_loop_8`: Cortex-A57, A72.
-    Loop8 = 1,
-    /// `trampoline_vectors_loop_11`: Ampere-1 AC03.
-    Loop11 = 2,
-    /// `trampoline_vectors_loop_24`: Cortex-A76, A76AE, A77, Neoverse N1.
-    Loop24 = 3,
-    /// `trampoline_vectors_loop_32`: Cortex-A78 and its siblings, X1, X2, A710, Neoverse
-    /// N2, V1.
-    Loop32 = 4,
-    /// `trampoline_vectors_loop_132`: Cortex-X3, X4, X925, Neoverse V2, V3, V3AE.
-    Loop132 = 5,
-    /// `trampoline_vectors_psci_hvc`: the firmware's `SMCCC_ARCH_WORKAROUND_3` through `hvc`.
-    PsciHvc = 6,
-    /// `trampoline_vectors_psci_smc`: the same through `smc`.
-    PsciSmc = 7,
-    /// `trampoline_vectors_clrbhb`: the `clrbhb` instruction.
-    Clrbhb = 8,
-}
-
-impl BhbMitigation {
-    /// The table's offset from `trampoline_vectors`.
-    const fn offset(self) -> usize {
-        self as usize * TRAMPOLINE_TABLE
-    }
-}
 
 /// The trampoline tables' count.
 const TRAMPOLINE_TABLES: usize = 9;
@@ -179,7 +148,7 @@ pub fn exception_vectors_addr() -> u64 {
 
 /// The address of the trampoline table of mitigation `m`.
 fn trampoline_vectors_addr(m: BhbMitigation) -> usize {
-    ptr::addr_of!(TRAMPOLINE_VECTORS).addr() + m.offset()
+    ptr::addr_of!(TRAMPOLINE_VECTORS).addr() + m as usize * TRAMPOLINE_TABLE
 }
 
 /// `trampoline_vectors..trampoline_vectors_end`: the kernel text user mode runs with

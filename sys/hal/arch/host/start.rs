@@ -68,6 +68,16 @@ pub(crate) fn start(
     }
 }
 
+/// `dsb sy` (and `sev`): a fence on the host, where no CPU waits in `wfe`.
+pub(crate) fn dsb_sy(_event: bool) {
+    core::sync::atomic::fence(Ordering::SeqCst);
+}
+
+/// `wfe`: a spin-loop hint on the host (a test thread's wait re-reads its flag).
+pub(crate) fn wfe() {
+    core::hint::spin_loop();
+}
+
 /// The spin table's pending record, as the last release left it.
 #[cfg(test)]
 pub(crate) fn pending() -> u64 {

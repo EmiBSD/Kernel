@@ -213,6 +213,24 @@ pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(
     r
 }
 
+/// `__asm volatile("dsb sy; sev")`: the caller's stores (a `CPUF_*` flag) complete, then
+/// every CPU waiting in [`event_wait`] wakes (the handshake of `cpu_boot_secondary` and
+/// `cpu_init_secondary`).
+pub fn event_publish() {
+    machine::dsb_sy(true);
+}
+
+/// `__asm volatile("wfe")`: waits for an event ([`event_publish`]) or an interrupt; it may
+/// also return at once, so the caller re-reads its flag in a loop.
+pub fn event_wait() {
+    machine::wfe();
+}
+
+/// `__asm volatile("dsb sy")`: the caller's stores complete before anything after it.
+pub fn barrier() {
+    machine::dsb_sy(false);
+}
+
 /// Whether `core` is claimed (started, or being started): `set_current` refuses to install
 /// it.
 pub(crate) fn claimed(core: &CpuCore) -> bool {
