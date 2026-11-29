@@ -43,10 +43,10 @@
 //! cpu_info`, whose first member is its [`CpuCore`] (`#[repr(C)]`; `bsd`'s
 //! `sys/arch/arm64/include/cpu.rs` asserts the offset 0 at compile time), so the register
 //! names the core. On the boot CPU [`set_current`] writes it (`initarm`'s first statement);
-//! on a secondary CPU the entry code writes it before the CPU runs any code that reaches
-//! `hal::cpu` (`bsd`'s `locore.S` `cpu_hatch_secondary` with the `cpu_info` that
-//! `cpu_start_secondary` passed, right after `cpu_hatch_entry` switched to the kernel's
-//! tables, where that `cpu_info` is mapped). Every
+//! on a secondary CPU the entry code writes it before the CPU runs any Rust code (`start.S`,
+//! with the core `hal::cpu::start` recorded from a registered `&'static CpuCore` at the head of
+//! that CPU's `cpu_info`, once the MMU is on the kernel's tables, where it is mapped; the
+//! landing then finds the core in the registry before it reads `curcpu()`). Every
 //! `cpu_info` is a `static` (`cpu_info_primary`) or a leaked allocation (`cpu_info_alloc`):
 //! it lives for ever. That is the boot contract this module's read rests on, as the bridges'
 //! registration is (`sys/hal/bridges.rs`); before [`set_current`] ran on the boot CPU the
@@ -57,13 +57,27 @@
 //!   the core at its head, the part `hal` knows, and only after the boot CPU installed it.
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::cpu::CpuCore;
 
 /// The boot CPU's core is in `TPIDR_EL1`: set once by [`set_current`], before the secondary
-/// CPUs start (their start publishes it with a release store, `BootMp::start`).
+/// CPUs start (their start, `hal::cpu::start`, comes after it in the boot CPU's program
+/// order, and the firmware call or the spin table's barrier publishes it).
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// The word of the core [`set_current`] installed (the boot CPU's), 0 before: a core that
+/// runs, which `hal::cpu::start` never starts on another CPU.
+///
+/// Happens-before, resting on no boot order: `hal::cpu::start` starts nothing from a CPU
+/// with no installed core, so on the boot CPU every start comes after this store (Release)
+/// in its program order; each start stores the record's `hwid` with Release
+/// (`arch/arm64/start.rs`'s `start`), and the secondary's landing loads it with Acquire
+/// before its `main` runs, so a start made later from a secondary also sees this word set:
+/// the installed core is refused everywhere. The converse holds by `set_current` itself
+/// (`hal::cpu::set_current` refuses a claimed core, and once a core is installed this CPU
+/// takes no other).
+static INSTALLED_CORE: AtomicUsize = AtomicUsize::new(0);
 
 /// The running CPU's core, `None` before the boot CPU's was installed.
 #[inline]
@@ -105,7 +119,15 @@ pub(crate) fn set_current(c: &'static CpuCore) {
     unsafe {
         asm!("msr tpidr_el1, {}", in(reg) core::ptr::from_ref(c), options(nostack, preserves_flags));
     };
+    INSTALLED_CORE.store(c.word(), Ordering::Release);
     INSTALLED.store(true, Ordering::Release);
+}
+
+/// Whether `c` was installed by [`set_current`] (the boot CPU's core: the only one installed
+/// in Rust on this machine; a secondary CPU's is installed by `start.S` from a core
+/// `hal::cpu::start` claimed, which that module's claim records).
+pub(crate) fn is_installed(c: &CpuCore) -> bool {
+    INSTALLED_CORE.load(Ordering::Acquire) == c.word()
 }
 
 /// `intr_disable()`: masks IRQ and FIQ on this CPU (`msr daifset, #3`) and returns the

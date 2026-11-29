@@ -56,6 +56,8 @@ pub(crate) mod qemu;
 pub mod sig;
 /// The SMCCC conduit's double: a per-thread fake firmware (`hal::cpu::smccc`).
 pub(crate) mod smccc;
+/// The secondary CPUs' start's double: the fake firmware gets the call (`hal::cpu::start`).
+pub(crate) mod start;
 pub(crate) mod switch;
 pub mod syscall;
 /// The generic timer's double: a per-thread register file (`hal::cpu::timer`), and the clock

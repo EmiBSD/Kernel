@@ -158,8 +158,9 @@ pub struct BootCpu {
 
 /// The processors and how to start them (`MULTIPROCESSOR`): the bootloader parked every
 /// application processor, and [`BootMp::start`] releases one into [`Cpu::cpu_hatch`]. This
-/// replaces amd64's `mptramp.S` with its INIT/SIPI sequence and arm64's PSCI `CPU_ON` call
-/// (`docs/ARCHITECTURE.md`, "Deviations").
+/// replaces amd64's `mptramp.S` with its INIT/SIPI sequence (`docs/ARCHITECTURE.md`,
+/// "Deviations"; N10). arm64 starts its processors through `hal::cpu::start` since N7.2c
+/// c1: its `BootInfo::mp` only counts them for the boot banner, and its `start` refuses.
 ///
 /// [`Cpu::cpu_hatch`]: crate::machine::Cpu::cpu_hatch
 #[derive(Clone, Copy)]
@@ -170,8 +171,9 @@ pub struct BootMp {
     pub ncpus: usize,
     /// Processor `i`, `i < ncpus`.
     pub cpu: fn(usize) -> BootCpu,
-    /// Releases application processor `i` into `Cpu::cpu_hatch(arg)`, on a bootloader stack
-    /// of 64 KiB with interrupts masked. Returns at once; the processor runs from then on.
+    /// Releases application processor `i` into `Cpu::cpu_hatch(arg)` (amd64's), on a
+    /// bootloader stack of 64 KiB with interrupts masked. Returns at once; the processor runs
+    /// from then on.
     ///
     /// # Safety
     ///

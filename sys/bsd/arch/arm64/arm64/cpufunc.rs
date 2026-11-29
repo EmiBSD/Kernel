@@ -63,9 +63,10 @@
 //! N4.8b: `cpu_wfi`, the four TLB flushes and the cache operations that discard nothing
 //! (`cpu_dcache_wb_range`, `cpu_dcache_wbinv_range`, `cpu_icache_sync_range`,
 //! `cpu_idcache_wbinv_range`) are `hal`'s (`hal::arch::arm64::cpufunc`, over the pmap's own
-//! copies), re-exported here; this module keeps the firmware calls (`smc_call`, `hvc_call`),
-//! `cpu_setttb` and `cpu_dcache_inv_range` (`unsafe fn`: it discards dirty lines) until their
-//! callers have typed ones.
+//! copies), re-exported here; this module keeps `cpu_setttb` and `cpu_dcache_inv_range`
+//! (`unsafe fn`: it discards dirty lines) until their callers have typed ones. N7.2c c1:
+//! `support.S`'s two firmware calls (the secondary start's `CPU_ON`) are gone into `hal`'s
+//! SMCCC trap, which `hal::cpu::start` uses with its own entry and record.
 //!
 //! ## Deviations
 //! - Each routine is an `asm!` block instead of a `.S` entry: they are a few instructions each
@@ -80,43 +81,6 @@ pub use hal::arch::arm64::cpufunc::{
     cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_icache_sync_range, cpu_idcache_wbinv_range,
     cpu_tlb_flush, cpu_tlb_flush_all_asid, cpu_tlb_flush_asid, cpu_tlb_flush_asid_all, cpu_wfi,
 };
-
-/// `smc_call(a0, a1, a2, a3)`: `smc #0` with the SMCCC registers `x0`..`x3`; returns `x0`.
-/// The call may clobber `x0`..`x3` only (SMCCC), which is all the asm declares.
-pub fn smc_call(a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
-    let ret: u64;
-    // SAFETY: `smc` traps to the secure monitor at EL3; PSCI/SMCCC calls preserve every
-    // register but the argument/result ones (`x0`..`x3` are in/out here) and touch no kernel
-    // memory.
-    unsafe {
-        asm!(
-            "smc #0",
-            inout("x0") a0 => ret,
-            inout("x1") a1 => _,
-            inout("x2") a2 => _,
-            inout("x3") a3 => _,
-            options(nostack),
-        )
-    };
-    ret
-}
-
-/// `hvc_call(a0, a1, a2, a3)`: as [`smc_call`] with `hvc #0` (to EL2).
-pub fn hvc_call(a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
-    let ret: u64;
-    // SAFETY: as for `smc_call`; `hvc` enters the hypervisor (or the firmware at EL2).
-    unsafe {
-        asm!(
-            "hvc #0",
-            inout("x0") a0 => ret,
-            inout("x1") a1 => _,
-            inout("x2") a2 => _,
-            inout("x3") a3 => _,
-            options(nostack),
-        )
-    };
-    ret
-}
 
 /// `cpu_setttb(asid, pt0pa)`: switches `TTBR1_EL1`'s ASID and `TTBR0_EL1`.
 ///

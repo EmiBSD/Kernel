@@ -190,7 +190,8 @@ impl<T> CiPtr<T> {
 /// Who touches what (`MULTIPROCESSOR`): the identity fields (`ci_dev`, `ci_cpuid`,
 /// `ci_mpidr`, `ci_node`, `ci_self`, `ci_el1_stkend`, `ci_ttbr1`, the topology) are written by
 /// the boot CPU in `cpu_attach`/`cpu_start_secondary` before the CPU is started, which
-/// publishes them (`BootMp::start`'s release store); they are read-only afterwards.
+/// publishes them (`hal::cpu::start`'s firmware call or spin-table release, with the
+/// barriers the record's write-back makes); they are read-only afterwards.
 /// `ci_randseed` is written by `cpu_boot_secondary_processors` before `CPUF_GO`. The fields
 /// other CPUs read or write while the CPU runs are atomics: `ci_flags` (the `CPUF_*`
 /// handshake), the core's, `ci_curpm` (`pmap_rollover_asid`, under `pmap_asid_mtx`),

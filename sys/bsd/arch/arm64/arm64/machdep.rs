@@ -48,8 +48,7 @@
 //! `cpu_info[]`, the FDT setup, `dumpsys`, `sendsig`/`setregs`, the sysctl tree and the
 //! bootstrap KVA helpers arrive with M4-b to M6. M11a adds `cpu_info[]`,
 //! `cpu_idle_cycle_fcn`, `need_resched`'s `cpu_kick`, the `MULTIPROCESSOR` `signotify`
-//! (`aston` and `cpu_unidle(p->p_cpu)`) and keeps the boot protocol's processors
-//! (`BOOT_MP`) for `cpu_start_secondary`; `cpu_unidle` moved to `cpu.rs`, where the C has it.
+//! (`aston` and `cpu_unidle(p->p_cpu)`); `cpu_unidle` moved to `cpu.rs`, where the C has it.
 //!
 //! ## Deviations
 //! - `cpu_sysctl` (M13, `machine::cpu::cpu_sysctl`) is ported whole. `CPU_LED_BLINK` does not
@@ -97,11 +96,9 @@
 //!   first free KVA and copied to stolen pages; the direct map gains the gigabytes of RAM
 //!   there (`bootarg_direct_map`, not in the C; memory it cannot reach, past 512 GB, is
 //!   listed as reserved). `openbsd,dma-constraint` is read but `dma_constraint` is a
-//!   constant (every address): a narrower one is reported by `initarm`. The processors come
-//!   from `/cpus` and start by psci(4)'s `psci_cpu_on` (`bootarg_mp_start`).
+//!   constant (every address): a narrower one is reported by `initarm`.
 //! - `cpu_info[]` holds `CiPtr`s; `cpu_idle_cycle_fcn` is a `StaticCell` written at attach
-//!   time; `BOOT_MP` (`MULTIPROCESSOR`) has no C counterpart: PSCI or a spin table in the C
-//!   (`cpu.rs`, deviations).
+//!   time.
 //!
 //! ## Redesign
 //! - N3.1: the pmap is `hal`'s (`hal::vm::pmap`, through `machine::pmap`). The facts LZ wrote
@@ -128,10 +125,16 @@
 //!   `hal::cpu::trap::set_exec_regs`, one borrow of `hal`'s `UserFrame`: the frame's
 //!   uniqueness no longer rests on `bsd`'s call graph. The pmap's guard bit and the FPU reset
 //!   stay here.
-//! - N7.2b2a: `bootarg_mp_start` asks the kernel's psci(4) for the conduit and the `CPU_ON` id
-//!   (`psci_cpu_on_call`) and makes that one call itself with `cpufunc.rs`'s `hvc_call` or
-//!   `smc_call`, which hand the firmware this entry point and context: `hal`'s SMCCC call
-//!   refuses the entry-point functions (scaffolding until N7.2c types the secondary start).
+//! - N7.2b2a: the boot protocol's start asked the kernel's psci(4) for the conduit and the
+//!   `CPU_ON` id and made the call with `cpufunc.rs`'s own firmware instructions. N7.2c c1:
+//!   the secondary CPUs start through `hal::cpu::start` (`cpu.rs`'s `cpu_start_secondary`),
+//!   as the C's `cpu_start_secondary` starts them through psci(4) or a spin table. The boot
+//!   protocol's record (no C counterpart) keeps only `/cpus`'s count and the boot CPU's
+//!   affinity, for the boot banner's `bsd: N processors` line (EmiBSD's, which the smokes
+//!   assert), now whatever the processors' `enable-method` (LZ printed it only with `/psci`):
+//!   `initarm` no longer keeps it (`BOOT_MP`), its list goes (`BOOTARG_CPUS`,
+//!   `BOOTARG_NCPUS`: `bootarg_mp_cpu` walks the tree), its start refuses (amd64's record,
+//!   N10), and `KERN_DELTA`, read only for the old entry's physical address, goes.
 //! - N7.2b2a: `cpuresetfn` and `powerdownfn` (two `StaticCell`s written through
 //!   `machine::fdt`'s `Fdt::set_cpuresetfn`/`set_powerdownfn`, read here with an `unsafe` each)
 //!   are the kernel's slots (`kernel::base::reboot::{cpuresetfn, powerdownfn}`), which psci(4)
@@ -152,10 +155,8 @@ use crate::sys::staticcell::StaticCell;
 use crate::arch::arm64::arm64::autoconf::BOOTMAC;
 use crate::arch::arm64::arm64::bus_space::ARM64_BS_TAG;
 use crate::arch::arm64::arm64::cpu;
-use crate::arch::arm64::arm64::cpu::AP_TTBR1;
 use crate::arch::arm64::arm64::cpu::cpu_kick;
 use crate::arch::arm64::arm64::cpu::cpu_unidle;
-use crate::arch::arm64::arm64::cpufunc::cpu_dcache_wb_range;
 use crate::arch::arm64::arm64::cpufunc::cpu_wfi;
 use crate::arch::arm64::arm64::fpu::fpu_drop;
 use crate::arch::arm64::arm64::locore0::DIRECT_BASE;
@@ -193,8 +194,7 @@ use crate::kern::kern_sysctl::{sysctl_bounded_arr, sysctl_int, sysctl_rdquad, sy
 use crate::kern::subr_log::init_static_msgbuf;
 use crate::kern::vm_bsd::uvm_page_physload;
 use crate::kprintf;
-use crate::machine::bootinfo::BootCpu;
-use crate::machine::bootinfo::BootMp;
+use crate::machine::bootinfo::{BootCpu, BootMp};
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
 use crate::machine::db_machdep::{db_enter, db_machine_init};
 use crate::netinet::if_ether::ETHER_ADDR_LEN;
@@ -213,8 +213,6 @@ use hal::mem::fdtblob;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::{BootstrapParams, KernelImage};
 use hal::vm::uvmexp::UVMEXP;
-use kernel::dev::fdt::psci::psci_cpu_on_call;
-use kernel::dev::fdt::pscivar::{PSCI_NOT_SUPPORTED, PSCI_SUCCESS};
 use kernel::dev::ofw::fdt::fdt_take_property;
 use kernel::vm::km::{KvMap, install_submap};
 use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
@@ -284,10 +282,6 @@ pub static CPU_INFO: [CiPtr<CpuInfo>; MAXCPUS as usize] = {
     a[0] = CiPtr::new(ptr::from_ref(&CPU_INFO_PRIMARY));
     a
 };
-
-/// The processors from the boot protocol (`MULTIPROCESSOR`), which `initarm` keeps for
-/// `cpu_start_secondary` (`cpu.rs`): written once by `initarm` on the boot CPU.
-pub static BOOT_MP: StaticCell<Option<BootMp>> = StaticCell::new(None);
 
 /// `cpu_info_list` (`cpu.c`): the attached CPUs, linked through `ci_next`, headed by the
 /// boot CPU.
@@ -438,10 +432,6 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     let _ = hal::cpu::trap::install_cpu_hooks(&crate::arch::arm64::arm64::cpu::ARM_CPU_HOOKS);
     let _ =
         hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
-
-    // The processors and the way to start them (MULTIPROCESSOR, cpu_start_secondary).
-    // SAFETY: once, on the boot CPU, before any reader (cpu_attach runs much later).
-    unsafe { BOOT_MP.write(boot.mp) };
 
     // The FDT, memory-map and page-table work of the C happens in the boot protocol; the
     // device map below stands in for `pmap_bootstrap_bs_map` (see the module's deviations).
@@ -620,18 +610,9 @@ struct Memreg {
 
 /// `bootargs`: the kernel's copy of `/chosen`'s `bootargs` (boot(8)'s entry).
 static BOOTARGS: StaticCell<[u8; 256]> = StaticCell::new([0; 256]);
-/// boot(8)'s entry: the kernel image's physical minus virtual address (`kern_delta`), for
-/// the physical address of `cpu_hatch_secondary`.
-pub static KERN_DELTA: AtomicU64 = AtomicU64::new(0);
 /// `openbsd,dma-constraint` as boot(8) passed it, `(low, high)`; `initarm` reports a
 /// narrower one (see the module's deviations).
 static BOOT_DMA_CONSTRAINT: StaticCell<Option<(u64, u64)>> = StaticCell::new(None);
-
-/// The processors `/cpus` lists (boot(8)'s entry, `MULTIPROCESSOR`): their `reg`, the MPIDR
-/// affinity.
-static BOOTARG_CPUS: StaticCell<[u64; MAXCPUS as usize]> = StaticCell::new([0; MAXCPUS as usize]);
-/// How many of [`BOOTARG_CPUS`] are filled.
-static BOOTARG_NCPUS: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" {
     /// `_start` (`locore0.S`): the first instruction of the kernel image.
@@ -669,7 +650,6 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     let abp = unsafe { &*(arg as *const Arm64Bootparams) };
     let kernbase = ptr::addr_of!(_start) as usize & !PAGE_MASK;
     let kvo = abp.kern_delta as usize;
-    KERN_DELTA.store(abp.kern_delta, Ordering::Relaxed);
     let kernel_phys = kernbase.wrapping_add(kvo);
 
     // The bootloader has loaded us into a 64MB block.
@@ -974,6 +954,8 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         efi_memmap,
         // efiboot's efi_framebuffer() puts the GOP frame buffer in the tree as
         // /chosen/framebuffer, where simplefb finds it, as in C: `BootInfo` carries none.
+        // `/cpus`'s count for the boot banner (`bsd: N processors`): the processors start
+        // through `hal::cpu::start` from `cpu_attach` (N7.2c c1), not through this record.
         mp: bootarg_mp(),
         howto,
         duid,
@@ -1031,26 +1013,17 @@ unsafe fn bootarg_direct_map(start: u64, end: u64) -> bool {
     true
 }
 
-/// The processors and the way to start them under boot(8): `/cpus`'s `cpu` nodes and
-/// `/psci` (`MULTIPROCESSOR`; `None` without PSCI).
-fn bootarg_mp() -> Option<BootMp> {
-    let psci = fdt_find_node(b"/psci");
-    if psci.is_null() {
-        return None;
-    }
-    // psci(4) (`kernel::dev::fdt::psci`) attaches before the processors (`mainbus_attach_psci`)
-    // and makes the CPU_ON call; without a `/psci` node there is no way to start them.
-
+/// The `reg` (the MPIDR affinity) of each `cpu` node of `/cpus` under boot(8), in tree
+/// order, `MAXCPUS` at most, to `f` with its index; their count.
+fn bootarg_cpus(mut f: impl FnMut(usize, u64)) -> usize {
     let cpus = fdt_find_node(b"/cpus");
     if cpus.is_null() {
-        return None;
+        return 0;
     }
     let acells = fdt_node_property_int(cpus, b"#address-cells").unwrap_or(2) as usize;
-    // SAFETY: the boot CPU, before any reader (`BootMp` is handed out below).
-    let list = unsafe { BOOTARG_CPUS.get_mut() };
     let mut n = 0;
     let mut node = fdt_child_node(cpus);
-    while !node.is_null() && n < list.len() {
+    while !node.is_null() && n < MAXCPUS as usize {
         let is_cpu = fdt_node_property(node, b"device_type")
             .is_some_and(|t| t.starts_with(b"cpu\0") || t == b"cpu");
         if let Some(reg) = fdt_node_property(node, b"reg")
@@ -1062,15 +1035,23 @@ fn bootarg_mp() -> Option<BootMp> {
             for c in reg[..4 * acells].chunks(4) {
                 hwid = (hwid << 32) | u64::from(u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
             }
-            list[n] = hwid;
+            f(n, hwid);
             n += 1;
         }
         node = fdt_next_node(node);
     }
+    n
+}
+
+/// The processors under boot(8) (`MULTIPROCESSOR`): `/cpus`'s `cpu` nodes, counted for the
+/// boot banner's `bsd: N processors` line whatever their `enable-method` (until N7.2c c1 only
+/// with `/psci`, the one way LZ started them; the spin table is real now). Nothing starts a
+/// processor through it on arm64 (`bootarg_mp_start`).
+fn bootarg_mp() -> Option<BootMp> {
+    let n = bootarg_cpus(|_, _| {});
     if n == 0 {
         return None;
     }
-    BOOTARG_NCPUS.store(n as u32, Ordering::Relaxed);
     Some(BootMp {
         bsp_hwid: read_specialreg!("mpidr_el1") & MPIDR_AFF,
         ncpus: n,
@@ -1079,51 +1060,28 @@ fn bootarg_mp() -> Option<BootMp> {
     })
 }
 
-/// [`BootMp::cpu`] under boot(8): processor `i` of `/cpus`.
+/// [`BootMp::cpu`] under boot(8): processor `i` of `/cpus` (the tree walked again: nothing
+/// on arm64 asks for one, the banner reads the count).
 fn bootarg_mp_cpu(i: usize) -> BootCpu {
-    let n = BOOTARG_NCPUS.load(Ordering::Relaxed) as usize;
-    // SAFETY: written once by `bootarg_mp` before the `BootMp` existed; read-only since.
-    let list = unsafe { BOOTARG_CPUS.read() };
+    let mut hwid = u64::MAX;
+    bootarg_cpus(|k, h| {
+        if k == i {
+            hwid = h;
+        }
+    });
     BootCpu {
         processor_id: i as u32,
-        hwid: if i < n { list[i] } else { u64::MAX },
+        hwid,
     }
 }
 
-/// [`BootMp::start`] under boot(8): PSCI `CPU_ON` of processor `i` at `locore.S`'s
-/// `cpu_hatch_secondary` (its physical address), with `arg` (its `cpu_info`) as the
-/// context (`cpu_start_secondary`'s `psci_cpu_on` in C).
-///
-/// # Safety
-///
-/// As [`BootMp::start`] states.
-unsafe fn bootarg_mp_start(i: usize, arg: usize) {
-    unsafe extern "C" {
-        /// `cpu_hatch_secondary` (`locore.S`).
-        fn cpu_hatch_secondary();
-    }
-    let mpidr = bootarg_mp_cpu(i).hwid;
-    // The processor reads the kernel's TTBR1_EL1 with its MMU and caches off.
-    cpu_dcache_wb_range(ptr::addr_of!(AP_TTBR1) as usize, size_of::<u64>());
-    let entry = (cpu_hatch_secondary as *const () as usize as u64)
-        .wrapping_add(KERN_DELTA.load(Ordering::Relaxed));
-    // `cpu_start_secondary`'s call: psci(4)'s `psci_cpu_on`, through the conduit its attach
-    // read from `/psci`. The kernel's psci(4) names the conduit and the id; the call that hands
-    // the firmware this entry point and context is this caller's (N7.2c types it).
-    let ret = match psci_cpu_on_call() {
-        Some((hal::cpu::smccc::Conduit::Hvc, id)) => {
-            crate::arch::arm64::arm64::cpufunc::hvc_call(u64::from(id), mpidr, entry, arg as u64)
-                as i32
-        }
-        Some((hal::cpu::smccc::Conduit::Smc, id)) => {
-            crate::arch::arm64::arm64::cpufunc::smc_call(u64::from(id), mpidr, entry, arg as u64)
-                as i32
-        }
-        None => PSCI_NOT_SUPPORTED,
-    };
-    if ret != PSCI_SUCCESS {
-        kprintf!(" psci: CPU_ON {:#x} failed: {}", mpidr, ret);
-    }
+/// [`BootMp::start`] under boot(8): refused. arm64's processors start through
+/// `hal::cpu::start` (`cpu.rs`'s `cpu_start_secondary`, N7.2c c1), which owns the entry
+/// point, the context and the stack; the record's start is amd64's (N10).
+fn bootarg_mp_start(i: usize, _arg: usize) {
+    crate::kern::subr_prf::panic(format_args!(
+        "bootarg_mp_start: cpu {i}: arm64 starts its processors through hal"
+    ));
 }
 
 /// `collect_kernel_args`: make a local copy of the bootargs.

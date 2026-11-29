@@ -321,9 +321,11 @@ impl Cpu for Machine {
     }
 
     unsafe fn cpu_hatch(arg: usize) -> ! {
-        // SAFETY: forwarded from the boot glue, with the `cpu_info` `cpu_start_secondary`
-        // passed.
-        unsafe { arm64::cpu::cpu_hatch_entry(arg) }
+        // No boot glue starts a processor on arm64 (N7.2c c1): `hal::cpu::start` enters the
+        // processors at its own entry and lands them in `cpu.rs`'s `cpu_hatch_secondary`.
+        // The method stays for amd64's `mptramp` (N10).
+        let _ = arg;
+        crate::kern::subr_prf::panic(format_args!("cpu_hatch: arm64 hatches through hal"))
     }
 }
 

@@ -75,4 +75,9 @@ pub mod ident;
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[forbid(unsafe_code)]
 pub mod smccc;
+// The start of a secondary CPU (N7.2c c1): arm64's PSCI `CPU_ON` and spin table into hal's
+// own entry, record and landing, and on the host a double the fake firmware answers.
+#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+#[forbid(unsafe_code)]
+pub mod start;
 /* </CODE> */

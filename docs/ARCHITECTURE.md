@@ -1212,11 +1212,14 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   whose part after the symbols is usable). It maps those gigabytes in the direct map before
   handing them over; the device tree and the EFI map are read in place (loader data, never
   given to uvm).
-- Processors: the `/cpus` nodes and psci(4)'s
-  `psci_cpu_on` (`dev/fdt/psci.rs`, `hvc` on QEMU) at `locore.S`'s `cpu_hatch_secondary` with the
-  `cpu_info` as context: it brings the MMU up on the identity map and the kernel's
-  `TTBR1_EL1` (`cpu.rs`'s `AP_TTBR1`, cleaned to memory first) and enters
-  `cpu_hatch_entry` on the processor's kernel stack.
+- Processors (N7.2c c1): the `/cpus` nodes, each started by its `enable-method` through
+  `hal::cpu::start` (psci(4)'s `CPU_ON` conduit and id, `hvc` on QEMU, or the spin table) at
+  `hal`'s `start.S` entry, with the physical address of `hal`'s record of the processor (its
+  core, the kernel's `TTBR1_EL1`, its stack) as context, as the C passes the `cpu_info`'s:
+  the entry brings the MMU up with `start_mmu` on `locore0.S`'s identity map, installs the
+  core in `TPIDR_EL1`, moves onto the stack `cpu_attach` allocated and lands in `cpu.rs`'s
+  `cpu_hatch_secondary`, which runs `cpu_init_secondary`. The boot protocol's `BootMp` only
+  counts the processors for the banner (`bsd: N processors`).
 - ACPI (M14, the user's decision of 2026-10-08: the install media must boot an ACPI
   machine too): on `virt,acpi=on` EDK2 hands efiboot ACPI tables and no device tree, and
   efiboot's `efiacpi` builds one from them (the GIC and its MSI frame, the generic timer,
@@ -1256,12 +1259,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (`CPUPF_USERXSTATE`, saved in `cpu_switchto`, reloaded on the way back to user mode).
 - (Closed by decision 57.) Limine instead of `boot(8)`/`efiboot`, and the application
   processors started by Limine (M11a) instead of by the kernel's own trampoline: both are
-  gone. arm64's PSCI `CPU_ON` into `locore.S`'s `cpu_hatch` is the C's, and amd64's
-  `mptramp.S` starts them again when amd64 boots (N10). The `MULTIPROCESSOR` kernel is the
-  only one built (decision 40); on arm64 `cpu_hatch_entry` loads the boot processor's `MAIR`,
-  `TCR`, `TTBR0`/`TTBR1` and `SCTLR` (copied into statics: the `cpu_info` itself is
-  `malloc`ed kernel memory the loader's tables do not map), sets `TPIDR_EL1`, `VBAR_EL1`
-  and `CPACR`, moves to the CPU's own stack and runs `cpu_init_secondary`.
+  gone. arm64's PSCI `CPU_ON` (or spin table) into the secondary entry is the C's, the
+  entry `hal`'s since N7.2c c1 (above), and amd64's `mptramp.S` starts them again when amd64
+  boots (N10). The `MULTIPROCESSOR` kernel is the only one built (decision 40).
 - amd64 processor enumeration: since M13 `acpimadt0` attaches the processors from the MADT
   at mainbus, as OpenBSD does (`CPU_ROLE_BP` for the one whose local APIC is running, the
   others `CPU_ROLE_AP`, `mp_cpu_funcs` with `MULTIPROCESSOR`; with one processor
@@ -1629,8 +1629,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   reached. `just smoke-power` checks `halt -p` (QEMU powers off, status 0) and `reboot` (QEMU
   without `-no-reboot`, xtask `--reboot`, boots a second time), on both archs: arm64 goes through
   psci(4) (`dev/fdt/psci.c`, `psci0 at mainbus0`: SYSTEM_OFF and SYSTEM_RESET as `powerdownfn` and
-  `cpuresetfn`; `hvc_call`/`smc_call` are `asm!` in `arm64/cpufunc.rs`, reached through
-  `machine::fdt`). `just smoke-rtc` compares `date +%s` after boot with the host within 60 s
+  `cpuresetfn`; the `hvc`/`smc` instruction is `hal`'s SMCCC trap, `hal::cpu::smccc::call`,
+  since N7.2b2a, and `CPU_ON` `hal::cpu::start`'s since N7.2c c1). `just smoke-rtc` compares `date +%s` after boot with the host within 60 s
   (amd64: mc146818 `rtcinit`; arm64: efi0 GetTime, EDK2 disables the pl031 node).
 - File descriptors (M7b): `kern_descrip.c`, `<sys/file.h>`, `<sys/filedesc.h>` and the
   read/write/ioctl paths of `sys_generic.c` are OpenBSD's: process 0 gets `fdinit()`,
