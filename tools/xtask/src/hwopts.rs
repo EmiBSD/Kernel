@@ -190,6 +190,10 @@
 //! - `{host-ms}` in a `smoke` `--send` text (M13, `smoke-clock`): replaced, as the text is
 //!   sent, by the host's wall clock in milliseconds since the Epoch ([`expand_send`]), so a
 //!   guest script can set its own clock readings beside the host's and compare the rates.
+//! - `{break}` in a `smoke` `--send` text (N7.3c, `smoke-power`): a BREAK on the serial line,
+//!   sent as QEMU's serial multiplexer's `C-a b`; a boot whose sends name it runs its serial
+//!   as `mon:stdio` ([`sends_break`]), so pluart(4) sees `UART_DR_BE` and, with `ddb.console`
+//!   set, enters ddb.
 //! - `cargo xtask nvme-root --arch A [--duid HEX] [--out FILE]`: the disk `just smoke-nvme`
 //!   boots from, `nvme-<arch>.img` in the run directory unless `--out` names another file.
 //!   It is laid out as OpenBSD's installer lays a disk out: an MBR whose one partition is
@@ -222,16 +226,30 @@ use crate::boot::{self, Arch};
 /// The placeholder [`expand_send`] replaces.
 const HOST_MS: &str = "{host-ms}";
 
+/// The placeholder of a BREAK on the serial line (N7.3c, pluart(4)'s way into ddb): QEMU's
+/// serial multiplexer's `C-a b`, so a boot whose sends name it gets `mon:stdio`
+/// ([`sends_break`]).
+pub(crate) const BREAK: &str = "{break}";
+
+/// Whether a smoke's sends name [`BREAK`]: its serial is then `mon:stdio`, whose multiplexer
+/// turns `C-a b` into a BREAK event on the console's UART (`-serial stdio` has no escape).
+pub(crate) fn sends_break(sends: &[(&str, &str)]) -> bool {
+    sends.iter().any(|(_, text)| text.contains(BREAK))
+}
+
 /// A `--send` text as it goes to the guest: each `{host-ms}` becomes the host's wall clock in
-/// milliseconds since the Epoch, read now.
+/// milliseconds since the Epoch, read now, and each `{break}` the multiplexer's `C-a b`.
 pub(crate) fn expand_send(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains(HOST_MS) {
+    if !text.contains(HOST_MS) && !text.contains(BREAK) {
         return std::borrow::Cow::Borrowed(text);
     }
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    std::borrow::Cow::Owned(text.replace(HOST_MS, &ms.to_string()))
+    std::borrow::Cow::Owned(
+        text.replace(HOST_MS, &ms.to_string())
+            .replace(BREAK, "\u{1}b"),
+    )
 }
 
 /// The DUID of the root disk `nvme-root` writes by default (`NVMEROOT` in ASCII).
@@ -2274,6 +2292,14 @@ mod tests {
         assert_eq!(ms.len(), 2);
         assert!(ms[0] > 1_600_000_000_000, "{t}");
         assert_eq!(ms[0], ms[1]);
+    }
+
+    #[test]
+    fn a_break_is_the_multiplexers_escape_and_selects_mon_stdio() {
+        assert_eq!(expand_send("{break}"), "\u{1}b");
+        assert_eq!(expand_send("a{break}b\n"), "a\u{1}bb\n");
+        assert!(sends_break(&[("# ", "x\n"), ("ddb", "{break}")]));
+        assert!(!sends_break(&[("# ", "x\n")]));
     }
 
     #[test]

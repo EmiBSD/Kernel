@@ -2379,6 +2379,15 @@ smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
         --expect "ddb.console: 0 -> 1" --expect "dump to dev " --expect " not possible" \
         --expect "rebooting..." \
         --reject "unported: dumpsys" --reject "The operating system has halted"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --status 0 \
+        --send-after "RETURN for sh:" --send '\n' \
+        --send-after "# " --send 'sysctl ddb.console=1\n' \
+        --send-after "ddb.console: 0 -> 1" --send '{break}' \
+        --send-after "ddb{" --send 'continue\n' \
+        --send-after "continue" --send '\n' \
+        --send-after "# " --send 'reboot\n' \
+        --expect "ddb.console: 0 -> 1" --expect "Stopped at" --expect "rebooting..." \
+        --reject "The operating system has halted"
 
 # M16f: QEMU's power key on arm64 `virt` (dev/fdt/plgpio.c, gpiokeys.c, dev/ofw/ofw_gpio.c).
 # The key is the `gpio-keys` node on the PL061: plgpio(4) registers the controller, gpiokeys(4)
