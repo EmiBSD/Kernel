@@ -4461,12 +4461,6 @@ lz = ["sys/dev/puc/com_puc.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pv/if_vio.rs"
-lz = ["sys/dev/pv/if_vio.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/dev/intrmap.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/pv/vioblk.rs"
 lz = ["sys/dev/pv/vioblk.rs"]
 status = "inherited"
@@ -22882,6 +22876,226 @@ crate = "kernel"
 lz = ["sys/dev/pv/if_vio.rs"]
 status = "redesigned"
 notes = "N7.3b b2: vio(4) in the kernel, 0 unsafe (bsd's copy and its 53 unsafe deleted with the row-4 switch). struct vio_softc as VioCore, built whole at attach and leaked (MBox::leak: no ca_detach), its arpcom a block leaked at the attach's start (ether_fakeaddr before the core); the node's softc Vio names it once attached (vio_lookup for bsd's selftest, with ctrl_state, rxtick_del, enaddr). NetDriver (qstart by ifq.idx(), ioctl) and MediaCallbacks on the core; the transport's ChildRef and the two ticks (set_shared, MBox<Timeout>) hold an MArc<&'static VioCore>. Each queue pair's halves inside their locks (VioRx, VioTx: Mutexed at IPL_NET), a map and its mbuf one MbufMap (U36 = C), the transmit headers a DmaBuf per queue and the control structures another at the C's offsets (U43); the control state a Mutexed<Ctrl> with msleep's shape on the C's channel (viowait, viodone), None without CTRL_VQ. vio_queue_intr, vio_config_intr, vio_ctrl_intr as VecWork (Pair, Config, Queue); vio_rx_intr, vio_tx_intr, vio_ctrleof as VirtioChild::vq_intr by index with virtio_check_vq's test in the queue's first section (U41: the idle queue's lock). The six fixes (U39): fix 1 vio_stop's RESET after virtio_reset zeroed the features (a dead test; the stop keeps the pre-reset features, Reset wakes the waiter, an epoch makes the abandoned request ENXIO, Free before the pair count, the count only before use), fix 2 owned map arrays, fix 3 Done only from Inuse, fix 4 the device's len, num_buffers 0 and a short first buffer dropped and counted, fix 5 MQ without CTRL_VQ negotiated again without MQ, fix 6 the interrupt map a local of the attach. Kept visible: vlan(4) (U40)."
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::MapSlot"
+native = ["sys/kernel/dev/bus_dma.rs::MbufMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::MbufSlot"
+native = ["sys/kernel/dev/bus_dma.rs::MbufMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::sc"
+native = []
+kind = "dropped"
+reason = "viq_sc: every function of a queue takes the core (NetDriver's &self, the ChildRef's and the ticks' handle)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxvq"
+native = []
+kind = "dropped"
+reason = "viq_rxvq: the pair's VioRx owns its virtqueue, reached under viq_rxmtx (rx.lock().vq)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txvq"
+native = []
+kind = "dropped"
+reason = "viq_txvq: the pair's VioTx owns its virtqueue, reached under viq_txmtx (tx.lock().vq)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::ifq"
+native = []
+kind = "dropped"
+reason = "viq_ifq: a set-once member (OnceStatic<&'static Ifqueue>) read with get()"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::ifiq"
+native = []
+kind = "dropped"
+reason = "viq_ifiq: a set-once member (OnceStatic<&'static Ifiqueue>) read with get()"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::slot"
+native = []
+kind = "dropped"
+reason = "the per-queue arrays are owned MArrays, indexed with a bound check"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxdmamap_slot"
+native = []
+kind = "dropped"
+reason = "viq_rxdmamaps[i]: VioRx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxdmamap"
+native = []
+kind = "dropped"
+reason = "viq_rxdmamaps[i]: VioRx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txdmamap_slot"
+native = []
+kind = "dropped"
+reason = "viq_txdmamaps[i]: VioTx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txdmamap"
+native = []
+kind = "dropped"
+reason = "viq_txdmamaps[i]: VioTx::maps, an MArray<MbufMap> indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::rxmbuf"
+native = []
+kind = "dropped"
+reason = "viq_rxmbufs[i]: the mbuf a map loaded is the MbufMap's (is_loaded, unload)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txmbuf"
+native = []
+kind = "dropped"
+reason = "viq_txmbufs[i]: the mbuf a map loaded is the MbufMap's (lent, unload)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioQueue::txhdr"
+native = []
+kind = "dropped"
+reason = "viq_txhdrs[slot]: the queue's header DmaBuf at slot * sizeof(struct virtio_net_hdr), written with copy_in"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::nonnull"
+native = []
+kind = "dropped"
+reason = "no raw links: the queues, the control queue and the transport are owned values"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc"
+native = ["Vio", "VioCore", "VioQueue", "VioRx", "VioTx", "Ctrl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::virtio"
+native = []
+kind = "dropped"
+reason = "sc->sc_virtio: the core holds its transport (Box<dyn VirtioTransport>, made from the bus's VirtioArgs)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::ctl_vq"
+native = []
+kind = "dropped"
+reason = "sc->sc_ctl_vq: Ctrl::vq inside the control state's Mutexed (None without CTRL_VQ)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::q"
+native = []
+kind = "dropped"
+reason = "sc->sc_q[i]: VioCore::q, an MArray indexed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::dma_map"
+native = []
+kind = "dropped"
+reason = "sc->sc_dma_map: no area map, each block a DmaBuf (U43)"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VioSoftc::ifp"
+native = ["VioCore::ifp"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_dmamem_offset"
+native = []
+kind = "dropped"
+reason = "VIO_DMAMEM_OFFSET: the control structures at the VIO_CTRL_* offsets of their block, a header at slot * 12 of its queue's"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_dmamem_sync"
+native = []
+kind = "dropped"
+reason = "VIO_DMAMEM_SYNC: DmaBuf::sync of the block's own range"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_vq2q"
+native = ["vio_vq_intr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VIO_CA"
+native = ["VIO"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::VIO_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VIO_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_softc"
+native = []
+kind = "dropped"
+reason = "(struct vio_softc *)ifp->if_softc: the driver object is NetDriver's and MediaCallbacks' &self; bsd's selftest finds it with vio_lookup"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_child"
+native = []
+kind = "dropped"
+reason = "(struct vio_softc *)vsc->sc_child: the transport calls the core through the ChildRef of its handle"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_alloc_dmamem"
+native = []
+kind = "dropped"
+reason = "one DmaBuf::alloc per block (U13, U43): the map, the memory, the mapping and the load in one"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_free_dmamem"
+native = []
+kind = "dropped"
+reason = "a DmaBuf is freed at its drop"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_queue_intr"
+native = ["sys/kernel/dev/pv/virtio.rs::VecWork"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_config_intr"
+native = ["sys/kernel/dev/pv/virtio.rs::VecWork"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_ctrl_intr"
+native = ["sys/kernel/dev/pv/virtio.rs::VecWork"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_media_change"
+native = ["sys/kernel/net/if_media.rs::MediaCallbacks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::vio_free_rx_mbuf"
+native = ["sys/kernel/dev/bus_dma.rs::MbufMap::unload"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::mac_tbl_nentries"
+native = []
+kind = "dropped"
+reason = "nentries is written, never read back: vio_mac_tbl writes each table whole"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::set_mac_tbl_nentries"
+native = ["vio_mac_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/if_vio.rs::set_mac_tbl_entry"
+native = ["vio_mac_tbl"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/pv/viomb.rs"

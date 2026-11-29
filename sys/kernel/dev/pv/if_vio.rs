@@ -744,7 +744,11 @@ pub struct VioCore {
     ctrl: Option<Mutexed<Ctrl>>,
     /// The control queue's index (`sc_ctl_vq->vq_index`).
     ctl_index: usize,
-    /// `sc_intrmap`: with `MQ` only.
+    /// `sc_intrmap`: with `MQ` only; held for its CPU set, which the C never destroys either.
+    #[allow(
+        dead_code,
+        reason = "read by the attach only; the map lives with the core"
+    )]
     intrmap: Option<Intrmap>,
     /// `sc_txtick`.
     txtick: MBox<Timeout>,
