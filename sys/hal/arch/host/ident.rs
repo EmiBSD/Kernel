@@ -30,7 +30,7 @@ extern crate std;
 use core::cell::Cell;
 
 use crate::cpu::CpuCore;
-use crate::cpu::ident::{BhbMitigation, Enable, IdRegs};
+use crate::cpu::ident::{BhbMitigation, Enable, IdRegs, InitRefused};
 
 /// The calling thread's CPU as the identification sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,13 +94,18 @@ pub(crate) fn rndr(_reseeded: bool) -> Option<u64> {
     regs().rndr
 }
 
-/// `cpu_init`: the `want` recorded, nothing written.
-pub(crate) fn cpu_init(want: Enable) {
+/// `cpu_init`: the `want` recorded, nothing written; refused once a `want` is recorded (the
+/// machine's once per CPU; a test's `set_regs` starts a CPU afresh).
+pub(crate) fn cpu_init(want: Enable) -> Result<(), InitRefused> {
     REGS.with(|c| {
         let mut r = c.get();
+        if r.enabled.is_some() {
+            return Err(InitRefused);
+        }
         r.enabled = Some(want);
         c.set(r);
-    });
+        Ok(())
+    })
 }
 
 /// The table choice recorded in `core` as its number plus one (the host has no

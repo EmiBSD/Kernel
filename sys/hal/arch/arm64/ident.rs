@@ -60,6 +60,10 @@
 //!   setup opens FP together with SVE around its write of `ZCR_EL1` and puts FP's trap back
 //!   as it was; the C opens `ZEN` alone and dies with "FP exception in kernel" on a CPU with
 //!   SVE (FP traps there on every CPU at this point).
+//! - Not in the C: [`cpu_init`] runs once per CPU (a second call is refused before any
+//!   register is touched): its first call on each CPU precedes every user thread there, which
+//!   its `TTBR0_EL1` and `ZCR_EL1` writes rely on (no user pmap loaded, no FP state live). The
+//!   C calls it again from SUSPEND's resume (not configured here).
 //!
 //! ## Redesign
 //! - LZ's `cpu.rs` read each register where it used it (48 `READ_SPECIALREG`s, a macro over
@@ -69,21 +73,20 @@
 //!   ([`Enable`]): five blocks, one per register group (`TTBR0`/`TCR`, `SCTLR`'s PAN,
 //!   pointer authentication and BTI in one read-modify-write, `DIT`, the SVE window, the
 //!   debug registers), each read-modify-write done in its block with the bits to clear and
-//!   to set computed in Rust, so no caller outside `hal` writes a system register.
+//!   to set computed in Rust, so no caller outside `hal` writes a system register. The
+//!   bits are `hal::cpu::ident::init_plan`'s, host-tested.
 
 use core::arch::asm;
 
 use super::include::armreg::{
     CPACR_FPEN_MASK, CPACR_FPEN_TRAP_EL0, CPACR_ZEN_MASK, CPACR_ZEN_TRAP_ALL1, CPACR_ZEN_TRAP_EL0,
-    CSSELR_IND, CSSELR_LEVEL_SHIFT, DBG_MDSCR_TDCC, ID_AA64ISAR1_APA_MASK, ID_AA64ISAR1_APA_PAC,
-    ID_AA64ISAR1_API_MASK, ID_AA64ISAR1_API_PAC, ID_AA64ISAR2_APA3_MASK, ID_AA64ISAR2_APA3_PAC,
-    ID_AA64MMFR1_PAN_EPAN, ID_AA64MMFR1_PAN_IMPL, ID_AA64MMFR1_PAN_MASK, ID_AA64PFR0_DIT_IMPL,
-    ID_AA64PFR0_DIT_MASK, ID_AA64PFR0_SVE_IMPL, ID_AA64PFR0_SVE_MASK, ID_AA64PFR1_BT_IMPL,
-    ID_AA64PFR1_BT_MASK, SCTLR_BT0, SCTLR_BT1, SCTLR_EPAN, SCTLR_EnDA, SCTLR_EnDB, SCTLR_EnIA,
-    SCTLR_EnIB, SCTLR_SPAN, TCR_A1, tcr_t0sz,
+    CSSELR_IND, CSSELR_LEVEL_SHIFT, DBG_MDSCR_TDCC, TCR_A1, tcr_t0sz,
 };
 use super::include::vmparam::USER_SPACE_BITS;
-use crate::cpu::ident::{Enable, IdRegs};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use crate::cpu::ident::{Enable, IdRegs, InitRefused, init_plan};
+use crate::sync::percpu::PerCpu;
 
 /// The running CPU's identification registers (`cpu_identify`'s and `cpu_attach`'s reads).
 pub(crate) fn read() -> IdRegs {
@@ -204,9 +207,28 @@ pub(crate) fn rndr(reseeded: bool) -> Option<u64> {
     (ok != 0).then_some(val)
 }
 
-/// `cpu_init` on the running CPU (see [`crate::cpu::ident::cpu_init`]).
-pub(crate) fn cpu_init(want: Enable) {
+/// Whether each CPU (by number) has run `cpu_init`: its first call claims it (see
+/// [`cpu_init`]'s premise).
+static INITIALIZED: PerCpu<AtomicU32> = PerCpu::new();
+
+/// `cpu_init` on the running CPU (see [`crate::cpu::ident::cpu_init`]), once per CPU: a second
+/// call on a CPU is refused before any register is touched.
+///
+/// **The premise of its blocks.** The first call on each CPU is its `cpu_attach` (the boot
+/// CPU, during autoconfiguration, before the first user process exists: `main` starts init
+/// after `cpu_configure`) or its hatch (`cpu_init_secondary`, before the CPU runs a thread);
+/// any earlier call is a kernel thread's on the boot CPU, which also precedes every user
+/// process. So when the blocks run no user pmap is loaded on this CPU (`TTBR0_EL1` holds no
+/// user table, so pointing it at the kernel's empty one and changing `T0SZ` loses no
+/// translation in use) and no thread's FP or SVE state is live on it (only user threads
+/// have one; the kernel is built without FP code). Every later call, which could find either,
+/// is refused by the claim.
+pub(crate) fn cpu_init(want: Enable) -> Result<(), InitRefused> {
+    if INITIALIZED.get().swap(1, Ordering::Relaxed) != 0 {
+        return Err(InitRefused);
+    }
     let id = read();
+    let plan = init_plan(&id, want);
 
     // The user half: the kernel's empty table, the user address space's size, the ASID from
     // `TTBR1_EL1`; then the TLB flushed.
@@ -214,11 +236,12 @@ pub(crate) fn cpu_init(want: Enable) {
     let tcr_clear = tcr_t0sz(0x3f);
     let tcr_set = tcr_t0sz(64 - u64::from(USER_SPACE_BITS)) | TCR_A1;
     // SAFETY: the kernel runs in the upper half (`TTBR1_EL1`); the lower half gets the
-    // kernel's own empty level-0 table (`kernel_pt0pa`, which maps nothing, so no stale user
-    // translation can be reached through it) and the user address space's width, with the
-    // ASID taken from `TTBR1_EL1`; the TLB is flushed right after, before any user mapping
-    // is used. The kernel's own translations (the upper half) do not change, so no memory
-    // the compiler knows of moves; no stack; the `bic`/`orr` leave the flags alone.
+    // kernel's own empty level-0 table (`kernel_pt0pa`, which maps nothing) and the user
+    // address space's width, with the ASID taken from `TTBR1_EL1`, and the TLB is flushed
+    // right after. No user pmap is loaded on this CPU (the function's premise: its first and
+    // only call precedes every user process on it), so no translation in use is lost. The
+    // kernel's own translations (the upper half) do not change, so no memory the compiler
+    // knows of moves; no stack; the `bic`/`orr` leave the flags alone.
     unsafe {
         asm!(
             "msr ttbr0_el1, {pt0}",
@@ -236,23 +259,9 @@ pub(crate) fn cpu_init(want: Enable) {
     }
     super::cpufunc::cpu_tlb_flush();
 
-    // PAN (this CPU's ID_AA64MMFR1), pointer authentication and BTI (wanted, and this
-    // CPU's ID_AA64ISAR1/ISAR2 and ID_AA64PFR1): one read-modify-write of SCTLR_EL1.
-    let mut sctlr_clear = 0;
-    let mut sctlr_set = 0;
-    let pan = id.mmfr1 & ID_AA64MMFR1_PAN_MASK;
-    if pan >= ID_AA64MMFR1_PAN_IMPL {
-        sctlr_clear |= SCTLR_SPAN;
-        if pan >= ID_AA64MMFR1_PAN_EPAN {
-            sctlr_set |= SCTLR_EPAN;
-        }
-    }
-    if want.pauth && has_pauth(&id) {
-        sctlr_set |= SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB;
-    }
-    if want.bti && id.pfr1 & ID_AA64PFR1_BT_MASK >= ID_AA64PFR1_BT_IMPL {
-        sctlr_set |= SCTLR_BT0 | SCTLR_BT1;
-    }
+    // PAN, pointer authentication and BTI: one read-modify-write of SCTLR_EL1, the bits
+    // `init_plan` chose from this CPU's own registers and the wishes.
+    let (sctlr_clear, sctlr_set) = (plan.sctlr_clear, plan.sctlr_set);
     // SAFETY: each bit set or cleared is one this CPU implements (its ID register, read
     // above, has the feature): clearing `SPAN` makes every exception entry to EL1 set
     // PSTATE.PAN, after which the kernel reaches user memory only through the unprivileged
@@ -275,7 +284,7 @@ pub(crate) fn cpu_init(want: Enable) {
     }
 
     // DIT, when this CPU has it.
-    if id.pfr0 & ID_AA64PFR0_DIT_MASK >= ID_AA64PFR0_DIT_IMPL {
+    if plan.dit {
         // SAFETY: data independent timing exists on this CPU (its ID_AA64PFR0, above) and
         // changes only the timing of instructions, not their results. No memory, no stack;
         // PSTATE.DIT is not one of the flags the compiler tracks.
@@ -283,15 +292,16 @@ pub(crate) fn cpu_init(want: Enable) {
     }
 
     // SVE's default 128-bit vector length, when wanted and this CPU has SVE.
-    if want.sve && id.pfr0 & ID_AA64PFR0_SVE_MASK >= ID_AA64PFR0_SVE_IMPL {
-        // SAFETY: SVE exists on this CPU (its ID_AA64PFR0, above). FP and SVE are opened at
-        // EL1 just long enough to write `ZCR_EL1` (by encoding: the assembler wants SVE for
-        // the name; the vector length 128 bits, `LEN` 0), then SVE traps again from EL0 and
-        // EL1 and FP's trap is put back as it was read (a write of `ZCR_EL1` traps while FP
-        // does, and FP traps here on every CPU: the module's deviations). Between the two
-        // writes of `CPACR_EL1` only `ZCR_EL1` is written: no thread's FP state is live on
-        // this CPU while it attaches or hatches, the kernel is built without FP code, and
-        // EL0 stays trapped throughout, so no FP or SVE state is seen or lost through the
+    if plan.sve {
+        // SAFETY: SVE exists on this CPU (its ID_AA64PFR0, `init_plan`). FP and SVE are
+        // opened at EL1 just long enough to write `ZCR_EL1` (by encoding: the assembler wants
+        // SVE for the name; the vector length 128 bits, `LEN` 0), then SVE traps again from
+        // EL0 and EL1 and FP's trap is put back as it was read (a write of `ZCR_EL1` traps
+        // while FP does, and FP traps here on every CPU: the module's deviations). Between
+        // the two writes of `CPACR_EL1` only `ZCR_EL1` is written. No thread's FP or SVE
+        // state is live on this CPU (the function's premise: its first and only call
+        // precedes every user thread on it; the kernel is built without FP code), and EL0
+        // stays trapped throughout, so no FP or SVE state is seen or lost through the
         // window. No memory the compiler knows of, no stack, the flags alone.
         unsafe {
             asm!(
@@ -331,13 +341,7 @@ pub(crate) fn cpu_init(want: Enable) {
             options(nomem, nostack, preserves_flags),
         );
     }
+    Ok(())
 }
 
-/// Whether the CPU whose registers are `id` has pointer authentication (any of its three
-/// algorithms: `cpu.c:1823-1826`'s test).
-fn has_pauth(id: &IdRegs) -> bool {
-    id.isar1 & ID_AA64ISAR1_APA_MASK >= ID_AA64ISAR1_APA_PAC
-        || id.isar1 & ID_AA64ISAR1_API_MASK >= ID_AA64ISAR1_API_PAC
-        || id.isar2 & ID_AA64ISAR2_APA3_MASK >= ID_AA64ISAR2_APA3_PAC
-}
 /* </CODE> */

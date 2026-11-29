@@ -340,8 +340,11 @@ pub fn cpu_standby(
             let features =
                 call(conduit, PSCI_FEATURES, u64::from(CPU_SUSPEND | SMC64), 0, 0) as u32;
             // `features == PSCI_NOT_SUPPORTED || (features & EXT) == 0`: the original format.
-            let ext =
-                features != u32::MAX && u64::from(features) & PSCI_FEATURE_POWER_STATE_EXT != 0;
+            // Stricter than the C: any error status (bit 31 set: -1, -2, ...) reads as the
+            // original format, whose powerdown bit is 16, never as a flags word whose bit 1
+            // would let a bit-16 powerdown state through.
+            let ext = features & (1 << 31) == 0
+                && u64::from(features) & PSCI_FEATURE_POWER_STATE_EXT != 0;
             SUSPEND_FORMAT.store(
                 if ext {
                     FORMAT_EXTENDED
@@ -444,6 +447,12 @@ mod tests {
         0x1_0000
     }
 
+    fn fake_invalid(c: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64 {
+        SEEN.with(|s| s.borrow_mut().push((c, fid, a1, a2, a3)));
+        // PSCI_FEATURES: INVALID_PARAMETERS (-2), whose bit 1 is set.
+        if fid == PSCI_FEATURES { 0xffff_fffe } else { 0 }
+    }
+
     fn fake_ext(c: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64 {
         SEEN.with(|s| s.borrow_mut().push((c, fid, a1, a2, a3)));
         // PSCI_FEATURES(CPU_SUSPEND): the extended format; CPU_SUSPEND: success.
@@ -484,6 +493,15 @@ mod tests {
         standby_test_reset();
         set_firmware(None);
         assert_eq!(cpu_standby(Conduit::Hvc, 0x8400_0001, 2), Ok(u64::MAX));
+        standby_test_reset();
+        // An error status other than NOT_SUPPORTED (-2, bit 1 set) is the original format:
+        // a bit-16 powerdown state is refused.
+        set_firmware(Some(fake_invalid));
+        assert_eq!(
+            cpu_standby(Conduit::Smc, 0xc400_0001, 1 << 16),
+            Err(StandbyRefused::Powerdown)
+        );
+        set_firmware(None);
         standby_test_reset();
         SEEN.with(|s| s.borrow_mut().clear());
     }

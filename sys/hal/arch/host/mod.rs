@@ -35,6 +35,10 @@
 //! (N3.1 commit 8b). The two pmap layouts (`pmap/layout.rs`, pure constants) are compiled
 //! with them.
 
+/// arm64's `<machine/armreg.h>`, the identification fields `hal::cpu::ident::armreg` names
+/// (the host double's machine identifies as arm64), and its own tests.
+#[path = "../arm64/include/armreg.rs"]
+pub mod armreg;
 pub mod copy;
 pub(crate) mod cpu;
 /// The UEFI runtime call's double: a per-thread fake firmware (`hal::cpu::efi`).
@@ -101,7 +105,7 @@ mod amd64_headers {
 pub(crate) mod arm64_headers {
     pub mod include {
         pub mod _types;
-        pub mod armreg;
+        pub use crate::arch::host::armreg;
         pub mod frame;
         pub mod param;
         pub mod pte;

@@ -46,14 +46,18 @@ const ADP_STOPPED_APPLICATION_EXIT: u64 = 0x20026;
 /// with another).
 pub(crate) fn read_window(va: usize) -> u32 {
     let v: u32;
-    // SAFETY: `va` is a `TlbWindow`'s, which keeps it mapped, read-write, to one of two pages
-    // of kernel memory that live for ever (leaked slices of `AtomicU32`, initialised) from
-    // its `new` to its drop, with no gap (its `remap` replaces the entry: `kenter` over a
-    // valid entry), and this read is made through a `&TlbWindow`, so the drop, which owns
-    // the value, has not run. `va` is page-aligned (checked by `new`), so the word is aligned
-    // and inside the page: the `ldr` of an aligned word is single-copy atomic, so a
-    // concurrent atomic store into the slice is no data race. It only reads (`readonly`),
-    // uses no stack and leaves the flags alone.
+    // SAFETY: `va` is a `TlbWindow`'s: its `new` mapped it, read-write, to one of two pages
+    // of kernel memory that live for ever (leaked slices of `AtomicU32`, initialised), its
+    // `remap` replaces the entry without a gap (`kenter` over a valid entry), and only its
+    // drop, which owns the value and so has not run while this `&TlbWindow` read runs,
+    // removes it through the object. The kernel's `KernelMapper` token could also remove the
+    // page directly (`kremove`; the window's space is `kernel::vm::km`'s, which hands it to
+    // `tlb_window` alone and never unmaps it otherwise): the load would then fault, a data
+    // abort at a kernel address that `uvm_fault` cannot serve, i.e. `panic(9)` in the trap,
+    // never a read of memory the window does not name. `va` is page-aligned (checked by
+    // `new`), so the word is aligned and inside the page: the `ldr` of an aligned word is
+    // single-copy atomic, so a concurrent atomic store into the slice is no data race. It
+    // only reads (`readonly`), uses no stack and leaves the flags alone.
     unsafe {
         asm!(
             "ldr {v:w}, [{a}]",

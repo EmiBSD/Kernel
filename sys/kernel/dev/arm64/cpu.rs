@@ -77,6 +77,22 @@
 //! - `ci_curpm = NULL` of the clean slate is not here: `ci_curpm` is `bsd`'s pmap member
 //!   (N9), and a hatching CPU's `cpu_info` is fresh (`malloc(M_ZERO)`), so it is null already;
 //!   the path that would find it set, SUSPEND's resume, is unported.
+//! - Fixed here: `cpu_psci_init` reads any error status of `psci_features(CPU_SUSPEND)` as
+//!   the original power-state format. The C (`cpu.c:2649-2650`) tests `PSCI_NOT_SUPPORTED`
+//!   alone, so another error (`PSCI_INVALID_PARAMETERS`, -2) has bit 1 set and reads as the
+//!   extended format, which lets a powerdown state of the original format (bit 16) through
+//!   as the idle state, entered with no entry point. `hal`'s standby call refuses it in any
+//!   case (`hal::cpu::smccc::cpu_standby`).
+//! - Not in the C: a standby call of [`cpu_psci_idle_cycle`] that did not wait (`hal` refused
+//!   the state, no firmware, or the firmware's error) falls back to `wfi`; the C returns at
+//!   once and the idle loop spins until the next sleep estimate drops below the latency.
+//! - Fixed here: `cpu_psci_init` reads the cluster's `domain-idle-states` with the CPU's
+//!   length into a zeroed buffer; the C (`cpu.c:2749-2752`) `malloc`s it without `M_ZERO`,
+//!   so a cluster property shorter than the CPU's leaves the last cell, the one it reads,
+//!   uninitialised. Here it reads 0 (no node, no suspend parameter).
+//! - `cpu_init` runs once per CPU (`hal::cpu::ident::cpu_init` refuses a second call, which
+//!   could find a user pmap or a thread's FP state live): a second call is `panic(9)`. The C
+//!   calls it again from SUSPEND's resume, not configured here.
 //! - The secondary CPUs' `ci_randseed` is the kernel's clock queue's
 //!   (`kernel::time::clockintr::set_randseed`, N4.8a), its one reader; `bsd`'s member stays
 //!   the boot CPU's.
@@ -166,11 +182,6 @@ use hal::sync::once::OnceStatic;
 use hal::sync::percpu::{PerCpu, PerCpuInit};
 use sysdefs::base::types::Paddr;
 
-#[allow(
-    clippy::wildcard_imports,
-    reason = "<machine/armreg.h>'s fields, named as the C names them"
-)]
-use super::armreg::*;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
 use crate::base::sysctl::{hw_prod, hw_vendor, register_cpuspeed, set_cpu_model};
@@ -188,7 +199,7 @@ use crate::dev::fdt::psci::{
 };
 use crate::dev::fdt::pscivar::{
     CPU_SUSPEND, PSCI_FEATURE_POWER_STATE_EXT, PSCI_METHOD_HVC, PSCI_METHOD_SMC,
-    PSCI_NOT_SUPPORTED, PSCI_POWER_STATE_EXT_POWERDOWN, PSCI_POWER_STATE_POWERDOWN,
+    PSCI_POWER_STATE_EXT_POWERDOWN, PSCI_POWER_STATE_POWERDOWN, PSCI_SUCCESS,
 };
 use crate::dev::ofw::fdt::{
     OF_child, OF_getindex, OF_getnodebyphandle, OF_getprop, OF_getpropbool, OF_getpropint,
@@ -198,6 +209,11 @@ use crate::proc::{ProcGlue, Thread};
 use crate::sched::{CPUTYP_E, CPUTYP_L, CPUTYP_P};
 use crate::time::clock::{cpu_startclock, delay};
 use crate::time::timeout::Timeout;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "<machine/armreg.h>'s fields, named as the C names them"
+)]
+use hal::cpu::ident::armreg::*;
 #[allow(
     clippy::wildcard_imports,
     reason = "the CPU_PART_* table, named as the C names it"
@@ -1122,6 +1138,18 @@ pub fn cpu_mitigate_spectre_v2(c: &Cpu, id: &IdRegs) {
 /// trampoline table (`ci_trampoline_vectors`); `flush_bp` is set to the no-op when the
 /// firmware's workaround is taken.
 fn spectre_bhb_choice(c: &Cpu, id: &IdRegs) -> BhbMitigation {
+    spectre_bhb_choice_with(c, id, || smccc_needs_arch_workaround_3() != 0, psci_method)
+}
+
+/// [`spectre_bhb_choice`] with the firmware's answers given: whether it needs
+/// `SMCCC_ARCH_WORKAROUND_3` (asked only when no loop was chosen, as the C) and psci(4)'s
+/// method.
+fn spectre_bhb_choice_with(
+    c: &Cpu,
+    id: &IdRegs,
+    needs_workaround_3: impl FnOnce() -> bool,
+    method: impl Fn() -> i32,
+) -> BhbMitigation {
     let mut m = BhbMitigation::None;
 
     // If we know the CPU, we can add a branchy loop that cleans the BHB.
@@ -1145,12 +1173,12 @@ fn spectre_bhb_choice(c: &Cpu, id: &IdRegs) -> BhbMitigation {
 
     // If we're not using a loop, let firmware decide. This also covers the original
     // Spectre-V2 in addition to Spectre-BHB.
-    if NPSCI > 0 && m == BhbMitigation::None && smccc_needs_arch_workaround_3() != 0 {
+    if NPSCI > 0 && m == BhbMitigation::None && needs_workaround_3() {
         c.set_flush_bp(FlushBp::Noop);
-        if psci_method() == PSCI_METHOD_HVC {
+        if method() == PSCI_METHOD_HVC {
             m = BhbMitigation::PsciHvc;
         }
-        if psci_method() == PSCI_METHOD_SMC {
+        if method() == PSCI_METHOD_SMC {
             m = BhbMitigation::PsciSmc;
         }
     }
@@ -1293,7 +1321,9 @@ pub fn cpu_identify(w: &mut dyn Write, n: usize) {
         CTR_IL1P_AIVIVT => "AIVIVT ",
         CTR_IL1P_VIPT => "VIPT ",
         CTR_IL1P_PIPT => "PIPT ",
-        _ => "",
+        // `const char *il1p_name = NULL`, printed by `%s` (the kernel's printf writes
+        // "(null)").
+        _ => "(null)",
     };
 
     let mut clidr = id.clidr;
@@ -2140,6 +2170,9 @@ pub fn cpu_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
     let primary = hwid == mpidr & MPIDR_AFF;
     let core: &'static CpuCore = if primary {
         c.set_flags(CPUF_RUNNING | CPUF_PRESENT | CPUF_PRIMARY);
+        // `cpu_info_primary`, whose `ci_cpuid` stays 0 (`bsd`'s): the boot CPU is unit 0
+        // because mainbus attaches it first (`mainbus.c:135`, `mainbus_attach_cpus` with the
+        // primary's pass before the others'), so its unit and its number agree.
         hal::cpu::curcpu()
     } else {
         // `malloc(sizeof(*ci))`, `cpu_info[dev->dv_unit] = ci`, `cpu_info_list`'s tail.
@@ -2267,7 +2300,9 @@ fn cpu_attach_secondary<G: ProcGlue>(
 /// authentication from `cpu_id_aa64isar1`/`isar2`, BTI from `cpu_id_aa64pfr1`, SVE from
 /// `cpu_id_aa64pfr0`.
 pub fn cpu_init() {
-    ident::cpu_init(init_wants());
+    if ident::cpu_init(init_wants()).is_err() {
+        kpanic(format_args!("cpu_init: cpu{} initialised twice", me()));
+    }
 }
 
 /// `cpu_init`'s wishes from the kernel's views.
@@ -2288,19 +2323,28 @@ fn init_wants() -> Enable {
 /// first call (`psci_flush_bp`) and recorded. Nothing before the CPU identified. Every trap
 /// from user mode calls it (the kernel's `trap.rs`), and the pmap's switch.
 pub fn flush_bp() {
-    let c = CPUS.get();
+    flush_bp_with(
+        CPUS.get(),
+        psci_flush_bp,
+        psci_flush_bp_smccc_arch_workaround_1,
+    );
+}
+
+/// [`flush_bp`] of the CPU whose record is `c`, over the firmware's `psci_flush_bp` (its
+/// first-call decision, the flush made when needed) and `psci_flush_bp_smccc_arch_workaround_1`.
+fn flush_bp_with(c: &Cpu, decide: impl FnOnce() -> bool, workaround_1: impl FnOnce()) {
     match c.flush_bp() {
         FlushBp::Unset | FlushBp::Noop | FlushBp::FirmwareNone => {}
-        FlushBp::Workaround1 => psci_flush_bp_smccc_arch_workaround_1(),
-        FlushBp::Firmware => cpu_flush_bp_psci(c),
+        FlushBp::Workaround1 => workaround_1(),
+        FlushBp::Firmware => cpu_flush_bp_psci(c, decide),
     }
 }
 
 /// `cpu_flush_bp_psci`: the firmware's branch predictor flush (`psci_flush_bp`, `NPSCI`),
 /// which decides on its first call whether this CPU needs the workaround (and makes it now).
-fn cpu_flush_bp_psci(c: &Cpu) {
+fn cpu_flush_bp_psci(c: &Cpu, decide: impl FnOnce() -> bool) {
     if NPSCI > 0 {
-        c.set_flush_bp(if psci_flush_bp() {
+        c.set_flush_bp(if decide() {
             FlushBp::Workaround1
         } else {
             FlushBp::FirmwareNone
@@ -2795,9 +2839,10 @@ fn prop_cells(node: i32, prop: &[u8], len: i32) -> MArray<u32> {
 }
 
 /// Whether the idle state `param` (`arm,psci-suspend-param`) is a powerdown state in the
-/// format `features` (`psci_features(CPU_SUSPEND)`) says (`cpu.c:2648-2656`).
+/// format `features` (`psci_features(CPU_SUSPEND)`) says (`cpu.c:2648-2656`); any error
+/// status is the original format (the module's deviations).
 const fn psci_powerdown(param: u32, features: i32) -> bool {
-    if features == PSCI_NOT_SUPPORTED || features & PSCI_FEATURE_POWER_STATE_EXT as i32 == 0 {
+    if features < 0 || features & PSCI_FEATURE_POWER_STATE_EXT as i32 == 0 {
         param & PSCI_POWER_STATE_POWERDOWN != 0
     } else {
         param & PSCI_POWER_STATE_EXT_POWERDOWN != 0
@@ -2972,8 +3017,11 @@ pub fn cpu_psci_idle_cycle() {
 
     if c.prev_sleep.load(Ordering::Relaxed) > u64::from(c.psci_idle_latency.load(Ordering::Relaxed))
     {
-        // psci_cpu_suspend(ci->ci_psci_idle_param, 0, 0): a standby state.
-        let _ = psci_cpu_standby(c.psci_idle_param.load(Ordering::Relaxed));
+        // psci_cpu_suspend(ci->ci_psci_idle_param, 0, 0): a standby state; when it did not
+        // wait (refused, or the firmware's error), `wfi` (the module's deviations).
+        if standby_failed(psci_cpu_standby(c.psci_idle_param.load(Ordering::Relaxed))) {
+            hal::cpu::cpu_wfi();
+        }
     } else {
         hal::cpu::cpu_wfi();
     }
@@ -2982,6 +3030,12 @@ pub fn cpu_psci_idle_cycle() {
     // timersub(&stop, &start, &stop); itime = stop.tv_sec * 1000000 + stop.tv_usec
     let itime = (stop.tv_sec - start.tv_sec) * 1_000_000 + (stop.tv_usec - start.tv_usec);
     idle_update(c, itime as u64);
+}
+
+/// Whether a standby call did not wait (its status not `PSCI_SUCCESS`: refused by `hal`, no
+/// firmware, or the firmware's error), so the idle cycle waits with `wfi` instead.
+const fn standby_failed(status: i32) -> bool {
+    status != PSCI_SUCCESS
 }
 
 /// `cpu_kstat_attach` (`NKSTAT`): the `mach` kstat (implementer, part, revision,
@@ -3253,6 +3307,7 @@ mod tests {
     use std::string::String;
     use std::sync::{MutexGuard, PoisonError};
 
+    use crate::dev::fdt::pscivar::PSCI_NOT_SUPPORTED;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use hal::cpu::ident::{HostIdRegs, set_regs};
@@ -3435,6 +3490,43 @@ mod tests {
     }
 
     #[test]
+    fn spectre_bhb_takes_the_firmware_when_no_loop_fits() {
+        let c = cpu(210);
+        let a53 = IdRegs {
+            midr: 0x410f_d034,
+            ..IdRegs::ZERO
+        };
+        // A CPU without a loop whose firmware needs WORKAROUND_3: the conduit's table, and no
+        // branch predictor flush of its own.
+        c.set_flush_bp(FlushBp::Firmware);
+        assert_eq!(
+            spectre_bhb_choice_with(c, &a53, || true, || PSCI_METHOD_HVC),
+            BhbMitigation::PsciHvc
+        );
+        assert_eq!(c.flush_bp(), FlushBp::Noop);
+        assert_eq!(
+            spectre_bhb_choice_with(c, &a53, || true, || PSCI_METHOD_SMC),
+            BhbMitigation::PsciSmc
+        );
+        // The firmware not needing it: none, the flush untouched.
+        c.set_flush_bp(FlushBp::Firmware);
+        assert_eq!(
+            spectre_bhb_choice_with(c, &a53, || false, || PSCI_METHOD_SMC),
+            BhbMitigation::None
+        );
+        assert_eq!(c.flush_bp(), FlushBp::Firmware);
+        // A CPU with a loop never asks the firmware.
+        let a72 = IdRegs {
+            midr: 0x410f_d083,
+            ..IdRegs::ZERO
+        };
+        assert_eq!(
+            spectre_bhb_choice_with(c, &a72, || unreachable!(), || PSCI_METHOD_SMC),
+            BhbMitigation::Loop8
+        );
+    }
+
+    #[test]
     fn spectre_v4_follows_the_c() {
         let arm = |part: u64, pfr1: u64| IdRegs {
             midr: 0x410f_0000 | (part << 4),
@@ -3511,6 +3603,26 @@ mod tests {
         assert_eq!(hal::cpu::ident::regs().enabled, Some(Enable::default()));
     }
 
+    /// `ci_cputype`, which `bsd`'s arm64 `Machine::ci_cputype` forwards to the scheduler's
+    /// `sched_blockcpu` tests (`hw.blockcpu`, `hw.smt`: `kern_sched.c:157,663,864`):
+    /// `cpu_classify`'s class of each attached CPU.
+    #[test]
+    fn cputype_answers_the_classification() {
+        // The host's attached CPUs (every slot up to MAXCPUS on the host double): a P core
+        // of no known capacity is CPUTYP_P, the scheduler's blockable P type.
+        let n = 211;
+        cpu(n).capacity.store(0, Ordering::Relaxed);
+        cpu(n).cputype.store(cpu_class(0, 1000), Ordering::Relaxed);
+        assert_eq!(cputype(n), CPUTYP_P);
+        assert_ne!(cputype(n) & CPUTYP_P, 0);
+        cpu(n)
+            .cputype
+            .store(cpu_class(500, 1000), Ordering::Relaxed);
+        assert_eq!(cputype(n), CPUTYP_E);
+        assert_eq!(cputype(n) & CPUTYP_P, 0);
+        assert_eq!(cputype(MAXCPUS), 0);
+    }
+
     #[test]
     fn cpu_classify_splits_at_80_and_30_percent() {
         assert_eq!(cpu_class(0, 1000), CPUTYP_P);
@@ -3536,10 +3648,30 @@ mod tests {
 
     #[test]
     fn the_firmware_flush_is_decided_once() {
-        // Without psci(4) the workaround is not implemented: none, for good.
+        use core::cell::Cell;
+        // The firmware's answer (psci's own test covers the SMCCC 1.1 decision): needed, so
+        // the workaround from now on; the first call made it already (psci_flush_bp's).
         let c = cpu(205);
+        let calls = Cell::new(0);
         c.set_flush_bp(FlushBp::Firmware);
-        cpu_flush_bp_psci(c);
+        flush_bp_with(c, || true, || calls.set(calls.get() + 1));
+        assert_eq!(c.flush_bp(), FlushBp::Workaround1);
+        assert_eq!(calls.get(), 0);
+        flush_bp_with(c, || unreachable!(), || calls.set(calls.get() + 1));
+        flush_bp_with(c, || unreachable!(), || calls.set(calls.get() + 1));
+        assert_eq!(calls.get(), 2);
+        // Not needed: none, for good; a no-op CPU and an unidentified one do nothing.
+        c.set_flush_bp(FlushBp::Firmware);
+        flush_bp_with(c, || false, || calls.set(calls.get() + 1));
+        assert_eq!(c.flush_bp(), FlushBp::FirmwareNone);
+        for f in [FlushBp::FirmwareNone, FlushBp::Noop, FlushBp::Unset] {
+            c.set_flush_bp(f);
+            flush_bp_with(c, || unreachable!(), || calls.set(calls.get() + 1));
+        }
+        assert_eq!(calls.get(), 2);
+        // Without psci(4) the workaround is not implemented: none.
+        c.set_flush_bp(FlushBp::Firmware);
+        cpu_flush_bp_psci(c, psci_flush_bp);
         assert_eq!(c.flush_bp(), FlushBp::FirmwareNone);
         assert_eq!(
             FlushBp::of(FlushBp::Workaround1 as u8),
@@ -3557,6 +3689,12 @@ mod tests {
         // The extended format: bit 30.
         assert!(psci_powerdown(1 << 30, 2));
         assert!(!psci_powerdown((1 << 16) | 1, 2));
+        // Another error status (-2, bit 1 set) is the original format (the C's slip).
+        assert!(psci_powerdown(1 << 16, -2));
+        // A standby that did not wait falls back to wfi.
+        assert!(standby_failed(PSCI_NOT_SUPPORTED));
+        assert!(standby_failed(-2));
+        assert!(!standby_failed(PSCI_SUCCESS));
     }
 
     #[test]

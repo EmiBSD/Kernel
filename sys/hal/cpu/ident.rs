@@ -275,6 +275,61 @@ pub enum BhbMitigation {
     Clrbhb = 8,
 }
 
+/// A second [`cpu_init`] on a CPU: refused before any register is touched (the first call on
+/// each CPU precedes every user thread on it; a later one could find a user pmap loaded or a
+/// thread's FP state live, which its writes would break).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitRefused;
+
+/// What `cpu_init` writes on a CPU: the `SCTLR_EL1` bits to clear and to set, and whether DIT
+/// and SVE's vector length are set ([`init_plan`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InitPlan {
+    /// `SCTLR_SPAN` when the CPU has PAN.
+    pub sctlr_clear: u64,
+    /// `SCTLR_EPAN` (EPAN), the four pointer authentication enables, `SCTLR_BT0`/`BT1`.
+    pub sctlr_set: u64,
+    /// `msr dit, #1`.
+    pub dit: bool,
+    /// `ZCR_EL1`'s default vector length.
+    pub sve: bool,
+}
+
+/// `cpu_init`'s choices for the CPU whose registers are `id`, under the kernel's `want`
+/// (P79): PAN and EPAN, and DIT, from `id` alone (`cpu.c:1812-1821`); pointer authentication,
+/// BTI and SVE only when wanted (the C's test of the kernel's views, `cpu.c:1822-1856`) **and**
+/// present in `id` (any of the three PAC algorithms, `BT`, `SVE`).
+pub fn init_plan(id: &IdRegs, want: Enable) -> InitPlan {
+    use armreg::{
+        ID_AA64ISAR1_APA_MASK, ID_AA64ISAR1_APA_PAC, ID_AA64ISAR1_API_MASK, ID_AA64ISAR1_API_PAC,
+        ID_AA64ISAR2_APA3_MASK, ID_AA64ISAR2_APA3_PAC, ID_AA64MMFR1_PAN_EPAN,
+        ID_AA64MMFR1_PAN_IMPL, ID_AA64MMFR1_PAN_MASK, ID_AA64PFR0_DIT_IMPL, ID_AA64PFR0_DIT_MASK,
+        ID_AA64PFR0_SVE_IMPL, ID_AA64PFR0_SVE_MASK, ID_AA64PFR1_BT_IMPL, ID_AA64PFR1_BT_MASK,
+        SCTLR_BT0, SCTLR_BT1, SCTLR_EPAN, SCTLR_EnDA, SCTLR_EnDB, SCTLR_EnIA, SCTLR_EnIB,
+        SCTLR_SPAN,
+    };
+    let mut p = InitPlan::default();
+    let pan = id.mmfr1 & ID_AA64MMFR1_PAN_MASK;
+    if pan >= ID_AA64MMFR1_PAN_IMPL {
+        p.sctlr_clear |= SCTLR_SPAN;
+        if pan >= ID_AA64MMFR1_PAN_EPAN {
+            p.sctlr_set |= SCTLR_EPAN;
+        }
+    }
+    let pauth = id.isar1 & ID_AA64ISAR1_APA_MASK >= ID_AA64ISAR1_APA_PAC
+        || id.isar1 & ID_AA64ISAR1_API_MASK >= ID_AA64ISAR1_API_PAC
+        || id.isar2 & ID_AA64ISAR2_APA3_MASK >= ID_AA64ISAR2_APA3_PAC;
+    if want.pauth && pauth {
+        p.sctlr_set |= SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB;
+    }
+    if want.bti && id.pfr1 & ID_AA64PFR1_BT_MASK >= ID_AA64PFR1_BT_IMPL {
+        p.sctlr_set |= SCTLR_BT0 | SCTLR_BT1;
+    }
+    p.dit = id.pfr0 & ID_AA64PFR0_DIT_MASK >= ID_AA64PFR0_DIT_IMPL;
+    p.sve = want.sve && id.pfr0 & ID_AA64PFR0_SVE_MASK >= ID_AA64PFR0_SVE_IMPL;
+    p
+}
+
 /// `REPEAT_TLBI`'s value before any CPU has identified: the repeat runs (the C's text before
 /// `codepatch_nop`).
 const UNKNOWN: u8 = 0;
@@ -402,12 +457,13 @@ pub fn rndr(reseeded: bool) -> Option<u64> {
     crate::arch::current::ident::rndr(reseeded)
 }
 
-/// `cpu_init()` on the running CPU: the user half's table and size (`TTBR0_EL1`, `TCR_EL1`'s
-/// `T0SZ` and `A1`) and a TLB flush; PAN (and EPAN) and DIT when this CPU has them; pointer
+/// `cpu_init()` on the running CPU, once per CPU (a second call is [`InitRefused`]): the user
+/// half's table and size (`TTBR0_EL1`, `TCR_EL1`'s `T0SZ` and `A1`) and a TLB flush; then
+/// [`init_plan`]'s bits (PAN and EPAN and DIT when this CPU has them; pointer
 /// authentication, BTI and SVE's default vector length when `want` asks for them and this
-/// CPU has them; the debug registers' reset state and the OS lock released.
-pub fn cpu_init(want: Enable) {
-    crate::arch::current::ident::cpu_init(want);
+/// CPU has them); the debug registers' reset state and the OS lock released.
+pub fn cpu_init(want: Enable) -> Result<(), InitRefused> {
+    crate::arch::current::ident::cpu_init(want)
 }
 
 /// `ci->ci_trampoline_vectors = (vaddr_t)trampoline_vectors_<m>`, the table the returns to
@@ -420,9 +476,17 @@ pub use crate::arch::current::ident::{
     HostIdRegs, bhb_mitigation, regs, set_bhb_mitigation, set_regs,
 };
 
+/// `<machine/armreg.h>`'s fields, arm64's, on the host.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::current::armreg;
 /// `<machine/elf.h>`'s bits, arm64's, on the host.
 #[cfg(not(target_os = "none"))]
 pub use crate::arch::current::elf as hwcap;
+/// `<machine/armreg.h>`'s fields (the `ID_AA64*` features, `CTR_EL0`, `CLIDR_EL1`,
+/// `CCSIDR_EL1`, `MPIDR_EL1`'s affinity) the kernel's `cpu(4)` decodes the registers with.
+#[cfg(target_os = "none")]
+pub use crate::arch::current::include::armreg;
+
 /// `<machine/elf.h>`'s `AT_HWCAP` and `AT_HWCAP2` bits (`HWCAP_*`, `HWCAP2_*`), which
 /// `cpu_identify_cleanup` computes from the identification registers.
 #[cfg(target_os = "none")]
@@ -610,10 +674,58 @@ mod tests {
             bti: false,
             sve: true,
         };
-        cpu_init(want);
+        assert_eq!(cpu_init(want), Ok(()));
+        assert_eq!(regs().enabled, Some(want));
+        // Once per CPU: a second call is refused and changes nothing.
+        assert_eq!(cpu_init(Enable::default()), Err(InitRefused));
         assert_eq!(regs().enabled, Some(want));
         set_regs(HostIdRegs::INIT);
         assert_eq!(rndr(false), None);
+    }
+
+    /// P79: PAN, EPAN and DIT from the CPU's own registers; pointer authentication, BTI and
+    /// SVE only when wanted and present.
+    #[test]
+    fn cpu_init_sets_only_what_the_cpu_has_and_the_kernel_wants() {
+        use armreg::*;
+        let all = Enable {
+            pauth: true,
+            bti: true,
+            sve: true,
+        };
+        // A CPU without any of them: nothing, whatever is wanted.
+        assert_eq!(init_plan(&IdRegs::ZERO, all), InitPlan::default());
+        // Every feature present.
+        let id = IdRegs {
+            mmfr1: ID_AA64MMFR1_PAN_EPAN,
+            isar1: ID_AA64ISAR1_API_PAC,
+            pfr1: ID_AA64PFR1_BT_IMPL,
+            pfr0: ID_AA64PFR0_DIT_IMPL | ID_AA64PFR0_SVE_IMPL,
+            ..IdRegs::ZERO
+        };
+        let p = init_plan(&id, all);
+        assert_eq!(p.sctlr_clear, SCTLR_SPAN);
+        assert_eq!(
+            p.sctlr_set,
+            SCTLR_EPAN | SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB | SCTLR_BT0 | SCTLR_BT1
+        );
+        assert!(p.dit && p.sve);
+        // Not wanted (the Lenovo mask, no BTI or SVE in the views): PAN, EPAN, DIT stay.
+        let p = init_plan(&id, Enable::default());
+        assert_eq!((p.sctlr_clear, p.sctlr_set), (SCTLR_SPAN, SCTLR_EPAN));
+        assert!(p.dit && !p.sve);
+        // PAN without EPAN; pointer authentication by QARMA3 alone.
+        let id = IdRegs {
+            mmfr1: ID_AA64MMFR1_PAN_IMPL,
+            isar2: ID_AA64ISAR2_APA3_PAC,
+            ..IdRegs::ZERO
+        };
+        let p = init_plan(&id, all);
+        assert_eq!(p.sctlr_clear, SCTLR_SPAN);
+        assert_eq!(
+            p.sctlr_set,
+            SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB
+        );
     }
 
     /// A core's Spectre-BHB table reads back as set; none before.
