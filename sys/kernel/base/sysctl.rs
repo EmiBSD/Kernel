@@ -99,7 +99,10 @@
 //!   bridge to `bsd`'s list is paid).
 //! - `hw_vendor`, `hw_prod`, `hw_uuid`, `hw_serial`, `hw_ver` are [`HwString`]s (a `ReadMostly`, the last write wins as the C's assignment) the machine
 //!   sets once at attach (LZ: `StaticCell`s read in `unsafe`); `cpu_cpuspeed` is
-//!   [`register_cpuspeed`]'s; the three battery setters are one [`BatteryCharge`] trait over
+//!   [`register_cpuspeed`]'s; `cpu_model` is [`set_cpu_model`]'s, which the machine's CPU
+//!   driver calls when the boot CPU identifies (N7.2c c2, U31.4: LZ reported `hw.model`
+//!   unported, so `sysctl hw.model` failed where OpenBSD answers `ARM Cortex-A72 r0p3`); the
+//!   three battery setters are one [`BatteryCharge`] trait over
 //!   the knob (decision 46: the C's three entries one driver fills).
 //! - `fill_kproc` reads the kernel's process, thread, group, session and credentials; what
 //!   `bsd` still owns comes through the glue: its vnode, the unveil state and a CPU's unit
@@ -126,7 +129,7 @@
 //!
 //! ## Deviations
 //! - Every node whose subsystem is not ported reports itself with `unported!` and fails with
-//!   `ENOSYS`: `kern.proc_vmmap` after its checks (`fill_vmmap`); `hw.model` (`cpu_model`),
+//!   `ENOSYS`: `kern.proc_vmmap` after its checks (`fill_vmmap`),
 //!   `hw.setperf`/`hw.perfpolicy` (`sched_bsd.c`). `kern.proc_cwd` of a process without a
 //!   current directory (none has one before a root file system is mounted) is `ENOENT`.
 //! - Options this kernel does not configure are compiled out as in C: `DEBUG_SYSCTL`
@@ -645,6 +648,29 @@ pub static hw_serial: HwString = HwString::new();
 /// `hw_ver`.
 #[allow(non_upper_case_globals)] // the C's name, kept beside `hw_vendor`
 pub static hw_ver: HwString = HwString::new();
+
+/// `cpu_model`: the machine's CPU model (`hw.model`), a C string of at most 63 bytes
+/// (arm64's `char cpu_model[64]`; amd64's is 48 bytes, so its driver passes 47 at most); the
+/// empty string until the machine's CPU driver sets it. The last write wins, as the C's
+/// `snprintf` into the buffer.
+static CPU_MODEL: ReadMostly<[u8; CPU_MODEL_LEN]> = ReadMostly::new([0; CPU_MODEL_LEN]);
+
+/// The size of [`CPU_MODEL`]'s buffer, its terminating NUL included (arm64's).
+const CPU_MODEL_LEN: usize = 64;
+
+/// `snprintf(cpu_model, sizeof(cpu_model), ...)` of the machine's CPU driver: `model` (a
+/// string without its NUL; cut at its first NUL if it has one) becomes `hw.model`, cut to
+/// 63 bytes as the C's `snprintf` cuts it.
+pub fn set_cpu_model(model: &[u8]) {
+    let len = model
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(model.len())
+        .min(CPU_MODEL_LEN - 1);
+    let mut buf = [0u8; CPU_MODEL_LEN];
+    buf[..len].copy_from_slice(&model[..len]);
+    CPU_MODEL.replace(buf);
+}
 
 /// `ncpusfound`: number of CPUs we find (`hw.ncpufound`), counted by the machine's root bus
 /// as it walks its CPUs (arm64's `mainbus_attach_cpus`, amd64's `bsd` mainbus); 1 until then.
@@ -1432,9 +1458,10 @@ pub fn hw_sysctl<G: ProcGlue>(
             // The C's case compiled out: the default's table.
             None => hw_vars(name, req),
         },
-        HW_MODEL => Err(crate::base::prf::unported!(
-            "hw.model: cpu_model (amd64 identcpu.c, arm64 cpu.c)"
-        )),
+        HW_MODEL => {
+            let model = *CPU_MODEL.read();
+            rdstring(req, &model)
+        }
         HW_NCPUONLINE => rdint(req, crate::sched::ncpuonline::<G>() as i32),
         // ptoa(physmem): the C's int.
         HW_PHYSMEM => rdint(req, (physmem() * page) as i32),
@@ -3742,6 +3769,37 @@ mod tests {
             Ok(())
         );
         assert_eq!(len, 1);
+    }
+
+    #[test]
+    fn hw_model_answers_cpu_model() {
+        // `sysctl_rdstring(.., cpu_model)`: the string the CPU driver set, its NUL counted;
+        // cut to 63 bytes; the last write wins.
+        registered();
+        let (_pr, p) = caller(5101, 0);
+        let out = testutil::USER_BASE + 0x5f00;
+        let mut len = 64;
+        set_cpu_model(b"ARM Cortex-A72 r0p3");
+        assert_eq!(
+            hw_sysctl(&p, &[HW_MODEL], &mut req(out, &mut len, 0, 0)),
+            Ok(())
+        );
+        assert_eq!(len, 20);
+        assert_eq!(get(out, 20), b"ARM Cortex-A72 r0p3\0".to_vec());
+        set_cpu_model(&[b'x'; 80]);
+        let mut len = 64;
+        assert_eq!(
+            hw_sysctl(&p, &[HW_MODEL], &mut req(out, &mut len, 0, 0)),
+            Ok(())
+        );
+        assert_eq!(len, 64);
+        // Too small a buffer: ENOMEM, as sysctl_rdstring.
+        let mut len = 10;
+        assert_eq!(
+            hw_sysctl(&p, &[HW_MODEL], &mut req(out, &mut len, 0, 0)),
+            Err(Errno::ENOMEM)
+        );
+        set_cpu_model(b"ARM Cortex-A72 r0p3");
     }
 
     #[test]
