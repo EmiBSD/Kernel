@@ -4052,12 +4052,16 @@ mod tests {
     use crate::net::pf_ioctl::pfattach;
     use crate::reftest::{assert_complete, assert_defines};
 
-    /// The network test lock with fresh memory and pf attached.
-    fn setup() -> MutexGuard<'static, ()> {
+    /// The network test lock with fresh memory and pf attached; the timeout wheel reset under
+    /// its lock too (`timeout_startup`'s precondition).
+    fn setup() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
         let guard = setup_net();
+        let wheel = crate::kern::kern_timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::kern::kern_timeout::timeout_startup();
         pfattach(1);
-        guard
+        (guard, wheel)
     }
 
     /// A zeroed state from pf's pool.

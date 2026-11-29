@@ -3601,7 +3601,8 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/ic/pckbc.rs"
 lz = ["sys/dev/ic/pckbc.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/bsd/sys/timeout.rs"]
 notes = "M16d: the whole file: the 8042 primitives, pckbc_attach (aux echo probe, slot attach with the slot locator submatch, dummy aux handler), the command queues (queue.rs tail queues of 5 descriptors per slot; poll_cmd, enqueue_cmd with tsleep on the descriptor, cmdresponse, start, cleanup timeout), slot enable and the keyboard's 1 s polling timeout, set_poll, xt_translation, pckbcintr, pckbc_reset/stop, pckbc_cnattach (ported, unused: wscons_machdep.c's console path is not ported, the console is serial, so pckbc_console stays 0); send_cmd/xt_translation return bool, poll_data(1) Option<u8>, poll_cmd/enqueue_cmd Result; the i386/amd64 #ifs are machine::cpu::MACHINE_PC; sparc64 #ifdef and PCKBCDEBUG not compiled; pckbc_release_console's wscn_input_init(1) is unported! (unreachable with pckbc_console 0); host tests of the queues"
 
 [[module]]
@@ -4432,7 +4433,8 @@ notes = "M16d: the two prototypes, re-exports of pckbd.rs's pckbd_cnattach and p
 [[module]]
 rust = "sys/bsd/dev/pckbc/pms.rs"
 lz = ["sys/dev/pckbc/pms.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/bsd/sys/timeout.rs"]
 notes = "M16d: the whole file: probe (reset on the aux slot), attach (input handler, wsmouse child, protocol lookup, disabled until opened), every protocol of pms_protocols[] (standard, IntelliMouse, Synaptics with its pass-through wsmouse, ALPS with the Dualpoint trackpoint, Elantech v1..v4 with the v4 trackpoint), the reset announcement task and timeout, pms_change_state under sc_state_lock, the ioctls, activate; the command helpers return Result<(), Errno> (ENXIO where the C returns -1 for an unaccepted answer), enable bool, sync true when in sync; sub-softcs malloced M_WAITOK|M_ZERO and freed where the C frees; None wsmouse/sub-softc/protocol arms (unreachable once attached) skip instead of dereferencing NULL; mouse_has_softbtn is acpi's flag by MACHINE_PC; DIAGNOSTIC messages follow the diagnostic feature, DEBUG ones not compiled; kept as the C has them: the Elantech v1..v3 read-back loops end on a failed command, the v1 parity table is inverted on every refill (external bugs); no stubs; host tests of the packet sync and decoding, the reset detection, the state counting, the parity table, the ioctls, and reference-backed tests of the defines and alps_models"
 
 [[module]]
@@ -6467,13 +6469,13 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 rust = "sys/bsd/net/if_pflow.rs"
 lz = ["sys/net/if_pflow.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/bsd/sys/timeout.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_pfsync.rs"
 lz = ["sys/net/if_pfsync.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/bsd/sys/timeout.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_types.rs"
@@ -6516,7 +6518,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs"]
 rust = "sys/bsd/net/pf_ioctl.rs"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/crypto/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
+adapted_by = ["sys/kernel/crypto/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_lb.rs"
