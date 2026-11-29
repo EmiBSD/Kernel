@@ -3258,8 +3258,7 @@ mod tests {
     use hal::cpu::ident::{HostIdRegs, set_regs};
 
     /// The identification's globals (the previous CPU's registers, the views) are the
-    /// process's: the tests that identify take turns.
-
+    /// process's: the tests that identify take turns (with `kernel::trap`'s).
     fn ident_lock() -> MutexGuard<'static, ()> {
         crate::testutil::install();
         crate::trap::ID_VIEWS_TEST
