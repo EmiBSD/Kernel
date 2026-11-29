@@ -59,12 +59,14 @@
 //!   EL1, the MMU and the direct map before `initarm` runs, so the C's page-table work is done
 //!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory: `initarm`
 //!   installs one 1 GiB identity block of Device-nGnRnE memory in `TTBR0_EL1` (the lower
-//!   half, left to the kernel), through `MAIR_EL1` attribute 2, so `bus_space` can reach the
-//!   PL011 and the frame buffer. `pmap` (M3) replaces it. Since N7.3c `consinit` runs where
-//!   the C runs it, after `pmap_bootstrap` (and `pmap_growkernel`); before it a line goes to
-//!   the message buffer only, as in the C, and the three lines LZ's `initarm` says before
-//!   that point (the EFI memory map not relocated, a usable region too small, a narrower
-//!   `openbsd,dma-constraint`) are kept and printed right after `consinit`.
+//!   half, left to the kernel), through `MAIR_EL1` attribute 2, for `bus_space`: since N7.3c
+//!   only the frame buffer's early console (`simplefb_init_cons`, through `generic_space_map`'s
+//!   identity branch, when `stdout-path` names it), until simplefb moves (N7.9a). The PL011
+//!   no longer uses it: since N7.3c `consinit` runs where the C runs it, right after
+//!   `pmap_bootstrap`, and the kernel's pluart(4) maps the console in the kernel half; before
+//!   it a line goes to the message buffer only, as in the C, and the three lines LZ's
+//!   `initarm` says before that point (the EFI memory map not relocated, a usable region too
+//!   small, a narrower `openbsd,dma-constraint`) are kept and printed right after `consinit`.
 //! - The physical memory handed to `uvm` is `BootInfo`'s usable regions (`getbootinfo`,
 //!   below), which already exclude the kernel, the device tree and the boot loader's own
 //!   data: `initarm`'s `pmap_avail_fixup` and `pmap_physload_avail` have nothing left to do,
@@ -147,13 +149,13 @@
 //!   `Machine::boot` and `kernel::base::reboot::reboot` call), and the emulator exit after
 //!   "The operating system has halted" is `hal`'s (`hal::cpu::qemu::exit`; LZ's `qemu.rs`
 //!   beside this file is gone).
-//! - N7.3c: `consinit` moved from before the memory setup to after `pmap_growkernel`, the
-//!   C's place (`machdep.c`'s `initarm` calls it between `pmap_bootstrap` and
-//!   `pmap_growkernel`; LZ's memory load and bootstrap run in the other order, see the
-//!   deviations): the kernel's pluart(4) maps the console with the kernel map's token there
-//!   (`pmap_bootstrap_bs_map`'s place) and nothing remaps it at `pmap_init` (LZ's
-//!   `pluartcn_remap` is gone). A `panic` before it reaches the message buffer only, as in
-//!   the C.
+//! - N7.3c: `consinit` moved from before the memory setup to right after `pmap_bootstrap`,
+//!   the C's place (`machdep.c`'s `initarm` calls it after `pmap_bootstrap` and before
+//!   `kmeminit_nkmempages` and `pmap_growkernel`; LZ loads the memory before the bootstrap,
+//!   the C after the console, see the deviations): the kernel's pluart(4) maps the console
+//!   with the kernel map's token there (`pmap_bootstrap_bs_map`'s place) and nothing
+//!   remaps it at `pmap_init` (LZ's `pluartcn_remap` is gone). A `panic` before it reaches
+//!   the message buffer only, as in the C.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -601,22 +603,9 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     // ram_end, which `pmap_bootstrap` does not read, are not passed).
     let (_, _vstart) = crate::machine::pmap::pmap_bootstrap(&params);
 
-    // pmap_avail_fixup: nothing to fix up, the map is the bootloader's.
-
-    // Make sure that we have enough KVA to initialize UVM. In particular, we need enough KVA
-    // to be able to allocate the vm_page structures and nkmempages for malloc(9).
-    kmeminit_nkmempages();
-    let nkmempages = nkmempages();
-    crate::machine::pmap::pmap_growkernel(Vaddr::new(
-        VM_MIN_KERNEL_ADDRESS
-            + 1024 * 1024 * 1024
-            + PHYSMEM.load(Ordering::Relaxed) * size_of::<VmPage>()
-            + ptoa(nkmempages),
-    ));
-
-    // The console, as the C attaches it: after `pmap_bootstrap`, in the kernel's own map
-    // (`pmap_bootstrap_bs_map`; see the module's deviations), so nothing is printed before
-    // here but into the message buffer.
+    // The console, as the C attaches it: right after `pmap_bootstrap`, in the kernel's own
+    // map (`pmap_bootstrap_bs_map`; see the module's deviations), before `kmeminit` and
+    // `pmap_growkernel`, so nothing is printed before here but into the message buffer.
     consinit();
 
     if let Some(len) = unrelocated {
@@ -638,6 +627,19 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
         );
         let _ = unported!("dma_constraint from openbsd,dma-constraint");
     }
+
+    // pmap_avail_fixup: nothing to fix up, the map is the bootloader's.
+
+    // Make sure that we have enough KVA to initialize UVM. In particular, we need enough KVA
+    // to be able to allocate the vm_page structures and nkmempages for malloc(9).
+    kmeminit_nkmempages();
+    let nkmempages = nkmempages();
+    crate::machine::pmap::pmap_growkernel(Vaddr::new(
+        VM_MIN_KERNEL_ADDRESS
+            + 1024 * 1024 * 1024
+            + PHYSMEM.load(Ordering::Relaxed) * size_of::<VmPage>()
+            + ptoa(nkmempages),
+    ));
 
     db_machine_init();
 
