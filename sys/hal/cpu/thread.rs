@@ -1048,8 +1048,17 @@ pub(crate) mod tests {
     #[repr(C, align(4096))]
     struct Page([u8; 4096]);
 
-    /// How many u-areas went back to the provider.
-    static FREED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    std::thread_local! {
+        /// How many u-areas the calling test thread gave back to the provider: the thread's
+        /// own count, as the provider is the process's and other tests (a `should_panic`
+        /// unwinding, a dead thread's take) give theirs back at the same time.
+        static FREED_HERE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// The u-areas this test thread gave back so far.
+    fn freed_here() -> usize {
+        FREED_HERE.with(core::cell::Cell::get)
+    }
 
     impl UAreaMemory for TestUAreas {
         fn alloc(&self) -> Option<NonZeroUsize> {
@@ -1058,7 +1067,7 @@ pub(crate) mod tests {
         }
 
         fn free(&self, _va: NonZeroUsize) {
-            FREED.fetch_add(1, AtomicOrdering::Relaxed);
+            FREED_HERE.with(|n| n.set(n.get() + 1));
         }
     }
 
@@ -1086,12 +1095,12 @@ pub(crate) mod tests {
         assert_ne!(va, 0);
         t.machine.install_uarea(u);
         assert_eq!(t.machine.addr_word(), va);
-        let before = FREED.load(AtomicOrdering::Relaxed);
+        let before = freed_here();
         let back = t.machine.take_uarea();
         assert_eq!(back.as_ref().map(UArea::addr), Some(va));
         assert_eq!(t.machine.addr_word(), 0);
         drop(back);
-        assert_eq!(FREED.load(AtomicOrdering::Relaxed), before + 1);
+        assert_eq!(freed_here(), before + 1);
         assert!(t.machine.take_uarea().is_none());
     }
 
