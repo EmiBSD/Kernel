@@ -1644,14 +1644,17 @@ mod tests {
     #[test]
     fn a_barrier_returns_once_the_calls_before_it_ran() {
         let _s = serial();
-        let stop = AtomicBool::new(false);
+        THREAD_STOP.store(false, Ordering::SeqCst);
         thread::scope(|s| {
-            // The SMR thread.
+            // The SMR thread. It ends after the round that ran `stop_thread`, queued once
+            // both barriers returned: a flag set before the flush could be read by the round
+            // that woke the first barrier, ending the thread with the flush's call still
+            // queued, and the flush would wait for ever.
             s.spawn(|| {
                 loop {
                     wait();
                     let _ = collect().run(&Alone);
-                    if stop.load(Ordering::SeqCst) {
+                    if THREAD_STOP.load(Ordering::SeqCst) {
                         break;
                     }
                 }
@@ -1661,15 +1664,32 @@ mod tests {
             barrier(false); // smr_barrier(): after the thread's pause
             assert_eq!(CALLS.load(Ordering::SeqCst), before + 1);
             defer_link(leaked_link(), count, ptr::null_mut());
-            stop.store(true, Ordering::SeqCst);
             let t = std::time::Instant::now();
-            barrier(true); // smr_flush(): no pause; the thread's last round
+            barrier(true); // smr_flush(): no pause
             assert!(
                 t.elapsed() < std::time::Duration::from_millis(80),
                 "a flush skips SMR_PAUSE (100 ms)"
             );
             assert_eq!(CALLS.load(Ordering::SeqCst), before + 2);
+            // The thread's last round: the stop call, expedited and dispatched from here.
+            let last = leaked_link();
+            last.claim(stop_thread, ptr::null_mut());
+            call(NonNull::from(last), true);
+            idle();
         });
+        assert!(
+            THREAD_STOP.load(Ordering::SeqCst),
+            "the thread ran the stop call"
+        );
+    }
+
+    /// Set by [`stop_thread`]: the barrier test's SMR thread ends after the round that ran
+    /// it.
+    static THREAD_STOP: AtomicBool = AtomicBool::new(false);
+
+    /// The barrier test's last deferred call: its SMR thread ends after this round.
+    fn stop_thread(_arg: *mut c_void) {
+        THREAD_STOP.store(true, Ordering::SeqCst);
     }
 
     /// A published object: its release counted.
