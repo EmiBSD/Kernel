@@ -612,6 +612,14 @@ pub trait BusDma {
         prot: i32,
         flags: i32,
     ) -> Option<Paddr>;
+
+    /// Whether `t` is a cache-coherent bus's tag (arm64's `t->_flags & BUS_DMA_COHERENT`,
+    /// which `mainbus`, `simplebus` and `acpi` set from the firmware's `dma-coherent` and
+    /// `_CCA`): a sync of memory that does not bounce is then a memory barrier, no cache
+    /// maintenance (arm64 `bus_dma.c:578-591`). Required, so a machine cannot forget it: N10
+    /// answers for amd64 (`true`, its tags have no `_flags` and its sync does no cache work;
+    /// a SEV guest's bounce is N10's to answer).
+    fn bus_dma_tag_coherent(t: Self::DmaTag) -> bool;
 }
 
 /// `bus_dmamap_create(9)` on the selected machine.
@@ -775,6 +783,12 @@ pub fn bus_dmamem_mmap(
     flags: i32,
 ) -> Option<Paddr> {
     Machine::bus_dmamem_mmap(t, segs, off, prot, flags)
+}
+
+/// [`BusDma::bus_dma_tag_coherent`] on the selected machine: `t` is a cache-coherent bus's
+/// tag.
+pub fn bus_dma_tag_coherent(t: BusDmaTag) -> bool {
+    Machine::bus_dma_tag_coherent(t)
 }
 
 /// The public members machine-independent code reads, by the names `bus_dma(9)` gives them:

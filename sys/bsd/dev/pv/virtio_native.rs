@@ -34,6 +34,13 @@
 //! `sc_native`, the child's handle, to which `virtio_check_vq` hands each queue's interrupt.
 //! [`LegacyDmaMemory`] is the transport's `sc_dmat` as the kernel's `DmaMemory`.
 //!
+//! A block is coherent when the tag is ([`bus_dma_tag_coherent`], U18): the C's sync is a
+//! barrier only for a coherent tag whose map does not bounce (`arch/arm64/arm64/bus_dma.c:
+//! 578-591`), and a block's one map bounces only for pages above `dma_constraint` (without
+//! `BUS_DMA_64BIT`), which on arm64 is every address while the device tree's value is
+//! `unported!` (`arch/arm64/arm64/machdep.rs`, `initarm`): exact today; the day that value
+//! is read, a block whose map bounced must answer not coherent here.
+//!
 //! ## Deviations
 //! - A shadow queue exists from `attach_finish` on: a queue freed before it (an attach's
 //!   error path) is not told to the device (`setup_queue` of address 0, which the C writes to
@@ -46,16 +53,6 @@
 //! - A kernel child whose `attach_finish` fails keeps its state alive (the transport's
 //!   `sc_native` holds it, and nothing detaches a virtio child): its buffers are not freed
 //!   where the C frees viornd's (`dma_free`).
-//! - The tag's coherence is not visible to machine-independent code, so the memory answers
-//!   not coherent: every `DmaBuf::sync` runs the per-line `dc` loop of a non-coherent tag
-//!   (`dc civac`/`dc cvac`/`dc ivac` over the synced range) where the C's coherent tag issues
-//!   one `membar_sync` (`arch/arm64/arm64/bus_dma.c:578-591`), and QEMU virt marks its virtio
-//!   nodes `dma-coherent`. Correct either way; the cost is O(the synced bytes / the line size)
-//!   per sync: for viornd's 16 bytes and one ring of 8 slots nothing measurable, but vio and
-//!   vioblk would pay it over their rings at every commit and every interrupt. Before vio
-//!   moves (N7.3b) the user decides (U18) whether the machine reports the tag's
-//!   `BUS_DMA_COHERENT` (a trait method of the machine contract) or the cost stays until the
-//!   transports are the kernel's (N7.3d, N7.5).
 
 use core::any::Any;
 use core::ffi::c_void;
@@ -87,9 +84,9 @@ use crate::kern::subr_autoconf::{config_found_typed, legacy_device};
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
     BUS_DMA_64BIT, BUS_DMA_COHERENT, BUS_DMA_NOCACHE, BUS_DMA_NOWAIT, BUS_DMA_WAITOK, BUS_DMA_ZERO,
-    BusDmaSegment, BusDmaTag, BusDmamap, bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load,
-    bus_dmamap_unload, bus_dmamem_alloc, bus_dmamem_alloc_range, bus_dmamem_free, bus_dmamem_map,
-    bus_dmamem_unmap,
+    BusDmaSegment, BusDmaTag, BusDmamap, bus_dma_tag_coherent, bus_dmamap_create,
+    bus_dmamap_destroy, bus_dmamap_load, bus_dmamap_unload, bus_dmamem_alloc,
+    bus_dmamem_alloc_range, bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap,
 };
 use crate::sys::device::Device;
 use crate::sys::errno::Errno;
@@ -503,7 +500,7 @@ impl DmaMemory for LegacyDmaMemory {
                 addr: loaded.ds_addr as u64,
                 len: loaded.ds_len,
             },
-            coherent: false,
+            coherent: bus_dma_tag_coherent(self.tag),
             cookie: 0,
         })
     }
@@ -565,6 +562,12 @@ mod tests {
         assert!(!present(&native, &mut |a| lent = Some(a.addr())));
         assert!(!present(&5u32, &mut |a| lent = Some(a.addr())));
         assert_eq!(lent, None);
+    }
+
+    #[test]
+    fn the_host_tag_answers_not_coherent() {
+        // U18: the host's tag maps nothing and keeps the answer it gave before the query.
+        assert!(!bus_dma_tag_coherent(BusDmaTag::default()));
     }
 }
 /* </TESTS> */
