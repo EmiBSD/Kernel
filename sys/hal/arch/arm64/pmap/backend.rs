@@ -1636,6 +1636,13 @@ pub fn kernel_pt0pa() -> u64 {
     KERNEL_PMAP.md.pt0pa()
 }
 
+/// The kernel's `TTBR1_EL1`: its root with ASID 0 and `CnP` clear, what
+/// [`switch_mmu_kernel_table`] loads; the secondary CPUs' start hands it over (`ci_ttbr1`,
+/// `arch/arm64/start.rs`). 0 before the bootstrap.
+pub(crate) fn kernel_ttbr1() -> u64 {
+    KERNEL_PMAP.md.root_hw.load(Ordering::Acquire)
+}
+
 /// `pmap_steal_memory`'s out-parameters without `pmap_virtual_space`'s side effect: the free
 /// kernel virtual range, for the boot glue's `uvm_pageboot_alloc`, which steals before uvm
 /// takes the range (`pmap_virtual_space` forbids further stealing of vp tables).

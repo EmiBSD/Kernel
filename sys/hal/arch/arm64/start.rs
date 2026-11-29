@@ -1,0 +1,348 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Copyright (c) 2016 Dale Rahn <drahn@dalerahn.com>
+ * Copyright (c) 2017 Mark Kettenis <kettenis@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! arm64's start of a secondary CPU, `hal::cpu::start`'s machine half: the MMU bring-up of
+//! `locore.S` (`drop_to_el1`, `start_mmu`), the CPU's entry for PSCI `CPU_ON` and for a spin
+//! table (`start.S`), the record the entry reads, the firmware call and the landing.
+//!
+//! Upstream: sys/arch/arm64/arm64/cpu.c @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/arm64/locore.S @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/arm64/cpu.rs@e8249449d905
+//! LZ: sys/arch/arm64/arm64/locore.rs@e8249449d905
+//!
+//! **The entry's premise.** A CPU reaches `hal_ap_entry` only from the firmware's `CPU_ON`
+//! that [`start`] made, with the physical address of its [`ApRecord`] as the context, or
+//! `hal_ap_entry_spin` from a spin table [`start`] released, which reads the record from
+//! [`AP_PENDING`]. The record's words were written by [`start`] alone, under the core's
+//! claim (`hal::cpu::start`'s), from a registered `&'static CpuCore`, an owned wired stack and
+//! the kernel's `TTBR1_EL1`, and cleaned to memory before the start, so the entry reads them
+//! with the MMU off. It enables the MMU on the boot CPU's identity table (which `start_mmu`
+//! kept in [`AP_TTBR0`] at boot) and the record's `TTBR1_EL1`, takes the spin table's record
+//! by an exclusive pair (only the CPU the record names, only once), writes `TPIDR_EL1` with
+//! the record's core (`hal::cpu::curcpu`'s premise, `arch/arm64/cpu.rs`), moves onto the
+//! record's stack and branches to [`hal_ap_landing`] at its virtual address, which finds the
+//! core in the registry again before anything reads it and calls the caller's `main`.
+//!
+//! ## Deviations
+//! - Not in the C: the identity table's root is the word [`AP_TTBR0`], which `start_mmu`
+//!   stores once the MMU is on (the C's entry reads `pagetable_l0_ttbr0` and subtracts the
+//!   offset `get_virt_delta` computed); the value is the same.
+//! - Stricter than the C: the spin table's record is taken by the CPU it names (its
+//!   `MPIDR_EL1` affinity against the record's) and only once (an exclusive pair at the
+//!   pending word with the caches on); a CPU released late, which reads the next CPU's
+//!   record, parks. The C's `cpu_hatch_ci` is one word every released CPU reads, so a CPU
+//!   that wakes after the boot CPU gave up on it and started the next one runs the next
+//!   one's `cpu_info` and stack beside it.
+//! - The spin table's release page is mapped by the caller (the kernel's `map_device`, which
+//!   refuses a managed frame; the C's `pmap_kenter_cache` of the zero page's slot maps any)
+//!   and `start` writes the entry through it; no smoke reaches it (QEMU's `virt` is PSCI).
+//! - Not in the C: the entry sets `SPSel` and traps FP and SVE (what `fpu_drop` leaves and
+//!   `initarm` does on the boot CPU), as LZ's `cpu_hatch_entry` did.
+//! - No `RETGUARD` (no retguard) and no `CODEPATCH` around `start_mmu`'s repeated `tlbi`
+//!   (no codepatch): the repeat runs on every CPU, as the C's text before any CPU has
+//!   identified (N7.2c c0); `start_mmu` runs once per CPU, before its identification.
+//! - `mair` is this kernel's layout (`include/pte.rs`, deviations: 0 write-back, 1
+//!   Device-nGnRE, 2 Device-nGnRnE, 3 non-cacheable, 4 write-through), and `tcr` has `T1SZ`
+//!   16 (a 48-bit, four-level kernel half) where the C has `64 - VIRT_BITS` (39).
+//! - `drop_to_el1` points `VBAR_EL2` at `hyp_vectors` with `adr` alone: with the MMU off it
+//!   is the physical address; the C subtracts `x29`, which `get_virt_delta` has not set yet
+//!   when `drop_to_el1` runs.
+//!
+//! ## Redesign
+//! - LZ's start was `bsd`'s: `machdep.rs`'s boot(8) `BootMp` (a `start: unsafe fn(index,
+//!   arg)` any caller could hand any context) made PSCI `CPU_ON` itself with `cpufunc.rs`'s
+//!   `smc_call`/`hvc_call` (an entry point and a context through instructions `hal`'s
+//!   SMCCC door refuses to carry), printed the status and dropped it; `cpu_start_secondary`
+//!   answered `true` whatever PSCI said (the C returns `status == PSCI_SUCCESS`, so its line
+//!   is ` failed to spin up`); a spin-table processor was started through PSCI anyway, and
+//!   without `/psci` none started. `locore.S`'s `cpu_hatch_secondary` then brought the MMU up
+//!   with `cpu.rs`'s global `AP_TTBR1` and called `cpu_hatch_entry`, which set up the MMU a
+//!   second time for a boot loader that no longer exists (Limine, decision 57: `AP_MAIR`,
+//!   `AP_TCR`, `AP_SCTLR`, `switch_mmu_kernel_table`, a second stack switch). Here the entry
+//!   point, the context and the stack are `hal`'s: [`start`] makes the `CPU_ON` call itself
+//!   (the one entry-point id `hal`'s SMCCC trap carries, `hal::cpu::start` checks it) at
+//!   `hal_ap_entry`'s physical address with its own record's, or releases a spin table at
+//!   `hal_ap_entry_spin`'s, and returns the firmware's status; the MMU is set up once, by
+//!   `start_mmu` (`MAIR_EL1`, `TCR_EL1`, `SCTLR_EL1` equal to the boot CPU's by
+//!   construction).
+//! - The context is the record's physical address and the record carries the kernel's
+//!   `TTBR1_EL1`, as the C passes the `cpu_info`'s and reads `ci_ttbr1` there (LZ passed the
+//!   virtual address and kept `TTBR1_EL1` in a global, a deviation it listed).
+//! - U32 (the user, 2026-11-28): `drop_to_el1` (with `hyp_vectors`), `start_mmu` and its
+//!   `mair`/`tcr`/`sctlr_set`/`sctlr_clear` words moved here from `bsd`'s `locore.S` with
+//!   the entry; `bsd`'s `locore0.S` calls them downward. `get_virt_delta` stays `bsd`'s: it
+//!   names `bsd`'s `_start`, and the entry no longer needs the virtual offset (the identity
+//!   table's address is kept physical). `switch_mmu_kernel`, dead since `hal`'s
+//!   `hal_switch_mmu_kernel` (N3.1), is gone.
+
+use core::arch::{asm, global_asm};
+use core::mem::offset_of;
+use core::ptr;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use super::include::armreg::{
+    CNTHCTL_EL1PCEN, CNTHCTL_EL1PCTEN, CPACR_FPEN_MASK, CPACR_ZEN_MASK, CPTR_RES1, HCR_API,
+    HCR_APK, HCR_E2H, HCR_RW, HCR_TGE, ICC_SRE_EL2_EN, ICC_SRE_EL2_SRE, ID_AA64PFR0_GIC_BITS,
+    ID_AA64PFR0_GIC_CPUIF_EN, ID_AA64PFR0_GIC_SHIFT, MPIDR_AFF, PSR_A, PSR_D, PSR_F, PSR_I,
+    PSR_M_EL1H, SCTLR_A, SCTLR_C, SCTLR_CP15BEN, SCTLR_DZE, SCTLR_EE, SCTLR_EOE, SCTLR_I,
+    SCTLR_ITD, SCTLR_M, SCTLR_RES0, SCTLR_RES1, SCTLR_SA, SCTLR_SA0, SCTLR_SED, SCTLR_THEE,
+    SCTLR_UCI, SCTLR_UCT, SCTLR_UMA, SCTLR_WXN, SCTLR_nTWE, SCTLR_nTWI, TCR_AS, TCR_CACHE_ATTRS,
+    TCR_SMP_ATTRS, TCR_TG0_4K, TCR_TG1_4K, tcr_t0sz, tcr_t1sz,
+};
+use super::include::pte::{MAIR_CI, MAIR_DEV_NGNRE, MAIR_DEV_NGNRNE, MAIR_WB, MAIR_WT, mair_attr};
+use super::pmap::backend::kernel_ttbr1;
+use super::pmap::cpufunc::cpu_dcache_wb_range;
+use crate::cpu::start::{StartError, StartMethod};
+use crate::cpu::{CpuCore, MAXCPUS};
+use sysdefs::base::types::Vaddr;
+
+/// `locore.S`'s `mair`: this kernel's attribute layout (see the module's deviations).
+const MAIR: u64 = mair_attr(MAIR_WB, 0)
+    | mair_attr(MAIR_DEV_NGNRE, 1)
+    | mair_attr(MAIR_DEV_NGNRNE, 2)
+    | mair_attr(MAIR_CI, 3)
+    | mair_attr(MAIR_WT, 4);
+/// `locore.S`'s `tcr`: 48-bit halves with 4 KiB granules (see the module's deviations).
+const TCR: u64 = tcr_t1sz(64 - 48)
+    | tcr_t0sz(64 - 48)
+    | TCR_AS
+    | TCR_TG1_4K
+    | TCR_TG0_4K
+    | TCR_CACHE_ATTRS
+    | TCR_SMP_ATTRS;
+/// `locore.S`'s `sctlr_set`.
+const SCTLR_SET: u64 = SCTLR_UCI
+    | SCTLR_nTWE
+    | SCTLR_nTWI
+    | SCTLR_UCT
+    | SCTLR_DZE
+    | SCTLR_I
+    | SCTLR_SED
+    | SCTLR_SA0
+    | SCTLR_SA
+    | SCTLR_C
+    | SCTLR_M
+    | SCTLR_RES1;
+/// `locore.S`'s `sctlr_clear`.
+const SCTLR_CLEAR: u64 = SCTLR_EE
+    | SCTLR_EOE
+    | SCTLR_WXN
+    | SCTLR_UMA
+    | SCTLR_ITD
+    | SCTLR_THEE
+    | SCTLR_CP15BEN
+    | SCTLR_A
+    | SCTLR_RES0;
+
+/// The least stack a secondary CPU starts on: `USPACE`, the C's `km_alloc(USPACE, ..)`.
+pub(crate) const STACK_MIN: usize = super::switch::USPACE;
+
+/// What the entry of a secondary CPU reads, with the MMU off, at the physical address the
+/// start passed (the C's `cpu_info` members `ci_self`, `ci_ttbr1`, `ci_el1_stkend`,
+/// `ci_mpidr`). One per CPU number; written only by [`start`] under the core's claim.
+#[repr(C)]
+pub(crate) struct ApRecord {
+    /// `ci_ttbr1`: the kernel's `TTBR1_EL1`.
+    ttbr1: AtomicU64,
+    /// `ci_self`: the core's address, the CPU's `TPIDR_EL1`.
+    core: AtomicUsize,
+    /// `ci_el1_stkend`: the top of the CPU's stack, 16 bytes below its end.
+    stack: AtomicUsize,
+    /// `ci_mpidr`: the affinity of the CPU asked to start (`MPIDR_AFF` of its `reg`).
+    hwid: AtomicU64,
+}
+
+impl ApRecord {
+    const fn new() -> Self {
+        Self {
+            ttbr1: AtomicU64::new(0),
+            core: AtomicUsize::new(0),
+            stack: AtomicUsize::new(0),
+            hwid: AtomicU64::new(0),
+        }
+    }
+}
+
+/// The records, by CPU number.
+static AP_RECORDS: [ApRecord; MAXCPUS] = [const { ApRecord::new() }; MAXCPUS];
+
+/// `AP_TTBR0` before `start_mmu` stored the identity table: not 0, so that the word is
+/// initialised data (`.data`), not the BSS, which `locore0.S` clears after the store.
+const TTBR0_UNSET: u64 = u64::MAX;
+
+/// The boot CPU's identity table (`pagetable_l0_ttbr0`'s physical address), stored by
+/// `start_mmu` at the boot CPU's first call, read by the entry with the MMU off.
+static AP_TTBR0: AtomicU64 = AtomicU64::new(TTBR0_UNSET);
+
+/// The spin table's pending record (the C's `cpu_hatch_ci`): the physical address of the
+/// record the next released CPU takes, 0 when none waits. Written by [`start`], taken (set
+/// to 0) by the CPU the record names, in `start.S`.
+static AP_PENDING: AtomicU64 = AtomicU64::new(0);
+
+global_asm!(
+    include_str!("start.S"),
+    CPTR_RES1 = const CPTR_RES1,
+    CNTHCTL_EL1 = const CNTHCTL_EL1PCTEN | CNTHCTL_EL1PCEN,
+    PSR_EL1H_MASKED = const PSR_F | PSR_I | PSR_A | PSR_D | PSR_M_EL1H,
+    ID_AA64PFR0_GIC_SHIFT = const ID_AA64PFR0_GIC_SHIFT,
+    ID_AA64PFR0_GIC_BITS = const ID_AA64PFR0_GIC_BITS,
+    ID_AA64PFR0_GIC_CPUIF_EN = const ID_AA64PFR0_GIC_CPUIF_EN >> ID_AA64PFR0_GIC_SHIFT,
+    ICC_SRE_EL2_EN = const ICC_SRE_EL2_EN,
+    ICC_SRE_EL2_SRE = const ICC_SRE_EL2_SRE,
+    SCTLR_RES1 = const SCTLR_RES1,
+    HCR_HOST = const HCR_E2H | HCR_TGE,
+    HCR_GUEST = const HCR_RW | HCR_API | HCR_APK,
+    MAIR = const MAIR,
+    TCR = const TCR,
+    SCTLR_SET = const SCTLR_SET,
+    SCTLR_CLEAR = const SCTLR_CLEAR,
+    CPACR_FPEN_MASK = const CPACR_FPEN_MASK,
+    CPACR_ZEN_MASK = const CPACR_ZEN_MASK,
+    MPIDR_AFF = const MPIDR_AFF,
+    REC_TTBR1 = const offset_of!(ApRecord, ttbr1),
+    REC_CORE = const offset_of!(ApRecord, core),
+    REC_STACK = const offset_of!(ApRecord, stack),
+    REC_HWID = const offset_of!(ApRecord, hwid),
+    AP_TTBR0 = sym AP_TTBR0,
+    AP_PENDING = sym AP_PENDING,
+    AP_LANDING = sym hal_ap_landing,
+);
+
+// SAFETY: the declarations name the two entries of `start.S` (this crate's `global_asm!`
+// above) with the type of a function taking and returning nothing, which is what their
+// addresses are taken as; neither is ever called from Rust (they run only on a CPU the
+// firmware or a spin table starts, with the MMU off, see the module's premise), so the
+// signature is never relied on for a call.
+unsafe extern "C" {
+    /// The PSCI `CPU_ON` entry (`cpu_hatch_secondary` in C).
+    fn hal_ap_entry();
+    /// The spin table's entry (`cpu_hatch_secondary_spin` in C).
+    fn hal_ap_entry_spin();
+}
+
+/// The physical address of a kernel virtual address (`pmap_extract(pmap_kernel(), va)`):
+/// the image and the statics are always mapped, so `None` is a broken kernel map.
+fn kernel_pa(va: usize) -> Result<u64, StartError> {
+    crate::vm::pmap::kernel()
+        .extract(Vaddr::new(va))
+        .map(|pa| pa.as_usize() as u64)
+        .ok_or(StartError::NotMapped)
+}
+
+/// `cpu_start_secondary`'s machine half for CPU `n` (`hal::cpu::start` checked the method,
+/// the core and the stack, and holds the core's claim): fills `n`'s record, writes it back
+/// to memory with the identity table's word, and starts the CPU at `hal_ap_entry` by PSCI
+/// `CPU_ON` (its status the result) or at `hal_ap_entry_spin` through the spin table's
+/// release address.
+pub(crate) fn start(
+    n: usize,
+    hwid: u64,
+    how: &StartMethod<'_>,
+    core: &'static CpuCore,
+    stack_top: usize,
+) -> Result<(), StartError> {
+    let ttbr1 = kernel_ttbr1();
+    if ttbr1 == 0 {
+        return Err(StartError::NotMapped);
+    }
+    let rec = &AP_RECORDS[n];
+    let rec_va = ptr::from_ref(rec).addr();
+    rec.ttbr1.store(ttbr1, Ordering::Relaxed);
+    rec.core.store(core.word(), Ordering::Relaxed);
+    rec.stack.store(stack_top, Ordering::Relaxed);
+    rec.hwid.store(hwid & MPIDR_AFF, Ordering::Release);
+    let rec_pa = kernel_pa(rec_va)?;
+    // The entry reads these with its MMU and caches off (`cpu_dcache_wb_range(ci, sizeof(*ci))`).
+    cpu_dcache_wb_range(rec_va, size_of::<ApRecord>());
+    cpu_dcache_wb_range(ptr::from_ref(&AP_TTBR0).addr(), size_of::<u64>());
+    if AP_TTBR0.load(Ordering::Relaxed) == TTBR0_UNSET {
+        return Err(StartError::NotMapped);
+    }
+    match *how {
+        StartMethod::Psci { conduit, cpu_on } => {
+            let entry = kernel_pa(hal_ap_entry as *const () as usize)?;
+            // `psci_cpu_on(ci->ci_mpidr, start_pa, ci_pa)`: the one call with an entry point
+            // `hal`'s SMCCC trap carries (see its `// SAFETY:`): `hal_ap_entry`, this record.
+            let status = super::smccc::trap(conduit, cpu_on, hwid, entry, rec_pa) as i32;
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(StartError::Firmware(status))
+            }
+        }
+        StartMethod::SpinTable { release, offset } => {
+            let entry = kernel_pa(hal_ap_entry_spin as *const () as usize)?;
+            // `cpu_hatch_ci`: the record the released CPU takes.
+            AP_PENDING.store(rec_pa, Ordering::Release);
+            cpu_dcache_wb_range(ptr::from_ref(&AP_PENDING).addr(), size_of::<u64>());
+            // `*startvec = start`, through the caller's non-cacheable mapping of the page.
+            release.write_at::<u64>(offset, entry);
+            // SAFETY: a barrier and an event: the release address's write completes, then the
+            // CPUs waiting in `wfe` (the spinning one) wake; no memory or register changes.
+            unsafe { asm!("dsb sy", "sev", options(nostack, preserves_flags)) };
+            Ok(())
+        }
+    }
+}
+
+/// Where the entry branches once the CPU runs on its record's stack at its virtual address,
+/// `TPIDR_EL1` the record's core (`core_word`): the core is looked up in the registry and its
+/// claim (`hal::cpu::start::landing`) before anything reads `curcpu()`, and must be the one
+/// installed and the one this CPU's `MPIDR_EL1` names in the record; then the vector table
+/// and the caller's `main`. Otherwise the CPU parks. Called by `start.S` alone.
+extern "C" fn hal_ap_landing(core_word: usize) -> ! {
+    let Some((core, main)) = crate::cpu::start::landing(core_word) else {
+        park()
+    };
+    let mine = super::cpu::hwid() & MPIDR_AFF;
+    if !ptr::eq(crate::cpu::curcpu(), core)
+        || AP_RECORDS[core.number()].hwid.load(Ordering::Acquire) != mine
+    {
+        park()
+    }
+    super::exception::install_vectors();
+    main(core)
+}
+
+/// A CPU with nothing to run (its record names no registered core, or another CPU): waits
+/// for an interrupt for ever, with them masked (the C's `b .`).
+fn park() -> ! {
+    loop {
+        super::cpufunc::cpu_wfi();
+    }
+}
+
+/* </CODE> */

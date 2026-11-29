@@ -52,8 +52,9 @@
 //! refused: the C's `smccc()` hands any id to the firmware, but its only other user, scmi(4),
 //! is not ported; when it is, it widens this door with its own decision. What stays trusted
 //! is the firmware itself, as the C trusts it, and the 0.1 ids the device tree names. `CPU_ON`
-//! stays with the code that owns the entry point and the context it hands over (`bsd`'s
-//! secondary start, until N7.2c).
+//! is made by the code that owns the entry point and the context it hands over,
+//! `hal::cpu::start` (N7.2c c1: `hal`'s entry, `hal`'s record), which reaches the machine's
+//! trap itself after [`is_cpu_on`]; [`call`] still refuses it.
 //!
 //! The instruction is the machine's (`hal::arch::arm64::smccc`); the host double answers from
 //! a per-thread fake firmware a test installs ([`set_firmware`]).
@@ -259,6 +260,24 @@ pub fn seal_psci_0_1() {
 /// Whether `fid` is one of the standard entry-point functions, in either width.
 pub fn takes_entry_point(fid: u32) -> bool {
     ENTRY_POINT_IDS.contains(&(fid & !SMC64))
+}
+
+/// PSCI's `CPU_ON` (SMC32; its SMC64 form has [`SMC64`] set).
+const CPU_ON: u32 = 0x8400_0003;
+
+/// Whether `fid` is PSCI's `CPU_ON`, in either width, or the `cpu_on` a PSCI 0.1 node names
+/// (`old`, its record), and not that node's `cpu_suspend`: the one entry-point function
+/// `hal::cpu::start` hands the conduit, with its own entry and record.
+pub(crate) fn is_cpu_on_with(fid: u32, old: Option<&Psci01Ids>) -> bool {
+    if fid & !SMC64 == CPU_ON {
+        return true;
+    }
+    old.is_some_and(|ids| fid != 0 && fid == ids.cpu_on && fid != ids.cpu_suspend)
+}
+
+/// [`is_cpu_on_with`] on the 0.1 record as it is now.
+pub(crate) fn is_cpu_on(fid: u32) -> bool {
+    is_cpu_on_with(fid, PSCI_0_1.current().as_ref())
 }
 
 /// Whether [`call`] hands `fid` to the firmware, given the PSCI 0.1 ids `old` recorded (see

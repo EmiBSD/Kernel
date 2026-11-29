@@ -55,8 +55,8 @@
 //! LZ: sys/arch/arm64/arm64/cpufunc.rs@e8249449d905
 //!
 //! LZ's port of the two routines sits in its `cpufunc.rs` (`support.S`'s `smc_call` and
-//! `hvc_call` are four instructions each); `bsd`'s copy keeps them for `CPU_ON` alone until
-//! N7.2c, whose arguments are an entry point and a context (docs/SCAFFOLDING.md).
+//! `hvc_call` are four instructions each); `bsd`'s copy, kept for `CPU_ON` until N7.2c, is
+//! gone (c1): `CPU_ON` is `start.rs`'s, through [`trap`].
 //!
 //! ## Redesign
 //! - LZ's `smc_call(a0, a1, a2, a3)`/`hvc_call` (two functions any caller could reach with any
@@ -64,6 +64,8 @@
 //!   value, behind `hal::cpu::smccc::call`, which admits only the Arm architecture's fast
 //!   calls and PSCI's (function numbers 0x00-0x15 of the standard secure services) that take
 //!   no address, and a PSCI 0.1 firmware's recorded value ids, before the trap.
+//! - N7.2c c1: `bsd`'s `smc_call` and `hvc_call` (its secondary start's `CPU_ON`) are merged
+//!   into [`trap`] too: `start.rs` makes `CPU_ON` through it with `hal`'s entry and record.
 //! - LZ's `asm!` declared `x0`..`x3` alone; the C's routine is a function call, across which
 //!   `x4`..`x17` are dead. Both blocks here say so (`clobber_abi("C")`), so no value the
 //!   compiler keeps in a caller-saved register is assumed to survive the firmware.
@@ -80,7 +82,8 @@ pub enum Conduit {
 }
 
 /// `hvc_call(fid, a1, a2, a3)` or `smc_call(..)`: the firmware's `x0`. Only
-/// `hal::cpu::smccc::call` reaches it, for the ids it admits.
+/// `hal::cpu::smccc::call` reaches it, for the ids it admits, and `start.rs`'s `start`, for
+/// `CPU_ON` with `hal`'s entry and record.
 pub(crate) fn trap(conduit: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64 {
     let mut x0 = u64::from(fid);
     match conduit {
@@ -89,15 +92,22 @@ pub(crate) fn trap(conduit: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64
             // the next instruction (SMCCC: a call returns, or never does for SYSTEM_OFF and
             // SYSTEM_RESET). The firmware may change `x0`..`x17` (`x0`..`x3` are the operands
             // here, the rest `clobber_abi("C")` declares dead, as across the C's call) and
-            // preserves `x18`..`x30` and `sp`. It touches no memory the kernel owns: `call`
-            // reaches this trap only for an id it admits (`hal::cpu::smccc::admits`): a fast
+            // preserves `x18`..`x30` and `sp`. Two callers reach it. `start` (this machine's
+            // `start.rs`, behind `hal::cpu::start::start_secondary`) passes only `CPU_ON`
+            // (`hal::cpu::smccc::is_cpu_on`), with the entry point `hal_ap_entry` (this
+            // crate's code, its physical address) and the physical address of `hal`'s own
+            // record of a core it claimed once (written, cleaned to memory, before the call)
+            // as the context: the firmware starts another CPU there, which runs only `hal`'s
+            // entry on `hal`'s record and the stack `hal` owns; on this CPU the call returns a
+            // status and touches no memory. Otherwise `call` reaches this trap only for an id
+            // it admits (`hal::cpu::smccc::admits`): a fast
             // call of the Arm architecture, or one of PSCI's function numbers (0x00-0x15 of
             // the standard secure services, PSCI 1.3's) that takes no entry point, or a PSCI
             // 0.1 firmware's `system_off`, `system_reset` or `cpu_off` as its device tree
             // names them. That record is sealed by mainbus at the end of its attach, and never
             // changes after; before the seal, only psci(4)'s attaches record it, the boot
             // path's trust (decision 30's kind), which no check here enforces (and the
-            // firmware is trusted as the C trusts it). So every argument is a value the firmware reads as a
+            // firmware is trusted as the C trusts it). So for those ids every argument is a value the firmware reads as a
             // number, never a pointer it follows or an entry it runs; SDEI's and FF-A's calls
             // (the rest of the standard secure services), and the silicon provider's, OEM's,
             // trusted OS's and hypervisor vendors' ids, which could take addresses, never get

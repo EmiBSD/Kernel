@@ -64,6 +64,10 @@
 //!   registers with its own `asm!` where it needs them.
 //! - `trap.c`'s `accesstype`, a pure decode of the data-abort syndrome, sits beside the bits
 //!   it reads, so the host tests check it (`sys/hal/arch/host/mod.rs` compiles this header).
+//! - N7.2c c1: the bits of `SCTLR_EL1`, `TCR_EL1`, `CNTHCTL_EL2`, `ICC_SRE_EL2`, `CPACR_EL1`,
+//!   `MPIDR_EL1` and `ID_AA64PFR0_EL1` that `start_mmu`, `drop_to_el1` and the secondary CPUs'
+//!   entry use (`arch/arm64/start.rs`), and the five `HCR_EL2`/`CPTR_EL2` words of
+//!   `<machine/hypervisor.h>` that `drop_to_el1` writes, beside them. Values are the C's.
 
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -192,6 +196,137 @@ pub const PSR_BTYPE: u64 = 0x0000_0c00;
 pub const PSR_DIT: u64 = 0x0100_0000;
 /// `PSR_C`: the carry flag, the system call's error flag.
 pub const PSR_C: u64 = 0x2000_0000;
+
+/// `PSR_M_EL1H`: the EL1 mode on `SP_EL1` (`SPSR_EL2.M`, `drop_to_el1`).
+pub const PSR_M_EL1H: u64 = 0x0000_0005;
+/// `PSR_A`: SError masked.
+pub const PSR_A: u64 = 0x0000_0100;
+/// `PSR_D`: debug exceptions masked.
+pub const PSR_D: u64 = 0x0000_0200;
+
+/// `SCTLR_RES0`: the bits of `SCTLR_EL1` `start_mmu` clears.
+pub const SCTLR_RES0: u64 = 0xffff_ffff_c822_2400;
+/// `SCTLR_RES1`: the bits of `SCTLR_EL1` that read as one.
+pub const SCTLR_RES1: u64 = 0x0000_0000_30d0_0800;
+/// `SCTLR_M`: the MMU.
+pub const SCTLR_M: u64 = 0x0000_0000_0000_0001;
+/// `SCTLR_A`: alignment checking.
+pub const SCTLR_A: u64 = 0x0000_0000_0000_0002;
+/// `SCTLR_C`: the data cache.
+pub const SCTLR_C: u64 = 0x0000_0000_0000_0004;
+/// `SCTLR_SA`: stack alignment checking at EL1.
+pub const SCTLR_SA: u64 = 0x0000_0000_0000_0008;
+/// `SCTLR_SA0`: stack alignment checking at EL0.
+pub const SCTLR_SA0: u64 = 0x0000_0000_0000_0010;
+/// `SCTLR_CP15BEN`: AArch32 CP15 barriers.
+pub const SCTLR_CP15BEN: u64 = 0x0000_0000_0000_0020;
+/// `SCTLR_THEE`: ThumbEE.
+pub const SCTLR_THEE: u64 = 0x0000_0000_0000_0040;
+/// `SCTLR_ITD`: AArch32 IT instruction disable.
+pub const SCTLR_ITD: u64 = 0x0000_0000_0000_0080;
+/// `SCTLR_SED`: AArch32 SETEND disable.
+pub const SCTLR_SED: u64 = 0x0000_0000_0000_0100;
+/// `SCTLR_UMA`: EL0 access to the interrupt masks.
+pub const SCTLR_UMA: u64 = 0x0000_0000_0000_0200;
+/// `SCTLR_I`: the instruction cache.
+pub const SCTLR_I: u64 = 0x0000_0000_0000_1000;
+/// `SCTLR_DZE`: EL0 `dc zva`.
+pub const SCTLR_DZE: u64 = 0x0000_0000_0000_4000;
+/// `SCTLR_UCT`: EL0 reads of `CTR_EL0`.
+pub const SCTLR_UCT: u64 = 0x0000_0000_0000_8000;
+/// `SCTLR_nTWI`: EL0 `wfi` not trapped.
+#[allow(non_upper_case_globals)]
+pub const SCTLR_nTWI: u64 = 0x0000_0000_0001_0000;
+/// `SCTLR_nTWE`: EL0 `wfe` not trapped.
+#[allow(non_upper_case_globals)]
+pub const SCTLR_nTWE: u64 = 0x0000_0000_0004_0000;
+/// `SCTLR_WXN`: writable means never executable.
+pub const SCTLR_WXN: u64 = 0x0000_0000_0008_0000;
+/// `SCTLR_EOE`: EL0 big-endian data.
+pub const SCTLR_EOE: u64 = 0x0000_0000_0100_0000;
+/// `SCTLR_EE`: EL1 big-endian data.
+pub const SCTLR_EE: u64 = 0x0000_0000_0200_0000;
+/// `SCTLR_UCI`: EL0 cache maintenance.
+pub const SCTLR_UCI: u64 = 0x0000_0000_0400_0000;
+
+/// `TCR_T0SZ_SHIFT`.
+pub const TCR_T0SZ_SHIFT: u32 = 0;
+/// `TCR_T0SZ(x)`: the lower half's size field.
+pub const fn tcr_t0sz(x: u64) -> u64 {
+    x << TCR_T0SZ_SHIFT
+}
+/// `TCR_T1SZ(x)`: the upper half's size field.
+pub const fn tcr_t1sz(x: u64) -> u64 {
+    x << 16
+}
+/// `TCR_AS`: 16-bit ASIDs.
+pub const TCR_AS: u64 = 1 << 36;
+/// `TCR_TG1_4K`: 4 KiB granules in the upper half.
+pub const TCR_TG1_4K: u64 = 2 << 30;
+/// `TCR_SH1_IS`: the upper half's walks inner shareable.
+pub const TCR_SH1_IS: u64 = 0x3 << 28;
+/// `TCR_ORGN1_WBWA`: the upper half's walks outer write-back.
+pub const TCR_ORGN1_WBWA: u64 = 0x1 << 26;
+/// `TCR_IRGN1_WBWA`: the upper half's walks inner write-back.
+pub const TCR_IRGN1_WBWA: u64 = 0x1 << 24;
+/// `TCR_TG0_4K`: 4 KiB granules in the lower half.
+pub const TCR_TG0_4K: u64 = 0 << 14;
+/// `TCR_SH0_IS`: the lower half's walks inner shareable.
+pub const TCR_SH0_IS: u64 = 0x3 << 12;
+/// `TCR_ORGN0_WBWA`: the lower half's walks outer write-back.
+pub const TCR_ORGN0_WBWA: u64 = 0x1 << 10;
+/// `TCR_IRGN0_WBWA`: the lower half's walks inner write-back.
+pub const TCR_IRGN0_WBWA: u64 = 0x1 << 8;
+/// `TCR_CACHE_ATTRS`.
+pub const TCR_CACHE_ATTRS: u64 = TCR_IRGN0_WBWA | TCR_IRGN1_WBWA | TCR_ORGN0_WBWA | TCR_ORGN1_WBWA;
+/// `TCR_SMP_ATTRS`.
+pub const TCR_SMP_ATTRS: u64 = TCR_SH0_IS | TCR_SH1_IS;
+
+/// `CNTHCTL_EL1PCEN`: EL1 access to the physical timer.
+pub const CNTHCTL_EL1PCEN: u64 = 1 << 1;
+/// `CNTHCTL_EL1PCTEN`: EL1 access to the physical counter.
+pub const CNTHCTL_EL1PCTEN: u64 = 1 << 0;
+
+/// `ICC_SRE_EL2_SRE`: the GICv3 system register interface at EL2.
+pub const ICC_SRE_EL2_SRE: u64 = 1 << 0;
+/// `ICC_SRE_EL2_EN`: EL1 access to `ICC_SRE_EL1`.
+pub const ICC_SRE_EL2_EN: u64 = 1 << 3;
+
+/// `CPACR_ZEN_MASK`: the SVE trap field of `CPACR_EL1` (0: EL0 and EL1 trap).
+pub const CPACR_ZEN_MASK: u64 = 0x3 << 16;
+/// `CPACR_FPEN_MASK`: the FP/SIMD trap field of `CPACR_EL1` (0: EL0 and EL1 trap).
+pub const CPACR_FPEN_MASK: u64 = 0x3 << 20;
+
+/// `MPIDR_AFF3`.
+pub const MPIDR_AFF3: u64 = 0xFF << 32;
+/// `MPIDR_AFF2`.
+pub const MPIDR_AFF2: u64 = 0xFF << 16;
+/// `MPIDR_AFF1`.
+pub const MPIDR_AFF1: u64 = 0xFF << 8;
+/// `MPIDR_AFF0`.
+pub const MPIDR_AFF0: u64 = 0xFF;
+/// `MPIDR_AFF`: the affinity fields, a CPU's id in the firmware's tables.
+pub const MPIDR_AFF: u64 = MPIDR_AFF3 | MPIDR_AFF2 | MPIDR_AFF1 | MPIDR_AFF0;
+
+/// `ID_AA64PFR0_GIC_SHIFT`.
+pub const ID_AA64PFR0_GIC_SHIFT: u32 = 24;
+/// `ID_AA64PFR0_GIC_BITS`.
+pub const ID_AA64PFR0_GIC_BITS: u64 = 0x4;
+/// `ID_AA64PFR0_GIC_CPUIF_EN`: the GICv3 CPU interface's system registers.
+pub const ID_AA64PFR0_GIC_CPUIF_EN: u64 = 0x1 << ID_AA64PFR0_GIC_SHIFT;
+
+/// `CPTR_RES1` (`<machine/hypervisor.h>`): `CPTR_EL2`'s bits that read as one.
+pub const CPTR_RES1: u64 = 0x0000_32ff;
+/// `HCR_TGE` (`<machine/hypervisor.h>`): EL2 traps general exceptions.
+pub const HCR_TGE: u64 = 0x0000_0000_0800_0000;
+/// `HCR_RW` (`<machine/hypervisor.h>`): EL1 is AArch64.
+pub const HCR_RW: u64 = 0x0000_0000_8000_0000;
+/// `HCR_E2H` (`<machine/hypervisor.h>`): the EL2 host.
+pub const HCR_E2H: u64 = 0x0000_0004_0000_0000;
+/// `HCR_APK` (`<machine/hypervisor.h>`): pointer authentication keys untrapped.
+pub const HCR_APK: u64 = 0x0000_0100_0000_0000;
+/// `HCR_API` (`<machine/hypervisor.h>`): pointer authentication instructions untrapped.
+pub const HCR_API: u64 = 0x0000_0200_0000_0000;
 /* </CODE> */
 
 /* <TESTS> */

@@ -19,40 +19,26 @@
 /* <CODE> */
 //! `arch/arm64/arm64/locore.S`, pulled in from the `.S` file next to this module (the file
 //! keeps OpenBSD's licence block and layout; `{NAME}` placeholders are what `assym.h`,
-//! `<machine/armreg.h>`, `<machine/hypervisor.h>` and `<sys/syscall.h>` provide in C).
+//! `<machine/param.h>` and `<sys/syscall.h>` provide in C).
 //!
 //! Upstream: sys/arch/arm64/arm64/locore.S @ 3ce1f3f79392
 //!
 //! Status: `wip`. `kern_sig.c` brings `sigcode` (with `sigcodecall`, `sigcoderet`,
 //! `esigcode`, `sigfill` and `sigfillsiz`), which `exec_sigcode_map` copies into every
 //! process. M14 (track A3, boot(8)'s entry, `locore0.rs`) brings the boot half:
-//! `drop_to_el1` with `hyp_vectors`, `get_virt_delta`, `start_mmu`, `switch_mmu_kernel`,
-//! the `mair`/`tcr`/`sctlr` words, `abort`, `esym`, the boot page tables (`pagetable`) and
-//! `initstack`, and the `MULTIPROCESSOR` entry of the application processors,
-//! `cpu_hatch_secondary`, which PSCI `CPU_ON` starts (`machdep.rs`'s boot(8) `BootMp`).
-//! Under Limine the processors arrive in `cpu.rs`'s `cpu_hatch_entry` through the boot
-//! protocol; `cpu_hatch_secondary` ends there too. `cpu_hatch_secondary_spin` and
-//! `cpu_hatch_ci` (spin tables) are not ported: QEMU's `virt` uses PSCI, and
-//! `cpu_start_secondary` reports a spin-table processor. `HIBERNATE`'s `cpu_park` and
-//! `SUSPEND`'s `cpu_hatch_primary` are not configured.
+//! `get_virt_delta`, `abort`, `esym`, the boot page tables (`pagetable`) and `initstack`.
+//! The `MULTIPROCESSOR` entry of the application processors, `cpu_hatch_secondary`, which
+//! PSCI `CPU_ON` starts (`machdep.rs`'s boot(8) `BootMp`). N7.2c c1: `drop_to_el1` with
+//! `hyp_vectors` and `start_mmu` with the `mair`/`tcr`/`sctlr` words are `hal`'s
+//! (`sys/hal/arch/arm64/start.S`), which `locore0.S` and `cpu_hatch_secondary` call;
+//! `switch_mmu_kernel` (dead since `hal`'s `hal_switch_mmu_kernel`, N3.1) is gone. `HIBERNATE`'s `cpu_park` and `SUSPEND`'s
+//! `cpu_hatch_primary` are not configured.
 //!
 //! ## Deviations
 //! - The trampoline is assembled inside the softfloat kernel: `.arch_extension fp` enables
 //!   the `q` register moves for it alone, as the C file does, and `.arch_extension nofp`
 //!   switches them off again.
-//! - No `RETGUARD_SETUP`/`RETGUARD_CHECK` (no retguard) and no `CODEPATCH_START`/
-//!   `CODEPATCH_END(CPTAG_REPEAT_TLBI)` around the repeated `tlbi` (no codepatch): the
-//!   repeat of `start_mmu` and `switch_mmu_kernel` is always issued, as the C's text before
-//!   any CPU has identified (N7.2c c0). `start_mmu` runs once per CPU, before its
-//!   identification; `switch_mmu_kernel` is dead (no caller since `hal`'s
-//!   `hal_switch_mmu_kernel`, N3.1) and N7.2c c1 deletes it.
-//! - `mair` is this kernel's layout (`include/pte.rs`, deviations: 0 write-back, 1
-//!   Device-nGnRE, 2 Device-nGnRnE, 3 non-cacheable, 4 write-through), and `tcr` has
-//!   `T1SZ` 16 (a 48-bit, four-level kernel half, as `arm64/pmap.rs` walks it) where the C
-//!   has `64 - VIRT_BITS` (39).
-//! - `drop_to_el1` points `VBAR_EL2` at `hyp_vectors` with `adr` alone: with the MMU off it
-//!   is the physical address; the C subtracts `x29`, which `get_virt_delta` has not set yet
-//!   when `drop_to_el1` runs.
+//! - No `RETGUARD_SETUP`/`RETGUARD_CHECK` (no retguard).
 //! - The page tables: two more than the C's five, `pagetable_l0_ttbr1` (four levels) and
 //!   `pagetable_l1_direct` (the direct map), `locore0.rs`. `esym` is aligned (`global_asm!`
 //!   shares `.data` with the Rust objects).
@@ -70,82 +56,16 @@ use core::mem::offset_of;
 use core::ptr;
 
 use crate::arch::arm64::arm64::cpu::{AP_TTBR1, cpu_hatch_entry};
-use crate::arch::arm64::include::armreg::{
-    CNTHCTL_EL1PCEN, CNTHCTL_EL1PCTEN, ICC_SRE_EL2_EN, ICC_SRE_EL2_SRE, ID_AA64PFR0_GIC_BITS,
-    ID_AA64PFR0_GIC_CPUIF_EN, ID_AA64PFR0_GIC_SHIFT, PSR_A, PSR_D, PSR_F, PSR_I, PSR_M_EL1H,
-    SCTLR_A, SCTLR_C, SCTLR_CP15BEN, SCTLR_DZE, SCTLR_EE, SCTLR_EOE, SCTLR_I, SCTLR_ITD, SCTLR_M,
-    SCTLR_RES0, SCTLR_RES1, SCTLR_SA, SCTLR_SA0, SCTLR_SED, SCTLR_THEE, SCTLR_UCI, SCTLR_UCT,
-    SCTLR_UMA, SCTLR_WXN, SCTLR_nTWE, SCTLR_nTWI, TCR_AS, TCR_CACHE_ATTRS, TCR_SMP_ATTRS,
-    TCR_TG0_4K, TCR_TG1_4K, tcr_t0sz, tcr_t1sz,
-};
 use crate::arch::arm64::include::cpu::CpuInfo;
 use crate::arch::arm64::include::frame::Sigframe;
-use crate::arch::arm64::include::hypervisor::{
-    CPTR_RES1, HCR_API, HCR_APK, HCR_E2H, HCR_RW, HCR_TGE,
-};
 use crate::arch::arm64::include::param::PAGE_SIZE;
-use crate::arch::arm64::include::pte::{
-    MAIR_CI, MAIR_DEV_NGNRE, MAIR_DEV_NGNRNE, MAIR_WB, MAIR_WT, mair_attr,
-};
 use crate::sys::syscall::SYS_sigreturn;
 
-/// `locore.S`'s `mair`: this kernel's attribute layout (see the module's deviations).
-const MAIR: u64 = mair_attr(MAIR_WB, 0)
-    | mair_attr(MAIR_DEV_NGNRE, 1)
-    | mair_attr(MAIR_DEV_NGNRNE, 2)
-    | mair_attr(MAIR_CI, 3)
-    | mair_attr(MAIR_WT, 4);
-/// `locore.S`'s `tcr`: 48-bit halves with 4 KiB granules (see the module's deviations).
-const TCR: u64 = tcr_t1sz(64 - 48)
-    | tcr_t0sz(64 - 48)
-    | TCR_AS
-    | TCR_TG1_4K
-    | TCR_TG0_4K
-    | TCR_CACHE_ATTRS
-    | TCR_SMP_ATTRS;
-/// `locore.S`'s `sctlr_set`.
-const SCTLR_SET: u64 = SCTLR_UCI
-    | SCTLR_nTWE
-    | SCTLR_nTWI
-    | SCTLR_UCT
-    | SCTLR_DZE
-    | SCTLR_I
-    | SCTLR_SED
-    | SCTLR_SA0
-    | SCTLR_SA
-    | SCTLR_C
-    | SCTLR_M
-    | SCTLR_RES1;
-/// `locore.S`'s `sctlr_clear`.
-const SCTLR_CLEAR: u64 = SCTLR_EE
-    | SCTLR_EOE
-    | SCTLR_WXN
-    | SCTLR_UMA
-    | SCTLR_ITD
-    | SCTLR_THEE
-    | SCTLR_CP15BEN
-    | SCTLR_A
-    | SCTLR_RES0;
 /// `initstack`'s size: 64 KiB, as Limine's boot stack (`USPACE` in C; `locore0.rs`).
 const INITSTACK_SIZE: usize = 64 * 1024;
 
 global_asm!(
     include_str!("locore.S"),
-    CPTR_RES1 = const CPTR_RES1,
-    CNTHCTL_EL1 = const CNTHCTL_EL1PCTEN | CNTHCTL_EL1PCEN,
-    PSR_EL1H_MASKED = const PSR_F | PSR_I | PSR_A | PSR_D | PSR_M_EL1H,
-    ID_AA64PFR0_GIC_SHIFT = const ID_AA64PFR0_GIC_SHIFT,
-    ID_AA64PFR0_GIC_BITS = const ID_AA64PFR0_GIC_BITS,
-    ID_AA64PFR0_GIC_CPUIF_EN = const ID_AA64PFR0_GIC_CPUIF_EN >> ID_AA64PFR0_GIC_SHIFT,
-    ICC_SRE_EL2_EN = const ICC_SRE_EL2_EN,
-    ICC_SRE_EL2_SRE = const ICC_SRE_EL2_SRE,
-    SCTLR_RES1 = const SCTLR_RES1,
-    HCR_HOST = const HCR_E2H | HCR_TGE,
-    HCR_GUEST = const HCR_RW | HCR_API | HCR_APK,
-    MAIR = const MAIR,
-    TCR = const TCR,
-    SCTLR_SET = const SCTLR_SET,
-    SCTLR_CLEAR = const SCTLR_CLEAR,
     PAGE_SIZE = const PAGE_SIZE,
     INITSTACK_SIZE = const INITSTACK_SIZE,
     SF_SC = const offset_of!(Sigframe, sf_sc),

@@ -42,6 +42,8 @@ pub mod pmap;
 pub(crate) mod qemu;
 // The SMCCC conduit, `hal::cpu::smccc`'s instruction (N7.2b2a).
 pub(crate) mod smccc;
+// The MMU bring-up and the secondary CPUs' entry and start, `hal::cpu::start`'s (N7.2c c1).
+pub(crate) mod start;
 // The signal frame (N4.8b): `hal::cpu::sig`'s, on the trap code's user frame.
 #[forbid(unsafe_code)]
 pub(crate) mod sig;
