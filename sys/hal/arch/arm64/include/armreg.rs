@@ -46,6 +46,34 @@
  *
  * $FreeBSD: head/sys/arm64/include/armreg.h 309248 2016-11-28 14:24:07Z andrew $
  */
+
+/*-
+ * Copyright (c) 2013, 2014 Andrew Turner
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ * $FreeBSD: head/sys/arm64/include/hypervisor.h 281494 2015-04-13 14:43:10Z andrew $
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -53,7 +81,9 @@
 //! reads (the exception entry, the trap, the system call and the signal frame).
 //!
 //! Upstream: sys/arch/arm64/include/armreg.h @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/include/hypervisor.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/armreg.rs@3c62ede68802
+//! LZ: sys/arch/arm64/include/hypervisor.rs@e8249449d905
 //!
 //! ## Redesign
 //! - N4.8b: the part of the header the trap code needs moves with it into `hal` (the
@@ -67,7 +97,8 @@
 //! - N7.2c c1: the bits of `SCTLR_EL1`, `TCR_EL1`, `CNTHCTL_EL2`, `ICC_SRE_EL2`, `CPACR_EL1`,
 //!   `MPIDR_EL1` and `ID_AA64PFR0_EL1` that `start_mmu`, `drop_to_el1` and the secondary CPUs'
 //!   entry use (`arch/arm64/start.rs`), and the five `HCR_EL2`/`CPTR_EL2` words of
-//!   `<machine/hypervisor.h>` that `drop_to_el1` writes, beside them. Values are the C's.
+//!   `<machine/hypervisor.h>` that `drop_to_el1` writes, beside them (so this module derives
+//!   from LZ's `include/hypervisor.rs` too, whose notice it carries). Values are the C's.
 
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 

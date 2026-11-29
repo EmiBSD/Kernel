@@ -2034,7 +2034,7 @@ notes = "N4.5a: struct callframe, struct trapframe, struct switchframe, TF_SIZE 
 [[module]]
 rust = "sys/hal/arch/arm64/include/armreg.rs"
 crate = "hal"
-lz = ["sys/arch/arm64/include/armreg.rs"]
+lz = ["sys/arch/arm64/include/armreg.rs", "sys/arch/arm64/include/hypervisor.rs"]
 status = "redesigned"
 notes = "N4.8b: the part of <machine/armreg.h> the trap code reads (INSN_SIZE, ESR_ELx and the exception classes, the data, brk and msr syndrome bits, DBG_MDSCR_SS, the PSR bits), with trap.c's accesstype beside the bits it decodes (host-tested through sys/hal/arch/host/mod.rs); bsd's include/armreg.rs keeps the whole header and its register macros for the CPU, timer and GIC code (N7); N7.2c c1: the SCTLR, TCR, CNTHCTL, ICC_SRE_EL2, CPACR, MPIDR_AFF and ID_AA64PFR0_GIC bits and hypervisor.h's CPTR_RES1 and HCR words start_mmu and drop_to_el1 need"
 
