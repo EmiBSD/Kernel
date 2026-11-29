@@ -86,6 +86,9 @@ use core::ffi::c_void;
 use core::mem::offset_of;
 use core::ptr::{self, NonNull};
 
+use hal::mem::malloc::MBox;
+use kernel::dev::intrmap::{Intrmap, intrmap_create};
+
 use crate::dev::pv::virtio::{
     virtio_alloc_vq, virtio_attach_finish, virtio_check_vq, virtio_dequeue, virtio_dequeue_commit,
     virtio_enqueue, virtio_enqueue_abort, virtio_enqueue_commit, virtio_enqueue_p,
@@ -104,9 +107,9 @@ use crate::dev::pv::virtiovar::{
 };
 use crate::kassert;
 use crate::kern::init_main::NCPUS;
-use crate::kern::kern_intrmap::{Intrmap, intrmap_count, intrmap_cpu, intrmap_create};
 use crate::kern::kern_lock::{mtx_enter, mtx_init, mtx_leave};
 use crate::kern::kern_malloc::{free, mallocarray};
+use crate::kern::kern_sched::cpu_info_by_number;
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add_sec, timeout_del, timeout_set};
 use crate::kern::subr_prf::{Str, panic, printf, snprintf};
@@ -1372,13 +1375,17 @@ pub fn vio_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_void) {
             vsc.sc_nvqs.set(2 * i32::from(i) + 1);
             let i = i.min(VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX);
             let im = intrmap_create(
-                &sc.sc_dev,
+                sc.sc_dev.dv_unit.get() as u32,
                 u32::from(i),
                 va_nintr.saturating_sub(2).min(IF_MAX_VECTORS as u32),
                 0,
             );
+            // The kernel's map in a leaked `M_DEVBUF` block (the softc is never freed).
+            let Some(im) = MBox::new(M_DEVBUF, M_WAITOK, im).map(MBox::leak) else {
+                panic(format_args!("vio: no memory for the interrupt map"));
+            };
             sc.sc_intrmap.set(Some(im));
-            sc.sc_nqueues.set(intrmap_count(im) as u16);
+            sc.sc_nqueues.set(im.count() as u16);
             let n = sc.sc_nqueues.get();
             printf(format_args!(": {n} queue{}", if n > 1 { "s" } else { "" }));
         } else {
@@ -1619,10 +1626,10 @@ pub fn vio_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_void) {
                 break 'err Err(r);
             }
             for i in 0..usize::from(sc.sc_nqueues.get()) {
-                let ci = intrmap_cpu(im, i as u32);
+                let ci = cpu_info_by_number(im.cpu(i as u32));
                 let q_arg = ptr::from_ref(sc.q(i)).cast_mut().cast();
                 if let Err(r) =
-                    virtio_intr_establish(vsc, va, i as i32 + 2, Some(ci), vio_queue_intr, q_arg)
+                    virtio_intr_establish(vsc, va, i as i32 + 2, ci, vio_queue_intr, q_arg)
                 {
                     printf(format_args!(
                         "{}: cannot alloc q{i} intr: {}\n",
