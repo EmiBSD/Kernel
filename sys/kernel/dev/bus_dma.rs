@@ -528,7 +528,7 @@ mod tests {
         let back = map.unload().unwrap_or_else(|| std::panic!("nothing back"));
         assert_eq!(back.data().as_ptr().addr(), addr);
         assert!(!map.is_loaded());
-        assert!(map.segs().is_empty());
+        assert_eq!(map.segs(), []);
         assert!(map.unload().is_none());
         assert_eq!(tag.unloads.load(Ordering::Relaxed), 1);
         drop(map);

@@ -2009,7 +2009,7 @@ fn vio_ioctl(sc: &VioCore, ifp: &'static Ifnet, cmd: u64, data: &mut [u8]) -> Re
 /// `vio_add_rx_mbuf`: allocate and initialize a mbuf for receive, loaded in map `i`.
 fn vio_add_rx_mbuf(sc: &VioCore, rx: &mut VioRx, i: usize) -> Result<(), Errno> {
     let m = m_clget_hdr(M_DONTWAIT, sc.rx_mbuf_size as u32).ok_or(Errno::ENOBUFS)?;
-    let size = m.ext().map_or(0, |e| e.ext_size());
+    let size = m.ext().map_or(0, crate::net::mbuf::Ext::ext_size);
     m.m_len().set(size);
     m.m_pkthdr().len.set(size as i32);
     m_adj(&m, sc.rx_mbuf_offset as i32);
@@ -2674,11 +2674,8 @@ fn vio_ctrleof(sc: &VioCore) -> i32 {
 /// use (fix 3).
 fn vio_ctrleof_locked(c: &mut Ctrl, chan: *const ()) -> i32 {
     let mut r = 0;
-    loop {
-        // again:
-        let Ok((slot, _)) = c.vq.dequeue() else {
-            break;
-        };
+    // again:
+    while let Ok((slot, _)) = c.vq.dequeue() {
         c.vq.dequeue_commit(slot);
         r += 1;
         if c.state == VioCtrlState::Inuse {
@@ -2794,7 +2791,7 @@ fn vio_iff(sc: &VioCore) {
 fn vio_vq_intr(sc: &VioCore, index: usize) -> i32 {
     if sc.ctrl.is_some() && index == sc.ctl_index {
         vio_ctrleof(sc)
-    } else if index % 2 == 1 {
+    } else if !index.is_multiple_of(2) {
         vio_tx_intr(sc, index / 2)
     } else {
         vio_rx_intr(sc, index / 2)
@@ -2929,7 +2926,7 @@ pub fn vio_device_use(sc: &VioCore, index: usize, len: u32) -> bool {
     let Some(vioq) = sc.q.get(index / 2) else {
         return false;
     };
-    if index % 2 == 0 {
+    if index.is_multiple_of(2) {
         use_next(&mut vioq.rx.lock().vq, len)
     } else {
         use_next(&mut vioq.tx.lock().vq, len)
@@ -3246,7 +3243,7 @@ mod tests {
             .filter(|e| matches!(e, FakeEvent::Negotiate(_)))
             .count();
         assert_eq!(negs, 2);
-        assert_eq!(sc.features().has(VIRTIO_NET_F_MTU), false);
+        assert!(!sc.features().has(VIRTIO_NET_F_MTU));
         assert_eq!(sc.ifp().if_hardmtu.get(), ETHER_MAX_HARDMTU_LEN as u32);
     }
 
@@ -3295,7 +3292,7 @@ mod tests {
         assert_eq!(negs[1] & VIRTIO_NET_F_MQ, 0);
         assert_eq!(sc.q.len(), 1);
         assert!(sc.intrmap.is_none() && sc.ctrl.is_none());
-        assert!(t.vectors().is_empty());
+        assert_eq!(t.vectors(), []);
         testcpus::set(&held, &[]);
     }
 
@@ -3679,9 +3676,8 @@ mod tests {
     /// An Ethernet, IPv4 and TCP frame of `payload` bytes in one buffer (no options).
     fn tcp_frame(payload: usize) -> MbufBox {
         let len = 14 + 20 + 20 + payload;
-        let m = cluster(len, |i| match i {
+        cluster(len, |i| match i {
             12 => 0x08,
-            13 => 0x00,
             14 => 0x45,
             16 => ((len - 14) >> 8) as u8,
             17 => (len - 14) as u8,
@@ -3690,8 +3686,7 @@ mod tests {
             50 => 0x12,
             51 => 0x34,
             _ => 0,
-        });
-        m
+        })
     }
 
     #[test]
