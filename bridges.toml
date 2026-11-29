@@ -695,6 +695,28 @@ trait = "DmaMemory"
 for = ["sys/hal/dev/dma.rs"]
 paid_by = "N7"
 
+# bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy
+# transport's sc_dmat, its map half: bus_dmamap_create of the tag, each map a LegacyMap. The
+# kernel's MbufMap (sys/kernel/dev/bus_dma.rs) makes its map through it (vio's packets). The
+# row goes with the last legacy tag a kernel driver takes (N7.3d's mainbus tag, pci N7.5,
+# the SMMU's N7.11b), when a tag of the kernel's implements it.
+# kernel::dev::bus_dma::DmaTag
+[[bridge]]
+trait = "DmaTag"
+for = ["sys/kernel/dev/bus_dma.rs"]
+paid_by = "N7"
+
+# bsd: `impl DmaMap for LegacyMap` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy tag's
+# map, each method one call of bus_dmamap_load_mbuf, bus_dmamap_unload, bus_dmamap_sync (the
+# loaded segments copied out), its drop bus_dmamap_destroy. The load is a legacy unsafe fn
+# whose contract (the chain kept until the unload) the kernel's MbufMap keeps by owning the
+# chain (Owner). The row goes with DmaTag's.
+# kernel::dev::bus_dma::DmaMap
+[[bridge]]
+trait = "DmaMap"
+for = ["sys/kernel/dev/bus_dma.rs"]
+paid_by = "N7"
+
 # bsd: `impl UkcTables for UkcIoconf` in sys/machine/autoconf.rs, handed to user_config by
 # cpu_startup under `boot -c` (N7.1c): ioconf.c's cfdata[]/cfroots[]/pdevinit[] and names as
 # the kernel's UKC editor reads and edits them. A trait received as a value; the row goes when

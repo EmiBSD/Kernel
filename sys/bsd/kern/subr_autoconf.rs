@@ -1839,6 +1839,11 @@ mod tests {
     static VT_FINISH_ARG: AtomicUsize = AtomicUsize::new(0);
     static VT_SETUP_ADDR: AtomicUsize = AtomicUsize::new(0);
     static VT_KICKS: AtomicUsize = AtomicUsize::new(0);
+    /// A vector the adapter established: its number, the handler, its argument's address.
+    type VtVector = (i32, crate::machine::intr::IntrFn, usize);
+    /// The vectors the adapter established through the fake transport.
+    static VT_ESTABLISHED: std::sync::Mutex<std::vec::Vec<VtVector>> =
+        std::sync::Mutex::new(std::vec::Vec::new());
 
     mod vt {
         // A legacy transport's `struct virtio_ops` that records what the adapter calls.
@@ -1909,15 +1914,24 @@ mod tests {
             0
         }
         fn barrier(_sc: &VirtioSoftc) {}
+        /// `virtio_pci`'s MSI-X establish, recorded (vector, handler, its argument's exposed
+        /// address); vector 7 refused, as a transport refuses a vector it lacks.
         fn establish(
             _sc: &VirtioSoftc,
             _va: *mut VirtioAttachArgs,
-            _vec: i32,
+            vec: i32,
             _ci: Option<&'static CpuInfo>,
-            _f: IntrFn,
-            _a: *mut c_void,
+            f: IntrFn,
+            a: *mut c_void,
         ) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
+            if vec == 7 {
+                return Err(Errno::ERANGE);
+            }
+            super::VT_ESTABLISHED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((vec, f, a.expose_provenance()));
+            Ok(())
         }
 
         pub(super) static OPS: VirtioOps = VirtioOps {
@@ -1963,7 +1977,8 @@ mod tests {
         use crate::dev::pv::virtio::{VIRTIO_CD, virtio_check_vqs};
         use crate::dev::pv::virtio_native::legacy_transport;
         use crate::dev::pv::virtiovar::{VIRTIO_CHILD_ERROR, VirtioSoftc};
-        use kernel::dev::pv::virtio::{ChildRef, QueueSetup, VirtioArgs, test_node};
+        use kernel::dev::bus_dma::MapReq;
+        use kernel::dev::pv::virtio::{ChildRef, QueueSetup, VecWork, VirtioArgs, test_node};
 
         let (table, _, _) = ioconf(0);
         let _g = setup_with(table);
@@ -2033,16 +2048,47 @@ mod tests {
             transport: legacy_transport,
             legacy: ptr::from_mut(&mut marker).expose_provenance(),
         };
+        // The child's own vectors (vio's MSI-X): the transport's refusal is the answer and
+        // keeps nothing; each established one reaches its child only from attach_finish on.
+        assert_eq!(
+            t.intr_establish(&va, 7, None, VecWork::Queue(0)),
+            Err(Errno::ERANGE)
+        );
+        t.intr_establish(&va, 0, None, VecWork::Config)
+            .expect("the configuration vector");
+        t.intr_establish(&va, 1, Some(0), VecWork::Queue(0))
+            .expect("the queue's vector");
+        let vectors = VT_ESTABLISHED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(vectors.iter().map(|v| v.0).collect::<Vec<_>>(), [0, 1]);
+        let fire = |i: usize| (vectors[i].1)(ptr::with_exposed_provenance_mut(vectors[i].2));
+        assert_eq!(fire(1), 0, "no child before attach_finish");
+        // The map half of the tag: the host's tag makes no map.
+        let req = MapReq {
+            size: 2048,
+            nsegments: 2,
+            maxsegsz: 2048,
+            nowait: true,
+            ..MapReq::default()
+        };
+        assert_eq!(t.dma_maps().map_create(&req).err(), Some(Errno::EOPNOTSUPP));
+
         let q = QueueSetup {
             index: 0,
             num: 8,
             addr: 0x10_0000,
             avail_off: 128,
             used_off: 4096,
+            vector: Some(1),
         };
         let state = MArc::new(M_DEVBUF, hal::mem::malloc::M_NOWAIT, VtChild).unwrap();
         t.attach_finish(&va, ChildRef::of(&state, &child), &[q])
             .expect("finished");
+        assert_eq!(vsc.vq(0).vq_intr_vec.get(), 1, "the child's vector");
+        assert_eq!(fire(0), 9, "the configuration vector");
+        assert_eq!(fire(1), 3, "the queue's vector");
         assert_eq!(
             VT_FINISH_ARG.load(Ordering::Relaxed),
             va.legacy,
