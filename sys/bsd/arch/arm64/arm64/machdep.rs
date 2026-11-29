@@ -60,7 +60,11 @@
 //!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory: `initarm`
 //!   installs one 1 GiB identity block of Device-nGnRnE memory in `TTBR0_EL1` (the lower
 //!   half, left to the kernel), through `MAIR_EL1` attribute 2, so `bus_space` can reach the
-//!   PL011. `pmap` (M3) replaces it.
+//!   PL011 and the frame buffer. `pmap` (M3) replaces it. Since N7.3c `consinit` runs where
+//!   the C runs it, after `pmap_bootstrap` (and `pmap_growkernel`); before it a line goes to
+//!   the message buffer only, as in the C, and the three lines LZ's `initarm` says before
+//!   that point (the EFI memory map not relocated, a usable region too small, a narrower
+//!   `openbsd,dma-constraint`) are kept and printed right after `consinit`.
 //! - The physical memory handed to `uvm` is `BootInfo`'s usable regions (`getbootinfo`,
 //!   below), which already exclude the kernel, the device tree and the boot loader's own
 //!   data: `initarm`'s `pmap_avail_fixup` and `pmap_physload_avail` have nothing left to do,
@@ -143,6 +147,10 @@
 //!   `Machine::boot` and `kernel::base::reboot::reboot` call), and the emulator exit after
 //!   "The operating system has halted" is `hal`'s (`hal::cpu::qemu::exit`; LZ's `qemu.rs`
 //!   beside this file is gone).
+//! - N7.3c: `consinit` moved from before the memory setup to after `pmap_growkernel`, the
+//!   C's place (`machdep.c`'s `initarm` calls it between `pmap_bootstrap` and
+//!   `pmap_growkernel`; LZ's memory load and bootstrap run in the other order, see the
+//!   deviations). A `panic` before it reaches the message buffer only, as in the C.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -470,25 +478,16 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     }
 
     init_static_msgbuf();
-    consinit();
 
     // `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` (efiboot's softraid boot volume and
     // key, copied into `sr_bootuuid`/`sr_bootkey` under NSOFTRAID): boot(8)'s entry copies
     // them (`getbootinfo`); without them `dev/softraid.rs`'s `SR_BOOTUUID`/`SR_BOOTKEY`
     // stay zero.
-    // `openbsd,dma-constraint`: `dma_constraint` is a constant here (every address, what
-    // efiboot passes on QEMU); a narrower one is reported (see the module's deviations).
-    // SAFETY: written by `getbootinfo` before `initarm`, on this CPU.
-    if let Some((low, high)) = unsafe { BOOT_DMA_CONSTRAINT.read() }
-        && (low != 0 || high != u64::MAX)
-    {
-        kprintf!(
-            "initarm: dma constraint {:#x}-{:#x} not applied\n",
-            low,
-            high
-        );
-        let _ = unported!("dma_constraint from openbsd,dma-constraint");
-    }
+    // The lines this part of `initarm` has to say wait for the console, which the C attaches
+    // after `pmap_bootstrap` (see the module's deviations): the EFI memory map's length when
+    // it is not relocated, and the usable regions skipped for being smaller than a page.
+    let mut unrelocated: Option<usize> = None;
+    let mut too_small = 0usize;
     // The memory map efiboot puts in /chosen (see the module's deviations); the system table's
     // address, a local of `initarm` in C, is read again from `/chosen` by `mainbus` and
     // `efi_attach`.
@@ -506,7 +505,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
             // runtime services' install reads (N7.2b2a).
             let _ = hal::cpu::efi::set_boot_memory_map(efi_mmap(), m.desc_size);
         } else {
-            kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
+            unrelocated = Some(len);
             // No map for efi(4): the boot record closes empty.
             let _ = hal::cpu::efi::set_boot_memory_map(&[], 0);
         }
@@ -583,7 +582,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
 
     for r in usable() {
         if r.length.as_usize() < PAGE_SIZE {
-            kprintf!(" skipped - too small\n");
+            too_small += 1;
             continue;
         }
         let start = round_page(r.base.as_usize());
@@ -612,8 +611,31 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
             + ptoa(nkmempages),
     ));
 
-    // The rest of initarm (cpu_init, the FDT, the console from the device tree, ...) arrives
-    // with M4 and M5.
+    // The console, as the C attaches it: after `pmap_bootstrap`, in the kernel's own map
+    // (`pmap_bootstrap_bs_map`; see the module's deviations), so nothing is printed before
+    // here but into the message buffer.
+    consinit();
+
+    if let Some(len) = unrelocated {
+        kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
+    }
+    for _ in 0..too_small {
+        kprintf!(" skipped - too small\n");
+    }
+    // `openbsd,dma-constraint`: `dma_constraint` is a constant here (every address, what
+    // efiboot passes on QEMU); a narrower one is reported (see the module's deviations).
+    // SAFETY: written by `getbootinfo` before `initarm`, on this CPU.
+    if let Some((low, high)) = unsafe { BOOT_DMA_CONSTRAINT.read() }
+        && (low != 0 || high != u64::MAX)
+    {
+        kprintf!(
+            "initarm: dma constraint {:#x}-{:#x} not applied\n",
+            low,
+            high
+        );
+        let _ = unported!("dma_constraint from openbsd,dma-constraint");
+    }
+
     db_machine_init();
 
     // Firmware doesn't load symbols: ddb_init() (db_sym.c, db_elf.c) is not ported.
