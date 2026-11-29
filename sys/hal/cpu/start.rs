@@ -23,10 +23,12 @@
 //! `hal`'s; the CPU lands in the caller's safe `main(core)`.
 //!
 //! What a caller cannot do here: hand the firmware an address of its choosing (the entry
-//! point is `hal`'s own code, the context `hal`'s own record of the core), start a core twice,
+//! point is `hal`'s own code, the context `hal`'s own record of the core), start anything from
+//! a CPU with no installed core (before the boot CPU's `set_current`), start a core twice,
 //! the running CPU's own core or a core installed on any CPU (the boot CPU's, which
 //! `set_current` installed: two CPUs on one core would break every lock's owner word,
-//! `hal::cpu::thread`'s E5), start a core the registry does not hold (`attach`), or give the
+//! `hal::cpu::thread`'s E5), and, the converse, install a claimed core (`set_current`
+//! refuses it), start a core the registry does not hold (`attach`), or give the
 //! CPU a stack it still owns or a pageable one (the stack is moved into `hal` for good; a
 //! fault on it would recurse in the fault handler). The `CPU_ON` id must be PSCI's, in either
 //! width, or the one a PSCI 0.1 node names (`hal::cpu::smccc`'s record): the trap that
@@ -118,6 +120,9 @@ pub enum StartError {
     /// The kernel's tables are not up (no `TTBR1_EL1`, no identity table, an address with no
     /// translation): a start before the pmap's bootstrap.
     NotMapped,
+    /// The running CPU has no core installed (`set_current` has not run on the boot CPU):
+    /// a core started now could be installed on this CPU next.
+    NotInstalled,
     /// The firmware refused: PSCI's status (`PSCI_INVALID_PARAMETERS`, `PSCI_ALREADY_ON`, ...).
     Firmware(i32),
 }
@@ -164,6 +169,9 @@ fn method_ok(how: &StartMethod<'_>) -> Result<(), StartError> {
 /// written), not that the CPU arrived: that is the caller's handshake.
 pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(), StartError> {
     method_ok(&how)?;
+    if !crate::cpu::installed_here() {
+        return Err(StartError::NotInstalled);
+    }
     let ApStart { core, stack, main } = ap;
     let n = core.number();
     if !by_number(n).is_some_and(|c| ptr::eq(c, core)) {
@@ -202,6 +210,13 @@ pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(
         drop(old);
     }
     r
+}
+
+/// Whether `core` is claimed (started, or being started): `set_current` refuses to install
+/// it.
+pub(crate) fn claimed(core: &CpuCore) -> bool {
+    let n = core.number();
+    by_number(n).is_some_and(|c| ptr::eq(c, core)) && AP_SLOTS.read()[n].is_some()
 }
 
 /// The landing's lookup: the registered core whose word the entry passed, and the `main` its
@@ -426,6 +441,20 @@ mod tests {
         );
         assert_eq!(seen().len(), 1, "one CPU_ON only");
         set_firmware(None);
+    }
+
+    /// The converse of the installed-core check: a core claimed by a start is never installed
+    /// (the third review of c1: started, then installed on the boot CPU, it would run on two
+    /// CPUs).
+    #[test]
+    #[should_panic(expected = "was started on another CPU")]
+    fn a_started_core_is_never_installed() {
+        set_firmware(Some(fake));
+        ANSWER.with(|a| a.set(0));
+        let core = core_at(190);
+        assert_eq!(start_secondary(0x190, psci(0x8400_0003), ap(core)), Ok(()));
+        assert!(claimed(core));
+        crate::cpu::set_current(core);
     }
 
     /// A PSCI 0.1 node's `cpu_on` is `CPU_ON`; its `cpu_suspend` is not.

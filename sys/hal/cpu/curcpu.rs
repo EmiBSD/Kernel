@@ -392,9 +392,24 @@ pub fn curcpu() -> &'static CpuCore {
 /// Installs `core` as the running CPU's (arm64: writes `TPIDR_EL1`; the host: the calling
 /// thread's). The boot CPU's `initarm` calls it first thing; a secondary CPU's entry code
 /// writes the register itself before any Rust code runs there (the machine's premise,
-/// `arch/<machine>/cpu.rs`).
+/// `arch/<machine>/cpu.rs`). Panics for a core `hal::cpu::start` claimed (started, or being
+/// started, on another CPU): a claimed core is never installed.
 pub fn set_current(core: &'static CpuCore) {
+    #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+    if crate::cpu::start::claimed(core) {
+        crate::assert::hal_panic(format_args!(
+            "hal::cpu::set_current: cpu{}'s core was started on another CPU",
+            core.number()
+        ));
+    }
     machine::set_current(core);
+}
+
+/// Whether the running CPU has a core installed (arm64: `set_current` ran on the boot CPU, or
+/// `start.S` wrote this secondary's; the host: always, a thread runs as its own core when
+/// none was installed). `hal::cpu::start` starts nothing from a CPU without one.
+pub(crate) fn installed_here() -> bool {
+    machine::current().is_some()
 }
 
 /// Whether `core` runs on a CPU as [`set_current`] installed it (arm64: the boot CPU's core;
@@ -416,7 +431,7 @@ pub fn attach(core: &'static CpuCore, number: usize) {
     }
     if core
         .attached
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
         .is_err()
     {
         crate::assert::hal_panic(format_args!(

@@ -28,7 +28,7 @@ extern crate std;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::boxed::Box;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use crate::cpu::{CpuCore, MAXCPUS};
@@ -36,11 +36,16 @@ use crate::cpu::{CpuCore, MAXCPUS};
 /// The number the next thread's own core gets.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+/// The threads' own cores (leaked, each a CPU's for good): installed as far as
+/// [`is_installed`] answers.
+static OWNED: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
 std::thread_local! {
     /// The thread's own core, numbered at its first use.
     static OWN: &'static CpuCore = {
         let c: &'static CpuCore = Box::leak(Box::new(CpuCore::new()));
         c.set_number(NEXT.fetch_add(1, Ordering::Relaxed) % MAXCPUS);
+        OWNED.lock().unwrap_or_else(PoisonError::into_inner).insert(core::ptr::from_ref(c).addr());
         c
     };
     /// The core the thread runs as: one installed on it, else its own, kept here at its
@@ -113,13 +118,18 @@ pub(crate) fn set_current(c: &'static CpuCore) {
     CURRENT.with(|cur| cur.set(Some(c)));
 }
 
-/// Whether `c` is installed on a live host thread ([`set_current`]'s claim).
+/// Whether `c` is installed on a live host thread ([`set_current`]'s claim) or is a thread's
+/// own core.
 pub(crate) fn is_installed(c: &CpuCore) -> bool {
     let core = core::ptr::from_ref(c).addr();
     CLAIMS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .contains_key(&core)
+        || OWNED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&core)
 }
 
 /// The calling thread gives its installed core up (the switch double hands it to the next
