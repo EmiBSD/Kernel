@@ -1616,8 +1616,14 @@ pub fn init_lower_half() {
     // Rust reference points into the lower half: the only users of the boot glue's device map
     // there are device-register addresses, the serial console's no longer (mapped in the
     // kernel half from `pmap_bootstrap` on) and, when `stdout-path` names the frame buffer,
-    // `bsd`'s early `simplefb_init_cons` (N7.9a), whose volatile accesses through that address
-    // would then take a translation fault (a panic), not reach other memory. `TCR_A1` takes
+    // `bsd`'s early `simplefb_init_cons` (N7.9a). Its volatile accesses through that address
+    // take a translation fault (a panic) while `TTBR0_EL1` maps nothing there, as from here
+    // until the first process; they do not stop at that: when `simplefb_attach` fails at
+    // ": can't map framebuffer" (`sys/bsd/dev/fdt/simplefb.rs`) the console keeps the
+    // lower-half address past init's exec, and a process that maps that address receives
+    // the console's writes (no PAN on cortex-a72). That is LZ's shape, owned by N7.9a
+    // (simplefb's redesign), and never on QEMU's `virt`, whose `stdout-path` names the PL011.
+    // None of these touch Rust-owned memory of the kernel. `TCR_A1` takes
     // the ASID from `TTBR1_EL1`, whose ASID field is the kernel's 0 here, so the kernel's
     // translations do not change; clearing `TCR_HPD` (a no-op under both boot loaders today,
     // see the deviations) makes the table descriptors' `PXNTable`/`UXNTable` count, which only
