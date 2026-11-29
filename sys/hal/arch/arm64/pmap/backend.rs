@@ -218,8 +218,10 @@
 //!   physical address, through a four-page identity table in `TTBR0_EL1` that maps that page
 //!   alone, so no instruction runs through `TTBR1_EL1` while the kernel's live entries change
 //!   size and attributes (break-before-make); `TTBR0_EL1` and its `TCR_EL1` fields go back
-//!   as they were after it. The identity table stays (the application processors switch
-//!   through it too, `cpu.rs`'s `cpu_hatch_entry`), as do the boot loader's tables, which
+//!   as they were after it. The identity table stays (since N7.2c c1 no application
+//!   processor switches through it: each comes up on the kernel's tables with `start_mmu` on
+//!   `locore0.S`'s identity map, `arch/arm64/start.rs`'s `AP_TTBR0`), as do the boot loader's
+//!   tables, which
 //!   nothing walks any more: under boot(8) `locore.S`'s `pagetable` pages in the kernel's
 //!   `.data` (the direct map's level-1 table among them, still in use; with Limine, removed
 //!   by decision 57, they had been bootloader-reclaimable pages). N3.1 8b: the

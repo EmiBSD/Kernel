@@ -68,6 +68,13 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 /// The word of the core [`set_current`] installed (the boot CPU's), 0 before: a core that
 /// runs, which `hal::cpu::start` never starts on another CPU.
+///
+/// Happens-before: the boot CPU stores it (Release) in `initarm`, before any secondary CPU
+/// exists; each start it makes then stores the record's `hwid` with Release
+/// (`arch/arm64/start.rs`'s `start`) after it in program order, and the secondary's landing
+/// loads that word with Acquire before its `main` runs. So a start made later by any CPU
+/// (the boot one, or a secondary from its `main` on) sees this word set: the boot core is
+/// refused everywhere.
 static INSTALLED_CORE: AtomicUsize = AtomicUsize::new(0);
 
 /// The running CPU's core, `None` before the boot CPU's was installed.

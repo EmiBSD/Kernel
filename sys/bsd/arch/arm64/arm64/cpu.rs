@@ -2224,6 +2224,8 @@ fn cpu_attach_secondary(ci: &'static CpuInfo, kstack: KmBuf) {
     } else {
         kprintf!(" failed to spin up");
         ci.ci_flags.store(0, Ordering::Relaxed);
+        // `hal` freed the stack with the failed start: name none (only SUSPEND reads it).
+        ci.ci_el1_stkend.set(0);
     }
 }
 

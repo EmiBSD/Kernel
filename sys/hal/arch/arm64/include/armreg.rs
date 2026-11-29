@@ -82,7 +82,7 @@
 //!
 //! Upstream: sys/arch/arm64/include/armreg.h @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/include/hypervisor.h @ 3ce1f3f79392
-//! LZ: sys/arch/arm64/include/armreg.rs@3c62ede68802
+//! LZ: sys/arch/arm64/include/armreg.rs@e8249449d905
 //! LZ: sys/arch/arm64/include/hypervisor.rs@e8249449d905
 //!
 //! ## Redesign
