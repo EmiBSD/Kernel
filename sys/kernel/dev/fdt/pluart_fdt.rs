@@ -84,7 +84,7 @@
 //! - The console is the node `pluartcnattach` was given (`pluart::cons_node`), where the C
 //!   compares machdep's `stdout_node`, the node `fdt_find_cons` found and handed it.
 //! - Fixed (C): a `fixed-factor-clock` whose `clock-div` is 0 answers 0 where the C divides
-//!   by zero (`ofw_clock.c:72`), and a chain of `fixed-factor-clock`s deeper than
+//!   by zero (`ofw_clock.c:71`), and a chain of `fixed-factor-clock`s deeper than
 //!   [`CLOCK_DEPTH`] (a cycle in a broken tree) answers 0 where the C recurses without end.
 //!   docs/LZ-NOTE N7.3c.
 //!
@@ -286,7 +286,11 @@ impl<G: ProcGlue> DriverOps for PluartDriver<G> {
         let Some(fa) = FdtArgs::of_aux(aux) else {
             kpanic(format_args!("{}: not a device-tree node", dev.xname()));
         };
-        pluart_fdt_attach(self, dev, fa);
+        if let Some(sc) = pluart_fdt_attach(self, dev.xname_bytes(), dev.unit(), fa)
+            && let Some(d) = dev.softc().downcast_ref::<PluartDev<G>>()
+        {
+            let _ = d.port.set(sc);
+        }
     }
 }
 
@@ -310,10 +314,17 @@ pub fn pluart_fdt_hw(node: i32) -> Hw {
 
 /// `pluart_fdt_attach`: the node's registers mapped, the port made, its interrupt
 /// established, its pins set, and the common attach.
-pub fn pluart_fdt_attach<G: ProcGlue>(drv: &PluartDriver<G>, dev: &DevRef, fa: &FdtArgs) {
+/// The device `xname`, unit `unit`; its port (for the device's softc), `None` when the node
+/// has no registers.
+pub fn pluart_fdt_attach<G: ProcGlue>(
+    drv: &PluartDriver<G>,
+    xname: &[u8; 16],
+    unit: i32,
+    fa: &FdtArgs,
+) -> Option<&'static Pluart<G>> {
     let Some(reg) = fa.reg().first() else {
         printf(format_args!(": no registers\n"));
-        return;
+        return None;
     };
 
     let hw = pluart_fdt_hw(fa.node);
@@ -322,10 +333,7 @@ pub fn pluart_fdt_attach<G: ProcGlue>(drv: &PluartDriver<G>, dev: &DevRef, fa: &
         Ok(regs) => regs,
         Err(_) => kpanic(format_args!("pluartattach: bus_space_map failed!")),
     };
-    let sc = Pluart::new(drv, dev.xname_bytes(), dev.unit(), regs, hw);
-    if let Some(d) = dev.softc().downcast_ref::<PluartDev<G>>() {
-        let _ = d.port.set(sc);
-    }
+    let sc = Pluart::new(drv, xname, unit, regs, hw);
 
     if let Some(ih) = arm_intr_establish_fdt(
         fa.node,
@@ -339,6 +347,7 @@ pub fn pluart_fdt_attach<G: ProcGlue>(drv: &PluartDriver<G>, dev: &DevRef, fa: &
     pinctrl_byname(fa.node, b"default");
 
     sc.attach_common(cons_node() == fa.node);
+    Some(sc)
 }
 
 /// `bus_space_map(sc->sc_iot, faa->fa_reg[0].addr, faa->fa_reg[0].size, 0, &sc->sc_ioh)`.
@@ -500,6 +509,76 @@ mod tests {
             clock_get_frequency(OF_finddevice(b"/looped"), Some(b"uartclk")),
             0
         );
+    }
+
+    /// A page of host memory standing for the PL011's registers, its transmitter empty
+    /// (`FR.TXFE`), and its address for the node's `reg`.
+    fn device_page() -> u64 {
+        #[repr(C, align(4096))]
+        struct DevPage([u8; 4096]);
+        let mut page = std::boxed::Box::new(DevPage([0; 4096]));
+        page.0[0x18] = 0x80;
+        std::boxed::Box::into_raw(page).expose_provenance() as u64
+    }
+
+    #[test]
+    fn the_attach_maps_the_node_and_takes_the_console_by_cons_node() {
+        use crate::dev::ic::pluart::{CONS_NODE_LOCK, cons_node_test_set};
+        use crate::file::event::tests::Kg;
+        static DRV: PluartDriver<Kg> = PluartDriver::new();
+
+        let _g = crate::testutil::pages_install(4 << 20);
+        crate::testutil::kernel_maps_install();
+        let (a, b) = (device_page(), device_page());
+        let mut t = FdtBuilder::new();
+        t.begin(b"");
+        t.prop_cells(b"#address-cells", &[2]);
+        t.prop_cells(b"#size-cells", &[2]);
+        for (name, pa) in [(&b"uart@a"[..], a), (&b"uart@b"[..], b)] {
+            t.begin(name);
+            t.prop(b"compatible", b"arm,pl011\0");
+            t.prop_cells(b"reg", &[(pa >> 32) as u32, pa as u32, 0, 0x1000]);
+            t.end();
+        }
+        t.begin(b"noreg");
+        t.prop(b"compatible", b"arm,pl011\0");
+        t.end();
+        t.end();
+        let _t = install(t.finish());
+        let bus = FdtBus::root();
+        let name = |s: &[u8]| {
+            let mut n = [0u8; 16];
+            n[..s.len()].copy_from_slice(s);
+            n
+        };
+        let _c = CONS_NODE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was = cons_node();
+
+        // No registers: the C's line, no port.
+        let noreg = FdtArgs::of_node(OF_finddevice(b"/noreg"), &bus, 2, 2);
+        assert!(pluart_fdt_attach(&DRV, &name(b"pluartf0"), 40, &noreg).is_none());
+        assert!(crate::testutil::printf_count(": no registers\n") >= 1);
+        assert!(DRV.port(sysdefs::base::types::makedev(8, 40)).is_none());
+
+        // The node `pluartcnattach` was given is the console; another one is not.
+        let ua = FdtArgs::of_node(OF_finddevice(b"/uart@a"), &bus, 2, 2);
+        let ub = FdtArgs::of_node(OF_finddevice(b"/uart@b"), &bus, 2, 2);
+        cons_node_test_set(ua.node);
+        let pa = pluart_fdt_attach(&DRV, &name(b"pluartf1"), 41, &ua).unwrap();
+        let pb = pluart_fdt_attach(&DRV, &name(b"pluartf2"), 42, &ub).unwrap();
+        cons_node_test_set(was);
+        assert!(pa.is_console());
+        assert!(!pb.is_console());
+        assert!(crate::testutil::printf_count("pluartf1: console\n") >= 1);
+        assert_eq!(crate::testutil::printf_count("pluartf2: console\n"), 0);
+        // The port's registers are the node's: attach_common's writes landed there.
+        assert_eq!(pa.regs().read(crate::dev::ic::pluart::UART_ICR), 0x7ff);
+        assert!(core::ptr::eq(
+            DRV.port(sysdefs::base::types::makedev(8, 41)).unwrap(),
+            pa
+        ));
     }
 
     #[test]

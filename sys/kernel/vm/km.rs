@@ -1809,13 +1809,14 @@ pub fn tlb_window(
     hal::cpu::qemu::TlbWindow::new(token(), va, old, new)
 }
 
-/// `bus_space_map`'s body (`generic_space_map`, after `pmap_init`): the whole pages that hold
+/// `bus_space_map`'s body (`generic_space_map`, from `pmap_bootstrap` on: the early console's
+/// mapping too, the C's `pmap_bootstrap_bs_map`): the whole pages that hold
 /// `[pa, pa + size)` entered as device memory of type `cache` at kernel virtual space of the
 /// token's own, and the block as a value. The space is the next of the device window
 /// (`KernelMapper::device_va`, LZ's `vmmap`), or when the window has no room
 /// `km_alloc(kv_any, kp_none, kd_nowait)`, the C's for every mapping: `ENOMEM` when there is
-/// none, and when the window is full before the page system is up (from `pmap_bootstrap` to
-/// `uvm_page_init`, where the early console maps; `kernel_map` comes later). `EINVAL` when
+/// none, and when the window is full before `kernel_map` exists (from `pmap_bootstrap` to
+/// `uvm_km_init`, where the early console maps). `EINVAL` when
 /// the range wraps or is shorter than `R::SIZE` (refused before any space is taken), or when
 /// `hal` refuses the block (a typed one not aligned for a `u64`), the `km_alloc` space then
 /// given back. `pmap_update` is nothing on both machines (the module's redesign), so it is
@@ -1838,9 +1839,9 @@ pub fn map_device<R: RegBlock>(pa: Paddr, size: usize, cache: DevCache) -> Resul
     let mapper = token();
     let (va, window) = match mapper.device_va(len) {
         Some(va) => (va, true),
-        // Before the page system is up (the early console, mapped from `pmap_bootstrap` on)
-        // `kernel_map` does not exist yet: only the window serves.
-        None if !crate::vm::page::page_init_done() => return Err(Errno::ENOMEM),
+        // Before `kernel_map` exists (the early console, mapped from `pmap_bootstrap` on)
+        // only the window serves: `km_alloc` has no map to take the space from.
+        None if map_of(KvMap::Kernel).is_none() => return Err(Errno::ENOMEM),
         None => (
             km_alloc(len, &KV_ANY, &KP_NONE, &KD_NOWAIT).ok_or(Errno::ENOMEM)?,
             false,

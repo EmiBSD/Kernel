@@ -69,7 +69,7 @@
 //!   empty, as the C's.
 //! - Fixed (C and LZ, U53; docs/LZ-NOTE N7.3c): `UART_DR_DATA(x)` is `(x) & 0xff`, the PL011's
 //!   8-bit data field, where `pluart.c:45` masks `0xf`; the soft interrupt's `c & 0xff`
-//!   (`:547`) is it, and [`pluartcngetc`] returns the 8 data bits where the C (`:883-885`)
+//!   (`:547`) is it, and [`pluartcngetc`] returns the 8 data bits where the C (`:882`)
 //!   returns the whole register, its error flags (bits 8 to 11) as part of the character.
 //! - C slip kept: a refused cua open renames the tty (pluart.c:579); fixing it is
 //!   userland-visible, the user's decision. `pluartopen` stores `tp->t_dev = dev` before its
@@ -81,9 +81,13 @@
 //! - Fixed (C and LZ): the baud rate divisor `4 * sc_clkfreq / ospeed` is computed in `int`
 //!   (`pluart.c:376`): undefined above a 536,870,911 Hz clock in the C, a `dev` panic in LZ;
 //!   [`baud_divisor`] computes it in 64 bits and keeps the C's two masks.
-//! - Not fixed, kept as the C: `pluart_intr` truncates `UART_MIS` to 16 bits and reads `DR`
-//!   with `bus_space_read_2` (`:244`, `:268`): both are read as 32-bit accesses here (SBSA
-//!   allows only those), masked to the C's 16 bits.
+//! - `pluart_intr` reads `UART_MIS` into a 16-bit word and `DR` with `bus_space_read_2`
+//!   (`:248`, `:268`): here both are 32-bit accesses (an SBSA UART allows only those), each
+//!   masked to the C's 16 bits, so the values the driver sees are the C's.
+//! - A `reg` (or an ACPI window) shorter than `UART_SPACE` is refused by the mapping
+//!   (`kernel::vm::km::map_device`'s `EINVAL` for a block shorter than its layout: the FDT
+//!   attachment's `panic`, the ACPI one's ": can't map registers"), where the C maps it and
+//!   reads past it.
 //!
 //! ## Redesign
 //! - `struct pluart_softc` (LZ: a `#[repr(C)]` softc of `Cell`s with the device first, the tty
@@ -114,11 +118,9 @@
 //!   (`sys/bsd/dev/ic/pluart.rs`, until the console table, N7.9b, and the switch, N8); the
 //!   attach's `cn_tab->cn_dev` write and the receive interrupt's way into ddb go through
 //!   `hal::cons::attached_unit` and `hal::cpu::trap::console_break`.
-//! - The receive interrupt's ring step is a function of its own ([`Pluart::rx_push`]), the
-//!   attach's first line one of a sink ([`attach_line`]), and the divisor [`baud_divisor`],
-//!   so each is host-tested.
+//! - The receive interrupt's ring step is a function of its own ([`Pluart::rx_push`]) and the
+//!   divisor one too ([`baud_divisor`]), so each is host-tested.
 
-use core::fmt::{self, Write};
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{
@@ -459,15 +461,6 @@ impl<G: ProcGlue> PluartDriver<G> {
     }
 }
 
-impl<G: ProcGlue> Default for PluartDriver<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The unit table of `pluart_cd` (the FDT attachment's `UnitTable`).
-pub static PLUART_UNITS: UnitTable = UnitTable::new();
-
 /// The device's softc: the attachment's port, once attached (the state is the port's).
 pub struct PluartDev<G: ProcGlue> {
     /// The port.
@@ -530,21 +523,6 @@ pub struct Pluart<G: ProcGlue> {
     ibufp: AtomicUsize,
     /// `sc_ibufs`: the two input ring buffers.
     ibufs: [[AtomicU16; UART_IBUFSIZE]; 2],
-}
-
-/// What one received `DR` word did to the input ring ([`Pluart::rx_push`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RxStep {
-    /// A BREAK on the console's line: the debugger's way in (`ddb.console`), nothing stored.
-    Break,
-    /// Stored.
-    Stored,
-    /// The ring was full (`sc_floods`); `first` when it is the first error since the last
-    /// report (`sc_errors++ == 0`), which arms the report.
-    Flooded {
-        /// The first error since the last report.
-        first: bool,
-    },
 }
 
 impl<G: ProcGlue> Pluart<G> {
@@ -656,9 +634,23 @@ impl<G: ProcGlue> Pluart<G> {
                 self.hwrev.store(rev as u8, Ordering::Relaxed);
             }
         }
-        let mut line = LineBuf::new();
-        let fifolen = attach_line(&mut line, self.hw.sbsa, self.hwrev.load(Ordering::Relaxed));
-        printf(format_args!("{}", line.as_str()));
+        let fifolen = if !self.hw.sbsa {
+            let hwrev = self.hwrev.load(Ordering::Relaxed);
+            let fifolen = if hwrev < 3 {
+                UART_FIFO_SIZE
+            } else {
+                UART_FIFO_SIZE_R3
+            };
+            printf(format_args!(": rev {hwrev}, {fifolen} byte fifo\n"));
+            fifolen
+        } else {
+            // The SBSA UART is PL011 r1p5 compliant which implies revision 3 with a 32 byte
+            // FIFO. However, we cannot expect to configure RX/TX interrupt levels using the
+            // UARTIFLS register making it impossible to make assumptions about the number of
+            // available bytes in the FIFO. Therefore disable FIFO support for such devices.
+            printf(format_args!("\n"));
+            0
+        };
 
         if console {
             // Locate the major number: `cn_tab` and the switch are `bsd`'s.
@@ -826,6 +818,45 @@ impl<G: ProcGlue> Pluart<G> {
     }
 }
 
+/// What one received `DR` word did to the input ring ([`Pluart::rx_push`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RxStep {
+    /// A BREAK on the console's line: the debugger's way in (`ddb.console`), nothing stored.
+    Break,
+    /// Stored.
+    Stored,
+    /// The ring was full (`sc_floods`); `first` when it is the first error since the last
+    /// report (`sc_errors++ == 0`), which arms the report.
+    Flooded {
+        /// The first error since the last report.
+        first: bool,
+    },
+}
+
+/// The unit table of `pluart_cd` (the FDT attachment's `UnitTable`).
+pub static PLUART_UNITS: UnitTable = UnitTable::new();
+
+/// `pluartdefaultrate`: the speed a port opens at.
+pub static PLUARTDEFAULTRATE: AtomicI32 = AtomicI32::new(B38400 as i32);
+/// `pluartconsrate`: the console's speed.
+pub static PLUARTCONSRATE: AtomicI32 = AtomicI32::new(B38400 as i32);
+/// `pluartconsiot`, `pluartconsioh`: the console's registers, once [`pluartcnattach`] mapped
+/// them.
+static CONS: OnceStatic<Mmio<Pl011>> = OnceStatic::new();
+/// `pluartconsaddr`: the console's physical address.
+pub static PLUARTCONSADDR: AtomicUsize = AtomicUsize::new(0);
+/// `pluartconscflag`: the console's `c_cflag`.
+pub static PLUARTCONSCFLAG: AtomicU32 = AtomicU32::new(TTYDEF_CFLAG);
+/// The device tree node [`pluartcnattach`] was given (machdep's `stdout_node`, as the
+/// attachment compares it).
+static PLUARTCONSNODE: AtomicI32 = AtomicI32::new(0);
+
+impl<G: ProcGlue> Default for PluartDriver<G> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<G: ProcGlue> TtyDriver<G> for Pluart<G> {
     /// `pluart_start`: fill the transmit FIFO from the output queue and enable its interrupt,
     /// or disable it when there is nothing to send.
@@ -942,55 +973,6 @@ pub fn baud_divisor(clkfreq: u32, ospeed: i32) -> (u32, u32) {
         uart_ibrd_divint((div >> 6) as u32),
         uart_fbrd_divfrac(div as u32),
     )
-}
-
-/// `pluart_attach_common`'s first line into `out` (`": rev %d, %d byte fifo\n"`, or `"\n"`
-/// for an SBSA UART, whose FIFO levels cannot be set) and the FIFO's depth it chose (0: no
-/// FIFO).
-pub fn attach_line(out: &mut dyn Write, sbsa: bool, hwrev: u8) -> usize {
-    if sbsa {
-        // The SBSA UART is PL011 r1p5 compliant which implies revision 3 with a 32 byte FIFO.
-        // However, we cannot expect to configure RX/TX interrupt levels using the UARTIFLS
-        // register making it impossible to make assumptions about the number of available
-        // bytes in the FIFO. Therefore disable FIFO support for such devices.
-        let _ = out.write_str("\n");
-        return 0;
-    }
-    let fifolen = if hwrev < 3 {
-        UART_FIFO_SIZE
-    } else {
-        UART_FIFO_SIZE_R3
-    };
-    let _ = write!(out, ": rev {hwrev}, {fifolen} byte fifo\n");
-    fifolen
-}
-
-/// A line's bytes on the stack, for [`attach_line`] (truncated past its size).
-struct LineBuf {
-    buf: [u8; 48],
-    len: usize,
-}
-
-impl LineBuf {
-    const fn new() -> Self {
-        Self {
-            buf: [0; 48],
-            len: 0,
-        }
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-impl Write for LineBuf {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let n = s.len().min(self.buf.len() - self.len);
-        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
-        self.len += n;
-        Ok(())
-    }
 }
 
 /// The port behind a handler's argument, `None` for another type's.
@@ -1248,21 +1230,6 @@ pub fn pluarttty<G: ProcGlue>(drv: &PluartDriver<G>, dev: Dev) -> Option<&'stati
 
 // serial console
 
-/// `pluartdefaultrate`: the speed a port opens at.
-pub static PLUARTDEFAULTRATE: AtomicI32 = AtomicI32::new(B38400 as i32);
-/// `pluartconsrate`: the console's speed.
-pub static PLUARTCONSRATE: AtomicI32 = AtomicI32::new(B38400 as i32);
-/// `pluartconsiot`, `pluartconsioh`: the console's registers, once [`pluartcnattach`] mapped
-/// them.
-static CONS: OnceStatic<Mmio<Pl011>> = OnceStatic::new();
-/// `pluartconsaddr`: the console's physical address.
-pub static PLUARTCONSADDR: AtomicUsize = AtomicUsize::new(0);
-/// `pluartconscflag`: the console's `c_cflag`.
-pub static PLUARTCONSCFLAG: AtomicU32 = AtomicU32::new(TTYDEF_CFLAG);
-/// The device tree node [`pluartcnattach`] was given (machdep's `stdout_node`, as the
-/// attachment compares it).
-static PLUARTCONSNODE: AtomicI32 = AtomicI32::new(0);
-
 /// `pluartcnattach`'s half of the console in the kernel: the PL011 at `pa` (its node `node`)
 /// mapped (`ENOMEM` when it cannot be: the device window full, or `EBUSY` for a second
 /// console), its FIFO disabled, the rate and `c_cflag` recorded. `cn_tab`, its device number
@@ -1323,6 +1290,15 @@ pub fn pluartcnputc(c: i32) {
 /// `pluartcnpollc`: nothing to switch; the console is always polled.
 pub fn pluartcnpollc(_on: bool) {}
 
+/// The tests' hold on [`cons_node`]: the console's node is process-wide.
+#[cfg(test)]
+pub(crate) static CONS_NODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The console's node set by a test (under [`CONS_NODE_LOCK`]), as `pluartcnattach` would.
+#[cfg(test)]
+pub(crate) fn cons_node_test_set(node: i32) {
+    PLUARTCONSNODE.store(node, Ordering::Relaxed);
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1334,7 +1310,6 @@ mod tests {
     // kernel's over the event tests' glue (`Kg`, as the pty tests).
 
     use std::boxed::Box;
-    use std::string::String;
     use std::sync::MutexGuard;
 
     use sysdefs::base::types::makedev;
@@ -1428,19 +1403,6 @@ mod tests {
     }
 
     #[test]
-    fn the_attach_line_names_the_revision_and_the_fifo() {
-        let mut s = String::new();
-        assert_eq!(attach_line(&mut s, false, 1), 16);
-        assert_eq!(s, ": rev 1, 16 byte fifo\n");
-        let mut s = String::new();
-        assert_eq!(attach_line(&mut s, false, 3), 32);
-        assert_eq!(s, ": rev 3, 32 byte fifo\n");
-        let mut s = String::new();
-        assert_eq!(attach_line(&mut s, true, 3), 0);
-        assert_eq!(s, "\n");
-    }
-
-    #[test]
     fn the_chain_finds_each_unit_and_answers_enxio_for_a_missing_one() {
         let _g = memory();
         let a = port(20, Hw::default());
@@ -1492,8 +1454,83 @@ mod tests {
     }
 
     #[test]
+    fn param_programs_the_divisor_once_the_transmitter_drained() {
+        let _g = memory();
+        let _p = setup(4206);
+        let sc = port(
+            30,
+            Hw {
+                clkfreq: 24_000_000,
+                ..Hw::default()
+            },
+        );
+        let _ = sc.tty.set(ttymalloc::<Kg>(0));
+        let tp = sc.tty().unwrap();
+        tp.set_t_ospeed(B115200 as i32);
+        let cr = UART_CR_UARTEN | UART_CR_TXE | UART_CR_RXE;
+        sc.regs.write(UART_CR, cr);
+        sc.regs.write(UART_LCR_H, UART_LCR_H_WLEN8 | UART_LCR_H_FEN);
+        let mut t = tp.termios();
+        t.c_cflag = TTYDEF_CFLAG;
+        t.c_ispeed = 0;
+        t.c_ospeed = 9600;
+
+        // The transmitter is busy: `param` sleeps on the output queue (`sc_halt` counted)
+        // until the transmit interrupt's wakeup, as the C's "pluartprm".
+        tp.t_state_set(TS_BUSY);
+        let waker = std::thread::spawn(move || {
+            while sc.halt.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            tp.t_state_clr(TS_BUSY);
+            hal::sync::sleep::wakeup(ptr::from_ref(&tp.t_outq));
+        });
+        assert_eq!(sc.param(tp, &t), Ok(()));
+        waker.join().unwrap();
+        assert_eq!(sc.halt.load(Ordering::Relaxed), 0);
+
+        // 4 * 24 MHz / 9600 = 10000: IBRD 156, FBRD 16; LCR_H written back (the commit) and
+        // the UART enabled again with the control word it had.
+        assert_eq!(sc.regs.read(UART_IBRD), 156);
+        assert_eq!(sc.regs.read(UART_FBRD), 16);
+        assert_eq!(sc.regs.read(UART_LCR_H), UART_LCR_H_WLEN8 | UART_LCR_H_FEN);
+        assert_eq!(sc.regs.read(UART_CR), cr);
+        assert_eq!(tp.t_ospeed(), 9600);
+
+        // The same speed again: nothing reprogrammed; CS5 and a split speed refused.
+        sc.regs.write(UART_IBRD, 0);
+        assert_eq!(sc.param(tp, &t), Ok(()));
+        assert_eq!(sc.regs.read(UART_IBRD), 0);
+        let mut bad = t;
+        bad.c_cflag = (bad.c_cflag & !CSIZE) | CS5;
+        assert_eq!(sc.param(tp, &bad), Err(Errno::EINVAL));
+        let mut split = t;
+        split.c_ispeed = 4800;
+        assert_eq!(sc.param(tp, &split), Err(Errno::EINVAL));
+
+        // No clock known: the speed is copied, the divisor never touched.
+        let noclk = port(31, Hw::default());
+        noclk.regs.write(UART_IBRD, 7);
+        assert_eq!(noclk.param(tp, &t), Ok(()));
+        assert_eq!(noclk.regs.read(UART_IBRD), 7);
+    }
+
+    #[test]
     fn attach_common_programs_the_fifo_and_the_receive_interrupts() {
         let _g = memory();
+        let rev1 = port(
+            32,
+            Hw {
+                hwrev: 1,
+                ..Hw::default()
+            },
+        );
+        rev1.attach_common(false);
+        assert!(testutil::printf_count(": rev 1, 16 byte fifo\n") >= 1);
+        assert_eq!(
+            rev1.regs.read(UART_IFLS),
+            (UART_IFLS_3_4 << UART_IFLS_RX_SHIFT) | UART_IFLS_1_4
+        );
         let sc = port(24, Hw::default());
         sc.regs.write_at::<u32>(UART_PID2, 0x34);
         sc.regs.write(UART_LCR_H, UART_LCR_H_WLEN8);
@@ -1635,6 +1672,9 @@ mod tests {
     #[test]
     fn the_console_is_polled_from_its_own_mapping() {
         let _g = memory();
+        let _c = CONS_NODE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let p = setup(4205);
         let frame = device_frame();
         assert_eq!(cons_node(), 0);
