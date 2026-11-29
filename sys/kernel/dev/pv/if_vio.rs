@@ -808,8 +808,8 @@ impl VioCore {
         Features::of_active(self.features.load(Ordering::Relaxed))
     }
 
-    /// `sc_ac.ac_if`.
-    fn ifp(&self) -> &'static Ifnet {
+    /// `sc_ac.ac_if`: the interface.
+    pub fn ifp(&self) -> &'static Ifnet {
         &self.ac.ac_if
     }
 
@@ -2875,6 +2875,67 @@ impl DriverOps for VioDriver {
     }
 }
 
+/// Host tests and benches: the core the attach built for `dev`.
+#[cfg(any(test, feature = "doubles"))]
+pub fn vio_of(dev: &DevRef) -> Option<&'static VioCore> {
+    dev.softc().downcast_ref::<Vio>()?.core.get().copied()
+}
+
+/// Host benches: `vio0` attached by hand under `parent` (row `row`, `nintr` vectors) over
+/// this thread's `FakeTransport`, as autoconf would, under the kernel lock; its core.
+#[cfg(any(test, feature = "doubles"))]
+pub fn vio_test_attach(
+    parent: &DevRef,
+    row: &'static dyn crate::dev::device::ConfigRow,
+    nintr: u32,
+) -> Option<&'static VioCore> {
+    let xname = *b"vio0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let id = Ident {
+        class: DV_IFNET,
+        unit: 0,
+        xname: &xname,
+        row,
+        parent: Some(parent),
+    };
+    let dev = crate::dev::device::Device::new(&id, 0, VIO.make_softc(&id));
+    let va = VirtioArgs {
+        devid: PCI_PRODUCT_VIRTIO_NETWORK,
+        nintr,
+        transport: crate::dev::pv::virtio::fake_transport,
+        legacy: 0,
+    };
+    kernel_lock();
+    VIO.attach(Some(parent), &dev, &Aux::Typed(&va));
+    kernel_unlock();
+    vio_of(&dev)
+}
+
+/// Host tests and benches: the device uses the oldest request of queue `index` it has not
+/// used yet (a pair's receive queue `2 * i`, its transmit queue `2 * i + 1`), `len` bytes
+/// written; `false` when none is pending.
+#[cfg(any(test, feature = "doubles"))]
+pub fn vio_device_use(sc: &VioCore, index: usize, len: u32) -> bool {
+    fn use_next(vq: &mut Virtqueue, len: u32) -> bool {
+        let mask = vq.num() - 1;
+        let mut d = vq.device();
+        let next = d.used_idx();
+        if next == d.avail_idx() {
+            return false;
+        }
+        let slot = d.avail_ring(next & mask);
+        d.use_slot(u32::from(slot), len);
+        true
+    }
+    let Some(vioq) = sc.q.get(index / 2) else {
+        return false;
+    };
+    if index % 2 == 0 {
+        use_next(&mut vioq.rx.lock().vq, len)
+    } else {
+        use_next(&mut vioq.tx.lock().vq, len)
+    }
+}
+
 const _: () = {
     assert!(size_of::<VirtioNetHdr>() == 12);
     assert!(offset_of!(VirtioNetHdr, num_buffers) == 10);
@@ -3086,14 +3147,21 @@ mod tests {
 
     /// The core an attach built.
     fn core_of(dev: &DevRef) -> Option<&'static VioCore> {
-        dev.softc().downcast_ref::<Vio>()?.core.get().copied()
+        vio_of(dev)
+    }
+
+    /// `config_attach`'s call of the driver, under the kernel lock as autoconf holds it.
+    fn attach_node(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
+        hal::sync::klock::kernel_lock();
+        VIO.attach(Some(parent), dev, &Aux::Typed(va));
+        hal::sync::klock::kernel_unlock();
     }
 
     /// A vio attached over a transport of `qsize`-slot queues offering `host`, one
     /// interrupt (virtio_mmio's).
     fn attach(qsize: u16, host: u64) -> (&'static FakeTransport, &'static VioCore) {
         let (t, parent, dev, va) = prepare(qsize, 3, host, 1);
-        VIO.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        attach_node(&parent, &dev, &va);
         (t, core_of(&dev).expect("attached"))
     }
 
@@ -3159,8 +3227,9 @@ mod tests {
         assert_ne!(negs[0] & VIRTIO_NET_F_HOST_TSO4, 0);
         assert_eq!(negs[1] & VIRTIO_NET_F_HOST_TSO4, 0);
         assert_eq!(sc.ifp().if_capabilities.get() & IFCAP_TSOv4, 0);
-        // Version 1 keeps the whole header.
-        assert_eq!(sc.hdr_size, 12);
+        // Neither merged buffers nor version 1 (the fake transport, as virtio_mmio's 0.9
+        // devices, does not add it): the header without num_buffers.
+        assert_eq!(sc.hdr_size, 10);
     }
 
     #[test]
@@ -3169,7 +3238,7 @@ mod tests {
         let (t, parent, dev, va) = prepare(64, 3, QEMU | VIRTIO_NET_F_MTU, 1);
         t.config.lock().unwrap()[VIRTIO_NET_CONFIG_MTU..VIRTIO_NET_CONFIG_MTU + 2]
             .copy_from_slice(&65500u16.to_le_bytes());
-        VIO.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        attach_node(&parent, &dev, &va);
         let sc = core_of(&dev).expect("attached");
         let negs = t
             .events()
@@ -3188,14 +3257,16 @@ mod tests {
         let (t, parent, dev, va) = prepare(64, 3, host, 1);
         t.config.lock().unwrap()[VIRTIO_NET_CONFIG_MTU..VIRTIO_NET_CONFIG_MTU + 2]
             .copy_from_slice(&1500u16.to_le_bytes());
-        VIO.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        attach_node(&parent, &dev, &va);
         let sc = core_of(&dev).expect("attached");
         // The 0.9 header without num_buffers, and the IP header aligned after it.
         assert_eq!(sc.hdr_size, 10);
         assert_eq!(sc.rx_mbuf_offset, 0);
         assert_eq!(sc.ifp().if_mtu.get(), 1500);
-        // MCLBYTES holds 1500 + 10 + 14: the hard MTU is what the cluster leaves.
-        assert_eq!(sc.ifp().if_hardmtu.get(), (MCLBYTES - 10 - 14) as u32);
+        // MCLBYTES holds 1500 + 10 + 14: the buffers stay clusters, the hard MTU the
+        // device's (the smaller of it and what a cluster leaves).
+        assert_eq!(sc.rx_mbuf_size, MCLBYTES);
+        assert_eq!(sc.ifp().if_hardmtu.get(), 1500);
     }
 
     #[test]
@@ -3209,7 +3280,7 @@ mod tests {
         t.msix.store(true, Ordering::Relaxed);
         t.config.lock().unwrap()[VIRTIO_NET_CONFIG_MAX_QUEUES..VIRTIO_NET_CONFIG_MAX_QUEUES + 2]
             .copy_from_slice(&4u16.to_le_bytes());
-        VIO.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        attach_node(&parent, &dev, &va);
         let sc = core_of(&dev).expect("attached");
         let negs: Vec<u64> = t
             .events()
@@ -3243,7 +3314,6 @@ mod tests {
             let seen: &'static std::sync::Mutex<Vec<(u8, u8, Vec<u8>)>> =
                 Box::leak(Box::new(std::sync::Mutex::new(Vec::new())));
             let th = std::thread::spawn(move || {
-                let mut done: u16 = 0;
                 while !stop.load(Ordering::Relaxed) {
                     let answered = {
                         let Some(m) = &sc.ctrl else { return };
@@ -3253,8 +3323,8 @@ mod tests {
                         let mask = vq.num() - 1;
                         let mut d = vq.device();
                         let mut n = 0;
-                        while d.avail_idx() != done {
-                            let slot = d.avail_ring(done & mask);
+                        while d.avail_idx() != d.used_idx() {
+                            let slot = d.avail_ring(d.used_idx() & mask);
                             let mut descs = Vec::new();
                             let mut i = slot;
                             loop {
@@ -3276,7 +3346,6 @@ mod tests {
                             seen.lock().unwrap().push((class, cmd, params));
                             area.write::<u8>(descs[descs.len() - 1].0, ack);
                             d.use_slot(u32::from(slot), 1);
-                            done = done.wrapping_add(1);
                             n += 1;
                         }
                         n
@@ -3386,7 +3455,7 @@ mod tests {
         // Nobody answers the attach's own VQ_PAIRS_SET: it times out (5 s) and leaves the
         // state Reset, which the C's next vio_stop keeps for its count (refused); here the stop
         // sets Free before the count, so the first init already sends it.
-        VIO.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        attach_node(&parent, &dev, &va);
         let sc = core_of(&dev).expect("attached");
         assert_eq!(sc.q.len(), 2);
         assert_eq!(sc.ctl_index, 4);
@@ -3420,7 +3489,7 @@ mod tests {
         let _g = crate::net::if_::tests::setup();
         // The control queue does not exist: its allocation fails after both pair queues.
         let (t, parent, dev, va) = prepare(64, 2, QEMU, 1);
-        VIO.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        attach_node(&parent, &dev, &va);
         assert!(core_of(&dev).is_none());
         assert!(t.failed.load(Ordering::Relaxed));
         let gone: Vec<u16> = t
@@ -3447,7 +3516,7 @@ mod tests {
             .copy_from_slice(&2u16.to_le_bytes());
         t.maps.skip.store(16 + 3, Ordering::Relaxed);
         t.maps.fail.store(1, Ordering::Relaxed);
-        VIO.attach(Some(&parent), &dev, &Aux::Typed(&va));
+        attach_node(&parent, &dev, &va);
         assert!(core_of(&dev).is_none());
         assert!(t.failed.load(Ordering::Relaxed));
         assert_eq!(t.maps.creates.load(Ordering::Relaxed), 19);
@@ -3467,7 +3536,7 @@ mod tests {
     /// An attached vio (QEMU's features) and an mbuf of `len` bytes of `fill` from offset 0,
     /// in a cluster.
     fn cluster(len: usize, fill: impl Fn(usize) -> u8) -> MbufBox {
-        let mut m = m_clget_hdr(M_DONTWAIT, MCLBYTES as u32).expect("a cluster");
+        let mut m = m_clget_hdr(M_DONTWAIT, len.max(MCLBYTES) as u32).expect("a cluster");
         m.m_len().set(len as u32);
         m.m_pkthdr().len.set(len as i32);
         let d = m.data_mut().expect("writable");
