@@ -350,6 +350,11 @@ impl Printf for BsdPrintf {
     fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) {
         crate::kern::subr_prf::splassert_fail(wantipl, haveipl, func);
     }
+
+    /// `fault()`: the machine's (arm64: `panicstr` for the CPU's `ci_panicbuf`, `db_printf`).
+    fn fault(&self, args: core::fmt::Arguments<'_>) {
+        <crate::machine::Machine as crate::machine::Cpu>::fault(args);
+    }
 }
 
 /// The kernel's scheduler as `hal::sync::sleep`'s sleeps (`kernel::sched::KernelSleep`).

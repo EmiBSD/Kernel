@@ -45,18 +45,21 @@
 //! LZ: sys/dev/fdt/psci.rs@e8249449d905
 //!
 //! ## Deviations
-//! - `psci_flush_bp` takes the current CPU's `ci_flush_bp` cell as an argument instead of
-//!   reading `curcpu()->ci_flush_bp`: `ci_flush_bp` is a member of `bsd`'s arm64 `struct
-//!   cpu_info` (N7.2c's); arm64's `cpu.rs`'s `cpu_flush_bp_psci` passes it.
+//! - `psci_flush_bp` returns its decision (whether the firmware's workaround is needed; the
+//!   flush made now when it is) instead of writing `curcpu()->ci_flush_bp`: the choice is
+//!   the kernel's `cpu(4)`'s per-CPU byte (`kernel::dev::arm64::cpu::FlushBp`, N7.2c c2),
+//!   which its `cpu_flush_bp_psci` records.
 //! - The results are truncated to `i32`/`u32` as the C's return types do.
-//! - `psci_cpu_suspend` and `psci_system_suspend` (whose arguments are a resume entry point
-//!   and its context) are visible stubs: they report themselves once (`unported!`) and answer
-//!   `PSCI_NOT_SUPPORTED`. Neither has a caller (`bsd`'s `cpu_psci_idle_cycle` and
-//!   `cpu_suspend_primary` are reported unported, LZ's gaps); the entry point arrives with the
-//!   secondary start's typed one (N7.2c).
+//! - `psci_cpu_suspend` with an entry point and `psci_system_suspend` (whose arguments are a
+//!   resume entry point and its context) are visible stubs: they report themselves once
+//!   (`unported!`) and answer `PSCI_NOT_SUPPORTED`. Their callers are SUSPEND's and
+//!   `cpu_halt`'s powerdown, which stay unported (`kernel::dev::arm64::cpu`'s deviations,
+//!   U31.3). The idle loop's call, `psci_cpu_suspend(param, 0, 0)` of a standby state, is
+//!   [`psci_cpu_standby`] (N7.2c c2, U31.5): `hal::cpu::smccc::cpu_standby`, which refuses a
+//!   powerdown state in the firmware's own power-state format.
 //! - `psci_cpu_on` is [`psci_cpu_on_call`]: the conduit and the `CPU_ON` id, for the caller
-//!   that owns the entry point and the context (`bsd`'s `bootarg_mp_start`, an `unsafe fn`, with
-//!   `bsd`'s own `smc_call`/`hvc_call`), until N7.2c types the secondary start.
+//!   that owns the entry point and the context (`hal::cpu::start`, which makes the call with
+//!   its own entry and record; the kernel's `cpu(4)` passes them on).
 //! - A PSCI 0.1 node's ids reach the firmware only as `hal::cpu::smccc` classifies them: its
 //!   `system_off`, `system_reset` and `cpu_off`, recorded at its attach; every other call is
 //!   a fast call of the Arm architecture or of PSCI (stricter than the C's `smccc()`, which
@@ -92,7 +95,6 @@
 //!   `PSCI_SC`, so the tests run the C's decisions on a softc of their own; the attach line is
 //!   [`PsciLine`], printed whole.
 
-use core::cell::Cell;
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -284,16 +286,25 @@ impl Psci {
         self.smccc_version.load(Ordering::Relaxed) >= 0x10001 && self.arch_features(id) == 0
     }
 
-    /// `psci_flush_bp`'s decision for one CPU: the workaround when implemented and needed
-    /// (and the flush now), else nothing.
-    fn flush_bp(&self, ci_flush_bp: &Cell<Option<fn()>>) {
+    /// `psci_flush_bp`'s decision for one CPU: true, and the flush now, when the workaround
+    /// is implemented and needed (`ci_flush_bp = psci_flush_bp_smccc_arch_workaround_1`);
+    /// false otherwise (`psci_flush_bp_none`).
+    fn flush_bp(&self) -> bool {
         if self.needs(SMCCC_ARCH_WORKAROUND_1) {
             // Workaround implemented and needed.
-            ci_flush_bp.set(Some(psci_flush_bp_smccc_arch_workaround_1));
             self.workaround_1();
+            true
         } else {
             // Workaround isn't implemented or isn't needed.
-            ci_flush_bp.set(Some(psci_flush_bp_none));
+            false
+        }
+    }
+
+    /// The conduit and `sc_cpu_suspend`, `None` without either.
+    fn cpu_suspend_call(&self) -> Option<(Conduit, u32)> {
+        match (self.conduit, self.cpu_suspend) {
+            (Some(c), id) if id != 0 => Some((c, id)),
+            _ => None,
         }
     }
 
@@ -519,14 +530,12 @@ pub fn psci_flush_bp_smccc_arch_workaround_1() {
     }
 }
 
-/// `psci_flush_bp`: decide, once, what the current CPU's `ci_flush_bp` is, and flush now
-/// (`ci_flush_bp` is the cell of `curcpu()`; see the module's deviations).
-pub fn psci_flush_bp(ci_flush_bp: &Cell<Option<fn()>>) {
-    match psci_sc() {
-        Some(sc) => sc.flush_bp(ci_flush_bp),
-        // Workaround isn't implemented or isn't needed.
-        None => ci_flush_bp.set(Some(psci_flush_bp_none)),
-    }
+/// `psci_flush_bp`: decide, once for the running CPU, whether its branch predictor flush is
+/// the firmware's workaround (true, and the flush made now) or nothing (false); the caller
+/// records the choice (see the module's deviations).
+pub fn psci_flush_bp() -> bool {
+    // Without psci: the workaround isn't implemented.
+    psci_sc().is_some_and(Psci::flush_bp)
 }
 
 /// `smccc_enable_arch_workaround_2`: Spectre-V4's firmware workaround, when implemented and
@@ -581,13 +590,24 @@ pub fn psci_cpu_off() -> i32 {
 }
 
 /// What `psci_cpu_on` would call: the conduit and `CPU_ON`'s id, `None` without either (the
-/// C's `PSCI_NOT_SUPPORTED`). For `bsd`'s secondary start, which owns the entry point and the
-/// context (the module's deviations).
+/// C's `PSCI_NOT_SUPPORTED`). For the secondary start (`hal::cpu::start`, through the kernel's
+/// `cpu(4)`), which owns the entry point and the context (the module's deviations).
 pub fn psci_cpu_on_call() -> Option<(Conduit, u32)> {
     psci_sc().and_then(Psci::cpu_on_call)
 }
 
-/// `psci_cpu_suspend`: a visible stub (the module's deviations).
+/// `psci_cpu_suspend(power_state, 0, 0)` of a standby state (`cpu_psci_idle_cycle`): the
+/// running CPU waits in `power_state` and returns here when it wakes; the firmware's status,
+/// `PSCI_NOT_SUPPORTED` without a conduit or a `CPU_SUSPEND` id, or when `hal` refuses the
+/// state (a powerdown state in the firmware's format, which needs an entry point).
+pub fn psci_cpu_standby(power_state: u32) -> i32 {
+    psci_sc()
+        .and_then(Psci::cpu_suspend_call)
+        .and_then(|(c, id)| smccc::cpu_standby(c, id, power_state).ok())
+        .map_or(PSCI_NOT_SUPPORTED, |r| r as i32)
+}
+
+/// `psci_cpu_suspend` with a resume entry point: a visible stub (the module's deviations).
 pub fn psci_cpu_suspend(_power_state: u64) -> i32 {
     let _ = unported!("psci_cpu_suspend (a resume entry point: N7.2c)");
     PSCI_NOT_SUPPORTED
@@ -613,7 +633,7 @@ pub fn psci_method() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::cell::RefCell;
+    use core::cell::{Cell, RefCell};
     use std::format;
     use std::vec::Vec;
 
@@ -764,21 +784,16 @@ mod tests {
     fn the_flush_follows_the_smccc_version_and_the_arch_features() {
         smccc::set_firmware(Some(firmware));
         let sc = softc(b"arm,psci-1.0\0", Some(b"smc\0"), false);
-        let cell: Cell<Option<fn()>> = Cell::new(None);
-        let is = |f: fn()| cell.get().is_some_and(|g| core::ptr::fn_addr_eq(g, f));
-
         // SMCCC below 1.1: no question asked, nothing to do.
         sc.smccc_version.store(0x1_0000, Ordering::Relaxed);
         let _ = seen();
-        sc.flush_bp(&cell);
-        assert!(is(psci_flush_bp_none));
+        assert!(!sc.flush_bp());
         assert!(seen().is_empty());
 
         // 1.1, the workaround not needed (features nonzero): asked once, nothing called.
         sc.smccc_version.store(0x1_0001, Ordering::Relaxed);
         ANSWERS.with(|a| a.set((0, 1, 0)));
-        sc.flush_bp(&cell);
-        assert!(is(psci_flush_bp_none));
+        assert!(!sc.flush_bp());
         assert_eq!(
             seen(),
             [(
@@ -792,8 +807,7 @@ mod tests {
 
         // 1.1 and needed (features 0): asked, then the flush itself.
         ANSWERS.with(|a| a.set((0, 0, 0)));
-        sc.flush_bp(&cell);
-        assert!(is(psci_flush_bp_smccc_arch_workaround_1));
+        assert!(sc.flush_bp());
         assert_eq!(
             seen(),
             [
@@ -901,16 +915,12 @@ mod tests {
         assert_eq!(psci_cpu_off(), PSCI_NOT_SUPPORTED);
         assert_eq!(psci_system_suspend(), PSCI_NOT_SUPPORTED);
         assert_eq!(psci_cpu_suspend(0), PSCI_NOT_SUPPORTED);
+        assert_eq!(psci_cpu_standby(1), PSCI_NOT_SUPPORTED);
         assert_eq!(smccc(SMCCC_VERSION, 0, 0, 0), PSCI_NOT_SUPPORTED);
         assert_eq!(psci_can_suspend(), 0);
         assert_eq!(psci_method(), PSCI_METHOD_NONE);
         assert_eq!(smccc_needs_arch_workaround_3(), 0);
-        let cell: Cell<Option<fn()>> = Cell::new(None);
-        psci_flush_bp(&cell);
-        assert!(
-            cell.get()
-                .is_some_and(|f| core::ptr::fn_addr_eq(f, psci_flush_bp_none as fn()))
-        );
+        assert!(!psci_flush_bp());
     }
 }
 /* </TESTS> */

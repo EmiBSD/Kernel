@@ -69,6 +69,10 @@ use crate::dev::mmio::{Mmio, Untyped};
 use crate::mem::kmbuf::{KmBuf, PageKind};
 use crate::sync::slot::ReadMostly;
 
+/// The size of the stack a secondary CPU starts on (`USPACE`, the C's `km_alloc(USPACE, ..)`):
+/// what the caller allocates for [`ApStart::stack`].
+pub const STACK: usize = machine::STACK_MIN;
+
 /// The function a started CPU runs on its own stack, with interrupts masked, its core
 /// installed (`curcpu()`) and the kernel's vector table: the caller's `cpu_init_secondary`.
 pub type ApMain = fn(&'static CpuCore) -> !;
@@ -211,6 +215,24 @@ pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(
         drop(old);
     }
     r
+}
+
+/// `__asm volatile("dsb sy; sev")`: the caller's stores (a `CPUF_*` flag) complete, then
+/// every CPU waiting in [`event_wait`] wakes (the handshake of `cpu_boot_secondary` and
+/// `cpu_init_secondary`).
+pub fn event_publish() {
+    machine::dsb_sy(true);
+}
+
+/// `__asm volatile("wfe")`: waits for an event ([`event_publish`]) or an interrupt; it may
+/// also return at once, so the caller re-reads its flag in a loop.
+pub fn event_wait() {
+    machine::wfe();
+}
+
+/// `__asm volatile("dsb sy")`: the caller's stores complete before anything after it.
+pub fn barrier() {
+    machine::dsb_sy(false);
 }
 
 /// Whether `core` is claimed (started, or being started): `set_current` refuses to install

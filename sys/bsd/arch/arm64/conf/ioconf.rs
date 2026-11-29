@@ -73,7 +73,6 @@
 use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::acpi_machdep::ACPI_FDT_CA;
-use crate::arch::arm64::arm64::cpu::{CPU_CA, CPU_CD};
 use crate::arch::arm64::dev::acpiiort::{ACPIIORT_CA, ACPIIORT_CD};
 use crate::arch::arm64::dev::acpipci::{ACPIPCI_CA, ACPIPCI_CD};
 use crate::arch::arm64::dev::smmu::SMMU_CD;
@@ -167,6 +166,7 @@ use crate::sys::device::{
 use kernel::dev::arm64::agintc::{AGINTC_CA, AGINTCMSI_CA};
 use kernel::dev::arm64::agtimer::AGTIMER;
 use kernel::dev::arm64::ampintc::{AMPINTC_CA, AMPINTCMSI_CA};
+use kernel::dev::arm64::cpu::CpuDriver;
 use kernel::dev::arm64::efi_machdep::EFI;
 use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
@@ -206,6 +206,15 @@ pub static PLRTC_CD: Cfdriver = Cfdriver::new(b"plrtc", DV_DULL, 0);
 /// (`kernel::dev::arm64::agtimer::AGTIMER`, the row's `Cfdata::native`, N7.2b2b). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static AGTIMER_CD: Cfdriver = Cfdriver::new(b"agtimer", DV_DULL, 0);
+
+/// `cpu_cd`: the name `cfdata[19]` and `cfdata[76]` print in UKC's listings; the driver is the
+/// kernel's (`kernel::dev::arm64::cpu::CpuDriver`, the rows' `Cfdata::native`, N7.2c c2).
+/// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static CPU_CD: Cfdriver = Cfdriver::new(b"cpu", DV_DULL, 0);
+
+/// The kernel's `cpu(4)` over `bsd`'s glue (its `struct cpu_info` and scheduler state):
+/// scaffolding until N8/N9 (docs/SCAFFOLDING.md).
+static CPU: CpuDriver<crate::kern::proc_glue::BsdProcGlue> = CpuDriver::new();
 
 /// `psci_cd`: the name `cfdata[29]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::fdt::psci::PSCI`, the row's `Cfdata::native`, N7.2b2a). Scaffolding
@@ -630,9 +639,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     ),
-    // 19: cpu0 at mainbus?
+    // 19: cpu0 at mainbus? (the kernel's driver, N7.2c c2)
     Cfdata::new(
-        &CPU_CA,
+        &CFATTACH_NATIVE,
         &CPU_CD,
         0,
         FSTATE_NOTFOUND,
@@ -641,7 +650,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_MAINBUS,
         0,
         0,
-    ),
+    )
+    .native(&CPU),
     // 20: xhci* at pci?
     Cfdata::new(
         &XHCI_PCI_CA,
@@ -1289,9 +1299,20 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     ),
     // 75: sdmmc* at sdhc? (M16a)
     Cfdata::new(&SDMMC_CA, &SDMMC_CD, 0, FSTATE_STAR, &[], 0, PV_SDHC, 0, 0),
-    // 76: cpu* at mainbus? (GENERIC.MP)
+    // 76: cpu* at mainbus? (GENERIC.MP; the kernel's driver, N7.2c c2)
     #[cfg(feature = "multiprocessor")]
-    Cfdata::new(&CPU_CA, &CPU_CD, 1, FSTATE_STAR, &[], 0, PV_MAINBUS, 0, 1),
+    Cfdata::new(
+        &CFATTACH_NATIVE,
+        &CPU_CD,
+        1,
+        FSTATE_STAR,
+        &[],
+        0,
+        PV_MAINBUS,
+        0,
+        1,
+    )
+    .native(&CPU),
     // The free slots.
     Cfdata::free(),
     Cfdata::free(),

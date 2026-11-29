@@ -66,13 +66,11 @@
 use core::arch::asm;
 use core::cell::{Cell, UnsafeCell};
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
-use crate::arch::arm64::arm64::cpu::OppTable;
 use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::pcb::Pcb;
 
-use crate::sys::device::Device;
 use crate::sys::proc::Proc;
 use crate::sys::sched::SchedstatePercpu;
 use crate::sys::sysctl::{CTLTYPE_INT, CTLTYPE_QUAD, CTLTYPE_STRING};
@@ -187,43 +185,35 @@ impl<T> CiPtr<T> {
 /// [`CpuCore`], first (`#[repr(C)]`, asserted below), so `TPIDR_EL1` names both the
 /// `cpu_info` and its core (`hal::cpu`, N4.5a).
 ///
-/// Who touches what (`MULTIPROCESSOR`): the identity fields (`ci_dev`, `ci_cpuid`,
-/// `ci_mpidr`, `ci_node`, `ci_self`, `ci_el1_stkend`, `ci_ttbr1`, the topology) are written by
-/// the boot CPU in `cpu_attach`/`cpu_start_secondary` before the CPU is started, which
-/// publishes them (`hal::cpu::start`'s firmware call or spin-table release, with the
-/// barriers the record's write-back makes); they are read-only afterwards.
-/// `ci_randseed` is written by `cpu_boot_secondary_processors` before `CPUF_GO`. The fields
-/// other CPUs read or write while the CPU runs are atomics: `ci_flags` (the `CPUF_*`
-/// handshake), the core's, `ci_curpm` (`pmap_rollover_asid`, under `pmap_asid_mtx`),
-/// `ci_next`, `ci_opp_idx`/`ci_opp_max` (`cpu_opp_setperf` and the cooling device) and
-/// `ci_ddb_paused`. Everything else (the PSCI idle statistics, the panic buffer; `ci_cpl`,
-/// `ci_ipending` and `ci_idepth`, the core's since N4.5c) belongs to the CPU itself.
+/// N7.2c c2: the members only `cpu.c` names (`ci_dev`, `ci_node`, `ci_flags`, the PSCI
+/// idle state, the operating points, `ci_capacity`, `ci_cputype`, `ci_flush_bp`,
+/// `ci_serror`, `ci_trampoline_vectors`) are the kernel's `cpu(4)` record
+/// (`kernel::dev::arm64::cpu`, a `PerCpu` of atomics), and the start's (`ci_self`,
+/// `ci_ttbr1`, `ci_el1_stkend`, `ci_mpidr`, `ci_midr`) `hal`'s (`hal::cpu::start`'s record,
+/// the core's `hwid` and `midr`); what other files read stays here until N9.
+///
+/// Who touches what (`MULTIPROCESSOR`): `ci_cpuid` is written by the kernel's `cpu_attach`
+/// (through `ProcGlue::cpu_info_alloc`) before the CPU is started, which publishes it
+/// (`hal::cpu::start`'s firmware call or spin-table release); read-only afterwards. The
+/// boot CPU's `ci_randseed` is written by `main`. The fields other CPUs read or write while
+/// the CPU runs are atomics: the core's, `ci_curpm` (`pmap_rollover_asid`, under
+/// `pmap_asid_mtx`), `ci_next` and `ci_ddb_paused`. Everything else (the panic buffer;
+/// `ci_cpl`, `ci_ipending` and `ci_idepth`, the core's since N4.5c) belongs to the CPU
+/// itself.
 #[repr(C)]
 pub struct CpuInfo {
     /// The members of `hal::cpu`: `ci_curproc`, `ci_curpcb`, `ci_want_resched`,
     /// `ci_mutex_level`, the CPU's number. First: the assembly reaches them by the core's
     /// offsets.
     pub core: CpuCore,
-    /// Device corresponding to this CPU.
-    pub ci_dev: Cell<*const Device>,
     /// The next CPU (`cpu_info_list`).
     pub ci_next: CiPtr<CpuInfo>,
     /// Scheduler state.
     pub ci_schedstate: SchedstatePercpu,
     /// `ci_cpuid`.
     pub ci_cpuid: Cell<u32>,
-    /// `ci_mpidr`.
-    pub ci_mpidr: Cell<u64>,
-    /// `ci_midr`.
-    pub ci_midr: Cell<u64>,
     /// `ci_acpi_proc_id`.
     pub ci_acpi_proc_id: Cell<u32>,
-    /// `ci_node`: the device tree node.
-    pub ci_node: Cell<i32>,
-    /// This structure's own address.
-    pub ci_self: Cell<*const CpuInfo>,
-    /// `ci_cputype` (`__HAVE_CPU_TOPOLOGY`): `CPUTYP_*`, set by `cpu_classify`.
-    pub ci_cputype: Cell<u32>,
     /// `ci_smt_id`.
     pub ci_smt_id: Cell<u32>,
     /// `ci_core_id`.
@@ -236,42 +226,10 @@ pub struct CpuInfo {
     pub ci_randseed: Cell<u32>,
     /// `ci_ctrl`: The CPU control register.
     pub ci_ctrl: Cell<u32>,
-    /// `ci_trampoline_vectors`: the EL0 vector table (`cpu.rs`, `TrampolineVectors`).
-    pub ci_trampoline_vectors: Cell<u64>,
 
-    /// `ci_flush_bp`: the branch predictor flush, if the CPU needs one.
-    pub ci_flush_bp: Cell<Option<fn()>>,
-    /// `ci_serror`: the system error handler, if the CPU has one.
-    pub ci_serror: Cell<Option<fn()>>,
-    /// `ci_ttbr1`.
-    pub ci_ttbr1: Cell<u64>,
-    /// `ci_el1_stkend`.
-    pub ci_el1_stkend: Cell<usize>,
-    /// `ci_psci_idle_latency`.
-    pub ci_psci_idle_latency: Cell<u32>,
-    /// `ci_psci_idle_param`.
-    pub ci_psci_idle_param: Cell<u32>,
-    /// `ci_psci_suspend_param`.
-    pub ci_psci_suspend_param: Cell<u32>,
-    /// `ci_opp_table`: the operating points (`cpu.rs`, `cpu_opp_init`).
-    pub ci_opp_table: Cell<*const OppTable>,
-    /// `ci_opp_idx` (volatile).
-    pub ci_opp_idx: AtomicI32,
-    /// `ci_opp_max` (volatile).
-    pub ci_opp_max: AtomicI32,
-    /// `ci_cpu_supply`: the regulator's phandle.
-    pub ci_cpu_supply: Cell<u32>,
-    /// `ci_capacity`.
-    pub ci_capacity: Cell<u64>,
-    /// `ci_prev_sleep`.
-    pub ci_prev_sleep: Cell<u64>,
-    /// `ci_last_itime`.
-    pub ci_last_itime: Cell<u64>,
     // MULTIPROCESSOR: ci_srp_hazards (srp(9), not ported), ci_xcall (NXCALL is 0 on
     // arm64: only psp(4) needs xcall), ci_uvm (__HAVE_UVM_PERCPU, uvm_pmemrange's per-CPU
     // cache, M11a phase 2).
-    /// \[a\] `CPUF_*`.
-    pub ci_flags: AtomicU32,
     /// `CI_DDB_*` (volatile).
     pub ci_ddb_paused: AtomicI32,
     // ci_gmon, ci_gmonclock: GPROF.
@@ -290,39 +248,17 @@ impl CpuInfo {
     pub const fn new() -> Self {
         Self {
             core: CpuCore::new(),
-            ci_dev: Cell::new(ptr::null()),
             ci_next: CiPtr::null(),
             ci_schedstate: SchedstatePercpu::new(),
             ci_cpuid: Cell::new(0),
-            ci_mpidr: Cell::new(0),
-            ci_midr: Cell::new(0),
             ci_acpi_proc_id: Cell::new(0),
-            ci_node: Cell::new(0),
-            ci_self: Cell::new(ptr::null()),
-            ci_cputype: Cell::new(0),
             ci_smt_id: Cell::new(0),
             ci_core_id: Cell::new(0),
             ci_pkg_id: Cell::new(0),
             ci_curpm: CiPtr::null(),
             ci_randseed: Cell::new(0),
             ci_ctrl: Cell::new(0),
-            ci_trampoline_vectors: Cell::new(0),
 
-            ci_flush_bp: Cell::new(None),
-            ci_serror: Cell::new(None),
-            ci_ttbr1: Cell::new(0),
-            ci_el1_stkend: Cell::new(0),
-            ci_psci_idle_latency: Cell::new(0),
-            ci_psci_idle_param: Cell::new(0),
-            ci_psci_suspend_param: Cell::new(0),
-            ci_opp_table: Cell::new(ptr::null()),
-            ci_opp_idx: AtomicI32::new(0),
-            ci_opp_max: AtomicI32::new(0),
-            ci_cpu_supply: Cell::new(0),
-            ci_capacity: Cell::new(0),
-            ci_prev_sleep: Cell::new(0),
-            ci_last_itime: Cell::new(0),
-            ci_flags: AtomicU32::new(0),
             ci_ddb_paused: AtomicI32::new(0),
 
             ci_panicbuf: UnsafeCell::new([0; 512]),
@@ -365,7 +301,8 @@ pub const CI_DDB_ENTERDDB: i32 = 3;
 /// `CI_DDB_INDDB`.
 pub const CI_DDB_INDDB: i32 = 4;
 
-/// `CPUF_PRIMARY`.
+/// `CPUF_PRIMARY` (the flags are the kernel's `cpu(4)` record's; the values stay here for
+/// `bsd`'s readers of `<machine/cpu.h>`).
 pub const CPUF_PRIMARY: u32 = 1 << 0;
 /// `CPUF_AP`.
 pub const CPUF_AP: u32 = 1 << 1;
@@ -470,26 +407,24 @@ pub fn cpu_is_primary(ci: &CpuInfo) -> bool {
     ptr::eq(ci, cpu_info_primary())
 }
 
-/// `CPU_IS_RUNNING(ci)`: `ci_flags & CPUF_RUNNING` with `MULTIPROCESSOR`, always true
-/// without.
+/// `CPU_IS_RUNNING(ci)`: `ci_flags & CPUF_RUNNING` (the kernel's `cpu(4)` record's) with
+/// `MULTIPROCESSOR`, always true without.
 pub fn cpu_is_running(ci: &CpuInfo) -> bool {
     if cfg!(feature = "multiprocessor") {
-        ci.ci_flags.load(Ordering::Relaxed) & CPUF_RUNNING != 0
+        kernel::dev::arm64::cpu::is_running(ci.ci_cpuid.get() as usize)
     } else {
         true
     }
 }
 
-/// `CPU_INFO_UNIT(ci)`: `ci_dev ? ci_dev->dv_unit : 0` with `MULTIPROCESSOR`, 0 without.
+/// `CPU_INFO_UNIT(ci)`: `ci_dev ? ci_dev->dv_unit : 0` with `MULTIPROCESSOR`, 0 without:
+/// `ci_cpuid`, which `cpu_attach` sets to the device's unit (0 before its attach, as a null
+/// `ci_dev`).
 pub fn cpu_info_unit(ci: &CpuInfo) -> u32 {
     if !cfg!(feature = "multiprocessor") {
         return 0;
     }
-    // SAFETY: `cpu_attach` points `ci_dev` at the CPU's device, which is never detached.
-    match unsafe { ci.ci_dev.get().as_ref() } {
-        Some(dev) => dev.dv_unit.get() as u32,
-        None => 0,
-    }
+    ci.ci_cpuid.get()
 }
 
 /// `CPU_BUSY_CYCLE()`: `yield`.

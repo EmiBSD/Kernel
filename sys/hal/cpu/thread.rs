@@ -845,6 +845,19 @@ pub fn child_return_of<T: ThreadLayout>(t: &T) -> Option<crate::syscall::ChildRe
     crate::arch::current::switch::child_return_of(slot_of(t))
 }
 
+/// The clean slate of a CPU that hatches (`cpu_init_secondary`: `ci_curproc = NULL`,
+/// `ci_curpcb = NULL`): no thread and no pcb on the running CPU. Panics while the running
+/// CPU runs a thread (`curproc` set), as [`set_current_static`] for a thread another CPU
+/// runs: only a CPU with nothing on it yet is cleared.
+pub fn clear_current<T: ThreadLayout>() {
+    set_current_static::<T>(None);
+    // The machine's `clear_current_pcb` (E5's writer, which refuses a CPU running a thread).
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    crate::arch::current::switch::clear_current_pcb();
+    #[cfg(not(target_os = "none"))]
+    crate::cpu::curcpu().set_curpcb(core::ptr::null());
+}
+
 /// The frames of a thread that has never run and starts with `start` and `arg` (a secondary
 /// CPU's idle thread, `cpu_init_secondary`), under the scheduler's hold `h` (E4); panics for
 /// a thread whose context lives or is dead (E6).

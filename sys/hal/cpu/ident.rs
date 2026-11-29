@@ -34,8 +34,13 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The identification of the executing CPU, as far as `hal`'s own machine code depends on
-//! it: `cpu.c`'s choice of the CVE-2025-10263 workaround (`cpu_mitigate_cve_2025_10263`),
+//! The identification of the executing CPU: its identification registers as one snapshot
+//! ([`read`]), its caches' geometry ([`read_ccsidr`]), `RNDR` ([`rndr`]), the control
+//! registers `cpu_init` sets on it ([`cpu_init`], each feature only when this CPU has it), the
+//! Spectre-BHB table its returns to user mode install ([`set_bhb_mitigation`]) and the
+//! `AT_HWCAP` bits ([`hwcap`]), for the kernel's `cpu(4)` (`kernel::dev::arm64::cpu`, N7.2c
+//! c2); and, as far as `hal`'s own machine code depends on the identification,
+//! `cpu.c`'s choice of the CVE-2025-10263 workaround (`cpu_mitigate_cve_2025_10263`),
 //! which decides whether every broadcast TLB invalidation of the pmap is issued twice. The
 //! list of affected processors and the rule that turns each CPU's identification into the
 //! machine's setting are here, host-tested; the setting itself is the pmap's
@@ -90,8 +95,19 @@
 //!   repeat, before any identification), `NotNeeded` (1) and `Needed` (2); an unlisted CPU
 //!   raises 0 to 1, a listed one anything to 2, and nothing lowers the flag.
 //! - `cpu.c`'s `CPU_IMPL_*`, `CPU_PART_*` and `CPU_IMPL`/`CPU_PART`/`CPU_VAR`/`CPU_REV` the
-//!   list needs are written here under LZ's names (`bsd`'s `cpu.rs` keeps its own whole table
-//!   for the identification lines until cpu.c moves, N7.2c c2).
+//!   list needs are written here under LZ's names (the kernel's `cpu(4)` keeps its own whole
+//!   table for the identification lines).
+//! - N7.2c c2: LZ's `cpu.rs` read every identification and control register itself
+//!   (`READ_SPECIALREG`/`WRITE_SPECIALREG` over `unsafe` blocks, a dozen `asm!` of its own).
+//!   The kernel's driver, which holds no `unsafe`, reads them here: [`read`] is the thirteen
+//!   registers `cpu_identify` and `cpu_attach` read, as one value ([`IdRegs`]); the C's three
+//!   `cpu_init` decisions that read the kernel's views (pointer authentication, BTI, SVE) are
+//!   its [`Enable`] argument, every other bit `hal` decides from the running CPU's own
+//!   registers, and a wanted feature the running CPU lacks is not set (P79: no caller can
+//!   set a reserved bit). The Spectre-BHB choice moves here from `arch/arm64/exception.rs`
+//!   ([`BhbMitigation`], host-compiled), whose `set_bhb_mitigation` stays the machine's. The
+//!   `AT_HWCAP` bits are arm64's `<machine/elf.h>` ([`hwcap`]), which the host compiles too,
+//!   as `hal::cpu::timer` re-exports `<machine/timetc.h>`.
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -168,6 +184,151 @@ use part::{
     CORTEX_X925, KRYO400_GOLD, KRYO400_SILVER, NEOVERSE_N1, NEOVERSE_N2, NEOVERSE_V1, NEOVERSE_V2,
     NEOVERSE_V3, NEOVERSE_V3AE, OLYMPUS,
 };
+
+/// The running CPU's identification registers, read at once ([`read`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdRegs {
+    /// `MIDR_EL1`: the implementer, variant, part and revision.
+    pub midr: u64,
+    /// `MPIDR_EL1`: the affinity, the CPU's id in the firmware's tables.
+    pub mpidr: u64,
+    /// `CTR_EL0`: the cache type.
+    pub ctr: u64,
+    /// `CLIDR_EL1`: the cache levels.
+    pub clidr: u64,
+    /// `ID_AA64ISAR0_EL1`.
+    pub isar0: u64,
+    /// `ID_AA64ISAR1_EL1`.
+    pub isar1: u64,
+    /// `ID_AA64ISAR2_EL1`.
+    pub isar2: u64,
+    /// `ID_AA64MMFR0_EL1`.
+    pub mmfr0: u64,
+    /// `ID_AA64MMFR1_EL1`.
+    pub mmfr1: u64,
+    /// `ID_AA64MMFR2_EL1`.
+    pub mmfr2: u64,
+    /// `ID_AA64PFR0_EL1`.
+    pub pfr0: u64,
+    /// `ID_AA64PFR1_EL1`.
+    pub pfr1: u64,
+    /// `ID_AA64ZFR0_EL1` (zero without SVE).
+    pub zfr0: u64,
+}
+
+impl IdRegs {
+    /// Every register zero.
+    pub const ZERO: Self = Self {
+        midr: 0,
+        mpidr: 0,
+        ctr: 0,
+        clidr: 0,
+        isar0: 0,
+        isar1: 0,
+        isar2: 0,
+        mmfr0: 0,
+        mmfr1: 0,
+        mmfr2: 0,
+        pfr0: 0,
+        pfr1: 0,
+        zfr0: 0,
+    };
+}
+
+/// `cpu_init`'s three decisions that the C takes from the kernel's views of the boot CPU's
+/// registers (`cpu_id_aa64isar1`/`isar2`, `pfr1`, `pfr0`, after `cpu_attach`'s masks: the
+/// Lenovo X13s's pointer authentication is off there, `cpu.c:1748`): what the kernel wants
+/// switched on. `hal` switches each on only where the running CPU has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Enable {
+    /// Pointer authentication's keys (`SCTLR_EnIA`, `EnDA`, `EnIB`, `EnDB`).
+    pub pauth: bool,
+    /// BTI's strict `PACIxSP` (`SCTLR_BT0`, `BT1`).
+    pub bti: bool,
+    /// SVE's default vector length (`ZCR_EL1`).
+    pub sve: bool,
+}
+
+/// The Spectre-BHB mitigation `cpu_mitigate_spectre_bhb` chooses for a CPU: one of the
+/// trampoline tables of arm64's `trampoline.S` (`trampoline_vectors_*`), numbered in its
+/// order (the table's offset is the number times the table's size, `arch/arm64/exception.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BhbMitigation {
+    /// `trampoline_vectors_none`: nothing (not vulnerable, or `ECBHB`, `CSV2_HCXT`).
+    None = 0,
+    /// `trampoline_vectors_loop_8`: Cortex-A57, A72.
+    Loop8 = 1,
+    /// `trampoline_vectors_loop_11`: Ampere-1 AC03.
+    Loop11 = 2,
+    /// `trampoline_vectors_loop_24`: Cortex-A76, A76AE, A77, Neoverse N1.
+    Loop24 = 3,
+    /// `trampoline_vectors_loop_32`: Cortex-A78 and its siblings, X1, X2, A710, Neoverse
+    /// N2, V1.
+    Loop32 = 4,
+    /// `trampoline_vectors_loop_132`: Cortex-X3, X4, X925, Neoverse V2, V3, V3AE.
+    Loop132 = 5,
+    /// `trampoline_vectors_psci_hvc`: the firmware's `SMCCC_ARCH_WORKAROUND_3` through `hvc`.
+    PsciHvc = 6,
+    /// `trampoline_vectors_psci_smc`: the same through `smc`.
+    PsciSmc = 7,
+    /// `trampoline_vectors_clrbhb`: the `clrbhb` instruction.
+    Clrbhb = 8,
+}
+
+/// A second [`cpu_init`] on a CPU: refused before any register is touched (the first call on
+/// each CPU precedes every user thread on it; a later one could find a user pmap loaded or a
+/// thread's FP state live, which its writes would break).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitRefused;
+
+/// What `cpu_init` writes on a CPU: the `SCTLR_EL1` bits to clear and to set, and whether DIT
+/// and SVE's vector length are set ([`init_plan`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InitPlan {
+    /// `SCTLR_SPAN` when the CPU has PAN.
+    pub sctlr_clear: u64,
+    /// `SCTLR_EPAN` (EPAN), the four pointer authentication enables, `SCTLR_BT0`/`BT1`.
+    pub sctlr_set: u64,
+    /// `msr dit, #1`.
+    pub dit: bool,
+    /// `ZCR_EL1`'s default vector length.
+    pub sve: bool,
+}
+
+/// `cpu_init`'s choices for the CPU whose registers are `id`, under the kernel's `want`
+/// (P79): PAN and EPAN, and DIT, from `id` alone (`cpu.c:1812-1821`); pointer authentication,
+/// BTI and SVE only when wanted (the C's test of the kernel's views, `cpu.c:1822-1856`) **and**
+/// present in `id` (any of the three PAC algorithms, `BT`, `SVE`).
+pub fn init_plan(id: &IdRegs, want: Enable) -> InitPlan {
+    use armreg::{
+        ID_AA64ISAR1_APA_MASK, ID_AA64ISAR1_APA_PAC, ID_AA64ISAR1_API_MASK, ID_AA64ISAR1_API_PAC,
+        ID_AA64ISAR2_APA3_MASK, ID_AA64ISAR2_APA3_PAC, ID_AA64MMFR1_PAN_EPAN,
+        ID_AA64MMFR1_PAN_IMPL, ID_AA64MMFR1_PAN_MASK, ID_AA64PFR0_DIT_IMPL, ID_AA64PFR0_DIT_MASK,
+        ID_AA64PFR0_SVE_IMPL, ID_AA64PFR0_SVE_MASK, ID_AA64PFR1_BT_IMPL, ID_AA64PFR1_BT_MASK,
+        SCTLR_BT0, SCTLR_BT1, SCTLR_EPAN, SCTLR_EnDA, SCTLR_EnDB, SCTLR_EnIA, SCTLR_EnIB,
+        SCTLR_SPAN,
+    };
+    let mut p = InitPlan::default();
+    let pan = id.mmfr1 & ID_AA64MMFR1_PAN_MASK;
+    if pan >= ID_AA64MMFR1_PAN_IMPL {
+        p.sctlr_clear |= SCTLR_SPAN;
+        if pan >= ID_AA64MMFR1_PAN_EPAN {
+            p.sctlr_set |= SCTLR_EPAN;
+        }
+    }
+    let pauth = id.isar1 & ID_AA64ISAR1_APA_MASK >= ID_AA64ISAR1_APA_PAC
+        || id.isar1 & ID_AA64ISAR1_API_MASK >= ID_AA64ISAR1_API_PAC
+        || id.isar2 & ID_AA64ISAR2_APA3_MASK >= ID_AA64ISAR2_APA3_PAC;
+    if want.pauth && pauth {
+        p.sctlr_set |= SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB;
+    }
+    if want.bti && id.pfr1 & ID_AA64PFR1_BT_MASK >= ID_AA64PFR1_BT_IMPL {
+        p.sctlr_set |= SCTLR_BT0 | SCTLR_BT1;
+    }
+    p.dit = id.pfr0 & ID_AA64PFR0_DIT_MASK >= ID_AA64PFR0_DIT_IMPL;
+    p.sve = want.sve && id.pfr0 & ID_AA64PFR0_SVE_MASK >= ID_AA64PFR0_SVE_IMPL;
+    p
+}
 
 /// `REPEAT_TLBI`'s value before any CPU has identified: the repeat runs (the C's text before
 /// `codepatch_nop`).
@@ -271,6 +432,65 @@ pub const fn tlbi_repeat_needed(midr: u64) -> bool {
 pub fn settle_tlbi_repeat() {
     crate::arch::current::pmap::cpufunc::settle_tlbi_repeat();
 }
+
+/// [`settle_tlbi_repeat`] on the host: its pmap issues no invalidation, so nothing is settled.
+#[cfg(not(target_os = "none"))]
+pub fn settle_tlbi_repeat() {}
+
+/// The running CPU's identification registers (`READ_SPECIALREG` of `midr_el1`,
+/// `mpidr_el1`, `ctr_el0`, `clidr_el1` and the nine `id_aa64*`), at once.
+pub fn read() -> IdRegs {
+    crate::arch::current::ident::read()
+}
+
+/// `CCSIDR_EL1` of the running CPU's cache level `level` (0 for L1; `CSSELR_EL1`'s level is
+/// the level minus one), its instruction side when `instruction`: `cpu_identify`'s cache
+/// lines. The selection and the read are made with the interrupts masked.
+pub fn read_ccsidr(level: u32, instruction: bool) -> u64 {
+    crate::arch::current::ident::read_ccsidr(level, instruction)
+}
+
+/// `__builtin_arm_rndrrs()` (`reseeded`) or `__builtin_arm_rndr()`: a random number from the
+/// running CPU, `None` when the hardware has none to give now or the CPU has no `RNDR`
+/// (`hal` reads its `ID_AA64ISAR0` first).
+pub fn rndr(reseeded: bool) -> Option<u64> {
+    crate::arch::current::ident::rndr(reseeded)
+}
+
+/// `cpu_init()` on the running CPU, once per CPU (a second call is [`InitRefused`]): the user
+/// half's table and size (`TTBR0_EL1`, `TCR_EL1`'s `T0SZ` and `A1`) and a TLB flush; then
+/// [`init_plan`]'s bits (PAN and EPAN and DIT when this CPU has them; pointer
+/// authentication, BTI and SVE's default vector length when `want` asks for them and this
+/// CPU has them); the debug registers' reset state and the OS lock released.
+pub fn cpu_init(want: Enable) -> Result<(), InitRefused> {
+    crate::arch::current::ident::cpu_init(want)
+}
+
+/// `ci->ci_trampoline_vectors = (vaddr_t)trampoline_vectors_<m>`, the table the returns to
+/// user mode of the CPU whose core it is install (`cpu_mitigate_spectre_bhb`), and its read.
+#[cfg(target_os = "none")]
+pub use crate::arch::current::exception::{bhb_mitigation, set_bhb_mitigation};
+/// The host double's register file (tests), and the table choice recorded in the core.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::current::ident::{
+    HostIdRegs, bhb_mitigation, regs, set_bhb_mitigation, set_regs,
+};
+
+/// `<machine/armreg.h>`'s fields, arm64's, on the host.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::current::armreg;
+/// `<machine/elf.h>`'s bits, arm64's, on the host.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::current::elf as hwcap;
+/// `<machine/armreg.h>`'s fields (the `ID_AA64*` features, `CTR_EL0`, `CLIDR_EL1`,
+/// `CCSIDR_EL1`, `MPIDR_EL1`'s affinity) the kernel's `cpu(4)` decodes the registers with.
+#[cfg(target_os = "none")]
+pub use crate::arch::current::include::armreg;
+
+/// `<machine/elf.h>`'s `AT_HWCAP` and `AT_HWCAP2` bits (`HWCAP_*`, `HWCAP2_*`), which
+/// `cpu_identify_cleanup` computes from the identification registers.
+#[cfg(target_os = "none")]
+pub use crate::arch::current::include::elf as hwcap;
 /* </CODE> */
 
 /* <TESTS> */
@@ -428,6 +648,102 @@ mod tests {
         assert!(f.repeat());
         f.settle(A72);
         assert!(f.repeat());
+    }
+
+    /// The host double answers what the test thread set: the registers, the cache geometry
+    /// by level and side (none past level 7), `RNDR`; `cpu_init` records its `want`.
+    #[test]
+    fn the_host_registers_are_the_threads() {
+        let mut r = HostIdRegs::INIT;
+        r.id.midr = midr(CPU_IMPL_ARM, 0, CORTEX_A72, 3);
+        r.id.isar0 = 0x1234;
+        r.ccsidr[0] = [0x11, 0x22];
+        r.ccsidr[1] = [0x33, 0];
+        r.rndr = Some(0xfeed);
+        set_regs(r);
+        assert_eq!(read().midr, midr(CPU_IMPL_ARM, 0, CORTEX_A72, 3));
+        assert_eq!(read().isar0, 0x1234);
+        assert_eq!(read_ccsidr(0, false), 0x11);
+        assert_eq!(read_ccsidr(0, true), 0x22);
+        assert_eq!(read_ccsidr(1, false), 0x33);
+        assert_eq!(read_ccsidr(9, false), 0);
+        assert_eq!(rndr(true), Some(0xfeed));
+        assert_eq!(regs().enabled, None);
+        let want = Enable {
+            pauth: true,
+            bti: false,
+            sve: true,
+        };
+        assert_eq!(cpu_init(want), Ok(()));
+        assert_eq!(regs().enabled, Some(want));
+        // Once per CPU: a second call is refused and changes nothing.
+        assert_eq!(cpu_init(Enable::default()), Err(InitRefused));
+        assert_eq!(regs().enabled, Some(want));
+        set_regs(HostIdRegs::INIT);
+        assert_eq!(rndr(false), None);
+    }
+
+    /// P79: PAN, EPAN and DIT from the CPU's own registers; pointer authentication, BTI and
+    /// SVE only when wanted and present.
+    #[test]
+    fn cpu_init_sets_only_what_the_cpu_has_and_the_kernel_wants() {
+        use armreg::*;
+        let all = Enable {
+            pauth: true,
+            bti: true,
+            sve: true,
+        };
+        // A CPU without any of them: nothing, whatever is wanted.
+        assert_eq!(init_plan(&IdRegs::ZERO, all), InitPlan::default());
+        // Every feature present.
+        let id = IdRegs {
+            mmfr1: ID_AA64MMFR1_PAN_EPAN,
+            isar1: ID_AA64ISAR1_API_PAC,
+            pfr1: ID_AA64PFR1_BT_IMPL,
+            pfr0: ID_AA64PFR0_DIT_IMPL | ID_AA64PFR0_SVE_IMPL,
+            ..IdRegs::ZERO
+        };
+        let p = init_plan(&id, all);
+        assert_eq!(p.sctlr_clear, SCTLR_SPAN);
+        assert_eq!(
+            p.sctlr_set,
+            SCTLR_EPAN | SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB | SCTLR_BT0 | SCTLR_BT1
+        );
+        assert!(p.dit && p.sve);
+        // Not wanted (the Lenovo mask, no BTI or SVE in the views): PAN, EPAN, DIT stay.
+        let p = init_plan(&id, Enable::default());
+        assert_eq!((p.sctlr_clear, p.sctlr_set), (SCTLR_SPAN, SCTLR_EPAN));
+        assert!(p.dit && !p.sve);
+        // PAN without EPAN; pointer authentication by QARMA3 alone.
+        let id = IdRegs {
+            mmfr1: ID_AA64MMFR1_PAN_IMPL,
+            isar2: ID_AA64ISAR2_APA3_PAC,
+            ..IdRegs::ZERO
+        };
+        let p = init_plan(&id, all);
+        assert_eq!(p.sctlr_clear, SCTLR_SPAN);
+        assert_eq!(
+            p.sctlr_set,
+            SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB
+        );
+    }
+
+    /// A core's Spectre-BHB table reads back as set; none before.
+    #[test]
+    fn a_bhb_choice_reads_back() {
+        let core: &'static crate::cpu::CpuCore =
+            std::boxed::Box::leak(std::boxed::Box::new(crate::cpu::CpuCore::new()));
+        assert_eq!(bhb_mitigation(core), None);
+        for m in [
+            BhbMitigation::None,
+            BhbMitigation::Loop8,
+            BhbMitigation::Loop132,
+            BhbMitigation::PsciSmc,
+            BhbMitigation::Clrbhb,
+        ] {
+            set_bhb_mitigation(core, m);
+            assert_eq!(bhb_mitigation(core), Some(m));
+        }
     }
 }
 /* </TESTS> */

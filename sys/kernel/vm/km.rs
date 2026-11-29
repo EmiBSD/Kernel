@@ -1795,6 +1795,20 @@ fn dma_alloc_in(nommu: bool, sz: usize, kp: &KmemPaMode, wait: bool) -> Option<V
     Some(sva)
 }
 
+/// The self-check's window (feature `qemu`, `kernel::dev::arm64::cpu`): a page of
+/// `kernel_map` with nothing mapped (`km_alloc(PAGE_SIZE, &kv_any, &kp_none, &kd_waitok)`)
+/// that `hal` maps, through the token, to `old`'s page and on `remap` to `new`'s (two pages
+/// that live for ever, `KmBuf::leak_slice`); `None` when there is no space or `hal` refuses
+/// the pages. The window's space is never given back (a boot-time test, as LZ's).
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+pub fn tlb_window(
+    old: &'static [core::sync::atomic::AtomicU32],
+    new: &'static [core::sync::atomic::AtomicU32],
+) -> Option<hal::cpu::qemu::TlbWindow> {
+    let va = km_alloc(PAGE_SIZE, &KV_ANY, &KP_NONE, &KD_WAITOK)?;
+    hal::cpu::qemu::TlbWindow::new(token(), va, old, new)
+}
+
 /// `bus_space_map`'s body (`generic_space_map`, after `pmap_init`): the whole pages that hold
 /// `[pa, pa + size)` entered as device memory of type `cache` at kernel virtual space of the
 /// token's own, and the block as a value. The space is the next of the device window

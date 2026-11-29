@@ -37,7 +37,7 @@ there it called upward:
 - the seven methods of `TrapHandler` (`sys/hal/cpu/trap.rs:91-111`), which are the kernel's
   but are installed by `bsd` (`sys/bsd/kern/hal_bridges.rs:438`); the kernel itself calls one
   of them through `hal` to reach its own code (`sys/kernel/syscall.rs:474-479`);
-- `bsd`'s `CpuHooks`, interrupt dispatch and debugger; the kernel's thread start; the symbol
+- `bsd`'s interrupt dispatch and debugger (`CpuHooks` gone at N7.2c c2); the kernel's thread start; the symbol
   `pmap_setttb` of `bsd` (`sys/hal/arch/arm64/cpuswitch.S:74`).
 
 E1 removed two of the plan's fifteen upward entry points (the child's `ChildFn` and
@@ -653,7 +653,7 @@ functions over a table the kernel owns and `bsd` fills until N9 (`UserTraps`, a 
 | `SyscallFn` (to `abi`) | deleted: `entry` calls `abi` | gone at once |
 | `TrapHandler`: the user page fault, the signal, the exit, the credentials, the return work, the AST, the system call return | `kernel::trap`, called down by `entry` or by the kernel's own loop | the table `bsd` fills goes at N9 |
 | `TrapHandler`: the kernel-mode page fault | stays in `hal`, as `KernelFault` (a kernel-mode trap) | permanent |
-| `CpuHooks` (branch predictor flush, SError) | stays: `entry -> kernel -> hal -> bsd` on a trap from userland | N7 |
+| `CpuHooks` (branch predictor flush, SError) | gone (N7.2c c2): the flush is the kernel `cpu(4)`'s direct call, `entry -> kernel` | N7 (paid) |
 | The interrupt dispatch | stays: `entry -> hal -> bsd` on an interrupt from userland | N7.2a2/a3; the drivers' handlers are permanent |
 | The debugger, the thread start | unchanged: not the way in from userland | N9, permanent |
 | `pmap_setttb` (a symbol of `bsd` that `hal`'s context switch calls, `sys/hal/arch/arm64/cpuswitch.S:74`) | unchanged: the switch, not the door. It is the second external symbol on `hal-check` H8's list | with `bsd`'s arm64 glue, N7 to N9 |

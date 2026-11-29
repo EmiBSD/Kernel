@@ -55,7 +55,7 @@ return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave 
 `ChildFn` went with decision 56's E1); `SyscallFn` and the user half of `TrapHandler` are
 gone with them. What still goes up below `entry` is a registration made by `bsd`'s boot glue
 before `main()`, each with its date: the kernel's table of `bsd`'s trap glue
-(`kernel::trap::UserTraps`, N9), `bsd`'s `CpuHooks` and interrupt dispatch (N7), the
+(`kernel::trap::UserTraps`, N9), `bsd`'s interrupt dispatch (N7; `CpuHooks` gone at N7.2c c2), the
 registered interrupt handlers, the debugger, the thread start and the symbol `pmap_setttb`
 (`bsd`'s, N7-N9), plus the bridge implementations. This is the whole of it:
 

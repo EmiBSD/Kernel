@@ -169,7 +169,7 @@
 //!   the CPU halts, inside the dispatch that runs it.
 //! - `intr_send_ipi_func = agintc_send_ipi` -> the kernel's IPI slot (`intr_set_send_ipi`);
 //!   `db_enter()` and `cpu_halt()` of the IPI reasons -> `hal::cpu::trap::db_enter` and
-//!   `cpu_halt`.
+//!   the kernel's `cpu(4)`'s `cpu_halt` (N7.2c c2; through the `CpuHooks` bridge before).
 //! - `agintc_intr_barrier`'s `sched_barrier(ih->ih_ci)` -> the CPU to wait for
 //!   (`BarrierWait::Cpu`), which the core's `intr_barrier` waits for.
 //! - `ci_mpidr` of every CPU -> the softc's copy, read from `hal::cpu::CpuCore::hwid` at the
@@ -2183,7 +2183,7 @@ fn agintc_ipi_halt(sc: &AgintcSoftc, irq: &InIrq) -> i32 {
     icc::eoir1(irq, u64::from(sc.ipi_num.load(Ordering::Relaxed)));
     sc.setipl(IPL_NONE);
 
-    hal::cpu::trap::cpu_halt();
+    crate::dev::arm64::cpu::cpu_halt();
 
     sc.setipl(old);
     drop(psw);

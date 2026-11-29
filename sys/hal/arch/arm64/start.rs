@@ -320,9 +320,9 @@ pub(crate) fn start(
             cpu_dcache_wb_range(ptr::from_ref(&AP_PENDING).addr(), size_of::<u64>());
             // `*startvec = start`, through the caller's non-cacheable mapping of the page.
             release.write_at::<u64>(offset, entry);
-            // SAFETY: a barrier and an event: the release address's write completes, then the
-            // CPUs waiting in `wfe` (the spinning one) wake; no memory or register changes.
-            unsafe { asm!("dsb sy", "sev", options(nostack, preserves_flags)) };
+            // `dsb sy; sev`: the release address's write completes, then the CPUs waiting in
+            // `wfe` (the spinning one) wake.
+            dsb_sy(true);
             Ok(0)
         }
     }
@@ -343,6 +343,33 @@ extern "C" fn hal_ap_landing(core_word: usize) -> ! {
     }
     super::exception::install_vectors();
     main(core)
+}
+
+/// `dsb sy`, then `sev` when `event` (the C's `__asm volatile("dsb sy; sev")` and
+/// `__asm volatile("dsb sy")`, `hal::cpu::start`'s `event_publish` and `barrier`).
+pub(crate) fn dsb_sy(event: bool) {
+    // SAFETY: a full-system barrier (every memory access before it completes before any
+    // after it, which the compiler is told by leaving out `nomem`: it is a fence), then, when
+    // `event`, an event that wakes the CPUs waiting in `wfe`; neither changes a register,
+    // the stack or the flags (`cbz` reads `event` only).
+    unsafe {
+        asm!(
+            "dsb sy",
+            "cbz {e}, 1f",
+            "sev",
+            "1:",
+            e = in(reg) u64::from(event),
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// `wfe` (`hal::cpu::start`'s `event_wait`).
+pub(crate) fn wfe() {
+    // SAFETY: waits for an event or an interrupt (or returns at once if the event register
+    // is set, which it clears); no memory, register, stack or flag changes. It is not a
+    // fence: the caller's loop re-reads its flag with an acquire load.
+    unsafe { asm!("wfe", options(nomem, nostack, preserves_flags)) };
 }
 
 /// A CPU with nothing to run (its record names no registered core, or another CPU): waits

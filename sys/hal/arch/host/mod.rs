@@ -35,17 +35,28 @@
 //! (N3.1 commit 8b). The two pmap layouts (`pmap/layout.rs`, pure constants) are compiled
 //! with them.
 
+/// arm64's `<machine/armreg.h>`, the identification fields `hal::cpu::ident::armreg` names
+/// (the host double's machine identifies as arm64), and its own tests.
+#[path = "../arm64/include/armreg.rs"]
+pub mod armreg;
 pub mod copy;
 pub(crate) mod cpu;
 /// The UEFI runtime call's double: a per-thread fake firmware (`hal::cpu::efi`).
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod efi;
+/// arm64's `<machine/elf.h>`, the `AT_HWCAP` bits `hal::cpu::ident::hwcap` names: the host
+/// double's machine identifies as arm64 (`hal::cpu::ident`).
+#[path = "../arm64/include/elf.rs"]
+pub mod elf;
 /// arm64's register names (`hal::syscall::Gpr`): the host double's machine has arm64's
 /// general registers, so the ABI's arm64 system call convention runs in its host tests
 /// (decision 53; amd64's names join at N10).
 #[path = "../arm64/gpr.rs"]
 pub mod gpr;
 pub(crate) mod icc;
+/// The identification registers' and `cpu_init`'s double: a per-thread register file
+/// (`hal::cpu::ident`).
+pub(crate) mod ident;
 pub(crate) mod klock;
 pub mod param;
 pub(crate) mod pmap;
@@ -94,7 +105,7 @@ mod amd64_headers {
 pub(crate) mod arm64_headers {
     pub mod include {
         pub mod _types;
-        pub mod armreg;
+        pub use crate::arch::host::armreg;
         pub mod frame;
         pub mod param;
         pub mod pte;
