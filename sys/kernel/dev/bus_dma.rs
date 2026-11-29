@@ -332,9 +332,9 @@ impl DmaMap for Forgotten {
 }
 
 /// Host tests and benches: a tag whose maps load a chain as one segment per page of each
-/// mbuf's data (the data's own addresses as the bus's), counting what is asked; `fail`
-/// refuses that many creates with `ENOMEM`, `lie` makes the next load answer one byte more
-/// than the packet.
+/// mbuf's data (the data's own addresses as the bus's), counting what is asked; after `skip`
+/// more creates that succeed, `fail` refuses that many with `ENOMEM`; `lie` makes the next
+/// load answer one byte more than the packet.
 #[cfg(any(test, feature = "doubles"))]
 pub struct FakeDmaTag {
     /// Maps made.
@@ -349,6 +349,8 @@ pub struct FakeDmaTag {
     pub syncs: core::sync::atomic::AtomicUsize,
     /// Creates still to refuse.
     pub fail: core::sync::atomic::AtomicUsize,
+    /// Creates still to grant before `fail` applies.
+    pub skip: core::sync::atomic::AtomicUsize,
     /// The next load answers a byte too many.
     pub lie: AtomicBool,
 }
@@ -365,6 +367,7 @@ impl FakeDmaTag {
             unloads: AtomicUsize::new(0),
             syncs: AtomicUsize::new(0),
             fail: AtomicUsize::new(0),
+            skip: AtomicUsize::new(0),
             lie: AtomicBool::new(false),
         }))
     }
@@ -375,9 +378,13 @@ impl DmaTag for &'static FakeDmaTag {
     fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno> {
         let dec = |n: usize| n.checked_sub(1);
         if self
-            .fail
+            .skip
             .try_update(Ordering::Relaxed, Ordering::Relaxed, dec)
-            .is_ok()
+            .is_err()
+            && self
+                .fail
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, dec)
+                .is_ok()
         {
             return Err(Errno::ENOMEM);
         }

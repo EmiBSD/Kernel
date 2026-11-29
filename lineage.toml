@@ -22877,6 +22877,13 @@ native = ["Features::has"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/pv/if_vio.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/if_vio.rs"]
+status = "redesigned"
+notes = "N7.3b b2: vio(4) in the kernel, 0 unsafe (bsd's copy and its 53 unsafe deleted with the row-4 switch). struct vio_softc as VioCore, built whole at attach and leaked (MBox::leak: no ca_detach), its arpcom a block leaked at the attach's start (ether_fakeaddr before the core); the node's softc Vio names it once attached (vio_lookup for bsd's selftest, with ctrl_state, rxtick_del, enaddr). NetDriver (qstart by ifq.idx(), ioctl) and MediaCallbacks on the core; the transport's ChildRef and the two ticks (set_shared, MBox<Timeout>) hold an MArc<&'static VioCore>. Each queue pair's halves inside their locks (VioRx, VioTx: Mutexed at IPL_NET), a map and its mbuf one MbufMap (U36 = C), the transmit headers a DmaBuf per queue and the control structures another at the C's offsets (U43); the control state a Mutexed<Ctrl> with msleep's shape on the C's channel (viowait, viodone), None without CTRL_VQ. vio_queue_intr, vio_config_intr, vio_ctrl_intr as VecWork (Pair, Config, Queue); vio_rx_intr, vio_tx_intr, vio_ctrleof as VirtioChild::vq_intr by index with virtio_check_vq's test in the queue's first section (U41: the idle queue's lock). The six fixes (U39): fix 1 vio_stop's RESET after virtio_reset zeroed the features (a dead test; the stop keeps the pre-reset features, Reset wakes the waiter, an epoch makes the abandoned request ENXIO, Free before the pair count, the count only before use), fix 2 owned map arrays, fix 3 Done only from Inuse, fix 4 the device's len, num_buffers 0 and a short first buffer dropped and counted, fix 5 MQ without CTRL_VQ negotiated again without MQ, fix 6 the interrupt map a local of the attach. Kept visible: vlan(4) (U40)."
+
+[[module]]
 rust = "sys/kernel/dev/pv/viomb.rs"
 crate = "kernel"
 lz = ["sys/dev/pv/viomb.rs"]
