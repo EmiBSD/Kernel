@@ -218,16 +218,6 @@ impl SyncTrap {
         self.0.with(|tf| dumpregs(tf));
     }
 
-    /// `curcpu()->ci_flush_bp()`: the branch predictor flushed as the running CPU's choice
-    /// says (`hal::cpu::trap::CpuHooks`).
-    #[allow(
-        clippy::unused_self,
-        reason = "asked through the trap so that only the handler a trap from user mode entered can ask"
-    )]
-    pub fn flush_bp(&self) {
-        crate::cpu::trap::flush_bp();
-    }
-
     /// `fpu_load(p)`: the FP trap of the thread's first FP instruction since its last switch.
     #[allow(
         clippy::unused_self,

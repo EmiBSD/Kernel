@@ -302,6 +302,10 @@ impl Cpu for Machine {
         kernel::dev::arm64::cpu::cputype(ci.ci_cpuid.get() as usize)
     }
 
+    fn fault(args: core::fmt::Arguments<'_>) {
+        arm64::machdep::fault(args);
+    }
+
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
         &arm64::machdep::cpu_info_alloc(unit).core
     }

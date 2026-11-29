@@ -327,6 +327,14 @@ pub trait Cpu {
     /// `#if defined(__i386__) || defined(__amd64__)`).
     fn kbd_reset() -> Option<&'static AtomicI32>;
 
+    /// `fault(fmt, ...)` of the machine's trap code (`hal::prf::Printf::fault`): `panicstr`
+    /// claimed for the running CPU's panic buffer, the message formatted into it and printed
+    /// (`db_printf`). The default prints the line (a machine whose trap code has no `fault()`:
+    /// amd64's, N10).
+    fn fault(args: core::fmt::Arguments<'_>) {
+        let _ = crate::kern::subr_prf::printf(format_args!("{args}\n"));
+    }
+
     /// The `struct cpu_info` of the application processor `unit` the kernel's `cpu(4)`
     /// attaches (`ProcGlue::cpu_info_alloc`): allocated, numbered `unit`, in `cpu_info[]` and
     /// `cpu_info_list`, `ncpus` counted; its core. Only a machine whose CPU driver is the

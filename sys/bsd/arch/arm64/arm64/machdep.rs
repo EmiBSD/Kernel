@@ -453,9 +453,9 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     }
     // The vector table, `hal`'s (N4.8b).
     hal::arch::arm64::exception::install_vectors();
-    // The machine's per-CPU hooks a trap calls (`ci_flush_bp`, `ci_serror`, `fault()`'s
-    // `ci_panicbuf`) and the kernel debugger's entry (`db_ktrap`), for `hal`'s trap code.
-    let _ = hal::cpu::trap::install_cpu_hooks(&ARM_CPU_HOOKS);
+    // The kernel debugger's entry (`db_ktrap`), for `hal`'s trap code (the per-CPU hooks a
+    // trap calls are the kernel's `cpu(4)`'s and `hal`'s since N7.2c c2; `fault()` is
+    // `printf`'s, `fault` below).
     let _ =
         hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
 
@@ -1461,51 +1461,17 @@ pub fn cpu_idle_leave() {
     unsafe { enable_irq_daif() };
 }
 
-/// The machine's per-CPU hooks of `hal`'s trap code (`hal::cpu::trap::CpuHooks`), over the
-/// kernel's `cpu(4)` (N7.2c c2: `cpu.c` is the kernel's; the bridge goes in the next step).
-pub struct ArmCpuHooks;
+/// `fault()` of the trap code (`hal::prf::Printf::fault`, through `bsd`'s `printf`):
+/// `panicstr` claimed for this CPU's `ci_panicbuf`, the message formatted into it and printed
+/// with `db_printf` (the `DDB` build's).
+pub fn fault(args: core::fmt::Arguments<'_>) {
+    let ci = curcpu();
+    crate::kern::subr_prf::panicstr_claim(ci.ci_panicbuf.get().cast::<u8>());
 
-impl hal::cpu::trap::CpuHooks for ArmCpuHooks {
-    /// `curcpu()->ci_flush_bp()`: the kernel's.
-    fn flush_bp(&self) {
-        cpu::flush_bp();
-    }
-
-    /// `if (ci->ci_serror) ci->ci_serror()`: Apple's report, by the running CPU's implementer.
-    fn serror(&self) {
-        if cpu::cpu_impl(hal::cpu::ident::read().midr) == cpu::CPU_IMPL_APPLE {
-            cpu_serror_apple();
-        }
-    }
-
-    /// `fault()`: `panicstr` claimed for this CPU's `ci_panicbuf`, the message formatted
-    /// into it and printed with `db_printf` (the `DDB` build's).
-    fn fault(&self, args: core::fmt::Arguments<'_>) {
-        let ci = curcpu();
-        crate::kern::subr_prf::panicstr_claim(ci.ci_panicbuf.get().cast::<u8>());
-
-        // SAFETY: this CPU's buffer, written only by this CPU, with no other reference alive.
-        let buf = unsafe { &mut *ci.ci_panicbuf.get() };
-        crate::kern::subr_prf::vsnprintf(buf, args);
-        crate::kern::subr_prf::db_printf(format_args!("{}\n", crate::kern::subr_prf::Str(buf)));
-    }
-
-    /// `cpu_halt()`: the kernel's.
-    fn halt(&self) {
-        cpu::cpu_halt();
-    }
-}
-
-/// The hooks `initarm` registers.
-pub static ARM_CPU_HOOKS: ArmCpuHooks = ArmCpuHooks;
-
-/// `cpu_serror_apple`: Apple's L2 cache error registers.
-pub fn cpu_serror_apple() {
-    // SAFETY: barriers before reading the implementation-defined error registers.
-    unsafe { asm!("dsb sy", "isb", options(nostack, preserves_flags)) };
-    kprintf!("l2c_err_sts 0x{:x}\n", read_specialreg!("s3_3_c15_c8_0"));
-    kprintf!("l2c_err_adr 0x{:x}\n", read_specialreg!("s3_3_c15_c9_0"));
-    kprintf!("l2c_err_inf 0x{:x}\n", read_specialreg!("s3_3_c15_c10_0"));
+    // SAFETY: this CPU's buffer, written only by this CPU, with no other reference alive.
+    let buf = unsafe { &mut *ci.ci_panicbuf.get() };
+    crate::kern::subr_prf::vsnprintf(buf, args);
+    crate::kern::subr_prf::db_printf(format_args!("{}\n", crate::kern::subr_prf::Str(buf)));
 }
 
 /// `cpuctl_vars[]`: the `machdep` integers `sysctl_bounded_arr` serves.

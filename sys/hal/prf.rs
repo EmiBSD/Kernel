@@ -56,6 +56,15 @@ pub trait Printf: Sync {
         self.printf(args);
     }
 
+    /// `fault(fmt, ...)` of the machine's trap code (arm64's `trap.c`): `panicstr` claimed
+    /// for the running CPU's panic buffer, `args` formatted into it and printed
+    /// (`db_printf("%s\n")` under `DDB`), before the `panic(9)` or the debugger that follows.
+    /// `panicstr`, the panic buffer and `db_printf` are `bsd`'s (`subr_prf.rs`, the machine's
+    /// `cpu_info`, ddb) until N9. The default prints the line.
+    fn fault(&self, args: fmt::Arguments<'_>) {
+        self.printf(format_args!("{args}\n"));
+    }
+
     /// `splassert_fail(wantipl, haveipl, func)`: an `spl` assertion failed; the kernel's
     /// `splassert_ctl` decides what follows (print, a stack trace, ddb, `panic(9)`). The
     /// default prints the C's line.
@@ -71,6 +80,21 @@ pub trait Printf: Sync {
 pub fn printf(args: fmt::Arguments<'_>) {
     match bridges::printf() {
         Some(p) => p.printf(args),
+        None => {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// `fault(fmt, ...)` of the machine's trap code ([`Printf::fault`]); dropped (and counted)
+/// before `printf` is registered.
+#[cfg_attr(
+    not(all(target_os = "none", target_arch = "aarch64")),
+    allow(dead_code, reason = "the machine's trap code alone calls it")
+)]
+pub(crate) fn fault(args: fmt::Arguments<'_>) {
+    match bridges::printf() {
+        Some(p) => p.fault(args),
         None => {
             DROPPED.fetch_add(1, Ordering::Relaxed);
         }

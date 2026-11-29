@@ -125,8 +125,8 @@
 //!   handler's softc argument is a counted handle (`IntrHandler::Shared`).
 //! - `intr_send_ipi_func = ampintc_send_ipi` -> the kernel's IPI slot
 //!   (`kernel::dev::arm64::intr::intr_set_send_ipi`); `db_enter()` and `cpu_halt()` of the
-//!   IPI reasons -> `hal::cpu::trap::db_enter` and `cpu_halt` (the `Debugger` and `CpuHooks`
-//!   bridges, `bsd`'s ddb and `cpu.c` until they move).
+//!   IPI reasons -> `hal::cpu::trap::db_enter` (the `Debugger` bridge, `bsd`'s ddb until it
+//!   moves) and the kernel's `cpu(4)`'s `cpu_halt` (N7.2c c2; the `CpuHooks` bridge before).
 //! - The softc's `splassert` is `IntrHardware`'s default, `hal::cpu::intr::splassert_check`
 //!   (the C's generic `arm_splassert_check`, the report through `hal::prf::splassert_fail`
 //!   and `bsd`'s `splassert_ctl`): the GICv2 checks what the GICv3 (`agintc`) does.
@@ -1374,7 +1374,7 @@ fn ampintc_ipi_ddb() -> i32 {
 
 /// `ampintc_ipi_halt`: stop this CPU (`cpu_halt`).
 fn ampintc_ipi_halt() -> i32 {
-    hal::cpu::trap::cpu_halt();
+    crate::dev::arm64::cpu::cpu_halt();
     1
 }
 

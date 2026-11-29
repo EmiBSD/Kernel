@@ -851,8 +851,11 @@ pub fn child_return_of<T: ThreadLayout>(t: &T) -> Option<crate::syscall::ChildRe
 /// runs: only a CPU with nothing on it yet is cleared.
 pub fn clear_current<T: ThreadLayout>() {
     set_current_static::<T>(None);
-    let me = crate::cpu::curcpu();
-    me.set_curpcb(core::ptr::null());
+    // The machine's `clear_current_pcb` (E5's writer, which refuses a CPU running a thread).
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    crate::arch::current::switch::clear_current_pcb();
+    #[cfg(not(target_os = "none"))]
+    crate::cpu::curcpu().set_curpcb(core::ptr::null());
 }
 
 /// The frames of a thread that has never run and starts with `start` and `arg` (a secondary

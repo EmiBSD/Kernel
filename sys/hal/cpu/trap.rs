@@ -25,11 +25,12 @@
 //! kernel mode through one registered [`KernelFault`] (`uvm_fault` on the right map,
 //! `uvm_grow`). A trap from user mode asks nothing here since decision 56's E2: `entry`
 //! classifies it and calls the kernel (`kernel::trap`) itself, downward; a forked child's
-//! first return asks nothing since E1. The machine's hooks the
-//! C keeps in its `struct cpu_info` (`ci_flush_bp`, `ci_serror`, which the CPU and PSCI
-//! drivers still in `bsd` choose and rewrite) are [`CpuHooks`]; the kernel debugger
-//! (`db_ktrap`) is [`Debugger`]; `fault()`'s claim of the CPU's panic buffer is the hooks'
-//! too.
+//! first return asks nothing since E1. The C's per-CPU `ci_flush_bp` is the kernel's `cpu(4)`'s
+//! (`kernel::dev::arm64::cpu::flush_bp`, which the kernel's trap code calls itself) and
+//! `ci_serror` the machine's SError entry's own test of `MIDR_EL1` (N7.2c c2: the
+//! `CpuHooks` bridge is gone); the kernel debugger
+//! (`db_ktrap`) is [`Debugger`]; `fault()`'s claim of the CPU's panic buffer is `printf`'s
+//! (`hal::prf::Printf::fault`, `bsd`'s `panicstr` until N9).
 //!
 //! **Before registration** (early boot): a kernel page fault is a failed fault (the
 //! `pcb_onfault` recovery, else `panic(9)`, as an unserved `uvm_fault`); the hooks do nothing
@@ -53,11 +54,11 @@
 //!   kernel-mode trap alone. The rest is `kernel::trap`'s door, which `entry` calls downward,
 //!   so on a trap from user mode `hal` calls the kernel for nothing (docs/ENTRY.md, R5);
 //!   `FaultSource` lost its `User` arm (the user fault is `kernel::trap::fault`'s).
-//! - `ci_flush_bp`, `ci_serror` (`struct cpu_info`'s function pointers) are [`CpuHooks`],
-//!   whose methods act on the running CPU's choice: the PSCI driver rewrites the choice on
-//!   its first call (`psci_flush_bp`), which a set-once slot per CPU could not hold. So is
-//!   `fault()`'s `ci_panicbuf`, a member of the machine's `cpu_info` that only its owner
-//!   names.
+//! - `ci_flush_bp`, `ci_serror` (`struct cpu_info`'s function pointers) were `CpuHooks`
+//!   (N4.8b to N7.2c c2), over `bsd`'s `cpu.c`; with `cpu.c` the kernel's, the flush is the
+//!   kernel's own call, `ci_serror` (Apple's report) the SError entry's test of the running
+//!   CPU's implementer, `cpu_halt` the kernel's interrupt controllers' direct call, and
+//!   `fault()`'s panic buffer `printf`'s (`Printf::fault`).
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -99,31 +100,6 @@ pub trait KernelFault: Sync {
     fn page_fault(&self, source: FaultSource, va: usize, access: VmProt) -> Result<(), Errno>;
 }
 
-/// The machine's per-CPU hooks a trap calls (`struct cpu_info`'s `ci_flush_bp` and
-/// `ci_serror`), as the CPU code that chooses them registers them (`bsd`'s arm64 `cpu.c`
-/// and its PSCI driver, N7). The defaults are a CPU that needs neither.
-pub trait CpuHooks: Sync {
-    /// `curcpu()->ci_flush_bp()`: the branch predictor flushed (Spectre-V2), as the running
-    /// CPU's choice says.
-    fn flush_bp(&self) {}
-    /// `ci->ci_serror()`, when the running CPU has one: the implementation's own SError
-    /// report.
-    fn serror(&self) {}
-    /// `fault(fmt, ...)` of the trap code: `panicstr` claimed for the running CPU's
-    /// `ci_panicbuf`, `args` formatted into it and printed (`db_printf("%s\n")` under
-    /// `DDB`), before the `panic(9)` or the debugger that follows. The default prints the
-    /// line.
-    fn fault(&self, args: core::fmt::Arguments<'_>) {
-        crate::prf::printf(format_args!("{args}\n"));
-    }
-    /// `cpu_halt()`: the running CPU stops for good (an `ARM_IPI_HALT`, N7.2a2's interrupt
-    /// controllers in the kernel); the machine's CPU code (`bsd`'s `cpu.c`, N7.2c) parks it.
-    /// The default, with no CPU code registered, is `panic(9)`: nothing else can stop a CPU.
-    fn halt(&self) {
-        crate::assert::hal_panic(format_args!("cpu_halt: no CPU hooks"));
-    }
-}
-
 /// The kernel debugger's entry from a trap (`db_ktrap`), registered by `ddb` (`bsd`'s, N9).
 pub trait Debugger: Sync {
     /// `db_ktrap(type, frame)`: whether the debugger handled the trap.
@@ -135,8 +111,6 @@ pub trait Debugger: Sync {
 
 /// The registered kernel-mode fault handler.
 static HANDLER: OnceStatic<&'static dyn KernelFault> = OnceStatic::new();
-/// The registered CPU hooks.
-static HOOKS: OnceStatic<&'static dyn CpuHooks> = OnceStatic::new();
 /// The registered debugger.
 static DEBUGGER: OnceStatic<&'static dyn Debugger> = OnceStatic::new();
 
@@ -145,23 +119,9 @@ pub fn install(h: &'static dyn KernelFault) -> Result<(), AlreadyRegistered> {
     HANDLER.set(h).map_err(|_| AlreadyRegistered("KernelFault"))
 }
 
-/// Registers the CPU hooks, once.
-pub fn install_cpu_hooks(h: &'static dyn CpuHooks) -> Result<(), AlreadyRegistered> {
-    HOOKS.set(h).map_err(|_| AlreadyRegistered("CpuHooks"))
-}
-
 /// Registers the kernel debugger, once.
 pub fn install_debugger(d: &'static dyn Debugger) -> Result<(), AlreadyRegistered> {
     DEBUGGER.set(d).map_err(|_| AlreadyRegistered("Debugger"))
-}
-
-/// `cpu_halt()`: the running CPU stops, through the registered CPU hooks (`panic(9)` before
-/// them: [`CpuHooks::halt`]'s default).
-pub fn cpu_halt() {
-    match HOOKS.get() {
-        Some(h) => h.halt(),
-        None => crate::assert::hal_panic(format_args!("cpu_halt: no CPU hooks")),
-    }
 }
 
 /// A kernel exception the trap reports and gives up on (the C's `we_re_toast` cases), with
@@ -413,42 +373,6 @@ pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
     HANDLER.get().copied()
 }
 
-/// `curcpu()->ci_flush_bp()`: nothing before the hooks are registered.
-#[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(dead_code, reason = "the machine's trap code alone calls it")
-)]
-#[inline]
-pub(crate) fn flush_bp() {
-    if let Some(h) = HOOKS.get() {
-        h.flush_bp();
-    }
-}
-
-/// `fault(fmt, ...)`: the registered hooks' (the running CPU's panic buffer), a printed line
-/// before.
-#[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(dead_code, reason = "the machine's trap code alone calls it")
-)]
-pub(crate) fn fault(args: core::fmt::Arguments<'_>) {
-    match HOOKS.get() {
-        Some(h) => h.fault(args),
-        None => crate::prf::printf(format_args!("{args}\n")),
-    }
-}
-
-/// `if (ci->ci_serror) ci->ci_serror()`.
-#[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(dead_code, reason = "the machine's SError entry alone calls it")
-)]
-pub(crate) fn serror() {
-    if let Some(h) = HOOKS.get() {
-        h.serror();
-    }
-}
-
 /// `db_ktrap(kind, frame)` when a debugger is registered; `None` without one (the C built
 /// without `DDB`).
 #[cfg_attr(
@@ -517,22 +441,6 @@ pub use crate::arch::host::sig::set_user_regs;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Hooks;
-    impl CpuHooks for Hooks {}
-
-    /// The hooks' defaults do nothing, and a second registration keeps the first.
-    #[test]
-    fn hooks_register_once() {
-        flush_bp();
-        serror();
-        static H: Hooks = Hooks;
-        let first = install_cpu_hooks(&H);
-        assert!(first.is_ok() || first == Err(AlreadyRegistered("CpuHooks")));
-        assert_eq!(install_cpu_hooks(&H), Err(AlreadyRegistered("CpuHooks")));
-        flush_bp();
-        serror();
-    }
 
     /// The IPI's mark is seen by its trap, once, and by no other trap (U17: the debugger tells
     /// the IPI's entry from a breakpoint by it).

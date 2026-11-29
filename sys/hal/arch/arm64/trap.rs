@@ -95,8 +95,8 @@
 //! registers, the frame's fix-ups. A kernel-mode fault is asked of the registered
 //! `hal::cpu::trap::KernelFault` (the kernel's); a trap from user mode is classified by
 //! `entry`, which calls the kernel's `kernel::trap` itself, downward; the branch predictor
-//! flush and the SError report of the CPU code still in `bsd` are `hal::cpu::trap::CpuHooks`;
-//! the kernel debugger is `hal::cpu::trap::Debugger`; the interrupt controller's dispatch is
+//! flush is the kernel's `cpu(4)`'s (its trap code calls it), Apple's SError report this
+//! module's own test of the implementer (N7.2c c2: `ci_serror`); the kernel debugger is `hal::cpu::trap::Debugger`; the interrupt controller's dispatch is
 //! `hal::cpu::intr::IntrHardware`'s.
 //!
 //! **The frame premise.** Every `extern "C"` handler here is reached only from the assembly
@@ -149,8 +149,9 @@
 //!   calls went through one registered trait of `hal::cpu::trap` (`KernelFault` since decision
 //!   56's E2, the kernel-mode fault alone), the running thread's pcb
 //!   through `hal::cpu::thread`'s `with_curpcb` (its premise E5), and the handlers are entered by
-//!   `sym` (no `#[no_mangle]`). `fault()`'s `panicstr` claim and `ci_panicbuf` are the
-//!   CPU hooks' (`hal::cpu::trap::CpuHooks::fault`), `db_ktrap` the `Debugger` registration (absent:
+//!   `sym` (no `#[no_mangle]`). `fault()`'s `panicstr` claim and `ci_panicbuf` are
+//!   `printf`'s (`hal::prf::Printf::fault`, `bsd`'s until N9; N7.2c c2: they were the
+//!   `CpuHooks` bridge's), `db_ktrap` the `Debugger` registration (absent:
 //!   the C without `DDB`, `panic("No debugger in kernel")` for a kernel breakpoint).
 //! - `ast.c`'s `ast()` and `intr.c`'s `arm_cpu_irq`/`arm_cpu_fiq` join the trap: the IRQ
 //!   entry dispatches through `hal::cpu::intr::IntrHardware::dispatch_irq` (the controller's
@@ -186,7 +187,7 @@
 //!   held, to the kernel's `MAP_STACK` check: a user fault borrows the frame once instead of
 //!   twice, a system call not at all here (kept by `entry`'s `SyncTrap` calls).
 
-use core::arch::global_asm;
+use core::arch::{asm, global_asm};
 use core::fmt;
 use core::mem::offset_of;
 use core::ptr::{self, NonNull};
@@ -378,10 +379,10 @@ fn is_unpriv_ldst(elr: u64) -> bool {
 }
 
 /// `fault`: `panicstr` claimed for this CPU's `ci_panicbuf`, the fatal fault's message
-/// formatted into it and printed (`hal::cpu::trap::CpuHooks::fault`, the CPU code's); the `panic()`
-/// that follows is then the second one on this CPU.
+/// formatted into it and printed (`hal::prf::Printf::fault`, `bsd`'s `panicstr` until N9);
+/// the `panic()` that follows is then the second one on this CPU.
 fn fault(args: fmt::Arguments<'_>) {
-    crate::cpu::trap::fault(args);
+    crate::prf::fault(args);
 }
 
 /// `kdata_abort`: a data or instruction abort taken at EL1.
@@ -517,14 +518,47 @@ pub(crate) extern "C" fn do_el1h_sync(frame: &mut Trapframe) {
     }
 }
 
+/// `CPU_IMPL_APPLE`: Apple's implementer code in `MIDR_EL1`.
+const CPU_IMPL_APPLE: u64 = 0x61;
+
 /// `serror`: reports a system error interrupt taken at `elr` (the frame's) and calls the
-/// CPU's handler, if any.
+/// CPU's handler, if any: `ci->ci_serror()`, which `cpu_identify` sets to `cpu_serror_apple`
+/// on Apple's CPUs alone; here the running CPU's implementer, read from its `MIDR_EL1`,
+/// decides it (`cpu.c:798-799`).
 pub(super) fn serror(elr: Register) {
     let (esr, far) = esr_far();
 
     crate::prf::printf(format_args!("SError: {elr:x} esr {esr:x} far {far:0x}\n"));
 
-    crate::cpu::trap::serror();
+    if (super::usertrap::midr() >> 24) & 0xff == CPU_IMPL_APPLE {
+        cpu_serror_apple();
+    }
+}
+
+/// `cpu_serror_apple`: Apple's L2 cache error registers.
+fn cpu_serror_apple() {
+    let (sts, adr, inf): (u64, u64, u64);
+    // SAFETY: the running CPU is Apple's (its `MIDR_EL1` implementer, tested by the only
+    // caller), whose implementation-defined L2 error registers `S3_3_C15_C8_0`, `C9_0` and
+    // `C10_0` exist and are readable at EL1 (Apple's cores implement them, as `cpu.c` relies
+    // on); the barriers complete the outstanding accesses first so the registers describe
+    // them. Only reads: no memory, no stack, the flags alone.
+    unsafe {
+        asm!(
+            "dsb sy",
+            "isb",
+            "mrs {s}, s3_3_c15_c8_0",
+            "mrs {a}, s3_3_c15_c9_0",
+            "mrs {i}, s3_3_c15_c10_0",
+            s = out(reg) sts,
+            a = out(reg) adr,
+            i = out(reg) inf,
+            options(nostack, preserves_flags),
+        );
+    }
+    crate::prf::printf(format_args!("l2c_err_sts 0x{sts:x}\n"));
+    crate::prf::printf(format_args!("l2c_err_adr 0x{adr:x}\n"));
+    crate::prf::printf(format_args!("l2c_err_inf 0x{inf:x}\n"));
 }
 
 /// `do_el1h_error`: an SError taken at EL1, called from `handle_el1h_error` (`exception.S`).

@@ -70,18 +70,6 @@ paid_by = "N9"
 
 
 
-# bsd: the machine's per-CPU hooks a trap calls (N4.8b): ci_flush_bp (cpu.c's choice, which
-# PSCI's psci_flush_bp rewrites on its first call), ci_serror (Apple's report) and fault()'s
-# claim of ci_panicbuf, implemented by sys/arch/arm64/arm64/machdep.rs (ArmCpuHooks, N7.2c c2: over the kernel's cpu(4)) over the
-# running CPU's cpu_info and registered by arm64's initarm. Paid when the CPU and PSCI drivers
-# move (N7). N7.2a2: halt (cpu_halt, the ARM_IPI_HALT of the kernel's ampintc, and since
-# N7.2a3 of its agintc), default panic(9); paid with cpu.c (N7.2c).
-# hal::cpu::trap::CpuHooks
-[[bridge]]
-trait = "CpuHooks"
-for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/hal/arch/arm64/usertrap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs"]
-paid_by = "N7"
-
 # bsd: ddb's db_ktrap (sys/arch/arm64/arm64/db_interface.rs, DdbDebugger), the kernel
 # debugger's entry from a trap (N4.8b), registered by arm64's initarm; absent, a kernel
 # breakpoint panics as the C without DDB. Paid with ddb (N9). N7.2a2: enter (db_enter, the
@@ -106,6 +94,8 @@ paid_by = "N7"
 # crate's lines (kernel::base::prf: unported!, vm::page, vm::pmemrange, vm::km) go through it.
 # N7.2a2: splassert_fail (hal::cpu::intr::splassert_check's report, under bsd's
 # splassert_ctl), so the kernel's GICs check splassert as LZ's table did (both since N7.2a3).
+# N7.2c c2: fault (the trap code's fault(): bsd's panicstr claimed for the machine's ci_panicbuf,
+# db_printf; arm64's Machine::fault), which the gone CpuHooks bridge carried; default the line.
 # subr_prf goes with the bsd crate.
 # hal::prf::Printf
 [[bridge]]
