@@ -52,12 +52,14 @@
 //! The memory half of the tag (`_dmamem_alloc_range` .. `_dmamem_free`) is
 //! `hal::dev::dma::DmaMemory`, whose block holds no Rust object. A packet's cluster is one
 //! (`kernel::net::mbuf`'s `ClusterBox`), so a loaded packet is never a `DmaBuf`: the map owns
-//! the chain instead. A [`Dir::FromDevice`] load hands nothing back until it is unloaded, so no
-//! reference to bytes the device may write can be made while it may write them, and the
-//! cluster cannot go back to its pool under the device; a [`Dir::ToDevice`] load lends the
-//! packet ([`MbufMap::lent`]: the device only reads, and a write needs `&mut`). What the
-//! device is told (the segments) is protocol, kept by that ownership; nothing here proves
-//! what a device does.
+//! the chain instead. A [`Dir::FromDevice`] load hands nothing back until it is unloaded and
+//! refuses a chain with a read-only (shared) buffer, so no other mbuf reaches the bytes the
+//! device writes and the cluster cannot go back to its pool while the map holds it; a
+//! [`Dir::ToDevice`] load lends the packet ([`MbufMap::lent`]: the device only reads, and a
+//! write needs `&mut`). [`MbufMap::unload`] itself is safe to call while the device still
+//! holds the buffer's descriptor: that the device is done (its slot dequeued, or the device
+//! reset) is the driver's order, which the type does not prove. What the device is told (the
+//! segments) is protocol; nothing here proves what a device does.
 //!
 //! The entries come with their first users: `load_mbuf` with vio(4) (N7.3b); `_dmamap_load`
 //! with vioblk's `xs->data` (N7.4c), `load_uio`, `load_raw` and `_dmamem_mmap` with theirs. A
@@ -77,7 +79,9 @@
 //!   provider; a second load of a loaded map is `panic(9)` (the C overwrites the map); a
 //!   loaded map dropped is a driver bug: it is not unloaded, the packet and the map are
 //!   forgotten (memory a device may still write is never reused) and the first such drop
-//!   says so.
+//!   says so; a receive's chain with a read-only (shared) buffer is refused with `EINVAL`
+//!   (the C loads it, and the other holder then reads what the device writes): a walk of the
+//!   chain before the tag's own, one buffer for a receive cluster.
 //!
 //! ## Redesign
 //! - LZ's `struct bus_dmamap` was the tag's own record, a `&'static` the driver kept beside
@@ -218,8 +222,10 @@ impl MbufMap {
 
     /// `bus_dmamap_load_mbuf(t, map, m, (dir) | (nowait ? BUS_DMA_NOWAIT : 0))`: the packet
     /// `m` loaded and kept until [`MbufMap::unload`]; the tag's error with the packet back
-    /// (`EFBIG`: the caller may defragment it and load again). `panic(9)` when the map is
-    /// loaded already or the tag's answer is not the packet's (the module's deviations).
+    /// (`EFBIG`: the caller may defragment it and load again), and `EINVAL` for a
+    /// [`Dir::FromDevice`] chain with a read-only buffer (one another mbuf shares: it would
+    /// read what the device writes). `panic(9)` when the map is loaded already or the tag's
+    /// answer is not the packet's (the module's deviations).
     #[allow(
         clippy::result_large_err,
         reason = "a packet the tag refused goes back to the caller whole, as the C's stays the caller's"
@@ -227,6 +233,15 @@ impl MbufMap {
     pub fn load(&mut self, m: MbufBox, dir: Dir, nowait: bool) -> Result<(), (MbufBox, Errno)> {
         if !matches!(self.held, Held::Empty) {
             kpanic(format_args!("bus_dmamap_load_mbuf: the map is loaded"));
+        }
+        if dir == Dir::FromDevice {
+            let mut cur = Some(&*m);
+            while let Some(b) = cur {
+                if b.is_readonly() {
+                    return Err((m, Errno::EINVAL));
+                }
+                cur = b.m_next.get();
+            }
         }
         let n = match self
             .map
@@ -545,6 +560,28 @@ mod tests {
         assert_eq!(map.segs().len(), 1);
         assert!(map.unload().is_some());
         assert!(map.lent().is_none());
+    }
+
+    #[test]
+    fn a_receive_refuses_a_shared_cluster() {
+        // The copy shares the cluster: both are read-only, and a receive into either would let
+        // the other read what the device writes. A transmit of it is fine.
+        let _g = setup();
+        let tag = FakeDmaTag::make();
+        let mut map = map(tag, MCLBYTES, 2);
+        let mut m = packet(200);
+        let copy = crate::net::mbuf::m_copym(&mut m, 0, 200, M_DONTWAIT)
+            .unwrap_or_else(|| std::panic!("no copy"));
+        assert!(copy.is_readonly());
+        let (copy, e) = match map.load(copy, Dir::FromDevice, true) {
+            Ok(()) => std::panic!("a shared cluster loaded for the device to write"),
+            Err(r) => r,
+        };
+        assert_eq!(e, Errno::EINVAL);
+        assert!(!map.is_loaded());
+        assert_eq!(tag.loads.load(Ordering::Relaxed), 0);
+        assert!(map.load(copy, Dir::ToDevice, true).is_ok());
+        assert!(map.unload().is_some());
     }
 
     #[test]
