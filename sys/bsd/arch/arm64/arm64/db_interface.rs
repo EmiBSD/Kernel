@@ -701,6 +701,13 @@ impl hal::cpu::trap::Debugger for DdbDebugger {
     fn enter(&self) {
         db_enter();
     }
+
+    /// `if (db_console) db_enter()` of the kernel's pluart(4) on a BREAK (N7.3c).
+    fn console_break(&self) {
+        if crate::kern::subr_prf::DB_CONSOLE.load(Ordering::Relaxed) != 0 {
+            db_enter();
+        }
+    }
 }
 
 /// The debugger `initarm` registers.

@@ -74,14 +74,17 @@ paid_by = "N9"
 # debugger's entry from a trap (N4.8b), registered by arm64's initarm; absent, a kernel
 # breakpoint panics as the C without DDB. Paid with ddb (N9). N7.2a2: enter (db_enter, the
 # ARM_IPI_DDB of the kernel's ampintc, and since N7.2a3 of its agintc), default nothing (the
-# C without DDB).
+# C without DDB). N7.3c: console_break, a console driver's BREAK (`if (db_console)
+# db_enter()`, the kernel's pluart(4)), default nothing.
 # hal::cpu::trap::Debugger
 [[bridge]]
 trait = "Debugger"
 for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs"]
 paid_by = "N9"
 
-# bsd: cnputc, cngetc, cnpollc of sys/dev/cons.rs, registered once consinit() has run.
+# bsd: cnputc, cngetc, cnpollc of sys/dev/cons.rs, registered once consinit() has run. N7.3c:
+# attached_unit, cn_tab->cn_dev of a console driver's attach (the kernel's pluart(4); the row
+# found by the driver's open, the C's loop). Paid with the console table (N7.9b).
 # hal::cons::Console
 [[bridge]]
 trait = "Console"

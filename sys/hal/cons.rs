@@ -39,6 +39,9 @@
 //! - Not a port: the functions are `dev/cons.rs`'s, reached through one trait object; what is
 //!   new is [`Cons`], a `fmt::Write` sink, so the runtime and the kernel crate can format to
 //!   the console without `printf(9)` (which stays `bsd`'s, with the message buffer).
+//! - N7.3c: [`attached_unit`], the write of `cn_tab->cn_dev` a console driver's attach makes
+//!   (the kernel's pluart(4)), since `cn_tab` and the device switch stay `bsd`'s until the
+//!   console table moves (N7.9b).
 
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -56,6 +59,11 @@ pub trait Console: Sync {
     fn cngetc(&self) -> i32;
     /// `cnpollc(on)`: polling on or off, counted so nested users agree.
     fn cnpollc(&self, on: bool);
+    /// The console's port attached as unit `unit` of the driver named `driver`:
+    /// `cn_tab->cn_dev = makedev(maj, unit)`, `maj` the character device row that opens
+    /// with that driver's open (`pluart_attach_common`'s "Locate the major number"). Nothing
+    /// by default.
+    fn attached_unit(&self, _driver: &'static [u8], _unit: i32) {}
 }
 
 /// `cnputc(c)`: one character to the console; dropped (and counted) before one is registered.
@@ -84,6 +92,15 @@ pub fn cngetc() -> i32 {
 pub fn cnpollc(on: bool) {
     if let Some(b) = bridges::console() {
         b.cnpollc(on);
+    }
+}
+
+/// A console driver's attach found its port is the console (`pluart_attach_common`): the
+/// console's device number names unit `unit` of `driver`'s row; nothing before a console is
+/// registered.
+pub fn attached_unit(driver: &'static [u8], unit: i32) {
+    if let Some(b) = bridges::console() {
+        b.attached_unit(driver, unit);
     }
 }
 
@@ -125,6 +142,13 @@ mod tests {
         assert_eq!(cngetc(), i32::from(b'x'));
         cnpollc(true);
         cnpollc(false);
+    }
+
+    #[test]
+    fn the_attached_unit_reaches_the_console() {
+        testutil::install();
+        attached_unit(b"pluart", 3);
+        assert_eq!(testutil::cons_units_take(), [(&b"pluart"[..], 3)]);
     }
 }
 /* </TESTS> */
