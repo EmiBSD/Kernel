@@ -33,6 +33,8 @@ pub mod disksubr;
 pub mod evcount;
 #[cfg(target_arch = "aarch64")]
 pub mod fdt;
+#[cfg(target_arch = "aarch64")]
+pub mod ic;
 pub mod intr;
 pub mod ofw;
 pub mod pv;

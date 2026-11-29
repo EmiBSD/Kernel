@@ -22,6 +22,7 @@
 //! attach arguments are (`dev::arm64::fdt::FdtArgs`, arm64).
 
 pub mod plrtc;
+pub mod pluart_fdt;
 pub mod psci;
 pub mod pscivar;
 /* </CODE> */

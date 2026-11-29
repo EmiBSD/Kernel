@@ -79,7 +79,7 @@ paid_by = "N9"
 # hal::cpu::trap::Debugger
 [[bridge]]
 trait = "Debugger"
-for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs"]
+for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
 # bsd: cnputc, cngetc, cnpollc of sys/dev/cons.rs, registered once consinit() has run. N7.3c:
@@ -88,7 +88,7 @@ paid_by = "N9"
 # hal::cons::Console
 [[bridge]]
 trait = "Console"
-for = ["sys/hal/cons.rs"]
+for = ["sys/hal/cons.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N7"
 
 # bsd: printf of sys/kern/subr_prf.rs (the console and the message buffer, under printf's lock),
@@ -103,7 +103,7 @@ paid_by = "N7"
 # hal::prf::Printf
 [[bridge]]
 trait = "Printf"
-for = ["sys/hal/prf.rs"]
+for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
 # bsd: uiomove over a Uio (sys/kern/kern_subr.rs; the Uio itself is kernel::file::uio's since
@@ -116,7 +116,7 @@ paid_by = "N9"
 # kernel::file::uio::UioMove (re-exported by kernel::file::pipe)
 [[bridge]]
 trait = "UioMove"
-for = ["sys/kernel/file/pipe.rs", "sys/kernel/vm/io.rs", "sys/kernel/tty/mod.rs"]
+for = ["sys/kernel/file/pipe.rs", "sys/kernel/vm/io.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N7"
 
 # bsd: what a file is open on and the calls the descriptors make into the subsystems still in

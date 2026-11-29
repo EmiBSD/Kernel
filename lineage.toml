@@ -22211,6 +22211,20 @@ kind = "split"
 lines = "L58-L78"
 
 [[module]]
+rust = "sys/kernel/dev/ic/pluart.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/pluart.rs"]
+status = "redesigned"
+notes = "N7.3c: pluart(4) in the kernel, 0 unsafe: struct pluart_softc as the port Pluart<G> (leaked once, MBox::leak: no detach), its registers the Mmio<Pl011> mapping, the tty of the first open, the soft interrupt and the interrupt set-once, its C-unlocked words relaxed atomics on the kernel lock and spltty (the kernel tty's rule, U47); the port is the tty's TtyDriver (t_oproc/t_param); pluart_cd's cd_devs the driver's chain of ports (PluartDriver, walked by unit, U51); the interrupt, the soft interrupt (hal::cpu::softintr::establish_shared) and the timeouts hold the port's AnyArc (PortRef); the console a OnceStatic<Mmio<Pl011>> mapped by kernel::vm::km::map_device from pmap_bootstrap on (pluartcn_remap gone, U46), cn_tab and the KLUDGE bsd's shim; cn_tab->cn_dev and the BREAK through hal::cons::attached_unit and hal::cpu::trap::console_break; three C slips fixed (U53): UART_DR_DATA & 0xff (pluartcngetc returns the data bits), t_dev stored on the first open and before l_open only, the divisor in 64 bits (baud_divisor); rx_push and attach_line pure steps for the host tests"
+
+[[module]]
+rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/pluart_fdt.rs"]
+status = "redesigned"
+notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed from ofw_clock.c (U19, U52, U55: its notice in LICENSES, its Upstream line): clock_get_frequency, clock_get_frequency_idx, clock_get_frequency_cells, clock_next_clock and clock_enable_all (clock_enable_idx(node, -1)) written from the C, the clocks cells read in place; fixed-clock and fixed-factor-clock as the C, a provider's phandle answers 0 with a visible unported! (no clock_register caller); fixed: a zero clock-div and a fixed-factor cycle answer 0 (CLOCK_DEPTH); pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs)"
+
+[[module]]
 rust = "sys/kernel/dev/fdt/plrtc.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/plrtc.rs"]
