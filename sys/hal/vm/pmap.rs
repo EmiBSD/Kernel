@@ -728,6 +728,11 @@ pub trait PhysPages: Sync {
     /// `uvm.page_init_done`: whether `uvm_page_init` has run (page-table pages then come from
     /// `alloc_ptp`, before it from `steal`).
     fn page_init_done(&self) -> bool;
+    /// Whether the frame `pa` lies in a segment `uvm_page_physload` took (`vm_physmem[]`):
+    /// RAM the page system was given, which has no `PageMd` before `uvm_page_init` (`md_of`
+    /// answers `None` for every frame then); the frames `steal` handed out are outside it.
+    /// What [`KernelMapper::map_device`] refuses before the page system is up.
+    fn loaded(&self, pa: Paddr) -> bool;
 }
 
 /// The kernel image, for a machine whose pmap maps it by section and translates its addresses

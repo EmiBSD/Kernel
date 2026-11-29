@@ -1814,10 +1814,12 @@ pub fn tlb_window(
 /// token's own, and the block as a value. The space is the next of the device window
 /// (`KernelMapper::device_va`, LZ's `vmmap`), or when the window has no room
 /// `km_alloc(kv_any, kp_none, kd_nowait)`, the C's for every mapping: `ENOMEM` when there is
-/// none. `EINVAL` when the range wraps or is shorter than `R::SIZE` (refused before any space
-/// is taken), or when `hal` refuses the block (a typed one not aligned for a `u64`), the
-/// `km_alloc` space then given back. `pmap_update` is nothing on both machines (the module's
-/// redesign), so it is not called.
+/// none, and when the window is full before the page system is up (from `pmap_bootstrap` to
+/// `uvm_page_init`, where the early console maps; `kernel_map` comes later). `EINVAL` when
+/// the range wraps or is shorter than `R::SIZE` (refused before any space is taken), or when
+/// `hal` refuses the block (a typed one not aligned for a `u64`), the `km_alloc` space then
+/// given back. `pmap_update` is nothing on both machines (the module's redesign), so it is
+/// not called.
 #[cfg(target_arch = "aarch64")]
 pub fn map_device<R: RegBlock>(pa: Paddr, size: usize, cache: DevCache) -> Result<Mmio<R>, Errno> {
     if size < R::SIZE {
@@ -1836,6 +1838,9 @@ pub fn map_device<R: RegBlock>(pa: Paddr, size: usize, cache: DevCache) -> Resul
     let mapper = token();
     let (va, window) = match mapper.device_va(len) {
         Some(va) => (va, true),
+        // Before the page system is up (the early console, mapped from `pmap_bootstrap` on)
+        // `kernel_map` does not exist yet: only the window serves.
+        None if !crate::vm::page::page_init_done() => return Err(Errno::ENOMEM),
         None => (
             km_alloc(len, &KV_ANY, &KP_NONE, &KD_NOWAIT).ok_or(Errno::ENOMEM)?,
             false,

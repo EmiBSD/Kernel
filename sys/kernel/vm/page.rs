@@ -768,6 +768,23 @@ pub fn page_init_done() -> bool {
     PAGE_INIT_DONE.load(Mem::Acquire)
 }
 
+/// Whether the frame `pa` lies in a segment of `vm_physmem[]` (the boot table while the
+/// system boots, the frozen one after [`uvm_page_init`]): RAM [`uvm_page_physload`] was given,
+/// minus what [`uvm_page_physsteal`] took off a segment's ends. Not a function of the C: what
+/// `hal`'s `map_device` refuses before the page system is up, when no frame has a page
+/// structure yet (`hal::vm::pmap::PhysPages::loaded`).
+pub fn uvm_physseg_loaded(pa: Paddr) -> bool {
+    let pfn = atop(pa.as_usize());
+    let inside = |seg: &VmPhysseg| (seg.start..seg.end).contains(&pfn);
+    match table() {
+        Some(t) => t.segs[..t.n].iter().any(inside),
+        None => {
+            let b = BOOT.lock();
+            b.segs[..b.n].iter().any(inside)
+        }
+    }
+}
+
 /// The page daemon's wait channel (`&uvm.pagedaemon`).
 pub fn pagedaemon_chan() -> *const () {
     hal::sync::sleep::chan(ptr::from_ref(&PAGEDAEMON))
@@ -1652,6 +1669,10 @@ impl PhysPages for PhysPagesImpl {
         PHYS_TO_VM_PAGE(pa).map(|pg| &pg.mdpage)
     }
 
+    fn loaded(&self, pa: Paddr) -> bool {
+        uvm_physseg_loaded(pa)
+    }
+
     fn is_busy(&self, pa: Paddr) -> bool {
         PHYS_TO_VM_PAGE(pa).is_some_and(|pg| pg.flags() & PG_BUSY != 0)
     }
@@ -1816,6 +1837,28 @@ mod tests {
         assert_eq!(uvm_page_physsteal(4), Some(Paddr::new(ptoa(0x100))));
         assert_eq!(boot_segments(&mut segs), 1);
         assert_eq!((segs[0].start, segs[0].end), (0x200, 0x202));
+    }
+
+    #[test]
+    fn a_loaded_frame_is_one_of_a_segment_before_and_after_init() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        assert_eq!(uvm_page_physload(0x100, 0x104, 0x100, 0x104, 0, p), Ok(()));
+        // Before the page array: no frame has a page, every frame of the segment is loaded.
+        assert!(PHYS_TO_VM_PAGE(Paddr::new(ptoa(0x101))).is_none());
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x100))));
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x103))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x104))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0xff))));
+        // A stolen frame leaves its segment.
+        assert_eq!(uvm_page_physsteal(1), Some(Paddr::new(ptoa(0x100))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x100))));
+        drop(_g);
+
+        // After `uvm_page_init`, the frozen table answers.
+        let _g = testutil::pages_setup(&[(0x100, 0x200)], &[]);
+        assert!(PHYS_PAGES.loaded(Paddr::new(ptoa(0x1ff))));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x200))));
     }
 
     #[test]
