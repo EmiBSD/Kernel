@@ -30,15 +30,32 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+
+/*
+ * Copyright (c) 2016 Mark Kettenis
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
-//! The device tree's clocks and resets in the kernel: `dev/ofw/ofw_clock.c` and the
-//! interface of `dev/ofw/ofw_clock.h` (the same author and notice), which LandingZone never
-//! ported, written here from the C (the user's decision of 2026-11-29, an `[[extra]]` with
-//! `upstream`, `lineage.md`).
+//! The device tree's clocks and resets in the kernel: `dev/ofw/ofw_clock.c` and its
+//! interface, `dev/ofw/ofw_clock.h` (the structures and the `_all` inlines), which
+//! LandingZone never ported, written here from the C (the user's decision of 2026-11-29, an
+//! `[[extra]]` with `upstream`, `lineage.md`).
 //!
 //! Upstream: sys/dev/ofw/ofw_clock.c @ 3ce1f3f79392
+//! Upstream: sys/dev/ofw/ofw_clock.h @ 3ce1f3f79392
 //!
 //! A clock controller driver registers itself ([`clock_register`]: its node, its counted
 //! handle and the functions it implements); a device reads, sets, reparents, enables or
@@ -68,6 +85,18 @@
 //!   beyond the `malloc`'d copy (`ofw_clock.c:323-324`); here a cursor at or past the end has
 //!   no next entry. A provider's specifier ([`Cells`]) holds the property's cells that
 //!   follow the phandle, no more, where the C's `&cells[1]` lets a provider read on.
+//! - Fixed (C): a property whose length is not a multiple of 4 is read as its whole cells,
+//!   big-endian. The C's `OF_getpropintarray` copies it and returns -1 before converting
+//!   (`fdt.c:1072-1073`), a return no caller here tests (`ofw_clock.c:153`, `:194`, `:234`,
+//!   `:300-310`, `:393`), so the C walks the cells in the blob's byte order: wrong phandles
+//!   and specifiers on a little-endian machine.
+//! - Fixed (C): a `#clock-cells` (or `#reset-cells`) of `0xffffffff` ends the walk. The C
+//!   reads it as -1 into an `int`, so `cells + ncells + 1` stays on the same entry
+//!   (`ofw_clock.c:137`, `:378`): `clock_set_assigned` (`:313`), `clock_enable_all` and
+//!   `clock_disable_all` (`clock_do_enable_idx` with -1, `:237`) and `reset_assert_all` and
+//!   `reset_deassert_all` (`:396`) loop for ever, and an index past it names that entry
+//!   again. Here the specifier's length is unsigned, so the next entry starts past the
+//!   property's end: there is none.
 //!
 //! ## Redesign
 //! - `struct clock_device` and `struct reset_device` (a node, a `void *` cookie, function
@@ -81,9 +110,14 @@
 //!   cost (the newest registration of a phandle first, O(1) a step).
 //! - The C copies each property into an `M_TEMP` block with `OF_getpropintarray` and walks
 //!   it with a `uint32_t *`; here the property's cells are read in place in the device tree
-//!   ([`Cells`], big-endian words), and the walk ([`clock_next_clock`], [`reset_next_reset`])
-//!   is a cursor over them, O(1) a step as the C's pointer, with no allocation (so no sleep:
-//!   the C's `M_WAITOK`).
+//!   ([`Cells`], big-endian words), and the walk (`clock_next_clock`, `reset_next_reset`) is
+//!   a cursor over them, O(1) a step as the C's pointer, with no allocation (so no sleep: the
+//!   C's `M_WAITOK`). The cursor steps when the next entry is asked for, not when an entry is
+//!   handed out, so a lookup by index stops on its entry as the C's `idx == 0` does: the
+//!   phandle lookups (`OF_getnodebyphandle`, a walk of the tree) are the C's, one per entry
+//!   passed.
+//! - The interface is `ofw_clock.h`'s: the `_cells`, `_next_` and `_do_` functions the C
+//!   leaves undeclared are private here.
 //! - A provider receives the specifier as [`Cells`] (the C's `&cells[1]`) and `on`/`assert`
 //!   as `bool`; the results stay the C's (`0` or `-1`, a frequency in Hz, 0 when unknown).
 
@@ -233,19 +267,27 @@ hal::list_adapter!(
 );
 
 /// The entries of a `clocks`-shaped property, each as the cells from its phandle on; the
-/// cursor moves past each entry's `#clock-cells` (or `#reset-cells`) specifier.
+/// cursor moves past each entry (`step`: `clock_next_clock` or `reset_next_reset`) when the
+/// next entry is asked for, so the entry handed out last costs no lookup (the C's loop stops at
+/// `idx == 0` before `clock_next_clock`).
 struct Entries {
-    rest: Option<Cells<'static>>,
-    cells_prop: &'static [u8],
+    /// The entry under the cursor (from its phandle on), `None` once the walk has ended.
+    at: Option<Cells<'static>>,
+    /// Whether `at` was handed out: the next call steps past it first.
+    handed: bool,
+    /// The entry after a given one.
+    step: fn(Cells<'static>) -> Option<Cells<'static>>,
 }
 
 impl Iterator for Entries {
     type Item = Cells<'static>;
 
     fn next(&mut self) -> Option<Cells<'static>> {
-        let entry = self.rest.filter(|c| !c.is_empty())?;
-        self.rest = next_entry(entry, self.cells_prop);
-        Some(entry)
+        if self.handed {
+            self.at = self.at.and_then(self.step);
+        }
+        self.handed = true;
+        self.at.filter(|c| !c.is_empty())
     }
 }
 
@@ -263,11 +305,12 @@ fn property(node: i32, name: &[u8]) -> Option<Cells<'static>> {
         .map(Cells::of)
 }
 
-/// The entries of the node's property `name`, specifiers sized by `cells_prop`.
-fn entries(node: i32, name: &[u8], cells_prop: &'static [u8]) -> Entries {
+/// The entries of the node's property `name`, each past the one before by `step`.
+fn entries(node: i32, name: &[u8], step: fn(Cells<'static>) -> Option<Cells<'static>>) -> Entries {
     Entries {
-        rest: property(node, name),
-        cells_prop,
+        at: property(node, name),
+        handed: false,
+        step,
     }
 }
 
@@ -304,8 +347,11 @@ fn clock_device(phandle: u32) -> Option<&'static ClockDevice> {
     CLOCK_DEVICES.iter().find(|cd| cd.cd_phandle == phandle)
 }
 
-/// `clock_get_frequency_cells` at `depth` of a `fixed-factor-clock` chain.
-fn clock_get_frequency_cells_at(cells: Cells<'static>, depth: u32) -> u32 {
+/// `clock_get_frequency_cells`: the frequency of the clock entry `cells` (its controller's
+/// phandle, then the specifier): the registered controller's answer, else a `fixed-clock`'s
+/// `clock-frequency` or a `fixed-factor-clock`'s parent scaled, else 0; `depth` is how deep
+/// in a `fixed-factor-clock` chain the entry is (the deviations).
+fn clock_get_frequency_cells(cells: Cells<'static>, depth: u32) -> u32 {
     let Some(phandle) = cells.get(0) else {
         return 0;
     };
@@ -339,16 +385,9 @@ fn clock_get_frequency_cells_at(cells: Cells<'static>, depth: u32) -> u32 {
     0
 }
 
-/// `clock_get_frequency_cells`: the frequency of the clock entry `cells` (its controller's
-/// phandle, then the specifier): the registered controller's answer, else a `fixed-clock`'s
-/// `clock-frequency` or a `fixed-factor-clock`'s parent scaled, else 0.
-pub fn clock_get_frequency_cells(cells: Cells<'static>) -> u32 {
-    clock_get_frequency_cells_at(cells, 0)
-}
-
 /// `clock_set_frequency_cells`: set the clock entry `cells` to `freq` Hz through its
 /// registered controller; -1 when none can.
-pub fn clock_set_frequency_cells(cells: Cells<'static>, freq: u32) -> i32 {
+fn clock_set_frequency_cells(cells: Cells<'static>, freq: u32) -> i32 {
     match cells.get(0).and_then(clock_device) {
         Some(ClockDevice {
             cd_set_frequency: Some(set),
@@ -361,7 +400,7 @@ pub fn clock_set_frequency_cells(cells: Cells<'static>, freq: u32) -> i32 {
 
 /// `clock_set_parent_cells`: make the clock entry `pcells` the parent of the entry `cells`
 /// through the latter's registered controller; -1 when none can.
-pub fn clock_set_parent_cells(cells: Cells<'static>, pcells: Cells<'static>) -> i32 {
+fn clock_set_parent_cells(cells: Cells<'static>, pcells: Cells<'static>) -> i32 {
     match cells.get(0).and_then(clock_device) {
         Some(ClockDevice {
             cd_set_parent: Some(set),
@@ -374,7 +413,7 @@ pub fn clock_set_parent_cells(cells: Cells<'static>, pcells: Cells<'static>) -> 
 
 /// `clock_enable_cells`: turn the clock entry `cells` on or off through its registered
 /// controller; nothing when there is none (a fixed clock has nothing to enable).
-pub fn clock_enable_cells(cells: Cells<'static>, on: bool) {
+fn clock_enable_cells(cells: Cells<'static>, on: bool) {
     if let Some(ClockDevice {
         cd_enable: Some(enable),
         cd_cookie,
@@ -387,13 +426,13 @@ pub fn clock_enable_cells(cells: Cells<'static>, on: bool) {
 
 /// `clock_next_clock`: the clock entry after the one `cells` starts with (past its
 /// controller's `#clock-cells`); `None` for a phandle of no node.
-pub fn clock_next_clock(cells: Cells<'static>) -> Option<Cells<'static>> {
+fn clock_next_clock(cells: Cells<'static>) -> Option<Cells<'static>> {
     next_entry(cells, b"#clock-cells")
 }
 
 /// The node's clock entries, in the order of its `clocks`.
 fn clocks(node: i32) -> Entries {
-    entries(node, b"clocks", b"#clock-cells")
+    entries(node, b"clocks", clock_next_clock)
 }
 
 /// The node's clock entry `idx` (none for a negative `idx`, as the C's countdown never
@@ -404,7 +443,7 @@ fn clock_idx(node: i32, idx: i32) -> Option<Cells<'static>> {
 
 /// `clock_get_frequency_idx` at `depth` of a `fixed-factor-clock` chain.
 fn clock_get_frequency_idx_at(node: i32, idx: i32, depth: u32) -> u32 {
-    clock_idx(node, idx).map_or(0, |c| clock_get_frequency_cells_at(c, depth))
+    clock_idx(node, idx).map_or(0, |c| clock_get_frequency_cells(c, depth))
 }
 
 /// `clock_get_frequency_idx`: the frequency of the node's clock `idx`, 0 when it has none.
@@ -444,7 +483,7 @@ pub fn clock_set_frequency(node: i32, name: Option<&[u8]>, freq: u32) -> i32 {
 
 /// `clock_do_enable_idx`: turn the node's clock `idx` on or off, or every clock of the node
 /// for a negative `idx`.
-pub fn clock_do_enable_idx(node: i32, idx: i32, on: bool) {
+fn clock_do_enable_idx(node: i32, idx: i32, on: bool) {
     match usize::try_from(idx) {
         Ok(idx) => {
             if let Some(c) = clocks(node).nth(idx) {
@@ -456,7 +495,7 @@ pub fn clock_do_enable_idx(node: i32, idx: i32, on: bool) {
 }
 
 /// `clock_do_enable`: turn the clock `clock-names` calls `name` on or off.
-pub fn clock_do_enable(node: i32, name: Option<&[u8]>, on: bool) {
+fn clock_do_enable(node: i32, name: Option<&[u8]>, on: bool) {
     let idx = OF_getindex(node, name, b"clock-names");
     if idx == -1 {
         return;
@@ -545,7 +584,7 @@ pub fn reset_register(mut rd: ResetDevice) {
 
 /// `reset_assert_cells`: assert or deassert the reset entry `cells` through its registered
 /// controller; nothing when there is none.
-pub fn reset_assert_cells(cells: Cells<'static>, assert: bool) {
+fn reset_assert_cells(cells: Cells<'static>, assert: bool) {
     let Some(phandle) = cells.get(0) else {
         return;
     };
@@ -561,14 +600,14 @@ pub fn reset_assert_cells(cells: Cells<'static>, assert: bool) {
 
 /// `reset_next_reset`: the reset entry after the one `cells` starts with (past its
 /// controller's `#reset-cells`); `None` for a phandle of no node.
-pub fn reset_next_reset(cells: Cells<'static>) -> Option<Cells<'static>> {
+fn reset_next_reset(cells: Cells<'static>) -> Option<Cells<'static>> {
     next_entry(cells, b"#reset-cells")
 }
 
 /// `reset_do_assert_idx`: assert or deassert the node's reset `idx`, or every reset of the
 /// node for a negative `idx`.
-pub fn reset_do_assert_idx(node: i32, idx: i32, assert: bool) {
-    let mut resets = entries(node, b"resets", b"#reset-cells");
+fn reset_do_assert_idx(node: i32, idx: i32, assert: bool) {
+    let mut resets = entries(node, b"resets", reset_next_reset);
     match usize::try_from(idx) {
         Ok(idx) => {
             if let Some(r) = resets.nth(idx) {
@@ -580,7 +619,7 @@ pub fn reset_do_assert_idx(node: i32, idx: i32, assert: bool) {
 }
 
 /// `reset_do_assert`: assert or deassert the reset `reset-names` calls `name`.
-pub fn reset_do_assert(node: i32, name: Option<&[u8]>, assert: bool) {
+fn reset_do_assert(node: i32, name: Option<&[u8]>, assert: bool) {
     let idx = OF_getindex(node, name, b"reset-names");
     if idx == -1 {
         return;
@@ -643,6 +682,7 @@ mod tests {
     const ZERO: u32 = 0x9002;
     const LOOP: u32 = 0x9003;
     const ORPHAN: u32 = 0x9004;
+    const HUGE: u32 = 0x9005;
 
     /// A controller's softc: what it was asked, in order.
     #[derive(Default)]
@@ -763,6 +803,22 @@ mod tests {
         // An entry whose specifier runs past the property's end.
         b.begin(b"short");
         b.prop_cells(b"clocks", &[cru]);
+        b.end();
+        // A controller whose `#clock-cells` reads as -1 in the C, and its users.
+        b.begin(b"huge");
+        b.prop_cells(b"#clock-cells", &[0xffff_ffff]);
+        b.prop_cells(b"#reset-cells", &[0xffff_ffff]);
+        b.prop_cells(b"phandle", &[HUGE]);
+        b.end();
+        b.begin(b"hugeuser");
+        b.prop_cells(b"clocks", &[HUGE, APB]);
+        b.prop_cells(b"resets", &[HUGE, 1]);
+        b.prop_cells(b"assigned-clocks", &[HUGE, 1]);
+        b.prop_cells(b"assigned-clock-rates", &[1, 2]);
+        b.end();
+        // A `clocks` of 6 bytes: one whole cell (the fixed clock), then a part of one.
+        b.begin(b"ragged");
+        b.prop(b"clocks", &[0, 0, 0x90, 0x00, 0xab, 0xcd]);
         b.end();
         b.begin(b"unassigned");
         b.prop_cells(b"assigned-clocks", &[cru, 7]);
@@ -934,6 +990,25 @@ mod tests {
                 ("reset", vec![4], 0),
             ]
         );
+    }
+
+    #[test]
+    fn a_malformed_tree_ends_the_walk() {
+        let _t = install(tree(0x9700));
+        // `#clock-cells = <0xffffffff>`: the next entry starts past the end, so every walk
+        // ends (the C's stays on the entry and loops in the `_all` forms and the assigned
+        // clocks) and no index past the first names it again.
+        let node = OF_finddevice(b"/hugeuser");
+        assert_eq!(clock_get_frequency_idx(node, 0), 0);
+        assert_eq!(clock_get_frequency_idx(node, 1), 0);
+        clock_enable_all(node);
+        clock_disable_all(node);
+        reset_assert_all(node);
+        clock_set_assigned(node);
+        // A property of 6 bytes is its one whole cell, read big-endian.
+        let ragged = OF_finddevice(b"/ragged");
+        assert_eq!(clock_get_frequency(ragged, None), 24_000_000);
+        assert_eq!(clock_get_frequency_idx(ragged, 1), 0);
     }
 
     #[test]
