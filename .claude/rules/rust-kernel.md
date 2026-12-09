@@ -83,10 +83,12 @@ paths:
     the markers, their order and the licence/test rules (`lineage.md`).
   Read the code of a file with `sed -n '/<CODE>/,/<\/CODE>/p' file.rs`, its tests with
   `sed -n '/<TESTS>/,/<\/TESTS>/p'`. Section order inside CODE:
-  1. `//!` docs: summary, the `Upstream:` line(s) of every LZ source, one `LZ: <path>@<12-hex>`
-     line per source (redesigned modules only), prose, `## Deviations` (inherited gaps),
-     `## Redesign` (what changed against LZ and why; redesigned modules only); inner
-     attributes (`#![..]`);
+  1. `//!` docs: summary, the `Upstream:` line(s) of every LZ source (in an `[[extra]]` with
+     `upstream`, one per listed C file and no other, `lineage.md`), one `LZ: <path>@<12-hex>`
+     line per source (redesigned modules only; none in an extra), prose, `## Deviations`
+     (inherited gaps; in an extra with `upstream`, what differs from the C's behaviour),
+     `## Redesign` (what changed against LZ and why, in redesigned modules; what changed
+     against the C's shape, in an extra with `upstream`); inner attributes (`#![..]`);
   2. `mod` declarations (crate roots and `mod.rs` only), then `use` lines as rustfmt orders them;
   3. constants: `const`, constant-only `pub mod` blocks (`memmap_type`), and `macro_rules!` that
      define constants or types, placed just before their first use;
