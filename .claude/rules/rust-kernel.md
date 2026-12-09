@@ -73,7 +73,8 @@ paths:
     (`scope-and-stubs.md`, Authorship) comes first, the latest change; then, after one blank line, the
     licence block(s) of every LZ source, verbatim (the markers only mark). A module whose C source has no licence text
     (`license = "none"`), an `[[extra]]` and a file outside `lineage.toml` hold the author's
-    block alone;
+    block alone; an `[[extra]]` written from the C (`upstream`, `lineage.md`) holds the author's
+    block and then its C files' blocks, verbatim;
   - `/* <CODE> */` ... `/* </CODE> */`: everything that is not a licence or a test, in the
     section order below, one blank line between sections, empty sections omitted;
   - `/* <TESTS> */` ... `/* </TESTS> */`: only in files that have tests: the inline

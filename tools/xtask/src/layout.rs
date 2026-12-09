@@ -324,6 +324,89 @@ pub(crate) fn check_author(rel: &str, src: &str, lic: Licenses, required: bool) 
     errs
 }
 
+/// The licence blocks of a C file: its leading block comments, each whole (from the line
+/// that opens it to the one that closes it), with the version-control id lines and the blank
+/// lines around them left out; the first line of any other kind ends them. A file without
+/// licence text has none.
+pub(crate) fn c_notices(c_src: &str) -> Vec<Vec<&str>> {
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut open: Option<Vec<&str>> = None;
+    for line in c_src.lines() {
+        if let Some(block) = open.as_mut() {
+            block.push(line);
+            if line.trim_end().ends_with("*/") {
+                blocks.extend(open.take());
+            }
+            continue;
+        }
+        let t = line.trim();
+        if t.is_empty() || is_id_line(t) {
+            continue;
+        }
+        if !t.starts_with("/*") {
+            break;
+        }
+        if t.len() > 2 && t.ends_with("*/") {
+            blocks.push(vec![line]);
+        } else {
+            open = Some(vec![line]);
+        }
+    }
+    // An unclosed comment is not a notice: the file ended inside it.
+    blocks
+}
+
+/// The notices of a file written from the C (an `[[extra]]` with `upstream`, `lineage.md`):
+/// after the author's block and the blank line under it, the licence blocks of each listed C
+/// file (`sources`: its path and [`c_notices`]), in the list's order, each whole and equal
+/// line for line to the C's, blank lines allowed between them and nothing else in the zone.
+/// The author's block itself, its place and the blank line are [`check_author`]'s.
+pub(crate) fn check_upstream_notices(
+    rel: &str,
+    src: &str,
+    sources: &[(&str, Vec<Vec<&str>>)],
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    let lines: Vec<&str> = src.lines().collect();
+    let block: Vec<&str> = AUTHOR_BLOCK.lines().collect();
+    let Some((open, close)) = licenses_zone(&lines) else {
+        return errs;
+    };
+    let zone = &lines[open + 1..close];
+    let Some(after) = zone.strip_prefix(block.as_slice()) else {
+        return errs;
+    };
+    let mut at = 0usize;
+    for (path, notices) in sources {
+        for (n, notice) in notices.iter().enumerate() {
+            while after.get(at).is_some_and(|l| l.trim().is_empty()) {
+                at += 1;
+            }
+            if after[at.min(after.len())..].starts_with(notice) {
+                at += notice.len();
+            } else {
+                errs.push(format!(
+                    "{rel}: the <LICENSES> zone lacks notice {} of {path}, whole and in the \
+                     order of `upstream` (lineage.md: a file written from the C carries the C's \
+                     notices as the C has them)",
+                    n + 1
+                ));
+                return errs;
+            }
+        }
+    }
+    if after[at.min(after.len())..]
+        .iter()
+        .any(|l| !l.trim().is_empty())
+    {
+        errs.push(format!(
+            "{rel}: the <LICENSES> zone holds text after the notices of its `upstream` C files \
+             (only the author's block and theirs go there)"
+        ));
+    }
+    errs
+}
+
 /// `src` without an empty LICENSES zone (the markers and the blank line after them): before
 /// the authorship rule a port of a C file without licence text could carry one, and LZ fills it with the
 /// author's block alone. `lz check` compares both sides through it.
@@ -839,6 +922,96 @@ mod tests {
             drop_empty_licenses_zone(lz)
         );
         assert_eq!(drop_empty_licenses_zone(&port(false)), port(false));
+    }
+
+    /// A C file: its id line, two notices (the second after a blank line), then code with a
+    /// comment that is not a notice.
+    const C_FILE: &str = "/*\t$OpenBSD: a.c,v 1.1 2016/01/01 00:00:00 x Exp $\t*/\n\
+                          /*\n * Copyright (c) 2016 A\n *\n * Permission ...\n */\n\
+                          \n\
+                          /*\n * Copyright (c) 1990 B\n */\n\
+                          \n\
+                          #include <sys/types.h>\n\
+                          /*\n * Not a notice.\n */\n";
+
+    /// A file written from `C_FILE`: the author's block, a blank line, then `zone`'s text.
+    fn written_from_c(zone: &str) -> String {
+        format!(
+            "/* <LICENSES> */\n{AUTHOR_BLOCK}\n{zone}/* </LICENSES> */\n\n/* <CODE> */\n\
+             //! Upstream: sys/a.c @ 0123456789ab\n/* </CODE> */\n"
+        )
+    }
+
+    #[test]
+    fn a_c_file_s_notices_are_its_leading_comments_without_the_id_line() {
+        let n = c_notices(C_FILE);
+        assert_eq!(n.len(), 2, "{n:?}");
+        assert_eq!(n[0][1], " * Copyright (c) 2016 A");
+        assert_eq!(n[0].last(), Some(&" */"));
+        assert_eq!(n[1], vec!["/*", " * Copyright (c) 1990 B", " */"]);
+        // No licence text: no notice.
+        assert!(c_notices("/* $OpenBSD: b.c,v 1.1 x $ */\n\n#include <x.h>\n").is_empty());
+        // A one-line notice; an unclosed comment is none.
+        assert_eq!(
+            c_notices("/* Public domain. */\nint x;\n"),
+            vec![vec!["/* Public domain. */"]]
+        );
+        assert!(c_notices("/*\n * cut\n").is_empty());
+    }
+
+    #[test]
+    fn a_file_written_from_the_c_carries_its_notices_whole_and_in_order() {
+        let n = c_notices(C_FILE);
+        let sources = [("sys/a.c", n.clone())];
+        let good = written_from_c(
+            "/*\n * Copyright (c) 2016 A\n *\n * Permission ...\n */\n\n\
+             /*\n * Copyright (c) 1990 B\n */\n",
+        );
+        assert!(check_upstream_notices("x.rs", &good, &sources).is_empty());
+        assert!(check("x.rs", &good, Licenses::Port).is_empty());
+        assert!(check_author("x.rs", &good, Licenses::Port, true).is_empty());
+        // The two notices back to back, as LZ joins a header's and its file's.
+        let tight = good.replacen(
+            " */\n\n/*\n * Copyright (c) 1990",
+            " */\n/*\n * Copyright (c) 1990",
+            1,
+        );
+        assert!(check_upstream_notices("x.rs", &tight, &sources).is_empty());
+
+        // Altered, shortened, reordered, missing, or followed by other text: refused.
+        let altered = good.replacen("Permission ...", "Permission", 1);
+        let e = check_upstream_notices("x.rs", &altered, &sources);
+        assert!(e[0].contains("notice 1 of sys/a.c"), "{e:?}");
+        let missing = good.replacen("/*\n * Copyright (c) 1990 B\n */\n", "", 1);
+        let e = check_upstream_notices("x.rs", &missing, &sources);
+        assert!(e[0].contains("notice 2 of sys/a.c"), "{e:?}");
+        let swapped = written_from_c(
+            "/*\n * Copyright (c) 1990 B\n */\n\n\
+             /*\n * Copyright (c) 2016 A\n *\n * Permission ...\n */\n",
+        );
+        let e = check_upstream_notices("x.rs", &swapped, &sources);
+        assert!(e[0].contains("notice 1 of sys/a.c"), "{e:?}");
+        let extra = good.replacen(
+            " */\n/* </LICENSES> */",
+            " */\n/* mine */\n/* </LICENSES> */",
+            1,
+        );
+        let e = check_upstream_notices("x.rs", &extra, &sources);
+        assert!(e[0].contains("holds text after"), "{e:?}");
+
+        // Two C files: the first's notices, then the second's.
+        let both = [
+            ("sys/a.c", n.clone()),
+            ("sys/b.c", vec![vec!["/* Public domain. */"]]),
+        ];
+        let e = check_upstream_notices("x.rs", &good, &both);
+        assert!(e[0].contains("notice 1 of sys/b.c"), "{e:?}");
+        let good2 = good.replacen(
+            " */\n/* </LICENSES> */",
+            " */\n\n/* Public domain. */\n/* </LICENSES> */",
+            1,
+        );
+        assert!(check_upstream_notices("x.rs", &good2, &both).is_empty());
     }
 
     #[test]

@@ -13,7 +13,9 @@ LZ ports OpenBSD incrementally, and this tree inherits its gaps. These rules kee
   it visible, never widens it. No new behavioural difference from OpenBSD:
   `tools/xtask/diff-openbsd/expected.toml` records only inherited gaps.
 - Never delete a code path because "we don't need it yet". Port it or stub it visibly.
-- A native file with no LZ source is an `[[extra]]` of `lineage.toml` with its reason; an LZ file
+- A native file with no LZ source is an `[[extra]]` of `lineage.toml` with its reason (with
+  `upstream`, the C files, when it is written from OpenBSD's C that LZ never ported:
+  `lineage.md`); an LZ file
   nothing derives from any more is a `[[dropped]]` with its reason, the user's decision.
 - Licences (the user's rule of 2026-10-04, replacing the list of per-licence decisions): any
   licence or notice on a file in the pinned OpenBSD tree (`reference/openbsd-src`) is accepted
@@ -52,7 +54,12 @@ LZ ports OpenBSD incrementally, and this tree inherits its gaps. These rules kee
     the first block of the zone, as the latest change, and the original blocks follow it after
     one blank line. The original blocks are never touched: never shortened, reworded,
     reordered or replaced.
-  - A module with `license = "none"`, an `[[extra]]`, and every `.rs` outside `lineage.toml`
+  - A file written from OpenBSD's C that LZ never ported (an `[[extra]]` with `upstream`, the
+    user's decision of 2026-11-29): the author's block first, then, after one blank line, the
+    licence blocks of every C file it lists, whole and as the C has them, in the list's order
+    (`lineage.md`); `cargo xtask lz check` compares them with the C at the OpenBSD pin.
+  - A module with `license = "none"`, an `[[extra]]` without `upstream`, and every `.rs`
+    outside `lineage.toml`
     (crate roots, `mod.rs`, `sys/bsd/machine/`, `sys/bsd/stand/`, `sys/boot/{loader,efi}/`,
     `sys/bsd/arch/host/`, `tools/`): the
     author's block is the only block of the zone, and the zone is the file's first.
