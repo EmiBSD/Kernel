@@ -878,16 +878,22 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         if x.upstream.is_empty() {
             continue;
         }
-        if !openbsd_present {
-            warnings.push(format!(
-                "[[extra]] rust = \"{rust}\": {REFERENCE_DIR} not present; its `upstream` was not checked"
-            ));
-            continue;
-        }
         let src = fs::read_to_string(root.join(rust)).unwrap_or_default();
-        let read = |path: &str| git_raw(&reference, &["show", &format!("{openbsd}:{path}")]).ok();
-        let (e, lic) = upstream_errors(x, &src, short(&openbsd), &read);
+        let read = |path: &str| -> Option<PinObject> {
+            let spec = format!("{openbsd}:{path}");
+            let kind = git(&reference, &["cat-file", "-t", &spec]).ok()?;
+            if kind.trim() != "blob" {
+                return Some(PinObject::Other(kind.trim().to_string()));
+            }
+            git_raw(&reference, &["show", &spec])
+                .ok()
+                .map(PinObject::Blob)
+        };
+        let reader: &dyn Fn(&str) -> Option<PinObject> = &read;
+        let (e, w, lic) =
+            upstream_extra(x, &src, short(&openbsd), openbsd_present.then_some(reader));
         errors.extend(e);
+        warnings.extend(w);
         upstream_policy.insert(rust.as_str(), lic);
     }
 
@@ -1306,6 +1312,41 @@ pub(crate) fn check(root: &Path) -> Result<()> {
     }
 }
 
+/// What the OpenBSD clone holds at a path at its pin (`git cat-file -t`): a file's text, or
+/// the type of anything else (a `tree` for a directory).
+enum PinObject {
+    /// A file (`blob`), its text.
+    Blob(String),
+    /// Another object, its type.
+    Other(String),
+}
+
+/// An `[[extra]]` with `upstream`: its errors, its warnings and its zone's licence policy.
+/// `read` is the clone at the pin, `None` without the clone: nothing can then be compared
+/// (a warning), and the zone gets a port's policy, so the C's notices the file carries are
+/// not refused as an extra's (the author's block alone).
+fn upstream_extra(
+    x: &Extra,
+    src: &str,
+    pin12: &str,
+    read: Option<&dyn Fn(&str) -> Option<PinObject>>,
+) -> (Vec<String>, Vec<String>, crate::layout::Licenses) {
+    match read {
+        Some(read) => {
+            let (e, lic) = upstream_errors(x, src, pin12, read);
+            (e, Vec::new(), lic)
+        }
+        None => (
+            Vec::new(),
+            vec![format!(
+                "[[extra]] rust = \"{}\": {REFERENCE_DIR} not present; its `upstream` was not checked",
+                x.rust
+            )],
+            crate::layout::Licenses::Port,
+        ),
+    }
+}
+
 /// The rule of an `[[extra]]` written from the C that LZ never ported (`upstream`, the user's
 /// decision of 2026-11-29, `lineage.md`): every listed path is a file of the OpenBSD tree at
 /// the pin (`read` gives its text there, `None` when it has none), named once, safely
@@ -1317,7 +1358,7 @@ fn upstream_errors(
     x: &Extra,
     src: &str,
     pin12: &str,
-    read: &dyn Fn(&str) -> Option<String>,
+    read: &dyn Fn(&str) -> Option<PinObject>,
 ) -> (Vec<String>, crate::layout::Licenses) {
     use crate::layout::Licenses;
 
@@ -1336,7 +1377,10 @@ fn upstream_errors(
             continue;
         }
         match read(p) {
-            Some(t) => texts.push((p.as_str(), t)),
+            Some(PinObject::Blob(t)) => texts.push((p.as_str(), t)),
+            Some(PinObject::Other(kind)) => errors.push(format!(
+                "{tag}: upstream = \"{p}\" is a {kind} of {REFERENCE_DIR} at the pin ({pin12}), not a file"
+            )),
             None => errors.push(format!(
                 "{tag}: upstream = \"{p}\" is not a file of {REFERENCE_DIR} at the pin ({pin12})"
             )),
@@ -1348,6 +1392,24 @@ fn upstream_errors(
                 "{tag}: lacks the line `{want}` (one per `upstream` entry)"
             )),
             n => errors.push(format!("{tag}: has the line `{want}` {n} times")),
+        }
+    }
+    // Only the listed files' lines: one for another file, or of another commit, is refused.
+    let wanted: Vec<String> = x
+        .upstream
+        .iter()
+        .map(|p| format!("//! Upstream: {p} @ {pin12}"))
+        .collect();
+    for l in src
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| l.starts_with("//! Upstream:"))
+    {
+        if !wanted.iter().any(|w| w == l) {
+            errors.push(format!(
+                "{tag}: `{l}` names no `upstream` entry at the pin (a file written from the C \
+                 carries the lines of its listed files only)"
+            ));
         }
     }
     let sources: Vec<(&str, Vec<Vec<&str>>)> = texts
@@ -3065,8 +3127,14 @@ mod tests {
         )
     }
 
-    fn read_pin(path: &str) -> Option<String> {
-        (path == "sys/dev/ofw/ofw_x.c").then(|| C_SRC.to_string())
+    fn read_pin(path: &str) -> Option<PinObject> {
+        match path {
+            "sys/dev/ofw/ofw_x.c" | "sys/dev/ofw/ofw_x.h" => {
+                Some(PinObject::Blob(C_SRC.to_string()))
+            }
+            "sys/dev/ofw" => Some(PinObject::Other("tree".to_string())),
+            _ => None,
+        }
     }
 
     #[test]
@@ -3158,7 +3226,9 @@ mod tests {
             upstream = ["sys/dev/ofw/bare.c"]
         "#,
         );
-        let bare = |p: &str| (p == "sys/dev/ofw/bare.c").then(|| "#include <x.h>\n".to_string());
+        let bare = |p: &str| {
+            (p == "sys/dev/ofw/bare.c").then(|| PinObject::Blob("#include <x.h>\n".to_string()))
+        };
         let src = written("", "//! Upstream: sys/dev/ofw/bare.c @ 3ce1f3f79392\n");
         let src = src.replacen(
             &format!("{}\n", crate::layout::AUTHOR_BLOCK),
@@ -3169,6 +3239,100 @@ mod tests {
         assert!(e.is_empty(), "{e:?}");
         assert_eq!(lic, Licenses::AuthorOnly);
         assert!(crate::layout::check_author(&y.rust, &src, lic, true).is_empty());
+    }
+
+    #[test]
+    fn an_upstream_directory_or_a_stray_upstream_line_is_refused() {
+        let x = extra(
+            r#"
+            [[extra]]
+            rust = "sys/kernel/a.rs"
+            reason = "r"
+            upstream = ["sys/dev/ofw"]
+        "#,
+        );
+        let (e, _) = upstream_errors(
+            &x,
+            &written("", "//! Upstream: sys/dev/ofw @ 3ce1f3f79392\n"),
+            "3ce1f3f79392",
+            &read_pin,
+        );
+        assert!(e.iter().any(|m| m.contains("is a tree")), "{e:?}");
+
+        let y = extra(
+            r#"
+            [[extra]]
+            rust = "sys/kernel/dev/ofw/ofw_x.rs"
+            reason = "r"
+            upstream = ["sys/dev/ofw/ofw_x.c"]
+        "#,
+        );
+        let notice = "/*\n * Copyright (c) 2016 Someone\n *\n * Permission ...\n */\n";
+        let line = "//! Upstream: sys/dev/ofw/ofw_x.c @ 3ce1f3f79392\n";
+        for stray in [
+            "//! Upstream: sys/dev/ofw/other.c @ 3ce1f3f79392\n",
+            "//! Upstream: sys/dev/ofw/ofw_x.c @ 0123456789ab\n",
+        ] {
+            let src = written(notice, &format!("{line}{stray}"));
+            let (e, _) = upstream_errors(&y, &src, "3ce1f3f79392", &read_pin);
+            assert!(
+                e.iter().any(|m| m.contains("names no `upstream` entry")),
+                "{e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_files_with_the_same_notice_carry_it_twice() {
+        let x = extra(
+            r#"
+            [[extra]]
+            rust = "sys/kernel/dev/ofw/ofw_x.rs"
+            reason = "r"
+            upstream = ["sys/dev/ofw/ofw_x.c", "sys/dev/ofw/ofw_x.h"]
+        "#,
+        );
+        let notice = "/*\n * Copyright (c) 2016 Someone\n *\n * Permission ...\n */\n";
+        let lines = "//! Upstream: sys/dev/ofw/ofw_x.c @ 3ce1f3f79392\n\
+                     //! Upstream: sys/dev/ofw/ofw_x.h @ 3ce1f3f79392\n";
+        let (e, _) = upstream_errors(
+            &x,
+            &written(&format!("{notice}\n{notice}"), lines),
+            "3ce1f3f79392",
+            &read_pin,
+        );
+        assert!(e.is_empty(), "{e:?}");
+        let (e, _) = upstream_errors(&x, &written(notice, lines), "3ce1f3f79392", &read_pin);
+        assert!(e[0].contains("notice 1 of sys/dev/ofw/ofw_x.h"), "{e:?}");
+    }
+
+    #[test]
+    fn without_the_clone_an_upstream_extra_is_a_warning_and_keeps_its_notices() {
+        use crate::layout::Licenses;
+        let x = extra(
+            r#"
+            [[extra]]
+            rust = "sys/kernel/dev/ofw/ofw_x.rs"
+            reason = "r"
+            upstream = ["sys/dev/ofw/ofw_x.c"]
+        "#,
+        );
+        let src = written(
+            "/*\n * Copyright (c) 2016 Someone\n *\n * Permission ...\n */\n",
+            "//! Upstream: sys/dev/ofw/ofw_x.c @ 3ce1f3f79392\n",
+        );
+        let (e, w, lic) = upstream_extra(&x, &src, "3ce1f3f79392", None);
+        assert!(e.is_empty(), "{e:?}");
+        assert!(w[0].contains("not present"), "{w:?}");
+        assert_eq!(lic, Licenses::Port);
+        // The zone passes with that policy; an extra's (the author's block alone) would refuse
+        // the notice, the error a run without the clone gave before.
+        assert!(crate::layout::check_author(&x.rust, &src, lic, true).is_empty());
+        assert!(!crate::layout::check_author(&x.rust, &src, Licenses::AuthorOnly, true).is_empty());
+        // With the clone, the same file is checked and passes.
+        let (e, w, lic) = upstream_extra(&x, &src, "3ce1f3f79392", Some(&read_pin));
+        assert!(e.is_empty() && w.is_empty(), "{e:?} {w:?}");
+        assert_eq!(lic, Licenses::Port);
     }
 }
 /* </TESTS> */
