@@ -22338,7 +22338,7 @@ rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed from ofw_clock.c (U19, U52, U55: its notice in LICENSES, its Upstream line): clock_get_frequency, clock_get_frequency_idx, clock_get_frequency_cells, clock_next_clock and clock_enable_all (clock_enable_idx(node, -1)) written from the C, the clocks cells read in place; fixed-clock and fixed-factor-clock as the C, a provider's phandle answers 0 with a visible unported! (no clock_register caller); fixed: a zero clock-div and a fixed-factor cycle answer 0 (CLOCK_DEPTH); pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs)"
+notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs)"
 [[module.fn]]
 lz = "sys/dev/fdt/pluart_fdt.rs::PLUART_FDT_CA"
 native = ["sys/kernel/dev/ic/pluart.rs::PluartDriver"]
@@ -23360,3 +23360,9 @@ reason = "decision 54: the AbiPod marker and the abi_pod! macro of hal::user (N3
 [[extra]]
 rust = "sys/lib/sysdefs/base/reftest.rs"
 reason = "copy of sys/hal/reftest.rs (itself a copy of sys/reftest.rs) so the headers moved out of hal keep their #[ignore] reference-backed tests byte-identical (crate::reftest resolves inside sysdefs); the copies merge when bsd's last reference test moves"
+
+[[extra]]
+rust = "sys/kernel/dev/ofw/ofw_clock.rs"
+crate = "kernel"
+reason = "N7.3e, the user's decision of 2026-11-29 (\"portar aqui\"): ofw_clock.c, which LZ never ported, written here from the C, the whole file: the clock and reset controllers' registries (struct clock_device and struct reset_device as ClockDevice and ResetDevice, their functions Option<fn> over the controller's counted AnyArc cookie, leaked once into a hal::ds::list::List, LIST_INSERT_HEAD/LIST_FOREACH order and cost), clock_get_frequency*, clock_set_frequency*, clock_set_parent_cells, clock_enable*/clock_disable* (and ofw_clock.h's _all inlines), clock_set_assigned, reset_assert*/reset_deassert*; the properties' cells read in place (Cells) with an O(1) cursor; fixed: a zero clock-div and a fixed-factor cycle answer 0 (CLOCK_DEPTH), no walk reads past its property; read by pluart_fdt and arm64's cpu_clockspeed (hw.cpuspeed); 0 unsafe"
+upstream = ["sys/dev/ofw/ofw_clock.c"]
