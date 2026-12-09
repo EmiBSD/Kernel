@@ -2760,7 +2760,7 @@ pub fn cpu_opp_mountroot(_self: &DevRef, _arg: Option<&AnyArc>) {
 pub fn cpu_opp_dotask(_arg: *mut core::ffi::c_void) {
     // Per CPU with a table (the master of a shared one): the clock down before the voltage,
     // or up after it; "DVFS failed" on an error.
-    let _ = unported!("cpu_opp_dotask: clock_set_frequency, regulator_set_voltage");
+    let _ = unported!("cpu_opp_dotask: regulator_set_voltage (ofw_regulator.c)");
 }
 
 /// `cpu_opp_setperf`'s choice for one table: the index of the fastest point at or below
