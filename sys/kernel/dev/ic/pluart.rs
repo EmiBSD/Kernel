@@ -72,14 +72,21 @@
 //!   (`:547`) is it, and [`pluartcngetc`] returns the 8 data bits where the C (`:882`)
 //!   returns the whole register, its error flags (bits 8 to 11) as part of the character.
 //! - Fixed (C and LZ; the user's decision of 2026-11-29, "si corregir"): `pluartopen`
-//!   stores `tp->t_dev = dev` before its two refusals (`pluart.c:579` against `:641-642` and
-//!   `:646-649`), so in the C a refused open of `cua00` (`EBUSY`) leaves an open `tty00`'s
-//!   tty named minor 128: `kern.ttys` and `pstat -t` show it as `cua00`, `ddb.trigger`
-//!   answers `ENODEV` for the console (its `cn_dev == t_dev` test, `db_usrreq.c:82`), and the
-//!   console buffer's copy of the tty's output stops (`tty.c:1805`); a refused non-blocking
-//!   open of `tty00` renames a `cua00` in use the same way. Here `t_dev` is stored in the
-//!   first open's block and again right before `l_open`, on the success path only: a refused
-//!   open renames nothing, and the effects above are gone (the note to LandingZone).
+//!   stores `tp->t_dev = dev` (`pluart.c:579`) before any of its exits, so in the C an open
+//!   that fails leaves the tty renamed after the device it asked for. The failing exits are
+//!   four: an open while the tty is busy, `TS_XCLUDE` without the superuser (`:641-642`) or
+//!   `cua00` while it is open (`:646-649`), both `EBUSY`; a non-blocking `tty00` open while
+//!   `cua00` is in use (`:658`, `EBUSY`); and a blocking `tty00` open whose wait for the cua
+//!   or the carrier a signal interrupts (`:676`). Renamed, an open `tty00` shows as `cua00`
+//!   (or an open `cua00` as `tty00`) in `kern.ttys` and `pstat -t`, `ddb.trigger` answers
+//!   `ENODEV` for the console (its `cn_dev == t_dev` test, `db_usrreq.c:82`), and the
+//!   console buffer's copy of the tty's output stops (`tty.c:1805`). Here `t_dev` is stored
+//!   in the first open's block (the tty is not open: its first name, as the C's) and again
+//!   right before `l_open`, on the success path only: no failing exit renames the tty, and
+//!   the effects above are gone (the note to LandingZone). One state differs while nothing
+//!   fails: while a blocking `tty00` open sleeps for an open `cua00` (`:665`), its `t_dev`
+//!   stays `cua00`'s where the C's is already `tty00`'s, so `kern.ttys` names the tty after
+//!   the device that holds it during the wait, and after the waiting open once it succeeds.
 //! - Fixed (C and LZ): the baud rate divisor `4 * sc_clkfreq / ospeed` is computed in `int`
 //!   (`pluart.c:376`): undefined above a 536,870,911 Hz clock in the C, a `dev` panic in LZ;
 //!   [`baud_divisor`] computes it in 64 bits and keeps the C's two masks.
@@ -1030,8 +1037,9 @@ pub fn pluartopen<G: ProcGlue>(
     tp.set_driver(sc);
 
     let s = if !tp.t_state_isset(TS_ISOPEN) {
-        // The first open names the tty; the C's `t_dev = dev` before both refusals below
-        // renames an open tty when they refuse (fixed: the deviations).
+        // The first open names the tty, which `ttymalloc` put on the tty list (`kern.ttys`)
+        // with no name; the C's `t_dev = dev` before every exit below renames an open tty
+        // when one fails (fixed: the deviations).
         tp.t_dev.set(dev);
         tp.t_state_set(TS_WOPEN);
         ttychars(tp);
