@@ -155,31 +155,31 @@
 //! - `KS_Cmd_Sleep` (`SUSPEND`) reports the visible stub `unported!("request_sleep")`:
 //!   `subr_suspend.c` is not ported. The key is still consumed (inherited from LZ).
 //! - `KS_Cmd_KbdReset` has no case: the C compiles it only `#if defined(__i386__) ||
-//!   defined(__amd64__)` (`wskbd.c:1636-1652`), so on arm64 the keysym falls to the end of
+//!   defined(__amd64__)` (`wskbd.c:1634-1650`), so on arm64 the keysym falls to the end of
 //!   `internal_command` and is not consumed, as the C preprocessed for arm64; N10 adds it
 //!   behind the machine's capability. LZ consumed it (closed here).
 //! - `change_displayparam` gives up on any error of the parameter's read, where the C goes
 //!   on after any error but `EINVAL` with `dp` uninitialised but for `param`
-//!   (`wskbd.c:1496-1500`: a display whose driver answers -1 then had its stack's garbage
+//!   (`wskbd.c:1497-1500`: a display whose driver answers -1 then had its stack's garbage
 //!   written back); and its step is taken without overflow, where the C's `dp.curval +=
 //!   updown` overflows an `int` at `INT_MAX` (`wskbd.c:1502`).
-//! - `wskbd_attach` panics when the mux's layout, its fallback, does not load either, where
-//!   the C loops for ever printing the fallback message (`wskbd.c:439-457`: the second
-//!   pass compares the mux's layout with the driver's and falls back to the same mux
-//!   layout again).
+//! - `wskbd_attach`, when the mux's layout (taken for a driver's default one) does not
+//!   load, falls back to the driver's own layout, as its message says, and panics when that
+//!   does not load either; the C's fallback sets the mux's layout again and loops for ever
+//!   printing the message (`wskbd.c:451-471`).
 //! - `wskbd_detach` posts its wake-up event only when the reader's queue has room, and the
-//!   event is zeroed: the C bumps `ws_put` blind (`wskbd.c:634-636`), which hands the reader
+//!   event is zeroed: the C bumps `ws_put` blind (`wskbd.c:654-655`), which hands the reader
 //!   a stale slot and, on a full queue, makes the queue look empty. It also takes the repeat
 //!   timeout and the two tasks off their queues before the softc goes, which the C does not
 //!   (a pending backlight or brightness task ran on a freed softc).
 //! - The keyboard backlight task's arithmetic is the C's intent in 64 bits: the C's
-//!   `u_int` sums wrap where the driver's range is inverted (`wskbd.c:1958-1962`).
+//!   `u_int` sums wrap where the driver's range is inverted (`wskbd.c:1955-1960`).
 //! - `wskbd_debugger` of a console keyboard whose console routines are gone
 //!   (`wskbd_cndetach` ran) asks for the debugger through `console_break()`, where the C
-//!   dereferences the cleared `t_consops` (`wskbd.c:1922`).
+//!   dereferences the cleared `t_consops` (`wskbd.c:1920-1922`).
 //! - An audio key typed on the console keyboard before it attaches (polled through
 //!   `wskbd_cngetc`, no softc yet) is consumed with the cookie 0, where the C reads
-//!   `sc->sc_audiocookie` through the NULL `t_sc` (`wskbd.c:1803-1815`).
+//!   `sc->sc_audiocookie` through the NULL `t_sc` (`wskbd.c:1820-1831`).
 //! - `WSKBD_DEBUG`'s `DPRINTF`s and `DEBUG`'s key code range message are not carried; the
 //!   `DIAGNOSTIC` checks of `wskbdread` and `wskbd_deliver_event` are behind the
 //!   `diagnostic` feature.
@@ -1017,19 +1017,19 @@ fn wskbd_attach<G: ProcGlue>(parent: Option<&DevRef>, dev: &DevRef, ap: &WsKbdAr
             wskbd_set_keymap(sc, map);
             break;
         }
-        // The driver's layout and then the mux's: the mux's failing too is a panic (the
-        // module's deviations).
+        // The driver's own layout failing is a panic; the mux's falls back to the driver's
+        // (the module's deviations: the C sets the mux's again).
         if layout == id.layout() {
             kpanic(format_args!("cannot load keymap"));
         }
         match wsmux_sc {
-            Some(m) if wsmux_get_layout(m) != KB_NONE && wsmux_get_layout(m) != layout => {
+            Some(m) if wsmux_get_layout(m) != KB_NONE => {
                 printf(format_args!(
                     "\n{}: cannot load keymap, falling back to default\n{}",
                     sc.sc_base.xname(),
                     sc.sc_base.xname()
                 ));
-                layout = wsmux_get_layout(m);
+                layout = id.layout();
             }
             _ => kpanic(format_args!("cannot load keymap")),
         }
@@ -2598,10 +2598,16 @@ mod tests {
 
     /// A keyboard of `layout` attached by hand (no unit table, no mux), with no key repeat.
     fn keyboard(layout: KbdT) -> Kbd {
+        keyboard_at(layout, &[-1, -1])
+    }
+
+    /// A keyboard of `layout` attached by hand with the locators `locs` (`console`, `mux`),
+    /// with no key repeat.
+    fn keyboard_at(layout: KbdT, locs: &'static [i64]) -> Kbd {
         testutil::install();
         let fake: &'static FakeState = Box::leak(Box::default());
         NEXT.with(|n| n.set(Some(fake)));
-        let row = row_loc(&DRIVER, &[], &[-1, -1], 0, FSTATE_NOTFOUND, 0);
+        let row = row_loc(&DRIVER, &[], locs, 0, FSTATE_NOTFOUND, 0);
         let mut xname = [0u8; 16];
         xname[..6].copy_from_slice(b"wskbd0");
         let id = Ident {
@@ -3436,6 +3442,39 @@ mod tests {
         sc.dying.store(false, Ordering::Relaxed);
         wsmux_detach_sc(&WsevsrcRef::of(&k.sc));
         assert!(sc.sc_base.parent().is_none());
+    }
+
+    #[test]
+    fn a_mux_layout_that_does_not_load_falls_back_to_the_drivers() {
+        // Mux 31 is this test's (wsmux's tests keep to 2..30).
+        testutil::install();
+        let mux = wsmux_getmux::<Kg>(31).unwrap();
+        wsmux_set_layout(mux, KB_HU);
+        // A driver's default layout takes the mux's, which the test layouts lack: the
+        // driver's own is loaded (the C set the mux's again, for ever).
+        let k = keyboard_at(KB_US | KB_DEFAULT, &[-1, 31]);
+        assert_eq!(k.sc.id().layout(), KB_US | KB_DEFAULT);
+        assert_eq!(k.sc.maplen(), 232);
+        assert!(k.sc.sc_base.parent().is_some_and(|p| ptr::eq(p, mux)));
+        assert_eq!(wsmux_get_layout(mux), KB_HU, "the mux keeps its layout");
+        wsmux_detach_sc(&WsevsrcRef::of(&k.sc));
+
+        // A mux without a layout takes the keyboard's, its driver's default bit dropped.
+        let mux = wsmux_create::<Kg>(b"kbdmux", 2).unwrap();
+        assert_eq!(wsmux_get_layout(mux), KB_NONE);
+        let k = keyboard(KB_DE);
+        wsmux_attach_sc(Some(mux), WsevsrcRef::of(&k.sc)).unwrap();
+        let mut e = bytes(&KB_US);
+        assert_eq!(
+            wskbd_displayioctl_sc::<Kg>(&k.sc, WSKBDIO_SETENCODING, &mut e, FWRITE, None, false),
+            Ok(true)
+        );
+        assert_eq!(
+            wsmux_get_layout(mux),
+            KB_US,
+            "SETENCODING updates the mux's default"
+        );
+        wsmux_detach_sc(&WsevsrcRef::of(&k.sc));
     }
 
     #[test]

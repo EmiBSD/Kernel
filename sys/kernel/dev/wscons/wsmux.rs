@@ -1202,7 +1202,7 @@ mod tests {
     //
     // The table is the process's and the tests run in parallel, so each test uses mux
     // numbers of its own (2 to 29 here; 0 and 1 are `/dev/wsmouse`'s and `/dev/wskbd`'s,
-    // 30 and 31 are never made).
+    // 30 is never made, 31 is wskbd's tests' (N7.9b4a)).
 
     use std::sync::Mutex;
 
