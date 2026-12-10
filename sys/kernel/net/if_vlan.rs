@@ -100,8 +100,10 @@
 //!   read of up to 239 bytes past it) into a record `malloc`ed without `M_ZERO` (:1097), and
 //!   replays `ss_len` bytes of it (:1212), uninitialised heap for a short `sa_len`.
 //! - `SIOCDVNETID` on a vlan whose tag is already 0 answers 0 (the shortcut `SIOCSVNETID`
-//!   takes for an unchanged tag, :719), where the C's running vlan finds itself in
-//!   `vlan_inuse_locked` and answers `EADDRINUSE` (:733,897; U82).
+//!   takes for an unchanged tag, :719), where the C always asks `vlan_inuse_locked` and
+//!   answers `EADDRINUSE` when a running vlan holds (parent, 0): the vlan itself when it
+//!   runs, or, when it is down, another vlan of the same parent running at tag 0
+//!   (:733,897; U82).
 //! - The parent holds a vlan's multicast claims exactly while the vlan runs: a join reaches
 //!   the parent only when the vlan runs (up replays the rest), where the C tells a set parent
 //!   at once (:1112-1113) but a leave only while running (:1162-1163), so a group joined and
@@ -157,7 +159,15 @@
 //! `vlan_set_vnetid` on a running vlan the same allocation and the C's write lock; a
 //! multicast request one or two uncontended pairs of the chain's mutex (the C's list has
 //! none: the net lock serialises it), never per packet. The multicast find walks the owned
-//! chain, O(n) with `&mut next` steps, as the C's `LIST_FOREACH`.
+//! chain, O(n) with `&mut next` steps, as the C's `LIST_FOREACH`; `vlan_multi_del` walks it
+//! twice (the check that the vlan added the range, then the removal by key), where the C
+//! keeps the record's pointer from its one walk and `LIST_REMOVE`s it in O(1): the chain's
+//! mutex is released between the two (the parent's request may sleep) and a record cannot be
+//! lent across that, so the second walk is the cost of not holding the mutex over the
+//! parent's request (n is the vlan's groups, a request's cost, never a packet's).
+//! The tag tables' index is the frame's tag masked with `TAG_HASH_MASK` (31), as the C's
+//! `TAG_HASH`: the frame chooses the chain, and the mask keeps every index inside the 32
+//! chains, so no check is needed and none is made.
 
 use core::any::Any;
 use core::pin::Pin;
