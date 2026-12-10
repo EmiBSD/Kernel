@@ -34,6 +34,8 @@ pub mod wsemul_vt100_chars;
 pub mod wsemul_vt100_keys;
 pub mod wsemul_vt100_subr;
 pub mod wsevent;
+pub mod wskbdraw;
+pub mod wskbdutil;
 pub mod wsmux;
 
 #[cfg(test)]

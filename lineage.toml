@@ -22207,6 +22207,20 @@ native = ["usl_sync_done"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/wscons/wskbdutil.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wskbdutil.rs"]
+status = "redesigned"
+notes = "N7.9b4a: wskbd's keysym helpers in the kernel, 0 unsafe, uncalled until the image flips (N7.9b5; bsd's copy stays until then, U59): wskbd_init_keymap and wskbd_load_keymap return an owned MArray of M_DEVBUF (LZ's NonNull, unsafe writes and slice gone); struct wskbd_mapdata read as the Mapdata value (layouts, layout); wskbd_get_mapentry returns the entry; ENOMEM where the allocator has none"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wskbdraw.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wskbdraw.rs"]
+status = "redesigned"
+notes = "N7.9b4a: <dev/wscons/wskbdraw.h>'s raw scancodes in the kernel with the keyboard driver whose raw mode names them, uncalled until the image flips (N7.9b5; bsd's copy stays for pckbd until then, U59); the constants are LZ's"
+
+[[module]]
 rust = "sys/kernel/dev/device.rs"
 crate = "kernel"
 lz = ["sys/sys/device.rs"]
