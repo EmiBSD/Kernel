@@ -339,3 +339,243 @@ pub(crate) fn wsdisplay_emulinput(v: *mut c_void, data: &[u8]) {
     unsafe { scr(v) }.input.extend_from_slice(data);
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    // The legacy twins of the kernel's `benches/dev.rs` rows `wscons.vt100_output_4k` and
+    // `wscons.event_put_read` (N7.9b2, U73): the same loops over `bsd`'s emulator and queue,
+    // whose entry points are `unsafe`, which a `forbid(unsafe_code)` bench target cannot
+    // call. Ignored; run at a milestone close (decision 50), debug and release:
+    // `cargo test -p bsd [--release] legacy_wscons -- --ignored --nocapture --test-threads 1`.
+
+    use core::ffi::c_void;
+    use core::hint::black_box;
+    use std::time::{Duration, Instant};
+    use std::vec;
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::dev::wscons::wsconsio::WsconsEvent;
+    use crate::dev::wscons::wsemul_vt100::WSEMUL_VT100_OPS;
+    use crate::dev::wscons::wsevent::wsevent_init;
+    use crate::dev::wscons::wsevent::wsevent_read;
+    use crate::dev::wscons::wseventvar::{WSEVENT_QSIZE, Wseventvar};
+    use crate::kern::kern_lock::{mtx_enter, mtx_leave};
+    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::sys::time::Timespec;
+    use crate::sys::uio::{Iovec, Uio, UioRw, UioSeg};
+
+    /// The calls of a primitive per timed call (the kernel bench's `PRIM`).
+    const PRIM: usize = 1000;
+
+    /// ns per op of `reps` repetitions of about `target` each: min, median, max (the kernel
+    /// bench's `measure`).
+    fn measure(mut f: impl FnMut(), reps: usize, target: Duration) -> (f64, f64, f64) {
+        let mut calls = 1usize;
+        loop {
+            let t = Instant::now();
+            for _ in 0..calls * PRIM {
+                f();
+            }
+            let wall = t.elapsed();
+            if wall >= target / 4 || calls >= 1 << 20 {
+                let per = wall.as_secs_f64() / calls as f64;
+                calls = ((target.as_secs_f64() / per.max(1e-9)) as usize).max(3);
+                break;
+            }
+            calls *= 4;
+        }
+        let mut v = Vec::with_capacity(reps);
+        for _ in 0..reps {
+            let t = Instant::now();
+            for _ in 0..calls * PRIM {
+                f();
+            }
+            v.push(t.elapsed().as_nanos() as f64 / (calls * PRIM) as f64);
+        }
+        v.sort_by(f64::total_cmp);
+        (v[0], v[v.len() / 2], v[v.len() - 1])
+    }
+
+    fn report(name: &str, (min, med, max): (f64, f64, f64)) {
+        std::println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
+    }
+
+    /// One emulop call counted on the `u64` the cookie points at.
+    unsafe fn count(c: *mut c_void) -> Result<(), Errno> {
+        // SAFETY: the bench's cookie is its live counter, used by one thread.
+        let n = unsafe { &mut *c.cast::<u64>() };
+        *n += 1;
+        Ok(())
+    }
+
+    unsafe fn null_cursor(c: *mut c_void, _on: i32, _row: i32, _col: i32) -> Result<(), Errno> {
+        // SAFETY: as in `count`.
+        unsafe { count(c) }
+    }
+
+    unsafe fn null_mapchar(_c: *mut c_void, ch: i32, cp: &mut u32) -> i32 {
+        *cp = ch as u32;
+        5
+    }
+
+    unsafe fn null_putchar(
+        c: *mut c_void,
+        _r: i32,
+        _col: i32,
+        _uc: u32,
+        _a: u32,
+    ) -> Result<(), Errno> {
+        // SAFETY: as in `count`.
+        unsafe { count(c) }
+    }
+
+    unsafe fn null_copycols(
+        c: *mut c_void,
+        _r: i32,
+        _s: i32,
+        _d: i32,
+        _n: i32,
+    ) -> Result<(), Errno> {
+        // SAFETY: as in `count`.
+        unsafe { count(c) }
+    }
+
+    unsafe fn null_erasecols(
+        c: *mut c_void,
+        _r: i32,
+        _s: i32,
+        _n: i32,
+        _a: u32,
+    ) -> Result<(), Errno> {
+        // SAFETY: as in `count`.
+        unsafe { count(c) }
+    }
+
+    unsafe fn null_copyrows(c: *mut c_void, _s: i32, _d: i32, _n: i32) -> Result<(), Errno> {
+        // SAFETY: as in `count`.
+        unsafe { count(c) }
+    }
+
+    unsafe fn null_eraserows(c: *mut c_void, _r: i32, _n: i32, _a: u32) -> Result<(), Errno> {
+        // SAFETY: as in `count`.
+        unsafe { count(c) }
+    }
+
+    /// The kernel bench's `NullScreen`: emulops that only count their calls.
+    static NULL_EMULOPS: WsdisplayEmulops = WsdisplayEmulops {
+        cursor: Some(null_cursor),
+        mapchar: Some(null_mapchar),
+        putchar: Some(null_putchar),
+        copycols: Some(null_copycols),
+        erasecols: Some(null_erasecols),
+        copyrows: Some(null_copyrows),
+        eraserows: Some(null_eraserows),
+        pack_attr: Some(pack_attr),
+        unpack_attr: Some(unpack_attr),
+        ..WsdisplayEmulops::EMPTY
+    };
+
+    /// The kernel bench's `console_text`: lines of 78 printable characters ending in
+    /// `CR LF`, cut at 4,096 bytes.
+    fn console_text() -> Vec<u8> {
+        let body = b"the quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJKLMNOPQRSTUV";
+        let mut v = Vec::with_capacity(4096);
+        let mut line = 0u32;
+        while v.len() < 4096 {
+            let head = std::format!("{line:04}: ");
+            v.extend_from_slice(head.as_bytes());
+            v.extend_from_slice(&body[..78 - head.len()]);
+            v.extend_from_slice(b"\r\n");
+            line += 1;
+        }
+        v.truncate(4096);
+        v
+    }
+
+    /// `wscons.vt100_output_4k` on `bsd`'s vt100.
+    #[test]
+    #[ignore = "a benchmark: run at a milestone close"]
+    fn legacy_wscons_vt100_output_4k() {
+        let _g = setup_real_memory();
+        let mut calls = 0u64;
+        let cookie = (&raw mut calls).cast::<c_void>();
+        let d = descr(25, 80, 0, &NULL_EMULOPS);
+        // SAFETY: the table is static and the cookie a counter that outlives the state,
+        // detached below; no callbacks (a NULL `cbcookie`, as the kernel's `None` host).
+        let edp = unsafe {
+            (WSEMUL_VT100_OPS.attach)(false, Some(&d), cookie, 0, 0, core::ptr::null_mut(), 0)
+        };
+        assert!(!edp.is_null());
+        let text = console_text();
+        // SAFETY: `edp` is the state `attach` made for this table.
+        assert_eq!(
+            unsafe { (WSEMUL_VT100_OPS.output)(edp, &text, false) },
+            4096
+        );
+        let r = measure(
+            || {
+                // SAFETY: as above.
+                black_box(unsafe { (WSEMUL_VT100_OPS.output)(edp, &text, false) });
+            },
+            7,
+            Duration::from_millis(300),
+        );
+        report("legacy.wscons.vt100_output_4k", r);
+        let (mut row, mut col) = (0, 0);
+        // SAFETY: `edp` came from `attach` and is not used again.
+        unsafe { (WSEMUL_VT100_OPS.detach)(edp, &mut row, &mut col) };
+    }
+
+    /// `wscons.event_put_read` on `bsd`'s queue: 16 events put one at a time under
+    /// `ws_mtx`, as a driver's `ws_put`, then one `wsevent_read` of 16.
+    #[test]
+    #[ignore = "a benchmark: run at a milestone close"]
+    fn legacy_wscons_event_put_read() {
+        const EVENTS: usize = 16;
+        let _g = setup_real_memory();
+        let ev = Wseventvar::new();
+        wsevent_init(&ev).unwrap();
+        let mut buf = vec![0u8; EVENTS * size_of::<WsconsEvent>()];
+        let len = buf.len();
+        let r = measure(
+            || {
+                for v in 0..EVENTS as i32 {
+                    mtx_enter(&ev.ws_mtx);
+                    let at = ev.ws_put.get();
+                    // SAFETY: the queue is open, `at` is inside it, `ws_mtx` is held.
+                    unsafe {
+                        ev.q_write(
+                            at,
+                            WsconsEvent {
+                                type_: 2,
+                                value: v,
+                                time: Timespec::default(),
+                            },
+                        );
+                    }
+                    ev.ws_put.set((at + 1) % WSEVENT_QSIZE);
+                    mtx_leave(&ev.ws_mtx);
+                }
+                let mut iov = [Iovec {
+                    iov_base: buf.as_mut_ptr().cast(),
+                    iov_len: len,
+                }];
+                let mut uio = Uio {
+                    uio_iov: &mut iov,
+                    uio_offset: 0,
+                    uio_resid: len,
+                    uio_segflg: UioSeg::UIO_SYSSPACE,
+                    uio_rw: UioRw::UIO_READ,
+                    uio_procp: None,
+                };
+                black_box(wsevent_read(&ev, &mut uio, 0).is_ok());
+            },
+            7,
+            Duration::from_millis(300),
+        );
+        report("legacy.wscons.event_put_read", r);
+    }
+}
+/* </TESTS> */
