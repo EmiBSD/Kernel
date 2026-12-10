@@ -141,7 +141,9 @@ pub mod sdhc_pci;
 pub mod siop_pci;
 pub mod siop_pci_common;
 pub mod uhci_pci;
+#[cfg(machine_x86)]
 pub mod vga_pci;
+#[cfg(machine_x86)]
 pub mod vga_pcivar;
 pub mod virtio_pci;
 #[forbid(unsafe_code)]

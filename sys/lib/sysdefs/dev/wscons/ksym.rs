@@ -1459,8 +1459,9 @@ pub struct WsconsKeydesc {
 /// `struct wskbd_mapdata`: a keyboard's table of layouts and the one in force.
 ///
 /// Not an ABI structure: the C's is under `#ifdef _KERNEL` (`wsksymvar.h:56`). It sits here with
-/// the keymap tables it names for `bsd`'s wskbd; the kernel's (N7.9b4a) has its own,
-/// `kernel::dev::wscons::wskbdutil::Mapdata`, and this one goes with `bsd`'s at N7.9b5.
+/// the keymap tables it names for `bsd`'s keyboard drivers (ukbd, hidkbd), which hand it to
+/// the kernel's wskbd through `bsd`'s legacy adapter (N7.9b5); the kernel's own is
+/// `kernel::dev::wscons::wskbdutil::Mapdata`, and this one goes with those drivers (N7.10b).
 pub struct WskbdMapdata {
     /// `keydesc`: the layouts the keyboard knows.
     pub keydesc: &'static [WsconsKeydesc],

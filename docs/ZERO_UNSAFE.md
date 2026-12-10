@@ -366,7 +366,7 @@ shared chips with their `pci` front ends, bus by bus (`com`, `pckbc`, `ahci`, `n
 `Disk` bridges removed as each driver moves; with virtio, one PCI and one FDT driver moved,
 `Driver`, `Bus` and the roles are fixed, decision 45, a design fork for `/insight`, and every
 later driver implements them) (14 d). 3. `wscons` + `rasops` + `wsfont` (47,
-611) (4 d). 4. `usb` (43, 528) (5 d). 5. `acpi` (18, 205), `fdt` + `ofw` (15, 115), `isa` (19,
+606) (4 d). 4. `usb` (43, 528) (5 d). 5. `acpi` (18, 205), `fdt` + `ofw` (15, 115), `isa` (19,
 106) (4 d). 6. `scsi` (10, 149), `ata` (9, 82), `sdmmc` (13, 110), `softraid` (9, 218; 8 and 195 without
 `softraid_crypto`) (4 d). 7. `audio`, `midi`, `mii`, `ipmi`, `gpio`, `i2c`, `hid`, `rd`, `vnd`,
 `bio`, `cons`, `puc`, `efi`, `clock_subr`, `firmload`, `microcode` (2 d). 8. `dev/rnd.rs` last,
@@ -643,10 +643,10 @@ adds an operation the C's switch lacks.
 | `struct cfattach`, `cdevsw`/`bdevsw`, the driver side of `ifnet` | `sys/device.h`, `sys/conf.h` | `Driver`, `Bus`, `NetDevice`, `BlockDevice`, `CharDevice`, `Console` | N7.2 | decision 45; the driver side of `ifnet` (`if_qstart`, `if_ioctl`) is `NetDriver::{qstart, ioctl}` and `ifm_change_cb`/`ifm_stat_cb` `MediaCallbacks`, whose first hardware implementer is vio(4)'s core (N7.3b); vlan(4) is the third native `NetDriver` (after lo(4) and vio(4)) and, with svlan(4), the second native `Cloner` (after lo(4); N7.8d, `kernel::net::if_vlan`); `NetDevice` is still N7.6's. Not traits, with the reason: a timeout's function and argument (`Timeout::set_shared` with a counted handle, as `softintr_hand`'s row) |
 | `struct virtio_ops` (19 entries: `kick` .. `intr_establish`) with the softc members a child sets through its parent (`sc_child`, `sc_ipl`, `sc_driver_features`, `sc_vqs`/`sc_nvqs`, `sc_dmat`) | `dev/pv/virtiovar.h` | `kernel::dev::pv::virtio::VirtioTransport`, received as a value (`VirtioArgs::transport`); `bsd`'s implementation over the legacy transports (`dev/pv/virtio_native.rs`, a `bridges.toml` row) until a transport is the kernel's; `intr_establish` with its first caller (vio, N7.3b) | N7.3a | done, with `bsd`'s implementation; `intr_establish` done at N7.3b (a vector's handler and argument are data, `VecWork`: the C has three handlers and no table; `bsd`'s vector records run it, `virtio_mmio`'s default answers `ENXIO`); the native transports at N7.3d |
 | `vq_done` (per queue) and `sc_config_change`, the child's callbacks in its parent's softc | `dev/pv/virtiovar.h` | `kernel::dev::pv::virtio::VirtioChild` of the child's state, handed to the transport as a `ChildRef` | N7.3a | done; vio's since N7.3b (`kernel::dev::pv::if_vio`); `bsd`'s legacy children keep the C's two pointers until they move (N7.4c, N7.9c) |
-| `wsdisplay_accessops`, `wskbd_accessops`, `wsmouse_accessops` | `dev/wscons/*var.h` | `WsDisplay`, `WsKbd`, `WsMouse` | N7.3 | to name |
-| `wsdisplay_emulops` (the screen's drawing entries, with its cookie) | `dev/wscons/wsdisplayvar.h` | `kernel::dev::wscons::wsemul::WsEmulOps` (0.11's `WsEmul`, renamed: U72), implemented by the screen and passed to each emulator call as a `&dyn WsEmulOps`, never stored; `crippled()` answers what the C reads as a drawing entry being NULL (`wsemul_dumb.c:93`) | N7.9b2 | done (the emulators' side; the displays implement it as they move, N7.9a/c) |
-| `struct wsemul_ops` (`cnattach`, `attach`, `output`, `translate`, `detach`, `reset`) and its cookie | `dev/wscons/wsemulvar.h` | `WsEmulator` (the emulation: `name`, `cnattach`, `attach`) and `WsEmulState` (the cookie's `output`, `translate`, `detach`, `reset`), the cookie the enum `WsEmulCookie` (the console's static state or a screen's `MBox`); `kernel::dev::wscons::wsemul` | N7.9b2 | done (uncalled until N7.9b5) |
-| `wsdisplay_emulbell`, `wsdisplay_emulinput` (the emulator's calls back into wsdisplay) | `dev/wscons/wsdisplayvar.h` | `WsEmulHost` (`bell`, `input`), passed per call beside the emulops | N7.9b2 | done (wsdisplay implements it at N7.9b5) |
+| `wsdisplay_accessops`, `wskbd_accessops`, `wsmouse_accessops` (and `wskbd_consops`) | `dev/wscons/*var.h` | `WsDisplay`, `WsKbd`, `WsMouse`, `WsKbdCons` (`kernel::dev::wscons::{wsdisplay,wskbd,wsmouse}`), received as values (`Ws*Args::ops`, the console's `wsdisplay_cnattach` and `wskbd_cnattach`); `WsDisplay`'s optional entries answer `has_*` where the C tests a NULL | N7.9b3, N7.9b4 | done; the image runs them since N7.9b5, `bsd`'s drivers through `dev/wscons/legacy.rs`'s adapters (`bridges.toml` rows, paid N7.9a/c and N7.10b) |
+| `wsdisplay_emulops` (the screen's drawing entries, with its cookie) | `dev/wscons/wsdisplayvar.h` | `kernel::dev::wscons::wsemul::WsEmulOps` (0.11's `WsEmul`, renamed: U72), implemented by the screen and passed to each emulator call as a `&dyn WsEmulOps`, never stored; `crippled()` answers what the C reads as a drawing entry being NULL (`wsemul_dumb.c:93`) | N7.9b2 | done (the emulators' side; since N7.9b5 `bsd`'s displays implement it through `legacy.rs`'s `LegacyEmulOps`, natively as they move, N7.9a/c) |
+| `struct wsemul_ops` (`cnattach`, `attach`, `output`, `translate`, `detach`, `reset`) and its cookie | `dev/wscons/wsemulvar.h` | `WsEmulator` (the emulation: `name`, `cnattach`, `attach`) and `WsEmulState` (the cookie's `output`, `translate`, `detach`, `reset`), the cookie the enum `WsEmulCookie` (the console's static state or a screen's `MBox`); `kernel::dev::wscons::wsemul` | N7.9b2 | done (the image's emulators since N7.9b5) |
+| `wsdisplay_emulbell`, `wsdisplay_emulinput` (the emulator's calls back into wsdisplay) | `dev/wscons/wsdisplayvar.h` | `WsEmulHost` (`bell`, `input`), passed per call beside the emulops | N7.9b2 | done (the kernel's wsdisplay implements it, N7.9b3; the image's since N7.9b5) |
 | `struct audio_hw_if` | `dev/audio_if.h` | `AudioHw` | N7.7 | to name |
 | `struct scsi_adapter` | `scsi/scsiconf.h` | `ScsiAdapter` | N7.6 | to name |
 | `struct mii_phy_funcs` | `dev/mii/miivar.h` | `MiiPhy` | N7.7 | to name |
@@ -769,15 +769,18 @@ pub trait LinkLayer: Sync {     // if_output / if_ll_output: ether, loop, wg, ..
 }
 
 // N7, the fine roles under decision 45's four: one trait per accessops/hw_if, the C's entries one to one.
-pub trait WsDisplay: Sync { fn ioctl; fn mmap; fn alloc_screen; fn free_screen; fn show_screen; fn load_font;
-    fn list_font; fn scrollback; fn getchar; fn burn_screen; fn pollc; fn enter_ddb; }
+pub trait WsDisplay: Send + Sync { fn ioctl; fn mmap; fn alloc_screen; fn free_screen; fn show_screen; fn load_font;
+    fn list_font; fn scrollback; fn getchar; fn burn_screen; fn pollc; fn enter_ddb; }   // + has_* for the optional ones
 pub trait WsEmulOps: Sync { fn cursor; fn mapchar; fn putchar; fn copycols; fn erasecols; fn copyrows; fn eraserows;
     fn pack_attr; fn unpack_attr; fn crippled; }   // 0.11's WsEmul (U72), passed per call, never stored
 pub trait WsEmulHost: Sync { fn bell; fn input(&self, data: &[u8]); }   // wsdisplay_emulbell, wsdisplay_emulinput
 pub trait WsEmulator: Sync { fn name; fn cnattach; fn attach; }   // struct wsemul_ops's first half; the cookie WsEmulCookie
 pub trait WsEmulState: Sync { fn output; fn translate; fn detach; fn reset; }   // the cookie's half: dumb, vt100
-pub trait WsKbd: Sync { fn enable; fn set_leds; fn ioctl; }
-pub trait WsMouse: Sync { fn enable; fn disable; fn ioctl; }
+pub trait WsKbd: Send + Sync { fn enable; fn set_leds; fn ioctl; }
+pub trait WsKbdCons: Sync { fn getc; fn pollc; fn bell; fn debugger; }   // struct wskbd_consops
+pub trait WsSource<G>: Send + Sync { fn src_type; fn evsrc; fn dopen; fn dclose; fn dioctl; fn ddispioctl; fn dsetdisplay; }   // struct wssrcops
+pub trait WsMouse: Send + Sync { fn enable; fn disable; fn ioctl; }
+pub trait ConsDev: Sync { fn probe; fn init; fn getc; fn putc; fn pollc; fn bell; }   // struct consdev (kernel::dev::cons)
 pub trait AudioHw: Sync { fn open; fn close; fn set_params; fn round_blocksize; fn commit_settings; fn init_output;
     fn init_input; fn start_output; fn start_input; fn halt_output; fn halt_input; fn set_port; fn get_port;
     fn query_devinfo; fn allocm; fn freem; fn round_buffersize; fn trigger_output; fn trigger_input;

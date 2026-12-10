@@ -118,17 +118,13 @@ use crate::dev::hid::hid::{
     hid_usage2,
 };
 use crate::dev::usb::ukbdmap::UKBD_KEYDESCTAB;
-use crate::dev::wscons::wsconsio::{
-    WSCONS_EVENT_KEY_DOWN, WSCONS_EVENT_KEY_UP, WSKBD_LED_CAPS, WSKBD_LED_COMPOSE, WSKBD_LED_NUM,
-    WSKBD_LED_SCROLL, WSKBD_RAW, WSKBDIO_COMPLEXBELL, WSKBDIO_GETLEDS, WSKBDIO_SETMODE,
-    WskbdBellData,
+use crate::dev::wscons::legacy::{
+    WskbdAccessops, WskbddevAttachArgs, wskbd_config_detach, wskbd_config_found, wskbd_input,
+    wskbd_rawinput,
 };
-use crate::dev::wscons::wskbd::{wskbd_input, wskbd_rawinput, wskbddevprint};
-use crate::dev::wscons::wskbdvar::{WskbdAccessops, WskbddevAttachArgs};
-use crate::dev::wscons::wsksymvar::{KbdT, WskbdMapdata};
 use crate::kern::kern_malloc::{free, mallocarray};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
-use crate::kern::subr_autoconf::{config_detach, config_found};
+use crate::kern::subr_autoconf::node_of;
 use crate::kprintf;
 use crate::machine::intr::{spltty, splx};
 use crate::sys::device::Device;
@@ -137,6 +133,12 @@ use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_ZERO};
 use crate::sys::proc::Proc;
 use crate::sys::timeout::Timeout;
+use sysdefs::dev::wscons::io::{
+    WSCONS_EVENT_KEY_DOWN, WSCONS_EVENT_KEY_UP, WSKBD_LED_CAPS, WSKBD_LED_COMPOSE, WSKBD_LED_NUM,
+    WSKBD_LED_SCROLL, WSKBD_RAW, WSKBDIO_COMPLEXBELL, WSKBDIO_GETLEDS, WSKBDIO_SETMODE,
+    WskbdBellData,
+};
+use sysdefs::dev::wscons::ksym::{KbdT, WskbdMapdata};
 
 /// `MAXKEYCODE`: the most key codes of the array one report carries.
 pub const MAXKEYCODE: usize = 6;
@@ -534,18 +536,14 @@ pub fn hidkbd_attach_wskbd(kbd: &Hidkbd, layout: KbdT, accessops: &'static Wskbd
     // SAFETY: `sc_device` is the bus driver's own device, set by `hidkbd_attach`; it is
     // attached for as long as the keyboard is.
     let dev = unsafe { dev.as_ref() };
-    let mut a = WskbddevAttachArgs {
+    let a = WskbddevAttachArgs {
         console: i32::from(kbd.sc_console_keyboard.get()),
         keymap: &UKBD_KEYMAPDATA,
         accessops,
         accesscookie: ptr::from_ref(dev).cast_mut().cast(),
         audiocookie: ptr::null_mut(),
     };
-    kbd.sc_wskbddev.set(config_found(
-        dev,
-        ptr::from_mut(&mut a).cast::<c_void>(),
-        Some(wskbddevprint),
-    ));
+    kbd.sc_wskbddev.set(wskbd_config_found(dev, &a));
 }
 
 /// `hidkbd_detach`: detach the keyboard: give the console back, detach the `wskbd` child and
@@ -567,9 +565,13 @@ pub fn hidkbd_detach(kbd: &Hidkbd, flags: i32) -> Result<(), Errno> {
     }
     // No need to do reference counting of hidkbd, wskbd has all the goo
     if let Some(wsk) = kbd.sc_wskbddev.get() {
-        // SAFETY: `wsk` is the attached child `hidkbd_attach_wskbd` stored; it is not used
-        // again (`sc_wskbddev` is cleared on success).
-        rv = unsafe { config_detach(wsk, flags) };
+        // SAFETY: `wsk` is the attached child `hidkbd_attach_wskbd` stored: the shadow
+        // header its node holds, alive while the node is attached, which it is here. The
+        // reference lives only for `node_of`'s call, which counts the node; it ends before
+        // the detach, which may drop the node's last count and the header with it. `wsk` is
+        // not used again on success (`sc_wskbddev` is cleared).
+        let n = node_of(unsafe { wsk.as_ref() });
+        rv = wskbd_config_detach(n, flags);
         if rv.is_ok() {
             kbd.sc_wskbddev.set(None);
         }
@@ -1313,15 +1315,35 @@ mod tests {
         // no child: decoded, then dropped (the C's `sc_wskbddev == NULL`)
         hidkbd_input(&kbd, &mut [0, 0, 4, 0, 0, 0, 0, 0]);
         assert_eq!(kbd.sc_odata.get().keycode[0], 4);
-        // with a child (a keyboard open in event mode) the events reach its queue: 4 up, 5 down
-        let wsk = crate::dev::wscons::wskbd::tests::keyboard(crate::dev::wscons::wsksymdef::KB_US);
-        let evar = &wsk.sc_base.me_evar;
-        crate::dev::wscons::wsevent::wsevent_init(evar).unwrap();
-        crate::dev::wscons::wskbd::wskbd_do_open(wsk, evar).unwrap();
-        kbd.sc_wskbddev.set(Some(NonNull::from(&wsk.sc_base.me_dv)));
+        // with a child (the kernel's wskbd, attached through the legacy offer, open in event
+        // mode) the events reach its queue: 4 up, 5 down
+        static MAP: WskbdMapdata =
+            WskbdMapdata::new(&UKBD_KEYDESCTAB, sysdefs::dev::wscons::ksym::KB_US);
+        static OPS: WskbdAccessops = WskbdAccessops {
+            enable: |_, _| 0,
+            set_leds: |_, _| {},
+            ioctl: |_, _, _, _, _| Ok(false),
+        };
+        let a = WskbddevAttachArgs {
+            console: 0,
+            keymap: &MAP,
+            accessops: &OPS,
+            accesscookie: ptr::null_mut(),
+            audiocookie: ptr::null_mut(),
+        };
+        let wsk = crate::dev::wscons::legacy::wskbd_test_attach(&a);
+        let sc =
+            kernel::dev::wscons::wskbd::wskbd_softc::<crate::kern::proc_glue::BsdProcGlue>(&wsk)
+                .unwrap();
+        let evar = sc.sc_base.me_evar();
+        evar.wsevent_init().unwrap();
+        kernel::dev::wscons::wskbd::wskbd_do_open(sc, evar).unwrap();
+        kbd.sc_wskbddev.set(Some(NonNull::from(
+            crate::kern::subr_autoconf::legacy_device(&wsk),
+        )));
         hidkbd_input(&kbd, &mut [0, 0, 5, 0, 0, 0, 0, 0]);
         assert_eq!(kbd.sc_odata.get().keycode[0], 5);
-        assert_eq!(evar.ws_put.get(), 2);
+        assert_eq!(evar.lock().len(), 2);
         kbd.sc_rawkbd.set(1);
         hidkbd_input(&kbd, &mut [0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(kbd.sc_odata.get().keycode[0], 0);
@@ -1652,7 +1674,7 @@ mod tests {
 
     #[test]
     fn the_keymap_data_has_the_usb_layouts_and_takes_the_layout() {
-        use crate::dev::wscons::wsksymdef::KB_US;
+        use sysdefs::dev::wscons::ksym::KB_US;
         assert_eq!(UKBD_KEYMAPDATA.keydesc.len(), UKBD_KEYDESCTAB.len());
         assert_eq!(UKBD_KEYMAPDATA.keydesc[0].name, KB_US);
         UKBD_KEYMAPDATA.set_layout(KB_US);

@@ -79,11 +79,10 @@
 //!   kept as comments.
 //! - The macro `KC(n)` is the `const fn` [`kc`], `KBD_MAP(name, base, map)` the `const fn`
 //!   `kbd_map`; the tables are `&[KeysymT]` slices (`map_size` is their length) and
-//!   `ukbd_keydesctab` has no `{0, 0, 0, 0}` terminator (`wsksymvar.rs`).
+//!   `ukbd_keydesctab` has no `{0, 0, 0, 0}` terminator (`sysdefs::dev::wscons::ksym`).
 //! - The C's block comments are line comments.
 
-use crate::dev::wscons::wsksymdef::*;
-use crate::dev::wscons::wsksymvar::{KeysymT, WsconsKeydesc};
+use sysdefs::dev::wscons::ksym::*;
 
 /// `KC(n)`: the keysym of key code `n` (`KS_KEYCODE(n)`).
 const fn kc(n: u32) -> KeysymT {

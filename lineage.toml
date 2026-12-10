@@ -3276,7 +3276,7 @@ status = "inherited"
 rust = "sys/bsd/dev/fdt/simplefb.rs"
 lz = ["sys/dev/fdt/simplefb.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/fdt/virtio_mmio.rs"
@@ -3312,12 +3312,13 @@ status = "inherited"
 rust = "sys/bsd/dev/hid/hidkbd.rs"
 lz = ["sys/dev/hid/hidkbd.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/lib/sysdefs/dev/wscons/ksym.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/hid/hidms.rs"
 lz = ["sys/dev/hid/hidms.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsmouse.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/hid/hidmsvar.rs"
@@ -4472,7 +4473,8 @@ notes = "M16d: the whole file: virtio_console_control(_resize), viocon_ca/cd, ma
 [[module]]
 rust = "sys/bsd/dev/pv/viogpu.rs"
 lz = ["sys/dev/pv/viogpu.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsdisplay.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 notes = "M16d: license: BSD-3 (Red Hat), kept whole beside viogpu.c's ISC notice in viogpu.rs; the whole header: the feature bits, virtio_gpu_ctrl_type/shm_id/formats as u32 constants, every structure #[repr(C, packed)] (GpuWire: bytes to and from the command page; sizes asserted at compile time); virtio_gpu_resp_capset's flexible capset_data[] is not a member; __le* fields are native (little-endian kernels only, as the C's typedefs); M16d: the whole file but the #if 0 viogpu_fb_probe (drm): viogpu_ca/cd, accessops, match, attach (virtio 1.x only, control and cursor queues, the command page, display info, the frame buffer in DMA memory, CREATE_2D, ATTACH_BACKING, SET_SCANOUT, rasops, wsdisplay_cnattach as the C always does, the wsdisplay child), viogpu_repaint (10 ms), vq_done, rx_soft (established, never scheduled, as in C), send_cmd (generic over the wire structures, polled), get_display_info, create_2d, set_scanout, attach_backing, transfer_to_host_2d, flush_resource, wsioctl, wsmmap, alloc_screen; deviations: the error labels are one ViogpuUnwind level, bus_dmamem_unmap gets the kva where the C passes the pointer's address, Result<(), Errno> (EIO) for the 0/1 returns, wsioctl Ok(false) for -1, selftest=fb/wscons hooks under feature qemu; arm64 ioconf viogpu* at virtio? and wsdisplay* at viogpu? (merged into the simplefb wsdisplay entry); smoke-viogpu"
 
 [[module]]
@@ -4507,37 +4509,44 @@ notes = "N7.3a: VirtioSoftc::sc_native, a kernel child's ChildRef set once by vi
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops.rs"
 lz = ["sys/dev/rasops/rasops.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops1.rs"
 lz = ["sys/dev/rasops/rasops1.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops15.rs"
 lz = ["sys/dev/rasops/rasops15.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops24.rs"
 lz = ["sys/dev/rasops/rasops24.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops32.rs"
 lz = ["sys/dev/rasops/rasops32.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops4.rs"
 lz = ["sys/dev/rasops/rasops4.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops8.rs"
 lz = ["sys/dev/rasops/rasops8.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops_bitops.rs"
@@ -4814,13 +4823,15 @@ license = "NetBSD Foundation BSD-2 notice"
 [[module]]
 rust = "sys/bsd/dev/usb/ukbd.rs"
 lz = ["sys/dev/usb/ukbd.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wskbd.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/lib/sysdefs/dev/wscons/ksym.rs"]
 license = "NetBSD Foundation BSD-2 notice + ISC"
 
 [[module]]
 rust = "sys/bsd/dev/usb/ukbdmap.rs"
 lz = ["sys/dev/usb/ukbdmap.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/usb/umass.rs"
@@ -4845,7 +4856,8 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/usb/ums.rs"
 lz = ["sys/dev/usb/ums.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsmouse.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/usb/usb.rs"
@@ -4919,7 +4931,8 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"
 lz = ["sys/dev/usb/uwacom.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/wscons/wsmouse.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/usb/xhci.rs"
@@ -4951,214 +4964,115 @@ lz = ["sys/dev/vndioctl.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/wscons/ascii.rs"
-lz = ["sys/dev/wscons/ascii.rs"]
-status = "inherited"
-license = "none"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/unicode.rs"
-lz = ["sys/dev/wscons/unicode.rs"]
-status = "inherited"
-license = "none"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wscons_callbacks.rs"
-lz = ["sys/dev/wscons/wscons_callbacks.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wscons_features.rs"
-lz = ["sys/dev/wscons/wscons_features.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsconsio.rs"
-lz = ["sys/dev/wscons/wsconsio.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/wscons/io.rs"]
-notes = "N7.9b1: sysdefs::dev::wscons::io re-exported; keeps struct wsdisplay_font (kernel pointers cookie and data, unsafe impl Send and AbiPod) and WSDISPLAYIO_LDFONT/LSFONT/DELFONT/USEFONT until rasops and wsfont move (N7.9a/c). Before: M12 hid: ported so far: struct wscons_event, every WSCONS_EVENT_*, IS_*_EVENT as const fns, the keyboard ioctls WSKBDIO_* (0 to 21) with WSKBD_TYPE_*, WSKBD_BELL_*, WSKBD_KEYREPEAT_*, WSKBD_LED_*, WSKBD_TRANSLATED/RAW and their argument structures as AbiPod types (host test of the ioctl numbers, reference-backed test of the constants); not ported (M13): the mouse (WSMOUSEIO_*), display (WSDISPLAYIO_*) and mux (WSMUXIO_*) sections; license: BSD-4-clause (advertising clause, Demetriou for the NetBSD Project), kept whole; M13 (rasops): the display section: WSDISPLAYIO_GTYPE and every WSDISPLAY_TYPE_*, struct wsdisplay_fbinfo/cmap/curpos/cursor/font/burner/addscreendata/delscreendata/param/gfx_mode/screentype/emultype as AbiPod types (user pointers usize; wsdisplay_font's cookie and data stay kernel pointers), WSDISPLAYIO_* 65 to 95 with their constants (VIDEO_*, CURSOR_DO*, MODE_*, FONTENC_*, FONTORDER_*, MAXFONTCOUNT/MAXFONTSZ, BURN_*, DELSCR_*, PARAM_*, DEPTH_*); missing: WSDISPLAYIO_GPCIID (struct pcisel, pciio.h), the mouse and mux sections; M13 (wsdisplay): the mux section: WSMUXIO_INJECTEVENT/ADD_DEVICE/REMOVE_DEVICE/LIST_DEVICES, struct wsmux_device and wsmux_device_list as AbiPod types, WSMUX_MOUSE/KBD/MUX, WSMUX_MAXDEV; struct wscons_event is AbiPod (wsdisplay's WSDISPLAYIO_WSMOUSED); still missing: the mouse section and WSDISPLAYIO_GPCIID; M13 (wsmouse): the mouse section: WSMOUSEIO_GTYPE/SRES/SCALIBCOORDS/GCALIBCOORDS/SETMODE/GETPARAMS/SETPARAMS, every WSMOUSE_TYPE_*, WSMOUSE_RES_*, WSMOUSE_CALIBCOORDS_MAX/RESET, WSMOUSE_COMPAT/NATIVE, enum wsmousecfg as WSMOUSECFG_* i32 constants with WSMOUSECFG_MAX, struct wsmouse_calibcoord(s)/wsmouse_param/wsmouse_parameters as AbiPod types (params a usize user pointer, trailing padding _pad0); reference-backed tests of the defines and of the enum; only WSDISPLAYIO_GPCIID (struct pcisel) is missing"
+rust = "sys/bsd/dev/wscons/legacy.rs"
+lz = ["sys/dev/wscons/wsdisplayvar.rs", "sys/dev/wscons/wskbdvar.rs", "sys/dev/wscons/wsmousevar.rs", "sys/dev/wscons/wsconsio.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "CursorFn", paid_by = "N7" },
+    { item = "MapcharFn", paid_by = "N7" },
+    { item = "PutcharFn", paid_by = "N7" },
+    { item = "CopycolsFn", paid_by = "N7" },
+    { item = "ErasecolsFn", paid_by = "N7" },
+    { item = "CopyrowsFn", paid_by = "N7" },
+    { item = "EraserowsFn", paid_by = "N7" },
+    { item = "PackAttrFn", paid_by = "N7" },
+    { item = "UnpackAttrFn", paid_by = "N7" },
+    { item = "WsdisplayIoctlFn", paid_by = "N7" },
+    { item = "WsdisplayMmapFn", paid_by = "N7" },
+    { item = "AllocScreenFn", paid_by = "N7" },
+    { item = "FreeScreenFn", paid_by = "N7" },
+    { item = "ShowScreenFn", paid_by = "N7" },
+    { item = "LoadFontFn", paid_by = "N7" },
+    { item = "ListFontFn", paid_by = "N7" },
+    { item = "ScrollbackFn", paid_by = "N7" },
+    { item = "GetcharFn", paid_by = "N7" },
+    { item = "BurnScreenFn", paid_by = "N7" },
+    { item = "PollcFn", paid_by = "N7" },
+    { item = "EnterDdbFn", paid_by = "N7" },
+    { item = "impl Send for WsscreenDescr", paid_by = "N7" },
+    { item = "impl Send for WsscreenList", paid_by = "N7" },
+    { item = "WsscreenList::screens", paid_by = "N7" },
+    { item = "impl Send for WsdisplayFont", paid_by = "N7" },
+    { item = "LegacyEmulOps::table", paid_by = "N7" },
+    { item = "LegacyDisplay::ioctl", paid_by = "N7" },
+    { item = "LegacyDisplay::mmap", paid_by = "N7" },
+    { item = "LegacyDisplay::alloc_screen", paid_by = "N7" },
+    { item = "LegacyDisplay::free_screen", paid_by = "N7" },
+    { item = "LegacyDisplay::show_screen", paid_by = "N7" },
+    { item = "LegacyDisplay::load_font", paid_by = "N7" },
+    { item = "LegacyDisplay::list_font", paid_by = "N7" },
+    { item = "LegacyDisplay::scrollback", paid_by = "N7" },
+    { item = "LegacyDisplay::getchar", paid_by = "N7" },
+    { item = "LegacyDisplay::burn_screen", paid_by = "N7" },
+    { item = "LegacyDisplay::pollc", paid_by = "N7" },
+    { item = "LegacyDisplay::enter_ddb", paid_by = "N7" },
+    { item = "LegacyEmulOps::cursor", paid_by = "N7" },
+    { item = "LegacyEmulOps::mapchar", paid_by = "N7" },
+    { item = "LegacyEmulOps::putchar", paid_by = "N7" },
+    { item = "LegacyEmulOps::copycols", paid_by = "N7" },
+    { item = "LegacyEmulOps::erasecols", paid_by = "N7" },
+    { item = "LegacyEmulOps::copyrows", paid_by = "N7" },
+    { item = "LegacyEmulOps::eraserows", paid_by = "N7" },
+    { item = "LegacyEmulOps::pack_attr", paid_by = "N7" },
+    { item = "LegacyEmulOps::unpack_attr", paid_by = "N7" },
+    { item = "display_of", paid_by = "N7" },
+    { item = "wsdisplay_cnattach", paid_by = "N7" },
+]
+notes = "N7.9b5 (the flip): the legacy edge of the kernel's wscons (docs/SCAFFOLDING.md): the C-style tables bsd's display and input drivers still fill (struct wsdisplay_emulops, wsscreen_descr, wsscreen_list, wsdisplay_accessops, wskbd_accessops, wskbd_consops, wsmouse_accessops, the attach arguments, struct wsdisplay_font with its kernel pointers) behind the kernel's traits WsDisplay, WsEmulOps, WsKbd, WsKbdCons and WsMouse (bridges.toml): LegacyDisplay, LegacyEmulOps, LegacyKbd, LegacyKbdCons, LegacyMouse; the parents' config_found as ws*_config_found (a typed offer keyed by the parent, U65), the console's wsdisplay_cnattach and wskbd_cnattach (lock-free, U67), the input entry points (wskbd_input, wskbd_rawinput, wsmouse_*, WSMOUSE_INPUT!) on per-unit tables that grow as cd_devs does, read without the device tree's lock; the tables' unsafe fn pointers and the views of the drivers' pointers stay here (unsafe_left), paid when rasops, wsfont and the framebuffers (N7.9a/c) and the hid drivers (N7.10b) move"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
 lz = ["sys/dev/wscons/wsdisplay.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/tty/mod.rs", "sys/kernel/tty/clist.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsdisplay_compat_usl.rs"
-lz = ["sys/dev/wscons/wsdisplay_compat_usl.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsdisplay_usl_io.rs"
-lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/wscons/usl.rs"]
-license = "none"
-notes = "N7.9b1: sysdefs::dev::wscons::usl re-exported"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsdisplayvar.rs"
-lz = ["sys/dev/wscons/wsdisplayvar.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemul_dumb.rs"
-lz = ["sys/dev/wscons/wsemul_dumb.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemul_subr.rs"
-lz = ["sys/dev/wscons/wsemul_subr.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemul_vt100.rs"
-lz = ["sys/dev/wscons/wsemul_vt100.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemul_vt100_chars.rs"
-lz = ["sys/dev/wscons/wsemul_vt100_chars.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemul_vt100_keys.rs"
-lz = ["sys/dev/wscons/wsemul_vt100_keys.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemul_vt100_subr.rs"
-lz = ["sys/dev/wscons/wsemul_vt100_subr.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemul_vt100var.rs"
-lz = ["sys/dev/wscons/wsemul_vt100var.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemulconf.rs"
-lz = ["sys/dev/wscons/wsemulconf.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsemulvar.rs"
-lz = ["sys/dev/wscons/wsemulvar.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsevent.rs"
-lz = ["sys/dev/wscons/wsevent.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wseventvar.rs"
-lz = ["sys/dev/wscons/wseventvar.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs"]
+status = "redesigned"
+notes = "N7.9b5: the glue of kernel::dev::wscons::wsdisplay (forbid): WSDISPLAY (the kernel's WsdisplayDriver over BsdProcGlue), cfdata[]'s row 38 native, wsdisplay_cd's name, the switch's entry names over the kernel's (wsdisplayopen, close, read, write, ioctl, stop, tty, mmap, kqfilter; TtyUio as the pty's, the tty leaked as a counted handle, new at the flip and unreachable: see its Deviations); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wskbd.rs"
 lz = ["sys/dev/wscons/wskbd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/kernel/fs/vnode.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wskbdraw.rs"
-lz = ["sys/dev/wscons/wskbdraw.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wskbdutil.rs"
-lz = ["sys/dev/wscons/wskbdutil.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wskbdvar.rs"
-lz = ["sys/dev/wscons/wskbdvar.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsksymdef.rs"
-lz = ["sys/dev/wscons/wsksymdef.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
-notes = "N7.9b1: sysdefs::dev::wscons::ksym re-exported"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsksymvar.rs"
-lz = ["sys/dev/wscons/wsksymvar.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
-notes = "N7.9b1: sysdefs::dev::wscons::ksym re-exported"
+status = "redesigned"
+notes = "N7.9b5: the glue of kernel::dev::wscons::wskbd (forbid): WSKBD (the kernel's WskbdDriver over BsdProcGlue), cfdata[]'s row 40 native, wskbd_cd's name, NWSKBD, the switch's entry names over the kernel's (wskbdopen, close, read, ioctl, kqfilter); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsmouse.rs"
 lz = ["sys/dev/wscons/wsmouse.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsmouseinput.rs"
-lz = ["sys/dev/wscons/wsmouseinput.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsmousevar.rs"
-lz = ["sys/dev/wscons/wsmousevar.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.9b5: the glue of kernel::dev::wscons::wsmouse (forbid): WSMOUSE (the kernel's WsmouseDriver), cfdata[]'s rows 58 and 60 native, wsmouse_cd's name, NWSMOUSE, the switch's entry names over the kernel's (wsmouseopen, close, read, ioctl, kqfilter); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsmux.rs"
 lz = ["sys/dev/wscons/wsmux.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsmuxvar.rs"
-lz = ["sys/dev/wscons/wsmuxvar.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wstpad.rs"
-lz = ["sys/dev/wscons/wstpad.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.9b5: the glue of kernel::dev::wscons::wsmux (forbid): NWSMUX, wsmuxattach (pdevinit[]'s, the kernel's), the switch's entry names over the kernel's (wsmuxopen, close, read, ioctl, kqfilter); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/wsfont/spleen12x24.rs"
 lz = ["sys/dev/wsfont/spleen12x24.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/wsfont/spleen16x32.rs"
 lz = ["sys/dev/wsfont/spleen16x32.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/wsfont/spleen32x64.rs"
 lz = ["sys/dev/wsfont/spleen32x64.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/wsfont/spleen8x16.rs"
 lz = ["sys/dev/wsfont/spleen8x16.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/wsfont/wsfont.rs"
 lz = ["sys/dev/wsfont/wsfont.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/dma_alloc.rs"
@@ -14172,10 +14086,6 @@ rust = "sys/bsd/dev/consfile.rs"
 reason = "stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
 
 [[extra]]
-rust = "sys/bsd/dev/wscons/testutil.rs"
-reason = "host test helper: a fake display (emulops drawing into a character grid, logging calls, failing one on request) and the wsdisplay_emulbell/wsdisplay_emulinput test doubles for the terminal emulations' tests; since N7.9b2 also the #[ignore] legacy twins of the kernel's wscons bench rows (legacy_wscons_vt100_output_4k, legacy_wscons_event_put_read), whose unsafe (bsd's emulop table and q_write) is test code, not budgeted"
-
-[[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"
 reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); no OpenBSD or LZ source; gone with the native transports (N7.3d)"
 
@@ -15027,10 +14937,6 @@ rust = "sys/kernel/crypto/testutil.rs"
 crate = "kernel"
 reason = "copy of sys/crypto/testutil.rs (host test helper: hex vectors, seeded xorshift) so the crypto tests moved into kernel keep crate::crypto::testutil byte-identical; bsd keeps its own for the framework files that stay; the copies merge when those move"
 
-[[extra]]
-rust = "sys/kernel/dev/wscons/testutil.rs"
-crate = "kernel"
-reason = "host test helper of the kernel's emulators (N7.9b2): a fake display implementing WsEmulOps and WsEmulHost (a character grid, the calls logged, one failed on request, the bells and replies kept) and Rig, a screen attached to it; bsd keeps its own for its copies until N7.9b5"
 
 [[extra]]
 rust = "sys/kernel/api.rs"
@@ -21397,6 +21303,94 @@ kind = "merged"
 lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::pack_attr"
 native = ["WsEmulOps"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/testutil.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/testutil.rs"]
+status = "redesigned"
+license = "none"
+notes = "host test helper of the kernel's emulators (N7.9b2): a fake display implementing WsEmulOps and WsEmulHost (a character grid, the calls logged, one failed on request, the bells and replies kept) and Rig, a screen attached to it; N7.9b5: LZ's double (bsd's copy, a project helper, deleted with the flip) is listed here, the one that absorbed it"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::FakeScreen::row"
+native = ["Screen::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::FakeScreen::line"
+native = ["Screen::line"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::FakeScreen::cell"
+native = ["Screen::cell"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::FakeScreen::call"
+native = ["Screen::call"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::FakeScreen::check"
+native = ["Screen::check"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::scr"
+native = ["FakeScreen::lock"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::cursor"
+native = ["FakeScreen::cursor"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::mapchar"
+native = ["FakeScreen::mapchar"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::putchar"
+native = ["FakeScreen::putchar"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::copycols"
+native = ["FakeScreen::copycols"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::erasecols"
+native = ["FakeScreen::erasecols"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::copyrows"
+native = ["FakeScreen::copyrows"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::eraserows"
+native = ["FakeScreen::eraserows"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::pack_attr"
+native = ["FakeScreen::pack_attr"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::unpack_attr"
+native = ["FakeScreen::unpack_attr"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::FAKE_EMULOPS"
+native = ["FakeScreen::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::PUTCHAR_ONLY_EMULOPS"
+native = ["FakeScreen::putchar_only"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::Rig::scr_mut"
+native = ["Rig::fail_at"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::wsdisplay_emulbell"
+native = ["FakeScreen::bell"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/testutil.rs::wsdisplay_emulinput"
+native = ["FakeScreen::input"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/wscons/wsemul_dumb.rs"

@@ -2559,8 +2559,14 @@ pub(crate) mod tests {
         kmeminit();
         #[cfg(feature = "kmemstats")]
         crate::kern::kern_malloc::kmemstats_test_reset();
-        // The same for the wsmux table, grown with malloc(9) by the tests that attach muxes.
-        crate::dev::wscons::wsmux::wsmux_test_reset();
+        // The same for the kernel's wscons tables (the mux table, grown with malloc(9) by the
+        // tests that attach muxes; the displays, keyboards and mice) and the legacy drivers'
+        // offers and units (`dev/wscons/legacy.rs`).
+        kernel::dev::wscons::wsmux::wsmux_test_reset();
+        kernel::dev::wscons::wsdisplay::wsdisplay_test_reset();
+        kernel::dev::wscons::wskbd::wskbd_test_reset();
+        kernel::dev::wscons::wsmouse::wsmouse_test_reset();
+        crate::dev::wscons::legacy::legacy_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.
         crate::kern::subr_autoconf::autoconf_test_reset();
         // And pf's OS fingerprints, whose entries came from pools other tests initialise again.

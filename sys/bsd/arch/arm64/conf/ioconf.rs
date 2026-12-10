@@ -140,9 +140,9 @@ use crate::dev::usb::usb::{USB_CA, USB_CD};
 use crate::dev::usb::uwacom::{UWACOM_CA, UWACOM_CD};
 use crate::dev::usb::xhci::XHCI_CD;
 use crate::dev::vnd::{NVND, vndattach};
-use crate::dev::wscons::wsdisplay::{WSDISPLAY_CA, WSDISPLAY_CD};
-use crate::dev::wscons::wskbd::{WSKBD_CA, WSKBD_CD};
-use crate::dev::wscons::wsmouse::{WSMOUSE_CA, WSMOUSE_CD};
+use crate::dev::wscons::wsdisplay::{WSDISPLAY, WSDISPLAY_CD};
+use crate::dev::wscons::wskbd::{WSKBD, WSKBD_CD};
+use crate::dev::wscons::wsmouse::{WSMOUSE, WSMOUSE_CD};
 use crate::dev::wscons::wsmux::wsmuxattach;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::tty_pty::ptyattach;
@@ -867,9 +867,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_MII,
         0,
     ),
-    // 38: wsdisplay* at simplefb?, wsdisplay* at viogpu?
+    // 38: wsdisplay* at simplefb?, wsdisplay* at viogpu? (the kernel's driver, N7.9b5)
     Cfdata::new(
-        &WSDISPLAY_CA,
+        &CFATTACH_NATIVE,
         &WSDISPLAY_CD,
         0,
         FSTATE_STAR,
@@ -878,7 +878,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_SIMPLEFB,
         LN_WSEMULDISPLAYDEV,
         0,
-    ),
+    )
+    .native(&WSDISPLAY),
     // 39: vmx* at pci?
     Cfdata::new(
         &VMX_CA,
@@ -891,9 +892,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_PCI,
         0,
     ),
-    // 40: wskbd* at ukbd? mux 1
+    // 40: wskbd* at ukbd? mux 1 (the kernel's driver, N7.9b5)
     Cfdata::new(
-        &WSKBD_CA,
+        &CFATTACH_NATIVE,
         &WSKBD_CD,
         0,
         FSTATE_STAR,
@@ -902,7 +903,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UKBD,
         LN_WSKBDDEV,
         0,
-    ),
+    )
+    .native(&WSKBD),
     // 41: acpi0 at mainbus? (attach acpi at fdt with acpi_fdt)
     Cfdata::new(
         &ACPI_FDT_CA,
@@ -1109,9 +1111,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_UHIDBUS,
         0,
     ),
-    // 58: wsmouse* at ums? mux 0
+    // 58: wsmouse* at ums? mux 0 (the kernel's driver, N7.9b5)
     Cfdata::new(
-        &WSMOUSE_CA,
+        &CFATTACH_NATIVE,
         &WSMOUSE_CD,
         0,
         FSTATE_STAR,
@@ -1120,7 +1122,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UMS,
         LN_WSMOUSEDEV,
         0,
-    ),
+    )
+    .native(&WSMOUSE),
     // 59: uwacom* at uhidev?
     Cfdata::new(
         &UWACOM_CA,
@@ -1133,9 +1136,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_UHIDBUS,
         0,
     ),
-    // 60: wsmouse* at uwacom? mux 0
+    // 60: wsmouse* at uwacom? mux 0 (the kernel's driver, N7.9b5)
     Cfdata::new(
-        &WSMOUSE_CA,
+        &CFATTACH_NATIVE,
         &WSMOUSE_CD,
         0,
         FSTATE_STAR,
@@ -1144,7 +1147,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UWACOM,
         LN_WSMOUSEDEV,
         0,
-    ),
+    )
+    .native(&WSMOUSE),
     // 61: uhid* at uhidev?
     Cfdata::new(
         &UHID_CA,

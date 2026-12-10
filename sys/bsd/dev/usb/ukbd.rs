@@ -162,17 +162,7 @@ use crate::dev::usb::usbdi::{
 };
 use crate::dev::usb::usbdi_util::{usbd_get_hid_descriptor, usbd_set_idle};
 use crate::dev::usb::usbhid::UHID_OUTPUT_REPORT;
-use crate::dev::wscons::wsconsio::{
-    WSKBD_LED_CAPS, WSKBD_LED_COMPOSE, WSKBD_LED_NUM, WSKBD_LED_SCROLL, WSKBD_TYPE_USB,
-    WSKBDIO_GTYPE, WSKBDIO_SETLEDS,
-};
-use crate::dev::wscons::wskbd::wskbd_cnattach;
-use crate::dev::wscons::wskbdvar::{WskbdAccessops, WskbdConsops};
-use crate::dev::wscons::wsksymdef::{
-    KB_BE, KB_CF, KB_DE, KB_DEFAULT, KB_DK, KB_ES, KB_FR, KB_HU, KB_IT, KB_JP, KB_LA, KB_NO, KB_PL,
-    KB_PT, KB_RU, KB_SF, KB_SG, KB_SV, KB_TR, KB_UK, KB_US,
-};
-use crate::dev::wscons::wsksymvar::KbdT;
+use crate::dev::wscons::legacy::{WskbdAccessops, WskbdConsops, wskbd_cnattach};
 use crate::kern::kern_timeout::{timeout_add, timeout_set};
 use crate::kprintf;
 use crate::machine::db_machdep::db_enter;
@@ -183,6 +173,15 @@ use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::proc::Proc;
 use crate::sys::systm::COLD;
 use crate::sys::timeout::Timeout;
+use sysdefs::dev::wscons::io::{
+    WSKBD_LED_CAPS, WSKBD_LED_COMPOSE, WSKBD_LED_NUM, WSKBD_LED_SCROLL, WSKBD_TYPE_USB,
+    WSKBDIO_GTYPE, WSKBDIO_SETLEDS,
+};
+use sysdefs::dev::wscons::ksym::KbdT;
+use sysdefs::dev::wscons::ksym::{
+    KB_BE, KB_CF, KB_DE, KB_DEFAULT, KB_DK, KB_ES, KB_FR, KB_HU, KB_IT, KB_JP, KB_LA, KB_NO, KB_PL,
+    KB_PT, KB_RU, KB_SF, KB_SG, KB_SV, KB_TR, KB_UK, KB_US,
+};
 
 /// `(kbd_t)-1`: no layout of this country code.
 const KB_NONE: KbdT = KbdT::MAX;
@@ -682,9 +681,9 @@ mod tests {
     use super::*;
     use crate::dev::hid::hidkbd::hidkbd_parse_desc;
     use crate::dev::usb::usb::USB_GET_REPORT_ID;
-    use crate::dev::wscons::wsconsio::{WSCONS_EVENT_KEY_DOWN, WSKBDIO_GETLEDS};
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
+    use sysdefs::dev::wscons::io::{WSCONS_EVENT_KEY_DOWN, WSKBDIO_GETLEDS};
 
     /// QEMU's `usb-kbd` report descriptor.
     const QEMU_KBD: &[u8] = &[

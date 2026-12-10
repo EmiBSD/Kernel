@@ -87,9 +87,10 @@ paid_by = "N9"
 
 # bsd: the console drivers still in bsd, as entries of the kernel's console table
 # (kernel::dev::cons, `struct consdev`'s routines, N7.9b1): sys/dev/ic/com.rs's comcons,
-# sys/dev/wscons/wsdisplay.rs's wsdisplay_cons (until N7.9b5 moves wsdisplay) and the host
-# double of sys/arch/host (HOSTCONS), each registered with cn_register and selected by its
-# cnattach. The kernel's pluart(4) is an entry with no bsd code behind it. hal::cons::Console,
+# and the host double of sys/arch/host (HOSTCONS), each registered with cn_register and
+# selected by its cnattach. The kernel's pluart(4) and, since N7.9b5, its wsdisplay(4)
+# (wsdisplay_cons, selected by the kernel's wsdisplay_cnattach) are entries with no bsd code
+# behind them. hal::cons::Console,
 # the row this one replaces, is the kernel's own console since N7.9b1 (KernelCons; bsd only
 # registers it, decision 39: not a bridge). Paid when com(4) and the host double leave bsd.
 # kernel::dev::cons::ConsDev
@@ -290,10 +291,12 @@ paid_by = "N10"
 # (sys/kernel/base/boot.rs); no row opened. N7.9b1: chr_major, the row whose d_open is a
 # named driver's (the C's "locate the major number" loops), for the kernel's pluart(4); and
 # the console's cdev calls (kernel::dev::cons: cnopen, cnread, cnwrite, ... through the switch).
+# N7.9b5: chr_major also for the kernel's wsdisplay, wskbd and wsmouse (their rows in bsd's
+# cdevsw[], whose entry names are bsd's shims over the kernel's drivers until the switch moves).
 # kernel::fs::spec::Devsw
 [[bridge]]
 trait = "Devsw"
-for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs"]
+for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs"]
 paid_by = "N8"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
@@ -317,7 +320,9 @@ paid_by = "N8"
 # N7.1b: kern.intrcnt and kern.evcount are kernel::dev::evcount's nodes (IntrcntNode, EvcountNode),
 # kern.watchdog kernel::dev::watchdog's (WatchdogNode) and hw.sensors kernel::dev::sensors's
 # (SensorsNode), registered by bsd's tables likewise. N7.9b1: kern.consdev is
-# kernel::dev::cons's (ConsdevNode), registered by bsd's table likewise.
+# kernel::dev::cons's (ConsdevNode), registered by bsd's table likewise; it reads the console
+# entry's device, pluart's (recorded at its attach) or, since N7.9b5, ttyC0's once the kernel's
+# wsdisplay takes the console (wsdisplay.c:788-796).
 # kernel::base::sysctl::SysctlNode
 [[bridge]]
 trait = "SysctlNode"
@@ -789,11 +794,60 @@ paid_by = "N9"
 
 # wskbd(4)'s volume keys into audio(4) (wskbd.c's NAUDIO > 0 path): audio_kbdcontrol_enable's
 # read and wskbd_set_mixervolume_dev(cookie, dir, out), both bsd's dev/audio.rs
-# (sys/bsd/dev/audio.rs:500, :2670), whose adapter registers it at the flip (N7.9b5); until
-# then it is unregistered and the kernel's wskbd, uncalled, consumes an audio key and changes
-# nothing. Paid when audio(4) moves into the kernel (N7.12a).
+# (sys/bsd/dev/audio.rs:500, :2670), implemented by sys/bsd/kern/hal_bridges.rs (BsdKbdAudio)
+# and registered before main() since the flip (N7.9b5). Paid when audio(4) moves into the
+# kernel (N7.12a).
 # kernel::dev::wscons::wskbd::WsKbdAudio
 [[bridge]]
 trait = "WsKbdAudio"
 for = ["sys/kernel/dev/wscons/wskbd.rs"]
+paid_by = "N7"
+
+# bsd: the display drivers still in bsd (simplefb and viogpu over rasops, N7.9a/c), as the
+# kernel's wsdisplay(4) sees them: struct wsdisplay_accessops with its accesscookie, given as a
+# value (WsDisplayArgs::ops) by sys/bsd/dev/wscons/legacy.rs's LegacyDisplay, the typed offer
+# its parent files in wsdisplay_config_found (N7.9b5). Paid when rasops and the framebuffers
+# move (N7.9a/c).
+# kernel::dev::wscons::wsdisplay::WsDisplay
+[[bridge]]
+trait = "WsDisplay"
+for = ["sys/kernel/dev/wscons/wsdisplay.rs"]
+paid_by = "N7"
+
+# bsd: the same drivers' text operations (struct wsdisplay_emulops with a screen's cookie,
+# rasops's ri_ops), given as a value per screen by legacy.rs's LegacyEmulOps (the display's
+# alloc_screen and the console's wsdisplay_cnattach, N7.9b5), called by the kernel's
+# emulators and wsdisplay. Paid with WsDisplay (N7.9a/c).
+# kernel::dev::wscons::wsemul::WsEmulOps
+[[bridge]]
+trait = "WsEmulOps"
+for = ["sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/kernel/dev/wscons/wsemul_dumb.rs", "sys/kernel/dev/wscons/wsemul_vt100.rs", "sys/kernel/dev/wscons/wsemul_vt100_chars.rs"]
+paid_by = "N7"
+
+# bsd: the keyboard drivers still in bsd (ukbd and hidkbd, N7.10b): struct wskbd_accessops with
+# its accesscookie, given as a value (WsKbdArgs::ops) by legacy.rs's LegacyKbd, the typed offer
+# of wskbd_config_found (N7.9b5). Paid when the hid drivers move (N7.10b).
+# kernel::dev::wscons::wskbd::WsKbd
+[[bridge]]
+trait = "WsKbd"
+for = ["sys/kernel/dev/wscons/wskbd.rs"]
+paid_by = "N7"
+
+# bsd: the console keyboard's struct wskbd_consops (ukbd's ukbd_consops on arm64), held by
+# legacy.rs's LegacyKbdCons, which bsd's wskbd_cnattach fills and hands to the kernel's
+# (N7.9b5; read without a lock, U67). Paid with WsKbd (N7.10b).
+# kernel::dev::wscons::wskbd::WsKbdCons
+[[bridge]]
+trait = "WsKbdCons"
+for = ["sys/kernel/dev/wscons/wskbd.rs"]
+paid_by = "N7"
+
+# bsd: the pointing drivers still in bsd (ums, uwacom and hidms, N7.10b): struct
+# wsmouse_accessops with its accesscookie, given as a value (WsMouseArgs::ops) by legacy.rs's
+# LegacyMouse, the typed offer of wsmouse_config_found (N7.9b5). Paid when the hid drivers move
+# (N7.10b).
+# kernel::dev::wscons::wsmouse::WsMouse
+[[bridge]]
+trait = "WsMouse"
+for = ["sys/kernel/dev/wscons/wsmouse.rs"]
 paid_by = "N7"

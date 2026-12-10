@@ -78,7 +78,6 @@
 //! - The `wsmouse` access operations are `fn` pointers over the bus driver's device as the
 //!   untyped cookie (`wsmousevar.rs`).
 
-use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
 use crate::dev::hid::hid::{
@@ -96,21 +95,21 @@ use crate::dev::hid::hidmsvar::{
     HIDMS_REVW, HIDMS_REVZ, HIDMS_SEC_BARREL, HIDMS_SPUR_BUT_UP, HIDMS_TIP, HIDMS_VENDOR_BUTTONS,
     HIDMS_W, HIDMS_WACOM_SETUP, HIDMS_Z, Hidms, MAX_BUTTONS,
 };
-use crate::dev::wscons::wsconsio::{
-    WSMOUSE_TYPE_TPANEL, WSMOUSEIO_GCALIBCOORDS, WSMOUSEIO_GTYPE, WSMOUSEIO_SCALIBCOORDS,
-    WsmouseCalibcoords,
+use crate::dev::wscons::legacy::{
+    WsmouseAccessops, WsmousedevAttachArgs, wsmouse_config_detach, wsmouse_set,
 };
-use crate::dev::wscons::wsmouse::{wsmouse_set, wsmousedevprint};
-use crate::dev::wscons::wsmousevar::{
-    WSMOUSE_ABS_X, WSMOUSE_ABS_Y, WsmouseAccessops, WsmousedevAttachArgs,
-};
-use crate::kern::subr_autoconf::{config_detach, config_found};
+use crate::kern::subr_autoconf::node_of;
 use crate::kprintf;
 use crate::machine::intr::{spltty, splx};
 use crate::sys::device::Device;
 use crate::sys::errno::Errno;
 use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::proc::Proc;
+use kernel::dev::wscons::wsmouse::{WSMOUSE_ABS_X, WSMOUSE_ABS_Y};
+use sysdefs::dev::wscons::io::{
+    WSMOUSE_TYPE_TPANEL, WSMOUSEIO_GCALIBCOORDS, WSMOUSEIO_GTYPE, WSMOUSEIO_SCALIBCOORDS,
+    WsmouseCalibcoords,
+};
 
 /// `MOUSE_FLAGS_MASK`.
 const MOUSE_FLAGS_MASK: u32 = HIO_CONST | HIO_RELATIVE;
@@ -594,15 +593,12 @@ pub fn hidms_attach(ms: &Hidms, ops: &'static WsmouseAccessops) {
     // SAFETY: `sc_device` is the bus driver's own device, set by `hidms_setup` (or the bus
     // driver); it is attached for as long as the mouse is.
     let dev = unsafe { dev.as_ref() };
-    let mut a = WsmousedevAttachArgs {
+    let a = WsmousedevAttachArgs {
         accessops: ops,
         accesscookie: ptr::from_ref(dev).cast_mut().cast(),
     };
-    ms.sc_wsmousedev.set(config_found(
-        dev,
-        ptr::from_mut(&mut a).cast::<c_void>(),
-        Some(wsmousedevprint),
-    ));
+    ms.sc_wsmousedev
+        .set(crate::dev::wscons::legacy::wsmouse_config_found(dev, &a));
 }
 
 /// `hidms_detach`: detach the `wsmouse` child.
@@ -611,9 +607,13 @@ pub fn hidms_detach(ms: &Hidms, flags: i32) -> Result<(), Errno> {
 
     // No need to do reference counting of hidms, wsmouse has all the goo
     if let Some(wsm) = ms.sc_wsmousedev.get() {
-        // SAFETY: `wsm` is the attached child `hidms_attach` stored; it is not used again
-        // (`sc_wsmousedev` is cleared on success).
-        rv = unsafe { config_detach(wsm, flags) };
+        // SAFETY: `wsm` is the attached child `hidms_attach` stored: the shadow header its
+        // node holds, alive while the node is attached, which it is here. The reference
+        // lives only for `node_of`'s call, which counts the node; it ends before the detach,
+        // which may drop the node's last count and the header with it. `wsm` is not used
+        // again on success (`sc_wsmousedev` is cleared).
+        let n = node_of(unsafe { wsm.as_ref() });
+        rv = wsmouse_config_detach(n, flags);
         if rv.is_ok() {
             ms.sc_wsmousedev.set(None);
         }

@@ -135,7 +135,7 @@ total = 525
 
 [[subsystem]]
 name = "dev/wscons"
-total = 330
+total = 52
 
 [[subsystem]]
 name = "dev/wsfont"

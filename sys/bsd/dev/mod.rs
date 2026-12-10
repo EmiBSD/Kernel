@@ -60,6 +60,7 @@ pub mod mii;
 pub mod mulaw;
 pub mod ofw;
 pub mod pci;
+#[cfg(machine_x86)]
 pub mod pckbc;
 pub mod puc;
 pub mod pv;

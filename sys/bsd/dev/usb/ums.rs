@@ -102,13 +102,13 @@ use crate::dev::usb::usbdi::{
     UMATCH_IFACECLASS, UMATCH_NONE, UMATCH_VENDOR_PRODUCT, usbd_get_quirks, usbd_is_dying,
 };
 use crate::dev::usb::usbdi_util::usbd_set_idle;
-use crate::dev::wscons::wsconsio::{WSMOUSE_TYPE_USB, WSMOUSEIO_GTYPE};
-use crate::dev::wscons::wsmousevar::WsmouseAccessops;
+use crate::dev::wscons::legacy::WsmouseAccessops;
 use crate::kprintf;
 use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, Device, Softc};
 use crate::sys::errno::Errno;
 use crate::sys::ioctl::ioctl_ret;
 use crate::sys::proc::Proc;
+use sysdefs::dev::wscons::io::{WSMOUSE_TYPE_USB, WSMOUSEIO_GTYPE};
 
 /// `struct ums_softc`.
 #[repr(C)]

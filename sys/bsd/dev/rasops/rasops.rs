@@ -104,13 +104,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::dev::rasops::rasops32::rasops32_init;
-use crate::dev::wscons::wsconsio::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_KNOWN};
-use crate::dev::wscons::wsconsio::{WSDISPLAY_FONTORDER_L2R, WsdisplayFont};
-use crate::dev::wscons::wsdisplayvar::{
-    ShowScreenCb, WS_DEFAULT_BG, WS_DEFAULT_FG, WSATTR_BLINK, WSATTR_HILIT, WSATTR_REVERSE,
-    WSATTR_UNDERLINE, WSATTR_WSCOLORS, WSSCREEN_HILIT, WSSCREEN_REVERSE, WSSCREEN_UNDERLINE,
-    WSSCREEN_WSCOLORS, WsdisplayCharcell, WsdisplayEmulops, WsscreenDescr,
-};
+use crate::dev::wscons::legacy::{ShowScreenCb, WsdisplayEmulops, WsdisplayFont, WsscreenDescr};
 use crate::dev::wsfont::wsfont::{
     wsfont_add, wsfont_enum, wsfont_find, wsfont_init, wsfont_lock, wsfont_map_unichar,
     wsfont_rotate, wsfont_unlock,
@@ -126,6 +120,14 @@ use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_WAITOK};
 use crate::sys::queue::{ListEntry, ListHead};
 use crate::sys::task::{SYSTQ, Task};
 use crate::sys::types::{Paddr, Psize};
+use kernel::dev::wscons::wsdisplay::{WS_DEFAULT_BG, WS_DEFAULT_FG, WsdisplayCharcell};
+use kernel::dev::wscons::wsemul::{
+    WSATTR_BLINK, WSATTR_HILIT, WSATTR_REVERSE, WSATTR_UNDERLINE, WSATTR_WSCOLORS, WSSCREEN_HILIT,
+    WSSCREEN_REVERSE, WSSCREEN_UNDERLINE, WSSCREEN_WSCOLORS,
+};
+use sysdefs::dev::wscons::io::{
+    WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_KNOWN, WSDISPLAY_FONTORDER_L2R,
+};
 
 /// `RASOPS_CLIPPING`: not configured.
 pub(crate) const RASOPS_CLIPPING: bool = false;
@@ -286,17 +288,17 @@ pub struct RasopsInfo {
     pub ri_switchtask: Task,
 
     /// `ri_putchar`.
-    pub ri_putchar: Cell<Option<crate::dev::wscons::wsdisplayvar::PutcharFn>>,
+    pub ri_putchar: Cell<Option<crate::dev::wscons::legacy::PutcharFn>>,
     /// `ri_copycols`.
-    pub ri_copycols: Cell<Option<crate::dev::wscons::wsdisplayvar::CopycolsFn>>,
+    pub ri_copycols: Cell<Option<crate::dev::wscons::legacy::CopycolsFn>>,
     /// `ri_erasecols`.
-    pub ri_erasecols: Cell<Option<crate::dev::wscons::wsdisplayvar::ErasecolsFn>>,
+    pub ri_erasecols: Cell<Option<crate::dev::wscons::legacy::ErasecolsFn>>,
     /// `ri_copyrows`.
-    pub ri_copyrows: Cell<Option<crate::dev::wscons::wsdisplayvar::CopyrowsFn>>,
+    pub ri_copyrows: Cell<Option<crate::dev::wscons::legacy::CopyrowsFn>>,
     /// `ri_eraserows`.
-    pub ri_eraserows: Cell<Option<crate::dev::wscons::wsdisplayvar::EraserowsFn>>,
+    pub ri_eraserows: Cell<Option<crate::dev::wscons::legacy::EraserowsFn>>,
     /// `ri_pack_attr`.
-    pub ri_pack_attr: Cell<Option<crate::dev::wscons::wsdisplayvar::PackAttrFn>>,
+    pub ri_pack_attr: Cell<Option<crate::dev::wscons::legacy::PackAttrFn>>,
 }
 
 impl RasopsInfo {
@@ -2747,8 +2749,8 @@ pub(crate) mod tests {
     use std::boxed::Box;
     use std::vec;
 
-    use crate::dev::wscons::wsdisplayvar::{WSCOL_BLUE, WSCOL_WHITE};
     use crate::kern::subr_pool::tests::setup_real_memory;
+    use kernel::dev::wscons::wsemul::{WSCOL_BLUE, WSCOL_WHITE};
 
     /// A frame buffer for the tests: leaked memory the descriptor points into.
     pub(crate) struct TestFb {
