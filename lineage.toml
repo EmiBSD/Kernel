@@ -21226,6 +21226,67 @@ native = ["sys/kernel/tty/mod.rs::constty"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/dev/wscons/wsevent.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsevent.rs", "sys/dev/wscons/wseventvar.rs"]
+status = "redesigned"
+notes = "N7.9b1: the wscons_event queue in the kernel, 0 unsafe, uncalled until wskbd, wsmouse and wsmux move (N7.9b3, N7.9b4; bsd's copies stay until then, U59): struct wseventvar's [m] members a WsRing inside ws_mtx (a Mutexed at IPL_TTY, the ring an MArray), the guard WsGuard refreshing a relaxed count the read filter reads; wsevent_read's race fixed (wsevent.c:199-218: the slots uiomoved after ws_get moved past them and the mutex left, which a writer may overwrite; LZ's SAFETY at its wsevent.rs:251 is false): up to 16 events copied out under the mutex, then uiomoved, so a faulting read keeps the events not yet taken (U68); kn_hook the queue as a counted handle (MArc); the writers' put WsRing::push"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::Wseventvar::q_write"
+native = ["WsRing::push"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::Wseventvar::q_read"
+native = []
+kind = "dropped"
+reason = "wsmouse's debug walk of the slots between ws_put and its batch's put (wsmouse.c:1109) comes with wsmouse (N7.9b4) through the ring's guard; nothing else reads a slot but the read, WsRing::take"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::Wseventvar::q_events"
+native = ["WsRing::take"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::wsevent_wakeup"
+native = ["Wseventvar::wsevent_wakeup"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::wsevent_init"
+native = ["Wseventvar::wsevent_init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::wsevent_fini"
+native = ["Wseventvar::wsevent_fini"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::wsevent_read"
+native = ["Wseventvar::wsevent_read"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::WSEVENT_FILTOPS"
+native = ["WseventRead"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::QBYTES"
+native = []
+kind = "dropped"
+reason = "the ring's byte size for free(9): the MArray frees itself with its own length"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventdetach"
+native = ["WseventRead::detach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventread"
+native = ["WseventRead::event"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventmodify"
+native = ["WseventRead::modify"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventprocess"
+native = ["WseventRead::process"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/dev/device.rs"
 crate = "kernel"
 lz = ["sys/sys/device.rs"]
