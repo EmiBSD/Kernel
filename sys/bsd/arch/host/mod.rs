@@ -198,6 +198,9 @@ struct HostCons;
 /// The one host console.
 static HOSTCONS: HostCons = HostCons;
 
+/// The host console's entry in the console table.
+static HOSTCN: kernel::dev::cons::ConsReg = kernel::dev::cons::ConsReg::new();
+
 impl kernel::dev::cons::ConsDev for HostCons {
     fn getc(&self, _dev: Dev) -> i32 {
         0
@@ -607,7 +610,7 @@ impl crate::machine::exec::MachineExec for Machine {
 impl Console for Machine {
     fn consinit() {
         use kernel::dev::cons::{CN_LOWPRI, cn_register, cn_select};
-        cn_select(cn_register(&HOSTCONS, CN_LOWPRI));
+        cn_select(cn_register(&HOSTCN, &HOSTCONS, CN_LOWPRI));
     }
 }
 

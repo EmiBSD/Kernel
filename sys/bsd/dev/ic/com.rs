@@ -112,7 +112,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize
 use crate::sys::staticcell::StaticCell;
 
 use kernel::dev::cons::{
-    CN_HIGHPRI, CN_LOWPRI, ConsDev, ConsEntry, cn_register, cn_select, cn_tab,
+    CN_HIGHPRI, CN_LOWPRI, ConsDev, ConsEntry, ConsReg, cn_register, cn_select, cn_tab,
 };
 
 use crate::dev::ic::comreg::*;
@@ -206,6 +206,9 @@ struct ComCons;
 
 /// The one `comcons`.
 static COMCONS: ComCons = ComCons;
+
+/// `comcons`'s entry in the console table.
+static COMCN: ConsReg = ConsReg::new();
 
 impl ConsDev for ComCons {
     fn getc(&self, dev: Dev) -> i32 {
@@ -1388,7 +1391,7 @@ pub unsafe fn comcnattach(
 
     cominit(iot, ioh, rate, frequency);
 
-    cn_select(cn_register(&COMCONS, CN_LOWPRI));
+    cn_select(cn_register(&COMCN, &COMCONS, CN_LOWPRI));
 
     COMCONSADDR.store(iobase, Ordering::Relaxed);
     COMCONSCFLAG.store(cflag, Ordering::Relaxed);

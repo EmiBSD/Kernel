@@ -154,7 +154,7 @@ use crate::assert::kpanic;
 use crate::base::log::LOG_WARNING;
 use crate::base::prf::printf;
 use crate::dev::arm64::intr::IntrHandle;
-use crate::dev::cons::ConsDev;
+use crate::dev::cons::{ConsDev, ConsReg};
 use crate::dev::device::{M_DEVBUF, UnitTable};
 use crate::file::uio::UioMove;
 use crate::proc::{ProcGlue, Thread, suser};
@@ -1319,6 +1319,9 @@ pub struct PluartCons;
 /// `pluartcons`: the console device `bsd`'s `pluart_init_cons` registers and selects.
 pub static PLUARTCONS: PluartCons = PluartCons;
 
+/// `pluartcons`'s entry in the console table.
+pub static PLUARTCN: ConsReg = ConsReg::new();
+
 impl ConsDev for PluartCons {
     fn getc(&self, _dev: Dev) -> i32 {
         pluartcngetc()
@@ -1566,6 +1569,8 @@ mod tests {
     #[test]
     fn attach_common_programs_the_fifo_and_the_receive_interrupts() {
         let _g = memory();
+        // Attached as the console: it writes the selected entry's `cn_dev`.
+        let _c = crate::dev::cons::cons_test_lock();
         let rev1 = port(
             32,
             Hw {

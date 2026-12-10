@@ -174,7 +174,7 @@ pub fn pluart_init_cons() -> Result<(), Errno> {
         return Err(Errno::ENXIO);
     };
 
-    let cn = cn_register(&kpluart::PLUARTCONS, CN_MIDPRI);
+    let cn = cn_register(&kpluart::PLUARTCN, &kpluart::PLUARTCONS, CN_MIDPRI);
     cn_select(cn);
     cn_entry(cn).cn_dev.set(makedev(maj, 0));
     cdevsw_set(maj, PLUARTDEV); // KLUDGE

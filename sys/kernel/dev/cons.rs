@@ -99,8 +99,11 @@
 //!   object, `cn_dev`, `cn_pri`).
 //! - `cn_tab` (LZ: an `AtomicPtr<Consdev>` dereferenced under `unsafe`) -> `constab[]` with
 //!   `cn_tab` an index (`CONSTAB`, `CN_TAB`): [`NCONS`] set-once slots, [`cn_register`]
-//!   fills one per driver object (the same object gets the same entry back), and `cn_tab` is
-//!   the selected slot's number plus one. Reading the console is one load and one slot
+//!   fills one per driver and records it in the driver's [`ConsReg`] (the same driver gets
+//!   the same entry back), and `cn_tab` is the selected slot's number plus one. A driver's
+//!   entry is named by that record, never by its routines' address: the routines are
+//!   zero-sized objects, which Rust does not give distinct addresses, so the C's
+//!   `cn_tab == &wsdisplay_cons` is [`cn_is`]. Reading the console is one load and one slot
 //!   read, no lock, as the C's pointer load; no `unsafe` (U60).
 //! - `cn_devvp` (LZ: an `AtomicPtr<Vnode>` read back under `unsafe`) -> [`ConsTables`], the
 //!   glue's vnode handle in a mutex, with a flag for [`console_tty`]'s unlocked test.
@@ -114,7 +117,6 @@
 //!   [`console_tty`], [`cnwrite`] and [`cn_tab`]: the kernel's terminal and log call them
 //!   directly (U61).
 
-use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
@@ -172,16 +174,35 @@ impl ConsEntry {
     pub fn ops(&self) -> &'static dyn ConsDev {
         self.ops
     }
-
-    /// Whether this entry is `ops`'s (`cn_tab == &wsdisplay_cons`).
-    pub fn is(&self, ops: &dyn ConsDev) -> bool {
-        ptr::addr_eq(self.ops, ops)
-    }
 }
 
 /// An entry of the table, as [`cn_register`] hands it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConsId(usize);
+
+/// A driver's registration in the table: the [`ConsId`] its first [`cn_register`] got, kept
+/// beside the driver's routines (the C's `struct consdev` is the driver's static, so its
+/// address is the entry; a Rust driver's routines are a zero-sized object, whose address
+/// names nothing, so the entry is named by this record instead).
+pub struct ConsReg(OnceStatic<ConsId>);
+
+impl ConsReg {
+    /// Not registered yet.
+    pub const fn new() -> Self {
+        Self(OnceStatic::new())
+    }
+
+    /// The entry this registration got, if [`cn_register`] has run for it.
+    pub fn id(&self) -> Option<ConsId> {
+        self.0.get().copied()
+    }
+}
+
+impl Default for ConsReg {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// What `/dev/console` keeps of the glue's vnodes: `cn_devvp`.
 pub struct ConsTables<G: ProcGlue> {
@@ -240,31 +261,48 @@ pub trait ConsDev: Sync {
 }
 
 /// Registers `ops` as an entry of the console table with priority `pri` and device `NODEV`,
-/// or finds the entry it already has (the C's `struct consdev` is the driver's static, so a
-/// driver's entry is always the same one). `panic(9)` past [`NCONS`] drivers.
-pub fn cn_register(ops: &'static dyn ConsDev, pri: u32) -> ConsId {
+/// recorded in `reg`, or returns the entry `reg` already names (the C's `struct consdev` is
+/// the driver's static, so a driver's entry is always the same one). `panic(9)` past
+/// [`NCONS`] registrations.
+///
+/// A registration runs on the boot CPU before the others start (a driver's `cnattach`, or
+/// its attach when it is the console); two racing for the same `reg` would both fill a slot,
+/// and the loser's stays unselected and unnamed, never a second console.
+pub fn cn_register(reg: &'static ConsReg, ops: &'static dyn ConsDev, pri: u32) -> ConsId {
+    if let Some(id) = reg.id() {
+        return id;
+    }
     for (i, slot) in CONSTAB.iter().enumerate() {
-        loop {
-            if let Some(e) = slot.get() {
-                if e.is(ops) {
-                    return ConsId(i);
-                }
-                break;
-            }
-            let e = ConsEntry {
-                ops,
-                cn_dev: AtomicCell::new(),
-                cn_pri: AtomicCell::new(),
-            };
-            e.cn_dev.set(NODEV);
-            e.cn_pri.set(pri);
-            if slot.set(e).is_ok() {
-                return ConsId(i);
-            }
-            // Another registration filled the slot first: look at what it put there.
+        if slot.is_set() {
+            continue;
         }
+        let e = ConsEntry {
+            ops,
+            cn_dev: AtomicCell::new(),
+            cn_pri: AtomicCell::new(),
+        };
+        e.cn_dev.set(NODEV);
+        e.cn_pri.set(pri);
+        if slot.set(e).is_err() {
+            // Another registration filled the slot first: try the next one.
+            continue;
+        }
+        return match reg.0.set(ConsId(i)) {
+            Ok(()) => ConsId(i),
+            // A racing registration of the same driver recorded its own slot first.
+            Err(_) => reg.id().unwrap_or(ConsId(i)),
+        };
     }
     kpanic(format_args!("cn_register: console table full"))
+}
+
+/// Whether `reg`'s entry is the console device (`cn_tab == &wsdisplay_cons`).
+#[inline]
+pub fn cn_is(reg: &ConsReg) -> bool {
+    match (CN_TAB.load(Ordering::Relaxed), reg.id()) {
+        (0, _) | (_, None) => false,
+        (n, Some(id)) => n - 1 == id.0,
+    }
 }
 
 /// The entry `id` names.
@@ -284,7 +322,8 @@ pub fn cn_select(id: ConsId) {
 /// The console device, if any (`cn_tab`).
 #[inline]
 pub fn cn_tab() -> Option<&'static ConsEntry> {
-    match CN_TAB.load(Ordering::Acquire) {
+    // Relaxed: the slot's own `OnceStatic::get` acquires what its `set` published.
+    match CN_TAB.load(Ordering::Relaxed) {
         0 => None,
         n => CONSTAB.get(n - 1).and_then(OnceStatic::get),
     }
@@ -314,25 +353,32 @@ pub fn cnopen<G: ProcGlue>(dev: Dev, flag: i32, mode: i32, p: &Thread<G>) -> Res
     let _ = dev;
     let t = &G::tables().cons;
     if t.cn_devvp.lock().is_none() {
-        // try to get a reference on its vnode, but fail silently
-        if let Ok(Some(vp)) = cdevvp::<G>(cndev) {
-            let lost = {
-                let mut held = t.cn_devvp.lock();
-                if held.is_none() {
-                    *held = Some(vp);
-                    t.cn_devvp_set.store(true, Ordering::Relaxed);
-                    None
-                } else {
-                    // Another open stored one while `cdevvp` slept (the deviations).
-                    Some(vp)
-                }
-            };
-            if let Some(vp) = lost {
-                vrele(vp);
-            }
-        }
+        cn_devvp_take(t, cndev);
     }
     devsw::<G>().cdev_open(cndev, flag, mode, p)
+}
+
+/// `cnopen`'s reference on the real console's vnode: try to get one, but fail silently.
+/// `cdevvp` may sleep, so the reference is kept only if the slot is still empty when it
+/// returns, and released at once otherwise (the deviations' fix of `cons.c:75-78`).
+fn cn_devvp_take<G: ProcGlue>(t: &ConsTables<G>, cndev: Dev) {
+    let Ok(Some(vp)) = cdevvp::<G>(cndev) else {
+        return;
+    };
+    let lost = {
+        let mut held = t.cn_devvp.lock();
+        if held.is_none() {
+            *held = Some(vp);
+            t.cn_devvp_set.store(true, Ordering::Relaxed);
+            None
+        } else {
+            // Another open stored one while `cdevvp` slept.
+            Some(vp)
+        }
+    };
+    if let Some(vp) = lost {
+        vrele(vp);
+    }
 }
 
 /// `cnclose`: if the real console isn't otherwise open, close it. If it's otherwise open,
@@ -503,18 +549,48 @@ impl SysctlNode for ConsdevNode {
         rdstruct(req, &dev.to_ne_bytes())
     }
 }
+
+/// The host tests that select a console, or attach a driver as the console (which writes
+/// the selected entry's `cn_dev`), hold this: the table and `cn_tab` are the process's.
+/// Dropping it leaves no console selected, so no other test's terminal is taken for the
+/// console (`ttwrite`'s `cn_tab->cn_dev` test).
+#[cfg(test)]
+pub(crate) struct ConsTestLock {
+    _held: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for ConsTestLock {
+    fn drop(&mut self) {
+        CN_TAB.store(0, Ordering::Release);
+    }
+}
+
+/// Takes [`ConsTestLock`].
+#[cfg(test)]
+pub(crate) fn cons_test_lock() -> ConsTestLock {
+    static TABLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ConsTestLock {
+        _held: TABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // The table: one entry per driver object, selection, the polled routines' rules (the NUL,
-    // the carriage return, the counted polling), the bell, kern.consdev. The table is global,
-    // so the tests that select hold `TABLE`; output is recorded per thread, since a test of
-    // another module may print through whatever is selected.
+    // The table: one entry per registration, selection, the polled routines' rules (the NUL,
+    // the carriage return, the counted polling), the bell, kern.consdev; /dev/console's
+    // vnode reference and TIOCCONS. The table is global, so every test holds
+    // `cons_test_lock` (which deselects when dropped) and its devices are major 200, which
+    // no other test uses; output is recorded per thread, since a test of another module may
+    // print through whatever is selected.
 
     use core::cell::RefCell;
-    use std::sync::{Mutex, MutexGuard};
+    use std::boxed::Box;
+    use std::sync::Mutex;
     use std::thread_local;
     use std::vec::Vec;
 
@@ -522,13 +598,10 @@ mod tests {
     use sysdefs::base::types::makedev;
 
     use super::*;
+    use crate::file::event::tests::{Kg, setup};
+    use crate::fs::spec::register_devsw;
+    use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil;
-
-    static TABLE: Mutex<()> = Mutex::new(());
-
-    fn table() -> MutexGuard<'static, ()> {
-        TABLE.lock().unwrap_or_else(|e| e.into_inner())
-    }
 
     thread_local! {
         static OUT: RefCell<Vec<(u8, Dev, i32)>> = const { RefCell::new(Vec::new()) };
@@ -554,7 +627,7 @@ mod tests {
         }
     }
 
-    /// A device with every default: no polling, no bell.
+    /// A device with every default: no polling, no bell. Zero-sized, as every driver's.
     struct Bare;
 
     impl ConsDev for Bare {
@@ -564,48 +637,90 @@ mod tests {
         fn putc(&self, _dev: Dev, _c: i32) {}
     }
 
+    /// A second zero-sized device, of another type.
+    struct Bare2;
+
+    impl ConsDev for Bare2 {
+        fn getc(&self, _dev: Dev) -> i32 {
+            2
+        }
+        fn putc(&self, _dev: Dev, _c: i32) {}
+    }
+
     static A: Rec = Rec(1);
+    static A_CN: ConsReg = ConsReg::new();
     static B: Rec = Rec(2);
+    static B_CN: ConsReg = ConsReg::new();
     static BARE: Bare = Bare;
+    static BARE_CN: ConsReg = ConsReg::new();
+    static Z1: Bare = Bare;
+    static Z1_CN: ConsReg = ConsReg::new();
+    static Z2: Bare2 = Bare2;
+    static Z2_CN: ConsReg = ConsReg::new();
+
+    /// The devices of these tests: major 200, which no other test's device has.
+    const fn cdev(minor: u32) -> Dev {
+        makedev(200, minor)
+    }
 
     fn out() -> Vec<(u8, Dev, i32)> {
         OUT.with(|o| core::mem::take(&mut *o.borrow_mut()))
     }
 
     #[test]
-    fn one_entry_per_driver_object_and_selection_moves_cn_tab() {
-        let _t = table();
-        let a = cn_register(&A, CN_MIDPRI);
-        let b = cn_register(&B, CN_LOWPRI);
+    fn one_entry_per_registration_and_selection_moves_cn_tab() {
+        let _t = cons_test_lock();
+        let a = cn_register(&A_CN, &A, CN_MIDPRI);
+        let b = cn_register(&B_CN, &B, CN_LOWPRI);
         assert_ne!(a, b);
-        // The same object gets its entry back; the priority given first stays.
-        assert_eq!(cn_register(&A, CN_HIGHPRI), a);
+        // The same registration gets its entry back; the priority given first stays.
+        assert_eq!(cn_register(&A_CN, &A, CN_HIGHPRI), a);
+        assert_eq!(A_CN.id(), Some(a));
         let ea = cn_entry(a);
-        assert!(ea.is(&A) && !ea.is(&B));
         assert_eq!(ea.cn_pri.get(), CN_MIDPRI);
         assert_eq!(ea.cn_dev.get(), NODEV);
 
         cn_select(a);
-        assert!(cn_tab().is_some_and(|cn| cn.is(&A)));
-        ea.cn_dev.set(makedev(8, 0));
+        assert!(cn_is(&A_CN) && !cn_is(&B_CN));
+        ea.cn_dev.set(cdev(1));
         out();
         cnputc(i32::from(b'a'));
         cn_select(b);
-        cn_entry(b).cn_dev.set(makedev(12, 0));
+        assert!(cn_is(&B_CN) && !cn_is(&A_CN));
+        cn_entry(b).cn_dev.set(cdev(2));
         cnputc(i32::from(b'b'));
         assert_eq!(
             out(),
-            [
-                (1, makedev(8, 0), i32::from(b'a')),
-                (2, makedev(12, 0), i32::from(b'b'))
-            ]
+            [(1, cdev(1), i32::from(b'a')), (2, cdev(2), i32::from(b'b'))]
         );
+    }
+
+    /// Two zero-sized drivers (whose statics Rust may put at one address) are two entries,
+    /// and selecting one is not selecting the other.
+    #[test]
+    fn two_zero_sized_drivers_get_two_entries() {
+        let _t = cons_test_lock();
+        assert_eq!(core::mem::size_of::<Bare>(), 0);
+        assert_eq!(core::mem::size_of::<Bare2>(), 0);
+        let z1 = cn_register(&Z1_CN, &Z1, CN_LOWPRI);
+        let z2 = cn_register(&Z2_CN, &Z2, CN_LOWPRI);
+        assert_ne!(z1, z2);
+        assert_eq!(cn_register(&Z2_CN, &Z2, CN_LOWPRI), z2);
+        cn_select(z1);
+        assert!(cn_is(&Z1_CN) && !cn_is(&Z2_CN));
+        assert_eq!(cngetc(), 0);
+        cn_select(z2);
+        assert!(cn_is(&Z2_CN) && !cn_is(&Z1_CN));
+        assert_eq!(cngetc(), 2);
+        // An unregistered driver is never the console.
+        static NONE_CN: ConsReg = ConsReg::new();
+        assert!(!cn_is(&NONE_CN));
     }
 
     #[test]
     fn newline_gets_a_carriage_return_nul_is_dropped_and_polling_is_counted() {
-        let _t = table();
-        cn_select(cn_register(&A, CN_MIDPRI));
+        let _t = cons_test_lock();
+        cn_select(cn_register(&A_CN, &A, CN_MIDPRI));
         out();
         cnputc(0);
         cnputc(i32::from(b'a'));
@@ -627,7 +742,7 @@ mod tests {
         assert_eq!(BELL.with(|b| b.borrow().last().map(|b| b.0)), dev);
 
         // `nullcnpollc` and a NULL `cn_bell`: nothing happens.
-        cn_select(cn_register(&BARE, CN_LOWPRI));
+        cn_select(cn_register(&BARE_CN, &BARE, CN_LOWPRI));
         cnpollc(true);
         cnpollc(false);
         cnbell(1, 2, 3);
@@ -636,11 +751,11 @@ mod tests {
 
     #[test]
     fn kern_consdev_is_the_console_s_device() {
-        let _t = table();
+        let _t = cons_test_lock();
         testutil::install();
-        let id = cn_register(&B, CN_LOWPRI);
+        let id = cn_register(&B_CN, &B, CN_LOWPRI);
         cn_select(id);
-        cn_entry(id).cn_dev.set(makedev(12, 0));
+        cn_entry(id).cn_dev.set(cdev(3));
         let u = testutil::USER_BASE + 0x3_f800;
         let mut len = 4;
         let mut q = SysctlReq {
@@ -651,7 +766,7 @@ mod tests {
         };
         assert_eq!(ConsdevNode.sysctl(&[], &mut q), Ok(()));
         assert_eq!(len, 4);
-        assert_eq!(UserPtr::<i32>::new(u).copyin(), Ok(makedev(12, 0)));
+        assert_eq!(UserPtr::<i32>::new(u).copyin(), Ok(cdev(3)));
         // Read-only.
         let mut q = SysctlReq {
             oldp: 0,
@@ -660,6 +775,204 @@ mod tests {
             newlen: 4,
         };
         assert_eq!(ConsdevNode.sysctl(&[], &mut q), Err(Errno::EPERM));
+    }
+
+    /// The device switch double: the opens, closes and ioctls the real console's driver saw.
+    struct Calls {
+        seen: Mutex<Vec<(&'static str, Dev)>>,
+    }
+
+    impl Calls {
+        fn take(&self) -> Vec<(&'static str, Dev)> {
+            core::mem::take(&mut *self.seen.lock().unwrap())
+        }
+    }
+
+    impl crate::fs::spec::Devsw<Kg> for Calls {
+        fn nchrdev(&self) -> u32 {
+            256
+        }
+        fn nblkdev(&self) -> u32 {
+            0
+        }
+        fn cdev_type(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn cdev_flags(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn bdev_type(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn cdev_open(&self, dev: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+            self.seen.lock().unwrap().push(("open", dev));
+            Ok(())
+        }
+        fn cdev_close(
+            &self,
+            dev: Dev,
+            _: i32,
+            _: i32,
+            _: Option<&Thread<Kg>>,
+        ) -> Result<(), Errno> {
+            self.seen.lock().unwrap().push(("close", dev));
+            Ok(())
+        }
+        fn cdev_read(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_write(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_ioctl(
+            &self,
+            dev: Dev,
+            _: u64,
+            _: &mut [u8],
+            _: i32,
+            _: &Thread<Kg>,
+        ) -> Result<(), Errno> {
+            self.seen.lock().unwrap().push(("ioctl", dev));
+            Ok(())
+        }
+        fn cdev_kqfilter(&self, _: Dev, _: &Knote<Kg>) -> Option<Result<(), Errno>> {
+            None
+        }
+        fn bdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_ioctl(
+            &self,
+            _: Dev,
+            _: u64,
+            _: &mut [u8],
+            _: i32,
+            _: &Thread<Kg>,
+        ) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
+        fn bdev_psize(&self, _dev: Dev) -> i64 {
+            0
+        }
+        fn chrtoblk(&self, _dev: Dev) -> Dev {
+            NODEV
+        }
+        fn iskmemdev(&self, _dev: Dev) -> bool {
+            false
+        }
+        fn iszerodev(&self, _dev: Dev) -> bool {
+            false
+        }
+        fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
+            None
+        }
+    }
+
+    /// This thread's world: a process `pid`, the vnode tables (no root file system) and the
+    /// device switch double; the console entry `B` selected on `dev`.
+    fn world(pid: i32, dev: Dev) -> (&'static Thread<Kg>, &'static Calls) {
+        let p = setup(pid);
+        crate::fs::init::vfsinit::<Kg>(&[], 64);
+        let calls: &'static Calls = Box::leak(Box::new(Calls {
+            seen: Mutex::new(Vec::new()),
+        }));
+        assert!(register_devsw::<Kg>(calls));
+        let id = cn_register(&B_CN, &B, CN_LOWPRI);
+        cn_select(id);
+        cn_entry(id).cn_dev.set(dev);
+        (p, calls)
+    }
+
+    /// `cnopen` takes one reference on the real console's vnode and opens the device every
+    /// time; `cnclose` releases it and closes the device once no vnode of it is in use.
+    #[test]
+    fn cnopen_holds_one_vnode_reference_and_cnclose_releases_it() {
+        let _t = cons_test_lock();
+        let dev = cdev(4);
+        let (p, calls) = world(7401, dev);
+        let t = &<Kg as ProcGlue>::tables().cons;
+        assert!(!console_tty::<Kg>());
+        assert_eq!(cnopen::<Kg>(makedev(CONSMAJOR, 0), 0, 0, p), Ok(()));
+        let vp = (*t.cn_devvp.lock()).expect("cnopen holds the console's vnode");
+        assert_eq!(vp.rdev(), dev);
+        assert!(console_tty::<Kg>());
+        let held = vp.usecount();
+        // A second open opens the device again and takes no second reference.
+        assert_eq!(cnopen::<Kg>(makedev(CONSMAJOR, 0), 0, 0, p), Ok(()));
+        assert_eq!(vp.usecount(), held);
+        assert_eq!(calls.take(), [("open", dev), ("open", dev)]);
+        // The close lets the reference go and, the vnode no longer in use, closes the device.
+        assert_eq!(cnclose::<Kg>(makedev(CONSMAJOR, 0), 0, 0, Some(p)), Ok(()));
+        assert!(t.cn_devvp.lock().is_none());
+        assert!(!console_tty::<Kg>());
+        assert_eq!(vp.usecount(), held - 1);
+        assert_eq!(calls.take(), [("close", dev)]);
+    }
+
+    /// The opener that loses the race through `cdevvp`'s sleep (`cons.c:75-78`): it finds a
+    /// reference stored when it wakes, and releases its own instead of leaking it.
+    #[test]
+    fn the_racing_opener_releases_its_own_reference() {
+        let _t = cons_test_lock();
+        let dev = cdev(5);
+        let (p, _calls) = world(7402, dev);
+        let t = &<Kg as ProcGlue>::tables().cons;
+        assert_eq!(cnopen::<Kg>(makedev(CONSMAJOR, 0), 0, 0, p), Ok(()));
+        let vp = (*t.cn_devvp.lock()).expect("cnopen holds the console's vnode");
+        // The device's references over all its vnodes (a second `cdevvp` makes an alias).
+        let held = vcount(vp);
+        assert_eq!(held, 1);
+        // The second opener's path after its `cdevvp`: the slot is no longer empty.
+        cn_devvp_take(t, dev);
+        assert!(t.cn_devvp.lock().is_some_and(|v| ptr_eq(v, vp)));
+        assert_eq!(vcount(vp), held, "the loser's reference is released");
+        assert_eq!(cnclose::<Kg>(makedev(CONSMAJOR, 0), 0, 0, Some(p)), Ok(()));
+        assert_eq!(vcount(vp), 0);
+    }
+
+    fn ptr_eq(a: &Vnode<Kg>, b: &Vnode<Kg>) -> bool {
+        core::ptr::eq(a, b)
+    }
+
+    /// `TIOCCONS` on /dev/console while `constty` is set: only the superuser takes the
+    /// console back (`cons.c:158-164`); anyone else gets `EPERM` and `constty` stays. Without
+    /// `constty` the ioctl goes to the real console's device.
+    #[test]
+    fn tioccons_on_dev_console_is_root_s_alone() {
+        let _t = cons_test_lock();
+        let dev = cdev(6);
+        let (p, calls) = world(7403, dev);
+        let tp = crate::tty::ttymalloc::<Kg>(0);
+        tp.t_dev.set(cdev(7));
+        set_constty::<Kg>(Some(tp));
+        let mut data = [0u8; 4];
+        // Not root: EPERM, and the redirection stays.
+        let mut ids = Ucred::new();
+        ids.cr_uid.set(1000);
+        let root = p.set_cred(CredRef::new(ids));
+        assert_eq!(
+            cnioctl::<Kg>(makedev(CONSMAJOR, 0), TIOCCONS, &mut data, 0, p),
+            Err(Errno::EPERM)
+        );
+        assert!(constty::<Kg>().is_some_and(|c| c.t_dev.get() == cdev(7)));
+        // Root: the redirection goes, and no device is called.
+        drop(p.set_cred(root.unwrap_or_else(|| CredRef::new(Ucred::new()))));
+        assert_eq!(
+            cnioctl::<Kg>(makedev(CONSMAJOR, 0), TIOCCONS, &mut data, 0, p),
+            Ok(())
+        );
+        assert!(constty::<Kg>().is_none());
+        assert!(calls.take().is_empty());
+        // Without a redirection the ioctl is the real console's.
+        assert_eq!(
+            cnioctl::<Kg>(makedev(CONSMAJOR, 0), TIOCCONS, &mut data, 0, p),
+            Ok(())
+        );
+        assert_eq!(calls.take(), [("ioctl", dev)]);
     }
 }
 /* </TESTS> */

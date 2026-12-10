@@ -150,7 +150,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use crate::sys::staticcell::StaticCell;
 
-use kernel::dev::cons::{CN_LOWPRI, ConsDev, cn_register, cn_select, cn_tab};
+use kernel::dev::cons::{CN_LOWPRI, ConsDev, ConsReg, cn_is, cn_register, cn_select, cn_tab};
 
 use crate::conf::param::HZ;
 use crate::ddb::db_output::db_resize;
@@ -680,6 +680,9 @@ struct WsdisplayCons;
 
 /// The one `wsdisplay_cons`.
 static WSDISPLAY_CONS: WsdisplayCons = WsdisplayCons;
+
+/// `wsdisplay_cons`'s entry in the console table.
+static WSDISPLAY_CN: ConsReg = ConsReg::new();
 
 impl ConsDev for WsdisplayCons {
     fn getc(&self, dev: Dev) -> i32 {
@@ -1337,8 +1340,8 @@ pub fn wsdisplay_attach(_parent: Option<&Device>, self_: &Device, aux: *mut c_vo
     }
 
     if ap.console != 0
+        && cn_is(&WSDISPLAY_CN)
         && let Some(cn) = cn_tab()
-        && cn.is(&WSDISPLAY_CONS)
     {
         // locate the major number
         let maj = wsdisplay_major();
@@ -1395,7 +1398,7 @@ pub unsafe fn wsdisplay_cnattach(
     conf.wsemulcookie.set(c);
 
     if !WSDISPLAY_CONSOLE_INITTED.load(Ordering::Relaxed) {
-        cn_select(cn_register(&WSDISPLAY_CONS, CN_LOWPRI));
+        cn_select(cn_register(&WSDISPLAY_CN, &WSDISPLAY_CONS, CN_LOWPRI));
     }
 
     WSDISPLAY_CONSOLE_INITTED.store(true, Ordering::Release);
@@ -2867,7 +2870,7 @@ pub fn wsdisplay_unset_cons_kbd() {
 
 /// Whether wsdisplay is the console device (`cn_tab == &wsdisplay_cons`).
 fn is_console_tab() -> bool {
-    cn_tab().is_some_and(|cn| cn.is(&WSDISPLAY_CONS))
+    cn_is(&WSDISPLAY_CN)
 }
 
 /// `wsdisplay_switchtoconsole`: switch the console display to its first screen.

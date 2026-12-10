@@ -70,8 +70,8 @@
 //!
 //! ## Redesign
 //! - N7.9b1: the table (`struct consdev`, `cn_tab`, `cn_devvp`, the `CN_*` priorities) and
-//!   the polled routines are the kernel's; LZ's three `unsafe` (the `Sync` of `Consdev`, the
-//!   two atomic pointers read back) are gone. What stays is what the device switch's row 0
+//!   the polled routines are the kernel's; LZ's three unchecked sites (the `Sync` of
+//!   `Consdev`, the two atomic pointers read back) are gone. What stays is what the device switch's row 0
 //!   names until the switch moves (N8): the seven entry points with `bsd`'s signatures, each
 //!   one call into the kernel's over [`BsdProcGlue`], and the glue's `constty`
 //!   ([`constty`], [`set_constty`], for `subr_prf`). `bsd`'s readers of the table call the
