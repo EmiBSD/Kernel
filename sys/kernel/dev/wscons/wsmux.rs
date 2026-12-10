@@ -427,6 +427,16 @@ impl<G: ProcGlue> WsevsrcRef<G> {
     }
 }
 
+impl<G: ProcGlue> Clone for WsevsrcRef<G> {
+    /// Another handle on the same child (a device's softc counted once more).
+    fn clone(&self) -> Self {
+        match self {
+            WsevsrcRef::Mux(sc) => WsevsrcRef::Mux(sc),
+            WsevsrcRef::Dev(a, view) => WsevsrcRef::Dev(a.clone(), *view),
+        }
+    }
+}
+
 /// `struct wsmux_softc`.
 pub struct WsmuxSoftc<G: ProcGlue> {
     /// `sc_base`.

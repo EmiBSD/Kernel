@@ -111,6 +111,11 @@ pub trait Debugger: Sync {
     /// (db_console) db_enter()`, the console's way into the debugger (`ddb.console`), not
     /// the debugger IPI's. The default is the C without `DDB`: nothing.
     fn console_break(&self) {}
+    /// `db_resize(cols, rows)`: the debugger's page is the console screen's size (the
+    /// console display's `wsdisplay_cnattach`). The default is the C without `DDB`: nothing.
+    fn resize(&self, cols: i32, rows: i32) {
+        let _ = (cols, rows);
+    }
 }
 
 /// The registered kernel-mode fault handler.
@@ -358,6 +363,14 @@ pub fn db_enter() {
 pub fn console_break() {
     if let Some(d) = DEBUGGER.get() {
         d.console_break();
+    }
+}
+
+/// `db_resize(cols, rows)` of the console display: the registered debugger's page size
+/// ([`Debugger::resize`]); nothing without a debugger.
+pub fn db_resize(cols: i32, rows: i32) {
+    if let Some(d) = DEBUGGER.get() {
+        d.resize(cols, rows);
     }
 }
 
