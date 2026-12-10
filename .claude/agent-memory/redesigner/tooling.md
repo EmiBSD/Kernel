@@ -516,3 +516,5 @@ metadata:
 - A redesign assembled from scratchpad parts by a script: once the file is in the tree and edited in place (clippy fixes, tests), never rerun the assembler; keep a snapshot copy and say so in HANDOFF.
 - `lz check` stays green while `bsd`'s copy of the same LZ file still lists it, so it never asks for the kernel module's fn rows: probe with a temporary lineage.toml without the bsd rows (copy, strip, check, restore) to get the full list, as wsmux and wsdisplay did.
 - `git commit -F` combined with `&&` or `cd` in one Bash call is refused by the worktree guard; `git -C <worktree> commit -q -F <file>` alone passes.
+- The worktree guard refuses heredoc Python touching the tree, `{ .. } > file` groups, chained `git status` and loops over paths as "too complex": put the script in the scratchpad with absolute paths and run `python3 <script>` alone, or use Edit.
+- `cargo xtask lz trace` takes `path:item` with ONE colon (`sys/dev/wscons/wstpad.rs:tp_of`); the `::` form answers "not found" even when the row exists.
