@@ -687,7 +687,104 @@ pub fn wsdisplay_usl_ioctl2<G: ProcGlue>(
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    // Host tests of the USL compatibility: the `_IO` argument, the bell and the LEDs, and a
+    // `VT_PROCESS` process on wsdisplay's test display (units 12 to 14): a switch released
+    // and acquired by its `VT_RELDISP` answers, a release that times out on the wheel and a
+    // process that exits after it, and a process let go of in the middle of a switch, each
+    // ending with the record's cycle with its screen broken (the handles counted back).
+
+    use std::sync::MutexGuard;
+
+    use sysdefs::sig::signal::{SIGUSR1, SIGUSR2, sigmask};
+
     use super::*;
+    use crate::dev::wscons::wsdisplay::SC_SWITCHPENDING;
+    use crate::dev::wscons::wsdisplay::tests::{Fixture, Sc};
+    use crate::file::event::tests::{Kg, T, setup};
+
+    /// The timeout wheel, the tests' that tick it: a test here leaves a timeout pending
+    /// while a ticking one could run it early.
+    fn wheel() -> MutexGuard<'static, ()> {
+        let g = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::time::timeout::startup(100, 10_000, 10_000_000);
+        g
+    }
+
+    /// A thread of process `pid` on its process's list, where a process signal finds it,
+    /// with the signal actions set up.
+    fn process(pid: i32) -> T {
+        let p = setup(pid);
+        crate::sig::test_sigacts(p.process());
+        crate::sig::siginit(p.process());
+        {
+            let pr = p.process();
+            let mut g = pr.ps_mtx.lock();
+            pr.ps_threads
+                .insert_tail(&mut g, hal::ds::pin::pin_static(p));
+        }
+        p.process().ps_threadcnt.set(1);
+        p
+    }
+
+    /// Whether signal `sig` is pending for `p`'s process, taken off when it is.
+    fn take_signal(p: T, sig: i32) -> bool {
+        let m = sigmask(sig);
+        let pr = p.process();
+        let pending =
+            (pr.ps_siglist.load(Ordering::Relaxed) | p.p_siglist.load(Ordering::Relaxed)) & m != 0;
+        pr.ps_siglist.fetch_and(!m, Ordering::Relaxed);
+        p.p_siglist.fetch_and(!m, Ordering::Relaxed);
+        pending
+    }
+
+    /// `ioctl(VT_SETMODE)` on `scr` by `p`: `VT_PROCESS` released by `SIGUSR1`, acquired by
+    /// `SIGUSR2`, or `VT_AUTO`.
+    fn setmode(sc: &Sc, scr: &MArc<WsScreen<Kg>>, p: T, mode: i8) -> Result<bool, Errno> {
+        let m = VtMode {
+            mode,
+            waitv: 0,
+            relsig: SIGUSR1 as i16,
+            acqsig: SIGUSR2 as i16,
+            frsig: SIGUSR1 as i16,
+        };
+        let mut data = [0u8; size_of::<VtMode>()];
+        ret(&mut data, &m).unwrap();
+        wsdisplay_usl_ioctl2(sc, scr, VT_SETMODE, &mut data, FWRITE, p)
+    }
+
+    /// `ioctl(VT_RELDISP, d)` on `scr` by `p`.
+    fn reldisp(sc: &Sc, scr: &MArc<WsScreen<Kg>>, p: T, d: i32) -> Result<bool, Errno> {
+        let mut data = i64::from(d).to_ne_bytes();
+        wsdisplay_usl_ioctl2(sc, scr, VT_RELDISP, &mut data, FWRITE, p)
+    }
+
+    /// The process's record on `scr`, with the screen's handles and the record's counted:
+    /// the screen's slot and its two timeouts hold the record, the record holds the screen.
+    fn record(scr: &MArc<WsScreen<Kg>>, scr_refs: usize) -> MArc<UslSyncdata<Kg>> {
+        let sd = usl_sync_get(scr).expect("a VT_PROCESS record");
+        assert_eq!(
+            MArc::count(&sd),
+            4,
+            "the screen, two timeouts and this handle"
+        );
+        assert_eq!(
+            MArc::count(scr),
+            scr_refs + 1,
+            "the record holds its screen"
+        );
+        sd
+    }
+
+    /// The record let go of: no handle but `sd`, the screen's handles as before it.
+    fn assert_done(sd: &MArc<UslSyncdata<Kg>>, scr: &MArc<WsScreen<Kg>>, scr_refs: usize) {
+        assert!(usl_sync_get(scr).is_none());
+        assert!(sd.s_scr.lock().is_none());
+        assert!(!sd.s_attach_ch.pending() && !sd.s_detach_ch.pending());
+        assert_eq!(MArc::count(sd), 1, "the cycle is broken");
+        assert_eq!(MArc::count(scr), scr_refs, "the screen's handles are back");
+    }
 
     #[test]
     fn long_argument_of_io_commands() {
@@ -734,6 +831,139 @@ mod tests {
             WSKBD_LED_CAPS | WSKBD_LED_SCROLL
         );
         assert_eq!(usl_wskbd_to_led(WSKBD_LED_NUM), LED_NUM);
+    }
+
+    #[test]
+    fn a_process_screen_is_released_and_acquired_by_its_answers() {
+        let _w = wheel();
+        let p = process(130);
+        let f = Fixture::new(12, 2);
+        let sc = &*f.sc;
+        let (s0, s1) = (f.scr(0), f.scr(1));
+        let (refs0, refs1) = (MArc::count(&s0), MArc::count(&s1));
+
+        // The process takes both screens.
+        assert_eq!(setmode(sc, &s0, p, VT_PROCESS), Ok(true));
+        assert_eq!(setmode(sc, &s1, p, VT_PROCESS), Ok(true));
+        let (sd0, sd1) = (record(&s0, refs0), record(&s1, refs1));
+        // A live process holds its screen: another may not take it.
+        assert_eq!(setmode(sc, &s0, p, VT_PROCESS), Err(Errno::EBUSY));
+
+        // The switch asks the process to release screen 0 and waits for its answer.
+        assert_eq!(wsdisplay_switch(sc, 1, true), Ok(()));
+        assert!(sc.flag(SC_SWITCHPENDING));
+        assert_eq!(wsdisplay_getactivescreen(sc), 0);
+        assert!(take_signal(p, SIGUSR1), "the release signal");
+        assert!(sd0.s_detach_ch.pending());
+        // An acquire answer while releasing: not attaching.
+        assert_eq!(reldisp(sc, &s0, p, VT_ACKACQ), Err(Errno::EINVAL));
+
+        // VT_RELDISP VT_TRUE: screen 1 is shown and its process told to acquire it.
+        assert_eq!(reldisp(sc, &s0, p, VT_TRUE), Ok(true));
+        assert!(!sd0.s_detach_ch.pending());
+        assert_eq!(wsdisplay_getactivescreen(sc), 1);
+        assert!(sc.flag(SC_SWITCHPENDING), "waiting for the acquire");
+        assert!(take_signal(p, SIGUSR2), "the acquire signal");
+        assert!(sd1.s_attach_ch.pending());
+
+        // VT_RELDISP VT_ACKACQ ends the switch; a second answer finds nothing pending.
+        assert_eq!(reldisp(sc, &s1, p, VT_ACKACQ), Ok(true));
+        assert!(!sc.flag(SC_SWITCHPENDING));
+        assert!(!sd1.s_attach_ch.pending());
+        assert_eq!(reldisp(sc, &s1, p, VT_ACKACQ), Err(Errno::EINVAL));
+        assert_eq!(reldisp(sc, &s1, p, VT_TRUE), Err(Errno::EINVAL));
+
+        // Back to 0, the release refused (VT_FALSE): the switch fails, screen 1 stays.
+        assert_eq!(wsdisplay_switch(sc, 0, true), Ok(()));
+        assert!(take_signal(p, SIGUSR1));
+        assert_eq!(reldisp(sc, &s1, p, VT_FALSE), Ok(true));
+        assert!(!sc.flag(SC_SWITCHPENDING));
+        assert_eq!(wsdisplay_getactivescreen(sc), 1);
+        assert!(!take_signal(p, SIGUSR2), "screen 0 was not acquired");
+
+        // VT_AUTO lets both screens go: the cycles are broken.
+        assert_eq!(setmode(sc, &s0, p, VT_AUTO), Ok(true));
+        assert_eq!(setmode(sc, &s1, p, VT_AUTO), Ok(true));
+        assert_done(&sd0, &s0, refs0);
+        assert_done(&sd1, &s1, refs1);
+        // VT_RELDISP with no process: EINVAL.
+        assert_eq!(reldisp(sc, &s1, p, VT_TRUE), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn a_release_unanswered_times_out_and_a_process_gone_is_let_go() {
+        let _w = wheel();
+        let p = process(131);
+        let f = Fixture::new(13, 2);
+        let sc = &*f.sc;
+        let s0 = f.scr(0);
+        let refs0 = MArc::count(&s0);
+        assert_eq!(setmode(sc, &s0, p, VT_PROCESS), Ok(true));
+        let sd = record(&s0, refs0);
+
+        // No answer: after WSCOMPAT_USL_SYNCTIMEOUT seconds the wheel runs the detach
+        // timeout, which fails the switch (EIO); the live process keeps its screen.
+        assert_eq!(wsdisplay_switch(sc, 1, true), Ok(()));
+        assert!(take_signal(p, SIGUSR1));
+        let hz = crate::time::timeout::hz();
+        let mut ticks = 0;
+        while sd.s_detach_ch.pending() && ticks < 2 * WSCOMPAT_USL_SYNCTIMEOUT * hz {
+            crate::time::timeout::tick_once();
+            ticks += 1;
+        }
+        assert!(!sd.s_detach_ch.pending(), "the timeout ran");
+        assert!(
+            ticks >= WSCOMPAT_USL_SYNCTIMEOUT * hz,
+            "not before its time: {ticks}"
+        );
+        assert!(!sc.flag(SC_SWITCHPENDING));
+        assert_eq!(wsdisplay_getactivescreen(sc), 0);
+        assert!(!sd.pending(SF_DETACHPENDING));
+        assert!(MArc::ptr_eq(&usl_sync_get(&s0).expect("kept"), &sd));
+        // An answer after the timeout: not detaching.
+        assert_eq!(reldisp(sc, &s0, p, VT_TRUE), Err(Errno::EINVAL));
+
+        // The process exits (off its pid chain): the next switch finds it gone, lets its
+        // record go and goes on at once.
+        {
+            let t = Kg::tables();
+            let mut w = klock::witness();
+            t.pidhash(p.process().ps_pid).remove(&mut w, p.process());
+        }
+        assert_eq!(wsdisplay_switch(sc, 1, true), Ok(()));
+        assert!(!sc.flag(SC_SWITCHPENDING));
+        assert_eq!(wsdisplay_getactivescreen(sc), 1);
+        assert!(!take_signal(p, SIGUSR1), "a process gone is not signalled");
+        assert_done(&sd, &s0, refs0);
+    }
+
+    #[test]
+    fn a_process_let_go_in_the_middle_of_a_switch_lets_it_finish() {
+        let _w = wheel();
+        let p = process(132);
+        let f = Fixture::new(14, 2);
+        let sc = &*f.sc;
+        let (s0, s1) = (f.scr(0), f.scr(1));
+        let (refs0, refs1) = (MArc::count(&s0), MArc::count(&s1));
+        assert_eq!(setmode(sc, &s0, p, VT_PROCESS), Ok(true));
+        assert_eq!(setmode(sc, &s1, p, VT_PROCESS), Ok(true));
+        let (sd0, sd1) = (record(&s0, refs0), record(&s1, refs1));
+
+        // The release is pending when the process lets screen 0 go (its last close of the
+        // screen, as it exits): the release counts as given and the switch goes on.
+        assert_eq!(wsdisplay_switch(sc, 1, true), Ok(()));
+        assert!(sd0.pending(SF_DETACHPENDING));
+        usl_sync_done(&sd0);
+        assert_done(&sd0, &s0, refs0);
+        assert_eq!(wsdisplay_getactivescreen(sc), 1);
+        assert!(sd1.pending(SF_ATTACHPENDING), "screen 1's process told");
+
+        // The acquire is pending when it lets screen 1 go: the switch ends with ENXIO and,
+        // the old screen let go of, goes back to screen 0.
+        usl_sync_done(&sd1);
+        assert_done(&sd1, &s1, refs1);
+        assert!(!sc.flag(SC_SWITCHPENDING));
+        assert_eq!(wsdisplay_getactivescreen(sc), 0);
     }
 }
 /* </TESTS> */

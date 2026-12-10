@@ -190,11 +190,25 @@
 //!   uninitialised bytes. With no copy buffer (its allocation failed)
 //!   the selection is not copied, where the C writes through the NULL pointer; a write past
 //!   the buffer is dropped.
+//! - A C bug fixed: `mouse_copy_selection` writes its NUL at `buf_end`, one byte past the
+//!   buffer, when the whole of the largest screen is selected and its last character is not
+//!   blank (the last column's `'\r'` lands in the buffer's last byte), and `mouse_paste`
+//!   then reads past the buffer for its NUL. Here that write is dropped and the paste stops
+//!   at the buffer's end.
+//! - A C slip fixed: `mouse_moverel` adds the user's deltas (a `wscons_event` value, negated
+//!   for the vertical axis) to the pointer's column and row in `int`, which overflows for a
+//!   value near `INT_MAX` or `INT_MIN` (and `-INT_MIN` overflows itself). Here they are added
+//!   in `i64` and clamped to the screen as the C intends: the pointer stops at the edge.
+//! - A C slip fixed: `WSDISPLAYIO_LDFONT` refuses (`EINVAL`) a negative `numchars` and a
+//!   `firstchar + numchars` past `INT_MAX` (summed in `i64`): the C adds them in `int`, and a
+//!   negative count or a wrapped sum passes its test that the font holds `'?'`.
 //! - A display without `getchar` reads no cell in the selection code (`GETCHAR` is called
 //!   unchecked in the C, after `ctrl_event` refused to start without it); a screen type of
 //!   no column or row has no selection (the C divides by its width).
 //! - Without `WSDISPLAY_COMPAT_USL`, `wsdisplay_switch3` ends the switch with `ENXIO` when
-//!   the wanted screen has gone, where the C dereferences the NULL slot.
+//!   the wanted screen has gone, where the C dereferences the NULL slot. The screen can go
+//!   only while the switch sleeps, which without USL is the `rw_enter_read` of the keyboard
+//!   mux under `WSDISPLAY_COMPAT_RAWKBD` (`wsdisplay_update_rawkbd`).
 //! - The C's `malloc(M_NOWAIT)` of a screen and its NULL return (`wsscreen_attach`) are the
 //!   bell task's allocation; the screen's counted handle sleeps for its memory, as its tty
 //!   (`ttymalloc`) does, and a failure there panics. A display's task queue name lives as
@@ -965,7 +979,7 @@ impl<G: ProcGlue> WsdisplaySoftc<G> {
     }
 
     /// `ISSET(sc_flags, f)`.
-    fn flag(&self, f: i32) -> bool {
+    pub(crate) fn flag(&self, f: i32) -> bool {
         self.flags.load(Ordering::Relaxed) & f != 0
     }
 
@@ -1923,6 +1937,11 @@ pub fn wsdisplay_cnattach<G: ProcGlue>(
         ));
     };
 
+    // The emulation's console state was set up again above for this call, as the C's
+    // `cnattach` does on every call. A fifth call has no slot left: it keeps the fourth
+    // configuration (its operations and screen type). An emulation has one console state,
+    // so when the fourth used the same emulation its state is the one just set up for this
+    // call's screen, as the C's one `wsdisplay_console_conf` is (the module's deviations).
     let next = CONSOLE_CONF_CUR.load(Ordering::Relaxed);
     let conf = ConsoleConf {
         ops,
@@ -2542,18 +2561,23 @@ fn wsdisplay_cfg_ioctl<G: ProcGlue>(
                 // unicode plane
                 return Err(Errno::EINVAL);
             }
+            // A negative count, or a range past `INT_MAX`, is refused: the C adds them in
+            // `int`, and a wrapped sum passes its test below (the module's deviations).
+            let end = i64::from(d.firstchar) + i64::from(d.numchars);
+            if d.numchars < 0 || end > i64::from(i32::MAX) {
+                return Err(Errno::EINVAL);
+            }
             // Some mapchar emulops, such as rasops_mapchar, require the availability of
             // the question mark character to use for missing glyphs, so make sure it
             // exists.
             let q = i32::from(b'?');
-            if d.firstchar > q || d.firstchar.wrapping_add(d.numchars) <= q {
+            if d.firstchar > q || end <= i64::from(q) {
                 return Err(Errno::EINVAL);
             }
-            // The C's product in `u_int`; the checks above bound it well inside.
-            let fontsz = d
-                .fontheight
-                .wrapping_mul(d.stride)
-                .wrapping_mul(d.numchars as u32);
+            // The C's product in `u_int`: with each factor bounded above (64, 8 and 65536)
+            // it is at most 2^25, which no `u_int` wraps.
+            let numchars = u32::try_from(d.numchars).map_err(|_| Errno::EINVAL)?;
+            let fontsz = d.fontheight * d.stride * numchars;
             if fontsz > WSDISPLAY_MAXFONTSZ {
                 return Err(Errno::EINVAL);
             }
@@ -3777,8 +3801,8 @@ fn wsmoused<G: ProcGlue>(
 /// `motion_event`: mouse motion events.
 fn motion_event<G: ProcGlue>(scr: &Sel<'_, G>, type_: u32, value: i32) {
     match type_ {
-        WSCONS_EVENT_MOUSE_DELTA_X => mouse_moverel(scr, value, 0),
-        WSCONS_EVENT_MOUSE_DELTA_Y => mouse_moverel(scr, 0, value.wrapping_neg()),
+        WSCONS_EVENT_MOUSE_DELTA_X => mouse_moverel(scr, i64::from(value), 0),
+        WSCONS_EVENT_MOUSE_DELTA_Y => mouse_moverel(scr, 0, -i64::from(value)),
         WSCONS_EVENT_MOUSE_DELTA_Z => mouse_zaxis(scr, value),
         _ => {}
     }
@@ -3856,29 +3880,27 @@ fn ctrl_event<G: ProcGlue>(
 }
 
 /// `mouse_moverel`: move the mouse cursor by (`dx`, `dy`) cells, extending the selection
-/// when one is in progress.
-fn mouse_moverel<G: ProcGlue>(scr: &Sel<'_, G>, dx: i32, dy: i32) {
+/// when one is in progress. The deltas are the user's event values (an `int`, negated for
+/// the vertical axis), added in `i64` and clamped to the screen: the C adds them in `int`,
+/// which overflows for a value near `INT_MAX` or `INT_MIN` (the module's deviations).
+fn mouse_moverel<G: ProcGlue>(scr: &Sel<'_, G>, dx: i64, dy: i64) {
     let old_mouse = scr.ms.mouse.get();
     let n = scr.ncols;
-    let mut mouse_col = (scr.ms.mouse.get() % n) as i32;
-    let mut mouse_row = (scr.ms.mouse.get() / n) as i32;
 
-    // update position
-    if mouse_col + dx >= (scr.ncols - 1) as i32 {
-        mouse_col = (scr.ncols - 1) as i32;
-    } else if mouse_col + dx <= 0 {
-        mouse_col = 0;
-    } else {
-        mouse_col += dx;
-    }
-    if mouse_row + dy >= (scr.nrows - 1) as i32 {
-        mouse_row = (scr.nrows - 1) as i32;
-    } else if mouse_row + dy <= 0 {
-        mouse_row = 0;
-    } else {
-        mouse_row += dy;
-    }
-    scr.ms.mouse.set((mouse_row as u32) * n + mouse_col as u32);
+    // update position: the cell `pos + d`, kept between 0 and `max`
+    let moved = |pos: u32, d: i64, max: u32| -> u32 {
+        let want = i64::from(pos) + d;
+        if want >= i64::from(max) {
+            max
+        } else if want <= 0 {
+            0
+        } else {
+            u32::try_from(want).unwrap_or(max)
+        }
+    };
+    let mouse_col = moved(old_mouse % n, dx, scr.ncols - 1);
+    let mouse_row = moved(old_mouse / n, dy, scr.nrows - 1);
+    scr.ms.mouse.set(mouse_row * n + mouse_col);
 
     // if we have moved
     if old_mouse != scr.ms.mouse.get() {
@@ -4691,14 +4713,15 @@ pub fn wsdisplay_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests of the display: the output queue's runs, the minor numbers, the screen
     // types, switching (at once and through a display that finishes later), the screen
     // state and display ioctls, the display table growing, the copy buffer, the mouse
     // selection on a fake display, and the C's constants.
     //
     // The display table is the process's and the tests run in parallel, so each test that
-    // enters a display uses unit numbers of its own.
+    // enters a display uses unit numbers of its own (here 0 to 11, 40 and 77; the USL
+    // tests', in `wsdisplay_compat_usl`, 12 to 14).
 
     use std::boxed::Box;
     use std::format;
@@ -4710,7 +4733,7 @@ mod tests {
     use crate::file::event::tests::Kg;
     use crate::testutil;
 
-    type Sc = WsdisplaySoftc<Kg>;
+    pub(crate) type Sc = WsdisplaySoftc<Kg>;
 
     /// The columns of the fake display's grid.
     const COLS: usize = 16;
@@ -4810,6 +4833,19 @@ mod tests {
             Ok(())
         }
 
+        fn has_load_font(&self) -> bool {
+            true
+        }
+
+        fn load_font(
+            &self,
+            _ops: Option<&dyn WsEmulOps>,
+            _font: &mut WsdisplayFont,
+            _glyphs: Option<MArray<u8>>,
+        ) -> Result<(), Errno> {
+            Ok(())
+        }
+
         fn has_getchar(&self) -> bool {
             true
         }
@@ -4849,14 +4885,14 @@ mod tests {
     }
 
     /// Display `unit` with screens 0 .. `n` of type `fake` (vt100), screen 0 focused, all
-    /// drawing on one fake grid, entered in the display table.
-    struct Fixture {
-        sc: MArc<Sc>,
+    /// drawing on one fake grid, entered in the display table (the USL tests' too).
+    pub(crate) struct Fixture {
+        pub(crate) sc: MArc<Sc>,
         st: &'static State,
     }
 
     impl Fixture {
-        fn new(unit: i32, n: i32) -> Self {
+        pub(crate) fn new(unit: i32, n: i32) -> Self {
             testutil::install();
             let st: &'static State = Box::leak(Box::new(State {
                 grid: Box::leak(Box::new(FakeScreen::new(ROWS, COLS))),
@@ -4885,7 +4921,7 @@ mod tests {
             Self { sc, st }
         }
 
-        fn scr(&self, idx: i32) -> MArc<WsScreen<Kg>> {
+        pub(crate) fn scr(&self, idx: i32) -> MArc<WsScreen<Kg>> {
             self.sc.scr(idx).expect("screen")
         }
 
@@ -5272,6 +5308,107 @@ mod tests {
         assert!(sel.ms.isset(MOUSE_VISIBLE));
         mouse_remove(&f.sc, &scr);
         assert!(!sel.ms.isset(MOUSE_VISIBLE));
+    }
+
+    #[test]
+    fn mouse_deltas_at_the_int_limits_stop_at_the_edges() {
+        let f = Fixture::new(9, 1);
+        let scr = f.scr(0);
+        let sel = Sel::new(&f.sc, &scr).expect("a view");
+        let (cols, rows) = (COLS as u32, ROWS as u32);
+        let at = |col: u32, row: u32| row * cols + col;
+        let moved = |type_: u32, value: i32| {
+            motion_event(&sel, type_, value);
+            sel.ms.mouse.get()
+        };
+
+        // From inside the screen, each limit on each axis stops at that edge.
+        sel.ms.mouse.set(at(5, 2));
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_X, i32::MAX), at(cols - 1, 2));
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_X, i32::MIN), at(0, 2));
+        // The vertical delta is negated: `INT_MAX` moves up, `INT_MIN` (whose negation no
+        // `int` holds) down.
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_Y, i32::MAX), at(0, 0));
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_Y, i32::MIN), at(0, rows - 1));
+
+        // From the edge already reached, the same limit keeps the pointer there.
+        sel.ms.mouse.set(at(cols - 1, rows - 1));
+        assert_eq!(
+            moved(WSCONS_EVENT_MOUSE_DELTA_X, i32::MAX),
+            at(cols - 1, rows - 1)
+        );
+        assert_eq!(
+            moved(WSCONS_EVENT_MOUSE_DELTA_Y, i32::MIN),
+            at(cols - 1, rows - 1)
+        );
+        sel.ms.mouse.set(at(0, 0));
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_X, i32::MIN), at(0, 0));
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_Y, i32::MAX), at(0, 0));
+
+        // An ordinary step still moves one cell.
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_X, 1), at(1, 0));
+        assert_eq!(moved(WSCONS_EVENT_MOUSE_DELTA_Y, -1), at(1, 1));
+    }
+
+    #[test]
+    fn a_whole_screen_selection_fills_the_buffer_and_stops_at_its_end() {
+        let f = Fixture::new(10, 1);
+        let scr = f.scr(0);
+        let sel = Sel::new(&f.sc, &scr).expect("a view");
+        // The buffer of a display whose largest screen type is this one: `(cols + 1) * rows`.
+        let buf = MArc::new(
+            M_DEVBUF,
+            M_WAITOK,
+            MArray::new(M_DEVBUF, M_WAITOK, (COLS + 1) * ROWS, |_| AtomicU8::new(0)).unwrap(),
+        )
+        .unwrap();
+        *f.sc.copybuffer.lock() = Some(buf.clone());
+        for row in 0..ROWS {
+            f.put(row, &[b'x'; COLS]);
+        }
+
+        sel.ms.cpy_start.set(0);
+        sel.ms.cpy_end.set((ROWS * COLS - 1) as u32);
+        mouse_copy_selection(&sel);
+
+        // Every line with its carriage return, the last in the buffer's last byte; the C's
+        // NUL one byte past the buffer is not written, and the copy ends at the buffer's end.
+        let mut want = Vec::new();
+        for _ in 0..ROWS {
+            want.extend_from_slice(&[b'x'; COLS]);
+            want.push(b'\r');
+        }
+        assert_eq!(buf.len(), want.len());
+        assert_eq!(f.copied(), want);
+    }
+
+    #[test]
+    fn a_font_of_a_negative_count_or_a_wrapping_range_is_refused() {
+        let f = Fixture::new(11, 1);
+        let ldfont = |firstchar: i32, numchars: i32| {
+            let d = WsdisplayFont {
+                firstchar,
+                numchars,
+                fontheight: 64,
+                stride: 8,
+                ..Default::default()
+            };
+            let mut data = [0u8; size_of::<WsdisplayFont>()];
+            ret(&mut data, &d).unwrap();
+            wsdisplay_cfg_ioctl(&f.sc, WSDISPLAYIO_LDFONT, &mut data, 0, None)
+        };
+
+        // The C's `int` sum of `INT_MIN` and `INT_MIN + 64` wraps to 64, which holds '?',
+        // and its `u_int` size wraps to 32768 bytes: refused here for the negative count.
+        assert_eq!(ldfont(i32::MIN, i32::MIN + 64), Err(Errno::EINVAL));
+        assert_eq!(ldfont(i32::MIN, -1), Err(Errno::EINVAL));
+        assert_eq!(ldfont(0, -1), Err(Errno::EINVAL));
+        // The C's own tests: no '?' in the range, too many characters.
+        assert_eq!(ldfont(i32::from(b'?') + 1, 10), Err(Errno::EINVAL));
+        assert_eq!(ldfont(0, i32::from(b'?')), Err(Errno::EINVAL));
+        assert_eq!(ldfont(0, 65537), Err(Errno::EINVAL));
+        // A font that holds '?' passes the checks and goes on to copy its glyphs in.
+        assert_ne!(ldfont(i32::from(b' '), 95), Err(Errno::EINVAL));
     }
 
     #[test]
