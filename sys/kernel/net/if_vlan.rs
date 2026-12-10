@@ -246,6 +246,10 @@ pub struct VlanCloner {
 }
 
 /// `struct vlan_softc`: one vlan or svlan interface, its own driver.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct vlan_softc's sc_* names so the C can be grepped"
+)]
 pub struct Vlan {
     /// `sc_ac`: the Ethernet interface, its `ac_if` the vlan's `struct ifnet`.
     sc_ac: Arpcom,
@@ -400,10 +404,7 @@ impl VlanMcs {
             if p.as_ref().is_none_or(|mc| mc.lo == lo && mc.hi == hi) {
                 break;
             }
-            match p {
-                Some(mc) => p = &mut mc.next,
-                None => return None,
-            }
+            p = &mut p.as_mut()?.next;
         }
         let mut mc = p.take()?;
         *p = mc.next.take();
@@ -452,7 +453,8 @@ impl Cloner for VlanCloner {
     }
 
     fn create(&'static self, unit: i32) -> Result<(), Errno> {
-        vlan_clone_create(self, unit)
+        vlan_clone_create(self, unit);
+        Ok(())
     }
 
     fn has_destroy(&self) -> bool {
@@ -460,7 +462,8 @@ impl Cloner for VlanCloner {
     }
 
     fn destroy(&self, ifp: &'static Ifnet) -> Result<(), Errno> {
-        vlan_clone_destroy(ifp)
+        vlan_clone_destroy(ifp);
+        Ok(())
     }
 }
 
@@ -529,7 +532,7 @@ pub fn vlanattach<G: ProcGlue>(_count: i32) {
 
 /// `vlan_clone_create(ifc, unit)`: `vlan<unit>` (or `svlan<unit>`) made, an Ethernet
 /// interface with no parent, down.
-fn vlan_clone_create(ifc: &'static VlanCloner, unit: i32) -> Result<(), Errno> {
+fn vlan_clone_create(ifc: &'static VlanCloner, unit: i32) {
     let Some(b) = MBox::new(M_DEVBUF, M_WAITOK, Vlan::new(ifc.etype)) else {
         kpanic(format_args!("vlan_clone_create: out of memory"));
     };
@@ -561,20 +564,18 @@ fn vlan_clone_create(ifc: &'static VlanCloner, unit: i32) -> Result<(), Errno> {
     if_attach(ifp);
     ether_ifattach(&sc.sc_ac);
     ifp.if_hdrlen.set(EVL_ENCAPLEN as u8);
-
-    Ok(())
 }
 
 /// `vlan_clone_destroy(ifp)`: the vlan taken down under the net lock, detached, and its
 /// multicast records freed once no reader can stand on it.
-fn vlan_clone_destroy(ifp: &'static Ifnet) -> Result<(), Errno> {
+fn vlan_clone_destroy(ifp: &'static Ifnet) {
     let sc = vlan_of(ifp);
 
     hal::sync::netlock::lock();
     sc.sc_dead.store(true, Ordering::Relaxed);
 
     if sc.running() {
-        let _ = vlan_down(sc);
+        vlan_down(sc);
     }
     hal::sync::netlock::unlock();
 
@@ -585,8 +586,6 @@ fn vlan_clone_destroy(ifp: &'static Ifnet) -> Result<(), Errno> {
     let mcs = core::mem::replace(&mut *sc.sc_mc.lock(), VlanMcs::new());
     drop(mcs);
     // free(sc, M_DEVBUF, sizeof(*sc)): kept (the module's deviations).
-
-    Ok(())
 }
 
 /// `vlan_transmit(sc, ifp0, m)`: `m` tapped, tagged (by the parent's hardware for an 802.1Q
@@ -618,13 +617,11 @@ fn vlan_transmit(sc: &Vlan, ifp0: &'static Ifnet, mut m: MbufBox) {
         m.m_pkthdr().ether_vtag.set(tag);
         m.m_flags().set(m.flags() | M_VLANTAG);
     } else {
-        match vlan_inject(m, sc.sc_type, tag) {
-            Some(n) => m = n,
-            None => {
-                vlan_count_oerror(ifp);
-                return;
-            }
-        }
+        let Some(n) = vlan_inject(m, sc.sc_type, tag) else {
+            vlan_count_oerror(ifp);
+            return;
+        };
+        m = n;
     }
 
     if if_enqueue(ifp0, m).is_err() {
@@ -693,15 +690,14 @@ fn vlan_strip(mut m: MbufBox) -> Option<MbufBox> {
         return Some(m);
     }
 
-    match m.data_mut() {
-        Some(d) => d.copy_within(0..EVL_ADDRS, EVL_ENCAPLEN),
-        None => {
-            let mut addrs = [0u8; EVL_ADDRS];
-            m_copydata(&m, 0, &mut addrs);
-            m_adj(&m, EVL_ENCAPLEN as i32);
-            m_copyback(&mut m, 0, &addrs, M_NOWAIT).ok()?;
-            return Some(m);
-        }
+    if let Some(d) = m.data_mut() {
+        d.copy_within(0..EVL_ADDRS, EVL_ENCAPLEN);
+    } else {
+        let mut addrs = [0u8; EVL_ADDRS];
+        m_copydata(&m, 0, &mut addrs);
+        m_adj(&m, EVL_ENCAPLEN as i32);
+        m_copyback(&mut m, 0, &addrs, M_NOWAIT).ok()?;
+        return Some(m);
     }
     m_adj(&m, EVL_ENCAPLEN as i32);
 
@@ -977,7 +973,7 @@ fn vlan_up(sc: &'static Vlan) -> Result<(), Errno> {
 
 /// `vlan_down(sc)`: the vlan stopped: link down, its send queue drained, unhooked from its
 /// parent (promiscuous mode and multicast claims given back) and taken off its tag table.
-fn vlan_down(sc: &'static Vlan) -> Result<(), Errno> {
+fn vlan_down(sc: &'static Vlan) {
     let ifp = sc.ifp();
     let list = vlan_list(sc.sc_type, sc.sc_tag.get());
 
@@ -1005,8 +1001,6 @@ fn vlan_down(sc: &'static Vlan) -> Result<(), Errno> {
     ifp.if_capabilities.set(0);
     ifp.if_flags.set(ifp.if_flags.get() & !IFF_SIMPLEX);
     ifp.if_hardmtu.set(0xffff);
-
-    Ok(())
 }
 
 /// The softc a hook's task was set with ([`Task::set_ref`] in `vlan_clone_create`).
@@ -1024,7 +1018,7 @@ fn vlan_ifdetach(v: &'static (dyn Any + Send + Sync)) {
     let ifp = sc.ifp();
 
     if sc.running() {
-        let _ = vlan_down(sc);
+        vlan_down(sc);
         ifp.if_flags.set(ifp.if_flags.get() & !IFF_UP);
     }
 
@@ -1085,13 +1079,14 @@ fn vlan_ioctl(sc: &'static Vlan, cmd: u64, data: &mut [u8]) -> Result<(), Errno>
                 ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
             }
             if ifp.if_flags.get() & IFF_UP != 0 {
-                if !sc.running() {
-                    vlan_up(sc)
-                } else {
+                if sc.running() {
                     Err(Errno::ENETRESET)
+                } else {
+                    vlan_up(sc)
                 }
             } else if sc.running() {
-                vlan_down(sc)
+                vlan_down(sc);
+                Ok(())
             } else {
                 Ok(())
             }
