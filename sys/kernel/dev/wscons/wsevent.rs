@@ -166,7 +166,9 @@
 //!     read (`IO_NDELAY`) waits for that run too, as a blocking one does (the user's
 //!     decision of 2026-12-10, V3): the C, which copies straight from the ring, has no such
 //!     window, so `EWOULDBLOCK` stays what it is there, the answer for an empty queue only.
-//!     Each read still gets one contiguous run, as the C's.
+//!     So a non-blocking read may sleep here, which in the C it never does, and a signal
+//!     that comes while it waits ends it with `EINTR` (or `ERESTART`), as it would a
+//!     blocking one. Each read still gets one contiguous run, as the C's.
 //! - [`Wseventvar::wsevent_init`]'s 1 (another thread initialised the queue while the
 //!   allocation slept) is `Err(EBUSY)`, the error its callers turn it into; an `M_WAITOK`
 //!   allocation that failed would be `ENOMEM` (as LZ's).
@@ -232,6 +234,7 @@ use sysdefs::dev::wscons::io::WsconsEvent;
 use sysdefs::sig::signal::SIGIO;
 
 use crate::assert::{kassert, kpanic};
+use crate::dev::device::M_DEVBUF;
 use crate::file::event::{
     EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
     knote_modify, knote_process,
@@ -252,9 +255,6 @@ pub const PWSEVENT: i32 = 23;
 /// The events [`Wseventvar::wsevent_read`] copies out of the ring per hold of its mutex (384
 /// bytes on the reader's stack).
 pub const WSEVENT_CHUNK: usize = 16;
-
-/// `M_DEVBUF`, the ring's `malloc(9)` type.
-const M_DEVBUF: i32 = 2;
 
 /// Whether a read is taking its run of events out of the ring (the readers' serialisation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

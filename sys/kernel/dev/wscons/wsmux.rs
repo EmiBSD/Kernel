@@ -191,16 +191,13 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 
 use crate::assert::kpanic;
-use crate::dev::device::DevRef;
+use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::wscons::wsevent::{Wseventvar, wsevent_kqfilter};
 use crate::file::event::Knote;
 use crate::file::uio::UioMove;
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP, sigio_getown, sigio_setown};
 use crate::time::tc::nanotime;
-
-/// `M_DEVBUF`, the muxes' and the queues' `malloc(9)` type.
-const M_DEVBUF: i32 = 2;
 
 /// `WSMUX_MAXDEPTH`: the most muxes stacked on each other.
 const WSMUX_MAXDEPTH: i32 = 8;
