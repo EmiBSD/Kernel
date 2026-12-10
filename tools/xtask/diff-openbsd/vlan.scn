@@ -1,0 +1,48 @@
+# diff-openbsd set `vlan` (format: tools/xtask/src/diffopenbsd/scenario.rs; N7.8d): vlan(4) and
+# svlan(4) on the user network's vio0, which both systems have configured before the sets run.
+# The cloners listed, a vlan created and shown, configured (vnetid, parent, up) and shown, an
+# svlan beside it, the requests' errors as ifconfig(8) prints them (a tag out of 1..4094, a
+# parent that is not Ethernet, a tag changed while running, the parent taken away while up, a
+# tag already on the parent), the parent's VLAN capabilities and the destruction of a running
+# vlan. The `index` of an interface depends on how many the system has, so it is normalized;
+# the addresses are QEMU's default MAC on both. `-vnetid` on an untagged vlan with a parent is
+# left out: OpenBSD answers EADDRINUSE there (if_vlan.c's vlan_set_vnetid with tag 0), which
+# EmiBSD fixed to an answer of success (the module's Deviations), so no step can compare it.
+
+## cloners
+$ ifconfig -C | tr ' ' '\n' | grep -Ex 'lo|svlan|vlan|wg'
+
+## create
+$ ifconfig vlan0 create; echo rc=$?
+$ ifconfig vlan0 | sed -E 's/index [0-9]+/index N/'
+$ ifconfig svlan0 create; ifconfig svlan0 | sed -E 's/index [0-9]+/index N/'
+
+## configure
+$ ifconfig vlan0 vnetid 5 parent vio0 up; echo rc=$?
+$ ifconfig vlan0 | sed -E 's/index [0-9]+/index N/'
+$ ifconfig svlan0 vnetid 6 parent vio0 up; echo rc=$?
+$ ifconfig svlan0 | sed -E 's/index [0-9]+/index N/'
+$ ifconfig vio0 hwfeatures | grep -o 'hwfeatures=[^ ]*'
+
+## errors
+! ifconfig vlan1 create
+$ ifconfig vlan1 vnetid 0; echo rc=$?
+$ ifconfig vlan1 vnetid any; echo rc=$?
+$ ifconfig vlan1 vnetid 4095; echo rc=$?
+$ ifconfig vlan1 vnetid 4094; echo rc=$?
+$ ifconfig vlan1 parent lo0; echo rc=$?
+$ ifconfig vlan1 parent vio0; echo rc=$?
+$ ifconfig vlan1 up; ifconfig vlan1 parent vio0; echo rc=$?
+$ ifconfig vlan1 parent lo0; echo rc=$?
+$ ifconfig vlan1 vnetid 7; ifconfig vlan1 | grep -E 'flags|encap'
+$ ifconfig vlan1 -parent; echo rc=$?
+$ ifconfig vlan1 | grep encap
+! ifconfig vlan2 create
+$ ifconfig vlan2 vnetid 7 parent vio0 up; echo rc=$?
+$ ifconfig vlan2 | grep -E 'flags|encap'
+
+## destroy
+$ ifconfig vlan0 192.168.50.1 netmask 255.255.255.0; ifconfig vlan0 destroy; echo rc=$?
+$ ifconfig vlan0; echo rc=$?
+$ ifconfig vio0 destroy; echo rc=$?
+$ for i in vlan1 vlan2 svlan0; do ifconfig $i destroy; done; echo rc=$?

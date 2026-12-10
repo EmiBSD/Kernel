@@ -194,7 +194,7 @@ run-arm64: _makefs-arm64 efiboot-images-arm64
 jobs := env("JOBS", "4")
 smokes := "smoke-boot smoke-shell smoke-login smoke-net smoke-route smoke-diag smoke-link " + \
     "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-ipcomp smoke-https smoke-tcp " + \
-    "smoke-divert smoke-tcpdump smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
+    "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
     "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
     "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-vga smoke-kbd " + \
@@ -1144,6 +1144,57 @@ tcpdump_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 u
     "--b-send-after '# ' --b-send 'tcpdump -n -e -ttt -i pflog0 -c 1\\n' " + \
     "--b-send-after '# ' --b-send 'echo pflog-done-$((5+5))\\n'"
 tcpdump_expect := "--b-expect '192.168.77.2.7001: S ' --b-expect 'block in on vio1: 192.168.77.1.' --b-expect 'pflog-done-10'"
+
+# N7.8d: vlan(4) and svlan(4) between the two VMs of `smoke-link`. Each VM brings vio1 up and
+# makes two interfaces on it, vlan0 (802.1Q tag 5, 192.168.78.0/24) and svlan0 (802.1ad tag 6,
+# 192.168.79.0/24), and pings the other on both, also with 2000 data bytes (fragments of
+# vlan0's MTU of 1500, each a tagged frame of 1518 bytes that vio1's VLAN_MTU lets through).
+# A first starts tcpdump(8) on vio1 for one frame of tag 5 (the tag injected on transmit and
+# shown as `802.1Q vid 5 pri 3`, llprio's priority), then shows both interfaces (`encap:`),
+# the cloners (`ifconfig -C`) and vio1's VLAN capabilities, sends B a TCP line over vlan0 with
+# nc(1) (`smoke-tcp`'s retry loop) and destroys vlan0 while it runs. The markers are built with
+# `$((3+4))`, so that the typed commands do not match them. Part of `smoke`.
+smoke-vlan: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+    @test {{ramdisks}} || \
+        { echo "smoke-vlan: no ramdisk image; run just userland first"; exit 1; }
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 300 \
+        {{tcpdump_both}} {{vlan_a}} {{vlan_b}} {{vlan_expect}} \
+        --a-expect "vio1 at virtio1: 1 queue, address 52:54:00:bb:00:01" \
+        --b-expect "vio1 at virtio1: 1 queue, address 52:54:00:bb:00:02"
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --timeout 300 \
+        {{tcpdump_both}} {{vlan_a}} {{vlan_b}} {{vlan_expect}} \
+        --a-expect "vio1 at virtio30: 1 queue, address 52:54:00:bb:00:01" \
+        --b-expect "vio1 at virtio30: 1 queue, address 52:54:00:bb:00:02"
+
+# `smoke-vlan`'s sends (after `tcpdump_both`'s login) and expectations.
+vlan_a := "--a-send-after '# ' --a-send 'ifconfig vio1 up\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vlan0 create; ifconfig vlan0 vnetid 5 parent vio1 192.168.78.1 netmask 255.255.255.0 up\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig svlan0 create; ifconfig svlan0 vnetid 6 parent vio1 192.168.79.1 netmask 255.255.255.0 up\\n' " + \
+    "--a-send-after '# ' --a-send 'tcpdump -l -c 1 -eni vio1 vlan 5 & sleep 2\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 10 192.168.78.2\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 3 -s 2000 192.168.78.2\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 3 192.168.79.2\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 3 -s 2000 192.168.79.2\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vlan0; ifconfig svlan0\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig -C\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vio1 hwfeatures\\n' " + \
+    "--a-send-after '# ' --a-send 'until echo vlan-tcp-$((3+4)) | nc -N -w 5 192.168.78.2 7011; do sleep 1; done\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vlan0 destroy && echo vlan-destroyed-$((3+4))\\n'"
+vlan_b := "--b-send-after '# ' --b-send 'ifconfig vio1 up\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig vlan0 create; ifconfig vlan0 vnetid 5 parent vio1 192.168.78.2 netmask 255.255.255.0 up\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig svlan0 create; ifconfig svlan0 vnetid 6 parent vio1 192.168.79.2 netmask 255.255.255.0 up\\n' " + \
+    "--b-send-after '# ' --b-send 'ping -c 10 192.168.78.1\\n' " + \
+    "--b-send-after '# ' --b-send 'ping -c 3 -s 2000 192.168.78.1\\n' " + \
+    "--b-send-after '# ' --b-send 'ping -c 3 -s 2000 192.168.79.1\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 192.168.78.2 7011\\n'"
+vlan_expect := "--a-expect 'bytes from 192.168.78.2: icmp_seq=' --a-expect 'bytes from 192.168.79.2: icmp_seq=' " + \
+    "--b-expect 'bytes from 192.168.78.1: icmp_seq=' --b-expect 'bytes from 192.168.79.1: icmp_seq=' " + \
+    "--a-expect '3 packets transmitted, 3 packets received' --b-expect '3 packets transmitted, 3 packets received' " + \
+    "--a-expect '802.1Q vid 5 pri 3' " + \
+    "--a-expect 'encap: vnetid 5 parent vio1 txprio packet rxprio outer' " + \
+    "--a-expect 'encap: vnetid 6 parent vio1 txprio packet rxprio outer' " + \
+    "--a-expect 'enc lo pflog pflow pfsync svlan vlan wg' --a-expect 'VLAN_MTU,VLAN_HWOFFLOAD' " + \
+    "--b-expect 'vlan-tcp-7' --a-expect 'vlan-destroyed-7'"
 
 # M10a: the persistent disk. Boot 1 (`--disk-fresh`, a zeroed 64 MiB image) finds sd0 on
 # vioblk(4)'s scsibus, runs fdisk(8), disklabel(8)'s automatic layout and newfs(8) on it,
