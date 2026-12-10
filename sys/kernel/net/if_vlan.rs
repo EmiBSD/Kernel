@@ -236,6 +236,10 @@ const EVL_HDR_LEN: usize = size_of::<EtherVlanHeader>();
 /// keeps.
 const VLAN_MC_ADDR_MAX: usize = 256;
 
+/// The replay's request (`vlan_multi_apply`'s `struct ifreq` with room for a
+/// `struct sockaddr_storage`) in words of 8 (34: 272 bytes, no remainder).
+const VLAN_MC_REQ_WORDS: usize = (IFNAMSIZ + VLAN_MC_ADDR_MAX) / size_of::<u64>();
+
 /// `struct if_clone vlan_cloner`, `svlan_cloner`: a cloner and the ethertype its vlans tag
 /// with (the C tells svlan by the name, `vlan_clone_create`).
 pub struct VlanCloner {
@@ -376,13 +380,6 @@ impl VlanMcs {
     fn push(&mut self, mut mc: MBox<VlanMc>) {
         mc.next = self.head.take();
         self.head = Some(mc);
-    }
-
-    /// The newest record unlinked.
-    fn pop(&mut self) -> Option<MBox<VlanMc>> {
-        let mut mc = self.head.take()?;
-        self.head = mc.next.take();
-        Some(mc)
     }
 
     /// Whether a record of the range (`lo`, `hi`) is on the chain (`mc->mc_enm == enm`).
@@ -1489,9 +1486,12 @@ fn vlan_multi_add(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     };
 
     if let Err(e) = error {
-        // ioctl_failed: the record just pushed is the head (every writer holds the net lock).
-        let mc = sc.sc_mc.lock().pop();
-        kassert!(mc.as_ref().is_some_and(|mc| mc.lo == lo && mc.hi == hi));
+        // ioctl_failed: the record just pushed taken off by its key. An add and the replays
+        // hold the net lock exclusively, but a delete may hold it shared (`soclose` ->
+        // `in_pcbdetach` -> `ip_freemoptions` -> `in_delmulti`) and removes its own record
+        // by key in between, so the head is not known to be this one.
+        let mc = sc.sc_mc.lock().remove(lo, hi);
+        kassert!(mc.is_some());
         drop(mc);
         let _ = ether_delmulti(data, &sc.sc_ac);
         return Err(e);
@@ -1561,8 +1561,12 @@ fn vlan_media_get(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
 fn vlan_multi_apply(sc: &Vlan, ifp0: &'static Ifnet, cmd: u64) {
     let mcs = core::mem::replace(&mut *sc.sc_mc.lock(), VlanMcs::new());
 
-    // struct ifreq with room for a struct sockaddr_storage
-    let mut ifr = [0u8; IFNAMSIZ + VLAN_MC_ADDR_MAX];
+    // struct ifreq with room for a struct sockaddr_storage, a union aligned as both
+    // (if_vlan.c:1200-1207): words of 8 lent as bytes, so a parent that views the request as
+    // its structure (`bsd`'s drivers through their bridge, which refuses an unaligned
+    // request over 64 bytes) gets it aligned wherever the frame puts the buffer.
+    let mut words = [0u64; VLAN_MC_REQ_WORDS];
+    let ifr = hal::user::bytes_of_mut(&mut words[..]);
     ifr[..IFNAMSIZ].copy_from_slice(&ifp0.if_xname.get());
     let mut p = mcs.head.as_deref();
     while let Some(mc) = p {
@@ -1570,7 +1574,7 @@ fn vlan_multi_apply(sc: &Vlan, ifp0: &'static Ifnet, cmd: u64) {
         ifr[IFNAMSIZ..].fill(0);
         ifr[IFNAMSIZ..IFNAMSIZ + len].copy_from_slice(&mc.addr[..len]);
 
-        let _ = if_ioctl(ifp0, cmd, &mut ifr);
+        let _ = if_ioctl(ifp0, cmd, ifr);
         p = mc.next.as_deref();
     }
 
@@ -1578,6 +1582,8 @@ fn vlan_multi_apply(sc: &Vlan, ifp0: &'static Ifnet, cmd: u64) {
     kassert!(g.head.is_none());
     *g = mcs;
 }
+
+const _: () = assert!(VLAN_MC_REQ_WORDS * size_of::<u64>() == IFNAMSIZ + VLAN_MC_ADDR_MAX);
 
 /// Every reference the tag tables hold forgotten, never retired: the records live in an
 /// earlier test's memory (`testing.md`, the test resets).
@@ -1619,6 +1625,8 @@ mod tests {
         sent: Mutex<Vec<(Vec<u8>, Option<u16>)>>,
         multi: Mutex<Vec<(u64, Vec<u8>)>>,
         fail: AtomicBool,
+        /// Multicast requests refused for their alignment, as `bsd`'s bridge refuses them.
+        unaligned: Mutex<u32>,
     }
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1628,6 +1636,12 @@ mod tests {
     impl NetDriver for Parent {
         fn ioctl(&self, _ifp: &'static Ifnet, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
             if cmd == SIOCADDMULTI || cmd == SIOCDELMULTI {
+                // `bsd`'s drivers view the request as their structure: their bridge refuses
+                // one over 64 bytes that is not aligned to 8 (sys/bsd/net/if_.rs).
+                if data.len() > 64 && !data.as_ptr().addr().is_multiple_of(align_of::<u64>()) {
+                    *lock(&self.unaligned) += 1;
+                    return Err(Errno::EINVAL);
+                }
                 lock(&self.multi).push((cmd, data[IFNAMSIZ..].to_vec()));
                 if cmd == SIOCADDMULTI && self.fail.load(Ordering::Relaxed) {
                     return Err(Errno::EIO);
@@ -1667,6 +1681,7 @@ mod tests {
             sent: Mutex::new(Vec::new()),
             multi: Mutex::new(Vec::new()),
             fail: AtomicBool::new(false),
+            unaligned: Mutex::new(0),
         }));
         let ifp = &ac.ac_if;
         let mut n = [0u8; IFNAMSIZ];
@@ -2512,6 +2527,67 @@ mod tests {
         assert!(!joined(a, GROUP));
         assert!(!a.sc_mc.lock().contains(GROUP, GROUP));
         assert_eq!(claims(d), 1, "the refused request is logged");
+    }
+
+    /// Up and down replay the records in a request of 272 bytes aligned to 8, as the C's
+    /// union is: a parent that views it as its structure takes every one (review of N7.8d,
+    /// the replay's buffer was bytes).
+    #[test]
+    fn the_replays_hand_the_parent_an_aligned_request() {
+        let (_g, _p) = setup();
+        let (_ifp0, d) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        assert_eq!(set_vnetid(a, 5), Ok(()));
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        let other = [0x01, 0x00, 0x5e, 0x00, 0x00, 0x09];
+        assert_eq!(req(a, SIOCADDMULTI, &mut multi(a, GROUP, 8)), Ok(()));
+        assert_eq!(req(a, SIOCADDMULTI, &mut multi(a, other, 8)), Ok(()));
+        for _ in 0..4 {
+            assert_eq!(up(a), Ok(()));
+            assert_eq!(claims(d), 2);
+            assert_eq!(down(a), Ok(()));
+            assert_eq!(claims(d), 0);
+        }
+        assert_eq!(*lock(&d.unaligned), 0);
+        let log = lock(&d.multi);
+        assert_eq!(log.len(), 16);
+        assert!(log.iter().all(|(_, b)| b.len() == VLAN_MC_ADDR_MAX));
+    }
+
+    /// The undo of a refused join takes the vlan's record off by its key, whatever record
+    /// is the newest (a delete under the shared net lock may change the chain meanwhile).
+    #[test]
+    fn a_record_is_removed_by_its_key_wherever_it_lies() {
+        fn rec(mac: [u8; 6]) -> MBox<VlanMc> {
+            MBox::new(
+                M_DEVBUF,
+                M_WAITOK,
+                VlanMc {
+                    lo: mac,
+                    hi: mac,
+                    addr: [0; VLAN_MC_ADDR_MAX],
+                    len: 0,
+                    next: None,
+                },
+            )
+            .expect("a record")
+        }
+        let (_g, _p) = setup();
+        let (x, y, z) = (
+            [1, 0, 0x5e, 0, 0, 1],
+            [1, 0, 0x5e, 0, 0, 2],
+            [1, 0, 0x5e, 0, 0, 3],
+        );
+        let mut l = VlanMcs::new();
+        l.push(rec(x));
+        l.push(rec(y));
+        l.push(rec(z));
+        assert!(l.remove(y, y).is_some_and(|m| m.lo == y));
+        assert!(l.remove(y, y).is_none());
+        assert!(l.contains(x, x) && l.contains(z, z));
+        assert!(l.remove(x, x).is_some());
+        assert!(l.remove(z, z).is_some());
+        assert!(l.head.is_none());
     }
 
     #[test]
