@@ -125,13 +125,16 @@
 //!   slip of the C, fixed here, 2026-12-10): `ukbd.c`'s `ukbd_enable` lets `hidkbd_enable`
 //!   record the keyboard enabled before it opens the interrupt pipe and returns the open's
 //!   error without undoing it, so after one failed enable (`EIO` from a pipe that could not
-//!   be set up, `ENOMEM`) every later enable, the `wskbd` open that asks for it, got `EBUSY`
-//!   until the device detached. Now the failed enable returns the open's error unchanged and
-//!   leaves the keyboard disabled, so the next one succeeds or fails on its own merits. The
-//!   success path and the disable (`on == 0`) are the C's. The reset is the field's own
-//!   (`hidkbd_enable(kbd, 0)` would do the same, but its `EBUSY` cannot happen here and
-//!   would only be discarded). `ims(4)` (`sys/dev/i2c/ims.c`, `ims_enable`) has the same
-//!   slip on the mouse side; it is not in the arm64 build and is left for N10 (decision 51).
+//!   be set up, `ENOMEM`) every later direct `open(2)` of its `/dev/wskbdN` got `EBUSY`,
+//!   until a close of the `wsmux` it sits on cleared the flag through `ukbd_enable(0)` (a
+//!   direct open that failed is never closed) or the device detached. Now the failed
+//!   enable returns the open's error unchanged and leaves the keyboard disabled, so the
+//!   next one succeeds or fails on its own merits. The success path and the disable
+//!   (`on == 0`) are the C's. The reset is the field's own (`hidkbd_enable(kbd, 0)` would
+//!   do the same, but its `EBUSY` cannot happen here and would only be discarded).
+//!   The same slip is in `ims_enable` (`sys/dev/i2c/ims.c`, through `ihidev_open`),
+//!   `umt_enable` (`umt.c`) and `utpms_enable` (`utpms.c`); LZ never ported ims, umt or
+//!   utpms, so whoever ports them carries this fix.
 //!
 //! ## Redesign
 //! - Against LZ, only `ukbd_enable`'s reset of `sc_enabled` on a failed `uhidev_open`
@@ -694,15 +697,13 @@ mod tests {
     // `ukbd.c`), the reports reaching `hidkbd` only while the keyboard is enabled, and the
     // ioctls the access operations answer.
 
-    use std::boxed::Box;
-    use std::mem::MaybeUninit;
     use std::{assert, assert_eq};
 
     use super::*;
     use crate::dev::hid::hidkbd::hidkbd_parse_desc;
     use crate::dev::usb::uhidev::UhidevSoftc;
+    use crate::dev::usb::uhidev::tests::{live_child, zeroed};
     use crate::dev::usb::usb::USB_GET_REPORT_ID;
-    use crate::dev::usb::usbdivar::{UsbdBus, UsbdDevice};
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
     use sysdefs::dev::wscons::io::{WSCONS_EVENT_KEY_DOWN, WSKBDIO_GETLEDS};
@@ -725,32 +726,11 @@ mod tests {
         ptr::from_ref(sc).cast_mut().cast()
     }
 
-    /// A zeroed softc, as `config_make_softc` makes one, that lives as long as the test needs.
-    fn zeroed<T: Softc>() -> &'static T {
-        // SAFETY: the `Softc` contract: all-zero is a valid `T`.
-        Box::leak(Box::new(unsafe {
-            MaybeUninit::<T>::zeroed().assume_init()
-        }))
-    }
-
-    /// A keyboard on a live (not dying) device whose `uhidev` parent has no interface: its
-    /// `uhidev_open` fails with `EIO` when the parent has an output endpoint (`oep` 0),
-    /// before any memory or pipe is taken, and succeeds with no pipe at all when it has none
-    /// (`oep` -1, `sc_isize` 0).
+    /// A keyboard whose `uhidev_open` fails with `EIO` (`oep` 0) or succeeds without a pipe
+    /// (`oep` -1): `uhidev`'s `live_child`.
     fn keyboard(oep: i32) -> (&'static UkbdSoftc, &'static UhidevSoftc) {
-        let bus = zeroed::<UsbdBus>();
-        // SAFETY: all-zero is a valid `UsbdDevice` (`usb_subr.rs`'s `usbd_new_device` makes
-        // them from `M_ZERO` memory): every member is a `Cell` of an integer, a raw pointer,
-        // an `Option` of a reference (`None` is zero) or a structure of those.
-        let udev: &'static UsbdDevice = Box::leak(Box::new(unsafe {
-            MaybeUninit::<UsbdDevice>::zeroed().assume_init()
-        }));
-        udev.bus.set(Some(bus));
-        let parent = zeroed::<UhidevSoftc>();
-        parent.sc_oep_addr.set(oep);
         let sc = softc();
-        sc.sc_hdev.sc_udev.set(Some(udev));
-        sc.sc_hdev.sc_parent.set(Some(parent));
+        let parent = live_child(&sc.sc_hdev, oep);
         (sc, parent)
     }
 

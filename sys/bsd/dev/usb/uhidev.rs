@@ -1469,10 +1469,11 @@ pub fn uhidev_set_report_dev(sc: &UhidevSoftc, dev: &Uhidev, repid: usize) -> Re
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests for `uhidev`: the report ID split of `uhidev_intr`, the descriptor's largest
     // report ID, the replacement descriptors `uhidev_use_rdesc` hands out, the generic HID
-    // ioctls, and the child table (`uhidev_set_report_dev`).
+    // ioctls, and the child table (`uhidev_set_report_dev`). `zeroed` and `live_child` are
+    // the children's (ums, uwacom, ukbd) fixtures too.
 
     use std::boxed::Box;
     use std::mem::MaybeUninit;
@@ -1482,6 +1483,7 @@ mod tests {
     use super::*;
     use crate::dev::hid::hid::hid_collection;
     use crate::dev::usb::usb::UsbInterfaceDescriptor;
+    use crate::dev::usb::usbdivar::UsbdBus;
     use crate::kern::subr_pool::tests::setup_real_memory;
 
     /// QEMU's `usb-kbd` report descriptor: one report, no report ID.
@@ -1494,11 +1496,31 @@ mod tests {
     ];
 
     /// A zeroed softc, as `config_make_softc` makes one, that lives as long as the test needs.
-    fn zeroed<T: Softc>() -> &'static T {
+    pub(crate) fn zeroed<T: Softc>() -> &'static T {
         // SAFETY: the `Softc` contract: all-zero is a valid `T`.
         Box::leak(Box::new(unsafe {
             MaybeUninit::<T>::zeroed().assume_init()
         }))
+    }
+
+    /// Makes `hdev` a child on a live (not dying) device whose new, zeroed `uhidev` parent
+    /// has no interface, and returns the parent. With an output endpoint (`oep` 0) the
+    /// child's `uhidev_open` fails with `EIO` before it takes memory or a pipe; with none
+    /// (`oep` -1, `sc_isize` 0) it succeeds without a pipe. No memory setup is needed.
+    pub(crate) fn live_child(hdev: &Uhidev, oep: i32) -> &'static UhidevSoftc {
+        let bus = zeroed::<UsbdBus>();
+        // SAFETY: all-zero is a valid `UsbdDevice` (`usb_subr.rs`'s `usbd_new_device` makes
+        // them from `M_ZERO` memory): every member is a `Cell` of an integer, a raw pointer,
+        // an `Option` of a reference (`None` is zero) or a structure of those.
+        let udev: &'static UsbdDevice = Box::leak(Box::new(unsafe {
+            MaybeUninit::<UsbdDevice>::zeroed().assume_init()
+        }));
+        udev.bus.set(Some(bus));
+        let parent = zeroed::<UhidevSoftc>();
+        parent.sc_oep_addr.set(oep);
+        hdev.sc_udev.set(Some(udev));
+        hdev.sc_parent.set(Some(parent));
+        parent
     }
 
     #[test]

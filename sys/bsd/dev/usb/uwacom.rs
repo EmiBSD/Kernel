@@ -58,11 +58,14 @@
 //!   here, 2026-12-10): `uwacom.c`'s `uwacom_enable` marks the tablet in use (`hidms_enable`
 //!   sets `sc_enabled`) before it opens the interrupt pipe and returns the open's error
 //!   without clearing it, so after one failed open (`EIO` from a pipe that could not be set
-//!   up, `ENOMEM`) every later `open(2)` of the `wsmouse` got `EBUSY` until the device
-//!   detached. Now the failed open returns its error unchanged and leaves the tablet
-//!   disabled, so the next open succeeds or fails on its own merits. The success path and
-//!   `uwacom_disable` are the C's. `ims(4)` (`sys/dev/i2c/ims.c`, `ims_enable`) has the same
-//!   slip; it is not in the arm64 build and is left for N10 (decision 51).
+//!   up, `ENOMEM`) every later direct `open(2)` of its `/dev/wsmouseN` got `EBUSY`, until a
+//!   close of the `wsmux` it sits on cleared the flag through `uwacom_disable` (a direct
+//!   open that failed is never closed) or the device detached. Now the failed open
+//!   returns its error unchanged and leaves the tablet disabled, so the next open succeeds
+//!   or fails on its own merits. The success path and `uwacom_disable` are the C's.
+//!   The same slip is in `ims_enable` (`sys/dev/i2c/ims.c`, through `ihidev_open`),
+//!   `umt_enable` (`umt.c`) and `utpms_enable` (`utpms.c`); LZ never ported ims, umt or
+//!   utpms, so whoever ports them carries this fix.
 //!
 //! ## Redesign
 //! - Against LZ, only `uwacom_enable`'s `hidms_disable` on a failed `uhidev_open` (above).
@@ -514,44 +517,21 @@ mod tests {
     // Host tests for `uwacom`: the device table, the byte order helper and the relative
     // reports (read back from the state they keep; there is no `wsmouse` child on the host).
 
-    use std::boxed::Box;
-    use std::mem::MaybeUninit;
     use std::{assert, assert_eq};
 
     use super::*;
+    use crate::dev::usb::uhidev::tests::{live_child, zeroed};
     use crate::dev::usb::uhidev::{UHIDEV_OPEN, UhidevSoftc};
-    use crate::dev::usb::usbdivar::{UsbdBus, UsbdDevice};
 
     fn softc() -> &'static UwacomSoftc {
         zeroed::<UwacomSoftc>()
     }
 
-    /// A zeroed softc, as `config_make_softc` makes one, that lives as long as the test needs.
-    fn zeroed<T: Softc>() -> &'static T {
-        // SAFETY: the `Softc` contract: all-zero is a valid `T`.
-        Box::leak(Box::new(unsafe {
-            MaybeUninit::<T>::zeroed().assume_init()
-        }))
-    }
-
-    /// A tablet on a live (not dying) device whose `uhidev` parent has no interface: its
-    /// `uhidev_open` fails with `EIO` when the parent has an output endpoint (`oep` 0),
-    /// before any memory or pipe is taken, and succeeds with no pipe at all when it has none
-    /// (`oep` -1, `sc_isize` 0).
+    /// A tablet whose `uhidev_open` fails with `EIO` (`oep` 0) or succeeds without a pipe
+    /// (`oep` -1): `uhidev`'s `live_child`.
     fn tablet(oep: i32) -> (&'static UwacomSoftc, &'static UhidevSoftc) {
-        let bus = zeroed::<UsbdBus>();
-        // SAFETY: all-zero is a valid `UsbdDevice` (`usb_subr.rs`'s `usbd_new_device` makes
-        // them from `M_ZERO` memory): every member is a `Cell` of an integer, a raw pointer,
-        // an `Option` of a reference (`None` is zero) or a structure of those.
-        let udev: &'static UsbdDevice = Box::leak(Box::new(unsafe {
-            MaybeUninit::<UsbdDevice>::zeroed().assume_init()
-        }));
-        udev.bus.set(Some(bus));
-        let parent = zeroed::<UhidevSoftc>();
-        parent.sc_oep_addr.set(oep);
-        let sc = zeroed::<UwacomSoftc>();
-        sc.sc_hdev.sc_udev.set(Some(udev));
-        sc.sc_hdev.sc_parent.set(Some(parent));
+        let sc = softc();
+        let parent = live_child(&sc.sc_hdev, oep);
         (sc, parent)
     }
 

@@ -4811,7 +4811,8 @@ license = "BSD-2-clause"
 [[module]]
 rust = "sys/bsd/dev/usb/uhidev.rs"
 lz = ["sys/dev/usb/uhidev.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/bsd/dev/usb/ums.rs", "sys/bsd/dev/usb/uwacom.rs", "sys/bsd/dev/usb/ukbd.rs"]
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
