@@ -72,10 +72,11 @@
 //!   image and mask, `wsmouse_parameters.params`) are `usize`s, with the 4 bytes of padding
 //!   the C compiler leaves next to them as a named `_pad0`; the structures can then be read
 //!   and written as plain bytes ([`crate::base::pod::AbiPod`], through [`crate::abi_pod!`]).
-//! - `struct wsdisplay_font` and its four ioctls (`WSDISPLAYIO_LDFONT`, `LSFONT`, `DELFONT`,
-//!   `USEFONT`) stay `bsd`'s (`dev/wscons/wsconsio.rs`), with the structure's kernel
-//!   pointers `cookie` and `data` (the kernel's own fonts are statics that point at their
-//!   glyphs), until rasops and wsfont move (N7.9a/c).
+//! - `struct wsdisplay_font`'s `cookie` and `data` are `usize`s, as the other structures'
+//!   pointers: `data` is the user's glyphs in `WSDISPLAYIO_LDFONT`'s argument, and the
+//!   kernel's wsdisplay hands the glyphs it copied in beside the structure (N7.9b3). `bsd`'s
+//!   copy (`dev/wscons/wsconsio.rs`), whose pointers the kernel's own fonts fill, stays until
+//!   rasops and wsfont move (N7.9a/c).
 //! - `u_int` is `u32`; the LED bits and the keyboard modes, which the C passes as `int`, are
 //!   `i32`.
 //!
@@ -1001,6 +1002,54 @@ pub const WSDISPLAY_FONTORDER_L2R: i32 = 1;
 /// `WSDISPLAY_FONTORDER_R2L`.
 pub const WSDISPLAY_FONTORDER_R2L: i32 = 2;
 
+/// `struct wsdisplay_font`: a font to load, list or use.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WsdisplayFont {
+    /// `name`.
+    pub name: [u8; WSFONT_NAME_SIZE],
+    /// `index`.
+    pub index: i32,
+    /// `firstchar`.
+    pub firstchar: i32,
+    /// `numchars`.
+    pub numchars: i32,
+    /// `encoding`: `WSDISPLAY_FONTENC_*`.
+    pub encoding: i32,
+    /// `fontwidth`.
+    pub fontwidth: u32,
+    /// `fontheight`.
+    pub fontheight: u32,
+    /// `stride`.
+    pub stride: u32,
+    /// `bitorder`: `WSDISPLAY_FONTORDER_*`.
+    pub bitorder: i32,
+    /// `byteorder`: `WSDISPLAY_FONTORDER_*`.
+    pub byteorder: i32,
+    /// The four bytes of padding the C compiler puts before the pointers.
+    pub _pad0: [u8; 4],
+    /// `cookie`: the display's handle on the font (a kernel address, opaque to userland).
+    pub cookie: usize,
+    /// `data`: the glyphs (a user address, `fontheight * stride * numchars` bytes).
+    pub data: usize,
+}
+
+crate::abi_pod!(WsdisplayFont {
+    name: [u8; WSFONT_NAME_SIZE],
+    index: i32,
+    firstchar: i32,
+    numchars: i32,
+    encoding: i32,
+    fontwidth: u32,
+    fontheight: u32,
+    stride: u32,
+    bitorder: i32,
+    byteorder: i32,
+    _pad0: [u8; 4],
+    cookie: usize,
+    data: usize
+});
+
 /// `struct wsdisplay_burner`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1027,6 +1076,15 @@ pub const WSDISPLAY_BURN_KBD: u32 = 0x0002;
 pub const WSDISPLAY_BURN_MOUSE: u32 = 0x0004;
 /// `WSDISPLAY_BURN_OUTPUT`.
 pub const WSDISPLAY_BURN_OUTPUT: u32 = 0x0008;
+
+/// `WSDISPLAYIO_LDFONT`.
+pub const WSDISPLAYIO_LDFONT: u64 = _iow::<WsdisplayFont>(b'W', 77);
+/// `WSDISPLAYIO_LSFONT`.
+pub const WSDISPLAYIO_LSFONT: u64 = _iowr::<WsdisplayFont>(b'W', 78);
+/// `WSDISPLAYIO_DELFONT`.
+pub const WSDISPLAYIO_DELFONT: u64 = _iow::<WsdisplayFont>(b'W', 79);
+/// `WSDISPLAYIO_USEFONT`.
+pub const WSDISPLAYIO_USEFONT: u64 = _iow::<WsdisplayFont>(b'W', 80);
 
 /// `WSDISPLAYIO_SBURNER`.
 pub const WSDISPLAYIO_SBURNER: u64 = _iow::<WsdisplayBurner>(b'W', 81);
@@ -1288,6 +1346,7 @@ const _: () = {
     assert!(size_of::<WsdisplayCurpos>() == 8);
     assert!(size_of::<WsdisplayCursor>() == 80);
     assert!(size_of::<WsdisplayBurner>() == 12);
+    assert!(size_of::<WsdisplayFont>() == 88);
     assert!(size_of::<WsdisplayAddscreendata>() == 36);
     assert!(size_of::<WsdisplayDelscreendata>() == 8);
     assert!(size_of::<WsdisplayParam>() == 32);
@@ -1320,6 +1379,11 @@ mod tests {
         assert_eq!(WSDISPLAYIO_GINFO, 0x4018_5741);
         assert_eq!(WSDISPLAYIO_GETPARAM, 0xc020_5759);
         assert_eq!(WSDISPLAYIO_LINEBYTES, 0x4004_575f);
+        // _IOW('W', 77, struct wsdisplay_font), _IOWR('W', 78, ..), 79 and 80 _IOW
+        assert_eq!(WSDISPLAYIO_LDFONT, 0x8058_574d);
+        assert_eq!(WSDISPLAYIO_LSFONT, 0xc058_574e);
+        assert_eq!(WSDISPLAYIO_DELFONT, 0x8058_574f);
+        assert_eq!(WSDISPLAYIO_USEFONT, 0x8058_5750);
         // _IOW('W', 97, struct wsmux_device), _IOWR('W', 99, struct wsmux_device_list),
         // _IOW('W', 96, struct wscons_event)
         assert_eq!(WSMUXIO_ADD_DEVICE, 0x8008_5761);

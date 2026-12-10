@@ -162,8 +162,13 @@
 //!   - A second read while one is copying its events out (two threads reading one
 //!     descriptor) waits for it, where the C's could take the events that arrived after the
 //!     first one's (`wsevent.c:199-205` moves `ws_get` past the first read's run before its
-//!     copy); with `IO_NDELAY` it returns `EWOULDBLOCK`, and those events are the next
-//!     read's. Each read still gets one contiguous run, as the C's.
+//!     copy); it gets them once the first one's run is out of the ring. A non-blocking
+//!     read (`IO_NDELAY`) waits for that run too, as a blocking one does (the user's
+//!     decision of 2026-12-10, V3): the C, which copies straight from the ring, has no such
+//!     window, so `EWOULDBLOCK` stays what it is there, the answer for an empty queue only.
+//!     So a non-blocking read may sleep here, which in the C it never does, and a signal
+//!     that comes while it waits ends it with `EINTR` (or `ERESTART`), as it would a
+//!     blocking one. Each read still gets one contiguous run, as the C's.
 //! - [`Wseventvar::wsevent_init`]'s 1 (another thread initialised the queue while the
 //!   allocation slept) is `Err(EBUSY)`, the error its callers turn it into; an `M_WAITOK`
 //!   allocation that failed would be `ENOMEM` (as LZ's).
@@ -229,6 +234,7 @@ use sysdefs::dev::wscons::io::WsconsEvent;
 use sysdefs::sig::signal::SIGIO;
 
 use crate::assert::{kassert, kpanic};
+use crate::dev::device::M_DEVBUF;
 use crate::file::event::{
     EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
     knote_modify, knote_process,
@@ -249,9 +255,6 @@ pub const PWSEVENT: i32 = 23;
 /// The events [`Wseventvar::wsevent_read`] copies out of the ring per hold of its mutex (384
 /// bytes on the reader's stack).
 pub const WSEVENT_CHUNK: usize = 16;
-
-/// `M_DEVBUF`, the ring's `malloc(9)` type.
-const M_DEVBUF: i32 = 2;
 
 /// Whether a read is taking its run of events out of the ring (the readers' serialisation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -470,10 +473,11 @@ impl<G: ProcGlue> Wseventvar<G> {
 
     /// `wsevent_read`: user-level interface: read whole events (at least one: `EMSGSIZE` for
     /// a shorter buffer), sleeping while there are none unless `flags` has `IO_NDELAY`
-    /// (`EWOULDBLOCK` then). The events are copied out of the ring under the mutex, at most
-    /// [`WSEVENT_CHUNK`] at a time, and moved to the reader with it left; one read at a time
-    /// takes its run (a second one waits, or is `EWOULDBLOCK` with `IO_NDELAY`), so each read
-    /// gets one contiguous run of events, as the C's.
+    /// (`EWOULDBLOCK` then: only an empty queue gives it). The events are copied out of the
+    /// ring under the mutex, at most [`WSEVENT_CHUNK`] at a time, and moved to the reader
+    /// with it left; one read at a time takes its run (a second one, non-blocking or not,
+    /// waits until the first one's run is out of the ring), so each read gets one contiguous
+    /// run of events, as the C's.
     pub fn wsevent_read(&self, uio: &mut dyn UioMove, flags: i32) -> Result<(), Errno> {
         const EV: usize = size_of::<WsconsEvent>();
 
@@ -487,10 +491,8 @@ impl<G: ProcGlue> Wseventvar<G> {
 
         loop {
             if g.read != ReadState::Idle {
-                // Another read is taking its run: wait for it to end.
-                if flags & IO_NDELAY != 0 {
-                    return Err(Errno::EWOULDBLOCK);
-                }
+                // Another read is taking its run: wait for it to end, with IO_NDELAY too
+                // (the C has no such window: EWOULDBLOCK is for an empty queue only).
                 g.read = ReadState::BusyWanted;
                 g.g.sleep(self.read_chan(), PWSEVENT | PCATCH, "wsevent_read")?;
             } else if g.is_empty() {
@@ -693,10 +695,8 @@ mod tests {
         calls: usize,
         fail_at: Option<usize>,
         inject: Option<(&'a Wseventvar<Kg>, Vec<i32>)>,
-        /// A second, non-blocking read of this many events on the queue, during the first
-        /// copy, and what it got.
-        nested: Option<(&'a Wseventvar<Kg>, usize)>,
-        nested_got: Option<Result<Vec<i32>, Errno>>,
+        /// What runs during the first copy, with the mutex free (another thread's read).
+        during: Option<&'a dyn Fn()>,
     }
 
     impl<'a> Reader<'a> {
@@ -707,8 +707,7 @@ mod tests {
                 calls: 0,
                 fail_at: None,
                 inject: None,
-                nested: None,
-                nested_got: None,
+                during: None,
             }
         }
 
@@ -736,9 +735,9 @@ mod tests {
                 // An interrupt's writer, while the copy is on its way out: the mutex is free.
                 put(ev, vs);
             }
-            if let Some((ev, events)) = self.nested.take() {
+            if let Some(during) = self.during.take() {
                 // Another thread's read while this one's run is being copied out.
-                self.nested_got = Some(read(ev, events));
+                during();
             }
             assert_eq!(
                 buf,
@@ -902,21 +901,55 @@ mod tests {
     }
 
     /// One read at a time takes its run: a second read during the first one's copy (with
-    /// events written meanwhile) does not take from the middle of the run; non-blocking, it
-    /// is `EWOULDBLOCK`, and the new events are the next read's, after the whole run. A read
-    /// that faults lets the next one in all the same.
+    /// events written meanwhile) does not take from the middle of the run; non-blocking too,
+    /// it waits for the run to end (V3: no `EWOULDBLOCK` while the queue holds events) and
+    /// then gets the new events, after the whole run. A read that faults lets the next one
+    /// in all the same.
     #[test]
     fn a_second_read_never_takes_from_the_middle_of_a_run() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
         let ev = queue();
         assert_eq!(put(&ev, 1..=40), 40);
-        let mut r = Reader::new(40 * EV);
-        r.inject = Some((&ev, (100..105).collect()));
-        r.nested = Some((&ev, 8));
-        ev.wsevent_read(&mut r, IO_NDELAY).unwrap();
-        assert_eq!(r.values(), (1..=40).collect::<Vec<_>>());
-        assert_eq!(r.nested_got, Some(Err(Errno::EWOULDBLOCK)));
+        let (go, start) = mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            // The second reader, in a thread of its own: it starts once the first one's run
+            // is being copied out, and must sleep until that run ends.
+            let evr = &ev;
+            let second = s.spawn(move || {
+                start.recv().unwrap();
+                read(evr, 8)
+            });
+            {
+                let during = || {
+                    go.send(()).unwrap();
+                    // The first read stays in its copy until the second one waits for it
+                    // (the mutex is free here); a second read that returned instead fails.
+                    let t0 = Instant::now();
+                    while ev.lock().read != ReadState::BusyWanted {
+                        assert!(
+                            !second.is_finished(),
+                            "the second read returned during the first one's run"
+                        );
+                        assert!(t0.elapsed() < Duration::from_secs(30), "no second read");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                };
+                let mut r = Reader::new(40 * EV);
+                r.inject = Some((&ev, (100..105).collect()));
+                r.during = Some(&during);
+                ev.wsevent_read(&mut r, IO_NDELAY).unwrap();
+                assert_eq!(r.values(), (1..=40).collect::<Vec<_>>());
+            }
+            assert_eq!(
+                second.join().unwrap().unwrap(),
+                (100..105).collect::<Vec<_>>(),
+                "the second read gets the events after the run, not EWOULDBLOCK"
+            );
+        });
         assert_eq!(ev.lock().read, ReadState::Idle);
-        assert_eq!(read(&ev, 8).unwrap(), (100..105).collect::<Vec<_>>());
+        assert_eq!(read(&ev, 8), Err(Errno::EWOULDBLOCK), "empty: EWOULDBLOCK");
 
         // A fault before the run's last chunk: the run ends there, and the next read starts.
         assert_eq!(put(&ev, 1..=40), 40);

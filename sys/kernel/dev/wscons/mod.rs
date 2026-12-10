@@ -20,8 +20,13 @@
 //! The workstation console in the kernel: OpenBSD's `sys/dev/wscons/`, as it moves (N7.9b):
 //! the event queue of the keyboard, mouse and mux drivers (`wsevent`, N7.9b1) and the terminal
 //! emulators, uncalled until the image flips to them at N7.9b5 (`wsemul`, `wsemul_dumb`,
-//! `wsemul_vt100` and its commands, character sets and keys, N7.9b2).
+//! `wsemul_vt100` and its commands, character sets and keys, N7.9b2), the mux of the event
+//! sources (`wsmux`, N7.9b3), the display and its screens (`wsdisplay`, N7.9b3) and the USL
+//! screen-switching compat (`wsdisplay_compat_usl`, N7.9b3).
 
+pub mod wsdisplay;
+#[cfg(feature = "wsdisplay_compat_usl")]
+pub mod wsdisplay_compat_usl;
 pub mod wsemul;
 pub mod wsemul_dumb;
 pub mod wsemul_vt100;
@@ -29,6 +34,7 @@ pub mod wsemul_vt100_chars;
 pub mod wsemul_vt100_keys;
 pub mod wsemul_vt100_subr;
 pub mod wsevent;
+pub mod wsmux;
 
 #[cfg(test)]
 mod testutil;

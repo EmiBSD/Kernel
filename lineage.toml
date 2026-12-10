@@ -1818,7 +1818,7 @@ notes = "N3.1 commit 6 (redesigned at 6d): the C-named pmap_setttb entry cpuswit
 rust = "sys/bsd/arch/arm64/arm64/db_interface.rs"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
-notes = "U17 and U24 (2026-11-28, the user): a stale ARM_IPI_DDB (an IPI entry, hal::cpu::trap::take_ipi_entry, that finds its CPU CI_DDB_RUNNING or ddb_state DDB_STATE_EXITING, read under ddb_mp_mutex at db_ktrap's start; db_ipi_entry_stale) is dropped. U27 (2026-11-28, the user, for the bug U24's review found): a trap nested in its own CPU's session (DDB_STATE_RUNNING, the active CPU, CI_DDB_INDDB; db_trap_nested) runs its command loop and returns to the outer one without EXITING, the exit path or the outer loop's end, a machine ddbcpu belonging to the level that asked (db_nested_exit), ddb_regs (saved and restored on the nested path only) and db_active kept for the outer level. The rules are compile-time tables, recorded deviations; before it adapted by sys/hal/cpu/curcpu.rs, sys/hal/arch/arm64/trap.rs, sys/kernel/dev/arm64/ampintc.rs. M2: db_enter; M4: ddb_regs (StaticCell), db_ktrap (no db_recover, splhigh reported, db_active is a bool, the MDSCR single-step handling kept), db_enter = brk #0xf000; M11c: db_regs[] (db_reg_var! entries; x30 is tf_lr, the C's tf_x[30] is past the array), db_machine_command_table (empty: all of arm64's are MULTIPROCESSOR), db_machine_init (MULTIPROCESSOR body); db_validate_address, db_read_bytes/db_write_bytes and db_branch_taken are not ported; M11c (MULTIPROCESSOR): ddb_mp_mutex (DbMutex), ddb_state, ddb_active_cpu, db_switch_cpu (AtomicBool), db_switch_to_cpu, db_ktrap's db_enter_ddb loop (the body the C repeats is db_ktrap_inddb), db_enter_ddb, db_startcpu, db_stopcpu, the ARM_IPI_DDB sends, the MP commands (db_cpuinfo_cmd, db_startproc_cmd, db_stopproc_cmd, db_ddbproc_cmd: cpuinfo, startcpu, stopcpu, ddbcpu first in the table) and db_machine_init's body; splhigh/splx around db_trap; a fault while a command loop runs (db_recover) prints 'Faulted in DDB' and do_el1h_sync panics (no longjmp)"
+notes = "N7.9b3: DdbDebugger::resize, db_output::db_resize for the kernel's wsdisplay_cnattach. U17 and U24 (2026-11-28, the user): a stale ARM_IPI_DDB (an IPI entry, hal::cpu::trap::take_ipi_entry, that finds its CPU CI_DDB_RUNNING or ddb_state DDB_STATE_EXITING, read under ddb_mp_mutex at db_ktrap's start; db_ipi_entry_stale) is dropped. U27 (2026-11-28, the user, for the bug U24's review found): a trap nested in its own CPU's session (DDB_STATE_RUNNING, the active CPU, CI_DDB_INDDB; db_trap_nested) runs its command loop and returns to the outer one without EXITING, the exit path or the outer loop's end, a machine ddbcpu belonging to the level that asked (db_nested_exit), ddb_regs (saved and restored on the nested path only) and db_active kept for the outer level. The rules are compile-time tables, recorded deviations; before it adapted by sys/hal/cpu/curcpu.rs, sys/hal/arch/arm64/trap.rs, sys/kernel/dev/arm64/ampintc.rs. M2: db_enter; M4: ddb_regs (StaticCell), db_ktrap (no db_recover, splhigh reported, db_active is a bool, the MDSCR single-step handling kept), db_enter = brk #0xf000; M11c: db_regs[] (db_reg_var! entries; x30 is tf_lr, the C's tf_x[30] is past the array), db_machine_command_table (empty: all of arm64's are MULTIPROCESSOR), db_machine_init (MULTIPROCESSOR body); db_validate_address, db_read_bytes/db_write_bytes and db_branch_taken are not ported; M11c (MULTIPROCESSOR): ddb_mp_mutex (DbMutex), ddb_state, ddb_active_cpu, db_switch_cpu (AtomicBool), db_switch_to_cpu, db_ktrap's db_enter_ddb loop (the body the C repeats is db_ktrap_inddb), db_enter_ddb, db_startcpu, db_stopcpu, the ARM_IPI_DDB sends, the MP commands (db_cpuinfo_cmd, db_startproc_cmd, db_stopproc_cmd, db_ddbproc_cmd: cpuinfo, startcpu, stopcpu, ddbcpu first in the table) and db_machine_init's body; splhigh/splx around db_trap; a fault while a command loop runs (db_recover) prints 'Faulted in DDB' and do_el1h_sync panics (no longjmp)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/db_trace.rs"
@@ -10198,7 +10198,7 @@ notes = "M7b: the 106 socket and interface ioctls whose argument structures are 
 rust = "sys/lib/sysdefs/dev/wscons/io.rs"
 lz = ["sys/dev/wscons/wsconsio.rs"]
 status = "redesigned"
-notes = "N7.9b1: <dev/wscons/wsconsio.h> but struct wsdisplay_font and its four ioctls (bsd's until N7.9a/c); 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept"
+notes = "N7.9b1: <dev/wscons/wsconsio.h>; 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept. N7.9b3: struct wsdisplay_font (its pointers usizes, the padding named) and WSDISPLAYIO_LDFONT, LSFONT, DELFONT, USEFONT for the kernel's wsdisplay; bsd's copy stays until N7.9a/c"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/wscons/ksym.rs"
@@ -14415,7 +14415,7 @@ reason = "hal runtime, written new (N3.3 fix-up): printf(9) for the crates above
 [[extra]]
 rust = "sys/hal/cpu/trap.rs"
 crate = "hal"
-reason = "hal runtime, written new (N4.8b): what the machine's trap code asks the kernel (decision 56 E2: KernelFault, the page fault of a kernel-mode trap alone, FaultSource without User; the seven methods for a trap from user mode are kernel::trap's door, called by entry): the trap handler registration (the fault on the chosen map, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast (since decision 56 E1 the whole of ast(): kernel::trap::ast), mi_child_return), the CpuHooks (ci_flush_bp, ci_serror, fault()'s ci_panicbuf) and the Debugger (db_ktrap); forbid, 0 unsafe; bridges.toml TrapHandler, CpuHooks, Debugger; N4.8b b3: proc_pc and proc_stack, PROC_PC/PROC_STACK of the running thread (arm64: its UserFrame; the host: a test's registers), replacing ProcGlue::proc_pc and proc_stack; N7.abi2 (decision 53): handler() pub, for kernel::syscall::syscall_return; U17: db_enter marks the debugger IPI's entry on its CPU (IPI_ENTRY) and take_ipi_entry lets bsd's db_ktrap tell that trap from a breakpoint (its rule, a stale IPI on a running CPU, stays in bsd); U28 (the user's option B, 2026-11-28): DbCallToken (take-once, bsd's boot takes it for ddb; its call runs the operator's address and its peek one hal load of a word ddb reads, both through the machine's per-thread checkpoint), Faulted with FaultCause and KernelException (the fault as data, its Display the C's lines, printed by ddb), and db_call_recovery, the rule the machine's trap applies before resuming at a ddb call's fault target (the call's interrupt depth, the link a frame above the fault on the same stack); no unsafe here, the trampoline and its one call are sys/hal/arch/arm64/trap.rs's; N7.2c c2: CpuHooks goes (flush_bp the kernel cpu(4)'s own call, serror the SError entry's MIDR test, halt the GICs' direct call of the kernel's cpu_halt, fault printf's Printf::fault); N7.3c: Debugger::console_break and console_break, a console driver's BREAK into ddb (if db_console db_enter, the kernel's pluart(4)), unmarked as no IPI's, default nothing"
+reason = "hal runtime, written new (N4.8b): what the machine's trap code asks the kernel (decision 56 E2: KernelFault, the page fault of a kernel-mode trap alone, FaultSource without User; the seven methods for a trap from user mode are kernel::trap's door, called by entry): the trap handler registration (the fault on the chosen map, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast (since decision 56 E1 the whole of ast(): kernel::trap::ast), mi_child_return), the CpuHooks (ci_flush_bp, ci_serror, fault()'s ci_panicbuf) and the Debugger (db_ktrap); forbid, 0 unsafe; bridges.toml TrapHandler, CpuHooks, Debugger; N4.8b b3: proc_pc and proc_stack, PROC_PC/PROC_STACK of the running thread (arm64: its UserFrame; the host: a test's registers), replacing ProcGlue::proc_pc and proc_stack; N7.abi2 (decision 53): handler() pub, for kernel::syscall::syscall_return; U17: db_enter marks the debugger IPI's entry on its CPU (IPI_ENTRY) and take_ipi_entry lets bsd's db_ktrap tell that trap from a breakpoint (its rule, a stale IPI on a running CPU, stays in bsd); U28 (the user's option B, 2026-11-28): DbCallToken (take-once, bsd's boot takes it for ddb; its call runs the operator's address and its peek one hal load of a word ddb reads, both through the machine's per-thread checkpoint), Faulted with FaultCause and KernelException (the fault as data, its Display the C's lines, printed by ddb), and db_call_recovery, the rule the machine's trap applies before resuming at a ddb call's fault target (the call's interrupt depth, the link a frame above the fault on the same stack); no unsafe here, the trampoline and its one call are sys/hal/arch/arm64/trap.rs's; N7.2c c2: CpuHooks goes (flush_bp the kernel cpu(4)'s own call, serror the SError entry's MIDR test, halt the GICs' direct call of the kernel's cpu_halt, fault printf's Printf::fault); N7.3c: Debugger::console_break and console_break, a console driver's BREAK into ddb (if db_console db_enter, the kernel's pluart(4)), unmarked as no IPI's, default nothing; N7.9b3: Debugger::resize and db_resize, the console display's db_resize(cols, rows) from the kernel's wsdisplay_cnattach, default nothing"
 
 [[extra]]
 rust = "sys/hal/cpu/usertrap.rs"
@@ -21504,6 +21504,707 @@ crate = "kernel"
 lz = ["sys/dev/wscons/wsemul_vt100_keys.rs"]
 status = "redesigned"
 notes = "N7.9b2: the vt100 keyboard sequences in the kernel, the state by reference where LZ took the cookie's raw pointer; uncalled until N7.9b5 (U59)"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsmux.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsmux.rs", "sys/dev/wscons/wsmuxvar.rs"]
+status = "redesigned"
+notes = "N7.9b3: the mux of wscons's event sources in the kernel, 0 unsafe, uncalled until the image flips to it (N7.9b5; bsd's copies stay until then, U59): struct wssrcops and the casts between struct device, struct wsevsrc and the softcs -> WsevsrcRef, a child as a value (Mux: a never-freed &'static mux whose functions are called directly; Dev: a device's softc as a counted erased handle with a monomorphised view of the WsSource trait, wskbd's and wsmouse's from N7.9b4); struct wsevsrc's links (me_evp a counted queue, me_dispdv a DevRef, me_parent) in a Mutexed at IPL_TTY; sc_cld and sc_lock one Rwlocked<Vec>; wsmuxdevs a Mutexed array of erased &'static muxes named back by type; sc_p dropped (never read); WSMUXIO_ADD_DEVICE of a keyboard or mouse answers ENXIO until N7.9b4"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::NWSMUX"
+native = []
+kind = "dropped"
+reason = "the kernel is GENERIC's: pseudo-device wsmux is always configured, so every `#if NWSMUX > 0` is compiled in and nothing reads the count"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::Wsmuxdevs"
+native = ["WSMUXDEVS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::WSMUX_SRCOPS"
+native = ["WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::child_of"
+native = ["child_ok"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::Wsevsrc::of_device"
+native = ["WsevsrcRef::evsrc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::Wsevsrc::ops"
+native = ["WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WssrcIoctlFn"
+native = ["WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WssrcDispIoctlFn"
+native = ["WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WssrcSetDisplayFn"
+native = ["WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::Wssrcops"
+native = ["WsSource", "WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WsmuxSoftc::of_evsrc"
+native = ["WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_open"
+native = ["WsevsrcRef::dopen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_close"
+native = ["WsevsrcRef::dclose"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_ioctl"
+native = ["WsevsrcRef::dioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_display_ioctl"
+native = ["WsevsrcRef::ddispioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_set_display"
+native = ["WsevsrcRef::dsetdisplay"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsdisplay.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsdisplay.rs", "sys/dev/wscons/wsdisplayvar.rs", "sys/dev/wscons/wscons_callbacks.rs"]
+status = "redesigned"
+notes = "N7.9b3: wsdisplay(4) in the kernel, 0 unsafe, uncalled until the image flips to it (N7.9b5; bsd's copies stay until then, U59): struct wsdisplay_accessops with its cookie -> the WsDisplay trait (twelve entries, has_* for each the C tests for NULL); emulops with emulcookie -> wsemul's WsEmulOps object per screen; wscons_syncops -> the USL's UslSyncdata held by the screen; cbcookie with emulbell/emulinput -> WsEmulHost on WsScreen; wsdisplay_cd.cd_devs with sc_scr/sc_focus -> DISPLAYS, a table by unit under one Mutexed at IPL_TTY of counted softcs and screens (the output starts in interrupt context); the console's configuration in static slots (no allocation); db_resize -> hal's Debugger::resize; generic over ProcGlue"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::KbdPollcFn"
+native = ["WsConsKbd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::KbdBellFn"
+native = ["WsConsKbd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal"
+native = ["Dconf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::new"
+native = ["wsscreen_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::scrdata"
+native = ["WsScreen::dconf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::n_cols"
+native = ["WsScreen::ncols"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::n_rows"
+native = ["WsScreen::nrows"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::maxcol"
+native = ["Sel::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::maxrow"
+native = ["Sel::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::emulops"
+native = ["WsScreen::dconf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::output"
+native = ["WsScreen::output"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::reset"
+native = ["WsScreen::reset"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsscreenInternal::putchar"
+native = ["Sel::putchar"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen"
+native = ["WsScreen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::new"
+native = ["wsscreen_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::dconf"
+native = ["WsScreen::dconf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::sc"
+native = ["wsdisplay_sc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::tty"
+native = ["WsScreen::tty"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::ws_ncols"
+native = ["Sel::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::ws_nrows"
+native = ["Sel::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::mflag"
+native = ["MouseSel::isset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::mset"
+native = ["MouseSel::set"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::mclr"
+native = ["MouseSel::clr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::Wsscreen::getchar"
+native = ["Sel::getchar"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsdisplaySoftc::show_screen"
+native = ["wsdisplay_switch1", "wsdisplay_addscreen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsdisplaySoftc::driver_ioctl"
+native = ["wsdisplay_driver_ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WsdisplaySoftc::as_arg"
+native = []
+kind = "dropped"
+reason = "the softc as the callbacks' void * argument: a switch callback carries the display's unit (WsSwitchCb), which finds the softc in DISPLAYS"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::NO_ACCESSOPS"
+native = []
+kind = "dropped"
+reason = "the empty table of a softc not attached yet: the display's operations are a OnceStatic the attach sets, absent before it"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CD"
+native = ["WsdisplayDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CA"
+native = ["WsdisplayDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONSOLE_INITTED"
+native = ["CONSOLE_INITTED"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONSOLE_DEVICE"
+native = ["CONSOLE_DEVICE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONSOLE_CONF"
+native = ["CONSOLE_CONF"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONS_POLLMODE"
+native = ["CONS_POLLMODE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONS_KBD_POLLC"
+native = ["CONS_KBD"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONS_GETC"
+native = ["CONS_KBD"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONS_BELL"
+native = ["CONS_KBD"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::WSDISPLAY_CONS"
+native = ["WsdisplayCons", "WSDISPLAYCN"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_defaultscreens"
+native = ["DEFAULTSCREENS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_clearonclose"
+native = ["CLEARONCLOSE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::sc_of"
+native = ["wsdisplay_softc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplaystart"
+native = ["WsdisplayTty::start"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplayparam"
+native = ["WsdisplayTty::param"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_emulbell"
+native = ["WsScreen::bell"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_emulinput"
+native = ["WsScreen::input"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsswitch_cb1"
+native = ["switch_cb1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsswitch_cb2"
+native = ["switch_cb2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsswitch_cb3"
+native = ["switch_cb3"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::errno_of"
+native = []
+kind = "dropped"
+reason = "the C's int errors as Errno: every step of the switch and the sync operations returns Result<(), Errno>"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::error_of"
+native = []
+kind = "dropped"
+reason = "the C's int errors from Errno: every step of the switch and the sync operations returns Result<(), Errno>"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_set_kbd"
+native = []
+kind = "dropped"
+reason = "the `#if NWSMUX == 0` keyboard binding, not compiled in the C either: the kernel is GENERIC's, whose pseudo-device wsmux is configured (the module's deviations)"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_cngetc"
+native = ["WsdisplayCons::getc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_cnbell"
+native = ["WsdisplayCons::bell"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::wsdisplay_cnpollc"
+native = ["WsdisplayCons::pollc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::is_console_tab"
+native = ["wsdisplay_switchtoconsole", "wsdisplay_enter_ddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::param_hook"
+native = ["wsdisplay_getset_param"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::copybuffer_put"
+native = ["mouse_copy_selection"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay.rs::copybuffer_str"
+native = ["mouse_paste"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_BLACK"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_BLACK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_RED"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_RED"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_GREEN"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_GREEN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_BROWN"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_BROWN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_BLUE"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_BLUE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_MAGENTA"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_MAGENTA"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_CYAN"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_CYAN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSCOL_WHITE"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSCOL_WHITE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSATTR_REVERSE"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSATTR_REVERSE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSATTR_HILIT"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSATTR_HILIT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSATTR_BLINK"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSATTR_BLINK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSATTR_UNDERLINE"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSATTR_UNDERLINE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSATTR_WSCOLORS"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSATTR_WSCOLORS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSSCREEN_WSCOLORS"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSSCREEN_WSCOLORS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSSCREEN_REVERSE"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSSCREEN_REVERSE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSSCREEN_HILIT"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSSCREEN_HILIT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSSCREEN_BLINK"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSSCREEN_BLINK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSSCREEN_UNDERLINE"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WSSCREEN_UNDERLINE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsscreenDescr"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsscreenDescr"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsscreenDescr::new"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsscreenDescr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsscreenDescr::name"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsscreenDescr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::CursorFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::MapcharFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::PutcharFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::CopycolsFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::ErasecolsFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::CopyrowsFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::EraserowsFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::PackAttrFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::UnpackAttrFn"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsdisplayEmulops"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsdisplayEmulops::EMPTY"
+native = ["sys/kernel/dev/wscons/wsemul.rs::WsEmulOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsdisplayIoctlFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsdisplayMmapFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::AllocScreenFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::FreeScreenFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::ShowScreenFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::LoadFontFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::ListFontFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::ScrollbackFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::GetcharFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::BurnScreenFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::PollcFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::EnterDdbFn"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsdisplayAccessops"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsdisplayAccessops::EMPTY"
+native = ["WsDisplay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::ShowScreenCb"
+native = ["WsSwitchCb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsscreenList"
+native = ["WsDisplayArgs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsscreenList::screens"
+native = ["WsDisplayArgs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsemuldisplaydevAttachArgs"
+native = ["WsDisplayArgs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WSDISPLAYDEVCF_MUX"
+native = []
+kind = "dropped"
+reason = "the locator of a `wsdisplaydev` attachment, which OpenBSD's wsdisplay.c no longer has: nothing reads it"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::wsdisplaydevcf_mux"
+native = []
+kind = "dropped"
+reason = "the locator of a `wsdisplaydev` attachment, which OpenBSD's wsdisplay.c no longer has: nothing reads it"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::wsemuldisplaydevcf_console"
+native = ["wsdisplay_match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::wsemuldisplaydevcf_primary"
+native = ["wsdisplay_match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::wsemuldisplaydevcf_mux"
+native = ["wsdisplay_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplayvar.rs::WsconsSyncops"
+native = []
+kind = "dropped"
+reason = "struct wscons_syncops has one implementation, the USL's: the screen holds its UslSyncdata and the switch calls usl_detachproc, usl_attachproc and usl_sync_check directly"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsdisplay_compat_usl.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsdisplay_compat_usl.rs"]
+status = "redesigned"
+notes = "N7.9b3: the USL (VT_*, KD*) compatibility in the kernel, 0 unsafe, uncalled until N7.9b5: struct usl_syncdata -> UslSyncdata, a counted record the screen holds (its process by pid and number, its pending callback in a Mutexed, its timeouts boxed); wscons_syncops dropped (one implementation, called directly); the ioctls answer Result<bool, Errno> (Ok(false) the C's -1)"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay_compat_usl.rs::USL_SYNCOPS"
+native = []
+kind = "dropped"
+reason = "struct wscons_syncops has one implementation: the screen holds the UslSyncdata and wsdisplay calls usl_detachproc, usl_attachproc and usl_sync_check directly"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay_compat_usl.rs::WSCOMPAT_USL_SYNCTIMEOUT_SECS"
+native = ["WSCOMPAT_USL_SYNCTIMEOUT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay_compat_usl.rs::usl_sync_check_op"
+native = ["usl_sync_check"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay_compat_usl.rs::usl_sync_destroy_op"
+native = ["usl_sync_done"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/device.rs"

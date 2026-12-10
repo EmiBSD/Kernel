@@ -708,6 +708,11 @@ impl hal::cpu::trap::Debugger for DdbDebugger {
             db_enter();
         }
     }
+
+    /// `db_resize(cols, rows)` of the kernel's `wsdisplay_cnattach` (N7.9b3).
+    fn resize(&self, cols: i32, rows: i32) {
+        crate::ddb::db_output::db_resize(cols, rows);
+    }
 }
 
 /// The debugger `initarm` registers.
