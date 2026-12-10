@@ -95,7 +95,27 @@
 
 use hal::mem::malloc::{M_WAITOK, MArray};
 use sysdefs::base::errno::Errno;
-use sysdefs::dev::wscons::ksym::*;
+use sysdefs::dev::wscons::ksym::{
+    KB_HANDLEDBYWSKBD, KS_A, KS_Aacute, KS_Acircumflex, KS_Adiaeresis, KS_Agrave, KS_Aring,
+    KS_Atilde, KS_C, KS_Ccedilla, KS_Cmd, KS_Cmd1, KS_Cmd2, KS_E, KS_Eacute, KS_Ecircumflex,
+    KS_Ediaeresis, KS_Egrave, KS_F1, KS_GROUP_Ascii, KS_GROUP_Command, KS_GROUP_Keycode, KS_I,
+    KS_Iacute, KS_Icircumflex, KS_Idiaeresis, KS_Igrave, KS_L2_Scaron, KS_L2_Zcaron, KS_L2_caron,
+    KS_L2_scaron, KS_L2_zcaron, KS_N, KS_Ntilde, KS_O, KS_Oacute, KS_Ocircumflex, KS_Odiaeresis,
+    KS_Ograve, KS_Otilde, KS_S, KS_U, KS_Uacute, KS_Ucircumflex, KS_Udiaeresis, KS_Ugrave, KS_Y,
+    KS_Yacute, KS_Z, KS_a, KS_aacute, KS_acircumflex, KS_acute, KS_adiaeresis, KS_agrave,
+    KS_apostrophe, KS_aring, KS_asciicircum, KS_asciitilde, KS_asterisk, KS_at, KS_atilde,
+    KS_backslash, KS_bar, KS_braceleft, KS_braceright, KS_bracketleft, KS_bracketright, KS_c,
+    KS_ccedilla, KS_cedilla, KS_cent, KS_comma, KS_copyright, KS_currency, KS_dead_abovering,
+    KS_dead_acute, KS_dead_caron, KS_dead_cedilla, KS_dead_circumflex, KS_dead_diaeresis,
+    KS_dead_grave, KS_dead_tilde, KS_e, KS_eacute, KS_ecircumflex, KS_ediaeresis, KS_egrave,
+    KS_exclam, KS_exclamdown, KS_f1, KS_f20, KS_grave, KS_greater, KS_guillemotleft,
+    KS_guillemotright, KS_i, KS_iacute, KS_icircumflex, KS_idiaeresis, KS_igrave, KS_l, KS_less,
+    KS_minus, KS_n, KS_ntilde, KS_numbersign, KS_o, KS_oacute, KS_ocircumflex, KS_odiaeresis,
+    KS_ograve, KS_otilde, KS_parenleft, KS_parenright, KS_plus, KS_question, KS_questiondown,
+    KS_quotedbl, KS_s, KS_section, KS_slash, KS_space, KS_sterling, KS_u, KS_uacute,
+    KS_ucircumflex, KS_udiaeresis, KS_ugrave, KS_voidSymbol, KS_x, KS_y, KS_yacute, KS_ydiaeresis,
+    KS_yen, KS_z, KbdT, KeysymT, WsconsKeydesc, WsconsKeymap, ks_group, ks_value,
+};
 
 use crate::assert::kpanic;
 use crate::dev::device::M_DEVBUF;
@@ -301,7 +321,7 @@ static LATIN1_TO_UPPER: [u8; 256] = [
 ];
 
 /// `compose_tab_cmp`: order by the first keysym, then the second.
-const fn compose_tab_cmp(i: &ComposeTabS, j: &ComposeTabS) -> i32 {
+const fn compose_tab_cmp(i: ComposeTabS, j: ComposeTabS) -> i32 {
     if i.elem[0] == j.elem[0] {
         i.elem[1] as i32 - j.elem[1] as i32
     } else {
@@ -317,7 +337,7 @@ const fn compose_tab_sorted(mut tab: [ComposeTabS; COMPOSE_SIZE]) -> [ComposeTab
         let v = tab[i];
         // find correct slot, moving others up
         let mut j = i;
-        while j > 0 && compose_tab_cmp(&v, &tab[j - 1]) < 0 {
+        while j > 0 && compose_tab_cmp(v, tab[j - 1]) < 0 {
             tab[j] = tab[j - 1];
             j -= 1;
         }
@@ -595,6 +615,14 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::testutil;
+    use sysdefs::dev::wscons::ksym::{
+        KB_APPLE, KB_DE, KB_DEFAULT, KB_HU, KB_NODEAD, KB_PT, KB_US, KS_1, KS_2, KS_3, KS_7, KS_8,
+        KS_Alt_L, KS_AudioMute, KS_B, KS_Caps_Lock, KS_Cmd_BacklightToggle, KS_Cmd_Debugger,
+        KS_Cmd_Screen0, KS_Cmd_Screen1, KS_Cmd_ScrollBack, KS_Control_L, KS_Escape, KS_F2, KS_F20,
+        KS_Hold_Screen, KS_KP_1, KS_KP_End, KS_Meta_R, KS_Mode_switch, KS_Multi_key, KS_Num_Lock,
+        KS_Prior, KS_Q, KS_Return, KS_Shift_L, KS_THORN, KS_ampersand, KS_b, KS_d, KS_division,
+        KS_equal, KS_f2, KS_q, KS_thorn, ks_keycode,
+    };
 
     /// `KC(n)`: the keysym of key code `n`.
     pub(crate) const fn kc(n: u32) -> KeysymT {
@@ -603,14 +631,16 @@ pub(crate) mod tests {
 
     /// The US layout of the test table: USB key codes, as `ukbdmap.c`'s.
     #[rustfmt::skip]
-    static MAP_US: [KeysymT; 69] = [
+    static MAP_US: [KeysymT; 74] = [
         kc(4), KS_a,
+        kc(6), KS_c,
         kc(8), KS_e,
         kc(20), KS_q,
         kc(28), KS_y,
         kc(29), KS_z,
         kc(30), KS_1, KS_exclam,
         kc(31), KS_2, KS_at,
+        kc(32), KS_3, KS_numbersign,
         kc(36), KS_7, KS_ampersand,
         kc(37), KS_8, KS_asterisk,
         kc(40), KS_Return,
@@ -718,7 +748,7 @@ pub(crate) mod tests {
     fn compose_table_is_sorted_and_every_pair_is_found() {
         let sorted = &COMPOSE_TAB_SORTED;
         for w in sorted.windows(2) {
-            assert!(compose_tab_cmp(&w[0], &w[1]) <= 0, "{w:?}");
+            assert!(compose_tab_cmp(w[0], w[1]) <= 0, "{w:?}");
         }
         for e in &COMPOSE_TAB {
             assert!(sorted.contains(e));

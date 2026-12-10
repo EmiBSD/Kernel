@@ -1436,6 +1436,13 @@ pub struct WsconsKeymap {
     pub group2: [KeysymT; 2],
 }
 
+// `WSKBDIO_GETMAP` and `WSKBDIO_SETMAP` copy arrays of it to and from userland.
+crate::abi_pod!(WsconsKeymap {
+    command: KeysymT,
+    group1: [KeysymT; 2],
+    group2: [KeysymT; 2],
+});
+
 /// `struct wscons_keydesc`: the description of one layout.
 #[derive(Clone, Copy, Debug)]
 pub struct WsconsKeydesc {
@@ -1452,7 +1459,8 @@ pub struct WsconsKeydesc {
 /// `struct wskbd_mapdata`: a keyboard's table of layouts and the one in force.
 ///
 /// Not an ABI structure: the C's is under `#ifdef _KERNEL` (`wsksymvar.h:56`). It sits here with
-/// the keymap tables it names until wskbd moves into the kernel (N7.9b4a), which takes it.
+/// the keymap tables it names for `bsd`'s wskbd; the kernel's (N7.9b4a) has its own,
+/// `kernel::dev::wscons::wskbdutil::Mapdata`, and this one goes with `bsd`'s at N7.9b5.
 pub struct WskbdMapdata {
     /// `keydesc`: the layouts the keyboard knows.
     pub keydesc: &'static [WsconsKeydesc],

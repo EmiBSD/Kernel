@@ -22214,6 +22214,156 @@ status = "redesigned"
 notes = "N7.9b4a: wskbd's keysym helpers in the kernel, 0 unsafe, uncalled until the image flips (N7.9b5; bsd's copy stays until then, U59): wskbd_init_keymap and wskbd_load_keymap return an owned MArray of M_DEVBUF (LZ's NonNull, unsafe writes and slice gone); struct wskbd_mapdata read as the Mapdata value (layouts, layout); wskbd_get_mapentry returns the entry; ENOMEM where the allocator has none"
 
 [[module]]
+rust = "sys/kernel/dev/wscons/wskbd.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wskbd.rs", "sys/dev/wscons/wskbdvar.rs"]
+status = "redesigned"
+notes = "N7.9b4a: wskbd(4) and <dev/wscons/wskbdvar.h> in the kernel, 0 unsafe, uncalled until the image flips (N7.9b5; bsd's copies stay until then, U59): wskbd_accessops/wskbd_consops -> traits WsKbd (owned per keyboard) and WsKbdCons (&'static), wskbddev_attach_args -> the typed Aux WsKbdArgs; struct wskbd_internal -> WskbdInternal of relaxed atomics (U67), the console's a static; sc_map/sc_maplen one ReadMostly<Option<MArc<MArray>>> replaced at IPL_TTY; the softc's scalars atomics, its timeout and tasks boxed with the softc's handle (the detach takes them off); wssrcops -> impl WsSource; audio(4)'s volume keys through the bridge WsKbdAudio (bridges.toml, unregistered until N7.9b5); the backlight hooks OnceStatic; KS_Cmd_KbdReset not consumed on arm64; generic over ProcGlue (N8)"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::NWSKBD"
+native = []
+kind = "dropped"
+reason = "needs-flag of config(8) for bsd callers that may lack wskbd; the kernel compiles wskbd with its callers (wsdisplay, wsmux), which name it directly"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WskbdInternal::sc"
+native = ["wskbd_translate", "console_device"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WskbdInternal::mod_oneset"
+native = ["WskbdInternal::oneset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WskbdInternal::mod_allset"
+native = ["WskbdInternal::allset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WskbdSoftc::accessops"
+native = ["WskbdSoftc::ops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WskbdSoftc::displaydv"
+native = ["sys/kernel/dev/wscons/wsmux.rs::Wsevsrc::dispdv"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WskbdSoftc::xname"
+native = ["sys/kernel/dev/wscons/wsmux.rs::Wsevsrc::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WskbdSoftc::as_arg"
+native = []
+kind = "dropped"
+reason = "the repeat timeout and the two tasks hold the softc's counted handle (set_shared), no raw argument; wskbd_repeat and the tasks downcast it"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_CD"
+native = ["WskbdDriver", "WSKBD_UNITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_CA"
+native = ["WskbdDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_DEFAULT_BELL_DATA"
+native = ["DEFAULT_BELL"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_DEFAULT_KEYREPEAT_DATA"
+native = ["DEFAULT_KEYREPEAT"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_SRCOPS"
+native = ["WskbdSoftc", "sys/kernel/dev/wscons/wsmux.rs::WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_CONSOLE_INITTED"
+native = ["CONSOLE_INITTED"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_CONSOLE_DEVICE"
+native = ["CONSOLE_DEVICE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_CONSOLE_DATA"
+native = ["CONSOLE_DATA", "CONSOLE_OPS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_GET_BACKLIGHT"
+native = ["GET_BACKLIGHT"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::WSKBD_SET_BACKLIGHT"
+native = ["SET_BACKLIGHT"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::sc_of"
+native = ["wskbd_softc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::wskbd_sc"
+native = ["wskbd_unit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::errno_result"
+native = []
+kind = "dropped"
+reason = "the WsKbd trait's enable returns Result<(), Errno> itself"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbd.rs::suser_opt"
+native = ["wskbd_suser"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbdvar.rs::WskbdIoctlFn"
+native = ["WsKbd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbdvar.rs::WskbdAccessops"
+native = ["WsKbd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbdvar.rs::WskbdConsops"
+native = ["WsKbdCons"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbdvar.rs::WskbddevAttachArgs"
+native = ["WsKbdArgs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbdvar.rs::wskbddevcf_console"
+native = ["wskbd_match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wskbdvar.rs::wskbddevcf_mux"
+native = ["wskbd_attach", "wskbdclose"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/wscons/wskbdraw.rs"
 crate = "kernel"
 lz = ["sys/dev/wscons/wskbdraw.rs"]

@@ -153,10 +153,10 @@
 //! - `sc_p` (open proc), which the C never reads, is not carried.
 //! - Every entry point is generic over the glue ([`ProcGlue`]), as `pluart`'s (scaffolding,
 //!   N8, `docs/SCAFFOLDING.md`).
-//! - `WSMUXIO_ADD_DEVICE` of a keyboard or a mouse calls wskbd's and wsmouse's
-//!   `*_add_mux`, which are the kernel's from N7.9b4; until then the two here answer as the
-//!   C's do with no such device attached (`ENXIO`): no kernel keyboard or mouse exists yet
-//!   (scaffolding, paid by N7.9b4, `docs/SCAFFOLDING.md`).
+//! - `WSMUXIO_ADD_DEVICE` of a keyboard calls wskbd's [`wskbd_add_mux`] (N7.9b4a); of a
+//!   mouse, wsmouse's `wsmouse_add_mux`, which is the kernel's from N7.9b4; until then the
+//!   one here answers as the C's does with no such device attached (`ENXIO`): no kernel
+//!   mouse exists yet (scaffolding, paid by N7.9b4, `docs/SCAFFOLDING.md`).
 //! - `WSMUXIO_INJECTEVENT` puts its event through the queue's guard ([`Wseventvar::lock`],
 //!   `WsRing::push`), where the C writes `ws_q[ws_put]` under `ws_mtx` by hand.
 //! - Cost against the C: an open, a close, a read and an ioctl take the links' mutex once
@@ -193,6 +193,7 @@ use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 use crate::assert::kpanic;
 use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::wscons::wsevent::{Wseventvar, wsevent_kqfilter};
+use crate::dev::wscons::wskbd::wskbd_add_mux;
 use crate::file::event::Knote;
 use crate::file::uio::UioMove;
 use crate::proc::{ProcGlue, Thread};
@@ -907,15 +908,8 @@ pub fn wsmuxkqfilter<G: ProcGlue>(dev: Dev, kn: &Knote<G>) -> Result<(), Errno> 
     wsevent_kqfilter(&evar, kn)
 }
 
-/// `wskbd_add_mux`: add keyboard `unit` as a child to `muxsc`. No keyboard is the
-/// kernel's before N7.9b4, which replaces this with wskbd's own: until then the answer is
-/// the C's with no `wskbd` attached (`unit >= wskbd_cd.cd_ndevs`).
-fn wskbd_add_mux<G: ProcGlue>(_unit: i32, _muxsc: &'static WsmuxSoftc<G>) -> Result<(), Errno> {
-    Err(Errno::ENXIO)
-}
-
-/// `wsmouse_add_mux`: add mouse `unit` as a child to `muxsc`. As [`wskbd_add_mux`], until
-/// wsmouse's own (N7.9b4).
+/// `wsmouse_add_mux`: add mouse `unit` as a child to `muxsc`. The answer of the C's with
+/// no `wsmouse` attached (`ENXIO`), until wsmouse's own (N7.9b4).
 fn wsmouse_add_mux<G: ProcGlue>(_unit: i32, _muxsc: &'static WsmuxSoftc<G>) -> Result<(), Errno> {
     Err(Errno::ENXIO)
 }
