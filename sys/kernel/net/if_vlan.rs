@@ -113,11 +113,15 @@
 //!   `ENOMEM` when it cannot (an `M_WAITOK` allocation), before anything changes; the C
 //!   rewrites the key in place and cannot fail there.
 //!
-//! Kept from the C, userland-visible (reported, not changed): `ifconfig vlanN lladdr
-//! 00:00:00:00:00:00` takes the parent's address back in `vlan_setlladdr` (:855-858), and then
-//! `ifioctl` writes the request's zero address over it (if.c:2446-2448), so the vlan is left
-//! with 00:00:00:00:00:00 (and `IFVF_LLADDR` clear) until a parent is set;
-//! `SIOCSETVLAN` leaves `IFF_UP` set when its `SIOCSIFFLAGS` fails (:1017-1018).
+//! - `ifconfig vlanN lladdr 00:00:00:00:00:00` on a vlan with a parent leaves it with the
+//!   parent's address, which `vlan_setlladdr` takes back (:855-858) and writes into the
+//!   request for `ifioctl`'s own write, where the C's `ifioctl` writes the request's zero
+//!   address over it (if.c:2446-2448) and leaves the vlan at 00:00:00:00:00:00 (with
+//!   `IFVF_LLADDR` clear) until a parent is set again. Without a parent the address stays
+//!   zero, as the C's.
+//!
+//! Kept from the C, userland-visible (reported, not changed): `SIOCSETVLAN` leaves `IFF_UP`
+//! set when its `SIOCSIFFLAGS` fails (:1017-1018).
 //!
 //! ## Redesign
 //! Against the C's shape (there is no LZ shape):
@@ -1228,10 +1232,14 @@ fn vlan_iff(sc: &'static Vlan) -> Result<(), Errno> {
 
 /// `vlan_setlladdr(sc, ifr)`: the vlan's own address (`IFVF_LLADDR`), or the parent's again
 /// for 00:00:00:00:00:00; `Err(ENETRESET)` when it changed (the promiscuous mode follows
-/// `IFVF_LLADDR`).
+/// `IFVF_LLADDR`). The parent's address taken back is also written into the request, which
+/// `ifioctl` reads after this call and sets as the interface's (`SIOCSIFLLADDR` is `_IOW`:
+/// nothing of the request goes back to userland), so the zero it carried does not replace
+/// the address chosen here (the C's slip, if.c:2446-2448; the module's Deviations).
 fn vlan_setlladdr(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     let ifp = sc.ifp();
-    let sa = ifreq(data)?.ifr_addr();
+    let req = ifreq(data)?;
+    let mut sa = req.ifr_addr();
     let mut lladdr = [0u8; ETHER_ADDR_LEN];
     lladdr.copy_from_slice(&sa.sa_data[..ETHER_ADDR_LEN]);
 
@@ -1239,6 +1247,8 @@ fn vlan_setlladdr(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     let flag = if lladdr == ETHERANYADDR {
         if let Some(ifp0) = IfRef::get(sc.sc_ifidx0.get()) {
             lladdr = if_lladdr(&ifp0);
+            sa.sa_data[..ETHER_ADDR_LEN].copy_from_slice(&lladdr);
+            req.set_ifr_addr(&sa);
         }
         0
     } else {
@@ -2638,6 +2648,49 @@ mod tests {
         assert_eq!(a.sc_ac.ac_enaddr.get(), PEER);
         assert!(!a.has(IFVF_LLADDR));
         assert!(!a.has(IFVF_PROMISC));
+    }
+
+    #[test]
+    fn a_zero_address_through_ifioctl_leaves_the_parent_s() {
+        let (_g, p) = setup();
+        let (_ifp0, _) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        let b = create(&VLAN_CLONER, 1);
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        // `ifconfig vlanN lladdr <mac>`: ifioctl's `SIOCSIFLLADDR` on an `AF_LINK` address.
+        let lladdr = |sc: &'static Vlan, mac: [u8; 6]| {
+            let mut r: Ifreq = named(sc);
+            let mut sa = r.ifr_addr();
+            sa.sa_len = ETHER_ADDR_LEN as u8;
+            sa.sa_family = sysdefs::net::socket::AF_LINK;
+            sa.sa_data[..6].copy_from_slice(&mac);
+            r.set_ifr_addr(&sa);
+            crate::net::if_::ifioctl::<TestGlue>(
+                None,
+                SIOCSIFLLADDR,
+                hal::user::bytes_of_mut(core::slice::from_mut(&mut r)),
+                p,
+            )
+        };
+        let sadl = |sc: &Vlan| if_lladdr(sc.ifp());
+
+        let own = [0x02, 0x00, 0x00, 0x00, 0x00, 0x07];
+        assert_eq!(lladdr(a, own), Ok(()));
+        assert_eq!(sadl(a), own);
+        assert!(a.has(IFVF_LLADDR));
+        // Zero: the parent's, in the link name too (the C left 00:00:00:00:00:00 there).
+        assert_eq!(lladdr(a, ETHERANYADDR), Ok(()));
+        assert_eq!(sadl(a), PEER);
+        assert_eq!(a.sc_ac.ac_enaddr.get(), PEER);
+        assert!(!a.has(IFVF_LLADDR));
+        // Zero again: nothing changes.
+        assert_eq!(lladdr(a, ETHERANYADDR), Ok(()));
+        assert_eq!(sadl(a), PEER);
+        // Without a parent the zero stays, as the C's.
+        assert_eq!(lladdr(b, own), Ok(()));
+        assert_eq!(lladdr(b, ETHERANYADDR), Ok(()));
+        assert_eq!(sadl(b), ETHERANYADDR);
+        assert!(!b.has(IFVF_LLADDR));
     }
 }
 /* </TESTS> */
