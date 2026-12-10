@@ -117,7 +117,13 @@
 //!   request for `ifioctl`'s own write, where the C's `ifioctl` writes the request's zero
 //!   address over it (if.c:2446-2448) and leaves the vlan at 00:00:00:00:00:00 (with
 //!   `IFVF_LLADDR` clear) until a parent is set again. Without a parent the address stays
-//!   zero, as the C's.
+//!   zero, as the C's. A second visible effect follows: `ifnewlladdr` (if.c:3633-3643,
+//!   `in6_purgeaddr` then `in6_ifattach`) rebuilds the vlan's IPv6 link-local address from
+//!   the parent's MAC instead of the zero one, so `ifconfig vlanN` shows another `fe80::`.
+//!   The fix works through `ifioctl` only: a caller that writes the address itself after the
+//!   driver's call, as aggr(4)'s `aggr_p_setlladdr` does for a port (if_aggr.c:1412-1436:
+//!   the port's `SIOCSIFLLADDR` with its own request, then `if_setlladdr` from its `addr`),
+//!   would still leave a vlan port given a zero address at zero (a note for aggr's port).
 //! - `SIOCSETVLAN` whose up is refused (`vlan_up` fails: a parent whose MTU is too small for
 //!   one, ...) puts `IFF_UP` back as it was before the request, as `ifioctl`'s own
 //!   `SIOCSIFFLAGS` does on an error (if.c:2326-2328), where the C sets the flag and leaves
