@@ -24,6 +24,19 @@
 //! every call, and can be told to fail one call (to exercise the emulations' abort and
 //! resume); as the emulations' [`WsEmulHost`] it counts the bells and records what they
 //! send to the tty. [`Rig`] attaches an emulation to one.
+//!
+//! LZ: sys/dev/wscons/testutil.rs@e8249449d905
+//!
+//! ## Redesign
+//!
+//! LZ's double (`bsd`'s copy until N7.9b5, which took it with the flip) was a table of
+//! `unsafe fn` emulops (`FAKE_EMULOPS`, `PUTCHAR_ONLY_EMULOPS`) over a `FakeScreen` reached
+//! through the emulation's raw cookie, with `wsdisplay_emulbell` and `wsdisplay_emulinput`
+//! standing in for `wsdisplay.c`'s callbacks. Here the screen is the emulation's
+//! [`WsEmulOps`] and [`WsEmulHost`] itself, its grid and log behind a mutex ([`Screen`],
+//! lent by [`FakeScreen::lock`]); `putchar_only` replaces the second table, the free
+//! emulops became the trait's methods, and [`Rig::scr`] returns a copy of the grid
+//! (`scr_mut`'s one use, failing a call, is [`Rig::fail_at`]).
 
 use std::string::String;
 use std::sync::{Mutex, MutexGuard};

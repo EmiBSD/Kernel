@@ -59,7 +59,8 @@
 //!   `unported!`; the children are activated as in C.
 //! - `simplefb_init` returns the unknown format as `Err` (the C returns the format string,
 //!   NULL on success).
-//! - `ws_get_param`/`ws_set_param` are `wsdisplayvar.rs`'s cells (as in `efifb.rs`).
+//! - `ws_get_param`/`ws_set_param` are the kernel's hooks (`kernel::dev::wscons::wsdisplay`,
+//!   N7.9b5); a hook's error is the ioctl's, as the C's return of it.
 //! - The console's rasops descriptor, screen descriptor and backing store are statics
 //!   written while cold, under the kernel lock afterwards; a softc's descriptor list lives in
 //!   `Cell`s of the softc, as the C's `sc_wsd`/`sc_wsl`/`sc_scrlist`.
@@ -76,21 +77,11 @@ use crate::dev::rasops::rasops::{
     rasops_check_framebuffer, rasops_free_screen, rasops_getchar, rasops_init, rasops_list_font,
     rasops_load_font, rasops_scrollback, rasops_show_screen,
 };
-use crate::dev::wscons::wsconsio::{
-    WSDISPLAY_TYPE_EFIFB, WSDISPLAYIO_DEPTH_15, WSDISPLAYIO_DEPTH_16, WSDISPLAYIO_DEPTH_24_24,
-    WSDISPLAYIO_DEPTH_24_32, WSDISPLAYIO_DEPTH_30, WSDISPLAYIO_GETPARAM,
-    WSDISPLAYIO_GETSUPPORTEDDEPTH, WSDISPLAYIO_GINFO, WSDISPLAYIO_GTYPE, WSDISPLAYIO_GVIDEO,
-    WSDISPLAYIO_LINEBYTES, WSDISPLAYIO_SETPARAM, WSDISPLAYIO_SMODE, WSDISPLAYIO_SVIDEO,
-    WsdisplayFbinfo, WsdisplayParam,
+use crate::dev::wscons::legacy::{
+    WsdisplayAccessops, WsemuldisplaydevAttachArgs, WsscreenDescr, WsscreenList,
+    wsdisplay_cnattach, wsdisplay_config_found,
 };
-use crate::dev::wscons::wsdisplay::{
-    wsdisplay_cnattach, wsemuldisplaydevprint, wsemuldisplaydevsubmatch,
-};
-use crate::dev::wscons::wsdisplayvar::{
-    WsParamFn, WsdisplayAccessops, WsdisplayCharcell, WsemuldisplaydevAttachArgs, WsscreenDescr,
-    WsscreenList, ws_get_param, ws_set_param,
-};
-use crate::kern::subr_autoconf::{config_activate_children, config_found_sm};
+use crate::kern::subr_autoconf::config_activate_children;
 use crate::kern::subr_prf::{Str, printf};
 use crate::machine::Machine;
 use crate::machine::bus::{BusSpace, BusSpaceHandle, BusSpaceTag, bus_space_map, bus_space_vaddr};
@@ -103,6 +94,14 @@ use crate::sys::param::PAGE_MASK;
 use crate::sys::proc::Proc;
 use crate::sys::types::{Paddr, Psize};
 use crate::unported;
+use kernel::dev::wscons::wsdisplay::{WsParamFn, WsdisplayCharcell, ws_get_param, ws_set_param};
+use sysdefs::dev::wscons::io::{
+    WSDISPLAY_TYPE_EFIFB, WSDISPLAYIO_DEPTH_15, WSDISPLAYIO_DEPTH_16, WSDISPLAYIO_DEPTH_24_24,
+    WSDISPLAYIO_DEPTH_24_32, WSDISPLAYIO_DEPTH_30, WSDISPLAYIO_GETPARAM,
+    WSDISPLAYIO_GETSUPPORTEDDEPTH, WSDISPLAYIO_GINFO, WSDISPLAYIO_GTYPE, WSDISPLAYIO_GVIDEO,
+    WSDISPLAYIO_LINEBYTES, WSDISPLAYIO_SETPARAM, WSDISPLAYIO_SMODE, WSDISPLAYIO_SVIDEO,
+    WsdisplayFbinfo, WsdisplayParam,
+};
 
 /// `SIMPLEFB_WIDTH`.
 const SIMPLEFB_WIDTH: i32 = 160;
@@ -351,7 +350,7 @@ pub fn simplefb_attach(_parent: Option<&Device>, self_: &Device, aux: *mut c_voi
         };
     }
 
-    let mut waa = WsemuldisplaydevAttachArgs {
+    let waa = WsemuldisplaydevAttachArgs {
         console,
         primary: 0,
         scrdata: sc.sc_wsl.as_ptr(),
@@ -363,12 +362,7 @@ pub fn simplefb_attach(_parent: Option<&Device>, self_: &Device, aux: *mut c_voi
     #[cfg(feature = "qemu")]
     crate::kern::selftest::fb_attached(self_, &waa);
 
-    let _ = config_found_sm(
-        self_,
-        ptr::from_mut(&mut waa).cast(),
-        Some(wsemuldisplaydevprint),
-        Some(wsemuldisplaydevsubmatch),
-    );
+    let _ = wsdisplay_config_found(self_, &waa);
 }
 
 /// `simplefb_activate`.
@@ -435,11 +429,7 @@ pub unsafe fn simplefb_wsioctl(
         let mut dp: WsdisplayParam = ioctl_arg(data);
         let r = f(&mut dp);
         ioctl_ret(data, &dp);
-        match r {
-            0 => Ok(true),
-            -1 => Ok(false),
-            e => Err(Errno::from_raw(e).unwrap_or(Errno::EINVAL)),
-        }
+        r.map(|()| true)
     };
 
     match cmd {

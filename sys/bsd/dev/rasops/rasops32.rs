@@ -64,8 +64,8 @@
 use core::ffi::c_void;
 
 use crate::dev::rasops::rasops::{RASOPS_CLIPPING, RasopsInfo, fb_w32};
-use crate::dev::wscons::wsdisplayvar::WSATTR_UNDERLINE;
 use crate::sys::errno::Errno;
+use kernel::dev::wscons::wsemul::WSATTR_UNDERLINE;
 
 /// `rasops32_init`: initialize a `rasops_info` descriptor for this depth.
 pub fn rasops32_init(ri: &RasopsInfo) {

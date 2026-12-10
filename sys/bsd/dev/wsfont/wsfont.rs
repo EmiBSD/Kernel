@@ -97,9 +97,7 @@ use core::cell::Cell;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
-use crate::dev::wscons::wsconsio::{
-    WSDISPLAY_FONTENC_IBM, WSDISPLAY_FONTENC_ISO, WSDISPLAY_MAXFONTCOUNT, WsdisplayFont,
-};
+use crate::dev::wscons::legacy::WsdisplayFont;
 use crate::dev::wsfont::spleen8x16::SPLEEN8X16;
 use crate::dev::wsfont::spleen12x24::SPLEEN12X24;
 use crate::dev::wsfont::spleen16x32::SPLEEN16X32;
@@ -111,6 +109,9 @@ use crate::queue_adapter;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_WAITOK, M_ZERO};
 use crate::sys::queue::{TailqEntry, TailqHead};
+use sysdefs::dev::wscons::io::{
+    WSDISPLAY_FONTENC_IBM, WSDISPLAY_FONTENC_ISO, WSDISPLAY_MAXFONTCOUNT,
+};
 
 /// `WSFONT_BUILTIN`: for `wsfont_add()`.
 pub const WSFONT_BUILTIN: u16 = 0x01;
@@ -816,7 +817,7 @@ const _: () = assert!(WSDISPLAY_FONTENC_IBM as usize == 1);
 mod tests {
     use super::*;
 
-    use crate::dev::wscons::wsconsio::WSDISPLAY_FONTORDER_L2R;
+    use sysdefs::dev::wscons::io::WSDISPLAY_FONTORDER_L2R;
 
     #[test]
     fn builtin_fonts_are_found() {

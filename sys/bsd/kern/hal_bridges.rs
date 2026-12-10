@@ -401,6 +401,34 @@ impl kernel::base::reboot::MachineBoot for BsdMachineBoot {
 #[cfg(bsd_machine_boot)]
 static BSD_MACHINE_BOOT: BsdMachineBoot = BsdMachineBoot;
 
+/// The keyboard's audio keys (`kernel::dev::wscons::wskbd::WsKbdAudio`, N7.9b5): audio(4) is
+/// still `bsd`'s, so the kernel's wskbd reaches `audio_kbdcontrol_enable` and
+/// `wskbd_set_mixervolume_dev` through this bridge (`bridges.toml`), until audio(4) moves.
+struct BsdKbdAudio;
+
+impl kernel::dev::wscons::wskbd::WsKbdAudio for BsdKbdAudio {
+    fn enabled(&self) -> bool {
+        crate::dev::audio::AUDIO_KBDCONTROL_ENABLE.load(Ordering::Relaxed) == 1
+    }
+
+    fn set_volume(
+        &self,
+        cookie: usize,
+        dir: i32,
+        out: bool,
+    ) -> Result<(), crate::sys::errno::Errno> {
+        // The cookie is the audio device's, only compared with each unit's own (never
+        // dereferenced), so an address with its provenance exposed is all it needs.
+        crate::dev::audio::wskbd_set_mixervolume_dev(
+            core::ptr::with_exposed_provenance_mut(cookie),
+            i64::from(dir),
+            i64::from(out),
+        )
+    }
+}
+
+static BSD_KBD_AUDIO: BsdKbdAudio = BsdKbdAudio;
+
 /// Whether `hal`'s `TlbCpus` slot holds `bsd`'s CPUs (amd64's processors are started only
 /// then: `Machine::cpu_boot_secondary_processors`).
 static TLB_CPUS_REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -475,6 +503,8 @@ pub fn hal_bridges_register() {
     // sysctl(2)'s nodes still in bsd, its bounded variables, the disk list's export and
     // physmem, for kernel::base::sysctl's dispatcher (N4.6b).
     crate::kern::kern_sysctl::sysctl_register_legacy();
+    // The keyboard's audio keys (N7.9b5): audio(4) is still bsd's.
+    kernel::dev::wscons::wskbd::wskbd_audio_register(&BSD_KBD_AUDIO);
     // amd64's shootdowns; a machine that broadcasts its TLB invalidations (arm64) has none.
     #[cfg(all(machine_x86, feature = "multiprocessor"))]
     {

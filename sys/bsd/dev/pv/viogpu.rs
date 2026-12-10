@@ -131,22 +131,12 @@ use crate::dev::rasops::rasops::{
     rasops_getchar, rasops_init, rasops_list_font, rasops_load_font, rasops_scrollback,
     rasops_show_screen,
 };
-use crate::dev::wscons::wsconsio::{
-    WSDISPLAY_TYPE_VIOGPU, WSDISPLAYIO_DEPTH_24_32, WSDISPLAYIO_GETPARAM,
-    WSDISPLAYIO_GETSUPPORTEDDEPTH, WSDISPLAYIO_GINFO, WSDISPLAYIO_GTYPE, WSDISPLAYIO_GVIDEO,
-    WSDISPLAYIO_LINEBYTES, WSDISPLAYIO_SETPARAM, WSDISPLAYIO_SMODE, WSDISPLAYIO_SVIDEO,
-    WsdisplayFbinfo, WsdisplayParam,
-};
-use crate::dev::wscons::wsdisplay::{
-    wsdisplay_cnattach, wsemuldisplaydevprint, wsemuldisplaydevsubmatch,
-};
-use crate::dev::wscons::wsdisplayvar::{
-    WsParamFn, WsdisplayAccessops, WsemuldisplaydevAttachArgs, WsscreenDescr, WsscreenList,
-    ws_get_param, ws_set_param,
+use crate::dev::wscons::legacy::{
+    WsdisplayAccessops, WsemuldisplaydevAttachArgs, WsscreenDescr, WsscreenList,
+    wsdisplay_cnattach, wsdisplay_config_found,
 };
 use crate::kern::kern_softintr::softintr_establish;
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
-use crate::kern::subr_autoconf::config_found_sm;
 use crate::kern::subr_prf::{panic, printf};
 use crate::machine::bus::{
     BUS_DMA_ALLOCNOW, BUS_DMA_NOWAIT, BUS_DMA_WAITOK, BUS_DMA_ZERO, BUS_DMASYNC_POSTREAD,
@@ -162,6 +152,13 @@ use crate::sys::param::NBPG;
 use crate::sys::proc::Proc;
 use crate::sys::timeout::Timeout;
 use crate::sys::types::Paddr;
+use kernel::dev::wscons::wsdisplay::{WsParamFn, ws_get_param, ws_set_param};
+use sysdefs::dev::wscons::io::{
+    WSDISPLAY_TYPE_VIOGPU, WSDISPLAYIO_DEPTH_24_32, WSDISPLAYIO_GETPARAM,
+    WSDISPLAYIO_GETSUPPORTEDDEPTH, WSDISPLAYIO_GINFO, WSDISPLAYIO_GTYPE, WSDISPLAYIO_GVIDEO,
+    WSDISPLAYIO_LINEBYTES, WSDISPLAYIO_SETPARAM, WSDISPLAYIO_SMODE, WSDISPLAYIO_SVIDEO,
+    WsdisplayFbinfo, WsdisplayParam,
+};
 
 // ---- <dev/pv/viogpu.h> ----
 
@@ -1320,7 +1317,7 @@ fn viogpu_attach_display(sc: &'static ViogpuSoftc, self_: &Device, ri: &'static 
         };
     }
 
-    let mut waa = WsemuldisplaydevAttachArgs {
+    let waa = WsemuldisplaydevAttachArgs {
         console: sc.console.get(),
         primary: 0,
         scrdata: sc.sc_wsl.as_ptr(),
@@ -1332,12 +1329,7 @@ fn viogpu_attach_display(sc: &'static ViogpuSoftc, self_: &Device, ri: &'static 
     #[cfg(feature = "qemu")]
     crate::kern::selftest::fb_attached(self_, &waa);
 
-    let _ = config_found_sm(
-        self_,
-        ptr::from_mut(&mut waa).cast(),
-        Some(wsemuldisplaydevprint),
-        Some(wsemuldisplaydevsubmatch),
-    );
+    let _ = wsdisplay_config_found(self_, &waa);
 }
 
 /// `viogpu_repaint`: copies the frame buffer to the host and shows it, every 10 ms.
@@ -1738,11 +1730,7 @@ pub unsafe fn viogpu_wsioctl(
         let mut dp: WsdisplayParam = ioctl_arg(data);
         let r = f(&mut dp);
         ioctl_ret(data, &dp);
-        match r {
-            0 => Ok(true),
-            -1 => Ok(false),
-            e => Err(Errno::from_raw(e).unwrap_or(Errno::EINVAL)),
-        }
+        r.map(|()| true)
     };
 
     match cmd {

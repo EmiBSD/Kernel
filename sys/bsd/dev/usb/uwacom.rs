@@ -77,15 +77,14 @@ use crate::dev::usb::usbdevs::{
 use crate::dev::usb::usbdi::{UMATCH_IFACECLASS, UMATCH_NONE, UsbDevno, usb_lookup, usbd_is_dying};
 use crate::dev::usb::usbdi_util::usbd_set_idle;
 use crate::dev::usb::usbhid::UHID_FEATURE_REPORT;
-use crate::dev::wscons::wsconsio::{WSMOUSE_TYPE_TPANEL, WSMOUSEIO_GTYPE};
-use crate::dev::wscons::wsmouse::{
-    wsmouse_buttons, wsmouse_input_sync, wsmouse_motion, wsmouse_position,
+use crate::dev::wscons::legacy::{
+    WsmouseAccessops, wsmouse_buttons, wsmouse_input_sync, wsmouse_motion, wsmouse_position,
 };
-use crate::dev::wscons::wsmousevar::WsmouseAccessops;
 use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, Device, Softc};
 use crate::sys::errno::Errno;
 use crate::sys::ioctl::ioctl_ret;
 use crate::sys::proc::Proc;
+use sysdefs::dev::wscons::io::{WSMOUSE_TYPE_TPANEL, WSMOUSEIO_GTYPE};
 
 /// `UWACOM_USE_PRESSURE`: button 0 is flaky, use tip pressure.
 pub const UWACOM_USE_PRESSURE: i32 = 0x0001;

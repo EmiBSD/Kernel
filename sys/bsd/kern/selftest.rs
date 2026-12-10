@@ -45,9 +45,7 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::conf::param::HZ;
 use crate::dev::rasops::rasops::{RASOPS_CMAP, RasopsInfo};
-use crate::dev::wscons::wsdisplayvar::{
-    WSATTR_HILIT, WSATTR_WSCOLORS, WSCOL_BLUE, WSCOL_WHITE, WsemuldisplaydevAttachArgs,
-};
+use crate::dev::wscons::legacy::WsemuldisplaydevAttachArgs;
 use crate::kern::init_main::PROC0;
 use crate::kern::kern_clock::ticks;
 use crate::kern::kern_kthread::{kthread_create, kthread_exit};
@@ -120,6 +118,7 @@ use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::vm::pmap::PMAP_WIRED;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::cons::cn_tab;
+use kernel::dev::wscons::wsemul::{WSATTR_HILIT, WSATTR_WSCOLORS, WSCOL_BLUE, WSCOL_WHITE};
 use kernel::proc::fork::NTHREADS;
 use kernel::vm::fault::{VM_FAULT_INVALID, uvm_fault};
 use kernel::vm::km::{KD_NOWAIT, KD_WAITOK, KP_NONE, KP_PAGEABLE, KV_ANY, bus_dma_memory};

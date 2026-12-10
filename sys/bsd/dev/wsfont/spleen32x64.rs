@@ -59,7 +59,8 @@ use core::ffi::c_void;
 
 use crate::sys::staticcell::StaticCell;
 
-use crate::dev::wscons::wsconsio::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R, WsdisplayFont};
+use crate::dev::wscons::legacy::WsdisplayFont;
+use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R};
 
 /// The size of `spleen32x64_data`: 224 glyphs of 64 rows of 4 bytes.
 const SPLEEN32X64_DATA_LEN: usize = 57344;

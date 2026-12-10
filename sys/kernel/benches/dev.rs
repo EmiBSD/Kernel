@@ -54,11 +54,11 @@
 //! - `mbufmap.cycle`: an `MbufMap` loaded with a cluster for the device, synced and unloaded
 //!   (`kernel::dev::bus_dma`).
 //!
-//! wscons's rows (N7.9b2, U73; console output is not on decision 43's list), the "before" of
-//! each the same loop over `bsd`'s copy, run by `bsd`'s `#[ignore]`d twins in
-//! `sys/bsd/dev/wscons/testutil.rs` (`legacy_wscons_*`: `bsd`'s emulator and queue are
-//! reached only through `unsafe` entry points, which a `forbid(unsafe_code)` bench target
-//! cannot call):
+//! wscons's rows (N7.9b2, U73; console output is not on decision 43's list), whose "before"
+//! was the same loop over `bsd`'s copy, run by `bsd`'s `#[ignore]`d twins (`legacy_wscons_*`:
+//! `bsd`'s emulator and queue were reached only through `unsafe` entry points, which a
+//! `forbid(unsafe_code)` bench target cannot call); the twins went with that copy at N7.9b5,
+//! and their numbers stay in N7.9b2's commit:
 //! - `wscons.vt100_output_4k`: 4,096 bytes of text (lines of 78 characters and `CR LF`)
 //!   through `output` of a vt100 screen of 25 x 80 whose emulops only count their calls
 //!   (`NullScreen`): the parser, the character sets, the wrap and the jump scroll, the

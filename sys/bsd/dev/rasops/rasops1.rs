@@ -79,8 +79,8 @@ use crate::dev::rasops::rasops_bitops;
 use crate::dev::rasops::rasops_masks::{
     RASOPS_LMASK, RASOPS_RMASK, mbe, mbl, mbr, pmask, rasops_masks_init,
 };
-use crate::dev::wscons::wsdisplayvar::WSATTR_UNDERLINE;
 use crate::sys::errno::Errno;
+use kernel::dev::wscons::wsemul::WSATTR_UNDERLINE;
 
 /// `RASOPS_SMALL`: not configured (`SMALL_KERNEL` is off).
 const RASOPS_SMALL: bool = false;

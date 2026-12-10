@@ -84,8 +84,8 @@ use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use crate::dev::rasops::rasops::{
     NRASOPS_BSWAP, RASOPS_CLIPPING, RI_BSWAP, RasopsInfo, fb_w8, fb_w32,
 };
-use crate::dev::wscons::wsdisplayvar::WSATTR_UNDERLINE;
 use crate::sys::errno::Errno;
+use kernel::dev::wscons::wsemul::WSATTR_UNDERLINE;
 
 /// `RASOPS_SMALL`: not configured (`SMALL_KERNEL` is off).
 const RASOPS_SMALL: bool = false;
