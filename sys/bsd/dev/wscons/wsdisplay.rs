@@ -91,10 +91,11 @@
 //! LZ: sys/dev/wscons/wsdisplay.rs@e8249449d905
 //!
 //! ## Deviations
-//! - [`wsdisplaytty`] hands the switch the `&'static` tty its `d_tty` type wants: it keeps
-//!   one count of the kernel's counted tty for good at each call. `ttkqfilter` is its only
-//!   caller, and row 12's `d_kqfilter` is the kernel's own [`wsdisplaykqfilter`]; N8's
-//!   switch takes the counted handle and pays it.
+//! - New at N7.9b5 (the flip), not LZ's: [`wsdisplaytty`] hands the switch the `&'static`
+//!   tty its `d_tty` type wants, so it keeps one count of the kernel's counted tty for good
+//!   at each call. It is unreachable: `ttkqfilter` is its only caller, and row 12's
+//!   `d_kqfilter` is the kernel's own [`wsdisplaykqfilter`]. N8's switch takes the counted
+//!   handle and pays it.
 //!
 //! ## Redesign
 //! - N7.9b5 (the flip): the driver, its screens, the console and the ioctls are the

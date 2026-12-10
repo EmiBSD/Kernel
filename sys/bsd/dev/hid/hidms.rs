@@ -95,8 +95,9 @@ use crate::dev::hid::hidmsvar::{
     HIDMS_REVW, HIDMS_REVZ, HIDMS_SEC_BARREL, HIDMS_SPUR_BUT_UP, HIDMS_TIP, HIDMS_VENDOR_BUTTONS,
     HIDMS_W, HIDMS_WACOM_SETUP, HIDMS_Z, Hidms, MAX_BUTTONS,
 };
-use crate::dev::wscons::legacy::{WsmouseAccessops, WsmousedevAttachArgs, wsmouse_set};
-use crate::kern::subr_autoconf::config_detach;
+use crate::dev::wscons::legacy::{
+    WsmouseAccessops, WsmousedevAttachArgs, wsmouse_config_detach, wsmouse_set,
+};
 use crate::kprintf;
 use crate::machine::intr::{spltty, splx};
 use crate::sys::device::Device;
@@ -605,9 +606,10 @@ pub fn hidms_detach(ms: &Hidms, flags: i32) -> Result<(), Errno> {
 
     // No need to do reference counting of hidms, wsmouse has all the goo
     if let Some(wsm) = ms.sc_wsmousedev.get() {
-        // SAFETY: `wsm` is the attached child `hidms_attach` stored; it is not used again
-        // (`sc_wsmousedev` is cleared on success).
-        rv = unsafe { config_detach(wsm, flags) };
+        // SAFETY: `wsm` is the attached child `hidms_attach` stored, alive until this detach
+        // succeeds (its node holds the header); it is not used again (`sc_wsmousedev` is
+        // cleared on success).
+        rv = wsmouse_config_detach(unsafe { wsm.as_ref() }, flags);
         if rv.is_ok() {
             ms.sc_wsmousedev.set(None);
         }

@@ -501,6 +501,13 @@ impl WsSwitchCb {
     pub fn call(self, error: Result<(), Errno>, waitok: bool) -> Result<(), Errno> {
         (self.f)(self.unit, error, waitok)
     }
+
+    /// Host tests: the callback of display `unit`'s step `f`, as a switch makes one (the
+    /// legacy displays' tests in `bsd` hold one across a driver's asynchronous switch).
+    #[cfg(any(test, feature = "doubles"))]
+    pub fn test_new(unit: i32, f: fn(i32, Result<(), Errno>, bool) -> Result<(), Errno>) -> Self {
+        Self { unit, f }
+    }
 }
 
 /// What `alloc_screen` gives: the new screen's text operations (the C's `emulcookie` with

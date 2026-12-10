@@ -180,17 +180,10 @@
 //! - A display's screen types are copied into the kernel's descriptors once, when it
 //!   attaches (leaked: a display never detaches here); the C reads the driver's descriptor at
 //!   each use. No driver changes one after it attached.
-//! - [`KBD_NODES`] and [`MOUSE_NODES`] hold [`NUNITS`] units each: a keyboard or mouse of a
-//!   higher unit attaches, but its reports are dropped, with one console line. A detached
-//!   child's entry keeps its node until the next child of that unit attaches (its parent
-//!   reports nothing more to it).
 //! - More than [`NCONSCONF`] calls of [`wsdisplay_cnattach`] give the kernel the last slot's
 //!   configuration again, which it keeps with its own message, as its fifth call does.
 //! - A screen switch a driver finishes later waits in one of [`NSWITCH`] slots: a ninth at
 //!   once is refused with `EBUSY` (one display, one switch at a time, needs one).
-//! - `wsdisplaytty` (the switch's `d_tty`, `wsdisplay.rs`) keeps a reference to the tty for
-//!   good at each call: the kernel's is counted, the switch's `&'static`; `ttkqfilter` is its
-//!   only caller and the wsdisplay row's `d_kqfilter` is the kernel's own (N8's switch pays it).
 //!
 //! ## Redesign
 //! - N7.9b5 (the flip): of LZ's four headers (`wsdisplayvar.rs`, `wskbdvar.rs`,
@@ -221,6 +214,10 @@
 //!   C: a pointer), where `node_of`'s unit-table lookup would take the autoconfiguration
 //!   lock (`IPL_NONE`) from the USB interrupt. The cost over the C is those two atomics per
 //!   report, paid when the hid drivers move (N7.10b) and keep the `DevRef` themselves.
+//!   The tables grow as the C's `cd_devs` does, with no limit: an attach past a table's end
+//!   copies it into one twice as long and replaces it (wskbd's keymap idiom, a counted
+//!   `MArray` in a `ReadMostly`, replaced at `IPL_HIGH` and dropped after); a detach
+//!   ([`wskbd_config_detach`], [`wsmouse_config_detach`]) takes its node out the same way.
 //! - [`wsdisplay_cnattach`]'s descriptor and text operations live in [`CONS_DESCR`] and
 //!   [`CONS_OPS`], the kernel's `NCONSCONF` slots: the kernel's console takes `&'static`s
 //!   and allocates nothing.
@@ -239,14 +236,15 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_TTY, splraise};
-use hal::mem::malloc::MArray;
+use hal::mem::malloc::{M_WAITOK, MArc, MArray};
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
+use hal::sync::rwlock::Rwlocked;
 use hal::sync::slot::ReadMostly;
-use kernel::dev::autoconf::config_found_sm;
+use kernel::dev::autoconf::{config_detach as kac_config_detach, config_found_sm};
 use kernel::dev::device::{Aux, DevRef};
 use kernel::dev::wscons::wsdisplay::{
     NewScreen, WsDisplay, WsDisplayArgs, WsSwitchCb, WsdisplayCharcell, wsemuldisplaydevprint,
@@ -262,19 +260,21 @@ use sysdefs::dev::wscons::ksym::WskbdMapdata;
 
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_autoconf::{legacy_device, node_of};
-use crate::kern::subr_prf::{panic, printf};
+use crate::kern::subr_prf::panic;
 use crate::sys::device::Device;
 use crate::sys::errno::Errno;
+use crate::sys::malloc::M_DEVBUF;
 use crate::sys::proc::Proc;
 
-/// The units [`KBD_NODES`] and [`MOUSE_NODES`] hold.
-pub const NUNITS: usize = 16;
-
 /// The kernel's `NCONSCONF`: the console configurations [`wsdisplay_cnattach`] keeps.
-pub const NCONSCONF: usize = 4;
+const NCONSCONF: usize = 4;
 
 /// The screen switches that can wait for their driver at once ([`SWITCH_CBS`]).
-pub const NSWITCH: usize = 8;
+const NSWITCH: usize = 8;
+
+/// The first size of a unit table ([`KBD_NODES`], [`MOUSE_NODES`]), doubled as units
+/// attach past it.
+const NODES_FIRST: usize = 8;
 
 // wsdisplayvar.h
 
@@ -781,6 +781,15 @@ struct ScreenType {
 
 /// `struct wsdisplay_accessops` with `accesscookie` of a legacy display, as the kernel's
 /// `WsDisplay`.
+///
+/// # Invariant
+///
+/// `cookie` (an exposed address, so the adapter is `Send` and `Sync` without an `unsafe
+/// impl`) names the display driver's softc for as long as the kernel can call the adapter.
+/// The kernel calls it only through the `wsdisplay` it was offered to (its softc owns the
+/// box), from that device's entry points; the display drivers that use this adapter
+/// (simplefb, viogpu) never detach (no `ca_detach`), so their softcs, which `config_found`
+/// allocated, live for the kernel's life, as the C's do.
 pub struct LegacyDisplay {
     /// `accessops`.
     ops: &'static WsdisplayAccessops,
@@ -820,6 +829,14 @@ impl LegacyDisplay {
 }
 
 /// `textops` over a screen's cookie, as the kernel's `WsEmulOps`.
+///
+/// # Invariant
+///
+/// `textops` and `cookie` (exposed addresses) name the driver's `rasops_info` (its `ri_ops`)
+/// and the screen's cookie for as long as the kernel holds the adapter: the console's are
+/// `'static` ([`wsdisplay_cnattach`]'s contract), a screen's live until the kernel gives it
+/// back through `free_screen` (the C's `free_screen`, after which the kernel drops the box,
+/// [`LegacyDisplay::free_screen`]), and the drivers that make them never detach.
 pub struct LegacyEmulOps {
     /// The driver's `struct wsdisplay_emulops`, its address exposed (inside its
     /// `rasops_info`, which rewrites it when it reconfigures: read at each call).
@@ -836,17 +853,36 @@ impl LegacyEmulOps {
 
     /// The driver's table as it is now (a copy: the C reads each pointer at its call).
     fn table(&self) -> WsdisplayEmulops {
-        // SAFETY: `textops` is the `textops` of one of the parent's descriptors, which the
-        // parent's contract (`WsemuldisplaydevAttachArgs`, `wsdisplay_cnattach`'s `# Safety`)
-        // keeps valid, aligned and initialised for the screen's life, which the kernel's call
-        // is inside; the driver rewrites it only while it reconfigures, between the kernel's
-        // operations (the C reads it with no lock either). The read copies `Option<fn>`s,
-        // which any initialised bytes of the table are.
+        // SAFETY: `textops` is the `textops` of one of the parent's descriptors, a
+        // `rasops_info`'s `ri_ops`, which the parent's contract (`WsemuldisplaydevAttachArgs`,
+        // `wsdisplay_cnattach`'s `# Safety`) keeps valid, aligned and initialised for the
+        // screen's life, which the kernel's call is inside (the type's invariant). Nothing
+        // writes it while the kernel can read it: its only writers are `rasops_init` and
+        // `rasops_reconfig` (`dev/rasops/rasops.rs`), and their callers (simplefb's attach
+        // and early console, viogpu's attach) all run before that `rasops_info`'s descriptor
+        // is offered, through `wsdisplay_cnattach` or `wsdisplay_config_found`; the early
+        // console and the attach fill different `rasops_info`s (simplefb's `SIMPLEFB_RI`, a
+        // softc's `sc_ri`), so the console's is not rewritten by the later attach. The read
+        // copies the table's `Option<fn>`s, the values those writers stored.
         unsafe { ptr::with_exposed_provenance::<WsdisplayEmulops>(self.textops).read() }
     }
 }
 
 /// `struct wskbd_accessops` with `accesscookie`, as the kernel's `WsKbd`.
+///
+/// # Invariant
+///
+/// `cookie` (an exposed address) names the parent's softc (ukbd's or hidkbd's) while the
+/// kernel can call the adapter. The kernel calls it only from its `wskbd` softc's paths
+/// (open, ioctl, the LEDs on a key, the mux's enable), and the parent detaches that child
+/// before it frees its softc (`hidkbd_detach`, through [`wskbd_config_detach`], clears
+/// `sc_wskbddev` only once the detach succeeded). The kernel's `wskbd_detach` ends every one
+/// of those paths before it returns: the device is deactivated first (`sc_dying`, which the
+/// open and ioctl paths test), it leaves its mux, the readers are woken and waited for, the
+/// repeat timeout and the tasks are removed with their barriers and the open vnodes revoked;
+/// [`wskbd_config_detach`] then takes the node out of [`KBD_NODES`], so no report reaches it.
+/// A node kept alive after that by a counted handle elsewhere is never called again through
+/// its adapter. The C relies on the same order (`wskbd_detach` before the parent's `free`).
 pub struct LegacyKbd {
     /// `accessops`.
     ops: &'static WskbdAccessops,
@@ -864,6 +900,16 @@ impl LegacyKbd {
 /// The console keyboard's `struct wskbd_consops` with its cookie, as the kernel's
 /// `WsKbdCons` ([`wskbd_cnattach`]): one, replaced when another keyboard becomes the
 /// console.
+///
+/// # Invariant
+///
+/// The cookie names the console keyboard's state while the kernel holds `&KBD_CONS` as its
+/// console routines: from the kernel's `wskbd_cnattach` to its `wskbd_cndetach`, which the
+/// kernel's `wskbd_detach` calls for the console keyboard before the parent frees anything,
+/// and which drops that reference (`CONSOLE_OPS`). The routines left in [`KBD_CONS`] after it
+/// are not cleared (the kernel has no call into `bsd` at its `cndetach`) but are unreachable:
+/// nothing but the kernel's console calls them, and the next [`wskbd_cnattach`] replaces them
+/// before the kernel holds the slot again.
 pub struct LegacyKbdCons {
     /// The routines and the cookie's address, read by the polling console at any level.
     ops: ReadMostly<Option<(&'static WskbdConsops, usize)>>,
@@ -878,6 +924,15 @@ impl LegacyKbdCons {
 }
 
 /// `struct wsmouse_accessops` with `accesscookie`, as the kernel's `WsMouse`.
+///
+/// # Invariant
+///
+/// As [`LegacyKbd`]'s: `cookie` names the parent's softc (ums's, uwacom's or hidms's); the
+/// kernel calls it only from its `wsmouse` softc's open, close and ioctl paths, the parent
+/// detaches that child (`hidms_detach`, through [`wsmouse_config_detach`]) before it frees
+/// its softc, the kernel's `wsmouse_detach` deactivates the device (`sc_dying`), closes it
+/// (`disable`) and revokes its vnodes before it returns, and [`wsmouse_config_detach`] then
+/// takes the node out of [`MOUSE_NODES`].
 pub struct LegacyMouse {
     /// `accessops`.
     ops: &'static WsmouseAccessops,
@@ -896,15 +951,21 @@ impl LegacyMouse {
 /// `ws*_config_found` and taken by the kernel's attach inside it, in process context.
 static OFFERS: Mutexed<Vec<(usize, Offer)>> = Mutexed::new(IPL_NONE, Vec::new());
 
-/// The kernel's keyboards by unit, for the reports of their legacy parents.
-static KBD_NODES: [ReadMostly<Option<DevRef>>; NUNITS] = [const { ReadMostly::new(None) }; NUNITS];
+/// A unit table: the kernel's children of legacy parents by unit (the C's `cd_devs[]` for
+/// those parents' reports), counted so a reader holds it across a replacement.
+type Nodes = MArc<MArray<Option<DevRef>>>;
+
+/// The kernel's keyboards by unit, for the reports of their legacy parents; grown (a new
+/// table) as units attach, as the C's `cd_devs` grows.
+static KBD_NODES: ReadMostly<Option<Nodes>> = ReadMostly::new(None);
 
 /// The kernel's mice by unit, as [`KBD_NODES`].
-static MOUSE_NODES: [ReadMostly<Option<DevRef>>; NUNITS] =
-    [const { ReadMostly::new(None) }; NUNITS];
+static MOUSE_NODES: ReadMostly<Option<Nodes>> = ReadMostly::new(None);
 
-/// Whether the line of a unit past [`NUNITS`] was printed.
-static NUNITS_SAID: AtomicBool = AtomicBool::new(false);
+/// Serialises the unit tables' writers (attach and detach, in process context): a change
+/// reads the table, copies it into a new one (`malloc(M_WAITOK)`, which may sleep: hence a
+/// sleeping lock, not a mutex) and replaces it.
+static NODES_WRITE: Rwlocked<()> = Rwlocked::new("wsnodes", ());
 
 /// [`wsdisplay_cnattach`]'s descriptors, one per call.
 static CONS_DESCR: [OnceStatic<KernelDescr>; NCONSCONF] = [const { OnceStatic::new() }; NCONSCONF];
@@ -916,8 +977,13 @@ static CONS_OPS: [OnceStatic<LegacyEmulOps>; NCONSCONF] = [const { OnceStatic::n
 static CONS_NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// The screen switches a driver finishes later (`show_screen`'s `EAGAIN`), by the index it
-/// passes back to [`switch_done`] (plus one, as its `void *`).
-static SWITCH_CBS: Mutexed<[Option<WsSwitchCb>; NSWITCH]> = Mutexed::new(IPL_TTY, [None; NSWITCH]);
+/// passes back to [`switch_done`] (plus one, as its `void *`), each with the ticket of the
+/// call that filed it.
+static SWITCH_CBS: Mutexed<[Option<(u64, WsSwitchCb)>; NSWITCH]> =
+    Mutexed::new(IPL_TTY, [None; NSWITCH]);
+
+/// The tickets of [`SWITCH_CBS`]'s entries, one per `show_screen` that files one.
+static SWITCH_TICKET: AtomicU64 = AtomicU64::new(0);
 
 /// The console keyboard's routines ([`wskbd_cnattach`]).
 static KBD_CONS: LegacyKbdCons = LegacyKbdCons {
@@ -969,43 +1035,79 @@ fn take_offer(parent: &DevRef) -> Offer {
     }
 }
 
-/// The slot of unit `unit` of `table`, `None` past [`NUNITS`].
-fn unit_slot(
-    table: &[ReadMostly<Option<DevRef>>; NUNITS],
-    unit: i32,
-) -> Option<&ReadMostly<Option<DevRef>>> {
-    usize::try_from(unit).ok().and_then(|u| table.get(u))
-}
-
-/// `dev` (the kernel's child) entered in `table` under its unit; the slot's old node is
-/// dropped after the level is back.
-fn enter_node(table: &[ReadMostly<Option<DevRef>>; NUNITS], dev: &DevRef) {
-    let Some(slot) = unit_slot(table, dev.unit()) else {
-        if !NUNITS_SAID.swap(true, Ordering::Relaxed) {
-            printf(format_args!(
-                "{}: past the legacy drivers' {} units, its reports dropped\n",
-                dev.xname(),
-                NUNITS
-            ));
-        }
+/// Unit `unit` of `table` set to `node` (`None` takes a unit out): a new table, the old
+/// entries copied and grown to hold `unit`, replaces the old one, which is dropped after the
+/// level is back.
+///
+/// The readers are the legacy drivers' interrupts and soft interrupts ([`with_node`]); the
+/// replacement holds every interrupt off this CPU (`splraise(IPL_HIGH)`), so no reader
+/// interrupts its own CPU's writer (`ReadMostly`'s rule). A reader on another CPU waits only
+/// while the slot is claimed, which never happens here: the writers (the USB task's attach
+/// and detach) and the readers (the USB interrupt's reports) all run under the kernel lock,
+/// so a writer's claim and a reader never overlap, and the spin is empty. The writers are
+/// also serialised by [`NODES_WRITE`] for the read-copy-replace.
+fn set_node(table: &ReadMostly<Option<Nodes>>, unit: i32, node: Option<DevRef>) {
+    let Ok(u) = usize::try_from(unit) else {
         return;
     };
+    let _w = NODES_WRITE.write();
+    let cur: Option<Nodes> = table.read().as_ref().cloned();
+    let len = cur.as_ref().map_or(0, |t| t.len());
+    if u >= len && node.is_none() {
+        return;
+    }
+    let mut n = len.max(NODES_FIRST);
+    while n <= u {
+        n *= 2;
+    }
+    let entry = |i: usize| -> Option<DevRef> {
+        if i == u {
+            node.clone()
+        } else {
+            cur.as_ref().and_then(|t| t.get(i).cloned().flatten())
+        }
+    };
+    let new = MArray::new(M_DEVBUF, M_WAITOK, n, entry)
+        .and_then(|a| MArc::new(M_DEVBUF, M_WAITOK, a))
+        .unwrap_or_else(|| panic(format_args!("wscons: unit table: malloc M_WAITOK failed")));
     let old = {
-        // Read from the drivers' interrupts: none interrupts this writer on its CPU.
         let _s = splraise(IPL_HIGH);
-        slot.replace(Some(dev.clone()))
+        table.replace(Some(new))
     };
     drop(old);
+    drop(cur);
+}
+
+/// `dev` (the kernel's child) entered in `table` under its unit ([`set_node`]).
+fn enter_node(table: &ReadMostly<Option<Nodes>>, dev: &DevRef) {
+    set_node(table, dev.unit(), Some(dev.clone()));
+}
+
+/// `dev` taken out of `table`, if its unit still names it ([`set_node`]).
+fn leave_node(table: &ReadMostly<Option<Nodes>>, dev: &DevRef) {
+    let unit = dev.unit();
+    let here = usize::try_from(unit).ok().is_some_and(|u| {
+        table
+            .read()
+            .as_ref()
+            .and_then(|t| t.get(u))
+            .and_then(Option::as_ref)
+            .is_some_and(|n| MArc::ptr_eq(n, dev))
+    });
+    if here {
+        set_node(table, unit, None);
+    }
 }
 
 /// `f` on the kernel's node behind `dev`, a legacy driver's child (its shadow header), found
 /// in `table` by its unit; nothing for a unit with no node.
-fn with_node(table: &[ReadMostly<Option<DevRef>>; NUNITS], dev: &Device, f: impl FnOnce(&DevRef)) {
-    if let Some(slot) = unit_slot(table, dev.dv_unit.get()) {
-        let r = slot.read();
-        if let Some(n) = r.as_ref() {
-            f(n);
-        }
+fn with_node(table: &ReadMostly<Option<Nodes>>, dev: &Device, f: impl FnOnce(&DevRef)) {
+    let Ok(u) = usize::try_from(dev.dv_unit.get()) else {
+        return;
+    };
+    let r = table.read();
+    if let Some(n) = r.as_ref().and_then(|t| t.get(u)).and_then(Option::as_ref) {
+        f(n);
     }
 }
 
@@ -1091,22 +1193,28 @@ impl WsDisplay for LegacyDisplay {
             Some(cb) => {
                 let mut s = SWITCH_CBS.lock();
                 let i = s.iter().position(Option::is_none).ok_or(Errno::EBUSY)?;
-                s[i] = Some(cb);
-                Some(i)
+                let ticket = SWITCH_TICKET.fetch_add(1, Ordering::Relaxed);
+                s[i] = Some((ticket, cb));
+                Some((i, ticket))
             }
             None => None,
         };
         let (thunk, arg): (Option<ShowScreenCb>, *mut c_void) = match slot {
-            Some(i) => (Some(switch_done), ptr::without_provenance_mut(i + 1)),
+            Some((i, _)) => (Some(switch_done), ptr::without_provenance_mut(i + 1)),
             None => (None, ptr::null_mut()),
         };
         // SAFETY: as in `ioctl`; `c` is the screen's own cookie (`cookie_of`).
         let r = unsafe { f(self.cookie(), c, i32::from(waitok), thunk, arg) };
         if r != Err(Errno::EAGAIN)
-            && let Some(i) = slot
+            && let Some((i, ticket)) = slot
         {
-            // The driver finished, or failed, at once: `cb` is not called.
-            SWITCH_CBS.lock()[i] = None;
+            // The driver finished, or failed, at once: `cb` is not called. The entry is
+            // cleared only if it is still this call's (a driver that called `switch_done`
+            // before returning freed the slot, which another switch may have taken since).
+            let mut s = SWITCH_CBS.lock();
+            if s[i].as_ref().is_some_and(|(t, _)| *t == ticket) {
+                s[i] = None;
+            }
         }
         r
     }
@@ -1219,7 +1327,7 @@ impl WsDisplay for LegacyDisplay {
 fn switch_done(arg: *mut c_void, error: i32, waitok: i32) {
     let i = arg.addr().wrapping_sub(1);
     let cb = SWITCH_CBS.lock().get_mut(i).and_then(Option::take);
-    if let Some(cb) = cb {
+    if let Some((_, cb)) = cb {
         let _ = cb.call(errno(error), waitok != 0);
     }
 }
@@ -1504,6 +1612,17 @@ pub fn wskbd_config_found(parent: &Device, a: &WskbddevAttachArgs) -> Option<Non
     Some(NonNull::from(legacy_device(&d)))
 }
 
+/// `config_detach(dev, flags)` of a legacy keyboard's child: the kernel's `wskbd` detached
+/// and, once it is, taken out of [`KBD_NODES`]. `dev` is the attached child
+/// [`wskbd_config_found`] returned; on success the caller does not use it again (its node
+/// gives up the header the reference points into).
+pub fn wskbd_config_detach(dev: &Device, flags: i32) -> Result<(), Errno> {
+    let n = node_of(dev);
+    kac_config_detach(n.clone(), flags)?;
+    leave_node(&KBD_NODES, &n);
+    Ok(())
+}
+
 /// `config_found(parent, &a, wsmousedevprint)` of a legacy mouse: the kernel's `wsmouse`
 /// found with a `WsMouseArgs` over `a`'s tables, entered in [`MOUSE_NODES`]; its legacy
 /// header.
@@ -1522,6 +1641,16 @@ pub fn wsmouse_config_found(parent: &Device, a: &WsmousedevAttachArgs) -> Option
     let d = d?;
     enter_node(&MOUSE_NODES, &d);
     Some(NonNull::from(legacy_device(&d)))
+}
+
+/// `config_detach(dev, flags)` of a legacy mouse's child: the kernel's `wsmouse` detached
+/// and, once it is, taken out of [`MOUSE_NODES`]; as [`wskbd_config_detach`], for
+/// [`wsmouse_config_found`]'s child.
+pub fn wsmouse_config_detach(dev: &Device, flags: i32) -> Result<(), Errno> {
+    let n = node_of(dev);
+    kac_config_detach(n.clone(), flags)?;
+    leave_node(&MOUSE_NODES, &n);
+    Ok(())
 }
 
 /// `wsdisplay_cnattach`: make screen type `type_`, drawn through its `textops` over the
@@ -1618,13 +1747,6 @@ pub fn wsmouse_position(dev: &Device, x: i32, y: i32) {
     });
 }
 
-/// `wsmouse_touch`: single-touch pressure and contacts.
-pub fn wsmouse_touch(dev: &Device, pressure: i32, contacts: i32) {
-    with_node(&MOUSE_NODES, dev, |n| {
-        kernel::dev::wscons::wsmouse::wsmouse_touch::<BsdProcGlue>(n, pressure, contacts);
-    });
-}
-
 /// `wsmouse_set`: one value of type `type_`.
 pub fn wsmouse_set(dev: &Device, type_: Wsmouseval, value: i32, aux: i32) {
     with_node(&MOUSE_NODES, dev, |n| {
@@ -1650,33 +1772,20 @@ macro_rules! WSMOUSE_INPUT {
     }};
 }
 
-/// `WSMOUSE_TOUCH(sc_wsmousedev, btns, x, y, pressure, contacts)`: process standard
-/// touchpad input.
-#[macro_export]
-macro_rules! WSMOUSE_TOUCH {
-    ($dev:expr, $btns:expr, $x:expr, $y:expr, $pressure:expr, $contacts:expr) => {{
-        let dev = $dev;
-        $crate::dev::wscons::legacy::wsmouse_buttons(dev, $btns);
-        $crate::dev::wscons::legacy::wsmouse_position(dev, $x, $y);
-        $crate::dev::wscons::legacy::wsmouse_touch(dev, $pressure, $contacts);
-        $crate::dev::wscons::legacy::wsmouse_input_sync(dev);
-    }};
-}
-
 const _: () = {
     assert!(core::mem::size_of::<WsdisplayFont>() == core::mem::size_of::<AbiFont>());
     assert!(core::mem::size_of::<WsdisplayFont>() == 88);
 };
 
-/// Host tests: the offers, the units' nodes, the console keyboard and the waiting switches
+/// Host tests: the offers, the unit tables, the console keyboard and the waiting switches
 /// forgotten, not dropped (an earlier test's memory, `testing.md`); called by
-/// `setup_real_memory`.
+/// `setup_real_memory`. The display console's slots ([`CONS_DESCR`], [`CONS_OPS`]) are set
+/// once for the process and stay: they hold no kernel memory.
 #[cfg(test)]
 pub(crate) fn legacy_test_reset() {
     core::mem::forget(core::mem::take(&mut *OFFERS.lock()));
-    for slot in KBD_NODES.iter().chain(MOUSE_NODES.iter()) {
-        core::mem::forget(slot.replace(None));
-    }
+    core::mem::forget(KBD_NODES.replace(None));
+    core::mem::forget(MOUSE_NODES.replace(None));
     let _ = KBD_CONS.ops.replace(None);
     *SWITCH_CBS.lock() = [None; NSWITCH];
 }
@@ -1686,6 +1795,12 @@ pub(crate) fn legacy_test_reset() {
 /// [`KBD_NODES`] under unit 0.
 #[cfg(test)]
 pub(crate) fn wskbd_test_attach(a: &WskbddevAttachArgs) -> DevRef {
+    wskbd_test_attach_unit(a, 0)
+}
+
+/// Host tests: [`wskbd_test_attach`] under unit `unit`.
+#[cfg(test)]
+pub(crate) fn wskbd_test_attach_unit(a: &WskbddevAttachArgs, unit: i32) -> DevRef {
     use kernel::dev::autoconf::device_adopt;
     use kernel::dev::device::{DriverOps, Ident};
 
@@ -1707,20 +1822,22 @@ pub(crate) fn wskbd_test_attach(a: &WskbddevAttachArgs) -> DevRef {
         )
         .native(&WSKBD),
     ));
-    let node = |name: &[u8]| {
+    let node = |name: &[u8], unit: i32| {
         let mut xname = [0u8; 16];
         xname[..name.len()].copy_from_slice(name);
         let id = Ident {
             class: DV_TTY,
-            unit: 0,
+            unit,
             xname: &xname,
             row,
             parent: None,
         };
         device_adopt(&id, 0, WSKBD.make_softc(&id))
     };
-    let parent = node(b"ukbd0");
-    let dev = node(b"wskbd0");
+    let parent = node(b"ukbd0", 0);
+    let mut name = alloc::format!("wskbd{unit}").into_bytes();
+    name.truncate(15);
+    let dev = node(&name, unit);
     let (args, kbd) = kbd_of(a);
     file_offer(&parent, Offer::Kbd(kbd));
     WSKBD.attach(Some(&parent), &dev, &Aux::Typed(&args));
@@ -2082,14 +2199,6 @@ mod tests {
         assert!(SWITCH_CBS.lock().iter().all(Option::is_none));
     }
 
-    #[test]
-    fn a_unit_past_the_table_is_dropped() {
-        assert!(unit_slot(&KBD_NODES, 0).is_some());
-        assert!(unit_slot(&KBD_NODES, NUNITS as i32 - 1).is_some());
-        assert!(unit_slot(&KBD_NODES, NUNITS as i32).is_none());
-        assert!(unit_slot(&KBD_NODES, -1).is_none());
-    }
-
     fn k_enable(v: *mut c_void, on: i32) -> i32 {
         record("enable", v, [on, 0, 0, 0]);
         if on == 0 { Errno::EBUSY as i32 } else { 0 }
@@ -2131,6 +2240,157 @@ mod tests {
         assert!(calls.iter().all(|&(_, c, _)| c == 0x33));
         assert_eq!(calls[2], ("set_leds", 0x33, [5, 0, 0, 0]));
         assert_eq!(calls[3], ("ioctl", 0x33, [1, 0, 0, 0]));
+    }
+
+    /// A US keyboard's attachment arguments over [`KBD_OPS`].
+    fn kbd_args() -> WskbddevAttachArgs {
+        use sysdefs::dev::wscons::ksym::KB_US;
+
+        static MAP: WskbdMapdata =
+            WskbdMapdata::new(&crate::dev::usb::ukbdmap::UKBD_KEYDESCTAB, KB_US);
+        WskbddevAttachArgs {
+            console: 0,
+            keymap: &MAP,
+            accessops: &KBD_OPS,
+            accesscookie: ptr::without_provenance_mut(0x44),
+            audiocookie: ptr::null_mut(),
+        }
+    }
+
+    /// The node `table` holds under `unit`, if any.
+    fn node_at(table: &ReadMostly<Option<Nodes>>, unit: usize) -> Option<DevRef> {
+        table.read().as_ref()?.get(unit)?.clone()
+    }
+
+    #[test]
+    fn units_past_the_first_table_get_their_reports() {
+        use kernel::dev::wscons::wskbd::{wskbd_do_open, wskbd_softc};
+        use sysdefs::dev::wscons::io::WSCONS_EVENT_KEY_DOWN;
+
+        let _g = crate::kern::subr_pool::tests::setup_real_memory();
+        let a = kbd_args();
+        // 17 keyboards: the first table holds 8, the table doubles twice (as `cd_devs`
+        // grows in the C, with no limit)
+        let devs: Vec<DevRef> = (0..=16).map(|u| wskbd_test_attach_unit(&a, u)).collect();
+        assert!(KBD_NODES.read().as_ref().unwrap().len() > 16);
+        for (u, d) in devs.iter().enumerate() {
+            assert!(node_at(&KBD_NODES, u).is_some_and(|n| MArc::ptr_eq(&n, d)));
+        }
+        let last = &devs[16];
+        let sc = wskbd_softc::<BsdProcGlue>(last).unwrap();
+        let evar = sc.sc_base.me_evar();
+        evar.wsevent_init().unwrap();
+        wskbd_do_open(sc, evar).unwrap();
+        wskbd_input(legacy_device(last), WSCONS_EVENT_KEY_DOWN, 4);
+        assert_eq!(evar.lock().len(), 1);
+        // its detach takes it out; a report then reaches nothing, the other units stay
+        leave_node(&KBD_NODES, last);
+        assert!(node_at(&KBD_NODES, 16).is_none());
+        wskbd_input(legacy_device(last), WSCONS_EVENT_KEY_DOWN, 5);
+        assert_eq!(evar.lock().len(), 1);
+        assert!(node_at(&KBD_NODES, 15).is_some());
+    }
+
+    #[test]
+    fn a_detach_leaves_a_later_node_of_its_unit_in_place() {
+        let _g = crate::kern::subr_pool::tests::setup_real_memory();
+        let a = kbd_args();
+        let old = wskbd_test_attach_unit(&a, 3);
+        let new = wskbd_test_attach_unit(&a, 3);
+        leave_node(&KBD_NODES, &old);
+        assert!(node_at(&KBD_NODES, 3).is_some_and(|n| MArc::ptr_eq(&n, &new)));
+        leave_node(&KBD_NODES, &new);
+        assert!(node_at(&KBD_NODES, 3).is_none());
+        // a unit past the table, or negative, changes nothing
+        leave_node(&MOUSE_NODES, &new);
+        set_node(&MOUSE_NODES, -1, None);
+        assert!(MOUSE_NODES.read().is_none());
+    }
+
+    #[test]
+    fn an_offer_no_child_took_is_withdrawn() {
+        let _g = crate::kern::subr_pool::tests::setup_real_memory();
+        let a = kbd_args();
+        let p = wskbd_test_attach_unit(&a, 0);
+        let q = wskbd_test_attach_unit(&a, 1);
+        let kbd = |cookie| {
+            Offer::Kbd(LegacyKbd {
+                ops: &KBD_OPS,
+                cookie,
+            })
+        };
+        file_offer(&p, kbd(1));
+        file_offer(&q, kbd(2));
+        withdraw_offer(&p);
+        assert!(take(&p).is_none());
+        // another parent's offer stays filed until its own attach takes it
+        assert!(matches!(take_offer(&q), Offer::Kbd(k) if k.cookie == 2));
+        assert!(OFFERS.lock().is_empty());
+    }
+
+    /// What the asynchronous fake display's `show_screen` was given: its callback and
+    /// argument.
+    static PENDING: Mutex<Option<(ShowScreenCb, usize)>> = Mutex::new(None);
+
+    unsafe fn f_show_later(
+        _v: *mut c_void,
+        _cookie: *mut c_void,
+        _waitok: i32,
+        cb: Option<ShowScreenCb>,
+        cbarg: *mut c_void,
+    ) -> Result<(), Errno> {
+        *PENDING.lock().unwrap() = cb.map(|cb| (cb, cbarg.addr()));
+        Err(Errno::EAGAIN)
+    }
+
+    static LATER_OPS: WsdisplayAccessops = WsdisplayAccessops {
+        alloc_screen: Some(f_alloc_screen),
+        show_screen: Some(f_show_later),
+        ..WsdisplayAccessops::EMPTY
+    };
+
+    /// The kernel's steps the asynchronous switches reached: (unit, error, waitok).
+    static SWITCHED: Mutex<Vec<(i32, Result<(), Errno>, bool)>> = Mutex::new(Vec::new());
+
+    fn switched(unit: i32, error: Result<(), Errno>, waitok: bool) -> Result<(), Errno> {
+        SWITCHED.lock().unwrap().push((unit, error, waitok));
+        Ok(())
+    }
+
+    #[test]
+    fn a_switch_the_driver_ends_later_reaches_its_step_once() {
+        let _g = crate::kern::subr_pool::tests::setup_real_memory();
+        SWITCHED.lock().unwrap().clear();
+        let (_, ptrs) = descrs();
+        let list = WsscreenList {
+            nscreens: 1,
+            screens: ptrs.as_ptr(),
+        };
+        let waa = WsemuldisplaydevAttachArgs {
+            console: 0,
+            primary: 1,
+            scrdata: &list,
+            accessops: &LATER_OPS,
+            accesscookie: ptr::without_provenance_mut(0x98),
+            defaultscreens: 0,
+        };
+        let (scrdata, display) = display_of(&waa);
+        let s = display.alloc_screen(scrdata[0]).unwrap();
+        let cb = WsSwitchCb::test_new(3, switched);
+        assert_eq!(
+            display.show_screen(&*s.ops, true, Some(cb)),
+            Err(Errno::EAGAIN)
+        );
+        // EAGAIN: the step stays filed until the driver ends the switch
+        assert_eq!(SWITCH_CBS.lock().iter().flatten().count(), 1);
+        assert!(SWITCHED.lock().unwrap().is_empty());
+        let (f, arg) = PENDING.lock().unwrap().take().unwrap();
+        f(ptr::without_provenance_mut(arg), Errno::EIO as i32, 0);
+        assert_eq!(*SWITCHED.lock().unwrap(), [(3, Err(Errno::EIO), false)]);
+        assert!(SWITCH_CBS.lock().iter().all(Option::is_none));
+        // a second end of the same switch reaches nothing
+        f(ptr::without_provenance_mut(arg), 0, 1);
+        assert_eq!(SWITCHED.lock().unwrap().len(), 1);
     }
 
     #[test]

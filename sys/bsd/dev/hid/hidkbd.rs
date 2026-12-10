@@ -119,11 +119,11 @@ use crate::dev::hid::hid::{
 };
 use crate::dev::usb::ukbdmap::UKBD_KEYDESCTAB;
 use crate::dev::wscons::legacy::{
-    WskbdAccessops, WskbddevAttachArgs, wskbd_config_found, wskbd_input, wskbd_rawinput,
+    WskbdAccessops, WskbddevAttachArgs, wskbd_config_detach, wskbd_config_found, wskbd_input,
+    wskbd_rawinput,
 };
 use crate::kern::kern_malloc::{free, mallocarray};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
-use crate::kern::subr_autoconf::config_detach;
 use crate::kprintf;
 use crate::machine::intr::{spltty, splx};
 use crate::sys::device::Device;
@@ -564,9 +564,10 @@ pub fn hidkbd_detach(kbd: &Hidkbd, flags: i32) -> Result<(), Errno> {
     }
     // No need to do reference counting of hidkbd, wskbd has all the goo
     if let Some(wsk) = kbd.sc_wskbddev.get() {
-        // SAFETY: `wsk` is the attached child `hidkbd_attach_wskbd` stored; it is not used
-        // again (`sc_wskbddev` is cleared on success).
-        rv = unsafe { config_detach(wsk, flags) };
+        // SAFETY: `wsk` is the attached child `hidkbd_attach_wskbd` stored, alive until this
+        // detach succeeds (its node holds the header); it is not used again (`sc_wskbddev`
+        // is cleared on success).
+        rv = wskbd_config_detach(unsafe { wsk.as_ref() }, flags);
         if rv.is_ok() {
             kbd.sc_wskbddev.set(None);
         }
