@@ -170,8 +170,8 @@ didn't get a copy, you may request one from <license@ipv6.nrl.navy.mil>.
 //! hardware address in `ac_enaddr`, then calls `if_attach(&ac.ac_if)` and
 //! [`ether_ifattach`]`(ac)`, which makes [`ETHER`] the interface's link layer: `if_output`
 //! (unless the driver has its own), `if_input` and `if_rtrequest`. `ether_input` filters a
-//! frame in phases: an aggregation port may take it, a service-delimited (tagged) frame is
-//! dropped with no vlan(4), a bridge port may take it, a frame not for this address must be
+//! frame in phases: an aggregation port may take it, a service-delimited (tagged) frame goes
+//! to vlan(4) (and is dropped when no vlan takes it), a bridge port may take it, a frame not for this address must be
 //! multicast or broadcast (and not our own, unless the interface is simplex); then its type
 //! picks the protocol, which `if_input_proto` calls in the softnet thread.
 //!
@@ -185,8 +185,7 @@ didn't get a copy, you may request one from <license@ipv6.nrl.navy.mil>.
 //!
 //! ## Deviations
 //! - Options and pseudo-devices that are not configured stay comments at their sites (LZ's):
-//!   vlan(4) (`NVLAN` 0: a tagged frame is service delimited and dropped unless a bridge takes
-//!   it), carp(4), pppoe(4)/`PIPEX`, bpe(4), `MPLS`, and `af_frame` (`NAF_FRAME` 0: the whole
+//!   carp(4), pppoe(4)/`PIPEX`, bpe(4), `MPLS`, and `af_frame` (`NAF_FRAME` 0: the whole
 //!   `#if NAF_FRAME > 0` part, `ether_frm_*` and `struct ether_pcb`, is not compiled).
 //! - `ether_sprintf` returns the string by value (18 bytes, NUL-terminated) instead of a
 //!   static buffer; `ether_multiaddr` returns the range; `ether_encap` answers `Ok(None)` for a
@@ -262,7 +261,8 @@ use sysdefs::net::ethertypes::{
 };
 use sysdefs::net::if_::{
     IFCAP_CSUM_IPv4, IFCAP_CSUM_TCPv4, IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv4, IFCAP_CSUM_UDPv6,
-    IFF_MULTICAST, IFF_NOARP, IFF_RUNNING, IFF_SIMPLEX, IFNAMSIZ, IFT_ETHER, Ifreq,
+    IFCAP_VLAN_HWTAGGING, IFF_MULTICAST, IFF_NOARP, IFF_RUNNING, IFF_SIMPLEX, IFNAMSIZ, IFT_ETHER,
+    Ifreq,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC, pseudo_AF_HDRCMPLT};
 use sysdefs::net::sockio::{SIOCADDMULTI, SIOCDELMULTI, SIOCSIFADDR, SIOCSIFMTU};
@@ -508,7 +508,7 @@ impl Default for Arpcom {
 pub struct EtherExtracted {
     /// `eh`: the Ethernet header (at 0).
     pub eh: Option<u32>,
-    /// `evh`: the 802.1Q header (never: vlan(4) is not configured).
+    /// `evh`: the 802.1Q header (at 0, when the frame has one).
     pub evh: Option<u32>,
     /// `ip4`.
     pub ip4: Option<u32>,
@@ -896,10 +896,14 @@ pub fn ether_input(
 
     let etype = u16::from_be(eh.ether_type);
 
-    if m.flags() & M_VLANTAG != 0 || etype == ETHERTYPE_VLAN || etype == ETHERTYPE_QINQ {
-        // NVLAN > 0: m = vlan_input(ifp, m, &sdelim, ns); vlan(4) is not configured.
-        sdelim = true;
-    }
+    let m = if m.flags() & M_VLANTAG != 0 || etype == ETHERTYPE_VLAN || etype == ETHERTYPE_QINQ {
+        match crate::net::if_vlan::vlan_input(ifp, m, &mut sdelim, ns.as_deref_mut()) {
+            Some(m) => m,
+            None => return,
+        }
+    } else {
+        m
+    };
 
     // Third phase: bridge processing.
     //
@@ -1390,10 +1394,21 @@ pub fn ether_extract_headers(m0: &Mbuf, ext: &mut EtherExtracted) {
         return;
     }
     ext.paylen -= hlen as u32;
-    let ether_type = u16::from_be(eh.ether_type);
+    let mut ether_type = u16::from_be(eh.ether_type);
 
-    // NVLAN > 0: an ETHERTYPE_VLAN frame is looked at through its ether_vlan_header (evh);
-    // vlan(4) is not configured.
+    if ether_type == ETHERTYPE_VLAN {
+        let Some(evh) = hal::mem::pod::at::<EtherVlanHeader>(m0.data(), 0) else {
+            return;
+        };
+        ext.evh = Some(0);
+        hlen = size_of::<EtherVlanHeader>();
+        if ETHER_HDR_LEN + (ext.paylen as usize) < hlen {
+            ext.evh = None;
+            return;
+        }
+        ext.paylen = (ETHER_HDR_LEN + ext.paylen as usize - hlen) as u32;
+        ether_type = u16::from_be(evh.evl_proto);
+    }
 
     // The IP header's mbuf, its offset in it and in the packet, and the protocol.
     let (m, hoff, off, ipproto) = match ether_type {
@@ -1499,11 +1514,16 @@ pub fn ether_offload_ifcap(ifp: &'static Ifnet, m: MbufBox) -> Option<MbufBox> {
     let mut m = m;
     let mut ext = EtherExtracted::new();
     let caps = ifp.if_capabilities.get();
-    let csum_flags = m.m_pkthdr().csum_flags.get();
     let mut csum = false;
 
-    // NVLAN > 0: an M_VLANTAG packet on an interface without IFCAP_VLAN_HWTAGGING gets its tag
-    // injected (vlan_inject); vlan(4) is not configured.
+    if m.flags() & M_VLANTAG != 0 && caps & IFCAP_VLAN_HWTAGGING == 0 {
+        // If the underlying interface has no VLAN hardware tagging support, inject one in
+        // software.
+        let vtag = m.m_pkthdr().ether_vtag.get();
+        m = crate::net::if_vlan::vlan_inject(m, ETHERTYPE_VLAN, vtag)?;
+    }
+
+    let csum_flags = m.m_pkthdr().csum_flags.get();
 
     if csum_flags & M_IPV4_CSUM_OUT != 0 && caps & IFCAP_CSUM_IPv4 == 0 {
         csum = true;
@@ -1796,9 +1816,13 @@ mod tests {
             1
         );
         assert_eq!(count(frame(OURS, PEER, ETHERTYPE_IPV6, &body), &mut ns), 1);
-        // An unknown type, a tagged frame, another host's unicast: dropped.
+        // An unknown type, a frame tagged for VLAN 5 (no vlan(4) takes it: service
+        // delimited), another host's unicast: dropped.
         assert_eq!(count(frame(OURS, PEER, 0x88b5, &body), &mut ns), 0);
-        assert_eq!(count(frame(OURS, PEER, ETHERTYPE_VLAN, &body), &mut ns), 0);
+        let mut vid5 = body;
+        vid5[..4].copy_from_slice(&[0x00, 0x05, 0x08, 0x00]);
+        assert_eq!(count(frame(OURS, PEER, ETHERTYPE_VLAN, &vid5), &mut ns), 0);
+        assert_eq!(count(frame(OURS, PEER, ETHERTYPE_QINQ, &vid5), &mut ns), 0);
         assert_eq!(count(frame(PEER, OURS, ETHERTYPE_IP, &body), &mut ns), 0);
         // A short frame.
         let short = m_devget(&OURS, 0).expect("an mbuf");
@@ -2174,6 +2198,58 @@ mod tests {
         let m = frame(OURS, PEER, ETHERTYPE_IPV6, &p);
         ether_extract_headers(&m, &mut ext);
         assert_eq!((ext.ip6, ext.tcp), (Some(14), None));
+    }
+
+    #[test]
+    fn ether_extract_headers_looks_through_an_802_1q_header() {
+        let _g = setup();
+        // VLAN 5, then IPv4 (20 bytes, total 28, UDP) and the UDP header.
+        let mut p = std::vec![0x00, 0x05, 0x08, 0x00];
+        p.extend_from_slice(&[
+            0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 10, 0, 2, 2, 10, 0, 2, 15,
+        ]);
+        p.extend_from_slice(&[0x12, 0x34, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00]);
+        let m = frame(OURS, PEER, ETHERTYPE_VLAN, &p);
+        let mut ext = EtherExtracted::new();
+        ether_extract_headers(&m, &mut ext);
+        assert_eq!(
+            (ext.eh, ext.evh, ext.ip4, ext.udp),
+            (Some(0), Some(0), Some(18), Some(38))
+        );
+        assert_eq!((ext.iplen, ext.iphlen, ext.paylen), (28, 20, 8));
+        // A frame that ends inside the tag: the Ethernet header alone.
+        let m = frame(OURS, PEER, ETHERTYPE_VLAN, &p[..2]);
+        ether_extract_headers(&m, &mut ext);
+        assert_eq!((ext.eh, ext.evh, ext.ip4), (Some(0), None, None));
+        // svlan's header is not looked through (the C's).
+        let m = frame(OURS, PEER, ETHERTYPE_QINQ, &p);
+        ether_extract_headers(&m, &mut ext);
+        assert_eq!((ext.eh, ext.evh, ext.ip4), (Some(0), None, None));
+    }
+
+    #[test]
+    fn ether_offload_ifcap_tags_in_the_frame_unless_the_interface_does() {
+        let _g = setup();
+        let ac = test_arpcom(b"tet9");
+        let ifp: &'static Ifnet = &ac.ac_if;
+        let tagged = || {
+            let m = frame(OURS, PEER, ETHERTYPE_IP, &[9u8; 30]);
+            m.m_flags().set(m.flags() | M_VLANTAG);
+            m.m_pkthdr().ether_vtag.set(0x6005);
+            m
+        };
+        // No IFCAP_VLAN_HWTAGGING: the 802.1Q header goes in.
+        let m = ether_offload_ifcap(ifp, tagged()).expect("the frame");
+        assert_eq!(m.flags() & M_VLANTAG, 0);
+        assert_eq!(m.m_pkthdr().len.get(), 48);
+        let mut h = [0u8; 18];
+        crate::net::mbuf::m_copydata(&m, 0, &mut h);
+        assert_eq!(&h[12..], &[0x81, 0x00, 0x60, 0x05, 0x08, 0x00]);
+        // With it: left for the hardware.
+        ifp.if_capabilities.set(IFCAP_VLAN_HWTAGGING);
+        let m = ether_offload_ifcap(ifp, tagged()).expect("the frame");
+        assert_ne!(m.flags() & M_VLANTAG, 0);
+        assert_eq!(m.m_pkthdr().len.get(), 44);
     }
 
     /// A bridge port that takes every frame and hands back another of an unknown type (a

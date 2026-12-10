@@ -218,8 +218,7 @@
 //! - `bpf_setif`'s `bpf_allocbufs` while `sbuf` is held by a reader, or a second reader's
 //!   rotation while the first copies out (the C's `KASSERT(bd_in_uiomove == 0)`), drop the
 //!   packet rather than write through a missing buffer: the C's store slot would be NULL.
-//! - `NVLAN` is not configured: `bpf_mtap_ether` passes the packet as it is. `SMALL_KERNEL` is
-//!   not defined: `bpf_sysctl` is in.
+//! - `SMALL_KERNEL` is not defined: `bpf_sysctl` is in.
 //!
 //! ## Redesign
 //! - LZ's `bpf_d` and `bpf_if` written into raw `malloc` blocks through `unsafe`, shared under
@@ -286,12 +285,13 @@ use sysdefs::net::bpf::{
     BpfStat, BpfVersion, DLT_EN10MB, DLT_IEEE802_11, DLT_IEEE802_11_RADIO, DLT_LOOP, DLT_NULL,
     DLT_PPP, DLT_RAW, DLT_SLIP, SIZEOF_BPF_HDR, bpf_wordalign,
 };
+use sysdefs::net::ethertypes::ETHERTYPE_VLAN;
 use sysdefs::net::if_::{IFF_UP, IFNAMSIZ};
 use sysdefs::net::mbuf::MT_DATA;
 use sysdefs::net::socket::{
     AF_INET, AF_UNSPEC, NET_BPF_BUFSIZE, NET_BPF_MAXBUFSIZE, SockaddrStorage, pseudo_AF_HDRCMPLT,
 };
-use sysdefs::netinet::if_ether::ETHER_HDR_LEN;
+use sysdefs::netinet::if_ether::{ETHER_HDR_LEN, EtherVlanHeader};
 use sysdefs::sig::signal::{NSIG, SIGIO};
 
 use crate::assert::{kassert, kpanic};
@@ -309,8 +309,8 @@ use crate::net::bpf_filter::{_bpf_lfilter, BpfOps, bpf_validate};
 use crate::net::if_::ifpromisc;
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_EXT, M_FLOWID, M_WAIT, MAX_LINKHDR, MAXMCLBYTES, MHLEN, Mbuf, MbufBox, PACKET_TAG_DLT,
-    m_align, m_gethdr, m_microtime, mclgetl,
+    M_EXT, M_FLOWID, M_VLANTAG, M_WAIT, MAX_LINKHDR, MAXMCLBYTES, MHLEN, Mbuf, MbufBox,
+    PACKET_TAG_DLT, m_align, m_gethdr, m_microtime, mclgetl,
 };
 use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
 use crate::net::proto::SockaddrView;
@@ -365,6 +365,8 @@ pub struct BpfPkt<'a> {
     hdr: &'a [u8],
     /// What follows it.
     body: BpfBody<'a>,
+    /// The bytes of the body's first mbuf left out (the C's `md.mh_data = m->m_data + skip`).
+    skip: usize,
 }
 
 impl<'a> BpfPkt<'a> {
@@ -374,6 +376,7 @@ impl<'a> BpfPkt<'a> {
         Self {
             hdr: &[],
             body: BpfBody::Mbuf(m),
+            skip: 0,
         }
     }
 
@@ -383,6 +386,19 @@ impl<'a> BpfPkt<'a> {
         Self {
             hdr,
             body: BpfBody::Mbuf(m),
+            skip: 0,
+        }
+    }
+
+    /// The header `hdr` in front of the mbuf chain `m` less the first `skip` bytes of its
+    /// first mbuf (`bpf_mtap_ether`'s stack `m_hdr`s: the rebuilt 802.1Q header, then the
+    /// first mbuf's data past its Ethernet header, then the rest of the chain).
+    #[inline]
+    pub fn hdr_mbuf_at(hdr: &'a [u8], m: &'a Mbuf, skip: usize) -> Self {
+        Self {
+            hdr,
+            body: BpfBody::Mbuf(m),
+            skip,
         }
     }
 
@@ -392,6 +408,7 @@ impl<'a> BpfPkt<'a> {
         Self {
             hdr,
             body: BpfBody::Buf(buf),
+            skip: 0,
         }
     }
 
@@ -407,6 +424,7 @@ impl<'a> BpfPkt<'a> {
             hdr: (!self.hdr.is_empty()).then_some(self.hdr),
             m,
             buf,
+            skip: self.skip,
         }
     }
 
@@ -431,6 +449,8 @@ struct BpfSegs<'a> {
     hdr: Option<&'a [u8]>,
     m: Option<&'a Mbuf>,
     buf: Option<&'a [u8]>,
+    /// What the next mbuf's segment leaves out (the first's only).
+    skip: usize,
 }
 
 impl<'a> Iterator for BpfSegs<'a> {
@@ -443,7 +463,8 @@ impl<'a> Iterator for BpfSegs<'a> {
         }
         if let Some(m) = self.m {
             self.m = m.m_next.get();
-            return Some(m.data());
+            let skip = core::mem::take(&mut self.skip);
+            return Some(m.data().get(skip..).unwrap_or(&[]));
         }
         self.buf.take()
     }
@@ -1859,12 +1880,41 @@ pub fn bpf_mtap_af(w: &BpfTap, af: u32, m: &Mbuf, direction: u32) -> bool {
     bpf_mtap_hdr(w, &afh, m, direction)
 }
 
-/// `bpf_mtap_ether`: an Ethernet frame, whose 802.1Q header the C puts back in front of a
-/// packet with `M_VLANTAG`; vlan(4) is not configured (`NVLAN` 0), so the packet goes as it
-/// is.
+/// `offsetof(struct ether_vlan_header, evl_encap_proto)`: the two addresses.
+const EVL_ADDRS: usize = core::mem::offset_of!(EtherVlanHeader, evl_encap_proto);
+
+/// `sizeof(struct ether_vlan_header)`.
+const EVL_HDR_LEN: usize = size_of::<EtherVlanHeader>();
+
+/// `bpf_mtap_ether`: an Ethernet frame; a packet with `M_VLANTAG` is seen with the 802.1Q
+/// header the hardware will insert, rebuilt in front of the frame less its Ethernet header.
 #[inline]
 pub fn bpf_mtap_ether(w: &BpfTap, m: &Mbuf, direction: u32) -> bool {
-    _bpf_mtap(w, Some(m), BpfPkt::mbuf(m), direction)
+    if m.flags() & M_VLANTAG == 0 {
+        return _bpf_mtap(w, Some(m), BpfPkt::mbuf(m), direction);
+    }
+
+    let evh = bpf_ether_vlan_header(m);
+    _bpf_mtap(
+        w,
+        Some(m),
+        BpfPkt::hdr_mbuf_at(&evh, m, ETHER_HDR_LEN),
+        direction,
+    )
+}
+
+/// The 802.1Q header of a packet with `M_VLANTAG` (`bpf_mtap_ether`'s stack `evh`): the
+/// frame's addresses, `ETHERTYPE_VLAN`, the tag, then the frame's own type. The frame's
+/// first mbuf holds its Ethernet header (`KASSERT(m->m_len >= ETHER_HDR_LEN)`).
+fn bpf_ether_vlan_header(m: &Mbuf) -> [u8; EVL_HDR_LEN] {
+    let data = m.data();
+    kassert!(data.len() >= ETHER_HDR_LEN);
+    let mut evh = [0u8; EVL_HDR_LEN];
+    evh[..EVL_ADDRS].copy_from_slice(&data[..EVL_ADDRS]);
+    evh[EVL_ADDRS..EVL_ADDRS + 2].copy_from_slice(&ETHERTYPE_VLAN.to_be_bytes());
+    evh[EVL_ADDRS + 2..EVL_ADDRS + 4].copy_from_slice(&m.m_pkthdr().ether_vtag.get().to_be_bytes());
+    evh[EVL_ADDRS + 4..].copy_from_slice(&data[EVL_ADDRS..ETHER_HDR_LEN]);
+    evh
 }
 
 /// `bpf_catchpacket`: the packet into the store buffer behind its `bpf_hdr`, rotating when
@@ -2472,6 +2522,38 @@ mod tests {
         let pkt = BpfPkt::hdr_buf(&[0xaa, 0xbb], &[1, 2, 3]);
         assert_eq!(pkt.ldw(1), Some(0xbb01_0203));
         assert_eq!(pkt.len(), 5);
+    }
+
+    #[test]
+    fn a_tagged_frame_is_seen_with_its_802_1q_header() {
+        let _g = setup();
+        // Destination 0..6, source 6..12, type 0x0800, then 8 bytes; a second mbuf of 4.
+        let mut f: Vec<u8> = (0u8..12).collect();
+        f.extend_from_slice(&[0x08, 0x00]);
+        f.extend_from_slice(&[0xd0; 8]);
+        let mut m = packet(&f);
+        let mut n = m_get(M_DONTWAIT, MT_DATA).expect("mbuf");
+        n.m_len().set(4);
+        n.data_mut().expect("writable").copy_from_slice(&[0xe0; 4]);
+        m_cat(&mut m, Some(n));
+        m.m_flags().set(m.flags() | M_VLANTAG);
+        m.m_pkthdr().ether_vtag.set(0x6005);
+
+        let evh = bpf_ether_vlan_header(&m);
+        assert_eq!(&evh[..12], &f[..12]);
+        assert_eq!(&evh[12..], &[0x81, 0x00, 0x60, 0x05, 0x08, 0x00]);
+        // The header, then the first mbuf past its Ethernet header, then the chain.
+        let pkt = BpfPkt::hdr_mbuf_at(&evh, &m, ETHER_HDR_LEN);
+        assert_eq!(pkt.len(), 18 + 8 + 4);
+        let mut all = [0u8; 30];
+        bpf_mcopy(&pkt, &mut all);
+        assert_eq!(&all[..18], &evh);
+        assert_eq!(&all[18..26], &[0xd0; 8]);
+        assert_eq!(&all[26..], &[0xe0; 4]);
+        assert_eq!(pkt.ldh(12), Some(0x8100));
+        assert_eq!(pkt.ldh(16), Some(0x0800));
+        assert_eq!(pkt.ldb(29), Some(0xe0));
+        assert_eq!(pkt.ldb(30), None);
     }
 
     #[test]
