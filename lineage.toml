@@ -14173,7 +14173,7 @@ reason = "stand-in until /dev/console can be opened (a root file system with /de
 
 [[extra]]
 rust = "sys/bsd/dev/wscons/testutil.rs"
-reason = "host test helper: a fake display (emulops drawing into a character grid, logging calls, failing one on request) and the wsdisplay_emulbell/wsdisplay_emulinput test doubles for the terminal emulations' tests"
+reason = "host test helper: a fake display (emulops drawing into a character grid, logging calls, failing one on request) and the wsdisplay_emulbell/wsdisplay_emulinput test doubles for the terminal emulations' tests; since N7.9b2 also the #[ignore] legacy twins of the kernel's wscons bench rows (legacy_wscons_vt100_output_4k, legacy_wscons_event_put_read), whose unsafe (bsd's emulop table and q_write) is test code, not budgeted"
 
 [[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"

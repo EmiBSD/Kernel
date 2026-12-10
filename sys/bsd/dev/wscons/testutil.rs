@@ -544,6 +544,12 @@ mod tests {
                 for v in 0..EVENTS as i32 {
                     mtx_enter(&ev.ws_mtx);
                     let at = ev.ws_put.get();
+                    let next = (at + 1) % WSEVENT_QSIZE;
+                    if next == ev.ws_get.get() {
+                        // Full: the kernel's `WsRing::push` makes the same test.
+                        mtx_leave(&ev.ws_mtx);
+                        continue;
+                    }
                     // SAFETY: the queue is open, `at` is inside it, `ws_mtx` is held.
                     unsafe {
                         ev.q_write(
@@ -555,7 +561,7 @@ mod tests {
                             },
                         );
                     }
-                    ev.ws_put.set((at + 1) % WSEVENT_QSIZE);
+                    ev.ws_put.set(next);
                     mtx_leave(&ev.ws_mtx);
                 }
                 let mut iov = [Iovec {
