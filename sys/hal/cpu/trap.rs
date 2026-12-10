@@ -111,6 +111,12 @@ pub trait Debugger: Sync {
     /// (db_console) db_enter()`, the console's way into the debugger (`ddb.console`), not
     /// the debugger IPI's. The default is the C without `DDB`: nothing.
     fn console_break(&self) {}
+    /// `db_console` (`ddb.console`): whether the console may enter the debugger, the gate a
+    /// console keyboard's debugger key tests before its driver's routine or `db_enter()`
+    /// (`wskbd_debugger`). The default is the C without `DDB`: never.
+    fn console_enabled(&self) -> bool {
+        false
+    }
     /// `db_resize(cols, rows)`: the debugger's page is the console screen's size (the
     /// console display's `wsdisplay_cnattach`). The default is the C without `DDB`: nothing.
     fn resize(&self, cols: i32, rows: i32) {
@@ -366,6 +372,12 @@ pub fn console_break() {
     }
 }
 
+/// `db_console` of the registered debugger ([`Debugger::console_enabled`]); `false` without
+/// one (the C without `DDB`).
+pub fn db_console() -> bool {
+    DEBUGGER.get().is_some_and(|d| d.console_enabled())
+}
+
 /// `db_resize(cols, rows)` of the console display: the registered debugger's page size
 /// ([`Debugger::resize`]); nothing without a debugger.
 pub fn db_resize(cols: i32, rows: i32) {
@@ -474,6 +486,7 @@ mod tests {
     fn a_console_break_without_a_debugger_is_nothing() {
         console_break();
         assert!(!take_ipi_entry());
+        assert!(!db_console(), "no debugger, no ddb.console");
     }
 
     /// The IPI's mark is seen by its trap, once, and by no other trap (U17: the debugger tells

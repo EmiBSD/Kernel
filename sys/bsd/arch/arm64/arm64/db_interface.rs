@@ -709,6 +709,11 @@ impl hal::cpu::trap::Debugger for DdbDebugger {
         }
     }
 
+    /// `db_console` of the kernel's `wskbd_debugger` (N7.9b4a).
+    fn console_enabled(&self) -> bool {
+        crate::kern::subr_prf::DB_CONSOLE.load(Ordering::Relaxed) != 0
+    }
+
     /// `db_resize(cols, rows)` of the kernel's `wsdisplay_cnattach` (N7.9b3).
     fn resize(&self, cols: i32, rows: i32) {
         crate::ddb::db_output::db_resize(cols, rows);

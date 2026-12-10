@@ -180,6 +180,11 @@
 //! - An audio key typed on the console keyboard before it attaches (polled through
 //!   `wskbd_cngetc`, no softc yet) is consumed with the cookie 0, where the C reads
 //!   `sc->sc_audiocookie` through the NULL `t_sc` (`wskbd.c:1820-1831`).
+//! - The compose LED (`WSKBD_LED_COMPOSE`, `MOD_COMPOSE`) is never lit, as in the C, whose
+//!   slip it is: a compose sequence or a dead accent starts with `update_modifier(id, 1, 0,
+//!   MOD_COMPOSE)`, the 1 being `WSCONS_EVENT_KEY_UP`, which clears the modifier, and ends
+//!   with the type 0, which clears it too (`wskbd.c:1850`, `:1857`, `:1883`). Kept: the LED
+//!   state is what `WSKBDIO_GETLEDS` shows userland.
 //! - `WSKBD_DEBUG`'s `DPRINTF`s and `DEBUG`'s key code range message are not carried; the
 //!   `DIAGNOSTIC` checks of `wskbdread` and `wskbd_deliver_event` are behind the
 //!   `diagnostic` feature.
@@ -195,16 +200,20 @@
 //!   driver hands [`wskbd_cnattach`]. `ioctl` answers `Ok(false)` for the C's -1 and takes
 //!   the kernel copy of the argument as bytes, without the `struct proc *` no driver reads;
 //!   `getc` returns its two out-parameters. `debugger`, which the C tests for NULL before
-//!   `db_enter()` behind `db_console`, is a defaulted method whose default is
-//!   `hal::cpu::trap::console_break()` (that same gate); a driver's own routine checks
-//!   `ddb.console` itself.
+//!   `db_enter()`, is a defaulted method whose default is
+//!   `hal::cpu::trap::console_break()`; [`wskbd_debugger`] tests `db_console`
+//!   (`hal::cpu::trap::db_console()`, the `Debugger` bridge's `console_enabled`) before
+//!   either, as the C does, so a driver's own routine needs no test of its own.
 //! - `struct wskbddev_attach_args` -> [`WsKbdArgs`], the bus's typed `Aux` (as
 //!   `WsDisplayArgs`): the keymap is a [`Mapdata`] value the attach copies, as the C's
 //!   `bcopy`.
 //! - `wssrcops` -> the [`WsSource`] trait on the softc; the mux holds the keyboard as a
 //!   counted handle ([`WsevsrcRef::of`]).
 //! - `struct wskbd_internal` -> [`WskbdInternal`], relaxed atomics (U67): the console's
-//!   `cngetc` translates through it without a lock, as the C barges in under the kernel lock.
+//!   `cngetc` translates through it without a lock, as the C barges in under the kernel lock,
+//!   and finds the console keyboard's display in [`CONSOLE_DISPDV`], a copy of its
+//!   `me_dispdv` kept beside the mux's locked links for that read (no lock on the console
+//!   path: a CPU the debugger stopped, or the panicking one, may hold the links' mutex).
 //!   `t_keymap` is the layouts in a `ReadMostly` slot and the layout in an atomic; `t_sc`,
 //!   the back pointer, is the softc the translation is given (the console's is the console
 //!   keyboard's softc, [`CONSOLE_DEVICE`]); `t_consops` is [`CONSOLE_OPS`], the one internal
@@ -216,7 +225,8 @@
 //!   polling, on the writer's CPU would spin on the claimed slot for ever), the old map freed
 //!   by its last handle after. The map and its length are one value: the C's two stores let
 //!   an interrupt read the new map with the old length. The console's slots
-//!   ([`CONSOLE_OPS`], [`CONSOLE_DEVICE`], the console's layouts) are written the same way.
+//!   ([`CONSOLE_OPS`], [`CONSOLE_DEVICE`], [`CONSOLE_DISPDV`], the console's layouts) are
+//!   written the same way.
 //! - The repeat state, the bell and key repeat data (the softc's and the defaults), the
 //!   LED state and the flags are relaxed atomics, written where the C writes them: the
 //!   keyboard's interrupt, the repeat timeout (not `TIMEOUT_MPSAFE`) and the ioctls run under
@@ -251,7 +261,8 @@
 //!   display's focus (wsdisplay's +1, N7.9b3); in event mode it reads the queue link (the
 //!   same mutex, +1) and takes the queue's mutex once, as the C. The links mutex is wsmux's
 //!   (N7.9b3): reading the links without it is a change of wsmux's shape, left for N12's
-//!   deferred list (reported with this slice). A replacement of a slot an interrupt reads
+//!   deferred list (reported with this slice). The console's polling (`wskbd_cngetc`)
+//!   reads [`CONSOLE_DISPDV`] instead (two atomics, no lock), as the C. A replacement of a slot an interrupt reads
 //!   ([`replace_hard`]: `WSKBDIO_SETMAP`, `_SETENCODING`, the attach, the detach, the
 //!   console's attach and detach) is +1 spl pair, none on a key's path.
 //!   `wskbd_pickfree` takes the unit table's lock once per unit where the C reads
@@ -775,6 +786,12 @@ static CONSOLE_INITTED: AtomicBool = AtomicBool::new(false);
 /// `wskbd_console_device`: the console keyboard's softc, its glue erased.
 static CONSOLE_DEVICE: ReadMostly<Option<AnyArc>> = ReadMostly::new(None);
 
+/// The console keyboard's display (`wskbd_console_device->sc_base.me_dispdv`), written
+/// where that is ([`wskbd_attach`], [`wskbd_set_console_display`]) and read by
+/// [`wskbd_cngetc`] without the mux's lock, as the C reads `sc_displaydv` bare: the console
+/// path takes no lock (U67), since a CPU stopped by the debugger may hold one.
+static CONSOLE_DISPDV: ReadMostly<Option<DevRef>> = ReadMostly::new(None);
+
 /// `wskbd_console_data`: the console's translation state.
 static CONSOLE_DATA: WskbdInternal = WskbdInternal::new();
 
@@ -820,9 +837,10 @@ pub trait WsKbdCons: Sync {
     }
     /// `bell`: ring the bell (pitch, period, volume).
     fn bell(&self, _pitch: u32, _period: u32, _volume: u32) {}
-    /// `debugger`, or `db_enter()` where the C's is NULL, behind `db_console`: the default
-    /// is `hal::cpu::trap::console_break()`, which tests `ddb.console`; a driver's own routine
-    /// tests it too.
+    /// `debugger`, called only once `db_console` allowed it ([`wskbd_debugger`], the C's
+    /// test before the routine). The default, `db_enter()` where the C's is NULL, is
+    /// `hal::cpu::trap::console_break()`: `db_enter()` marked as no IPI's, its own
+    /// `ddb.console` test the same gate again. A driver's own routine tests nothing.
     fn debugger(&self) {
         hal::cpu::trap::console_break();
     }
@@ -1047,9 +1065,11 @@ fn wskbd_attach<G: ProcGlue>(parent: Option<&DevRef>, dev: &DevRef, ap: &WsKbdAr
         drop(replace_hard(&CONSOLE_DEVICE, Some(dev.softc().clone())));
         printf(format_args!(": console keyboard"));
         wsdisplay_set_console_kbd::<G>(&WsevsrcRef::of(&arc)); // sets sc_displaydv
-        if let Some(d) = sc.sc_base.dispdv() {
+        let dispdv = sc.sc_base.dispdv();
+        if let Some(d) = &dispdv {
             printf(format_args!(", using {}", d.xname()));
         }
+        drop(replace_hard(&CONSOLE_DISPDV, dispdv));
     }
 
     // Ignore mux for console; it always goes to the console mux.
@@ -1106,6 +1126,7 @@ pub fn wskbd_cndetach() {
     wsdisplay_unset_cons_kbd();
 
     drop(replace_hard(&CONSOLE_DEVICE, None));
+    drop(replace_hard(&CONSOLE_DISPDV, None));
     CONSOLE_INITTED.store(false, Ordering::Release);
 }
 
@@ -1793,6 +1814,7 @@ pub fn wskbd_set_console_display<G: ProcGlue>(
 ) -> Option<WsevsrcRef<G>> {
     let arc = console_device::<G>()?;
     drop(arc.sc_base.set_dispdv(Some(displaydv.clone())));
+    drop(replace_hard(&CONSOLE_DISPDV, Some(displaydv.clone())));
     let src = WsevsrcRef::of(&arc);
     let _ = wsmux_attach_sc(Some(me), src.clone());
     Some(src)
@@ -1884,7 +1906,7 @@ pub fn wskbd_cngetc<G: ProcGlue>(_dev: Dev) -> i32 {
             };
             let (type_, data) = ops.getc();
             let sc = console_device::<G>();
-            let dispdv = sc.as_ref().and_then(|s| s.sc_base.dispdv());
+            let dispdv = sc.as_ref().and_then(|_| CONSOLE_DISPDV.read().clone());
             let num = wskbd_translate(sc.as_deref(), dispdv.as_ref(), &CONSOLE_DATA, type_, data);
             CNGETC_NUM.store(i32::try_from(num).unwrap_or(0), Ordering::Relaxed);
             CNGETC_POS.store(0, Ordering::Relaxed);
@@ -2326,12 +2348,19 @@ pub fn wskbd_translate<G: ProcGlue>(
 }
 
 /// `wskbd_debugger`: the console keyboard's debugger key: its driver's routine, or
-/// `db_enter()`, behind `db_console` ([`WsKbdCons::debugger`]).
+/// `db_enter()`, when `db_console` (`ddb.console`) allows it ([`WsKbdCons::debugger`]).
 fn wskbd_debugger<G: ProcGlue>(sc: &WskbdSoftc<G>) {
-    if !sc.isconsole.load(Ordering::Relaxed) {
+    wskbd_debugger_gated(sc, hal::cpu::trap::db_console());
+}
+
+/// [`wskbd_debugger`] with `db_console` read: nothing unless the keyboard is the console's
+/// and `db_console` is set, the C's one test before either way into the debugger.
+fn wskbd_debugger_gated<G: ProcGlue>(sc: &WskbdSoftc<G>, db_console: bool) {
+    if !sc.isconsole.load(Ordering::Relaxed) || !db_console {
         return;
     }
-    match *CONSOLE_OPS.read() {
+    let ops = *CONSOLE_OPS.read();
+    match ops {
         Some(ops) => ops.debugger(),
         None => hal::cpu::trap::console_break(),
     }
@@ -2488,6 +2517,7 @@ impl<G: ProcGlue> DriverOps for WskbdDriver<G> {
 #[cfg(any(test, feature = "doubles"))]
 pub fn wskbd_test_reset() {
     core::mem::forget(CONSOLE_DEVICE.replace(None));
+    core::mem::forget(CONSOLE_DISPDV.replace(None));
     let _ = CONSOLE_OPS.replace(None);
     let _ = CONSOLE_DATA.keydesc.replace(&[]);
     CONSOLE_DATA.layout.store(KB_NONE, Ordering::Relaxed);
@@ -2527,13 +2557,16 @@ mod tests {
     use crate::dev::autoconf::tests::row_loc;
     use crate::dev::device::{DV_TTY, Device, FSTATE_NOTFOUND};
     use crate::dev::pv::virtio::test_node;
+    use crate::dev::wscons::wsdisplay::tests::Fixture;
+    use crate::dev::wscons::wsdisplay::wsdisplay_getactivescreen;
     use crate::dev::wscons::wskbdutil::tests::mapdata;
     use crate::dev::wscons::wsmux::wsmux_create;
     use crate::file::event::tests::Kg;
     use crate::testutil::{self, USER_BASE};
     use sysdefs::dev::wscons::ksym::{
         KB_APPLE, KB_DE, KB_HU, KB_NODEAD, KB_PT, KB_US, KS_1, KS_A, KS_B, KS_Cmd_KbdReset,
-        KS_KP_1, KS_KP_End, KS_Return, KS_a, KS_b, KS_eacute, KS_exclam, KS_f1,
+        KS_Cmd_Screen1, KS_KP_1, KS_KP_End, KS_Return, KS_a, KS_b, KS_eacute, KS_exclam, KS_f1,
+        KS_f2,
     };
 
     type Sc = WskbdSoftc<Kg>;
@@ -3224,6 +3257,7 @@ mod tests {
         keys: Mutex<VecDeque<(u32, i32)>>,
         polling: AtomicBool,
         bells: Mutex<Vec<(u32, u32, u32)>>,
+        debuggers: AtomicUsize,
     }
 
     impl WsKbdCons for FakeCons {
@@ -3243,12 +3277,16 @@ mod tests {
         fn bell(&self, pitch: u32, period: u32, volume: u32) {
             self.bells.lock().unwrap().push((pitch, period, volume));
         }
+        fn debugger(&self) {
+            self.debuggers.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     static CONS: FakeCons = FakeCons {
         keys: Mutex::new(VecDeque::new()),
         polling: AtomicBool::new(false),
         bells: Mutex::new(Vec::new()),
+        debuggers: AtomicUsize::new(0),
     };
 
     /// The console keyboard's globals, one test at a time.
@@ -3341,6 +3379,64 @@ mod tests {
         sc.translating.store(false, Ordering::Relaxed);
         assert_eq!(wskbd_cngetc::<Kg>(0), 0);
         sc.translating.store(true, Ordering::Relaxed);
+
+        // No console display yet: none for the polling either. Once the console display
+        // names it, the polling's own copy names that display too (read without the
+        // mux's links mutex).
+        assert!(sc.sc_base.dispdv().is_none());
+        assert!(CONSOLE_DISPDV.read().is_none());
+        let disp = test_node(row, "wsdisplay9");
+        let mux = wsmux_create::<Kg>(b"kbdmux", 0).unwrap();
+        assert!(wskbd_set_console_display::<Kg>(&disp, mux).is_some());
+        assert!(sc.sc_base.dispdv().is_some_and(|d| MArc::ptr_eq(&d, &disp)));
+        assert!(
+            CONSOLE_DISPDV
+                .read()
+                .as_ref()
+                .is_some_and(|d| MArc::ptr_eq(d, &disp))
+        );
+        CONS.keys
+            .lock()
+            .unwrap()
+            .extend([(WSCONS_EVENT_KEY_DOWN, A)]);
+        assert_eq!(wskbd_cngetc::<Kg>(0), i32::from(b'A'));
+        wsmux_detach_sc(&WsevsrcRef::of(&sc));
+        wskbd_cndetach();
+        assert!(
+            CONSOLE_DISPDV.read().is_none(),
+            "forgotten with the console"
+        );
+        wskbd_test_reset();
+    }
+
+    #[test]
+    fn the_debugger_key_waits_for_ddb_console() {
+        let _g = console();
+        wskbd_cnattach::<Kg>(&CONS, mapdata(KB_US));
+        let k = keyboard(KB_US);
+        let sc = &*k.sc;
+        sc.isconsole.store(true, Ordering::Relaxed);
+        let calls = || CONS.debuggers.load(Ordering::Relaxed);
+        let before = calls();
+
+        // The host tests register no debugger: `db_console` is the C's without `DDB`.
+        assert!(!hal::cpu::trap::db_console());
+        wskbd_debugger(sc);
+        assert_eq!(
+            calls(),
+            before,
+            "ddb.console=0: the driver's routine is not called"
+        );
+        wskbd_debugger_gated(sc, false);
+        assert_eq!(calls(), before);
+        wskbd_debugger_gated(sc, true);
+        assert_eq!(calls(), before + 1, "ddb.console=1: the driver's routine");
+
+        // Not the console keyboard: never, whatever `db_console` says.
+        sc.isconsole.store(false, Ordering::Relaxed);
+        wskbd_debugger_gated(sc, true);
+        assert_eq!(calls(), before + 1);
+        wskbd_cndetach();
         wskbd_test_reset();
     }
 
@@ -3396,6 +3492,39 @@ mod tests {
         ));
         // A screen switch without a display: not consumed.
         assert!(!internal_command(sc, None, &mut t, KS_Cmd_Screen0, KS_f1));
+
+        // With a display (wsdisplay15, two screens): `KS_Cmd_KbdReset` passes the display's
+        // commands too and is not consumed (the arm64 preprocessing of wskbd.c:1634-1650),
+        // where a screen switch is.
+        let f = Fixture::new(15, 2);
+        let mut xname = [0u8; 16];
+        xname[..11].copy_from_slice(b"wsdisplay15");
+        let did = Ident {
+            class: DV_TTY,
+            unit: 15,
+            xname: &xname,
+            row: k.dev.row(),
+            parent: None,
+        };
+        let disp = Device::new(&did, 0, MArc::erase(f.sc.clone()));
+        assert!(wsdisplay_softc::<Kg>(&disp).is_some());
+        let mut t = WSCONS_EVENT_KEY_DOWN;
+        assert!(!internal_command(
+            sc,
+            Some(&disp),
+            &mut t,
+            KS_Cmd_KbdReset,
+            KS_voidSymbol
+        ));
+        assert_eq!(wsdisplay_getactivescreen(&*f.sc), 0, "no switch");
+        assert!(internal_command(
+            sc,
+            Some(&disp),
+            &mut t,
+            KS_Cmd_Screen1,
+            KS_f2
+        ));
+        assert_eq!(wsdisplay_getactivescreen(&*f.sc), 1, "the display is there");
         // A release is never a command.
         let mut t = WSCONS_EVENT_KEY_UP;
         assert!(!internal_command(
