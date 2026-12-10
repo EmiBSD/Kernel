@@ -2554,13 +2554,16 @@ fn bpf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     }
 }
 /// The link layers' rows (N6.3c2, decision 43): Ethernet's input and output and the
-/// loopback's round trip, each through the interface's driver as the stack reaches it.
-const ETHER_ROWS: [&str; 5] = [
+/// loopback's round trip, each through the interface's driver as the stack reaches it; (N7.8d)
+/// vlan(4)'s input and transmit over the Ethernet rows' interface as their parent.
+const ETHER_ROWS: [&str; 7] = [
     "ether.input",
     "ether.output.hdrcmplt",
     "ether.output.unspec",
     "lo.output.input",
     "ether.output.inet",
+    "vlan.input",
+    "vlan.tx",
 ];
 
 /// The Ethernet rows' driver: its output, input and rtrequest are the defaults (the link
@@ -2748,6 +2751,152 @@ fn ether_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
             t.elapsed()
         });
         report(ETHER_ROWS[3], r);
+    }
+
+    if wanted(ETHER_ROWS[5]) || wanted(ETHER_ROWS[6]) {
+        vlan_rows(ifp, d, &mut ns, wanted, report);
+    }
+}
+
+/// vlan(4)'s rows: `vlan0` at tag 5 over the Ethernet rows' interface `ifp0` (driver `d0`),
+/// configured and brought up through `if_ioctl` as `ifconfig vlan0 vnetid 5 parent bnche0
+/// up` would. `vlan.input` is a tagged frame through the parent's `ether_input` to the
+/// vlan's input list (`vlan_input`, the tag's chain, the strip, `if_vinput`); `vlan.tx` is a
+/// frame through the vlan's `enqueue` to the parent's send queue (`vlan_enqueue`,
+/// `vlan_transmit`, the software tag's `vlan_inject`, `if_enqueue`). Each op writes the
+/// frame's header back (18 or 12 bytes) for the next one.
+fn vlan_rows(
+    ifp0: &'static kernel::net::if_var::Ifnet,
+    d0: &'static dyn kernel::net::if_var::NetDriver,
+    ns: &mut kernel::net::if_var::Netstack,
+    wanted: &dyn Fn(&str) -> bool,
+    report: &dyn Fn(&str, (f64, f64, f64)),
+) {
+    use kernel::net::if_::{IFNETLIST, if_ioctl};
+    use kernel::net::if_var::Cloner;
+    use kernel::net::if_vlan::VLAN_CLONER;
+    use kernel::net::ifq::ifq_dequeue;
+    use kernel::net::mbuf::ml_dequeue;
+    use sysdefs::net::ethertypes::{ETHERTYPE_IP, ETHERTYPE_VLAN};
+    use sysdefs::net::if_::{IFCAP_VLAN_MTU, IFF_UP, IFNAMSIZ, IfParent, Ifreq};
+    use sysdefs::net::sockio::{SIOCSIFFLAGS, SIOCSIFPARENT, SIOCSVNETID};
+
+    const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+    const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc];
+    const TAG: u16 = 5;
+
+    /// A request `T` named `name`, as `ifioctl` hands it to the driver.
+    fn named<T: sysdefs::base::pod::AbiPod>(name: &[u8; IFNAMSIZ]) -> T {
+        let mut r: T = hal::user::zeroed();
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut r))[..IFNAMSIZ].copy_from_slice(name);
+        r
+    }
+
+    // The parent carries a full-sized tagged frame (the vlan keeps the parent's MTU).
+    ifp0.if_capabilities
+        .set(ifp0.if_capabilities.get() | IFCAP_VLAN_MTU);
+    hal::sync::klock::kernel_lock();
+    let made = VLAN_CLONER.create(0);
+    hal::sync::klock::kernel_unlock();
+    if made.is_err() {
+        eprintln!("net: no vlan0");
+        std::process::exit(1);
+    }
+    let vifp = need(
+        IFNETLIST
+            .iter()
+            .find(|i| i.if_xname.get()[..6] == *b"vlan0\0"),
+        "vlan0 listed",
+    );
+    let vd = need(vifp.if_driver.get().copied(), "vlan0's driver");
+    let ioctl = |cmd: u64, data: &mut [u8]| {
+        hal::sync::klock::kernel_lock();
+        hal::sync::netlock::lock();
+        let r = if_ioctl(vifp, cmd, data);
+        hal::sync::netlock::unlock();
+        hal::sync::klock::kernel_unlock();
+        if let Err(e) = r {
+            eprintln!("net: vlan0 refused the request {cmd:#x}: {e:?}");
+            std::process::exit(1);
+        }
+    };
+    let name = vifp.if_xname.get();
+    let mut vnetid: Ifreq = named(&name);
+    vnetid.set_ifr_vnetid(i64::from(TAG));
+    ioctl(
+        SIOCSVNETID,
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut vnetid)),
+    );
+    let mut parent: IfParent = named(&name);
+    parent.ifp_parent[..6].copy_from_slice(b"bnche0");
+    ioctl(
+        SIOCSIFPARENT,
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut parent)),
+    );
+    // `ifioctl`'s SIOCSIFFLAGS sets the flag, then asks the driver.
+    vifp.if_flags.set(vifp.if_flags.get() | IFF_UP);
+    let mut flags: Ifreq = named(&name);
+    ioctl(
+        SIOCSIFFLAGS,
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut flags)),
+    );
+
+    if wanted(ETHER_ROWS[5]) {
+        // An IPv4 frame to us at tag 5, 64 bytes; the vlan's untagged frame on the input list.
+        let mut hdr = [0u8; 18];
+        hdr[..6].copy_from_slice(&OURS);
+        hdr[6..12].copy_from_slice(&PEER);
+        hdr[12..14].copy_from_slice(&ETHERTYPE_VLAN.to_be_bytes());
+        hdr[14..16].copy_from_slice(&TAG.to_be_bytes());
+        hdr[16..18].copy_from_slice(&ETHERTYPE_IP.to_be_bytes());
+        let mut m = Some(lead_packet(2, 64));
+        if let Some(p) = m.as_mut() {
+            let data = need(p.data_mut(), "a writable mbuf");
+            data[..18].copy_from_slice(&hdr);
+            data[18] = 0x45;
+        }
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let p = need(m.take(), "the frame");
+                d0.input(ifp0, black_box(p), Some(&mut *ns));
+                let mut q = need(ml_dequeue(&mut ns.ns_input), "the vlan's frame");
+                unadj(&q, 4);
+                need(q.data_mut(), "a writable mbuf")[..18].copy_from_slice(&hdr);
+                m = Some(q);
+            }
+            t.elapsed()
+        });
+        report(ETHER_ROWS[5], r);
+    }
+
+    if wanted(ETHER_ROWS[6]) {
+        // A 60-byte IPv4 frame with room for the tag; the parent's tagged frame on its send
+        // queue, its addresses moved back over the tag.
+        let mut m = Some(lead_packet(32, 60));
+        if let Some(p) = m.as_mut() {
+            let data = need(p.data_mut(), "a writable mbuf");
+            data[..6].copy_from_slice(&PEER);
+            data[6..12].copy_from_slice(&OURS);
+            data[12..14].copy_from_slice(&ETHERTYPE_IP.to_be_bytes());
+            data[14] = 0x45;
+        }
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let p = need(m.take(), "the frame");
+                if vd.enqueue(vifp, black_box(p)).is_err() {
+                    eprintln!("net: vlan_enqueue refused the frame");
+                    std::process::exit(1);
+                }
+                let mut q = need(ifq_dequeue(ifp0.if_snd()), "the tagged frame");
+                need(q.data_mut(), "a writable mbuf").copy_within(0..12, 4);
+                m_adj(&q, 4);
+                m = Some(q);
+            }
+            t.elapsed()
+        });
+        report(ETHER_ROWS[6], r);
     }
 }
 
