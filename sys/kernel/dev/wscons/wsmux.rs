@@ -153,10 +153,8 @@
 //! - `sc_p` (open proc), which the C never reads, is not carried.
 //! - Every entry point is generic over the glue ([`ProcGlue`]), as `pluart`'s (scaffolding,
 //!   N8, `docs/SCAFFOLDING.md`).
-//! - `WSMUXIO_ADD_DEVICE` of a keyboard or a mouse calls wskbd's and wsmouse's
-//!   `*_add_mux`, which are the kernel's from N7.9b4 (wsmouse's from N7.9b4b); until then
-//!   the keyboard's here answers as the C's does with no such device attached (`ENXIO`): no
-//!   kernel keyboard exists yet (scaffolding, paid by N7.9b4, `docs/SCAFFOLDING.md`).
+//! - `WSMUXIO_ADD_DEVICE` of a keyboard or a mouse calls wskbd's [`wskbd_add_mux`]
+//!   (N7.9b4a) or wsmouse's [`wsmouse_add_mux`] (N7.9b4b).
 //! - `WSMUXIO_INJECTEVENT` puts its event through the queue's guard ([`Wseventvar::lock`],
 //!   `WsRing::push`), where the C writes `ws_q[ws_put]` under `ws_mtx` by hand.
 //! - Cost against the C: an open, a close, a read and an ioctl take the links' mutex once
@@ -193,6 +191,7 @@ use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 use crate::assert::kpanic;
 use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::wscons::wsevent::{Wseventvar, wsevent_kqfilter};
+use crate::dev::wscons::wskbd::wskbd_add_mux;
 use crate::dev::wscons::wsmouse::wsmouse_add_mux;
 use crate::file::event::Knote;
 use crate::file::uio::UioMove;
@@ -908,13 +907,6 @@ pub fn wsmuxkqfilter<G: ProcGlue>(dev: Dev, kn: &Knote<G>) -> Result<(), Errno> 
     wsevent_kqfilter(&evar, kn)
 }
 
-/// `wskbd_add_mux`: add keyboard `unit` as a child to `muxsc`. No keyboard is the
-/// kernel's before N7.9b4, which replaces this with wskbd's own: until then the answer is
-/// the C's with no `wskbd` attached (`unit >= wskbd_cd.cd_ndevs`).
-fn wskbd_add_mux<G: ProcGlue>(_unit: i32, _muxsc: &'static WsmuxSoftc<G>) -> Result<(), Errno> {
-    Err(Errno::ENXIO)
-}
-
 /// `wsmux_add_mux`: add mux `unit` as a child to `muxsc`.
 pub fn wsmux_add_mux<G: ProcGlue>(unit: i32, muxsc: &'static WsmuxSoftc<G>) -> Result<(), Errno> {
     let sc = wsmux_getmux::<G>(unit).ok_or(Errno::ENXIO)?;
@@ -1203,7 +1195,7 @@ mod tests {
     //
     // The table is the process's and the tests run in parallel, so each test uses mux
     // numbers of its own (2 to 29 here; 0 and 1 are `/dev/wsmouse`'s and `/dev/wskbd`'s,
-    // 30 and 31 are never made).
+    // 30 is never made, 31 is wskbd's tests' (N7.9b4a)).
 
     use std::sync::Mutex;
 

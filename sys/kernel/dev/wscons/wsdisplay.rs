@@ -221,8 +221,6 @@
 //!   switched on and off: only wskbd sets them, always the same three.
 //! - `wsdisplay_cnattach` keeps up to four console configurations (a later display taking
 //!   the console over); a fifth call prints and keeps the fourth.
-//! - wskbd moves at N7.9b4: until then [`wskbd_set_console_display`] names no keyboard and
-//!   `wskbd_pickfree` finds none free (docs/SCAFFOLDING.md).
 //!
 //! ## Redesign
 //! - `struct wsdisplay_accessops` with its `accesscookie` -> the [`WsDisplay`] trait, the
@@ -342,6 +340,7 @@ use crate::dev::wscons::wsemul::{
     WSSCREEN_WSCOLORS, WsEmulCookie, WsEmulHost, WsEmulOps, WsEmulState, WsEmulator,
     WsemulResetops, WsscreenDescr, wsemul_getname, wsemul_pick,
 };
+use crate::dev::wscons::wskbd::{wskbd_pickfree, wskbd_set_console_display};
 use crate::dev::wscons::wsmux::{
     WsevsrcRef, WsmuxSoftc, wsmux_attach_sc, wsmux_create, wsmux_do_displayioctl, wsmux_do_ioctl,
     wsmux_getmux, wsmux_set_display,
@@ -1841,7 +1840,7 @@ fn wsdisplay_attach<G: ProcGlue>(parent: Option<&DevRef>, dev: &DevRef, ap: &WsD
         }
 
         if let Some(kme) = wskbd_set_console_display::<G>(dev, mux) {
-            printf(format_args!(", using {kme}"));
+            printf(format_args!(", using {}", kme.evsrc().xname()));
         }
 
         let _ = sc.with_slot(|d| d.focus = Some(0));
@@ -2606,7 +2605,7 @@ fn wsdisplay_cfg_ioctl<G: ProcGlue>(
             if cmd == WSMUXIO_ADD_DEVICE {
                 let mut d = arg::<WsmuxDevice>(data)?;
                 if d.idx == -1 && d.type_ == WSMUX_KBD {
-                    d.idx = wskbd_pickfree();
+                    d.idx = wskbd_pickfree::<G>();
                     ret(data, &d)?;
                 }
             }
@@ -3732,22 +3731,6 @@ pub fn wsdisplay_brightness_cycle<G: ProcGlue>(sc: Option<&WsdisplaySoftc<G>>) {
     } else {
         wsdisplay_brightness_step(sc, 1);
     }
-}
-
-/// `wskbd_set_console_display`: the console keyboard joins the console display's mux, and
-/// its name is printed after the display's. wskbd moves at N7.9b4; until then no keyboard
-/// is the kernel's, and none joins (docs/SCAFFOLDING.md).
-fn wskbd_set_console_display<G: ProcGlue>(
-    _dev: &DevRef,
-    _mux: &'static WsmuxSoftc<G>,
-) -> Option<&'static str> {
-    None
-}
-
-/// `wskbd_pickfree`: the first keyboard of no mux. wskbd moves at N7.9b4; until then no
-/// keyboard is the kernel's: none is free, the C's -1 (docs/SCAFFOLDING.md).
-fn wskbd_pickfree() -> i32 {
-    -1
 }
 
 /// `IS_ALPHANUM(c)` (`wsmoused.h`).

@@ -25,7 +25,11 @@ Four tiers. Every change lands with the tier it belongs to.
    devices' lists unlinked and the per-CPU slots freed, the watchdog's driver and timeout
    forgotten), called by their own modules' test setups; `sensors_test_reset` keeps the
    `sensors` task queue (`SENSORS_TASKQ`, set once): a queue's threads and its pool item are
-   the process's for every test, and no test frees what a later one's tasks run on; (N6.7a1)
+   the process's for every test, and no test frees what a later one's tasks run on;
+   (N7.9b4a) the kernel's `wskbd_test_reset` (`kernel::dev::wscons::wskbd`: the console
+   keyboard's routines, layouts and translation state, `wskbd_cngetc`'s position and the
+   bell and key repeat defaults; the console keyboard's handle and its display's forgotten,
+   not dropped), called by wskbd's console tests under their own lock; (N6.7a1)
    `softnet_test_install` (`kernel::net::if_`, called by every fixture below that has
    interfaces) also forgets the work an earlier test left on the softnets
    (`kernel::base::task::taskq_test_forget`): the nfs tests' `lo0` left its input task and its

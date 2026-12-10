@@ -77,10 +77,12 @@ paid_by = "N9"
 # C without DDB). N7.3c: console_break, a console driver's BREAK (`if (db_console)
 # db_enter()`, the kernel's pluart(4)), default nothing.
 # N7.9b3: resize (db_resize, the kernel's wsdisplay_cnattach), default nothing.
+# N7.9b4a: console_enabled (db_console, the gate of the kernel's wskbd_debugger before a
+# driver's routine or console_break), default false (the C without DDB).
 # hal::cpu::trap::Debugger
 [[bridge]]
 trait = "Debugger"
-for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs"]
+for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs"]
 paid_by = "N9"
 
 # bsd: the console drivers still in bsd, as entries of the kernel's console table
@@ -784,3 +786,14 @@ paid_by = "N9"
 trait = "KernelFault"
 for = ["sys/hal/arch/arm64/trap.rs"]
 paid_by = "N9"
+
+# wskbd(4)'s volume keys into audio(4) (wskbd.c's NAUDIO > 0 path): audio_kbdcontrol_enable's
+# read and wskbd_set_mixervolume_dev(cookie, dir, out), both bsd's dev/audio.rs
+# (sys/bsd/dev/audio.rs:500, :2670), whose adapter registers it at the flip (N7.9b5); until
+# then it is unregistered and the kernel's wskbd, uncalled, consumes an audio key and changes
+# nothing. Paid when audio(4) moves into the kernel (N7.12a).
+# kernel::dev::wscons::wskbd::WsKbdAudio
+[[bridge]]
+trait = "WsKbdAudio"
+for = ["sys/kernel/dev/wscons/wskbd.rs"]
+paid_by = "N7"
