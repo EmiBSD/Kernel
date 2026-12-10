@@ -193,7 +193,7 @@
 //!   most the request), then copies up to [`WSEVENT_CHUNK`] events (384 bytes, on its stack)
 //!   out of the ring under the mutex, advances the get index, leaves the mutex, `uiomove`s
 //!   the copy, and repeats until that count is moved: no byte is copied out of a slot a
-//!   writer can reach. Readers are serialised (`reading` in the ring, the waiters on their
+//!   writer can reach. Readers are serialised (`read` in the ring, the waiters on their
 //!   own channel), so a second read cannot take events from the middle of the first one's
 //!   run: the flag is set where the C advances `ws_get` and cleared in the hold that takes
 //!   the run's last chunk (or, after a fault, in one more hold). A read that does not fault returns the same events in the same order
@@ -253,6 +253,17 @@ pub const WSEVENT_CHUNK: usize = 16;
 /// `M_DEVBUF`, the ring's `malloc(9)` type.
 const M_DEVBUF: i32 = 2;
 
+/// Whether a read is taking its run of events out of the ring (the readers' serialisation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadState {
+    /// No read is.
+    Idle,
+    /// One is.
+    Busy,
+    /// One is, and another sleeps until it ends.
+    BusyWanted,
+}
+
 /// The `[m]` members of `struct wseventvar`: the ring and its indices, under `ws_mtx`.
 pub struct WsRing {
     /// `ws_q`: circular buffer (queue) of events, `WSEVENT_QSIZE` long; `None` while closed.
@@ -265,10 +276,8 @@ pub struct WsRing {
     wanted: bool,
     /// `ws_async`: send `SIGIO` on input ready.
     async_: bool,
-    /// A read is taking its run of events out of the ring (the readers' serialisation).
-    reading: bool,
-    /// A reader sleeps until `reading` clears.
-    read_wanted: bool,
+    /// A read is taking its run of events out of the ring, and whether another waits.
+    read: ReadState,
 }
 
 impl WsRing {
@@ -280,8 +289,7 @@ impl WsRing {
             put: 0,
             wanted: false,
             async_: false,
-            reading: false,
-            read_wanted: false,
+            read: ReadState::Idle,
         }
     }
 
@@ -478,12 +486,12 @@ impl<G: ProcGlue> Wseventvar<G> {
         let mut g = self.lock();
 
         loop {
-            if g.reading {
+            if g.read != ReadState::Idle {
                 // Another read is taking its run: wait for it to end.
                 if flags & IO_NDELAY != 0 {
                     return Err(Errno::EWOULDBLOCK);
                 }
-                g.read_wanted = true;
+                g.read = ReadState::BusyWanted;
                 g.g.sleep(self.read_chan(), PWSEVENT | PCATCH, "wsevent_read")?;
             } else if g.is_empty() {
                 if flags & IO_NDELAY != 0 {
@@ -498,7 +506,7 @@ impl<G: ProcGlue> Wseventvar<G> {
 
         // What the C moves: the events in the ring now, at most the request.
         let mut left = (g.len() as usize).min(n);
-        g.reading = true;
+        g.read = ReadState::Busy;
         let mut chunk = [zeroed::<WsconsEvent>(); WSEVENT_CHUNK];
         loop {
             let want = left.min(WSEVENT_CHUNK);
@@ -534,9 +542,7 @@ impl<G: ProcGlue> Wseventvar<G> {
 
     /// A read's run is out of the ring: the next read may take one.
     fn end_read(&self, g: &mut WsGuard<'_>) {
-        g.reading = false;
-        if g.read_wanted {
-            g.read_wanted = false;
+        if core::mem::replace(&mut g.read, ReadState::Idle) == ReadState::BusyWanted {
             wakeup(self.read_chan());
         }
     }
@@ -909,7 +915,7 @@ mod tests {
         ev.wsevent_read(&mut r, IO_NDELAY).unwrap();
         assert_eq!(r.values(), (1..=40).collect::<Vec<_>>());
         assert_eq!(r.nested_got, Some(Err(Errno::EWOULDBLOCK)));
-        assert!(!ev.lock().reading);
+        assert_eq!(ev.lock().read, ReadState::Idle);
         assert_eq!(read(&ev, 8).unwrap(), (100..105).collect::<Vec<_>>());
 
         // A fault before the run's last chunk: the run ends there, and the next read starts.
@@ -917,7 +923,7 @@ mod tests {
         let mut r = Reader::new(40 * EV);
         r.fail_at = Some(1);
         assert_eq!(ev.wsevent_read(&mut r, IO_NDELAY), Err(Errno::EFAULT));
-        assert!(!ev.lock().reading);
+        assert_eq!(ev.lock().read, ReadState::Idle);
         assert_eq!(read(&ev, 40).unwrap(), (17..=40).collect::<Vec<_>>());
         ev.wsevent_fini();
     }
