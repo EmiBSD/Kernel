@@ -23366,3 +23366,8 @@ rust = "sys/kernel/dev/ofw/ofw_clock.rs"
 crate = "kernel"
 reason = "N7.3e, the user's decision of 2026-11-29 (\"portar aqui\"): ofw_clock.c, which LZ never ported, written here from the C, the whole file: the clock and reset controllers' registries (struct clock_device and struct reset_device as ClockDevice and ResetDevice, their functions Option<fn> over the controller's counted AnyArc cookie, leaked once into a hal::ds::list::List, LIST_INSERT_HEAD/LIST_FOREACH order and cost), clock_get_frequency*, clock_set_frequency*, clock_set_parent_cells, clock_enable*/clock_disable* (and ofw_clock.h's _all inlines), clock_set_assigned, reset_assert*/reset_deassert*; the properties' cells read in place (Cells) with an O(1) cursor; fixed: a zero clock-div and a fixed-factor cycle answer 0 (CLOCK_DEPTH), no walk reads past its property; read by pluart_fdt and arm64's cpu_clockspeed (hw.cpuspeed); 0 unsafe"
 upstream = ["sys/dev/ofw/ofw_clock.c", "sys/dev/ofw/ofw_clock.h"]
+
+[[extra]]
+rust = "sys/lib/sysdefs/net/if_vlan_var.rs"
+reason = "N7.8d, the user's decision of 2026-11-29 (\"aqui\"): <net/if_vlan_var.h>, which LZ never ported, written here from the C: struct vlanreq (SIOCSETVLAN/SIOCGETVLAN's ifr_data, an abi_pod with its size 18 and vlr_tag's offset asserted) and the VLANCTL_* tags; the header's kernel part (vlan_input, vlan_inject) is kernel::net::if_vlan's"
+upstream = ["sys/net/if_vlan_var.h"]
