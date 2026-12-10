@@ -889,7 +889,7 @@ pub(crate) fn check(root: &Path) -> Result<()> {
                 .ok()
                 .map(PinObject::Blob)
         };
-        let reader: &dyn Fn(&str) -> Option<PinObject> = &read;
+        let reader: PinReader<'_> = &read;
         let (e, w, lic) =
             upstream_extra(x, &src, short(&openbsd), openbsd_present.then_some(reader));
         errors.extend(e);
@@ -1321,6 +1321,9 @@ enum PinObject {
     Other(String),
 }
 
+/// The clone at the pin, read by path ([`PinObject`]; `None`: nothing at that path).
+type PinReader<'a> = &'a dyn Fn(&str) -> Option<PinObject>;
+
 /// An `[[extra]]` with `upstream`: its errors, its warnings and its zone's licence policy.
 /// `read` is the clone at the pin, `None` without the clone: nothing can then be compared
 /// (a warning), and the zone gets a port's policy, so the C's notices the file carries are
@@ -1329,7 +1332,7 @@ fn upstream_extra(
     x: &Extra,
     src: &str,
     pin12: &str,
-    read: Option<&dyn Fn(&str) -> Option<PinObject>>,
+    read: Option<PinReader<'_>>,
 ) -> (Vec<String>, Vec<String>, crate::layout::Licenses) {
     match read {
         Some(read) => {
@@ -1358,7 +1361,7 @@ fn upstream_errors(
     x: &Extra,
     src: &str,
     pin12: &str,
-    read: &dyn Fn(&str) -> Option<PinObject>,
+    read: PinReader<'_>,
 ) -> (Vec<String>, crate::layout::Licenses) {
     use crate::layout::Licenses;
 
