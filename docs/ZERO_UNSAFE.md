@@ -643,7 +643,10 @@ adds an operation the C's switch lacks.
 | `struct cfattach`, `cdevsw`/`bdevsw`, the driver side of `ifnet` | `sys/device.h`, `sys/conf.h` | `Driver`, `Bus`, `NetDevice`, `BlockDevice`, `CharDevice`, `Console` | N7.2 | decision 45; the driver side of `ifnet` (`if_qstart`, `if_ioctl`) is `NetDriver::{qstart, ioctl}` and `ifm_change_cb`/`ifm_stat_cb` `MediaCallbacks`, whose first hardware implementer is vio(4)'s core (N7.3b); vlan(4) is the third native `NetDriver` (after lo(4) and vio(4)) and, with svlan(4), the second native `Cloner` (after lo(4); N7.8d, `kernel::net::if_vlan`); `NetDevice` is still N7.6's. Not traits, with the reason: a timeout's function and argument (`Timeout::set_shared` with a counted handle, as `softintr_hand`'s row) |
 | `struct virtio_ops` (19 entries: `kick` .. `intr_establish`) with the softc members a child sets through its parent (`sc_child`, `sc_ipl`, `sc_driver_features`, `sc_vqs`/`sc_nvqs`, `sc_dmat`) | `dev/pv/virtiovar.h` | `kernel::dev::pv::virtio::VirtioTransport`, received as a value (`VirtioArgs::transport`); `bsd`'s implementation over the legacy transports (`dev/pv/virtio_native.rs`, a `bridges.toml` row) until a transport is the kernel's; `intr_establish` with its first caller (vio, N7.3b) | N7.3a | done, with `bsd`'s implementation; `intr_establish` done at N7.3b (a vector's handler and argument are data, `VecWork`: the C has three handlers and no table; `bsd`'s vector records run it, `virtio_mmio`'s default answers `ENXIO`); the native transports at N7.3d |
 | `vq_done` (per queue) and `sc_config_change`, the child's callbacks in its parent's softc | `dev/pv/virtiovar.h` | `kernel::dev::pv::virtio::VirtioChild` of the child's state, handed to the transport as a `ChildRef` | N7.3a | done; vio's since N7.3b (`kernel::dev::pv::if_vio`); `bsd`'s legacy children keep the C's two pointers until they move (N7.4c, N7.9c) |
-| `wsdisplay_accessops`, `wsdisplay_emulops`, `wskbd_accessops`, `wsmouse_accessops` | `dev/wscons/*var.h` | `WsDisplay`, `WsEmul`, `WsKbd`, `WsMouse` | N7.3 | to name |
+| `wsdisplay_accessops`, `wskbd_accessops`, `wsmouse_accessops` | `dev/wscons/*var.h` | `WsDisplay`, `WsKbd`, `WsMouse` | N7.3 | to name |
+| `wsdisplay_emulops` (the screen's drawing entries, with its cookie) | `dev/wscons/wsdisplayvar.h` | `kernel::dev::wscons::wsemul::WsEmulOps` (0.11's `WsEmul`, renamed: U72), implemented by the screen and passed to each emulator call as a `&dyn WsEmulOps`, never stored; `crippled()` answers what the C reads as a drawing entry being NULL (`wsemul_dumb.c:93`) | N7.9b2 | done (the emulators' side; the displays implement it as they move, N7.9a/c) |
+| `struct wsemul_ops` (`cnattach`, `attach`, `output`, `translate`, `detach`, `reset`) and its cookie | `dev/wscons/wsemulvar.h` | `WsEmulator` (the emulation: `name`, `cnattach`, `attach`) and `WsEmulState` (the cookie's `output`, `translate`, `detach`, `reset`), the cookie the enum `WsEmulCookie` (the console's static state or a screen's `MBox`); `kernel::dev::wscons::wsemul` | N7.9b2 | done (uncalled until N7.9b5) |
+| `wsdisplay_emulbell`, `wsdisplay_emulinput` (the emulator's calls back into wsdisplay) | `dev/wscons/wsdisplayvar.h` | `WsEmulHost` (`bell`, `input`), passed per call beside the emulops | N7.9b2 | done (wsdisplay implements it at N7.9b5) |
 | `struct audio_hw_if` | `dev/audio_if.h` | `AudioHw` | N7.7 | to name |
 | `struct scsi_adapter` | `scsi/scsiconf.h` | `ScsiAdapter` | N7.6 | to name |
 | `struct mii_phy_funcs` | `dev/mii/miivar.h` | `MiiPhy` | N7.7 | to name |
@@ -768,8 +771,11 @@ pub trait LinkLayer: Sync {     // if_output / if_ll_output: ether, loop, wg, ..
 // N7, the fine roles under decision 45's four: one trait per accessops/hw_if, the C's entries one to one.
 pub trait WsDisplay: Sync { fn ioctl; fn mmap; fn alloc_screen; fn free_screen; fn show_screen; fn load_font;
     fn list_font; fn scrollback; fn getchar; fn burn_screen; fn pollc; fn enter_ddb; }
-pub trait WsEmul: Sync { fn cursor; fn mapchar; fn putchar; fn copycols; fn erasecols; fn copyrows; fn eraserows;
-    fn pack_attr; fn unpack_attr; }
+pub trait WsEmulOps: Sync { fn cursor; fn mapchar; fn putchar; fn copycols; fn erasecols; fn copyrows; fn eraserows;
+    fn pack_attr; fn unpack_attr; fn crippled; }   // 0.11's WsEmul (U72), passed per call, never stored
+pub trait WsEmulHost: Sync { fn bell; fn input(&self, data: &[u8]); }   // wsdisplay_emulbell, wsdisplay_emulinput
+pub trait WsEmulator: Sync { fn name; fn cnattach; fn attach; }   // struct wsemul_ops's first half; the cookie WsEmulCookie
+pub trait WsEmulState: Sync { fn output; fn translate; fn detach; fn reset; }   // the cookie's half: dumb, vt100
 pub trait WsKbd: Sync { fn enable; fn set_leds; fn ioctl; }
 pub trait WsMouse: Sync { fn enable; fn disable; fn ioctl; }
 pub trait AudioHw: Sync { fn open; fn close; fn set_params; fn round_blocksize; fn commit_settings; fn init_output;

@@ -53,6 +53,19 @@
 //!   section, `check`).
 //! - `mbufmap.cycle`: an `MbufMap` loaded with a cluster for the device, synced and unloaded
 //!   (`kernel::dev::bus_dma`).
+//!
+//! wscons's rows (N7.9b2, U73; console output is not on decision 43's list), the "before" of
+//! each the same loop over `bsd`'s copy, run by `bsd`'s `#[ignore]`d twins in
+//! `sys/bsd/dev/wscons/testutil.rs` (`legacy_wscons_*`: `bsd`'s emulator and queue are
+//! reached only through `unsafe` entry points, which a `forbid(unsafe_code)` bench target
+//! cannot call):
+//! - `wscons.vt100_output_4k`: 4,096 bytes of text (lines of 78 characters and `CR LF`)
+//!   through `output` of a vt100 screen of 25 x 80 whose emulops only count their calls
+//!   (`NullScreen`): the parser, the character sets, the wrap and the jump scroll, the
+//!   emulator's own cost per character.
+//! - `wscons.event_put_read`: 16 events put one at a time under the queue's mutex, as a
+//!   driver's `ws_put`, then one `wsevent_read` of 16 events into a buffer
+//!   (`kernel::dev::wscons::wsevent`).
 
 #![forbid(unsafe_code)]
 
@@ -75,7 +88,14 @@ use kernel::dev::pv::virtio::{
     ChildRef, FakeTransport, Features, VirtioChild, VirtioTransport, Virtqueue, test_node,
 };
 use kernel::dev::pv::virtioreg::{VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC};
+use kernel::dev::wscons::wsemul::{WsEmulOps, WsEmulator, WsscreenDescr};
+use kernel::dev::wscons::wsemul_vt100::WSEMUL_VT100_OPS;
+use kernel::dev::wscons::wsevent::Wseventvar;
+use kernel::file::uio::UioMove;
 use kernel::testutil;
+use sysdefs::base::errno::Errno;
+use sysdefs::dev::wscons::io::WsconsEvent;
+use sysdefs::file::stat::Timespec;
 
 /// The calls of a primitive per timed call.
 const PRIM: usize = 1000;
@@ -323,6 +343,115 @@ fn vio_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     }
 }
 
+/// A display whose emulops only count their calls (`wscons.vt100_output_4k`).
+struct NullScreen {
+    calls: std::sync::atomic::AtomicU64,
+}
+
+impl NullScreen {
+    /// One emulop call counted (a relaxed load and store, no read-modify-write: the
+    /// legacy twin's `+= 1`).
+    fn count(&self) -> Result<(), Errno> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.calls.store(self.calls.load(Relaxed) + 1, Relaxed);
+        Ok(())
+    }
+}
+
+impl WsEmulOps for NullScreen {
+    fn cursor(&self, _on: bool, _row: i32, _col: i32) -> Result<(), Errno> {
+        self.count()
+    }
+    fn mapchar(&self, c: i32) -> (u32, i32) {
+        (c as u32, 5)
+    }
+    fn putchar(&self, _row: i32, _col: i32, _uc: u32, _attr: u32) -> Result<(), Errno> {
+        self.count()
+    }
+    fn copycols(&self, _row: i32, _src: i32, _dst: i32, _n: i32) -> Result<(), Errno> {
+        self.count()
+    }
+    fn erasecols(&self, _row: i32, _col: i32, _n: i32, _attr: u32) -> Result<(), Errno> {
+        self.count()
+    }
+    fn copyrows(&self, _src: i32, _dst: i32, _n: i32) -> Result<(), Errno> {
+        self.count()
+    }
+    fn eraserows(&self, _row: i32, _n: i32, _attr: u32) -> Result<(), Errno> {
+        self.count()
+    }
+    fn pack_attr(&self, fg: i32, bg: i32, flags: i32) -> Result<u32, Errno> {
+        Ok(((fg as u32 & 0xff) << 24) | ((bg as u32 & 0xff) << 16) | (flags as u32 & 0xffff))
+    }
+    fn unpack_attr(&self, attr: u32) -> (i32, i32, i32) {
+        ((attr >> 24) as i32, ((attr >> 16) & 0xff) as i32, 0)
+    }
+}
+
+/// The 4,096 bytes of `wscons.vt100_output_4k` (and of its legacy twin): lines of 78
+/// printable characters ending in `CR LF`, cut at 4,096.
+fn console_text() -> Vec<u8> {
+    let body = b"the quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJKLMNOPQRSTUV";
+    let mut v = Vec::with_capacity(4096);
+    let mut line = 0u32;
+    while v.len() < 4096 {
+        let head = std::format!("{line:04}: ");
+        v.extend_from_slice(head.as_bytes());
+        v.extend_from_slice(&body[..78 - head.len()]);
+        v.extend_from_slice(b"\r\n");
+        line += 1;
+    }
+    v.truncate(4096);
+    v
+}
+
+// The glue of `wscons.event_put_read`'s queue: the kernel's test glue, no member of bsd's.
+kernel::test_file_glue!(BenchFiles, BenchGlue);
+kernel::test_proc_glue!(BenchGlue, BenchFiles);
+
+/// The events of one `wscons.event_put_read` op.
+const EVENTS: usize = 16;
+
+/// A `UIO_SYSSPACE`-like read sink of `EVENTS` events.
+struct Sink {
+    buf: [u8; EVENTS * size_of::<WsconsEvent>()],
+    pos: usize,
+}
+
+impl UioMove for Sink {
+    fn resid(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+    fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
+        let n = buf.len().min(self.resid());
+        self.buf[self.pos..self.pos + n].copy_from_slice(&buf[..n]);
+        self.pos += n;
+        Ok(())
+    }
+    fn nonblock(&self) -> bool {
+        false
+    }
+    fn is_write(&self) -> bool {
+        false
+    }
+    fn set_resid(&mut self, resid: usize) {
+        self.pos = self.buf.len().saturating_sub(resid);
+    }
+}
+
+/// One `wscons.event_put_read` op on the open queue `ev`.
+fn event_put_read(ev: &Wseventvar<BenchGlue>, sink: &mut Sink) {
+    for v in 0..EVENTS as i32 {
+        black_box(ev.lock().push(WsconsEvent {
+            type_: 2,
+            value: v,
+            time: Timespec::default(),
+        }));
+    }
+    sink.pos = 0;
+    black_box(ev.wsevent_read(sink, 0).is_ok());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
@@ -368,7 +497,29 @@ fn main() {
     let cref = ChildRef::of(&child, &node);
     let lock = Mutexed::new(IPL_NET, 0u64);
 
-    let benches: [(&str, &dyn Fn()); 4] = [
+    let scr = NullScreen {
+        calls: std::sync::atomic::AtomicU64::new(0),
+    };
+    let descr = WsscreenDescr {
+        name: [0; _],
+        ncols: 80,
+        nrows: 25,
+        fontwidth: 8,
+        fontheight: 16,
+        capabilities: 0,
+    };
+    let vt = WSEMUL_VT100_OPS
+        .attach(false, Some(&descr), &scr, 0, 0, 0)
+        .expect("a vt100 screen");
+    let text = console_text();
+    let ev = MArc::new(M_DEVBUF, M_NOWAIT, Wseventvar::<BenchGlue>::new()).expect("a queue");
+    ev.wsevent_init().expect("an open queue");
+    let sink = RefCell::new(Sink {
+        buf: [0; EVENTS * size_of::<WsconsEvent>()],
+        pos: 0,
+    });
+
+    let benches: [(&str, &dyn Fn()); 6] = [
         ("virtq.cycle1", &|| cycle(&t, &mut one.borrow_mut(), &seg)),
         ("virtq.cycle3-indirect", &|| {
             cycle(&t, &mut three.borrow_mut(), &segs3);
@@ -378,6 +529,12 @@ fn main() {
         }),
         ("virtio.state-lock", &|| {
             *lock.lock() += 1;
+        }),
+        ("wscons.vt100_output_4k", &|| {
+            black_box(vt.output(&scr, None, &text, false));
+        }),
+        ("wscons.event_put_read", &|| {
+            event_put_read(&ev, &mut sink.borrow_mut());
         }),
     ];
 
