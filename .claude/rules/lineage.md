@@ -80,8 +80,9 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   holds `unsafe` and the milestone that removes it (`item`, a `fn`, `static`, ... of the
   file; `paid_by`, an `N` row of `docs/ROADMAP.md`). `lz check` verifies the list: every
   `unsafe` of the file's code (tests apart) is covered by a listed item (the `fn` or `static`
-  it sits in, the `unsafe fn` it introduces, or an `unsafe { .. }` block that names the
-  item), every listed item is defined in the file and still covers one, and `paid_by` is a
+  it sits in, the `unsafe fn` it introduces, the `type` alias or the `struct`/`union`/`enum`
+  body that holds an `unsafe fn(..)` pointer type, the type an `unsafe impl Trait for Name`
+  names, or an `unsafe { .. }` block that names the item; N7.9b5), every listed item is defined in the file and still covers one, and `paid_by` is a
   ROADMAP row. The row is refused outside `bsd`, on a module that is not `redesigned` and on
   a `forbid` one. It moves no budget: the counts are `unsafe-report`'s as before, and the
   listed items stay `bsd`'s legacy until their milestone.

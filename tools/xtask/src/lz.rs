@@ -1474,12 +1474,48 @@ fn roadmap_milestones(roadmap: &str) -> HashSet<String> {
 }
 
 /// The name of the innermost `fn` whose signature or body holds token `i`, or of the
-/// `static`/`const` whose declaration does (`None` outside both).
+/// `static`/`const` whose declaration does, of the `type` alias whose definition does (an
+/// `unsafe fn(..)` pointer type), of the `struct`/`union`/`enum` whose body does (a field of
+/// such a type), or of the type an `unsafe impl Trait for Name` names (`None` outside all).
 fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
     use crate::unsafereport::matching;
     let mut best: Option<(usize, String)> = None;
     for (p, t) in toks.iter().enumerate().take(i + 3) {
         let Tok::Ident(kw) = t else { continue };
+        // `unsafe impl [<..>] Trait for Name [<..>] { .. }`: the item is `Name`, the span the
+        // `unsafe` keyword to the block's end (or the `;` of an empty one).
+        if kw == "impl" && p > 0 && toks[p - 1] == Tok::Ident("unsafe".into()) {
+            let mut k = p + 1;
+            let mut name = None;
+            let mut end = None;
+            while k < toks.len() {
+                match &toks[k] {
+                    Tok::Ident(f) if f == "for" => {
+                        if let Some(Tok::Ident(n)) = toks.get(k + 1) {
+                            name = Some(n.clone());
+                        }
+                    }
+                    Tok::Punct('{') => {
+                        end = matching(toks, k);
+                        break;
+                    }
+                    Tok::Punct(';') => {
+                        end = Some(k);
+                        break;
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            if let (Some(name), Some(end)) = (name, end)
+                && p - 1 <= i
+                && i <= end
+                && best.as_ref().is_none_or(|(b, _)| p > *b)
+            {
+                best = Some((p, name));
+            }
+            continue;
+        }
         let Some(Tok::Ident(name)) = toks.get(p + 1) else {
             continue;
         };
@@ -1512,6 +1548,32 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
                 .iter()
                 .position(|t| *t == Tok::Punct(';'))
                 .map(|d| p + d),
+            // `type Name = ..;` (an alias; an associated `type Name;` spans nothing unsafe).
+            "type" => toks[p..]
+                .iter()
+                .position(|t| *t == Tok::Punct(';'))
+                .map(|d| p + d),
+            // `struct Name { .. }`, `struct Name(..);`, `union`, `enum`: the body, after any
+            // generics (`<..>` holds no bracket these bodies open).
+            "struct" | "union" | "enum" => {
+                let mut k = p + 2;
+                let mut end = None;
+                while k < toks.len() {
+                    match toks[k] {
+                        Tok::Punct('{' | '(') => {
+                            end = matching(toks, k);
+                            break;
+                        }
+                        Tok::Punct(';') => {
+                            end = Some(k);
+                            break;
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                end
+            }
             _ => None,
         };
         // `unsafe fn name`: the keyword sits right before the item it introduces.
@@ -3064,6 +3126,56 @@ mod tests {
             1
         );
         assert_eq!(unsafe_left_errors(m, true, &lexed, &milestones).len(), 1);
+    }
+
+    /// U34's items also cover an `unsafe fn` pointer type in a `type` alias or a struct's
+    /// field, and an `unsafe impl Trait for Name` (by `Name`); nothing else is let through.
+    #[test]
+    fn unsafe_left_covers_aliases_fields_and_unsafe_impls() {
+        #[derive(Deserialize)]
+        struct L {
+            module: Vec<Module>,
+        }
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/dev/x/legacy.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "CursorFn", paid_by = "N7" },
+                { item = "Ops", paid_by = "N7" },
+                { item = "Descr", paid_by = "N7" },
+                { item = "Tuple", paid_by = "N7" },
+            ]
+        "#,
+        )
+        .unwrap();
+        let milestones = roadmap_milestones("| **N7 Devices** | x |\n");
+        let src = "
+            pub type CursorFn = unsafe fn(c: *mut u8, on: i32) -> i32;
+            pub struct Ops {
+                pub cursor: Option<CursorFn>,
+                pub detach: unsafe fn(*mut u8),
+            }
+            pub struct Descr<T> { pub p: *const T }
+            // SAFETY: x
+            unsafe impl<T> Send for Descr<T> {}
+            pub struct Tuple(pub unsafe fn());
+        ";
+        let lexed = crate::unsafereport::lex_pos(src);
+        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
+        assert!(e.is_empty(), "{e:?}");
+        // An `unsafe impl` for a type no item lists is not covered.
+        let more =
+            format!("{src}\npub struct Other;\n// SAFETY: x\nunsafe impl Sync for Other {{}}\n");
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&more),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
     }
 
     #[test]
