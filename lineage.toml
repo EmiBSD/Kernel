@@ -21684,6 +21684,26 @@ native = ["input_sync"]
 kind = "renamed"
 
 [[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::HwGuard"
+native = ["wsmouse_set_hw", "wsmouse_get_hw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::HwGuard::Target"
+native = ["wsmouse_get_hw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::HwGuard::deref"
+native = ["wsmouse_get_hw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::HwGuard::deref_mut"
+native = ["wsmouse_set_hw"]
+kind = "merged"
+
+[[module.fn]]
 lz = "sys/dev/wscons/wsmousevar.rs::WsmouseIoctlFn"
 native = ["WsMouse"]
 kind = "merged"

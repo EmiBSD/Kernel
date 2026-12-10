@@ -67,12 +67,13 @@
 //!   again are a cycle: [`wstpad_cleanup`] gives the `Tpad` back and [`wstpad_stop`],
 //!   called with the input's lock left, deletes the timeout, waits out a handler that is
 //!   running (it takes that lock) and drops the handle, where the C's `wstpad_cleanup`
-//!   deleted the timeout and freed the block.
+//!   deleted the timeout and freed the block (the Deviations: a handler running then).
 //! - [`wstpad_tap_timeout`] writes its two events as one frame under one guard of the
 //!   queue's ring (`EvqAccess`'s `WsBatch`), published whole or not at all, and wakes the
-//!   readers after the guard is left; the C reads `ws_put` under `ws_mtx`, writes, and
-//!   stores it back under a second hold. One input lock and one ring guard per timeout,
-//!   against the C's `spltty` and two holds of `ws_mtx`.
+//!   readers after the input's lock is left (`wsmouse.rs`'s lock order: no wakeup under
+//!   the input's mutex), with the queue's handle cloned under it; the C reads `ws_put`
+//!   under `ws_mtx`, writes, and stores it back under a second hold. One input lock and one
+//!   ring guard per timeout, against the C's `spltty` and two holds of `ws_mtx`.
 //! - `timespecadd` and `timespecsub` are `TimespecExt`'s `add` and `sub`.
 //! - Generic over the glue (`G: ProcGlue`) where it names the softc and its queue
 //!   ([`wstpad_alloc`], [`wstpad_tap_timeout`]), as `wsmouse.rs` is.
@@ -107,6 +108,15 @@
 //!   scroll delta saturates; the position bookkeeping (`inv - val`, a touch's deltas and
 //!   coordinates, the edges' sums, the contact counts) wraps, as the C's machines do. Inside
 //!   the range where the C is defined every result is the C's.
+//! - [`wstpad_stop`] waits out a tap timeout that is running (`timeout_del_barrier`) before
+//!   the state and the timeout are freed. The C's `wstpad_cleanup` frees them after a plain
+//!   `timeout_del` (`wstpad.c:1736`), while the handler may be running on another CPU: a
+//!   use after free.
+//! - When a driver calls `wsmouse_mt_init` again with another slot count after the
+//!   configuration, a touch that follows an MT slot follows the new array's slot of the
+//!   same index, or reads the origin ([`pos`]'s `NO_POSITION`) when that slot is gone: the
+//!   C's `tpad_touches[i].pos` then points into the freed slot array (`wstpad_init` set it,
+//!   `wsmouse_mt_init` frees and reallocates `mt.slots`), a use after free.
 
 use core::pin::Pin;
 
@@ -606,11 +616,22 @@ const MATCH_INTERVAL: Timespec = Timespec::new(0, MATCHINTERVAL_MS * 1_000_000);
 /// `stop_interval`.
 const STOP_INTERVAL: Timespec = Timespec::new(0, STOPINTERVAL_MS * 1_000_000);
 
-/// `t->pos`: the position a touch follows.
+/// The position of a touch whose slot is gone: the origin, still.
+const NO_POSITION: Position = Position {
+    x: 0,
+    y: 0,
+    dx: 0,
+    dy: 0,
+    acc_dx: 0,
+    acc_dy: 0,
+};
+
+/// `t->pos`: the position a touch follows; [`NO_POSITION`] for a slot that a later
+/// `wsmouse_mt_init` with fewer slots took away (the Deviations).
 pub fn pos<'a>(input: &'a WsmouseInput, t: &TpadTouch) -> &'a Position {
     match t.pos {
         TouchPos::Motion => &input.motion.pos,
-        TouchPos::Slot(i) => &input.mt.slots()[i].pos,
+        TouchPos::Slot(i) => input.mt.slots().get(i).map_or(&NO_POSITION, |s| &s.pos),
     }
 }
 
@@ -1313,6 +1334,8 @@ pub fn wstpad_tap_timeout<G: ProcGlue>(arg: &AnyArc) {
         tp.tap.button = 0;
         tp.tap.state = TAP_DETECT;
     }
+    // The queue to wake once the input's lock is left (`wsmouse.rs`'s lock order).
+    let mut wake = None;
     if ev != 0 {
         let published = {
             let mut ring = evar.lock();
@@ -1333,12 +1356,16 @@ pub fn wstpad_tap_timeout<G: ProcGlue>(arg: &AnyArc) {
             ok
         };
         if published {
-            evar.wsevent_wakeup();
+            wake = Some(evar.clone());
         } else {
             input.sbtn.sync |= tp.tap.button;
         }
     }
     input.tp = Some(pad);
+    drop(cell);
+    if let Some(evar) = wake {
+        evar.wsevent_wakeup();
+    }
 }
 
 /// `wstpad_click`: suppress accidental pointer movements after a click on a clickpad.
@@ -2258,8 +2285,8 @@ mod tests {
     use super::*;
     use crate::dev::wscons::wsmouse::tests::{Mouse, drain, mouse};
     use crate::dev::wscons::wsmouse::{
-        WSMOUSEHW_TOUCHPAD, wsmouse_configure, wsmouse_get_hw, wsmouse_get_params,
-        wsmouse_input_cleanup, wsmouse_input_sync, wsmouse_mtstate, wsmouse_set_params,
+        WSMOUSEHW_TOUCHPAD, wsmouse_configure, wsmouse_get_params, wsmouse_input_cleanup,
+        wsmouse_input_sync, wsmouse_mtstate, wsmouse_set_hw, wsmouse_set_params,
         wsmouse_touch_frame,
     };
     use crate::dev::wscons::wsmouseinput::TPAD_COMPAT_MODE;
@@ -2290,15 +2317,14 @@ mod tests {
     /// fingers: left, right and middle button).
     fn pad_of(mt_slots: i32, contacts_max: i32, x_max: i32, y_max: i32) -> Mouse {
         let m = mouse();
-        {
-            let mut hw = wsmouse_get_hw::<Kg>(&m.dev);
+        wsmouse_set_hw::<Kg, _>(&m.dev, |hw| {
             hw.type_ = WSMOUSE_TYPE_TOUCHPAD as i32;
             hw.hw_type = WSMOUSEHW_TOUCHPAD;
             hw.x_max = x_max;
             hw.y_max = y_max;
             hw.mt_slots = mt_slots;
             hw.contacts_max = contacts_max;
-        }
+        });
         wsmouse_configure::<Kg>(&m.dev, None).unwrap();
         let taps = [
             param(WSMOUSECFG_TAP_ONE_BTNMAP, 1),
@@ -2702,13 +2728,12 @@ mod tests {
         let _g = setup();
         let m = mouse();
         let before = MArc::count(&m.sc);
-        {
-            let mut hw = wsmouse_get_hw::<Kg>(&m.dev);
+        wsmouse_set_hw::<Kg, _>(&m.dev, |hw| {
             hw.type_ = WSMOUSE_TYPE_TOUCHPAD as i32;
             hw.hw_type = WSMOUSEHW_TOUCHPAD;
             hw.x_max = 3000;
             hw.y_max = 2000;
-        }
+        });
         wsmouse_configure::<Kg>(&m.dev, None).unwrap();
         assert_eq!(MArc::count(&m.sc), before + 1, "the timeout's argument");
         wsmouse_set_params::<Kg>(&m.dev, &[param(WSMOUSECFG_TAP_ONE_BTNMAP, 1)]).unwrap();
@@ -2732,6 +2757,28 @@ mod tests {
             wstpad_get_param(&cell.input, WSMOUSECFG_TAP_MAXTIME),
             Err(Errno::EINVAL)
         );
+    }
+
+    /// A touch keeps following its slot's index when the slots are made again, and reads
+    /// the origin once that slot is gone (the C's pointer would dangle).
+    #[test]
+    fn a_touch_whose_slot_is_gone_reads_the_origin() {
+        let _g = setup();
+        let mut input = WsmouseInput::new([0; 16]);
+        input
+            .mt_init(2, false, crate::dev::wscons::wsmouse::mt_alloc(2, false))
+            .unwrap();
+        input.mtstate(1, 70, 80, 50);
+        let mut t = TpadTouch::new();
+        t.pos = TouchPos::Slot(1);
+        assert_eq!((pos(&input, &t).x, pos(&input, &t).y), (70, 80));
+
+        input
+            .mt_init(1, false, crate::dev::wscons::wsmouse::mt_alloc(1, false))
+            .unwrap();
+        assert_eq!(*pos(&input, &t), NO_POSITION);
+        t.pos = TouchPos::Motion;
+        assert_eq!(*pos(&input, &t), input.motion.pos);
     }
 
     /// The 64-bit arithmetic gives the C's results inside the range of `int`, and a
@@ -2829,8 +2876,7 @@ mod tests {
     fn extreme_surfaces_and_parameters_do_not_trap() {
         let _g = setup();
         let m = mouse();
-        {
-            let mut hw = wsmouse_get_hw::<Kg>(&m.dev);
+        wsmouse_set_hw::<Kg, _>(&m.dev, |hw| {
             hw.type_ = WSMOUSE_TYPE_TOUCHPAD as i32;
             hw.hw_type = WSMOUSEHW_CLICKPAD;
             hw.x_min = i32::MIN;
@@ -2840,7 +2886,7 @@ mod tests {
             hw.h_res = 20_000_000;
             hw.v_res = 2;
             hw.mt_slots = 2;
-        }
+        });
         wsmouse_configure::<Kg>(&m.dev, None).unwrap();
         with_tp(&m, |input, tp| {
             // width and height cut to INT_MAX, diag isqrt(UINT_MAX) = 65535.

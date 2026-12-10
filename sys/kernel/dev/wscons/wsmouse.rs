@@ -178,8 +178,10 @@
 //! then.
 //!
 //! ## Deviations
-//! - The kernel configuration is GENERIC's: `NWSMUX > 0` (the mux paths are compiled);
-//!   `wsmouseread`'s `DIAGNOSTIC` check is behind the `diagnostic` feature.
+//! - The kernel configuration is GENERIC's: `NWSMUX > 0` (the mux paths are compiled).
+//! - `wsmouseread` answers `EINVAL` for a mouse without a queue in every build; only its
+//!   message is behind the `diagnostic` feature. Without `DIAGNOSTIC` the C goes on to
+//!   `wsevent_read` with a NULL `me_evp` (`wsmouse.c:406`).
 //! - The entry points answer `ENXIO` for a minor without a mouse where the C indexes
 //!   `wsmouse_cd.cd_devs` unchecked (only `wsmouseopen` checks there).
 //! - Arithmetic on the values a device or a user gives (coordinates and their deltas, the
@@ -188,10 +190,13 @@
 //!   machines OpenBSD runs on). The coordinate bookkeeping (`set_x`, `set_y`, the
 //!   inversions, `WSMOUSE_REL_X`/`Y`) wraps as the C's machines do; the products that
 //!   scale a value (`scale`, the X/Y ratio of `wsmouse_configure`, the squared distances of
-//!   `wsmouse_mtframe` and its `tracking_maxdist`) are computed wide and saturated, the
-//!   distances at `INT_MAX / 2`, the bound under which `wsmouse_matching` is exact
-//!   (`wsmouse.c:1250`); `wsmouse_hysteresis` compares the magnitudes wide (`abs(INT_MIN)`,
-//!   `wsmouse.c:862`). In-range values give the C's results.
+//!   `wsmouse_mtframe` and its `tracking_maxdist`) are computed wide and saturated at
+//!   `INT_MAX`, so they differ from the C only where its `int` overflows (a squared
+//!   distance past `INT_MAX`, `wsmouse.c:1344`, `:1353`, `:1363`); `wsmouse_matching`'s
+//!   sums wrap as the C's do above its exact range (`INT_MAX / 2`, `wsmouse.c:1250`), and
+//!   no input of `0 ..= INT_MAX` makes it index out of bounds; `wsmouse_hysteresis`
+//!   compares the magnitudes wide (`abs(INT_MIN)`, `wsmouse.c:862`). Every value the C's
+//!   `int` holds gives the C's result.
 //! - `wsmouse_param_ioctl` copies the values out after the input's lock is left (the C
 //!   calls `copyout` at `spltty`, `wsmouse.c:473`): a copy to the user may fault and sleep,
 //!   which a mutex may not.
@@ -228,10 +233,18 @@
 //! - `wsmouse_input_sync`'s and `wstpad_tap_timeout`'s frame is written under one guard of
 //!   the queue's ring ([`WsBatch`](crate::dev::wscons::wsevent::WsBatch)); the C takes `ws_mtx` to read `ws_put`, once per event
 //!   to read `ws_get`, and once to publish. A full ring drops the frame as the C's.
+//! - Lock order: the input's mutex (`IPL_TTY`), then the queue's ring mutex inside it, and
+//!   nothing else. The readers' wakeup (`wsevent_wakeup`: `selwakeup`, the knotes, and
+//!   `pgsigio`, which takes the kernel lock) runs after the input's lock is left
+//!   (`sync_and_wake`, the end of `wstpad_tap_timeout`), with a counted handle of the queue
+//!   cloned under it: the C wakes at `spltty` with no mutex held (`wsmouse.c:1197`,
+//!   `wstpad.c:948`), and a kernel lock taken under the input's mutex would deadlock
+//!   against a holder of the kernel lock that reports or fires the tap timeout.
 //! - The cost against the C: a report (`wsmouse_buttons`, ..) takes the input's lock once
 //!   where the C's driver is already at `spltty`; a sync takes it once and the ring's guard
 //!   once (the C: `ws_mtx` 2 + n times for n events), then `wsevent_wakeup`'s two as the
-//!   C's. `wsmouse_input_frame` and `wsmouse_touch_frame` take the input's lock once for
+//!   C's; a published frame also counts the queue's handle in and out (one atomic pair, no
+//!   lock) to wake it with the input's lock left. `wsmouse_input_frame` and `wsmouse_touch_frame` take the input's lock once for
 //!   what the C's macros do in three or four calls. `wsmouse_configure` and
 //!   `wsmouse_mt_init` take it twice (a look, then the install), at attach time.
 //! - `sc_refcnt` and `sc_dying` are atomics (the read and ioctl paths count themselves in
@@ -242,12 +255,14 @@
 //!   is [`wsmouse_is_mt_code`].
 //! - `wsmouse_mt_init`'s and `wsmouse_configure`'s -1 are `Err(EINVAL)`;
 //!   `wsmouse_set_mode` returns `false` for the C's -1 (an unknown mode). `wsmouse_mtframe`
-//!   takes the points as a slice. `wsmouse_get_hw` returns a guard of the input's lock.
+//!   takes the points as a slice. `wsmouse_get_hw` returns a copy of the hardware
+//!   description, and a driver fills it with [`wsmouse_set_hw`], a closure run under the
+//!   input's lock: the C's pointer, kept by its drivers across `wsmouse_configure`, would
+//!   be a guard of that lock held into the configuration and the driver's own code.
 
 use alloc::boxed::Box;
 use core::any::Any;
 use core::marker::PhantomData;
-use core::ops::{Deref, DerefMut};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -375,9 +390,6 @@ pub const fn wsmouse_is_mt_code(code: Wsmouseval) -> bool {
     code >= WSMOUSE_MT_REL_X && code <= WSMOUSE_MT_PRESSURE
 }
 
-/// The bound under which `wsmouse_matching` is exact: its inputs are `0 ..= INT_MAX / 2`.
-const MATCHING_MAX: i64 = (i32::MAX / 2) as i64;
-
 /// `struct mtpoint`: a point of a multitouch frame (`wsmouse_mtframe`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mtpoint {
@@ -466,6 +478,44 @@ pub struct ConfigMem {
     pub tp: Option<Tpad>,
 }
 
+/// What a configuration of the input as it stands will allocate (read under the lock).
+#[derive(Clone, Copy)]
+pub struct ConfigNeeds {
+    /// The slots `wsmouse_mt_init` will make: their number and tracking.
+    mt: Option<(i32, bool)>,
+    /// Whether `wstpad_init` will make the touchpad state.
+    tp: bool,
+}
+
+impl ConfigNeeds {
+    /// The needs of `input`'s configuration.
+    pub fn of(input: &WsmouseInput) -> Self {
+        let mut needs = ConfigNeeds {
+            mt: None,
+            tp: false,
+        };
+        if input.flags & CONFIGURED == 0 {
+            let tracking = input.hw.flags & WSMOUSEHW_MT_TRACKING != 0;
+            if !input.mt_unchanged(input.hw.mt_slots, tracking) {
+                needs.mt = Some((input.hw.mt_slots, tracking));
+            }
+            needs.tp = is_touchpad(input) && input.tp.is_none();
+        }
+        needs
+    }
+
+    /// The memory, made with no lock held; the touchpad's tap timeout calls back with the
+    /// softc `me`.
+    pub fn alloc<G: ProcGlue>(self, me: &AnyArc) -> ConfigMem {
+        ConfigMem {
+            mt: self
+                .mt
+                .map(|(n, tracking)| mt_alloc(n, tracking).unwrap_or_default()),
+            tp: if self.tp { wstpad_alloc::<G>(me) } else { None },
+        }
+    }
+}
+
 /// `sc_input` with the queue it goes to (the C's `input->evar`, which points at
 /// `sc_base.me_evp`), under one lock.
 pub struct InputCell<G: ProcGlue> {
@@ -545,22 +595,12 @@ impl<G: ProcGlue> WsmouseSoftc<G> {
     }
 }
 
-/// The `struct wsmousehw *` of [`wsmouse_get_hw`]: the hardware description inside the
-/// input, while the input's lock is held.
-pub struct HwGuard<'a, G: ProcGlue>(MutexedGuard<'a, InputCell<G>>);
+/// `wsmouse_cd` with `wsmouse_ca`: the driver.
+pub struct WsmouseDriver<G: ProcGlue>(PhantomData<fn() -> G>);
 
-impl<G: ProcGlue> Deref for HwGuard<'_, G> {
-    type Target = Wsmousehw;
-
-    fn deref(&self) -> &Wsmousehw {
-        &self.0.input.hw
-    }
-}
-
-impl<G: ProcGlue> DerefMut for HwGuard<'_, G> {
-    fn deref_mut(&mut self) -> &mut Wsmousehw {
-        &mut self.0.input.hw
-    }
+impl<G: ProcGlue> WsmouseDriver<G> {
+    /// The driver, for the configuration table.
+    pub const THIS: Self = Self(PhantomData);
 }
 
 /// `wsmouse_cd`'s `cd_devs`: the attached mice, as autoconf keeps them.
@@ -575,14 +615,6 @@ pub trait WsMouse: Send + Sync {
     fn ioctl(&self, cmd: u64, data: &mut [u8], flag: i32) -> Result<bool, Errno>;
     /// `disable`.
     fn disable(&self);
-}
-
-/// `wsmouse_cd` with `wsmouse_ca`: the driver.
-pub struct WsmouseDriver<G: ProcGlue>(PhantomData<fn() -> G>);
-
-impl<G: ProcGlue> WsmouseDriver<G> {
-    /// The driver, for the configuration table.
-    pub const THIS: Self = Self(PhantomData);
 }
 
 /// `(struct wsmouse_softc *)dev`: the mouse behind its node, `None` for another driver's
@@ -1581,10 +1613,21 @@ fn clear_sync_flags(input: &mut WsmouseInput) {
 
 /// `wsmouse_input_sync`: synchronize (generate wscons events).
 pub fn wsmouse_input_sync<G: ProcGlue>(dev: &DevRef) {
-    let mut cell = sc_of::<G>(dev).input();
+    sync_and_wake(sc_of::<G>(dev).input());
+}
+
+/// The sync of a report under `cell`'s lock, then the readers woken with the lock left:
+/// `wsevent_wakeup` signals the queue's owner (`pgsigio` takes the kernel lock), which must
+/// never nest inside the input's mutex (the lock order of the module's Redesign).
+fn sync_and_wake<G: ProcGlue>(mut cell: MutexedGuard<'_, InputCell<G>>) {
     let (input, evar) = cell.split();
-    if let Some(evar) = evar {
-        input_sync(input, evar);
+    let Some(evar) = evar else {
+        return;
+    };
+    if input_sync(input, evar) {
+        let evar = evar.clone();
+        drop(cell);
+        evar.wsevent_wakeup();
     }
 }
 
@@ -1599,12 +1642,9 @@ pub fn wsmouse_input_frame<G: ProcGlue>(
     dw: i32,
 ) {
     let mut cell = sc_of::<G>(dev).input();
-    let (input, evar) = cell.split();
-    input.buttons(btns);
-    input.motion(dx, dy, dz, dw);
-    if let Some(evar) = evar {
-        input_sync(input, evar);
-    }
+    cell.input.buttons(btns);
+    cell.input.motion(dx, dy, dz, dw);
+    sync_and_wake(cell);
 }
 
 /// `WSMOUSE_TOUCH(sc_wsmousedev, btns, x, y, pressure, contacts)`: process standard
@@ -1618,19 +1658,16 @@ pub fn wsmouse_touch_frame<G: ProcGlue>(
     contacts: i32,
 ) {
     let mut cell = sc_of::<G>(dev).input();
-    let (input, evar) = cell.split();
-    input.buttons(btns);
-    input.position(x, y);
-    input.touch(pressure, contacts);
-    if let Some(evar) = evar {
-        input_sync(input, evar);
-    }
+    cell.input.buttons(btns);
+    cell.input.position(x, y);
+    cell.input.touch(pressure, contacts);
+    sync_and_wake(cell);
 }
 
 /// The body of `wsmouse_input_sync`, the input's lock held: the frame is written under one
-/// guard of `evar`'s ring and published at its end; the readers are woken after the guard
-/// is left.
-pub fn input_sync<G: ProcGlue>(input: &mut WsmouseInput, evar: &Wseventvar<G>) {
+/// guard of `evar`'s ring and published at its end. `true` when a frame was published: the
+/// caller wakes the readers once the input's lock is left ([`sync_and_wake`]).
+pub fn input_sync<G: ProcGlue>(input: &mut WsmouseInput, evar: &Wseventvar<G>) -> bool {
     let mut ring = evar.lock();
     let mut evq = EvqAccess {
         batch: ring.batch(),
@@ -1701,15 +1738,13 @@ pub fn input_sync<G: ProcGlue>(input: &mut WsmouseInput, evar: &Wseventvar<G>) {
         batch.commit();
     }
     drop(ring);
-    if published {
-        evar.wsevent_wakeup();
-    }
 
     if result == EVQ_RESULT_OVERFLOW {
         input.flags |= RESYNC;
     } else {
         clear_sync_flags(input);
     }
+    published
 }
 
 /// `wsmouse_id_to_slot`: assign or look up a slot number for a tracking ID (id); -1 when
@@ -1753,6 +1788,11 @@ impl WsmouseInput {
 ///
 /// Wrong results because of overflows will not occur with input values in the range of 0
 /// to INT_MAX / 2 inclusive.
+///
+/// Above that range the sums wrap as the C's do, and the result is the C's. No input makes
+/// it index out of bounds or loop: every index it follows is structural (a row is visited
+/// once per column, an unassigned row always exists while `m >= n`, and the path back
+/// follows columns added earlier), whatever the values compare as.
 ///
 /// The function applies the Dinic-Kronrod algorithm. It is not modern or popular, but it
 /// seems to be a good choice for small matrices at least. The original form of the
@@ -1860,14 +1900,12 @@ impl WsmouseInput {
         let Some((slots, buf)) = mt.tracking() else {
             return;
         };
-        // The squared distances, wide, cut at the bound of the matching (the module's
-        // Deviations).
+        // The squared distances, wide, saturated only past `INT_MAX`, where the C's `int`
+        // overflows (the module's Deviations).
         let dist2 = |p: &Mtpoint, s: &MtSlot| {
             let dx = i64::from(p.x) - i64::from(s.pos.x);
             let dy = i64::from(p.y) - i64::from(s.pos.y);
-            dx.saturating_mul(dx)
-                .saturating_add(dy.saturating_mul(dy))
-                .min(MATCHING_MAX) as i32
+            sat(dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)))
         };
         let mut k = 0;
         let (m, n) = if num_touches >= size {
@@ -2209,9 +2247,17 @@ pub fn wsmouse_set_mode<G: ProcGlue>(dev: &DevRef, mode: i32) -> bool {
     with_input::<G, _>(dev, |input| input.set_mode(mode))
 }
 
-/// `wsmouse_get_hw`: the hardware description a driver fills before `wsmouse_configure`.
-pub fn wsmouse_get_hw<G: ProcGlue>(dev: &DevRef) -> HwGuard<'_, G> {
-    HwGuard(sc_of::<G>(dev).input())
+/// `wsmouse_get_hw`: the hardware description, read (a copy, taken under the input's
+/// lock); a driver writes it with [`wsmouse_set_hw`].
+pub fn wsmouse_get_hw<G: ProcGlue>(dev: &DevRef) -> Wsmousehw {
+    with_input::<G, _>(dev, |input| input.hw)
+}
+
+/// `hw = wsmouse_get_hw(..); hw->... = ..;`: `f` fills the hardware description a driver
+/// gives before `wsmouse_configure`, under the input's lock, which is left when `f`
+/// returns. `f` must not call back into the mouse (its lock is held).
+pub fn wsmouse_set_hw<G: ProcGlue, R>(dev: &DevRef, f: impl FnOnce(&mut Wsmousehw) -> R) -> R {
+    with_input::<G, _>(dev, |input| f(&mut input.hw))
 }
 
 /// `wsmouse_configure`: create a default configuration based on the hardware infos in the
@@ -2228,44 +2274,6 @@ pub fn wsmouse_configure<G: ProcGlue>(
     }
     .alloc::<G>(dev.softc());
     sc.input().input.configure(params, mem)
-}
-
-/// What a configuration of the input as it stands will allocate (read under the lock).
-#[derive(Clone, Copy)]
-pub struct ConfigNeeds {
-    /// The slots `wsmouse_mt_init` will make: their number and tracking.
-    mt: Option<(i32, bool)>,
-    /// Whether `wstpad_init` will make the touchpad state.
-    tp: bool,
-}
-
-impl ConfigNeeds {
-    /// The needs of `input`'s configuration.
-    pub fn of(input: &WsmouseInput) -> Self {
-        let mut needs = ConfigNeeds {
-            mt: None,
-            tp: false,
-        };
-        if input.flags & CONFIGURED == 0 {
-            let tracking = input.hw.flags & WSMOUSEHW_MT_TRACKING != 0;
-            if !input.mt_unchanged(input.hw.mt_slots, tracking) {
-                needs.mt = Some((input.hw.mt_slots, tracking));
-            }
-            needs.tp = is_touchpad(input) && input.tp.is_none();
-        }
-        needs
-    }
-
-    /// The memory, made with no lock held; the touchpad's tap timeout calls back with the
-    /// softc `me`.
-    pub fn alloc<G: ProcGlue>(self, me: &AnyArc) -> ConfigMem {
-        ConfigMem {
-            mt: self
-                .mt
-                .map(|(n, tracking)| mt_alloc(n, tracking).unwrap_or_default()),
-            tp: if self.tp { wstpad_alloc::<G>(me) } else { None },
-        }
-    }
 }
 
 /// `wsmouse_input_reset`: clear the input state (the open of the mouse).
@@ -2961,6 +2969,77 @@ pub(crate) mod tests {
         }
     }
 
+    /// Any input of `0 ..= INT_MAX` (the squared distances `wsmouse_mtframe` gives it),
+    /// beyond the range where the C's sums are exact, still yields an assignment: every
+    /// column once, no index out of bounds, no endless path.
+    #[test]
+    fn matching_is_total_up_to_int_max() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let v = i32::try_from((seed >> 33) % (1u64 << 31)).unwrap();
+            // Edges more often than chance: 0, INT_MAX / 2 + 1, INT_MAX.
+            match seed % 7 {
+                0 => 0,
+                1 => i32::MAX,
+                2 => i32::MAX / 2 + 1,
+                _ => v,
+            }
+        };
+        for m in 1..=WSMOUSE_MT_SLOTS_MAX as usize {
+            for n in 0..=m {
+                for _ in 0..40 {
+                    let matrix: Vec<i32> = (0..m * n).map(|_| next()).collect();
+                    let mut buffer = std::vec![0; 3 * m + 3 * n];
+                    wsmouse_matching(&matrix, m, n, &mut buffer);
+                    let mut seen = std::vec![false; n];
+                    for &col in &buffer[..m] {
+                        if col >= 0 {
+                            let col = usize::try_from(col).unwrap();
+                            assert!(col < n && !seen[col], "{m}x{n} {matrix:?}");
+                            seen[col] = true;
+                        }
+                    }
+                    assert!(seen.iter().all(|&s| s), "{m}x{n} {matrix:?}");
+                }
+            }
+        }
+    }
+
+    /// Squared distances between `INT_MAX / 2` and `INT_MAX` are the C's exact values: the
+    /// tracking distance and the choice between two candidates see them as the C does.
+    #[test]
+    fn large_distances_keep_the_c_pairing() {
+        // TRKMAXDIST 40000 (1.6e9 squared): a point 1.8e9 away is a new touch.
+        let m = mouse();
+        let d = &m.dev;
+        wsmouse_mt_init::<Kg>(d, 3, true).unwrap();
+        let mut pts = [pt(1, 1)];
+        wsmouse_mtframe::<Kg>(d, &mut pts);
+        assert_eq!(pts[0].slot, 0);
+        wsmouse_input_sync::<Kg>(d);
+        set(&m, &[(WSMOUSECFG_TRKMAXDIST, 40_000)]).unwrap();
+        let mut pts = [pt(30_001, 30_001)];
+        wsmouse_mtframe::<Kg>(d, &mut pts);
+        assert_eq!(pts[0].slot, 1, "1.8e9 > 40000^2: unpaired");
+        wsmouse_input_sync::<Kg>(d);
+        assert_eq!(m.sc.input().input.mt.touches, 0b010);
+
+        // No limit: of two candidates 2.0e9 and 1.8e9 away, the nearer keeps the slot.
+        let m = mouse();
+        let d = &m.dev;
+        wsmouse_mt_init::<Kg>(d, 3, true).unwrap();
+        let mut pts = [pt(1, 1)];
+        wsmouse_mtframe::<Kg>(d, &mut pts);
+        wsmouse_input_sync::<Kg>(d);
+        let mut pts = [pt(31_624, 31_624), pt(30_001, 30_001)];
+        wsmouse_mtframe::<Kg>(d, &mut pts);
+        assert_eq!((pts[0].slot, pts[1].slot), (1, 0), "no tie at INT_MAX / 2");
+        wsmouse_input_sync::<Kg>(d);
+    }
+
     /// Where the parameter test lays its pairs out in the host's user memory (a range no
     /// other test writes).
     const UPARAMS: usize = testutil::USER_BASE + 0xfa00;
@@ -3113,8 +3192,7 @@ pub(crate) mod tests {
         assert!(!wsmouse_set_mode::<Kg>(d, 7));
         m.sc.input().input.flags = 0;
 
-        {
-            let mut hw = wsmouse_get_hw::<Kg>(d);
+        wsmouse_set_hw::<Kg, _>(d, |hw| {
             hw.type_ = WSMOUSE_TYPE_USB as i32;
             hw.hw_type = WSMOUSEHW_MOUSE;
             hw.x_max = 1000;
@@ -3123,12 +3201,20 @@ pub(crate) mod tests {
             hw.h_res = 30;
             hw.v_res = 20;
             hw.flags = WSMOUSEHW_LR_DOWN;
-        }
+        });
+        // The driver's description read back as a copy, with no lock held into the
+        // configuration that follows (the C's `hw` pointer kept across it).
+        let hw = wsmouse_get_hw::<Kg>(d);
+        assert_eq!(
+            (hw.x_max, hw.y_min, hw.flags),
+            (1000, 10, WSMOUSEHW_LR_DOWN)
+        );
         let params = [WsmouseParam {
             key: WSMOUSECFG_DY_SCALE,
             value: 4096,
         }];
         wsmouse_configure::<Kg>(d, Some(&params)).unwrap();
+        assert_eq!(wsmouse_get_hw::<Kg>(d).x_max, hw.x_max);
         {
             let cell = m.sc.input();
             let input = &cell.input;
@@ -3154,14 +3240,13 @@ pub(crate) mod tests {
     #[test]
     fn configure_allocates_outside_the_lock() {
         let m = mouse();
-        {
-            let mut hw = wsmouse_get_hw::<Kg>(&m.dev);
+        wsmouse_set_hw::<Kg, _>(&m.dev, |hw| {
             hw.hw_type = WSMOUSEHW_TOUCHPAD;
             hw.x_max = 3000;
             hw.y_max = 2000;
             hw.mt_slots = 3;
             hw.flags = WSMOUSEHW_MT_TRACKING;
-        }
+        });
         let needs = ConfigNeeds::of(&m.sc.input().input);
         assert_eq!(needs.mt, Some((3, true)));
         assert!(needs.tp);
@@ -3224,8 +3309,7 @@ pub(crate) mod tests {
         drain(&m);
 
         // Configured with resolutions at the ends of int.
-        {
-            let mut hw = wsmouse_get_hw::<Kg>(&m.dev);
+        wsmouse_set_hw::<Kg, _>(&m.dev, |hw| {
             hw.h_res = i32::MAX;
             hw.v_res = 1;
             hw.y_min = i32::MAX;
@@ -3233,7 +3317,7 @@ pub(crate) mod tests {
             hw.x_max = 1;
             hw.flags = WSMOUSEHW_LR_DOWN | WSMOUSEHW_MT_TRACKING;
             hw.mt_slots = 2;
-        }
+        });
         wsmouse_configure::<Kg>(&m.dev, None).unwrap();
         {
             let cell = m.sc.input();
