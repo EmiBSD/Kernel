@@ -369,7 +369,7 @@ use crate::assert::kassert;
 use crate::assert::kpanic;
 use crate::base::sysctl::{M_SYSCTL, SECURELEVEL, SysctlReq, structure};
 use crate::fs::subr::{hashinit, siphash_key};
-use crate::net::if_::{if_get, ifa_ifwithaddr};
+use crate::net::if_::{IfRef, ifa_ifwithaddr};
 use crate::net::if_var::AtomicCell;
 use crate::net::ipsec_hooks::{IpsecLevel, UDPENCAP_PORT};
 use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
@@ -2617,8 +2617,9 @@ pub fn in_losing<G: ProcGlue>(inp: &Inpcb<G>, net: &NetHeld<'_>) {
     if rt.rt_flags.get() & RTF_DYNAMIC != 0 {
         // If the interface is gone, all its attached route entries have been removed from
         // the table, so we're dealing with a stale cache and have nothing to do.
-        if let Some(ifp) = if_get(rt.rt_ifidx.get()) {
-            let _ = rtdeletemsg(&rt, ifp, inp.inp_rtableid.get(), net);
+        if let Some(ifp) = IfRef::get(rt.rt_ifidx.get()) {
+            let _ = rtdeletemsg(&rt, ifp.ifp(), inp.inp_rtableid.get(), net);
+            // if_put(ifp): the guard's drop.
         }
     }
     // A new route can be allocated the next time output is attempted. rtfree() needs to be
@@ -2761,11 +2762,12 @@ pub fn in_pcbselsrc<G: ProcGlue>(
     // interface as our source address.
     if (in_multicast(dst.s_addr) || dst.s_addr == INADDR_BROADCAST)
         && let Some(mopts) = &mopts
-        && let Some(ifp) = if_get(u32::from(mopts.imo_ifidx))
+        && let Some(ifp) = IfRef::get(u32::from(mopts.imo_ifidx))
     {
+        // if_put(ifp): the guard's drop.
         let r = net.reader();
         let ia = if ifp.if_rdomain.get() == rtable_l2(rtableid) {
-            in_ifp2ia(&r, ifp)
+            in_ifp2ia(&r, &ifp)
         } else {
             None
         };

@@ -147,8 +147,11 @@
 //!   block, as `intotcpcb`'s NULL.
 //! - `tcp_xmit_timer` and `tcp_hdrsz` take the control block's state ([`TcpState`]), all they
 //!   read; `tcp_mss`, `tcp_mss_update` and `tcp_newreno_partialack` the control block held
-//!   ([`Tp`]), whose proof of the net lock `in_pcbrtentry` uses. `if_put` has no counterpart:
-//!   the kernel's `if_get` lends the interface without a count.
+//!   ([`Tp`]), whose proof of the net lock `in_pcbrtentry` uses. `if_get`/`if_put` pairs are
+//!   [`IfRef`] guards, put when they go out of scope (N7.8d: the three `if_get`s had no
+//!   `if_put`, so every segment received and every MSS computed took a reference the
+//!   interface's `if_remove` then waited for for ever, and `ifconfig vlan0 destroy` hung
+//!   after TCP over it).
 //! - The C's `int` arithmetic that can overflow (the estimator's sums, the MTU differences)
 //!   wraps here, two's complement, where the C's overflow is undefined; the conversions
 //!   between `int`, `u_int` and `u_long` are the C's, in the C's order (`max` and `min` are
@@ -219,7 +222,7 @@ use sysdefs::netinet6::in6::{
 
 use crate::assert::{kassert, kpanic};
 use crate::crypto::md5::MD5_DIGEST_LENGTH;
-use crate::net::if_::{if_get, unhandled_af};
+use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::Netstack;
 use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, TdbHold, ipsec};
 use crate::net::mbuf::{
@@ -514,10 +517,10 @@ fn pps_ok(pps: &Guarded<Ppslim>, lim: i32) -> bool {
 /// immediately if we received a PUSH and the ACK-on-PUSH option is enabled or when the packet
 /// is coming from a loopback interface.
 fn tcp_setup_ack<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, tiflags: u8, m: Option<&Mbuf>) {
-    // if_get lends the interface without a count: no if_put.
+    // if_put(ifp): the guard's drop.
     let ifp = m
         .filter(|m| m.m_flags().get() & M_PKTHDR != 0)
-        .and_then(|m| if_get(m.m_pkthdr().ph_ifidx.get()));
+        .and_then(|m| IfRef::get(m.m_pkthdr().ph_ifidx.get()));
     if tcp_timer_isarmed(tp.st, TCPT_DELACK)
         || (TCP_ACK_ON_PUSH.load(Ordering::Relaxed) != 0 && tiflags & TH_PUSH != 0)
         || ifp.is_some_and(|i| i.if_flags.get() & IFF_LOOPBACK != 0)
@@ -2782,7 +2785,7 @@ pub fn tcp_mss<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, offer: i32) -> i32 {
             break 'out;
         };
 
-        let Some(ifp) = if_get(rt.rt_ifidx.get()) else {
+        let Some(ifp) = IfRef::get(rt.rt_ifidx.get()) else {
             break 'out;
         };
 
@@ -2826,7 +2829,7 @@ pub fn tcp_mss<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, offer: i32) -> i32 {
         if offer != -1 {
             mssopt = if_mss.max(mssdflt);
         }
-        // if_put(ifp): the kernel's if_get lends the interface without a count.
+        // if_put(ifp): the guard's drop.
     }
     // out:
     // The current mss, t_maxseg, is initialized to the default value. If we compute a
@@ -2997,7 +3000,7 @@ pub fn tcp_mss_adv(rt: Option<&Rtentry>, af: i32) -> i32 {
         return mssdflt;
     };
 
-    let Some(ifp) = if_get(rt.rt_ifidx.get()) else {
+    let Some(ifp) = IfRef::get(rt.rt_ifidx.get()) else {
         return mssdflt;
     };
 
@@ -3010,7 +3013,8 @@ pub fn tcp_mss_adv(rt: Option<&Rtentry>, af: i32) -> i32 {
     let mss = (ifp.if_mtu.get() as i32)
         .wrapping_sub(iphlen)
         .wrapping_sub(size_of::<Tcphdr>() as i32);
-    // if_put(ifp): the kernel's if_get lends the interface without a count.
+    // if_put(ifp): the guard's drop.
+    drop(ifp);
 
     mss.max(mssdflt)
 }
@@ -3178,6 +3182,38 @@ mod tests {
             )
         });
         assert_eq!(got, (1000, 1000, 10 * 1000, false, 0));
+        testtcp::close(so, inp);
+    }
+
+    /// `tcp_mss`, `tcp_mss_adv` and `TCP_SETUP_ACK` put back the interface reference their
+    /// `if_get` takes: a reference left behind makes the interface's `if_remove` wait for
+    /// ever (`ifconfig vlan0 destroy` after TCP over it, N7.8d).
+    #[test]
+    fn the_mss_and_the_ack_setup_put_the_interface_back() {
+        use crate::net::mbuf::{MT_DATA, m_gethdr};
+        use crate::netinet::in_pcb::in_pcbrtentry;
+
+        let (_g, _p) = testtcp::setup();
+        let (so, inp, _d) = estab(b"tin0", 40);
+        let got = testtcp::with_tp(&inp, |mut tp| {
+            let rt = in_pcbrtentry(tp.inp, tp.net).expect("a route");
+            let idx = rt.rt_ifidx.get();
+            let refs = || {
+                let g = hal::sync::smr::read();
+                crate::net::if_::if_get_smr(idx, &g).map(|i| i.rt().if_refcnt.read())
+            };
+            let before = refs();
+            let m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
+            m.m_pkthdr().ph_ifidx.set(idx);
+            for _ in 0..3 {
+                let _ = tcp_mss(&mut tp, 0);
+                let _ = tcp_mss_adv(Some(&rt), AF_INET_I32);
+                tcp_setup_ack(&mut tp, 0, Some(&m));
+            }
+            ((before, refs()), None)
+        });
+        assert!(got.0.is_some());
+        assert_eq!(got.0, got.1);
         testtcp::close(so, inp);
     }
 
