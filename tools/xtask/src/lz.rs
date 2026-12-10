@@ -1473,10 +1473,74 @@ fn roadmap_milestones(roadmap: &str) -> HashSet<String> {
         .collect()
 }
 
-/// The name of the innermost `fn` whose signature or body holds token `i`, or of the
-/// `static`/`const` whose declaration does, of the `type` alias whose definition does (an
-/// `unsafe fn(..)` pointer type), of the `struct`/`union`/`enum` whose body does (a field of
-/// such a type), or of the type an `unsafe impl Trait for Name` names (`None` outside all).
+/// The header of the `impl` block at token `q`: its trait's name (the last segment, `None`
+/// for an inherent impl), its type's name (the last segment, generics left out) and the
+/// indices of its body's `{` and `}` (`None` when it is not an `impl` with a body).
+fn impl_header(toks: &[Tok], q: usize) -> Option<(Option<String>, String, usize, usize)> {
+    use crate::unsafereport::matching;
+    if toks.get(q) != Some(&Tok::Ident("impl".into())) {
+        return None;
+    }
+    // The header's tokens at angle depth 0, up to the body's `{` (a `where` clause left out).
+    let mut k = q + 1;
+    let mut depth = 0usize;
+    let mut idents: Vec<(usize, String)> = Vec::new();
+    let mut for_at = None;
+    let mut in_where = false;
+    while k < toks.len() {
+        match &toks[k] {
+            Tok::Punct('<') => depth += 1,
+            // `->` inside the generics (`F: Fn() -> u8`) is no closing bracket.
+            Tok::Punct('>') if k > 0 && toks[k - 1] != Tok::Punct('-') => {
+                depth = depth.saturating_sub(1);
+            }
+            Tok::Punct('{') if depth == 0 => break,
+            Tok::Punct(';') => return None,
+            Tok::Ident(w) if depth == 0 && w == "where" => in_where = true,
+            Tok::Ident(f) if depth == 0 && !in_where && f == "for" => for_at = Some(idents.len()),
+            Tok::Ident(x)
+                if depth == 0 && !in_where && !matches!(x.as_str(), "dyn" | "mut" | "const") =>
+            {
+                idents.push((k, x.clone()));
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    let open = k;
+    let close = matching(toks, open)?;
+    let (trait_, ty) = match for_at {
+        Some(f) => (
+            idents[..f].last().map(|(_, t)| t.clone()),
+            idents.get(f..)?.last()?.1.clone(),
+        ),
+        None => (None, idents.last()?.1.clone()),
+    };
+    Some((trait_, ty, open, close))
+}
+
+/// The type whose `impl` block's body holds token `p` (the innermost one), for the name of a
+/// method (`Type::method`).
+fn impl_type_at(toks: &[Tok], p: usize) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for q in 0..p {
+        if let Some((_, ty, open, close)) = impl_header(toks, q)
+            && open < p
+            && p < close
+            && best.as_ref().is_none_or(|(b, _)| q > *b)
+        {
+            best = Some((q, ty));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+/// The name of the innermost `fn` whose signature or body holds token `i` (`Type::method`
+/// for a method of an `impl` block, inherent or of a trait), or of the `static`/`const`
+/// whose declaration does, of the `type` alias whose definition does (an `unsafe fn(..)`
+/// pointer type), of the `struct`/`union`/`enum` whose body does (a field of such a type),
+/// or of an `unsafe impl Trait for Name`, named `impl Trait for Name` (`None` outside all).
+/// A struct's name never covers its `impl` blocks: their methods are named by their type.
 fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
     use crate::unsafereport::matching;
     let mut best: Option<(usize, String)> = None;
@@ -1485,29 +1549,9 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
         // `unsafe impl [<..>] Trait for Name [<..>] { .. }`: the item is `Name`, the span the
         // `unsafe` keyword to the block's end (or the `;` of an empty one).
         if kw == "impl" && p > 0 && toks[p - 1] == Tok::Ident("unsafe".into()) {
-            let mut k = p + 1;
-            let mut name = None;
-            let mut end = None;
-            while k < toks.len() {
-                match &toks[k] {
-                    Tok::Ident(f) if f == "for" => {
-                        if let Some(Tok::Ident(n)) = toks.get(k + 1) {
-                            name = Some(n.clone());
-                        }
-                    }
-                    Tok::Punct('{') => {
-                        end = matching(toks, k);
-                        break;
-                    }
-                    Tok::Punct(';') => {
-                        end = Some(k);
-                        break;
-                    }
-                    _ => {}
-                }
-                k += 1;
-            }
-            if let (Some(name), Some(end)) = (name, end)
+            let name = impl_header(toks, p)
+                .and_then(|(t, ty, _, close)| t.map(|t| (format!("impl {t} for {ty}"), close)));
+            if let Some((name, end)) = name
                 && p - 1 <= i
                 && i <= end
                 && best.as_ref().is_none_or(|(b, _)| p > *b)
@@ -1587,10 +1631,45 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
             && i <= end
             && best.as_ref().is_none_or(|(b, _)| p > *b)
         {
-            best = Some((p, name.clone()));
+            let name = match (kw.as_str(), impl_type_at(toks, p)) {
+                ("fn", Some(ty)) => format!("{ty}::{name}"),
+                _ => name.clone(),
+            };
+            best = Some((p, name));
         }
     }
     best.map(|(_, n)| n)
+}
+
+/// Every name [`enclosing_item`] can give in `toks`: the items it names, methods as
+/// `Type::method` and `unsafe impl`s as `impl Trait for Name`.
+fn item_names(toks: &[Tok]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (p, w) in toks.windows(2).enumerate() {
+        let (Tok::Ident(kw), Tok::Ident(name)) = (&w[0], &w[1]) else {
+            continue;
+        };
+        match kw.as_str() {
+            "fn" => {
+                names.insert(match impl_type_at(toks, p) {
+                    Some(ty) => format!("{ty}::{name}"),
+                    None => name.clone(),
+                });
+            }
+            "static" | "const" | "struct" | "enum" | "type" | "trait" | "union" => {
+                names.insert(name.clone());
+            }
+            _ => {}
+        }
+    }
+    for p in 1..toks.len() {
+        if toks[p - 1] == Tok::Ident("unsafe".into())
+            && let Some((Some(t), ty, _, _)) = impl_header(toks, p)
+        {
+            names.insert(format!("impl {t} for {ty}"));
+        }
+    }
+    names
 }
 
 /// U34 (the user, 2026-11-28): a `redesigned` module of `bsd` may keep `unsafe` when its row
@@ -1598,9 +1677,10 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
 /// row is on a module that may not carry one (not `bsd`, not `redesigned`, or `forbid`, which
 /// has nothing to list); when an `unsafe` of the file's code (tests apart) is covered by no
 /// listed item (an item covers the `unsafe` inside its own `fn` or declaration, an `unsafe fn
-/// item` it introduces, and an `unsafe { .. }` block that names it); when a listed item is not
-/// defined in the file or covers no `unsafe` any more; and when `paid_by` is not an `N` row of
-/// docs/ROADMAP.md.
+/// item` it introduces, and, a free item only, an `unsafe { .. }` block that names it; a
+/// method is listed as `Type::method` and covers that method alone, an `unsafe impl` as
+/// `impl Trait for Name`); when a listed item is not defined in the file or covers no
+/// `unsafe` any more; and when `paid_by` is not an `N` row of docs/ROADMAP.md.
 fn unsafe_left_errors(
     m: &Module,
     is_forbid: bool,
@@ -1634,9 +1714,13 @@ fn unsafe_left_errors(
             && toks[open] == Tok::Punct('{')
             && let Some(close) = crate::unsafereport::matching(toks, open)
         {
+            // A block names a free item (a `static`, a free `fn`); a method or an impl is
+            // covered by its own name only.
             for t in &toks[open..=close] {
                 if let Tok::Ident(x) = t
                     && let Some(l) = listed.get(x.as_str())
+                    && !l.contains("::")
+                    && !l.starts_with("impl ")
                 {
                     covers.push(l);
                 }
@@ -1650,14 +1734,9 @@ fn unsafe_left_errors(
         }
         covering.extend(covers);
     }
-    let defined = |name: &str| {
-        toks.windows(2).any(|w| {
-            matches!(&w[0], Tok::Ident(k) if matches!(k.as_str(), "fn" | "static" | "const" | "struct" | "enum" | "type" | "trait" | "union"))
-                && w[1] == Tok::Ident(name.into())
-        })
-    };
+    let names = item_names(toks);
     for u in &m.unsafe_left {
-        if !defined(&u.item) {
+        if !names.contains(&u.item) {
             errors.push(format!(
                 "[[module]] rust = \"{rel}\": unsafe_left item {} is not defined in the file",
                 u.item
@@ -3129,7 +3208,8 @@ mod tests {
     }
 
     /// U34's items also cover an `unsafe fn` pointer type in a `type` alias or a struct's
-    /// field, and an `unsafe impl Trait for Name` (by `Name`); nothing else is let through.
+    /// field, and an `unsafe impl Trait for Name` (listed as `impl Trait for Name`); nothing
+    /// else is let through.
     #[test]
     fn unsafe_left_covers_aliases_fields_and_unsafe_impls() {
         #[derive(Deserialize)]
@@ -3144,7 +3224,7 @@ mod tests {
             unsafe_left = [
                 { item = "CursorFn", paid_by = "N7" },
                 { item = "Ops", paid_by = "N7" },
-                { item = "Descr", paid_by = "N7" },
+                { item = "impl Send for Descr", paid_by = "N7" },
                 { item = "Tuple", paid_by = "N7" },
             ]
         "#,
@@ -3176,6 +3256,95 @@ mod tests {
         );
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("not covered"), "{e:?}");
+    }
+
+    /// A method is listed as `Type::method` and covers that method alone: not the same name
+    /// on another type, not the type's other methods; a listed struct covers its body, not
+    /// its `impl` blocks; and a block that calls a method does not cover it by the name.
+    #[test]
+    fn unsafe_left_names_methods_by_their_type() {
+        #[derive(Deserialize)]
+        struct L {
+            module: Vec<Module>,
+        }
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/dev/x/legacy.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "Display::ioctl", paid_by = "N7" },
+                { item = "List", paid_by = "N7" },
+            ]
+        "#,
+        )
+        .unwrap();
+        let milestones = roadmap_milestones("| **N7 Devices** | x |\n");
+        let src = "
+            pub struct List { pub f: unsafe fn() }
+            pub struct Display;
+            pub struct Kbd;
+            impl Ioctl for Display {
+                fn ioctl(&self) {
+                    // SAFETY: x
+                    unsafe { (self.f)() }
+                }
+            }
+            impl Ioctl for Kbd {
+                fn ioctl(&self) {}
+            }
+        ";
+        let lexed = crate::unsafereport::lex_pos(src);
+        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
+        assert!(e.is_empty(), "{e:?}");
+        // The same name on another type is not covered.
+        let other = src.replace(
+            "impl Ioctl for Kbd {\n                fn ioctl(&self) {}",
+            "impl Ioctl for Kbd {\n                fn ioctl(&self) { unsafe { (self.f)() } }",
+        );
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&other),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // The listed struct does not cover its inherent impl's methods.
+        let inherent =
+            format!("{src}\nimpl List {{ fn call(&self) {{ unsafe {{ (self.f)() }} }} }}\n");
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&inherent),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // Nor does a block that calls the listed method by its bare name.
+        let caller = format!("{src}\nfn use_it(d: &Display) {{ unsafe {{ ioctl(d) }} }}\n");
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&caller),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        // A bare method name is not an item of the file.
+        let bare: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/dev/x/legacy.rs"
+            status = "redesigned"
+            unsafe_left = [{ item = "ioctl", paid_by = "N7" }, { item = "List", paid_by = "N7" }]
+        "#,
+        )
+        .unwrap();
+        let e = unsafe_left_errors(&bare.module[0], false, &lexed, &milestones);
+        assert!(
+            e.iter().any(|x| x.contains("ioctl is not defined")),
+            "{e:?}"
+        );
     }
 
     #[test]
