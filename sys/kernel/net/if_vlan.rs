@@ -94,6 +94,28 @@
 //!   where the C ignores the result (if_vlan.c:370) and sends a frame without its header.
 //! - The C's `sc_refcnt` (never taken, `refcnt_finalize` at destroy) and `sc_proto` (never
 //!   read) are not carried.
+//! - A multicast record keeps the request's bytes after its name as the vlan received them
+//!   (at most 256, `sizeof(struct sockaddr_storage)`), and up and down replay those, where the
+//!   C copies `ifr_addr.sa_len` bytes from the 32-byte request (if_vlan.c:1108: a privileged
+//!   read of up to 239 bytes past it) into a record `malloc`ed without `M_ZERO` (:1097), and
+//!   replays `ss_len` bytes of it (:1212), uninitialised heap for a short `sa_len`.
+//! - `SIOCDVNETID` on a vlan whose tag is already 0 answers 0 (the shortcut `SIOCSVNETID`
+//!   takes for an unchanged tag, :719), where the C's running vlan finds itself in
+//!   `vlan_inuse_locked` and answers `EADDRINUSE` (:733,897; U82).
+//! - The parent holds a vlan's multicast claims exactly while the vlan runs: a join reaches
+//!   the parent only when the vlan runs (up replays the rest), where the C tells a set parent
+//!   at once (:1112-1113) but a leave only while running (:1162-1163), so a group joined and
+//!   left while the vlan was down left a claim on the parent for ever (U83). The visible
+//!   corner: a parent's refusal of the address is not returned for a vlan that is down.
+//! - `vlan_set_vnetid` on a running vlan makes the new key's record first and answers
+//!   `ENOMEM` when it cannot (an `M_WAITOK` allocation), before anything changes; the C
+//!   rewrites the key in place and cannot fail there.
+//!
+//! Kept from the C, userland-visible (reported, not changed): `ifconfig vlanN lladdr
+//! 00:00:00:00:00:00` takes the parent's address back in `vlan_setlladdr` (:855-858), and then
+//! `ifioctl` writes the request's zero address over it (if.c:2446-2448), so the vlan is left
+//! with 00:00:00:00:00:00 (and `IFVF_LLADDR` clear) until a parent is set;
+//! `SIOCSETVLAN` leaves `IFF_UP` set when its `SIOCSIFFLAGS` fails (:1017-1018).
 //!
 //! ## Redesign
 //! Against the C's shape (there is no LZ shape):
@@ -116,6 +138,11 @@
 //! - The task arguments (`task_set(&sc->sc_ltask, vlan_link_hook, sc)`) -> `Task::set_ref`
 //!   with the leaked softc, downcast back in the hook.
 //! - `if_get`/`if_put` pairs -> `IfRef` guards; `ifp0->if_ioctl(...)` -> `if_ioctl`.
+//! - `suser(curproc)` in `vlan_set_compat` -> the check [`vlanattach`] publishes for its glue
+//!   (`VLAN_SUSER`, U81; the requests reach the driver with no thread), called at the C's
+//!   point, so the errno order stays `ENXIO`, `EPERM`, `EFAULT`; `copyin`/`copyout` of the
+//!   `struct vlanreq` -> `UserPtr<Vlanreq>`. The nested requests of the compat path are made on
+//!   `Ifreq` and `IfParent` values lent as bytes, as the C's stack structures.
 //!
 //! **Cost against the C.** The input demultiplexer walks its chain in one read section, one
 //! acquire load and three compares a step, no count taken, as the C's `SMR_SLIST_FOREACH`;
@@ -126,7 +153,11 @@
 //! transitions** against the C: none more on the data path; `vlan_up` and `vlan_down` take
 //! the C's `vlantag` write lock and the parent's hooks' mutex, plus two uncontended pairs of
 //! the multicast chain's mutex (take and put back), and `vlan_up` one `M_WAITOK` allocation
-//! of the record (before any change, so its failure, `ENOMEM`, changes nothing).
+//! of the record (before any change, so its failure, `ENOMEM`, changes nothing);
+//! `vlan_set_vnetid` on a running vlan the same allocation and the C's write lock; a
+//! multicast request one or two uncontended pairs of the chain's mutex (the C's list has
+//! none: the net lock serialises it), never per packet. The multicast find walks the owned
+//! chain, O(n) with `&mut next` steps, as the C's `LIST_FOREACH`.
 
 use core::any::Any;
 use core::pin::Pin;
@@ -139,19 +170,26 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{RW_INTR, RawRwlock, WriteWitness};
 use hal::sync::smr::{self, SmrArcLink, SmrArcWord, SmrCounted, SmrRead, SmrRef};
+use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::bpf::BPF_DIRECTION_OUT;
 use sysdefs::net::ethertypes::{ETHERTYPE_QINQ, ETHERTYPE_VLAN};
 use sysdefs::net::if_::{
     IF_HDRPRIO_OUTER, IF_HDRPRIO_PACKET, IFCAP_CSUM_MASK, IFCAP_TSOv4, IFCAP_TSOv6,
     IFCAP_VLAN_HWOFFLOAD, IFCAP_VLAN_HWTAGGING, IFCAP_VLAN_MTU, IFF_BROADCAST, IFF_MULTICAST,
-    IFF_PROMISC, IFF_RUNNING, IFF_SIMPLEX, IFF_UP, IFNAMSIZ, IFT_ETHER, IFXF_CLONED, IFXF_MPSAFE,
-    LINK_STATE_DOWN,
+    IFF_PROMISC, IFF_RUNNING, IFF_SIMPLEX, IFF_UP, IFNAMSIZ, IFT_ETHER, IFXF_CLONED, IFXF_LRO,
+    IFXF_MPSAFE, IfParent, Ifreq, LINK_STATE_DOWN, link_state_is_up,
 };
-use sysdefs::net::sockio::{SIOCADDMULTI, SIOCDELMULTI, SIOCSIFADDR, SIOCSIFFLAGS};
+use sysdefs::net::if_vlan_var::Vlanreq;
+use sysdefs::net::sockio::{
+    SIOCADDMULTI, SIOCDELMULTI, SIOCDIFPARENT, SIOCDVNETID, SIOCGETVLAN, SIOCGIFMEDIA,
+    SIOCGIFPARENT, SIOCGRXHPRIO, SIOCGTXHPRIO, SIOCGVNETID, SIOCSETVLAN, SIOCSIFADDR, SIOCSIFFLAGS,
+    SIOCSIFLLADDR, SIOCSIFMEDIA, SIOCSIFPARENT, SIOCSIFXFLAGS, SIOCSRXHPRIO, SIOCSTXHPRIO,
+    SIOCSVNETID,
+};
 use sysdefs::netinet::if_ether::{
-    ETHER_ALIGN, ETHER_HDR_LEN, EVL_ENCAPLEN, EVL_PRIO_BITS, EtherVlanHeader, evl_prioftag,
-    evl_vlanoftag,
+    ETHER_ADDR_LEN, ETHER_ALIGN, ETHER_HDR_LEN, EVL_ENCAPLEN, EVL_PRIO_BITS, EVL_VLID_MAX,
+    EVL_VLID_MIN, EVL_VLID_NULL, EtherVlanHeader, evl_prioftag, evl_vlanoftag,
 };
 
 use crate::assert::{kassert, kpanic};
@@ -161,14 +199,19 @@ use crate::net::bpf::bpf_mtap_ether;
 use crate::net::if_::{
     IfRef, M_DEVBUF, clone_name, if_attach, if_clone_attach, if_counters_alloc, if_detach,
     if_detachhook_add, if_detachhook_del, if_enqueue, if_enqueue_ifq, if_get_smr, if_ioctl,
-    if_link_state_change, if_linkstatehook_add, if_linkstatehook_del, if_vinput, ifpromisc,
+    if_link_state_change, if_linkstatehook_add, if_linkstatehook_del, if_rxhprio_l2_check,
+    if_setlladdr, if_txhprio_l2_check, if_vinput, ifpromisc, ifsetlro,
 };
-use crate::net::if_ethersubr::{Arpcom, ether_ifattach, ether_ifdetach, ether_ioctl};
+use crate::net::if_ethersubr::{
+    Arpcom, ETHERANYADDR, ether_addmulti, ether_brport_isset, ether_delmulti, ether_ifattach,
+    ether_ifdetach, ether_ioctl, ether_multiaddr,
+};
 use crate::net::if_var::{Cloner, IfCounters, Ifnet, NetDriver, Netstack, counters_inc};
 use crate::net::ifq::{Ifqueue, ifq_barrier, ifq_dequeue, ifq_is_priq, ifq_purge};
 use crate::net::mbuf::{
     M_DONTWAIT, M_VLANTAG, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
 };
+use crate::netinet::if_ether::if_lladdr;
 use crate::proc::{ProcGlue, suser};
 
 /// `IFVF_PROMISC`: the parent should be made promisc.
@@ -323,6 +366,48 @@ impl VlanMcs {
     /// `LIST_INIT`.
     const fn new() -> Self {
         Self { head: None }
+    }
+
+    /// `LIST_INSERT_HEAD`: `mc` the newest record.
+    fn push(&mut self, mut mc: MBox<VlanMc>) {
+        mc.next = self.head.take();
+        self.head = Some(mc);
+    }
+
+    /// The newest record unlinked.
+    fn pop(&mut self) -> Option<MBox<VlanMc>> {
+        let mut mc = self.head.take()?;
+        self.head = mc.next.take();
+        Some(mc)
+    }
+
+    /// Whether a record of the range (`lo`, `hi`) is on the chain (`mc->mc_enm == enm`).
+    fn contains(&self, lo: [u8; 6], hi: [u8; 6]) -> bool {
+        let mut p = self.head.as_deref();
+        while let Some(mc) = p {
+            if mc.lo == lo && mc.hi == hi {
+                return true;
+            }
+            p = mc.next.as_deref();
+        }
+        false
+    }
+
+    /// `LIST_REMOVE` of the record of the range (`lo`, `hi`), if any.
+    fn remove(&mut self, lo: [u8; 6], hi: [u8; 6]) -> Option<MBox<VlanMc>> {
+        let mut p = &mut self.head;
+        loop {
+            if p.as_ref().is_none_or(|mc| mc.lo == lo && mc.hi == hi) {
+                break;
+            }
+            match p {
+                Some(mc) => p = &mut mc.next,
+                None => return None,
+            }
+        }
+        let mut mc = p.take()?;
+        *p = mc.next.take();
+        Some(mc)
     }
 }
 
@@ -972,9 +1057,21 @@ fn vlan_link_state(sc: &'static Vlan, link: u8, baud: u64) {
     if_link_state_change(ifp);
 }
 
+/// The request's `struct ifreq`, read and written in place (`EINVAL` for a request shorter
+/// than one, which `ifioctl` never sends).
+fn ifreq(data: &mut [u8]) -> Result<&mut Ifreq, Errno> {
+    hal::mem::pod::view_mut::<Ifreq>(data, 0).ok_or(Errno::EINVAL)
+}
+
+/// The request's `struct if_parent`, read and written in place.
+fn if_parent(data: &mut [u8]) -> Result<&mut IfParent, Errno> {
+    hal::mem::pod::view_mut::<IfParent>(data, 0).ok_or(Errno::EINVAL)
+}
+
 /// `vlan_ioctl(ifp, cmd, data)`: the vlan's requests; `ENXIO` once it is being destroyed. A
 /// request that leaves `ENETRESET` has the parent's promiscuous mode brought in line
-/// (`vlan_iff`). Under the net lock (`ifioctl`'s, detached).
+/// (`vlan_iff`). Under the net lock (`ifioctl`'s, detached) and, but for the media
+/// requests, the kernel lock.
 fn vlan_ioctl(sc: &'static Vlan, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
     let ifp = sc.ifp();
 
@@ -998,6 +1095,96 @@ fn vlan_ioctl(sc: &'static Vlan, cmd: u64, data: &mut [u8]) -> Result<(), Errno>
             } else {
                 Ok(())
             }
+        }
+
+        SIOCSIFXFLAGS => {
+            let lro = i32::from(ifreq(data)?.ifr_flags()) & IFXF_LRO != 0;
+            if let Some(ifp0) = IfRef::get(sc.sc_ifidx0.get()) {
+                let _ = ifsetlro(ifp0.ifp(), lro);
+            }
+            Ok(())
+        }
+
+        SIOCSVNETID => {
+            let vnetid = ifreq(data)?.ifr_vnetid();
+            if vnetid < i64::from(EVL_VLID_MIN) || vnetid > i64::from(EVL_VLID_MAX) {
+                Err(Errno::EINVAL)
+            } else {
+                let tag = vnetid as u16;
+                if tag == sc.sc_tag.get() {
+                    Ok(())
+                } else {
+                    vlan_set_vnetid(sc, tag)
+                }
+            }
+        }
+
+        SIOCGVNETID => {
+            let tag = sc.sc_tag.get();
+            if tag == EVL_VLID_NULL {
+                Err(Errno::EADDRNOTAVAIL)
+            } else {
+                ifreq(data)?.set_ifr_vnetid(i64::from(tag));
+                Ok(())
+            }
+        }
+
+        SIOCDVNETID => {
+            // The shortcut SIOCSVNETID takes (the module's deviations, U82).
+            if sc.sc_tag.get() == EVL_VLID_NULL {
+                Ok(())
+            } else {
+                vlan_set_vnetid(sc, EVL_VLID_NULL)
+            }
+        }
+
+        SIOCSIFPARENT => {
+            let parent = if_parent(data)?.ifp_parent;
+            vlan_set_parent(sc, &parent)
+        }
+
+        SIOCGIFPARENT => match IfRef::get(sc.sc_ifidx0.get()) {
+            None => Err(Errno::EADDRNOTAVAIL),
+            Some(ifp0) => {
+                if_parent(data)?.ifp_parent = ifp0.if_xname.get();
+                Ok(())
+            }
+        },
+
+        SIOCDIFPARENT => vlan_del_parent(sc),
+
+        SIOCADDMULTI => vlan_multi_add(sc, data),
+
+        SIOCDELMULTI => vlan_multi_del(sc, data),
+
+        SIOCGIFMEDIA => vlan_media_get(sc, data),
+
+        SIOCSIFMEDIA => Err(Errno::ENOTTY),
+
+        SIOCSIFLLADDR => vlan_setlladdr(sc, data),
+
+        SIOCSETVLAN => vlan_set_compat(sc, data),
+
+        SIOCGETVLAN => vlan_get_compat(sc, data),
+
+        SIOCSTXHPRIO => {
+            let hdrprio = ifreq(data)?.ifr_hdrprio();
+            if_txhprio_l2_check(hdrprio).map(|()| sc.sc_txprio.set(hdrprio))
+        }
+
+        SIOCGTXHPRIO => {
+            ifreq(data)?.set_ifr_hdrprio(sc.sc_txprio.get());
+            Ok(())
+        }
+
+        SIOCSRXHPRIO => {
+            let hdrprio = ifreq(data)?.ifr_hdrprio();
+            if_rxhprio_l2_check(hdrprio).map(|()| sc.sc_rxprio.set(hdrprio))
+        }
+
+        SIOCGRXHPRIO => {
+            ifreq(data)?.set_ifr_hdrprio(sc.sc_rxprio.get());
+            Ok(())
         }
 
         _ => ether_ioctl(ifp, &sc.sc_ac, cmd, data),
@@ -1037,6 +1224,221 @@ fn vlan_iff(sc: &'static Vlan) -> Result<(), Errno> {
     error
 }
 
+/// `vlan_setlladdr(sc, ifr)`: the vlan's own address (`IFVF_LLADDR`), or the parent's again
+/// for 00:00:00:00:00:00; `Err(ENETRESET)` when it changed (the promiscuous mode follows
+/// `IFVF_LLADDR`).
+fn vlan_setlladdr(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
+    let ifp = sc.ifp();
+    let sa = ifreq(data)?.ifr_addr();
+    let mut lladdr = [0u8; ETHER_ADDR_LEN];
+    lladdr.copy_from_slice(&sa.sa_data[..ETHER_ADDR_LEN]);
+
+    // setting the mac addr to 00:00:00:00:00:00 means reset lladdr
+    let flag = if lladdr == ETHERANYADDR {
+        if let Some(ifp0) = IfRef::get(sc.sc_ifidx0.get()) {
+            lladdr = if_lladdr(&ifp0);
+        }
+        0
+    } else {
+        IFVF_LLADDR
+    };
+
+    if lladdr == if_lladdr(ifp) && sc.sc_flags.get() & IFVF_LLADDR == flag {
+        // nop
+        return Ok(());
+    }
+
+    // commit
+    let _ = if_setlladdr(ifp, &lladdr);
+    sc.sc_flags.set((sc.sc_flags.get() & !IFVF_LLADDR) | flag);
+
+    Err(Errno::ENETRESET)
+}
+
+/// `vlan_set_vnetid(sc, tag)`: the VLAN id changed; a running vlan is moved to the new key's
+/// chain (its link reported down meanwhile), `EADDRINUSE` when another running vlan holds the
+/// key. The new key's record is made before anything changes (`ENOMEM`, which the C's
+/// in-place rewrite cannot meet) and dropped unpublished when the key is taken.
+fn vlan_set_vnetid(sc: &'static Vlan, tag: u16) -> Result<(), Errno> {
+    let ifp = sc.ifp();
+    let link = ifp.if_link_state.get();
+    let baud = ifp.if_baudrate.get();
+    let running = sc.running();
+
+    let entry = if running {
+        let entry = VlanEntry {
+            ifidx0: sc.sc_ifidx0.get(),
+            tag,
+            etype: sc.sc_type,
+            sc,
+            next: SmrArcWord::new(),
+            smr: SmrArcLink::new(),
+        };
+        match MArc::new(M_DEVBUF, M_WAITOK, entry) {
+            Some(entry) => Some(entry),
+            None => return Err(Errno::ENOMEM),
+        }
+    } else {
+        None
+    };
+
+    let relink = running && link_state_is_up(link);
+    if relink {
+        vlan_link_state(sc, LINK_STATE_DOWN, 0);
+    }
+
+    let error = 'unlock: {
+        let w = VLAN_TAGH_LK.write();
+
+        if let Err(e) = vlan_inuse_locked(sc.sc_type, sc.sc_ifidx0.get(), tag) {
+            break 'unlock Err(e);
+        }
+
+        match entry {
+            Some(entry) => {
+                vlan_unlink(&w, vlan_list(sc.sc_type, sc.sc_tag.get()), sc);
+                sc.sc_tag.set(tag);
+                vlan_insert(&w, vlan_list(sc.sc_type, tag), entry);
+            }
+            None => sc.sc_tag.set(tag),
+        }
+        Ok(())
+    };
+
+    if relink {
+        vlan_link_state(sc, link, baud);
+    }
+
+    error
+}
+
+/// `vlan_set_parent(sc, parent)`: the vlan stacked on the Ethernet interface named `parent`
+/// (its address taken unless the vlan has its own): `EINVAL` for no such interface,
+/// `EPROTONOSUPPORT` for one that is not Ethernet, `EBUSY` while the vlan runs, `EADDRINUSE`
+/// when a running vlan has the tag there. Under the kernel lock (`if_unit`).
+fn vlan_set_parent(sc: &'static Vlan, parent: &[u8]) -> Result<(), Errno> {
+    let ifp = sc.ifp();
+
+    let Some(ifp0) = IfRef::unit(parent) else {
+        return Err(Errno::EINVAL);
+    };
+
+    if ifp0.if_type.get() != IFT_ETHER {
+        return Err(Errno::EPROTONOSUPPORT);
+    }
+
+    if sc.sc_ifidx0.get() == ifp0.if_index.get() {
+        // nop
+        return Ok(());
+    }
+
+    if sc.running() {
+        return Err(Errno::EBUSY);
+    }
+
+    vlan_inuse(sc.sc_type, ifp0.if_index.get(), sc.sc_tag.get())?;
+
+    if ether_brport_isset(ifp).is_err() {
+        let _ = ifsetlro(ifp0.ifp(), false);
+    }
+
+    // commit
+    sc.sc_ifidx0.set(ifp0.if_index.get());
+    if !sc.has(IFVF_LLADDR) {
+        let _ = if_setlladdr(ifp, &if_lladdr(&ifp0));
+    }
+
+    Ok(())
+}
+
+/// `vlan_del_parent(sc)`: the parent forgotten (and its address, unless the vlan has its
+/// own); `EBUSY` while the vlan runs.
+fn vlan_del_parent(sc: &'static Vlan) -> Result<(), Errno> {
+    let ifp = sc.ifp();
+
+    if sc.running() {
+        return Err(Errno::EBUSY);
+    }
+
+    // commit
+    sc.sc_ifidx0.set(0);
+    if !sc.has(IFVF_LLADDR) {
+        let _ = if_setlladdr(ifp, &ETHERANYADDR);
+    }
+
+    Ok(())
+}
+
+/// `vlan_set_compat(ifp, ifr)`: `SIOCSETVLAN`, the old configuration request: the
+/// superuser's (`EPERM`, before the copy's `EFAULT`), its `struct vlanreq` at `ifr_data`
+/// applied as `SIOCSVNETID`, `SIOCSIFPARENT` and `SIOCSIFFLAGS` with `IFF_UP` (left set when
+/// that fails, as the C), or as `SIOCDIFPARENT` for an empty parent.
+fn vlan_set_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
+    let ifp = sc.ifp();
+
+    match VLAN_SUSER.get() {
+        Some(suser) => suser()?,
+        None => return Err(Errno::EPERM),
+    }
+
+    let uaddr = ifreq(data)?.ifr_data();
+    let vlr = UserPtr::<Vlanreq>::new(uaddr as usize).copyin()?;
+
+    if vlr.vlr_parent[0] == 0 {
+        return vlan_ioctl(sc, SIOCDIFPARENT, data);
+    }
+
+    let mut req = Ifreq::zeroed();
+    req.ifr_name = ifp.if_xname.get();
+    req.set_ifr_vnetid(i64::from(vlr.vlr_tag));
+    vlan_ioctl(
+        sc,
+        SIOCSVNETID,
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut req)),
+    )?;
+
+    let mut parent = IfParent {
+        ifp_name: ifp.if_xname.get(),
+        ifp_parent: vlr.vlr_parent,
+    };
+    vlan_ioctl(
+        sc,
+        SIOCSIFPARENT,
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut parent)),
+    )?;
+
+    let mut req = Ifreq::zeroed();
+    req.ifr_name = ifp.if_xname.get();
+    ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
+    vlan_ioctl(
+        sc,
+        SIOCSIFFLAGS,
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut req)),
+    )
+}
+
+/// `vlan_get_compat(ifp, ifr)`: `SIOCGETVLAN`, the parent's name and the tag copied out to
+/// `ifr_data` as a `struct vlanreq`.
+fn vlan_get_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
+    let mut vlr = Vlanreq::default();
+    if let Some(p) = IfRef::get(sc.sc_ifidx0.get()) {
+        vlr.vlr_parent = p.if_xname.get();
+    }
+
+    vlr.vlr_tag = sc.sc_tag.get();
+
+    let uaddr = ifreq(data)?.ifr_data();
+    UserPtr::<Vlanreq>::new(uaddr as usize).copyout(&vlr)
+}
+
+/// `vlan_inuse(type, ifidx, tag)`: a quick check of the running vlans for the configuration
+/// (`EADDRINUSE`); a vlan that is down may share it, and `vlan_up` catches it then. `EINTR`
+/// when a signal interrupts the wait for the lock.
+fn vlan_inuse(etype: u16, ifidx: u32, tag: u16) -> Result<(), Errno> {
+    let _r = VLAN_TAGH_LK.read_flags(RW_INTR)?;
+    vlan_inuse_locked(etype, ifidx, tag)
+}
+
 /// `vlan_inuse_locked(type, ifidx, tag)`: `EADDRINUSE` when a running vlan of ethertype
 /// `etype` already has `tag` on the parent `ifidx`. Under `vlan_tagh_lk`.
 fn vlan_inuse_locked(etype: u16, ifidx: u32, tag: u16) -> Result<(), Errno> {
@@ -1045,6 +1447,114 @@ fn vlan_inuse_locked(etype: u16, ifidx: u32, tag: u16) -> Result<(), Errno> {
     match vlan_lookup(vlan_list(etype, tag), ifidx, tag, etype, &g) {
         Some(_) => Err(Errno::EADDRINUSE),
         None => Ok(()),
+    }
+}
+
+/// `vlan_multi_add(sc, ifr)`: a multicast address or range joined on the vlan and, when it is
+/// new there, remembered (so that up and down replay it) and told to the parent while the
+/// vlan runs: `ENOMEM` when the record cannot be made, the parent's error (the join undone)
+/// when it refuses.
+fn vlan_multi_add(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
+    match ether_addmulti(data, &sc.sc_ac) {
+        Err(Errno::ENETRESET) => {}
+        error => return error,
+    }
+
+    // This is new multicast address. We have to tell parent about it. Also, remember this
+    // multicast address so that we can delete them on unconfigure.
+    let addr = data.get(IFNAMSIZ..).unwrap_or(&[]);
+    // As ether_addmulti() returned ENETRESET, this cannot fail.
+    let Ok((lo, hi)) = ether_multiaddr(addr) else {
+        kpanic(format_args!(
+            "vlan_multi_add: an address ether_addmulti took"
+        ));
+    };
+    let len = addr.len().min(VLAN_MC_ADDR_MAX);
+    let mut rec = VlanMc {
+        lo,
+        hi,
+        addr: [0; VLAN_MC_ADDR_MAX],
+        len: len as u16,
+        next: None,
+    };
+    rec.addr[..len].copy_from_slice(&addr[..len]);
+    let Some(mc) = MBox::new(M_DEVBUF, M_NOWAIT, rec) else {
+        let _ = ether_delmulti(data, &sc.sc_ac);
+        return Err(Errno::ENOMEM);
+    };
+    sc.sc_mc.lock().push(mc);
+
+    // The parent holds the vlan's claims while it runs (the module's deviations, U83).
+    let error = if sc.running()
+        && let Some(ifp0) = IfRef::get(sc.sc_ifidx0.get())
+    {
+        if_ioctl(ifp0.ifp(), SIOCADDMULTI, data)
+    } else {
+        Ok(())
+    };
+
+    if let Err(e) = error {
+        // ioctl_failed: the record just pushed is the head (every writer holds the net lock).
+        let mc = sc.sc_mc.lock().pop();
+        kassert!(mc.as_ref().is_some_and(|mc| mc.lo == lo && mc.hi == hi));
+        drop(mc);
+        let _ = ether_delmulti(data, &sc.sc_ac);
+        return Err(e);
+    }
+
+    Ok(())
+}
+
+/// `vlan_multi_del(sc, ifr)`: a multicast address or range the vlan joined left, the parent
+/// told while the vlan runs (the leave undone when it refuses), the record forgotten with
+/// the last claim: `EINVAL` for a range the vlan does not have or did not add.
+fn vlan_multi_del(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
+    // Find a key to lookup vlan_mc_entry. We have to do this before calling ether_delmulti
+    // for obvious reason.
+    let (lo, hi) = ether_multiaddr(data.get(IFNAMSIZ..).unwrap_or(&[]))?;
+    let known = sc
+        .sc_ac
+        .multiaddrs()
+        .iter()
+        .any(|enm| enm.enm_addrlo == lo && enm.enm_addrhi == hi);
+    if !known {
+        return Err(Errno::EINVAL);
+    }
+
+    // We won't delete entries we didn't add
+    if !sc.sc_mc.lock().contains(lo, hi) {
+        return Err(Errno::EINVAL);
+    }
+
+    match ether_delmulti(data, &sc.sc_ac) {
+        Err(Errno::ENETRESET) => {}
+        error => return error,
+    }
+
+    if sc.running() {
+        let error = match IfRef::get(sc.sc_ifidx0.get()) {
+            Some(ifp0) => if_ioctl(ifp0.ifp(), SIOCDELMULTI, data),
+            None => Ok(()),
+        };
+
+        if let Err(e) = error {
+            let _ = ether_addmulti(data, &sc.sc_ac);
+            return Err(e);
+        }
+    }
+
+    // forget about this address
+    let gone = sc.sc_mc.lock().remove(lo, hi);
+    drop(gone);
+
+    Ok(())
+}
+
+/// `vlan_media_get(sc, ifr)`: the parent's media (`ENOTTY` without a parent).
+fn vlan_media_get(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
+    match IfRef::get(sc.sc_ifidx0.get()) {
+        Some(ifp0) => if_ioctl(ifp0.ifp(), SIOCGIFMEDIA, data),
+        None => Err(Errno::ENOTTY),
     }
 }
 
@@ -1098,7 +1608,7 @@ mod tests {
     use super::*;
     use crate::fs::testfs::TestGlue;
     use crate::net::if_::tests::{ioctl_setup, with_smr_thread};
-    use crate::net::if_::{if_deactivate, if_put, if_unit, test_ifnet};
+    use crate::net::if_::{if_deactivate, if_put, if_unit, test_ifnet, test_ifnet_fresh};
     use crate::net::ifq::{IfqLocked, QueueDiscipline, ifq_attach};
     use crate::net::mbuf::{M_COPYALL, Mbuf, MbufList, m_copym, m_devget, ml_dequeue, ml_len};
     use crate::proc::Thread;
@@ -1681,6 +2191,372 @@ mod tests {
             vlan_ioctl(sc, SIOCSIFFLAGS, &mut [0u8; 32]),
             Err(Errno::ENXIO)
         );
+    }
+
+    /// A request `T` named for the vlan `sc`, as `ifioctl` hands it to the driver.
+    fn named<T: sysdefs::base::pod::AbiPod>(sc: &Vlan) -> T {
+        let mut r: T = hal::user::zeroed();
+        hal::user::bytes_of_mut(core::slice::from_mut(&mut r))[..IFNAMSIZ]
+            .copy_from_slice(&sc.ifp().if_xname.get());
+        r
+    }
+
+    /// `req` on a value `T`.
+    fn req_of<T: sysdefs::base::pod::AbiPod>(
+        sc: &'static Vlan,
+        cmd: u64,
+        r: &mut T,
+    ) -> Result<(), Errno> {
+        req(sc, cmd, hal::user::bytes_of_mut(core::slice::from_mut(r)))
+    }
+
+    /// `ifconfig vlanN parent <name>`.
+    fn set_parent(sc: &'static Vlan, name: &[u8]) -> Result<(), Errno> {
+        let mut r: IfParent = named(sc);
+        r.ifp_parent[..name.len()].copy_from_slice(name);
+        req_of(sc, SIOCSIFPARENT, &mut r)
+    }
+
+    /// `ifconfig vlanN vnetid <vnetid>`.
+    fn set_vnetid(sc: &'static Vlan, vnetid: i64) -> Result<(), Errno> {
+        let mut r: Ifreq = named(sc);
+        r.set_ifr_vnetid(vnetid);
+        req_of(sc, SIOCSVNETID, &mut r)
+    }
+
+    /// A multicast request for the vlan `sc`: its name, then an `AF_UNSPEC` address of `mac`
+    /// whose `sa_len` claims `sa_len`, in the 44 bytes `ifioctl` copies for one.
+    fn multi(sc: &Vlan, mac: [u8; 6], sa_len: u8) -> [u8; 44] {
+        let mut b = [0u8; 44];
+        b[..IFNAMSIZ].copy_from_slice(&sc.ifp().if_xname.get());
+        b[IFNAMSIZ] = sa_len;
+        b[IFNAMSIZ + 1] = sysdefs::net::socket::AF_UNSPEC;
+        b[IFNAMSIZ + 2..IFNAMSIZ + 8].copy_from_slice(&mac);
+        b
+    }
+
+    /// The claims the parent was given: adds less deletes, per the request log.
+    fn claims(d: &Parent) -> i32 {
+        lock(&d.multi)
+            .iter()
+            .map(|(cmd, _)| if *cmd == SIOCADDMULTI { 1 } else { -1 })
+            .sum()
+    }
+
+    /// Whether the vlan's own multicast list has the address `mac`.
+    fn joined(sc: &Vlan, mac: [u8; 6]) -> bool {
+        sc.sc_ac
+            .multiaddrs()
+            .iter()
+            .any(|e| e.enm_addrlo == mac && e.enm_addrhi == mac)
+    }
+
+    /// The group every test joins.
+    const GROUP: [u8; 6] = [0x01, 0x00, 0x5e, 0x00, 0x00, 0x01];
+
+    #[test]
+    fn every_request_answers_the_c_s_errno() {
+        let (_g, _p) = setup();
+        let (ifp0, _) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        let b = create(&VLAN_CLONER, 1);
+
+        // SIOCSVNETID: 1..4094.
+        assert_eq!(set_vnetid(a, 0), Err(Errno::EINVAL));
+        assert_eq!(set_vnetid(a, 4095), Err(Errno::EINVAL));
+        assert_eq!(set_vnetid(a, -1), Err(Errno::EINVAL));
+        assert_eq!(set_vnetid(a, 1 << 16 | 5), Err(Errno::EINVAL));
+        // SIOCGVNETID: none yet.
+        let mut r: Ifreq = named(a);
+        assert_eq!(req_of(a, SIOCGVNETID, &mut r), Err(Errno::EADDRNOTAVAIL));
+        assert_eq!(set_vnetid(a, 5), Ok(()));
+        assert_eq!(req_of(a, SIOCGVNETID, &mut r), Ok(()));
+        assert_eq!(r.ifr_vnetid(), 5);
+
+        // SIOCSIFPARENT: no such interface, not Ethernet.
+        assert_eq!(set_parent(a, b"nope0"), Err(Errno::EINVAL));
+        let tst = test_ifnet_fresh(
+            b"tst0",
+            Box::leak(Box::new(crate::net::if_::TestDriver::new())),
+        );
+        klocked(|| if_attach(tst));
+        assert_eq!(set_parent(a, b"tst0"), Err(Errno::EPROTONOSUPPORT));
+        // SIOCGIFPARENT: none yet.
+        let mut par: IfParent = named(a);
+        assert_eq!(
+            req_of(a, SIOCGIFPARENT, &mut par),
+            Err(Errno::EADDRNOTAVAIL)
+        );
+        // SIOCGIFMEDIA without a parent; SIOCSIFMEDIA never.
+        let mut ifmr = [0u8; 64];
+        assert_eq!(req(a, SIOCGIFMEDIA, &mut ifmr), Err(Errno::ENOTTY));
+        assert_eq!(req(a, SIOCSIFMEDIA, &mut [0u8; 32]), Err(Errno::ENOTTY));
+
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        assert_eq!(req_of(a, SIOCGIFPARENT, &mut par), Ok(()));
+        assert_eq!(&par.ifp_parent[..5], b"vio0\0");
+        assert_eq!(
+            req(a, SIOCGIFMEDIA, &mut ifmr),
+            Ok(()),
+            "the parent's answer"
+        );
+        assert_eq!(up(a), Ok(()));
+
+        // A running vlan keeps its parent; the same parent is no change.
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        let (_ifp1, _) = parent(b"vio1", IFCAP_VLAN_MTU);
+        assert_eq!(set_parent(a, b"vio1"), Err(Errno::EBUSY));
+        assert_eq!(req(a, SIOCDIFPARENT, &mut [0u8; 32]), Err(Errno::EBUSY));
+        // A second vlan cannot take a running vlan's key.
+        assert_eq!(set_vnetid(b, 5), Ok(()));
+        assert_eq!(set_parent(b, b"vio0"), Err(Errno::EADDRINUSE));
+        assert_eq!(b.sc_ifidx0.get(), 0);
+        assert_eq!(set_parent(b, b"vio1"), Ok(()));
+        assert_eq!(set_vnetid(a, 5), Ok(()), "the same tag is no change");
+
+        // The priorities.
+        let mut r: Ifreq = named(a);
+        for bad in [-3, 8] {
+            r.set_ifr_hdrprio(bad);
+            assert_eq!(req_of(a, SIOCSTXHPRIO, &mut r), Err(Errno::EINVAL));
+        }
+        r.set_ifr_hdrprio(IF_HDRPRIO_OUTER);
+        assert_eq!(req_of(a, SIOCSTXHPRIO, &mut r), Err(Errno::EINVAL));
+        assert_eq!(req_of(a, SIOCSRXHPRIO, &mut r), Ok(()));
+        r.set_ifr_hdrprio(6);
+        assert_eq!(req_of(a, SIOCSTXHPRIO, &mut r), Ok(()));
+        r.set_ifr_hdrprio(-9);
+        assert_eq!(req_of(a, SIOCGTXHPRIO, &mut r), Ok(()));
+        assert_eq!(r.ifr_hdrprio(), 6);
+        assert_eq!(req_of(a, SIOCGRXHPRIO, &mut r), Ok(()));
+        assert_eq!(r.ifr_hdrprio(), IF_HDRPRIO_OUTER);
+
+        // Down, the parent goes.
+        assert_eq!(down(a), Ok(()));
+        assert_eq!(req(a, SIOCDIFPARENT, &mut [0u8; 32]), Ok(()));
+        assert_eq!(a.sc_ifidx0.get(), 0);
+        assert_eq!(a.sc_ac.ac_enaddr.get(), [0; 6]);
+        assert!(!publishes(ETHERTYPE_VLAN, ifp0.if_index.get(), 5, a));
+
+        // A vlan being destroyed answers nothing.
+        a.sc_dead.store(true, Ordering::Relaxed);
+        assert_eq!(set_vnetid(a, 7), Err(Errno::ENXIO));
+        a.sc_dead.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_new_vnetid_moves_a_running_vlan_to_its_new_key() {
+        let (_g, _p) = setup();
+        let (ifp0, _) = parent(b"vio0", IFCAP_VLAN_MTU);
+        ifp0.if_link_state.set(LINK_STATE_UP);
+        let idx = ifp0.if_index.get();
+        let a = create(&VLAN_CLONER, 0);
+        let b = create(&VLAN_CLONER, 1);
+        assert_eq!(set_vnetid(a, 5), Ok(()));
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        assert_eq!(a.sc_ac.ac_enaddr.get(), PEER, "the parent's address");
+        assert_eq!(set_vnetid(b, 9), Ok(()));
+        assert_eq!(set_parent(b, b"vio0"), Ok(()));
+        assert_eq!(up(a), Ok(()));
+        assert_eq!(up(b), Ok(()));
+
+        // To a free tag of another bucket: re-published, the link back up.
+        assert_eq!(set_vnetid(a, 6), Ok(()));
+        assert!(publishes(ETHERTYPE_VLAN, idx, 6, a));
+        assert!(published(ETHERTYPE_VLAN, idx, 5).is_none());
+        assert_eq!(a.ifp().if_link_state.get(), LINK_STATE_UP);
+        // To a running vlan's tag: refused, the vlan where it was.
+        assert_eq!(set_vnetid(a, 9), Err(Errno::EADDRINUSE));
+        assert_eq!(a.sc_tag.get(), 6);
+        assert!(publishes(ETHERTYPE_VLAN, idx, 6, a));
+        assert!(publishes(ETHERTYPE_VLAN, idx, 9, b));
+        assert_eq!(a.ifp().if_link_state.get(), LINK_STATE_UP);
+        // SIOCDVNETID: tag 0.
+        assert_eq!(req(a, SIOCDVNETID, &mut [0u8; 32]), Ok(()));
+        assert!(publishes(ETHERTYPE_VLAN, idx, 0, a));
+        // Again at tag 0 (the module's deviations, U82: the C answers EADDRINUSE).
+        assert_eq!(req(a, SIOCDVNETID, &mut [0u8; 32]), Ok(()));
+        assert!(publishes(ETHERTYPE_VLAN, idx, 0, a));
+        let mut r: Ifreq = named(a);
+        assert_eq!(req_of(a, SIOCGVNETID, &mut r), Err(Errno::EADDRNOTAVAIL));
+    }
+
+    #[test]
+    fn the_compat_requests_check_the_superuser_before_the_copy() {
+        let (_g, p) = setup();
+        let (_ifp0, _) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        let ubuf = crate::net::if_::tests::UBUF;
+        let mut r: Ifreq = named(a);
+
+        // ENXIO, then EPERM, then EFAULT.
+        r.set_ifr_data(0);
+        a.sc_dead.store(true, Ordering::Relaxed);
+        let dead = crate::net::if_::tests::as_user(p, || req_of(a, SIOCSETVLAN, &mut r));
+        assert_eq!(dead, Err(Errno::ENXIO));
+        a.sc_dead.store(false, Ordering::Relaxed);
+        let user = crate::net::if_::tests::as_user(p, || req_of(a, SIOCSETVLAN, &mut r));
+        assert_eq!(user, Err(Errno::EPERM));
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::EFAULT));
+
+        // Root: tag, parent, up.
+        let mut vlr = Vlanreq::default();
+        vlr.vlr_parent[..4].copy_from_slice(b"vio0");
+        vlr.vlr_tag = 12;
+        UserPtr::<Vlanreq>::new(ubuf)
+            .copyout(&vlr)
+            .expect("user memory");
+        r.set_ifr_data(ubuf as u64);
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Ok(()));
+        assert!(a.running());
+        assert_eq!(a.sc_tag.get(), 12);
+
+        // SIOCGETVLAN needs no privilege.
+        UserPtr::<Vlanreq>::new(ubuf)
+            .copyout(&Vlanreq::default())
+            .expect("user memory");
+        let got = crate::net::if_::tests::as_user(p, || req_of(a, SIOCGETVLAN, &mut r));
+        assert_eq!(got, Ok(()));
+        let back = UserPtr::<Vlanreq>::new(ubuf).copyin().expect("user memory");
+        assert_eq!(&back.vlr_parent[..5], b"vio0\0");
+        assert_eq!(back.vlr_tag, 12);
+
+        // An empty parent is SIOCDIFPARENT: busy while the vlan runs.
+        UserPtr::<Vlanreq>::new(ubuf)
+            .copyout(&Vlanreq::default())
+            .expect("user memory");
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::EBUSY));
+        assert_eq!(down(a), Ok(()));
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Ok(()));
+        assert_eq!(a.sc_ifidx0.get(), 0);
+    }
+
+    #[test]
+    fn a_multicast_record_keeps_at_most_what_the_request_carried() {
+        let (_g, _p) = setup();
+        let (_ifp0, d) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        assert_eq!(set_vnetid(a, 5), Ok(()));
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        assert_eq!(up(a), Ok(()));
+
+        // sa_len claims 255 in a 44-byte request: the record keeps the 28 bytes it carried.
+        let mut m = multi(a, GROUP, 255);
+        assert_eq!(req(a, SIOCADDMULTI, &mut m), Ok(()));
+        {
+            let mcs = a.sc_mc.lock();
+            let mc = mcs.head.as_deref().expect("a record");
+            assert_eq!(usize::from(mc.len), 28);
+            assert_eq!(&mc.addr[..28], &m[IFNAMSIZ..]);
+            assert!(mc.addr[28..].iter().all(|&b| b == 0));
+        }
+        // Down and up replay those bytes, zeros after them.
+        assert_eq!(down(a), Ok(()));
+        assert_eq!(up(a), Ok(()));
+        let log = lock(&d.multi);
+        let (cmd, sent) = log.last().expect("the replay");
+        assert_eq!(*cmd, SIOCADDMULTI);
+        assert_eq!(&sent[..28], &m[IFNAMSIZ..]);
+        assert!(sent[28..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn the_parent_holds_a_vlan_s_claims_exactly_while_it_runs() {
+        let (_g, _p) = setup();
+        let (_ifp0, d) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        assert_eq!(set_vnetid(a, 5), Ok(()));
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        let other = [0x01, 0x00, 0x5e, 0x00, 0x00, 0x02];
+
+        // Joined while down (the module's deviations, U83: the C tells the parent now).
+        assert_eq!(req(a, SIOCADDMULTI, &mut multi(a, GROUP, 8)), Ok(()));
+        assert_eq!(claims(d), 0);
+        assert_eq!(up(a), Ok(()));
+        assert_eq!(claims(d), 1);
+        assert_eq!(down(a), Ok(()));
+        assert_eq!(claims(d), 0);
+        // Left while down: the parent holds nothing (the C left it one claim).
+        assert_eq!(req(a, SIOCDELMULTI, &mut multi(a, GROUP, 8)), Ok(()));
+        assert_eq!(claims(d), 0);
+        assert!(!joined(a, GROUP));
+        assert!(a.sc_mc.lock().head.is_none());
+        assert_eq!(up(a), Ok(()));
+        assert_eq!(claims(d), 0);
+
+        // While running, at once; twice on the vlan is one claim on the parent.
+        assert_eq!(req(a, SIOCADDMULTI, &mut multi(a, GROUP, 8)), Ok(()));
+        assert_eq!(req(a, SIOCADDMULTI, &mut multi(a, GROUP, 8)), Ok(()));
+        assert_eq!(claims(d), 1);
+        assert_eq!(req(a, SIOCDELMULTI, &mut multi(a, GROUP, 8)), Ok(()));
+        assert_eq!(claims(d), 1);
+        assert_eq!(req(a, SIOCDELMULTI, &mut multi(a, GROUP, 8)), Ok(()));
+        assert_eq!(claims(d), 0);
+
+        // The C's two EINVALs: not joined; joined on the vlan's arpcom but not by the vlan.
+        assert_eq!(
+            req(a, SIOCDELMULTI, &mut multi(a, GROUP, 8)),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            ether_addmulti(&multi(a, other, 8), &a.sc_ac),
+            Err(Errno::ENETRESET)
+        );
+        assert_eq!(
+            req(a, SIOCDELMULTI, &mut multi(a, other, 8)),
+            Err(Errno::EINVAL)
+        );
+
+        // A parent's refusal undoes the join.
+        d.fail.store(true, Ordering::Relaxed);
+        assert_eq!(
+            req(a, SIOCADDMULTI, &mut multi(a, GROUP, 8)),
+            Err(Errno::EIO)
+        );
+        d.fail.store(false, Ordering::Relaxed);
+        assert!(!joined(a, GROUP));
+        assert!(!a.sc_mc.lock().contains(GROUP, GROUP));
+        assert_eq!(claims(d), 1, "the refused request is logged");
+    }
+
+    #[test]
+    fn an_own_address_makes_the_parent_promiscuous_and_zero_takes_the_parent_s_back() {
+        let (_g, _p) = setup();
+        let (ifp0, _) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        assert_eq!(set_vnetid(a, 5), Ok(()));
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        assert_eq!(up(a), Ok(()));
+        assert_eq!(ifp0.if_pcount.get(), 0);
+
+        let own = [0x02, 0x00, 0x00, 0x00, 0x00, 0x07];
+        let mut r: Ifreq = named(a);
+        let mut sa = r.ifr_addr();
+        sa.sa_len = 6;
+        sa.sa_data[..6].copy_from_slice(&own);
+        r.set_ifr_addr(&sa);
+        assert_eq!(req_of(a, SIOCSIFLLADDR, &mut r), Ok(()));
+        assert_eq!(a.sc_ac.ac_enaddr.get(), own);
+        assert!(a.has(IFVF_LLADDR));
+        assert!(a.has(IFVF_PROMISC));
+        assert_eq!(ifp0.if_pcount.get(), 1);
+        // The same again: nothing.
+        assert_eq!(req_of(a, SIOCSIFLLADDR, &mut r), Ok(()));
+        assert_eq!(ifp0.if_pcount.get(), 1);
+        // A new parent keeps the vlan's own address.
+        assert_eq!(down(a), Ok(()));
+        assert_eq!(ifp0.if_pcount.get(), 0);
+        let (_ifp1, _) = parent(b"vio1", IFCAP_VLAN_MTU);
+        assert_eq!(set_parent(a, b"vio1"), Ok(()));
+        assert_eq!(a.sc_ac.ac_enaddr.get(), own);
+
+        // Zero: the parent's again, the flags cleared.
+        sa.sa_data[..6].fill(0);
+        r.set_ifr_addr(&sa);
+        assert_eq!(req_of(a, SIOCSIFLLADDR, &mut r), Ok(()));
+        assert_eq!(a.sc_ac.ac_enaddr.get(), PEER);
+        assert!(!a.has(IFVF_LLADDR));
+        assert!(!a.has(IFVF_PROMISC));
     }
 }
 /* </TESTS> */

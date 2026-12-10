@@ -922,6 +922,11 @@ impl IfRef {
         if_get(index).map(IfRef)
     }
 
+    /// `if_unit(name)` as a guard. Called with the kernel lock.
+    pub fn unit(name: &[u8]) -> Option<IfRef> {
+        if_unit(name).map(IfRef)
+    }
+
     /// The interface, for as long as the reference is held or longer (`'static`).
     pub fn ifp(&self) -> &'static Ifnet {
         self.0
@@ -5390,7 +5395,7 @@ pub(crate) mod tests {
     /// arguments' range, which the tests holding the memory lock share in turn (the end
     /// range is `kern.msgbuf`'s copy's, whose tests run beside these:
     /// `hal::arch::host::copy`'s docs).
-    const UBUF: usize = crate::testutil::USER_BASE + 0xc000;
+    pub(crate) const UBUF: usize = crate::testutil::USER_BASE + 0xc000;
 
     /// The request tests' fixture: a root thread, the mbufs and the socket pools (the UNIX
     /// domain's), and an empty interface layer.
@@ -5409,7 +5414,7 @@ pub(crate) mod tests {
     }
 
     /// `f` with `p` as a user that is not the superuser, then `p` root again.
-    fn as_user<R>(p: &Thread<Tg>, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn as_user<R>(p: &Thread<Tg>, f: impl FnOnce() -> R) -> R {
         let mut ids = crate::proc::cred::Ucred::new();
         ids.cr_uid.set(1000);
         ids.cr_ruid.set(1000);
