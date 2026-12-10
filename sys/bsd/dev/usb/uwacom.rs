@@ -37,6 +37,7 @@
 //! the Intuos Draw, One S/M and Intuos S tablets and feeds `wsmouse(4)` (as a touch panel).
 //!
 //! Upstream: sys/dev/usb/uwacom.c @ 3ce1f3f79392
+//! LZ: sys/dev/usb/uwacom.rs@e8249449d905
 //!
 //! `uwacom_match` takes only the four Wacom products of `uwacom_devs` (and then a Wacom
 //! digitizer collection or a pointer usage in the report). The Intuos Draw sends big-endian
@@ -53,6 +54,21 @@
 //! - `uwacom_intr_legacy` and `uwacom_intr` get the report as a slice (see `uhidev.rs`) and
 //!   report to the `wsmouse` child only when one attached (the C would pass NULL).
 //! - `be16toh` of the C's `int` coordinate is `u16::from_be` of its low 16 bits.
+//! - `uwacom_enable` undoes `hidms_enable` when `uhidev_open` fails (a slip of the C, fixed
+//!   here, 2026-12-10): `uwacom.c`'s `uwacom_enable` marks the tablet in use (`hidms_enable`
+//!   sets `sc_enabled`) before it opens the interrupt pipe and returns the open's error
+//!   without clearing it, so after one failed open (`EIO` from a pipe that could not be set
+//!   up, `ENOMEM`) every later direct `open(2)` of its `/dev/wsmouseN` got `EBUSY`, until a
+//!   close of the `wsmux` it sits on cleared the flag through `uwacom_disable` (a direct
+//!   open that failed is never closed) or the device detached. Now the failed open
+//!   returns its error unchanged and leaves the tablet disabled, so the next open succeeds
+//!   or fails on its own merits. The success path and `uwacom_disable` are the C's.
+//!   The same slip is in `ims_enable` (`sys/dev/i2c/ims.c`, through `ihidev_open`),
+//!   `umt_enable` (`umt.c`) and `utpms_enable` (`utpms.c`); LZ never ported ims, umt or
+//!   utpms, so whoever ports them carries this fix.
+//!
+//! ## Redesign
+//! - Against LZ, only `uwacom_enable`'s `hidms_disable` on a failed `uhidev_open` (above).
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -453,7 +469,11 @@ pub fn uwacom_enable(v: *mut c_void) -> i32 {
 
     match uhidev_open(&sc.sc_hdev) {
         Ok(()) => 0,
-        Err(e) => e as i32,
+        Err(e) => {
+            // The pipe did not open: the tablet is not in use (see Deviations).
+            hidms_disable(ms);
+            e as i32
+        }
     }
 }
 
@@ -497,15 +517,48 @@ mod tests {
     // Host tests for `uwacom`: the device table, the byte order helper and the relative
     // reports (read back from the state they keep; there is no `wsmouse` child on the host).
 
-    use std::boxed::Box;
     use std::{assert, assert_eq};
 
     use super::*;
+    use crate::dev::usb::uhidev::tests::{live_child, zeroed};
+    use crate::dev::usb::uhidev::{UHIDEV_OPEN, UhidevSoftc};
 
-    fn softc() -> Box<UwacomSoftc> {
-        // SAFETY: a zeroed softc is a valid one (`unsafe impl Softc`): `config_make_softc`
-        // allocates them zeroed.
-        Box::new(unsafe { core::mem::zeroed::<UwacomSoftc>() })
+    fn softc() -> &'static UwacomSoftc {
+        zeroed::<UwacomSoftc>()
+    }
+
+    /// A tablet whose `uhidev_open` fails with `EIO` (`oep` 0) or succeeds without a pipe
+    /// (`oep` -1): `uhidev`'s `live_child`.
+    fn tablet(oep: i32) -> (&'static UwacomSoftc, &'static UhidevSoftc) {
+        let sc = softc();
+        let parent = live_child(&sc.sc_hdev, oep);
+        (sc, parent)
+    }
+
+    /// A failed `uhidev_open` leaves the tablet disabled: the next enable fails on its own
+    /// merits (`EIO` again), not with `EBUSY` (the C's slip, `## Deviations`); a good open is
+    /// the C's (enabled once, `EBUSY` while enabled, enabled again after a disable).
+    #[test]
+    fn a_failed_open_leaves_the_tablet_disabled() {
+        let (sc, parent) = tablet(0);
+        let v = ptr::from_ref(sc).cast_mut().cast::<c_void>();
+        assert_eq!(uwacom_enable(v), Errno::EIO as i32);
+        assert_eq!(sc.sc_ms.sc_enabled.get(), 0);
+        assert_eq!(sc.sc_hdev.sc_state.get() & UHIDEV_OPEN, 0);
+        assert_eq!(parent.sc_refcnt.get(), 0);
+        assert_eq!(uwacom_enable(v), Errno::EIO as i32, "not EBUSY");
+        assert_eq!(sc.sc_ms.sc_enabled.get(), 0);
+
+        let (sc, parent) = tablet(-1);
+        let v = ptr::from_ref(sc).cast_mut().cast::<c_void>();
+        assert_eq!(uwacom_enable(v), 0);
+        assert_eq!(sc.sc_ms.sc_enabled.get(), 1);
+        assert_eq!(parent.sc_refcnt.get(), 1);
+        assert_eq!(uwacom_enable(v), Errno::EBUSY as i32);
+        uwacom_disable(v);
+        assert_eq!(sc.sc_ms.sc_enabled.get(), 0);
+        assert_eq!(parent.sc_refcnt.get(), 0);
+        assert_eq!(uwacom_enable(v), 0);
     }
 
     #[test]

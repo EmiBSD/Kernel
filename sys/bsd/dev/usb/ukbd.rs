@@ -96,6 +96,7 @@
 //! that decodes the reports and feeds `wskbd(4)`.
 //!
 //! Upstream: sys/dev/usb/ukbd.c @ 3ce1f3f79392, sys/dev/usb/ukbdvar.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/ukbd.rs@e8249449d905
 //!
 //! `ukbd_match` takes a report ID whose collection is a keyboard (but not Yubikeys, and not
 //! when a driver claims several report IDs). `ukbd_attach` sizes the reports, lets `hidkbd`
@@ -120,6 +121,24 @@
 //!   one leaves the layout at the default.
 //! - `ukbd_intr` gets the report as a slice (see `uhidev.rs`); the keyboard's `sc_ddb`
 //!   timeout is always there (`option DDB` is in both GENERICs, `db_enter` always exists).
+//! - `ukbd_enable` sets the keyboard's `sc_enabled` back to 0 when `uhidev_open` fails (a
+//!   slip of the C, fixed here, 2026-12-10): `ukbd.c`'s `ukbd_enable` lets `hidkbd_enable`
+//!   record the keyboard enabled before it opens the interrupt pipe and returns the open's
+//!   error without undoing it, so after one failed enable (`EIO` from a pipe that could not
+//!   be set up, `ENOMEM`) every later direct `open(2)` of its `/dev/wskbdN` got `EBUSY`,
+//!   until a close of the `wsmux` it sits on cleared the flag through `ukbd_enable(0)` (a
+//!   direct open that failed is never closed) or the device detached. Now the failed
+//!   enable returns the open's error unchanged and leaves the keyboard disabled, so the
+//!   next one succeeds or fails on its own merits. The success path and the disable
+//!   (`on == 0`) are the C's. The reset is the field's own (`hidkbd_enable(kbd, 0)` would
+//!   do the same, but its `EBUSY` cannot happen here and would only be discarded).
+//!   The same slip is in `ims_enable` (`sys/dev/i2c/ims.c`, through `ihidev_open`),
+//!   `umt_enable` (`umt.c`) and `utpms_enable` (`utpms.c`); LZ never ported ims, umt or
+//!   utpms, so whoever ports them carries this fix.
+//!
+//! ## Redesign
+//! - Against LZ, only `ukbd_enable`'s reset of `sc_enabled` on a failed `uhidev_open`
+//!   (above).
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -527,7 +546,11 @@ pub fn ukbd_enable(v: *mut c_void, on: i32) -> i32 {
     if on != 0 {
         match uhidev_open(&sc.sc_hdev) {
             Ok(()) => 0,
-            Err(e) => e as i32,
+            Err(e) => {
+                // The pipe did not open: the keyboard is not enabled (see Deviations).
+                kbd.sc_enabled.set(0);
+                e as i32
+            }
         }
     } else {
         uhidev_close(&sc.sc_hdev);
@@ -674,12 +697,12 @@ mod tests {
     // `ukbd.c`), the reports reaching `hidkbd` only while the keyboard is enabled, and the
     // ioctls the access operations answer.
 
-    use std::boxed::Box;
-    use std::mem::MaybeUninit;
     use std::{assert, assert_eq};
 
     use super::*;
     use crate::dev::hid::hidkbd::hidkbd_parse_desc;
+    use crate::dev::usb::uhidev::UhidevSoftc;
+    use crate::dev::usb::uhidev::tests::{live_child, zeroed};
     use crate::dev::usb::usb::USB_GET_REPORT_ID;
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
@@ -696,14 +719,54 @@ mod tests {
 
     /// A zeroed keyboard softc, as `config_make_softc` makes one.
     fn softc() -> &'static UkbdSoftc {
-        // SAFETY: the `Softc` contract: all-zero is a valid `UkbdSoftc`.
-        Box::leak(Box::new(unsafe {
-            MaybeUninit::<UkbdSoftc>::zeroed().assume_init()
-        }))
+        zeroed::<UkbdSoftc>()
     }
 
     fn cookie(sc: &UkbdSoftc) -> *mut c_void {
         ptr::from_ref(sc).cast_mut().cast()
+    }
+
+    /// A keyboard whose `uhidev_open` fails with `EIO` (`oep` 0) or succeeds without a pipe
+    /// (`oep` -1): `uhidev`'s `live_child`.
+    fn keyboard(oep: i32) -> (&'static UkbdSoftc, &'static UhidevSoftc) {
+        let sc = softc();
+        let parent = live_child(&sc.sc_hdev, oep);
+        (sc, parent)
+    }
+
+    /// A failed `uhidev_open` leaves the keyboard disabled: the next enable fails on its own
+    /// merits (`EIO` again), not with `EBUSY` (the C's slip, `## Deviations`).
+    #[test]
+    fn a_failed_open_leaves_the_keyboard_disabled() {
+        let (sc, parent) = keyboard(0);
+        let v = cookie(sc);
+
+        assert_eq!(ukbd_enable(v, 1), Errno::EIO as i32);
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 0);
+        assert_eq!(sc.sc_hdev.sc_state.get() & UHIDEV_OPEN, 0);
+        assert_eq!(parent.sc_refcnt.get(), 0);
+        assert_eq!(ukbd_enable(v, 1), Errno::EIO as i32, "not EBUSY");
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 0);
+        // Disabling a keyboard that is not enabled is the C's EBUSY.
+        assert_eq!(ukbd_enable(v, 0), Errno::EBUSY as i32);
+    }
+
+    /// The success path and the disable are the C's: enabled and open, a second enable is
+    /// `EBUSY`, a disable closes, and the next enable succeeds.
+    #[test]
+    fn a_good_open_enables_once() {
+        let (sc, parent) = keyboard(-1);
+        let v = cookie(sc);
+
+        assert_eq!(ukbd_enable(v, 1), 0);
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 1);
+        assert_eq!(parent.sc_refcnt.get(), 1);
+        assert_eq!(ukbd_enable(v, 1), Errno::EBUSY as i32);
+        assert_eq!(ukbd_enable(v, 0), 0);
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 0);
+        assert_eq!(parent.sc_refcnt.get(), 0);
+        assert_eq!(sc.sc_hdev.sc_state.get() & UHIDEV_OPEN, 0);
+        assert_eq!(ukbd_enable(v, 1), 0);
     }
 
     #[test]
