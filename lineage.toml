@@ -15028,6 +15028,11 @@ crate = "kernel"
 reason = "copy of sys/crypto/testutil.rs (host test helper: hex vectors, seeded xorshift) so the crypto tests moved into kernel keep crate::crypto::testutil byte-identical; bsd keeps its own for the framework files that stay; the copies merge when those move"
 
 [[extra]]
+rust = "sys/kernel/dev/wscons/testutil.rs"
+crate = "kernel"
+reason = "host test helper of the kernel's emulators (N7.9b2): a fake display implementing WsEmulOps and WsEmulHost (a character grid, the calls logged, one failed on request, the bells and replies kept) and Rig, a screen attached to it; bsd keeps its own for its copies until N7.9b5"
+
+[[extra]]
 rust = "sys/kernel/api.rs"
 crate = "kernel"
 reason = "N2.4a (decision 22): the kernel side of KernelApi (the type is hal::api): table() builds it with the kernel registration that keeps the ABI's handler and registers its trampoline in hal; no LZ source: OpenBSD has no table between its system calls and the kernel; N4.8b: table() takes the sigreturn entry; N5.4: table() takes the VFS entries; N5 close (decision 47): the ABI is linked into the image, table() loses copyin and copyout (no caller: abi copies through hal::UserPtr), the registration is Registered in ABI and its trampoline abi_syscall answers ENOSYS before it, as hal does; N5 close (the abi casts): table()'s pipe2 takes the flags as the C's int (i32); N6.7b4: table() takes nfssvc(2)'s entry; N7 (decision 52, the user, 2026-11-26): the table goes with hal::api: kernel::api becomes abi's direct door, one plain function per Native system call in eight group modules (sys/kernel/api/*.rs, moved from bsd's native_* glue) and syscall_legacy, over the LegacySyscalls bridge of kernel::syscall; the registration and its trampoline abi_syscall are gone (abi registers its handler in hal::syscall itself); N7.abi2 (decision 53): syscall_return, mi_syscall_return for the ABI once it wrote the registers, through the registered TrapHandler (docs/SCAFFOLDING.md)"
@@ -21285,6 +21290,220 @@ kind = "renamed"
 lz = "sys/dev/wscons/wsevent.rs::filt_wseventprocess"
 native = ["WseventRead::process"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsemul.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsemulvar.rs", "sys/dev/wscons/wsemul_subr.rs", "sys/dev/wscons/wsemulconf.rs", "sys/dev/wscons/ascii.rs", "sys/dev/wscons/wscons_features.rs"]
+status = "redesigned"
+notes = "N7.9b2: the emulators' interface in the kernel, 0 unsafe, uncalled until the image flips to it (N7.9b5; bsd's copies stay until then, U59): struct wsemul_ops a trait WsEmulator (name, cnattach, attach) whose cookie is the enum WsEmulCookie (the console's static state, or a screen's MBox), the cookie's output/translate/detach/reset the trait WsEmulState; the screen's wsdisplay_emulops the trait WsEmulOps and wsdisplay_emulbell/emulinput the trait WsEmulHost, both passed per call, never stored (U72); the abort and input states relaxed atomics shared with the console's output (U67); wsemul_getchar on a slice; wsemulconf.c's table a slice of &dyn WsEmulator behind the WSEMUL_DUMB and WSEMUL_NO_VT100 features"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulCnattachFn"
+native = ["WsEmulator"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulAttachFn"
+native = ["WsEmulator"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulOutputFn"
+native = ["WsEmulState"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulTranslateFn"
+native = ["WsEmulState"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulDetachFn"
+native = ["WsEmulState"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulResetFn"
+native = ["WsEmulState"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulOps"
+native = ["WsEmulator"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulOps::name_of"
+native = ["WsEmulator"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulOps::name"
+native = ["WsEmulator"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulInputstate::ZERO"
+native = ["WsemulInputstate::new"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::WsemulAbortstate::ZERO"
+native = ["WsemulAbortstate::new"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops"
+native = ["WsEmulOps"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::NULL"
+native = []
+kind = "dropped"
+reason = "the screen's emulops are passed to each call as a &dyn WsEmulOps (U72) and never stored beside a cookie, so there is no binding to make, empty or read"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::new"
+native = []
+kind = "dropped"
+reason = "the screen's emulops are passed to each call as a &dyn WsEmulOps (U72) and never stored beside a cookie, so there is no binding to make, empty or read"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::table"
+native = []
+kind = "dropped"
+reason = "the screen's emulops are passed to each call as a &dyn WsEmulOps (U72) and never stored beside a cookie, so there is no binding to make, empty or read"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::cookie"
+native = []
+kind = "dropped"
+reason = "the screen's emulops are passed to each call as a &dyn WsEmulOps (U72) and never stored beside a cookie, so there is no binding to make, empty or read"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::cursor"
+native = ["WsEmulOps"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::mapchar"
+native = ["WsEmulOps"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::putchar"
+native = ["WsEmulOps"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::copycols"
+native = ["WsEmulOps"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::erasecols"
+native = ["WsEmulOps"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::copyrows"
+native = ["WsEmulOps"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::eraserows"
+native = ["WsEmulOps"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemulvar.rs::BoundEmulops::pack_attr"
+native = ["WsEmulOps"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsemul_dumb.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsemul_dumb.rs"]
+status = "redesigned"
+notes = "N7.9b2: the dumb terminal in the kernel, 0 unsafe, uncalled until N7.9b5 (U59): struct wsemul_dumb_emuldata's members relaxed atomics (U67), the console's a static, a screen's an MBox in the WsEmulCookie; two C slips fixed (wsemul_dumb.c:110-119/:136, crippled left uninitialised on a screen's attach; :162-163, an empty write after a failed cursor reports -1 bytes processed)"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_dumb.rs::WsemulDumbEmuldata::ZERO"
+native = ["WsemulDumbEmuldata::new"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_dumb.rs::wsemul_dumb_cnattach"
+native = ["WsemulDumb::cnattach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_dumb.rs::wsemul_dumb_attach"
+native = ["WsemulDumb::attach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_dumb.rs::wsemul_dumb_output"
+native = ["WsemulDumbEmuldata::output"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_dumb.rs::wsemul_dumb_translate"
+native = ["WsemulDumbEmuldata::translate"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_dumb.rs::wsemul_dumb_detach"
+native = ["WsemulDumbEmuldata::detach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_dumb.rs::wsemul_dumb_resetop"
+native = ["WsemulDumbEmuldata::reset"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsemul_vt100.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsemul_vt100.rs", "sys/dev/wscons/wsemul_vt100var.rs"]
+status = "redesigned"
+notes = "N7.9b2: the vt100 emulation in the kernel, 0 unsafe, uncalled until N7.9b5 (U59): struct wsemul_vt100_emuldata's members relaxed atomics (U67), its tables (tabs, dblwid, dcsarg, the four glyph tables) OnceStatic<MArray> behind a relaxed gate that reads as the C's NULL before attach and after detach (the console's allocated once and kept), a screen's state an MBox; the handlers take Vt (the state, the screen's emulops and host, the kernel flag) where the C reaches edp->emulops; every table index checked; the C's args[nargs] overrun fixed (wsemul_vt100.c:879, :886, :1087, :1105) and the empty write after a failed cursor (:1151)"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::Vt100Handler"
+native = ["WsemulVt100Emuldata::output"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::VT100_OUTPUT"
+native = ["WsemulVt100Emuldata::output"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::malloc_emuldata"
+native = ["WsemulVt100::attach"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::malloc_table"
+native = ["alloc_table"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::wsemul_vt100_init"
+native = ["WsemulVt100Emuldata::init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::wsemul_vt100_cnattach"
+native = ["WsemulVt100::cnattach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::wsemul_vt100_attach"
+native = ["WsemulVt100::attach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::wsemul_vt100_detach"
+native = ["WsemulVt100Emuldata::detach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::wsemul_vt100_resetop"
+native = ["WsemulVt100Emuldata::reset"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100.rs::wsemul_vt100_output"
+native = ["WsemulVt100Emuldata::output"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsemul_vt100var.rs::WsemulVt100Emuldata::ZERO"
+native = ["WsemulVt100Emuldata::new"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsemul_vt100_subr.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsemul_vt100_subr.rs"]
+status = "redesigned"
+notes = "N7.9b2: the vt100 commands (scroll, erase, CSI, SGR, DCS, the modes) in the kernel over Vt and the atomic state, uncalled until N7.9b5 (U59)"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsemul_vt100_chars.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsemul_vt100_chars.rs", "sys/dev/wscons/unicode.rs"]
+status = "redesigned"
+notes = "N7.9b2: the vt100 character sets in the kernel, the glyph tables filled through the screen's WsEmulOps passed in; unicode.h's private characters join the one module that uses them; uncalled until N7.9b5 (U59)"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsemul_vt100_keys.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsemul_vt100_keys.rs"]
+status = "redesigned"
+notes = "N7.9b2: the vt100 keyboard sequences in the kernel, the state by reference where LZ took the cookie's raw pointer; uncalled until N7.9b5 (U59)"
 
 [[module]]
 rust = "sys/kernel/dev/device.rs"
