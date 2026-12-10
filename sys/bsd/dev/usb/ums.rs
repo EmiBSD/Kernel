@@ -52,6 +52,7 @@
 //! (`hid/hidms.rs`) that decodes the reports and feeds `wsmouse(4)`.
 //!
 //! Upstream: sys/dev/usb/ums.c @ 3ce1f3f79392
+//! LZ: sys/dev/usb/ums.rs@e8249449d905
 //!
 //! `ums_match` takes a report ID whose collection is a pointer, a mouse, a touch screen or a
 //! pen (and, for Apple's virtual digitizer, all the report IDs). `ums_attach` sizes the
@@ -68,6 +69,18 @@
 //!   through its `sc_repdesc` pointer (the C is handed a `void *`); the check and the patch
 //!   are the pure function `elecom_fix_descriptor`, which the host tests exercise.
 //! - `ums_intr` gets the report as a slice (see `uhidev.rs`).
+//! - `ums_enable` undoes `hidms_enable` when `uhidev_open` fails (a slip of the C, fixed
+//!   here, 2026-12-10): `ums.c`'s `ums_enable` marks the mouse in use (`hidms_enable` sets
+//!   `sc_enabled`) before it opens the interrupt pipe and returns the open's error without
+//!   clearing it, so after one failed open (`EIO` from a pipe that could not be set up,
+//!   `ENOMEM`) every later `open(2)` of the `wsmouse` got `EBUSY` until the device detached.
+//!   Now the failed open returns its error unchanged and leaves the mouse disabled, so the
+//!   next open succeeds or fails on its own merits. The success path, the `UQ_ALWAYS_OPEN`
+//!   path and `ums_disable` are the C's. `ims(4)` (`sys/dev/i2c/ims.c`, `ims_enable`) has the
+//!   same slip; it is not in the arm64 build and is left for N10 (decision 51).
+//!
+//! ## Redesign
+//! - Against LZ, only `ums_enable`'s `hidms_disable` on a failed `uhidev_open` (above).
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -334,7 +347,11 @@ pub fn ums_enable(v: *mut c_void) -> i32 {
     } else {
         match uhidev_open(&sc.sc_hdev) {
             Ok(()) => 0,
-            Err(e) => e as i32,
+            Err(e) => {
+                // The pipe did not open: the mouse is not in use (see Deviations).
+                hidms_disable(ms);
+                e as i32
+            }
         }
     }
 }
@@ -448,10 +465,87 @@ mod tests {
     // descriptors and the Elecom patch.
 
     use std::vec::Vec;
-    use std::{assert, assert_eq};
+    use std::{assert, assert_eq, assert_ne};
+
+    use std::boxed::Box;
+    use std::mem::MaybeUninit;
 
     use super::*;
     use crate::dev::hid::hid::hid_is_collection;
+    use crate::dev::usb::uhidev::UhidevSoftc;
+    use crate::dev::usb::usbdivar::{UsbdBus, UsbdDevice};
+
+    /// A zeroed softc, as `config_make_softc` makes one, that lives as long as the test needs.
+    fn zeroed<T: Softc>() -> &'static T {
+        // SAFETY: the `Softc` contract: all-zero is a valid `T`.
+        Box::leak(Box::new(unsafe {
+            MaybeUninit::<T>::zeroed().assume_init()
+        }))
+    }
+
+    /// A mouse on a live (not dying) device whose `uhidev` parent has no interface: its
+    /// `uhidev_open` fails with `EIO` when the parent has an output endpoint (`oep` 0),
+    /// before any memory or pipe is taken, and succeeds with no pipe at all when it has none
+    /// (`oep` -1, `sc_isize` 0).
+    fn mouse(oep: i32) -> (&'static UmsSoftc, &'static UhidevSoftc) {
+        let bus = zeroed::<UsbdBus>();
+        // SAFETY: all-zero is a valid `UsbdDevice` (`usb_subr.rs`'s `usbd_new_device` makes
+        // them from `M_ZERO` memory): every member is a `Cell` of an integer, a raw pointer,
+        // an `Option` of a reference (`None` is zero) or a structure of those.
+        let udev: &'static UsbdDevice = Box::leak(Box::new(unsafe {
+            MaybeUninit::<UsbdDevice>::zeroed().assume_init()
+        }));
+        udev.bus.set(Some(bus));
+        let parent = zeroed::<UhidevSoftc>();
+        parent.sc_oep_addr.set(oep);
+        let sc = zeroed::<UmsSoftc>();
+        sc.sc_hdev.sc_udev.set(Some(udev));
+        sc.sc_hdev.sc_parent.set(Some(parent));
+        (sc, parent)
+    }
+
+    fn cookie(sc: &UmsSoftc) -> *mut c_void {
+        ptr::from_ref(sc).cast_mut().cast()
+    }
+
+    /// A failed `uhidev_open` leaves the mouse disabled: the next enable fails on its own
+    /// merits (`EIO` again), not with `EBUSY` (the C's slip, `## Deviations`), with or
+    /// without `UQ_ALWAYS_OPEN`.
+    #[test]
+    fn a_failed_open_leaves_the_mouse_disabled() {
+        for quirks in [0, UQ_ALWAYS_OPEN] {
+            let (sc, parent) = mouse(0);
+            sc.sc_quirks.set(quirks);
+            let v = cookie(sc);
+
+            assert_eq!(ums_enable(v), Errno::EIO as i32);
+            assert_eq!(sc.sc_ms.sc_enabled.get(), 0);
+            assert_eq!(sc.sc_hdev.sc_state.get() & UHIDEV_OPEN, 0);
+            assert_eq!(parent.sc_refcnt.get(), 0);
+            assert_eq!(ums_enable(v), Errno::EIO as i32, "not EBUSY");
+            assert_eq!(sc.sc_ms.sc_enabled.get(), 0);
+        }
+    }
+
+    /// The success path is the C's: enabled and open, a second enable is `EBUSY`, and a
+    /// disable makes the next enable succeed.
+    #[test]
+    fn a_good_open_enables_once() {
+        let (sc, parent) = mouse(-1);
+        let v = cookie(sc);
+
+        assert_eq!(ums_enable(v), 0);
+        assert_eq!(sc.sc_ms.sc_enabled.get(), 1);
+        assert_ne!(sc.sc_hdev.sc_state.get() & UHIDEV_OPEN, 0);
+        assert_eq!(parent.sc_refcnt.get(), 1);
+        assert_eq!(ums_enable(v), Errno::EBUSY as i32);
+        assert_eq!(parent.sc_refcnt.get(), 1, "the busy enable opened nothing");
+
+        ums_disable(v);
+        assert_eq!(sc.sc_ms.sc_enabled.get(), 0);
+        assert_eq!(parent.sc_refcnt.get(), 0);
+        assert_eq!(ums_enable(v), 0);
+    }
 
     /// QEMU's `usb-mouse` and `usb-tablet` are `HUG_MOUSE` collections, a keyboard is not.
     #[test]

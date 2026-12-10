@@ -96,6 +96,7 @@
 //! that decodes the reports and feeds `wskbd(4)`.
 //!
 //! Upstream: sys/dev/usb/ukbd.c @ 3ce1f3f79392, sys/dev/usb/ukbdvar.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/ukbd.rs@e8249449d905
 //!
 //! `ukbd_match` takes a report ID whose collection is a keyboard (but not Yubikeys, and not
 //! when a driver claims several report IDs). `ukbd_attach` sizes the reports, lets `hidkbd`
@@ -120,6 +121,21 @@
 //!   one leaves the layout at the default.
 //! - `ukbd_intr` gets the report as a slice (see `uhidev.rs`); the keyboard's `sc_ddb`
 //!   timeout is always there (`option DDB` is in both GENERICs, `db_enter` always exists).
+//! - `ukbd_enable` sets the keyboard's `sc_enabled` back to 0 when `uhidev_open` fails (a
+//!   slip of the C, fixed here, 2026-12-10): `ukbd.c`'s `ukbd_enable` lets `hidkbd_enable`
+//!   record the keyboard enabled before it opens the interrupt pipe and returns the open's
+//!   error without undoing it, so after one failed enable (`EIO` from a pipe that could not
+//!   be set up, `ENOMEM`) every later enable, the `wskbd` open that asks for it, got `EBUSY`
+//!   until the device detached. Now the failed enable returns the open's error unchanged and
+//!   leaves the keyboard disabled, so the next one succeeds or fails on its own merits. The
+//!   success path and the disable (`on == 0`) are the C's. The reset is the field's own
+//!   (`hidkbd_enable(kbd, 0)` would do the same, but its `EBUSY` cannot happen here and
+//!   would only be discarded). `ims(4)` (`sys/dev/i2c/ims.c`, `ims_enable`) has the same
+//!   slip on the mouse side; it is not in the arm64 build and is left for N10 (decision 51).
+//!
+//! ## Redesign
+//! - Against LZ, only `ukbd_enable`'s reset of `sc_enabled` on a failed `uhidev_open`
+//!   (above).
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -527,7 +543,11 @@ pub fn ukbd_enable(v: *mut c_void, on: i32) -> i32 {
     if on != 0 {
         match uhidev_open(&sc.sc_hdev) {
             Ok(()) => 0,
-            Err(e) => e as i32,
+            Err(e) => {
+                // The pipe did not open: the keyboard is not enabled (see Deviations).
+                kbd.sc_enabled.set(0);
+                e as i32
+            }
         }
     } else {
         uhidev_close(&sc.sc_hdev);
@@ -680,7 +700,9 @@ mod tests {
 
     use super::*;
     use crate::dev::hid::hidkbd::hidkbd_parse_desc;
+    use crate::dev::usb::uhidev::UhidevSoftc;
     use crate::dev::usb::usb::USB_GET_REPORT_ID;
+    use crate::dev::usb::usbdivar::{UsbdBus, UsbdDevice};
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
     use sysdefs::dev::wscons::io::{WSCONS_EVENT_KEY_DOWN, WSKBDIO_GETLEDS};
@@ -696,14 +718,75 @@ mod tests {
 
     /// A zeroed keyboard softc, as `config_make_softc` makes one.
     fn softc() -> &'static UkbdSoftc {
-        // SAFETY: the `Softc` contract: all-zero is a valid `UkbdSoftc`.
-        Box::leak(Box::new(unsafe {
-            MaybeUninit::<UkbdSoftc>::zeroed().assume_init()
-        }))
+        zeroed::<UkbdSoftc>()
     }
 
     fn cookie(sc: &UkbdSoftc) -> *mut c_void {
         ptr::from_ref(sc).cast_mut().cast()
+    }
+
+    /// A zeroed softc, as `config_make_softc` makes one, that lives as long as the test needs.
+    fn zeroed<T: Softc>() -> &'static T {
+        // SAFETY: the `Softc` contract: all-zero is a valid `T`.
+        Box::leak(Box::new(unsafe {
+            MaybeUninit::<T>::zeroed().assume_init()
+        }))
+    }
+
+    /// A keyboard on a live (not dying) device whose `uhidev` parent has no interface: its
+    /// `uhidev_open` fails with `EIO` when the parent has an output endpoint (`oep` 0),
+    /// before any memory or pipe is taken, and succeeds with no pipe at all when it has none
+    /// (`oep` -1, `sc_isize` 0).
+    fn keyboard(oep: i32) -> (&'static UkbdSoftc, &'static UhidevSoftc) {
+        let bus = zeroed::<UsbdBus>();
+        // SAFETY: all-zero is a valid `UsbdDevice` (`usb_subr.rs`'s `usbd_new_device` makes
+        // them from `M_ZERO` memory): every member is a `Cell` of an integer, a raw pointer,
+        // an `Option` of a reference (`None` is zero) or a structure of those.
+        let udev: &'static UsbdDevice = Box::leak(Box::new(unsafe {
+            MaybeUninit::<UsbdDevice>::zeroed().assume_init()
+        }));
+        udev.bus.set(Some(bus));
+        let parent = zeroed::<UhidevSoftc>();
+        parent.sc_oep_addr.set(oep);
+        let sc = softc();
+        sc.sc_hdev.sc_udev.set(Some(udev));
+        sc.sc_hdev.sc_parent.set(Some(parent));
+        (sc, parent)
+    }
+
+    /// A failed `uhidev_open` leaves the keyboard disabled: the next enable fails on its own
+    /// merits (`EIO` again), not with `EBUSY` (the C's slip, `## Deviations`).
+    #[test]
+    fn a_failed_open_leaves_the_keyboard_disabled() {
+        let (sc, parent) = keyboard(0);
+        let v = cookie(sc);
+
+        assert_eq!(ukbd_enable(v, 1), Errno::EIO as i32);
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 0);
+        assert_eq!(sc.sc_hdev.sc_state.get() & UHIDEV_OPEN, 0);
+        assert_eq!(parent.sc_refcnt.get(), 0);
+        assert_eq!(ukbd_enable(v, 1), Errno::EIO as i32, "not EBUSY");
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 0);
+        // Disabling a keyboard that is not enabled is the C's EBUSY.
+        assert_eq!(ukbd_enable(v, 0), Errno::EBUSY as i32);
+    }
+
+    /// The success path and the disable are the C's: enabled and open, a second enable is
+    /// `EBUSY`, a disable closes, and the next enable succeeds.
+    #[test]
+    fn a_good_open_enables_once() {
+        let (sc, parent) = keyboard(-1);
+        let v = cookie(sc);
+
+        assert_eq!(ukbd_enable(v, 1), 0);
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 1);
+        assert_eq!(parent.sc_refcnt.get(), 1);
+        assert_eq!(ukbd_enable(v, 1), Errno::EBUSY as i32);
+        assert_eq!(ukbd_enable(v, 0), 0);
+        assert_eq!(sc.sc_kbd.sc_enabled.get(), 0);
+        assert_eq!(parent.sc_refcnt.get(), 0);
+        assert_eq!(sc.sc_hdev.sc_state.get() & UHIDEV_OPEN, 0);
+        assert_eq!(ukbd_enable(v, 1), 0);
     }
 
     #[test]

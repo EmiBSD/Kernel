@@ -4823,8 +4823,16 @@ license = "NetBSD Foundation BSD-2 notice"
 [[module]]
 rust = "sys/bsd/dev/usb/ukbd.rs"
 lz = ["sys/dev/usb/ukbd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wskbd.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/lib/sysdefs/dev/wscons/ksym.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "impl Softc for UkbdSoftc", paid_by = "N7" },
+    { item = "ukbd_softc", paid_by = "N7" },
+    { item = "ukbd_cookie", paid_by = "N7" },
+    { item = "ukbd_match", paid_by = "N7" },
+    { item = "ukbd_attach", paid_by = "N7" },
+    { item = "ukbd_intr", paid_by = "N7" },
+    { item = "ukbd_cnattach", paid_by = "N7" },
+]
 license = "NetBSD Foundation BSD-2 notice + ISC"
 
 [[module]]
@@ -4856,8 +4864,16 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/usb/ums.rs"
 lz = ["sys/dev/usb/ums.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsmouse.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "impl Softc for UmsSoftc", paid_by = "N7" },
+    { item = "ums_softc", paid_by = "N7" },
+    { item = "ums_cookie", paid_by = "N7" },
+    { item = "ums_match", paid_by = "N7" },
+    { item = "ums_attach", paid_by = "N7" },
+    { item = "ums_intr", paid_by = "N7" },
+    { item = "ums_fix_elecom_descriptor", paid_by = "N7" },
+]
 
 [[module]]
 rust = "sys/bsd/dev/usb/usb.rs"
@@ -4931,8 +4947,17 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"
 lz = ["sys/dev/usb/uwacom.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsmouse.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "impl Softc for UwacomSoftc", paid_by = "N7" },
+    { item = "uwacom_softc", paid_by = "N7" },
+    { item = "uwacom_cookie", paid_by = "N7" },
+    { item = "uwacom_of_hdev", paid_by = "N7" },
+    { item = "uwacom_match", paid_by = "N7" },
+    { item = "uwacom_attach", paid_by = "N7" },
+    { item = "uwacom_intr_legacy", paid_by = "N7" },
+    { item = "uwacom_intr", paid_by = "N7" },
+]
 
 [[module]]
 rust = "sys/bsd/dev/usb/xhci.rs"
