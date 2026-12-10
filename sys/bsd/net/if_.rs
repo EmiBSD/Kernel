@@ -931,6 +931,8 @@ pub(crate) mod tests {
         kernel::netinet6::frag6::frag6_test_reset();
         kernel::netinet6::icmp6::icmp6_test_reset();
         kernel::netinet6::ip6_input::ip6_test_reset();
+        // Nor vlan(4)'s tag tables (N7.8d): their records live in an earlier test's memory.
+        kernel::net::if_vlan::vlan_test_reset();
         guard
     }
 

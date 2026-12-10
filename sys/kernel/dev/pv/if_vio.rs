@@ -60,10 +60,9 @@
 //! vectors 0 and 1.
 //!
 //! ## Deviations
-//! - vlan(4) is not configured (LZ has none, U40): `IFCAP_VLAN_MTU` and
-//!   `IFCAP_VLAN_HWOFFLOAD` are missing from `ifconfig vio0 hwfeatures` and `csum_start`
-//!   never counts an 802.1Q header (`if_vio.c:757-760,1163-1166`). `NBPFILTER` is configured
-//!   (`vio_start` taps each packet it queues), and so is `INET6`.
+//! - `NBPFILTER` is configured (`vio_start` taps each packet it queues), and so are `INET6`
+//!   and, since N7.8d, `NVLAN` (`IFCAP_VLAN_MTU`, `IFCAP_VLAN_HWOFFLOAD`, an 802.1Q header in
+//!   `csum_start`).
 //! - `offsetof(struct tcphdr, th_sum)` and `offsetof(struct udphdr, uh_sum)` are the constants
 //!   16 and 6 (`netinet/tcp.h` and `netinet/udp.h`' structures are not the kernel's types).
 //! - Fix 1 (the norm of 2026-11-28, U39): `vio_stop` (`if_vio.c:1099-1124`) tests
@@ -180,17 +179,17 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::bpf::BPF_DIRECTION_OUT;
 use sysdefs::net::if_::{
     IF_MAX_VECTORS, IFCAP_CSUM_TCPv4, IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv4, IFCAP_CSUM_UDPv6,
-    IFCAP_LRO, IFCAP_TSOv4, IFCAP_TSOv6, IFF_ALLMULTI, IFF_BROADCAST, IFF_DEBUG, IFF_MULTICAST,
-    IFF_PROMISC, IFF_RUNNING, IFF_SIMPLEX, IFF_UP, IFXF_LRO, IFXF_MBUF_64BIT, IFXF_MPSAFE,
-    IfRxring, IfRxringInfo, Ifmediareq, Ifreq, LINK_STATE_DOWN, LINK_STATE_FULL_DUPLEX,
-    link_state_is_up,
+    IFCAP_LRO, IFCAP_TSOv4, IFCAP_TSOv6, IFCAP_VLAN_HWOFFLOAD, IFCAP_VLAN_MTU, IFF_ALLMULTI,
+    IFF_BROADCAST, IFF_DEBUG, IFF_MULTICAST, IFF_PROMISC, IFF_RUNNING, IFF_SIMPLEX, IFF_UP,
+    IFXF_LRO, IFXF_MBUF_64BIT, IFXF_MPSAFE, IfRxring, IfRxringInfo, Ifmediareq, Ifreq,
+    LINK_STATE_DOWN, LINK_STATE_FULL_DUPLEX, link_state_is_up,
 };
 use sysdefs::net::if_media::{IFM_ACTIVE, IFM_AUTO, IFM_AVALID, IFM_ETHER, IFM_FDX};
 use sysdefs::net::sockio::{
     SIOCGIFMEDIA, SIOCGIFRXR, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMEDIA, SIOCSIFXFLAGS,
 };
 use sysdefs::netinet::if_ether::{
-    ETHER_ADDR_LEN, ETHER_ALIGN, ETHER_HDR_LEN, ETHER_MAX_HARDMTU_LEN,
+    ETHER_ADDR_LEN, ETHER_ALIGN, ETHER_HDR_LEN, ETHER_MAX_HARDMTU_LEN, EtherVlanHeader,
 };
 
 use crate::assert::{kassert, kpanic};
@@ -1225,11 +1224,10 @@ pub fn vio_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
     let u32sz = size_of::<u32>();
     let rx_mbuf_offset = (ETHER_ALIGN + u32sz - hdr_size % u32sz) % u32sz;
 
-    let mut caps = 0;
     ifp.if_flags
         .set(IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
     let mut xflags = IFXF_MPSAFE | IFXF_MBUF_64BIT;
-    // NVLAN > 0: IFCAP_VLAN_MTU, IFCAP_VLAN_HWOFFLOAD; vlan(4) is not configured.
+    let mut caps = IFCAP_VLAN_MTU | IFCAP_VLAN_HWOFFLOAD;
     if f.has(VIRTIO_NET_F_CSUM) {
         caps |= IFCAP_CSUM_TCPv4 | IFCAP_CSUM_UDPv4 | IFCAP_CSUM_TCPv6 | IFCAP_CSUM_UDPv6;
     }
@@ -1738,8 +1736,11 @@ pub fn vio_tx_offload(hdr: &mut VirtioNetHdr, m: &mut Mbuf) {
         return;
     }
 
-    hdr.csum_start = ETHER_HDR_LEN as u16;
-    // NVLAN > 0: sizeof(*ext.evh) when ext.evh; vlan(4) is not configured.
+    hdr.csum_start = if ext.evh.is_some() {
+        size_of::<EtherVlanHeader>() as u16
+    } else {
+        ETHER_HDR_LEN as u16
+    };
     hdr.csum_start += ext.iphlen as u16;
 
     if ext.tcp.is_some() {
@@ -3243,7 +3244,12 @@ mod tests {
         // csum but no TSO from this device; LRO needs the guest offloads.
         assert_eq!(
             ifp.if_capabilities.get(),
-            IFCAP_CSUM_TCPv4 | IFCAP_CSUM_UDPv4 | IFCAP_CSUM_TCPv6 | IFCAP_CSUM_UDPv6
+            IFCAP_VLAN_MTU
+                | IFCAP_VLAN_HWOFFLOAD
+                | IFCAP_CSUM_TCPv4
+                | IFCAP_CSUM_UDPv4
+                | IFCAP_CSUM_TCPv6
+                | IFCAP_CSUM_UDPv6
         );
         assert_eq!(ifp.if_hardmtu.get(), ETHER_MAX_HARDMTU_LEN as u32);
         assert!(link_state_is_up(ifp.if_link_state.get()));
@@ -3790,6 +3796,38 @@ mod tests {
         // th_sum (0x1234) + the IP payload length (4020) in network order, folded.
         let sum = vio_cksum_update(0x3412, (4020u16).to_be()).to_ne_bytes();
         assert_eq!(&m.data()[50..52], &sum);
+    }
+
+    #[test]
+    fn the_transmit_header_counts_an_802_1q_header() {
+        let _g = crate::net::if_::tests::setup();
+        // tcp_frame's, VLAN 5 between the addresses and the type.
+        let len = 18 + 20 + 20 + 4000;
+        let mut m = cluster(len, |i| match i {
+            12 => 0x81,
+            15 => 0x05,
+            16 => 0x08,
+            18 => 0x45,
+            20 => ((len - 18) >> 8) as u8,
+            21 => (len - 18) as u8,
+            27 => 6,
+            50 => 0x50,
+            54 => 0x12,
+            55 => 0x34,
+            _ => 0,
+        });
+        let ph = m.m_pkthdr();
+        ph.csum_flags.set(M_TCP_CSUM_OUT | M_TCP_TSO);
+        ph.ph_mss.set(1448);
+        let mut hdr = VirtioNetHdr::default();
+        vio_tx_offload(&mut hdr, &mut m);
+        assert_eq!(hdr.flags, VIRTIO_NET_HDR_F_NEEDS_CSUM);
+        assert_eq!(hdr.csum_start, 38);
+        assert_eq!(hdr.csum_offset, 16);
+        assert_eq!(hdr.hdr_len, 58);
+        assert_eq!(hdr.gso_type, VIRTIO_NET_HDR_GSO_TCPV4);
+        let sum = vio_cksum_update(0x3412, (4020u16).to_be()).to_ne_bytes();
+        assert_eq!(&m.data()[54..56], &sum);
     }
 
     #[test]

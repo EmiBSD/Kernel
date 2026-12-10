@@ -43,7 +43,10 @@ Four tiers. Every change lands with the tier it belongs to.
    (the send queue, `ip6intrq`); the kernel's seven of them (from `igmp_test_reset` on)
    also in the kernel's interface tests' `setup` (`kernel::net::if_`) and in the kernel's
    pcb fixture (`kernel::netinet::in_pcb`'s tests); `frag6_test_reset` also in frag6's
-   tests, `icmp6_test_reset` in icmp6's, `ip6_test_reset` in icmp6's and `in6_proto`'s
+   tests, `icmp6_test_reset` in icmp6's, `ip6_test_reset` in icmp6's and `in6_proto`'s;
+   (N7.8d) the kernel's `vlan_test_reset` (vlan(4)'s and svlan(4)'s tag tables: the chains'
+   records forgotten, never retired), in `setup_net`, in the kernel's interface tests'
+   `setup` and `ioctl_setup` (`kernel::net::if_`) and in vlan's own tests
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

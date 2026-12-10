@@ -922,6 +922,11 @@ impl IfRef {
         if_get(index).map(IfRef)
     }
 
+    /// `if_unit(name)` as a guard. Called with the kernel lock.
+    pub fn unit(name: &[u8]) -> Option<IfRef> {
+        if_unit(name).map(IfRef)
+    }
+
     /// The interface, for as long as the reference is held or longer (`'static`).
     pub fn ifp(&self) -> &'static Ifnet {
         self.0
@@ -2757,11 +2762,16 @@ pub fn if_createrdomain(rdomain: i32, ifp: &Ifnet) -> Result<(), Errno> {
 /// `snprintf(loifname, sizeof(loifname), "lo%u", rdomain)` (`loop_clone_create`'s
 /// `"lo%d"` of its unit, which is never negative).
 pub(crate) fn lo_name(rdomain: u32) -> [u8; IFNAMSIZ] {
-    let mut n = [0u8; IFNAMSIZ];
-    n[..2].copy_from_slice(b"lo");
+    clone_name(b"lo", rdomain)
+}
+
+/// `snprintf(ifp->if_xname, sizeof ifp->if_xname, "%s%d", ifc->ifc_name, unit)`: a cloned
+/// interface's name, `prefix` then the decimal `unit`, cut at `IFNAMSIZ - 1` bytes as
+/// `snprintf` cuts, NUL-padded (a cloner's unit is never negative).
+pub(crate) fn clone_name(prefix: &[u8], unit: u32) -> [u8; IFNAMSIZ] {
     let mut digits = [0u8; 10];
     let mut len = 0;
-    let mut v = rdomain;
+    let mut v = unit;
     loop {
         digits[len] = b'0' + (v % 10) as u8;
         len += 1;
@@ -2770,8 +2780,13 @@ pub(crate) fn lo_name(rdomain: u32) -> [u8; IFNAMSIZ] {
             break;
         }
     }
-    for (i, d) in digits[..len].iter().rev().enumerate() {
-        n[2 + i] = *d;
+    digits[..len].reverse();
+    let mut n = [0u8; IFNAMSIZ];
+    for (d, s) in n[..IFNAMSIZ - 1]
+        .iter_mut()
+        .zip(prefix.iter().chain(&digits[..len]))
+    {
+        *d = *s;
     }
     n
 }
@@ -4483,6 +4498,7 @@ pub(crate) mod tests {
         crate::netinet6::frag6::frag6_test_reset();
         crate::netinet6::icmp6::icmp6_test_reset();
         crate::netinet6::ip6_input::ip6_test_reset();
+        crate::net::if_vlan::vlan_test_reset();
         g
     }
 
@@ -5342,6 +5358,10 @@ pub(crate) mod tests {
         assert!(if_congested());
         assert_eq!(&lo_name(12)[..5], b"lo12\0");
         assert_eq!(&lo_name(0)[..3], b"lo0");
+        assert_eq!(&clone_name(b"svlan", 4095)[..10], b"svlan4095\0");
+        // snprintf's cut: at most IFNAMSIZ - 1 bytes and the NUL.
+        let long = clone_name(b"abcdefghijkl", 4_294_967_295);
+        assert_eq!(&long[..], b"abcdefghijkl429\0");
     }
 
     #[test]
@@ -5375,11 +5395,11 @@ pub(crate) mod tests {
     /// arguments' range, which the tests holding the memory lock share in turn (the end
     /// range is `kern.msgbuf`'s copy's, whose tests run beside these:
     /// `hal::arch::host::copy`'s docs).
-    const UBUF: usize = crate::testutil::USER_BASE + 0xc000;
+    pub(crate) const UBUF: usize = crate::testutil::USER_BASE + 0xc000;
 
     /// The request tests' fixture: a root thread, the mbufs and the socket pools (the UNIX
     /// domain's), and an empty interface layer.
-    fn ioctl_setup() -> (MutexGuard<'static, ()>, &'static Thread<Tg>) {
+    pub(crate) fn ioctl_setup() -> (MutexGuard<'static, ()>, &'static Thread<Tg>) {
         let (g, p) = crate::net::unix::tests::setup();
         softnet_test_install();
         if_idxmap_test_reset();
@@ -5389,11 +5409,12 @@ pub(crate) mod tests {
         crate::net::route::rtlabel_test_reset();
         crate::net::route::route_init();
         crate::net::rtable::rtable_init_doms(&crate::net::route::tests::ROUTE_DOMS);
+        crate::net::if_vlan::vlan_test_reset();
         (g, p)
     }
 
     /// `f` with `p` as a user that is not the superuser, then `p` root again.
-    fn as_user<R>(p: &Thread<Tg>, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn as_user<R>(p: &Thread<Tg>, f: impl FnOnce() -> R) -> R {
         let mut ids = crate::proc::cred::Ucred::new();
         ids.cr_uid.set(1000);
         ids.cr_ruid.set(1000);

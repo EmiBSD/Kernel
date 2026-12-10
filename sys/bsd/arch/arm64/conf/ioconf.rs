@@ -144,7 +144,6 @@ use crate::dev::wscons::wsdisplay::{WSDISPLAY_CA, WSDISPLAY_CD};
 use crate::dev::wscons::wskbd::{WSKBD_CA, WSKBD_CD};
 use crate::dev::wscons::wsmouse::{WSMOUSE_CA, WSMOUSE_CD};
 use crate::dev::wscons::wsmux::wsmuxattach;
-#[cfg(feature = "fuse")]
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::tty_pty::ptyattach;
 use crate::net::bpf::bpfilterattach;
@@ -176,6 +175,7 @@ use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
+use kernel::net::if_vlan::vlanattach;
 
 /// `mainbus_cd`: the name `cfdata[0]` prints in UKC's listings and the driver
 /// `machine::autoconf::mainbus_cd` names; the driver itself is the kernel's
@@ -1346,13 +1346,13 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
 pub static CFROOTS: StaticCell<[i16; 2]> = StaticCell::new([0, 11]);
 
 /// The number of `pdevinit[]` entries.
-const NPDEVINIT: usize = 13 + cfg!(feature = "fuse") as usize;
+const NPDEVINIT: usize = 14 + cfg!(feature = "fuse") as usize;
 
 /// `pdevinit[]`: the pseudo-devices of the MI `conf/GENERIC` whose attach functions are
 /// ported, in `ioconf.c`'s order (`pseudo-device pf`, `pseudo-device pflog`, `pseudo-device
 /// pfsync`, `pseudo-device pflow`, `pseudo-device enc`, `pseudo-device pty 16`, `pseudo-device
-/// vnd 4`, `pseudo-device bpfilter`, `pseudo-device loop`, `pseudo-device wg`, `pseudo-device
-/// bio 1`, `pseudo-device fuse` under feature `fuse`; all but pty and vnd with a count of 1), then
+/// vnd 4`, `pseudo-device bpfilter`, `pseudo-device loop`, `pseudo-device vlan` (N7.8d, the
+/// kernel's vlan(4) and svlan(4)), `pseudo-device wg`, `pseudo-device bio 1`, `pseudo-device fuse` under feature `fuse`; all but pty and vnd with a count of 1), then
 /// the machine GENERIC's `pseudo-device wsmux 2` (M13), then `pseudo-device rd 1`, which is not in
 /// GENERIC but in the RAMDISK kernels (`arch/arm64/conf/RAMDISK*`): this kernel boots its root
 /// from rd0a (M8).
@@ -1394,6 +1394,10 @@ pub static PDEVINIT: StaticCell<[Pdevinit; NPDEVINIT]> = StaticCell::new([
         pdev_count: 1,
     },
     Pdevinit {
+        pdev_attach: vlanattach::<BsdProcGlue>,
+        pdev_count: 1,
+    },
+    Pdevinit {
         pdev_attach: wgattach,
         pdev_count: 1,
     },
@@ -1427,6 +1431,7 @@ pub static PDEVNAMES: [&[u8]; NPDEVINIT] = [
     b"vnd",
     b"bpfilter",
     b"loop",
+    b"vlan",
     b"wg",
     b"bio",
     #[cfg(feature = "fuse")]

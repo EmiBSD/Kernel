@@ -84,6 +84,9 @@
 //!   `MBox` of `M_DEVBUF`, as the C's `malloc`), or a [`QueueDiscipline`] table over the
 //!   conditioner's word (`bsd`'s `hfsc` and `fq_codel`, N8; bridges.toml's
 //!   `QueueDiscipline` row). `ifqop_deq_begin`'s `void **cookiep` is a returned word.
+//!   Whether it is priq is a flag beside it, written under `ifq_mtx` wherever the conditioner
+//!   is set and read without the mutex ([`ifq_is_priq`]: the C compares `ifq_ops` unlocked;
+//!   N7.8d, for `vlan_enqueue`'s per-packet test).
 //! - The C's `ifq_deq_begin` returns with `ifq_mtx` held until `ifq_deq_commit` or
 //!   `ifq_deq_rollback`: one call here, [`ifq_deq_with`], whose closure sees the packet with
 //!   the mutex held and answers commit or rollback. The conditioner's two operations are one
@@ -103,7 +106,7 @@ use core::any::Any;
 use core::cmp::min;
 use core::ffi::c_void;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hal::cpu::intr::IPL_NET;
 use hal::ds::link::{Link, PtrWord};
@@ -229,6 +232,9 @@ pub struct Ifqueue {
     ifq_len: AtomicU32,
     /// `ifq_oactive`: the driver's ring is full.
     ifq_oactive: AtomicU32,
+    /// `ifq_ops == ifq_priq_ops`: the conditioner is priq. Written under `ifq_mtx` wherever
+    /// the conditioner is set, read without it ([`ifq_is_priq`], the C's unlocked compare).
+    priq: AtomicBool,
     /// `ifq_task_mtx` and the serializer.
     ser: Mutexed<Serializer>,
     /// `ifq_task_list`: work waiting for the serialiser, under `ifq_task_mtx`.
@@ -358,6 +364,7 @@ impl Ifqueue {
             ),
             ifq_len: AtomicU32::new(0),
             ifq_oactive: AtomicU32::new(0),
+            priq: AtomicBool::new(true),
             ser: Mutexed::new(
                 IPL_NET,
                 Serializer {
@@ -588,6 +595,10 @@ fn ifq_attach_disc(ifq: &Ifqueue, new: Discipline) {
     ifq.ifq_len.store(0, Ordering::Relaxed);
 
     let old = st.g.disc.replace(new);
+    ifq.priq.store(
+        matches!(st.g.disc, Some(Discipline::Priq(_))),
+        Ordering::Relaxed,
+    );
 
     while let Some(m) = ml_dequeue(&mut ml) {
         match disc_enq(&mut st, m) {
@@ -621,6 +632,7 @@ pub fn ifq_destroy(ifq: &Ifqueue) {
     let mut st = ifq.enter();
     disc_purge(&mut st, &mut ml);
     let old = st.g.disc.take();
+    ifq.priq.store(false, Ordering::Relaxed);
     drop(st);
     disc_free(old, ifq.ifq_idx);
 
@@ -839,9 +851,10 @@ pub fn ifq_empty(ifq: &Ifqueue) -> bool {
     ifq_len(ifq) == 0
 }
 
-/// `ifq_is_priq`: whether the queue uses the default conditioner.
+/// `ifq_is_priq`: whether the queue uses the default conditioner: one relaxed load, the C's
+/// unlocked compare of `ifq_ops` (vlan(4) asks it per packet, `vlan_enqueue`).
 pub fn ifq_is_priq(ifq: &Ifqueue) -> bool {
-    matches!(ifq.st.lock().disc, Some(Discipline::Priq(_)))
+    ifq.priq.load(Ordering::Relaxed)
 }
 
 /// `ifq_clr_oactive`: the driver's ring has room again.
@@ -1591,6 +1604,45 @@ mod tests {
         let _ = task_del(ifiq.softnet(), &ifiq.ifiq_task);
         let mut taken = ifiq_test_take(ifiq);
         assert_eq!(ml_purge(&mut taken), 3);
+    }
+
+    /// A conditioner that is not priq and keeps nothing (pf's, in the test's place).
+    struct NotPriq;
+
+    impl QueueDiscipline for NotPriq {
+        fn idx(&self, _nqueues: u32, _m: &Mbuf) -> u32 {
+            0
+        }
+        fn alloc(&self, _idx: u32, _arg: usize) -> usize {
+            0
+        }
+        fn free(&self, _idx: u32, _q: usize) {}
+        fn enq(&self, _q: usize, _st: &mut IfqLocked<'_>, m: MbufBox) -> Option<MbufBox> {
+            Some(m)
+        }
+        fn deq(
+            &self,
+            _q: usize,
+            _st: &mut IfqLocked<'_>,
+            _commit: &mut dyn FnMut(&Mbuf) -> bool,
+        ) -> Option<MbufBox> {
+            None
+        }
+        fn purge(&self, _q: usize, _st: &mut IfqLocked<'_>, _ml: &mut MbufList) {}
+    }
+
+    static NOT_PRIQ: NotPriq = NotPriq;
+
+    #[test]
+    fn whether_the_queue_is_priq_follows_its_conditioner() {
+        let _g = setup();
+        let (ifp, _) = test_ifnet(b"tst0");
+        let ifq = ifp.if_snd();
+        assert!(ifq_is_priq(ifq), "priq by default");
+        ifq_attach(ifq, &NOT_PRIQ, 0);
+        assert!(!ifq_is_priq(ifq));
+        ifq_attach_priq(ifq);
+        assert!(ifq_is_priq(ifq));
     }
 }
 /* </TESTS> */

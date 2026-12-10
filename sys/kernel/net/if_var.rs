@@ -680,8 +680,9 @@ pub trait NetDriver: Sync + 'static {
         crate::net::bpf::bpf_mtap_ether(if_bpf, m, dir)
     }
 
-    /// The object behind the trait, for `bsd`'s table to find itself again (its own type,
-    /// named by downcasting); `None` for a native driver (docs/SCAFFOLDING.md, N7).
+    /// The object behind the trait, named by downcasting: `bsd`'s table finds itself again
+    /// through it (docs/SCAFFOLDING.md, N7), and a native cloner's requests find their softc
+    /// (vlan(4), the C's `ifp->if_softc`); `None` for a driver that needs neither.
     fn as_any(&self) -> Option<&(dyn Any + Send + Sync)> {
         None
     }

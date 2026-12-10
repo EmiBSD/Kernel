@@ -110,6 +110,11 @@
 //!   driver's receive cluster is never shared, so no packet of the C's callers takes this
 //!   way.
 //! - `TSTMP_LT` (`tcp_input.c`'s macro) is [`tstmp_lt`].
+//! - Two in-band 802.1Q tags are compared in host order: the C applies `EVL_VLANOFTAG` and
+//!   `EVL_PRIOFTAG` to `evl_tag` as it lies in the frame (`tcp_input.c:4272-4278`, no
+//!   `ntohs`), so on a little-endian machine VLANs 1 and 17 (and others 16 apart in the low
+//!   byte) compare equal and their segments merge, and the priority bits are read from the
+//!   wrong byte (the norm of 2026-11-28; N7.8d, where vlan(4) made the branch reachable).
 //! - `SMALL_KERNEL` is not set, so the soft LRO is compiled. [`tcp_softlro_glue`] has no
 //!   caller yet: its drivers (`ixl`, `ice`, `bnxt`, `cnmac`) are not ported, as in LZ.
 //!
@@ -292,9 +297,9 @@ fn tcp_softlro_compare(mh: &Mbuf, head: &EtherExtracted, mt: &Mbuf, tail: &Ether
             let (Some(hv), Some(tv)) = (hdr(mh, h, vlen), hdr(mt, t, vlen)) else {
                 return false;
             };
-            // The tags as the C's member reads them, in memory order.
-            let htag = u16::from_ne_bytes([hv[EVL_TAG_OFF], hv[EVL_TAG_OFF + 1]]);
-            let ttag = u16::from_ne_bytes([tv[EVL_TAG_OFF], tv[EVL_TAG_OFF + 1]]);
+            // The tags in host order (the module's deviations: the C masks the wire order).
+            let htag = u16::from_be_bytes([hv[EVL_TAG_OFF], hv[EVL_TAG_OFF + 1]]);
+            let ttag = u16::from_be_bytes([tv[EVL_TAG_OFF], tv[EVL_TAG_OFF + 1]]);
 
             // Don't merge packets of different VLANs
             if evl_vlanoftag(htag) != evl_vlanoftag(ttag) {
@@ -755,6 +760,41 @@ mod tests {
         let mut v = vec![0u8; m.m_pkthdr().len.get() as usize];
         m_copydata(m, 0, &mut v);
         v
+    }
+
+    /// `s`'s frame with an 802.1Q header of `vtag` between its addresses and its type.
+    fn tagged(s: Seg, vtag: u16) -> MbufBox {
+        let f = bytes(&frame(s));
+        let mut p = f[..12].to_vec();
+        p.extend_from_slice(&[0x81, 0x00]);
+        p.extend_from_slice(&vtag.to_be_bytes());
+        p.extend_from_slice(&f[12..]);
+        mbuf_of(&p)
+    }
+
+    #[test]
+    fn segments_of_vlans_1_and_17_are_not_merged() {
+        let _g = setup();
+        let compare = |a: Option<u16>, b: Option<u16>| {
+            let of = |s: Seg, t: Option<u16>| t.map_or_else(|| frame(s), |t| tagged(s, t));
+            let mh = of(Seg::new(1000, 100), a);
+            let mt = of(Seg::new(1100, 100), b);
+            let (mut h, mut t) = (EtherExtracted::new(), EtherExtracted::new());
+            ether_extract_headers(&mh, &mut h);
+            ether_extract_headers(&mt, &mut t);
+            assert_eq!(h.evh.is_some(), a.is_some());
+            tcp_softlro_compare(&mh, &h, &mt, &t)
+        };
+        assert!(compare(Some(1), Some(1)));
+        assert!(compare(None, None));
+        // VLANs 1 and 17: 0x0001 and 0x0011, equal in the C's masked wire order.
+        assert!(!compare(Some(1), Some(17)));
+        // The same VLAN at priorities 3 and 5.
+        assert!(!compare(Some(0x6001), Some(0xa001)));
+        assert!(compare(Some(0x6001), Some(0x6001)));
+        // Inside and outside of a VLAN.
+        assert!(!compare(Some(1), None));
+        assert!(!compare(None, Some(1)));
     }
 
     /// The list's packets, taken off it.

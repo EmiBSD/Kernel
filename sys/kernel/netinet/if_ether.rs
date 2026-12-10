@@ -464,7 +464,7 @@ pub fn if_sadl_copy(ifp: &Ifnet) -> SockaddrDl {
 }
 
 /// `LLADDR(ifp->if_sadl)` read for `ETHER_ADDR_LEN` bytes: the interface's hardware address.
-fn if_lladdr(ifp: &Ifnet) -> [u8; ETHER_ADDR_LEN] {
+pub(crate) fn if_lladdr(ifp: &Ifnet) -> [u8; ETHER_ADDR_LEN] {
     let sdl = if_sadl_copy(ifp);
     let start = usize::from(sdl.sdl_nlen);
     let mut en = [0u8; ETHER_ADDR_LEN];
