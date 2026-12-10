@@ -69,6 +69,9 @@
 //!   `:112`) yields `None`.
 //! - `output` skips the byte of an `ABORT_FAILED_CURSOR` retry only when there is one (the
 //!   C would run its loop over a wrapped count for an empty write, `:162-163`).
+//! - BS's `ccol` (`:188-189`), VT's and the newline's `crow` (`:217-218`, `:240-241`) are
+//!   read once and then changed: the C reads them twice, and a console write between the two
+//!   reads makes the decrement wrap to `UINT_MAX`.
 //! - `translate` returns no bytes, as the C's 0.
 //!
 //! ## Redesign
@@ -264,8 +267,9 @@ impl WsEmulState for WsemulDumbEmuldata {
                     }
                 }
                 ASCII_BS => {
-                    if edp.ccol.get() > 0 {
-                        edp.ccol.set(edp.ccol.get() - 1);
+                    let ccol = edp.ccol.get();
+                    if ccol > 0 {
+                        edp.ccol.set(ccol - 1);
                     }
                 }
                 ASCII_CR => edp.ccol.set(0),
@@ -288,8 +292,9 @@ impl WsEmulState for WsemulDumbEmuldata {
                     }
                 }
                 ASCII_VT => {
-                    if edp.crow.get() > 0 {
-                        edp.crow.set(edp.crow.get() - 1);
+                    let crow = edp.crow.get();
+                    if crow > 0 {
+                        edp.crow.set(crow - 1);
                     }
                 }
                 ASCII_LF => newline = true,
@@ -316,8 +321,9 @@ impl WsEmulState for WsemulDumbEmuldata {
             if newline {
                 let nrows = edp.nrows.get();
                 // if the cur line isn't the last, incr and leave.
-                if edp.crow.get() < nrows.wrapping_sub(1) {
-                    edp.crow.set(edp.crow.get().wrapping_add(1));
+                let crow = edp.crow.get();
+                if crow < nrows.wrapping_sub(1) {
+                    edp.crow.set(crow.wrapping_add(1));
                 } else {
                     let n: u32 = 1; // number of lines to scroll
                     let attr = edp.defattr.get();

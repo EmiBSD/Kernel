@@ -117,6 +117,11 @@
 //! - `output` reads the processing state once per character, where the C reads it twice
 //!   (`:1240`, `:1253`); a value nothing writes is the `DIAGNOSTIC` panic under feature
 //!   `diagnostic`, and otherwise ends the sequence (the C indexes past `vt100_output`).
+//! - A member tested and then changed is read once (BS's `ccol`, `:445-446`; RI's `crow`,
+//!   `:597-598`; `nextline`'s `crow`; the insert mode's room; a single shift's
+//!   `sschartab`): the C reads it twice, and a console write between the two reads (a `\r`
+//!   from `printf`) makes BS's and RI's decrement wrap to `UINT_MAX`. `ESC`'s character is
+//!   read once too.
 //! - `console` exists in every kernel (the C has it only with `DIAGNOSTIC`); the `DIAGNOSTIC`
 //!   checks are behind the `diagnostic` feature; `VT100_PRINTUNKNOWN` and
 //!   `VT100_PRINTNOTIMPL` (debug options, off) print nothing.
@@ -136,8 +141,11 @@
 //! - The console's tables are allocated by its first `attach` and kept: its `detach` (the
 //!   C's `free` and NULL of each table) marks them absent (`tables`), so they read as the
 //!   C's NULL until the next `attach`, which clears `dblwid` as the C's `M_ZERO` would and
-//!   reinitialises the rest. Another screen's state is an `MBox` of `M_DEVBUF` (`M_NOWAIT`,
-//!   as the C's), freed with its tables when its [`WsEmulCookie`] is dropped.
+//!   reinitialises the rest. The tables keep the first attach's size; no second attach of
+//!   the console happens in the C (wsdisplay attaches one console display,
+//!   `wsdisplay.c:705`, and refuses to delete the console's screen, `:486`), so that size is
+//!   always the console screen's. Another screen's state is an `MBox` of `M_DEVBUF`
+//!   (`M_NOWAIT`, as the C's), freed with its tables when its [`WsEmulCookie`] is dropped.
 //! - The handlers take a [`Vt`]: the state, the screen's emulops, its host (the C's
 //!   `cbcookie`) and the `kernel` flag; the input state they work on is `kstate` for kernel
 //!   output and `instate` otherwise (the C passes a pointer to one of them beside `edp`).
@@ -1082,9 +1090,10 @@ pub fn wsemul_vt100_nextline(vt: &Vt) -> Result<(), Errno> {
         // Bottom of the scroll region.
         wsemul_vt100_scrollup(vt, 1)
     } else {
-        if e.crow.get().wrapping_add(1) < e.nrows.get() {
+        let crow = e.crow.get();
+        if crow.wrapping_add(1) < e.nrows.get() {
             // Cursor not at the bottom of the screen.
-            e.crow.set(e.crow.get().wrapping_add(1));
+            e.crow.set(crow.wrapping_add(1));
         }
         e.check_dw();
         Ok(())
@@ -1105,8 +1114,8 @@ pub fn wsemul_vt100_output_normal(vt: &Vt, count: i32) -> Result<(), Errno> {
         let ct = if c & 0x80 != 0 {
             c &= 0x7f;
             e.chartab_g(e.chartab1.get())
-        } else if e.sschartab.get() != 0 {
-            let ct = e.chartab_g(e.sschartab.get());
+        } else if oldsschartab != 0 {
+            let ct = e.chartab_g(oldsschartab);
             e.sschartab.set(0);
             ct
         } else {
@@ -1126,9 +1135,9 @@ pub fn wsemul_vt100_output_normal(vt: &Vt, count: i32) -> Result<(), Errno> {
             e.flags_off(VTFL_LASTCHAR);
         }
 
-        if e.flags.get() & VTFL_INSERTMODE != 0 && e.cols_left() != 0 {
-            let ccol = e.ccol.get();
-            let (row, f, t, n) = e.copycols_args(ccol, ccol.wrapping_add(1), e.cols_left());
+        let (ccol, left) = (e.ccol.get(), e.cols_left());
+        if e.flags.get() & VTFL_INSERTMODE != 0 && left != 0 {
+            let (row, f, t, n) = e.copycols_args(ccol, ccol.wrapping_add(1), left);
             rc = wsemulop(&e.abortstate, || vt.eo.copycols(row, f, t, n));
             if rc.is_err() {
                 break;
@@ -1176,8 +1185,10 @@ fn wsemul_vt100_output_c0c1(vt: &Vt) -> Result<(), Errno> {
             }
         }
         ASCII_BS => {
-            if e.ccol.get() > 0 {
-                e.ccol.set(e.ccol.get() - 1);
+            // One read: a console write between a test and a second read could leave 0.
+            let ccol = e.ccol.get();
+            if ccol > 0 {
+                e.ccol.set(ccol - 1);
                 e.flags_off(VTFL_LASTCHAR);
             }
         }
@@ -1266,9 +1277,9 @@ fn wsemul_vt100_output_esc(vt: &Vt) -> Result<(), Errno> {
     let e = vt.e;
     let mut newstate = VT100_EMUL_STATE_NORMAL;
     let mut rc = Ok(());
-    let inchar = vt.instate().inchar.get();
+    let inchar = char::from_u32(vt.instate().inchar.get()).unwrap_or('\0');
 
-    match self::inchar(vt) {
+    match inchar {
         '[' => {
             // CSI
             clear_args(e);
@@ -1362,8 +1373,9 @@ fn wsemul_vt100_output_esc(vt: &Vt) -> Result<(), Errno> {
             // RI
             let i = e.rows_above();
             if i > 0 {
-                if e.crow.get() > 0 {
-                    e.crow.set(e.crow.get() - 1);
+                let crow = e.crow.get();
+                if crow > 0 {
+                    e.crow.set(crow - 1);
                 }
                 e.check_dw();
             } else if i == 0 {
@@ -1385,14 +1397,14 @@ fn wsemul_vt100_output_esc(vt: &Vt) -> Result<(), Errno> {
                 e.crow.set(0);
             }
         }
-        '(' | ')' | '*' | '+' => {
+        c @ ('(' | ')' | '*' | '+') => {
             // SCS
-            e.designating.set((inchar - u32::from(b'(')) as i32);
+            e.designating.set(c as i32 - '(' as i32);
             newstate = VT100_EMUL_STATE_SCS94;
         }
-        '-' | '.' | '/' => {
+        c @ ('-' | '.' | '/') => {
             // SCS
-            e.designating.set((inchar - u32::from(b'-') + 1) as i32);
+            e.designating.set(c as i32 - '-' as i32 + 1);
             newstate = VT100_EMUL_STATE_SCS96;
         }
         '#' => newstate = VT100_EMUL_STATE_ESC_HASH,

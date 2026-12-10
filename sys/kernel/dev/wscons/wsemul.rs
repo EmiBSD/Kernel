@@ -645,6 +645,13 @@ static WSEMUL_CONF: &[&dyn WsEmulator] = &[
 /// `struct wsdisplay_emulops`: the character operations of a display screen, for the
 /// glass-tty terminal emulations, with rows and columns counted from zero at the upper left
 /// corner. `self` is the screen (the C's `emulcookie`).
+///
+/// The contract of an implementer: a `row`, a column or a count may be out of the screen's
+/// range when a console write (`cnputc`, from any context and with no lock) races a
+/// userland write on the same emulator state, as the C allows (`COLS_LEFT` and `ROWS_BELOW`
+/// of `wsemul_vt100var.h:134` and `:112` wrap when the cursor moved under them, and the
+/// emulations pass what they compute). The implementer clips every argument to its screen
+/// and never panics on one; a negative or too large value draws less or nothing.
 pub trait WsEmulOps: Sync {
     /// `cursor`: turn the cursor image off or on at (`row`, `col`).
     fn cursor(&self, on: bool, row: i32, col: i32) -> Result<(), Errno>;
@@ -777,8 +784,9 @@ pub fn wsemulop(
     op: impl FnOnce() -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     if HAVE_RESTARTABLE_EMULOPS {
-        let rc = if was.skip.get() != 0 {
-            was.skip.set(was.skip.get().wrapping_sub(1));
+        let skip = was.skip.get();
+        let rc = if skip != 0 {
+            was.skip.set(skip.wrapping_sub(1));
             Ok(())
         } else {
             op()
