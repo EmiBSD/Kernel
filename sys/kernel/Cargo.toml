@@ -30,6 +30,8 @@ tcp_sack_debug = []             # `option TCP_SACK_DEBUG` -> netinet::tcp_output
 qemu = ["hal/qemu"]             # not an OpenBSD option: boot(9) ends a smoke's halt with the emulator's exit (hal::cpu::qemu), N7.boot9
 boot_config = []                # `option BOOT_CONFIG` -> dev::userconf, `boot -c`'s UKC> prompt (N7.1c; both GENERICs have it)
 wsemul_dumb = []                # `option WSEMUL_DUMB` -> dev::wscons::wsemul's table offers the dumb emulation (compiled on every build for its host tests; N7.9b2)
+wsdisplay_compat_rawkbd = []    # `option WSDISPLAY_COMPAT_RAWKBD` -> dev::wscons's raw scancodes through a display (wsmux's and wsdisplay's sc_rawkbd, WSKBDIO_SETMODE; N7.9b3)
+wsdisplay_compat_usl = []       # `option WSDISPLAY_COMPAT_USL` -> dev::wscons::wsdisplay_compat_usl, the VT_*/KD* ioctls and process-controlled screen switching (N7.9b3)
 wsemul_no_vt100 = []            # `option WSEMUL_NO_VT100` -> dev::wscons::wsemul's table does not offer the vt100 emulation (N7.9b2)
 # No `multiprocessor`: the kernel crate is MULTIPROCESSOR code only (decision 40,
 # 2026-10-17): vm::pmemrange always has its per-CPU page caches.

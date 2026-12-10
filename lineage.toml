@@ -21506,6 +21506,94 @@ status = "redesigned"
 notes = "N7.9b2: the vt100 keyboard sequences in the kernel, the state by reference where LZ took the cookie's raw pointer; uncalled until N7.9b5 (U59)"
 
 [[module]]
+rust = "sys/kernel/dev/wscons/wsmux.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsmux.rs", "sys/dev/wscons/wsmuxvar.rs"]
+status = "redesigned"
+notes = "N7.9b3: the mux of wscons's event sources in the kernel, 0 unsafe, uncalled until the image flips to it (N7.9b5; bsd's copies stay until then, U59): struct wssrcops and the casts between struct device, struct wsevsrc and the softcs -> WsevsrcRef, a child as a value (Mux: a never-freed &'static mux whose functions are called directly; Dev: a device's softc as a counted erased handle with a monomorphised view of the WsSource trait, wskbd's and wsmouse's from N7.9b4); struct wsevsrc's links (me_evp a counted queue, me_dispdv a DevRef, me_parent) in a Mutexed at IPL_TTY; sc_cld and sc_lock one Rwlocked<Vec>; wsmuxdevs a Mutexed array of erased &'static muxes named back by type; sc_p dropped (never read); WSMUXIO_ADD_DEVICE of a keyboard or mouse answers ENXIO until N7.9b4"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::NWSMUX"
+native = []
+kind = "dropped"
+reason = "the kernel is GENERIC's: pseudo-device wsmux is always configured, so every `#if NWSMUX > 0` is compiled in and nothing reads the count"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::Wsmuxdevs"
+native = ["WSMUXDEVS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::WSMUX_SRCOPS"
+native = ["WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::child_of"
+native = ["child_ok"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::Wsevsrc::of_device"
+native = ["WsevsrcRef::evsrc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::Wsevsrc::ops"
+native = ["WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WssrcIoctlFn"
+native = ["WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WssrcDispIoctlFn"
+native = ["WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WssrcSetDisplayFn"
+native = ["WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::Wssrcops"
+native = ["WsSource", "WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::WsmuxSoftc::of_evsrc"
+native = ["WsevsrcRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_open"
+native = ["WsevsrcRef::dopen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_close"
+native = ["WsevsrcRef::dclose"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_ioctl"
+native = ["WsevsrcRef::dioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_display_ioctl"
+native = ["WsevsrcRef::ddispioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmuxvar.rs::wsevsrc_set_display"
+native = ["WsevsrcRef::dsetdisplay"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/dev/device.rs"
 crate = "kernel"
 lz = ["sys/sys/device.rs"]
