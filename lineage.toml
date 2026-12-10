@@ -18221,7 +18221,7 @@ rust = "sys/kernel/netinet/tcp_lro.rs"
 crate = "kernel"
 lz = ["sys/netinet/tcp_input.rs"]
 status = "redesigned"
-notes = "N6.6a1: tcp_input.c's soft LRO (tcp_softlro_check, _compare, _concat, _glue) over the kernel's MbufList and EtherExtracted offsets: the headers are slices of the mbuf that holds each (no unsafe; LZ had 18), the matching packet taken off the list where it stands and put back (cursor remove_next/split_after, O(1)); TSTMP_LT as tstmp_lt; the rest of LZ's tcp_input.rs stays bsd's until N6.6a4"
+notes = "N6.6a1: tcp_input.c's soft LRO (tcp_softlro_check, _compare, _concat, _glue) over the kernel's MbufList and EtherExtracted offsets: the headers are slices of the mbuf that holds each (no unsafe; LZ had 18), the matching packet taken off the list where it stands and put back (cursor remove_next/split_after, O(1)); TSTMP_LT as tstmp_lt; the rest of LZ's tcp_input.rs stays bsd's until N6.6a4; N7.8d: two 802.1Q tags compared in host order (the C masks the wire order, tcp_input.c:4272-4278; the norm of 2026-11-28)"
 
 [[module.fn]]
 lz = "sys/netinet/tcp_input.rs::softlro_th"
