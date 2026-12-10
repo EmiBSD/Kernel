@@ -10,7 +10,7 @@
 # EmiBSD fixed to an answer of success (the module's Deviations), so no step can compare it.
 
 ## cloners
-$ ifconfig -C | tr ' ' '\n' | grep -Ex 'lo|svlan|vlan|wg'
+$ ifconfig -C | grep -owE 'lo|svlan|vlan|wg'
 
 ## create
 $ ifconfig vlan0 create; echo rc=$?
