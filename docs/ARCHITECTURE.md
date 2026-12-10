@@ -1967,8 +1967,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   here `sc->hw` is handed out as a guard that asserts the kernel lock and refuses a second
   borrow, and the unlocked paths use a second, read-only `struct em_hw` holding the register
   handles and `mac_type` (C_TO_RUST.md). `kstat(4)` is compiled out (`NKSTAT` 0) and
-  `vlan(4)` is not configured (`NVLAN` 0). MSI-X stays off as in C (`em_enable_msix`): the
-  82574L and 82576 run on MSI, the 82540EM on INTx.
+  its `NVLAN` blocks stay out: vlan(4) is configured since N7.8d and tags in software over
+  em(4), whose driver the user's U84 keeps as it is. MSI-X stays off as in C
+  (`em_enable_msix`): the 82574L and 82576 run on MSI, the 82540EM on INTx.
 - `ifmedia`, `mii(4)` and `re(4)` (M13): `net/if_media.c` keeps a driver's media list
   (`struct ifmedia`, now in em, vio and re) and answers `SIOCGIFMEDIA`/`SIOCSIFMEDIA`.
   `dev/mii/` is the MII layer: `mii_attach` probes the PHY addresses through the driver's
@@ -1990,8 +1991,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   mutex. QEMU offers 25 MSI-X vectors: vector 0 takes the device's events and intrmap(9)
   gives each queue its own vector on its own CPU, 4 queues with `-smp 4` on both archs
   (transmit spreads over them by flow id; QEMU receives on queue 0 only). `kstat(4)` is
-  compiled out (`NKSTAT` 0), `vlan(4)` is not configured (`NVLAN` 0). Its `init` calls
-  `intr_barrier` for each queue vector, which waits for that vector's CPU to go through the
+  compiled out (`NKSTAT` 0), its `NVLAN` blocks stay out (vlan(4) tags in software over it
+  since N7.8d, U84). Its `init` calls `intr_barrier` for each queue vector, which waits for that vector's CPU to go through the
   scheduler; so the kernel's `qemu` network self-test (`selftest::ping_gateway`, which
   configures the first Ethernet interface) runs after `cpu_boot_secondary_processors`, as
   OpenBSD's netstart(8) runs with every processor up.
@@ -2024,8 +2025,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   read without a lock and replaced under its rwlock as in C, but the old map is freed at once
   (`smr_call`) and `smr_barrier` is empty, which is sound on one CPU with a kernel that is not
   preempted. `MPLS` (and, until M9+, `INET6`) and the pseudo-devices that are not
-  ported (`vlan`, `bridge`, `carp`, `pf`, `bpfilter`, `kstat`, `af_frame`, ...) are not
-  configured: their code is a comment at each site. A driver embeds a `struct arpcom`
+  ported (`vlan`, the kernel's since N7.8d, `bridge`, `carp`, `pf`, `bpfilter`, `kstat`,
+  `af_frame`, ...) are not configured: their code is a comment at each site. A driver embeds a `struct arpcom`
   (all-zero valid, so it fits an `M_ZERO` softc; `Rwlock`'s name became an `Option` for
   this), calls `if_attach(&ac.ac_if)` and `ether_ifattach(&ac)`, and hands received frames
   to `if_input`.

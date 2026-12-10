@@ -216,6 +216,26 @@ holds `rn_p` and `rn_mklist`), a leaf's key one more (its slot's).
 | `first()`, `next(leaf)` | `rn_walktree` | O(1) amortised a route: the C's successor climb, once a chain, plus the climb from a chain's last route to its head (O(c), once a chain); never a search by key |
 | `get(leaf)` | the leaf-to-owner cast | O(1): the generation compared |
 
+## `SmrArcWord` chains (`SMR_SLIST`; bpf's descriptor lists, vlan(4)'s tag tables)
+
+Not a container type: a head word (`hal::sync::smr::SmrArcWord<T, H>`) and one next word per
+element, each holding one counted reference (`PoolArc` or `MArc`) of the element it names
+(`docs/IDIOMS.md`, the `SMR_SLIST_*` row). Readers walk inside an SMR read section with no
+lock; writers hold the chain's lock (an `Exclusive` witness) and publish with one atomic swap
+a word. Users: `kernel::net::bpf` (`bif_dlist`, N6.3c) and `kernel::net::if_vlan`
+(`vlan_tagh[]`/`svlan_tagh[]`, N7.8d). `k` is the chain's length up to the element.
+
+| Method | C | Order |
+|---|---|---|
+| `SmrArcWord::new` | `SMR_SLIST_HEAD_INITIALIZER` | O(1), `const` |
+| `load(&SmrRead)`, then `SmrRef::get` | `SMR_SLIST_FIRST`, `SMR_SLIST_NEXT` | O(1) a step: one `Acquire` load; a walk is O(k) (`vlan_lookup`, the C's `SMR_SLIST_FOREACH` in `vlan_input`) |
+| `SmrRef::arc` | `refcnt_take` inside the section | O(1): one atomic increment |
+| insert at the head (the new element's next word `store`d with a clone of the head's target, then the head `store`d with the new element) | `SMR_SLIST_INSERT_HEAD_LOCKED` | O(1): two swaps and one atomic increment; the old head's reference retired |
+| removal (`store` of the successor's clone into the predecessor's word) | `SMR_SLIST_REMOVE_LOCKED` | O(k) to find the predecessor, as the C's walk; then O(1): one swap, the element's reference retired (one compare-and-swap to park it on its `SmrArcLink`), its own next word left for a reader standing on it |
+| `take` | `SMR_PTR_SET_LOCKED(p, NULL)` | O(1): one swap, the old reference retired |
+| `restore` | `SMR_PTR_SET_LOCKED` of a reference moved from another word | O(1): no retirement, the count unchanged |
+| a retired reference's release | `smr_call` | after a grace period, on the SMR thread: O(1) an element, one decrement and, at the last, the free |
+
 ## Owned memory: pools, `malloc(9)`, `km_alloc`
 
 Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c`,
