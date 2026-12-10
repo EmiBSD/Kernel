@@ -4937,7 +4937,27 @@ adapted_by = ["sys/kernel/dev/wscons/wsmouse.rs", "sys/bsd/dev/wscons/legacy.rs"
 [[module]]
 rust = "sys/bsd/dev/usb/xhci.rs"
 lz = ["sys/dev/usb/xhci.rs"]
-status = "inherited"
+status = "redesigned"
+unsafe_left = [
+    { item = "impl UsbdHcPipe for XhciPipe", paid_by = "N7" },
+    { item = "xhci_softc", paid_by = "N7" },
+    { item = "xfer_buf", paid_by = "N7" },
+    { item = "frlength", paid_by = "N7" },
+    { item = "set_frlength", paid_by = "N7" },
+    { item = "usbd_dma_contig_alloc", paid_by = "N7" },
+    { item = "usbd_dma_contig_free", paid_by = "N7" },
+    { item = "xhci_init", paid_by = "N7" },
+    { item = "xhci_detach", paid_by = "N7" },
+    { item = "xhci_activate", paid_by = "N7" },
+    { item = "xhci_intr", paid_by = "N7" },
+    { item = "xhci_softintr", paid_by = "N7" },
+    { item = "xhci_event_port_change", paid_by = "N7" },
+    { item = "xhci_allocx", paid_by = "N7" },
+    { item = "xhci_freex", paid_by = "N7" },
+    { item = "xhci_timeout", paid_by = "N7" },
+    { item = "xhci_timeout_task", paid_by = "N7" },
+    { item = "xhci_root_ctrl_start", paid_by = "N7" },
+]
 license = "ISC. M12: the whole driver: usbd_dma_contig_alloc/free"
 
 [[module]]

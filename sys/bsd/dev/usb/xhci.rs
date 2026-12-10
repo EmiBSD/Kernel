@@ -38,6 +38,7 @@
 //! the interrupt and call [`xhci_init`], attach `usb(4)` and then [`xhci_config`].
 //!
 //! Upstream: sys/dev/usb/xhci.c @ 3ce1f3f79392
+//! LZ: sys/dev/usb/xhci.rs@e8249449d905
 //!
 //! The controller works from rings of TRBs in DMA memory: one command ring the driver
 //! produces (`xhci_command_submit`, answered by command completion events), one event ring
@@ -83,6 +84,27 @@
 //!   `sizeof(hubd)` past 31 ports in C); string descriptors are built in a local
 //!   `usb_string_descriptor_t` and copied.
 //! - `fls(ival)` (libkern, not ported) is `32 - ival.leading_zeros()`.
+//! - `usbd_dma_contig_alloc` maps its memory with `BUS_DMA_WAITOK` where the C passes
+//!   `BUS_DMA_NOWAIT` (a slip of the C, fixed here, 2026-12-10). With `NOWAIT`,
+//!   `bus_dmamem_map` takes its kernel virtual space with `kd_trylock`: `uvm_map` only tries
+//!   `kernel_map`'s lock and fails (`ENOMEM`) whenever another CPU holds it at that instant,
+//!   which the reaper does without the kernel lock while it frees a dead thread's u-area
+//!   (`uvm_uarea_free`, `kern_exit.c`), as `pipe(2)` does (`NOLOCK`) for a new pipe's buffer.
+//!   A pipe's open (`xhci_pipe_init`'s transfer ring) then fails with `USBD_IOERROR`, so an
+//!   `open(2)` of `/dev/wsmouseN` returned `EIO` (the image's `smoke-mouse`, about 1 boot in
+//!   300; a loop of concurrent opens with processes exiting, every boot). Every caller runs
+//!   in process context (`xhci_init` at the attach, `xhci_ring_alloc`, `xhci_softdev_alloc`
+//!   from a pipe's open), where `uhidev_open` and the attach sleep in `malloc(M_WAITOK)`
+//!   already. `WAITOK` (`kd_waitok`) waits for the map's lock and for its map entry's
+//!   memory, nothing else (`kv_any` does not sleep for space, `kp_none` takes no pages); the
+//!   other steps keep `NOWAIT`. The C has the same window (its reaper frees u-areas
+//!   without the kernel lock too); real OpenBSD 8.0 did not show it in 1,500 rounds of the
+//!   same open/close loop (the commit that made this change).
+//!
+//! ## Redesign
+//! - Against LZ, only the `BUS_DMA_WAITOK` of `usbd_dma_contig_alloc`'s `bus_dmamem_map`
+//!   (above, Deviations); the rest is LZ's port, its `unsafe` listed in `lineage.toml`'s
+//!   `unsafe_left` until the USB stack moves (N7).
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -143,10 +165,11 @@ use crate::kern::subr_autoconf::{config_activate_children, config_detach_childre
 use crate::kern::subr_pool::{pool_get, pool_init, pool_put};
 use crate::kern::subr_prf::{panic, printf};
 use crate::machine::bus::{
-    BUS_DMA_64BIT, BUS_DMA_COHERENT, BUS_DMA_NOWAIT, BUS_DMA_ZERO, BUS_DMASYNC_POSTREAD,
-    BUS_DMASYNC_POSTWRITE, BUS_DMASYNC_PREREAD, BUS_DMASYNC_PREWRITE, BusDmaSegment, BusSize,
-    bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load_raw, bus_dmamap_sync, bus_dmamap_unload,
-    bus_dmamem_alloc, bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap,
+    BUS_DMA_64BIT, BUS_DMA_COHERENT, BUS_DMA_NOWAIT, BUS_DMA_WAITOK, BUS_DMA_ZERO,
+    BUS_DMASYNC_POSTREAD, BUS_DMASYNC_POSTWRITE, BUS_DMASYNC_PREREAD, BUS_DMASYNC_PREWRITE,
+    BusDmaSegment, BusSize, bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load_raw,
+    bus_dmamap_sync, bus_dmamap_unload, bus_dmamem_alloc, bus_dmamem_free, bus_dmamem_map,
+    bus_dmamem_unmap,
 };
 use crate::machine::cpu::delay;
 use crate::machine::intr::{splsoftassert, splx};
@@ -436,7 +459,9 @@ fn frlength_ptr(xfer: &UsbdXfer, i: i32) -> *mut u16 {
 }
 
 /// `usbd_dma_contig_alloc`: `size` bytes of zeroed, mapped and loaded DMA memory in one
-/// segment; returns its kernel address.
+/// segment; returns its kernel address. Process context only (the attach, a pipe's open):
+/// the kernel virtual space is mapped waiting for the kernel map's lock (module
+/// deviations).
 pub fn usbd_dma_contig_alloc(
     bus: &UsbdBus,
     dma: &UsbdDmaInfo,
@@ -475,7 +500,9 @@ pub fn usbd_dma_contig_alloc(
         }
     };
 
-    let vaddr = match bus_dmamem_map(tag, &mut segs, size, BUS_DMA_NOWAIT | BUS_DMA_COHERENT) {
+    // BUS_DMA_WAITOK where the C passes BUS_DMA_NOWAIT, which makes bus_dmamem_map only try
+    // the kernel map's lock (kd_trylock) and fail with ENOMEM while another CPU holds it.
+    let vaddr = match bus_dmamem_map(tag, &mut segs, size, BUS_DMA_WAITOK | BUS_DMA_COHERENT) {
         Ok(v) => v,
         Err(e) => {
             // free: destroy:
