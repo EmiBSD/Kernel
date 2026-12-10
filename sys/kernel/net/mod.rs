@@ -30,6 +30,7 @@ pub mod if_ethersubr;
 pub mod if_loop;
 pub mod if_media;
 pub mod if_var;
+pub mod if_vlan;
 pub mod ifq;
 pub mod ipsec_hooks;
 pub mod mbuf;
