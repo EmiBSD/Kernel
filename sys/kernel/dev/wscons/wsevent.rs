@@ -147,10 +147,23 @@
 //! to place events in the queue above `spltty()`.
 //!
 //! ## Deviations
-//! - `wsevent_read`'s race fixed (`## Redesign`, U68, the user's decision of 2026-12-09). On a
-//!   faulting `uiomove` the C has already advanced `ws_get` past every event of the read, so
-//!   all of them are lost; here only the chunk being copied is, and the events not yet taken
-//!   stay in the ring for the next read.
+//! - `wsevent_read`'s race fixed (`## Redesign`, U68, the user's decision of 2026-12-09), with
+//!   three differences a program could see, all part of U68:
+//!   - On a faulting `uiomove` the C has already advanced `ws_get` past every event of the
+//!     read, so all of them are lost; here only the chunk being copied is, and the events not
+//!     yet taken stay in the ring for the next read.
+//!   - A writer is refused longer while a full ring is read: the C frees every slot of the
+//!     read at once, before its copy (`ws_get = get`, `wsevent.c:199-208`), so a writer's
+//!     full test (`put == ws_get`, `wskbd.c:771`) passes again during the `uiomove`; here a
+//!     slot is freed when its chunk is copied out of the ring, so a writer that comes during
+//!     the copy of a read of more than [`WSEVENT_CHUNK`] events from a full ring finds fewer
+//!     free slots (none until the first chunk is out), and the event it would have put is
+//!     dropped as on any full ring.
+//!   - A second read while one is copying its events out (two threads reading one
+//!     descriptor) waits for it, where the C's could take the events that arrived after the
+//!     first one's (`wsevent.c:199-205` moves `ws_get` past the first read's run before its
+//!     copy); with `IO_NDELAY` it returns `EWOULDBLOCK`, and those events are the next
+//!     read's. Each read still gets one contiguous run, as the C's.
 //! - [`Wseventvar::wsevent_init`]'s 1 (another thread initialised the queue while the
 //!   allocation slept) is `Err(EBUSY)`, the error its callers turn it into; an `M_WAITOK`
 //!   allocation that failed would be `ENOMEM` (as LZ's).
@@ -166,11 +179,11 @@
 //!   `q_events` and their seven `unsafe` are gone. The ring is an `MArray` of `WSEVENT_QSIZE`
 //!   events, allocated by [`Wseventvar::wsevent_init`] and freed by
 //!   [`Wseventvar::wsevent_fini`] (outside the mutex), as the C's `mallocarray`/`free`.
-//! - Two relaxed mirrors sit beside the mutex, written only with it held: `open` (`ws_q !=
-//!   NULL`, which the C's `wsevent_init` and `wsevent_fini` read without the mutex) and
-//!   `queued` (the events in the ring, refreshed when a [`WsGuard`] drops), which the read
-//!   filter reads: its caller holds the mutex as the C's `MUTEX_ASSERT_LOCKED` says, but a
-//!   filter has no guard to read through.
+//! - A relaxed mirror sits beside the mutex, written only with it held: `queued` (the events
+//!   in the ring, refreshed when a [`WsGuard`] drops), which the read filter reads: its
+//!   caller holds the mutex as the C's `MUTEX_ASSERT_LOCKED` says, but a filter has no guard
+//!   to read through. `wsevent_init` and `wsevent_fini`, which the C lets read `ws_q` bare,
+//!   take the mutex for it.
 //! - The read is the C's race fixed (U68). The C advances `ws_get` under the mutex, leaves
 //!   it, then `uiomove`s the slots it passed (`wsevent.c:199`, `:208`, `:210`, `:218`); a
 //!   writer's full test (`put == ws_get`, `wskbd.c:771`) sees those slots free and may
@@ -180,15 +193,19 @@
 //!   most the request), then copies up to [`WSEVENT_CHUNK`] events (384 bytes, on its stack)
 //!   out of the ring under the mutex, advances the get index, leaves the mutex, `uiomove`s
 //!   the copy, and repeats until that count is moved: no byte is copied out of a slot a
-//!   writer can reach. A read that does not fault returns the same events in the same order
+//!   writer can reach. Readers are serialised (`reading` in the ring, the waiters on their
+//!   own channel), so a second read cannot take events from the middle of the first one's
+//!   run: the flag is set where the C advances `ws_get` and cleared in the hold that takes
+//!   the run's last chunk (or, after a fault, in one more hold). A read that does not fault returns the same events in the same order
 //!   with the same short-read rule (a request rounded up to whole events, the last one cut
 //!   by `uiomove` at the residual count, as the C's).
 //! - The cost against the C: a read of n events holds the mutex ceil(n/16) times where the
 //!   C holds it once, and copies 24 n bytes under it (one `uiomove` per chunk where the C
 //!   makes one or two). It is the fix's price, the user's (U68); an N12 row if a benchmark
-//!   shows it. `wsevent_init` and `wsevent_fini` hold the mutex once each where the C writes
-//!   the members bare (under the kernel lock of the open and close paths): the members are
-//!   inside the lock now.
+//!   shows it. A read that faults before its last chunk holds it once more, to let the next
+//!   read in. `wsevent_init` holds the mutex twice (the open test, then the install) and
+//!   `wsevent_fini` once where the C reads and writes the members bare (under the kernel
+//!   lock of the open and close paths): the members are inside the lock now.
 //! - `wsevent_wakeup` is a method; it holds the mutex twice (the klist's walk, then
 //!   `ws_wanted`), as the C's `knote` and `mtx_enter`.
 //! - `kn_hook` is the queue as a counted handle ([`Knote::set_hook_shared`]): the queue's
@@ -200,7 +217,7 @@
 
 use core::ops::{Deref, DerefMut};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::cpu::intr::IPL_TTY;
 use hal::mem::malloc::{M_WAITOK, MArc, MArray};
@@ -248,6 +265,10 @@ pub struct WsRing {
     wanted: bool,
     /// `ws_async`: send `SIGIO` on input ready.
     async_: bool,
+    /// A read is taking its run of events out of the ring (the readers' serialisation).
+    reading: bool,
+    /// A reader sleeps until `reading` clears.
+    read_wanted: bool,
 }
 
 impl WsRing {
@@ -259,6 +280,8 @@ impl WsRing {
             put: 0,
             wanted: false,
             async_: false,
+            reading: false,
+            read_wanted: false,
         }
     }
 
@@ -359,9 +382,6 @@ impl Drop for WsGuard<'_> {
 pub struct Wseventvar<G: ProcGlue> {
     /// `ws_mtx` with the `[m]` members.
     ws_mtx: Mutexed<WsRing>,
-    /// `ws_q != NULL`, written with `ws_mtx` held, read without it by `wsevent_init` and
-    /// `wsevent_fini`, as the C reads `ws_q`.
-    open: AtomicBool,
     /// The events in the ring, refreshed with `ws_mtx` held (a [`WsGuard`]'s drop), read by
     /// the read filter, whose caller holds `ws_mtx`.
     queued: AtomicU32,
@@ -377,7 +397,6 @@ impl<G: ProcGlue> Wseventvar<G> {
     pub const fn new() -> Self {
         Self {
             ws_mtx: Mutexed::new(IPL_TTY, WsRing::new()),
-            open: AtomicBool::new(false),
             queued: AtomicU32::new(0),
             ws_klist: Klist::owner(),
             ws_sigio: SigioRef::new(),
@@ -398,7 +417,7 @@ impl<G: ProcGlue> Wseventvar<G> {
     /// `wsevent_init`: initialize a wscons_event queue. `Err(EBUSY)` where the C returns 1:
     /// the queue was opened by someone else while the allocation slept.
     pub fn wsevent_init(&self) -> Result<(), Errno> {
-        if self.open.load(Ordering::Relaxed) {
+        if self.lock().is_open() {
             return Ok(());
         }
 
@@ -418,7 +437,6 @@ impl<G: ProcGlue> Wseventvar<G> {
         g.q = Some(queue);
         g.get = 0;
         g.put = 0;
-        self.open.store(true, Ordering::Relaxed);
         drop(g);
 
         sigio_init(&self.ws_sigio);
@@ -428,15 +446,11 @@ impl<G: ProcGlue> Wseventvar<G> {
 
     /// `wsevent_fini`: tear down a wscons_event queue.
     pub fn wsevent_fini(&self) {
-        if !self.open.load(Ordering::Relaxed) {
+        let q = self.lock().q.take();
+        let Some(q) = q else {
             #[cfg(feature = "diagnostic")]
             hal::prf::printf(format_args!("wsevent_fini: already invoked\n"));
             return;
-        }
-        let q = {
-            let mut g = self.lock();
-            self.open.store(false, Ordering::Relaxed);
-            g.q.take()
         };
         // free(ev->ws_q, M_DEVBUF, ..), outside the mutex.
         drop(q);
@@ -449,7 +463,9 @@ impl<G: ProcGlue> Wseventvar<G> {
     /// `wsevent_read`: user-level interface: read whole events (at least one: `EMSGSIZE` for
     /// a shorter buffer), sleeping while there are none unless `flags` has `IO_NDELAY`
     /// (`EWOULDBLOCK` then). The events are copied out of the ring under the mutex, at most
-    /// [`WSEVENT_CHUNK`] at a time, and moved to the reader with it left.
+    /// [`WSEVENT_CHUNK`] at a time, and moved to the reader with it left; one read at a time
+    /// takes its run (a second one waits, or is `EWOULDBLOCK` with `IO_NDELAY`), so each read
+    /// gets one contiguous run of events, as the C's.
     pub fn wsevent_read(&self, uio: &mut dyn UioMove, flags: i32) -> Result<(), Errno> {
         const EV: usize = size_of::<WsconsEvent>();
 
@@ -461,31 +477,67 @@ impl<G: ProcGlue> Wseventvar<G> {
 
         let mut g = self.lock();
 
-        while g.is_empty() {
-            if flags & IO_NDELAY != 0 {
-                return Err(Errno::EWOULDBLOCK);
+        loop {
+            if g.reading {
+                // Another read is taking its run: wait for it to end.
+                if flags & IO_NDELAY != 0 {
+                    return Err(Errno::EWOULDBLOCK);
+                }
+                g.read_wanted = true;
+                g.g.sleep(self.read_chan(), PWSEVENT | PCATCH, "wsevent_read")?;
+            } else if g.is_empty() {
+                if flags & IO_NDELAY != 0 {
+                    return Err(Errno::EWOULDBLOCK);
+                }
+                g.wanted = true;
+                g.g.sleep(ptr::from_ref(self), PWSEVENT | PCATCH, "wsevent_read")?;
+            } else {
+                break;
             }
-            g.wanted = true;
-            g.g.sleep(ptr::from_ref(self), PWSEVENT | PCATCH, "wsevent_read")?;
         }
 
         // What the C moves: the events in the ring now, at most the request.
         let mut left = (g.len() as usize).min(n);
+        g.reading = true;
         let mut chunk = [zeroed::<WsconsEvent>(); WSEVENT_CHUNK];
         loop {
             let want = left.min(WSEVENT_CHUNK);
             let k = g.take(&mut chunk[..want]);
+            left -= k;
+            // The run's last events are out of the ring: the next read may start.
+            let done = k == 0 || left == 0;
+            if done {
+                self.end_read(&mut g);
+            }
             drop(g);
             if k == 0 {
-                // The queue was emptied or closed meanwhile: what was moved stands.
+                // The queue was closed meanwhile: what was moved stands.
                 return Ok(());
             }
-            left -= k;
-            uio.uiomove(bytes_of_mut(&mut chunk[..k]))?;
-            if left == 0 {
+            if let Err(e) = uio.uiomove(bytes_of_mut(&mut chunk[..k])) {
+                if !done {
+                    self.end_read(&mut self.lock());
+                }
+                return Err(e);
+            }
+            if done {
                 return Ok(());
             }
             g = self.lock();
+        }
+    }
+
+    /// The channel a read sleeps on while another one takes its run.
+    fn read_chan(&self) -> *const AtomicU32 {
+        ptr::from_ref(&self.queued)
+    }
+
+    /// A read's run is out of the ring: the next read may take one.
+    fn end_read(&self, g: &mut WsGuard<'_>) {
+        g.reading = false;
+        if g.read_wanted {
+            g.read_wanted = false;
+            wakeup(self.read_chan());
         }
     }
 
@@ -592,7 +644,7 @@ mod tests {
     // (the wrap, a full ring, reads of 17 and 256 events, the short and non-blocking
     // reads, the C's cut of a last partial event), the fix of U68 (a writer between two
     // chunks never changes what was copied out; a faulting uiomove keeps the events not yet
-    // taken), the knote's count and its hooks.
+    // taken), the readers' serialisation, the knote's count and its hooks.
 
     use std::vec::Vec;
 
@@ -635,6 +687,10 @@ mod tests {
         calls: usize,
         fail_at: Option<usize>,
         inject: Option<(&'a Wseventvar<Kg>, Vec<i32>)>,
+        /// A second, non-blocking read of this many events on the queue, during the first
+        /// copy, and what it got.
+        nested: Option<(&'a Wseventvar<Kg>, usize)>,
+        nested_got: Option<Result<Vec<i32>, Errno>>,
     }
 
     impl<'a> Reader<'a> {
@@ -645,6 +701,8 @@ mod tests {
                 calls: 0,
                 fail_at: None,
                 inject: None,
+                nested: None,
+                nested_got: None,
             }
         }
 
@@ -671,6 +729,10 @@ mod tests {
             if let Some((ev, vs)) = self.inject.take() {
                 // An interrupt's writer, while the copy is on its way out: the mutex is free.
                 put(ev, vs);
+            }
+            if let Some((ev, events)) = self.nested.take() {
+                // Another thread's read while this one's run is being copied out.
+                self.nested_got = Some(read(ev, events));
             }
             assert_eq!(
                 buf,
@@ -830,6 +892,33 @@ mod tests {
         assert_eq!(ev.wsevent_read(&mut r, IO_NDELAY), Err(Errno::EFAULT));
         // The first chunk is lost; the four events not yet taken stay (the C loses all 20).
         assert_eq!(read(&ev, 8).unwrap(), [17, 18, 19, 20]);
+        ev.wsevent_fini();
+    }
+
+    /// One read at a time takes its run: a second read during the first one's copy (with
+    /// events written meanwhile) does not take from the middle of the run; non-blocking, it
+    /// is `EWOULDBLOCK`, and the new events are the next read's, after the whole run. A read
+    /// that faults lets the next one in all the same.
+    #[test]
+    fn a_second_read_never_takes_from_the_middle_of_a_run() {
+        let ev = queue();
+        assert_eq!(put(&ev, 1..=40), 40);
+        let mut r = Reader::new(40 * EV);
+        r.inject = Some((&ev, (100..105).collect()));
+        r.nested = Some((&ev, 8));
+        ev.wsevent_read(&mut r, IO_NDELAY).unwrap();
+        assert_eq!(r.values(), (1..=40).collect::<Vec<_>>());
+        assert_eq!(r.nested_got, Some(Err(Errno::EWOULDBLOCK)));
+        assert!(!ev.lock().reading);
+        assert_eq!(read(&ev, 8).unwrap(), (100..105).collect::<Vec<_>>());
+
+        // A fault before the run's last chunk: the run ends there, and the next read starts.
+        assert_eq!(put(&ev, 1..=40), 40);
+        let mut r = Reader::new(40 * EV);
+        r.fail_at = Some(1);
+        assert_eq!(ev.wsevent_read(&mut r, IO_NDELAY), Err(Errno::EFAULT));
+        assert!(!ev.lock().reading);
+        assert_eq!(read(&ev, 40).unwrap(), (17..=40).collect::<Vec<_>>());
         ev.wsevent_fini();
     }
 
