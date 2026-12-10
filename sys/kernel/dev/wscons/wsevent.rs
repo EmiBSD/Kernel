@@ -217,8 +217,12 @@
 //!   owner keeps it in an `MArc` (the C embeds it in a softc and points at it, `me_evp`), so
 //!   no knote outlives it; `wsevent_fini`'s `klist_invalidate` detaches them all as the C's.
 //! - The writers' put is [`WsRing::push`] (`wskbd_deliver_event`'s and `wsmux_do_ioctl`'s
-//!   `WSMUXIO_INJECTEVENT`'s: `false` when the ring is full); the batch of
-//!   `wsmouse_input_sync` and the detach's dummy event come with their drivers (N7.9b4).
+//!   `WSMUXIO_INJECTEVENT`'s: `false` when the ring is full). `wsmouse_input_sync` and
+//!   `wstpad_tap_timeout` write a frame behind the put index and publish it at its end (the
+//!   C's `struct evq_access`): [`WsRing::batch`] lends that run, under the one guard the
+//!   whole frame is written in, where the C takes `ws_mtx` once to read `ws_put`, once per
+//!   event to read `ws_get` and once to publish; a frame that does not fit is dropped with
+//!   its [`WsBatch`]. The detach's dummy event (`wsmouse_detach`) is [`WsRing::put_dummy`].
 
 use core::ops::{Deref, DerefMut};
 use core::ptr;
@@ -338,6 +342,21 @@ impl WsRing {
         self.async_ = on;
     }
 
+    /// A writer's frame (wsmouse's `struct evq_access`): events written behind the put
+    /// index, which [`WsBatch::commit`] publishes together; dropped unpublished with the
+    /// batch (a frame that overflowed).
+    pub fn batch(&mut self) -> WsBatch<'_> {
+        let put = self.put;
+        WsBatch { ring: self, put }
+    }
+
+    /// The detach's dummy event (`wsmouse_detach`): the put index advances one slot, which
+    /// keeps what it held, so a sleeping reader wakes to an event and sees the device
+    /// going. A full ring wraps to empty, as the C's.
+    pub fn put_dummy(&mut self) {
+        self.put = (self.put + 1) % WSEVENT_QSIZE;
+    }
+
     /// Copies the first `out.len()` events of the ring (at most what it holds) into `out`
     /// and advances the get index past them: the slots `[get, QSIZE)` then `[0, put)`.
     /// The number of events copied.
@@ -352,6 +371,46 @@ impl WsRing {
         out[first..k].copy_from_slice(&q[..k - first]);
         self.get = ((get + k) % WSEVENT_QSIZE as usize) as u32;
         k
+    }
+}
+
+/// A writer's frame behind the put index ([`WsRing::batch`]), under the ring's guard.
+pub struct WsBatch<'a> {
+    /// The ring, its guard held by the lender.
+    ring: &'a mut WsRing,
+    /// `evq->put`: where the next event of the frame goes.
+    put: u32,
+}
+
+impl WsBatch<'_> {
+    /// `wsmouse_evq_put`: `e` at the frame's put index, which advances; `false`, nothing
+    /// written, when the ring is full (the next index is the get index) or closed.
+    pub fn push(&mut self, e: WsconsEvent) -> bool {
+        let next = (self.put + 1) % WSEVENT_QSIZE;
+        if next == self.ring.get {
+            return false;
+        }
+        let at = self.put as usize;
+        let Some(slot) = self.ring.q.as_mut().and_then(|q| q.get_mut(at)) else {
+            return false;
+        };
+        *slot = e;
+        self.put = next;
+        true
+    }
+
+    /// The events written and not yet published (`wsmouse_log_events`' walk from `ws_put`
+    /// to `evq->put`), in order.
+    pub fn staged(&self) -> impl Iterator<Item = &WsconsEvent> + '_ {
+        let q: &[WsconsEvent] = self.ring.q.as_deref().unwrap_or(&[]);
+        let from = self.ring.put;
+        let n = (self.put + WSEVENT_QSIZE - from) % WSEVENT_QSIZE;
+        (0..n).filter_map(move |i| q.get(((from + i) % WSEVENT_QSIZE) as usize))
+    }
+
+    /// `evq.evar->ws_put = evq.put`: the frame is published.
+    pub fn commit(self) {
+        self.ring.put = self.put;
     }
 }
 
@@ -1007,6 +1066,37 @@ mod tests {
         assert!(WSEVENT_QSIZE.is_power_of_two());
         assert_eq!(EV, 24);
         assert_eq!(WSEVENT_CHUNK * EV, 384);
+    }
+
+    #[test]
+    fn a_batch_publishes_its_frame_whole_or_not_at_all() {
+        let ev = queue();
+        assert_eq!(put(&ev, [1, 2]), 2);
+        {
+            let mut g = ev.lock();
+            let mut b = g.batch();
+            assert!(b.push(event(10)) && b.push(event(11)));
+            let vs: Vec<i32> = b.staged().map(|e| e.value).collect();
+            assert_eq!(vs, [10, 11]);
+            drop(b);
+            // Dropped: nothing published.
+            assert_eq!(g.len(), 2);
+            let mut b = g.batch();
+            assert!(b.push(event(12)));
+            b.commit();
+            assert_eq!(g.len(), 3);
+        }
+        // A frame that does not fit: the ring keeps one slot empty.
+        let mut g = ev.lock();
+        let mut b = g.batch();
+        let fit = (0..300).take_while(|&v| b.push(event(v))).count();
+        assert_eq!(fit, WSEVENT_QSIZE as usize - 1 - 3);
+        assert_eq!(b.staged().count(), fit);
+        drop(b);
+        assert_eq!(g.len(), 3);
+        // The dummy event advances the put index by one slot.
+        g.put_dummy();
+        assert_eq!(g.len(), 4);
     }
 
     #[test]

@@ -21594,6 +21594,150 @@ native = ["WsevsrcRef::dsetdisplay"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/wscons/wsmouse.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsmouse.rs", "sys/dev/wscons/wsmousevar.rs"]
+status = "redesigned"
+notes = "N7.9b4b: the mouse in the kernel, 0 unsafe, uncalled until N7.9b5 (U59): a WsSource child of wsmux and the WsMouse user trait; the input state in a Mutexed at IPL_TTY, wsmouse_input_sync's frame under one wsevent guard (WsBatch); allocations outside the lock; device and user values widened or saturated"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::NWSMOUSE"
+native = []
+kind = "dropped"
+reason = "the kernel is GENERIC's: `wsmouse*` is always configured, so every `#if NWSMOUSE > 0` is compiled in and nothing reads the count"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::InputGuard"
+native = ["InputCell", "WsmouseSoftc::input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::InputGuard::Target"
+native = ["InputCell::split"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::InputGuard::deref"
+native = ["InputCell::split"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::InputGuard::deref_mut"
+native = ["InputCell::split"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::InputGuard::drop"
+native = []
+kind = "dropped"
+reason = "the busy flag it cleared is gone: the input is in a Mutexed at IPL_TTY, whose guard ends the borrow when it drops"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WsmouseSoftc::accessops"
+native = ["WsmouseSoftc::ops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WsmouseSoftc::xname"
+native = ["sys/kernel/dev/wscons/wsmux.rs::Wsevsrc::xname"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WsmouseSoftc::enable"
+native = ["WsMouse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WsmouseSoftc::disable"
+native = ["WsMouse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WSMOUSE_CD"
+native = ["WsmouseDriver", "WSMOUSE_UNITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WSMOUSE_CA"
+native = ["WsmouseDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WSMOUSE_SRCOPS"
+native = ["WsmouseSoftc", "sys/kernel/dev/wscons/wsmux.rs::WsSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::wsmouse_input_of"
+native = ["sys/kernel/dev/wscons/wstpad.rs::wstpad_tap_timeout"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::sc_of_evsrc"
+native = []
+kind = "dropped"
+reason = "the source methods are the softc's own (WsSource implemented for WsmouseSoftc), so nothing casts a struct wsevsrc back to its softc"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouse.rs::WsmouseInput::input_sync"
+native = ["input_sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmousevar.rs::WsmouseIoctlFn"
+native = ["WsMouse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmousevar.rs::WsmouseAccessops"
+native = ["WsMouse"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmousevar.rs::WsmousedevAttachArgs"
+native = ["WsMouseArgs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmousevar.rs::wsmousedevcf_mux"
+native = ["sys/kernel/dev/wscons/wsmux.rs::WSMOUSEDEVCF_MUX"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmousevar.rs::WSMOUSE_INPUT"
+native = ["wsmouse_input_frame"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmousevar.rs::WSMOUSE_TOUCH"
+native = ["wsmouse_touch_frame"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsmouseinput.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsmouseinput.rs"]
+status = "redesigned"
+notes = "N7.9b4b: the mouse's input state types in the kernel (MArray slots and matrix, the touchpad as an owned Tpad), uncalled until N7.9b5 (U59)"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsmouseinput.rs::WsmouseInput::evar"
+native = ["sys/kernel/dev/wscons/wsmouse.rs::InputCell::split"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wstpad.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wstpad.rs"]
+status = "redesigned"
+notes = "N7.9b4b: touchpad support in the kernel, uncalled until N7.9b5 (U59): Tpad {state, timeout} owned by the input, the tap timeout's frame under one ring guard, the softc cycle broken by wstpad_stop; arithmetic widened to i64 and saturated"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wstpad.rs::tp_of"
+native = ["Tpad"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/wscons/wsdisplay.rs"
 crate = "kernel"
 lz = ["sys/dev/wscons/wsdisplay.rs", "sys/dev/wscons/wsdisplayvar.rs", "sys/dev/wscons/wscons_callbacks.rs"]
