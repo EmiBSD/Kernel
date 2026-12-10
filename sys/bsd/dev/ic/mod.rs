@@ -75,13 +75,19 @@ pub mod nvme;
 pub mod nvmeio;
 pub mod nvmereg;
 pub mod nvmevar;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod pcdisplay;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod pcdisplay_chars;
+#[cfg(machine_x86)]
 pub mod pcdisplay_subr;
+#[cfg(machine_x86)]
 pub mod pcdisplayvar;
+#[cfg(machine_x86)]
 pub mod pckbc;
+#[cfg(machine_x86)]
 pub mod pckbcvar;
 #[forbid(unsafe_code)]
 pub mod pluart;
@@ -97,11 +103,15 @@ pub mod siop_common;
 pub mod siopreg;
 pub mod siopvar;
 pub mod siopvar_common;
+#[cfg(machine_x86)]
 pub mod vga;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod vga_subr;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod vgareg;
+#[cfg(machine_x86)]
 pub mod vgavar;
 pub mod wdc;
 #[forbid(unsafe_code)]

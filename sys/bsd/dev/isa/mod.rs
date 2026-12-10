@@ -43,13 +43,17 @@ pub mod isadmavar;
 pub mod isareg;
 pub mod isavar;
 pub mod lpt_isa;
+#[cfg(machine_x86)]
 pub mod pckbc_isa;
+#[cfg(machine_x86)]
 pub mod pcppi;
 #[forbid(unsafe_code)]
 pub mod pcppireg;
 #[forbid(unsafe_code)]
 pub mod pcppivar;
+#[cfg(machine_x86)]
 pub mod spkr;
 pub mod spkrio;
+#[cfg(machine_x86)]
 pub mod vga_isa;
 /* </CODE> */
