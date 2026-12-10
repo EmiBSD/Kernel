@@ -112,12 +112,24 @@
 //! - `vlan_set_vnetid` on a running vlan makes the new key's record first and answers
 //!   `ENOMEM` when it cannot (an `M_WAITOK` allocation), before anything changes; the C
 //!   rewrites the key in place and cannot fail there.
-//!
-//! Kept from the C, userland-visible (reported, not changed): `ifconfig vlanN lladdr
-//! 00:00:00:00:00:00` takes the parent's address back in `vlan_setlladdr` (:855-858), and then
-//! `ifioctl` writes the request's zero address over it (if.c:2446-2448), so the vlan is left
-//! with 00:00:00:00:00:00 (and `IFVF_LLADDR` clear) until a parent is set;
-//! `SIOCSETVLAN` leaves `IFF_UP` set when its `SIOCSIFFLAGS` fails (:1017-1018).
+//! - `ifconfig vlanN lladdr 00:00:00:00:00:00` on a vlan with a parent leaves it with the
+//!   parent's address, which `vlan_setlladdr` takes back (:855-858) and writes into the
+//!   request for `ifioctl`'s own write, where the C's `ifioctl` writes the request's zero
+//!   address over it (if.c:2446-2448) and leaves the vlan at 00:00:00:00:00:00 (with
+//!   `IFVF_LLADDR` clear) until a parent is set again. Without a parent the address stays
+//!   zero, as the C's. A second visible effect follows: `ifnewlladdr` (if.c:3633-3643,
+//!   `in6_purgeaddr` then `in6_ifattach`) rebuilds the vlan's IPv6 link-local address from
+//!   the parent's MAC instead of the zero one, so `ifconfig vlanN` shows another `fe80::`.
+//!   The fix works through `ifioctl` only: a caller that writes the address itself after the
+//!   driver's call, as aggr(4)'s `aggr_p_setlladdr` does for a port (if_aggr.c:1412-1436:
+//!   the port's `SIOCSIFLLADDR` with its own request, then `if_setlladdr` from its `addr`),
+//!   would still leave a vlan port given a zero address at zero (a note for aggr's port).
+//! - `SIOCSETVLAN` whose up is refused (`vlan_up` fails: a parent whose MTU is too small for
+//!   one, ...) puts `IFF_UP` back as it was before the request, as `ifioctl`'s own
+//!   `SIOCSIFFLAGS` does on an error (if.c:2326-2328), where the C sets the flag and leaves
+//!   it set (:1017-1018), so the vlan showed `UP` without running. An error after the vlan
+//!   came up (the parent refusing promiscuous mode in `vlan_iff`) leaves it `UP` and
+//!   running, as the C.
 //!
 //! ## Redesign
 //! Against the C's shape (there is no LZ shape):
@@ -1228,10 +1240,14 @@ fn vlan_iff(sc: &'static Vlan) -> Result<(), Errno> {
 
 /// `vlan_setlladdr(sc, ifr)`: the vlan's own address (`IFVF_LLADDR`), or the parent's again
 /// for 00:00:00:00:00:00; `Err(ENETRESET)` when it changed (the promiscuous mode follows
-/// `IFVF_LLADDR`).
+/// `IFVF_LLADDR`). The parent's address taken back is also written into the request, which
+/// `ifioctl` reads after this call and sets as the interface's (`SIOCSIFLLADDR` is `_IOW`:
+/// nothing of the request goes back to userland), so the zero it carried does not replace
+/// the address chosen here (the C's slip, if.c:2446-2448; the module's Deviations).
 fn vlan_setlladdr(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     let ifp = sc.ifp();
-    let sa = ifreq(data)?.ifr_addr();
+    let req = ifreq(data)?;
+    let mut sa = req.ifr_addr();
     let mut lladdr = [0u8; ETHER_ADDR_LEN];
     lladdr.copy_from_slice(&sa.sa_data[..ETHER_ADDR_LEN]);
 
@@ -1239,6 +1255,8 @@ fn vlan_setlladdr(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     let flag = if lladdr == ETHERANYADDR {
         if let Some(ifp0) = IfRef::get(sc.sc_ifidx0.get()) {
             lladdr = if_lladdr(&ifp0);
+            sa.sa_data[..ETHER_ADDR_LEN].copy_from_slice(&lladdr);
+            req.set_ifr_addr(&sa);
         }
         0
     } else {
@@ -1373,8 +1391,9 @@ fn vlan_del_parent(sc: &'static Vlan) -> Result<(), Errno> {
 
 /// `vlan_set_compat(ifp, ifr)`: `SIOCSETVLAN`, the old configuration request: the
 /// superuser's (`EPERM`, before the copy's `EFAULT`), its `struct vlanreq` at `ifr_data`
-/// applied as `SIOCSVNETID`, `SIOCSIFPARENT` and `SIOCSIFFLAGS` with `IFF_UP` (left set when
-/// that fails, as the C), or as `SIOCDIFPARENT` for an empty parent.
+/// applied as `SIOCSVNETID`, `SIOCSIFPARENT` and `SIOCSIFFLAGS` with `IFF_UP` (put back as it
+/// was when the up is refused; kept, as the C, when the vlan came up and `vlan_iff` failed
+/// after it), or as `SIOCDIFPARENT` for an empty parent.
 fn vlan_set_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     let ifp = sc.ifp();
 
@@ -1411,12 +1430,21 @@ fn vlan_set_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
 
     let mut req = Ifreq::zeroed();
     req.ifr_name = ifp.if_xname.get();
+    let was_up = ifp.if_flags.get() & IFF_UP;
     ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
-    vlan_ioctl(
+    let error = vlan_ioctl(
         sc,
         SIOCSIFFLAGS,
         hal::user::bytes_of_mut(core::slice::from_mut(&mut req)),
-    )
+    );
+    // A refused up puts the flag back as it was, as `ifioctl`'s own `SIOCSIFFLAGS` does
+    // (if.c:2326-2328), where the C leaves it set here (:1017-1018; the module's Deviations).
+    // An error after the vlan came up (the parent's promiscuous mode refused in `vlan_iff`)
+    // leaves it up and running, as the C.
+    if error.is_err() && !sc.running() {
+        ifp.if_flags.set((ifp.if_flags.get() & !IFF_UP) | was_up);
+    }
+    error
 }
 
 /// `vlan_get_compat(ifp, ifr)`: `SIOCGETVLAN`, the parent's name and the tag copied out to
@@ -1630,11 +1658,13 @@ mod tests {
     const DST: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
     /// A parent's driver: the frames it was given (with the hardware tag, when flagged) and
-    /// the multicast requests it was sent; `SIOCADDMULTI` answers `EIO` while `fail` is set.
+    /// the multicast requests it was sent; `SIOCADDMULTI` answers `EIO` while `fail` is set,
+    /// `SIOCSIFFLAGS` while `fail_flags` is.
     struct Parent {
         sent: Mutex<Vec<(Vec<u8>, Option<u16>)>>,
         multi: Mutex<Vec<(u64, Vec<u8>)>>,
         fail: AtomicBool,
+        fail_flags: AtomicBool,
         /// Multicast requests refused for their alignment, as `bsd`'s bridge refuses them.
         unaligned: Mutex<u32>,
     }
@@ -1656,6 +1686,9 @@ mod tests {
                 if cmd == SIOCADDMULTI && self.fail.load(Ordering::Relaxed) {
                     return Err(Errno::EIO);
                 }
+            }
+            if cmd == SIOCSIFFLAGS && self.fail_flags.load(Ordering::Relaxed) {
+                return Err(Errno::EIO);
             }
             Ok(())
         }
@@ -1691,6 +1724,7 @@ mod tests {
             sent: Mutex::new(Vec::new()),
             multi: Mutex::new(Vec::new()),
             fail: AtomicBool::new(false),
+            fail_flags: AtomicBool::new(false),
             unaligned: Mutex::new(0),
         }));
         let ifp = &ac.ac_if;
@@ -2452,6 +2486,66 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_compat_up_leaves_iff_up_as_it_was() {
+        let (_g, _p) = setup();
+        // No IFCAP_VLAN_MTU: the parent's 1500 less the tag is too small for the vlan's 1500.
+        let (_ifp0, _) = parent(b"vio0", 0);
+        let a = create(&VLAN_CLONER, 0);
+        let ubuf = crate::net::if_::tests::UBUF;
+        let mut vlr = Vlanreq::default();
+        vlr.vlr_parent[..4].copy_from_slice(b"vio0");
+        vlr.vlr_tag = 12;
+        UserPtr::<Vlanreq>::new(ubuf)
+            .copyout(&vlr)
+            .expect("user memory");
+        let mut r: Ifreq = named(a);
+        r.set_ifr_data(ubuf as u64);
+
+        // Down before: down after, with the tag and the parent the request set.
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::ENOBUFS));
+        assert!(!a.running());
+        assert_eq!(a.ifp().if_flags.get() & IFF_UP, 0);
+        assert_eq!(a.sc_tag.get(), 12);
+        assert_ne!(a.sc_ifidx0.get(), 0);
+
+        // IFF_UP before (an address set with no parent, say): still set after.
+        let ifp = a.ifp();
+        ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::ENOBUFS));
+        assert!(!a.running());
+        assert_ne!(ifp.if_flags.get() & IFF_UP, 0);
+    }
+
+    #[test]
+    fn a_compat_up_that_came_up_keeps_iff_up_when_vlan_iff_fails() {
+        let (_g, _p) = setup();
+        let (ifp0, d) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        let ubuf = crate::net::if_::tests::UBUF;
+        let mut vlr = Vlanreq::default();
+        vlr.vlr_parent[..4].copy_from_slice(b"vio0");
+        vlr.vlr_tag = 12;
+        UserPtr::<Vlanreq>::new(ubuf)
+            .copyout(&vlr)
+            .expect("user memory");
+        let mut r: Ifreq = named(a);
+        r.set_ifr_data(ubuf as u64);
+
+        // `ifconfig vlan0 promisc` while down: the flag only, no `vlan_iff` yet.
+        let ifp = a.ifp();
+        ifp.if_flags.set(ifp.if_flags.get() | IFF_PROMISC);
+        // The up works; `vlan_iff` then asks the parent for promiscuous mode, refused.
+        d.fail_flags.store(true, Ordering::Relaxed);
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::EIO));
+        d.fail_flags.store(false, Ordering::Relaxed);
+        assert!(a.running());
+        assert_ne!(ifp.if_flags.get() & IFF_UP, 0, "up and running, as the C");
+        assert!(!a.has(IFVF_PROMISC));
+        assert_eq!(ifp0.if_pcount.get(), 0);
+        assert_eq!(ifp0.if_flags.get() & IFF_PROMISC, 0);
+    }
+
+    #[test]
     fn a_multicast_record_keeps_at_most_what_the_request_carried() {
         let (_g, _p) = setup();
         let (_ifp0, d) = parent(b"vio0", IFCAP_VLAN_MTU);
@@ -2638,6 +2732,49 @@ mod tests {
         assert_eq!(a.sc_ac.ac_enaddr.get(), PEER);
         assert!(!a.has(IFVF_LLADDR));
         assert!(!a.has(IFVF_PROMISC));
+    }
+
+    #[test]
+    fn a_zero_address_through_ifioctl_leaves_the_parent_s() {
+        let (_g, p) = setup();
+        let (_ifp0, _) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        let b = create(&VLAN_CLONER, 1);
+        assert_eq!(set_parent(a, b"vio0"), Ok(()));
+        // `ifconfig vlanN lladdr <mac>`: ifioctl's `SIOCSIFLLADDR` on an `AF_LINK` address.
+        let lladdr = |sc: &'static Vlan, mac: [u8; 6]| {
+            let mut r: Ifreq = named(sc);
+            let mut sa = r.ifr_addr();
+            sa.sa_len = ETHER_ADDR_LEN as u8;
+            sa.sa_family = sysdefs::net::socket::AF_LINK;
+            sa.sa_data[..6].copy_from_slice(&mac);
+            r.set_ifr_addr(&sa);
+            crate::net::if_::ifioctl::<TestGlue>(
+                None,
+                SIOCSIFLLADDR,
+                hal::user::bytes_of_mut(core::slice::from_mut(&mut r)),
+                p,
+            )
+        };
+        let sadl = |sc: &Vlan| if_lladdr(sc.ifp());
+
+        let own = [0x02, 0x00, 0x00, 0x00, 0x00, 0x07];
+        assert_eq!(lladdr(a, own), Ok(()));
+        assert_eq!(sadl(a), own);
+        assert!(a.has(IFVF_LLADDR));
+        // Zero: the parent's, in the link name too (the C left 00:00:00:00:00:00 there).
+        assert_eq!(lladdr(a, ETHERANYADDR), Ok(()));
+        assert_eq!(sadl(a), PEER);
+        assert_eq!(a.sc_ac.ac_enaddr.get(), PEER);
+        assert!(!a.has(IFVF_LLADDR));
+        // Zero again: nothing changes.
+        assert_eq!(lladdr(a, ETHERANYADDR), Ok(()));
+        assert_eq!(sadl(a), PEER);
+        // Without a parent the zero stays, as the C's.
+        assert_eq!(lladdr(b, own), Ok(()));
+        assert_eq!(lladdr(b, ETHERANYADDR), Ok(()));
+        assert_eq!(sadl(b), ETHERANYADDR);
+        assert!(!b.has(IFVF_LLADDR));
     }
 }
 /* </TESTS> */
