@@ -8443,7 +8443,7 @@ rust = "sys/kernel/net/ifq.rs"
 crate = "kernel"
 lz = ["sys/net/ifq.rs"]
 status = "redesigned"
-notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue"
+notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test)"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::PRIQ_OPS"
