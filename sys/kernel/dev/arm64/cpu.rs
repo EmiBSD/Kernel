@@ -98,10 +98,10 @@
 //!   the boot CPU's.
 //! - `NKSTAT` is 0: `pseudo-device kstat` is not configured (`dev/kstat.c` is not ported);
 //!   `cpu_kstat_attach` and `cpu_opp_kstat_attach` report it and their callers never run.
-//! - `cpu_clockspeed`, `cpu_opp_mountroot` and `cpu_opp_dotask` report the clock and
-//!   regulator framework (`ofw_clock.c`, `ofw_regulator.c`, whole files LZ lacks) and
-//!   `cpu_setperf` (`sched_bsd.c`); `cpu_opp_init` reports `cooling_device_register`
-//!   (`ofw_thermal.c`). QEMU's CPUs have neither `clocks` nor `operating-points-v2`.
+//! - `cpu_opp_mountroot` and `cpu_opp_dotask` report the regulator framework
+//!   (`ofw_regulator.c`, a whole file LZ lacks) and `cpu_setperf` (`sched_bsd.c`);
+//!   `cpu_opp_init` reports `cooling_device_register` (`ofw_thermal.c`). QEMU's CPUs have
+//!   neither `clocks` nor `operating-points-v2`.
 //! - `SUSPEND` is not configured: `cpu_init_primary`, `cpu_suspend_primary` and
 //!   `cpu_resume_secondary` are reported; `cpu_suspend_cycle` (which `cpu_halt` uses) is
 //!   here. `HIBERNATE`'s `cpu_park` is not configured either. `NXCALL` is 0 on arm64.
@@ -205,6 +205,7 @@ use crate::dev::ofw::fdt::{
     OF_child, OF_getindex, OF_getnodebyphandle, OF_getprop, OF_getpropbool, OF_getpropint,
     OF_getpropint64, OF_getpropintarray, OF_getproplen, OF_is_compatible, OF_peer,
 };
+use crate::dev::ofw::ofw_clock::clock_get_frequency;
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::{CPUTYP_E, CPUTYP_L, CPUTYP_P};
 use crate::time::clock::{cpu_startclock, delay};
@@ -2352,11 +2353,13 @@ fn cpu_flush_bp_psci(c: &Cpu, decide: impl FnOnce() -> bool) {
     }
 }
 
-/// `cpu_clockspeed`: `cpu_cpuspeed`: the frequency of `cpu_node`'s clock in MHz.
+/// `cpu_clockspeed`: `cpu_cpuspeed` (`hw.cpuspeed`): the frequency of `cpu_node`'s first
+/// clock in MHz (0 when it is unknown), through the kernel's `ofw_clock`.
 pub fn cpu_clockspeed(freq: &mut i32) -> Result<(), sysdefs::base::errno::Errno> {
-    // *freq = clock_get_frequency(cpu_node, NULL) / 1000000;
-    let _ = freq;
-    Err(unported!("clock_get_frequency (dev/ofw/ofw_clock.c)"))
+    let mhz = clock_get_frequency(CPU_NODE.load(Ordering::Relaxed), None) / 1_000_000;
+    // At most 4294 (u32::MAX / 10^6): it fits.
+    *freq = i32::try_from(mhz).unwrap_or(i32::MAX);
+    Ok(())
 }
 
 /// `cpu_boot_secondary_processors`: lets every attached application processor run, one at
@@ -2750,15 +2753,14 @@ pub fn cpu_opp_mountroot(_self: &DevRef, _arg: Option<&AnyArc>) {
     // regulator_enable, clock_get_frequency, clock_set_frequency, regulator_get_voltage and
     // regulator_set_voltage decide whether DVFS works; the first CPU's frequency gives the
     // level; task_set(&cpu_opp_task), cpu_setperf = cpu_opp_setperf, cpu_setperf(perflevel).
-    let _ =
-        unported!("cpu_opp_mountroot: cpu_setperf (sched_bsd.c), ofw_clock.c and ofw_regulator.c");
+    let _ = unported!("cpu_opp_mountroot: cpu_setperf (sched_bsd.c) and ofw_regulator.c");
 }
 
 /// `cpu_opp_dotask`: moves every DVFS-capable CPU to its chosen operating point.
 pub fn cpu_opp_dotask(_arg: *mut core::ffi::c_void) {
     // Per CPU with a table (the master of a shared one): the clock down before the voltage,
     // or up after it; "DVFS failed" on an error.
-    let _ = unported!("cpu_opp_dotask: clock_set_frequency, regulator_set_voltage");
+    let _ = unported!("cpu_opp_dotask: regulator_set_voltage (ofw_regulator.c)");
 }
 
 /// `cpu_opp_setperf`'s choice for one table: the index of the fastest point at or below
@@ -3809,6 +3811,39 @@ mod tests {
         let fa = |path: &[u8]| FdtArgs::of_node(OF_finddevice(path), &root, 1, 0);
         assert_eq!(cpu_match(&fa(b"/cpu@0")), 1);
         assert_eq!(cpu_match(&fa(b"/memory@0")), 0);
+    }
+
+    #[test]
+    fn cpu_clockspeed_is_the_cpu_node_s_first_clock_in_mhz() {
+        // hw.cpuspeed: `clock_get_frequency(cpu_node, NULL) / 1000000`, as the C; a node
+        // whose clock is unknown answers 0.
+        let mut b = FdtBuilder::new();
+        b.begin(b"");
+        b.begin(b"osc");
+        b.prop(b"compatible", b"fixed-clock\0");
+        b.prop_cells(b"#clock-cells", &[0]);
+        b.prop_cells(b"clock-frequency", &[1_999_999_999]);
+        b.prop_cells(b"phandle", &[0x9a00]);
+        b.end();
+        b.begin(b"cpu@0");
+        b.prop(b"device_type", b"cpu\0");
+        b.prop_cells(b"clocks", &[0x9a00]);
+        b.end();
+        b.begin(b"cpu@1");
+        b.prop(b"device_type", b"cpu\0");
+        b.prop_cells(b"clocks", &[0x9a99]);
+        b.end();
+        b.end();
+        let _t = install(b.finish());
+        let was = CPU_NODE.load(Ordering::Relaxed);
+        let mut freq = -1;
+        CPU_NODE.store(OF_finddevice(b"/cpu@0"), Ordering::Relaxed);
+        assert_eq!(cpu_clockspeed(&mut freq), Ok(()));
+        assert_eq!(freq, 1999);
+        CPU_NODE.store(OF_finddevice(b"/cpu@1"), Ordering::Relaxed);
+        assert_eq!(cpu_clockspeed(&mut freq), Ok(()));
+        assert_eq!(freq, 0);
+        CPU_NODE.store(was, Ordering::Relaxed);
     }
 }
 /* </TESTS> */

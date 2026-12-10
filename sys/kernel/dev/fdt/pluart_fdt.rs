@@ -31,30 +31,12 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
-
-/*
- * Copyright (c) 2016 Mark Kettenis
- *
- * Permission to use, copy, modify, and distribute this software for any
- * purpose with or without fee is hereby granted, provided that the above
- * copyright notice and this permission notice appear in all copies.
- *
- * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
- * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
- * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
- * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
- * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
- * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
- * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- */
 /* </LICENSES> */
 
 /* <CODE> */
-//! The PL011 on the device tree in the kernel: `dev/fdt/pluart_fdt.c`, with the part of
-//! `dev/ofw/ofw_clock.c` it calls (the clock's frequency by name, and the clocks' enable).
+//! The PL011 on the device tree in the kernel: `dev/fdt/pluart_fdt.c`.
 //!
 //! Upstream: sys/dev/fdt/pluart_fdt.c @ 3ce1f3f79392
-//! Upstream: sys/dev/ofw/ofw_clock.c @ 3ce1f3f79392
 //! LZ: sys/dev/fdt/pluart_fdt.rs@e8249449d905
 //!
 //! The FDT attachment of [`PluartDriver`] (`cfdata[]`'s `pluart* at fdt?`, `Cfdata::native`):
@@ -65,17 +47,9 @@
 //! `pluartcnattach` was given. `pluart_init_cons` is `bsd`'s (`fdt_find_cons`, the console
 //! table: `sys/bsd/dev/ic/pluart.rs`).
 //!
-//! The clock reader is `ofw_clock.c`'s `clock_get_frequency`, `clock_get_frequency_idx`,
-//! `clock_get_frequency_cells`, `clock_next_clock` and `clock_enable_idx(node, -1)`
-//! (`clock_enable_all`), written from the C (LZ has no `ofw_clock.rs`; U19, U55): a `clocks`
-//! entry is read in place in the tree (the C copies the property with `malloc`); a
-//! `fixed-clock` answers its `clock-frequency`, a `fixed-factor-clock` its parent's scaled by
-//! `clock-mult`/`clock-div`; a phandle of any other node is a clock provider's, which the C
-//! finds among the drivers that called `clock_register`: no provider is ported, so the
-//! frequency is 0 and the gap reported once (`unported!`), and `clock_enable_all` reports
-//! the same for such a node and does nothing for a fixed one (the C's `clock_enable_cells`
-//! enables registered providers only). On QEMU's `virt` the PL011's `clocks` are the root's
-//! `apb-pclk`, a 24 MHz `fixed-clock`: nothing is reported there.
+//! The clock is read and enabled through the kernel's `ofw_clock(9)`
+//! ([`crate::dev::ofw::ofw_clock`]: `clock_enable_all`, `clock_get_frequency`). On QEMU's
+//! `virt` the PL011's `clocks` are the root's `apb-pclk`, a 24 MHz `fixed-clock`.
 //!
 //! ## Deviations
 //! - The registers are mapped before the interrupt is established (the C establishes first,
@@ -83,10 +57,6 @@
 //!   `panic("pluartattach: bus_space_map failed!")`, now before the establishment.
 //! - The console is the node `pluartcnattach` was given (`pluart::cons_node`), where the C
 //!   compares machdep's `stdout_node`, the node `fdt_find_cons` found and handed it.
-//! - Fixed (C): a `fixed-factor-clock` whose `clock-div` is 0 answers 0 where the C divides
-//!   by zero (`ofw_clock.c:71`), and a chain of `fixed-factor-clock`s deeper than
-//!   [`CLOCK_DEPTH`] (a cycle in a broken tree) answers 0 where the C recurses without end
-//!   (the note to LandingZone).
 //!
 //! ## Redesign
 //! - `pluart_fdt_ca` (LZ: a `Cfattach` over `PluartSoftc`, three `unsafe` for the aux and
@@ -97,12 +67,13 @@
 //! - LZ's `unported!("pluart_fdt_attach: clock_enable_all, clock_get_frequency
 //!   (ofw_clock.c)")`, which printed in the attach line and left `sc_clkfreq` 0 (the divisor
 //!   never programmed), is closed: the attach line is the C's, `pluart0 at mainbus0: rev 1,
-//!   16 byte fifo`.
+//!   16 byte fifo`. N7.3c wrote the part of `ofw_clock.c` it calls here; since N7.3e it is
+//!   the kernel's `ofw_clock` module, the whole file (its provider registry with it).
 
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
-use crate::base::prf::{printf, unported};
+use crate::base::prf::printf;
 use crate::dev::arm64::fdt::{FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::arm_intr_establish_fdt;
 use crate::dev::device::{
@@ -112,10 +83,8 @@ use crate::dev::ic::pluart::{
     Hw, PLUART_UNITS, Pl011, Pluart, PluartDev, PluartDriver, cons_node, pluart_intr,
 };
 use crate::dev::intr::IntrHandler;
-use crate::dev::ofw::fdt::{
-    OF_getindex, OF_getnodebyphandle, OF_getpropint, OF_is_compatible, fdt_node_property,
-    of_fdt_node,
-};
+use crate::dev::ofw::fdt::{OF_getpropint, OF_is_compatible};
+use crate::dev::ofw::ofw_clock::{clock_enable_all, clock_get_frequency};
 use crate::dev::ofw::ofw_pinctrl::pinctrl_byname;
 use crate::proc::ProcGlue;
 use hal::cpu::intr::IPL_TTY;
@@ -123,129 +92,6 @@ use hal::dev::mmio::DevCache;
 use hal::mem::malloc::{M_NOWAIT, MArc};
 use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
-
-/// How deep a chain of `fixed-factor-clock`s is followed (the deviations).
-pub const CLOCK_DEPTH: u32 = 8;
-
-/// The big-endian cell `i` of a property's bytes.
-fn cell(cells: &[u8], i: usize) -> Option<u32> {
-    let b = cells.get(i * 4..i * 4 + 4)?;
-    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// A clock provider the C would find among `clock_register`'s drivers: none is ported.
-fn clock_provider_gap() {
-    let _ = unported!("clock provider (ofw_clock.c clock_register)");
-}
-
-/// `clock_get_frequency_cells(cells)`: the frequency of the clock whose phandle is the first
-/// of `cells` (its specifier after it): a `fixed-clock`'s `clock-frequency`, a
-/// `fixed-factor-clock`'s parent scaled, 0 for no node; a provider's is the gap (0, reported).
-fn clock_get_frequency_cells(cells: &[u8], depth: u32) -> u32 {
-    let Some(phandle) = cell(cells, 0) else {
-        return 0;
-    };
-    let node = OF_getnodebyphandle(phandle);
-    if node == 0 {
-        return 0;
-    }
-
-    if OF_is_compatible(node, b"fixed-clock") {
-        return OF_getpropint(node, b"clock-frequency", 0);
-    }
-
-    if OF_is_compatible(node, b"fixed-factor-clock") {
-        let mult = OF_getpropint(node, b"clock-mult", 1);
-        let div = OF_getpropint(node, b"clock-div", 1);
-        if div == 0 || depth >= CLOCK_DEPTH {
-            return 0;
-        }
-        let freq = clock_get_frequency_at(node, None, depth + 1);
-        // The C's uint32_t arithmetic.
-        return freq.wrapping_mul(mult) / div;
-    }
-
-    // cd->cd_get_frequency(cd->cd_cookie, &cells[1]) of a registered provider.
-    clock_provider_gap();
-    0
-}
-
-/// `clock_next_clock(cells)`: the entry after the one `cells` starts with (its phandle's node
-/// says how many specifier cells it has, `#clock-cells`); `None` for a phandle of no node.
-fn clock_next_clock(cells: &[u8]) -> Option<&[u8]> {
-    let node = OF_getnodebyphandle(cell(cells, 0)?);
-    if node == 0 {
-        return None;
-    }
-    let ncells = OF_getpropint(node, b"#clock-cells", 0) as usize;
-    Some(cells.get((ncells + 1) * 4..).unwrap_or(&[]))
-}
-
-/// The node's `clocks` property, `None` without one (the C's `len <= 0`).
-fn clocks(node: i32) -> Option<&'static [u8]> {
-    fdt_node_property(of_fdt_node(node), b"clocks").filter(|p| p.len() >= 4)
-}
-
-/// `clock_get_frequency_idx(node, idx)`: the frequency of the node's `idx`th clock, 0 when it
-/// has none.
-fn clock_get_frequency_idx(node: i32, idx: i32, depth: u32) -> u32 {
-    let Some(mut clock) = clocks(node) else {
-        return 0;
-    };
-    let mut idx = idx;
-    while clock.len() >= 4 {
-        if idx == 0 {
-            return clock_get_frequency_cells(clock, depth);
-        }
-        let Some(next) = clock_next_clock(clock) else {
-            break;
-        };
-        clock = next;
-        idx -= 1;
-    }
-    0
-}
-
-/// `clock_get_frequency(node, name)` at `depth` of a `fixed-factor-clock` chain.
-fn clock_get_frequency_at(node: i32, name: Option<&[u8]>, depth: u32) -> u32 {
-    let idx = OF_getindex(node, name, b"clock-names");
-    if idx == -1 {
-        return 0;
-    }
-    clock_get_frequency_idx(node, idx, depth)
-}
-
-/// `clock_get_frequency(node, name)`: the frequency of the clock `clock-names` calls `name`
-/// (the first one for `None`), 0 when there is none.
-pub fn clock_get_frequency(node: i32, name: Option<&[u8]>) -> u32 {
-    clock_get_frequency_at(node, name, 0)
-}
-
-/// `clock_enable_all(node)` (`clock_enable_idx(node, -1)`, `clock_do_enable_idx`): every
-/// clock of the node enabled through its provider; a fixed clock has nothing to enable (no
-/// provider is registered for it, the C's `clock_enable_cells` does nothing), any other is
-/// the provider gap (reported).
-pub fn clock_enable_all(node: i32) {
-    let Some(mut clock) = clocks(node) else {
-        return;
-    };
-    while clock.len() >= 4 {
-        if let Some(phandle) = cell(clock, 0) {
-            let n = OF_getnodebyphandle(phandle);
-            if n != 0
-                && !OF_is_compatible(n, b"fixed-clock")
-                && !OF_is_compatible(n, b"fixed-factor-clock")
-            {
-                // cd->cd_enable(cd->cd_cookie, &cells[1], 1) of a registered provider.
-                clock_provider_gap();
-            }
-        }
-        let Some(next) = clock_next_clock(clock) else {
-            break;
-        };
-        clock = next;
-    }
-}
 
 /// `pluart_fdt_match`: a node compatible with `arm,pl011`.
 pub fn pluart_fdt_match(fa: &FdtArgs) -> i32 {
@@ -358,9 +204,10 @@ fn map(bus: &FdtBusRef, addr: u64, size: u64) -> Result<hal::dev::mmio::Mmio<Pl0
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // The clock reader and the node's facts over a tree shaped as QEMU's `virt` (the PL011's
-    // `clocks` twice the root's 24 MHz `apb-pclk`, `clock-names = "uartclk", "apb_pclk"`),
-    // with the other kinds of clock beside it.
+    // The node's facts over a tree shaped as QEMU's `virt` (the PL011's `clocks` twice the
+    // root's 24 MHz `apb-pclk`, `clock-names = "uartclk", "apb_pclk"`), with an unregistered
+    // controller's clock and a fixed factor beside it (the clocks themselves are
+    // `ofw_clock`'s tests).
 
     use std::vec::Vec;
 
@@ -372,8 +219,6 @@ mod tests {
     const APB: u32 = 0x8000;
     const FF: u32 = 0x8001;
     const PROV: u32 = 0x8002;
-    const ZERO: u32 = 0x8004;
-    const LOOP: u32 = 0x8005;
 
     fn tree() -> Vec<u8> {
         let mut b = FdtBuilder::new();
@@ -393,17 +238,6 @@ mod tests {
         b.prop_cells(b"clock-mult", &[2]);
         b.prop_cells(b"clock-div", &[3]);
         b.prop_cells(b"phandle", &[FF]);
-        b.end();
-        b.begin(b"zero");
-        b.prop(b"compatible", b"fixed-factor-clock\0");
-        b.prop_cells(b"clocks", &[APB]);
-        b.prop_cells(b"clock-div", &[0]);
-        b.prop_cells(b"phandle", &[ZERO]);
-        b.end();
-        b.begin(b"loop");
-        b.prop(b"compatible", b"fixed-factor-clock\0");
-        b.prop_cells(b"clocks", &[LOOP]);
-        b.prop_cells(b"phandle", &[LOOP]);
         b.end();
         b.begin(b"cru");
         b.prop(b"compatible", b"vendor,cru\0");
@@ -432,14 +266,6 @@ mod tests {
         b.prop(b"clock-names", b"uartclk\0");
         b.prop_cells(b"arm,primecell-periphid", &[0x0034_1011]);
         b.end();
-        b.begin(b"zerodiv");
-        b.prop_cells(b"clocks", &[ZERO]);
-        b.prop(b"clock-names", b"uartclk\0");
-        b.end();
-        b.begin(b"looped");
-        b.prop_cells(b"clocks", &[LOOP]);
-        b.prop(b"clock-names", b"uartclk\0");
-        b.end();
         b.begin(b"other");
         b.prop(b"compatible", b"arm,pl031\0");
         b.end();
@@ -451,14 +277,6 @@ mod tests {
     fn the_uart_clock_of_a_virt_shaped_node_is_the_fixed_clocks() {
         let _t = install(tree());
         let uart = OF_finddevice(b"/pl011@9000000");
-        assert_eq!(clock_get_frequency(uart, Some(b"uartclk")), 24_000_000);
-        assert_eq!(clock_get_frequency(uart, Some(b"apb_pclk")), 24_000_000);
-        assert_eq!(clock_get_frequency(uart, Some(b"baud")), 0);
-        // The first clock for no name (`OF_getindex`'s 0).
-        assert_eq!(clock_get_frequency(uart, None), 24_000_000);
-        // No clock-names: no clock by name.
-        let nonames = OF_finddevice(b"/nonames");
-        assert_eq!(clock_get_frequency(nonames, Some(b"uartclk")), 0);
         assert_eq!(
             pluart_fdt_hw(uart),
             Hw {
@@ -467,20 +285,18 @@ mod tests {
                 clkfreq: 24_000_000,
             }
         );
-        clock_enable_all(uart);
+        // No clock-names: no `uartclk`, so no divisor.
+        assert_eq!(pluart_fdt_hw(OF_finddevice(b"/nonames")).clkfreq, 0);
     }
 
     #[test]
-    fn a_provider_s_entry_is_skipped_by_its_cells_and_answers_zero() {
+    fn an_unregistered_controller_s_entry_is_skipped_by_its_cells() {
         let _t = install(tree());
         let node = OF_finddevice(b"/provided");
-        // Entry 0 is the provider's (no clock_register: 0, reported); entry 1, past its one
-        // specifier cell, the fixed factor's 24 MHz * 2 / 3.
-        assert_eq!(clock_get_frequency(node, Some(b"apb")), 0);
-        assert_eq!(clock_get_frequency(node, Some(b"uartclk")), 16_000_000);
+        // Entry 0 is the controller's (none registered: 0, and nothing to enable); entry 1,
+        // past its one specifier cell, the fixed factor's 24 MHz * 2 / 3.
         let hw = pluart_fdt_hw(node);
         assert_eq!((hw.clkfreq, hw.hwrev, hw.sbsa), (16_000_000, 2, false));
-        clock_enable_all(node);
     }
 
     #[test]
@@ -494,19 +310,6 @@ mod tests {
                 hwrev: 3,
                 clkfreq: 0,
             }
-        );
-    }
-
-    #[test]
-    fn a_zero_divisor_or_a_cycle_answers_zero() {
-        let _t = install(tree());
-        assert_eq!(
-            clock_get_frequency(OF_finddevice(b"/zerodiv"), Some(b"uartclk")),
-            0
-        );
-        assert_eq!(
-            clock_get_frequency(OF_finddevice(b"/looped"), Some(b"uartclk")),
-            0
         );
     }
 

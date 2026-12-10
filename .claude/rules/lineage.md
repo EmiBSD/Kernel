@@ -27,6 +27,11 @@ lines  = "L120-L188"                           # optional, LZ lines at the pin, 
 rust   = "sys/bsd/kern/unported.rs"
 reason = "project helper: visible stubs for unported subsystems"
 
+[[extra]]                                      # a file written from OpenBSD's C that LZ never ported
+rust     = "sys/kernel/dev/ofw/ofw_clock.rs"
+reason   = "ofw_clock.c, which LZ never ported, written here from the C"
+upstream = ["sys/dev/ofw/ofw_clock.c"]         # paths under reference/openbsd-src, at its pin
+
 [[dropped]]                                    # an LZ file nothing derives from any more
 lz     = "sys/kern/kern_foo.rs"
 reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
@@ -106,6 +111,22 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   is an `[[extra]]` of the same path (a project helper N0 carried over), or is a `[[dropped]]`
   with a reason. Dropping an LZ file is the user's decision, recorded in
   the commit body.
+- A file written from OpenBSD's C that LZ never ported (the user's decision of 2026-11-29,
+  "portar aqui") is an `[[extra]]` with
+  `upstream`, the C files it is written from (paths under `reference/openbsd-src`, as the
+  `Upstream:` lines name them). `lz check` then requires: each listed file exists in the
+  OpenBSD tree at its pin (`reference/PINNED.md`); the file has one `//! Upstream: <path> @
+  <12-hex of that pin>` line per entry; and its `<LICENSES>` zone is the author's block, one
+  blank line, then every listed file's licence blocks (the C's leading comments, its RCS ident
+  line left out), whole, line for line equal to the C's, in the order of the list (blank lines
+  between them allowed, nothing else). A listed file without licence text adds no block. It
+  has no `//! LZ:` line and no `[[module.fn]]` rows; its `## Deviations` names what differs
+  from the C's behaviour, and its `## Redesign` what its shape changes against the C's. An
+  `[[extra]]` without `upstream` keeps the author's block alone, and a C notice there is
+  refused, as before. If LZ ports the
+  file later, its `lz-sync:` triage (`lz-sync.md`) decides how the row becomes a `[[module]]`
+  listing that port.
+  `lz trace --c <path>:<item>` names the extra's item of the same name.
 - `license` carries what LZ's `ports.toml` recorded (`notes = "license: ..."` or
   `license = "none"`): the licence family when it is not ISC, BSD or MIT, or `"none"` when the
   C source has no licence text: it describes the C, not the Rust file, whose `<LICENSES>` zone
@@ -132,7 +153,8 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   `tools/` and starts with the author's block (`scope-and-stubs.md`): in a module with an `lz` list and a
   licensed C source the author's comes first, then that source's blocks, whole; with
   `license = "none"`, in
-  an `[[extra]]` and in every file outside `lineage.toml` it holds the author's block alone.
+  an `[[extra]]` and in every file outside `lineage.toml` it holds the author's block alone;
+  in an `[[extra]]` with `upstream`, the author's, then the listed C files' blocks (above).
 - `[meta].lz` equals `lz/PINNED.md`; the `Commit:` of `reference/PINNED.md` equals the one LZ
   records at the pinned commit (`git -C reference/emibsd-lz show <PIN>:reference/PINNED.md`).
 - `cargo xtask lz status --write` regenerates the table between the markers in `README.md` and
