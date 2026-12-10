@@ -445,7 +445,7 @@ mod tests {
         let (_g, p) = testraw::setup();
         assert_eq!(socket(&DIVERT6, 0, false).err(), Some(Errno::EACCES));
         let _d = iface6(b"div6a", 84);
-        let ifidx = crate::net::if_::if_unit(b"div6a").map(|i| i.if_index.get());
+        let ifidx = crate::net::if_::IfRef::unit(b"div6a").map(|i| i.if_index.get());
         let so = socket(&DIVERT6, 0, true).expect("attached");
         assert!(!testraw::pcb(&so).has_flags(crate::netinet::in_pcb::INP_HDRINCL));
         let n = nam(&testraw::sin([0, 0, 0, 0], 7200));
