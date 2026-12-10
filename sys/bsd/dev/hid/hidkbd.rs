@@ -124,6 +124,7 @@ use crate::dev::wscons::legacy::{
 };
 use crate::kern::kern_malloc::{free, mallocarray};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
+use crate::kern::subr_autoconf::node_of;
 use crate::kprintf;
 use crate::machine::intr::{spltty, splx};
 use crate::sys::device::Device;
@@ -564,10 +565,13 @@ pub fn hidkbd_detach(kbd: &Hidkbd, flags: i32) -> Result<(), Errno> {
     }
     // No need to do reference counting of hidkbd, wskbd has all the goo
     if let Some(wsk) = kbd.sc_wskbddev.get() {
-        // SAFETY: `wsk` is the attached child `hidkbd_attach_wskbd` stored, alive until this
-        // detach succeeds (its node holds the header); it is not used again (`sc_wskbddev`
-        // is cleared on success).
-        rv = wskbd_config_detach(unsafe { wsk.as_ref() }, flags);
+        // SAFETY: `wsk` is the attached child `hidkbd_attach_wskbd` stored: the shadow
+        // header its node holds, alive while the node is attached, which it is here. The
+        // reference lives only for `node_of`'s call, which counts the node; it ends before
+        // the detach, which may drop the node's last count and the header with it. `wsk` is
+        // not used again on success (`sc_wskbddev` is cleared).
+        let n = node_of(unsafe { wsk.as_ref() });
+        rv = wskbd_config_detach(n, flags);
         if rv.is_ok() {
             kbd.sc_wskbddev.set(None);
         }

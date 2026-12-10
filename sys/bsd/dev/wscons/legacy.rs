@@ -1037,7 +1037,8 @@ fn take_offer(parent: &DevRef) -> Offer {
 
 /// Unit `unit` of `table` set to `node` (`None` takes a unit out): a new table, the old
 /// entries copied and grown to hold `unit`, replaces the old one, which is dropped after the
-/// level is back.
+/// level is back. With `only_if`, the change is a compare-and-set: made only while the unit
+/// still holds that node, checked in the same write section as the replacement.
 ///
 /// The readers are the legacy drivers' interrupts and soft interrupts ([`with_node`]); the
 /// replacement holds every interrupt off this CPU (`splraise(IPL_HIGH)`), so no reader
@@ -1046,12 +1047,27 @@ fn take_offer(parent: &DevRef) -> Offer {
 /// and detach) and the readers (the USB interrupt's reports) all run under the kernel lock,
 /// so a writer's claim and a reader never overlap, and the spin is empty. The writers are
 /// also serialised by [`NODES_WRITE`] for the read-copy-replace.
-fn set_node(table: &ReadMostly<Option<Nodes>>, unit: i32, node: Option<DevRef>) {
+fn set_node(
+    table: &ReadMostly<Option<Nodes>>,
+    unit: i32,
+    node: Option<DevRef>,
+    only_if: Option<&DevRef>,
+) {
     let Ok(u) = usize::try_from(unit) else {
         return;
     };
     let _w = NODES_WRITE.write();
     let cur: Option<Nodes> = table.read().as_ref().cloned();
+    if let Some(d) = only_if {
+        let here = cur
+            .as_ref()
+            .and_then(|t| t.get(u))
+            .and_then(Option::as_ref)
+            .is_some_and(|n| MArc::ptr_eq(n, d));
+        if !here {
+            return;
+        }
+    }
     let len = cur.as_ref().map_or(0, |t| t.len());
     if u >= len && node.is_none() {
         return;
@@ -1080,23 +1096,13 @@ fn set_node(table: &ReadMostly<Option<Nodes>>, unit: i32, node: Option<DevRef>) 
 
 /// `dev` (the kernel's child) entered in `table` under its unit ([`set_node`]).
 fn enter_node(table: &ReadMostly<Option<Nodes>>, dev: &DevRef) {
-    set_node(table, dev.unit(), Some(dev.clone()));
+    set_node(table, dev.unit(), Some(dev.clone()), None);
 }
 
-/// `dev` taken out of `table`, if its unit still names it ([`set_node`]).
+/// `dev` taken out of `table`, if its unit still names it (a compare-and-clear,
+/// [`set_node`]).
 fn leave_node(table: &ReadMostly<Option<Nodes>>, dev: &DevRef) {
-    let unit = dev.unit();
-    let here = usize::try_from(unit).ok().is_some_and(|u| {
-        table
-            .read()
-            .as_ref()
-            .and_then(|t| t.get(u))
-            .and_then(Option::as_ref)
-            .is_some_and(|n| MArc::ptr_eq(n, dev))
-    });
-    if here {
-        set_node(table, unit, None);
-    }
+    set_node(table, dev.unit(), None, Some(dev));
 }
 
 /// `f` on the kernel's node behind `dev`, a legacy driver's child (its shadow header), found
@@ -1612,12 +1618,12 @@ pub fn wskbd_config_found(parent: &Device, a: &WskbddevAttachArgs) -> Option<Non
     Some(NonNull::from(legacy_device(&d)))
 }
 
-/// `config_detach(dev, flags)` of a legacy keyboard's child: the kernel's `wskbd` detached
-/// and, once it is, taken out of [`KBD_NODES`]. `dev` is the attached child
-/// [`wskbd_config_found`] returned; on success the caller does not use it again (its node
-/// gives up the header the reference points into).
-pub fn wskbd_config_detach(dev: &Device, flags: i32) -> Result<(), Errno> {
-    let n = node_of(dev);
+/// `config_detach(dev, flags)` of a legacy keyboard's child: the kernel's `wskbd` node `n`
+/// (the child [`wskbd_config_found`] attached, found back by `node_of`) detached and, once
+/// it is, taken out of [`KBD_NODES`]. The node comes by value and no `&Device` is borrowed:
+/// its last count may drop here, and with it the shadow header the parent's pointer names,
+/// which the parent does not use again on success.
+pub fn wskbd_config_detach(n: DevRef, flags: i32) -> Result<(), Errno> {
     kac_config_detach(n.clone(), flags)?;
     leave_node(&KBD_NODES, &n);
     Ok(())
@@ -1643,11 +1649,10 @@ pub fn wsmouse_config_found(parent: &Device, a: &WsmousedevAttachArgs) -> Option
     Some(NonNull::from(legacy_device(&d)))
 }
 
-/// `config_detach(dev, flags)` of a legacy mouse's child: the kernel's `wsmouse` detached
-/// and, once it is, taken out of [`MOUSE_NODES`]; as [`wskbd_config_detach`], for
+/// `config_detach(dev, flags)` of a legacy mouse's child: the kernel's `wsmouse` node `n`
+/// detached and, once it is, taken out of [`MOUSE_NODES`]; as [`wskbd_config_detach`], for
 /// [`wsmouse_config_found`]'s child.
-pub fn wsmouse_config_detach(dev: &Device, flags: i32) -> Result<(), Errno> {
-    let n = node_of(dev);
+pub fn wsmouse_config_detach(n: DevRef, flags: i32) -> Result<(), Errno> {
     kac_config_detach(n.clone(), flags)?;
     leave_node(&MOUSE_NODES, &n);
     Ok(())
@@ -2303,7 +2308,7 @@ mod tests {
         assert!(node_at(&KBD_NODES, 3).is_none());
         // a unit past the table, or negative, changes nothing
         leave_node(&MOUSE_NODES, &new);
-        set_node(&MOUSE_NODES, -1, None);
+        set_node(&MOUSE_NODES, -1, None, None);
         assert!(MOUSE_NODES.read().is_none());
     }
 

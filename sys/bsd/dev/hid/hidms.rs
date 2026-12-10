@@ -98,6 +98,7 @@ use crate::dev::hid::hidmsvar::{
 use crate::dev::wscons::legacy::{
     WsmouseAccessops, WsmousedevAttachArgs, wsmouse_config_detach, wsmouse_set,
 };
+use crate::kern::subr_autoconf::node_of;
 use crate::kprintf;
 use crate::machine::intr::{spltty, splx};
 use crate::sys::device::Device;
@@ -606,10 +607,13 @@ pub fn hidms_detach(ms: &Hidms, flags: i32) -> Result<(), Errno> {
 
     // No need to do reference counting of hidms, wsmouse has all the goo
     if let Some(wsm) = ms.sc_wsmousedev.get() {
-        // SAFETY: `wsm` is the attached child `hidms_attach` stored, alive until this detach
-        // succeeds (its node holds the header); it is not used again (`sc_wsmousedev` is
-        // cleared on success).
-        rv = wsmouse_config_detach(unsafe { wsm.as_ref() }, flags);
+        // SAFETY: `wsm` is the attached child `hidms_attach` stored: the shadow header its
+        // node holds, alive while the node is attached, which it is here. The reference
+        // lives only for `node_of`'s call, which counts the node; it ends before the detach,
+        // which may drop the node's last count and the header with it. `wsm` is not used
+        // again on success (`sc_wsmousedev` is cleared).
+        let n = node_of(unsafe { wsm.as_ref() });
+        rv = wsmouse_config_detach(n, flags);
         if rv.is_ok() {
             ms.sc_wsmousedev.set(None);
         }
