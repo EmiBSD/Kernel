@@ -112,16 +112,16 @@
 //! - `vlan_set_vnetid` on a running vlan makes the new key's record first and answers
 //!   `ENOMEM` when it cannot (an `M_WAITOK` allocation), before anything changes; the C
 //!   rewrites the key in place and cannot fail there.
-//!
 //! - `ifconfig vlanN lladdr 00:00:00:00:00:00` on a vlan with a parent leaves it with the
 //!   parent's address, which `vlan_setlladdr` takes back (:855-858) and writes into the
 //!   request for `ifioctl`'s own write, where the C's `ifioctl` writes the request's zero
 //!   address over it (if.c:2446-2448) and leaves the vlan at 00:00:00:00:00:00 (with
 //!   `IFVF_LLADDR` clear) until a parent is set again. Without a parent the address stays
 //!   zero, as the C's.
-//!
-//! Kept from the C, userland-visible (reported, not changed): `SIOCSETVLAN` leaves `IFF_UP`
-//! set when its `SIOCSIFFLAGS` fails (:1017-1018).
+//! - `SIOCSETVLAN` whose `SIOCSIFFLAGS` fails (the up refused, a parent whose MTU is too
+//!   small for one) puts `IFF_UP` back as it was before the request, as `ifioctl`'s own
+//!   `SIOCSIFFLAGS` does on an error (if.c:2326-2328), where the C sets the flag and leaves
+//!   it set (:1017-1018), so the vlan showed `UP` without running.
 //!
 //! ## Redesign
 //! Against the C's shape (there is no LZ shape):
@@ -1383,8 +1383,8 @@ fn vlan_del_parent(sc: &'static Vlan) -> Result<(), Errno> {
 
 /// `vlan_set_compat(ifp, ifr)`: `SIOCSETVLAN`, the old configuration request: the
 /// superuser's (`EPERM`, before the copy's `EFAULT`), its `struct vlanreq` at `ifr_data`
-/// applied as `SIOCSVNETID`, `SIOCSIFPARENT` and `SIOCSIFFLAGS` with `IFF_UP` (left set when
-/// that fails, as the C), or as `SIOCDIFPARENT` for an empty parent.
+/// applied as `SIOCSVNETID`, `SIOCSIFPARENT` and `SIOCSIFFLAGS` with `IFF_UP` (put back as it
+/// was when that fails), or as `SIOCDIFPARENT` for an empty parent.
 fn vlan_set_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     let ifp = sc.ifp();
 
@@ -1421,12 +1421,19 @@ fn vlan_set_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
 
     let mut req = Ifreq::zeroed();
     req.ifr_name = ifp.if_xname.get();
+    let was_up = ifp.if_flags.get() & IFF_UP;
     ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
-    vlan_ioctl(
+    let error = vlan_ioctl(
         sc,
         SIOCSIFFLAGS,
         hal::user::bytes_of_mut(core::slice::from_mut(&mut req)),
-    )
+    );
+    // A failed up puts the flag back as it was, as `ifioctl`'s own `SIOCSIFFLAGS` does
+    // (if.c:2326-2328), where the C leaves it set here (:1017-1018; the module's Deviations).
+    if error.is_err() {
+        ifp.if_flags.set((ifp.if_flags.get() & !IFF_UP) | was_up);
+    }
+    error
 }
 
 /// `vlan_get_compat(ifp, ifr)`: `SIOCGETVLAN`, the parent's name and the tag copied out to
@@ -2459,6 +2466,37 @@ mod tests {
         assert_eq!(down(a), Ok(()));
         assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Ok(()));
         assert_eq!(a.sc_ifidx0.get(), 0);
+    }
+
+    #[test]
+    fn a_failed_compat_up_leaves_iff_up_as_it_was() {
+        let (_g, _p) = setup();
+        // No IFCAP_VLAN_MTU: the parent's 1500 less the tag is too small for the vlan's 1500.
+        let (_ifp0, _) = parent(b"vio0", 0);
+        let a = create(&VLAN_CLONER, 0);
+        let ubuf = crate::net::if_::tests::UBUF;
+        let mut vlr = Vlanreq::default();
+        vlr.vlr_parent[..4].copy_from_slice(b"vio0");
+        vlr.vlr_tag = 12;
+        UserPtr::<Vlanreq>::new(ubuf)
+            .copyout(&vlr)
+            .expect("user memory");
+        let mut r: Ifreq = named(a);
+        r.set_ifr_data(ubuf as u64);
+
+        // Down before: down after, with the tag and the parent the request set.
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::ENOBUFS));
+        assert!(!a.running());
+        assert_eq!(a.ifp().if_flags.get() & IFF_UP, 0);
+        assert_eq!(a.sc_tag.get(), 12);
+        assert_ne!(a.sc_ifidx0.get(), 0);
+
+        // IFF_UP before (an address set with no parent, say): still set after.
+        let ifp = a.ifp();
+        ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::ENOBUFS));
+        assert!(!a.running());
+        assert_ne!(ifp.if_flags.get() & IFF_UP, 0);
     }
 
     #[test]
