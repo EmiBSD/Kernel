@@ -118,10 +118,12 @@
 //!   address over it (if.c:2446-2448) and leaves the vlan at 00:00:00:00:00:00 (with
 //!   `IFVF_LLADDR` clear) until a parent is set again. Without a parent the address stays
 //!   zero, as the C's.
-//! - `SIOCSETVLAN` whose `SIOCSIFFLAGS` fails (the up refused, a parent whose MTU is too
-//!   small for one) puts `IFF_UP` back as it was before the request, as `ifioctl`'s own
+//! - `SIOCSETVLAN` whose up is refused (`vlan_up` fails: a parent whose MTU is too small for
+//!   one, ...) puts `IFF_UP` back as it was before the request, as `ifioctl`'s own
 //!   `SIOCSIFFLAGS` does on an error (if.c:2326-2328), where the C sets the flag and leaves
-//!   it set (:1017-1018), so the vlan showed `UP` without running.
+//!   it set (:1017-1018), so the vlan showed `UP` without running. An error after the vlan
+//!   came up (the parent refusing promiscuous mode in `vlan_iff`) leaves it `UP` and
+//!   running, as the C.
 //!
 //! ## Redesign
 //! Against the C's shape (there is no LZ shape):
@@ -1384,7 +1386,8 @@ fn vlan_del_parent(sc: &'static Vlan) -> Result<(), Errno> {
 /// `vlan_set_compat(ifp, ifr)`: `SIOCSETVLAN`, the old configuration request: the
 /// superuser's (`EPERM`, before the copy's `EFAULT`), its `struct vlanreq` at `ifr_data`
 /// applied as `SIOCSVNETID`, `SIOCSIFPARENT` and `SIOCSIFFLAGS` with `IFF_UP` (put back as it
-/// was when that fails), or as `SIOCDIFPARENT` for an empty parent.
+/// was when the up is refused; kept, as the C, when the vlan came up and `vlan_iff` failed
+/// after it), or as `SIOCDIFPARENT` for an empty parent.
 fn vlan_set_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
     let ifp = sc.ifp();
 
@@ -1428,9 +1431,11 @@ fn vlan_set_compat(sc: &'static Vlan, data: &mut [u8]) -> Result<(), Errno> {
         SIOCSIFFLAGS,
         hal::user::bytes_of_mut(core::slice::from_mut(&mut req)),
     );
-    // A failed up puts the flag back as it was, as `ifioctl`'s own `SIOCSIFFLAGS` does
+    // A refused up puts the flag back as it was, as `ifioctl`'s own `SIOCSIFFLAGS` does
     // (if.c:2326-2328), where the C leaves it set here (:1017-1018; the module's Deviations).
-    if error.is_err() {
+    // An error after the vlan came up (the parent's promiscuous mode refused in `vlan_iff`)
+    // leaves it up and running, as the C.
+    if error.is_err() && !sc.running() {
         ifp.if_flags.set((ifp.if_flags.get() & !IFF_UP) | was_up);
     }
     error
@@ -1647,11 +1652,13 @@ mod tests {
     const DST: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
     /// A parent's driver: the frames it was given (with the hardware tag, when flagged) and
-    /// the multicast requests it was sent; `SIOCADDMULTI` answers `EIO` while `fail` is set.
+    /// the multicast requests it was sent; `SIOCADDMULTI` answers `EIO` while `fail` is set,
+    /// `SIOCSIFFLAGS` while `fail_flags` is.
     struct Parent {
         sent: Mutex<Vec<(Vec<u8>, Option<u16>)>>,
         multi: Mutex<Vec<(u64, Vec<u8>)>>,
         fail: AtomicBool,
+        fail_flags: AtomicBool,
         /// Multicast requests refused for their alignment, as `bsd`'s bridge refuses them.
         unaligned: Mutex<u32>,
     }
@@ -1673,6 +1680,9 @@ mod tests {
                 if cmd == SIOCADDMULTI && self.fail.load(Ordering::Relaxed) {
                     return Err(Errno::EIO);
                 }
+            }
+            if cmd == SIOCSIFFLAGS && self.fail_flags.load(Ordering::Relaxed) {
+                return Err(Errno::EIO);
             }
             Ok(())
         }
@@ -1708,6 +1718,7 @@ mod tests {
             sent: Mutex::new(Vec::new()),
             multi: Mutex::new(Vec::new()),
             fail: AtomicBool::new(false),
+            fail_flags: AtomicBool::new(false),
             unaligned: Mutex::new(0),
         }));
         let ifp = &ac.ac_if;
@@ -2497,6 +2508,35 @@ mod tests {
         assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::ENOBUFS));
         assert!(!a.running());
         assert_ne!(ifp.if_flags.get() & IFF_UP, 0);
+    }
+
+    #[test]
+    fn a_compat_up_that_came_up_keeps_iff_up_when_vlan_iff_fails() {
+        let (_g, _p) = setup();
+        let (ifp0, d) = parent(b"vio0", IFCAP_VLAN_MTU);
+        let a = create(&VLAN_CLONER, 0);
+        let ubuf = crate::net::if_::tests::UBUF;
+        let mut vlr = Vlanreq::default();
+        vlr.vlr_parent[..4].copy_from_slice(b"vio0");
+        vlr.vlr_tag = 12;
+        UserPtr::<Vlanreq>::new(ubuf)
+            .copyout(&vlr)
+            .expect("user memory");
+        let mut r: Ifreq = named(a);
+        r.set_ifr_data(ubuf as u64);
+
+        // `ifconfig vlan0 promisc` while down: the flag only, no `vlan_iff` yet.
+        let ifp = a.ifp();
+        ifp.if_flags.set(ifp.if_flags.get() | IFF_PROMISC);
+        // The up works; `vlan_iff` then asks the parent for promiscuous mode, refused.
+        d.fail_flags.store(true, Ordering::Relaxed);
+        assert_eq!(req_of(a, SIOCSETVLAN, &mut r), Err(Errno::EIO));
+        d.fail_flags.store(false, Ordering::Relaxed);
+        assert!(a.running());
+        assert_ne!(ifp.if_flags.get() & IFF_UP, 0, "up and running, as the C");
+        assert!(!a.has(IFVF_PROMISC));
+        assert_eq!(ifp0.if_pcount.get(), 0);
+        assert_eq!(ifp0.if_flags.get() & IFF_PROMISC, 0);
     }
 
     #[test]
