@@ -123,10 +123,13 @@
 //!   at `pmap_init` by `pluartcn_remap`, which the C does not have) -> one `OnceStatic` of the
 //!   mapping, made by the kernel map's token from `pmap_bootstrap` on
 //!   (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`): never remapped.
-//!   `cn_tab`, the `consdev` and the KLUDGE (`cdevsw[maj] = pluartdev`) stay `bsd`'s
-//!   (`sys/bsd/dev/ic/pluart.rs`, until the console table, N7.9b, and the switch, N8); the
-//!   attach's `cn_tab->cn_dev` write and the receive interrupt's way into ddb go through
-//!   `hal::cons::attached_unit` and `hal::cpu::trap::console_break`.
+//!   The KLUDGE (`cdevsw[maj] = pluartdev`) stays `bsd`'s (`sys/bsd/dev/ic/pluart.rs`, until
+//!   the switch, N8); the receive interrupt's way into ddb goes through
+//!   `hal::cpu::trap::console_break`.
+//! - N7.9b1: `struct consdev pluartcons` is [`PLUARTCONS`], the kernel console table's
+//!   [`ConsDev`] over [`pluartcngetc`], [`pluartcnputc`] and [`pluartcnpollc`]
+//!   (`kernel::dev::cons`); the attach writes `cn_tab->cn_dev` itself, its row found by the
+//!   device switch's `chr_major` (N7.3c's `hal::cons::attached_unit` is gone).
 //! - The receive interrupt's ring step is a function of its own ([`Pluart::rx_push`]) and the
 //!   divisor one too ([`baud_divisor`]), so each is host-tested.
 
@@ -144,13 +147,14 @@ use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::PCATCH;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Dev, Paddr, minor};
+use sysdefs::base::types::{Dev, Paddr, makedev, minor};
 use sysdefs::file::fcntl::O_NONBLOCK;
 
 use crate::assert::kpanic;
 use crate::base::log::LOG_WARNING;
 use crate::base::prf::printf;
 use crate::dev::arm64::intr::IntrHandle;
+use crate::dev::cons::ConsDev;
 use crate::dev::device::{M_DEVBUF, UnitTable};
 use crate::file::uio::UioMove;
 use crate::proc::{ProcGlue, Thread, suser};
@@ -661,8 +665,14 @@ impl<G: ProcGlue> Pluart<G> {
         };
 
         if console {
-            // Locate the major number: `cn_tab` and the switch are `bsd`'s.
-            hal::cons::attached_unit(b"pluart", self.unit);
+            // Locate the major number (the device switch's row whose open is ours, its
+            // `nchrdev` when none is, as the C's loop leaves it).
+            if let Some(cn) = crate::dev::cons::cn_tab()
+                && let Some(sw) = crate::fs::spec::try_devsw::<G>()
+            {
+                let maj = sw.chr_major(b"pluart").unwrap_or_else(|| sw.nchrdev());
+                cn.cn_dev.set(makedev(maj, self.unit as u32));
+            }
             printf(format_args!("{}: console\n", self.xname()));
             self.console.store(true, Ordering::Relaxed);
         }
@@ -1244,9 +1254,9 @@ pub fn pluarttty<G: ProcGlue>(drv: &PluartDriver<G>, dev: Dev) -> Option<&'stati
 
 /// `pluartcnattach`'s half of the console in the kernel: the PL011 at `pa` (its node `node`)
 /// mapped (`ENOMEM` when it cannot be: the device window full, or `EBUSY` for a second
-/// console), its FIFO disabled, the rate and `c_cflag` recorded. `cn_tab`, its device number
-/// and com's switch row (the KLUDGE) are the caller's (`bsd`'s `pluart_init_cons`), as the
-/// console table and the switch stay there.
+/// console), its FIFO disabled, the rate and `c_cflag` recorded. Making [`PLUARTCONS`] the
+/// console (`cn_tab`, its device number) and com's switch row (the KLUDGE) are the caller's
+/// (`bsd`'s `pluart_init_cons`), as the switch stays there.
 pub fn pluartcnattach(node: i32, pa: Paddr, rate: i32, cflag: Tcflag) -> Result<(), Errno> {
     if CONS.get().is_some() {
         return Err(Errno::EBUSY);
@@ -1301,6 +1311,27 @@ pub fn pluartcnputc(c: i32) {
 
 /// `pluartcnpollc`: nothing to switch; the console is always polled.
 pub fn pluartcnpollc(_on: bool) {}
+
+/// `pluartcons`'s routines: the console table's view of the console half
+/// (`pluartcnprobe` and `pluartcninit` are the C's empty ones, the trait's defaults).
+pub struct PluartCons;
+
+/// `pluartcons`: the console device `bsd`'s `pluart_init_cons` registers and selects.
+pub static PLUARTCONS: PluartCons = PluartCons;
+
+impl ConsDev for PluartCons {
+    fn getc(&self, _dev: Dev) -> i32 {
+        pluartcngetc()
+    }
+
+    fn putc(&self, _dev: Dev, c: i32) {
+        pluartcnputc(c);
+    }
+
+    fn pollc(&self, _dev: Dev, on: bool) {
+        pluartcnpollc(on);
+    }
+}
 
 /// The tests' hold on [`cons_node`]: the console's node is process-wide.
 #[cfg(test)]

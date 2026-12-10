@@ -65,7 +65,6 @@ use crate::ddb::db_var::{
     DBCTL_CONSOLE, DBCTL_LOG, DBCTL_MAXLINE, DBCTL_MAXWIDTH, DBCTL_PANIC, DBCTL_RADIX,
     DBCTL_SUSPEND, DBCTL_TABSTOP, DBCTL_TRIGGER,
 };
-use crate::dev::cons::cn_tab;
 use crate::kern::kern_sysctl::{
     SECURELEVEL, sysctl_bounded_arr, sysctl_int_bounded, sysctl_int_lower, sysctl_rdint,
 };
@@ -74,6 +73,7 @@ use crate::machine::db_machdep::db_enter;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{PS_CONTROLT, Proc};
 use crate::sys::sysctl::SysctlBoundedArgs;
+use kernel::dev::cons::cn_tab;
 
 /// `db_log`: copy `ddb(4)` output into the kernel message buffer (0 or 1).
 pub static DB_LOG: AtomicI32 = AtomicI32::new(1);

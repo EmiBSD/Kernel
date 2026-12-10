@@ -71,7 +71,7 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::ddb::db_output::{db_force_whitespace, db_putchar};
 use crate::ddb::db_var::DB_HISTORY_SIZE;
-use crate::dev::cons::{cngetc, cnputc};
+use kernel::dev::cons::{cngetc, cnputc};
 
 /// `CTRL(c)`: the control character of `c`.
 const fn ctrl(c: u8) -> i32 {

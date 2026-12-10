@@ -105,14 +105,16 @@
 //! - The interrupt is established under the softc's name, read as a `'static` string from
 //!   `dv_xname` ([`Device::xname`]).
 
-use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use crate::sys::staticcell::StaticCell;
 
-use crate::dev::cons::{CN_HIGHPRI, CN_LOWPRI, Consdev, cn_tab, set_cn_tab};
+use kernel::dev::cons::{
+    CN_HIGHPRI, CN_LOWPRI, ConsDev, ConsEntry, cn_register, cn_select, cn_tab,
+};
+
 use crate::dev::ic::comreg::*;
 use crate::dev::ic::comvar::*;
 use crate::kern::kern_prot::suser;
@@ -142,7 +144,7 @@ use crate::sys::device::{
 use crate::sys::errno::Errno;
 use crate::sys::fcntl::O_NONBLOCK;
 use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
-use crate::sys::param::{NODEV, PCATCH};
+use crate::sys::param::PCATCH;
 use crate::sys::proc::Proc;
 use crate::sys::syslog::LOG_WARNING;
 use crate::sys::termios::{
@@ -198,17 +200,26 @@ pub static COMCONS_REG_SHIFT: AtomicU8 = AtomicU8::new(0);
 /// `commajor`: `com`'s character device major number.
 pub static COMMAJOR: AtomicI32 = AtomicI32::new(0);
 
-/// `comcons`: the console device `comcnattach` installs.
-static COMCONS: Consdev = Consdev {
-    cn_probe: None,
-    cn_init: None,
-    cn_getc: comcngetc,
-    cn_putc: comcnputc,
-    cn_pollc: comcnpollc,
-    cn_bell: None,
-    cn_dev: Cell::new(NODEV),
-    cn_pri: Cell::new(CN_LOWPRI),
-};
+/// `comcons`: the console device `comcnattach` installs, an entry of the kernel's console
+/// table (no probe, no init, no bell: the C's NULLs).
+struct ComCons;
+
+/// The one `comcons`.
+static COMCONS: ComCons = ComCons;
+
+impl ConsDev for ComCons {
+    fn getc(&self, dev: Dev) -> i32 {
+        comcngetc(dev)
+    }
+
+    fn putc(&self, dev: Dev, c: i32) {
+        comcnputc(dev, c);
+    }
+
+    fn pollc(&self, dev: Dev, on: bool) {
+        comcnpollc(dev, on);
+    }
+}
 
 /// `DEVUNIT(x)`.
 const fn devunit(x: Dev) -> i32 {
@@ -1301,7 +1312,7 @@ pub fn cominit(iot: BusSpaceTag, ioh: BusSpaceHandle, rate: i32, frequency: i32)
 
 /// `comcnprobe`: the `constab[]` probe: whether the UART at `comconsaddr` answers, and if so
 /// which device and priority the console gets.
-pub fn comcnprobe(cp: &Consdev) {
+pub fn comcnprobe(cp: &ConsEntry) {
     let addr = COMCONSADDR.load(Ordering::Relaxed);
     if addr == 0 {
         return;
@@ -1334,7 +1345,7 @@ pub fn comcnprobe(cp: &Consdev) {
 
 /// `comcninit`: the `constab[]` init: maps and programs the console UART found by
 /// [`comcnprobe`].
-pub fn comcninit(_cp: &Consdev) {
+pub fn comcninit(_cp: &ConsEntry) {
     // SAFETY: `comconsiot` is set by machine-dependent code together with `comconsaddr`.
     let iot = unsafe { COMCONSIOT.read() };
     let addr = COMCONSADDR.load(Ordering::Relaxed);
@@ -1377,7 +1388,7 @@ pub unsafe fn comcnattach(
 
     cominit(iot, ioh, rate, frequency);
 
-    set_cn_tab(&COMCONS);
+    cn_select(cn_register(&COMCONS, CN_LOWPRI));
 
     COMCONSADDR.store(iobase, Ordering::Relaxed);
     COMCONSCFLAG.store(cflag, Ordering::Relaxed);

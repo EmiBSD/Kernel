@@ -76,10 +76,10 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::ddb::db_command::db_error;
-use crate::dev::cons::{cngetc, cnputc};
 use crate::kern::subr_prf::{printf, snprintf};
 use crate::machine::Machine;
 use crate::machine::db_machdep::{DbMachdep, db_stack_trace_print};
+use kernel::dev::cons::{cngetc, cnputc};
 
 /// Maximum line.
 pub const DB_MAX_LINE: i32 = 24;

@@ -3488,8 +3488,9 @@ smoke-virtio: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 # (`--virtio-gpu`; the virtio-mmio GPU is legacy, which viogpu refuses as OpenBSD 8.0 does) is
 # the only display: `--screenshot-after` adds no ramfb with it, so there is no simplefb, as on
 # OpenBSD 8.0. viogpu takes the console as the C does (`wsdisplay_cnattach`), so the kernel's
-# later messages go to the screen and the shell reads them from dmesg(8); the login stays on
-# the serial line (/dev/console is still pluart0's). The shell clears screen 0 of
+# later messages go to the screen and the shell reads them from dmesg(8); the console device
+# is then ttyC0, and the login stays on the serial line because /etc/ttys runs getty on tty00
+# (pluart0). The shell clears screen 0 of
 # /dev/ttyC0 and writes a line at its top, as the OpenBSD 8.0 probe did; `--screen-text` finds
 # it in QEMU's screendump of the GPU's scanout. viogpu copies the frame buffer to the host on
 # a 10 ms timeout (`viogpu_refresh_timeout`), so the marker the screendump waits for is printed

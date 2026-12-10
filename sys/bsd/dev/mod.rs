@@ -36,6 +36,7 @@ pub mod audio_if;
 pub mod bio;
 #[forbid(unsafe_code)]
 pub mod biovar;
+#[forbid(unsafe_code)]
 pub mod cons;
 #[forbid(unsafe_code)]
 pub mod consfile;

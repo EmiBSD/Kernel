@@ -447,18 +447,6 @@ impl Console for TestCons {
     }
 
     fn cnpollc(&self, _on: bool) {}
-
-    fn attached_unit(&self, driver: &'static [u8], unit: i32) {
-        lock(&CONS_UNITS).push((driver, unit));
-    }
-}
-
-/// What the console double's [`Console::attached_unit`] was told.
-static CONS_UNITS: Mutex<std::vec::Vec<(&'static [u8], i32)>> = Mutex::new(std::vec::Vec::new());
-
-/// The console double's attached units, taken.
-pub(crate) fn cons_units_take() -> std::vec::Vec<(&'static [u8], i32)> {
-    core::mem::take(&mut *lock(&CONS_UNITS))
 }
 
 /// The `printf(9)` double: every line formatted into one buffer.

@@ -25,7 +25,7 @@
 //!
 //! Its machine parameters mirror amd64's `<machine/param.h>` and `<machine/_types.h>`, so tests
 //! see the page geometry of a real architecture (`just test-ref` checks that they stay equal).
-//! Its console is a `Consdev` that writes to stdout and reads nothing, so `kprintf!` in a test
+//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and reads nothing, so `kprintf!` in a test
 //! shows up with `--nocapture`; its bus space accepts every map, reads 0 and drops writes.
 //! Its pmap is `hal`'s host backend (`sys/hal/arch/host/pmap.rs`: a `BTreeMap` per pmap)
 //! behind the same adapter as the machines' (`sys/machine/pmap.rs`); physical pages are
@@ -45,7 +45,6 @@ use std::eprintln;
 use std::io::Write;
 use std::sync::Mutex;
 
-use crate::dev::cons::{CN_LOWPRI, Consdev, set_cn_tab};
 use crate::dev::pci::pcivar::{PciAttachArgs, PcibusAttachArgs, Pcireg};
 use crate::kern::vm_bsd::VM_PSTRAT_BIGFIRST;
 use crate::machine::autoconf::Autoconf;
@@ -65,7 +64,6 @@ use crate::sys::errno::Errno;
 use crate::sys::exec::{ExecPackage, PsStrings};
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
 use crate::sys::mbuf::Mbuf;
-use crate::sys::param::NODEV;
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
 use crate::sys::sched::SchedstatePercpu;
@@ -194,28 +192,22 @@ static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
     ucr_high: Paddr::new(0xffff_ffff),
 };
 
-fn host_cngetc(_dev: Dev) -> i32 {
-    0
+/// The host console device: writes to stdout, reads nothing.
+struct HostCons;
+
+/// The one host console.
+static HOSTCONS: HostCons = HostCons;
+
+impl kernel::dev::cons::ConsDev for HostCons {
+    fn getc(&self, _dev: Dev) -> i32 {
+        0
+    }
+
+    fn putc(&self, _dev: Dev, c: i32) {
+        // A failed write to stdout has nowhere to be reported; the console is best effort.
+        let _ = std::io::stdout().write_all(&[c as u8]);
+    }
 }
-
-fn host_cnputc(_dev: Dev, c: i32) {
-    // A failed write to stdout has nowhere to be reported; the console is best effort.
-    let _ = std::io::stdout().write_all(&[c as u8]);
-}
-
-fn host_cnpollc(_dev: Dev, _on: bool) {}
-
-/// The host console device.
-static HOSTCONS: Consdev = Consdev {
-    cn_probe: None,
-    cn_init: None,
-    cn_getc: host_cngetc,
-    cn_putc: host_cnputc,
-    cn_pollc: host_cnpollc,
-    cn_bell: None,
-    cn_dev: Cell::new(NODEV),
-    cn_pri: Cell::new(CN_LOWPRI),
-};
 
 impl MachineInfo for Machine {
     const MACHINE: &'static str = "host";
@@ -614,7 +606,8 @@ impl crate::machine::exec::MachineExec for Machine {
 
 impl Console for Machine {
     fn consinit() {
-        set_cn_tab(&HOSTCONS);
+        use kernel::dev::cons::{CN_LOWPRI, cn_register, cn_select};
+        cn_select(cn_register(&HOSTCONS, CN_LOWPRI));
     }
 }
 

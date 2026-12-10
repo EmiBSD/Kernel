@@ -54,10 +54,9 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::dev::cons::{
-    CONSMAJOR, cn_tab, cnclose, cngetc, cnioctl, cnkqfilter, cnopen, cnpollc, cnputc, cnread,
-    cnwrite,
-};
+use kernel::dev::cons::{cn_tab, cngetc, cnpollc, cnputc};
+
+use crate::dev::cons::{CONSMAJOR, cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnwrite};
 use crate::kern::kern_descrip::{BsdFileData, falloc, fdalloc, fdexpand, fdinsert};
 use crate::kern::kern_subr::{uiomove, ureadc};
 use crate::sys::errno::Errno;

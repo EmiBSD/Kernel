@@ -56,8 +56,7 @@
 //! The terminal line discipline, `kern/tty.c`, for `bsd`: the kernel's (`kernel::tty`,
 //! N4.7b) bound to `bsd`'s glue under the names the drivers, the device switch and the
 //! frozen machine code call, and `bsd`'s half of the terminal's bridge (`TtyDevsw`: the
-//! device switch's `d_stop`, the console's `cnwrite`, `/dev/console`'s access check, the
-//! session's controlling vnode).
+//! device switch's `d_stop`; the console's half is the kernel's console table since N7.9b1).
 //!
 //! Upstream: sys/kern/tty.c @ 3ce1f3f79392
 //! LZ: sys/kern/tty.rs@3c62ede68802
@@ -85,7 +84,6 @@ use core::ffi::c_void;
 use kernel::file::uio::UioMove;
 use kernel::tty::TtyDevsw;
 
-use crate::dev::cons::{cn_devvp_set, cn_tab, cnwrite, constty};
 use crate::kern::kern_subr::uiomove;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::conf::cdevsw;
@@ -133,20 +131,8 @@ impl UioMove for TtyUio<'_, '_> {
 struct BsdTtyDevsw;
 
 impl TtyDevsw<BsdProcGlue> for BsdTtyDevsw {
-    fn console_tty(&self) -> bool {
-        constty().is_some() || cn_devvp_set()
-    }
-
-    fn console_write(&self, uio: &mut Uio<'_>) -> Result<(), Errno> {
-        cnwrite(0, uio, 0)
-    }
-
     fn stop(&self, tp: &Tty, rw: i32) {
         let _ = (cdevsw(major(tp.t_dev.get())).d_stop)(tp, rw);
-    }
-
-    fn console_dev(&self) -> Option<Dev> {
-        cn_tab().map(|cp| cp.cn_dev.get())
     }
 }
 

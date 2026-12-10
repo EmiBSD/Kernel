@@ -387,6 +387,11 @@ pub trait Devsw<G: ProcGlue>: Sync {
     fn iskmemdev(&self, dev: Dev) -> bool;
     /// `iszerodev(dev)`: `/dev/zero` (`mmap(2)`'s private mapping of it).
     fn iszerodev(&self, dev: Dev) -> bool;
+    /// The character row whose open is the driver `name`'s (the C's "Locate the major
+    /// number" loops, `for (maj = 0; maj < nchrdev; maj++) if (cdevsw[maj].d_open ==
+    /// xxopen) break;`), `None` when no row is (the C's loop ends at `nchrdev`). N7.9b1, for
+    /// a console driver's attach (`pluart_attach_common`).
+    fn chr_major(&self, name: &'static [u8]) -> Option<u32>;
 }
 
 /// The device switch of `G`'s subsystem; `panic(9)` before it is registered (no device vnode
@@ -396,6 +401,12 @@ pub(crate) fn devsw<G: ProcGlue>() -> &'static dyn Devsw<G> {
         Some(d) => *d,
         None => kpanic(format_args!("the device switch is not registered")),
     }
+}
+
+/// The device switch of `G`'s subsystem, `None` before it is registered (a console driver's
+/// attach in the host tests, which register none).
+pub(crate) fn try_devsw<G: ProcGlue>() -> Option<&'static dyn Devsw<G>> {
+    vfs::<G>().devsw.get().copied()
 }
 
 /// Registers `G`'s device switch, once (`bsd`'s `hal_bridges_register`); `false` when one was.
