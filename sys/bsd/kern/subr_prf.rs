@@ -98,7 +98,7 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::ddb::db_output::{db_putchar, db_stack_dump};
 use crate::ddb::db_usrreq::DB_LOG;
-use crate::dev::cons::{cnputc, constty, set_constty};
+use crate::dev::cons::{constty, set_constty};
 use crate::kern::init_main::DB_ACTIVE;
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_xxx::reboot;
@@ -112,6 +112,7 @@ use crate::sys::proc::PS_CONTROLT;
 use crate::sys::reboot::{RB_AUTOBOOT, RB_DUMP, RB_NOSYNC};
 use crate::sys::syslog::LOG_ERR;
 use crate::sys::tty::Tty;
+use kernel::dev::cons::cnputc;
 
 // flags for kprintf
 

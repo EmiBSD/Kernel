@@ -34,11 +34,10 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `pluart(4)`'s `bsd` side, `dev/ic/pluart.c`: the names the device switch, the console
-//! table and the machine's `consinit` know, bound to the kernel's driver
-//! (`kernel::dev::ic::pluart`, N7.3c): `pluartopen` .. `pluarttty` (the switch's row, com's
-//! slot 8, which the console takes over: `pluartdev`), the `consdev` and its three polled
-//! routines, and `pluart_init_cons`.
+//! `pluart(4)`'s `bsd` side, `dev/ic/pluart.c`: the names the device switch and the
+//! machine's `consinit` know, bound to the kernel's driver (`kernel::dev::ic::pluart`,
+//! N7.3c): `pluartopen` .. `pluarttty` (the switch's row, com's slot 8, which the console
+//! takes over: `pluartdev`) and `pluart_init_cons`.
 //!
 //! Upstream: sys/dev/ic/pluart.c @ 3ce1f3f79392
 //! Upstream: sys/dev/ic/pluartvar.h @ 3ce1f3f79392
@@ -48,10 +47,10 @@
 //! - `pluartcnattach`'s KLUDGE (`cdevsw[maj] = pluartdev`) goes through
 //!   `machine::conf::cdevsw_set`; com's major is found by comparing function addresses with
 //!   `ptr::fn_addr_eq`, as `com` and the ptys do (`docs/C_TO_RUST.md`, LZ's).
-//! - `pluart_init_cons` (the C's `pluart_fdt.c`) lives here, beside the console table it
-//!   writes, until the console table moves (N7.9b); it hands the kernel's `pluartcnattach`
+//! - `pluart_init_cons` (the C's `pluart_fdt.c`) lives here, beside the KLUDGE it makes in
+//!   the switch, until machdep's `consinit` moves (N9); it hands the kernel's `pluartcnattach`
 //!   the node `fdt_find_cons` found (machdep's `stdout_node`), which the FDT attachment
-//!   compares.
+//!   compares, and makes the kernel's `pluartcons` the console (`cn_register`, `cn_select`).
 //!
 //! ## Redesign
 //! - N7.3c: the softc, the interrupt, the soft interrupt, the tty glue and the console's
@@ -59,18 +58,18 @@
 //!   and so is the FDT attachment (`kernel::dev::fdt::pluart_fdt`); LZ's seventeen `unsafe`
 //!   here are gone. What stays is what the device switch (N8), the console table (N7.9b) and
 //!   `consinit` (machdep, N9) name: the switch's entry points over the kernel's with
-//!   [`PLUART`] (the `tty_pty.rs` shape), `pluartdev`, `pluartcons` and its `fn(Dev)`
-//!   routines, `pluart_cd` (the name `cfdata[]`'s two rows print) and `pluart_init_cons`.
+//!   [`PLUART`] (the `tty_pty.rs` shape), `pluartdev`, `pluart_cd` (the name `cfdata[]`'s two
+//!   rows print) and `pluart_init_cons`. N7.9b1: `pluartcons`, its three `fn(Dev)` routines
+//!   and the empty `pluartcnprobe`/`pluartcninit` are the kernel's (`PLUARTCONS`, a
+//!   `kernel::dev::cons::ConsDev`), entered in the kernel's console table.
 //!   `pluartcn_remap` is gone: the console is mapped in the kernel half from `pmap_bootstrap`
 //!   on, as the C's (`pmap_bootstrap_bs_map`).
 
-use core::cell::Cell;
 use core::ptr;
 
 use kernel::dev::ic::pluart as kpluart;
 use sysdefs::base::types::Paddr;
 
-use crate::dev::cons::{CN_MIDPRI, Consdev, set_cn_tab};
 use crate::dev::ic::com::comopen;
 use crate::dev::ofw::fdt::{FdtReg, fdt_get_reg};
 use crate::kern::proc_glue::BsdProcGlue;
@@ -80,13 +79,13 @@ use crate::machine::fdt::{fdt_find_cons, stdout_node};
 use crate::sys::conf::{Cdevsw, DevTypeOpen, cdev_tty_init};
 use crate::sys::device::{Cfdriver, DV_TTY};
 use crate::sys::errno::Errno;
-use crate::sys::param::NODEV;
 use crate::sys::proc::Proc;
 use crate::sys::termios::B115200;
 use crate::sys::tty::Tty;
 use crate::sys::ttydefaults::TTYDEF_CFLAG;
 use crate::sys::types::{Dev, makedev};
 use crate::sys::uio::Uio;
+use kernel::dev::cons::{CN_MIDPRI, cn_entry, cn_register, cn_select};
 
 pub use kernel::dev::ic::pluart::{Hw, Pl011, Pluart, PluartDriver};
 
@@ -111,18 +110,6 @@ pub const PLUARTDEV: Cdevsw = cdev_tty_init(
     pluartstop,
     pluarttty,
 );
-
-/// `pluartcons`: the console device `pluartcnattach` installs.
-static PLUARTCONS: Consdev = Consdev {
-    cn_probe: None,
-    cn_init: None,
-    cn_getc: pluartcngetc,
-    cn_putc: pluartcnputc,
-    cn_pollc: pluartcnpollc,
-    cn_bell: None,
-    cn_dev: Cell::new(NODEV),
-    cn_pri: Cell::new(CN_MIDPRI),
-};
 
 /// `pluartopen`: open a port (the kernel's).
 pub fn pluartopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
@@ -159,29 +146,6 @@ pub fn pluarttty(dev: Dev) -> Option<&'static Tty> {
     kpluart::pluarttty(&PLUART, dev)
 }
 
-// serial console
-
-/// `pluartcnprobe`: nothing to probe; the console is attached explicitly.
-pub fn pluartcnprobe(_cp: &Consdev) {}
-
-/// `pluartcninit`: nothing to do; `pluartcnattach` did it.
-pub fn pluartcninit(_cp: &Consdev) {}
-
-/// `pluartcngetc` of the console table.
-fn pluartcngetc(_dev: Dev) -> i32 {
-    kpluart::pluartcngetc()
-}
-
-/// `pluartcnputc` of the console table.
-fn pluartcnputc(_dev: Dev, c: i32) {
-    kpluart::pluartcnputc(c);
-}
-
-/// `pluartcnpollc` of the console table.
-fn pluartcnpollc(_dev: Dev, on: bool) {
-    kpluart::pluartcnpollc(on);
-}
-
 /// `pluart_init_cons` (`pluart_fdt.c`) with `pluartcnattach`'s half that is the console
 /// table's: the PL011 `/chosen` names becomes the console (the kernel's `pluartcnattach`
 /// maps it), in com's character device slot. `ENOMEM` when its registers cannot be mapped,
@@ -210,8 +174,9 @@ pub fn pluart_init_cons() -> Result<(), Errno> {
         return Err(Errno::ENXIO);
     };
 
-    set_cn_tab(&PLUARTCONS);
-    PLUARTCONS.cn_dev.set(makedev(maj, 0));
+    let cn = cn_register(&kpluart::PLUARTCN, &kpluart::PLUARTCONS, CN_MIDPRI);
+    cn_select(cn);
+    cn_entry(cn).cn_dev.set(makedev(maj, 0));
     cdevsw_set(maj, PLUARTDEV); // KLUDGE
 
     Ok(())
@@ -226,7 +191,6 @@ mod tests {
     #[test]
     fn the_switch_row_is_a_tty_s() {
         assert_eq!(PLUARTDEV.d_type, crate::sys::conf::D_TTY);
-        assert_eq!(PLUARTCONS.cn_pri.get(), CN_MIDPRI);
         assert_eq!(PLUART_CD.cd_name, b"pluart");
     }
 }

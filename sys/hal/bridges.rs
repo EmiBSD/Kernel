@@ -119,8 +119,9 @@ bridge!(
 );
 
 bridge!(
-    /// Registers the console (`cnputc`, `cngetc`, `cnpollc` of `sys/dev/cons.rs`), once
-    /// `consinit()` has run. Paid by N7.
+    /// Registers the console (`cnputc`, `cngetc`, `cnpollc` of the kernel's console table,
+    /// `kernel::dev::cons::CONSOLE`, N7.9b1), once `consinit()` has run; registered by `bsd`
+    /// until N9 (no `bsd` code behind it: not a row of `bridges.toml`).
     CONSOLE: Console,
     register_console,
     console

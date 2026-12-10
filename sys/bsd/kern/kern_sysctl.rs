@@ -128,7 +128,6 @@ use libkern::string::strnlen::strnlen;
 use crate::conf::param::{FSCALE, MAXFILES, MAXPROCESS, MAXTHREAD, UTC_OFFSET};
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use crate::dev::audio::{AUDIO_KBDCONTROL_ENABLE, AUDIO_RECORD_ENABLE};
-use crate::dev::cons::cn_tab;
 use crate::dev::usb::ucom::sysctl_ucominit;
 use crate::kern::init_main::{NCPUS, NCPUSFOUND};
 use crate::kern::kern_clock::sysctl_clockrate;
@@ -162,7 +161,7 @@ use crate::sys::file::FileExt;
 use crate::sys::file::{DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, File, FileRef, frele};
 use crate::sys::filedesc::{Filedesc, fdplock, fdpunlock};
 use crate::sys::lockf::MAXLOCKSPERUID;
-use crate::sys::param::{NODEV, OpenBSD};
+use crate::sys::param::OpenBSD;
 use crate::sys::proc::{PS_EMBRYO, PS_EXITING, PS_SYSTEM, Proc, Process, ProcessRef};
 use crate::sys::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use crate::sys::socket::{AF_INET, AF_INET6, AF_UNIX, SOCK_RAW};
@@ -1315,12 +1314,6 @@ fn kern_pfstatus(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     crate::net::pf_ioctl::pf_sysctl(req.oldp, req.oldlenp, req.newp, req.newlen)
 }
 
-/// `kern.consdev`.
-fn kern_consdev(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    let dev = cn_tab().map_or(NODEV, |cn| cn.cn_dev.get());
-    sysctl_rdstruct(req.oldp, req.oldlenp, req.newp, dev.as_bytes())
-}
-
 /// `kern.utc_offset`.
 fn kern_utc_offset(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_utc_offset(req.oldp, req.oldlenp, req.newp, req.newlen)
@@ -1397,7 +1390,8 @@ static KERN_NODES: [(i32, &dyn SysctlNode); 27] = [
     (KERN_STACKGAPRANDOM, &Node(kern_stackgaprandom)),
     (KERN_CACHEPCT, &kernel::fs::bio::BufcachepercentNode),
     (KERN_PFSTATUS, &Node(kern_pfstatus)),
-    (KERN_CONSDEV, &Node(kern_consdev)),
+    // `kern.consdev`: the kernel's node (N7.9b1).
+    (KERN_CONSDEV, &kernel::dev::cons::ConsdevNode),
     (KERN_UTC_OFFSET, &Node(kern_utc_offset)),
     (KERN_FILE, &ProcNode(sysctl_file_node)),
     (KERN_MALLOCSTATS, &Node(kern_malloc)),

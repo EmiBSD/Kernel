@@ -177,7 +177,6 @@ use crate::ddb::db_command::{DB_CMD_LOOP_DONE, DbResult};
 use crate::ddb::db_command::{DB_RECOVER, DbCommand};
 use crate::ddb::db_trap::db_trap;
 use crate::ddb::db_variables::DbVariable;
-use crate::dev::cons::cnpollc;
 use crate::kern::init_main::DB_ACTIVE;
 #[cfg(feature = "multiprocessor")]
 use crate::kern::kern_lock::{db_mtx_enter, db_mtx_leave};
@@ -185,6 +184,7 @@ use crate::kern::subr_prf::db_printf;
 use crate::machine::intr::{splhigh, splx};
 #[cfg(feature = "multiprocessor")]
 use crate::sys::mutex::DbMutex;
+use kernel::dev::cons::cnpollc;
 
 /// `ddb_regs`: register state. Written by `db_ktrap` on the one CPU that is in the
 /// debugger, read by `db_trace` and `db_trap` while it is.

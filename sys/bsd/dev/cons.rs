@@ -57,106 +57,43 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The console framework: `<dev/cons.h>` (the `struct consdev` contract and the `CN_*`
-//! priorities) and `dev/cons.c` (the polled entry points `cngetc`, `cnputc`, `cnpollc`,
-//! `cnbell` on top of `cn_tab`).
+//! `dev/cons.c` as `bsd`'s device switch names it: row 0's entry points (`cnopen` ..
+//! `cnkqfilter`, `CONSMAJOR`) over the kernel's console table (`kernel::dev::cons`, N7.9b1)
+//! with `bsd`'s glue, and `constty` on that glue.
 //!
 //! Upstream: sys/dev/cons.h @ 3ce1f3f79392
 //! Upstream: sys/dev/cons.c @ 3ce1f3f79392
-//!
-//! A console driver fills a [`Consdev`] with its polled routines and points `cn_tab` at it
-//! (`comcnattach`, `pluartcnattach`). Everything the kernel prints, and everything `ddb(4)`
-//! prints, goes through `cnputc` here. `/dev/console` (character major 0, `cnopen` ..
-//! `cnkqfilter`) is the real console device's tty seen through `cn_tab->cn_dev`, or the
-//! terminal a `TIOCCONS` redirected it to (`constty`).
-//!
-//! Status: `wip`.
+//! LZ: sys/dev/cons.rs@e8249449d905
 //!
 //! ## Deviations
-//! - `cn_tab` and `cn_devvp` are behind accessors ([`cn_tab`]/[`set_cn_tab`]) over atomic
-//!   pointers instead of globals; `constty` is the kernel's (`kernel::tty::constty`, a
-//!   counted handle, N4.7b: [`constty`], [`set_constty`]).
-//! - `cninit` (the `constab[]` probe loop) is not used: the architectures attach their
-//!   console directly (`docs/ARCHITECTURE.md`, "Console attach").
-//! - `cnpollc` takes a `bool`; its `int on` is only ever 0 or 1.
+//! - None of its own: the behaviour is `kernel::dev::cons`'s (its deviations).
+//!
+//! ## Redesign
+//! - N7.9b1: the table (`struct consdev`, `cn_tab`, `cn_devvp`, the `CN_*` priorities) and
+//!   the polled routines are the kernel's; LZ's three unchecked sites (the `Sync` of
+//!   `Consdev`, the two atomic pointers read back) are gone. What stays is what the device switch's row 0
+//!   names until the switch moves (N8): the seven entry points with `bsd`'s signatures, each
+//!   one call into the kernel's over [`BsdProcGlue`], and the glue's `constty`
+//!   ([`constty`], [`set_constty`], for `subr_prf`). `bsd`'s readers of the table call the
+//!   kernel's functions directly; the re-export below is for the frozen amd64 machine code
+//!   only (decision 44, N10).
 
-use core::cell::Cell;
-use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+pub use kernel::dev::cons::CONSMAJOR;
+/// The kernel's console table for the frozen amd64 machine code, which names it here
+/// (`machdep.rs`, `db_interface.rs`; decision 44: not edited before N10).
+#[cfg(machine_x86)]
+pub use kernel::dev::cons::{cn_tab, cngetc, cnpollc};
 
-use crate::kern::kern_prot::suser;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::conf::cdevsw;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
-use crate::sys::param::NODEV;
 use crate::sys::proc::Proc;
 use crate::sys::tty::Tty;
-use crate::sys::ttycom::TIOCCONS;
-use crate::sys::types::{Dev, major};
+use crate::sys::types::Dev;
 use crate::sys::uio::Uio;
-use crate::sys::vnode::{VCHR, Vnode};
-use crate::sys::vnode::{cdevvp, vcount, vfinddev, vrele};
 
 /// A counted reference to a tty (`constty`'s).
 type TtyRef = kernel::tty::TtyRef<BsdProcGlue>;
-
-/// Values for `cn_pri`: policy for console selection.
-///
-/// `CN_DEAD`: device does not exist.
-pub const CN_DEAD: u32 = 0;
-/// Device exists and is low priority.
-pub const CN_LOWPRI: u32 = 1;
-/// Device exists and is medium priority.
-pub const CN_MIDPRI: u32 = 2;
-/// Device exists and is high priority.
-pub const CN_HIGHPRI: u32 = 3;
-/// Use this device.
-pub const CN_FORCED: u32 = 4;
-
-/// `CONSMAJOR`: the major number of `/dev/console` (XXX in C too).
-pub const CONSMAJOR: u32 = 0;
-
-/// `struct consdev`: a console device's polled routines.
-pub struct Consdev {
-    /// Probe hardware and fill in consdev info.
-    pub cn_probe: Option<fn(&Consdev)>,
-    /// Turn on as console.
-    pub cn_init: Option<fn(&Consdev)>,
-    /// Kernel getchar interface.
-    pub cn_getc: fn(Dev) -> i32,
-    /// Kernel putchar interface.
-    pub cn_putc: fn(Dev, i32),
-    /// Turn on and off polling.
-    pub cn_pollc: fn(Dev, bool),
-    /// Ring bell.
-    pub cn_bell: Option<fn(Dev, u32, u32, u32)>,
-    /// Major/minor of device.
-    pub cn_dev: Cell<Dev>,
-    /// Picking order; the higher the better.
-    pub cn_pri: Cell<u32>,
-}
-
-// SAFETY: `cn_dev` and `cn_pri` are written by the driver's attach or probe routine, on the boot
-// CPU before interrupts exist, and only read afterwards; the function pointers never change.
-unsafe impl Sync for Consdev {}
-
-/// `cn_tab`: the console device, null until one attaches.
-static CN_TAB: AtomicPtr<Consdev> = AtomicPtr::new(ptr::null_mut());
-
-/// The attached console device, if any (`cn_tab`).
-pub fn cn_tab() -> Option<&'static Consdev> {
-    // SAFETY: the pointer is null or was stored by `set_cn_tab` from a `&'static Consdev`.
-    unsafe { CN_TAB.load(Ordering::Acquire).as_ref() }
-}
-
-/// Makes `cp` the console device (`cn_tab = cp`).
-pub fn set_cn_tab(cp: &'static Consdev) {
-    CN_TAB.store(ptr::from_ref(cp).cast_mut(), Ordering::Release);
-}
-
-/// `cn_devvp`: vnode for underlying device, NULL when none.
-static CN_DEVVP: AtomicPtr<Vnode> = AtomicPtr::new(ptr::null_mut());
 
 /// `constty`: the terminal console output is redirected to (`TIOCCONS`), if any: the
 /// kernel's (`kernel::tty::constty`, a counted handle, N4.7b).
@@ -164,238 +101,43 @@ pub fn constty() -> Option<TtyRef> {
     kernel::tty::constty::<BsdProcGlue>()
 }
 
-/// `cn_devvp != NULL`: the real console's vnode is held (`cnopen` ran), so `cnwrite` reaches
-/// its tty (the test of `subr_log.c`'s `dosendsyslog`, for `kernel::base::log`).
-pub fn cn_devvp_set() -> bool {
-    !CN_DEVVP.load(Ordering::Relaxed).is_null()
-}
-
 /// `constty = tp` (the kernel's, counted: `tp` is a tty of `ttymalloc`, which every tty is).
 pub fn set_constty(tp: Option<&Tty>) {
     kernel::tty::set_constty::<BsdProcGlue>(tp.and_then(hal::mem::pool::PoolArc::from_ref));
 }
 
-/// `cnopen`: always open the 'real' console device, so we don't get nailed later. This
-/// follows normal device semantics; they always get open() calls.
+/// `cnopen` (the kernel's).
 pub fn cnopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
-    let Some(cp) = cn_tab() else {
-        return Ok(());
-    };
-
-    let cndev = cp.cn_dev.get();
-    if cndev == NODEV {
-        return Err(Errno::ENXIO);
-    }
-    #[cfg(feature = "diagnostic")]
-    if cndev == dev {
-        crate::kern::subr_prf::panic(format_args!("cnopen: recursive"));
-    }
-    let _ = dev;
-    if CN_DEVVP.load(Ordering::Relaxed).is_null() {
-        // try to get a reference on its vnode, but fail silently
-        if let Ok(Some(vp)) = cdevvp(cndev) {
-            CN_DEVVP.store(ptr::from_ref(vp).cast_mut(), Ordering::Relaxed);
-        }
-    }
-    (cdevsw(major(cndev)).d_open)(cndev, flag, mode, p)
+    kernel::dev::cons::cnopen(dev, flag, mode, p)
 }
 
-/// `cnclose`: if the real console isn't otherwise open, close it. If it's otherwise open,
-/// don't close it, because that'll screw up others who have it open.
-pub fn cnclose(_dev: Dev, flag: i32, mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    let Some(cp) = cn_tab() else {
-        return Ok(());
-    };
-
-    let dev = cp.cn_dev.get();
-    let vp = CN_DEVVP.swap(ptr::null_mut(), Ordering::Relaxed);
-    // SAFETY: null or the vnode `cnopen`'s `cdevvp` returned, holding the reference
-    // released here; vnodes are never freed.
-    if let Some(vp) = unsafe { vp.as_ref() } {
-        // release our reference to real dev's vnode
-        vrele(vp);
-    }
-    if vfinddev(dev, VCHR).is_some_and(|vp| vcount(vp) != 0) {
-        return Ok(());
-    }
-    (cdevsw(major(dev)).d_close)(dev, flag, mode, p)
+/// `cnclose` (the kernel's).
+pub fn cnclose(dev: Dev, flag: i32, mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
+    kernel::dev::cons::cnclose(dev, flag, mode, p)
 }
 
-/// `cnread`: if we would redirect input, punt. This will keep strange things from happening
-/// to people who are using the real console. Nothing should be using /dev/console for input
-/// (except a shell in single-user mode, but then, one wouldn't TIOCCONS then).
-pub fn cnread(_dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    if constty().is_some() {
-        return Ok(());
-    }
-    let Some(cp) = cn_tab() else {
-        return Err(Errno::ENXIO);
-    };
-
-    let dev = cp.cn_dev.get();
-    (cdevsw(major(dev)).d_read)(dev, uio, flag)
+/// `cnread` (the kernel's).
+pub fn cnread(dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
+    kernel::dev::cons::cnread(dev, uio, flag)
 }
 
-/// `cnwrite`: redirect output, if that's appropriate. If there's no real console, return
-/// `ENXIO`.
-pub fn cnwrite(_dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    let dev = if let Some(tp) = constty() {
-        tp.t_dev.get()
-    } else if let Some(cp) = cn_tab() {
-        cp.cn_dev.get()
-    } else {
-        return Err(Errno::ENXIO);
-    };
-    (cdevsw(major(dev)).d_write)(dev, uio, flag)
+/// `cnwrite` (the kernel's).
+pub fn cnwrite(dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
+    kernel::dev::cons::cnwrite(dev, uio, flag)
 }
 
-/// `cnstop`.
-pub fn cnstop(_tp: &Tty, _flag: i32) -> Result<(), Errno> {
-    Ok(())
+/// `cnstop` (the kernel's).
+pub fn cnstop(tp: &Tty, flag: i32) -> Result<(), Errno> {
+    kernel::dev::cons::cnstop(tp, flag)
 }
 
-/// `cnioctl`.
-pub fn cnioctl(_dev: Dev, cmd: u64, data: &mut [u8], flag: i32, p: &Proc) -> Result<(), Errno> {
-    // Superuser can always use this to wrest control of console output from the "virtual"
-    // console.
-    if cmd == TIOCCONS && constty().is_some() {
-        suser(p)?;
-        set_constty(None);
-        return Ok(());
-    }
-
-    // Redirect the ioctl, if that's appropriate. Note that strange things can happen, if a
-    // program does ioctls on /dev/console, then the console is redirected out from under
-    // it.
-    let dev = if let Some(tp) = constty() {
-        tp.t_dev.get()
-    } else if let Some(cp) = cn_tab() {
-        cp.cn_dev.get()
-    } else {
-        return Err(Errno::ENXIO);
-    };
-    (cdevsw(major(dev)).d_ioctl)(dev, cmd, data, flag, p)
+/// `cnioctl` (the kernel's).
+pub fn cnioctl(dev: Dev, cmd: u64, data: &mut [u8], flag: i32, p: &Proc) -> Result<(), Errno> {
+    kernel::dev::cons::cnioctl(dev, cmd, data, flag, p)
 }
 
-/// `cnkqfilter`: redirect output, if that's appropriate. If there's no real console,
-/// return `ENXIO`.
-pub fn cnkqfilter(_dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    let dev = if let Some(tp) = constty() {
-        tp.t_dev.get()
-    } else if let Some(cp) = cn_tab() {
-        cp.cn_dev.get()
-    } else {
-        return Err(Errno::ENXIO);
-    };
-    match cdevsw(major(dev)).d_kqfilter {
-        Some(kqfilter) => kqfilter(dev, kn),
-        None => Err(Errno::EOPNOTSUPP),
-    }
-}
-
-/// `cngetc`: reads one character from the console, blocking; 0 when there is no console.
-pub fn cngetc() -> i32 {
-    match cn_tab() {
-        None => 0,
-        Some(cp) => (cp.cn_getc)(cp.cn_dev.get()),
-    }
-}
-
-/// `cnputc`: writes one character to the console, a `'\n'` followed by `'\r'`. A NUL and the
-/// absence of a console are ignored.
-pub fn cnputc(c: i32) {
-    let Some(cp) = cn_tab() else {
-        return;
-    };
-    if c != 0 {
-        (cp.cn_putc)(cp.cn_dev.get(), c);
-        if c == i32::from(b'\n') {
-            (cp.cn_putc)(cp.cn_dev.get(), i32::from(b'\r'));
-        }
-    }
-}
-
-/// `cnpollc`: turns polling on or off, reference-counted so nested users agree.
-pub fn cnpollc(on: bool) {
-    static REFCOUNT: AtomicI32 = AtomicI32::new(0);
-
-    let Some(cp) = cn_tab() else {
-        return;
-    };
-    if !on {
-        REFCOUNT.fetch_sub(1, Ordering::Relaxed);
-    }
-    if REFCOUNT.load(Ordering::Relaxed) == 0 {
-        (cp.cn_pollc)(cp.cn_dev.get(), on);
-    }
-    if on {
-        REFCOUNT.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// `nullcnpollc`: the polling hook of a device that needs none.
-pub fn nullcnpollc(_dev: Dev, _on: bool) {}
-
-/// `cnbell`: rings the console bell, if the device has one.
-pub fn cnbell(pitch: u32, period: u32, volume: u32) {
-    if let Some(cp) = cn_tab()
-        && let Some(bell) = cp.cn_bell
-    {
-        bell(cp.cn_dev.get(), pitch, period, volume);
-    }
+/// `cnkqfilter` (the kernel's).
+pub fn cnkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
+    kernel::dev::cons::cnkqfilter(dev, kn)
 }
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::cell::RefCell;
-    use std::thread_local;
-    use std::vec::Vec;
-
-    // `cn_tab` is global, so a test in another thread may print through this device while
-    // this one runs; recording per thread keeps each test's output its own.
-    thread_local! {
-        static OUT: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
-        static POLL: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn getc(_dev: Dev) -> i32 {
-        i32::from(b'x')
-    }
-    fn putc(_dev: Dev, c: i32) {
-        OUT.with(|out| out.borrow_mut().push(c));
-    }
-    fn pollc(_dev: Dev, on: bool) {
-        POLL.with(|poll| poll.borrow_mut().push(on));
-    }
-
-    static TESTCONS: Consdev = Consdev {
-        cn_probe: None,
-        cn_init: None,
-        cn_getc: getc,
-        cn_putc: putc,
-        cn_pollc: pollc,
-        cn_bell: None,
-        cn_dev: Cell::new(NODEV),
-        cn_pri: Cell::new(CN_LOWPRI),
-    };
-
-    #[test]
-    fn newline_gets_a_carriage_return_and_polling_is_counted() {
-        set_cn_tab(&TESTCONS);
-        cnputc(0);
-        cnputc(i32::from(b'a'));
-        cnputc(i32::from(b'\n'));
-        OUT.with(|out| assert_eq!(*out.borrow(), [i32::from(b'a'), 10, 13]));
-        assert_eq!(cngetc(), i32::from(b'x'));
-        cnpollc(true);
-        cnpollc(true);
-        cnpollc(false);
-        cnpollc(false);
-        POLL.with(|poll| assert_eq!(*poll.borrow(), [true, false]));
-        cnbell(1, 2, 3);
-    }
-}
-/* </TESTS> */

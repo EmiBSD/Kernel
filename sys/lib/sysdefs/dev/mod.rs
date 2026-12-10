@@ -17,8 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Group `dev` of `sysdefs`: devices: disks, sensors, interrupt maps, soft interrupts and the
-//! UEFI tables (`efi`).
+//! Group `dev` of `sysdefs`: devices: disks, sensors, interrupt maps, soft interrupts, the
+//! UEFI tables (`efi`) and wscons's ABI data (`wscons`).
 
 #[forbid(unsafe_code)]
 pub mod disk;
@@ -34,4 +34,6 @@ pub mod intrmap;
 pub mod sensors;
 #[forbid(unsafe_code)]
 pub mod softintr;
+#[forbid(unsafe_code)]
+pub mod wscons;
 /* </CODE> */

@@ -1385,6 +1385,9 @@ pub struct ProcTables<G: ProcGlue> {
     pub tty: crate::tty::TtyTables<G>,
     /// The ptys (`pt_softc[]`, `npty`, `pts_major`; `kernel::tty::pty`).
     pub pty: crate::tty::pty::PtyTables<G>,
+    /// `/dev/console`'s vnode (`cn_devvp`; `kernel::dev::cons`): generic over the glue
+    /// through the vnode.
+    pub cons: crate::dev::cons::ConsTables<G>,
 }
 
 impl<G: ProcGlue> ProcTables<G> {
@@ -1409,6 +1412,7 @@ impl<G: ProcGlue> ProcTables<G> {
             log: crate::base::log::LogDev::new(),
             tty: crate::tty::TtyTables::new(),
             pty: crate::tty::pty::PtyTables::new(),
+            cons: crate::dev::cons::ConsTables::new(),
         }
     }
 

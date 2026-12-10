@@ -45,22 +45,17 @@
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use hal::cons::Console;
 use hal::mem::malloc::Malloc;
 use hal::mem::pool::{PageSource, PoolBackend, RawPool};
 use hal::prf::Printf;
 
-use crate::dev::cons::{cn_tab, cngetc, cnpollc, cnputc};
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::subr_pool::{
     pool_cache_init, pool_get, pool_get_idle, pool_init, pool_put, pool_sethardlimit,
     pool_sethiwat, pool_wakeup,
 };
 use crate::kern::subr_prf::printf;
-use crate::machine::conf::{cdevsw, nchrdev};
-use crate::sys::conf::DevTypeOpen;
 use crate::sys::pool::Pool;
-use crate::sys::types::makedev;
 
 /// One pool of `pool(9)` (`sys/kern/subr_pool.rs`).
 impl RawPool for Pool {
@@ -321,39 +316,6 @@ impl hal::vm::pmap::Random for BsdRandom {
     }
 }
 
-/// The console of `sys/dev/cons.rs`.
-struct BsdCons;
-
-impl Console for BsdCons {
-    fn cnputc(&self, c: u8) {
-        cnputc(i32::from(c));
-    }
-
-    fn cngetc(&self) -> i32 {
-        cngetc()
-    }
-
-    fn cnpollc(&self, on: bool) {
-        cnpollc(on);
-    }
-
-    /// `pluart_attach_common`'s "Locate the major number": the row whose open is the driver's
-    /// (`pluartopen`, the KLUDGE's row), `nchrdev` when none is, as the C's loop leaves it.
-    fn attached_unit(&self, driver: &'static [u8], unit: i32) {
-        let open: DevTypeOpen = match driver {
-            b"pluart" => crate::dev::ic::pluart::pluartopen,
-            _ => return,
-        };
-        let n = nchrdev();
-        let maj = (0..n)
-            .find(|&maj| core::ptr::fn_addr_eq(cdevsw(maj).d_open, open))
-            .unwrap_or(n);
-        if let Some(cn) = cn_tab() {
-            cn.cn_dev.set(makedev(maj, unit as u32));
-        }
-    }
-}
-
 /// `printf(9)` of `sys/kern/subr_prf.rs`.
 struct BsdPrintf;
 
@@ -387,7 +349,6 @@ static BSD_MALLOC: BsdMalloc = BsdMalloc;
 #[cfg(not(machine_x86))]
 static KERNEL_TRAP: kernel::trap::KernelTrap<crate::kern::proc_glue::BsdProcGlue> =
     kernel::trap::KernelTrap::new();
-static BSD_CONS: BsdCons = BsdCons;
 static BSD_PRINTF: BsdPrintf = BsdPrintf;
 #[cfg(all(machine_x86, feature = "multiprocessor"))]
 static BSD_TLB_CPUS: BsdTlbCpus = BsdTlbCpus;
@@ -484,7 +445,9 @@ pub fn hal_bridges_register() {
     let _ = hal::cpu::trap::install(&KERNEL_TRAP);
     #[cfg(not(machine_x86))]
     let _ = kernel::trap::install(&KERNEL_TRAP);
-    let _ = hal::bridges::register_console(&BSD_CONS);
+    // The console (N7.9b1): the kernel's console table, whose `cn_tab` the machine's
+    // attach code selects; `bsd` only registers it while the kernel cannot (N9).
+    let _ = hal::bridges::register_console(&kernel::dev::cons::CONSOLE);
     let _ = hal::bridges::register_printf(&BSD_PRINTF);
     let _ = hal::bridges::register_random(&BSD_RANDOM);
     // The start of every new thread and the kernel's own threads: `kernel::proc::fork` (N4.6a),

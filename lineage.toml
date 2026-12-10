@@ -3021,7 +3021,7 @@ license = "Mach notice"
 rust = "sys/bsd/ddb/db_input.rs"
 lz = ["sys/ddb/db_input.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/dev/cons.rs"]
 license = "Mach notice"
 
 [[module]]
@@ -3034,7 +3034,8 @@ license = "Mach notice"
 [[module]]
 rust = "sys/bsd/ddb/db_output.rs"
 lz = ["sys/ddb/db_output.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/cons.rs"]
 notes = "db_printf/db_vprintf are implemented in kern/subr_prf.rs as in C; DB_FORMAT_* and db_format are here; M2: db_force_whitespace, db_more, db_putchar, db_print_position, db_end_line, db_format, db_stack_dump, db_resize; counters are atomics; db_stack_dump cannot tell a parallel traceback from a recursive one without cpu_info (M5); db_more's q calls db_error(0) and sets DB_QUIT, which silences output until the next prompt (no longjmp); db_format's # alternate form is Rust's"
 
 [[module]]
@@ -3053,7 +3054,7 @@ license = "Mach notice"
 rust = "sys/bsd/ddb/db_usrreq.rs"
 lz = ["sys/ddb/db_usrreq.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/tty/mod.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/cons.rs"]
 
 [[module]]
 rust = "sys/bsd/ddb/db_var.rs"
@@ -3239,9 +3240,8 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
 lz = ["sys/dev/cons.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs"]
-notes = "struct consdev with fn pointers and Cell fields, CN_*; cninit/constab are not used (the consoles are attached directly); M8: CONSMAJOR, the cnopen..cnkqfilter prototypes are cons.rs's functions; cons_decl/cons_init macros are the Consdev literal; M2: cngetc/cnputc/cnpollc/cnbell/nullcnpollc on an atomic cn_tab; M8: cnopen, cnclose, cnread, cnwrite, cnstop, cnioctl, cnkqfilter through the device switch, constty and cn_devvp as atomic pointers (constty()/set_constty()); cninit and constab[] are not used: each architecture attaches its console directly (docs/ARCHITECTURE.md)"
+status = "redesigned"
+notes = "N7.9b1: the shim of kernel::dev::cons for bsd's device switch: row 0's entry points (cnopen..cnkqfilter, CONSMAJOR) with bsd's signatures, each one call into the kernel's over BsdProcGlue, and constty()/set_constty() on the glue (subr_prf); the table, cn_tab, cn_devvp, the CN_* priorities and the polled routines are the kernel's (bsd's readers call them directly; a cfg(machine_x86) re-export of cn_tab, cngetc and cnpollc for the frozen amd64 machine code, N10); LZ's three unsafe gone; paid by the device switch (N8)"
 
 [[module]]
 rust = "sys/bsd/dev/diskmap.rs"
@@ -3386,7 +3386,7 @@ notes = "M16c: AX88190 registers"
 rust = "sys/bsd/dev/ic/com.rs"
 lz = ["sys/dev/ic/com.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs"]
+adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/comreg.rs"
@@ -3617,7 +3617,7 @@ notes = "M16d: the whole header: PckbcInternal (Cells; tag and handles Option un
 rust = "sys/bsd/dev/ic/pluart.rs"
 lz = ["sys/dev/ic/pluart.rs"]
 status = "redesigned"
-notes = "N7.3c: the glue of kernel::dev::ic::pluart (0 unsafe, forbid): PLUART (the kernel's PluartDriver over BsdProcGlue, cfdata[]'s row 6 native and the ACPI attachment's chain), pluart_cd's name for both rows, the switch's entry names over the kernel's (TtyUio as the pty's), pluartdev (cdev_tty_init(3, ..)), pluartcons and its fn(Dev) routines, pluartcnprobe/pluartcninit, and pluart_init_cons (pluart_fdt.c's, moved here beside the console table: the kernel's pluartcnattach, then com's major, set_cn_tab, cn_dev, cdevsw_set: the KLUDGE, ENXIO as the C); LZ's seventeen unsafe went with the softc and the console's StaticCells; paid by the console table (N7.9b), the switch (N8) and machdep's consinit (N9)"
+notes = "N7.3c: the glue of kernel::dev::ic::pluart (0 unsafe, forbid): PLUART (the kernel's PluartDriver over BsdProcGlue, cfdata[]'s row 6 native and the ACPI attachment's chain), pluart_cd's name for both rows, the switch's entry names over the kernel's (TtyUio as the pty's), pluartdev (cdev_tty_init(3, ..)), pluart_init_cons (pluart_fdt.c's, moved here beside the console table: the kernel's pluartcnattach, then com's major, cn_register of the kernel's PluartCons and cn_select, cn_dev, cdevsw_set: the KLUDGE, ENXIO as the C; N7.9b1: pluartcons, its fn(Dev) routines and pluartcnprobe/pluartcninit went to the kernel's PluartCons); LZ's seventeen unsafe went with the softc and the console's StaticCells; paid by the console table (N7.9b), the switch (N8) and machdep's consinit (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/ic/re.rs"
@@ -4975,14 +4975,15 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/wscons/wsconsio.rs"
 lz = ["sys/dev/wscons/wsconsio.rs"]
-status = "inherited"
-notes = "M12 hid: ported so far: struct wscons_event, every WSCONS_EVENT_*, IS_*_EVENT as const fns, the keyboard ioctls WSKBDIO_* (0 to 21) with WSKBD_TYPE_*, WSKBD_BELL_*, WSKBD_KEYREPEAT_*, WSKBD_LED_*, WSKBD_TRANSLATED/RAW and their argument structures as AbiPod types (host test of the ioctl numbers, reference-backed test of the constants); not ported (M13): the mouse (WSMOUSEIO_*), display (WSDISPLAYIO_*) and mux (WSMUXIO_*) sections; license: BSD-4-clause (advertising clause, Demetriou for the NetBSD Project), kept whole; M13 (rasops): the display section: WSDISPLAYIO_GTYPE and every WSDISPLAY_TYPE_*, struct wsdisplay_fbinfo/cmap/curpos/cursor/font/burner/addscreendata/delscreendata/param/gfx_mode/screentype/emultype as AbiPod types (user pointers usize; wsdisplay_font's cookie and data stay kernel pointers), WSDISPLAYIO_* 65 to 95 with their constants (VIDEO_*, CURSOR_DO*, MODE_*, FONTENC_*, FONTORDER_*, MAXFONTCOUNT/MAXFONTSZ, BURN_*, DELSCR_*, PARAM_*, DEPTH_*); missing: WSDISPLAYIO_GPCIID (struct pcisel, pciio.h), the mouse and mux sections; M13 (wsdisplay): the mux section: WSMUXIO_INJECTEVENT/ADD_DEVICE/REMOVE_DEVICE/LIST_DEVICES, struct wsmux_device and wsmux_device_list as AbiPod types, WSMUX_MOUSE/KBD/MUX, WSMUX_MAXDEV; struct wscons_event is AbiPod (wsdisplay's WSDISPLAYIO_WSMOUSED); still missing: the mouse section and WSDISPLAYIO_GPCIID; M13 (wsmouse): the mouse section: WSMOUSEIO_GTYPE/SRES/SCALIBCOORDS/GCALIBCOORDS/SETMODE/GETPARAMS/SETPARAMS, every WSMOUSE_TYPE_*, WSMOUSE_RES_*, WSMOUSE_CALIBCOORDS_MAX/RESET, WSMOUSE_COMPAT/NATIVE, enum wsmousecfg as WSMOUSECFG_* i32 constants with WSMOUSECFG_MAX, struct wsmouse_calibcoord(s)/wsmouse_param/wsmouse_parameters as AbiPod types (params a usize user pointer, trailing padding _pad0); reference-backed tests of the defines and of the enum; only WSDISPLAYIO_GPCIID (struct pcisel) is missing"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/io.rs"]
+notes = "N7.9b1: sysdefs::dev::wscons::io re-exported; keeps struct wsdisplay_font (kernel pointers cookie and data, unsafe impl Send and AbiPod) and WSDISPLAYIO_LDFONT/LSFONT/DELFONT/USEFONT until rasops and wsfont move (N7.9a/c). Before: M12 hid: ported so far: struct wscons_event, every WSCONS_EVENT_*, IS_*_EVENT as const fns, the keyboard ioctls WSKBDIO_* (0 to 21) with WSKBD_TYPE_*, WSKBD_BELL_*, WSKBD_KEYREPEAT_*, WSKBD_LED_*, WSKBD_TRANSLATED/RAW and their argument structures as AbiPod types (host test of the ioctl numbers, reference-backed test of the constants); not ported (M13): the mouse (WSMOUSEIO_*), display (WSDISPLAYIO_*) and mux (WSMUXIO_*) sections; license: BSD-4-clause (advertising clause, Demetriou for the NetBSD Project), kept whole; M13 (rasops): the display section: WSDISPLAYIO_GTYPE and every WSDISPLAY_TYPE_*, struct wsdisplay_fbinfo/cmap/curpos/cursor/font/burner/addscreendata/delscreendata/param/gfx_mode/screentype/emultype as AbiPod types (user pointers usize; wsdisplay_font's cookie and data stay kernel pointers), WSDISPLAYIO_* 65 to 95 with their constants (VIDEO_*, CURSOR_DO*, MODE_*, FONTENC_*, FONTORDER_*, MAXFONTCOUNT/MAXFONTSZ, BURN_*, DELSCR_*, PARAM_*, DEPTH_*); missing: WSDISPLAYIO_GPCIID (struct pcisel, pciio.h), the mouse and mux sections; M13 (wsdisplay): the mux section: WSMUXIO_INJECTEVENT/ADD_DEVICE/REMOVE_DEVICE/LIST_DEVICES, struct wsmux_device and wsmux_device_list as AbiPod types, WSMUX_MOUSE/KBD/MUX, WSMUX_MAXDEV; struct wscons_event is AbiPod (wsdisplay's WSDISPLAYIO_WSMOUSED); still missing: the mouse section and WSDISPLAYIO_GPCIID; M13 (wsmouse): the mouse section: WSMOUSEIO_GTYPE/SRES/SCALIBCOORDS/GCALIBCOORDS/SETMODE/GETPARAMS/SETPARAMS, every WSMOUSE_TYPE_*, WSMOUSE_RES_*, WSMOUSE_CALIBCOORDS_MAX/RESET, WSMOUSE_COMPAT/NATIVE, enum wsmousecfg as WSMOUSECFG_* i32 constants with WSMOUSECFG_MAX, struct wsmouse_calibcoord(s)/wsmouse_param/wsmouse_parameters as AbiPod types (params a usize user pointer, trailing padding _pad0); reference-backed tests of the defines and of the enum; only WSDISPLAYIO_GPCIID (struct pcisel) is missing"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
 lz = ["sys/dev/wscons/wsdisplay.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/tty/mod.rs", "sys/kernel/tty/clist.rs", "sys/kernel/fs/vnode.rs"]
+adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/tty/mod.rs", "sys/kernel/tty/clist.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay_compat_usl.rs"
@@ -4993,8 +4994,10 @@ adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay_usl_io.rs"
 lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/usl.rs"]
 license = "none"
+notes = "N7.9b1: sysdefs::dev::wscons::usl re-exported"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplayvar.rs"
@@ -5085,12 +5088,16 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/wscons/wsksymdef.rs"
 lz = ["sys/dev/wscons/wsksymdef.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
+notes = "N7.9b1: sysdefs::dev::wscons::ksym re-exported"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsksymvar.rs"
 lz = ["sys/dev/wscons/wsksymvar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
+notes = "N7.9b1: sysdefs::dev::wscons::ksym re-exported"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsmouse.rs"
@@ -5660,7 +5667,7 @@ kind = "moved"
 rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/pipe.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/glue.rs", "sys/kernel/vm/io.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/mmap.rs", "sys/kernel/vm/page.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/disk.rs", "sys/kernel/dev/disk.rs"]
+adapted_by = ["sys/kernel/file/pipe.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/glue.rs", "sys/kernel/vm/io.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/mmap.rs", "sys/kernel/vm/page.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/disk.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/cons.rs"]
 notes = "N4.6b: the bsd half of sysctl(2): kern.file, the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; adapted, not redesigned, until kern.file moves (N5/N6): its unsafe blocks (three at N4.6b: the bound address mbuf viewed as a slice, in_pcb_iterator and its abort; two since N6.4c1, DISKLIST's insert and remove, the pcb's gone with the kernel's pcb) keep the file from the forbid a redesigned bsd module needs (lz check, ZERO_UNSAFE section 5); N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
@@ -5745,7 +5752,7 @@ notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the 
 rust = "sys/bsd/kern/subr_prf.rs"
 lz = ["sys/kern/subr_prf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/curcpu.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/cpu/curcpu.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/prf.rs", "sys/kernel/dev/cons.rs"]
 notes = "format engine is core::fmt (fmt::Arguments replaces fmt+va_list, so printf/vprintf and snprintf/vsnprintf pair up); %b is the Bitmask Display adaptor, %s of a byte string is Str; kprintf!/kprintln!/log!/db_printf! macros; M8 (tty.c): kputchar takes the tty (TOTTY through tputchar, constty redirection with TOCONS), uprintf, ttyprintf; M10e: tprintf_open/tprintf_close/tprintf under feature nfsclient or nfsserver (tpr_t is sys/sys/tprintf.rs's Tpr, an Option<&'static Session>; tprintf takes fmt::Arguments; host test: handles follow PS_CONTROLT and s_ttyvp, the session is held until tprintf_close, the message is logged at LOG_INFO); v_putc fixed to cnputc; panicbuf is a single buffer (per-CPU ci_panicbuf in M5) and panicstr_claim is the trap handlers' atomic_cas_ptr on panicstr; db_panic defaults to 0 (ddb-lite has no command loop); KASSERT/KDASSERT live here as kassert!/kdassert!; M11e: kprintf_mutex (IPL_HIGH) around printf, vprintf and the TOCONS half of log/addlog, MUTEX_ASSERT_LOCKED for TOCONS in kprintf, splhigh around the TOLOG half of log/addlog"
 
 [[module]]
@@ -10188,6 +10195,25 @@ adapted_by = ["sys/lib/sysdefs/net/sockio.rs"]
 notes = "M7b: the 106 socket and interface ioctls whose argument structures are ported (ifreq, ifconf, ifaliasreq, ifmediareq, if_sffpage, if_laddrreq, if_clonereq, ifgroupreq, ifkalivereq, if_afreq, if_parent, int); SIOCBRDG* wait for net/if_bridge.h, SIOCGETVIFCNT/SIOCGETSGCNT for netinet/ip_mroute.h"
 
 [[module]]
+rust = "sys/lib/sysdefs/dev/wscons/io.rs"
+lz = ["sys/dev/wscons/wsconsio.rs"]
+status = "redesigned"
+notes = "N7.9b1: <dev/wscons/wsconsio.h> but struct wsdisplay_font and its four ioctls (bsd's until N7.9a/c); 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/wscons/ksym.rs"
+lz = ["sys/dev/wscons/wsksymdef.rs", "sys/dev/wscons/wsksymvar.rs"]
+status = "redesigned"
+notes = "N7.9b1: <dev/wscons/wsksymdef.h> and wsksymvar.h in one module; items unchanged"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/wscons/usl.rs"
+lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.9b1: <dev/wscons/wsdisplay_usl_io.h>; vt_mode, vt_stat, kbentry AbiPod through abi_pod!"
+
+[[module]]
 rust = "sys/lib/sysdefs/dev/softintr.rs"
 lz = ["sys/sys/softintr.rs"]
 status = "inherited"
@@ -10196,7 +10222,7 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs"]
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs"]
 notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize"
 
 [[module]]
@@ -21173,6 +21199,94 @@ kind = "dropped"
 reason = "the offset assertion of UvmVnode's #[repr(C)] first member: no cast, no layout to check"
 
 [[module]]
+rust = "sys/kernel/dev/cons.rs"
+crate = "kernel"
+lz = ["sys/dev/cons.rs"]
+status = "redesigned"
+notes = "N7.9b1: the console table in the kernel, 0 unsafe: constab[] as NCONS set-once slots of ConsEntry (the driver's ConsDev routines, cn_dev and cn_pri relaxed atomics), cn_tab an index (cn_register fills one slot per driver and records it in the driver's ConsReg, cn_select points cn_tab at it, cn_is(reg) is the C's cn_tab == &x test: a driver is named by its record, never by the address of its zero-sized routines; U60); cn_devvp a Mutexed<Option<&Vnode>> in the glue's tables (ProcTables::cons) beside a relaxed flag for console_tty's unlocked test; cnopen..cnkqfilter through the Devsw bridge; kern.consdev the kernel's node (ConsdevNode); hal::cons::Console implemented by KernelCons (CONSOLE, registered by bsd); one C race fixed (cons.c:75-78, two opens of /dev/console each storing cn_devvp: the second reference leaked); cninit and constab[]'s probe loop not ported (no architecture of this tree uses them, U63)"
+[[module.fn]]
+lz = "sys/dev/cons.rs::Consdev"
+native = ["ConsDev", "ConsEntry"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/cons.rs::set_cn_tab"
+native = ["cn_register", "cn_select"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/cons.rs::CN_DEVVP"
+native = ["ConsTables"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/cons.rs::nullcnpollc"
+native = ["ConsDev"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/cons.rs::CONSTTY"
+native = ["sys/kernel/tty/mod.rs::constty"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/wscons/wsevent.rs"
+crate = "kernel"
+lz = ["sys/dev/wscons/wsevent.rs", "sys/dev/wscons/wseventvar.rs"]
+status = "redesigned"
+notes = "N7.9b1: the wscons_event queue in the kernel, 0 unsafe, uncalled until wskbd, wsmouse and wsmux move (N7.9b3, N7.9b4; bsd's copies stay until then, U59): struct wseventvar's [m] members a WsRing inside ws_mtx (a Mutexed at IPL_TTY, the ring an MArray), the guard WsGuard refreshing a relaxed count the read filter reads; wsevent_read's race fixed (wsevent.c:199-218: the slots uiomoved after ws_get moved past them and the mutex left, which a writer may overwrite; LZ's SAFETY at its wsevent.rs:251 is false): up to 16 events copied out under the mutex, then uiomoved, so a faulting read keeps the events not yet taken (U68); kn_hook the queue as a counted handle (MArc); the writers' put WsRing::push"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::Wseventvar::q_write"
+native = ["WsRing::push"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::Wseventvar::q_read"
+native = []
+kind = "dropped"
+reason = "wsmouse's debug walk of the slots between ws_put and its batch's put (wsmouse.c:1109) comes with wsmouse (N7.9b4) through the ring's guard; nothing else reads a slot but the read, WsRing::take"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::Wseventvar::q_events"
+native = ["WsRing::take"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wseventvar.rs::wsevent_wakeup"
+native = ["Wseventvar::wsevent_wakeup"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::wsevent_init"
+native = ["Wseventvar::wsevent_init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::wsevent_fini"
+native = ["Wseventvar::wsevent_fini"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::wsevent_read"
+native = ["Wseventvar::wsevent_read"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::WSEVENT_FILTOPS"
+native = ["WseventRead"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::QBYTES"
+native = []
+kind = "dropped"
+reason = "the ring's byte size for free(9): the MArray frees itself with its own length"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventdetach"
+native = ["WseventRead::detach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventread"
+native = ["WseventRead::event"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventmodify"
+native = ["WseventRead::modify"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wscons/wsevent.rs::filt_wseventprocess"
+native = ["WseventRead::process"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/dev/device.rs"
 crate = "kernel"
 lz = ["sys/sys/device.rs"]
@@ -22286,7 +22400,15 @@ rust = "sys/kernel/dev/ic/pluart.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/pluart.rs"]
 status = "redesigned"
-notes = "N7.3c: pluart(4) in the kernel, 0 unsafe: struct pluart_softc as the port Pluart<G> (leaked once, MBox::leak: no detach), its registers the Mmio<Pl011> mapping, the tty of the first open, the soft interrupt and the interrupt set-once, its C-unlocked words relaxed atomics on the kernel lock and spltty (the kernel tty's rule, U47); the port is the tty's TtyDriver (t_oproc/t_param); pluart_cd's cd_devs the driver's chain of ports (PluartDriver, walked by unit, U51); the interrupt, the soft interrupt (hal::cpu::softintr::establish_shared) and the timeouts hold the port's AnyArc (PortRef); the console a OnceStatic<Mmio<Pl011>> mapped by kernel::vm::km::map_device from pmap_bootstrap on (pluartcn_remap gone, U46), cn_tab and the KLUDGE bsd's shim; cn_tab->cn_dev and the BREAK through hal::cons::attached_unit and hal::cpu::trap::console_break; three C slips fixed: UART_DR_DATA & 0xff (pluartcngetc returns the data bits) and the divisor in 64 bits (baud_divisor), U53; and (N7.3e, the user's decision of 2026-11-29) t_dev stored on the first open and on success only, where pluart.c:579 stores it before the refusals (a refused cua open renamed an open tty: kern.ttys, pstat, ddb.trigger, the console buffer); rx_push and baud_divisor pure steps for the host tests"
+notes = "N7.3c: pluart(4) in the kernel, 0 unsafe: struct pluart_softc as the port Pluart<G> (leaked once, MBox::leak: no detach), its registers the Mmio<Pl011> mapping, the tty of the first open, the soft interrupt and the interrupt set-once, its C-unlocked words relaxed atomics on the kernel lock and spltty (the kernel tty's rule, U47); the port is the tty's TtyDriver (t_oproc/t_param); pluart_cd's cd_devs the driver's chain of ports (PluartDriver, walked by unit, U51); the interrupt, the soft interrupt (hal::cpu::softintr::establish_shared) and the timeouts hold the port's AnyArc (PortRef); the console a OnceStatic<Mmio<Pl011>> mapped by kernel::vm::km::map_device from pmap_bootstrap on (pluartcn_remap gone, U46), cn_tab and the KLUDGE bsd's shim; cn_tab->cn_dev and the BREAK through hal::cons::attached_unit and hal::cpu::trap::console_break (N7.9b1: cn_tab->cn_dev written through the kernel's console table, kernel::dev::cons, its major by the Devsw bridge's chr_major; the console's routines PluartCons, an entry of that table, pluartcnprobe and pluartcninit its empty probe and init); three C slips fixed: UART_DR_DATA & 0xff (pluartcngetc returns the data bits) and the divisor in 64 bits (baud_divisor), U53; and (N7.3e, the user's decision of 2026-11-29) t_dev stored on the first open and on success only, where pluart.c:579 stores it before the refusals (a refused cua open renamed an open tty: kern.ttys, pstat, ddb.trigger, the console buffer); rx_push and baud_divisor pure steps for the host tests"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluartcnprobe"
+native = ["PluartCons"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::pluartcninit"
+native = ["PluartCons"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/ic/pluart.rs::PluartSoftc"
 native = ["Pluart", "PluartDev"]

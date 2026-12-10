@@ -227,9 +227,10 @@
 //!   read through a copy of the queue's header over the live ring (LZ's `copy_header`).
 //! - A section lets the state's lock go around `wakeup` too ([`Sect::out`]), so no CPU waits
 //!   for `SCHED_LOCK` while holding a tty's state.
-//! - `d_stop` (`cdevsw[major(t_dev)].d_stop`), `/dev/console`'s write and access check and
-//!   `s_ttyvp` are reached through the [`TtyDevsw`] bridge (bridges.toml, paid at N7 with the
-//!   device switch); `enqueue_randomness` through hal's `Random` bridge.
+//! - `d_stop` (`cdevsw[major(t_dev)].d_stop`) is reached through the [`TtyDevsw`] bridge
+//!   (bridges.toml, paid at N8 with the device switch); `/dev/console`'s write and `cn_dev`
+//!   are the kernel's console table's (`kernel::dev::cons`, N7.9b1); `enqueue_randomness`
+//!   through hal's `Random` bridge.
 //! - The `t_sc` member (`net/if_sl.c`'s softc, no user) is gone, with SLIP.
 
 pub mod clist;
@@ -1416,19 +1417,13 @@ pub trait TtyDriver<G: ProcGlue>: Sync + 'static {
     }
 }
 
-/// What the terminal needs of the device switch and the console, which stay `bsd`'s until N7
-/// (`cdevsw`, `dev/cons.c`): a bridge of `bridges.toml`, implemented by `bsd` and registered
-/// once ([`register_ttydevsw`]).
+/// What the terminal needs of the device switch, which stays `bsd`'s until N8 (`cdevsw`'s
+/// `d_stop`): a bridge of `bridges.toml`, implemented by `bsd` and registered once
+/// ([`register_ttydevsw`]). The console's half (N7.3c's `console_tty`, `console_write`,
+/// `console_dev`) is the kernel's console table since N7.9b1 (`kernel::dev::cons`).
 pub trait TtyDevsw<G: ProcGlue>: Sync {
-    /// `constty || cn_devvp`: the console is a terminal `cnwrite` reaches (a `TIOCCONS`
-    /// redirection, or `/dev/console` opened).
-    fn console_tty(&self) -> bool;
-    /// `cnwrite(0, uio, 0)`.
-    fn console_write(&self, uio: &mut crate::file::uio::Uio<'_, G>) -> Result<(), Errno>;
     /// `(*cdevsw[major(tp->t_dev)].d_stop)(tp, rw)`.
     fn stop(&self, tp: &Tty<G>, rw: i32);
-    /// `cn_tab->cn_dev`, `None` without a console (`ttwrite`'s console buffer copy).
-    fn console_dev(&self) -> Option<Dev>;
 }
 
 /// The glue's tty tables.
@@ -1441,15 +1436,10 @@ fn devsw<G: ProcGlue>() -> Option<&'static dyn TtyDevsw<G>> {
     tables::<G>().devsw.get().copied()
 }
 
-/// Registers the device switch's and the console's bridge ([`TtyDevsw`]), once (a second
-/// registration is ignored).
+/// Registers the device switch's bridge ([`TtyDevsw`]), once (a second registration is
+/// ignored).
 pub fn register_ttydevsw<G: ProcGlue>(d: &'static dyn TtyDevsw<G>) {
     let _ = tables::<G>().devsw.set(d);
-}
-
-/// `constty || cn_devvp`, `cnwrite`: the console's half, for `kernel::base::log`.
-pub fn console_bridge<G: ProcGlue>() -> Option<&'static dyn TtyDevsw<G>> {
-    devsw::<G>()
 }
 
 /// `constty`: the tty `TIOCCONS` made the console's, counted.
@@ -1498,12 +1488,6 @@ fn constty_forget<G: ProcGlue>(tp: &Tty<G>) {
         }
     };
     drop(old);
-}
-
-/// `cn_tab->cn_dev` (`ttwrite` copies what is written to that device into the console
-/// buffer), `None` without a console.
-pub fn console_dev<G: ProcGlue>() -> Option<Dev> {
-    devsw::<G>().and_then(TtyDevsw::console_dev)
 }
 
 /// `isctty(pr, tp)`: is `tp` the controlling terminal of `pr`? Under the kernel lock (the
@@ -3433,7 +3417,9 @@ pub fn ttwrite<G: ProcGlue>(tp: &Tty<G>, uio: &mut dyn UioMove, flag: i32) -> Re
                 }
 
                 // duplicate /dev/console output into console buffer
-                if console_dev::<G>() == Some(tp.t_dev.get()) && tp.t_gen.get() == 0 {
+                if crate::dev::cons::cn_tab().is_some_and(|cn| cn.cn_dev.get() == tp.t_dev.get())
+                    && tp.t_gen.get() == 0
+                {
                     for &c in &obuf[..cc] {
                         if c != b'\0' && c != b'\r' && c != 0o177 {
                             crate::base::log::msgbuf_putchar(crate::base::log::Buf::Consbuf, c);
@@ -4492,18 +4478,8 @@ mod tests {
     }
 
     impl TtyDevsw<Kg> for Devsw {
-        fn console_tty(&self) -> bool {
-            false
-        }
-        fn console_write(&self, uio: &mut crate::file::uio::Uio<'_, Kg>) -> Result<(), Errno> {
-            uio.uio_resid = 0;
-            Ok(())
-        }
         fn stop(&self, _tp: &Tty<Kg>, rw: i32) {
             self.stops.lock().unwrap().push(rw);
-        }
-        fn console_dev(&self) -> Option<Dev> {
-            None
         }
     }
 

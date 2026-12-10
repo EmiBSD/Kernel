@@ -176,10 +176,10 @@
 //!   `fo_write` (`soo_write` passes `MSG_DONTWAIT` on `FNONBLOCK`, which the C sets by hand
 //!   for its direct `sosend`); a stashed message goes as a `UIO_SYSSPACE` uio borrowed from
 //!   the stash ([`Uio::kernel_write`]).
-//! - The console leg is the C's again: `cnwrite` when `constty` or `cn_devvp` is set, through
-//!   the `kernel::tty::TtyDevsw` bridge (bridges.toml, paid at N7 with the console; declared
-//!   here at N4.7a, moved to the terminal at N4.7b), else `cnputc` (LZ always took the
-//!   second, "`constty` and `cn_devvp` are NULL without the tty layer").
+//! - The console leg is the C's again: `cnwrite` when `constty` or `cn_devvp` is set (the
+//!   kernel's console table, `kernel::dev::cons`, since N7.9b1; the `kernel::tty::TtyDevsw`
+//!   bridge from N4.7a), else `cnputc` (LZ always took the second, "`constty` and
+//!   `cn_devvp` are NULL without the tty layer").
 //! - The stash's messages are `MArray`s of `M_LOG` (LZ: raw `malloc` blocks in
 //!   `Cell<Option<NonNull<u8>>>`s under an `unsafe impl Sync`), owned by the stash inside
 //!   `logstash_rwlock`; freeing one is dropping it.
@@ -1292,16 +1292,15 @@ pub fn dosendsyslog<G: ProcGlue>(
         fp.ops().write(fp, &mut auio, 0)
     } else {
         let _k = KernelHold::take();
-        match crate::tty::console_bridge::<G>() {
-            Some(d) if d.console_tty() => {
-                let error = d.console_write(&mut auio);
-                let mut crlf = [Iovec::new()];
-                let mut auio = Uio::kernel_write(&mut crlf, b"\r\n", Some(p));
-                let _ = d.console_write(&mut auio);
-                error
-            }
+        if crate::dev::cons::console_tty::<G>() {
+            let error = crate::dev::cons::cnwrite(0, &mut auio, 0);
+            let mut crlf = [Iovec::new()];
+            let mut auio = Uio::kernel_write(&mut crlf, b"\r\n", Some(p));
+            let _ = crate::dev::cons::cnwrite(0, &mut auio, 0);
+            error
+        } else {
             // XXX console redirection breaks down...
-            _ => console_putc(buf, start, nbyte),
+            console_putc(buf, start, nbyte)
         }
     };
 
@@ -1393,9 +1392,11 @@ mod tests {
     use crate::file::event::tests::{Kf, Kg, T, new_kqueue, setup};
     use crate::file::event::{EVFILT_WRITE, test_knote, test_knote_drop};
     use crate::file::{File, FileOps};
+    use crate::fs::spec::{Devsw, register_devsw};
+    use crate::proc::Thread;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil::{self, TestFileData, USER_BASE};
-    use crate::tty::{TtyDevsw, register_ttydevsw};
+    use sysdefs::base::types::Dev;
     use sysdefs::file::stat::Stat;
 
     /// The tests that use the global buffers (`LOG_MTX`) or the user memory from [`UMSG`] on
@@ -1846,21 +1847,44 @@ mod tests {
         assert!(log.syslogf.read().is_none());
     }
 
-    /// The console double: what `cnwrite` was given, as (segment, length, user bytes).
+    /// The device a `TIOCCONS` redirection names in these tests.
+    const CONS_TTY: Dev = sysdefs::base::types::makedev(99, 0);
+
+    /// The device switch double: what `cnwrite` gave the redirected tty's `d_write`, as
+    /// (segment, length, user bytes); no other device answers.
     struct Console {
-        tty: bool,
         seen: Mutex<Vec<(UioSeg, usize, Vec<u8>)>>,
     }
 
-    impl TtyDevsw<Kg> for Console {
-        fn console_tty(&self) -> bool {
-            self.tty
+    impl Devsw<Kg> for Console {
+        fn nchrdev(&self) -> u32 {
+            100
         }
-        fn stop(&self, _tp: &crate::tty::Tty<Kg>, _rw: i32) {}
-        fn console_dev(&self) -> Option<sysdefs::base::types::Dev> {
-            None
+        fn nblkdev(&self) -> u32 {
+            0
         }
-        fn console_write(&self, uio: &mut Uio<'_, Kg>) -> Result<(), Errno> {
+        fn cdev_type(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn cdev_flags(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn bdev_type(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn cdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_read(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_write(&self, dev: Dev, uio: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+            if dev != CONS_TTY {
+                return Err(Errno::ENXIO);
+            }
             let iov = uio.uio_iov[0];
             let bytes = match uio.uio_segflg {
                 UioSeg::UIO_USERSPACE => {
@@ -1874,6 +1898,55 @@ mod tests {
                 .push((uio.uio_segflg, iov.iov_len, bytes));
             uio.uio_resid = 0;
             Ok(())
+        }
+        fn cdev_ioctl(
+            &self,
+            _: Dev,
+            _: u64,
+            _: &mut [u8],
+            _: i32,
+            _: &Thread<Kg>,
+        ) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_kqfilter(
+            &self,
+            _: Dev,
+            _: &crate::file::event::Knote<Kg>,
+        ) -> Option<Result<(), Errno>> {
+            None
+        }
+        fn bdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_ioctl(
+            &self,
+            _: Dev,
+            _: u64,
+            _: &mut [u8],
+            _: i32,
+            _: &Thread<Kg>,
+        ) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
+        fn bdev_psize(&self, _dev: Dev) -> i64 {
+            0
+        }
+        fn chrtoblk(&self, _dev: Dev) -> Dev {
+            crate::fs::bio::NODEV
+        }
+        fn iskmemdev(&self, _dev: Dev) -> bool {
+            false
+        }
+        fn iszerodev(&self, _dev: Dev) -> bool {
+            false
+        }
+        fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
+            None
         }
     }
 
@@ -1891,10 +1964,13 @@ mod tests {
         let _b = bufs();
         let p = setup(7106);
         let console: &'static Console = std::boxed::Box::leak(std::boxed::Box::new(Console {
-            tty: true,
             seen: Mutex::new(Vec::new()),
         }));
-        register_ttydevsw::<Kg>(console);
+        assert!(register_devsw::<Kg>(console));
+        // `constty` names the device: `cnwrite` goes to it (`console_tty` is true).
+        let tp = crate::tty::ttymalloc::<Kg>(0);
+        tp.t_dev.set(CONS_TTY);
+        crate::tty::set_constty::<Kg>(Some(tp));
         put_user(UMSG, b"<13>hello");
         // Without LOG_CONS: ENOTCONN, and the message waits in the stash.
         assert_eq!(sys_sendsyslog(p, UMSG, 9, 0), Err(Errno::ENOTCONN));
@@ -1933,6 +2009,7 @@ mod tests {
             Err(Errno::EFAULT)
         );
         assert_eq!(stash_len(), before);
+        crate::tty::set_constty::<Kg>(None);
     }
 
     #[test]

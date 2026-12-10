@@ -82,14 +82,18 @@ trait = "Debugger"
 for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
-# bsd: cnputc, cngetc, cnpollc of sys/dev/cons.rs, registered once consinit() has run. N7.3c:
-# attached_unit, cn_tab->cn_dev of a console driver's attach (the kernel's pluart(4); the row
-# found by the driver's open, the C's loop). Paid with the console table (N7.9b).
-# hal::cons::Console
+# bsd: the console drivers still in bsd, as entries of the kernel's console table
+# (kernel::dev::cons, `struct consdev`'s routines, N7.9b1): sys/dev/ic/com.rs's comcons,
+# sys/dev/wscons/wsdisplay.rs's wsdisplay_cons (until N7.9b5 moves wsdisplay) and the host
+# double of sys/arch/host (HOSTCONS), each registered with cn_register and selected by its
+# cnattach. The kernel's pluart(4) is an entry with no bsd code behind it. hal::cons::Console,
+# the row this one replaces, is the kernel's own console since N7.9b1 (KernelCons; bsd only
+# registers it, decision 39: not a bridge). Paid when com(4) and the host double leave bsd.
+# kernel::dev::cons::ConsDev
 [[bridge]]
-trait = "Console"
-for = ["sys/hal/cons.rs", "sys/kernel/dev/ic/pluart.rs"]
-paid_by = "N7"
+trait = "ConsDev"
+for = ["sys/kernel/dev/cons.rs"]
+paid_by = "N9"
 
 # bsd: printf of sys/kern/subr_prf.rs (the console and the message buffer, under printf's lock),
 # and its log(9) (N4.7b: kernel::tty::pty's tablefull; N4.8a: kernel::time::tc's clock-step line),
@@ -280,11 +284,13 @@ paid_by = "N10"
 # (decision 45's CharDevice), at N8: decision 51 put Devsw there, and the reorder of N7
 # (2026-11-28, U5) moves the device switch (sys/sys/conf.rs) with it. N7.boot9 (P70): one more
 # method, bdev_psize (bdevsw[].d_psize), for the kernel's dumpconf and dumpsys
-# (sys/kernel/base/boot.rs); no row opened.
+# (sys/kernel/base/boot.rs); no row opened. N7.9b1: chr_major, the row whose d_open is a
+# named driver's (the C's "locate the major number" loops), for the kernel's pluart(4); and
+# the console's cdev calls (kernel::dev::cons: cnopen, cnread, cnwrite, ... through the switch).
 # kernel::fs::spec::Devsw
 [[bridge]]
 trait = "Devsw"
-for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs"]
+for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N8"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
@@ -294,7 +300,7 @@ paid_by = "N8"
 # kern.clockrate, kern.boottime, kern.cp_time, kern.cp_time2, kern.cpustats, kern.timecounter,
 # kern.clockintr and kern.utc_offset (N4.8a), kern.tty (N4.7b), kern.numvnodes, kern.nchstats,
 # kern.bufcachepercent (N5), kern.maxclusters, kern.mbstat, kern.file (N6, its socket half;
-# its vnode half N5), kern.pfstatus (N8), kern.stackgap_random (N8.4), kern.consdev,
+# its vnode half N5), kern.pfstatus (N8), kern.stackgap_random (N8.4),
 # kern.audio, hw.ucomnames, hw.machine,
 # hw.smt, hw.blockcpu (N7), kern.malloc, kern.pool, kern.pool_debug (N9); and the bounded
 # integers of kern_vars[]/hw_vars[] whose variables are bsd's (maxvnodes, maxproc, maxfiles,
@@ -307,7 +313,8 @@ paid_by = "N8"
 # fs::bio::BufcachepercentNode) that bsd's table still registers, as kern.nchstats's (N5.3).
 # N7.1b: kern.intrcnt and kern.evcount are kernel::dev::evcount's nodes (IntrcntNode, EvcountNode),
 # kern.watchdog kernel::dev::watchdog's (WatchdogNode) and hw.sensors kernel::dev::sensors's
-# (SensorsNode), registered by bsd's tables likewise.
+# (SensorsNode), registered by bsd's tables likewise. N7.9b1: kern.consdev is
+# kernel::dev::cons's (ConsdevNode), registered by bsd's table likewise.
 # kernel::base::sysctl::SysctlNode
 [[bridge]]
 trait = "SysctlNode"
@@ -326,10 +333,12 @@ paid_by = "N9"
 # (TIOCCONS's namei, vn_lock and VOP_ACCESS(VREAD) are kernel::tty's own over kernel::fs).
 # N7.3c: no method is a driver's: console_tty, console_write and console_dev are dev/cons.c's
 # (the console table, N7.9b), stop is the device switch's d_stop (N8, U5); paid with the switch.
+# N7.9b1: console_tty, console_write and console_dev left it (kernel::dev::cons's console_tty,
+# cnwrite and cn_tab; sendsyslog no longer calls it); stop is the one method left.
 # kernel::tty::TtyDevsw
 [[bridge]]
 trait = "TtyDevsw"
-for = ["sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs"]
+for = ["sys/kernel/tty/mod.rs"]
 paid_by = "N8"
 
 # bsd: the members of bsd's subsystems a process, thread, group and session carry (sigacts,

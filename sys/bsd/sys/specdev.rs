@@ -64,6 +64,7 @@
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::conf::{bdevsw, cdevsw, iskmemdev, iszerodev, nblkdev, nchrdev};
 use crate::sys::buf::lend;
+use crate::sys::conf::DevTypeOpen;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
@@ -272,6 +273,17 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
 
     fn iszerodev(&self, dev: Dev) -> bool {
         iszerodev(dev)
+    }
+
+    /// The row whose `d_open` is the driver's (by address, as the C's loops and LZ's
+    /// `BsdCons::attached_unit` compared): pluart(4), the console's KLUDGE row (the wscons
+    /// devices' rows come with their kernel callers, N7.9b5).
+    fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
+        let open: DevTypeOpen = match name {
+            b"pluart" => crate::dev::ic::pluart::pluartopen,
+            _ => return None,
+        };
+        (0..nchrdev()).find(|&maj| core::ptr::fn_addr_eq(cdevsw(maj).d_open, open))
     }
 }
 /* </CODE> */

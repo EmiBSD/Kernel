@@ -1203,18 +1203,8 @@ mod tests {
     struct Devsw;
 
     impl TtyDevsw<Kg> for Devsw {
-        fn console_tty(&self) -> bool {
-            false
-        }
-        fn console_write(&self, uio: &mut crate::file::uio::Uio<'_, Kg>) -> Result<(), Errno> {
-            uio.uio_resid = 0;
-            Ok(())
-        }
         fn stop(&self, tp: &Tty<Kg>, rw: i32) {
             let _ = ptsstop(tp, rw);
-        }
-        fn console_dev(&self) -> Option<Dev> {
-            None
         }
     }
 

@@ -20,11 +20,13 @@
 //! The console primitive: `cnputc`, `cngetc` and `cnpollc` of `cons(4)`, and a
 //! `core::fmt::Write` over them.
 //!
-//! The console device and `cn_tab` stay in `bsd` (`sys/dev/cons.rs`, the drivers behind it,
-//! N7), so they arrive through the [`Console`] bridge (bridges.toml; paid by N7), registered
-//! by `bsd` once `consinit()` has run. Like the C's `cnputc`, the primitive takes no lock: it
-//! must work after a panic, in ddb and from any interrupt level. The `'\n'` to `"\n\r"`
-//! expansion and the NUL that is ignored are the bridge's, in `cnputc` of `dev/cons.rs`.
+//! The console table and `cn_tab` are the kernel's (`kernel::dev::cons`, N7.9b1): `hal`
+//! declares the [`Console`] trait, the kernel implements it (`kernel::dev::cons::CONSOLE`),
+//! and `bsd` registers that implementation once `consinit()` has run, until N9 (decision 39:
+//! a trait `hal` calls whose implementation is the kernel's is API, not a bridge). Like the
+//! C's `cnputc`, the primitive takes no lock: it must work after a panic, in ddb and from any
+//! interrupt level. The `'\n'` to `"\n\r"` expansion and the NUL that is ignored are the
+//! console table's, in its `cnputc`.
 //!
 //! **Before registration** (before `consinit()`, the host tests that register none) there is
 //! no console, and the C's `cnputc` with `cn_tab == NULL` drops the character: so does this
@@ -39,9 +41,9 @@
 //! - Not a port: the functions are `dev/cons.rs`'s, reached through one trait object; what is
 //!   new is [`Cons`], a `fmt::Write` sink, so the runtime and the kernel crate can format to
 //!   the console without `printf(9)` (which stays `bsd`'s, with the message buffer).
-//! - N7.3c: [`attached_unit`], the write of `cn_tab->cn_dev` a console driver's attach makes
-//!   (the kernel's pluart(4)), since `cn_tab` and the device switch stay `bsd`'s until the
-//!   console table moves (N7.9b).
+//! - N7.3c added `attached_unit` (the write of `cn_tab->cn_dev` a console driver's attach
+//!   makes) while `cn_tab` was `bsd`'s; N7.9b1 removed it: the kernel's driver writes the
+//!   kernel's table itself.
 
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -51,7 +53,8 @@ use crate::bridges;
 /// The characters written before a console was registered.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
-/// The console, as `bsd` registers it (`cnputc`, `cngetc`, `cnpollc` of `sys/dev/cons.rs`).
+/// The console, as `bsd` registers it (`cnputc`, `cngetc`, `cnpollc` of the kernel's
+/// console table, `kernel::dev::cons`).
 pub trait Console: Sync {
     /// `cnputc(c)`: one character to the console (a `'\n'` followed by `'\r'`; a NUL ignored).
     fn cnputc(&self, c: u8);
@@ -59,11 +62,6 @@ pub trait Console: Sync {
     fn cngetc(&self) -> i32;
     /// `cnpollc(on)`: polling on or off, counted so nested users agree.
     fn cnpollc(&self, on: bool);
-    /// The console's port attached as unit `unit` of the driver named `driver`:
-    /// `cn_tab->cn_dev = makedev(maj, unit)`, `maj` the character device row that opens
-    /// with that driver's open (`pluart_attach_common`'s "Locate the major number"). Nothing
-    /// by default.
-    fn attached_unit(&self, _driver: &'static [u8], _unit: i32) {}
 }
 
 /// `cnputc(c)`: one character to the console; dropped (and counted) before one is registered.
@@ -92,15 +90,6 @@ pub fn cngetc() -> i32 {
 pub fn cnpollc(on: bool) {
     if let Some(b) = bridges::console() {
         b.cnpollc(on);
-    }
-}
-
-/// A console driver's attach found its port is the console (`pluart_attach_common`): the
-/// console's device number names unit `unit` of `driver`'s row; nothing before a console is
-/// registered.
-pub fn attached_unit(driver: &'static [u8], unit: i32) {
-    if let Some(b) = bridges::console() {
-        b.attached_unit(driver, unit);
     }
 }
 
@@ -142,13 +131,6 @@ mod tests {
         assert_eq!(cngetc(), i32::from(b'x'));
         cnpollc(true);
         cnpollc(false);
-    }
-
-    #[test]
-    fn the_attached_unit_reaches_the_console() {
-        testutil::install();
-        attached_unit(b"pluart", 3);
-        assert_eq!(testutil::cons_units_take(), [(&b"pluart"[..], 3)]);
     }
 }
 /* </TESTS> */

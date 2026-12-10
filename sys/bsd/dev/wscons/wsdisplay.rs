@@ -132,8 +132,8 @@
 //! - `caddr_t data` is the kernel copy of the ioctl argument as bytes (`ioctl_arg` /
 //!   `ioctl_ret`); the C's NULL `data` and `struct proc *` are an empty slice and `None`.
 //! - `wsdisplay_cons`'s `cn_getc` and `cn_bell` are hooks the keyboard sets
-//!   (`wsdisplay_set_cons_kbd`): `Consdev`'s function pointers are fixed, so the console
-//!   entry points [`wsdisplay_cngetc`] and [`wsdisplay_cnbell`] call the getc and bell the
+//!   (`wsdisplay_set_cons_kbd`): the console entry's routines are fixed (`ConsDev`, the
+//!   kernel's console table), so the console entry points [`wsdisplay_cngetc`] and [`wsdisplay_cnbell`] call the getc and bell the
 //!   keyboard installed (`wsdisplay_getc_dummy` and none at first).
 //! - `allocate_copybuffer` frees the previous buffer whenever there is one and zeroes the
 //!   new one: the C keeps a same-sized buffer allocated twice (a leak) and a paste could read
@@ -150,9 +150,10 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use crate::sys::staticcell::StaticCell;
 
+use kernel::dev::cons::{CN_LOWPRI, ConsDev, ConsReg, cn_is, cn_register, cn_select, cn_tab};
+
 use crate::conf::param::HZ;
 use crate::ddb::db_output::db_resize;
-use crate::dev::cons::{CN_LOWPRI, Consdev, cn_tab, set_cn_tab};
 use crate::dev::wscons::wscons_callbacks::{
     WSDISPLAY_RESETCLOSE, WSDISPLAY_RESETEMUL, WsdisplayResetops, Wsevsrc, wskbd_pickfree,
     wskbd_set_console_display,
@@ -219,7 +220,7 @@ use crate::sys::errno::Errno;
 use crate::sys::fcntl::FWRITE;
 use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_WAITOK, M_ZERO};
-use crate::sys::param::{NODEV, PCATCH};
+use crate::sys::param::PCATCH;
 use crate::sys::proc::Proc;
 use crate::sys::systm::INFSLP;
 use crate::sys::task::Task;
@@ -674,17 +675,32 @@ static WSDISPLAY_CONS_GETC: StaticCell<fn(Dev) -> i32> = StaticCell::new(wsdispl
 /// `wsdisplay_cons.cn_bell`: the console keyboard's bell, if any.
 static WSDISPLAY_CONS_BELL: StaticCell<Option<KbdBellFn>> = StaticCell::new(None);
 
-/// `wsdisplay_cons`.
-static WSDISPLAY_CONS: Consdev = Consdev {
-    cn_probe: None,
-    cn_init: None,
-    cn_getc: wsdisplay_cngetc,
-    cn_putc: wsdisplay_cnputc,
-    cn_pollc: wsdisplay_cnpollc,
-    cn_bell: Some(wsdisplay_cnbell),
-    cn_dev: Cell::new(NODEV),
-    cn_pri: Cell::new(CN_LOWPRI),
-};
+/// `wsdisplay_cons`: wsdisplay's routines as an entry of the kernel's console table.
+struct WsdisplayCons;
+
+/// The one `wsdisplay_cons`.
+static WSDISPLAY_CONS: WsdisplayCons = WsdisplayCons;
+
+/// `wsdisplay_cons`'s entry in the console table.
+static WSDISPLAY_CN: ConsReg = ConsReg::new();
+
+impl ConsDev for WsdisplayCons {
+    fn getc(&self, dev: Dev) -> i32 {
+        wsdisplay_cngetc(dev)
+    }
+
+    fn putc(&self, dev: Dev, c: i32) {
+        wsdisplay_cnputc(dev, c);
+    }
+
+    fn pollc(&self, dev: Dev, on: bool) {
+        wsdisplay_cnpollc(dev, on);
+    }
+
+    fn bell(&self, dev: Dev, pitch: u32, period: u32, volume: u32) {
+        wsdisplay_cnbell(dev, pitch, period, volume);
+    }
+}
 
 /// `wsdisplay_defaultscreens`.
 static DEFAULTSCREENS: AtomicI32 = AtomicI32::new(WSDISPLAY_DEFAULTSCREENS);
@@ -1323,11 +1339,13 @@ pub fn wsdisplay_attach(_parent: Option<&Device>, self_: &Device, aux: *mut c_vo
         wsdisplay_burn(sc.as_arg(), sc.sc_burnflags.get());
     }
 
-    if ap.console != 0 && cn_tab().is_some_and(|cn| ptr::eq(cn, &WSDISPLAY_CONS)) {
+    if ap.console != 0
+        && cn_is(&WSDISPLAY_CN)
+        && let Some(cn) = cn_tab()
+    {
         // locate the major number
         let maj = wsdisplay_major();
-        WSDISPLAY_CONS
-            .cn_dev
+        cn.cn_dev
             .set(makedev(maj, wsdisplayminor(self_.dv_unit.get(), 0)));
     }
 }
@@ -1380,7 +1398,7 @@ pub unsafe fn wsdisplay_cnattach(
     conf.wsemulcookie.set(c);
 
     if !WSDISPLAY_CONSOLE_INITTED.load(Ordering::Relaxed) {
-        set_cn_tab(&WSDISPLAY_CONS);
+        cn_select(cn_register(&WSDISPLAY_CN, &WSDISPLAY_CONS, CN_LOWPRI));
     }
 
     WSDISPLAY_CONSOLE_INITTED.store(true, Ordering::Release);
@@ -2852,7 +2870,7 @@ pub fn wsdisplay_unset_cons_kbd() {
 
 /// Whether wsdisplay is the console device (`cn_tab == &wsdisplay_cons`).
 fn is_console_tab() -> bool {
-    cn_tab().is_some_and(|cn| ptr::eq(cn, &WSDISPLAY_CONS))
+    cn_is(&WSDISPLAY_CN)
 }
 
 /// `wsdisplay_switchtoconsole`: switch the console display to its first screen.
