@@ -4975,8 +4975,9 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/wscons/wsconsio.rs"
 lz = ["sys/dev/wscons/wsconsio.rs"]
-status = "inherited"
-notes = "M12 hid: ported so far: struct wscons_event, every WSCONS_EVENT_*, IS_*_EVENT as const fns, the keyboard ioctls WSKBDIO_* (0 to 21) with WSKBD_TYPE_*, WSKBD_BELL_*, WSKBD_KEYREPEAT_*, WSKBD_LED_*, WSKBD_TRANSLATED/RAW and their argument structures as AbiPod types (host test of the ioctl numbers, reference-backed test of the constants); not ported (M13): the mouse (WSMOUSEIO_*), display (WSDISPLAYIO_*) and mux (WSMUXIO_*) sections; license: BSD-4-clause (advertising clause, Demetriou for the NetBSD Project), kept whole; M13 (rasops): the display section: WSDISPLAYIO_GTYPE and every WSDISPLAY_TYPE_*, struct wsdisplay_fbinfo/cmap/curpos/cursor/font/burner/addscreendata/delscreendata/param/gfx_mode/screentype/emultype as AbiPod types (user pointers usize; wsdisplay_font's cookie and data stay kernel pointers), WSDISPLAYIO_* 65 to 95 with their constants (VIDEO_*, CURSOR_DO*, MODE_*, FONTENC_*, FONTORDER_*, MAXFONTCOUNT/MAXFONTSZ, BURN_*, DELSCR_*, PARAM_*, DEPTH_*); missing: WSDISPLAYIO_GPCIID (struct pcisel, pciio.h), the mouse and mux sections; M13 (wsdisplay): the mux section: WSMUXIO_INJECTEVENT/ADD_DEVICE/REMOVE_DEVICE/LIST_DEVICES, struct wsmux_device and wsmux_device_list as AbiPod types, WSMUX_MOUSE/KBD/MUX, WSMUX_MAXDEV; struct wscons_event is AbiPod (wsdisplay's WSDISPLAYIO_WSMOUSED); still missing: the mouse section and WSDISPLAYIO_GPCIID; M13 (wsmouse): the mouse section: WSMOUSEIO_GTYPE/SRES/SCALIBCOORDS/GCALIBCOORDS/SETMODE/GETPARAMS/SETPARAMS, every WSMOUSE_TYPE_*, WSMOUSE_RES_*, WSMOUSE_CALIBCOORDS_MAX/RESET, WSMOUSE_COMPAT/NATIVE, enum wsmousecfg as WSMOUSECFG_* i32 constants with WSMOUSECFG_MAX, struct wsmouse_calibcoord(s)/wsmouse_param/wsmouse_parameters as AbiPod types (params a usize user pointer, trailing padding _pad0); reference-backed tests of the defines and of the enum; only WSDISPLAYIO_GPCIID (struct pcisel) is missing"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/io.rs"]
+notes = "N7.9b1: sysdefs::dev::wscons::io re-exported; keeps struct wsdisplay_font (kernel pointers cookie and data, unsafe impl Send and AbiPod) and WSDISPLAYIO_LDFONT/LSFONT/DELFONT/USEFONT until rasops and wsfont move (N7.9a/c). Before: M12 hid: ported so far: struct wscons_event, every WSCONS_EVENT_*, IS_*_EVENT as const fns, the keyboard ioctls WSKBDIO_* (0 to 21) with WSKBD_TYPE_*, WSKBD_BELL_*, WSKBD_KEYREPEAT_*, WSKBD_LED_*, WSKBD_TRANSLATED/RAW and their argument structures as AbiPod types (host test of the ioctl numbers, reference-backed test of the constants); not ported (M13): the mouse (WSMOUSEIO_*), display (WSDISPLAYIO_*) and mux (WSMUXIO_*) sections; license: BSD-4-clause (advertising clause, Demetriou for the NetBSD Project), kept whole; M13 (rasops): the display section: WSDISPLAYIO_GTYPE and every WSDISPLAY_TYPE_*, struct wsdisplay_fbinfo/cmap/curpos/cursor/font/burner/addscreendata/delscreendata/param/gfx_mode/screentype/emultype as AbiPod types (user pointers usize; wsdisplay_font's cookie and data stay kernel pointers), WSDISPLAYIO_* 65 to 95 with their constants (VIDEO_*, CURSOR_DO*, MODE_*, FONTENC_*, FONTORDER_*, MAXFONTCOUNT/MAXFONTSZ, BURN_*, DELSCR_*, PARAM_*, DEPTH_*); missing: WSDISPLAYIO_GPCIID (struct pcisel, pciio.h), the mouse and mux sections; M13 (wsdisplay): the mux section: WSMUXIO_INJECTEVENT/ADD_DEVICE/REMOVE_DEVICE/LIST_DEVICES, struct wsmux_device and wsmux_device_list as AbiPod types, WSMUX_MOUSE/KBD/MUX, WSMUX_MAXDEV; struct wscons_event is AbiPod (wsdisplay's WSDISPLAYIO_WSMOUSED); still missing: the mouse section and WSDISPLAYIO_GPCIID; M13 (wsmouse): the mouse section: WSMOUSEIO_GTYPE/SRES/SCALIBCOORDS/GCALIBCOORDS/SETMODE/GETPARAMS/SETPARAMS, every WSMOUSE_TYPE_*, WSMOUSE_RES_*, WSMOUSE_CALIBCOORDS_MAX/RESET, WSMOUSE_COMPAT/NATIVE, enum wsmousecfg as WSMOUSECFG_* i32 constants with WSMOUSECFG_MAX, struct wsmouse_calibcoord(s)/wsmouse_param/wsmouse_parameters as AbiPod types (params a usize user pointer, trailing padding _pad0); reference-backed tests of the defines and of the enum; only WSDISPLAYIO_GPCIID (struct pcisel) is missing"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
@@ -4993,8 +4994,10 @@ adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay_usl_io.rs"
 lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/usl.rs"]
 license = "none"
+notes = "N7.9b1: sysdefs::dev::wscons::usl re-exported"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplayvar.rs"
@@ -5085,12 +5088,16 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/wscons/wsksymdef.rs"
 lz = ["sys/dev/wscons/wsksymdef.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
+notes = "N7.9b1: sysdefs::dev::wscons::ksym re-exported"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsksymvar.rs"
 lz = ["sys/dev/wscons/wsksymvar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
+notes = "N7.9b1: sysdefs::dev::wscons::ksym re-exported"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsmouse.rs"
@@ -10186,6 +10193,25 @@ lz = ["sys/sys/sockio.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/sysdefs/net/sockio.rs"]
 notes = "M7b: the 106 socket and interface ioctls whose argument structures are ported (ifreq, ifconf, ifaliasreq, ifmediareq, if_sffpage, if_laddrreq, if_clonereq, ifgroupreq, ifkalivereq, if_afreq, if_parent, int); SIOCBRDG* wait for net/if_bridge.h, SIOCGETVIFCNT/SIOCGETSGCNT for netinet/ip_mroute.h"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/wscons/io.rs"
+lz = ["sys/dev/wscons/wsconsio.rs"]
+status = "redesigned"
+notes = "N7.9b1: <dev/wscons/wsconsio.h> but struct wsdisplay_font and its four ioctls (bsd's until N7.9a/c); 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/wscons/ksym.rs"
+lz = ["sys/dev/wscons/wsksymdef.rs", "sys/dev/wscons/wsksymvar.rs"]
+status = "redesigned"
+notes = "N7.9b1: <dev/wscons/wsksymdef.h> and wsksymvar.h in one module; items unchanged"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/wscons/usl.rs"
+lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.9b1: <dev/wscons/wsdisplay_usl_io.h>; vt_mode, vt_stat, kbentry AbiPod through abi_pod!"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/softintr.rs"
