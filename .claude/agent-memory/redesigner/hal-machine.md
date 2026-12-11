@@ -78,3 +78,4 @@ metadata:
 - A word asm stores before `locore0.S` zeroes the BSS must be initialised data: give the Rust `static` a non-zero sentinel (`AtomicU64::new(u64::MAX)`) instead of `#[unsafe(link_section)]`, which unsafe-report counts (N7.2c c1's AP_TTBR0).
 - An AP entry that reads a record with the MMU off reads every word it needs into callee-saved registers before `start_mmu`; after it, reach statics by a literal's virtual address (`ldr x, .Lsym` with `.xword {SYM}`), not `adrp` (a physical address the identity map may not cover) (N7.2c c1).
 - A safe `fn` item coerces to an `unsafe fn` pointer field (`BootMp::start`): a refusing stub needs no `unsafe fn` (N7.2c c1's `bootarg_mp_start`).
+- The kernel target `aarch64-emibsd-none-softfloat` is strict-align: a packed/unaligned volatile `u64` store compiles to 8 `strb`; prove store counts by disassembling a scratch crate that depends on `hal` by path (N7.9ac1's FrameBuf re-pairs u64 runs at 4-mod-8 addresses).

@@ -46,29 +46,30 @@
 //! The Spleen 16x32 font, `<dev/wsfont/spleen16x32.h>`: a built-in font of `wsfont(9)`.
 //!
 //! Upstream: sys/dev/wsfont/spleen16x32.h @ 3ce1f3f79392
+//! LZ: sys/dev/wsfont/spleen16x32.rs@e8249449d905
 //!
 //! 224 glyphs from character 32, 16 by 32 pixels, 2 bytes per row, the leftmost pixel
 //! in the most significant bit; each row of the table keeps the C's drawing of its bits.
 //!
-//! ## Deviations
-//! - The glyphs and the `struct wsdisplay_font` are `StaticCell`s: `wsfont_lock` may reverse
-//!   the bit or byte order of a font in place (only while nobody holds it locked), as the
-//!   C writes through its non-`const` arrays; the font points at its glyphs as in C.
+//! ## Redesign
+//! - LZ's glyphs and `struct wsdisplay_font` are `StaticCell`s, writable because `wsfont_lock`
+//!   may reverse a font's bit or byte order in place, as the C writes through its non-`const`
+//!   arrays. Here the glyphs are a plain `static`, immutable, and the font the kernel's
+//!   [`WsFont`] over them (`kernel::dev::wsfont::wsfont`: a reversal makes a copy). `bsd`'s
+//!   font list, the one the system uses until the kernel's replaces it (N7.9a/c), keeps
+//!   writable copies of both, made at compile time from these
+//!   (`sys/bsd/dev/wsfont/wsfont.rs`).
 
-use core::ffi::c_void;
-
-use crate::sys::staticcell::StaticCell;
-
-use crate::dev::wscons::legacy::WsdisplayFont;
 use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R};
 
-/// The size of `spleen16x32_data`: 224 glyphs of 32 rows of 2 bytes.
-const SPLEEN16X32_DATA_LEN: usize = 14336;
+use super::wsfont::{Glyphs, WsFont};
 
-/// `spleen16x32`.
-pub static SPLEEN16X32: StaticCell<WsdisplayFont> = StaticCell::new(WsdisplayFont {
+/// The size of `spleen16x32_data`: 224 glyphs of 32 rows of 2 bytes.
+pub const SPLEEN16X32_DATA_LEN: usize = 14336;
+
+/// `spleen16x32`: the font, over its glyphs [`SPLEEN16X32_DATA`].
+pub static SPLEEN16X32: WsFont = WsFont {
     name: *b"Spleen 16x32\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-    index: 0,
     firstchar: 32,
     numchars: 224,
     encoding: WSDISPLAY_FONTENC_ISO,
@@ -77,14 +78,12 @@ pub static SPLEEN16X32: StaticCell<WsdisplayFont> = StaticCell::new(WsdisplayFon
     stride: 2,
     bitorder: WSDISPLAY_FONTORDER_L2R,
     byteorder: WSDISPLAY_FONTORDER_L2R,
-    _pad0: 0,
-    cookie: core::ptr::null_mut(),
-    data: SPLEEN16X32_DATA.as_ptr().cast::<c_void>(),
-});
+    glyphs: Glyphs::Static(&SPLEEN16X32_DATA),
+};
 
 /// `spleen16x32_data`: the glyphs.
 #[rustfmt::skip]
-static SPLEEN16X32_DATA: StaticCell<[u8; SPLEEN16X32_DATA_LEN]> = StaticCell::new([
+pub static SPLEEN16X32_DATA: [u8; SPLEEN16X32_DATA_LEN] = [
     0x00, 0x00, // ................
     0x00, 0x00, // ................
     0x00, 0x00, // ................
@@ -7476,5 +7475,5 @@ static SPLEEN16X32_DATA: StaticCell<[u8; SPLEEN16X32_DATA_LEN]> = StaticCell::ne
     0x00, 0x1c, // ...........***..
     0x3f, 0xf8, // ..***********...
     0x3f, 0xf0, // ..**********....
-]);
+];
 /* </CODE> */

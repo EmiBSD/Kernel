@@ -180,11 +180,14 @@
 //! - An audio key typed on the console keyboard before it attaches (polled through
 //!   `wskbd_cngetc`, no softc yet) is consumed with the cookie 0, where the C reads
 //!   `sc->sc_audiocookie` through the NULL `t_sc` (`wskbd.c:1820-1831`).
-//! - The compose LED (`WSKBD_LED_COMPOSE`, `MOD_COMPOSE`) is never lit, as in the C, whose
-//!   slip it is: a compose sequence or a dead accent starts with `update_modifier(id, 1, 0,
-//!   MOD_COMPOSE)`, the 1 being `WSCONS_EVENT_KEY_UP`, which clears the modifier, and ends
-//!   with the type 0, which clears it too (`wskbd.c:1850`, `:1857`, `:1883`). Kept: the LED
-//!   state is what `WSKBDIO_GETLEDS` shows userland.
+//! - The compose LED (`WSKBD_LED_COMPOSE`, `MOD_COMPOSE`) is lit while a compose sequence
+//!   or a dead accent waits for its keys, and goes off when it ends (composed, or left for
+//!   AltGr). The C never lights it: it starts the sequence with `update_modifier(id, 1, 0,
+//!   MOD_COMPOSE)`, the 1 being `WSCONS_EVENT_KEY_UP`, which clears the modifier
+//!   (`wskbd.c:1850`, `:1857`), and ends it with the type 0, which clears it too (`:1883`).
+//!   What userland sees: `WSKBDIO_GETLEDS` reports `WSKBD_LED_COMPOSE` during a sequence,
+//!   and a keyboard with that LED shows it (docs/OPENBSD_BUGS.md, row 23, the user's
+//!   decision of 2026-12-11).
 //! - `WSKBD_DEBUG`'s `DPRINTF`s and `DEBUG`'s key code range message are not carried; the
 //!   `DIAGNOSTIC` checks of `wskbdread` and `wskbd_deliver_event` are behind the
 //!   `diagnostic` feature.
@@ -2275,12 +2278,14 @@ pub fn wskbd_translate<G: ProcGlue>(
         res = ksym;
     } else if g == KS_GROUP_Mod {
         if ksym == KS_Multi_key {
-            update_modifier(sc, id, WSCONS_EVENT_KEY_UP, false, MOD_COMPOSE);
+            // Not in the C (docs/OPENBSD_BUGS.md, row 23): a key down sets the modifier and
+            // lights the compose LED; the C passes 1, `WSCONS_EVENT_KEY_UP`, which clears it.
+            update_modifier(sc, id, WSCONS_EVENT_KEY_DOWN, false, MOD_COMPOSE);
             id.composelen.store(2, Ordering::Relaxed);
         }
     } else if g == KS_GROUP_Dead {
         if id.composelen.load(Ordering::Relaxed) == 0 {
-            update_modifier(sc, id, WSCONS_EVENT_KEY_UP, false, MOD_COMPOSE);
+            update_modifier(sc, id, WSCONS_EVENT_KEY_DOWN, false, MOD_COMPOSE);
             id.composelen.store(1, Ordering::Relaxed);
             id.composebuf[0].store(ksym, Ordering::Relaxed);
         } else {
@@ -2300,6 +2305,9 @@ pub fn wskbd_translate<G: ProcGlue>(
         if composelen == 2 && in_group2 && kp.group1[gindex] != kp.group2[gindex] {
             composelen = 0;
             id.composelen.store(0, Ordering::Relaxed);
+            // The sequence ends here too (row 23): its LED goes off, as at a composition's
+            // end below.
+            update_modifier(sc, id, 0, false, MOD_COMPOSE);
         }
 
         if composelen != 0 {
@@ -2794,11 +2802,12 @@ mod tests {
         assert_eq!(tap(&id, Y), [KS_z]);
         assert_eq!(tap(&id, DEAD_ACUTE_DE), []);
         assert_eq!(id.composelen.load(Ordering::Relaxed), 1);
-        // The C passes the type 1 (`WSCONS_EVENT_KEY_UP`) to `update_modifier` when it starts
-        // a compose sequence, so `MOD_COMPOSE` (and its LED) stays off: kept as is.
-        assert_eq!(id.mods() & MOD_COMPOSE, 0);
+        // Row 23 (the C clears it here): `MOD_COMPOSE` is set while the sequence waits, and
+        // cleared at its end.
+        assert_eq!(id.mods() & MOD_COMPOSE, MOD_COMPOSE);
         assert_eq!(tap(&id, E), [KS_eacute]);
         assert_eq!(id.composelen.load(Ordering::Relaxed), 0);
+        assert_eq!(id.mods() & MOD_COMPOSE, 0);
 
         // US: shifted right Alt is Multi_key; a a composes to @.
         let id = state(KB_US);
@@ -2832,6 +2841,20 @@ mod tests {
         assert_eq!(tap_sc(sc, id, NUMLOCK), []);
         assert_eq!(k.fake.leds.load(Ordering::Relaxed), WSKBD_LED_NUM);
         assert_eq!(tap_sc(sc, id, NUMLOCK), []);
+
+        // Row 23 (not in the C, which never lights it): the compose LED while a compose
+        // sequence (shifted right Alt, US's Multi_key) waits for its two keys, off once they
+        // compose; the state `WSKBDIO_GETLEDS` reports.
+        down_sc(sc, id, SHIFT_L);
+        assert_eq!(tap_sc(sc, id, ALT_R), []);
+        up_sc(sc, id, SHIFT_L);
+        assert_eq!(k.fake.leds.load(Ordering::Relaxed), WSKBD_LED_COMPOSE);
+        assert_eq!(k.sc.ledstate.load(Ordering::Relaxed), WSKBD_LED_COMPOSE);
+        assert_eq!(tap_sc(sc, id, A), []);
+        assert_eq!(k.fake.leds.load(Ordering::Relaxed), WSKBD_LED_COMPOSE);
+        assert_eq!(tap_sc(sc, id, A), [KS_at]);
+        assert_eq!(k.fake.leds.load(Ordering::Relaxed), 0);
+        assert_eq!(k.sc.ledstate.load(Ordering::Relaxed), 0);
 
         // Ctrl_L carries KS_Cmd1, Alt_L KS_Cmd2: both held is command mode, where a key that
         // is no command is swallowed.
