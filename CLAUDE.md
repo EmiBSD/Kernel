@@ -191,6 +191,7 @@ the session.
 - `docs/PHASE2.md`: the process, the origin, the decisions.
 - `docs/ARCHITECTURE.md`: the design, inherited from LZ at `lz-origin` and rewritten as
   subsystems are redesigned.
+- `docs/OPENBSD_BUGS.md`: the register of bugs in OpenBSD's C found here, fixed or kept (one row each).
 - `docs/IDIOMS.md`: LZ shape -> native shape decisions. `docs/C_TO_RUST.md` (frozen): C -> LZ.
 - `docs/ROADMAP.md`: milestones N0.. with mechanical exit criteria. `docs/SYNC.md`: the monthly
   sync with LZ, step by step.
