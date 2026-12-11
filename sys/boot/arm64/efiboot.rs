@@ -124,7 +124,10 @@
 //!   2026-12-11; amd64's `dev_i386.rs` keeps the C's reading until N10 (decision 44).
 //!
 //! ## Redesign
-//! - Against LZ, only [`ttydev`]'s reading of the unit digits (above, row 1).
+//! - [`ttydev`]'s reading of the unit digits (above, row 1).
+//! - Kept from the module's earlier adaptation: `StaticCell` comes from `libsa::staticcell`
+//!   (`bsd`'s `sys/staticcell.rs` was redesigned), and `strlcpy`/`strlcat` are reached
+//!   through the `libkern::string::` paths of the grouped leaf crate.
 
 #![allow(non_upper_case_globals)] // the UEFI specification's enumerator names, in patterns
 

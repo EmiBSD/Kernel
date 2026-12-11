@@ -105,7 +105,8 @@
 //!   unknown read-only compatible features: `EROFS` with the C's lines) over the super block
 //!   in core, which the C skips: there `mount -u -w` makes writable a file system a
 //!   read-write mount refuses, and answers 0 where this answers `EROFS`, the C's own answer
-//!   for a read-write mount of the same image (row 65).
+//!   for a read-write mount of the same image (row 65; fixed, the user's decision of
+//!   2026-12-11, corrige todas).
 //! - [`ext2fs_init`]'s pools answer `EBUSY` on a second call (a host test's), which is the
 //!   C's call per `vfsconf` kept; any other error of theirs (the kernel's `ENOMEM` without a
 //!   pool backend; the C's `pool_init` cannot fail) is the call's error.
