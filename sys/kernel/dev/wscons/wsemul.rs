@@ -218,7 +218,9 @@
 //!   `detach`, `reset`, implemented by each emulation's state); `cbcookie` with
 //!   `wsdisplay_emulbell`/`wsdisplay_emulinput` is a `&dyn` [`WsEmulHost`]. The emulops and
 //!   the host are passed to each call instead of being kept in the state: the screen that
-//!   owns them makes the call, and nothing in the state outlives them.
+//!   owns them makes the call, and nothing in the state outlives them. N7.9ac2: `Any` is a
+//!   supertrait of [`WsEmulOps`], so a driver takes its screen back from the `&dyn` the
+//!   display's calls pass (the C casts the cookie back to its struct; a downcast is checked).
 //! - The state the console path barges into is relaxed atomics (U67): the C writes an
 //!   emulation's state from the tty's output and from kernel output (`cnputc`) with no lock
 //!   between them, so the abort state ([`WsemulAbortstate`]) and the input state
@@ -235,6 +237,7 @@
 //! - Cost against the C: an emulop is one `dyn` call where the C makes one indirect call; a
 //!   member read or write is a relaxed atomic access, a plain load or store on arm64.
 
+use core::any::Any;
 use core::ops::Deref;
 
 use hal::mem::malloc::MBox;
@@ -652,7 +655,12 @@ static WSEMUL_CONF: &[&dyn WsEmulator] = &[
 /// of `wsemul_vt100var.h:134` and `:112` wrap when the cursor moved under them, and the
 /// emulations pass what they compute). The implementer clips every argument to its screen
 /// and never panics on one; a negative or too large value draws less or nothing.
-pub trait WsEmulOps: Sync {
+///
+/// `Any` lets a display driver take back its own screen type from the `&dyn WsEmulOps`
+/// the kernel hands to its `free_screen`, `show_screen`, `load_font` and `scrollback`
+/// (the C's `cookie` pointer cast back to the driver's struct): `let a: &dyn Any = ops;`
+/// then `a.downcast_ref::<Screen>()`, `None` for another driver's screen.
+pub trait WsEmulOps: Any + Sync {
     /// `cursor`: turn the cursor image off or on at (`row`, `col`).
     fn cursor(&self, on: bool, row: i32, col: i32) -> Result<(), Errno>;
     /// `mapchar`: the glyph for character `c` and the quality of the mapping (0 for a
