@@ -531,7 +531,7 @@ pub fn ppbattach(_parent: Option<&DevRef>, dev: &DevRef, pa: &PciArgs) {
         if sub > sec {
             st.busex = ppb_window_extent(xname, "pcibus", 0xff, sec + 1, sub - sec);
         }
-        st.parent_busex = pa.busex.clone();
+        st.parent_busex.clone_from(&pa.busex);
         st.busnum = sec;
         st.busrange = (sub + 1).wrapping_sub(sec);
     }
@@ -730,11 +730,11 @@ fn ppb_windows(sc: &Ppb, xname: &str, pa: &PciArgs, interface: u32) {
 
     if interface == PPB_INTERFACE_SUBTRACTIVE {
         if st.ioex.is_none() {
-            st.ioex = pa.ioex.clone();
+            st.ioex.clone_from(&pa.ioex);
             st.ioex_borrowed = st.ioex.is_some();
         }
         if st.memex.is_none() {
-            st.memex = pa.memex.clone();
+            st.memex.clone_from(&pa.memex);
             st.memex_borrowed = st.memex.is_some();
         }
     }
