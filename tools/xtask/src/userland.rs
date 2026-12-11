@@ -269,6 +269,8 @@ const VARIANTS: &[Variant] = &[
     Variant::statically("usr.sbin/pstat"),
     // dev_mkdb(8), which /etc/rc runs as OpenBSD's does.
     Variant::statically("usr.sbin/dev_mkdb"),
+    // N7.9ac0: wsfontload(8).
+    Variant::statically("usr.sbin/wsfontload"),
     Variant::statically("sbin/dhcpleased"),
     Variant::statically("sbin/resolvd"),
     Variant::statically("sbin/slaacd"),
@@ -480,6 +482,11 @@ const PROGRAMS: &[&str] = &[
     // and /dev databases"): devname(3) and ttyname(3) read it, and tty(1) and pstat(8)
     // unveil it alone, so without it they cannot name a terminal.
     "usr.sbin/dev_mkdb",
+    // N7.9ac0: wsfontload(8), which loads a font into wsdisplay(4) (WSDISPLAYIO_LDFONT) and
+    // lists the loaded ones (`-l`, WSDISPLAYIO_LSFONT); `smoke-wscons` loads
+    // `/root/font8x16.fnt` (`userland/ramdisk.rs`) with it. Its Makefile builds it on arm64
+    // and amd64 (`NOPROG=` elsewhere).
+    "usr.sbin/wsfontload",
 ];
 
 /// Scripts that a Makefile's `afterinstall` rule installs next to the program: (directory, files).

@@ -3082,8 +3082,14 @@ smoke-fb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
 # `selftest=wscons` prints where the screens' character grid lies. After login the shell
 # writes a line to /dev/ttyC0, screen 0's tty (the cdevsw 12 entry points, the line discipline,
 # wsdisplaystart and the vt100 emulation drawing through rasops); `--screen-text` then checks
-# the QEMU screendump for that text in the grid's first row. Part of `smoke`.
+# the QEMU screendump for that text in the grid's first row. N7.9ac0 (U82): then wsfontload(8)
+# loads `/root/font8x16.fnt` (spleen 8x16's glyphs as a raw 256-glyph file, made by
+# `userland/ramdisk.rs`) through /dev/ttyCcfg (WSDISPLAYIO_LDFONT: wsdisplay's bounds, then
+# rasops_load_font's metrics check) and lists the fonts (`-l`, WSDISPLAYIO_LSFONT): the four
+# built-in Spleen fonts and the loaded one, index 4, 256 characters. arm64 only: amd64's step
+# is written when N10 boots it. Part of `smoke`.
 wscons_line := 'x=wrote; echo hello wscons > /dev/ttyC0 && echo wscons-$x\n'
+wscons_font := 'wsfontload -N test8x16 /root/font8x16.fnt; echo ldfont-rc-$?; wsfontload -l; echo font-done-$((6*7))\n'
 smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-wscons: no ramdisk image; run just userland first"; exit 1; }
@@ -3098,7 +3104,11 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         --expect 'simplefb0 at mainbus0: 800x600, 32bpp' --expect 'wsdisplay0 at simplefb0 mux 1' \
         --expect 'wsdisplay0: screen 0-5 added (std, vt100 emulation)' --expect 'selftest: wscons grid' \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
-        --send-after "# " --send '{{wscons_line}}' --expect 'wscons-wrote'
+        --send-after "# " --send '{{wscons_line}}' --expect 'wscons-wrote' \
+        --send-after 'wscons-wrote' --send '{{wscons_font}}' --expect 'ldfont-rc-0' \
+        --expect ' # Name                             Encoding  W  H    Chars' \
+        --expect ' 0 Spleen 8x16                           iso  8 16      224' \
+        --expect ' 4 test8x16                              iso  8 16      256' --expect 'font-done-42'
 
 # M13: vga(4) (vga0 at isa?, vga* at pci?, wsdisplay0 at vga? console 1), amd64 only: arm64
 # GENERIC has no vga. QEMU's q35 brings its std VGA (PCI 1234:1111) by default, and OVMF has set
