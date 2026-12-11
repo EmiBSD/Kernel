@@ -59,24 +59,30 @@
 //!   window below `virtual_avail` (`VMMAP_SIZE`, 4 MiB) while it has room; the C's
 //!   `km_alloc(kv_any)` takes every range from `kernel_map`. Before `uvm_km_init` (the early
 //!   console of `consinit`, which the C maps with `pmap_bootstrap_bs_map`, stealing
-//!   `virtual_avail` without a bound) only the window serves: a console frame buffer larger
-//!   than what is left of it (1920x1080 at 32 bpp is 8 MiB) is not mapped, simplefb's early
-//!   console stays off, and `simplefb_attach` later takes the console over with the early
-//!   console's backing store unwritten (the failure the redesign below describes). QEMU's
-//!   `ramfb` (800x600) fits; the kernel's simplefb (N7.9a/c) owns the rest.
-//! - After `pmap_init`, a mapping that no longer fits in the `vmmap` window (a PCIe ECAM
+//!   `virtual_avail` without a bound) only the window serves, and by `consinit` the PL011's
+//!   page and what mapped before it leave about 2 MiB of it (554 pages, counted at
+//!   N7.9ac0's review): a console frame buffer larger than that (1024x768 at 32 bpp is
+//!   already 3 MiB) is not mapped, simplefb's early console stays off, and `simplefb_attach`
+//!   later takes the console over with the early console's backing store unwritten (the
+//!   failure the redesign below describes). QEMU's `ramfb` (800x600, 1.83 MiB) fits; the
+//!   kernel's simplefb (N7.9a/c, `simplefb_cnattach`) owns the rest.
+//! - From `uvm_km_init` on, a mapping that no longer fits in the `vmmap` window (a PCIe ECAM
 //!   region is 256 MiB) takes its virtual range from `km_alloc(kv_any, kp_none, kd_nowait)`,
 //!   as the C does for every mapping, and `generic_space_unmap` gives such a range back with
 //!   `km_free`.
-//! - After `pmap_init` the flags map to three of the four memory types the C uses, as LZ
-//!   wrote it: `BUS_SPACE_MAP_CACHEABLE` to write-back, `BUS_SPACE_MAP_PREFETCHABLE` to
-//!   Device-nGnRE (`hal::dev::mmio::DevCache::Posted`) and anything else to Device-nGnRnE. The C
+//! - From `pmap_bootstrap` on (the early console's map included) the flags map to three of
+//!   the four memory types the C uses, as LZ wrote it: `BUS_SPACE_MAP_CACHEABLE` to
+//!   write-back, `BUS_SPACE_MAP_PREFETCHABLE` to Device-nGnRE
+//!   (`hal::dev::mmio::DevCache::Posted`) and anything else to Device-nGnRnE. The C
 //!   (`bus_space.c`, `generic_space_map`) lets the later flag win: `BUS_SPACE_MAP_PREFETCHABLE`
 //!   maps normal uncached memory (`PMAP_CACHE_CI`, `DevCache::Uncached`) and
-//!   `BUS_SPACE_MAP_POSTED` Device-nGnRE, which LZ ignores. Kept because every boot maps through
-//!   it (simplefb's frame buffer and the PCI BARs ask `BUS_SPACE_MAP_PREFETCHABLE`); closed when
-//!   the kernel's bus maps translate the flags, simplebus's at N7.2b and pciecam's at N7.5
-//!   (docs/ZERO_UNSAFE.md 0.11, `struct bus_space`).
+//!   `BUS_SPACE_MAP_POSTED` Device-nGnRE, which LZ ignores; its early console asks
+//!   `PMAP_CACHE_CI` too (`machdep.c`'s `pmap_bootstrap_bs_map`), where this one now gets
+//!   Device-nGnRE (Device-nGnRnE through LZ's identity block before N7.9ac0). Kept because
+//!   every boot maps through it (simplefb's frame buffer and the PCI BARs ask
+//!   `BUS_SPACE_MAP_PREFETCHABLE`); closed when the kernel's bus maps translate the flags,
+//!   simplebus's at N7.2b and pciecam's at N7.5 (docs/ZERO_UNSAFE.md 0.11, `struct
+//!   bus_space`).
 //!
 //! ## Redesign
 //! - LZ mapped nothing before `pmap_init`: `generic_space_map` returned the physical address
@@ -209,8 +215,13 @@ pub unsafe fn generic_space_map(
     map_device::<Untyped>(Paddr::new(offs), size, cache).map(|m| BusSpaceHandle(m.into_legacy_va()))
 }
 
-/// `generic_space_unmap`: releases a mapping; the bootstrap identity map is never released.
+/// `generic_space_unmap`: releases a mapping (`pmap_kremove`, and `km_free` for a range beyond
+/// the `vmmap` window).
 pub fn generic_space_unmap(_t: &'static BusSpace, bsh: BusSpaceHandle, size: BusSize) {
+    // Every handle `generic_space_map` makes is in the kernel half (since N7.9ac0 there is no
+    // identity handle any more). LZ's guard, kept for a handle below it, which was never
+    // mapped here (a softc's handle still zero): nothing to release, where the C would pass
+    // it to `pmap_kremove` and `km_free` as it is.
     if bsh.0 >= VM_MIN_KERNEL_ADDRESS {
         // pmap_kremove(va, endva - va), km_free: the vmmap range is not reused.
         let va = trunc_page(bsh.0);
