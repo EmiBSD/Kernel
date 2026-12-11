@@ -271,6 +271,8 @@ const VARIANTS: &[Variant] = &[
     Variant::statically("usr.sbin/dev_mkdb"),
     // N7.9ac0: wsfontload(8).
     Variant::statically("usr.sbin/wsfontload"),
+    // N7.4.0: cdio(1).
+    Variant::statically("usr.bin/cdio"),
     Variant::statically("sbin/dhcpleased"),
     Variant::statically("sbin/resolvd"),
     Variant::statically("sbin/slaacd"),
@@ -487,6 +489,12 @@ const PROGRAMS: &[&str] = &[
     // `/root/font8x16.fnt` (`userland/ramdisk.rs`) with it. Its Makefile builds it on arm64
     // and amd64 (`NOPROG=` elsewhere).
     "usr.sbin/wsfontload",
+    // N7.4.0 (U105): scsi(8), which sends a CDB through SCIOCCOMMAND (`smoke-disk` asks sd0
+    // for its INQUIRY data), and cdio(1) over libutil, libedit, libtermcap (libcurses) and
+    // libsndio (LIBRARIES), whose `info` reads a CD's table of contents (CDIOREADTOCHEADER,
+    // CDIOREADTOCENTRYS) after asking the drive's features through SCIOCCOMMAND (`smoke-cd`).
+    "sbin/scsi",
+    "usr.bin/cdio",
 ];
 
 /// Scripts that a Makefile's `afterinstall` rule installs next to the program: (directory, files).
@@ -549,6 +557,9 @@ const LIBRARIES: &[&str] = &[
     // M14c: gzip(1) and grep(1) of the install media and the base set.
     "lib/libz",
 ];
+
+/// The names `lib/libcurses`'s `afterinstall` rule links to `libcurses.a`.
+const CURSES_ALIASES: &[&str] = &["termlib", "termcap", "ncurses", "ncursesw"];
 
 /// Flags added to host tools (built for macOS with the same clang) and why.
 const HOST_CFLAGS: &[(&str, &str)] = &[(
@@ -1867,6 +1878,12 @@ fn build_lib(ctx: &Ctx<'_>, dir: &str) -> Result<()> {
     run(Command::new(&ctx.tools.ranlib).arg(&archive))?;
     let installed = ctx.sysroot.join("usr/lib").join(format!("lib{lib}.a"));
     install_file(ctx, &archive, &installed)?;
+    // libcurses's `afterinstall` links libtermlib, libtermcap, libncurses and libncursesw to
+    // it "so we don't break people's Makefiles" (cdio(1) links `-ltermcap`, N7.4.0).
+    for alias in CURSES_ALIASES.iter().filter(|_| lib == "curses") {
+        let to = ctx.sysroot.join("usr/lib").join(format!("lib{alias}.a"));
+        install_file(ctx, &archive, &to)?;
+    }
     let size = fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
     println!(
         "  {dir}: lib{lib}.a, {} objects ({ran} rebuilt), {size} bytes",

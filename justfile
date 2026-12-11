@@ -1216,7 +1216,7 @@ smoke-disk: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
         {{disk_check}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
-        --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio29'
+        --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio29' {{disk_scsi_arm64}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         {{disk_check}}
 
@@ -1239,6 +1239,18 @@ disk_check := disk_login + " " + \
     "--expect '** File system is clean; not checking' --expect 'fsck-rc=0' " + \
     "--expect '** Phase 5 - Check Cyl groups' --expect 'fsck-f-rc=0' --expect 'm10a-persistent-42' " + \
     "--reject 'UNEXPECTED' --reject 'FILE SYSTEM WAS MODIFIED'"
+# N7.4.0 (U105), arm64's first boot only (amd64's is written when N10 boots it): before the
+# scsi midlayer and sd(4) move into the kernel (N7.4), the boot's whole scsibus and sd attach
+# lines are pinned as today's main prints them (sd1's size line is not: it follows the tree
+# image's size), and scsi(8) sends an INQUIRY to sd0 through SCIOCCOMMAND (scsi_ioctl's
+# passthrough, vioblk's emulated reply). OpenBSD 8.0 on the same QEMU (`diff-openbsd probe`)
+# prints the same reply line.
+disk_scsi_arm64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
+    "--expect 'scsibus1 at vioblk1: 1 targets' " + \
+    "--expect 'sd1 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >' " + \
+    "--expect 'scsibus2 at softraid0: 256 targets' " + \
+    "--send-after 'disk-written-42' --send 'scsi -f /dev/rsd0c -c \"12 0 0 0 64 0\" -i 0x64 \"s8 z8 z16 z4\"; echo scsi-rc-$?\\n' " + \
+    "--expect 'VirtIO Block Device' --expect 'scsi-rc-0'"
 
 # M10b: the UFS options, on sd0a. Boot 1 (`--disk-fresh`) makes the file system as
 # `smoke-disk` does, mounts it through its fstab(5) line (`userquota`), runs quotacheck(8) and
@@ -1445,7 +1457,7 @@ smoke-cd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
         --scsi-cd target/userland/amd64/ramdisk-root/root/images/cd.iso {{cd_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
-        --scsi-cd target/userland/arm64/ramdisk-root/root/images/cd.iso {{cd_steps}}
+        --scsi-cd target/userland/arm64/ramdisk-root/root/images/cd.iso {{cd_steps}} {{cd_arm64}}
 
 # `smoke-cd`'s session.
 cd_steps := disk_login + " " + \
@@ -1453,6 +1465,25 @@ cd_steps := disk_login + " " + \
     "--expect 'vioscsi0 at virtio' --expect ' at vioscsi0: 255 targets' --expect 'cd0 at scsibus' " + \
     "--expect ' targ 0 lun 0: <QEMU, QEMU CD-ROM' " + \
     "--expect 'm10c-iso-42'"
+# N7.4.0 (U105), arm64 only (amd64's is written when N10 boots it): the boot's whole scsibus,
+# cd and sd attach lines pinned as today's main prints them before N7.4 moves the midlayer,
+# sd(4) and cd(4) into the kernel (sd1's size follows the tree image and is not pinned), and
+# cdio(1) `info` on cd0: GET CONFIGURATION through SCIOCCOMMAND (mmc.c's media check), then
+# CDIOREADTOCHEADER and CDIOREADTOCENTRYS. OpenBSD 8.0 on the same QEMU (`diff-openbsd probe
+# --scsi-cd`) prints the same cd0 line and the same table.
+cd_arm64 := "--expect 'scsibus0 at vioscsi0: 255 targets' " + \
+    "--expect 'cd0 at scsibus0 targ 0 lun 0: <QEMU, QEMU CD-ROM, 2.5+> removable' " + \
+    "--expect 'scsibus1 at vioblk0: 1 targets' " + \
+    "--expect 'sd0 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >' " + \
+    "--expect 'sd0: 64MB, 512 bytes/sector, 131072 sectors' " + \
+    "--expect 'scsibus2 at vioblk1: 1 targets' " + \
+    "--expect 'sd1 at scsibus2 targ 0 lun 0: <VirtIO, Block Device, >' " + \
+    "--expect 'scsibus3 at softraid0: 256 targets' " + \
+    "--send-after 'm10c-iso-42' --send 'cdio -f cd0 info; echo cdio-rc-$?\\n' " + \
+    "--expect 'Starting track = 1, ending track = 1, TOC size = 18 bytes' " + \
+    "--expect 'track     start  duration   block  length   type' " + \
+    "--expect '    1   0:02.00   0:02.23       0     173   data' " + \
+    "--expect '  170   0:04.23         -     173       -      -' --expect 'cdio-rc-0'"
 
 # M10e: NFS between the two VMs of `smoke-link`. A exports /export to B with OpenBSD's
 # portmap(8), mountd(8) and nfsd(8) (UDP and TCP); B lists the export with showmount(8),
