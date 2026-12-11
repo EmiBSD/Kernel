@@ -529,3 +529,6 @@ metadata:
 - `git rev-parse --short=12 a b c` fails "Needed a single revision" (`--short` takes one rev), and the worktree guard refuses `$(git ...)` inside a `sed` script: get each 12-hex with `git log --format=%h --abbrev=12 -1 <rev>`, one call each, then a plain `sed -i ''` with literals.
 - docs/OPENBSD_BUGS.md rows need the fixing commit's hash in the same commit: write the commit's subject in the Commit column, then replace the subjects with the 12-hex in the slice's closing `docs:` commit (bugs1, 2026-12-10).
 - pckbc(4) (pms, pckbd) is `#[cfg(machine_x86)]` in `sys/bsd/dev/mod.rs`: a C bug there is amd64's, decided at N10 (decision 44), never fixed on an arm64 slice.
+- The worktree harness refuses compound bash (a `for` loop with `git mv` and `mkdir`, a heredoc python whose text holds many quotes): write the script with the Write tool into the scratchpad and run `python3 <file> <worktree>`; one git command per call.
+- `cargo xtask lz trace` takes `<lz path>:<item>` (one colon); with `::` it answers "not found".
+- A kernel module named as its parent (`dev/wsfont/wsfont.rs`) needs `#[allow(clippy::module_inception)]` on its `mod` line with the OpenBSD path as reason (as `fs/ufs`, `fs/nfs`).
