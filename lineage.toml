@@ -24274,6 +24274,58 @@ native = ["sys/bsd/dev/ic/pluart.rs::pluart_init_cons"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/dev/fdt/simplefb.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/simplefb.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac4): simplefb in the kernel, 0 unsafe, written beside bsd's copy until the display flip: SimplefbDriver<G>'s DriverOps (name simplefb, DV_DULL, SIMPLEFB_UNITS; probe simplefb_match_node over the bus's FdtArgs); the attach maps reg[0] through the bus (Uncached, the C's PREFETCHABLE), lays a leaked RasopsInfo out with RI_VCONS over the FrameBuf (the early console's store handed on only when simplefb_cnattach drew it), leaks a SimplefbSc (info, screen type, untranslated paddr and psize, U85) into the softc and finds wsdisplay with WsDisplayArgs whose ops are SimplefbDisplay's WsDisplay (rasops's screen, font, scrollback and getchar functions; the ioctls and mmap of the C); simplefb_cnattach is simplefb_init_cons's drawing for bsd's consinit (fdt_find_cons, fdt_get_reg and ukbd_cnattach stay its caller's): the console node recorded, the frame buffer mapped by km::map_device (hal's device_va steals virtual_avail past the window until uvm takes the range, as the C's pmap_bootstrap_bs_map, BRIEF section 19), rasops write-only into SIMPLEFB_BS, wsdisplay_cnattach; under qemu the attach hands fbtest its info"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SimplefbSoftc"
+native = ["Simplefb", "SimplefbSc"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SimplefbConsole"
+native = []
+kind = "dropped"
+reason = "the early console's info is the static SIMPLEFB_RI itself, a RasopsInfo of atomics that is Sync without a wrapper"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SIMPLEFB_CA"
+native = ["SimplefbDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SIMPLEFB_CD"
+native = ["SimplefbDriver", "SIMPLEFB_UNITS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SIMPLEFB_ACCESSOPS"
+native = ["SimplefbDisplay"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_match"
+native = ["simplefb_match_node"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_wsioctl"
+native = ["SimplefbDisplay::ioctl"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_wsmmap"
+native = ["SimplefbDisplay::mmap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_alloc_screen"
+native = ["SimplefbDisplay::alloc_screen"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_burn_screen"
+native = ["SimplefbDisplay::burn_screen", "simplefb_burn"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_init_cons"
+native = ["simplefb_cnattach"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/dev/fdt/plrtc.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/plrtc.rs"]
