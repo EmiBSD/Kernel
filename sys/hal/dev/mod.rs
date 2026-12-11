@@ -17,7 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The driver-facing group: typed device registers and DMA memory (hal's groups, 2026-11-26).
+//! The driver-facing group: typed device registers, DMA memory and frame buffers (hal's groups,
+//! 2026-11-26).
 
 // Device registers over the kernel map's token (N7.0): wherever the pmap is.
 #[cfg(any(
@@ -28,4 +29,11 @@
 pub mod mmio;
 // Memory shared with a device (N7.0).
 pub mod dma;
+// A frame buffer over either (N7.9a/c): rasops's checked runs.
+#[cfg(any(
+    not(target_os = "none"),
+    target_arch = "x86_64",
+    target_arch = "aarch64"
+))]
+pub mod fb;
 /* </CODE> */

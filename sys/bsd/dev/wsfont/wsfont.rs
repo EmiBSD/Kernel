@@ -72,6 +72,10 @@
 //! code is in.
 //!
 //! ## Deviations
+//! - The built-in fonts' glyphs and records are the kernel's (`kernel::dev::wsfont`, immutable,
+//!   N7.9a/c); this list keeps writable copies of them in `StaticCell`s (made at compile time),
+//!   so `wsfont_lock` may still reverse a built-in in place, until the kernel's list replaces
+//!   this one.
 //! - The `FONT_*` options are not offered: GENERIC sets none, so the font list is the default
 //!   set above. The other fonts (`gallant12x22`, `spleen5x8`, `spleen6x12`,
 //!   `spleen8x16-ibm`) are `todo` in `ports.toml`; their entries of `builtin_fonts` come
@@ -94,14 +98,14 @@
 //!   ([`GlyphChars`]).
 
 use core::cell::Cell;
+use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
+use kernel::dev::wsfont::wsfont::WsFont as FontMetrics;
+use kernel::dev::wsfont::{spleen8x16, spleen12x24, spleen16x32, spleen32x64};
+
 use crate::dev::wscons::legacy::WsdisplayFont;
-use crate::dev::wsfont::spleen8x16::SPLEEN8X16;
-use crate::dev::wsfont::spleen12x24::SPLEEN12X24;
-use crate::dev::wsfont::spleen16x32::SPLEEN16X32;
-use crate::dev::wsfont::spleen32x64::SPLEEN32X64;
 use crate::kern::kern_malloc::{free, malloc, mallocarray};
 use crate::kern::subr_prf::panic;
 use crate::machine::intr::{splhigh, splx};
@@ -109,6 +113,7 @@ use crate::queue_adapter;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_WAITOK, M_ZERO};
 use crate::sys::queue::{TailqEntry, TailqHead};
+use crate::sys::staticcell::StaticCell;
 use sysdefs::dev::wscons::io::{
     WSDISPLAY_FONTENC_IBM, WSDISPLAY_FONTENC_ISO, WSDISPLAY_MAXFONTCOUNT,
 };
@@ -192,6 +197,60 @@ pub struct WsfontLevel2Glyphmap {
     /// `chars` and `width`: the character number entries.
     chars: GlyphChars,
 }
+
+/// The legacy font of a built-in's metrics (`kernel::dev::wsfont`'s `spleen*.rs`) and its
+/// writable glyphs: the C's `struct wsdisplay_font` of the font header, pointing at `glyphs`.
+const fn builtin(f: &FontMetrics, glyphs: *mut c_void) -> WsdisplayFont {
+    WsdisplayFont {
+        name: f.name,
+        index: 0,
+        firstchar: f.firstchar,
+        numchars: f.numchars(),
+        encoding: f.encoding,
+        fontwidth: f.fontwidth(),
+        fontheight: f.fontheight(),
+        stride: f.stride(),
+        bitorder: f.bitorder,
+        byteorder: f.byteorder,
+        _pad0: 0,
+        cookie: ptr::null_mut(),
+        data: glyphs,
+    }
+}
+
+/// `spleen8x16`: this list's writable copy of the kernel's font (`wsfont_lock` may reverse a
+/// built-in in place, as the C writes through the header's non-`const` arrays).
+static SPLEEN8X16: StaticCell<WsdisplayFont> = StaticCell::new(builtin(
+    &spleen8x16::SPLEEN8X16,
+    SPLEEN8X16_DATA.as_ptr().cast::<c_void>(),
+));
+/// `spleen8x16_data`: the kernel's glyphs, copied at compile time.
+static SPLEEN8X16_DATA: StaticCell<[u8; spleen8x16::SPLEEN8X16_DATA_LEN]> =
+    StaticCell::new(spleen8x16::SPLEEN8X16_DATA);
+/// `spleen12x24`, as [`SPLEEN8X16`].
+static SPLEEN12X24: StaticCell<WsdisplayFont> = StaticCell::new(builtin(
+    &spleen12x24::SPLEEN12X24,
+    SPLEEN12X24_DATA.as_ptr().cast::<c_void>(),
+));
+/// `spleen12x24_data`.
+static SPLEEN12X24_DATA: StaticCell<[u8; spleen12x24::SPLEEN12X24_DATA_LEN]> =
+    StaticCell::new(spleen12x24::SPLEEN12X24_DATA);
+/// `spleen16x32`, as [`SPLEEN8X16`].
+static SPLEEN16X32: StaticCell<WsdisplayFont> = StaticCell::new(builtin(
+    &spleen16x32::SPLEEN16X32,
+    SPLEEN16X32_DATA.as_ptr().cast::<c_void>(),
+));
+/// `spleen16x32_data`.
+static SPLEEN16X32_DATA: StaticCell<[u8; spleen16x32::SPLEEN16X32_DATA_LEN]> =
+    StaticCell::new(spleen16x32::SPLEEN16X32_DATA);
+/// `spleen32x64`, as [`SPLEEN8X16`].
+static SPLEEN32X64: StaticCell<WsdisplayFont> = StaticCell::new(builtin(
+    &spleen32x64::SPLEEN32X64,
+    SPLEEN32X64_DATA.as_ptr().cast::<c_void>(),
+));
+/// `spleen32x64_data`.
+static SPLEEN32X64_DATA: StaticCell<[u8; spleen32x64::SPLEEN32X64_DATA_LEN]> =
+    StaticCell::new(spleen32x64::SPLEEN32X64_DATA);
 
 /// `fontlist`.
 static FONTLIST: Fontlist = Fontlist(TailqHead::new());

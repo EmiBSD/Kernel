@@ -526,3 +526,6 @@ metadata:
 - To split one file's hunks across commits without `git add -p`: save the full file, write HEAD's version with only the first change applied (a small python splice), commit, then restore the saved copy.
 - Bash writes under `.claude/` are refused by the harness (not agent-guard.sh): append memory lines with the Edit tool after reading the file's last lines; never route a refused write into `.claude/` through a script.
 - smoke-mouse (arm64, after the flip) failed once in five runs at N7.9b5's review tip: `mouse1-bytes-0` (the absolute tablet's `dd` ended before any QEMU event, wsmouse0 and wsmouse2 fine); three reruns passed. Rerun a mouse failure before bisecting; report it as an intermittent with the serial lines.
+- The worktree harness refuses compound bash (a `for` loop with `git mv` and `mkdir`, a heredoc python whose text holds many quotes): write the script with the Write tool into the scratchpad and run `python3 <file> <worktree>`; one git command per call.
+- `cargo xtask lz trace` takes `<lz path>:<item>` (one colon); with `::` it answers "not found".
+- A kernel module named as its parent (`dev/wsfont/wsfont.rs`) needs `#[allow(clippy::module_inception)]` on its `mod` line with the OpenBSD path as reason (as `fs/ufs`, `fs/nfs`).
