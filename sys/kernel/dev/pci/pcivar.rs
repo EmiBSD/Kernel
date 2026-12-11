@@ -262,11 +262,11 @@ pub trait PciChipset: Sync + 'static {
     /// `pci_decompose_tag(pc, tag, &bus, &device, &function)`.
     fn decompose_tag(&self, tag: Pcitag) -> (u32, u32, u32);
     /// `pci_conf_size(pc, tag)`: the configuration space's size in bytes.
-    fn conf_size(&self, tag: Pcitag) -> u32;
+    fn conf_size(&self, tag: Pcitag) -> i32;
     /// `pci_conf_read(pc, tag, reg)`.
-    fn conf_read(&self, tag: Pcitag, reg: u32) -> Pcireg;
+    fn conf_read(&self, tag: Pcitag, reg: i32) -> Pcireg;
     /// `pci_conf_write(pc, tag, reg, data)`.
-    fn conf_write(&self, tag: Pcitag, reg: u32, v: Pcireg);
+    fn conf_write(&self, tag: Pcitag, reg: i32, v: Pcireg);
     /// `pci_probe_device_hook(pc, pa)`: the host's look at a function before its drivers'
     /// (an IOMMU's tag); `true` skips the function, as the C's nonzero.
     fn probe_device_hook(&self, pa: &mut PciArgs) -> bool;
@@ -624,7 +624,7 @@ impl FakeChipset {
     }
 
     /// One register of a function, `None` when there is no function.
-    pub(crate) fn reg(&self, bus: u32, dev: u32, func: u32, reg: u32) -> Option<u32> {
+    pub(crate) fn reg(&self, bus: u32, dev: u32, func: u32, reg: i32) -> Option<u32> {
         let funcs = self.funcs.lock().unwrap();
         funcs
             .get(&(bus, dev, func))
@@ -648,17 +648,17 @@ impl PciChipset for FakeChipset {
         let t = tag.0 as u32;
         ((t >> 24) & 0xff, (t >> 19) & 0x1f, (t >> 16) & 0x7)
     }
-    fn conf_size(&self, _tag: Pcitag) -> u32 {
+    fn conf_size(&self, _tag: Pcitag) -> i32 {
         0x1000
     }
-    fn conf_read(&self, tag: Pcitag, reg: u32) -> Pcireg {
+    fn conf_read(&self, tag: Pcitag, reg: i32) -> Pcireg {
         let funcs = self.funcs.lock().unwrap();
         match funcs.get(&self.decompose_tag(tag)) {
             Some(f) => f.regs[(reg / 4) as usize],
             None => 0xffff_ffff,
         }
     }
-    fn conf_write(&self, tag: Pcitag, reg: u32, data: Pcireg) {
+    fn conf_write(&self, tag: Pcitag, reg: i32, data: Pcireg) {
         let mut funcs = self.funcs.lock().unwrap();
         let Some(f) = funcs.get_mut(&self.decompose_tag(tag)) else {
             return;

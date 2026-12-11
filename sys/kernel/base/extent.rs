@@ -1693,6 +1693,11 @@ const _: () = {
     // The freelist's channel is not the extent's (`fl_chan` is not at offset 0).
     assert!(core::mem::offset_of!(Extent, fl_chan) != 0);
 };
+
+/// Host tests: `extentpl` is global, so the tests that count its items serialise with every
+/// test that makes non-fixed extents (pci's, N7.5a).
+#[cfg(test)]
+pub(crate) static EXTENT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /* </CODE> */
 
 /* <TESTS> */
@@ -1703,17 +1708,14 @@ mod tests {
     // conflict-tolerant ones, fixed storage, caller descriptors, the list of all extents), over
     // the kernel's doubles: `extentpl` and `malloc(9)` are host memory.
 
-    use std::sync::{Mutex as StdMutex, MutexGuard};
+    use std::sync::MutexGuard;
     use std::vec::Vec;
 
     use super::*;
     use crate::testutil;
 
-    /// `extentpl` is global: the tests that count its items serialise.
-    static LOCK: StdMutex<()> = StdMutex::new(());
-
     fn setup() -> MutexGuard<'static, ()> {
-        let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EXTENT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         testutil::install();
         g
     }

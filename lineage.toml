@@ -4161,6 +4161,12 @@ status = "adapted"
 adapted_by = ["sys/kernel/base/extent.rs", "sys/bsd/sys/extent.rs"]
 
 [[module]]
+rust = "sys/kernel/dev/pci/pci_map.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/pci_map.rs"]
+status = "redesigned"
+
+[[module]]
 rust = "sys/kernel/dev/pci/pci_quirks.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci_quirks.rs"]
