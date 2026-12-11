@@ -15849,6 +15849,10 @@ rust = "sys/bsd/benches/legacy_virtio.rs"
 reason = "decision 43, N7.3a: the before of the kernel benches/dev.rs, the same loops (virtq.cycle1, virtq.cycle3-indirect, virtio.intr-empty) over bsd legacy virtio.rs on a queue built by hand over leaked host memory with a test transport, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
+rust = "sys/bsd/benches/legacy_rasops.rs"
+reason = "N7.9ac2 (U84): the before of the kernel benches/dev.rs rasops rows, the same loops (rasops.putchar32, rasops.eraserows32 over bsd legacy rasops.rs and rasops32.rs; rasops.scroll_vcons as the two memmoves of LZ rasops_vcons_copyrows, an unsafe fn a forbid bench cannot call) on an info over leaked host memory, a harness = false bench target of bsd, never a kernel image, deleted at the flip (N7.9ac4); no OpenBSD or LZ source"
+
+[[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
 reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 

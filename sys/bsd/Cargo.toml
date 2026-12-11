@@ -52,6 +52,14 @@ name = "legacy_virtio"
 path = "benches/legacy_virtio.rs"
 harness = false
 
+# Host microbenchmarks of bsd's rasops (N7.9ac2, U84; benches/legacy_rasops.rs), the "before"
+# of the kernel's benches/dev.rs rasops rows, over leaked host memory, never a kernel image;
+# deleted with bsd's rasops at the flip (N7.9ac4): `cargo bench -p bsd --bench legacy_rasops`.
+[[bench]]
+name = "legacy_rasops"
+path = "benches/legacy_rasops.rs"
+harness = false
+
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
 default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]

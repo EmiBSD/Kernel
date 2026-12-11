@@ -66,16 +66,31 @@
 //! - `wscons.event_put_read`: 16 events put one at a time under the queue's mutex, as a
 //!   driver's `ws_put`, then one `wsevent_read` of 16 events into a buffer
 //!   (`kernel::dev::wscons::wsevent`).
+//!
+//! rasops's rows (N7.9ac2, U84; console output is not on decision 43's list), over an info
+//! for a 640 x 480 frame buffer of 32 bits (30 rows of 80 cells of Spleen 8x16) drawing into
+//! a `FrameBuf` over host pages (`FakeDma`); the "before" is `bsd`'s
+//! `benches/legacy_rasops.rs` (deleted at the flip, N7.9ac4, its numbers kept in the commit):
+//! - `rasops.putchar32`: `putchar` of `A` (white on blue) at a cell of the middle row: 16 rows
+//!   of the two-pixel table, four 64-bit stores a row (`rasops32_putchar`).
+//! - `rasops.eraserows32`: `eraserows` of one row of cells: 16 lines of 640 pixels filled.
+//! - `rasops.scroll_vcons`: a hidden virtual screen's `copyrows(1, 0, 29)`, the vt100's
+//!   scroll of a whole screen: the scrollback's five screens and the shown one moved up a
+//!   row in the cell store (14,320 cells, `Cells::copy_within`), nothing drawn. On the host
+//!   the twin moves `bsd`'s store with the Mac's libc `memmove`, which the kernel never had
+//!   on arm64 (libkern's byte loop): that row's "before" is not the target's.
 
 #![forbid(unsafe_code)]
 
+use std::boxed::Box;
 use std::cell::RefCell;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use hal::cpu::intr::IPL_NET;
-use hal::dev::dma::DmaSeg;
+use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
+use hal::dev::fb::FrameBuf;
 use hal::mem::malloc::{M_NOWAIT, MArc};
 use hal::sync::mutex::Mutexed;
 use kernel::dev::bus_dma::{Dir, FakeDmaTag, MapReq, MbufMap};
@@ -85,10 +100,13 @@ use kernel::dev::pv::if_vio::{
     vio_test_attach,
 };
 use kernel::dev::pv::virtio::{
-    ChildRef, FakeTransport, Features, VirtioChild, VirtioTransport, Virtqueue, test_node,
+    ChildRef, FakeDma, FakeTransport, Features, VirtioChild, VirtioTransport, Virtqueue, test_node,
 };
 use kernel::dev::pv::virtioreg::{VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC};
-use kernel::dev::wscons::wsemul::{WsEmulOps, WsEmulator, WsscreenDescr};
+use kernel::dev::rasops::rasops::{
+    RI_VCONS, RasopsCfg, RasopsInfo, rasops_alloc_screen, rasops_init,
+};
+use kernel::dev::wscons::wsemul::{WSATTR_WSCOLORS, WsEmulOps, WsEmulator, WsscreenDescr};
 use kernel::dev::wscons::wsemul_vt100::WSEMUL_VT100_OPS;
 use kernel::dev::wscons::wsevent::Wseventvar;
 use kernel::file::uio::UioMove;
@@ -452,6 +470,68 @@ fn event_put_read(ev: &Wseventvar<BenchGlue>, sink: &mut Sink) {
     black_box(ev.wsevent_read(sink, 0).is_ok());
 }
 
+/// The names of rasops's rows.
+const RASOPS_ROWS: [&str; 3] = [
+    "rasops.putchar32",
+    "rasops.eraserows32",
+    "rasops.scroll_vcons",
+];
+
+/// The memory of the rasops rows' frame buffers: leaked host pages.
+static FB_DMA: FakeDma = FakeDma::new();
+
+/// An info for a 640 x 480 frame buffer of 32 bits with the flags `flg`, 30 rows of 80
+/// cells of Spleen 8x16, drawing into a fresh `FrameBuf` over host pages.
+fn rasops_fixture(flg: i32) -> &'static RasopsInfo {
+    let cfg = RasopsCfg {
+        depth: 32,
+        width: 640,
+        height: 480,
+        stride: 640 * 4,
+        flg,
+        ..RasopsCfg::default()
+    };
+    let d = DmaBuf::alloc(
+        &FB_DMA,
+        &DmaReq {
+            size: (cfg.stride * cfg.height) as usize,
+            ..DmaReq::default()
+        },
+    )
+    .expect("a frame buffer");
+    let ri: &'static RasopsInfo = Box::leak(Box::new(RasopsInfo::new()));
+    rasops_init(ri, &cfg, FrameBuf::from_dma(d), 30, 80).expect("rasops_init");
+    ri
+}
+
+/// rasops's rows (the module's documentation), each as `report` prints it.
+fn rasops_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    if !RASOPS_ROWS.iter().any(|n| wanted(n)) {
+        return;
+    }
+    let ri = rasops_fixture(0);
+    let attr = ri.pack_attr(7, 4, WSATTR_WSCOLORS).expect("an attribute");
+    // The first screen is shown; a second one is not, so its `copyrows` only moves cells.
+    let vri = rasops_fixture(RI_VCONS);
+    let hidden = rasops_alloc_screen(vri).expect("a second screen").ops;
+    let benches: [(&str, &dyn Fn()); 3] = [
+        (RASOPS_ROWS[0], &|| {
+            black_box(ri.putchar(15, 40, u32::from(b'A'), attr).is_ok());
+        }),
+        (RASOPS_ROWS[1], &|| {
+            black_box(ri.eraserows(15, 1, attr).is_ok());
+        }),
+        (RASOPS_ROWS[2], &|| {
+            black_box(hidden.copyrows(1, 0, 29).is_ok());
+        }),
+    ];
+    for (name, f) in benches {
+        if wanted(name) {
+            report(name, measure(f, 7, Duration::from_millis(300)));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
@@ -550,6 +630,9 @@ fn main() {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     }
     vio_rows(&wanted, &|name, (min, med, max)| {
+        println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
+    });
+    rasops_rows(&wanted, &|name, (min, med, max)| {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     std::process::exit(0);
