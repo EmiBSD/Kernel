@@ -1243,14 +1243,15 @@ disk_check := disk_login + " " + \
 # scsi midlayer and sd(4) move into the kernel (N7.4), the boot's whole scsibus and sd attach
 # lines are pinned as today's main prints them (sd1's size line is not: it follows the tree
 # image's size), and scsi(8) sends an INQUIRY to sd0 through SCIOCCOMMAND (scsi_ioctl's
-# passthrough, vioblk's emulated reply). OpenBSD 8.0 on the same QEMU (`diff-openbsd probe`)
-# prints the same reply line.
+# passthrough, vioblk's emulated reply): scsi(8) prints vendor, product and revision each
+# followed by one blank, so the line ends in two (the revision is empty), as OpenBSD 8.0's does
+# on the same QEMU (`diff-openbsd probe`).
 disk_scsi_arm64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
     "--expect 'scsibus1 at vioblk1: 1 targets' " + \
     "--expect 'sd1 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >' " + \
     "--expect 'scsibus2 at softraid0: 256 targets' " + \
     "--send-after 'disk-written-42' --send 'scsi -f /dev/rsd0c -c \"12 0 0 0 64 0\" -i 0x64 \"s8 z8 z16 z4\"; echo scsi-rc-$?\\n' " + \
-    "--expect 'VirtIO Block Device' --expect 'scsi-rc-0'"
+    "--expect 'VirtIO Block Device  ' --expect 'scsi-rc-0'"
 
 # M10b: the UFS options, on sd0a. Boot 1 (`--disk-fresh`) makes the file system as
 # `smoke-disk` does, mounts it through its fstab(5) line (`userquota`), runs quotacheck(8) and
