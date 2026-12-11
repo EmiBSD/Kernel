@@ -47,8 +47,10 @@
 //! N7.5d; the kernel's pciecam (`dev::fdt::pciecam`) is its user.
 //!
 //! ## Deviations
-//! - `pci_intr_enable_msivec` answers whether it enabled the vectors (`true`), where the C
-//!   returns 0 for done and 1 for refused; the `_pci_intr_map_msi*` functions answer the
+//! - `pci_intr_enable_msivec` answers `Ok(())` when it enabled the vectors and an error when
+//!   it refused (`ENODEV`: the bus does not allow multiple vectors or the function has no
+//!   MSI capability; `EINVAL`: more vectors than its Multiple Message Capable), where the C
+//!   returns 0 and 1 (`bsd`'s answers a `bool`, `true` for refused); the `_pci_intr_map_msi*` functions answer the
 //!   handle, `None` for the C's `-1`; `pci_msix_table_map` answers the mapping, or the error
 //!   of `pci_mapreg_info`, of the host's translation or of the map, where the C answers `-1`.
 //! - The "no msi capability", "no msix capability" and "cannot map registers" panics keep
@@ -94,23 +96,24 @@ use crate::dev::pci::pcivar::{
 use crate::vm::km;
 
 /// `pci_intr_enable_msivec`: `num_vec` MSI vectors of the function enabled (its Multiple
-/// Message Enable raised to the first power of two that holds them); `false`, nothing
-/// written, when the bus does not allow multiple vectors, the function has no MSI
-/// capability or it cannot take that many (its Multiple Message Capable).
-pub fn pci_intr_enable_msivec(pa: &PciArgs, num_vec: i32) -> bool {
+/// Message Enable raised to the first power of two that holds them). Nothing written and
+/// `ENODEV` when the bus does not allow multiple vectors or the function has no MSI
+/// capability, `EINVAL` when it cannot take that many (its Multiple Message Capable): the
+/// C's 1.
+pub fn pci_intr_enable_msivec(pa: &PciArgs, num_vec: i32) -> Result<(), Errno> {
     let pc = pa.pc;
     let tag = pa.tag;
 
     if pa.flags & PCI_FLAGS_MSIVEC_ENABLED == 0 {
-        return false;
+        return Err(Errno::ENODEV);
     }
     let Some((off, mut reg)) = pci_get_capability(pc, tag, PCI_CAP_MSI) else {
-        return false;
+        return Err(Errno::ENODEV);
     };
 
     let mmc = (reg & PCI_MSI_MC_MMC_MASK) >> PCI_MSI_MC_MMC_SHIFT;
     if i64::from(num_vec) > 1i64 << mmc {
-        return false;
+        return Err(Errno::EINVAL);
     }
 
     let mut mme = (reg & PCI_MSI_MC_MME_MASK) >> PCI_MSI_MC_MME_SHIFT;
@@ -121,7 +124,7 @@ pub fn pci_intr_enable_msivec(pa: &PciArgs, num_vec: i32) -> bool {
     reg |= mme << PCI_MSI_MC_MME_SHIFT;
     pc.conf_write(tag, off, reg);
 
-    true
+    Ok(())
 }
 
 /// `pci_msi_enable`: the function's MSI pointed at `addr` with `data` (its low bits left
@@ -331,7 +334,10 @@ mod tests {
         let mme = |pc: &FakeChipset| (reg(pc, 0x50) & PCI_MSI_MC_MME_MASK) >> PCI_MSI_MC_MME_SHIFT;
 
         // The bus must allow multiple vectors.
-        assert!(!pci_intr_enable_msivec(&args(pc, PCI_FLAGS_MSI_ENABLED), 2));
+        assert_eq!(
+            pci_intr_enable_msivec(&args(pc, PCI_FLAGS_MSI_ENABLED), 2),
+            Err(Errno::ENODEV)
+        );
         let pa = args(pc, PCI_FLAGS_MSI_ENABLED | PCI_FLAGS_MSIVEC_ENABLED);
         assert!(_pci_intr_map_msivec(&pa, 0).is_some());
         assert!(_pci_intr_map_msivec(&pa, 1).is_none());
@@ -339,7 +345,7 @@ mod tests {
         for (n, want) in [(1, 0), (2, 1), (3, 2), (5, 3), (8, 3)] {
             let pc = host(3 << PCI_MSI_MC_MMC_SHIFT, 0).leak();
             let pa = args(pc, PCI_FLAGS_MSI_ENABLED | PCI_FLAGS_MSIVEC_ENABLED);
-            assert!(pci_intr_enable_msivec(&pa, n), "{n} vectors");
+            assert_eq!(pci_intr_enable_msivec(&pa, n), Ok(()), "{n} vectors");
             assert_eq!(mme(pc), want, "{n} vectors");
             // The vectors enabled map; the next does not.
             let last = (1u32 << want) - 1;
@@ -351,7 +357,7 @@ mod tests {
         // Nine is past the capable: refused, nothing written.
         let pc = host(3 << PCI_MSI_MC_MMC_SHIFT, 0).leak();
         let pa = args(pc, PCI_FLAGS_MSI_ENABLED | PCI_FLAGS_MSIVEC_ENABLED);
-        assert!(!pci_intr_enable_msivec(&pa, 9));
+        assert_eq!(pci_intr_enable_msivec(&pa, 9), Err(Errno::EINVAL));
         assert_eq!(mme(pc), 0);
     }
 
@@ -401,7 +407,7 @@ mod tests {
         assert!(_pci_intr_map_msi(&pa).is_none());
         assert!(_pci_intr_map_msivec(&pa, 0).is_none());
         assert!(_pci_intr_map_msix(&pa, 0).is_none());
-        assert!(!pci_intr_enable_msivec(&pa, 1));
+        assert_eq!(pci_intr_enable_msivec(&pa, 1), Err(Errno::ENODEV));
     }
 
     /// Two pages of host memory, page aligned, as a device's frames.
