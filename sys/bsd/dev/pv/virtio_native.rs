@@ -58,6 +58,8 @@
 //! - A kernel child whose `attach_finish` fails keeps its state alive (the transport's
 //!   `sc_native` holds it, and nothing detaches a virtio child): its buffers are not freed
 //!   where the C frees viornd's (`dma_free`).
+//! - `DmaMap::load_raw`: ENOSYS (`unported!`) until N7.5b, which brings the legacy
+//!   `bus_dmamap_load_raw` with its first user (pciecam's MSI doorbell).
 
 use core::any::Any;
 use core::ffi::c_void;
@@ -692,6 +694,20 @@ impl DmaMap for LegacyMap {
             };
         }
         Ok(n)
+    }
+
+    /// Not yet the legacy tag's `bus_dmamap_load_raw`: it lands with its first user,
+    /// pciecam's MSI doorbell (N7.5b), and records the raw load so that a sync of the map
+    /// only fences (the kernel trait's contract). Until then the gap is visible: `ENOSYS`,
+    /// printed once.
+    fn load_raw(
+        &mut self,
+        _raw: &[DmaSeg],
+        _size: usize,
+        _nowait: bool,
+        _segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        Err(crate::unported!("bus_dmamap_load_raw"))
     }
 
     fn unload(&mut self) {

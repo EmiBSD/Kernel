@@ -19,9 +19,11 @@
 /* <CODE> */
 //! The PCI bus: OpenBSD `sys/dev/pci/`.
 //!
-//! `pcireg`, `pcivar`, `ppbreg` and `pcidevs` are the headers; `pci` the bus driver
+//! `pcireg`, `pcivar`, `ppbreg` and `pcidevs` are the headers (`pcireg`, `ppbreg` and
+//! `pcidevs` are the kernel's since N7.5a, re-exported here under their old paths); `pci` the bus driver
 //! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
-//! descriptions and `pci_quirks` the multi/mono-function quirk table; `virtio_pci` (with
+//! descriptions and `pci_quirks` the multi/mono-function quirk table (both the kernel's since
+//! N7.5a, re-exported here); `virtio_pci` (with
 //! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `nvme_pci` the NVM
 //! Express front-end (`nvme* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
@@ -38,17 +40,27 @@
 //! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
 //! (`cy82c693`, `cy82c693reg`, `cy82c693var`). The machine side
 //! (configuration access, tags, interrupts) is `machine::pci_machdep`.
+//!
+//! Decision 51 (U1 = B) and N7.5's U90: the drivers that name the PCI API and that only
+//! amd64's GENERIC configures (auich, eap, ichiic, if_dc_pci, if_fxp_pci, if_ne_pci, if_pcn,
+//! pciide with cy82c693 and the chip headers that call into it, piixpm, puc with pucvar and
+//! pucdata, siop_pci, vmwpvs, vga_pci) are built for `machine_x86` only: arm64 configures
+//! none of them, and pci's move into the kernel (N7.5) then keeps a legacy edge for the 13
+//! arm64 front ends alone. They come back with amd64 at N10.
 
 pub mod ahci_pci;
+#[cfg(machine_x86)]
 pub mod auich;
 pub mod azalia;
 #[forbid(unsafe_code)]
 pub mod azalia_codec;
+#[cfg(machine_x86)]
 pub mod cy82c693;
 #[forbid(unsafe_code)]
 pub mod cy82c693reg;
 #[forbid(unsafe_code)]
 pub mod cy82c693var;
+#[cfg(machine_x86)]
 pub mod eap;
 #[forbid(unsafe_code)]
 pub mod eapreg;
@@ -57,17 +69,22 @@ pub mod ehci_pci;
 pub mod gcu_reg;
 #[forbid(unsafe_code)]
 pub mod gcu_var;
+#[cfg(machine_x86)]
 pub mod ichiic;
 #[forbid(unsafe_code)]
 pub mod ichreg;
+#[cfg(machine_x86)]
 pub mod if_dc_pci;
 pub mod if_em;
 pub mod if_em_hw;
 #[forbid(unsafe_code)]
 pub mod if_em_osdep;
 pub mod if_em_soc;
+#[cfg(machine_x86)]
 pub mod if_fxp_pci;
+#[cfg(machine_x86)]
 pub mod if_ne_pci;
+#[cfg(machine_x86)]
 pub mod if_pcn;
 pub mod if_re_pci;
 pub mod if_vmx;
@@ -79,12 +96,10 @@ pub mod ohci_pci;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/pci/pci.c
 pub mod pci;
 pub mod pci_map;
-#[forbid(unsafe_code)]
-pub mod pci_quirks;
-#[forbid(unsafe_code)]
-pub mod pci_subr;
-#[forbid(unsafe_code)]
-pub mod pcidevs;
+pub use kernel::dev::pci::pci_quirks; // moved into the kernel (N7.5a)
+pub use kernel::dev::pci::pci_subr; // moved into the kernel (N7.5a)
+pub use kernel::dev::pci::pcidevs; // moved into the kernel (N7.5a)
+#[cfg(machine_x86)]
 pub mod pciide;
 #[forbid(unsafe_code)]
 pub mod pciide_acard_reg;
@@ -110,35 +125,43 @@ pub mod pciide_jmicron_reg;
 pub mod pciide_natsemi_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_nforce_reg;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod pciide_pdc202xx_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_piix_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_rdc_reg;
+#[cfg(machine_x86)]
 pub mod pciide_sii3112_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_sis_reg;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod pciide_svwsata_reg;
 #[forbid(unsafe_code)]
 pub mod pciidereg;
+#[cfg(machine_x86)]
 pub mod pciidevar;
-#[forbid(unsafe_code)]
-pub mod pcireg;
+pub use kernel::dev::pci::pcireg; // moved into the kernel (N7.5a)
 pub mod pcivar;
+#[cfg(machine_x86)]
 pub mod piixpm;
 #[forbid(unsafe_code)]
 pub mod piixreg;
 pub mod ppb;
-#[forbid(unsafe_code)]
-pub mod ppbreg;
+pub use kernel::dev::pci::ppbreg; // moved into the kernel (N7.5a)
+#[cfg(machine_x86)]
 pub mod puc;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod pucdata;
+#[cfg(machine_x86)]
 pub mod pucvar;
 pub mod sdhc_pci;
+#[cfg(machine_x86)]
 pub mod siop_pci;
+#[cfg(machine_x86)]
 pub mod siop_pci_common;
 pub mod uhci_pci;
 #[cfg(machine_x86)]
@@ -148,6 +171,7 @@ pub mod vga_pcivar;
 pub mod virtio_pci;
 #[forbid(unsafe_code)]
 pub mod virtio_pcireg;
+#[cfg(machine_x86)]
 pub mod vmwpvs;
 pub mod xhci_pci;
 /* </CODE> */

@@ -236,6 +236,18 @@ a word. Users: `kernel::net::bpf` (`bif_dlist`, N6.3c) and `kernel::net::if_vlan
 | `restore` | `SMR_PTR_SET_LOCKED` of a reference moved from another word | O(1): no retirement, the count unchanged |
 | a retired reference's release | `smr_call` | after a grace period, on the SMR thread: O(1) an element, one decrement and, at the last, the free |
 
+## `Option<MBox<T>>` owned chains (`LIST_HEAD` of `malloc`ed records; pci's `sc_devs`, N7.5a)
+
+A head `Option<MBox<T>>` inside the lock that guards it, each record's `next` the same type:
+the chain owns its records, freed one at a time from the front (never through a recursive
+drop). The record must be `Unpin` (`MBox`'s `DerefMut`).
+
+| Operation | C | Order |
+|---|---|---|
+| push at the front (`next = head.take(); head = Some(rec)`) | `LIST_INSERT_HEAD` | O(1) |
+| walk (`head.as_deref_mut()`, then `rec.next.as_deref_mut()`) | `LIST_FOREACH` | O(1) a step, O(n) the walk |
+| pop the front (`head = rec.next.take()`) | `LIST_FIRST` + `LIST_REMOVE` | O(1) |
+
 ## Owned memory: pools, `malloc(9)`, `km_alloc`
 
 Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c`,

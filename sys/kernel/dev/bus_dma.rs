@@ -43,7 +43,8 @@
 /* <CODE> */
 //! `bus_dma(9)`'s map half in the kernel: a map a driver loads with its own memory for the
 //! device ([`DmaMap`], the streaming entries of `struct machine_bus_dma_tag`: `_dmamap_create`,
-//! `_dmamap_load_mbuf`, `_dmamap_unload`, `_dmamap_sync`, `_dmamap_destroy`), the tag that
+//! `_dmamap_load_mbuf`, `_dmamap_load_raw`, `_dmamap_unload`, `_dmamap_sync`,
+//! `_dmamap_destroy`), the tag that
 //! makes one ([`DmaTag`]), and [`MbufMap`], a map that owns the packet it loaded.
 //!
 //! Upstream: sys/arch/arm64/include/bus.h @ 3ce1f3f79392
@@ -62,7 +63,8 @@
 //! segments) is protocol; nothing here proves what a device does.
 //!
 //! The entries come with their first users: `load_mbuf` with vio(4) (N7.3b); `_dmamap_load`
-//! with vioblk's `xs->data` (N7.4c), `load_uio`, `load_raw` and `_dmamem_mmap` with theirs. A
+//! with vioblk's `xs->data` (N7.4c), `load_raw` with pciecam's MSI doorbell (N7.5a: the
+//! entry, its user at N7.5b), `load_uio` and `_dmamem_mmap` with theirs. A
 //! tag of the kernel's is the second implementer (N7.3d's mainbus tag, or N7.4c); until then
 //! every tag is `bsd`'s (`dev/pv/virtio_native.rs`, a `bridges.toml` row), whose load is a
 //! legacy `unsafe fn` behind this safe trait: the chain allocated until the unload is
@@ -82,6 +84,11 @@
 //!   says so; a receive's chain with a read-only (shared) buffer is refused with `EINVAL`
 //!   (the C loads it, and the other holder then reads what the device writes): a walk of the
 //!   chain before the tag's own, one buffer for a receive cluster.
+//! - A raw load ([`DmaMap::load_raw`]) takes bus addresses alone, no CPU address (the C's
+//!   `_ds_vaddr`): its users are a device's register (the MSI doorbell) and memory no CPU
+//!   code copies through the map. So an implementer records that its map holds a raw load
+//!   and its `sync` of such a map only fences: no cache operation and no bounce copy, which
+//!   would go through a CPU address the map does not have (the trait's contract).
 //!
 //! ## Redesign
 //! - LZ's `struct bus_dmamap` was the tag's own record, a `&'static` the driver kept beside
@@ -153,6 +160,29 @@ pub trait DmaMap: Send {
         by: &Owner,
         m: &Mbuf,
         dir: Dir,
+        nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno>;
+
+    /// `_dmamap_load_raw(t, map, raw, nsegs, size, flags)`: the first `size` bytes of the
+    /// runs `raw` (addresses as the CPU sees them; memory of `bus_dmamem_alloc`, or a
+    /// device's register such as an MSI controller's doorbell) loaded for the device
+    /// (`BUS_DMA_NOWAIT` with `nowait`); their bus addresses (an IOMMU's translation, or the
+    /// same) written to `segs` (at least the map's `nsegments` long), their count the answer.
+    /// `EINVAL` when `raw` has more runs than the map has segments or `size` is larger than
+    /// the map, `EFBIG` when the load needs more segments; the map empty after an error.
+    /// The contract: the memory stays the device's until [`DmaMap::unload`] (the runs are
+    /// not Rust objects: what the device then reaches is protocol, the module's doc).
+    ///
+    /// The implementer's side: the runs carry no CPU address (the C's `_ds_vaddr`), so the
+    /// map records that it holds a raw load (set here on success, cleared by
+    /// [`DmaMap::unload`] and by the next [`DmaMap::load_mbuf`]), and a [`DmaMap::sync`] of
+    /// a raw load only fences (a barrier): no cache maintenance and no bounce copy, which
+    /// would reach memory through an address the map does not have.
+    fn load_raw(
+        &mut self,
+        raw: &[DmaSeg],
+        size: usize,
         nowait: bool,
         segs: &mut [DmaSeg],
     ) -> Result<usize, Errno>;
@@ -375,6 +405,15 @@ impl DmaMap for Forgotten {
     ) -> Result<usize, Errno> {
         Err(Errno::EINVAL)
     }
+    fn load_raw(
+        &mut self,
+        _raw: &[DmaSeg],
+        _size: usize,
+        _nowait: bool,
+        _segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
     fn unload(&mut self) {}
     fn sync(&self, _off: usize, _len: usize, _ops: DmaSync) {}
 }
@@ -382,7 +421,8 @@ impl DmaMap for Forgotten {
 /// Host tests and benches: a tag whose maps load a chain as one segment per page of each
 /// mbuf's data (the data's own addresses as the bus's), counting what is asked; after `skip`
 /// more creates that succeed, `fail` refuses that many with `ENOMEM`; `lie` makes the next
-/// load answer one byte more than the packet.
+/// load answer one byte more than the packet. A raw load answers each run's pages with
+/// `iova` added to their addresses (an IOMMU's translation; 0: none).
 #[cfg(any(test, feature = "doubles"))]
 pub struct FakeDmaTag {
     /// Maps made.
@@ -395,12 +435,16 @@ pub struct FakeDmaTag {
     pub unloads: core::sync::atomic::AtomicUsize,
     /// Syncs, with their operations' `|`.
     pub syncs: core::sync::atomic::AtomicUsize,
+    /// Syncs of a raw load: only a fence (the trait's contract for `load_raw`).
+    pub fences: core::sync::atomic::AtomicUsize,
     /// Creates still to refuse.
     pub fail: core::sync::atomic::AtomicUsize,
     /// Creates still to grant before `fail` applies.
     pub skip: core::sync::atomic::AtomicUsize,
     /// The next load answers a byte too many.
     pub lie: AtomicBool,
+    /// What a raw load adds to an address (an IOMMU's window).
+    pub iova: core::sync::atomic::AtomicU64,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -414,9 +458,11 @@ impl FakeDmaTag {
             loads: AtomicUsize::new(0),
             unloads: AtomicUsize::new(0),
             syncs: AtomicUsize::new(0),
+            fences: AtomicUsize::new(0),
             fail: AtomicUsize::new(0),
             skip: AtomicUsize::new(0),
             lie: AtomicBool::new(false),
+            iova: core::sync::atomic::AtomicU64::new(0),
         }))
     }
 }
@@ -440,6 +486,7 @@ impl DmaTag for &'static FakeDmaTag {
         Ok(Box::new(FakeMap {
             tag: self,
             req: *req,
+            raw: false,
         }))
     }
 }
@@ -451,6 +498,8 @@ struct FakeMap {
     tag: &'static FakeDmaTag,
     /// What it was made for.
     req: MapReq,
+    /// It holds a raw load: a sync only fences.
+    raw: bool,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -465,6 +514,7 @@ impl DmaMap for FakeMap {
     ) -> Result<usize, Errno> {
         use sysdefs::base::param::PAGE_SIZE;
 
+        self.raw = false;
         let len = usize::try_from(m.m_pkthdr().len.get()).unwrap_or(usize::MAX);
         if len > self.req.size {
             return Err(Errno::EINVAL);
@@ -504,12 +554,70 @@ impl DmaMap for FakeMap {
         Ok(n)
     }
 
+    /// The C's `_dmamap_load_raw` without the bounce and the coalescing: each run cut at
+    /// its pages, `maxsegsz` and `boundary`, `iova` added; the map then holds a raw load.
+    fn load_raw(
+        &mut self,
+        raw: &[DmaSeg],
+        size: usize,
+        _nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        use sysdefs::base::param::PAGE_SIZE;
+
+        self.raw = false;
+        if raw.len() > self.req.nsegments || size > self.req.size {
+            return Err(Errno::EINVAL);
+        }
+        let iova = self.tag.iova.load(Ordering::Relaxed);
+        let mut left = size;
+        let mut n = 0;
+        for run in raw {
+            if left == 0 {
+                break;
+            }
+            let mut addr = run.addr;
+            let mut plen = run.len.min(left);
+            while plen > 0 {
+                let page_left = PAGE_SIZE - usize::try_from(addr).unwrap_or(0) % PAGE_SIZE;
+                let mut piece = plen.min(page_left).min(self.req.maxsegsz);
+                if self.req.boundary > 0 {
+                    let b = self.req.boundary as u64;
+                    let to_boundary = usize::try_from(b - addr % b).unwrap_or(usize::MAX);
+                    piece = piece.min(to_boundary);
+                }
+                if n >= self.req.nsegments {
+                    return Err(Errno::EFBIG);
+                }
+                let Some(seg) = segs.get_mut(n) else {
+                    return Err(Errno::EFBIG);
+                };
+                *seg = DmaSeg {
+                    addr: addr + iova,
+                    len: piece,
+                };
+                n += 1;
+                addr += piece as u64;
+                plen -= piece;
+                left -= piece;
+            }
+        }
+        self.raw = true;
+        self.tag.loads.fetch_add(1, Ordering::Relaxed);
+        Ok(n)
+    }
+
     fn unload(&mut self) {
+        self.raw = false;
         self.tag.unloads.fetch_add(1, Ordering::Relaxed);
     }
 
     fn sync(&self, _off: usize, _len: usize, _ops: DmaSync) {
-        self.tag.syncs.fetch_add(1, Ordering::Relaxed);
+        if self.raw {
+            self.tag.fences.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.tag.syncs.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -692,6 +800,98 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].m_len().get(), 60);
         drop(kept);
+    }
+
+    /// A raw map of `nsegs` segments of up to `maxsegsz` bytes, for up to `size` bytes.
+    fn raw_map(
+        tag: &'static FakeDmaTag,
+        size: usize,
+        nsegs: usize,
+        maxsegsz: usize,
+    ) -> Box<dyn DmaMap> {
+        let req = MapReq {
+            size,
+            nsegments: nsegs,
+            maxsegsz,
+            ..MapReq::default()
+        };
+        tag.map_create(&req)
+            .unwrap_or_else(|e| std::panic!("create: {e:?}"))
+    }
+
+    #[test]
+    fn a_raw_load_answers_the_translated_runs() {
+        // pciecam's doorbell (N7.5b): one 4-byte run, translated by the tag's window.
+        testutil::install();
+        let tag = FakeDmaTag::make();
+        tag.iova.store(0x1_0000_0000, Ordering::Relaxed);
+        let mut map = raw_map(tag, 4, 1, 4);
+        let mut out = [DmaSeg::default(); 1];
+        let doorbell = DmaSeg {
+            addr: 0x0802_0040,
+            len: 4,
+        };
+        assert_eq!(map.load_raw(&[doorbell], 4, false, &mut out), Ok(1));
+        assert_eq!(
+            out[0],
+            DmaSeg {
+                addr: 0x1_0802_0040,
+                len: 4
+            }
+        );
+        assert_eq!(tag.loads.load(Ordering::Relaxed), 1);
+        // A sync of a raw load only fences (the trait's contract: no CPU address to
+        // maintain or bounce through).
+        map.sync(0, 4, DmaSync::PREWRITE);
+        assert_eq!(tag.fences.load(Ordering::Relaxed), 1);
+        assert_eq!(tag.syncs.load(Ordering::Relaxed), 0);
+        map.unload();
+        assert_eq!(tag.unloads.load(Ordering::Relaxed), 1);
+        // Unloaded, the map forgets it held a raw load.
+        map.sync(0, 4, DmaSync::PREWRITE);
+        assert_eq!(tag.fences.load(Ordering::Relaxed), 1);
+        assert_eq!(tag.syncs.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_raw_load_cuts_at_pages_and_size_and_refuses_as_the_c() {
+        testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = raw_map(tag, 3 * 4096, 4, 4096);
+        let mut out = [DmaSeg::default(); 4];
+        // One run across a page boundary, cut there; `size` shorter than the run.
+        let run = DmaSeg {
+            addr: 0x4000_0f00,
+            len: 0x2000,
+        };
+        assert_eq!(map.load_raw(&[run], 0x1100, true, &mut out), Ok(2));
+        assert_eq!(
+            out[0],
+            DmaSeg {
+                addr: 0x4000_0f00,
+                len: 0x100
+            }
+        );
+        assert_eq!(
+            out[1],
+            DmaSeg {
+                addr: 0x4000_1000,
+                len: 0x1000
+            }
+        );
+        // More runs than segments, or more bytes than the map: EINVAL.
+        let five = [run; 5];
+        assert_eq!(map.load_raw(&five, 16, true, &mut out), Err(Errno::EINVAL));
+        assert_eq!(
+            map.load_raw(&[run], 3 * 4096 + 1, true, &mut out),
+            Err(Errno::EINVAL)
+        );
+        // Pieces past the map's segments: EFBIG.
+        let mut one = raw_map(tag, 3 * 4096, 1, 4096);
+        assert_eq!(
+            one.load_raw(&[run], 0x1100, true, &mut out),
+            Err(Errno::EFBIG)
+        );
     }
 
     #[test]

@@ -50,6 +50,7 @@
 //! PCI autoconfiguration support functions: `dev/pci/pci_subr.c`.
 //!
 //! Upstream: sys/dev/pci/pci_subr.c @ 3ce1f3f79392
+//! LZ: sys/dev/pci/pci_subr.rs@e8249449d905
 //!
 //! The descriptions of the known PCI classes and subclasses, and `pci_devinfo`, which turns
 //! a device's ID and class registers into the text of its attach line ("vendor 0x8086
@@ -64,10 +65,19 @@
 //! - The class tables are slices without the C's terminating `{ 0 }` entry; a subclass table
 //!   is an `Option` (the C's NULL `subclasses`).
 //! - `pci_devinfo` writes a NUL-terminated string into a byte slice (the C's `cp`/`cp_max`).
+//!
+//! ## Redesign
+//! - N7.5a: moved from `bsd` into the kernel unchanged, with pci's types (N7.5);
+//!   `bsd`'s `dev::pci` re-exports it under its old path. Its printing helpers are the kernel's (`base::prf::Str`, `base::log::snprintf`).
 
+use crate::base::log::snprintf;
+use crate::base::prf::Str;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pcireg.h's registers and accessors, named as the C names them"
+)]
 use crate::dev::pci::pcireg::*;
 use crate::dev::pci::pcivar::Pcireg;
-use crate::kern::subr_prf::{Str, snprintf};
 
 /// `PCIVERBOSE`: print vendor and product names (see the module's deviations).
 pub const PCIVERBOSE: bool = false;
@@ -403,7 +413,7 @@ pub fn pci_devinfo(id_reg: Pcireg, class_reg: Pcireg, showclass: bool, cp: &mut 
         match (classp, subclassp) {
             (None, _) => append(
                 cp,
-                format_args!("unknown class 0x{:02x}, subclass 0x{:02x}", class, subclass),
+                format_args!("unknown class 0x{class:02x}, subclass 0x{subclass:02x}"),
             ),
             (Some(c), None) => append(
                 cp,
@@ -415,9 +425,9 @@ pub fn pci_devinfo(id_reg: Pcireg, class_reg: Pcireg, showclass: bool, cp: &mut 
             ),
         }
         // not very useful: ", interface 0x%02x"
-        append(cp, format_args!(", rev 0x{:02x})", revision));
+        append(cp, format_args!(", rev 0x{revision:02x})"));
     } else {
-        append(cp, format_args!(" rev 0x{:02x}", revision));
+        append(cp, format_args!(" rev 0x{revision:02x}"));
     }
 }
 /* </CODE> */

@@ -51,6 +51,7 @@
 //! complete).
 //!
 //! Upstream: sys/dev/pci/pcireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/pci/pcireg.rs@e8249449d905
 //!
 //! The configuration space layout: the identification, command/status, class and BIST/header
 //! registers, the base address registers (BARs) and how their size is decoded, the
@@ -67,6 +68,10 @@
 //!   `bus_space` offsets are.
 //! - `PCI_COMMAND_STATUS_BITS` is a byte string with hexadecimal escapes in place of the C's
 //!   octal ones (`%b` for `Bitmask`).
+//!
+//! ## Redesign
+//! - N7.5a: moved from `bsd` into the kernel unchanged, the first of pci's files (N7.5);
+//!   `bsd`'s `dev::pci` re-exports it under its old path.
 
 /// `PCI_CONFIG_SPACE_SIZE`.
 pub const PCI_CONFIG_SPACE_SIZE: i32 = 0x100;

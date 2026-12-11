@@ -52,10 +52,15 @@
 //! missing).
 //!
 //! Upstream: sys/dev/pci/ppbreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/pci/ppbreg.rs@e8249449d905
 //!
 //! ## Deviations
 //! - Function-like macros are `const fn`s with the lower-case name; register offsets are
 //!   `i32` (`int reg`), register contents `u32` (`pcireg_t`), as in `pcireg.rs`.
+//!
+//! ## Redesign
+//! - N7.5a: moved from `bsd` into the kernel unchanged, the first of pci's files (N7.5);
+//!   `bsd`'s `dev::pci` re-exports it under its old path.
 
 /// `PPB_INTERFACE_SUBTRACTIVE`: the PCI programming interface of a subtractive bridge.
 pub const PPB_INTERFACE_SUBTRACTIVE: u32 = 0x01;
