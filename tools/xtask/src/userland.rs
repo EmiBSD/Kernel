@@ -1880,9 +1880,11 @@ fn build_lib(ctx: &Ctx<'_>, dir: &str) -> Result<()> {
     install_file(ctx, &archive, &installed)?;
     // libcurses's `afterinstall` links libtermlib, libtermcap, libncurses and libncursesw to
     // it "so we don't break people's Makefiles" (cdio(1) links `-ltermcap`, N7.4.0).
-    for alias in CURSES_ALIASES.iter().filter(|_| lib == "curses") {
-        let to = ctx.sysroot.join("usr/lib").join(format!("lib{alias}.a"));
-        install_file(ctx, &archive, &to)?;
+    if lib == "curses" {
+        for alias in CURSES_ALIASES {
+            let to = ctx.sysroot.join("usr/lib").join(format!("lib{alias}.a"));
+            install_file(ctx, &archive, &to)?;
+        }
     }
     let size = fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
     println!(

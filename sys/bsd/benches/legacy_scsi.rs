@@ -27,9 +27,11 @@
 //! `cargo bench -p bsd --bench legacy_scsi` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: the names of the benches to run (all by default), or `list`.
 //!
-//! The fixture: host memory, the buffer cache (`bufinit`) and the transfer pool (`scxspl`), a bus on the fake adapter, one
-//! link (target 0, lun 0, SCSI-2 direct access, one opening) with the default iopool, as
-//! `scsi_probe_link` makes one, and `sd0` attached to it through `config_attach` (`sdattach`
+//! The fixture: host memory, the buffer cache (`bufinit`) and the transfer pool (`scxspl`), a
+//! bus on the fake adapter, one link (target 0, lun 0, SCSI-2 direct access, one opening) with
+//! the default iopool, as `scsi_probe_link` makes one when the adapter has no pool (but without
+//! `SDEV_OWN_IOPL`: only `scsi_detach_link` reads it, to free the pool, and nothing here
+//! detaches), and `sd0` attached to it through `config_attach` (`sdattach`
 //! runs its START STOP UNIT, TEST UNIT READY, READ CAPACITY and mode sense commands against
 //! the fake adapter, which answers a 64 MiB disk of 512-byte sectors), then opened on its raw
 //! partition (`sdopen`: the label read through `sdstrategy`, none found, the default label
@@ -101,7 +103,8 @@ const SECTORS: u32 = 131_072;
 /// The sector size.
 const SECSIZE: u32 = 512;
 
-/// A made-up block major for `sd0`'s device numbers (sd reads only the unit and partition).
+/// sd's block major on arm64 (`conf.rs`), for `sd0`'s device numbers (sd itself reads only
+/// the unit and the partition).
 const SD_MAJOR: u32 = 4;
 
 /// ns per op of `reps` repetitions of about `target` of wall time each: min, median, max.
