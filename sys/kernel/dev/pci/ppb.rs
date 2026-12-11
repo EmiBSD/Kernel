@@ -1648,6 +1648,76 @@ mod tests {
         memex.destroy();
     }
 
+    // Row 80: a subtractive bridge with no window of its own passes its parent's I/O and
+    // memory extents down (`sc_ioex = pa->pa_ioex`); its detach leaves them to the parent,
+    // whose regions stay allocated and whose name stays, where the C's `extent_destroy`
+    // would empty the parent's extent and free its name.
+    #[test]
+    fn a_subtractive_bridge_leaves_its_parents_windows_at_detach() {
+        let _g = machine();
+        let mut fake = FakeChipset::new();
+        let f = fake
+            .add(
+                BR.0,
+                BR.1,
+                BR.2,
+                BRIDGE_ID,
+                BRIDGE_CLASS | (PPB_INTERFACE_SUBTRACTIVE << 8),
+            )
+            .hdrtype(1);
+        for (reg, v) in [
+            (PPB_REG_BUSINFO, 0x0001_0100),
+            // No window: each base above its limit.
+            (PPB_REG_IOSTATUS, 0x0000_00f0),
+            (PPB_REG_MEM, 0x0000_fff0),
+            (PPB_REG_PREFMEM, 0x0000_fff0),
+        ] {
+            f.regs[(reg / 4) as usize] = v;
+        }
+        let pc = fake.leak();
+        let window = |name: &'static [u8], end: u64| {
+            let Some(ex) = Extent::create_shared(name, 0, end, M_DEVBUF, EX_NOWAIT) else {
+                panic!("extent_create");
+            };
+            // A sibling's region, which must stay allocated.
+            assert_eq!(ex.alloc_region(0x1000, 0x1000, EX_NOWAIT), Ok(()));
+            ex
+        };
+        let ioex = window(b"test pciio", 0xffff_ffff);
+        let memex = window(b"test pcimem", u64::MAX);
+        let mut pba = fake_bus(pc);
+        pba.ioex = Some(ioex.clone());
+        pba.memex = Some(memex.clone());
+        let (_pci0, dev, sc) = attach(&pba);
+
+        // The bus behind the bridge sees its parent's extents.
+        let args = bus(&child(&sc)).conf().args.clone();
+        let name = |ex: &Option<ExtentHandle>| ex.as_ref().map(|ex| ex.ex_name);
+        assert_eq!(name(&args.ioex), Some(&b"test pciio"[..]));
+        assert_eq!(name(&args.memex), Some(&b"test pcimem"[..]));
+        assert_eq!(name(&args.pmemex), None);
+        drop(args);
+        {
+            let st = sc.st.read();
+            assert!(st.ioex_borrowed && st.memex_borrowed);
+        }
+
+        assert_eq!(config_detach(dev, DETACH_FORCE), Ok(()));
+        for ex in [&ioex, &memex] {
+            // Not emptied: the sibling's region is still taken, the rest still free.
+            assert!(ex.alloc_region(0x1000, 0x1000, EX_NOWAIT).is_err());
+            assert_eq!(ex.alloc_region(0x4000, 0x1000, EX_NOWAIT), Ok(()));
+        }
+        assert_eq!(ioex.ex_name, b"test pciio");
+        assert_eq!(memex.ex_name, b"test pcimem");
+        // The bridge kept no handle on them.
+        let st = sc.st.read();
+        assert!(st.ioex.is_none() && st.memex.is_none());
+        drop(st);
+        ioex.destroy();
+        memex.destroy();
+    }
+
     // ppbactivate: suspend saves the bus numbers and the bridge registers; resume writes
     // them back, and the windows from what the attach read.
     #[test]
@@ -1827,6 +1897,9 @@ mod tests {
     #[test]
     fn the_interrupt_holds_the_slot_record_and_not_the_softc() {
         let _g = machine();
+        // The detach waits for systq: its thread must exist (whichever test runs first).
+        let _q = SYSTQ_HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        taskq_init_once();
         let ic: &'static KeepingIc = std::boxed::Box::leak(std::boxed::Box::new(KeepingIc {
             handlers: StdMutex::new(Vec::new()),
             disestablished: core::sync::atomic::AtomicUsize::new(0),
