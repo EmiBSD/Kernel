@@ -103,9 +103,12 @@
 //!   is not refused; `nfs_fsinfo`'s readdir clamp compares with the read maximum (`max`), as
 //!   the C's reuse of the variable does; `nfs_readdirplusrpc` answers the error of the last
 //!   entry's `nfs_nget` when it failed (a later one's success clears it, the C's
-//!   assignment); `nfs_create` leaves the new vnode locked and referenced when the
-//!   exclusive create's SETATTR fails (C:nfs/nfs_vnops.c:1647: the error is returned with
-//!   `newvp` neither put nor handed up), a slip of the C reported, not fixed.
+//!   assignment).
+//! - [`nfs_create`] puts the new vnode when the exclusive create's SETATTR fails
+//!   (C:nfs/nfs_vnops.c:1645-1648 returns the error with `newvp` locked and referenced,
+//!   neither put nor handed up, so the node's lock is never released and a later lookup of
+//!   the file sleeps on it): the error is the C's, the vnode is no longer leaked
+//!   (docs/OPENBSD_BUGS.md, row 60).
 //!
 //! ## Redesign
 //! - LZ's `NFS_VOPS`, `NFS_SPECVOPS` and `NFS_FIFOVOPS` (`bsd` `Vops` of function pointers
@@ -1983,6 +1986,14 @@ pub fn nfs_create<G: ProcGlue>(
             ),
             None => kpanic(format_args!("nfs_create: created without a node")),
         };
+        // Not in the C (docs/OPENBSD_BUGS.md, row 60): the new vnode of a failed SETATTR is
+        // put, as the request's own failures put it above; the C returns the error with it
+        // locked and referenced, and a later lookup of the file sleeps on its lock for ever.
+        if error.is_err()
+            && let Some(n) = newnp.take()
+        {
+            vput(nfstov(&n));
+        }
     }
     if error.is_ok() {
         if cnp.cn_flags & MAKEENTRY != 0 {
@@ -5071,6 +5082,43 @@ mod tests {
         assert_eq!(hows, [NFSV3CREATE_EXCLUSIVE, NFSV3CREATE_UNCHECKED]);
         assert!(nt.dnp.isset(NMODIFIED));
         vput(vp);
+        nt.done(p);
+    }
+
+    /// Row 60 (not in the C): the exclusive create's SETATTR fails, the error is the
+    /// server's, and the new vnode is put (unlocked, unreferenced) instead of leaked locked.
+    #[test]
+    fn a_failed_exclusive_setattr_puts_the_new_vnode() {
+        let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+        let p = peer(&nt, |pr, _| {
+            if pr == NFSPROC_CREATE as u32 {
+                let mut v = Vec::new();
+                w(&mut v, 1);
+                v.extend(fh3(&FILEFH));
+                v.extend(post(Some(fattr3(NFREG as u32, 0o600, 0, 3, 1000, 1000))));
+                v.extend(wcc());
+                (0, v)
+            } else {
+                assert_eq!(pr, NFSPROC_SETATTR as u32);
+                (NFSERR_IO as u32, wcc())
+            }
+        });
+        let mut vpp = None;
+        let mut c = cn(&nt, CREATE, LOCKPARENT | ISLASTCN, b"x");
+        let mut va = Vattr::new();
+        vattr_null(&mut va);
+        va.va_type = VREG;
+        va.va_mode = 0o600;
+        va.va_vaflags = VA_EXCLUSIVE;
+        assert_eq!(
+            nfs_create(nt.dvp(), &mut vpp, &mut c, &mut va),
+            Err(Errno::EIO)
+        );
+        assert!(vpp.is_none(), "nothing handed up");
+        let (vp, _) = crate::fs::nfs::nfs_node::nfs_nfind(nt.fx.mp, &FILEFH).expect("hashed");
+        assert_eq!(vop_islocked(vp), 0, "unlocked");
+        assert_eq!(vp.usecount(), 0, "unreferenced");
+        assert_eq!(p.calls().len(), 2, "CREATE, then SETATTR");
         nt.done(p);
     }
 
