@@ -59,9 +59,10 @@
 //!   EL1, the MMU and the direct map before `initarm` runs, so the C's page-table work is done
 //!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory: `initarm`
 //!   installs one 1 GiB identity block of Device-nGnRnE memory in `TTBR0_EL1` (the lower
-//!   half, left to the kernel), through `MAIR_EL1` attribute 2, for `bus_space`: since N7.3c
-//!   only the frame buffer's early console (`simplefb_init_cons`, through `generic_space_map`'s
-//!   identity branch, when `stdout-path` names it), until simplefb moves (N7.9a). The PL011
+//!   half, left to the kernel), through `MAIR_EL1` attribute 2, for `bus_space`. Nothing maps
+//!   through it any more: since N7.9ac0 `generic_space_map` maps the frame buffer's early
+//!   console (`simplefb_init_cons`, when `stdout-path` names it) in the kernel half too
+//!   (`bus_space.rs`, redesign). The PL011
 //!   no longer uses it: since N7.3c `consinit` runs where the C runs it, right after
 //!   `pmap_bootstrap`, and the kernel's pluart(4) maps the console in the kernel half; before
 //!   it a line goes to the message buffer only, as in the C, and the three lines LZ's

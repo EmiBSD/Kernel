@@ -46,6 +46,7 @@
 //! Simple generic bus access primitives: `arch/arm64/arm64/bus_space.c`.
 //!
 //! Upstream: sys/arch/arm64/arm64/bus_space.c @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/arm64/bus_space.rs@e8249449d905
 //!
 //! Status: `wip`. Milestone M2 ports `arm64_bs_tag`, `fdt_cons_bs_tag`, the single-register
 //! accessors, `generic_space_map`/`unmap`/`region`/`vaddr`. M12 adds `generic_space_mmap`
@@ -53,17 +54,16 @@
 //! it (`simplebus`, `pciecam`). The raw-multi accessors arrive with their drivers.
 //!
 //! ## Deviations
-//! - Until `pmap_init`, `generic_space_map` is the identity inside the bootstrap device map
-//!   the early init installs (the first GiB of physical space as device memory in `TTBR0`,
-//!   `machdep.rs`, `BOOTSTRAP_DEVICE_MAP_SIZE`); afterwards it maps through the kernel's
-//!   `kernel::vm::km::map_device` (`pmap_kenter_cache` per page, by `hal`'s token)
-//!   in the kernel half from the `vmmap` window below `virtual_avail` (`VMMAP_SIZE`; the
-//!   C's `km_alloc(kv_any)` takes the range from `kernel_map`), and the console
-//!   is remapped so the lower half can go to user address spaces. A map outside the bootstrap
-//!   map before `pmap_init`
-//!   it is reported as unported. The C swaps `_space_map` for `pmap_bootstrap_bs_map` during
-//!   `consinit` for the same reason.
-//! - The map flags are accepted and ignored: the bootstrap mapping is Device-nGnRnE.
+//! - `generic_space_map` maps through the kernel's `kernel::vm::km::map_device`
+//!   (`pmap_kenter_cache` per page, by `hal`'s token) in the kernel half, from the `vmmap`
+//!   window below `virtual_avail` (`VMMAP_SIZE`, 4 MiB) while it has room; the C's
+//!   `km_alloc(kv_any)` takes every range from `kernel_map`. Before `uvm_km_init` (the early
+//!   console of `consinit`, which the C maps with `pmap_bootstrap_bs_map`, stealing
+//!   `virtual_avail` without a bound) only the window serves: a console frame buffer larger
+//!   than what is left of it (1920x1080 at 32 bpp is 8 MiB) is not mapped, simplefb's early
+//!   console stays off, and `simplefb_attach` later takes the console over with the early
+//!   console's backing store unwritten (the failure the redesign below describes). QEMU's
+//!   `ramfb` (800x600) fits; the kernel's simplefb (N7.9a/c) owns the rest.
 //! - After `pmap_init`, a mapping that no longer fits in the `vmmap` window (a PCIe ECAM
 //!   region is 256 MiB) takes its virtual range from `km_alloc(kv_any, kp_none, kd_nowait)`,
 //!   as the C does for every mapping, and `generic_space_unmap` gives such a range back with
@@ -77,10 +77,26 @@
 //!   it (simplefb's frame buffer and the PCI BARs ask `BUS_SPACE_MAP_PREFETCHABLE`); closed when
 //!   the kernel's bus maps translate the flags, simplebus's at N7.2b and pciecam's at N7.5
 //!   (docs/ZERO_UNSAFE.md 0.11, `struct bus_space`).
+//!
+//! ## Redesign
+//! - LZ mapped nothing before `pmap_init`: `generic_space_map` returned the physical address
+//!   as the handle when the range lay in the first GiB, the boot glue's identity device map
+//!   in `TTBR0_EL1` (`machdep.rs`, `BOOTSTRAP_DEVICE_MAP_SIZE`), and `unported!` beyond it.
+//!   Both failed the one caller that maps that early, simplefb's early console
+//!   (`simplefb_init_cons`, from `consinit` when `stdout-path` names the frame buffer: the
+//!   boot loader's `set tty fb0`). A frame buffer in RAM, above the first GiB (QEMU's
+//!   `ramfb`), was refused, so no console attached at boot and `simplefb_attach` later took
+//!   the console over with the early console's backing store still zeroed (character 0,
+//!   below the font's first: `rasops32_putchar`'s "attempt to subtract with overflow", then
+//!   a panic whose own console output faulted again until the stack ran out); one below it
+//!   would have been drawn through the lower half that `pmap_init` gives to user address
+//!   spaces (`hal::arch::arm64::pmap::init_lower_half`). Now every map goes through
+//!   `map_device`, which serves from `pmap_bootstrap` on (the kernel's pluart(4) console maps
+//!   there too), in the kernel half as the C's `pmap_bootstrap_bs_map` and
+//!   `generic_space_map`; the flags take effect before `pmap_init` as after it.
 
 use core::ptr;
 
-use crate::arch::arm64::arm64::machdep::BOOTSTRAP_DEVICE_MAP_SIZE;
 use crate::arch::arm64::include::bus::{
     BUS_SPACE_MAP_CACHEABLE, BUS_SPACE_MAP_PREFETCHABLE, BusSpace, BusSpaceHandle,
 };
@@ -90,11 +106,9 @@ use crate::machine::bus::{BusAddr, BusSize};
 use crate::machine::pmap::{pmap_kernel, pmap_kremove, pmap_update};
 use crate::sys::errno::Errno;
 use crate::sys::types::{Off, Paddr, Vaddr, Vsize};
-use crate::unported;
 use hal::arch::arm64::pmap::VMMAP_SIZE;
 use hal::dev::mmio::{DevCache, Untyped};
 use hal::vm::param::{round_page, trunc_page};
-use hal::vm::pmap::initialized as pmap_initialized;
 use kernel::vm::km::{KP_NONE, KV_ANY, map_device};
 
 /// `arm64_bs_tag`: the one bus space of the machine.
@@ -167,8 +181,9 @@ pub fn generic_space_write_8(_t: &'static BusSpace, h: BusSpaceHandle, o: BusSiz
     unsafe { ptr::write_volatile((h.0 + o) as *mut u64, v) }
 }
 
-/// `generic_space_map`: maps `[offs, offs + size)` as device memory (see the module's
-/// deviations for what "maps" means before M3).
+/// `generic_space_map`: maps `[offs, offs + size)` as device memory in the kernel half, from
+/// `pmap_bootstrap` on (the C's `pmap_bootstrap_bs_map` during `consinit`, its
+/// `generic_space_map` afterwards; see the module's deviations).
 ///
 /// # Safety
 ///
@@ -179,20 +194,6 @@ pub unsafe fn generic_space_map(
     size: BusSize,
     flags: u32,
 ) -> Result<BusSpaceHandle, Errno> {
-    if !pmap_initialized() {
-        // Before the pmap is up: the bootstrap identity map (see the module's deviations).
-        return if offs
-            .checked_add(size)
-            .is_some_and(|end| end <= BOOTSTRAP_DEVICE_MAP_SIZE)
-        {
-            Ok(BusSpaceHandle(offs))
-        } else {
-            Err(unported!(
-                "generic_space_map outside the bootstrap device map before pmap_init"
-            ))
-        };
-    }
-
     // The C: startpa = trunc_page(bpa); endpa = round_page(bpa + size); va = km_alloc(endpa
     // - startpa, &kv_any, &kp_none, &kd_nowait); pmap_kenter_cache each page. Here the kernel
     // map's owner chooses the range (the `vmmap` window, then `km_alloc`) and `hal`'s token

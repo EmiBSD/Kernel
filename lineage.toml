@@ -1650,9 +1650,20 @@ adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/pmap/layout.rs", "sys/ke
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/bus_space.rs"
 lz = ["sys/arch/arm64/arm64/bus_space.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/pmap/backend.rs", "sys/hal/arch/arm64/pmap/layout.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/hal/dev/mmio.rs"]
-notes = "M2: arm64_bs_tag, fdt_cons_bs_tag, generic_space_read/write_1/2/4/8, generic_space_map (identity inside the 1 GiB bootstrap device map until pmap_init; M6-b2: afterwards kernel-half mappings from the vmmap range through pmap_growkernel + pmap_kenter_cache with the cache mode from the flags, the C's km_alloc(kv_any); unmap = pmap_kremove, the range is not reused), unmap, region, vaddr; raw-multi and mmap are M6; kern_sig.c: generic_space_map takes its range from the vmmap window (VMMAP_SIZE) and reports running out of it instead of overlapping kernel_map; ; M12: generic_space_mmap and arm64_bs_tag's bus_private (NULL) and _space_mmap; after pmap_init a mapping beyond the vmmap window (a 256 MiB PCIe ECAM region) takes km_alloc(kv_any, kp_none, kd_nowait) as the C does for every mapping, given back with km_free by generic_space_unmap; pmap_update after map and unmap, as in C; N7.0: generic_space_map after pmap_init is kernel::vm::km::map_device::<Untyped> (the vmmap window by the token, else km_alloc; the pages entered by hal's KernelMapper::map_device, managed frames refused) and the handle Mmio::into_legacy_va; the flags' memory types as before (DevCache); generic_space_unmap, the reads and writes unchanged; review S3: LZ's flag translation (PREFETCHABLE to Device-nGnRE, POSTED ignored; the C: PREFETCHABLE to PMAP_CACHE_CI, POSTED to nGnRE) is this module's deviation now, closed by N7.2b (simplebus's map) and N7.5 (pciecam's)"
+status = "redesigned"
+unsafe_left = [
+    { item = "generic_space_read_1", paid_by = "N9" },
+    { item = "generic_space_read_2", paid_by = "N9" },
+    { item = "generic_space_read_4", paid_by = "N9" },
+    { item = "generic_space_read_8", paid_by = "N9" },
+    { item = "generic_space_write_1", paid_by = "N9" },
+    { item = "generic_space_write_2", paid_by = "N9" },
+    { item = "generic_space_write_4", paid_by = "N9" },
+    { item = "generic_space_write_8", paid_by = "N9" },
+    { item = "generic_space_map", paid_by = "N9" },
+    { item = "generic_space_unmap", paid_by = "N9" },
+]
+notes = "N7.9ac0 (debugger, 2026-12-11): redesigned under U34: generic_space_map no longer has LZ's identity branch before pmap_init (the physical address as the handle inside the 1 GiB TTBR0 device map, unported! beyond it), which refused QEMU ramfb's frame buffer (in RAM, above the first GiB) for simplefb's early console with `set tty fb0` and so let simplefb_attach take the console over with a zeroed backing store (rasops32_putchar's subtract overflow, then a panic looping on its own console output); every map goes through kernel::vm::km::map_device from pmap_bootstrap on, in the kernel half as the C's pmap_bootstrap_bs_map; its unsafe listed in unsafe_left, paid by N9; before it was adapted (hal pmap, layout, param, mmio, vm_bsd, kernel km). M2: arm64_bs_tag, fdt_cons_bs_tag, generic_space_read/write_1/2/4/8, generic_space_map (identity inside the 1 GiB bootstrap device map until pmap_init; M6-b2: afterwards kernel-half mappings from the vmmap range through pmap_growkernel + pmap_kenter_cache with the cache mode from the flags, the C's km_alloc(kv_any); unmap = pmap_kremove, the range is not reused), unmap, region, vaddr; raw-multi and mmap are M6; kern_sig.c: generic_space_map takes its range from the vmmap window (VMMAP_SIZE) and reports running out of it instead of overlapping kernel_map; ; M12: generic_space_mmap and arm64_bs_tag's bus_private (NULL) and _space_mmap; after pmap_init a mapping beyond the vmmap window (a 256 MiB PCIe ECAM region) takes km_alloc(kv_any, kp_none, kd_nowait) as the C does for every mapping, given back with km_free by generic_space_unmap; pmap_update after map and unmap, as in C; N7.0: generic_space_map after pmap_init is kernel::vm::km::map_device::<Untyped> (the vmmap window by the token, else km_alloc; the pages entered by hal's KernelMapper::map_device, managed frames refused) and the handle Mmio::into_legacy_va; the flags' memory types as before (DevCache); generic_space_unmap, the reads and writes unchanged; review S3: LZ's flag translation (PREFETCHABLE to Device-nGnRE, POSTED ignored; the C: PREFETCHABLE to PMAP_CACHE_CI, POSTED to nGnRE) is this module's deviation now, closed by N7.2b (simplebus's map) and N7.5 (pciecam's)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/conf.rs"
