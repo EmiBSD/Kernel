@@ -28,7 +28,7 @@ in the row.
   nvme, rasops, acpi and softraid ports; they are not indexed one by one yet and are added as their
   files are touched.
 
-Counts after N7.9ac1: 76 rows, 69 fixed, 4 kept, 3 open (after the user's decision of 2026-12-11: 73 rows, 66 fixed; at the base
+Counts after N7.5b: 79 rows, 72 fixed, 4 kept, 3 open (after N7.9ac1: 76 rows, 69 fixed; after the user's decision of 2026-12-11: 73 rows, 66 fixed; at the base
 `163492da`: 68 rows, 50 fixed, 13 kept, 5 open).
 
 | # | C location, function | The bug | What it causes | Userland sees the fix? | Status | Native file | Commit |
