@@ -50,6 +50,7 @@
 //! PCI quirk data table and lookup function: `dev/pci/pci_quirks.c`.
 //!
 //! Upstream: sys/dev/pci/pci_quirks.c @ 3ce1f3f79392
+//! LZ: sys/dev/pci/pci_quirks.rs@e8249449d905
 //!
 //! Devices whose header type lies about having several functions: `pci_enumerate_bus`
 //! probes eight functions of a `PCI_QUIRK_MULTIFUNCTION` device and one of a
@@ -57,6 +58,10 @@
 //!
 //! ## Deviations
 //! - `pci_lookup_quirkdata` returns an `Option` (`None` for the C's NULL).
+//!
+//! ## Redesign
+//! - N7.5a: moved from `bsd` into the kernel unchanged, with pci's types (N7.5);
+//!   `bsd`'s `dev::pci` re-exports it under its old path.
 
 use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_CIRRUS_CL_PD6729, PCI_PRODUCT_INTEL_82371FB_ISA, PCI_VENDOR_CIRRUS,

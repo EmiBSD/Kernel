@@ -22,7 +22,8 @@
 //! `pcireg`, `pcivar`, `ppbreg` and `pcidevs` are the headers (`pcireg`, `ppbreg` and
 //! `pcidevs` are the kernel's since N7.5a, re-exported here under their old paths); `pci` the bus driver
 //! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
-//! descriptions and `pci_quirks` the multi/mono-function quirk table; `virtio_pci` (with
+//! descriptions and `pci_quirks` the multi/mono-function quirk table (both the kernel's since
+//! N7.5a, re-exported here); `virtio_pci` (with
 //! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `nvme_pci` the NVM
 //! Express front-end (`nvme* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
@@ -95,10 +96,8 @@ pub mod ohci_pci;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/pci/pci.c
 pub mod pci;
 pub mod pci_map;
-#[forbid(unsafe_code)]
-pub mod pci_quirks;
-#[forbid(unsafe_code)]
-pub mod pci_subr;
+pub use kernel::dev::pci::pci_quirks; // moved into the kernel (N7.5a)
+pub use kernel::dev::pci::pci_subr; // moved into the kernel (N7.5a)
 pub use kernel::dev::pci::pcidevs; // moved into the kernel (N7.5a)
 #[cfg(machine_x86)]
 pub mod pciide;

@@ -22,6 +22,8 @@
 //! vendor and product ids) and `ppbreg` (the PCI-PCI bridge's registers). `bsd`'s
 //! `dev::pci` re-exports them under their old paths until its PCI code is gone.
 
+pub mod pci_quirks;
+pub mod pci_subr;
 pub mod pcidevs;
 pub mod pcireg;
 pub mod pcivar;
