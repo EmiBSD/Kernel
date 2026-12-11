@@ -427,3 +427,4 @@ metadata:
 - A per-unit table a reviewer will check against `cd_devs`: never a fixed array (N7.9b5's `[_; 16]` was BLOCKING, a unit past it is userland-visible); grow it copy-and-replace (`MArc<MArray<Option<T>>>` in a `ReadMostly`), and clear the slot at the child's detach (a wrapper of the parent's `config_detach`).
 - Writers that copy a table with `malloc(M_WAITOK)` are serialised by a sleeping lock (`Rwlocked<()>`), never a `Mutexed` held across the allocation.
 - A slot table whose entry a callee may free and another caller refill before the first returns: file the entry with a ticket (`AtomicU64`) and clear it after the call only if the ticket is still yours.
+- A record in an `MBox` that must keep a child's `MArc<Device>` (`!Unpin`) and still be changed in place: store the handle erased (`MArc::erase` -> `AnyArc`, which is `Unpin`) and compare identity through `downcast_ref::<Device>()` + `ptr::eq` (N7.5a's `PciDev::pd_dev`).
