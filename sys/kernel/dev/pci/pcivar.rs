@@ -475,6 +475,39 @@ impl PciArgs {
         }
     }
 
+    /// These arguments with the interrupt pin `pin` written into them (`pa_intrpin` and
+    /// `pa_rawintrpin` `pin`, `pa_intrline` 0), for `pci_intr_map`: a copy, where ppb(4)'s C
+    /// writes the `pa` its parent lent it.
+    pub fn with_pin(&self, pin: PciIntrPin) -> Self {
+        let legacy = OnceStatic::new();
+        if let Some(l) = self.legacy.get() {
+            let _ = legacy.set(l.clone());
+        }
+        Self {
+            dmat: self.dmat,
+            pc: self.pc,
+            flags: self.flags,
+            ioex: self.ioex.clone(),
+            memex: self.memex.clone(),
+            pmemex: self.pmemex.clone(),
+            busex: self.busex.clone(),
+            domain: self.domain,
+            bus: self.bus,
+            device: self.device,
+            function: self.function,
+            tag: self.tag,
+            id: self.id,
+            class: self.class,
+            bridge: self.bridge,
+            intrswiz: self.intrswiz,
+            intrtag: self.intrtag,
+            intrpin: pin,
+            intrline: 0,
+            rawintrpin: pin,
+            legacy,
+        }
+    }
+
     /// The `PciArgs` pci(4) handed as `aux`, `None` for another bus's argument: how a PCI
     /// driver's probe tells its bus.
     pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciArgs> {
@@ -929,6 +962,34 @@ mod tests {
         let aux = Aux::Typed(&bus);
         assert!(PciBusArgs::of_aux(&aux).is_some());
         assert!(PciArgs::of_aux(&Aux::Legacy(0)).is_none());
+    }
+
+    // ppb(4)'s `pci_intr_map` arguments: the pin written into a copy, line 0, the rest and
+    // the original as they were.
+    #[test]
+    fn a_copy_with_a_pin_leaves_the_original() {
+        let pc: &'static FakeChipset = FakeChipset::new().leak();
+        let mut bus = fake_bus(pc);
+        bus.bus = 1;
+        bus.intrswiz = 2;
+        let tag = pc.make_tag(1, 0, 0);
+        let mut pa = PciArgs::new(&bus, 0, 0, tag);
+        pa.id = 0x1234_8086;
+        pa.class = 0x0604_0000;
+        pa.intrpin = 1;
+        pa.rawintrpin = 1;
+        pa.intrline = 9;
+        for pin in 1..=4 {
+            let copy = pa.with_pin(pin);
+            assert_eq!(
+                (copy.intrpin, copy.rawintrpin, copy.intrline),
+                (pin, pin, 0)
+            );
+            assert_eq!((copy.id, copy.class, copy.tag), (pa.id, pa.class, tag));
+            assert_eq!((copy.bus, copy.intrswiz, copy.intrtag), (1, 2, tag));
+            assert!(copy.legacy().get().is_none());
+        }
+        assert_eq!((pa.intrpin, pa.rawintrpin, pa.intrline), (1, 1, 9));
     }
 
     // The fake host's translation: inside a window, across its end, the other space.

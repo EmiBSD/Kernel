@@ -70,8 +70,11 @@
 //! - The hot-plug interrupt is established on arm64 only: `PciChipset::intr_establish` is
 //!   arm64's until N10 (`pcivar`'s Deviations); elsewhere the slot's tasks are set and no
 //!   interrupt is, as when the C's establish fails.
-//! - `ppbattach` maps the pins through a copy of the attach arguments with each pin written
-//!   into it; the C writes the parent's, which nothing reads after the attach (LZ's).
+//! - `sc_ih` holds `Option`s ([`PciBridge::ih`]): `None` is a pin `pci_intr_map` could not
+//!   map, which the C marks inside the handle (`pcivar`; LZ's).
+//! - `ppbattach` maps the pins through copies of the attach arguments with each pin written
+//!   into one (`PciArgs::with_pin`); the C writes the parent's, which nothing reads after the
+//!   attach (LZ's).
 //! - `ppb_hotplug_insert` returns when the bus behind the bridge did not attach (`sc_psc`
 //!   NULL), where the C dereferences it (LZ's port; docs/OPENBSD_BUGS.md, row 78).
 //! - An extent the attach cannot make (its name's `malloc` or `extent_create` failing, both
@@ -250,7 +253,8 @@ struct PpbSaved {
 }
 
 /// The members of `struct ppb_softc` the attach, the hot-plug tasks, the detach and the
-/// activation change.
+/// activation change; the default is a softc's before its attach (`M_ZERO`).
+#[derive(Default)]
 struct PpbState {
     /// `sc_parent_busex`.
     parent_busex: Option<ExtentHandle>,
@@ -286,43 +290,6 @@ struct PpbState {
     pmemlimit: u64,
     /// The registers saved across suspend.
     saved: PpbSaved,
-}
-
-impl PpbState {
-    /// The state of a softc before its attach (`M_ZERO`).
-    const fn new() -> Self {
-        Self {
-            parent_busex: None,
-            busex: None,
-            ioex: None,
-            memex: None,
-            pmemex: None,
-            ioex_borrowed: false,
-            memex_borrowed: false,
-            psc: None,
-            busnum: 0,
-            busrange: 0,
-            iobase: 0,
-            iolimit: 0,
-            membase: 0,
-            memlimit: 0,
-            pmembase: 0,
-            pmemlimit: 0,
-            saved: PpbSaved {
-                csr: 0,
-                bhlcr: 0,
-                bir: 0,
-                bcr: 0,
-                int: 0,
-                slcsr: 0,
-                msi_mc: 0,
-                msi_ma: 0,
-                msi_mau32: 0,
-                msi_md: 0,
-                pmcsr_state: 0,
-            },
-        }
-    }
 }
 
 /// What the hot-plug interrupt holds (its argument): the bridge's identity, the capability's
@@ -363,14 +330,14 @@ pub struct Ppb {
 
 impl Ppb {
     /// A softc before its attach.
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             id: OnceStatic::new(),
             cap_off: AtomicI32::new(0),
             slot: OnceStatic::new(),
             #[cfg(target_arch = "aarch64")]
             intrhand: Mutexed::new(IPL_NONE, None),
-            st: Rwlocked::new("ppb", PpbState::new()),
+            st: Rwlocked::new("ppb", PpbState::default()),
             rescan_task: Task::unset(),
             to: Timeout::unset(),
         }
@@ -465,38 +432,6 @@ fn ppb_intrname(dev: &DevRef) -> &'static str {
         Some(b) => core::str::from_utf8(&MBox::leak(b)[..n]).unwrap_or("ppb"),
         None => "ppb",
     }
-}
-
-/// The attach arguments `pa` with the interrupt pin `pin` written into them (`pa_intrpin`,
-/// `pa_rawintrpin`, `pa_intrline` 0), for `pci_intr_map`: a copy, where the C writes the
-/// parent's.
-fn ppb_pin_args(pa: &PciArgs, pin: PciIntrPin) -> PciArgs {
-    let bus = PciBusArgs {
-        busname: b"pci",
-        dmat: pa.dmat,
-        pc: pa.pc,
-        flags: pa.flags,
-        ioex: pa.ioex.clone(),
-        memex: pa.memex.clone(),
-        pmemex: pa.pmemex.clone(),
-        busex: pa.busex.clone(),
-        domain: pa.domain,
-        bus: pa.bus,
-        bridge: pa.bridge,
-        intrswiz: pa.intrswiz,
-        intrtag: pa.intrtag,
-    };
-    let mut copy = PciArgs::new(&bus, pa.device, pa.function, pa.tag);
-    copy.id = pa.id;
-    copy.class = pa.class;
-    copy.intrtag = pa.intrtag;
-    copy.intrpin = pin;
-    copy.rawintrpin = pin;
-    copy.intrline = 0;
-    if let Some(legacy) = pa.legacy().get() {
-        let _ = copy.legacy().set(legacy.clone());
-    }
-    copy
 }
 
 /// `ppbattach`.
@@ -602,8 +537,7 @@ pub fn ppbattach(_parent: Option<&DevRef>, dev: &DevRef, pa: &PciArgs) {
 
     let mut ih: [Option<PciIntr>; 4] = [None; 4];
     for pin in PCI_INTERRUPT_PIN_A..=PCI_INTERRUPT_PIN_D {
-        ih[(pin - PCI_INTERRUPT_PIN_A) as usize] =
-            pc.intr_map(&ppb_pin_args(pa, pin as PciIntrPin));
+        ih[(pin - PCI_INTERRUPT_PIN_A) as usize] = pc.intr_map(&pa.with_pin(pin as PciIntrPin));
     }
 
     // The UltraSPARC-IIi APB doesn't implement the standard address range registers.
