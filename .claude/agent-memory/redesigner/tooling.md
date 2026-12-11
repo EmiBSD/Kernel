@@ -533,3 +533,6 @@ metadata:
 - The worktree harness refuses compound bash (a `for` loop with `git mv` and `mkdir`, a heredoc python whose text holds many quotes): write the script with the Write tool into the scratchpad and run `python3 <file> <worktree>`; one git command per call.
 - `cargo xtask lz trace` takes `<lz path>:<item>` (one colon); with `::` it answers "not found".
 - A kernel module named as its parent (`dev/wsfont/wsfont.rs`) needs `#[allow(clippy::module_inception)]` on its `mod` line with the OpenBSD path as reason (as `fs/ufs`, `fs/nfs`).
+- A kernel module written beside a bsd copy that still lists the same LZ file passes `lz check` with no `[[module.fn]]` rows (bsd's items cover the names), so lz check never lists what is missing: write the rows from the bsd copy's item list (`grep -nE '^(pub )?fn|^    fn|static|struct'`) and verify each with `lz trace <lz path>:<item>`.
+- `just cargo xtask lz trace` with a bare path fails ("expected <path>:<item>"); and a `fn` row's `lines` are LZ's at the pin: the bsd copy's line minus the author block (15 lines + 1 blank) plus LZ's RCS line, i.e. bsd line - 15 for most files.
+- The worktree guard refuses a `git commit ... ; echo rc=$?` and any `cmd && git status` compound: run `git commit -q -F <msgfile>` alone, then `git log --oneline -3` in its own call.
