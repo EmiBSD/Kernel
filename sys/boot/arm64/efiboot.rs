@@ -91,6 +91,7 @@
 //! sys/arch/arm64/stand/efiboot/efiboot.h @ 3ce1f3f79392,
 //! sys/arch/arm64/stand/efiboot/efidt.h @ 3ce1f3f79392,
 //! sys/arch/arm64/stand/efiboot/libsa.h @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/stand/efiboot/efiboot.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `ST`, `BS`, `RS`, `IH`, `efi_bootdp`, `fdt_sys`, `fdt_override`, `smbios`, `heap`, the
@@ -116,6 +117,14 @@
 //!   starts at the first console, the C's at none).
 //! - `EFI_DEBUG` (the "Hit any key to reboot" wait in `_rtt`) is not defined, as in the C;
 //!   `DPRINTF` (libsa.h, `DEBUG`) neither.
+//! - [`ttydev`] reads a console name's unit digits in order: `set tty com12` at the boot
+//!   prompt selects unit 12, the unit `ttyname` prints back. The C (efiboot.c:929-930)
+//!   reads them from the end, so on OpenBSD `com12` is unit 21 and `com10` unit 1 (a unit of
+//!   one digit is the same on both). docs/OPENBSD_BUGS.md, row 1, the user's decision of
+//!   2026-12-11; amd64's `dev_i386.rs` keeps the C's reading until N10 (decision 44).
+//!
+//! ## Redesign
+//! - Against LZ, only [`ttydev`]'s reading of the unit digits (above, row 1).
 
 #![allow(non_upper_case_globals)] // the UEFI specification's enumerator names, in patterns
 
@@ -1321,16 +1330,16 @@ pub fn ttydev(name: &[u8]) -> Dev {
         return NODEV;
     }
     let (prefix, num) = name.split_at(name.len() - digits);
-    // the C reads the digits backwards: "12" gives unit 21
-    let mut unit: i32 = -1;
-    for &c in num.iter().rev() {
-        unit = (if unit < 0 { 0 } else { unit * 10 }) + i32::from(c - b'0');
-    }
+    // Not in the C (docs/OPENBSD_BUGS.md, row 1): the digits are read in order, as
+    // `ttyname` writes them; the C reads them from the end ("com12" is unit 21).
+    let unit = num.iter().fold(0u32, |u, &c| {
+        u.wrapping_mul(10).wrapping_add(u32::from(c - b'0'))
+    });
     for (i, d) in CDEVS.iter().enumerate() {
         // strncmp(name, cdevs[i], no - name + 1)
         let d = d.as_bytes();
         if (0..prefix.len()).all(|k| d.get(k).copied().unwrap_or(0) == prefix[k]) {
-            return makedev(i as u32, unit as u32);
+            return makedev(i as u32, unit);
         }
     }
     NODEV
@@ -1815,7 +1824,11 @@ mod tests {
     #[test]
     fn console_names() {
         assert_eq!(ttydev(b"fb0\0"), makedev(2, 0));
-        assert_eq!(ttydev(b"com12"), makedev(1, 21));
+        // Row 1 (not in the C, which answers unit 21): the digits in order, as ttyname
+        // writes them, so a name round-trips.
+        assert_eq!(ttydev(b"com12"), makedev(1, 12));
+        assert_eq!(ttydev(b"com10\0"), makedev(1, 10));
+        assert_eq!(ttydev(b"com123"), makedev(1, 123));
         assert_eq!(ttydev(b"cons0"), makedev(0, 0));
         assert_eq!(ttydev(b"tty0"), NODEV);
         assert_eq!(ttydev(b"0"), NODEV);

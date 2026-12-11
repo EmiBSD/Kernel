@@ -2236,8 +2236,7 @@ adapted_by = ["sys/bsd/sys/staticcell.rs"]
 [[module]]
 rust = "sys/boot/arm64/efiboot.rs"
 lz = ["sys/arch/arm64/stand/efiboot/efiboot.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
+status = "redesigned"
 
 [[module]]
 rust = "sys/boot/arm64/efidev.rs"

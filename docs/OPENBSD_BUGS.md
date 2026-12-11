@@ -28,12 +28,12 @@ in the row.
   nvme, rasops, acpi and softraid ports; they are not indexed one by one yet and are added as their
   files are touched.
 
-Counts after the classification of 2026-12-10: 73 rows, 60 fixed, 10 kept, 3 open (at the base
+Counts after the user's decision of 2026-12-11: 73 rows, 61 fixed, 9 kept, 3 open (at the base
 `163492da`: 68 rows, 50 fixed, 13 kept, 5 open).
 
 | # | C location, function | The bug | What it causes | Userland sees the fix? | Status | Native file | Commit |
 |---|---|---|---|---|---|---|---|
-| 1 | `arch/arm64/stand/efiboot/efiboot.c:930 (amd64: arch/amd64/stand/libsa/dev_i386.c:173)`, devopen / name parsing | The unit digits are read from the end of the name, so "sd12" gives unit 21. | A device with a unit of two digits or more opens the wrong unit; boot(8) only. | no (boot loader) | kept as the C (inherited from LZ's port; asked of the user again on 2026-12-10, no answer yet) | `sys/boot/arm64/efiboot.rs, sys/boot/amd64/dev_i386.rs` | LZ's port (before this repository) |
+| 1 | `arch/arm64/stand/efiboot/efiboot.c:929-930 (amd64: arch/amd64/stand/libsa/dev_i386.c:171-172)`, ttydev (console names) | The unit digits are read from the end of the name, so "com12" gives unit 21 (and "com10" unit 1). | `set tty` with a unit of two digits or more selects the wrong console unit; boot(8) only. | yes (the boot prompt: `set tty com12` selects unit 12, the unit `ttyname` prints) | fixed on arm64 (the user's decision of 2026-12-11, corrige todas); amd64's `dev_i386.rs` at N10 (decision 44) | `sys/boot/arm64/efiboot.rs, sys/boot/amd64/dev_i386.rs` | arch/arm64: read a console name's unit digits in order |
 | 2 | `lib/libsa/tftp.c:168-169, :270`, tftp_open / sendrequest | The request path is copied with `bcopy(h->path, wtail, l + 1)` into a fixed packet buffer with no length check, and `tftp_open` keeps the caller's pointer ("we hope it's static"). | A path longer than the packet buffer overflows it (boot(8) over the network). | no (boot loader) | fixed (LZ's port: ENOENT for a path over 131 bytes; the port owns a copy) | `sys/boot/libsa/tftp.rs` | LZ's port (before this repository) |
 | 3 | `dev/usb/ums.c:235-255`, ums_enable | When `uhidev_open` fails, `hidms_enable`'s state (`sc_enabled`) is not undone. | The next open of the mouse (wsmouse) answers EBUSY for ever instead of trying again. | yes: the open after a failed one succeeds or fails on its own merits (was EBUSY) | fixed | `sys/bsd/dev/usb/ums.rs` | `13860977dc5e` |
 | 4 | `dev/usb/ukbd.c:371`, ukbd_enable | Same slip: `hidkbd_enable` sets `sc_enabled` and a failed `uhidev_open` does not clear it. | A failed open leaves the keyboard enabled; the next open gets EBUSY. | yes: as ums (was EBUSY) | fixed | `sys/bsd/dev/usb/ukbd.rs` | `13860977dc5e` |
