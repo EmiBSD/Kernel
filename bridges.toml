@@ -736,7 +736,9 @@ paid_by = "N7"
 # map, each method one call of bus_dmamap_load_mbuf, bus_dmamap_unload, bus_dmamap_sync (the
 # loaded segments copied out), its drop bus_dmamap_destroy. The load is a legacy unsafe fn
 # whose contract (the chain kept until the unload) the kernel's MbufMap keeps by owning the
-# chain (Owner). The row goes with DmaTag's.
+# chain (Owner). N7.5a: DmaMap::load_raw is a visible unported! stub here (ENOSYS); its
+# bus_dmamap_load_raw lands with its first user, pciecam's MSI doorbell (N7.5b), and records
+# the raw load so that a sync only fences. The row goes with DmaTag's.
 # kernel::dev::bus_dma::DmaMap
 [[bridge]]
 trait = "DmaMap"

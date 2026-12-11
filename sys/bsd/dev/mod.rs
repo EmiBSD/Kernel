@@ -62,6 +62,7 @@ pub mod ofw;
 pub mod pci;
 #[cfg(machine_x86)]
 pub mod pckbc;
+#[cfg(machine_x86)] // com_puc: puc(4) is amd64's only (decision 51, N7.5 U90)
 pub mod puc;
 pub mod pv;
 pub mod rasops;

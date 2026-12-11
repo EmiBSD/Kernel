@@ -57,6 +57,7 @@
 //! `<dev/pci/pcidevs.h>`: PCI vendor and product IDs, the subset the ported code names.
 //!
 //! Upstream: sys/dev/pci/pcidevs.h @ 3ce1f3f79392
+//! LZ: sys/dev/pci/pcidevs.rs@e8249449d905
 //!
 //! OpenBSD generates this header (and `pcidevs_data.h`, the names `PCIVERBOSE` prints) from
 //! `sys/dev/pci/pcidevs` with `devlist2h.awk`: about 350 vendors and 9600 products, 640 KB
@@ -71,6 +72,10 @@
 //!   `PCIVERBOSE`, wait for a generator in `tools/xtask` in the manner of `gen-syscalls`
 //!   (`docs/ARCHITECTURE.md`).
 //! - The IDs are `u32`, the type `pci_vendor`/`pci_product` return.
+//!
+//! ## Redesign
+//! - N7.5a: moved from `bsd` into the kernel unchanged, the first of pci's files (N7.5);
+//!   `bsd`'s `dev::pci` re-exports it under its old path.
 
 /// `PCI_VENDOR_OPENBSD`: OpenBSD.
 pub const PCI_VENDOR_OPENBSD: u32 = 0x0b5d;
