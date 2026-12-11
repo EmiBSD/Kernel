@@ -25670,6 +25670,90 @@ status = "redesigned"
 notes = "N7.3a: virtioreg.h in the kernel: the ids, feature and status bits and the ring structures as LZ's, plus the ring layout as byte offsets taken with offset_of! (VRING_DESC_*, VRING_AVAIL_*, VRING_USED_*, VRING_USED_ELEM_*), checked against the C's numbers and a packed mirror; the kernel's copy beside bsd's until N7.3d"
 
 [[module]]
+rust = "sys/kernel/dev/scsi/cd.rs"
+crate = "kernel"
+lz = ["sys/scsi/cd.rs"]
+status = "redesigned"
+notes = "N7.4d: cd.h's part of LZ's cd.rs (the CD and DVD CDBs, the audio page) in the kernel, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C; cd.c stays bsd's (with its own copy of cd.h) until the SCSI flip"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::scsi_wire"
+native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::ZERO_LABEL"
+native = []
+kind = "dropped"
+reason = "N7.1d: bsd's cd reads the partition's geometry from its disk slot in the kernel's disk list (DiskSlot::geom), which answers before a label is read; no zeroed label stands in"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_all.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_all.rs"]
+status = "redesigned"
+notes = "N7.4d: scsi_all.h in the kernel beside bsd's copy: the structures AbiPod through abi_pod! (LZ's unsafe trait ScsiWire and its wire_ref/wire_mut casts gone, 9 unsafe in bsd's copy until the flip), the mode sense buffer's headers as copies, sizes and offsets pinned against the C"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::ScsiWire"
+native = []
+kind = "dropped"
+reason = "every wire structure is AbiPod through sysdefs::abi_pod!; its zeroed, as_bytes, as_bytes_mut and read_from are hal::user::zeroed, bytes_of, bytes_of_mut and hal::mem::pod::at (a short source is None, not zero-filled)"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::scsi_wire"
+native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::wire_ref"
+native = ["sys/hal/mem/pod.rs::view"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::wire_mut"
+native = ["sys/hal/mem/pod.rs::view_mut"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::ScsiModeSenseBuf::hdr_mut"
+native = ["ScsiModeSenseBuf::set_hdr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::ScsiModeSenseBuf::hdr_big_mut"
+native = ["ScsiModeSenseBuf::set_hdr_big"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::_"
+native = []
+kind = "dropped"
+reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_debug.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_debug.rs"]
+status = "redesigned"
+notes = "N7.4d: scsi_debug.h in the kernel beside bsd's copy, unchanged (the SDEV_DB bits, the SC_DEBUG macros empty without SCSIDEBUG)"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_disk.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_disk.rs"]
+status = "redesigned"
+notes = "N7.4d: scsi_disk.h in the kernel beside bsd's copy, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C"
+[[module.fn]]
+lz = "sys/scsi/scsi_disk.rs::scsi_wire"
+native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_disk.rs::_"
+native = []
+kind = "dropped"
+reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_message.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_message.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: scsi_message.h in the kernel beside bsd's copy (siop keeps that one until the flip), unchanged: constants and const fns"
+
+[[module]]
 rust = "sys/kernel/dev/sensors.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sensors.rs", "sys/sys/sensors.rs", "sys/kern/kern_sysctl.rs"]
