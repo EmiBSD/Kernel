@@ -44,6 +44,32 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+
+/*
+ * Copyright (c) 2003-2004 Opsycon AB  (www.opsycon.se / www.opsycon.com)
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
+ * OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -52,7 +78,9 @@
 //! table.
 //!
 //! Upstream: sys/dev/pci/pcivar.h @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/include/pci_machdep.h @ 3ce1f3f79392
 //! LZ: sys/dev/pci/pcivar.rs@e8249449d905
+//! LZ: sys/arch/arm64/include/pci_machdep.rs@e8249449d905
 //!
 //! The functions it declares live where the C defines them: `pci.rs` (`pci_probe_device`,
 //! `pci_get_capability`, `pci_find_device`, ...), `pci_map.rs` (`pci_mapreg_*`),
@@ -64,6 +92,12 @@
 //!   functions of the `cfdata` row; a missing locator reads as its wildcard.
 //! - amd64's host bridge makes no extents until its `pci_init_extents` is written (N10): the
 //!   extent members are `None` there and every C test of them takes the NULL branch.
+//! - The interrupt half is arm64's only: [`PciChipset::intr_establish`],
+//!   [`PciChipset::intr_disestablish`] and [`PciEstablished`] are `cfg(target_arch =
+//!   "aarch64")` and wrap arm64's [`IntrHandle`], so U96's "one boundary for both machines"
+//!   holds for the configuration space, the tags, the interrupt mapping and the BAR
+//!   translation, not yet for an established interrupt. amd64 gets that half, with a
+//!   machine-independent cookie in place of arm64's handle, at N10 (decision 44).
 //!
 //! ## Redesign
 //! - N7.5a: the C's `pci_chipset_tag_t` (arm64's `struct machine_pci_chipset *`, two cookies
@@ -73,6 +107,12 @@
 //!   at attach is leaked once and honestly lives for ever. Its two cookies are `&self`. The
 //!   machine-independent values that cross it ([`Pcitag`], [`PciIntr`]) are the same type on
 //!   both machines (U96: amd64 pays one indirect call where its C calls directly).
+//! - From arm64's `<machine/pci_machdep.h>` (LZ's `arch/arm64/include/pci_machdep.rs`):
+//!   `struct machine_pci_chipset` is [`PciChipset`] and `pci_chipset_tag_t` [`PciChipsetRef`];
+//!   `pcitag_t` (a bare `u64`) is the newtype [`Pcitag`], `PCITAG_NODE` its [`Pcitag::node`];
+//!   the interrupt types `PCI_NONE`, `PCI_INTX`, `PCI_MSI` and `PCI_MSIX` are
+//!   [`PciIntrKind`]. `PCITAG_OFFSET` and the declarations of `arch/arm64/dev/pci_machdep.c`
+//!   come with their users (pciecam, N7.5b).
 //! - `pci_intr_handle_t` is [`PciIntr`], by value, and carries the function's DMA tag
 //!   (`ih_dmat`), which a host bridge's MSI establish needs for the doorbell. The cookie
 //!   `pci_intr_establish` returns (`void *`) is [`PciEstablished`]: not `Clone`, consumed by
@@ -253,8 +293,9 @@ pub enum PciSpace {
 /// `pci_chipset_tag_t`: a host bridge's configuration access, interrupt routing and address
 /// translation (arm64's `struct machine_pci_chipset`). Object safe; one per host bridge.
 pub trait PciChipset: Sync + 'static {
-    /// `pci_attach_hook(parent, self, pba)`.
-    fn attach_hook(&self, parent: &DevRef, bus: &DevRef, pba: &PciBusArgs);
+    /// `pci_attach_hook(parent, self, pba)`, called by every bus's attach (`parent` is
+    /// `None` only for a bus attached at the root, as a host test's).
+    fn attach_hook(&self, parent: Option<&DevRef>, bus: &DevRef, pba: &PciBusArgs);
     /// `pci_bus_maxdevs(pc, busno)`.
     fn bus_maxdevs(&self, bus: u32) -> u32;
     /// `pci_make_tag(pc, bus, device, function)`.
@@ -518,6 +559,8 @@ pub(crate) struct FakeFunc {
     pub(crate) regs: [u32; 1024],
     /// For each BAR: (size in bytes, type bits).
     pub(crate) bars: [(u64, u32); 6],
+    /// The VPD's words, read through a VPD capability's address and data registers.
+    pub(crate) vpd: std::vec::Vec<u32>,
 }
 
 #[cfg(test)]
@@ -526,6 +569,7 @@ impl Default for FakeFunc {
         Self {
             regs: [0; 1024],
             bars: [(0, 0); 6],
+            vpd: std::vec::Vec::new(),
         }
     }
 }
@@ -634,7 +678,7 @@ impl FakeChipset {
 
 #[cfg(test)]
 impl PciChipset for FakeChipset {
-    fn attach_hook(&self, _parent: &DevRef, _bus: &DevRef, _pba: &PciBusArgs) {
+    fn attach_hook(&self, _parent: Option<&DevRef>, _bus: &DevRef, _pba: &PciBusArgs) {
         self.hooks
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
@@ -677,6 +721,21 @@ impl PciChipset for FakeChipset {
                 } else {
                     (data & mask as u32 & !0xf) | ty
                 };
+            }
+            // A VPD read request (the capability's address register, the flag clear):
+            // the word lands in the data register and the flag is set at once.
+            None if r >= 0x10
+                && f.regs[r] & 0xff == crate::dev::pci::pcireg::PCI_CAP_VPD as u32
+                && data & crate::dev::pci::pcireg::PCI_VPD_OPFLAG == 0 =>
+            {
+                let addr = (data >> 16) & crate::dev::pci::pcireg::PCI_VPD_ADDRESS_MASK;
+                let word = f
+                    .vpd
+                    .get((addr / 4) as usize)
+                    .copied()
+                    .unwrap_or(0xffff_ffff);
+                f.regs[r] = data | crate::dev::pci::pcireg::PCI_VPD_OPFLAG;
+                f.regs[r + 1] = word;
             }
             None => f.regs[r] = data,
         }

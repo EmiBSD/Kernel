@@ -466,7 +466,8 @@ mod tests {
                 0x2000,
                 PCI_MAPREG_TYPE_MEM | PCI_MAPREG_MEM_TYPE_64BIT,
                 0,
-            );
+            )
+            .bar(3, 0x20, PCI_MAPREG_TYPE_IO, 0);
         let pc = fake.leak();
         let pa = args(pc, 3);
         assert_eq!(
@@ -513,8 +514,17 @@ mod tests {
             pc.reg(0, 4, 0, 0x4),
             Some(PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE)
         );
-        // The I/O extent is still missing.
-        assert!(pci_mapreg_assign(&pa, 0x10, PCI_MAPREG_TYPE_IO).is_err());
+        // An I/O BAR left at 0 with no I/O extent: disabled, as the C's invalid BAR, and
+        // the command register keeps I/O decoding off.
+        assert_eq!(
+            pci_mapreg_assign(&pa, 0x1c, PCI_MAPREG_TYPE_IO),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(pc.reg(0, 4, 0, 0x1c), Some(PCI_MAPREG_TYPE_IO));
+        assert_eq!(
+            pc.reg(0, 4, 0, 0x4),
+            Some(PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE)
+        );
         drop(pa);
     }
 }

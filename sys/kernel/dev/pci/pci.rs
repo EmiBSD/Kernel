@@ -44,13 +44,31 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+
+/*
+ * Copyright (c) 2019 Mark Kettenis <kettenis@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
 //! PCI bus autoconfiguration: `dev/pci/pci.c`.
 //!
 //! Upstream: sys/dev/pci/pci.c @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/dev/pci_machdep.c @ 3ce1f3f79392
 //! LZ: sys/dev/pci/pci.rs@e8249449d905
+//! LZ: sys/arch/arm64/dev/pci_machdep.rs@e8249449d905
 //!
 //! `pci* at pciecam0` (or below a bridge) attaches with a [`PciBusArgs`]; `pciattach` walks
 //! the bus three times with [`pci_enumerate_bus`]: to reserve the resources the firmware
@@ -80,6 +98,12 @@
 //! - `pci_vpd_read` reads `data.len()` registers (the C's `count`).
 //! - `__HAVE_PCI_MSIX` is defined on both architectures, so the MSI-X versions of the table
 //!   functions are the ones written.
+//! - The MSI-X table's map is arm64's: `pci_msix_table_map` (from `arch/arm64/dev/
+//!   pci_machdep.c`, the function that file contributes here) maps through
+//!   `km::map_device`, which only aarch64 has, and each map takes device-window space that is
+//!   never given back (the kernel's `km::unmap_device`, LZ's vmmap deviation). amd64's
+//!   (`arch/amd64/pci/pci_machdep.c`) comes at N10 (decision 44), with its interrupt half
+//!   (`pcivar`'s Deviations).
 //!
 //! ## Redesign
 //! - N7.5a: written in the kernel beside `bsd`'s (which the image uses until N7.5d), over
@@ -95,8 +119,14 @@
 //!   the list during a child's attach (a lookup by `pd_dev` could not match before the C
 //!   sets it either), and the walk then never holds the lock across a driver's attach.
 //! - `pd_dev` is the child's counted handle (erased: the record must be `Unpin` to change
-//!   in its `MBox`), `pd_msix_table` an owned `MArray`
-//!   dropped with the record (`pci_free_msix_table`); `pci_vga_pci` and `pci_vga_tag` are
+//!   in its `MBox`). That makes a cycle: the bus holds its softc, the softc its records,
+//!   a record the child, and the child its parent, the bus. Only [`pci_detach_devices`]
+//!   breaks it, by detaching each child and freeing its record; this is safe because a PCI
+//!   bus is never freed before that detach (autoconf detaches the children of a node before
+//!   the node, and a host bridge has no detach), so the cycle only keeps alive what the
+//!   device tree keeps alive anyway. `pd_msix_table` an owned `MArray`
+//!   dropped with the record (`pci_free_msix_table`, and LZ's `msix_table` view of the raw
+//!   array); `pci_vga_pci` and `pci_vga_tag` are
 //!   one `Mutexed` pair, the bus held by its handle (nothing reads them here, as in `bsd`).
 //! - The `cfattach`/`cfdriver` pair is [`PciDriver`] (`DriverOps`); `pciprint` and
 //!   `pcisubmatch` take the typed arguments back with `PciArgs::of_aux`.
@@ -284,10 +314,21 @@ impl PciSoftc {
 
     /// `LIST_FOREACH(pd, &sc->sc_devs, pd_next) f(pd)`, under the lock.
     fn for_each(&self, mut f: impl FnMut(&mut PciDev)) {
+        self.for_each_until(|pd| {
+            f(pd);
+            false
+        });
+    }
+
+    /// `LIST_FOREACH(pd, &sc->sc_devs, pd_next) { if (f(pd)) break; }`, under the lock: the
+    /// walk stops at the first record `f` answers `true` for.
+    fn for_each_until(&self, mut f: impl FnMut(&mut PciDev) -> bool) {
         let mut head = self.devs.write();
         let mut cur = head.as_deref_mut();
         while let Some(pd) = cur {
-            f(pd);
+            if f(pd) {
+                return;
+            }
             cur = pd.next.as_deref_mut();
         }
     }
@@ -374,9 +415,7 @@ pub fn pcimatch(m: &Match, pba: &PciBusArgs) -> i32 {
 pub fn pciattach(parent: Option<&DevRef>, dev: &DevRef, pba: &PciBusArgs) {
     let sc = softc(dev);
 
-    if let Some(parent) = parent {
-        pba.pc.attach_hook(parent, dev, pba);
-    }
+    pba.pc.attach_hook(parent, dev, pba);
 
     printf(format_args!("\n"));
 
@@ -1279,17 +1318,16 @@ pub fn pci_disable_legacy_vga(dev: &DevRef) {
         return;
     };
     let pci = softc(parent);
-    let mut done = false;
-    pci.for_each(|pd| {
+    pci.for_each_until(|pd| {
         let is_dev = pd
             .pd_dev
             .as_ref()
             .and_then(|d| d.downcast_ref::<Device>())
             .is_some_and(|d| core::ptr::eq(d, &*dev));
-        if !done && is_dev {
+        if is_dev {
             pd.pd_vga_decode = 0;
-            done = true;
         }
+        is_dev
     });
 }
 
@@ -1451,7 +1489,8 @@ pub fn pci_resume_msix(pc: &dyn PciChipset, tag: Pcitag, mc: Pcireg, pd: &PciDev
         memh.write_at::<u32>(pci_msix_ma(i), v.mv_ma);
         memh.write_at::<u32>(pci_msix_mau32(i), v.mv_mau32);
         memh.write_at::<u32>(pci_msix_md(i), v.mv_md);
-        // bus_space_barrier(BUS_SPACE_BARRIER_WRITE): arm64's is `dsb sy`.
+        // bus_space_barrier(BUS_SPACE_BARRIER_WRITE): arm64's is `dsb sy`. Later work: a
+        // write barrier of `Mmio` itself, so the map's owner orders its own writes.
         hal::cpu::start::barrier();
         memh.write_at::<u32>(pci_msix_vc(i), v.mv_vc);
         hal::cpu::start::barrier();
@@ -1474,6 +1513,15 @@ pub fn pci_intr_msix_count(pa: &PciArgs) -> i32 {
 
     pci_msix_mc_tblsz(reg) as i32 + 1
 }
+/// Host tests: `pci_vga_pci` and `pci_vga_tag` forgotten, as `setup_real_memory`'s resets
+/// do: an earlier test's bus handle is never dropped (its memory may be another test's
+/// since), only let go.
+#[cfg(test)]
+pub(crate) fn pci_vga_test_reset() {
+    let mut v = PCI_VGA.lock();
+    core::mem::forget(v.pci.take());
+    v.tag = None;
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1486,6 +1534,8 @@ mod tests {
 
     use std::sync::Mutex as StdMutex;
     use std::vec::Vec;
+
+    use sysdefs::base::types::Paddr;
 
     use super::*;
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
@@ -1807,40 +1857,93 @@ mod tests {
         drop(ex);
     }
 
-    // Suspend saves the BARs, command, BHLC, interrupt and MSI registers of a type 0
-    // function; resume writes them back (the status half of the command register kept).
+    /// Two pages of host memory, page aligned, as a device's frames (as `km`'s and plrtc's
+    /// tests do).
+    fn device_frames() -> Paddr {
+        #[repr(C, align(4096))]
+        struct DevPages([u8; 8192]);
+        let p = std::boxed::Box::into_raw(std::boxed::Box::new(DevPages([0; 8192])));
+        Paddr::new(p.expose_provenance())
+    }
+
+    // Suspend saves the BARs, command, BHLC, interrupt, MSI and MSI-X registers of a type 0
+    // function, the MSI-X table through the host's translation of its BAR; resume writes
+    // them back (the status half of the command register kept, the MSI-X message control
+    // last).
     #[test]
     fn suspend_and_resume_keep_the_registers() {
+        let _mem = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        let frames = device_frames();
         let mut fake = with_caps();
         fake.add(0, 2, 0, pci_id_code(0x1af4, 0x1000), 0x0200_0000)
             .bar(0, 0x1000, PCI_MAPREG_TYPE_MEM, 0xfebd_1000);
+        // The host's memory window: bus 0xfebd_0000 is the frames' first page.
+        fake.ranges
+            .push((PciSpace::Mem, 0xfebd_0000, frames.as_usize() as u64, 0x2000));
         let pc = fake.leak();
         let f = (0, 2, 0);
-        // MSI last in the list: no MSI-X table to map.
-        set(
-            pc,
-            f,
-            0x50,
-            PCI_MSI_MC_MSIE | PCI_MSI_MC_C64 | PCI_CAP_MSI as u32,
-        );
+        let msi = PCI_MSI_MC_MSIE | PCI_MSI_MC_C64 | 0x6000 | PCI_CAP_MSI as u32;
+        set(pc, f, 0x50, msi);
+        // MSI-X after MSI: eight vectors, enabled, the table at 0x100 in BAR 0.
+        let msix = PCI_MSIX_MC_MSIXE | (7 << PCI_MSIX_MC_TBLSZ_SHIFT) | PCI_CAP_MSIX as u32;
+        set(pc, f, 0x60, msix);
+        set(pc, f, 0x60 + PCI_MSIX_TABLE, 0x100);
         set(pc, f, 0x4, PCI_STATUS_CAPLIST_SUPPORT | 0x7);
         set(pc, f, PCI_BHLC_REG, 0x0000_4010);
         set(pc, f, PCI_INTERRUPT_REG, 0x0000_012b);
         set(pc, f, 0x50 + PCI_MSI_MA, 0x0802_0040);
         set(pc, f, 0x50 + PCI_MSI_MAU32, 0x1);
         set(pc, f, 0x50 + PCI_MSI_MD64, 0x41);
+        // The table as the device holds it, through a mapping of the test's own.
+        let Ok(table) = km::map_device::<Untyped>(
+            Paddr::new(frames.as_usize() + 0x1100),
+            8 * 16,
+            DevCache::Device,
+        ) else {
+            panic!("the table's frames");
+        };
+        for i in 0..8 {
+            table.write_at::<u32>(pci_msix_ma(i), 0x0802_0040);
+            table.write_at::<u32>(pci_msix_mau32(i), 0);
+            table.write_at::<u32>(pci_msix_md(i), 0x40 + i as u32);
+            table.write_at::<u32>(pci_msix_vc(i), (i & 1) as u32);
+        }
         let dev = bus(pc, 0, None, 0);
         let sc = softc(&dev);
         let tag = pc.make_tag(0, 2, 0);
         sc.push(pci_dev_record(pc, tag, 0, 0x0200_0000));
 
         pci_suspend(sc);
+        sc.for_each(|pd| {
+            assert_eq!(pd.pd_msix_mc, msix);
+            let Some(saved) = pd.pd_msix_table.as_ref() else {
+                panic!("no MSI-X save area");
+            };
+            assert_eq!(saved.len(), 8);
+            assert_eq!(saved[3].mv_ma, 0x0802_0040);
+            assert_eq!(saved[3].mv_md, 0x43);
+            assert_eq!(saved[3].mv_vc, 1);
+            assert_eq!(saved[6].mv_vc, 0);
+        });
+        // What a power cycle loses.
         for r in [0x10, PCI_BHLC_REG, PCI_INTERRUPT_REG, 0x54, 0x58, 0x5c] {
             set(pc, f, r, 0);
         }
         set(pc, f, 0x4, 0xffff_0000 | PCI_STATUS_CAPLIST_SUPPORT);
-        // The enable bit lost; C64 is read-only, and resume reads it to pick the layout.
-        set(pc, f, 0x50, PCI_MSI_MC_C64 | PCI_CAP_MSI as u32);
+        // The enable bits lost; C64 is read-only, and resume reads it to pick the layout.
+        set(pc, f, 0x50, PCI_MSI_MC_C64 | 0x6000 | PCI_CAP_MSI as u32);
+        set(
+            pc,
+            f,
+            0x60,
+            (7 << PCI_MSIX_MC_TBLSZ_SHIFT) | PCI_CAP_MSIX as u32,
+        );
+        for i in 0..8 {
+            for off in [pci_msix_ma(i), pci_msix_md(i), pci_msix_vc(i)] {
+                table.write_at::<u32>(off, 0);
+            }
+        }
         pci_resume(sc);
 
         assert_eq!(pc.reg(0, 2, 0, 0x10), Some(0xfebd_1000));
@@ -1850,10 +1953,14 @@ mod tests {
         assert_eq!(pc.reg(0, 2, 0, 0x54), Some(0x0802_0040));
         assert_eq!(pc.reg(0, 2, 0, 0x58), Some(0x1));
         assert_eq!(pc.reg(0, 2, 0, 0x5c), Some(0x41));
-        assert_eq!(
-            pc.reg(0, 2, 0, 0x50),
-            Some(PCI_MSI_MC_MSIE | PCI_MSI_MC_C64 | PCI_CAP_MSI as u32)
-        );
+        assert_eq!(pc.reg(0, 2, 0, 0x50), Some(msi));
+        assert_eq!(pc.reg(0, 2, 0, 0x60), Some(msix));
+        for i in 0..8 {
+            assert_eq!(table.read_at::<u32>(pci_msix_ma(i)), 0x0802_0040);
+            assert_eq!(table.read_at::<u32>(pci_msix_md(i)), 0x40 + i as u32);
+            assert_eq!(table.read_at::<u32>(pci_msix_vc(i)), (i & 1) as u32);
+        }
+        km::unmap_device(table);
 
         // Detach frees the records.
         assert_eq!(pci_detach_devices(&dev, 0), Ok(()));
@@ -1875,6 +1982,29 @@ mod tests {
         assert_eq!(pci_vpd_read(pc, tag, 0, &mut data), Err(Errno::ENXIO));
     }
 
+    // A VPD read: each word's address written with the flag clear, the flag polled, the data
+    // register read, the address advanced a word at a time.
+    #[test]
+    fn vpd_words_are_read_in_order() {
+        testutil::install();
+        let mut fake = FakeChipset::new();
+        let f = fake.add(0, 5, 0, pci_id_code(0x8086, 0x10d3), 0x0200_0000);
+        f.regs[1] = PCI_STATUS_CAPLIST_SUPPORT;
+        f.regs[(PCI_CAPLISTPTR_REG / 4) as usize] = 0x48;
+        f.regs[0x48 / 4] = PCI_CAP_VPD as u32;
+        f.vpd = (0..8).map(|w| 0x1000_0000 + w).collect();
+        let pc = fake.leak();
+        let tag = pc.make_tag(0, 5, 0);
+        let mut data = [0u32; 3];
+        assert_eq!(pci_vpd_read(pc, tag, 8, &mut data), Ok(()));
+        assert_eq!(data, [0x1000_0002, 0x1000_0003, 0x1000_0004]);
+        // The last request's address is in the register, the capability's low half kept.
+        assert_eq!(
+            pc.reg(0, 5, 0, 0x48),
+            Some(PCI_VPD_OPFLAG | pci_vpd_address(16) | PCI_CAP_VPD as u32)
+        );
+    }
+
     // pcimatch: the bus name, the bus locator's wildcard, the sanity bound.
     #[test]
     fn a_bus_matches_its_arguments() {
@@ -1888,6 +2018,99 @@ mod tests {
         pba.busname = b"cardbus";
         assert_eq!(pcimatch(&m, &pba), 0);
         assert_eq!(PCI.probe(None, &m, &Aux::Legacy(0)), 0);
+    }
+
+    /// A PCI driver of the tests: takes the functions of `vendor`.
+    struct Leaf {
+        vendor: u32,
+    }
+
+    static LEAF_UNITS: UnitTable = UnitTable::new();
+
+    impl DriverOps for Leaf {
+        fn name(&self) -> &'static [u8] {
+            b"tpcid"
+        }
+        fn class(&self) -> Devclass {
+            DV_DULL
+        }
+        fn mode(&self) -> i32 {
+            0
+        }
+        fn units(&self) -> &'static UnitTable {
+            &LEAF_UNITS
+        }
+        fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
+            let Some(sc) = MArc::new(M_DEVBUF, M_NOWAIT, ()) else {
+                panic!("softc");
+            };
+            MArc::erase(sc)
+        }
+        fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
+            PciArgs::of_aux(aux).map_or(0, |pa| i32::from(pci_vendor(pa.id) == self.vendor))
+        }
+        fn attach(&self, _parent: Option<&DevRef>, _dev: &DevRef, _aux: &Aux<'_>) {
+            printf(format_args!("\n"));
+        }
+    }
+
+    static LEAF: Leaf = Leaf { vendor: 0x1af4 };
+
+    // pciattach at the root of a test machine: the host's hook called (no parent), a
+    // function no driver takes printed as the C prints it (the line smoke-boot expects, byte
+    // for byte) and recorded without a child, a function a driver takes recorded with it.
+    #[test]
+    fn attach_probes_offers_and_records_every_function() {
+        use crate::dev::autoconf::config_rootfound;
+        use crate::dev::autoconf::tests::{add_row, row_loc, setup_root};
+        use crate::dev::device::FSTATE_STAR;
+
+        let _mem = setup_root(&PCI);
+        pci_vga_test_reset();
+        add_row(row_loc(&LEAF, &[0], &[-1, -1], 0, FSTATE_STAR, 0));
+
+        let mut fake = FakeChipset::new();
+        fake.add(0, 0, 0, pci_id_code(0x1b36, 0x0008), 0x0600_0000);
+        fake.add(0, 1, 0, pci_id_code(0x1af4, 0x1000), 0x0200_0000);
+        let pc = fake.leak();
+        let pba = fake_bus(pc);
+        let line = "vendor 0x1b36 product 0x0008 (class bridge subclass host, rev 0x00) at \
+                    pci0 dev 0 function 0 not configured\n";
+        let before = testutil::printf_count(line);
+        let child_line = "tpcid0 at pci0 dev 1 function 0 ";
+        let child_before = testutil::printf_count(child_line);
+
+        let Some(dev) = config_rootfound(b"pci", &Aux::Typed(&pba)) else {
+            panic!("pci0");
+        };
+        assert_eq!(dev.xname(), "pci0");
+        assert_eq!(pc.hooks.load(Ordering::Relaxed), 1);
+        assert_eq!(testutil::printf_count(line), before + 1);
+        assert_eq!(testutil::printf_count(child_line), child_before + 1);
+
+        // Both functions recorded (the latest first, as LIST_INSERT_HEAD): the host bridge
+        // without a child, the virtio function with tpcid0.
+        let mut seen = Vec::new();
+        softc(&dev).for_each(|pd| {
+            let child = pd
+                .pd_dev
+                .as_ref()
+                .and_then(|d| d.downcast_ref::<Device>())
+                .map(|d| std::string::String::from(d.xname()));
+            seen.push((pd.pd_tag, child));
+        });
+        assert_eq!(
+            seen,
+            [
+                (
+                    pc.make_tag(0, 1, 0),
+                    Some(std::string::String::from("tpcid0"))
+                ),
+                (pc.make_tag(0, 0, 0), None),
+            ]
+        );
+        // No VGA function: no bus recorded as the active one's.
+        assert!(PCI_VGA.lock().pci.is_none());
     }
 }
 /* </TESTS> */

@@ -4157,8 +4157,43 @@ notes = "M7b: struct msix_vector, struct pci_dev (repr(C) of Cells, malloc'd, Pc
 [[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
 crate = "kernel"
-lz = ["sys/dev/pci/pci.rs"]
+lz = ["sys/dev/pci/pci.rs", "sys/arch/arm64/dev/pci_machdep.rs"]
 status = "redesigned"
+[[module.fn]]
+lz = "sys/dev/pci/pci.rs::PCI_CA"
+native = ["PCI", "PciDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pci/pci.rs::PCI_CD"
+native = ["PCI", "PCI_UNITS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pci/pci.rs::PCI_VGA_PCI"
+native = ["PCI_VGA"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pci/pci.rs::PCI_VGA_TAG"
+native = ["PCI_VGA"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pci/pci.rs::PREFETCHABLE"
+native = []
+kind = "dropped"
+reason = "BUS_SPACE_MAP_PREFETCHABLE read out of pci_mapreg_info's flags; the kernel's pci_mapreg_info answers the BAR's prefetchable bit as a bool, which pci_reserve_resources reads directly"
+[[module.fn]]
+lz = "sys/dev/pci/pci.rs::msix_table"
+native = []
+kind = "dropped"
+reason = "a slice view of the raw pd_msix_table array; the record's pd_msix_table is an owned MArray, iterated directly by pci_suspend_msix and pci_resume_msix"
+[[module.fn]]
+lz = "sys/dev/pci/pci.rs::pci_free_msix_table"
+native = []
+kind = "dropped"
+reason = "the free of the saved MSI-X table is the drop of the record's MArray, when pci_detach_devices frees the record"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/pci_machdep.rs::pci_msix_table_unmap"
+native = ["pci_suspend_msix", "pci_resume_msix"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/pci/pci_map.rs"
@@ -4331,8 +4366,44 @@ status = "inherited"
 [[module]]
 rust = "sys/kernel/dev/pci/pcivar.rs"
 crate = "kernel"
-lz = ["sys/dev/pci/pcivar.rs"]
+lz = ["sys/dev/pci/pcivar.rs", "sys/arch/arm64/include/pci_machdep.rs"]
 status = "redesigned"
+[[module.fn]]
+lz = "sys/dev/pci/pcivar.rs::PciSoftc"
+native = ["sys/kernel/dev/pci/pci.rs::PciSoftc"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::MachinePciChipset"
+native = ["PciChipset"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::PciChipsetTag"
+native = ["PciChipsetRef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::pcitag_node"
+native = ["Pcitag::node"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::PciIntrHandle"
+native = ["PciIntr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::PCI_NONE"
+native = ["PciIntrKind"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::PCI_INTX"
+native = ["PciIntrKind"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::PCI_MSI"
+native = ["PciIntrKind"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::PCI_MSIX"
+native = ["PciIntrKind"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/pci/pcivar.rs::PcibusAttachArgs"
 native = ["PciBusArgs"]
