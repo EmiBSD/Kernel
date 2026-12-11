@@ -1408,18 +1408,27 @@ mod tests {
     /// The bridge's slot on bus 0.
     const BR: (u32, u32, u32) = (0, 1, 0);
 
-    /// The test machine: pci0 at the root, ppb at pci0, pci at ppb, the leaf at that pci;
-    /// the memory, then the extents' lock (pci's order).
+    /// The test machine: pci0 at the root, ppb at pci0 or at a pci behind a ppb, pci at ppb,
+    /// the leaf at a pci behind a ppb; the memory, then the extents' lock (pci's order).
     fn machine() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
         let mem = setup_root(&PCI);
         let ex = EXTENT_TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         pci_vga_test_reset();
-        add_row(row_loc(&PPB, &[0], &[-1, -1], 0, FSTATE_STAR, 0));
+        add_row(row_loc(&PPB, &[0, 2], &[-1, -1], 0, FSTATE_STAR, 0));
         add_row(row_loc(&PCI, &[1], &[-1], 0, FSTATE_STAR, 0));
         add_row(row_loc(&LEAF, &[2], &[-1, -1], 0, FSTATE_STAR, 0));
         (mem, ex)
+    }
+
+    /// Sets registers of the function `f` of `fake` before it is leaked.
+    fn set_regs(fake: &mut FakeChipset, f: (u32, u32, u32), regs: &[(i32, u32)]) {
+        let funcs = fake.funcs.get_mut().unwrap();
+        let func = funcs.entry(f).or_default();
+        for &(reg, v) in regs {
+            func.regs[(reg / 4) as usize] = v;
+        }
     }
 
     /// A host with the bridge at 0:1:0, its registers as `regs` (word, value) set them.
@@ -1980,6 +1989,55 @@ mod tests {
         assert_eq!(MArc::count(&sc), held - 4);
         assert!(rec.insert_task.work().is_none() && rec.remove_task.work().is_none());
         assert_eq!(MArc::count(&rec), rec_held);
+    }
+
+    // The production path of a detach (N7.5c review, S5): ppb1 behind ppb0's slot, both with
+    // a slot. The card leaves ppb0's slot: ppb0's remove task, on systq, detaches the bus
+    // behind it and so ppb1, whose ppbdetach runs on systq's own thread and waits for systq
+    // there (the barrier counts its caller: no deadlock), then ppb1's softc goes.
+    #[test]
+    fn a_hot_unplug_detaches_the_bridge_behind_on_systq() {
+        let _g = machine();
+        let _q = SYSTQ_HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        taskq_init_once();
+        let mut fake = slot_fake(0);
+        set_regs(&mut fake, BR, &[(PPB_REG_BUSINFO, 0x0002_0100)]);
+        let f = fake.add(1, 0, 0, BRIDGE_ID, BRIDGE_CLASS).hdrtype(1);
+        for (reg, v) in [
+            (PPB_REG_BUSINFO, 0x0002_0201),
+            (PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT),
+            (PCI_CAPLISTPTR_REG, PCIE_OFF as u32),
+            (PCIE_OFF, PCI_PCIE_XCAP_SI | PCI_CAP_PCIEXPRESS as u32),
+        ] {
+            f.regs[(reg / 4) as usize] = v;
+        }
+        let pc = fake.leak();
+        let (_pci0, dev, sc) = attach(&fake_bus(pc));
+        let Some(dev1) = device_lookup(&PPB_UNITS, 1) else {
+            panic!("ppb1");
+        };
+        assert_eq!(dev1.xname(), "ppb1");
+        let Some(sc1) = dev1.softc().clone().downcast_arc::<Ppb>() else {
+            panic!("ppb1's softc");
+        };
+        drop(dev1);
+        assert!(sc1.slot.get().is_some());
+        assert_eq!(child(&sc1).xname(), "pci2");
+
+        // The card behind ppb0 leaves.
+        set(pc, BR, PCIE_OFF + PCI_PCIE_SLCSR, PCI_PCIE_SLCSR_PDC);
+        assert_eq!(ppb_slot_event(slot(&sc)), 1);
+        // Polled, not a barrier: ppb1's own barrier, taken on systq's thread, counts that
+        // thread, so a barrier from here that overlaps it returns with it, before ppb1's
+        // detach is done (the C's barriers leave together).
+        wait_until("ppb1's detach", || sc1.psc().is_none());
+        assert!(device_lookup(&PPB_UNITS, 1).is_none());
+        assert!(slot(&sc1).insert_task.work().is_none());
+        assert!(sc1.rescan_task.work().is_none());
+        // Its softc goes once the device does: only this handle is left.
+        wait_until("ppb1's softc", || MArc::count(&sc1) == 1);
+
+        assert_eq!(config_detach(dev, DETACH_FORCE), Ok(()));
     }
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
