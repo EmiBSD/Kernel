@@ -165,7 +165,7 @@ use sysdefs::dev::wscons::io::{
     WSDISPLAY_TYPE_VIOGPU, WSDISPLAYIO_DEPTH_24_32, WSDISPLAYIO_GETPARAM,
     WSDISPLAYIO_GETSUPPORTEDDEPTH, WSDISPLAYIO_GINFO, WSDISPLAYIO_GTYPE, WSDISPLAYIO_GVIDEO,
     WSDISPLAYIO_LINEBYTES, WSDISPLAYIO_SETPARAM, WSDISPLAYIO_SMODE, WSDISPLAYIO_SVIDEO,
-    WsdisplayFbinfo, WsdisplayFont, WsdisplayParam,
+    WsdisplayFbinfo, WsdisplayFont,
 };
 
 use crate::assert::kpanic;
@@ -185,8 +185,9 @@ use crate::dev::rasops::rasops::{
     rasops_scrollback, rasops_show_screen,
 };
 use crate::dev::wscons::wsdisplay::{
-    NewScreen, WsDisplay, WsDisplayArgs, WsParamFn, WsSwitchCb, WsdisplayCharcell, ws_get_param,
-    ws_set_param, wsdisplay_cnattach, wsemuldisplaydevprint, wsemuldisplaydevsubmatch,
+    NewScreen, WsDisplay, WsDisplayArgs, WsSwitchCb, WsdisplayCharcell, ioctl_ret, ws_get_param,
+    ws_param_ioctl, ws_set_param, wsdisplay_cnattach, wsemuldisplaydevprint,
+    wsemuldisplaydevsubmatch,
 };
 use crate::dev::wscons::wsemul::{WsEmulOps, WsscreenDescr};
 use crate::proc::ProcGlue;
@@ -951,20 +952,6 @@ fn cstr(b: &[u8]) -> &str {
     core::str::from_utf8(&b[..n]).unwrap_or("?")
 }
 
-/// `*(T *)data`: the ioctl's argument, `EINVAL` for a request too short.
-fn ioctl_arg<T: AbiPod>(data: &[u8]) -> Result<T, Errno> {
-    hal::mem::pod::at(data, 0).ok_or(Errno::EINVAL)
-}
-
-/// `*(T *)data = v`: the ioctl's answer, `EINVAL` for a request too short.
-fn ioctl_ret<T: AbiPod>(data: &mut [u8], v: &T) -> Result<(), Errno> {
-    if hal::mem::pod::put(data, 0, v) {
-        Ok(())
-    } else {
-        Err(Errno::EINVAL)
-    }
-}
-
 /// `viogpu_feature_names`: the table `virtio_negotiate_features` is given, empty unless
 /// `VIRTIO_DEBUG`.
 pub fn viogpu_feature_names() -> &'static [VirtioFeatureName] {
@@ -1558,25 +1545,13 @@ impl VirtioChild for ViogpuCore {
     }
 }
 
-/// `ws_get_param` or `ws_set_param` (`f`) on the request's `struct wsdisplay_param`; not the
-/// display's (`Ok(false)`, the C's -1) without a hook.
-fn param(f: Option<WsParamFn>, data: &mut [u8]) -> Result<bool, Errno> {
-    let Some(f) = f else {
-        return Ok(false);
-    };
-    let mut dp: WsdisplayParam = ioctl_arg(data)?;
-    let r = f(&mut dp);
-    ioctl_ret(data, &dp)?;
-    r.map(|()| true)
-}
-
 impl WsDisplay for ViogpuDisplay {
     /// `viogpu_wsioctl`.
     fn ioctl(&self, cmd: u64, data: &mut [u8], _flag: i32) -> Result<bool, Errno> {
         let g = self.0.ri.geometry();
         match cmd {
-            WSDISPLAYIO_GETPARAM => return param(ws_get_param(), data),
-            WSDISPLAYIO_SETPARAM => return param(ws_set_param(), data),
+            WSDISPLAYIO_GETPARAM => return ws_param_ioctl(ws_get_param(), data),
+            WSDISPLAYIO_SETPARAM => return ws_param_ioctl(ws_set_param(), data),
             WSDISPLAYIO_GTYPE => ioctl_ret(data, &WSDISPLAY_TYPE_VIOGPU)?,
             WSDISPLAYIO_GINFO => {
                 let wdf = WsdisplayFbinfo {

@@ -89,7 +89,11 @@
 //!   device window is stolen from `virtual_avail` until uvm takes the range (`hal`'s
 //!   `device_va`, the C's `pmap_bootstrap_bs_map`): a frame buffer larger than the window's
 //!   room (1024x768 at 32 bpp, 3 MiB) is the console from `consinit` on, as in the C
-//!   (N7.9ac0's hazard, BRIEF-N7.9ac section 19).
+//!   (N7.9ac0's hazard, BRIEF-N7.9ac section 19). That path is untested: no smoke boots a
+//!   frame buffer past the window. The smokes' ramfb is 800x600, which EDK2's ramfb driver
+//!   picks itself. arm64's efiboot has no `video` command (the C's has none either), and
+//!   xtask passes ramfb no property, so neither can choose a larger mode. Nor is
+//!   `growkernel` past the window before uvm measured.
 //! - `simplefb_burn_hook` (a function pointer a backlight driver sets; gpiobl is not ported)
 //!   is a [`OnceStatic`], read by gpiokeys through [`simplefb_burn`].
 //! - `simplefb_init` returns the layout ([`RasopsCfg`]) or the unknown format; the C fills
@@ -106,14 +110,13 @@ use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_MASK;
-use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::Paddr;
 use sysdefs::dev::wscons::io::{
     WSDISPLAY_TYPE_EFIFB, WSDISPLAYIO_DEPTH_15, WSDISPLAYIO_DEPTH_16, WSDISPLAYIO_DEPTH_24_24,
     WSDISPLAYIO_DEPTH_24_32, WSDISPLAYIO_DEPTH_30, WSDISPLAYIO_GETPARAM,
     WSDISPLAYIO_GETSUPPORTEDDEPTH, WSDISPLAYIO_GINFO, WSDISPLAYIO_GTYPE, WSDISPLAYIO_GVIDEO,
     WSDISPLAYIO_LINEBYTES, WSDISPLAYIO_SETPARAM, WSDISPLAYIO_SMODE, WSDISPLAYIO_SVIDEO,
-    WsdisplayFbinfo, WsdisplayFont, WsdisplayParam,
+    WsdisplayFbinfo, WsdisplayFont,
 };
 
 use crate::assert::kpanic;
@@ -130,8 +133,9 @@ use crate::dev::rasops::rasops::{
     rasops_list_font, rasops_load_font, rasops_scrollback, rasops_show_screen,
 };
 use crate::dev::wscons::wsdisplay::{
-    NewScreen, WsDisplay, WsDisplayArgs, WsParamFn, WsSwitchCb, WsdisplayCharcell, ws_get_param,
-    ws_set_param, wsdisplay_cnattach, wsemuldisplaydevprint, wsemuldisplaydevsubmatch,
+    NewScreen, WsDisplay, WsDisplayArgs, WsSwitchCb, WsdisplayCharcell, ioctl_ret, ws_get_param,
+    ws_param_ioctl, ws_set_param, wsdisplay_cnattach, wsemuldisplaydevprint,
+    wsemuldisplaydevsubmatch,
 };
 use crate::dev::wscons::wsemul::{WsEmulOps, WsscreenDescr};
 use crate::proc::ProcGlue;
@@ -262,20 +266,6 @@ static SIMPLEFB_UNITS: UnitTable = UnitTable::new();
 fn cstr(b: &[u8]) -> &str {
     let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     core::str::from_utf8(&b[..n]).unwrap_or("?")
-}
-
-/// `*(T *)data`: the ioctl's argument, `EINVAL` for a request too short.
-fn ioctl_arg<T: AbiPod>(data: &[u8]) -> Result<T, Errno> {
-    hal::mem::pod::at(data, 0).ok_or(Errno::EINVAL)
-}
-
-/// `*(T *)data = v`: the ioctl's answer, `EINVAL` for a request too short.
-fn ioctl_ret<T: AbiPod>(data: &mut [u8], v: &T) -> Result<(), Errno> {
-    if hal::mem::pod::put(data, 0, v) {
-        Ok(())
-    } else {
-        Err(Errno::EINVAL)
-    }
 }
 
 /// `simplefb_match` on the node `node` with the registers `reg`: a `simple-framebuffer` node
@@ -447,26 +437,14 @@ pub fn simplefb_activate(dev: &DevRef, act: i32) -> Result<(), Errno> {
     config_activate_children(dev, act)
 }
 
-/// `ws_get_param` or `ws_set_param` (`f`) on the request's `struct wsdisplay_param`; not the
-/// display's (`Ok(false)`, the C's -1) without a hook.
-fn param(f: Option<WsParamFn>, data: &mut [u8]) -> Result<bool, Errno> {
-    let Some(f) = f else {
-        return Ok(false);
-    };
-    let mut dp: WsdisplayParam = ioctl_arg(data)?;
-    let r = f(&mut dp);
-    ioctl_ret(data, &dp)?;
-    r.map(|()| true)
-}
-
 impl WsDisplay for SimplefbDisplay {
     /// `simplefb_wsioctl`.
     fn ioctl(&self, cmd: u64, data: &mut [u8], _flag: i32) -> Result<bool, Errno> {
         let sc = self.0;
         let g = sc.ri.geometry();
         match cmd {
-            WSDISPLAYIO_GETPARAM => return param(ws_get_param(), data),
-            WSDISPLAYIO_SETPARAM => return param(ws_set_param(), data),
+            WSDISPLAYIO_GETPARAM => return ws_param_ioctl(ws_get_param(), data),
+            WSDISPLAYIO_SETPARAM => return ws_param_ioctl(ws_set_param(), data),
             WSDISPLAYIO_GTYPE => ioctl_ret(data, &WSDISPLAY_TYPE_EFIFB)?,
             WSDISPLAYIO_GINFO => {
                 let wdf = WsdisplayFbinfo {

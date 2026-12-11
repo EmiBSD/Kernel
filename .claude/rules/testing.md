@@ -22,7 +22,9 @@ Four tiers. Every change lands with the tier it belongs to.
    the kernel's `wsmux_test_reset` (the mux table; since N7.9b5, `bsd`'s copy gone, called by
    `setup_real_memory` with the kernel's `wsdisplay_test_reset`, `wskbd_test_reset`,
    `wsmouse_test_reset` and `bsd`'s `legacy_test_reset`, `dev::wscons::legacy`: the legacy
-   adapter's offers and unit tables forgotten, the console keyboard's slot and the waiting switches emptied; its console display's slots, `CONS_DESCR` and `CONS_OPS`, are set once for the process and stay, as the kernel's console configurations), `autoconf_test_reset` (`autoconf_attdet`),
+   adapter's offers and unit tables forgotten and the console keyboard's slot emptied; since
+   N7.9ac4 the adapter is the input half alone, the displays being the kernel's),
+   `autoconf_test_reset` (`autoconf_attdet`),
    `pf_osfp_test_reset` (the fingerprint list), `kmemstats_test_reset`, (N7.5b) `hal`'s host
    `device_window_test_reset` (`hal::arch::host`: the host pmap's device window, arm64's
    `vmmap` double of 1,024 pages, its cursor back at the start and its kernel mappings
