@@ -142,10 +142,13 @@
 //! - Cost against the C: the configuration accesses and the extent operations are the C's;
 //!   each call of the attach, the detach, the activation and the tasks takes the state's lock
 //!   once or twice, uncontended; the detach waits for two task-queue barriers and one timeout
-//!   barrier (cold, at hot-unplug). `ppbdetach` runs on `systq` (the upstream bridge's remove
-//!   task, through `pci_detach_devices`), where the barrier counts its caller and cannot wait
-//!   for itself; a detach from another thread would wait for a rescan task blocked in
-//!   `config_attach` behind that very detach, and no such caller exists.
+//!   barrier (cold, at hot-unplug). The kernel's one caller of `ppbdetach` is `systq` (the
+//!   upstream bridge's remove task, through `pci_detach_devices`), where the barrier counts
+//!   its caller and cannot wait for itself. A detach from another thread that may sleep is
+//!   safe while no rescan of the bridge runs (the host tests detach so, from the test
+//!   thread); one that overlapped a rescan task blocked in `config_attach` behind that very
+//!   detach would wait for it for ever. No such caller exists, so nothing asserts the thread
+//!   (the C asserts nothing either).
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
