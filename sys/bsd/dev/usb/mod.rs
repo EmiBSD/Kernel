@@ -66,14 +66,14 @@ pub mod usb_mem;
 #[forbid(unsafe_code)]
 pub mod usb_quirks;
 pub mod usb_subr;
-pub mod usbcdc;
+pub use sysdefs::dev::usb::usbcdc;
 #[forbid(unsafe_code)]
 pub mod usbdevs;
 pub mod usbdi;
 #[forbid(unsafe_code)]
 pub mod usbdi_util;
 pub mod usbdivar;
-pub mod usbhid;
+pub use sysdefs::dev::usb::usbhid;
 #[forbid(unsafe_code)]
 pub mod usbpcap;
 pub mod uwacom;

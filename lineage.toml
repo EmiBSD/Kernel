@@ -5106,7 +5106,7 @@ unsafe_left = [
 rust = "sys/bsd/dev/usb/usb.rs"
 lz = ["sys/dev/usb/usb.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
+adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/dev/usb/usb.rs"]
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
@@ -5126,12 +5126,6 @@ rust = "sys/bsd/dev/usb/usb_subr.rs"
 lz = ["sys/dev/usb/usb_subr.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbcdc.rs"
-lz = ["sys/dev/usb/usbcdc.rs"]
-status = "inherited"
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
@@ -5158,12 +5152,6 @@ rust = "sys/bsd/dev/usb/usbdivar.rs"
 lz = ["sys/dev/usb/usbdivar.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbhid.rs"
-lz = ["sys/dev/usb/usbhid.rs"]
-status = "inherited"
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
@@ -23224,6 +23212,33 @@ kind = "merged"
 lz = "sys/kern/kern_watchdog.rs::WDOG_CTL_CB_ARG"
 native = ["WDOG_CTL"]
 kind = "merged"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/usb/usb.rs"
+lz = ["sys/dev/usb/usb.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod! and the safe UsbPacked marker, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stay in bsd, which implements UsbWire for every UsbPacked type (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_abi"
+native = []
+kind = "dropped"
+reason = "LZ's macro wrote 14 unsafe impl AbiPod; the ioctl structures are declared with sysdefs::abi_pod!, which proves the layout at compile time (0 unsafe)"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/usb/usbcdc.rs"
+lz = ["sys/dev/usb/usbcdc.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.d: <dev/usb/usbcdc.h>, moved unchanged from bsd; its 9 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbcdc"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/usb/usbhid.rs"
+lz = ["sys/dev/usb/usbhid.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.d: <dev/usb/usbhid.h>, moved unchanged from bsd; its 2 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbhid"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/sensors.rs"
