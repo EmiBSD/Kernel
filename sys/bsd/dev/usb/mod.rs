@@ -63,19 +63,16 @@ pub mod ums;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/usb/usb.c
 pub mod usb;
 pub mod usb_mem;
-#[forbid(unsafe_code)]
-pub mod usb_quirks;
+pub use kernel::dev::usb::usb_quirks; // moved into the kernel (N7.10a.d)
 pub mod usb_subr;
-pub use sysdefs::dev::usb::usbcdc;
-#[forbid(unsafe_code)]
-pub mod usbdevs;
+pub use kernel::dev::usb::usbdevs;
+pub use sysdefs::dev::usb::usbcdc; // moved into the kernel (N7.10a.d)
 pub mod usbdi;
 #[forbid(unsafe_code)]
 pub mod usbdi_util;
 pub mod usbdivar;
-pub use sysdefs::dev::usb::usbhid;
-#[forbid(unsafe_code)]
-pub mod usbpcap;
+pub use kernel::dev::usb::usbpcap;
+pub use sysdefs::dev::usb::usbhid; // moved into the kernel (N7.10a.d)
 pub mod uwacom;
 pub mod xhci;
 #[forbid(unsafe_code)]
