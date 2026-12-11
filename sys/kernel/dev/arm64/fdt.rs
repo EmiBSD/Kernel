@@ -110,7 +110,7 @@ use sysdefs::base::types::Paddr;
 use hal::bridges::AlreadyRegistered;
 
 use crate::assert::kpanic;
-use crate::dev::device::{Aux, M_DEVBUF};
+use crate::dev::device::{Aux, Bus, M_DEVBUF};
 use crate::dev::ofw::fdt::{
     OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible, OF_parent,
 };
@@ -257,6 +257,15 @@ impl FdtArgs {
     pub fn legacy(&self) -> &OnceStatic<AnyArc> {
         &self.legacy
     }
+}
+
+/// config(8)'s `fdt` attribute: the bus mainbus and simplebus offer the device tree's nodes
+/// on, for a [`Driver`](crate::dev::device::Driver)'s `type Bus`.
+pub struct Fdt;
+
+impl Bus for Fdt {
+    type Args = FdtArgs;
+    const MISS: &'static str = "not a device-tree node";
 }
 
 /// `malloc(len, type, M_WAITOK)` of `n` cells, every one 0.

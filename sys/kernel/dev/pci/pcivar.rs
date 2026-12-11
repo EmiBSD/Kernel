@@ -146,7 +146,7 @@ use crate::base::prf::Str;
 #[cfg(target_arch = "aarch64")]
 use crate::dev::arm64::intr::IntrHandle;
 use crate::dev::bus_dma::{DmaMap, DmaTag};
-use crate::dev::device::{Aux, ConfigRow, DevRef};
+use crate::dev::device::{Aux, Bus, ConfigRow, DevRef};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin, PciProductId, PciVendorId};
 
@@ -399,6 +399,15 @@ impl PciBusArgs {
     }
 }
 
+/// config(8)'s `pcibus` attribute: the bus a host or a PCI-PCI bridge offers pci(4) on, for
+/// a [`Driver`](crate::dev::device::Driver)'s `type Bus`.
+pub struct Pcibus;
+
+impl Bus for Pcibus {
+    type Args = PciBusArgs;
+    const MISS: &'static str = "not a pci bus's arguments";
+}
+
 /// `struct pci_attach_args`: what pci(4) hands each function's drivers.
 pub struct PciArgs {
     /// `pa_dmat`: the function's DMA tag.
@@ -526,6 +535,15 @@ impl PciArgs {
     pub fn legacy(&self) -> &OnceStatic<AnyArc> {
         &self.legacy
     }
+}
+
+/// config(8)'s `pci` attribute: the bus pci(4) offers each function on, for a
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus`.
+pub struct Pci;
+
+impl Bus for Pci {
+    type Args = PciArgs;
+    const MISS: &'static str = "not a pci function's arguments";
 }
 
 /// `PCI_FLAGS_IO_ENABLED`: I/O space is enabled.
