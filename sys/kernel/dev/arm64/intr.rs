@@ -1034,6 +1034,22 @@ pub fn intr_barrier<G: ProcGlue>(ih: IntrHandle) {
     }
 }
 
+/// [`intr_barrier`] for a caller with no glue (a driver's detach, `DriverOps` not being
+/// generic): the scheduler's barrier through the function `sched_init` published
+/// (`crate::sched::SCHED_BARRIER`; docs/SCAFFOLDING.md). Panics when there is a CPU to wait
+/// for and the scheduler was never initialised, which no driver's detach can see.
+pub fn intr_barrier_unglued(ih: IntrHandle) {
+    let wait = match ih.ic.ops.barrier(ih.ih) {
+        BarrierWait::Nothing => return,
+        BarrierWait::Primary => None,
+        BarrierWait::Cpu(n) => Some(n),
+    };
+    match crate::sched::SCHED_BARRIER.get() {
+        Some(barrier) => barrier(wait),
+        None => kpanic(format_args!("intr_barrier: no scheduler")),
+    }
+}
+
 /// `intr_set_wakeup`.
 pub fn intr_set_wakeup(ih: IntrHandle) {
     ih.ic.ops.set_wakeup(ih.ih);

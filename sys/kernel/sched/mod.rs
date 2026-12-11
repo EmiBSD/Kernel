@@ -711,6 +711,11 @@ static BARRIER_DONE: [AtomicU64; MAXCPUS] = [const { AtomicU64::new(0) }; MAXCPU
 /// The last barrier ticket handed out for each CPU, by CPU number.
 static BARRIER_TICKET: [AtomicU64; MAXCPUS] = [const { AtomicU64::new(0) }; MAXCPUS];
 
+/// `sched_barrier::<G>`, published once by [`sched_init`] for a caller that has no glue
+/// (`intr_barrier_unglued`, ppb(4)'s detach; docs/SCAFFOLDING.md, the `ARPINPUT` shape): set
+/// once, a second glue's ignored.
+pub static SCHED_BARRIER: OnceStatic<fn(Option<usize>)> = OnceStatic::new();
+
 /// `schedcpu`'s and `update_loadavg`'s timeouts, set by [`scheduler_start`].
 static SCHEDCPU_TO: Timeout = Timeout::unset();
 /// `update_loadavg`'s timeout.
@@ -792,6 +797,7 @@ fn sched_assert_unlocked() {
 /// before the scheduler is actually started: the boot CPU in `sched_all_cpus`.
 pub fn sched_init<G: ProcGlue>() {
     tables::<G>().all_cpus.add(hal::cpu::cpu_number());
+    let _ = SCHED_BARRIER.set(sched_barrier::<G> as fn(Option<usize>));
 }
 
 /// `sched_init_cpu(ci)`'s scheduler part: CPU `n`'s run queues (empty) made and published;

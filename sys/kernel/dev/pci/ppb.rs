@@ -77,10 +77,15 @@
 //! - An extent the attach cannot make (its name's `malloc` or `extent_create` failing, both
 //!   `M_NOWAIT`) leaves the window without one, where the C passes the NULL extent to
 //!   `extent_free` (LZ's port; row 79).
-//! - `ppbdetach` stops the hot-plug work before the softc goes: the interrupt, then the
-//!   insert and remove tasks deleted and the queue's barrier, then the timeout with its
-//!   barrier, then the rescan task with a second barrier; the C deletes none of them and frees
-//!   the softc under a pending task or timeout (U87; row 77).
+//! - `ppbdetach` stops the hot-plug work before the softc goes: the interrupt disestablished
+//!   and its barrier, then the insert and remove tasks deleted and the queue's barrier, then
+//!   the timeout with its barrier, then the rescan task with a second barrier; the C deletes
+//!   none of them, waits for no running handler, and frees the softc under a pending task or
+//!   timeout (U87; row 77).
+//! - The slot's record ([`PpbSlot`], about 100 bytes) outlives the detach of a bridge whose
+//!   hot-plug interrupt was established, held by its controller, which frees no handler (as
+//!   the C's agintc and ampintc keep their `intrhand`s); it holds nothing else and is never
+//!   queued again.
 //! - `ppbdetach` destroys only the bridge's own windows: a subtractive bridge's I/O or memory
 //!   extent borrowed from its parent (`sc_ioex = pa->pa_ioex`) is left to the parent, where
 //!   the C destroys the parent's extent and frees its name (row 80).
@@ -95,7 +100,7 @@
 //!   typed arguments of `pcivar` ([`PciArgs`], [`PciBusArgs`]) and the host's
 //!   [`PciChipset`]; the `cfattach`/`cfdriver` pair is [`PpbDriver`] (`DriverOps`).
 //! - The softc ([`Ppb`]): `sc_pc` and `sc_tag` set once, first thing in the attach (as the
-//!   C, so an unconfigured bridge still suspends); `sc_cap_off` an atomic the interrupt
+//!   C, so an unconfigured bridge still suspends); `sc_cap_off` an atomic the activation
 //!   reads; the rest (`sc_intrhand` apart) inside one `Rwlocked<PpbState>`, the C's members
 //!   that the attach, the hot-plug tasks, the detach and the activation change, where the C
 //!   has no lock (autoconfiguration and `systq` are serial). `sc_intrhand` is the
@@ -109,13 +114,21 @@
 //! - The extents are counted handles (`ExtentHandle`): the child bus clones them; the detach
 //!   destroys the bridge's own ones (`Extent::destroy`, the C's `extent_destroy`) and drops
 //!   its handles. A borrowed window is marked so in the state.
-//! - The tasks and the timeout are embedded in the softc, as the C's, and armed with
-//!   `Task::set_shared`/`Timeout::set_shared` on the softc's counted handle (docs/IDIOMS.md,
-//!   the callback argument row); the interrupt is `IntrHandler::Shared` on the same handle.
-//!   A handler reaches the pinned task or timeout through `downcast_arc` and
-//!   `hal::ds::pin::project`: one count up and one down per event where the C has none (a
-//!   hot-plug interrupt, a task run: rare, never on a hot path). The detach clears each, so
-//!   the softc's count goes back to the device's.
+//! - The tasks and the timeout are armed with `Task::set_shared`/`Timeout::set_shared` on
+//!   the softc's counted handle (docs/IDIOMS.md, the callback argument row). The rescan task
+//!   and the timeout are embedded in the softc, as the C's; the insert and remove tasks, which
+//!   the interrupt queues, live in the slot's record ([`PpbSlot`]: the bridge's identity, the
+//!   capability's offset and those two tasks), a counted record made by the attach of a port
+//!   with a slot, and the interrupt is `IntrHandler::Shared` on the record, not on the softc
+//!   (N7.5c's review, B1): agintc and ampintc keep a handler's argument for ever, so a
+//!   handler on the softc would keep every detached bridge's softc. A handler reaches the
+//!   pinned task or timeout through `downcast_arc` and `hal::ds::pin::project`: one count up
+//!   and one down per event where the C has none (a hot-plug interrupt, a task run: rare,
+//!   never on a hot path). The detach disestablishes the interrupt and waits for it
+//!   (`intr_barrier`, through `intr_barrier_unglued`: a dispatch running on another CPU may
+//!   call the handler once after the disestablish), then stops and clears the tasks and the
+//!   timeout, so the softc's count goes back to the device's and a record its controller
+//!   keeps holds nothing and queues nothing again.
 //! - Cost against the C: the configuration accesses and the extent operations are the C's;
 //!   each call of the attach, the detach, the activation and the tasks takes the state's lock
 //!   once or twice, uncontended; the detach waits for two task-queue barriers and one timeout
@@ -124,14 +137,15 @@
 //!   for itself; a detach from another thread would wait for a rescan task blocked in
 //!   `config_attach` behind that very detach, and no such caller exists.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::cpu::intr::InIrq;
 #[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::pin::project;
-use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MBox};
 use hal::mem::pool::AnyArc;
+#[cfg(target_arch = "aarch64")]
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Rwlocked;
@@ -143,6 +157,8 @@ use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add, task_del, taskq_barrier};
+#[cfg(target_arch = "aarch64")]
+use crate::dev::arm64::intr::intr_barrier_unglued;
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found};
 use crate::dev::device::{
     Aux, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef,
@@ -302,25 +318,38 @@ impl PpbState {
     }
 }
 
+/// What the hot-plug interrupt holds (its argument): the bridge's identity, the capability's
+/// offset and the two tasks the interrupt queues. An interrupt controller keeps a handler's
+/// argument for ever (agintc and ampintc free no handler record), so the interrupt holds this
+/// record, never the softc: only the record outlives a detach. Its tasks are armed on the
+/// softc's handle and cleared by the detach after the interrupt's barrier, so a record kept
+/// by its controller holds nothing else and no task of it is queued again.
+struct PpbSlot {
+    /// `sc_pc` and `sc_tag`.
+    id: PpbId,
+    /// `sc_cap_off`.
+    cap_off: i32,
+    /// `sc_insert_task`.
+    insert_task: Task,
+    /// `sc_remove_task`.
+    remove_task: Task,
+}
+
 /// `struct ppb_softc` but `sc_dev` (the device node is autoconfiguration's).
 pub struct Ppb {
     /// `sc_pc` and `sc_tag`, once.
     id: OnceStatic<PpbId>,
-    /// `sc_cap_off`: the PCI Express capability's offset (0: none), read by the interrupt.
+    /// `sc_cap_off`: the PCI Express capability's offset (0: none).
     cap_off: AtomicI32,
-    /// Whether the attach set the slot's tasks and timeout (a PCI Express port with a slot).
-    hotplug: AtomicBool,
+    /// The slot's record, set by the attach of a PCI Express port with a slot.
+    slot: OnceStatic<MArc<PpbSlot>>,
     /// `sc_intrhand`: the hot-plug interrupt's cookie.
     #[cfg(target_arch = "aarch64")]
     intrhand: Mutexed<Option<PciEstablished>>,
     /// The members the attach, the tasks, the detach and the activation change.
     st: Rwlocked<PpbState>,
-    /// `sc_insert_task`.
-    insert_task: Task,
     /// `sc_rescan_task`.
     rescan_task: Task,
-    /// `sc_remove_task`.
-    remove_task: Task,
     /// `sc_to`.
     to: Timeout,
 }
@@ -331,13 +360,11 @@ impl Ppb {
         Self {
             id: OnceStatic::new(),
             cap_off: AtomicI32::new(0),
-            hotplug: AtomicBool::new(false),
+            slot: OnceStatic::new(),
             #[cfg(target_arch = "aarch64")]
             intrhand: Mutexed::new(IPL_NONE, None),
             st: Rwlocked::new("ppb", PpbState::new()),
-            insert_task: Task::unset(),
             rescan_task: Task::unset(),
-            remove_task: Task::unset(),
             to: Timeout::unset(),
         }
     }
@@ -513,16 +540,31 @@ pub fn ppbattach(_parent: Option<&DevRef>, dev: &DevRef, pa: &PciArgs) {
         && reg & PCI_PCIE_XCAP_SI != 0
     {
         let me = dev.softc();
-        sc.insert_task.set_shared(ppb_hotplug_insert, me.clone());
+        let Some(slot) = MArc::new(
+            M_DEVBUF,
+            M_WAITOK,
+            PpbSlot {
+                id: PpbId { pc, tag: pa.tag },
+                cap_off: off,
+                insert_task: Task::unset(),
+                remove_task: Task::unset(),
+            },
+        ) else {
+            kpanic(format_args!("{xname}: no malloc(9) for the slot"));
+        };
+        slot.insert_task.set_shared(ppb_hotplug_insert, me.clone());
+        slot.remove_task.set_shared(ppb_hotplug_remove, me.clone());
         sc.rescan_task.set_shared(ppb_hotplug_rescan, me.clone());
-        sc.remove_task.set_shared(ppb_hotplug_remove, me.clone());
         sc.to
             .set_shared(ppb_hotplug_insert_finish, me.clone(), KCLOCK_NONE, 0);
-        sc.hotplug.store(true, Ordering::Relaxed);
+        let arg = MArc::erase(slot.clone());
+        if sc.slot.set(slot).is_err() {
+            kpanic(format_args!("{xname}: attached twice"));
+        }
 
         // (`__i386__` maps INTx only; every other machine tries MSI first.)
         if let Some(ih) = pc.intr_map_msi(pa).or_else(|| pc.intr_map(pa))
-            && ppb_intr_establish(sc, dev, pc, ih)
+            && ppb_intr_establish(sc, dev, pc, ih, arg)
         {
             printf(format_args!(": {}", pc.intr_string(ih)));
 
@@ -590,10 +632,17 @@ pub fn ppbattach(_parent: Option<&DevRef>, dev: &DevRef, pa: &PciArgs) {
 }
 
 /// `pci_intr_establish(pc, ih, IPL_BIO, ppb_intr, sc, self->dv_xname)`, the cookie kept as
-/// `sc_intrhand`; `false` when the controller refused.
+/// `sc_intrhand`; `false` when the controller refused. The handler's argument is the slot's
+/// record (`slot`), not the softc ([`PpbSlot`]).
 #[cfg(target_arch = "aarch64")]
-fn ppb_intr_establish(sc: &Ppb, dev: &DevRef, pc: PciChipsetRef, ih: PciIntr) -> bool {
-    let h = IntrHandler::Shared(ppb_intr, dev.softc().clone());
+fn ppb_intr_establish(
+    sc: &Ppb,
+    dev: &DevRef,
+    pc: PciChipsetRef,
+    ih: PciIntr,
+    slot: AnyArc,
+) -> bool {
+    let h = IntrHandler::Shared(ppb_intr, slot);
     match pc.intr_establish(ih, IPL_BIO, None, h, ppb_intrname(dev)) {
         Some(e) => {
             *sc.intrhand.lock() = Some(e);
@@ -606,7 +655,13 @@ fn ppb_intr_establish(sc: &Ppb, dev: &DevRef, pc: PciChipsetRef, ih: PciIntr) ->
 /// The hot-plug interrupt is arm64's until N10 (see the deviations): none is established,
 /// as when the C's establish fails.
 #[cfg(not(target_arch = "aarch64"))]
-fn ppb_intr_establish(_sc: &Ppb, _dev: &DevRef, _pc: PciChipsetRef, _ih: PciIntr) -> bool {
+fn ppb_intr_establish(
+    _sc: &Ppb,
+    _dev: &DevRef,
+    _pc: PciChipsetRef,
+    _ih: PciIntr,
+    _slot: AnyArc,
+) -> bool {
     false
 }
 
@@ -682,22 +737,25 @@ fn ppb_windows(sc: &Ppb, xname: &str, pa: &PciArgs, interface: u32) {
 pub fn ppbdetach(dev: &DevRef, flags: i32) -> Result<(), Errno> {
     let sc = softc(dev);
 
+    // The interrupt disestablished and waited for (a handler already running on another CPU
+    // returns first), so nothing queues the slot's tasks any more.
     ppb_intr_disestablish(sc);
 
     // The slot's work, stopped and waited for (U87, docs/OPENBSD_BUGS.md row 77): with the
     // interrupt gone only the insert task arms the timeout and only the timeout queues the
     // rescan, so each is stopped after what feeds it.
-    if sc.hotplug.load(Ordering::Relaxed) {
-        let _ = task_del(&SYSTQ, &sc.insert_task);
-        let _ = task_del(&SYSTQ, &sc.remove_task);
+    if let Some(slot) = sc.slot.get() {
+        let _ = task_del(&SYSTQ, &slot.insert_task);
+        let _ = task_del(&SYSTQ, &slot.remove_task);
         taskq_barrier(&SYSTQ);
         let _ = sc.to.del_barrier();
         let _ = task_del(&SYSTQ, &sc.rescan_task);
         taskq_barrier(&SYSTQ);
-        // The softc -> task -> softc cycles broken.
-        sc.insert_task.clear();
+        // The softc -> task -> softc cycles broken; the record a controller keeps holds
+        // nothing of the softc after this.
+        slot.insert_task.clear();
+        slot.remove_task.clear();
         sc.rescan_task.clear();
-        sc.remove_task.clear();
         sc.to.clear();
     }
 
@@ -745,12 +803,16 @@ pub fn ppbdetach(dev: &DevRef, flags: i32) -> Result<(), Errno> {
     rv
 }
 
-/// `pci_intr_disestablish(sc->sc_pc, sc->sc_intrhand)`, when the attach established it.
+/// `pci_intr_disestablish(sc->sc_pc, sc->sc_intrhand)`, when the attach established it,
+/// then `intr_barrier` on its handle: a dispatch already running on another CPU (which the
+/// controllers allow once after the disestablish) has returned when this does.
 #[cfg(target_arch = "aarch64")]
 fn ppb_intr_disestablish(sc: &Ppb) {
     let cookie = sc.intrhand.lock().take();
     if let (Some(id), Some(e)) = (sc.id(), cookie) {
+        let handle = e.handle();
         id.pc.intr_disestablish(e);
+        intr_barrier_unglued(handle);
     }
 }
 
@@ -1111,26 +1173,24 @@ fn ppb_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     if COLD.load(Ordering::Relaxed) {
         return 0;
     }
-    match arg.clone().downcast_arc::<Ppb>() {
-        Some(sc) => ppb_slot_event(&sc),
+    match arg.clone().downcast_arc::<PpbSlot>() {
+        Some(slot) => ppb_slot_event(&slot),
         None => 0,
     }
 }
 
-/// `ppb_intr` past its `cold` test: the slot's status read, the task queued, the change
-/// acknowledged; 1 when it was a presence-detect change.
-fn ppb_slot_event(sc: &MArc<Ppb>) -> i32 {
-    let Some(PpbId { pc, tag }) = sc.id() else {
-        return 0;
-    };
-    let off = sc.cap_off.load(Ordering::Relaxed);
+/// `ppb_intr` past its `cold` test, over the slot's record: the slot's status read, the task
+/// queued, the change acknowledged; 1 when it was a presence-detect change.
+fn ppb_slot_event(slot: &MArc<PpbSlot>) -> i32 {
+    let PpbId { pc, tag } = slot.id;
+    let off = slot.cap_off;
 
     let reg = pc.conf_read(tag, off + PCI_PCIE_SLCSR);
     if reg & PCI_PCIE_SLCSR_PDC != 0 {
         let task = if reg & PCI_PCIE_SLCSR_PDS != 0 {
-            project(sc.as_pin(), |s| &s.insert_task)
+            project(slot.as_pin(), |s| &s.insert_task)
         } else {
-            project(sc.as_pin(), |s| &s.remove_task)
+            project(slot.as_pin(), |s| &s.remove_task)
         };
         let _ = task_add(&SYSTQ, task);
 
@@ -1498,7 +1558,7 @@ mod tests {
         let pins: Vec<_> = bridge.ih.iter().map(|ih| ih.map(|ih| ih.pin)).collect();
         assert_eq!(pins, [Some(1), Some(2), Some(3), Some(4)]);
         // No slot, so no hot-plug work set.
-        assert!(!sc.hotplug.load(Ordering::Relaxed));
+        assert!(sc.slot.get().is_none());
         drop(args);
         drop(psc);
 
@@ -1628,14 +1688,27 @@ mod tests {
     /// The PCI Express capability at 0x40 with a slot (`PCI_PCIE_XCAP_SI`).
     const PCIE_OFF: i32 = 0x40;
 
-    fn slot_host() -> &'static FakeChipset {
+    /// A bridge whose PCI Express port has a slot, its interrupt pin `pin`.
+    fn slot_fake(pin: u32) -> FakeChipset {
         host(&[
             (PPB_REG_BUSINFO, 0x0001_0100),
             (PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT),
             (PCI_CAPLISTPTR_REG, PCIE_OFF as u32),
             (PCIE_OFF, PCI_PCIE_XCAP_SI | PCI_CAP_PCIEXPRESS as u32),
+            (PCI_INTERRUPT_REG, pin << 8),
         ])
-        .leak()
+    }
+
+    fn slot_host() -> &'static FakeChipset {
+        slot_fake(0).leak()
+    }
+
+    /// The slot's record of an attached bridge with a slot.
+    fn slot(sc: &Ppb) -> &MArc<PpbSlot> {
+        match sc.slot.get() {
+            Some(slot) => slot,
+            None => panic!("no slot"),
+        }
     }
 
     /// The wheel's lock (`timeout`'s tests'), taken first, as every test that ticks it.
@@ -1663,7 +1736,7 @@ mod tests {
         taskq_init_once();
         let pc = slot_host();
         let (_pci0, dev, sc) = attach(&fake_bus(pc));
-        assert!(sc.hotplug.load(Ordering::Relaxed));
+        assert!(sc.slot.get().is_some());
         assert_eq!(sc.cap_off.load(Ordering::Relaxed), PCIE_OFF);
         let psc = child(&sc);
         assert!(bus(&psc).devs_empty());
@@ -1672,11 +1745,11 @@ mod tests {
         // While cold (the tests' boot never ends), the interrupt claims nothing.
         assert!(COLD.load(Ordering::Relaxed));
         set(pc, BR, slcsr, PCI_PCIE_SLCSR_PDC | PCI_PCIE_SLCSR_PDS);
-        assert_eq!(ppb_intr(dev.softc(), &InIrq::host()), 0);
-        assert!(!sc.insert_task.pending());
+        assert_eq!(ppb_intr(&MArc::erase(slot(&sc).clone()), &InIrq::host()), 0);
+        assert!(!slot(&sc).insert_task.pending());
         // No presence change: not ours.
         set(pc, BR, slcsr, PCI_PCIE_SLCSR_PDS);
-        assert_eq!(ppb_slot_event(&sc), 0);
+        assert_eq!(ppb_slot_event(slot(&sc)), 0);
 
         // The card arrives.
         set(pc, (1, 0, 0), PCI_ID_REG, pci_id_code(0x1af4, 0x1000));
@@ -1684,7 +1757,7 @@ mod tests {
         set(pc, BR, slcsr, PCI_PCIE_SLCSR_PDC | PCI_PCIE_SLCSR_PDS);
         let line = "tppbl0 at pci1 dev 0 function 0";
         let before = testutil::printf_count(line);
-        assert_eq!(ppb_slot_event(&sc), 1);
+        assert_eq!(ppb_slot_event(slot(&sc)), 1);
         wait_until("the timeout", || sc.to.pending());
         // A second of ticks: the rescan runs on systq and attaches the leaf.
         for _ in 0..=100 {
@@ -1696,7 +1769,7 @@ mod tests {
 
         // The card leaves.
         set(pc, BR, slcsr, PCI_PCIE_SLCSR_PDC);
-        assert_eq!(ppb_slot_event(&sc), 1);
+        assert_eq!(ppb_slot_event(slot(&sc)), 1);
         wait_until("the remove", || bus(&psc).devs_empty());
         assert!(device_lookup(&LEAF_UNITS, 0).is_none());
         drop(psc);
@@ -1704,9 +1777,99 @@ mod tests {
         let held = MArc::count(&sc);
         assert_eq!(config_detach(dev, DETACH_FORCE), Ok(()));
         assert!(!sc.to.pending());
-        assert!(!sc.insert_task.pending() && !sc.rescan_task.pending());
-        assert!(!sc.remove_task.pending());
+        assert!(!slot(&sc).insert_task.pending() && !sc.rescan_task.pending());
+        assert!(!slot(&sc).remove_task.pending());
         assert_eq!(MArc::count(&sc), held - 4);
+    }
+
+    /// An interrupt controller as agintc and ampintc are: it keeps every handler it was given
+    /// for ever (their arguments included), and counts its disestablishes and barriers.
+    #[cfg(target_arch = "aarch64")]
+    struct KeepingIc {
+        handlers: StdMutex<Vec<crate::dev::intr::IntrHandler>>,
+        disestablished: core::sync::atomic::AtomicUsize,
+        barriers: core::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    impl crate::dev::arm64::intr::InterruptController for KeepingIc {
+        fn establish(
+            &self,
+            _cell: &[u32],
+            _level: i32,
+            _cpu: Option<usize>,
+            h: crate::dev::intr::IntrHandler,
+            _name: &'static str,
+        ) -> Option<crate::dev::arm64::intr::IcCookie> {
+            let mut handlers = self.handlers.lock().unwrap();
+            handlers.push(h);
+            Some(crate::dev::arm64::intr::IcCookie::Word(handlers.len() - 1))
+        }
+        fn disestablish(&self, _ih: crate::dev::arm64::intr::IcCookie) {
+            self.disestablished.fetch_add(1, Ordering::Relaxed);
+        }
+        fn barrier(
+            &self,
+            _ih: crate::dev::arm64::intr::IcCookie,
+        ) -> crate::dev::arm64::intr::BarrierWait {
+            self.barriers.fetch_add(1, Ordering::Relaxed);
+            crate::dev::arm64::intr::BarrierWait::Nothing
+        }
+    }
+
+    // B1 of N7.5c's review: on arm64 the controller keeps the hot-plug handler's argument
+    // for ever, so the handler holds the slot's record, not the softc. A bridge with its
+    // interrupt established: the attach establishes it (": irq 1"), the detach disestablishes
+    // it and waits for its barrier, and the softc's count returns to what it was without the
+    // slot's four handles, while the controller still holds the record (whose tasks are
+    // cleared and never queued).
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn the_interrupt_holds_the_slot_record_and_not_the_softc() {
+        let _g = machine();
+        let ic: &'static KeepingIc = std::boxed::Box::leak(std::boxed::Box::new(KeepingIc {
+            handlers: StdMutex::new(Vec::new()),
+            disestablished: core::sync::atomic::AtomicUsize::new(0),
+            barriers: core::sync::atomic::AtomicUsize::new(0),
+        }));
+        let mut fake = slot_fake(1);
+        fake.ic = Some(crate::dev::arm64::intr::test_register(
+            crate::dev::arm64::intr::IcDesc {
+                node: 0,
+                gic_its_id: 0,
+                ops: ic,
+            },
+        ));
+        let pc = fake.leak();
+        let line = "ppb0 at pci0 dev 1 function 0";
+        let before = testutil::printf_count(line);
+        let (_pci0, dev, sc) = attach(&fake_bus(pc));
+        assert_eq!(testutil::printf_count(line), before + 1);
+        assert!(sc.intrhand.lock().is_some());
+        assert_eq!(ic.handlers.lock().unwrap().len(), 1);
+        let rec = slot(&sc).clone();
+        let rec_held = MArc::count(&rec);
+        // The interrupt reaches the slot through the record (cold: nothing claimed).
+        {
+            let handlers = ic.handlers.lock().unwrap();
+            let crate::dev::intr::IntrHandler::Shared(f, arg) = &handlers[0] else {
+                panic!("not a shared handler")
+            };
+            assert!(arg.clone().downcast_arc::<PpbSlot>().is_some());
+            assert!(arg.clone().downcast_arc::<Ppb>().is_none());
+            assert_eq!(f(&arg.clone(), &InIrq::host()), 0);
+        }
+
+        let held = MArc::count(&sc);
+        assert_eq!(config_detach(dev, DETACH_FORCE), Ok(()));
+        assert_eq!(ic.disestablished.load(Ordering::Relaxed), 1);
+        assert_eq!(ic.barriers.load(Ordering::Relaxed), 1);
+        assert!(sc.intrhand.lock().is_none());
+        // The tasks' and the timeout's handles given back; the controller's handler holds the
+        // record only, whose tasks hold nothing.
+        assert_eq!(MArc::count(&sc), held - 4);
+        assert!(rec.insert_task.work().is_none() && rec.remove_task.work().is_none());
+        assert_eq!(MArc::count(&rec), rec_held);
     }
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
@@ -1738,7 +1901,7 @@ mod tests {
 
         // The insert runs and arms the timeout (no ticks: it stays armed).
         set(pc, BR, slcsr, PCI_PCIE_SLCSR_PDC | PCI_PCIE_SLCSR_PDS);
-        assert_eq!(ppb_slot_event(&sc), 1);
+        assert_eq!(ppb_slot_event(slot(&sc)), 1);
         wait_until("the timeout", || sc.to.pending());
 
         // systq busy; the remove queued behind it.
@@ -1747,8 +1910,8 @@ mod tests {
         assert!(task_add(&SYSTQ, pin_static(&BLOCKER)));
         wait_until("the blocker", || RUNNING.load(Ordering::SeqCst));
         set(pc, BR, slcsr, PCI_PCIE_SLCSR_PDC);
-        assert_eq!(ppb_slot_event(&sc), 1);
-        assert!(sc.remove_task.pending());
+        assert_eq!(ppb_slot_event(slot(&sc)), 1);
+        assert!(slot(&sc).remove_task.pending());
 
         let releaser = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(50));
@@ -1759,9 +1922,9 @@ mod tests {
         releaser.join().unwrap();
 
         assert!(!sc.to.pending());
-        assert!(!sc.remove_task.pending() && !sc.insert_task.pending());
+        assert!(!slot(&sc).remove_task.pending() && !slot(&sc).insert_task.pending());
         assert!(!sc.rescan_task.pending());
-        assert!(sc.remove_task.work().is_none() && sc.rescan_task.work().is_none());
+        assert!(slot(&sc).remove_task.work().is_none() && sc.rescan_task.work().is_none());
         assert_eq!(MArc::count(&sc), held - 4);
         // A second of ticks fires nothing of ours.
         for _ in 0..=100 {

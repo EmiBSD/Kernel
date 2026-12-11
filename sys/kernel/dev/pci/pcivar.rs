@@ -619,7 +619,8 @@ impl FakeFunc {
 /// layout, reads of an absent function all ones, a BAR's write keeping only the bits its size
 /// leaves writable; `ranges` translate (space, bus base, CPU base, size); the functions in
 /// `skip` are refused by the probe hook; INTx maps the swizzled pin; MSI and MSI-X map when
-/// the bus enabled them; nothing is established (no controller).
+/// the bus enabled them; an interrupt is established on `ic` when a test gave one (none
+/// otherwise), disestablished there too.
 #[cfg(test)]
 pub(crate) struct FakeChipset {
     /// The functions.
@@ -632,6 +633,9 @@ pub(crate) struct FakeChipset {
     pub(crate) skip: std::vec::Vec<(u32, u32, u32)>,
     /// Calls of the attach hook.
     pub(crate) hooks: core::sync::atomic::AtomicUsize,
+    /// The controller interrupts are established on, when a test registered one.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) ic: Option<crate::dev::arm64::intr::IcRef>,
     legacy: OnceStatic<AnyArc>,
 }
 
@@ -645,6 +649,8 @@ impl FakeChipset {
             ranges: std::vec::Vec::new(),
             skip: std::vec::Vec::new(),
             hooks: core::sync::atomic::AtomicUsize::new(0),
+            #[cfg(target_arch = "aarch64")]
+            ic: None,
             legacy: OnceStatic::new(),
         }
     }
@@ -790,16 +796,21 @@ impl PciChipset for FakeChipset {
     #[cfg(target_arch = "aarch64")]
     fn intr_establish(
         &self,
-        _ih: PciIntr,
-        _level: i32,
-        _cpu: Option<usize>,
-        _h: IntrHandler,
-        _name: &'static str,
+        ih: PciIntr,
+        level: i32,
+        cpu: Option<usize>,
+        h: IntrHandler,
+        name: &'static str,
     ) -> Option<PciEstablished> {
-        None
+        self.ic?
+            .establish(&[ih.pin], level, cpu, h, name)
+            .map(|e| PciEstablished::new(e, None))
     }
     #[cfg(target_arch = "aarch64")]
-    fn intr_disestablish(&self, _e: PciEstablished) {}
+    fn intr_disestablish(&self, e: PciEstablished) {
+        let (ih, _) = e.into_parts();
+        ih.controller().ops().disestablish(ih.cookie());
+    }
     fn translate(&self, space: PciSpace, addr: u64, size: u64) -> Result<Paddr, Errno> {
         self.ranges
             .iter()
