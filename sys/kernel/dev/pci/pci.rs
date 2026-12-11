@@ -161,6 +161,10 @@ use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_AMD_17_1X_XHCI_1, PCI_PRODUCT_AMD_17_1X_XHCI_2, PCI_PRODUCT_AMD_17_6X_XHCI,
     PCI_VENDOR_AMD, PCI_VENDOR_INVALID,
 };
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pcireg.h's registers and accessors, named as the C names them"
+)]
 use crate::dev::pci::pcireg::*;
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PCI_FLAGS_MSI_ENABLED, PCI_QUIRK_MONOFUNCTION,
@@ -1328,7 +1332,7 @@ pub fn pci_disable_legacy_vga(dev: &DevRef) {
             .pd_dev
             .as_ref()
             .and_then(|d| d.downcast_ref::<Device>())
-            .is_some_and(|d| core::ptr::eq(d, &*dev));
+            .is_some_and(|d| core::ptr::eq(d, &raw const *dev));
         if is_dev {
             pd.pd_vga_decode = 0;
         }

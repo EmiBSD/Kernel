@@ -25,6 +25,7 @@
 //! uses until N7.5d: `pcivar` (the types and the host bridge's [`pcivar::PciChipset`]),
 //! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
 
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/pci/pci.c
 pub mod pci;
 pub mod pci_map;
 pub mod pci_quirks;
