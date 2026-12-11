@@ -226,11 +226,9 @@ pub fn obsd_pci_mem_find(
     }
 
     match pci_mapreg_mem_type(address) {
-        PCI_MAPREG_MEM_TYPE_32BIT | PCI_MAPREG_MEM_TYPE_32BIT_1M => {}
-        PCI_MAPREG_MEM_TYPE_64BIT => {
-            // The C's case of a 64-bit register on a platform with 32-bit addressing:
-            // `bus_addr_t` is 64 bits on both machines, so nothing to do.
-        }
+        // The C's case of a 64-bit register on a platform with 32-bit addressing
+        // needs nothing here: `bus_addr_t` is 64 bits on both machines.
+        PCI_MAPREG_MEM_TYPE_32BIT | PCI_MAPREG_MEM_TYPE_32BIT_1M | PCI_MAPREG_MEM_TYPE_64BIT => {}
         _ => {
             debug_printf!("pci_mem_find: reserved mapping register type\n");
             return Err(Errno::EINVAL);
