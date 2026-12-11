@@ -355,6 +355,10 @@ pub struct RasopsCfg {
     pub bpos: u8,
     /// `ri_font`: the driver's own font (`None`: rasops picks one from wsfont).
     pub font: Option<&'static WsFont>,
+    /// `ri_wsfcookie` with the driver's own `font`: the wsfont cookie it locked that font
+    /// with, or -1 when the font is not wsfont's (`rasops.h`); kept as given, and unlocked
+    /// when `WSDISPLAYIO_USEFONT` replaces the font. Ignored without `font`.
+    pub wsfcookie: i32,
     /// `ri_bs`: the write-only console's store of `ri_rows * ri_cols` cells.
     pub bs: Option<&'static [AtomicU64]>,
 }
@@ -481,7 +485,7 @@ pub struct RasopsInfo {
     pub(super) ri_ccol: AtomicI32,
     /// `ri_caps`.
     pub(super) ri_caps: AtomicI32,
-    /// `ri_wsfcookie`: the font's wsfont cookie (-1 for a driver's own).
+    /// `ri_wsfcookie`: the font's wsfont cookie (the driver's own font's, -1 if not wsfont's).
     pub(super) ri_wsfcookie: AtomicI32,
     /// `ri_devcmap`: the pixel value of each colour index.
     pub(super) ri_devcmap: [AtomicU32; 16],
@@ -992,7 +996,7 @@ pub fn rasops_init(
 
     if let Some(font) = cfg.font {
         ri.ri_font.set(Some(font));
-        ri.ri_wsfcookie.store(-1, Relaxed);
+        ri.ri_wsfcookie.store(cfg.wsfcookie, Relaxed);
     } else {
         // The largest font of the common widths the screen holds 120 (or 80) columns of.
         let width = cfg.width;
@@ -3303,6 +3307,32 @@ pub(crate) mod tests {
             assert_ne!(want, before);
             assert_eq!(words(ri), want, "copycols(3, {src}, {dst}, {num})");
         }
+    }
+
+    #[test]
+    fn a_drivers_own_font_keeps_the_drivers_cookie() {
+        let _g = setup();
+        // A font that is not wsfont's: -1, as rasops.h asks of the driver.
+        let c = RasopsCfg {
+            font: Some(&crate::dev::wsfont::spleen8x16::SPLEEN8X16),
+            wsfcookie: -1,
+            ..cfg(32, 640, 480, 0, 0)
+        };
+        let (ri, _) = init(&c, 25, 80);
+        assert_eq!(ri.wsfcookie(), -1);
+        // A font the driver locked through wsfont: its cookie, for USEFONT to unlock later.
+        wsfont_init();
+        let cookie = wsfont_find(None, 8, 0, 0).expect("cookie");
+        let (_, font) =
+            wsfont_lock(cookie, WSDISPLAY_FONTORDER_L2R, WSDISPLAY_FONTORDER_L2R).expect("lock");
+        let c = RasopsCfg {
+            font: Some(font),
+            wsfcookie: cookie,
+            ..cfg(32, 640, 480, 0, 0)
+        };
+        let (ri, _) = init(&c, 25, 80);
+        assert_eq!(ri.wsfcookie(), cookie);
+        assert!(ri.font().is_some_and(|f| core::ptr::eq(f, font)));
     }
 
     #[test]
