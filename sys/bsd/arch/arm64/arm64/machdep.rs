@@ -57,13 +57,15 @@
 //!   `lid_action` is a static here that nothing reads until `aplsmc` is ported.
 //! - `locore0.S` (boot(8)'s entry; Limine did it until its removal, 2026-11-26) has set up
 //!   EL1, the MMU and the direct map before `initarm` runs, so the C's page-table work is done
-//!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory: `initarm`
-//!   installs one 1 GiB identity block of Device-nGnRnE memory in `TTBR0_EL1` (the lower
-//!   half, left to the kernel), through `MAIR_EL1` attribute 2, for `bus_space`. Nothing maps
-//!   through it any more: since N7.9ac0 `generic_space_map` maps the frame buffer's early
-//!   console (`simplefb_init_cons`, when `stdout-path` names it) in the kernel half too
-//!   (`bus_space.rs`, redesign). The PL011
-//!   no longer uses it: since N7.3c `consinit` runs where the C runs it, right after
+//!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory, which nothing
+//!   touches before `pmap_bootstrap`: from it on `bus_space` maps devices in the kernel half
+//!   (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map` and `km_alloc`). LZ's
+//!   `initarm` installed a 1 GiB identity block of Device-nGnRnE memory in `TTBR0_EL1` for
+//!   `bus_space` before `pmap_init`; it went in N7.9ac0, when its last user, the frame
+//!   buffer's early console (`simplefb_init_cons`, when `stdout-path` names it), moved to the
+//!   kernel half (`bus_space.rs`, redesign), and `TTBR0_EL1` keeps `locore0.S`'s identity
+//!   table until `pmap_init` gives the lower half to user space. The PL011 maps there since
+//!   N7.3c: `consinit` runs where the C runs it, right after
 //!   `pmap_bootstrap`, and the kernel's pluart(4) maps the console in the kernel half; before
 //!   it a line goes to the message buffer only, as in the C, and the three lines LZ's
 //!   `initarm` says before that point (the EFI memory map not relocated, a usable region too
@@ -159,9 +161,8 @@
 //!   the message buffer only, as in the C.
 
 use core::arch::asm;
-use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use core::ptr::{self, NonNull, addr_of, addr_of_mut};
+use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use crate::sys::staticcell::StaticCell;
@@ -236,42 +237,9 @@ use sysdefs::dev::efi::{
     EfiRuntimeServicesCode, EfiRuntimeServicesData, EfiUnusableMemory,
 };
 
-/// Size of the bootstrap device map: the first GiB of physical space, identity-mapped as
-/// device memory by [`initarm`] (see the module's deviations).
-pub const BOOTSTRAP_DEVICE_MAP_SIZE: usize = 1 << 30;
-
 // Descriptor bits (Armv8-A VMSA, 4 KiB granule).
 /// Any descriptor: valid.
 const DESC_VALID: u64 = 1 << 0;
-/// Level 0 to 2: points to a next-level table (clear: a block).
-const DESC_TABLE: u64 = 1 << 1;
-/// Block: access flag, set so the first access does not fault.
-const BLOCK_AF: u64 = 1 << 10;
-/// Block: `MAIR_EL1` attribute index 2.
-const BLOCK_ATTR_INDEX_2: u64 = 2 << 2;
-/// Block: privileged execute-never.
-const BLOCK_PXN: u64 = 1 << 53;
-/// Block: unprivileged execute-never.
-const BLOCK_UXN: u64 = 1 << 54;
-/// `MAIR_EL1` attribute 2 field.
-const MAIR_ATTR2_MASK: u64 = 0xff << 16;
-/// Attribute encoding for Device-nGnRnE memory.
-const MAIR_ATTR2_DEVICE_NGNRNE: u64 = 0x00 << 16;
-/// `TCR_EL1.T0SZ` field.
-const TCR_T0SZ_MASK: u64 = 0x3f;
-/// `T0SZ` under 4-level paging (48-bit lower half): the walk starts at level 0.
-const T0SZ_4LEVEL: u64 = 16;
-
-/// One translation table: 512 descriptors, 4 KiB aligned.
-#[repr(C, align(4096))]
-struct PageTable([u64; 512]);
-
-/// The two tables of the bootstrap lower-half map: level 0, then level 1.
-struct BootstrapTables(UnsafeCell<[PageTable; 2]>);
-
-// SAFETY: written exactly once by `initarm`, on the boot CPU, before any other code runs; from
-// then on only the MMU reads them.
-unsafe impl Sync for BootstrapTables {}
 
 /// `dma_constraint`: every address, until the device tree narrows it
 /// (`openbsd,dma-constraint`, M4).
@@ -368,74 +336,7 @@ pub fn efi_mmap() -> &'static [u8] {
     unsafe { &MMAP.get()[..size] }
 }
 
-/// The bootstrap device map's tables.
-static TABLES: BootstrapTables =
-    BootstrapTables(UnsafeCell::new([PageTable([0; 512]), PageTable([0; 512])]));
-
-/// Installs the bootstrap device map (see the module's deviations).
-///
-/// # Safety
-///
-/// Call once, on the boot CPU, in the state `locore0.S` leaves at `bootarg_main` (MMU on,
-/// `TTBR0_EL1` free for the kernel, `TCR_EL1`'s lower half checked below), with `boot`
-/// describing the loaded image, so the tables' physical addresses can be computed.
-unsafe fn bootstrap_device_map(boot: &BootInfo) -> Result<(), &'static str> {
-    let tcr: u64;
-    // SAFETY: reading a system register has no side effects.
-    unsafe {
-        asm!("mrs {}, tcr_el1", out(reg) tcr, options(nomem, nostack, preserves_flags));
-    }
-    if tcr & TCR_T0SZ_MASK != T0SZ_4LEVEL {
-        return Err("TTBR0_EL1 walk is not 4-level (TCR_EL1.T0SZ != 16)");
-    }
-
-    let tables = TABLES.0.get();
-    // SAFETY: `tables` points to the static; `addr_of!` takes addresses without creating
-    // references to the cell's contents.
-    let (l0_virt, l1_virt) = unsafe {
-        (
-            Vaddr::new(addr_of!((*tables)[0]) as usize),
-            Vaddr::new(addr_of!((*tables)[1]) as usize),
-        )
-    };
-    let l0_phys = boot.kernel_virt_to_phys(l0_virt).as_usize() as u64;
-    let l1_phys = boot.kernel_virt_to_phys(l1_virt).as_usize() as u64;
-
-    // Level 1 entry 0: a 1 GiB device block at physical 0. Level 0 entry 0: the level 1 table.
-    let block = BLOCK_AF | BLOCK_ATTR_INDEX_2 | BLOCK_PXN | BLOCK_UXN | DESC_VALID;
-    let table = l1_phys | DESC_TABLE | DESC_VALID;
-    // SAFETY: the caller guarantees this runs once before anything else; the stores go to the
-    // static tables, volatile so they are complete before the barrier below.
-    unsafe {
-        ptr::write_volatile(addr_of_mut!((*tables)[1].0[0]), block);
-        ptr::write_volatile(addr_of_mut!((*tables)[0].0[0]), table);
-    }
-
-    let mair: u64;
-    // SAFETY: the table writes are made visible to the walker (dsb), attribute 2 of MAIR_EL1 is
-    // set to Device-nGnRnE (unused by the bootloader by protocol guarantee), then TTBR0_EL1 is
-    // pointed at the level 0 table and the lower-half TLB entries are invalidated. Nothing used
-    // the lower half before, so no live translation changes under running code.
-    unsafe {
-        asm!("dsb ishst", options(nostack, preserves_flags));
-        asm!("mrs {}, mair_el1", out(reg) mair, options(nomem, nostack, preserves_flags));
-        let mair = (mair & !MAIR_ATTR2_MASK) | MAIR_ATTR2_DEVICE_NGNRNE;
-        asm!("msr mair_el1, {}", in(reg) mair, options(nostack, preserves_flags));
-        asm!(
-            "msr ttbr0_el1, {}",
-            "isb",
-            "tlbi vmalle1",
-            "dsb ish",
-            "isb",
-            in(reg) l0_phys,
-            options(nostack, preserves_flags)
-        );
-    }
-    Ok(())
-}
-
-/// `initarm`: the first C of the kernel, called from `locore` with the machine as the
-/// bootloader left it. Here: the bootstrap device map, the message buffer, the console, the
+/// bootloader left it. Here: the message buffer, the console, the
 /// pmap bootstrap, the physical memory and the `boot -d` hook.
 ///
 /// # Safety
@@ -472,11 +373,6 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     // `printf`'s, `fault` below).
     let _ =
         hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
-
-    // The FDT, memory-map and page-table work of the C happens in the boot protocol; the
-    // device map below stands in for `pmap_bootstrap_bs_map` (see the module's deviations).
-    // SAFETY: forwarded from the caller.
-    unsafe { bootstrap_device_map(boot)? };
 
     // The device tree efiboot hands over through `locore0.S` (the C's `config`).
     if fdt_init(boot.dtb.map_or(ptr::null(), |p| p.as_ptr())) == 0 {

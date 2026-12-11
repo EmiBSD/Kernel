@@ -115,13 +115,13 @@
 //! - `MAIR_EL1` indices 2, 3 and 4 are programmed by `pmap_bootstrap` around the boot loader's
 //!   0 and 1 (`include/pte.rs`, deviations); the C's `locore.S` writes the whole register.
 //! - `pmap_init`'s `TTBR0_EL1`/`TCR_EL1` switch is its own function, [`init_lower_half`],
-//!   which the boot glue calls after the pools: the boot glue's device map lives in the lower
-//!   half (the C's locore never had one there). The serial console no longer uses it (since
-//!   N7.3c it is mapped in the kernel half from `pmap_bootstrap` on, by the kernel map's
-//!   token, as the C's `pmap_bootstrap_bs_map`), and since N7.9ac0 neither does `bsd`'s early
-//!   frame buffer console (`simplefb_init_cons`, when `/chosen`'s `stdout-path` names the
-//!   frame buffer): `generic_space_map` (`sys/bsd/arch/arm64/arm64/bus_space.rs`) maps it
-//!   through the same token. It also resizes `T0SZ` to `USER_SPACE_BITS`, as the C's.
+//!   which the boot glue calls after the pools; until then `TTBR0_EL1` holds `locore0.S`'s
+//!   identity table, as the C's. Every device is mapped in the kernel half from
+//!   `pmap_bootstrap` on, by the kernel map's token, as the C's `pmap_bootstrap_bs_map`: the
+//!   serial console since N7.3c and `bsd`'s `generic_space_map`
+//!   (`sys/bsd/arch/arm64/arm64/bus_space.rs`, the early frame buffer console's) since
+//!   N7.9ac0, when the boot glue's lower-half device map (LZ's) went. It also resizes `T0SZ`
+//!   to `USER_SPACE_BITS`, as the C's.
 //! - `vmmap` is the kernel virtual window below `virtual_avail` that `bus_space`'s
 //!   `generic_space_map` takes device mappings from ([`VMMAP`], [`VMMAP_SIZE`]), 1024 pages
 //!   where the C keeps one page (`pmap_bootstrap_bs_map`). Since N7.0 only the kernel map's
@@ -1610,10 +1610,10 @@ pub fn init_lower_half() {
     let set = (64 - u64::from(USER_SPACE_BITS)) | TCR_A1;
     // SAFETY: the kernel runs entirely in the upper half (`TTBR1_EL1`): the lower half goes to
     // the empty table (`pmap_bootstrap`'s zeroed page) and its walk is resized under it. No
-    // Rust reference points into the lower half, and no device address does any more: the
-    // boot glue's device map there has no user since the serial console (N7.3c) and the
-    // early frame buffer console (`bsd`'s `generic_space_map`, N7.9ac0) map in the kernel
-    // half from `pmap_bootstrap` on. `TCR_A1` takes
+    // Rust reference points into the lower half, and no device address does: every device is
+    // mapped in the kernel half from `pmap_bootstrap` on (the serial console since N7.3c,
+    // `bsd`'s `generic_space_map` since N7.9ac0, when the boot glue's lower-half device map
+    // went); what leaves is `locore0.S`'s identity table. `TCR_A1` takes
     // the ASID from `TTBR1_EL1`, whose ASID field is the kernel's 0 here, so the kernel's
     // translations do not change; clearing `TCR_HPD` (a no-op under both boot loaders today,
     // see the deviations) makes the table descriptors' `PXNTable`/`UXNTable` count, which only
