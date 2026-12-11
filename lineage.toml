@@ -24641,7 +24641,7 @@ rust = "sys/kernel/dev/fdt/plrtc.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/plrtc.rs"]
 status = "redesigned"
-notes = "N7.2b2a: plrtc(4) as a kernel DriverOps (PLRTC; probe = plrtc_match over the bus's FdtArgs); struct plrtc_softc and the malloc'ed todr_chip_handle as Plrtc, the Mmio<Pl031> mapping itself (FdtBus::map of reg[0], Device), leaked once (MBox::leak, the C's malloc never freed) and handed to kernel::time::todr_attach as the kernel's Todr (quality 0); RTCDR read, RTCLR written, RTCCR_START after the attach; both failure lines and the trailing newline kept; the device's softc PlrtcDev (empty)"
+notes = "N7.2b2a: plrtc(4) as a kernel DriverOps (PLRTC; probe = plrtc_match over the bus's FdtArgs); struct plrtc_softc and the malloc'ed todr_chip_handle as Plrtc, the Mmio<Pl031> mapping itself (FdtBus::map of reg[0], Device), leaked once (MBox::leak, the C's malloc never freed) and handed to kernel::time::todr_attach as the kernel's Todr (quality 0); RTCDR read, RTCLR written, RTCCR_START after the attach; both failure lines and the trailing newline kept; the device's softc PlrtcDev (empty); N7.6: PlrtcDriver a Driver on the Fdt bus, PLRTC its Typed attachment (the hand-written DriverOps gone)"
 [[module.fn]]
 lz = "sys/dev/fdt/plrtc.rs::PlrtcSoftc"
 native = ["Plrtc", "PlrtcDev"]
