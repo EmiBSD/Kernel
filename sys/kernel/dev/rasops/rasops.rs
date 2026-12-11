@@ -70,7 +70,9 @@
 //! - `RASOPS_CLIPPING` is on: every operation clips its arguments to the screen with the C's
 //!   own formulas (computed in 64 bits), as the [`WsEmulOps`] contract asks, the virtual
 //!   screens' and the write-only console's too, which the C never clips
-//!   (`docs/OPENBSD_BUGS.md` 81 to 83). `DEBUG`'s alignment checks stay off, as in the C.
+//!   (`docs/OPENBSD_BUGS.md` 81 to 83); `rasops_do_cursor` checks the cursor's cell again
+//!   where it draws it, since a racing `rasops_cursor` may have stored another since its
+//!   caller checked (row 81). `DEBUG`'s alignment checks stay off, as in the C.
 //! - The rotated operations: the underline is a whole pixel at 32 bits (the C stores 16
 //!   bits whatever the depth, OPENBSD_BUGS 80); `rasops_copychar` follows the rotation
 //!   (the C maps every cell as `RI_ROTATE_CW`'s, OPENBSD_BUGS 84); a font rotated one way is
@@ -1470,22 +1472,28 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
 
 /// `rasops_do_cursor`: invert the pixels of the cell at (`ri_crow`, `ri_ccol`), rotated as the
 /// display is.
+///
+/// The cell is read back from the info, where another CPU's `rasops_cursor` may have stored
+/// one off the screen since this caller checked its own (a console write racing a userland
+/// one): it is checked again, in 64 bits, and a cell off the screen is not drawn.
 fn rasops_do_cursor(ri: &RasopsInfo, m: Mode) -> Result<(), Errno> {
-    let (crow, ccol) = (ri.ri_crow.load(Relaxed), ri.ri_ccol.load(Relaxed));
+    let crow = i64::from(ri.ri_crow.load(Relaxed));
+    let ccol = i64::from(ri.ri_ccol.load(Relaxed));
+    let rows = i64::from(ri.ri_rows.load(Relaxed));
+    let cols = i64::from(ri.ri_cols.load(Relaxed));
+    if !(0..rows).contains(&crow) || !(0..cols).contains(&ccol) {
+        return Ok(());
+    }
     let (row, col) = match m.rot {
-        Rot::Cw => (ccol, ri.ri_rows.load(Relaxed) - crow - 1),
-        Rot::Ccw => (ri.ri_cols.load(Relaxed) - ccol - 1, crow),
+        Rot::Cw => (ccol, rows - crow - 1),
+        Rot::Ccw => (cols - ccol - 1, crow),
         Rot::None => (crow, ccol),
     };
     let (Some(fb), Some(font)) = (ri.fb.get(), ri.ri_font.get()) else {
         return Ok(());
     };
     let xscale = ux(ri.ri_xscale.load(Relaxed).into());
-    let Some(rp) =
-        ri.at(
-            i64::from(row) * i64::from(ri.ri_yscale.load(Relaxed)) + i64::from(col) * xscale as i64
-        )
-    else {
+    let Some(rp) = ri.at(row * i64::from(ri.ri_yscale.load(Relaxed)) + col * xscale as i64) else {
         return Ok(());
     };
     let stride = ux(ri.ri_stride.load(Relaxed).into());
@@ -3211,6 +3219,40 @@ pub(crate) mod tests {
             assert!(
                 (0..f.fontheight() as usize).all(|y| px(ri, cell_px(ri, r, col, x, y)) == white)
             );
+        }
+    }
+
+    #[test]
+    fn a_cursor_stored_off_the_screen_is_not_drawn() {
+        // A `cursor` racing another stores its cell, clipped or not, before the other's
+        // `rasops_do_cursor` reads it back: that read sees any value, and draws nothing for
+        // one off the screen, whatever the turn (no overflow in `rows - crow - 1`).
+        let _g = setup();
+        for flg in [0, RI_ROTATE_CW, RI_ROTATE_CCW] {
+            let (ri, _) = init(&cfg(32, 640, 480, 0, flg), 25, 80);
+            let g = ri.geometry();
+            let bad_rows = [i32::MIN, -1, g.rows, i32::MAX];
+            let bad_cols = [i32::MIN, -1, g.cols, i32::MAX];
+            let before = words(ri);
+            for &row in &bad_rows {
+                for &col in &bad_cols {
+                    ri.ri_crow.store(row, Relaxed);
+                    ri.ri_ccol.store(col, Relaxed);
+                    assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+                    ri.ri_crow.store(row, Relaxed);
+                    ri.ri_ccol.store(0, Relaxed);
+                    assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+                    ri.ri_crow.store(0, Relaxed);
+                    ri.ri_ccol.store(col, Relaxed);
+                    assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+                }
+            }
+            assert_eq!(words(ri), before, "flags {flg:#x}");
+            // A cell on the screen is still inverted.
+            ri.ri_crow.store(3, Relaxed);
+            ri.ri_ccol.store(4, Relaxed);
+            assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+            assert_ne!(words(ri), before, "flags {flg:#x}");
         }
     }
 }
