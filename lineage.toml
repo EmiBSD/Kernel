@@ -1631,8 +1631,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/arm64/acpi_machdep.rs"
 lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/dev/arm64/intr.rs"]
-notes = "N7.2a2 (U12, the user's B): acpi_intr_establish finds the GIC (phandle 1) in the kernel's registry and establishes through IcReg::establish, its handle the adapter's (new_handle); acpi_intr_disestablish is arm_intr_disestablish_fdt"
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/pci/pcivar.rs"]
+notes = "N7.5d: acpi_intr_establish_cpu, acpi_intr_establish's safe half (the kernel's IntrHandler, CPU and IntrHandle) for acpipci's chipset; acpi_intr_establish wraps it in the adapter's handle; N7.2a2 (U12, the user's B): acpi_intr_establish finds the GIC (phandle 1) in the kernel's registry and establishes through IcReg::establish, its handle the adapter's (new_handle); acpi_intr_disestablish is arm_intr_disestablish_fdt"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/autoconf.rs"
@@ -2008,8 +2008,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/dev/acpipci.rs"
 lz = ["sys/arch/arm64/dev/acpipci.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/intr.rs"]
-notes = "N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
+adapted_by = ["sys/kernel/dev/arm64/intr.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/pci/pcivar.rs"]
+notes = "N7.5d (U88): an MCFG window is the kernel's PciChipset (impl PciChipset for AcpipciMcfg, the C's table of functions and its two cookies; acpipci_dummy_chipset a static window without one), the C's functions kept under their names with the window for the cookie; the bridge's windows (AcpipciHost: the translation lists in _CRS order, walked last first, acpi0's memory space and DMA tag) kept by the window for translate (acpipci_bs_map/acpipci_bs_mmap's lookup) and the probe hook, which offers each function its legacy tags (pci_legacy_offer); the bus is the kernel's pci(4) (config_found_typed of a PciBusArgs, the kernel's extents); MSI through IcReg::establish_msi and the kernel's DmaMap::load_raw doorbell, INTx through acpi_intr_establish_cpu, the cookie a PciEstablished; AcpipciIntrHandle, the bus spaces and the softc's extents and lists gone; N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/dev/pci_machdep.rs"

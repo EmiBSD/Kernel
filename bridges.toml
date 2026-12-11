@@ -864,3 +864,15 @@ paid_by = "N7"
 trait = "PciOffer"
 for = ["sys/kernel/dev/fdt/pciecam.rs"]
 paid_by = "N7"
+
+# bsd: a PCI host bridge's chipset (arm64's struct machine_pci_chipset: configuration access,
+# interrupt routing and establishment, the BARs' translation), received by the kernel's pci(4)
+# and ppb(4) as a value (PciBusArgs::pc, N7.5a). Implemented by bsd's acpipci
+# (sys/arch/arm64/dev/acpipci.rs, N7.5d, U88: AcpipciMcfg, one per MCFG window, and
+# acpipci_dummy_chipset); the kernel's pciecam (PciecamHost) is the other implementer. The
+# trait stays as API; the row goes when acpipci moves into the kernel (N7.11b).
+# kernel::dev::pci::pcivar::PciChipset
+[[bridge]]
+trait = "PciChipset"
+for = ["sys/kernel/dev/pci/pci.rs", "sys/kernel/dev/pci/ppb.rs", "sys/kernel/dev/pci/pci_map.rs", "sys/kernel/dev/arm64/pci_machdep.rs"]
+paid_by = "N7"
