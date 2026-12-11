@@ -24050,7 +24050,7 @@ kind = "renamed"
 lz = "sys/dev/fdt/pciecam.rs::pciecam_attach"
 native = ["pciecam_attach", "pciecam_ranges", "pciecam_map_ecam", "pciecam_extents"]
 kind = "split"
-lines = "L320-L517"
+lines = "L335-L532"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::pciecam_attach_hook"
 native = ["PciecamHost::attach_hook"]
