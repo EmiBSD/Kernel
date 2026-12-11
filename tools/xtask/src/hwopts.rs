@@ -129,6 +129,18 @@
 //!   exactly two colours, its background and the same text colour as the others, with some
 //!   text pixels for a character and none for a space, and the cell after TEXT is blank
 //!   ([`check_screen_text`]). `smoke-wscons` writes TEXT to `/dev/ttyC0` from the shell.
+//! - `--screen-expect TEXT` (`smoke`, N7.9ac0, `smoke-fbcons`; repeatable): the screen is
+//!   read as text, for a boot whose console is the display and whose serial line says
+//!   nothing after the boot loader. QEMU gets the display (`--fb`, unless `--virtio-gpu`)
+//!   and the monitor socket; once a second while the VM runs, `screendump` writes
+//!   `screen.ppm` in the run directory and each 8x16 character cell is matched against the
+//!   kernel's Spleen 8x16 glyphs (`sys/dev/wsfont/spleen8x16.h` of the reference, read as
+//!   `just userland` reads it for `/root/font8x16.fnt`): the cell's commonest colour is its
+//!   background, its other pixels the glyph, whatever the attribute's colours
+//!   ([`screen_text`]; the grid's origin is the one that matches the most cells). Every
+//!   TEXT must appear in one row of one of those pictures (the console scrolls, so a line
+//!   counts once it was seen); `--until-seen` waits for them too. A run that misses one
+//!   prints the last picture's text ([`screen_report`]).
 //! - `--sendkey-after LINE --sendkeys KEYS` (`smoke`, M13, `smoke-kbd`; repeatable, the pairs
 //!   in order): QEMU gets the human monitor socket as for `--screenshot-after`; when a serial
 //!   line contains LINE, each of the space-separated KEYS (QEMU key names: `h`, `shift-a`,
@@ -408,6 +420,47 @@ static SHOT_LINE: Mutex<Option<String>> = Mutex::new(None);
 /// `--screen-text ROW:COL:TEXT`: the text the screenshot must show on wsdisplay's grid.
 static SCREEN_TEXT: OnceLock<(usize, usize, String)> = OnceLock::new();
 
+/// `--screen-expect TEXT`: the texts, the glyphs they are read with ([`ScreenFont`]) and the
+/// run directory the socket and the picture go in.
+static SCREEN_EXPECT: OnceLock<(Vec<String>, ScreenFont, PathBuf)> = OnceLock::new();
+
+/// What `--screen-expect` read so far: which texts were seen, the last picture's rows and
+/// the grid's origin once a picture showed glyphs.
+static SCREEN_READ: Mutex<ScreenRead> = Mutex::new(ScreenRead {
+    seen: Vec::new(),
+    rows: Vec::new(),
+    origin: None,
+    at: None,
+    pictures: 0,
+});
+
+/// The state of [`SCREEN_READ`].
+struct ScreenRead {
+    /// One flag per `--screen-expect` text, in order.
+    seen: Vec<bool>,
+    /// The last picture's text, one string per row of cells, trailing blanks cut.
+    rows: Vec<String>,
+    /// The grid's top-left pixel, fixed by the first picture that showed enough glyphs.
+    origin: Option<(usize, usize)>,
+    /// When the screen was last read.
+    at: Option<Instant>,
+    /// How many pictures were read.
+    pictures: usize,
+}
+
+/// How often `--screen-expect` reads the screen.
+const SCREEN_POLL: Duration = Duration::from_secs(1);
+
+/// The glyph cells a picture must match before its origin is kept for the next ones.
+const SCREEN_ORIGIN_CELLS: usize = 40;
+
+/// The width and height of a character cell `--screen-expect` reads (Spleen 8x16).
+const SCREEN_CELL: (usize, usize) = (8, 16);
+
+/// The printable characters of an 8x16 font by their glyph: rows of 8 pixels, leftmost in
+/// the most significant bit; the first character of a glyph two characters share wins.
+type ScreenFont = std::collections::HashMap<[u8; 16], char>;
+
 /// A `--sendkey-after LINE --sendkeys KEYS` pair: the line, and the keys split at spaces.
 type Sendkeys = (String, Vec<String>);
 
@@ -635,6 +688,29 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
             return Err("--screen-text: needs --screenshot-after".into());
         }
         let _ = SCREEN_TEXT.set(parse_screen_text(spec)?);
+    }
+    let screen: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--screen-expect")
+        .map(|w| w[1].to_string())
+        .collect();
+    if args.last() == Some(&"--screen-expect") || screen.iter().any(String::is_empty) {
+        return Err("--screen-expect: expected a non-empty text".into());
+    }
+    if !screen.is_empty() {
+        if SCREENSHOT.get().is_some() {
+            return Err(
+                "--screen-expect: not with --screenshot-after (one reads screen.ppm)".into(),
+            );
+        }
+        if !args.contains(&"--virtio-gpu") {
+            let _ = FB.set(());
+        }
+        let font = screen_font(&crate::userland::font8x16_of_reference(root)?);
+        if let Ok(mut r) = SCREEN_READ.lock() {
+            r.seen = vec![false; screen.len()];
+        }
+        let _ = SCREEN_EXPECT.set((screen, font, boot::run_dir(root)));
     }
     if let Some(w) = args.windows(2).find(|w| w[0] == "--nvme") {
         let _ = NVME.set(boot::run_dir(root).join(w[1]));
@@ -1361,6 +1437,7 @@ fn monitor_dir() -> Option<&'static PathBuf> {
         .map(|(_, dir)| dir)
         .or_else(|| SENDKEY.get().map(|(_, dir)| dir))
         .or_else(|| MONITOR_CMDS.get().map(|(_, dir)| dir))
+        .or_else(|| SCREEN_EXPECT.get().map(|(_, _, dir)| dir))
 }
 
 /// QEMU's `-monitor` argument: a socket in the run directory with `--screenshot-after`,
@@ -1450,15 +1527,17 @@ pub(crate) fn run_sock(dir: &Path, name: &str) -> PathBuf {
 
 /// Whether the monitor still has work: a screenshot to take, keys or commands to send.
 pub(crate) fn monitor_pending() -> bool {
-    screenshot_pending() || sendkey_pending() || next_monitor_cmd().is_some()
+    screenshot_pending() || sendkey_pending() || next_monitor_cmd().is_some() || screen_pending()
 }
 
 /// Drives the monitor once `serial` has the lines it waits for: [`poll_sendkey`],
-/// [`poll_monitor_cmds`], then [`poll_screenshot`].
+/// [`poll_monitor_cmds`], then [`poll_screenshot`]; and [`poll_screen`] once a
+/// [`SCREEN_POLL`].
 pub(crate) fn poll_monitor(serial: &str) -> Result<()> {
     poll_sendkey(serial)?;
     poll_monitor_cmds(serial)?;
-    poll_screenshot(serial)
+    poll_screenshot(serial)?;
+    poll_screen()
 }
 
 /// The `AFTER LINE CMD TEXT` pairs of `args` (`--monitor-after LINE --monitor CMD`), in
@@ -1669,6 +1748,188 @@ pub(crate) fn poll_screenshot(serial: &str) -> Result<()> {
         *s = Some(line.to_string());
     }
     Ok(())
+}
+
+/// Whether a `--screen-expect` text is still to be seen.
+fn screen_pending() -> bool {
+    SCREEN_EXPECT.get().is_some()
+        && SCREEN_READ
+            .lock()
+            .map(|r| r.seen.iter().any(|s| !s))
+            .unwrap_or(false)
+}
+
+/// `--screen-expect`: once a [`SCREEN_POLL`], while a text is still to be seen, QEMU's
+/// `screendump` into `screen.ppm`, read as text ([`screen_text`]), and the texts found in
+/// its rows marked seen.
+fn poll_screen() -> Result<()> {
+    let Some((want, font, dir)) = SCREEN_EXPECT.get() else {
+        return Ok(());
+    };
+    if !screen_pending() {
+        return Ok(());
+    }
+    let mut r = SCREEN_READ.lock().map_err(|_| "screen reader: poisoned")?;
+    if r.at.is_some_and(|t| t.elapsed() < SCREEN_POLL) {
+        return Ok(());
+    }
+    r.at = Some(Instant::now());
+    let ppm_path = dir.join("screen.ppm");
+    let _ = fs::remove_file(&ppm_path);
+    let sock = monitor_sock(dir);
+    // QEMU makes the socket at its start: a poll before that waits for the next one.
+    let Ok(mut mon) = UnixStream::connect(&sock) else {
+        return Ok(());
+    };
+    mon.set_read_timeout(Some(Duration::from_secs(10)))?;
+    read_prompt(&mut mon)?;
+    writeln!(mon, "screendump {}", ppm_path.display())?;
+    read_prompt(&mut mon)?;
+    let started = Instant::now();
+    while !ppm_complete(&ppm_path) {
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("{}: screendump wrote no picture", ppm_path.display()).into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let bytes = fs::read(&ppm_path).map_err(|e| format!("{}: {e}", ppm_path.display()))?;
+    let ppm = parse_ppm(&bytes)?;
+    let (rows, origin, cells) = screen_text(&ppm, font, r.origin);
+    if r.origin.is_none() && cells >= SCREEN_ORIGIN_CELLS {
+        r.origin = Some(origin);
+    }
+    r.pictures += 1;
+    for (i, text) in want.iter().enumerate() {
+        if !r.seen[i] && rows.iter().any(|row| row.contains(text.as_str())) {
+            r.seen[i] = true;
+            println!(
+                "xtask: screen shows {text:?} (picture {}, {}x{} at {},{})",
+                r.pictures, ppm.width, ppm.height, origin.0, origin.1
+            );
+        }
+    }
+    r.rows = rows;
+    Ok(())
+}
+
+/// The glyphs of the printable characters (`' '` to `'~'`) of `font`, an 8x16 font of
+/// glyph `c` at byte `16 * c` (`userland::font8x16_of_reference`).
+fn screen_font(font: &[u8]) -> ScreenFont {
+    let mut map = ScreenFont::new();
+    for c in b'!'..=b'~' {
+        let at = usize::from(c) * 16;
+        if let Some(g) = font
+            .get(at..at + 16)
+            .and_then(|g| <[u8; 16]>::try_from(g).ok())
+            && g.iter().any(|&b| b != 0)
+        {
+            map.entry(g).or_insert(char::from(c));
+        }
+    }
+    map
+}
+
+/// The glyph of the 8x16 cell whose top-left pixel is (`x`, `y`): the pixels that are not
+/// the cell's commonest colour (its background) set, a row a byte, leftmost pixel in the
+/// most significant bit.
+fn screen_cell(ppm: &Ppm<'_>, x: usize, y: usize) -> [u8; 16] {
+    let (cw, ch) = SCREEN_CELL;
+    let at = |px: usize, py: usize| {
+        let o = (py * ppm.width + px) * 3;
+        [ppm.rgb[o], ppm.rgb[o + 1], ppm.rgb[o + 2]]
+    };
+    let mut counts: Vec<ColourCount> = Vec::new();
+    for py in y..y + ch {
+        for px in x..x + cw {
+            let c = at(px, py);
+            match counts.iter_mut().find(|(k, _)| *k == c) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((c, 1)),
+            }
+        }
+    }
+    let bg = counts.iter().max_by_key(|&&(_, n)| n).map(|&(c, _)| c);
+    let mut g = [0u8; 16];
+    for (dy, row) in g.iter_mut().enumerate() {
+        for dx in 0..cw {
+            if Some(at(x + dx, y + dy)) != bg {
+                *row |= 0x80 >> dx;
+            }
+        }
+    }
+    g
+}
+
+/// The text of `ppm` on a grid of 8x16 cells: one string per row of cells (a blank cell is
+/// a space, a cell that matches no glyph of `font` U+FFFD, trailing blanks cut), the grid's
+/// origin, and how many cells matched a glyph. The origin is `fixed`, or else the one of the
+/// 128 within a cell that matches the most cells (rasops centres its grid on the screen).
+fn screen_text(
+    ppm: &Ppm<'_>,
+    font: &ScreenFont,
+    fixed: Option<(usize, usize)>,
+) -> (Vec<String>, (usize, usize), usize) {
+    let (cw, ch) = SCREEN_CELL;
+    let read = |(ox, oy): (usize, usize)| {
+        let mut rows = Vec::new();
+        let mut matched = 0;
+        let mut y = oy;
+        while y + ch <= ppm.height {
+            let mut row = String::new();
+            let mut x = ox;
+            while x + cw <= ppm.width {
+                let g = screen_cell(ppm, x, y);
+                row.push(if g == [0; 16] {
+                    ' '
+                } else if let Some(&c) = font.get(&g) {
+                    matched += 1;
+                    c
+                } else {
+                    '\u{fffd}'
+                });
+                x += cw;
+            }
+            rows.push(row.trim_end().to_string());
+            y += ch;
+        }
+        (rows, matched)
+    };
+    if let Some(origin) = fixed {
+        let (rows, matched) = read(origin);
+        return (rows, origin, matched);
+    }
+    let mut best = (Vec::new(), (0, 0), 0);
+    for oy in 0..ch {
+        for ox in 0..cw {
+            let (rows, matched) = read((ox, oy));
+            if matched > best.2 || best.0.is_empty() {
+                best = (rows, (ox, oy), matched);
+            }
+        }
+    }
+    best
+}
+
+/// After a failed run: the `--screen-expect` texts never seen and the last picture's text.
+pub(crate) fn screen_report() {
+    let Some((want, _, _)) = SCREEN_EXPECT.get() else {
+        return;
+    };
+    let Ok(r) = SCREEN_READ.lock() else {
+        return;
+    };
+    for (text, seen) in want.iter().zip(&r.seen) {
+        if !seen {
+            println!("xtask: the screen never showed {text:?}");
+        }
+    }
+    println!(
+        "----- screen ({} picture(s) read; the last one's text) -----",
+        r.pictures
+    );
+    for row in &r.rows {
+        println!("{row}");
+    }
 }
 
 /// `--screen-text`'s `ROW:COL:TEXT`.
@@ -1991,6 +2252,18 @@ pub(crate) fn after_smoke() -> Result<()> {
             );
         }
     }
+    if let Some((want, _, dir)) = SCREEN_EXPECT.get() {
+        let _ = fs::remove_file(monitor_sock(dir));
+        if screen_pending() {
+            screen_report();
+            return Err("--screen-expect: a text never showed on the screen".into());
+        }
+        let pictures = SCREEN_READ.lock().map(|r| r.pictures).unwrap_or(0);
+        println!(
+            "xtask: the screen showed all {} --screen-expect text(s) ({pictures} picture(s) read)",
+            want.len()
+        );
+    }
     if let (Some(file), Some(expect)) = (PARALLEL.get(), PARALLEL_EXPECT.get()) {
         let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let text = String::from_utf8_lossy(&bytes);
@@ -2144,6 +2417,53 @@ mod tests {
         ] {
             assert!(s.as_os_str().len() < SUN_PATH_MAX, "{}", s.display());
         }
+    }
+
+    #[test]
+    fn screen_reads_cells_whatever_their_colours() {
+        // Glyphs for 'A' and 'B' in a font of 256 glyphs; every other one blank.
+        let a = [
+            0, 0x18, 0x24, 0x42, 0x42, 0x7e, 0x42, 0x42, 0x42, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let b = [
+            0, 0x7c, 0x42, 0x42, 0x7c, 0x42, 0x42, 0x42, 0x7c, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut raw = vec![0u8; 256 * 16];
+        raw[0x41 * 16..0x42 * 16].copy_from_slice(&a);
+        raw[0x42 * 16..0x43 * 16].copy_from_slice(&b);
+        let font = screen_font(&raw);
+        assert_eq!(font.len(), 2, "blank glyphs are left out");
+        // A 3x1 grid of 8x16 cells at 3,5 on a 30x23 screen: 'A' white on blue, 'B' grey on
+        // black (the kernel's attribute and the user's), then a cell whose glyph is unknown.
+        let (w, h) = (30, 23);
+        let mut rgb = vec![0u8; w * h * 3];
+        let mut set = |x: usize, y: usize, c: [u8; 3]| {
+            let o = (y * w + x) * 3;
+            rgb[o..o + 3].copy_from_slice(&c);
+        };
+        let mut cell = |col: usize, g: &[u8; 16], fg: [u8; 3], bg: [u8; 3]| {
+            for (dy, row) in g.iter().enumerate() {
+                for dx in 0..8 {
+                    let on = row & (0x80 >> dx) != 0;
+                    set(3 + col * 8 + dx, 5 + dy, if on { fg } else { bg });
+                }
+            }
+        };
+        cell(0, &a, [0xff; 3], [0, 0, 0x7f]);
+        cell(1, &b, [0xc7; 3], [0; 3]);
+        cell(2, &[0x81; 16], [0xc7; 3], [0; 3]);
+        let ppm = Ppm {
+            width: w,
+            height: h,
+            rgb: &rgb,
+        };
+        let (rows, origin, matched) = screen_text(&ppm, &font, None);
+        assert_eq!(origin, (3, 5));
+        assert_eq!(matched, 2);
+        assert_eq!(rows, vec!["AB\u{fffd}".to_string()]);
+        let (rows, _, matched) = screen_text(&ppm, &font, Some((0, 0)));
+        assert_eq!(matched, 0, "a wrong origin matches nothing");
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

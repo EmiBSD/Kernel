@@ -1072,6 +1072,8 @@ fn smoke_once(
         print!("{diagnostics}");
     }
     println!("-----");
+    // `--screen-expect`: what the screen never showed, and its last text.
+    crate::hwopts::screen_report();
     let why = if timed_out {
         format!("timed out after {elapsed:.0}s")
     } else {

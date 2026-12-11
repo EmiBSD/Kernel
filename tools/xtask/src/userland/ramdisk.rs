@@ -1042,9 +1042,7 @@ pub(super) fn build_ramdisk(ctx: &Ctx<'_>) -> Result<()> {
     fs::write(&tone, tone_wav()).map_err(|e| format!("{}: {e}", tone.display()))?;
     // N7.9ac0: the font `just smoke-wscons` loads with wsfontload(8).
     let font = staging.join("root/font8x16.fnt");
-    let header = ctx.src.join(FONT_HEADER);
-    let text = fs::read_to_string(&header).map_err(|e| format!("{}: {e}", header.display()))?;
-    fs::write(&font, font8x16(&text)?).map_err(|e| format!("{}: {e}", font.display()))?;
+    fs::write(&font, font8x16_of(&ctx.src)?).map_err(|e| format!("{}: {e}", font.display()))?;
     let dev = staging.join("dev");
     fs::create_dir_all(dev.join("fd")).map_err(|e| format!("{}: {e}", dev.display()))?;
     let device = |name: &str, kind: char, major: u32, minor: u32, mode: u32| -> Result<()> {
@@ -1239,6 +1237,14 @@ fn tone_wav() -> Vec<u8> {
 
 /// The C header [`font8x16`] reads its glyphs from, relative to the reference clone.
 const FONT_HEADER: &str = "sys/dev/wsfont/spleen8x16.h";
+
+/// [`font8x16`] of the header in the OpenBSD tree `src` (also `--screen-expect`'s glyphs,
+/// `userland::font8x16_of_reference`).
+pub(super) fn font8x16_of(src: &Path) -> Result<Vec<u8>> {
+    let header = src.join(FONT_HEADER);
+    let text = fs::read_to_string(&header).map_err(|e| format!("{}: {e}", header.display()))?;
+    font8x16(&text)
+}
 
 /// `/root/font8x16.fnt` (N7.9ac0): a raw 8x16 font as wsfontload(8) reads one (no header,
 /// `stride` 1, left-to-right bits, 16 bytes a glyph, glyph `c` at `16 * c`) of 256 glyphs
