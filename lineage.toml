@@ -14950,6 +14950,11 @@ native = ["DmaSeg"]
 kind = "renamed"
 
 [[extra]]
+rust = "sys/hal/dev/fb.rs"
+crate = "hal"
+reason = "hal runtime, written new (N7.9a/c, 9ac1): FrameBuf, a frame buffer as a value over the backing it owns (an Mmio<Untyped>, simplefb's bus_space_map, or a DmaBuf, viogpu's bus_dmamem), its bytes reached only by checked runs through &self: put/get of a row of FbWord (u8, u16, u32, u64), fill/copy of an FbRows rectangle (rows len bytes stride apart, runs never overlapping), one range check per run with checked arithmetic, refusal (false, nothing written) instead of a panic (U76); one volatile access a word where aligned, the re-paired form (a half word, n - 1 whole words, a half word) for a run half a word off (rasops's 4-aligned rows on the strict-align arm64 target), bytes otherwise; copy in memmove order in the widest common unit; dma_seg and dma_sync for viogpu; the backings' addresses through Mmio::addr and DmaBuf::addr (pub(crate)); 2 unsafe (the one volatile load and store); what LZ's rasops reaches through ri_bits and the fb_w*/fb_r* unsafe fns (their rows come with rasops, 9ac2); uncalled until N7.9a/c's 9ac2"
+
+[[extra]]
 rust = "sys/hal/user.rs"
 crate = "hal"
 reason = "hal runtime, written new: UserPtr<T>, the safe AbiPod trait and abi_pod!, the UserCopy bridge; N3.5 S0: ForeignWindow, a window onto foreign pages minted by KernelMapper::foreign_window, copied through the bridge's kcopy_in/kcopy_out and bounded, never referenced (uvm_io, sys_kbind); N4.7a: pod_from_bytes/pod_to_bytes, an ioctl argument read or written as its AbiPod structure over the byte views (no unsafe of their own); docs/ZERO_UNSAFE.md 0.1, decision 17; N4.8b: the UserCopy bridge is gone: the copies are the machine's, hal's own (arch/arm64/copy.rs, the host's arch/host/copy.rs), an EFAULT stub where hal has none (amd64 until N10, and the ABI module's runtime until the N5 close: decision 47 dropped hal's module-rt feature); KcopyToken, the one holder of kcopy onto kernel addresses it names (bsd's uiomove UIO_SYSSPACE leg, decision 13 of N4.8), taken once; ForeignWindow and the token each one unsafe per direction over the machine's kcopy_in/kcopy_out"

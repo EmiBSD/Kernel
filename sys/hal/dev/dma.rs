@@ -329,6 +329,14 @@ impl DmaBuf {
         self.len == 0
     }
 
+    /// The mapping's first byte, for [`crate::dev::fb::FrameBuf`], which holds this value (and
+    /// so the block) for as long as it reaches the bytes through the address, by volatile
+    /// accesses through `&self` that this value's `&mut self` writes never meet: the frame buffer
+    /// owns it and calls none of them.
+    pub(crate) fn addr(&self) -> usize {
+        self.va.get()
+    }
+
     /// The segment (`dm_segs[0]` of the map that loads it): what the device is told.
     pub fn seg(&self) -> DmaSeg {
         self.seg
