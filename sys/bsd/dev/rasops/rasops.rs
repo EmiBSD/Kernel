@@ -3049,5 +3049,230 @@ pub(crate) mod tests {
         assert!(rasops_check_framebuffer(Paddr::new(0x7000_1000)));
         assert!(!rasops_check_framebuffer(Paddr::new(0x7010_0000)));
     }
+
+    /// U83 (N7.9ac3): while both exist, the same script drawn by this rasops into leaked
+    /// memory and by the kernel's (`kernel::dev::rasops`) into a `FrameBuf` gives the same
+    /// bytes, at every depth and with the two fonts the geometries choose (8x16 at 640x480,
+    /// 12x24 at 1280x800). The script keeps off the C bugs the kernel's fixes
+    /// (docs/OPENBSD_BUGS.md): no right-to-left overlapping column copy at 1 bit (97), no
+    /// underline at 24 bits on the stamp widths (106) and only greys erased there (107), no
+    /// argument off the screen (84), no rotation, no character outside the font (81).
+    ///
+    /// It is the one test that ties the kernel's pixel layout to the C's: the kernel's
+    /// reference renderer (`every_depth_and_width_draws_as_the_reference_renderer`) shares
+    /// the drawing's layout assumptions. What it leaves out (fonts other than 8x16 and
+    /// 12x24, so the generic widths at 15, 16 and 24 bits; the underline and the non-grey
+    /// erases at 24 bits; the overlapping copy at 1 bit; rotation) is proved against that
+    /// renderer and the kernel's unit tests only.
+    mod rasops_parity {
+        use super::*;
+
+        use std::format;
+        use std::string::String;
+        use std::vec::Vec;
+
+        use hal::dev::dma::{DmaBuf, DmaReq};
+        use hal::dev::fb::FrameBuf;
+        use kernel::dev::pv::virtio::FakeDma;
+        use kernel::dev::rasops::rasops as k;
+        use kernel::dev::wscons::wsemul::{
+            WSCOL_BLACK, WSCOL_BLUE, WSCOL_GREEN, WSCOL_RED, WSCOL_WHITE, WsEmulOps,
+        };
+
+        static DMA: FakeDma = FakeDma::new();
+
+        /// One step of the script: what both are asked.
+        #[derive(Clone, Copy, Debug)]
+        enum Op {
+            Put(i32, i32, u8, usize),
+            Cursor(bool, i32, i32),
+            EraseCols(i32, i32, i32, usize),
+            EraseRows(i32, i32, usize),
+            CopyCols(i32, i32, i32, i32),
+            CopyRows(i32, i32, i32),
+        }
+
+        /// The kernel's info over a fresh frame buffer of the same geometry, filled with the
+        /// same pattern as [`test_ri_flags`]'s.
+        fn kernel_ri(depth: i32, width: i32, height: i32) -> &'static k::RasopsInfo {
+            let bpp = if depth == 15 { 16 } else { depth };
+            let stride = width * bpp / 8;
+            let len = (stride * height) as usize;
+            let d = DmaBuf::alloc(
+                &DMA,
+                &DmaReq {
+                    size: len,
+                    ..DmaReq::default()
+                },
+            )
+            .expect("frame buffer");
+            let fb = FrameBuf::from_dma(d);
+            assert!(fb.put(0, &vec![0x5au8; len]));
+            let ri: &'static k::RasopsInfo = Box::leak(Box::new(k::RasopsInfo::new()));
+            let c = k::RasopsCfg {
+                depth,
+                width,
+                height,
+                stride,
+                ..k::RasopsCfg::default()
+            };
+            k::rasops_init(ri, &c, fb, 50, 160).expect("kernel rasops_init");
+            ri
+        }
+
+        fn kernel_bytes(ri: &k::RasopsInfo, len: usize) -> Vec<u8> {
+            let mut b = vec![0u8; len];
+            assert!(ri.fb().expect("fb").get(0, &mut b));
+            b
+        }
+
+        /// Runs the script on both at `depth`, `width` x `height`; the first difference, if
+        /// any, as a line.
+        fn parity(depth: i32, width: i32, height: i32) -> Option<String> {
+            let (ri, fb) = test_ri(depth, width, height);
+            let kri = kernel_ri(depth, width, height);
+            let ops = ri.ri_ops.get();
+            let cookie = ri.cookie();
+            let (rows, cols) = (ri.ri_rows.get(), ri.ri_cols.get());
+            let g = kri.geometry();
+            assert_eq!((g.rows, g.cols), (rows, cols), "depth {depth}: the grids");
+            assert_eq!(
+                kri.font().expect("font").fontwidth(),
+                ri.font().fontwidth,
+                "depth {depth}: the fonts"
+            );
+
+            // The attributes, packed by each: mono below 8 bits; at 24 bits no underline and
+            // grey backgrounds for the erases.
+            let specs: [(i32, i32, i32); 4] = if depth < 8 {
+                [
+                    (WSCOL_WHITE, WSCOL_BLACK, WSATTR_UNDERLINE),
+                    (WSCOL_WHITE, WSCOL_BLACK, 0),
+                    (WSCOL_WHITE, WSCOL_BLACK, WSATTR_REVERSE),
+                    (WSCOL_WHITE, WSCOL_BLACK, WSATTR_REVERSE | WSATTR_UNDERLINE),
+                ]
+            } else if depth == 24 {
+                [
+                    (WSCOL_WHITE, WSCOL_BLACK, WSATTR_WSCOLORS),
+                    (WSCOL_RED, WSCOL_BLUE, WSATTR_WSCOLORS),
+                    (WSCOL_GREEN, WSCOL_BLACK, WSATTR_WSCOLORS | WSATTR_HILIT),
+                    (WSCOL_BLACK, WSCOL_WHITE, WSATTR_WSCOLORS),
+                ]
+            } else {
+                [
+                    (WSCOL_WHITE, WSCOL_BLUE, WSATTR_WSCOLORS | WSATTR_UNDERLINE),
+                    (WSCOL_RED, WSCOL_BLACK, WSATTR_WSCOLORS),
+                    (WSCOL_GREEN, WSCOL_BLUE, WSATTR_WSCOLORS | WSATTR_HILIT),
+                    (WSCOL_WHITE, WSCOL_RED, WSATTR_WSCOLORS | WSATTR_REVERSE),
+                ]
+            };
+            let pack = ops.pack_attr.expect("pack_attr");
+            let attrs = specs.map(|(f, b, fl)| {
+                // SAFETY: the descriptor `test_ri` made and leaked; pack_attr reads its depth.
+                let a = unsafe { pack(cookie, f, b, fl) }.expect("bsd attr");
+                assert_eq!(
+                    kri.pack_attr(f, b, fl),
+                    Ok(a),
+                    "depth {depth}: attr {f} {b} {fl}"
+                );
+                a
+            });
+            // The erases' attribute: a black (or, mono, the normal) background.
+            let erase = if depth < 8 { 1 } else { 0 };
+
+            let mut script = vec![Op::EraseRows(0, rows, erase)];
+            for (i, ch) in b"EmiBSD rasops parity: {[|]} ~_@".iter().enumerate() {
+                script.push(Op::Put(0, i as i32, *ch, i % 4));
+                script.push(Op::Put(1, i as i32 + 2, *ch, (i + 1) % 4));
+            }
+            script.extend([
+                Op::Put(2, 0, b'g', 0),
+                Op::Put(2, cols - 1, b'W', 2),
+                Op::Put(rows - 1, cols - 1, b'#', 3),
+                Op::Cursor(true, 1, 1),
+                Op::Cursor(false, 1, 1),
+                Op::Cursor(true, 0, 5),
+                Op::Cursor(true, 2, 7),
+                Op::Cursor(false, 2, 7),
+                Op::EraseCols(0, 3, 4, erase),
+                Op::CopyCols(0, 0, 10, 4),
+                Op::CopyCols(1, 5, 2, 6),
+                Op::CopyRows(0, 3, 2),
+                Op::CopyRows(1, 2, 3),
+                Op::CopyRows(4, 1, 2),
+                Op::EraseRows(rows - 1, 1, erase),
+                Op::EraseRows(2, 1, erase),
+            ]);
+
+            let len = fb.words().len() * 4;
+            for (step, op) in script.iter().enumerate() {
+                // SAFETY: the descriptor and frame buffer `test_ri` made and leaked, every
+                // argument inside the screen.
+                unsafe {
+                    match *op {
+                        Op::Put(r, c, ch, a) => {
+                            (ops.putchar.expect("putchar"))(cookie, r, c, u32::from(ch), attrs[a])
+                                .expect("putchar");
+                            kri.putchar(r, c, u32::from(ch), attrs[a]).expect("putchar");
+                        }
+                        Op::Cursor(on, r, c) => {
+                            (ops.cursor.expect("cursor"))(cookie, i32::from(on), r, c)
+                                .expect("cursor");
+                            kri.cursor(on, r, c).expect("cursor");
+                        }
+                        Op::EraseCols(r, c, n, a) => {
+                            (ops.erasecols.expect("erasecols"))(cookie, r, c, n, attrs[a])
+                                .expect("erasecols");
+                            kri.erasecols(r, c, n, attrs[a]).expect("erasecols");
+                        }
+                        Op::EraseRows(r, n, a) => {
+                            (ops.eraserows.expect("eraserows"))(cookie, r, n, attrs[a])
+                                .expect("eraserows");
+                            kri.eraserows(r, n, attrs[a]).expect("eraserows");
+                        }
+                        Op::CopyCols(r, s, d, n) => {
+                            (ops.copycols.expect("copycols"))(cookie, r, s, d, n)
+                                .expect("copycols");
+                            kri.copycols(r, s, d, n).expect("copycols");
+                        }
+                        Op::CopyRows(s, d, n) => {
+                            (ops.copyrows.expect("copyrows"))(cookie, s, d, n).expect("copyrows");
+                            kri.copyrows(s, d, n).expect("copyrows");
+                        }
+                    }
+                }
+                let theirs: Vec<u8> = fb.words().iter().flat_map(|w| w.to_le_bytes()).collect();
+                let ours = kernel_bytes(kri, len);
+                if let Some(at) = theirs.iter().zip(&ours).position(|(a, b)| a != b) {
+                    let stride = ri.ri_stride.get() as usize;
+                    return Some(format!(
+                        "depth {depth} {width}x{height} (font {}x{}), step {step} {op:?}: byte \
+                         {at} (line {}, byte {}) is {:#04x} in bsd, {:#04x} in the kernel",
+                        ri.font().fontwidth,
+                        ri.font().fontheight,
+                        at / stride,
+                        at % stride,
+                        theirs[at],
+                        ours[at]
+                    ));
+                }
+            }
+            None
+        }
+
+        #[test]
+        fn rasops_parity_every_depth() {
+            let _g = setup_real_memory();
+            let mut diffs = Vec::new();
+            for depth in [1, 4, 8, 15, 16, 24, 32] {
+                for (w, h) in [(640, 480), (1280, 800)] {
+                    if let Some(d) = parity(depth, w, h) {
+                        diffs.push(d);
+                    }
+                }
+            }
+            assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+        }
+    }
 }
 /* </TESTS> */

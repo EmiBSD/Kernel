@@ -188,14 +188,8 @@ mod tests {
     // shear), with characters outside the font and a font whose stride is narrower than its
     // width (bounded reads).
 
-    use std::boxed::Box;
-
-    use hal::mem::malloc::{M_WAITOK, MArray};
-    use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R, WsdisplayFont};
-
     use super::*;
-    use crate::dev::device::M_DEVBUF;
-    use crate::dev::rasops::rasops::tests::{cell_px, cfg, init, px, setup};
+    use crate::dev::rasops::rasops::tests::{cell_px, cfg, init, px, setup, synth};
     use crate::dev::rasops::rasops::{RI_CENTER, RasopsCfg};
     use crate::dev::wscons::wsemul::{
         WSATTR_HILIT, WSATTR_REVERSE, WSATTR_WSCOLORS, WSCOL_BLUE, WSCOL_RED, WSCOL_WHITE,
@@ -206,27 +200,6 @@ mod tests {
     use crate::dev::wsfont::spleen16x32::SPLEEN16X32;
     use crate::dev::wsfont::spleen32x64::SPLEEN32X64;
     use crate::dev::wsfont::wsfont::WsFont;
-
-    /// A font of `numchars` glyphs from `firstchar` 32, `w` by `h`, `stride` bytes a row, its
-    /// bytes a pattern, as LDFONT would give it.
-    fn synth(w: u32, h: u32, stride: u32, numchars: i32) -> &'static WsFont {
-        let mut f = WsdisplayFont {
-            firstchar: 32,
-            numchars,
-            encoding: WSDISPLAY_FONTENC_ISO,
-            fontwidth: w,
-            fontheight: h,
-            stride,
-            bitorder: WSDISPLAY_FONTORDER_L2R,
-            byteorder: WSDISPLAY_FONTORDER_L2R,
-            ..WsdisplayFont::default()
-        };
-        f.name[..5].copy_from_slice(b"synth");
-        let n = (h * stride) as usize * numchars as usize;
-        let data = MArray::new(M_DEVBUF, M_WAITOK, n, |i| (i as u8).wrapping_mul(37) ^ 0x5a)
-            .expect("glyphs");
-        Box::leak(Box::new(WsFont::loaded(&f, data).expect("font")))
-    }
 
     /// The pixel (`x`, `y`) of `uc` drawn with `fg` on `bg`, from the font's bits: the glyph
     /// bounded to the font, a bit past the row's stride or the font's data clear.

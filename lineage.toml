@@ -4736,7 +4736,7 @@ notes = "N7.3a: VirtioSoftc::sc_native, a kernel child's ChildRef set once by vi
 rust = "sys/bsd/dev/rasops/rasops.rs"
 lz = ["sys/dev/rasops/rasops.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
+adapted_by = ["sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops1.rs"
@@ -5328,7 +5328,7 @@ rust = "sys/kernel/dev/rasops/rasops.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac2): rasops's core in the kernel, uncalled until the flip (9ac4): RasopsInfo of relaxed atomics over an owned FrameBuf, the function tables a Mode word and a match, the virtual screens a ScreenHandle type taken back by Any, the switch state a Mutexed; depths other than 32 refused visibly until 9ac3; bsd's copy serves the consoles until then"
+notes = "N7.9a/c (9ac2): rasops's core in the kernel, uncalled until the flip (9ac4): RasopsInfo of relaxed atomics over an owned FrameBuf, the function tables a Mode word and a match, the virtual screens a ScreenHandle type taken back by Any, the switch state a Mutexed; depths other than 32 refused visibly until 9ac3, which brings every depth (rasops1 to rasops24, the bit operations, the masks) and fills the 24-bit erases in whole pixels; bsd's copy serves the consoles until then"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops.rs::RASOPS_CLIPPING"
 native = []
@@ -5451,11 +5451,331 @@ native = ["ScreenHandle::unpack_attr"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/rasops/rasops15.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops15.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 15 and 16-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing a 16-bit word a pixel (the C's (2x2)x1 stamp holds the same words, so no stamp is kept), the blank cell -1 at the stamp widths and a space at the others as the C's; rasops15_init's channel defaults; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the stamp widths keep their blank-cell test (-1) in the one putchar"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian, and no stamp is built: a pixel is its colour's 16-bit word"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "no stamp: each pixel is its colour's 16-bit word, the same words the stamp held two by two (no shared static, no race between displays or CPUs, OPENBSD_BUGS 104)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no stamp to remember the attribute of"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws as any other"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_makestamp"
+native = []
+kind = "dropped"
+reason = "no stamp: rasops15_putchar selects each pixel's 16-bit word, the same words the stamp held for each pattern of four pixels"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::stamp"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::putchar_stamp"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_putchar8"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_putchar12"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_putchar16"
+native = ["rasops15_putchar"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops24.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops24.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 24-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing three bytes a pixel (the C's stamp holds the same bytes, so no stamp is kept), the underline and the blank cell whole pixels (the C's STAMP_READ(52) stripes, OPENBSD_BUGS 106), rasops24_fill for rasops's erases at this depth (OPENBSD_BUGS 107); rasops24_init's channel defaults; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the stamp widths keep their blank-cell test (-1) in the one putchar"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian, and no stamp is built: a pixel is its colour's three bytes"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "no stamp: each pixel is its colour's three bytes, the same bytes the stamp held in three words for each pattern of four pixels (no shared static, no race between displays or CPUs, OPENBSD_BUGS 105)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no stamp to remember the attribute of"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws as any other"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_makestamp"
+native = []
+kind = "dropped"
+reason = "no stamp: rasops24_putchar selects each pixel's three bytes, the same bytes the stamp held; RI_BSWAP, whose absence it swapped for, is not honoured (no arm64 driver sets it)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::put_pixel"
+native = ["pixel"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::stamp"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::putchar_stamp"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_putchar8"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_putchar12"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_putchar16"
+native = ["rasops24_putchar"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/rasops/rasops32.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops32.rs"]
 status = "redesigned"
 notes = "N7.9a/c (9ac2): the 32-bit putchar in the kernel: the C's two-pixel table for every even width, rows at ri_stride (the C's 64-bit step shears), glyphs bounded; bsd's copy serves the consoles until the flip (9ac4)"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops1.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops1.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 1-bit putchar in the kernel, one or two words a line through the FrameBuf, glyphs through rasops's Glyph (bounded, at the font's stride), a 32-pixel glyph drawn; the bit operations for widths that are not a multiple of 8 chosen by rasops1_init into rasops's mode word; the big-endian putchar8/16 not ported; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the generic putchar draws every width, as the C without RASOPS_SMALL"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::BIG_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian: the big-endian putchar8/16 it chose are not ported"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::rasops1_putchar8"
+native = []
+kind = "dropped"
+reason = "compiled by the C on big-endian machines only (BYTE_ORDER == BIG_ENDIAN); rasops1_putchar draws the 8-pixel width on arm64 and amd64, as the C there"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::rasops1_putchar16"
+native = []
+kind = "dropped"
+reason = "compiled by the C on big-endian machines only (BYTE_ORDER == BIG_ENDIAN); rasops1_putchar draws the 16-pixel width on arm64 and amd64, as the C there"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops4.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops4.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 4-bit putchar in the kernel, putchar8/12/16 one function over the width's 16-bit words, the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), other widths refused by rasops_reconfig (EINVAL) where the C panics; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the 8, 12 and 16-pixel putchar are always there"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian: rasops4_makestamp builds the little-endian stamp only"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "the stamp is made for each character on the stack by rasops4_makestamp (no shared static, no race between displays or CPUs, OPENBSD_BUGS 101)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no shared stamp to remember the attribute of: rasops4_makestamp is called for each character"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws with its own stamp instead of answering EAGAIN"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::stamp"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::putchar_stamp"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_putchar8"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_putchar12"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_putchar16"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_erasecols"
+native = []
+kind = "dropped"
+reason = "chosen by the C for an odd font width after rasops4_init has panicked on it, so never reached; rasops_reconfig refuses that width (EINVAL, OPENBSD_BUGS 100)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_do_cursor"
+native = []
+kind = "dropped"
+reason = "chosen by the C for an odd font width after rasops4_init has panicked on it, so never reached; rasops_reconfig refuses that width (EINVAL, OPENBSD_BUGS 100)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_copycols"
+native = []
+kind = "dropped"
+reason = "chosen by the C for an odd font width after rasops4_init has panicked on it, so never reached; rasops_reconfig refuses that width (EINVAL, OPENBSD_BUGS 100)"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops8.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops8.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 8-bit putchar in the kernel, putchar8/12/16 the stamp branch of one function (every width a multiple of 4), the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), another width a line of bytes; a 16-pixel space clears its whole cell (OPENBSD_BUGS 103); bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the stamp branch is always there"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian: rasops8_makestamp builds the little-endian stamp only"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "the stamp is made for each character on the stack by rasops8_makestamp (no shared static, no race between displays or CPUs, OPENBSD_BUGS 102)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no shared stamp to remember the attribute of: rasops8_makestamp is called for each character"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws with its own stamp instead of taking the generic path"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_init"
+native = ["sys/kernel/dev/rasops/rasops.rs::rasops_reconfig"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::stamp"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::putchar_stamp"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_putchar8"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_putchar12"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_putchar16"
+native = ["rasops8_putchar"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops_bitops.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops_bitops.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the bit operations (erasecols, do_cursor, copycols) generic over PIXEL_SHIFT, words through the FrameBuf, clipped as RASOPS_CLIPPING, the cursor mapped on a turned display, copycols one destination word at a time (the C's right-to-left copy is wrong, OPENBSD_BUGS 97); bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_bitops.rs::delta"
+native = []
+kind = "dropped"
+reason = "no pointer arithmetic: every word is a byte offset into the FrameBuf, checked by its get and put"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops_masks.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops_masks.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the mask tables built at compile time in the little-endian frame buffer's order (no rasops_masks_init), pmask whole for a whole-word run, GETBITS/PUTBITS as functions over the FrameBuf; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::make_lmask"
+native = ["lmask_be", "RASOPS_LMASK"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::make_rmask"
+native = ["rmask_be", "RASOPS_RMASK"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::make_pmask"
+native = ["pmask_be", "RASOPS_PMASK"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::rasops_masks_init"
+native = []
+kind = "dropped"
+reason = "the tables are built at compile time in the little-endian frame buffer's order, so there is nothing to flip at boot (LZ's was already empty)"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/spleen12x24.rs"

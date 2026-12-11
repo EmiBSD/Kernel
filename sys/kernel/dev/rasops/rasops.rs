@@ -60,21 +60,25 @@
 //! it, every screen is a [`ScreenHandle`] ([`rasops_alloc_screen`], and the first one
 //! `rasops_init` returns), and the display's `free_screen`, `show_screen`, `load_font`,
 //! `list_font`, `scrollback` and `getchar` are [`rasops_free_screen`] and its siblings.
-//! Written beside `bsd`'s copy, whose displays draw with it until they move (N7.9ac4); of the
-//! depths only 32 bits is here ([`rasops32`](super::rasops32)), the others come with N7.9ac3.
+//! Written beside `bsd`'s copy, whose displays draw with it until they move (N7.9ac4); each
+//! depth's `putchar` (and 1 bit's column operations) is its own module (`rasops1` to
+//! `rasops32`, `rasops_bitops`, `rasops_masks`).
 //!
 //! ## Deviations
-//! - Depths 1, 4, 8, 15, 16 and 24 are refused by [`rasops_reconfig`] with `unported!`
-//!   (`ENOSYS`, printed once each) until N7.9ac3 brings `rasops1` to `rasops24`; `RI_BSWAP`
-//!   is not honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
+//! - `RI_BSWAP` is not honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
+//! - At 24 bits the erases fill a pixel's three bytes (`rasops24::rasops24_fill`): the C's
+//!   fill 32-bit words of the colour map's entry, a period of four bytes (OPENBSD_BUGS 107);
+//!   centred, the full clear's pixels are in step with the cells' where `ri_bits` is not on
+//!   a pixel of the line (OPENBSD_BUGS 108).
 //! - `RASOPS_CLIPPING` is on: every operation clips its arguments to the screen with the C's
 //!   own formulas (computed in 64 bits), as the [`WsEmulOps`] contract asks, the virtual
 //!   screens' and the write-only console's too, which the C never clips
 //!   (`docs/OPENBSD_BUGS.md` 84 to 86); `rasops_do_cursor` checks the cursor's cell again
 //!   where it draws it, since a racing `rasops_cursor` may have stored another since its
 //!   caller checked (row 84). `DEBUG`'s alignment checks stay off, as in the C.
-//! - The rotated operations: the underline is a whole pixel at 32 bits (the C stores 16
-//!   bits whatever the depth, OPENBSD_BUGS 83); `rasops_copychar` follows the rotation
+//! - The rotated operations: the underline is a whole pixel at every depth, the bits of its
+//!   pixel in their byte below 8 bits (the C stores 16 bits whatever the depth,
+//!   OPENBSD_BUGS 83); `rasops_copychar` follows the rotation
 //!   (the C maps every cell as `RI_ROTATE_CW`'s, OPENBSD_BUGS 87); a font rotated one way is
 //!   not reused for the other (OPENBSD_BUGS 88); with both `RI_ROTATE_CW` and
 //!   `RI_ROTATE_CCW` set the font is turned clockwise, as the cells, the cursor and the
@@ -137,6 +141,13 @@
 //!   `rasops_claim_framebuffer` 1, `rasops_check_framebuffer` 1.
 //! - A glyph is read through [`Glyph`] (LZ's `glyph`): its index bounded to the font, its
 //!   rows at the font's stride, a byte outside the font's data read as 0.
+//! - N7.9ac3: every depth draws. The C's choice of `putchar` by depth and width
+//!   (`rasopsN_init`) is the depth's arm of [`RasopsInfo::depth_putchar`], and `rasops1_init`'s
+//!   choice of the bit operations for the columns and the cursor one more bit of the
+//!   [`Mode`] word, read by the same `match`es. The cursor's cell is checked and turned in one
+//!   place ([`RasopsInfo::cursor_cell`]) for rasops's cursor and the bit operations'. At 24
+//!   bits the erases fill through `rasops24::rasops24_fill` (whole pixels), every other
+//!   depth's with the C's words.
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -162,10 +173,17 @@ use sysdefs::dev::wscons::io::{
 };
 
 use crate::assert::kpanic;
-use crate::base::prf::{printf, unported};
+use crate::base::prf::printf;
 use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::rasops::cells::{Cells, pack, unpack};
+use crate::dev::rasops::rasops1::{
+    rasops1_copycols, rasops1_do_cursor, rasops1_erasecols, rasops1_init, rasops1_putchar,
+};
+use crate::dev::rasops::rasops4::{rasops4_init, rasops4_putchar};
+use crate::dev::rasops::rasops8::rasops8_putchar;
+use crate::dev::rasops::rasops15::{rasops15_init, rasops15_putchar};
+use crate::dev::rasops::rasops24::{rasops24_fill, rasops24_init, rasops24_putchar};
 use crate::dev::rasops::rasops32::{rasops32_init, rasops32_putchar};
 use crate::dev::wscons::wsdisplay::{
     NewScreen, WS_DEFAULT_BG, WS_DEFAULT_FG, WsSwitchCb, WsdisplayCharcell,
@@ -230,6 +248,9 @@ const MODE_CCW: u16 = 0x20;
 const MODE_WRONLY_CURSOR: u16 = 0x40;
 /// `ri_ops` holds the write-only operations (`RI_WRONLY` with a store, no `RI_VCONS`).
 const MODE_WRONLY_OPS: u16 = 0x80;
+/// The depth's bit operations draw the columns and the cursor (`rasops1_init`'s choice for a
+/// font whose width is not a multiple of 8).
+const MODE_BITOPS: u16 = 0x100;
 
 /// A pixel layout rasops draws (`ri_depth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,6 +340,18 @@ pub(super) struct Mode {
     wronly_cursor: bool,
     /// The write-only operations.
     wronly_ops: bool,
+    /// Whose column operations and cursor: rasops's or the bit operations'.
+    pub(super) cols: ColOps,
+}
+
+/// The family of a mode's `erasecols`, `copycols` and `do_cursor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ColOps {
+    /// rasops's own, a pixel at least a byte.
+    Pixels,
+    /// `rasops1_erasecols`, `rasops1_copycols` and `rasops1_do_cursor` (`rasops_bitops.h`),
+    /// for the 1-bit depth whose font width is not a multiple of 8.
+    Bits,
 }
 
 impl Mode {
@@ -336,6 +369,11 @@ impl Mode {
             },
             wronly_cursor: bits & MODE_WRONLY_CURSOR != 0,
             wronly_ops: bits & MODE_WRONLY_OPS != 0,
+            cols: if bits & MODE_BITOPS != 0 {
+                ColOps::Bits
+            } else {
+                ColOps::Pixels
+            },
         }
     }
 }
@@ -694,6 +732,38 @@ impl RasopsInfo {
         usize::try_from(bits.checked_add(rel)?).ok()
     }
 
+    /// Whether (`row`, `col`) is a cell of the frame buffer's own grid (the C's
+    /// `RASOPS_CLIPPING` of a depth's `putchar`): the turned screen's columns are its rows.
+    pub(super) fn in_grid(&self, m: Mode, row: i32, col: i32) -> bool {
+        let (rows, cols) = (self.ri_rows.load(Relaxed), self.ri_cols.load(Relaxed));
+        let (rows, cols) = if m.rot == Rot::None {
+            (rows, cols)
+        } else {
+            (cols, rows)
+        };
+        (0..rows).contains(&row) && (0..cols).contains(&col)
+    }
+
+    /// The frame buffer's cell of the cursor (`ri_crow`, `ri_ccol`), turned as the display
+    /// is; `None` for a cursor off the screen. The cell is read back from the info, where
+    /// another CPU's `rasops_cursor` may have stored one off the screen since the caller
+    /// checked its own (a console write racing a userland one): it is checked again, in 64
+    /// bits.
+    pub(super) fn cursor_cell(&self, m: Mode) -> Option<(i64, i64)> {
+        let crow = i64::from(self.ri_crow.load(Relaxed));
+        let ccol = i64::from(self.ri_ccol.load(Relaxed));
+        let rows = i64::from(self.ri_rows.load(Relaxed));
+        let cols = i64::from(self.ri_cols.load(Relaxed));
+        if !(0..rows).contains(&crow) || !(0..cols).contains(&ccol) {
+            return None;
+        }
+        Some(match m.rot {
+            Rot::Cw => (ccol, rows - crow - 1),
+            Rot::Ccw => (cols - ccol - 1, crow),
+            Rot::None => (crow, ccol),
+        })
+    }
+
     /// The saved `ri_putchar`: the rotated `putchar` or the depth's.
     pub(super) fn ri_putchar(
         &self,
@@ -719,20 +789,25 @@ impl RasopsInfo {
         attr: u32,
     ) -> Result<(), Errno> {
         match m.depth {
-            Some(Depth::D32) => {
-                rasops32_putchar(self, m, row, col, uc, attr);
-                Ok(())
-            }
-            // Never configured: `rasops_reconfig` refuses these depths until N7.9ac3 brings
-            // their code (`unported!`), and an info it has not configured draws nothing.
-            Some(Depth::D1 | Depth::D4 | Depth::D8 | Depth::D15 | Depth::D16 | Depth::D24)
-            | None => Err(Errno::EINVAL),
+            Some(Depth::D1) => rasops1_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D4) => rasops4_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D8) => rasops8_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D15 | Depth::D16) => rasops15_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D24) => rasops24_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D32) => rasops32_putchar(self, m, row, col, uc, attr),
+            // An info `rasops_reconfig` has not configured draws nothing.
+            None => return Err(Errno::EINVAL),
         }
+        Ok(())
     }
 
     /// The saved `ri_copycols`.
     fn ri_copycols(&self, m: Mode, row: i32, src: i32, dst: i32, num: i32) -> Result<(), Errno> {
         match m.rot {
+            Rot::None if m.cols == ColOps::Bits => {
+                rasops1_copycols(self, row, src, dst, num);
+                Ok(())
+            }
             Rot::None => rasops_copycols(self, row, src, dst, num),
             Rot::Cw | Rot::Ccw => {
                 rasops_copycols_rotated(self, m, row, src, dst, num);
@@ -744,6 +819,10 @@ impl RasopsInfo {
     /// The saved `ri_erasecols`.
     fn ri_erasecols(&self, m: Mode, row: i32, col: i32, num: i32, attr: u32) -> Result<(), Errno> {
         match m.rot {
+            Rot::None if m.cols == ColOps::Bits => {
+                rasops1_erasecols(self, row, col, num, attr);
+                Ok(())
+            }
             Rot::None => rasops_erasecols(self, row, col, num, attr),
             Rot::Cw | Rot::Ccw => rasops_erasecols_rotated(self, m, row, col, num, attr),
         }
@@ -783,7 +862,11 @@ impl RasopsInfo {
         if m.wronly_cursor {
             rasops_wronly_do_cursor(self, m, bs, lit)
         } else {
-            rasops_do_cursor(self, m);
+            if m.cols == ColOps::Bits {
+                rasops1_do_cursor(self, m);
+            } else {
+                rasops_do_cursor(self, m);
+            }
             Ok(())
         }
     }
@@ -947,7 +1030,12 @@ static RASOPS_FRAMEBUFFERS: Mutexed<List<FramebufferList>> = Mutexed::new(IPL_NO
 
 /// The C's `RASOPS_CLIPPING` of `copyrows` and `copycols`: `(src, dst, num)` inside `0..lim`,
 /// `None` when nothing is left to copy.
-fn clip_copy(mut src: i64, mut dst: i64, mut num: i64, lim: i64) -> Option<(i64, i64, i64)> {
+pub(super) fn clip_copy(
+    mut src: i64,
+    mut dst: i64,
+    mut num: i64,
+    lim: i64,
+) -> Option<(i64, i64, i64)> {
     if dst == src {
         return None;
     }
@@ -969,7 +1057,7 @@ fn clip_copy(mut src: i64, mut dst: i64, mut num: i64, lim: i64) -> Option<(i64,
 }
 
 /// The C's `RASOPS_CLIPPING` of `eraserows` and `erasecols`: `(at, num)` inside `0..lim`.
-fn clip_erase(mut at: i64, mut num: i64, lim: i64) -> Option<(i64, i64)> {
+pub(super) fn clip_erase(mut at: i64, mut num: i64, lim: i64) -> Option<(i64, i64)> {
     if at < 0 {
         num += at;
         at = 0;
@@ -981,12 +1069,12 @@ fn clip_erase(mut at: i64, mut num: i64, lim: i64) -> Option<(i64, i64)> {
 }
 
 /// Whether `row` is a row of the screen (the C's `(unsigned)row >= (unsigned)ri_rows`).
-fn row_in(ri: &RasopsInfo, row: i32) -> bool {
+pub(super) fn row_in(ri: &RasopsInfo, row: i32) -> bool {
     (0..ri.ri_rows.load(Relaxed)).contains(&row)
 }
 
 /// A count or an index the clips have made non-negative, as `usize`.
-fn ux(v: i64) -> usize {
+pub(super) fn ux(v: i64) -> usize {
     usize::try_from(v).unwrap_or(0)
 }
 
@@ -1220,22 +1308,41 @@ pub fn rasops_reconfig(ri: &RasopsInfo, wantrows: i32, wantcols: i32) -> Result<
         ri.mode.store(0, Relaxed);
         Err(e)
     };
+    let mut bitops = false;
     let d = match Depth::of(depth) {
+        Some(Depth::D1) => {
+            bitops = rasops1_init(ri);
+            Depth::D1
+        }
+        Some(Depth::D4) => {
+            if let Err(e) = rasops4_init(ri) {
+                return refuse(e);
+            }
+            Depth::D4
+        }
+        // `rasops8_init` chooses among the putchar of its widths; there is one here.
+        Some(Depth::D8) => Depth::D8,
         Some(Depth::D32) => {
             rasops32_init(ri);
             Depth::D32
         }
-        Some(Depth::D1) => return refuse(unported!("rasops1_init (N7.9ac3)")),
-        Some(Depth::D4) => return refuse(unported!("rasops4_init (N7.9ac3)")),
-        Some(Depth::D8) => return refuse(unported!("rasops8_init (N7.9ac3)")),
-        Some(Depth::D15 | Depth::D16) => return refuse(unported!("rasops15_init (N7.9ac3)")),
-        Some(Depth::D24) => return refuse(unported!("rasops24_init (N7.9ac3)")),
+        Some(d @ (Depth::D15 | Depth::D16)) => {
+            rasops15_init(ri);
+            d
+        }
+        Some(Depth::D24) => {
+            rasops24_init(ri);
+            Depth::D24
+        }
         None => return refuse(Errno::EINVAL),
     };
 
     let mut bits = d.code();
     if mono {
         bits |= MODE_MONO;
+    }
+    if bitops {
+        bits |= MODE_BITOPS;
     }
     if flg & RI_ROTATE_CW != 0 {
         bits |= MODE_CW;
@@ -1483,7 +1590,22 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
     };
     let clr = ri.devcmap(attr >> 16);
     let stride = ux(ri.ri_stride.load(Relaxed).into());
-    let r = if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 {
+    let deep = ri.ri_depth.load(Relaxed) == 24;
+    // The byte of a pixel each erased line starts at: 0 for the text area's lines, which
+    // start on a cell.
+    let mut phase = 0;
+    let r = if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 && deep {
+        // Every line from its first byte, as many bytes as the C's words (`stride & ~3`),
+        // the padding too, its pixels in step with the cells': `RI_CENTER` may put
+        // `ri_bits` on a byte that is not a pixel's first (docs/OPENBSD_BUGS.md 108).
+        phase = (3 - ri.ri_bits.load(Relaxed) % stride.max(1) % 3) % 3;
+        FbRows {
+            off: 0,
+            stride,
+            rows: ux(ri.ri_height.load(Relaxed).into()),
+            len: stride & !3,
+        }
+    } else if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 {
         // The C's words of every line, one after the other from the first byte.
         let len = (stride & !3) * ux(ri.ri_height.load(Relaxed).into());
         FbRows {
@@ -1503,28 +1625,20 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
             len: ux(i64::from(ri.ri_emustride.load(Relaxed)) >> 2) * 4,
         }
     };
-    let _ = fb.fill::<u32>(r, clr);
+    if deep {
+        // Whole pixels: the C's words of the colour map's entry are a period of 4 bytes.
+        rasops24_fill(fb, r, clr, phase);
+    } else {
+        let _ = fb.fill::<u32>(r, clr);
+    }
     Ok(())
 }
 
 /// `rasops_do_cursor`: invert the pixels of the cell at (`ri_crow`, `ri_ccol`), rotated as the
-/// display is.
-///
-/// The cell is read back from the info, where another CPU's `rasops_cursor` may have stored
-/// one off the screen since this caller checked its own (a console write racing a userland
-/// one): it is checked again, in 64 bits, and a cell off the screen is not drawn.
+/// display is ([`RasopsInfo::cursor_cell`]: checked again where it is drawn).
 fn rasops_do_cursor(ri: &RasopsInfo, m: Mode) {
-    let crow = i64::from(ri.ri_crow.load(Relaxed));
-    let ccol = i64::from(ri.ri_ccol.load(Relaxed));
-    let rows = i64::from(ri.ri_rows.load(Relaxed));
-    let cols = i64::from(ri.ri_cols.load(Relaxed));
-    if !(0..rows).contains(&crow) || !(0..cols).contains(&ccol) {
+    let Some((row, col)) = ri.cursor_cell(m) else {
         return;
-    }
-    let (row, col) = match m.rot {
-        Rot::Cw => (ccol, rows - crow - 1),
-        Rot::Ccw => (cols - ccol - 1, crow),
-        Rot::None => (crow, ccol),
     };
     let (Some(fb), Some(font)) = (ri.fb.get(), ri.ri_font.get()) else {
         return;
@@ -1597,6 +1711,11 @@ pub fn rasops_erasecols(
         rows: height,
         len,
     };
+    if ri.ri_depth.load(Relaxed) == 24 {
+        // Whole pixels: the C's words of the colour map's entry are a period of 4 bytes.
+        rasops24_fill(fb, rect(off, num), clr, 0);
+        return Ok(());
+    }
     if num <= 32 {
         let w = num | ux(xscale);
         if w.is_multiple_of(4) {
@@ -1729,38 +1848,63 @@ fn rasops_putchar_rotated(
     let (Some(fb), Some(font)) = (ri.fb.get(), ri.ri_font.get()) else {
         return Ok(());
     };
-    let mut rel = i64::from(col) * i64::from(ri.ri_yscale.load(Relaxed))
-        + i64::from(row) * i64::from(ri.ri_xscale.load(Relaxed));
-    if m.rot == Rot::Ccw {
-        rel += (i64::from(font.fontwidth()) - 1) * i64::from(ri.ri_pelbytes.load(Relaxed));
-    }
-    let Some(off) = ri.at(rel) else {
-        return Ok(());
-    };
+    // The underline is a column of the frame buffer's cell: its first pixel clockwise, its
+    // last counter-clockwise; pixel `x` of the line, a whole pixel of every depth.
+    let fw = i64::from(font.fontwidth());
+    let x = i64::from(row) * fw + if m.rot == Rot::Ccw { fw - 1 } else { 0 };
+    let line = i64::from(col) * i64::from(ri.ri_yscale.load(Relaxed));
     let c = ri.devcmap(attr >> 24);
     let stride = ux(ri.ri_stride.load(Relaxed).into());
     let rows = font.fontheight() as usize;
-    if m.depth == Some(Depth::D32) {
-        let _ = fb.fill::<u32>(
-            FbRows {
-                off,
-                stride,
-                rows,
-                len: 4,
-            },
-            c,
-        );
-    } else {
-        // The C's 16 bits whatever the depth; N7.9ac3 decides for the others.
-        let _ = fb.fill::<u16>(
-            FbRows {
-                off,
-                stride,
-                rows,
-                len: 2,
-            },
-            c as u16,
-        );
+    let column = |bytes: i64, len: usize| {
+        ri.at(line + bytes).map(|off| FbRows {
+            off,
+            stride,
+            rows,
+            len,
+        })
+    };
+    // A sub-byte pixel: its bits in its byte, the others kept.
+    let bits_in_byte = |byte: i64, mask: u8| {
+        if let Some(off) = ri.at(line + byte) {
+            let mut b = [0u8];
+            for l in 0..rows {
+                if fb.get(off + l * stride, &mut b) {
+                    b[0] = (b[0] & !mask) | (c as u8 & mask);
+                    let _ = fb.put(off + l * stride, &b);
+                }
+            }
+        }
+    };
+    match m.depth {
+        Some(Depth::D32) => {
+            if let Some(r) = column(x * 4, 4) {
+                let _ = fb.fill::<u32>(r, c);
+            }
+        }
+        Some(Depth::D24) => {
+            if let Some(r) = column(x * 3, 3) {
+                let px = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+                for l in 0..r.rows {
+                    let _ = fb.put(r.off + l * stride, &px);
+                }
+            }
+        }
+        Some(Depth::D15 | Depth::D16) => {
+            if let Some(r) = column(x * 2, 2) {
+                let _ = fb.fill::<u16>(r, c as u16);
+            }
+        }
+        Some(Depth::D8) => {
+            if let Some(r) = column(x, 1) {
+                let _ = fb.fill::<u8>(r, c as u8);
+            }
+        }
+        // Two pixels a byte, the left one in the high nibble (`rasops4.rs`).
+        Some(Depth::D4) => bits_in_byte(x / 2, if x % 2 == 0 { 0xf0 } else { 0x0f }),
+        // Eight pixels a byte, the left one in the low bit (`rasops_masks.rs`).
+        Some(Depth::D1) => bits_in_byte(x / 8, 1 << (x % 8)),
+        None => {}
     }
     Ok(())
 }
@@ -2615,7 +2759,8 @@ pub(crate) mod tests {
     use std::vec::Vec;
 
     use hal::dev::dma::{DmaBuf, DmaReq};
-    use sysdefs::dev::wscons::io::WSDISPLAY_FONTORDER_L2R;
+    use hal::mem::malloc::{M_WAITOK, MArray};
+    use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R, WsdisplayFont};
 
     use super::*;
     use crate::base::task::task_del;
@@ -2658,7 +2803,8 @@ pub(crate) mod tests {
             depth,
             width,
             height,
-            stride: width * depth / 8 + pad,
+            // 15 bits are stored in 16 (`rasops_reconfig`'s `bpp`).
+            stride: width * if depth == 15 { 16 } else { depth } / 8 + pad,
             flg,
             ..RasopsCfg::default()
         }
@@ -2673,6 +2819,27 @@ pub(crate) mod tests {
         let ri = info();
         let s = rasops_init(ri, c, fb((c.stride * c.height) as usize), rows, cols).expect("init");
         (ri, s)
+    }
+
+    /// A font of `numchars` glyphs from `firstchar` 32, `w` by `h`, `stride` bytes a row, its
+    /// bytes a pattern, as LDFONT would give it.
+    pub(crate) fn synth(w: u32, h: u32, stride: u32, numchars: i32) -> &'static WsFont {
+        let mut f = WsdisplayFont {
+            firstchar: 32,
+            numchars,
+            encoding: WSDISPLAY_FONTENC_ISO,
+            fontwidth: w,
+            fontheight: h,
+            stride,
+            bitorder: WSDISPLAY_FONTORDER_L2R,
+            byteorder: WSDISPLAY_FONTORDER_L2R,
+            ..WsdisplayFont::default()
+        };
+        f.name[..5].copy_from_slice(b"synth");
+        let n = (h * stride) as usize * numchars as usize;
+        let data = MArray::new(M_DEVBUF, M_WAITOK, n, |i| (i as u8).wrapping_mul(37) ^ 0x5a)
+            .expect("glyphs");
+        Box::leak(Box::new(WsFont::loaded(&f, data).expect("font")))
     }
 
     /// The 32-bit word at byte `off` of the frame buffer.
@@ -2698,6 +2865,54 @@ pub(crate) mod tests {
             + (col * g.xscale) as usize
             + y * g.stride as usize
             + x * 4
+    }
+
+    /// The value of pixel (`x`, `y`) of the frame buffer (from its first byte), whatever the
+    /// depth: the bit, the nibble (the left pixel in the high one), the byte, the 16-bit word,
+    /// the three bytes (`c >> 16`, `c >> 8`, `c`) or the 32-bit word.
+    pub(crate) fn pixel_at(ri: &RasopsInfo, x: usize, y: usize) -> u32 {
+        let g = ri.geometry();
+        let fb = ri.fb().expect("fb");
+        let line = y * g.stride as usize;
+        let mut b = [0u8; 4];
+        match g.depth {
+            1 => {
+                assert!(fb.get(line + x / 8, &mut b[..1]));
+                u32::from(b[0] >> (x % 8)) & 1
+            }
+            4 => {
+                assert!(fb.get(line + x / 2, &mut b[..1]));
+                u32::from(b[0] >> (4 * (1 - x % 2))) & 0xf
+            }
+            8 => {
+                assert!(fb.get(line + x, &mut b[..1]));
+                u32::from(b[0])
+            }
+            15 | 16 => {
+                assert!(fb.get(line + 2 * x, &mut b[..2]));
+                u32::from(u16::from_le_bytes([b[0], b[1]]))
+            }
+            24 => {
+                assert!(fb.get(line + 3 * x, &mut b[..3]));
+                (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2])
+            }
+            _ => {
+                assert!(fb.get(line + 4 * x, &mut b));
+                u32::from_le_bytes(b)
+            }
+        }
+    }
+
+    /// The value [`pixel_at`] reads of a pixel drawn in `devcmap` value `c` at `depth`.
+    pub(crate) fn pixel_of(depth: i32, c: u32) -> u32 {
+        match depth {
+            1 => c & 1,
+            4 => c & 0xf,
+            8 => c & 0xff,
+            15 | 16 => c & 0xffff,
+            24 => c & 0xff_ffff,
+            _ => c,
+        }
     }
 
     /// Whether any pixel of cell (`row`, `col`) is `color`.
@@ -3103,11 +3318,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn depths_without_code_are_refused_visibly() {
+    fn a_depth_rasops_does_not_draw_is_refused() {
+        // Every depth the C draws has its code; another (2 bits) is refused as the C's
+        // `default:` refuses it, the info left unconfigured.
         let _g = setup();
         let ri = info();
-        let r = rasops_init(ri, &cfg(16, 640, 480, 0, 0), fb(640 * 480 * 2), 25, 80);
-        assert_eq!(r.err(), Some(Errno::ENOSYS));
+        let r = rasops_init(ri, &cfg(2, 640, 480, 0, 0), fb(640 * 480 / 4), 25, 80);
+        assert_eq!(r.err(), Some(Errno::EINVAL));
         assert_eq!(ri.geometry().flg & RI_CFGDONE, 0);
         assert_eq!(ri.putchar(0, 0, u32::from(b'A'), 0), Err(Errno::EINVAL));
     }
@@ -3244,6 +3461,56 @@ pub(crate) mod tests {
             assert!(
                 (0..f.fontheight() as usize).all(|y| px(ri, cell_px(ri, r, col, x, y)) == white)
             );
+        }
+    }
+
+    #[test]
+    fn the_turned_underline_is_one_column_of_whole_pixels_at_every_depth() {
+        let _g = setup();
+        for depth in [1, 4, 8, 15, 16, 24, 32] {
+            for flg in [RI_ROTATE_CW, RI_ROTATE_CCW] {
+                let (ri, _) = init(&cfg(depth, 640, 480, 0, flg), 25, 80);
+                let g = ri.geometry();
+                let mono = depth < 8;
+                let a = ri
+                    .pack_attr(
+                        WSCOL_WHITE,
+                        WSCOL_BLUE,
+                        if mono { 0 } else { WSATTR_WSCOLORS },
+                    )
+                    .expect("attr");
+                ri.putchar(0, 0, u32::from(b' '), a | WSATTR_UNDERLINE as u32)
+                    .expect("putchar");
+                let f = ri.font().expect("font");
+                let (fw, fh) = (f.fontwidth() as usize, f.fontheight() as usize);
+                // The frame buffer's cell and the underline's column in it.
+                let (fr, fc, ux) = if flg == RI_ROTATE_CW {
+                    (0, g.rows as usize - 1, 0)
+                } else {
+                    (g.cols as usize - 1, 0, fw - 1)
+                };
+                let fg = pixel_of(depth, ri.devcmap(a >> 24));
+                let bg = pixel_of(depth, ri.devcmap(a >> 16));
+                assert_ne!(fg, bg);
+                for y in 0..fh {
+                    for x in 0..fw {
+                        let want = if x == ux { fg } else { bg };
+                        let got = pixel_at(ri, fc * fw + x, fr * fh + y);
+                        assert_eq!(got, want, "depth {depth}, flags {flg:#x}, ({x}, {y})");
+                    }
+                }
+                // The pixels on either side of the cell are as they were (bytes of 0x5a).
+                let old = |x: usize| match depth {
+                    1 => (0x5a >> (x % 8)) & 1,
+                    4 => (0x5a >> (4 * (1 - x % 2))) & 0xf,
+                    _ => pixel_of(depth, 0x5a5a_5a5a),
+                };
+                for x in [fc * fw, (fc + 1) * fw + 1] {
+                    if let Some(x) = x.checked_sub(1).filter(|&x| x < g.emuwidth as usize) {
+                        assert_eq!(pixel_at(ri, x, fr * fh), old(x), "depth {depth}, x {x}");
+                    }
+                }
+            }
         }
     }
 
@@ -3401,6 +3668,349 @@ pub(crate) mod tests {
             rasops_do_cursor(ri, ri.mode());
             assert_ne!(words(ri), before, "flags {flg:#x}");
         }
+    }
+
+    /// Every pixel of the frame buffer, `width * height` values as [`pixel_at`] reads them,
+    /// decoded from one read of its bytes.
+    fn pixels(ri: &RasopsInfo) -> Vec<u32> {
+        let g = ri.geometry();
+        let fb = ri.fb().expect("fb");
+        let mut b = vec![0u8; fb.len()];
+        assert!(fb.get(0, &mut b));
+        let (w, h, stride) = (g.width as usize, g.height as usize, g.stride as usize);
+        let mut v = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let line = &b[y * stride..];
+            for x in 0..w {
+                v.push(match g.depth {
+                    1 => u32::from(line[x / 8] >> (x % 8)) & 1,
+                    4 => u32::from(line[x / 2] >> (4 * (1 - x % 2))) & 0xf,
+                    8 => u32::from(line[x]),
+                    15 | 16 => u32::from(u16::from_le_bytes([line[2 * x], line[2 * x + 1]])),
+                    24 => {
+                        (u32::from(line[3 * x]) << 16)
+                            | (u32::from(line[3 * x + 1]) << 8)
+                            | u32::from(line[3 * x + 2])
+                    }
+                    _ => u32::from_le_bytes([
+                        line[4 * x],
+                        line[4 * x + 1],
+                        line[4 * x + 2],
+                        line[4 * x + 3],
+                    ]),
+                });
+            }
+        }
+        v
+    }
+
+    /// The reference renderer: the frame buffer as one value a pixel, each operation applied
+    /// from the font's bits, the colour map and the geometry, with no code of the drawing.
+    struct Model<'a> {
+        ri: &'a RasopsInfo,
+        font: &'static WsFont,
+        px: Vec<u32>,
+        g: RasopsGeom,
+        /// The emulation area's first pixel.
+        x0: usize,
+        y0: usize,
+        fw: usize,
+        fh: usize,
+    }
+
+    impl<'a> Model<'a> {
+        fn new(ri: &'a RasopsInfo) -> Self {
+            let g = ri.geometry();
+            let font = ri.font().expect("font");
+            let bpp = if g.depth == 15 { 16 } else { g.depth as usize };
+            let stride = g.stride as usize;
+            let (x0, y0) = (g.bits % stride * 8 / bpp, g.bits / stride);
+            Self {
+                ri,
+                font,
+                px: pixels(ri),
+                g,
+                x0,
+                y0,
+                fw: font.fontwidth() as usize,
+                fh: font.fontheight() as usize,
+            }
+        }
+
+        fn colour(&self, idx: u32) -> u32 {
+            pixel_of(self.g.depth, self.ri.devcmap(idx))
+        }
+
+        fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, v: u32) {
+            let width = self.g.width as usize;
+            for yy in y..y + h {
+                self.px[yy * width + x..yy * width + x + w].fill(v);
+            }
+        }
+
+        /// Whether bit `x` of line `y` of glyph `uc` is set: the index bounded to the font,
+        /// the bytes past the stride (or past four) and past the data clear.
+        fn bit(&self, uc: u32, x: usize, y: usize) -> bool {
+            let f = self.font;
+            let idx = (i64::from(uc) - i64::from(f.firstchar)).clamp(0, i64::from(f.numchars()) - 1)
+                as usize;
+            let stride = f.stride() as usize;
+            if x / 8 >= stride.min(4) {
+                return false;
+            }
+            let at = (idx * self.fh + y) * stride + x / 8;
+            f.data().get(at).is_some_and(|b| b & (0x80 >> (x % 8)) != 0)
+        }
+
+        fn putchar(&mut self, row: i32, col: i32, uc: u32, attr: u32) {
+            let (fg, bg) = (self.colour(attr >> 24), self.colour(attr >> 16));
+            let stamp = matches!(self.g.depth, 15 | 16 | 24) && matches!(self.fw, 8 | 12 | 16);
+            let blank = if stamp {
+                uc == u32::MAX
+            } else {
+                uc == u32::from(b' ')
+            };
+            let (x, y) = self.cell(row, col);
+            let width = self.g.width as usize;
+            for l in 0..self.fh {
+                for k in 0..self.fw {
+                    let on = !blank && fg != bg && self.bit(uc, k, l);
+                    self.px[(y + l) * width + x + k] = if on { fg } else { bg };
+                }
+            }
+            if attr & WSATTR_UNDERLINE as u32 != 0 {
+                let l = if self.g.depth == 32 { 1 } else { 2 };
+                if let Some(l) = self.fh.checked_sub(l) {
+                    self.fill(x, y + l, self.fw, 1, fg);
+                }
+            }
+        }
+
+        fn cell(&self, row: i32, col: i32) -> (usize, usize) {
+            (
+                self.x0 + col as usize * self.fw,
+                self.y0 + row as usize * self.fh,
+            )
+        }
+
+        fn erasecols(&mut self, row: i32, col: i32, num: i32, attr: u32) {
+            let bg = self.colour(attr >> 16);
+            let (x, y) = self.cell(row, col);
+            self.fill(x, y, num as usize * self.fw, self.fh, bg);
+        }
+
+        fn eraserows(&mut self, row: i32, num: i32, attr: u32) {
+            let bg = self.colour(attr >> 16);
+            if num == self.g.rows && self.g.flg & RI_FULLCLEAR != 0 {
+                self.px.fill(bg);
+                return;
+            }
+            let (x, y) = self.cell(row, 0);
+            let w = self.g.emuwidth as usize;
+            self.fill(x, y, w, num as usize * self.fh, bg);
+        }
+
+        fn copy(&mut self, (sx, sy): (usize, usize), (dx, dy): (usize, usize), w: usize, h: usize) {
+            let width = self.g.width as usize;
+            let mut rect = Vec::with_capacity(w * h);
+            for l in 0..h {
+                rect.extend_from_slice(&self.px[(sy + l) * width + sx..][..w]);
+            }
+            for l in 0..h {
+                self.px[(dy + l) * width + dx..][..w].copy_from_slice(&rect[l * w..][..w]);
+            }
+        }
+
+        fn copycols(&mut self, row: i32, src: i32, dst: i32, num: i32) {
+            let (w, h) = (num as usize * self.fw, self.fh);
+            self.copy(self.cell(row, src), self.cell(row, dst), w, h);
+        }
+
+        fn copyrows(&mut self, src: i32, dst: i32, num: i32) {
+            let (w, h) = (self.g.emuwidth as usize, num as usize * self.fh);
+            self.copy(self.cell(src, 0), self.cell(dst, 0), w, h);
+        }
+
+        /// The cursor drawn or taken away: every bit of the cell's pixels inverted.
+        fn invert(&mut self, row: i32, col: i32) {
+            let mask = pixel_of(self.g.depth, u32::MAX);
+            let (x, y) = self.cell(row, col);
+            let width = self.g.width as usize;
+            for l in 0..self.fh {
+                for p in &mut self.px[(y + l) * width + x..][..self.fw] {
+                    *p ^= mask;
+                }
+            }
+        }
+    }
+
+    /// One step of the table test's script: what the drawing is asked, which the model
+    /// applies too.
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Put(i32, i32, u32, usize),
+        Cursor(bool, i32, i32),
+        EraseCols(i32, i32, i32, usize),
+        EraseRows(i32, i32, usize),
+        CopyCols(i32, i32, i32, i32),
+        CopyRows(i32, i32, i32),
+    }
+
+    /// Every depth, font width and flag set against [`Model`], the whole frame buffer after
+    /// each step.
+    ///
+    /// What it proves and what it does not: [`pixels`] and [`Model`] share the code's layout
+    /// assumptions (1 bit: bit `x % 8` of byte `x / 8`, the low bit leftmost; 4 bits: the
+    /// high nibble leftmost; 15/16 bits: little-endian words; 24 bits: the bytes `c >> 16`,
+    /// `c >> 8`, `c`; a glyph row: `min(stride, 4)` bytes, the leftmost pixel in the top
+    /// bit), so it ties every depth and width to that layout, not to the C's. The C's
+    /// layout is tied only by `bsd`'s `rasops_parity` test (U83, while `bsd`'s copy
+    /// exists), which covers the 8x16 and 12x24 fonts alone and keeps off the C bugs this
+    /// module fixes: no underline at 24 bits, no erase but a grey's at 24 bits, no
+    /// overlapping right-to-left column copy at 1 bit, no rotation. So the generic widths
+    /// at 15, 16 and 24 bits are proved against this model only, and the rotated underline
+    /// by its own tests. The layouts were checked against the C by hand at N7.9ac3's review
+    /// (MBE is a bit reversal on a little-endian machine; the stamps match rasops4.c:196-206,
+    /// rasops8.c:166-176, rasops15.c:186-197 and rasops24.c:205-226 after the swap32).
+    #[test]
+    fn every_depth_and_width_draws_as_the_reference_renderer() {
+        use crate::dev::wscons::wsemul::{WSCOL_BLACK, WSCOL_GREEN, WSCOL_RED};
+
+        let _g = setup();
+        // Every width the C has a case for and an odd one, at their usual strides, and two
+        // fonts LDFONT may load: a stride narrower than the width, one wider.
+        let fonts = [
+            synth(5, 8, 1, 96),
+            synth(6, 12, 1, 96),
+            synth(8, 16, 1, 96),
+            synth(12, 24, 2, 96),
+            synth(16, 32, 2, 96),
+            synth(32, 32, 4, 96),
+            synth(12, 16, 1, 96),
+            synth(8, 16, 2, 96),
+        ];
+        let (w, h) = (192, 160);
+        let mut runs = 0;
+        for depth in [1, 4, 8, 15, 16, 24, 32] {
+            for font in fonts {
+                for flg in [0, RI_FULLCLEAR | RI_CENTER] {
+                    let bpp = if depth == 15 { 16 } else { depth };
+                    let c = RasopsCfg {
+                        font: Some(font),
+                        stride: w * bpp / 8,
+                        ..cfg(depth, w, h, 0, flg)
+                    };
+                    let ri = info();
+                    let r = rasops_init(ri, &c, fb((c.stride * h) as usize), 50, 160);
+                    let fw = font.fontwidth();
+                    if depth == 4 && !matches!(fw, 8 | 12 | 16) {
+                        assert_eq!(r.err(), Some(Errno::EINVAL), "depth 4, width {fw}");
+                        continue;
+                    }
+                    r.expect("init");
+                    let g = ri.geometry();
+                    let mono = depth < 8;
+                    let attrs = if mono {
+                        [
+                            WSATTR_UNDERLINE,
+                            0,
+                            WSATTR_REVERSE,
+                            WSATTR_REVERSE | WSATTR_UNDERLINE,
+                        ]
+                        .map(|fl| ri.pack_attr(WSCOL_WHITE, WSCOL_BLACK, fl).expect("attr"))
+                    } else {
+                        [
+                            (WSCOL_WHITE, WSCOL_BLUE, WSATTR_UNDERLINE),
+                            (WSCOL_RED, WSCOL_BLACK, 0),
+                            (WSCOL_GREEN, WSCOL_BLUE, WSATTR_HILIT),
+                            (WSCOL_WHITE, WSCOL_RED, WSATTR_REVERSE | WSATTR_UNDERLINE),
+                        ]
+                        .map(|(f, b, fl)| ri.pack_attr(f, b, fl | WSATTR_WSCOLORS).expect("attr"))
+                    };
+                    let (rows, cols) = (g.rows, g.cols);
+                    assert!(rows >= 4 && cols >= 5, "{rows}x{cols}");
+                    let script = [
+                        Op::EraseRows(0, rows, 1),
+                        Op::Put(0, 0, u32::from(b'A'), 0),
+                        Op::Put(1, 1, u32::from(b'#'), 1),
+                        Op::Put(1, 2, u32::from(b' '), 0),
+                        Op::Put(0, 1, u32::from(b'g'), 2),
+                        Op::Put(0, 2, u32::from(b'q'), 3),
+                        Op::Put(2, 0, 0x2000, 0),
+                        Op::Put(2, 1, 3, 1),
+                        Op::Put(2, 2, u32::from(b'~'), 0),
+                        Op::Put(2, 3, u32::from(b'@'), 2),
+                        Op::Cursor(true, 1, 1),
+                        Op::Cursor(false, 1, 1),
+                        Op::Cursor(true, 0, 2),
+                        Op::Cursor(true, 2, 3),
+                        Op::Cursor(false, 2, 3),
+                        Op::EraseCols(1, 2, 2, 3),
+                        Op::CopyCols(0, 0, 1, 3),
+                        Op::CopyCols(2, 2, 0, 2),
+                        Op::CopyRows(0, 1, 2),
+                        Op::CopyRows(2, 0, 1),
+                        Op::EraseRows(rows - 1, 1, 2),
+                        Op::EraseRows(1, 1, 3),
+                        Op::EraseRows(0, rows, 3),
+                    ];
+                    let mut m = Model::new(ri);
+                    let mut cursor: Option<(i32, i32)> = None;
+                    for (i, op) in script.iter().enumerate() {
+                        match *op {
+                            Op::Put(row, col, uc, a) => {
+                                ri.putchar(row, col, uc, attrs[a]).expect("putchar");
+                                m.putchar(row, col, uc, attrs[a]);
+                            }
+                            Op::Cursor(on, row, col) => {
+                                ri.cursor(on, row, col).expect("cursor");
+                                if let Some((r0, c0)) = cursor.take() {
+                                    m.invert(r0, c0);
+                                }
+                                if on {
+                                    m.invert(row, col);
+                                    cursor = Some((row, col));
+                                }
+                            }
+                            Op::EraseCols(row, col, num, a) => {
+                                ri.erasecols(row, col, num, attrs[a]).expect("erasecols");
+                                m.erasecols(row, col, num, attrs[a]);
+                            }
+                            Op::EraseRows(row, num, a) => {
+                                ri.eraserows(row, num, attrs[a]).expect("eraserows");
+                                m.eraserows(row, num, attrs[a]);
+                            }
+                            Op::CopyCols(row, src, dst, num) => {
+                                ri.copycols(row, src, dst, num).expect("copycols");
+                                m.copycols(row, src, dst, num);
+                            }
+                            Op::CopyRows(src, dst, num) => {
+                                ri.copyrows(src, dst, num).expect("copyrows");
+                                m.copyrows(src, dst, num);
+                            }
+                        }
+                        let got = pixels(ri);
+                        if got != m.px {
+                            let at = got.iter().zip(&m.px).position(|(a, b)| a != b);
+                            let at = at.unwrap_or(0);
+                            panic!(
+                                "depth {depth}, font {fw}x{} stride {}, flags {flg:#x}, step {i} \
+                                 {op:?}: pixel ({}, {}) is {:#x}, the reference {:#x}",
+                                font.fontheight(),
+                                font.stride(),
+                                at % w as usize,
+                                at / w as usize,
+                                got[at],
+                                m.px[at]
+                            );
+                        }
+                    }
+                    runs += 1;
+                }
+            }
+        }
+        // 7 depths x 8 fonts x 2 flags, less depth 4's three widths it refuses.
+        assert_eq!(runs, 7 * 8 * 2 - 3 * 2);
     }
 }
 /* </TESTS> */
