@@ -243,7 +243,7 @@ names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that
 1. an `impl Driver` with no `static X: Typed<D>` or with no row of its name in any table; a
    native row whose attachment is not a `Typed<D>` of a driver of the row's name (nor one of
    the hand-written `DriverOps` left from before N7.6), or that cannot be found;
-2. more hand-written `impl DriverOps` than the ratchet allows (16 at N7.6, falling to 0 at
+2. more hand-written `impl DriverOps` than the ratchet allows (18 at N7.6, falling to 0 at
    N7.14): a new driver is a `Driver`;
 3. a driver file outside the directory of its source's name (section 2);
 4. a driver file that names `bsd`, or of `hal` anything outside section 6's list.

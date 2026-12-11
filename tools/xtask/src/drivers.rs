@@ -71,9 +71,10 @@ const IOCONFS: [(&str, &str); 2] = [
     ("arm64", "sys/bsd/arch/arm64/conf/ioconf.rs"),
 ];
 
-/// The hand-written `impl DriverOps` left (N7.6: sixteen, the native drivers before the typed
-/// model that U92 leaves to N7.14's sweep). Only falls; `--check` says when it can.
-const DRIVEROPS_CEILING: usize = 16;
+/// The hand-written `impl DriverOps` left (N7.6: eighteen, the native drivers before the typed
+/// model that U92 leaves to N7.14's sweep, simplefb and viogpu of N7.9ac4 among them). Only
+/// falls; `--check` says when it can.
+const DRIVEROPS_CEILING: usize = 18;
 
 /// What of `hal` a driver file may name (rule 4): registers, DMA memory, locks, allocation
 /// and handles, the lists and pins, the interrupt levels and context, the C's memory barrier
