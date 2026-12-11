@@ -97,12 +97,16 @@
 //! appended to that packet, which becomes one TSO packet (`M_TCP_TSO`, its largest segment in
 //! `ph_mss`) whose headers say the merged length; anything else is queued as it came.
 //!
-//! The timestamp test is the C's as written: `TSTMP_LT(head, tail)` refuses a tail whose
-//! timestamps are newer than the head's, though its comment reads "Tail timestamps must be
-//! more recent"; a run of segments with equal timestamps (one burst) merges. Kept, as
-//! behaviour is the C's (the slip goes to the report, not into the code).
-//!
 //! ## Deviations
+//! - The timestamp test refuses a tail whose timestamps (the value or the echo reply) are
+//!   older than the head's, so that a tail with newer or equal ones merges, as the C's
+//!   comment says ("Tail timestamps must be more recent") and as `tcp_softlro_concat`
+//!   expects when it gives the head the tail's timestamps. The C (`tcp_input.c:4319-4324`)
+//!   writes `TSTMP_LT(head, tail)`, which refuses exactly the newer tails and lets older
+//!   ones merge, their timestamps then replacing the head's. What a peer sees: a stream
+//!   whose timestamps advance within a burst is merged into larger TSO packets, so the
+//!   stack acknowledges it per merged packet rather than per segment (docs/OPENBSD_BUGS.md,
+//!   row 46, the user's decision of 2026-12-11).
 //! - `tcp_softlro_compare` refuses a head without a TCP header (the C dereferences it; only a
 //!   segment that passed `tcp_softlro_check` has a non-zero `ph_mss`, so it is found), as LZ.
 //! - A head whose IP or TCP header lies in a read-only (shared) cluster is not merged into:
@@ -288,7 +292,7 @@ fn tcp_softlro_check(m: &Mbuf, ext: &EtherExtracted) -> bool {
 
 /// `tcp_softlro_compare(head, tail)`: whether the segment `tail` (in `mt`) continues `head`
 /// (in `mh`): same VLAN, ports, addresses and options, contiguous sequence numbers, not too
-/// long together, timestamps not newer than the head's (the C's test, the module's doc).
+/// long together, timestamps not older than the head's (the module's deviations, row 46).
 fn tcp_softlro_compare(mh: &Mbuf, head: &EtherExtracted, mt: &Mbuf, tail: &EtherExtracted) -> bool {
     // Don't merge packets inside and outside of VLANs
     match (head.evh, tail.evh) {
@@ -385,8 +389,11 @@ fn tcp_softlro_compare(mh: &Mbuf, head: &EtherExtracted, mt: &Mbuf, tail: &Ether
             be32(tth, TH_TSTAMPS.start + 4),
         );
 
-        // Tail timestamps must be more recent.
-        if tstmp_lt(h1, t1) || tstmp_lt(h2, t2) {
+        // Tail timestamps must be more recent (or equal: one burst). Not in the C
+        // (docs/OPENBSD_BUGS.md, row 46), whose `TSTMP_LT(head, tail)` refuses the newer
+        // ones: an older tail is the one refused, so the timestamps `tcp_softlro_concat`
+        // gives the head from the tail never move back.
+        if tstmp_lt(t1, h1) || tstmp_lt(t2, h2) {
             return false;
         }
     }
@@ -838,11 +845,11 @@ mod tests {
                     v,
                     ..Seg::new(1100, 300)
                 },
-                // Not newer than the head's: the C merges a tail whose timestamps are not
-                // past the head's (TSTMP_LT(head, tail) refuses), and the head takes them.
+                // Newer than the head's (row 46: the C refuses it, TSTMP_LT(head, tail)):
+                // merged, and the head takes them.
                 Seg {
                     v,
-                    ts: Some((99, 49)),
+                    ts: Some((101, 51)),
                     flags: TH_ACK | TH_PUSH,
                     ..Seg::new(1400, 200)
                 },
@@ -881,7 +888,7 @@ mod tests {
                 "PUSH taken from the tail"
             );
             assert_eq!(&th[16..18], &[0, 0], "th_sum cleared");
-            assert_eq!((be32(th, 24), be32(th, 28)), (99, 49), "its timestamps");
+            assert_eq!((be32(th, 24), be32(th, 28)), (101, 51), "its timestamps");
             let data = &th[32..];
             assert_eq!(data.len(), 600);
             for (i, &x) in data.iter().enumerate() {
@@ -898,7 +905,7 @@ mod tests {
         let base = Seg::new(5000, 100);
         let next = Seg::new(5100, 100);
         // (what the tail looks like, its frame changed by f)
-        let cases: [(Seg, fn(&mut MbufBox)); 9] = [
+        let cases: [(Seg, fn(&mut MbufBox)); 11] = [
             (Seg { seq: 5101, ..next }, |_| {}),  // not contiguous
             (Seg { sport: 999, ..next }, |_| {}), // another flow
             (
@@ -918,11 +925,25 @@ mod tests {
             (Seg { ts: None, ..next }, |_| {}),   // other options
             (
                 Seg {
-                    ts: Some((101, 50)),
+                    ts: Some((99, 50)),
                     ..next
                 },
                 |_| {},
-            ), // a newer timestamp
+            ), // an older timestamp value (row 46: the C merges it)
+            (
+                Seg {
+                    ts: Some((100, 49)),
+                    ..next
+                },
+                |_| {},
+            ), // an older echo reply (row 46)
+            (
+                Seg {
+                    ts: Some((u32::MAX, 50)),
+                    ..next
+                },
+                |_| {},
+            ), // older modulo 2^32 (2^32 - 1 is 101 behind 100)
             (Seg { v: 6, ..next }, |_| {}),       // another family
             (next, |m| m.m_pkthdr().csum_flags.set(M_IPV4_CSUM_IN_OK)), // bad TCP checksum
             (next, |m| m.m_pkthdr().csum_flags.set(M_TCP_CSUM_IN_OK)), // bad IP checksum

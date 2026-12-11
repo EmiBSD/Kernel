@@ -93,17 +93,17 @@
 //! - The glyph maps' `void *chars` with its element `width` is an enum of slices
 //!   ([`GlyphChars`]).
 //! - [`wsfont_rotate`] of a cookie no font has returns `None`; the C dereferences the `NULL`
-//!   that `wsfont_find0` gives it (`wsfont.c:401-404`; `docs/OPENBSD_BUGS.md` row 69; LZ's port
+//!   that `wsfont_find0` gives it (`wsfont.c:401-404`; `docs/OPENBSD_BUGS.md` row 74; LZ's port
 //!   already returned `None`).
 //! - [`wsfont_add`] and a reversing [`wsfont_lock`] allocate before they take the list's lock:
 //!   the C's `wsfont_add` calls `malloc(M_WAITOK)` at `splhigh` (`wsfont.c:493-521`), a sleep
 //!   at a raised level that `assertwaitok`'s `splassert` reports (`docs/OPENBSD_BUGS.md` row
-//!   70). A font refused as a duplicate or as one too many frees those blocks again.
+//!   75). A font refused as a duplicate or as one too many frees those blocks again.
 //! - The rotation reads a glyph's rows `stride` bytes apart and its bits up to `fontwidth`:
 //!   for a font whose `stride` is narrower than its width (`rasops_add_font` does not refuse
 //!   one) the C would read past the end of the last glyph (`wsfont.c:307`, `:335`); latent,
 //!   since rasops rotates only the font `rasops_init` finds, the built-ins first. Here a byte past
-//!   the font's data reads as 0 (`docs/OPENBSD_BUGS.md` row 71); inside the data the result is
+//!   the font's data reads as 0 (`docs/OPENBSD_BUGS.md` row 76); inside the data the result is
 //!   the C's. A rotated size that overflows `usize` fails the rotation (`None`) where the C's
 //!   `mallocarray` panics; no font within `WSDISPLAY_MAXFONTSZ` comes near it.
 //!
@@ -633,7 +633,7 @@ pub fn wsfont_enum(mut cb: impl FnMut(&'static WsFont) -> bool) {
 }
 
 /// The byte of glyph data at `i`, 0 past the end (a font whose stride is narrower than its
-/// width: `docs/OPENBSD_BUGS.md` row 71).
+/// width: `docs/OPENBSD_BUGS.md` row 76).
 fn glyph_byte(glyphs: &[u8], i: usize) -> u8 {
     glyphs.get(i).copied().unwrap_or(0)
 }
@@ -711,7 +711,7 @@ fn wsfont_rotate_internal(font: &WsFont, ccw: bool) -> Option<&'static WsFont> {
 }
 
 /// `wsfont_rotate`: the cookie of a rotated copy of font `cookie` (made and listed now);
-/// `None` for a cookie no font has (the C dereferences `NULL`: `docs/OPENBSD_BUGS.md` row 69).
+/// `None` for a cookie no font has (the C dereferences `NULL`: `docs/OPENBSD_BUGS.md` row 74).
 pub fn wsfont_rotate(cookie: i32, ccw: bool) -> Option<i32> {
     let origfont = {
         let fonts = FONTLIST.lock();
@@ -782,7 +782,7 @@ pub fn wsfont_find(name: Option<&[u8]>, width: i32, height: i32, stride: i32) ->
 /// either way the font is freed, as the C's callers free theirs.
 pub fn wsfont_add(font: WsFont) -> Result<&'static WsFont, Errno> {
     // The blocks are had before the lock: the C sleeps for them at `splhigh`
-    // (`docs/OPENBSD_BUGS.md` row 70).
+    // (`docs/OPENBSD_BUGS.md` row 75).
     let font = MBox::new(M_DEVBUF, M_WAITOK, font).ok_or(Errno::ENOMEM)?;
     let mut ent = MBox::new(
         M_DEVBUF,

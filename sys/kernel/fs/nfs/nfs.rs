@@ -483,9 +483,15 @@ pub enum NfsError {
 
 impl NfsError {
     /// `error = fxdr_unsigned(int, *tl)` of a reply's non-zero status: the errno it names,
-    /// or the status itself.
+    /// or the status itself; `EBADRPC` for a status of 2^31 or more, which no NFS status is.
+    /// Not in the C (docs/OPENBSD_BUGS.md, row 59), whose `int` makes 0xFFFFFFFF `ERESTART`
+    /// (-1) and 0xFFFFFFFE `EJUSTRETURN` (-2): kernel-internal answers a server must not
+    /// choose (a restart of the system call without end).
     pub fn from_status(status: u32) -> Self {
-        match Errno::from_raw(status as i32) {
+        let Ok(raw) = i32::try_from(status) else {
+            return Self::Errno(Errno::EBADRPC);
+        };
+        match Errno::from_raw(raw) {
             Some(e) => Self::Errno(e),
             None => Self::Status(status),
         }
@@ -848,10 +854,18 @@ mod tests {
         assert_eq!(notsupp.raw(), NFSERR_NOTSUPP);
         assert_eq!(notsupp.errno(), Errno::EIO);
         assert_eq!(NfsError::from_status(NFSERR_BAD_COOKIE as u32).raw(), 10003);
-        // The C's int: an all-ones status is -1, ERESTART, as the C hands it up.
+        // Row 59 (not in the C, whose int makes them ERESTART and EJUSTRETURN): a status of
+        // 2^31 or more is a bad reply, never a kernel-internal answer.
+        for s in [u32::MAX, u32::MAX - 1, 0x8000_0000, 0x8000_0005] {
+            assert_eq!(
+                NfsError::from_status(s),
+                NfsError::Errno(Errno::EBADRPC),
+                "{s:#x}"
+            );
+        }
         assert_eq!(
-            NfsError::from_status(u32::MAX),
-            NfsError::Errno(Errno::ERESTART)
+            NfsError::from_status(0x7fff_ffff),
+            NfsError::Status(0x7fff_ffff)
         );
         assert_eq!(NfsError::from(Errno::EINTR).errno(), Errno::EINTR);
     }

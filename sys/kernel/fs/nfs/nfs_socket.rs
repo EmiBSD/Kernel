@@ -70,6 +70,12 @@
 //!   `nfs_rcvlock`'s "reply already received" is `Err(EALREADY)`, as in LZ. A reply status
 //!   that names no errno comes out of [`nfs_request`] as `NfsError::Status` (D-3, `nfs`'s
 //!   deviation).
+//! - A reply status of 2^31 or more is `EBADRPC` ([`NfsError::from_status`]). The C
+//!   (`nfs_socket.c:1018-1019`) reads it with `fxdr_unsigned(int, *tl)`, so 0xFFFFFFFF is
+//!   `ERESTART` (-1) and 0xFFFFFFFE `EJUSTRETURN` (-2): a server could make the client's
+//!   system call restart without end, or return with no result written. What userland sees:
+//!   such a reply fails the call with `EBADRPC` (docs/OPENBSD_BUGS.md, row 59, the user's
+//!   decision of 2026-12-11).
 //! - The client's receive does not call `nfs_realign`, nor count in `nfs_realign_test` (the
 //!   server's half keeps both): the reply is read through `XdrReader`, which copies, so an
 //!   mbuf's alignment is of no matter to it. The counters are visible to no interface
@@ -2313,6 +2319,8 @@ mod tests {
                     1 => tn::reply(c, 0, 0, 10004, &[]),
                     2 => tn::reply(c, 0, 0, 70, &[]),
                     3 => tn::reply(c, 0, 1, 0, &[]),
+                    4 => tn::reply(c, 0, 0, u32::MAX, &[]),
+                    5 => tn::reply(c, 0, 0, 0xffff_fffe, &[]),
                     _ => tn::reply(c, 5, 0, 0, &[]),
                 })]
             }),
@@ -2320,8 +2328,15 @@ mod tests {
         let (a, ra) = rpc(&fx, &nmp, NFSPROC_GETATTR);
         let (b, rb) = rpc(&fx, &nmp, NFSPROC_GETATTR);
         let (c, rc) = rpc(&fx, &nmp, NFSPROC_GETATTR);
+        let (e, re) = rpc(&fx, &nmp, NFSPROC_GETATTR);
+        let (f, rf) = rpc(&fx, &nmp, NFSPROC_GETATTR);
         let (d, rd) = rpc(&fx, &nmp, NFSPROC_GETATTR);
         peer.stop();
+        // Row 59 (not in the C, which hands up ERESTART and EJUSTRETURN): a status of 2^31
+        // or more is a bad reply, answered once, the request not sent again.
+        assert_eq!(re, Err(NfsError::Errno(Errno::EBADRPC)));
+        assert_eq!(rf, Err(NfsError::Errno(Errno::EBADRPC)));
+        assert!(e.is_some() && f.is_some(), "kept, as any status error");
         assert_eq!(ra, Err(NfsError::Status(10004)));
         assert_eq!(a.expect("kept").offset(), 28);
         assert_eq!(rb, Err(NfsError::Errno(Errno::ESTALE)));

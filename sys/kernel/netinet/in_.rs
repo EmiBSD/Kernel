@@ -123,6 +123,12 @@
 //! - The driver's `SIOCSIFADDR` and `SIOCSIFDSTADDR` get a zeroed `struct ifreq` image where
 //!   the C passes the `struct in_ifaddr` (D-14: no driver ported at the pin reads it;
 //!   `if_ppp.c` and `if_spppsubr.c`, which do, are not ported).
+//! - [`in_ifinit`] of an existing address whose local route cannot be added
+//!   (`rt_ifa_addlocal` fails) gives the list's reference back when it takes the address
+//!   off the list: the C (in.c:688-692) calls `ifa_del` without `ifafree`, so the record
+//!   (`vmstat -m`'s `ifaddr` row) is never freed. The address leaves the list as in the C;
+//!   the routes and the request that still hold it keep it until theirs go, and its
+//!   all-hosts membership is kept as the C keeps it (docs/OPENBSD_BUGS.md, row 54).
 //!
 //! ## Redesign
 //! - The address `ioctl`s over the request's bytes: LZ's `unsafe fn`s over `caddr_t data`
@@ -817,9 +823,10 @@ pub fn in_ifinit(
             ifa_add(ifp, lst, net);
             if let Err(e) = rt_ifa_addlocal(ifa, net) {
                 if !newaddr {
-                    // The C never gives this reference back (`ifa_del` without `ifafree`):
-                    // the address stays allocated, off its list, as there.
-                    core::mem::forget(ifa_del(ifp, ifa, net));
+                    // Not in the C (docs/OPENBSD_BUGS.md, row 54): the list's reference is
+                    // given back with the address taken off its list; the C's `ifa_del`
+                    // without `ifafree` leaks the record.
+                    ifafree(ifa_del(ifp, ifa, net));
                 }
                 if error.is_ok() {
                     error = Err(e);
@@ -1194,7 +1201,7 @@ mod tests {
     use std::vec::Vec;
 
     use sysdefs::net::if_::IFF_UP;
-    use sysdefs::net::route::RTF_LOCAL;
+    use sysdefs::net::route::{RTF_LLINFO, RTF_LOCAL};
     use sysdefs::netinet::in_::{INADDR_ALLROUTERS_GROUP, IPPROTO_IGMP};
 
     use super::*;
@@ -1427,6 +1434,56 @@ mod tests {
             out,
             "the routes' references given back"
         );
+    }
+
+    #[test]
+    fn a_failed_local_route_gives_the_list_s_reference_back() {
+        // Row 54 (not in the C): SIOCSIFADDR moves the interface's address to 10.0.2.99,
+        // whose local route cannot be added: a route of the address's own gateway and
+        // priority (RTP_LOCAL, a broadcast host route) is there already, so
+        // rt_ifa_addlocal answers EEXIST. The address leaves the list, as in the C, and the
+        // list's reference goes with it (the C forgets it: the record is never freed).
+        let _g = setup();
+        let (ifp, _d) = iface();
+        let out = malloc_out(M_IFADDR);
+        in_ioctl(SIOCAIFADDR, &mut r_add(), Some(ifp), true).expect("SIOCAIFADDR");
+        let ia = in_ifp2ia_locked(ifp).expect("the record");
+        let flags = RTF_HOST | RTF_BROADCAST | RTF_LLINFO;
+        let dst = sin([10, 0, 2, 99]);
+        let view = || SockaddrView::new(&dst).expect("a view");
+        {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            rt_ifa_add(&ia, flags, view(), 0, &net).expect("the blocking route");
+        }
+        let mut r = ifreq(Some(sin_of(a([10, 0, 2, 99]))));
+        assert_eq!(
+            in_ioctl(SIOCSIFADDR, &mut r, Some(ifp), true),
+            Err(Errno::EEXIST)
+        );
+        assert!(
+            in_ifp2ia_locked(ifp).is_none(),
+            "off the interface's list, as in the C"
+        );
+        assert!(
+            route([10, 0, 2, 99]).is_some_and(|f| f & RTF_LOCAL == 0),
+            "no local route"
+        );
+        // The blocking route was the last holder but the test: its delete leaves the
+        // test's handle alone, and the record goes with it.
+        {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            rt_ifa_del(&ia, flags, view(), 0, &net).expect("the blocking route's delete");
+        }
+        grace();
+        assert_eq!(
+            ia.count(),
+            1,
+            "the test's handle alone: no list reference left"
+        );
+        drop(ia);
+        assert_eq!(malloc_out(M_IFADDR), out, "the record freed");
     }
 
     fn r_add() -> [u8; 64] {
