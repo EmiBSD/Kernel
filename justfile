@@ -3119,7 +3119,8 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 # its backing store, so the `root on` line is on the screen before the takeover);
 # simplefb_attach takes the console over with that store, wsdisplay0 attaches as the console
 # with screens 1-5 beside it, and /etc/rc's line comes through /dev/console, the vcons
-# screen. Part of `smoke`.
+# screen. arm64 only: amd64's half (efifb as the console, chosen at its boot(8)) is
+# written when N10 boots it. Part of `smoke`.
 smoke-fbcons: (build-arm64 "--features qemu") efiboot-images-arm64
     @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
         { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }

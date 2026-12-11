@@ -451,6 +451,10 @@ struct ScreenRead {
 /// How often `--screen-expect` reads the screen.
 const SCREEN_POLL: Duration = Duration::from_secs(1);
 
+/// How long one `--screen-expect` read waits for the monitor and for its picture, before
+/// `EMIBSD_TIMEOUT_SCALE` (`boot::time_limit`).
+const SCREEN_WAIT: Duration = Duration::from_secs(10);
+
 /// The glyph cells a picture must match before its origin is kept for the next ones.
 const SCREEN_ORIGIN_CELLS: usize = 40;
 
@@ -1781,13 +1785,16 @@ fn poll_screen() -> Result<()> {
     let Ok(mut mon) = UnixStream::connect(&sock) else {
         return Ok(());
     };
-    mon.set_read_timeout(Some(Duration::from_secs(10)))?;
+    // Ten seconds for the monitor and for the picture, scaled as the boot's limit is
+    // (`EMIBSD_TIMEOUT_SCALE`, recipes side by side under `smoke-all`).
+    let wait = crate::boot::time_limit(SCREEN_WAIT);
+    mon.set_read_timeout(Some(wait))?;
     read_prompt(&mut mon)?;
     writeln!(mon, "screendump {}", ppm_path.display())?;
     read_prompt(&mut mon)?;
     let started = Instant::now();
     while !ppm_complete(&ppm_path) {
-        if started.elapsed() > Duration::from_secs(10) {
+        if started.elapsed() > wait {
             return Err(format!("{}: screendump wrote no picture", ppm_path.display()).into());
         }
         std::thread::sleep(Duration::from_millis(50));
