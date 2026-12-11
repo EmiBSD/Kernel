@@ -82,8 +82,11 @@
 //!   OpenBSD's sets both).
 //! - [`rasops_init`] takes the frame buffer once: a second `rasops_init` of the same info is
 //!   refused (`EBUSY`), and a failed one keeps it; a new geometry is [`rasops_reconfig`]'s,
-//!   which keeps it. A font height of 0 is refused (`EINVAL`) where the C divides by it, and a
-//!   reconfiguration with no font (`EINVAL`) where the C reads `NULL`.
+//!   which keeps it. No arm64 driver initialises an info twice (simplefb's console has an
+//!   info of its own); amd64's efifb does, three times on its console's, the second on the
+//!   frame buffer mapped again (`efifb.c:385`, `:414`, `:212`), which N10 re-expresses when
+//!   efifb moves (`docs/ROADMAP.md`, N10). A font height of 0 is refused (`EINVAL`) where the
+//!   C divides by it, and a reconfiguration with no font (`EINVAL`) where the C reads `NULL`.
 //! - [`rasops_getchar`] answers `EINVAL` where the C answers 1 (no screen shown), and for a
 //!   cell off the screen, which the C reads unchecked; only the selection code reads it, and
 //!   no error reaches userland.
