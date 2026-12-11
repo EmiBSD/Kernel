@@ -49,9 +49,10 @@
 //!   `todr_chip_handle` is never freed (no detach).
 //!
 //! ## Redesign
-//! - `plrtc_ca`/`plrtc_cd` -> [`PLRTC`], a [`DriverOps`] (decision 46) whose probe reads the
-//!   bus's [`FdtArgs`]; `cfdata[]`'s row 7 names it (`Cfdata::native`) with a stub `Cfdriver`
-//!   (`bsd`'s `conf/ioconf.rs`).
+//! - `plrtc_ca`/`plrtc_cd` -> [`PlrtcDriver`], a [`Driver`] on the [`Fdt`] bus (decision 45,
+//!   N7.6; a hand-written `DriverOps` until then) whose probe is handed the bus's
+//!   [`FdtArgs`]; [`PLRTC`] is its attachment, which `cfdata[]`'s row 7 names
+//!   (`Cfdata::native`) with a stub `Cfdriver` (`bsd`'s `conf/ioconf.rs`).
 //! - `struct plrtc_softc` (LZ: `#[repr(C)]`, `Cell`s of the tag and the handle) and the
 //!   `malloc`ed `todr_chip_handle` whose cookie named it (LZ: two `unsafe` to write and leak it,
 //!   one to cast the cookie back) -> [`Plrtc`], the mapping itself ([`Mmio<Pl031>`]), leaked
@@ -59,15 +60,14 @@
 //!   ([`PlrtcDev`]). `bus_space_map` is the bus's `FdtBus::map` of the node's first `reg`.
 
 use hal::dev::mmio::{DevCache, Mmio, Reg, RegBlock};
-use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
-use hal::mem::pool::AnyArc;
+use hal::mem::malloc::{M_NOWAIT, MBox};
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::FdtArgs;
+use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::time::clock::Timeval;
@@ -106,7 +106,7 @@ pub struct PlrtcDev;
 pub struct PlrtcDriver;
 
 /// The driver `cfdata[]`'s `plrtc* at fdt?` row names (`Cfdata::native`).
-pub static PLRTC: PlrtcDriver = PlrtcDriver;
+pub static PLRTC: Typed<PlrtcDriver> = Typed::NEW;
 
 /// `plrtc_cd`'s `cd_devs`.
 static PLRTC_UNITS: UnitTable = UnitTable::new();
@@ -152,34 +152,21 @@ pub fn plrtc_match(fa: &FdtArgs) -> i32 {
     i32::from(OF_is_compatible(fa.node, b"arm,pl031"))
 }
 
-impl DriverOps for PlrtcDriver {
-    fn name(&self) -> &'static [u8] {
-        b"plrtc"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for PlrtcDriver {
+    const NAME: &'static [u8] = b"plrtc";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = PlrtcDev;
+    fn units() -> &'static UnitTable {
         &PLRTC_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, PlrtcDev) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> PlrtcDev {
+        PlrtcDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, plrtc_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        plrtc_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, _dev: &DevRef, _sc: &PlrtcDev, fa: &FdtArgs) {
         plrtc_attach(fa);
     }
 }

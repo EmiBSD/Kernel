@@ -47,9 +47,10 @@
 //!
 //! ## Redesign
 //! - `simplebus_ca`/`simplebus_cd` (a `struct cfattach` of `sizeof(struct simplebus_softc)`
-//!   and the match and attach functions) -> [`SIMPLEBUS`], a [`DriverOps`] (decision 46): its
-//!   probe reads the bus's [`FdtArgs`] back from [`Aux::Typed`] and answers 0 for any other
-//!   argument (a legacy bus's, which `cfdata[]`'s `fdt?` parents also offer it).
+//!   and the match and attach functions) -> [`SimplebusDriver`], a [`Driver`] on the [`Fdt`]
+//!   bus (decision 45, N7.6; a hand-written `DriverOps` until then), whose attachment
+//!   [`SIMPLEBUS`] answers 0 for any other argument than the bus's [`FdtArgs`] (a legacy
+//!   bus's, which `cfdata[]`'s `fdt?` parents also offer it).
 //! - `struct simplebus_softc` (`machine/simplebusvar.h`: the node, the parent's tags, the
 //!   cells, the tag copies, the range arrays, the pass under way and the early nodes, all
 //!   members of a zeroed softc LZ wrote through `Cell`s and two `MaybeUninit` tables) -> the
@@ -77,15 +78,11 @@
 //!   forwarding to it would hand that entry a cookie of another type (the C has the same
 //!   latent confusion). No device tree this kernel boots puts `iommus` on a `simple-bus`.
 
-use hal::mem::malloc::{M_NOWAIT, MArc};
-use hal::mem::pool::AnyArc;
-
-use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
-use crate::dev::arm64::fdt::{EarlyNodes, FdtArgs, FdtBus, FdtBusRef};
+use crate::dev::arm64::fdt::{EarlyNodes, Fdt, FdtArgs, FdtBus, FdtBusRef};
 use crate::dev::autoconf::config_found_sm;
 use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, QUIET, UNCONF, UnitTable,
+    Aux, DV_DULL, DevRef, Devclass, Driver, Ident, Match, QUIET, Typed, UNCONF, UnitTable,
 };
 use crate::dev::ofw::fdt::{
     OF_child, OF_getprop, OF_getproplen, OF_is_compatible, OF_is_enabled, OF_peer,
@@ -100,7 +97,7 @@ pub struct Simplebus;
 pub struct SimplebusDriver;
 
 /// The driver `cfdata[]`'s `simplebus* at fdt?` row names (`Cfdata::native`).
-pub static SIMPLEBUS: SimplebusDriver = SimplebusDriver;
+pub static SIMPLEBUS: Typed<SimplebusDriver> = Typed::NEW;
 
 /// `simplebus_cd`'s `cd_devs`.
 static SIMPLEBUS_UNITS: UnitTable = UnitTable::new();
@@ -128,34 +125,21 @@ pub fn simplebus_match(fa: &FdtArgs) -> i32 {
     1
 }
 
-impl DriverOps for SimplebusDriver {
-    fn name(&self) -> &'static [u8] {
-        b"simplebus"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for SimplebusDriver {
+    const NAME: &'static [u8] = b"simplebus";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = Simplebus;
+    fn units() -> &'static UnitTable {
         &SIMPLEBUS_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, Simplebus) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> Simplebus {
+        Simplebus
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, simplebus_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        simplebus_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &Simplebus, fa: &FdtArgs) {
         // The children hold the bus; nothing after the attach reads it (no detach).
         let _ = simplebus_attach(dev, fa);
     }
@@ -269,6 +253,7 @@ mod tests {
 
     use super::*;
     use crate::dev::autoconf::tests::row_loc;
+    use crate::dev::device::DriverOps;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, install};
     use crate::testutil;

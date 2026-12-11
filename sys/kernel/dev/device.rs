@@ -105,8 +105,19 @@
 //!   the kernel reads it (scaffolding, docs/SCAFFOLDING.md).
 //! - N7.3a: [`ConfigRow::flags`] (`cf_flags`, default 0), for a native driver whose attach
 //!   reads its row's flags (viornd(4)'s request interval).
+//! - N7.6 (decision 45): the typed driver model over [`DriverOps`], which keeps its API and
+//!   stays what autoconfiguration calls and what a row names. A driver is a [`Driver`]: its
+//!   `cfdriver` constants as associated constants, its bus as a [`Bus`] marker whose `Args`
+//!   is what that bus hands its children (the C's `void *aux`, typed), its softc as a type.
+//!   The one adapter [`Typed<D>`] implements [`DriverOps`] for every [`Driver`] and does once
+//!   what every native driver wrote by hand: the softc's `malloc(M_DEVBUF)` with
+//!   `config_make_softc`'s panic, the downcast of the bus's arguments (another bus's are a
+//!   probe of 0, and at attach the bus's own panic, [`Bus::MISS`]) and the downcast of the
+//!   softc, lent to `attach`, `detach` and `activate` as the C's first line casts `self`. A
+//!   driver on the wrong bus does not compile; `docs/DRIVERS.md` is the guide.
 
 use core::any::Any;
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::ds::pinlist::PinEntry;
@@ -209,6 +220,17 @@ pub enum Aux<'a> {
     /// A legacy bus's `void *`, as an address whose provenance was exposed: handed back to
     /// the legacy driver that reads it and never read here (scaffolding, docs/SCAFFOLDING.md).
     Legacy(usize),
+}
+
+impl<'a> Aux<'a> {
+    /// The bus's arguments when they are a `T`; `None` for another bus's and for a legacy
+    /// bus's `void *`.
+    pub fn downcast_ref<T: Any>(&self) -> Option<&'a T> {
+        match *self {
+            Aux::Typed(a) => a.downcast_ref::<T>(),
+            Aux::Legacy(_) => None,
+        }
+    }
 }
 
 /// The `void *match` of `cfmatch_t`/`cfscan_t`: the row being tried, or, below an indirect
@@ -545,6 +567,30 @@ impl Default for UnitTable {
     }
 }
 
+/// The one adapter from a typed [`Driver`] to the [`DriverOps`] autoconfiguration calls and a
+/// `cfdata[]` row names (`Cfdata::native(&VIORND)`, `static VIORND: Typed<ViorndDriver>`):
+/// `struct cfattach` with its `cfdriver` for the driver `D`.
+pub struct Typed<D: Driver>(PhantomData<D>);
+
+impl<D: Driver> Typed<D> {
+    /// The driver's attachment, for its `static`.
+    pub const NEW: Self = Self(PhantomData);
+
+    /// The softc of `dev`, a node this driver made: [`Typed::make_softc`] made it a
+    /// `D::Softc`, and only this driver's methods are handed the node, so a miss is a broken
+    /// tree and panics.
+    fn softc_of(dev: &Device) -> &D::Softc {
+        match dev.softc().downcast_ref::<D::Softc>() {
+            Some(sc) => sc,
+            None => kpanic(format_args!(
+                "{}: not a {}",
+                dev.xname(),
+                core::str::from_utf8(D::NAME).unwrap_or("?")
+            )),
+        }
+    }
+}
+
 /// `struct cfattach` with its `struct cfdriver`'s constants: one object per driver
 /// attachment, which autoconfiguration calls as the C calls through `cf_attach`.
 pub trait DriverOps: Sync + 'static {
@@ -610,6 +656,95 @@ pub trait ConfigRow: Any + Sync {
         0
     }
 }
+
+/// A bus children attach to (config(8)'s interface attribute: `fdt`, `virtio`, `pci`,
+/// `pcibus`, ...): the type of what it hands each candidate. One marker type per bus, beside
+/// its arguments in `kernel::dev::<bus>`.
+pub trait Bus: 'static {
+    /// What the bus hands its children's probe and attach (the C's `struct
+    /// fdt_attach_args`, `struct virtio_attach_args`, ...).
+    type Args: Any + Send + Sync;
+    /// The end of the panic of an attach handed another bus's arguments,
+    /// `"<xname>: <MISS>"` (autoconfiguration never does: the probe answered 0).
+    const MISS: &'static str;
+}
+
+/// A driver: the C's `struct cfattach` with its `struct cfdriver`, typed by its bus and its
+/// softc. A row names it through [`Typed<D>`].
+pub trait Driver: Sync + 'static {
+    /// `cd_name`.
+    const NAME: &'static [u8];
+    /// `cd_class`.
+    const CLASS: Devclass;
+    /// `cd_mode` (`CD_*`).
+    const MODE: i32 = 0;
+    /// The bus the driver attaches to: its probe and attach get that bus's arguments only.
+    type Bus: Bus;
+    /// The driver's softc, the node's ([`Device::softc`]).
+    type Softc: Any + Send + Sync;
+    /// `cd_devs`, `cd_ndevs`: the driver's units.
+    fn units() -> &'static UnitTable;
+    /// The softc of the device `id` describes (`ca_devsize` bytes, zeroed, and what the
+    /// driver's attach writes first); [`Typed`] allocates it.
+    fn softc(id: &Ident<'_>) -> Self::Softc;
+    /// `ca_match`: a match level, 0 for no match; `parent` is `None` for a root.
+    fn probe(parent: Option<&DevRef>, m: &Match, args: &<Self::Bus as Bus>::Args) -> i32;
+    /// `ca_attach(parent, self, aux)`, with the softc `self` is.
+    fn attach(
+        parent: Option<&DevRef>,
+        dev: &DevRef,
+        sc: &Self::Softc,
+        args: &<Self::Bus as Bus>::Args,
+    );
+    /// `ca_detach(self, flags)`; a NULL `ca_detach` is `EOPNOTSUPP`.
+    fn detach(_dev: &DevRef, _sc: &Self::Softc, _flags: i32) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    /// `ca_activate(self, act)`; `None` for a NULL one (`config_suspend` then hands `act` to
+    /// the children).
+    fn activate(_dev: &DevRef, _sc: &Self::Softc, _act: i32) -> Option<Result<(), Errno>> {
+        None
+    }
+}
+
+impl<D: Driver> DriverOps for Typed<D> {
+    fn name(&self) -> &'static [u8] {
+        D::NAME
+    }
+    fn class(&self) -> Devclass {
+        D::CLASS
+    }
+    fn mode(&self) -> i32 {
+        D::MODE
+    }
+    fn units(&self) -> &'static UnitTable {
+        D::units()
+    }
+    fn make_softc(&self, id: &Ident<'_>) -> AnyArc {
+        match MArc::new(M_DEVBUF, M_NOWAIT, D::softc(id)) {
+            Some(sc) => MArc::erase(sc),
+            None => kpanic(format_args!(
+                "config_make_softc: allocation for device softc failed"
+            )),
+        }
+    }
+    fn probe(&self, parent: Option<&DevRef>, m: &Match, aux: &Aux<'_>) -> i32 {
+        aux.downcast_ref::<<D::Bus as Bus>::Args>()
+            .map_or(0, |args| D::probe(parent, m, args))
+    }
+    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
+        let Some(args) = aux.downcast_ref::<<D::Bus as Bus>::Args>() else {
+            kpanic(format_args!("{}: {}", dev.xname(), <D::Bus as Bus>::MISS));
+        };
+        D::attach(parent, dev, Self::softc_of(dev), args);
+    }
+    fn detach(&self, dev: &DevRef, flags: i32) -> Result<(), Errno> {
+        D::detach(dev, Self::softc_of(dev), flags)
+    }
+    fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
+        D::activate(dev, Self::softc_of(dev), act)
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -618,7 +753,7 @@ mod tests {
     // Host tests for `<sys/device.h>`'s kernel half: the constants, the classes and the unit
     // table (the node itself is exercised by `crate::dev::autoconf`'s tests).
 
-    use std::assert_eq;
+    use std::{assert, assert_eq};
 
     use super::*;
 
@@ -686,6 +821,167 @@ mod tests {
         assert!(ut.release_if_vacant(&mut w).is_some(), "no unit in use");
         assert_eq!(ut.len_in(&w), 0);
         assert_eq!(ut.grow_exact(&mut w, 1), Some(1), "rdattach's exact array");
+    }
+
+    /// A bus whose arguments are a `u32`.
+    struct TestBus;
+
+    impl Bus for TestBus {
+        type Args = u32;
+        const MISS: &'static str = "not a test bus's arguments";
+    }
+
+    /// A driver on [`TestBus`] whose softc counts: made with its unit, the attach adds the
+    /// bus's argument.
+    struct TestDriver;
+
+    static TEST_UNITS: UnitTable = UnitTable::new();
+    static TEST: Typed<TestDriver> = Typed::NEW;
+
+    impl Driver for TestDriver {
+        const NAME: &'static [u8] = b"tst";
+        const CLASS: Devclass = DV_DISK;
+        const MODE: i32 = CD_INDIRECT;
+        type Bus = TestBus;
+        type Softc = AtomicI32;
+        fn units() -> &'static UnitTable {
+            &TEST_UNITS
+        }
+        fn softc(id: &Ident<'_>) -> AtomicI32 {
+            AtomicI32::new(id.unit)
+        }
+        fn probe(_parent: Option<&DevRef>, _m: &Match, args: &u32) -> i32 {
+            i32::try_from(*args).unwrap_or(0)
+        }
+        fn attach(_parent: Option<&DevRef>, _dev: &DevRef, sc: &AtomicI32, args: &u32) {
+            sc.fetch_add(i32::try_from(*args).unwrap_or(0), Ordering::Relaxed);
+        }
+    }
+
+    /// `tst* at testbus?`.
+    struct TestRow;
+
+    impl ConfigRow for TestRow {
+        fn driver(&'static self) -> &'static dyn DriverOps {
+            &TEST
+        }
+        fn parents(&self) -> &'static [i16] {
+            &[]
+        }
+        fn starunit1(&self) -> i16 {
+            0
+        }
+        fn unit(&self) -> i16 {
+            0
+        }
+        fn set_unit(&self, _unit: i16) {}
+        fn fstate(&self) -> i16 {
+            FSTATE_STAR
+        }
+        fn set_fstate(&self, _fstate: i16) {}
+    }
+
+    static TEST_ROW: TestRow = TestRow;
+
+    /// `tst3`'s identity.
+    fn tst3(xname: &[u8; 16]) -> Ident<'_> {
+        Ident {
+            class: DV_DISK,
+            unit: 3,
+            xname,
+            row: &TEST_ROW,
+            parent: None,
+        }
+    }
+
+    const TST3: [u8; 16] = *b"tst3\0\0\0\0\0\0\0\0\0\0\0\0";
+
+    #[test]
+    fn a_typed_driver_answers_its_constants() {
+        assert_eq!(TEST.name(), b"tst");
+        assert_eq!(TEST.class(), DV_DISK);
+        assert_eq!(TEST.mode(), CD_INDIRECT);
+        assert!(core::ptr::eq(TEST.units(), &TEST_UNITS));
+    }
+
+    #[test]
+    fn a_typed_probe_of_another_bus_is_zero() {
+        let m = Match::Row(&TEST_ROW);
+        assert_eq!(TEST.probe(None, &m, &Aux::Typed(&7u32)), 7);
+        assert_eq!(
+            TEST.probe(None, &m, &Aux::Typed(&7u64)),
+            0,
+            "another bus's arguments"
+        );
+        assert_eq!(
+            TEST.probe(None, &m, &Aux::Legacy(0x1000)),
+            0,
+            "a legacy bus's"
+        );
+        assert_eq!(Aux::Typed(&7u32).downcast_ref::<u32>(), Some(&7));
+        assert_eq!(Aux::Legacy(0x1000).downcast_ref::<u32>(), None);
+    }
+
+    #[test]
+    fn a_typed_softc_is_allocated_and_lent_back() {
+        let _mem = crate::testutil::MEMORY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testutil::install();
+        let id = tst3(&TST3);
+        let sc = TEST.make_softc(&id);
+        assert_eq!(
+            sc.downcast_ref::<AtomicI32>()
+                .map(|s| s.load(Ordering::Relaxed)),
+            Some(3),
+            "the driver's softc, made from the identity"
+        );
+        let dev = Device::new(&id, 0, sc);
+        TEST.attach(None, &dev, &Aux::Typed(&4u32));
+        assert_eq!(
+            dev.softc()
+                .downcast_ref::<AtomicI32>()
+                .map(|s| s.load(Ordering::Relaxed)),
+            Some(7),
+            "the attach was lent the node's softc"
+        );
+        assert_eq!(
+            TEST.detach(&dev, 0),
+            Err(Errno::EOPNOTSUPP),
+            "a NULL ca_detach"
+        );
+        assert_eq!(
+            TEST.activate(&dev, DVACT_SUSPEND),
+            None,
+            "a NULL ca_activate"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "tst3: not a test bus's arguments")]
+    fn a_typed_attach_of_another_bus_panics_with_the_bus_text() {
+        let _mem = crate::testutil::MEMORY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testutil::install();
+        let id = tst3(&TST3);
+        let dev = Device::new(&id, 0, TEST.make_softc(&id));
+        TEST.attach(None, &dev, &Aux::Typed(&4u64));
+    }
+
+    #[test]
+    #[should_panic(expected = "tst3: not a tst")]
+    fn a_typed_attach_of_another_softc_panics() {
+        let _mem = crate::testutil::MEMORY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testutil::install();
+        let id = tst3(&TST3);
+        let Some(other) = MArc::new(M_DEVBUF, M_NOWAIT, 0u8) else {
+            panic!("no memory");
+        };
+        let dev = Device::new(&id, 0, MArc::erase(other));
+        TEST.attach(None, &dev, &Aux::Typed(&4u32));
     }
 
     #[test]
