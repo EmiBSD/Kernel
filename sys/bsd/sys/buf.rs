@@ -91,10 +91,12 @@ use core::sync::atomic::Ordering;
 
 use hal::ds::owned::{OwnedList, SecondaryRef};
 use hal::mem::pool::PR_WAITOK;
+use hal::sync::slot::ReadMostly;
 use kernel::fs::bio;
 
 use crate::kern::subr_prf::panic;
 use crate::machine::cpu::curproc;
+use crate::machine::intr::{splbio, splx};
 use crate::sys::errno::Errno;
 use crate::sys::param::DEV_BSIZE;
 use crate::sys::proc::Proc;
@@ -114,10 +116,54 @@ pub use kernel::fs::buf::{
     BUFQ_NSCAN_N, Buf, BufRef, ByBufhead, ByFreelist, ClusterInfo, Iodone, RESERVE_PAGES,
     RESERVE_SLOTS,
 };
-pub use kernel::fs::bufq::{
-    Bufq, bufq_destroy, bufq_done, bufq_drain, bufq_init, bufq_peek, bufq_quiesce, bufq_restart,
-};
+pub use kernel::fs::bufq::{Bufq, BufqRef, bufq_done, bufq_quiesce, bufq_restart};
 pub use kernel::fs::physio::minphys;
+
+/// `struct bufq sc_bufq` in a legacy softc: the kernel's queue handle, `None` (all zero) until
+/// the driver's `bufq_init`. The kernel's queue is a counted block whose mutex is not valid
+/// all zero, so a softc that `config_make_softc` zeroes holds this slot of its handle (the
+/// disk's `DiskSlot` shape); LZ's functions take the slot.
+pub struct BufqSlot(ReadMostly<Option<BufqRef>>);
+
+impl BufqSlot {
+    /// An empty slot (all zero, as in an `M_ZERO` softc).
+    pub const fn new() -> Self {
+        Self(ReadMostly::new(None))
+    }
+
+    /// The queue, a handle: `panic(9)` before `bufq_init`.
+    pub fn get(&self) -> BufqRef {
+        match self.0.read().clone() {
+            Some(bq) => bq,
+            None => panic(format_args!("bufq: the softc's queue is not initialised")),
+        }
+    }
+
+    /// `f` on the queue, without a handle of its own (the I/O path's dequeue and peek, which
+    /// never sleep): `panic(9)` before `bufq_init`.
+    fn with<R>(&self, f: impl FnOnce(&Bufq) -> R) -> R {
+        match &*self.0.read() {
+            Some(bq) => f(&**bq),
+            None => panic(format_args!("bufq: the softc's queue is not initialised")),
+        }
+    }
+
+    /// The slot set (`Some`, `bufq_init`) or emptied (`None`, `bufq_destroy`): at `splbio`, so
+    /// no disk interrupt of this CPU reads the slot while the writer waits for its readers;
+    /// the old handle dropped after.
+    fn replace(&self, bq: Option<BufqRef>) {
+        let s = splbio();
+        let old = self.0.replace(bq);
+        splx(s);
+        drop(old);
+    }
+}
+
+impl Default for BufqSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// The members `bsd`'s drivers and file systems reach as the C's pointers (`b_data`,
 /// `b_saveaddr`, `b_proc`), as `bsd`'s vnode (`b_vp`) or as a driver's callback (`b_iodone`),
@@ -402,19 +448,46 @@ pub fn clrbuf(bp: &'static Buf) {
     Buf::park(t);
 }
 
+/// `bufq_init(bq, type)`: the softc's queue made with discipline `type_` and its handle put
+/// in the slot. Always `Ok`, as the C's 0 (its allocation failure is its panic).
+pub fn bufq_init(bq: &BufqSlot, type_: i32) -> Result<(), Errno> {
+    bq.replace(Some(kernel::fs::bufq::bufq_init(type_)));
+    Ok(())
+}
+
+/// `bufq_destroy(bq)`: the queue drained and unlinked, the slot emptied (the block goes with
+/// the last I/O still in flight from it).
+pub fn bufq_destroy(bq: &BufqSlot) {
+    kernel::fs::bufq::bufq_destroy(&bq.get());
+    bq.replace(None);
+}
+
+/// `bufq_drain(bq)`: fails every queued buffer with `ENXIO` (a handle held: `biodone` runs
+/// the buffers' callbacks).
+pub fn bufq_drain(bq: &BufqSlot) {
+    kernel::fs::bufq::bufq_drain(&bq.get());
+}
+
+/// `bufq_peek(bq)`: whether a buffer is queued.
+pub fn bufq_peek(bq: &BufqSlot) -> bool {
+    bq.with(kernel::fs::bufq::bufq_peek)
+}
+
 /// `bufq_queue(bq, bp)`: queues the busy buffer on the disk queue (a strategy routine); a
 /// cache buffer's parked token stays parked ([`token_of`]'s fast path), a driver's own
-/// buffer's token is queued.
-pub fn bufq_queue(bq: &'static Bufq, bp: &'static Buf) {
-    if !kernel::fs::bufq::bufq_queue_parked(bq, bp) {
-        kernel::fs::bufq::bufq_queue(bq, token_of(bp));
+/// buffer's token is queued. A handle of the queue is held for the call (the queue may
+/// sleep while it is stopped).
+pub fn bufq_queue(bq: &BufqSlot, bp: &'static Buf) {
+    let q = bq.get();
+    if !kernel::fs::bufq::bufq_queue_parked(&q, bp) {
+        kernel::fs::bufq::bufq_queue(&q, token_of(bp));
     }
 }
 
 /// `bufq_dequeue(bq)`: the next buffer of the disk queue, busy, its token parked (left so by
 /// the queue: [`lend`]'s fast path).
-pub fn bufq_dequeue(bq: &Bufq) -> Option<&'static Buf> {
-    kernel::fs::bufq::bufq_dequeue_parked(bq).map(|m| legacy_ref(m.get()))
+pub fn bufq_dequeue(bq: &BufqSlot) -> Option<&'static Buf> {
+    bq.with(|q| kernel::fs::bufq::bufq_dequeue_parked(q).map(|m| legacy_ref(m.get())))
 }
 
 /// `physio(strategy, dev, flags, minphys, uio)`: raw I/O between the device and `curproc`'s
@@ -443,21 +516,38 @@ mod tests {
 
     use super::*;
 
-    /// A disk's softc is zeroed by autoconf (`Softc`): an all-zero `Bufq` is the unused
-    /// queue `bufq_init` fills in, as the drivers' `Softc` claims say.
+    /// A disk's softc is zeroed by autoconf (`Softc`): an all-zero `BufqSlot` is the empty
+    /// slot `bufq_init` fills with the kernel's queue, as the drivers' `Softc` claims say;
+    /// `bufq_destroy` empties it again, and a buffer still in flight keeps the queue alive.
     #[test]
-    fn a_zeroed_bufq_is_an_unused_queue() {
-        // SAFETY: `Bufq` is atomics, a `Mutexed` (an atomic owner word, an integer level, the
-        // state of integers and two empty `SecondaryList`s: null links, a zero identity, a
-        // false poison flag) and a `hal::ds::list` entry of null links: every member is valid
-        // all zero, the claim the test checks by using it.
-        let bq: &'static Bufq = Box::leak(Box::new(unsafe { core::mem::zeroed::<Bufq>() }));
-        assert!(!bufq_peek(bq));
-        assert_eq!(bq.outstanding(), 0);
-        bufq_init(bq, BUFQ_FIFO).expect("bufq_init");
+    fn a_zeroed_bufq_slot_is_filled_by_bufq_init_and_emptied_by_bufq_destroy() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        // SAFETY: test code; `BufqSlot` is a `ReadMostly` (a zero state word) of an
+        // `Option<MArc>` (`#[repr(transparent)]` over a `NonNull`: `None` is all zero).
+        let slot: &'static BufqSlot = Box::leak(Box::new(unsafe { core::mem::zeroed() }));
+        assert!(slot.0.read().is_none());
+        bufq_init(slot, BUFQ_FIFO).expect("bufq_init");
+        let bq = slot.get();
         assert_eq!(bq.kind(), BUFQ_FIFO);
-        assert!(!bufq_peek(bq));
-        bufq_destroy(bq);
+        assert!(!bufq_peek(slot));
+        // The slot's handle, bufqs's and this one.
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 3);
+
+        // A driver's own buffer through the legacy queue: its token queued, the buffer lent
+        // back by the dequeue, its b_bq a handle until biodone.
+        let bp: &'static Buf = Box::leak(Box::new(Buf::new()));
+        bufq_queue(slot, bp);
+        assert!(bufq_peek(slot) && bq.outstanding() == 1);
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 4, "b_bq's");
+        let got = bufq_dequeue(slot).expect("the buffer");
+        assert!(ptr::eq(got, bp));
+        bufq_destroy(slot);
+        assert!(slot.0.read().is_none());
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 2, "this one and b_bq's");
+        biodone(got);
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 1);
+        assert_eq!(bq.outstanding(), 0);
+        token_of(bp).release_unlocked();
     }
 
     /// A driver's own buffer goes through the legacy protocol: made busy by its first

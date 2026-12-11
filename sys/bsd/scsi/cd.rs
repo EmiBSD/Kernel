@@ -172,7 +172,7 @@ use crate::scsi::scsiconf::{
 };
 use crate::sys::buf::BufLegacy;
 use crate::sys::buf::biodone;
-use crate::sys::buf::{B_ERROR, B_READ, B_WRITE, BUFQ_DEFAULT, Buf, Bufq};
+use crate::sys::buf::{B_ERROR, B_READ, B_WRITE, BUFQ_DEFAULT, Buf, BufqSlot};
 use crate::sys::buf::{bufq_dequeue, bufq_destroy, bufq_drain, bufq_init, bufq_peek, bufq_queue};
 use crate::sys::buf::{minphys, physio};
 use crate::sys::cdio::{
@@ -826,7 +826,7 @@ pub struct CdSoftc {
     /// `params`.
     pub params: Cell<CdParms>,
     /// `sc_bufq`: the buffers `cdstrategy` queued for `cdstart`.
-    pub sc_bufq: Bufq,
+    pub sc_bufq: BufqSlot,
     /// `sc_xsh`: runs `cdstart` when the link has an opening.
     pub sc_xsh: ScsiXshandler,
 }
@@ -854,8 +854,8 @@ impl CdSoftc {
 }
 
 // SAFETY: `#[repr(C)]` with the device first; the disk, the buffer queue and the transfer
-// handler are all-zero valid (`sys/disk.rs`; `sys/buf.rs`: integers, null pointers, `None`s
-// and a free mutex; `scsiconf.rs`), and the other members are `Cell`s of an integer, an
+// handler are all-zero valid (`sys/disk.rs`; `sys/buf.rs`: the queue's slot, a zero state
+// word and `None`; `scsiconf.rs`), and the other members are `Cell`s of an integer, an
 // `Option` of a reference or a structure of integers.
 unsafe impl Softc for CdSoftc {}
 

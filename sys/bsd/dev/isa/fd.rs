@@ -130,7 +130,7 @@ use crate::machine::x86::{
 use crate::queue_adapter;
 use crate::sys::buf::BufLegacy;
 use crate::sys::buf::{
-    B_BUSY, B_ERROR, B_PHYS, B_RAW, B_READ, B_WRITE, B_XXX, BUFQ_DEFAULT, Buf, Bufq,
+    B_BUSY, B_ERROR, B_PHYS, B_RAW, B_READ, B_WRITE, B_XXX, BUFQ_DEFAULT, Buf, BufqSlot,
 };
 use crate::sys::buf::{biodone, biowait};
 use crate::sys::buf::{bufq_dequeue, bufq_init, bufq_queue};
@@ -205,7 +205,7 @@ pub struct FdSoftc {
     /// `sc_ops`: I/O ops since last switch.
     pub sc_ops: Cell<i32>,
     /// `sc_bufq`: pending I/O.
-    pub sc_bufq: Bufq,
+    pub sc_bufq: BufqSlot,
     /// `sc_bp`: the current I/O.
     pub sc_bp: Cell<Option<&'static Buf>>,
     /// `fd_motor_on_to`.

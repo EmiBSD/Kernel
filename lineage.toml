@@ -3292,7 +3292,7 @@ notes = "M16a: the whole driver but B_FORMAT (not defined: wdformat), WD_DUMP_NO
 rust = "sys/bsd/dev/ata/wdvar.rs"
 lz = ["sys/dev/ata/wdvar.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/disk.rs"]
+adapted_by = ["sys/kernel/dev/disk.rs", "sys/kernel/fs/bufq.rs"]
 notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core label read in place by AtaBio::label; databuf a raw pointer; wd a NonNull), ATA_* bio flags, the error codes, struct wd_softc (WdSoftc, repr(C) Softc; sc_params an UnsafeCell with params/params_mut), WDF_*, the drive states RECAL..READY; wdc_ata_bio is ata_wdc.rs's, wddone wd.rs's, wd_hibernate_io not compiled (HIBERNATE not configured). Reference-backed test of every define"
 
 [[module]]
@@ -3814,7 +3814,7 @@ status = "inherited"
 rust = "sys/bsd/dev/isa/fd.rs"
 lz = ["sys/dev/isa/fd.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs"]
+adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/bufq.rs"]
 notes = "M16a: fd_types[] (FD_TYPES), struct fd_softc (Cells, Softc, FdDrivechain adapter), fd_ca/fd_cd, fdgetdisklabel (a local label installed by fdopen/DIOCRLDINFO, as wd.rs), fdprobe, fdattach (DKF_NOLABELREAD, disk_attach, bufq_init, the three timeouts), fdactivate, fd_nvtotype, fd_dev_to_type, fdstrategy, fdstart, fdfinish, fdread/fdwrite (physio), fd_set_motor, fd_motor_off, fd_motor_on, fdopen, fdclose, fdsize (-1), fddump (ENXIO), fdintr (the switch with its doseek/doio labels as an inner loop; isadma_start's result ignored as in C), fdtimeout, fdretry, fdioctl (MTIOCTOP, DIOC*, FD_FORM, FD_GTYPE, FD_GOPTS, FD_SOPTS; FD_STYPE ENOTTY as in C; addr the ioctl's kernel copy), fdformat (B_FORMAT = B_XXX; the request read unaligned); unit lookups panic where the C dereferences NULL; DIAGNOSTIC checks under feature diagnostic; cfg machine_x86; bdevsw 2/cdevsw 9 on amd64 (NFD 1); smoke-fd"
 
 [[module]]
@@ -8687,7 +8687,7 @@ status = "inherited"
 rust = "sys/bsd/scsi/cd.rs"
 lz = ["sys/scsi/cd.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/dev/disk.rs"]
+adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/dev/disk.rs", "sys/kernel/fs/bufq.rs"]
 
 [[module]]
 rust = "sys/bsd/scsi/scsi_all.rs"
@@ -8736,7 +8736,7 @@ adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/dev/di
 rust = "sys/bsd/scsi/sdvar.rs"
 lz = ["sys/scsi/sdvar.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/disk.rs"]
+adapted_by = ["sys/kernel/dev/disk.rs", "sys/kernel/fs/bufq.rs"]
 
 [[module]]
 rust = "sys/boot/loader/boot.rs"
@@ -8881,7 +8881,8 @@ status = "inherited"
 rust = "sys/bsd/sys/buf.rs"
 lz = ["sys/sys/buf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/object.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/msdosfs/msdosfs_vnops.rs", "sys/kernel/fs/isofs/cd9660/cd9660_vnops.rs"]
+adapted_by = ["sys/kernel/vm/object.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/msdosfs/msdosfs_vnops.rs", "sys/kernel/fs/isofs/cd9660/cd9660_vnops.rs", "sys/kernel/fs/bufq.rs"]
+notes = "N7.4p: the drivers' shim over the kernel's counted disk queue: BufqSlot (ReadMostly<Option<BufqRef>>, valid all zero) in the legacy softcs (sd, cd, wd, fd), LZ's bufq_init/destroy/drain/peek/queue/dequeue over the slot (the disk's DiskSlot shape); the slot written at splbio, read lock-free by the strategy and start routines"
 
 [[module]]
 rust = "sys/bsd/sys/cdio.rs"
@@ -11120,12 +11121,12 @@ native = ["sys/kernel/fs/bufq.rs::Bufq"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/sys/buf.rs::Bufq::new"
-native = ["sys/kernel/fs/bufq.rs::Bufq::new"]
-kind = "moved"
+native = ["sys/kernel/fs/bufq.rs::bufq_init"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/sys/buf.rs::Bufq::default"
-native = ["sys/kernel/fs/bufq.rs::Bufq::default"]
-kind = "moved"
+native = ["sys/bsd/sys/buf.rs::BufqSlot::default"]
+kind = "renamed"
 [[module.fn]]
 lz = "sys/sys/buf.rs::BufqFifoHead"
 native = ["sys/kernel/fs/bufq.rs::Fifo"]
@@ -14182,7 +14183,7 @@ rust = "sys/kernel/fs/bufq.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_bufq.rs"]
 status = "redesigned"
-notes = "N5.1: disk queues: struct bufq_impl as the trait BufqDiscipline with Fifo and Nscan, both heads embedded in the queue's state (no M_DEVBUF head, so no bufq init fail), the queue all zero until bufq_init (a zeroed softc embeds it; its Mutexed raises to IPL_MPFLOOR, above IPL_BIO); a queued buffer's token parked in it, the lists SecondaryLists of members (counted for a cache buffer, 'static for a driver's); bufqs a hal::ds::list::List of the softcs' queues; bufq_queue tells bwrite the queue (note_queued)"
+notes = "N5.1: disk queues: struct bufq_impl as the trait BufqDiscipline with Fifo and Nscan, both heads embedded in the queue's state (no M_DEVBUF head, so no bufq init fail), the queue all zero until bufq_init (a zeroed softc embeds it; its Mutexed raises to IPL_MPFLOOR, above IPL_BIO); a queued buffer's token parked in it, the lists SecondaryLists of members (counted for a cache buffer, 'static for a driver's); bufqs a hal::ds::list::List of the softcs' queues; bufq_queue tells bwrite the queue (note_queued); N7.4p (U101): the queue a counted malloc(M_DEVBUF, M_NOWAIT) block, BufqRef (hal::mem::malloc::MArc), made whole by bufq_init(type) (mutex at IPL_BIO, the C's 'bufq init fail' panic on no memory), held by its owner, by bufqs (a PinList under BUFQS, the list's handle parked on the queue: listed, the disk's dk_self shape) and by each queued buffer's b_bq until biodone; bufq_destroy unlinks and gives bufqs's handle back; bufq_quiesce takes bufqs_mtx per step (one pair and one handle more per queue, at suspend only)"
 [[module.fn]]
 lz = "sys/kern/kern_bufq.rs::BufqImpl"
 native = ["BufqDiscipline"]
@@ -14191,7 +14192,7 @@ kind = "renamed"
 lz = "sys/kern/kern_bufq.rs::Bufqs"
 native = []
 kind = "dropped"
-reason = "the Sync wrapper of LZ's SLIST bufqs: BUFQS is a hal::ds::list::List inside its Mutexed"
+reason = "the Sync wrapper of LZ's SLIST bufqs: bufqs is BUFQ_LIST, a hal::ds::pinlist::PinList of the counted queues under BUFQS's witness (N7.4p)"
 [[module.fn]]
 lz = "sys/kern/kern_bufq.rs::BUFQS_MTX"
 native = ["BUFQS"]
