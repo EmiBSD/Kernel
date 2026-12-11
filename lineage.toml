@@ -5407,6 +5407,67 @@ native = ["ScreenHandle::unpack_attr"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/rasops/rasops15.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops15.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 15 and 16-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing a 16-bit word a pixel (the C's (2x2)x1 stamp holds the same words, so no stamp is kept), the blank cell -1 at the stamp widths and a space at the others as the C's; rasops15_init's channel defaults; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the stamp widths keep their blank-cell test (-1) in the one putchar"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian, and no stamp is built: a pixel is its colour's 16-bit word"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "no stamp: each pixel is its colour's 16-bit word, the same words the stamp held two by two (no shared static, no race between displays or CPUs, OPENBSD_BUGS 99)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no stamp to remember the attribute of"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws as any other"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_makestamp"
+native = []
+kind = "dropped"
+reason = "no stamp: rasops15_putchar selects each pixel's 16-bit word, the same words the stamp held for each pattern of four pixels"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::stamp"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::putchar_stamp"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_putchar8"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_putchar12"
+native = ["rasops15_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops15.rs::rasops15_putchar16"
+native = ["rasops15_putchar"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/rasops/rasops32.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops32.rs"]

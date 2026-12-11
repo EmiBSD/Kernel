@@ -65,8 +65,8 @@
 //! `rasops32`, `rasops_bitops`, `rasops_masks`).
 //!
 //! ## Deviations
-//! - Depths 15, 16 and 24 are refused by [`rasops_reconfig`] with `unported!` (`ENOSYS`,
-//!   printed once each) until N7.9ac3 brings `rasops15` and `rasops24`; `RI_BSWAP` is not
+//! - Depth 24 is refused by [`rasops_reconfig`] with `unported!` (`ENOSYS`, printed once)
+//!   until N7.9ac3 brings `rasops24`; `RI_BSWAP` is not
 //!   honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
 //! - `RASOPS_CLIPPING` is on: every operation clips its arguments to the screen with the C's
 //!   own formulas (computed in 64 bits), as the [`WsEmulOps`] contract asks, the virtual
@@ -178,6 +178,7 @@ use crate::dev::rasops::rasops1::{
 };
 use crate::dev::rasops::rasops4::{rasops4_init, rasops4_putchar};
 use crate::dev::rasops::rasops8::rasops8_putchar;
+use crate::dev::rasops::rasops15::{rasops15_init, rasops15_putchar};
 use crate::dev::rasops::rasops32::{rasops32_init, rasops32_putchar};
 use crate::dev::wscons::wsdisplay::{
     NewScreen, WS_DEFAULT_BG, WS_DEFAULT_FG, WsSwitchCb, WsdisplayCharcell,
@@ -772,10 +773,11 @@ impl RasopsInfo {
             Some(Depth::D1) => rasops1_putchar(self, m, row, col, uc, attr),
             Some(Depth::D4) => rasops4_putchar(self, m, row, col, uc, attr),
             Some(Depth::D8) => rasops8_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D15 | Depth::D16) => rasops15_putchar(self, m, row, col, uc, attr),
             Some(Depth::D32) => rasops32_putchar(self, m, row, col, uc, attr),
             // Never configured: `rasops_reconfig` refuses these depths until N7.9ac3 brings
             // their code (`unported!`), and an info it has not configured draws nothing.
-            Some(Depth::D15 | Depth::D16 | Depth::D24) | None => {
+            Some(Depth::D24) | None => {
                 return Err(Errno::EINVAL);
             }
         }
@@ -1301,7 +1303,10 @@ pub fn rasops_reconfig(ri: &RasopsInfo, wantrows: i32, wantcols: i32) -> Result<
             rasops32_init(ri);
             Depth::D32
         }
-        Some(Depth::D15 | Depth::D16) => return refuse(unported!("rasops15_init (N7.9ac3)")),
+        Some(d @ (Depth::D15 | Depth::D16)) => {
+            rasops15_init(ri);
+            d
+        }
         Some(Depth::D24) => return refuse(unported!("rasops24_init (N7.9ac3)")),
         None => return refuse(Errno::EINVAL),
     };
@@ -3264,7 +3269,7 @@ pub(crate) mod tests {
     fn depths_without_code_are_refused_visibly() {
         let _g = setup();
         let ri = info();
-        let r = rasops_init(ri, &cfg(16, 640, 480, 0, 0), fb(640 * 480 * 2), 25, 80);
+        let r = rasops_init(ri, &cfg(24, 640, 480, 0, 0), fb(640 * 480 * 3), 25, 80);
         assert_eq!(r.err(), Some(Errno::ENOSYS));
         assert_eq!(ri.geometry().flg & RI_CFGDONE, 0);
         assert_eq!(ri.putchar(0, 0, u32::from(b'A'), 0), Err(Errno::EINVAL));
@@ -3408,7 +3413,7 @@ pub(crate) mod tests {
     #[test]
     fn the_turned_underline_is_one_column_of_whole_pixels_at_every_depth() {
         let _g = setup();
-        for depth in [1, 4, 8, 32] {
+        for depth in [1, 4, 8, 15, 16, 32] {
             for flg in [RI_ROTATE_CW, RI_ROTATE_CCW] {
                 let (ri, _) = init(&cfg(depth, 640, 480, 0, flg), 25, 80);
                 let g = ri.geometry();
