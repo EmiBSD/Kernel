@@ -26,7 +26,10 @@
 //! the image's displays use until they move (N7.9ac4); the other depths come with N7.9ac3.
 
 pub mod cells;
-#[allow(clippy::module_inception)] // OpenBSD's sys/dev/rasops/rasops.c, in the rasops directory
+#[allow(
+    clippy::module_inception,
+    reason = "OpenBSD's layout: sys/dev/rasops/rasops.c in the rasops directory"
+)]
 pub mod rasops;
 pub mod rasops32;
 /* </CODE> */
