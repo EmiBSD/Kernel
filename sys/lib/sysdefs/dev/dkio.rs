@@ -54,14 +54,18 @@
 //! ## Deviations
 //! - `struct dk_diskmap`'s `char *device` is a `usize` (a user address, as in C, never
 //!   dereferenced: `copyinstr` reads it).
-//! - `DIOCGPART` (`struct partinfo`, two kernel pointers) stays `bsd`'s, with the structure
-//!   (`sys/sys/dkio.rs`), until N7.3c.
+//! - `DIOCGPART`'s `struct partinfo` (`<sys/disklabel.h>`: two kernel pointers, the label
+//!   and the partition's entry in it) is [`Partinfo`], two words: the addresses as numbers,
+//!   which no structure of this crate dereferences.
 //!
 //! ## Redesign
 //! - N7.1d: the header is `hal`'s, so the kernel's diskmap(4) (`kernel::dev::diskmap`) and
 //!   `bsd`'s drivers name one copy (`bsd`'s `sys/sys/dkio.rs` re-exports it); `dk_inquiry`,
 //!   `dk_cache` and `dk_diskmap` are `AbiPod` through [`crate::abi_pod!`], so their ioctls
 //!   copy them as bytes.
+//! - N7.4d: `DIOCGPART` and [`Partinfo`] join the header (LZ: `bsd`'s, the structure with two
+//!   raw pointers), for the kernel's sd and cd, which write `Disk`'s two label addresses as
+//!   numbers; `bsd`'s `sys/dkio.rs` re-exports `DIOCGPART` from here (same number).
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
 use crate::dev::disklabel::Disklabel;
@@ -74,6 +78,24 @@ pub const DIOCGDINFO: u64 = _ior::<Disklabel>(b'd', 101);
 pub const DIOCSDINFO: u64 = _iow::<Disklabel>(b'd', 102);
 /// `DIOCWDINFO`: set, update disk.
 pub const DIOCWDINFO: u64 = _iow::<Disklabel>(b'd', 103);
+
+/// `struct partinfo` (`<sys/disklabel.h>`): what `DIOCGPART` answers, used internally.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Partinfo {
+    /// `disklab`: the address of the disk's in-core label.
+    pub disklab: usize,
+    /// `part`: the address of the partition's entry in it.
+    pub part: usize,
+}
+
+crate::abi_pod!(Partinfo {
+    disklab: usize,
+    part: usize,
+});
+
+/// `DIOCGPART`: get partition.
+pub const DIOCGPART: u64 = _iow::<Partinfo>(b'd', 104);
 
 /// `DIOCEJECT`: eject removable disk.
 pub const DIOCEJECT: u64 = _io(b'd', 112);
@@ -171,6 +193,15 @@ mod tests {
         assert_eq!((DIOCMAP >> 16) & 0x1fff, 16);
         assert_eq!((DIOCINQ >> 16) & 0x1fff, 320);
         assert_eq!((DIOCGCACHE >> 16) & 0x1fff, 8);
+    }
+
+    #[test]
+    fn diocgpart_carries_two_pointers() {
+        // _IOW('d', 104, struct partinfo), the C compiler's value on arm64: a struct partinfo
+        // is two pointers, 16 bytes, 8-aligned.
+        assert_eq!(DIOCGPART, 0x8010_6468);
+        assert_eq!((size_of::<Partinfo>(), align_of::<Partinfo>()), (16, 8));
+        assert_eq!(core::mem::offset_of!(Partinfo, part), 8);
     }
 }
 /* </TESTS> */

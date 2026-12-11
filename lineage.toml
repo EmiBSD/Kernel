@@ -8933,7 +8933,7 @@ rust = "sys/bsd/sys/dkio.rs"
 lz = ["sys/sys/dkio.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/sysdefs/dev/dkio.rs"]
-notes = "N7.1d: hal::sys::dkio re-exported; keeps DIOCGPART (struct partinfo) until N7.3c"
+notes = "N7.1d: hal::sys::dkio re-exported. N7.4d: DIOCGPART re-exported too (sysdefs' partinfo; bsd's drivers keep sys/disklabel.rs's pointer form, the same size)"
 
 [[module]]
 rust = "sys/bsd/sys/domain.rs"
@@ -11112,7 +11112,7 @@ reason = "the GUIDs' derived ==, which is what the C's callers test (efi_guidcmp
 rust = "sys/lib/sysdefs/dev/dkio.rs"
 lz = ["sys/sys/dkio.rs"]
 status = "redesigned"
-notes = "N7.1d: <sys/dkio.h> but DIOCGPART (struct partinfo is bsd's until N7.3c); dk_inquiry, dk_cache and dk_diskmap AbiPod through abi_pod!, dk_diskmap's device a usize (a user address)"
+notes = "N7.1d: <sys/dkio.h>; dk_inquiry, dk_cache and dk_diskmap AbiPod through abi_pod!, dk_diskmap's device a usize (a user address). N7.4d: DIOCGPART and struct partinfo (two words, the addresses as numbers) joined"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/scsiio.rs"
