@@ -197,10 +197,7 @@ fn softc_of(dev: &DevRef) -> &VirtioSoftc {
 /// memory (leaked: one per child, as the C never frees a tag).
 pub fn legacy_transport(parent: &DevRef) -> Box<dyn VirtioTransport> {
     let tag = softc_of(parent).dmat();
-    let dma: &'static LegacyDmaMemory = Box::leak(Box::new(LegacyDmaMemory {
-        tag,
-        blocks: Mutexed::new(IPL_VM, Vec::new()),
-    }));
+    let dma: &'static LegacyDmaMemory = Box::leak(Box::new(LegacyDmaMemory::new(tag)));
     Box::new(LegacyTransport {
         dev: parent.clone(),
         dma,
@@ -451,6 +448,15 @@ fn shadow_fill(vq: &crate::dev::pv::virtiovar::Virtqueue, q: &QueueSetup) {
 }
 
 impl LegacyDmaMemory {
+    /// The kernel's view of the legacy tag `tag`, no block handed out yet: a virtio
+    /// transport's (`legacy_transport`) and, since N7.5d, a PCI function's (`pci_native.rs`).
+    pub fn new(tag: BusDmaTag) -> Self {
+        LegacyDmaMemory {
+            tag,
+            blocks: Mutexed::new(IPL_VM, Vec::new()),
+        }
+    }
+
     /// What [`DmaMemory::alloc`] made, given back in reverse: the map (at its exposed address
     /// `map.0`) unloaded when `map.1` says it is loaded, and destroyed, then
     /// `bus_dmamem_unmap`, then `bus_dmamem_free`. For `free` and for `alloc`'s failures.

@@ -2100,8 +2100,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/fdt.rs"
 lz = ["sys/arch/arm64/include/fdt.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs"]
-notes = "N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
+adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs"]
+notes = "N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/frame.rs"
@@ -4239,6 +4239,7 @@ rust = "sys/kernel/dev/pci/pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci.rs", "sys/arch/arm64/dev/pci_machdep.rs"]
 status = "redesigned"
+notes = "N7.5d: the image's pci(4) (ioconf rows 15, 46 and 54 native); pci_probe_device's, pci_enumerate_bus's and pci_find_device's match a &dyn Fn, so bsd's edge passes a closure over a front's legacy match"
 [[module.fn]]
 lz = "sys/dev/pci/pci.rs::PCI_CA"
 native = ["PCI", "PciDriver"]
@@ -4441,7 +4442,20 @@ status = "redesigned"
 [[module]]
 rust = "sys/bsd/dev/pci/pcivar.rs"
 lz = ["sys/dev/pci/pcivar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/pci/pcivar.rs"]
+notes = "N7.5d: the legacy struct pci_attach_args only, what the edge lends a front (pa_dmaref, the kernel's DMA tag; the extents the kernel's handles; pa_bridge the kernel's PciBridge for pa_bridgetag and pa_bridgeih); struct pci_softc and its Softc impl gone with bsd's pci(4); PciMatchid the kernel's; PcibusAttachArgs kept for amd64 (N10)"
+
+[[module]]
+rust = "sys/bsd/dev/pci/pci_native.rs"
+lz = ["sys/dev/pci/pcivar.rs", "sys/dev/pci/pci.rs", "sys/dev/pci/pci_map.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "pci_mapreg_map", paid_by = "N7" },
+    { item = "pci_intr_establish_cpu", paid_by = "N7" },
+    { item = "pci_intr_disestablish", paid_by = "N7" },
+]
+notes = "N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam)"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pcivar.rs"
@@ -4452,6 +4466,14 @@ status = "redesigned"
 lz = "sys/dev/pci/pcivar.rs::PciSoftc"
 native = ["sys/kernel/dev/pci/pci.rs::PciSoftc"]
 kind = "moved"
+[[module.fn]]
+lz = "sys/dev/pci/pcivar.rs::PciSoftc::pc"
+native = ["sys/kernel/dev/pci/pci.rs::PciSoftc::pc"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::pcitag_offset"
+native = ["Pcitag::offset"]
+kind = "renamed"
 [[module.fn]]
 lz = "sys/arch/arm64/include/pci_machdep.rs::MachinePciChipset"
 native = ["PciChipset"]
@@ -14550,7 +14572,7 @@ reason = "stand-in until /dev/console can be opened (a root file system with /de
 
 [[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"
-reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; no OpenBSD or LZ source; gone with the native transports (N7.3d)"
+reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); no OpenBSD or LZ source; gone with the native transports (N7.3d)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -24178,7 +24200,7 @@ rust = "sys/kernel/dev/fdt/pciecam.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pciecam.rs"]
 status = "redesigned"
-notes = "N7.5b: pciecam(4) beside bsd's (the image uses bsd's until N7.5d), 0 unsafe: PciecamHost, made whole at attach and leaked once, is the bus's PciChipset (the ECAM region a Mmio, conf_read/conf_write at PCIE_ADDR_OFFSET, the ranges an MArray; translate is pciecam_bs_map's and pciecam_bs_mmap's walk then the parent FdtBus's); the MSI doorbell mapped through the function's DmaTag with DmaMap::load_raw and kept in PciEstablished; the IOMMU look of the probe hook is the PciOffer bridge (bsd's registry until N7.11b); PCIECAM, PciecamDriver and PCIECAM_UNITS are pciecam_ca/pciecam_cd for the ioconf row of N7.5d"
+notes = "N7.5d: the image's pciecam (ioconf row 14 native); the attach copies its node's legacy slot into the host's; N7.5b: pciecam(4) beside bsd's (the image uses bsd's until N7.5d), 0 unsafe: PciecamHost, made whole at attach and leaked once, is the bus's PciChipset (the ECAM region a Mmio, conf_read/conf_write at PCIE_ADDR_OFFSET, the ranges an MArray; translate is pciecam_bs_map's and pciecam_bs_mmap's walk then the parent FdtBus's); the MSI doorbell mapped through the function's DmaTag with DmaMap::load_raw and kept in PciEstablished; the IOMMU look of the probe hook is the PciOffer bridge (bsd's registry until N7.11b); PCIECAM, PciecamDriver and PCIECAM_UNITS are pciecam_ca/pciecam_cd for the ioconf row of N7.5d"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::regs"
 native = ["PciecamHost::hread4", "PciecamHost::hwrite4"]
