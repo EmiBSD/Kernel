@@ -19,7 +19,8 @@
 /* <CODE> */
 //! The PCI bus: OpenBSD `sys/dev/pci/`.
 //!
-//! `pcireg`, `pcivar`, `ppbreg` and `pcidevs` are the headers; `pci` the bus driver
+//! `pcireg`, `pcivar`, `ppbreg` and `pcidevs` are the headers (`pcireg`, `ppbreg` and
+//! `pcidevs` are the kernel's since N7.5a, re-exported here under their old paths); `pci` the bus driver
 //! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
 //! descriptions and `pci_quirks` the multi/mono-function quirk table; `virtio_pci` (with
 //! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `nvme_pci` the NVM
@@ -98,8 +99,7 @@ pub mod pci_map;
 pub mod pci_quirks;
 #[forbid(unsafe_code)]
 pub mod pci_subr;
-#[forbid(unsafe_code)]
-pub mod pcidevs;
+pub use kernel::dev::pci::pcidevs; // moved into the kernel (N7.5a)
 #[cfg(machine_x86)]
 pub mod pciide;
 #[forbid(unsafe_code)]
@@ -144,16 +144,14 @@ pub mod pciide_svwsata_reg;
 pub mod pciidereg;
 #[cfg(machine_x86)]
 pub mod pciidevar;
-#[forbid(unsafe_code)]
-pub mod pcireg;
+pub use kernel::dev::pci::pcireg; // moved into the kernel (N7.5a)
 pub mod pcivar;
 #[cfg(machine_x86)]
 pub mod piixpm;
 #[forbid(unsafe_code)]
 pub mod piixreg;
 pub mod ppb;
-#[forbid(unsafe_code)]
-pub mod ppbreg;
+pub use kernel::dev::pci::ppbreg; // moved into the kernel (N7.5a)
 #[cfg(machine_x86)]
 pub mod puc;
 #[cfg(machine_x86)]
