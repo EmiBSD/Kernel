@@ -67,7 +67,9 @@
 //! ## Deviations
 //! - `RI_BSWAP` is not honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
 //! - At 24 bits the erases fill a pixel's three bytes (`rasops24::rasops24_fill`): the C's
-//!   fill 32-bit words of the colour map's entry, a period of four bytes (OPENBSD_BUGS 102).
+//!   fill 32-bit words of the colour map's entry, a period of four bytes (OPENBSD_BUGS 102);
+//!   centred, the full clear's pixels are in step with the cells' where `ri_bits` is not on
+//!   a pixel of the line (OPENBSD_BUGS 103).
 //! - `RASOPS_CLIPPING` is on: every operation clips its arguments to the screen with the C's
 //!   own formulas (computed in 64 bits), as the [`WsEmulOps`] contract asks, the virtual
 //!   screens' and the write-only console's too, which the C never clips
@@ -1589,9 +1591,14 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
     let clr = ri.devcmap(attr >> 16);
     let stride = ux(ri.ri_stride.load(Relaxed).into());
     let deep = ri.ri_depth.load(Relaxed) == 24;
+    // The byte of a pixel each erased line starts at: 0 for the text area's lines, which
+    // start on a cell.
+    let mut phase = 0;
     let r = if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 && deep {
-        // Every line from its first byte, each line starting on a pixel, as many bytes as
-        // the C's words (`stride & ~3`): the padding past the last whole pixel too.
+        // Every line from its first byte, as many bytes as the C's words (`stride & ~3`),
+        // the padding too, its pixels in step with the cells': `RI_CENTER` may put
+        // `ri_bits` on a byte that is not a pixel's first (docs/OPENBSD_BUGS.md 103).
+        phase = (3 - ri.ri_bits.load(Relaxed) % stride.max(1) % 3) % 3;
         FbRows {
             off: 0,
             stride,
@@ -1620,7 +1627,7 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
     };
     if deep {
         // Whole pixels: the C's words of the colour map's entry are a period of 4 bytes.
-        rasops24_fill(fb, r, clr);
+        rasops24_fill(fb, r, clr, phase);
     } else {
         let _ = fb.fill::<u32>(r, clr);
     }
@@ -1706,7 +1713,7 @@ pub fn rasops_erasecols(
     };
     if ri.ri_depth.load(Relaxed) == 24 {
         // Whole pixels: the C's words of the colour map's entry are a period of 4 bytes.
-        rasops24_fill(fb, rect(off, num), clr);
+        rasops24_fill(fb, rect(off, num), clr, 0);
         return Ok(());
     }
     if num <= 32 {

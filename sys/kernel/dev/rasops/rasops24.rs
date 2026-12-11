@@ -68,6 +68,11 @@
 //!   cell has a period of four bytes, not three, and its first pixel's bytes in the other
 //!   order than `putchar`'s (OPENBSD_BUGS 102). The pixels differ only for a colour that is
 //!   not a grey.
+//! - Centred (`RI_CENTER`), the text area may start on a byte that is not a pixel's first
+//!   (the C's `& ~3` of half the spare bytes), and the C's full clear fills from each
+//!   line's first byte, out of step with the cells; here the full clear's pixels are in
+//!   step with the cells' (`rasops24_fill`'s `phase`), `ri_bits` staying the C's
+//!   (OPENBSD_BUGS 103). It differs only for a colour that is not a grey.
 //! - The C keeps one `static` stamp for every display, remade when the attribute changes,
 //!   with a counter (`stamp_mutex`, not atomic) that sends a nested call to the generic
 //!   `putchar`; a second CPU may remake it under a first one's drawing. Here no stamp is
@@ -129,19 +134,24 @@ const fn pixel(c: u32) -> [u8; 3] {
 }
 
 /// Fill `r` with colour `c`'s pixels, each line from `r.off + l * r.stride` on, `r.len`
-/// bytes (a whole number of pixels, the line starting on one).
-pub(super) fn rasops24_fill(fb: &FrameBuf, r: FbRows, c: u32) {
+/// bytes, the first of them byte `phase` (0, 1 or 2) of a pixel: 0 where the line starts
+/// on a pixel (a cell, an erase), the frame buffer's own phase for the full clear, whose
+/// lines start at the frame buffer's first byte and whose pixels must meet the cells'.
+pub(super) fn rasops24_fill(fb: &FrameBuf, r: FbRows, c: u32, phase: usize) {
     let px = pixel(c);
     let mut pat = [0u8; FILL_PIXELS * 3];
     for (i, b) in pat.iter_mut().enumerate() {
         *b = px[i % 3];
     }
+    let phase = phase % 3;
+    // Whole pixels a store, so every store starts at the same byte of a pixel.
+    let most = pat.len() - 3;
     for l in 0..r.rows {
         let mut off = r.off + l * r.stride;
         let mut left = r.len;
         while left > 0 {
-            let n = left.min(pat.len());
-            let _ = fb.put(off, &pat[..n]);
+            let n = left.min(most);
+            let _ = fb.put(off, &pat[phase..phase + n]);
             off += n;
             left -= n;
         }
@@ -182,7 +192,7 @@ pub(super) fn rasops24_putchar(ri: &RasopsInfo, m: Mode, row: i32, col: i32, uc:
     };
 
     if blank {
-        rasops24_fill(fb, cell(rp, height), bg);
+        rasops24_fill(fb, cell(rp, height), bg, 0);
     } else {
         let (on, off) = (pixel(fg), pixel(bg));
         let g = Glyph::of(font, uc);
@@ -204,7 +214,7 @@ pub(super) fn rasops24_putchar(ri: &RasopsInfo, m: Mode, row: i32, col: i32, uc:
     if attr & WSATTR_UNDERLINE as u32 != 0
         && let Some(l) = height.checked_sub(2)
     {
-        rasops24_fill(fb, cell(rp + l * stride, 1), fg);
+        rasops24_fill(fb, cell(rp + l * stride, 1), fg, 0);
     }
 }
 /* </CODE> */
@@ -222,7 +232,7 @@ mod tests {
     use std::vec;
 
     use crate::dev::rasops::rasops::tests::{cfg, init, setup, synth};
-    use crate::dev::rasops::rasops::{RI_FULLCLEAR, RasopsCfg, RasopsInfo};
+    use crate::dev::rasops::rasops::{RI_CENTER, RI_FULLCLEAR, RasopsCfg, RasopsInfo};
     use crate::dev::wscons::wsemul::{
         WSATTR_WSCOLORS, WSCOL_BLUE, WSCOL_RED, WSCOL_WHITE, WsEmulOps,
     };
@@ -442,6 +452,31 @@ mod tests {
             let mut line = vec![0u8; stride];
             assert!(ri.fb().expect("fb").get(y * stride, &mut line));
             assert!(line.iter().all(|&b| b == g[0]), "line {y}");
+        }
+
+        // 80 columns of 8 pixels centred on a 644-pixel line: the text area starts 4 bytes
+        // in (the C's `& ~3` of 6), not on a pixel of the line: the full clear's pixels are in step with the
+        // cells', so a colour that is not a grey is that colour under the text area and in
+        // the left margin (docs/OPENBSD_BUGS.md 103).
+        let (ri, _) = init(&cfg(24, 644, 480, 0, RI_CENTER | RI_FULLCLEAR), 30, 80);
+        let g = ri.geometry();
+        let (bits, stride) = (g.bits, g.stride as usize);
+        assert_eq!(bits % stride, 4);
+        let rows = g.rows;
+        ri.eraserows(0, rows, red).expect("eraserows");
+        for y in [0, 7, 479 - g.yorigin as usize] {
+            for x in [0, 1, 300, g.emuwidth as usize - 1] {
+                assert_eq!(
+                    bytes_at(ri, bits + y * stride + 3 * x),
+                    want,
+                    "cell pixel {x},{y}"
+                );
+            }
+            assert_eq!(
+                bytes_at(ri, bits + y * stride - 3),
+                want,
+                "margin, line {y}"
+            );
         }
     }
 }
