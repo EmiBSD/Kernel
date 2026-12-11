@@ -18,9 +18,11 @@
 
 /* <CODE> */
 //! The machine-independent device-tree drivers in the kernel: OpenBSD's `sys/dev/fdt/`. psci(4)
-//! (`psci`, with `pscivar`) and plrtc(4) (`plrtc`) since N7.2b2a. Built where the device tree's
-//! attach arguments are (`dev::arm64::fdt::FdtArgs`, arm64).
+//! (`psci`, with `pscivar`) and plrtc(4) (`plrtc`) since N7.2b2a; the ECAM PCIe host bridge
+//! (`pciecam`, N7.5b). Built where the device tree's attach arguments are
+//! (`dev::arm64::fdt::FdtArgs`, arm64).
 
+pub mod pciecam;
 pub mod plrtc;
 pub mod pluart_fdt;
 pub mod psci;

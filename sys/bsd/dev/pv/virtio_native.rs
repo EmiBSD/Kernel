@@ -58,13 +58,16 @@
 //! - A kernel child whose `attach_finish` fails keeps its state alive (the transport's
 //!   `sc_native` holds it, and nothing detaches a virtio child): its buffers are not freed
 //!   where the C frees viornd's (`dma_free`).
-//! - `DmaMap::load_raw`: ENOSYS (`unported!`) until N7.5b, which brings the legacy
-//!   `bus_dmamap_load_raw` with its first user (pciecam's MSI doorbell).
+//! - A map loaded with `DmaMap::load_raw` (the kernel's pciecam's MSI doorbell, N7.5b) is
+//!   synced with a fence alone, never `bus_dmamap_sync`: its segments are device addresses
+//!   with no CPU mapping (`_ds_vaddr` 0), which the tag's cache maintenance and bounce copy
+//!   would read. The C never syncs the doorbell's map, so nothing it does is lost.
 
 use core::any::Any;
 use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::{self, NonNull};
+use core::sync::atomic::{Ordering, fence};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -98,8 +101,8 @@ use crate::machine::bus::{
     BUS_DMA_READ, BUS_DMA_WAITOK, BUS_DMA_WRITE, BUS_DMA_ZERO, BUS_DMASYNC_POSTREAD,
     BUS_DMASYNC_POSTWRITE, BUS_DMASYNC_PREREAD, BUS_DMASYNC_PREWRITE, BusDmaSegment, BusDmaTag,
     BusDmamap, bus_dma_tag_coherent, bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load,
-    bus_dmamap_load_mbuf, bus_dmamap_sync, bus_dmamap_unload, bus_dmamem_alloc,
-    bus_dmamem_alloc_range, bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap,
+    bus_dmamap_load_mbuf, bus_dmamap_load_raw, bus_dmamap_sync, bus_dmamap_unload,
+    bus_dmamem_alloc, bus_dmamem_alloc_range, bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap,
 };
 use crate::sys::device::Device;
 use crate::sys::errno::Errno;
@@ -636,7 +639,11 @@ impl DmaTag for LegacyDmaMemory {
             req.boundary,
             flags,
         )?;
-        Ok(Box::new(LegacyMap { tag: self.tag, map }))
+        Ok(Box::new(LegacyMap {
+            tag: self.tag,
+            map,
+            raw: false,
+        }))
     }
 }
 
@@ -647,6 +654,24 @@ struct LegacyMap {
     tag: BusDmaTag,
     /// `bus_dmamap_create`'s map, which only this value holds.
     map: &'static BusDmamap,
+    /// It holds a raw load (device addresses, no CPU mapping): set by a `load_raw` that
+    /// succeeded, cleared by `unload` and by every other load. A sync then only fences.
+    raw: bool,
+}
+
+impl LegacyMap {
+    /// `dm_segs[0 .. dm_nsegs]` copied to `segs`, as many as fit; `dm_nsegs`.
+    fn segs_out(&self, segs: &mut [DmaSeg]) -> usize {
+        let n = usize::try_from(self.map.dm_nsegs.get()).unwrap_or(0);
+        for (to, from) in segs.iter_mut().zip(self.map.dm_segs().iter().take(n)) {
+            let s = from.get();
+            *to = DmaSeg {
+                addr: s.ds_addr as u64,
+                len: s.ds_len,
+            };
+        }
+        n
+    }
 }
 
 // SAFETY: a `LegacyMap` is the one holder of its map: `map_create` moves the reference
@@ -678,6 +703,7 @@ impl DmaMap for LegacyMap {
             Dir::ToDevice => BUS_DMA_WRITE,
             Dir::FromDevice => BUS_DMA_READ,
         };
+        self.raw = false;
         // SAFETY: `bus_dmamap_load_mbuf`'s contract is that the chain stays allocated until
         // `bus_dmamap_unload`. The `Owner` this call needs exists only inside the kernel's
         // `MbufMap::load`, which gives `m` to the same `MbufMap` right after the load and
@@ -685,36 +711,65 @@ impl DmaMap for LegacyMap {
         // forgets it with the map when the `MbufMap` is dropped loaded): the chain outlives
         // the loaded state.
         unsafe { bus_dmamap_load_mbuf(self.tag, self.map, m, flags) }?;
-        let n = usize::try_from(self.map.dm_nsegs.get()).unwrap_or(0);
-        for (to, from) in segs.iter_mut().zip(self.map.dm_segs().iter().take(n)) {
-            let s = from.get();
-            *to = DmaSeg {
-                addr: s.ds_addr as u64,
-                len: s.ds_len,
-            };
-        }
-        Ok(n)
+        Ok(self.segs_out(segs))
     }
 
-    /// Not yet the legacy tag's `bus_dmamap_load_raw`: it lands with its first user,
-    /// pciecam's MSI doorbell (N7.5b), and records the raw load so that a sync of the map
-    /// only fences (the kernel trait's contract). Until then the gap is visible: `ENOSYS`,
-    /// printed once.
+    /// `bus_dmamap_load_raw(t, map, raw, nraw, size, flags)` of device addresses (the
+    /// kernel's pciecam's MSI doorbell, N7.5b: `pciecam.c`'s four-byte load), then
+    /// `dm_segs[0 .. dm_nsegs]` copied to `segs`; the map then holds a raw load, whose sync
+    /// only fences (the kernel trait's contract).
     fn load_raw(
         &mut self,
-        _raw: &[DmaSeg],
-        _size: usize,
-        _nowait: bool,
-        _segs: &mut [DmaSeg],
+        raw: &[DmaSeg],
+        size: usize,
+        nowait: bool,
+        segs: &mut [DmaSeg],
     ) -> Result<usize, Errno> {
-        Err(crate::unported!("bus_dmamap_load_raw"))
+        self.raw = false;
+        let mut lsegs: Vec<BusDmaSegment> = Vec::new();
+        lsegs
+            .try_reserve_exact(raw.len())
+            .map_err(|_| Errno::ENOMEM)?;
+        for r in raw {
+            lsegs.push(BusDmaSegment {
+                ds_addr: usize::try_from(r.addr).map_err(|_| Errno::EINVAL)?,
+                ds_len: r.len,
+                ..BusDmaSegment::default()
+            });
+        }
+        let flags = if nowait {
+            BUS_DMA_NOWAIT
+        } else {
+            BUS_DMA_WAITOK
+        };
+        // SAFETY: `bus_dmamap_load_raw`'s contract is that the segments stay allocated (not
+        // `bus_dmamem_free`d) until `bus_dmamap_unload`. These are not memory of the tag's
+        // `bus_dmamem_alloc` but device addresses the caller names (a controller's doorbell
+        // register), which no `bus_dmamem_free` can release; the load only records their
+        // bus addresses (and, above the tag's constraint, a bounce page of the map's own)
+        // and reads no CPU address. What would read one is `_dmamap_sync`'s cache
+        // maintenance and bounce copy through `_ds_vaddr`, which these segments leave 0:
+        // `raw` is set below on success, cleared by `unload` and by `load_mbuf` before their
+        // own loads, and while it is set `sync` calls no `bus_dmamap_sync` (a fence only),
+        // so no path of this map ever dereferences that 0. The map is this value's alone
+        // (the `Send` argument), so nothing else syncs it in between.
+        unsafe { bus_dmamap_load_raw(self.tag, self.map, &lsegs, size, flags) }?;
+        self.raw = true;
+        Ok(self.segs_out(segs))
     }
 
     fn unload(&mut self) {
+        self.raw = false;
         bus_dmamap_unload(self.tag, self.map);
     }
 
+    /// `bus_dmamap_sync`; for a raw load, the barrier alone (`membar_sync()`, the coherent
+    /// tag's sync).
     fn sync(&self, off: usize, len: usize, ops: DmaSync) {
+        if self.raw {
+            fence(Ordering::SeqCst);
+            return;
+        }
         let has = |o: DmaSync| (ops | o) == ops;
         let mut bits = 0;
         for (o, b) in [
