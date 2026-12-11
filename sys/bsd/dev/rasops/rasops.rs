@@ -3057,6 +3057,13 @@ pub(crate) mod tests {
     /// (docs/OPENBSD_BUGS.md): no right-to-left overlapping column copy at 1 bit (92), no
     /// underline at 24 bits on the stamp widths (101) and only greys erased there (102), no
     /// argument off the screen (84), no rotation, no character outside the font (81).
+    ///
+    /// It is the one test that ties the kernel's pixel layout to the C's: the kernel's
+    /// reference renderer (`every_depth_and_width_draws_as_the_reference_renderer`) shares
+    /// the drawing's layout assumptions. What it leaves out (fonts other than 8x16 and
+    /// 12x24, so the generic widths at 15, 16 and 24 bits; the underline and the non-grey
+    /// erases at 24 bits; the overlapping copy at 1 bit; rotation) is proved against that
+    /// renderer and the kernel's unit tests only.
     mod rasops_parity {
         use super::*;
 

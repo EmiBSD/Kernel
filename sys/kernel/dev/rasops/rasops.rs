@@ -3848,6 +3848,22 @@ pub(crate) mod tests {
         CopyRows(i32, i32, i32),
     }
 
+    /// Every depth, font width and flag set against [`Model`], the whole frame buffer after
+    /// each step.
+    ///
+    /// What it proves and what it does not: [`pixels`] and [`Model`] share the code's layout
+    /// assumptions (1 bit: bit `x % 8` of byte `x / 8`, the low bit leftmost; 4 bits: the
+    /// high nibble leftmost; 15/16 bits: little-endian words; 24 bits: the bytes `c >> 16`,
+    /// `c >> 8`, `c`; a glyph row: `min(stride, 4)` bytes, the leftmost pixel in the top
+    /// bit), so it ties every depth and width to that layout, not to the C's. The C's
+    /// layout is tied only by `bsd`'s `rasops_parity` test (U83, while `bsd`'s copy
+    /// exists), which covers the 8x16 and 12x24 fonts alone and keeps off the C bugs this
+    /// module fixes: no underline at 24 bits, no erase but a grey's at 24 bits, no
+    /// overlapping right-to-left column copy at 1 bit, no rotation. So the generic widths
+    /// at 15, 16 and 24 bits are proved against this model only, and the rotated underline
+    /// by its own tests. The layouts were checked against the C by hand at N7.9ac3's review
+    /// (MBE is a bit reversal on a little-endian machine; the stamps match rasops4.c:196-206,
+    /// rasops8.c:166-176, rasops15.c:186-197 and rasops24.c:205-226 after the swap32).
     #[test]
     fn every_depth_and_width_draws_as_the_reference_renderer() {
         use crate::dev::wscons::wsemul::{WSCOL_BLACK, WSCOL_GREEN, WSCOL_RED};
