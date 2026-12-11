@@ -10809,8 +10809,10 @@ notes = "N4.8a: spc_itimer/profclock/roundrobin/statclock are the CPU's slots of
 [[module]]
 rust = "sys/bsd/sys/scsiio.rs"
 lz = ["sys/sys/scsiio.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/scsiio.rs"]
 license = "none"
+notes = "N7.4d: sysdefs::dev::scsiio re-exported until the SCSI flip (N7.4f) deletes it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/select.rs"
@@ -11107,6 +11109,24 @@ rust = "sys/lib/sysdefs/dev/dkio.rs"
 lz = ["sys/sys/dkio.rs"]
 status = "redesigned"
 notes = "N7.1d: <sys/dkio.h> but DIOCGPART (struct partinfo is bsd's until N7.3c); dk_inquiry, dk_cache and dk_diskmap AbiPod through abi_pod!, dk_diskmap's device a usize (a user address)"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/scsiio.rs"
+lz = ["sys/sys/scsiio.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: <sys/scsiio.h> in sysdefs; scsireq_t, scsi_addr, sbioc_device AbiPod through abi_pod! (sd_cookie a usize); sizes, alignments, offsets and ioctl numbers pinned against the C"
+
+[[module.fn]]
+lz = "sys/sys/scsiio.rs::SbiocDevice::default"
+native = ["SbiocDevice"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/scsiio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
 
 [[module]]
 rust = "sys/kernel/fs/buf.rs"
