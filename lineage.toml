@@ -11158,6 +11158,13 @@ kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
 
 [[module]]
+rust = "sys/lib/sysdefs/dev/cdio.rs"
+lz = ["sys/sys/cdio.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: <sys/cdio.h> in sysdefs beside bsd's copy (bsd's cd keeps it until N7.4f); every structure AbiPod through abi_pod! with the C's alignment; the three unions (cd_sub_channel_info.what, dvd_struct, dvd_authinfo) are align(4) byte images with one accessor pair per member"
+
+[[module]]
 rust = "sys/kernel/fs/buf.rs"
 crate = "kernel"
 lz = ["sys/sys/buf.rs"]

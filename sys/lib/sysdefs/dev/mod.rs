@@ -18,10 +18,13 @@
 
 /* <CODE> */
 //! Group `dev` of `sysdefs`: devices: disks, sensors, interrupt maps, soft interrupts, the
-//! UEFI tables (`efi`) and wscons's ABI data (`wscons`).
+//! UEFI tables (`efi`), wscons's ABI data (`wscons`) and the SCSI, CD, tape and ATA ioctls
+//! (`scsiio`, `cdio`, `mtio`, `ataio`).
 
 #[forbid(unsafe_code)]
 pub mod ataio;
+#[forbid(unsafe_code)]
+pub mod cdio;
 #[forbid(unsafe_code)]
 pub mod disk;
 #[forbid(unsafe_code)]
