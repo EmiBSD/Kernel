@@ -694,12 +694,12 @@ pub fn main() -> ! {
     // selftest=fb draws on the first one as wsdisplay would (M13).
     #[cfg(feature = "qemu")]
     if crate::kern::selftest::fb_requested() {
-        crate::kern::selftest::fb_check();
+        kernel::dev::rasops::fbtest::fb_check();
     }
     // selftest=wscons reports where wsdisplay's screens draw (M13).
     #[cfg(feature = "qemu")]
     if crate::kern::selftest::wscons_requested() {
-        crate::kern::selftest::wscons_grid();
+        kernel::dev::rasops::fbtest::wscons_grid();
     }
     // selftest=tpm sends tpm0 a TPM2_SelfTest through the driver's command path (M16e).
     #[cfg(feature = "qemu")]
