@@ -43,7 +43,11 @@ Four tiers. Every change lands with the tier it belongs to.
    kernel's `wsfont_test_reset` (`kernel::dev::wsfont::wsfont`: the font list unlinked, the
    loaded fonts forgotten, not freed, `wsfont_init`'s flag and `cookiegen` back to 666, the
    built-ins' entries pointed at their statics again with no lock held), called by wsfont's
-   tests under their own lock; (N6.7a1)
+   tests under their own lock; (N7.9ac2) the kernel's `rasops_test_reset`
+   (`kernel::dev::rasops::rasops`: the rotated-font cache and the claimed frame buffers'
+   list unlinked, their records forgotten, not freed), called by rasops's tests' `setup`
+   after wsfont's, under wsfont's lock (a rotated font's cookie names a font of the list
+   that wsfont's reset forgot); (N6.7a1)
    `softnet_test_install` (`kernel::net::if_`, called by every fixture below that has
    interfaces) also forgets the work an earlier test left on the softnets
    (`kernel::base::task::taskq_test_forget`): the nfs tests' `lo0` left its input task and its

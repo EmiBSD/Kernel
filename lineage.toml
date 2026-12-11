@@ -5273,6 +5273,147 @@ status = "redesigned"
 notes = "N7.9b5: the glue of kernel::dev::wscons::wsmux (forbid): NWSMUX, wsmuxattach (pdevinit[]'s, the kernel's), the switch's entry names over the kernel's (wsmuxopen, close, read, ioctl, kqfilter); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
+rust = "sys/kernel/dev/rasops/cells.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac2): the character cells of rasops's stores (rs_bs, ri_bs) as relaxed AtomicU64 words behind the Cells view (U79 as reversed, 2026-12-10): never a torn cell, memmove-ordered word moves; written beside bsd's rasops, which the image's displays use until the flip (9ac4)"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac2): rasops's core in the kernel, uncalled until the flip (9ac4): RasopsInfo of relaxed atomics over an owned FrameBuf, the function tables a Mode word and a match, the virtual screens a ScreenHandle type taken back by Any, the switch state a Mutexed; depths other than 32 refused visibly until 9ac3; bsd's copy serves the consoles until then"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RASOPS_CLIPPING"
+native = []
+kind = "dropped"
+reason = "always on: every operation clips its arguments with the C's own formulas, as the WsEmulOps contract asks"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::DEBUG"
+native = []
+kind = "dropped"
+reason = "the C's DEBUG alignment checks are compiled out of every kernel; FrameBuf checks every access against the mapping"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::NRASOPS_BSWAP"
+native = []
+kind = "dropped"
+reason = "0 in arm64's configuration (no byte-swapped display): RI_BSWAP is not honoured, as in LZ"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::DoCursorFn"
+native = ["Mode"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsInfo::cookie"
+native = []
+kind = "dropped"
+reason = "no cookie: the info is its own WsEmulOps, a virtual screen a ScreenHandle taken back by Any"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsInfo::glyph"
+native = ["Glyph::of"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsInfo::ops_pack_attr"
+native = ["RasopsInfo::ri_pack_attr"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsInfo::ops_ptr"
+native = []
+kind = "dropped"
+reason = "a screen type's textops is the WsEmulOps its screens hold; WsscreenDescr carries no operations"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsInfo::fill_descr"
+native = ["RasopsInfo::descr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsInfo::bs"
+native = ["sys/kernel/dev/rasops/cells.rs::Cells::get"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsInfo::set_bs"
+native = ["sys/kernel/dev/rasops/cells.rs::Cells::set"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsScreen::bs"
+native = ["sys/kernel/dev/rasops/cells.rs::Cells::get"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsScreen::set_bs"
+native = ["sys/kernel/dev/rasops/cells.rs::Cells::set"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsScreen::move_bs"
+native = ["sys/kernel/dev/rasops/cells.rs::Cells::copy_within"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::RasopsScreen::ncells"
+native = []
+kind = "dropped"
+reason = "the store's MArray holds its own length"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::ri_of"
+native = []
+kind = "dropped"
+reason = "no cookie casts: the info is passed as a reference"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::scr_of"
+native = ["screen_of"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::fb_w32"
+native = ["sys/hal/dev/fb.rs::FrameBuf::put"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::fb_w16"
+native = ["sys/hal/dev/fb.rs::FrameBuf::put"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::fb_w8"
+native = ["sys/hal/dev/fb.rs::FrameBuf::put"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::fb_r32"
+native = ["sys/hal/dev/fb.rs::FrameBuf::get"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::fb_r16"
+native = ["sys/hal/dev/fb.rs::FrameBuf::get"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::fb_r8"
+native = ["sys/hal/dev/fb.rs::FrameBuf::get"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::slow_bcopy"
+native = []
+kind = "dropped"
+reason = "only RI_BSWAP's copy, which is not honoured (NRASOPS_BSWAP 0)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::rasops_vcons_cursor"
+native = ["ScreenHandle::cursor"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::rasops_vcons_mapchar"
+native = ["ScreenHandle::mapchar"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::rasops_vcons_pack_attr"
+native = ["ScreenHandle::pack_attr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops.rs::rasops_vcons_unpack_attr"
+native = ["ScreenHandle::unpack_attr"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops32.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops32.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac2): the 32-bit putchar in the kernel: the C's two-pixel table for every even width, rows at ri_stride (the C's 64-bit step shears), glyphs bounded; bsd's copy serves the consoles until the flip (9ac4)"
+
+[[module]]
 rust = "sys/kernel/dev/wsfont/spleen12x24.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen12x24.rs"]
@@ -15808,6 +15949,10 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 [[extra]]
 rust = "sys/bsd/benches/legacy_virtio.rs"
 reason = "decision 43, N7.3a: the before of the kernel benches/dev.rs, the same loops (virtq.cycle1, virtq.cycle3-indirect, virtio.intr-empty) over bsd legacy virtio.rs on a queue built by hand over leaked host memory with a test transport, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/bsd/benches/legacy_rasops.rs"
+reason = "N7.9ac2 (U84): the before of the kernel benches/dev.rs rasops rows, the same loops (rasops.putchar32, rasops.eraserows32 over bsd legacy rasops.rs and rasops32.rs; rasops.scroll_vcons as the two memmoves of LZ rasops_vcons_copyrows, an unsafe fn a forbid bench cannot call) on an info over leaked host memory, a harness = false bench target of bsd, never a kernel image, deleted at the flip (N7.9ac4); no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"

@@ -932,7 +932,7 @@ pub fn wsfont_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // LZ's five tests over the kernel's list, and the redesign's own: a reversal makes a
     // copy and leaves the static glyphs as they were, a locked font refuses the other order,
     // the ninth font and a duplicate are refused, `WsFont::loaded`'s size check, the
@@ -947,7 +947,7 @@ mod tests {
     use crate::testutil;
 
     /// The tests share the process's one list.
-    fn setup() -> MutexGuard<'static, ()> {
+    pub(crate) fn setup() -> MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         testutil::install();

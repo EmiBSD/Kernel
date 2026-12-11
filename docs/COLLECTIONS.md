@@ -299,6 +299,8 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `SaToken::lend_net` and the drop of its `NetLend` (`bsd`'s `NET_ASSERT_LOCKED()` before a call into the kernel, N6.5e) | O(1): one load of the lock word; on the write holding one uncontended read-modify-write of the lend count, and one at the drop; on a read holding a compare-and-swap of the lock word (the joined share, which every reader writes: contended), and one at the drop (`rw_exit_read`). A pair the C lacks, per `bsd` call; per packet on `bsd`'s TCP/UDP/raw output and divert (until N6.6), pf's route-to and `rtalloc`, IP-in-IP and wg(4) (until N8): the list in `sys/hal/netlock.rs`'s notes |
 | A write witness's release (`WriteWitness` drop, sleeps, `unlocked`, `downgrade`) | the lock's own, plus one address compare (the net lock's lend and borrow checks, two relaxed loads, for `NETLOCK` alone) |
 | `DetachableRwlock::detach`, `attach` (a witness given up for a detached holding and taken back, N6.6a0), `enter_write_detached`, `exit_write_detached` | O(1): one store (`detach`) or one compare-and-swap (`attach`, the exits) of the detached word, on the lock's line, beside the lock's own enter or exit; `attach` never waits |
+| `Cells::get`, `set` (a rasops screen's character cells, N7.9ac2) | O(1): one relaxed load or store; an index past the array answers `None` or `false`, nothing written |
+| `Cells::fill`, `copy_within`, `copy_from` | O(n): one relaxed store a cell (`fill`); one relaxed load and one relaxed store a cell (the copies, ascending or descending by overlap, as `memmove`); the C's `memmove` on arm64 is libkern's byte loop, 16 accesses a cell against 2 here |
 
 ## `alloc` in the `kernel` crate (six sites, test code apart)
 
