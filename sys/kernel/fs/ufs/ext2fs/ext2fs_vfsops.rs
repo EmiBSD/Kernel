@@ -100,6 +100,12 @@
 //!   answers 0), out-of-bounds inode offsets; the kernel would panic on the division
 //!   (docs/OPENBSD_BUGS.md, row 64; the main session's keep of N5.6c3 replaced by the slice
 //!   of 2026-12-10, the user's "dale").
+//! - [`ext2fs_mount`]'s upgrade of a read-only mount to read-write (`MNT_WANTRDWR`) runs
+//!   `e2fs_sbcheck`'s write checks (ext4's read-only features, a file system to recover,
+//!   unknown read-only compatible features: `EROFS` with the C's lines) over the super block
+//!   in core, which the C skips: there `mount -u -w` makes writable a file system a
+//!   read-write mount refuses, and answers 0 where this answers `EROFS`, the C's own answer
+//!   for a read-write mount of the same image (row 65).
 //! - [`ext2fs_init`]'s pools answer `EBUSY` on a second call (a host test's), which is the
 //!   C's call per `vfsconf` kept; any other error of theirs (the kernel's `ENOMEM` without a
 //!   pool backend; the C's `pool_init` cannot fail) is the call's error.
@@ -355,6 +361,16 @@ pub fn ext2fs_mount<G: ProcGlue>(
             ext2fs_reload(mp, ndp.ni_cnd.cn_cred, p)?;
         }
         if fs.e2fs_ronly.get() != 0 && mp.flag() & MNT_WANTRDWR != 0 {
+            // Not in the C (docs/OPENBSD_BUGS.md, row 65): the upgrade is refused for what a
+            // read-write mount refuses, `e2fs_sbcheck`'s write checks over the super block in
+            // core (a revision 0 one has no features to check, as there).
+            if fs.e2fs_rev() != E2FS_REV0 {
+                e2fs_sbcheck_features(
+                    fs.e2fs_features_incompat(),
+                    fs.e2fs_features_rocompat(),
+                    false,
+                )?;
+            }
             fs.e2fs_ronly.set(0);
             if fs.e2fs_state() == E2FS_ISCLEAN {
                 fs.set_e2fs_state(0);
@@ -1211,7 +1227,21 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         return Err(Errno::EINVAL); // XXX needs translation
     }
 
-    let tmp = sb_le32(sb, offset_of!(Ext2fs, e2fs_features_incompat));
+    e2fs_sbcheck_features(
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_features_incompat)),
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_features_rocompat)),
+        ronly,
+    )?;
+
+    e2fs_sbcheck_geometry(sb, E2FS_REV1)
+}
+
+/// The feature checks that end the C's `e2fs_sbcheck` (a revision 1 super block's), over
+/// the incompatible and the read-only compatible feature sets in the machine's byte order;
+/// shared with [`ext2fs_mount`]'s upgrade to read-write, which the C lets through
+/// unchecked (docs/OPENBSD_BUGS.md, row 65).
+fn e2fs_sbcheck_features(incompat: u32, rocompat: u32, ronly: bool) -> Result<(), Errno> {
+    let tmp = incompat;
     let mask = tmp & !(EXT2F_INCOMPAT_SUPP | EXT4F_RO_INCOMPAT_SUPP);
     if mask != 0 {
         printf(format_args!("ext2fs: unsupported incompat features: "));
@@ -1236,7 +1266,7 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         }
     }
 
-    let tmp = sb_le32(sb, offset_of!(Ext2fs, e2fs_features_rocompat)) & !EXT2F_ROCOMPAT_SUPP;
+    let tmp = rocompat & !EXT2F_ROCOMPAT_SUPP;
     if !ronly && tmp != 0 {
         printf(format_args!("ext2fs: unsupported R/O compat features: "));
         for f in RO_COMPAT.iter().filter(|f| tmp & f.mask != 0) {
@@ -1246,7 +1276,7 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         return Err(Errno::EROFS); // XXX needs translation
     }
 
-    e2fs_sbcheck_geometry(sb, E2FS_REV1)
+    Ok(())
 }
 
 /// Not in the C (docs/OPENBSD_BUGS.md, row 64): the divisors of the geometry that
@@ -2017,6 +2047,28 @@ mod tests {
         mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
         ext2fs_unmount(mp, 0, p).unwrap();
         assert_eq!(disk_u16(SB + offset_of!(Ext2fs, e2fs_state)), E2FS_ISCLEAN);
+    }
+
+    #[test]
+    fn an_upgrade_to_read_write_is_refused_what_a_read_write_mount_is() {
+        // Row 65 (not in the C): a read-only compatible feature this code does not know
+        // mounts read-only, and `mount -u -w` answers EROFS with the read-write mount's line.
+        let (_g, p) = attach(with_sb(&|s| s.e2fs_features_rocompat |= 0x0004));
+        let mp = try_mount(p, MNT_RDONLY).unwrap();
+        let line = "ext2fs: unsupported R/O compat features: ";
+        let n = printf_count(line);
+        mp.set_flag(mp.flag() | MNT_UPDATE | MNT_WANTRDWR);
+        assert_eq!(
+            ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p),
+            Err(Errno::EROFS)
+        );
+        assert_eq!(printf_count(line), n + 1);
+        let fs = vfstoufs(mp);
+        assert_eq!(fs.um_e2fs().e2fs_ronly.get(), 1, "still read-only");
+        assert_eq!(fs.um_e2fs().e2fs_fmod.get(), 0, "nothing to write");
+        drop(fs);
+        mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_WANTRDWR));
+        ext2fs_unmount(mp, 0, p).unwrap();
     }
 
     #[test]
