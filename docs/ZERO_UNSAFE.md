@@ -364,8 +364,9 @@ virtio: every smoke boots on it (12, 249) (3 d). 2. `dev/pci` core and `ppb`, th
 shared chips with their `pci` front ends, bus by bus (`com`, `pckbc`, `ahci`, `nvme`, `em`,
 `ix`, `re`, `vmx`, `mpi`, `azalia`, `auich`, `eap`, `vga`, ...) (135, 1,401; the `Ifnet` and
 `Disk` bridges removed as each driver moves; with virtio, one PCI and one FDT driver moved,
-`Driver`, `Bus` and the roles are fixed, decision 45, a design fork for `/insight`, and every
-later driver implements them) (14 d). 3. `wscons` + `rasops` + `wsfont` (47,
+`Driver` and `Bus` are fixed (N7.6, decision 45: five model drivers on them, the rest of the
+native drivers at N7.14), every later driver implements them, and the roles come with `Devsw`
+at N8) (14 d). 3. `wscons` + `rasops` + `wsfont` (47,
 606) (4 d). 4. `usb` (43, 528) (5 d). 5. `acpi` (18, 205), `fdt` + `ofw` (15, 115), `isa` (19,
 106) (4 d). 6. `scsi` (10, 149), `ata` (9, 82), `sdmmc` (13, 110), `softraid` (9, 218; 8 and 195 without
 `softraid_crypto`) (4 d). 7. `audio`, `midi`, `mii`, `ipmi`, `gpio`, `i2c`, `hid`, `rd`, `vnd`,
@@ -639,8 +640,8 @@ adds an operation the C's switch lacks.
 | `mextfree_fns[]` (the external storage free functions `MEXTADD` names by index) | `kern/uipc_mbuf.c` | `ExtFree`, deferred to N7 with its first driver | N6.1 | not a trait: no user at the pin (only the mbuf files register one); a cluster's and a shared cluster's frees are `ClusterBox`'s and `ExtRefs`'s drops (D-N6.1-2) |
 | the `pf_mbuf_*` hooks of `uipc_mbuf.c` (`NPF > 0`) | `net/pfvar.h` | `Pf` (`kernel::net::pf_hooks`), a bridge row paid by N8 | N6.1 | done: the four mbuf legs; N6.3c adds the stack's |
 | `if_output`/`if_ll_output` of `struct ifnet` | `net/if_var.h:212` | `LinkLayer` (the driver side is decision 45's `NetDevice`) | N6.1 | to name |
-| `struct cfattach` with its `struct cfdriver`, `struct cfdata` | `sys/device.h` | `DriverOps`, `ConfigRow` (`kernel::dev::device`), the attach protocol `kern/subr_autoconf.c` calls; `bsd`'s drivers through one implementation over `Cfdata` (`bridges.toml`) | N7.1a | done; `Driver` and `Bus` over it at N7.6 |
-| `struct cfattach`, `cdevsw`/`bdevsw`, the driver side of `ifnet` | `sys/device.h`, `sys/conf.h` | `Driver`, `Bus`, `NetDevice`, `BlockDevice`, `CharDevice`, `Console` | N7.2 | decision 45; the driver side of `ifnet` (`if_qstart`, `if_ioctl`) is `NetDriver::{qstart, ioctl}` and `ifm_change_cb`/`ifm_stat_cb` `MediaCallbacks`, whose first hardware implementer is vio(4)'s core (N7.3b); vlan(4) is the third native `NetDriver` (after lo(4) and vio(4)) and, with svlan(4), the second native `Cloner` (after lo(4); N7.8d, `kernel::net::if_vlan`); `NetDevice` is still N7.6's. Not traits, with the reason: a timeout's function and argument (`Timeout::set_shared` with a counted handle, as `softintr_hand`'s row) |
+| `struct cfattach` with its `struct cfdriver`, `struct cfdata` | `sys/device.h` | `DriverOps`, `ConfigRow` (`kernel::dev::device`), the attach protocol `kern/subr_autoconf.c` calls; `bsd`'s drivers through one implementation over `Cfdata` (`bridges.toml`) | N7.1a | done; `Driver` and `Bus` over it since N7.6 (`Typed<D>`, the one `DriverOps` written for every `Driver`) |
+| `struct cfattach`, `cdevsw`/`bdevsw`, the driver side of `ifnet` | `sys/device.h`, `sys/conf.h` | `Driver`, `Bus`, `NetDevice`, `BlockDevice`, `CharDevice`, `Console` | N7.6 (`Driver`, `Bus`), N8 (the roles, with `Devsw`) | decision 45; `Driver` and `Bus` done (`kernel::dev::device`, the markers beside each bus's arguments: `Fdt`, `Virtio`, `Pci`, `Pcibus`; `docs/DRIVERS.md`); the driver side of `ifnet` (`if_qstart`, `if_ioctl`) is `NetDriver::{qstart, ioctl}` and `ifm_change_cb`/`ifm_stat_cb` `MediaCallbacks`, whose first hardware implementer is vio(4)'s core (N7.3b); vlan(4) is the third native `NetDriver` (after lo(4) and vio(4)) and, with svlan(4), the second native `Cloner` (after lo(4); N7.8d, `kernel::net::if_vlan`); `NetDevice` is N8's, with the other roles. Not traits, with the reason: a timeout's function and argument (`Timeout::set_shared` with a counted handle, as `softintr_hand`'s row) |
 | `struct virtio_ops` (19 entries: `kick` .. `intr_establish`) with the softc members a child sets through its parent (`sc_child`, `sc_ipl`, `sc_driver_features`, `sc_vqs`/`sc_nvqs`, `sc_dmat`) | `dev/pv/virtiovar.h` | `kernel::dev::pv::virtio::VirtioTransport`, received as a value (`VirtioArgs::transport`); `bsd`'s implementation over the legacy transports (`dev/pv/virtio_native.rs`, a `bridges.toml` row) until a transport is the kernel's; `intr_establish` with its first caller (vio, N7.3b) | N7.3a | done, with `bsd`'s implementation; `intr_establish` done at N7.3b (a vector's handler and argument are data, `VecWork`: the C has three handlers and no table; `bsd`'s vector records run it, `virtio_mmio`'s default answers `ENXIO`); the native transports at N7.3d |
 | `vq_done` (per queue) and `sc_config_change`, the child's callbacks in its parent's softc | `dev/pv/virtiovar.h` | `kernel::dev::pv::virtio::VirtioChild` of the child's state, handed to the transport as a `ChildRef` | N7.3a | done; vio's since N7.3b (`kernel::dev::pv::if_vio`); `bsd`'s legacy children keep the C's two pointers until they move (N7.4c, N7.9c) |
 | `wsdisplay_accessops`, `wskbd_accessops`, `wsmouse_accessops` (and `wskbd_consops`) | `dev/wscons/*var.h` | `WsDisplay`, `WsKbd`, `WsMouse`, `WsKbdCons` (`kernel::dev::wscons::{wsdisplay,wskbd,wsmouse}`), received as values (`Ws*Args::ops`, the console's `wsdisplay_cnattach` and `wskbd_cnattach`); `WsDisplay`'s optional entries answer `has_*` where the C tests a NULL | N7.9b3, N7.9b4 | done; the image runs them since N7.9b5, `bsd`'s drivers through `dev/wscons/legacy.rs`'s adapters (`bridges.toml` rows, paid N7.9a/c and N7.10b) |
@@ -1314,19 +1315,24 @@ Taken by the user on 2026-10-18:
     `crate::arch::*` is about that path, not about a cfg-gated driver; ARCHITECTURE's
     "machine-independent driver listed for one architecture" is the precedent). Rejected:
     grouping by class (net, disk, console): it breaks the trace and the cherry-picks, and the
-    bus attachment is structural anyway. (2) Three layers of traits, fixed at N7.2 by the rule
-    of three (virtio, one PCI driver and one FDT driver moved first; written before them it
-    would be a shape that fights the C, N3's lesson): `Driver`, the lifecycle (`NAME`, `type
-    Bus`, `probe`, `attach`, `detach`, `activate`; the C's `cfattach`); `Bus`, with its `Args`
-    as an associated type, one impl per bus in `hal` (pci, fdt, acpi, usb, scsibus, mii, ...),
-    so the odd buses do not deform the common ones; and the roles (`NetDevice`, `BlockDevice`,
+    bus attachment is structural anyway. (2) Three layers of traits, fixed by the rule of three
+    (virtio, one PCI driver and one FDT driver moved first; written before them it would be a
+    shape that fights the C, N3's lesson): `Driver`, the lifecycle (`NAME`, `type Bus`,
+    `probe`, `attach`, `detach`, `activate`; the C's `cfattach`); `Bus`, with its `Args` as an
+    associated type, one marker per bus, beside its arguments in the bus's own directory of
+    `kernel::dev` (pci, fdt, acpi, usb, scsibus, mii, ...; U93: the arguments are the
+    kernel's, not `hal`'s), so the odd buses do not deform the common ones; and the roles (`NetDevice`, `BlockDevice`,
     `CharDevice`, `Console`: `ifnet`, `bdevsw` with the disk, `cdevsw`, the console), which are
     the ABI edge: a role exposes what the C's switch has, so a driver cannot add an ioctl by
     accident. A chip on several buses is one type in `ic/` and one `impl Driver` per bus. What
     the C makes visible the traits reproduce, never simplify: the attach order and the unit
     numbers (`vio0`, `sd1`: userland sees them in `ifconfig`, in `/dev` and in the dmesg
     `diff-openbsd` compares), the locators, `boot -c` editing the tables, `device_register` and
-    `setroot`. (3) The registry: at N9.1 the four configuration tables become one list of driver
+    `setroot`. As built (N7.6): `Driver` is typed over the object-safe `DriverOps` that
+    autoconf calls (N7.1a), through one adapter, `Typed<D>`, which allocates the softc,
+    downcasts the bus's arguments and lends both; `Driver` and `Bus` were fixed at N7.6 on
+    viornd, plrtc, simplebus, pci and ppb, the other native drivers move at N7.14 (U92), and
+    the roles come with `Devsw` at N8. (3) The registry: at N9.1 the four configuration tables become one list of driver
     types per architecture in `hal` (`register::<Vio>()`), replacing the `Cfdata` rows written
     by hand; the device tree is typed (`Device<B>`: parent, bus, driver, role; under a lock,
     since USB and `boot -c` attach and detach after boot) and replaces `alldevs`, traversable by
@@ -1340,7 +1346,7 @@ Taken by the user on 2026-10-18:
     `bsd` or a `// SAFETY:` has to be opened, the guide fails and N7 does not close. Its first
     line states the limit: until phase 3 a "new driver" is one OpenBSD has, or one behind a
     major and an interface that exist, since a new major, ioctl or `/dev` node is visible to
-    userland. N7.2's trait design is a design fork for `/insight`.
+    userland. The trait design was a design fork for `/insight`.
 
 46. **Every struct of function pointers in the C is a trait, named in the brief** (the user,
     2026-10-22: "dale, define los traits"). Section 0.11 is the inventory: the C table, its
