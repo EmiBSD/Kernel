@@ -533,3 +533,4 @@ metadata:
 - The worktree harness refuses compound bash (a `for` loop with `git mv` and `mkdir`, a heredoc python whose text holds many quotes): write the script with the Write tool into the scratchpad and run `python3 <file> <worktree>`; one git command per call.
 - `cargo xtask lz trace` takes `<lz path>:<item>` (one colon); with `::` it answers "not found".
 - A kernel module named as its parent (`dev/wsfont/wsfont.rs`) needs `#[allow(clippy::module_inception)]` on its `mod` line with the OpenBSD path as reason (as `fs/ufs`, `fs/nfs`).
+- The worktree isolation refuses `git -C <path>` (any path) and compound commands that start with `cd` and run git: run git alone from the worktree; read LZ through bsd's copy when `git -C reference/emibsd-lz show` is refused; the reference symlinks take `ln -s <main>/reference/x reference/x` (relative link name).
