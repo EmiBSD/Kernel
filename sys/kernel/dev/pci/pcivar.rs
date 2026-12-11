@@ -478,6 +478,7 @@ impl PciArgs {
     /// These arguments with the interrupt pin `pin` written into them (`pa_intrpin` and
     /// `pa_rawintrpin` `pin`, `pa_intrline` 0), for `pci_intr_map`: a copy, where ppb(4)'s C
     /// writes the `pa` its parent lent it.
+    #[must_use]
     pub fn with_pin(&self, pin: PciIntrPin) -> Self {
         let legacy = OnceStatic::new();
         if let Some(l) = self.legacy.get() {
