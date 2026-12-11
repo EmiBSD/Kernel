@@ -113,6 +113,7 @@ impl<'a> Cells<'a> {
 
     /// The cells from `off` on (the view of a screen's display area inside its store with
     /// the scrollback); empty past the end.
+    #[must_use]
     pub fn from(self, off: usize) -> Cells<'a> {
         Cells(self.0.get(off..).unwrap_or(&[]))
     }

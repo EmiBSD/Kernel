@@ -700,7 +700,10 @@ impl RasopsInfo {
         attr: u32,
     ) -> Result<(), Errno> {
         match m.depth {
-            Some(Depth::D32) => rasops32_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D32) => {
+                rasops32_putchar(self, m, row, col, uc, attr);
+                Ok(())
+            }
             // Never configured: `rasops_reconfig` refuses these depths until N7.9ac3 brings
             // their code (`unported!`), and an info it has not configured draws nothing.
             Some(Depth::D1 | Depth::D4 | Depth::D8 | Depth::D15 | Depth::D16 | Depth::D24)
@@ -712,7 +715,10 @@ impl RasopsInfo {
     fn ri_copycols(&self, m: Mode, row: i32, src: i32, dst: i32, num: i32) -> Result<(), Errno> {
         match m.rot {
             Rot::None => rasops_copycols(self, row, src, dst, num),
-            Rot::Cw | Rot::Ccw => rasops_copycols_rotated(self, m, row, src, dst, num),
+            Rot::Cw | Rot::Ccw => {
+                rasops_copycols_rotated(self, m, row, src, dst, num);
+                Ok(())
+            }
         }
     }
 
@@ -728,7 +734,10 @@ impl RasopsInfo {
     fn ri_copyrows(&self, m: Mode, src: i32, dst: i32, num: i32) -> Result<(), Errno> {
         match m.rot {
             Rot::None => rasops_copyrows(self, src, dst, num),
-            Rot::Cw | Rot::Ccw => rasops_copyrows_rotated(self, m, src, dst, num),
+            Rot::Cw | Rot::Ccw => {
+                rasops_copyrows_rotated(self, m, src, dst, num);
+                Ok(())
+            }
         }
     }
 
@@ -740,9 +749,9 @@ impl RasopsInfo {
         }
     }
 
-    /// The saved `ri_pack_attr`.
-    fn ri_pack_attr(&self, m: Mode, fg: i32, bg: i32, flg: i32) -> Result<u32, Errno> {
-        if m.mono {
+    /// The saved `ri_pack_attr`: the colour or the monochrome packer, as configured.
+    fn ri_pack_attr(&self, fg: i32, bg: i32, flg: i32) -> Result<u32, Errno> {
+        if self.mode().mono {
             rasops_pack_mattr(fg, bg, flg)
         } else {
             rasops_pack_cattr(fg, bg, flg)
@@ -755,7 +764,8 @@ impl RasopsInfo {
         if m.wronly_cursor {
             rasops_wronly_do_cursor(self, m, bs, lit)
         } else {
-            rasops_do_cursor(self, m)
+            rasops_do_cursor(self, m);
+            Ok(())
         }
     }
 }
@@ -845,6 +855,10 @@ impl RasopsScreen {
 pub struct ScreenHandle(MArc<RasopsScreen>);
 
 /// `struct rotatedfont`: a font and its rotation.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct rotatedfont's rf_* names so the C can be grepped"
+)]
 struct Rotatedfont {
     /// `rf_next`.
     rf_next: ListEntry<Rotatedfont>,
@@ -862,6 +876,10 @@ hal::list_adapter!(
 );
 
 /// `struct rasops_framebuffer`: a frame buffer a console driver claimed.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct rasops_framebuffer's rf_* names so the C can be grepped"
+)]
 struct RasopsFramebuffer {
     /// `rf_list`.
     rf_list: ListEntry<RasopsFramebuffer>,
@@ -1031,7 +1049,7 @@ pub fn rasops_init(
         ri.mode
             .fetch_or(MODE_WRONLY_CURSOR | MODE_WRONLY_OPS, Relaxed);
         if cfg.flg & RI_CLEAR != 0 {
-            let attr = ri.ri_pack_attr(ri.mode(), 0, 0, 0).unwrap_or(0);
+            let attr = ri.ri_pack_attr(0, 0, 0).unwrap_or(0);
             let n = ux(i64::from(ri.ri_rows.load(Relaxed)) * i64::from(ri.ri_cols.load(Relaxed)));
             bs.fill(0, n.min(bs.len()), pack(u32::from(b' '), attr));
         }
@@ -1319,7 +1337,7 @@ pub fn rasops_copycols(
         rows: font.fontheight() as usize,
         len: ux(num * xscale),
     };
-    if r.len % 4 == 0 {
+    if r.len.is_multiple_of(4) {
         let _ = fb.copy::<u32>(s, r);
     } else {
         let _ = fb.copy::<u8>(s, r);
@@ -1476,13 +1494,13 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
 /// The cell is read back from the info, where another CPU's `rasops_cursor` may have stored
 /// one off the screen since this caller checked its own (a console write racing a userland
 /// one): it is checked again, in 64 bits, and a cell off the screen is not drawn.
-fn rasops_do_cursor(ri: &RasopsInfo, m: Mode) -> Result<(), Errno> {
+fn rasops_do_cursor(ri: &RasopsInfo, m: Mode) {
     let crow = i64::from(ri.ri_crow.load(Relaxed));
     let ccol = i64::from(ri.ri_ccol.load(Relaxed));
     let rows = i64::from(ri.ri_rows.load(Relaxed));
     let cols = i64::from(ri.ri_cols.load(Relaxed));
     if !(0..rows).contains(&crow) || !(0..cols).contains(&ccol) {
-        return Ok(());
+        return;
     }
     let (row, col) = match m.rot {
         Rot::Cw => (ccol, rows - crow - 1),
@@ -1490,21 +1508,23 @@ fn rasops_do_cursor(ri: &RasopsInfo, m: Mode) -> Result<(), Errno> {
         Rot::None => (crow, ccol),
     };
     let (Some(fb), Some(font)) = (ri.fb.get(), ri.ri_font.get()) else {
-        return Ok(());
+        return;
     };
     let xscale = ux(ri.ri_xscale.load(Relaxed).into());
     let Some(rp) = ri.at(row * i64::from(ri.ri_yscale.load(Relaxed)) + col * xscale as i64) else {
-        return Ok(());
+        return;
     };
     let stride = ux(ri.ri_stride.load(Relaxed).into());
     // At most 32 pixels of 32 bits: `rasops_reconfig` keeps a font at 32 pixels or less.
-    if xscale % 4 == 0 && xscale <= 128 {
+    if xscale.is_multiple_of(4) && xscale <= 128 {
         let mut w = [0u32; 32];
         let w = &mut w[..xscale / 4];
         for l in 0..font.fontheight() as usize {
             let off = rp + l * stride;
             if fb.get(off, w) {
-                w.iter_mut().for_each(|x| *x = !*x);
+                for x in w.iter_mut() {
+                    *x = !*x;
+                }
                 let _ = fb.put(off, w);
             }
         }
@@ -1514,12 +1534,13 @@ fn rasops_do_cursor(ri: &RasopsInfo, m: Mode) -> Result<(), Errno> {
         for l in 0..font.fontheight() as usize {
             let off = rp + l * stride;
             if fb.get(off, b) {
-                b.iter_mut().for_each(|x| *x = !*x);
+                for x in b.iter_mut() {
+                    *x = !*x;
+                }
                 let _ = fb.put(off, b);
             }
         }
     }
-    Ok(())
 }
 
 /// `rasops_erasecols`: fill `num` cells of `row` from `col` with the attribute's background,
@@ -1559,9 +1580,9 @@ pub fn rasops_erasecols(
     };
     if num <= 32 {
         let w = num | ux(xscale);
-        if w & 3 == 0 {
+        if w.is_multiple_of(4) {
             let _ = fb.fill::<u32>(rect(off, num), clr);
-        } else if w & 1 == 0 {
+        } else if w.is_multiple_of(2) {
             let _ = fb.fill::<u16>(rect(off, num), clr as u16);
         } else {
             let _ = fb.fill::<u8>(rect(off, num), clr as u8);
@@ -1655,7 +1676,7 @@ fn rasops_copychar(ri: &RasopsInfo, m: Mode, srcrow: i64, dstrow: i64, srccol: i
         rows: font.fontheight() as usize,
         len: ux(xscale),
     };
-    if r.len % 4 == 0 {
+    if r.len.is_multiple_of(4) {
         let _ = fb.copy::<u32>(s, r);
     } else {
         let _ = fb.copy::<u8>(s, r);
@@ -1749,16 +1770,10 @@ fn rasops_erasecols_rotated(
 
 /// `rasops_copyrows_rotated`: each cell of each row, in the order that reads a cell before
 /// it is overwritten.
-fn rasops_copyrows_rotated(
-    ri: &RasopsInfo,
-    m: Mode,
-    src: i32,
-    dst: i32,
-    num: i32,
-) -> Result<(), Errno> {
+fn rasops_copyrows_rotated(ri: &RasopsInfo, m: Mode, src: i32, dst: i32, num: i32) {
     let rows = i64::from(ri.ri_rows.load(Relaxed));
     let Some((src, dst, num)) = clip_copy(src.into(), dst.into(), num.into(), rows) else {
-        return Ok(());
+        return;
     };
     let cols = i64::from(ri.ri_cols.load(Relaxed));
     let copy = |roff: i64| {
@@ -1771,25 +1786,17 @@ fn rasops_copyrows_rotated(
     } else {
         (0..num).rev().for_each(copy);
     }
-    Ok(())
 }
 
 /// `rasops_copycols_rotated`: each cell, in the order that reads a cell before it is
 /// overwritten.
-fn rasops_copycols_rotated(
-    ri: &RasopsInfo,
-    m: Mode,
-    row: i32,
-    src: i32,
-    dst: i32,
-    num: i32,
-) -> Result<(), Errno> {
+fn rasops_copycols_rotated(ri: &RasopsInfo, m: Mode, row: i32, src: i32, dst: i32, num: i32) {
     if !row_in(ri, row) {
-        return Ok(());
+        return;
     }
     let cols = i64::from(ri.ri_cols.load(Relaxed));
     let Some((src, dst, num)) = clip_copy(src.into(), dst.into(), num.into(), cols) else {
-        return Ok(());
+        return;
     };
     let row = i64::from(row);
     let copy = |coff: i64| rasops_copychar(ri, m, row, row, src + coff, dst + coff);
@@ -1798,7 +1805,6 @@ fn rasops_copycols_rotated(
     } else {
         (0..num).rev().for_each(copy);
     }
-    Ok(())
 }
 
 /// `rasops_eraserows_rotated`: a blank in each cell of each row.
@@ -1829,7 +1835,7 @@ fn rasops_new_screen(ri: &'static RasopsInfo) -> Result<MArc<RasopsScreen>, Errn
     let page = ux(i64::from(ri.ri_rows.load(Relaxed)) * i64::from(ri.ri_cols.load(Relaxed)));
     let sbscreens = RS_SCROLLBACK_SCREENS;
     let ncells = page.checked_mul(sbscreens + 1).ok_or(Errno::ENOMEM)?;
-    let defattr = ri.ri_pack_attr(ri.mode(), 0, 0, 0)?;
+    let defattr = ri.ri_pack_attr(0, 0, 0)?;
     let blank = pack(u32::from(b' '), defattr);
     let visible = ri.ri_nscreens.load(Relaxed) == 0;
 
@@ -2510,7 +2516,7 @@ impl WsEmulOps for RasopsInfo {
     }
 
     fn pack_attr(&self, fg: i32, bg: i32, flags: i32) -> Result<u32, Errno> {
-        self.ri_pack_attr(self.mode(), fg, bg, flags)
+        self.ri_pack_attr(fg, bg, flags)
     }
 
     fn unpack_attr(&self, attr: u32) -> (i32, i32, i32) {
@@ -2556,7 +2562,7 @@ impl WsEmulOps for ScreenHandle {
 
     fn pack_attr(&self, fg: i32, bg: i32, flags: i32) -> Result<u32, Errno> {
         let ri = self.0.ri;
-        ri.ri_pack_attr(ri.mode(), fg, bg, flags)
+        ri.ri_pack_attr(fg, bg, flags)
     }
 
     fn unpack_attr(&self, attr: u32) -> (i32, i32, i32) {
@@ -3193,7 +3199,7 @@ pub(crate) mod tests {
             } else {
                 (g.cols - 3, 1)
             };
-            rasops32_putchar(twin, twin.mode(), fr, fc, u32::from(b'A'), a).expect("putchar");
+            rasops32_putchar(twin, twin.mode(), fr, fc, u32::from(b'A'), a);
             let drawn = words(ri);
             assert_eq!(drawn, words(twin));
             assert_ne!(drawn.iter().filter(|&&w| w != 0).count(), 0);
@@ -3238,20 +3244,20 @@ pub(crate) mod tests {
                 for &col in &bad_cols {
                     ri.ri_crow.store(row, Relaxed);
                     ri.ri_ccol.store(col, Relaxed);
-                    assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+                    rasops_do_cursor(ri, ri.mode());
                     ri.ri_crow.store(row, Relaxed);
                     ri.ri_ccol.store(0, Relaxed);
-                    assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+                    rasops_do_cursor(ri, ri.mode());
                     ri.ri_crow.store(0, Relaxed);
                     ri.ri_ccol.store(col, Relaxed);
-                    assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+                    rasops_do_cursor(ri, ri.mode());
                 }
             }
             assert_eq!(words(ri), before, "flags {flg:#x}");
             // A cell on the screen is still inverted.
             ri.ri_crow.store(3, Relaxed);
             ri.ri_ccol.store(4, Relaxed);
-            assert_eq!(rasops_do_cursor(ri, ri.mode()), Ok(()));
+            rasops_do_cursor(ri, ri.mode());
             assert_ne!(words(ri), before, "flags {flg:#x}");
         }
     }

@@ -77,7 +77,6 @@
 use core::sync::atomic::Ordering::Relaxed;
 
 use hal::dev::fb::FbRows;
-use sysdefs::base::errno::Errno;
 
 use crate::dev::rasops::rasops::{Glyph, Mode, RasopsInfo, Rot};
 use crate::dev::wscons::wsemul::WSATTR_UNDERLINE;
@@ -102,14 +101,7 @@ const fn pair(a: u32, b: u32) -> u64 {
 
 /// `rasops32_putchar`: draw `uc` with `attr`'s colours at (`row`, `col`) of the frame
 /// buffer's grid, and its underline.
-pub(super) fn rasops32_putchar(
-    ri: &RasopsInfo,
-    m: Mode,
-    row: i32,
-    col: i32,
-    uc: u32,
-    attr: u32,
-) -> Result<(), Errno> {
+pub(super) fn rasops32_putchar(ri: &RasopsInfo, m: Mode, row: i32, col: i32, uc: u32, attr: u32) {
     // The frame buffer's own grid: the turned screen's columns are its rows.
     let (rows, cols) = (ri.ri_rows.load(Relaxed), ri.ri_cols.load(Relaxed));
     let (rows, cols) = if m.rot == Rot::None {
@@ -118,15 +110,15 @@ pub(super) fn rasops32_putchar(
         (cols, rows)
     };
     if !(0..rows).contains(&row) || !(0..cols).contains(&col) {
-        return Ok(());
+        return;
     }
     let (Some(fb), Some(font)) = (ri.fb(), ri.font()) else {
-        return Ok(());
+        return;
     };
     let Some(rp) = ri.at(i64::from(row) * i64::from(ri.ri_yscale.load(Relaxed))
         + i64::from(col) * i64::from(ri.ri_xscale.load(Relaxed)))
     else {
-        return Ok(());
+        return;
     };
     let height = font.fontheight() as usize;
     // At most 32: `rasops_reconfig` refuses a wider font.
@@ -145,7 +137,7 @@ pub(super) fn rasops32_putchar(
             },
             b,
         );
-    } else if width % 2 == 0 {
+    } else if width.is_multiple_of(2) {
         // Two pixels a word, by the glyph's bits two at a time, the leftmost first.
         let q = [pair(b, b), pair(b, f), pair(f, b), pair(f, f)];
         let g = Glyph::of(font, uc);
@@ -184,7 +176,6 @@ pub(super) fn rasops32_putchar(
             f,
         );
     }
-    Ok(())
 }
 /* </CODE> */
 
