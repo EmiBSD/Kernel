@@ -3228,6 +3228,83 @@ pub(crate) mod tests {
         }
     }
 
+    /// An info on a centred, padded frame buffer whose every word holds its own index, and
+    /// those words: what a copy moves is then told apart from what it leaves.
+    fn numbered() -> (&'static RasopsInfo, Vec<u32>) {
+        let (ri, _) = init(&cfg(32, 700, 500, 12, RI_CENTER), 25, 80);
+        let fb = ri.fb().expect("fb");
+        let w: Vec<u32> = (0..fb.len() as u32 / 4).collect();
+        assert!(fb.put(0, &w));
+        (ri, w)
+    }
+
+    /// The frame buffer's words `before` with `n` bytes copied at each of `lines` pixel lines
+    /// from `src` to `dst` (byte offsets of the first line, a stride apart), every source read
+    /// before any destination is written: the result of the C's copies however they overlap.
+    fn moved(
+        before: &[u32],
+        src: usize,
+        dst: usize,
+        lines: usize,
+        n: usize,
+        stride: usize,
+    ) -> Vec<u32> {
+        let mut m = before.to_vec();
+        for l in 0..lines {
+            for k in 0..n / 4 {
+                m[(dst + l * stride) / 4 + k] = before[(src + l * stride) / 4 + k];
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn overlapping_copies_move_the_pixels_as_the_c() {
+        let _g = setup();
+        // Rows down (the C walks the lines from the last) and up (from the first), overlapping,
+        // on a frame buffer whose margins and padding must stay as they were.
+        for (src, dst, num) in [(2, 5, 10), (5, 2, 10), (0, 1, 24), (1, 0, 24)] {
+            let (ri, before) = numbered();
+            let g = ri.geometry();
+            assert!(g.stride > g.emustride && g.bits > 0);
+            let (fh, stride) = (g.yscale / g.stride, g.stride as usize);
+            // The count the C's clipping leaves.
+            let n = num.min(g.rows - src.max(dst));
+            assert!(n > 0);
+            ri.copyrows(src, dst, num).expect("copyrows");
+            let want = moved(
+                &before,
+                g.bits + (src * g.yscale) as usize,
+                g.bits + (dst * g.yscale) as usize,
+                (n * fh) as usize,
+                g.emustride as usize,
+                stride,
+            );
+            assert_ne!(want, before);
+            assert_eq!(words(ri), want, "copyrows({src}, {dst}, {num})");
+        }
+        // Columns right and left, overlapping, in one row.
+        for (src, dst, num) in [(4, 9, 20), (9, 4, 20), (0, 1, 79), (1, 0, 79)] {
+            let (ri, before) = numbered();
+            let g = ri.geometry();
+            let (fh, stride) = (g.yscale / g.stride, g.stride as usize);
+            let line = g.bits + (3 * g.yscale) as usize;
+            let n = num.min(g.cols - src.max(dst));
+            assert!(n > 0);
+            ri.copycols(3, src, dst, num).expect("copycols");
+            let want = moved(
+                &before,
+                line + (src * g.xscale) as usize,
+                line + (dst * g.xscale) as usize,
+                fh as usize,
+                (n * g.xscale) as usize,
+                stride,
+            );
+            assert_ne!(want, before);
+            assert_eq!(words(ri), want, "copycols(3, {src}, {dst}, {num})");
+        }
+    }
+
     #[test]
     fn a_cursor_stored_off_the_screen_is_not_drawn() {
         // A `cursor` racing another stores its cell, clipped or not, before the other's
