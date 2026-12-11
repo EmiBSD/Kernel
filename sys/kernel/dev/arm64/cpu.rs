@@ -77,12 +77,16 @@
 //! - `ci_curpm = NULL` of the clean slate is not here: `ci_curpm` is `bsd`'s pmap member
 //!   (N9), and a hatching CPU's `cpu_info` is fresh (`malloc(M_ZERO)`), so it is null already;
 //!   the path that would find it set, SUSPEND's resume, is unported.
-//! - Fixed here: `cpu_psci_init` reads any error status of `psci_features(CPU_SUSPEND)` as
-//!   the original power-state format. The C (`cpu.c:2649-2650`) tests `PSCI_NOT_SUPPORTED`
-//!   alone, so another error (`PSCI_INVALID_PARAMETERS`, -2) has bit 1 set and reads as the
-//!   extended format, which lets a powerdown state of the original format (bit 16) through
-//!   as the idle state, entered with no entry point. `hal`'s standby call refuses it in any
-//!   case (`hal::cpu::smccc::cpu_standby`).
+//! - Hardened here: `cpu_psci_init` reads any error status of `psci_features(CPU_SUSPEND)`
+//!   as the original power-state format. The C (`cpu.c:2649-2650`) tests
+//!   `PSCI_NOT_SUPPORTED` alone, which is the only error PSCI_FEATURES may answer (PSCI 1.1,
+//!   the function's return values: the feature flags or `NOT_SUPPORTED`; a firmware older
+//!   than 1.0 answers `NOT_SUPPORTED` for the unknown function), so this is not a slip of
+//!   the C (docs/OPENBSD_BUGS.md's classification of 2026-12-10). A firmware outside the
+//!   contract that answered -2 (`PSCI_INVALID_PARAMETERS`, bit 1 set) would read as the
+//!   extended format and let a powerdown state of the original format (bit 16) through as
+//!   the idle state; `hal`'s standby call refuses it in any case
+//!   (`hal::cpu::smccc::cpu_standby`).
 //! - Not in the C: a standby call of [`cpu_psci_idle_cycle`] that did not wait (`hal` refused
 //!   the state, no firmware, or the firmware's error) falls back to `wfi`; the C returns at
 //!   once and the idle loop spins until the next sleep estimate drops below the latency.
@@ -3691,7 +3695,8 @@ mod tests {
         // The extended format: bit 30.
         assert!(psci_powerdown(1 << 30, 2));
         assert!(!psci_powerdown((1 << 16) | 1, 2));
-        // Another error status (-2, bit 1 set) is the original format (the C's slip).
+        // Another error status (-2, bit 1 set) is the original format: hardening against a
+        // firmware outside the PSCI contract, which the C would read as the extended one.
         assert!(psci_powerdown(1 << 16, -2));
         // A standby that did not wait falls back to wfi.
         assert!(standby_failed(PSCI_NOT_SUPPORTED));
