@@ -219,6 +219,8 @@ mod tests {
     // (OPENBSD_BUGS 102), the blank cell as the C's.
 
     use super::*;
+    use std::vec;
+
     use crate::dev::rasops::rasops::tests::{cfg, init, setup, synth};
     use crate::dev::rasops::rasops::{RI_FULLCLEAR, RasopsCfg, RasopsInfo};
     use crate::dev::wscons::wsemul::{
@@ -421,6 +423,25 @@ mod tests {
             for x in [0, 1, 213, 639] {
                 assert_eq!(bytes_at(ri, y * stride + 3 * x), want, "pixel {x},{y}");
             }
+        }
+
+        // A stride that is not whole pixels (1928 bytes: 642 pixels and 2): the full clear
+        // writes the whole line, as the C's words do, so a grey leaves no byte of the
+        // padding behind (the C's bytes exactly, a grey's being all equal).
+        let (ri, _) = init(&cfg(24, 640, 480, 8, RI_FULLCLEAR), 50, 160);
+        let grey = ri
+            .pack_attr(WSCOL_BLUE, WSCOL_WHITE, WSATTR_WSCOLORS)
+            .expect("grey");
+        let g = pixel(ri.devcmap(WSCOL_WHITE as u32));
+        assert_eq!(g, [g[0]; 3], "white is a grey");
+        let rows = ri.geometry().rows;
+        ri.eraserows(0, rows, grey).expect("eraserows");
+        let stride = ri.geometry().stride as usize;
+        assert_eq!(stride % 3, 2);
+        for y in [0, 1, 479] {
+            let mut line = vec![0u8; stride];
+            assert!(ri.fb().expect("fb").get(y * stride, &mut line));
+            assert!(line.iter().all(|&b| b == g[0]), "line {y}");
         }
     }
 }

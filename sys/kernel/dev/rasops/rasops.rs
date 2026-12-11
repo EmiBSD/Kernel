@@ -1590,12 +1590,13 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
     let stride = ux(ri.ri_stride.load(Relaxed).into());
     let deep = ri.ri_depth.load(Relaxed) == 24;
     let r = if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 && deep {
-        // Every line's whole pixels from its first byte, each line starting on a pixel.
+        // Every line from its first byte, each line starting on a pixel, as many bytes as
+        // the C's words (`stride & ~3`): the padding past the last whole pixel too.
         FbRows {
             off: 0,
             stride,
             rows: ux(ri.ri_height.load(Relaxed).into()),
-            len: stride / 3 * 3,
+            len: stride & !3,
         }
     } else if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 {
         // The C's words of every line, one after the other from the first byte.
