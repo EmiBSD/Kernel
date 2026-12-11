@@ -60,8 +60,9 @@
 //!   `rasops24_putchar8`, `12` and `16` write `STAMP_READ(52)`, the stamp's 14th word (two
 //!   bytes of the background and two of the foreground), to every word of the line, and
 //!   their blank cell writes the stamp's first word to every word: a word holds a pixel and
-//!   a third, so both draw stripes of bytes for any colour that is not a grey
-//!   (`docs/OPENBSD_BUGS.md` 101; LZ kept the underline).
+//!   a third, so the underline is a stripe of background and foreground bytes whenever
+//!   the two colours differ, and the blank cell is stripes of its colour's channels when
+//!   that colour is not a grey (`docs/OPENBSD_BUGS.md` 101; LZ kept the underline).
 //! - rasops's erases fill a pixel's three bytes at this depth ([`rasops24_fill`]): the C's
 //!   `rasops_eraserows` and `rasops_erasecols` fill 32-bit words of `ri_devcmap`, which at 24
 //!   bits is the colour with its low byte again on top (`rasops_init_devcmap`), so an erased
