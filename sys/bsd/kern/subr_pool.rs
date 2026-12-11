@@ -2560,8 +2560,8 @@ pub(crate) mod tests {
         #[cfg(feature = "kmemstats")]
         crate::kern::kern_malloc::kmemstats_test_reset();
         // The same for the kernel's wscons tables (the mux table, grown with malloc(9) by the
-        // tests that attach muxes; the displays, keyboards and mice) and the legacy drivers'
-        // offers and units (`dev/wscons/legacy.rs`).
+        // tests that attach muxes; the displays, keyboards and mice) and the legacy input
+        // drivers' offers and units (`dev/wscons/legacy.rs`).
         kernel::dev::wscons::wsmux::wsmux_test_reset();
         kernel::dev::wscons::wsdisplay::wsdisplay_test_reset();
         kernel::dev::wscons::wskbd::wskbd_test_reset();
