@@ -5284,7 +5284,7 @@ rust = "sys/kernel/dev/rasops/rasops.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac2): rasops's core in the kernel, uncalled until the flip (9ac4): RasopsInfo of relaxed atomics over an owned FrameBuf, the function tables a Mode word and a match, the virtual screens a ScreenHandle type taken back by Any, the switch state a Mutexed; depths other than 32 refused visibly until 9ac3; bsd's copy serves the consoles until then"
+notes = "N7.9a/c (9ac2): rasops's core in the kernel, uncalled until the flip (9ac4): RasopsInfo of relaxed atomics over an owned FrameBuf, the function tables a Mode word and a match, the virtual screens a ScreenHandle type taken back by Any, the switch state a Mutexed; depths other than 32 refused visibly until 9ac3, which brings every depth (rasops1 to rasops24, the bit operations, the masks) and fills the 24-bit erases in whole pixels; bsd's copy serves the consoles until then"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops.rs::RASOPS_CLIPPING"
 native = []
@@ -5465,6 +5465,71 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops15.rs::rasops15_putchar16"
 native = ["rasops15_putchar"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops24.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops24.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 24-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing three bytes a pixel (the C's stamp holds the same bytes, so no stamp is kept), the underline and the blank cell whole pixels (the C's STAMP_READ(52) stripes, OPENBSD_BUGS 101), rasops24_fill for rasops's erases at this depth (OPENBSD_BUGS 102); rasops24_init's channel defaults; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the stamp widths keep their blank-cell test (-1) in the one putchar"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian, and no stamp is built: a pixel is its colour's three bytes"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "no stamp: each pixel is its colour's three bytes, the same bytes the stamp held in three words for each pattern of four pixels (no shared static, no race between displays or CPUs, OPENBSD_BUGS 100)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no stamp to remember the attribute of"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws as any other"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_makestamp"
+native = []
+kind = "dropped"
+reason = "no stamp: rasops24_putchar selects each pixel's three bytes, the same bytes the stamp held; RI_BSWAP, whose absence it swapped for, is not honoured (no arm64 driver sets it)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::put_pixel"
+native = ["pixel"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::stamp"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::putchar_stamp"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_putchar8"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_putchar12"
+native = ["rasops24_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops24.rs::rasops24_putchar16"
+native = ["rasops24_putchar"]
 kind = "merged"
 
 [[module]]

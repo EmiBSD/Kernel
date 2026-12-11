@@ -65,9 +65,9 @@
 //! `rasops32`, `rasops_bitops`, `rasops_masks`).
 //!
 //! ## Deviations
-//! - Depth 24 is refused by [`rasops_reconfig`] with `unported!` (`ENOSYS`, printed once)
-//!   until N7.9ac3 brings `rasops24`; `RI_BSWAP` is not
-//!   honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
+//! - `RI_BSWAP` is not honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
+//! - At 24 bits the erases fill a pixel's three bytes (`rasops24::rasops24_fill`): the C's
+//!   fill 32-bit words of the colour map's entry, a period of four bytes (OPENBSD_BUGS 102).
 //! - `RASOPS_CLIPPING` is on: every operation clips its arguments to the screen with the C's
 //!   own formulas (computed in 64 bits), as the [`WsEmulOps`] contract asks, the virtual
 //!   screens' and the write-only console's too, which the C never clips
@@ -143,7 +143,9 @@
 //!   (`rasopsN_init`) is the depth's arm of [`RasopsInfo::depth_putchar`], and `rasops1_init`'s
 //!   choice of the bit operations for the columns and the cursor one more bit of the
 //!   [`Mode`] word, read by the same `match`es. The cursor's cell is checked and turned in one
-//!   place ([`RasopsInfo::cursor_cell`]) for rasops's cursor and the bit operations'.
+//!   place ([`RasopsInfo::cursor_cell`]) for rasops's cursor and the bit operations'. At 24
+//!   bits the erases fill through `rasops24::rasops24_fill` (whole pixels), every other
+//!   depth's with the C's words.
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -169,7 +171,7 @@ use sysdefs::dev::wscons::io::{
 };
 
 use crate::assert::kpanic;
-use crate::base::prf::{printf, unported};
+use crate::base::prf::printf;
 use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::rasops::cells::{Cells, pack, unpack};
@@ -179,6 +181,7 @@ use crate::dev::rasops::rasops1::{
 use crate::dev::rasops::rasops4::{rasops4_init, rasops4_putchar};
 use crate::dev::rasops::rasops8::rasops8_putchar;
 use crate::dev::rasops::rasops15::{rasops15_init, rasops15_putchar};
+use crate::dev::rasops::rasops24::{rasops24_fill, rasops24_init, rasops24_putchar};
 use crate::dev::rasops::rasops32::{rasops32_init, rasops32_putchar};
 use crate::dev::wscons::wsdisplay::{
     NewScreen, WS_DEFAULT_BG, WS_DEFAULT_FG, WsSwitchCb, WsdisplayCharcell,
@@ -774,12 +777,10 @@ impl RasopsInfo {
             Some(Depth::D4) => rasops4_putchar(self, m, row, col, uc, attr),
             Some(Depth::D8) => rasops8_putchar(self, m, row, col, uc, attr),
             Some(Depth::D15 | Depth::D16) => rasops15_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D24) => rasops24_putchar(self, m, row, col, uc, attr),
             Some(Depth::D32) => rasops32_putchar(self, m, row, col, uc, attr),
-            // Never configured: `rasops_reconfig` refuses these depths until N7.9ac3 brings
-            // their code (`unported!`), and an info it has not configured draws nothing.
-            Some(Depth::D24) | None => {
-                return Err(Errno::EINVAL);
-            }
+            // An info `rasops_reconfig` has not configured draws nothing.
+            None => return Err(Errno::EINVAL),
         }
         Ok(())
     }
@@ -1307,7 +1308,10 @@ pub fn rasops_reconfig(ri: &RasopsInfo, wantrows: i32, wantcols: i32) -> Result<
             rasops15_init(ri);
             d
         }
-        Some(Depth::D24) => return refuse(unported!("rasops24_init (N7.9ac3)")),
+        Some(Depth::D24) => {
+            rasops24_init(ri);
+            Depth::D24
+        }
         None => return refuse(Errno::EINVAL),
     };
 
@@ -1564,7 +1568,16 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
     };
     let clr = ri.devcmap(attr >> 16);
     let stride = ux(ri.ri_stride.load(Relaxed).into());
-    let r = if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 {
+    let deep = ri.ri_depth.load(Relaxed) == 24;
+    let r = if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 && deep {
+        // Every line's whole pixels from its first byte, each line starting on a pixel.
+        FbRows {
+            off: 0,
+            stride,
+            rows: ux(ri.ri_height.load(Relaxed).into()),
+            len: stride / 3 * 3,
+        }
+    } else if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 {
         // The C's words of every line, one after the other from the first byte.
         let len = (stride & !3) * ux(ri.ri_height.load(Relaxed).into());
         FbRows {
@@ -1584,7 +1597,12 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
             len: ux(i64::from(ri.ri_emustride.load(Relaxed)) >> 2) * 4,
         }
     };
-    let _ = fb.fill::<u32>(r, clr);
+    if deep {
+        // Whole pixels: the C's words of the colour map's entry are a period of 4 bytes.
+        rasops24_fill(fb, r, clr);
+    } else {
+        let _ = fb.fill::<u32>(r, clr);
+    }
     Ok(())
 }
 
@@ -1665,6 +1683,11 @@ pub fn rasops_erasecols(
         rows: height,
         len,
     };
+    if ri.ri_depth.load(Relaxed) == 24 {
+        // Whole pixels: the C's words of the colour map's entry are a period of 4 bytes.
+        rasops24_fill(fb, rect(off, num), clr);
+        return Ok(());
+    }
     if num <= 32 {
         let w = num | ux(xscale);
         if w.is_multiple_of(4) {
@@ -3266,11 +3289,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn depths_without_code_are_refused_visibly() {
+    fn a_depth_rasops_does_not_draw_is_refused() {
+        // Every depth the C draws has its code; another (2 bits) is refused as the C's
+        // `default:` refuses it, the info left unconfigured.
         let _g = setup();
         let ri = info();
-        let r = rasops_init(ri, &cfg(24, 640, 480, 0, 0), fb(640 * 480 * 3), 25, 80);
-        assert_eq!(r.err(), Some(Errno::ENOSYS));
+        let r = rasops_init(ri, &cfg(2, 640, 480, 0, 0), fb(640 * 480 / 4), 25, 80);
+        assert_eq!(r.err(), Some(Errno::EINVAL));
         assert_eq!(ri.geometry().flg & RI_CFGDONE, 0);
         assert_eq!(ri.putchar(0, 0, u32::from(b'A'), 0), Err(Errno::EINVAL));
     }
@@ -3413,7 +3438,7 @@ pub(crate) mod tests {
     #[test]
     fn the_turned_underline_is_one_column_of_whole_pixels_at_every_depth() {
         let _g = setup();
-        for depth in [1, 4, 8, 15, 16, 32] {
+        for depth in [1, 4, 8, 15, 16, 24, 32] {
             for flg in [RI_ROTATE_CW, RI_ROTATE_CCW] {
                 let (ri, _) = init(&cfg(depth, 640, 480, 0, flg), 25, 80);
                 let g = ri.geometry();

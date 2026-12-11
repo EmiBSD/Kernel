@@ -34,6 +34,7 @@ pub mod cells;
 pub mod rasops;
 pub mod rasops1;
 pub mod rasops15;
+pub mod rasops24;
 pub mod rasops32;
 pub mod rasops4;
 pub mod rasops8;
