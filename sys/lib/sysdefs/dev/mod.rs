@@ -21,6 +21,8 @@
 //! UEFI tables (`efi`) and wscons's ABI data (`wscons`).
 
 #[forbid(unsafe_code)]
+pub mod ataio;
+#[forbid(unsafe_code)]
 pub mod disk;
 #[forbid(unsafe_code)]
 pub mod disklabel;

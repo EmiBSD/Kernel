@@ -8869,8 +8869,10 @@ kind = "moved"
 [[module]]
 rust = "sys/bsd/sys/ataio.rs"
 lz = ["sys/sys/ataio.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/ataio.rs"]
 license = "none"
+notes = "N7.4d: sysdefs::dev::ataio re-exported until the SCSI flip (N7.4f) deletes it"
 
 [[module]]
 rust = "sys/bsd/sys/audioio.rs"
@@ -11124,6 +11126,19 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/sys/scsiio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/ataio.rs"
+lz = ["sys/sys/ataio.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: <sys/ataio.h> in sysdefs; atareq_t, atagettrace AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
+
+[[module.fn]]
+lz = "sys/sys/ataio.rs::_"
 native = []
 kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
