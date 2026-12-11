@@ -66,6 +66,13 @@
 //! - The `EXT2FS` branch of `ufs_ihashget` (`IS_EXT2_VNODE`: an ext2fs inode's link count is
 //!   `i_e2fs_nlink`, an unsigned 16 bits, so `<= 0` is `== 0`) reads the count from the
 //!   inode's `Dinode::Ext2` (N5.6c3; before, from the glue's `FileGlue::inode_e2fs_nlink`).
+//! - `ufs_ihashget` also gives back and looks again for an inode without a dinode, which
+//!   the C's validity test (ufs_ihash.c:104-113) reads through its NULL `i_din1`/`i_e2din`:
+//!   `ffs_vget` (ffs_vfsops.c:1249-1260) and `ext2fs_vget` (ext2fs_vfsops.c:885-897) `vput`
+//!   the hashed inode of a failed `bread`,
+//!   and a caller that slept in `vget` on it meanwhile wakes with that inode (the kernel
+//!   would panic in [`Inode::din`]). The `vput` recycles it as `ufs_inactive` and
+//!   `ext2fs_inactive` do for a NULL dinode (docs/OPENBSD_BUGS.md, row 66).
 //! - `arc4random_buf(&ihashkey, ..)` is four `arc4random()` words of the same generator (the
 //!   kernel reaches `rnd.c` a word at a time, `hal::random`): `fs::subr::siphash_key`, shared
 //!   with msdosfs's denode hash since N5.7c2.
@@ -182,7 +189,8 @@ pub fn ufs_ihashget<G: ProcGlue>(dev: Dev, inum: Ufsino) -> Option<&'static Vnod
         if vget(vp, LK_EXCLUSIVE).is_err() {
             continue 'retry;
         }
-        if unlinked_and_writable(vp, &super::inode::vtoi(vp)) {
+        // Check if the inode is valid.
+        if inode_invalid(vp, &super::inode::vtoi(vp)) {
             // This should recycle the inode immediately, unless there are other threads
             // that try to access it. Pause to give the threads a chance to finish with the
             // inode.
@@ -193,6 +201,16 @@ pub fn ufs_ihashget<G: ProcGlue>(dev: Dev, inum: Ufsino) -> Option<&'static Vnod
 
         return Some(vp);
     }
+}
+
+/// `ufs_ihashget`'s test of the inode `vget` gave it: one to give back (its `vput` recycles
+/// it, `ufs_inactive`'s and `ext2fs_inactive`'s NULL test) and look for again. The C's
+/// unlinked inode on a writable mount, and (not in the C: docs/OPENBSD_BUGS.md, row 66) an
+/// inode without a dinode: `ffs_vget` and `ext2fs_vget` `vput` the inode of a failed `bread`
+/// while it is hashed, so a caller that slept in `vget` meanwhile gets it with its dinode
+/// still NULL, which the C's test then reads.
+fn inode_invalid<G: ProcGlue>(vp: &Vnode<G>, ip: &Inode<G>) -> bool {
+    ip.din_is_null() || unlinked_and_writable(vp, ip)
 }
 
 /// `ufs_ihashget`'s test of a found inode: unlinked on a writable mount, so that the caller
@@ -462,6 +480,37 @@ mod tests {
             unlinked_and_writable(vp, &ip),
             "a negative count is unlinked too"
         );
+        ufs_ihashrem(&ip);
+        drop(vp.take_node());
+    }
+
+    #[test]
+    fn an_inode_without_a_dinode_is_given_back() {
+        // Row 66 (not in the C): the inode of a failed `bread`, which `ffs_vget` and
+        // `ext2fs_vget` put while it is hashed, is not handed to a caller that waited in
+        // `vget`: no dinode to read the link count from (the C reads NULL), on a writable
+        // mount or a read-only one.
+        let (_g, mp, vp, ip) = hashed_file(13, 1);
+        assert!(!inode_invalid(vp, &ip), "linked, with its dinode");
+        let vp2 = test_vnode::<TestGlue>(VREG, 0);
+        let bare = INODES
+            .get_homed(PR_WAITOK, || {
+                Inode::new(InodeInit {
+                    vnode: Some(vp2),
+                    mount: Some(mp),
+                    dev: 13,
+                    number: 99,
+                    fstype: UM_UFS1,
+                    ..InodeInit::default()
+                })
+            })
+            .unwrap();
+        assert!(bare.din_is_null());
+        assert!(inode_invalid(vp2, &bare), "writable");
+        mp.set_flag(mp.flag() | MNT_RDONLY);
+        assert!(inode_invalid(vp2, &bare), "read-only");
+        assert!(!inode_invalid(vp, &ip), "the linked one still valid");
+        mp.set_flag(mp.flag() & !MNT_RDONLY);
         ufs_ihashrem(&ip);
         drop(vp.take_node());
     }

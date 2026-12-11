@@ -91,14 +91,22 @@
 //!   `ROOTDEV` and the machine's `conf.c` until N7); `rootvp` and `swapdev_vp` are `bsd`'s
 //!   `init_main.c` globals, reached through the glue (`FileGlue::rootvp`, `set_rootvp`,
 //!   `set_swapdev_vp`, docs/SCAFFOLDING.md), as ffs's.
-//! - `e2fs_sbcheck` checks what the C's checks and no more: a super block whose
-//!   `e2fs_inode_size` is 0 or larger than the block (so `e2fs_ipb` is 0), or whose
-//!   `e2fs_ipg` is 0, divides by zero in [`e2fs_sbfill`] (`e2fs_ipb`, `e2fs_itpg`) and in
-//!   `ino_to_cg`/`ino_to_fsba` (`ext2fs.rs`). The kernel panics on the division, where the C
-//!   traps on amd64 and, on arm64 (`udiv` by 0 answers 0), goes on with out-of-bounds inode
-//!   offsets; mounting needs root. The C's checks are kept as they are, no `EINVAL` is added
-//!   (that would be a new difference from OpenBSD, the user's call; the main session's
-//!   decision on review 1 of N5.6c3).
+//! - `e2fs_sbcheck` also refuses, after every check the C makes (so a super block the C
+//!   refuses keeps the C's errno and line) and `EIO` with a line of its own as the C refuses
+//!   a group of no block, a super block whose `e2fs_ipg` is 0 or (revision 1) whose
+//!   `e2fs_inode_size` is 0 or larger than the block (so `e2fs_ipb` would be 0): the C
+//!   mounts them and divides by zero in [`e2fs_sbfill`] (`e2fs_ipb`, `e2fs_itpg`) and in
+//!   `ino_to_cg`/`ino_to_fsba` (`ext2fs.rs`), a trap on amd64 and, on arm64 (`udiv` by 0
+//!   answers 0), out-of-bounds inode offsets; the kernel would panic on the division
+//!   (docs/OPENBSD_BUGS.md, row 64; the main session's keep of N5.6c3 replaced by the slice
+//!   of 2026-12-10, the user's "dale").
+//! - [`ext2fs_mount`]'s upgrade of a read-only mount to read-write (`MNT_WANTRDWR`) runs
+//!   `e2fs_sbcheck`'s write checks (ext4's read-only features, a file system to recover,
+//!   unknown read-only compatible features: `EROFS` with the C's lines) over the super block
+//!   in core, which the C skips: there `mount -u -w` makes writable a file system a
+//!   read-write mount refuses, and answers 0 where this answers `EROFS`, the C's own answer
+//!   for a read-write mount of the same image (row 65; fixed, the user's decision of
+//!   2026-12-11, corrige todas).
 //! - [`ext2fs_init`]'s pools answer `EBUSY` on a second call (a host test's), which is the
 //!   C's call per `vfsconf` kept; any other error of theirs (the kernel's `ENOMEM` without a
 //!   pool backend; the C's `pool_init` cannot fail) is the call's error.
@@ -354,6 +362,16 @@ pub fn ext2fs_mount<G: ProcGlue>(
             ext2fs_reload(mp, ndp.ni_cnd.cn_cred, p)?;
         }
         if fs.e2fs_ronly.get() != 0 && mp.flag() & MNT_WANTRDWR != 0 {
+            // Not in the C (docs/OPENBSD_BUGS.md, row 65): the upgrade is refused for what a
+            // read-write mount refuses, `e2fs_sbcheck`'s write checks over the super block in
+            // core (a revision 0 one has no features to check, as there).
+            if fs.e2fs_rev() != E2FS_REV0 {
+                e2fs_sbcheck_features(
+                    fs.e2fs_features_incompat(),
+                    fs.e2fs_features_rocompat(),
+                    false,
+                )?;
+            }
             fs.e2fs_ronly.set(0);
             if fs.e2fs_state() == E2FS_ISCLEAN {
                 fs.set_e2fs_state(0);
@@ -1201,7 +1219,7 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         printf(format_args!("ext2fs: wrong revision number 0x{tmp:x}\n"));
         return Err(Errno::EIO); // XXX needs translation
     } else if tmp == E2FS_REV0 {
-        return Ok(());
+        return e2fs_sbcheck_geometry(sb, E2FS_REV0);
     }
 
     let tmp = sb_le32(sb, offset_of!(Ext2fs, e2fs_first_ino));
@@ -1210,7 +1228,21 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         return Err(Errno::EINVAL); // XXX needs translation
     }
 
-    let tmp = sb_le32(sb, offset_of!(Ext2fs, e2fs_features_incompat));
+    e2fs_sbcheck_features(
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_features_incompat)),
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_features_rocompat)),
+        ronly,
+    )?;
+
+    e2fs_sbcheck_geometry(sb, E2FS_REV1)
+}
+
+/// The feature checks that end the C's `e2fs_sbcheck` (a revision 1 super block's), over
+/// the incompatible and the read-only compatible feature sets in the machine's byte order;
+/// shared with [`ext2fs_mount`]'s upgrade to read-write, which the C lets through
+/// unchecked (docs/OPENBSD_BUGS.md, row 65).
+fn e2fs_sbcheck_features(incompat: u32, rocompat: u32, ronly: bool) -> Result<(), Errno> {
+    let tmp = incompat;
     let mask = tmp & !(EXT2F_INCOMPAT_SUPP | EXT4F_RO_INCOMPAT_SUPP);
     if mask != 0 {
         printf(format_args!("ext2fs: unsupported incompat features: "));
@@ -1235,7 +1267,7 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         }
     }
 
-    let tmp = sb_le32(sb, offset_of!(Ext2fs, e2fs_features_rocompat)) & !EXT2F_ROCOMPAT_SUPP;
+    let tmp = rocompat & !EXT2F_ROCOMPAT_SUPP;
     if !ronly && tmp != 0 {
         printf(format_args!("ext2fs: unsupported R/O compat features: "));
         for f in RO_COMPAT.iter().filter(|f| tmp & f.mask != 0) {
@@ -1245,6 +1277,31 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         return Err(Errno::EROFS); // XXX needs translation
     }
 
+    Ok(())
+}
+
+/// Not in the C (docs/OPENBSD_BUGS.md, row 64): the divisors of the geometry that
+/// `e2fs_sbcheck` lets through, checked after every check the C makes, so that a super block
+/// the C refuses keeps the C's errno and line. No inode per group (`e2fs_ipg` 0) divides by
+/// zero in `e2fs_sbfill` (`e2fs_itpg`) and in `ino_to_cg`; from revision 1 (`rev`) the
+/// inode's size is the super block's, and one of 0 or larger than the block leaves no inode
+/// per block (`e2fs_ipb` 0, a divisor in `e2fs_sbfill` and `ino_to_fsba`); a revision 0
+/// inode is 128 bytes whatever the member says. Both are refused `EIO` with a line of their
+/// own, as the C refuses a group of no block. The block size is a valid one here (checked
+/// by the caller).
+fn e2fs_sbcheck_geometry(sb: &[u8], rev: u32) -> Result<(), Errno> {
+    if sb_le32(sb, offset_of!(Ext2fs, e2fs_ipg)) == 0 {
+        printf(format_args!("ext2fs: zero inodes per group\n"));
+        return Err(Errno::EIO);
+    }
+    if rev != E2FS_REV0 {
+        let isize = sb_le16(sb, offset_of!(Ext2fs, e2fs_inode_size));
+        let bsize = 1024u32 << sb_le32(sb, offset_of!(Ext2fs, e2fs_log_bsize));
+        if isize == 0 || isize > bsize {
+            printf(format_args!("ext2fs: wrong inode size {isize}\n"));
+            return Err(Errno::EIO);
+        }
+    }
     Ok(())
 }
 
@@ -1662,7 +1719,7 @@ mod tests {
         // Each check, in the C's order, with its errno and its line (the first whose
         // condition holds is the one reported).
         type Edit = dyn Fn(&mut Ext2fs);
-        let cases: [(&Edit, bool, Errno, &str); 9] = [
+        let cases: [(&Edit, bool, Errno, &str); 12] = [
             (
                 &|s| s.e2fs_magic = 0x1234,
                 true,
@@ -1719,6 +1776,26 @@ mod tests {
                 Errno::EROFS,
                 "ext2fs: unsupported R/O compat features: ",
             ),
+            (
+                // Row 64 (not in the C), after every check of the C: the divisors of the
+                // geometry.
+                &|s| s.e2fs_ipg = 0,
+                true,
+                Errno::EIO,
+                "ext2fs: zero inodes per group\n",
+            ),
+            (
+                &|s| s.e2fs_inode_size = 0,
+                true,
+                Errno::EIO,
+                "ext2fs: wrong inode size 0\n",
+            ),
+            (
+                &|s| s.e2fs_inode_size = 0xffff,
+                true,
+                Errno::EIO,
+                "ext2fs: wrong inode size 65535\n",
+            ),
         ];
         for (f, ronly, e, line) in cases {
             let n = printf_count(line);
@@ -1729,6 +1806,72 @@ mod tests {
             );
             assert_eq!(printf_count(line), n + 1, "{line}");
         }
+        // Row 64's checks come after the C's: a super block the C refuses for another
+        // fault keeps the C's errno and line, and row 64's lines are not printed.
+        let ipg_line = "ext2fs: zero inodes per group\n";
+        let isize_line = "ext2fs: wrong inode size 0\n";
+        let two_faults: [(&Edit, bool, Errno, &str); 5] = [
+            (
+                &|s| {
+                    s.e2fs_inode_size = 0;
+                    s.e2fs_first_ino = 12;
+                },
+                true,
+                Errno::EINVAL,
+                "ext2fs: first inode at 0xc\n",
+            ),
+            (
+                &|s| {
+                    s.e2fs_inode_size = 0;
+                    s.e2fs_features_incompat |= 0x0008;
+                },
+                true,
+                Errno::EINVAL,
+                "ext2fs: unsupported incompat features: ",
+            ),
+            (
+                &|s| {
+                    s.e2fs_inode_size = 0;
+                    s.e2fs_features_rocompat |= 0x0004;
+                },
+                false,
+                Errno::EROFS,
+                "ext2fs: unsupported R/O compat features: ",
+            ),
+            (
+                &|s| {
+                    s.e2fs_ipg = 0;
+                    s.e2fs_bpg = 0;
+                },
+                true,
+                Errno::EIO,
+                "ext2fs: zero blocks per group\n",
+            ),
+            (
+                &|s| {
+                    s.e2fs_ipg = 0;
+                    s.e2fs_rev = 2;
+                },
+                true,
+                Errno::EIO,
+                "ext2fs: wrong revision number 0x2\n",
+            ),
+        ];
+        for (f, ronly, e, line) in two_faults {
+            let (n, ni, ns) = (
+                printf_count(line),
+                printf_count(ipg_line),
+                printf_count(isize_line),
+            );
+            assert_eq!(
+                e2fs_sbcheck(&with_sb(f)[SB..SB + SBSIZE], ronly),
+                Err(e),
+                "{line}"
+            );
+            assert_eq!(printf_count(line), n + 1, "{line}");
+            assert_eq!(printf_count(ipg_line), ni, "{line}");
+            assert_eq!(printf_count(isize_line), ns, "{line}");
+        }
         // A file system to recover mounts read-only (with its line); an unknown read-only
         // feature too, and extents.
         let recover = with_sb(&|s| s.e2fs_features_incompat |= EXT2F_INCOMPAT_RECOVER);
@@ -1738,13 +1881,22 @@ mod tests {
         assert_eq!(printf_count(line), n + 1, "said, and mounted read-only");
         let btree = with_sb(&|s| s.e2fs_features_rocompat |= 0x0004);
         assert_eq!(e2fs_sbcheck(&btree[SB..SB + SBSIZE], true), Ok(()));
-        // Revision 0 skips the feature checks.
+        // Revision 0 skips the feature checks, and its inodes are 128 bytes whatever the
+        // super block's size says; it still needs inodes in its groups (row 64).
         let rev0 = with_sb(&|s| {
             s.e2fs_rev = 0;
             s.e2fs_first_ino = 0;
             s.e2fs_features_incompat = 0x8000;
+            s.e2fs_inode_size = 0;
         });
         assert_eq!(e2fs_sbcheck(&rev0[SB..SB + SBSIZE], false), Ok(()));
+        let rev0 = with_sb(&|s| {
+            s.e2fs_rev = 0;
+            s.e2fs_ipg = 0;
+        });
+        let n = printf_count(ipg_line);
+        assert_eq!(e2fs_sbcheck(&rev0[SB..SB + SBSIZE], true), Err(Errno::EIO));
+        assert_eq!(printf_count(ipg_line), n + 1);
         // A bad super block on the disk: the mount fails EIO and leaves nothing.
         set_disk(with_sb(&|s| s.e2fs_magic = 0x5555));
         assert_eq!(try_mount(p, MNT_RDONLY).err(), Some(Errno::EIO));
@@ -1896,6 +2048,28 @@ mod tests {
         mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
         ext2fs_unmount(mp, 0, p).unwrap();
         assert_eq!(disk_u16(SB + offset_of!(Ext2fs, e2fs_state)), E2FS_ISCLEAN);
+    }
+
+    #[test]
+    fn an_upgrade_to_read_write_is_refused_what_a_read_write_mount_is() {
+        // Row 65 (not in the C): a read-only compatible feature this code does not know
+        // mounts read-only, and `mount -u -w` answers EROFS with the read-write mount's line.
+        let (_g, p) = attach(with_sb(&|s| s.e2fs_features_rocompat |= 0x0004));
+        let mp = try_mount(p, MNT_RDONLY).unwrap();
+        let line = "ext2fs: unsupported R/O compat features: ";
+        let n = printf_count(line);
+        mp.set_flag(mp.flag() | MNT_UPDATE | MNT_WANTRDWR);
+        assert_eq!(
+            ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p),
+            Err(Errno::EROFS)
+        );
+        assert_eq!(printf_count(line), n + 1);
+        let fs = vfstoufs(mp);
+        assert_eq!(fs.um_e2fs().e2fs_ronly.get(), 1, "still read-only");
+        assert_eq!(fs.um_e2fs().e2fs_fmod.get(), 0, "nothing to write");
+        drop(fs);
+        mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_WANTRDWR));
+        ext2fs_unmount(mp, 0, p).unwrap();
     }
 
     #[test]

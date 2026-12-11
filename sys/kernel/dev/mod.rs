@@ -21,7 +21,8 @@
 //! interface (`subr_autoconf.c`, `<sys/device.h>`, N7.1a); the interrupt handler and arm64's
 //! interrupt core (N7.2a1); the drivers follow from N7.2 (the device tree's `dev/fdt`: psci(4) and
 //! plrtc(4), N7.2b2a); the virtio core and its children (`dev/pv`, N7.3a); intrmap(9) and
-//! `bus_dma(9)`'s map half (N7.3b); the console table (`cons`, N7.9b1) and wscons (`wscons`: its event queue, N7.9b1).
+//! `bus_dma(9)`'s map half (N7.3b); the console table (`cons`, N7.9b1) and wscons (`wscons`: its event queue, N7.9b1); the raster fonts
+//! (`wsfont`, N7.9a/c); the PCI bus (`pci`, N7.5).
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
@@ -41,10 +42,12 @@ pub mod ic;
 pub mod intr;
 pub mod intrmap;
 pub mod ofw;
+pub mod pci;
 pub mod pv;
 pub mod sensors;
 #[cfg(feature = "boot_config")]
 pub mod userconf;
 pub mod watchdog;
 pub mod wscons;
+pub mod wsfont;
 /* </CODE> */
