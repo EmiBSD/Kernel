@@ -105,7 +105,9 @@ pub(super) fn rasops4_init(ri: &RasopsInfo) -> Result<(), Errno> {
     if let Some(8 | 12 | 16) = ri.font().map(WsFont::fontwidth) {
         Ok(())
     } else {
-        printf(format_args!("rasops4_init: fontwidth not 8/12/16\n"));
+        printf(format_args!(
+            "fontwidth not 8/12/16 or RASOPS_SMALL - fixme!\n"
+        ));
         Err(Errno::EINVAL)
     }
 }
