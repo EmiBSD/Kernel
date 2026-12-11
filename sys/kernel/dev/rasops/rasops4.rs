@@ -85,6 +85,10 @@
 //!   `FrameBuf::put` of its 2, 3 or 4 words, a space and the underline with `FrameBuf::fill`.
 //!   `rasops4_makestamp` returns the stamp (LZ's statics `STAMP`, `STAMP_ATTR` and
 //!   `STAMP_MUTEX` are gone).
+//! - The name [`rasops4_putchar`] is the merged `putchar8`, `12` and `16`, not LZ's item of
+//!   that name: that one was the C's generic `rasops4_putchar`, a stub answering `EAGAIN`
+//!   ("XXX punt"), which no configuration reaches here since `rasops4_init` refuses the
+//!   widths it served (Deviations).
 //! - Cost against the C: the stamp's 16 words are made at each `putchar` (the C reuses its
 //!   stamp while the attribute does not change): 16 table entries beside a glyph's 16 to 128
 //!   stores; caching it per display under the draw's own words is N12's, if
