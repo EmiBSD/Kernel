@@ -712,7 +712,7 @@ static BARRIER_DONE: [AtomicU64; MAXCPUS] = [const { AtomicU64::new(0) }; MAXCPU
 static BARRIER_TICKET: [AtomicU64; MAXCPUS] = [const { AtomicU64::new(0) }; MAXCPUS];
 
 /// `sched_barrier::<G>`, published once by [`sched_init`] for a caller that has no glue
-/// (`intr_barrier_unglued`, ppb(4)'s detach; docs/SCAFFOLDING.md, the `ARPINPUT` shape): set
+/// (`intr_barrier_wait`, ppb(4)'s detach; docs/SCAFFOLDING.md, the `ARPINPUT` shape): set
 /// once, a second glue's ignored.
 pub static SCHED_BARRIER: OnceStatic<fn(Option<usize>)> = OnceStatic::new();
 

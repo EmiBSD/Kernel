@@ -135,9 +135,10 @@
 //!   pinned task or timeout through `downcast_arc` and `hal::ds::pin::project`: one count up
 //!   and one down per event where the C has none (a hot-plug interrupt, a task run: rare,
 //!   never on a hot path). The detach disestablishes the interrupt and waits for it
-//!   (`intr_barrier`, through `intr_barrier_unglued`: a dispatch running on another CPU may
-//!   call the handler once after the disestablish), then stops and clears the tasks and the
-//!   timeout, so the softc's count goes back to the device's and a record its controller
+//!   (`intr_barrier`, split in `intr_barrier_target` and `intr_barrier_wait`: a dispatch
+//!   running on another CPU may call the handler once after the disestablish; the CPU to
+//!   wait for is asked before the disestablish, since ampintc's v2m frame forgets it then),
+//!   then stops and clears the tasks and the timeout, so the softc's count goes back to the device's and a record its controller
 //!   keeps holds nothing and queues nothing again.
 //! - Cost against the C: the configuration accesses and the extent operations are the C's;
 //!   each call of the attach, the detach, the activation and the tasks takes the state's lock
@@ -171,7 +172,7 @@ use crate::base::prf::{Str, printf};
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add, task_del, taskq_barrier};
 #[cfg(target_arch = "aarch64")]
-use crate::dev::arm64::intr::intr_barrier_unglued;
+use crate::dev::arm64::intr::{intr_barrier_target, intr_barrier_wait};
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found};
 use crate::dev::device::{
     Aux, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef,
@@ -754,9 +755,11 @@ pub fn ppbdetach(dev: &DevRef, flags: i32) -> Result<(), Errno> {
 fn ppb_intr_disestablish(sc: &Ppb) {
     let cookie = sc.intrhand.lock().take();
     if let (Some(id), Some(e)) = (sc.id(), cookie) {
-        let handle = e.handle();
+        // The CPU to wait for is asked while the handler is established: a controller may
+        // forget it at the disestablish (ampintc's v2m frame answers nothing then).
+        let target = intr_barrier_target(e.handle());
         id.pc.intr_disestablish(e);
-        intr_barrier_unglued(handle);
+        intr_barrier_wait(target);
     }
 }
 
@@ -1836,7 +1839,10 @@ mod tests {
     }
 
     /// An interrupt controller as agintc and ampintc are: it keeps every handler it was given
-    /// for ever (their arguments included), and counts its disestablishes and barriers.
+    /// for ever (their arguments included), and counts its disestablishes and barriers. Its
+    /// barrier answers CPU 1 while the handler is established and nothing once it is
+    /// disestablished, as ampintc's v2m frame (`AmpintcMsiSoftc`) frees its slot and then
+    /// finds no parent to name: only a barrier target asked before the disestablish waits.
     #[cfg(target_arch = "aarch64")]
     struct KeepingIc {
         handlers: StdMutex<Vec<crate::dev::intr::IntrHandler>>,
@@ -1866,8 +1872,43 @@ mod tests {
             _ih: crate::dev::arm64::intr::IcCookie,
         ) -> crate::dev::arm64::intr::BarrierWait {
             self.barriers.fetch_add(1, Ordering::Relaxed);
-            crate::dev::arm64::intr::BarrierWait::Nothing
+            if self.disestablished.load(Ordering::Relaxed) == 0 {
+                crate::dev::arm64::intr::BarrierWait::Cpu(1)
+            } else {
+                crate::dev::arm64::intr::BarrierWait::Nothing
+            }
         }
+    }
+
+    /// The CPUs the scheduler's barrier was asked to wait for, in order.
+    #[cfg(target_arch = "aarch64")]
+    static SCHED_WAITS: StdMutex<Vec<Option<usize>>> = StdMutex::new(Vec::new());
+
+    /// The scheduler's barrier of these tests: no scheduler runs here, so it records the
+    /// CPU it is asked to wait for. Installed once for the process: nothing in the kernel's
+    /// tests runs `sched_init`, which would publish the real one.
+    #[cfg(target_arch = "aarch64")]
+    fn sched_waits_record(n: Option<usize>) {
+        SCHED_WAITS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(n);
+    }
+
+    /// The waits [`sched_waits_record`] saw from now on: its index, with it installed.
+    #[cfg(target_arch = "aarch64")]
+    fn sched_waits_mark() -> usize {
+        let _ = crate::sched::SCHED_BARRIER.set(sched_waits_record as fn(Option<usize>));
+        assert!(
+            crate::sched::SCHED_BARRIER
+                .get()
+                .is_some_and(|f| ptr::fn_addr_eq(*f, sched_waits_record as fn(Option<usize>))),
+            "another scheduler barrier is installed"
+        );
+        SCHED_WAITS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     // B1 of N7.5c's review: on arm64 the controller keeps the hot-plug handler's argument
@@ -1875,7 +1916,8 @@ mod tests {
     // interrupt established: the attach establishes it (": irq 1"), the detach disestablishes
     // it and waits for its barrier, and the softc's count returns to what it was without the
     // slot's four handles, while the controller still holds the record (whose tasks are
-    // cleared and never queued).
+    // cleared and never queued). B1' of the closing review: the barrier waits on the CPU the
+    // controller named before the disestablish, which it no longer names after.
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn the_interrupt_holds_the_slot_record_and_not_the_softc() {
@@ -1917,9 +1959,14 @@ mod tests {
         }
 
         let held = MArc::count(&sc);
+        let mark = sched_waits_mark();
         assert_eq!(config_detach(dev, DETACH_FORCE), Ok(()));
         assert_eq!(ic.disestablished.load(Ordering::Relaxed), 1);
         assert_eq!(ic.barriers.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            SCHED_WAITS.lock().unwrap_or_else(PoisonError::into_inner)[mark..],
+            [Some(1)]
+        );
         assert!(sc.intrhand.lock().is_none());
         // The tasks' and the timeout's handles given back; the controller's handler holds the
         // record only, whose tasks hold nothing.
