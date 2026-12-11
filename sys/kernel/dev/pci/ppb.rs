@@ -94,6 +94,10 @@
 //!   the softc while the child bus holds it), so each attach of a bridge keeps at most four
 //!   32-byte names and one 16-byte one; the C frees the extents' names at detach.
 //! - The C's `#if 0` check of the primary bus number against the tag stays out, as there.
+//! - An I/O window's base is masked to its bits 15:12 before it is shifted into the base
+//!   byte of `PPB_REG_IOSTATUS` (resume and `ppb_alloc_resources`); the C shifts it unmasked,
+//!   so a window at or above 64 KB sets bits of the limit byte (at 1 MB, the limit 4 KB too
+//!   large) or, at 16 MB, the register's write-one-to-clear status bits (row 81).
 //!
 //! ## Redesign
 //! - N7.5c: written in the kernel beside `bsd`'s (which the image uses until N7.5d), over the
@@ -933,10 +937,13 @@ pub fn ppbactivate(dev: &DevRef, act: i32) -> Result<(), Errno> {
 }
 
 /// The I/O base and limit register (`PPB_REG_IOSTATUS`) for a window, keeping the status in
-/// the upper half of `blr`. As in C, the base is shifted unmasked: a window above 64 KB
-/// spills its upper bits into the limit byte (the C's expression, kept).
+/// the upper half of `blr`: bits 15:12 of the limit in the limit byte, bits 15:12 of the base
+/// in the base byte; the upper halves go to `PPB_REG_IO_HI` ([`ppb_io_hi`]). The C shifts the
+/// base unmasked (docs/OPENBSD_BUGS.md row 81): fixed here.
 const fn ppb_iostatus(blr: Pcireg, iobase: u64, iolimit: u64) -> Pcireg {
-    (blr & 0xffff_0000) | (iolimit as Pcireg & PPB_IO_MASK) | (iobase >> PPB_IO_SHIFT) as Pcireg
+    (blr & 0xffff_0000)
+        | (iolimit as Pcireg & PPB_IO_MASK)
+        | ((iobase as Pcireg & PPB_IO_MASK) >> PPB_IO_SHIFT)
 }
 
 /// The upper 16 bits of an I/O window's base and limit (`PPB_REG_IO_HI`).
@@ -1496,6 +1503,33 @@ mod tests {
         assert_eq!(ppb_io_hi(0x1_2000, 0x1_ffff), 0x0001_0001);
         // Memory: 0xfe000000..0xfe1fffff.
         assert_eq!(ppb_mem(0xfe00_0000, 0xfe1f_ffff), 0xfe10_fe00);
+    }
+
+    // Row 81: an I/O window above 64 KB. Its base's bits 15:12 only go to the base byte; the
+    // upper halves are IO_HI's. The C's unmasked shift gave, for 0x100000-0x101fff, a limit
+    // nibble of 2 (0x101fff read back as 0x102fff), and, for 0x1000000, status bit 16.
+    #[test]
+    fn an_io_window_above_64k_keeps_its_limit_and_the_status() {
+        for (blr, base, limit, iostatus, io_hi) in [
+            (0x0000_0101, 0x10_0000, 0x10_1fff, 0x0000_1000, 0x0010_0010),
+            (0x0000_0101, 0x1_2000, 0x1_ffff, 0x0000_f020, 0x0001_0001),
+            (
+                0x2280_0101,
+                0x100_0000,
+                0x100_0fff,
+                0x2280_0000,
+                0x0100_0100,
+            ),
+            (0x0000_0101, 0x1000, 0x1fff, 0x0000_1010, 0x0000_0000),
+        ] {
+            assert_eq!(ppb_iostatus(blr, base, limit), iostatus, "{base:#x}");
+            assert_eq!(ppb_io_hi(base, limit), io_hi, "{base:#x}");
+            // Read back as ppb_windows reads them: the same window.
+            let r = u64::from(iostatus);
+            let hi = u64::from(io_hi);
+            assert_eq!(((r & 0xf0) << 8) | ((hi & 0xffff) << 16), base);
+            assert_eq!((r & 0xf000) | 0xfff | (hi & 0xffff_0000), limit);
+        }
     }
 
     // ppbattach with the firmware's bus numbers (secondary 1, subordinate 2) and windows

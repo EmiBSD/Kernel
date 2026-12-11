@@ -28,7 +28,7 @@ in the row.
   nvme, rasops, acpi and softraid ports; they are not indexed one by one yet and are added as their
   files are touched.
 
-Counts after N7.5c: 80 rows, 73 fixed, 4 kept, 3 open (after N7.9ac1: 76 rows, 69 fixed; after the user's decision of 2026-12-11: 73 rows, 66 fixed; at the base
+Counts after N7.5c: 81 rows, 74 fixed, 4 kept, 3 open (after N7.9ac1: 76 rows, 69 fixed; after the user's decision of 2026-12-11: 73 rows, 66 fixed; at the base
 `163492da`: 68 rows, 50 fixed, 13 kept, 5 open).
 
 | # | C location, function | The bug | What it causes | Userland sees the fix? | Status | Native file | Commit |
@@ -113,6 +113,7 @@ Counts after N7.5c: 80 rows, 73 fixed, 4 kept, 3 open (after N7.9ac1: 76 rows, 6
 | 78 | `dev/pci/ppb.c:780-786`, ppb_hotplug_insert | `sc_psc` is used without a NULL test (the rescan and the remove test it), and it is NULL when `config_found` attached no `pci*` behind the bridge. | A presence-detect event on such a bridge dereferences NULL in `LIST_EMPTY(&psc->sc_devs)`. | no | fixed (LZ's port: no bus, nothing to do; the kernel's copy keeps it) | `sys/kernel/dev/pci/ppb.rs` | N7.5c (this commit; the session writes the hash at the merge) |
 | 79 | `dev/pci/ppb.c:200-207, :284-291, :298-307, :320-329`, ppbattach | `extent_create` with `EX_NOWAIT` (and `EX_FILLED`) can return NULL and its result goes straight to `extent_free`. | Memory short at attach: `extent_free(NULL, ..)` dereferences NULL. | no | fixed (LZ's port: no extent, no window; the kernel's copy keeps it) | `sys/kernel/dev/pci/ppb.rs` | N7.5c (this commit; the session writes the hash at the merge) |
 | 80 | `dev/pci/ppb.c:332-337, :384-395`, ppbattach / ppbdetach | A subtractive bridge with no window of its own takes its parent's extent (`sc_ioex = pa->pa_ioex`, `sc_memex = pa->pa_memex`), and the detach destroys `sc_ioex` and `sc_memex` and frees their names whoever owns them. | Detaching a subtractive bridge destroys its parent bus's I/O or memory extent and frees the parent's name: a use after free for the parent and every sibling that allocates from it. | no | fixed (a borrowed window is only a handle, dropped; only the bridge's own extents are destroyed) | `sys/kernel/dev/pci/ppb.rs` | N7.5c (this commit; the session writes the hash at the merge) |
+| 81 | `dev/pci/ppb.c:464-467, :692-695`, ppbactivate (resume) / ppb_alloc_resources | The I/O window's base is written into `PPB_REG_IOSTATUS` as `sc_iobase >> PPB_IO_SHIFT`, unmasked (the limit is masked with `PPB_IO_MASK`), so its bits above 15 land in the register too. | A window at or above 64 KB sets bits of the limit byte (base 0x100000 makes the limit 0x102fff, 4 KB too large) and, at 16 MB or more, the upper half's write-one-to-clear status bits; only the resume and the windows ppb opens itself write it. | no | fixed (the base masked to bits 15:12 before the shift; the upper half is `PPB_REG_IO_HI`'s, as the C writes it) | `sys/kernel/dev/pci/ppb.rs` | N7.5c (this commit; the session writes the hash at the merge) |
 
 ## Unclassified
 
