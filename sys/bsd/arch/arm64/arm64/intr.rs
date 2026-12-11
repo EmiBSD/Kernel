@@ -89,17 +89,12 @@
 //! - The `spl` functions (`splraise`, `spllower`, `splx`) and `arm_splassert_check`'s
 //!   `setipl` go through the installed controller (`hal::cpu::intr`): the controller's method,
 //!   one indirect call, as LZ's `arm_intr_func`.
-//! - A handle a driver makes by hand around its own `struct interrupt_controller` is LZ's
-//!   `MachineIntrHandle` (`ih_ic`, `ih_ih`, the size `free` checks: `pciecam`'s, whose table
-//!   has only `ic_barrier`, the only kind left since N7.2a3); a handle on a registered
-//!   controller (the kernel's, all of them) has a null `ih_ic` and carries the kernel's
-//!   `IntrHandle` after it (`NativeIntrHandle`); every handle function takes the path its
-//!   `ih_ic` says.
-//!   `acpi_intr_establish` and `acpipci`'s MSIs establish on the controller they found with
-//!   the kernel's `IcReg::establish`/`establish_msi` and take their handle from the adapter
-//!   ([`new_handle`]; `acpipci` embeds a [`NativeIntrHandle`] first in its own and tells it
-//!   back with [`native_intr_handle`]). No `bsd` reader of `ih_ic` meets a native handle: the
-//!   readers read only the handles they made.
+//! - Every handle is a native one since N7.5d: a null `ih_ic` and the kernel's `IntrHandle`
+//!   after it ([`NativeIntrHandle`]), made by [`new_handle`] (the `arm_intr_establish_fdt*`
+//!   family, `acpi_intr_establish`) or embedded first in a cookie of its own (the PCI edge's,
+//!   `dev/pci/pci_native.rs`); every handle function reads the kernel's handle from it. LZ's
+//!   other kind, `ih_ic` naming a driver's own `struct interrupt_controller` (bsd's
+//!   `pciecam`'s, the last since N7.2a3), went with bsd's pciecam (N7.5d).
 //! - `arm_intr_establish_fdt_imap*` take the child's four `reg` cells as a slice (the C's
 //!   `int *reg, int nreg`, `nreg` in bytes); `arm_intr_map_msi`'s `data` is a `&mut u64`.
 //! - `splassert` before a controller attaches: LZ's table was registered by `initarm`, so
@@ -112,8 +107,7 @@ use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
 use crate::arch::arm64::include::cpu::{CpuInfo, curcpu};
-use crate::arch::arm64::include::intr::{IPL_NONE, InterruptController, IntrFn, MachineIntrHandle};
-use crate::kassert;
+use crate::arch::arm64::include::intr::{IPL_NONE, IntrFn, MachineIntrHandle};
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_sched::cpu_number_of;
 use crate::kern::proc_glue::BsdProcGlue;
@@ -214,11 +208,11 @@ fn raw(func: IntrFn, arg: *mut c_void) -> IntrHandler {
 }
 
 /// A handle on a native controller: `ih_ic` null, the kernel's handle after it. A caller
-/// that makes its own handle around one embeds it first, by value (`acpipci`'s MSI handle,
+/// that makes its own handle around one embeds it first, by value (the PCI edge's cookie,
 /// `#[repr(C)]` with this first), so every handle function reads it as this one.
 #[repr(C)]
-pub(crate) struct NativeIntrHandle {
-    /// `ih_ic` and `ih_ih` both null: what tells this kind from LZ's.
+pub struct NativeIntrHandle {
+    /// `ih_ic` and `ih_ih` both null (LZ's layout of a handle).
     mih: MachineIntrHandle,
     /// The kernel's handle.
     ih: IntrHandle,
@@ -226,8 +220,8 @@ pub(crate) struct NativeIntrHandle {
 
 impl NativeIntrHandle {
     /// The handle for the kernel's `ih` (scaffolding, docs/SCAFFOLDING.md: the constructor
-    /// `acpipci` embeds in its own MSI handle; N7.11).
-    pub(crate) fn new(ih: IntrHandle) -> Self {
+    /// the PCI edge embeds in its cookie, `machine::intr::NativeIntrHandle`; N7.11).
+    pub fn new(ih: IntrHandle) -> Self {
         NativeIntrHandle {
             mih: MachineIntrHandle {
                 ih_ic: ptr::null(),
@@ -238,35 +232,16 @@ impl NativeIntrHandle {
     }
 }
 
-/// What a handle names: a legacy controller and its `void *`, or the kernel's handle.
-enum Handle {
-    /// `ih_ic`, `ih_ih`.
-    Legacy(&'static InterruptController, *mut c_void),
-    /// A native controller's.
-    Native(IntrHandle),
-}
-
-/// What `cookie` names.
-fn handle(cookie: NonNull<MachineIntrHandle>) -> Handle {
-    // SAFETY: an established handle (one `arm_intr_establish_fdt*` or `new_handle` made, or
-    // one `pciecam` made by hand around its static; LZ's contract for every caller) is a live
-    // `MachineIntrHandle` until its disestablish frees it.
-    let mih = unsafe { cookie.as_ref() };
-    if mih.ih_ic.is_null() {
-        // SAFETY: only `NativeIntrHandle::new` makes a null `ih_ic`, as the first member of a
-        // `#[repr(C)]` `NativeIntrHandle`; one reaches here as the block `new_handle`
-        // allocated whole, or as the first member of a `#[repr(C)]` block that embeds it first
-        // (`acpipci`'s MSI handle, through `native_intr_handle`, whose caller guarantees it),
-        // and `cookie` is that block's own pointer, so the bytes at it are a
-        // `NativeIntrHandle`; it lives as long as the `MachineIntrHandle` above.
-        let native = unsafe { cookie.cast::<NativeIntrHandle>().as_ref() };
-        Handle::Native(native.ih)
-    } else {
-        // SAFETY: a non-null `ih_ic` names a `struct interrupt_controller` that is never
-        // freed: only `pciecam` makes such a handle, by hand, around its static `PCIECAM_IC`
-        // (the handles `arm_intr_establish_fdt*` and `new_handle` make have a null `ih_ic`).
-        Handle::Legacy(unsafe { &*mih.ih_ic }, mih.ih_ih)
-    }
+/// The kernel's handle `cookie` names.
+fn handle(cookie: NonNull<MachineIntrHandle>) -> IntrHandle {
+    // SAFETY: every handle a driver holds is a `NativeIntrHandle`, the block `new_handle`
+    // allocated whole, or a `#[repr(C)]` block whose first member is one (the PCI edge's
+    // cookie, `dev/pci/pci_native.rs`'s `PciCookie`): those are the only makers since N7.5d
+    // (LZ's hand-made pair around a driver's own controller went with bsd's pciecam), and
+    // `cookie` is that block's own pointer, live until its disestablish frees it (LZ's
+    // contract for every caller), so the bytes at it are a `NativeIntrHandle`, read here
+    // through a shared reference only.
+    unsafe { cookie.cast::<NativeIntrHandle>().as_ref() }.ih
 }
 
 /// `malloc(sizeof(v), M_DEVBUF, M_WAITOK)` holding `v`.
@@ -284,23 +259,6 @@ fn alloc<T>(v: T) -> Option<NonNull<T>> {
 /// handle it made by hand (`malloc`, then `ih_ic` and `ih_ih` filled; scaffolding, N7.11).
 pub(crate) fn new_handle(ih: IntrHandle) -> Option<NonNull<MachineIntrHandle>> {
     alloc(NativeIntrHandle::new(ih)).map(NonNull::cast)
-}
-
-/// The kernel's handle behind `cookie` when it is a native one (`ih_ic` null), `None` for
-/// LZ's pair: how `acpipci_intr_disestablish` tells its own MSI handle (which embeds a
-/// [`NativeIntrHandle`] first) from an INTx one, by the controller's `has_msi` where the C
-/// reads `ih_ic->ic_establish_msi` (scaffolding, N7.11).
-///
-/// # Safety
-///
-/// `cookie` must be a live handle: one `arm_intr_establish_fdt*` or [`new_handle`] made, a
-/// `MachineIntrHandle` a driver made by hand, or a
-/// `#[repr(C)]` block whose first member is a [`NativeIntrHandle`].
-pub(crate) unsafe fn native_intr_handle(cookie: NonNull<MachineIntrHandle>) -> Option<IntrHandle> {
-    match handle(cookie) {
-        Handle::Native(ih) => Some(ih),
-        Handle::Legacy(..) => None,
-    }
 }
 
 /// `arm_intr_establish_fdt`: the first interrupt of `node`.
@@ -438,84 +396,36 @@ pub fn arm_intr_establish_fdt_msi_cpu(
 ///
 /// # Safety
 ///
-/// `cookie` must come from `arm_intr_establish_fdt*` (or be a `MachineIntrHandle` a driver
-/// made by hand, with `M_DEVBUF`) and not be used afterwards.
+/// `cookie` must come from `arm_intr_establish_fdt*` or [`new_handle`] (a block of
+/// `M_DEVBUF` holding a [`NativeIntrHandle`] alone) and not be used afterwards.
 pub unsafe fn arm_intr_disestablish_fdt(cookie: NonNull<MachineIntrHandle>) {
-    match handle(cookie) {
-        Handle::Legacy(ic, ih) => {
-            if let Some(dis) = ic.ic_disestablish {
-                dis(ih);
-            }
-            free(cookie.cast(), M_DEVBUF, size_of::<MachineIntrHandle>());
-        }
-        Handle::Native(ih) => {
-            core_intr::arm_intr_disestablish_fdt(ih);
-            free(cookie.cast(), M_DEVBUF, size_of::<NativeIntrHandle>());
-        }
-    }
+    core_intr::arm_intr_disestablish_fdt(handle(cookie));
+    free(cookie.cast(), M_DEVBUF, size_of::<NativeIntrHandle>());
 }
 
 /// `arm_intr_enable`.
 pub fn arm_intr_enable(cookie: NonNull<MachineIntrHandle>) {
-    match handle(cookie) {
-        Handle::Legacy(ic, ih) => {
-            kassert!(ic.ic_enable.is_some());
-            if let Some(enable) = ic.ic_enable {
-                enable(ih);
-            }
-        }
-        Handle::Native(ih) => core_intr::arm_intr_enable(ih),
-    }
+    core_intr::arm_intr_enable(handle(cookie));
 }
 
 /// `arm_intr_disable`.
 pub fn arm_intr_disable(cookie: NonNull<MachineIntrHandle>) {
-    match handle(cookie) {
-        Handle::Legacy(ic, ih) => {
-            kassert!(ic.ic_disable.is_some());
-            if let Some(disable) = ic.ic_disable {
-                disable(ih);
-            }
-        }
-        Handle::Native(ih) => core_intr::arm_intr_disable(ih),
-    }
+    core_intr::arm_intr_disable(handle(cookie));
 }
 
 /// `arm_intr_route`.
 pub fn arm_intr_route(cookie: NonNull<MachineIntrHandle>, enable: bool, ci: &CpuInfo) {
-    match handle(cookie) {
-        Handle::Legacy(ic, ih) => {
-            if let Some(route) = ic.ic_route {
-                route(ih, enable, ci);
-            }
-        }
-        Handle::Native(ih) => core_intr::arm_intr_route(ih, enable, cpu_number_of(ci)),
-    }
+    core_intr::arm_intr_route(handle(cookie), enable, cpu_number_of(ci));
 }
 
 /// `intr_barrier`: waits until no CPU runs the handler.
 pub fn intr_barrier(cookie: NonNull<MachineIntrHandle>) {
-    match handle(cookie) {
-        Handle::Legacy(ic, ih) => {
-            kassert!(ic.ic_barrier.is_some());
-            if let Some(barrier) = ic.ic_barrier {
-                barrier(ih);
-            }
-        }
-        Handle::Native(ih) => core_intr::intr_barrier::<BsdProcGlue>(ih),
-    }
+    core_intr::intr_barrier::<BsdProcGlue>(handle(cookie));
 }
 
 /// `intr_set_wakeup`.
 pub fn intr_set_wakeup(cookie: NonNull<MachineIntrHandle>) {
-    match handle(cookie) {
-        Handle::Legacy(ic, ih) => {
-            if let Some(set_wakeup) = ic.ic_set_wakeup {
-                set_wakeup(ih);
-            }
-        }
-        Handle::Native(ih) => core_intr::intr_set_wakeup(ih),
-    }
+    core_intr::intr_set_wakeup(handle(cookie));
 }
 
 // IPI implementation (MULTIPROCESSOR)

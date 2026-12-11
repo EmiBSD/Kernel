@@ -1848,8 +1848,8 @@ notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONC
 rust = "sys/bsd/arch/arm64/arm64/intr.rs"
 lz = ["sys/arch/arm64/arm64/intr.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs"]
-notes = "N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/bsd/dev/pci/pci_native.rs"]
+notes = "N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/locore.rs"
@@ -2010,11 +2010,6 @@ lz = ["sys/arch/arm64/dev/acpipci.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/arm64/intr.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/pci/pcivar.rs"]
 notes = "N7.5d (U88): an MCFG window is the kernel's PciChipset (impl PciChipset for AcpipciMcfg, the C's table of functions and its two cookies; acpipci_dummy_chipset a static window without one), the C's functions kept under their names with the window for the cookie; the bridge's windows (AcpipciHost: the translation lists in _CRS order, walked last first, acpi0's memory space and DMA tag) kept by the window for translate (acpipci_bs_map/acpipci_bs_mmap's lookup) and the probe hook, which offers each function its legacy tags (pci_legacy_offer); the bus is the kernel's pci(4) (config_found_typed of a PciBusArgs, the kernel's extents); MSI through IcReg::establish_msi and the kernel's DmaMap::load_raw doorbell, INTx through acpi_intr_establish_cpu, the cookie a PciEstablished; AcpipciIntrHandle, the bus spaces and the softc's extents and lists gone; N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/dev/pci_machdep.rs"
-lz = ["sys/arch/arm64/dev/pci_machdep.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/dev/smmu.rs"
@@ -2190,11 +2185,6 @@ crate = "hal"
 lz = ["sys/arch/arm64/include/pcb.rs"]
 status = "redesigned"
 notes = "U28 (2026-11-28): db_link, db_idepth and db_fault, hal's per-thread state of ddb's recoverable call (hal::cpu::trap::DbCallToken), after the C's members; not copied by a fork"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/include/pci_machdep.rs"
-lz = ["sys/arch/arm64/include/pci_machdep.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/proc.rs"
@@ -3342,11 +3332,6 @@ lz = ["sys/dev/fdt/ipmi_fdt.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/fdt/pciecam.rs"
-lz = ["sys/dev/fdt/pciecam.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/fdt/plgpio.rs"
 lz = ["sys/dev/fdt/plgpio.rs"]
 status = "inherited"
@@ -4228,13 +4213,6 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/pci/pci.rs"
-lz = ["sys/dev/pci/pci.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
-notes = "M7b: struct msix_vector, struct pci_dev (repr(C) of Cells, malloc'd, PciDevList adapter), NMAPREG, pci_ca/pci_cd (CD_COCOVM), pci_ndomains, pci_vga_pci (AtomicPtr), pci_vga_tag (StaticCell<Option>), pci_dopm, pcimatch, pciattach, pcidetach, pciactivate, pci_suspend, pci_powerdown, pci_resume, pciprint, pcisubmatch, pci_probe_device, pci_detach_devices, pci_get_capability/pci_get_ht_capability/pci_get_ext_capability (Option<(offset, value)>), pci_requester_id, pci_find_device, pci_get_powerstate, pci_set_powerstate, pci_enumerate_bus, pci_reserve_resources (sizes BARs and the ROM; reserves nothing: the extents are always NULL; the bridge-window half reduced to a comment), pci_vpd_read (slice), pci_matchbyid, pci_disable_legacy_vga, pci_disable_vga/pci_enable_vga/pci_route_vga/pci_unroute_vga, pci_primary_vga, the __HAVE_PCI_MSIX table functions and pci_intr_msix_count; not ported: USER_PCICONF's pciopen/pciclose/pciioctl and pci_vga_proc (sys/pciio.h, cdevsw); a failed M_WAITOK malloc panics; host tests (capability walk, power states, enumeration with multifunction headers and quirks, swizzling); M16b: pciattach takes the bus extents and reserves its bus number, pci_reserve_resources is complete (BARs, ROM, bridge windows, bus range; sparc64 T5 exception not compiled)"
-
-[[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci.rs", "sys/arch/arm64/dev/pci_machdep.rs"]
@@ -4275,12 +4253,6 @@ reason = "the free of the saved MSI-X table is the drop of the record's MArray, 
 lz = "sys/arch/arm64/dev/pci_machdep.rs::pci_msix_table_unmap"
 native = ["pci_suspend_msix", "pci_resume_msix", "sys/kernel/dev/arm64/pci_machdep.rs::pci_msix_enable"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/dev/pci/pci_map.rs"
-lz = ["sys/dev/pci/pci_map.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/extent.rs", "sys/bsd/sys/extent.rs"]
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci_map.rs"
@@ -4526,16 +4498,11 @@ lz = ["sys/dev/pci/piixreg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ppb.rs"
-lz = ["sys/dev/pci/ppb.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/extent.rs", "sys/bsd/sys/extent.rs"]
-
-[[module]]
 rust = "sys/kernel/dev/pci/ppb.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/ppb.rs"]
 status = "redesigned"
+notes = "N7.5d: the image's ppb(4) (ioconf row 53 native)"
 [[module.fn]]
 lz = "sys/dev/pci/ppb.rs::PpbSoftc"
 native = ["Ppb", "PpbState", "PpbId", "PpbSaved"]
@@ -6126,8 +6093,8 @@ kind = "renamed"
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs"]
-notes = "N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's"
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs"]
+notes = "N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's"
 
 [[module]]
 rust = "sys/bsd/kern/subr_log.rs"
@@ -14560,7 +14527,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"

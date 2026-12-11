@@ -34,24 +34,20 @@
 //!
 //! No host device does DMA: its `bus_dma` types carry only the public members and every
 //! operation fails with `EOPNOTSUPP` (the archs' `bus_dma` is exercised by the QEMU boot
-//! self-test). It has no PCI bus either: configuration reads return all ones unless a test
-//! installs a configuration space with `Machine::set_pci_conf`, and no interrupt maps.
+//! self-test). It has no PCI bus either (a test brings its own host bridge, the kernel's
+//! `PciChipset`; N7.5d) and no PCI segment.
 
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
-use std::boxed::Box;
 use std::eprintln;
 use std::io::Write;
-use std::sync::Mutex;
 
-use crate::dev::pci::pcivar::{PciAttachArgs, PcibusAttachArgs, Pcireg};
 use crate::kern::vm_bsd::VM_PSTRAT_BIGFIRST;
 use crate::machine::autoconf::Autoconf;
 use crate::machine::bus::{BusAddr, BusDma, BusSize, BusSpace};
 use crate::machine::copy::UserCopy;
 use crate::machine::db_machdep::{DbMachdep, PrFn};
-use crate::machine::pci_machdep::{PciIntrFn, PciIntrStr, PciMachdep};
 use crate::machine::proc::MachineProc;
 use crate::machine::signal::MachineSignal;
 use crate::machine::tcb::Tcb;
@@ -146,35 +142,42 @@ impl HostBusDmamap {
     }
 }
 
-/// The host's `pci_chipset_tag_t`: there is no chipset state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostPciChipset;
-
-/// The host's `pcitag_t`: the three numbers, as they are.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostPcitag {
-    /// The bus.
-    pub bus: i32,
-    /// The device.
-    pub device: i32,
-    /// The function.
-    pub function: i32,
+/// The host's [`NativeIntrHandle`](crate::machine::intr::NativeIntrHandle): the kernel's
+/// handle alone (the host's `intr_barrier` reads no cookie).
+#[repr(C)]
+pub struct NativeIntrHandle {
+    /// The kernel's handle.
+    ih: kernel::dev::arm64::intr::IntrHandle,
 }
 
-/// The host's `pci_intr_handle_t`: there are no PCI interrupts on the host.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostPciIntrHandle;
+impl NativeIntrHandle {
+    /// The handle for the kernel's `ih`.
+    pub fn new(ih: kernel::dev::arm64::intr::IntrHandle) -> Self {
+        NativeIntrHandle { ih }
+    }
+    /// The kernel's handle.
+    pub fn handle(&self) -> kernel::dev::arm64::intr::IntrHandle {
+        self.ih
+    }
+}
 
-/// A configuration space a host test installs, as its read and write functions: the host
-/// has no PCI bus, so `pci_conf_read` returns all ones (no device) unless a test puts
-/// devices there.
-pub type HostPciConf = (
-    Box<dyn FnMut(HostPcitag, i32) -> u32 + Send>,
-    Box<dyn FnMut(HostPcitag, i32, u32) + Send>,
-);
+/// `pci_lookup_segment`: the host has no PCI segment.
+pub fn pci_lookup_segment(
+    _segment: i32,
+    _bus: i32,
+) -> Option<kernel::dev::pci::pcivar::PciChipsetRef> {
+    None
+}
 
-/// The configuration space a test installed.
-static HOST_PCI_CONF: Mutex<Option<HostPciConf>> = Mutex::new(None);
+/// `pci_mcfg_init`: the host has no ECAM window to keep.
+pub fn pci_mcfg_init(
+    _iot: crate::machine::bus::BusSpaceTag,
+    _addr: BusAddr,
+    _segment: i32,
+    _min_bus: i32,
+    _max_bus: i32,
+) {
+}
 
 /// Where the host pretends kernel virtual space starts (amd64's `VM_MIN_KERNEL_ADDRESS`).
 const HOST_KVA_START: usize = 0xffff_8000_0000_0000;
@@ -846,137 +849,6 @@ impl BusDma for Machine {
     }
 }
 
-impl PciMachdep for Machine {
-    type PciChipsetTag = HostPciChipset;
-    type Pcitag = HostPcitag;
-    type PciIntrHandle = HostPciIntrHandle;
-
-    const PCI_MSI_PER_BRIDGE: bool = false;
-    const PCI_IO_START: u64 = 0;
-    const PCI_IO_END: u64 = 0xffff_ffff;
-    const PCI_MEM_START: u64 = 0;
-    const PCI_MEM_END: u64 = 0xffff_ffff;
-
-    fn pci_attach_hook(_parent: &Device, _self: &Device, _pba: &PcibusAttachArgs) {}
-
-    fn pci_bus_maxdevs(_pc: HostPciChipset, _busno: i32) -> i32 {
-        32
-    }
-
-    fn pci_lookup_segment(_segment: i32, _bus: i32) -> Option<HostPciChipset> {
-        Some(HostPciChipset)
-    }
-
-    fn pci_mcfg_init(
-        _iot: crate::machine::bus::BusSpaceTag,
-        _addr: BusAddr,
-        _segment: i32,
-        _min_bus: i32,
-        _max_bus: i32,
-    ) {
-        // The host double's configuration space is HostPcitag-addressed: no window to keep.
-    }
-
-    fn pci_make_tag(_pc: HostPciChipset, bus: i32, device: i32, function: i32) -> HostPcitag {
-        HostPcitag {
-            bus,
-            device,
-            function,
-        }
-    }
-
-    fn pci_decompose_tag(_pc: HostPciChipset, tag: HostPcitag) -> (i32, i32, i32) {
-        (tag.bus, tag.device, tag.function)
-    }
-
-    fn pcitag_node(_tag: HostPcitag) -> i32 {
-        0
-    }
-
-    fn pci_conf_size(_pc: HostPciChipset, _tag: HostPcitag) -> i32 {
-        0x100
-    }
-
-    fn pci_conf_read(_pc: HostPciChipset, tag: HostPcitag, reg: i32) -> Pcireg {
-        let mut conf = HOST_PCI_CONF.lock().unwrap_or_else(|e| e.into_inner());
-        conf.as_mut()
-            .map_or(0xffff_ffff, |(read, _)| read(tag, reg))
-    }
-
-    fn pci_conf_write(_pc: HostPciChipset, tag: HostPcitag, reg: i32, data: Pcireg) {
-        let mut conf = HOST_PCI_CONF.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, write)) = conf.as_mut() {
-            write(tag, reg, data);
-        }
-    }
-
-    fn pci_probe_device_hook(_pc: HostPciChipset, _pa: &mut PciAttachArgs) -> i32 {
-        0
-    }
-
-    fn pci_dev_postattach(_dev: &Device, _pa: &PciAttachArgs) {}
-
-    fn pci_min_powerstate(_pc: HostPciChipset, _tag: HostPcitag) -> Pcireg {
-        0
-    }
-
-    fn pci_set_powerstate_md(_pc: HostPciChipset, _tag: HostPcitag, _state: i32, _pre: i32) {}
-
-    fn pci_msix_table_map(
-        _pc: HostPciChipset,
-        _tag: HostPcitag,
-        _memt: HostBusSpace,
-    ) -> Result<HostBusSpaceHandle, Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    fn pci_msix_table_unmap(
-        _pc: HostPciChipset,
-        _tag: HostPcitag,
-        _memt: HostBusSpace,
-        _memh: HostBusSpaceHandle,
-    ) {
-    }
-
-    fn pci_intr_enable_msivec(_pa: &PciAttachArgs, _num_vec: i32) -> bool {
-        true
-    }
-
-    fn pci_intr_map_msi(_pa: &PciAttachArgs) -> Option<HostPciIntrHandle> {
-        None
-    }
-
-    fn pci_intr_map_msivec(_pa: &PciAttachArgs, _vec: i32) -> Option<HostPciIntrHandle> {
-        None
-    }
-
-    fn pci_intr_map_msix(_pa: &PciAttachArgs, _vec: i32) -> Option<HostPciIntrHandle> {
-        None
-    }
-
-    fn pci_intr_map(_pa: &PciAttachArgs) -> Option<HostPciIntrHandle> {
-        None
-    }
-
-    fn pci_intr_string(_pc: HostPciChipset, _ih: HostPciIntrHandle) -> PciIntrStr {
-        PciIntrStr::new(format_args!("host"))
-    }
-
-    fn pci_intr_establish_cpu(
-        _pc: HostPciChipset,
-        _ih: HostPciIntrHandle,
-        _level: i32,
-        _ci: Option<&'static HostCpuInfo>,
-        _func: PciIntrFn,
-        _arg: *mut c_void,
-        _what: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        None
-    }
-
-    unsafe fn pci_intr_disestablish(_pc: HostPciChipset, _cookie: NonNull<c_void>) {}
-}
-
 impl DbMachdep for Machine {
     fn db_stack_trace_print(
         _addr: usize,
@@ -1175,13 +1047,6 @@ impl Machine {
     pub unsafe fn set_ioconf(cfdata: &'static [Cfdata], cfroots: &'static [i16]) {
         // SAFETY: the caller's lock excludes every reader.
         unsafe { HOST_IOCONF.write((cfdata, cfroots)) };
-    }
-
-    /// Installs (or, with `None`, removes) the configuration space `pci_conf_read` and
-    /// `pci_conf_write` reach.
-    pub fn set_pci_conf(conf: Option<HostPciConf>) {
-        let mut slot = HOST_PCI_CONF.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = conf;
     }
 }
 
