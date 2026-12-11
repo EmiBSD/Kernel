@@ -405,10 +405,11 @@ mod tests {
             pci_mapreg_info(pc, tag, 0x20, mem64),
             Ok((0x80_fe00_0000, 0x4000, true))
         );
-        // `-1` asks for any memory type, as the C's `(pcireg_t)-1`.
+        // `-1` asks for any memory type, as the C's `(pcireg_t)-1`; the C takes `is64bit`
+        // from the type asked for, not the one found, so only the low dword is read.
         assert_eq!(
             obsd_pci_mem_find(pc, tag, 0x20, u32::MAX),
-            Ok((0x80_fe00_0000, 0x4000, true))
+            Ok((0xfe00_0000, 0x4000, true))
         );
 
         // The BARs and the command register read back as before.

@@ -1817,7 +1817,12 @@ mod tests {
         let pc = fake.leak();
         let f = (0, 2, 0);
         // MSI last in the list: no MSI-X table to map.
-        set(pc, f, 0x50, PCI_MSI_MC_C64 | PCI_CAP_MSI as u32);
+        set(
+            pc,
+            f,
+            0x50,
+            PCI_MSI_MC_MSIE | PCI_MSI_MC_C64 | PCI_CAP_MSI as u32,
+        );
         set(pc, f, 0x4, PCI_STATUS_CAPLIST_SUPPORT | 0x7);
         set(pc, f, PCI_BHLC_REG, 0x0000_4010);
         set(pc, f, PCI_INTERRUPT_REG, 0x0000_012b);
@@ -1834,7 +1839,8 @@ mod tests {
             set(pc, f, r, 0);
         }
         set(pc, f, 0x4, 0xffff_0000 | PCI_STATUS_CAPLIST_SUPPORT);
-        set(pc, f, 0x50, PCI_CAP_MSI as u32);
+        // The enable bit lost; C64 is read-only, and resume reads it to pick the layout.
+        set(pc, f, 0x50, PCI_MSI_MC_C64 | PCI_CAP_MSI as u32);
         pci_resume(sc);
 
         assert_eq!(pc.reg(0, 2, 0, 0x10), Some(0xfebd_1000));
@@ -1846,7 +1852,7 @@ mod tests {
         assert_eq!(pc.reg(0, 2, 0, 0x5c), Some(0x41));
         assert_eq!(
             pc.reg(0, 2, 0, 0x50),
-            Some(PCI_MSI_MC_C64 | PCI_CAP_MSI as u32)
+            Some(PCI_MSI_MC_MSIE | PCI_MSI_MC_C64 | PCI_CAP_MSI as u32)
         );
 
         // Detach frees the records.
