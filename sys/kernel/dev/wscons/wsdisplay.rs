@@ -165,8 +165,8 @@
 //! the USL `VT_*` ioctls (`wsdisplay_compat_usl`); the `wsmoused(8)` selection code
 //! (`WSDISPLAYIO_WSMOUSED`) copies and pastes text with the mouse.
 //!
-//! Uncalled until the image flips to the kernel's wscons (N7.9b5): `bsd`'s copy is the one
-//! that runs until then (U59).
+//! The image runs it since the flip (N7.9b5, U59); its display drivers (simplefb and
+//! viogpu over rasops) are the kernel's since N7.9ac4 and attach to it natively.
 //!
 //! ## Deviations
 //! - The kernel configuration is GENERIC's: `wsmux` and `wskbd` are configured, so are
@@ -502,8 +502,8 @@ impl WsSwitchCb {
         (self.f)(self.unit, error, waitok)
     }
 
-    /// Host tests: the callback of display `unit`'s step `f`, as a switch makes one (the
-    /// legacy displays' tests in `bsd` hold one across a driver's asynchronous switch).
+    /// Host tests: the callback of display `unit`'s step `f`, as a switch makes one (rasops's
+    /// tests hold one across a driver's asynchronous switch).
     #[cfg(any(test, feature = "doubles"))]
     pub fn test_new(unit: i32, f: fn(i32, Result<(), Errno>, bool) -> Result<(), Errno>) -> Self {
         Self { unit, f }
@@ -1220,12 +1220,12 @@ fn strlcpy_into(dst: &mut [u8], src: &[u8]) {
 }
 
 /// `*(T *)data`: the ioctl's argument, `EINVAL` for a request too short.
-fn arg<T: AbiPod>(data: &[u8]) -> Result<T, Errno> {
+pub fn ioctl_arg<T: AbiPod>(data: &[u8]) -> Result<T, Errno> {
     hal::mem::pod::at(data, 0).ok_or(Errno::EINVAL)
 }
 
 /// `*(T *)data = v`: the ioctl's answer, `EINVAL` for a request too short.
-fn ret<T: AbiPod>(data: &mut [u8], v: &T) -> Result<(), Errno> {
+pub fn ioctl_ret<T: AbiPod>(data: &mut [u8], v: &T) -> Result<(), Errno> {
     if hal::mem::pod::put(data, 0, v) {
         Ok(())
     } else {
@@ -2253,9 +2253,9 @@ fn wsdisplay_param_sc<G: ProcGlue>(
     dp: &mut WsdisplayParam,
 ) -> Result<(), Errno> {
     let mut buf = [0u8; size_of::<WsdisplayParam>()];
-    ret(&mut buf, dp)?;
+    ioctl_ret(&mut buf, dp)?;
     let r = wsdisplay_driver_ioctl(sc, cmd, &mut buf, 0);
-    *dp = arg(&buf)?;
+    *dp = ioctl_arg(&buf)?;
     if r? { Ok(()) } else { Err(Errno::ERESTART) }
 }
 
@@ -2277,7 +2277,7 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
                 return Err(Errno::EACCES);
             }
             scr.rawkbd
-                .store(arg::<i32>(data)? == WSKBD_RAW, Ordering::Relaxed);
+                .store(ioctl_arg::<i32>(data)? == WSKBD_RAW, Ordering::Relaxed);
             return wsdisplay_update_rawkbd(sc, Some(scr));
         }
         WSKBDIO_GETMODE => {
@@ -2286,7 +2286,7 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
             } else {
                 WSKBD_TRANSLATED
             };
-            ret(data, &mode)?;
+            ioctl_ret(data, &mode)?;
             return Ok(true);
         }
         _ => {}
@@ -2321,12 +2321,12 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
             } else {
                 WSDISPLAYIO_MODE_EMUL
             };
-            ret(data, &mode)?;
+            ioctl_ret(data, &mode)?;
             return Ok(true);
         }
 
         WSDISPLAYIO_SMODE => {
-            let d = arg::<u32>(data)?;
+            let d = ioctl_arg::<u32>(data)?;
             if d != WSDISPLAYIO_MODE_EMUL
                 && d != WSDISPLAYIO_MODE_MAPPED
                 && d != WSDISPLAYIO_MODE_DUMBFB
@@ -2360,10 +2360,10 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
             if !sc.ops().has_load_font() {
                 return Err(Errno::EINVAL);
             }
-            let mut d = arg::<WsdisplayFont>(data)?;
+            let mut d = ioctl_arg::<WsdisplayFont>(data)?;
             d.data = 0;
             let r = sc.ops().load_font(Some(scr.dconf().ops), &mut d, None);
-            ret(data, &d)?;
+            ioctl_ret(data, &d)?;
             r?;
             scr.reset(WsemulResetops::WSEMUL_SYNCFONT);
             return Ok(true);
@@ -2371,11 +2371,11 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
 
         WSDISPLAYIO_GVIDEO => {
             let on = u32::from(!sc.burnman.load(Ordering::Relaxed));
-            ret(data, &on)?;
+            ioctl_ret(data, &on)?;
         }
 
         WSDISPLAYIO_SVIDEO => {
-            let v = arg::<u32>(data)?;
+            let v = ioctl_arg::<u32>(data)?;
             if v != WSDISPLAYIO_VIDEO_OFF && v != WSDISPLAYIO_VIDEO_ON {
                 return Err(Errno::EINVAL);
             }
@@ -2396,12 +2396,12 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
                 off: sc.burnoutintvl.load(Ordering::Relaxed) as u32,
                 flags: sc.burnflags.load(Ordering::Relaxed),
             };
-            ret(data, &d)?;
+            ioctl_ret(data, &d)?;
             return Ok(true);
         }
 
         WSDISPLAYIO_SBURNER => {
-            let d = arg::<WsdisplayBurner>(data)?;
+            let d = ioctl_arg::<WsdisplayBurner>(data)?;
             if d.flags
                 & !(WSDISPLAY_BURN_VBLANK
                     | WSDISPLAY_BURN_KBD
@@ -2448,20 +2448,20 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
         }
 
         WSDISPLAYIO_GETSCREEN => {
-            let mut sd = arg::<WsdisplayAddscreendata>(data)?;
+            let mut sd = ioctl_arg::<WsdisplayAddscreendata>(data)?;
             let r = wsdisplay_getscreen(sc, &mut sd);
-            ret(data, &sd)?;
+            ioctl_ret(data, &sd)?;
             r?;
             return Ok(true);
         }
 
         WSDISPLAYIO_SETSCREEN => {
-            wsdisplay_switch(sc, arg::<i32>(data)?, true)?;
+            wsdisplay_switch(sc, ioctl_arg::<i32>(data)?, true)?;
             return Ok(true);
         }
 
         WSDISPLAYIO_GETSCREENTYPE => {
-            let mut d = arg::<WsdisplayScreentype>(data)?;
+            let mut d = ioctl_arg::<WsdisplayScreentype>(data)?;
             let scrdata = sc.scrdata();
             let Some(t) = usize::try_from(d.idx).ok().and_then(|i| scrdata.get(i)) else {
                 return Err(Errno::EINVAL);
@@ -2473,17 +2473,17 @@ pub fn wsdisplay_internal_ioctl<G: ProcGlue>(
             d.nrows = t.nrows;
             d.fontwidth = t.fontwidth;
             d.fontheight = t.fontheight;
-            ret(data, &d)?;
+            ioctl_ret(data, &d)?;
             return Ok(true);
         }
 
         WSDISPLAYIO_GETEMULTYPE => {
-            let mut d = arg::<WsdisplayEmultype>(data)?;
+            let mut d = ioctl_arg::<WsdisplayEmultype>(data)?;
             let Some(name) = wsemul_getname(d.idx) else {
                 return Err(Errno::EINVAL);
             };
             strlcpy_into(&mut d.name[..WSEMUL_NAME_SIZE], name);
-            ret(data, &d)?;
+            ioctl_ret(data, &d)?;
             return Ok(true);
         }
 
@@ -2505,7 +2505,7 @@ fn wsdisplay_driver_ioctl<G: ProcGlue>(
     let r = sc.ops().ioctl(cmd, data, flag);
     // Do not report parameters with empty ranges to userland.
     if r == Ok(true) && cmd == WSDISPLAYIO_GETPARAM {
-        let dp = arg::<WsdisplayParam>(data)?;
+        let dp = ioctl_arg::<WsdisplayParam>(data)?;
         match dp.param {
             WSDISPLAYIO_PARAM_BACKLIGHT
             | WSDISPLAYIO_PARAM_BRIGHTNESS
@@ -2534,28 +2534,28 @@ fn wsdisplay_cfg_ioctl<G: ProcGlue>(
         WSDISPLAYIO_WSMOUSED => wsmoused(sc, data, flag, p),
 
         WSDISPLAYIO_ADDSCREEN => {
-            let d = arg::<WsdisplayAddscreendata>(data)?;
+            let d = ioctl_arg::<WsdisplayAddscreendata>(data)?;
             wsdisplay_addscreen(sc, d.idx, Some(&d.screentype), Some(&d.emul))?;
             wsdisplay_addscreen_print(sc, d.idx, 0);
             Ok(())
         }
 
         WSDISPLAYIO_DELSCREEN => {
-            let d = arg::<WsdisplayDelscreendata>(data)?;
+            let d = ioctl_arg::<WsdisplayDelscreendata>(data)?;
             wsdisplay_delscreen(sc, d.idx, d.flags)
         }
 
         WSDISPLAYIO_GETSCREEN => {
-            let mut sd = arg::<WsdisplayAddscreendata>(data)?;
+            let mut sd = ioctl_arg::<WsdisplayAddscreendata>(data)?;
             let r = wsdisplay_getscreen(sc, &mut sd);
-            ret(data, &sd)?;
+            ioctl_ret(data, &sd)?;
             r
         }
 
-        WSDISPLAYIO_SETSCREEN => wsdisplay_switch(sc, arg::<i32>(data)?, true),
+        WSDISPLAYIO_SETSCREEN => wsdisplay_switch(sc, ioctl_arg::<i32>(data)?, true),
 
         WSDISPLAYIO_LDFONT => {
-            let mut d = arg::<WsdisplayFont>(data)?;
+            let mut d = ioctl_arg::<WsdisplayFont>(data)?;
             if !sc.ops().has_load_font() {
                 return Err(Errno::EINVAL);
             }
@@ -2593,7 +2593,7 @@ fn wsdisplay_cfg_ioctl<G: ProcGlue>(
             };
             UserPtr::<u8>::new(d.data).copyin_slice(&mut buf)?;
             let r = sc.ops().load_font(None, &mut d, Some(buf));
-            ret(data, &d)?;
+            ioctl_ret(data, &d)?;
             r
         }
 
@@ -2601,19 +2601,19 @@ fn wsdisplay_cfg_ioctl<G: ProcGlue>(
             if !sc.ops().has_list_font() {
                 return Err(Errno::EINVAL);
             }
-            let mut d = arg::<WsdisplayFont>(data)?;
+            let mut d = ioctl_arg::<WsdisplayFont>(data)?;
             let r = sc.ops().list_font(&mut d);
-            ret(data, &d)?;
+            ioctl_ret(data, &d)?;
             r
         }
 
         // WSDISPLAYIO_DELFONT: EINVAL, the default's answer.
         WSMUXIO_ADD_DEVICE | WSMUXIO_INJECTEVENT | WSMUXIO_REMOVE_DEVICE | WSMUXIO_LIST_DEVICES => {
             if cmd == WSMUXIO_ADD_DEVICE {
-                let mut d = arg::<WsmuxDevice>(data)?;
+                let mut d = ioctl_arg::<WsmuxDevice>(data)?;
                 if d.idx == -1 && d.type_ == WSMUX_KBD {
                     d.idx = wskbd_pickfree::<G>();
-                    ret(data, &d)?;
+                    ioctl_ret(data, &d)?;
                 }
             }
             let inp = sc.input().ok_or(Errno::ENXIO)?;
@@ -3620,6 +3620,19 @@ pub fn ws_set_param() -> Option<WsParamFn> {
     WS_SET_PARAM.get().copied()
 }
 
+/// A display driver's `WSDISPLAYIO_GETPARAM` or `SETPARAM`: `ws_get_param` or
+/// `ws_set_param` (`f`) on the request's `struct wsdisplay_param`; not the driver's
+/// (`Ok(false)`, the C's -1) without a hook.
+pub fn ws_param_ioctl(f: Option<WsParamFn>, data: &mut [u8]) -> Result<bool, Errno> {
+    let Some(f) = f else {
+        return Ok(false);
+    };
+    let mut dp: WsdisplayParam = ioctl_arg(data)?;
+    let r = f(&mut dp);
+    ioctl_ret(data, &dp)?;
+    r.map(|()| true)
+}
+
 /// `wsdisplay_get_param` and `wsdisplay_set_param` (`cmd`): the parameter of display
 /// `sc`, or of the first display that has it, then of the firmware's hook.
 fn wsdisplay_getset_param<G: ProcGlue>(
@@ -3759,7 +3772,7 @@ fn wsmoused<G: ProcGlue>(
     _flag: i32,
     p: Option<&Thread<G>>,
 ) -> Result<(), Errno> {
-    let mouse_event = arg::<WsconsEvent>(data)?;
+    let mouse_event = ioctl_arg::<WsconsEvent>(data)?;
 
     if is_motion_event(mouse_event.type_) {
         if let Some(focus) = sc.focus()
@@ -5133,6 +5146,46 @@ pub(crate) mod tests {
         assert!(sc.scr(5).is_none());
     }
 
+    /// A display driver's `WSDISPLAYIO_GETPARAM`/`SETPARAM` through [`ws_param_ioctl`]: not
+    /// the driver's without a hook (the C's -1), the hook's answer written back over the
+    /// request (also on its error, as the C's hook writes through the pointer), `EINVAL` for
+    /// a request too short.
+    #[test]
+    fn driver_param_ioctl() {
+        fn bright(dp: &mut WsdisplayParam) -> Result<(), Errno> {
+            if dp.param != 1 {
+                dp.curval = -1;
+                return Err(Errno::ENOTTY);
+            }
+            dp.curval = 42;
+            Ok(())
+        }
+        let mut data = [0u8; size_of::<WsdisplayParam>()];
+        let q = WsdisplayParam {
+            param: 1,
+            ..Default::default()
+        };
+        assert_eq!(ioctl_ret(&mut data, &q), Ok(()));
+        assert_eq!(ws_param_ioctl(None, &mut data), Ok(false));
+        assert_eq!(ioctl_arg::<WsdisplayParam>(&data), Ok(q));
+
+        assert_eq!(ws_param_ioctl(Some(bright), &mut data), Ok(true));
+        assert_eq!(ioctl_arg::<WsdisplayParam>(&data).map(|d| d.curval), Ok(42));
+
+        let q = WsdisplayParam {
+            param: 2,
+            ..Default::default()
+        };
+        assert_eq!(ioctl_ret(&mut data, &q), Ok(()));
+        assert_eq!(ws_param_ioctl(Some(bright), &mut data), Err(Errno::ENOTTY));
+        assert_eq!(ioctl_arg::<WsdisplayParam>(&data).map(|d| d.curval), Ok(-1));
+
+        assert_eq!(
+            ws_param_ioctl(Some(bright), &mut [0u8; 3]),
+            Err(Errno::EINVAL)
+        );
+    }
+
     #[test]
     fn display_ioctls() {
         let f = Fixture::new(3, 1);
@@ -5143,10 +5196,10 @@ pub(crate) mod tests {
             wsdisplay_internal_ioctl(sc, &scr, WSDISPLAYIO_GMODE, &mut mode, 0, None),
             Ok(true)
         );
-        assert_eq!(arg::<u32>(&mode), Ok(WSDISPLAYIO_MODE_EMUL));
+        assert_eq!(ioctl_arg::<u32>(&mode), Ok(WSDISPLAYIO_MODE_EMUL));
         scr.flags_set(SCR_GRAPHICS | SCR_DUMBFB);
         let _ = wsdisplay_internal_ioctl(sc, &scr, WSDISPLAYIO_GMODE, &mut mode, 0, None);
-        assert_eq!(arg::<u32>(&mode), Ok(WSDISPLAYIO_MODE_DUMBFB));
+        assert_eq!(ioctl_arg::<u32>(&mode), Ok(WSDISPLAYIO_MODE_DUMBFB));
 
         // Setting the mode needs the descriptor open for writing.
         assert_eq!(
@@ -5159,7 +5212,7 @@ pub(crate) mod tests {
             wsdisplay_internal_ioctl(sc, &scr, WSDISPLAYIO_GETSCREENTYPE, &mut st, 0, None),
             Ok(true)
         );
-        let st: WsdisplayScreentype = arg(&st).unwrap();
+        let st: WsdisplayScreentype = ioctl_arg(&st).unwrap();
         assert_eq!((st.nidx, st.ncols, st.nrows), (2, COLS as i32, ROWS as i32));
         assert_eq!(cstr(&st.name), "fake");
 
@@ -5168,7 +5221,7 @@ pub(crate) mod tests {
             idx: 100,
             ..Default::default()
         };
-        assert_eq!(ret(&mut et, &d), Ok(()));
+        assert_eq!(ioctl_ret(&mut et, &d), Ok(()));
         assert_eq!(
             wsdisplay_internal_ioctl(sc, &scr, WSDISPLAYIO_GETEMULTYPE, &mut et, 0, None),
             Err(Errno::EINVAL)
@@ -5384,7 +5437,7 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let mut data = [0u8; size_of::<WsdisplayFont>()];
-            ret(&mut data, &d).unwrap();
+            ioctl_ret(&mut data, &d).unwrap();
             wsdisplay_cfg_ioctl(&f.sc, WSDISPLAYIO_LDFONT, &mut data, 0, None)
         };
 

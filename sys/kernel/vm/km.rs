@@ -433,9 +433,10 @@ use hal::sync::rwlock::{Witness, WriteWitness};
 use hal::sync::sleep::{INFSLP, PVM, tsleep_nsec, wakeup};
 use hal::user::ForeignWindow;
 use hal::vm::param::round_page;
-use hal::vm::pmap::{
-    HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOCACHE, PMAP_NOMMU, PMAP_WIRED, Pmap, PmapRef,
-};
+/// `PMAP_NOCACHE`, the physical-address flag of an uncached mapping: what a display's `mmap`
+/// returns with its frame buffer's pages (simplefb), which the device pager enters.
+pub use hal::vm::pmap::PMAP_NOCACHE;
+use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, Pmap, PmapRef};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
@@ -1813,10 +1814,11 @@ pub fn tlb_window(
 /// mapping too, the C's `pmap_bootstrap_bs_map`): the whole pages that hold
 /// `[pa, pa + size)` entered as device memory of type `cache` at kernel virtual space of the
 /// token's own, and the block as a value. The space is the next of the device window
-/// (`KernelMapper::device_va`, LZ's `vmmap`), or when the window has no room
-/// `km_alloc(kv_any, kp_none, kd_nowait)`, the C's for every mapping: `ENOMEM` when there is
-/// none, and when the window is full before `kernel_map` exists (from `pmap_bootstrap` to
-/// `uvm_km_init`, where the early console maps). `EINVAL` when
+/// (`KernelMapper::device_va`, LZ's `vmmap`; past it, until uvm takes the kernel's virtual
+/// range, space stolen from `virtual_avail` as the C's `pmap_bootstrap_bs_map` steals it for
+/// the early console, so a frame buffer larger than the window maps), or when that has no
+/// room `km_alloc(kv_any, kp_none, kd_nowait)`, the C's for every mapping: `ENOMEM` when there
+/// is none, and when nothing serves before `kernel_map` exists. `EINVAL` when
 /// the range wraps or is shorter than `R::SIZE` (refused before any space is taken), or when
 /// `hal` refuses the block (a typed one not aligned for a `u64`), the `km_alloc` space then
 /// given back. `pmap_update` is nothing on both machines (the module's redesign), so it is
@@ -1840,7 +1842,7 @@ pub fn map_device<R: RegBlock>(pa: Paddr, size: usize, cache: DevCache) -> Resul
     let (va, window) = match mapper.device_va(len) {
         Some(va) => (va, true),
         // Before `kernel_map` exists (the early console, mapped from `pmap_bootstrap` on)
-        // only the window serves: `km_alloc` has no map to take the space from.
+        // only the window and the steal serve: `km_alloc` has no map to take the space from.
         None if map_of(KvMap::Kernel).is_none() => return Err(Errno::ENOMEM),
         None => (
             km_alloc(len, &KV_ANY, &KP_NONE, &KD_NOWAIT).ok_or(Errno::ENOMEM)?,
@@ -1867,6 +1869,14 @@ pub fn unmap_device<R: RegBlock>(m: Mmio<R>) {
     if !mapper.in_device_window(va) {
         km_free(va, len, &KV_ANY, &KP_NONE);
     }
+}
+
+/// Whether `va` is device space that no allocator owns (the window, or what was stolen after
+/// it before uvm took the range: `KernelMapper::in_device_window`), so an unmap gives it
+/// nothing back.
+#[cfg(target_arch = "aarch64")]
+pub fn in_device_window(va: Vaddr) -> bool {
+    token().in_device_window(va)
 }
 
 /// The DMA memory of a bus with no IOMMU, whose bus address is the physical address

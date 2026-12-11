@@ -61,9 +61,9 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
+use kernel::dev::fdt::simplefb::simplefb_burn;
 use kernel::dev::sensors::{sensor_attach, sensor_task_register, sensordev_install};
 
-use crate::dev::fdt::simplefb::SIMPLEFB_BURN_HOOK;
 use crate::dev::ofw::fdt::{
     OF_child, OF_getprop, OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible,
     OF_peer,
@@ -324,10 +324,8 @@ pub fn gpiokeys_update_key(arg: *mut c_void) {
 
         match lid_action() {
             0 => {
-                // SAFETY: the hook is set while cold, if ever, and only read afterwards.
-                if let Some(hook) = unsafe { SIMPLEFB_BURN_HOOK.read() } {
-                    hook(u32::from(val == 0));
-                }
+                // simplefb_burn_hook, when a backlight driver set it.
+                simplefb_burn(u32::from(val == 0));
             }
             1 => {
                 // SUSPEND

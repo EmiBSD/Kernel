@@ -168,7 +168,6 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::autoconf::BOOTMAC;
-use crate::arch::arm64::arm64::bus_space::ARM64_BS_TAG;
 use crate::arch::arm64::arm64::fpu::fpu_drop;
 use crate::arch::arm64::arm64::locore0::DIRECT_BASE;
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
@@ -189,7 +188,6 @@ use crate::arch::arm64::include::pte::{
 use crate::arch::arm64::include::reg::Fpreg;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
-use crate::dev::fdt::simplefb::simplefb_init_cons;
 use crate::dev::ic::pluart::pluart_init_cons;
 use crate::dev::ofw::fdt::fdt_node_property_int;
 use crate::dev::ofw::fdt::{
@@ -225,6 +223,7 @@ use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::{BootstrapParams, KernelImage};
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::arm64::cpu;
+use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::fdt_take_property;
 use kernel::vm::km::{KvMap, install_submap};
 use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
@@ -1243,8 +1242,29 @@ pub fn consinit() {
     // virt does not have (deferred drivers).
     let _ = pluart_init_cons();
     // The frame buffer is the console only when /chosen's stdout-path names it; QEMU's
-    // names the PL011, so this returns at once and the display attaches as a plain one.
-    simplefb_init_cons(&ARM64_BS_TAG);
+    // names the PL011 unless efiboot's `fb0` console is chosen.
+    simplefb_init_cons();
+}
+
+/// `simplefb_init_cons`'s lookup: the node `/chosen` names as the console, if it is a
+/// `simple-framebuffer`, and its first `reg`, handed to the kernel's simplefb
+/// (`kernel::dev::fdt::simplefb::simplefb_cnattach`, which draws the early console); then USB
+/// keyboards may become the console input device.
+fn simplefb_init_cons() {
+    let node = fdt_find_cons(b"simple-framebuffer");
+    if node.is_null() {
+        return;
+    }
+
+    let mut reg = FdtReg::default();
+    let reg = fdt_get_reg(node, 0, &mut reg).ok().map(|()| reg);
+    let node = STDOUT_NODE.load(Ordering::Relaxed);
+    if simplefb_cnattach::<crate::kern::proc_glue::BsdProcGlue>(node, reg).is_err() {
+        return;
+    }
+
+    // Allow USB keyboards to become the console input device.
+    let _ = crate::dev::usb::ukbd::ukbd_cnattach();
 }
 
 /// `stdout_node`: the console's device tree node.

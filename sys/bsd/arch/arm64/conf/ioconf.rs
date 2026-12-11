@@ -86,9 +86,7 @@ use crate::dev::audio::{AUDIO_CA, AUDIO_CD};
 use crate::dev::bio::bioattach;
 use crate::dev::fdt::gpiokeys::{GPIOKEYS_CA, GPIOKEYS_CD};
 use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
-use crate::dev::fdt::pciecam::{PCIECAM_CA, PCIECAM_CD};
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
-use crate::dev::fdt::simplefb::{SIMPLEFB_CA, SIMPLEFB_CD};
 use crate::dev::fdt::virtio_mmio::VIRTIO_MMIO_CA;
 use crate::dev::ic::ahci::AHCI_CD;
 use crate::dev::ic::mpi::MPI_CD;
@@ -108,14 +106,11 @@ use crate::dev::pci::if_vmx::{VMX_CA, VMX_CD};
 use crate::dev::pci::mpi_pci::MPI_PCI_CA;
 use crate::dev::pci::nvme_pci::NVME_PCI_CA;
 use crate::dev::pci::ohci_pci::OHCI_PCI_CA;
-use crate::dev::pci::pci::{PCI_CA, PCI_CD};
-use crate::dev::pci::ppb::{PPB_CA, PPB_CD};
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::pci::uhci_pci::UHCI_PCI_CA;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
 use crate::dev::pci::xhci_pci::XHCI_PCI_CA;
 use crate::dev::pv::vioblk::{VIOBLK_CA, VIOBLK_CD};
-use crate::dev::pv::viogpu::{VIOGPU_CA, VIOGPU_CD};
 use crate::dev::pv::vioscsi::{VIOSCSI_CA, VIOSCSI_CD};
 use crate::dev::pv::virtio::VIRTIO_CD;
 use crate::dev::rd::rdattach;
@@ -168,9 +163,14 @@ use kernel::dev::arm64::cpu::CpuDriver;
 use kernel::dev::arm64::efi_machdep::EFI;
 use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
+use kernel::dev::fdt::pciecam::PCIECAM;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
+use kernel::dev::fdt::simplefb::SimplefbDriver;
+use kernel::dev::pci::pci::PCI;
+use kernel::dev::pci::ppb::PPB;
 use kernel::dev::pv::if_vio::VIO;
+use kernel::dev::pv::viogpu::ViogpuDriver;
 use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 #[cfg(feature = "fuse")]
@@ -236,6 +236,24 @@ pub static VIOMB_CD: Cfdriver = Cfdriver::new(b"viomb", DV_DULL, 0);
 /// driver is the kernel's (`kernel::dev::pv::viornd::VIORND`, the row's `Cfdata::native`,
 /// N7.3a). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static VIORND_CD: Cfdriver = Cfdriver::new(b"viornd", DV_DULL, CD_COCOVM);
+
+/// `simplefb_cd`: the name `cfdata[33]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::fdt::simplefb::SimplefbDriver`, the row's `Cfdata::native`, N7.9a/c).
+/// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static SIMPLEFB_CD: Cfdriver = Cfdriver::new(b"simplefb", DV_DULL, 0);
+
+/// The kernel's simplefb over `bsd`'s glue (the console's `wsdisplay_cnattach`): scaffolding
+/// until N8 (docs/SCAFFOLDING.md).
+static SIMPLEFB: SimplefbDriver<crate::kern::proc_glue::BsdProcGlue> = SimplefbDriver::new();
+
+/// `viogpu_cd`: the name `cfdata[72]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pv::viogpu::ViogpuDriver`, the row's `Cfdata::native`, N7.9a/c).
+/// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static VIOGPU_CD: Cfdriver = Cfdriver::new(b"viogpu", DV_DULL, 0);
+
+/// The kernel's viogpu over `bsd`'s glue, as [`SIMPLEFB`].
+static VIOGPU: ViogpuDriver<crate::kern::proc_glue::BsdProcGlue> = ViogpuDriver::new();
+
 /// `agintc_cd` and `agintcmsi_cd`: the names `cfdata[51]` and `cfdata[52]` print in UKC's
 /// listings; the drivers are the kernel's (`kernel::dev::arm64::agintc`, the rows'
 /// `Cfdata::native`, N7.2a3). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
@@ -250,6 +268,22 @@ pub static AGINTCMSI_CD: Cfdriver = Cfdriver::new(b"agintcmsi", DV_DULL, 0);
 /// moved here from `bsd`'s `simplebus.rs` with that file, N7.2a3). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static SIMPLEBUS_CD: Cfdriver = Cfdriver::new(b"simplebus", DV_DULL, 0);
+
+/// `pciecam_cd`: the name `cfdata[14]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::fdt::pciecam::PCIECAM`, the row's `Cfdata::native`, N7.5d). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static PCIECAM_CD: Cfdriver = Cfdriver::new(b"pciecam", DV_DULL, 0);
+
+/// `pci_cd`: the name `cfdata[15]`, `cfdata[46]` and `cfdata[54]` print in UKC's listings,
+/// `CD_COCOVM` as the C's; the driver is the kernel's (`kernel::dev::pci::pci::PCI`, the
+/// rows' `Cfdata::native`, N7.5d). Scaffolding (docs/SCAFFOLDING.md) until the machine's
+/// table is the kernel's (N9.1).
+pub static PCI_CD: Cfdriver = Cfdriver::new(b"pci", DV_DULL, CD_COCOVM);
+
+/// `ppb_cd`: the name `cfdata[53]` prints in UKC's listings, `CD_COCOVM` as the C's; the
+/// driver is the kernel's (`kernel::dev::pci::ppb::PPB`, the row's `Cfdata::native`, N7.5d).
+/// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static PPB_CD: Cfdriver = Cfdriver::new(b"ppb", DV_DULL, CD_COCOVM);
 
 /// `pv[]` for children of the `fdt` attribute: `mainbus0` (`cfdata[0]`), `ampintc*`
 /// (`cfdata[1]`), `simplebus*` (`cfdata[12]`) and `agintc*` (`cfdata[51]`).
@@ -599,7 +633,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     .native(&AMPINTCMSI_CA),
     // 14: pciecam* at fdt?
     Cfdata::new(
-        &PCIECAM_CA,
+        &CFATTACH_NATIVE,
         &PCIECAM_CD,
         0,
         FSTATE_STAR,
@@ -608,10 +642,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
+    )
+    .native(&PCIECAM),
     // 15: pci* at pciecam?
     Cfdata::new(
-        &PCI_CA,
+        &CFATTACH_NATIVE,
         &PCI_CD,
         0,
         FSTATE_STAR,
@@ -620,7 +655,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCIECAM,
         LN_PCIBUS,
         0,
-    ),
+    )
+    .native(&PCI),
     // 16: virtio* at pci?
     Cfdata::new(
         &VIRTIO_PCI_CA,
@@ -807,9 +843,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_PCI,
         0,
     ),
-    // 33: simplefb* at fdt?
+    // 33: simplefb* at fdt? (the kernel's driver, N7.9a/c)
     Cfdata::new(
-        &SIMPLEFB_CA,
+        &CFATTACH_NATIVE,
         &SIMPLEFB_CD,
         0,
         FSTATE_STAR,
@@ -818,7 +854,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
+    )
+    .native(&SIMPLEFB),
     // 34: re* at pci?
     Cfdata::new(
         &RE_PCI_CA,
@@ -967,7 +1004,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     ),
     // 46: pci* at acpipci?
     Cfdata::new(
-        &PCI_CA,
+        &CFATTACH_NATIVE,
         &PCI_CD,
         0,
         FSTATE_STAR,
@@ -976,7 +1013,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_ACPIPCI,
         LN_PCIBUS,
         0,
-    ),
+    )
+    .native(&PCI),
     // 47: smmu* at acpiiort?
     Cfdata::new(
         &SMMU_ACPI_CA,
@@ -1053,7 +1091,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     .native(&AGINTCMSI_CA),
     // 53: ppb* at pci?
     Cfdata::new(
-        &PPB_CA,
+        &CFATTACH_NATIVE,
         &PPB_CD,
         0,
         FSTATE_STAR,
@@ -1062,10 +1100,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&PPB),
     // 54: pci* at ppb?
     Cfdata::new(
-        &PCI_CA,
+        &CFATTACH_NATIVE,
         &PCI_CD,
         0,
         FSTATE_STAR,
@@ -1074,7 +1113,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PPB,
         LN_PCIBUS,
         0,
-    ),
+    )
+    .native(&PCI),
     // 55: ipmi* at acpi?
     Cfdata::new(
         &IPMI_ACPI_CA,
@@ -1283,9 +1323,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&VIORND),
-    // 72: viogpu* at virtio? (M16d)
+    // 72: viogpu* at virtio? (M16d; the kernel's driver, N7.9a/c)
     Cfdata::new(
-        &VIOGPU_CA,
+        &CFATTACH_NATIVE,
         &VIOGPU_CD,
         0,
         FSTATE_STAR,
@@ -1294,7 +1334,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_VIRTIO,
         0,
         0,
-    ),
+    )
+    .native(&VIOGPU),
     // 73: mpi* at pci? (M16a)
     Cfdata::new(
         &MPI_PCI_CA,

@@ -30,6 +30,10 @@
 //! running, and a driver whose queue interrupts sit on the application processors (vmx(4)
 //! through intrmap(9)) calls `intr_barrier` from its `init`, which waits for those CPUs to go
 //! through the scheduler. Its output lines are unchanged.
+//!
+//! The frame buffer tests (`selftest=fb`, `selftest=wscons`, M13) moved into the kernel at
+//! N7.9a/c with the display drivers (`kernel::dev::rasops::fbtest`, U80); this file keeps
+//! their requests ([`fb_requested`], [`wscons_requested`]), which `init_main` reads.
 
 use core::mem::size_of;
 use core::ptr::{self, NonNull};
@@ -41,11 +45,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::sys::staticcell::StaticCell;
-
 use crate::conf::param::HZ;
-use crate::dev::rasops::rasops::{RASOPS_CMAP, RasopsInfo};
-use crate::dev::wscons::legacy::WsemuldisplaydevAttachArgs;
 use crate::kern::init_main::PROC0;
 use crate::kern::kern_clock::ticks;
 use crate::kern::kern_kthread::{kthread_create, kthread_exit};
@@ -94,7 +94,6 @@ use crate::net::if_::{
 use crate::net::if_ethersubr::ETHERBROADCASTADDR;
 use crate::netinet::if_ether::ETHER_ADDR_LEN;
 use crate::sys::buf::BufLegacy;
-use crate::sys::device::Device;
 use crate::sys::errno::Errno;
 use crate::sys::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use crate::sys::malloc::{M_NOWAIT, M_TEMP, M_ZERO};
@@ -118,7 +117,6 @@ use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::vm::pmap::PMAP_WIRED;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::cons::cn_tab;
-use kernel::dev::wscons::wsemul::{WSATTR_HILIT, WSATTR_WSCOLORS, WSCOL_BLUE, WSCOL_WHITE};
 use kernel::proc::fork::NTHREADS;
 use kernel::vm::fault::{VM_FAULT_INVALID, uvm_fault};
 use kernel::vm::km::{KD_NOWAIT, KD_WAITOK, KP_NONE, KP_PAGEABLE, KV_ANY, bus_dma_memory};
@@ -155,9 +153,9 @@ static TASKQ_REQUESTED: AtomicBool = AtomicBool::new(false);
 static VIO_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// `selftest=mpstress` was on the command line.
 static MPSTRESS_REQUESTED: AtomicBool = AtomicBool::new(false);
-/// `selftest=fb` asks for [`fb_check`].
+/// `selftest=fb` asks for the kernel's frame buffer check (`kernel::dev::rasops::fbtest`).
 static FB_REQUESTED: AtomicBool = AtomicBool::new(false);
-/// `selftest=wscons` asks for [`wscons_grid`].
+/// `selftest=wscons` asks for the kernel's `wscons_grid` (`kernel::dev::rasops::fbtest`).
 static WSCONS_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// `selftest=tpm` asks for `tpm_selftest` (`dev/acpi/tpm.rs`).
 static TPM_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -171,28 +169,6 @@ static TPM_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// the static ([`preset_apply`]) and none of its loads can be folded into the initial value
 /// the compiler sees; a patched file is read as patched.
 static PRESET: [AtomicU8; PRESET_MAGIC.len() + PRESET_SLOT] = preset_init(PRESET_MAGIC);
-
-/// The first frame buffer that attached (its device name and the attach arguments it would
-/// hand `wsdisplay`), for [`fb_check`].
-struct FbAttached {
-    /// The device's name (`efifb0`, `simplefb0`).
-    xname: [u8; 16],
-    /// What `config_found` would hand the `wsdisplay` child.
-    aa: Option<WsemuldisplaydevAttachArgs>,
-}
-
-// SAFETY: written once while cold by the frame buffer's attach, read by `fb_check` after
-// autoconfiguration; the pointers it holds are the driver's, which live for good.
-unsafe impl Send for FbAttached {}
-
-/// What [`fb_attached`] recorded.
-static FB_ATTACHED: StaticCell<FbAttached> = StaticCell::new(FbAttached {
-    xname: [0; 16],
-    aa: None,
-});
-
-/// The text [`fb_check`] draws.
-const FB_TEXT: &[u8] = b"EmiBSD M13";
 
 /// Reads the self-test requests off the kernel command line: `selftest=trap` asks for the
 /// fatal [`trap_bad_access`], which a plain boot must not run.
@@ -270,12 +246,12 @@ pub fn preset_apply() {
     parse_bootargs(preset_words(&slot));
 }
 
-/// Whether the command line asked for [`fb_check`].
+/// Whether the command line asked for the kernel's frame buffer check.
 pub fn fb_requested() -> bool {
     FB_REQUESTED.load(Ordering::Relaxed)
 }
 
-/// Whether the command line asked for [`wscons_grid`].
+/// Whether the command line asked for the kernel's `wscons_grid`.
 pub fn wscons_requested() -> bool {
     WSCONS_REQUESTED.load(Ordering::Relaxed)
 }
@@ -2710,165 +2686,6 @@ pub fn mpstress() -> bool {
     }
 
     pool_passed && pmr_passed && !uvm_failed
-}
-
-/// Records the attach arguments of a frame buffer (efifb(4), simplefb) where it would
-/// `config_found` its `wsdisplay` child, which is not ported yet; the first one wins.
-pub fn fb_attached(dev: &Device, aa: &WsemuldisplaydevAttachArgs) {
-    // SAFETY: autoconfiguration runs on one CPU while cold; `fb_check` reads later.
-    let fb = unsafe { FB_ATTACHED.get_mut() };
-    if fb.aa.is_some() {
-        return;
-    }
-    let name = dev.xname().as_bytes();
-    let n = name.len().min(fb.xname.len() - 1);
-    fb.xname[..n].copy_from_slice(&name[..n]);
-    fb.aa = Some(*aa);
-}
-
-/// `selftest=fb`: draws [`FB_TEXT`] on the frame buffer that attached, as wsdisplay would:
-/// a screen from `alloc_screen`, made visible with `show_screen`, then the screen type's
-/// emulops (`mapchar`, `pack_attr`, `putchar`) on it, in bright white on blue at row 1,
-/// column 2. It prints where the text is in pixels and how many pixels are the foreground
-/// colour (the glyphs' set bits), so that `xtask` can check a screenshot
-/// (`--screenshot-after`, tools/xtask/src/hwopts.rs). The access cookie is the driver's
-/// `rasops_info` (efifb and simplefb both pass it), read for the grid's origin.
-pub fn fb_check() {
-    // SAFETY: written while cold by `fb_attached`, which is done.
-    let fb = unsafe { FB_ATTACHED.get() };
-    let Some(aa) = fb.aa else {
-        kprintf!("selftest: fb: no frame buffer attached\n");
-        return;
-    };
-    let xname = Str(&fb.xname);
-    let cookie = aa.accesscookie;
-    // SAFETY: the drivers' screen lists are statics or softc members that live for good.
-    let list = unsafe { &*aa.scrdata };
-    // SAFETY: as above.
-    let Some(&descr) = (unsafe { list.screens() }).first() else {
-        kprintf!("selftest: fb: {}: no screen type\n", xname);
-        return;
-    };
-    // SAFETY: as above.
-    let descr = unsafe { &*descr };
-    // SAFETY: `textops` is the driver's rasops_info's operation table.
-    let ops = unsafe { *descr.textops };
-    // SAFETY: efifb and simplefb pass their rasops_info as the access cookie.
-    let ri = unsafe { &*cookie.cast::<RasopsInfo>() };
-
-    let (Some(alloc_screen), Some(show_screen)) =
-        (aa.accessops.alloc_screen, aa.accessops.show_screen)
-    else {
-        kprintf!("selftest: fb: {}: no alloc_screen/show_screen\n", xname);
-        return;
-    };
-    let (Some(mapchar), Some(pack_attr), Some(putchar)) = (ops.mapchar, ops.pack_attr, ops.putchar)
-    else {
-        kprintf!("selftest: fb: {}: incomplete emulops\n", xname);
-        return;
-    };
-
-    let mut scr = ptr::null_mut();
-    let (mut curx, mut cury, mut defattr) = (0, 0, 0);
-    // SAFETY: the access cookie and a screen type of the driver's list, as wsdisplay pairs
-    // them; the screen is then the emulops' cookie.
-    let r = unsafe {
-        alloc_screen(cookie, descr, &mut scr, &mut curx, &mut cury, &mut defattr).and_then(|()| {
-            show_screen(cookie, scr, 0, None, ptr::null_mut())?;
-            pack_attr(scr, WSCOL_WHITE, WSCOL_BLUE, WSATTR_WSCOLORS | WSATTR_HILIT)
-        })
-    };
-    let attr = match r {
-        Ok(attr) => attr,
-        Err(e) => {
-            kprintf!("selftest: fb: {}: screen setup failed: {:?}\n", xname, e);
-            return;
-        }
-    };
-
-    let (row, col) = (1, 2);
-    let font = ri.font();
-    let (fw, fh) = (font.fontwidth as usize, font.fontheight as usize);
-    let stride = font.stride as usize;
-    let mut ink = 0u32;
-    for (i, &c) in FB_TEXT.iter().enumerate() {
-        let mut g = 0;
-        // SAFETY: the screen made above, with the emulops it was made for.
-        let drawn = unsafe {
-            let _ = mapchar(scr, i32::from(c), &mut g);
-            putchar(scr, row, col + i as i32, g, attr)
-        };
-        if let Err(e) = drawn {
-            kprintf!("selftest: fb: {}: putchar failed: {:?}\n", xname, e);
-            return;
-        }
-        if c != b' ' {
-            for line in ri
-                .glyph(g - font.firstchar as u32)
-                .chunks_exact(stride)
-                .take(fh)
-            {
-                for x in 0..fw {
-                    if line[x / 8] & (0x80 >> (x % 8)) != 0 {
-                        ink += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    let fg = &RASOPS_CMAP[15 * 3..16 * 3];
-    let bg = &RASOPS_CMAP[WSCOL_BLUE as usize * 3..WSCOL_BLUE as usize * 3 + 3];
-    kprintf!(
-        "selftest: fb text at x={} y={} w={} h={} ink={} fg={:02x}{:02x}{:02x} bg={:02x}{:02x}{:02x}\n",
-        ri.ri_xorigin.get() as usize + col as usize * fw,
-        ri.ri_yorigin.get() as usize + row as usize * fh,
-        FB_TEXT.len() * fw,
-        fh,
-        ink,
-        fg[0],
-        fg[1],
-        fg[2],
-        bg[0],
-        bg[1],
-        bg[2]
-    );
-    kprintf!(
-        "selftest: fb drew '{}' on {} ({}x{}, {} bpp, {}x{} font)\n",
-        Str(FB_TEXT),
-        xname,
-        ri.ri_width.get(),
-        ri.ri_height.get(),
-        ri.ri_depth.get(),
-        fw,
-        fh
-    );
-}
-
-/// `selftest=wscons`: where the first frame buffer's `wsdisplay` screens draw, for a
-/// screenshot of text written to `/dev/ttyC0` (`just smoke-wscons`): the pixel origin of
-/// the character grid, the cell size and the grid's size, from the driver's `rasops_info`
-/// (the access cookie, as in [`fb_check`]). Draws nothing.
-pub fn wscons_grid() {
-    // SAFETY: written while cold by `fb_attached`, which is done.
-    let fb = unsafe { FB_ATTACHED.get() };
-    let Some(aa) = fb.aa else {
-        kprintf!("selftest: wscons: no frame buffer attached\n");
-        return;
-    };
-    // SAFETY: efifb and simplefb pass their rasops_info as the access cookie.
-    let ri = unsafe { &*aa.accesscookie.cast::<RasopsInfo>() };
-    let font = ri.font();
-    kprintf!(
-        "selftest: wscons grid x={} y={} cw={} ch={} cols={} rows={} on {}\n",
-        ri.ri_xorigin.get(),
-        ri.ri_yorigin.get(),
-        font.fontwidth,
-        font.fontheight,
-        ri.ri_cols.get(),
-        ri.ri_rows.get(),
-        Str(&fb.xname)
-    );
 }
 /* </CODE> */
 

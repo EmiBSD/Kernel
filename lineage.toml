@@ -1631,8 +1631,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/arm64/acpi_machdep.rs"
 lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/dev/arm64/intr.rs"]
-notes = "N7.2a2 (U12, the user's B): acpi_intr_establish finds the GIC (phandle 1) in the kernel's registry and establishes through IcReg::establish, its handle the adapter's (new_handle); acpi_intr_disestablish is arm_intr_disestablish_fdt"
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/pci/pcivar.rs"]
+notes = "N7.5d: acpi_intr_establish_cpu, acpi_intr_establish's safe half (the kernel's IntrHandler, CPU and IntrHandle) for acpipci's chipset; acpi_intr_establish wraps it in the adapter's handle; N7.2a2 (U12, the user's B): acpi_intr_establish finds the GIC (phandle 1) in the kernel's registry and establishes through IcReg::establish, its handle the adapter's (new_handle); acpi_intr_disestablish is arm_intr_disestablish_fdt"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/autoconf.rs"
@@ -1848,8 +1848,8 @@ notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONC
 rust = "sys/bsd/arch/arm64/arm64/intr.rs"
 lz = ["sys/arch/arm64/arm64/intr.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs"]
-notes = "N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/bsd/dev/pci/pci_native.rs"]
+notes = "N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/locore.rs"
@@ -1869,7 +1869,7 @@ license = "none"
 rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it"
+notes = "N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach)"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::BOOTSTRAP_DEVICE_MAP_SIZE"
 native = []
@@ -2007,14 +2007,78 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/arch/arm64/dev/acpipci.rs"
 lz = ["sys/arch/arm64/dev/acpipci.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/intr.rs"]
-notes = "N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
+status = "redesigned"
+unsafe_left = [
+    { item = "impl Sync for AcpipciMcfg", paid_by = "N7" },
+    { item = "AcpipciSoftc::acpi", paid_by = "N7" },
+    { item = "AcpipciSoftc::exname", paid_by = "N7" },
+    { item = "impl Softc for AcpipciSoftc", paid_by = "N7" },
+    { item = "impl Sync for AcpipciMcfgs", paid_by = "N7" },
+    { item = "AcpipciMcfg::softc", paid_by = "N7" },
+    { item = "acpipci_match", paid_by = "N7" },
+    { item = "acpipci_attach", paid_by = "N7" },
+    { item = "pci_mcfg_init", paid_by = "N7" },
+]
+notes = "unsafe_left is N7.11b's (the IORT registry and the ACPI device move; ROADMAP has no N7.11b row, so paid_by names N7): the window list and its Sync impls, am_sc's and sc_acpi's pointers, the zero-bits Softc and its name buffers, the attach's aux and softc casts, the window's bus_space_map. N7.5d (U88): an MCFG window is the kernel's PciChipset (impl PciChipset for AcpipciMcfg, the C's table of functions and its two cookies; acpipci_dummy_chipset a static window without one), the C's functions kept under their names with the window for the cookie; the bridge's windows (AcpipciHost: the translation lists in _CRS order, walked last first, acpi0's memory space and DMA tag) kept by the window for translate (acpipci_bs_map/acpipci_bs_mmap's lookup) and the probe hook, which offers each function its legacy tags (pci_legacy_offer); the bus is the kernel's pci(4) (config_found_typed of a PciBusArgs, the kernel's extents); MSI through IcReg::establish_msi and the kernel's DmaMap::load_raw doorbell, INTx through acpi_intr_establish_cpu, the cookie a PciEstablished; AcpipciIntrHandle, the bus spaces and the softc's extents and lists gone; N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
 
-[[module]]
-rust = "sys/bsd/arch/arm64/dev/pci_machdep.rs"
-lz = ["sys/arch/arm64/dev/pci_machdep.rs"]
-status = "inherited"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::bus_iot"
+native = []
+kind = "dropped"
+reason = "the copied I/O bus space whose bs_map translated through the bridge's windows: the chipset translates a BAR (AcpipciMcfg::translate) and bsd's PCI edge maps the CPU address on acpi0's memory space (AcpipciHost::iot), so no copy is made"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::bus_memt"
+native = []
+kind = "dropped"
+reason = "the copied memory bus space, as bus_iot: AcpipciMcfg::translate and the edge's mapping on AcpipciHost::iot replace it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciIntrHandle"
+native = []
+kind = "dropped"
+reason = "the interrupt cookie: an INTx's handle (acpi_intr_establish_cpu) or an MSI's (IcReg::establish_msi) is owned by the kernel's PciEstablished, which AcpipciMcfg::intr_disestablish takes back"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::mcfg_of"
+native = []
+kind = "dropped"
+reason = "the void * cookie's cast to the window: the chipset is the window itself (&self of impl PciChipset for AcpipciMcfg)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::softc_of"
+native = ["AcpipciMcfg::softc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_trans_push"
+native = ["acpipci_parse_resources"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_attach_hook"
+native = ["AcpipciMcfg::attach_hook"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_conf_size"
+native = ["AcpipciMcfg::conf_size"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_bs_map"
+native = ["AcpipciMcfg::translate", "acpipci_trans_find"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_bs_mmap"
+native = ["AcpipciMcfg::translate", "acpipci_trans_find"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_dummy_conf_write"
+native = ["acpipci_conf_write"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/dev/smmu.rs"
@@ -2100,8 +2164,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/fdt.rs"
 lz = ["sys/arch/arm64/include/fdt.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs"]
-notes = "N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
+adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs"]
+notes = "N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/frame.rs"
@@ -2190,11 +2254,6 @@ crate = "hal"
 lz = ["sys/arch/arm64/include/pcb.rs"]
 status = "redesigned"
 notes = "U28 (2026-11-28): db_link, db_idepth and db_fault, hal's per-thread state of ddb's recoverable call (hal::cpu::trap::DbCallToken), after the C's members; not copied by a fork"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/include/pci_machdep.rs"
-lz = ["sys/arch/arm64/include/pci_machdep.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/proc.rs"
@@ -3334,7 +3393,7 @@ notes = "N7.1d: diskmap(4) is the kernel's (sys/kernel/dev/diskmap.rs); this fil
 rust = "sys/bsd/dev/fdt/gpiokeys.rs"
 lz = ["sys/dev/fdt/gpiokeys.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/sensors.rs", "sys/kernel/dev/ofw/ofw_pinctrl.rs"]
+adapted_by = ["sys/kernel/dev/sensors.rs", "sys/kernel/dev/ofw/ofw_pinctrl.rs", "sys/kernel/dev/fdt/simplefb.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/fdt/ipmi_fdt.rs"
@@ -3342,21 +3401,10 @@ lz = ["sys/dev/fdt/ipmi_fdt.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/fdt/pciecam.rs"
-lz = ["sys/dev/fdt/pciecam.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/fdt/plgpio.rs"
 lz = ["sys/dev/fdt/plgpio.rs"]
 status = "inherited"
 
-
-[[module]]
-rust = "sys/bsd/dev/fdt/simplefb.rs"
-lz = ["sys/dev/fdt/simplefb.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/fdt/virtio_mmio.rs"
@@ -4228,17 +4276,11 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/pci/pci.rs"
-lz = ["sys/dev/pci/pci.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
-notes = "M7b: struct msix_vector, struct pci_dev (repr(C) of Cells, malloc'd, PciDevList adapter), NMAPREG, pci_ca/pci_cd (CD_COCOVM), pci_ndomains, pci_vga_pci (AtomicPtr), pci_vga_tag (StaticCell<Option>), pci_dopm, pcimatch, pciattach, pcidetach, pciactivate, pci_suspend, pci_powerdown, pci_resume, pciprint, pcisubmatch, pci_probe_device, pci_detach_devices, pci_get_capability/pci_get_ht_capability/pci_get_ext_capability (Option<(offset, value)>), pci_requester_id, pci_find_device, pci_get_powerstate, pci_set_powerstate, pci_enumerate_bus, pci_reserve_resources (sizes BARs and the ROM; reserves nothing: the extents are always NULL; the bridge-window half reduced to a comment), pci_vpd_read (slice), pci_matchbyid, pci_disable_legacy_vga, pci_disable_vga/pci_enable_vga/pci_route_vga/pci_unroute_vga, pci_primary_vga, the __HAVE_PCI_MSIX table functions and pci_intr_msix_count; not ported: USER_PCICONF's pciopen/pciclose/pciioctl and pci_vga_proc (sys/pciio.h, cdevsw); a failed M_WAITOK malloc panics; host tests (capability walk, power states, enumeration with multifunction headers and quirks, swizzling); M16b: pciattach takes the bus extents and reserves its bus number, pci_reserve_resources is complete (BARs, ROM, bridge windows, bus range; sparc64 T5 exception not compiled)"
-
-[[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci.rs", "sys/arch/arm64/dev/pci_machdep.rs"]
 status = "redesigned"
+notes = "N7.5d: the image's pci(4) (ioconf rows 15, 46 and 54 native); pci_probe_device's, pci_enumerate_bus's and pci_find_device's match a &dyn Fn, so bsd's edge passes a closure over a front's legacy match"
 [[module.fn]]
 lz = "sys/dev/pci/pci.rs::PCI_CA"
 native = ["PCI", "PciDriver"]
@@ -4274,12 +4316,6 @@ reason = "the free of the saved MSI-X table is the drop of the record's MArray, 
 lz = "sys/arch/arm64/dev/pci_machdep.rs::pci_msix_table_unmap"
 native = ["pci_suspend_msix", "pci_resume_msix", "sys/kernel/dev/arm64/pci_machdep.rs::pci_msix_enable"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/dev/pci/pci_map.rs"
-lz = ["sys/dev/pci/pci_map.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/extent.rs", "sys/bsd/sys/extent.rs"]
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci_map.rs"
@@ -4441,7 +4477,20 @@ status = "redesigned"
 [[module]]
 rust = "sys/bsd/dev/pci/pcivar.rs"
 lz = ["sys/dev/pci/pcivar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/pci/pcivar.rs"]
+notes = "N7.5d: the legacy struct pci_attach_args only, what the edge lends a front (pa_dmaref, the kernel's DMA tag; the extents the kernel's handles; pa_bridge the kernel's PciBridge for pa_bridgetag and pa_bridgeih); struct pci_softc and its Softc impl gone with bsd's pci(4); PciMatchid the kernel's; PcibusAttachArgs kept for amd64 (N10)"
+
+[[module]]
+rust = "sys/bsd/dev/pci/pci_native.rs"
+lz = ["sys/dev/pci/pcivar.rs", "sys/dev/pci/pci.rs", "sys/dev/pci/pci_map.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "pci_mapreg_map", paid_by = "N7" },
+    { item = "pci_intr_establish_cpu", paid_by = "N7" },
+    { item = "pci_intr_disestablish", paid_by = "N7" },
+]
+notes = "N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam)"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pcivar.rs"
@@ -4452,6 +4501,14 @@ status = "redesigned"
 lz = "sys/dev/pci/pcivar.rs::PciSoftc"
 native = ["sys/kernel/dev/pci/pci.rs::PciSoftc"]
 kind = "moved"
+[[module.fn]]
+lz = "sys/dev/pci/pcivar.rs::PciSoftc::pc"
+native = ["sys/kernel/dev/pci/pci.rs::PciSoftc::pc"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/include/pci_machdep.rs::pcitag_offset"
+native = ["Pcitag::offset"]
+kind = "renamed"
 [[module.fn]]
 lz = "sys/arch/arm64/include/pci_machdep.rs::MachinePciChipset"
 native = ["PciChipset"]
@@ -4504,16 +4561,11 @@ lz = ["sys/dev/pci/piixreg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ppb.rs"
-lz = ["sys/dev/pci/ppb.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/extent.rs", "sys/bsd/sys/extent.rs"]
-
-[[module]]
 rust = "sys/kernel/dev/pci/ppb.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/ppb.rs"]
 status = "redesigned"
+notes = "N7.5d: the image's ppb(4) (ioconf row 53 native)"
 [[module.fn]]
 lz = "sys/dev/pci/ppb.rs::PpbSoftc"
 native = ["Ppb", "PpbState", "PpbId", "PpbSaved"]
@@ -4697,13 +4749,6 @@ adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs"]
 notes = "M16d: the whole file: virtio_console_control(_resize), viocon_ca/cd, match, attach (one port, malloc'ed sc_vqs and sc_ports), viocon_port_create (queues p0rx/p0tx, the soft interrupt, the buffers in DMA memory, the tty), tx_drain, tx_intr, rx_fill, rx_intr, rx_soft, vioconstart, vioconhwiflow, vioconparam, vioconopen/close/read/write/tty/stop/ioctl, the CTASSERT; compiled on every build; cargo feature viocon (amd64 GENERIC's commented-out line) adds viocon* at virtio? to amd64's ioconf and NVIOCON 1 to cdevsw 94 (0 without it: ENXIO, as config(8) counts it); deviations: dev2sc/dev2port return Option (ENXIO or nothing where the C would dereference a missing unit), Result returns; no smoke (in neither GENERIC)"
 
 [[module]]
-rust = "sys/bsd/dev/pv/viogpu.rs"
-lz = ["sys/dev/pv/viogpu.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsdisplay.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
-notes = "M16d: license: BSD-3 (Red Hat), kept whole beside viogpu.c's ISC notice in viogpu.rs; the whole header: the feature bits, virtio_gpu_ctrl_type/shm_id/formats as u32 constants, every structure #[repr(C, packed)] (GpuWire: bytes to and from the command page; sizes asserted at compile time); virtio_gpu_resp_capset's flexible capset_data[] is not a member; __le* fields are native (little-endian kernels only, as the C's typedefs); M16d: the whole file but the #if 0 viogpu_fb_probe (drm): viogpu_ca/cd, accessops, match, attach (virtio 1.x only, control and cursor queues, the command page, display info, the frame buffer in DMA memory, CREATE_2D, ATTACH_BACKING, SET_SCANOUT, rasops, wsdisplay_cnattach as the C always does, the wsdisplay child), viogpu_repaint (10 ms), vq_done, rx_soft (established, never scheduled, as in C), send_cmd (generic over the wire structures, polled), get_display_info, create_2d, set_scanout, attach_backing, transfer_to_host_2d, flush_resource, wsioctl, wsmmap, alloc_screen; deviations: the error labels are one ViogpuUnwind level, bus_dmamem_unmap gets the kva where the C passes the pointer's address, Result<(), Errno> (EIO) for the 0/1 returns, wsioctl Ok(false) for -1, selftest=fb/wscons hooks under feature qemu; arm64 ioconf viogpu* at virtio? and wsdisplay* at viogpu? (merged into the simplefb wsdisplay entry); smoke-viogpu"
-
-[[module]]
 rust = "sys/bsd/dev/pv/vioscsi.rs"
 lz = ["sys/dev/pv/vioscsi.rs"]
 status = "inherited"
@@ -4731,58 +4776,6 @@ lz = ["sys/dev/pv/virtiovar.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/pv/virtio.rs"]
 notes = "N7.3a: VirtioSoftc::sc_native, a kernel child's ChildRef set once by virtio_native.rs (an empty OnceStatic for a legacy child; the Softc SAFETY note says why all zero is valid)"
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops.rs"
-lz = ["sys/dev/rasops/rasops.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops1.rs"
-lz = ["sys/dev/rasops/rasops1.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops15.rs"
-lz = ["sys/dev/rasops/rasops15.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops24.rs"
-lz = ["sys/dev/rasops/rasops24.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops32.rs"
-lz = ["sys/dev/rasops/rasops32.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops4.rs"
-lz = ["sys/dev/rasops/rasops4.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops8.rs"
-lz = ["sys/dev/rasops/rasops8.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsemul.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops_bitops.rs"
-lz = ["sys/dev/rasops/rasops_bitops.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/rasops/rasops_masks.rs"
-lz = ["sys/dev/rasops/rasops_masks.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/rd.rs"
@@ -5237,60 +5230,9 @@ status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/legacy.rs"
-lz = ["sys/dev/wscons/wsdisplayvar.rs", "sys/dev/wscons/wskbdvar.rs", "sys/dev/wscons/wsmousevar.rs", "sys/dev/wscons/wsconsio.rs"]
+lz = ["sys/dev/wscons/wskbdvar.rs", "sys/dev/wscons/wsmousevar.rs"]
 status = "redesigned"
-unsafe_left = [
-    { item = "CursorFn", paid_by = "N7" },
-    { item = "MapcharFn", paid_by = "N7" },
-    { item = "PutcharFn", paid_by = "N7" },
-    { item = "CopycolsFn", paid_by = "N7" },
-    { item = "ErasecolsFn", paid_by = "N7" },
-    { item = "CopyrowsFn", paid_by = "N7" },
-    { item = "EraserowsFn", paid_by = "N7" },
-    { item = "PackAttrFn", paid_by = "N7" },
-    { item = "UnpackAttrFn", paid_by = "N7" },
-    { item = "WsdisplayIoctlFn", paid_by = "N7" },
-    { item = "WsdisplayMmapFn", paid_by = "N7" },
-    { item = "AllocScreenFn", paid_by = "N7" },
-    { item = "FreeScreenFn", paid_by = "N7" },
-    { item = "ShowScreenFn", paid_by = "N7" },
-    { item = "LoadFontFn", paid_by = "N7" },
-    { item = "ListFontFn", paid_by = "N7" },
-    { item = "ScrollbackFn", paid_by = "N7" },
-    { item = "GetcharFn", paid_by = "N7" },
-    { item = "BurnScreenFn", paid_by = "N7" },
-    { item = "PollcFn", paid_by = "N7" },
-    { item = "EnterDdbFn", paid_by = "N7" },
-    { item = "impl Send for WsscreenDescr", paid_by = "N7" },
-    { item = "impl Send for WsscreenList", paid_by = "N7" },
-    { item = "WsscreenList::screens", paid_by = "N7" },
-    { item = "impl Send for WsdisplayFont", paid_by = "N7" },
-    { item = "LegacyEmulOps::table", paid_by = "N7" },
-    { item = "LegacyDisplay::ioctl", paid_by = "N7" },
-    { item = "LegacyDisplay::mmap", paid_by = "N7" },
-    { item = "LegacyDisplay::alloc_screen", paid_by = "N7" },
-    { item = "LegacyDisplay::free_screen", paid_by = "N7" },
-    { item = "LegacyDisplay::show_screen", paid_by = "N7" },
-    { item = "LegacyDisplay::load_font", paid_by = "N7" },
-    { item = "LegacyDisplay::list_font", paid_by = "N7" },
-    { item = "LegacyDisplay::scrollback", paid_by = "N7" },
-    { item = "LegacyDisplay::getchar", paid_by = "N7" },
-    { item = "LegacyDisplay::burn_screen", paid_by = "N7" },
-    { item = "LegacyDisplay::pollc", paid_by = "N7" },
-    { item = "LegacyDisplay::enter_ddb", paid_by = "N7" },
-    { item = "LegacyEmulOps::cursor", paid_by = "N7" },
-    { item = "LegacyEmulOps::mapchar", paid_by = "N7" },
-    { item = "LegacyEmulOps::putchar", paid_by = "N7" },
-    { item = "LegacyEmulOps::copycols", paid_by = "N7" },
-    { item = "LegacyEmulOps::erasecols", paid_by = "N7" },
-    { item = "LegacyEmulOps::copyrows", paid_by = "N7" },
-    { item = "LegacyEmulOps::eraserows", paid_by = "N7" },
-    { item = "LegacyEmulOps::pack_attr", paid_by = "N7" },
-    { item = "LegacyEmulOps::unpack_attr", paid_by = "N7" },
-    { item = "display_of", paid_by = "N7" },
-    { item = "wsdisplay_cnattach", paid_by = "N7" },
-]
-notes = "N7.9b5 (the flip): the legacy edge of the kernel's wscons (docs/SCAFFOLDING.md): the C-style tables bsd's display and input drivers still fill (struct wsdisplay_emulops, wsscreen_descr, wsscreen_list, wsdisplay_accessops, wskbd_accessops, wskbd_consops, wsmouse_accessops, the attach arguments, struct wsdisplay_font with its kernel pointers) behind the kernel's traits WsDisplay, WsEmulOps, WsKbd, WsKbdCons and WsMouse (bridges.toml): LegacyDisplay, LegacyEmulOps, LegacyKbd, LegacyKbdCons, LegacyMouse; the parents' config_found as ws*_config_found (a typed offer keyed by the parent, U65), the console's wsdisplay_cnattach and wskbd_cnattach (lock-free, U67), the input entry points (wskbd_input, wskbd_rawinput, wsmouse_*, WSMOUSE_INPUT!) on per-unit tables that grow as cd_devs does, read without the device tree's lock; the tables' unsafe fn pointers and the views of the drivers' pointers stay here (unsafe_left), paid when rasops, wsfont and the framebuffers (N7.9a/c) and the hid drivers (N7.10b) move"
+notes = "N7.9b5 (the flip): the legacy edge of the kernel's wscons (docs/SCAFFOLDING.md): the C-style tables bsd's input drivers still fill (wskbd_accessops, wskbd_consops, wsmouse_accessops, the attach arguments) behind the kernel's traits WsKbd, WsKbdCons and WsMouse (bridges.toml): LegacyKbd, LegacyKbdCons, LegacyMouse; the parents' config_found as ws*_config_found (a typed offer keyed by the parent, U65), the console's wskbd_cnattach (lock-free, U67), the input entry points (wskbd_input, wskbd_rawinput, wsmouse_*, WSMOUSE_INPUT!) on per-unit tables that grow as cd_devs does, read without the device tree's lock. N7.9ac4: the display half (LZ's wsdisplayvar.rs and wsconsio.rs's struct wsdisplay_font: the emulation and access tables, the screen lists, the display's attach arguments and console, LegacyDisplay and LegacyEmulOps, every unsafe_left item) deleted with its last users (rasops, wsfont, simplefb, viogpu moved into the kernel): the file holds no unsafe; the hid drivers' half goes at N7.10b"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
@@ -5321,14 +5263,14 @@ rust = "sys/kernel/dev/rasops/cells.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac2): the character cells of rasops's stores (rs_bs, ri_bs) as relaxed AtomicU64 words behind the Cells view (U79 as reversed, 2026-12-10): never a torn cell, memmove-ordered word moves; written beside bsd's rasops, which the image's displays use until the flip (9ac4)"
+notes = "N7.9a/c (9ac2): the character cells of rasops's stores (rs_bs, ri_bs) as relaxed AtomicU64 words behind the Cells view (U79 as reversed, 2026-12-10): never a torn cell, memmove-ordered word moves; written beside bsd's rasops, which the image's displays used until the flip (9ac4) deleted it"
 
 [[module]]
 rust = "sys/kernel/dev/rasops/rasops.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac2): rasops's core in the kernel, uncalled until the flip (9ac4): RasopsInfo of relaxed atomics over an owned FrameBuf, the function tables a Mode word and a match, the virtual screens a ScreenHandle type taken back by Any, the switch state a Mutexed; depths other than 32 refused visibly until 9ac3, which brings every depth (rasops1 to rasops24, the bit operations, the masks) and fills the 24-bit erases in whole pixels; bsd's copy serves the consoles until then"
+notes = "N7.9a/c (9ac2): rasops's core in the kernel, the displays' since the flip (9ac4): RasopsInfo of relaxed atomics over an owned FrameBuf, the function tables a Mode word and a match, the virtual screens a ScreenHandle type taken back by Any, the switch state a Mutexed; depths other than 32 refused visibly until 9ac3, which brings every depth (rasops1 to rasops24, the bit operations, the masks) and fills the 24-bit erases in whole pixels; bsd's copy served the consoles until then and went with it; N7.9ac4: U83's parity script kept as the test the_c_layout_as_lzs_rasops_drew_it, its 14 digests (packed attributes and the frame buffer after every step) recorded from bsd's copy before its deletion"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops.rs::RASOPS_CLIPPING"
 native = []
@@ -5455,7 +5397,7 @@ rust = "sys/kernel/dev/rasops/rasops15.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops15.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac3): the 15 and 16-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing a 16-bit word a pixel (the C's (2x2)x1 stamp holds the same words, so no stamp is kept), the blank cell -1 at the stamp widths and a space at the others as the C's; rasops15_init's channel defaults; bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac3): the 15 and 16-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing a 16-bit word a pixel (the C's (2x2)x1 stamp holds the same words, so no stamp is kept), the blank cell -1 at the stamp widths and a space at the others as the C's; rasops15_init's channel defaults; bsd's copy served the consoles until the flip (9ac4) deleted it"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops15.rs::RASOPS_SMALL"
 native = []
@@ -5516,7 +5458,7 @@ rust = "sys/kernel/dev/rasops/rasops24.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops24.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac3): the 24-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing three bytes a pixel (the C's stamp holds the same bytes, so no stamp is kept), the underline and the blank cell whole pixels (the C's STAMP_READ(52) stripes, OPENBSD_BUGS 106), rasops24_fill for rasops's erases at this depth (OPENBSD_BUGS 107); rasops24_init's channel defaults; bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac3): the 24-bit putchar in the kernel, putchar8/12/16 and the generic one a single function writing three bytes a pixel (the C's stamp holds the same bytes, so no stamp is kept), the underline and the blank cell whole pixels (the C's STAMP_READ(52) stripes, OPENBSD_BUGS 106), rasops24_fill for rasops's erases at this depth (OPENBSD_BUGS 107); rasops24_init's channel defaults; bsd's copy served the consoles until the flip (9ac4) deleted it"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops24.rs::RASOPS_SMALL"
 native = []
@@ -5581,14 +5523,14 @@ rust = "sys/kernel/dev/rasops/rasops32.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops32.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac2): the 32-bit putchar in the kernel: the C's two-pixel table for every even width, rows at ri_stride (the C's 64-bit step shears), glyphs bounded; bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac2): the 32-bit putchar in the kernel: the C's two-pixel table for every even width, rows at ri_stride (the C's 64-bit step shears), glyphs bounded; bsd's copy served the consoles until the flip (9ac4) deleted it"
 
 [[module]]
 rust = "sys/kernel/dev/rasops/rasops1.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops1.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac3): the 1-bit putchar in the kernel, one or two words a line through the FrameBuf, glyphs through rasops's Glyph (bounded, at the font's stride), a 32-pixel glyph drawn; the bit operations for widths that are not a multiple of 8 chosen by rasops1_init into rasops's mode word; the big-endian putchar8/16 not ported; bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac3): the 1-bit putchar in the kernel, one or two words a line through the FrameBuf, glyphs through rasops's Glyph (bounded, at the font's stride), a 32-pixel glyph drawn; the bit operations for widths that are not a multiple of 8 chosen by rasops1_init into rasops's mode word; the big-endian putchar8/16 not ported; bsd's copy served the consoles until the flip (9ac4) deleted it"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops1.rs::RASOPS_SMALL"
 native = []
@@ -5619,7 +5561,7 @@ rust = "sys/kernel/dev/rasops/rasops4.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops4.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac3): the 4-bit putchar in the kernel, putchar8/12/16 one function over the width's 16-bit words, the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), other widths refused by rasops_reconfig (EINVAL) where the C panics; bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac3): the 4-bit putchar in the kernel, putchar8/12/16 one function over the width's 16-bit words, the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), other widths refused by rasops_reconfig (EINVAL) where the C panics; bsd's copy served the consoles until the flip (9ac4) deleted it"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops4.rs::RASOPS_SMALL"
 native = []
@@ -5686,7 +5628,7 @@ rust = "sys/kernel/dev/rasops/rasops8.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops8.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac3): the 8-bit putchar in the kernel, putchar8/12/16 the stamp branch of one function (every width a multiple of 4), the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), another width a line of bytes; a 16-pixel space clears its whole cell (OPENBSD_BUGS 103); bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac3): the 8-bit putchar in the kernel, putchar8/12/16 the stamp branch of one function (every width a multiple of 4), the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), another width a line of bytes; a 16-pixel space clears its whole cell (OPENBSD_BUGS 103); bsd's copy served the consoles until the flip (9ac4) deleted it"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops8.rs::RASOPS_SMALL"
 native = []
@@ -5746,7 +5688,7 @@ rust = "sys/kernel/dev/rasops/rasops_bitops.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops_bitops.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac3): the bit operations (erasecols, do_cursor, copycols) generic over PIXEL_SHIFT, words through the FrameBuf, clipped as RASOPS_CLIPPING, the cursor mapped on a turned display, copycols one destination word at a time (the C's right-to-left copy is wrong, OPENBSD_BUGS 97); bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac3): the bit operations (erasecols, do_cursor, copycols) generic over PIXEL_SHIFT, words through the FrameBuf, clipped as RASOPS_CLIPPING, the cursor mapped on a turned display, copycols one destination word at a time (the C's right-to-left copy is wrong, OPENBSD_BUGS 97); bsd's copy served the consoles until the flip (9ac4) deleted it"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops_bitops.rs::delta"
 native = []
@@ -5758,7 +5700,7 @@ rust = "sys/kernel/dev/rasops/rasops_masks.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops_masks.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac3): the mask tables built at compile time in the little-endian frame buffer's order (no rasops_masks_init), pmask whole for a whole-word run, GETBITS/PUTBITS as functions over the FrameBuf; bsd's copy serves the consoles until the flip (9ac4)"
+notes = "N7.9a/c (9ac3): the mask tables built at compile time in the little-endian frame buffer's order (no rasops_masks_init), pmask whole for a whole-word run, GETBITS/PUTBITS as functions over the FrameBuf; bsd's copy served the consoles until the flip (9ac4) deleted it"
 [[module.fn]]
 lz = "sys/dev/rasops/rasops_masks.rs::make_lmask"
 native = ["lmask_be", "RASOPS_LMASK"]
@@ -5782,35 +5724,35 @@ rust = "sys/kernel/dev/wsfont/spleen12x24.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen12x24.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN12X24_DATA a plain static, SPLEEN12X24 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN12X24_DATA a plain static, SPLEEN12X24 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont kept writable StaticCell copies made at compile time until the kernel's list replaced it at the flip (9ac4), which deleted them and narrowed the data's pub to pub(crate)"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/spleen16x32.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen16x32.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN16X32_DATA a plain static, SPLEEN16X32 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN16X32_DATA a plain static, SPLEEN16X32 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont kept writable StaticCell copies made at compile time until the kernel's list replaced it at the flip (9ac4), which deleted them and narrowed the data's pub to pub(crate)"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/spleen32x64.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen32x64.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN32X64_DATA a plain static, SPLEEN32X64 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN32X64_DATA a plain static, SPLEEN32X64 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont kept writable StaticCell copies made at compile time until the kernel's list replaced it at the flip (9ac4), which deleted them and narrowed the data's pub to pub(crate)"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/spleen8x16.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen8x16.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN8X16_DATA a plain static, SPLEEN8X16 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN8X16_DATA a plain static, SPLEEN8X16 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont kept writable StaticCell copies made at compile time until the kernel's list replaced it at the flip (9ac4), which deleted them and narrowed the data's pub to pub(crate)"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/wsfont.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/wsfont.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font list owned in the kernel, uncalled until the flip (9ac4): WsFont owns its glyphs (a built-in's static or a malloc block), immutable, a reversal installs a copy; the list, again and cookiegen one Fontlist in a Mutexed at IPL_HIGH; entries &'static (built-in statics, leaked MBoxes); bsd's copy serves the consoles until then"
+notes = "N7.9a/c (9ac1): the font list owned in the kernel, the displays' since the flip (9ac4): WsFont owns its glyphs (a built-in's static or a malloc block), immutable, a reversal installs a copy; the list, again and cookiegen one Fontlist in a Mutexed at IPL_HIGH; entries &'static (built-in statics, leaked MBoxes); bsd's copy served the consoles until then and went with it"
 [[module.fn]]
 lz = "sys/dev/wsfont/wsfont.rs::Font"
 native = ["FontEnt"]
@@ -5852,12 +5794,6 @@ native = ["wsfont_reversed"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/dev/wsfont/wsfont.rs"
-lz = ["sys/dev/wsfont/wsfont.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/kernel/dev/wsfont/spleen8x16.rs", "sys/kernel/dev/wsfont/spleen12x24.rs", "sys/kernel/dev/wsfont/spleen16x32.rs", "sys/kernel/dev/wsfont/spleen32x64.rs", "sys/kernel/dev/wsfont/wsfont.rs"]
-
-[[module]]
 rust = "sys/bsd/kern/dma_alloc.rs"
 lz = ["sys/kern/dma_alloc.rs"]
 status = "adapted"
@@ -5887,7 +5823,7 @@ adapted_by = ["sys/kernel/vm/object.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm
 rust = "sys/bsd/kern/init_main.rs"
 lz = ["sys/kern/init_main.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs"]
 notes = "M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers"
 
 [[module]]
@@ -6424,8 +6360,8 @@ kind = "renamed"
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs"]
-notes = "N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's"
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs"]
+notes = "N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's"
 
 [[module]]
 rust = "sys/bsd/kern/subr_log.rs"
@@ -10897,6 +10833,16 @@ lz = ["sys/dev/wscons/wsconsio.rs"]
 status = "redesigned"
 notes = "N7.9b1: <dev/wscons/wsconsio.h>; 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept. N7.9b3: struct wsdisplay_font (its pointers usizes, the padding named) and WSDISPLAYIO_LDFONT, LSFONT, DELFONT, USEFONT for the kernel's wsdisplay; bsd's copy stays until N7.9a/c"
 
+[[module.fn]]
+lz = "sys/dev/wscons/wsconsio.rs::WsdisplayFont::zeroed"
+native = ["WsdisplayFont"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsconsio.rs::WsdisplayFont::name"
+native = ["sys/kernel/dev/wsfont/wsfont.rs::WsFont::name"]
+kind = "moved"
+
 [[module]]
 rust = "sys/lib/sysdefs/dev/wscons/ksym.rs"
 lz = ["sys/dev/wscons/wsksymdef.rs", "sys/dev/wscons/wsksymvar.rs"]
@@ -14858,7 +14804,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -14870,7 +14816,7 @@ reason = "stand-in until /dev/console can be opened (a root file system with /de
 
 [[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"
-reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; no OpenBSD or LZ source; gone with the native transports (N7.3d)"
+reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); no OpenBSD or LZ source; gone with the native transports (N7.3d)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -14878,7 +14824,7 @@ reason = "project helper: the Rust GlobalAlloc over malloc(9)/free(9), feature a
 
 [[extra]]
 rust = "sys/bsd/kern/selftest.rs"
-reason = "project helper: boot-time self-tests under feature qemu, one line per subsystem for xtask smoke; selftest=trap asks for the deliberate bad access, selftest=uart for the console echo (M4; since M8 it opens the console's tty through cdevsw and reads a line through the line discipline) and selftest=clock for hz clock interrupts plus a timeout (M5); mbuf_chains after mbinit (M7b); bus_dma_check, called by each cpu_configure after bus_dma_init with the machine's tag (M7b); selftest=vio: vio_check brings vio0 up through ifioctl, sends a hand-built ARP request and waits for a frame through the rx interrupt (M7b); the kernel ping to 10.0.2.2 (M7b); buffer_cache (mapped anonymous buffers after bufinit) and pager_map (a three-page cluster through uvm_pagermapin) after cpu_startup (vfs stage 2); M11b: clockintr_percpu (MULTIPROCESSOR: every running CPU checks 20 more uptimes in clockintr_dispatch, none behind); M13: selftest=fb (fb_attached records the first frame buffer's wsemuldisplaydev_attach_args where efifb/simplefb would config_found wsdisplay; fb_check, after the deferred mountroot hooks, draws EmiBSD M13 through alloc_screen/show_screen and the screen's emulops and prints the text box and its glyph pixel count for xtask's --screenshot-after); M13 (wsdisplay): selftest=wscons (wscons_grid, after selftest=fb) prints the character grid of the first frame buffer's wsdisplay screens (origin, cell and grid size) for xtask's --screen-text check of text written to /dev/ttyC0; N7.0: bus_dma_check also allocates two pages of hal::dev::dma::DmaBuf from kernel::vm::km::bus_dma_memory(true) (zeroed, the first and last words and a copy across the page boundary written and read back, each sync, the drop), then the same on bus_dma_memory(false), whose syncs run the cache operations (review S2), before its unchanged line selftest: bus_dma ok; the removal of Limine (2026-11-26, S0): PRESET, 64 atomic bytes (the magic EMIBSD-SELFTEST and a 48-byte slot) that xtask's efiboot-image --selftest WORD fills with selftest=WORD in an image's copy of the kernel, as rdsetroot writes bsd.rd (boot(8) passes only its flags), and preset_apply, which the boot glue's boot_init calls (since S3, 2026-11-27, without reading the command line first: boot(8) passes only its flags) and which hands the slot's words to parse_bootargs, so the requests are those a command line's words would make; host tests under --features qemu"
+reason = "project helper: boot-time self-tests under feature qemu, one line per subsystem for xtask smoke; selftest=trap asks for the deliberate bad access, selftest=uart for the console echo (M4; since M8 it opens the console's tty through cdevsw and reads a line through the line discipline) and selftest=clock for hz clock interrupts plus a timeout (M5); mbuf_chains after mbinit (M7b); bus_dma_check, called by each cpu_configure after bus_dma_init with the machine's tag (M7b); selftest=vio: vio_check brings vio0 up through ifioctl, sends a hand-built ARP request and waits for a frame through the rx interrupt (M7b); the kernel ping to 10.0.2.2 (M7b); buffer_cache (mapped anonymous buffers after bufinit) and pager_map (a three-page cluster through uvm_pagermapin) after cpu_startup (vfs stage 2); M11b: clockintr_percpu (MULTIPROCESSOR: every running CPU checks 20 more uptimes in clockintr_dispatch, none behind); M13: selftest=fb and (wsdisplay) selftest=wscons, whose drawing and printing (fb_attached, fb_check, wscons_grid) moved into the kernel at N7.9a/c (sys/kernel/dev/rasops/fbtest.rs, U80): this file keeps their requests (fb_requested, wscons_requested); N7.0: bus_dma_check also allocates two pages of hal::dev::dma::DmaBuf from kernel::vm::km::bus_dma_memory(true) (zeroed, the first and last words and a copy across the page boundary written and read back, each sync, the drop), then the same on bus_dma_memory(false), whose syncs run the cache operations (review S2), before its unchanged line selftest: bus_dma ok; the removal of Limine (2026-11-26, S0): PRESET, 64 atomic bytes (the magic EMIBSD-SELFTEST and a 48-byte slot) that xtask's efiboot-image --selftest WORD fills with selftest=WORD in an image's copy of the kernel, as rdsetroot writes bsd.rd (boot(8) passes only its flags), and preset_apply, which the boot glue's boot_init calls (since S3, 2026-11-27, without reading the command line first: boot(8) passes only its flags) and which hands the slot's words to parse_bootargs, so the requests are those a command line's words would make; host tests under --features qemu"
 
 [[extra]]
 rust = "sys/bsd/kern/unported.rs"
@@ -15725,6 +15671,11 @@ rust = "sys/kernel/crypto/testutil.rs"
 crate = "kernel"
 reason = "copy of sys/crypto/testutil.rs (host test helper: hex vectors, seeded xorshift) so the crypto tests moved into kernel keep crate::crypto::testutil byte-identical; bsd keeps its own for the framework files that stay; the copies merge when those move"
 
+[[extra]]
+rust = "sys/kernel/dev/rasops/fbtest.rs"
+crate = "kernel"
+reason = "the frame buffer self-test of sys/bsd/kern/selftest.rs, moved at N7.9a/c (U80): project helper under feature qemu (and the host tests), no LZ source; fb_attached records the first kernel display's device and its &'static RasopsInfo (simplefb, viogpu), fb_check draws EmiBSD M13 on a new screen of it through rasops_alloc_screen, rasops_show_screen and the screen's mapchar, pack_attr and putchar and prints selftest: fb text at ... and selftest: fb drew ... (bsd's lines, byte for byte) for xtask's --screenshot-after, wscons_grid prints selftest: wscons grid ... for --screen-text; the drawing (fb_draw) is split from its printing so a host test checks the box and the ink count against the pixels"
+
 
 [[extra]]
 rust = "sys/kernel/api.rs"
@@ -16313,10 +16264,6 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 [[extra]]
 rust = "sys/bsd/benches/legacy_virtio.rs"
 reason = "decision 43, N7.3a: the before of the kernel benches/dev.rs, the same loops (virtq.cycle1, virtq.cycle3-indirect, virtio.intr-empty) over bsd legacy virtio.rs on a queue built by hand over leaked host memory with a test transport, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
-
-[[extra]]
-rust = "sys/bsd/benches/legacy_rasops.rs"
-reason = "N7.9ac2 (U84): the before of the kernel benches/dev.rs rasops rows, the same loops (rasops.putchar32, rasops.eraserows32 over bsd legacy rasops.rs and rasops32.rs; rasops.scroll_vcons as the two memmoves of LZ rasops_vcons_copyrows, an unsafe fn a forbid bench cannot call) on an info over leaked host memory, a harness = false bench target of bsd, never a kernel image, deleted at the flip (N7.9ac4); no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_scsi.rs"
@@ -24498,7 +24445,7 @@ rust = "sys/kernel/dev/fdt/pciecam.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pciecam.rs"]
 status = "redesigned"
-notes = "N7.5b: pciecam(4) beside bsd's (the image uses bsd's until N7.5d), 0 unsafe: PciecamHost, made whole at attach and leaked once, is the bus's PciChipset (the ECAM region a Mmio, conf_read/conf_write at PCIE_ADDR_OFFSET, the ranges an MArray; translate is pciecam_bs_map's and pciecam_bs_mmap's walk then the parent FdtBus's); the MSI doorbell mapped through the function's DmaTag with DmaMap::load_raw and kept in PciEstablished; the IOMMU look of the probe hook is the PciOffer bridge (bsd's registry until N7.11b); PCIECAM, PciecamDriver and PCIECAM_UNITS are pciecam_ca/pciecam_cd for the ioconf row of N7.5d"
+notes = "N7.5d: the image's pciecam (ioconf row 14 native); the attach copies its node's legacy slot into the host's; N7.5b: pciecam(4) beside bsd's (the image uses bsd's until N7.5d), 0 unsafe: PciecamHost, made whole at attach and leaked once, is the bus's PciChipset (the ECAM region a Mmio, conf_read/conf_write at PCIE_ADDR_OFFSET, the ranges an MArray; translate is pciecam_bs_map's and pciecam_bs_mmap's walk then the parent FdtBus's); the MSI doorbell mapped through the function's DmaTag with DmaMap::load_raw and kept in PciEstablished; the IOMMU look of the probe hook is the PciOffer bridge (bsd's registry until N7.11b); PCIECAM, PciecamDriver and PCIECAM_UNITS are pciecam_ca/pciecam_cd for the ioconf row of N7.5d"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::regs"
 native = ["PciecamHost::hread4", "PciecamHost::hwrite4"]
@@ -24635,6 +24582,58 @@ kind = "renamed"
 lz = "sys/dev/fdt/pluart_fdt.rs::pluart_init_cons"
 native = ["sys/bsd/dev/ic/pluart.rs::pluart_init_cons"]
 kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/fdt/simplefb.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/simplefb.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac4): simplefb in the kernel, 0 unsafe (bsd's copy and its unsafe deleted at the display flip, cfdata row 33 native): SimplefbDriver<G>'s DriverOps (name simplefb, DV_DULL, SIMPLEFB_UNITS; probe simplefb_match_node over the bus's FdtArgs); the attach maps reg[0] through the bus (Uncached, the C's PREFETCHABLE), lays a leaked RasopsInfo out with RI_VCONS over the FrameBuf (the early console's store handed on only when simplefb_cnattach drew it), leaks a SimplefbSc (info, screen type, untranslated paddr and psize, U85) into the softc and finds wsdisplay with WsDisplayArgs whose ops are SimplefbDisplay's WsDisplay (rasops's screen, font, scrollback and getchar functions; the ioctls and mmap of the C); simplefb_cnattach is simplefb_init_cons's drawing for bsd's consinit (fdt_find_cons, fdt_get_reg and ukbd_cnattach stay its caller's): the console node recorded, the frame buffer mapped by km::map_device (hal's device_va steals virtual_avail past the window until uvm takes the range, as the C's pmap_bootstrap_bs_map, BRIEF section 19), rasops write-only into SIMPLEFB_BS, wsdisplay_cnattach; under qemu the attach hands fbtest its info"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SimplefbSoftc"
+native = ["Simplefb", "SimplefbSc"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SimplefbConsole"
+native = []
+kind = "dropped"
+reason = "the early console's info is the static SIMPLEFB_RI itself, a RasopsInfo of atomics that is Sync without a wrapper"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SIMPLEFB_CA"
+native = ["SimplefbDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SIMPLEFB_CD"
+native = ["SimplefbDriver", "SIMPLEFB_UNITS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::SIMPLEFB_ACCESSOPS"
+native = ["SimplefbDisplay"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_match"
+native = ["simplefb_match_node"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_wsioctl"
+native = ["SimplefbDisplay::ioctl"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_wsmmap"
+native = ["SimplefbDisplay::mmap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_alloc_screen"
+native = ["SimplefbDisplay::alloc_screen"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_burn_screen"
+native = ["SimplefbDisplay::burn_screen", "simplefb_burn"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/fdt/simplefb.rs::simplefb_init_cons"
+native = ["simplefb_cnattach", "sys/bsd/arch/arm64/arm64/machdep.rs::simplefb_init_cons"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/dev/fdt/plrtc.rs"
@@ -25605,6 +25604,135 @@ lz = "sys/dev/pv/viornd.rs::viornd_child"
 native = []
 kind = "dropped"
 reason = "(struct viornd_softc *)vsc->sc_child: the transport's interrupt calls the child's state through its ChildRef, no cast back"
+
+[[module]]
+rust = "sys/kernel/dev/pv/viogpu.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/viogpu.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac4): viogpu(4) in the kernel, 0 unsafe (bsd's copy and its unsafe deleted at the display flip, cfdata row 72 native): ViogpuDriver<G>'s DriverOps (name viogpu, DV_DULL, VIOGPU_UNITS; probe viogpu_match over the transport's VirtioArgs); struct viogpu_softc split into ViogpuCore (a counted block the repaint timeout, the transport's ChildRef and the node's softc hold: the transport, the queues, the command page as a DmaBuf, the fence and the display's size in a Mutexed at IPL_TTY, the C's spltty) and ViogpuSc (the rasops info, the screen type and the frame buffer's segment, leaked for good as simplefb's); the wire structures #[repr(C)] with sysdefs::abi_pod! (no GpuWire, no unsafe); send_cmd split into cmd_submit, the polled viogpu_vq_done and cmd_reply (host-tested); the frame buffer a DmaBuf handed to rasops as FrameBuf::from_dma, synced around TRANSFER_TO_HOST_2D through RasopsInfo::fb; mmap the segment's address plus the offset; U13: one DmaBuf::alloc for the C's four DMA steps (': alloc failed: DMA setup failed'), the per-command dmamap load and its panic gone, viogpu_rx_soft not established (never scheduled in the C); under qemu the attach hands fbtest its info"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::GpuWire"
+native = []
+kind = "dropped"
+reason = "the wire structures are sysdefs::abi_pod! types (the compile-time proof of no padding that GpuWire's unsafe contract stated) and go to and from the command page through DmaBuf::write and DmaBuf::read"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuUnwind"
+native = []
+kind = "dropped"
+reason = "the attach's error labels: what the attach made and did not hand over is owned (DmaBuf, Virtqueue, the core) and goes with its drop, so no level is unwound by hand"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc"
+native = ["Viogpu", "ViogpuCore", "ViogpuCmd", "ViogpuSc"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::virtio"
+native = []
+kind = "dropped"
+reason = "the core owns its transport (ViogpuCore::transport); no parent softc is cast"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::dma_map"
+native = []
+kind = "dropped"
+reason = "the command page is a DmaBuf loaded once (ViogpuCmd::cmd), its segment DmaBuf::seg"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::fb_dma_map"
+native = []
+kind = "dropped"
+reason = "the frame buffer is a DmaBuf inside rasops's FrameBuf (synced through RasopsInfo::fb) and its segment ViogpuSc::fb"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::cmd_bytes"
+native = []
+kind = "dropped"
+reason = "the command page is read and written through DmaBuf::read, DmaBuf::write and DmaBuf::zero under the core's lock"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::VIOGPU_ACCESSOPS"
+native = ["ViogpuDisplay"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::VIOGPU_CA"
+native = ["ViogpuDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::VIOGPU_CD"
+native = ["ViogpuDriver", "VIOGPU_UNITS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_child"
+native = []
+kind = "dropped"
+reason = "the transport's ChildRef holds the core itself and calls its VirtioChild::vq_intr; no child pointer is cast back"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::DmaArea"
+native = []
+kind = "dropped"
+reason = "one DmaBuf::alloc stands for the map, the memory, the mapping and the load (U13)"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_dma_area"
+native = []
+kind = "dropped"
+reason = "one DmaBuf::alloc stands for the map, the memory, the mapping and the load (U13), in viogpu_attach"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_attach_setup"
+native = ["viogpu_attach"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_attach_display"
+native = ["viogpu_attach"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_repaint"
+native = ["viogpu_repaint", "ViogpuCore::repaint"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_rx_soft"
+native = []
+kind = "dropped"
+reason = "the C establishes the soft interrupt and drops its handle, so nothing ever schedules it; the control queue is drained by send_cmd's poll and the interrupt's viogpu_vq_done"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_send_cmd"
+native = ["ViogpuCore::send_cmd", "ViogpuCore::cmd_submit", "ViogpuCore::cmd_reply"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_get_display_info"
+native = ["ViogpuCore::get_display_info", "viogpu_display_mode"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_check_nodata"
+native = ["ViogpuCore::nodata"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_create_2d"
+native = ["ViogpuCore::create_2d"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_set_scanout"
+native = ["ViogpuCore::set_scanout"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_attach_backing"
+native = ["ViogpuCore::attach_backing"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_transfer_to_host_2d"
+native = ["ViogpuCore::transfer_to_host_2d"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_flush_resource"
+native = ["ViogpuCore::flush_resource"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_wsioctl"
+native = ["ViogpuDisplay::ioctl"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_wsmmap"
+native = ["ViogpuDisplay::mmap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_alloc_screen"
+native = ["ViogpuDisplay::alloc_screen"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/pv/virtioreg.rs"
