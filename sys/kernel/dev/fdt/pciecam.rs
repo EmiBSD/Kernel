@@ -656,26 +656,23 @@ impl PciChipset for PciecamHost {
     ) -> Option<PciEstablished> {
         kassert!(ih.kind != PciIntrKind::None);
 
-        if ih.kind != PciIntrKind::Intx {
-            let mut addr: u64 = 0;
-            // Assume hardware passes Requester ID as sideband data.
-            let mut data = u64::from(pci_requester_id(self, ih.tag));
-            let cookie = arm_intr_establish_fdt_msi_cpu(
-                self.node, &mut addr, &mut data, level, cpu, h, name,
-            )?;
-            match self.msi_doorbell(&ih, addr, data as u32) {
-                Some(map) => Some(PciEstablished::new(cookie, Some(map))),
-                None => {
-                    arm_intr_disestablish_fdt(cookie);
-                    None
-                }
-            }
-        } else {
+        if ih.kind == PciIntrKind::Intx {
             let (bus, dev, fn_) = self.decompose_tag(ih.tag);
             let reg = pciecam_intx_reg(bus, dev, fn_, ih.pin);
             let cookie = arm_intr_establish_fdt_imap_cpu(self.node, &reg, level, cpu, h, name)?;
-            Some(PciEstablished::new(cookie, None))
+            return Some(PciEstablished::new(cookie, None));
         }
+
+        let mut addr: u64 = 0;
+        // Assume hardware passes Requester ID as sideband data.
+        let mut data = u64::from(pci_requester_id(self, ih.tag));
+        let cookie =
+            arm_intr_establish_fdt_msi_cpu(self.node, &mut addr, &mut data, level, cpu, h, name)?;
+        let Some(map) = self.msi_doorbell(&ih, addr, data as u32) else {
+            arm_intr_disestablish_fdt(cookie);
+            return None;
+        };
+        Some(PciEstablished::new(cookie, Some(map)))
     }
 
     /// `pciecam_intr_disestablish`: the controller's handle, then the doorbell's map
