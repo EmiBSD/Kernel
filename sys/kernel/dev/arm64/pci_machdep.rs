@@ -50,9 +50,10 @@
 //! - `pci_intr_enable_msivec` answers `Ok(())` when it enabled the vectors and an error when
 //!   it refused (`ENODEV`: the bus does not allow multiple vectors or the function has no
 //!   MSI capability; `EINVAL`: more vectors than its Multiple Message Capable), where the C
-//!   returns 0 and 1 (`bsd`'s answers a `bool`, `true` for refused); the `_pci_intr_map_msi*` functions answer the
-//!   handle, `None` for the C's `-1`; `pci_msix_table_map` answers the mapping, or the error
-//!   of `pci_mapreg_info`, of the host's translation or of the map, where the C answers `-1`.
+//!   returns 0 and 1 (`bsd`'s answers a `bool`, `true` for refused); the
+//!   `_pci_intr_map_msi*` functions answer the handle, `None` for the C's `-1`;
+//!   `pci_msix_table_map` answers the mapping, or the error of `pci_mapreg_info`, of the
+//!   host's translation or of the map, where the C answers `-1`.
 //! - The "no msi capability", "no msix capability" and "cannot map registers" panics keep
 //!   the C's text, with the function's name where the C prints `__func__`.
 //! - Every map of an MSI-X table (one per MSI-X vector established, and one per suspend and

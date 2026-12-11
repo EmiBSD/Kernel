@@ -65,8 +65,9 @@
 //! - A `LegacyMap` load that fails (`load_mbuf` or `load_raw`, the tag's error or one of the
 //!   adapter's own steps before it) unloads the map before answering, so it is empty on
 //!   every error path (the kernel trait's contract): arm64's `_dmamap_load_*` already empty
-//!   `dm_nsegs` on entry; the unload also forgets the bounce pages a failed load counted
-//!   (`_dm_nused`), which the C's failed load leaves until the next unload.
+//!   `dm_nsegs` on entry; the unload also releases the previous load's bounce pages
+//!   (`_dm_nused`, written only by a successful load), which the C's failed load leaves
+//!   counted until its caller's unload. Nothing visible depends on it.
 
 use core::any::Any;
 use core::ffi::c_void;
@@ -758,7 +759,7 @@ impl DmaMap for LegacyMap {
             // `_dmamap_sync`'s cache maintenance and bounce copy through `_ds_vaddr`, which
             // these segments leave 0. So the map may hold these segments only while `raw` is
             // set, and while it is set `sync` calls no `bus_dmamap_sync` (a fence only):
-            // `raw` is set by `loaded` on this load's success alone; on any error, this
+            // `raw` is set below, once `loaded` answered this load's success; on any error, this
             // call's or an earlier step's, `loaded` unloads the map (`dm_nsegs` 0, whatever
             // the tag's load left) before it returns, and `unload` and `load_mbuf` clear
             // `raw` only with the map emptied or loaded again. No path of this map ever
