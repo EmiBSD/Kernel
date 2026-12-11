@@ -33,6 +33,8 @@ pub mod efi;
 #[forbid(unsafe_code)]
 pub mod intrmap;
 #[forbid(unsafe_code)]
+pub mod mtio;
+#[forbid(unsafe_code)]
 pub mod scsiio;
 #[forbid(unsafe_code)]
 pub mod sensors;

@@ -10707,7 +10707,9 @@ notes = "N4.5c: struct __mp_lock is hal::sync::klock::MpLock, re-exported; forbi
 [[module]]
 rust = "sys/bsd/sys/mtio.rs"
 lz = ["sys/sys/mtio.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/mtio.rs"]
+notes = "N7.4d: sysdefs::dev::mtio re-exported until the SCSI flip (N7.4f) deletes it"
 
 [[module]]
 rust = "sys/bsd/sys/mutex.rs"
@@ -11139,6 +11141,18 @@ notes = "N7.4d: <sys/ataio.h> in sysdefs; atareq_t, atagettrace AbiPod through a
 
 [[module.fn]]
 lz = "sys/sys/ataio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/mtio.rs"
+lz = ["sys/sys/mtio.rs"]
+status = "redesigned"
+notes = "N7.4d: <sys/mtio.h> in sysdefs; mtop (its hole named) and mtget AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
+
+[[module.fn]]
+lz = "sys/sys/mtio.rs::_"
 native = []
 kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
