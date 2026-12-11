@@ -2960,8 +2960,7 @@ smoke-usb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
         --expect 'sd2 at scsibus2 targ 1 lun 0: <QEMU, QEMU HARDDISK, 2.5+>'
     {{xtask}} fsck-msdos --arch amd64
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
-        --usb {{disk_login}} {{replace(usb_session, "SD", "sd2")}} {{usb_check}} \
-        --expect 'xhci0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x000d rev 0x01: msix' \
+        --usb {{disk_login}} {{replace(usb_session, "SD", "sd2")}} {{usb_check}} {{xhci_arm64}} \
         --expect 'sd2 at scsibus2 targ 1 lun 0: <QEMU, QEMU HARDDISK, 2.5+>'
     {{xtask}} fsck-msdos --arch arm64
 
@@ -2969,6 +2968,13 @@ smoke-usb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 usb_session := "--send-after '# ' --send 'mount_msdos /dev/SDi /mnt && cat /mnt/M12USB.TXT && " + \
     "cksum /mnt/BIG.BIN && cp /mnt/BIG.BIN /mnt/COPY.BIN && umount /mnt && " + \
     "mount_msdos /dev/SDi /mnt && cmp /mnt/BIG.BIN /mnt/COPY.BIN && echo usb-$((40+2))\\n'"
+
+# N7.10a.0 (U115): arm64's whole xhci(4), usb(4) and root uhub(4) attach lines, pinned from
+# today's boots before USB's core moves into the kernel (N7.10a), for every recipe on a
+# `qemu-xhci` (smoke-usb, -ugen, -kbd, -mouse). amd64's follow at N10 (decision 44).
+xhci_arm64 := "--expect 'xhci0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x000d rev 0x01: msix, xHCI 1.0' " + \
+    "--expect 'usb0 at xhci0: USB revision 3.0' " + \
+    "--expect 'uhub0 at usb0 configuration 1 interface 0 \"vendor 0x1b36 xHCI root hub\" rev 3.00/1.00 addr 1'"
 
 # `smoke-usb`'s expectations, both archs.
 usb_check := "--expect 'usb0 at xhci0: USB revision 3.0' --expect 'uhub0 at usb0' " + \
@@ -3221,7 +3227,7 @@ smoke-kbd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{replace(kbd_check, "WSKBD", "wskbd1")}} \
         --expect 'wskbd0 at pckbd0 mux 1' --expect 'wsdisplay0 at efifb0 mux 1'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(replace(kbd_check, "WSKBD", "wskbd0"), "--expect-ramdisk", "--expect-root")}} \
-        --expect 'wsdisplay0 at simplefb0 mux 1'
+        --expect 'wsdisplay0 at simplefb0 mux 1' {{xhci_arm64}}
 
 # M16d: pckbc(4), pckbd(4) and pms(4), amd64 only (arm64's GENERIC has no pckbc). q35 always has the
 # i8042: pckbc0 attaches at isa0 (as on OpenBSD 8.0, which has `pckbc* at acpi?` too but takes
@@ -3297,7 +3303,8 @@ smoke-mouse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
         { echo "smoke-mouse: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{mouse_amd64}} \
         --expect 'wsmouse0 at pms0 mux 0'
-    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(mouse_arm64, "--expect-ramdisk", "--expect-root")}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(mouse_arm64, "--expect-ramdisk", "--expect-root")}} \
+        {{xhci_arm64}}
 
 # M16b: ugen(4), both archs. QEMU's `usb-ccid` smart card reader (`--usb-ccid`, devices.rs) on a
 # `qemu-xhci`: no driver takes a CCID interface (class 0x0b), so usbd_probe_and_attach offers the
@@ -3315,11 +3322,18 @@ ugen_check := "--usb-ccid --expect-ramdisk --until-seen " + disk_login + " --sen
     "--expect 'ugen0 at uhub0 port 5 \"QEMU QEMU USB CCID\" rev 1.10/0.00 addr 2' " + \
     "--expect 'addr 02: 08e6:4433 QEMU, QEMU USB CCID' --expect 'driver: ugen0' " + \
     "--expect 'dd: /dev/ugen0.00: Operation not supported by device' --expect 'ccid-10' --expect 'ugen-42'"
+# N7.10a.0 (U115): `usbdevs -v`'s controller line and root hub entry on arm64's `qemu-xhci`,
+# pinned from today's boot as usbdevs(8) prints them (its indented lines from after their
+# leading tab and space).
+usbdevs_root_arm64 := "--expect 'Controller /dev/usb0:' " + \
+    "--expect 'addr 01: 1b36:0000 vendor 0x1b36, xHCI root hub' " + \
+    "--expect 'super speed, self powered, config 1, rev 1.00' --expect 'driver: uhub0'"
 smoke-ugen: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ugen: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{ugen_check}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(ugen_check, "--expect-ramdisk", "--expect-root")}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(ugen_check, "--expect-ramdisk", "--expect-root")}} \
+        {{xhci_arm64}} {{usbdevs_root_arm64}}
 
 # M16b: cdce(4), both archs. QEMU's `usb-net` (`--usb-net`, devices.rs) on a `qemu-xhci`, as the
 # user network's NIC in vio0's place. It offers two configurations, RNDIS first and CDC Ethernet
