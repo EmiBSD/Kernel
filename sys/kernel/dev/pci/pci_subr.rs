@@ -72,6 +72,10 @@
 
 use crate::base::log::snprintf;
 use crate::base::prf::Str;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pcireg.h's registers and accessors, named as the C names them"
+)]
 use crate::dev::pci::pcireg::*;
 use crate::dev::pci::pcivar::Pcireg;
 
@@ -409,7 +413,7 @@ pub fn pci_devinfo(id_reg: Pcireg, class_reg: Pcireg, showclass: bool, cp: &mut 
         match (classp, subclassp) {
             (None, _) => append(
                 cp,
-                format_args!("unknown class 0x{:02x}, subclass 0x{:02x}", class, subclass),
+                format_args!("unknown class 0x{class:02x}, subclass 0x{subclass:02x}"),
             ),
             (Some(c), None) => append(
                 cp,
@@ -421,9 +425,9 @@ pub fn pci_devinfo(id_reg: Pcireg, class_reg: Pcireg, showclass: bool, cp: &mut 
             ),
         }
         // not very useful: ", interface 0x%02x"
-        append(cp, format_args!(", rev 0x{:02x})", revision));
+        append(cp, format_args!(", rev 0x{revision:02x})"));
     } else {
-        append(cp, format_args!(" rev 0x{:02x}", revision));
+        append(cp, format_args!(" rev 0x{revision:02x}"));
     }
 }
 /* </CODE> */
