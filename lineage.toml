@@ -4272,7 +4272,7 @@ kind = "dropped"
 reason = "the free of the saved MSI-X table is the drop of the record's MArray, when pci_detach_devices frees the record"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/pci_machdep.rs::pci_msix_table_unmap"
-native = ["pci_suspend_msix", "pci_resume_msix"]
+native = ["pci_suspend_msix", "pci_resume_msix", "sys/kernel/dev/arm64/pci_machdep.rs::pci_msix_enable"]
 kind = "merged"
 
 [[module]]
@@ -14365,7 +14365,7 @@ reason = "stand-in until /dev/console can be opened (a root file system with /de
 
 [[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"
-reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a: LegacyMap::load_raw, an unported! stub until its bus_dmamap_load_raw lands with pciecam's MSI doorbell (N7.5b); no OpenBSD or LZ source; gone with the native transports (N7.3d)"
+reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; no OpenBSD or LZ source; gone with the native transports (N7.3d)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -23981,6 +23981,134 @@ kind = "dropped"
 reason = "not in the C: LZ mapped the early console on the boot glue's identity block and moved it into the kernel half at pmap_init; the console is mapped in the kernel half from pmap_bootstrap on (pluartcnattach through kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), so nothing remaps it"
 
 [[module]]
+rust = "sys/kernel/dev/fdt/pciecam.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/pciecam.rs"]
+status = "redesigned"
+notes = "N7.5b: pciecam(4) beside bsd's (the image uses bsd's until N7.5d), 0 unsafe: PciecamHost, made whole at attach and leaked once, is the bus's PciChipset (the ECAM region a Mmio, conf_read/conf_write at PCIE_ADDR_OFFSET, the ranges an MArray; translate is pciecam_bs_map's and pciecam_bs_mmap's walk then the parent FdtBus's); the MSI doorbell mapped through the function's DmaTag with DmaMap::load_raw and kept in PciEstablished; the IOMMU look of the probe hook is the PciOffer bridge (bsd's registry until N7.11b); PCIECAM, PciecamDriver and PCIECAM_UNITS are pciecam_ca/pciecam_cd for the ioconf row of N7.5d"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::regs"
+native = ["PciecamHost::hread4", "PciecamHost::hwrite4"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::hread4"
+native = ["PciecamHost::hread4"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::hwrite4"
+native = ["PciecamHost::hwrite4"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::pciranges"
+native = ["PciecamHost::ranges"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::bus"
+native = ["PciecamHost::translate"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::pc"
+native = ["PciecamHost"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamIntrHandle"
+native = ["sys/kernel/dev/pci/pcivar.rs::PciEstablished"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PciecamIc"
+native = []
+kind = "dropped"
+reason = "a wrapper controller whose only entry was ic_barrier, so that intr_barrier on the cookie reached the parent controller's handle: the kernel's PciEstablished::handle lends that handle to intr_barrier itself"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PCIECAM_IC"
+native = []
+kind = "dropped"
+reason = "pciecam_ic, the wrapper controller: PciEstablished::handle lends the parent controller's handle to intr_barrier (the row of PciecamIc)"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_intr_barrier"
+native = []
+kind = "dropped"
+reason = "pciecam_ic's ic_barrier, intr_barrier on the parent's cookie: PciEstablished::handle lends that cookie to intr_barrier directly"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PCIECAM_CA"
+native = ["PCIECAM", "PciecamDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::PCIECAM_CD"
+native = ["PCIECAM_UNITS", "PciecamDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::softc_of"
+native = []
+kind = "dropped"
+reason = "the void * cookie of the chipset and of the bus space back to the softc: the kernel's chipset is the host itself (impl PciChipset for PciecamHost, its methods take &self) and its bus space is PciecamHost::translate"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_exname"
+native = ["exname"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_attach"
+native = ["pciecam_attach", "pciecam_ranges", "pciecam_map_ecam", "pciecam_extents"]
+kind = "split"
+lines = "L335-L532"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_attach_hook"
+native = ["PciecamHost::attach_hook"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_bus_maxdevs"
+native = ["PciecamHost::bus_maxdevs"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_make_tag"
+native = ["PciecamHost::make_tag"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_decompose_tag"
+native = ["PciecamHost::decompose_tag"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_conf_size"
+native = ["PciecamHost::conf_size"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_conf_read"
+native = ["PciecamHost::conf_read"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_conf_write"
+native = ["PciecamHost::conf_write"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_probe_device_hook"
+native = ["PciecamHost::probe_device_hook"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_intr_map"
+native = ["PciecamHost::intr_map"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_intr_string"
+native = ["PciecamHost::intr_string"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_intr_establish"
+native = ["PciecamHost::intr_establish"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_intr_disestablish"
+native = ["PciecamHost::intr_disestablish"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_bs_map"
+native = ["PciecamHost::translate"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/pciecam.rs::pciecam_bs_mmap"
+native = ["PciecamHost::translate"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pluart_fdt.rs"]
@@ -24174,6 +24302,13 @@ crate = "kernel"
 lz = ["sys/dev/fdt/pscivar.rs"]
 status = "redesigned"
 notes = "N7.2b2a: pscivar.h's ids and return values, moved from bsd with psci(4) unchanged"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/pci_machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/pci_machdep.rs"]
+status = "redesigned"
+notes = "N7.5b: arm64's MSI and MSI-X programming beside bsd's (the image uses bsd's until N7.5d): pci_intr_enable_msivec (Result: ENODEV or EINVAL where the C answers 1), pci_msi_enable, pci_msix_enable (the table mapped through the host's PciChipset::translate and km::map_device, no bus space tag) and the _pci_intr_map_msi* functions over the kernel's PciArgs and PciIntr; pci_msix_table_map moved here from the kernel's pci.rs (N7.5a); its unmap is km::unmap_device by each caller (the row under sys/kernel/dev/pci/pci.rs)"
 
 [[module]]
 rust = "sys/kernel/dev/pv/virtio.rs"

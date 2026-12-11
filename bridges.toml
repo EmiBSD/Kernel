@@ -736,9 +736,9 @@ paid_by = "N7"
 # map, each method one call of bus_dmamap_load_mbuf, bus_dmamap_unload, bus_dmamap_sync (the
 # loaded segments copied out), its drop bus_dmamap_destroy. The load is a legacy unsafe fn
 # whose contract (the chain kept until the unload) the kernel's MbufMap keeps by owning the
-# chain (Owner). N7.5a: DmaMap::load_raw is a visible unported! stub here (ENOSYS); its
-# bus_dmamap_load_raw lands with its first user, pciecam's MSI doorbell (N7.5b), and records
-# the raw load so that a sync only fences. The row goes with DmaTag's.
+# chain (Owner). N7.5b: DmaMap::load_raw is bus_dmamap_load_raw of device addresses (the
+# kernel's pciecam's MSI doorbell), recorded so that a sync of the map only fences (no
+# bus_dmamap_sync through the segments' _ds_vaddr 0). The row goes with DmaTag's.
 # kernel::dev::bus_dma::DmaMap
 [[bridge]]
 trait = "DmaMap"
@@ -852,4 +852,15 @@ paid_by = "N7"
 [[bridge]]
 trait = "WsMouse"
 for = ["sys/kernel/dev/wscons/wsmouse.rs"]
+paid_by = "N7"
+
+# bsd: the IOMMU registry's look at a PCI function below the kernel's pciecam
+# (pciecam_probe_device_hook's iommu_device_map_pci and iommu_reserve_region_pci), registered
+# by bsd's PCI presenter (pci_native.rs, N7.5d) over ofw_misc's registry: the function's DMA
+# tag (the bus's, or the SMMU's per requester ID) set in its PciArgs, the host's windows
+# reserved in it. Paid with the registry, when the SMMU is the kernel's (N7.11b).
+# kernel::dev::fdt::pciecam::PciOffer
+[[bridge]]
+trait = "PciOffer"
+for = ["sys/kernel/dev/fdt/pciecam.rs"]
 paid_by = "N7"

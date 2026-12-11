@@ -175,10 +175,12 @@ pub trait DmaMap: Send {
     /// not Rust objects: what the device then reaches is protocol, the module's doc).
     ///
     /// The implementer's side: the runs carry no CPU address (the C's `_ds_vaddr`), so the
-    /// map records that it holds a raw load (set here on success, cleared by
-    /// [`DmaMap::unload`] and by the next [`DmaMap::load_mbuf`]), and a [`DmaMap::sync`] of
-    /// a raw load only fences (a barrier): no cache maintenance and no bounce copy, which
-    /// would reach memory through an address the map does not have.
+    /// map records that it holds a raw load (set here on success only; cleared by
+    /// [`DmaMap::unload`] and on entry to every load, raw or not, with the map emptied on
+    /// every error path of that load, so a refused load never leaves the previous raw
+    /// load's segments behind unmarked), and a [`DmaMap::sync`] of a raw load only fences
+    /// (a barrier): no cache maintenance and no bounce copy, which would reach memory
+    /// through an address the map does not have.
     fn load_raw(
         &mut self,
         raw: &[DmaSeg],
@@ -445,6 +447,8 @@ pub struct FakeDmaTag {
     pub lie: AtomicBool,
     /// What a raw load adds to an address (an IOMMU's window).
     pub iova: core::sync::atomic::AtomicU64,
+    /// The next raw load refused (`EFBIG`), as a tag out of segments or IOMMU space.
+    pub refuse_raw: AtomicBool,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -463,6 +467,7 @@ impl FakeDmaTag {
             skip: AtomicUsize::new(0),
             lie: AtomicBool::new(false),
             iova: core::sync::atomic::AtomicU64::new(0),
+            refuse_raw: AtomicBool::new(false),
         }))
     }
 }
@@ -498,7 +503,10 @@ struct FakeMap {
     tag: &'static FakeDmaTag,
     /// What it was made for.
     req: MapReq,
-    /// It holds a raw load: a sync only fences.
+    /// It holds a raw load: a sync only fences. Cleared on entry to every load, before
+    /// any check can refuse it (the C's `_dmamap_load_*` empty the map first: `dm_nsegs`
+    /// 0), so the map is empty after an error, and by the unload; set only by a raw load
+    /// that succeeded. The fake holds nothing else a refused load could leave behind.
     raw: bool,
 }
 
@@ -568,6 +576,9 @@ impl DmaMap for FakeMap {
         self.raw = false;
         if raw.len() > self.req.nsegments || size > self.req.size {
             return Err(Errno::EINVAL);
+        }
+        if self.tag.refuse_raw.swap(false, Ordering::Relaxed) {
+            return Err(Errno::EFBIG);
         }
         let iova = self.tag.iova.load(Ordering::Relaxed);
         let mut left = size;
@@ -885,6 +896,16 @@ mod tests {
         assert_eq!(
             map.load_raw(&[run], 3 * 4096 + 1, true, &mut out),
             Err(Errno::EINVAL)
+        );
+        // The refused reload left the map empty, no raw load in it (the trait's "empty
+        // after an error"): its sync is the tag's, not a fence.
+        map.sync(0, 16, DmaSync::PREWRITE);
+        assert_eq!(
+            (
+                tag.fences.load(Ordering::Relaxed),
+                tag.syncs.load(Ordering::Relaxed)
+            ),
+            (0, 1)
         );
         // Pieces past the map's segments: EFBIG.
         let mut one = raw_map(tag, 3 * 4096, 1, 4096);
