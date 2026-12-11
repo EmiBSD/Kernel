@@ -143,7 +143,7 @@ impl BufqSlot {
     /// never sleep): `panic(9)` before `bufq_init`.
     fn with<R>(&self, f: impl FnOnce(&Bufq) -> R) -> R {
         match &*self.0.read() {
-            Some(bq) => f(&**bq),
+            Some(bq) => f(bq),
             None => panic(format_args!("bufq: the softc's queue is not initialised")),
         }
     }
