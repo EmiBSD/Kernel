@@ -96,6 +96,10 @@
 //! - N7.10a.d: moved from `bsd` into the kernel as LZ has it (0 `unsafe` already); `bsd`'s
 //!   `dev::usb::usb_quirks` re-exports it under the old path. The wire types it reads are `sysdefs`'s (`sysdefs::dev::usb::usb`).
 
+#[allow(
+    clippy::wildcard_imports,
+    reason = "the table names about 130 generated ids"
+)]
 use crate::dev::usb::usbdevs::*;
 use sysdefs::dev::usb::usb::{UsbDeviceDescriptor, ugetw};
 
