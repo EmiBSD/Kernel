@@ -76,7 +76,10 @@
 //! - The rotated operations: the underline is a whole pixel at 32 bits (the C stores 16
 //!   bits whatever the depth, OPENBSD_BUGS 80); `rasops_copychar` follows the rotation
 //!   (the C maps every cell as `RI_ROTATE_CW`'s, OPENBSD_BUGS 84); a font rotated one way is
-//!   not reused for the other (OPENBSD_BUGS 85).
+//!   not reused for the other (OPENBSD_BUGS 85); with both `RI_ROTATE_CW` and
+//!   `RI_ROTATE_CCW` set the font is turned clockwise, as the cells, the cursor and the
+//!   underline are (the C turns the font counter-clockwise, OPENBSD_BUGS 86; no driver of
+//!   OpenBSD's sets both).
 //! - [`rasops_init`] takes the frame buffer once: a second `rasops_init` of the same info is
 //!   refused (`EBUSY`), and a failed one keeps it; a new geometry is [`rasops_reconfig`]'s,
 //!   which keeps it. A font height of 0 is refused (`EINVAL`) where the C divides by it, and a
@@ -3230,6 +3233,25 @@ pub(crate) mod tests {
                 (0..f.fontheight() as usize).all(|y| px(ri, cell_px(ri, r, col, x, y)) == white)
             );
         }
+    }
+
+    #[test]
+    fn both_turns_draw_as_the_clockwise_one() {
+        let _g = setup();
+        let (cw, _) = init(&cfg(32, 640, 480, 0, RI_ROTATE_CW | RI_CLEAR), 25, 80);
+        let both = RI_ROTATE_CW | RI_ROTATE_CCW | RI_CLEAR;
+        let (ri, _) = init(&cfg(32, 640, 480, 0, both), 25, 80);
+        // The font turned clockwise, the one the clockwise display has.
+        assert_eq!(ri.wsfcookie(), cw.wsfcookie());
+        for r in [cw, ri] {
+            let a = r
+                .pack_attr(WSCOL_WHITE, WSCOL_BLUE, WSATTR_WSCOLORS)
+                .expect("attr");
+            r.putchar(1, 2, u32::from(b'A'), a | WSATTR_UNDERLINE as u32)
+                .expect("putchar");
+            r.cursor(true, 3, 4).expect("cursor");
+        }
+        assert_eq!(words(ri), words(cw));
     }
 
     /// An info on a centred, padded frame buffer whose every word holds its own index, and

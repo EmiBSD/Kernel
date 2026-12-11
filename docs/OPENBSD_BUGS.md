@@ -28,7 +28,7 @@ in the row.
   nvme, rasops, acpi and softraid ports; they are not indexed one by one yet and are added as their
   files are touched.
 
-Counts after N7.9ac2: 85 rows, 78 fixed, 4 kept, 3 open (after N7.9ac1: 76 rows, 69 fixed; after the user's decision of 2026-12-11: 73 rows, 66 fixed; at the base
+Counts after N7.9ac2: 86 rows, 79 fixed, 4 kept, 3 open (after N7.9ac1: 76 rows, 69 fixed; after the user's decision of 2026-12-11: 73 rows, 66 fixed; at the base
 `163492da`: 68 rows, 50 fixed, 13 kept, 5 open).
 
 | # | C location, function | The bug | What it causes | Userland sees the fix? | Status | Native file | Commit |
@@ -118,6 +118,7 @@ Counts after N7.9ac2: 85 rows, 78 fixed, 4 kept, 3 open (after N7.9ac1: 76 rows,
 | 83 | `dev/rasops/rasops.c:1688-1790`, rasops_wronly_putchar / _copycols / _erasecols / _copyrows / _eraserows / _do_cursor | The write-only console's operations index `ri_bs` with `row * cols + col` and never check it. | The same off-screen arguments write outside `ri_bs`, the console's store. | no | fixed (clipped before the store and the frame buffer) | `sys/kernel/dev/rasops/rasops.rs` | N7.9a/c (9ac2), `dev/rasops: write the core and 32 bpp into the kernel` |
 | 84 | `dev/rasops/rasops.c:1192-1229`, rasops_copychar | Every cell is mapped as `RI_ROTATE_CW` maps it (`r_srcrow = srccol`, `r_srccol = ri_rows - srcrow - 1`), while `rasops_putchar_rotated` maps `RI_ROTATE_CCW` the other way (`:1241-1244`). | On a display turned counter-clockwise, copying columns or rows (scrolling) moves the wrong cells. | no | fixed (the copy maps the cells as the putchar does) | `sys/kernel/dev/rasops/rasops.rs` | N7.9a/c (9ac2), `dev/rasops: write the core and 32 bpp into the kernel` |
 | 85 | `dev/rasops/rasops.c:1164-1189`, rasops_rotate_font | The cache of rotated fonts is keyed by the cookie alone, not by the direction. | A font rotated clockwise for one display is reused upside down by a display turned the other way. | no | fixed (the direction is part of the key, `rf_ccw`) | `sys/kernel/dev/rasops/rasops.rs` | N7.9a/c (9ac2), `dev/rasops: write the core and 32 bpp into the kernel` |
+| 86 | `dev/rasops/rasops.c:239-241`, rasops_init | With both `RI_ROTATE_CW` and `RI_ROTATE_CCW` set the font is rotated counter-clockwise (`ISSET(ri_flg, RI_ROTATE_CCW)`), while `rasops_putchar_rotated` (`:1241`) and `rasops_do_cursor` (`:963`) test `RI_ROTATE_CW` first and map the cells clockwise; the underline (`:1254`) is drawn at the counter-clockwise side. | Every character is drawn upside down in its cell, its underline on the wrong edge. No driver of the tree sets both flags (amdgpu and inteldrm set one from the panel's orientation). | no | fixed (the font is turned clockwise, as the cells, the cursor and the underline) | `sys/kernel/dev/rasops/rasops.rs` | N7.9a/c (9ac2), `dev/rasops: write the core and 32 bpp into the kernel` (recorded by `dev/rasops: record the font's turn when both turns are set`) |
 
 ## Unclassified
 
