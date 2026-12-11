@@ -1120,6 +1120,14 @@ mod tests {
         assert_eq!(h.conf_read(tag, 0x50) & PCI_MSI_MC_MSIE, 0);
         assert_eq!(n(&fake.creates), 1);
 
+        // The tag makes the map but refuses the load: the map is dropped (destroyed),
+        // nothing programmed, as the C's bus_dmamap_destroy before its failure.
+        fake.refuse_raw.store(true, Ordering::Relaxed);
+        assert!(h.msi_doorbell(&ih, 0x0802_0040, 0x42).is_none());
+        assert_eq!((n(&fake.creates), n(&fake.destroys)), (2, 2));
+        assert_eq!(n(&fake.loads), 1);
+        assert_eq!(h.conf_read(tag, 0x50) & PCI_MSI_MC_MSIE, 0);
+
         // No tag at all: refused.
         let ih = PciIntr { dmat: None, ..ih };
         assert!(h.msi_doorbell(&ih, 0x0802_0040, 0x42).is_none());

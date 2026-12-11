@@ -447,6 +447,8 @@ pub struct FakeDmaTag {
     pub lie: AtomicBool,
     /// What a raw load adds to an address (an IOMMU's window).
     pub iova: core::sync::atomic::AtomicU64,
+    /// The next raw load refused (`EFBIG`), as a tag out of segments or IOMMU space.
+    pub refuse_raw: AtomicBool,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -465,6 +467,7 @@ impl FakeDmaTag {
             skip: AtomicUsize::new(0),
             lie: AtomicBool::new(false),
             iova: core::sync::atomic::AtomicU64::new(0),
+            refuse_raw: AtomicBool::new(false),
         }))
     }
 }
@@ -573,6 +576,9 @@ impl DmaMap for FakeMap {
         self.raw = false;
         if raw.len() > self.req.nsegments || size > self.req.size {
             return Err(Errno::EINVAL);
+        }
+        if self.tag.refuse_raw.swap(false, Ordering::Relaxed) {
+            return Err(Errno::EFBIG);
         }
         let iova = self.tag.iova.load(Ordering::Relaxed);
         let mut left = size;
