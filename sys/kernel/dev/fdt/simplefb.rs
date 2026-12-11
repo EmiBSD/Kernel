@@ -365,18 +365,15 @@ pub fn simplefb_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
         kpanic(format_args!("simplefb_attach: no memory for the softc"));
     };
     let ri: &'static RasopsInfo = MBox::leak(ri);
-    let active = match rasops_init(
+    let Ok(Some(active)) = rasops_init(
         ri,
         &cfg,
         FrameBuf::from_mmio(m),
         SIMPLEFB_HEIGHT,
         SIMPLEFB_WIDTH,
-    ) {
-        Ok(Some(active)) => active,
-        Ok(None) | Err(_) => {
-            printf(format_args!("{}: rasops_init failed\n", dev.xname()));
-            return;
-        }
+    ) else {
+        printf(format_args!("{}: rasops_init failed\n", dev.xname()));
+        return;
     };
 
     let Some(sc) = MBox::new(

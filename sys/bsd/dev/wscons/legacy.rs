@@ -398,10 +398,10 @@ fn take(parent: &DevRef) -> Option<Offer> {
     Some(o.swap_remove(i).1)
 }
 
-/// Takes back what `parent`'s offer left (nothing when its child took it), dropped after the
-/// lock.
+/// Takes back what `parent`'s offer left (nothing when its child took it): a table and a
+/// cookie, nothing to free.
 fn withdraw_offer(parent: &DevRef) {
-    drop(take(parent));
+    let _ = take(parent);
 }
 
 /// The offer under `parent`; `panic(9)` when there is none: only the attach of a
