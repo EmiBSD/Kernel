@@ -60,6 +60,15 @@ name = "legacy_rasops"
 path = "benches/legacy_rasops.rs"
 harness = false
 
+# Host microbenchmarks of the legacy SCSI midlayer and sd(4) (N7.4.0, decision 43;
+# benches/legacy_scsi.rs), the "before" of the kernel's benches/dev.rs, over a fake adapter
+# that completes inline, never a kernel image:
+# `cargo bench -p bsd --bench legacy_scsi [--profile dev]`.
+[[bench]]
+name = "legacy_scsi"
+path = "benches/legacy_scsi.rs"
+harness = false
+
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
 default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
