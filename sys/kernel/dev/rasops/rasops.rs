@@ -121,11 +121,20 @@
 //!   `ri_switchcookie` and the switch callback are one `Mutexed` state, which holds the
 //!   shown screen alive. Locks against the C, which takes none: `show_screen` 1 (and
 //!   `doswitch`'s when it switches at once), `doswitch` 1, `getchar` 1; none on a draw, none
-//!   in `alloc_screen` or `free_screen` (the count is an atomic).
+//!   in `alloc_screen` or `free_screen` (the count is an atomic); `rasops_init` with
+//!   `RI_VCONS` 1, once per attach, to make its first screen the shown one (the state is
+//!   written only under its lock, at `IPL_HIGH` as for every taker, since the debugger's
+//!   console switch may read it at any level).
 //! - `ri_switchtask` is set once, with [`Task::set_ref`] on the `&'static` info.
 //! - `rotatedfonts` and `rasops_framebuffers` are `Mutexed` lists of entries allocated
 //!   before the lock (the C's `malloc(M_WAITOK)` of an entry) and kept for ever, as the C's;
-//!   their walks are the C's, O(n).
+//!   their walks are the C's, O(n). The C walks and grows them under the kernel lock that
+//!   autoconf (match, attach) and the early console hold, which safe Rust cannot see; their
+//!   `IPL_NONE` mutexes are taken at match and attach only, never on a draw:
+//!   `rasops_rotate_font` 1 on a hit and 2 on a miss (the walk, then the insert after
+//!   `wsfont_rotate` and the allocation, which may sleep and so run unlocked; two racing
+//!   misses would rotate the font twice and keep both, where the kernel lock leaves one),
+//!   `rasops_claim_framebuffer` 1, `rasops_check_framebuffer` 1.
 //! - A glyph is read through [`Glyph`] (LZ's `glyph`): its index bounded to the font, its
 //!   rows at the font's stride, a byte outside the font's data read as 0.
 
