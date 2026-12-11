@@ -465,6 +465,19 @@ fn pciecam_extents(
     (ioex, memex)
 }
 
+/// `pciecam_attach`'s map of the ECAM region, the node's first `reg` through its bus;
+/// `panic(9)` with the C's text when the node has no `reg` (which the C reads regardless)
+/// or the map fails.
+fn pciecam_map_ecam(fa: &FdtArgs) -> Mmio<Untyped> {
+    let Some(reg) = fa.reg().first() else {
+        kpanic(format_args!("pciecam_attach: bus_space_map failed!"));
+    };
+    let Ok(ecam) = fa.bus.map::<Untyped>(reg.addr, reg.size, DevCache::Device) else {
+        kpanic(format_args!("pciecam_attach: bus_space_map failed!"));
+    };
+    ecam
+}
+
 /// `pciecam_attach`: the ranges read, the ECAM region mapped, the host made, the I/O and
 /// memory extents made from the ranges, and the PCI bus attached.
 pub fn pciecam_attach(dev: &DevRef, fa: &FdtArgs) {
@@ -476,13 +489,7 @@ pub fn pciecam_attach(dev: &DevRef, fa: &FdtArgs) {
     let pacells = fa.acells;
 
     let ranges = pciecam_ranges(node, acells, pacells, scells);
-
-    let Some(reg) = fa.reg().first() else {
-        kpanic(format_args!("pciecam_attach: bus_space_map failed!"));
-    };
-    let Ok(ecam) = fa.bus.map::<Untyped>(reg.addr, reg.size, DevCache::Device) else {
-        kpanic(format_args!("pciecam_attach: bus_space_map failed!"));
-    };
+    let ecam = pciecam_map_ecam(fa);
 
     printf(format_args!("\n"));
 
@@ -826,6 +833,47 @@ mod tests {
         c.pop();
         let (_g, node) = tree(&c);
         let _ = pciecam_ranges(node, 3, 2, 2);
+    }
+
+    #[test]
+    fn a_ranges_with_too_few_pci_cells_reads_the_missing_ones_as_zero() {
+        // OPENBSD_BUGS row 77: one PCI address cell (a malformed tree). The C still reads two
+        // PCI cells, then the parent's and the size's, one past the property for the last
+        // entry; here the missing size cell reads as 0.
+        testutil::install();
+        let (_g, node) = tree(&[0x0100_0000, 0x1000, 0x3eff_0000]);
+        assert_eq!(
+            &*pciecam_ranges(node, 1, 1, 1),
+            &[PciecamRange {
+                flags: 0x0100_0000,
+                pci_base: 0x1000,
+                phys_base: 0x3eff_0000,
+                size: 0,
+            }]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "pciecam_attach: invalid ranges property")]
+    fn a_zero_cell_count_panics_as_an_invalid_ranges() {
+        // OPENBSD_BUGS row 77: no cells at all per entry, where the C divides by zero.
+        testutil::install();
+        let (_g, node) = tree(&cells(&VIRT[1..2], 2, 2));
+        let _ = pciecam_ranges(node, 0, 0, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "pciecam_attach: bus_space_map failed!")]
+    fn a_node_without_reg_panics_as_a_failed_map() {
+        // OPENBSD_BUGS row 78: the C reads fa_reg[0] whatever fa_nreg is.
+        let _mem = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        testutil::install();
+        let (_g, node) = tree(&cells(&VIRT, 2, 2));
+        let root = FdtBus::root();
+        let fa = FdtArgs::of_node(node, &root, 2, 2);
+        assert!(fa.reg().is_empty());
+        let _ = pciecam_map_ecam(&fa);
     }
 
     /// Two pages of host memory, page aligned, as the ECAM region's first two functions.

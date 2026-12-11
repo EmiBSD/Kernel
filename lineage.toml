@@ -24048,7 +24048,7 @@ native = ["exname"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::pciecam_attach"
-native = ["pciecam_attach", "pciecam_ranges", "pciecam_extents"]
+native = ["pciecam_attach", "pciecam_ranges", "pciecam_map_ecam", "pciecam_extents"]
 kind = "split"
 lines = "L322-L517"
 [[module.fn]]
