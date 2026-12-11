@@ -1245,7 +1245,9 @@ disk_check := disk_login + " " + \
 # image's size), and scsi(8) sends an INQUIRY to sd0 through SCIOCCOMMAND (scsi_ioctl's
 # passthrough, vioblk's emulated reply): scsi(8) prints vendor, product and revision each
 # followed by one blank, so the line ends in two (the revision is empty), as OpenBSD 8.0's does
-# on the same QEMU (`diff-openbsd probe`).
+# on the same QEMU (`diff-openbsd probe`). `scsibus2 at softraid0` is one below OpenBSD's:
+# vscsi(4) is not ported (arm64 conf.rs), while OpenBSD's GENERIC configures vscsi0 and its
+# scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4).
 disk_scsi_arm64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
     "--expect 'scsibus1 at vioblk1: 1 targets' " + \
     "--expect 'sd1 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >' " + \
@@ -1471,7 +1473,9 @@ cd_steps := disk_login + " " + \
 # sd(4) and cd(4) into the kernel (sd1's size follows the tree image and is not pinned), and
 # cdio(1) `info` on cd0: GET CONFIGURATION through SCIOCCOMMAND (mmc.c's media check), then
 # CDIOREADTOCHEADER and CDIOREADTOCENTRYS. OpenBSD 8.0 on the same QEMU (`diff-openbsd probe
-# --scsi-cd`) prints the same cd0 line and the same table.
+# --scsi-cd`) prints the same cd0 line and the same table. `scsibus3 at softraid0` is one
+# below OpenBSD's: vscsi(4) is not ported (arm64 conf.rs), while OpenBSD's GENERIC configures
+# vscsi0 and its scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4).
 cd_arm64 := "--expect 'scsibus0 at vioscsi0: 255 targets' " + \
     "--expect 'cd0 at scsibus0 targ 0 lun 0: <QEMU, QEMU CD-ROM, 2.5+> removable' " + \
     "--expect 'scsibus1 at vioblk0: 1 targets' " + \
