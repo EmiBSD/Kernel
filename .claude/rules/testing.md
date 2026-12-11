@@ -32,7 +32,11 @@ Four tiers. Every change lands with the tier it belongs to.
    (N7.9b4a) the kernel's `wskbd_test_reset` (`kernel::dev::wscons::wskbd`: the console
    keyboard's routines, layouts and translation state, `wskbd_cngetc`'s position and the
    bell and key repeat defaults; the console keyboard's handle and its display's forgotten,
-   not dropped), called by wskbd's console tests under their own lock; (N6.7a1)
+   not dropped), called by wskbd's console tests under their own lock; (N7.9a/c) the
+   kernel's `wsfont_test_reset` (`kernel::dev::wsfont::wsfont`: the font list unlinked, the
+   loaded fonts forgotten, not freed, `wsfont_init`'s flag and `cookiegen` back to 666, the
+   built-ins' entries pointed at their statics again with no lock held), called by wsfont's
+   tests under their own lock; (N6.7a1)
    `softnet_test_install` (`kernel::net::if_`, called by every fixture below that has
    interfaces) also forgets the work an earlier test left on the softnets
    (`kernel::base::task::taskq_test_forget`): the nfs tests' `lo0` left its input task and its

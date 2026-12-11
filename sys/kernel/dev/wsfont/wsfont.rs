@@ -97,11 +97,12 @@
 //!   already returned `None`).
 //! - [`wsfont_add`] and a reversing [`wsfont_lock`] allocate before they take the list's lock:
 //!   the C's `wsfont_add` calls `malloc(M_WAITOK)` at `splhigh` (`wsfont.c:493-521`), a sleep
-//!   at a raised level that `assertwaitok` refuses (`docs/OPENBSD_BUGS.md` row 70). A font
-//!   refused as a duplicate or as one too many frees those blocks again.
+//!   at a raised level that `assertwaitok`'s `splassert` reports (`docs/OPENBSD_BUGS.md` row
+//!   70). A font refused as a duplicate or as one too many frees those blocks again.
 //! - The rotation reads a glyph's rows `stride` bytes apart and its bits up to `fontwidth`:
 //!   for a font whose `stride` is narrower than its width (`rasops_add_font` does not refuse
-//!   one) the C reads past the end of the last glyph (`wsfont.c:307`, `:335`). Here a byte past
+//!   one) the C would read past the end of the last glyph (`wsfont.c:307`, `:335`); latent,
+//!   since rasops rotates only the font `rasops_init` finds, the built-ins first. Here a byte past
 //!   the font's data reads as 0 (`docs/OPENBSD_BUGS.md` row 71); inside the data the result is
 //!   the C's. A rotated size that overflows `usize` fails the rotation (`None`) where the C's
 //!   `mallocarray` panics; no font within `WSDISPLAY_MAXFONTSZ` comes near it.
@@ -117,9 +118,12 @@
 //!   immutable: a lock that needs the other order, with nobody holding the font, makes a
 //!   reversed copy and points the entry's [`Link`] at it (`docs/IDIOMS.md`, "glyph data
 //!   immutable"); the old font is never freed, since a console may still draw with the
-//!   `&'static` it was lent. rasops only asks `L2R` or "known", so a font gets at most one
-//!   copy. The copy is made outside the lock and installed only if the entry still holds the
-//!   font it was made from, unlocked; otherwise it is freed and the lock starts again. That
+//!   `&'static` it was lent. The leak is bounded because rasops, the only caller, asks
+//!   `WSDISPLAY_FONTORDER_L2R` or `KNOWN` (0, which never reverses): a font flips at most
+//!   once, from `R2L` to `L2R`, and never back, so it leaves at most one copy behind. A
+//!   caller that alternated the orders would leak a copy per flip. The copy is made outside
+//!   the lock and installed only if the entry still holds the font it was made from,
+//!   unlocked; otherwise it is freed and the lock starts again. That
 //!   path takes the list's lock twice where the C raises `splhigh` once: the C reverses in
 //!   place and allocates nothing (one font of the other order, once per font; the common
 //!   lock, a font already in order, takes it once).
@@ -159,28 +163,31 @@ use crate::dev::device::M_DEVBUF;
 /// Invariant: `numchars >= 0` and the glyphs are `stride * fontheight * numchars` bytes
 /// (made by [`WsFont::loaded`], which checks it, or by a built-in's `static`, which the tests
 /// check), so a glyph `n < numchars` is `data()[n * stride * fontheight..][..stride *
-/// fontheight]`.
+/// fontheight]`. The fields the size and the glyphs' layout rest on (`numchars`,
+/// `fontwidth`, `fontheight`, `stride`, the glyphs) are read through getters and written
+/// only by this module (and the built-ins' statics beside it), so no holder of a font can
+/// break the invariant.
 pub struct WsFont {
     /// `name`, NUL-padded.
     pub name: [u8; WSFONT_NAME_SIZE],
     /// `firstchar`: the character of the first glyph.
     pub firstchar: i32,
     /// `numchars`: how many glyphs.
-    pub numchars: i32,
+    pub(super) numchars: i32,
     /// `encoding`: `WSDISPLAY_FONTENC_*`.
     pub encoding: i32,
     /// `fontwidth`, in pixels.
-    pub fontwidth: u32,
+    pub(super) fontwidth: u32,
     /// `fontheight`, in pixels.
-    pub fontheight: u32,
+    pub(super) fontheight: u32,
     /// `stride`: the bytes of one row of a glyph.
-    pub stride: u32,
+    pub(super) stride: u32,
     /// `bitorder`: `WSDISPLAY_FONTORDER_*`.
     pub bitorder: i32,
     /// `byteorder`: `WSDISPLAY_FONTORDER_*`.
     pub byteorder: i32,
     /// `data`: the glyphs.
-    pub(crate) glyphs: Glyphs,
+    pub(super) glyphs: Glyphs,
 }
 
 impl WsFont {
@@ -227,6 +234,26 @@ impl WsFont {
         }
     }
 
+    /// `numchars`: how many glyphs (never negative).
+    pub const fn numchars(&self) -> i32 {
+        self.numchars
+    }
+
+    /// `fontwidth`, in pixels.
+    pub const fn fontwidth(&self) -> u32 {
+        self.fontwidth
+    }
+
+    /// `fontheight`, in pixels.
+    pub const fn fontheight(&self) -> u32 {
+        self.fontheight
+    }
+
+    /// `stride`: the bytes of one row of a glyph.
+    pub const fn stride(&self) -> u32 {
+        self.stride
+    }
+
     /// The glyphs, `stride * fontheight * numchars` bytes.
     pub fn data(&self) -> &[u8] {
         match &self.glyphs {
@@ -267,7 +294,7 @@ impl WsFont {
 }
 
 /// Where a font's glyphs live.
-pub(crate) enum Glyphs {
+pub(super) enum Glyphs {
     /// A built-in font's `static` table.
     Static(&'static [u8]),
     /// The `malloc(9)` block a loaded, reversed or rotated font came with.
@@ -1131,6 +1158,31 @@ mod tests {
         let (_, font) = wsfont_lock(667, 0, 0).expect("a loaded font locks");
         assert_eq!(font.data(), &(0..32).collect::<Vec<u8>>()[..]);
         assert_eq!(wsfont_unlock(667), Ok(0));
+    }
+
+    #[test]
+    fn a_loaded_font_reverses_whole_rows() {
+        let _g = setup();
+        wsfont_init();
+
+        // Two glyphs of two rows of three bytes, 0 to 11; the row sizes come from the font
+        // itself, which no holder can change (the size fields are private).
+        let font = wsfont_add(loaded(b"three", 24, 2, 3, 2)).expect("added");
+        assert_eq!(font.stride(), 3);
+        let (lc, rev) =
+            wsfont_lock(666, WSDISPLAY_FONTORDER_R2L, WSDISPLAY_FONTORDER_R2L).expect("reversed");
+        assert_eq!(lc, 1);
+        let want: Vec<u8> = [2u8, 1, 0, 5, 4, 3, 8, 7, 6, 11, 10, 9]
+            .iter()
+            .map(|b| b.reverse_bits())
+            .collect();
+        assert_eq!(rev.data(), &want[..]);
+        assert_eq!(
+            font.data(),
+            &(0..12).collect::<Vec<u8>>()[..],
+            "the old font stays"
+        );
+        assert_eq!(wsfont_unlock(666), Ok(0));
     }
 
     #[test]
