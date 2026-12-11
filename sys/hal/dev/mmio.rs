@@ -123,8 +123,10 @@
 //!   address out ([`Mmio::into_legacy_va`]); its reads and writes stay its own (163 modules name
 //!   `machine::bus`) until the drivers move.
 //! - Not here, each with its first kernel user: `bus_space_subregion` (`generic_space_region`),
-//!   `bus_space_vaddr`, the region and multi accessors, `bus_space_mmap` and amd64's port space
-//!   (a `PortIo<R>` with the same four methods at N10).
+//!   the region and multi accessors, `bus_space_mmap` and amd64's port space (a `PortIo<R>`
+//!   with the same four methods at N10). `bus_space_vaddr`'s one user, a frame buffer drawn
+//!   in runs, takes the mapping whole (`crate::dev::fb::FrameBuf`, N7.9a/c), which reads the
+//!   block's address through the crate-private [`Mmio::addr`].
 
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
@@ -333,6 +335,12 @@ impl<R: RegBlock> Mmio<R> {
     /// (`bsd`'s `generic_space_unmap` removes it). Scaffolding (docs/SCAFFOLDING.md): goes with
     /// `bsd`'s last `bus_space` reader (N7.14).
     pub fn into_legacy_va(self) -> usize {
+        self.base
+    }
+
+    /// The block's first byte, for [`crate::dev::fb::FrameBuf`], which holds this value (and so
+    /// the mapping) for as long as it reaches the bytes through the address.
+    pub(crate) fn addr(&self) -> usize {
         self.base
     }
 

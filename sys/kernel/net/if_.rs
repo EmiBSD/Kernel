@@ -285,9 +285,16 @@
 //!   writer (`NET_ASSERT_LOCKED_EXCLUSIVE()`, made in every build); the lookups
 //!   (`ifa_ifwithaddr`, `ifa_ifwithdstaddr`, `ifaof_ifpforaddr`) take the caller's reader and
 //!   lend for its life; `if_detach`'s purge clones each first address before its reader ends
-//!   (T1). As the C, `ifc_len` is an `int` compared
-//!   with a `size_t` for the `sockaddr`-sized rows (a negative length bounds none of them)
-//!   and with an `int` for the longer ones.
+//!   (T1).
+//! - `ifconf` compares the `int` `ifc_len` signed with every row's size, so a negative
+//!   length gets no row and `ifc_len` comes back 0. The C (`if.c:2847`, `:2871`) compares
+//!   it with `sizeof(ifr)`, a `size_t`, for the `sockaddr`-sized rows: a negative length is
+//!   converted to a huge one and bounds none of them, so `SIOCGIFCONF` writes every
+//!   interface's rows into the caller's memory (or fails `EFAULT`) and answers a negative
+//!   `ifc_len`; only the longer rows (an `int` comparison) were bounded. What userland
+//!   sees: a negative `ifc_len` answers 0 rows and `ifc_len` 0 (docs/OPENBSD_BUGS.md,
+//!   row 47, the user's decision of 2026-12-11). `ifgroupconf`'s `ifgr_len` is a `u_int`,
+//!   its comparison the type's own: unchanged.
 //! - The group requests copy out of a snapshot (`IfgSet::snapshot`, the members' with a
 //!   reference to each interface) taken under the shared net lock: no `if_tmplist_lock`, no
 //!   temporary references to the groups.
@@ -3565,8 +3572,7 @@ const IFCONF_BATCH: usize = 8;
 /// address longer than a `sockaddr` written whole after the name, its row that much longer;
 /// an interface without one gets a row of an empty address) into the user's `ifc_req` array
 /// of `ifc_len` bytes; `ifc_len` ends as the bytes written. `ifc_len` 0 asks for the length
-/// needed. As the C, which compares the `int` `ifc_len` with a `size_t`, a negative `ifc_len`
-/// bounds no `sockaddr`-sized row, and bounds the longer rows (an `int` comparison).
+/// needed. A negative `ifc_len` gets no row and ends 0 (the module's deviations, row 47).
 fn ifconf(req: &mut [u8]) -> Result<(), Errno> {
     let ifc = req_view::<Ifconf>(req)?;
     let mut space = ifc.ifc_len;
@@ -3634,10 +3640,11 @@ const IFREQ_SIZE: usize = size_of::<Ifreq>();
 /// `sizeof(struct sockaddr)`.
 const SOCKADDR_SIZE: usize = size_of::<Sockaddr>();
 
-/// `space < sizeof(ifr)`, the C's comparison of an `int` with a `size_t` (the `int`
-/// converted: a negative `space` is never short).
+/// `space < sizeof(ifr)`, compared signed: a negative `space` is short. Not in the C
+/// (docs/OPENBSD_BUGS.md, row 47), which compares the `int` with a `size_t`, so that a
+/// negative `ifc_len` bounds no `sockaddr`-sized row.
 fn ifconf_short(space: i32) -> bool {
-    (space as isize as usize) < IFREQ_SIZE
+    space < IFREQ_SIZE as i32
 }
 
 /// `ifconf`'s rows of the interfaces of `if_tmplist` (each referenced, the temporary list
@@ -5977,12 +5984,13 @@ pub(crate) mod tests {
         let (r, len, user) = ifconf_of(p, 64 + 43);
         assert_eq!((r, len), (Ok(()), 64));
         assert_eq!(user[64], 0xaa);
-        // A negative length bounds no `sockaddr`-sized row (the C's `size_t` comparison) but
-        // bounds the long ones (an `int`).
-        let (r, len, user) = ifconf_of(p, -1);
-        assert_eq!((r, len), (Ok(()), 64));
-        assert_eq!(&user[32..37], b"tcf1\0");
-        assert_eq!(user[64], 0xaa);
+        // Row 47 (not in the C, whose `size_t` comparison let a negative length write every
+        // `sockaddr`-sized row): a negative length gets no row, and `ifc_len` 0.
+        for neg in [-1, -32, i32::MIN] {
+            let (r, len, user) = ifconf_of(p, neg);
+            assert_eq!((r, len), (Ok(()), 0), "{neg}");
+            assert_eq!(user, [0xaa; 200], "{neg}: nothing written");
+        }
         let _ = (a, a4, a6);
     }
 

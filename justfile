@@ -263,6 +263,10 @@ smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
 # rejects the console line LZ printed there ("pinsyscalls addr"); amd64's expectation of that
 # line waits for N10 (decision 44). Since U28 the arm64 `boot -d` step rejects "Faulted in DDB":
 # its `trace` runs before the first thread (no pcb), where the read must still print the frames.
+# Since N7.5.0 the arm64 boot also expects the PCI host bridge of `virt`'s device tree:
+# `pciecam0 at mainbus0`, `pci0 at pciecam0` and QEMU's host bridge (1b36:0008) at pci0 dev 0
+# `not configured`, so pci's move into the kernel (N7.5) is seen at its root, not only through
+# its children's `at pci0` lines.
 smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --expect-ramdisk \
         --expect "bsd: booted on amd64" --expect "The Regents of the University of California" \
@@ -329,6 +333,8 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
         --expect "mainbus0 at root" --expect "{{gic_attach}}" \
         --expect "agtimer0 at mainbus0: " --expect "selftest: bus_dma ok" \
         --expect "efi0 at mainbus0: UEFI 2." --expect "efi0: EDK II rev 0x" \
+        --expect "pciecam0 at mainbus0" --expect "pci0 at pciecam0" \
+        --expect "vendor 0x1b36 product 0x0008 (class bridge subclass host, rev 0x00) at pci0 dev 0 function 0 not configured" \
         --expect "virtio0 at mainbus0: Virtio Unknown (0) Device" \
         --expect "virtio30 at mainbus0: Virtio Network Device" \
         --expect "virtio29 at mainbus0: Virtio Block Device" --expect "vioblk0 at virtio29" \

@@ -840,8 +840,10 @@ impl<G: ProcGlue> Inode<G> {
         }
     }
 
-    /// `ip->i_din1 == NULL`: the inode has no dinode yet (or never will: an ext2fs inode's is
-    /// the glue's member).
+    /// `ip->i_din1 == NULL` (`ip->i_e2din == NULL` for ext2fs): the inode has no dinode yet.
+    /// `ffs_vget` and `ext2fs_vget` set it ([`Inode::set_din`]) while the new inode is still
+    /// locked, after its `bread`; an inode whose `bread` failed never gets one, and
+    /// `ufs_ihashget` gives such an inode back (docs/OPENBSD_BUGS.md, row 66).
     pub fn din_is_null(&self) -> bool {
         !self.din.is_set()
     }

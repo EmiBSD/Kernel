@@ -68,6 +68,14 @@
 //!   its address's end) is read with zeros past its end, where the C reads the bytes that
 //!   follow it in memory.
 //! - `malloc(M_WAITOK)` and `pool_get(PR_WAITOK)` that fail are `panic(9)`.
+//! - [`rtable_match`]'s hash-threshold (RFC 2992) picks among all `npaths` paths of the
+//!   best priority: a hash in `(k * threshold, (k + 1) * threshold]` takes path `k`. The C
+//!   (`rtable.c:521-534`) assigns the current path before it moves, so its first step past
+//!   a threshold takes the first path again: of n paths it never picks the last, and of two
+//!   always the first. What userland and peers see: with `net.inet.ip.multipath` (or
+//!   `net.inet6.ip6.multipath`) on, flows spread over every multipath route of the best
+//!   priority, the last one included (docs/OPENBSD_BUGS.md, row 48, the user's decision of
+//!   2026-12-11).
 //!
 //! ## Redesign
 //! - The ART's node is [`RtNode`], an item of the pool `"art_node"` implementing
@@ -789,16 +797,21 @@ pub fn rtable_match(
             // The chain may change under this walk (nothing excludes its writers here), so
             // the paths counted above may not be the ones walked now; a change in between
             // mostly makes the pick one of the paths of the chain before or after it.
+            //
+            // Each step past a threshold moves to the next path of the priority, so a hash in
+            // `(k * threshold, (k + 1) * threshold]` picks path `k` of the `npaths`. Not in the
+            // C (docs/OPENBSD_BUGS.md, row 48), whose first step takes the first path again:
+            // it never picks the last path, and of two always the first.
             let mut hash = hash;
             let mut mrt = rt;
             while hash > threshold {
-                if mrt.rt_priority.get() == prio {
-                    rt = mrt;
-                    hash -= threshold;
-                }
                 match mrt.get().rt_next.load(&g) {
                     Some(m) => mrt = m,
                     None => break,
+                }
+                if mrt.rt_priority.get() == prio {
+                    rt = mrt;
+                    hash -= threshold;
                 }
             }
         }
@@ -1749,15 +1762,22 @@ mod tests {
                 .position(|x| PoolArc::ptr_eq(x, &r))
                 .expect("one of them")
         };
-        // The same flow always takes the same path, and flows spread over the paths as the
-        // C's loop spreads them: its first round picks the first path again, so a hash
-        // above the threshold moves one path less than it is thresholds high and the last
-        // of the three is never taken (rtable.c's own selection, kept).
+        // The same flow always takes the same path, and flows spread over all three paths
+        // (row 48, the user's decision of 2026-12-11: the C's first round picks the first
+        // path again, so it never took the third; this test pinned that before).
         let mut used = [0; 3];
         for s in 0..64u32 {
             let p = pick([8, 8, 8, 8], s.wrapping_mul(0x9e37_79b9));
             assert_eq!(p, pick([8, 8, 8, 8], s.wrapping_mul(0x9e37_79b9)));
             used[p] += 1;
+        }
+        assert!(used.iter().all(|&n| n > 0), "{used:?}");
+        // Of two paths both are taken (the C's always took the first).
+        rtable_delete(0, v(&d), Some(v(&m0)), &rts[2]).expect("delete");
+        rts[2].rt_flags.clear(RTF_UP);
+        let mut used = [0; 3];
+        for s in 0..64u32 {
+            used[pick([8, 8, 8, 8], s.wrapping_mul(0x9e37_79b9))] += 1;
         }
         assert!(used[0] > 0 && used[1] > 0 && used[2] == 0, "{used:?}");
         // Without a source, or with multipath off, the first path.
@@ -1767,7 +1787,7 @@ mod tests {
         );
         crate::net::route::tests::set_multipath(false);
         assert_eq!(pick([8, 8, 8, 8], 12345), 0);
-        for rt in &rts {
+        for rt in &rts[..2] {
             rtable_delete(0, v(&d), Some(v(&m0)), rt).expect("delete");
             rt.rt_flags.clear(RTF_UP);
         }
