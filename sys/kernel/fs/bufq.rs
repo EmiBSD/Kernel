@@ -81,8 +81,9 @@
 //!   `SLIST_REMOVE` walks; the order of the walks is the C's (insertion at the head).
 //! - N5.5b3: `bufq_queue` and `bufq_dequeue` are split at the queue's lock ([`bufq_park`],
 //!   [`bufq_unpark`]) and [`Fifo::new`] is the crate's, so a queue that is no registered `Bufq`
-//!   (mfs's node, which dies at reclaim; nfs's `nfs_bufq`) keeps the fifo discipline under a
-//!   lock of its own.
+//!   (nfs's `nfs_bufq`, the C's bare `TAILQ` of buffers) keeps the fifo discipline under a lock
+//!   of its own. mfs's node did the same from N5.5b3 until N7.4p made its `mfs_bufq` a
+//!   counted queue of the registry, as the C's.
 
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
@@ -206,8 +207,8 @@ pub struct Fifo {
 
 impl Fifo {
     /// An empty fifo head (`bufq_fifo_create`'s `SIMPLEQ_INIT`). A queue without the
-    /// registry (mfs's node, which dies at reclaim: `ufs::mfs::mfsnode`) holds one under its
-    /// own mutex and queues the links [`bufq_park`] makes.
+    /// registry (nfs's `nfs_bufq`, the C's bare `TAILQ` of buffers) holds one under its own
+    /// lock and queues the links [`bufq_park`] makes.
     pub(crate) const fn new() -> Self {
         Self {
             q: SecondaryList::new(),
@@ -409,7 +410,7 @@ fn bufq_member(t: &BufRef) -> Member<ByBufhead> {
 }
 
 /// The first half of [`bufq_queue`], for a discipline a queue's owner keeps under a lock of
-/// its own (mfs's node, nfs's `nfs_bufq`): the token `t` parked in its buffer (one section of
+/// its own (nfs's `nfs_bufq`): the token `t` parked in its buffer (one section of
 /// the cache's lock, taken before the owner's) and the buffer's link for the discipline.
 /// [`bufq_unpark`] takes the token back.
 pub fn bufq_park(t: BufRef) -> Member<ByBufhead> {

@@ -12321,7 +12321,7 @@ rust = "sys/kernel/fs/ufs/mfs/mfs_vnops.rs"
 crate = "kernel"
 lz = ["sys/ufs/mfs/mfs_vnops.rs"]
 status = "redesigned"
-notes = "N5.5b3: mfs_vops as MfsVnops<G> implementing the kernel's Vnops with the C's slots (badop, nullop and the generic ones as the C's table names them), its one instance the glue's UfsTables::mfs_vops; mfs_strategy, mfs_doio, mfs_close over the buffers' tokens and the node's own fifo; mfs_doio's request past the end fails EFAULT as the C's copy of that length (LZ's no-bytes success closed); mfs_reclaim fails what is queued (bufq_destroy's drain) and takes the node from the slot"
+notes = "N5.5b3: mfs_vops as MfsVnops<G> implementing the kernel's Vnops with the C's slots (badop, nullop and the generic ones as the C's table names them), its one instance the glue's UfsTables::mfs_vops; mfs_strategy, mfs_doio, mfs_close over the buffers' tokens and the node's own fifo; mfs_doio's request past the end fails EFAULT as the C's copy of that length (LZ's no-bytes success closed); mfs_reclaim fails what is queued (bufq_destroy's drain) and takes the node from the slot; N7.4p: the node's queue a registered counted Bufq (BufqRef), mfs_reclaim calls bufq_destroy as the C"
 
 [[module.fn]]
 lz = "sys/ufs/mfs/mfs_vnops.rs::MFS_VOPS"
@@ -12333,7 +12333,7 @@ rust = "sys/kernel/fs/ufs/mfs/mfsnode.rs"
 crate = "kernel"
 lz = ["sys/ufs/mfs/mfsnode.rs"]
 status = "redesigned"
-notes = "N5.5b3: struct mfsnode as Mfsnode<G>, built whole by mfs_mount in a counted malloc(M_MFSNODE) block (MfsnodeRef, hal::mem::malloc::MArc) in the device vnode's typed slot; mfs_bufq the fifo discipline under the node's IPL_BIO mutex without the bufqs registry (D-N5.5b-3); mfs_buflist gone (unused in the C); vtomfs a counted handle out of the slot"
+notes = "N5.5b3: struct mfsnode as Mfsnode<G>, built whole by mfs_mount in a counted malloc(M_MFSNODE) block (MfsnodeRef, hal::mem::malloc::MArc) in the device vnode's typed slot; mfs_bufq a counted queue of the bufqs registry (BufqRef: bufq_init(BUFQ_FIFO) in Mfsnode::new, bufq_destroy in Mfsnode::destroy at reclaim; N7.4p closed D-N5.5b-3, the fifo under the node's own mutex of N5.5b3); mfs_buflist gone (unused in the C); vtomfs a counted handle out of the slot"
 
 [[module.fn]]
 lz = "sys/ufs/mfs/mfsnode.rs::Mfsnode::default"
