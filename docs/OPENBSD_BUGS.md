@@ -28,7 +28,7 @@ in the row.
   nvme, rasops, acpi and softraid ports; they are not indexed one by one yet and are added as their
   files are touched.
 
-Counts after the user's decision of 2026-12-11: 73 rows, 65 fixed, 5 kept, 3 open (at the base
+Counts after the user's decision of 2026-12-11: 73 rows, 66 fixed, 4 kept, 3 open (at the base
 `163492da`: 68 rows, 50 fixed, 13 kept, 5 open).
 
 | # | C location, function | The bug | What it causes | Userland sees the fix? | Status | Native file | Commit |
@@ -91,7 +91,7 @@ Counts after the user's decision of 2026-12-11: 73 rows, 65 fixed, 5 kept, 3 ope
 | 56 | `nfs/nfs_boot.c:554-557`, nfs_boot_getfh | `argp->fhsize` takes a 32-bit handle length as an `int`: a length >= 2^31 is negative, passes `> NFSX_V3FHMAX`, and `m_pullup` is then called with a negative length. | An overflow reachable by whoever answers mountd at diskless boot. | no | fixed (compared unsigned) | `sys/kernel/fs/nfs/nfs_boot.rs` | `1baf1737bc24` |
 | 57 | `nfs/nfs_boot.c:289-296`, nfs_boot_init (remote path) | The NUL of the remote path is written one byte past `ndm_host` (into `ndm_fh[0]`) for a server name of MNAMELEN-1 bytes. | A one-byte overflow at diskless boot. | no | fixed | `sys/kernel/fs/nfs/nfs_boot.rs` | `bfa530a73ff6` |
 | 58 | `nfs/krpc_subr.c:230-231, :467`, krpc_call | `goto out` after a failed `socreate` closes an uninitialised socket pointer. | A close of garbage on a failed socket creation. | no | fixed | `sys/kernel/fs/nfs/krpc_subr.rs` | `1baf1737bc24` |
-| 59 | `nfs/nfs_socket.c:1018-1019`, nfs_request | A server status of 0xFFFFFFFF becomes ERESTART (-1) through `fxdr_unsigned(int, *tl)`. | A hostile server can make the client restart the system call without end. | yes if fixed | kept as the C (D-3 of N6.7a1, for the user; asked of the user again on 2026-12-10, no answer yet) | `sys/kernel/fs/nfs/nfs_socket.rs` | `7bc9edaaf34b` |
+| 59 | `nfs/nfs_socket.c:1018-1019`, nfs_request | A server status of 0xFFFFFFFF becomes ERESTART (-1) through `fxdr_unsigned(int, *tl)`. | A hostile server can make the client restart the system call without end. | yes (such a reply fails the system call with EBADRPC) | fixed (a status of 2^31 or more is EBADRPC, also 0xFFFFFFFE, EJUSTRETURN in the C; the user's decision of 2026-12-11, corrige todas) | `sys/kernel/fs/nfs/nfs_socket.rs, sys/kernel/fs/nfs/nfs.rs` | nfs: answer EBADRPC for a reply status of 2^31 or more |
 | 60 | `nfs/nfs_vnops.c:1645-1648`, nfs_create (exclusive create) | When the exclusive create's SETATTR fails the new vnode stays locked and referenced. | A leaked locked vnode on that failure: a later lookup of the file sleeps on its lock for ever. | no (the error is the C's; the hang after it goes) | fixed (the new vnode is put) | `sys/kernel/fs/nfs/nfs_vnops.rs` | `dd7c562ba1ab` |
 | 61 | `nfs/nfs_vfsops.c:223, :233`, nfs_fsinfo | A hostile FSINFO answer can make `nm_rsize` or `nm_wsize` 0: a divide by zero in `nfs_bioblk` (a trap on amd64, an over-read on arm64) and an endless 0-byte WRITE. | A remote server can hang or crash the client. | no | fixed (the old size is kept) | `sys/kernel/fs/nfs/nfs_vfsops.rs` | `e6a5bf5119f1` |
 | 62 | `nfs/nfs_serv.c:1058 (NFSV3CREATE_GUARDED)`, nfsrv_create | A GUARDED create of an existing file returns EEXIST with the vnode still locked. | A leaked lock in the nfs server. | no | fixed | `sys/kernel/fs/nfs/nfs_serv.rs` | `1bf4abb88e37` |
