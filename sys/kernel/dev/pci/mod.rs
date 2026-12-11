@@ -17,11 +17,15 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The PCI bus in the kernel: OpenBSD's `sys/dev/pci/` (N7.5). The headers first, moved
-//! as LZ has them (N7.5a): `pcireg` (the configuration space's registers), `pcidevs` (the
-//! vendor and product ids) and `ppbreg` (the PCI-PCI bridge's registers). `bsd`'s
-//! `dev::pci` re-exports them under their old paths until its PCI code is gone.
+//! The PCI bus in the kernel: OpenBSD's `sys/dev/pci/` (N7.5). The headers, moved as LZ
+//! has them (N7.5a): `pcireg` (the configuration space's registers), `pcidevs` (the vendor
+//! and product ids) and `ppbreg` (the PCI-PCI bridge's registers), with `pci_subr` (the
+//! attach line's descriptions) and `pci_quirks`; `bsd`'s `dev::pci` re-exports them under
+//! their old paths until its PCI code is gone. Written here beside `bsd`'s, which the image
+//! uses until N7.5d: `pcivar` (the types and the host bridge's [`pcivar::PciChipset`]),
+//! `pci_map` (BAR decoding and assignment) and `pci` (pci(4)).
 
+pub mod pci;
 pub mod pci_map;
 pub mod pci_quirks;
 pub mod pci_subr;

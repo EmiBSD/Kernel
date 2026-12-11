@@ -4155,6 +4155,12 @@ adapted_by = ["sys/bsd/sys/staticcell.rs"]
 notes = "M7b: struct msix_vector, struct pci_dev (repr(C) of Cells, malloc'd, PciDevList adapter), NMAPREG, pci_ca/pci_cd (CD_COCOVM), pci_ndomains, pci_vga_pci (AtomicPtr), pci_vga_tag (StaticCell<Option>), pci_dopm, pcimatch, pciattach, pcidetach, pciactivate, pci_suspend, pci_powerdown, pci_resume, pciprint, pcisubmatch, pci_probe_device, pci_detach_devices, pci_get_capability/pci_get_ht_capability/pci_get_ext_capability (Option<(offset, value)>), pci_requester_id, pci_find_device, pci_get_powerstate, pci_set_powerstate, pci_enumerate_bus, pci_reserve_resources (sizes BARs and the ROM; reserves nothing: the extents are always NULL; the bridge-window half reduced to a comment), pci_vpd_read (slice), pci_matchbyid, pci_disable_legacy_vga, pci_disable_vga/pci_enable_vga/pci_route_vga/pci_unroute_vga, pci_primary_vga, the __HAVE_PCI_MSIX table functions and pci_intr_msix_count; not ported: USER_PCICONF's pciopen/pciclose/pciioctl and pci_vga_proc (sys/pciio.h, cdevsw); a failed M_WAITOK malloc panics; host tests (capability walk, power states, enumeration with multifunction headers and quirks, swizzling); M16b: pciattach takes the bus extents and reserves its bus number, pci_reserve_resources is complete (BARs, ROM, bridge windows, bus range; sparc64 T5 exception not compiled)"
 
 [[module]]
+rust = "sys/kernel/dev/pci/pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/pci.rs"]
+status = "redesigned"
+
+[[module]]
 rust = "sys/bsd/dev/pci/pci_map.rs"
 lz = ["sys/dev/pci/pci_map.rs"]
 status = "adapted"
