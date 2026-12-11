@@ -62,6 +62,11 @@
 //!   synced with a fence alone, never `bus_dmamap_sync`: its segments are device addresses
 //!   with no CPU mapping (`_ds_vaddr` 0), which the tag's cache maintenance and bounce copy
 //!   would read. The C never syncs the doorbell's map, so nothing it does is lost.
+//! - A `LegacyMap` load that fails (`load_mbuf` or `load_raw`, the tag's error or one of the
+//!   adapter's own steps before it) unloads the map before answering, so it is empty on
+//!   every error path (the kernel trait's contract): arm64's `_dmamap_load_*` already empty
+//!   `dm_nsegs` on entry; the unload also forgets the bounce pages a failed load counted
+//!   (`_dm_nused`), which the C's failed load leaves until the next unload.
 
 use core::any::Any;
 use core::ffi::c_void;
@@ -660,6 +665,18 @@ struct LegacyMap {
 }
 
 impl LegacyMap {
+    /// A load's end: on success `dm_segs[0 .. dm_nsegs]` copied to `segs`, as many as fit,
+    /// and `dm_nsegs` the answer; on an error the map unloaded, so that it is empty whatever
+    /// the tag's load left in it or whichever step failed (the trait's "empty after an
+    /// error").
+    fn loaded(&mut self, r: Result<(), Errno>, segs: &mut [DmaSeg]) -> Result<usize, Errno> {
+        if let Err(e) = r {
+            self.unload();
+            return Err(e);
+        }
+        Ok(self.segs_out(segs))
+    }
+
     /// `dm_segs[0 .. dm_nsegs]` copied to `segs`, as many as fit; `dm_nsegs`.
     fn segs_out(&self, segs: &mut [DmaSeg]) -> usize {
         let n = usize::try_from(self.map.dm_nsegs.get()).unwrap_or(0);
@@ -710,8 +727,8 @@ impl DmaMap for LegacyMap {
         // hands it back only from its `unload`, which calls this map's `unload` first (or
         // forgets it with the map when the `MbufMap` is dropped loaded): the chain outlives
         // the loaded state.
-        unsafe { bus_dmamap_load_mbuf(self.tag, self.map, m, flags) }?;
-        Ok(self.segs_out(segs))
+        let loaded = unsafe { bus_dmamap_load_mbuf(self.tag, self.map, m, flags) };
+        self.loaded(loaded, segs)
     }
 
     /// `bus_dmamap_load_raw(t, map, raw, nraw, size, flags)` of device addresses (the
@@ -726,36 +743,32 @@ impl DmaMap for LegacyMap {
         segs: &mut [DmaSeg],
     ) -> Result<usize, Errno> {
         self.raw = false;
-        let mut lsegs: Vec<BusDmaSegment> = Vec::new();
-        lsegs
-            .try_reserve_exact(raw.len())
-            .map_err(|_| Errno::ENOMEM)?;
-        for r in raw {
-            lsegs.push(BusDmaSegment {
-                ds_addr: usize::try_from(r.addr).map_err(|_| Errno::EINVAL)?,
-                ds_len: r.len,
-                ..BusDmaSegment::default()
-            });
-        }
         let flags = if nowait {
             BUS_DMA_NOWAIT
         } else {
             BUS_DMA_WAITOK
         };
-        // SAFETY: `bus_dmamap_load_raw`'s contract is that the segments stay allocated (not
-        // `bus_dmamem_free`d) until `bus_dmamap_unload`. These are not memory of the tag's
-        // `bus_dmamem_alloc` but device addresses the caller names (a controller's doorbell
-        // register), which no `bus_dmamem_free` can release; the load only records their
-        // bus addresses (and, above the tag's constraint, a bounce page of the map's own)
-        // and reads no CPU address. What would read one is `_dmamap_sync`'s cache
-        // maintenance and bounce copy through `_ds_vaddr`, which these segments leave 0:
-        // `raw` is set below on success, cleared by `unload` and by `load_mbuf` before their
-        // own loads, and while it is set `sync` calls no `bus_dmamap_sync` (a fence only),
-        // so no path of this map ever dereferences that 0. The map is this value's alone
-        // (the `Send` argument), so nothing else syncs it in between.
-        unsafe { bus_dmamap_load_raw(self.tag, self.map, &lsegs, size, flags) }?;
+        let loaded = legacy_segs(raw).and_then(|lsegs| {
+            // SAFETY: `bus_dmamap_load_raw`'s contract is that the segments stay allocated
+            // (not `bus_dmamem_free`d) until `bus_dmamap_unload`. These are not memory of
+            // the tag's `bus_dmamem_alloc` but device addresses the caller names (a
+            // controller's doorbell register), which no `bus_dmamem_free` can release; the
+            // load only records their bus addresses (and, above the tag's constraint, a
+            // bounce page of the map's own) and reads no CPU address. What would read one is
+            // `_dmamap_sync`'s cache maintenance and bounce copy through `_ds_vaddr`, which
+            // these segments leave 0. So the map may hold these segments only while `raw` is
+            // set, and while it is set `sync` calls no `bus_dmamap_sync` (a fence only):
+            // `raw` is set by `loaded` on this load's success alone; on any error, this
+            // call's or an earlier step's, `loaded` unloads the map (`dm_nsegs` 0, whatever
+            // the tag's load left) before it returns, and `unload` and `load_mbuf` clear
+            // `raw` only with the map emptied or loaded again. No path of this map ever
+            // dereferences that 0. The map is this value's alone (the `Send` argument), so
+            // nothing else loads or syncs it in between.
+            unsafe { bus_dmamap_load_raw(self.tag, self.map, &lsegs, size, flags) }
+        });
+        let n = self.loaded(loaded, segs)?;
         self.raw = true;
-        Ok(self.segs_out(segs))
+        Ok(n)
     }
 
     fn unload(&mut self) {
@@ -793,6 +806,24 @@ impl Drop for LegacyMap {
         // only holder (see the `Send` argument); dropping the value is its last use.
         unsafe { bus_dmamap_destroy(self.tag, NonNull::from(self.map)) };
     }
+}
+
+/// The runs of a raw load as the legacy tag's segments: the bus address and length of each,
+/// no CPU address (`_ds_vaddr` 0). `ENOMEM` when the array cannot be had, `EINVAL` for an
+/// address past `bus_addr_t`.
+fn legacy_segs(raw: &[DmaSeg]) -> Result<Vec<BusDmaSegment>, Errno> {
+    let mut lsegs: Vec<BusDmaSegment> = Vec::new();
+    lsegs
+        .try_reserve_exact(raw.len())
+        .map_err(|_| Errno::ENOMEM)?;
+    for r in raw {
+        lsegs.push(BusDmaSegment {
+            ds_addr: usize::try_from(r.addr).map_err(|_| Errno::EINVAL)?,
+            ds_len: r.len,
+            ..BusDmaSegment::default()
+        });
+    }
+    Ok(lsegs)
 }
 /* </CODE> */
 
