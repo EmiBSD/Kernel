@@ -98,10 +98,11 @@
 //! - `pci_vpd_read` reads `data.len()` registers (the C's `count`).
 //! - `__HAVE_PCI_MSIX` is defined on both architectures, so the MSI-X versions of the table
 //!   functions are the ones written.
-//! - The MSI-X table's map is arm64's: `pci_msix_table_map` (from `arch/arm64/dev/
-//!   pci_machdep.c`, the function that file contributes here) maps through
+//! - The MSI-X table's map is arm64's: `pci_msix_table_map` (`arch/arm64/dev/
+//!   pci_machdep.c`, the kernel's `dev::arm64::pci_machdep` since N7.5b) maps through
 //!   `km::map_device`, which only aarch64 has, and each map takes device-window space that is
-//!   never given back (the kernel's `km::unmap_device`, LZ's vmmap deviation). amd64's
+//!   never given back (the kernel's `km::unmap_device`, LZ's vmmap deviation; bounded by the
+//!   window, `pci_machdep`'s Deviations). amd64's
 //!   (`arch/amd64/pci/pci_machdep.c`) comes at N10 (decision 44), with its interrupt half
 //!   (`pcivar`'s Deviations).
 //!
@@ -131,14 +132,13 @@
 //! - The `cfattach`/`cfdriver` pair is [`PciDriver`] (`DriverOps`); `pciprint` and
 //!   `pcisubmatch` take the typed arguments back with `PciArgs::of_aux`.
 //! - The MSI-X table is mapped by translating its BAR through the host
-//!   ([`PciChipset::translate`]) and `km::map_device` (arm64's `pci_msix_table_map`), and
-//!   unmapped after the walk; `pci_min_powerstate`, `pci_set_powerstate_md` and
+//!   ([`PciChipset::translate`]) and `km::map_device` (arm64's `pci_msix_table_map`, in
+//!   `dev::arm64::pci_machdep` since N7.5b), and unmapped after the walk; `pci_min_powerstate`, `pci_set_powerstate_md` and
 //!   `pci_dev_postattach` are arm64's (`D3`, nothing, nothing).
 
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use hal::cpu::intr::{IPL_NONE, splhigh};
-use hal::dev::mmio::{DevCache, Mmio, Untyped};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
@@ -149,12 +149,13 @@ use sysdefs::base::errno::Errno;
 use crate::assert::kpanic;
 use crate::base::extent::{EX_NOWAIT, Extent};
 use crate::base::prf::{Str, printf};
+use crate::dev::arm64::pci_machdep::pci_msix_table_map;
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found_sm};
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass,
     Device, DriverOps, Ident, M_DEVBUF, Match, UNCONF, UnitTable,
 };
-use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe, pci_mapreg_type};
+use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe};
 use crate::dev::pci::pci_quirks::pci_lookup_quirkdata;
 use crate::dev::pci::pci_subr::pci_devinfo;
 use crate::dev::pci::pcidevs::{
@@ -165,7 +166,7 @@ use crate::dev::pci::pcireg::*;
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PCI_FLAGS_MSI_ENABLED, PCI_QUIRK_MONOFUNCTION,
     PCI_QUIRK_MULTIFUNCTION, PCI_UNK_DEV, PCI_UNK_FUNCTION, PCIBUS_UNK_BUS, PciArgs, PciBusArgs,
-    PciChipset, PciMatchid, PciSpace, Pcireg, Pcitag, pcibuscf_bus, pcicf_dev, pcicf_function,
+    PciChipset, PciMatchid, Pcireg, Pcitag, pcibuscf_bus, pcicf_dev, pcicf_function,
 };
 use crate::dev::pci::ppbreg::{
     PPB_BC_VGA_ENABLE, PPB_REG_BRIDGECONTROL, PPB_REG_BUSINFO, PPB_REG_IO_HI, PPB_REG_IOSTATUS,
@@ -1423,25 +1424,6 @@ pub fn pci_alloc_msix_table(pc: &dyn PciChipset, tag: Pcitag) -> Option<MArray<M
     }
 }
 
-/// arm64's `pci_msix_table_map`: the function's MSI-X table, through the BAR its capability
-/// names, translated by the host and mapped as device memory.
-fn pci_msix_table_map(pc: &dyn PciChipset, tag: Pcitag) -> Result<Mmio<Untyped>, Errno> {
-    let Some((off, reg)) = pci_get_capability(pc, tag, PCI_CAP_MSIX) else {
-        kpanic(format_args!("pci_msix_table_map: no msix capability"));
-    };
-
-    let table = pc.conf_read(tag, off + PCI_MSIX_TABLE);
-    let bir = table & PCI_MSIX_TABLE_BIR;
-    let offset = u64::from(table & PCI_MSIX_TABLE_OFF);
-    let tblsz = pci_msix_mc_tblsz(reg) as usize + 1;
-
-    let bir = PCI_MAPREG_START + bir as i32 * 4;
-    let type_ = pci_mapreg_type(pc, tag, bir);
-    let (base, _, _) = pci_mapreg_info(pc, tag, bir, type_)?;
-    let pa = pc.translate(PciSpace::Mem, base + offset, (tblsz * 16) as u64)?;
-    km::map_device::<Untyped>(pa, tblsz * 16, DevCache::Device)
-}
-
 /// `pci_suspend_msix`: the function's MSI-X table saved in its record, and its message
 /// control.
 pub fn pci_suspend_msix(pc: &dyn PciChipset, tag: Pcitag, pd: &mut PciDev) {
@@ -1535,13 +1517,14 @@ mod tests {
     use std::sync::Mutex as StdMutex;
     use std::vec::Vec;
 
+    use hal::dev::mmio::{DevCache, Untyped};
     use sysdefs::base::types::Paddr;
 
     use super::*;
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
     use crate::dev::device::ConfigRow;
     use crate::dev::pci::pcidevs::{PCI_PRODUCT_CIRRUS_CL_PD6729, PCI_VENDOR_CIRRUS};
-    use crate::dev::pci::pcivar::{FakeChipset, PciBridge, fake_bus};
+    use crate::dev::pci::pcivar::{FakeChipset, PciBridge, PciSpace, fake_bus};
     use crate::testutil;
 
     /// A `pci* at ...` row.
