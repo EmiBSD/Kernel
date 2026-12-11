@@ -102,8 +102,8 @@ use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
+use kernel::dev::wsfont::wsfont::WsFont as FontMetrics;
 use kernel::dev::wsfont::{spleen8x16, spleen12x24, spleen16x32, spleen32x64};
-use sysdefs::dev::wscons::io::WsdisplayFont as FontMetrics;
 
 use crate::dev::wscons::legacy::WsdisplayFont;
 use crate::kern::kern_malloc::{free, malloc, mallocarray};
@@ -203,7 +203,7 @@ pub struct WsfontLevel2Glyphmap {
 const fn builtin(f: &FontMetrics, glyphs: *mut c_void) -> WsdisplayFont {
     WsdisplayFont {
         name: f.name,
-        index: f.index,
+        index: 0,
         firstchar: f.firstchar,
         numchars: f.numchars,
         encoding: f.encoding,

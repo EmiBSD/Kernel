@@ -54,21 +54,22 @@
 //! ## Redesign
 //! - LZ's glyphs and `struct wsdisplay_font` are `StaticCell`s, writable because `wsfont_lock`
 //!   may reverse a font's bit or byte order in place, as the C writes through its non-`const`
-//!   arrays. Here the glyphs are a plain `static`, immutable, and the record the font's
-//!   metrics as `sysdefs`'s `struct wsdisplay_font` with no address in it (`data` 0: a
-//!   `static` cannot hold another's address as an integer; the glyphs are [`SPLEEN32X64_DATA`]).
-//!   `bsd`'s font list, the one the system uses until the kernel's replaces it (N7.9a/c), keeps
-//!   writable copies of both, made at compile time from these (`sys/bsd/dev/wsfont/wsfont.rs`).
+//!   arrays. Here the glyphs are a plain `static`, immutable, and the font the kernel's
+//!   [`WsFont`] over them (`kernel::dev::wsfont::wsfont`: a reversal makes a copy). `bsd`'s
+//!   font list, the one the system uses until the kernel's replaces it (N7.9a/c), keeps
+//!   writable copies of both, made at compile time from these
+//!   (`sys/bsd/dev/wsfont/wsfont.rs`).
 
-use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R, WsdisplayFont};
+use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R};
+
+use super::wsfont::{Glyphs, WsFont};
 
 /// The size of `spleen32x64_data`: 224 glyphs of 64 rows of 4 bytes.
 pub const SPLEEN32X64_DATA_LEN: usize = 57344;
 
-/// `spleen32x64`: the font's metrics, its glyphs [`SPLEEN32X64_DATA`].
-pub static SPLEEN32X64: WsdisplayFont = WsdisplayFont {
+/// `spleen32x64`: the font, over its glyphs [`SPLEEN32X64_DATA`].
+pub static SPLEEN32X64: WsFont = WsFont {
     name: *b"Spleen 32x64\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-    index: 0,
     firstchar: 32,
     numchars: 224,
     encoding: WSDISPLAY_FONTENC_ISO,
@@ -77,9 +78,7 @@ pub static SPLEEN32X64: WsdisplayFont = WsdisplayFont {
     stride: 4,
     bitorder: WSDISPLAY_FONTORDER_L2R,
     byteorder: WSDISPLAY_FONTORDER_L2R,
-    _pad0: [0; 4],
-    cookie: 0,
-    data: 0,
+    glyphs: Glyphs::Static(&SPLEEN32X64_DATA),
 };
 
 /// `spleen32x64_data`: the glyphs.

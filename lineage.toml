@@ -5095,34 +5095,80 @@ rust = "sys/kernel/dev/wsfont/spleen12x24.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen12x24.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN12X24_DATA a plain static, SPLEEN12X24 the metrics as sysdefs's struct wsdisplay_font with no address (data 0); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN12X24_DATA a plain static, SPLEEN12X24 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/spleen16x32.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen16x32.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN16X32_DATA a plain static, SPLEEN16X32 the metrics as sysdefs's struct wsdisplay_font with no address (data 0); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN16X32_DATA a plain static, SPLEEN16X32 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/spleen32x64.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen32x64.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN32X64_DATA a plain static, SPLEEN32X64 the metrics as sysdefs's struct wsdisplay_font with no address (data 0); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN32X64_DATA a plain static, SPLEEN32X64 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
 
 [[module]]
 rust = "sys/kernel/dev/wsfont/spleen8x16.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen8x16.rs"]
 status = "redesigned"
-notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN8X16_DATA a plain static, SPLEEN8X16 the metrics as sysdefs's struct wsdisplay_font with no address (data 0); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+notes = "N7.9a/c (9ac1): the font header moved into the kernel (git mv), immutable: SPLEEN8X16_DATA a plain static, SPLEEN8X16 the kernel's WsFont over it (kernel::dev::wsfont::wsfont); bsd's wsfont keeps writable StaticCell copies made at compile time until the kernel's list replaces it"
+
+[[module]]
+rust = "sys/kernel/dev/wsfont/wsfont.rs"
+crate = "kernel"
+lz = ["sys/dev/wsfont/wsfont.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac1): the font list owned in the kernel, uncalled until the flip (9ac4): WsFont owns its glyphs (a built-in's static or a malloc block), immutable, a reversal installs a copy; the list, again and cookiegen one Fontlist in a Mutexed at IPL_HIGH; entries &'static (built-in statics, leaked MBoxes); bsd's copy serves the consoles until then"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::Font"
+native = ["FontEnt"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::Font::builtin"
+native = ["FontEnt::builtin"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::BuiltinFonts"
+native = []
+kind = "dropped"
+reason = "the unsafe impl Sync wrapper of builtin_fonts: BUILTIN_FONTS is a plain static array of FontEnt, Sync by its atomics and links"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::WSFONT_INIT_AGAIN"
+native = ["Fontlist"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::COOKIEGEN"
+native = ["Fontlist"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::WSFONT_BUILTIN"
+native = []
+kind = "dropped"
+reason = "the entry's flg is set by the C and never read: the field and its flags are gone, nothing reads them"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::WSFONT_STATIC"
+native = []
+kind = "dropped"
+reason = "as WSFONT_BUILTIN: the C sets flg and never reads it"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::wsfont_revbit"
+native = ["wsfont_reversed"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/wsfont/wsfont.rs::wsfont_revbyte"
+native = ["wsfont_reversed"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/wsfont/wsfont.rs"
 lz = ["sys/dev/wsfont/wsfont.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/kernel/dev/wsfont/spleen8x16.rs", "sys/kernel/dev/wsfont/spleen12x24.rs", "sys/kernel/dev/wsfont/spleen16x32.rs", "sys/kernel/dev/wsfont/spleen32x64.rs"]
+adapted_by = ["sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/kernel/dev/wsfont/spleen8x16.rs", "sys/kernel/dev/wsfont/spleen12x24.rs", "sys/kernel/dev/wsfont/spleen16x32.rs", "sys/kernel/dev/wsfont/spleen32x64.rs", "sys/kernel/dev/wsfont/wsfont.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/dma_alloc.rs"

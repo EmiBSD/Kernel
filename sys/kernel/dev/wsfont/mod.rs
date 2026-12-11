@@ -19,12 +19,15 @@
 /* <CODE> */
 //! wsfont, the raster font list: OpenBSD `sys/dev/wsfont/` (N7.9a/c).
 //!
-//! The font modules are the font headers GENERIC builds into amd64 and arm64 kernels (Spleen
-//! 8x16, 12x24, 16x32, 32x64), immutable data; `bsd`'s font list keeps writable copies of them
-//! until the kernel's list replaces it.
+//! `wsfont` is the font list (`wsfont.c`); the font modules are the font headers GENERIC
+//! builds into amd64 and arm64 kernels (Spleen 8x16, 12x24, 16x32, 32x64), immutable data.
+//! `bsd`'s font list keeps writable copies of them and serves the consoles until the kernel's
+//! rasops replaces `bsd`'s (N7.9a/c).
 
 pub mod spleen12x24;
 pub mod spleen16x32;
 pub mod spleen32x64;
 pub mod spleen8x16;
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/wsfont/wsfont.c
+pub mod wsfont;
 /* </CODE> */
