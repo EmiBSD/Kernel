@@ -58,6 +58,8 @@
 //! - A kernel child whose `attach_finish` fails keeps its state alive (the transport's
 //!   `sc_native` holds it, and nothing detaches a virtio child): its buffers are not freed
 //!   where the C frees viornd's (`dma_free`).
+//! - `DmaMap::load_raw`: ENOSYS (`unported!`) until N7.5b, which brings the legacy
+//!   `bus_dmamap_load_raw` with its first user (pciecam's MSI doorbell).
 
 use core::any::Any;
 use core::ffi::c_void;

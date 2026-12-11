@@ -1869,7 +1869,7 @@ mod tests {
     // Suspend saves the BARs, command, BHLC, interrupt, MSI and MSI-X registers of a type 0
     // function, the MSI-X table through the host's translation of its BAR; resume writes
     // them back (the status half of the command register kept, the MSI-X message control
-    // last).
+    // restored).
     #[test]
     fn suspend_and_resume_keep_the_registers() {
         let _mem = testutil::pages_install(4 << 20);
