@@ -56,6 +56,13 @@
 //! (docs/SCAFFOLDING.md, "The FDT root's legacy edge"), gone with the last legacy FDT child
 //! (N7.14).
 //!
+//! Since N7.5d it is also the legacy half of the kernel's pciecam: `bsd`'s look at every
+//! function below one (the kernel's `PciOffer` bridge, [`BSD_PCI_OFFER`]): the function's
+//! DMA tag through `iommu_device_map_pci` of the host node's tag, the host's windows reserved
+//! in its IOMMU (`iommu_reserve_region_pci`), and the legacy tags a legacy PCI driver maps
+//! through (the root's bus space, which maps CPU addresses: the PCI edge translates a BAR
+//! through the host first). Scaffolding until the IOMMU registry moves (N7.11b).
+//!
 //! ## Deviations
 //! - `fa_reg`/`fa_nreg` and `fa_intr`/`fa_nintr` are slices; `fa_name` is a byte string.
 //! - A native `simple-bus` node's own `iommus` is not applied to the DMA tag its legacy
@@ -86,6 +93,8 @@ use alloc::boxed::Box;
 use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::mem::pool::AnyArc;
 use kernel::dev::arm64::fdt::{FdtArgs, FdtBus, FdtBusRef, FdtOffer, install_fdt_offer};
+use kernel::dev::fdt::pciecam::{PciOffer, install_pci_offer};
+use kernel::dev::pci::pcivar::PciArgs;
 
 use crate::arch::arm64::arm64::bus_dma::{
     _dmamap_create, _dmamap_destroy, _dmamap_load, _dmamap_load_buffer, _dmamap_load_mbuf,
@@ -95,10 +104,11 @@ use crate::arch::arm64::arm64::bus_dma::{
 use crate::arch::arm64::arm64::bus_space::ARM64_BS_TAG;
 use crate::arch::arm64::include::bus::{self, BUS_DMA_COHERENT, BusDmamap, BusSpace};
 use crate::dev::ofw::fdt::FdtReg;
-use crate::dev::ofw::ofw_misc::iommu_device_map;
+use crate::dev::ofw::ofw_misc::{iommu_device_map, iommu_device_map_pci, iommu_reserve_region_pci};
 use crate::dev::ofw::openfirm::OF_getproplen;
+use crate::dev::pci::pci_native::{PciLegacyTags, pci_legacy_dmat, pci_legacy_offer};
 use crate::kern::subr_prf::panic;
-use crate::machine::bus::{BusAddr, BusDmaTag, BusSpaceTag};
+use crate::machine::bus::{BusAddr, BusDmaTag, BusSize, BusSpaceTag};
 use crate::sys::malloc::M_DEVBUF;
 
 /// `struct fdt_attach_args`: what a device-tree node's driver is attached with.
@@ -393,10 +403,54 @@ impl FdtOffer for BsdFdtOffer {
 /// The implementation [`register_fdt_offer`] registers.
 static BSD_FDT_OFFER: BsdFdtOffer = BsdFdtOffer;
 
-/// Registers [`BSD_FDT_OFFER`] with the kernel, once, before `config_rootfound("mainbus")`
-/// (arm64's `cpu_configure`).
+/// `bsd`'s look at every function below a kernel pciecam (the kernel's `PciOffer` bridge,
+/// `bridges.toml`): `pciecam_probe_device_hook`'s calls into the IOMMU registry, and the
+/// function's legacy tags. Scaffolding until the IOMMU registry moves (N7.11b).
+struct BsdPciOffer;
+
+impl PciOffer for BsdPciOffer {
+    /// `pa->pa_dmat = iommu_device_map_pci(sc->sc_node, rid, pa->pa_dmat)`, `pa_dmat` being
+    /// the bus's tag: behind a bridge the bridge's function's (`pci_legacy_dmat`), on the
+    /// host's own bus the host node's (`faa->fa_dmat`, which the kernel's host keeps in its
+    /// legacy slot); the result is the function's legacy DMA tag, its kernel view `pa.dmat`, and
+    /// the root's bus space its `pa_iot` and `pa_memt`.
+    fn device_map(&self, node: i32, rid: u32, pa: &mut PciArgs) {
+        let Some(host) = pa
+            .pc
+            .legacy()
+            .get()
+            .and_then(|t| t.downcast_ref::<NodeTags>())
+        else {
+            panic(format_args!("pciecam: host {node} without its node's tags"));
+        };
+        // Behind a ppb(4) the incoming tag is the bridge's (perhaps an SMMU's), not the host's.
+        let up = pci_legacy_dmat(pa).unwrap_or(host.0.dmat);
+        let dmat = iommu_device_map_pci(node, rid, up);
+        pci_legacy_offer(
+            pa,
+            PciLegacyTags {
+                iot: &ARM64_BS_TAG,
+                memt: &ARM64_BS_TAG,
+                dmat,
+            },
+            ptr::from_ref(dmat).addr(),
+        );
+    }
+
+    /// `iommu_reserve_region_pci(sc->sc_node, rid, addr, size)`.
+    fn reserve_region(&self, node: i32, rid: u32, addr: u64, size: u64) {
+        iommu_reserve_region_pci(node, rid, addr as BusAddr, size as BusSize);
+    }
+}
+
+/// The implementation [`register_fdt_offer`] registers for PCI.
+static BSD_PCI_OFFER: BsdPciOffer = BsdPciOffer;
+
+/// Registers [`BSD_FDT_OFFER`] and [`BSD_PCI_OFFER`] with the kernel, once, before
+/// `config_rootfound("mainbus")` (arm64's `cpu_configure`).
 pub fn register_fdt_offer() {
     let _ = install_fdt_offer(&BSD_FDT_OFFER);
+    let _ = install_pci_offer(&BSD_PCI_OFFER);
 }
 
 /// The machine's presenter (`machine::autoconf::present_aux`, arm64's): a native FDT bus's

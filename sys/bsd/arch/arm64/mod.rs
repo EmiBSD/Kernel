@@ -37,13 +37,13 @@ use core::ptr::NonNull;
 
 use self::include::bus;
 
-use crate::dev::pci::pcivar::{PciAttachArgs, PcibusAttachArgs, Pcireg};
+pub use self::arm64::intr::NativeIntrHandle;
+pub use self::dev::acpipci::{pci_lookup_segment, pci_mcfg_init};
+
 use crate::machine::bus::{BusAddr, BusDma, BusSize, BusSpace};
 use crate::machine::bus::{BusSpaceHandle, BusSpaceTag};
 use crate::machine::cpu::CpuInfo;
 use crate::machine::db_machdep::{DbMachdep, PrFn};
-use crate::machine::pci_machdep::{PciIntrFn, PciIntrStr, PciMachdep};
-use crate::sys::device::Device;
 use crate::sys::proc::ProcExt;
 
 use crate::machine::copy::UserCopy;
@@ -711,129 +711,6 @@ impl BusDma for Machine {
 
     fn bus_dma_tag_coherent(t: Self::DmaTag) -> bool {
         t._flags & bus::BUS_DMA_COHERENT != 0
-    }
-}
-
-impl PciMachdep for Machine {
-    type PciChipsetTag = include::pci_machdep::PciChipsetTag;
-    type Pcitag = include::pci_machdep::Pcitag;
-    type PciIntrHandle = include::pci_machdep::PciIntrHandle;
-
-    const PCI_MSI_PER_BRIDGE: bool = false;
-    // `ppb.c`'s defaults: arm64's `pci_machdep.h` sets none of the four.
-    const PCI_IO_START: u64 = 0;
-    const PCI_IO_END: u64 = 0xffff_ffff;
-    const PCI_MEM_START: u64 = 0;
-    const PCI_MEM_END: u64 = 0xffff_ffff;
-
-    fn pci_attach_hook(parent: &Device, self_: &Device, pba: &PcibusAttachArgs) {
-        (pba.pba_pc.pc_attach_hook)(parent, self_, pba)
-    }
-
-    fn pci_bus_maxdevs(pc: Self::PciChipsetTag, busno: i32) -> i32 {
-        (pc.pc_bus_maxdevs)(pc.pc_conf_v, busno)
-    }
-
-    fn pci_lookup_segment(segment: i32, bus: i32) -> Option<Self::PciChipsetTag> {
-        Some(dev::acpipci::pci_lookup_segment(segment, bus))
-    }
-
-    fn pci_mcfg_init(iot: BusSpaceTag, addr: BusAddr, segment: i32, min_bus: i32, max_bus: i32) {
-        dev::acpipci::pci_mcfg_init(iot, addr, segment, min_bus, max_bus)
-    }
-
-    fn pci_make_tag(pc: Self::PciChipsetTag, bus: i32, device: i32, function: i32) -> Self::Pcitag {
-        (pc.pc_make_tag)(pc.pc_conf_v, bus, device, function)
-    }
-
-    fn pci_decompose_tag(pc: Self::PciChipsetTag, tag: Self::Pcitag) -> (i32, i32, i32) {
-        (pc.pc_decompose_tag)(pc.pc_conf_v, tag)
-    }
-
-    fn pcitag_node(tag: Self::Pcitag) -> i32 {
-        include::pci_machdep::pcitag_node(tag) as i32
-    }
-
-    fn pci_conf_size(pc: Self::PciChipsetTag, tag: Self::Pcitag) -> i32 {
-        (pc.pc_conf_size)(pc.pc_conf_v, tag)
-    }
-
-    fn pci_conf_read(pc: Self::PciChipsetTag, tag: Self::Pcitag, reg: i32) -> Pcireg {
-        (pc.pc_conf_read)(pc.pc_conf_v, tag, reg)
-    }
-
-    fn pci_conf_write(pc: Self::PciChipsetTag, tag: Self::Pcitag, reg: i32, data: Pcireg) {
-        (pc.pc_conf_write)(pc.pc_conf_v, tag, reg, data)
-    }
-
-    fn pci_probe_device_hook(pc: Self::PciChipsetTag, pa: &mut PciAttachArgs) -> i32 {
-        (pc.pc_probe_device_hook)(pc.pc_conf_v, pa)
-    }
-
-    fn pci_dev_postattach(_dev: &Device, _pa: &PciAttachArgs) {}
-
-    fn pci_min_powerstate(_pc: Self::PciChipsetTag, _tag: Self::Pcitag) -> Pcireg {
-        crate::dev::pci::pcireg::PCI_PMCSR_STATE_D3
-    }
-
-    fn pci_set_powerstate_md(_pc: Self::PciChipsetTag, _tag: Self::Pcitag, _s: i32, _p: i32) {}
-
-    fn pci_msix_table_map(
-        pc: Self::PciChipsetTag,
-        tag: Self::Pcitag,
-        memt: BusSpaceTag,
-    ) -> Result<BusSpaceHandle, Errno> {
-        dev::pci_machdep::pci_msix_table_map(pc, tag, memt)
-    }
-
-    fn pci_msix_table_unmap(
-        pc: Self::PciChipsetTag,
-        tag: Self::Pcitag,
-        memt: BusSpaceTag,
-        memh: BusSpaceHandle,
-    ) {
-        dev::pci_machdep::pci_msix_table_unmap(pc, tag, memt, memh)
-    }
-
-    fn pci_intr_enable_msivec(pa: &PciAttachArgs, num_vec: i32) -> bool {
-        dev::pci_machdep::pci_intr_enable_msivec(pa, num_vec)
-    }
-
-    fn pci_intr_map_msi(pa: &PciAttachArgs) -> Option<Self::PciIntrHandle> {
-        (pa.pa_pc.pc_intr_map_msi)(pa)
-    }
-
-    fn pci_intr_map_msivec(pa: &PciAttachArgs, vec: i32) -> Option<Self::PciIntrHandle> {
-        (pa.pa_pc.pc_intr_map_msivec)(pa, vec)
-    }
-
-    fn pci_intr_map_msix(pa: &PciAttachArgs, vec: i32) -> Option<Self::PciIntrHandle> {
-        (pa.pa_pc.pc_intr_map_msix)(pa, vec)
-    }
-
-    fn pci_intr_map(pa: &PciAttachArgs) -> Option<Self::PciIntrHandle> {
-        (pa.pa_pc.pc_intr_map)(pa)
-    }
-
-    fn pci_intr_string(pc: Self::PciChipsetTag, ih: Self::PciIntrHandle) -> PciIntrStr {
-        (pc.pc_intr_string)(pc.pc_intr_v, ih)
-    }
-
-    fn pci_intr_establish_cpu(
-        pc: Self::PciChipsetTag,
-        ih: Self::PciIntrHandle,
-        level: i32,
-        ci: Option<&'static CpuInfo>,
-        func: PciIntrFn,
-        arg: *mut c_void,
-        what: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        (pc.pc_intr_establish)(pc.pc_intr_v, ih, level, ci, func, arg, what)
-    }
-
-    unsafe fn pci_intr_disestablish(pc: Self::PciChipsetTag, cookie: NonNull<c_void>) {
-        // SAFETY: forwarded to the bridge that established it.
-        unsafe { (pc.pc_intr_disestablish)(pc.pc_intr_v, cookie) }
     }
 }
 

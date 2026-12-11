@@ -135,6 +135,10 @@
 //!   ([`PciChipset::translate`]) and `km::map_device` (arm64's `pci_msix_table_map`, in
 //!   `dev::arm64::pci_machdep` since N7.5b), and unmapped after the walk; `pci_min_powerstate`, `pci_set_powerstate_md` and
 //!   `pci_dev_postattach` are arm64's (`D3`, nothing, nothing).
+//! - N7.5d: the match function of `pci_probe_device`, `pci_enumerate_bus` and
+//!   `pci_find_device` (the C's `int (*)(struct pci_attach_args *)`) is a `&dyn Fn`, so
+//!   `bsd`'s PCI edge (`dev/pci/pci_native.rs`) asks the walk with a closure over a legacy
+//!   driver's match (ehci's); the C's own callers pass their functions as before.
 
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
@@ -439,10 +443,10 @@ pub fn pciattach(parent: Option<&DevRef>, dev: &DevRef, pba: &PciBusArgs) {
         let _ = busex.alloc_region(u64::from(pba.bus), 1, EX_NOWAIT);
     }
 
-    pci_enumerate_bus(dev, Some(pci_reserve_resources), None);
+    pci_enumerate_bus(dev, Some(&pci_reserve_resources), None);
 
     // Find the VGA device that's currently active.
-    if pci_enumerate_bus(dev, Some(pci_primary_vga), None) != 0 {
+    if pci_enumerate_bus(dev, Some(&pci_primary_vga), None) != 0 {
         PCI_VGA.lock().pci = Some(dev.clone());
     }
 
@@ -784,7 +788,7 @@ fn pci_dev_postattach(_dev: &DevRef, _pa: &PciArgs) {}
 pub fn pci_probe_device(
     dev: &DevRef,
     tag: Pcitag,
-    match_: Option<fn(&PciArgs) -> i32>,
+    match_: Option<&dyn Fn(&PciArgs) -> i32>,
     pap: Option<&mut Option<PciArgs>>,
 ) -> i32 {
     let sc = softc(dev);
@@ -916,7 +920,7 @@ pub fn pci_requester_id(pc: &dyn PciChipset, tag: Pcitag) -> u16 {
 
 /// `pci_find_device`: the arguments of the first function `match_` answers for, on any
 /// pci(4) bus.
-pub fn pci_find_device(match_: fn(&PciArgs) -> i32) -> Option<PciArgs> {
+pub fn pci_find_device(match_: &dyn Fn(&PciArgs) -> i32) -> Option<PciArgs> {
     for unit in 0..PCI_UNITS.len() {
         if let Some(pcidev) = PCI_UNITS.get(unit as i32) {
             let mut found = None;
@@ -999,7 +1003,7 @@ pub fn pci_set_powerstate(pc: &dyn PciChipset, tag: Pcitag, state: i32) -> i32 {
 /// [`pci_probe_device`]); with `match_`, the first nonzero answer ends the walk.
 pub fn pci_enumerate_bus(
     dev: &DevRef,
-    match_: Option<fn(&PciArgs) -> i32>,
+    match_: Option<&dyn Fn(&PciArgs) -> i32>,
     mut pap: Option<&mut Option<PciArgs>>,
 ) -> i32 {
     let sc = softc(dev);
@@ -1713,13 +1717,13 @@ mod tests {
         let dev = bus(pc, 0, None, 0);
 
         SEEN.lock().unwrap().clear();
-        assert_eq!(pci_enumerate_bus(&dev, Some(record), None), 0);
+        assert_eq!(pci_enumerate_bus(&dev, Some(&record), None), 0);
         assert_eq!(SEEN.lock().unwrap()[..], [(0, 0), (1, 0), (1, 2), (4, 0)]);
 
         // A match function that answers stops the walk and fills the arguments.
         let mut found = None;
         assert_eq!(
-            pci_enumerate_bus(&dev, Some(find_storage), Some(&mut found)),
+            pci_enumerate_bus(&dev, Some(&find_storage), Some(&mut found)),
             1
         );
         let pa = found.unwrap();
@@ -1730,7 +1734,7 @@ mod tests {
 
         assert_eq!(pci_requester_id(pc, pa.tag), (1 << 3) | 2);
         let mut found = None;
-        assert_eq!(pci_enumerate_bus(&dev, Some(first), Some(&mut found)), 1);
+        assert_eq!(pci_enumerate_bus(&dev, Some(&first), Some(&mut found)), 1);
         assert_eq!(found.map(|pa| (pa.device, pa.function)), Some((0, 0)));
         let ids = [PciMatchid {
             pm_vid: 0x8086,
