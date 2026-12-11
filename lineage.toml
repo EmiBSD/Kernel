@@ -5414,6 +5414,140 @@ status = "redesigned"
 notes = "N7.9a/c (9ac2): the 32-bit putchar in the kernel: the C's two-pixel table for every even width, rows at ri_stride (the C's 64-bit step shears), glyphs bounded; bsd's copy serves the consoles until the flip (9ac4)"
 
 [[module]]
+rust = "sys/kernel/dev/rasops/rasops1.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops1.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 1-bit putchar in the kernel, one or two words a line through the FrameBuf, glyphs through rasops's Glyph (bounded, at the font's stride), a 32-pixel glyph drawn; the bit operations for widths that are not a multiple of 8 chosen by rasops1_init into rasops's mode word; the big-endian putchar8/16 not ported; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the generic putchar draws every width, as the C without RASOPS_SMALL"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::BIG_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian: the big-endian putchar8/16 it chose are not ported"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::rasops1_putchar8"
+native = []
+kind = "dropped"
+reason = "compiled by the C on big-endian machines only (BYTE_ORDER == BIG_ENDIAN); rasops1_putchar draws the 8-pixel width on arm64 and amd64, as the C there"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops1.rs::rasops1_putchar16"
+native = []
+kind = "dropped"
+reason = "compiled by the C on big-endian machines only (BYTE_ORDER == BIG_ENDIAN); rasops1_putchar draws the 16-pixel width on arm64 and amd64, as the C there"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops4.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops4.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 4-bit putchar in the kernel, putchar8/12/16 one function over the width's 16-bit words, the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), other widths refused by rasops_reconfig (EINVAL) where the C panics; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the 8, 12 and 16-pixel putchar are always there"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian: rasops4_makestamp builds the little-endian stamp only"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "the stamp is made for each character on the stack by rasops4_makestamp (no shared static, no race between displays or CPUs, OPENBSD_BUGS 96)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no shared stamp to remember the attribute of: rasops4_makestamp is called for each character"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws with its own stamp instead of answering EAGAIN"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::stamp"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::putchar_stamp"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_putchar8"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_putchar12"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_putchar16"
+native = ["rasops4_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_erasecols"
+native = []
+kind = "dropped"
+reason = "chosen by the C for an odd font width after rasops4_init has panicked on it, so never reached; rasops_reconfig refuses that width (EINVAL, OPENBSD_BUGS 95)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_do_cursor"
+native = []
+kind = "dropped"
+reason = "chosen by the C for an odd font width after rasops4_init has panicked on it, so never reached; rasops_reconfig refuses that width (EINVAL, OPENBSD_BUGS 95)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops4.rs::rasops4_copycols"
+native = []
+kind = "dropped"
+reason = "chosen by the C for an odd font width after rasops4_init has panicked on it, so never reached; rasops_reconfig refuses that width (EINVAL, OPENBSD_BUGS 95)"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops_bitops.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops_bitops.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the bit operations (erasecols, do_cursor, copycols) generic over PIXEL_SHIFT, words through the FrameBuf, clipped as RASOPS_CLIPPING, the cursor mapped on a turned display, copycols one destination word at a time (the C's right-to-left copy is wrong, OPENBSD_BUGS 92); bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_bitops.rs::delta"
+native = []
+kind = "dropped"
+reason = "no pointer arithmetic: every word is a byte offset into the FrameBuf, checked by its get and put"
+
+[[module]]
+rust = "sys/kernel/dev/rasops/rasops_masks.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops_masks.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the mask tables built at compile time in the little-endian frame buffer's order (no rasops_masks_init), pmask whole for a whole-word run, GETBITS/PUTBITS as functions over the FrameBuf; bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::make_lmask"
+native = ["lmask_be", "RASOPS_LMASK"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::make_rmask"
+native = ["rmask_be", "RASOPS_RMASK"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::make_pmask"
+native = ["pmask_be", "RASOPS_PMASK"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops_masks.rs::rasops_masks_init"
+native = []
+kind = "dropped"
+reason = "the tables are built at compile time in the little-endian frame buffer's order, so there is nothing to flip at boot (LZ's was already empty)"
+
+[[module]]
 rust = "sys/kernel/dev/wsfont/spleen12x24.rs"
 crate = "kernel"
 lz = ["sys/dev/wsfont/spleen12x24.rs"]
