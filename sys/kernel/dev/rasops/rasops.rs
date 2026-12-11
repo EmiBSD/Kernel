@@ -2775,7 +2775,8 @@ pub(crate) mod tests {
             depth,
             width,
             height,
-            stride: width * depth / 8 + pad,
+            // 15 bits are stored in 16 (`rasops_reconfig`'s `bpp`).
+            stride: width * if depth == 15 { 16 } else { depth } / 8 + pad,
             flg,
             ..RasopsCfg::default()
         }
@@ -3639,6 +3640,333 @@ pub(crate) mod tests {
             rasops_do_cursor(ri, ri.mode());
             assert_ne!(words(ri), before, "flags {flg:#x}");
         }
+    }
+
+    /// Every pixel of the frame buffer, `width * height` values as [`pixel_at`] reads them,
+    /// decoded from one read of its bytes.
+    fn pixels(ri: &RasopsInfo) -> Vec<u32> {
+        let g = ri.geometry();
+        let fb = ri.fb().expect("fb");
+        let mut b = vec![0u8; fb.len()];
+        assert!(fb.get(0, &mut b));
+        let (w, h, stride) = (g.width as usize, g.height as usize, g.stride as usize);
+        let mut v = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let line = &b[y * stride..];
+            for x in 0..w {
+                v.push(match g.depth {
+                    1 => u32::from(line[x / 8] >> (x % 8)) & 1,
+                    4 => u32::from(line[x / 2] >> (4 * (1 - x % 2))) & 0xf,
+                    8 => u32::from(line[x]),
+                    15 | 16 => u32::from(u16::from_le_bytes([line[2 * x], line[2 * x + 1]])),
+                    24 => {
+                        (u32::from(line[3 * x]) << 16)
+                            | (u32::from(line[3 * x + 1]) << 8)
+                            | u32::from(line[3 * x + 2])
+                    }
+                    _ => u32::from_le_bytes([
+                        line[4 * x],
+                        line[4 * x + 1],
+                        line[4 * x + 2],
+                        line[4 * x + 3],
+                    ]),
+                });
+            }
+        }
+        v
+    }
+
+    /// The reference renderer: the frame buffer as one value a pixel, each operation applied
+    /// from the font's bits, the colour map and the geometry, with no code of the drawing.
+    struct Model<'a> {
+        ri: &'a RasopsInfo,
+        font: &'static WsFont,
+        px: Vec<u32>,
+        g: RasopsGeom,
+        /// The emulation area's first pixel.
+        x0: usize,
+        y0: usize,
+        fw: usize,
+        fh: usize,
+    }
+
+    impl<'a> Model<'a> {
+        fn new(ri: &'a RasopsInfo) -> Self {
+            let g = ri.geometry();
+            let font = ri.font().expect("font");
+            let bpp = if g.depth == 15 { 16 } else { g.depth as usize };
+            let stride = g.stride as usize;
+            let (x0, y0) = (g.bits % stride * 8 / bpp, g.bits / stride);
+            Self {
+                ri,
+                font,
+                px: pixels(ri),
+                g,
+                x0,
+                y0,
+                fw: font.fontwidth() as usize,
+                fh: font.fontheight() as usize,
+            }
+        }
+
+        fn colour(&self, idx: u32) -> u32 {
+            pixel_of(self.g.depth, self.ri.devcmap(idx))
+        }
+
+        fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, v: u32) {
+            let width = self.g.width as usize;
+            for yy in y..y + h {
+                self.px[yy * width + x..yy * width + x + w].fill(v);
+            }
+        }
+
+        /// Whether bit `x` of line `y` of glyph `uc` is set: the index bounded to the font,
+        /// the bytes past the stride (or past four) and past the data clear.
+        fn bit(&self, uc: u32, x: usize, y: usize) -> bool {
+            let f = self.font;
+            let idx = (i64::from(uc) - i64::from(f.firstchar)).clamp(0, i64::from(f.numchars()) - 1)
+                as usize;
+            let stride = f.stride() as usize;
+            if x / 8 >= stride.min(4) {
+                return false;
+            }
+            let at = (idx * self.fh + y) * stride + x / 8;
+            f.data().get(at).is_some_and(|b| b & (0x80 >> (x % 8)) != 0)
+        }
+
+        fn putchar(&mut self, row: i32, col: i32, uc: u32, attr: u32) {
+            let (fg, bg) = (self.colour(attr >> 24), self.colour(attr >> 16));
+            let stamp = matches!(self.g.depth, 15 | 16 | 24) && matches!(self.fw, 8 | 12 | 16);
+            let blank = if stamp {
+                uc == u32::MAX
+            } else {
+                uc == u32::from(b' ')
+            };
+            let (x, y) = self.cell(row, col);
+            let width = self.g.width as usize;
+            for l in 0..self.fh {
+                for k in 0..self.fw {
+                    let on = !blank && fg != bg && self.bit(uc, k, l);
+                    self.px[(y + l) * width + x + k] = if on { fg } else { bg };
+                }
+            }
+            if attr & WSATTR_UNDERLINE as u32 != 0 {
+                let l = if self.g.depth == 32 { 1 } else { 2 };
+                if let Some(l) = self.fh.checked_sub(l) {
+                    self.fill(x, y + l, self.fw, 1, fg);
+                }
+            }
+        }
+
+        fn cell(&self, row: i32, col: i32) -> (usize, usize) {
+            (
+                self.x0 + col as usize * self.fw,
+                self.y0 + row as usize * self.fh,
+            )
+        }
+
+        fn erasecols(&mut self, row: i32, col: i32, num: i32, attr: u32) {
+            let bg = self.colour(attr >> 16);
+            let (x, y) = self.cell(row, col);
+            self.fill(x, y, num as usize * self.fw, self.fh, bg);
+        }
+
+        fn eraserows(&mut self, row: i32, num: i32, attr: u32) {
+            let bg = self.colour(attr >> 16);
+            if num == self.g.rows && self.g.flg & RI_FULLCLEAR != 0 {
+                self.px.fill(bg);
+                return;
+            }
+            let (x, y) = self.cell(row, 0);
+            let w = self.g.emuwidth as usize;
+            self.fill(x, y, w, num as usize * self.fh, bg);
+        }
+
+        fn copy(&mut self, (sx, sy): (usize, usize), (dx, dy): (usize, usize), w: usize, h: usize) {
+            let width = self.g.width as usize;
+            let mut rect = Vec::with_capacity(w * h);
+            for l in 0..h {
+                rect.extend_from_slice(&self.px[(sy + l) * width + sx..][..w]);
+            }
+            for l in 0..h {
+                self.px[(dy + l) * width + dx..][..w].copy_from_slice(&rect[l * w..][..w]);
+            }
+        }
+
+        fn copycols(&mut self, row: i32, src: i32, dst: i32, num: i32) {
+            let (w, h) = (num as usize * self.fw, self.fh);
+            self.copy(self.cell(row, src), self.cell(row, dst), w, h);
+        }
+
+        fn copyrows(&mut self, src: i32, dst: i32, num: i32) {
+            let (w, h) = (self.g.emuwidth as usize, num as usize * self.fh);
+            self.copy(self.cell(src, 0), self.cell(dst, 0), w, h);
+        }
+
+        /// The cursor drawn or taken away: every bit of the cell's pixels inverted.
+        fn invert(&mut self, row: i32, col: i32) {
+            let mask = pixel_of(self.g.depth, u32::MAX);
+            let (x, y) = self.cell(row, col);
+            let width = self.g.width as usize;
+            for l in 0..self.fh {
+                for p in &mut self.px[(y + l) * width + x..][..self.fw] {
+                    *p ^= mask;
+                }
+            }
+        }
+    }
+
+    /// One step of the table test's script: what the drawing is asked, which the model
+    /// applies too.
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Put(i32, i32, u32, usize),
+        Cursor(bool, i32, i32),
+        EraseCols(i32, i32, i32, usize),
+        EraseRows(i32, i32, usize),
+        CopyCols(i32, i32, i32, i32),
+        CopyRows(i32, i32, i32),
+    }
+
+    #[test]
+    fn every_depth_and_width_draws_as_the_reference_renderer() {
+        use crate::dev::wscons::wsemul::{WSCOL_BLACK, WSCOL_GREEN, WSCOL_RED};
+
+        let _g = setup();
+        // Every width the C has a case for and an odd one, at their usual strides, and two
+        // fonts LDFONT may load: a stride narrower than the width, one wider.
+        let fonts = [
+            synth(5, 8, 1, 96),
+            synth(6, 12, 1, 96),
+            synth(8, 16, 1, 96),
+            synth(12, 24, 2, 96),
+            synth(16, 32, 2, 96),
+            synth(32, 32, 4, 96),
+            synth(12, 16, 1, 96),
+            synth(8, 16, 2, 96),
+        ];
+        let (w, h) = (192, 160);
+        let mut runs = 0;
+        for depth in [1, 4, 8, 15, 16, 24, 32] {
+            for font in fonts {
+                for flg in [0, RI_FULLCLEAR | RI_CENTER] {
+                    let bpp = if depth == 15 { 16 } else { depth };
+                    let c = RasopsCfg {
+                        font: Some(font),
+                        stride: w * bpp / 8,
+                        ..cfg(depth, w, h, 0, flg)
+                    };
+                    let ri = info();
+                    let r = rasops_init(ri, &c, fb((c.stride * h) as usize), 50, 160);
+                    let fw = font.fontwidth();
+                    if depth == 4 && !matches!(fw, 8 | 12 | 16) {
+                        assert_eq!(r.err(), Some(Errno::EINVAL), "depth 4, width {fw}");
+                        continue;
+                    }
+                    r.expect("init");
+                    let g = ri.geometry();
+                    let mono = depth < 8;
+                    let attrs = if mono {
+                        [
+                            WSATTR_UNDERLINE,
+                            0,
+                            WSATTR_REVERSE,
+                            WSATTR_REVERSE | WSATTR_UNDERLINE,
+                        ]
+                        .map(|fl| ri.pack_attr(WSCOL_WHITE, WSCOL_BLACK, fl).expect("attr"))
+                    } else {
+                        [
+                            (WSCOL_WHITE, WSCOL_BLUE, WSATTR_UNDERLINE),
+                            (WSCOL_RED, WSCOL_BLACK, 0),
+                            (WSCOL_GREEN, WSCOL_BLUE, WSATTR_HILIT),
+                            (WSCOL_WHITE, WSCOL_RED, WSATTR_REVERSE | WSATTR_UNDERLINE),
+                        ]
+                        .map(|(f, b, fl)| ri.pack_attr(f, b, fl | WSATTR_WSCOLORS).expect("attr"))
+                    };
+                    let (rows, cols) = (g.rows, g.cols);
+                    assert!(rows >= 4 && cols >= 5, "{rows}x{cols}");
+                    let script = [
+                        Op::EraseRows(0, rows, 1),
+                        Op::Put(0, 0, u32::from(b'A'), 0),
+                        Op::Put(1, 1, u32::from(b'#'), 1),
+                        Op::Put(1, 2, u32::from(b' '), 0),
+                        Op::Put(0, 1, u32::from(b'g'), 2),
+                        Op::Put(0, 2, u32::from(b'q'), 3),
+                        Op::Put(2, 0, 0x2000, 0),
+                        Op::Put(2, 1, 3, 1),
+                        Op::Put(2, 2, u32::from(b'~'), 0),
+                        Op::Put(2, 3, u32::from(b'@'), 2),
+                        Op::Cursor(true, 1, 1),
+                        Op::Cursor(false, 1, 1),
+                        Op::Cursor(true, 0, 2),
+                        Op::Cursor(true, 2, 3),
+                        Op::Cursor(false, 2, 3),
+                        Op::EraseCols(1, 2, 2, 3),
+                        Op::CopyCols(0, 0, 1, 3),
+                        Op::CopyCols(2, 2, 0, 2),
+                        Op::CopyRows(0, 1, 2),
+                        Op::CopyRows(2, 0, 1),
+                        Op::EraseRows(rows - 1, 1, 2),
+                        Op::EraseRows(1, 1, 3),
+                        Op::EraseRows(0, rows, 3),
+                    ];
+                    let mut m = Model::new(ri);
+                    let mut cursor: Option<(i32, i32)> = None;
+                    for (i, op) in script.iter().enumerate() {
+                        match *op {
+                            Op::Put(row, col, uc, a) => {
+                                ri.putchar(row, col, uc, attrs[a]).expect("putchar");
+                                m.putchar(row, col, uc, attrs[a]);
+                            }
+                            Op::Cursor(on, row, col) => {
+                                ri.cursor(on, row, col).expect("cursor");
+                                if let Some((r0, c0)) = cursor.take() {
+                                    m.invert(r0, c0);
+                                }
+                                if on {
+                                    m.invert(row, col);
+                                    cursor = Some((row, col));
+                                }
+                            }
+                            Op::EraseCols(row, col, num, a) => {
+                                ri.erasecols(row, col, num, attrs[a]).expect("erasecols");
+                                m.erasecols(row, col, num, attrs[a]);
+                            }
+                            Op::EraseRows(row, num, a) => {
+                                ri.eraserows(row, num, attrs[a]).expect("eraserows");
+                                m.eraserows(row, num, attrs[a]);
+                            }
+                            Op::CopyCols(row, src, dst, num) => {
+                                ri.copycols(row, src, dst, num).expect("copycols");
+                                m.copycols(row, src, dst, num);
+                            }
+                            Op::CopyRows(src, dst, num) => {
+                                ri.copyrows(src, dst, num).expect("copyrows");
+                                m.copyrows(src, dst, num);
+                            }
+                        }
+                        let got = pixels(ri);
+                        if got != m.px {
+                            let at = got.iter().zip(&m.px).position(|(a, b)| a != b);
+                            let at = at.unwrap_or(0);
+                            panic!(
+                                "depth {depth}, font {fw}x{} stride {}, flags {flg:#x}, step {i} \
+                                 {op:?}: pixel ({}, {}) is {:#x}, the reference {:#x}",
+                                font.fontheight(),
+                                font.stride(),
+                                at % w as usize,
+                                at / w as usize,
+                                got[at],
+                                m.px[at]
+                            );
+                        }
+                    }
+                    runs += 1;
+                }
+            }
+        }
+        // 7 depths x 8 fonts x 2 flags, less depth 4's three widths it refuses.
+        assert_eq!(runs, 7 * 8 * 2 - 3 * 2);
     }
 }
 /* </TESTS> */

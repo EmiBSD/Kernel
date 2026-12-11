@@ -4692,7 +4692,7 @@ notes = "N7.3a: VirtioSoftc::sc_native, a kernel child's ChildRef set once by vi
 rust = "sys/bsd/dev/rasops/rasops.rs"
 lz = ["sys/dev/rasops/rasops.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
+adapted_by = ["sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/rasops/rasops1.rs"
