@@ -23,7 +23,7 @@
 //! attach line's descriptions) and `pci_quirks`; `bsd`'s `dev::pci` re-exports them under
 //! their old paths until its PCI code is gone. Written here beside `bsd`'s, which the image
 //! uses until N7.5d: `pcivar` (the types and the host bridge's [`pcivar::PciChipset`]),
-//! `pci_map` (BAR decoding and assignment) and `pci` (pci(4)).
+//! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
 
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/pci/pci.c
 pub mod pci;
@@ -33,5 +33,6 @@ pub mod pci_subr;
 pub mod pcidevs;
 pub mod pcireg;
 pub mod pcivar;
+pub mod ppb;
 pub mod ppbreg;
 /* </CODE> */
