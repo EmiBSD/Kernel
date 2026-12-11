@@ -1350,9 +1350,11 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   finds its PL011 in the device tree since M4 (`pluart_init_cons`). This stays after M8: the
   console's tty is the one autoconfiguration attaches later (`com0 at isa0`, `pluart0 at
   mainbus0`), which recognises the console's registers and takes it over as OpenBSD's drivers
-  do. On arm64, `initarm` installs a one-block identity map of the first GiB in
-  `TTBR0_EL1` with Device-nGnRnE attributes, because the loader maps RAM but not devices;
-  `bus_space_map` is the identity inside it until `pmap` maps devices (M3, page tables).
+  do. On arm64 the loader maps RAM but not devices; `consinit` runs right after
+  `pmap_bootstrap` (N7.3c) and `bus_space_map` maps every device in the kernel half from
+  then on (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`; N7.9ac0 removed
+  LZ's identity map of the first GiB in `TTBR0_EL1`, which `bus_space_map` used before
+  `pmap_init`).
 - `delay(9)` before the clocks: amd64 polls the i8254 (`isa/clock.rs`) through `delay_func`,
   which `delay_init` hands to `tsc_delay` when the TSC frequency is known from CPUID or an MSR,
   as in OpenBSD (under QEMU it is measured, so `acpitimer_delay` and then `acpihpet_delay`

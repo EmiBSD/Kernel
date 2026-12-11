@@ -197,7 +197,7 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-net smoke-route smoke-diag s
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
     "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
-    "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-vga smoke-kbd " + \
+    "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
     "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap"
@@ -3082,8 +3082,14 @@ smoke-fb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
 # `selftest=wscons` prints where the screens' character grid lies. After login the shell
 # writes a line to /dev/ttyC0, screen 0's tty (the cdevsw 12 entry points, the line discipline,
 # wsdisplaystart and the vt100 emulation drawing through rasops); `--screen-text` then checks
-# the QEMU screendump for that text in the grid's first row. Part of `smoke`.
+# the QEMU screendump for that text in the grid's first row. N7.9ac0 (U82): then wsfontload(8)
+# loads `/root/font8x16.fnt` (spleen 8x16's glyphs as a raw 256-glyph file, made by
+# `userland/ramdisk.rs`) through /dev/ttyCcfg (WSDISPLAYIO_LDFONT: wsdisplay's bounds, then
+# rasops_load_font's metrics check) and lists the fonts (`-l`, WSDISPLAYIO_LSFONT): the four
+# built-in Spleen fonts and the loaded one, index 4, 256 characters. arm64 only: amd64's step
+# is written when N10 boots it. Part of `smoke`.
 wscons_line := 'x=wrote; echo hello wscons > /dev/ttyC0 && echo wscons-$x\n'
+wscons_font := 'wsfontload -N test8x16 /root/font8x16.fnt; echo ldfont-rc-$?; wsfontload -l; echo font-done-$((6*7))\n'
 smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-wscons: no ramdisk image; run just userland first"; exit 1; }
@@ -3098,7 +3104,35 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         --expect 'simplefb0 at mainbus0: 800x600, 32bpp' --expect 'wsdisplay0 at simplefb0 mux 1' \
         --expect 'wsdisplay0: screen 0-5 added (std, vt100 emulation)' --expect 'selftest: wscons grid' \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
-        --send-after "# " --send '{{wscons_line}}' --expect 'wscons-wrote'
+        --send-after "# " --send '{{wscons_line}}' --expect 'wscons-wrote' \
+        --send-after 'wscons-wrote' --send '{{wscons_font}}' --expect 'ldfont-rc-0' \
+        --expect ' # Name                             Encoding  W  H    Chars' \
+        --expect ' 0 Spleen 8x16                           iso  8 16      224' \
+        --expect ' 4 test8x16                              iso  8 16      256' --expect 'font-done-42'
+
+# N7.9ac0 (U81): the frame buffer as the console, arm64. At boot(8)'s prompt `set tty fb0`
+# points /chosen's stdout-path at efiboot's simple-framebuffer node (QEMU's ramfb, 800x600),
+# so the kernel says nothing on the serial line (no `bsd: booted` line may reach it) and the
+# PL011 is no tty (`pluart_init_cons` does not take com's major): the screen is read instead
+# (`--screen-expect`, hwopts.rs: each 8x16 cell matched against the kernel's Spleen glyphs,
+# once a second). simplefb_init_cons draws from consinit on, write-only (RI_WRONLY, into
+# its backing store, so the `root on` line is on the screen before the takeover);
+# simplefb_attach takes the console over with that store, wsdisplay0 attaches as the console
+# with screens 1-5 beside it, and /etc/rc's line comes through /dev/console, the vcons
+# screen. arm64 only: amd64's half (efifb as the console, chosen at its boot(8)) is
+# written when N10 boots it. Part of `smoke`.
+smoke-fbcons: (build-arm64 "--features qemu") efiboot-images-arm64
+    @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
+        { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --selftest wscons --boot-manual --until-seen \
+        --send-after 'boot> ' --send 'set tty fb0\n' --send-after 'boot> ' --send 'boot\n' \
+        --expect 'switching console to fb0' --expect 'booting sd0a:/bsd' --reject 'bsd: booted' \
+        --screen-expect 'root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b' \
+        --screen-expect 'simplefb0 at mainbus0: 800x600, 32bpp' \
+        --screen-expect 'wsdisplay0 at simplefb0 mux 1: console (std, vt100 emulation)' \
+        --screen-expect 'wsdisplay0: screen 1-5 added (std, vt100 emulation)' \
+        --screen-expect 'selftest: wscons grid x=0 y=0 cw=8 ch=16 cols=100 rows=37 on simplefb0' \
+        --screen-expect 'rc: multi-user'
 
 # M13: vga(4) (vga0 at isa?, vga* at pci?, wsdisplay0 at vga? console 1), amd64 only: arm64
 # GENERIC has no vga. QEMU's q35 brings its std VGA (PCI 1234:1111) by default, and OVMF has set
