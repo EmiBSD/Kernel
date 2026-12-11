@@ -15361,6 +15361,11 @@ rust = "sys/kernel/crypto/testutil.rs"
 crate = "kernel"
 reason = "copy of sys/crypto/testutil.rs (host test helper: hex vectors, seeded xorshift) so the crypto tests moved into kernel keep crate::crypto::testutil byte-identical; bsd keeps its own for the framework files that stay; the copies merge when those move"
 
+[[extra]]
+rust = "sys/kernel/dev/rasops/fbtest.rs"
+crate = "kernel"
+reason = "the frame buffer self-test of sys/bsd/kern/selftest.rs, moved at N7.9a/c (U80): project helper under feature qemu (and the host tests), no LZ source; fb_attached records the first kernel display's device and its &'static RasopsInfo (simplefb, viogpu), fb_check draws EmiBSD M13 on a new screen of it through rasops_alloc_screen, rasops_show_screen and the screen's mapchar, pack_attr and putchar and prints selftest: fb text at ... and selftest: fb drew ... (bsd's lines, byte for byte) for xtask's --screenshot-after, wscons_grid prints selftest: wscons grid ... for --screen-text; the drawing (fb_draw) is split from its printing so a host test checks the box and the ink count against the pixels"
+
 
 [[extra]]
 rust = "sys/kernel/api.rs"

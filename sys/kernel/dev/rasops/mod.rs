@@ -24,8 +24,12 @@
 //! screens, the fonts), `rasops32` the 32-bit depth's `putchar`, `cells` the character cells
 //! the virtual screens and the write-only console keep. Written beside `bsd`'s copy, which
 //! the image's displays use until they move (N7.9ac4); the other depths come with N7.9ac3.
+//! `fbtest` is the frame buffer self-test of QEMU's smokes (`selftest=fb`, `selftest=wscons`),
+//! built with feature `qemu` and for the host tests.
 
 pub mod cells;
+#[cfg(any(test, feature = "qemu"))]
+pub mod fbtest;
 #[allow(
     clippy::module_inception,
     reason = "OpenBSD's layout: sys/dev/rasops/rasops.c in the rasops directory"
