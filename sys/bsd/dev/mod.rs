@@ -26,8 +26,9 @@
 //! `consfile` is the console-as-a-file stand-in until `/dev/console` exists (not OpenBSD
 //! code, `ports.toml` `[[extra]]`).
 //! ISA bus definitions amd64 still needs, `pci/` the PCI bus, `puc/` the port drivers of
-//! `puc(4)` (`com_puc`), `pv/` the paravirtual devices (`virtio(4)`), `rasops/` the raster
-//! operations frame buffers draw text with, `wsfont/` their fonts.
+//! `puc(4)` (`com_puc`), `pv/` the paravirtual devices (`virtio(4)`); the raster operations
+//! frame buffers draw text with and their fonts are the kernel's since N7.9a/c
+//! (`kernel::dev::rasops`, `kernel::dev::wsfont`).
 
 pub mod acpi;
 pub mod ata;
@@ -65,7 +66,6 @@ pub mod pckbc;
 #[cfg(machine_x86)] // com_puc: puc(4) is amd64's only (decision 51, N7.5 U90)
 pub mod puc;
 pub mod pv;
-pub mod rasops;
 pub mod rd;
 pub mod rnd;
 pub mod sdmmc;
@@ -82,5 +82,4 @@ pub mod usb;
 pub mod vnd;
 pub mod vndioctl;
 pub mod wscons;
-pub mod wsfont;
 /* </CODE> */

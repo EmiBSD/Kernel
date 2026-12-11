@@ -56,16 +56,14 @@
 //!   may reverse a font's bit or byte order in place, as the C writes through its non-`const`
 //!   arrays. Here the glyphs are a plain `static`, immutable, and the font the kernel's
 //!   [`WsFont`] over them (`kernel::dev::wsfont::wsfont`: a reversal makes a copy). `bsd`'s
-//!   font list, the one the system uses until the kernel's replaces it (N7.9a/c), keeps
-//!   writable copies of both, made at compile time from these
-//!   (`sys/bsd/dev/wsfont/wsfont.rs`).
+//!   font list and its writable copies went at the display flip (N7.9ac4).
 
 use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R};
 
 use super::wsfont::{Glyphs, WsFont};
 
 /// The size of `spleen8x16_data`: 224 glyphs of 16 rows of 1 byte.
-pub const SPLEEN8X16_DATA_LEN: usize = 3584;
+pub(crate) const SPLEEN8X16_DATA_LEN: usize = 3584;
 
 /// `spleen8x16`: the font, over its glyphs [`SPLEEN8X16_DATA`].
 pub static SPLEEN8X16: WsFont = WsFont {
@@ -83,7 +81,7 @@ pub static SPLEEN8X16: WsFont = WsFont {
 
 /// `spleen8x16_data`: the glyphs.
 #[rustfmt::skip]
-pub static SPLEEN8X16_DATA: [u8; SPLEEN8X16_DATA_LEN] = [
+pub(crate) static SPLEEN8X16_DATA: [u8; SPLEEN8X16_DATA_LEN] = [
     0x00, // ........
     0x00, // ........
     0x00, // ........

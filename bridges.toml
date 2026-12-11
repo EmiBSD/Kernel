@@ -805,27 +805,6 @@ trait = "WsKbdAudio"
 for = ["sys/kernel/dev/wscons/wskbd.rs"]
 paid_by = "N7"
 
-# bsd: the display drivers still in bsd (simplefb and viogpu over rasops, N7.9a/c), as the
-# kernel's wsdisplay(4) sees them: struct wsdisplay_accessops with its accesscookie, given as a
-# value (WsDisplayArgs::ops) by sys/bsd/dev/wscons/legacy.rs's LegacyDisplay, the typed offer
-# its parent files in wsdisplay_config_found (N7.9b5). Paid when rasops and the framebuffers
-# move (N7.9a/c).
-# kernel::dev::wscons::wsdisplay::WsDisplay
-[[bridge]]
-trait = "WsDisplay"
-for = ["sys/kernel/dev/wscons/wsdisplay.rs"]
-paid_by = "N7"
-
-# bsd: the same drivers' text operations (struct wsdisplay_emulops with a screen's cookie,
-# rasops's ri_ops), given as a value per screen by legacy.rs's LegacyEmulOps (the display's
-# alloc_screen and the console's wsdisplay_cnattach, N7.9b5), called by the kernel's
-# emulators and wsdisplay. Paid with WsDisplay (N7.9a/c).
-# kernel::dev::wscons::wsemul::WsEmulOps
-[[bridge]]
-trait = "WsEmulOps"
-for = ["sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wsemul.rs", "sys/kernel/dev/wscons/wsemul_dumb.rs", "sys/kernel/dev/wscons/wsemul_vt100.rs", "sys/kernel/dev/wscons/wsemul_vt100_chars.rs"]
-paid_by = "N7"
-
 # bsd: the keyboard drivers still in bsd (ukbd and hidkbd, N7.10b): struct wskbd_accessops with
 # its accesscookie, given as a value (WsKbdArgs::ops) by legacy.rs's LegacyKbd, the typed offer
 # of wskbd_config_found (N7.9b5). Paid when the hid drivers move (N7.10b).

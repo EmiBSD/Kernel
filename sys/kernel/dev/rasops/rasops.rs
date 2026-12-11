@@ -60,9 +60,9 @@
 //! it, every screen is a [`ScreenHandle`] ([`rasops_alloc_screen`], and the first one
 //! `rasops_init` returns), and the display's `free_screen`, `show_screen`, `load_font`,
 //! `list_font`, `scrollback` and `getchar` are [`rasops_free_screen`] and its siblings.
-//! Written beside `bsd`'s copy, whose displays draw with it until they move (N7.9ac4); each
-//! depth's `putchar` (and 1 bit's column operations) is its own module (`rasops1` to
-//! `rasops32`, `rasops_bitops`, `rasops_masks`).
+//! The displays (simplefb, viogpu) draw with it since the flip (N7.9ac4), which deleted
+//! `bsd`'s copy; each depth's `putchar` (and 1 bit's column operations) is its own module
+//! (`rasops1` to `rasops32`, `rasops_bitops`, `rasops_masks`).
 //!
 //! ## Deviations
 //! - `RI_BSWAP` is not honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
@@ -3864,9 +3864,10 @@ pub(crate) mod tests {
     /// high nibble leftmost; 15/16 bits: little-endian words; 24 bits: the bytes `c >> 16`,
     /// `c >> 8`, `c`; a glyph row: `min(stride, 4)` bytes, the leftmost pixel in the top
     /// bit), so it ties every depth and width to that layout, not to the C's. The C's
-    /// layout is tied only by `bsd`'s `rasops_parity` test (U83, while `bsd`'s copy
-    /// exists), which covers the 8x16 and 12x24 fonts alone and keeps off the C bugs this
-    /// module fixes: no underline at 24 bits, no erase but a grey's at 24 bits, no
+    /// layout is tied only by U83's parity script, `bsd`'s `rasops_parity` test until the
+    /// flip and, since, [`the_c_layout_as_lzs_rasops_drew_it`] (the script's digests as
+    /// `bsd`'s copy drew them), which covers the 8x16 and 12x24 fonts alone and keeps off
+    /// the C bugs this module fixes: no underline at 24 bits, no erase but a grey's at 24 bits, no
     /// overlapping right-to-left column copy at 1 bit, no rotation. So the generic widths
     /// at 15, 16 and 24 bits are proved against this model only, and the rotated underline
     /// by its own tests. The layouts were checked against the C by hand at N7.9ac3's review
@@ -4011,6 +4012,157 @@ pub(crate) mod tests {
         }
         // 7 depths x 8 fonts x 2 flags, less depth 4's three widths it refuses.
         assert_eq!(runs, 7 * 8 * 2 - 3 * 2);
+    }
+
+    /// [`the_c_layout_as_lzs_rasops_drew_it`]'s digests: (depth, width, height, digest), as
+    /// `bsd`'s copy of LZ's rasops drew the script at N7.9ac3's merge (ce332969).
+    const PARITY_GOLDEN: [(i32, i32, i32, u64); 14] = [
+        (1, 640, 480, 0xd7dc_e99a_91c7_3f29),
+        (1, 1280, 800, 0x1534_586f_a863_0868),
+        (4, 640, 480, 0xd27b_3646_a909_38e7),
+        (4, 1280, 800, 0xd92b_3b33_5f7a_e03d),
+        (8, 640, 480, 0xce90_adac_9940_9997),
+        (8, 1280, 800, 0x62fb_e168_15bc_05b6),
+        (15, 640, 480, 0x923a_70dc_7c72_cfa1),
+        (15, 1280, 800, 0x4130_239f_4ace_c3a1),
+        (16, 640, 480, 0x3847_b38c_62b1_dc81),
+        (16, 1280, 800, 0x8f4f_ab43_0bf8_9b01),
+        (24, 640, 480, 0x5c36_acd4_a612_4247),
+        (24, 1280, 800, 0x0e45_2225_f904_61e4),
+        (32, 640, 480, 0x024a_430d_2899_7193),
+        (32, 1280, 800, 0x7956_c6a3_c235_1d42),
+    ];
+
+    /// One step of [`the_c_layout_as_lzs_rasops_drew_it`]'s script.
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Put(i32, i32, u8, usize),
+        Cursor(bool, i32, i32),
+        EraseCols(i32, i32, i32, usize),
+        EraseRows(i32, i32, usize),
+        CopyCols(i32, i32, i32, i32),
+        CopyRows(i32, i32, i32),
+    }
+
+    /// FNV-1a over 64-bit words: `h` with `w` folded in.
+    fn fold(h: u64, w: u64) -> u64 {
+        (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
+    }
+
+    /// The digest of U83's parity script at `depth`, `width` x `height` (the geometry
+    /// choosing the font: 8x16 at 640x480, 12x24 at 1280x800): the four packed attributes,
+    /// then the whole frame buffer (as little-endian 64-bit words) after every step, folded.
+    fn parity_digest(depth: i32, width: i32, height: i32) -> u64 {
+        use crate::dev::wscons::wsemul::{WSCOL_BLACK, WSCOL_GREEN, WSCOL_RED};
+
+        let (ri, _) = init(&cfg(depth, width, height, 0, 0), 50, 160);
+        let g = ri.geometry();
+        let (rows, cols) = (g.rows, g.cols);
+        let specs: [(i32, i32, i32); 4] = if depth < 8 {
+            [
+                (WSCOL_WHITE, WSCOL_BLACK, WSATTR_UNDERLINE),
+                (WSCOL_WHITE, WSCOL_BLACK, 0),
+                (WSCOL_WHITE, WSCOL_BLACK, WSATTR_REVERSE),
+                (WSCOL_WHITE, WSCOL_BLACK, WSATTR_REVERSE | WSATTR_UNDERLINE),
+            ]
+        } else if depth == 24 {
+            [
+                (WSCOL_WHITE, WSCOL_BLACK, WSATTR_WSCOLORS),
+                (WSCOL_RED, WSCOL_BLUE, WSATTR_WSCOLORS),
+                (WSCOL_GREEN, WSCOL_BLACK, WSATTR_WSCOLORS | WSATTR_HILIT),
+                (WSCOL_BLACK, WSCOL_WHITE, WSATTR_WSCOLORS),
+            ]
+        } else {
+            [
+                (WSCOL_WHITE, WSCOL_BLUE, WSATTR_WSCOLORS | WSATTR_UNDERLINE),
+                (WSCOL_RED, WSCOL_BLACK, WSATTR_WSCOLORS),
+                (WSCOL_GREEN, WSCOL_BLUE, WSATTR_WSCOLORS | WSATTR_HILIT),
+                (WSCOL_WHITE, WSCOL_RED, WSATTR_WSCOLORS | WSATTR_REVERSE),
+            ]
+        };
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let attrs = specs.map(|(f, b, fl)| {
+            let a = ri.pack_attr(f, b, fl).expect("attr");
+            h = fold(h, u64::from(a));
+            a
+        });
+        let erase = usize::from(depth < 8);
+        let mut script = vec![Step::EraseRows(0, rows, erase)];
+        for (i, ch) in b"EmiBSD rasops parity: {[|]} ~_@".iter().enumerate() {
+            let i = i32::try_from(i).expect("column");
+            let a = usize::try_from(i).expect("index");
+            script.push(Step::Put(0, i, *ch, a % 4));
+            script.push(Step::Put(1, i + 2, *ch, (a + 1) % 4));
+        }
+        script.extend([
+            Step::Put(2, 0, b'g', 0),
+            Step::Put(2, cols - 1, b'W', 2),
+            Step::Put(rows - 1, cols - 1, b'#', 3),
+            Step::Cursor(true, 1, 1),
+            Step::Cursor(false, 1, 1),
+            Step::Cursor(true, 0, 5),
+            Step::Cursor(true, 2, 7),
+            Step::Cursor(false, 2, 7),
+            Step::EraseCols(0, 3, 4, erase),
+            Step::CopyCols(0, 0, 10, 4),
+            Step::CopyCols(1, 5, 2, 6),
+            Step::CopyRows(0, 3, 2),
+            Step::CopyRows(1, 2, 3),
+            Step::CopyRows(4, 1, 2),
+            Step::EraseRows(rows - 1, 1, erase),
+            Step::EraseRows(2, 1, erase),
+        ]);
+        let fb = ri.fb().expect("fb");
+        let mut bytes = vec![0u8; fb.len()];
+        for step in &script {
+            match *step {
+                Step::Put(r, c, ch, a) => ri.putchar(r, c, u32::from(ch), attrs[a]),
+                Step::Cursor(on, r, c) => ri.cursor(on, r, c),
+                Step::EraseCols(r, c, n, a) => ri.erasecols(r, c, n, attrs[a]),
+                Step::EraseRows(r, n, a) => ri.eraserows(r, n, attrs[a]),
+                Step::CopyCols(r, s, d, n) => ri.copycols(r, s, d, n),
+                Step::CopyRows(s, d, n) => ri.copyrows(s, d, n),
+            }
+            .expect("step");
+            assert!(fb.get(0, &mut bytes));
+            for w in bytes.chunks(8) {
+                let mut b = [0u8; 8];
+                b[..w.len()].copy_from_slice(w);
+                h = fold(h, u64::from_le_bytes(b));
+            }
+        }
+        h
+    }
+
+    /// U83 kept past the flip (N7.9ac4): while `bsd`'s copy of LZ's rasops existed, its
+    /// `rasops_parity` test drew one script with both rasops at every depth and compared the
+    /// frame buffers byte for byte after every step; it is the one test that ties this
+    /// module's pixel layout to the C's (the reference renderer below shares the drawing's
+    /// own assumptions). `bsd`'s copy went with the flip, so the script is kept here and its
+    /// result as `bsd`'s rasops drew it, recorded before the deletion: a digest per depth and
+    /// geometry of the packed attributes and of the whole frame buffer after every step
+    /// (`parity_digest`; recorded from `bsd`'s side at the merge of N7.9ac3, ce332969, by
+    /// `rasops_parity_every_depth` run alone, which passed, so the two sides agreed at every
+    /// step, and whose kernel side folded to the same 14 digests; in the full suite it failed
+    /// at 15 bits, `bsd`'s shared stamp, docs/OPENBSD_BUGS.md 104, left 565 by its 16-bit
+    /// tests). The
+    /// script keeps off the C bugs this module fixes, as `rasops_parity` did
+    /// (docs/OPENBSD_BUGS.md 97, 106, 107: no right-to-left overlapping column copy at 1 bit,
+    /// no underline at 24 bits, only greys erased there; 84 and 81: no argument off the
+    /// screen, no character outside the font; no rotation).
+    #[test]
+    fn the_c_layout_as_lzs_rasops_drew_it() {
+        let _g = setup();
+        let mut diffs = Vec::new();
+        for &(depth, w, h, want) in &PARITY_GOLDEN {
+            let got = parity_digest(depth, w, h);
+            if got != want {
+                diffs.push(std::format!(
+                    "depth {depth} {w}x{h}: {got:#018x}, not {want:#018x}"
+                ));
+            }
+        }
+        assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     }
 }
 /* </TESTS> */

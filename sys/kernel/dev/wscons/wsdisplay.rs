@@ -165,8 +165,8 @@
 //! the USL `VT_*` ioctls (`wsdisplay_compat_usl`); the `wsmoused(8)` selection code
 //! (`WSDISPLAYIO_WSMOUSED`) copies and pastes text with the mouse.
 //!
-//! Uncalled until the image flips to the kernel's wscons (N7.9b5): `bsd`'s copy is the one
-//! that runs until then (U59).
+//! The image runs it since the flip (N7.9b5, U59); its display drivers (simplefb and
+//! viogpu over rasops) are the kernel's since N7.9ac4 and attach to it natively.
 //!
 //! ## Deviations
 //! - The kernel configuration is GENERIC's: `wsmux` and `wskbd` are configured, so are
@@ -502,8 +502,8 @@ impl WsSwitchCb {
         (self.f)(self.unit, error, waitok)
     }
 
-    /// Host tests: the callback of display `unit`'s step `f`, as a switch makes one (the
-    /// legacy displays' tests in `bsd` hold one across a driver's asynchronous switch).
+    /// Host tests: the callback of display `unit`'s step `f`, as a switch makes one (rasops's
+    /// tests hold one across a driver's asynchronous switch).
     #[cfg(any(test, feature = "doubles"))]
     pub fn test_new(unit: i32, f: fn(i32, Result<(), Errno>, bool) -> Result<(), Errno>) -> Self {
         Self { unit, f }
