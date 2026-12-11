@@ -472,6 +472,13 @@ impl FrameBuf {
         unsafe { p.write_volatile(v) }
     }
 }
+
+// The console draws from any CPU at any IPL: a frame buffer is shared by `&self` across CPUs
+// and owned by whichever display holds it.
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<FrameBuf>();
+};
 /* </CODE> */
 
 /* <TESTS> */
