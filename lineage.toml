@@ -25296,6 +25296,135 @@ kind = "dropped"
 reason = "(struct viornd_softc *)vsc->sc_child: the transport's interrupt calls the child's state through its ChildRef, no cast back"
 
 [[module]]
+rust = "sys/kernel/dev/pv/viogpu.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/viogpu.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac4): viogpu(4) in the kernel, 0 unsafe, written beside bsd's copy until the display flip: ViogpuDriver<G>'s DriverOps (name viogpu, DV_DULL, VIOGPU_UNITS; probe viogpu_match over the transport's VirtioArgs); struct viogpu_softc split into ViogpuCore (a counted block the repaint timeout, the transport's ChildRef and the node's softc hold: the transport, the queues, the command page as a DmaBuf, the fence and the display's size in a Mutexed at IPL_TTY, the C's spltty) and ViogpuSc (the rasops info, the screen type and the frame buffer's segment, leaked for good as simplefb's); the wire structures #[repr(C)] with sysdefs::abi_pod! (no GpuWire, no unsafe); send_cmd split into cmd_submit, the polled viogpu_vq_done and cmd_reply (host-tested); the frame buffer a DmaBuf handed to rasops as FrameBuf::from_dma, synced around TRANSFER_TO_HOST_2D through RasopsInfo::fb; mmap the segment's address plus the offset; U13: one DmaBuf::alloc for the C's four DMA steps (': alloc failed: DMA setup failed'), the per-command dmamap load and its panic gone, viogpu_rx_soft not established (never scheduled in the C); under qemu the attach hands fbtest its info"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::GpuWire"
+native = []
+kind = "dropped"
+reason = "the wire structures are sysdefs::abi_pod! types (the compile-time proof of no padding that GpuWire's unsafe contract stated) and go to and from the command page through DmaBuf::write and DmaBuf::read"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuUnwind"
+native = []
+kind = "dropped"
+reason = "the attach's error labels: what the attach made and did not hand over is owned (DmaBuf, Virtqueue, the core) and goes with its drop, so no level is unwound by hand"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc"
+native = ["Viogpu", "ViogpuCore", "ViogpuCmd", "ViogpuSc"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::virtio"
+native = []
+kind = "dropped"
+reason = "the core owns its transport (ViogpuCore::transport); no parent softc is cast"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::dma_map"
+native = []
+kind = "dropped"
+reason = "the command page is a DmaBuf loaded once (ViogpuCmd::cmd), its segment DmaBuf::seg"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::fb_dma_map"
+native = []
+kind = "dropped"
+reason = "the frame buffer is a DmaBuf inside rasops's FrameBuf (synced through RasopsInfo::fb) and its segment ViogpuSc::fb"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::ViogpuSoftc::cmd_bytes"
+native = []
+kind = "dropped"
+reason = "the command page is read and written through DmaBuf::read, DmaBuf::write and DmaBuf::zero under the core's lock"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::VIOGPU_ACCESSOPS"
+native = ["ViogpuDisplay"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::VIOGPU_CA"
+native = ["ViogpuDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::VIOGPU_CD"
+native = ["ViogpuDriver", "VIOGPU_UNITS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_child"
+native = []
+kind = "dropped"
+reason = "the transport's ChildRef holds the core itself and calls its VirtioChild::vq_intr; no child pointer is cast back"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::DmaArea"
+native = []
+kind = "dropped"
+reason = "one DmaBuf::alloc stands for the map, the memory, the mapping and the load (U13)"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_dma_area"
+native = []
+kind = "dropped"
+reason = "one DmaBuf::alloc stands for the map, the memory, the mapping and the load (U13), in viogpu_attach"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_attach_setup"
+native = ["viogpu_attach"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_attach_display"
+native = ["viogpu_attach"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_repaint"
+native = ["viogpu_repaint", "ViogpuCore::repaint"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_rx_soft"
+native = []
+kind = "dropped"
+reason = "the C establishes the soft interrupt and drops its handle, so nothing ever schedules it; the control queue is drained by send_cmd's poll and the interrupt's viogpu_vq_done"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_send_cmd"
+native = ["ViogpuCore::send_cmd", "ViogpuCore::cmd_submit", "ViogpuCore::cmd_reply"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_get_display_info"
+native = ["ViogpuCore::get_display_info", "viogpu_display_mode"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_check_nodata"
+native = ["ViogpuCore::nodata"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_create_2d"
+native = ["ViogpuCore::create_2d"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_set_scanout"
+native = ["ViogpuCore::set_scanout"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_attach_backing"
+native = ["ViogpuCore::attach_backing"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_transfer_to_host_2d"
+native = ["ViogpuCore::transfer_to_host_2d"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_flush_resource"
+native = ["ViogpuCore::flush_resource"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_wsioctl"
+native = ["ViogpuDisplay::ioctl"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_wsmmap"
+native = ["ViogpuDisplay::mmap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pv/viogpu.rs::viogpu_alloc_screen"
+native = ["ViogpuDisplay::alloc_screen"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/dev/pv/virtioreg.rs"
 crate = "kernel"
 lz = ["sys/dev/pv/virtioreg.rs"]
