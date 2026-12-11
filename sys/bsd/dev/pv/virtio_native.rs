@@ -811,6 +811,7 @@ impl Drop for LegacyMap {
 /// The runs of a raw load as the legacy tag's segments: the bus address and length of each,
 /// no CPU address (`_ds_vaddr` 0). `ENOMEM` when the array cannot be had, `EINVAL` for an
 /// address past `bus_addr_t`.
+#[allow(clippy::needless_update)] // the host double's segment has no other members
 fn legacy_segs(raw: &[DmaSeg]) -> Result<Vec<BusDmaSegment>, Errno> {
     let mut lsegs: Vec<BusDmaSegment> = Vec::new();
     lsegs
