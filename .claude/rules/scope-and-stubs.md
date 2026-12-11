@@ -12,6 +12,8 @@ LZ ports OpenBSD incrementally, and this tree inherits its gaps. These rules kee
 - Every inherited stub stays in the file's `//! ## Deviations` list; a redesign closes it or keeps
   it visible, never widens it. No new behavioural difference from OpenBSD:
   `tools/xtask/diff-openbsd/expected.toml` records only inherited gaps.
+- A fix of OpenBSD's C, or a decision to keep a C bug as it is, adds or updates its row in
+  `docs/OPENBSD_BUGS.md` in the same commit, besides the file's `## Deviations`.
 - Never delete a code path because "we don't need it yet". Port it or stub it visibly.
 - A native file with no LZ source is an `[[extra]]` of `lineage.toml` with its reason (with
   `upstream`, the C files, when it is written from OpenBSD's C that LZ never ported:
