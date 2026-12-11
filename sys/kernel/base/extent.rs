@@ -143,6 +143,8 @@
 //!   the same `vmstat -m` row), whose drop is `extent_destroy`; a fixed one lives in its
 //!   [`ExtentFixed`] (a caller's `static`). Every extent is linked, pinned, on the list of all
 //!   extents (`hal::ds::pinlist`), and leaves it when destroyed.
+//! - N7.5a: [`Extent::create_shared`] makes the same extent as a counted handle
+//!   ([`ExtentHandle`]), for a PCI bus's windows that a bridge and its child bus both hold.
 //! - A caller's descriptor is a [`Descr`], a box of `extentpl` made in advance and given to the
 //!   extent, which owns it from then on (the C's `struct extent_region` embedded in the
 //!   caller's structure, linked raw).
@@ -156,7 +158,7 @@ use hal::cpu::intr::{IPL_NONE, IPL_VM};
 use hal::ds::owned::{OwnedEntry, OwnedList, OwnedTree};
 use hal::ds::pin::pin_static;
 use hal::ds::pinlist::{PinEntry, PinList};
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MBox};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MBox};
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PR_WAITOK, PoolBox, StaticArena};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
@@ -346,6 +348,11 @@ hal::pin_adapter!(
 /// `extent_destroy`.
 pub type ExtentRef = MBox<Extent>;
 
+/// A non-fixed extent several holders share, counted (`hal::mem::malloc::MArc`): a PCI bus's
+/// windows, which its bridge destroys at detach while the child bus may still hold them
+/// (N7.5a). The last handle's drop is `extent_destroy`.
+pub type ExtentHandle = MArc<Extent>;
+
 impl Extent {
     /// `ex_flags`, for a holder of the lock.
     fn flags_of(&self, st: &ExState) -> i32 {
@@ -366,22 +373,33 @@ impl Extent {
     ) -> Option<ExtentRef> {
         create_check(name, start, end);
         extent_pool_init();
-        let mflags = if flags & EX_WAITOK != 0 {
-            M_WAITOK
-        } else {
-            M_NOWAIT
-        };
         let ex = MBox::new(
             mtype,
-            mflags,
+            create_mflags(flags),
             extent_new(name, start, end, mtype, false, flags & EX_NOCOALESCE != 0),
         )?;
-        if flags & EX_FILLED != 0 {
-            // A descriptor that cannot be had frees the extent (its drop: it is not
-            // registered yet).
-            let rp = extent_alloc_region_descriptor(&ex, flags)?;
-            fill(&ex, rp);
-        }
+        create_fill(&ex, flags)?;
+        extent_register(ex.as_pin());
+        Some(ex)
+    }
+
+    /// [`Extent::create`] as a counted handle ([`ExtentHandle`]): the same block of `mtype`,
+    /// the same checks and the same registration; the last handle's drop destroys it.
+    pub fn create_shared(
+        name: &'static [u8],
+        start: u64,
+        end: u64,
+        mtype: i32,
+        flags: i32,
+    ) -> Option<ExtentHandle> {
+        create_check(name, start, end);
+        extent_pool_init();
+        let ex = MArc::new(
+            mtype,
+            create_mflags(flags),
+            extent_new(name, start, end, mtype, false, flags & EX_NOCOALESCE != 0),
+        )?;
+        create_fill(&ex, flags)?;
         extent_register(ex.as_pin());
         Some(ex)
     }
@@ -827,6 +845,26 @@ fn extent_new(
         fl_chan: 0,
         ex_link: PinEntry::new(),
     }
+}
+
+/// `extent_create`'s `malloc` flags: `M_WAITOK` with `EX_WAITOK`.
+fn create_mflags(flags: i32) -> i32 {
+    if flags & EX_WAITOK != 0 {
+        M_WAITOK
+    } else {
+        M_NOWAIT
+    }
+}
+
+/// `extent_create`'s `EX_FILLED`: the whole range taken by one region. `None` when no
+/// descriptor can be had; the caller's drop of the extent then frees it (it is not registered
+/// yet).
+fn create_fill(ex: &Extent, flags: i32) -> Option<()> {
+    if flags & EX_FILLED != 0 {
+        let rp = extent_alloc_region_descriptor(ex, flags)?;
+        fill(ex, rp);
+    }
+    Some(())
 }
 
 /// `extent_create`'s `DIAGNOSTIC` argument check.
@@ -2047,6 +2085,34 @@ mod tests {
         );
         extent_destroy(ex);
         assert!(!listed(p));
+    }
+
+    // N7.5a: a shared extent is registered and filled as `create` makes it, its holders see
+    // one set of regions, and only the last handle's drop destroys it.
+    #[test]
+    fn a_shared_extent_lives_until_its_last_handle() {
+        let _g = setup();
+        let out = extentpl_nout();
+        let Some(ex) = Extent::create_shared(b"test", 0x100, 0x1ff, M_DEVBUF, EX_FILLED) else {
+            panic!("extent_create");
+        };
+        let p: *const Extent = &*ex;
+        let listed = |p: *const Extent| {
+            let g = EXT_LOCK.lock();
+            EXT_LIST.iter(&g).any(|e| ptr::eq(e, p))
+        };
+        assert!(listed(p));
+        assert_eq!(regions(&ex), [(0x100, 0x1ff)]);
+        let other = ex.clone();
+        assert_eq!(other.free(0x100, 0x100, EX_NOWAIT), Ok(()));
+        assert!(regions(&ex).is_empty());
+        assert_eq!(ex.alloc_region(0x120, 0x10, EX_NOWAIT), Ok(()));
+        drop(ex);
+        assert!(listed(p));
+        assert_eq!(regions(&other), [(0x120, 0x12f)]);
+        drop(other);
+        assert!(!listed(p));
+        assert_eq!(extentpl_nout(), out);
     }
 
     #[test]

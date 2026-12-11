@@ -4315,6 +4315,20 @@ lz = ["sys/dev/pci/pcivar.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/pci/pcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/pcivar.rs"]
+status = "redesigned"
+[[module.fn]]
+lz = "sys/dev/pci/pcivar.rs::PcibusAttachArgs"
+native = ["PciBusArgs"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pci/pcivar.rs::PciAttachArgs"
+native = ["PciArgs"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/bsd/dev/pci/piixpm.rs"
 lz = ["sys/dev/pci/piixpm.rs"]
 status = "inherited"

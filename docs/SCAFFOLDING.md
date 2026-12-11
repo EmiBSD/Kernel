@@ -388,6 +388,13 @@ Locations are on `main` at the commit that last edited this file.
 | Two `struct wskbd_mapdata`s: the kernel's `Mapdata` (a `Copy` value, the layout a plain `KbdT`) and `sysdefs`'s `WskbdMapdata` (the layout an `AtomicU32`, a `const fn new` for `bsd`'s statics), the same C structure twice; `sysdefs`'s is not an ABI structure (the C's is `_KERNEL`) | `sys/kernel/dev/wscons/wskbdutil.rs:455`, `sys/lib/sysdefs/dev/wscons/ksym.rs:1464` | `bsd`'s keyboard drivers (`ukbd`, `hidkbd`) build theirs as statics with the `sysdefs` type; since N7.9b5 the legacy adapter (`wskbd_config_found`, `wskbd_cnattach`) copies it into the kernel's `Mapdata` | N7.10b (the hid drivers move and hand the kernel's `Mapdata`; `WskbdMapdata` goes) |
 | `WskbdSoftc<G>`, `WskbdDriver<G>` and wskbd's entry points generic over `ProcGlue`, the console's `cngetc`/`cnpollc` monomorphised for the glue by `wskbd_cnattach::<G>` (its softc held with the glue's type erased, `CONSOLE_DEVICE`, named back by type) | `sys/kernel/dev/wscons/wskbd.rs:599`, `:1101` | The keyboard is a mux's source over the event queue, generic over the glue (`Wseventvar<G>`, `Thread<G>`), whose one instance is `bsd`'s; a static cannot be generic | N8, with the tty's glue (as wsmux's) |
 
+## PCI's legacy edge (N7.5)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `PciChipset::legacy` (a set-once `AnyArc` slot in every host bridge's chipset: `bsd`'s legacy bus space tags for that host, whose map translates through the host first) | `sys/kernel/dev/pci/pcivar.rs` (`PciChipset::legacy`) | The thirteen legacy PCI drivers (the fronts) and acpipci still map BARs through LZ's `pa_iot`/`pa_memt`; their presenter (`pci_native.rs`, N7.5d) fills the slot | N7.14, with the last legacy PCI driver |
+| `PciArgs::legacy` (a set-once `AnyArc` slot in every function's arguments: the function's legacy tags, its IOMMU-swapped DMA tag included) | `sys/kernel/dev/pci/pcivar.rs` (`PciArgs::legacy`) | As `FdtArgs::legacy`: the presenter lends a legacy PCI driver LZ's `PciAttachArgs` with the tags the offer made, once per function | N7.14, with the last legacy PCI driver |
+
 ## Arriving
 
 Nothing announced.

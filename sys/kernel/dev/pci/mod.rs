@@ -24,5 +24,6 @@
 
 pub mod pcidevs;
 pub mod pcireg;
+pub mod pcivar;
 pub mod ppbreg;
 /* </CODE> */
