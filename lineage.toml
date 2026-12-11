@@ -4510,6 +4510,50 @@ status = "adapted"
 adapted_by = ["sys/kernel/base/extent.rs", "sys/bsd/sys/extent.rs"]
 
 [[module]]
+rust = "sys/kernel/dev/pci/ppb.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/ppb.rs"]
+status = "redesigned"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PpbSoftc"
+native = ["Ppb", "PpbState", "PpbId", "PpbSaved"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PpbSoftc::pc"
+native = ["Ppb::id"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PpbSoftc::tag"
+native = ["Ppb::id"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PpbSoftc::exname"
+native = ["ppb_exname"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PpbSoftc::from_arg"
+native = []
+kind = "dropped"
+reason = "the raw softc pointer of the task, timeout and interrupt arguments; they now carry the softc's counted handle (set_shared, IntrHandler::Shared), taken back with downcast_arc, and the detach clears them after their barriers (U87)"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PpbSoftc::psc"
+native = ["Ppb::psc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::ParentExtents"
+native = []
+kind = "dropped"
+reason = "the parent's extents copied out of the raw attach arguments; ppb_alloc_resources reads them from the typed PciArgs it is given"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PPB_CA"
+native = ["PPB", "PpbDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/pci/ppb.rs::PPB_CD"
+native = ["PPB", "PPB_UNITS"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/pci/ppbreg.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/ppbreg.rs"]

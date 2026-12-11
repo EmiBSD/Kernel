@@ -592,9 +592,16 @@ impl FakeFunc {
         self
     }
 
-    /// The BAR (index, high half of a 64-bit one) the word `reg` belongs to.
+    /// The BAR (index, high half of a 64-bit one) the word `reg` belongs to: six in a type 0
+    /// header, two in a bridge's (type 1, whose words 0x18 on are its bus numbers and
+    /// windows), one in a CardBus bridge's.
     fn bar_of(&self, reg: usize) -> Option<(usize, bool)> {
-        if !(4..10).contains(&reg) {
+        let nbars = match (self.regs[3] >> 16) & 0x7f {
+            1 => 2,
+            2 => 1,
+            _ => 6,
+        };
+        if !(4..4 + nbars).contains(&reg) {
             return None;
         }
         let i = reg - 4;

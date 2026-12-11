@@ -298,6 +298,11 @@ impl PciSoftc {
         self.conf().args.pc
     }
 
+    /// `LIST_EMPTY(&sc->sc_devs)`: no function recorded (ppb(4)'s hot-plug insert asks).
+    pub fn devs_empty(&self) -> bool {
+        self.devs.read().is_none()
+    }
+
     /// `LIST_INSERT_HEAD(&sc->sc_devs, pd, pd_next)`.
     fn push(&self, mut pd: MBox<PciDev>) {
         let mut head = self.devs.write();
@@ -928,7 +933,7 @@ pub fn pci_get_powerstate(pc: &dyn PciChipset, tag: Pcitag) -> i32 {
 }
 
 /// `pci_min_powerstate`: arm64's lowest state is D3 (`<machine/pci_machdep.h>`).
-fn pci_min_powerstate(_pc: &dyn PciChipset, _tag: Pcitag) -> Pcireg {
+pub fn pci_min_powerstate(_pc: &dyn PciChipset, _tag: Pcitag) -> Pcireg {
     PCI_PMCSR_STATE_D3
 }
 
