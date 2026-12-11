@@ -5512,6 +5512,66 @@ kind = "dropped"
 reason = "chosen by the C for an odd font width after rasops4_init has panicked on it, so never reached; rasops_reconfig refuses that width (EINVAL, OPENBSD_BUGS 95)"
 
 [[module]]
+rust = "sys/kernel/dev/rasops/rasops8.rs"
+crate = "kernel"
+lz = ["sys/dev/rasops/rasops8.rs"]
+status = "redesigned"
+notes = "N7.9a/c (9ac3): the 8-bit putchar in the kernel, putchar8/12/16 the stamp branch of one function (every width a multiple of 4), the stamp made per character on the stack (the C's static stamp and stamp_mutex gone), another width a line of bytes; a 16-pixel space clears its whole cell (OPENBSD_BUGS 98); bsd's copy serves the consoles until the flip (9ac4)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::RASOPS_SMALL"
+native = []
+kind = "dropped"
+reason = "SMALL_KERNEL is off in every configuration: the stamp branch is always there"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::LITTLE_ENDIAN"
+native = []
+kind = "dropped"
+reason = "arm64 and amd64 are little-endian: rasops8_makestamp builds the little-endian stamp only"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::STAMP"
+native = []
+kind = "dropped"
+reason = "the stamp is made for each character on the stack by rasops8_makestamp (no shared static, no race between displays or CPUs, OPENBSD_BUGS 97)"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::STAMP_ATTR"
+native = []
+kind = "dropped"
+reason = "no shared stamp to remember the attribute of: rasops8_makestamp is called for each character"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::STAMP_MUTEX"
+native = []
+kind = "dropped"
+reason = "no shared stamp to guard: a nested call draws with its own stamp instead of taking the generic path"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_init"
+native = ["sys/kernel/dev/rasops/rasops.rs::rasops_reconfig"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::row_bits"
+native = ["sys/kernel/dev/rasops/rasops.rs::Glyph::row"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::stamp"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::putchar_stamp"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_putchar8"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_putchar12"
+native = ["rasops8_putchar"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rasops/rasops8.rs::rasops8_putchar16"
+native = ["rasops8_putchar"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/rasops/rasops_bitops.rs"
 crate = "kernel"
 lz = ["sys/dev/rasops/rasops_bitops.rs"]

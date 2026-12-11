@@ -35,6 +35,7 @@ pub mod rasops;
 pub mod rasops1;
 pub mod rasops32;
 pub mod rasops4;
+pub mod rasops8;
 pub mod rasops_bitops;
 pub mod rasops_masks;
 /* </CODE> */

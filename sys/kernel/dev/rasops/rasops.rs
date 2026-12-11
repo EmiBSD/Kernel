@@ -65,8 +65,8 @@
 //! `rasops32`, `rasops_bitops`, `rasops_masks`).
 //!
 //! ## Deviations
-//! - Depths 8, 15, 16 and 24 are refused by [`rasops_reconfig`] with `unported!` (`ENOSYS`,
-//!   printed once each) until N7.9ac3 brings `rasops8` to `rasops24`; `RI_BSWAP` is not
+//! - Depths 15, 16 and 24 are refused by [`rasops_reconfig`] with `unported!` (`ENOSYS`,
+//!   printed once each) until N7.9ac3 brings `rasops15` and `rasops24`; `RI_BSWAP` is not
 //!   honoured (`NRASOPS_BSWAP` is 0 in arm64's configuration, as LZ's).
 //! - `RASOPS_CLIPPING` is on: every operation clips its arguments to the screen with the C's
 //!   own formulas (computed in 64 bits), as the [`WsEmulOps`] contract asks, the virtual
@@ -177,6 +177,7 @@ use crate::dev::rasops::rasops1::{
     rasops1_copycols, rasops1_do_cursor, rasops1_erasecols, rasops1_init, rasops1_putchar,
 };
 use crate::dev::rasops::rasops4::{rasops4_init, rasops4_putchar};
+use crate::dev::rasops::rasops8::rasops8_putchar;
 use crate::dev::rasops::rasops32::{rasops32_init, rasops32_putchar};
 use crate::dev::wscons::wsdisplay::{
     NewScreen, WS_DEFAULT_BG, WS_DEFAULT_FG, WsSwitchCb, WsdisplayCharcell,
@@ -770,10 +771,11 @@ impl RasopsInfo {
         match m.depth {
             Some(Depth::D1) => rasops1_putchar(self, m, row, col, uc, attr),
             Some(Depth::D4) => rasops4_putchar(self, m, row, col, uc, attr),
+            Some(Depth::D8) => rasops8_putchar(self, m, row, col, uc, attr),
             Some(Depth::D32) => rasops32_putchar(self, m, row, col, uc, attr),
             // Never configured: `rasops_reconfig` refuses these depths until N7.9ac3 brings
             // their code (`unported!`), and an info it has not configured draws nothing.
-            Some(Depth::D8 | Depth::D15 | Depth::D16 | Depth::D24) | None => {
+            Some(Depth::D15 | Depth::D16 | Depth::D24) | None => {
                 return Err(Errno::EINVAL);
             }
         }
@@ -1293,11 +1295,12 @@ pub fn rasops_reconfig(ri: &RasopsInfo, wantrows: i32, wantcols: i32) -> Result<
             }
             Depth::D4
         }
+        // `rasops8_init` chooses among the putchar of its widths; there is one here.
+        Some(Depth::D8) => Depth::D8,
         Some(Depth::D32) => {
             rasops32_init(ri);
             Depth::D32
         }
-        Some(Depth::D8) => return refuse(unported!("rasops8_init (N7.9ac3)")),
         Some(Depth::D15 | Depth::D16) => return refuse(unported!("rasops15_init (N7.9ac3)")),
         Some(Depth::D24) => return refuse(unported!("rasops24_init (N7.9ac3)")),
         None => return refuse(Errno::EINVAL),
@@ -2700,7 +2703,8 @@ pub(crate) mod tests {
     use std::vec::Vec;
 
     use hal::dev::dma::{DmaBuf, DmaReq};
-    use sysdefs::dev::wscons::io::WSDISPLAY_FONTORDER_L2R;
+    use hal::mem::malloc::{M_WAITOK, MArray};
+    use sysdefs::dev::wscons::io::{WSDISPLAY_FONTENC_ISO, WSDISPLAY_FONTORDER_L2R, WsdisplayFont};
 
     use super::*;
     use crate::base::task::task_del;
@@ -2758,6 +2762,27 @@ pub(crate) mod tests {
         let ri = info();
         let s = rasops_init(ri, c, fb((c.stride * c.height) as usize), rows, cols).expect("init");
         (ri, s)
+    }
+
+    /// A font of `numchars` glyphs from `firstchar` 32, `w` by `h`, `stride` bytes a row, its
+    /// bytes a pattern, as LDFONT would give it.
+    pub(crate) fn synth(w: u32, h: u32, stride: u32, numchars: i32) -> &'static WsFont {
+        let mut f = WsdisplayFont {
+            firstchar: 32,
+            numchars,
+            encoding: WSDISPLAY_FONTENC_ISO,
+            fontwidth: w,
+            fontheight: h,
+            stride,
+            bitorder: WSDISPLAY_FONTORDER_L2R,
+            byteorder: WSDISPLAY_FONTORDER_L2R,
+            ..WsdisplayFont::default()
+        };
+        f.name[..5].copy_from_slice(b"synth");
+        let n = (h * stride) as usize * numchars as usize;
+        let data = MArray::new(M_DEVBUF, M_WAITOK, n, |i| (i as u8).wrapping_mul(37) ^ 0x5a)
+            .expect("glyphs");
+        Box::leak(Box::new(WsFont::loaded(&f, data).expect("font")))
     }
 
     /// The 32-bit word at byte `off` of the frame buffer.
@@ -3383,7 +3408,7 @@ pub(crate) mod tests {
     #[test]
     fn the_turned_underline_is_one_column_of_whole_pixels_at_every_depth() {
         let _g = setup();
-        for depth in [1, 4, 32] {
+        for depth in [1, 4, 8, 32] {
             for flg in [RI_ROTATE_CW, RI_ROTATE_CCW] {
                 let (ri, _) = init(&cfg(depth, 640, 480, 0, flg), 25, 80);
                 let g = ri.geometry();
