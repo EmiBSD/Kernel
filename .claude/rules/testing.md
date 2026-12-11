@@ -23,7 +23,14 @@ Four tiers. Every change lands with the tier it belongs to.
    `setup_real_memory` with the kernel's `wsdisplay_test_reset`, `wskbd_test_reset`,
    `wsmouse_test_reset` and `bsd`'s `legacy_test_reset`, `dev::wscons::legacy`: the legacy
    adapter's offers and unit tables forgotten, the console keyboard's slot and the waiting switches emptied; its console display's slots, `CONS_DESCR` and `CONS_OPS`, are set once for the process and stay, as the kernel's console configurations), `autoconf_test_reset` (`autoconf_attdet`),
-   `pf_osfp_test_reset` (the fingerprint list), `kmemstats_test_reset`, (N7.1d) the kernel's `disk_test_reset` (`kernel::dev::disk`: the disk list emptied, its handles forgotten, the counters zeroed; called by the disk tests' setup, the kernel's `hw.disknames` test and `bsd`'s shared VFS test setup, `kern::vfs_subr::tests::setup`, whose drivers' tests attach disks); (N7.5a) the kernel's `pci_vga_test_reset` (`kernel::dev::pci::pci`: `PCI_VGA`'s bus handle forgotten, never dropped, and its tag cleared), called by pci(4)'s attach test before it drives `pciattach`; (N7.1b) the kernel's
+   `pf_osfp_test_reset` (the fingerprint list), `kmemstats_test_reset`, (N7.5b) `hal`'s host
+   `device_window_test_reset` (`hal::arch::host`: the host pmap's device window, arm64's
+   `vmmap` double of 1,024 pages, its cursor back at the start and its kernel mappings
+   removed), called by the kernel's `testutil::pages_reset` (so by every `pages_install`
+   and `pages_setup`; every test that maps a device holds `MEMORY`): the window is never
+   given back by design, and agintc's tests alone take 964 of its pages, so the tests that
+   mapped last found it full (`vm::km`'s device tests, ENOMEM, after N7.5b's pci tests);
+   (N7.1d) the kernel's `disk_test_reset` (`kernel::dev::disk`: the disk list emptied, its handles forgotten, the counters zeroed; called by the disk tests' setup, the kernel's `hw.disknames` test and `bsd`'s shared VFS test setup, `kern::vfs_subr::tests::setup`, whose drivers' tests attach disks); (N7.5a) the kernel's `pci_vga_test_reset` (`kernel::dev::pci::pci`: `PCI_VGA`'s bus handle forgotten, never dropped, and its tag cleared), called by pci(4)'s attach test before it drives `pciattach`; (N7.1b) the kernel's
    `evcount_test_reset`, `sensors_test_reset` and `wdog_test_reset` (the counters' and
    devices' lists unlinked and the per-CPU slots freed, the watchdog's driver and timeout
    forgotten), called by their own modules' test setups; `sensors_test_reset` keeps the

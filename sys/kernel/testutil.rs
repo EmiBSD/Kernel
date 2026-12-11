@@ -1316,13 +1316,18 @@ pub fn pmap_boot() -> &'static LegacyLend {
     })
 }
 
-/// The page system forgotten (`uvm_page_test_reset`) and the page size set, [`MEMORY`] held:
+/// The page system forgotten (`uvm_page_test_reset`), SMR's queued calls and the host pmap's
+/// device window too (`device_window_test_reset`), and the page size set, [`MEMORY`] held:
 /// segments may be loaded next.
 pub fn pages_reset() -> MutexGuard<'static, ()> {
     let guard = lock(&MEMORY);
     let _ = pmap_boot();
     uvm_page_test_reset();
     hal::sync::smr::smr_test_reset();
+    // The device window back at its start: every test that maps a device holds this lock,
+    // and a window that only fills would leave the tests that run last without space.
+    #[cfg(target_arch = "aarch64")]
+    hal::arch::host::device_window_test_reset();
     UVMEXP.pagesize.store(TEST_PAGE as i32, Ordering::Relaxed);
     uvm_setpagesize();
     guard

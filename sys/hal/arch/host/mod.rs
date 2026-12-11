@@ -80,7 +80,10 @@ pub(crate) mod timer;
 pub(crate) mod timetc;
 
 pub use self::param as vmparam;
-/// The host pmap's test knob (its only one): a failing `pmap_enter`.
+/// The host pmap's test reset: the device window as `pmap_bootstrap` leaves it.
+#[cfg(target_arch = "aarch64")]
+pub use self::pmap::device_window_test_reset;
+/// The host pmap's test knob: a failing `pmap_enter`.
 pub use self::pmap::fail_enters;
 
 /// amd64's constant headers in their own layout (`include/`), compiled for their tests only.

@@ -134,6 +134,23 @@ const DEVICE_SIZE: usize = 1024 * PAGE_SIZE;
 #[cfg(target_arch = "aarch64")]
 static DEVICE_NEXT: AtomicUsize = AtomicUsize::new(DEVICE_BASE);
 
+/// The device window as `pmap_bootstrap` leaves it, for the host tests that load fresh kernel
+/// memory: the cursor back at the window's start and every kernel mapping inside it removed.
+/// A booted kernel's window serves one boot and is never given back; the host tests are
+/// thousands of boots in one process, whose mappings of device frames (leaked host blocks,
+/// never test memory) would otherwise use the window up for the tests that run last. The
+/// caller holds the tests' memory lock, under which every window user maps: no mapping of
+/// the window is in use when it is called.
+#[cfg(target_arch = "aarch64")]
+pub fn device_window_test_reset() {
+    Backend::remove_range(
+        &KERNEL_PMAP,
+        Vaddr::new(DEVICE_BASE),
+        Vaddr::new(DEVICE_BASE + DEVICE_SIZE),
+    );
+    DEVICE_NEXT.store(DEVICE_BASE, Ordering::Relaxed);
+}
+
 /// The host double's backend.
 pub(crate) struct Backend;
 
