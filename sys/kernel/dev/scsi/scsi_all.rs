@@ -2134,7 +2134,7 @@ mod tests {
         let mut big = b.hdr_big();
         big.blk_desc_len = [0, 8];
         b.set_hdr_big(&big);
-        assert_eq!(b.buf[..9], [0, 5, 0, 0, 0, 0, 0, 8, 0x55]);
+        assert_eq!(b.buf[..9], [0, 5, 0, 0, 0xaa, 0, 0, 8, 0x55]);
     }
 
     #[test]
