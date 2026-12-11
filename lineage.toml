@@ -23993,11 +23993,11 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::hread4"
 native = ["PciecamHost::hread4"]
-kind = "moved"
+kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::hwrite4"
 native = ["PciecamHost::hwrite4"]
-kind = "moved"
+kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::pciranges"
 native = ["PciecamHost::ranges"]
@@ -24050,7 +24050,7 @@ kind = "renamed"
 lz = "sys/dev/fdt/pciecam.rs::pciecam_attach"
 native = ["pciecam_attach", "pciecam_ranges", "pciecam_map_ecam", "pciecam_extents"]
 kind = "split"
-lines = "L322-L517"
+lines = "L320-L517"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::pciecam_attach_hook"
 native = ["PciecamHost::attach_hook"]
