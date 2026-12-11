@@ -190,12 +190,12 @@ pub(super) fn rasops24_putchar(ri: &RasopsInfo, m: Mode, row: i32, col: i32, uc:
         let line = &mut line[..width * 3];
         for l in 0..height {
             let bits = g.row(l);
-            for (k, p) in line.chunks_exact_mut(3).enumerate() {
-                p.copy_from_slice(if (bits << k) & 0x8000_0000 != 0 {
-                    &on
+            for (k, p) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                *p = if (bits << k) & 0x8000_0000 != 0 {
+                    on
                 } else {
-                    &off
-                });
+                    off
+                };
             }
             let _ = fb.put(rp + l * stride, line);
         }

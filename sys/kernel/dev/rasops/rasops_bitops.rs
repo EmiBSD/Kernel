@@ -88,7 +88,6 @@
 use core::sync::atomic::Ordering::Relaxed;
 
 use hal::dev::fb::{FbRows, FrameBuf};
-use sysdefs::base::errno::Errno;
 
 use crate::dev::rasops::rasops::{Mode, RasopsInfo, clip_copy, clip_erase, row_in, ux};
 use crate::dev::rasops::rasops_masks::{RASOPS_LMASK, RASOPS_RMASK, getbits, pmask, putbits};
@@ -110,16 +109,16 @@ pub(super) fn erasecols<const PIXEL_SHIFT: u32>(
     col: i32,
     num: i32,
     attr: u32,
-) -> Result<(), Errno> {
+) {
     if !row_in(ri, row) {
-        return Ok(());
+        return;
     }
     let cols = i64::from(ri.ri_cols.load(Relaxed));
     let Some((col, num)) = clip_erase(col.into(), num.into(), cols) else {
-        return Ok(());
+        return;
     };
     let (Some(fb), Some(font)) = (ri.fb(), ri.font()) else {
-        return Ok(());
+        return;
     };
     // In bits from here on.
     let cw = i64::from(font.fontwidth()) << PIXEL_SHIFT;
@@ -130,7 +129,7 @@ pub(super) fn erasecols<const PIXEL_SHIFT: u32>(
     let Some(rp) =
         ri.at(i64::from(row) * i64::from(ri.ri_yscale.load(Relaxed)) + ((col >> 3) & !3))
     else {
-        return Ok(());
+        return;
     };
     let c = (col & 31) as u32;
 
@@ -139,7 +138,7 @@ pub(super) fn erasecols<const PIXEL_SHIFT: u32>(
         for l in 0..height {
             rmw(fb, rp + l * stride, keep, clr);
         }
-        return Ok(());
+        return;
     }
     let lmask = RASOPS_RMASK[c as usize];
     let rmask = RASOPS_LMASK[((col + num) & 31) as usize];
@@ -168,7 +167,6 @@ pub(super) fn erasecols<const PIXEL_SHIFT: u32>(
             clr,
         );
     }
-    Ok(())
 }
 
 /// `NAME(do_cursor)`: invert the pixels of the cursor's cell (`ri_crow`, `ri_ccol`), mapped
@@ -225,22 +223,22 @@ pub(super) fn copycols<const PIXEL_SHIFT: u32>(
     src: i32,
     dst: i32,
     num: i32,
-) -> Result<(), Errno> {
+) {
     if src == dst || !row_in(ri, row) {
-        return Ok(());
+        return;
     }
     let cols = i64::from(ri.ri_cols.load(Relaxed));
     let Some((src, dst, num)) = clip_copy(src.into(), dst.into(), num.into(), cols) else {
-        return Ok(());
+        return;
     };
     let (Some(fb), Some(font)) = (ri.fb(), ri.font()) else {
-        return Ok(());
+        return;
     };
     // In bits from here on.
     let cw = i64::from(font.fontwidth()) << PIXEL_SHIFT;
     let (src, dst, num) = (src * cw, dst * cw, num * cw);
     let Some(line) = ri.at(i64::from(row) * i64::from(ri.ri_yscale.load(Relaxed))) else {
-        return Ok(());
+        return;
     };
     let stride = ux(ri.ri_stride.load(Relaxed).into());
     let (first, last) = (dst >> 5, (dst + num - 1) >> 5);
@@ -269,7 +267,6 @@ pub(super) fn copycols<const PIXEL_SHIFT: u32>(
             (first..=last).for_each(word);
         }
     }
-    Ok(())
 }
 /* </CODE> */
 
@@ -292,7 +289,7 @@ mod tests {
         // 1 bpp, 8x16 font; columns 3 and 4 are bits 24..40 of the line: the two-word path.
         let (ri, _) = init(&cfg(1, 640, 480, 0, 0), 50, 160);
         let attr = ri.pack_attr(0, 0, 0).expect("attr");
-        erasecols::<0>(ri, 2, 3, 2, attr).expect("erase");
+        erasecols::<0>(ri, 2, 3, 2, attr);
         let stride = ri.geometry().stride as usize / 4;
         let w = words(ri);
         let word = |w: &[u32], y: usize, i: usize| w[(2 * 16 + y) * stride + i];

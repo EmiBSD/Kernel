@@ -98,15 +98,15 @@ use sysdefs::base::errno::Errno;
 use crate::base::prf::printf;
 use crate::dev::rasops::rasops::{Glyph, Mode, RasopsInfo, ux};
 use crate::dev::wscons::wsemul::WSATTR_UNDERLINE;
+use crate::dev::wsfont::wsfont::WsFont;
 
 /// `rasops4_init`: the font's width checked: 8, 12 or 16 pixels, those the stamp draws.
 pub(super) fn rasops4_init(ri: &RasopsInfo) -> Result<(), Errno> {
-    match ri.font().map(|f| f.fontwidth()) {
-        Some(8 | 12 | 16) => Ok(()),
-        _ => {
-            printf(format_args!("rasops4_init: fontwidth not 8/12/16\n"));
-            Err(Errno::EINVAL)
-        }
+    if let Some(8 | 12 | 16) = ri.font().map(WsFont::fontwidth) {
+        Ok(())
+    } else {
+        printf(format_args!("rasops4_init: fontwidth not 8/12/16\n"));
+        Err(Errno::EINVAL)
     }
 }
 

@@ -81,8 +81,6 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 
-use sysdefs::base::errno::Errno;
-
 use crate::dev::rasops::rasops::{Glyph, Mode, RasopsInfo, ux};
 use crate::dev::rasops::rasops_bitops;
 use crate::dev::rasops::rasops_masks::{RASOPS_LMASK, RASOPS_RMASK, mbe, pmask};
@@ -181,14 +179,8 @@ pub(super) fn rasops1_putchar(ri: &RasopsInfo, m: Mode, row: i32, col: i32, uc: 
 }
 
 /// `rasops1_erasecols`: the bit operations' `erasecols`.
-pub(super) fn rasops1_erasecols(
-    ri: &RasopsInfo,
-    row: i32,
-    col: i32,
-    num: i32,
-    attr: u32,
-) -> Result<(), Errno> {
-    rasops_bitops::erasecols::<0>(ri, row, col, num, attr)
+pub(super) fn rasops1_erasecols(ri: &RasopsInfo, row: i32, col: i32, num: i32, attr: u32) {
+    rasops_bitops::erasecols::<0>(ri, row, col, num, attr);
 }
 
 /// `rasops1_do_cursor`: the bit operations' cursor.
@@ -197,14 +189,8 @@ pub(super) fn rasops1_do_cursor(ri: &RasopsInfo, m: Mode) {
 }
 
 /// `rasops1_copycols`: the bit operations' `copycols`.
-pub(super) fn rasops1_copycols(
-    ri: &RasopsInfo,
-    row: i32,
-    src: i32,
-    dst: i32,
-    num: i32,
-) -> Result<(), Errno> {
-    rasops_bitops::copycols::<0>(ri, row, src, dst, num)
+pub(super) fn rasops1_copycols(ri: &RasopsInfo, row: i32, src: i32, dst: i32, num: i32) {
+    rasops_bitops::copycols::<0>(ri, row, src, dst, num);
 }
 /* </CODE> */
 
@@ -215,8 +201,8 @@ mod tests {
     // whole.
 
     use super::*;
-    use crate::dev::rasops::rasops::RasopsCfg;
     use crate::dev::rasops::rasops::tests::{cfg, init, setup, words};
+    use crate::dev::rasops::rasops::{ColOps, RasopsCfg};
     use crate::dev::wscons::wsemul::WsEmulOps;
     use crate::dev::wsfont::spleen32x64::SPLEEN32X64;
     use crate::dev::wsfont::wsfont::WsFont;
@@ -297,7 +283,7 @@ mod tests {
         let (ri, _) = init(&cfg(1, 1280, 800, 0, 0), 50, 160);
         let font = ri.font().expect("font");
         assert_eq!(font.fontwidth(), 12);
-        assert!(rasops1_init(ri) && ri.mode().bitops);
+        assert!(rasops1_init(ri) && ri.mode().cols == ColOps::Bits);
         ri.putchar(0, 2, u32::from(b'A'), 0x0100_0000)
             .expect("putchar");
         check_cell(ri, font, 0, 2, true, false);

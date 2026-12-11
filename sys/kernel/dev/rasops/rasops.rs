@@ -338,8 +338,18 @@ pub(super) struct Mode {
     wronly_cursor: bool,
     /// The write-only operations.
     wronly_ops: bool,
-    /// `rasops1_erasecols`, `rasops1_copycols` and `rasops1_do_cursor` rather than rasops's.
-    pub(super) bitops: bool,
+    /// Whose column operations and cursor: rasops's or the bit operations'.
+    pub(super) cols: ColOps,
+}
+
+/// The family of a mode's `erasecols`, `copycols` and `do_cursor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ColOps {
+    /// rasops's own, a pixel at least a byte.
+    Pixels,
+    /// `rasops1_erasecols`, `rasops1_copycols` and `rasops1_do_cursor` (`rasops_bitops.h`),
+    /// for the 1-bit depth whose font width is not a multiple of 8.
+    Bits,
 }
 
 impl Mode {
@@ -357,7 +367,11 @@ impl Mode {
             },
             wronly_cursor: bits & MODE_WRONLY_CURSOR != 0,
             wronly_ops: bits & MODE_WRONLY_OPS != 0,
-            bitops: bits & MODE_BITOPS != 0,
+            cols: if bits & MODE_BITOPS != 0 {
+                ColOps::Bits
+            } else {
+                ColOps::Pixels
+            },
         }
     }
 }
@@ -788,7 +802,10 @@ impl RasopsInfo {
     /// The saved `ri_copycols`.
     fn ri_copycols(&self, m: Mode, row: i32, src: i32, dst: i32, num: i32) -> Result<(), Errno> {
         match m.rot {
-            Rot::None if m.bitops => rasops1_copycols(self, row, src, dst, num),
+            Rot::None if m.cols == ColOps::Bits => {
+                rasops1_copycols(self, row, src, dst, num);
+                Ok(())
+            }
             Rot::None => rasops_copycols(self, row, src, dst, num),
             Rot::Cw | Rot::Ccw => {
                 rasops_copycols_rotated(self, m, row, src, dst, num);
@@ -800,7 +817,10 @@ impl RasopsInfo {
     /// The saved `ri_erasecols`.
     fn ri_erasecols(&self, m: Mode, row: i32, col: i32, num: i32, attr: u32) -> Result<(), Errno> {
         match m.rot {
-            Rot::None if m.bitops => rasops1_erasecols(self, row, col, num, attr),
+            Rot::None if m.cols == ColOps::Bits => {
+                rasops1_erasecols(self, row, col, num, attr);
+                Ok(())
+            }
             Rot::None => rasops_erasecols(self, row, col, num, attr),
             Rot::Cw | Rot::Ccw => rasops_erasecols_rotated(self, m, row, col, num, attr),
         }
@@ -840,7 +860,7 @@ impl RasopsInfo {
         if m.wronly_cursor {
             rasops_wronly_do_cursor(self, m, bs, lit)
         } else {
-            if m.bitops {
+            if m.cols == ColOps::Bits {
                 rasops1_do_cursor(self, m);
             } else {
                 rasops_do_cursor(self, m);
