@@ -92,7 +92,10 @@
 //! - The names of the windows (`"%s pciio"`, ...) and the hot-plug interrupt's name are kept
 //!   for good: an extent's name and an interrupt's are `&'static` here (the extent outlives
 //!   the softc while the child bus holds it), so each attach of a bridge keeps at most four
-//!   32-byte names and one 16-byte one; the C frees the extents' names at detach.
+//!   32-byte names and one 16-byte one; the C frees the extents' names at detach. Visible as
+//!   `vmstat -m`'s `devbuf` growing by that much at each hot-unplug and re-plug of a bridge
+//!   (bounded per attach, never per I/O). Owned extent names that go with the extent's last
+//!   handle are N12's (its deferred list); `Extent` is not redesigned here.
 //! - The C's `#if 0` check of the primary bus number against the tag stays out, as there.
 //! - An I/O window's base is masked to its bits 15:12 before it is shifted into the base
 //!   byte of `PPB_REG_IOSTATUS` (resume and `ppb_alloc_resources`); the C shifts it unmasked,
