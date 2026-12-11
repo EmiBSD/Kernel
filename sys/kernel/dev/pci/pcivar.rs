@@ -475,6 +475,40 @@ impl PciArgs {
         }
     }
 
+    /// These arguments with the interrupt pin `pin` written into them (`pa_intrpin` and
+    /// `pa_rawintrpin` `pin`, `pa_intrline` 0), for `pci_intr_map`: a copy, where ppb(4)'s C
+    /// writes the `pa` its parent lent it.
+    #[must_use]
+    pub fn with_pin(&self, pin: PciIntrPin) -> Self {
+        let legacy = OnceStatic::new();
+        if let Some(l) = self.legacy.get() {
+            let _ = legacy.set(l.clone());
+        }
+        Self {
+            dmat: self.dmat,
+            pc: self.pc,
+            flags: self.flags,
+            ioex: self.ioex.clone(),
+            memex: self.memex.clone(),
+            pmemex: self.pmemex.clone(),
+            busex: self.busex.clone(),
+            domain: self.domain,
+            bus: self.bus,
+            device: self.device,
+            function: self.function,
+            tag: self.tag,
+            id: self.id,
+            class: self.class,
+            bridge: self.bridge,
+            intrswiz: self.intrswiz,
+            intrtag: self.intrtag,
+            intrpin: pin,
+            intrline: 0,
+            rawintrpin: pin,
+            legacy,
+        }
+    }
+
     /// The `PciArgs` pci(4) handed as `aux`, `None` for another bus's argument: how a PCI
     /// driver's probe tells its bus.
     pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciArgs> {
@@ -592,9 +626,16 @@ impl FakeFunc {
         self
     }
 
-    /// The BAR (index, high half of a 64-bit one) the word `reg` belongs to.
+    /// The BAR (index, high half of a 64-bit one) the word `reg` belongs to: six in a type 0
+    /// header, two in a bridge's (type 1, whose words 0x18 on are its bus numbers and
+    /// windows), one in a CardBus bridge's.
     fn bar_of(&self, reg: usize) -> Option<(usize, bool)> {
-        if !(4..10).contains(&reg) {
+        let nbars = match (self.regs[3] >> 16) & 0x7f {
+            1 => 2,
+            2 => 1,
+            _ => 6,
+        };
+        if !(4..4 + nbars).contains(&reg) {
             return None;
         }
         let i = reg - 4;
@@ -612,7 +653,8 @@ impl FakeFunc {
 /// layout, reads of an absent function all ones, a BAR's write keeping only the bits its size
 /// leaves writable; `ranges` translate (space, bus base, CPU base, size); the functions in
 /// `skip` are refused by the probe hook; INTx maps the swizzled pin; MSI and MSI-X map when
-/// the bus enabled them; nothing is established (no controller).
+/// the bus enabled them; an interrupt is established on `ic` when a test gave one (none
+/// otherwise), disestablished there too.
 #[cfg(test)]
 pub(crate) struct FakeChipset {
     /// The functions.
@@ -625,6 +667,9 @@ pub(crate) struct FakeChipset {
     pub(crate) skip: std::vec::Vec<(u32, u32, u32)>,
     /// Calls of the attach hook.
     pub(crate) hooks: core::sync::atomic::AtomicUsize,
+    /// The controller interrupts are established on, when a test registered one.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) ic: Option<crate::dev::arm64::intr::IcRef>,
     legacy: OnceStatic<AnyArc>,
 }
 
@@ -638,6 +683,8 @@ impl FakeChipset {
             ranges: std::vec::Vec::new(),
             skip: std::vec::Vec::new(),
             hooks: core::sync::atomic::AtomicUsize::new(0),
+            #[cfg(target_arch = "aarch64")]
+            ic: None,
             legacy: OnceStatic::new(),
         }
     }
@@ -783,16 +830,21 @@ impl PciChipset for FakeChipset {
     #[cfg(target_arch = "aarch64")]
     fn intr_establish(
         &self,
-        _ih: PciIntr,
-        _level: i32,
-        _cpu: Option<usize>,
-        _h: IntrHandler,
-        _name: &'static str,
+        ih: PciIntr,
+        level: i32,
+        cpu: Option<usize>,
+        h: IntrHandler,
+        name: &'static str,
     ) -> Option<PciEstablished> {
-        None
+        self.ic?
+            .establish(&[ih.pin], level, cpu, h, name)
+            .map(|e| PciEstablished::new(e, None))
     }
     #[cfg(target_arch = "aarch64")]
-    fn intr_disestablish(&self, _e: PciEstablished) {}
+    fn intr_disestablish(&self, e: PciEstablished) {
+        let (ih, _) = e.into_parts();
+        ih.controller().ops().disestablish(ih.cookie());
+    }
     fn translate(&self, space: PciSpace, addr: u64, size: u64) -> Result<Paddr, Errno> {
         self.ranges
             .iter()
@@ -911,6 +963,34 @@ mod tests {
         let aux = Aux::Typed(&bus);
         assert!(PciBusArgs::of_aux(&aux).is_some());
         assert!(PciArgs::of_aux(&Aux::Legacy(0)).is_none());
+    }
+
+    // ppb(4)'s `pci_intr_map` arguments: the pin written into a copy, line 0, the rest and
+    // the original as they were.
+    #[test]
+    fn a_copy_with_a_pin_leaves_the_original() {
+        let pc: &'static FakeChipset = FakeChipset::new().leak();
+        let mut bus = fake_bus(pc);
+        bus.bus = 1;
+        bus.intrswiz = 2;
+        let tag = pc.make_tag(1, 0, 0);
+        let mut pa = PciArgs::new(&bus, 0, 0, tag);
+        pa.id = 0x1234_8086;
+        pa.class = 0x0604_0000;
+        pa.intrpin = 1;
+        pa.rawintrpin = 1;
+        pa.intrline = 9;
+        for pin in 1..=4 {
+            let copy = pa.with_pin(pin);
+            assert_eq!(
+                (copy.intrpin, copy.rawintrpin, copy.intrline),
+                (pin, pin, 0)
+            );
+            assert_eq!((copy.id, copy.class, copy.tag), (pa.id, pa.class, tag));
+            assert_eq!((copy.bus, copy.intrswiz, copy.intrtag), (1, 2, tag));
+            assert!(copy.legacy().get().is_none());
+        }
+        assert_eq!((pa.intrpin, pa.rawintrpin, pa.intrline), (1, 1, 9));
     }
 
     // The fake host's translation: inside a window, across its end, the other space.

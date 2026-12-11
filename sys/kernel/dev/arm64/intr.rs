@@ -1034,6 +1034,32 @@ pub fn intr_barrier<G: ProcGlue>(ih: IntrHandle) {
     }
 }
 
+/// [`intr_barrier`]'s first half, for a caller with no glue (a driver's detach,
+/// `DriverOps` not being generic): the CPU the handler of `ih` runs on, as its controller
+/// tells it. Asked while the handler is established: a controller may forget the record at
+/// the disestablish (ampintc's v2m frame frees its slot and then answers nothing, as the C's
+/// `ampintc_intr_barrier_msi` reads the cookie its disestablish cleared), so a caller that
+/// disestablishes first and waits after takes the target here, before.
+pub fn intr_barrier_target(ih: IntrHandle) -> BarrierWait {
+    ih.ic.ops.barrier(ih.ih)
+}
+
+/// [`intr_barrier`]'s second half, for a caller with no glue: waits on the CPU
+/// [`intr_barrier_target`] named, through the scheduler's barrier `sched_init` published
+/// (`crate::sched::SCHED_BARRIER`; docs/SCAFFOLDING.md). Panics when there is a CPU to wait
+/// for and the scheduler was never initialised, which no driver's detach can see.
+pub fn intr_barrier_wait(target: BarrierWait) {
+    let wait = match target {
+        BarrierWait::Nothing => return,
+        BarrierWait::Primary => None,
+        BarrierWait::Cpu(n) => Some(n),
+    };
+    match crate::sched::SCHED_BARRIER.get() {
+        Some(barrier) => barrier(wait),
+        None => kpanic(format_args!("intr_barrier: no scheduler")),
+    }
+}
+
 /// `intr_set_wakeup`.
 pub fn intr_set_wakeup(ih: IntrHandle) {
     ih.ic.ops.set_wakeup(ih.ih);

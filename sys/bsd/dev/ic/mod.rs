@@ -18,6 +18,12 @@
 
 /* <CODE> */
 //! Bus-independent chip drivers: OpenBSD `sys/dev/ic/`.
+//!
+//! The chip drivers only amd64's GENERIC configures and that name the SCSI midlayer
+//! (`siop`, `siop_common`, `siopvar`, `siopvar_common`; N7.4's U106) are built for
+//! `machine_x86` only, as the display chips (`pcdisplay*`, `vga*`) and `pckbc`; `siopreg`
+//! names nothing and stays built. `wdc` stays built: `dev/ata`'s `wd` and `ata` call into it,
+//! and arm64's `conf.rs` names wd(4)'s switch entries.
 
 pub mod ac97;
 pub mod ahci;
@@ -97,11 +103,15 @@ pub mod rtl80x9;
 #[forbid(unsafe_code)]
 pub mod rtl80x9reg;
 pub mod rtl81x9reg;
+#[cfg(machine_x86)]
 pub mod siop;
+#[cfg(machine_x86)]
 pub mod siop_common;
 #[forbid(unsafe_code)]
 pub mod siopreg;
+#[cfg(machine_x86)]
 pub mod siopvar;
+#[cfg(machine_x86)]
 pub mod siopvar_common;
 #[cfg(machine_x86)]
 pub mod vga;
