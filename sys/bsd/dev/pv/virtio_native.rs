@@ -457,6 +457,12 @@ impl LegacyDmaMemory {
         }
     }
 
+    /// The legacy tag this view wraps: what a PCI host's probe hook starts from behind a
+    /// bridge (`pci_native.rs`, `pci_legacy_dmat`).
+    pub fn tag(&self) -> BusDmaTag {
+        self.tag
+    }
+
     /// What [`DmaMemory::alloc`] made, given back in reverse: the map (at its exposed address
     /// `map.0`) unloaded when `map.1` says it is loaded, and destroyed, then
     /// `bus_dmamem_unmap`, then `bus_dmamem_free`. For `free` and for `alloc`'s failures.

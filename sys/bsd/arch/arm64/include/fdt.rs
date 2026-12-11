@@ -106,7 +106,7 @@ use crate::arch::arm64::include::bus::{self, BUS_DMA_COHERENT, BusDmamap, BusSpa
 use crate::dev::ofw::fdt::FdtReg;
 use crate::dev::ofw::ofw_misc::{iommu_device_map, iommu_device_map_pci, iommu_reserve_region_pci};
 use crate::dev::ofw::openfirm::OF_getproplen;
-use crate::dev::pci::pci_native::{PciLegacyTags, pci_legacy_offer};
+use crate::dev::pci::pci_native::{PciLegacyTags, pci_legacy_dmat, pci_legacy_offer};
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{BusAddr, BusDmaTag, BusSize, BusSpaceTag};
 use crate::sys::malloc::M_DEVBUF;
@@ -410,8 +410,9 @@ struct BsdPciOffer;
 
 impl PciOffer for BsdPciOffer {
     /// `pa->pa_dmat = iommu_device_map_pci(sc->sc_node, rid, pa->pa_dmat)`, `pa_dmat` being
-    /// the host node's tag (`faa->fa_dmat`, which the kernel's host keeps in its legacy
-    /// slot); the result is the function's legacy DMA tag, its kernel view `pa.dmat`, and
+    /// the bus's tag: behind a bridge the bridge's function's (`pci_legacy_dmat`), on the
+    /// host's own bus the host node's (`faa->fa_dmat`, which the kernel's host keeps in its
+    /// legacy slot); the result is the function's legacy DMA tag, its kernel view `pa.dmat`, and
     /// the root's bus space its `pa_iot` and `pa_memt`.
     fn device_map(&self, node: i32, rid: u32, pa: &mut PciArgs) {
         let Some(host) = pa
@@ -422,7 +423,9 @@ impl PciOffer for BsdPciOffer {
         else {
             panic(format_args!("pciecam: host {node} without its node's tags"));
         };
-        let dmat = iommu_device_map_pci(node, rid, host.0.dmat);
+        // Behind a ppb(4) the incoming tag is the bridge's (perhaps an SMMU's), not the host's.
+        let up = pci_legacy_dmat(pa).unwrap_or(host.0.dmat);
+        let dmat = iommu_device_map_pci(node, rid, up);
         pci_legacy_offer(
             pa,
             PciLegacyTags {

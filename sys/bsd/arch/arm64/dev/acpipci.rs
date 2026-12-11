@@ -42,16 +42,11 @@
 //! requester ID mapped through the IORT; the IORT also leads a function's DMA to an SMMU
 //! (`acpiiort`).
 //!
-//! Since N7.5d an MCFG window is the kernel's `PciChipset` (`kernel::dev::pci::pcivar`): the
-//! C's `struct machine_pci_chipset` of function pointers and its two cookies become the
-//! trait's methods on the window itself, the kernel's pci(4) attaches on the bridge
-//! (`config_found` of a `PciBusArgs`), and the legacy tags a PCI front still reads are
-//! offered by the probe hook through `bsd`'s PCI edge (`dev/pci/pci_native.rs`).
-//!
 //! Upstream: sys/arch/arm64/dev/acpipci.c @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/dev/acpipci.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The chipset of an MCFG window gets the host bridge through the window's `am_sc` cell
+//! - The chipset of an MCFG window gets the host bridge through the window's `am_sc`
 //!   and `am_host`, which `acpipci_attach` sets (the C writes `pc_intr_v` and the members
 //!   into the chipset at attach time). Before that, and on `acpipci_dummy_chipset` (whose
 //!   interrupt members the C leaves NULL and which `acpipci_attach` leaves alone here), they
@@ -62,16 +57,42 @@
 //!   `acpipci_bs_mmap` overrides) and mapped on acpi0's memory space, which is the C's
 //!   `at_iot`. The MCFG windows are leaked boxes, never freed, as the C's `malloc`s.
 //! - The probe hook offers each function its legacy tags (`pci_legacy_offer`: acpi0's
-//!   memory space for `pa_iot` and `pa_memt`, the SMMU's or acpi0's DMA tag), on every
-//!   path, where the C only writes `pa_dmat` when an SMMU maps the function.
+//!   memory space for `pa_iot` and `pa_memt`, and the SMMU's DMA tag or else the incoming
+//!   one, the bridge's function's behind a ppb(4) and acpi0's on the host's own bus), on
+//!   every path, where the C only writes `pa_dmat` when an SMMU maps the function.
 //! - `acpipci_intr_string` returns its text by value (the C's static buffer).
 //! - The IORT is read in bounds through `acpiiort.rs`'s helpers; a node or mapping past the
 //!   table ends the walk as "not found".
+//!
+//! ## Redesign
+//! N7.5d (the flip of PCI): an MCFG window is the kernel's `PciChipset`
+//! (`kernel::dev::pci::pcivar`), so the kernel's pci(4) attaches on the bridge.
+//! - LZ kept the C's `struct machine_pci_chipset`, a table of function pointers with two
+//!   `void *` cookies (`pc_conf_v`, the window, and `pc_intr_v`, the bridge), and found
+//!   them again with `mcfg_of` and `softc_of`. The table becomes the trait implemented on
+//!   the window itself (`impl PciChipset for AcpipciMcfg`): the free functions keep their
+//!   C names and take `&AcpipciMcfg`, and the bridge is the window's `am_sc`, set once by
+//!   the attach (an `AtomicPtr`, Release after `am_host`).
+//! - LZ's softc kept the bridge's bus spaces and the translation lists (`acpipci_trans`
+//!   linked by `acpipci_trans_push`) behind the overridden `bs_map` and `bs_mmap` of a
+//!   copied bus space tag. The windows are now two `Vec<AcpipciTrans>` of the window's
+//!   `AcpipciHost` (set once), the chipset translates a BAR (`PciChipset::translate`) and
+//!   `bsd`'s PCI edge maps the CPU address on acpi0's memory space: no copied tag.
+//! - The interrupt cookie `AcpipciIntrHandle` goes: an INTx is established on the CPU the
+//!   kernel names through `acpi_intr_establish_cpu`, an MSI through the controller's
+//!   `establish_msi` and the doorbell's map, and the kernel's `PciEstablished` owns both.
+//! - The probe hook offers each function its legacy tags (`pci_legacy_offer`), starting
+//!   from the incoming tag (`pci_legacy_dmat`) as the C's `pa->pa_dmat` does.
+//! - `acpipci_dummy_conf_write` is the window's early return when it has no mapping.
+//! - Left for N7.11b (`lineage.toml`, `unsafe_left`): the window list (`am_list`, and with
+//!   it `unsafe impl Sync`), `am_sc`'s and `sc_acpi`'s pointers, the softc's zero-bits
+//!   `Softc` impl and its name buffers, the attach's `aux` and softc casts, and the window's
+//!   `bus_space_map`; they go with the IORT registry and the ACPI device move.
 
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -113,7 +134,7 @@ use crate::dev::acpi::dsdt::{
     LR_TYPE_IO, LR_TYPE_MEMORY, LR_WORD, SR_IRQ, aml_crstype, aml_evalinteger, aml_evalname,
     aml_getname, aml_parse_resource, aml_searchrel, cstr,
 };
-use crate::dev::pci::pci_native::{PciIntrStr, PciLegacyTags, pci_legacy_offer};
+use crate::dev::pci::pci_native::{PciIntrStr, PciLegacyTags, pci_legacy_dmat, pci_legacy_offer};
 use crate::dev::pci::pcidevs::{PCI_PRODUCT_QUALCOMM_SC8280XP_PCIE, PCI_VENDOR_QUALCOMM};
 use crate::dev::pci::pcireg::{PCI_ID_REG, PCIE_CONFIG_SPACE_SIZE, pci_product, pci_vendor};
 use crate::dev::pci::pcivar::Pcireg;
@@ -145,8 +166,8 @@ pub struct AcpipciMcfg {
     /// configuration space reads all ones.
     pub am_window: Option<(BusSpaceTag, BusSpaceHandle)>,
     /// The host bridge that attached on this window (the C's `pc_intr_v`), set once by
-    /// `acpipci_attach`.
-    pub am_sc: Cell<*const AcpipciSoftc>,
+    /// `acpipci_attach` (a Release store after `am_host`; read with Acquire).
+    pub am_sc: AtomicPtr<AcpipciSoftc>,
     /// The bridge's windows and tags, set once by `acpipci_attach` with `am_sc`.
     pub am_host: OnceStatic<AcpipciHost>,
     /// Scaffolding (docs/SCAFFOLDING.md): the chipset's legacy slot, unused (the probe hook
@@ -154,11 +175,15 @@ pub struct AcpipciMcfg {
     am_legacy: OnceStatic<AnyArc>,
 }
 
-// SAFETY: `Sync` is what a `&'static dyn PciChipset` and the `static` dummy need. The
-// members that are not `Sync` by themselves are `am_list`, written only by `pci_mcfg_init`
-// before the window is reachable (it is linked last, during acpi0's attach under the kernel
-// lock), and `am_sc`, written once by `acpipci_attach` (autoconfiguration, kernel lock)
-// before the bridge's bus exists; afterwards both are only read. The rest is `Sync`.
+// SAFETY: `Sync` is what a `&'static dyn PciChipset` and the `static` dummy need. The one
+// member that is not `Sync` by itself is `am_list`, the `SlistEntry` link of
+// `ACPIPCI_MCFGS`: its `Cell` is written only by `pci_mcfg_init`'s `insert_head`, while the
+// window is new and reachable from no other CPU (it is linked during acpi0's attach, under
+// the kernel lock, before any bus of the segment exists, and a window is never unlinked),
+// and afterwards only read, by `acpipci_lookup_segment`'s walk. No `&AcpipciMcfg` shared
+// with another thread can therefore observe a write to it. Every other member is `Sync`
+// (`am_sc` an `AtomicPtr`, `am_host` and `am_legacy` `OnceStatic`s, the rest plain data).
+// N7.11b replaces the list with a set-once `Mutexed<Vec<..>>` and drops this impl.
 unsafe impl Sync for AcpipciMcfg {}
 
 crate::queue_adapter!(
@@ -277,7 +302,7 @@ pub static ACPIPCI_DUMMY_CHIPSET: AcpipciMcfg = AcpipciMcfg {
     am_min_bus: 0,
     am_max_bus: 0,
     am_window: None,
-    am_sc: Cell::new(ptr::null()),
+    am_sc: AtomicPtr::new(ptr::null_mut()),
     am_host: OnceStatic::new(),
     am_legacy: OnceStatic::new(),
 };
@@ -285,9 +310,10 @@ pub static ACPIPCI_DUMMY_CHIPSET: AcpipciMcfg = AcpipciMcfg {
 impl AcpipciMcfg {
     /// The host bridge that attached on the window (the C's `pc_intr_v`), once attached.
     fn softc(&self) -> Option<&'static AcpipciSoftc> {
-        // SAFETY: `am_sc` is null or the softc of the bridge that attached on the window,
-        // never freed (no detach).
-        unsafe { self.am_sc.get().as_ref() }
+        // SAFETY: `am_sc` is null or the softc of the bridge that attached on the window
+        // (`acpipci_attach`'s Release store, which this Acquire load pairs with), a softc
+        // never freed (acpipci has no detach) and only read through `&`.
+        unsafe { self.am_sc.load(Ordering::Acquire).as_ref() }
     }
 }
 
@@ -387,7 +413,7 @@ pub fn acpipci_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_void)
 
     let am = acpipci_lookup_segment(sc.sc_seg.get() as i32, sc.sc_bus.get());
     if am.am_window.is_some() {
-        kassert!(am.am_sc.get().is_null());
+        kassert!(am.am_sc.load(Ordering::Relaxed).is_null());
         // pc_probe_device_hook, pc_intr_v and the interrupt members: see the deviations.
         let _ = am.am_host.set(AcpipciHost {
             io_trans: crs.io_trans,
@@ -395,7 +421,8 @@ pub fn acpipci_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_void)
             iot,
             dmat,
         });
-        am.am_sc.set(ptr::from_ref(sc));
+        am.am_sc
+            .store(ptr::from_ref(sc).cast_mut(), Ordering::Release);
     }
 
     let mut pba = PciBusArgs {
@@ -563,7 +590,9 @@ pub fn acpipci_probe_device_hook(am: &AcpipciMcfg, pa: &mut PciArgs) -> bool {
     let Some(host) = am.am_host.get() else {
         return false;
     };
-    let dmat = acpipci_iort_dmat(am, host, pa).unwrap_or(host.dmat);
+    // The C's incoming `pa->pa_dmat`: behind a ppb(4) the bridge's (perhaps an SMMU's).
+    let up = pci_legacy_dmat(pa).unwrap_or(host.dmat);
+    let dmat = acpipci_iort_dmat(am, host, pa, up).unwrap_or(up);
     pci_legacy_offer(
         pa,
         PciLegacyTags {
@@ -577,10 +606,16 @@ pub fn acpipci_probe_device_hook(am: &AcpipciMcfg, pa: &mut PciArgs) -> bool {
     false
 }
 
-/// The C's probe hook proper: the SMMU's tag of the function `pa` describes, its windows
-/// reserved in that SMMU; `None` when no SMMU maps it (no IORT, no root complex for the
-/// segment, no mapping of its requester ID, or an output that is no SMMU).
-fn acpipci_iort_dmat(am: &AcpipciMcfg, host: &AcpipciHost, pa: &PciArgs) -> Option<BusDmaTag> {
+/// The C's probe hook proper: the SMMU's tag of the function `pa` describes, mapped from
+/// `up` (the incoming `pa_dmat`), its windows reserved in that SMMU; `None` when no SMMU
+/// maps it (no IORT, no root complex for the segment, no mapping of its requester ID, or an
+/// output that is no SMMU), where `pa_dmat` stays `up`.
+fn acpipci_iort_dmat(
+    am: &AcpipciMcfg,
+    host: &AcpipciHost,
+    pa: &PciArgs,
+    up: BusDmaTag,
+) -> Option<BusDmaTag> {
     let mut rid = u32::from(pci_requester_id(pa.pc, pa.tag));
 
     // Look for IORT table.
@@ -631,7 +666,7 @@ fn acpipci_iort_dmat(am: &AcpipciMcfg, host: &AcpipciHost, pa: &PciArgs) -> Opti
         return None;
     }
     let np = iort_node_ptr(iort, offset);
-    let dmat = acpiiort_smmu_map(np, rid, Some(host.dmat)).unwrap_or(host.dmat);
+    let dmat = acpiiort_smmu_map(np, rid, Some(up)).unwrap_or(up);
     for t in host
         .io_trans
         .iter()
@@ -926,7 +961,7 @@ pub fn pci_mcfg_init(iot: BusSpaceTag, addr: BusAddr, segment: i32, min_bus: i32
         am_min_bus: min_bus as u8,
         am_max_bus: max_bus as u8,
         am_window: Some((iot, ioh)),
-        am_sc: Cell::new(ptr::null()),
+        am_sc: AtomicPtr::new(ptr::null_mut()),
         am_host: OnceStatic::new(),
         am_legacy: OnceStatic::new(),
     }));

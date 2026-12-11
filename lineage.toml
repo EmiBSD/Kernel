@@ -2007,9 +2007,78 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/arch/arm64/dev/acpipci.rs"
 lz = ["sys/arch/arm64/dev/acpipci.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/intr.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/pci/pcivar.rs"]
-notes = "N7.5d (U88): an MCFG window is the kernel's PciChipset (impl PciChipset for AcpipciMcfg, the C's table of functions and its two cookies; acpipci_dummy_chipset a static window without one), the C's functions kept under their names with the window for the cookie; the bridge's windows (AcpipciHost: the translation lists in _CRS order, walked last first, acpi0's memory space and DMA tag) kept by the window for translate (acpipci_bs_map/acpipci_bs_mmap's lookup) and the probe hook, which offers each function its legacy tags (pci_legacy_offer); the bus is the kernel's pci(4) (config_found_typed of a PciBusArgs, the kernel's extents); MSI through IcReg::establish_msi and the kernel's DmaMap::load_raw doorbell, INTx through acpi_intr_establish_cpu, the cookie a PciEstablished; AcpipciIntrHandle, the bus spaces and the softc's extents and lists gone; N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
+status = "redesigned"
+unsafe_left = [
+    { item = "impl Sync for AcpipciMcfg", paid_by = "N7" },
+    { item = "AcpipciSoftc::acpi", paid_by = "N7" },
+    { item = "AcpipciSoftc::exname", paid_by = "N7" },
+    { item = "impl Softc for AcpipciSoftc", paid_by = "N7" },
+    { item = "impl Sync for AcpipciMcfgs", paid_by = "N7" },
+    { item = "AcpipciMcfg::softc", paid_by = "N7" },
+    { item = "acpipci_match", paid_by = "N7" },
+    { item = "acpipci_attach", paid_by = "N7" },
+    { item = "pci_mcfg_init", paid_by = "N7" },
+]
+notes = "unsafe_left is N7.11b's (the IORT registry and the ACPI device move; ROADMAP has no N7.11b row, so paid_by names N7): the window list and its Sync impls, am_sc's and sc_acpi's pointers, the zero-bits Softc and its name buffers, the attach's aux and softc casts, the window's bus_space_map. N7.5d (U88): an MCFG window is the kernel's PciChipset (impl PciChipset for AcpipciMcfg, the C's table of functions and its two cookies; acpipci_dummy_chipset a static window without one), the C's functions kept under their names with the window for the cookie; the bridge's windows (AcpipciHost: the translation lists in _CRS order, walked last first, acpi0's memory space and DMA tag) kept by the window for translate (acpipci_bs_map/acpipci_bs_mmap's lookup) and the probe hook, which offers each function its legacy tags (pci_legacy_offer); the bus is the kernel's pci(4) (config_found_typed of a PciBusArgs, the kernel's extents); MSI through IcReg::establish_msi and the kernel's DmaMap::load_raw doorbell, INTx through acpi_intr_establish_cpu, the cookie a PciEstablished; AcpipciIntrHandle, the bus spaces and the softc's extents and lists gone; N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::bus_iot"
+native = []
+kind = "dropped"
+reason = "the copied I/O bus space whose bs_map translated through the bridge's windows: the chipset translates a BAR (AcpipciMcfg::translate) and bsd's PCI edge maps the CPU address on acpi0's memory space (AcpipciHost::iot), so no copy is made"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::bus_memt"
+native = []
+kind = "dropped"
+reason = "the copied memory bus space, as bus_iot: AcpipciMcfg::translate and the edge's mapping on AcpipciHost::iot replace it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciIntrHandle"
+native = []
+kind = "dropped"
+reason = "the interrupt cookie: an INTx's handle (acpi_intr_establish_cpu) or an MSI's (IcReg::establish_msi) is owned by the kernel's PciEstablished, which AcpipciMcfg::intr_disestablish takes back"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::mcfg_of"
+native = []
+kind = "dropped"
+reason = "the void * cookie's cast to the window: the chipset is the window itself (&self of impl PciChipset for AcpipciMcfg)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::softc_of"
+native = ["AcpipciMcfg::softc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_trans_push"
+native = ["acpipci_parse_resources"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_attach_hook"
+native = ["AcpipciMcfg::attach_hook"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_conf_size"
+native = ["AcpipciMcfg::conf_size"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_bs_map"
+native = ["AcpipciMcfg::translate", "acpipci_trans_find"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_bs_mmap"
+native = ["AcpipciMcfg::translate", "acpipci_trans_find"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_dummy_conf_write"
+native = ["acpipci_conf_write"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/dev/smmu.rs"

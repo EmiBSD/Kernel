@@ -310,6 +310,19 @@ pub fn pci_legacy_offer(pa: &mut PciArgs, tags: PciLegacyTags, dmat_key: usize) 
     let _ = pa.legacy().set(MArc::erase(a));
 }
 
+/// The C's incoming `pa->pa_dmat` of a host's probe hook: the legacy tag whose kernel view
+/// is `pa.dmat` (a bridge's function's tag, which the kernel's ppb(4) passes to its bus),
+/// found by the view's identity among the offered ones; `None` for a view no offer made
+/// (the host's own bus), where the hook starts from the host's tag.
+pub fn pci_legacy_dmat(pa: &PciArgs) -> Option<BusDmaTag> {
+    let d = pa.dmat?;
+    DMA_REFS
+        .lock()
+        .iter()
+        .find(|&&(_, m)| ptr::addr_eq(ptr::from_ref(m), ptr::from_ref(d)))
+        .map(|&(_, m)| m.tag())
+}
+
 /// The legacy tags a host's probe hook set on `pa`; `panic(9)` for a function no hook
 /// offered (a host without a legacy half cannot have legacy children).
 fn legacy_tags(pa: &PciArgs) -> &PciLegacyTags {
@@ -897,6 +910,33 @@ pub(crate) mod tests {
 
         // Another type is not the presenter's.
         assert!(!present(&5u32, &mut |_| {}));
+        pci_native_test_reset();
+    }
+
+    #[test]
+    fn a_hook_behind_a_bridge_starts_from_the_bridges_tag() {
+        let _g = setup_real_memory();
+        pci_native_test_reset();
+        let pc = TestChipset::with(3, 0, 0x1000_1af4, 0x1000, 0x1000_0000);
+        // On the host's own bus the incoming view is none: the hook starts from the host's.
+        let bus = bus_args(pc);
+        let root = PciArgs::new(&bus, 3, 0, pc.make_tag(0, 3, 0));
+        assert!(pci_legacy_dmat(&root).is_none());
+
+        // A bridge's function offered its tag; ppb(4) passes its view to the bus behind it,
+        // whose functions' hooks find the bridge's legacy tag again.
+        let bridge = offered(pc);
+        let mut behind = bus_args(pc);
+        behind.bus = 1;
+        behind.dmat = bridge.dmat;
+        let pa = PciArgs::new(&behind, 0, 0, pc.make_tag(1, 0, 0));
+        assert_eq!(pci_legacy_dmat(&pa), Some(Default::default()));
+
+        // A view no offer made (a kernel tag) is not the edge's: the host's again.
+        let other: DmaRef = Box::leak(Box::new(LegacyDmaMemory::new(Default::default())));
+        behind.dmat = Some(other);
+        let pa = PciArgs::new(&behind, 0, 0, pc.make_tag(1, 0, 0));
+        assert!(pci_legacy_dmat(&pa).is_none());
         pci_native_test_reset();
     }
 
