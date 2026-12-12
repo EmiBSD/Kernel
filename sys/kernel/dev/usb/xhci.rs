@@ -56,11 +56,12 @@
 //! only registers and atomics and schedules the soft interrupt.
 //!
 //! ## Deviations
-//! - `xhci_detach` waits for the abort tasks of the transfers the controller still holds
-//!   (`usb_rem_wait_task`, after `config_detach_children`) before it aborts the command ring
-//!   and frees the rings: the C goes straight to `xhci_command_abort`, so a timeout's
-//!   `xhci_timeout_task` queued or running then can reach the freed rings
-//!   (`docs/OPENBSD_BUGS.md` row 137, fixed).
+//! - `xhci_detach` gathers the transfers the controller holds before
+//!   `config_detach_children` (whose pipe closes abort them and forget their TDs) and waits
+//!   for their abort tasks (`usb_rem_wait_task`) after it, before it aborts the command ring
+//!   and frees the rings: the C goes straight to `xhci_command_abort`, and its closes only
+//!   `usb_rem_task`, so a timeout's `xhci_timeout_task` queued or running then can reach the
+//!   freed rings (`docs/OPENBSD_BUGS.md` row 137, fixed).
 //! - `XHCI_DEBUG` is not in GENERIC: the `DPRINTF`s, `xhci_dump_trb`, `xhci_cmd_noop` and the
 //!   debug blocks of `xhci_init`, `xhci_config` and `xhci_setaddr` are absent, as in a kernel
 //!   built without it.
@@ -592,6 +593,10 @@ pub fn xhci_config(sc: &Xhci) {
 /// `xhci_detach(self, flags)`: the children detached, the controller stopped and its
 /// registers cleared, its DMA memory freed.
 pub fn xhci_detach(sc: &Xhci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
+    // Gathered before the children go: their pipes' closes abort what is in flight and
+    // forget its TDs, but only take a queued abort task off its queue, never wait for one
+    // already running (row 137).
+    let held = xhci_abort_tasks(sc);
     if let Err(rv) = config_detach_children(dev, flags) {
         printf(format_args!(
             "{}: error while detaching {}\n",
@@ -601,7 +606,7 @@ pub fn xhci_detach(sc: &Xhci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
         return Err(rv);
     }
 
-    xhci_wait_abort_tasks(sc);
+    xhci_wait_abort_tasks(held);
 
     // Since the hardware might already be gone, ignore the errors.
     xhci_command_abort(sc);
@@ -623,14 +628,13 @@ pub fn xhci_detach(sc: &Xhci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The abort tasks of the transfers the controller still holds (one per TD in flight on a
-/// pipe's ring, and the one an abort command stops) taken off their queue and waited for, so
-/// none runs on the controller once `xhci_detach` frees its rings; the C waits for none
-/// (`docs/OPENBSD_BUGS.md` row 137). Each transfer is waited for once: the TDs' queue names
-/// each TD by its last TRB, which alone holds the transfer, and the aborted transfer is left
-/// out of it when it is one of them. The handles are gathered under the state's lock and
-/// waited for after it, which no task needs to finish.
-fn xhci_wait_abort_tasks(sc: &Xhci) {
+/// The transfers the controller holds (one per TD in flight on a pipe's ring, and the one an
+/// abort command stops), whose abort tasks `xhci_detach` waits for: their counted handles,
+/// gathered under the state's lock before the children's pipes close (which empties the
+/// TDs' queues), so each task can still be named once the rings' TDs are gone. Each
+/// transfer once: the TDs' queue names each TD by its last TRB, which alone holds the
+/// transfer, and the aborted transfer is left out of it when it is one of them.
+fn xhci_abort_tasks(sc: &Xhci) -> Vec<XferRef> {
     let mut held: Vec<XferRef> = Vec::new();
     {
         let mut st = sc.st.lock();
@@ -659,7 +663,16 @@ fn xhci_wait_abort_tasks(sc: &Xhci) {
             }
         }
     }
-    for x in &held {
+    held
+}
+
+/// The abort tasks of `held` ([`xhci_abort_tasks`]) taken off their queue and waited for,
+/// after the children detached and before the command ring is aborted and the rings freed,
+/// so no `xhci_timeout_task` runs on the controller once they are gone; the C waits for none
+/// (`docs/OPENBSD_BUGS.md` row 137). No lock is held: a running task may need the state's.
+fn xhci_wait_abort_tasks(held: Vec<XferRef>) {
+    // Each handle dropped after its wait: the last one may free the transfer.
+    for x in held {
         usb_rem_wait_task(&x.abort_task);
     }
 }
@@ -3656,7 +3669,9 @@ mod tests {
     use super::*;
     use crate::dev::bus_dma::DmaTag;
     use crate::dev::usb::usbdi::fake_hc::{self, Attached, FakeHc};
-    use crate::dev::usb::usbdi::{usbd_alloc_xfer, usbd_open_pipe, usbd_setup_xfer};
+    use crate::dev::usb::usbdi::{
+        USB_TASK_STATE_ONQ, usbd_alloc_xfer, usbd_open_pipe, usbd_setup_xfer,
+    };
     use crate::dev::usb::xhcireg::XHCI_HCSPARAMS1;
     use crate::dev::usb::xhcivar::XhciRegs;
     use crate::testutil;
@@ -4140,6 +4155,42 @@ mod tests {
             assert_eq!((xp.tds.len(), xp.free_trbs), (0, XFER_RING_TRBS));
             assert!(xp.trbs[1].xfer.is_none());
         });
+    }
+
+    #[test]
+    fn detach_waits_for_the_abort_tasks_of_what_was_in_flight() {
+        // Row 137, and the order of `xhci_detach`: the transfers in flight are gathered
+        // before the children's pipe closes forget their TDs, each once (the aborted one
+        // is also a TD here), and their abort tasks are taken off the queue after.
+        let fx = fixture(2);
+        let (p, pm) = bulk(&fx);
+        let a = xfer(&fx, &p, 100);
+        let b = xfer(&fx, &p, 100);
+        for x in [&a, &b] {
+            assert_eq!(
+                xhci_device_generic_start(fx.sc, &pm, &p, x),
+                USBD_IN_PROGRESS
+            );
+        }
+        with_xp(&fx, |xp| xp.aborted_xfer = Some(a.clone()));
+        // `b` timed out: its abort task is queued.
+        xhci_timeout(&PoolArc::erase(b.clone()));
+        assert_ne!(b.abort_task.state.get() & USB_TASK_STATE_ONQ, 0);
+
+        let held = xhci_abort_tasks(fx.sc);
+        assert_eq!(held.len(), 2);
+        assert!(XferRef::ptr_eq(&held[0], &b) && XferRef::ptr_eq(&held[1], &a));
+
+        // The children's closes: the TDs forgotten, the abort over. Gathered now, nothing
+        // would be left to wait for.
+        pm.done(&p, &a);
+        pm.done(&p, &b);
+        with_xp(&fx, |xp| drop(xp.aborted_xfer.take()));
+        assert!(xhci_abort_tasks(fx.sc).is_empty());
+
+        xhci_wait_abort_tasks(held);
+        assert_eq!(b.abort_task.state.get() & USB_TASK_STATE_ONQ, 0);
+        b.abort_task.clear();
     }
 
     fn reply(fx: &Fx, req: (u8, u8, u16, u16), len: usize) -> Result<Vec<u8>, UsbdStatus> {
