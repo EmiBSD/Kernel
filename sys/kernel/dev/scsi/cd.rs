@@ -123,9 +123,6 @@
 //! - `SCSIDEBUG` is not configured: the `SC_DEBUG` sites are comments. `cd_eject` is the C's
 //!   `__macppc__` code: written, called by nothing on arm64. The C at the pin has no
 //!   `cd_powerhook`. `cddump` is `ENXIO`, `cdsize` -1, as in the C.
-//! - `scsi_do_ioctl` (the raw partition's SCSI ioctls) is N7.4a2's: until that part merges,
-//!   cd's default arm answers `ENOTTY` through a local stand-in, which the merge deletes;
-//!   nothing calls the kernel's cd before the flip.
 //!
 //! ## Redesign
 //! - N7.4d: `cd.h`'s part of LZ's `cd.rs` (which ports `cd.c` and `cd.h` together) is written
@@ -236,6 +233,7 @@ use crate::dev::scsi::scsi_disk::{
     READ_10, READ_12, READ_COMMAND, SSS_LOEJ, SSS_START, SSS_STOP, ScsiRw, ScsiRw10, ScsiRw12,
     WRITE_10, WRITE_12, WRITE_COMMAND,
 };
+use crate::dev::scsi::scsi_ioctl::scsi_do_ioctl;
 use crate::dev::scsi::scsiconf::{
     _2btol, _4btol, _8btol, _lto2b, _lto3b, _lto4b, ADEV_LITTLETOC, ADEV_NOCAPACITY, Done, LinkRef,
     SCSI_AUTOCONF, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_IGNORE_ILLEGAL_REQUEST,
@@ -2075,16 +2073,6 @@ fn cdioctl_sc<G: ProcGlue>(
             scsi_do_ioctl(link, cmd, addr, flag)
         }
     }
-}
-
-/// `scsi_do_ioctl(link, cmd, addr, flag)` (`scsi_ioctl.c`): N7.4a2 writes it into the kernel
-/// beside this part; until the two merge, cd's raw-partition commands it would take
-/// (`SCIOCIDENTIFY`, `SCIOCCOMMAND`, `SCIOCDEBUG`, the adapter's own) answer `ENOTTY`, the
-/// C's answer for an adapter without an ioctl, which denies and never lets a command
-/// through. No caller reaches it before the SCSI flip (N7.4f), which merges N7.4a2 first:
-/// the merge deletes this function and imports N7.4a2's (the module's deviations).
-fn scsi_do_ioctl(_link: &LinkRef, _cmd: u64, _addr: &mut [u8], _flag: i32) -> Result<(), Errno> {
-    Err(Errno::ENOTTY)
 }
 
 /// `cdgetdisklabel`: loads the label information on the named device. Actually fabricates a
