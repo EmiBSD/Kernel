@@ -5425,6 +5425,40 @@ native = ["usb_free_device"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/usb/ohcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ohcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.o: <dev/usb/ohcireg.h> in the kernel: offsets usize (LZ's BusSize), the four DMA structures AbiPod (sysdefs::abi_pod!) read and written by value through each descriptor's DmaFrag (LZ: Cell members and four volatile accessors with unsafe); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_get"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftEd::get", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftTd::get", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::get"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_set"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftEd::set", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftTd::set", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::set"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_get16"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::offset"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_set16"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::set_offset"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ohcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ohcivar.rs"]
+status = "redesigned"
+notes = "N7.10a.o: <dev/usb/ohcivar.h> in the kernel: the core (Ohci, an MArc the front-end keeps) with the registers behind two private functions and the schedule (OhciState: the descriptor records in arenas by typed id, each owning its hardware descriptor as a DmaFrag, the hashes, the done lists, the per-pipe state in the pipe's ED record) in one Mutexed at IPL_USB, which the hard interrupt shares; 0 unsafe"
+
+[[module]]
 rust = "sys/kernel/dev/usb/xhcireg.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/xhcireg.rs"]
