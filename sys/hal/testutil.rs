@@ -99,6 +99,8 @@ static CONS_IN: Mutex<std::collections::VecDeque<u8>> =
 static QUEUES: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
 /// Each pool's high-water mark and whether its cache was made, by the pool's name.
 static POOL_KNOBS: Mutex<BTreeMap<&'static str, (u32, bool)>> = Mutex::new(BTreeMap::new());
+/// Each pool's last low-water mark and prime count, by the pool's name (`set_lowat`, `prime`).
+static POOL_LOWAT: Mutex<BTreeMap<&'static str, (u32, u32)>> = Mutex::new(BTreeMap::new());
 /// The memory frames [`set_idle`] made not busy.
 static IDLE_FRAMES: Mutex<std::collections::BTreeSet<usize>> =
     Mutex::new(std::collections::BTreeSet::new());
@@ -348,6 +350,17 @@ impl RawPool for TestPool {
         lock(&POOL_KNOBS).entry(self.wchan).or_insert((0, false)).0 = n;
     }
 
+    /// The double keeps no pages: it records the mark for [`pool_lowat`].
+    fn set_lowat(&self, n: u32) {
+        lock(&POOL_LOWAT).entry(self.wchan).or_insert((0, 0)).0 = n;
+    }
+
+    /// The double allocates nothing: it records the last count for [`pool_lowat`].
+    fn prime(&self, n: u32) -> Result<(), Errno> {
+        lock(&POOL_LOWAT).entry(self.wchan).or_insert((0, 0)).1 = n;
+        Ok(())
+    }
+
     /// The C's check against the items out; [`RawPool::get`] keeps the limit.
     fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
         if u64::from(n) < self.nout.load(Ordering::Relaxed) {
@@ -544,6 +557,12 @@ pub(crate) fn spl_level() -> i32 {
 /// `cache_init` was asked for; `None` for a pool the double never made.
 pub(crate) fn pool_knobs(wchan: &str) -> Option<(u32, bool)> {
     lock(&POOL_KNOBS).get(wchan).copied()
+}
+
+/// The last `set_lowat` mark and `prime` count the pool named `wchan` got; `None` for a pool
+/// neither was called on.
+pub(crate) fn pool_lowat(wchan: &str) -> Option<(u32, u32)> {
+    lock(&POOL_LOWAT).get(wchan).copied()
 }
 
 /// `n` frames of host memory of this test's own, physically contiguous and page-aligned (a
