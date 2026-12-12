@@ -169,10 +169,10 @@
 //!     (the core sets a pipe's methods once).
 //!   - `ehci_softintr`'s walk of `sc_intrhead` calls `usb_transfer_complete` with the state's
 //!     lock let go: it gathers up to [`BATCH`] finished transfers, taken off the list under
-//!     the lock, completes them with nothing held, and walks again from the head (a record
-//!     may have left the list meanwhile, so its successor is not trusted): the C walks once,
-//!     O(n); this walk is O(n) per batch, O(n²/8) when every transfer finishes at once
-//!     (`docs/ROADMAP.md`, N12 row: a cursor of the list would keep one walk).
+//!     the lock, completes them with nothing held, and goes on from the record after the
+//!     batch, named by id and insertion number ([`EhciState::intr_cursor`]): one walk, O(n),
+//!     as the C's. Only when that record left the list while the lock was let go (an abort
+//!     or a `done` of it) does the walk start again from the head.
 //!   - The root hub's replies are built in a 256-byte buffer by [`ehci_root_ctrl_reply`] (the
 //!     C writes into the transfer's buffer), then copied into it (xhci's shape).
 //!   - The timeouts' and the abort task's argument is the transfer's counted handle
@@ -1008,9 +1008,10 @@ fn ehci_softintr(sc: &'static Ehci) {
     // transfers. :-(
     let mut fins: [Option<Fin>; BATCH] = [const { None }; BATCH];
     let mut st = sc.st.lock();
+    let mut start = st.intr_first;
     loop {
         let mut n = 0;
-        let mut cur = st.intr_first;
+        let mut cur = start;
         while let Some(ex) = cur {
             if n == BATCH {
                 break;
@@ -1025,12 +1026,21 @@ fn ehci_softintr(sc: &'static Ehci) {
         if n == 0 {
             break;
         }
+        // Where the walk goes on: the record after the batch, unchecked, by id and number.
+        let resume = cur.and_then(|ex| st.intr_cursor(ex));
         drop(st);
         ehci_finish(&mut fins[..n]);
         st = sc.st.lock();
-        if cur.is_none() {
+        let Some(c) = resume else {
             break;
-        }
+        };
+        // A record that left the list while the lock was let go (an abort, a done) restarts
+        // the walk from the head, as a walk that cannot trust its successor must.
+        start = if st.intr_cursor_valid(c) {
+            Some(c.0)
+        } else {
+            st.intr_first
+        };
     }
 
     // Schedule a callout to catch any dropped transactions.
@@ -2669,6 +2679,7 @@ fn ehci_ex_add(st: &mut EhciState, pid: PipeId, xfer: &XferRef) -> Result<ExId, 
             linked: false,
             iprev: None,
             inext: None,
+            iseq: 0,
         })
         .map_err(|_| USBD_NOMEM)?;
     if let Some(ps) = st.pipes.get_mut(pid.0) {
@@ -4682,6 +4693,88 @@ mod tests {
         drop(st);
         // The doorbell is not held after a failed poll.
         assert!(fx.sc.doorbell_lock.try_write().is_some());
+    }
+
+    /// Every qTD of `ex`'s chain made inactive: the controller finished it.
+    fn finish_qtds(st: &mut EhciState, ex: ExId) {
+        let Td::Qtd(first, _) = st.exs.get(ex.0).unwrap().td else {
+            panic!("no qTDs");
+        };
+        let mut cur = Some(first);
+        while let Some(q) = cur {
+            let s = st.qtd(q).word(QTD_STATUS) & !EHCI_QTD_ACTIVE;
+            st.qtd_mut(q).set_word(QTD_STATUS, s);
+            cur = st.qtd(q).nextqtd;
+        }
+    }
+
+    #[test]
+    fn the_soft_interrupt_finishes_more_than_a_batch_in_one_walk() {
+        // More finished transfers than a batch, with an unfinished one between: all of the
+        // finished ones are found in the one call (the cursor carries the walk across the
+        // batches), the unfinished one stays on the list. Started directly, not through the
+        // core's queue, so the core's completion only prints its "not on queue" line.
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        let xs: Vec<XferRef> = (0..2 * BATCH + 3)
+            .map(|_| {
+                let a = xfer(&fx, &p, 0);
+                assert_eq!(ehci_device_data_start(fx.sc, pid, &p, &a), USBD_IN_PROGRESS);
+                a
+            })
+            .collect();
+        let open = BATCH + 1;
+        {
+            let mut st = fx.sc.st.lock();
+            for (i, a) in xs.iter().enumerate() {
+                if i != open {
+                    let ex = st.ex_of(pid, a).unwrap();
+                    finish_qtds(&mut st, ex);
+                }
+            }
+        }
+        ehci_softintr(fx.sc);
+        for (i, a) in xs.iter().enumerate() {
+            let want = if i == open {
+                USBD_IN_PROGRESS
+            } else {
+                USBD_NORMAL_COMPLETION
+            };
+            assert_eq!(a.status.get(), want, "{i}");
+        }
+        let st = fx.sc.st.lock();
+        let ex = st.ex_of(pid, &xs[open]).unwrap();
+        assert_eq!((st.intr_first, st.intr_last), (Some(ex), Some(ex)));
+    }
+
+    #[test]
+    fn an_intr_cursor_names_one_record_on_the_list() {
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        let (a, b) = (xfer(&fx, &p, 0), xfer(&fx, &p, 0));
+        let mut st = fx.sc.st.lock();
+        let ea = ehci_ex_add(&mut st, pid, &a).unwrap();
+        assert_eq!(st.intr_cursor(ea), None);
+        st.intr_insert(ea);
+        let c = st.intr_cursor(ea).unwrap();
+        assert!(st.intr_cursor_valid(c));
+        // Off the list and back: another insertion, another cursor.
+        st.intr_remove(ea);
+        assert!(!st.intr_cursor_valid(c));
+        st.intr_insert(ea);
+        assert!(!st.intr_cursor_valid(c));
+        // The id freed and given to another record: not the same place either.
+        st.intr_remove(ea);
+        let gone = ehci_ex_remove(&mut st, ea);
+        let eb = ehci_ex_add(&mut st, pid, &b).unwrap();
+        st.intr_insert(eb);
+        if eb == ea {
+            assert!(!st.intr_cursor_valid(c));
+        }
+        drop(st);
+        drop(gone);
     }
 
     #[test]

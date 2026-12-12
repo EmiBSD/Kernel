@@ -356,6 +356,10 @@ pub struct EhciXfer {
     pub iprev: Option<ExId>,
     /// `inext`'s next.
     pub inext: Option<ExId>,
+    /// Its insertion number on `sc_intrhead` ([`EhciState::intr_insert`]): a cursor of the
+    /// list names the record by id and number, so an id freed and given to another record
+    /// while the walker let the lock go is not taken for the same place.
+    pub iseq: u64,
 }
 
 /// Which of the C's six method tables a pipe has.
@@ -492,6 +496,8 @@ pub struct EhciState {
     pub intr_first: Option<ExId>,
     /// `sc_intrhead`'s last.
     pub intr_last: Option<ExId>,
+    /// The last insertion number given on `sc_intrhead`.
+    pub intr_seq: u64,
     /// The open pipes of devices.
     pub pipes: Arena<EhciPipeSt>,
     /// `sc_fldma`, `sc_flist`: the periodic frame list.
@@ -594,16 +600,36 @@ impl EhciState {
     /// `TAILQ_INSERT_TAIL(&sc->sc_intrhead, ex, inext)`, O(1).
     pub fn intr_insert(&mut self, ex: ExId) {
         let last = self.intr_last;
+        self.intr_seq += 1;
+        let seq = self.intr_seq;
         if let Some(r) = self.exs.get_mut(ex.0) {
             r.linked = true;
             r.iprev = last;
             r.inext = None;
+            r.iseq = seq;
         }
         match last.and_then(|l| self.exs.get_mut(l.0)) {
             Some(l) => l.inext = Some(ex),
             None => self.intr_first = Some(ex),
         }
         self.intr_last = Some(ex);
+    }
+
+    /// A cursor of `sc_intrhead` taken before the lock went: the record `ex` with its
+    /// insertion number, if it is still on the list.
+    pub fn intr_cursor(&self, ex: ExId) -> Option<(ExId, u64)> {
+        self.exs
+            .get(ex.0)
+            .filter(|r| r.linked)
+            .map(|r| (ex, r.iseq))
+    }
+
+    /// Whether the cursor `(ex, seq)` still names a record on the list, the same one: the
+    /// walk may go on from it, O(1).
+    pub fn intr_cursor_valid(&self, (ex, seq): (ExId, u64)) -> bool {
+        self.exs
+            .get(ex.0)
+            .is_some_and(|r| r.linked && r.iseq == seq)
     }
 
     /// `TAILQ_REMOVE(&sc->sc_intrhead, ex, inext)`, O(1); nothing for a record not on the
