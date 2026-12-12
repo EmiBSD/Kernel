@@ -369,8 +369,10 @@
 //! ## Deviations
 //! - A `USBD_NO_COPY` transfer's data passes through the bounce buffer, one copy more each
 //!   way than the C (the C's controller reads and writes that buffer itself); the data and
-//!   their order are the same. `usb_syncmem` on the bounce buffer has nothing to do: the
-//!   copies into and out of the kernel's DMA buffer sync it.
+//!   their order are the same. `usb_syncmem` on the bounce buffer copies too:
+//!   `BUS_DMASYNC_PREWRITE` its range into the kernel's DMA buffer (uaudio(4) fills a play
+//!   transfer after submitting it, which the device reads when the frame is due, and only
+//!   that sync tells the edge the bytes changed), `BUS_DMASYNC_POSTREAD` back.
 //! - The configuration descriptor's bytes a driver reads (`cdesc`, `ifaces()`, the
 //!   descriptor walks) are a copy made when the configuration is first presented: a later
 //!   correction of a high speed bulk or control endpoint's `wMaxPacketSize` by
@@ -407,9 +409,11 @@ use core::ptr::{self, NonNull};
 use core::slice;
 use core::sync::atomic::{AtomicU8, Ordering};
 
+use hal::dev::dma::DmaSync;
 use hal::mem::malloc::{M_NOWAIT as KM_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use kernel::dev::usb::usb as kusb;
+use kernel::dev::usb::usb_mem as kmem;
 use kernel::dev::usb::usb_subr as ksubr;
 use kernel::dev::usb::usbdi as kdi;
 use kernel::dev::usb::usbdi_util as kutil;
@@ -426,6 +430,7 @@ use crate::dev::usb::usbhid::{UDESC_HID, UsbHidDescriptor};
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::subr_prf::{panic, printf};
+use crate::machine::bus::{BUS_DMASYNC_POSTREAD, BUS_DMASYNC_PREWRITE};
 use crate::machine::intr::splraise;
 use crate::sys::device::Device;
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_TEMP, M_USB, M_WAITOK, M_ZERO};
@@ -450,12 +455,15 @@ pub use kernel::dev::usb::usbdi::{
 };
 
 /// `struct usb_dma` of a shadow transfer: the bounce buffer [`usbd_alloc_buffer`] made, what
-/// the driver reads and writes as the transfer's DMA buffer (`KERNADDR`).
+/// the driver reads and writes as the transfer's DMA buffer (`KERNADDR`), and the kernel
+/// transfer whose DMA buffer it stands for (what [`usb_syncmem`] copies to and from).
 pub struct UsbDma {
     /// The buffer (`malloc(M_USB)`), `None` before `usbd_alloc_buffer`.
     ptr: Cell<Option<NonNull<u8>>>,
     /// Its size.
     len: Cell<usize>,
+    /// The kernel transfer that holds the device buffer, set with the bounce buffer.
+    kx: Cell<Option<XferRef>>,
 }
 
 impl UsbDma {
@@ -464,6 +472,7 @@ impl UsbDma {
         Self {
             ptr: Cell::new(None),
             len: Cell::new(0),
+            kx: Cell::new(None),
         }
     }
 
@@ -473,6 +482,7 @@ impl UsbDma {
             free(p, M_USB, self.len.get().max(1));
         }
         self.len.set(0);
+        drop(self.kx.take());
     }
 }
 
@@ -1207,6 +1217,7 @@ pub fn usbd_alloc_buffer(xfer: &UsbdXfer, size: u32) -> Option<NonNull<u8>> {
     let p = malloc((size as usize).max(1), M_USB, M_NOWAIT | M_ZERO)?;
     xfer.dmabuf.ptr.set(Some(p));
     xfer.dmabuf.len.set(size as usize);
+    xfer.dmabuf.kx.set(Some(xfer.kx.clone()));
     Some(p)
 }
 
@@ -1871,11 +1882,38 @@ pub fn kernaddr(dma: &UsbDma, o: usize) -> *mut u8 {
         .map_or(ptr::null_mut(), |p| p.as_ptr().wrapping_add(o))
 }
 
-/// `usb_syncmem(p, offset, len, ops)` on a bounce buffer: CPU memory, whose bytes reach the
-/// device through the copies of `usbd_transfer` and the completion, which sync the kernel's
-/// DMA buffer themselves; nothing to sync here (the C's sync of the same bytes is theirs).
+/// `usb_syncmem(p, offset, len, ops)` on a bounce buffer, `[offset, offset + len)` of it:
+/// `BUS_DMASYNC_PREWRITE` copies the bytes the driver wrote into the kernel transfer's DMA
+/// buffer and syncs them there, so that bytes written after the transfer was submitted still
+/// reach the device, as in the C, where the controller reads the buffer only when the frame
+/// is due (uaudio fills its queued play transfers that way); `BUS_DMASYNC_POSTREAD` syncs
+/// the kernel's buffer and copies its bytes back. The other operations have nothing to do:
+/// `usbd_transfer` and the completion copy the whole transfer anyway.
 pub fn usb_syncmem(p: &UsbDma, offset: usize, len: usize, ops: i32) {
-    let _ = (p, offset, len, ops);
+    let (Some(b), Some(kx)) = (p.ptr.get(), p.kx.take()) else {
+        return;
+    };
+    let end = offset.saturating_add(len).min(p.len.get());
+    if offset < end {
+        // SAFETY: `b` is the bounce buffer, `p.len` bytes of `malloc(9)` memory that stays
+        // allocated until `release` (which no caller can reach while this function runs: the
+        // shadow transfer is the driver's, used under the kernel lock), and `[offset, end)`
+        // lies inside it; the driver writes it only between its own calls, so no other
+        // reference to these bytes is live here.
+        let bytes = unsafe { slice::from_raw_parts_mut(b.as_ptr().add(offset), end - offset) };
+        if ops & BUS_DMASYNC_PREWRITE != 0 && kdi::usbd_xfer_copy_in(&kx, offset, bytes).is_ok() {
+            if let Some(d) = kx.owned.lock().dmabuf.as_ref() {
+                kmem::usb_syncmem(d, offset, bytes.len(), DmaSync::PREWRITE);
+            }
+        }
+        if ops & BUS_DMASYNC_POSTREAD != 0 {
+            if let Some(d) = kx.owned.lock().dmabuf.as_ref() {
+                kmem::usb_syncmem(d, offset, bytes.len(), DmaSync::POSTREAD);
+            }
+            let _ = kdi::usbd_xfer_copy_out(&kx, offset, bytes);
+        }
+    }
+    p.kx.set(Some(kx));
 }
 
 /// A kernel bus and device for the host tests of this edge and of the class drivers
@@ -2178,6 +2216,39 @@ mod tests {
         // SAFETY: the transfer is done and not used again.
         unsafe { usbd_free_xfer(NonNull::from(x)) };
         assert_eq!(hc.frees.load(Ordering::Relaxed), 1);
+    }
+
+    /// `usb_syncmem` on a bounce buffer: `BUS_DMASYNC_PREWRITE` carries bytes the driver
+    /// wrote after the submit into the kernel's buffer (uaudio's queued play transfers),
+    /// `BUS_DMASYNC_POSTREAD` brings the kernel's bytes back, each for its range only.
+    #[test]
+    fn a_bounce_buffer_sync_copies_its_range() {
+        let _g = setup_real_memory();
+        let (_hc, _kdev, dev) = device();
+        let x = usbd_alloc_xfer(dev).unwrap();
+        // Nothing to copy before the buffer exists.
+        usb_syncmem(&x.dmabuf, 0, 4, BUS_DMASYNC_PREWRITE);
+        assert!(usbd_alloc_buffer(x, 8).is_some());
+        kdi::usbd_xfer_copy_in(x.kernel(), 0, &[0; 8]).unwrap();
+        let p = kernaddr(&x.dmabuf, 0);
+        // SAFETY: the bounce buffer holds 8 bytes, written here only.
+        unsafe { slice::from_raw_parts_mut(p, 8) }.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        usb_syncmem(&x.dmabuf, 2, 4, BUS_DMASYNC_PREWRITE);
+        let mut k = [0u8; 8];
+        assert_eq!(kdi::usbd_xfer_copy_out(x.kernel(), 0, &mut k), 8);
+        assert_eq!(k, [0, 0, 3, 4, 5, 6, 0, 0]);
+
+        // The kernel's bytes back into the bounce, past its end clipped.
+        kdi::usbd_xfer_copy_in(x.kernel(), 0, &[9, 9, 9, 9, 9, 9, 9, 9]).unwrap();
+        usb_syncmem(&x.dmabuf, 6, 10, BUS_DMASYNC_POSTREAD);
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { slice::from_raw_parts(p, 8) },
+            [1, 2, 3, 4, 5, 6, 9, 9]
+        );
+
+        // SAFETY: the transfer is not used again.
+        unsafe { usbd_free_xfer(NonNull::from(x)) };
     }
 
     /// A request a root hub completes inside the call, its transfer freed by
