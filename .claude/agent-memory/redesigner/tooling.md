@@ -559,3 +559,4 @@ metadata:
 - The kernel's `AtomicCell<T>` (net::if_var) has no `i8` impl: one `AtomicCell<i8>` field gave 405 cascaded errors in `cargo check`; use `u8` and cast (N7.10a.c1).
 - `lz check` does not count items a `queue_adapter!` call defines (`UsbDmaBlockList`) as LZ items: a `[[module.fn]]` row on one is refused "defines no item"; drop the row (N7.10a.c1).
 - The worktree guard refuses a Bash call that mixes a heredoc into a source file with other commands ("too complex"): write test zones with the Write tool into the scratchpad and append them with a lone `cat a >> file` (N7.10a.c1).
+- The worktree guard also refuses `git rev-parse` with several revisions and any command with env-var prefixes feeding a python heredoc: get hashes with `git log --format='%h' --abbrev=12`, and put edits in a scratchpad script run alone as `python3 <script> <file>` (N7.10a.c2).

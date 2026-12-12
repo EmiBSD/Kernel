@@ -80,7 +80,7 @@
 //! The USB controller pseudo-device (`usb.c`): usb(4), the bus a host controller offers
 //! (its attach, the root hub, the explore, the activation and the detach), the two task
 //! threads (`usbtask`, `usbatsk`) and their queues, the soft interrupt's scheduling,
-//! `/dev/usb*`'s open and close, and `usb_tap`, the transfers' capture for bpf(4).
+//! `/dev/usb*`'s open, close and ioctls, and `usb_tap`, the transfers' capture for bpf(4).
 //!
 //! Upstream: sys/dev/usb/usb.h @ 3ce1f3f79392, sys/dev/usb/usb.c @ 3ce1f3f79392
 //! LZ: sys/dev/usb/usb.rs@e8249449d905
@@ -103,6 +103,23 @@
 //! - Row 124: `usb_detach` gives `usb_nbuses` back only when a root hub is attached, so a bus
 //!   whose root hub failed (or was quiesced) keeps the task threads running after the last
 //!   bus is gone; here every attach's count is given back once.
+//! - Row 127: `USB_DEVICE_GET_CDESC` copies a configuration header out of a descriptor of
+//!   the device's `wTotalLength`, which may be shorter; here the bytes past its end read as
+//!   0.
+//! - Row 128: `usbioctl`'s `_CDESC` and `_FDESC` on a bus whose root hub is detached but
+//!   that is not dying (between `usb_activate`'s `DVACT_RESUME` and `DVACT_WAKEUP`) answer
+//!   `EIO`, where the C hands `usb_add_task` a NULL device and dereferences it. Reachable
+//!   only when a device outlived the root hub's detach (a child's forced `config_detach`
+//!   failed, so `usbd_detach` left it in `devices[]`) and the ioctl runs while the
+//!   suspending thread sleeps between the resume and the wakeup; otherwise the empty
+//!   `devices[]` answers `ENXIO` first, as here. LZ answers the same `EIO`
+//!   (`bus.root_hub.get()` refused).
+//! - Row 129: `usb_schedsoftintr` holds the bus's soft interrupt cell across
+//!   `softintr_schedule`, so `usb_detach` cannot disestablish the handle between the read
+//!   and the schedule; the C reads `bus->soft` unlocked from an `MPSAFE` interrupt while
+//!   the detach frees it and only then clears it.
+//! - `usbioctl` on a unit with no usb(4) answers `ENXIO`, where the C would read a NULL
+//!   softc; LZ answers the same. `usbopen` refuses such a unit first.
 //!
 //! ## Redesign
 //! - The header union is written into its bytes member by member at the structures' offsets
@@ -130,6 +147,17 @@
 //! - The soft interrupt's argument is the bus's counted handle (`establish_shared`); the
 //!   detach releases it through the scheduler's barrier that `sched_init` publishes, a
 //!   detach having no glue (docs/SCAFFOLDING.md).
+//! - `usbioctl` takes the command's structure as the bytes `sys_ioctl` copied in
+//!   (`pod_from_bytes`, `pod_to_bytes`); the user addresses inside it (`ucr_data`,
+//!   `udf_data`) are `UserPtr<u8>`s, only copied through, and the C's `uio` over them is the
+//!   copy of a heap buffer of the request's length. `USB_REQUEST`'s checks before the device
+//!   is looked up are `usb_request_check`, in the C's order.
+//! - `USB_DEVICE_GET_CDESC` and `_FDESC` hand their task a counted request (`FillDesc`:
+//!   the bus, the address, the index, the descriptor found) where the C hands the ioctl's
+//!   structure on its stack; `usb_fill_udc_task` and `usb_fill_udf_task` are one function,
+//!   `usb_fill_desc_task`, which keeps the whole descriptor, and the ioctl copies the header
+//!   or the bytes the caller asked for. The task itself is pinned on the caller's stack, as
+//!   the C's, and waited for before it goes.
 //! - The task threads are `kernel::proc::thread` starts (`Start::UsbCreate`, deferred,
 //!   `Start::UsbTask`, `Start::UsbAbortTask`).
 
@@ -141,19 +169,25 @@ use core::ptr;
 use hal::cpu::softintr::{SoftHandle, establish_shared};
 use hal::ds::pin::project;
 use hal::ds::pinlist::PinList;
-use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
+use hal::mem::malloc::{M_WAITOK, MArc, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::RawRwlock;
 use hal::sync::sleep::{PWAIT, cold, wakeup};
 use hal::sync::slot::ReadMostly;
+use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::usb::usb::{
-    UE_BULK, UE_CONTROL, UE_INTERRUPT, UE_ISOCHRONOUS, USB_EXTRA_POWER_UP_TIME, USB_MAX_POWER,
-    USB_SPEED_FULL, USB_SPEED_HIGH, USB_SPEED_SUPER, UsbDeviceRequest, ue_get_xfertype,
+    UE_BULK, UE_CONTROL, UE_INTERRUPT, UE_ISOCHRONOUS, UR_SET_ADDRESS, UR_SET_CONFIG,
+    UR_SET_INTERFACE, USB_DEVICE_GET_CDESC, USB_DEVICE_GET_DDESC, USB_DEVICE_GET_FDESC,
+    USB_DEVICEINFO, USB_DEVICESTATS, USB_EXTRA_POWER_UP_TIME, USB_MAX_DEVICES, USB_MAX_POWER,
+    USB_REQUEST, USB_SPEED_FULL, USB_SPEED_HIGH, USB_SPEED_SUPER, UT_READ, UT_WRITE_DEVICE,
+    UT_WRITE_INTERFACE, UsbConfigDescriptor, UsbCtlRequest, UsbDeviceCdesc, UsbDeviceDdesc,
+    UsbDeviceFdesc, UsbDeviceInfo, UsbDeviceRequest, ue_get_xfertype, ugetw,
 };
+use sysdefs::file::fcntl::FWRITE;
 use sysdefs::net::bpf::{BPF_DIRECTION_IN, BPF_DIRECTION_OUT, DLT_USBPCAP};
 
 use crate::assert::kpanic;
@@ -163,10 +197,13 @@ use crate::dev::device::{
     Aux, Bus, DV_DULL, DVACT_QUIESCE, DVACT_RESUME, DVACT_WAKEUP, DevRef, Devclass, Driver, Ident,
     Match, Typed, UNCONF, UnitTable,
 };
-use crate::dev::usb::usb_subr::{usb_delay_ms, usbd_detach, usbd_new_device};
+use crate::dev::usb::usb_subr::{
+    usb_delay_ms, usbd_detach, usbd_fill_deviceinfo, usbd_get_cdesc, usbd_new_device,
+};
 use crate::dev::usb::usbdi::{
     IPL_SOFTUSB, USB_TASK_STATE_ONQ, USB_TASK_TYPE_ABORT, USB_TASK_TYPE_EXPLORE,
-    USB_TASK_TYPE_GENERIC, USBD_NORMAL_COMPLETION, UsbTask, UsbTaskFn, UsbTaskList, usb_init_task,
+    USB_TASK_TYPE_GENERIC, USBD_DEFAULT_TIMEOUT, USBD_NORMAL_COMPLETION, UsbTask, UsbTaskFn,
+    UsbTaskList, splhardusb, usb_init_task, usbd_do_request_flags, usbd_get_device_descriptor,
     usbd_is_dying,
 };
 use crate::dev::usb::usbdivar::{
@@ -384,7 +421,8 @@ impl Driver for UsbDriver {
         usb_attach(parent, dev, sc, bus);
     }
     fn detach(dev: &DevRef, sc: &UsbSoftc, flags: i32) -> Result<(), Errno> {
-        usb_detach(dev, sc, flags)
+        usb_detach(dev, sc, flags);
+        Ok(())
     }
     fn activate(dev: &DevRef, sc: &UsbSoftc, act: i32) -> Option<Result<(), Errno>> {
         Some(usb_activate(dev, sc, act))
@@ -473,17 +511,26 @@ pub fn usb_attach(parent: Option<&DevRef>, dev: &DevRef, sc: &UsbSoftc, bus: &Bu
         }
         return;
     };
-    let _ = bus.soft.replace(Some(soft));
+    {
+        // The controller's interrupt (at `IPL_USB` on every arm64 controller) reads the cell
+        // (`usb_schedsoftintr`): written with it blocked on this CPU, where it would spin on
+        // the writer for ever; another CPU's `MPSAFE` handler only waits for the stores.
+        let _s = splhardusb();
+        let _ = bus.soft.replace(Some(soft));
+    }
 
     if usb_attach_roothub(dev, sc, bus).is_ok() {
         // Turning this code off will delay attachment of USB devices until the USB task
         // thread is running, which means that the keyboard will not work until after cold
         // boot.
         let root = bus.st.lock().root_hub.clone();
+        // The hub's handle bound first: the explore sleeps, and no cell's read guard may be
+        // held across it (a scrutinee's temporary lives to the end of the `if let`).
+        let hub = root.as_ref().and_then(|r| r.hub.read().clone());
         if let Some(root) = root
             && cold()
             && dev.row().flags() & 1 != 0
-            && let Some(hub) = root.hub.read().clone()
+            && let Some(hub) = hub
         {
             (hub.explore)(&root);
         }
@@ -509,13 +556,16 @@ pub fn usb_attach(parent: Option<&DevRef>, dev: &DevRef, sc: &UsbSoftc, bus: &Bu
 }
 
 /// The bus's tap word for bpf(4): made and left for ever by the bus's first usb(4) attach
-/// (`bpfsattach` names its driver's word as a `&'static`), the same word after that.
+/// (`bpfsattach` names its driver's word as a `&'static`), the same word after that; a
+/// scaffolding row of `docs/SCAFFOLDING.md` until bpf's driver word has a counted owner.
 fn usb_bus_tap(bus: &UsbdBus) -> &'static BpfTap {
     if let Some(&w) = bus.bpf.get() {
         return w;
     }
-    let Some(w) = MBox::new(M_USB, M_NOWAIT, BpfTap::new()) else {
-        kpanic(format_args!("bpfsattach"));
+    // `M_WAITOK`, as `loop_clone_create`: the attach may sleep, and a waiting allocation
+    // does not fail.
+    let Some(w) = MBox::new(M_USB, M_WAITOK, BpfTap::new()) else {
+        kpanic(format_args!("usb_bus_tap: out of memory"));
     };
     let w: &'static BpfTap = MBox::leak(w);
     // A second attach of the bus finds the word set; none races the first (autoconf runs
@@ -787,6 +837,247 @@ pub fn usbclose(_dev: Dev, _flag: i32, _mode: i32) -> Result<(), Errno> {
     Ok(())
 }
 
+/// What `USB_DEVICE_GET_CDESC` and `USB_DEVICE_GET_FDESC` hand their task (the C hands it
+/// the ioctl's structure on the caller's stack): the bus's unit, the device's address, the
+/// configuration's index, and the descriptor the task found.
+struct FillDesc {
+    /// `udc_bus` / `udf_bus`.
+    bus: u8,
+    /// `udc_addr` / `udf_addr`.
+    addr: u8,
+    /// `udc_config_index` / `udf_config_index`.
+    index: i32,
+    /// The whole configuration descriptor, `None` when the task found no device or no
+    /// descriptor (or did not run).
+    cdesc: ReadMostly<Option<Vec<u8>>>,
+}
+
+/// The configuration descriptor of `fill`'s device, read in the task thread; the bus and the
+/// device checked as still present.
+fn usb_fill_cdesc(fill: &FillDesc) -> Option<Vec<u8>> {
+    // check that the bus and device are still present
+    let sc = usb_unit(u32::from(fill.bus))?;
+    let bus = sc.bus.get()?;
+    let dev = bus.device(usize::from(fill.addr))?;
+    usbd_get_cdesc(&dev, fill.index)
+}
+
+/// `usb_fill_udc_task` and `usb_fill_udf_task`: `USB_DEVICE_GET_CDESC`'s and
+/// `USB_DEVICE_GET_FDESC`'s work, in the task thread: the descriptor kept for the ioctl,
+/// which copies what it needs of it.
+fn usb_fill_desc_task(arg: Option<&AnyArc>) {
+    let Some(fill) = arg.and_then(|a| a.downcast_ref::<FillDesc>()) else {
+        return;
+    };
+    if let Some(cdesc) = usb_fill_cdesc(fill) {
+        drop(fill.cdesc.replace(Some(cdesc)));
+    }
+}
+
+/// [`usb_fill_desc_task`] run in the task thread for device `addr` of bus `unit`,
+/// configuration `index`, and waited for (`usb_init_task` of a task on the caller's stack, `usb_add_task` to the root
+/// hub, `usb_wait_task`); the descriptor it found, `None` when it found none or did not run
+/// (a dying root hub refuses the task).
+fn usb_run_fill_task(
+    root_hub: &DeviceRef,
+    unit: u8,
+    addr: u8,
+    index: i32,
+) -> Result<Option<Vec<u8>>, Errno> {
+    let fill = MArc::new(
+        M_USB,
+        M_WAITOK,
+        FillDesc {
+            bus: unit,
+            addr,
+            index,
+            cdesc: ReadMostly::new(None),
+        },
+    )
+    .ok_or(Errno::ENOMEM)?;
+    let task = core::pin::pin!(UsbTask::new());
+    let task = task.into_ref();
+    usb_init_task(
+        &task,
+        usb_fill_desc_task,
+        Some(MArc::erase(fill.clone())),
+        USB_TASK_TYPE_GENERIC,
+    );
+    usb_add_task(root_hub, task);
+    usb_wait_task(&task);
+    task.clear();
+    Ok(fill.cdesc.replace(None))
+}
+
+/// `USB_REQUEST`'s checks before the device is looked up, in the C's order: the descriptor
+/// opened for writing (`EBADF`), no request that would damage the bus's integrity
+/// (`SET_ADDRESS`, `SET_CONFIG`, `SET_INTERFACE`: `EINVAL`), a length of 32767 bytes at
+/// most and an address below `USB_MAX_DEVICES` (`EINVAL`). The address and the length.
+fn usb_request_check(ur: &UsbCtlRequest, flag: i32) -> Result<(usize, usize), Errno> {
+    let rq = &ur.ucr_request;
+    let len = usize::from(ugetw(rq.wLength));
+
+    if flag & FWRITE == 0 {
+        return Err(Errno::EBADF);
+    }
+
+    // Avoid requests that would damage the bus integrity.
+    if (rq.bmRequestType == UT_WRITE_DEVICE
+        && (rq.bRequest == UR_SET_ADDRESS || rq.bRequest == UR_SET_CONFIG))
+        || (rq.bmRequestType == UT_WRITE_INTERFACE && rq.bRequest == UR_SET_INTERFACE)
+    {
+        return Err(Errno::EINVAL);
+    }
+
+    if len > 32767 {
+        return Err(Errno::EINVAL);
+    }
+    let addr = usize::try_from(ur.ucr_addr).map_err(|_| Errno::EINVAL)?;
+    if addr >= USB_MAX_DEVICES {
+        return Err(Errno::EINVAL);
+    }
+    Ok((addr, len))
+}
+
+/// The address of a `USB_DEVICEINFO`, `USB_DEVICE_GET_DDESC`, `_CDESC` or `_FDESC` request:
+/// 1 to `USB_MAX_DEVICES - 1` (`EINVAL`), a device there (`ENXIO`).
+fn usb_ioctl_device(bus: &UsbdBus, addr: u8) -> Result<DeviceRef, Errno> {
+    let addr = usize::from(addr);
+    if !(1..USB_MAX_DEVICES).contains(&addr) {
+        return Err(Errno::EINVAL);
+    }
+    bus.device(addr).ok_or(Errno::ENXIO)
+}
+
+/// `USB_REQUEST`: the control request `ur` sent to device `addr`, its data copied in from
+/// `ucr_data` first (an OUT request) or out to it after (an IN one, as many bytes as moved);
+/// `ucr_actlen` set.
+fn usb_ioctl_request(bus: &UsbdBus, ur: &mut UsbCtlRequest, flag: i32) -> Result<(), Errno> {
+    let (addr, len) = usb_request_check(ur, flag)?;
+    let dev = bus.device(addr).ok_or(Errno::ENXIO)?;
+    let read = ur.ucr_request.bmRequestType & UT_READ != 0;
+    let udata = UserPtr::<u8>::new(ur.ucr_data);
+
+    let mut buf: Vec<u8> = Vec::new();
+    if len != 0 {
+        if buf.try_reserve_exact(len).is_err() {
+            return Err(Errno::ENOMEM);
+        }
+        buf.resize(len, 0);
+        if !read {
+            udata.copyin_slice(&mut buf)?;
+        }
+    }
+    let req = ur.ucr_request;
+    let err = usbd_do_request_flags(
+        &dev,
+        &req,
+        &mut buf,
+        ur.ucr_flags as u16,
+        Some(&mut ur.ucr_actlen),
+        USBD_DEFAULT_TIMEOUT,
+    );
+    if err != USBD_NORMAL_COMPLETION {
+        return Err(Errno::EIO);
+    }
+    // Only if USBD_SHORT_XFER_OK is set.
+    let mlen = len.min(usize::try_from(ur.ucr_actlen).unwrap_or(0));
+    if mlen != 0 && read {
+        udata.copyout_slice(&buf[..mlen])?;
+    }
+    Ok(())
+}
+
+/// `usbioctl`: `/dev/usb*`'s requests, `data` the command's structure as `sys_ioctl` copied
+/// it in (and copies it out). `EIO` on a dying bus, `EINVAL` for a command it does not know
+/// (`USB_SETDEBUG` among them: `USB_DEBUG` only).
+pub fn usbioctl(devt: Dev, cmd: u64, data: &mut [u8], flag: i32) -> Result<(), Errno> {
+    let unit = minor(devt);
+    let sc = usb_unit(unit).ok_or(Errno::ENXIO)?;
+    let bus = sc.bus.get().ok_or(Errno::ENXIO)?;
+
+    if bus.dying.get() != 0 {
+        return Err(Errno::EIO);
+    }
+
+    match cmd {
+        USB_REQUEST => {
+            let mut ur = pod_from_bytes::<UsbCtlRequest>(data).ok_or(Errno::EINVAL)?;
+            let r = usb_ioctl_request(bus, &mut ur, flag);
+            let _ = pod_to_bytes(&ur, data);
+            r
+        }
+
+        USB_DEVICEINFO => {
+            let mut di = pod_from_bytes::<UsbDeviceInfo>(data).ok_or(Errno::EINVAL)?;
+            let dev = usb_ioctl_device(bus, di.udi_addr)?;
+            usbd_fill_deviceinfo(&dev, &mut di);
+            let _ = pod_to_bytes(&di, data);
+            Ok(())
+        }
+
+        USB_DEVICESTATS => {
+            let _ = pod_to_bytes(&bus.stats(), data);
+            Ok(())
+        }
+
+        USB_DEVICE_GET_DDESC => {
+            let mut udd = pod_from_bytes::<UsbDeviceDdesc>(data).ok_or(Errno::EINVAL)?;
+            let dev = usb_ioctl_device(bus, udd.udd_addr)?;
+            udd.udd_bus = unit as u8;
+            udd.udd_desc = usbd_get_device_descriptor(&dev);
+            let _ = pod_to_bytes(&udd, data);
+            Ok(())
+        }
+
+        USB_DEVICE_GET_CDESC => {
+            let mut udc = pod_from_bytes::<UsbDeviceCdesc>(data).ok_or(Errno::EINVAL)?;
+            usb_ioctl_device(bus, udc.udc_addr)?;
+            let root_hub = bus.st.lock().root_hub.clone().ok_or(Errno::EIO)?;
+
+            udc.udc_bus = unit as u8;
+
+            udc.udc_desc.bLength = 0;
+            let cdesc =
+                usb_run_fill_task(&root_hub, udc.udc_bus, udc.udc_addr, udc.udc_config_index)?;
+            if let Some(cdesc) = cdesc {
+                // OPENBSD_BUGS row 127: a descriptor shorter than its header reads as 0
+                // past its end.
+                let mut head = [0u8; size_of::<UsbConfigDescriptor>()];
+                let n = head.len().min(cdesc.len());
+                head[..n].copy_from_slice(&cdesc[..n]);
+                if let Some(d) = pod_from_bytes::<UsbConfigDescriptor>(&head) {
+                    udc.udc_desc = d;
+                }
+            }
+            let _ = pod_to_bytes(&udc, data);
+            if udc.udc_desc.bLength == 0 {
+                return Err(Errno::EINVAL);
+            }
+            Ok(())
+        }
+
+        USB_DEVICE_GET_FDESC => {
+            let mut udf = pod_from_bytes::<UsbDeviceFdesc>(data).ok_or(Errno::EINVAL)?;
+            usb_ioctl_device(bus, udf.udf_addr)?;
+            let root_hub = bus.st.lock().root_hub.clone().ok_or(Errno::EIO)?;
+
+            udf.udf_bus = unit as u8;
+            let _ = pod_to_bytes(&udf, data);
+
+            let cdesc =
+                usb_run_fill_task(&root_hub, udf.udf_bus, udf.udf_addr, udf.udf_config_index)?;
+            let Some(cdesc) = cdesc else {
+                return Err(Errno::EINVAL);
+            };
+            let len = cdesc.len().min(udf.udf_size as usize);
+            UserPtr::<u8>::new(udf.udf_data).copyout_slice(&cdesc[..len])
+        }
+
+        _ => Err(Errno::EINVAL),
+    }
+}
+
 /// `usb_explore`: the bus's exploration (the explore task's function, its argument the
 /// softc): before the first one, the ports' power waited for (and a full speed bus's put
 /// after the high speed buses' first explores); then the root hub's explore, or its detach
@@ -842,10 +1133,12 @@ fn usb_explore(arg: Option<&AnyArc>) {
         }
 
         bus.st.lock().flags &= !USB_BUS_DISCONNECTING;
-    } else if let Some(root) = &root
-        && let Some(hub) = root.hub.read().clone()
-    {
-        (hub.explore)(root);
+    } else if let Some(root) = &root {
+        // Bound before the explore, which sleeps: no read guard is held across it.
+        let hub = root.hub.read().clone();
+        if let Some(hub) = hub {
+            (hub.explore)(root);
+        }
     }
 
     let first = {
@@ -894,14 +1187,20 @@ pub fn usb_needs_reattach(dev: &DeviceRef) {
 /// the bus is polled; nothing for a bus usb(4) is not attached to.
 pub fn usb_schedsoftintr(bus: &UsbdBus) {
     // In case usb(4) is disabled
-    let Some(soft) = *bus.soft.read() else {
+    let cell = bus.soft.read();
+    let Some(soft) = *cell else {
         return;
     };
 
     if bus.use_polling.get() != 0 {
+        drop(cell);
         bus.ops().soft_intr();
     } else {
+        // OPENBSD_BUGS row 129: the cell held across the schedule (which takes
+        // `softintr_lock` and never sleeps), so `usb_detach` cannot empty it and disestablish
+        // the handle between this read and its use.
         soft.schedule();
+        drop(cell);
     }
 }
 
@@ -934,10 +1233,11 @@ fn usb_activate(dev: &DevRef, sc: &UsbSoftc, act: i32) -> Result<(), Errno> {
 }
 
 /// `usb_detach`: the root hub detached, the task threads stopped with the last bus, the soft
-/// interrupt and the bpf tap gone; the cycles through the softc broken.
-fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) -> Result<(), Errno> {
+/// interrupt and the bpf tap gone; the cycles through the softc broken. It cannot fail
+/// (the C's 0).
+fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
     let Some(bus) = sc.bus.get() else {
-        return Ok(());
+        return;
     };
 
     if bus.st.lock().root_hub.is_some() {
@@ -957,7 +1257,15 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) -> Result<(), Errno> {
         }
     }
 
-    if let Some(soft) = bus.soft.replace(None) {
+    // Emptied with the controller's interrupt blocked, as `usb_attach` filled it; the
+    // replacement also waits for a `usb_schedsoftintr` of another CPU that holds the cell
+    // across its schedule (row 129). The handler is disestablished (and waited for) after
+    // the level comes down.
+    let soft = {
+        let _s = splhardusb();
+        bus.soft.replace(None)
+    };
+    if let Some(soft) = soft {
         softintr_disestablish(soft);
     }
 
@@ -970,7 +1278,6 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) -> Result<(), Errno> {
     usb_rem_wait_task(&sc.explore_task);
     sc.explore_task.clear();
     drop(bus.usbctl.replace(None));
-    Ok(())
 }
 
 /// `softintr_disestablish(sih)`: the handler dying, waited for on the CPU that runs it (the
@@ -1160,6 +1467,35 @@ fn tap_records(
         h.put(TAP_DLEN, &0u32.to_ne_bytes());
         emit(&h.0[..hlen], None, BPF_DIRECTION_IN);
     }
+}
+
+/// Host tests: the explore of usb(4) node `dev`'s bus waited for, queued or running
+/// (the drivers' tests above a bus: uhub(4)).
+#[cfg(test)]
+pub(crate) fn usb_test_wait_explore(dev: &DevRef) {
+    if let Some(sc) = usb_softc(dev) {
+        usb_wait_task(&sc.explore_task);
+    }
+}
+
+/// Host tests: no bus counted, no explore pending, the three task queues empty and nothing
+/// running, as an earlier test that stopped half way may have left them (the next bus's
+/// attach then starts the task threads). A task left queued lives in that test's leaked
+/// memory: it is unlinked (a linked task must never be dropped) and its device's handle
+/// forgotten, never released into a memory another test now owns.
+#[cfg(test)]
+pub(crate) fn usb_test_taskq_reset() {
+    let mut g = USB_TASKQ.lock();
+    g.nbuses = 0;
+    g.explore_pending = 0;
+    for q in [&USB_ABORT_TASKS, &USB_EXPLORE_TASKS, &USB_GENERIC_TASKS] {
+        while let Some(t) = q.first(&g) {
+            t.state.set(t.state.get() & !USB_TASK_STATE_ONQ);
+            core::mem::forget(t.dev.replace(None));
+            q.remove_first(&mut g);
+        }
+    }
+    g.running = [0; 2];
 }
 /* </CODE> */
 
@@ -1653,5 +1989,446 @@ mod tests {
         assert!(a.bus.usbctl.read().is_none());
         assert_eq!(usbopen(0, 0, 0), Err(Errno::ENXIO));
     }
+
+    /// A control request for the checks' table.
+    fn ctl(flag_ok: bool, ty: u8, req: u8, len: u16, addr: i32) -> (UsbCtlRequest, i32) {
+        let mut ur = UsbCtlRequest {
+            ucr_addr: addr,
+            ..UsbCtlRequest::default()
+        };
+        ur.ucr_request.bmRequestType = ty;
+        ur.ucr_request.bRequest = req;
+        usetw(&mut ur.ucr_request.wLength, len);
+        let flag = if flag_ok {
+            sysdefs::file::fcntl::FREAD | FWRITE
+        } else {
+            sysdefs::file::fcntl::FREAD
+        };
+        (ur, flag)
+    }
+
+    /// `USB_REQUEST`'s refusals and bounds, in the C's order: `EBADF` without `FWRITE` before
+    /// anything else, the three requests that would damage the bus, then the length (32767
+    /// bytes at most) and the address (0 to 127).
+    #[test]
+    fn usb_request_refusals_and_bounds() {
+        use sysdefs::dev::usb::usb::{UR_GET_CONFIG, UR_SET_FEATURE, UT_READ_DEVICE};
+        let rows: [(&str, bool, u8, u8, u16, i32, Result<(usize, usize), Errno>); 15] = [
+            (
+                "read-only descriptor",
+                false,
+                UT_READ_DEVICE,
+                UR_GET_DESCRIPTOR,
+                18,
+                1,
+                Err(Errno::EBADF),
+            ),
+            (
+                "read-only before a damaging request",
+                false,
+                UT_WRITE_DEVICE,
+                UR_SET_ADDRESS,
+                0,
+                1,
+                Err(Errno::EBADF),
+            ),
+            (
+                "read-only before a bad address",
+                false,
+                UT_READ_DEVICE,
+                UR_GET_DESCRIPTOR,
+                0,
+                500,
+                Err(Errno::EBADF),
+            ),
+            (
+                "SET_ADDRESS",
+                true,
+                UT_WRITE_DEVICE,
+                UR_SET_ADDRESS,
+                0,
+                1,
+                Err(Errno::EINVAL),
+            ),
+            (
+                "SET_CONFIG",
+                true,
+                UT_WRITE_DEVICE,
+                UR_SET_CONFIG,
+                0,
+                1,
+                Err(Errno::EINVAL),
+            ),
+            (
+                "SET_INTERFACE",
+                true,
+                UT_WRITE_INTERFACE,
+                UR_SET_INTERFACE,
+                0,
+                1,
+                Err(Errno::EINVAL),
+            ),
+            (
+                "SET_ADDRESS to an interface",
+                true,
+                UT_WRITE_INTERFACE,
+                UR_SET_ADDRESS,
+                0,
+                1,
+                Ok((1, 0)),
+            ),
+            (
+                "SET_INTERFACE to the device",
+                true,
+                UT_WRITE_DEVICE,
+                UR_SET_INTERFACE,
+                0,
+                1,
+                Ok((1, 0)),
+            ),
+            (
+                "GET_CONFIG",
+                true,
+                UT_READ_DEVICE,
+                UR_GET_CONFIG,
+                1,
+                1,
+                Ok((1, 1)),
+            ),
+            (
+                "SET_FEATURE",
+                true,
+                UT_WRITE_DEVICE,
+                UR_SET_FEATURE,
+                0,
+                5,
+                Ok((5, 0)),
+            ),
+            (
+                "the longest length",
+                true,
+                UT_READ_DEVICE,
+                UR_GET_DESCRIPTOR,
+                32767,
+                1,
+                Ok((1, 32767)),
+            ),
+            (
+                "one byte too long",
+                true,
+                UT_READ_DEVICE,
+                UR_GET_DESCRIPTOR,
+                32768,
+                1,
+                Err(Errno::EINVAL),
+            ),
+            (
+                "a negative address",
+                true,
+                UT_READ_DEVICE,
+                UR_GET_DESCRIPTOR,
+                0,
+                -1,
+                Err(Errno::EINVAL),
+            ),
+            (
+                "the last address",
+                true,
+                UT_READ_DEVICE,
+                UR_GET_DESCRIPTOR,
+                0,
+                127,
+                Ok((127, 0)),
+            ),
+            (
+                "past the last address",
+                true,
+                UT_READ_DEVICE,
+                UR_GET_DESCRIPTOR,
+                0,
+                128,
+                Err(Errno::EINVAL),
+            ),
+        ];
+        for (what, wr, ty, req, len, addr, want) in rows {
+            let (ur, flag) = ctl(wr, ty, req, len, addr);
+            assert_eq!(usb_request_check(&ur, flag), want, "{what}");
+        }
+    }
+
+    /// `usbioctl` over a bus whose root hub (address 1) has a device on port 1 (address 2):
+    /// each command's answer, its address checks, a control request read into user memory,
+    /// a whole configuration descriptor copied out through the task thread, a dying bus.
+    #[test]
+    fn usbioctl_answers_and_checks() {
+        use crate::dev::usb::uhub::tests::HubBus;
+        use crate::testutil::{USER_BASE, user_bytes};
+        use sysdefs::dev::usb::usb::{
+            UDESC_CONFIG, UR_GET_STATUS, UR_SET_FEATURE, USBD_SHORT_XFER_OK, UT_READ_CLASS_DEVICE,
+            UT_WRITE_CLASS_DEVICE,
+        };
+
+        /// Where the requests' data goes in the user double (`hal`'s host copy).
+        const UDATA: usize = USER_BASE + 0xf800;
+        /// An address outside the user double: every copy through it faults.
+        const UBAD: usize = 0x10;
+
+        fn bytes<T: sysdefs::base::pod::AbiPod>(v: &T) -> Vec<u8> {
+            let mut b = vec![0u8; size_of::<T>()];
+            assert!(pod_to_bytes(v, &mut b));
+            b
+        }
+        fn back<T: sysdefs::base::pod::AbiPod>(b: &[u8]) -> T {
+            pod_from_bytes(b).unwrap_or_else(|| panic!("short"))
+        }
+        let rw = sysdefs::file::fcntl::FREAD | FWRITE;
+
+        crate::testutil::install();
+        let s = serialize();
+        let w = fake_dev::World::make(
+            vec![
+                fake_dev::hub(2, 0x1111, 0x2222),
+                fake_dev::device(0, 0x1234, 0x5678, 64, 50),
+            ],
+            Some(0),
+        );
+        fake_dev::lock(&w).plug(0, 1, 1, sysdefs::dev::usb::usb::UPS_HIGH_SPEED);
+        let b = HubBus::make(w, s);
+        assert!(b.a.bus.device(2).is_some());
+        let (ddesc, cdesc) = {
+            let g = fake_dev::lock(&b.w);
+            (g.devs[1].ddesc, g.devs[1].cdesc.clone())
+        };
+
+        // Unknown commands (USB_SETDEBUG is USB_DEBUG's).
+        let mut word = [0u8; 4];
+        assert_eq!(
+            usbioctl(0, sysdefs::dev::usb::usb::USB_SETDEBUG, &mut word, rw),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            usbioctl(7, USB_DEVICESTATS, &mut word, rw),
+            Err(Errno::ENXIO)
+        );
+
+        // USB_DEVICEINFO.
+        let mut di = hal::user::zeroed::<UsbDeviceInfo>();
+        for (addr, want) in [
+            (0u8, Errno::EINVAL),
+            (128, Errno::EINVAL),
+            (5, Errno::ENXIO),
+        ] {
+            di.udi_addr = addr;
+            let mut d = bytes(&di);
+            assert_eq!(
+                usbioctl(0, USB_DEVICEINFO, &mut d, rw),
+                Err(want),
+                "addr {addr}"
+            );
+        }
+        di.udi_addr = 2;
+        let mut d = bytes(&di);
+        assert_eq!(usbioctl(0, USB_DEVICEINFO, &mut d, FREAD_ONLY), Ok(()));
+        let di: UsbDeviceInfo = back(&d);
+        assert_eq!((di.udi_bus, di.udi_addr), (0, 2));
+        assert_eq!((di.udi_vendorNo, di.udi_productNo), (0x1234, 0x5678));
+        assert!(di.udi_vendor.starts_with(b"Acme\0"));
+        assert!(di.udi_product.starts_with(b"Widget\0"));
+
+        // USB_DEVICE_GET_DDESC.
+        let mut udd = UsbDeviceDdesc {
+            udd_addr: 2,
+            udd_bus: 9,
+            ..UsbDeviceDdesc::default()
+        };
+        let mut d = bytes(&udd);
+        assert_eq!(
+            usbioctl(0, USB_DEVICE_GET_DDESC, &mut d, FREAD_ONLY),
+            Ok(())
+        );
+        udd = back(&d);
+        assert_eq!(udd.udd_bus, 0);
+        assert_eq!(bytes(&udd.udd_desc), ddesc.to_vec());
+
+        // USB_DEVICE_GET_CDESC: the header of configuration 0; another index has none.
+        let mut udc = UsbDeviceCdesc {
+            udc_addr: 2,
+            ..UsbDeviceCdesc::default()
+        };
+        let mut d = bytes(&udc);
+        assert_eq!(
+            usbioctl(0, USB_DEVICE_GET_CDESC, &mut d, FREAD_ONLY),
+            Ok(())
+        );
+        udc = back(&d);
+        assert_eq!(bytes(&udc.udc_desc), cdesc[..9].to_vec());
+        udc.udc_config_index = 3;
+        let mut d = bytes(&udc);
+        assert_eq!(
+            usbioctl(0, USB_DEVICE_GET_CDESC, &mut d, FREAD_ONLY),
+            Err(Errno::EINVAL)
+        );
+        udc.udc_addr = 0;
+        let mut d = bytes(&udc);
+        assert_eq!(
+            usbioctl(0, USB_DEVICE_GET_CDESC, &mut d, FREAD_ONLY),
+            Err(Errno::EINVAL)
+        );
+
+        // USB_DEVICE_GET_FDESC: the whole descriptor cut to the caller's size, which stays.
+        for size in [4u32, 1000] {
+            let mut udf = UsbDeviceFdesc {
+                udf_addr: 2,
+                udf_size: size,
+                udf_data: UDATA,
+                ..UsbDeviceFdesc::default()
+            };
+            UserPtr::<u8>::new(UDATA)
+                .copyout_slice(&[0xee; 64])
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            let mut d = bytes(&udf);
+            assert_eq!(
+                usbioctl(0, USB_DEVICE_GET_FDESC, &mut d, FREAD_ONLY),
+                Ok(())
+            );
+            udf = back(&d);
+            assert_eq!((udf.udf_bus, udf.udf_size), (0, size));
+            let n = cdesc.len().min(size as usize);
+            assert_eq!(user_bytes(UDATA, n), Some(cdesc[..n].to_vec()));
+            assert_eq!(user_bytes(UDATA + n, 1), Some(vec![0xee]));
+        }
+        // A `udf_data` that faults: the descriptor read, its copy out refused.
+        let udf = UsbDeviceFdesc {
+            udf_addr: 2,
+            udf_size: 1000,
+            udf_data: UBAD,
+            ..UsbDeviceFdesc::default()
+        };
+        let mut d = bytes(&udf);
+        assert_eq!(
+            usbioctl(0, USB_DEVICE_GET_FDESC, &mut d, FREAD_ONLY),
+            Err(Errno::EFAULT)
+        );
+
+        // Row 127: a configuration whose `wTotalLength` (4) is shorter than its own header;
+        // `_CDESC` answers the 4 bytes the device gave and zeros past them, never what lies
+        // beyond the descriptor's allocation.
+        {
+            let mut g = fake_dev::lock(&b.w);
+            let c = &mut g.devs[1].cdesc;
+            c.truncate(9);
+            c[1] = UDESC_CONFIG;
+            c[2..4].copy_from_slice(&4u16.to_le_bytes());
+        }
+        let short = fake_dev::lock(&b.w).devs[1].cdesc.clone();
+        let mut d = bytes(&UsbDeviceCdesc {
+            udc_addr: 2,
+            ..UsbDeviceCdesc::default()
+        });
+        assert_eq!(
+            usbioctl(0, USB_DEVICE_GET_CDESC, &mut d, FREAD_ONLY),
+            Ok(())
+        );
+        let got: UsbDeviceCdesc = back(&d);
+        let mut want = short[..4].to_vec();
+        want.resize(9, 0);
+        assert_eq!(bytes(&got.udc_desc), want);
+        fake_dev::lock(&b.w).devs[1].cdesc = cdesc.clone();
+
+        // USB_REQUEST: the device's descriptor read into user memory.
+        let mut ur = UsbCtlRequest {
+            ucr_addr: 2,
+            ucr_data: UDATA,
+            ..UsbCtlRequest::default()
+        };
+        ur.ucr_request.bmRequestType = UT_READ_DEVICE;
+        ur.ucr_request.bRequest = UR_GET_DESCRIPTOR;
+        usetw(&mut ur.ucr_request.wValue, u16::from(UDESC_DEVICE) << 8);
+        usetw(&mut ur.ucr_request.wLength, 18);
+        let mut d = bytes(&ur);
+        assert_eq!(
+            usbioctl(0, USB_REQUEST, &mut d, FREAD_ONLY),
+            Err(Errno::EBADF)
+        );
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Ok(()));
+        let got: UsbCtlRequest = back(&d);
+        assert_eq!(got.ucr_actlen, 18);
+        assert_eq!(user_bytes(UDATA, 18), Some(ddesc.to_vec()));
+        // An address with no device.
+        ur.ucr_addr = 9;
+        let mut d = bytes(&ur);
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Err(Errno::ENXIO));
+        // A class request to the hub (address 1): its status read.
+        ur.ucr_addr = 1;
+        ur.ucr_request.bmRequestType = UT_READ_CLASS_DEVICE;
+        ur.ucr_request.bRequest = UR_GET_STATUS;
+        usetw(&mut ur.ucr_request.wValue, 0);
+        usetw(&mut ur.ucr_request.wLength, 4);
+        let mut d = bytes(&ur);
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Ok(()));
+        assert_eq!(back::<UsbCtlRequest>(&d).ucr_actlen, 4);
+        assert_eq!(user_bytes(UDATA, 4), Some(vec![0; 4]));
+
+        // An OUT request: its data copied in from `ucr_data` and sent with it.
+        UserPtr::<u8>::new(UDATA)
+            .copyout_slice(&[1, 2, 3, 4])
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let _ = b.hc.take_written();
+        ur.ucr_addr = 2;
+        ur.ucr_request.bmRequestType = UT_WRITE_CLASS_DEVICE;
+        ur.ucr_request.bRequest = UR_SET_FEATURE;
+        usetw(&mut ur.ucr_request.wLength, 4);
+        let mut d = bytes(&ur);
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Ok(()));
+        assert_eq!(back::<UsbCtlRequest>(&d).ucr_actlen, 4);
+        assert_eq!(b.hc.take_written(), vec![vec![1, 2, 3, 4]]);
+        // Its `ucr_data` faulting: refused before the request goes out.
+        ur.ucr_data = UBAD;
+        let _ = b.hc.take_requests();
+        let mut d = bytes(&ur);
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Err(Errno::EFAULT));
+        assert!(b.hc.take_requests().is_empty());
+
+        // An IN request longer than the answer: with `USBD_SHORT_XFER_OK`, `ucr_actlen` the
+        // 18 bytes that moved and only those copied out; without it, a short transfer (EIO).
+        UserPtr::<u8>::new(UDATA)
+            .copyout_slice(&[0xee; 64])
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        ur.ucr_data = UDATA;
+        ur.ucr_request.bmRequestType = UT_READ_DEVICE;
+        ur.ucr_request.bRequest = UR_GET_DESCRIPTOR;
+        usetw(&mut ur.ucr_request.wValue, u16::from(UDESC_DEVICE) << 8);
+        usetw(&mut ur.ucr_request.wLength, 64);
+        ur.ucr_flags = i32::from(USBD_SHORT_XFER_OK);
+        let mut d = bytes(&ur);
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Ok(()));
+        assert_eq!(back::<UsbCtlRequest>(&d).ucr_actlen, 18);
+        assert_eq!(user_bytes(UDATA, 18), Some(ddesc.to_vec()));
+        assert_eq!(user_bytes(UDATA + 18, 1), Some(vec![0xee]));
+        ur.ucr_flags = 0;
+        let mut d = bytes(&ur);
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Err(Errno::EIO));
+        // An IN request whose `ucr_data` faults: the data read, its copy out refused.
+        ur.ucr_flags = i32::from(USBD_SHORT_XFER_OK);
+        ur.ucr_data = UBAD;
+        let mut d = bytes(&ur);
+        assert_eq!(usbioctl(0, USB_REQUEST, &mut d, rw), Err(Errno::EFAULT));
+
+        // USB_DEVICESTATS: the control requests counted.
+        let mut d = bytes(&sysdefs::dev::usb::usb::UsbDeviceStats::default());
+        assert_eq!(usbioctl(0, USB_DEVICESTATS, &mut d, FREAD_ONLY), Ok(()));
+        let st: sysdefs::dev::usb::usb::UsbDeviceStats = back(&d);
+        assert!(st.uds_requests[usize::from(UE_CONTROL)] > 0);
+
+        // A dying bus answers nothing.
+        b.a.bus.dying.set(1);
+        assert_eq!(usbioctl(0, USB_DEVICESTATS, &mut d, rw), Err(Errno::EIO));
+        b.a.bus.dying.set(0);
+
+        b.detach();
+    }
+
+    /// `FREAD` alone.
+    const FREAD_ONLY: i32 = sysdefs::file::fcntl::FREAD;
 }
 /* </TESTS> */

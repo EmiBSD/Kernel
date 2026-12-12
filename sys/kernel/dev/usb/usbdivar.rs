@@ -391,7 +391,14 @@ pub struct UsbdBus {
     pub intr_context: AtomicCell<i32>,
     /// `no_intrs`.
     pub no_intrs: AtomicCell<u32>,
-    /// `soft`: the soft interrupt's handle (`usb_attach`), emptied by `usb_detach`.
+    /// `soft`: the soft interrupt's handle (`usb_attach`), emptied by `usb_detach`. Read by
+    /// `usb_schedsoftintr` from the controller's interrupt, which every arm64 controller
+    /// establishes at `IPL_USB` (`IPL_BIO`), xhci(4) and ehci(4) `MPSAFE`; so both writes run
+    /// at `splhardusb()`: the interrupt cannot land on the writer's own CPU while it holds the
+    /// cell (the one deadlock of `ReadMostly`), and another CPU's handler only spins in `read`
+    /// for the replacement's few stores (a wait, never a sleep or a lock). The reader holds
+    /// the cell across `SoftHandle::schedule`, so the detach's replacement waits for a
+    /// schedule in progress, and the handler is disestablished (and waited for) after it.
     pub soft: ReadMostly<Option<SoftHandle>>,
 }
 
