@@ -56,6 +56,11 @@
 //! only registers and atomics and schedules the soft interrupt.
 //!
 //! ## Deviations
+//! - `xhci_detach` waits for the abort tasks of the transfers the controller still holds
+//!   (`usb_rem_wait_task`, after `config_detach_children`) before it aborts the command ring
+//!   and frees the rings: the C goes straight to `xhci_command_abort`, so a timeout's
+//!   `xhci_timeout_task` queued or running then can reach the freed rings
+//!   (`docs/OPENBSD_BUGS.md` row 137, fixed).
 //! - `XHCI_DEBUG` is not in GENERIC: the `DPRINTF`s, `xhci_dump_trb`, `xhci_cmd_noop` and the
 //!   debug blocks of `xhci_init`, `xhci_config` and `xhci_setaddr` are absent, as in a kernel
 //!   built without it.
@@ -618,11 +623,13 @@ pub fn xhci_detach(sc: &Xhci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The abort tasks of the transfers the controller still holds (in flight on a pipe's ring,
-/// or the one an abort command stops) taken off their queue and waited for, so none runs on
-/// the controller once `xhci_detach` frees its rings; the C lets a stray task run (ehci's
-/// `usb_delay_ms(300)`, "let stray task complete"). The handles are gathered under the state's
-/// lock and waited for after it, which no task needs to finish.
+/// The abort tasks of the transfers the controller still holds (one per TD in flight on a
+/// pipe's ring, and the one an abort command stops) taken off their queue and waited for, so
+/// none runs on the controller once `xhci_detach` frees its rings; the C waits for none
+/// (`docs/OPENBSD_BUGS.md` row 137). Each transfer is waited for once: the TDs' queue names
+/// each TD by its last TRB, which alone holds the transfer, and the aborted transfer is left
+/// out of it when it is one of them. The handles are gathered under the state's lock and
+/// waited for after it, which no task needs to finish.
 fn xhci_wait_abort_tasks(sc: &Xhci) {
     let mut held: Vec<XferRef> = Vec::new();
     {
@@ -634,8 +641,21 @@ fn xhci_wait_abort_tasks(sc: &Xhci) {
                 .flatten()
                 .filter_map(XhciPipeBox::get_mut)
             {
-                held.extend(xp.aborted_xfer.clone());
-                held.extend(xp.trbs.iter().filter_map(|t| t.xfer.clone()));
+                let aborted = xp.aborted_xfer.clone();
+                for n in 0..xp.tds.len() {
+                    let Some(x) = xp
+                        .tds
+                        .get(n)
+                        .and_then(|last| xp.trbs.get(last))
+                        .and_then(|t| t.xfer.clone())
+                    else {
+                        continue;
+                    };
+                    if !aborted.as_ref().is_some_and(|a| XferRef::ptr_eq(a, &x)) {
+                        held.push(x);
+                    }
+                }
+                held.extend(aborted);
             }
         }
     }
