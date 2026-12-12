@@ -68,8 +68,12 @@
 //!   `BufqSlot`), a queued buffer one more until its I/O is done (`b_bq`: set in
 //!   `bufq_queue`'s section of the cache's lock, taken by `biodone`'s, which calls
 //!   [`bufq_done`]), and so does a `bwrite` note naming the queue (`fs::bio`'s
-//!   `QueueNote`); a queue dies with its last holder. Cost against the C: one handle clone
-//!   and one drop (two atomic operations) per queued buffer, no lock or spl transition more.
+//!   `QueueNote`); a queue dies with its last holder, never under the cache's lock (`biodone`
+//!   drops `b_bq` after its section). Cost against the C: one handle clone and one drop (two
+//!   atomic operations) per queued buffer, no lock or spl transition more; a noted `bwrite`
+//!   pays its note's handle and slot claims (`fs::bio`'s `note_take` counts them), and `bsd`'s
+//!   drivers the slot's read and one more section of the cache's lock (`BufqSlot`,
+//!   [`bufq_queue_parked`], scaffolding).
 //! - `bufqs` is a `PinList` of the blocks under [`BUFQS`] (a `Mutexed<()>` at `IPL_NONE`, the
 //!   C's `bufqs_mtx`), the list's place holding a handle parked on the queue itself
 //!   (`listed`, the disk's `dk_self` shape) from `bufq_init` to `bufq_destroy`. `bufq_restart`
@@ -534,7 +538,7 @@ pub fn bufq_wait(bq: &Bufq) {
 
 /// `bufq_done(bq, bp)`: a queued buffer's I/O finished (`biodone`, which took the buffer's
 /// `b_bq` handle in its section of the cache's lock: the C's `bp->b_bq = NULL`, and drops it
-/// after this call).
+/// after this call, once that section is over).
 pub fn bufq_done(bq: &Bufq, bp: &Buf) {
     let st = bq.st.lock();
     kassert!(bq.outstanding.load(Ordering::Relaxed) > 0);

@@ -1460,6 +1460,12 @@ fn note_claim(bp: &Buf) -> Option<usize> {
 /// I/O is done already (the C's `bp->b_bq` after the strategy call). The key is freed first,
 /// so a `note_queued` that runs after it (an interrupt of this CPU among them) matches
 /// nothing and never waits for the slot's claim held here.
+///
+/// Cost of a noted `bwrite` whose buffer is queued, beyond the queued buffer's own two atomic
+/// operations (`b_bq`'s clone and drop): the note's handle is a clone in [`note_queued`] and a
+/// drop after `bufq_wait` (two more), and the slot is claimed three times (the claim's
+/// emptying, `note_queued`'s write, this take), each a compare-and-swap and a store; no lock
+/// or spl transition. A `bwrite` without a note pays none of it.
 fn note_take(i: usize) -> Option<BufqRef> {
     let n = &QUEUE_NOTE[i];
     let word = n.word.swap(0, Mem::SeqCst);
@@ -1469,7 +1475,8 @@ fn note_take(i: usize) -> Option<BufqRef> {
 }
 
 /// `bufq_queue` put `bp` on `bq`: a handle of it written into the note a `bwrite` claimed
-/// for `bp`, if any.
+/// for `bp`, if any: a clone and one claim of the slot (a compare-and-swap and a store), the
+/// note's share of the cost [`note_take`] counts; one load when no note is claimed.
 pub(crate) fn note_queued(bp: &Buf, bq: &BufqRef) {
     if NOTES_CLAIMED.load(Mem::SeqCst) == 0 {
         return;
@@ -2060,12 +2067,15 @@ fn biodone_locked(t: BufRef, mut g: Cache) {
         drop(g);
         kpanic(format_args!("biodone already"));
     }
-    biodone_mark(&mut g, t.buf());
+    // The disk queue's handle `b_bq` held (`biodone_mark`), dropped once `g` is: the last
+    // one frees a queue whose owner is gone, never under the cache's lock.
+    let bq = biodone_mark(&mut g, t.buf());
 
     if flags & B_CALL != 0 {
         // if necessary, call out (without the cache's lock: the callbacks take it)
         let iodone = t.buf().iodone(&g);
         drop(g);
+        drop(bq);
         t.buf().clr(B_CALL); // but note callout done
         match iodone {
             Some(Iodone::Kernel(f)) => f(t),
@@ -2083,24 +2093,29 @@ fn biodone_locked(t: BufRef, mut g: Cache) {
     } else if flags & B_ASYNC != 0 {
         // if async, release it: in this section, as the C releases it at splbio
         brelse_locked(&mut g, t);
+        drop(g);
+        drop(bq);
     } else {
         // or just wakeup the buffer
         t.buf().clr(B_WANTED);
         Buf::park_locked(&mut g, t);
         drop(g);
+        drop(bq);
         wakeup(chan);
     }
 }
 
 /// `biodone`'s marks under the cache's lock: `B_DONE`, the disk queue's `bufq_done`, a
-/// write's `vwakeup`, the pending counters.
-fn biodone_mark(g: &mut Cache, bp: &Buf) {
+/// write's `vwakeup`, the pending counters. Answers the queue's handle `b_bq` held, for the
+/// caller to drop after its section of the cache's lock.
+#[must_use]
+fn biodone_mark(g: &mut Cache, bp: &Buf) -> Option<BufqRef> {
     bp.set(B_DONE); // note that it's done
 
-    // bufq_done(bp->b_bq, bp), whose bp->b_bq = NULL is the take: the queue's handle is
-    // dropped after it (the last one frees a queue whose owner is gone).
-    if let Some(bq) = bp.take_bq_locked(g) {
-        super::bufq::bufq_done(&bq, bp);
+    // bufq_done(bp->b_bq, bp), whose bp->b_bq = NULL is the take.
+    let bq = bp.take_bq_locked(g);
+    if let Some(bq) = &bq {
+        super::bufq::bufq_done(bq, bp);
     }
 
     if !bp.isset(B_READ) {
@@ -2114,6 +2129,7 @@ fn biodone_mark(g: &mut Cache, bp: &Buf) {
             bc_add(&BCSTATS.pendingwrites, -1);
         }
     }
+    bq
 }
 
 /// [`biodone`] of a cluster read's read-ahead buffer inside the callback's section of the
@@ -2128,8 +2144,11 @@ fn biodone_async_locked(g: &mut Cache, t: BufRef) {
             "biodone: a read-ahead buffer done or not async"
         ));
     }
-    biodone_mark(g, t.buf());
+    // A read-ahead buffer never went to a disk queue (only the cluster's master did), so it
+    // holds no `b_bq` handle and nothing is freed here under the cache's lock.
+    let bq = biodone_mark(g, t.buf());
     brelse_locked(g, t);
+    drop(bq);
 }
 
 // DDB: bcstats_print waits for the ddb command loop (db_command.c).
