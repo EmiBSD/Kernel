@@ -162,7 +162,9 @@
 //!   owner's by then (the C reads it anyway). A `bwrite` that finds the table's 32 notes
 //!   taken writes without one and skips that one `bufq_wait`, where the C, which has no
 //!   bound, would throttle it: only the writer's pacing differs, never a result userland sees
-//!   (it never sleeps for a note: the C does not sleep before `VOP_STRATEGY`).
+//!   (it never sleeps for a note: the C does not sleep before `VOP_STRATEGY`). The note
+//!   holds a handle on the queue (N7.4p), so the queue `bufq_wait` sleeps on outlives a softc
+//!   detached under the write, where the C would sleep on freed memory.
 //! - `curproc->p_ru.ru_inblock++`/`ru_oublock++` go through the vnode's [`BufVnode`]
 //!   (`charge_io`), which reaches the running thread.
 //!
@@ -203,6 +205,7 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
 use hal::sync::sleep::{INFSLP, PRIBIO, curproc_word, sched_pause, wakeup};
+use hal::sync::slot::LoanSlot;
 use hal::vm::param::{atop, round_page};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
@@ -222,6 +225,7 @@ use super::buf::{
     B_WRITEINPROG, BCACHE_MIN, BUFPL, Buf, BufRef, ByBufhead, ByFreelist, ByLblkno, ByValist,
     ByVnbufs, Iodone, MAXPHYS, Pages, RESERVE_PAGES, RESERVE_SLOTS,
 };
+use super::bufq::BufqRef;
 use crate::assert::{kassert, kpanic};
 use crate::vm::km::{NO_CONSTRAINT, VM_KERNEL_SPACE_SIZE};
 use crate::vm::page::{Owner, uvm_pagecount, uvm_pagelookup, uvm_pagerealloc};
@@ -560,21 +564,25 @@ const NOTE_DONE: usize = 1;
 struct QueueNote {
     /// The buffer's address (with [`NOTE_DONE`]), 0 for a free note.
     word: AtomicUsize,
-    /// The queue `bufq_queue` put the buffer on, written by whichever thread queues the buffer
-    /// (the strategy routine's, or a thread of the driver's it hands the buffer to) and read
-    /// by the claiming `bwrite` after its strategy call. An atomic link, so the two never
-    /// race on memory; a write that comes after the read only costs that write its
-    /// `bufq_wait`, and one meant for an earlier buffer at the same address (a note of the
-    /// same key claimed again) can only name a queue that buffer went on: only the pacing of
-    /// the writer can change, never a result.
-    bq: hal::ds::link::Link<super::bufq::Bufq>,
+    /// The queue `bufq_queue` put the buffer on, a handle (the queue lives while the note
+    /// names it), written by whichever thread queues the buffer (the strategy routine's, or a
+    /// thread of the driver's it hands the buffer to) and taken by the claiming `bwrite`
+    /// after its strategy call. A loan slot, so the two never race on memory: its claim is
+    /// held only for the store or the take, never across a sleep, and an interrupt of the
+    /// taking CPU never contends for it (`note_take` frees the note's key first, so a later
+    /// `note_queued` matches nothing). A write that comes after the take only costs that
+    /// write its `bufq_wait` (the handle stays until the note's next claim drops it), and one
+    /// meant for an earlier buffer at the same address (a note of the same key claimed again)
+    /// can only name a queue that buffer went on: only the pacing of the writer can change,
+    /// never a result.
+    bq: LoanSlot<Option<BufqRef>>,
 }
 
 impl QueueNote {
     const fn new() -> Self {
         Self {
             word: AtomicUsize::new(0),
-            bq: hal::ds::link::Link::new(),
+            bq: LoanSlot::new(None),
         }
     }
 }
@@ -1408,7 +1416,7 @@ pub fn bwrite(t: BufRef) -> Result<(), Errno> {
     // If the queue is above the high water mark, wait till the number of outstanding write
     // bufs drops below the low water mark.
     if let Some(bq) = note.and_then(note_take) {
-        super::bufq::bufq_wait(bq);
+        super::bufq::bufq_wait(&bq);
     }
 
     let Some(r) = r else {
@@ -1438,7 +1446,9 @@ fn note_claim(bp: &Buf) -> Option<usize> {
             .compare_exchange(0, key, Mem::SeqCst, Mem::Relaxed)
             .is_ok()
         {
-            n.bq.set(None);
+            // A handle a late write left (after an earlier take) goes now. Nothing queues
+            // the claimer's busy buffer meanwhile, so no interrupt contends for the slot.
+            drop(n.bq.take());
             NOTES_CLAIMED.fetch_add(1, Mem::SeqCst);
             return Some(i);
         }
@@ -1447,24 +1457,26 @@ fn note_claim(bp: &Buf) -> Option<usize> {
 }
 
 /// Gives the note `i` back: the queue its buffer went on, `None` when it went on none or its
-/// I/O is done already (the C's `bp->b_bq` after the strategy call).
-fn note_take(i: usize) -> Option<&'static super::bufq::Bufq> {
+/// I/O is done already (the C's `bp->b_bq` after the strategy call). The key is freed first,
+/// so a `note_queued` that runs after it (an interrupt of this CPU among them) matches
+/// nothing and never waits for the slot's claim held here.
+fn note_take(i: usize) -> Option<BufqRef> {
     let n = &QUEUE_NOTE[i];
-    let bq = n.bq.get();
-    n.bq.set(None);
     let word = n.word.swap(0, Mem::SeqCst);
+    let bq = n.bq.take();
     NOTES_CLAIMED.fetch_sub(1, Mem::SeqCst);
     if word & NOTE_DONE != 0 { None } else { bq }
 }
 
-/// `bufq_queue` put `bp` on `bq`: written into the note a `bwrite` claimed for `bp`, if any.
-pub(crate) fn note_queued(bp: &Buf, bq: &'static super::bufq::Bufq) {
+/// `bufq_queue` put `bp` on `bq`: a handle of it written into the note a `bwrite` claimed
+/// for `bp`, if any.
+pub(crate) fn note_queued(bp: &Buf, bq: &BufqRef) {
     if NOTES_CLAIMED.load(Mem::SeqCst) == 0 {
         return;
     }
     let key = note_key(bp);
     if let Some(n) = QUEUE_NOTE.iter().find(|n| n.word.load(Mem::SeqCst) == key) {
-        n.bq.set(Some(bq));
+        drop(n.bq.replace(Some(bq.clone())));
     }
 }
 
@@ -2048,7 +2060,7 @@ fn biodone_locked(t: BufRef, mut g: Cache) {
         drop(g);
         kpanic(format_args!("biodone already"));
     }
-    biodone_mark(&g, t.buf());
+    biodone_mark(&mut g, t.buf());
 
     if flags & B_CALL != 0 {
         // if necessary, call out (without the cache's lock: the callbacks take it)
@@ -2082,11 +2094,13 @@ fn biodone_locked(t: BufRef, mut g: Cache) {
 
 /// `biodone`'s marks under the cache's lock: `B_DONE`, the disk queue's `bufq_done`, a
 /// write's `vwakeup`, the pending counters.
-fn biodone_mark(_g: &Cache, bp: &Buf) {
+fn biodone_mark(g: &mut Cache, bp: &Buf) {
     bp.set(B_DONE); // note that it's done
 
-    if let Some(bq) = bp.bq() {
-        super::bufq::bufq_done(bq, bp);
+    // bufq_done(bp->b_bq, bp), whose bp->b_bq = NULL is the take: the queue's handle is
+    // dropped after it (the last one frees a queue whose owner is gone).
+    if let Some(bq) = bp.take_bq_locked(g) {
+        super::bufq::bufq_done(&bq, bp);
     }
 
     if !bp.isset(B_READ) {
@@ -2762,7 +2776,8 @@ pub fn bio_test_reset() {
     SYNCER.store(0, Mem::Relaxed);
     for n in &QUEUE_NOTE {
         n.word.store(0, Mem::Relaxed);
-        n.bq.set(None);
+        // An earlier test's queue: forgotten, never dropped into this test's memory.
+        core::mem::forget(n.bq.take());
     }
     NOTES_CLAIMED.store(0, Mem::Relaxed);
 }
@@ -3135,28 +3150,40 @@ mod tests {
 
     /// `bwrite`'s queue notes (the C's `bp->b_bq` read after the strategy call): the queue
     /// noted for the claimed buffer only, cleared by `bufq_done`, a note reused for another
-    /// buffer left alone by a late `done`, and the table's bound.
+    /// buffer left alone by a late `done`, and the table's bound; a note holds a handle of
+    /// its queue from `note_queued` to its take, and none after it.
     #[test]
     fn a_bwrite_note_names_its_buffers_queue_until_the_io_is_done() {
         let (_g, _tv) = setup(64);
-        let bq: &'static super::super::bufq::Bufq =
-            Box::leak(Box::new(super::super::bufq::Bufq::new()));
+        let bq = super::super::bufq::bufq_init(super::super::buf::BUFQ_FIFO);
+        // The caller's handle and the one bufqs holds.
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 2);
         let a: &'static Buf = Box::leak(Box::new(Buf::new()));
         let b: &'static Buf = Box::leak(Box::new(Buf::new()));
 
         // Queued and not done: the writer waits on that queue.
         let n = note_claim(a).expect("a note");
-        note_queued(b, bq); // another buffer's queue is not noted
-        assert!(QUEUE_NOTE[n].bq.get().is_none());
-        note_queued(a, bq);
-        assert!(note_take(n).is_some_and(|q| ptr::eq(q, bq)));
+        note_queued(b, &bq); // another buffer's queue is not noted
+        assert!(QUEUE_NOTE[n].bq.update(|q| q.is_none()));
+        note_queued(a, &bq);
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 3, "the note's handle");
+        let q = note_take(n).expect("the queue");
+        assert!(hal::mem::malloc::MArc::ptr_eq(&q, &bq));
+        drop(q);
+        assert_eq!(
+            hal::mem::malloc::MArc::count(&bq),
+            2,
+            "the take gave it back"
+        );
         assert_eq!(NOTES_CLAIMED.load(Mem::SeqCst), 0);
 
-        // Done before the strategy call returned: no wait (b_bq is NULL again).
+        // Done before the strategy call returned: no wait (b_bq is NULL again), and the
+        // note's handle dropped with the take.
         let n = note_claim(a).expect("a note");
-        note_queued(a, bq);
+        note_queued(a, &bq);
         note_done(a);
         assert!(note_take(n).is_none());
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 2);
 
         // Queued on none (a strategy that finished the I/O itself): no wait.
         let n = note_claim(a).expect("a note");
@@ -3167,9 +3194,26 @@ mod tests {
         let n = note_claim(a).expect("a note");
         assert!(note_take(n).is_none());
         let m = note_claim(b).expect("a note");
-        note_queued(b, bq);
+        note_queued(b, &bq);
         note_done(a);
-        assert!(note_take(m).is_some_and(|q| ptr::eq(q, bq)));
+        assert!(note_take(m).is_some_and(|q| hal::mem::malloc::MArc::ptr_eq(&q, &bq)));
+
+        // A late write after the take (the note's key freed first): the handle it leaves is
+        // dropped by the note's next claim.
+        let n = note_claim(a).expect("a note");
+        assert!(note_take(n).is_none());
+        drop(QUEUE_NOTE[n].bq.replace(Some(bq.clone())));
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 3);
+        let n2 = note_claim(a).expect("a note");
+        assert_eq!(n2, n, "the first free note");
+        assert_eq!(hal::mem::malloc::MArc::count(&bq), 2);
+        assert!(note_take(n2).is_none());
+        super::super::bufq::bufq_destroy(&bq);
+        assert_eq!(
+            hal::mem::malloc::MArc::count(&bq),
+            1,
+            "bufqs gave its handle back"
+        );
 
         // The table's bound: every note claimed, then none.
         let bufs: Vec<&'static Buf> = (0..QUEUE_NOTES)

@@ -68,7 +68,7 @@ use core::ptr::{self, NonNull};
 use crate::dev::ata::atareg::Ataparams;
 use crate::dev::ata::atavar::AtaDriveDatas;
 use crate::kern::subr_prf::panic;
-use crate::sys::buf::{Buf, Bufq};
+use crate::sys::buf::{Buf, BufqSlot};
 use crate::sys::device::{Device, Softc};
 use crate::sys::disk::DiskSlot;
 use crate::sys::disklabel::Disklabel;
@@ -228,7 +228,7 @@ pub struct WdSoftc {
     /// `sc_dk`.
     pub sc_dk: DiskSlot,
     /// `sc_bufq`.
-    pub sc_bufq: Bufq,
+    pub sc_bufq: BufqSlot,
 
     /* IDE disk soft states */
     /// `sc_wdc_bio`: current transfer.

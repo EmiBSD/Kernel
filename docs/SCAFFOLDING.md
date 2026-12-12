@@ -268,6 +268,13 @@ Locations are on `main` at the commit that last edited this file.
 | `disk_attach_unit` | `sys/kernel/dev/disk.rs` | vnd(4)'s `struct device` is made by hand in `bsd` (no `cfdata`, no node in the kernel's tree): its disk attaches by name and unit | N7.7 (vnd) |
 | diskmap(4)'s five `cdevsw` entry points as concrete functions over `BsdProcGlue` | `sys/dev/diskmap.rs` | `cdevsw[90].d_ioctl` and `kern_pledge.rs`'s `DIOCMAP` arm compare one function's address; a generic's instances may differ between codegen units | N8 (the device switch, U5) |
 
+## The disk queue's legacy edge (N7.4p)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The shim: `BufqSlot` (a `ReadMostly<Option<BufqRef>>` in each legacy softc, written at splbio) and LZ's function names over it (`bufq_init`, `bufq_destroy`, `bufq_drain`, `bufq_peek`, `bufq_queue`, `bufq_dequeue`), each reading the slot's handle (one reader count) where the kernel's callers hold a `BufqRef` | `sys/sys/buf.rs` | The kernel's `Bufq` holds a `Mutexed` and a `PinEntry`, not valid all zero, so the legacy softcs (zeroed by `config_make_softc`) hold a slot of its handle, as `DiskSlot`; the drivers keep their call sites | N7.4f (sd, cd), N10 (wd, fd) |
+| `bufq_queue_parked`, `bufq_dequeue_parked` | `sys/kernel/fs/bufq.rs` | The legacy strategy routines hold a buffer by address with its token parked: the queue links the buffer by a counted link of its own and leaves the token where it is; since N7.4p the first costs one section of the cache's lock (it sets `b_bq`, a handle) and a handle clone per queued buffer, where the kernel's `bufq_queue` sets it in the park's own section | With the last legacy driver: N7.4f (sd, cd), N10 (wd, fd) |
+
 ## The device tree reader's legacy edge (N7.2b0)
 
 | What | Where | Why | Removed by |
