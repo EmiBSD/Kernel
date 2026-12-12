@@ -1560,7 +1560,7 @@ pub fn usbd_request_async(
         usbd_setup_default_xfer(
             xfer,
             xfer.dev,
-            priv_,
+            ptr::null_mut(),
             USBD_DEFAULT_TIMEOUT,
             req,
             ptr::null_mut(),
@@ -1569,6 +1569,8 @@ pub fn usbd_request_async(
             Some(callback),
         )
     };
+    // `priv` is only handed back to the callback, never read here.
+    xfer.priv_.set(priv_);
     let err = usbd_transfer(xfer);
     // A root hub completes the request inside the call, and its callback may free the
     // transfer: then the shadow is still here (`usbd_free_xfer` left it), and is freed now,
