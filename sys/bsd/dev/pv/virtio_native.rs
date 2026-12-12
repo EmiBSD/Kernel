@@ -634,8 +634,12 @@ impl DmaMemory for LegacyDmaMemory {
     }
 }
 /// `sc_dmat`'s map half (N7.3b): `bus_dmamap_create` of the transport's tag, the map a
-/// [`LegacyMap`].
+/// [`LegacyMap`]; its memory half (N7.10a.h) the same record's `DmaMemory`.
 impl DmaTag for LegacyDmaMemory {
+    fn memory(&'static self) -> &'static dyn DmaMemory {
+        self
+    }
+
     fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno> {
         let mut flags = if req.nowait {
             BUS_DMA_NOWAIT

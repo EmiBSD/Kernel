@@ -47,6 +47,7 @@
 //! `<dev/usb/xhcireg.h>`.
 //!
 //! Upstream: sys/dev/usb/xhcireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/xhcireg.rs@e8249449d905
 //!
 //! The capability registers sit at the start of the memory BAR; the operational registers
 //! follow at `XHCI_CAPLENGTH`, the runtime registers at `XHCI_RTSOFF` and the doorbells at
@@ -59,36 +60,42 @@
 //!   the PCI configuration register numbers `i32` (`pci_conf_read`'s `int reg`).
 //! - Function-like macros (`XHCI_PORTSC(n)`, `XHCI_TRB_GET_SLOT(x)`, ...) are `const fn`s
 //!   with the macro's name in lower case (`docs/C_TO_RUST.md`).
-//! - The structures are `#[repr(C)]` with their C sizes pinned by compile-time checks; the
-//!   driver never takes a reference into DMA memory but reads and writes them through raw
-//!   pointers (`xhci.rs`).
+//! - The structures are `#[repr(C)]` and `sysdefs::abi_pod!` (no padding, any bit pattern
+//!   valid), their C sizes pinned by compile-time checks; the driver copies them in and out of
+//!   its DMA buffers by value (`hal::dev::dma::DmaBuf::read`, `write`) and never holds a
+//!   reference into DMA memory. Their fields are the controller's little-endian words: the
+//!   C's `htole32`/`letoh32` are the identity on arm64, the one machine built before N10.
 //! - `XHCI_TRB_FLAGS_BITMASK` is a byte string for `%b`, as the C's string literal.
-
-use crate::machine::bus::BusSize;
+//!
+//! ## Redesign
+//! - N7.10a.x: LZ's file moved into the kernel beside `bsd`'s copy, which stays until the
+//!   flip. Offsets are plain `usize` (LZ's `BusSize`, a `bsd` machine type the kernel does
+//!   not name), and the five DMA structures are `AbiPod` so `xhci.rs` reads and writes them
+//!   through a `DmaBuf` with no `unsafe` (LZ: volatile accesses through raw pointers).
 
 /* Data Structure Boundary and Alignment Requirement. */
 /// `XHCI_DCBAA_ALIGN`.
-pub const XHCI_DCBAA_ALIGN: BusSize = 64;
+pub const XHCI_DCBAA_ALIGN: usize = 64;
 /// `XHCI_ICTX_ALIGN`.
-pub const XHCI_ICTX_ALIGN: BusSize = 64;
+pub const XHCI_ICTX_ALIGN: usize = 64;
 /// `XHCI_SCTX_ALIGN`.
-pub const XHCI_SCTX_ALIGN: BusSize = 32;
+pub const XHCI_SCTX_ALIGN: usize = 32;
 /// `XHCI_OCTX_ALIGN`.
-pub const XHCI_OCTX_ALIGN: BusSize = 32;
+pub const XHCI_OCTX_ALIGN: usize = 32;
 /// `XHCI_XFER_RING_ALIGN`.
-pub const XHCI_XFER_RING_ALIGN: BusSize = 16;
+pub const XHCI_XFER_RING_ALIGN: usize = 16;
 /// `XHCI_CMDS_RING_ALIGN`.
-pub const XHCI_CMDS_RING_ALIGN: BusSize = 64;
+pub const XHCI_CMDS_RING_ALIGN: usize = 64;
 /// `XHCI_EVTS_RING_ALIGN`.
-pub const XHCI_EVTS_RING_ALIGN: BusSize = 64;
+pub const XHCI_EVTS_RING_ALIGN: usize = 64;
 /// `XHCI_RING_BOUNDARY`.
-pub const XHCI_RING_BOUNDARY: BusSize = 64 * 1024;
+pub const XHCI_RING_BOUNDARY: usize = 64 * 1024;
 /// `XHCI_ERST_ALIGN`.
-pub const XHCI_ERST_ALIGN: BusSize = 64;
+pub const XHCI_ERST_ALIGN: usize = 64;
 /// `XHCI_ERST_BOUNDARY`.
-pub const XHCI_ERST_BOUNDARY: BusSize = 0;
+pub const XHCI_ERST_BOUNDARY: usize = 0;
 /// `XHCI_SPAD_TABLE_ALIGN`.
-pub const XHCI_SPAD_TABLE_ALIGN: BusSize = 64;
+pub const XHCI_SPAD_TABLE_ALIGN: usize = 64;
 
 /* XHCI PCI config registers */
 /// `PCI_CBMEM`: configuration base MEM.
@@ -118,18 +125,18 @@ pub const PCI_XHCI_INTEL_USB3PRM: i32 = 0xdc;
 
 /* XHCI capability registers */
 /// `XHCI_CAPLENGTH`: RO Capability reg. length field.
-pub const XHCI_CAPLENGTH: BusSize = 0x00;
+pub const XHCI_CAPLENGTH: usize = 0x00;
 /// `XHCI_RESERVED`: Reserved.
-pub const XHCI_RESERVED: BusSize = 0x01;
+pub const XHCI_RESERVED: usize = 0x01;
 /// `XHCI_HCIVERSION`: RO Interface version number.
-pub const XHCI_HCIVERSION: BusSize = 0x02;
+pub const XHCI_HCIVERSION: usize = 0x02;
 /// `XHCI_HCIVERSION_0_9`: xHCI version 0.9.
 pub const XHCI_HCIVERSION_0_9: u32 = 0x0090;
 /// `XHCI_HCIVERSION_1_0`: xHCI version 1.0.
 pub const XHCI_HCIVERSION_1_0: u32 = 0x0100;
 
 /// `XHCI_HCSPARAMS1`: RO structural parameters 1.
-pub const XHCI_HCSPARAMS1: BusSize = 0x04;
+pub const XHCI_HCSPARAMS1: usize = 0x04;
 /// `XHCI_HCS1_DEVSLOT_MAX(x)`.
 pub const fn xhci_hcs1_devslot_max(x: u32) -> u32 {
     x & 0xff
@@ -144,7 +151,7 @@ pub const fn xhci_hcs1_n_ports(x: u32) -> u32 {
 }
 
 /// `XHCI_HCSPARAMS2`: RO structural parameters 2.
-pub const XHCI_HCSPARAMS2: BusSize = 0x08;
+pub const XHCI_HCSPARAMS2: usize = 0x08;
 /// `XHCI_HCS2_IST(x)`.
 pub const fn xhci_hcs2_ist(x: u32) -> u32 {
     x & 0x7
@@ -171,7 +178,7 @@ pub const fn xhci_hcs2_spb_max(x: u32) -> u32 {
 }
 
 /// `XHCI_HCSPARAMS3`: RO structural parameters 3.
-pub const XHCI_HCSPARAMS3: BusSize = 0x0c;
+pub const XHCI_HCSPARAMS3: usize = 0x0c;
 /// `XHCI_HCS3_U1_DEL(x)`.
 pub const fn xhci_hcs3_u1_del(x: u32) -> u32 {
     x & 0xff
@@ -182,7 +189,7 @@ pub const fn xhci_hcs3_u2_del(x: u32) -> u32 {
 }
 
 /// `XHCI_HCCPARAMS`: RO capability parameters.
-pub const XHCI_HCCPARAMS: BusSize = 0x10;
+pub const XHCI_HCCPARAMS: usize = 0x10;
 /// `XHCI_HCC_AC64(x)`: 64-bit capable.
 pub const fn xhci_hcc_ac64(x: u32) -> u32 {
     x & 0x1
@@ -241,16 +248,16 @@ pub const fn xhci_hcc_xecp(x: u32) -> u32 {
 }
 
 /// `XHCI_DBOFF`: RO doorbell offset.
-pub const XHCI_DBOFF: BusSize = 0x14;
+pub const XHCI_DBOFF: usize = 0x14;
 /// `XHCI_RTSOFF`: RO runtime register space offset.
-pub const XHCI_RTSOFF: BusSize = 0x18;
+pub const XHCI_RTSOFF: usize = 0x18;
 
 /*
  * XHCI operational registers.
  * Offset given by XHCI_CAPLENGTH register.
  */
 /// `XHCI_USBCMD`: XHCI command.
-pub const XHCI_USBCMD: BusSize = 0x00;
+pub const XHCI_USBCMD: usize = 0x00;
 /// `XHCI_CMD_RS`: RW Run/Stop.
 pub const XHCI_CMD_RS: u32 = 0x00000001;
 /// `XHCI_CMD_HCRST`: RW Host Controller Reset.
@@ -271,7 +278,7 @@ pub const XHCI_CMD_EWE: u32 = 0x00000400;
 pub const XHCI_CMD_EU3S: u32 = 0x00000800;
 
 /// `XHCI_USBSTS`: XHCI status.
-pub const XHCI_USBSTS: BusSize = 0x04;
+pub const XHCI_USBSTS: usize = 0x04;
 /// `XHCI_STS_HCH`: RO - Host Controller Halted.
 pub const XHCI_STS_HCH: u32 = 0x00000001;
 /// `XHCI_STS_HSE`: RW - Host System Error.
@@ -292,7 +299,7 @@ pub const XHCI_STS_CNR: u32 = 0x00000800;
 pub const XHCI_STS_HCE: u32 = 0x00001000;
 
 /// `XHCI_PAGESIZE`: XHCI page size mask.
-pub const XHCI_PAGESIZE: BusSize = 0x08;
+pub const XHCI_PAGESIZE: usize = 0x08;
 /// `XHCI_PAGESIZE_4K`: 4K Page Size.
 pub const XHCI_PAGESIZE_4K: u32 = 0x00000001;
 /// `XHCI_PAGESIZE_8K`: 8K Page Size.
@@ -305,14 +312,14 @@ pub const XHCI_PAGESIZE_32K: u32 = 0x00000008;
 pub const XHCI_PAGESIZE_64K: u32 = 0x00000010;
 
 /// `XHCI_DNCTRL`: XHCI device notification control.
-pub const XHCI_DNCTRL: BusSize = 0x14;
+pub const XHCI_DNCTRL: usize = 0x14;
 /// `XHCI_DNCTRL_MASK(n)`.
 pub const fn xhci_dnctrl_mask(n: u32) -> u32 {
     1 << n
 }
 
 /// `XHCI_CRCR_LO`: XHCI command ring control.
-pub const XHCI_CRCR_LO: BusSize = 0x18;
+pub const XHCI_CRCR_LO: usize = 0x18;
 /// `XHCI_CRCR_LO_RCS`: RW - consumer cycle state.
 pub const XHCI_CRCR_LO_RCS: u32 = 0x00000001;
 /// `XHCI_CRCR_LO_CS`: RW - command stop.
@@ -325,13 +332,13 @@ pub const XHCI_CRCR_LO_CRR: u32 = 0x00000008;
 pub const XHCI_CRCR_LO_MASK: u32 = 0x0000000F;
 
 /// `XHCI_CRCR_HI`: XHCI command ring control.
-pub const XHCI_CRCR_HI: BusSize = 0x1C;
+pub const XHCI_CRCR_HI: usize = 0x1C;
 /// `XHCI_DCBAAP_LO`: XHCI dev context BA pointer.
-pub const XHCI_DCBAAP_LO: BusSize = 0x30;
+pub const XHCI_DCBAAP_LO: usize = 0x30;
 /// `XHCI_DCBAAP_HI`: XHCI dev context BA pointer.
-pub const XHCI_DCBAAP_HI: BusSize = 0x34;
+pub const XHCI_DCBAAP_HI: usize = 0x34;
 /// `XHCI_CONFIG`.
-pub const XHCI_CONFIG: BusSize = 0x38;
+pub const XHCI_CONFIG: usize = 0x38;
 /// `XHCI_CONFIG_SLOTS_MASK`: RW - nb of device slots enabled.
 pub const XHCI_CONFIG_SLOTS_MASK: u32 = 0x000000ff;
 
@@ -339,7 +346,7 @@ pub const XHCI_CONFIG_SLOTS_MASK: u32 = 0x000000ff;
  * XHCI port status registers.
  */
 /// `XHCI_PORTSC(n)`: XHCI port status.
-pub const fn xhci_portsc(n: usize) -> BusSize {
+pub const fn xhci_portsc(n: usize) -> usize {
     0x3f0 + 0x10 * n
 }
 /// `XHCI_PS_CCS`: RO - current connect status.
@@ -404,7 +411,7 @@ pub const XHCI_PS_WPR: u32 = 0x80000000;
 pub const XHCI_PS_CLEAR: u32 = 0x80ff01ff;
 
 /// `XHCI_PORTPMSC(n)`: XHCI status & ctrl.
-pub const fn xhci_portpmsc(n: usize) -> BusSize {
+pub const fn xhci_portpmsc(n: usize) -> usize {
     0x3f4 + 0x10 * n
 }
 /// `XHCI_PM3_U1TO(x)`: RW - U1 timeout.
@@ -434,11 +441,11 @@ pub const fn xhci_pm2_l1slot(x: u32) -> u32 {
 /// `XHCI_PM2_HLE`: RW - hardware LPM enable.
 pub const XHCI_PM2_HLE: u32 = 0x00010000;
 /// `XHCI_PORTLI(n)`: XHCI port link info.
-pub const fn xhci_portli(n: usize) -> BusSize {
+pub const fn xhci_portli(n: usize) -> usize {
     0x3f8 + 0x10 * n
 }
 /// `XHCI_PORTRSV(n)`: XHCI port reserved.
-pub const fn xhci_portrsv(n: usize) -> BusSize {
+pub const fn xhci_portrsv(n: usize) -> usize {
     0x3fc + 0x10 * n
 }
 
@@ -447,13 +454,13 @@ pub const fn xhci_portrsv(n: usize) -> BusSize {
  * Offset given by XHCI_CAPLENGTH + XHCI_RTSOFF registers.
  */
 /// `XHCI_MFINDEX`: RO - microframe index.
-pub const XHCI_MFINDEX: BusSize = 0x0000;
+pub const XHCI_MFINDEX: usize = 0x0000;
 /// `XHCI_GET_MFINDEX(x)`.
 pub const fn xhci_get_mfindex(x: u32) -> u32 {
     x & 0x3fff
 }
 /// `XHCI_IMAN(n)`: intr.management.
-pub const fn xhci_iman(n: usize) -> BusSize {
+pub const fn xhci_iman(n: usize) -> usize {
     0x0020 + 0x20 * n
 }
 /// `XHCI_IMAN_INTR_PEND`: RW - interrupt pending.
@@ -463,7 +470,7 @@ pub const XHCI_IMAN_INTR_ENA: u32 = 0x00000002;
 
 /* XHCI interrupt moderation */
 /// `XHCI_IMOD(n)`.
-pub const fn xhci_imod(n: usize) -> BusSize {
+pub const fn xhci_imod(n: usize) -> usize {
     0x0024 + 0x20 * n
 }
 /// `XHCI_IMOD_IVAL_GET(x)`: 250ns unit.
@@ -489,7 +496,7 @@ pub const XHCI_IMOD_DEFAULT_LP: u32 = 0x000003E8;
 
 /* XHCI event ring segment table size */
 /// `XHCI_ERSTSZ(n)`.
-pub const fn xhci_erstsz(n: usize) -> BusSize {
+pub const fn xhci_erstsz(n: usize) -> usize {
     0x0028 + 0x20 * n
 }
 /// `XHCI_ERSTS_SET(x)`.
@@ -499,23 +506,23 @@ pub const fn xhci_ersts_set(x: u32) -> u32 {
 
 /* XHCI event ring segment table BA */
 /// `XHCI_ERSTBA_LO(n)`.
-pub const fn xhci_erstba_lo(n: usize) -> BusSize {
+pub const fn xhci_erstba_lo(n: usize) -> usize {
     0x0030 + 0x20 * n
 }
 /// `XHCI_ERSTBA_HI(n)`.
-pub const fn xhci_erstba_hi(n: usize) -> BusSize {
+pub const fn xhci_erstba_hi(n: usize) -> usize {
     0x0034 + 0x20 * n
 }
 
 /* XHCI event ring dequeue pointer */
 /// `XHCI_ERDP_LO(n)`.
-pub const fn xhci_erdp_lo(n: usize) -> BusSize {
+pub const fn xhci_erdp_lo(n: usize) -> usize {
     0x0038 + 0x20 * n
 }
 /// `XHCI_ERDP_LO_BUSY`: RW - event handler busy.
 pub const XHCI_ERDP_LO_BUSY: u32 = 0x00000008;
 /// `XHCI_ERDP_HI(n)`.
-pub const fn xhci_erdp_hi(n: usize) -> BusSize {
+pub const fn xhci_erdp_hi(n: usize) -> usize {
     0x003c + 0x20 * n
 }
 
@@ -524,7 +531,7 @@ pub const fn xhci_erdp_hi(n: usize) -> BusSize {
  * Offset given by XHCI_CAPLENGTH + XHCI_DBOFF registers.
  */
 /// `XHCI_DOORBELL(n)`.
-pub const fn xhci_doorbell(n: usize) -> BusSize {
+pub const fn xhci_doorbell(n: usize) -> usize {
     4 * n
 }
 /// `XHCI_DB_GET_SID(x)`: RW - stream ID.
@@ -546,9 +553,9 @@ pub const fn xhci_xecp_next(x: u32) -> u32 {
     (x >> 8) & 0xff
 }
 /// `XHCI_XECP_BIOS_SEM`.
-pub const XHCI_XECP_BIOS_SEM: BusSize = 0x0002;
+pub const XHCI_XECP_BIOS_SEM: usize = 0x0002;
 /// `XHCI_XECP_OS_SEM`.
-pub const XHCI_XECP_OS_SEM: BusSize = 0x0003;
+pub const XHCI_XECP_OS_SEM: usize = 0x0003;
 
 /* XHCI capability ID's */
 /// `XHCI_ID_USB_LEGACY`.
@@ -1038,6 +1045,36 @@ pub const XHCI_CODE_INVALID_SID: u32 = 34;
 pub const XHCI_CODE_SEC_BW: u32 = 35;
 /// `XHCI_CODE_SPLITERR`: USB2 split transaction.
 pub const XHCI_CODE_SPLITERR: u32 = 36;
+
+sysdefs::abi_pod!(XhciErseg {
+    er_addr: u64,
+    er_size: u32,
+    er_rsvd: u32,
+});
+sysdefs::abi_pod!(XhciSctx {
+    info_lo: u32,
+    info_hi: u32,
+    tt: u32,
+    state: u32,
+    rsvd: [u32; 4],
+});
+sysdefs::abi_pod!(XhciEpctx {
+    info_lo: u32,
+    info_hi: u32,
+    deqp: u64,
+    txinfo: u32,
+    rsvd: [u32; 3],
+});
+sysdefs::abi_pod!(XhciInctx {
+    drop_flags: u32,
+    add_flags: u32,
+    rsvd: [u32; 6],
+});
+sysdefs::abi_pod!(XhciTrb {
+    trb_paddr: u64,
+    trb_status: u32,
+    trb_flags: u32,
+});
 
 const _: () = {
     assert!(size_of::<XhciErseg>() == 16);

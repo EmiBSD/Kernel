@@ -475,9 +475,10 @@ mod tests {
     use crate::dev::hid::hid::hid_is_collection;
     use crate::dev::usb::uhidev::UhidevSoftc;
     use crate::dev::usb::uhidev::tests::{live_child, zeroed};
+    use crate::kern::subr_pool::tests::setup_real_memory;
 
     /// A mouse whose `uhidev_open` fails with `EIO` (`oep` 0) or succeeds without a pipe
-    /// (`oep` -1): `uhidev`'s `live_child`.
+    /// (`oep` -1): `uhidev`'s `live_child` (the caller holds `setup_real_memory`).
     fn mouse(oep: i32) -> (&'static UmsSoftc, &'static UhidevSoftc) {
         let sc = zeroed::<UmsSoftc>();
         let parent = live_child(&sc.sc_hdev, oep);
@@ -493,6 +494,7 @@ mod tests {
     /// without `UQ_ALWAYS_OPEN`.
     #[test]
     fn a_failed_open_leaves_the_mouse_disabled() {
+        let _g = setup_real_memory();
         for quirks in [0, UQ_ALWAYS_OPEN] {
             let (sc, parent) = mouse(0);
             sc.sc_quirks.set(quirks);
@@ -511,6 +513,7 @@ mod tests {
     /// disable makes the next enable succeed.
     #[test]
     fn a_good_open_enables_once() {
+        let _g = setup_real_memory();
         let (sc, parent) = mouse(-1);
         let v = cookie(sc);
 

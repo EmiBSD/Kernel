@@ -2764,7 +2764,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::base::task::task_del;
-    use crate::dev::pv::virtio::FakeDma;
+    use crate::dev::bus_dma::FakeDma;
     use crate::dev::wscons::wsemul::{WSCOL_BLUE, WSCOL_WHITE};
 
     /// The tests share wsfont's list (under its tests' lock) and rasops's lists.

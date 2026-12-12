@@ -27,14 +27,13 @@
 //! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `nvme_pci` the NVM
 //! Express front-end (`nvme* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
-//! pci?`) (M13); `mpi_pci` the LSI Fusion-MPT front-end (`mpi* at pci?`, M16a); `xhci_pci` the xHCI front-end (`xhci* at
-//! pci?`), `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`), `azalia` (with
+//! pci?`) (M13); `mpi_pci` the LSI Fusion-MPT front-end (`mpi* at pci?`, M16a); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`), `azalia` (with
 //! `azalia_codec`) the HD Audio controller (`azalia* at pci?`) (M12); `puc` (with `pucvar`
 //! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); `if_vmx` (with
 //! `if_vmxreg`) VMware's VMXNET3 NIC (`vmx* at pci?`, M13); `ichiic` (with `ichreg`) and `piixpm` (with
-//! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e); `ehci_pci` the EHCI front-end
-//! (`ehci* at pci?`, M16b); `uhci_pci` the UHCI front-end (`uhci* at pci?`, M16b);
-//! `ohci_pci` the OHCI front-end (`ohci* at pci?`, M16b); `vmwpvs` VMware's paravirtual SCSI
+//! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e);
+//! the USB controllers' front-ends are the kernel's (xHCI's since the N7.10a flip, EHCI's,
+//! OHCI's and UHCI's since N7.10a.e/o/u); `vmwpvs` VMware's paravirtual SCSI
 //! adapter (`vmwpvs* at pci?`, M16a); `sdhc_pci` the SD Host Controller front-end (`sdhc* at
 //! pci?`, M16a); `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
 //! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
@@ -64,7 +63,6 @@ pub mod cy82c693var;
 pub mod eap;
 #[forbid(unsafe_code)]
 pub mod eapreg;
-pub mod ehci_pci;
 #[forbid(unsafe_code)]
 pub mod gcu_reg;
 #[forbid(unsafe_code)]
@@ -92,7 +90,6 @@ pub mod if_vmx;
 pub mod if_vmxreg;
 pub mod mpi_pci;
 pub mod nvme_pci;
-pub mod ohci_pci;
 // pci(4) and its BAR decoding are the kernel's (N7.5a, the image's since N7.5d); the legacy
 // drivers reach them through the edge under LZ's module names.
 pub use pci_native as pci;
@@ -164,7 +161,6 @@ pub mod sdhc_pci;
 pub mod siop_pci;
 #[cfg(machine_x86)]
 pub mod siop_pci_common;
-pub mod uhci_pci;
 #[cfg(machine_x86)]
 pub mod vga_pci;
 #[cfg(machine_x86)]
@@ -174,5 +170,4 @@ pub mod virtio_pci;
 pub mod virtio_pcireg;
 #[cfg(machine_x86)]
 pub mod vmwpvs;
-pub mod xhci_pci;
 /* </CODE> */

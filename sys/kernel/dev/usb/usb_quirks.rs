@@ -80,6 +80,7 @@
 //! Per-device workarounds: `<dev/usb/usb_quirks.h>` and `dev/usb/usb_quirks.c`.
 //!
 //! Upstream: sys/dev/usb/usb_quirks.h @ 3ce1f3f79392, sys/dev/usb/usb_quirks.c @ 3ce1f3f79392
+//! LZ: sys/dev/usb/usb_quirks.rs@e8249449d905
 //!
 //! `usbd_find_quirk` looks a device descriptor up in the vendor/product/revision table, then
 //! (empty in OpenBSD today) the class table, and returns the device's quirks, or
@@ -90,9 +91,17 @@
 //! - The tables are slices without the C's terminating `{ 0 }` entry; the search stops at the
 //!   end of the slice, as the C stops at the terminator.
 //! - `USB_DEBUG` is not in GENERIC: the debug `printf`s are absent.
+//!
+//! ## Redesign
+//! - N7.10a.d: moved from `bsd` into the kernel as LZ has it (0 `unsafe` already); `bsd`'s
+//!   `dev::usb::usb_quirks` re-exports it under the old path. The wire types it reads are `sysdefs`'s (`sysdefs::dev::usb::usb`).
 
-use crate::dev::usb::usb::{UsbDeviceDescriptor, ugetw};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "the table names about 130 generated ids"
+)]
 use crate::dev::usb::usbdevs::*;
+use sysdefs::dev::usb::usb::{UsbDeviceDescriptor, ugetw};
 
 /// `struct usbd_quirks`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -641,10 +650,10 @@ fn usbd_find_quirk_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::usb::usb::{UsbWire, usetw};
+    use sysdefs::dev::usb::usb::usetw;
 
     fn dd(vendor: u16, product: u16, rev: u16, class: u8) -> UsbDeviceDescriptor {
-        let mut d = UsbDeviceDescriptor::zeroed();
+        let mut d = UsbDeviceDescriptor::default();
         usetw(&mut d.idVendor, vendor);
         usetw(&mut d.idProduct, product);
         usetw(&mut d.bcdDevice, rev);

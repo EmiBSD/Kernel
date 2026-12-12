@@ -164,6 +164,13 @@ impl<T> MBox<T> {
     /// (`M_NOWAIT`, `M_CANFAIL`) or before the bridge is registered; with `M_WAITOK` alone it
     /// sleeps for the memory, as the C does.
     pub fn new(ty: i32, flags: i32, value: T) -> Option<MBox<T>> {
+        Self::try_new(ty, flags, value).ok()
+    }
+
+    /// [`MBox::new`], `value` handed back when there is no block (the C's caller still holding
+    /// what it meant to hang there: `usb_allocmem`'s DMA block, freed by it when `mallocarray`
+    /// fails).
+    pub fn try_new(ty: i32, flags: i32, value: T) -> Result<MBox<T>, T> {
         const {
             assert!(size_of::<T>() != 0, "MBox of a zero-sized type");
             assert!(
@@ -171,8 +178,12 @@ impl<T> MBox<T> {
                 "MBox of a type malloc cannot align"
             );
         }
-        let mem = bridges::malloc()?;
-        let (block, granted) = mem.malloc(size_of::<T>(), ty, flags)?;
+        let Some(mem) = bridges::malloc() else {
+            return Err(value);
+        };
+        let Some((block, granted)) = mem.malloc(size_of::<T>(), ty, flags) else {
+            return Err(value);
+        };
         check_block("Malloc", block, granted, size_of::<T>(), align_of::<T>());
         let ptr = block.cast::<T>();
         // SAFETY: `ptr` is aligned for `T` and names at least `size_of::<T>()` bytes
@@ -181,7 +192,7 @@ impl<T> MBox<T> {
         // before any user; `sys/hal/mem/trust.rs`), a documented trust boundary. Writing the value
         // initialises it before the box exists.
         unsafe { ptr.as_ptr().write(value) };
-        Some(MBox {
+        Ok(MBox {
             ptr,
             ty,
             mem,
@@ -319,19 +330,23 @@ impl<T: Send + Sync + 'static> MArc<T> {
     /// `M_WAITOK` alone it sleeps for the memory, as the C does. The block holds the count and
     /// the type beside the value (the module's deviations).
     pub fn new(ty: i32, flags: i32, value: T) -> Option<Self> {
-        let b = MBox::new(
+        Self::try_new(ty, flags, value).ok()
+    }
+
+    /// [`MArc::new`], `value` handed back when there is no block (as [`MBox::try_new`]).
+    pub fn try_new(ty: i32, flags: i32, value: T) -> Result<Self, T> {
+        let inner = MInner {
+            refs: AtomicUsize::new(1),
             ty,
-            flags,
-            MInner {
-                refs: AtomicUsize::new(1),
-                ty,
-                value,
-            },
-        )?;
-        Some(MArc {
-            inner: MBox::into_raw(b),
-            _owns: PhantomData,
-        })
+            value,
+        };
+        match MBox::try_new(ty, flags, inner) {
+            Ok(b) => Ok(MArc {
+                inner: MBox::into_raw(b),
+                _owns: PhantomData,
+            }),
+            Err(inner) => Err(inner.value),
+        }
     }
 
     fn inner(&self) -> &MInner<T> {
@@ -1054,6 +1069,28 @@ mod tests {
             before,
             "freed by the last handle"
         );
+    }
+
+    #[test]
+    fn try_new_is_new_where_there_is_a_block() {
+        testutil::install();
+        let drops = Arc::new(AtomicU32::new(0));
+        let before = testutil::malloc_out(M_UFSMNT);
+        let Ok(b) = MBox::try_new(M_UFSMNT, M_NOWAIT, timer(7, &drops)) else {
+            panic!("no block");
+        };
+        assert_eq!(b.ticks, 7);
+        let Ok(a) = MArc::try_new(M_UFSMNT, M_NOWAIT, timer(8, &drops)) else {
+            panic!("no counted block");
+        };
+        assert_eq!((a.ticks, MArc::count(&a)), (8, 1));
+        assert_eq!(
+            testutil::malloc_out(M_UFSMNT),
+            before + size_of::<Timer>() as isize + ARC_BYTES
+        );
+        drop((a, b));
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
+        assert_eq!(testutil::malloc_out(M_UFSMNT), before);
     }
 }
 /* </TESTS> */

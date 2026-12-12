@@ -4171,12 +4171,6 @@ status = "inherited"
 notes = "M16d: every define, typed by use (register offsets usize, 32-bit register bits u32, UART bits u8, AK4531/SRC/mixer numbers i32), the function-like macros as lower-case const fns; EAP_JYSTK_EN (defined twice) once; SRC_MAGIC keeps the C's (1<15) (unused); host tests of the macros, reference-backed test of every define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ehci_pci.rs"
-lz = ["sys/dev/pci/ehci_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/pci/gcu_reg.rs"
 lz = ["sys/dev/pci/gcu_reg.rs"]
 status = "inherited"
@@ -4270,12 +4264,6 @@ lz = ["sys/dev/pci/nvme_pci.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ohci_pci.rs"
-lz = ["sys/dev/pci/ohci_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci.rs", "sys/arch/arm64/dev/pci_machdep.rs"]
@@ -4322,6 +4310,7 @@ rust = "sys/kernel/dev/pci/pci_map.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci_map.rs"]
 status = "redesigned"
+notes = "N7.10a.h: pci_mapreg_map (arm64's, km::map_device being so; amd64's I/O ports at N10), the first native BAR user: pci_mapreg_assign, the PCI_FLAGS_*_ENABLED test, maxsize, the host's translate in the type's space, km::map_device as R's registers with the caller's DevCache (the C's flags); answers the typed Mmio (its len the C's *sizep) and the base; the C's 1 for a failed bus_space_map is the host's or the mapping's errno"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci_quirks.rs"
@@ -4643,12 +4632,6 @@ lz = ["sys/dev/pci/siop_pci_common.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/uhci_pci.rs"
-lz = ["sys/dev/pci/uhci_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/pci/vga_pci.rs"
 lz = ["sys/dev/pci/vga_pci.rs"]
 status = "inherited"
@@ -4677,13 +4660,6 @@ rust = "sys/bsd/dev/pci/vmwpvs.rs"
 lz = ["sys/dev/pci/vmwpvs.rs"]
 status = "inherited"
 notes = "M16a: vmwpvs(4), whole file, amd64 GENERIC only; QEMU's pvscsi has no VMWPVS_CMD_CONFIG, so attach stops at 'get configuration failed' exactly as OpenBSD 8.0 does on the same QEMU (smoke-vmwpvs); a completion naming no opening panics where the C indexes past sc_ccbs; a CDB over 16 bytes is cut to the request's 16"
-
-[[module]]
-rust = "sys/bsd/dev/pci/xhci_pci.rs"
-lz = ["sys/dev/pci/xhci_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
 rust = "sys/bsd/dev/pckbc/pckbd.rs"
@@ -4921,19 +4897,488 @@ status = "adapted"
 adapted_by = ["sys/kernel/dev/sensors.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/usb/ehci.rs"
-lz = ["sys/dev/usb/ehci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ehcireg.rs"
+rust = "sys/kernel/dev/usb/ehcireg.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/ehcireg.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10a.e: <dev/usb/ehcireg.h> in the kernel: offsets usize (LZ's BusSize), the five DMA descriptors AbiPod (sysdefs::abi_pod!) copied through DmaFrags, the member offsets ehci.rs syncs beside them; 0 unsafe (LZ 2)"
+[[module.fn]]
+lz = "sys/dev/usb/ehcireg.rs::ehci_get"
+native = []
+kind = "dropped"
+reason = "letoh32 of a Cell in DMA memory: the descriptors are AbiPod words copied by value through hal's DmaFrag::read (one volatile load per word), no reference into DMA memory"
+[[module.fn]]
+lz = "sys/dev/usb/ehcireg.rs::ehci_set"
+native = []
+kind = "dropped"
+reason = "htole32 into a Cell in DMA memory: DmaFrag::write stores the AbiPod word (one volatile store), no reference into DMA memory"
 
 [[module]]
-rust = "sys/bsd/dev/usb/ehcivar.rs"
+rust = "sys/kernel/dev/usb/ehci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ehci.rs"]
+status = "redesigned"
+notes = "N7.10a.e: ehci(4) in the kernel (bsd's copy deleted, ioconf row 64 the kernel's): the core leaked once, the bus's methods EhciBus and one EhciPipe per pipe over the kernel's USB core, the schedules, descriptors, transfers in flight and pipes' records in one Mutexed EhciState at IPL_SOFTUSB (ehcivar's arenas, typed ids), a transfer's descriptors reserved in one hold (SqtdWalk counts the qTDs first), completions in batches with the lock let go; rows 154-162 (sync_hc's lost wakeup, U120, reqdma, the leaked chain, the polled abort's sleep, alloc_itd's frames, CTRLDSSEGMENT, cur_xfers; row 159 kept); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_CD"
+native = ["sys/kernel/dev/pci/ehci_pci.rs::EHCI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::QH_LINK"
+native = ["sys/kernel/dev/usb/ehcireg.rs::QH_LINK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::QH_QTD_STATUS"
+native = ["sys/kernel/dev/usb/ehcireg.rs::QH_QTD_STATUS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::QTD_STATUS"
+native = ["sys/kernel/dev/usb/ehcireg.rs::QTD_STATUS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ITD_NEXT"
+native = ["sys/kernel/dev/usb/ehcireg.rs::ITD_NEXT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ITD_CTL"
+native = ["sys/kernel/dev/usb/ehcireg.rs::ITD_CTL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::SITD_TRANS"
+native = ["sys/kernel/dev/usb/ehcireg.rs::SITD_TRANS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EhciPipe::sqh"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciPipeSt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCIXFER_INIT"
+native = ["EHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_BUS_METHODS"
+native = ["EhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_ROOT_CTRL_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_ROOT_INTR_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_CTRL_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_INTR_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_BULK_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_ISOC_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_HUBD"
+native = ["ehci_hubd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_softc"
+native = []
+kind = "dropped"
+reason = "(struct ehci_softc *)bus: the bus methods are EhciBus, which holds the controller, and a pipe EhciPipe, which holds it too"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_pipe"
+native = ["ehci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_xfer"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciState::ex_of"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::devname"
+native = ["sys/kernel/dev/usb/ehcivar.rs::Ehci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::queue_first"
+native = []
+kind = "dropped"
+reason = "SIMPLEQ_FIRST(&pipe->queue): the core's usbd_pipe_first, called by EhciPipe::transfer"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_intrhead_remove"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciState::intr_remove"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_intrhead_insert"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciState::intr_insert"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::xfer_buf"
+native = []
+kind = "dropped"
+reason = "the transfer's buffer as a raw slice: the root hub's reply is copied into its UsbDma (copy_in), the descriptors take its bus addresses (UsbDma::dmaaddr)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::frlength_ptr"
+native = []
+kind = "dropped"
+reason = "a raw pointer into frlengths: the frame lengths are an MArray borrowed under the transfer's owned lock"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::frlength"
+native = ["IsocChain::frlength"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::set_frlength"
+native = ["ehci_isoc_idone"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::sqh_sync"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQh::sync"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::sqtd_sync"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQtd::sync"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::itd_sync"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftItd::sync"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::qtd_clear"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQtd::set_qtd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::qh_clear"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQh::set_qh"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::itd_clear"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftItd::set_itd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::qh_link_target"
+native = []
+kind = "dropped"
+reason = "an Option of a QH reference unwrapped with a panic: ehci_rem_qh takes the typed id's predecessor with a let-else that panics"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::default_pipe"
+native = []
+kind = "dropped"
+reason = "the device's default pipe unwrapped with a panic: ehci_setaddr answers EINVAL without one (UsbdDevice::default_pipe)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::sqtd_bounds"
+native = ["sys/kernel/dev/usb/ehcivar.rs::Td"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::itd_bounds"
+native = ["sys/kernel/dev/usb/ehcivar.rs::Td"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_allocx"
+native = ["EhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_freex"
+native = ["EhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_intr_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_isoc_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_isoc_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_close"
+native = ["EhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_intr_close"
+native = ["EhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_isoc_close"
+native = ["EhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_close"
+native = ["ehci_close_pipe"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_close"
+native = ["ehci_close_pipe"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_close"
+native = ["ehci_close_pipe"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_intr_done"
+native = ["EhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_done"
+native = ["EhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_done"
+native = ["ehci_device_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_done"
+native = ["ehci_device_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_done"
+native = ["ehci_device_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_start"
+native = ["ehci_device_data_start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_start"
+native = ["ehci_device_data_start"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ehcivar.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/ehcivar.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10a.e: <dev/usb/ehcivar.h> in the kernel: the softc's Cells -> Ehci (immutable, atomics, one Mutexed EhciState); the soft descriptors carved in place and linked by references -> records owning their DmaFrag, linked by typed ids in Vec arenas; ehci_xfer -> EhciXfer records in an Arena; the C's register macros as Ehci methods; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftItd::sitd"
+native = []
+kind = "dropped"
+reason = "the siTD view of an iTD's memory: an siTD's words are read and written at their offsets (EhciSoftItd::word, SITD_*)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftIslot"
+native = ["EhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftIslot::sqh"
+native = ["EhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc"
+native = ["Ehci", "EhciState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::regs"
+native = ["Ehci"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::async_head"
+native = ["EhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::flist_ptr"
+native = []
+kind = "dropped"
+reason = "a raw pointer into the frame list: EhciState::flist and set_flist read and write its UsbDma"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::flist"
+native = ["EhciState::flist"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::set_flist"
+native = ["EhciState::set_flist"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::softitd_slot"
+native = ["EhciState::softitd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::softitd"
+native = ["EhciState::softitd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::set_softitd"
+native = ["EhciState::set_softitd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eread1"
+native = ["Ehci::eread1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eread2"
+native = ["Ehci::eread2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eread4"
+native = ["Ehci::eread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::ewrite1"
+native = ["Ehci::ewrite1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::ewrite2"
+native = ["Ehci::ewrite2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::ewrite4"
+native = ["Ehci::ewrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoread1"
+native = ["Ehci::eoread1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoread2"
+native = ["Ehci::eoread2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoread4"
+native = ["Ehci::eoread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eowrite1"
+native = ["Ehci::eowrite1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eowrite2"
+native = ["Ehci::eowrite2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eowrite4"
+native = ["Ehci::eowrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoff"
+native = ["Ehci::eoread1", "Ehci::eoread2", "Ehci::eoread4", "Ehci::eowrite1", "Ehci::eowrite2", "Ehci::eowrite4"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/usb/if_cdce.rs"
@@ -4947,21 +5392,6 @@ rust = "sys/bsd/dev/usb/if_cdcereg.rs"
 lz = ["sys/dev/usb/if_cdcereg.rs"]
 status = "inherited"
 license = "BSD-4"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ohci.rs"
-lz = ["sys/dev/usb/ohci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ohcireg.rs"
-lz = ["sys/dev/usb/ohcireg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ohcivar.rs"
-lz = ["sys/dev/usb/ohcivar.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uaudio.rs"
@@ -5001,21 +5431,6 @@ status = "adapted"
 adapted_by = ["sys/kernel/fs/vnode.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/usb/uhci.rs"
-lz = ["sys/dev/usb/uhci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uhcireg.rs"
-lz = ["sys/dev/usb/uhcireg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uhcivar.rs"
-lz = ["sys/dev/usb/uhcivar.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/usb/uhid.rs"
 lz = ["sys/dev/usb/uhid.rs"]
 status = "adapted"
@@ -5031,13 +5446,7 @@ license = "BSD-2-clause"
 rust = "sys/bsd/dev/usb/uhidev.rs"
 lz = ["sys/dev/usb/uhidev.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/dev/usb/ums.rs", "sys/bsd/dev/usb/uwacom.rs", "sys/bsd/dev/usb/ukbd.rs"]
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uhub.rs"
-lz = ["sys/dev/usb/uhub.rs"]
-status = "inherited"
+adapted_by = ["sys/bsd/dev/usb/ums.rs", "sys/bsd/dev/usb/uwacom.rs", "sys/bsd/dev/usb/ukbd.rs", "sys/bsd/dev/usb/usb_native.rs"]
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
@@ -5098,71 +5507,1823 @@ unsafe_left = [
 [[module]]
 rust = "sys/bsd/dev/usb/usb.rs"
 lz = ["sys/dev/usb/usb.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "UsbWire", paid_by = "N7" },
+    { item = "usb_wire_at", paid_by = "N7" },
+    { item = "impl UsbWire for T", paid_by = "N7" },
+]
 license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a flip: usb.c is the kernel's (kernel::dev::usb::usb); what stays is usb.h's re-export (sysdefs) with the byte views UsbWire and usb_wire_at the class drivers of bsd read descriptors with, and /dev/usb*'s cdevsw shims usbopen, usbclose, usbioctl over the kernel's (the struct proc * dropped: the C bodies never read it), and usb_needs_reattach re-exported from the edge (usb_native.rs); scaffolding, docs/SCAFFOLDING.md: the shims go with the device switch (N8), the byte views with the last class driver (N7.10b-e)"
 
 [[module]]
-rust = "sys/bsd/dev/usb/usb_mem.rs"
-lz = ["sys/dev/usb/usb_mem.rs"]
-status = "inherited"
+rust = "sys/bsd/dev/usb/usb_native.rs"
+lz = ["sys/dev/usb/usbdivar.rs", "sys/dev/usb/usbdi.rs", "sys/dev/usb/usbdi_util.rs", "sys/dev/usb/usb_subr.rs", "sys/dev/usb/usb_mem.rs", "sys/dev/usb/usb.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "DeviceShadow::drop", paid_by = "N7" },
+    { item = "impl Send for Legacy", paid_by = "N7" },
+    { item = "impl Sync for Legacy", paid_by = "N7" },
+    { item = "Legacy::get", paid_by = "N7" },
+    { item = "UsbAttachArg::ifaces", paid_by = "N7" },
+    { item = "record_new", paid_by = "N7" },
+    { item = "record_free", paid_by = "N7" },
+    { item = "device_shadow", paid_by = "N7" },
+    { item = "config_sync", paid_by = "N7" },
+    { item = "usbd_open_pipe_intr", paid_by = "N7" },
+    { item = "usbd_close_pipe", paid_by = "N7" },
+    { item = "usbd_transfer", paid_by = "N7" },
+    { item = "usbd_xfer_done", paid_by = "N7" },
+    { item = "usbd_alloc_xfer", paid_by = "N7" },
+    { item = "usbd_free_xfer", paid_by = "N7" },
+    { item = "usbd_setup_xfer", paid_by = "N7" },
+    { item = "usbd_setup_default_xfer", paid_by = "N7" },
+    { item = "usbd_setup_isoc_xfer", paid_by = "N7" },
+    { item = "usbd_request_async_cb", paid_by = "N7" },
+    { item = "usbd_request_async", paid_by = "N7" },
+    { item = "usbd_get_cdesc", paid_by = "N7" },
+    { item = "usb_syncmem", paid_by = "N7" },
+]
 license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a flip: bsd's legacy edge of the kernel's USB core (scaffolding, docs/SCAFFOLDING.md, until the last class driver of bsd moves: N7.10b-e): LZ's driver interface (usbdi, usbdivar, usbdi_util, usb_subr, usb_mem, re-exported under those names by dev/usb/mod.rs) for umass, uhidev and its children, ugen, ucom, uftdi, cdce and uaudio, over kernel::dev::usb; shadows UsbdDevice (Deref to the kernel's device; default_pipe, cdesc, the strings, ifaces(); kept in the kernel device's legacy slot, dropped by usb_free_device), a configuration shadow (a copy of the descriptor's bytes, an interface shadow each), UsbdInterface, UsbdPipe and UsbdXfer (the driver's buffer, priv and callback, a bounce buffer for USBD_NO_COPY, which usb_syncmem's PREWRITE and POSTREAD copy to and from the kernel's buffer); usbd_transfer copies out-going bytes into the kernel's buffer, the trampoline usbd_xfer_done copies in-coming ones (and isochronous frame lengths) back and calls the driver's callback; present lends the kernel's UsbAttachArg as LZ's struct usb_attach_arg (subr_autoconf's present_aux); usbd_request_async frees a transfer its callback freed inside the call once (docs/OPENBSD_BUGS.md row 132); bsd's usbdi.rs, usbdivar.rs, usbdi_util.rs, usb_subr.rs, usb_mem.rs, uhub.rs, xhci.rs, xhcireg.rs, xhcivar.rs and dev/pci/xhci_pci.rs deleted (their LZ files covered by the kernel's modules of the same names)"
 
 [[module]]
-rust = "sys/bsd/dev/usb/usb_quirks.rs"
+rust = "sys/kernel/dev/usb/usb_quirks.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/usb_quirks.rs"]
-status = "inherited"
+status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
-rust = "sys/bsd/dev/usb/usb_subr.rs"
-lz = ["sys/dev/usb/usb_subr.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbcdc.rs"
-lz = ["sys/dev/usb/usbcdc.rs"]
-status = "inherited"
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbdevs.rs"
+rust = "sys/kernel/dev/usb/usbdevs.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/usbdevs.rs"]
-status = "inherited"
-notes = "generated by devlist2h.awk from sys/dev/usb/usbdevs (license: NetBSD Foundation BSD-2 notice, kept whole; about 4,800 lines). M12: only the IDs ported code names (the 125 vendor and product IDs of usb_quirks.c's table), as u16, with the generated comments, added by hand; the rest (and usbdevs_data.h for option USBVERBOSE) waits for a devlist2h-like generator in tools/xtask, as pcidevs.h does; reference-backed test;  umass_quirks.c's 89 IDs (35 vendors, 54 products) appended as a block after usb_quirks.c's (header order within the block), with the reference test extended; M12 ukbd: added the IDs uhidev.c and ukbd.c name (vendors Wacom, Topre, Microdia, Yubico, WCH2, RDing, PC Sensors; the Apple keyboard products, BLUETOOTH_HCI, the TEMPer products, TOPRE_HHKB, the Wacom Graphire products), in header order, 31 constants, all in the reference-backed test; M16b ums/uwacom: vendor ELECOM, APPLE_VIRTUAL_DIGITIZER, the seven ELECOM MXT/MDT/MHT products, MICROSOFT_WLNOTEBOOK3 and WACOM_INTUOS_DRAW/INTUOS_S/ONE_S/ONE_M, in header order, all in the reference-backed test; M16b cdce/uftdi: the 681 IDs if_cdce.c and uftdi.c name (the vendors and products of the two match tables), in header order, all in the reference-backed test"
+status = "redesigned"
+notes = "generated by devlist2h.awk from sys/dev/usb/usbdevs (license: NetBSD Foundation BSD-2 notice, kept whole; about 4,800 lines). M12: only the IDs ported code names (the 125 vendor and product IDs of usb_quirks.c's table), as u16, with the generated comments, added by hand; the rest waits for a devlist2h-like generator in tools/xtask, as pcidevs.h does (usbdevs_data.h, option USBVERBOSE's name tables, is ported since N7.10a.v as the [[extra]] sys/kernel/dev/usb/usbdevs_data.rs); reference-backed test;  umass_quirks.c's 89 IDs (35 vendors, 54 products) appended as a block after usb_quirks.c's (header order within the block), with the reference test extended; M12 ukbd: added the IDs uhidev.c and ukbd.c name (vendors Wacom, Topre, Microdia, Yubico, WCH2, RDing, PC Sensors; the Apple keyboard products, BLUETOOTH_HCI, the TEMPer products, TOPRE_HHKB, the Wacom Graphire products), in header order, 31 constants, all in the reference-backed test; M16b ums/uwacom: vendor ELECOM, APPLE_VIRTUAL_DIGITIZER, the seven ELECOM MXT/MDT/MHT products, MICROSOFT_WLNOTEBOOK3 and WACOM_INTUOS_DRAW/INTUOS_S/ONE_S/ONE_M, in header order, all in the reference-backed test; M16b cdce/uftdi: the 681 IDs if_cdce.c and uftdi.c name (the vendors and products of the two match tables), in header order, all in the reference-backed test"
+
+[[extra]]
+rust = "sys/kernel/dev/usb/usbdevs_data.rs"
+crate = "kernel"
+reason = "N7.10a.v, the user's decision U117 of 2026-12-12 (\"dale porta las tablas de u117\"): usbdevs_data.h, which LZ never ported (option USBVERBOSE is in GENERIC), generated here from the C header and usbdevs.h at the pin: usb_known_products[] (3125 entries) and usb_known_vendors[] (645), ids as u16 values, the C's order, with usb_known_vendor and usb_known_product, the C's first-match walks, read by usbd_cache_devinfo; 0 unsafe"
+upstream = ["sys/dev/usb/usbdevs_data.h"]
 
 [[module]]
-rust = "sys/bsd/dev/usb/usbdi.rs"
-lz = ["sys/dev/usb/usbdi.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/timeout.rs"]
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbdi_util.rs"
-lz = ["sys/dev/usb/usbdi_util.rs"]
-status = "inherited"
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbdivar.rs"
-lz = ["sys/dev/usb/usbdivar.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbhid.rs"
-lz = ["sys/dev/usb/usbhid.rs"]
-status = "inherited"
-license = "NetBSD Foundation BSD-2 notice"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usbpcap.rs"
+rust = "sys/kernel/dev/usb/usbpcap.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/usbpcap.rs"]
-status = "inherited"
+status = "redesigned"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usbdivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usbdivar.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: <dev/usb/usbdivar.h> in the kernel beside bsd's copy (the class drivers keep LZ's until their slices): counted handles (MArc for bus, device, configuration, interface, setting, endpoint, pipe; XferRef = PoolArc<UsbdXfer>, U111), the two method tables as the traits UsbBus and UsbPipe (decision 46, ZERO_UNSAFE 0.11), the transfer's words atomic and its handles in one Mutexed at IPL_SOFTUSB, busy_free always on (GENERIC's DIAGNOSTIC); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbDma"
+native = ["sys/kernel/dev/usb/usb_mem.rs::UsbDma"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdEndpoint::has_edesc"
+native = []
+kind = "dropped"
+reason = "an endpoint is made with its descriptor (UsbdEndpoint::new, set_edesc copies one in): it is never NULL, so nothing asks"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdEndpoint::edesc_ptr"
+native = []
+kind = "dropped"
+reason = "the endpoint is a counted handle (EndpointRef) that a controller compares with MArc::ptr_eq, not by its descriptor's address"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdSetaddrFn"
+native = ["UsbBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusMethods"
+native = ["UsbBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdPipeMethods"
+native = ["UsbPipe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHub::ports"
+native = []
+kind = "dropped"
+reason = "the ports are UsbdHub's field ports, an MArray<PortRef> read as a slice: no raw array to rebuild"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHub::explore"
+native = []
+kind = "dropped"
+reason = "UsbdHub's field explore is a fn the hub driver always sets (UsbdExploreFn, not an Option): callers call it directly, no NULL to refuse"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBus::methods"
+native = ["UsbdBus::ops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag"
+native = ["sys/kernel/net/if_var.rs::AtomicCell"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag::new"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag::get"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag::set"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter"
+native = ["sys/kernel/net/if_var.rs::AtomicCell"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter::new"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter::get"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter::set"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::cdesc"
+native = ["UsbdDevice::cfg", "UsbdConfig::bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::ifaces"
+native = ["UsbdDevice::cfg", "UsbdConfig::ifaces"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::subdevs"
+native = []
+kind = "dropped"
+reason = "UsbdDevice's field subdevs is the attached drivers' handles in a Mutexed MArray<Option<DevRef>>, read under its lock: no raw array to rebuild"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::string"
+native = ["DeviceStrings"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdInterface::endpoints"
+native = ["IfaceAlt::endpoints"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdPipe::methods"
+native = ["UsbdPipe::ops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdPipe::hc"
+native = []
+kind = "dropped"
+reason = "a controller's pipe state is its own UsbPipe value (Box<dyn UsbPipe> from open_pipe), reached through &self: no cast from the core's pipe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdXfer::hc"
+native = []
+kind = "dropped"
+reason = "what a controller keeps for a transfer in flight lives in its own records beside an XferRef: no cast from the core's transfer"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHcPipe"
+native = []
+kind = "dropped"
+reason = "no larger pipe allocation headed by the core's pipe: the controller's pipe state is its UsbPipe value"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHcXfer"
+native = []
+kind = "dropped"
+reason = "no larger transfer headed by the core's transfer: the controller's records hold XferRef handles"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::usbd_bus_set_hc_types"
+native = []
+kind = "dropped"
+reason = "with UsbdHcPipe and UsbdHcXfer gone there is no pipe size or type to register; the controller hands its UsbBus to UsbdBus::alloc"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usbdi.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usbdi.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: usbdi.c and <dev/usb/usbdi.h> in the kernel beside bsd's copy: the transfer owns its DMA buffer (usbd_xfer_copy_in/out instead of the caller's buffer), the sync wait sleeps on the transfer's own lock, the polled timeout completes through the pipe's done as the C (UsbPipe::done's contract, where xhci.rs at N7.10a.x forgets its slot: U120, OPENBSD_BUGS row 125, open), busy_free always on, usbd_get_no_alts stops at a zero bLength (row 127); FakeHc, the test controller; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdi.rs::UsbAttachArg::device"
+native = []
+kind = "dropped"
+reason = "UsbAttachArg's field device is a DeviceRef that usbd_probe_and_attach always sets, read directly: no NULL to refuse"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usbdi_util.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usbdi_util.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: usbdi_util.c and .h in the kernel beside bsd's copy: the typed requests read into the structure's bytes on the stack (no UsbWire views), usbd_get_hid_descriptor takes the interface and answers a copy, stopping at a zero bLength (row 130); 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usb_mem.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usb_mem.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: usb_mem.c in the kernel beside bsd's copy: the fragments are hal's DmaChunks/DmaFrag (U112), the blocks DmaBuf through the tag's memory (U121), owned (UsbDma), the free lists Mutexed Vecs; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::UsbFragDma"
+native = ["sys/hal/dev/dma.rs::DmaFrag"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::FragFreelist"
+native = ["sys/hal/dev/dma.rs::DmaChunks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::USB_FRAG_FREELIST"
+native = ["USB_FRAG_BLOCKS", "sys/hal/dev/dma.rs::DmaChunks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::BlkFreelist"
+native = ["USB_BLK_FREELIST"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::USB_BLK_NFREE"
+native = ["USB_BLK_FREELIST"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::UsbDma::block"
+native = []
+kind = "dropped"
+reason = "the transfer's memory is an owned enum (UsbDma::Block or UsbDma::Frag); nothing hands out the block of a fragment"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::dmaaddr"
+native = ["UsbDma::dmaaddr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::kernaddr"
+native = ["UsbDma::read", "UsbDma::write", "UsbDma::copy_in", "UsbDma::copy_out", "UsbDma::zero"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::ptr_eq_tag"
+native = ["same_tag"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usb_subr.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usb_subr.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1 wrote the part usbdi needs (usb_delay_ms, the descriptor search and parse, usbd_fill_iface_data, usbd_setup_pipe, usbd_set_address; rows 126, 128, 129); N7.10a.c2 the rest of usb_subr.c (strings and devinfo, the port reset, the configuration, usbd_new_device, usbd_probe_and_attach, USB_DEVICEINFO's fill, usb_free_device, usbd_detach; rows 133-137) and fake_dev, the tests' device model; bsd's copy serves the class drivers until the flip; 0 unsafe. [[module.fn]] rows written at the flip (N7.10a, bsd's copy deleted): cstrlen -> cstr (renamed); append -> CBuf::put (renamed); cdesc_bytes stays in bsd's edge (usb_native.rs) for the class drivers, the kernel's cdesc_at reads by offset; usbd_walk_endpoints and usbd_fix_max_packet -> usbd_parse_idesc (merged: the high speed wMaxPacketSize correction written back in place, as the C does); usbd_free_config and usbd_free_iface_data dropped (the configuration and its interfaces' endpoints are counted records that go with their owner, set_cfg(None)); subdevs_free -> usb_free_device (merged)"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::cstrlen"
+native = ["cstr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::append"
+native = ["CBuf::put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::usbd_walk_endpoints"
+native = ["usbd_parse_idesc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::usbd_fix_max_packet"
+native = ["usbd_parse_idesc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::usbd_free_iface_data"
+native = []
+kind = "dropped"
+reason = "an interface's endpoints are a counted record of its setting and go with it; nothing is freed by hand"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::usbd_free_config"
+native = []
+kind = "dropped"
+reason = "the configuration and its interfaces are counted records the device owns, dropped when set_cfg replaces them or the device is freed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::subdevs_free"
+native = ["usb_free_device"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ohci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ohci.rs"]
+status = "redesigned"
+notes = "N7.10a.o: ohci(4) in the kernel: the core leaked once by the PCI front-end, the bus's methods OhciBus and one OhciPipe per pipe (PipeKind) over the kernel's USB core, the schedule and every descriptor record in one Mutexed at IPL_USB (typed ids, each record owning its hardware descriptor as a DmaFrag of a block split in whole chunks), the in-flight transfers by pipe (the C's hcpriv), descriptors reserved all-or-nothing before a chain is built, the RHSC completion deferred to the soft interrupt; OPENBSD_BUGS rows 163-173 (the forget of U120 kept as xhci's, its TDs left linked on the ED: a Deviations line); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_CD"
+native = ["sys/kernel/dev/pci/ohci_pci.rs::OHCI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time checks of ohci_xfer's pool alignment and of usb_allocmem's whole blocks for the descriptor chunks: the transfer has no controller tail cast from a pool item any more (its in-flight entry is the pipe's InFlight), and the chunks are DmaBuf::split blocks of the bus's tag, whose alignment DmaReq states"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OhciPipe::tail_td"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::tail_td"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OhciPipe::tail_itd"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::tail_itd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCIXFER_INIT"
+native = ["OHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_BUS_METHODS"
+native = ["OhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_ROOT_CTRL_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_ROOT_INTR_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_CTRL_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_INTR_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_BULK_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_ISOC_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_HUBD"
+native = ["ohci_hubd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_softc"
+native = ["OhciBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_pipe"
+native = ["ohci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::devname"
+native = ["sys/kernel/dev/usb/ohcivar.rs::Ohci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::queue_first"
+native = ["sys/kernel/dev/usb/usbdi.rs::usbd_pipe_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::xfer_is_isoc"
+native = ["sys/kernel/dev/usb/ohcivar.rs::Desc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::hcpriv_std"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::hcpriv_sitd"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::set_hcpriv_std"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::set_hcpriv_sitd"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::xfer_buf"
+native = []
+kind = "dropped"
+reason = "the transfer's buffer is its UsbDma, written and read with copy_in/copy_out/zero at an offset; no slice is made from its address"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::frlength_ptr"
+native = []
+kind = "dropped"
+reason = "the frame lengths are the transfer's MArray<u16> (XferOwned::frlengths), changed in place under its lock; no pointer is handed out"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::set_frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::xfer_sync"
+native = ["ohci_xfer_syncmem"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ed_clear"
+native = []
+kind = "dropped"
+reason = "a descriptor is zeroed through its own DmaFrag (zero over the record's size) when ohci_alloc_sed/std/sitd hands it out, as the C's memset; no Cell members to clear one by one"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::td_clear"
+native = []
+kind = "dropped"
+reason = "a descriptor is zeroed through its own DmaFrag (zero over the record's size) when ohci_alloc_sed/std/sitd hands it out, as the C's memset; no Cell members to clear one by one"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::itd_clear"
+native = []
+kind = "dropped"
+reason = "a descriptor is zeroed through its own DmaFrag (zero over the record's size) when ohci_alloc_sed/std/sitd hands it out, as the C's memset; no Cell members to clear one by one"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_or"
+native = []
+kind = "dropped"
+reason = "a member is read with its record's get and written with its set (x |= bits is set(off, get(off) | bits)), under the schedule's lock; there is no Cell member to name"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_clr"
+native = []
+kind = "dropped"
+reason = "a member is read with its record's get and written with its set (x |= bits is set(off, get(off) | bits)), under the schedule's lock; there is no Cell member to name"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_carve"
+native = ["ohci_desc_block"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::mps_rem"
+native = ["ohci_std_segments"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_alloc_std_chain"
+native = ["ohci_std_segments", "ohci_std_plan", "ohci_fill_std_chain"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_allocx"
+native = ["OhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_freex"
+native = ["OhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_ctrl_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_intr_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_bulk_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_intr_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_isoc_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::default_pipe"
+native = []
+kind = "dropped"
+reason = "the device's default pipe is the core's counted handle (UsbdDevice::default_pipe, read with a clone), its absence a refusal (EINVAL) where LZ panicked"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_intr_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_ctrl_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_bulk_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_intr_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_isoc_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_ctrl_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_bulk_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_intr_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_close"
+native = ["OhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_intr_close"
+native = ["OhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_setup_isoc"
+native = ["ohci_open_ed"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ohcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ohcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.o: <dev/usb/ohcireg.h> in the kernel: offsets usize (LZ's BusSize), the four DMA structures AbiPod (sysdefs::abi_pod!) read and written by value through each descriptor's DmaFrag (LZ: Cell members and four volatile accessors with unsafe); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_get"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftEd::get", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftTd::get", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::get"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_set"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftEd::set", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftTd::set", "sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::set"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_get16"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::offset"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcireg.rs::ohci_set16"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciSoftItd::set_offset"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ohcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ohcivar.rs"]
+status = "redesigned"
+notes = "N7.10a.o: <dev/usb/ohcivar.h> in the kernel: the core (Ohci, leaked once by the front-end, as xhci's) with the registers behind two private functions and the schedule (OhciState: the descriptor records in arenas by typed id, each owning its hardware descriptor as a DmaFrag, the hashes, the done lists, the per-pipe state in the pipe's ED record) in one Mutexed at IPL_USB, which the hard interrupt shares; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc"
+native = ["Ohci", "OhciState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::regs"
+native = ["Ohci::oread4", "Ohci::owrite4"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::hcca"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::ctrl_head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::bulk_head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::isoc_head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::ed"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciXfer"
+native = ["sys/kernel/dev/usb/ohci.rs::OHCIXFER", "InFlight"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::obarr"
+native = ["Ohci::obarr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::oread4"
+native = ["Ohci::oread4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::owrite4"
+native = ["Ohci::owrite4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::oread1"
+native = []
+kind = "dropped"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::oread2"
+native = []
+kind = "dropped"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::owrite1"
+native = []
+kind = "dropped"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::owrite2"
+native = []
+kind = "dropped"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
+[[module]]
+rust = "sys/kernel/dev/usb/xhcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/xhcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.x: <dev/usb/xhcireg.h> in the kernel beside bsd's copy: offsets usize (LZ's BusSize), the five DMA structures AbiPod (sysdefs::abi_pod!) so xhci.rs copies them through DmaBufs; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/xhcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/xhcivar.rs"]
+status = "redesigned"
+notes = "N7.10a.x: <dev/usb/xhcivar.h> in the kernel beside bsd's copy: the core (Xhci, leaked once as vio's VioCore) with its rings, slots and commands in one Mutexed at IPL_SOFTUSB (the C's splusb), the DMA memory hal's DmaBufs, the transfer's tail (xhci_xfer) the pipe's per-TRB table (TrbSlot) and TD queue; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::UsbdDmaInfo"
+native = ["sys/hal/dev/dma.rs::DmaBuf"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::UsbdDmaInfo::tag"
+native = []
+kind = "dropped"
+reason = "hal's DmaBuf keeps its tag and map inside and syncs and frees through its own methods; no caller names them"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::UsbdDmaInfo::map"
+native = []
+kind = "dropped"
+reason = "hal's DmaBuf keeps its tag and map inside and syncs and frees through its own methods; no caller names them"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::UsbdDmaInfo::at"
+native = ["sys/hal/dev/dma.rs::DmaBuf::read", "sys/hal/dev/dma.rs::DmaBuf::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::UsbdDmaInfo::write_le64"
+native = ["sys/hal/dev/dma.rs::DmaBuf::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::UsbdDmaInfo::clear"
+native = []
+kind = "dropped"
+reason = "a DmaBuf is freed by usbd_dma_contig_free and its Option emptied; no zeroed descriptor stands for a freed one"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciXfer"
+native = ["TrbSlot", "TdQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef"
+native = ["XhciRing"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::as_ptr"
+native = []
+kind = "dropped"
+reason = "a TRB is named by its index in its ring and copied whole (XhciRing::trb, set_trb); no pointer to it is made"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::index"
+native = []
+kind = "dropped"
+reason = "a TRB is named by its index in its ring, which the callers hold; XhciRing's methods take it"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::off"
+native = []
+kind = "dropped"
+reason = "the byte offset is computed inside XhciRing's methods from the index (TRB_SIZE)"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::get"
+native = ["XhciRing::trb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::paddr"
+native = ["XhciRing::paddr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::set_paddr"
+native = ["XhciRing::set_trb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::set_paddr_raw"
+native = ["XhciRing::set_trb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::set_status_raw"
+native = ["XhciRing::set_trb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::set_flags_raw"
+native = ["XhciRing::set_trb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::status"
+native = ["XhciRing::status"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::set_status"
+native = ["XhciRing::set_trb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::flags"
+native = ["XhciRing::flags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciTrbRef::set_flags"
+native = ["XhciRing::set_flags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::ctx_update"
+native = ["sys/hal/dev/dma.rs::DmaBuf::read", "sys/hal/dev/dma.rs::DmaBuf::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciSoftDev::input_ctx_update"
+native = ["sys/kernel/dev/usb/xhci.rs::xhci_context_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciSoftDev::slot_ctx_update"
+native = ["sys/kernel/dev/usb/xhci.rs::xhci_context_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciSoftDev::ep_ctx_update"
+native = ["sys/kernel/dev/usb/xhci.rs::xhci_context_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciSoftDev::clear"
+native = ["sys/kernel/dev/usb/xhci.rs::xhci_softdev_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciDevctx"
+native = ["XhciHw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciDevctx::set_seg"
+native = ["sys/hal/dev/dma.rs::DmaBuf::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciErst"
+native = ["XhciHw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciErst::set_seg"
+native = ["sys/hal/dev/dma.rs::DmaBuf::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciSoftc"
+native = ["Xhci", "XhciState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciSoftc::regs"
+native = ["XhciRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::XhciSoftc::sdev"
+native = ["XhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xhci_read_1"
+native = ["Xhci::xread1"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xhci_read_2"
+native = ["Xhci::xread2"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xread1"
+native = ["Xhci::xread1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xread2"
+native = ["Xhci::xread2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xread4"
+native = ["Xhci::xread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xwrite1"
+native = ["Xhci::xwrite1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xwrite2"
+native = ["Xhci::xwrite2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xwrite4"
+native = ["Xhci::xwrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xoread4"
+native = ["Xhci::xoread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xowrite4"
+native = ["Xhci::xowrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xrread4"
+native = ["Xhci::xrread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xrwrite4"
+native = ["Xhci::xrwrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xdread4"
+native = ["Xhci::xdread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhcivar.rs::xdwrite4"
+native = ["Xhci::xdwrite4"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/pci/ehci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/ehci_pci.rs"]
+status = "redesigned"
+notes = "N7.10a.e: ehci(4) at pci in the kernel (ioconf row 64 registers EHCI): a native Driver whose softc holds the leaked core, the chipset/tag once, the interrupt cookie and the C's sc_size test as a flag; the interrupt's argument the softc's counted handle; bsd's copy deleted; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/ehci_pci.rs::EhciPciSoftc"
+native = ["EhciPci", "EhciPciId"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/ehci_pci.rs::EhciPciSoftc::pc"
+native = ["EhciPciId"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ehci_pci.rs::EHCI_PCI_CA"
+native = ["EhciPciDriver", "EHCI"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/pci/ohci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/ohci_pci.rs"]
+status = "redesigned"
+notes = "N7.10a.o: ohci(4) at pci in the kernel, bsd's copy deleted (ioconf's row 66 native): a native Driver whose softc holds the leaked core, the chipset once and the interrupt cookie; the interrupt (IPL_USB, kernel-locked) and the deferred half of the attach reach the core through the softc's counted handle; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/ohci_pci.rs::OhciPciSoftc"
+native = ["OhciPci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/ohci_pci.rs::OhciPciSoftc::pc"
+native = ["OhciPci"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ohci_pci.rs::OHCI_PCI_CA"
+native = ["OhciPciDriver", "OHCI"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/pci/uhci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/uhci_pci.rs"]
+status = "redesigned"
+notes = "N7.10a.u: uhci(4) at pci in the kernel, replacing bsd's: the softc a native Driver's (UhciPci) with the core leaked once the I/O registers are mapped, the chipset, tag and USB revision set once, the interrupt's cookie under a lock and the handler given the softc's counted handle; config_defer's attach makes the bus (uhci_init); LZ's double-disestablish fix carried (OPENBSD_BUGS 176); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/uhci_pci.rs::UhciPciSoftc"
+native = ["UhciPci", "UhciPciId"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/uhci_pci.rs::UhciPciSoftc::pc"
+native = ["UhciPciId"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/uhci_pci.rs::UHCI_PCI_CA"
+native = ["UhciPciDriver", "UHCI"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/pci/xhci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/xhci_pci.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.x: xhci(4) at pci in the kernel beside bsd's copy (the flip registers XHCI in ioconf): a native Driver whose softc holds the leaked core, the chipset/tag/id once and the interrupt cookie; the interrupt's argument the softc's counted handle; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/xhci_pci.rs::XhciPciSoftc"
+native = ["XhciPci", "XhciPciId"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/xhci_pci.rs::XhciPciSoftc::pc"
+native = ["XhciPciId"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/xhci_pci.rs::XHCI_PCI_CA"
+native = ["XhciPciDriver", "XHCI"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/xhci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/xhci.rs"]
+status = "redesigned"
+notes = "N7.10a.x: xhci(4) in the kernel beside bsd's copy (the image keeps bsd's until the flip): the core leaked once, the bus's methods XhciBus and one XhciPipe per pipe over the kernel's USB core (UsbPipe: Any for the cross-pipe reads), the endpoint state in its slot's table, a TD per transfer in the pipe's per-TRB table (O(1) from an event), one Mutexed at IPL_SOFTUSB released in batches for the completions; U120 fixed (OPENBSD_BUGS 125), rows 146-150, row 9 carried; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_CD"
+native = ["sys/kernel/dev/pci/xhci_pci.rs::XHCI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCIXFER_INIT"
+native = ["XHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_BUS_METHODS"
+native = ["XhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_ROOT_CTRL_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_ROOT_INTR_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_CTRL_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_INTR_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_BULK_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_ISOC_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_ENDPCD"
+native = []
+kind = "dropped"
+reason = "xhci.c defines xhci_endpcd and never reads it; the root hub answers with the device, configuration, interface, endpoint and hub tables"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_HUBD"
+native = ["xhci_hubd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_softc"
+native = ["XhciBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_pipe"
+native = ["xhci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_xfer"
+native = []
+kind = "dropped"
+reason = "the transfer has no controller tail to cast to: its TD lives in the pipe's per-TRB table (xhcivar's TrbSlot), found from the TRB an event names or by xhci_td_find"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::devname"
+native = ["sys/kernel/dev/usb/xhcivar.rs::Xhci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::queue_first"
+native = ["sys/kernel/dev/usb/usbdi.rs::usbd_pipe_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xfer_buf"
+native = []
+kind = "dropped"
+reason = "the transfer's buffer is its UsbDma, written and read with copy_in/copy_out at an offset; no slice is made from its address"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::set_frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::frlength_ptr"
+native = []
+kind = "dropped"
+reason = "the frame lengths are the transfer's MArray<u16> (XferOwned::frlengths), changed in place under its lock; no pointer is handed out"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::default_pipe"
+native = []
+kind = "dropped"
+reason = "the device's default pipe is the core's counted handle (UsbdDevice::default_pipe, read with a clone), its absence a refusal (USBD_INVAL) where LZ panicked"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_context_setup"
+native = ["xhci_context_compute", "xhci_context_write"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_allocx"
+native = ["XhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_freex"
+native = ["XhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::cmd_trb"
+native = ["xhci_trb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_command_sync"
+native = ["xhci_command_locked"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_cmd_set_tr_deq_async"
+native = ["xhci_cmd_set_tr_deq_trb", "xhci_command_async"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_root_ctrl_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_root_intr_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_ctrl_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_generic_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_isoc_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_noop"
+native = ["XhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_root_intr_done"
+native = ["XhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_generic_done"
+native = ["XhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_ctrl_abort"
+native = ["XhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_generic_abort"
+native = ["XhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_arm_timeout"
+native = ["xhci_start_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::_"
+native = []
+kind = "dropped"
+reason = "the compile-time check of xhci_xfer's alignment in its pool: the transfer has no controller tail cast from a pool item any more (xhcivar's TrbSlot)"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.u: <dev/usb/uhcireg.h> in the kernel: offsets usize (LZ's BusSize), the TD and QH words plain #[repr(C)] with their offsets (offset_of!) for the DMA fragments' reads and writes; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcireg.rs::uhci_get"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::get", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftQh::get"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcireg.rs::uhci_set"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::set", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftQh::set"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhcivar.rs"]
+status = "redesigned"
+notes = "N7.10a.u: <dev/usb/uhcivar.h> in the kernel: the core (Uhci, leaked once by the front) with its descriptors, schedule, pipe table and interrupt list in one Mutexed at IPL_SOFTUSB (the C's splusb); the soft TDs and QHs typed indices (TdId, QhId) into two tables of DmaFrags whose links are the indices, with counted free lists filled with no lock held; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciXfer"
+native = ["UhciXferSt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftTd::new"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftTd::set_link_std"
+native = []
+kind = "dropped"
+reason = "the link is a plain field of the record (link: Option<UhciSoftTdQh>) under the controller lock, set by assignment"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftTd::default"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftQh::new"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftQh::default"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciVframe::htd"
+native = []
+kind = "dropped"
+reason = "htd is a TdId field set when uhci_init builds the virtual frame; there is no unset state to panic on"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciVframe::hqh"
+native = []
+kind = "dropped"
+reason = "hqh is a QhId field set when uhci_init builds the virtual frame; there is no unset state to panic on"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciVframe::eqh"
+native = []
+kind = "dropped"
+reason = "eqh is a QhId field set when uhci_init builds the virtual frame; there is no unset state to panic on"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftc"
+native = ["Uhci", "UhciState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftc::regs"
+native = ["Uhci::rd", "Uhci::wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftc::set_pframe"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_init"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhci.rs"]
+status = "redesigned"
+notes = "N7.10a.u: uhci(4) in the kernel over the kernel's USB core (UsbBus/UsbPipe): the bus's methods UhciBus and one UhciPipe per pipe (its state in the core's pipe table), the transfer's tail in its pipe state (UhciXferSt), the interrupt list a Vec of pipe ids removed in O(1), the completions batched with the lock let go; OPENBSD_BUGS rows 174-175 (to renumber at the integration); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::qh"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::qh"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::std"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::td"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::sqh_of"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::qh_ref"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::td_of"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::td_ref"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_CD"
+native = ["sys/kernel/dev/pci/uhci_pci.rs::UHCI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCIXFER_INIT"
+native = ["UHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_BUS_METHODS"
+native = ["UhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_ROOT_CTRL_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_ROOT_INTR_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_CTRL_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_INTR_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_BULK_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_ISOC_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_softc"
+native = ["UhciBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_pipe"
+native = ["uhci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_xfer"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciPipeSt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::devname"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::queue_first"
+native = ["sys/kernel/dev/usb/usbdi.rs::usbd_pipe_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::ubarr"
+native = []
+kind = "dropped"
+reason = "the registers are device memory, which the CPU reads and writes in program order (the module Deviations, as xhci)"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uwrite1"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uwrite1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uwrite2"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uwrite2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uwrite4"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uwrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uread1"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uread1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uread2"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uread2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhcicmd"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uhcicmd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_active_intr_list"
+native = ["uhci_active"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_prev_qh"
+native = ["uhci_find_prev_qh"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::sc_qh"
+native = ["sched"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::xfer_buf"
+native = ["uhci_chain_plan"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::frlength_ptr"
+native = ["uhci_idone", "uhci_device_isoc_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::frlength"
+native = ["uhci_device_isoc_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::set_frlength"
+native = ["uhci_idone"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::td_clear"
+native = ["uhci_alloc_std"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::td_status_clear"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::get", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::td_status_set"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::get", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::sync_ops"
+native = ["uhci_xfer_syncmem"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_allocx"
+native = ["UhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_freex"
+native = ["UhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_done"
+native = ["UhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_append_qh"
+native = ["qh_link_after"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_unlink_qh"
+native = ["qh_unlink"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_bulk_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_mark_started"
+native = []
+kind = "dropped"
+reason = "the DIAGNOSTIC isdone bookkeeping is not kept (the module Deviations): the pipe state names its started transfer, which uhci_active checks"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_bulk_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_ctrl_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_intr_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_intr_set_elink"
+native = ["uhci_intr_hang"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_ctrl_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_intr_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_portsc"
+native = ["uhci_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_close"
+native = ["UhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_intr_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_intr_close"
+native = ["UhciPipe::close"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usb.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usb.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 138-140), the task queues and threads (the running task by address), the soft interrupt, open, close and usbioctl (usb_fill_udc_task and usb_fill_udf_task one usb_fill_desc_task; rows 143, 144); bsd's copy serves the controllers until the flip; 0 unsafe. [[module.fn]] rows written at the flip (N7.10a, bsd's copy deleted): usb_fill_udc_task and usb_fill_udf_task -> usb_fill_desc_task (merged); usb_run_in_task_thread -> usb_run_fill_task (renamed); usb_run_task -> usb_take_task, usb_task_run, usb_task_done (split); UsbTaskq, USB_NBUSES, USB_RUN_TASKS, USB_RUN_ABORT_TASKS, EXPLORE_PENDING -> TaskRun, USB_TASKQ (merged); USB_TASK_THREAD_PROC and USB_ABORT_TASK_THREAD_PROC dropped (kthread_create's out parameters, read by nothing; the threads are thread::Start::UsbTask and UsbAbortTask); USB_CD and USB_CA -> UsbDriver, USB (merged); NUSB, UsbWire and usb_wire_at stay in bsd's usb.rs for the class drivers until they move (the kernel's descriptors are sysdefs' plain-data types read by offset, cdesc_at and pod_from_bytes)"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::UsbSoftc::bus"
+native = ["UsbSoftc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::UsbTaskq"
+native = ["TaskRun", "USB_TASKQ"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::USB_NBUSES"
+native = ["TaskRun", "USB_TASKQ"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::USB_RUN_TASKS"
+native = ["TaskRun", "USB_TASKQ"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::USB_RUN_ABORT_TASKS"
+native = ["TaskRun", "USB_TASKQ"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::EXPLORE_PENDING"
+native = ["TaskRun", "USB_TASKQ"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::USB_TASK_THREAD_PROC"
+native = []
+kind = "dropped"
+reason = "kthread_create's out parameter, read by nothing; the task thread is the kernel's thread::Start::UsbTask"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::USB_ABORT_TASK_THREAD_PROC"
+native = []
+kind = "dropped"
+reason = "kthread_create's out parameter, read by nothing; the abort task thread is the kernel's thread::Start::UsbAbortTask"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::USB_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::USB_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::USB_CA"
+native = ["UsbDriver", "USB"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_match"
+native = ["UsbDriver::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_run_task"
+native = ["usb_take_task", "usb_task_run", "usb_task_done"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_fill_udc_task"
+native = ["usb_fill_desc_task"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_fill_udf_task"
+native = ["usb_fill_desc_task"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_run_in_task_thread"
+native = ["usb_run_fill_task"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::TapHdr::get_u16"
+native = ["TapHdr::hlen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::TapHdr::get_u32"
+native = []
+kind = "dropped"
+reason = "usb_tap keeps the data length it stores in the header in a local (dlen) and reads that, not the header back"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhub.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhub.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c2: uhub(4) as one native driver for the usb and uhub rows; the hub, its ports and translators counted blocks the hub device owns (cycles broken at the detach); the change map 256 bits, atomic (OPENBSD_BUGS row 141); the attach's bad path closes the interrupt pipe (row 142); bsd's copy serves the controllers until the flip; 0 unsafe. [[module.fn]] rows written at the flip (N7.10a, bsd's copy deleted): UHUB_CD, UHUB_CA and UHUB_UHUB_CA -> UhubDriver, UHUB (merged: one driver for both attachments)"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhub.rs::UhubSoftc::hub_dev"
+native = []
+kind = "dropped"
+reason = "the hub's device is the counted handle the explore and the detach are passed (DeviceRef); a missing one is no hub to explore, never a panic"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhub.rs::UHUB_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::UHUB_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhub.rs::UHUB_CA"
+native = ["UhubDriver", "UHUB"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhub.rs::UHUB_UHUB_CA"
+native = ["UhubDriver", "UHUB"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhub.rs::uhub_softc"
+native = ["UhubDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"
@@ -5178,43 +7339,6 @@ unsafe_left = [
     { item = "uwacom_intr_legacy", paid_by = "N7" },
     { item = "uwacom_intr", paid_by = "N7" },
 ]
-
-[[module]]
-rust = "sys/bsd/dev/usb/xhci.rs"
-lz = ["sys/dev/usb/xhci.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "impl UsbdHcPipe for XhciPipe", paid_by = "N7" },
-    { item = "xhci_softc", paid_by = "N7" },
-    { item = "xfer_buf", paid_by = "N7" },
-    { item = "frlength", paid_by = "N7" },
-    { item = "set_frlength", paid_by = "N7" },
-    { item = "usbd_dma_contig_alloc", paid_by = "N7" },
-    { item = "usbd_dma_contig_free", paid_by = "N7" },
-    { item = "xhci_init", paid_by = "N7" },
-    { item = "xhci_detach", paid_by = "N7" },
-    { item = "xhci_activate", paid_by = "N7" },
-    { item = "xhci_intr", paid_by = "N7" },
-    { item = "xhci_softintr", paid_by = "N7" },
-    { item = "xhci_event_port_change", paid_by = "N7" },
-    { item = "xhci_allocx", paid_by = "N7" },
-    { item = "xhci_freex", paid_by = "N7" },
-    { item = "xhci_timeout", paid_by = "N7" },
-    { item = "xhci_timeout_task", paid_by = "N7" },
-    { item = "xhci_root_ctrl_start", paid_by = "N7" },
-]
-license = "ISC. M12: the whole driver: usbd_dma_contig_alloc/free"
-
-[[module]]
-rust = "sys/bsd/dev/usb/xhcireg.rs"
-lz = ["sys/dev/usb/xhcireg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/xhcivar.rs"
-lz = ["sys/dev/usb/xhcivar.rs"]
-status = "inherited"
-license = "ISC. M12: XHCI_CMD_TIMEOUT/MAX_CMDS/MAX_EVTS/MAX_XFER"
 
 [[module]]
 rust = "sys/bsd/dev/vnd.rs"
@@ -6360,8 +8484,8 @@ kind = "renamed"
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/bsd/scsi/scsi_native.rs"]
-notes = "N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs)"
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/bsd/scsi/scsi_native.rs", "sys/bsd/dev/usb/usb_native.rs"]
+notes = "N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_log.rs"
@@ -14893,7 +17017,7 @@ reason = "stand-in until /dev/console can be opened (a root file system with /de
 
 [[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"
-reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); no OpenBSD or LZ source; gone with the native transports (N7.3d)"
+reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); no OpenBSD or LZ source; gone with the native transports (N7.3d); N7.10a.h: LegacyDmaMemory's DmaTag::memory answers the record itself (scaffolding row, PCI's legacy edge)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -15638,7 +17762,7 @@ reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items a
 [[extra]]
 rust = "sys/hal/mem/malloc.rs"
 crate = "hal"
-reason = "hal runtime, written new: MBox<T>, a T in a malloc(9) block of the C's type, and the Malloc bridge; N3.4a: MArray<T>, mallocarray(9)'s n values with its overflow test; N3.5 S0: MBox::leak, a block never freed as &'static T (the boot submaps); N5.5b0: MArc<T>, a counted malloc block erasable into AnyArc (the UFS mount structure in the mount's typed slot), over MBox::into_raw; N5.7c2: MArc::as_pin, a counted block's value pinned (a denode on its hash chain); N6.3c: MArc implements hal::sync::smr::CountedArc (into_raw, from_raw: an SMR word's reference as the value's address, bpf's M_DEVBUF objects); N6.5e: MArc::count, the references alive (ifa_refcnt read by ddb and the tests); docs/ZERO_UNSAFE.md 0.1, decision 19"
+reason = "hal runtime, written new: MBox<T>, a T in a malloc(9) block of the C's type, and the Malloc bridge; N3.4a: MArray<T>, mallocarray(9)'s n values with its overflow test; N3.5 S0: MBox::leak, a block never freed as &'static T (the boot submaps); N5.5b0: MArc<T>, a counted malloc block erasable into AnyArc (the UFS mount structure in the mount's typed slot), over MBox::into_raw; N5.7c2: MArc::as_pin, a counted block's value pinned (a denode on its hash chain); N6.3c: MArc implements hal::sync::smr::CountedArc (into_raw, from_raw: an SMR word's reference as the value's address, bpf's M_DEVBUF objects); N6.5e: MArc::count, the references alive (ifa_refcnt read by ddb and the tests); N7.10a.h: MBox::try_new and MArc::try_new, the value handed back when malloc has no block (DmaBuf::split); docs/ZERO_UNSAFE.md 0.1, decision 19"
 
 [[module]]
 rust = "sys/hal/mem/mapped.rs"
@@ -15699,7 +17823,7 @@ rust = "sys/hal/dev/dma.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/arm64/bus_dma.rs", "sys/arch/arm64/include/bus.rs"]
 status = "redesigned"
-notes = "N7.0: bus_dmamem(9)'s owned memory as a value: DmaBuf (one segment and its mapping from a bus's DmaMemory, a trait the kernel implements and passes as a value; freed by the drop, unmap then free; read/write of AbiPod types, copy_in/copy_out/zero word-wide where aligned, every range checked, writes by &mut self, no reference or slice of the bytes ever made; sync = _dmamap_sync_segment's switch over its own bytes, a barrier on a coherent tag), DmaReq (size, align, boundary, range, the BUS_DMA_* flags as named fields: the machines' values differ), DmaBlock, DmaSeg (bus_dma_segment_t), DmaSync (BUS_DMASYNC_*, hal's own values); alloc checks the provider's answer (check_block, and the segment's length, alignment, range and boundary: panic(9)); 2 unsafe (the one volatile load and store); dc ivac is arch/arm64/cpufunc.rs's cpu_dcache_inv_dma; bsd's arm64 bus_dma.rs and include/bus.rs keep every LZ item for their drivers; one segment only (a deviation until a kernel driver asks more)"
+notes = "N7.0: bus_dmamem(9)'s owned memory as a value: DmaBuf (one segment and its mapping from a bus's DmaMemory, a trait the kernel implements and passes as a value; freed by the drop, unmap then free; read/write of AbiPod types, copy_in/copy_out/zero word-wide where aligned, every range checked, writes by &mut self, no reference or slice of the bytes ever made; sync = _dmamap_sync_segment's switch over its own bytes, a barrier on a coherent tag), DmaReq (size, align, boundary, range, the BUS_DMA_* flags as named fields: the machines' values differ), DmaBlock, DmaSeg (bus_dma_segment_t), DmaSync (BUS_DMASYNC_*, hal's own values); alloc checks the provider's answer (check_block, and the segment's length, alignment, range and boundary: panic(9)); 2 unsafe (the one volatile load and store); dc ivac is arch/arm64/cpufunc.rs's cpu_dcache_inv_dma; bsd's arm64 bus_dma.rs and include/bus.rs keep every LZ item for their drivers; one segment only (a deviation until a kernel driver asks more); N7.10a.h: DmaBuf::split -> DmaChunks (a counted MArc block: the buffer, the chunk size, a free map of four atomic words, DMA_CHUNKS_MAX 256 for ohci's and uhci's 128-chunk blocks) and DmaFrag (one chunk owned, its bit set again by the drop), usb_mem.c's usb_frag_dma; the accesses factored into get/get_bytes/put/put_bytes/put_zero over the same one load and one store, which both owners call after their own range check (still 2 unsafe)"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_sync_segment"
 native = ["DmaBuf::sync"]
@@ -23464,7 +25588,7 @@ rust = "sys/kernel/dev/bus_dma.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/bus.rs"]
 status = "redesigned"
-notes = "N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches"
+notes = "N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches; N7.10a.h: DmaTag::memory(&'static self) -> &'static dyn DmaMemory, the same tag's memory half (bus_dmamem_alloc(pa->pa_dmat, ..)): bsd's LegacyDmaMemory answers itself, FakeDmaTag a FakeDma it holds (FakeDma, the host DMA memory double, moved here from kernel::dev::pv::virtio beside FakeDmaTag)"
 
 [[module]]
 rust = "sys/kernel/dev/autoconf.rs"
@@ -23564,6 +25688,33 @@ kind = "merged"
 lz = "sys/kern/kern_watchdog.rs::WDOG_CTL_CB_ARG"
 native = ["WDOG_CTL"]
 kind = "merged"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/usb/usb.rs"
+lz = ["sys/dev/usb/usb.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod! and the safe UsbPacked marker, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stay in bsd, which implements UsbWire for every UsbPacked type (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_abi"
+native = []
+kind = "dropped"
+reason = "LZ's macro wrote 14 unsafe impl AbiPod; the ioctl structures are declared with sysdefs::abi_pod!, which proves the layout at compile time (0 unsafe)"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/usb/usbcdc.rs"
+lz = ["sys/dev/usb/usbcdc.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.d: <dev/usb/usbcdc.h>, moved unchanged from bsd; its 9 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbcdc"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/usb/usbhid.rs"
+lz = ["sys/dev/usb/usbhid.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.d: <dev/usb/usbhid.h>, moved unchanged from bsd; its 2 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbhid"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/sensors.rs"

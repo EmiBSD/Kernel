@@ -19,21 +19,19 @@
 /* <CODE> */
 //! The USB stack: OpenBSD `sys/dev/usb/`.
 //!
-//! The machine-independent core (M12): the wire definitions and the bus driver (`usb`), the
-//! driver interface (`usbdi`, `usbdi_util`), the shared structures (`usbdivar`), device
-//! enumeration (`usb_subr`), DMA memory (`usb_mem`), quirks, IDs (`usbdevs`), the HID class
-//! definitions (`usbhid`) and the capture headers (`usbpcap`). Host controller and device
-//! drivers (`xhci`, `ehci`, `ohci`, `uhub`, `umass`, `uhidev`, ...) attach on top of it; `ukbdmap` holds the
+//! The machine-independent core is the kernel's since N7.10a (`kernel::dev::usb`: usb(4),
+//! uhub(4), the driver interface, enumeration, DMA memory, and xhci(4)); the class drivers
+//! still here (`umass`, `uhidev` and its children, `ugen`, `ucom`, `uftdi`, `cdce`,
+//! `uaudio`) reach it through the legacy edge `usb_native`, re-exported under LZ's module
+//! names (`usbdi`, `usbdivar`, `usbdi_util`, `usb_subr`, `usb_mem`); `usb` keeps the wire
+//! definitions' byte views and `/dev/usb*`'s device switch entries; `ukbdmap` holds the
 //! keyboard layouts of `ukbd`.
+//!
+//! The host controllers are the kernel's: xhci(4) since the flip, ehci(4), ohci(4) and
+//! uhci(4) since N7.10a.e/o/u (`kernel::dev::usb::{ehci, ohci, uhci}`).
 
-pub mod ehci;
-pub mod ehcireg;
-pub mod ehcivar;
 pub mod if_cdce;
 pub mod if_cdcereg;
-pub mod ohci;
-pub mod ohcireg;
-pub mod ohcivar;
 pub mod uaudio;
 pub mod ucom;
 #[forbid(unsafe_code)]
@@ -42,14 +40,10 @@ pub mod uftdi;
 #[forbid(unsafe_code)]
 pub mod uftdireg;
 pub mod ugen;
-pub mod uhci;
-pub mod uhcireg;
-pub mod uhcivar;
 pub mod uhid;
 #[forbid(unsafe_code)]
 pub mod uhid_rdesc;
 pub mod uhidev;
-pub mod uhub;
 pub mod ukbd;
 #[rustfmt::skip] // generated from the C, licence block verbatim (a trailing blank included)
 #[forbid(unsafe_code)]
@@ -62,23 +56,18 @@ pub mod umassvar;
 pub mod ums;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/usb/usb.c
 pub mod usb;
-pub mod usb_mem;
-#[forbid(unsafe_code)]
-pub mod usb_quirks;
-pub mod usb_subr;
-pub mod usbcdc;
-#[forbid(unsafe_code)]
-pub mod usbdevs;
-pub mod usbdi;
-#[forbid(unsafe_code)]
-pub mod usbdi_util;
-pub mod usbdivar;
-pub mod usbhid;
-#[forbid(unsafe_code)]
-pub mod usbpcap;
+pub use kernel::dev::usb::usb_quirks; // moved into the kernel (N7.10a.d)
+pub mod usb_native;
+pub use kernel::dev::usb::usbdevs;
+pub use kernel::dev::usb::usbpcap;
+pub use sysdefs::dev::usb::usbcdc; // moved into the kernel (N7.10a.d)
+pub use sysdefs::dev::usb::usbhid; // moved into the kernel (N7.10a.d)
+// The legacy edge under LZ's names of the core it stands for (N7.10a flip; scaffolding,
+// docs/SCAFFOLDING.md, until the last class driver moves).
+pub use usb_native as usb_mem;
+pub use usb_native as usb_subr;
+pub use usb_native as usbdi;
+pub use usb_native as usbdi_util;
+pub use usb_native as usbdivar;
 pub mod uwacom;
-pub mod xhci;
-#[forbid(unsafe_code)]
-pub mod xhcireg;
-pub mod xhcivar;
 /* </CODE> */

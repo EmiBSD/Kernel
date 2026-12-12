@@ -162,9 +162,11 @@ pub(crate) fn cpu_dcache_inv_dma(buf: &DmaBuf, off: usize, len: usize) {
     // alignment and its own page-multiple test), and a data cache line (`CTR_EL0.DminLine`, at
     // most 2 KiB) never crosses a page, so every line the loop rounds out to holds only bytes
     // of that mapping: kernel memory the provider granted `buf` alone, holding no Rust object,
-    // reached only by `buf`'s volatile accesses (`DmaMemory`'s contract, `sys/hal/mem/trust.rs`).
+    // reached only by `buf`'s volatile accesses, its own or its fragments' (`DmaFrag`'s, which
+    // reach the bytes through `buf`'s; `DmaMemory`'s contract, `sys/hal/mem/trust.rs`).
     // Discarding a dirty line there can lose only bytes the CPU stored through `buf` and did
-    // not write back first (a missing `PREWRITE`, the caller's error as in the C); no reference
+    // not write back first (a missing `PREWRITE`, the caller's error as in the C; a chunk
+    // smaller than a line shares it with a neighbour, as the C's fragments do); no reference
     // observes them and any bit pattern is a value of the types `buf` reads, so nothing the
     // language sees changes. The address is mapped, so the operation does not fault; the
     // loop's registers are the block's own, memory is a clobber (not `nomem`), so it stays
