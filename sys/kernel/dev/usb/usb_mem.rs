@@ -114,6 +114,9 @@
 //! - Costs: the C's fragment search walks the free fragments (O(free)); here it walks the
 //!   blocks (O(blocks)) and takes a fragment in O(1). One lock pair a small allocation, as the
 //!   C's one spl pair; none to give a fragment back (the C's one).
+//! - N7.10a.e: [`usb_allocmem_chunks`] gives a controller driver one block carved into its
+//!   descriptors' chunks (ehci's qTDs, QHs and iTDs), which the C reaches as offsets of one
+//!   `usb_allocmem` block (`KERNADDR(&dma, offs)`); the driver keeps the chunks for ever.
 
 use alloc::vec::Vec;
 
@@ -124,7 +127,7 @@ use sysdefs::base::pod::AbiPod;
 
 use crate::dev::bus_dma::DmaTag;
 use crate::dev::usb::usbdi::{IPL_SOFTUSB, USBD_NOMEM, UsbdStatus};
-use crate::dev::usb::usbdivar::{M_USB, USB_DMA_COHERENT, UsbdBus};
+use crate::dev::usb::usbdivar::{M_USB, M_USBHC, USB_DMA_COHERENT, UsbdBus};
 
 /// `USB_MEM_SMALL`: the largest request served by a fragment, and the fragments' size.
 pub const USB_MEM_SMALL: usize = 64;
@@ -343,14 +346,7 @@ pub fn usb_allocmem(
     flags: i32,
 ) -> Result<UsbDma, UsbdStatus> {
     let tag = bus.dmatag();
-    let mut flags = if flags & USB_DMA_COHERENT != 0 {
-        DMA_COHERENT
-    } else {
-        0
-    };
-    if bus.dma64 {
-        flags |= DMA_64BIT;
-    }
+    let flags = block_flags(bus, flags);
 
     // If the request is large then just use a full block.
     if let Some(size) = usb_mem_round(size, align) {
@@ -410,6 +406,55 @@ pub fn usb_allocmem(
     }
     // With no room to list it, the block lives as long as `f` and is freed with it.
     Ok(UsbDma::Frag(f))
+}
+
+/// A block's `bus_dmamem_alloc` flags for `usb_allocmem`'s `flags` on `bus`:
+/// `BUS_DMA_COHERENT` for `USB_DMA_COHERENT`, `BUS_DMA_64BIT` when the bus says so.
+fn block_flags(bus: &UsbdBus, flags: i32) -> i32 {
+    let mut f = if flags & USB_DMA_COHERENT != 0 {
+        DMA_COHERENT
+    } else {
+        0
+    };
+    if bus.dma64 {
+        f |= DMA_64BIT;
+    }
+    f
+}
+
+/// A controller driver's pool of `chunk`-byte descriptors carved from one block (`ehci.c`'s
+/// `usb_allocmem(&sc->sc_bus, EHCI_SQTD_SIZE * EHCI_SQTD_CHUNK, EHCI_PAGE_SIZE,
+/// USB_DMA_COHERENT, &dma)`, then `KERNADDR(&dma, offs)` per descriptor): a block of
+/// `USB_MEM_BLOCK` bytes aligned to `align` (one of the free list `split` can carve, or a new
+/// one), split into `chunk`-byte chunks, each aligned to `chunk` within it. `chunk` is a power
+/// of two that divides `USB_MEM_BLOCK`; `USBD_NOMEM` when there is no memory. The driver
+/// takes the chunks and keeps them for ever, as the C keeps its descriptors on its free lists.
+pub fn usb_allocmem_chunks(
+    bus: &UsbdBus,
+    chunk: usize,
+    align: usize,
+    flags: i32,
+) -> Result<DmaChunks, UsbdStatus> {
+    let tag = bus.dmatag();
+    let flags = block_flags(bus, flags);
+    let UsbDmaBlock {
+        tag: btag,
+        buf,
+        align: balign,
+        flags: bflags,
+    } = block_allocmem(tag, USB_MEM_BLOCK, chunk * DMA_CHUNKS_MAX, align, flags)?;
+    match buf.split(chunk, M_USBHC, M_NOWAIT) {
+        Ok(c) => Ok(c),
+        Err(buf) => {
+            usb_block_freemem(UsbDmaBlock {
+                tag: btag,
+                buf,
+                align: balign,
+                flags: bflags,
+            });
+            Err(USBD_NOMEM)
+        }
+    }
 }
 
 /// `usb_freemem(bus, p)`: a block back on the free list, a fragment back to its block.
@@ -613,6 +658,30 @@ mod tests {
         drop(rest);
         drop(again);
         drop(f);
+    }
+
+    #[test]
+    fn a_controller_pool_is_one_block_in_equal_aligned_chunks() {
+        let _g = serialize();
+        usb_mem_test_reset();
+        let a = attach(FakeHc::make());
+        let c = usb_allocmem_chunks(&a.bus, 128, USB_MEM_BLOCK, USB_DMA_COHERENT).expect("pool");
+        let frags: Vec<DmaFrag> = core::iter::from_fn(|| c.take()).collect();
+        assert_eq!(frags.len(), USB_MEM_BLOCK / 128);
+        let base = frags[0].seg().addr;
+        assert_eq!(base % USB_MEM_BLOCK as u64, 0);
+        for f in &frags {
+            assert_eq!(f.len(), 128);
+            assert_eq!(f.seg().addr % 128, 0);
+            assert!(f.seg().addr >= base && f.seg().addr < base + USB_MEM_BLOCK as u64);
+        }
+        // Not listed among the fragment blocks: the controller owns them.
+        assert_eq!(usb_mem_counts(), (0, 0));
+        a.tag.mem.fail.store(1, Ordering::Relaxed);
+        assert!(matches!(
+            usb_allocmem_chunks(&a.bus, 64, USB_MEM_BLOCK, 0),
+            Err(USBD_NOMEM)
+        ));
     }
 }
 /* </TESTS> */
