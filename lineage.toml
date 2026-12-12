@@ -25851,6 +25851,78 @@ kind = "dropped"
 reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
 
 [[module]]
+rust = "sys/kernel/dev/scsi/scsi_base.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_base.rs"]
+status = "redesigned"
+notes = "N7.4a1: scsi_base.c in the kernel beside bsd's copy (bsd's stays until the flip, N7.4f): the pools' handler queues PinLists under the pool's IPL_BIO mutex with the links' running and pending, a handler at the head dispatched in one critical section (the movers' mutex folded, waiting is being linked), handler kinds an enum; transfers PoolBox boxes moved (U97); scsi_plug_pool and scsi_req_probe/detach are scsiconf.c's half's (N7.4a2)"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::RUNQ_IDLE"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::RUNQ_IDLE"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::RUNQ_LINKQ"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::RUNQ_LINKQ"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::RUNQ_POOLQ"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::RUNQ_POOLQ"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::ScsiIoMover"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::IohKind"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::ScsiIoMover::new"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiIohandler::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_call"
+native = ["scsi_iopool_run"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_is"
+native = []
+kind = "dropped"
+reason = "a handler says its kind (IohKind, a closed enum); no function address is compared"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_pool"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiIohandler::bound"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_add_unchecked"
+native = ["scsi_ioh_add"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_deq"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_pending"
+native = ["scsi_iopool_run"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_move_done"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_io_get_done"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_xs_get_done"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_xsh_ioh"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_xsh_add_unchecked"
+native = ["scsi_xsh_enqueue"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/dev/scsi/scsi_debug.rs"
 crate = "kernel"
 lz = ["sys/scsi/scsi_debug.rs"]
