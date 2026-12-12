@@ -157,6 +157,7 @@ use kernel::dev::fdt::pciecam::PCIECAM;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
+use kernel::dev::pci::ehci_pci::EHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
 use kernel::dev::pci::xhci_pci::XHCI;
@@ -295,13 +296,16 @@ pub static USB_CD: Cfdriver = Cfdriver::new(b"usb", DV_DULL, 0);
 /// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static UHUB_CD: Cfdriver = Cfdriver::new(b"uhub", DV_DULL, 0);
 
-/// `ehci_cd`, `uhci_cd`, `ohci_cd`: the names `cfdata[64]` to `cfdata[66]` print in UKC's
+/// `ehci_cd`: the name `cfdata[64]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
+/// the driver is the kernel's (`kernel::dev::pci::ehci_pci::EHCI`, the row's
+/// `Cfdata::native`, N7.10a.e). Scaffolding (docs/SCAFFOLDING.md) until the machine's table
+/// is the kernel's (N9.1).
+pub static EHCI_CD: Cfdriver = Cfdriver::new(b"ehci", DV_DULL, CD_SKIPHIBERNATE);
+/// `uhci_cd`, `ohci_cd`: the names `cfdata[65]` and `cfdata[66]` print in UKC's
 /// listings, `CD_SKIPHIBERNATE` as the C's. Their drivers are compiled out between the
-/// N7.10a flip (the legacy USB core gone) and their own slices (N7.10a.e/o/u, over the
+/// N7.10a flip (the legacy USB core gone) and their own slices (N7.10a.o/u, over the
 /// kernel's core): the rows stay, with no driver behind them (`CFATTACH_NATIVE`, which
 /// matches nothing), so `cfdata[]`'s indexes and the `usb` row's parents are unchanged.
-pub static EHCI_CD: Cfdriver = Cfdriver::new(b"ehci", DV_DULL, CD_SKIPHIBERNATE);
-/// `uhci_cd` (above).
 pub static UHCI_CD: Cfdriver = Cfdriver::new(b"uhci", DV_DULL, CD_SKIPHIBERNATE);
 /// `ohci_cd` (above).
 pub static OHCI_CD: Cfdriver = Cfdriver::new(b"ohci", DV_DULL, CD_SKIPHIBERNATE);
@@ -1284,7 +1288,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&EHCI),
     // 65: uhci* at pci?
     Cfdata::new(
         &CFATTACH_NATIVE,

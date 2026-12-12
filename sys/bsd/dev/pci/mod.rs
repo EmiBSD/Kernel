@@ -31,11 +31,11 @@
 //! `azalia_codec`) the HD Audio controller (`azalia* at pci?`) (M12); `puc` (with `pucvar`
 //! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); `if_vmx` (with
 //! `if_vmxreg`) VMware's VMXNET3 NIC (`vmx* at pci?`, M13); `ichiic` (with `ichreg`) and `piixpm` (with
-//! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e); `ehci_pci` the EHCI front-end
-//! (`ehci* at pci?`, M16b); `uhci_pci` the UHCI front-end (`uhci* at pci?`, M16b);
-//! `ohci_pci` the OHCI front-end (`ohci* at pci?`, M16b) (the three compiled out until their
-//! controllers move over the kernel's USB core, N7.10a.e/o/u; xHCI's front-end is the
-//! kernel's since the N7.10a flip); `vmwpvs` VMware's paravirtual SCSI
+//! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e); `uhci_pci` the UHCI
+//! front-end (`uhci* at pci?`, M16b); `ohci_pci` the OHCI front-end (`ohci* at pci?`, M16b)
+//! (the two compiled out until their controllers move over the kernel's USB core,
+//! N7.10a.o/u; xHCI's front-end is the kernel's since the N7.10a flip, EHCI's since
+//! N7.10a.e); `vmwpvs` VMware's paravirtual SCSI
 //! adapter (`vmwpvs* at pci?`, M16a); `sdhc_pci` the SD Host Controller front-end (`sdhc* at
 //! pci?`, M16a); `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
 //! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
@@ -65,8 +65,6 @@ pub mod cy82c693var;
 pub mod eap;
 #[forbid(unsafe_code)]
 pub mod eapreg;
-#[cfg(any())] // ehci(4)'s front-end: N7.10a.e
-pub mod ehci_pci;
 #[forbid(unsafe_code)]
 pub mod gcu_reg;
 #[forbid(unsafe_code)]
