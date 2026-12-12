@@ -1366,7 +1366,7 @@ fn uhci_chain_shape(len: u32, mps: u32, flags: u16) -> (usize, u32, u16) {
     if len == 0 {
         flags |= USBD_FORCE_SHORT_XFER;
     }
-    if flags & USBD_FORCE_SHORT_XFER != 0 && len % mps == 0 {
+    if flags & USBD_FORCE_SHORT_XFER != 0 && len.is_multiple_of(mps) {
         ntd += 1;
     }
     let mut last = len % mps;
@@ -1486,7 +1486,12 @@ fn uhci_alloc_std_chain(
 
 /// Whether pipe state `ps` has `x` started (`uhci_active_intr_list(ux)`).
 fn uhci_active(ps: &UhciPipeSt, x: &UsbdXfer) -> bool {
-    ps.ux.inext.is_some() && ps.ux.xfer.as_ref().is_some_and(|y| core::ptr::eq(&**y, x))
+    ps.ux.inext.is_some()
+        && ps
+            .ux
+            .xfer
+            .as_ref()
+            .is_some_and(|y| core::ptr::eq(core::ptr::from_ref::<UsbdXfer>(y), x))
 }
 
 /// `uhci_add_intr_list(sc, ux)`: pipe `id`'s started transfer `x` on the list the soft
@@ -2067,7 +2072,7 @@ fn uhci_device_isoc_start(sc: &Uhci, pm: &UhciPipe, xfer: &XferRef) -> UsbdStatu
 fn uhci_isoc_curframe(iso: &UhciIso, xfer: &UsbdXfer) -> Option<usize> {
     iso.entered
         .iter()
-        .find(|(x, _)| core::ptr::eq(&**x, xfer))
+        .find(|(x, _)| core::ptr::eq(core::ptr::from_ref::<UsbdXfer>(x), xfer))
         .map(|&(_, f)| f)
 }
 
@@ -2464,28 +2469,28 @@ fn uhci_device_setintr(sc: &Uhci, ival: i32) -> Result<UhciPipeU, UsbdStatus> {
     Ok(UhciPipeU::Intr { isread: false, qhs })
 }
 
-/// The pipe state `ps` given a slot of the pipe table, the free slots' and the interrupt
-/// list's capacities kept at the table's size; `ps` back when there is no memory.
-fn uhci_pipe_install(st: &mut UhciState, ps: UhciPipeSt) -> Result<u32, UhciPipeSt> {
-    let id = match st.pipe_free.pop() {
-        Some(id) => id,
-        None => {
-            if st.pipes.try_reserve(1).is_err() {
-                return Err(ps);
-            }
-            st.pipes.push(None);
-            (st.pipes.len() - 1) as u32
-        }
-    };
-    let n = st.pipes.len();
-    if st.intrhead.try_reserve(n - st.intrhead.len()).is_err()
-        || st.pipe_free.try_reserve(n - st.pipe_free.len()).is_err()
-    {
-        st.pipe_free.push(id);
-        return Err(ps);
+/// A free slot of the pipe table for a new pipe's state, the free slots' and the interrupt
+/// list's capacities kept at the table's size (so neither grows under the lock later);
+/// `None` when there is no memory.
+fn uhci_pipe_slot(st: &mut UhciState) -> Option<u32> {
+    if let Some(id) = st.pipe_free.pop() {
+        return Some(id);
     }
-    st.pipes[id as usize] = Some(ps);
-    Ok(id)
+    let n = st.pipes.len() + 1;
+    if st.pipes.try_reserve(1).is_err()
+        || st
+            .intrhead
+            .try_reserve(n.saturating_sub(st.intrhead.len()))
+            .is_err()
+        || st
+            .pipe_free
+            .try_reserve(n.saturating_sub(st.pipe_free.len()))
+            .is_err()
+    {
+        return None;
+    }
+    st.pipes.push(None);
+    Some((n - 1) as u32)
 }
 
 /// Pipe `id`'s state taken out of its slot (off the interrupt list first), the slot free.
@@ -2609,7 +2614,16 @@ fn uhci_open(sc: &'static Uhci, pipe: &PipeRef) -> Result<Box<dyn UsbPipe>, Usbd
         u,
         ux: UhciXferSt::default(),
     };
-    let installed = uhci_pipe_install(&mut sc.st.lock(), ps);
+    let installed = {
+        let mut st = sc.st.lock();
+        let id = uhci_pipe_slot(&mut st);
+        if let Some(id) = id {
+            st.pipes[id as usize] = Some(ps);
+            Ok(id)
+        } else {
+            Err(ps)
+        }
+    };
     match installed {
         Ok(id) => Ok(Box::new(UhciPipe { sc, kind, id })),
         Err(ps) => {
@@ -2825,14 +2839,11 @@ fn cstr(b: &[u8]) -> &[u8] {
 /// A string descriptor's first `n` bytes into `buf` (its length, type, then the UTF-16LE
 /// characters).
 fn string_bytes(sd: &UsbStringDescriptor, n: usize, buf: &mut [u8]) {
-    let mut at = 0;
-    for b in [sd.bLength, sd.bDescriptorType]
+    let bytes = [sd.bLength, sd.bDescriptorType]
         .into_iter()
-        .chain(sd.bString.iter().flatten().copied())
-        .take(n.min(buf.len()))
-    {
-        buf[at] = b;
-        at += 1;
+        .chain(sd.bString.iter().flatten().copied());
+    for (d, b) in buf.iter_mut().zip(bytes).take(n) {
+        *d = b;
     }
 }
 
@@ -3034,10 +3045,9 @@ fn uhci_root_ctrl_reply(
                         Err(err)
                     };
                 }
-                // Pretend we turned on power
-                UHF_PORT_POWER => return Ok(None),
-                // accept, but do nothing
-                UHF_PORT_DISOWN_TO_1_1 => return Ok(None),
+                // Pretend we turned on power (UHF_PORT_POWER); accept, but do nothing
+                // (UHF_PORT_DISOWN_TO_1_1).
+                UHF_PORT_POWER | UHF_PORT_DISOWN_TO_1_1 => return Ok(None),
                 // UHF_C_PORT_CONNECTION, UHF_C_PORT_ENABLE, UHF_C_PORT_OVER_CURRENT,
                 // UHF_PORT_CONNECTION, UHF_PORT_OVER_CURRENT, UHF_PORT_LOW_SPEED,
                 // UHF_C_PORT_SUSPEND, UHF_C_PORT_RESET and the rest.
