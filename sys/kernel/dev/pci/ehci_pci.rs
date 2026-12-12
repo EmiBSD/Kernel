@@ -92,7 +92,9 @@
 //! - `pci_find_device(NULL, ehci_sb700_match)` -> `pci_find_device(&ehci_sb700_match)`,
 //!   which answers the found function's arguments (unread here, as in the C).
 //! - The `PCI_USBREV` switch -> [`ehci_pci_usbrev`], the revision or `None` for the
-//!   pre-2.0 refusal.
+//!   pre-2.0 refusal. Only the refusal is used: the C's front end stores the revision in
+//!   `sc_bus.usbrev`, and `ehci_init` overwrites it with `USBREV_2_0` before the bus
+//!   attaches, so the core's bus always says 2.0 (`usb0 at ehci0: USB revision 2.0`).
 //! - ehci.c's `ehci_cd` (`"ehci"`, `DV_DULL`, `CD_SKIPHIBERNATE`) is this driver's
 //!   identity: the only `cfattach` of ehci in the arm64 kernel is this one.
 
@@ -329,7 +331,7 @@ pub fn ehci_pci_attach(dev: &DevRef, psc: &EhciPci, pa: &PciArgs) {
     // Disable interrupts, so we don't get any spurious ones.
     let _s = splhardusb();
     // `sc_offs = EREAD1(sc, EHCI_CAPLENGTH)`, the core's first access.
-    let mut core = Ehci::new(
+    let core = Ehci::new(
         regs,
         size as usize,
         dev.xname_bytes(),
@@ -338,7 +340,6 @@ pub fn ehci_pci_attach(dev: &DevRef, psc: &EhciPci, pa: &PciArgs) {
         pci_vendor(pa.id) as i32,
         dmat,
     );
-    core.usbrev = usbrev.unwrap_or(USBREV_UNKNOWN);
     let Some(core) = MBox::new(M_DEVBUF, M_WAITOK, core) else {
         kpanic(format_args!("{}: malloc(M_WAITOK) failed", dev.xname()));
     };

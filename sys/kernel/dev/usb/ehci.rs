@@ -265,8 +265,8 @@ use crate::dev::usb::usbdi::{
     usb_insert_transfer, usb_transfer_complete, usbd_pipe_first, usbd_str,
 };
 use crate::dev::usb::usbdivar::{
-    DeviceRef, M_USBHC, PipeRef, URQ_REQUEST, USB_DMA_COHERENT, UsbBus, UsbPipe, UsbdBus, UsbdXfer,
-    XferRef, usbd_xfer_isread, usbd_xfer_pool_get,
+    DeviceRef, M_USBHC, PipeRef, URQ_REQUEST, USB_DMA_COHERENT, USBREV_2_0, UsbBus, UsbPipe,
+    UsbdBus, UsbdXfer, XferRef, usbd_xfer_isread, usbd_xfer_pool_get,
 };
 use crate::sched::PZERO;
 use crate::time::clock::delay;
@@ -640,7 +640,9 @@ pub fn ehci_init(sc: &'static Ehci) -> Result<(), UsbdStatus> {
         sc.eowrite4(EHCI_CTRLDSSEGMENT, 0);
     }
 
-    let bus = UsbdBus::alloc(Box::new(EhciBus(sc)), sc.dmat, false, sc.usbrev).ok_or(USBD_NOMEM)?;
+    // `sc_bus.usbrev = USBREV_2_0`: the core's, whatever the front end stored before.
+    let bus =
+        UsbdBus::alloc(Box::new(EhciBus(sc)), sc.dmat, false, USBREV_2_0).ok_or(USBD_NOMEM)?;
     if sc.bus.set(bus).is_err() {
         return Err(USBD_INVAL);
     }

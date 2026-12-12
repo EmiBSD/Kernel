@@ -121,7 +121,7 @@ use crate::dev::usb::ehcireg::{
 };
 use crate::dev::usb::usb_mem::UsbDma;
 use crate::dev::usb::usbdi::IPL_SOFTUSB;
-use crate::dev::usb::usbdivar::{BusRef, USBREV_2_0, XferRef};
+use crate::dev::usb::usbdivar::{BusRef, XferRef};
 use crate::time::timeout::Timeout;
 
 /// `EHCI_SQTD_SIZE`: a qTD's chunk (the 52-byte descriptor, aligned to 32).
@@ -659,9 +659,6 @@ pub struct Ehci {
     pub id_vendor: i32,
     /// `sc_bus.dmatag`.
     pub dmat: &'static dyn DmaTag,
-    /// `sc_bus.usbrev`, set by the front end before `ehci_init` (`USBREV_2_0` from
-    /// [`Ehci::new`]).
-    pub usbrev: i32,
     /// `sc_bus`: set by `ehci_init`.
     pub bus: OnceStatic<BusRef>,
     /// `sc_noport`, set by `ehci_init`.
@@ -706,7 +703,6 @@ impl Ehci {
             vendor: *vendor,
             id_vendor,
             dmat,
-            usbrev: USBREV_2_0,
             bus: OnceStatic::new(),
             noport: AtomicI32::new(0),
             eintrs: AtomicU32::new(0),
