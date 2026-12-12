@@ -1131,13 +1131,19 @@ fn ehci_check_qh_intr(st: &mut EhciState, ex: ExId) -> Option<Fin> {
 
 /// `ehci_check_itd_intr`: an isochronous transfer at the head of its pipe is done when its
 /// last descriptor is inactive.
+///
+/// The head is the core's queue's (`SIMPLEQ_FIRST(&xfer->pipe->queue)`), not the oldest of
+/// ehci's own records: a transfer the pipe refused to start (`USBD_NOT_STARTED`) can stay
+/// at the queue's head with no record, and a later transfer's completion would then take it
+/// off the queue in its place. One acquisition of the pipe's queue lock per check, where the
+/// C reads the head at `splusb()`.
 fn ehci_check_itd_intr(st: &mut EhciState, ex: ExId) -> Option<Fin> {
     let r = st.exs.get(ex.0)?;
     let Td::Itd(_, end) = r.td else {
         return None;
     };
-    // The head of the pipe's queue is its oldest transfer in flight.
-    if st.pipes.get(r.pipe.0)?.xfers.first() != Some(&ex) {
+    let head = r.xfer.pipe().and_then(|p| usbd_pipe_first(&p));
+    if !head.is_some_and(|h| XferRef::ptr_eq(&h, &r.xfer)) {
         return None;
     }
 
@@ -1230,12 +1236,11 @@ fn ehci_isoc_idone(st: &mut EhciState, ex: ExId) -> Option<Fin> {
             t.sync(SITD_TRANS, size_of::<u32>(), post());
 
             let status = t.word(SITD_TRANS);
-            let mut len = ehci_sitd_get_len(status);
+            let left = ehci_sitd_get_len(status);
+            let mut len = 0;
             if let Some(f) = fr.get_mut(nframes as usize) {
-                len = u32::from(*f).wrapping_sub(len);
+                len = ehci_sitd_frlen(*f, left);
                 *f = len as u16;
-            } else {
-                len = 0u32.wrapping_sub(len);
             }
             nframes += 1;
             actlen = actlen.wrapping_add(len);
@@ -1252,6 +1257,12 @@ fn ehci_isoc_idone(st: &mut EhciState, ex: ExId) -> Option<Fin> {
         sync: Some(length),
         complete: true,
     })
+}
+
+/// A full speed frame's length: what was asked less what the siTD says is left, at least 0
+/// (a controller that reports more left than was asked moved nothing).
+fn ehci_sitd_frlen(asked: u16, left: u32) -> u32 {
+    u32::from(asked).saturating_sub(left)
 }
 
 /// `ehci_idone`: the lengths of a finished control, bulk or interrupt transfer's qTDs summed
@@ -4671,6 +4682,30 @@ mod tests {
         drop(st);
         // The doorbell is not held after a failed poll.
         assert!(fx.sc.doorbell_lock.try_write().is_some());
+    }
+
+    #[test]
+    fn a_full_speed_frame_length_floors_at_zero() {
+        for (asked, left, want) in [(100, 0, 100), (100, 40, 60), (100, 100, 0), (10, 40, 0)] {
+            assert_eq!(ehci_sitd_frlen(asked, left), want, "{asked} {left}");
+        }
+    }
+
+    #[test]
+    fn an_isochronous_transfer_is_checked_at_the_core_queues_head() {
+        // At the head of ehci's records but not of the core's queue (a transfer refused
+        // `USBD_NOT_STARTED` can sit there): not done, even with its iTD inactive.
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        let a = xfer(&fx, &p, 0);
+        let ex = ehci_ex_add(&mut fx.sc.st.lock(), pid, &a).unwrap();
+        let (mut st, frames) = ehci_reserve_itds(fx.sc, 1).unwrap();
+        let i = ehci_alloc_itd(&mut st, frames);
+        st.exs.get_mut(ex.0).unwrap().td = Td::Itd(i, i);
+        assert_eq!(st.pipes.get(pid.0).unwrap().xfers.first(), Some(&ex));
+        assert!(usbd_pipe_first(&p).is_none());
+        assert!(ehci_check_itd_intr(&mut st, ex).is_none());
     }
 
     #[test]
