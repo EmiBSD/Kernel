@@ -96,6 +96,9 @@
 //!   (as LZ), in machine order where the C stores without `htole*`, little-endian where it
 //!   converts; the bus's unit is the usb(4)'s own (`UsbdBus::usbctl_unit`), where the C reads
 //!   it through `bus->usbctl`'s softc.
+//! - The records are built by `tap_records`, which hands each to a sink: `usb_tap` passes
+//!   them to bpf(4) when the bus has listeners, the tests collect them (the header's bytes
+//!   reach userland through bpf).
 
 use alloc::vec::Vec;
 use core::mem::offset_of;
@@ -184,6 +187,19 @@ pub fn usb_tap(bus: &UsbdBus, xfer: &UsbdXfer, dir: u8) {
     if !bpf.is_set() {
         return;
     }
+    tap_records(bus, xfer, dir, |hdr, data, bpfdir| {
+        let _ = bpf_tap_hdr(bpf, Some(hdr), data, bpfdir);
+    });
+}
+
+/// `usb_tap`'s records, each handed to `emit` (header, data, bpf direction) in the order the C
+/// taps them; `usb_tap` passes them to bpf(4) when it has listeners.
+fn tap_records(
+    bus: &UsbdBus,
+    xfer: &UsbdXfer,
+    dir: u8,
+    mut emit: impl FnMut(&[u8], Option<&[u8]>, u32),
+) {
     let Some(pipe) = xfer.pipe() else {
         return;
     };
@@ -268,7 +284,7 @@ pub fn usb_tap(bus: &UsbdBus, xfer: &UsbdXfer, dir: u8) {
         h.put(TAP_DLEN, &(rq as u32).to_ne_bytes());
         let mut req = [0u8; size_of::<UsbDeviceRequest>()];
         let _ = hal::mem::pod::put(&mut req, 0, &xfer.request());
-        let _ = bpf_tap_hdr(bpf, Some(&h.0[..hlen]), Some(&req), BPF_DIRECTION_OUT);
+        emit(&h.0[..hlen], Some(&req), BPF_DIRECTION_OUT);
     }
 
     let bpfdir;
@@ -327,18 +343,283 @@ pub fn usb_tap(bus: &UsbdBus, xfer: &UsbdXfer, dir: u8) {
         data.resize(n, 0);
         buf.copy_out(0, &mut data);
     }
-    let _ = bpf_tap_hdr(
-        bpf,
-        Some(&h.0[..hlen]),
-        has_data.then_some(&data[..]),
-        bpfdir,
-    );
+    emit(&h.0[..hlen], has_data.then_some(&data[..]), bpfdir);
 
     // Incoming control requests with DATA need a STATUS stage.
     if is_request && dir != USBTAP_DIR_OUT && h.0[TAP_STAGE] == USBPCAP_CONTROL_STAGE_DATA {
         h.put(TAP_STAGE, &[USBPCAP_CONTROL_STAGE_STATUS]);
         h.put(TAP_DLEN, &0u32.to_ne_bytes());
-        let _ = bpf_tap_hdr(bpf, Some(&h.0[..hlen]), None, BPF_DIRECTION_IN);
+        emit(&h.0[..hlen], None, BPF_DIRECTION_IN);
     }
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use hal::mem::malloc::{M_NOWAIT, MArray};
+    use sysdefs::dev::usb::usb::{
+        UDESC_DEVICE, UDESC_ENDPOINT, UE_DIR_IN, UR_GET_DESCRIPTOR, UT_READ_DEVICE,
+        UsbEndpointDescriptor, usetw,
+    };
+
+    use super::*;
+    use crate::dev::usb::usb_subr::usbd_setup_pipe;
+    use crate::dev::usb::usbdi::fake_hc::{FakeHc, attach, serialize};
+    use crate::dev::usb::usbdi::{
+        USBD_NO_TIMEOUT, USBD_NORMAL_COMPLETION, USBD_NOT_STARTED, USBD_STALLED, usbd_alloc_xfer,
+        usbd_open_pipe, usbd_setup_default_xfer, usbd_setup_isoc_xfer, usbd_setup_xfer,
+        usbd_xfer_copy_in,
+    };
+    use crate::dev::usb::usbdivar::{M_USB, USBTAP_DIR_IN, UsbdEndpoint};
+
+    /// One record: the header, the data, bpf's direction.
+    type Record = (Vec<u8>, Option<Vec<u8>>, u32);
+
+    /// The records `usb_tap` hands bpf for `xfer` in direction `dir`.
+    fn records(bus: &UsbdBus, xfer: &UsbdXfer, dir: u8) -> Vec<Record> {
+        let mut out = Vec::new();
+        tap_records(bus, xfer, dir, |h, d, bpfdir| {
+            out.push((h.to_vec(), d.map(<[u8]>::to_vec), bpfdir));
+        });
+        out
+    }
+
+    /// The `usbpcap_pkt_hdr` bytes (and a control header's stage), as the C's packed
+    /// structure lays them out.
+    #[allow(clippy::too_many_arguments, reason = "the header's members, in order")]
+    fn hdr(
+        hlen: u16,
+        status: u32,
+        info: u8,
+        bus: u16,
+        devaddr: u16,
+        epaddr: u8,
+        xfertype: u8,
+        dlen: u32,
+        stage: Option<u8>,
+    ) -> Vec<u8> {
+        let mut h = Vec::new();
+        h.extend_from_slice(&hlen.to_le_bytes());
+        h.extend_from_slice(&[0; 8]); // id
+        h.extend_from_slice(&status.to_le_bytes());
+        h.extend_from_slice(&[0; 2]); // function
+        h.push(info);
+        h.extend_from_slice(&bus.to_le_bytes());
+        h.extend_from_slice(&devaddr.to_le_bytes());
+        h.push(epaddr);
+        h.push(xfertype);
+        h.extend_from_slice(&dlen.to_le_bytes());
+        h.extend(stage);
+        h
+    }
+
+    #[test]
+    fn the_header_is_the_c_packed_layout() {
+        assert_eq!(size_of::<UsbpcapPktHdr>(), 27);
+        assert_eq!(size_of::<UsbpcapCtlHdr>(), 28);
+        assert_eq!(size_of::<UsbpcapIsoPkt>(), 12);
+        assert_eq!(size_of::<UsbpcapIsoHdr>(), 51);
+        assert_eq!(
+            (TAP_HLEN, TAP_ID, TAP_STATUS, TAP_FUNCTION, TAP_INFO),
+            (0, 2, 10, 14, 16)
+        );
+        assert_eq!(
+            (
+                TAP_BUS,
+                TAP_DEVADDR,
+                TAP_EPADDR,
+                TAP_XFERTYPE,
+                TAP_DLEN,
+                TAP_STAGE
+            ),
+            (17, 19, 21, 22, 23, 27)
+        );
+    }
+
+    #[test]
+    fn a_control_read_is_tapped_as_setup_status_then_data_status() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        a.dev.address.set(5);
+        a.bus.usbctl_unit.set(3);
+        let mut req = UsbDeviceRequest {
+            bmRequestType: UT_READ_DEVICE,
+            bRequest: UR_GET_DESCRIPTOR,
+            ..UsbDeviceRequest::default()
+        };
+        usetw(&mut req.wValue, u16::from(UDESC_DEVICE) << 8);
+        usetw(&mut req.wLength, 18);
+        let x = usbd_alloc_xfer(&a.dev).expect("xfer");
+        usbd_setup_default_xfer(&x, &a.dev, None, 0, &req, 18, 0, None);
+        let ctl = USBPCAP_TRANSFER_CONTROL;
+        // Tapped on its way out: the status usbd_setup_default_xfer gave it.
+        let ns = USBD_NOT_STARTED as u32;
+        assert_eq!(
+            records(&a.bus, &x, USBTAP_DIR_OUT),
+            vec![
+                (
+                    hdr(
+                        28,
+                        ns,
+                        0,
+                        3,
+                        5,
+                        0,
+                        ctl,
+                        8,
+                        Some(USBPCAP_CONTROL_STAGE_SETUP)
+                    ),
+                    Some(vec![0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0]),
+                    BPF_DIRECTION_OUT
+                ),
+                (
+                    hdr(
+                        28,
+                        ns,
+                        0,
+                        3,
+                        5,
+                        0,
+                        ctl,
+                        0,
+                        Some(USBPCAP_CONTROL_STAGE_STATUS)
+                    ),
+                    None,
+                    BPF_DIRECTION_OUT
+                ),
+            ]
+        );
+        let data: Vec<u8> = (0..18).collect();
+        usbd_xfer_copy_in(&x, 0, &data).expect("buffer");
+        x.actlen.set(18);
+        x.status.set(USBD_NORMAL_COMPLETION);
+        let inb = USBPCAP_INFO_DIRECTION_IN;
+        assert_eq!(
+            records(&a.bus, &x, USBTAP_DIR_IN),
+            vec![
+                (
+                    hdr(
+                        28,
+                        0,
+                        inb,
+                        3,
+                        5,
+                        0,
+                        ctl,
+                        18,
+                        Some(USBPCAP_CONTROL_STAGE_DATA)
+                    ),
+                    Some(data),
+                    BPF_DIRECTION_IN
+                ),
+                (
+                    hdr(
+                        28,
+                        0,
+                        inb,
+                        3,
+                        5,
+                        0,
+                        ctl,
+                        0,
+                        Some(USBPCAP_CONTROL_STAGE_STATUS)
+                    ),
+                    None,
+                    BPF_DIRECTION_IN
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bulk_write_is_tapped_with_its_data_then_its_status() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        a.dev.address.set(2);
+        a.bus.usbctl_unit.set(0);
+        let p = usbd_open_pipe(&a.iface, 0x02, 0).expect("bulk out");
+        let x = usbd_alloc_xfer(&a.dev).expect("xfer");
+        usbd_setup_xfer(&x, &p, None, 4, 0, USBD_NO_TIMEOUT, None);
+        usbd_xfer_copy_in(&x, 0, &[1, 2, 3, 4]).expect("buffer");
+        let bulk = USBPCAP_TRANSFER_BULK;
+        let ns = USBD_NOT_STARTED as u32;
+        assert_eq!(
+            records(&a.bus, &x, USBTAP_DIR_OUT),
+            vec![(
+                hdr(27, ns, 0, 0, 2, 0x02, bulk, 4, None),
+                Some(vec![1, 2, 3, 4]),
+                BPF_DIRECTION_OUT
+            )]
+        );
+        x.status.set(USBD_STALLED);
+        let st = USBD_STALLED as u32;
+        assert_eq!(
+            records(&a.bus, &x, USBTAP_DIR_IN),
+            vec![(
+                hdr(27, st, USBPCAP_INFO_DIRECTION_IN, 0, 2, 0x02, bulk, 0, None),
+                None,
+                BPF_DIRECTION_IN
+            )]
+        );
+    }
+
+    #[test]
+    fn an_isochronous_read_is_tapped_with_its_frames_and_whole_buffer() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        let ed = UsbEndpointDescriptor {
+            bLength: 7,
+            bDescriptorType: UDESC_ENDPOINT,
+            bEndpointAddress: 0x04 | UE_DIR_IN,
+            bmAttributes: UE_ISOCHRONOUS,
+            wMaxPacketSize: [100, 0],
+            bInterval: 1,
+        };
+        let ep = UsbdEndpoint::alloc(&ed, None).expect("endpoint");
+        let p = usbd_setup_pipe(&a.dev, None, &ep, 0).expect("isoc pipe");
+        let x = usbd_alloc_xfer(&a.dev).expect("xfer");
+        let fr = MArray::new(M_USB, M_NOWAIT, 3, |_| 100u16).expect("frames");
+        usbd_setup_isoc_xfer(&x, &p, None, fr, 0, None);
+        let data: Vec<u8> = (0..300).map(|i| i as u8).collect();
+        usbd_xfer_copy_in(&x, 0, &data).expect("buffer");
+        // A short read: the capture still carries the whole buffer (frames may have gaps).
+        x.actlen.set(250);
+        x.status.set(USBD_NORMAL_COMPLETION);
+        let r = records(&a.bus, &x, USBTAP_DIR_IN);
+        assert_eq!(r.len(), 1);
+        let (h, d, dir) = &r[0];
+        let hlen = size_of::<UsbpcapIsoHdr>() + 2 * TAP_PKT;
+        assert_eq!(h.len(), hlen);
+        assert_eq!(usize::from(u16::from_le_bytes([h[0], h[1]])), hlen);
+        assert_eq!(h[TAP_XFERTYPE], USBPCAP_TRANSFER_ISOCHRONOUS);
+        assert_eq!(h[TAP_EPADDR], 0x84);
+        assert_eq!(h[TAP_INFO], USBPCAP_INFO_DIRECTION_IN);
+        let word = |at: usize| u32::from_ne_bytes([h[at], h[at + 1], h[at + 2], h[at + 3]]);
+        assert_eq!(word(TAP_DLEN), 300);
+        assert_eq!(word(TAP_NFRAMES), 3);
+        for i in 0..3 {
+            let at = TAP_FRAMES + i * TAP_PKT;
+            assert_eq!(word(at + TAP_PKT_OFFSET), (i * 100) as u32);
+            assert_eq!(word(at + TAP_PKT_LENGTH), 100);
+            assert_eq!(word(at + TAP_PKT_STATUS), 0);
+        }
+        assert_eq!(d.as_deref(), Some(&data[..]));
+        assert_eq!(*dir, BPF_DIRECTION_IN);
+    }
+
+    #[test]
+    fn nothing_is_tapped_without_listeners() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        assert!(!a.bus.bpf.is_set());
+        let x = usbd_alloc_xfer(&a.dev).expect("xfer");
+        // No pipe, no listener: usb_tap returns at once.
+        usb_tap(&a.bus, &x, USBTAP_DIR_OUT);
+        assert_eq!(records(&a.bus, &x, USBTAP_DIR_OUT), Vec::<Record>::new());
+    }
+}
+/* </TESTS> */

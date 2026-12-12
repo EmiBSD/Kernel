@@ -70,19 +70,19 @@
 //!   configuration's end (a final descriptor shorter than its structure is read, and an
 //!   endpoint's packet size written, past it). Here a byte past the end reads as 0 and an
 //!   endpoint or companion that does not fit fails the parse or is not taken.
-//! - Row 115: `usbd_get_string` stops at the buffer's length and writes the NUL after it, one
+//! - Row 117: `usbd_get_string` stops at the buffer's length and writes the NUL after it, one
 //!   byte past the buffer when the string fills it; here the string is cut one byte shorter.
 //!   `usbd_cache_devinfo`'s buffers (127 bytes, at most 126 characters) never reach it.
-//! - Row 116: `usbd_set_config_no` answers the normal completion, configuring nothing, when
+//! - Row 118: `usbd_set_config_no` answers the normal completion, configuring nothing, when
 //!   a descriptor the device sends is not a configuration descriptor; here `USBD_INVAL`.
-//! - Row 117: `usbd_set_config_index` reads the header of the full configuration descriptor
+//! - Row 119: `usbd_set_config_index` reads the header of the full configuration descriptor
 //!   (type, attributes, power, interfaces) from an allocation of `wTotalLength` bytes, past
 //!   it when that is shorter than the header; here a byte past the end reads as 0 (under two
 //!   bytes the descriptor is refused, a longer one asks no power and has no interface).
-//! - Row 118: `usbd_probe_and_attach` frees the array `uaa.ifaces` points at before the
+//! - Row 120: `usbd_probe_and_attach` frees the array `uaa.ifaces` points at before the
 //!   generic attach, which is handed the dangling pointer; here the attach arguments hold the
 //!   configuration the device is in, counted.
-//! - Row 119: `usbd_new_device` answers `usbd_cache_devinfo`'s errno (`ENOMEM`, 12) as a
+//! - Row 121: `usbd_new_device` answers `usbd_cache_devinfo`'s errno (`ENOMEM`, 12) as a
 //!   `usbd_status` (12 is `USBD_TOO_DEEP`); here `USBD_NOMEM`.
 //! - `option USBVERBOSE` is in GENERIC, but `usbdevs_data.h` (the vendor and product name
 //!   tables) is not ported (U117, the user's): `usbd_cache_devinfo` names a device without
@@ -177,7 +177,7 @@ use crate::dev::usb::usbdi_util::{
 use crate::dev::usb::usbdivar::{
     BusRef, DeviceRef, EndpointRef, IfaceAlt, IfaceRef, M_USB, PipeRef, PortRef,
     UHUB_UNK_CONFIGURATION, UHUB_UNK_INTERFACE, USBD_NOLANG, USBREV_2_0, UsbdBus, UsbdConfig,
-    UsbdDevice, UsbdEndpoint, UsbdInterface, UsbdPipe, cdesc_at, cdesc_copy,
+    UsbdDevice, UsbdEndpoint, UsbdInterface, UsbdPipe, cdesc_at, cdesc_copy, cdesc_put,
 };
 use crate::time::clock::delay;
 
@@ -321,7 +321,7 @@ pub fn usbd_get_string_desc(
 /// table, asked once, English when it has none) into `buf` as a C string, each UTF-16 unit
 /// outside Latin-1 a `?` (a unit of the high byte alone that byte, for a device with
 /// `UQ_SWAP_UNICODE`); `false` (the C's NULL) for string 0, a device without strings, or a
-/// failed request. The string is cut to `buf`'s length less its NUL (row 115).
+/// failed request. The string is cut to `buf`'s length less its NUL (row 117).
 pub fn usbd_get_string(dev: &DeviceRef, si: i32, buf: &mut [u8]) -> bool {
     let swap = dev.quirks().uq_flags & UQ_SWAP_UNICODE != 0;
     if si == 0 || dev.quirks().uq_flags & UQ_NO_STRINGS != 0 {
@@ -745,13 +745,10 @@ pub fn usbd_parse_idesc(
                 && ugetw(ed.wMaxPacketSize) != mps
             {
                 usetw(&mut ed.wMaxPacketSize, mps);
-                // `wMaxPacketSize`'s two bytes, inside `end` (the structure fit).
-                let off = p + core::mem::offset_of!(UsbEndpointDescriptor, wMaxPacketSize);
-                for (i, b) in ed.wMaxPacketSize.iter().enumerate() {
-                    if let Some(c) = cd.get(off + i) {
-                        c.store(*b, Ordering::Relaxed);
-                    }
-                }
+                // Written back in place, as the C's `USETW(ed->wMaxPacketSize, ..)` into the
+                // configuration descriptor: the structure fits before `end` (read above), so
+                // the write cannot fail.
+                cdesc_put(&cd[..end], p, &ed);
             }
         }
 
@@ -798,7 +795,7 @@ fn usbd_get_config_header(dev: &DeviceRef, index: i32) -> Result<UsbConfigDescri
 
 /// `usbd_set_config_no`: the configuration whose `bConfigurationValue` is `no` set
 /// ([`usbd_set_config_index`]); `USBD_INVAL` when the device has none, or when a descriptor
-/// it answers is not a configuration descriptor (row 116: the C answers success there and
+/// it answers is not a configuration descriptor (row 118: the C answers success there and
 /// configures nothing).
 pub fn usbd_set_config_no(dev: &DeviceRef, no: i32, msg: bool) -> UsbdStatus {
     // Figure out what config index to use.
@@ -862,7 +859,7 @@ pub fn usbd_set_config_index(dev: &DeviceRef, index: i32, msg: bool) -> UsbdStat
         return err;
     }
 
-    // The header as the full descriptor has it; a byte past a short one reads as 0 (row 117).
+    // The header as the full descriptor has it; a byte past a short one reads as 0 (row 119).
     let mut head = [0u8; USB_CONFIG_DESCRIPTOR_SIZE];
     let n = cdplen.min(head.len());
     head[..n].copy_from_slice(&cdp[..n]);
@@ -1061,7 +1058,7 @@ pub fn usbd_probe_and_attach(parent: &DevRef, dev: &DeviceRef, port: i32, addr: 
         device: dev.clone(),
         iface: None,
         usegeneric: 0,
-        ifaces: None,
+        config: None,
         cookie: PROBE_COOKIE.fetch_add(1, Ordering::Relaxed).wrapping_add(1),
     };
 
@@ -1095,7 +1092,7 @@ pub fn usbd_probe_and_attach(parent: &DevRef, dev: &DeviceRef, port: i32, addr: 
         };
         let nifaces = cfg.ifaces().len();
         uaa.configno = i32::from(dev.config.get());
-        uaa.ifaces = Some(cfg.clone());
+        uaa.config = Some(cfg.clone());
 
         // add 1 for possible ugen and 1 for NULL terminator
         let Some(sd) = subdevs_alloc(nifaces + 2) else {
@@ -1143,8 +1140,8 @@ pub fn usbd_probe_and_attach(parent: &DevRef, dev: &DeviceRef, port: i32, addr: 
         i32::from(dev.config.get())
     };
     uaa.ifaceno = UHUB_UNK_INTERFACE;
-    // The interfaces of the configuration the device is in (row 118).
-    uaa.ifaces = dev.cfg();
+    // The interfaces of the configuration the device is in (row 120).
+    uaa.config = dev.cfg();
     if let Some(dv) = config_found(parent, &Aux::Typed(&uaa), Some(&usbd_print)) {
         if dev.ndevs.get() == 0 {
             let Some(sd) = subdevs_alloc(2) else {
@@ -1393,7 +1390,7 @@ fn usbd_new_device_enum(
     dev.power.set(USB_MIN_POWER);
     dev.self_powered.set(0);
 
-    // Get device info and cache it (row 118: the C answers the errno as a status).
+    // Get device info and cache it (row 121: the C answers the errno as a status).
     if usbd_cache_devinfo(dev).is_err() {
         return USBD_NOMEM;
     }
@@ -2324,7 +2321,7 @@ mod tests {
 
     /// `usbd_get_string`'s conversion of UTF-16LE, the C's table: a Latin-1 unit is its byte,
     /// a unit of the high byte alone is that byte with `UQ_SWAP_UNICODE` and `?` without, any
-    /// other `?`; the string cut to the buffer less its NUL (row 115).
+    /// other `?`; the string cut to the buffer less its NUL (row 117).
     #[test]
     fn get_string_converts_utf16() {
         let _g = serialize();

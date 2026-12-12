@@ -89,9 +89,10 @@
 //!   stays: one list of blocks and one of fragment blocks for every tag, searched by tag.
 //! - A block of the free list reused for fragments (a large block given back, at least
 //!   `USB_MEM_BLOCK` bytes and aligned to `USB_MEM_SMALL`) gives `size / 64` fragments, not
-//!   the C's 64 (the C leaves the rest of such a block unused); one too large for
-//!   `DmaBuf::split`'s `DMA_CHUNKS_MAX` (more than 16 KiB) goes back to the list and the
-//!   request answers `USBD_NOMEM`, as the C's `mallocarray` failure does.
+//!   the C's 64 (the C leaves the rest of such a block unused). The fragment path does not
+//!   take a free block larger than `DmaBuf::split` can carve (`DMA_CHUNKS_MAX` fragments,
+//!   16 KiB): it allocates a block of its own instead, so a small request never fails for
+//!   want of a block the C would have used whole; that block stays for a large request.
 //!
 //! ## Redesign
 //! - N7.10a.c1. LZ's `usb_dma` (a `&'static` block and an offset), its `UsbFragDma` records on
@@ -116,7 +117,7 @@
 
 use alloc::vec::Vec;
 
-use hal::dev::dma::{DmaBuf, DmaChunks, DmaFrag, DmaReq, DmaSeg, DmaSync};
+use hal::dev::dma::{DMA_CHUNKS_MAX, DmaBuf, DmaChunks, DmaFrag, DmaReq, DmaSeg, DmaSync};
 use hal::mem::malloc::M_NOWAIT;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::pod::AbiPod;
@@ -270,11 +271,27 @@ pub fn usb_block_allocmem(
     align: usize,
     flags: i32,
 ) -> Result<UsbDmaBlock, UsbdStatus> {
+    block_allocmem(tag, size, usize::MAX, align, flags)
+}
+
+/// [`usb_block_allocmem`], a block of the free list taken only when it is at most `max`
+/// bytes long (the fragment path's bound, what `DmaBuf::split` can carve).
+fn block_allocmem(
+    tag: &'static dyn DmaTag,
+    size: usize,
+    max: usize,
+    align: usize,
+    flags: i32,
+) -> Result<UsbDmaBlock, UsbdStatus> {
     {
         // First check the free list.
         let mut fl = USB_BLK_FREELIST.lock();
         let hit = fl.iter().rposition(|p| {
-            same_tag(p.tag, tag) && p.buf.len() >= size && p.align >= align && p.flags == flags
+            same_tag(p.tag, tag)
+                && p.buf.len() >= size
+                && p.buf.len() <= max
+                && p.align >= align
+                && p.flags == flags
         });
         if let Some(i) = hit {
             return Ok(fl.remove(i));
@@ -353,8 +370,14 @@ pub fn usb_allocmem(
         }
     }
 
-    // Add a block of fragments.
-    let b = usb_block_allocmem(tag, USB_MEM_BLOCK, USB_MEM_SMALL, flags)?;
+    // Add a block of fragments (a free block `split` can carve whole, or a new one).
+    let b = block_allocmem(
+        tag,
+        USB_MEM_BLOCK,
+        USB_MEM_SMALL * DMA_CHUNKS_MAX,
+        USB_MEM_SMALL,
+        flags,
+    )?;
     let UsbDmaBlock {
         tag: btag,
         buf,
@@ -558,6 +581,38 @@ mod tests {
         assert!(matches!(usb_allocmem(&a.bus, 8, 0, 0), Err(USBD_NOMEM)));
         assert!(matches!(usb_allocmem(&a.bus, 4096, 0, 0), Err(USBD_NOMEM)));
         assert!(usb_allocmem(&a.bus, 8, 0, 0).is_ok());
+    }
+    #[test]
+    fn fragments_take_a_free_block_split_can_carve_and_leave_a_larger_one() {
+        let _g = serialize();
+        usb_mem_test_reset();
+        let a = attach(FakeHc::make());
+        // A 32 KiB block aligned to 64, given back: too large to carve into fragments.
+        let big = usb_allocmem(&a.bus, 32 * 1024, USB_MEM_SMALL, 0).expect("big");
+        usb_freemem(&a.bus, big);
+        assert_eq!(usb_mem_counts(), (0, 1));
+        let f = usb_allocmem(&a.bus, 8, 0, 0).expect("fragment");
+        // A block of its own was made; the large one waits for a large request.
+        assert_eq!(a.tag.mem.allocs.load(Ordering::Relaxed), 2);
+        assert_eq!(usb_mem_counts(), (1, 1));
+        let again = usb_allocmem(&a.bus, 32 * 1024, 0, 0).expect("reused");
+        assert_eq!(a.tag.mem.allocs.load(Ordering::Relaxed), 2);
+        assert_eq!(usb_mem_counts(), (1, 0));
+        // An 8 KiB block aligned to 64, given back, is carved for fragments (128 of them) once
+        // the first block's are gone.
+        let mid = usb_allocmem(&a.bus, 8 * 1024, USB_MEM_SMALL, 0).expect("mid");
+        usb_freemem(&a.bus, mid);
+        let rest: Vec<UsbDma> = (1..USB_MEM_CHUNKS)
+            .map(|_| usb_allocmem(&a.bus, 8, 0, 0).expect("fragment"))
+            .collect();
+        let allocs = a.tag.mem.allocs.load(Ordering::Relaxed);
+        let carved = usb_allocmem(&a.bus, 8, 0, 0).expect("fragment");
+        assert_eq!(a.tag.mem.allocs.load(Ordering::Relaxed), allocs);
+        assert_eq!(usb_mem_counts(), (2, 0));
+        drop(carved);
+        drop(rest);
+        drop(again);
+        drop(f);
     }
 }
 /* </TESTS> */

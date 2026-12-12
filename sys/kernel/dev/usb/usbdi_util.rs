@@ -89,6 +89,11 @@
 //! - `usbd_get_hid_descriptor` stops at a descriptor of length 0, where the C loops for ever,
 //!   and answers only a HID descriptor whose structure fits before the configuration's end,
 //!   where the C hands out one that may run past it (`docs/OPENBSD_BUGS.md` row 114).
+//! - `usbd_get_hub_descriptor` and `usbd_get_hub_ss_descriptor` for 255 ports ask one byte
+//!   more than the descriptor holds (`(nports + 1) / 8` is 32 then, the structure's 32
+//!   `DeviceRemovable` bytes start one byte later than `USB_HUB_DESCRIPTOR_SIZE` counts), which
+//!   the C reads past the caller's structure; here the core refuses the request with
+//!   `USBD_INVAL` and its line (`docs/OPENBSD_BUGS.md` row 115). Up to 254 ports, as the C.
 //! - `USB_DEBUG` is not in GENERIC: the `DPRINTF`s are absent.
 //!
 //! ## Redesign
@@ -357,7 +362,7 @@ mod tests {
     use super::*;
     use crate::dev::usb::usb_subr::usbd_fill_iface_data;
     use crate::dev::usb::usbdi::fake_hc::{Attached, COMPLETE, FakeHc, attach, serialize};
-    use crate::dev::usb::usbdi::{USBD_NORMAL_COMPLETION, USBD_SHORT_XFER};
+    use crate::dev::usb::usbdi::{USBD_INVAL, USBD_NORMAL_COMPLETION, USBD_SHORT_XFER};
     use crate::dev::usb::usbdivar::{M_USB, UsbdConfig};
 
     /// A request's five fields.
@@ -539,6 +544,63 @@ mod tests {
         cd.extend_from_slice(&[6, UDESC_HID, 0x11, 0x01, 0, 1]);
         configure(&a, &cd);
         assert!(usbd_get_hid_descriptor(&a.dev, &a.iface).is_none());
+    }
+    #[test]
+    fn a_hub_descriptor_for_255_ports_is_refused_not_overrun() {
+        // docs/OPENBSD_BUGS.md row 115.
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        hc.mode.store(COMPLETE, Ordering::Relaxed);
+        let d = &a.dev;
+        let mut hd = UsbHubDescriptor {
+            bDescLength: 0,
+            bDescriptorType: 0,
+            bNbrPorts: 0,
+            wHubCharacteristics: [0; 2],
+            bPwrOn2PwrGood: 0,
+            bHubContrCurrent: 0,
+            DeviceRemovable: [0; 32],
+        };
+        let mut ss = UsbHubSsDescriptor {
+            bDescLength: 0,
+            bDescriptorType: 0,
+            bNbrPorts: 0,
+            wHubCharacteristics: [0; 2],
+            bPwrOn2PwrGood: 0,
+            bHubContrCurrent: 0,
+            bHubHdrDecLat: 0,
+            wHubDelay: [0; 2],
+            DeviceRemovable: [0; 32],
+        };
+        // 254 ports: the whole structure, asked and read.
+        assert_eq!(
+            usbd_get_hub_descriptor(d, &mut hd, 254),
+            USBD_NORMAL_COMPLETION
+        );
+        assert_eq!(
+            usbd_get_hub_ss_descriptor(d, &mut ss, 254),
+            USBD_NORMAL_COMPLETION
+        );
+        let lens: Vec<u16> = hc
+            .take_requests()
+            .iter()
+            .map(|r| ugetw(r.wLength))
+            .collect();
+        assert_eq!(
+            lens,
+            vec![
+                size_of::<UsbHubDescriptor>() as u16,
+                size_of::<UsbHubSsDescriptor>() as u16
+            ]
+        );
+        // 255: one byte past it, refused before anything is sent.
+        let line = "bytes of data for a request of";
+        let before = crate::testutil::printf_count(line);
+        assert_eq!(usbd_get_hub_descriptor(d, &mut hd, 255), USBD_INVAL);
+        assert_eq!(usbd_get_hub_ss_descriptor(d, &mut ss, 255), USBD_INVAL);
+        assert_eq!(crate::testutil::printf_count(line), before + 2);
+        assert_eq!(hc.take_requests(), Vec::<UsbDeviceRequest>::new());
     }
 }
 /* </TESTS> */
