@@ -1585,15 +1585,12 @@ fn scsi_ioh_dispatch(iopl: &ScsiIopool, io: ScsiIo) -> Dispatched {
                 let xs = SCSI_XFER_POOL.get(PR_NOWAIT, || {
                     ScsiXfer::new(link.clone(), SCSI_NOSLEEP, Some(io))
                 });
-                match xs {
-                    Some(xs) => {
-                        e.set_q_state(RUNQ_IDLE);
-                        Head::Xsh(*f, owner(), xs)
-                    }
-                    None => {
-                        e.set_q_state(RUNQ_LINKQ);
-                        Head::XsFailed(link.clone())
-                    }
+                if let Some(xs) = xs {
+                    e.set_q_state(RUNQ_IDLE);
+                    Head::Xsh(*f, owner(), xs)
+                } else {
+                    e.set_q_state(RUNQ_LINKQ);
+                    Head::XsFailed(link.clone())
                 }
             }
             IohKind::Handler(f) => {
