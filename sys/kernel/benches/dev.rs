@@ -69,8 +69,8 @@
 //!
 //! rasops's rows (N7.9ac2, U84; console output is not on decision 43's list), over an info
 //! for a 640 x 480 frame buffer of 32 bits (30 rows of 80 cells of Spleen 8x16) drawing into
-//! a `FrameBuf` over host pages (`FakeDma`); the "before" is `bsd`'s
-//! `benches/legacy_rasops.rs` (deleted at the flip, N7.9ac4, its numbers kept in the commit):
+//! a `FrameBuf` over host pages (`FakeDma`); the "before" was `bsd`'s
+//! `benches/legacy_rasops.rs` (deleted at the flip, N7.9ac4, its numbers kept in that commit):
 //! - `rasops.putchar32`: `putchar` of `A` (white on blue) at a cell of the middle row: 16 rows
 //!   of the two-pixel table, four 64-bit stores a row (`rasops32_putchar`).
 //! - `rasops.eraserows32`: `eraserows` of one row of cells: 16 lines of 640 pixels filled.

@@ -70,8 +70,8 @@
 //! The built-in fonts are what the C picks without `FONT_*` options on amd64 and arm64
 //! (neither `SMALL_KERNEL`): Spleen 8x16, 12x24, 16x32 and 32x64, with cookies 4, 6, 7 and 8.
 //! This kernel is not `SMALL_KERNEL`, so the bit-reversal, byte-reversal and Unicode-to-IBM
-//! code is in. Nothing calls this list yet: `bsd`'s copy (`sys/bsd/dev/wsfont/wsfont.rs`)
-//! serves the consoles until the kernel's rasops replaces `bsd`'s (N7.9a/c).
+//! code is in. The kernel's rasops takes its fonts from this list; `bsd`'s copy went at the
+//! display flip (N7.9ac4).
 //!
 //! ## Deviations
 //! - The `FONT_*` options are not offered: GENERIC sets none, so the font list is the default

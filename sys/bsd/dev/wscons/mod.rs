@@ -26,10 +26,11 @@
 //!   68 and 69, `cfdata[]` and `pdevinit[]` know, bound to the kernel's drivers (the shape
 //!   of pluart's, `dev/ic/pluart.rs`), until the switch (N8) and the configuration tables
 //!   (N9) are the kernel's;
-//! - `legacy`: the operation tables and entry points of the display, keyboard and mouse
-//!   drivers still in `bsd` (rasops, `simplefb`, `viogpu`, the hid and USB drivers), over
-//!   the kernel's traits, until those drivers move (N7.9a/c, N7.10b).
+//! - `legacy`: the operation tables and entry points of the keyboard and mouse drivers still
+//!   in `bsd` (the hid and USB drivers), over the kernel's traits, until those drivers move
+//!   (N7.10b); the displays attach to the kernel's `wsdisplay` natively since N7.9ac4.
 
+#[forbid(unsafe_code)]
 pub mod legacy;
 #[forbid(unsafe_code)]
 pub mod wsdisplay;

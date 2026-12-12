@@ -108,7 +108,9 @@
 //! ## Redesign
 //! - N7.5c: written in the kernel beside `bsd`'s (which the image uses until N7.5d), over the
 //!   typed arguments of `pcivar` ([`PciArgs`], [`PciBusArgs`]) and the host's
-//!   [`PciChipset`]; the `cfattach`/`cfdriver` pair is [`PpbDriver`] (`DriverOps`).
+//!   [`PciChipset`]; the `cfattach`/`cfdriver` pair is [`PpbDriver`], a [`Driver`] on the
+//!   [`Pci`] bus (N7.6; a hand-written `DriverOps` until then) whose attachment is [`PPB`],
+//!   and `ppbattach`, `ppbdetach` and `ppbactivate` are lent the softc the C casts `self` to.
 //! - The softc ([`Ppb`]): `sc_pc` and `sc_tag` set once, first thing in the attach (as the
 //!   C, so an unconfigured bridge still suspends); `sc_cap_off` an atomic the activation
 //!   reads; the rest (`sc_intrhand` apart) inside one `Rwlocked<PpbState>`, the C's members
@@ -176,7 +178,7 @@ use crate::dev::arm64::intr::{intr_barrier_target, intr_barrier_wait};
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found};
 use crate::dev::device::{
     Aux, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef,
-    Devclass, DriverOps, Ident, M_DEVBUF, Match, UNCONF, UnitTable,
+    Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
 #[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
@@ -207,7 +209,7 @@ use crate::dev::pci::pcireg::{
 #[cfg(target_arch = "aarch64")]
 use crate::dev::pci::pcivar::PciEstablished;
 use crate::dev::pci::pcivar::{
-    PCI_FLAGS_MRM_OKAY, PciArgs, PciBridge, PciBusArgs, PciChipsetRef, PciIntr, Pcireg, Pcitag,
+    PCI_FLAGS_MRM_OKAY, Pci, PciArgs, PciBridge, PciBusArgs, PciChipsetRef, PciIntr, Pcireg, Pcitag,
 };
 use crate::dev::pci::ppbreg::{
     PPB_INTERFACE_SUBTRACTIVE, PPB_IO_MASK, PPB_IO_MIN, PPB_IO_SHIFT, PPB_MEM_MASK, PPB_MEM_MIN,
@@ -368,18 +370,10 @@ impl Default for Ppb {
 pub struct PpbDriver;
 
 /// ppb(4).
-pub static PPB: PpbDriver = PpbDriver;
+pub static PPB: Typed<PpbDriver> = Typed::NEW;
 
 /// `ppb_cd.cd_devs`.
 static PPB_UNITS: UnitTable = UnitTable::new();
-
-/// The softc of a ppb(4) device; another driver's device panics.
-fn softc(dev: &DevRef) -> &Ppb {
-    match dev.softc().downcast_ref::<Ppb>() {
-        Some(sc) => sc,
-        None => kpanic(format_args!("{}: not a ppb", dev.xname())),
-    }
-}
 
 /// `ppbmatch`: a PCI-PCI bridge, but for the VT82C586's power management function, which says
 /// it is one.
@@ -439,8 +433,7 @@ fn ppb_intrname(dev: &DevRef) -> &'static str {
 }
 
 /// `ppbattach`.
-pub fn ppbattach(_parent: Option<&DevRef>, dev: &DevRef, pa: &PciArgs) {
-    let sc = softc(dev);
+pub fn ppbattach(_parent: Option<&DevRef>, dev: &DevRef, sc: &Ppb, pa: &PciArgs) {
     let pc = pa.pc;
     let xname = dev.xname();
 
@@ -679,9 +672,7 @@ fn ppb_windows(sc: &Ppb, xname: &str, pa: &PciArgs, interface: u32) {
 }
 
 /// `ppbdetach`.
-pub fn ppbdetach(dev: &DevRef, flags: i32) -> Result<(), Errno> {
-    let sc = softc(dev);
-
+pub fn ppbdetach(dev: &DevRef, sc: &Ppb, flags: i32) -> Result<(), Errno> {
     // The interrupt disestablished and waited for (a handler already running on another CPU
     // returns first), so nothing queues the slot's tasks any more.
     ppb_intr_disestablish(sc);
@@ -768,8 +759,7 @@ fn ppb_intr_disestablish(sc: &Ppb) {
 fn ppb_intr_disestablish(_sc: &Ppb) {}
 
 /// `ppbactivate`: saves the bridge's registers on suspend and restores them on resume.
-pub fn ppbactivate(dev: &DevRef, act: i32) -> Result<(), Errno> {
-    let sc = softc(dev);
+pub fn ppbactivate(dev: &DevRef, sc: &Ppb, act: i32) -> Result<(), Errno> {
     let Some(PpbId { pc, tag }) = sc.id() else {
         return config_activate_children(dev, act);
     };
@@ -1229,44 +1219,29 @@ pub fn ppbprint(aux: &Aux<'_>, pnp: Option<&[u8]>) -> i32 {
     UNCONF
 }
 
-impl DriverOps for PpbDriver {
-    fn name(&self) -> &'static [u8] {
-        b"ppb"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        CD_COCOVM
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for PpbDriver {
+    const NAME: &'static [u8] = b"ppb";
+    const CLASS: Devclass = DV_DULL;
+    const MODE: i32 = CD_COCOVM;
+    type Bus = Pci;
+    type Softc = Ppb;
+    fn units() -> &'static UnitTable {
         &PPB_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, Ppb::new()) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> Ppb {
+        Ppb::new()
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        PciArgs::of_aux(aux).map_or(0, ppbmatch)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, pa: &PciArgs) -> i32 {
+        ppbmatch(pa)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(pa) = PciArgs::of_aux(aux) else {
-            kpanic(format_args!(
-                "{}: not a pci function's arguments",
-                dev.xname()
-            ));
-        };
-        ppbattach(parent, dev, pa);
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, sc: &Ppb, pa: &PciArgs) {
+        ppbattach(parent, dev, sc, pa);
     }
-    fn detach(&self, dev: &DevRef, flags: i32) -> Result<(), Errno> {
-        ppbdetach(dev, flags)
+    fn detach(dev: &DevRef, sc: &Ppb, flags: i32) -> Result<(), Errno> {
+        ppbdetach(dev, sc, flags)
     }
-    fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
-        Some(ppbactivate(dev, act))
+    fn activate(dev: &DevRef, sc: &Ppb, act: i32) -> Option<Result<(), Errno>> {
+        Some(ppbactivate(dev, sc, act))
     }
 }
 /* </CODE> */
@@ -1296,7 +1271,7 @@ mod tests {
     use crate::base::task::taskq_init_once;
     use crate::dev::autoconf::tests::{add_row, row_loc, setup_root};
     use crate::dev::autoconf::{config_detach, config_rootfound, device_lookup};
-    use crate::dev::device::FSTATE_STAR;
+    use crate::dev::device::{DriverOps, FSTATE_STAR};
     use crate::dev::pci::pci::{PCI, pci_vga_test_reset};
     use crate::dev::pci::pcireg::{
         PCI_CAPLISTPTR_REG, PCI_CLASS_MASS_STORAGE, PCI_STATUS_CAPLIST_SUPPORT, pci_id_code,
@@ -1718,7 +1693,7 @@ mod tests {
         ])
         .leak();
         let (_pci0, dev, _sc) = attach(&fake_bus(pc));
-        assert_eq!(ppbactivate(&dev, DVACT_SUSPEND), Ok(()));
+        assert_eq!(PPB.activate(&dev, DVACT_SUSPEND), Some(Ok(())));
         for reg in [
             PPB_REG_BUSINFO,
             PPB_REG_IOSTATUS,
@@ -1727,7 +1702,7 @@ mod tests {
         ] {
             set(pc, BR, reg, 0);
         }
-        assert_eq!(ppbactivate(&dev, DVACT_RESUME), Ok(()));
+        assert_eq!(PPB.activate(&dev, DVACT_RESUME), Some(Ok(())));
         assert_eq!(pc.reg(BR.0, BR.1, BR.2, PPB_REG_BUSINFO), Some(0x0001_0100));
         assert_eq!(
             pc.reg(BR.0, BR.1, BR.2, PPB_REG_IOSTATUS),

@@ -129,17 +129,23 @@
 //!   dropped with the record (`pci_free_msix_table`, and LZ's `msix_table` view of the raw
 //!   array); `pci_vga_pci` and `pci_vga_tag` are
 //!   one `Mutexed` pair, the bus held by its handle (nothing reads them here, as in `bsd`).
-//! - The `cfattach`/`cfdriver` pair is [`PciDriver`] (`DriverOps`); `pciprint` and
+//! - The `cfattach`/`cfdriver` pair is [`PciDriver`], a [`Driver`] on the [`Pcibus`] bus
+//!   (N7.6; a hand-written `DriverOps` until then), whose attachment is [`PCI`];
+//!   `pciattach` and `pciactivate` are lent the softc the C casts `self` to. `pciprint` and
 //!   `pcisubmatch` take the typed arguments back with `PciArgs::of_aux`.
 //! - The MSI-X table is mapped by translating its BAR through the host
 //!   ([`PciChipset::translate`]) and `km::map_device` (arm64's `pci_msix_table_map`, in
 //!   `dev::arm64::pci_machdep` since N7.5b), and unmapped after the walk; `pci_min_powerstate`, `pci_set_powerstate_md` and
 //!   `pci_dev_postattach` are arm64's (`D3`, nothing, nothing).
+//! - N7.5d: the match function of `pci_probe_device`, `pci_enumerate_bus` and
+//!   `pci_find_device` (the C's `int (*)(struct pci_attach_args *)`) is a `&dyn Fn`, so
+//!   `bsd`'s PCI edge (`dev/pci/pci_native.rs`) asks the walk with a closure over a legacy
+//!   driver's match (ehci's); the C's own callers pass their functions as before.
 
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use hal::cpu::intr::{IPL_NONE, splhigh};
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
+use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -153,7 +159,7 @@ use crate::dev::arm64::pci_machdep::pci_msix_table_map;
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found_sm};
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass,
-    Device, DriverOps, Ident, M_DEVBUF, Match, UNCONF, UnitTable,
+    Device, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
 use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe};
 use crate::dev::pci::pci_quirks::pci_lookup_quirkdata;
@@ -170,7 +176,7 @@ use crate::dev::pci::pcireg::*;
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PCI_FLAGS_MSI_ENABLED, PCI_QUIRK_MONOFUNCTION,
     PCI_QUIRK_MULTIFUNCTION, PCI_UNK_DEV, PCI_UNK_FUNCTION, PCIBUS_UNK_BUS, PciArgs, PciBusArgs,
-    PciChipset, PciMatchid, Pcireg, Pcitag, pcibuscf_bus, pcicf_dev, pcicf_function,
+    PciChipset, PciMatchid, Pcibus, Pcireg, Pcitag, pcibuscf_bus, pcicf_dev, pcicf_function,
 };
 use crate::dev::pci::ppbreg::{
     PPB_BC_VGA_ENABLE, PPB_REG_BRIDGECONTROL, PPB_REG_BUSINFO, PPB_REG_IO_HI, PPB_REG_IOSTATUS,
@@ -362,7 +368,7 @@ impl Drop for PciSoftc {
 pub struct PciDriver;
 
 /// pci(4).
-pub static PCI: PciDriver = PciDriver;
+pub static PCI: Typed<PciDriver> = Typed::NEW;
 
 /// `pci_cd.cd_devs`.
 static PCI_UNITS: UnitTable = UnitTable::new();
@@ -402,7 +408,7 @@ fn softc(dev: &DevRef) -> &PciSoftc {
 pub fn pcimatch(m: &Match, pba: &PciBusArgs) -> i32 {
     let row = m.row();
 
-    if pba.busname != PCI.name() {
+    if pba.busname != PciDriver::NAME {
         return 0;
     }
 
@@ -422,9 +428,7 @@ pub fn pcimatch(m: &Match, pba: &PciBusArgs) -> i32 {
 }
 
 /// `pciattach`.
-pub fn pciattach(parent: Option<&DevRef>, dev: &DevRef, pba: &PciBusArgs) {
-    let sc = softc(dev);
-
+pub fn pciattach(parent: Option<&DevRef>, dev: &DevRef, sc: &PciSoftc, pba: &PciBusArgs) {
     pba.pc.attach_hook(parent, dev, pba);
 
     printf(format_args!("\n"));
@@ -439,10 +443,10 @@ pub fn pciattach(parent: Option<&DevRef>, dev: &DevRef, pba: &PciBusArgs) {
         let _ = busex.alloc_region(u64::from(pba.bus), 1, EX_NOWAIT);
     }
 
-    pci_enumerate_bus(dev, Some(pci_reserve_resources), None);
+    pci_enumerate_bus(dev, Some(&pci_reserve_resources), None);
 
     // Find the VGA device that's currently active.
-    if pci_enumerate_bus(dev, Some(pci_primary_vga), None) != 0 {
+    if pci_enumerate_bus(dev, Some(&pci_primary_vga), None) != 0 {
         PCI_VGA.lock().pci = Some(dev.clone());
     }
 
@@ -455,61 +459,49 @@ pub fn pcidetach(dev: &DevRef, flags: i32) -> Result<(), Errno> {
 }
 
 /// `pciactivate`.
-pub fn pciactivate(dev: &DevRef, act: i32) -> Result<(), Errno> {
+pub fn pciactivate(dev: &DevRef, sc: &PciSoftc, act: i32) -> Result<(), Errno> {
     match act {
         DVACT_SUSPEND => {
             let rv = config_activate_children(dev, act);
-            pci_suspend(softc(dev));
+            pci_suspend(sc);
             rv
         }
         DVACT_RESUME => {
-            pci_resume(softc(dev));
+            pci_resume(sc);
             config_activate_children(dev, act)
         }
         DVACT_POWERDOWN => {
             let rv = config_activate_children(dev, act);
-            pci_powerdown(softc(dev));
+            pci_powerdown(sc);
             rv
         }
         _ => config_activate_children(dev, act),
     }
 }
 
-impl DriverOps for PciDriver {
-    fn name(&self) -> &'static [u8] {
-        b"pci"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        CD_COCOVM
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for PciDriver {
+    const NAME: &'static [u8] = b"pci";
+    const CLASS: Devclass = DV_DULL;
+    const MODE: i32 = CD_COCOVM;
+    type Bus = Pcibus;
+    type Softc = PciSoftc;
+    fn units() -> &'static UnitTable {
         &PCI_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, PciSoftc::new()) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> PciSoftc {
+        PciSoftc::new()
     }
-    fn probe(&self, _parent: Option<&DevRef>, m: &Match, aux: &Aux<'_>) -> i32 {
-        PciBusArgs::of_aux(aux).map_or(0, |pba| pcimatch(m, pba))
+    fn probe(_parent: Option<&DevRef>, m: &Match, pba: &PciBusArgs) -> i32 {
+        pcimatch(m, pba)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(pba) = PciBusArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a pci bus's arguments", dev.xname()));
-        };
-        pciattach(parent, dev, pba);
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, sc: &PciSoftc, pba: &PciBusArgs) {
+        pciattach(parent, dev, sc, pba);
     }
-    fn detach(&self, dev: &DevRef, flags: i32) -> Result<(), Errno> {
+    fn detach(dev: &DevRef, _sc: &PciSoftc, flags: i32) -> Result<(), Errno> {
         pcidetach(dev, flags)
     }
-    fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
-        Some(pciactivate(dev, act))
+    fn activate(dev: &DevRef, sc: &PciSoftc, act: i32) -> Option<Result<(), Errno>> {
+        Some(pciactivate(dev, sc, act))
     }
 }
 
@@ -784,7 +776,7 @@ fn pci_dev_postattach(_dev: &DevRef, _pa: &PciArgs) {}
 pub fn pci_probe_device(
     dev: &DevRef,
     tag: Pcitag,
-    match_: Option<fn(&PciArgs) -> i32>,
+    match_: Option<&dyn Fn(&PciArgs) -> i32>,
     pap: Option<&mut Option<PciArgs>>,
 ) -> i32 {
     let sc = softc(dev);
@@ -916,7 +908,7 @@ pub fn pci_requester_id(pc: &dyn PciChipset, tag: Pcitag) -> u16 {
 
 /// `pci_find_device`: the arguments of the first function `match_` answers for, on any
 /// pci(4) bus.
-pub fn pci_find_device(match_: fn(&PciArgs) -> i32) -> Option<PciArgs> {
+pub fn pci_find_device(match_: &dyn Fn(&PciArgs) -> i32) -> Option<PciArgs> {
     for unit in 0..PCI_UNITS.len() {
         if let Some(pcidev) = PCI_UNITS.get(unit as i32) {
             let mut found = None;
@@ -999,7 +991,7 @@ pub fn pci_set_powerstate(pc: &dyn PciChipset, tag: Pcitag, state: i32) -> i32 {
 /// [`pci_probe_device`]); with `match_`, the first nonzero answer ends the walk.
 pub fn pci_enumerate_bus(
     dev: &DevRef,
-    match_: Option<fn(&PciArgs) -> i32>,
+    match_: Option<&dyn Fn(&PciArgs) -> i32>,
     mut pap: Option<&mut Option<PciArgs>>,
 ) -> i32 {
     let sc = softc(dev);
@@ -1527,11 +1519,12 @@ mod tests {
     use std::vec::Vec;
 
     use hal::dev::mmio::{DevCache, Untyped};
+    use hal::mem::malloc::M_NOWAIT;
     use sysdefs::base::types::Paddr;
 
     use super::*;
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
-    use crate::dev::device::ConfigRow;
+    use crate::dev::device::{ConfigRow, DriverOps};
     use crate::dev::pci::pcidevs::{PCI_PRODUCT_CIRRUS_CL_PD6729, PCI_VENDOR_CIRRUS};
     use crate::dev::pci::pcivar::{FakeChipset, PciBridge, PciSpace, fake_bus};
     use crate::testutil;
@@ -1713,13 +1706,13 @@ mod tests {
         let dev = bus(pc, 0, None, 0);
 
         SEEN.lock().unwrap().clear();
-        assert_eq!(pci_enumerate_bus(&dev, Some(record), None), 0);
+        assert_eq!(pci_enumerate_bus(&dev, Some(&record), None), 0);
         assert_eq!(SEEN.lock().unwrap()[..], [(0, 0), (1, 0), (1, 2), (4, 0)]);
 
         // A match function that answers stops the walk and fills the arguments.
         let mut found = None;
         assert_eq!(
-            pci_enumerate_bus(&dev, Some(find_storage), Some(&mut found)),
+            pci_enumerate_bus(&dev, Some(&find_storage), Some(&mut found)),
             1
         );
         let pa = found.unwrap();
@@ -1730,7 +1723,7 @@ mod tests {
 
         assert_eq!(pci_requester_id(pc, pa.tag), (1 << 3) | 2);
         let mut found = None;
-        assert_eq!(pci_enumerate_bus(&dev, Some(first), Some(&mut found)), 1);
+        assert_eq!(pci_enumerate_bus(&dev, Some(&first), Some(&mut found)), 1);
         assert_eq!(found.map(|pa| (pa.device, pa.function)), Some((0, 0)));
         let ids = [PciMatchid {
             pm_vid: 0x8086,

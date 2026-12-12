@@ -103,8 +103,8 @@
 //!   copy and its `unsafe` are gone. What stays is what the device switch (N8) and
 //!   `cfdata[]` (N9) name, in the shape of pluart's (`dev/ic/pluart.rs`): the switch's entry
 //!   points over the kernel's with `bsd`'s glue (`TtyUio` for the `uio`), and
-//!   `wsdisplay_cd`'s name. The display drivers' side (`config_found`,
-//!   `wsdisplay_cnattach`) is `legacy.rs`'s.
+//!   `wsdisplay_cd`'s name. The display drivers (simplefb, viogpu) are the kernel's since
+//!   N7.9ac4 and find and attach the kernel's wsdisplay themselves.
 
 use hal::mem::pool::PoolArc;
 use kernel::dev::wscons::wsdisplay as kwsdisplay;
