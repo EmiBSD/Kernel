@@ -3192,7 +3192,7 @@ pub(crate) mod tests {
 
     /// A link with `openings`, on a pool of `src`, on `adapter` called `xname`, whose bus
     /// has `quirks`.
-    pub(super) fn link_with(
+    pub(crate) fn link_with(
         openings: u16,
         src: Option<Box<dyn IoSource>>,
         adapter: Box<dyn ScsiAdapter>,

@@ -1623,6 +1623,12 @@ pub fn cdminphys(bp: &Buf) {
         }
     }
 
+    adapter_minphys(bp, link);
+}
+
+/// The last step of [`cdminphys`]: the adapter's `dev_minphys`, or `minphys` when the
+/// adapter has none.
+fn adapter_minphys(bp: &Buf, link: &ScsiLink) {
     if !link.bus.adapter.dev_minphys(bp, link) {
         minphys(bp);
     }
@@ -2995,14 +3001,16 @@ mod tests {
 
     use core::mem::{align_of, offset_of, size_of};
     use std::sync::MutexGuard;
-    use std::{assert_eq, vec, vec::Vec};
+    use std::{assert_eq, boxed::Box, vec, vec::Vec};
 
     use super::*;
     use crate::dev::scsi::scsi_all::{MODE_SELECT, MODE_SENSE, SKEY_UNIT_ATTENTION};
-    use crate::dev::scsi::scsi_base::tests::{FakeState, Reply, fake_link, sense};
+    use crate::dev::scsi::scsi_base::scsi_done;
+    use crate::dev::scsi::scsi_base::tests::{FakeState, Reply, fake_link, link_with, sense};
     use crate::dev::scsi::scsi_disk::{READ_CAPACITY, READ_CAPACITY_16};
-    use crate::dev::scsi::scsiconf::{SCSI_NOSLEEP, XS_DRIVER_STUFFUP};
+    use crate::dev::scsi::scsiconf::{SCSI_NOSLEEP, ScsiAdapter, XS_DRIVER_STUFFUP};
     use crate::fs::bio::{brelse, geteblk};
+    use crate::fs::buf::MAXPHYS;
     use sysdefs::base::types::makedev;
     use sysdefs::dev::cdio::CD_LU_LOAD;
 
@@ -3742,6 +3750,46 @@ mod tests {
         // The handler held the softc: the cycle broken as cddetach does.
         scsi_xsh_clear(&sc.sc_xsh);
         assert_eq!(MArc::count(&sc), 1);
+    }
+
+    /// An adapter whose `dev_minphys` entry is there (`Some`: it trims to that count, above
+    /// `MAXPHYS` to show `minphys` is not applied after it) or missing (`None`).
+    struct Minphys(Option<i64>);
+
+    impl ScsiAdapter for Minphys {
+        fn scsi_cmd(&self, xs: XsBox) {
+            scsi_done(xs);
+        }
+
+        fn dev_minphys(&self, bp: &Buf, _link: &ScsiLink) -> bool {
+            match self.0 {
+                Some(count) => {
+                    bp.set_bcount(count);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    /// `cdminphys`'s last step, as cd.c tests the pointer: the adapter's entry alone when it
+    /// has one, `minphys` when it has none.
+    #[test]
+    fn cdminphys_applies_minphys_only_without_the_adapters_entry() {
+        let _g = setup();
+        let big = MAXPHYS as i64 * 2;
+        for (entry, want) in [
+            (Some(MAXPHYS as i64 + 512), MAXPHYS as i64 + 512),
+            (None, MAXPHYS as i64),
+        ] {
+            let link = link_with(1, None, Box::new(Minphys(entry)), b"cdmp0", 0);
+            let t = geteblk(4096);
+            t.buf().set_bcount(big);
+            adapter_minphys(t.buf(), &link);
+            assert_eq!(t.buf().bcount(), want, "{entry:?}");
+            t.buf().set_bcount(4096);
+            brelse(t);
+        }
     }
 
     #[test]
