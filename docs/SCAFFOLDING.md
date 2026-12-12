@@ -417,6 +417,14 @@ Locations are on `main` at the commit that last edited this file.
 | pci(4)'s match parameter a `&dyn Fn(&PciArgs) -> i32` (`pci_probe_device`, `pci_enumerate_bus`, `pci_find_device`) where the C passes a function pointer | `sys/kernel/dev/pci/pci.rs` | The edge's `pci_find_device` wraps a front's legacy match (`fn(&PciAttachArgs) -> i32`) in a closure over it | With the edge (a function pointer again, if no kernel caller needs a closure) |
 | amd64's paths into `bsd`'s deleted PCI (`crate::dev::pci::{pci, ppb}::{PCI_CA, PCI_CD, PPB_CA, PPB_CD}` in its `ioconf.rs`, `machine::pci_chipset`, `PciSoftc`, `pa_bridgetag`/`pa_bridgeih` in its `pci_machdep.rs`, `acpipci.rs`, `mainbus.rs`, `efifb.rs`, `machine/x86.rs`) | `sys/bsd/arch/amd64/`, `sys/bsd/machine/x86.rs` | decision 44: nothing of amd64 is touched before N10 | N10 |
 
+## cd(4)'s legacy edge (N7.4b2)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| Two cd(4) drivers: the kernel's `CdDriver` (written, attached by nothing) and `bsd`'s `sys/bsd/scsi/cd.rs`, the one `cfdata[]` names and the boot attaches | `sys/kernel/dev/scsi/cd.rs`, `sys/bsd/scsi/cd.rs` | scsibus(4) and the SCSI adapters are still `bsd`'s; the kernel's driver waits for the flip | N7.4f (the SCSI flip: `bsd`'s copy deleted) |
+| `CdDriver<G>` and the entry points generic over `ProcGlue` (`cdopen`, `cdread`, `cdwrite`, `cdioctl`, `cddetach`, `cdgetdisklabel`) | `sys/kernel/dev/scsi/cd.rs:1045`, `:1169`, `:1220`, `:1633`, `:2095` | `physio`, `readdisklabel`, `vdevgone` and the device switch take the glue (`Thread<G>`, the vnode table), whose one instance is `bsd`'s | N9, with the glue (the `G: ProcGlue` row above) |
+| The local `scsi_do_ioctl` stand-in, `ENOTTY` for the raw partition's SCSI ioctls (`SCIOCCOMMAND`, `SCIOCDEBUG`, `SCIOCIDENTIFY`) | `sys/kernel/dev/scsi/cd.rs:2086` | `scsi_ioctl.c` is N7.4a2's, written in parallel; nothing calls the kernel's cd before the flip | The merge of N7.4a2 (the stand-in deleted, the call names `scsi_ioctl::scsi_do_ioctl`) |
+
 ## Arriving
 
 Nothing announced.

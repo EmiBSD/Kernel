@@ -1989,7 +1989,7 @@ fn scsi_data_back(xs: &ScsiXfer, dst: &mut [u8]) {
 /// Runs a command that moves `data` (in or out, as `xs.flags` say) through the midlayer's
 /// own buffer and copies the buffer back into `data`; `ENOMEM` (the transfer given back)
 /// when no buffer can be had.
-fn scsi_xs_sync_data(mut xs: XsBox, data: &mut [u8]) -> Result<(), Errno> {
+pub(crate) fn scsi_xs_sync_data(mut xs: XsBox, data: &mut [u8]) -> Result<(), Errno> {
     let Some(buf) = scsi_data_buf(xs.flags, data) else {
         scsi_xs_put(xs);
         return Err(Errno::ENOMEM);

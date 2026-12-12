@@ -25803,7 +25803,7 @@ rust = "sys/kernel/dev/scsi/cd.rs"
 crate = "kernel"
 lz = ["sys/scsi/cd.rs"]
 status = "redesigned"
-notes = "N7.4d: cd.h's part of LZ's cd.rs (the CD and DVD CDBs, the audio page) in the kernel, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C; cd.c stays bsd's (with its own copy of cd.h) until the SCSI flip"
+notes = "N7.4d: cd.h's part of LZ's cd.rs (the CD and DVD CDBs, the audio page) in the kernel, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C. N7.4b2: cd.c's part, the driver (typed CdDriver over Scsibus, softc in an MArc with its params under a Mutexed, the transfer an owned XsBox, the TOC an MArray, every ioctl over sysdefs::dev::cdio, detach through vdevgone); bsd's copy stays the one that attaches until the SCSI flip (N7.4f)"
 [[module.fn]]
 lz = "sys/scsi/cd.rs::scsi_wire"
 native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
@@ -25813,6 +25813,69 @@ lz = "sys/scsi/cd.rs::ZERO_LABEL"
 native = []
 kind = "dropped"
 reason = "N7.1d: bsd's cd reads the partition's geometry from its disk slot in the kernel's disk list (DiskSlot::geom), which answers before a label is read; no zeroed label stands in"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::NCD"
+native = []
+kind = "dropped"
+reason = "config's unit count: the kernel's cd units are CD_UNITS, a UnitTable autoconf grows as devices attach"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::CdToc::set_header"
+native = []
+kind = "dropped"
+reason = "nothing writes the header: the device fills the table (cd_read_toc into CdToc::bytes_mut) and cd_load_toc reads it with CdToc::header"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::CdToc::default"
+native = ["CdToc::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::CD_CA"
+native = ["CdDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::CD_CD"
+native = ["CdDriver", "CD_UNITS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::cd_link_softc"
+native = ["cdstart", "cd_buf_done"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::link_isset"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiLink::flags_isset"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::link_set"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiLink::flags_set"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::link_clr"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiLink::flags_clr"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::link_quirk"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiLink::quirks"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::cdopen_noproc"
+native = ["cdopen"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::cdioctl_locked"
+native = ["cdioctl_sc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::mtop_op"
+native = ["ioctl_arg"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::copyout_label"
+native = ["ioctl_ret"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::_"
+native = []
+kind = "dropped"
+reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/scsi_all.rs"

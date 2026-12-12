@@ -209,9 +209,10 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 
 use crate::assert::kpanic;
-use crate::dev::device::{DevRef, M_DEVBUF};
+use crate::dev::device::{Bus, DevRef, M_DEVBUF};
 use crate::dev::scsi::scsi_all::{
-    SID_ANSII, SID_RESPONSE_DATA_FMT, ScsiGeneric, ScsiInquiryData, ScsiSenseData,
+    SID_ANSII, SID_REMOVABLE, SID_RESPONSE_DATA_FMT, ScsiGeneric, ScsiInquiryData, ScsiSenseData,
+    T_FIXED, T_REMOV,
 };
 use crate::fs::buf::{Buf, BufRef};
 
@@ -1043,6 +1044,16 @@ pub struct ScsiAttachArgs {
     pub sa_sc_link: LinkRef,
 }
 
+/// config(8)'s `scsibus` attribute: the bus a link's driver (sd, cd, ...) attaches to, for a
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus` (N7.4b2, cd(4)'s first; N7.4a2's
+/// scsibus offers its links on it).
+pub struct Scsibus;
+
+impl Bus for Scsibus {
+    type Args = ScsiAttachArgs;
+    const MISS: &'static str = "not a scsi device";
+}
+
 /// `struct scsi_adapter`: the entry points the midlayer and the device drivers call in the
 /// adapter driver; the implementing value is the adapter's softc (`saa_adapter_softc`).
 pub trait ScsiAdapter: Send + Sync + 'static {
@@ -1150,6 +1161,64 @@ pub const fn sid_ansii_rev(x: &ScsiInquiryData) -> u8 {
 /// `SID_RESPONSE_FORMAT(x)`: the INQUIRY response data format.
 pub const fn sid_response_format(x: &ScsiInquiryData) -> u8 {
     x.response_format & SID_RESPONSE_DATA_FMT
+}
+
+impl AsRef<ScsiInquiryPattern> for ScsiInquiryPattern {
+    fn as_ref(&self) -> &ScsiInquiryPattern {
+        self
+    }
+}
+
+/// `scsi_inqmatch`: the entry of `base` that best matches the INQUIRY reply `inqbuf`, and
+/// its priority (2 plus the lengths of the vendor, product and revision prefixes that
+/// matched; `None` and 0 when nothing does). An earlier entry wins a tie. `base` is a table
+/// of patterns, or of structures that begin with one (the C's `matchsize`; here `AsRef`
+/// finds the pattern).
+pub fn scsi_inqmatch<'a, T: AsRef<ScsiInquiryPattern>>(
+    inqbuf: &ScsiInquiryData,
+    base: &'a [T],
+) -> (Option<&'a T>, i32) {
+    // Include the qualifier to catch vendor-unique types.
+    let removable = if inqbuf.dev_qual2 & SID_REMOVABLE != 0 {
+        T_REMOV
+    } else {
+        T_FIXED
+    };
+    // `bcmp(inqbuf->vendor, match->vendor, strlen(match->vendor))`: a pattern longer than
+    // its field goes on comparing the fields that follow, as the C's does.
+    let bytes = hal::user::bytes_of(core::slice::from_ref(inqbuf));
+    let matches = |off: usize, pat: &[u8]| bytes.get(off..off + pat.len()) == Some(pat);
+
+    let mut bestpriority = 0;
+    let mut bestmatch = None;
+    for entry in base {
+        let pattern = entry.as_ref();
+        if inqbuf.device != pattern.r#type || removable != pattern.removable {
+            continue;
+        }
+        if !matches(
+            core::mem::offset_of!(ScsiInquiryData, vendor),
+            pattern.vendor,
+        ) || !matches(
+            core::mem::offset_of!(ScsiInquiryData, product),
+            pattern.product,
+        ) || !matches(
+            core::mem::offset_of!(ScsiInquiryData, revision),
+            pattern.revision,
+        ) {
+            continue;
+        }
+        let priority =
+            2 + (pattern.vendor.len() + pattern.product.len() + pattern.revision.len()) as i32;
+
+        // SCSIDEBUG (not configured): prints the match, and the quirks of a quirk entry.
+
+        if priority > bestpriority {
+            bestpriority = priority;
+            bestmatch = Some(entry);
+        }
+    }
+    (bestmatch, bestpriority)
 }
 
 // A transfer moves through `&mut` (U97): `PoolBox<ScsiXfer>` lends it only for `Unpin`.
