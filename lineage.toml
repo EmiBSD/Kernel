@@ -5911,6 +5911,27 @@ kind = "dropped"
 reason = "the compile-time check of xhci_xfer's alignment in its pool: the transfer has no controller tail cast from a pool item any more (xhcivar's TrbSlot)"
 
 [[module]]
+rust = "sys/kernel/dev/usb/uhcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.u: <dev/usb/uhcireg.h> in the kernel: offsets usize (LZ's BusSize), the TD and QH words plain #[repr(C)] with their offsets (offset_of!) for the DMA fragments' reads and writes; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhcivar.rs"]
+status = "redesigned"
+notes = "N7.10a.u: <dev/usb/uhcivar.h> in the kernel: the core (Uhci, leaked once by the front) with its descriptors, schedule, pipe table and interrupt list in one Mutexed at IPL_SOFTUSB (the C's splusb); the soft TDs and QHs typed indices (TdId, QhId) into two tables of DmaFrags whose links are the indices, with counted free lists filled with no lock held; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhci.rs"]
+status = "redesigned"
+notes = "N7.10a.u: uhci(4) in the kernel over the kernel's USB core (UsbBus/UsbPipe): the bus's methods UhciBus and one UhciPipe per pipe (its state in the core's pipe table), the transfer's tail in its pipe state (UhciXferSt), the interrupt list a Vec of pipe ids removed in O(1), the completions batched with the lock let go; OPENBSD_BUGS rows 160-161 (to renumber at the integration); 0 unsafe"
+
+[[module]]
 rust = "sys/kernel/dev/usb/usb.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/usb.rs"]
