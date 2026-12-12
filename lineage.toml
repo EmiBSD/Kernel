@@ -5157,6 +5157,92 @@ lz = ["sys/dev/usb/usbpcap.rs"]
 status = "redesigned"
 
 [[module]]
+rust = "sys/kernel/dev/usb/usbdivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usbdivar.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: <dev/usb/usbdivar.h> in the kernel beside bsd's copy (the class drivers keep LZ's until their slices): counted handles (MArc for bus, device, configuration, interface, setting, endpoint, pipe; XferRef = PoolArc<UsbdXfer>, U111), the two method tables as the traits UsbBus and UsbPipe (decision 46, ZERO_UNSAFE 0.11), the transfer's words atomic and its handles in one Mutexed at IPL_SOFTUSB, busy_free always on (U120); 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usbdi.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usbdi.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: usbdi.c and <dev/usb/usbdi.h> in the kernel beside bsd's copy: the transfer owns its DMA buffer (usbd_xfer_copy_in/out instead of the caller's buffer), the sync wait sleeps on the transfer's own lock, the polled timeout tells the controller (UsbPipe::done, U120, OPENBSD_BUGS row 109), usbd_get_no_alts stops at a zero bLength (row 111); FakeHc, the test controller; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usb_mem.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usb_mem.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: usb_mem.c in the kernel beside bsd's copy: the fragments are hal's DmaChunks/DmaFrag (U112), the blocks DmaBuf through the tag's memory (U121), owned (UsbDma), the free lists Mutexed Vecs; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::UsbFragDma"
+native = ["sys/hal/dev/dma.rs::DmaFrag"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::FragFreelist"
+native = ["sys/hal/dev/dma.rs::DmaChunks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::USB_FRAG_FREELIST"
+native = ["USB_FRAG_BLOCKS", "sys/hal/dev/dma.rs::DmaChunks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::BlkFreelist"
+native = ["USB_BLK_FREELIST"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::USB_BLK_NFREE"
+native = ["USB_BLK_FREELIST"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::UsbDma::block"
+native = []
+kind = "dropped"
+reason = "the transfer's memory is an owned enum (UsbDma::Block or UsbDma::Frag); nothing hands out the block of a fragment"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::dmaaddr"
+native = ["UsbDma::dmaaddr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::kernaddr"
+native = ["UsbDma::read", "UsbDma::write", "UsbDma::copy_in", "UsbDma::copy_out", "UsbDma::zero"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_mem.rs::ptr_eq_tag"
+native = ["same_tag"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usb_subr.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usb_subr.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1 wrote the part usbdi needs (usb_delay_ms, the descriptor search and parse, usbd_fill_iface_data, usbd_setup_pipe, usbd_set_address; rows 110, 112, 113); 10a.c2 writes the rest; bsd's copy serves the class drivers meanwhile; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/usb.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usb.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); 10a.c2 writes the rest of usb.c; bsd's copy serves meanwhile; 0 unsafe"
+
+[[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"
 lz = ["sys/dev/usb/uwacom.rs"]
 status = "redesigned"

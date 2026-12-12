@@ -652,7 +652,7 @@ impl DmaChunks {
     /// one, O(1) (four words at most, `trailing_zeros`). The acquire pairs with the release of
     /// the previous holder's drop, whose accesses therefore happen before the new holder's.
     /// `None` reads each word once: a chunk given back to a word already passed is found by
-    /// the next call (the answer is a snapshot, as `free`'s).
+    /// the next call (the answer is a snapshot).
     pub fn take(&self) -> Option<DmaFrag> {
         for (w, word) in self.block.free.iter().enumerate() {
             let mut map = word.load(Ordering::Relaxed);
@@ -677,8 +677,9 @@ impl DmaChunks {
         None
     }
 
-    /// The chunks free now (a snapshot).
-    pub fn free(&self) -> u32 {
+    /// The chunks free now (a snapshot); for this module's tests (`usb_mem` never asks).
+    #[cfg(test)]
+    fn free(&self) -> u32 {
         self.block
             .free
             .iter()
@@ -686,8 +687,9 @@ impl DmaChunks {
             .sum()
     }
 
-    /// The whole buffer's segment.
-    pub fn seg(&self) -> DmaSeg {
+    /// The whole buffer's segment; for this module's tests (`usb_mem` never asks).
+    #[cfg(test)]
+    fn seg(&self) -> DmaSeg {
         self.block.buf.seg
     }
 }
