@@ -208,12 +208,15 @@
 //!   residue, error, status and sense back and finishes the box with the kernel's
 //!   `scsi_done`. `io_put` gives the adapter its io back and keeps the shadow on the pool's
 //!   free list for the next transfer: one shadow per io the adapter has out, the first made
-//!   at [`scsi_iopool_init`] (`M_WAITOK`), the others at an `io_get` that finds the list
-//!   empty (`M_NOWAIT`: a failure answers "no io now", the C's own path, and since the
-//!   list is empty only while an io is out, that io's put runs the pool again). A pop takes
-//!   the whole free list in one swap and puts the rest back, so a pop and push in between
-//!   (an `IPL_BIO` completion on the same CPU, inside the kernel lock's recursion) never
-//!   hands one shadow to two transfers.
+//!   at [`scsi_iopool_init`] (`M_WAITOK`), the others at an `io_get` that finds every
+//!   shadow carrying an io (`M_NOWAIT`: a failure answers "no io now", the C's own path,
+//!   and that io's put runs the pool again). A pop takes the whole free list in one swap
+//!   and puts the rest back, so a pop and push in between (an `IPL_BIO` completion on the
+//!   same CPU, inside the kernel lock's recursion) never hands one shadow to two
+//!   transfers; an `io_get` inside that window that finds the list out (not drained)
+//!   answers "no io now" and makes no shadow: the pop it interrupted either gets an io,
+//!   whose put runs the pool, or finds the adapter without an opening while an io is out.
+//!   So a pool has at most one shadow per io the adapter had out at once, plus the first.
 //! - An adapter's own use of its pool (`scsi_io_get`/`scsi_io_put` for its internal
 //!   commands, mpi's io handlers) goes through the kernel's pool too, the shadow unwrapped
 //!   on the way out and the io tagged on the way back (its low bit: an adapter's io is the
@@ -230,11 +233,14 @@
 //! - A legacy pool's `io_get` runs while the kernel lock is held, as LZ's; the kernel lock
 //!   is recursive and an `IPL_BIO` completion on the same CPU may pop and push inside
 //!   another's pop, so a pop takes the whole free list first ([`ShadowList::take`]): while
-//!   the list is out, a nested pop finds it empty and makes a shadow (`M_NOWAIT`), a few
-//!   bytes more for the rest of the pool's life.
+//!   the list is out, a nested pool `io_get` answers "no io now" ([`Pop::Busy`]) and its
+//!   handler waits for the next put, where the C's would have found an opening at once.
 //! - A shadow for a transfer whose io is no legacy pool's (`POISON`: a link whose adapter
 //!   gave no pool at its attach or probe; none on arm64 today) is never freed: it goes back
 //!   to the edge's list of single shadows ([`SINGLES`]) at its `scsi_done`, for the next.
+//!   Such a transfer started inside another's pop of that list (an `IPL_BIO` completion on
+//!   the same CPU) has no put to wait for, so it makes a shadow, kept for ever: one more
+//!   per such window hit, until the edge goes (N7).
 //!
 //! ## Redesign
 //! - LZ's `scsiconf.rs`, `scsi_base.rs` and the data modules were the midlayer; it is the
@@ -245,12 +251,16 @@
 //!   [`ScsiWire`] with [`wire_ref`]/[`wire_mut`] (for the kernel's wire structures, whose
 //!   alignment of 1 is checked at compile time), and the functions on them.
 //! - Cost against the C, per command: one shadow fill and copy-back (about 60 bytes each
-//!   way), a pop (one swap, one compare-and-swap) and a push (one compare-and-swap),
+//!   way), a pop (one swap, one compare-and-swap, and the count of pops in progress raised
+//!   and lowered: two atomic adds) and a push (one compare-and-swap),
 //!   inside the kernel lock sections `io_get` and `io_put` already run in; no lock, spl or
 //!   lookup the C does not make (its `scsi_iopool_get` and `put` take the kernel lock
 //!   alone; `iopl_mtx` guards the handler queue). The pop's walk runs only when a push
 //!   lands between its two atomics, over those pushes alone. An adapter's direct
-//!   `scsi_io_get` adds a push.
+//!   `scsi_io_get` adds a push. bioctl(2) on a bus finds its header again through its node
+//!   (`node_of`, the unit table's entry, a lookup the C's softc pointer does not make):
+//!   bio(4) hands back the header's `&Device`, which covers the `Device` alone, and the
+//!   header is cast only from its block's own pointer (`legacy_device_ptr`).
 
 use alloc::boxed::Box;
 use core::cell::Cell;
@@ -259,14 +269,14 @@ use core::mem::{align_of, size_of};
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::slice;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use hal::mem::malloc::MArc;
 use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use hal::sync::slot::LoanSlot;
 use kernel::dev::autoconf as kac;
-use kernel::dev::device::{Aux, DevRef, DriverOps};
+use kernel::dev::device::{Aux, DevRef, Device as Node, DriverOps};
 use kernel::dev::scsi::scsi_all::{
     ScsiAtaPassthru12, ScsiAtaPassthru16, ScsiGeneric, ScsiInquiry, ScsiInquiryData,
     ScsiModeSelect, ScsiModeSelectBig, ScsiModeSense, ScsiModeSenseBig, ScsiPrevent,
@@ -288,7 +298,7 @@ use sysdefs::base::pod::AbiPod;
 
 use crate::dev::bio::{bio_register, bio_unregister};
 use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::subr_autoconf::legacy_device;
+use crate::kern::subr_autoconf::{legacy_device, legacy_device_ptr};
 use crate::kern::subr_prf::{Str, panic};
 use crate::sys::buf::Buf;
 use crate::sys::device::{CD_COCOVM, Cfattach, Cfdriver, DV_DULL, Device, UNCONF};
@@ -366,12 +376,14 @@ impl<T> Legacy<T> {
         // pool's record and its idle shadows at the bus's detach, a header's node at the
         // bus's detach; a single shadow is never freed) or from an adapter's object that
         // lives as long as the adapter (its pool, the bus header it casts), the contract LZ's
-        // `&'static` midlayer already rested on. A shadow is reached by one transfer at a
-        // time (a list's `take`), so the `&'static` a transfer gets is shared with no second
-        // transfer and outlives its use: the shadow goes back on its list only at its
-        // `io_put` or `scsi_done`, after the transfer's last use, and a pool's is freed only
-        // off the list, at the bus's detach. Only shared references are made; the objects' members are `Cell`s and
-        // atomics.
+        // `&'static` midlayer already rested on; a bus header at its block's own pointer
+        // (`bus_of`) is reached at the bus's detach only by `bus_detached`, whose borrow is a
+        // local that ends before the record holding the header's node is freed. A shadow is
+        // reached by one transfer at a time (a list's `take`), so the `&'static` a transfer
+        // gets is shared with no second transfer and outlives its use: the shadow goes back
+        // on its list only at its `io_put` or `scsi_done`, after the transfer's last use, and
+        // a pool's is freed only off the list, at the bus's detach. Only shared references
+        // are made; the objects' members are `Cell`s and atomics.
         unsafe { self.0.as_ref() }
     }
 }
@@ -402,24 +414,62 @@ impl Default for ScsiIohandler {
 /// the edge's list of single shadows ([`SINGLES`]). Pushed from anywhere; a pop takes the
 /// whole list first ([`ShadowList::take`]), so no other pop, not even an `IPL_BIO`
 /// completion's on the same CPU inside the kernel lock's recursion, can see a shadow that
-/// one holds, and none comes back while it carries an io.
-struct ShadowList(AtomicPtr<ScsiXfer>);
+/// one holds, and none comes back while it carries an io. A pop that finds the list empty
+/// while another is between its take and its restore answers [`Pop::Busy`], not
+/// [`Pop::Empty`]: the list is out, not drained, so its caller makes no shadow for it.
+struct ShadowList {
+    /// The first idle shadow (null: none listed).
+    head: AtomicPtr<ScsiXfer>,
+    /// The pops between their take and their restore.
+    takers: AtomicUsize,
+}
+
+/// What a [`ShadowList::pop`] found.
+enum Pop {
+    /// An idle shadow, now the caller's.
+    Idle(&'static ScsiXfer),
+    /// Nothing listed, and no other pop had the list out: every idle shadow is in use.
+    Empty,
+    /// Nothing listed because another pop had the list out (a pop this one interrupted):
+    /// the shadows are there, not in use.
+    Busy,
+}
+
+/// The first half of a pop ([`ShadowList::take`]), given back to [`ShadowList::restore`].
+struct Taken {
+    /// Another pop had the list out when this one began.
+    busy: bool,
+    /// The head taken, the pop's shadow.
+    head: Option<&'static ScsiXfer>,
+    /// The rest of the chain taken, off the list until the restore.
+    rest: *mut ScsiXfer,
+}
 
 impl ShadowList {
     /// An empty list.
     const fn new() -> Self {
-        Self(AtomicPtr::new(ptr::null_mut()))
+        Self {
+            head: AtomicPtr::new(ptr::null_mut()),
+            takers: AtomicUsize::new(0),
+        }
+    }
+
+    /// Forgets the listed shadows without freeing them (a pool initialised again, the
+    /// edge's tests).
+    fn forget(&self) {
+        self.head.store(ptr::null_mut(), Ordering::Relaxed);
+        self.takers.store(0, Ordering::Relaxed);
     }
 
     /// Puts an idle shadow on the free list: it is the caller's alone (off the list), so
     /// only the head is shared, and a push is one compare-and-swap of it.
     fn push(&self, xs: &'static ScsiXfer) {
         let p = ptr::from_ref(xs).cast_mut();
-        let mut head = self.0.load(Ordering::Relaxed);
+        let mut head = self.head.load(Ordering::Relaxed);
         loop {
             xs.next.store(head, Ordering::Relaxed);
             match self
-                .0
+                .head
                 .compare_exchange_weak(head, p, Ordering::Release, Ordering::Relaxed)
             {
                 Ok(_) => return,
@@ -430,39 +480,53 @@ impl ShadowList {
 
     /// Takes an idle shadow off the free list: [`ShadowList::take`], then
     /// [`ShadowList::restore`] of the others.
-    fn pop(&self) -> Option<&'static ScsiXfer> {
-        let (xs, rest) = self.take()?;
-        self.restore(rest);
-        Some(xs)
+    fn pop(&self) -> Pop {
+        let t = self.take();
+        self.restore(t)
     }
 
-    /// The first half of a pop: the whole list taken in one swap, its head kept and the
-    /// rest of the chain returned. No `next` of a shadow still on the list is read, so a
-    /// pop and push in between (an `IPL_BIO` completion on this CPU) cannot hand a shadow
-    /// to two pops: the C's `io_get`, which the adapter serialises with its own lock, has
-    /// no such window either.
-    fn take(&self) -> Option<(&'static ScsiXfer, *mut ScsiXfer)> {
-        let head = self.0.swap(ptr::null_mut(), Ordering::Acquire);
-        let xs = Legacy(NonNull::new(head)?).get();
-        let rest = xs.next.swap(ptr::null_mut(), Ordering::Relaxed);
-        Some((xs, rest))
+    /// The first half of a pop: the count of pops in progress raised, then the whole list
+    /// taken in one swap, its head kept and the rest of the chain held apart. No `next` of
+    /// a shadow still on the list is read, so a pop and push in between (an `IPL_BIO`
+    /// completion on this CPU) cannot hand a shadow to two pops: the C's `io_get`, which
+    /// the adapter serialises with its own lock, has no such window either.
+    fn take(&self) -> Taken {
+        let busy = self.takers.fetch_add(1, Ordering::Relaxed) != 0;
+        let head = self.head.swap(ptr::null_mut(), Ordering::Acquire);
+        let Some(head) = NonNull::new(head).map(|h| Legacy(h).get()) else {
+            return Taken {
+                busy,
+                head: None,
+                rest: ptr::null_mut(),
+            };
+        };
+        // The head is this pop's alone now: its link is read and cleared by no one else.
+        let rest = head.next.load(Ordering::Relaxed);
+        head.next.store(ptr::null_mut(), Ordering::Relaxed);
+        Taken {
+            busy,
+            head: Some(head),
+            rest,
+        }
     }
 
-    /// The second half of a pop: the chain `rest` (the pop's own, off the list) back on the
-    /// list. One compare-and-swap while nothing was pushed in between; otherwise the
-    /// shadows pushed meanwhile are taken too and put in front of `rest`, a walk over
-    /// those few alone (the pushes of the window, usually one), and the chain tried again.
-    fn restore(&self, mut rest: *mut ScsiXfer) {
+    /// The second half of a pop: the chain taken apart (the pop's own, off the list) back
+    /// on the list, the count of pops in progress lowered, and the answer. One
+    /// compare-and-swap while nothing was pushed in between; otherwise the shadows pushed
+    /// meanwhile are taken too and put in front of the rest, a walk over those few alone
+    /// (the pushes of the window), and the chain tried again.
+    fn restore(&self, t: Taken) -> Pop {
+        let mut rest = t.rest;
         while !rest.is_null() {
-            match self.0.compare_exchange(
+            match self.head.compare_exchange(
                 ptr::null_mut(),
                 rest,
                 Ordering::Release,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return,
+                Ok(_) => break,
                 Err(_) => {
-                    let new = self.0.swap(ptr::null_mut(), Ordering::Acquire);
+                    let new = self.head.swap(ptr::null_mut(), Ordering::Acquire);
                     let Some(first) = NonNull::new(new) else {
                         continue;
                     };
@@ -478,6 +542,12 @@ impl ShadowList {
                     rest = new;
                 }
             }
+        }
+        self.takers.fetch_sub(1, Ordering::Relaxed);
+        match t.head {
+            Some(xs) => Pop::Idle(xs),
+            None if t.busy => Pop::Busy,
+            None => Pop::Empty,
         }
     }
 }
@@ -1082,23 +1152,31 @@ unsafe fn record_free<T>(p: NonNull<T>) {
 }
 
 /// The legacy header of a node of the `scsibus` row, as the adapters cast it.
-fn header_of(dev: &Device) -> &'static ScsibusSoftc {
-    if !ptr::eq(dev.cfdata().cf_attach, &SCSIBUS_CA) {
-        panic(format_args!("{}: not a scsibus header", dev.xname()));
+fn header_of(n: &Node) -> &'static ScsibusSoftc {
+    let Some(p) = bus_of(n) else {
+        panic(format_args!("{}: not a scsibus header", n.xname()));
+    };
+    // SAFETY: `p` is a header of the `scsibus` row ([`bus_of`]): `size_of::<ScsibusSoftc>()`
+    // zeroed bytes (`subr_autoconf`'s `new_header` allocates the row's `ca_devsize`),
+    // `#[repr(C)]` with the `Device` first, every other member valid all zero, aligned by
+    // malloc. `p` is the pointer malloc returned for that block (`legacy_device_ptr` gives
+    // the `LegacySoftc`'s own `dev`, never a `&Device` turned back into a pointer), so its
+    // provenance covers the whole header, not the `Device` alone. The header lives as long
+    // as its node, which the header itself holds from `fill_header` to `bus_detached` (the
+    // bus's detach, after which no adapter calls the bus: the protocol LZ's `&'static`
+    // softcs rested on). Only shared references are made; the members are `Cell`s and
+    // atomics.
+    unsafe { p.as_ref() }
+}
+
+/// The legacy header of `n`, at the pointer its block was allocated at, if `n` is a node of
+/// the `scsibus` row (`config_detach` asks before the detach and hands it to
+/// [`bus_detached`] after it).
+pub(crate) fn bus_of(n: &Node) -> Option<NonNull<ScsibusSoftc>> {
+    if !ptr::eq(legacy_device(n).cfdata().cf_attach, &SCSIBUS_CA) {
+        return None;
     }
-    // SAFETY: a node of the row whose attachment is `SCSIBUS_CA` has a shadow header of
-    // `size_of::<ScsibusSoftc>()` zeroed bytes (`subr_autoconf`'s `new_header` allocates the
-    // row's `ca_devsize`), `#[repr(C)]` with the `Device` first, every other member valid all
-    // zero, aligned by malloc. The widening from `&Device` to the whole header relies on the
-    // reference's provenance being the allocation's: every `&Device` of such a node is made
-    // by `legacy_device` from the pointer `new_header`'s malloc returned (the container-of
-    // cast LZ's adapters make of their softcs), and every member is a `Cell` or atomic, so
-    // a shared reference narrowed to the `Device` makes no claim on the bytes after it that
-    // the wider one could break. The header lives as long as its node, which the header itself
-    // holds from `fill_header` to `bus_detached` (the bus's detach, after which no adapter
-    // calls the bus: the protocol LZ's `&'static` softcs rested on). Only shared references
-    // are made; the members are `Cell`s.
-    unsafe { &*ptr::from_ref(dev).cast::<ScsibusSoftc>() }
+    Some(legacy_device_ptr(n).cast::<ScsibusSoftc>())
 }
 
 /// What a [`LegacyAdapter`] keeps of the attach arguments.
@@ -1239,7 +1317,7 @@ impl LegacyAdapter {
             return Some(h.get());
         }
         let node = kconf::SCSIBUS.units().get(link.bus.bus_unit)?;
-        let sb = header_of(legacy_device(&node));
+        let sb = header_of(&node);
         fill_header(sb, &self.saa, &node, M_NOWAIT).ok()?;
         let _ = self.header.set(Legacy(NonNull::from(sb)));
         Some(sb)
@@ -1267,10 +1345,14 @@ impl kconf::ScsiAdapter for LegacyAdapter {
         // pool made by the kernel for an adapter that gave none, whose io is `POISON`).
         let sx = match xs.io {
             Some(io) if io.0 != kconf::SCSI_IOPOOL_POISON.0 => ScsiXfer::at(io),
-            _ => match SINGLES
-                .pop()
-                .or_else(|| record_new(ScsiXfer::new(), M_NOWAIT).map(|p| Legacy(p).get()))
-            {
+            // A list out (`Busy`: this transfer started inside another's pop) has no
+            // put to wait for, so it makes a shadow too (a deviation).
+            _ => match match SINGLES.pop() {
+                Pop::Idle(sx) => Some(sx),
+                Pop::Empty | Pop::Busy => {
+                    record_new(ScsiXfer::new(), M_NOWAIT).map(|p| Legacy(p).get())
+                }
+            } {
                 Some(sx) => {
                     sx.single.set(true);
                     sx
@@ -1390,12 +1472,16 @@ impl kconf::IoSource for LegacyIo {
         let Some(get) = iopl.io_get.get() else {
             panic(format_args!("scsi_iopool_get: iopool not initialised"));
         };
-        // An idle shadow, or a new one (`M_NOWAIT`: this runs from `scsi_iopool_run`, at
-        // interrupt level too; `scsi_iopool_init`'s first shadow keeps the list non-empty
-        // while no io is out, so a failure here always has a put to come).
+        // An idle shadow, or a new one when every shadow carries an io (`M_NOWAIT`: this
+        // runs from `scsi_iopool_run`, at interrupt level too). A list found out by the pop
+        // this one interrupted (`Busy`) answers "no io now" and makes nothing: that pop
+        // either gets an io, whose put runs the pool, or finds the adapter without an
+        // opening, so an io is out. `scsi_iopool_init`'s first shadow keeps the list
+        // non-empty while no io is out, so a failed `M_NOWAIT` also has a put to come.
         let sx = match iopl.free.pop() {
-            Some(sx) => sx,
-            None => Legacy(record_new(ScsiXfer::new(), M_NOWAIT)?).get(),
+            Pop::Idle(sx) => sx,
+            Pop::Empty => Legacy(record_new(ScsiXfer::new(), M_NOWAIT)?).get(),
+            Pop::Busy => return None,
         };
         // SAFETY: `scsi_iopool_init` paired `io_get` with `iocookie` (the adapter's
         // contract).
@@ -1460,17 +1546,20 @@ struct ScsibusBio;
 impl kconf::Bio for ScsibusBio {
     fn register(&self, dev: &DevRef, ioctl: BioIoctlFn) -> Result<(), Errno> {
         let _ = SCSIBUS_BIOCTL.set(ioctl);
-        bio_register(&header_of(legacy_device(dev)).sc_dev, scsibus_bioctl)
+        bio_register(&header_of(dev).sc_dev, scsibus_bioctl)
     }
 
     fn unregister(&self, dev: &DevRef) {
-        bio_unregister(&header_of(legacy_device(dev)).sc_dev);
+        bio_unregister(&header_of(dev).sc_dev);
     }
 }
 
-/// `scsibus_bioctl`, bio(4)'s call into the kernel's bus.
+/// `scsibus_bioctl`, bio(4)'s call into the kernel's bus. bio(4) hands back the header's
+/// `&Device`, which covers the `Device` alone, so the header is found again through its
+/// node (`node_of`: the unit table's entry, a lookup the C's softc pointer does not make,
+/// on bioctl(2)'s path only).
 fn scsibus_bioctl(dev: &Device, cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {
-    let node = header_of(dev).node()?;
+    let node = header_of(&crate::kern::subr_autoconf::node_of(dev)).node()?;
     match SCSIBUS_BIOCTL.get() {
         Some(f) => f(node, cmd, addr),
         None => Err(ENOTTY),
@@ -1505,32 +1594,29 @@ pub(crate) fn scsibus_config_found(parent: &Device, aux: *mut c_void) -> Option<
     let p = crate::kern::subr_autoconf::node_of(parent);
     let print = |_: &Aux<'_>, pnp: Option<&[u8]>| scsiprint(ptr::null_mut(), pnp);
     let d = kac::config_found_sm(&p, &Aux::Typed(&ksaa), Some(&print), None)?;
-    let sb = header_of(legacy_device(&d));
+    let sb = header_of(&d);
     if fill_header(sb, &saa, &d, M_WAITOK).is_err() {
         panic(format_args!("{}: no memory for the bus header", d.xname()));
     }
     Some(NonNull::from(&sb.sc_dev))
 }
 
-/// Whether `dev` is the legacy header of a `scsibus` node.
-pub(crate) fn is_bus_header(dev: &Device) -> bool {
-    ptr::eq(dev.cfdata().cf_attach, &SCSIBUS_CA)
-}
-
-/// The bus `dev` was detached (`config_detach`; `dev` is a bus header, [`is_bus_header`]):
-/// its header gives up the node, and the bus's pool its kernel pool and shadows. The header
-/// may be freed with the node.
-pub(crate) fn bus_detached(dev: NonNull<Device>) {
-    // SAFETY: `config_detach`'s caller's device, a bus header: held by its node, which the
-    // header itself holds (`sb_native`) until the record is freed at the end of this
-    // function, so it is alive here whatever the detach did.
-    let sb = header_of(unsafe { dev.as_ref() });
+/// The bus whose header is `hdr` was detached (`config_detach`, which found it with
+/// [`bus_of`] before the detach): its header gives up the node, and the bus's pool its
+/// kernel pool and shadows. The header may be freed with the node, so it is borrowed here
+/// as a local, never held by the caller across the free.
+pub(crate) fn bus_detached(hdr: NonNull<ScsibusSoftc>) {
+    // A header of the `scsibus` row at its block's own pointer ([`bus_of`]), alive: its node,
+    // which `config_detach` detached, is held by the header (`sb_native`) until the record
+    // is freed below.
+    let sb = Legacy(hdr).get();
     if let Some(iopl) = sb.sb_pool.take() {
         pool_release(iopl);
     }
     if let Some(node) = sb.sb_native.take() {
         // SAFETY: the record `fill_header` made, taken out of the header just above, so no one
-        // reaches it any more; the header (and `dev`) are not used after this.
+        // reaches it any more; the header (`sb`, the last use of which is the `take` above)
+        // is not used after this.
         unsafe { record_free(node) };
     }
 }
@@ -1539,7 +1625,7 @@ pub(crate) fn bus_detached(dev: NonNull<Device>) {
 /// is left; the adapter is detaching).
 fn pool_release(iopl: &ScsiIopool) {
     kernel_lock();
-    while let Some(sx) = iopl.free.pop() {
+    while let Pop::Idle(sx) = iopl.free.pop() {
         // SAFETY: an idle shadow off the free list (`record_new`'s), which no transfer
         // carries; the bus's links are gone, so nothing takes it again.
         unsafe { record_free(NonNull::from(sx)) };
@@ -1657,7 +1743,7 @@ pub unsafe fn scsi_iopool_init(
     iopl.iocookie.set(iocookie);
     iopl.io_get.set(Some(io_get));
     iopl.io_put.set(Some(io_put));
-    iopl.free.0.store(ptr::null_mut(), Ordering::Relaxed);
+    iopl.free.forget();
     let src = Box::new(LegacyIo(Legacy(NonNull::from(iopl))));
     let rec =
         kbase::scsi_iopool_init(Some(src), M_WAITOK).and_then(|pool| record_new(pool, M_WAITOK));
@@ -1665,10 +1751,12 @@ pub unsafe fn scsi_iopool_init(
         Some(rec) => iopl.native.set(Some(rec)),
         None => panic(format_args!("scsi_iopool_init: no memory")),
     }
-    // The first shadow, made where sleeping is allowed: every shadow that carries no io is
-    // on the free list, so with no io outstanding `io_get` always finds one, and its
-    // `M_NOWAIT` shadow can fail only while an io is out, whose put runs the pool again
-    // (the C's `io_get` failing for want of an opening).
+    // The first shadow, made where sleeping is allowed: a shadow that carries no io is on
+    // the free list or held by a pop in progress, so with no io outstanding `io_get` finds
+    // one (or, inside another pop's window, answers "no io now" with that pop's put to
+    // come), and its `M_NOWAIT` shadow is needed, and can fail, only while every shadow
+    // carries an io, whose put runs the pool again (the C's `io_get` failing for want of
+    // an opening).
     match record_new(ScsiXfer::new(), M_WAITOK) {
         Some(first) => iopl.free.push(Legacy(first).get()),
         None => panic(format_args!("scsi_iopool_init: no memory")),
@@ -1807,6 +1895,13 @@ pub fn scsi_xs_standalone_free(mem: NonNull<u8>) {
     // done).
     unsafe { record_free(mem.cast::<ScsiXfer>()) };
 }
+
+/// Forgets the edge's single shadows, never freeing them (`testing.md`): they are records
+/// of an earlier test's memory, which `setup_real_memory` replaces.
+#[cfg(test)]
+pub(crate) fn scsi_native_test_reset() {
+    SINGLES.forget();
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1856,23 +1951,33 @@ mod tests {
         assert_eq!(xs.cmd.get().bytes[12], 7);
     }
 
+    /// The shadow a pop found, if it found one.
+    fn idle(p: Pop) -> Option<&'static ScsiXfer> {
+        match p {
+            Pop::Idle(xs) => Some(xs),
+            Pop::Empty | Pop::Busy => None,
+        }
+    }
+
     #[test]
     fn free_list_pops_what_was_pushed_last_first() {
         let list: &'static ShadowList = Box::leak(Box::new(ShadowList::new()));
-        assert!(list.pop().is_none());
+        assert!(matches!(list.pop(), Pop::Empty));
         let (a, b) = (leak_xs(), leak_xs());
         list.push(a);
         list.push(b);
-        assert!(list.pop().is_some_and(|x| ptr::eq(x, b)));
-        assert!(list.pop().is_some_and(|x| ptr::eq(x, a)));
-        assert!(list.pop().is_none());
+        assert!(idle(list.pop()).is_some_and(|x| ptr::eq(x, b)));
+        assert!(idle(list.pop()).is_some_and(|x| ptr::eq(x, a)));
+        assert!(matches!(list.pop(), Pop::Empty));
     }
 
     /// R2's sequence: a pop interrupted between its read of the list and its update by an
-    /// `IPL_BIO` completion on the same CPU that pops twice and pushes one back. With the
-    /// old compare-and-swap of the head, the outer pop put the in-flight `b` back on the
-    /// list and lost `c`; with the take-all pop, the inner pops find the list empty (and
-    /// make their own shadows), and every shadow ends either held or listed, once.
+    /// `IPL_BIO` completion on the same CPU that pops and pushes. With the old
+    /// compare-and-swap of the head, the outer pop put the in-flight `b` back on the list and
+    /// lost `c`; with the take-all pop, the inner pops find the list out (`Busy`) or take
+    /// only what the window pushed, the restore re-links every shadow pushed meanwhile (two
+    /// here, so the tail walk crosses a link), and every shadow ends either held or listed,
+    /// once.
     #[test]
     fn a_pop_interrupted_by_a_pop_and_push_hands_out_no_shadow_twice() {
         let list: &'static ShadowList = Box::leak(Box::new(ShadowList::new()));
@@ -1882,29 +1987,63 @@ mod tests {
         list.push(a);
         // The outer pop (process context) takes the list: it holds `a`, and `b`, `c` are off
         // the list as its rest.
-        let (outer, rest) = list.take().expect("a listed shadow");
-        assert!(ptr::eq(outer, a));
-        // The interrupt: its pops find nothing listed (the edge then makes shadows of its
-        // own, `inner1` and `inner2`); one of them completes inline and is pushed back.
-        assert!(list.pop().is_none());
-        assert!(list.pop().is_none());
-        let (inner1, inner2) = (leak_xs(), leak_xs());
-        list.push(inner1);
+        let outer = list.take();
+        assert!(outer.head.is_some_and(|x| ptr::eq(x, a)));
+        assert!(!outer.busy);
+        // The interrupt: its pops find the list out, not drained.
+        assert!(matches!(list.pop(), Pop::Busy));
+        assert!(matches!(list.pop(), Pop::Busy));
+        // Two shadows of the window's own (`x`, `y`) are put; one is popped and put again.
+        let (x, y) = (leak_xs(), leak_xs());
+        list.push(x);
+        list.push(y);
+        assert!(idle(list.pop()).is_some_and(|p| ptr::eq(p, y)));
+        list.push(y);
         // The outer pop finishes: its rest goes back behind what the interrupt pushed.
-        list.restore(rest);
-        // `a` (the outer pop's) and `inner2` (in flight) are held; the list holds exactly
-        // `inner1`, `b` and `c`, each once.
+        assert!(idle(list.restore(outer)).is_some_and(|p| ptr::eq(p, a)));
+        // `a` (the outer pop's) is held; the list holds exactly `y`, `x`, `b` and `c`, each
+        // once, and a pop that finds it drained now answers `Empty`.
         let mut listed = alloc::vec::Vec::new();
-        while let Some(x) = list.pop() {
-            listed.push(ptr::from_ref(x));
+        loop {
+            match list.pop() {
+                Pop::Idle(p) => listed.push(ptr::from_ref(p)),
+                Pop::Empty => break,
+                Pop::Busy => panic!("no pop is in progress"),
+            }
         }
-        let want = [ptr::from_ref(inner1), ptr::from_ref(b), ptr::from_ref(c)];
-        assert_eq!(listed.len(), 3, "{listed:?}");
-        for w in want {
-            assert_eq!(listed.iter().filter(|&&x| x == w).count(), 1, "{listed:?}");
-        }
+        let want = [
+            ptr::from_ref(y),
+            ptr::from_ref(x),
+            ptr::from_ref(b),
+            ptr::from_ref(c),
+        ];
+        assert_eq!(listed, want);
         assert!(!listed.contains(&ptr::from_ref(a)));
-        assert!(!listed.contains(&ptr::from_ref(inner2)));
+    }
+
+    /// The closing review's sequence: a pop that took the last idle shadow is interrupted by
+    /// a completion that puts one (`x`) and runs two waiting handlers. The first takes `x`;
+    /// the second finds the list out (`Busy`), so the pool's `io_get` makes no shadow for
+    /// it: the shadows of the pool stay as many as the ios out at once.
+    #[test]
+    fn a_pop_inside_another_pops_window_makes_no_shadow() {
+        let list: &'static ShadowList = Box::leak(Box::new(ShadowList::new()));
+        let a = leak_xs();
+        list.push(a);
+        let outer = list.take();
+        assert!(outer.head.is_some_and(|p| ptr::eq(p, a)));
+        let x = leak_xs();
+        list.push(x);
+        assert!(idle(list.pop()).is_some_and(|p| ptr::eq(p, x)));
+        assert!(matches!(list.pop(), Pop::Busy));
+        assert!(idle(list.restore(outer)).is_some_and(|p| ptr::eq(p, a)));
+        // Out of the window, an empty list is drained, not busy.
+        assert!(matches!(list.pop(), Pop::Empty));
+        list.push(x);
+        list.push(a);
+        assert!(idle(list.pop()).is_some_and(|p| ptr::eq(p, a)));
+        assert!(idle(list.pop()).is_some_and(|p| ptr::eq(p, x)));
+        assert!(matches!(list.pop(), Pop::Empty));
     }
 
     /// A rest put back while nothing was pushed is one swap: the list is the rest, in order.
@@ -1915,10 +2054,10 @@ mod tests {
         list.push(c);
         list.push(b);
         list.push(a);
-        assert!(list.pop().is_some_and(|x| ptr::eq(x, a)));
-        assert!(list.pop().is_some_and(|x| ptr::eq(x, b)));
-        assert!(list.pop().is_some_and(|x| ptr::eq(x, c)));
-        assert!(list.pop().is_none());
+        assert!(idle(list.pop()).is_some_and(|x| ptr::eq(x, a)));
+        assert!(idle(list.pop()).is_some_and(|x| ptr::eq(x, b)));
+        assert!(idle(list.pop()).is_some_and(|x| ptr::eq(x, c)));
+        assert!(matches!(list.pop(), Pop::Empty));
     }
 
     #[test]

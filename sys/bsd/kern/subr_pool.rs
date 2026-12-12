@@ -2567,6 +2567,8 @@ pub(crate) mod tests {
         kernel::dev::wscons::wskbd::wskbd_test_reset();
         kernel::dev::wscons::wsmouse::wsmouse_test_reset();
         crate::dev::wscons::legacy::legacy_test_reset();
+        // The SCSI edge's single shadows (`scsi/scsi_native.rs`), malloc(9)'d records.
+        crate::scsi::scsi_native::scsi_native_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.
         crate::kern::subr_autoconf::autoconf_test_reset();
         // And pf's OS fingerprints, whose entries came from pools other tests initialise again.
