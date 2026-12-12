@@ -199,8 +199,7 @@ pub fn usb_tap(bus: &UsbdBus, xfer: &UsbdXfer, dir: u8) {
             let psize = (length as usize).checked_div(nframes).unwrap_or(0);
             if nframes > _USBPCAP_MAX_ISOFRAMES {
                 printf(format_args!(
-                    "usb_tap: too many frames: {} > {}\n",
-                    nframes, _USBPCAP_MAX_ISOFRAMES
+                    "usb_tap: too many frames: {nframes} > {_USBPCAP_MAX_ISOFRAMES}\n"
                 ));
                 nframes = _USBPCAP_MAX_ISOFRAMES;
             }
@@ -273,16 +272,16 @@ pub fn usb_tap(bus: &UsbdBus, xfer: &UsbdXfer, dir: u8) {
     let read = usbd_xfer_isread(xfer);
     if dir == USBTAP_DIR_OUT {
         bpfdir = BPF_DIRECTION_OUT;
-        if !read {
+        if read {
+            dlen = 0;
+            if is_request {
+                h.put(TAP_STAGE, &[USBPCAP_CONTROL_STAGE_STATUS]);
+            }
+        } else {
             has_data = true;
             dlen = length;
             if is_request {
                 h.put(TAP_STAGE, &[USBPCAP_CONTROL_STAGE_DATA]);
-            }
-        } else {
-            dlen = 0;
-            if is_request {
-                h.put(TAP_STAGE, &[USBPCAP_CONTROL_STAGE_STATUS]);
             }
         }
     } else {

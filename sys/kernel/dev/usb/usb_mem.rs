@@ -248,7 +248,7 @@ static USB_FRAG_BLOCKS: Mutexed<Vec<FragBlock>> = Mutexed::new(IPL_SOFTUSB, Vec:
 
 /// Whether two tags are the same (`p->tag == tag`).
 fn same_tag(a: &'static dyn DmaTag, b: &'static dyn DmaTag) -> bool {
-    core::ptr::addr_eq(a as *const dyn DmaTag, b as *const dyn DmaTag)
+    core::ptr::addr_eq(core::ptr::from_ref(a), core::ptr::from_ref(b))
 }
 
 /// The size `usb_allocmem` asks a block of for `size` bytes aligned to `align`: `None` for a

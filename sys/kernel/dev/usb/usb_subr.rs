@@ -155,12 +155,12 @@ pub fn usbd_find_idesc(cd: &[AtomicU8], ifaceno: i32, altno: i32) -> Option<usiz
         p += blen;
         if p <= end && byte(cd, at + 1) == UDESC_INTERFACE {
             let num = i32::from(byte(cd, at + 2));
-            if num != lastidx {
+            if num == lastidx {
+                curaidx += 1;
+            } else {
                 lastidx = num;
                 curidx += 1;
                 curaidx = 0;
-            } else {
-                curaidx += 1;
             }
             if ifaceno == curidx && altno == curaidx {
                 return Some(at);
@@ -444,6 +444,10 @@ mod tests {
         v
     }
 
+    /// A parse case: its name, the endpoints announced, the descriptors after the interface,
+    /// and the endpoints parsed or the error.
+    type Case = (&'static str, u8, Vec<u8>, Result<usize, UsbdStatus>);
+
     #[test]
     fn endpoint_parsing_refuses_bad_descriptors() {
         let _g = serialize();
@@ -457,7 +461,7 @@ mod tests {
         skipped.extend_from_slice(&ep(0x81, UE_INTERRUPT, 8));
         let mut iface_first = vec![9, UDESC_INTERFACE, 1, 0, 0, 0, 0, 0, 0];
         iface_first.extend_from_slice(&ep(0x81, UE_BULK, 64));
-        let cases: [(&str, u8, Vec<u8>, Result<usize, UsbdStatus>); 9] = [
+        let cases: [Case; 9] = [
             ("none", 0, vec![], Ok(0)),
             ("one", 1, ep(0x81, UE_BULK, 64).to_vec(), Ok(1)),
             ("companion", 1, with_ss, Ok(1)),

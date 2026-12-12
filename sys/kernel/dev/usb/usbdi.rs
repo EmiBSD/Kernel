@@ -632,6 +632,8 @@ pub fn usbd_close_pipe(pipe: PipeRef) -> UsbdStatus {
     if let Some(x) = intrxfer {
         usbd_free_xfer(x);
     }
+    // The caller's handle (the C's free of the pipe; the last handle frees it).
+    drop(pipe);
     USBD_NORMAL_COMPLETION
 }
 
@@ -657,10 +659,10 @@ pub fn usbd_transfer(xfer: &XferRef) -> UsbdStatus {
     }
 
     // If there is no buffer, allocate one.
-    if xfer.rqflags.get() & URQ_DEV_DMABUF == 0 {
-        if let Err(e) = xfer_buffer(xfer, xfer.length.get() as usize) {
-            return e;
-        }
+    if xfer.rqflags.get() & URQ_DEV_DMABUF == 0
+        && let Err(e) = xfer_buffer(xfer, xfer.length.get() as usize)
+    {
+        return e;
     }
 
     usb_tap(bus, xfer, USBTAP_DIR_OUT);
@@ -1146,7 +1148,7 @@ pub fn usb_transfer_complete(xfer: &XferRef) {
             kassert!(
                 pipe.queue
                     .first(&q)
-                    .is_some_and(|f| core::ptr::eq(f, &**xfer))
+                    .is_some_and(|f| f.chan() == xfer.chan())
             );
             pipe.queue.remove_first(&mut q);
             xfer.busy_free.set(XFER_FREE);
@@ -2235,7 +2237,7 @@ mod tests {
             printf_count("usbd_do_request: 17 bytes of data for a request of 18"),
             before + 1
         );
-        assert!(take_log().is_empty());
+        assert_eq!(take_log(), Vec::<Event>::new());
     }
 
     #[test]
@@ -2284,7 +2286,7 @@ mod tests {
         }
         assert_eq!(printf_count("usb_transfer_complete: xfer="), before + 1);
         assert_eq!(x.status.get(), USBD_TIMEOUT);
-        assert!(take_log().is_empty());
+        assert_eq!(take_log(), Vec::<Event>::new());
         usbd_set_polling(&a.dev, false);
         usbd_free_xfer(x);
     }

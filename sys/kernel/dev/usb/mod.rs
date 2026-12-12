@@ -26,6 +26,7 @@
 //! drivers' standard and class requests), `usb_mem` (the DMA memory of transfers), and the
 //! parts of `usb_subr` and `usb` they need.
 
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;
 pub mod usb_mem;
 pub mod usb_quirks;

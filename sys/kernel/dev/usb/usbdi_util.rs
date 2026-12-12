@@ -141,7 +141,7 @@ fn request(rtype: u8, req: u8, value: u16, index: u16, len: u16) -> UsbDeviceReq
 
 /// `usbd_do_request(dev, req, out)` for a structure: its bytes on the stack, the answer read
 /// into them, the structure written back whole.
-fn request_into<T: AbiPod>(dev: &DeviceRef, req: &UsbDeviceRequest, out: &mut T) -> UsbdStatus {
+fn request_into<T: AbiPod>(dev: &DeviceRef, req: UsbDeviceRequest, out: &mut T) -> UsbdStatus {
     let n = size_of::<T>();
     if n > TYPED_MAX {
         kpanic(format_args!("usbdi_util: a typed request of {n} bytes"));
@@ -151,7 +151,7 @@ fn request_into<T: AbiPod>(dev: &DeviceRef, req: &UsbDeviceRequest, out: &mut T)
     if !hal::mem::pod::put(buf, 0, out) {
         kpanic(format_args!("usbdi_util: a typed request's buffer"));
     }
-    let err = usbd_do_request(dev, req, buf);
+    let err = usbd_do_request(dev, &req, buf);
     if let Some(v) = hal::mem::pod::at::<T>(buf, 0) {
         *out = v;
     }
@@ -180,7 +180,7 @@ pub fn usbd_get_device_status(dev: &DeviceRef, st: &mut UsbStatus) -> UsbdStatus
         0,
         size_of::<UsbStatus>() as u16,
     );
-    request_into(dev, &req, st)
+    request_into(dev, req, st)
 }
 
 /// `usbd_get_hub_descriptor`: the hub descriptor for a hub of `nports` ports.
@@ -192,7 +192,7 @@ pub fn usbd_get_hub_descriptor(
     let len = (USB_HUB_DESCRIPTOR_SIZE + (usize::from(nports) + 1) / 8) as u16;
     let mut req = request(UT_READ_CLASS_DEVICE, UR_GET_DESCRIPTOR, 0, 0, len);
     usetw2(&mut req.wValue, UDESC_HUB, 0);
-    request_into(dev, &req, hd)
+    request_into(dev, req, hd)
 }
 
 /// `usbd_get_hub_ss_descriptor`: the super speed hub descriptor for `nports` ports.
@@ -204,7 +204,7 @@ pub fn usbd_get_hub_ss_descriptor(
     let len = (USB_HUB_SS_DESCRIPTOR_SIZE + (usize::from(nports) + 1) / 8) as u16;
     let mut req = request(UT_READ_CLASS_DEVICE, UR_GET_DESCRIPTOR, 0, 0, len);
     usetw2(&mut req.wValue, UDESC_SS_HUB, 0);
-    request_into(dev, &req, hd)
+    request_into(dev, req, hd)
 }
 
 /// `usbd_get_port_status`.
@@ -216,7 +216,7 @@ pub fn usbd_get_port_status(dev: &DeviceRef, port: i32, ps: &mut UsbPortStatus) 
         port as u16,
         size_of::<UsbPortStatus>() as u16,
     );
-    request_into(dev, &req, ps)
+    request_into(dev, req, ps)
 }
 
 /// `usbd_set_hub_depth`.
@@ -361,7 +361,7 @@ mod tests {
     use crate::dev::usb::usbdivar::{M_USB, UsbdConfig};
 
     /// A request's five fields.
-    fn fields(r: &UsbDeviceRequest) -> (u8, u8, u16, u16, u16) {
+    fn fields(r: UsbDeviceRequest) -> (u8, u8, u16, u16, u16) {
         (
             r.bmRequestType,
             r.bRequest,
@@ -449,7 +449,7 @@ mod tests {
             usbd_get_hub_ss_descriptor(d, &mut ss, 15),
             USBD_NORMAL_COMPLETION
         );
-        let sent: Vec<_> = hc.take_requests().iter().map(fields).collect();
+        let sent: Vec<_> = hc.take_requests().into_iter().map(fields).collect();
         assert_eq!(sent, want);
         // The answers landed in the structures.
         assert_eq!(st.wStatus, [0xa5, 0xa6]);
