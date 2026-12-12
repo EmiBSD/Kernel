@@ -412,6 +412,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use hal::dev::dma::DmaSync;
 use hal::mem::malloc::{M_NOWAIT as KM_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
+use hal::sync::klock::kernel_assert_locked;
 use kernel::dev::usb::usb as kusb;
 use kernel::dev::usb::usb_mem as kmem;
 use kernel::dev::usb::usb_subr as ksubr;
@@ -774,13 +775,33 @@ impl<T> Clone for Legacy<T> {
 
 impl<T> Copy for Legacy<T> {}
 
-// SAFETY: a `Legacy` names a record of this file. The `Cell`s it reaches are touched under
-// the kernel lock, by the class drivers as LZ's core touched them and by the kernel's
-// completion (`usbd_xfer_done`), which runs under it too (every USB entry does, as the C's);
-// moving the name to another CPU moves no access.
-unsafe impl<T> Send for Legacy<T> {}
-// SAFETY: as for `Send`: shared, the name hands out only `&T` to code that keeps LZ's rules.
-unsafe impl<T> Sync for Legacy<T> {}
+/// The records whose name the kernel keeps in a slot that must be `Send + Sync` (an
+/// `AnyArc`): a transfer's shadow, the argument of its kernel transfer ([`XferLink`]), and a
+/// device's, in the kernel device's `legacy` slot ([`DeviceShadow`]). No other `Legacy`
+/// leaves the class drivers' own records.
+trait SharedRecord {}
+
+impl SharedRecord for UsbdXfer {}
+
+impl SharedRecord for UsbdDevice {}
+
+// SAFETY: a `Legacy<UsbdXfer>` or `Legacy<UsbdDevice>` names a record of this file. The
+// `Cell`s it reaches are touched by the class drivers as LZ's core touched them and by the
+// kernel's completion (`usbd_xfer_done`), under the kernel lock (both entries assert it), with
+// one exception that is the C's and LZ's: while a bus is polled (`use_polling`, the console
+// polled by ddb or `cnpollc`), `usb_schedsoftintr` runs the soft interrupt at once (usb.c's
+// `usb_schedsoftintr`, the kernel's `usb.rs`), from xhci's interrupt handler, which is
+// `IPL_USB | IPL_MPSAFE` and takes no kernel lock, so the trampoline and the class driver's
+// callback run on these `Cell`s without it. The C makes the same accesses without a lock
+// there and adds nothing: it relies on polling being entered only for the console (ddb,
+// which stops the other CPUs, or `cnpollc` around a console read), and a transfer of the same
+// bus completing through the soft interrupt on another CPU at that moment races as in the C
+// (and in LZ); this edge neither adds nor removes that race. Moving the name to another CPU
+// moves no access.
+unsafe impl<T: SharedRecord> Send for Legacy<T> {}
+// SAFETY: as for `Send`: shared, the name hands out only `&T` to code that keeps LZ's rules,
+// and only for the two records above.
+unsafe impl<T: SharedRecord> Sync for Legacy<T> {}
 
 impl<T> Legacy<T> {
     /// The record named, for the rest of its life.
@@ -1149,6 +1170,7 @@ pub unsafe fn usbd_close_pipe(pipe: NonNull<UsbdPipe>) -> UsbdStatus {
 /// `usbd_transfer`: the outgoing bytes copied into the kernel's buffer, and the kernel's
 /// transfer submitted (a synchronous one waited for).
 pub fn usbd_transfer(xfer: &'static UsbdXfer) -> UsbdStatus {
+    assert_locked_unless_polled(&xfer.kx);
     if xfer.nomem.get() {
         return USBD_NOMEM;
     }
@@ -1169,6 +1191,15 @@ pub fn usbd_transfer(xfer: &'static UsbdXfer) -> UsbdStatus {
     kdi::usbd_transfer(&xfer.kx)
 }
 
+/// `KERNEL_ASSERT_LOCKED()` on an entry that touches a shadow transfer's `Cell`s, unless the
+/// transfer's bus is polled, when the C runs the completion from the controller's interrupt
+/// without the kernel lock (`Legacy`'s `Send`).
+fn assert_locked_unless_polled(kx: &XferRef) {
+    if kx.device().bus().use_polling.get() == 0 {
+        kernel_assert_locked();
+    }
+}
+
 /// The kernel transfer's callback for a shadow (`usb_transfer_complete`'s copy and call):
 /// the bytes that came in copied back, the frame lengths too, and the driver's callback
 /// called with the shadow.
@@ -1176,6 +1207,7 @@ fn usbd_xfer_done(kx: &XferRef, priv_: Option<&AnyArc>, status: UsbdStatus) {
     let Some(link) = priv_.and_then(|a| a.downcast_ref::<XferLink>()) else {
         return;
     };
+    assert_locked_unless_polled(kx);
     let xfer = link.0.get();
     let actlen = kx.actlen.get();
     xfer.actlen.set(actlen);
@@ -1551,7 +1583,11 @@ pub fn usbd_do_request_flags(
 /// `usbd_request_async_cb`: the transfer of a request with no callback freed.
 pub fn usbd_request_async_cb(xfer: &'static UsbdXfer, _priv: *mut c_void, _status: UsbdStatus) {
     // SAFETY: the transfer of `usbd_request_async` belongs to this callback, its last user
-    // (the completion does not touch the shadow after the callback).
+    // (the trampoline `usbd_xfer_done` does not touch the shadow after the callback). The
+    // record may go back to `malloc(9)` here (`usbd_free_xfer`, or `usbd_request_async` when
+    // it is still inside its call) while `xfer`, a `&'static` argument that LZ's callback type
+    // (`UsbdCallback`) makes it, is still in scope: nothing reads through it after this call,
+    // which is this function's last statement.
     unsafe { usbd_free_xfer(NonNull::from(xfer)) };
 }
 
@@ -1589,7 +1625,10 @@ pub fn usbd_request_async(
     // CPU either ran before it (and left the shadow) or runs after it (and frees it).
     if xfer.async_.swap(ASYNC_NONE, Ordering::Relaxed) == ASYNC_FREED {
         // SAFETY: the callback gave the transfer back (the kernel's part is free) and left
-        // the shadow to this function, its last user.
+        // the shadow to this function, its last user. The record goes back to `malloc(9)`
+        // while `xfer`, this function's `&'static` argument (LZ's signature), is still in
+        // scope: nothing reads through it after this line (the return value is `err`, a
+        // copy taken before).
         unsafe { record_free(NonNull::from(xfer)) };
         return if err == USBD_IN_PROGRESS {
             USBD_NORMAL_COMPLETION
@@ -1599,7 +1638,8 @@ pub fn usbd_request_async(
     }
     if err != USBD_IN_PROGRESS {
         // SAFETY: the transfer did not start and its callback did not free it, so it is ours
-        // alone.
+        // alone. As above, `xfer` stays in scope after its record is freed and is not read
+        // again (`err` is a copy).
         unsafe { usbd_free_xfer(NonNull::from(xfer)) };
         return err;
     }
@@ -1924,7 +1964,7 @@ pub fn usb_syncmem(p: &UsbDma, offset: usize, len: usize, ops: i32) {
 pub(crate) mod testusb {
     use alloc::boxed::Box;
     use alloc::vec::Vec;
-    use core::sync::atomic::AtomicUsize;
+    use core::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::{Mutex, PoisonError};
 
     use hal::mem::pool::TypedPool;
@@ -1944,6 +1984,11 @@ pub(crate) mod testusb {
         pub(crate) out: Mutex<Vec<u8>>,
         /// `freex` calls.
         pub(crate) frees: AtomicUsize,
+        /// The bytes a read returns (cut to its length); a counting pattern from 0xa0 when
+        /// `None`.
+        pub(crate) reply: Mutex<Option<Vec<u8>>>,
+        /// Leave the transfers started, for an abort to complete (an interrupt pipe's).
+        pub(crate) hold: AtomicBool,
     }
 
     /// The bus methods.
@@ -1977,9 +2022,17 @@ pub(crate) mod testusb {
 
     impl UsbPipe for Pipe {
         fn start(&self, _p: &PipeRef, x: &XferRef) -> UsbdStatus {
-            let n = x.length.get();
+            if self.0.hold.load(Ordering::Relaxed) {
+                return USBD_IN_PROGRESS;
+            }
+            let mut n = x.length.get();
             if usbd_xfer_isread(x) {
-                let bytes: Vec<u8> = (0..n).map(|i| 0xa0u8.wrapping_add(i as u8)).collect();
+                let bytes: Vec<u8> =
+                    match &*self.0.reply.lock().unwrap_or_else(PoisonError::into_inner) {
+                        Some(r) => r[..r.len().min(n as usize)].to_vec(),
+                        None => (0..n).map(|i| 0xa0u8.wrapping_add(i as u8)).collect(),
+                    };
+                n = bytes.len() as u32;
                 assert!(kdi::usbd_xfer_copy_in(x, 0, &bytes).is_ok());
             } else {
                 let mut b = alloc::vec![0u8; n as usize];
@@ -1990,6 +2043,13 @@ pub(crate) mod testusb {
                     .unwrap_or_else(PoisonError::into_inner)
                     .extend_from_slice(&b);
             }
+            // An isochronous transfer's frames each come back one byte short, so the
+            // copy-back to the driver's lengths shows.
+            if let Some(fr) = x.owned.lock().frlengths.as_mut() {
+                for l in fr.iter_mut() {
+                    *l = l.saturating_sub(1);
+                }
+            }
             x.actlen.set(n);
             x.status.set(USBD_NORMAL_COMPLETION);
             let _s = kdi::splusb();
@@ -1997,7 +2057,12 @@ pub(crate) mod testusb {
             USBD_NORMAL_COMPLETION
         }
 
-        fn abort(&self, _p: &PipeRef, _x: &XferRef) {}
+        fn abort(&self, _p: &PipeRef, x: &XferRef) {
+            x.status.set(USBD_CANCELLED);
+            x.actlen.set(0);
+            let _s = kdi::splusb();
+            kdi::usb_transfer_complete(x);
+        }
 
         fn close(&self, _p: &PipeRef) {}
 
@@ -2011,6 +2076,8 @@ pub(crate) mod testusb {
             pool: TypedPool::new(),
             out: Mutex::new(Vec::new()),
             frees: AtomicUsize::new(0),
+            reply: Mutex::new(None),
+            hold: AtomicBool::new(false),
         }));
         assert!(hc.pool.init_recorded(IPL_USB, 0, "xferpl").is_ok());
         let tag: &'static dyn DmaTag = Box::leak(Box::new(FakeDmaTag::make()));
@@ -2051,9 +2118,12 @@ mod tests {
     // `usbd_request_async`'s single free) and of an attach argument over a kernel device.
 
     use core::sync::atomic::AtomicUsize;
+    use std::boxed::Box;
+    use std::sync::Mutex;
+    use std::vec::Vec;
     use std::{assert, assert_eq};
 
-    use super::testusb::device;
+    use super::testusb::{Hc, device};
     use super::*;
     use crate::dev::usb::usb::{
         UDESC_CONFIG, UE_BULK, UE_INTERRUPT, UR_GET_DESCRIPTOR, UT_READ_DEVICE,
@@ -2264,6 +2334,240 @@ mod tests {
             usbd_request_async(x, &request(UT_READ_DEVICE, 2), ptr::null_mut(), None),
             USBD_NORMAL_COMPLETION
         );
+        assert_eq!(hc.frees.load(Ordering::Relaxed), 1);
+    }
+
+    /// The statuses `note` saw.
+    static STATUSES: Mutex<Vec<UsbdStatus>> = Mutex::new(Vec::new());
+
+    fn note(xfer: &'static UsbdXfer, priv_: *mut c_void, status: UsbdStatus) {
+        assert_eq!(priv_.addr(), 9);
+        assert_eq!(xfer.actlen.get(), xfer.kernel().actlen.get());
+        STATUSES.lock().unwrap().push(status);
+    }
+
+    /// The kernel's device configured with `CDESC` (drawing no power: the test bus has no
+    /// budget), the controller answering its descriptor requests.
+    fn configure(hc: &Hc, kdev: &DeviceRef) {
+        let mut cd = CDESC;
+        cd[8] = 0;
+        *hc.reply.lock().unwrap() = Some(cd.to_vec());
+        assert_eq!(
+            ksubr::usbd_set_config_index(kdev, 0, false),
+            USBD_NORMAL_COMPLETION
+        );
+        *hc.reply.lock().unwrap() = None;
+    }
+
+    /// `usb_free_device` empties the kernel device's `legacy` slot: the shadow goes with its
+    /// default pipe's and its whole chain of configurations' shadows, and so do their counts
+    /// of the kernel's pipe and configurations (each record freed once: a second free of a
+    /// record would drop a count twice).
+    #[test]
+    fn freeing_the_device_frees_its_shadows() {
+        let _g = setup_real_memory();
+        let (hc, kdev, d) = device();
+        configure(hc, &kdev);
+        assert_eq!(d.ifaces().len(), 1);
+        let first = kdev.cfg().unwrap();
+        configure(hc, &kdev);
+        // A new configuration's shadow, the first kept behind it.
+        assert_eq!(d.ifaces().len(), 1);
+        let second = kdev.cfg().unwrap();
+        assert!(!MArc::ptr_eq(&first, &second));
+        let p0 = kdev.default_pipe().unwrap();
+        let counts = (MArc::count(&first), MArc::count(&second), MArc::count(&p0));
+
+        ksubr::usb_free_device(&kdev);
+        assert!(kdev.legacy.read().is_none());
+        // The first configuration's shadow; the second's and the kernel's; the default
+        // pipe's shadow and the kernel's.
+        assert_eq!(
+            (MArc::count(&first), MArc::count(&second), MArc::count(&p0)),
+            (counts.0 - 1, counts.1 - 2, counts.2 - 2)
+        );
+        assert_eq!(MArc::count(&first), 1);
+        assert_eq!(MArc::count(&second), 1);
+    }
+
+    /// `usbd_open_pipe_intr` queues the repeating transfer on an exclusive pipe;
+    /// `usbd_close_pipe` aborts it (the callback sees `USBD_CANCELLED`), gives the kernel's
+    /// transfer back and frees the endpoint.
+    #[test]
+    fn an_interrupt_pipe_closes_with_its_transfer_aborted_and_freed() {
+        let _g = setup_real_memory();
+        let (hc, kdev, d) = device();
+        configure(hc, &kdev);
+        let iface = &d.ifaces()[0];
+        STATUSES.lock().unwrap().clear();
+        hc.hold.store(true, Ordering::Relaxed);
+        let buf: &'static mut [u8; 8] = Box::leak(Box::new([0; 8]));
+        // SAFETY: `buf` is leaked: valid for good, used by the pipe alone.
+        let pipe = unsafe {
+            usbd_open_pipe_intr(
+                iface,
+                0x83,
+                0,
+                ptr::without_provenance_mut(9),
+                buf.as_mut_ptr(),
+                8,
+                note,
+                USBD_DEFAULT_INTERVAL,
+            )
+        }
+        .unwrap();
+        assert!(pipe.intrxfer.get().is_some());
+        assert_eq!(
+            usbd_open_pipe(iface, 0x83, USBD_EXCLUSIVE_USE).err(),
+            Some(USBD_IN_USE)
+        );
+        assert!(STATUSES.lock().unwrap().is_empty());
+
+        let frees = hc.frees.load(Ordering::Relaxed);
+        // SAFETY: opened above, not used after.
+        assert_eq!(
+            unsafe { usbd_close_pipe(NonNull::from(pipe)) },
+            USBD_NORMAL_COMPLETION
+        );
+        assert_eq!(*STATUSES.lock().unwrap(), [USBD_CANCELLED]);
+        assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 1);
+        let again = usbd_open_pipe(iface, 0x83, USBD_EXCLUSIVE_USE).unwrap();
+        // SAFETY: opened just above, not used after.
+        assert_eq!(
+            unsafe { usbd_close_pipe(NonNull::from(again)) },
+            USBD_NORMAL_COMPLETION
+        );
+    }
+
+    /// An interrupt pipe whose transfer cannot start (the device is going away): the error
+    /// back, no callback, the transfer freed once and the pipe closed.
+    #[test]
+    fn an_interrupt_pipe_that_cannot_start_is_undone() {
+        let _g = setup_real_memory();
+        let (hc, kdev, d) = device();
+        configure(hc, &kdev);
+        let iface = &d.ifaces()[0];
+        STATUSES.lock().unwrap().clear();
+        usbd_deactivate(&kdev);
+        let frees = hc.frees.load(Ordering::Relaxed);
+        let buf: &'static mut [u8; 8] = Box::leak(Box::new([0; 8]));
+        // SAFETY: as above.
+        let r = unsafe {
+            usbd_open_pipe_intr(
+                iface,
+                0x83,
+                0,
+                ptr::without_provenance_mut(9),
+                buf.as_mut_ptr(),
+                8,
+                note,
+                USBD_DEFAULT_INTERVAL,
+            )
+        };
+        assert_eq!(r.err(), Some(USBD_IOERROR));
+        assert!(STATUSES.lock().unwrap().is_empty());
+        assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 1);
+
+        // The endpoint was given back.
+        kdev.dying.set(0);
+        let again = usbd_open_pipe(iface, 0x83, USBD_EXCLUSIVE_USE).unwrap();
+        // SAFETY: opened just above, not used after.
+        assert_eq!(
+            unsafe { usbd_close_pipe(NonNull::from(again)) },
+            USBD_NORMAL_COMPLETION
+        );
+    }
+
+    /// An isochronous transfer: the driver's frame lengths carried to the kernel's array and
+    /// the controller's back at the completion, the whole buffer copied back (the frames lie
+    /// at fixed offsets), and a set up of the same frame count reusing the kernel's array.
+    #[test]
+    fn an_isochronous_transfer_gives_its_frame_lengths_back() {
+        let _g = setup_real_memory();
+        let (hc, kdev, d) = device();
+        configure(hc, &kdev);
+        let iface = &d.ifaces()[0];
+        let pipe = usbd_open_pipe(iface, 0x81, 0).unwrap();
+        let x = usbd_alloc_xfer(d).unwrap();
+        assert!(usbd_alloc_buffer(x, 8).is_some());
+        STATUSES.lock().unwrap().clear();
+        let fr: &'static mut [u16; 2] = Box::leak(Box::new([4, 4]));
+        // SAFETY: `fr` is leaked (two entries, valid for good); the bounce buffer holds the
+        // data.
+        unsafe {
+            usbd_setup_isoc_xfer(
+                x,
+                pipe,
+                ptr::without_provenance_mut(9),
+                fr.as_mut_ptr(),
+                2,
+                USBD_NO_COPY,
+                Some(note),
+            )
+        };
+        assert_eq!(x.length.get(), 8);
+        let karr = x
+            .kernel()
+            .owned
+            .lock()
+            .frlengths
+            .as_ref()
+            .map(|a| a.as_ptr());
+        assert_eq!(usbd_transfer(x), USBD_NORMAL_COMPLETION);
+        assert_eq!(*STATUSES.lock().unwrap(), [USBD_NORMAL_COMPLETION]);
+        assert_eq!(*fr, [3, 3]);
+        // SAFETY: the bounce buffer holds 8 bytes.
+        assert_eq!(
+            unsafe { slice::from_raw_parts(kernaddr(&x.dmabuf, 0), 8) },
+            [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7]
+        );
+
+        // SAFETY: as above.
+        unsafe {
+            usbd_setup_isoc_xfer(
+                x,
+                pipe,
+                ptr::without_provenance_mut(9),
+                fr.as_mut_ptr(),
+                2,
+                USBD_NO_COPY,
+                Some(note),
+            )
+        };
+        assert_eq!(x.length.get(), 6);
+        let og = x.kernel().owned.lock();
+        assert_eq!(og.frlengths.as_ref().map(|a| a.as_ptr()), karr);
+        assert_eq!(og.frlengths.as_deref(), Some(&[3u16, 3][..]));
+        drop(og);
+
+        let frees = hc.frees.load(Ordering::Relaxed);
+        // SAFETY: done and not used after.
+        unsafe {
+            usbd_free_xfer(NonNull::from(x));
+            let _ = usbd_close_pipe(NonNull::from(pipe));
+        }
+        assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 1);
+    }
+
+    /// An asynchronous request the kernel refuses before it starts (a dying device): its
+    /// error back, its callback never called, its transfer freed once, here.
+    #[test]
+    fn an_async_request_refused_before_it_starts_is_freed_once() {
+        let _g = setup_real_memory();
+        let (hc, kdev, dev) = device();
+        let x = usbd_alloc_xfer(dev).unwrap();
+        usbd_deactivate(&kdev);
+        SEEN.store(0, Ordering::Relaxed);
+        assert_eq!(
+            usbd_request_async(
+                x,
+                &request(UT_READ_DEVICE, 2),
+                ptr::without_provenance_mut(5),
+                Some(seen)
+            ),
+            USBD_IOERROR
+        );
+        assert_eq!(SEEN.load(Ordering::Relaxed), 0);
         assert_eq!(hc.frees.load(Ordering::Relaxed), 1);
     }
 
