@@ -368,10 +368,17 @@ pub struct UsbdBus {
     pub dma64: bool,
     /// `usbrev`: `USBREV_*`.
     pub usbrev: i32,
-    /// `bpfif`: the word bpf(4) names the tap by while it has listeners.
-    pub bpf: BpfTap,
+    /// `bpf`: the word bpf(4) names the tap by while it has listeners, made for ever by the
+    /// bus's first usb(4) attach (`bpfsattach` keeps it as a `&'static`).
+    pub bpf: OnceStatic<&'static BpfTap>,
     /// The unit of the usb(4) attached to the bus (`usb_tap`'s `uph_bus`).
     pub usbctl_unit: AtomicCell<i32>,
+    /// `usbctl`: the usb(4) attached to the bus (`usb_attach`), cleared by `usb_detach`,
+    /// which breaks the cycle through its softc.
+    pub usbctl: ReadMostly<Option<DevRef>>,
+    /// `bdev.dv_xname`: the host controller's name, for the core's messages (`usb_attach`
+    /// copies it from its parent, the controller).
+    pub bdev_name: AtomicBytes<16>,
     /// `root_hub`, `devices`, `flags`.
     pub st: Mutexed<BusState>,
     /// `use_polling`.
@@ -384,8 +391,8 @@ pub struct UsbdBus {
     pub intr_context: AtomicCell<i32>,
     /// `no_intrs`.
     pub no_intrs: AtomicCell<u32>,
-    /// `soft`: the soft interrupt's handle (`usb_attach`).
-    pub soft: OnceStatic<SoftHandle>,
+    /// `soft`: the soft interrupt's handle (`usb_attach`), emptied by `usb_detach`.
+    pub soft: ReadMostly<Option<SoftHandle>>,
 }
 
 impl UsbdBus {
@@ -405,8 +412,10 @@ impl UsbdBus {
                 dmatag,
                 dma64,
                 usbrev,
-                bpf: BpfTap::new(),
+                bpf: OnceStatic::new(),
                 usbctl_unit: AtomicCell::new(),
+                usbctl: ReadMostly::new(None),
+                bdev_name: AtomicBytes::new(),
                 st: Mutexed::new(
                     IPL_SOFTUSB,
                     BusState {
@@ -420,7 +429,7 @@ impl UsbdBus {
                 stats: [const { AtomicCell::new() }; 4],
                 intr_context: AtomicCell::new(),
                 no_intrs: AtomicCell::new(),
-                soft: OnceStatic::new(),
+                soft: ReadMostly::new(None),
             },
         )
     }
@@ -467,7 +476,7 @@ pub struct DeviceStrings {
 }
 
 /// `USBD_NOLANG`.
-pub const USBD_NOLANG: i16 = -1;
+pub const USBD_NOLANG: i32 = -1;
 
 /// `struct usbd_device`: a device on a bus.
 pub struct UsbdDevice {
@@ -491,8 +500,9 @@ pub struct UsbdDevice {
     pub self_powered: AtomicCell<u8>,
     /// `power`: mA the device uses.
     pub power: AtomicCell<u16>,
-    /// `langid`: language for strings (`USBD_NOLANG`).
-    pub langid: AtomicCell<i16>,
+    /// `langid`: language for strings (`USBD_NOLANG`); an `int`, as in C, so no language
+    /// id a device reports is taken for `USBD_NOLANG`.
+    pub langid: AtomicCell<i32>,
     /// `powersrc`: upstream hub port, or none.
     pub powersrc: ReadMostly<Option<PortRef>>,
     /// `myhub`: upstream hub.

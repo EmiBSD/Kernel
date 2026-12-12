@@ -156,6 +156,7 @@ use sysdefs::dev::usb::usb::{
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
+use crate::dev::device::Bus;
 use crate::dev::usb::usb::usb_tap;
 use crate::dev::usb::usb_mem::{usb_allocmem, usb_freemem};
 use crate::dev::usb::usb_quirks::UsbdQuirks;
@@ -447,6 +448,16 @@ impl UsbAttachArg {
     pub fn ifaces(&self) -> &[IfaceRef] {
         self.config.as_ref().map_or(&[], |c| c.ifaces())
     }
+}
+
+/// config(8)'s `usb` interface attribute (`attach uhub at usb`, and every driver `at uhub`):
+/// the devices and interfaces a hub found, offered by usb(4) for the root hub and by
+/// uhub(4) for its ports ([`UsbAttachArg`]).
+pub struct Usb;
+
+impl Bus for Usb {
+    type Args = UsbAttachArg;
+    const MISS: &'static str = "usb_attach_arg expected";
 }
 
 /* Match codes. */
@@ -1593,6 +1604,12 @@ pub(crate) mod fake_hc {
     /// `ret:`).
     pub const ROOT: u8 = 4;
 
+    /// A model of the devices behind the controller: the answer to a control request sent to
+    /// the device of an address (usb_subr's `fake_dev`), the data a read returns or the
+    /// status of a failure.
+    pub type Answer =
+        Box<dyn Fn(u8, &UsbDeviceRequest) -> Result<Vec<u8>, UsbdStatus> + Send + Sync>;
+
     /// What happened, in order (the transfer named by its address).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event {
@@ -1661,6 +1678,8 @@ pub(crate) mod fake_hc {
         inflight: Mutex<Vec<XferRef>>,
         /// The requests of the control transfers started, oldest first.
         requests: Mutex<Vec<UsbDeviceRequest>>,
+        /// The device model that answers control requests at once, whatever the mode.
+        answer: Mutex<Option<Answer>>,
     }
 
     impl FakeHc {
@@ -1674,7 +1693,48 @@ pub(crate) mod fake_hc {
                 frees: AtomicUsize::new(0),
                 inflight: Mutex::new(Vec::new()),
                 requests: Mutex::new(Vec::new()),
+                answer: Mutex::new(None),
             }))
+        }
+
+        /// Control requests answered by `a` from now on.
+        pub fn set_answer(&self, a: Answer) {
+            *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(a);
+        }
+
+        /// `x`, a control transfer, answered by the model when there is one: its read data
+        /// (cut to its length) or its failure, and `true`; `false` without a model.
+        fn answered(&self, x: &XferRef) -> bool {
+            let r = {
+                let a = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(f) = a.as_ref() else {
+                    return false;
+                };
+                f(x.device().address.get(), &x.request())
+            };
+            match r {
+                Ok(data) => {
+                    let n = if usbd_xfer_isread(x) {
+                        let n = data.len().min(x.length.get() as usize);
+                        let mut og = x.owned.lock();
+                        if let Some(b) = og.dmabuf.as_mut() {
+                            b.copy_in(0, &data[..n.min(b.len())]);
+                        }
+                        n as u32
+                    } else {
+                        x.length.get()
+                    };
+                    x.actlen.set(n);
+                    x.status.set(USBD_NORMAL_COMPLETION);
+                }
+                Err(st) => {
+                    x.actlen.set(0);
+                    x.status.set(st);
+                }
+            }
+            let _s = splusb();
+            usb_transfer_complete(x);
+            true
         }
 
         /// The transfers in flight.
@@ -1800,6 +1860,9 @@ pub(crate) mod fake_hc {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(x.request());
+                if self.0.answered(x) {
+                    return USBD_IN_PROGRESS;
+                }
             }
             match self.0.mode.load(Ordering::Relaxed) {
                 COMPLETE => {

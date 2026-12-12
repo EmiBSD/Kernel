@@ -5396,7 +5396,7 @@ crate = "kernel"
 lz = ["sys/dev/usb/usb_subr.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1 wrote the part usbdi needs (usb_delay_ms, the descriptor search and parse, usbd_fill_iface_data, usbd_setup_pipe, usbd_set_address; rows 110, 112, 113); 10a.c2 writes the rest; bsd's copy serves the class drivers meanwhile; 0 unsafe"
+notes = "N7.10a.c1 wrote the part usbdi needs (usb_delay_ms, the descriptor search and parse, usbd_fill_iface_data, usbd_setup_pipe, usbd_set_address; rows 110, 112, 113); N7.10a.c2 the rest of usb_subr.c (strings and devinfo, the port reset, the configuration, usbd_new_device, usbd_probe_and_attach, USB_DEVICEINFO's fill, usb_free_device, usbd_detach; rows 117-121) and fake_dev, the tests' device model; bsd's copy serves the class drivers until the flip; 0 unsafe"
 
 [[module]]
 rust = "sys/kernel/dev/usb/xhcireg.rs"
@@ -5418,7 +5418,7 @@ crate = "kernel"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); 10a.c2 writes the rest of usb.c; bsd's copy serves meanwhile; 0 unsafe"
+notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 122-124), the task queues and threads (the running task by address), the soft interrupt, open and close; usbioctl follows; bsd's copy serves the controllers until the flip; 0 unsafe"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"
