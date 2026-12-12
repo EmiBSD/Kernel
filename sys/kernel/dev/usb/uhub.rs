@@ -384,10 +384,10 @@ pub fn uhub_attach(me: &DevRef, sc: &UhubSoftc, uaa: &UsbAttachArg) {
         return;
     }
 
-    let statuslen = (u32::from(nports) + 1 + 7) / 8;
+    let statuslen = (u32::from(nports) + 1).div_ceil(8);
     sc.statuslen.set(statuslen);
 
-    let pipe = match usbd_open_pipe_intr(
+    let Ok(pipe) = usbd_open_pipe_intr(
         &iface,
         ed.bEndpointAddress,
         USBD_SHORT_XFER_OK,
@@ -395,13 +395,10 @@ pub fn uhub_attach(me: &DevRef, sc: &UhubSoftc, uaa: &UsbAttachArg) {
         statuslen,
         uhub_intr,
         UHUB_INTR_INTERVAL,
-    ) {
-        Ok(p) => p,
-        Err(_) => {
-            printf(format_args!("{xname}: cannot open interrupt pipe\n"));
-            uhub_attach_bad(&dev, sc);
-            return;
-        }
+    ) else {
+        printf(format_args!("{xname}: cannot open interrupt pipe\n"));
+        uhub_attach_bad(&dev, sc);
+        return;
     };
     drop(sc.ipipe.replace(Some(pipe)));
 

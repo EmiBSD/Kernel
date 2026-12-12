@@ -409,7 +409,8 @@ impl Driver for UsbDriver {
         usb_attach(parent, dev, sc, bus);
     }
     fn detach(dev: &DevRef, sc: &UsbSoftc, flags: i32) -> Result<(), Errno> {
-        usb_detach(dev, sc, flags)
+        usb_detach(dev, sc, flags);
+        Ok(())
     }
     fn activate(dev: &DevRef, sc: &UsbSoftc, act: i32) -> Option<Result<(), Errno>> {
         Some(usb_activate(dev, sc, act))
@@ -897,8 +898,8 @@ fn usb_request_check(ur: &UsbCtlRequest, flag: i32) -> Result<(usize, usize), Er
     }
 
     // Avoid requests that would damage the bus integrity.
-    if (rq.bmRequestType == UT_WRITE_DEVICE && rq.bRequest == UR_SET_ADDRESS)
-        || (rq.bmRequestType == UT_WRITE_DEVICE && rq.bRequest == UR_SET_CONFIG)
+    if (rq.bmRequestType == UT_WRITE_DEVICE
+        && (rq.bRequest == UR_SET_ADDRESS || rq.bRequest == UR_SET_CONFIG))
         || (rq.bmRequestType == UT_WRITE_INTERFACE && rq.bRequest == UR_SET_INTERFACE)
     {
         return Err(Errno::EINVAL);
@@ -1200,10 +1201,11 @@ fn usb_activate(dev: &DevRef, sc: &UsbSoftc, act: i32) -> Result<(), Errno> {
 }
 
 /// `usb_detach`: the root hub detached, the task threads stopped with the last bus, the soft
-/// interrupt and the bpf tap gone; the cycles through the softc broken.
-fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) -> Result<(), Errno> {
+/// interrupt and the bpf tap gone; the cycles through the softc broken. It cannot fail
+/// (the C's 0).
+fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
     let Some(bus) = sc.bus.get() else {
-        return Ok(());
+        return;
     };
 
     if bus.st.lock().root_hub.is_some() {
@@ -1236,7 +1238,6 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) -> Result<(), Errno> {
     usb_rem_wait_task(&sc.explore_task);
     sc.explore_task.clear();
     drop(bus.usbctl.replace(None));
-    Ok(())
 }
 
 /// `softintr_disestablish(sih)`: the handler dying, waited for on the CPU that runs it (the

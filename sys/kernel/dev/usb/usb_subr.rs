@@ -286,7 +286,7 @@ pub fn usbd_get_string_desc(
         dev,
         &req,
         &mut buf,
-        u16::from(USBD_SHORT_XFER_OK),
+        USBD_SHORT_XFER_OK,
         Some(&mut actlen),
         USBD_DEFAULT_TIMEOUT,
     );
@@ -304,7 +304,7 @@ pub fn usbd_get_string_desc(
         dev,
         &req,
         &mut buf,
-        u16::from(USBD_SHORT_XFER_OK),
+        USBD_SHORT_XFER_OK,
         Some(&mut actlen),
         USBD_DEFAULT_TIMEOUT,
     );
@@ -352,7 +352,7 @@ pub fn usbd_get_string(dev: &DeviceRef, si: i32, buf: &mut [u8]) -> bool {
         // Convert from Unicode, handle buggy strings.
         buf[s] = if c & 0xff00 == 0 {
             c as u8
-        } else if c & 0x00ff == 0 && swap {
+        } else if c.trailing_zeros() >= 8 && swap {
             (c >> 8) as u8
         } else {
             b'?'
@@ -1222,7 +1222,7 @@ pub fn usbd_new_device(
         if h.speed.get() == USB_SPEED_HIGH {
             break;
         }
-        hub = h.myhub.read().clone();
+        hub.clone_from(&h.myhub.read());
         adev = h;
     }
     if let Some(h) = hub {
@@ -1529,7 +1529,7 @@ pub fn usbd_get_routestring(dev: &UsbdDevice) -> Option<u32> {
             return None;
         }
         r = r << 4 | u32::from(port);
-        hub = h.myhub.read().clone();
+        hub.clone_from(&h.myhub.read());
     }
 
     // Add in the host root port, of which there may be 255.
