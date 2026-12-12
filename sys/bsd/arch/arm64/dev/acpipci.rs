@@ -37,43 +37,86 @@
 //! `arch/arm64/dev/acpipci.c`. The configuration space is the ECAM window the MCFG table
 //! names (`pci_mcfg_init`, called by `acpimcfg`; `pci_lookup_segment` finds it); the bridge's
 //! `_CRS` gives its bus range and the memory and I/O windows, with the offset (`_TRA`) at
-//! which the CPU sees them, so the PCI bus gets bus spaces of its own that translate; INTx
-//! comes from `_PRT` (or the bridge swizzle), MSI and MSI-X from the GIC's MSI frame (v2m)
-//! or ITS, the requester ID mapped through the IORT; the IORT also leads a function's DMA
-//! to an SMMU (`acpiiort`).
+//! which the CPU sees them, which the window's chipset translates; INTx comes from `_PRT`
+//! (or the bridge swizzle), MSI and MSI-X from the GIC's MSI frame (v2m) or ITS, the
+//! requester ID mapped through the IORT; the IORT also leads a function's DMA to an SMMU
+//! (`acpiiort`).
 //!
 //! Upstream: sys/arch/arm64/dev/acpipci.c @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/dev/acpipci.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The chipset of an MCFG window gets its interrupt members and its probe hook from
-//!   `pci_mcfg_init`, as functions that reach the host bridge through the window's
-//!   `am_sc` cell, which `acpipci_attach` sets (the C writes `pc_intr_v` and the members
+//! - The chipset of an MCFG window gets the host bridge through the window's `am_sc`
+//!   and `am_host`, which `acpipci_attach` sets (the C writes `pc_intr_v` and the members
 //!   into the chipset at attach time). Before that, and on `acpipci_dummy_chipset` (whose
-//!   interrupt members the C leaves NULL), they find no bridge: no mapping, no handle.
-//! - The softc's bus spaces are `MaybeUninit` behind an `UnsafeCell` (the softc is zeroed
-//!   memory, which is no valid table of functions), written once by the attach before the
-//!   bus attaches, as `pciecam.rs` does.
-//! - The translations (`struct acpipci_trans`) and the MCFG windows are leaked boxes, never
-//!   freed, as the C's `malloc`s.
+//!   interrupt members the C leaves NULL and which `acpipci_attach` leaves alone here), they
+//!   find no bridge: no mapping, no handle, no translation.
+//! - The bridge's windows (`struct acpipci_trans`) are kept by the window's chipset
+//!   (`AcpipciHost`), in the C's list order (the last `_CRS` window first); a BAR is
+//!   translated by the chipset (`PciChipset::translate`, the C's `acpipci_bs_map` and
+//!   `acpipci_bs_mmap` overrides) and mapped on acpi0's memory space, which is the C's
+//!   `at_iot`. The MCFG windows are leaked boxes, never freed, as the C's `malloc`s.
+//! - The probe hook offers each function its legacy tags (`pci_legacy_offer`: acpi0's
+//!   memory space for `pa_iot` and `pa_memt`, and the SMMU's DMA tag or else the incoming
+//!   one, the bridge's function's behind a ppb(4) and acpi0's on the host's own bus), on
+//!   every path, where the C only writes `pa_dmat` when an SMMU maps the function.
 //! - `acpipci_intr_string` returns its text by value (the C's static buffer).
 //! - The IORT is read in bounds through `acpiiort.rs`'s helpers; a node or mapping past the
 //!   table ends the walk as "not found".
+//!
+//! ## Redesign
+//! N7.5d (the flip of PCI): an MCFG window is the kernel's `PciChipset`
+//! (`kernel::dev::pci::pcivar`), so the kernel's pci(4) attaches on the bridge.
+//! - LZ kept the C's `struct machine_pci_chipset`, a table of function pointers with two
+//!   `void *` cookies (`pc_conf_v`, the window, and `pc_intr_v`, the bridge), and found
+//!   them again with `mcfg_of` and `softc_of`. The table becomes the trait implemented on
+//!   the window itself (`impl PciChipset for AcpipciMcfg`): the free functions keep their
+//!   C names and take `&AcpipciMcfg`, and the bridge is the window's `am_sc`, set once by
+//!   the attach (an `AtomicPtr`, Release after `am_host`).
+//! - LZ's softc kept the bridge's bus spaces and the translation lists (`acpipci_trans`
+//!   linked by `acpipci_trans_push`) behind the overridden `bs_map` and `bs_mmap` of a
+//!   copied bus space tag. The windows are now two `Vec<AcpipciTrans>` of the window's
+//!   `AcpipciHost` (set once), the chipset translates a BAR (`PciChipset::translate`) and
+//!   `bsd`'s PCI edge maps the CPU address on acpi0's memory space: no copied tag.
+//! - The interrupt cookie `AcpipciIntrHandle` goes: an INTx is established on the CPU the
+//!   kernel names through `acpi_intr_establish_cpu`, an MSI through the controller's
+//!   `establish_msi` and the doorbell's map, and the kernel's `PciEstablished` owns both.
+//! - The probe hook offers each function its legacy tags (`pci_legacy_offer`), starting
+//!   from the incoming tag (`pci_legacy_dmat`) as the C's `pa->pa_dmat` does.
+//! - `acpipci_dummy_conf_write` is the window's early return when it has no mapping.
+//! - Left for N7.11b (`lineage.toml`, `unsafe_left`): the window list (`am_list`, and with
+//!   it `unsafe impl Sync`), `am_sc`'s and `sc_acpi`'s pointers, the softc's zero-bits
+//!   `Softc` impl and its name buffers, the attach's `aux` and softc casts, and the window's
+//!   `bus_space_map`; they go with the IORT registry and the ACPI device move.
 
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::ffi::c_void;
-use core::mem::MaybeUninit;
-use core::ptr::{self, NonNull};
-use core::sync::atomic::Ordering;
+use core::ptr;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
+use hal::mem::pool::AnyArc;
+use hal::sync::once::OnceStatic;
+use kernel::base::extent::{EX_FILLED, EX_WAITOK, Extent, ExtentHandle};
+use kernel::dev::arm64::intr::{self as core_intr, IcRef};
+use kernel::dev::arm64::pci_machdep::{
+    _pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix, pci_msi_enable, pci_msix_enable,
+};
+use kernel::dev::bus_dma::{DmaMap, MapReq};
+use kernel::dev::device::DevRef;
+use kernel::dev::intr::IntrHandler;
+use kernel::dev::pci::pci::{PCI_NDOMAINS, pci_requester_id};
+use kernel::dev::pci::pcivar::{
+    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciArgs, PciBusArgs, PciChipset,
+    PciEstablished, PciIntr, PciIntrKind, PciSpace, Pcitag,
+};
+use kernel::dev::pci::ppbreg::ppb_interrupt_swizzle;
 
-use crate::arch::arm64::arm64::intr::{NativeIntrHandle, native_intr_handle};
+use crate::arch::arm64::arm64::acpi_machdep::acpi_intr_establish_cpu;
 use crate::arch::arm64::dev::acpiiort::{
     acpiiort_smmu_map, acpiiort_smmu_reserve_region, acpiiort_table, iort_mapping, iort_read,
 };
-use crate::arch::arm64::include::bus::{BusDmamap, BusSpace};
-use crate::arch::arm64::include::cpu::CpuInfo;
-use crate::arch::arm64::include::intr::MachineIntrHandle;
 use crate::dev::acpi::acpi::{acpi_find_pci, acpi_getsta, acpi_matchhids};
 use crate::dev::acpi::acpidev::STA_PRESENT;
 use crate::dev::acpi::acpireg::{
@@ -91,41 +134,25 @@ use crate::dev::acpi::dsdt::{
     LR_TYPE_IO, LR_TYPE_MEMORY, LR_WORD, SR_IRQ, aml_crstype, aml_evalinteger, aml_evalname,
     aml_getname, aml_parse_resource, aml_searchrel, cstr,
 };
-use crate::dev::pci::pci::{PCI_NDOMAINS, pci_requester_id};
+use crate::dev::pci::pci_native::{PciIntrStr, PciLegacyTags, pci_legacy_dmat, pci_legacy_offer};
 use crate::dev::pci::pcidevs::{PCI_PRODUCT_QUALCOMM_SC8280XP_PCIE, PCI_VENDOR_QUALCOMM};
 use crate::dev::pci::pcireg::{PCI_ID_REG, PCIE_CONFIG_SPACE_SIZE, pci_product, pci_vendor};
-use crate::dev::pci::pcivar::{
-    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciAttachArgs, PcibusAttachArgs, Pcireg,
-};
-use crate::dev::pci::ppbreg::ppb_interrupt_swizzle;
+use crate::dev::pci::pcivar::Pcireg;
 use crate::kassert;
-use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::kern_sched::cpu_number_of;
-use crate::kern::subr_autoconf::config_found;
-use crate::kern::subr_extent::{extent_create, extent_free};
+use crate::kern::subr_autoconf::config_found_typed;
 use crate::kern::subr_prf::{Str, panic, printf, snprintf};
-use crate::machine::acpi_machdep::{acpi_intr_disestablish, acpi_intr_establish};
 use crate::machine::bus::{
-    BUS_DMA_WAITOK, BusAddr, BusDmaSegment, BusDmaTag, BusSize, BusSpaceHandle, BusSpaceTag,
-    bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load_raw, bus_dmamap_unload, bus_space_map,
-    bus_space_read_4, bus_space_write_4,
+    BusAddr, BusDmaTag, BusSize, BusSpaceHandle, BusSpaceTag, bus_space_map, bus_space_read_4,
+    bus_space_write_4,
 };
-use crate::machine::cpu::Cpu;
-use crate::machine::pci_chipset::{
-    _pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix, MachinePciChipset, PCI_INTX,
-    PCI_MSI, PCI_MSIX, PCI_NONE, PciIntrHandle, bus_space_mmap, pci_msi_enable, pci_msix_enable,
-};
-use crate::machine::pci_machdep::{PciChipsetTag, PciIntrFn, PciIntrStr, Pcitag, pci_conf_read};
 use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, Device, Softc};
 use crate::sys::errno::Errno;
-use crate::sys::extent::{EX_FILLED, EX_WAITOK, Extent};
-use crate::sys::malloc::{M_DEVBUF, M_WAITOK};
+use crate::sys::malloc::M_DEVBUF;
 use crate::sys::queue::{SlistEntry, SlistHead};
-use crate::sys::types::{Off, Paddr};
-use kernel::dev::arm64::intr::{self as core_intr, IcRef};
-use kernel::dev::intr::IntrHandler;
+use crate::sys::types::Paddr;
 
-/// `struct acpipci_mcfg`: an MCFG window, the configuration space of a segment's buses.
+/// `struct acpipci_mcfg`: an MCFG window, the configuration space of a segment's buses,
+/// and the chipset of its buses (the C's `am_pc`, here the window itself).
 pub struct AcpipciMcfg {
     /// `am_list`: link in `acpipci_mcfgs`.
     pub am_list: SlistEntry<AcpipciMcfg>,
@@ -135,34 +162,59 @@ pub struct AcpipciMcfg {
     pub am_min_bus: u8,
     /// `am_max_bus`.
     pub am_max_bus: u8,
-    /// `am_iot`.
-    pub am_iot: BusSpaceTag,
-    /// `am_ioh`: the window, mapped.
-    pub am_ioh: BusSpaceHandle,
-    /// `am_pc`: the segment's chipset (see the deviations for its interrupt members).
-    pub am_pc: MachinePciChipset,
+    /// `am_iot` and `am_ioh`: the window, mapped; `None` for `acpipci_dummy_chipset`, whose
+    /// configuration space reads all ones.
+    pub am_window: Option<(BusSpaceTag, BusSpaceHandle)>,
     /// The host bridge that attached on this window (the C's `pc_intr_v`), set once by
-    /// `acpipci_attach`.
-    pub am_sc: Cell<*const AcpipciSoftc>,
+    /// `acpipci_attach` (a Release store after `am_host`; read with Acquire).
+    pub am_sc: AtomicPtr<AcpipciSoftc>,
+    /// The bridge's windows and tags, set once by `acpipci_attach` with `am_sc`.
+    pub am_host: OnceStatic<AcpipciHost>,
+    /// Scaffolding (docs/SCAFFOLDING.md): the chipset's legacy slot, unused (the probe hook
+    /// offers each function its tags itself).
+    am_legacy: OnceStatic<AnyArc>,
 }
+
+// SAFETY: `Sync` is what a `&'static dyn PciChipset` and the `static` dummy need. The one
+// member that is not `Sync` by itself is `am_list`, the `SlistEntry` link of
+// `ACPIPCI_MCFGS`: its `Cell` is written only by `pci_mcfg_init`'s `insert_head`, while the
+// window is new and reachable from no other CPU (it is linked during acpi0's attach, under
+// the kernel lock, before any bus of the segment exists, and a window is never unlinked),
+// and afterwards only read, by `acpipci_lookup_segment`'s walk. No `&AcpipciMcfg` shared
+// with another thread can therefore observe a write to it. Every other member is `Sync`
+// (`am_sc` an `AtomicPtr`, `am_host` and `am_legacy` `OnceStatic`s, the rest plain data).
+// N7.11b replaces the list with a set-once `Mutexed<Vec<..>>` and drops this impl.
+unsafe impl Sync for AcpipciMcfg {}
 
 crate::queue_adapter!(
     /// `SLIST_HEAD(, acpipci_mcfg)`: through `am_list`.
     pub AcpipciMcfgList: AcpipciMcfg, am_list => SlistEntry<AcpipciMcfg>
 );
 
-/// `struct acpipci_trans`: a window of the bridge and the offset the CPU sees it at.
+/// `struct acpipci_trans`: a window of the bridge and the offset the CPU sees it at (the
+/// C's `at_iot`, the parent's bus space, is `AcpipciHost::iot`).
+#[derive(Clone, Copy)]
 pub struct AcpipciTrans {
-    /// `at_next`.
-    pub at_next: *const AcpipciTrans,
-    /// `at_iot`: the parent's bus space.
-    pub at_iot: BusSpaceTag,
     /// `at_base`: the window on the PCI bus.
     pub at_base: BusAddr,
     /// `at_size`.
     pub at_size: BusSize,
     /// `at_offset`: `_TRA`, added for the CPU's address.
     pub at_offset: BusSize,
+}
+
+/// What the window's chipset keeps of its host bridge: the C's `sc_io_trans`,
+/// `sc_mem_trans` (in `_CRS` order; the C's lists, and the walks here, run last first),
+/// acpi0's memory space (`sc_iot`, every window's `at_iot`) and its DMA tag.
+pub struct AcpipciHost {
+    /// `sc_io_trans`.
+    io_trans: Vec<AcpipciTrans>,
+    /// `sc_mem_trans`.
+    mem_trans: Vec<AcpipciTrans>,
+    /// `sc_iot`.
+    iot: BusSpaceTag,
+    /// `aaa_dmat`: the bus's DMA tag.
+    dmat: BusDmaTag,
 }
 
 /// `struct acpipci_softc`.
@@ -176,22 +228,6 @@ pub struct AcpipciSoftc {
     pub sc_node: RefCell<Option<AmlNodeRef>>,
     /// `sc_iot`: acpi0's memory space.
     pub sc_iot: Cell<Option<BusSpaceTag>>,
-    /// `sc_pc`: the segment's chipset.
-    pub sc_pc: Cell<Option<PciChipsetTag>>,
-    /// `sc_bus_iot`: the PCI bus's I/O space (translating through `sc_io_trans`).
-    pub sc_bus_iot: UnsafeCell<MaybeUninit<BusSpace>>,
-    /// `sc_bus_memt`: the PCI bus's memory space (translating through `sc_mem_trans`).
-    pub sc_bus_memt: UnsafeCell<MaybeUninit<BusSpace>>,
-    /// `sc_io_trans`.
-    pub sc_io_trans: Cell<*const AcpipciTrans>,
-    /// `sc_mem_trans`.
-    pub sc_mem_trans: Cell<*const AcpipciTrans>,
-    /// `sc_busex`.
-    pub sc_busex: Cell<Option<&'static Extent>>,
-    /// `sc_memex`.
-    pub sc_memex: Cell<Option<&'static Extent>>,
-    /// `sc_ioex`.
-    pub sc_ioex: Cell<Option<&'static Extent>>,
     /// `sc_busex_name[32]`, written once by the attach.
     pub sc_busex_name: UnsafeCell<[u8; 32]>,
     /// `sc_ioex_name[32]`.
@@ -208,19 +244,6 @@ pub struct AcpipciSoftc {
 }
 
 impl AcpipciSoftc {
-    /// `&sc->sc_bus_iot`, the bus space the attach filled.
-    fn bus_iot(&'static self) -> &'static BusSpace {
-        // SAFETY: written by `acpipci_attach` before the bus can reach the softc; never
-        // written again.
-        unsafe { (*self.sc_bus_iot.get()).assume_init_ref() }
-    }
-
-    /// `&sc->sc_bus_memt`.
-    fn bus_memt(&'static self) -> &'static BusSpace {
-        // SAFETY: as for `bus_iot`.
-        unsafe { (*self.sc_bus_memt.get()).assume_init_ref() }
-    }
-
     /// acpi0, set by the attach.
     fn acpi(&self) -> Option<&'static AcpiSoftc> {
         // SAFETY: set by `acpipci_attach` to acpi0's softc, which is never freed.
@@ -242,22 +265,9 @@ impl AcpipciSoftc {
 
 // SAFETY: `#[repr(C)]` with the device first; the other members are `Cell`s of null
 // pointers, `None` (`sc_msi_ic`'s `Option<&IcReg>` among them, whose `None` is the null
-// pointer) and 0, an unborrowed `RefCell` of `None`, zeroed byte arrays and
-// `MaybeUninit`: all valid as zero bits.
+// pointer) and 0, an unborrowed `RefCell` of `None` and zeroed byte arrays: all valid as
+// zero bits.
 unsafe impl Softc for AcpipciSoftc {}
-
-/// `struct acpipci_intr_handle`: an MSI's handle; the controller's handle first, as the
-/// adapter's native kind (`NativeIntrHandle`), so `acpipci_intr_disestablish` reads it back
-/// as the adapter's handle whatever the controller.
-#[repr(C)]
-pub struct AcpipciIntrHandle {
-    /// `aih_ih`.
-    pub(crate) aih_ih: NativeIntrHandle,
-    /// `aih_dmat`.
-    pub aih_dmat: BusDmaTag,
-    /// `aih_map`: the doorbell's map.
-    pub aih_map: &'static BusDmamap,
-}
 
 /// `acpipci_ca`.
 pub static ACPIPCI_CA: Cfattach = Cfattach {
@@ -286,40 +296,25 @@ pub static ACPIPCI_MCFGS: AcpipciMcfgs = AcpipciMcfgs(SlistHead::new());
 
 /// `acpipci_dummy_chipset`: the chipset of a segment no MCFG window covers; every
 /// configuration read gives all ones.
-pub static ACPIPCI_DUMMY_CHIPSET: MachinePciChipset = MachinePciChipset {
-    pc_conf_v: ptr::null_mut(),
-    pc_attach_hook: acpipci_attach_hook,
-    pc_bus_maxdevs: acpipci_bus_maxdevs,
-    pc_make_tag: acpipci_make_tag,
-    pc_decompose_tag: acpipci_decompose_tag,
-    pc_conf_size: acpipci_conf_size,
-    pc_conf_read: acpipci_dummy_conf_read,
-    pc_conf_write: acpipci_dummy_conf_write,
-    pc_probe_device_hook: acpipci_probe_device_hook,
-
-    pc_intr_v: ptr::null_mut(),
-    pc_intr_map: acpipci_intr_map,
-    pc_intr_map_msi: _pci_intr_map_msi,
-    pc_intr_map_msivec: _pci_intr_map_msivec,
-    pc_intr_map_msix: _pci_intr_map_msix,
-    pc_intr_string: acpipci_intr_string,
-    pc_intr_establish: acpipci_intr_establish,
-    pc_intr_disestablish: acpipci_intr_disestablish,
+pub static ACPIPCI_DUMMY_CHIPSET: AcpipciMcfg = AcpipciMcfg {
+    am_list: SlistEntry::new(),
+    am_segment: 0,
+    am_min_bus: 0,
+    am_max_bus: 0,
+    am_window: None,
+    am_sc: AtomicPtr::new(ptr::null_mut()),
+    am_host: OnceStatic::new(),
+    am_legacy: OnceStatic::new(),
 };
 
-/// The MCFG window behind a chipset cookie (`pc_conf_v`, `pc_intr_v`); `None` for the dummy
-/// chipset's NULL.
-fn mcfg_of(v: *mut c_void) -> Option<&'static AcpipciMcfg> {
-    // SAFETY: `pci_mcfg_init` makes a leaked `AcpipciMcfg` the cookie of its chipset, and
-    // only the chipset's functions call this.
-    unsafe { v.cast::<AcpipciMcfg>().as_ref() }
-}
-
-/// The host bridge behind a chipset's interrupt cookie, once attached.
-fn softc_of(v: *mut c_void) -> Option<&'static AcpipciSoftc> {
-    // SAFETY: `am_sc` is null or the softc of the bridge that attached on the window,
-    // never freed (no detach).
-    mcfg_of(v).and_then(|am| unsafe { am.am_sc.get().as_ref() })
+impl AcpipciMcfg {
+    /// The host bridge that attached on the window (the C's `pc_intr_v`), once attached.
+    fn softc(&self) -> Option<&'static AcpipciSoftc> {
+        // SAFETY: `am_sc` is null or the softc of the bridge that attached on the window
+        // (`acpipci_attach`'s Release store, which this Acquire load pairs with), a softc
+        // never freed (acpipci has no detach) and only read through `&`.
+        unsafe { self.am_sc.load(Ordering::Acquire).as_ref() }
+    }
 }
 
 /// The IORT node at `offset`, as the pointer `acpiiort_smmu_map` compares.
@@ -333,6 +328,21 @@ pub fn acpipci_match(_parent: Option<&Device>, _match: &CfMatch, aux: *mut c_voi
     let aaa = unsafe { &*aux.cast_const().cast::<AcpiAttachArgs>() };
 
     acpi_matchhids(aaa, &ACPIPCI_HIDS, "acpipci")
+}
+
+/// What `acpipci_parse_resources` fills from the bridge's `_CRS`: the extents it frees
+/// windows in and the translations it records (the C's softc members of the same names).
+struct AcpipciCrs {
+    /// `sc_busex`.
+    busex: Option<ExtentHandle>,
+    /// `sc_ioex`.
+    ioex: Option<ExtentHandle>,
+    /// `sc_memex`.
+    memex: Option<ExtentHandle>,
+    /// `sc_io_trans`, in `_CRS` order.
+    io_trans: Vec<AcpipciTrans>,
+    /// `sc_mem_trans`, in `_CRS` order.
+    mem_trans: Vec<AcpipciTrans>,
 }
 
 /// `acpipci_attach(parent, self, aux)`.
@@ -382,101 +392,70 @@ pub fn acpipci_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_void)
     let busex_name = AcpipciSoftc::exname(&sc.sc_busex_name, format_args!("{} pcibus", xname));
     let ioex_name = AcpipciSoftc::exname(&sc.sc_ioex_name, format_args!("{} pciio", xname));
     let memex_name = AcpipciSoftc::exname(&sc.sc_memex_name, format_args!("{} pcimem", xname));
-    sc.sc_busex.set(extent_create(
-        busex_name,
-        0,
-        255,
-        M_DEVBUF,
-        None,
-        EX_WAITOK | EX_FILLED,
-    ));
-    sc.sc_ioex.set(extent_create(
-        ioex_name,
-        0,
-        0xffff_ffff,
-        M_DEVBUF,
-        None,
-        EX_WAITOK | EX_FILLED,
-    ));
-    sc.sc_memex.set(extent_create(
-        memex_name,
-        0,
-        u64::MAX,
-        M_DEVBUF,
-        None,
-        EX_WAITOK | EX_FILLED,
-    ));
+    let mut crs = AcpipciCrs {
+        busex: Extent::create_shared(busex_name, 0, 255, M_DEVBUF, EX_WAITOK | EX_FILLED),
+        ioex: Extent::create_shared(ioex_name, 0, 0xffff_ffff, M_DEVBUF, EX_WAITOK | EX_FILLED),
+        memex: Extent::create_shared(memex_name, 0, u64::MAX, M_DEVBUF, EX_WAITOK | EX_FILLED),
+        io_trans: Vec::new(),
+        mem_trans: Vec::new(),
+    };
 
-    aml_parse_resource(&res, &mut |i, crs| acpipci_parse_resources(i, crs, sc));
+    aml_parse_resource(&res, &mut |i, r| {
+        acpipci_parse_resources(i, r, sc, &mut crs)
+    });
 
-    // SAFETY: attach time, before the bus exists: nothing reads the bus spaces yet; each is
-    // written once.
-    unsafe {
-        (*sc.sc_bus_iot.get()).write(BusSpace {
-            bus_private: sc.sc_io_trans.get().cast_mut().cast(),
-            _space_map: acpipci_bs_map,
-            _space_mmap: acpipci_bs_mmap,
-            ..*iot
-        });
-        (*sc.sc_bus_memt.get()).write(BusSpace {
-            bus_private: sc.sc_mem_trans.get().cast_mut().cast(),
-            _space_map: acpipci_bs_map,
-            _space_mmap: acpipci_bs_mmap,
-            ..*iot
-        });
-    }
+    let Some(dmat) = aaa.aaa_dmat else {
+        panic(format_args!("acpipci_attach: no DMA tag"));
+    };
 
     sc.sc_msi_ic
         .set(core_intr::controllers().find(|ic| ic.ops().has_msi()));
 
-    let pc = pci_lookup_segment(sc.sc_seg.get() as i32, sc.sc_bus.get());
-    sc.sc_pc.set(Some(pc));
-    if let Some(am) = mcfg_of(pc.pc_conf_v) {
-        kassert!(am.am_sc.get().is_null());
+    let am = acpipci_lookup_segment(sc.sc_seg.get() as i32, sc.sc_bus.get());
+    if am.am_window.is_some() {
+        kassert!(am.am_sc.load(Ordering::Relaxed).is_null());
         // pc_probe_device_hook, pc_intr_v and the interrupt members: see the deviations.
-        am.am_sc.set(ptr::from_ref(sc));
+        let _ = am.am_host.set(AcpipciHost {
+            io_trans: crs.io_trans,
+            mem_trans: crs.mem_trans,
+            iot,
+            dmat,
+        });
+        am.am_sc
+            .store(ptr::from_ref(sc).cast_mut(), Ordering::Release);
     }
 
-    let mut pba = PcibusAttachArgs {
-        pba_busname: b"pci",
-        pba_iot: sc.bus_iot(),
-        pba_memt: sc.bus_memt(),
-        pba_dmat: aaa.aaa_dmat.unwrap_or_else(|| {
-            panic(format_args!("acpipci_attach: no DMA tag"));
-        }),
-        pba_pc: pc,
-        pba_flags: 0,
-        pba_ioex: sc.sc_ioex.get(),
-        pba_memex: sc.sc_memex.get(),
-        pba_pmemex: sc.sc_memex.get(),
-        pba_busex: sc.sc_busex.get(),
-        pba_domain: PCI_NDOMAINS.fetch_add(1, Ordering::Relaxed),
-        pba_bus: sc.sc_bus.get(),
-        pba_bridgetag: None,
-        pba_bridgeih: None,
-        pba_intrswiz: 0,
-        pba_intrtag: 0,
+    let mut pba = PciBusArgs {
+        busname: b"pci",
+        dmat: None,
+        pc: am,
+        flags: 0,
+        ioex: crs.ioex,
+        memex: crs.memex.clone(),
+        pmemex: crs.memex,
+        busex: crs.busex,
+        domain: PCI_NDOMAINS.fetch_add(1, Ordering::Relaxed),
+        bus: sc.sc_bus.get() as u32,
+        bridge: None,
+        intrswiz: 0,
+        intrtag: Pcitag(0),
     };
     if sc.sc_msi_ic.get().is_some() {
-        pba.pba_flags |= PCI_FLAGS_MSI_ENABLED;
-        pba.pba_flags |= PCI_FLAGS_MSIVEC_ENABLED;
+        pba.flags |= PCI_FLAGS_MSI_ENABLED;
+        pba.flags |= PCI_FLAGS_MSIVEC_ENABLED;
     }
 
-    let _ = config_found(self_, ptr::from_mut(&mut pba).cast(), None);
-}
-
-/// Pushes a window on a translation list (`at->at_next = *head; *head = at`).
-fn acpipci_trans_push(head: &Cell<*const AcpipciTrans>, at: AcpipciTrans) {
-    let at = Box::leak(Box::new(AcpipciTrans {
-        at_next: head.get(),
-        ..at
-    }));
-    head.set(at);
+    let _ = config_found_typed(self_, &pba, None);
 }
 
 /// `acpipci_parse_resources(crsidx, crs, arg)`: one window of the bridge's `_CRS`, freed in
 /// its extent and recorded with its translation.
-pub fn acpipci_parse_resources(_crsidx: i32, crs: &AcpiResource<'_>, sc: &AcpipciSoftc) -> i32 {
+fn acpipci_parse_resources(
+    _crsidx: i32,
+    crs: &AcpiResource<'_>,
+    sc: &AcpipciSoftc,
+    out: &mut AcpipciCrs,
+) -> i32 {
     let typ = aml_crstype(crs);
     let (restype, tflags, min, len, tra): (u8, u8, u64, u64, u64) = match typ {
         LR_WORD => (
@@ -515,37 +494,33 @@ pub fn acpipci_parse_resources(_crsidx: i32, crs: &AcpiResource<'_>, sc: &Acpipc
         return 0;
     }
 
-    let Some(iot) = sc.sc_iot.get() else {
-        return 0;
-    };
     let window = AcpipciTrans {
-        at_next: ptr::null(),
-        at_iot: iot,
         at_base: min as BusAddr,
         at_size: len as BusSize,
         at_offset: tra as BusSize,
     };
 
+    // The C ignores extent_free's answer.
     match restype {
         LR_TYPE_MEMORY => {
             if tflags & LR_MEMORY_TTP != 0 {
                 return 0;
             }
-            if let Some(ex) = sc.sc_memex.get() {
-                let _ = extent_free(ex, min, len, EX_WAITOK);
+            if let Some(ex) = &out.memex {
+                let _ = ex.free(min, len, EX_WAITOK);
             }
-            acpipci_trans_push(&sc.sc_mem_trans, window);
+            out.mem_trans.push(window);
         }
         LR_TYPE_IO => {
             // Don't check _TTP as various firmwares don't set it, even though they should!!
-            if let Some(ex) = sc.sc_ioex.get() {
-                let _ = extent_free(ex, min, len, EX_WAITOK);
+            if let Some(ex) = &out.ioex {
+                let _ = ex.free(min, len, EX_WAITOK);
             }
-            acpipci_trans_push(&sc.sc_io_trans, window);
+            out.io_trans.push(window);
         }
         LR_TYPE_BUS => {
-            if let Some(ex) = sc.sc_busex.get() {
-                let _ = extent_free(ex, min, len, EX_WAITOK);
+            if let Some(ex) = &out.busex {
+                let _ = ex.free(min, len, EX_WAITOK);
             }
             // Let _CRS minimum bus number override _BBN.
             sc.sc_bus.set(min as i32);
@@ -556,54 +531,48 @@ pub fn acpipci_parse_resources(_crsidx: i32, crs: &AcpiResource<'_>, sc: &Acpipc
     0
 }
 
-/// `acpipci_attach_hook`: nothing to do.
-pub fn acpipci_attach_hook(_parent: &Device, _self: &Device, _pba: &PcibusAttachArgs) {}
-
 /// `acpipci_bus_maxdevs`: 32 devices per bus.
-pub fn acpipci_bus_maxdevs(_v: *mut c_void, _bus: i32) -> i32 {
+pub fn acpipci_bus_maxdevs(_bus: u32) -> u32 {
     32
 }
 
 /// `acpipci_make_tag`: the function's offset in an ECAM window.
-pub fn acpipci_make_tag(_v: *mut c_void, bus: i32, device: i32, function: i32) -> Pcitag {
-    ((bus as u64) << 20) | ((device as u64) << 15) | ((function as u64) << 12)
+pub fn acpipci_make_tag(bus: u32, device: u32, function: u32) -> Pcitag {
+    Pcitag((u64::from(bus) << 20) | (u64::from(device) << 15) | (u64::from(function) << 12))
 }
 
 /// `acpipci_decompose_tag`: `(bus, device, function)`.
-pub fn acpipci_decompose_tag(_v: *mut c_void, tag: Pcitag) -> (i32, i32, i32) {
+pub fn acpipci_decompose_tag(tag: Pcitag) -> (u32, u32, u32) {
     (
-        ((tag >> 20) & 0xff) as i32,
-        ((tag >> 15) & 0x1f) as i32,
-        ((tag >> 12) & 0x7) as i32,
+        ((tag.0 >> 20) & 0xff) as u32,
+        ((tag.0 >> 15) & 0x1f) as u32,
+        ((tag.0 >> 12) & 0x7) as u32,
     )
-}
-
-/// `acpipci_conf_size`: the whole extended configuration space.
-pub fn acpipci_conf_size(_v: *mut c_void, _tag: Pcitag) -> i32 {
-    PCIE_CONFIG_SPACE_SIZE
 }
 
 /// Whether `tag` addresses a bus the window covers.
 fn acpipci_tag_in_window(am: &AcpipciMcfg, tag: Pcitag) -> bool {
-    tag >= u64::from(am.am_min_bus) << 20 && tag < (u64::from(am.am_max_bus) + 1) << 20
+    tag.0 >= u64::from(am.am_min_bus) << 20 && tag.0 < (u64::from(am.am_max_bus) + 1) << 20
 }
 
-/// `acpipci_conf_read`: all ones outside the window's buses.
-pub fn acpipci_conf_read(v: *mut c_void, tag: Pcitag, reg: i32) -> Pcireg {
-    let Some(am) = mcfg_of(v) else {
-        return 0xffff_ffff;
+/// `acpipci_conf_read`: all ones outside the window's buses (and on the dummy chipset,
+/// `acpipci_dummy_conf_read`).
+pub fn acpipci_conf_read(am: &AcpipciMcfg, tag: Pcitag, reg: i32) -> Pcireg {
+    let Some((iot, ioh)) = am.am_window else {
+        return acpipci_dummy_conf_read();
     };
 
     if !acpipci_tag_in_window(am, tag) {
         return 0xffff_ffff;
     }
 
-    bus_space_read_4(am.am_iot, am.am_ioh, (tag | reg as u64) as usize)
+    bus_space_read_4(iot, ioh, (tag.0 | reg as u64) as usize)
 }
 
-/// `acpipci_conf_write`: nothing outside the window's buses.
-pub fn acpipci_conf_write(v: *mut c_void, tag: Pcitag, reg: i32, data: Pcireg) {
-    let Some(am) = mcfg_of(v) else {
+/// `acpipci_conf_write`: nothing outside the window's buses (nor on the dummy chipset,
+/// `acpipci_dummy_conf_write`).
+pub fn acpipci_conf_write(am: &AcpipciMcfg, tag: Pcitag, reg: i32, data: Pcireg) {
+    let Some((iot, ioh)) = am.am_window else {
         return;
     };
 
@@ -611,32 +580,53 @@ pub fn acpipci_conf_write(v: *mut c_void, tag: Pcitag, reg: i32, data: Pcireg) {
         return;
     }
 
-    bus_space_write_4(am.am_iot, am.am_ioh, (tag | reg as u64) as usize, data);
+    bus_space_write_4(iot, ioh, (tag.0 | reg as u64) as usize, data);
 }
 
 /// `acpipci_probe_device_hook(v, pa)`: the function's DMA through the SMMU its requester ID
-/// maps to in the IORT, with the bridge's windows reserved there.
-pub fn acpipci_probe_device_hook(v: *mut c_void, pa: &mut PciAttachArgs) -> i32 {
-    let Some(am) = mcfg_of(v) else {
-        return 0;
+/// maps to in the IORT, with the bridge's windows reserved there; then the function's
+/// legacy tags offered (see the deviations).
+pub fn acpipci_probe_device_hook(am: &AcpipciMcfg, pa: &mut PciArgs) -> bool {
+    let Some(host) = am.am_host.get() else {
+        return false;
     };
-    let mut rid = u32::from(pci_requester_id(pa.pa_pc, pa.pa_tag));
+    // The C's incoming `pa->pa_dmat`: behind a ppb(4) the bridge's (perhaps an SMMU's).
+    let up = pci_legacy_dmat(pa).unwrap_or(host.dmat);
+    let dmat = acpipci_iort_dmat(am, host, pa, up).unwrap_or(up);
+    pci_legacy_offer(
+        pa,
+        PciLegacyTags {
+            iot: host.iot,
+            memt: host.iot,
+            dmat,
+        },
+        ptr::from_ref(dmat).addr(),
+    );
+
+    false
+}
+
+/// The C's probe hook proper: the SMMU's tag of the function `pa` describes, mapped from
+/// `up` (the incoming `pa_dmat`), its windows reserved in that SMMU; `None` when no SMMU
+/// maps it (no IORT, no root complex for the segment, no mapping of its requester ID, or an
+/// output that is no SMMU), where `pa_dmat` stays `up`.
+fn acpipci_iort_dmat(
+    am: &AcpipciMcfg,
+    host: &AcpipciHost,
+    pa: &PciArgs,
+    up: BusDmaTag,
+) -> Option<BusDmaTag> {
+    let mut rid = u32::from(pci_requester_id(pa.pc, pa.tag));
 
     // Look for IORT table.
-    let Some(iort) = acpi_softc().and_then(acpiiort_table) else {
-        return 0;
-    };
-    let Some(hdr) = iort_read::<AcpiIort>(iort, 0) else {
-        return 0;
-    };
+    let iort = acpi_softc().and_then(acpiiort_table)?;
+    let hdr = iort_read::<AcpiIort>(iort, 0)?;
 
     // Find our root complex.
     let mut offset = hdr.offset as usize;
     let mut found = None;
     for _ in 0..hdr.number_of_nodes {
-        let Some(node) = iort_read::<AcpiIortNode>(iort, offset) else {
-            return 0;
-        };
+        let node = iort_read::<AcpiIortNode>(iort, offset)?;
         if node.r#type == ACPI_IORT_ROOT_COMPLEX
             && let Some(rc) = iort_read::<AcpiIortRcNode>(iort, offset + size_of::<AcpiIortNode>())
             && rc.segment == u32::from(am.am_segment)
@@ -648,16 +638,12 @@ pub fn acpipci_probe_device_hook(v: *mut c_void, pa: &mut PciAttachArgs) -> i32 
     }
 
     // No RC found? Weird.
-    let Some((noffset, node)) = found else {
-        return 0;
-    };
+    let (noffset, node) = found?;
 
     // Find our output base towards SMMU.
     let mut out = None;
     for i in 0..node.number_of_mappings as usize {
-        let Some(map) = iort_mapping(iort, noffset, &node, i) else {
-            return 0;
-        };
+        let map = iort_mapping(iort, noffset, &node, i)?;
 
         if map.flags & ACPI_IORT_MAPPING_SINGLE != 0 {
             rid = map.output_base;
@@ -674,54 +660,45 @@ pub fn acpipci_probe_device_hook(v: *mut c_void, pa: &mut PciAttachArgs) -> i32 
     }
 
     // No mapping found? Even weirder.
-    let Some(offset) = out else {
-        return 0;
-    };
-
-    let offset = offset as usize;
-    let Some(node) = iort_read::<AcpiIortNode>(iort, offset) else {
-        return 0;
-    };
-    if node.r#type == ACPI_IORT_SMMU || node.r#type == ACPI_IORT_SMMU_V3 {
-        let np = iort_node_ptr(iort, offset);
-        pa.pa_dmat = acpiiort_smmu_map(np, rid, Some(pa.pa_dmat)).unwrap_or(pa.pa_dmat);
-        for list in [pa.pa_iot.bus_private, pa.pa_memt.bus_private] {
-            let mut at = list.cast_const().cast::<AcpipciTrans>();
-            // SAFETY: the bus spaces of an acpipci bus carry its translation lists, leaked
-            // boxes never freed.
-            while let Some(t) = unsafe { at.as_ref() } {
-                acpiiort_smmu_reserve_region(np, rid, t.at_base, t.at_size);
-                at = t.at_next;
-            }
-        }
+    let offset = out? as usize;
+    let node = iort_read::<AcpiIortNode>(iort, offset)?;
+    if node.r#type != ACPI_IORT_SMMU && node.r#type != ACPI_IORT_SMMU_V3 {
+        return None;
     }
-
-    0
+    let np = iort_node_ptr(iort, offset);
+    let dmat = acpiiort_smmu_map(np, rid, Some(up)).unwrap_or(up);
+    for t in host
+        .io_trans
+        .iter()
+        .rev()
+        .chain(host.mem_trans.iter().rev())
+    {
+        acpiiort_smmu_reserve_region(np, rid, t.at_base, t.at_size);
+    }
+    Some(dmat)
 }
 
 /// `acpipci_intr_swizzle(pa, ihp)`: the bridge's handle for the swizzled pin.
-pub fn acpipci_intr_swizzle(pa: &PciAttachArgs) -> Option<PciIntrHandle> {
-    let bridgeih = pa.pa_bridgeih?;
+pub fn acpipci_intr_swizzle(am: &AcpipciMcfg, pa: &PciArgs) -> Option<PciIntr> {
+    let bridge = pa.bridge?;
 
-    let (_, dev, _) = crate::machine::pci_machdep::pci_decompose_tag(pa.pa_pc, pa.pa_tag);
-    let mut swizpin = ppb_interrupt_swizzle(i32::from(pa.pa_rawintrpin), dev);
+    let (_, dev, _) = acpipci_decompose_tag(pa.tag);
+    let mut swizpin = ppb_interrupt_swizzle(i32::from(pa.rawintrpin), dev as i32);
 
     // Qualcomm SC8280XP Root Complex violates PCI bridge interrupt swizzling rules.
-    if let Some(bridgetag) = pa.pa_bridgetag {
-        let id = pci_conf_read(pa.pa_pc, *bridgetag, PCI_ID_REG);
-        if pci_vendor(id) == PCI_VENDOR_QUALCOMM
-            && pci_product(id) == PCI_PRODUCT_QUALCOMM_SC8280XP_PCIE
-        {
-            swizpin = (((swizpin - 1) + 3) % 4) + 1;
-        }
+    let id = acpipci_conf_read(am, bridge.tag, PCI_ID_REG);
+    if pci_vendor(id) == PCI_VENDOR_QUALCOMM
+        && pci_product(id) == PCI_PRODUCT_QUALCOMM_SC8280XP_PCIE
+    {
+        swizpin = (((swizpin - 1) + 3) % 4) + 1;
     }
 
-    let ih = bridgeih.get((swizpin - 1) as usize)?.as_ref()?;
-    if ih.ih_type == PCI_NONE {
+    let ih = (*bridge.ih.get(usize::try_from(swizpin - 1).ok()?)?)?;
+    if ih.kind == PciIntrKind::None {
         return None;
     }
 
-    Some(*ih)
+    Some(ih)
 }
 
 /// `acpipci_getirq(crsidx, crs, arg)`: the interrupt of a link device's `_CRS`.
@@ -793,24 +770,24 @@ pub fn acpipci_intr_link(sc: &AcpipciSoftc, node: &AmlNodeRef, val: &AmlValueRef
 
 /// `acpipci_intr_map(pa, ihp)`: the INTx line from the `_PRT` of the bridge above the
 /// function (or of the host bridge), or the swizzle when there is none.
-pub fn acpipci_intr_map(pa: &PciAttachArgs) -> Option<PciIntrHandle> {
-    let sc = softc_of(pa.pa_pc.pc_intr_v)?;
+pub fn acpipci_intr_map(am: &AcpipciMcfg, pa: &PciArgs) -> Option<PciIntr> {
+    let sc = am.softc()?;
     let acpi = sc.acpi()?;
     let mut node = sc.sc_node.borrow().clone()?;
 
     // If we're behind a bridge, we need to look for a _PRT for it. If we don't find a
     // _PRT, we need to swizzle. If we're not behind a bridge we need to look for a _PRT on
     // the host bridge node itself.
-    if let Some(bridgetag) = pa.pa_bridgetag {
-        match acpi_find_pci(pa.pa_pc, *bridgetag) {
+    if let Some(bridge) = pa.bridge {
+        match acpi_find_pci(pa.pc, bridge.tag.0) {
             Some(n) => node = n,
-            None => return acpipci_intr_swizzle(pa),
+            None => return acpipci_intr_swizzle(am, pa),
         }
     }
 
     let res = AmlValue::new();
     if aml_evalname(Some(acpi), Some(&node), b"_PRT", &[], Some(&res)) != 0 {
-        return acpipci_intr_swizzle(pa);
+        return acpipci_intr_swizzle(am, pa);
     }
 
     if res.r#type() != AML_OBJTYPE_PACKAGE {
@@ -841,9 +818,9 @@ pub fn acpipci_intr_map(pa: &PciAttachArgs) -> Option<PciIntrHandle> {
 
         let addr = e0.v_integer() as u64;
         let pin = e1.v_integer() as u64;
-        if u32::from(acpi_adr_pcidev(addr)) != pa.pa_device
+        if u32::from(acpi_adr_pcidev(addr)) != pa.device
             || acpi_adr_pcifun(addr) != 0xffff
-            || pin != u64::from(pa.pa_intrpin).wrapping_sub(1)
+            || pin != u64::from(pa.intrpin).wrapping_sub(1)
         {
             continue;
         }
@@ -857,12 +834,12 @@ pub fn acpipci_intr_map(pa: &PciAttachArgs) -> Option<PciIntrHandle> {
             continue;
         }
 
-        return Some(PciIntrHandle {
-            ih_pc: pa.pa_pc,
-            ih_tag: pa.pa_tag,
-            ih_intrpin: index as i32,
-            ih_type: PCI_INTX,
-            ih_dmat: pa.pa_dmat,
+        return Some(PciIntr {
+            tag: pa.tag,
+            pin: index as u32,
+            line: 0,
+            kind: PciIntrKind::Intx,
+            dmat: pa.dmat,
         });
     }
 
@@ -870,11 +847,11 @@ pub fn acpipci_intr_map(pa: &PciAttachArgs) -> Option<PciIntrHandle> {
 }
 
 /// `acpipci_intr_string(v, ih)`.
-pub fn acpipci_intr_string(_v: *mut c_void, ih: PciIntrHandle) -> PciIntrStr {
-    match ih.ih_type {
-        PCI_MSI => PciIntrStr::new(format_args!("msi")),
-        PCI_MSIX => PciIntrStr::new(format_args!("msix")),
-        _ => PciIntrStr::new(format_args!("irq {}", ih.ih_intrpin)),
+pub fn acpipci_intr_string(ih: PciIntr) -> PciIntrStr {
+    match ih.kind {
+        PciIntrKind::Msi => PciIntrStr::new(format_args!("msi")),
+        PciIntrKind::Msix => PciIntrStr::new(format_args!("msix")),
+        _ => PciIntrStr::new(format_args!("irq {}", ih.pin)),
     }
 }
 
@@ -882,170 +859,92 @@ pub fn acpipci_intr_string(_v: *mut c_void, ih: PciIntrHandle) -> PciIntrStr {
 /// the MSI controller (the requester ID mapped through the IORT as sideband data), the
 /// doorbell mapped for the device and programmed into it; or the INTx line through
 /// `acpi_intr_establish`, on the primary CPU only.
-#[allow(clippy::too_many_arguments)] // the C's signature
 pub fn acpipci_intr_establish(
-    v: *mut c_void,
-    ih: PciIntrHandle,
+    am: &AcpipciMcfg,
+    ih: PciIntr,
     level: i32,
-    ci: Option<&'static CpuInfo>,
-    func: PciIntrFn,
-    arg: *mut c_void,
+    cpu: Option<usize>,
+    h: IntrHandler,
     name: &'static str,
-) -> Option<NonNull<c_void>> {
-    let sc = softc_of(v)?;
+) -> Option<PciEstablished> {
+    let sc = am.softc()?;
 
-    kassert!(ih.ih_type != PCI_NONE);
+    kassert!(ih.kind != PciIntrKind::None);
 
-    if ih.ih_type != PCI_INTX {
+    if ih.kind != PciIntrKind::Intx {
         let mut ic: IcRef = sc.sc_msi_ic.get()?;
         let mut addr: u64 = 0;
 
         // Map Requester ID through IORT to get sideband data.
-        let mut data = u64::from(acpipci_iort_map_msi(ih.ih_pc, ih.ih_tag, &mut ic));
-        let cookie = ic.establish_msi(
-            &mut addr,
-            &mut data,
-            level,
-            ci.map(cpu_number_of),
-            IntrHandler::Raw(func, arg.expose_provenance()),
-            name,
-        )?;
-        let disestablish = core_intr::arm_intr_disestablish_fdt;
+        let mut data = u64::from(acpipci_iort_map_msi(am, ih.tag, &mut ic));
+        let cookie = ic.establish_msi(&mut addr, &mut data, level, cpu, h, name)?;
 
-        let Some(aih) = malloc(size_of::<AcpipciIntrHandle>(), M_DEVBUF, M_WAITOK) else {
-            disestablish(cookie);
+        let Some(map) = acpipci_msi_doorbell(am, &ih, addr, data as u32) else {
+            core_intr::arm_intr_disestablish_fdt(cookie);
             return None;
         };
-        let aih = aih.cast::<AcpipciIntrHandle>();
-        let dmat = ih.ih_dmat;
-
-        let Ok(map) = bus_dmamap_create(dmat, 4, 1, 4, 0, BUS_DMA_WAITOK) else {
-            free(aih.cast(), M_DEVBUF, size_of::<AcpipciIntrHandle>());
-            disestablish(cookie);
-            return None;
-        };
-
-        let seg = BusDmaSegment {
-            ds_addr: addr as BusAddr,
-            ds_len: size_of::<u32>(),
-            ..BusDmaSegment::default()
-        };
-
-        // SAFETY: the "memory" is the MSI controller's doorbell, which outlives the map; the
-        // load only translates its address for the device.
-        if unsafe { bus_dmamap_load_raw(dmat, map, &[seg], size_of::<u32>(), BUS_DMA_WAITOK) }
-            .is_err()
-        {
-            // SAFETY: the map just created, unloaded, not used afterwards.
-            unsafe { bus_dmamap_destroy(dmat, NonNull::from(map)) };
-            free(aih.cast(), M_DEVBUF, size_of::<AcpipciIntrHandle>());
-            disestablish(cookie);
-            return None;
-        }
-
-        // SAFETY: a fresh allocation of the handle's size, written once before use.
-        unsafe {
-            aih.write(AcpipciIntrHandle {
-                aih_ih: NativeIntrHandle::new(cookie),
-                aih_dmat: dmat,
-                aih_map: map,
-            });
-        }
-
-        let addr = map.dm_segs()[0].get().ds_addr;
-        if ih.ih_type == PCI_MSIX {
-            pci_msix_enable(
-                ih.ih_pc,
-                ih.ih_tag,
-                sc.bus_memt(),
-                ih.ih_intrpin,
-                addr,
-                data as u32,
-            );
-        } else {
-            pci_msi_enable(ih.ih_pc, ih.ih_tag, addr, data as u32);
-        }
-
-        Some(aih.cast())
+        Some(PciEstablished::new(cookie, Some(map)))
     } else {
-        if let Some(ci) = ci
-            && !<crate::machine::Machine as Cpu>::cpu_is_primary(ci)
-        {
+        if cpu.is_some_and(|n| !kernel::dev::arm64::cpu::is_primary(n)) {
             return None;
         }
-        acpi_intr_establish(ih.ih_intrpin, 0, level, func, arg, name)
+        let cookie = acpi_intr_establish_cpu(ih.pin as i32, 0, level, None, h, name)?;
+        Some(PciEstablished::new(cookie, None))
     }
 }
 
-/// `acpipci_intr_disestablish(v, cookie)`.
-///
-/// # Safety
-///
-/// `cookie` came from `acpipci_intr_establish` and is not used afterwards.
-pub unsafe fn acpipci_intr_disestablish(_v: *mut c_void, cookie: NonNull<c_void>) {
-    // Both kinds of handle start with an adapter's handle: an MSI's embeds a native one, an
-    // INTx one is `acpi_intr_establish`'s (either kind).
-    // SAFETY: the caller's guarantee: a live handle `acpipci_intr_establish` made.
-    let native = unsafe { native_intr_handle(cookie.cast::<MachineIntrHandle>()) };
-
-    if let Some(ih) = native.filter(|ih| ih.controller().ops().has_msi()) {
-        let aih = cookie.cast::<AcpipciIntrHandle>();
-        // SAFETY: an MSI handle `acpipci_intr_establish` wrote (its controller takes MSIs,
-        // which no INTx handle's GIC does).
-        let h = unsafe { aih.as_ref() };
-        core_intr::arm_intr_disestablish_fdt(ih);
-        bus_dmamap_unload(h.aih_dmat, h.aih_map);
-        // SAFETY: the doorbell's map, unloaded above and not used afterwards.
-        unsafe { bus_dmamap_destroy(h.aih_dmat, NonNull::from(h.aih_map)) };
-        free(aih.cast(), M_DEVBUF, size_of::<AcpipciIntrHandle>());
-    } else {
-        // SAFETY: an INTx handle from `acpi_intr_establish`, not used afterwards.
-        unsafe { acpi_intr_disestablish(cookie) };
-    }
-}
-
-/// The translation of `[addr, ...)` through a bus space's window list.
-fn acpipci_trans_find(t: &BusSpace, addr: BusAddr) -> Option<&'static AcpipciTrans> {
-    let mut at = t.bus_private.cast_const().cast::<AcpipciTrans>();
-    // SAFETY: an acpipci bus space's `bus_private` is its translation list, leaked boxes
-    // never freed.
-    while let Some(t) = unsafe { at.as_ref() } {
-        if addr >= t.at_base && addr < t.at_base + t.at_size {
-            return Some(t);
-        }
-        at = t.at_next;
-    }
-    None
-}
-
-/// `acpipci_bs_map`: translate memory address if needed.
-///
-/// # Safety
-///
-/// As for `machine::bus::BusSpace::bus_space_map`.
-pub unsafe fn acpipci_bs_map(
-    t: &'static BusSpace,
-    addr: BusAddr,
-    size: BusSize,
-    flags: u32,
-) -> Result<BusSpaceHandle, Errno> {
-    let Some(at) = acpipci_trans_find(t, addr) else {
-        return Err(Errno::ENXIO);
+/// The MSI half of `acpipci_intr_establish` once the controller gave the doorbell's `addr`
+/// and the message's `data`: the doorbell mapped for the device through the function's DMA
+/// tag (`bus_dmamap_create` of four bytes, `bus_dmamap_load_raw`), then the function told
+/// the address the map gave (its MSI capability, or MSI-X table entry `ih.pin`). `None`
+/// when there is no tag or the tag refuses (the map, if made, destroyed).
+fn acpipci_msi_doorbell(
+    am: &AcpipciMcfg,
+    ih: &PciIntr,
+    addr: u64,
+    data: u32,
+) -> Option<Box<dyn DmaMap>> {
+    let dmat = ih.dmat?;
+    let req = MapReq {
+        size: size_of::<u32>(),
+        nsegments: 1,
+        maxsegsz: size_of::<u32>(),
+        ..MapReq::default()
     };
-    // SAFETY: the caller's region, as the parent bus sees it.
-    unsafe { bus_space_map(at.at_iot, addr + at.at_offset, size, flags) }
+    let mut map = dmat.map_create(&req).ok()?;
+    let seg = hal::dev::dma::DmaSeg {
+        addr,
+        len: size_of::<u32>(),
+    };
+    let mut segs = [hal::dev::dma::DmaSeg::default()];
+    map.load_raw(&[seg], size_of::<u32>(), false, &mut segs)
+        .ok()?;
+
+    let addr = segs[0].addr;
+    if ih.kind == PciIntrKind::Msix {
+        pci_msix_enable(am, ih.tag, ih.pin, addr, data);
+    } else {
+        pci_msi_enable(am, ih.tag, addr, data);
+    }
+    Some(map)
 }
 
-/// `acpipci_bs_mmap`: as `acpipci_bs_map`, for `mmap(2)`; `None` for the C's -1.
-pub fn acpipci_bs_mmap(
-    t: &'static BusSpace,
-    addr: BusAddr,
-    off: Off,
-    prot: i32,
-    flags: i32,
-) -> Option<Paddr> {
-    let at = acpipci_trans_find(t, addr)?;
-    bus_space_mmap(at.at_iot, addr + at.at_offset, off, prot, flags)
+/// `acpipci_intr_disestablish(v, cookie)`: the controller's handle, then an MSI's doorbell
+/// map unloaded and destroyed (dropped).
+pub fn acpipci_intr_disestablish(e: PciEstablished) {
+    let (ih, map) = e.into_parts();
+    core_intr::arm_intr_disestablish_fdt(ih);
+    if let Some(mut map) = map {
+        map.unload();
+    }
+}
+
+/// The translation of `addr` through a window list, walked as the C's (last window
+/// first); `acpipci_bs_map`'s and `acpipci_bs_mmap`'s lookup.
+fn acpipci_trans_find(list: &[AcpipciTrans], addr: BusAddr) -> Option<&AcpipciTrans> {
+    list.iter()
+        .rev()
+        .find(|t| addr >= t.at_base && addr < t.at_base + t.at_size)
 }
 
 /// `pci_mcfg_init(iot, addr, segment, min_bus, max_bus)`: maps the ECAM window of a segment
@@ -1056,62 +955,133 @@ pub fn pci_mcfg_init(iot: BusSpaceTag, addr: BusAddr, segment: i32, min_bus: i32
         panic(format_args!("pci_mcfg_init: can't map config space"));
     };
 
-    let am: &'static mut MaybeUninit<AcpipciMcfg> = Box::leak(Box::new(MaybeUninit::uninit()));
-    let cookie = am.as_mut_ptr().cast::<c_void>();
-    let am: &'static AcpipciMcfg = am.write(AcpipciMcfg {
+    let am: &'static AcpipciMcfg = Box::leak(Box::new(AcpipciMcfg {
         am_list: SlistEntry::new(),
         am_segment: segment as u16,
         am_min_bus: min_bus as u8,
         am_max_bus: max_bus as u8,
-        am_iot: iot,
-        am_ioh: ioh,
-        am_pc: MachinePciChipset {
-            pc_conf_v: cookie,
-            pc_attach_hook: acpipci_attach_hook,
-            pc_bus_maxdevs: acpipci_bus_maxdevs,
-            pc_make_tag: acpipci_make_tag,
-            pc_decompose_tag: acpipci_decompose_tag,
-            pc_conf_size: acpipci_conf_size,
-            pc_conf_read: acpipci_conf_read,
-            pc_conf_write: acpipci_conf_write,
-            pc_probe_device_hook: acpipci_probe_device_hook,
-
-            pc_intr_v: cookie,
-            pc_intr_map: acpipci_intr_map,
-            pc_intr_map_msi: _pci_intr_map_msi,
-            pc_intr_map_msivec: _pci_intr_map_msivec,
-            pc_intr_map_msix: _pci_intr_map_msix,
-            pc_intr_string: acpipci_intr_string,
-            pc_intr_establish: acpipci_intr_establish,
-            pc_intr_disestablish: acpipci_intr_disestablish,
-        },
-        am_sc: Cell::new(ptr::null()),
-    });
+        am_window: Some((iot, ioh)),
+        am_sc: AtomicPtr::new(ptr::null_mut()),
+        am_host: OnceStatic::new(),
+        am_legacy: OnceStatic::new(),
+    }));
     // SAFETY: a new window, in no list, leaked for good.
     unsafe { ACPIPCI_MCFGS.0.insert_head(am) };
 }
 
 /// `acpipci_dummy_conf_read`: all ones.
-pub fn acpipci_dummy_conf_read(_v: *mut c_void, _tag: Pcitag, _reg: i32) -> Pcireg {
+pub fn acpipci_dummy_conf_read() -> Pcireg {
     0xffff_ffff
 }
 
-/// `acpipci_dummy_conf_write`: nothing.
-pub fn acpipci_dummy_conf_write(_v: *mut c_void, _tag: Pcitag, _reg: i32, _data: Pcireg) {}
-
-/// `pci_lookup_segment(segment, bus)`: the chipset of the MCFG window covering `bus` of
-/// `segment`, or `acpipci_dummy_chipset`.
-pub fn pci_lookup_segment(segment: i32, bus: i32) -> PciChipsetTag {
+/// The MCFG window covering `bus` of `segment`, or `acpipci_dummy_chipset`.
+fn acpipci_lookup_segment(segment: i32, bus: i32) -> &'static AcpipciMcfg {
     for am in ACPIPCI_MCFGS.0.iter() {
         if segment == i32::from(am.am_segment)
             && bus >= i32::from(am.am_min_bus)
             && bus <= i32::from(am.am_max_bus)
         {
-            return &am.am_pc;
+            return am;
         }
     }
 
     &ACPIPCI_DUMMY_CHIPSET
+}
+
+/// `pci_lookup_segment(segment, bus)`: the chipset of the MCFG window covering `bus` of
+/// `segment`, or `acpipci_dummy_chipset`; never `None` on arm64.
+pub fn pci_lookup_segment(segment: i32, bus: i32) -> Option<&'static dyn PciChipset> {
+    Some(acpipci_lookup_segment(segment, bus))
+}
+
+impl PciChipset for AcpipciMcfg {
+    /// `acpipci_attach_hook`: nothing to do.
+    fn attach_hook(&self, _parent: Option<&DevRef>, _bus: &DevRef, _pba: &PciBusArgs) {}
+
+    fn bus_maxdevs(&self, bus: u32) -> u32 {
+        acpipci_bus_maxdevs(bus)
+    }
+
+    fn make_tag(&self, bus: u32, dev: u32, func: u32) -> Pcitag {
+        acpipci_make_tag(bus, dev, func)
+    }
+
+    fn decompose_tag(&self, tag: Pcitag) -> (u32, u32, u32) {
+        acpipci_decompose_tag(tag)
+    }
+
+    /// `acpipci_conf_size`: the whole extended configuration space.
+    fn conf_size(&self, _tag: Pcitag) -> i32 {
+        PCIE_CONFIG_SPACE_SIZE
+    }
+
+    fn conf_read(&self, tag: Pcitag, reg: i32) -> Pcireg {
+        acpipci_conf_read(self, tag, reg)
+    }
+
+    fn conf_write(&self, tag: Pcitag, reg: i32, v: Pcireg) {
+        acpipci_conf_write(self, tag, reg, v);
+    }
+
+    fn probe_device_hook(&self, pa: &mut PciArgs) -> bool {
+        acpipci_probe_device_hook(self, pa)
+    }
+
+    fn intr_map(&self, pa: &PciArgs) -> Option<PciIntr> {
+        acpipci_intr_map(self, pa)
+    }
+
+    /// `_pci_intr_map_msi`.
+    fn intr_map_msi(&self, pa: &PciArgs) -> Option<PciIntr> {
+        _pci_intr_map_msi(pa)
+    }
+
+    /// `_pci_intr_map_msivec`.
+    fn intr_map_msivec(&self, pa: &PciArgs, vec: u32) -> Option<PciIntr> {
+        _pci_intr_map_msivec(pa, vec)
+    }
+
+    /// `_pci_intr_map_msix`.
+    fn intr_map_msix(&self, pa: &PciArgs, vec: u32) -> Option<PciIntr> {
+        _pci_intr_map_msix(pa, vec)
+    }
+
+    fn intr_string(&self, ih: PciIntr) -> PciIntrStr {
+        acpipci_intr_string(ih)
+    }
+
+    fn intr_establish(
+        &self,
+        ih: PciIntr,
+        level: i32,
+        cpu: Option<usize>,
+        h: IntrHandler,
+        name: &'static str,
+    ) -> Option<PciEstablished> {
+        acpipci_intr_establish(self, ih, level, cpu, h, name)
+    }
+
+    fn intr_disestablish(&self, e: PciEstablished) {
+        acpipci_intr_disestablish(e);
+    }
+
+    /// `acpipci_bs_map`'s translation (and `acpipci_bs_mmap`'s): the window of the bridge
+    /// that holds `addr` plus its `_TRA` offset, on acpi0's memory space (`at_iot`, which
+    /// maps the CPU's address as it is); `ENXIO` when no window holds it, or before the
+    /// bridge attached.
+    fn translate(&self, space: PciSpace, addr: u64, _size: u64) -> Result<Paddr, Errno> {
+        let host = self.am_host.get().ok_or(Errno::ENXIO)?;
+        let list = match space {
+            PciSpace::Io => &host.io_trans,
+            PciSpace::Mem => &host.mem_trans,
+        };
+        let at = acpipci_trans_find(list, addr as BusAddr).ok_or(Errno::ENXIO)?;
+        Ok(Paddr::new(addr as BusAddr + at.at_offset))
+    }
+
+    fn legacy(&self) -> &OnceStatic<AnyArc> {
+        &self.am_legacy
+    }
 }
 
 // IORT support.
@@ -1178,9 +1148,9 @@ pub fn acpipci_iort_map(iort: &[u8], offset: usize, id: u32, ic: &mut IcRef) -> 
 
 /// `acpipci_iort_map_msi(pc, tag, ic)`: the MSI sideband data of a function: its requester
 /// ID through the IORT mapping of the bridge's root complex.
-pub fn acpipci_iort_map_msi(pc: PciChipsetTag, tag: Pcitag, ic: &mut IcRef) -> u32 {
-    let rid = u32::from(pci_requester_id(pc, tag));
-    let Some(sc) = softc_of(pc.pc_intr_v) else {
+pub fn acpipci_iort_map_msi(am: &AcpipciMcfg, tag: Pcitag, ic: &mut IcRef) -> u32 {
+    let rid = u32::from(pci_requester_id(am, tag));
+    let Some(sc) = am.softc() else {
         return rid;
     };
 

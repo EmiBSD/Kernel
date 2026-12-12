@@ -440,13 +440,13 @@ pub(crate) fn check_dev_rules(rel: &str, src: &str) -> Vec<Finding> {
 }
 
 /// An identifier as Rust reads it: `r#name` is `name`.
-fn plain(w: &str) -> &str {
+pub(crate) fn plain(w: &str) -> &str {
     w.strip_prefix("r#").unwrap_or(w)
 }
 
 /// The last identifier of the trait an `impl` at `i` implements (`impl<..> a::b::Trait<..>
 /// for`), or `None` when the `impl` is no trait impl (`impl X {`, an `impl Trait` type).
-fn impl_trait(toks: &[Tok], i: usize) -> Option<String> {
+pub(crate) fn impl_trait(toks: &[Tok], i: usize) -> Option<String> {
     let mut j = i + 1;
     // The impl's generics.
     if toks.get(j) == Some(&Tok::Punct('<')) {
@@ -470,7 +470,7 @@ fn impl_trait(toks: &[Tok], i: usize) -> Option<String> {
 }
 
 /// The index past the `>` that closes the `<` at `j` (a `->` inside is no closer).
-fn skip_angles(toks: &[Tok], mut j: usize) -> Option<usize> {
+pub(crate) fn skip_angles(toks: &[Tok], mut j: usize) -> Option<usize> {
     let mut depth = 0usize;
     while let Some(t) = toks.get(j) {
         match t {

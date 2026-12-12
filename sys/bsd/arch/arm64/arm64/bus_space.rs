@@ -59,13 +59,11 @@
 //!   window below `virtual_avail` (`VMMAP_SIZE`, 4 MiB) while it has room; the C's
 //!   `km_alloc(kv_any)` takes every range from `kernel_map`. Before `uvm_km_init` (the early
 //!   console of `consinit`, which the C maps with `pmap_bootstrap_bs_map`, stealing
-//!   `virtual_avail` without a bound) only the window serves, and by `consinit` the PL011's
-//!   page and what mapped before it leave about 2 MiB of it (554 pages, counted at
-//!   N7.9ac0's review): a console frame buffer larger than that (1024x768 at 32 bpp is
-//!   already 3 MiB) is not mapped, simplefb's early console stays off, and `simplefb_attach`
-//!   later takes the console over with the early console's backing store unwritten (the
-//!   failure the redesign below describes). QEMU's `ramfb` (800x600, 1.83 MiB) fits; the
-//!   kernel's simplefb (N7.9a/c, `simplefb_cnattach`) owns the rest.
+//!   `virtual_avail` without a bound) the window serves and, past it, `hal`'s `device_va`
+//!   steals `virtual_avail` as the C does until uvm takes the range (N7.9ac4): a console
+//!   frame buffer larger than the window's room (1024x768 at 32 bpp is 3 MiB, where about
+//!   2 MiB of the window is left by `consinit`) maps. Such stolen space, as the window's, is
+//!   never given back by `generic_space_unmap` (`kernel::vm::km::in_device_window`).
 //! - From `uvm_km_init` on, a mapping that no longer fits in the `vmmap` window (a PCIe ECAM
 //!   region is 256 MiB) takes its virtual range from `km_alloc(kv_any, kp_none, kd_nowait)`,
 //!   as the C does for every mapping, and `generic_space_unmap` gives such a range back with
@@ -112,10 +110,9 @@ use crate::machine::bus::{BusAddr, BusSize};
 use crate::machine::pmap::{pmap_kernel, pmap_kremove, pmap_update};
 use crate::sys::errno::Errno;
 use crate::sys::types::{Off, Paddr, Vaddr, Vsize};
-use hal::arch::arm64::pmap::VMMAP_SIZE;
 use hal::dev::mmio::{DevCache, Untyped};
 use hal::vm::param::{round_page, trunc_page};
-use kernel::vm::km::{KP_NONE, KV_ANY, map_device};
+use kernel::vm::km::{KP_NONE, KV_ANY, in_device_window, map_device};
 
 /// `arm64_bs_tag`: the one bus space of the machine.
 pub static ARM64_BS_TAG: BusSpace = BusSpace {
@@ -229,8 +226,8 @@ pub fn generic_space_unmap(_t: &'static BusSpace, bsh: BusSpaceHandle, size: Bus
         // SAFETY: a range `generic_space_map` entered.
         unsafe { pmap_kremove(Vaddr::new(va), Vsize::new(endva - va)) };
         pmap_update(pmap_kernel());
-        // A range beyond the vmmap window came from km_alloc.
-        if va >= VM_MIN_KERNEL_ADDRESS + VMMAP_SIZE
+        // A range beyond the vmmap window (and what was stolen after it) came from km_alloc.
+        if !in_device_window(Vaddr::new(va))
             && let Some(kva) = core::ptr::NonNull::new(va as *mut u8)
         {
             km_free(kva, endva - va, &KV_ANY, &KP_NONE);

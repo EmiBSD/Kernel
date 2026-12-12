@@ -230,6 +230,28 @@ pub fn acpi_intr_establish(
     arg: *mut c_void,
     name: &'static str,
 ) -> Option<NonNull<c_void>> {
+    let ih = acpi_intr_establish_cpu(
+        irq,
+        flags,
+        level,
+        None,
+        IntrHandler::Raw(func, arg.expose_provenance()),
+        name,
+    )?;
+    new_handle(ih).map(NonNull::cast)
+}
+
+/// `acpi_intr_establish`'s establish proper, on CPU `cpu` (`None`: the C's NULL), with the
+/// kernel's handler and handle: what acpipci's INTx takes (N7.5d, the kernel's chipset), and
+/// what `acpi_intr_establish` wraps in the adapter's handle.
+pub fn acpi_intr_establish_cpu(
+    irq: i32,
+    flags: i32,
+    level: i32,
+    cpu: Option<usize>,
+    h: IntrHandler,
+    name: &'static str,
+) -> Option<core_intr::IntrHandle> {
     let ic = core_intr::controllers().find(|ic| ic.phandle() == 1)?;
 
     let mode = if flags & i32::from(LR_EXTIRQ_MODE) != 0 {
@@ -249,14 +271,7 @@ pub fn acpi_intr_establish(
     };
     let interrupt: [u32; 3] = [0, (irq - 32) as u32, mode];
 
-    let ih = ic.establish(
-        &interrupt,
-        level,
-        None,
-        IntrHandler::Raw(func, arg.expose_provenance()),
-        name,
-    )?;
-    new_handle(ih).map(NonNull::cast)
+    ic.establish(&interrupt, level, cpu, h, name)
 }
 
 /// `acpi_intr_disestablish(cookie)`: through the controller that took it, the handle freed
