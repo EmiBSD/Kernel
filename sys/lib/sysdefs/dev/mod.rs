@@ -35,5 +35,7 @@ pub mod sensors;
 #[forbid(unsafe_code)]
 pub mod softintr;
 #[forbid(unsafe_code)]
+pub mod usb;
+#[forbid(unsafe_code)]
 pub mod wscons;
 /* </CODE> */

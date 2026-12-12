@@ -46,6 +46,7 @@ pub mod pci;
 pub mod pv;
 pub mod rasops;
 pub mod sensors;
+pub mod usb;
 #[cfg(feature = "boot_config")]
 pub mod userconf;
 pub mod watchdog;
