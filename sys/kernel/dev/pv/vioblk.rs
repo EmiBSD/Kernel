@@ -927,17 +927,16 @@ impl VirtioChild for VioblkCore {
             g.vq.stop_intr();
         }
         loop {
-            let qe = match g.vq.dequeue() {
-                Ok((qe, _len)) => qe,
-                Err(_) => {
-                    if self.notify_on_empty {
-                        break;
-                    }
-                    let _ = g.vq.start_intr();
-                    match g.vq.dequeue() {
-                        Ok((qe, _len)) => qe,
-                        Err(_) => break,
-                    }
+            let qe = if let Ok((qe, _len)) = g.vq.dequeue() {
+                qe
+            } else {
+                if self.notify_on_empty {
+                    break;
+                }
+                let _ = g.vq.start_intr();
+                match g.vq.dequeue() {
+                    Ok((qe, _len)) => qe,
+                    Err(_) => break,
                 }
             };
             ret = 1;

@@ -654,14 +654,13 @@ pub fn vioscsi_attach(parent: &DevRef, dev: &DevRef, sc: &Vioscsi, va: &VirtioAr
         return;
     }
 
-    let alloc =
-        |i: usize| match Virtqueue::alloc(&*t, &f, i as u16, ALLOC_SEGS, VIOSCSI_VQ_NAMES[i]) {
-            Ok(vq) => Some(vq),
-            Err(_) => {
-                printf(format_args!(": failed to allocate virtqueue {i}\n"));
-                None
-            }
-        };
+    let alloc = |i: usize| {
+        let vq = Virtqueue::alloc(&*t, &f, i as u16, ALLOC_SEGS, VIOSCSI_VQ_NAMES[i]).ok();
+        if vq.is_none() {
+            printf(format_args!(": failed to allocate virtqueue {i}\n"));
+        }
+        vq
+    };
     let Some(mut control) = alloc(0) else {
         t.child_failed();
         return;
