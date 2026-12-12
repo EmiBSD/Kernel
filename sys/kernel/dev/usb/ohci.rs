@@ -3581,8 +3581,8 @@ mod tests {
             bws[(7 * 4 + j) % OHCI_NO_INTRS] = 1;
         }
         assert_eq!(ohci_setintr_slot(&bws, 10), (8, 4));
-        // A negative interval compares as the C's unsigned: the root.
-        assert_eq!(ohci_setintr_slot(&[0; OHCI_NO_INTRS], -1), (0, 32));
+        // A negative interval compares as the C's unsigned (`npoll > ival`): a leaf.
+        assert_eq!(ohci_setintr_slot(&[0; OHCI_NO_INTRS], -1), (31, 1));
     }
 
     #[test]
@@ -3701,7 +3701,10 @@ mod tests {
             (0x1000, vec![100; 9], 2),
             (0x1000, vec![100; 17], 3),
             (0x1000, vec![0x1000, 0x1000, 0x10], 2),
-            (0x1800, vec![0x800, 0x800], 1),
+            // The C tests the page of the byte past a frame: a buffer ending on a page
+            // boundary takes one ITD more.
+            (0x1800, vec![0x800, 0x800], 2),
+            (0x1800, vec![0x800, 0x7ff], 1),
         ] {
             assert_eq!(ohci_isoc_count(buf, &frames), want, "{buf:#x} {frames:?}");
         }
