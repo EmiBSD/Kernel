@@ -858,3 +858,15 @@ paid_by = "N7"
 trait = "PciChipset"
 for = ["sys/kernel/dev/pci/pci.rs", "sys/kernel/dev/pci/ppb.rs", "sys/kernel/dev/pci/pci_map.rs", "sys/kernel/dev/arm64/pci_machdep.rs"]
 paid_by = "N7"
+
+# bsd: bio(4)'s registry of the devices whose ioctls bioctl(8) reaches (bio_register(9),
+# bio_unregister), for the kernel's scsibus (scsibusbioctl: SBIOCPROBE, SBIOCDETACH, N7.4a2,
+# U109). The kernel holds the trait and a slot set once (scsibus_bio_register); bsd's
+# dev/bio.rs implements and registers it at the flip (N7.4f); with nothing registered the
+# bus behaves as a kernel without bio (NBIO == 0). Paid when bio(4) moves into the kernel
+# (N7.7e).
+# kernel::dev::scsi::scsiconf::Bio
+[[bridge]]
+trait = "Bio"
+for = ["sys/kernel/dev/scsi/scsiconf.rs"]
+paid_by = "N7"

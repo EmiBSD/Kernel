@@ -247,6 +247,8 @@ drop). The record must be `Unpin` (`MBox`'s `DerefMut`).
 | push at the front (`next = head.take(); head = Some(rec)`) | `LIST_INSERT_HEAD` | O(1) |
 | walk (`head.as_deref_mut()`, then `rec.next.as_deref_mut()`) | `LIST_FOREACH` | O(1) a step, O(n) the walk |
 | pop the front (`head = rec.next.take()`) | `LIST_FIRST` + `LIST_REMOVE` | O(1) |
+| unhook a record by identity (a cursor `&mut Option<MBox<T>>` stepped while the record is not the one; then `*cur = rec.next.take()`; scsibus's `scsi_remove_link`, N7.4a2) | `SLIST_REMOVE` | O(k) to reach the record, as the C's walk to its predecessor; then O(1) |
+| snapshot of the records' counted handles (counted once under the lock, an `MArray<Option<H>>` of that length made with the lock dropped, filled under the lock again; scsibus's `scsi_links`, N7.4a2) | `SLIST_FOREACH_SAFE` around work that sleeps | O(n), as the C's walk, plus two passes of the lock, one `malloc(9)` and one count increment per record; a record added between the two passes makes the count again |
 
 ## Owned memory: pools, `malloc(9)`, `km_alloc`
 
