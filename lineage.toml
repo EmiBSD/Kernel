@@ -8805,8 +8805,10 @@ kind = "moved"
 [[module]]
 rust = "sys/bsd/sys/ataio.rs"
 lz = ["sys/sys/ataio.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/ataio.rs"]
 license = "none"
+notes = "N7.4d: sysdefs::dev::ataio re-exported until the SCSI flip (N7.4f) deletes it"
 
 [[module]]
 rust = "sys/bsd/sys/audioio.rs"
@@ -8867,7 +8869,7 @@ rust = "sys/bsd/sys/dkio.rs"
 lz = ["sys/sys/dkio.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/sysdefs/dev/dkio.rs"]
-notes = "N7.1d: hal::sys::dkio re-exported; keeps DIOCGPART (struct partinfo) until N7.3c"
+notes = "N7.1d: hal::sys::dkio re-exported. N7.4d: DIOCGPART re-exported too (sysdefs' partinfo; bsd's drivers keep sys/disklabel.rs's pointer form, the same size)"
 
 [[module]]
 rust = "sys/bsd/sys/domain.rs"
@@ -10641,7 +10643,9 @@ notes = "N4.5c: struct __mp_lock is hal::sync::klock::MpLock, re-exported; forbi
 [[module]]
 rust = "sys/bsd/sys/mtio.rs"
 lz = ["sys/sys/mtio.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/mtio.rs"]
+notes = "N7.4d: sysdefs::dev::mtio re-exported until the SCSI flip (N7.4f) deletes it"
 
 [[module]]
 rust = "sys/bsd/sys/mutex.rs"
@@ -10745,8 +10749,10 @@ notes = "N4.8a: spc_itimer/profclock/roundrobin/statclock are the CPU's slots of
 [[module]]
 rust = "sys/bsd/sys/scsiio.rs"
 lz = ["sys/sys/scsiio.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/scsiio.rs"]
 license = "none"
+notes = "N7.4d: sysdefs::dev::scsiio re-exported until the SCSI flip (N7.4f) deletes it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/select.rs"
@@ -11052,7 +11058,57 @@ reason = "the GUIDs' derived ==, which is what the C's callers test (efi_guidcmp
 rust = "sys/lib/sysdefs/dev/dkio.rs"
 lz = ["sys/sys/dkio.rs"]
 status = "redesigned"
-notes = "N7.1d: <sys/dkio.h> but DIOCGPART (struct partinfo is bsd's until N7.3c); dk_inquiry, dk_cache and dk_diskmap AbiPod through abi_pod!, dk_diskmap's device a usize (a user address)"
+notes = "N7.1d: <sys/dkio.h>; dk_inquiry, dk_cache and dk_diskmap AbiPod through abi_pod!, dk_diskmap's device a usize (a user address). N7.4d: DIOCGPART and struct partinfo (two words, the addresses as numbers) joined"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/scsiio.rs"
+lz = ["sys/sys/scsiio.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: <sys/scsiio.h> in sysdefs; scsireq_t, scsi_addr, sbioc_device AbiPod through abi_pod! (sd_cookie a usize); sizes, alignments, offsets and ioctl numbers pinned against the C"
+
+[[module.fn]]
+lz = "sys/sys/scsiio.rs::SbiocDevice::default"
+native = ["SbiocDevice"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/scsiio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/ataio.rs"
+lz = ["sys/sys/ataio.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: <sys/ataio.h> in sysdefs; atareq_t, atagettrace AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
+
+[[module.fn]]
+lz = "sys/sys/ataio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/mtio.rs"
+lz = ["sys/sys/mtio.rs"]
+status = "redesigned"
+notes = "N7.4d: <sys/mtio.h> in sysdefs; mtop (its hole named) and mtget AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
+
+[[module.fn]]
+lz = "sys/sys/mtio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/cdio.rs"
+lz = ["sys/sys/cdio.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: <sys/cdio.h> in sysdefs beside bsd's copy (bsd's cd keeps it until N7.4f); every structure AbiPod through abi_pod! with the C's alignment; the three unions (cd_sub_channel_info.what, dvd_struct, dvd_authinfo) are align(4) byte images with one accessor pair per member"
 
 [[module]]
 rust = "sys/kernel/fs/buf.rs"
@@ -15556,7 +15612,7 @@ reason = "hal runtime, written new: KmBuf, an owned run of kernel pages (km_allo
 [[extra]]
 rust = "sys/hal/mem/pool.rs"
 crate = "hal"
-reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items as owned counted handles over the PoolBackend bridge; BoxPool<T> and PoolBox<T> (N3.1, D18), the uncounted owned item, exactly a T, for the pmaps' pv entries and pteds, and SharedBox<T> (BoxPool::get_linked, its raw form into_raw/from_raw for arm64's level-3 slots); N3.4a: PoolArc::get_mut and leak, TypedPool::init_recorded (from_value's pools), set_hiwat/cache_init over RawPool (pool_sethiwat, pool_cache_init); N3.5 S0: PoolBox::into_raw/from_raw (crate-private, the owning containers of owned.rs), StaticArena<T, N> behind BoxPool::init_arena (N static slots and leaked pages carved into slots, never freed, no pool(9) row: uvm_map.c's kernel_map_entry[MAX_KMAPENT], uvm.kentry_free and the kmapent pages); docs/ZERO_UNSAFE.md 0.1, decision 10; N5.1: RawPool::get_idle and BoxPool::get_idle, a get from the items the pool holds that never grows it, sleeps or counts a failure (buf_get's try under the cache's lock), the item's one write shared with get (boxed), and PoolYield with RawPool::yield_now (pool_get's kern.pool_debug 2 yield, made by the caller once it holds no lock); N5.3: PR_RWLOCK (lockf's pools); N5.5b0: AnyArc erases an MArc too (its vtable gives the offsets of the count and the value and the kind of handle); N5.9f2: RawPool::npages and TypedPool::npages (pr_npages, 0 unsafe; the default 0 for a backend with no pages of its own), for vfs.fuse.fusefs_pool_pages; N6.0: PageSource (pool_allocator's pa_alloc/pa_free/pa_pagesz as a safe trait the kernel implements) and PoolBackend::create_with (no default pool: a backend that cannot take a source makes none), TypedPool::init_with_source and BoxPool::init_with_source; PoolBox::pool (crate-private) for hal::sync::smr's pool check; N6.0: Parkable (const POOL and a ParkWord mark within the item), PoolBox::park (the handle given up for the item's pointer, never a reference) and PoolBox::unpark (the handle back once, by a compare-and-swap of the mark); N6.1: Pooled (a type's one pool, split out of Parkable, Send only), RawPool::wakeup (pool_wakeup, a default method) and BoxPool::wakeup; BoxPool<Bytes<N>>::get_bytes, a cluster's item unwritten (a 64 KiB value cannot be built on the stack first); N6.3c: PoolArc's into_raw/from_raw became its hal::sync::smr::CountedArc impl (the counted words' handle, beside MArc's); N6.4b: PoolBox::unpark's doc says hal::ds::link::TaggedLink does not park its items (no new unsafe); N6.6a0: RawPool::set_hardlimit (pool_sethardlimit: EINVAL below the items out; the default refuses with EOPNOTSUPP, a backend that cannot keep a limit never accepts one) forwarded by TypedPool::set_hardlimit and BoxPool::set_hardlimit (EINVAL before init), for TCP's tcpqe and sackhl pools (0 unsafe); N6.7b4: AnyArc::addr (the erased value's address, for ddb's so_print of so_upcallarg; 0 unsafe)"
+reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items as owned counted handles over the PoolBackend bridge; BoxPool<T> and PoolBox<T> (N3.1, D18), the uncounted owned item, exactly a T, for the pmaps' pv entries and pteds, and SharedBox<T> (BoxPool::get_linked, its raw form into_raw/from_raw for arm64's level-3 slots); N3.4a: PoolArc::get_mut and leak, TypedPool::init_recorded (from_value's pools), set_hiwat/cache_init over RawPool (pool_sethiwat, pool_cache_init); N3.5 S0: PoolBox::into_raw/from_raw (crate-private, the owning containers of owned.rs), StaticArena<T, N> behind BoxPool::init_arena (N static slots and leaked pages carved into slots, never freed, no pool(9) row: uvm_map.c's kernel_map_entry[MAX_KMAPENT], uvm.kentry_free and the kmapent pages); docs/ZERO_UNSAFE.md 0.1, decision 10; N5.1: RawPool::get_idle and BoxPool::get_idle, a get from the items the pool holds that never grows it, sleeps or counts a failure (buf_get's try under the cache's lock), the item's one write shared with get (boxed), and PoolYield with RawPool::yield_now (pool_get's kern.pool_debug 2 yield, made by the caller once it holds no lock); N5.3: PR_RWLOCK (lockf's pools); N5.5b0: AnyArc erases an MArc too (its vtable gives the offsets of the count and the value and the kind of handle); N5.9f2: RawPool::npages and TypedPool::npages (pr_npages, 0 unsafe; the default 0 for a backend with no pages of its own), for vfs.fuse.fusefs_pool_pages; N6.0: PageSource (pool_allocator's pa_alloc/pa_free/pa_pagesz as a safe trait the kernel implements) and PoolBackend::create_with (no default pool: a backend that cannot take a source makes none), TypedPool::init_with_source and BoxPool::init_with_source; PoolBox::pool (crate-private) for hal::sync::smr's pool check; N6.0: Parkable (const POOL and a ParkWord mark within the item), PoolBox::park (the handle given up for the item's pointer, never a reference) and PoolBox::unpark (the handle back once, by a compare-and-swap of the mark); N6.1: Pooled (a type's one pool, split out of Parkable, Send only), RawPool::wakeup (pool_wakeup, a default method) and BoxPool::wakeup; BoxPool<Bytes<N>>::get_bytes, a cluster's item unwritten (a 64 KiB value cannot be built on the stack first); N6.3c: PoolArc's into_raw/from_raw became its hal::sync::smr::CountedArc impl (the counted words' handle, beside MArc's); N6.4b: PoolBox::unpark's doc says hal::ds::link::TaggedLink does not park its items (no new unsafe); N6.6a0: RawPool::set_hardlimit (pool_sethardlimit: EINVAL below the items out; the default refuses with EOPNOTSUPP, a backend that cannot keep a limit never accepts one) forwarded by TypedPool::set_hardlimit and BoxPool::set_hardlimit (EINVAL before init), for TCP's tcpqe and sackhl pools (0 unsafe); N6.7b4: AnyArc::addr (the erased value's address, for ddb's so_print of so_upcallarg; 0 unsafe); N7.4h: RawPool::set_lowat and RawPool::prime (pool_setlowat, pool_prime; defaults that do nothing, for backends with no vmstat -m row) forwarded by TypedPool and BoxPool (nothing before init), for scsi_base's scxspl pool (0 unsafe)"
 
 [[extra]]
 rust = "sys/hal/mem/malloc.rs"
@@ -15654,7 +15710,7 @@ reason = "hal runtime, written new: the trust boundary of the memory bridges (al
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen)"
+reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -25740,6 +25796,237 @@ crate = "kernel"
 lz = ["sys/dev/pv/virtioreg.rs"]
 status = "redesigned"
 notes = "N7.3a: virtioreg.h in the kernel: the ids, feature and status bits and the ring structures as LZ's, plus the ring layout as byte offsets taken with offset_of! (VRING_DESC_*, VRING_AVAIL_*, VRING_USED_*, VRING_USED_ELEM_*), checked against the C's numbers and a packed mirror; the kernel's copy beside bsd's until N7.3d"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/cd.rs"
+crate = "kernel"
+lz = ["sys/scsi/cd.rs"]
+status = "redesigned"
+notes = "N7.4d: cd.h's part of LZ's cd.rs (the CD and DVD CDBs, the audio page) in the kernel, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C; cd.c stays bsd's (with its own copy of cd.h) until the SCSI flip"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::scsi_wire"
+native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/cd.rs::ZERO_LABEL"
+native = []
+kind = "dropped"
+reason = "N7.1d: bsd's cd reads the partition's geometry from its disk slot in the kernel's disk list (DiskSlot::geom), which answers before a label is read; no zeroed label stands in"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_all.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_all.rs"]
+status = "redesigned"
+notes = "N7.4d: scsi_all.h in the kernel beside bsd's copy: the structures AbiPod through abi_pod! (LZ's unsafe trait ScsiWire and its wire_ref/wire_mut casts gone, 9 unsafe in bsd's copy until the flip), the mode sense buffer's headers as copies, sizes and offsets pinned against the C"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::ScsiWire"
+native = []
+kind = "dropped"
+reason = "every wire structure is AbiPod through sysdefs::abi_pod!; its zeroed, as_bytes, as_bytes_mut and read_from are hal::user::zeroed, bytes_of, bytes_of_mut and hal::mem::pod::at (a short source is None, not zero-filled)"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::scsi_wire"
+native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::wire_ref"
+native = ["sys/hal/mem/pod.rs::view"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::wire_mut"
+native = ["sys/hal/mem/pod.rs::view_mut"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::ScsiModeSenseBuf::hdr_mut"
+native = ["ScsiModeSenseBuf::set_hdr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::ScsiModeSenseBuf::hdr_big_mut"
+native = ["ScsiModeSenseBuf::set_hdr_big"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::_"
+native = []
+kind = "dropped"
+reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_base.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_base.rs"]
+status = "redesigned"
+notes = "N7.4a1: scsi_base.c in the kernel beside bsd's copy (bsd's stays until the flip, N7.4f): the pools' handler queues PinLists under the pool's IPL_BIO mutex with the links' running and pending, a handler at the head dispatched in one critical section (the movers' mutex folded, waiting is being linked), handler kinds an enum; transfers PoolBox boxes moved (U97); scsi_plug_pool and scsi_req_probe/detach are scsiconf.c's half's (N7.4a2)"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::RUNQ_IDLE"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::RUNQ_IDLE"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::RUNQ_LINKQ"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::RUNQ_LINKQ"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::RUNQ_POOLQ"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::RUNQ_POOLQ"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::ScsiIoMover"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::IohKind"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::ScsiIoMover::new"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiIohandler::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_call"
+native = ["scsi_iopool_run"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_is"
+native = []
+kind = "dropped"
+reason = "a handler says its kind (IohKind, a closed enum); no function address is compared"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_pool"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiIohandler::bound"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_add_unchecked"
+native = ["scsi_ioh_add"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_deq"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_ioh_pending"
+native = ["scsi_iopool_run"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_move_done"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_io_get_done"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_xs_get_done"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_xsh_ioh"
+native = ["scsi_ioh_dispatch"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_xsh_add_unchecked"
+native = ["scsi_xsh_enqueue"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_debug.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_debug.rs"]
+status = "redesigned"
+notes = "N7.4d: scsi_debug.h in the kernel beside bsd's copy, unchanged (the SDEV_DB bits, the SC_DEBUG macros empty without SCSIDEBUG)"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_disk.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_disk.rs"]
+status = "redesigned"
+notes = "N7.4d: scsi_disk.h in the kernel beside bsd's copy, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C"
+[[module.fn]]
+lz = "sys/scsi/scsi_disk.rs::scsi_wire"
+native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_disk.rs::_"
+native = []
+kind = "dropped"
+reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsi_message.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_message.rs"]
+status = "redesigned"
+license = "none"
+notes = "N7.4d: scsi_message.h in the kernel beside bsd's copy (siop keeps that one until the flip), unchanged: constants and const fns"
+
+[[module]]
+rust = "sys/kernel/dev/scsi/scsiconf.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsiconf.rs"]
+status = "redesigned"
+notes = "N7.4a1: scsiconf.h's half in the kernel beside bsd's copy (the .c half is N7.4a2; bsd's stays until the flip, N7.4f): the transfer an owned PoolBox moved through the adapter and back (U97), plain fields; links, pools and the bus counted (LinkRef an erased MArc, the link not Unpin), the adapter and the io source traits, handler kinds a closed enum, devid a counted value with its own bytes"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiDevProbeFn"
+native = ["ScsiAdapter"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiAdapterIoctlFn"
+native = ["ScsiAdapter"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiIoGetFn"
+native = ["IoSource"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiIoPutFn"
+native = ["IoSource"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiIopool::default"
+native = []
+kind = "dropped"
+reason = "a pool is made by scsi_iopool_init with its io source (ScsiIopool::new) and counted; no zeroed pool exists"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiLink::default"
+native = []
+kind = "dropped"
+reason = "a link is made by ScsiLink::new with its bus, target and lun (scsi_probe_link's initialisation); no zeroed link exists"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiLink::bus"
+native = []
+kind = "dropped"
+reason = "link->bus is the link's field bus, a counted BusRef (the bus's shared words), not a &'static softc read through a Cell"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::data"
+native = ["ScsiXfer::data_kva", "ScsiXfer::data_bytes"]
+kind = "split"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::datalen"
+native = []
+kind = "dropped"
+reason = "xs->datalen is the plain field datalen of an owned transfer"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::set_data"
+native = []
+kind = "dropped"
+reason = "the data is XsData (the midlayer's own buffer, the buffer of xs.bp, an address range), set as a field by the transfer's owner; no raw pointer, no unsafe contract"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::clear_data"
+native = []
+kind = "dropped"
+reason = "xs.data = XsData::None and xs.datalen = 0 on the owned transfer"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::data_slice"
+native = ["ScsiXfer::data_bytes_mut"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::with_cmd"
+native = ["ScsiXfer::cmd_mut"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::default"
+native = []
+kind = "dropped"
+reason = "a transfer is made by scsi_xs_io's ScsiXfer::new with its link, flags and io; no zeroed transfer exists"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXferList"
+native = []
+kind = "dropped"
+reason = "struct scsi_xfer_list goes with xfer_list (an adapter queues the boxes it owns in its own structure)"
 
 [[module]]
 rust = "sys/kernel/dev/sensors.rs"

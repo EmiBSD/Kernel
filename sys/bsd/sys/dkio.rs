@@ -46,30 +46,11 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/dkio.h>` as `bsd` names it: `sysdefs::dev::dkio` (N7.1d) re-exported, and `DIOCGPART`,
-//! whose `struct partinfo` stays `bsd`'s until N7.3c.
+//! `<sys/dkio.h>` as `bsd` names it: `sysdefs::dev::dkio` (N7.1d) re-exported; since N7.4d
+//! `DIOCGPART` too (its `struct partinfo` is `sysdefs`' two words; `bsd`'s drivers keep
+//! writing `bsd`'s pointer form, `sys/disklabel.rs`, of the same size).
 //!
 //! Upstream: sys/sys/dkio.h @ 3ce1f3f79392
 
 pub use sysdefs::dev::dkio::*;
-
-use crate::sys::disklabel::Partinfo;
-use crate::sys::ioccom::_iow;
-
-/// `DIOCGPART`: get partition.
-pub const DIOCGPART: u64 = _iow::<Partinfo>(b'd', 104);
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diocgpart_carries_two_pointers() {
-        // A struct partinfo is two pointers.
-        assert_eq!((DIOCGPART >> 16) & 0x1fff, 16);
-        assert_eq!(DIOCGPART & 0xffff, (u64::from(b'd') << 8) | 104);
-    }
-}
-/* </TESTS> */
