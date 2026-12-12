@@ -185,6 +185,11 @@
 //!     reset, then waits for each gathered transfer's abort task (`usb_rem_wait_task`), so
 //!     none still runs when the frame list is freed; `ehci_intr` leaves completions to the
 //!     soft interrupt, at `IPL_SOFTUSB` (nothing above it calls `usb_transfer_complete`).
+//! - Untested on the host: `ehci_abort_xfer` (with the second aborter's wait),
+//!   `ehci_abort_isoc_xfer` and row 144's sleep while polling. They wait on the soft
+//!   interrupt (`ehci_softwake`), which needs a fixture of its own: a bus allocated with
+//!   ehci's own methods (`EhciBus`) and a device on it. usbdi's fake bus, under the tests
+//!   here, has an empty `soft_intr` and no soft handle.
 
 use alloc::boxed::Box;
 use core::any::Any;
