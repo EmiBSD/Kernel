@@ -32,10 +32,9 @@
 //! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); `if_vmx` (with
 //! `if_vmxreg`) VMware's VMXNET3 NIC (`vmx* at pci?`, M13); `ichiic` (with `ichreg`) and `piixpm` (with
 //! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e); `ehci_pci` the EHCI front-end
-//! (`ehci* at pci?`, M16b); `uhci_pci` the UHCI front-end (`uhci* at pci?`, M16b);
-//! `ohci_pci` the OHCI front-end (`ohci* at pci?`, M16b) (the three compiled out until their
-//! controllers move over the kernel's USB core, N7.10a.e/o/u; xHCI's front-end is the
-//! kernel's since the N7.10a flip); `vmwpvs` VMware's paravirtual SCSI
+//! (`ehci* at pci?`, M16b) (compiled out until its controller moves over the kernel's USB
+//! core, N7.10a.e; xHCI's front-end is the kernel's since the N7.10a flip, OHCI's since
+//! N7.10a.o, UHCI's since N7.10a.u); `vmwpvs` VMware's paravirtual SCSI
 //! adapter (`vmwpvs* at pci?`, M16a); `sdhc_pci` the SD Host Controller front-end (`sdhc* at
 //! pci?`, M16a); `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
 //! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
@@ -165,8 +164,6 @@ pub mod sdhc_pci;
 pub mod siop_pci;
 #[cfg(machine_x86)]
 pub mod siop_pci_common;
-#[cfg(any())] // uhci(4)'s front-end: N7.10a.u
-pub mod uhci_pci;
 #[cfg(machine_x86)]
 pub mod vga_pci;
 #[cfg(machine_x86)]

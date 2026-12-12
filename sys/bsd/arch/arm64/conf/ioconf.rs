@@ -160,6 +160,7 @@ use kernel::dev::fdt::simplefb::SimplefbDriver;
 use kernel::dev::pci::ohci_pci::OHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
+use kernel::dev::pci::uhci_pci::UHCI;
 use kernel::dev::pci::xhci_pci::XHCI;
 use kernel::dev::pv::if_vio::VIO;
 use kernel::dev::pv::viogpu::ViogpuDriver;
@@ -297,12 +298,13 @@ pub static USB_CD: Cfdriver = Cfdriver::new(b"usb", DV_DULL, 0);
 pub static UHUB_CD: Cfdriver = Cfdriver::new(b"uhub", DV_DULL, 0);
 
 /// `ehci_cd`, `uhci_cd`, `ohci_cd`: the names `cfdata[64]` to `cfdata[66]` print in UKC's
-/// listings, `CD_SKIPHIBERNATE` as the C's. Their drivers are compiled out between the
-/// N7.10a flip (the legacy USB core gone) and their own slices (N7.10a.e/o/u, over the
-/// kernel's core): the rows stay, with no driver behind them (`CFATTACH_NATIVE`, which
-/// matches nothing), so `cfdata[]`'s indexes and the `usb` row's parents are unchanged.
+/// listings, `CD_SKIPHIBERNATE` as the C's. ehci's driver is compiled out between the
+/// N7.10a flip (the legacy USB core gone) and its own slice (N7.10a.e, over the kernel's
+/// core): its row stays, with no driver behind it (`CFATTACH_NATIVE`, which matches
+/// nothing), so `cfdata[]`'s indexes and the `usb` row's parents are unchanged.
 pub static EHCI_CD: Cfdriver = Cfdriver::new(b"ehci", DV_DULL, CD_SKIPHIBERNATE);
-/// `uhci_cd` (above).
+/// `uhci_cd` (above); since N7.10a.u the driver is the kernel's
+/// (`kernel::dev::pci::uhci_pci::UHCI`, the row's `Cfdata::native`).
 pub static UHCI_CD: Cfdriver = Cfdriver::new(b"uhci", DV_DULL, CD_SKIPHIBERNATE);
 /// `ohci_cd`: as `ehci_cd` (above) until N7.10a.o; the driver is now the kernel's
 /// (`kernel::dev::pci::ohci_pci::OHCI`, the row's `Cfdata::native`). Scaffolding
@@ -1299,7 +1301,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&UHCI),
     // 66: ohci* at pci?
     Cfdata::new(
         &CFATTACH_NATIVE,

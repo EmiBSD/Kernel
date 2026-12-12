@@ -28,11 +28,16 @@
 //! bus device and task threads (`usb`), and the hub driver, uhub(4) (`uhub`). Then xhci(4)
 //! (N7.10a.x): `xhcireg` (the registers and the structures in DMA memory), `xhcivar` (the core,
 //! its rings and slots) and `xhci`. Then ohci(4) (N7.10a.o): `ohcireg`, `ohcivar` (the core,
-//! its descriptor records and schedule) and `ohci`.
+//! its descriptor records and schedule) and `ohci`. Then uhci(4) (N7.10a.u): `uhcireg` (the
+//! registers and the descriptors in DMA memory), `uhcivar` (the core, its descriptors and
+//! schedule) and `uhci`.
 
 pub mod ohci;
 pub mod ohcireg;
 pub mod ohcivar;
+pub mod uhci;
+pub mod uhcireg;
+pub mod uhcivar;
 pub mod uhub;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;

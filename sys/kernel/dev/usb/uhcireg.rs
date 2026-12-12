@@ -51,6 +51,7 @@
 //! `<dev/usb/uhcireg.h>`.
 //!
 //! Upstream: sys/dev/usb/uhcireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/uhcireg.rs@e8249449d905
 //!
 //! A UHCI controller has a small block of 16-bit registers in I/O space (PCI BAR 4,
 //! `PCI_CBIO`): command, status, interrupt enable, frame number, the frame list's base, the
@@ -62,24 +63,22 @@
 //! `td_status`, and it owns a QH's `qh_elink`: the CPU does not write them then.
 //!
 //! ## Deviations
-//! - Register offsets are `usize` (`bus_size_t`); the bits of the 16-bit registers are
-//!   `u16`, `UHCI_SOF_MASK` `u8`; links and descriptor fields `u32`; the PCI configuration
-//!   register numbers `i32` (`pci_conf_read`'s `int reg`) and their values `u32` (`pcireg_t`).
+//! - Register offsets are `usize`; the bits of the 16-bit registers are `u16`,
+//!   `UHCI_SOF_MASK` `u8`; links and descriptor fields `u32`; the PCI configuration register
+//!   numbers `i32` (`pci_conf_read`'s `int reg`) and their values `u32` (`pcireg_t`).
 //! - Function-like macros (`URWMASK(x)`, `UHCI_TD_GET_ACTLEN(s)`, `UHCI_TD_IN(len, endp,
-//!   dev, dt)`, ...) are `const fn`s with the macro's name in lower case
-//!   (`docs/C_TO_RUST.md`). `UHCI_TD_SET_MAXLEN(l)` takes the length as `u32` and wraps as the
-//!   C's `(uint32_t)(l) - 1` does for a zero length (the null packet's `0x7ff`).
-//! - The descriptors are `#[repr(C)]` structures of `Cell<u32>` with the C's sizes pinned by
-//!   compile-time checks. The driver keeps its software state next to them in the same DMA
-//!   chunk (`uhcivar.rs`), so it reaches them as `&'static`, and every access to a member is
-//!   one volatile load or store through [`uhci_get`] and [`uhci_set`], which also do the
-//!   `letoh32`/`htole32` conversions (`docs/C_TO_RUST.md`, a structure a chip and the driver
-//!   share in DMA memory).
-
-use core::cell::Cell;
-use core::ptr;
-
-use crate::machine::bus::BusSize;
+//!   dev, dt)`, ...) are `const fn`s with the macro's name in lower case.
+//!   `UHCI_TD_SET_MAXLEN(l)` takes the length as `u32` and wraps as the C's
+//!   `(uint32_t)(l) - 1` does for a zero length (the null packet's `0x7ff`).
+//!
+//! ## Redesign
+//! - LZ's `UhciTd` and `UhciQh` were `#[repr(C)]` structures of `Cell<u32>` reached as
+//!   `&'static` inside the DMA chunk, every member read and written by one volatile access
+//!   in `uhci_get` and `uhci_set` (2 `unsafe`). Here they are plain `#[repr(C)]` words, the
+//!   layout and nothing else: `uhci.rs` reads and writes one member at a time at its
+//!   `offset_of!` through the chunk's owner (`hal::dev::dma::DmaFrag`, whose accesses are
+//!   volatile), with the C's `htole32`/`letoh32` (`UHCI_TD_*` and `UHCI_QH_*` offsets
+//!   below). The two accessors are gone, and with them this file's `unsafe`.
 
 /*** PCI config registers ***/
 
@@ -108,7 +107,7 @@ pub const PCI_INTERFACE_UHCI: u32 = 0x00;
 /*** UHCI registers ***/
 
 /// `UHCI_CMD`.
-pub const UHCI_CMD: BusSize = 0x00;
+pub const UHCI_CMD: usize = 0x00;
 /// `UHCI_CMD_RS`.
 pub const UHCI_CMD_RS: u16 = 0x0001;
 /// `UHCI_CMD_HCRESET`.
@@ -127,7 +126,7 @@ pub const UHCI_CMD_CF: u16 = 0x0040;
 pub const UHCI_CMD_MAXP: u16 = 0x0080;
 
 /// `UHCI_STS`.
-pub const UHCI_STS: BusSize = 0x02;
+pub const UHCI_STS: usize = 0x02;
 /// `UHCI_STS_USBINT`.
 pub const UHCI_STS_USBINT: u16 = 0x0001;
 /// `UHCI_STS_USBEI`.
@@ -144,7 +143,7 @@ pub const UHCI_STS_HCH: u16 = 0x0020;
 pub const UHCI_STS_ALLINTRS: u16 = 0x003f;
 
 /// `UHCI_INTR`.
-pub const UHCI_INTR: BusSize = 0x04;
+pub const UHCI_INTR: usize = 0x04;
 /// `UHCI_INTR_TOCRCIE`.
 pub const UHCI_INTR_TOCRCIE: u16 = 0x0001;
 /// `UHCI_INTR_RIE`.
@@ -155,22 +154,22 @@ pub const UHCI_INTR_IOCE: u16 = 0x0004;
 pub const UHCI_INTR_SPIE: u16 = 0x0008;
 
 /// `UHCI_FRNUM`.
-pub const UHCI_FRNUM: BusSize = 0x06;
+pub const UHCI_FRNUM: usize = 0x06;
 /// `UHCI_FRNUM_MASK`.
 pub const UHCI_FRNUM_MASK: u16 = 0x03ff;
 
 /// `UHCI_FLBASEADDR`.
-pub const UHCI_FLBASEADDR: BusSize = 0x08;
+pub const UHCI_FLBASEADDR: usize = 0x08;
 
 /// `UHCI_SOF`.
-pub const UHCI_SOF: BusSize = 0x0c;
+pub const UHCI_SOF: usize = 0x0c;
 /// `UHCI_SOF_MASK`.
 pub const UHCI_SOF_MASK: u8 = 0x7f;
 
 /// `UHCI_PORTSC1`.
-pub const UHCI_PORTSC1: BusSize = 0x010;
+pub const UHCI_PORTSC1: usize = 0x010;
 /// `UHCI_PORTSC2`.
-pub const UHCI_PORTSC2: BusSize = 0x012;
+pub const UHCI_PORTSC2: usize = 0x012;
 /// `UHCI_PORTSC_CCS`.
 pub const UHCI_PORTSC_CCS: u16 = 0x0001;
 /// `UHCI_PORTSC_CSC`.
@@ -236,16 +235,26 @@ pub const UHCI_QH_REMOVE_DELAY: u32 = 5;
 /// controller it "owns" the `td_status` field; it will not be written by the CPU. Similarly
 /// the controller "owns" the `qh_elink` field.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UhciTd {
     /// `td_link`.
-    pub td_link: Cell<UhciPhysaddrT>,
+    pub td_link: UhciPhysaddrT,
     /// `td_status`.
-    pub td_status: Cell<u32>,
+    pub td_status: u32,
     /// `td_token`.
-    pub td_token: Cell<u32>,
+    pub td_token: u32,
     /// `td_buffer`.
-    pub td_buffer: Cell<u32>,
+    pub td_buffer: u32,
 }
+
+/// `td_link`'s offset in a TD.
+pub const UHCI_TD_LINK: usize = core::mem::offset_of!(UhciTd, td_link);
+/// `td_status`'s offset in a TD.
+pub const UHCI_TD_STATUS: usize = core::mem::offset_of!(UhciTd, td_status);
+/// `td_token`'s offset in a TD.
+pub const UHCI_TD_TOKEN: usize = core::mem::offset_of!(UhciTd, td_token);
+/// `td_buffer`'s offset in a TD.
+pub const UHCI_TD_BUFFER: usize = core::mem::offset_of!(UhciTd, td_buffer);
 
 /// `UHCI_TD_GET_ACTLEN(s)`.
 pub const fn uhci_td_get_actlen(s: u32) -> u32 {
@@ -376,29 +385,18 @@ pub const fn uhci_td_in(len: u32, endp: u32, dev: u32, dt: u32) -> u32 {
 
 /// `struct uhci_qh`: a queue head.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UhciQh {
     /// `qh_hlink`: the next QH (horizontal).
-    pub qh_hlink: Cell<UhciPhysaddrT>,
+    pub qh_hlink: UhciPhysaddrT,
     /// `qh_elink`: the first element (vertical), owned by the controller once linked.
-    pub qh_elink: Cell<UhciPhysaddrT>,
+    pub qh_elink: UhciPhysaddrT,
 }
 
-/// `letoh32(member)`: one volatile load of a descriptor member in DMA memory, converted from
-/// the controller's little-endian layout.
-#[inline]
-pub fn uhci_get(c: &Cell<u32>) -> u32 {
-    // SAFETY: the cell's own four bytes, aligned (`#[repr(C)]` at a 16-byte aligned address);
-    // the controller writes the memory, so the load is volatile; any bits are a `u32`.
-    u32::from_le(unsafe { ptr::read_volatile(c.as_ptr()) })
-}
-
-/// `member = htole32(v)`: one volatile store of a descriptor member in DMA memory.
-#[inline]
-pub fn uhci_set(c: &Cell<u32>, v: u32) {
-    // SAFETY: the cell's own four bytes, aligned; a `Cell` may be written through a shared
-    // reference, and the controller reads the memory, so the store is volatile.
-    unsafe { ptr::write_volatile(c.as_ptr(), v.to_le()) }
-}
+/// `qh_hlink`'s offset in a QH.
+pub const UHCI_QH_HLINK: usize = core::mem::offset_of!(UhciQh, qh_hlink);
+/// `qh_elink`'s offset in a QH.
+pub const UHCI_QH_ELINK: usize = core::mem::offset_of!(UhciQh, qh_elink);
 
 const _: () = {
     assert!(size_of::<UhciTd>() == 16);
@@ -462,16 +460,15 @@ mod tests {
     }
 
     #[test]
-    fn little_endian_access() {
-        let td = UhciTd {
-            td_link: Cell::new(0),
-            td_status: Cell::new(0),
-            td_token: Cell::new(0),
-            td_buffer: Cell::new(0),
-        };
-        uhci_set(&td.td_link, 0x1234_5602 | UHCI_PTR_QH);
-        assert_eq!(td.td_link.get(), (0x1234_5602u32).to_le());
-        assert_eq!(uhci_get(&td.td_link), 0x1234_5602);
+    fn descriptor_layout() {
+        // The controller's layout: four words, then two.
+        assert_eq!(
+            (UHCI_TD_LINK, UHCI_TD_STATUS, UHCI_TD_TOKEN, UHCI_TD_BUFFER),
+            (0, 4, 8, 12)
+        );
+        assert_eq!((UHCI_QH_HLINK, UHCI_QH_ELINK), (0, 4));
+        assert_eq!(size_of::<UhciTd>(), 16);
+        assert_eq!(size_of::<UhciQh>(), 8);
     }
 
     #[test]

@@ -1741,6 +1741,13 @@ pub fn is_idle_thread<G: ProcGlue>(p: &Thread<G>) -> bool {
         .is_some_and(|c| c.idle_addr() == a)
 }
 
+/// `curproc != NULL`: this CPU runs a thread, so its caller is in a thread's context and may
+/// sleep. A driver's "not in process context" check reads it (`uhci_abort_xfer`), as the C
+/// reads `curproc`; false before the first thread runs.
+pub fn curproc_is_set() -> bool {
+    !hal::cpu::curcpu().curproc().is_null()
+}
+
 /// `decay_aftersleep`: recalculate the priority of a process after it has slept for a
 /// while. For all load averages >= 1 and max `p_estcpu` of 255, sleeping for at least six
 /// times the loadfactor will decay `p_estcpu` to zero.
@@ -2750,6 +2757,18 @@ pub(crate) mod tests {
         p.set_stat(SONPROC);
         set_thread_cpu(p.get_ref(), n);
         hal::cpu::thread::set_current_static(Some(p));
+    }
+
+    /// `curproc_is_set`: true while the calling host thread runs a thread on a vCPU, false
+    /// once it runs none (its own core, `curproc` null).
+    #[test]
+    fn curproc_is_set_follows_the_running_thread() {
+        let _g = setup();
+        let me = thread(730, 50);
+        run_as(VCPUS[0], me);
+        assert!(curproc_is_set());
+        hal::cpu::thread::set_current_static::<T>(None);
+        assert!(!curproc_is_set());
     }
 
     #[test]

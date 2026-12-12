@@ -581,3 +581,5 @@ metadata:
 - To format one file without touching others: `~/devel/emibsd/toolchains/rust-<ver>/bin/rustfmt --edition 2024 <file>` (DevTools' rustfmt, the arm64-host directory); then `just cargo fmt --all -- --check` for the whole tree (N7.10a.o).
 - `cargo check -p kernel --tests --features diagnostic` checks the `#[cfg(feature = "diagnostic")]` paths of a new driver (GENERIC's DIAGNOSTIC); if an unrelated file breaks it, fix that line locally, check, and `git checkout -- <file>` before committing (N7.10a.o: ip6_input.rs:1460).
 - A lock you need may be held for long: wait in a Bash background task `until mkdir <lock>; do sleep 20; done; echo <owner> > <lock>/owner`, which takes it atomically when free, and keep writing meanwhile (N7.10a.o).
+- Script inserts into `lineage.toml` must write the blank line before the next `[[module]]` themselves: a regex "fix" afterwards over the whole file also changed 11 unrelated blocks that lack it; restore with `git show HEAD:lineage.toml > lineage.toml` and rerun the inserts.
+- In a worktree `git show e8249449d905:sys/dev/<path>` (no `-C`) reads LZ's file at the pin: the repository holds LZ's objects.

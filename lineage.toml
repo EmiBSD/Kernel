@@ -4638,12 +4638,6 @@ lz = ["sys/dev/pci/siop_pci_common.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/uhci_pci.rs"
-lz = ["sys/dev/pci/uhci_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/pci/vga_pci.rs"
 lz = ["sys/dev/pci/vga_pci.rs"]
 status = "inherited"
@@ -4972,21 +4966,6 @@ rust = "sys/bsd/dev/usb/ugen.rs"
 lz = ["sys/dev/usb/ugen.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/fs/vnode.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/usb/uhci.rs"
-lz = ["sys/dev/usb/uhci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uhcireg.rs"
-lz = ["sys/dev/usb/uhcireg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uhcivar.rs"
-lz = ["sys/dev/usb/uhcivar.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uhid.rs"
@@ -6101,6 +6080,28 @@ native = ["OhciPciDriver", "OHCI"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/pci/uhci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/uhci_pci.rs"]
+status = "redesigned"
+notes = "N7.10a.u: uhci(4) at pci in the kernel, replacing bsd's: the softc a native Driver's (UhciPci) with the core leaked once the I/O registers are mapped, the chipset, tag and USB revision set once, the interrupt's cookie under a lock and the handler given the softc's counted handle; config_defer's attach makes the bus (uhci_init); LZ's double-disestablish fix carried (OPENBSD_BUGS 162); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/uhci_pci.rs::UhciPciSoftc"
+native = ["UhciPci", "UhciPciId"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/uhci_pci.rs::UhciPciSoftc::pc"
+native = ["UhciPciId"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/uhci_pci.rs::UHCI_PCI_CA"
+native = ["UhciPciDriver", "UHCI"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/pci/xhci_pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/xhci_pci.rs"]
@@ -6330,6 +6331,378 @@ lz = "sys/dev/usb/xhci.rs::_"
 native = []
 kind = "dropped"
 reason = "the compile-time check of xhci_xfer's alignment in its pool: the transfer has no controller tail cast from a pool item any more (xhcivar's TrbSlot)"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.u: <dev/usb/uhcireg.h> in the kernel: offsets usize (LZ's BusSize), the TD and QH words plain #[repr(C)] with their offsets (offset_of!) for the DMA fragments' reads and writes; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcireg.rs::uhci_get"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::get", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftQh::get"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcireg.rs::uhci_set"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::set", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftQh::set"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhcivar.rs"]
+status = "redesigned"
+notes = "N7.10a.u: <dev/usb/uhcivar.h> in the kernel: the core (Uhci, leaked once by the front) with its descriptors, schedule, pipe table and interrupt list in one Mutexed at IPL_SOFTUSB (the C's splusb); the soft TDs and QHs typed indices (TdId, QhId) into two tables of DmaFrags whose links are the indices, with counted free lists filled with no lock held; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciXfer"
+native = ["UhciXferSt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftTd::new"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftTd::set_link_std"
+native = []
+kind = "dropped"
+reason = "the link is a plain field of the record (link: Option<UhciSoftTdQh>) under the controller lock, set by assignment"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftTd::default"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftQh::new"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftQh::default"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_grow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciVframe::htd"
+native = []
+kind = "dropped"
+reason = "htd is a TdId field set when uhci_init builds the virtual frame; there is no unset state to panic on"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciVframe::hqh"
+native = []
+kind = "dropped"
+reason = "hqh is a QhId field set when uhci_init builds the virtual frame; there is no unset state to panic on"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciVframe::eqh"
+native = []
+kind = "dropped"
+reason = "eqh is a QhId field set when uhci_init builds the virtual frame; there is no unset state to panic on"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftc"
+native = ["Uhci", "UhciState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftc::regs"
+native = ["Uhci::rd", "Uhci::wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhcivar.rs::UhciSoftc::set_pframe"
+native = ["sys/kernel/dev/usb/uhci.rs::uhci_init"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhci.rs"]
+status = "redesigned"
+notes = "N7.10a.u: uhci(4) in the kernel over the kernel's USB core (UsbBus/UsbPipe): the bus's methods UhciBus and one UhciPipe per pipe (its state in the core's pipe table), the transfer's tail in its pipe state (UhciXferSt), the interrupt list a Vec of pipe ids removed in O(1), the completions batched with the lock let go; OPENBSD_BUGS rows 160-161 (to renumber at the integration); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::qh"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::qh"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::std"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::td"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::sqh_of"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::qh_ref"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UhciPipe::td_of"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Descs::td_ref"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_CD"
+native = ["sys/kernel/dev/pci/uhci_pci.rs::UHCI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCIXFER_INIT"
+native = ["UHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_BUS_METHODS"
+native = ["UhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_ROOT_CTRL_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_ROOT_INTR_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_CTRL_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_INTR_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_BULK_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::UHCI_DEVICE_ISOC_METHODS"
+native = ["UhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_softc"
+native = ["UhciBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_pipe"
+native = ["uhci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_xfer"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciPipeSt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::devname"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::queue_first"
+native = ["sys/kernel/dev/usb/usbdi.rs::usbd_pipe_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::ubarr"
+native = []
+kind = "dropped"
+reason = "the registers are device memory, which the CPU reads and writes in program order (the module Deviations, as xhci)"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uwrite1"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uwrite1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uwrite2"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uwrite2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uwrite4"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uwrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uread1"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uread1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uread2"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uread2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhcicmd"
+native = ["sys/kernel/dev/usb/uhcivar.rs::Uhci::uhcicmd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_active_intr_list"
+native = ["uhci_active"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_prev_qh"
+native = ["uhci_find_prev_qh"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::sc_qh"
+native = ["sched"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::xfer_buf"
+native = ["uhci_chain_plan"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::frlength_ptr"
+native = ["uhci_idone", "uhci_device_isoc_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::frlength"
+native = ["uhci_device_isoc_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::set_frlength"
+native = ["uhci_idone"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::td_clear"
+native = ["uhci_alloc_std"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::td_status_clear"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::get", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::td_status_set"
+native = ["sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::get", "sys/kernel/dev/usb/uhcivar.rs::UhciSoftTd::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::sync_ops"
+native = ["uhci_xfer_syncmem"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_allocx"
+native = ["UhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_freex"
+native = ["UhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_done"
+native = ["UhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_append_qh"
+native = ["qh_link_after"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_unlink_qh"
+native = ["qh_unlink"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_bulk_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_mark_started"
+native = []
+kind = "dropped"
+reason = "the DIAGNOSTIC isdone bookkeeping is not kept (the module Deviations): the pipe state names its started transfer, which uhci_active checks"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_bulk_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_ctrl_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_intr_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_intr_set_elink"
+native = ["uhci_intr_hang"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_ctrl_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_device_intr_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_portsc"
+native = ["uhci_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_abort"
+native = ["UhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_ctrl_close"
+native = ["UhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_intr_transfer"
+native = ["UhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhci.rs::uhci_root_intr_close"
+native = ["UhciPipe::close"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usb.rs"
