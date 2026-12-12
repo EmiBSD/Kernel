@@ -31,4 +31,5 @@ pub mod scsi_disk;
 pub mod scsi_ioctl;
 pub mod scsi_message;
 pub mod scsiconf;
+pub mod sd;
 /* </CODE> */

@@ -128,7 +128,8 @@
 //!   implementing value (`saa_adapter_softc` and `sb_adapter_softc` go), and a NULL entry
 //!   point is the trait's default method, which does what the C does for NULL (`dev_probe`
 //!   0, `ioctl` `ENOTTY` as `scsibusbioctl` and `scsi_do_ioctl` answer, nothing for
-//!   `dev_minphys` and `dev_free`).
+//!   `dev_free`); `dev_minphys` answers whether the adapter has the entry, since its callers
+//!   tell a NULL one apart (sd, cd and st apply `minphys` then; N7.4b1).
 //! - `struct scsi_iopool`'s `io_get`/`io_put` and `iocookie` are the trait [`IoSource`],
 //!   whose value is the cookie; a pool without one is `scsi_default_get`/
 //!   `scsi_default_put`'s (an opening per command, the io [`SCSI_IOPOOL_POISON`]).
@@ -1134,9 +1135,13 @@ pub trait ScsiAdapter: Send + Sync + 'static {
     /// `scsi_cmd(xs)`: run the command; the transfer comes back through `scsi_done`.
     fn scsi_cmd(&self, xs: XsBox);
 
-    /// `dev_minphys(bp, link)`: trim `bp`'s count to what the adapter moves at once (a NULL
-    /// entry: nothing).
-    fn dev_minphys(&self, _bp: &Buf, _link: &ScsiLink) {}
+    /// `dev_minphys(bp, link)`: trim `bp`'s count to what the adapter moves at once; `true`
+    /// when the adapter has the entry. A NULL entry answers `false` and trims nothing: its
+    /// callers apply their own default then, as the C's test of the pointer does (`minphys`
+    /// in sd, cd and st).
+    fn dev_minphys(&self, _bp: &Buf, _link: &ScsiLink) -> bool {
+        false
+    }
 
     /// `dev_probe(link)`: whether the adapter has the link (a NULL entry: 0).
     fn dev_probe(&self, _link: &ScsiLink) -> Result<(), Errno> {
