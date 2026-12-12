@@ -624,19 +624,19 @@ impl Ohci {
     }
 
     /// `OBARR(sc)`: a read and write barrier over the whole register window.
-    fn obarr(&self) {
+    fn obarr() {
         hal::cpu::start::barrier();
     }
 
     /// `OREAD4(sc, r)`.
     pub fn oread4(&self, r: usize) -> u32 {
-        self.obarr();
+        Self::obarr();
         self.rd(r)
     }
 
     /// `OWRITE4(sc, r, x)`.
     pub fn owrite4(&self, r: usize, x: u32) {
-        self.obarr();
+        Self::obarr();
         self.wr(r, x);
     }
 }

@@ -5425,6 +5425,296 @@ native = ["usb_free_device"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/usb/ohci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ohci.rs"]
+status = "redesigned"
+notes = "N7.10a.o: ohci(4) in the kernel: the core leaked once by the PCI front-end, the bus's methods OhciBus and one OhciPipe per pipe (PipeKind) over the kernel's USB core, the schedule and every descriptor record in one Mutexed at IPL_USB (typed ids, each record owning its hardware descriptor as a DmaFrag of a block split in whole chunks), the in-flight transfers by pipe (the C's hcpriv), descriptors reserved all-or-nothing before a chain is built, the RHSC completion deferred to the soft interrupt; OPENBSD_BUGS rows 150-159 (U120 kept as xhci's); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OhciPipe::tail_td"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::tail_td"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OhciPipe::tail_itd"
+native = ["sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::tail_itd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCIXFER_INIT"
+native = ["OHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_BUS_METHODS"
+native = ["OhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_ROOT_CTRL_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_ROOT_INTR_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_CTRL_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_INTR_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_BULK_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_DEVICE_ISOC_METHODS"
+native = ["OhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_HUBD"
+native = ["ohci_hubd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_softc"
+native = ["OhciBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_pipe"
+native = ["ohci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::devname"
+native = ["sys/kernel/dev/usb/ohcivar.rs::Ohci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::queue_first"
+native = ["sys/kernel/dev/usb/usbdi.rs::usbd_pipe_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::xfer_is_isoc"
+native = ["sys/kernel/dev/usb/ohcivar.rs::Desc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::hcpriv_std"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::hcpriv_sitd"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::set_hcpriv_std"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::set_hcpriv_sitd"
+native = ["sys/kernel/dev/usb/ohcivar.rs::InFlight", "sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::inflight_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::xfer_buf"
+native = []
+kind = "dropped"
+reason = "the transfer's buffer is its UsbDma, written and read with copy_in/copy_out/zero at an offset; no slice is made from its address"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::frlength_ptr"
+native = []
+kind = "dropped"
+reason = "the frame lengths are the transfer's MArray<u16> (XferOwned::frlengths), changed in place under its lock; no pointer is handed out"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::set_frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::xfer_sync"
+native = ["ohci_xfer_syncmem"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ed_clear"
+native = []
+kind = "dropped"
+reason = "a descriptor is zeroed through its own DmaFrag (zero over the record's size) when ohci_alloc_sed/std/sitd hands it out, as the C's memset; no Cell members to clear one by one"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::td_clear"
+native = []
+kind = "dropped"
+reason = "a descriptor is zeroed through its own DmaFrag (zero over the record's size) when ohci_alloc_sed/std/sitd hands it out, as the C's memset; no Cell members to clear one by one"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::itd_clear"
+native = []
+kind = "dropped"
+reason = "a descriptor is zeroed through its own DmaFrag (zero over the record's size) when ohci_alloc_sed/std/sitd hands it out, as the C's memset; no Cell members to clear one by one"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_or"
+native = []
+kind = "dropped"
+reason = "a member is read with its record's get and written with its set (x |= bits is set(off, get(off) | bits)), under the schedule's lock; there is no Cell member to name"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_clr"
+native = []
+kind = "dropped"
+reason = "a member is read with its record's get and written with its set (x |= bits is set(off, get(off) | bits)), under the schedule's lock; there is no Cell member to name"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_carve"
+native = ["ohci_desc_block"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::mps_rem"
+native = ["ohci_std_segments"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_alloc_std_chain"
+native = ["ohci_std_segments", "ohci_std_plan", "ohci_fill_std_chain"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_allocx"
+native = ["OhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_freex"
+native = ["OhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_ctrl_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_intr_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_bulk_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_intr_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_isoc_done"
+native = ["OhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::default_pipe"
+native = []
+kind = "dropped"
+reason = "the device's default pipe is the core's counted handle (UsbdDevice::default_pipe, read with a clone), its absence a refusal (EINVAL) where LZ panicked"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_intr_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_ctrl_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_bulk_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_intr_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_isoc_transfer"
+native = ["OhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_ctrl_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_bulk_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_device_intr_abort"
+native = ["OhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_ctrl_close"
+native = ["OhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_root_intr_close"
+native = ["OhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::ohci_setup_isoc"
+native = ["ohci_open_ed"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/usb/ohcireg.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/ohcireg.rs"]
@@ -5456,7 +5746,7 @@ rust = "sys/kernel/dev/usb/ohcivar.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/ohcivar.rs"]
 status = "redesigned"
-notes = "N7.10a.o: <dev/usb/ohcivar.h> in the kernel: the core (Ohci, an MArc the front-end keeps) with the registers behind two private functions and the schedule (OhciState: the descriptor records in arenas by typed id, each owning its hardware descriptor as a DmaFrag, the hashes, the done lists, the per-pipe state in the pipe's ED record) in one Mutexed at IPL_USB, which the hard interrupt shares; 0 unsafe"
+notes = "N7.10a.o: <dev/usb/ohcivar.h> in the kernel: the core (Ohci, leaked once by the front-end, as xhci's) with the registers behind two private functions and the schedule (OhciState: the descriptor records in arenas by typed id, each owning its hardware descriptor as a DmaFrag, the hashes, the done lists, the per-pipe state in the pipe's ED record) in one Mutexed at IPL_USB, which the hard interrupt shares; 0 unsafe"
 
 [[module]]
 rust = "sys/kernel/dev/usb/xhcireg.rs"

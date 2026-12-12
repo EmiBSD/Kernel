@@ -30,6 +30,7 @@
 //! its rings and slots) and `xhci`. Then ohci(4) (N7.10a.o): `ohcireg`, `ohcivar` (the core,
 //! its descriptor records and schedule) and `ohci`.
 
+pub mod ohci;
 pub mod ohcireg;
 pub mod ohcivar;
 pub mod uhub;
