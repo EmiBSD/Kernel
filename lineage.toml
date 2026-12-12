@@ -3358,7 +3358,7 @@ notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core l
 rust = "sys/bsd/dev/audio.rs"
 lz = ["sys/dev/audio.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs"]
+adapted_by = ["sys/kernel/dev/mulaw.rs", "sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/audio_if.rs"
@@ -4081,9 +4081,10 @@ lz = ["sys/dev/mii/ukphy_subr.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/mulaw.rs"
+rust = "sys/kernel/dev/mulaw.rs"
+crate = "kernel"
 lz = ["sys/dev/mulaw.rs"]
-status = "inherited"
+status = "redesigned"
 
 [[module]]
 rust = "sys/bsd/dev/ofw/fdt.rs"

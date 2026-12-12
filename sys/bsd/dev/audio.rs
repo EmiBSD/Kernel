@@ -103,9 +103,6 @@ use crate::dev::audio_if::{
     AUDIO_ENCODING_ULINEAR_BE, AUDIO_ENCODING_ULINEAR_LE, AUDIODEV_TYPE_AUDIO, AUDIODEV_TYPE_MPU,
     AUDIODEV_TYPE_OPL, AudioAttachArgs, AudioHwIf, AudioParams,
 };
-use crate::dev::mulaw::{
-    mulaw_to_slinear8, mulaw24_to_slinear24, slinear8_to_mulaw, slinear24_to_mulaw24,
-};
 use crate::kern::kern_event::{
     klist_free, klist_init_mutex, klist_insert, klist_invalidate, klist_remove, knote_locked,
 };
@@ -152,6 +149,9 @@ use crate::sys::types::{Dev, minor};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::vdevgone;
 use crate::sys::vnode::{IO_NDELAY, VCHR};
+use kernel::dev::mulaw::{
+    mulaw_to_slinear8, mulaw24_to_slinear24, slinear8_to_mulaw, slinear24_to_mulaw24,
+};
 
 /// `NAUDIO`: `audio* at ...` is configured (`needs-flag`).
 pub const NAUDIO: i32 = 1;

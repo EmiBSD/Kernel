@@ -84,6 +84,7 @@
 //!
 //! Upstream: sys/dev/mulaw.c @ 3ce1f3f79392
 //! Upstream: sys/dev/mulaw.h @ 3ce1f3f79392
+//! LZ: sys/dev/mulaw.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The two tables (`mulawtolin16`, `lintomulaw`) are computed at compile time from the
@@ -93,6 +94,11 @@
 //!   slice's 4-byte groups in native byte order, as the C's `int *` walk does, without
 //!   requiring the slice to be `int`-aligned; a trailing partial group is left alone, as
 //!   the C's `(cc -= 4) >= 0` loop leaves it.
+//!
+//! ## Redesign
+//! - N7.12a: moved from `bsd` into the kernel with audio(4), its only user, unchanged: LZ's
+//!   shape was already safe (`const fn` tables, slices, no `unsafe`). The four conversions
+//!   are the kernel audio(4)'s `Conv` cases (`dev::audio`).
 
 /// G.711 mu-law to a 16-bit signed linear sample.
 pub const fn mulaw_decode(mu: u8) -> i16 {
