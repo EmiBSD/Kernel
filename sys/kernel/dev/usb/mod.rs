@@ -24,7 +24,8 @@
 //! (N7.10a.c1): `usbdivar` (the bus, device, interface, pipe and transfer, and the two method
 //! tables), `usbdi` (pipes, transfers, the completion path, requests), `usbdi_util` (the
 //! drivers' standard and class requests), `usb_mem` (the DMA memory of transfers), and the
-//! parts of `usb_subr` and `usb` they need.
+//! parts of `usb_subr` and `usb` they need. Then xhci(4) (N7.10a.x): `xhcireg` (the registers
+//! and the structures in DMA memory), `xhcivar` (the core, its rings and slots) and `xhci`.
 
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;
@@ -36,4 +37,6 @@ pub mod usbdi;
 pub mod usbdi_util;
 pub mod usbdivar;
 pub mod usbpcap;
+pub mod xhcireg;
+pub mod xhcivar;
 /* </CODE> */

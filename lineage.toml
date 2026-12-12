@@ -5399,6 +5399,20 @@ license = "NetBSD Foundation BSD-2 notice"
 notes = "N7.10a.c1 wrote the part usbdi needs (usb_delay_ms, the descriptor search and parse, usbd_fill_iface_data, usbd_setup_pipe, usbd_set_address; rows 110, 112, 113); 10a.c2 writes the rest; bsd's copy serves the class drivers meanwhile; 0 unsafe"
 
 [[module]]
+rust = "sys/kernel/dev/usb/xhcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/xhcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.x: <dev/usb/xhcireg.h> in the kernel beside bsd's copy: offsets usize (LZ's BusSize), the five DMA structures AbiPod (sysdefs::abi_pod!) so xhci.rs copies them through DmaBufs; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/xhcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/xhcivar.rs"]
+status = "redesigned"
+notes = "N7.10a.x: <dev/usb/xhcivar.h> in the kernel beside bsd's copy: the core (Xhci, leaked once as vio's VioCore) with its rings, slots and commands in one Mutexed at IPL_USB, the DMA memory hal's DmaBufs, the transfer's tail (xhci_xfer) the pipe's per-TRB table (TrbSlot) and TD queue; 0 unsafe"
+
+[[module]]
 rust = "sys/kernel/dev/usb/usb.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/usb.rs"]
