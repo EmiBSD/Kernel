@@ -108,8 +108,16 @@
 //!   0.
 //! - Row 128: `usbioctl`'s `_CDESC` and `_FDESC` on a bus whose root hub is detached but
 //!   that is not dying (between `usb_activate`'s `DVACT_RESUME` and `DVACT_WAKEUP`) answer
-//!   `EIO`, where the C hands `usb_add_task` a NULL device and dereferences it; LZ answers
-//!   the same `EIO` (`bus.root_hub.get()` refused).
+//!   `EIO`, where the C hands `usb_add_task` a NULL device and dereferences it. Reachable
+//!   only when a device outlived the root hub's detach (a child's forced `config_detach`
+//!   failed, so `usbd_detach` left it in `devices[]`) and the ioctl runs while the
+//!   suspending thread sleeps between the resume and the wakeup; otherwise the empty
+//!   `devices[]` answers `ENXIO` first, as here. LZ answers the same `EIO`
+//!   (`bus.root_hub.get()` refused).
+//! - Row 129: `usb_schedsoftintr` holds the bus's soft interrupt cell across
+//!   `softintr_schedule`, so `usb_detach` cannot disestablish the handle between the read
+//!   and the schedule; the C reads `bus->soft` unlocked from an `MPSAFE` interrupt while
+//!   the detach frees it and only then clears it.
 //! - `usbioctl` on a unit with no usb(4) answers `ENXIO`, where the C would read a NULL
 //!   softc; LZ answers the same. `usbopen` refuses such a unit first.
 //!
@@ -504,8 +512,9 @@ pub fn usb_attach(parent: Option<&DevRef>, dev: &DevRef, sc: &UsbSoftc, bus: &Bu
         return;
     };
     {
-        // The controller's interrupt reads the cell (`usb_schedsoftintr`): written with it
-        // blocked on this CPU; another CPU's waits for the kernel lock this attach holds.
+        // The controller's interrupt (at `IPL_USB` on every arm64 controller) reads the cell
+        // (`usb_schedsoftintr`): written with it blocked on this CPU, where it would spin on
+        // the writer for ever; another CPU's `MPSAFE` handler only waits for the stores.
         let _s = splhardusb();
         let _ = bus.soft.replace(Some(soft));
     }
@@ -1178,14 +1187,20 @@ pub fn usb_needs_reattach(dev: &DeviceRef) {
 /// the bus is polled; nothing for a bus usb(4) is not attached to.
 pub fn usb_schedsoftintr(bus: &UsbdBus) {
     // In case usb(4) is disabled
-    let Some(soft) = *bus.soft.read() else {
+    let cell = bus.soft.read();
+    let Some(soft) = *cell else {
         return;
     };
 
     if bus.use_polling.get() != 0 {
+        drop(cell);
         bus.ops().soft_intr();
     } else {
+        // OPENBSD_BUGS row 129: the cell held across the schedule (which takes
+        // `softintr_lock` and never sleeps), so `usb_detach` cannot empty it and disestablish
+        // the handle between this read and its use.
         soft.schedule();
+        drop(cell);
     }
 }
 
@@ -1243,7 +1258,9 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
     }
 
     // Emptied with the controller's interrupt blocked, as `usb_attach` filled it; the
-    // handler is disestablished (and waited for) after the level comes down.
+    // replacement also waits for a `usb_schedsoftintr` of another CPU that holds the cell
+    // across its schedule (row 129). The handler is disestablished (and waited for) after
+    // the level comes down.
     let soft = {
         let _s = splhardusb();
         bus.soft.replace(None)
