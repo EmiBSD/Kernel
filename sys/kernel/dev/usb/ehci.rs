@@ -173,7 +173,9 @@
 //!     the lock, completes them with nothing held, and goes on from the record after the
 //!     batch, named by id and insertion number ([`EhciState::intr_cursor`]): one walk, O(n),
 //!     as the C's. Only when that record left the list while the lock was let go (an abort
-//!     or a `done` of it) does the walk start again from the head.
+//!     or a `done` of it) does the walk start again from the head. A batch also ends at an
+//!     isochronous completion: the pipe's next transfer is found done only at the head of
+//!     the core's queue, which the completion moves on (the C completes inline).
 //!   - The root hub's replies are built in a 256-byte buffer by [`ehci_root_ctrl_reply`] (the
 //!     C writes into the transfer's buffer), then copied into it (xhci's shape).
 //!   - The timeouts' and the abort task's argument is the transfer's counted handle
@@ -1018,12 +1020,23 @@ fn ehci_softintr(sc: &'static Ehci) {
             if n == BATCH {
                 break;
             }
-            let next = st.exs.get(ex.0).and_then(|r| r.inext);
-            if let Some(f) = ehci_check_intr(&mut st, ex) {
+            let (next, isoc) = st
+                .exs
+                .get(ex.0)
+                .map_or((None, false), |r| (r.inext, matches!(r.td, Td::Itd(..))));
+            let fin = ehci_check_intr(&mut st, ex);
+            cur = next;
+            if let Some(f) = fin {
                 fins[n] = Some(f);
                 n += 1;
+                // An isochronous transfer is checked only at the head of its pipe's queue,
+                // which its completion moves on: the batch ends here, so the pipe's next
+                // transfer is checked once this one is complete, as the C completes each
+                // inline (`ehci_check_itd_intr`'s `ehci_isoc_idone`) before it walks on.
+                if isoc {
+                    break;
+                }
             }
-            cur = next;
         }
         if n == 0 {
             break;
@@ -4749,6 +4762,40 @@ mod tests {
         let st = fx.sc.st.lock();
         let ex = st.ex_of(pid, &xs[open]).unwrap();
         assert_eq!((st.intr_first, st.intr_last), (Some(ex), Some(ex)));
+    }
+
+    #[test]
+    fn two_finished_isochronous_transfers_of_a_pipe_finish_in_one_walk() {
+        // A and B on one pipe's queue, both with an inactive iTD: A is the head, so B is found
+        // done only once A is complete. The batch ends at A's completion and the walk goes on
+        // at B, as the C completes A inline before it checks B. (The pipe's methods are the
+        // bulk pipe's: the core starts B through them once A is complete, which adds a second,
+        // active record for B that this test leaves alone.)
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        let (a, b) = (xfer(&fx, &p, 0), xfer(&fx, &p, 0));
+        // Full speed: siTDs, whose completion needs no interval (the bulk endpoint has none).
+        fx.a.dev.speed.set(USB_SPEED_FULL);
+        for x in [&a, &b] {
+            assert!(matches!(
+                usb_insert_transfer(x),
+                USBD_NORMAL_COMPLETION | USBD_IN_PROGRESS
+            ));
+            x.status.set(USBD_IN_PROGRESS);
+            let ex = ehci_ex_add(&mut fx.sc.st.lock(), pid, x).unwrap();
+            let (mut st, frames) = ehci_reserve_itds(fx.sc, 1).unwrap();
+            let i = ehci_alloc_itd(&mut st, frames);
+            st.exs.get_mut(ex.0).unwrap().td = Td::Itd(i, i);
+            st.intr_insert(ex);
+        }
+        {
+            let _s = splusb();
+            ehci_softintr(fx.sc);
+        }
+        assert_eq!(a.status.get(), USBD_NORMAL_COMPLETION);
+        assert_eq!(b.status.get(), USBD_NORMAL_COMPLETION);
+        assert!(usbd_pipe_first(&p).is_none());
     }
 
     #[test]
