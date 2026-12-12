@@ -5413,11 +5413,39 @@ status = "redesigned"
 notes = "N7.10a.x: <dev/usb/xhcivar.h> in the kernel beside bsd's copy: the core (Xhci, leaked once as vio's VioCore) with its rings, slots and commands in one Mutexed at IPL_SOFTUSB (the C's splusb), the DMA memory hal's DmaBufs, the transfer's tail (xhci_xfer) the pipe's per-TRB table (TrbSlot) and TD queue; 0 unsafe"
 
 [[module]]
+rust = "sys/kernel/dev/pci/xhci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/xhci_pci.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.x: xhci(4) at pci in the kernel beside bsd's copy (the flip registers XHCI in ioconf): a native Driver whose softc holds the leaked core, the chipset/tag/id once and the interrupt cookie; the interrupt's argument the softc's counted handle; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/xhci_pci.rs::XhciPciSoftc"
+native = ["XhciPci", "XhciPciId"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/xhci_pci.rs::XhciPciSoftc::pc"
+native = ["XhciPciId"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/xhci_pci.rs::XHCI_PCI_CA"
+native = ["XhciPciDriver", "XHCI"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/usb/xhci.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/xhci.rs"]
 status = "redesigned"
 notes = "N7.10a.x: xhci(4) in the kernel beside bsd's copy (the image keeps bsd's until the flip): the core leaked once, the bus's methods XhciBus and one XhciPipe per pipe over the kernel's USB core (UsbPipe: Any for the cross-pipe reads), the endpoint state in its slot's table, a TD per transfer in the pipe's per-TRB table (O(1) from an event), one Mutexed at IPL_SOFTUSB released in batches for the completions; U120 fixed (OPENBSD_BUGS 109), rows 130-134, row 9 carried; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_CD"
+native = ["sys/kernel/dev/pci/xhci_pci.rs::XHCI"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/dev/usb/xhci.rs::XHCIXFER_INIT"
