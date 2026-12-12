@@ -25978,6 +25978,13 @@ kind = "dropped"
 reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
 
 [[module]]
+rust = "sys/kernel/dev/scsi/scsi_ioctl.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsi_ioctl.rs"]
+status = "redesigned"
+notes = "N7.4a2: scsi_ioctl.c in the kernel beside bsd's copy (bsd's stays until the flip, N7.4f): every check of the C kept in its order (the read-safe table, FWRITE, cmdlen against struct scsi_generic, datalen against MAXPHYS); the transfer an owned XsBox moved through scsi_xs_sync, its data an owned zeroed MArray (LZ's DmaBuf, set_data and clear_data go), the user's buffer through UserPtr slices; SCIOCIDENTIFY's bus unit the bus's words' bus_unit, the adapter's ioctl a trait method over the argument's bytes; kept as the C: ATAIOCCOMMAND's ignored timeout and its sense answered ATACMD_OK"
+
+[[module]]
 rust = "sys/kernel/dev/scsi/scsi_message.rs"
 crate = "kernel"
 lz = ["sys/scsi/scsi_message.rs"]
