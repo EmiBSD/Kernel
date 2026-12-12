@@ -69,7 +69,8 @@
 //!   midlayer sees for the polled transfer is the C's, `XS_TIMEOUT` with `resid = datalen`;
 //!   the others in flight, which the C left to the device, finish `XS_RESET` (the midlayer
 //!   retries both). A poll whose request completed between its last look and the recovery
-//!   resets nothing.
+//!   resets nothing. The recovery resets the whole device, so every LUN on the bus then
+//!   reports a unit attention (the reset), which the C, resetting nothing, never causes.
 //! - A used entry on the control or event queue (vioscsi.c:141-147, 343-370: the C's
 //!   `vq_done` completes it as slot 0's request, `qe_vr_index` being 0 there) is dropped:
 //!   no slot of the driver stands for it (U132, docs/OPENBSD_BUGS.md).
@@ -78,7 +79,10 @@
 //!   issuer sends one (`scsi_ioctl` refuses a `cmdlen` past `struct scsi_generic`), and
 //!   here the bytes past it are zero.
 //! - A transfer with `SCSI_DATA_IN` or `SCSI_DATA_OUT` and no bytes (`datalen` 0) goes out
-//!   with its headers only, as the C's empty load; the map holds it parked.
+//!   with its headers only; the map holds it parked. The C loads `vr_data` with 0 bytes
+//!   (vioscsi.c:225-230), and arm64's `_dmamap_load` (bus_dma.c:290-296) answers
+//!   `dm_nsegs = 1` with `dm_segs[0]` left from the map's previous load: the device is
+//!   handed the previous transfer's (possibly freed) buffer (docs/OPENBSD_BUGS.md).
 //! - `vioscsi_alloc_reqs`'s `DPRINTF`s of the contiguity walk are gone with the walk
 //!   (`Virtqueue::chain_contiguous`); `vioscsi_debug` is 0, as the C's.
 //!
@@ -1580,7 +1584,8 @@ mod tests {
         assert_eq!(back[0].error, XS_DRIVER_STUFFUP);
         put_all(back);
 
-        // Data asked for and none given: the headers only, as the C's empty load.
+        // Data asked for and none given: the headers only (the C hands the device the
+        // stale segment of the map's previous load, docs/OPENBSD_BUGS.md).
         let inq = ScsiInquiry {
             opcode: INQUIRY,
             ..ScsiInquiry::default()

@@ -98,6 +98,12 @@
 //!   its later `virtio_enqueue_p` writes descriptors the queue may hand out: the kernel's
 //!   queue refuses an enqueue on an unreserved slot); the transfers completed only after
 //!   `virtio_reinit_end`, so no `scsi_done` starts a command on a queue being rebuilt.
+//! - A READ or WRITE whose length comes out 0 (`datalen` 0, or a sector count of 0) goes
+//!   out as the header and the status byte alone, its transfer parked in the slot's map.
+//!   The C loads the payload map with 0 bytes and enqueues `dm_nsegs` segments; arm64's
+//!   `_dmamap_load` (bus_dma.c:290-296) answers `dm_nsegs = 1` with `dm_segs[0]` left from
+//!   the map's previous load, so the device is handed the previous transfer's (possibly
+//!   freed) buffer to read or write (docs/OPENBSD_BUGS.md).
 //!   What the midlayer sees is the C's: each aborted transfer `XS_DRIVER_STUFFUP` with
 //!   `resid = datalen`, the "SCSI_POLL timed out" line.
 //! - `vioblk_rw_decode` reads the CDB by its length, as the C (not by opcode as
@@ -457,7 +463,9 @@ impl VioblkCore {
                 Dir::ToDevice
             };
             if len == 0 {
-                // The C's load of no bytes succeeds with no segment, whatever `xs->data`.
+                // No bytes to move: the header and the status byte alone. The C loads
+                // the map anyway, and arm64's `_dmamap_load` of 0 bytes answers one stale
+                // segment that goes to the device (docs/OPENBSD_BUGS.md, the deviations).
                 slot.map.park(xs);
             } else if let Err((xs, e)) = slot.map.load(xs, len, dir) {
                 drop(g);
@@ -1815,7 +1823,8 @@ mod tests {
         assert_eq!((back[0].error, back[0].resid), (XS_DRIVER_STUFFUP, 512));
         put_all(back);
 
-        // No data at all: the header and the status byte go out, as the C's empty load.
+        // No data at all: the header and the status byte alone (the C hands the device
+        // the stale segment of the map's previous load, docs/OPENBSD_BUGS.md).
         let (xs, i) = xfer(&link, &rw10(READ_10, 7, 1), 10, 0);
         scsi_xs_exec(xs);
         {

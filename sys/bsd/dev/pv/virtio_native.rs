@@ -785,9 +785,10 @@ impl DmaMap for LegacyMap {
         Ok(n)
     }
 
-    /// `bus_dmamap_load(t, map, addr, len, NULL, BUS_DMA_WRITE | BUS_DMA_READ |
-    /// BUS_DMA_NOWAIT ..)` of a SCSI transfer's data (the kernel's vioblk and vioscsi,
-    /// N7.4c), then `dm_segs[0 .. dm_nsegs]` copied to `segs`.
+    /// `bus_dmamap_load(t, map, addr, len, NULL, flags)` of a SCSI transfer's data (the
+    /// kernel's vioblk and vioscsi, N7.4c), `flags` being `BUS_DMA_WRITE` toward the device
+    /// or `BUS_DMA_READ` from it, with `BUS_DMA_NOWAIT` or `BUS_DMA_WAITOK`; then
+    /// `dm_segs[0 .. dm_nsegs]` copied to `segs`.
     fn load(
         &mut self,
         _by: &Owner,
