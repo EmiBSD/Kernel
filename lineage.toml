@@ -25922,6 +25922,38 @@ kind = "merged"
 lz = "sys/scsi/scsi_base.rs::scsi_xsh_add_unchecked"
 native = ["scsi_xsh_enqueue"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::ScsiPlug"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::ScsiPlug"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::SCSI_PLUG_POOL"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::SCSI_PLUG_POOL"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_plug_add"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_plug_add"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_req_probe"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_probe"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_req_detach"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_detach"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_plug_take"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_plug_take"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_plug_probe"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_plug_probe"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/scsi/scsi_base.rs::scsi_plug_detach"
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_plug_detach"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/scsi_debug.rs"
@@ -25959,7 +25991,7 @@ rust = "sys/kernel/dev/scsi/scsiconf.rs"
 crate = "kernel"
 lz = ["sys/scsi/scsiconf.rs"]
 status = "redesigned"
-notes = "N7.4a1: scsiconf.h's half in the kernel beside bsd's copy (the .c half is N7.4a2; bsd's stays until the flip, N7.4f): the transfer an owned PoolBox moved through the adapter and back (U97), plain fields; links, pools and the bus counted (LinkRef an erased MArc, the link not Unpin), the adapter and the io source traits, handler kinds a closed enum, devid a counted value with its own bytes"
+notes = "N7.4a1: scsiconf.h's half in the kernel beside bsd's copy (the .c half is N7.4a2; bsd's stays until the flip, N7.4f): the transfer an owned PoolBox moved through the adapter and back (U97), plain fields; links, pools and the bus counted (LinkRef an erased MArc, the link not Unpin), the adapter and the io source traits, handler kinds a closed enum, devid a counted value with its own bytes; N7.4a2: scsiconf.c's half beside it: scsibus a native typed driver (ScsibusDriver, SCSIBUS), its links an owned chain of counted links under the softc's IPL_BIO mutex, the walks that sleep over a snapshot of handles (scsi_links), the probe in the C's order with goto bad a labelled block, bio_register through the Bio bridge, scsi_plug's requests (moved from scsi_base) a TypedPool item shared with its task holding the bus counted; fixed: scsi_activate_link's NULL device, scsi_get_target_luns past 256 LUNs, the plug's freed bus; kept: scsi_devid_pg80's u_int8_t length"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiDevProbeFn"
 native = ["ScsiAdapter"]
@@ -26028,6 +26060,48 @@ lz = "sys/scsi/scsiconf.rs::ScsiXferList"
 native = []
 kind = "dropped"
 reason = "struct scsi_xfer_list goes with xfer_list (an adapter queues the boxes it owns in its own structure)"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf"
+native = []
+kind = "dropped"
+reason = "LZ's malloc(9) stand-in for dma_alloc(9): the replies are MArray<u8> buffers (malloc(9), M_DEVBUF, zeroed) viewed with hal::mem::pod, freed by their drop"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf::new"
+native = []
+kind = "dropped"
+reason = "MArray::new of the reply's length (DmaBuf's row)"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf::bytes"
+native = []
+kind = "dropped"
+reason = "the MArray is the bytes (DmaBuf's row)"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf::wire"
+native = []
+kind = "dropped"
+reason = "hal::mem::pod::view_mut over the MArray (DmaBuf's row)"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::SCSIBUS_CA"
+native = ["ScsibusDriver", "SCSIBUS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::SCSIBUS_CD"
+native = ["ScsibusDriver", "SCSIBUS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::scsibus_softc"
+native = ["softc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::devid_copy"
+native = []
+kind = "dropped"
+reason = "a devid is a counted value (DevidRef): devid_copy is its clone"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::devid_free"
+native = []
+kind = "dropped"
+reason = "a devid is a counted value (DevidRef): devid_free is the drop of its last handle"
 
 [[module]]
 rust = "sys/kernel/dev/sensors.rs"

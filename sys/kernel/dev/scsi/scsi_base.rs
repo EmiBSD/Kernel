@@ -3111,6 +3111,7 @@ mod tests {
             buswidth: 8,
             adapter_target: SDEV_NO_ADAPTER_TARGET,
             luns: 8,
+            bus_unit: 0,
         };
         let bus = MArc::new(M_DEVBUF, M_WAITOK, bus).expect("bus");
         let link = LinkRef::new(ScsiLink::new(bus, 1, 0), M_WAITOK).expect("link");
