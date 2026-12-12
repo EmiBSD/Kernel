@@ -71,11 +71,6 @@
 //! [`scsi_xs_put`] gives the transfer, the opening and the link's slot back.
 //!
 //! ## Deviations
-//! - `scsi_xfer_pool` is a `BoxPool` without `pool_setlowat(8)` and `pool_prime(8)`: `hal`'s
-//!   pools have neither yet, so `vmstat -m`'s "scxspl" row would show its minimum pages and
-//!   its primed pages as 0 at the flip (N7.4f), where the C shows the eight items' pages. An
-//!   open question for the user (a `hal` method before the flip); `bsd`'s copy keeps them
-//!   until then.
 //! - `scsi_plug_pool`, `scsi_req_probe`, `scsi_req_detach` and their tasks are `scsiconf.c`'s
 //!   half's (N7.4a2): they call `scsi_probe` and `scsi_detach`.
 //! - `SCSIDEBUG` is not configured: the `SC_DEBUG`, `SC_DEBUG_SENSE` and `#ifdef SCSIDEBUG`
@@ -87,10 +82,11 @@
 //!   `interpret_sense` or [`scsi_delay`] means "retry", as the C's `ERESTART`.
 //! - The movers' mutex (`struct scsi_io_mover`'s) is the pool's: a mover waits while its
 //!   handler is linked on a queue and is given its io (or none) by being unlinked under the
-//!   pool's mutex, with a `wakeup_one` on the handler's address ("scsiiomv").
-//! - `scsi_link_shutdown` and `scsi_iopool_destroy` give the waiting movers their `NULL`
-//!   at once, under the pool's mutex, where the C gives it after the mutex is left (and,
-//!   for the link, after `pending` drained): a mover only returns `NULL` from it.
+//!   pool's mutex, with a `wakeup_one` on the handler's address ("scsiiomv"). So
+//!   `scsi_link_shutdown` (after `pending` drained, as the C) and `scsi_iopool_destroy` give
+//!   their collected movers no io by unlinking them under the pool's mutex, where the C calls
+//!   `scsi_xs_get_done(cookie, NULL)` just after leaving it; a mover reads its io only once
+//!   it holds that mutex again, so it sees the C's order.
 //! - A handler of the pool's queue whose kind is a transfer handler is given its transfer
 //!   from the pool's mutex: `scsi_xs_io`'s `pool_get(PR_NOWAIT)` runs under it, so a failure
 //!   puts the handler back on its link's queue before anyone else sees it (the C's
@@ -102,17 +98,26 @@
 //! - [`scsi_xsh_clear`] is new: it drops the owner a driver gave [`scsi_xsh_set`] (a softc
 //!   that holds its own handler), for the driver's detach after [`scsi_xsh_del`].
 //! - The common commands move their data through a buffer of the midlayer's own
-//!   (`XsData::Owned`, `M_DEVBUF`, `M_NOWAIT` under `SCSI_NOSLEEP`), copied from and back
-//!   into the caller's structure: a transfer holds no reference to its caller's memory. With
-//!   no memory the command is not sent and the caller gets `ENOMEM` (the C needs none).
+//!   (`XsData::Owned`, `M_DEVBUF`), copied from and back into the caller's structure: a
+//!   transfer holds no reference to its caller's memory. The buffer is made before
+//!   `scsi_xs_get`, as the C's callers `dma_alloc` theirs, so no opening is held while it
+//!   may sleep for memory (a swap disk's only opening against the pagedaemon). It is
+//!   `M_WAITOK` and never fails, except under `SCSI_NOSLEEP` (`M_NOWAIT`), where no memory
+//!   returns `ENOMEM` before any opening is taken: the case where the C's callers that
+//!   `dma_alloc(PR_NOWAIT)` (cd(4)'s ioctls) already return `ENOMEM`.
+//! - `scsi_copy_internal_data` copies into the midlayer's own buffer or the buffer's pages
+//!   (`bp`), and prints its "not supported" line for `datalen == 0`, as the C; a transfer
+//!   with data but no bytes to reach (no data, or a kernel range, which only crash dumps
+//!   write from) panics, where the C would copy to the address.
 //! - `scsi_mode_select` and `scsi_mode_select_big` send at most the list they are given,
 //!   whatever its header's `data_length` (written by the device's MODE SENSE) claims
 //!   (`docs/OPENBSD_BUGS.md` row 109: the C sends past the 254-byte buffer). `scsi_report_luns`
 //!   asks for at most the size of its `data` (the C trusts `datalen`, which every caller
 //!   gives as that size).
 //! - `scsi_mode_sense_page` and `scsi_mode_sense_big_page` return the page's offset in the
-//!   buffer, and none for a page the header places past the buffer's 254 bytes
-//!   (`docs/OPENBSD_BUGS.md` row 110: the C returns a pointer there and its callers read it).
+//!   buffer, and none for a page whose `pg_length` bytes the header places past the
+//!   buffer's 254 bytes, wholly or in part (`docs/OPENBSD_BUGS.md` row 110: the C returns a
+//!   pointer there and its callers read the page from it).
 //! - `scsi_done` panics for a transfer without a `done` (the C calls NULL);
 //!   `scsi_decode_sense` returns its text by value (the C's `static char rqsbuf[132]`).
 //!
@@ -141,6 +146,20 @@
 //!   shape, with every adapter); nothing else of this module walks or searches more than the
 //!   C: the chain of finished transfers holds the transfers of one link that finished and
 //!   were not yet taken back, at most its openings.
+//! - A [`LinkRef`] reaches its link through a checked downcast (an indirect `type_id`
+//!   call; `scsiconf`'s redesign): each function on the I/O path (`scsi_xs_get`,
+//!   `scsi_xs_io`, `scsi_xs_put`, `scsi_xs_sync` and its done, `scsi_xsh_add`/`_del`,
+//!   `scsi_link_shutdown`, the dispatch's failure arm) binds `&ScsiLink` once and works on
+//!   it; what remains is one such call per function where the C follows `xs->sc_link`, a
+//!   cost for the close's bench to name (decision 43), removed with the erasure when
+//!   `MArc` of a `!Unpin` value can live in an `Unpin` box.
+//! - `scsi_xfer_pool` ("scxspl", `pool_setlowat(8)` and `pool_prime(8)` as the C, N7.4h's
+//!   `BoxPool::set_lowat`/`prime`) is a `BoxPool<ScsiXfer>`: `vmstat -m`'s item size for it
+//!   is this type's (272 bytes), not the C's `struct scsi_xfer` (216 bytes on arm64), as
+//!   for `bufpl` (the pinned test `scxspl_items_are_the_measured_size`).
+//! - The transfer handler's dispatch clones the link only when it gives the handler no
+//!   transfer (the failure arm needs it once the queue's borrow ended); a transfer made
+//!   holds its own clone, as the C's `xs->sc_link`.
 
 use core::fmt;
 use core::mem::size_of;
@@ -1371,9 +1390,12 @@ pub fn scsi_init() {
     }
     // SCSI_DELAY (historical: older buses may need a moment to stabilize) is not configured.
 
-    // Initialize the scsi_xfer pool; pool_setlowat(8) and pool_prime(8) wait for hal (the
-    // module's deviations).
+    // Initialize the scsi_xfer pool, its reserve kept and made now (it also keeps the
+    // interrupt-time PR_NOWAIT gets of the transfer handlers from failing under pressure).
     let _ = SCSI_XFER_POOL.init(IPL_BIO, 0, "scxspl");
+    SCSI_XFER_POOL.set_lowat(8);
+    // The C ignores pool_prime's result: the pool still works, only unprimed.
+    let _ = SCSI_XFER_POOL.prime(8);
 }
 
 /// `scsi_pending_start`: counts one more runner of a queue in `running` (under its mutex);
@@ -1537,7 +1559,8 @@ fn scsi_ioh_dispatch(iopl: &ScsiIopool, io: ScsiIo) -> Dispatched {
     /// What the head of the queue turned out to be, its borrow ended.
     enum Head {
         Mover(*const ScsiIohandler),
-        Xsh(XshFn, AnyArc, Option<XsBox>, LinkRef),
+        Xsh(XshFn, AnyArc, XsBox),
+        XsFailed(LinkRef),
         Handler(ScsiIohFn, AnyArc),
     }
 
@@ -1562,8 +1585,16 @@ fn scsi_ioh_dispatch(iopl: &ScsiIopool, io: ScsiIo) -> Dispatched {
                 let xs = SCSI_XFER_POOL.get(PR_NOWAIT, || {
                     ScsiXfer::new(link.clone(), SCSI_NOSLEEP, Some(io))
                 });
-                e.set_q_state(if xs.is_some() { RUNQ_IDLE } else { RUNQ_LINKQ });
-                Head::Xsh(*f, owner(), xs, link.clone())
+                match xs {
+                    Some(xs) => {
+                        e.set_q_state(RUNQ_IDLE);
+                        Head::Xsh(*f, owner(), xs)
+                    }
+                    None => {
+                        e.set_q_state(RUNQ_LINKQ);
+                        Head::XsFailed(link.clone())
+                    }
+                }
             }
             IohKind::Handler(f) => {
                 e.set_q_state(RUNQ_IDLE);
@@ -1578,17 +1609,18 @@ fn scsi_ioh_dispatch(iopl: &ScsiIopool, io: ScsiIo) -> Dispatched {
             wakeup_one(chan);
             Dispatched::Moved
         }
-        Head::Xsh(f, owner, Some(xs), _) => {
+        Head::Xsh(f, owner, xs) => {
             iopl.queue.remove_first(&mut g);
             Dispatched::Xsh(f, owner, xs)
         }
-        Head::Xsh(_, _, None, link) => {
+        Head::XsFailed(link) => {
             // scsi_xs_io's failure: scsi_link_close's pending--, then scsi_xsh_add.
-            let lp = link.link_pool();
+            let l: &ScsiLink = &link;
+            let lp = l.link_pool();
             let lq = lp.lq.get_mut(&mut g);
             lq.pending -= 1;
             let drained = lq.pending == 0;
-            let dying = link.state_isset(SDEV_S_DYING);
+            let dying = l.state_isset(SDEV_S_DYING);
             if dying && drained {
                 wakeup_one(ptr::from_ref(&lp.lq));
             }
@@ -1598,7 +1630,7 @@ fn scsi_ioh_dispatch(iopl: &ScsiIopool, io: ScsiIo) -> Dispatched {
                 }
                 iopl.queue.remove_first(&mut g);
             } else {
-                iopl.queue.move_first_to(&mut g, &link.queue);
+                iopl.queue.move_first_to(&mut g, &l.queue);
             }
             Dispatched::XsFailed(link)
         }
@@ -1734,7 +1766,7 @@ fn scsi_xsh_enqueue(link: &ScsiLink, ioh: Pin<&ScsiIohandler>) -> bool {
 /// idle.
 pub fn scsi_xsh_add(xsh: Pin<&ScsiXshandler>) -> bool {
     let ioh = project(xsh, |x| &x.ioh);
-    let link = scsi_xsh_link(&ioh);
+    let link: &ScsiLink = scsi_xsh_link(&ioh);
     let rv = scsi_xsh_enqueue(link, ioh);
 
     // lets get some io up in the air
@@ -1747,7 +1779,7 @@ pub fn scsi_xsh_add(xsh: Pin<&ScsiXshandler>) -> bool {
 /// on one.
 pub fn scsi_xsh_del(xsh: &ScsiXshandler) -> bool {
     let ioh = &xsh.ioh;
-    let link = scsi_xsh_link(ioh);
+    let link: &ScsiLink = scsi_xsh_link(ioh);
     let lp = link.link_pool();
     let mut g = lp.pool.q.lock();
     let rv = match ioh.q_state() {
@@ -1809,28 +1841,30 @@ fn scsi_xsh_runqueue(link: &ScsiLink) {
 /// `scsi_xs_get`: a transfer for `link`, sleeping for an opening of the link and an io of its
 /// pool unless `SCSI_NOSLEEP`; `None` when the link is dying or nothing is free.
 pub fn scsi_xs_get(link: &LinkRef, flags: i32) -> Option<XsBox> {
-    if link.state_isset(SDEV_S_DYING) {
+    // One checked deref of the handle for the whole call (the module's redesign).
+    let l: &ScsiLink = link;
+    if l.state_isset(SDEV_S_DYING) {
         return None;
     }
-    let iopl = link.pool();
+    let iopl = l.pool();
 
-    let io = if !scsi_link_open(link) {
+    let io = if !scsi_link_open(l) {
         if flags & SCSI_NOSLEEP != 0 {
             return None;
         }
         // really custom xs handler to avoid scsi_xsh_ioh
         let m = pin!(ScsiIohandler::new());
         let _ = m.bind(iopl, IohKind::XsMover(link.clone()), None);
-        if !scsi_xsh_enqueue(link, m.as_ref()) {
+        if !scsi_xsh_enqueue(l, m.as_ref()) {
             return None;
         }
-        scsi_xsh_runqueue(link);
+        scsi_xsh_runqueue(l);
         scsi_move(&m)?
     } else if let Some(io) = scsi_iopool_get(iopl) {
         io
     } else {
         if flags & SCSI_NOSLEEP != 0 {
-            scsi_link_close(link);
+            scsi_link_close(l);
             return None;
         }
         let m = pin!(ScsiIohandler::new());
@@ -1839,34 +1873,37 @@ pub fn scsi_xs_get(link: &LinkRef, flags: i32) -> Option<XsBox> {
         scsi_move(&m)?
     };
 
-    scsi_xs_io(link, io, flags)
+    scsi_xs_io(link, l, io, flags)
 }
 
-/// `scsi_link_shutdown`: the link is dying: its waiting movers get no io, and the caller
-/// sleeps until every opening of the link came back ("pendxs").
+/// `scsi_link_shutdown`: the link is dying: its waiting movers are collected, the caller
+/// sleeps until every opening of the link came back ("pendxs"), and only then do the movers
+/// get no io.
 pub fn scsi_link_shutdown(link: &LinkRef) {
-    let lp = link.link_pool();
+    let l: &ScsiLink = link;
+    let lp = l.link_pool();
     let iopl = &lp.pool;
+    // The collected movers stay linked here (so they keep sleeping) until pending drained.
     let sleepers = pin!(ScsiRunq::new());
     let mut g = iopl.q.lock();
 
     loop {
-        let (chan, mover) = {
-            let Some(e) = link.queue.first(&g) else {
+        let mover = {
+            let Some(e) = l.queue.first(&g) else {
                 break;
             };
             e.set_q_state(RUNQ_IDLE);
-            e.io.store(0, Ordering::Relaxed);
             let mover = matches!(e.bound().kind, IohKind::XsMover(_));
             #[cfg(feature = "diagnostic")]
             if !mover {
                 kpanic(format_args!("scsi_link_shutdown: scsi_xshandler on link"));
             }
-            (ptr::from_ref(e), mover)
+            mover
         };
-        link.queue.remove_first(&mut g);
         if mover {
-            wakeup_one(chan);
+            l.queue.move_first_to(&mut g, &sleepers);
+        } else {
+            l.queue.remove_first(&mut g);
         }
     }
 
@@ -1876,12 +1913,13 @@ pub fn scsi_link_shutdown(link: &LinkRef) {
         &mut g,
         usize::MAX,
         |e| match &e.bound().kind {
-            IohKind::XsMover(l) if LinkRef::ptr_eq(l, link) => {
+            IohKind::XsMover(ml) if LinkRef::ptr_eq(ml, link) => {
+                e.set_q_state(RUNQ_IDLE);
                 gone += 1;
                 true
             }
             #[cfg(feature = "diagnostic")]
-            IohKind::Xsh(l, _) if LinkRef::ptr_eq(l, link) => {
+            IohKind::Xsh(xl, _) if LinkRef::ptr_eq(xl, link) => {
                 kpanic(format_args!("scsi_link_shutdown: scsi_xshandler on pool"))
             }
             _ => false,
@@ -1889,21 +1927,23 @@ pub fn scsi_link_shutdown(link: &LinkRef) {
         &sleepers,
     );
     lp.lq.get_mut(&mut g).pending -= gone;
+
+    while lp.lq.get(&g).pending > 0 {
+        let _ = g.sleep(ptr::from_ref(&lp.lq), PRIBIO, "pendxs");
+    }
+
+    // scsi_xs_get_done(cookie, NULL) for each, in the order collected: unlinked with no io
+    // under the pool's mutex, which the mover takes again before it reads its io.
     loop {
         let chan = {
             let Some(e) = sleepers.first(&g) else {
                 break;
             };
-            e.set_q_state(RUNQ_IDLE);
             e.io.store(0, Ordering::Relaxed);
             ptr::from_ref(e)
         };
         sleepers.remove_first(&mut g);
         wakeup_one(chan);
-    }
-
-    while lp.lq.get(&g).pending > 0 {
-        let _ = g.sleep(ptr::from_ref(&lp.lq), PRIBIO, "pendxs");
     }
 }
 
@@ -1934,9 +1974,9 @@ pub fn scsi_link_close(link: &ScsiLink) {
     scsi_xsh_runqueue(link);
 }
 
-/// `scsi_xs_io`: the transfer for an opening and an io of `link`; `None` (both given back)
-/// when the pool has no item.
-fn scsi_xs_io(link: &LinkRef, io: ScsiIo, flags: i32) -> Option<XsBox> {
+/// `scsi_xs_io`: the transfer for an opening and an io of `link` (`l`, its link already
+/// reached); `None` (both given back) when the pool has no item.
+fn scsi_xs_io(link: &LinkRef, l: &ScsiLink, io: ScsiIo, flags: i32) -> Option<XsBox> {
     let pflags = if flags & SCSI_NOSLEEP != 0 {
         PR_NOWAIT
     } else {
@@ -1944,8 +1984,8 @@ fn scsi_xs_io(link: &LinkRef, io: ScsiIo, flags: i32) -> Option<XsBox> {
     };
     let xs = SCSI_XFER_POOL.get(pflags, || ScsiXfer::new(link.clone(), flags, Some(io)));
     if xs.is_none() {
-        scsi_io_put(link.pool(), io);
-        scsi_link_close(link);
+        scsi_io_put(l.pool(), io);
+        scsi_link_close(l);
     }
     xs
 }
@@ -1962,19 +2002,22 @@ pub fn scsi_xs_put(mut xs: XsBox) {
     let Some(io) = io else {
         kpanic(format_args!("scsi_xs_put: a transfer without an io"));
     };
-    scsi_io_put(link.pool(), io);
-    scsi_link_close(&link);
+    let l: &ScsiLink = &link;
+    scsi_io_put(l.pool(), io);
+    scsi_link_close(l);
 }
 
 /// The midlayer's own buffer for a command's data (the C's `dma_alloc`ed reply, or the
-/// caller's page sent), a copy of `src`; `M_NOWAIT` under `SCSI_NOSLEEP`.
-fn scsi_data_buf(flags: i32, src: &[u8]) -> Option<MArray<u8>> {
+/// caller's page sent), `len` bytes made by `init`. Made before the transfer is asked for,
+/// as the C's callers `dma_alloc` before `scsi_xs_get`: no opening is held while it may
+/// sleep for memory. `M_NOWAIT` under `SCSI_NOSLEEP`, so `None` only then.
+fn scsi_data_buf(flags: i32, len: usize, init: impl FnMut(usize) -> u8) -> Option<MArray<u8>> {
     let mflags = if flags & SCSI_NOSLEEP != 0 {
         M_NOWAIT
     } else {
         M_WAITOK
     };
-    MArray::new(M_DEVBUF, mflags, src.len(), |i| src[i])
+    MArray::new(M_DEVBUF, mflags, len, init)
 }
 
 /// Copies the transfer's own buffer back into the caller's `dst` (the C's adapter wrote
@@ -1986,14 +2029,9 @@ fn scsi_data_back(xs: &ScsiXfer, dst: &mut [u8]) {
     }
 }
 
-/// Runs a command that moves `data` (in or out, as `xs.flags` say) through the midlayer's
-/// own buffer and copies the buffer back into `data`; `ENOMEM` (the transfer given back)
-/// when no buffer can be had.
-fn scsi_xs_sync_data(mut xs: XsBox, data: &mut [u8]) -> Result<(), Errno> {
-    let Some(buf) = scsi_data_buf(xs.flags, data) else {
-        scsi_xs_put(xs);
-        return Err(Errno::ENOMEM);
-    };
+/// Runs a command whose data (in or out, as `xs.flags` say) is the midlayer's buffer `buf`,
+/// and copies the buffer back into the caller's `data`.
+fn scsi_xs_sync_data(mut xs: XsBox, buf: MArray<u8>, data: &mut [u8]) -> Result<(), Errno> {
     xs.datalen = buf.len();
     xs.data = XsData::Owned(buf);
     let (xs, error) = scsi_xs_sync(xs);
@@ -2040,14 +2078,13 @@ pub fn scsi_inquire(link: &LinkRef, inqbuf: &mut ScsiInquiryData, flags: i32) ->
     let mut bytes = SID_SCSI2_HDRLEN + SID_SCSI2_ALEN;
     let mut retries = 0;
     loop {
-        let Some(mut xs) = scsi_xs_get(link, flags) else {
-            return Err(Errno::EBUSY);
-        };
         bytes = bytes.min(size_of::<ScsiInquiryData>());
         let out = &mut hal::user::bytes_of_mut(core::slice::from_mut(inqbuf))[..bytes];
-        let Some(buf) = scsi_data_buf(flags, out) else {
-            scsi_xs_put(xs);
+        let Some(buf) = scsi_data_buf(flags, bytes, |i| out[i]) else {
             return Err(Errno::ENOMEM);
+        };
+        let Some(mut xs) = scsi_xs_get(link, flags) else {
+            return Err(Errno::EBUSY);
         };
         scsi_init_inquiry(&mut xs, 0, 0, buf);
         let (xs, error) = scsi_xs_sync(xs);
@@ -2080,15 +2117,14 @@ pub fn scsi_inquire_vpd(link: &LinkRef, buf: &mut [u8], page: u8, flags: i32) ->
     if link.flags_isset(SDEV_UMASS) {
         return Err(Errno::EJUSTRETURN);
     }
+    let Some(data) = scsi_data_buf(flags, buf.len(), |i| buf[i]) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_IN | SCSI_SILENT) else {
         return Err(Errno::ENOMEM);
     };
     xs.retries = 2;
     xs.timeout = 10000;
-    let Some(data) = scsi_data_buf(flags, buf) else {
-        scsi_xs_put(xs);
-        return Err(Errno::ENOMEM);
-    };
     scsi_init_inquiry(&mut xs, SI_EVPD, page, data);
     let (xs, error) = scsi_xs_sync(xs);
     scsi_data_back(&xs, buf);
@@ -2103,6 +2139,10 @@ pub fn scsi_read_cap_10(
     rdcap: &mut ScsiReadCapData,
     flags: i32,
 ) -> Result<(), Errno> {
+    let out = hal::user::bytes_of_mut(core::slice::from_mut(rdcap));
+    let Some(buf) = scsi_data_buf(flags, out.len(), |i| out[i]) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_IN | SCSI_SILENT) else {
         return Err(Errno::ENOMEM);
     };
@@ -2112,7 +2152,7 @@ pub fn scsi_read_cap_10(
     xs.cmdlen = size_of::<ScsiReadCapacity>();
     xs.timeout = 20000;
     // SCSIDEBUG (not configured): the data read.
-    scsi_xs_sync_data(xs, hal::user::bytes_of_mut(core::slice::from_mut(rdcap)))
+    scsi_xs_sync_data(xs, buf, out)
 }
 
 /// `scsi_read_cap_16`: READ CAPACITY (16) into `rdcap`.
@@ -2121,6 +2161,10 @@ pub fn scsi_read_cap_16(
     rdcap: &mut ScsiReadCapData16,
     flags: i32,
 ) -> Result<(), Errno> {
+    let out = hal::user::bytes_of_mut(core::slice::from_mut(rdcap));
+    let Some(buf) = scsi_data_buf(flags, out.len(), |i| out[i]) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_IN | SCSI_SILENT) else {
         return Err(Errno::ENOMEM);
     };
@@ -2131,7 +2175,7 @@ pub fn scsi_read_cap_16(
     xs.set_cmd(&cdb);
     xs.cmdlen = size_of::<ScsiReadCapacity16>();
     xs.timeout = 20000;
-    scsi_xs_sync_data(xs, hal::user::bytes_of_mut(core::slice::from_mut(rdcap)))
+    scsi_xs_sync_data(xs, buf, out)
 }
 
 /// `scsi_prevent`: prevents or allows the removal of the media (`PR_PREVENT`, `PR_ALLOW`);
@@ -2185,6 +2229,9 @@ pub fn scsi_mode_sense(
     flags: i32,
 ) -> Result<(), Errno> {
     let len = size_of::<ScsiModeSenseBuf>();
+    let Some(buf) = scsi_data_buf(flags, len, |_| 0) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_IN) else {
         return Err(Errno::ENOMEM);
     };
@@ -2196,7 +2243,11 @@ pub fn scsi_mode_sense(
     cmd.page = pg_code as u8;
     cmd.length = len.min(0xff) as u8;
 
-    scsi_xs_sync_data(xs, hal::user::bytes_of_mut(core::slice::from_mut(data)))?;
+    scsi_xs_sync_data(
+        xs,
+        buf,
+        hal::user::bytes_of_mut(core::slice::from_mut(data)),
+    )?;
     if !valid_mode_hdr(&data.hdr()) {
         return Err(Errno::EIO);
     }
@@ -2212,6 +2263,9 @@ pub fn scsi_mode_sense_big(
     flags: i32,
 ) -> Result<(), Errno> {
     let len = size_of::<ScsiModeSenseBuf>();
+    let Some(buf) = scsi_data_buf(flags, len, |_| 0) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_IN) else {
         return Err(Errno::ENOMEM);
     };
@@ -2223,7 +2277,11 @@ pub fn scsi_mode_sense_big(
     cmd.page = pg_code as u8;
     _lto2b(len.min(0xffff) as u32, &mut cmd.length);
 
-    scsi_xs_sync_data(xs, hal::user::bytes_of_mut(core::slice::from_mut(data)))?;
+    scsi_xs_sync_data(
+        xs,
+        buf,
+        hal::user::bytes_of_mut(core::slice::from_mut(data)),
+    )?;
     if !valid_mode_hdr_big(&data.hdr_big()) {
         return Err(Errno::EIO);
     }
@@ -2231,7 +2289,8 @@ pub fn scsi_mode_sense_big(
 }
 
 /// The offset of page `pg_code` at `header_length` in a mode sense reply of `total_length`
-/// bytes, if the reply holds `pg_length` bytes of it and the offset is inside the buffer.
+/// bytes, if the reply holds `pg_length` bytes of it and they all lie inside the buffer
+/// (`docs/OPENBSD_BUGS.md` row 110).
 fn scsi_mode_page_at(
     buf: &ScsiModeSenseBuf,
     total_length: usize,
@@ -2242,8 +2301,12 @@ fn scsi_mode_page_at(
     if (total_length as i64 - header_length as i64) < i64::from(pg_length) {
         return None;
     }
-    let page = *buf.buf.get(header_length)?;
-    if i32::from(page & SMS_PAGE_CODE) != pg_code {
+    // The page code's byte and the `pg_length` bytes the caller reads.
+    let end = header_length.checked_add(usize::try_from(pg_length).unwrap_or(0).max(1))?;
+    if end > buf.buf.len() {
+        return None;
+    }
+    if i32::from(buf.buf[header_length] & SMS_PAGE_CODE) != pg_code {
         return None;
     }
     Some(header_length)
@@ -2379,6 +2442,10 @@ pub fn scsi_mode_select(
 ) -> Result<(), Errno> {
     // 1 == sizeof(data_length)
     let len = (usize::from(data.first().copied().unwrap_or(0)) + 1).min(data.len());
+    // The list as it goes, its reserved length zeroed.
+    let Some(buf) = scsi_data_buf(flags, len, |i| if i == 0 { 0 } else { data[i] }) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_OUT) else {
         return Err(Errno::ENOMEM);
     };
@@ -2393,7 +2460,7 @@ pub fn scsi_mode_select(
     if let Some(dl) = data.first_mut() {
         *dl = 0;
     }
-    scsi_xs_sync_data(xs, &mut data[..len])
+    scsi_xs_sync_data(xs, buf, &mut data[..len])
 }
 
 /// `scsi_mode_select_big`: MODE SELECT (10) of the mode parameter list `data`; the
@@ -2407,6 +2474,10 @@ pub fn scsi_mode_select_big(
 ) -> Result<(), Errno> {
     // 2 == sizeof data_length
     let len = (data.get(..2).map_or(0, _2btol) as usize + 2).min(data.len());
+    // The list as it goes, its reserved length zeroed.
+    let Some(buf) = scsi_data_buf(flags, len, |i| if i < 2 { 0 } else { data[i] }) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_OUT) else {
         return Err(Errno::ENOMEM);
     };
@@ -2421,7 +2492,7 @@ pub fn scsi_mode_select_big(
     if let Some(dl) = data.get_mut(..2) {
         dl.fill(0);
     }
-    scsi_xs_sync_data(xs, &mut data[..len])
+    scsi_xs_sync_data(xs, buf, &mut data[..len])
 }
 
 /// `scsi_report_luns`: REPORT LUNS (`selectreport`) of `datalen` bytes (at most the size of
@@ -2437,6 +2508,9 @@ pub fn scsi_report_luns(
     let out = hal::user::bytes_of_mut(core::slice::from_mut(data));
     let n = (datalen as usize).min(out.len());
     let out = &mut out[..n];
+    let Some(buf) = scsi_data_buf(flags, n, |_| 0) else {
+        return Err(Errno::ENOMEM);
+    };
     let Some(mut xs) = scsi_xs_get(link, flags | SCSI_DATA_IN) else {
         return Err(Errno::ENOMEM);
     };
@@ -2448,7 +2522,7 @@ pub fn scsi_report_luns(
     cmd.selectreport = selectreport;
     _lto4b(n as u32, &mut cmd.length);
 
-    scsi_xs_sync_data(xs, out)
+    scsi_xs_sync_data(xs, buf, out)
 }
 
 /// `scsi_xs_exec`: hands the transfer to its adapter, which gives it back through
@@ -2470,19 +2544,39 @@ pub fn scsi_xs_exec(mut xs: XsBox) {
 }
 
 /// `scsi_copy_internal_data`: for adapters that fake SCSI commands: copies the reply `data`
-/// into the transfer's own buffer and sets `resid`.
+/// into the transfer's data (the midlayer's own buffer or the buffer's pages) and sets
+/// `resid`.
 pub fn scsi_copy_internal_data(xs: &mut ScsiXfer, data: &[u8]) {
     // SC_DEBUG(xs->sc_link, SDEV_DB3, ("scsi_copy_internal_data\n")).
-    match xs.data_bytes_mut() {
-        Some(dst) if !dst.is_empty() => {
+    let datalen = xs.datalen;
+    if datalen == 0 {
+        sc_print_addr(xs.link());
+        printf(format_args!("uio internal data copy not supported\n"));
+        return;
+    }
+
+    let dst: Option<&mut [u8]> = match &mut xs.data {
+        XsData::Owned(a) => {
+            let n = datalen.min(a.len());
+            a.get_mut(..n)
+        }
+        XsData::Buf => xs.bp.as_mut().map(|bp| {
+            let d = bp.data();
+            let n = datalen.min(d.len());
+            &mut d[..n]
+        }),
+        // A kernel range is a crash dump's write: no reply is ever copied into it.
+        XsData::None | XsData::Range { .. } => None,
+    };
+    match dst {
+        Some(dst) => {
             let copy_cnt = data.len().min(dst.len());
             dst[..copy_cnt].copy_from_slice(&data[..copy_cnt]);
-            xs.resid = xs.datalen - copy_cnt;
+            xs.resid = datalen - copy_cnt;
         }
-        _ => {
-            sc_print_addr(xs.link());
-            printf(format_args!("uio internal data copy not supported\n"));
-        }
+        None => kpanic(format_args!(
+            "scsi_copy_internal_data: no bytes to copy into for datalen {datalen}"
+        )),
     }
 }
 
@@ -2528,10 +2622,11 @@ pub fn scsi_xs_sync(mut xs: XsBox) -> (XsBox, Result<(), Errno>) {
 
     xs.done = Done::Sync;
     let link = xs.link().clone();
+    let l: &ScsiLink = &link;
     loop {
         let chan = PoolBox::as_ptr(&xs);
         scsi_xs_exec(xs);
-        let mut g = link.sync.lock();
+        let mut g = l.sync.lock();
         xs = loop {
             if let Some(xs) = scsi_xs_sync_take(&mut g, chan) {
                 break xs;
@@ -2553,9 +2648,10 @@ pub fn scsi_xs_sync(mut xs: XsBox) -> (XsBox, Result<(), Errno>) {
 /// and its sleeper is woken.
 fn scsi_xs_sync_done(mut xs: XsBox) {
     let link = xs.link().clone();
+    let l: &ScsiLink = &link;
     let chan = PoolBox::as_ptr(&xs);
     let nosleep = xs.flags & SCSI_NOSLEEP != 0;
-    let mut g = link.sync.lock();
+    let mut g = l.sync.lock();
     xs.next = g.take();
     *g = Some(xs);
     if !nosleep {
@@ -3310,6 +3406,53 @@ mod tests {
         assert_eq!(pending(&link), 0);
     }
 
+    #[test]
+    fn a_link_shutdown_waits_for_its_transfers_before_its_movers() {
+        let link = link_on(1, None);
+        let held = scsi_xs_get(&link, SCSI_NOSLEEP).expect("held");
+        let waiter = {
+            let link = link.clone();
+            std::thread::spawn(move || scsi_xs_get(&link, 0).is_none())
+        };
+        while {
+            let g = link.pool().q.lock();
+            link.queue.is_empty(&g)
+        } {
+            std::thread::yield_now();
+        }
+        link.state_set(SDEV_S_DYING);
+        let shutdown = {
+            let link = link.clone();
+            std::thread::spawn(move || scsi_link_shutdown(&link))
+        };
+        // The shutdown collected the mover; with a transfer out it waits ("pendxs"), and
+        // the mover with it.
+        while {
+            let g = link.pool().q.lock();
+            !link.queue.is_empty(&g)
+        } {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!shutdown.is_finished());
+        assert!(!waiter.is_finished());
+
+        scsi_xs_put(held);
+        shutdown.join().expect("shutdown");
+        assert!(waiter.join().expect("waiter"));
+        assert_eq!(pending(&link), 0);
+    }
+
+    #[test]
+    fn scxspl_items_are_the_measured_size() {
+        // vmstat -m's scxspl item size: the C's struct scsi_xfer is 216 bytes on arm64; the
+        // native transfer (272 bytes) carries the owned data, the owner, the `done` and the
+        // chain link.
+        setup();
+        assert_eq!(SCSI_XFER_POOL.item_size(), Some(size_of::<ScsiXfer>()));
+        assert_eq!(size_of::<ScsiXfer>(), 272);
+    }
+
     // The commands, execution and sense: a fake adapter that records each CDB and answers
     // from a script, inline or from another thread.
 
@@ -3614,6 +3757,19 @@ mod tests {
         big.buf[0..2].copy_from_slice(&0xffffu16.to_be_bytes());
         big.buf[6..8].copy_from_slice(&0x1000u16.to_be_bytes());
         assert_eq!(scsi_mode_sense_big_page(&big, 0, 2), None);
+        // The page starts inside the buffer but its pg_length bytes end past it.
+        let mut part = ScsiModeSenseBuf::new();
+        part.buf[0..2].copy_from_slice(&0x200u16.to_be_bytes());
+        part.buf[6..8].copy_from_slice(&244u16.to_be_bytes()); // the page at 252
+        part.buf[252] = 0x08;
+        assert_eq!(scsi_mode_sense_big_page(&part, 8, 4), None);
+        assert_eq!(scsi_mode_sense_big_page(&part, 8, 2), Some(252));
+        let mut six = ScsiModeSenseBuf::new();
+        six.buf[0] = 255;
+        six.buf[3] = 248; // the page at 252
+        six.buf[252] = 0x08;
+        assert_eq!(scsi_mode_sense_page(&six, 8, 3), None);
+        assert_eq!(scsi_mode_sense_page(&six, 8, 2), Some(252));
     }
 
     #[test]
