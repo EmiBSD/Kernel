@@ -23,6 +23,7 @@
 //! vioscsi(4) with their registers (N7.4c).
 
 pub mod if_vio;
+pub mod vioblk;
 pub mod vioblkreg;
 pub mod viogpu;
 pub mod viomb;
