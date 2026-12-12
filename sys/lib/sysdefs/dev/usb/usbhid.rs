@@ -50,6 +50,7 @@
 //! The USB HID class's requests and descriptor: `<dev/usb/usbhid.h>`.
 //!
 //! Upstream: sys/dev/usb/usbhid.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/usbhid.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The header includes `<dev/hid/hid.h>` for its users; that header comes with the HID
@@ -57,8 +58,15 @@
 //! - `struct usb_hid_descriptor`'s variable tail (`descrs[1]`, `bNumDescriptors` entries) is
 //!   one entry here, as in C; the others are read from the configuration descriptor's bytes
 //!   past it. `USB_HID_DESCRIPTOR_SIZE(n)` is [`usb_hid_descriptor_size`].
+//!
+//! ## Redesign
+//! - N7.10a.d: moved unchanged from `bsd`'s `usbhid.rs`; the structures are declared by
+//!   [`usb_wire!`](crate::usb_wire), so LZ's `unsafe impl UsbWire` for each of them is a
+//!   compile-time-checked `abi_pod!` and a safe [`UsbPacked`](super::usb::UsbPacked) (0 `unsafe`).
 
-use crate::dev::usb::usb::{UByte, UWord, UsbWire};
+#![allow(non_snake_case)] // the USB specification's member names, as in C
+
+use super::usb::{UByte, UWord};
 
 /// `UR_GET_HID_DESCRIPTOR`.
 pub const UR_GET_HID_DESCRIPTOR: u8 = 0x06;
@@ -125,10 +133,10 @@ pub const UHID_OUTPUT_REPORT: u8 = 0x02;
 /// `UHID_FEATURE_REPORT`.
 pub const UHID_FEATURE_REPORT: u8 = 0x03;
 
-// SAFETY: `#[repr(C)]` of `u8`s and byte arrays only (sizes asserted below).
-unsafe impl UsbWire for UsbHidDescr {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbHidDescriptor {}
+crate::usb_wire! {
+    UsbHidDescr { bDescriptorType: UByte, wDescriptorLength: UWord },
+    UsbHidDescriptor { bLength: UByte, bDescriptorType: UByte, bcdHID: UWord, bCountryCode: UByte, bNumDescriptors: UByte, descrs: [UsbHidDescr; 1] },
+}
 
 const _: () = {
     assert!(size_of::<UsbHidDescr>() == 3);
@@ -145,15 +153,15 @@ mod tests {
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn constants_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/dev/usb/usbhid.h");
-        let ours = crate::reftest::assert_defines!(defs;
+        let defs = crate::base::reftest::defines("sys/dev/usb/usbhid.h");
+        let ours = crate::base::reftest::assert_defines!(defs;
             UR_GET_HID_DESCRIPTOR, UDESC_HID, UDESC_REPORT, UDESC_PHYSICAL,
             UR_SET_HID_DESCRIPTOR, UR_GET_REPORT, UR_SET_REPORT, UR_GET_IDLE, UR_SET_IDLE,
             UR_GET_PROTOCOL, UR_SET_PROTOCOL, UHID_INPUT_REPORT, UHID_OUTPUT_REPORT,
             UHID_FEATURE_REPORT,
         );
-        crate::reftest::assert_complete(&defs, "UR_", &ours);
-        crate::reftest::assert_complete(&defs, "UHID_", &ours);
+        crate::base::reftest::assert_complete(&defs, "UR_", &ours);
+        crate::base::reftest::assert_complete(&defs, "UHID_", &ours);
     }
 }
 /* </TESTS> */

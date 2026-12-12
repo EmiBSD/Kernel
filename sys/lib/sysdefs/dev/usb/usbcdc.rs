@@ -55,13 +55,21 @@
 //! The class-specific descriptors (`UDESC_CS_INTERFACE` subtypes `UDESCSUB_CDC_*`) that
 //! `cdce(4)` walks, the class requests (`UCDC_*`), the notifications a control interface's
 //! interrupt endpoint sends, and the SERIAL STATE bits.
+//! LZ: sys/dev/usb/usbcdc.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The `__packed` structures are `#[repr(C)]` of `u8`s and byte arrays ([`UWord`],
-//!   [`UDWord`]): alignment 1 as in C, read from descriptor bytes with [`UsbWire`].
+//!   [`UDWord`]): alignment 1 as in C, read from descriptor bytes with [`UsbPacked`](super::usb::UsbPacked).
 //!   `bSlaveInterface[1]` is one entry, as in C; the others follow it in the descriptor.
+//!
+//! ## Redesign
+//! - N7.10a.d: moved unchanged from `bsd`'s `usbcdc.rs`; the structures are declared by
+//!   [`usb_wire!`](crate::usb_wire), so LZ's `unsafe impl UsbWire` for each of them is a
+//!   compile-time-checked `abi_pod!` and a safe [`UsbPacked`](super::usb::UsbPacked) (0 `unsafe`).
 
-use crate::dev::usb::usb::{UByte, UDWord, UWord, UsbWire};
+#![allow(non_snake_case)] // the USB specification's member names, as in C
+
+use super::usb::{UByte, UDWord, UWord};
 
 /// `UDESCSUB_CDC_HEADER`.
 pub const UDESCSUB_CDC_HEADER: u8 = 0;
@@ -350,24 +358,17 @@ pub const UCDC_N_SERIAL_DSR: u8 = 0x02;
 /// `UCDC_N_SERIAL_DCD`.
 pub const UCDC_N_SERIAL_DCD: u8 = 0x01;
 
-// SAFETY: `#[repr(C)]` of `u8`s and byte arrays only (sizes asserted below).
-unsafe impl UsbWire for UsbCdcHeaderDescriptor {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcCmDescriptor {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcAcmDescriptor {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcUnionDescriptor {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcEthernetDescriptor {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcAbstractState {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcLineState {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcNotification {}
-// SAFETY: as above.
-unsafe impl UsbWire for UsbCdcConnectionSpeed {}
+crate::usb_wire! {
+    UsbCdcHeaderDescriptor { bLength: UByte, bDescriptorType: UByte, bDescriptorSubtype: UByte, bcdCDC: UWord },
+    UsbCdcCmDescriptor { bLength: UByte, bDescriptorType: UByte, bDescriptorSubtype: UByte, bmCapabilities: UByte, bDataInterface: UByte },
+    UsbCdcAcmDescriptor { bLength: UByte, bDescriptorType: UByte, bDescriptorSubtype: UByte, bmCapabilities: UByte },
+    UsbCdcUnionDescriptor { bLength: UByte, bDescriptorType: UByte, bDescriptorSubtype: UByte, bMasterInterface: UByte, bSlaveInterface: [UByte; 1] },
+    UsbCdcEthernetDescriptor { bLength: UByte, bDescriptorType: UByte, bDescriptorSubtype: UByte, iMacAddress: UByte, bmEthernetStatistics: UDWord, wMaxSegmentSize: UWord, wNumberMCFilters: UWord, bNumberPowerFilters: UByte },
+    UsbCdcAbstractState { wState: UWord },
+    UsbCdcLineState { dwDTERate: UDWord, bCharFormat: UByte, bParityType: UByte, bDataBits: UByte },
+    UsbCdcNotification { bmRequestType: UByte, bNotification: UByte, wValue: UWord, wIndex: UWord, wLength: UWord, data: [UByte; 16] },
+    UsbCdcConnectionSpeed { dwUSBitRate: UDWord, dwDSBitRate: UDWord },
+}
 
 const _: () = {
     assert!(size_of::<UsbCdcHeaderDescriptor>() == 5);
@@ -389,33 +390,68 @@ const _: () = {
 mod tests {
     use super::*;
     use crate::dev::usb::usb::ugetdw;
+    use core::mem::offset_of;
+
+    /// The C's offsets inside the notification (`data` follows the 8-byte header) and the
+    /// records it carries.
+    #[test]
+    fn layouts_are_the_c_ones() {
+        for (name, off, c) in [
+            (
+                "bNotification",
+                offset_of!(UsbCdcNotification, bNotification),
+                1usize,
+            ),
+            ("wValue", offset_of!(UsbCdcNotification, wValue), 2),
+            ("wIndex", offset_of!(UsbCdcNotification, wIndex), 4),
+            ("wLength", offset_of!(UsbCdcNotification, wLength), 6),
+            (
+                "data",
+                offset_of!(UsbCdcNotification, data),
+                UCDC_NOTIFICATION_LENGTH,
+            ),
+            (
+                "dwDSBitRate",
+                offset_of!(UsbCdcConnectionSpeed, dwDSBitRate),
+                4,
+            ),
+            (
+                "bMasterInterface",
+                offset_of!(UsbCdcUnionDescriptor, bMasterInterface),
+                3,
+            ),
+            (
+                "bSlaveInterface",
+                offset_of!(UsbCdcUnionDescriptor, bSlaveInterface),
+                4,
+            ),
+            (
+                "bmEthernetStatistics",
+                offset_of!(UsbCdcEthernetDescriptor, bmEthernetStatistics),
+                4,
+            ),
+            ("dwDTERate", offset_of!(UsbCdcLineState, dwDTERate), 0),
+            ("bDataBits", offset_of!(UsbCdcLineState, bDataBits), 6),
+        ] {
+            assert_eq!(off, c, "offsetof({name})");
+        }
+    }
 
     #[test]
-    fn notification_decodes_a_connection_speed_change() {
-        let mut raw = [0u8; 24];
-        raw[0] = UCDC_NOTIFICATION;
-        raw[1] = UCDC_N_CONNECTION_SPEED_CHANGE;
-        raw[8..12].copy_from_slice(&12_000_000u32.to_le_bytes());
-        raw[12..16].copy_from_slice(&10_000_000u32.to_le_bytes());
-        let n = UsbCdcNotification::read_from(&raw);
-        assert_eq!(n.bmRequestType, UCDC_NOTIFICATION);
-        let speed = UsbCdcConnectionSpeed::read_from(&n.data);
+    fn connection_speed_words_are_little_endian() {
+        let speed = UsbCdcConnectionSpeed {
+            dwUSBitRate: 12_000_000u32.to_le_bytes(),
+            dwDSBitRate: 10_000_000u32.to_le_bytes(),
+        };
         assert_eq!(ugetdw(speed.dwUSBitRate), 12_000_000);
         assert_eq!(ugetdw(speed.dwDSBitRate), 10_000_000);
     }
 
     #[test]
-    fn union_descriptor_reads_master_and_slave() {
-        let raw = [5u8, 0x24, UDESCSUB_CDC_UNION, 0, 1];
-        let u = UsbCdcUnionDescriptor::read_from(&raw);
-        assert_eq!((u.bMasterInterface, u.bSlaveInterface[0]), (0, 1));
-    }
-
-    #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn constants_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/dev/usb/usbcdc.h");
-        let ours = crate::reftest::assert_defines!(defs;
+        let defs = crate::base::reftest::defines("sys/dev/usb/usbcdc.h");
+        let ours = crate::base::reftest::assert_defines!(defs;
             UDESCSUB_CDC_HEADER, UDESCSUB_CDC_CM, UDESCSUB_CDC_ACM, UDESCSUB_CDC_DLM,
             UDESCSUB_CDC_TRF, UDESCSUB_CDC_TCLSR, UDESCSUB_CDC_UNION, UDESCSUB_CDC_CS,
             UDESCSUB_CDC_TOM, UDESCSUB_CDC_USBT, UDESCSUB_CDC_NCT, UDESCSUB_CDC_PUF,
@@ -438,8 +474,8 @@ mod tests {
             UCDC_N_SERIAL_FRAMING, UCDC_N_SERIAL_RI, UCDC_N_SERIAL_BREAK, UCDC_N_SERIAL_DSR,
             UCDC_N_SERIAL_DCD,
         );
-        crate::reftest::assert_complete(&defs, "UCDC_", &ours);
-        crate::reftest::assert_complete(&defs, "UDESCSUB_CDC_", &ours);
+        crate::base::reftest::assert_complete(&defs, "UCDC_", &ours);
+        crate::base::reftest::assert_complete(&defs, "UDESCSUB_CDC_", &ours);
     }
 }
 /* </TESTS> */

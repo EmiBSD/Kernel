@@ -55,7 +55,7 @@
 //! LZ: sys/kern/kern_kthread.rs@3c62ede68802
 //!
 //! Making a thread is [`kthread_create`] over `kernel::proc::fork::fork1` (N4.6a); the kernel's own
-//! subsystems (timeout(9), task(9)), which name no glue, reach it through the operations
+//! subsystems (timeout(9), task(9), usb(4)), which name no glue, reach it through the operations
 //! `kernel::proc::fork::init` registers (`Ops`), as the host tests' doubles do. The deferred
 //! creations are this module's own since N4.5a: the kernel's ([`Start`]s) and `bsd`'s (a function and its
 //! argument, [`kthread_create_deferred`]) wait in one queue, in order, until
@@ -107,7 +107,7 @@ use crate::assert::kpanic;
 
 /// What a kernel thread made through this module runs, or what a deferred creation calls:
 /// filed under a ticket until the thread takes it (a deferred one waits in [`DEFERRED`]). The
-/// variants are the kernel's subsystems that make threads (timeout(9), task(9)).
+/// variants are the kernel's subsystems that make threads (timeout(9), task(9), usb(4)).
 pub(crate) enum Start {
     /// timeout(9)'s `softclock_create_thread` (deferred by `timeout_proc_init`).
     SoftclockCreate,
@@ -119,6 +119,12 @@ pub(crate) enum Start {
     TaskqCreate(crate::base::task::TqHandle),
     /// task(9)'s `taskq_thread(tq)`, a worker.
     TaskqWorker(crate::base::task::TqHandle),
+    /// usb(4)'s `usb_create_task_threads` (deferred by the first `usb_attach`).
+    UsbCreate,
+    /// usb(4)'s `usb_task_thread`, `usbtask`.
+    UsbTask,
+    /// usb(4)'s `usb_abort_task_thread`, `usbatsk`.
+    UsbAbortTask,
 }
 
 /// `struct kthread_q`: a creation put off until threads can be made.
@@ -230,7 +236,9 @@ pub fn run(ticket: usize) -> ! {
         Some(Start::Softclock) => crate::time::timeout::softclock_thread(),
         Some(Start::SoftclockMp) => crate::time::timeout::softclock_thread_mp(),
         Some(Start::TaskqWorker(tq)) => crate::base::task::taskq_thread(tq),
-        Some(Start::SoftclockCreate | Start::TaskqCreate(_)) | None => {
+        Some(Start::UsbTask) => crate::dev::usb::usb::usb_task_thread(),
+        Some(Start::UsbAbortTask) => crate::dev::usb::usb::usb_abort_task_thread(),
+        Some(Start::SoftclockCreate | Start::TaskqCreate(_) | Start::UsbCreate) | None => {
             kpanic(format_args!("kthread: ticket {ticket} names no thread"))
         }
     }
@@ -241,9 +249,12 @@ fn run_start_deferred(s: Start) {
     match s {
         Start::SoftclockCreate => crate::time::timeout::softclock_create_thread(),
         Start::TaskqCreate(tq) => crate::base::task::taskq_create_thread(tq),
-        Start::Softclock | Start::SoftclockMp | Start::TaskqWorker(_) => {
-            kpanic(format_args!("kthread: a thread start deferred as a call"))
-        }
+        Start::UsbCreate => crate::dev::usb::usb::usb_create_task_threads(),
+        Start::Softclock
+        | Start::SoftclockMp
+        | Start::TaskqWorker(_)
+        | Start::UsbTask
+        | Start::UsbAbortTask => kpanic(format_args!("kthread: a thread start deferred as a call")),
     }
 }
 
@@ -272,7 +283,7 @@ pub(crate) fn install_test_ops(ops: Ops) {
     let _ = OPS.set(ops);
 }
 
-/// What the kernel's own subsystems (timeout(9), task(9)), which name no glue, make and end
+/// What the kernel's own subsystems (timeout(9), task(9), usb(4)), which name no glue, make and end
 /// their threads with: `kernel::proc::fork::init`'s registration of this glue's
 /// [`kthread_create`], [`kthread_exit`] and the peg (`kernel::proc::fork` and `kernel::proc::exit` are
 /// generic over the glue; these callers are not).

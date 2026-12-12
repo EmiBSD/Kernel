@@ -727,7 +727,7 @@ mod tests {
     }
 
     /// A keyboard whose `uhidev_open` fails with `EIO` (`oep` 0) or succeeds without a pipe
-    /// (`oep` -1): `uhidev`'s `live_child`.
+    /// (`oep` -1): `uhidev`'s `live_child` (the caller holds `setup_real_memory`).
     fn keyboard(oep: i32) -> (&'static UkbdSoftc, &'static UhidevSoftc) {
         let sc = softc();
         let parent = live_child(&sc.sc_hdev, oep);
@@ -738,6 +738,7 @@ mod tests {
     /// merits (`EIO` again), not with `EBUSY` (the C's slip, `## Deviations`).
     #[test]
     fn a_failed_open_leaves_the_keyboard_disabled() {
+        let _g = setup_real_memory();
         let (sc, parent) = keyboard(0);
         let v = cookie(sc);
 
@@ -755,6 +756,7 @@ mod tests {
     /// `EBUSY`, a disable closes, and the next enable succeeds.
     #[test]
     fn a_good_open_enables_once() {
+        let _g = setup_real_memory();
         let (sc, parent) = keyboard(-1);
         let v = cookie(sc);
 

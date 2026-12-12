@@ -36,6 +36,7 @@
 //! The `DLT_USBPCAP` capture headers `usb_tap` prepends: `<dev/usb/usbpcap.h>`.
 //!
 //! Upstream: sys/dev/usb/usbpcap.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/usbpcap.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The `__attribute__((packed))` structures are `#[repr(C, packed)]` with the C's integer
@@ -43,6 +44,10 @@
 //!   is undefined behaviour); their sizes are pinned by `const` asserts. `usb_tap` assembles
 //!   the C's union of `struct usbpcap_ctl_hdr` and `struct usbpcap_iso_hdr_full` as bytes at
 //!   these structures' offsets.
+//!
+//! ## Redesign
+//! - N7.10a.d: moved from `bsd` into the kernel as LZ has it (0 `unsafe` already); `bsd`'s
+//!   `dev::usb::usbpcap` re-exports it under the old path.
 
 /// `struct usbpcap_pkt_hdr`: common `DLT_USBPCAP` header.
 #[repr(C, packed)]

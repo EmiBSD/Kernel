@@ -56,6 +56,7 @@
 //! `<dev/usb/usbdevs.h>`: USB vendor and product IDs, the subset the ported code names.
 //!
 //! Upstream: sys/dev/usb/usbdevs.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/usbdevs.rs@e8249449d905
 //!
 //! OpenBSD generates this header (and `usbdevs_data.h`, the names `USBVERBOSE` prints) from
 //! `sys/dev/usb/usbdevs` with `devlist2h.awk`: about 4,800 lines of defines. Here the IDs are
@@ -71,6 +72,10 @@
 //!   generator in `tools/xtask`, as `pcidevs.h` does; until then `usb_subr.c` names devices
 //!   as a kernel without the option does (`vendor 0x...`, `product 0x...`).
 //! - The IDs are `u16`, the type of `idVendor`/`idProduct` once read with `UGETW`.
+//!
+//! ## Redesign
+//! - N7.10a.d: moved from `bsd` into the kernel as LZ has it (0 `unsafe` already); `bsd`'s
+//!   `dev::usb::usbdevs` re-exports it under the old path.
 
 /// `USB_VENDOR_HP`: Hewlett Packard.
 pub const USB_VENDOR_HP: u16 = 0x03f0;

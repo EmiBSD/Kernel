@@ -1483,7 +1483,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::dev::hid::hid::hid_collection;
     use crate::dev::usb::usb::UsbInterfaceDescriptor;
-    use crate::dev::usb::usbdivar::UsbdBus;
     use crate::kern::subr_pool::tests::setup_real_memory;
 
     /// QEMU's `usb-kbd` report descriptor: one report, no report ID.
@@ -1506,16 +1505,11 @@ pub(crate) mod tests {
     /// Makes `hdev` a child on a live (not dying) device whose new, zeroed `uhidev` parent
     /// has no interface, and returns the parent. With an output endpoint (`oep` 0) the
     /// child's `uhidev_open` fails with `EIO` before it takes memory or a pipe; with none
-    /// (`oep` -1, `sc_isize` 0) it succeeds without a pipe. No memory setup is needed.
+    /// (`oep` -1, `sc_isize` 0) it succeeds without a pipe. The device is a kernel device's
+    /// shadow (`usb_native`'s `testusb`), so the caller holds the kernel's memory
+    /// (`setup_real_memory`).
     pub(crate) fn live_child(hdev: &Uhidev, oep: i32) -> &'static UhidevSoftc {
-        let bus = zeroed::<UsbdBus>();
-        // SAFETY: all-zero is a valid `UsbdDevice` (`usb_subr.rs`'s `usbd_new_device` makes
-        // them from `M_ZERO` memory): every member is a `Cell` of an integer, a raw pointer,
-        // an `Option` of a reference (`None` is zero) or a structure of those.
-        let udev: &'static UsbdDevice = Box::leak(Box::new(unsafe {
-            MaybeUninit::<UsbdDevice>::zeroed().assume_init()
-        }));
-        udev.bus.set(Some(bus));
+        let udev = crate::dev::usb::usb_native::testusb::live_device();
         let parent = zeroed::<UhidevSoftc>();
         parent.sc_oep_addr.set(oep);
         hdev.sc_udev.set(Some(udev));
