@@ -456,7 +456,10 @@ impl VioblkCore {
             } else {
                 Dir::ToDevice
             };
-            if let Err((xs, e)) = slot.map.load(xs, len, dir) {
+            if len == 0 {
+                // The C's load of no bytes succeeds with no segment, whatever `xs->data`.
+                slot.map.park(xs);
+            } else if let Err((xs, e)) = slot.map.load(xs, len, dir) {
                 drop(g);
                 printf(format_args!(
                     "vioblk_scsi_cmd: bus_dmamap_load: {}",
@@ -1703,6 +1706,23 @@ mod tests {
         assert_eq!(a.t.interrupt(), 1);
         let back = done();
         assert_eq!((back[0].error, back[0].resid), (XS_DRIVER_STUFFUP, 512));
+        put_all(back);
+
+        // No data at all: the header and the status byte go out, as the C's empty load.
+        let (xs, i) = xfer(&link, &rw10(READ_10, 7, 1), 10, 0);
+        scsi_xs_exec(xs);
+        {
+            let core = a.core();
+            let mut g = core.st.lock();
+            let st = &mut *g;
+            assert!(st.slots[i].busy && st.slots[i].map.is_held());
+            let qe = st.slots[i].qe;
+            assert_eq!(st.vq.device().desc(qe + 1).1, 1, "the status byte next");
+        }
+        device_done(&a, i, VIRTIO_BLK_S_OK, 1);
+        assert_eq!(a.t.interrupt(), 1);
+        let back = done();
+        assert_eq!((back[0].error, back[0].resid), (XS_NOERROR, 0));
         put_all(back);
     }
 
