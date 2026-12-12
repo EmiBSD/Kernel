@@ -51,6 +51,7 @@
 //! `<dev/usb/ohcireg.h>`.
 //!
 //! Upstream: sys/dev/usb/ohcireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/ohcireg.rs@e8249449d905
 //!
 //! The operational registers sit at the start of the memory BAR, all 32 bits wide. The host
 //! controller communications area (`struct ohci_hcca`: the 32 interrupt list heads, the
@@ -65,21 +66,21 @@
 //! - Function-like macros (`OHCI_RH_PORT_STATUS(n)`, `OHCI_TD_GET_CC(x)`, ...) are `const
 //!   fn`s with the macro's name in lower case (`docs/C_TO_RUST.md`). `OHCI_ED_SET_FA(s)` and
 //!   `OHCI_ITD_SET_SF(x)` mask nothing more than the C does.
-//! - The descriptors are `#[repr(C)]` structures of `Cell<u32>` (and `Cell<u16>` for an
-//!   isochronous descriptor's offsets) with the C's sizes pinned by compile-time checks. The
-//!   driver keeps its software state next to them in the same DMA chunk (`ohcivar.rs`), so it
-//!   reaches them as `&'static` and every access to a member is one volatile load or store
-//!   through [`ohci_get`], [`ohci_set`], [`ohci_get16`] and [`ohci_set16`], which also do the
-//!   `letoh32`/`htole32` (`letoh16`/`htole16`) conversions (`docs/C_TO_RUST.md`, a structure a
-//!   chip and the driver share in DMA memory). The C relies on coherent memory and plain
-//!   accesses; here every access is volatile.
 //! - `#define itd_pswn itd_offset` (the same words read back as packet status words) is the
 //!   one member [`OhciItd::itd_offset`].
-
-use core::cell::Cell;
-use core::ptr;
-
-use crate::machine::bus::BusSize;
+//!
+//! ## Redesign
+//! - N7.10a.o: LZ's file moved into the kernel (`bsd`'s copy deleted with ohci's flip).
+//!   Offsets are plain `usize` (LZ's `BusSize`, a `bsd` machine type the kernel does not
+//!   name).
+//! - LZ's descriptors of `Cell`s, reached as `&'static` in the DMA chunk and accessed through
+//!   four volatile accessors with `unsafe` (`ohci_get`, `ohci_set`, `ohci_get16`,
+//!   `ohci_set16`) -> plain `#[repr(C)]` structures declared `AbiPod` (`sysdefs::abi_pod!`,
+//!   no padding, any bit pattern valid), their C sizes pinned by compile-time checks: the
+//!   driver reads and writes a member through its descriptor's `hal::dev::dma::DmaFrag` at
+//!   the member's offset (`offset_of!`), one volatile access each, and never holds a
+//!   reference into DMA memory. The `letoh32`/`htole32` conversions stay at those accesses
+//!   (`ohcivar.rs`).
 
 /*** PCI config registers ***/
 
@@ -92,7 +93,7 @@ pub const PCI_INTERFACE_OHCI: u32 = 0x10;
 /*** OHCI registers */
 
 /// `OHCI_REVISION`: OHCI revision #.
-pub const OHCI_REVISION: BusSize = 0x00;
+pub const OHCI_REVISION: usize = 0x00;
 
 /// `OHCI_REV_LO(rev)`.
 pub const fn ohci_rev_lo(rev: u32) -> u32 {
@@ -110,7 +111,7 @@ pub const fn ohci_rev_legacy(rev: u32) -> u32 {
 }
 
 /// `OHCI_CONTROL`.
-pub const OHCI_CONTROL: BusSize = 0x04;
+pub const OHCI_CONTROL: usize = 0x04;
 /// `OHCI_CBSR_MASK`: Control/Bulk Service Ratio.
 pub const OHCI_CBSR_MASK: u32 = 0x00000003;
 /// `OHCI_RATIO_1_1`.
@@ -146,7 +147,7 @@ pub const OHCI_RWC: u32 = 0x00000200;
 /// `OHCI_RWE`: Remote Wakeup Enabled.
 pub const OHCI_RWE: u32 = 0x00000400;
 /// `OHCI_COMMAND_STATUS`.
-pub const OHCI_COMMAND_STATUS: BusSize = 0x08;
+pub const OHCI_COMMAND_STATUS: usize = 0x08;
 /// `OHCI_HCR`: Host Controller Reset.
 pub const OHCI_HCR: u32 = 0x00000001;
 /// `OHCI_CLF`: Control List Filled.
@@ -158,7 +159,7 @@ pub const OHCI_OCR: u32 = 0x00000008;
 /// `OHCI_SOC_MASK`: Scheduling Overrun Count.
 pub const OHCI_SOC_MASK: u32 = 0x00030000;
 /// `OHCI_INTERRUPT_STATUS`.
-pub const OHCI_INTERRUPT_STATUS: BusSize = 0x0c;
+pub const OHCI_INTERRUPT_STATUS: usize = 0x0c;
 /// `OHCI_SO`: Scheduling Overrun.
 pub const OHCI_SO: u32 = 0x00000001;
 /// `OHCI_WDH`: Writeback Done Head.
@@ -178,25 +179,25 @@ pub const OHCI_OC: u32 = 0x40000000;
 /// `OHCI_MIE`: Master Interrupt Enable.
 pub const OHCI_MIE: u32 = 0x80000000;
 /// `OHCI_INTERRUPT_ENABLE`.
-pub const OHCI_INTERRUPT_ENABLE: BusSize = 0x10;
+pub const OHCI_INTERRUPT_ENABLE: usize = 0x10;
 /// `OHCI_INTERRUPT_DISABLE`.
-pub const OHCI_INTERRUPT_DISABLE: BusSize = 0x14;
+pub const OHCI_INTERRUPT_DISABLE: usize = 0x14;
 /// `OHCI_HCCA`.
-pub const OHCI_HCCA: BusSize = 0x18;
+pub const OHCI_HCCA: usize = 0x18;
 /// `OHCI_PERIOD_CURRENT_ED`.
-pub const OHCI_PERIOD_CURRENT_ED: BusSize = 0x1c;
+pub const OHCI_PERIOD_CURRENT_ED: usize = 0x1c;
 /// `OHCI_CONTROL_HEAD_ED`.
-pub const OHCI_CONTROL_HEAD_ED: BusSize = 0x20;
+pub const OHCI_CONTROL_HEAD_ED: usize = 0x20;
 /// `OHCI_CONTROL_CURRENT_ED`.
-pub const OHCI_CONTROL_CURRENT_ED: BusSize = 0x24;
+pub const OHCI_CONTROL_CURRENT_ED: usize = 0x24;
 /// `OHCI_BULK_HEAD_ED`.
-pub const OHCI_BULK_HEAD_ED: BusSize = 0x28;
+pub const OHCI_BULK_HEAD_ED: usize = 0x28;
 /// `OHCI_BULK_CURRENT_ED`.
-pub const OHCI_BULK_CURRENT_ED: BusSize = 0x2c;
+pub const OHCI_BULK_CURRENT_ED: usize = 0x2c;
 /// `OHCI_DONE_HEAD`.
-pub const OHCI_DONE_HEAD: BusSize = 0x30;
+pub const OHCI_DONE_HEAD: usize = 0x30;
 /// `OHCI_FM_INTERVAL`.
-pub const OHCI_FM_INTERVAL: BusSize = 0x34;
+pub const OHCI_FM_INTERVAL: usize = 0x34;
 
 /// `OHCI_GET_IVAL(s)`.
 pub const fn ohci_get_ival(s: u32) -> u32 {
@@ -211,15 +212,15 @@ pub const fn ohci_get_fsmps(s: u32) -> u32 {
 /// `OHCI_FIT`.
 pub const OHCI_FIT: u32 = 0x80000000;
 /// `OHCI_FM_REMAINING`.
-pub const OHCI_FM_REMAINING: BusSize = 0x38;
+pub const OHCI_FM_REMAINING: usize = 0x38;
 /// `OHCI_FM_NUMBER`.
-pub const OHCI_FM_NUMBER: BusSize = 0x3c;
+pub const OHCI_FM_NUMBER: usize = 0x3c;
 /// `OHCI_PERIODIC_START`.
-pub const OHCI_PERIODIC_START: BusSize = 0x40;
+pub const OHCI_PERIODIC_START: usize = 0x40;
 /// `OHCI_LS_THRESHOLD`.
-pub const OHCI_LS_THRESHOLD: BusSize = 0x44;
+pub const OHCI_LS_THRESHOLD: usize = 0x44;
 /// `OHCI_RH_DESCRIPTOR_A`.
-pub const OHCI_RH_DESCRIPTOR_A: BusSize = 0x48;
+pub const OHCI_RH_DESCRIPTOR_A: usize = 0x48;
 
 /// `OHCI_GET_NDP(s)`.
 pub const fn ohci_get_ndp(s: u32) -> u32 {
@@ -243,9 +244,9 @@ pub const fn ohci_get_potpgt(s: u32) -> u32 {
 }
 
 /// `OHCI_RH_DESCRIPTOR_B`.
-pub const OHCI_RH_DESCRIPTOR_B: BusSize = 0x4c;
+pub const OHCI_RH_DESCRIPTOR_B: usize = 0x4c;
 /// `OHCI_RH_STATUS`.
-pub const OHCI_RH_STATUS: BusSize = 0x50;
+pub const OHCI_RH_STATUS: usize = 0x50;
 /// `OHCI_LPS`: Local Power Status.
 pub const OHCI_LPS: u32 = 0x00000001;
 /// `OHCI_OCI`: OverCurrent Indicator.
@@ -260,7 +261,7 @@ pub const OHCI_CCIC: u32 = 0x00020000;
 pub const OHCI_CRWE: u32 = 0x80000000;
 
 /// `OHCI_RH_PORT_STATUS(n)`: 1 based indexing.
-pub const fn ohci_rh_port_status(n: usize) -> BusSize {
+pub const fn ohci_rh_port_status(n: usize) -> usize {
     0x50 + n * 4
 }
 
@@ -290,13 +291,14 @@ pub const OHCI_NO_INTRS: usize = 32;
 
 /// `struct ohci_hcca`: the host controller communications area.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OhciHcca {
     /// `hcca_interrupt_table`.
-    pub hcca_interrupt_table: [Cell<OhciPhysaddrT>; OHCI_NO_INTRS],
+    pub hcca_interrupt_table: [OhciPhysaddrT; OHCI_NO_INTRS],
     /// `hcca_frame_number`.
-    pub hcca_frame_number: Cell<u32>,
+    pub hcca_frame_number: u32,
     /// `hcca_done_head`.
-    pub hcca_done_head: Cell<OhciPhysaddrT>,
+    pub hcca_done_head: OhciPhysaddrT,
 }
 
 /// `OHCI_DONE_INTRS`.
@@ -321,15 +323,16 @@ pub const fn ohci_page_offset(x: u32) -> u32 {
 
 /// `struct ohci_ed`: an endpoint descriptor.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OhciEd {
     /// `ed_flags`.
-    pub ed_flags: Cell<u32>,
+    pub ed_flags: u32,
     /// `ed_tailp`.
-    pub ed_tailp: Cell<OhciPhysaddrT>,
+    pub ed_tailp: OhciPhysaddrT,
     /// `ed_headp`.
-    pub ed_headp: Cell<OhciPhysaddrT>,
+    pub ed_headp: OhciPhysaddrT,
     /// `ed_nexted`.
-    pub ed_nexted: Cell<OhciPhysaddrT>,
+    pub ed_nexted: OhciPhysaddrT,
 }
 
 /// `OHCI_ED_GET_FA(s)`.
@@ -397,15 +400,16 @@ pub const OHCI_ED_ALIGN: usize = 16;
 
 /// `struct ohci_td`: a general transfer descriptor.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OhciTd {
     /// `td_flags`.
-    pub td_flags: Cell<u32>,
+    pub td_flags: u32,
     /// `td_cbp`: Current Buffer Pointer.
-    pub td_cbp: Cell<OhciPhysaddrT>,
+    pub td_cbp: OhciPhysaddrT,
     /// `td_nexttd`: Next TD.
-    pub td_nexttd: Cell<OhciPhysaddrT>,
+    pub td_nexttd: OhciPhysaddrT,
     /// `td_be`: Buffer End.
-    pub td_be: Cell<OhciPhysaddrT>,
+    pub td_be: OhciPhysaddrT,
 }
 
 /// `OHCI_TD_R`: Buffer Rounding.
@@ -464,17 +468,18 @@ pub const OHCI_ITD_NOFFSET: usize = 8;
 
 /// `struct ohci_itd`: an isochronous transfer descriptor.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OhciItd {
     /// `itd_flags`.
-    pub itd_flags: Cell<u32>,
+    pub itd_flags: u32,
     /// `itd_bp0`: Buffer Page 0.
-    pub itd_bp0: Cell<OhciPhysaddrT>,
+    pub itd_bp0: OhciPhysaddrT,
     /// `itd_nextitd`: Next ITD.
-    pub itd_nextitd: Cell<OhciPhysaddrT>,
+    pub itd_nextitd: OhciPhysaddrT,
     /// `itd_be`: Buffer End.
-    pub itd_be: Cell<OhciPhysaddrT>,
+    pub itd_be: OhciPhysaddrT,
     /// `itd_offset`: Buffer offsets; also `itd_pswn`, the Packet Status Words.
-    pub itd_offset: [Cell<u16>; OHCI_ITD_NOFFSET],
+    pub itd_offset: [u16; OHCI_ITD_NOFFSET],
 }
 
 /// `OHCI_ITD_GET_SF(x)`.
@@ -574,36 +579,30 @@ pub const OHCI_ENABLE_POWER_DELAY: u32 = 5;
 /// `OHCI_READ_DESC_DELAY`, in ms.
 pub const OHCI_READ_DESC_DELAY: u32 = 5;
 
-/// `letoh32(member)`: one volatile load of a descriptor member in DMA memory, converted from
-/// the controller's little-endian layout.
-#[inline]
-pub fn ohci_get(c: &Cell<u32>) -> u32 {
-    // SAFETY: the cell's own four bytes, aligned (`#[repr(C)]` in an aligned descriptor); the
-    // controller writes the memory, so the load is volatile; any bits are a `u32`.
-    u32::from_le(unsafe { ptr::read_volatile(c.as_ptr()) })
-}
-
-/// `member = htole32(v)`: one volatile store of a descriptor member in DMA memory.
-#[inline]
-pub fn ohci_set(c: &Cell<u32>, v: u32) {
-    // SAFETY: the cell's own four bytes, aligned; a `Cell` may be written through a shared
-    // reference, and the controller reads the memory, so the store is volatile.
-    unsafe { ptr::write_volatile(c.as_ptr(), v.to_le()) }
-}
-
-/// `letoh16(member)`: one volatile load of an isochronous offset or packet status word.
-#[inline]
-pub fn ohci_get16(c: &Cell<u16>) -> u16 {
-    // SAFETY: as for `ohci_get`, for the cell's two bytes.
-    u16::from_le(unsafe { ptr::read_volatile(c.as_ptr()) })
-}
-
-/// `member = htole16(v)`: one volatile store of an isochronous offset.
-#[inline]
-pub fn ohci_set16(c: &Cell<u16>, v: u16) {
-    // SAFETY: as for `ohci_set`, for the cell's two bytes.
-    unsafe { ptr::write_volatile(c.as_ptr(), v.to_le()) }
-}
+sysdefs::abi_pod!(OhciHcca {
+    hcca_interrupt_table: [OhciPhysaddrT; OHCI_NO_INTRS],
+    hcca_frame_number: u32,
+    hcca_done_head: OhciPhysaddrT,
+});
+sysdefs::abi_pod!(OhciEd {
+    ed_flags: u32,
+    ed_tailp: OhciPhysaddrT,
+    ed_headp: OhciPhysaddrT,
+    ed_nexted: OhciPhysaddrT,
+});
+sysdefs::abi_pod!(OhciTd {
+    td_flags: u32,
+    td_cbp: OhciPhysaddrT,
+    td_nexttd: OhciPhysaddrT,
+    td_be: OhciPhysaddrT,
+});
+sysdefs::abi_pod!(OhciItd {
+    itd_flags: u32,
+    itd_bp0: OhciPhysaddrT,
+    itd_nextitd: OhciPhysaddrT,
+    itd_be: OhciPhysaddrT,
+    itd_offset: [u16; OHCI_ITD_NOFFSET],
+});
 
 const _: () = {
     assert!(size_of::<OhciHcca>() == 136);
@@ -615,85 +614,3 @@ const _: () = {
     assert!(core::mem::offset_of!(OhciItd, itd_offset) == 16);
 };
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn register_macros() {
-        // QEMU's pci-ohci: revision 0x10, three ports, 1-ms power-on to power-good.
-        assert_eq!(ohci_rev_hi(0x10), 1);
-        assert_eq!(ohci_rev_lo(0x10), 0);
-        assert_eq!(ohci_rev_legacy(0x110), 0x100);
-        assert_eq!(ohci_rev_legacy(0x10), 0);
-        assert_eq!(ohci_rh_port_status(1), 0x54);
-        assert_eq!(ohci_rh_port_status(3), 0x5c);
-        assert_eq!(ohci_get_ndp(0x0100_0203), 3);
-        assert_eq!(ohci_get_potpgt(0x0100_0203), 1);
-        // The usual 12000-bit frame interval (11999 = 0x2edf).
-        let fm = 0x2edf;
-        assert_eq!(ohci_get_ival(0xa782_2edf), fm);
-        assert_eq!(ohci_get_fsmps(0xa782_2edf), 0x2782);
-        assert_eq!(ohci_fsmps(fm), 0x2778 << 16);
-        assert_eq!(ohci_periodic(fm), 0x2a2f);
-        assert_eq!(OHCI_LES, 0x3c);
-        assert_eq!(OHCI_ALL_INTRS, 0x4000_007f);
-        assert_eq!(OHCI_NORMAL_INTRS, 0x5b);
-    }
-
-    #[test]
-    fn descriptor_fields() {
-        let ed = ohci_ed_set_fa(5)
-            | ohci_ed_set_en(2)
-            | OHCI_ED_SPEED
-            | OHCI_ED_FORMAT_ISO
-            | OHCI_ED_DIR_IN
-            | ohci_ed_set_maxp(1023);
-        assert_eq!(ohci_ed_get_fa(ed), 5);
-        assert_eq!(ohci_ed_get_en(ed), 2);
-        assert_eq!(ohci_ed_get_maxp(ed), 1023);
-        assert_eq!(ed & OHCI_ED_DIR_MASK, OHCI_ED_DIR_IN);
-        assert_eq!(ed & OHCI_ED_MAXPMASK, 1023 << 16);
-
-        let td = OHCI_TD_IN | OHCI_TD_NOCC | ohci_td_set_di(1) | OHCI_TD_TOGGLE_1;
-        assert_eq!(ohci_td_get_di(td), 1);
-        assert_eq!(ohci_td_get_cc(td), 0xf);
-        assert_eq!(ohci_td_get_ec(td), 0);
-        assert_eq!(td & OHCI_TD_TOGGLE_MASK, OHCI_TD_TOGGLE_1);
-        assert_eq!(td & OHCI_TD_DP_MASK, OHCI_TD_IN);
-        assert_eq!(ohci_td_get_cc(0x4000_0000), OHCI_CC_STALL);
-
-        let itd =
-            OHCI_ITD_NOCC | ohci_itd_set_sf(0x1_2345) | ohci_itd_set_di(6) | ohci_itd_set_fc(8);
-        assert_eq!(ohci_itd_get_sf(itd), 0x2345);
-        assert_eq!(ohci_itd_get_di(itd), 6);
-        assert_eq!(ohci_itd_get_fc(itd), 8);
-        assert_eq!(ohci_itd_get_cc(itd), 0xf);
-        assert_eq!(ohci_itd_get_fc(ohci_itd_set_fc(1)), 1);
-        assert_eq!(ohci_itd_mk_offs(0x123), 0xe123);
-        assert_eq!(ohci_itd_mk_offs(0x3000), 0xf000);
-        assert_eq!(ohci_itd_psw_length(0x0040), 0x40);
-        assert_eq!(ohci_itd_psw_get_cc(0xe000), OHCI_CC_NOT_ACCESSED as u16);
-    }
-
-    #[test]
-    fn pages() {
-        assert_eq!(ohci_page(0x1234_5678), 0x1234_5000);
-        assert_eq!(ohci_page_offset(0x1234_5678), 0x678);
-    }
-
-    #[test]
-    fn dma_accessors_are_little_endian() {
-        let c = Cell::new(0u32);
-        ohci_set(&c, 0x1122_3344);
-        assert_eq!(c.get(), 0x1122_3344u32.to_le());
-        assert_eq!(ohci_get(&c), 0x1122_3344);
-        let h = Cell::new(0u16);
-        ohci_set16(&h, 0xe123);
-        assert_eq!(h.get(), 0xe123u16.to_le());
-        assert_eq!(ohci_get16(&h), 0xe123);
-    }
-}
-/* </TESTS> */

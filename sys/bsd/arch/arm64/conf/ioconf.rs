@@ -157,6 +157,7 @@ use kernel::dev::fdt::pciecam::PCIECAM;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
+use kernel::dev::pci::ohci_pci::OHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
 use kernel::dev::pci::xhci_pci::XHCI;
@@ -303,7 +304,9 @@ pub static UHUB_CD: Cfdriver = Cfdriver::new(b"uhub", DV_DULL, 0);
 pub static EHCI_CD: Cfdriver = Cfdriver::new(b"ehci", DV_DULL, CD_SKIPHIBERNATE);
 /// `uhci_cd` (above).
 pub static UHCI_CD: Cfdriver = Cfdriver::new(b"uhci", DV_DULL, CD_SKIPHIBERNATE);
-/// `ohci_cd` (above).
+/// `ohci_cd`: as `ehci_cd` (above) until N7.10a.o; the driver is now the kernel's
+/// (`kernel::dev::pci::ohci_pci::OHCI`, the row's `Cfdata::native`). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static OHCI_CD: Cfdriver = Cfdriver::new(b"ohci", DV_DULL, CD_SKIPHIBERNATE);
 
 /// `pv[]` for children of the `fdt` attribute: `mainbus0` (`cfdata[0]`), `ampintc*`
@@ -1308,7 +1311,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&OHCI),
     // 67: cdce* at uhub?
     Cfdata::new(
         &CDCE_CA,
