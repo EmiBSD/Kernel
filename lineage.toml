@@ -4270,12 +4270,6 @@ lz = ["sys/dev/pci/nvme_pci.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ohci_pci.rs"
-lz = ["sys/dev/pci/ohci_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci.rs", "sys/arch/arm64/dev/pci_machdep.rs"]
@@ -4943,21 +4937,6 @@ status = "inherited"
 license = "BSD-4"
 
 [[module]]
-rust = "sys/bsd/dev/usb/ohci.rs"
-lz = ["sys/dev/usb/ohci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ohcireg.rs"
-lz = ["sys/dev/usb/ohcireg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ohcivar.rs"
-lz = ["sys/dev/usb/ohcivar.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/usb/uaudio.rs"
 lz = ["sys/dev/usb/uaudio.rs"]
 status = "adapted"
@@ -5432,6 +5411,17 @@ status = "redesigned"
 notes = "N7.10a.o: ohci(4) in the kernel: the core leaked once by the PCI front-end, the bus's methods OhciBus and one OhciPipe per pipe (PipeKind) over the kernel's USB core, the schedule and every descriptor record in one Mutexed at IPL_USB (typed ids, each record owning its hardware descriptor as a DmaFrag of a block split in whole chunks), the in-flight transfers by pipe (the C's hcpriv), descriptors reserved all-or-nothing before a chain is built, the RHSC completion deferred to the soft interrupt; OPENBSD_BUGS rows 150-159 (U120 kept as xhci's); 0 unsafe"
 
 [[module.fn]]
+lz = "sys/dev/usb/ohci.rs::OHCI_CD"
+native = ["sys/kernel/dev/pci/ohci_pci.rs::OHCI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohci.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time checks of ohci_xfer's pool alignment and of usb_allocmem's whole blocks for the descriptor chunks: the transfer has no controller tail cast from a pool item any more (its in-flight entry is the pipe's InFlight), and the chunks are DmaBuf::split blocks of the bus's tag, whose alignment DmaReq states"
+
+[[module.fn]]
 lz = "sys/dev/usb/ohci.rs::OhciPipe::tail_td"
 native = ["sys/kernel/dev/usb/ohcivar.rs::OhciPipeSt::tail_td"]
 kind = "moved"
@@ -5748,6 +5738,90 @@ lz = ["sys/dev/usb/ohcivar.rs"]
 status = "redesigned"
 notes = "N7.10a.o: <dev/usb/ohcivar.h> in the kernel: the core (Ohci, leaked once by the front-end, as xhci's) with the registers behind two private functions and the schedule (OhciState: the descriptor records in arenas by typed id, each owning its hardware descriptor as a DmaFrag, the hashes, the done lists, the per-pipe state in the pipe's ED record) in one Mutexed at IPL_USB, which the hard interrupt shares; 0 unsafe"
 
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc"
+native = ["Ohci", "OhciState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::regs"
+native = ["Ohci::oread4", "Ohci::owrite4"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::hcca"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::ctrl_head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::bulk_head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::isoc_head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciSoftc::ed"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::head"
+native = ["OhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::OhciXfer"
+native = ["sys/kernel/dev/usb/ohci.rs::OHCIXFER", "InFlight"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::obarr"
+native = ["Ohci::obarr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::oread4"
+native = ["Ohci::oread4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::owrite4"
+native = ["Ohci::owrite4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::oread1"
+native = []
+kind = "dropped"
+reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::oread2"
+native = []
+kind = "dropped"
+reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::owrite1"
+native = []
+kind = "dropped"
+reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
+[[module.fn]]
+lz = "sys/dev/usb/ohcivar.rs::owrite2"
+native = []
+kind = "dropped"
+reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+
 [[module]]
 rust = "sys/kernel/dev/usb/xhcireg.rs"
 crate = "kernel"
@@ -6002,6 +6076,28 @@ kind = "moved"
 lz = "sys/dev/usb/xhcivar.rs::xdwrite4"
 native = ["Xhci::xdwrite4"]
 kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/pci/ohci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/ohci_pci.rs"]
+status = "redesigned"
+notes = "N7.10a.o: ohci(4) at pci in the kernel, bsd's copy deleted (ioconf's row 66 native): a native Driver whose softc holds the leaked core, the chipset once and the interrupt cookie; the interrupt (IPL_USB, kernel-locked) and the deferred half of the attach reach the core through the softc's counted handle; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/ohci_pci.rs::OhciPciSoftc"
+native = ["OhciPci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/ohci_pci.rs::OhciPciSoftc::pc"
+native = ["OhciPci"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ohci_pci.rs::OHCI_PCI_CA"
+native = ["OhciPciDriver", "OHCI"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/pci/xhci_pci.rs"

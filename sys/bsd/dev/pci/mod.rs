@@ -94,8 +94,6 @@ pub mod if_vmx;
 pub mod if_vmxreg;
 pub mod mpi_pci;
 pub mod nvme_pci;
-#[cfg(any())] // ohci(4)'s front-end: N7.10a.o
-pub mod ohci_pci;
 // pci(4) and its BAR decoding are the kernel's (N7.5a, the image's since N7.5d); the legacy
 // drivers reach them through the edge under LZ's module names.
 pub use pci_native as pci;

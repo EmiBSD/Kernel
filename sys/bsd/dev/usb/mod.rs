@@ -38,12 +38,6 @@ pub mod ehcireg;
 pub mod ehcivar;
 pub mod if_cdce;
 pub mod if_cdcereg;
-#[cfg(any())] // ohci(4): N7.10a.o, over the kernel's core
-pub mod ohci;
-#[cfg(any())]
-pub mod ohcireg;
-#[cfg(any())]
-pub mod ohcivar;
 pub mod uaudio;
 pub mod ucom;
 #[forbid(unsafe_code)]
