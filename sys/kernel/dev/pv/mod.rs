@@ -28,6 +28,7 @@ pub mod vioblkreg;
 pub mod viogpu;
 pub mod viomb;
 pub mod viornd;
+pub mod vioscsi;
 pub mod vioscsireg;
 pub mod virtio;
 pub mod virtioreg;

@@ -110,7 +110,6 @@ use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::pci::uhci_pci::UHCI_PCI_CA;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
 use crate::dev::pci::xhci_pci::XHCI_PCI_CA;
-use crate::dev::pv::vioscsi::{VIOSCSI_CA, VIOSCSI_CD};
 use crate::dev::pv::virtio::VIRTIO_CD;
 use crate::dev::rd::rdattach;
 use crate::dev::sdmmc::sdhc::SDHC_CD;
@@ -173,6 +172,7 @@ use kernel::dev::pv::vioblk::VIOBLK;
 use kernel::dev::pv::viogpu::ViogpuDriver;
 use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
+use kernel::dev::pv::vioscsi::VIOSCSI;
 use kernel::dev::scsi::scsiconf::SCSIBUS;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
@@ -232,6 +232,11 @@ pub static VIO_CD: Cfdriver = Cfdriver::new(b"vio", DV_IFNET, CD_COCOVM);
 /// driver is the kernel's (`kernel::dev::pv::vioblk::VIOBLK`, the row's `Cfdata::native`,
 /// N7.4c). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static VIOBLK_CD: Cfdriver = Cfdriver::new(b"vioblk", DV_DULL, CD_COCOVM);
+
+/// `vioscsi_cd`: the name `cfdata[27]` prints in UKC's listings, `CD_COCOVM` as the C's; the
+/// driver is the kernel's (`kernel::dev::pv::vioscsi::VIOSCSI`, the row's `Cfdata::native`,
+/// N7.4c). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static VIOSCSI_CD: Cfdriver = Cfdriver::new(b"vioscsi", DV_DULL, CD_COCOVM);
 
 /// `viomb_cd`: the name `cfdata[70]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::pv::viomb::VIOMB`, the row's `Cfdata::native`, N7.3a). Scaffolding
@@ -779,9 +784,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_UHIDBUS,
         0,
     ),
-    // 27: vioscsi* at virtio?
+    // 27: vioscsi* at virtio? (the kernel's driver, N7.4c)
     Cfdata::new(
-        &VIOSCSI_CA,
+        &CFATTACH_NATIVE,
         &VIOSCSI_CD,
         0,
         FSTATE_STAR,
@@ -790,7 +795,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_VIRTIO,
         0,
         0,
-    ),
+    )
+    .native(&VIOSCSI),
     // 28: cd* at scsibus? (the kernel's driver, N7.4f)
     Cfdata::new(
         &CFATTACH_NATIVE,

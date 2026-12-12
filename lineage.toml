@@ -4739,16 +4739,6 @@ adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs"]
 notes = "M16d: the whole file: virtio_console_control(_resize), viocon_ca/cd, match, attach (one port, malloc'ed sc_vqs and sc_ports), viocon_port_create (queues p0rx/p0tx, the soft interrupt, the buffers in DMA memory, the tty), tx_drain, tx_intr, rx_fill, rx_intr, rx_soft, vioconstart, vioconhwiflow, vioconparam, vioconopen/close/read/write/tty/stop/ioctl, the CTASSERT; compiled on every build; cargo feature viocon (amd64 GENERIC's commented-out line) adds viocon* at virtio? to amd64's ioconf and NVIOCON 1 to cdevsw 94 (0 without it: ENXIO, as config(8) counts it); deviations: dev2sc/dev2port return Option (ENXIO or nothing where the C would dereference a missing unit), Result returns; no smoke (in neither GENERIC)"
 
 [[module]]
-rust = "sys/bsd/dev/pv/vioscsi.rs"
-lz = ["sys/dev/pv/vioscsi.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/pv/vioscsireg.rs"
-lz = ["sys/dev/pv/vioscsireg.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/pv/virtio.rs"
 lz = ["sys/dev/pv/virtio.rs"]
 status = "adapted"
@@ -14871,7 +14861,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: row 5 (vioblk* at virtio?) names the kernel's VIOBLK (Cfdata::native) with the stub VIOBLK_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -25945,20 +25935,164 @@ rust = "sys/kernel/dev/pv/vioblkreg.rs"
 crate = "kernel"
 lz = ["sys/dev/pv/vioblkreg.rs"]
 status = "redesigned"
-notes = "N7.4c: vioblkreg.h in the kernel: the configuration offsets as usize (the kernel transport's read_config_*), the feature, command and status constants as LZ's, struct virtio_blk_req_hdr a wire structure (abi_pod!, repr(C): the C's __packed is the same layout) written into the driver's DmaBuf; bsd's copy beside it until bsd's vioblk goes"
+notes = "N7.4c: vioblkreg.h in the kernel: the configuration offsets as usize (the kernel transport's read_config_*), the feature, command and status constants as LZ's, struct virtio_blk_req_hdr a wire structure (abi_pod!, repr(C): the C's __packed is the same layout) written into the driver's DmaBuf; bsd's copy deleted with bsd's vioblk (N7.4c)"
+
+[[module]]
+rust = "sys/kernel/dev/pv/vioscsi.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/vioscsi.rs"]
+status = "redesigned"
+notes = "N7.4c: vioscsi(4) in the kernel, 0 unsafe (bsd's copy deleted, the standing OK of 2026-11-07): a DriverOps (VIOSCSI; probe = vioscsi_match over the transport's VirtioArgs); cfdata[] row 27 names it (Cfdata::native) with the stub VIOSCSI_CD (CD_COCOVM) in ioconf.rs. struct vioscsi_softc as VioscsiCore, a counted block built whole at attach that the transport's ChildRef, the adapter (VioscsiAdapter: ScsiAdapter, vioscsi_switch), the io source (VioscsiIo: IoSource, vioscsi_req_get/put) and the node's softc (Vioscsi) hold; the three queues, the slots and their free list in one Mutexed<VioscsiState> at IPL_BIO (U126: the C's splbio and sc_vr_mtx merged). The device's bytes (vr_req, vr_res) in one DmaBuf at a stride of 160 (U13: alloc, map and each slot's vr_control map in one), the request header written whole per command; the kernel half of a slot (Slot) an array the device never sees; ScsiIo(i + 1); the free list an index LIFO; the transfer owned by its slot's XsMap from load to completion (U123), scsi_done with the lock dropped; the poll waits on the slot's generation (vr_xs != xs); the used entry's slot is the queue's vr_index (U124), an entry of the control or event queue dropped (U132); the reservation's contiguity Virtqueue::chain_contiguous (U125); vioscsi_xs_result pure (VioscsiResult). The 1 s poll timeout recovered (U127): reset, finished requests with their response, the others aborted with their maps unloaded (XS_TIMEOUT for the polled one, XS_RESET for the rest), the reinit, every slot reserved again, the device activated, then each scsi_done (docs/OPENBSD_BUGS.md). The scsibus attached through the kernel's config_found with the C's values (vioscsi_saa)."
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiReq"
+native = ["Slot", "VioscsiState", "WIRE_STRIDE"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiReq::control"
+native = ["VioscsiState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiReq::data"
+native = ["Slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiReq::xs"
+native = ["Slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiReq::is_xs"
+native = ["VioscsiCore::poll_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiReq::res"
+native = ["VioscsiState::retire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VR_DMA_END"
+native = ["WIRE_STRIDE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiSoftc"
+native = ["Vioscsi", "VioscsiCore", "VioscsiState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiSoftc::virtio"
+native = []
+kind = "dropped"
+reason = "the transport is VioscsiCore's own field, a Box<dyn VirtioTransport> set at attach; no Option to unwrap"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiSoftc::vq"
+native = []
+kind = "dropped"
+reason = "the request queue is VioscsiState's vqs[2], reached under the state lock"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VioscsiSoftc::req"
+native = ["VioscsiCore::index"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VIOSCSI_CA"
+native = ["VioscsiDriver", "VIOSCSI"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VIOSCSI_CD"
+native = ["VioscsiDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::VIOSCSI_CD"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::VIOSCSI_SWITCH"
+native = ["VioscsiAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_req_at"
+native = []
+kind = "dropped"
+reason = "the slots are an MArray indexed by ScsiIo(i + 1) - 1 (VioscsiCore::index); no raw base pointer"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_child"
+native = []
+kind = "dropped"
+reason = "the transport's ChildRef names the VioscsiCore whose vq_intr it calls; no cast of sc_child"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_xs_softc"
+native = []
+kind = "dropped"
+reason = "the adapter (VioscsiAdapter) holds its core; no cast of sb_adapter_softc"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_scsi_cmd"
+native = ["VioscsiCore::scsi_cmd", "VioscsiCore::submit", "VioscsiCore::poll_done", "VioscsiCore::reset", "VioscsiState::hold", "VioscsiState::take_done", "VioscsiAdapter::scsi_cmd", "vioscsi_cdb", "vioscsi_stuffup"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_req_done"
+native = ["VioscsiState::take_used", "VioscsiState::retire", "vioscsi_req_done"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_xs_result"
+native = ["vioscsi_xs_result", "VioscsiResult"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_vq_done"
+native = ["VioscsiCore::vq_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_req_get"
+native = ["VioscsiIo::io_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_req_put"
+native = ["VioscsiIo::io_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_alloc_reqs"
+native = ["vioscsi_alloc_reqs", "vq_reserve", "vioscsi_saa"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsi.rs::vioscsi_desc_next"
+native = []
+kind = "dropped"
+reason = "the contiguity walk is Virtqueue::chain_contiguous (sys/kernel/dev/pv/virtio.rs), which keeps the descriptor table private"
 
 [[module]]
 rust = "sys/kernel/dev/pv/vioscsireg.rs"
 crate = "kernel"
 lz = ["sys/dev/pv/vioscsireg.rs"]
 status = "redesigned"
-notes = "N7.4c: vioscsireg.h in the kernel: the configuration offsets as usize, the feature, response and task-attribute constants as LZ's, the request and response headers wire structures (repr(C, packed) as the C's __packed, abi_pod!) written into and read from the driver's DmaBuf; bsd's copy beside it until bsd's vioscsi goes"
+notes = "N7.4c: vioscsireg.h in the kernel: the configuration offsets as usize, the feature, response and task-attribute constants as LZ's, the request and response headers wire structures (repr(C, packed) as the C's __packed, abi_pod!) written into and read from the driver's DmaBuf; bsd's copy deleted with bsd's vioscsi (N7.4c)"
 
 [[module.fn]]
 lz = "sys/dev/pv/vioscsireg.rs::VirtioScsiResHdr::new"
 native = []
 kind = "dropped"
 reason = "the all-zero response is hal::user::zeroed's (the wire structure is abi_pod!); nothing else made one"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsireg.rs::VirtioScsiResHdr::default"
+native = []
+kind = "dropped"
+reason = "LZ's Default (the all-zero response, for its #[derive]s) has no user: the driver reads the response the device wrote out of its DmaBuf, and an all-zero one is hal::user::zeroed's"
 
 [[module]]
 rust = "sys/kernel/dev/pv/virtioreg.rs"
