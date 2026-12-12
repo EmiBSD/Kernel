@@ -197,7 +197,15 @@
 //!   reaches dmesg and the disk's identity; docs/OPENBSD_BUGS.md).
 //! - The INQUIRY of LUN 1 of a USB device (`scsi_probe_link`) goes through a scratch link of
 //!   LUN 1 sharing the link's pool, flags, quirks and openings, where the C sets the link's
-//!   own `lun` to 1 and back (a link's LUN is fixed here).
+//!   own `lun` to 1 and back (a link's LUN is fixed here). The adapter's `scsi_cmd` so sees
+//!   another link object for that one command: same bus, target, pool, flags, quirks and
+//!   openings, LUN 1, no device, no identifier and no inquiry data, where the C hands it the
+//!   probed link itself (an adapter that keys per-link state on the link's address finds
+//!   none for it).
+//! - The probe's replies (REPORT LUNS, the VPD pages) are `malloc(9)` arrays of type
+//!   `M_DEVBUF` (the serial identifier's scratch `M_TEMP`, as the C), where the C takes them
+//!   from `dma_alloc(9)`: they are counted in `vmstat -m`'s `devbuf` line instead of the
+//!   `dma<size>` pools' lines while the probe runs.
 //! - `SCSIDEBUG` is not configured: its prints are comments at their places.
 //!
 //! ## Redesign
@@ -1977,6 +1985,12 @@ fn scsi_probe_link(
         // SC_DEBUG(link, SDEV_DB2, ("malloc(scsi_link) failed.\n")).
         return Err(Errno::EINVAL);
     };
+    // `link->pool = sb->sb_pool`, before the adapter sees the link, as the C. An adapter that
+    // gives its links pools of their own in `dev_probe` (softraid(4)) has no bus pool
+    // (`saa_pool` NULL), so the link's one setting is still the adapter's.
+    if let Some(pool) = &shared.pool {
+        let _ = link.set_pool(pool.clone());
+    }
     // SC_DEBUG(link, SDEV_DB2, ("scsi_link created.\n")).
 
     // Ask the adapter if this will be a valid device.
@@ -1987,19 +2001,15 @@ fn scsi_probe_link(
 
     let flags = scsi_autoconf.load(Ordering::Relaxed);
     let rslt: Result<(), Errno> = 'bad: {
-        // The bus's pool, else (none given by now) one over `link->openings`; an adapter's
-        // `dev_probe` may have given the link one of its own (softraid(4)).
+        // If we haven't been given an io pool by now (the bus's, or the adapter's from
+        // `dev_probe`) then fall back to using link->openings.
         if !link.has_pool() {
-            if let Some(pool) = &shared.pool {
-                let _ = link.set_pool(pool.clone());
-            } else {
-                let Some(pool) = scsi_iopool_init(None, M_NOWAIT) else {
-                    // SC_DEBUG(link, SDEV_DB2, ("malloc(pool) failed.\n")).
-                    break 'bad Err(Errno::ENOMEM);
-                };
-                let _ = link.set_pool(pool);
-                link.flags_set(SDEV_OWN_IOPL);
-            }
+            let Some(pool) = scsi_iopool_init(None, M_NOWAIT) else {
+                // SC_DEBUG(link, SDEV_DB2, ("malloc(pool) failed.\n")).
+                break 'bad Err(Errno::ENOMEM);
+            };
+            let _ = link.set_pool(pool);
+            link.flags_set(SDEV_OWN_IOPL);
         }
 
         // Tell drivers that are paying attention to avoid sync/wide/tags until INQUIRY data

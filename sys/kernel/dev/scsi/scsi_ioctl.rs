@@ -66,8 +66,10 @@
 //!   the request structures are read out of it and written back into it whole, where the C
 //!   changes them in place. An argument too short for its structure is `EINVAL`, which
 //!   `ioctl(2)`'s copy of `IOCPARM_LEN(cmd)` bytes never gives.
-//! - The data buffer is the transfer's own `malloc(9)` array, zeroed (the C's
-//!   `dma_alloc(PR_WAITOK | PR_ZERO)`), freed with the transfer when it is given back.
+//! - The data buffer is the transfer's own `malloc(9)` array of type `M_DEVBUF`, zeroed,
+//!   freed with the transfer when it is given back, where the C takes it from
+//!   `dma_alloc(PR_WAITOK | PR_ZERO)` (the `dma*` pools): a command's buffer is counted in
+//!   `vmstat -m`'s `devbuf` line instead of the `dma<size>` pools' lines while it runs.
 //! - `SCSIDEBUG` is not configured: the `SC_DEBUG`/`SC_DEBUG_SENSE` sites are comments.
 //!   `SCIOCDEBUG` still sets the link's `SDEV_DB1`..`SDEV_DB4` bits, as in C.
 //! - `ATAIOCCOMMAND` ignores the request's `timeout` (the transfer keeps the midlayer's 10
