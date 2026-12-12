@@ -1591,6 +1591,9 @@ pub fn usbd_get_cdesc(dev: &DeviceRef, index: i32) -> Option<Vec<u8>> {
 /// the bus; the device goes with its last handle. The cycles through the device (its pipe,
 /// its interfaces, a driver's softc) are broken here, where the C frees.
 pub fn usb_free_device(dev: &DeviceRef) {
+    // The legacy edge's shadow first: it holds the device, its configuration and its default
+    // pipe (scaffolding, docs/SCAFFOLDING.md).
+    drop(dev.legacy.replace(None));
     if let Some(p) = dev.default_pipe.replace(None) {
         let _ = usbd_close_pipe(p);
     }

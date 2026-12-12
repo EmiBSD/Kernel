@@ -522,13 +522,14 @@ mod tests {
     use super::*;
     use crate::dev::usb::uhidev::tests::{live_child, zeroed};
     use crate::dev::usb::uhidev::{UHIDEV_OPEN, UhidevSoftc};
+    use crate::kern::subr_pool::tests::setup_real_memory;
 
     fn softc() -> &'static UwacomSoftc {
         zeroed::<UwacomSoftc>()
     }
 
     /// A tablet whose `uhidev_open` fails with `EIO` (`oep` 0) or succeeds without a pipe
-    /// (`oep` -1): `uhidev`'s `live_child`.
+    /// (`oep` -1): `uhidev`'s `live_child` (the caller holds `setup_real_memory`).
     fn tablet(oep: i32) -> (&'static UwacomSoftc, &'static UhidevSoftc) {
         let sc = softc();
         let parent = live_child(&sc.sc_hdev, oep);
@@ -540,6 +541,7 @@ mod tests {
     /// the C's (enabled once, `EBUSY` while enabled, enabled again after a disable).
     #[test]
     fn a_failed_open_leaves_the_tablet_disabled() {
+        let _g = setup_real_memory();
         let (sc, parent) = tablet(0);
         let v = ptr::from_ref(sc).cast_mut().cast::<c_void>();
         assert_eq!(uwacom_enable(v), Errno::EIO as i32);

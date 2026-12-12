@@ -182,6 +182,7 @@
 //!   the transfer's counted handle; `usb_init_task(&xfer->abort_task, ..., xfer)` the same.
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::any::Any;
 use core::sync::atomic::Ordering;
 
@@ -220,7 +221,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::dev::autoconf::{config_activate_children, config_detach_children};
 use crate::dev::device::{DVACT_POWERDOWN, DVACT_RESUME, DevRef};
-use crate::dev::usb::usb::{usb_add_task, usb_rem_task, usb_schedsoftintr};
+use crate::dev::usb::usb::{usb_add_task, usb_rem_task, usb_rem_wait_task, usb_schedsoftintr};
 use crate::dev::usb::usb_mem::usb_syncmem;
 use crate::dev::usb::usb_subr::usb_delay_ms;
 use crate::dev::usb::usbdi::{
@@ -595,6 +596,8 @@ pub fn xhci_detach(sc: &Xhci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
         return Err(rv);
     }
 
+    xhci_wait_abort_tasks(sc);
+
     // Since the hardware might already be gone, ignore the errors.
     xhci_command_abort(sc);
 
@@ -613,6 +616,32 @@ pub fn xhci_detach(sc: &Xhci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
         usbd_dma_contig_free(hw.dcbaa);
     }
     Ok(())
+}
+
+/// The abort tasks of the transfers the controller still holds (in flight on a pipe's ring,
+/// or the one an abort command stops) taken off their queue and waited for, so none runs on
+/// the controller once `xhci_detach` frees its rings; the C lets a stray task run (ehci's
+/// `usb_delay_ms(300)`, "let stray task complete"). The handles are gathered under the state's
+/// lock and waited for after it, which no task needs to finish.
+fn xhci_wait_abort_tasks(sc: &Xhci) {
+    let mut held: Vec<XferRef> = Vec::new();
+    {
+        let mut st = sc.st.lock();
+        for sdev in st.sdevs.iter_mut() {
+            for xp in sdev
+                .pipes
+                .iter_mut()
+                .flatten()
+                .filter_map(XhciPipeBox::get_mut)
+            {
+                held.extend(xp.aborted_xfer.clone());
+                held.extend(xp.trbs.iter().filter_map(|t| t.xfer.clone()));
+            }
+        }
+    }
+    for x in &held {
+        usb_rem_wait_task(&x.abort_task);
+    }
 }
 
 /// The registers `xhci_detach` and `xhci_suspend` clear: interrupts off, the event ring's

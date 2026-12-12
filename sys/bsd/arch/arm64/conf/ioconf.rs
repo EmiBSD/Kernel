@@ -99,17 +99,13 @@ use crate::dev::mii::rlphy::{RLPHY_CA, RLPHY_CD};
 use crate::dev::mii::ukphy::{UKPHY_CA, UKPHY_CD};
 use crate::dev::pci::ahci_pci::AHCI_PCI_CA;
 use crate::dev::pci::azalia::{AZALIA_CA, AZALIA_CD};
-use crate::dev::pci::ehci_pci::EHCI_PCI_CA;
 use crate::dev::pci::if_em::{EM_CA, EM_CD};
 use crate::dev::pci::if_re_pci::RE_PCI_CA;
 use crate::dev::pci::if_vmx::{VMX_CA, VMX_CD};
 use crate::dev::pci::mpi_pci::MPI_PCI_CA;
 use crate::dev::pci::nvme_pci::NVME_PCI_CA;
-use crate::dev::pci::ohci_pci::OHCI_PCI_CA;
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
-use crate::dev::pci::uhci_pci::UHCI_PCI_CA;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
-use crate::dev::pci::xhci_pci::XHCI_PCI_CA;
 use crate::dev::pv::vioblk::{VIOBLK_CA, VIOBLK_CD};
 use crate::dev::pv::vioscsi::{VIOSCSI_CA, VIOSCSI_CD};
 use crate::dev::pv::virtio::VIRTIO_CD;
@@ -117,23 +113,17 @@ use crate::dev::rd::rdattach;
 use crate::dev::sdmmc::sdhc::SDHC_CD;
 use crate::dev::sdmmc::sdmmc::{SDMMC_CA, SDMMC_CD};
 use crate::dev::softraid::{SOFTRAID_CA, SOFTRAID_CD};
-use crate::dev::usb::ehci::EHCI_CD;
 use crate::dev::usb::if_cdce::{CDCE_CA, CDCE_CD};
-use crate::dev::usb::ohci::OHCI_CD;
 use crate::dev::usb::uaudio::{UAUDIO_CA, UAUDIO_CD};
 use crate::dev::usb::ucom::{UCOM_CA, UCOM_CD};
 use crate::dev::usb::uftdi::{UFTDI_CA, UFTDI_CD};
 use crate::dev::usb::ugen::{UGEN_CA, UGEN_CD};
-use crate::dev::usb::uhci::UHCI_CD;
 use crate::dev::usb::uhid::{UHID_CA, UHID_CD};
 use crate::dev::usb::uhidev::{UHIDEV_CA, UHIDEV_CD};
-use crate::dev::usb::uhub::{UHUB_CA, UHUB_CD, UHUB_UHUB_CA};
 use crate::dev::usb::ukbd::{UKBD_CA, UKBD_CD};
 use crate::dev::usb::umass::{UMASS_CA, UMASS_CD};
 use crate::dev::usb::ums::{UMS_CA, UMS_CD};
-use crate::dev::usb::usb::{USB_CA, USB_CD};
 use crate::dev::usb::uwacom::{UWACOM_CA, UWACOM_CD};
-use crate::dev::usb::xhci::XHCI_CD;
 use crate::dev::vnd::{NVND, vndattach};
 use crate::dev::wscons::wsdisplay::{WSDISPLAY, WSDISPLAY_CD};
 use crate::dev::wscons::wskbd::{WSKBD, WSKBD_CD};
@@ -153,8 +143,8 @@ use crate::scsi::cd::{CD, CD_CD};
 use crate::scsi::scsiconf::{SCSIBUS_CA, SCSIBUS_CD};
 use crate::scsi::sd::{SD, SD_CD};
 use crate::sys::device::{
-    CD_COCOVM, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET, FSTATE_NOTFOUND, FSTATE_STAR,
-    Pdevinit,
+    CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
+    FSTATE_NOTFOUND, FSTATE_STAR, Pdevinit,
 };
 use kernel::dev::arm64::agintc::{AGINTC_CA, AGINTCMSI_CA};
 use kernel::dev::arm64::agtimer::AGTIMER;
@@ -169,11 +159,14 @@ use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
+use kernel::dev::pci::xhci_pci::XHCI;
 use kernel::dev::pv::if_vio::VIO;
 use kernel::dev::pv::viogpu::ViogpuDriver;
 use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 use kernel::dev::scsi::scsiconf::SCSIBUS;
+use kernel::dev::usb::uhub::UHUB;
+use kernel::dev::usb::usb::USB;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
 use kernel::net::if_vlan::vlanattach;
@@ -285,6 +278,33 @@ pub static PCI_CD: Cfdriver = Cfdriver::new(b"pci", DV_DULL, CD_COCOVM);
 /// driver is the kernel's (`kernel::dev::pci::ppb::PPB`, the row's `Cfdata::native`, N7.5d).
 /// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static PPB_CD: Cfdriver = Cfdriver::new(b"ppb", DV_DULL, CD_COCOVM);
+
+/// `xhci_cd`: the name `cfdata[20]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
+/// the driver is the kernel's (`kernel::dev::pci::xhci_pci::XHCI`, the row's
+/// `Cfdata::native`, N7.10a). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
+/// the kernel's (N9.1).
+pub static XHCI_CD: Cfdriver = Cfdriver::new(b"xhci", DV_DULL, CD_SKIPHIBERNATE);
+
+/// `usb_cd`: the name `cfdata[21]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::usb::usb::USB`, the row's `Cfdata::native`, N7.10a). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static USB_CD: Cfdriver = Cfdriver::new(b"usb", DV_DULL, 0);
+
+/// `uhub_cd`: the name `cfdata[22]` and `cfdata[23]` print in UKC's listings; the driver is
+/// the kernel's (`kernel::dev::usb::uhub::UHUB`, the rows' `Cfdata::native`, N7.10a).
+/// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static UHUB_CD: Cfdriver = Cfdriver::new(b"uhub", DV_DULL, 0);
+
+/// `ehci_cd`, `uhci_cd`, `ohci_cd`: the names `cfdata[64]` to `cfdata[66]` print in UKC's
+/// listings, `CD_SKIPHIBERNATE` as the C's. Their drivers are compiled out between the
+/// N7.10a flip (the legacy USB core gone) and their own slices (N7.10a.e/o/u, over the
+/// kernel's core): the rows stay, with no driver behind them (`CFATTACH_NATIVE`, which
+/// matches nothing), so `cfdata[]`'s indexes and the `usb` row's parents are unchanged.
+pub static EHCI_CD: Cfdriver = Cfdriver::new(b"ehci", DV_DULL, CD_SKIPHIBERNATE);
+/// `uhci_cd` (above).
+pub static UHCI_CD: Cfdriver = Cfdriver::new(b"uhci", DV_DULL, CD_SKIPHIBERNATE);
+/// `ohci_cd` (above).
+pub static OHCI_CD: Cfdriver = Cfdriver::new(b"ohci", DV_DULL, CD_SKIPHIBERNATE);
 
 /// `pv[]` for children of the `fdt` attribute: `mainbus0` (`cfdata[0]`), `ampintc*`
 /// (`cfdata[1]`), `simplebus*` (`cfdata[12]`) and `agintc*` (`cfdata[51]`).
@@ -711,7 +731,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     .native(&CPU),
     // 20: xhci* at pci?
     Cfdata::new(
-        &XHCI_PCI_CA,
+        &CFATTACH_NATIVE,
         &XHCI_CD,
         0,
         FSTATE_STAR,
@@ -720,14 +740,37 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&XHCI),
     // 21: usb* at xhci?, usb* at ehci?, usb* at uhci?, usb* at ohci?
-    Cfdata::new(&USB_CA, &USB_CD, 0, FSTATE_STAR, &[], 0, PV_USBUS, 0, 0),
+    Cfdata::new(
+        &CFATTACH_NATIVE,
+        &USB_CD,
+        0,
+        FSTATE_STAR,
+        &[],
+        0,
+        PV_USBUS,
+        0,
+        0,
+    )
+    .native(&USB),
     // 22: uhub* at usb?
-    Cfdata::new(&UHUB_CA, &UHUB_CD, 0, FSTATE_STAR, &[], 0, PV_USB, 0, 0),
+    Cfdata::new(
+        &CFATTACH_NATIVE,
+        &UHUB_CD,
+        0,
+        FSTATE_STAR,
+        &[],
+        0,
+        PV_USB,
+        0,
+        0,
+    )
+    .native(&UHUB),
     // 23: uhub* at uhub?
     Cfdata::new(
-        &UHUB_UHUB_CA,
+        &CFATTACH_NATIVE,
         &UHUB_CD,
         0,
         FSTATE_STAR,
@@ -736,7 +779,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHUB,
         LN_UHUB,
         0,
-    ),
+    )
+    .native(&UHUB),
     // 24: umass* at uhub?
     Cfdata::new(
         &UMASS_CA,
@@ -1231,7 +1275,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     ),
     // 64: ehci* at pci?
     Cfdata::new(
-        &EHCI_PCI_CA,
+        &CFATTACH_NATIVE,
         &EHCI_CD,
         0,
         FSTATE_STAR,
@@ -1243,7 +1287,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     ),
     // 65: uhci* at pci?
     Cfdata::new(
-        &UHCI_PCI_CA,
+        &CFATTACH_NATIVE,
         &UHCI_CD,
         0,
         FSTATE_STAR,
@@ -1255,7 +1299,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     ),
     // 66: ohci* at pci?
     Cfdata::new(
-        &OHCI_PCI_CA,
+        &CFATTACH_NATIVE,
         &OHCI_CD,
         0,
         FSTATE_STAR,
