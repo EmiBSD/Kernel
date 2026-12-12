@@ -424,6 +424,14 @@ Locations are on `main` at the commit that last edited this file.
 | `SdDriver<G>` and sd(4)'s entry points generic over `ProcGlue` (`sdattach`, `sddetach`, `sdopen`, `sdread`, `sdwrite`, `sdioctl`, `sdgetdisklabel`, `sdsize`; the ioconf row names `Typed<SdDriver<BsdProcGlue>>` at N7.4f) | `sys/kernel/dev/scsi/sd.rs:475` | `disk_attach`, `readdisklabel`, `physio` and `vdevgone` are generic over the glue (the disk's label task, the current thread, the device vnodes), whose one instance is `bsd`'s; wsdisplay's precedent | N8/N9, with the glue parameter |
 | `XsData::Range { addr, len }`: a transfer's data as a kernel address range, for `sddump` alone (the pages of memory a crash dump writes, which no Rust value owns) | `sys/kernel/dev/scsi/scsiconf.rs:517`, `sys/kernel/dev/scsi/sd.rs:1786` | `dumpsys` is not ported; its caller hands `sddump` an address, as the C's `caddr_t va` | N8, when `dumpsys` types the memory it dumps |
 
+## cd(4)'s legacy edge (N7.4b2)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| Two cd(4) drivers: the kernel's `CdDriver` (written, attached by nothing) and `bsd`'s `sys/bsd/scsi/cd.rs`, the one `cfdata[]` names and the boot attaches | `sys/kernel/dev/scsi/cd.rs`, `sys/bsd/scsi/cd.rs` | scsibus(4) and the SCSI adapters are still `bsd`'s; the kernel's driver waits for the flip | N7.4f (the SCSI flip: `bsd`'s copy deleted) |
+| `CdDriver<G>` and the entry points generic over `ProcGlue` (`cdopen`, `cdread`, `cdwrite`, `cdioctl`, `cddetach`, `cdgetdisklabel`) | `sys/kernel/dev/scsi/cd.rs:1045`, `:1169`, `:1220`, `:1633`, `:2095` | `physio`, `readdisklabel`, `vdevgone` and the device switch take the glue (`Thread<G>`, the vnode table), whose one instance is `bsd`'s | N9, with the glue (the `G: ProcGlue` row above) |
+| The local `scsi_do_ioctl` stand-in, `ENOTTY` for the raw partition's SCSI ioctls (`SCIOCCOMMAND`, `SCIOCDEBUG`, `SCIOCIDENTIFY`) | `sys/kernel/dev/scsi/cd.rs:2086` | `scsi_ioctl.c` is N7.4a2's, written in parallel; nothing calls the kernel's cd before the flip | The merge of N7.4a2 (the stand-in deleted, the call names `scsi_ioctl::scsi_do_ioctl`) |
+
 ## Arriving
 
 Nothing announced.
