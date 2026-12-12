@@ -158,6 +158,16 @@
 //!                                          no other unsafe, no state, the matches closed, abi,
 //!                                          kernel and hal only through their doors
 //!                                          (entrycheck.rs; hal-check's H7 and H8 there too)
+//! cargo xtask drivers [--check] [--untested]
+//!                                          the native drivers (impl Driver) per
+//!                                          architecture, bus and role, from the types and
+//!                                          the ioconf.rs rows; --check: every typed driver
+//!                                          has its row and every native row names a typed
+//!                                          or a counted hand-written DriverOps, the
+//!                                          DriverOps ceiling only falls, the directory of
+//!                                          the sources' name, no bsd and only hal's
+//!                                          allow-list; --untested: the drivers no smoke's
+//!                                          --expect names (drivers.rs, decision 45)
 //! cargo xtask symbolize --arch A [--kernel K]
 //!                                          annotate the addresses of a stack trace on stdin
 //!                                          with K's symbols (default: the debug kernel)
@@ -228,6 +238,7 @@ mod devices;
 mod devtools;
 mod diffopenbsd;
 mod distrib;
+mod drivers;
 mod e2fs;
 mod efiboot;
 mod entrycheck;
@@ -414,6 +425,7 @@ fn run(args: &[String]) -> Result<()> {
         ["hal-check"] => halcheck::hal_check(&root),
         ["abi-check"] => abicheck::abi_check(&root),
         ["entry-check"] => entrycheck::entry_check(&root),
+        ["drivers", rest @ ..] => drivers::drivers(&root, rest),
         ["unsafe-report", flags @ ..] => unsafereport::unsafe_report(
             &root,
             flags.contains(&"--write"),

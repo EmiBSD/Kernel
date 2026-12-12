@@ -28,6 +28,11 @@
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
+/// The machine's handle around a kernel `IntrHandle` (arm64's: `ih_ic` null, the kernel's
+/// handle after it): the first member of a cookie a legacy driver holds over an interrupt the
+/// kernel established (the PCI edge's, N7.5d), so `intr_barrier` reads it as any native one.
+#[cfg(not(machine_x86))]
+pub use crate::arch::current::NativeIntrHandle;
 use crate::machine::Machine;
 
 /// An interrupt handler, `int (*)(void *)`: nonzero when the interrupt was the device's.

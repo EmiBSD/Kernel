@@ -221,7 +221,7 @@ use sysdefs::base::errno::Errno;
 use crate::assert::{kdassert, kpanic};
 use crate::base::prf::printf;
 use crate::dev::bus_dma::DmaTag;
-use crate::dev::device::{Aux, DevRef, M_DEVBUF};
+use crate::dev::device::{Aux, Bus, DevRef, M_DEVBUF};
 use crate::dev::pv::virtioreg::{
     VIRTIO_CONFIG_DEVICE_STATUS_ACK, VIRTIO_CONFIG_DEVICE_STATUS_DRIVER,
     VIRTIO_CONFIG_DEVICE_STATUS_DRIVER_OK, VIRTIO_CONFIG_DEVICE_STATUS_RESET,
@@ -281,6 +281,15 @@ impl VirtioArgs {
             Aux::Legacy(_) => None,
         }
     }
+}
+
+/// config(8)'s `virtio` attribute: the bus a virtio transport offers its child on, for a
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus`.
+pub struct Virtio;
+
+impl Bus for Virtio {
+    type Args = VirtioArgs;
+    const MISS: &'static str = "not a virtio device";
 }
 
 /// `struct virtio_feature_name`: a feature bit's name, for `VIRTIO_DEBUG`'s listing.

@@ -126,7 +126,12 @@
 //!   `generic_space_map` takes device mappings from ([`VMMAP`], [`VMMAP_SIZE`]), 1024 pages
 //!   where the C keeps one page (`pmap_bootstrap_bs_map`). Since N7.0 only the kernel map's
 //!   token hands it out (`KernelMapper::device_va`, a compare-and-swap of the cursor), and the
-//!   kernel's `km::map_device` enters the pages (`kenter_device`).
+//!   kernel's `km::map_device` enters the pages (`kenter_device`). Past the window, until the
+//!   kernel's virtual range is read for uvm (`stolen_bounds`), `device_va` steals from
+//!   `virtual_avail` as the C's `pmap_bootstrap_bs_map` does for `consinit` (N7.9ac4: an
+//!   early console frame buffer larger than the window's room maps); the C's steal is open
+//!   only around `consinit`, this one until uvm takes the range, and nothing else maps a
+//!   device in between.
 //! - Pointer authentication (`pm_api*key`, `pmap_setpauthkeys`) and the tail of
 //!   `pmap_postinit` (the `pmap_kvp_map` submap reserved for growing the kernel's tables) are
 //!   not configured, as in LZ (`pmap_tramp`, the head of `pmap_postinit`, is: N4.8d, see the
@@ -430,6 +435,10 @@ static PMAP_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static VIRTUAL_AVAIL: AtomicUsize = AtomicUsize::new(0);
 /// `pmap_virtual_space_called`: prevent further KVA stealing.
 static PMAP_VIRTUAL_SPACE_CALLED: AtomicBool = AtomicBool::new(false);
+/// Whether the free kernel virtual range was read for uvm ([`stolen_bounds`]): from then on
+/// `device_va` steals nothing from `virtual_avail` (the C's `pmap_bootstrap_bs_map` is the
+/// bus's map only around `consinit`).
+static VIRTUAL_AVAIL_HANDED: AtomicBool = AtomicBool::new(false);
 /// The kernel image's first virtual address, its end and its physical-minus-virtual offset
 /// (`BootstrapParams::image`, see the deviations).
 static IMAGE: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
@@ -1651,10 +1660,30 @@ pub(crate) fn kernel_ttbr1() -> u64 {
     KERNEL_PMAP.md.root_hw.load(Ordering::Acquire)
 }
 
+/// `pmap_bootstrap_bs_map`'s steal: the next `len` bytes of kernel virtual space at
+/// `virtual_avail`, which moves past them; `None` before the bootstrap set it, once uvm has
+/// the range ([`stolen_bounds`]), or past the kernel's range. Only the boot CPU runs before
+/// uvm takes the range, so the hand-over and a steal never interleave; the compare-and-swap
+/// keeps two steals apart all the same.
+fn steal_va(len: usize) -> Option<usize> {
+    if VIRTUAL_AVAIL_HANDED.load(Ordering::Relaxed) {
+        return None;
+    }
+    VIRTUAL_AVAIL
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |va| {
+            va.checked_add(len)
+                .filter(|&e| va != 0 && e <= VM_MAX_KERNEL_ADDRESS)
+        })
+        .ok()
+}
+
 /// `pmap_steal_memory`'s out-parameters without `pmap_virtual_space`'s side effect: the free
 /// kernel virtual range, for the boot glue's `uvm_pageboot_alloc`, which steals before uvm
-/// takes the range (`pmap_virtual_space` forbids further stealing of vp tables).
+/// takes the range (`pmap_virtual_space` forbids further stealing of vp tables). The range is
+/// uvm's from this call on: no device space is stolen from `virtual_avail` after it
+/// ([`steal_va`]).
 pub fn stolen_bounds() -> (Vaddr, Vaddr) {
+    VIRTUAL_AVAIL_HANDED.store(true, Ordering::Relaxed);
     (
         Vaddr::new(VIRTUAL_AVAIL.load(Ordering::Relaxed)),
         Vaddr::new(VM_MAX_KERNEL_ADDRESS),
@@ -2269,21 +2298,28 @@ impl PmapBackend for Backend {
 
     /// The next `len` bytes of `vmmap` (see the deviations), taken by a compare-and-swap so
     /// that two callers never get the same space, and the kernel's tables grown to cover them
-    /// (`pmap_growkernel`, as LZ's `generic_space_map`); `None` past the window's end or
-    /// before the bootstrap set the cursor.
+    /// (`pmap_growkernel`, as LZ's `generic_space_map`). Past the window's end, while the
+    /// kernel's virtual range has not been handed to uvm ([`stolen_bounds`]), the space is
+    /// stolen from `virtual_avail` ([`steal_va`]), as the C's `pmap_bootstrap_bs_map` steals
+    /// it for the early console (`machdep.c:1186`): a frame buffer larger than the window maps
+    /// there. `None` before the bootstrap set the cursor, and past the window once uvm has the
+    /// range.
     fn device_va(len: usize) -> Option<Vaddr> {
         let end = VM_MIN_KERNEL_ADDRESS + VMMAP_SIZE;
         let va = VMMAP
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |va| {
                 va.checked_add(len).filter(|&e| va != 0 && e <= end)
             })
-            .ok()?;
+            .ok()
+            .or_else(|| steal_va(len))?;
         let _ = Self::growkernel(Vaddr::new(va + len));
         Some(Vaddr::new(va))
     }
 
+    /// `vmmap` and what [`device_va`](Self::device_va) stole after it: the kernel virtual
+    /// space below `virtual_avail`, never an allocator's.
     fn in_device_window(va: Vaddr) -> bool {
-        (VM_MIN_KERNEL_ADDRESS..VM_MIN_KERNEL_ADDRESS + VMMAP_SIZE).contains(&va.as_usize())
+        (VM_MIN_KERNEL_ADDRESS..VIRTUAL_AVAIL.load(Ordering::Relaxed)).contains(&va.as_usize())
     }
 
     /// The image's frames: its virtual range moved by its physical offset (see the deviations;

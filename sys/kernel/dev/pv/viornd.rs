@@ -84,9 +84,11 @@
 //!   one section per request and one per interrupt. vioblk will copy this shape, where it is
 //!   four atomics a request; N7.4c measures it end to end (`benches/dev.rs`'s
 //!   `virtio.state-lock` is the section alone).
-//! - `viornd_ca`/`viornd_cd` -> [`VIORND`], a [`DriverOps`] whose probe reads the transport's
-//!   [`VirtioArgs`] back from [`Aux::Typed`]; `cfdata[]`'s row 71 names it (`Cfdata::native`)
-//!   with a stub `Cfdriver` of the name, `CD_COCOVM` (`bsd`'s `conf/ioconf.rs`).
+//! - `viornd_ca`/`viornd_cd` -> [`ViorndDriver`], a [`Driver`] on the [`Virtio`] bus (N7.6;
+//!   a hand-written `DriverOps` until then), whose probe is handed the transport's
+//!   [`VirtioArgs`] and whose attach the node's softc ([`Viornd`]); [`VIORND`] is its
+//!   attachment, which `cfdata[]`'s row 71 names (`Cfdata::native`) with a stub `Cfdriver` of
+//!   the name, `CD_COCOVM` (`bsd`'s `conf/ioconf.rs`).
 //! - `viornd_vq_done` is [`ViorndCore`]'s `VirtioChild::vq_intr` (with `virtio_check_vq`'s
 //!   test of the queue first), `viornd_tick` its `tick`, a shared timeout function.
 
@@ -102,10 +104,10 @@ use hal::sync::once::OnceStatic;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::dev::device::{
-    Aux, CD_COCOVM, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::pv::virtio::{
-    ChildRef, VirtioArgs, VirtioChild, VirtioTransport, Virtqueue, virtio_attach_finish,
+    ChildRef, Virtio, VirtioArgs, VirtioChild, VirtioTransport, Virtqueue, virtio_attach_finish,
 };
 use crate::dev::pv::virtioreg::PCI_PRODUCT_VIRTIO_ENTROPY;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -185,7 +187,7 @@ impl ViorndCore {
 pub struct ViorndDriver;
 
 /// The driver `cfdata[]`'s `viornd* at virtio?` row names (`Cfdata::native`).
-pub static VIORND: ViorndDriver = ViorndDriver;
+pub static VIORND: Typed<ViorndDriver> = Typed::NEW;
 
 /// `viornd_cd`'s `cd_devs`.
 static VIORND_UNITS: UnitTable = UnitTable::new();
@@ -280,7 +282,7 @@ pub fn viornd_words(buf: &DmaBuf, len: i32, mut out: impl FnMut(u32)) {
 /// buffer and the queue, the first request a tick away, then `virtio_attach_finish`. Each
 /// failure marks the child failed (the transport then prints "virtio configuration
 /// failed"), after the C's message.
-pub fn viornd_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
+pub fn viornd_attach(parent: &DevRef, dev: &DevRef, sc: &Viornd, va: &VirtioArgs) {
     let t = (va.transport)(parent);
     if !t.claim(dev, IPL_NET) {
         kpanic(format_args!("already attached to something else"));
@@ -340,9 +342,7 @@ pub fn viornd_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
     core.tick
         .set_shared(viornd_tick, MArc::erase(core.clone()), KCLOCK_NONE, 0);
     let _ = core.tick.as_pin().add(1);
-    if let Some(sc) = dev.softc().downcast_ref::<Viornd>() {
-        let _ = sc.core.set(core.clone());
-    }
+    let _ = sc.core.set(core.clone());
 
     printf(format_args!("\n"));
     if virtio_attach_finish(&*core.transport, va, ChildRef::of(&core, dev), &[queue]).is_err() {
@@ -353,41 +353,28 @@ pub fn viornd_attach(parent: &DevRef, dev: &DevRef, va: &VirtioArgs) {
     }
 }
 
-impl DriverOps for ViorndDriver {
-    fn name(&self) -> &'static [u8] {
-        b"viornd"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        CD_COCOVM
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for ViorndDriver {
+    const NAME: &'static [u8] = b"viornd";
+    const CLASS: Devclass = DV_DULL;
+    const MODE: i32 = CD_COCOVM;
+    type Bus = Virtio;
+    type Softc = Viornd;
+    fn units() -> &'static UnitTable {
         &VIORND_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(
-            M_DEVBUF,
-            M_NOWAIT,
-            Viornd {
-                core: OnceStatic::new(),
-            },
-        ) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
+    fn softc(_id: &Ident<'_>) -> Viornd {
+        Viornd {
+            core: OnceStatic::new(),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        VirtioArgs::of_aux(aux).map_or(0, viornd_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, va: &VirtioArgs) -> i32 {
+        viornd_match(va)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let (Some(parent), Some(va)) = (parent, VirtioArgs::of_aux(aux)) else {
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, sc: &Viornd, va: &VirtioArgs) {
+        let Some(parent) = parent else {
             kpanic(format_args!("{}: not a virtio device", dev.xname()));
         };
-        viornd_attach(parent, dev, va);
+        viornd_attach(parent, dev, sc, va);
     }
 }
 /* </CODE> */
@@ -404,7 +391,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::dev::device::ConfigRow;
+    use crate::dev::device::{Aux, ConfigRow, DriverOps};
     use crate::dev::pv::virtio::{FakeEvent, FakeTransport, fake_transport, test_node};
     use crate::dev::pv::virtioreg::{VIRTIO_CONFIG_DEVICE_STATUS_DRIVER_OK, VRING_DESC_F_WRITE};
     use crate::testutil;

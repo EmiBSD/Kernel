@@ -315,7 +315,9 @@ fn present_aux(aux: &(dyn Any + Send + Sync), f: &mut dyn FnMut(*mut c_void)) ->
         }
     });
     // virtio (N7.3a): a kernel `VirtioArgs` of a legacy transport, lent as its own arguments.
+    // pci (N7.5d): a kernel `PciArgs`, lent as a `struct pci_attach_args`.
     ran || crate::dev::pv::virtio_native::present(aux, f)
+        || crate::dev::pci::pci_native::present(aux, f)
 }
 
 /// The kernel's `aux` lent to a legacy driver's function as its `void *`: a legacy bus's

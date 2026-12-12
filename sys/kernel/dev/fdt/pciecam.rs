@@ -105,7 +105,9 @@
 //! - `pciecam_probe_device_hook`'s calls into the IOMMU registry (`iommu_device_map_pci`,
 //!   `iommu_reserve_region_pci`, `bsd`'s `ofw_misc` until N7.11b) are the [`PciOffer`] bridge
 //!   (`bridges.toml`, scaffolding): one method each, the loop over the ranges (and its filter
-//!   of the configuration space's) here.
+//!   of the configuration space's) here. N7.5d: the host keeps the node's legacy tags
+//!   (`FdtArgs::legacy`, copied into [`PciChipset::legacy`] at attach), from which `bsd`'s
+//!   offer makes each function's.
 //! - `pciecam_ca`/`pciecam_cd` -> [`PCIECAM`], a `DriverOps` (decision 46) whose probe reads
 //!   the bus's `FdtArgs`; the child bus gets typed arguments ([`PciBusArgs`] as
 //!   `Aux::Typed`).
@@ -220,7 +222,8 @@ pub struct PciecamHost {
     ioex_name: ([u8; 32], usize),
     /// `sc_memex_name`, its length.
     memex_name: ([u8; 32], usize),
-    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags for this host.
+    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags for this host: the host
+    /// node's own (`FdtArgs::legacy`), copied at attach for `bsd`'s [`PciOffer`].
     legacy: OnceStatic<AnyArc>,
 }
 
@@ -504,6 +507,10 @@ pub fn pciecam_attach(dev: &DevRef, fa: &FdtArgs) {
         memex_name: exname(format_args!("{xname} pcimem")),
         legacy: OnceStatic::new(),
     };
+    // Scaffolding: the node's legacy tags, which `bsd`'s offer maps each function's from.
+    if let Some(l) = fa.legacy().get() {
+        let _ = host.legacy.set(l.clone());
+    }
     let Some(host) = MBox::new(M_DEVBUF, M_WAITOK, host) else {
         kpanic(format_args!("pciecam_attach: out of memory"));
     };
