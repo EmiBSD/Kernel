@@ -22,8 +22,9 @@
 //! capture header), moved as LZ has them; `bsd`'s `dev::usb` re-exports them under their old
 //! paths. The wire structures and the ioctls are `sysdefs::dev::usb`'s. Then the core
 //! (N7.10a.c1): `usbdivar` (the bus, device, interface, pipe and transfer, and the two method
-//! tables), `usbdi` (pipes, transfers, the completion path, requests), `usb_mem` (the DMA
-//! memory of transfers), and the parts of `usb_subr` and `usb` they need.
+//! tables), `usbdi` (pipes, transfers, the completion path, requests), `usbdi_util` (the
+//! drivers' standard and class requests), `usb_mem` (the DMA memory of transfers), and the
+//! parts of `usb_subr` and `usb` they need.
 
 pub mod usb;
 pub mod usb_mem;
@@ -31,6 +32,7 @@ pub mod usb_quirks;
 pub mod usb_subr;
 pub mod usbdevs;
 pub mod usbdi;
+pub mod usbdi_util;
 pub mod usbdivar;
 pub mod usbpcap;
 /* </CODE> */

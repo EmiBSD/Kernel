@@ -1539,7 +1539,7 @@ pub(crate) mod fake_hc {
     use hal::mem::pool::TypedPool;
     use sysdefs::dev::usb::usb::{
         UDESC_CONFIG, UDESC_ENDPOINT, UDESC_INTERFACE, UE_BULK, UE_CONTROL, UE_INTERRUPT,
-        UsbEndpointDescriptor,
+        UsbDeviceRequest, UsbEndpointDescriptor,
     };
 
     use super::{
@@ -1549,9 +1549,9 @@ pub(crate) mod fake_hc {
     use crate::dev::bus_dma::{DmaTag, FakeDmaTag};
     use crate::dev::usb::usb_subr::{usbd_fill_iface_data, usbd_setup_pipe};
     use crate::dev::usb::usbdivar::{
-        BusRef, DeviceRef, IfaceRef, M_USB, PipeRef, USBREV_2_0, UsbBus, UsbPipe, UsbdBus,
-        UsbdConfig, UsbdDevice, UsbdEndpoint, UsbdInterface, UsbdXfer, XferRef, usbd_xfer_isread,
-        usbd_xfer_pool_get,
+        BusRef, DeviceRef, IfaceRef, M_USB, PipeRef, URQ_REQUEST, USBREV_2_0, UsbBus, UsbPipe,
+        UsbdBus, UsbdConfig, UsbdDevice, UsbdEndpoint, UsbdInterface, UsbdXfer, XferRef,
+        usbd_xfer_isread, usbd_xfer_pool_get,
     };
 
     /// What the controller does with a transfer it is asked to start.
@@ -1627,6 +1627,8 @@ pub(crate) mod fake_hc {
         pub frees: AtomicUsize,
         /// The transfers started and not completed, oldest first (the C's in-flight slots).
         inflight: Mutex<Vec<XferRef>>,
+        /// The requests of the control transfers started, oldest first.
+        requests: Mutex<Vec<UsbDeviceRequest>>,
     }
 
     impl FakeHc {
@@ -1639,12 +1641,18 @@ pub(crate) mod fake_hc {
                 fill: AtomicU8::new(0xa5),
                 frees: AtomicUsize::new(0),
                 inflight: Mutex::new(Vec::new()),
+                requests: Mutex::new(Vec::new()),
             }))
         }
 
         /// The transfers in flight.
         fn slots(&self) -> MutexGuard<'_, Vec<XferRef>> {
             self.inflight.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// The requests started so far, emptied.
+        pub fn take_requests(&self) -> Vec<UsbDeviceRequest> {
+            core::mem::take(&mut *self.requests.lock().unwrap_or_else(PoisonError::into_inner))
         }
 
         /// How many transfers are in flight.
@@ -1746,6 +1754,13 @@ pub(crate) mod fake_hc {
 
         fn start(&self, _p: &PipeRef, x: &XferRef) -> UsbdStatus {
             record(Event::Start(id(x)));
+            if x.rqflags.get() & URQ_REQUEST != 0 {
+                self.0
+                    .requests
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(x.request());
+            }
             if self.0.mode.load(Ordering::Relaxed) == COMPLETE {
                 let n = self.0.actlen(x);
                 FakeHc::finish(

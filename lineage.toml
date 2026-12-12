@@ -5173,6 +5173,14 @@ license = "NetBSD Foundation BSD-2 notice"
 notes = "N7.10a.c1: usbdi.c and <dev/usb/usbdi.h> in the kernel beside bsd's copy: the transfer owns its DMA buffer (usbd_xfer_copy_in/out instead of the caller's buffer), the sync wait sleeps on the transfer's own lock, the polled timeout tells the controller (UsbPipe::done, U120, OPENBSD_BUGS row 109), usbd_get_no_alts stops at a zero bLength (row 111); FakeHc, the test controller; 0 unsafe"
 
 [[module]]
+rust = "sys/kernel/dev/usb/usbdi_util.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/usbdi_util.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c1: usbdi_util.c and .h in the kernel beside bsd's copy: the typed requests read into the structure's bytes on the stack (no UsbWire views), usbd_get_hid_descriptor takes the interface and answers a copy, stopping at a zero bLength (row 114); 0 unsafe"
+
+[[module]]
 rust = "sys/kernel/dev/usb/usb_mem.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/usb_mem.rs"]
