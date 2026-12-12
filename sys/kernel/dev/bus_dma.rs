@@ -43,9 +43,10 @@
 /* <CODE> */
 //! `bus_dma(9)`'s map half in the kernel: a map a driver loads with its own memory for the
 //! device ([`DmaMap`], the streaming entries of `struct machine_bus_dma_tag`: `_dmamap_create`,
-//! `_dmamap_load_mbuf`, `_dmamap_load_raw`, `_dmamap_unload`, `_dmamap_sync`,
-//! `_dmamap_destroy`), the tag that
-//! makes one ([`DmaTag`]), and [`MbufMap`], a map that owns the packet it loaded.
+//! `_dmamap_load`, `_dmamap_load_mbuf`, `_dmamap_load_raw`, `_dmamap_unload`,
+//! `_dmamap_sync`, `_dmamap_destroy`), the tag that makes one ([`DmaTag`]), [`MbufMap`], a
+//! map that owns the packet it loaded, and [`XsMap`], a map that owns the SCSI transfer
+//! whose data it loaded.
 //!
 //! Upstream: sys/arch/arm64/include/bus.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/bus.rs@e8249449d905
@@ -62,10 +63,20 @@
 //! reset) is the driver's order, which the type does not prove. What the device is told (the
 //! segments) is protocol; nothing here proves what a device does.
 //!
+//! A transfer's data ([`XsMap`], N7.4c) is a kernel range, not a Rust object the map can
+//! hold: the map holds the transfer instead (`XsBox`), lends nothing of it while loaded, and
+//! gives it back only at the unload, so the transfer cannot be completed (`scsi_done`) or
+//! freed while the device may reach its data. That the range itself stays valid is the
+//! transfer's issuer's: the midlayer's own buffer (`XsData::Owned`) is held with the box; a
+//! buffer's pages (`XsData::Buf`, `B_BUSY` until `biodone`) and a dump's range
+//! (`XsData::Range`) are valid by their issuers' protocol, which typed pages will make a
+//! type.
+//!
 //! The entries come with their first users: `load_mbuf` with vio(4) (N7.3b); `_dmamap_load`
-//! with vioblk's `xs->data` (N7.4c), `load_raw` with pciecam's MSI doorbell (N7.5a: the
-//! entry, its user at N7.5b), `load_uio` and `_dmamem_mmap` with theirs. A
-//! tag of the kernel's is the second implementer (N7.3d's mainbus tag, or N7.4c); until then
+//! ([`DmaMap::load`]) with vioblk's and vioscsi's `xs->data` (N7.4c), `load_raw` with
+//! pciecam's MSI doorbell (N7.5a: the entry, its user at N7.5b), `load_uio` and
+//! `_dmamem_mmap` with theirs. A tag of the kernel's is the second implementer (N7.3d's
+//! mainbus tag); until then
 //! every tag is `bsd`'s (`dev/pv/virtio_native.rs`, a `bridges.toml` row), whose load is a
 //! legacy `unsafe fn` behind this safe trait: the chain allocated until the unload is
 //! [`DmaMap`]'s documented contract (the trust boundary of decision 30's kind), which only
@@ -84,6 +95,13 @@
 //!   says so; a receive's chain with a read-only (shared) buffer is refused with `EINVAL`
 //!   (the C loads it, and the other holder then reads what the device writes): a walk of the
 //!   chain before the tag's own, one buffer for a receive cluster.
+//! - An [`XsMap`] load of zero bytes loads nothing and keeps the transfer, its segments
+//!   empty (arm64's `_dmamap_load` of `buflen` 0 answers one segment with a stale address
+//!   and length, `arch/arm64/arm64/bus_dma.c:272-300`, which a driver then hands the
+//!   device); a length past the transfer's data, or a transfer without data, is `EINVAL`
+//!   with the transfer back (the C trusts `datalen`); a second load or park of a map that
+//!   holds a transfer is `panic(9)`; a loaded [`XsMap`] dropped forgets its transfer and
+//!   map and says so once, as [`MbufMap`]'s rule.
 //! - A raw load ([`DmaMap::load_raw`]) takes bus addresses alone, no CPU address (the C's
 //!   `_ds_vaddr`): its users are a device's register (the MSI doorbell) and memory no CPU
 //!   code copies through the map. So an implementer records that its map holds a raw load
@@ -97,6 +115,9 @@
 //!   keep; here a map is a `Box<dyn DmaMap>` its tag made, inside an [`MbufMap`] that holds
 //!   the loaded chain (the C's `viq_*mbufs[i]`) and hands it back at the unload, the map's
 //!   drop being `_dmamap_destroy`.
+//! - LZ's vioblk and vioscsi loaded `xs->data` (a raw pointer) into a map beside a request
+//!   that kept `vr_xs` as another raw pointer; here an [`XsMap`] owns the transfer from the
+//!   load (or [`XsMap::park`], for a command without data) to the unload.
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -108,6 +129,7 @@ use sysdefs::base::errno::Errno;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::dev::device::M_DEVBUF;
+use crate::dev::scsi::scsiconf::XsBox;
 use crate::net::mbuf::{Mbuf, MbufBox};
 
 /// `bus_dmamap_create`'s arguments, the flags named (`DmaReq`'s rule).
@@ -143,7 +165,9 @@ pub enum Dir {
 }
 
 /// The proof that the caller of [`DmaMap::load_mbuf`] is an [`MbufMap`], which keeps the
-/// chain allocated and unchanged until it unloads; no other module can make one.
+/// chain allocated and unchanged until it unloads, and that the caller of [`DmaMap::load`]
+/// is an [`XsMap`], which keeps the transfer owning the range until it unloads; no other
+/// module can make one.
 pub struct Owner(());
 
 /// `bus_dmamap_t`: a map a tag made (the C's `struct bus_dmamap` with its tag's functions).
@@ -185,6 +209,24 @@ pub trait DmaMap: Send {
         &mut self,
         raw: &[DmaSeg],
         size: usize,
+        nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno>;
+
+    /// `_dmamap_load(t, map, buf, buflen, NULL, flags)`: `len` bytes of kernel memory at
+    /// `addr` loaded for a transfer `dir` (`BUS_DMA_NOWAIT` with `nowait`); its segments
+    /// written to `segs` (at least the map's `nsegments` long), their count the answer.
+    /// `EINVAL` when `len` is larger than the map, `EFBIG` when it needs more segments; the
+    /// map empty after an error, and no longer a raw load (as [`DmaMap::load_mbuf`]). The
+    /// contract: the range is mapped kernel memory that stays allocated until
+    /// [`DmaMap::unload`] (`by` shows the caller is an [`XsMap`], which holds the transfer
+    /// that owns the range until it unloads).
+    fn load(
+        &mut self,
+        by: &Owner,
+        addr: usize,
+        len: usize,
+        dir: Dir,
         nowait: bool,
         segs: &mut [DmaSeg],
     ) -> Result<usize, Errno>;
@@ -392,8 +434,162 @@ fn forgotten_take() -> std::vec::Vec<MbufBox> {
     )
 }
 
-/// What a loaded [`MbufMap`]'s drop leaves in place of the map it forgets (a box of a
-/// zero-sized type allocates nothing); never called.
+/// A map and the SCSI transfer whose data it loaded: the C's `vr_payload` (or `vr_data`)
+/// beside `vr_xs`, the transfer owned by the map from the load to the unload. Nothing of the
+/// transfer is lent while it is held, so it cannot be completed or freed while the device
+/// may reach its data; [`XsMap::unload`] is the only way back. A transfer without data is
+/// held too ([`XsMap::park`]: SYNCHRONIZE CACHE, TEST UNIT READY), so a driver's slot keeps
+/// every transfer it sent in one place.
+pub struct XsMap {
+    /// The tag's map (`_dmamap_destroy` at its drop).
+    map: Box<dyn DmaMap>,
+    /// `dm_segs`, `nsegments` long.
+    segs: MArray<DmaSeg>,
+    /// `dm_nsegs`.
+    nsegs: usize,
+    /// `dm_mapsize`.
+    mapsize: usize,
+    /// `maxsegsz`, to check the tag's answer.
+    maxsegsz: usize,
+    /// The transfer held, loaded or parked.
+    held: Option<XsBox>,
+    /// The tag's map holds `held`'s data (a load of at least one byte succeeded).
+    loaded: bool,
+}
+
+/// The first drop of a loaded [`XsMap`] has said so (once for the kernel's life).
+static DROPPED_LOADED_XS: AtomicBool = AtomicBool::new(false);
+
+impl XsMap {
+    /// `bus_dmamap_create(tag, ..)`: an empty map for transfers of up to `req.size` bytes in
+    /// up to `req.nsegments` segments; the tag's error, or `ENOMEM` for the segment array.
+    pub fn create(tag: &dyn DmaTag, req: &MapReq) -> Result<XsMap, Errno> {
+        let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
+        let segs = MArray::new(M_DEVBUF, flags, req.nsegments, |_| DmaSeg::default())
+            .ok_or(Errno::ENOMEM)?;
+        let map = tag.map_create(req)?;
+        Ok(XsMap {
+            map,
+            segs,
+            nsegs: 0,
+            mapsize: 0,
+            maxsegsz: req.maxsegsz,
+            held: None,
+            loaded: false,
+        })
+    }
+
+    /// `bus_dmamap_load(t, map, xs->data, len, NULL, (dir) | BUS_DMA_NOWAIT)` (both callers
+    /// load without sleeping): the first `len` bytes of `xs`'s data loaded and `xs` kept
+    /// until [`XsMap::unload`]. `len` 0 keeps `xs` with nothing loaded (the module's
+    /// deviations). `EINVAL` with the transfer back when it has no data or `len` is past it
+    /// (stricter than the C, which trusts `datalen`); the tag's error with the transfer
+    /// back. `panic(9)` when the map holds a transfer already or the tag's answer is not the
+    /// range's (the module's deviations).
+    #[allow(
+        clippy::result_large_err,
+        reason = "a transfer the tag refused goes back to the caller whole, as the C's stays the driver's"
+    )]
+    pub fn load(&mut self, xs: XsBox, len: usize, dir: Dir) -> Result<(), (XsBox, Errno)> {
+        if self.held.is_some() {
+            kpanic(format_args!("bus_dmamap_load: the map holds a transfer"));
+        }
+        let Some((addr, avail)) = xs.data_kva() else {
+            return Err((xs, Errno::EINVAL));
+        };
+        if len > avail {
+            return Err((xs, Errno::EINVAL));
+        }
+        if len == 0 {
+            self.held = Some(xs);
+            return Ok(());
+        }
+        let n = match self
+            .map
+            .load(&Owner(()), addr, len, dir, true, &mut self.segs)
+        {
+            Ok(n) => n,
+            Err(e) => return Err((xs, e)),
+        };
+        let segs = self.segs.get(..n).unwrap_or_default();
+        let sum: usize = segs.iter().map(|s| s.len).sum();
+        if n == 0 || segs.len() != n || segs.iter().any(|s| s.len > self.maxsegsz) || sum != len {
+            kpanic(format_args!(
+                "bus_dmamap_load: the tag gave {n} segments of {sum} bytes for {len}"
+            ));
+        }
+        self.nsegs = n;
+        self.mapsize = len;
+        self.loaded = true;
+        self.held = Some(xs);
+        Ok(())
+    }
+
+    /// Keeps a transfer that has no data for the device (nothing loaded): the slot's
+    /// `vr_xs`. `panic(9)` when the map holds a transfer already.
+    pub fn park(&mut self, xs: XsBox) {
+        if self.held.is_some() {
+            kpanic(format_args!("XsMap::park: the map holds a transfer"));
+        }
+        self.held = Some(xs);
+    }
+
+    /// The map holds a transfer, loaded or parked.
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// `dm_segs[0 .. dm_nsegs]`: what the device is told (empty for a parked transfer).
+    pub fn segs(&self) -> &[DmaSeg] {
+        self.segs.get(..self.nsegs).unwrap_or_default()
+    }
+
+    /// `dm_mapsize`.
+    pub fn mapsize(&self) -> usize {
+        self.mapsize
+    }
+
+    /// `bus_dmamap_sync(t, map, 0, map->dm_mapsize, ops)`; nothing when no data is loaded.
+    pub fn sync(&self, ops: DmaSync) {
+        if self.loaded {
+            self.map.sync(0, self.mapsize, ops);
+        }
+    }
+
+    /// `bus_dmamap_unload` when data is loaded, and the transfer back (`None`: the map held
+    /// none). The device must be done with the range: its slot dequeued, or the device
+    /// reset (the driver's order, as [`MbufMap::unload`]'s).
+    pub fn unload(&mut self) -> Option<XsBox> {
+        let xs = self.held.take()?;
+        if self.loaded {
+            self.map.unload();
+            self.loaded = false;
+        }
+        self.nsegs = 0;
+        self.mapsize = 0;
+        Some(xs)
+    }
+}
+
+impl Drop for XsMap {
+    /// `_dmamap_destroy` of an empty map; a loaded one is forgotten with its transfer (the
+    /// module's deviations), a parked transfer dropped (no device memory is involved).
+    fn drop(&mut self) {
+        let held = self.held.take();
+        if self.loaded {
+            core::mem::forget(held);
+            core::mem::forget(core::mem::replace(&mut self.map, Box::new(Forgotten)));
+            if !DROPPED_LOADED_XS.swap(true, Ordering::Relaxed) {
+                printf(format_args!(
+                    "bus_dma: a loaded map dropped; its transfer and map are kept\n"
+                ));
+            }
+        }
+    }
+}
+
+/// What a loaded [`MbufMap`]'s or [`XsMap`]'s drop leaves in place of the map it forgets (a
+/// box of a zero-sized type allocates nothing); never called.
 struct Forgotten;
 
 impl DmaMap for Forgotten {
@@ -416,6 +612,17 @@ impl DmaMap for Forgotten {
     ) -> Result<usize, Errno> {
         Err(Errno::EINVAL)
     }
+    fn load(
+        &mut self,
+        _by: &Owner,
+        _addr: usize,
+        _len: usize,
+        _dir: Dir,
+        _nowait: bool,
+        _segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
     fn unload(&mut self) {}
     fn sync(&self, _off: usize, _len: usize, _ops: DmaSync) {}
 }
@@ -424,7 +631,8 @@ impl DmaMap for Forgotten {
 /// mbuf's data (the data's own addresses as the bus's), counting what is asked; after `skip`
 /// more creates that succeed, `fail` refuses that many with `ENOMEM`; `lie` makes the next
 /// load answer one byte more than the packet. A raw load answers each run's pages with
-/// `iova` added to their addresses (an IOMMU's translation; 0: none).
+/// `iova` added to their addresses (an IOMMU's translation; 0: none). A range's load
+/// answers its pages as the bus's addresses; `refuse_load` makes the next one fail.
 #[cfg(any(test, feature = "doubles"))]
 pub struct FakeDmaTag {
     /// Maps made.
@@ -449,6 +657,8 @@ pub struct FakeDmaTag {
     pub iova: core::sync::atomic::AtomicU64,
     /// The next raw load refused (`EFBIG`), as a tag out of segments or IOMMU space.
     pub refuse_raw: AtomicBool,
+    /// The next range's load refused (`ENOMEM`), as a tag out of bounce pages.
+    pub refuse_load: AtomicBool,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -468,6 +678,7 @@ impl FakeDmaTag {
             lie: AtomicBool::new(false),
             iova: core::sync::atomic::AtomicU64::new(0),
             refuse_raw: AtomicBool::new(false),
+            refuse_load: AtomicBool::new(false),
         }))
     }
 }
@@ -618,6 +829,59 @@ impl DmaMap for FakeMap {
         Ok(n)
     }
 
+    /// The C's `_dmamap_load` without the bounce and the coalescing: the range cut at its
+    /// pages, `maxsegsz` and `boundary`, the CPU's addresses as the bus's.
+    fn load(
+        &mut self,
+        _by: &Owner,
+        addr: usize,
+        len: usize,
+        _dir: Dir,
+        _nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        use sysdefs::base::param::PAGE_SIZE;
+
+        self.raw = false;
+        if len > self.req.size {
+            return Err(Errno::EINVAL);
+        }
+        if self.tag.refuse_load.swap(false, Ordering::Relaxed) {
+            return Err(Errno::ENOMEM);
+        }
+        let mut addr = addr;
+        let mut left = len;
+        let mut n = 0;
+        while left > 0 {
+            let mut piece = left
+                .min(PAGE_SIZE - addr % PAGE_SIZE)
+                .min(self.req.maxsegsz);
+            if self.req.boundary > 0 {
+                piece = piece.min(self.req.boundary - addr % self.req.boundary);
+            }
+            if n >= self.req.nsegments {
+                return Err(Errno::EFBIG);
+            }
+            let Some(seg) = segs.get_mut(n) else {
+                return Err(Errno::EFBIG);
+            };
+            *seg = DmaSeg {
+                addr: addr as u64,
+                len: piece,
+            };
+            n += 1;
+            addr += piece;
+            left -= piece;
+        }
+        if self.tag.lie.swap(false, Ordering::Relaxed)
+            && let Some(seg) = segs.first_mut()
+        {
+            seg.len += 1;
+        }
+        self.tag.loads.fetch_add(1, Ordering::Relaxed);
+        Ok(n)
+    }
+
     fn unload(&mut self) {
         self.raw = false;
         self.tag.unloads.fetch_add(1, Ordering::Relaxed);
@@ -651,6 +915,9 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
+    use crate::dev::scsi::scsi_base::tests::link_with;
+    use crate::dev::scsi::scsi_base::{scsi_xs_get, scsi_xs_put};
+    use crate::dev::scsi::scsiconf::{SCSI_NOSLEEP, ScsiAdapter, XsData};
     use crate::net::mbuf::tests::setup;
     use crate::net::mbuf::{M_DONTWAIT, MCLBYTES, MChainBuilder, MT_DATA, m_clget_hdr, m_get};
     use crate::testutil;
@@ -928,6 +1195,260 @@ mod tests {
         };
         assert_eq!(MbufMap::create(&tag, &req).err(), Some(Errno::ENOMEM));
         assert!(MbufMap::create(&tag, &req).is_ok());
+    }
+
+    // The map that owns a SCSI transfer (`XsMap`): the transfer's data loaded (the
+    // midlayer's own buffer, a buffer's pages, a range) and the same transfer back at the
+    // unload; no data, or a length past it, gives it back at once; a transfer without data
+    // is parked; a loaded drop forgets the transfer and the map and says so once; for any
+    // range of up to MAXPHYS the segments cover it exactly within the map's count.
+
+    /// `MAXPHYS`, the largest transfer the drivers load (`sys/param.h`).
+    const MAXPHYS: usize = 64 * 1024;
+
+    /// An adapter that is never called: the transfers here go to no device.
+    struct NoAdapter;
+
+    impl ScsiAdapter for NoAdapter {
+        fn scsi_cmd(&self, _xs: XsBox) {
+            std::panic!("no command is sent in these tests");
+        }
+    }
+
+    /// A transfer of a link of its own, with `data` and `datalen`.
+    fn xfer(data: XsData, datalen: usize) -> XsBox {
+        let link = link_with(4, None, Box::new(NoAdapter), b"xsm0", 0);
+        let mut xs = scsi_xs_get(&link, SCSI_NOSLEEP).expect("a transfer");
+        xs.data = data;
+        xs.datalen = datalen;
+        xs
+    }
+
+    /// The midlayer's own buffer of `len` bytes.
+    fn owned(len: usize) -> XsData {
+        XsData::Owned(MArray::new(M_DEVBUF, M_WAITOK, len, |_| 0u8).expect("a buffer"))
+    }
+
+    /// A transfer map of `nsegs` segments of up to a page, for up to `size` bytes.
+    fn xs_map(tag: &'static FakeDmaTag, size: usize, nsegs: usize) -> XsMap {
+        let req = MapReq {
+            size,
+            nsegments: nsegs,
+            maxsegsz: 4096,
+            nowait: true,
+            allocnow: true,
+            dma64: true,
+            ..MapReq::default()
+        };
+        XsMap::create(&tag, &req).expect("create")
+    }
+
+    /// The segments cover `[addr, addr + len)` in order, none longer than a page.
+    fn covers(segs: &[DmaSeg], addr: usize, len: usize) -> bool {
+        let mut next = addr as u64;
+        for s in segs {
+            if s.addr != next || s.len == 0 || s.len > 4096 {
+                return false;
+            }
+            next += s.len as u64;
+        }
+        next == (addr + len) as u64
+    }
+
+    #[test]
+    fn an_owned_transfer_is_loaded_kept_and_given_back() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = xs_map(tag, MAXPHYS, 17);
+        let xs = xfer(owned(8192), 8192);
+        let (addr, _) = xs.data_kva().expect("data");
+        assert!(map.load(xs, 8192, Dir::FromDevice).is_ok());
+        assert!(map.is_held());
+        assert_eq!(map.mapsize(), 8192);
+        assert!(covers(map.segs(), addr, 8192));
+        map.sync(DmaSync::PREREAD);
+        assert_eq!(tag.syncs.load(Ordering::Relaxed), 1);
+        let back = map.unload().expect("the transfer");
+        assert_eq!(back.data_kva().map(|d| d.0), Some(addr));
+        assert_eq!(tag.unloads.load(Ordering::Relaxed), 1);
+        assert!(!map.is_held());
+        assert!(map.segs().is_empty());
+        assert!(map.unload().is_none());
+        // Empty again: the next transfer loads.
+        assert!(map.load(back, 512, Dir::ToDevice).is_ok());
+        assert_eq!(map.segs().len(), 1);
+        scsi_xs_put(map.unload().expect("the transfer"));
+        drop(map);
+        assert_eq!(tag.destroys.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_buffer_and_a_range_are_loaded_at_their_addresses() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = xs_map(tag, MAXPHYS, 17);
+
+        let bp: &'static crate::fs::buf::Buf = Box::leak(Box::new(crate::fs::buf::Buf::new()));
+        bp.set_data_addr(0x4000_0200);
+        let mut xs = xfer(XsData::Buf, 6000);
+        xs.bp = Some(crate::fs::buf::BufRef::foreign(bp));
+        assert!(map.load(xs, 6000, Dir::ToDevice).is_ok());
+        assert!(covers(map.segs(), 0x4000_0200, 6000));
+        assert_eq!(map.segs().len(), 2);
+        scsi_xs_put(map.unload().expect("the transfer"));
+
+        let xs = xfer(
+            XsData::Range {
+                addr: 0x8000_0000,
+                len: MAXPHYS,
+            },
+            MAXPHYS,
+        );
+        assert!(map.load(xs, MAXPHYS, Dir::FromDevice).is_ok());
+        assert!(covers(map.segs(), 0x8000_0000, MAXPHYS));
+        assert_eq!(map.segs().len(), 16);
+        scsi_xs_put(map.unload().expect("the transfer"));
+    }
+
+    #[test]
+    fn no_data_a_length_past_it_or_a_refused_load_gives_the_transfer_back() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = xs_map(tag, MAXPHYS, 17);
+
+        let Err((xs, e)) = map.load(xfer(XsData::None, 512), 512, Dir::FromDevice) else {
+            std::panic!("a transfer without data was loaded");
+        };
+        assert_eq!(e, Errno::EINVAL);
+        scsi_xs_put(xs);
+
+        // The data is 512 bytes, whatever `datalen` says.
+        let Err((xs, e)) = map.load(xfer(owned(512), 1024), 1024, Dir::FromDevice) else {
+            std::panic!("a length past the data was loaded");
+        };
+        assert_eq!(e, Errno::EINVAL);
+        scsi_xs_put(xs);
+
+        // Past the map.
+        let range = XsData::Range {
+            addr: 0x1000,
+            len: 2 * MAXPHYS,
+        };
+        let Err((xs, e)) = map.load(xfer(range, 2 * MAXPHYS), 2 * MAXPHYS, Dir::ToDevice) else {
+            std::panic!("a transfer longer than the map was loaded");
+        };
+        assert_eq!(e, Errno::EINVAL);
+        scsi_xs_put(xs);
+
+        tag.refuse_load.store(true, Ordering::Relaxed);
+        let Err((xs, e)) = map.load(xfer(owned(512), 512), 512, Dir::ToDevice) else {
+            std::panic!("a refused load was kept");
+        };
+        assert_eq!(e, Errno::ENOMEM);
+        scsi_xs_put(xs);
+
+        assert!(!map.is_held());
+        assert_eq!(tag.loads.load(Ordering::Relaxed), 0);
+        assert_eq!(tag.unloads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_transfer_without_data_is_parked() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = xs_map(tag, MAXPHYS, 17);
+        map.park(xfer(XsData::None, 0));
+        assert!(map.is_held());
+        assert!(map.segs().is_empty());
+        map.sync(DmaSync::PREWRITE);
+        scsi_xs_put(map.unload().expect("the transfer"));
+
+        // A load of no bytes keeps the transfer and loads nothing.
+        assert!(map.load(xfer(owned(512), 512), 0, Dir::FromDevice).is_ok());
+        assert!(map.is_held());
+        assert!(map.segs().is_empty());
+        map.sync(DmaSync::POSTREAD);
+        scsi_xs_put(map.unload().expect("the transfer"));
+
+        assert_eq!(tag.loads.load(Ordering::Relaxed), 0);
+        assert_eq!(tag.unloads.load(Ordering::Relaxed), 0);
+        assert_eq!(tag.syncs.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the map holds a transfer")]
+    fn a_second_transfer_in_a_held_map_panics() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = xs_map(tag, MAXPHYS, 17);
+        map.park(xfer(XsData::None, 0));
+        let _ = map.load(xfer(owned(512), 512), 512, Dir::ToDevice);
+    }
+
+    #[test]
+    #[should_panic(expected = "the tag gave 1 segments of 513 bytes for 512")]
+    fn a_tag_that_lies_about_a_range_panics() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = xs_map(tag, MAXPHYS, 17);
+        tag.lie.store(true, Ordering::Relaxed);
+        let range = XsData::Range {
+            addr: 0x10_0000,
+            len: 512,
+        };
+        let _ = map.load(xfer(range, 512), 512, Dir::ToDevice);
+    }
+
+    #[test]
+    fn a_loaded_xs_map_dropped_is_forgotten_and_says_so() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        let mut map = xs_map(tag, MAXPHYS, 17);
+        assert!(
+            map.load(xfer(owned(4096), 4096), 4096, Dir::FromDevice)
+                .is_ok()
+        );
+        drop(map);
+        assert_eq!(tag.destroys.load(Ordering::Relaxed), 0);
+        assert_eq!(tag.unloads.load(Ordering::Relaxed), 0);
+        assert!(testutil::printf_count("bus_dma: a loaded map dropped; its transfer") >= 1);
+
+        // A parked transfer has no device memory: the map is destroyed as an empty one.
+        let mut map = xs_map(tag, MAXPHYS, 17);
+        map.park(xfer(XsData::None, 0));
+        drop(map);
+        assert_eq!(tag.destroys.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn any_range_up_to_maxphys_is_covered_within_the_map() {
+        crate::testutil::install();
+        let tag = FakeDmaTag::make();
+        // The drivers' map: MAXPHYS in `MAXPHYS / PAGE_SIZE + 1` segments (`SEG_MAX`).
+        let mut map = xs_map(tag, MAXPHYS, MAXPHYS / 4096 + 1);
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let link = link_with(4, None, Box::new(NoAdapter), b"xsm1", 0);
+        for _ in 0..2000 {
+            let addr = 0x4000_0000 + (next() % 0x100_0000) as usize;
+            let len = 1 + (next() % MAXPHYS as u64) as usize;
+            let mut xs = scsi_xs_get(&link, SCSI_NOSLEEP).expect("a transfer");
+            xs.data = XsData::Range { addr, len };
+            xs.datalen = len;
+            assert!(
+                map.load(xs, len, Dir::FromDevice).is_ok(),
+                "{addr:#x} {len}"
+            );
+            assert!(map.segs().len() <= MAXPHYS / 4096 + 1);
+            assert!(covers(map.segs(), addr, len), "{addr:#x} {len}");
+            assert_eq!(map.mapsize(), len);
+            scsi_xs_put(map.unload().expect("the transfer"));
+        }
     }
 }
 /* </TESTS> */

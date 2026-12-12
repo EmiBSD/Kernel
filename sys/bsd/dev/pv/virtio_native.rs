@@ -20,7 +20,7 @@
 //! The legacy edge of the kernel's virtio core (N7.3a): a kernel virtio child
 //! (`kernel::dev::pv`) under `bsd`'s transports, `virtio_mmio` and `virtio_pci`. Not an
 //! OpenBSD file; scaffolding (docs/SCAFFOLDING.md, "virtio's legacy edge"), gone when the
-//! transports are the kernel's (N7.3d; the DMA half with the last legacy tag, N7.5/N7.11b).
+//! transports are the kernel's (N7.3d, with the DMA half: no tag of the kernel's exists yet).
 //!
 //! A transport offers its child a kernel [`VirtioArgs`] ([`virtio_config_found`], the one
 //! line each transport's attach changed): its `transport` makes a [`LegacyTransport`] for a
@@ -34,7 +34,8 @@
 //! `sc_native`, the child's handle, to which `virtio_check_vq` hands each queue's interrupt.
 //! [`LegacyDmaMemory`] is the transport's `sc_dmat` as the kernel's `DmaMemory` and, since
 //! N7.3b, its `DmaTag` (`bus_dmamap_create`, each map a `LegacyMap`: one call of the tag's
-//! entry a method, the loaded segments copied out). `LegacyTransport::intr_establish` gives a
+//! entry a method, the loaded segments copied out; `load`, a SCSI transfer's data, since
+//! N7.4c). `LegacyTransport::intr_establish` gives a
 //! kernel child its own vectors (vio's MSI-X): `virtio_intr_establish` with the legacy
 //! handler [`native_vec_intr`] and a leaked record of the work, whose child `attach_finish`
 //! fills; the shadow queues carry the vectors the child chose (`vq_intr_vec`).
@@ -62,9 +63,9 @@
 //!   synced with a fence alone, never `bus_dmamap_sync`: its segments are device addresses
 //!   with no CPU mapping (`_ds_vaddr` 0), which the tag's cache maintenance and bounce copy
 //!   would read. The C never syncs the doorbell's map, so nothing it does is lost.
-//! - A `LegacyMap` load that fails (`load_mbuf` or `load_raw`, the tag's error or one of the
-//!   adapter's own steps before it) unloads the map before answering, so it is empty on
-//!   every error path (the kernel trait's contract): arm64's `_dmamap_load_*` already empty
+//! - A `LegacyMap` load that fails (`load`, `load_mbuf` or `load_raw`, the tag's error or
+//!   one of the adapter's own steps before it) unloads the map before answering, so it is
+//!   empty on every error path (the kernel trait's contract): arm64's `_dmamap_load_*` already empty
 //!   `dm_nsegs` on entry; the unload also releases the previous load's bounce pages
 //!   (`_dm_nused`, written only by a successful load), which the C's failed load leaves
 //!   counted until its caller's unload. Nothing visible depends on it.
@@ -705,10 +706,10 @@ impl LegacyMap {
 }
 
 // SAFETY: a `LegacyMap` is the one holder of its map: `map_create` moves the reference
-// `bus_dmamap_create` returned into it and keeps no copy, and the kernel's `MbufMap` owns
-// the box, every access through it (`&mut self` for the load and the unload, `&self` for the
-// sync) made by whoever holds that `MbufMap`, a driver that keeps it in the queue's
-// `Mutexed`. So moving the value to another thread moves the only way to the map's cells:
+// `bus_dmamap_create` returned into it and keeps no copy, and the kernel's `MbufMap` or
+// `XsMap` owns the box, every access through it (`&mut self` for the load and the unload,
+// `&self` for the sync) made by whoever holds that map, a driver that keeps it in its
+// queue's or its device's `Mutexed`. So moving the value to another thread moves the only way to the map's cells:
 // they are never reached from two threads at once, which is all `BusDmamap`'s missing `Sync`
 // guards against. The tag is `Sync` (its table is read-only).
 unsafe impl Send for LegacyMap {}
@@ -782,6 +783,51 @@ impl DmaMap for LegacyMap {
         let n = self.loaded(loaded, segs)?;
         self.raw = true;
         Ok(n)
+    }
+
+    /// `bus_dmamap_load(t, map, addr, len, NULL, BUS_DMA_WRITE | BUS_DMA_READ |
+    /// BUS_DMA_NOWAIT ..)` of a SCSI transfer's data (the kernel's vioblk and vioscsi,
+    /// N7.4c), then `dm_segs[0 .. dm_nsegs]` copied to `segs`.
+    fn load(
+        &mut self,
+        _by: &Owner,
+        addr: usize,
+        len: usize,
+        dir: Dir,
+        nowait: bool,
+        segs: &mut [DmaSeg],
+    ) -> Result<usize, Errno> {
+        let mut flags = if nowait {
+            BUS_DMA_NOWAIT
+        } else {
+            BUS_DMA_WAITOK
+        };
+        flags |= match dir {
+            Dir::ToDevice => BUS_DMA_WRITE,
+            Dir::FromDevice => BUS_DMA_READ,
+        };
+        self.raw = false;
+        // SAFETY: `bus_dmamap_load`'s contract is that `[addr, addr + len)` is mapped kernel
+        // memory that stays allocated until `bus_dmamap_unload` (no process: `p` is `None`).
+        // The `Owner` this call needs exists only inside the kernel's `XsMap::load`, which
+        // passes the range `XsBox::data_kva` answers for the transfer it is given, `len` no
+        // longer than that range, and keeps the transfer (the range's owner: its own buffer,
+        // or the buffer `B_BUSY` until the transfer completes, or a dump's range its issuer
+        // keeps until then) until its `unload`, which calls this map's `unload` first, or
+        // forgets transfer and map together when it is dropped loaded: the range outlives
+        // the loaded state. The address is turned back into a pointer with the provenance
+        // exposed by the mapping that made it (the kernel's map of that memory).
+        let loaded = unsafe {
+            bus_dmamap_load(
+                self.tag,
+                self.map,
+                ptr::with_exposed_provenance_mut(addr),
+                len,
+                None,
+                flags,
+            )
+        };
+        self.loaded(loaded, segs)
     }
 
     fn unload(&mut self) {

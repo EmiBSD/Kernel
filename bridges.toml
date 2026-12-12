@@ -739,7 +739,10 @@ paid_by = "N7"
 # whose contract (the chain kept until the unload) the kernel's MbufMap keeps by owning the
 # chain (Owner). N7.5b: DmaMap::load_raw is bus_dmamap_load_raw of device addresses (the
 # kernel's pciecam's MSI doorbell), recorded so that a sync of the map only fences (no
-# bus_dmamap_sync through the segments' _ds_vaddr 0). The row goes with DmaTag's.
+# bus_dmamap_sync through the segments' _ds_vaddr 0). N7.4c: DmaMap::load is bus_dmamap_load
+# of a SCSI transfer's data (the kernel's vioblk and vioscsi), whose contract (the range kept
+# until the unload) the kernel's XsMap keeps by holding the transfer (Owner). The row goes
+# with DmaTag's.
 # kernel::dev::bus_dma::DmaMap
 [[bridge]]
 trait = "DmaMap"
