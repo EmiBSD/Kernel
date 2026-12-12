@@ -2969,12 +2969,23 @@ pub fn cd_eject() -> Result<(), Errno> {
 #[cfg(test)]
 mod tests {
     // Host tests for `<scsi/cd.h>`: the layouts against the C, the defines and the audio
-    // page's ports.
+    // page's ports. For `cd.c`: the CDBs, the TOC and its accessors, the capacity and the
+    // parameters, the audio and DVD commands and the sense hook over N7.4a1's fake adapter,
+    // and the strategy protocol (a queued buffer, `cdstart`, the adapter, `cd_buf_done`,
+    // `biodone`).
 
     use core::mem::{align_of, offset_of, size_of};
-    use std::assert_eq;
+    use std::sync::MutexGuard;
+    use std::{assert_eq, vec, vec::Vec};
 
     use super::*;
+    use crate::dev::scsi::scsi_all::{MODE_SELECT, MODE_SENSE, SKEY_UNIT_ATTENTION};
+    use crate::dev::scsi::scsi_base::tests::{FakeState, Reply, fake_link, sense};
+    use crate::dev::scsi::scsi_disk::{READ_CAPACITY, READ_CAPACITY_16};
+    use crate::dev::scsi::scsiconf::{SCSI_NOSLEEP, XS_DRIVER_STUFFUP};
+    use crate::fs::bio::{brelse, geteblk};
+    use sysdefs::base::types::makedev;
+    use sysdefs::dev::cdio::CD_LU_LOAD;
 
     macro_rules! c {
         ($e:expr, $v:expr) => {
@@ -3163,6 +3174,555 @@ mod tests {
                 CD_DA_BLKSIZ, CD_NORMAL_DENSITY_CODE, CD_DA_DENSITY_CODE,
         );
         crate::reftest::assert_complete(&defs, "", &ours);
+    }
+
+    /// The kernel memory, the kernel lock and an empty buffer cache, one test at a time
+    /// (`bufq_init` and the strategy test use the cache's queues).
+    fn setup() -> MutexGuard<'static, ()> {
+        crate::testutil::bufcache_install(4 << 20, 256)
+    }
+
+    /// A fake link named `xname` whose INQUIRY says `version`.
+    fn link(xname: &[u8], version: u8) -> (MArc<FakeState>, LinkRef) {
+        let (st, link) = fake_link(xname, 0);
+        link.inqdata.lock().version = version;
+        (st, link)
+    }
+
+    /// A cd softc on `link`, as `cdattach` leaves it (no node, no disk attached).
+    fn test_cd(link: &LinkRef) -> MArc<CdSoftc> {
+        let sc = MArc::new(M_DEVBUF, M_WAITOK, CdSoftc::new(b"cd0")).expect("softc");
+        assert!(sc.sc_link.set(link.clone()).is_ok());
+        sc
+    }
+
+    fn data(d: Vec<u8>) -> Reply {
+        Reply {
+            data: d,
+            ..Reply::default()
+        }
+    }
+
+    fn fails() -> Reply {
+        Reply {
+            error: XS_DRIVER_STUFFUP,
+            ..Reply::default()
+        }
+    }
+
+    /// The opcodes the adapter was given, which it then forgets.
+    fn opcodes(st: &FakeState) -> Vec<u8> {
+        let v = st.cmds().iter().map(|c| c.cdb[0]).collect();
+        st.cmds.lock().expect("cmds").clear();
+        v
+    }
+
+    /// READ CAPACITY (10) data: last block `last`, `secsize` bytes per block.
+    fn cap10(last: u32, secsize: u32) -> Reply {
+        let mut d = vec![0u8; 8];
+        _lto4b(last, &mut d[0..4]);
+        _lto4b(secsize, &mut d[4..8]);
+        data(d)
+    }
+
+    /// READ CAPACITY (16) data.
+    fn cap16(last: u64, secsize: u32) -> Reply {
+        let mut d = vec![0u8; 32];
+        d[0..8].copy_from_slice(&last.to_be_bytes());
+        _lto4b(secsize, &mut d[8..12]);
+        data(d)
+    }
+
+    /// The bytes of a table of contents with tracks `first..=last` plus the lead-out, each
+    /// entry's address the `(m, s, f)` of `msf[i]`, as the device writes it (the header's
+    /// length big-endian).
+    fn toc_bytes(first: u8, last: u8, msf: &[(u8, u8, u8)]) -> Vec<u8> {
+        let n = usize::from(last - first) + 2;
+        let mut d = vec![0u8; size_of::<IocTocHeader>() + n * size_of::<CdTocEntry>()];
+        let len = (d.len() - 2) as u16;
+        d[0..2].copy_from_slice(&len.to_be_bytes());
+        d[2] = first;
+        d[3] = last;
+        for (i, &(m, s, f)) in msf.iter().enumerate().take(n) {
+            let off = size_of::<IocTocHeader>() + i * size_of::<CdTocEntry>();
+            d[off + 2] = first + i as u8;
+            d[off + 4..off + 8].copy_from_slice(&[0, m, s, f]);
+        }
+        d
+    }
+
+    /// The CDB the transfer holds.
+    fn cdb(xs: &ScsiXfer) -> Vec<u8> {
+        hal::user::bytes_of(core::slice::from_ref(&xs.cmd))[..xs.cmdlen].to_vec()
+    }
+
+    #[test]
+    fn rw_cdbs() {
+        let _g = setup();
+        let (_st, link) = link(b"cdrw0", SCSI_REV_2);
+        let mut xs = scsi_xs_get(&link, 0).expect("xs");
+
+        cd_cmd_rw6(&mut xs, true, 0x12_3456, 0x80);
+        assert_eq!(cdb(&xs), [READ_COMMAND, 0x12, 0x34, 0x56, 0x80, 0]);
+
+        xs.cmd = ScsiGeneric::default();
+        cd_cmd_rw10(&mut xs, false, 0x0102_0304, 0x0506);
+        assert_eq!(cdb(&xs), [WRITE_10, 0, 1, 2, 3, 4, 0, 5, 6, 0]);
+
+        xs.cmd = ScsiGeneric::default();
+        cd_cmd_rw12(&mut xs, true, 7, 0x0001_0000);
+        assert_eq!(cdb(&xs), [READ_12, 0, 0, 0, 0, 7, 0, 1, 0, 0, 0, 0]);
+        scsi_xs_put(xs);
+    }
+
+    #[test]
+    fn msf_prev_borrows_across_frames_seconds_and_minutes() {
+        assert_eq!(cd_msf_prev(1, 2, 3), Ok((1, 2, 2)));
+        assert_eq!(cd_msf_prev(1, 2, 0), Ok((1, 1, 74)));
+        assert_eq!(cd_msf_prev(1, 0, 0), Ok((0, 59, 74)));
+        assert_eq!(cd_msf_prev(0, 0, 0), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn toc_accessors_decode_the_device_layout() {
+        let _g = setup();
+        let mut toc = CdToc::new().expect("toc");
+        assert_eq!(toc.bytes_mut().len(), CD_TOC_SIZE);
+        toc.bytes_mut()[..12].copy_from_slice(&toc_bytes(1, 1, &[(0, 2, 0), (3, 4, 5)])[..12]);
+        let th = toc.header();
+        assert_eq!((th.starting_track, th.ending_track), (1, 1));
+        assert_eq!(u16::from_be(th.len), 18);
+        let e = toc.entry(0).expect("entry 0");
+        assert_eq!((e.track, e.addr.minute(), e.addr.second()), (1, 0, 2));
+        assert!(toc.entry(MAXTRACK).is_some() && toc.entry(MAXTRACK + 1).is_none());
+
+        let mut e = CdTocEntry::default();
+        e.set_addr_type(CD_LBA_FORMAT);
+        e.addr.set_lba(0x1234);
+        toc.set_entry(3, &e);
+        assert_eq!(toc.entry(3), Some(e));
+        // Past the table: nothing written, nothing read.
+        toc.set_entry(MAXTRACK + 1, &e);
+        assert_eq!(
+            toc.entries().len(),
+            (MAXTRACK + 1) * size_of::<CdTocEntry>()
+        );
+    }
+
+    #[test]
+    fn cd_size_reads_capacity_10_then_16_for_spc_devices() {
+        let _g = setup();
+
+        // SCSI-2 device: READ CAPACITY (10) and done.
+        let (st, l) = link(b"cdsz0", SCSI_REV_2);
+        st.reply(cap10(0x0002_bf1f, 2048));
+        let mut secsize = 0;
+        assert_eq!(cd_size(&l, 0, Some(&mut secsize)), 0x2_bf20);
+        assert_eq!(secsize, 2048);
+        assert_eq!(opcodes(&st), [READ_CAPACITY]);
+
+        // SPC device: then READ CAPACITY (16), whose values win.
+        let (st, l) = link(b"cdsz1", SCSI_REV_SPC);
+        st.reply(cap10(0x0002_bf1f, 2048));
+        st.reply(cap16(0x0002_bf1f, 2048));
+        assert_eq!(cd_size(&l, 0, Some(&mut secsize)), 0x2_bf20);
+        assert_eq!(opcodes(&st), [READ_CAPACITY, READ_CAPACITY_16]);
+
+        // SPC device whose READ CAPACITY (16) fails: the (10) values stand.
+        st.reply(cap10(99, 512));
+        st.reply(fails());
+        assert_eq!(cd_size(&l, 0, Some(&mut secsize)), 100);
+        assert_eq!(secsize, 512);
+        opcodes(&st);
+
+        // A device that cannot say: 0.
+        st.reply(fails());
+        assert_eq!(cd_size(&l, 0, None), 0);
+        opcodes(&st);
+
+        // More than 2^32 - 1 sectors and no (16): nothing.
+        st.reply(cap10(0xffff_ffff, 2048));
+        st.reply(fails());
+        assert_eq!(cd_size(&l, 0, Some(&mut secsize)), 0);
+        assert_eq!(secsize, 0);
+    }
+
+    #[test]
+    fn get_parms_has_defaults_for_lying_drives() {
+        let _g = setup();
+        let (st, l) = link(b"cdgp0", SCSI_REV_2);
+        let sc = test_cd(&l);
+        let parms = |secsize, disksize| CdParms { secsize, disksize };
+
+        st.reply(cap10(0x0002_bf1f, 2048));
+        assert_eq!(cd_get_parms(&sc, 0), Ok(()));
+        assert_eq!(sc.params(), parms(2048, 0x2_bf20));
+
+        // A sector size that is not a multiple of 512 is a lie; so is a tiny disc.
+        st.reply(cap10(5, 300));
+        assert_eq!(cd_get_parms(&sc, 0), Ok(()));
+        assert_eq!(sc.params(), parms(2048, 400000));
+
+        // A failed READ CAPACITY leaves the defaults.
+        st.reply(fails());
+        assert_eq!(cd_get_parms(&sc, 0), Ok(()));
+        assert_eq!(sc.params(), parms(2048, 400000));
+
+        // ADEV_NOCAPACITY: no command at all.
+        opcodes(&st);
+        l.quirks.store(ADEV_NOCAPACITY, Ordering::Relaxed);
+        assert_eq!(cd_get_parms(&sc, 0), Ok(()));
+        assert!(st.cmds().is_empty());
+    }
+
+    #[test]
+    fn load_toc_asks_for_the_header_then_every_entry() {
+        let _g = setup();
+        let (st, l) = link(b"cdlt0", SCSI_REV_2);
+        let sc = test_cd(&l);
+        let full = toc_bytes(1, 2, &[(0, 2, 0), (3, 0, 0), (7, 30, 10)]);
+
+        st.reply(data(full[..4].to_vec()));
+        st.reply(data(full.clone()));
+        let mut toc = CdToc::new().expect("toc");
+        assert_eq!(cd_load_toc(&sc, &mut toc, CD_MSF_FORMAT), Ok(()));
+        let cmds = st.cmds();
+        assert_eq!(cmds.len(), 2);
+        // READ TOC: opcode, MSF bit (second command only), data_len.
+        assert_eq!(
+            (cmds[0].cdb[0], cmds[0].cdb[1], cmds[0].datalen),
+            (READ_TOC, 0, 4)
+        );
+        assert_eq!((cmds[1].cdb[1], cmds[1].datalen), (CD_MSF, 4 + 3 * 8));
+        assert_eq!(&cmds[1].cdb[7..9], &[0, 28]);
+        assert_eq!(toc.entry(2).expect("lead-out").addr.minute(), 7);
+
+        // An ending track before the starting one: EIO after the first command.
+        opcodes(&st);
+        st.reply(data(vec![0, 2, 5, 4]));
+        assert_eq!(cd_load_toc(&sc, &mut toc, CD_LBA_FORMAT), Err(Errno::EIO));
+        assert_eq!(st.cmds().len(), 1);
+
+        // A header spanning more tracks than the table: the second command asks for the
+        // table's size, not past it (the C's slip, the module's deviations).
+        opcodes(&st);
+        st.reply(data(vec![0, 2, 0, 200]));
+        assert_eq!(cd_load_toc(&sc, &mut toc, CD_MSF_FORMAT), Ok(()));
+        let cmds = st.cmds();
+        assert_eq!(cmds[1].datalen, CD_TOC_SIZE);
+        assert_eq!(_2btol(&cmds[1].cdb[7..9]) as usize, CD_TOC_SIZE);
+    }
+
+    #[test]
+    fn play_tracks_ends_one_frame_before_the_next_track() {
+        let _g = setup();
+        let (st, l) = link(b"cdpt0", SCSI_REV_2);
+        let sc = test_cd(&l);
+        let full = toc_bytes(1, 2, &[(0, 2, 0), (3, 0, 0), (7, 30, 10)]);
+
+        // Tracks 1 to 1: from entry 0 to just before entry 1.
+        st.reply(data(full[..4].to_vec()));
+        st.reply(data(full.clone()));
+        assert_eq!(cd_play_tracks(&sc, 1, 0, 1, 0), Ok(()));
+        let cmds = st.cmds();
+        let play = &cmds[2].cdb;
+        assert_eq!(play[0], PLAY_MSF);
+        assert_eq!(&play[3..9], &[0, 2, 0, 2, 59, 74]);
+
+        // No end track, a backwards range, and a start before the first track.
+        assert_eq!(cd_play_tracks(&sc, 1, 0, 0, 0), Err(Errno::EIO));
+        assert_eq!(cd_play_tracks(&sc, 3, 0, 2, 0), Err(Errno::EINVAL));
+        st.reply(data(full[..4].to_vec()));
+        st.reply(data(full));
+        assert_eq!(cd_play_tracks(&sc, 0, 0, 2, 0), Err(Errno::EINVAL));
+
+        // A table whose tracks run past MAXTRACK: EINVAL, where the C reads beyond it.
+        opcodes(&st);
+        st.reply(data(vec![0, 2, 0, 150]));
+        assert_eq!(cd_play_tracks(&sc, 0, 0, 120, 0), Err(Errno::EINVAL));
+        assert_eq!(opcodes(&st), [READ_TOC, READ_TOC]);
+    }
+
+    #[test]
+    fn simple_commands_have_their_cdbs() {
+        let _g = setup();
+        let (st, l) = link(b"cdsc0", SCSI_REV_2);
+        let sc = test_cd(&l);
+
+        assert_eq!(cd_play(&sc, 0x0102_0304, 0x0506), Ok(()));
+        assert_eq!(cd_pause(&sc, 1), Ok(()));
+        assert_eq!(cd_load_unload(&sc, i32::from(CD_LU_LOAD), 3), Ok(()));
+        assert_eq!(cd_play_msf(&sc, 1, 2, 3, 4, 5, 6), Ok(()));
+        assert_eq!(cd_reset(&sc), Ok(()));
+        let cmds = st.cmds();
+        assert_eq!(cmds[0].cdb, [PLAY, 0, 1, 2, 3, 4, 0, 5, 6, 0]);
+        assert_eq!((cmds[1].cdb[0], cmds[1].cdb[8]), (PAUSE, 1));
+        assert_eq!(
+            (cmds[2].cdb[0], cmds[2].cdb[4], cmds[2].cdb[8]),
+            (LOAD_UNLOAD, CD_LU_LOAD, 3)
+        );
+        assert_eq!(cmds[3].cdb, [PLAY_MSF, 0, 0, 1, 2, 3, 4, 5, 6, 0]);
+        // RESET: the flag, no CDB of its own.
+        assert_eq!(cmds.len(), 5);
+        assert_ne!(cmds[4].flags & SCSI_RESET, 0);
+    }
+
+    #[test]
+    fn setchan_reads_the_audio_page_and_selects_it_back() {
+        let _g = setup();
+        let (st, l) = link(b"cdch0", SCSI_REV_2);
+        let sc = test_cd(&l);
+
+        // MODE SENSE (6) reply: header (no block descriptor) and the audio page.
+        let mut page = vec![0u8; size_of::<CdAudioPage>()];
+        page[0] = AUDIO_PAGE;
+        page[1] = 14;
+        let mut d = vec![0u8, 0, 0, 0];
+        d.extend_from_slice(&page);
+        d[0] = (d.len() - 1) as u8;
+        st.reply(data(d));
+        assert_eq!(
+            cd_setchan(
+                &sc,
+                BOTH_CHANNEL,
+                BOTH_CHANNEL,
+                MUTE_CHANNEL,
+                MUTE_CHANNEL,
+                0
+            ),
+            Ok(())
+        );
+        let cmds = st.cmds();
+        assert_eq!(opcodes(&st), [MODE_SENSE, MODE_SELECT]);
+        // The page goes back with the channels routed: the ports 8 bytes into the page.
+        let out = &cmds[1].out;
+        assert_eq!((out[4 + 8], out[4 + 10]), (BOTH_CHANNEL, BOTH_CHANNEL));
+
+        // A device without the page: EIO, no select.
+        st.reply(data(vec![3, 0, 0, 0]));
+        assert_eq!(cd_setchan(&sc, 1, 2, 0, 0, 0), Err(Errno::EIO));
+        assert_eq!(opcodes(&st), [MODE_SENSE]);
+
+        // cd_getvol answers success even then.
+        let mut v = IocVol::default();
+        st.reply(fails());
+        assert_eq!(cd_getvol(&sc, &mut v, 0), Ok(()));
+    }
+
+    #[test]
+    fn dvd_requests_check_their_type_and_parse_the_replies() {
+        let _g = setup();
+        let (st, l) = link(b"cddv0", SCSI_REV_2);
+        let sc = test_cd(&l);
+        let mut s = vec![0u8; size_of::<DvdDisckey>().max(size_of::<DvdManufact>())];
+
+        // Unknown types: EINVAL for a structure, ENOTTY for an authentication step, no command.
+        s[0] = 0x40;
+        assert_eq!(dvd_read_struct(&sc, &mut s), Err(Errno::EINVAL));
+        let mut a = DvdAuthinfo::zeroed();
+        a.set_type(0x40);
+        assert_eq!(dvd_auth(&sc, &mut a), Err(Errno::ENOTTY));
+        assert!(st.cmds().is_empty());
+
+        // REPORT KEY, AGID: the AGID is in the top two bits of byte 7.
+        let mut reply = vec![0u8; 8];
+        reply[7] = 2 << 6;
+        st.reply(data(reply));
+        let mut a = DvdAuthinfo::zeroed();
+        a.set_type(DVD_LU_SEND_AGID);
+        assert_eq!(dvd_auth(&sc, &mut a), Ok(()));
+        assert_eq!(a.lsa().agid, 2);
+        let cmds = st.cmds();
+        assert_eq!(cmds[0].cdb[0], GPCMD_REPORT_KEY);
+        // cmd->bytes[8] is the length (8), bytes[9] the AGID/format byte (0).
+        assert_eq!(
+            (cmds[0].cdb[9], cmds[0].cdb[10], cmds[0].datalen),
+            (8, 0, 8)
+        );
+        opcodes(&st);
+
+        // The challenge goes out with its length bytes set; success moves the state on.
+        let mut a = DvdAuthinfo::zeroed();
+        a.set_type(DVD_HOST_SEND_CHALLENGE);
+        let mut hsc = a.hsc();
+        hsc.agid = 1;
+        hsc.chal = [9; DVD_CHALLENGE_SIZE];
+        a.set_hsc(&hsc);
+        assert_eq!(dvd_auth(&sc, &mut a), Ok(()));
+        assert_eq!(a.r#type(), DVD_LU_SEND_KEY1);
+        let cmds = st.cmds();
+        assert_eq!(cmds[0].cdb[0], GPCMD_SEND_KEY);
+        assert_eq!(
+            &cmds[0].out[4..4 + DVD_CHALLENGE_SIZE],
+            &[9; DVD_CHALLENGE_SIZE]
+        );
+        opcodes(&st);
+
+        // A failed KEY2 exchange ends in DVD_AUTH_FAILURE.
+        st.reply(fails());
+        let mut a = DvdAuthinfo::zeroed();
+        a.set_type(DVD_HOST_SEND_KEY2);
+        assert!(dvd_auth(&sc, &mut a).is_err());
+        assert_eq!(a.r#type(), DVD_AUTH_FAILURE);
+        opcodes(&st);
+
+        // READ DVD STRUCTURE, physical: the layers' fields come out of the 20-byte records.
+        let mut reply = vec![0u8; DVD_READ_PHYSICAL_BUFSIZE];
+        reply[4] = 0x21; // book type 2, version 1
+        reply[4 + 4..4 + 8].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+        st.reply(data(reply));
+        s.fill(0);
+        s[0] = DVD_STRUCT_PHYSICAL;
+        s[1] = 1; // layer_num
+        assert_eq!(dvd_read_struct(&sc, &mut s), Ok(()));
+        let p: DvdPhysical = ioctl_arg(&s).expect("physical");
+        assert_eq!((p.layer[0].book_type, p.layer[0].book_version), (2, 1));
+        assert_eq!(p.layer[0].start_sector, 0x3_0000);
+        let cmds = st.cmds();
+        assert_eq!((cmds[0].cdb[6], cmds[0].cdb[7]), (1, DVD_STRUCT_PHYSICAL));
+        opcodes(&st);
+
+        // BCA: a length outside 12..=188 is EIO, the length written as the C does.
+        let mut reply = vec![0u8; DVD_READ_BCA_BUFLEN];
+        reply[1] = 4;
+        st.reply(data(reply));
+        s.fill(0);
+        s[0] = DVD_STRUCT_BCA;
+        assert_eq!(dvd_read_struct(&sc, &mut s), Err(Errno::EIO));
+        let b: DvdBca = ioctl_arg(&s).expect("bca");
+        assert_eq!(b.len, 4);
+
+        // A good BCA: its bytes after the length.
+        let mut reply = vec![0u8; DVD_READ_BCA_BUFLEN];
+        reply[1] = 12;
+        reply[4..16].copy_from_slice(&[7; 12]);
+        st.reply(data(reply));
+        s.fill(0);
+        s[0] = DVD_STRUCT_BCA;
+        assert_eq!(dvd_read_struct(&sc, &mut s), Ok(()));
+        let b: DvdBca = ioctl_arg(&s).expect("bca");
+        assert_eq!(b.len, 12);
+        assert_eq!(&b.value[..13], &[7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0]);
+    }
+
+    #[test]
+    fn interpret_sense_counts_becoming_ready_as_no_retry() {
+        let _g = setup();
+        let (_st, l) = link(b"cdis0", SCSI_REV_2);
+        l.flags_set(SDEV_OPEN);
+
+        let mut xs = scsi_xs_get(&l, SCSI_NOSLEEP).expect("xs");
+        let mut ys = scsi_xs_get(&l, SCSI_NOSLEEP).expect("ys");
+        xs.flags = SCSI_NOSLEEP;
+        xs.retries = 2;
+        xs.sense = sense(SKEY_NOT_READY, SENSE_NOT_READY_BECOMING_READY);
+        // `retries` is incremented (the caller's decrement cancels it) and the command retried.
+        assert_eq!(cd_interpret_sense(&mut xs), Err(Errno::ERESTART));
+        assert_eq!(xs.retries, 3);
+
+        // SCSI_IGNORE_NOT_READY: success.
+        xs.flags = SCSI_IGNORE_NOT_READY;
+        assert_eq!(cd_interpret_sense(&mut xs), Ok(()));
+
+        // Anything else is the generic code's (a unit attention is retried).
+        xs.sense = sense(SKEY_UNIT_ATTENTION, 0x2800);
+        xs.flags = 0;
+        ys.sense = xs.sense;
+        ys.flags = 0;
+        assert_eq!(cd_interpret_sense(&mut xs), scsi_interpret_sense(&mut ys));
+
+        // A closed device: the generic code's, even for a unit becoming ready.
+        l.flags_clr(SDEV_OPEN);
+        xs.sense = sense(SKEY_NOT_READY, SENSE_NOT_READY_BECOMING_READY);
+        xs.flags = SCSI_NOSLEEP;
+        xs.retries = 2;
+        ys.sense = xs.sense;
+        ys.flags = xs.flags;
+        ys.retries = 2;
+        assert_eq!(cd_interpret_sense(&mut xs), scsi_interpret_sense(&mut ys));
+        assert_eq!(xs.retries, 2);
+        scsi_xs_put(xs);
+        scsi_xs_put(ys);
+    }
+
+    /// The label of a 2048-byte-sector disc whose raw partition covers `secs` sectors.
+    fn store_label(sc: &CdSoftc, secs: u32) {
+        let mut lp = Disklabel::zeroed();
+        lp.d_secsize = 2048;
+        lp.d_npartitions = MAXPARTITIONS as u16;
+        lp.d_partitions[RAW_PART as usize].p_size = secs;
+        sc.sc_dk.label_store(&lp);
+    }
+
+    /// The strategy protocol: a queued buffer is started by the handler (`cdstart`: the
+    /// CDB from the label's geometry, the transfer owning the buffer and the softc), the
+    /// adapter answers, `cd_buf_done` finishes the buffer and gives the transfer back; a
+    /// failed transfer ends in EIO with the whole count as residual, a timeout is retried;
+    /// with no media the queue is drained.
+    #[test]
+    fn a_queued_buffer_goes_through_cdstart_and_cd_buf_done() {
+        let _g = setup();
+        let (st, l) = link(b"cdst0", SCSI_REV_2);
+        l.flags_set(SDEV_MEDIA_LOADED);
+        let sc = test_cd(&l);
+        store_label(&sc, 1000);
+        scsi_xsh_set(&sc.sc_xsh, &l, cdstart, MArc::erase(sc.clone()));
+        let dev = makedev(6, diskminor(0, RAW_PART));
+
+        let io = |blkno: Daddr| {
+            let t = geteblk(4096);
+            t.buf().set_dev(dev);
+            t.buf().set_blkno(blkno);
+            t.buf().set_bcount(4096);
+            t.buf().set(B_READ);
+            let r = t.counted().expect("a cache buffer");
+            bufq_queue(&sc.sc_bufq, t);
+            scsi_xsh_add(project(sc.as_pin(), |s| &s.sc_xsh));
+            let (t, rv) = biowait(r);
+            let resid = t.buf().resid();
+            brelse(t);
+            (rv, resid)
+        };
+
+        // Block 8 of 512 bytes is sector 2 of 2048; 4096 bytes are two sectors: READ (10)
+        // for a SCSI-2 device. The residual is the adapter's, passed through: the fake
+        // moves no data into a buffer, so `scsi_xs_exec`'s `resid = datalen` stands.
+        assert_eq!(io(8), (Ok(()), 4096));
+        let cmds = st.cmds();
+        assert_eq!(cmds[0].cdb, [READ_10, 0, 0, 0, 0, 2, 0, 0, 2, 0]);
+        assert_eq!((cmds[0].datalen, cmds[0].timeout), (4096, 30000));
+        assert_ne!(cmds[0].flags & SCSI_DATA_IN, 0);
+        opcodes(&st);
+
+        // A SCSI-1 device gets READ (6).
+        l.inqdata.lock().version = 1;
+        assert_eq!(io(8), (Ok(()), 4096));
+        assert_eq!(st.cmds()[0].cdb, [READ_COMMAND, 0, 0, 2, 2, 0]);
+        opcodes(&st);
+
+        // The adapter fails it: EIO, nothing transferred, no retry.
+        st.reply(fails());
+        assert_eq!(io(8), (Err(Errno::EIO), 4096));
+        assert_eq!(st.cmds().len(), 1);
+        opcodes(&st);
+
+        // A timeout is retried while the transfer has retries.
+        st.reply(Reply {
+            error: XS_TIMEOUT,
+            ..Reply::default()
+        });
+        assert_eq!(io(8), (Ok(()), 4096));
+        assert_eq!(st.cmds().len(), 2);
+        opcodes(&st);
+
+        // No media: cdstart drains the queue without a command.
+        l.flags_clr(SDEV_MEDIA_LOADED);
+        assert!(io(8).0.is_err());
+        assert!(st.cmds().is_empty());
+
+        // The handler held the softc: the cycle broken as cddetach does.
+        scsi_xsh_clear(&sc.sc_xsh);
+        assert_eq!(MArc::count(&sc), 1);
     }
 
     #[test]

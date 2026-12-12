@@ -3012,7 +3012,7 @@ pub fn scsi_cmd_rw_decode(cmd: &ScsiGeneric) -> (u64, u32) {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests for `scsi_base.rs`: the pending-start protocol, the pools and their handlers
     // (order, openings, the transfer handler, an exhausted transfer pool, the movers across
     // threads and a link's shutdown under them).
@@ -3315,37 +3315,37 @@ mod tests {
 
     /// One command the fake adapter was given.
     #[derive(Clone, Debug)]
-    struct Cmd {
-        cdb: Vec<u8>,
-        flags: i32,
-        retries: i32,
-        timeout: i32,
-        datalen: usize,
-        out: Vec<u8>,
+    pub(crate) struct Cmd {
+        pub(crate) cdb: Vec<u8>,
+        pub(crate) flags: i32,
+        pub(crate) retries: i32,
+        pub(crate) timeout: i32,
+        pub(crate) datalen: usize,
+        pub(crate) out: Vec<u8>,
     }
 
     /// One scripted answer.
     #[derive(Default)]
-    struct Reply {
-        error: i32,
-        sense: ScsiSenseData,
-        data: Vec<u8>,
+    pub(crate) struct Reply {
+        pub(crate) error: i32,
+        pub(crate) sense: ScsiSenseData,
+        pub(crate) data: Vec<u8>,
     }
 
     /// The fake adapter's script and record.
     #[derive(Default)]
-    struct FakeState {
-        cmds: Mutex<Vec<Cmd>>,
+    pub(crate) struct FakeState {
+        pub(crate) cmds: Mutex<Vec<Cmd>>,
         replies: Mutex<std::collections::VecDeque<Reply>>,
         deferred: AtomicBool,
     }
 
     impl FakeState {
-        fn reply(&self, r: Reply) {
+        pub(crate) fn reply(&self, r: Reply) {
             self.replies.lock().expect("replies").push_back(r);
         }
 
-        fn cmds(&self) -> Vec<Cmd> {
+        pub(crate) fn cmds(&self) -> Vec<Cmd> {
             self.cmds.lock().expect("cmds").clone()
         }
     }
@@ -3387,14 +3387,14 @@ mod tests {
     }
 
     /// A link on a fake adapter called `xname`, with `quirks`.
-    fn fake_link(xname: &[u8], quirks: u16) -> (MArc<FakeState>, LinkRef) {
+    pub(crate) fn fake_link(xname: &[u8], quirks: u16) -> (MArc<FakeState>, LinkRef) {
         setup();
         let st = MArc::new(M_DEVBUF, M_WAITOK, FakeState::default()).expect("state");
         let link = link_with(4, None, Box::new(FakeAdapter(st.clone())), xname, quirks);
         (st, link)
     }
 
-    fn sense(skey: u8, asc_ascq: u16) -> ScsiSenseData {
+    pub(crate) fn sense(skey: u8, asc_ascq: u16) -> ScsiSenseData {
         let mut s = ScsiSenseData::new();
         s.error_code = SSD_ERRCODE_CURRENT;
         s.flags = skey;
