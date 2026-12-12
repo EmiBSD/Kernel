@@ -368,8 +368,9 @@ pub struct UsbdBus {
     pub dma64: bool,
     /// `usbrev`: `USBREV_*`.
     pub usbrev: i32,
-    /// `bpfif`: the word bpf(4) names the tap by while it has listeners.
-    pub bpf: BpfTap,
+    /// `bpf`: the word bpf(4) names the tap by while it has listeners, made for ever by the
+    /// bus's first usb(4) attach (`bpfsattach` keeps it as a `&'static`).
+    pub bpf: OnceStatic<&'static BpfTap>,
     /// The unit of the usb(4) attached to the bus (`usb_tap`'s `uph_bus`).
     pub usbctl_unit: AtomicCell<i32>,
     /// `usbctl`: the usb(4) attached to the bus (`usb_attach`), cleared by `usb_detach`,
@@ -390,8 +391,8 @@ pub struct UsbdBus {
     pub intr_context: AtomicCell<i32>,
     /// `no_intrs`.
     pub no_intrs: AtomicCell<u32>,
-    /// `soft`: the soft interrupt's handle (`usb_attach`).
-    pub soft: OnceStatic<SoftHandle>,
+    /// `soft`: the soft interrupt's handle (`usb_attach`), emptied by `usb_detach`.
+    pub soft: ReadMostly<Option<SoftHandle>>,
 }
 
 impl UsbdBus {
@@ -411,7 +412,7 @@ impl UsbdBus {
                 dmatag,
                 dma64,
                 usbrev,
-                bpf: BpfTap::new(),
+                bpf: OnceStatic::new(),
                 usbctl_unit: AtomicCell::new(),
                 usbctl: ReadMostly::new(None),
                 bdev_name: AtomicBytes::new(),
@@ -428,7 +429,7 @@ impl UsbdBus {
                 stats: [const { AtomicCell::new() }; 4],
                 intr_context: AtomicCell::new(),
                 no_intrs: AtomicCell::new(),
-                soft: OnceStatic::new(),
+                soft: ReadMostly::new(None),
             },
         )
     }
