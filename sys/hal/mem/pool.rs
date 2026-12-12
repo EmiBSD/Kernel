@@ -259,6 +259,17 @@ pub trait RawPool: Sync {
     fn set_hardlimit(&self, _n: u32) -> Result<(), Errno> {
         Err(Errno::EOPNOTSUPP)
     }
+    /// `pool_setlowat(pp, n)`: the pool keeps at least `n` items allocated (`pr_minitems`,
+    /// and `pr_minpages`, the `Minpg` column of `vmstat -m`), priming itself up to them. The
+    /// default does nothing: a backend with no `vmstat -m` row to keep (the host doubles of
+    /// `hal`, the benches' pools and `hal`'s arena, which never gives pages back).
+    fn set_lowat(&self, _n: u32) {}
+    /// `pool_prime(pp, n)`: `n` more items' worth of pages are allocated now, idle, so a
+    /// later `get` finds them (`Npage`). `ENOMEM` when the pages cannot be had. The default
+    /// does nothing and succeeds, for the backends of [`RawPool::set_lowat`]'s default.
+    fn prime(&self, _n: u32) -> Result<(), Errno> {
+        Ok(())
+    }
     /// `pool_cache_init(pp)`: `pool_get` and `pool_put` go through a cache per CPU from now
     /// on.
     fn cache_init(&self);
@@ -530,6 +541,23 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
     /// no limit.
     pub fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
         self.raw().ok_or(Errno::EINVAL)?.set_hardlimit(n)
+    }
+
+    /// `pool_setlowat(9)`: the pool keeps at least `n` items allocated
+    /// ([`RawPool::set_lowat`]). Nothing before `init`, as for `set_hiwat`.
+    pub fn set_lowat(&self, n: u32) {
+        if let Some(raw) = self.raw() {
+            raw.set_lowat(n);
+        }
+    }
+
+    /// `pool_prime(9)`: `n` items' worth of pages allocated now ([`RawPool::prime`]). Nothing
+    /// before `init` (`Ok`), as for `set_hiwat`.
+    pub fn prime(&self, n: u32) -> Result<(), Errno> {
+        match self.raw() {
+            Some(raw) => raw.prime(n),
+            None => Ok(()),
+        }
     }
 
     /// `pool_cache_init(9)`: a cache per CPU in front of the pool from now on
@@ -1590,6 +1618,23 @@ impl<T: 'static> BoxPool<T> {
         self.raw.get().ok_or(Errno::EINVAL)?.set_hardlimit(n)
     }
 
+    /// `pool_setlowat(9)`: the pool keeps at least `n` items allocated
+    /// ([`RawPool::set_lowat`]). Nothing before `init`, as for `set_hiwat`.
+    pub fn set_lowat(&self, n: u32) {
+        if let Some(raw) = self.raw.get() {
+            raw.set_lowat(n);
+        }
+    }
+
+    /// `pool_prime(9)`: `n` items' worth of pages allocated now ([`RawPool::prime`]). Nothing
+    /// before `init` (`Ok`), as for `set_hiwat`.
+    pub fn prime(&self, n: u32) -> Result<(), Errno> {
+        match self.raw.get() {
+            Some(raw) => raw.prime(n),
+            None => Ok(()),
+        }
+    }
+
     /// `pool_cache_init(9)`: a cache per CPU in front of the pool from now on. Nothing
     /// before `init`.
     pub fn cache_init(&self) {
@@ -2509,6 +2554,30 @@ mod tests {
         assert_eq!(B.init(0, 0, "testbxhiwat"), Ok(()));
         B.set_hiwat(4096);
         assert_eq!(testutil::pool_knobs("testbxhiwat"), Some((4096, false)));
+    }
+
+    #[test]
+    fn the_low_water_mark_and_the_prime_reach_the_pool() {
+        static P: TypedPool<u64> = TypedPool::new();
+        static B: BoxPool<u64> = BoxPool::new();
+        static NEVER: TypedPool<u64> = TypedPool::new();
+        static NEVER_BOX: BoxPool<u64> = BoxPool::new();
+        testutil::install();
+        // A pool never made: nothing to keep, nothing to prime.
+        NEVER.set_lowat(1);
+        NEVER_BOX.set_lowat(1);
+        assert_eq!(NEVER.prime(1), Ok(()));
+        assert_eq!(NEVER_BOX.prime(1), Ok(()));
+        assert_eq!(P.init(0, PR_WAITOK, "testlowat"), Ok(()));
+        assert_eq!(testutil::pool_lowat("testlowat"), None);
+        P.set_lowat(8);
+        assert_eq!(testutil::pool_lowat("testlowat"), Some((8, 0)));
+        assert_eq!(P.prime(8), Ok(()));
+        assert_eq!(testutil::pool_lowat("testlowat"), Some((8, 8)));
+        assert_eq!(B.init(0, 0, "testbxlowat"), Ok(()));
+        B.set_lowat(4);
+        assert_eq!(B.prime(2), Ok(()));
+        assert_eq!(testutil::pool_lowat("testbxlowat"), Some((4, 2)));
     }
 
     #[test]

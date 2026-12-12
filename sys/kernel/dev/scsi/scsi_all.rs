@@ -45,18 +45,18 @@
 //! mode parameter headers and block descriptors, ATA PASS-THROUGH and the status byte.
 //!
 //! Upstream: sys/scsi/scsi_all.h @ 3ce1f3f79392
+//! LZ: sys/scsi/scsi_all.rs@e8249449d905
 //!
 //! Every structure here is a wire format: `#[repr(C)]` made of `u8`s and byte arrays only, so
-//! its alignment is 1, it has no padding and every bit pattern is a valid value. [`ScsiWire`]
-//! states that once per type and gives the byte views the C gets by casting pointers
-//! (`(struct scsi_inquiry *)&xs->cmd`): [`wire_ref`] and [`wire_mut`] view the front of a byte
-//! slice as a structure, `as_bytes`/`as_bytes_mut` view a structure as bytes. The sizes are
-//! pinned at compile time at the end of the file.
+//! its alignment is 1, it has no padding and every bit pattern is a valid value, which
+//! `sysdefs::abi_pod!` proves at compile time. A command or a reply is read and written
+//! through `hal::mem::pod` (`view`/`view_mut` in place, `at`/`put` as a copy) over the
+//! transfer's bytes, where the C casts a pointer (`(struct scsi_inquiry *)&xs->cmd`).
 //!
 //! ## Deviations
 //! - `union scsi_mode_sense_buf` (`__packed`, 254 bytes) is [`ScsiModeSenseBuf`], the byte
 //!   array `buf` with [`hdr`](ScsiModeSenseBuf::hdr)/[`hdr_big`](ScsiModeSenseBuf::hdr_big)
-//!   (and `_mut`) views: every member of the union is bytes, so the views are the union.
+//!   (and `set_`) copies: every member of the union is bytes, so the accessors are the union.
 //! - Function-like macros are `const fn`s with lower-case names (`VPD_DEVID_PI` is
 //!   [`vpd_devid_pi`], `ASC_ASCQ` is [`asc_ascq`], `VALID_MODE_HDR` is [`valid_mode_hdr`]).
 //!   `SIU_PKTFAIL_CODE` and `SIU_SENSE_DATA` index past the end of `struct
@@ -66,12 +66,23 @@
 //! - `char vendor[8]` and the other `char` arrays of the INQUIRY data are `[u8; N]`: they are
 //!   bytes on the wire, not C strings.
 //! - `struct scsi_lun_array` holds two `int`s besides its bytes; it is no wire format, so it is
-//!   a plain structure and not a [`ScsiWire`].
-
-use core::mem::size_of;
-use core::slice;
-
-use crate::scsi::scsiconf::{_2btol, _4btol};
+//!   a plain structure and not `AbiPod`.
+//!
+//! ## Redesign
+//! - N7.4d: written into the kernel beside `bsd`'s copy, which its users (the midlayer and the
+//!   adapters) keep until the SCSI flip. LZ's `unsafe trait ScsiWire` (a `zeroed`, the byte
+//!   views `as_bytes`/`as_bytes_mut`, `read_from`) and its `wire_ref`/`wire_mut` casts, nine
+//!   `unsafe`, are gone: every structure is `AbiPod` through `sysdefs::abi_pod!` (the field
+//!   list checked against the layout), and `hal::mem::pod` and `hal::user::{zeroed,
+//!   bytes_of}` give the views and copies with no `unsafe` here. A copy from a short source is
+//!   `None` (`hal::mem::pod::at`) where LZ's `read_from` filled the missing bytes with 0.
+//! - [`ScsiModeSenseBuf`]'s headers are copies out and back (`hdr`/`set_hdr`,
+//!   `hdr_big`/`set_hdr_big`) where LZ lent `&`/`&mut` views; a path that changes a byte in
+//!   place views `buf` with `hal::mem::pod::view_mut`.
+//! - `_2btol`/`_4btol` (`scsiconf`'s, not moved yet) are `u16::from_be_bytes` and
+//!   `u32::from_be_bytes`.
+//! - LZ's compile-time size assertions are table tests: every structure's size, alignment and
+//!   member offsets against the C compiler's values for arm64.
 
 /*
  * SCSI command format
@@ -697,6 +708,11 @@ pub struct ScsiGeneric {
     pub bytes: [u8; 15],
 }
 
+sysdefs::abi_pod!(ScsiGeneric {
+    opcode: u8,
+    bytes: [u8; 15],
+});
+
 /// `struct scsi_test_unit_ready`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -710,6 +726,13 @@ pub struct ScsiTestUnitReady {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiTestUnitReady {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 3],
+    control: u8,
+});
 
 /// `struct scsi_send_diag`.
 #[repr(C)]
@@ -727,6 +750,14 @@ pub struct ScsiSendDiag {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiSendDiag {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 1],
+    paramlen: [u8; 2],
+    control: u8,
+});
+
 /// `struct scsi_sense`: REQUEST SENSE.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -743,6 +774,14 @@ pub struct ScsiSense {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiSense {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 2],
+    length: u8,
+    control: u8,
+});
+
 /// `struct scsi_inquiry`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -758,6 +797,14 @@ pub struct ScsiInquiry {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiInquiry {
+    opcode: u8,
+    flags: u8,
+    pagecode: u8,
+    length: [u8; 2],
+    control: u8,
+});
 
 /// `struct scsi_mode_sense`: MODE SENSE (6).
 #[repr(C)]
@@ -777,6 +824,15 @@ pub struct ScsiModeSense {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiModeSense {
+    opcode: u8,
+    byte2: u8,
+    page: u8,
+    unused: u8,
+    length: u8,
+    control: u8,
+});
+
 /// `struct scsi_mode_sense_big`: MODE SENSE (10).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -795,6 +851,15 @@ pub struct ScsiModeSenseBig {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiModeSenseBig {
+    opcode: u8,
+    byte2: u8,
+    page: u8,
+    unused: [u8; 4],
+    length: [u8; 2],
+    control: u8,
+});
+
 /// `struct scsi_mode_select`: MODE SELECT (6).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -810,6 +875,14 @@ pub struct ScsiModeSelect {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiModeSelect {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 2],
+    length: u8,
+    control: u8,
+});
 
 /// `struct scsi_mode_select_big`: MODE SELECT (10).
 #[repr(C)]
@@ -827,6 +900,14 @@ pub struct ScsiModeSelectBig {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiModeSelectBig {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 5],
+    length: [u8; 2],
+    control: u8,
+});
+
 /// `struct scsi_reserve`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -842,6 +923,14 @@ pub struct ScsiReserve {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiReserve {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 2],
+    length: u8,
+    control: u8,
+});
 
 /// `struct scsi_release`.
 #[repr(C)]
@@ -859,6 +948,14 @@ pub struct ScsiRelease {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiRelease {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 2],
+    length: u8,
+    control: u8,
+});
+
 /// `struct scsi_prevent`: PREVENT ALLOW MEDIUM REMOVAL.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -874,6 +971,14 @@ pub struct ScsiPrevent {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiPrevent {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 2],
+    how: u8,
+    control: u8,
+});
 
 /// `struct scsi_report_luns`.
 #[repr(C)]
@@ -894,6 +999,16 @@ pub struct ScsiReportLuns {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiReportLuns {
+    opcode: u8,
+    unused: u8,
+    selectreport: u8,
+    unused2: [u8; 3],
+    length: [u8; 4],
+    unused4: u8,
+    control: u8,
+});
 
 /// `struct scsi_inquiry_data`: the standard INQUIRY data.
 #[repr(C)]
@@ -981,6 +1096,31 @@ impl Default for ScsiInquiryData {
     }
 }
 
+sysdefs::abi_pod!(ScsiInquiryData {
+    device: u8,
+    dev_qual2: u8,
+    version: u8,
+    response_format: u8,
+    additional_length: u8,
+    spc3_flags: u8,
+    spc2_flags: u8,
+    flags: u8,
+    vendor: [u8; 8],
+    product: [u8; 16],
+    revision: [u8; 4],
+    extra: [u8; 20],
+    reserved: [u8; 2],
+    version_descriptor0: [u8; 2],
+    version_descriptor1: [u8; 2],
+    version_descriptor2: [u8; 2],
+    version_descriptor3: [u8; 2],
+    version_descriptor4: [u8; 2],
+    version_descriptor5: [u8; 2],
+    version_descriptor6: [u8; 2],
+    version_descriptor7: [u8; 2],
+    reserved2: [u8; 22],
+});
+
 /// `struct scsi_vpd_hdr`: the header of every vital product data page.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -993,6 +1133,12 @@ pub struct ScsiVpdHdr {
     pub page_length: [u8; 2],
 }
 
+sysdefs::abi_pod!(ScsiVpdHdr {
+    device: u8,
+    page_code: u8,
+    page_length: [u8; 2],
+});
+
 /// `struct scsi_vpd_serial`: the unit serial number page.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1002,6 +1148,11 @@ pub struct ScsiVpdSerial {
     /// `serial`.
     pub serial: [u8; 32],
 }
+
+sysdefs::abi_pod!(ScsiVpdSerial {
+    hdr: ScsiVpdHdr,
+    serial: [u8; 32],
+});
 
 /// `struct scsi_vpd_devid_hdr`: a designation descriptor's header in the device
 /// identification page.
@@ -1017,6 +1168,13 @@ pub struct ScsiVpdDevidHdr {
     /// `len`.
     pub len: u8,
 }
+
+sysdefs::abi_pod!(ScsiVpdDevidHdr {
+    pi_code: u8,
+    flags: u8,
+    reserved: u8,
+    len: u8,
+});
 
 /// `struct scsi_vpd_ata`: the ATA information page.
 #[repr(C)]
@@ -1042,6 +1200,18 @@ pub struct ScsiVpdAta {
     pub identify: [u8; 512],
 }
 
+sysdefs::abi_pod!(ScsiVpdAta {
+    hdr: ScsiVpdHdr,
+    _reserved1: [u8; 4],
+    sat_vendor: [u8; 8],
+    sat_product: [u8; 16],
+    sat_revision: [u8; 4],
+    device_signature: [u8; 20],
+    command_code: u8,
+    _reserved2: [u8; 3],
+    identify: [u8; 512],
+});
+
 /// `struct scsi_read_cap_data`: the READ CAPACITY (10) data.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1051,6 +1221,11 @@ pub struct ScsiReadCapData {
     /// `length`: the block length in bytes.
     pub length: [u8; 4],
 }
+
+sysdefs::abi_pod!(ScsiReadCapData {
+    addr: [u8; 4],
+    length: [u8; 4],
+});
 
 /// `struct scsi_read_cap_data_16`: the READ CAPACITY (16) data.
 #[repr(C)]
@@ -1070,6 +1245,15 @@ pub struct ScsiReadCapData16 {
     pub reserved: [u8; 16],
 }
 
+sysdefs::abi_pod!(ScsiReadCapData16 {
+    addr: [u8; 8],
+    length: [u8; 4],
+    p_type_prot: u8,
+    logical_per_phys: u8,
+    lowest_aligned: [u8; 2],
+    reserved: [u8; 16],
+});
+
 /// `struct scsi_sense_data_unextended`: the old non-extended sense data.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1079,6 +1263,11 @@ pub struct ScsiSenseDataUnextended {
     /// `block`.
     pub block: [u8; 3],
 }
+
+sysdefs::abi_pod!(ScsiSenseDataUnextended {
+    error_code: u8,
+    block: [u8; 3],
+});
 
 /// `struct scsi_sense_data`: the fixed format sense data (18 bytes).
 #[repr(C)]
@@ -1130,6 +1319,21 @@ impl ScsiSenseData {
     }
 }
 
+sysdefs::abi_pod!(ScsiSenseData {
+    error_code: u8,
+    segment: u8,
+    flags: u8,
+    info: [u8; 4],
+    extra_len: u8,
+    cmd_spec_info: [u8; 4],
+    add_sense_code: u8,
+    add_sense_code_qual: u8,
+    fru: u8,
+    sense_key_spec_1: u8,
+    sense_key_spec_2: u8,
+    sense_key_spec_3: u8,
+});
+
 /// `struct scsi_blk_desc`: a general mode parameter block descriptor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1144,6 +1348,13 @@ pub struct ScsiBlkDesc {
     pub blklen: [u8; 3],
 }
 
+sysdefs::abi_pod!(ScsiBlkDesc {
+    density: u8,
+    nblocks: [u8; 3],
+    reserved: u8,
+    blklen: [u8; 3],
+});
+
 /// `struct scsi_direct_blk_desc`: the direct access block descriptor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1155,6 +1366,12 @@ pub struct ScsiDirectBlkDesc {
     /// `blklen`.
     pub blklen: [u8; 3],
 }
+
+sysdefs::abi_pod!(ScsiDirectBlkDesc {
+    nblocks: [u8; 4],
+    density: u8,
+    blklen: [u8; 3],
+});
 
 /// `struct scsi_blk_desc_big`: the long LBA block descriptor.
 #[repr(C)]
@@ -1170,6 +1387,13 @@ pub struct ScsiBlkDescBig {
     pub blklen: [u8; 4],
 }
 
+sysdefs::abi_pod!(ScsiBlkDescBig {
+    nblocks: [u8; 8],
+    density: u8,
+    reserved: [u8; 3],
+    blklen: [u8; 4],
+});
+
 /// `struct scsi_mode_header`: the MODE SENSE (6) / MODE SELECT (6) parameter header.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1183,6 +1407,13 @@ pub struct ScsiModeHeader {
     /// `blk_desc_len`.
     pub blk_desc_len: u8,
 }
+
+sysdefs::abi_pod!(ScsiModeHeader {
+    data_length: u8,
+    medium_type: u8,
+    dev_spec: u8,
+    blk_desc_len: u8,
+});
 
 /// `struct scsi_mode_header_big`: the MODE SENSE (10) / MODE SELECT (10) parameter header.
 #[repr(C)]
@@ -1202,6 +1433,15 @@ pub struct ScsiModeHeaderBig {
     pub blk_desc_len: [u8; 2],
 }
 
+sysdefs::abi_pod!(ScsiModeHeaderBig {
+    data_length: [u8; 2],
+    medium_type: u8,
+    dev_spec: u8,
+    reserved: u8,
+    reserved2: u8,
+    blk_desc_len: [u8; 2],
+});
+
 /// `union scsi_mode_sense_buf`: a mode sense reply, 254 bytes (255 and 256 break some
 /// devices: ahci does not like 255, various do not like 256 because the length must fit in 8
 /// bits). See the module's deviations.
@@ -1218,24 +1458,50 @@ impl ScsiModeSenseBuf {
         Self { buf: [0; 254] }
     }
 
-    /// `hdr`: the MODE SENSE (6) header at the front.
-    pub fn hdr(&self) -> &ScsiModeHeader {
-        wire_ref(&self.buf)
+    /// `hdr`: the MODE SENSE (6) header at the front, a copy.
+    pub const fn hdr(&self) -> ScsiModeHeader {
+        let b = &self.buf;
+        ScsiModeHeader {
+            data_length: b[0],
+            medium_type: b[1],
+            dev_spec: b[2],
+            blk_desc_len: b[3],
+        }
     }
 
-    /// `hdr`, writable.
-    pub fn hdr_mut(&mut self) -> &mut ScsiModeHeader {
-        wire_mut(&mut self.buf)
+    /// Stores `h` as the MODE SENSE (6) header at the front; the bytes past it are kept.
+    pub const fn set_hdr(&mut self, h: &ScsiModeHeader) {
+        let b = &mut self.buf;
+        b[0] = h.data_length;
+        b[1] = h.medium_type;
+        b[2] = h.dev_spec;
+        b[3] = h.blk_desc_len;
     }
 
-    /// `hdr_big`: the MODE SENSE (10) header at the front.
-    pub fn hdr_big(&self) -> &ScsiModeHeaderBig {
-        wire_ref(&self.buf)
+    /// `hdr_big`: the MODE SENSE (10) header at the front, a copy.
+    pub const fn hdr_big(&self) -> ScsiModeHeaderBig {
+        let b = &self.buf;
+        ScsiModeHeaderBig {
+            data_length: [b[0], b[1]],
+            medium_type: b[2],
+            dev_spec: b[3],
+            reserved: b[4],
+            reserved2: b[5],
+            blk_desc_len: [b[6], b[7]],
+        }
     }
 
-    /// `hdr_big`, writable.
-    pub fn hdr_big_mut(&mut self) -> &mut ScsiModeHeaderBig {
-        wire_mut(&mut self.buf)
+    /// Stores `h` as the MODE SENSE (10) header at the front; the bytes past it are kept.
+    pub const fn set_hdr_big(&mut self, h: &ScsiModeHeaderBig) {
+        let b = &mut self.buf;
+        b[0] = h.data_length[0];
+        b[1] = h.data_length[1];
+        b[2] = h.medium_type;
+        b[3] = h.dev_spec;
+        b[4] = h.reserved;
+        b[5] = h.reserved2;
+        b[6] = h.blk_desc_len[0];
+        b[7] = h.blk_desc_len[1];
     }
 }
 
@@ -1245,6 +1511,8 @@ impl Default for ScsiModeSenseBuf {
     }
 }
 
+sysdefs::abi_pod!(ScsiModeSenseBuf { buf: [u8; 254] });
+
 /// One entry of `scsi_report_luns_data.luns`: the anonymous `struct { u_int8_t
 /// lundata[RPL_LUNDATA_SIZE]; }`.
 #[repr(C)]
@@ -1253,6 +1521,10 @@ pub struct ScsiReportLunsLun {
     /// `lundata`: only the type zero form is supported for now.
     pub lundata: [u8; RPL_LUNDATA_SIZE],
 }
+
+sysdefs::abi_pod!(ScsiReportLunsLun {
+    lundata: [u8; RPL_LUNDATA_SIZE],
+});
 
 /// `struct scsi_report_luns_data`: the REPORT LUNS reply.
 #[repr(C)]
@@ -1265,6 +1537,12 @@ pub struct ScsiReportLunsData {
     /// `luns`: the LUN inventory (`scsi_link->luns` is `u_int8_t`, hence 256).
     pub luns: [ScsiReportLunsLun; 256],
 }
+
+sysdefs::abi_pod!(ScsiReportLunsData {
+    length: [u8; 4],
+    reserved: [u8; 4],
+    luns: [ScsiReportLunsLun; 256],
+});
 
 /// `struct scsi_lun_array`: the LUNs a target reports, for `scsi_probe_target`.
 #[derive(Clone, Copy, Debug)]
@@ -1307,6 +1585,21 @@ pub struct ScsiAtaPassthru12 {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiAtaPassthru12 {
+    opcode: u8,
+    count_proto: u8,
+    flags: u8,
+    features: u8,
+    sector_count: u8,
+    lba_low: u8,
+    lba_mid: u8,
+    lba_high: u8,
+    device: u8,
+    command: u8,
+    _reserved: u8,
+    control: u8,
+});
+
 /// `struct scsi_ata_passthru_16`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1335,6 +1628,20 @@ pub struct ScsiAtaPassthru16 {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiAtaPassthru16 {
+    opcode: u8,
+    count_proto: u8,
+    flags: u8,
+    features: [u8; 2],
+    sector_count: [u8; 2],
+    lba_low: [u8; 2],
+    lba_mid: [u8; 2],
+    lba_high: [u8; 2],
+    device: u8,
+    command: u8,
+    control: u8,
+});
+
 /// `struct scsi_status_iu_header`: the SPI status information unit (section 14.3.5 of SPI-3).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1354,109 +1661,14 @@ pub struct ScsiStatusIuHeader {
     pub data: [u8; 1],
 }
 
-/// A SCSI wire structure: a command descriptor block or a data format.
-///
-/// # Safety
-///
-/// Implement only for `#[repr(C)]` types made of `u8`s and arrays and structures of them:
-/// the alignment is 1, there is no padding, and every bit pattern is a valid value.
-pub unsafe trait ScsiWire: Copy + 'static {
-    /// A value of all-zero bytes (`memset(&x, 0, sizeof(x))`).
-    fn zeroed() -> Self {
-        // SAFETY: every bit pattern, all zeros included, is a valid value (the trait's
-        // contract).
-        unsafe { core::mem::zeroed() }
-    }
-
-    /// The structure's bytes (`(u_char *)&x`).
-    fn as_bytes(&self) -> &[u8] {
-        // SAFETY: no padding, so all `size_of::<Self>()` bytes are initialised; the slice
-        // borrows `self`.
-        unsafe { slice::from_raw_parts(core::ptr::from_ref(self).cast::<u8>(), size_of::<Self>()) }
-    }
-
-    /// The structure's bytes, writable.
-    fn as_bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as for `as_bytes`, and any bytes written make a valid value.
-        unsafe {
-            slice::from_raw_parts_mut(core::ptr::from_mut(self).cast::<u8>(), size_of::<Self>())
-        }
-    }
-
-    /// A copy of the structure at the front of `bytes`; missing trailing bytes read as 0.
-    fn read_from(bytes: &[u8]) -> Self {
-        let mut v = Self::zeroed();
-        let n = bytes.len().min(size_of::<Self>());
-        v.as_bytes_mut()[..n].copy_from_slice(&bytes[..n]);
-        v
-    }
-}
-
-/// Marks wire structures (see [`ScsiWire`]).
-macro_rules! scsi_wire {
-    ($($t:ty),* $(,)?) => {
-        $(
-            // SAFETY: `#[repr(C)]` of `u8`s and byte arrays only (the size assertions at the
-            // end of the file pin that there is no padding).
-            unsafe impl ScsiWire for $t {}
-        )*
-    };
-}
-
-scsi_wire!(
-    ScsiGeneric,
-    ScsiTestUnitReady,
-    ScsiSendDiag,
-    ScsiSense,
-    ScsiInquiry,
-    ScsiModeSense,
-    ScsiModeSenseBig,
-    ScsiModeSelect,
-    ScsiModeSelectBig,
-    ScsiReserve,
-    ScsiRelease,
-    ScsiPrevent,
-    ScsiReportLuns,
-    ScsiInquiryData,
-    ScsiVpdHdr,
-    ScsiVpdSerial,
-    ScsiVpdDevidHdr,
-    ScsiVpdAta,
-    ScsiReadCapData,
-    ScsiReadCapData16,
-    ScsiSenseDataUnextended,
-    ScsiSenseData,
-    ScsiBlkDesc,
-    ScsiDirectBlkDesc,
-    ScsiBlkDescBig,
-    ScsiModeHeader,
-    ScsiModeHeaderBig,
-    ScsiModeSenseBuf,
-    ScsiReportLunsLun,
-    ScsiReportLunsData,
-    ScsiAtaPassthru12,
-    ScsiAtaPassthru16,
-    ScsiStatusIuHeader,
-);
-
-/// `(struct T *)bytes`: the wire structure at the front of `bytes`.
-///
-/// Panics (an index out of range) when `bytes` is shorter than a `T`.
-pub fn wire_ref<T: ScsiWire>(bytes: &[u8]) -> &T {
-    let bytes = &bytes[..size_of::<T>()];
-    // SAFETY: `T: ScsiWire` has alignment 1 and accepts any bytes; the slice covers the whole
-    // `T` and the reference borrows it.
-    unsafe { &*bytes.as_ptr().cast::<T>() }
-}
-
-/// `(struct T *)bytes`, writable.
-///
-/// Panics (an index out of range) when `bytes` is shorter than a `T`.
-pub fn wire_mut<T: ScsiWire>(bytes: &mut [u8]) -> &mut T {
-    let bytes = &mut bytes[..size_of::<T>()];
-    // SAFETY: as for `wire_ref`; any value written leaves valid bytes behind.
-    unsafe { &mut *bytes.as_mut_ptr().cast::<T>() }
-}
+sysdefs::abi_pod!(ScsiStatusIuHeader {
+    reserved: [u8; 2],
+    flags: u8,
+    status: u8,
+    sense_length: [u8; 4],
+    pkt_failures_length: [u8; 4],
+    data: [u8; 1],
+});
 
 /// `VPD_DEVID_PI(_f)`: the protocol identifier of a designation descriptor.
 pub const fn vpd_devid_pi(f: u8) -> u8 {
@@ -1491,7 +1703,7 @@ pub const fn valid_mode_hdr(x: &ScsiModeHeader) -> bool {
 
 /// `VALID_MODE_HDR_BIG(_x)`: whether a MODE SENSE (10) reply has at least a header.
 pub fn valid_mode_hdr_big(x: &ScsiModeHeaderBig) -> bool {
-    _2btol(&x.data_length) >= 6
+    u16::from_be_bytes(x.data_length) >= 6
 }
 
 /// `SIU_PKTFAIL_CODE(siu)`: the packet failure code of the status information unit `iu`
@@ -1502,65 +1714,293 @@ pub fn siu_pktfail_code(iu: &[u8]) -> u8 {
 
 /// `SIU_SENSE_LENGTH(siu)`.
 pub fn siu_sense_length(siu: &ScsiStatusIuHeader) -> u32 {
-    _4btol(&siu.sense_length)
+    u32::from_be_bytes(siu.sense_length)
 }
 
 /// `SIU_SENSE_DATA(siu)`, as the offset of the sense data from `siu->data`: past the packet
 /// failure list when `SIU_RSPVALID` is set, else at the start.
 pub fn siu_sense_data_offset(siu: &ScsiStatusIuHeader) -> usize {
     if siu.flags & SIU_RSPVALID != 0 {
-        _4btol(&siu.pkt_failures_length) as usize
+        u32::from_be_bytes(siu.pkt_failures_length) as usize
     } else {
         0
     }
 }
-
-const _: () = {
-    assert!(size_of::<ScsiGeneric>() == 16);
-    assert!(size_of::<ScsiTestUnitReady>() == 6);
-    assert!(size_of::<ScsiSendDiag>() == 6);
-    assert!(size_of::<ScsiSense>() == 6);
-    assert!(size_of::<ScsiInquiry>() == 6);
-    assert!(size_of::<ScsiModeSense>() == 6);
-    assert!(size_of::<ScsiModeSenseBig>() == 10);
-    assert!(size_of::<ScsiModeSelect>() == 6);
-    assert!(size_of::<ScsiModeSelectBig>() == 10);
-    assert!(size_of::<ScsiReserve>() == 6);
-    assert!(size_of::<ScsiRelease>() == 6);
-    assert!(size_of::<ScsiPrevent>() == 6);
-    assert!(size_of::<ScsiReportLuns>() == 12);
-    assert!(size_of::<ScsiInquiryData>() == 96);
-    assert!(size_of::<ScsiVpdHdr>() == 4);
-    assert!(size_of::<ScsiVpdSerial>() == 36);
-    assert!(size_of::<ScsiVpdDevidHdr>() == 4);
-    assert!(size_of::<ScsiVpdAta>() == 572);
-    assert!(size_of::<ScsiReadCapData>() == 8);
-    assert!(size_of::<ScsiReadCapData16>() == 32);
-    assert!(size_of::<ScsiSenseDataUnextended>() == 4);
-    assert!(size_of::<ScsiSenseData>() == 18);
-    assert!(size_of::<ScsiBlkDesc>() == 8);
-    assert!(size_of::<ScsiDirectBlkDesc>() == 8);
-    assert!(size_of::<ScsiBlkDescBig>() == 16);
-    assert!(size_of::<ScsiModeHeader>() == 4);
-    assert!(size_of::<ScsiModeHeaderBig>() == 8);
-    assert!(size_of::<ScsiModeSenseBuf>() == 254);
-    assert!(size_of::<ScsiReportLunsData>() == 8 + 256 * RPL_LUNDATA_SIZE);
-    assert!(size_of::<ScsiAtaPassthru12>() == 12);
-    assert!(size_of::<ScsiAtaPassthru16>() == 16);
-    assert!(size_of::<ScsiStatusIuHeader>() == 13);
-    assert!(core::mem::align_of::<ScsiInquiryData>() == 1);
-    assert!(core::mem::align_of::<ScsiReportLunsData>() == 1);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `scsi_all.rs`.
+    // Host tests for `scsi_all.rs`: the layouts against the C, the defines, the views and the
+    // macros.
 
+    use core::mem::{align_of, offset_of, size_of};
+    use core::slice;
     use std::{assert, assert_eq};
 
     use super::*;
+
+    macro_rules! c {
+        ($e:expr, $v:expr) => {
+            (stringify!($e), $e, $v)
+        };
+    }
+
+    /// Every structure's size, alignment and member offsets: the C compiler's values for
+    /// `sys/scsi/scsi_all.h` on arm64 (LZ's size assertions, and the offsets besides).
+    #[test]
+    fn layouts_match_the_c() {
+        let rows: &[(&str, usize, usize)] = &[
+            c!(size_of::<ScsiGeneric>(), 16),
+            c!(align_of::<ScsiGeneric>(), 1),
+            c!(offset_of!(ScsiGeneric, opcode), 0),
+            c!(offset_of!(ScsiGeneric, bytes), 1),
+            c!(size_of::<ScsiTestUnitReady>(), 6),
+            c!(align_of::<ScsiTestUnitReady>(), 1),
+            c!(offset_of!(ScsiTestUnitReady, opcode), 0),
+            c!(offset_of!(ScsiTestUnitReady, byte2), 1),
+            c!(offset_of!(ScsiTestUnitReady, unused), 2),
+            c!(offset_of!(ScsiTestUnitReady, control), 5),
+            c!(size_of::<ScsiSendDiag>(), 6),
+            c!(align_of::<ScsiSendDiag>(), 1),
+            c!(offset_of!(ScsiSendDiag, opcode), 0),
+            c!(offset_of!(ScsiSendDiag, byte2), 1),
+            c!(offset_of!(ScsiSendDiag, unused), 2),
+            c!(offset_of!(ScsiSendDiag, paramlen), 3),
+            c!(offset_of!(ScsiSendDiag, control), 5),
+            c!(size_of::<ScsiSense>(), 6),
+            c!(align_of::<ScsiSense>(), 1),
+            c!(offset_of!(ScsiSense, opcode), 0),
+            c!(offset_of!(ScsiSense, byte2), 1),
+            c!(offset_of!(ScsiSense, unused), 2),
+            c!(offset_of!(ScsiSense, length), 4),
+            c!(offset_of!(ScsiSense, control), 5),
+            c!(size_of::<ScsiInquiry>(), 6),
+            c!(align_of::<ScsiInquiry>(), 1),
+            c!(offset_of!(ScsiInquiry, opcode), 0),
+            c!(offset_of!(ScsiInquiry, flags), 1),
+            c!(offset_of!(ScsiInquiry, pagecode), 2),
+            c!(offset_of!(ScsiInquiry, length), 3),
+            c!(offset_of!(ScsiInquiry, control), 5),
+            c!(size_of::<ScsiModeSense>(), 6),
+            c!(align_of::<ScsiModeSense>(), 1),
+            c!(offset_of!(ScsiModeSense, opcode), 0),
+            c!(offset_of!(ScsiModeSense, byte2), 1),
+            c!(offset_of!(ScsiModeSense, page), 2),
+            c!(offset_of!(ScsiModeSense, unused), 3),
+            c!(offset_of!(ScsiModeSense, length), 4),
+            c!(offset_of!(ScsiModeSense, control), 5),
+            c!(size_of::<ScsiModeSenseBig>(), 10),
+            c!(align_of::<ScsiModeSenseBig>(), 1),
+            c!(offset_of!(ScsiModeSenseBig, opcode), 0),
+            c!(offset_of!(ScsiModeSenseBig, byte2), 1),
+            c!(offset_of!(ScsiModeSenseBig, page), 2),
+            c!(offset_of!(ScsiModeSenseBig, unused), 3),
+            c!(offset_of!(ScsiModeSenseBig, length), 7),
+            c!(offset_of!(ScsiModeSenseBig, control), 9),
+            c!(size_of::<ScsiModeSelect>(), 6),
+            c!(align_of::<ScsiModeSelect>(), 1),
+            c!(offset_of!(ScsiModeSelect, opcode), 0),
+            c!(offset_of!(ScsiModeSelect, byte2), 1),
+            c!(offset_of!(ScsiModeSelect, unused), 2),
+            c!(offset_of!(ScsiModeSelect, length), 4),
+            c!(offset_of!(ScsiModeSelect, control), 5),
+            c!(size_of::<ScsiModeSelectBig>(), 10),
+            c!(align_of::<ScsiModeSelectBig>(), 1),
+            c!(offset_of!(ScsiModeSelectBig, opcode), 0),
+            c!(offset_of!(ScsiModeSelectBig, byte2), 1),
+            c!(offset_of!(ScsiModeSelectBig, unused), 2),
+            c!(offset_of!(ScsiModeSelectBig, length), 7),
+            c!(offset_of!(ScsiModeSelectBig, control), 9),
+            c!(size_of::<ScsiReserve>(), 6),
+            c!(align_of::<ScsiReserve>(), 1),
+            c!(offset_of!(ScsiReserve, opcode), 0),
+            c!(offset_of!(ScsiReserve, byte2), 1),
+            c!(offset_of!(ScsiReserve, unused), 2),
+            c!(offset_of!(ScsiReserve, length), 4),
+            c!(offset_of!(ScsiReserve, control), 5),
+            c!(size_of::<ScsiRelease>(), 6),
+            c!(align_of::<ScsiRelease>(), 1),
+            c!(offset_of!(ScsiRelease, opcode), 0),
+            c!(offset_of!(ScsiRelease, byte2), 1),
+            c!(offset_of!(ScsiRelease, unused), 2),
+            c!(offset_of!(ScsiRelease, length), 4),
+            c!(offset_of!(ScsiRelease, control), 5),
+            c!(size_of::<ScsiPrevent>(), 6),
+            c!(align_of::<ScsiPrevent>(), 1),
+            c!(offset_of!(ScsiPrevent, opcode), 0),
+            c!(offset_of!(ScsiPrevent, byte2), 1),
+            c!(offset_of!(ScsiPrevent, unused), 2),
+            c!(offset_of!(ScsiPrevent, how), 4),
+            c!(offset_of!(ScsiPrevent, control), 5),
+            c!(size_of::<ScsiReportLuns>(), 12),
+            c!(align_of::<ScsiReportLuns>(), 1),
+            c!(offset_of!(ScsiReportLuns, opcode), 0),
+            c!(offset_of!(ScsiReportLuns, unused), 1),
+            c!(offset_of!(ScsiReportLuns, selectreport), 2),
+            c!(offset_of!(ScsiReportLuns, unused2), 3),
+            c!(offset_of!(ScsiReportLuns, length), 6),
+            c!(offset_of!(ScsiReportLuns, unused4), 10),
+            c!(offset_of!(ScsiReportLuns, control), 11),
+            c!(size_of::<ScsiInquiryData>(), 96),
+            c!(align_of::<ScsiInquiryData>(), 1),
+            c!(offset_of!(ScsiInquiryData, device), 0),
+            c!(offset_of!(ScsiInquiryData, dev_qual2), 1),
+            c!(offset_of!(ScsiInquiryData, version), 2),
+            c!(offset_of!(ScsiInquiryData, response_format), 3),
+            c!(offset_of!(ScsiInquiryData, additional_length), 4),
+            c!(offset_of!(ScsiInquiryData, spc3_flags), 5),
+            c!(offset_of!(ScsiInquiryData, spc2_flags), 6),
+            c!(offset_of!(ScsiInquiryData, flags), 7),
+            c!(offset_of!(ScsiInquiryData, vendor), 8),
+            c!(offset_of!(ScsiInquiryData, product), 16),
+            c!(offset_of!(ScsiInquiryData, revision), 32),
+            c!(offset_of!(ScsiInquiryData, extra), 36),
+            c!(offset_of!(ScsiInquiryData, reserved), 56),
+            c!(offset_of!(ScsiInquiryData, version_descriptor0), 58),
+            c!(offset_of!(ScsiInquiryData, version_descriptor1), 60),
+            c!(offset_of!(ScsiInquiryData, version_descriptor2), 62),
+            c!(offset_of!(ScsiInquiryData, version_descriptor3), 64),
+            c!(offset_of!(ScsiInquiryData, version_descriptor4), 66),
+            c!(offset_of!(ScsiInquiryData, version_descriptor5), 68),
+            c!(offset_of!(ScsiInquiryData, version_descriptor6), 70),
+            c!(offset_of!(ScsiInquiryData, version_descriptor7), 72),
+            c!(offset_of!(ScsiInquiryData, reserved2), 74),
+            c!(size_of::<ScsiVpdHdr>(), 4),
+            c!(align_of::<ScsiVpdHdr>(), 1),
+            c!(offset_of!(ScsiVpdHdr, device), 0),
+            c!(offset_of!(ScsiVpdHdr, page_code), 1),
+            c!(offset_of!(ScsiVpdHdr, page_length), 2),
+            c!(size_of::<ScsiVpdSerial>(), 36),
+            c!(align_of::<ScsiVpdSerial>(), 1),
+            c!(offset_of!(ScsiVpdSerial, hdr), 0),
+            c!(offset_of!(ScsiVpdSerial, serial), 4),
+            c!(size_of::<ScsiVpdDevidHdr>(), 4),
+            c!(align_of::<ScsiVpdDevidHdr>(), 1),
+            c!(offset_of!(ScsiVpdDevidHdr, pi_code), 0),
+            c!(offset_of!(ScsiVpdDevidHdr, flags), 1),
+            c!(offset_of!(ScsiVpdDevidHdr, reserved), 2),
+            c!(offset_of!(ScsiVpdDevidHdr, len), 3),
+            c!(size_of::<ScsiVpdAta>(), 572),
+            c!(align_of::<ScsiVpdAta>(), 1),
+            c!(offset_of!(ScsiVpdAta, hdr), 0),
+            c!(offset_of!(ScsiVpdAta, _reserved1), 4),
+            c!(offset_of!(ScsiVpdAta, sat_vendor), 8),
+            c!(offset_of!(ScsiVpdAta, sat_product), 16),
+            c!(offset_of!(ScsiVpdAta, sat_revision), 32),
+            c!(offset_of!(ScsiVpdAta, device_signature), 36),
+            c!(offset_of!(ScsiVpdAta, command_code), 56),
+            c!(offset_of!(ScsiVpdAta, _reserved2), 57),
+            c!(offset_of!(ScsiVpdAta, identify), 60),
+            c!(size_of::<ScsiReadCapData>(), 8),
+            c!(align_of::<ScsiReadCapData>(), 1),
+            c!(offset_of!(ScsiReadCapData, addr), 0),
+            c!(offset_of!(ScsiReadCapData, length), 4),
+            c!(size_of::<ScsiReadCapData16>(), 32),
+            c!(align_of::<ScsiReadCapData16>(), 1),
+            c!(offset_of!(ScsiReadCapData16, addr), 0),
+            c!(offset_of!(ScsiReadCapData16, length), 8),
+            c!(offset_of!(ScsiReadCapData16, p_type_prot), 12),
+            c!(offset_of!(ScsiReadCapData16, logical_per_phys), 13),
+            c!(offset_of!(ScsiReadCapData16, lowest_aligned), 14),
+            c!(offset_of!(ScsiReadCapData16, reserved), 16),
+            c!(size_of::<ScsiSenseDataUnextended>(), 4),
+            c!(align_of::<ScsiSenseDataUnextended>(), 1),
+            c!(offset_of!(ScsiSenseDataUnextended, error_code), 0),
+            c!(offset_of!(ScsiSenseDataUnextended, block), 1),
+            c!(size_of::<ScsiSenseData>(), 18),
+            c!(align_of::<ScsiSenseData>(), 1),
+            c!(offset_of!(ScsiSenseData, error_code), 0),
+            c!(offset_of!(ScsiSenseData, segment), 1),
+            c!(offset_of!(ScsiSenseData, flags), 2),
+            c!(offset_of!(ScsiSenseData, info), 3),
+            c!(offset_of!(ScsiSenseData, extra_len), 7),
+            c!(offset_of!(ScsiSenseData, cmd_spec_info), 8),
+            c!(offset_of!(ScsiSenseData, add_sense_code), 12),
+            c!(offset_of!(ScsiSenseData, add_sense_code_qual), 13),
+            c!(offset_of!(ScsiSenseData, fru), 14),
+            c!(offset_of!(ScsiSenseData, sense_key_spec_1), 15),
+            c!(offset_of!(ScsiSenseData, sense_key_spec_2), 16),
+            c!(offset_of!(ScsiSenseData, sense_key_spec_3), 17),
+            c!(size_of::<ScsiBlkDesc>(), 8),
+            c!(align_of::<ScsiBlkDesc>(), 1),
+            c!(offset_of!(ScsiBlkDesc, density), 0),
+            c!(offset_of!(ScsiBlkDesc, nblocks), 1),
+            c!(offset_of!(ScsiBlkDesc, reserved), 4),
+            c!(offset_of!(ScsiBlkDesc, blklen), 5),
+            c!(size_of::<ScsiDirectBlkDesc>(), 8),
+            c!(align_of::<ScsiDirectBlkDesc>(), 1),
+            c!(offset_of!(ScsiDirectBlkDesc, nblocks), 0),
+            c!(offset_of!(ScsiDirectBlkDesc, density), 4),
+            c!(offset_of!(ScsiDirectBlkDesc, blklen), 5),
+            c!(size_of::<ScsiBlkDescBig>(), 16),
+            c!(align_of::<ScsiBlkDescBig>(), 1),
+            c!(offset_of!(ScsiBlkDescBig, nblocks), 0),
+            c!(offset_of!(ScsiBlkDescBig, density), 8),
+            c!(offset_of!(ScsiBlkDescBig, reserved), 9),
+            c!(offset_of!(ScsiBlkDescBig, blklen), 12),
+            c!(size_of::<ScsiModeHeader>(), 4),
+            c!(align_of::<ScsiModeHeader>(), 1),
+            c!(offset_of!(ScsiModeHeader, data_length), 0),
+            c!(offset_of!(ScsiModeHeader, medium_type), 1),
+            c!(offset_of!(ScsiModeHeader, dev_spec), 2),
+            c!(offset_of!(ScsiModeHeader, blk_desc_len), 3),
+            c!(size_of::<ScsiModeHeaderBig>(), 8),
+            c!(align_of::<ScsiModeHeaderBig>(), 1),
+            c!(offset_of!(ScsiModeHeaderBig, data_length), 0),
+            c!(offset_of!(ScsiModeHeaderBig, medium_type), 2),
+            c!(offset_of!(ScsiModeHeaderBig, dev_spec), 3),
+            c!(offset_of!(ScsiModeHeaderBig, reserved), 4),
+            c!(offset_of!(ScsiModeHeaderBig, reserved2), 5),
+            c!(offset_of!(ScsiModeHeaderBig, blk_desc_len), 6),
+            c!(size_of::<ScsiModeSenseBuf>(), 254),
+            c!(align_of::<ScsiModeSenseBuf>(), 1),
+            c!(offset_of!(ScsiModeSenseBuf, buf), 0),
+            c!(size_of::<ScsiReportLunsData>(), 2056),
+            c!(align_of::<ScsiReportLunsData>(), 1),
+            c!(offset_of!(ScsiReportLunsData, length), 0),
+            c!(offset_of!(ScsiReportLunsData, reserved), 4),
+            c!(offset_of!(ScsiReportLunsData, luns), 8),
+            c!(size_of::<ScsiAtaPassthru12>(), 12),
+            c!(align_of::<ScsiAtaPassthru12>(), 1),
+            c!(offset_of!(ScsiAtaPassthru12, opcode), 0),
+            c!(offset_of!(ScsiAtaPassthru12, count_proto), 1),
+            c!(offset_of!(ScsiAtaPassthru12, flags), 2),
+            c!(offset_of!(ScsiAtaPassthru12, features), 3),
+            c!(offset_of!(ScsiAtaPassthru12, sector_count), 4),
+            c!(offset_of!(ScsiAtaPassthru12, lba_low), 5),
+            c!(offset_of!(ScsiAtaPassthru12, lba_mid), 6),
+            c!(offset_of!(ScsiAtaPassthru12, lba_high), 7),
+            c!(offset_of!(ScsiAtaPassthru12, device), 8),
+            c!(offset_of!(ScsiAtaPassthru12, command), 9),
+            c!(offset_of!(ScsiAtaPassthru12, _reserved), 10),
+            c!(offset_of!(ScsiAtaPassthru12, control), 11),
+            c!(size_of::<ScsiAtaPassthru16>(), 16),
+            c!(align_of::<ScsiAtaPassthru16>(), 1),
+            c!(offset_of!(ScsiAtaPassthru16, opcode), 0),
+            c!(offset_of!(ScsiAtaPassthru16, count_proto), 1),
+            c!(offset_of!(ScsiAtaPassthru16, flags), 2),
+            c!(offset_of!(ScsiAtaPassthru16, features), 3),
+            c!(offset_of!(ScsiAtaPassthru16, sector_count), 5),
+            c!(offset_of!(ScsiAtaPassthru16, lba_low), 7),
+            c!(offset_of!(ScsiAtaPassthru16, lba_mid), 9),
+            c!(offset_of!(ScsiAtaPassthru16, lba_high), 11),
+            c!(offset_of!(ScsiAtaPassthru16, device), 13),
+            c!(offset_of!(ScsiAtaPassthru16, command), 14),
+            c!(offset_of!(ScsiAtaPassthru16, control), 15),
+            c!(size_of::<ScsiStatusIuHeader>(), 13),
+            c!(align_of::<ScsiStatusIuHeader>(), 1),
+            c!(offset_of!(ScsiStatusIuHeader, reserved), 0),
+            c!(offset_of!(ScsiStatusIuHeader, flags), 2),
+            c!(offset_of!(ScsiStatusIuHeader, status), 3),
+            c!(offset_of!(ScsiStatusIuHeader, sense_length), 4),
+            c!(offset_of!(ScsiStatusIuHeader, pkt_failures_length), 8),
+            c!(offset_of!(ScsiStatusIuHeader, data), 12),
+        ];
+        for &(what, ours, c) in rows {
+            assert_eq!(ours, c, "{what}");
+        }
+    }
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
@@ -1651,36 +2091,50 @@ mod tests {
     }
 
     #[test]
-    fn wire_views_alias_the_bytes() {
-        let mut cmd = ScsiGeneric::zeroed();
-        let inq: &mut ScsiInquiry = wire_mut(cmd.as_bytes_mut());
+    fn pod_views_alias_the_bytes() {
+        let mut cmd: ScsiGeneric = hal::user::zeroed();
+        let bytes = hal::user::bytes_of_mut(slice::from_mut(&mut cmd));
+        let inq = hal::mem::pod::view_mut::<ScsiInquiry>(bytes, 0).expect("6 of 16 bytes");
         inq.opcode = INQUIRY;
         inq.flags = SI_EVPD;
         inq.pagecode = SI_PG_SERIAL;
         inq.length = [0x01, 0x02];
         assert_eq!(cmd.opcode, INQUIRY);
         assert_eq!(&cmd.bytes[..4], &[SI_EVPD, SI_PG_SERIAL, 0x01, 0x02]);
-        let back: &ScsiInquiry = wire_ref(cmd.as_bytes());
+        let back: ScsiInquiry =
+            hal::mem::pod::at(hal::user::bytes_of(slice::from_ref(&cmd)), 0).expect("a copy");
         assert_eq!(back.length, [0x01, 0x02]);
     }
 
     #[test]
-    fn read_from_zero_fills_a_short_source() {
-        let d = ScsiReadCapData::read_from(&[1, 2, 3]);
-        assert_eq!(d.addr, [1, 2, 3, 0]);
-        assert_eq!(d.length, [0; 4]);
+    fn a_copy_needs_the_whole_structure() {
+        assert!(hal::mem::pod::at::<ScsiReadCapData>(&[1, 2, 3], 0).is_none());
+        let d: ScsiReadCapData =
+            hal::mem::pod::at(&[1, 2, 3, 4, 5, 6, 7, 8, 9], 0).expect("8 of 9 bytes");
+        assert_eq!(d.addr, [1, 2, 3, 4]);
+        assert_eq!(d.length, [5, 6, 7, 8]);
     }
 
     #[test]
     fn mode_sense_buf_headers_overlay_the_front() {
         let mut b = ScsiModeSenseBuf::new();
-        b.hdr_mut().data_length = 3;
-        assert!(valid_mode_hdr(b.hdr()));
+        b.buf[4] = 0xaa;
+        b.set_hdr(&ScsiModeHeader {
+            data_length: 3,
+            ..ScsiModeHeader::default()
+        });
+        assert!(valid_mode_hdr(&b.hdr()));
+        assert_eq!(b.buf[..5], [3, 0, 0, 0, 0xaa]);
         b.buf[0] = 0;
         b.buf[1] = 6;
-        assert!(valid_mode_hdr_big(b.hdr_big()));
+        assert!(valid_mode_hdr_big(&b.hdr_big()));
         b.buf[1] = 5;
-        assert!(!valid_mode_hdr_big(b.hdr_big()));
+        assert!(!valid_mode_hdr_big(&b.hdr_big()));
+        b.buf[8] = 0x55;
+        let mut big = b.hdr_big();
+        big.blk_desc_len = [0, 8];
+        b.set_hdr_big(&big);
+        assert_eq!(b.buf[..9], [0, 5, 0, 0, 0xaa, 0, 0, 8, 0x55]);
     }
 
     #[test]
@@ -1698,12 +2152,15 @@ mod tests {
         iu[2] = SIU_RSPVALID;
         iu[11] = 4; // pkt_failures_length
         iu[12 + 3] = SIU_PFC_TMF_FAILED;
-        let hdr: &ScsiStatusIuHeader = wire_ref(&iu);
+        let hdr = hal::mem::pod::view::<ScsiStatusIuHeader>(&iu, 0).expect("13 of 32 bytes");
         assert_eq!(siu_pktfail_code(&iu), SIU_PFC_TMF_FAILED);
         assert_eq!(siu_sense_data_offset(hdr), 4);
+        assert_eq!(siu_sense_length(hdr), 0);
         iu[2] = 0;
-        let hdr: &ScsiStatusIuHeader = wire_ref(&iu);
+        iu[7] = 18;
+        let hdr = hal::mem::pod::view::<ScsiStatusIuHeader>(&iu, 0).expect("13 of 32 bytes");
         assert_eq!(siu_sense_data_offset(hdr), 0);
+        assert_eq!(siu_sense_length(hdr), 18);
     }
 }
 /* </TESTS> */

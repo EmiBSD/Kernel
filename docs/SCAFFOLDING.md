@@ -268,6 +268,13 @@ Locations are on `main` at the commit that last edited this file.
 | `disk_attach_unit` | `sys/kernel/dev/disk.rs` | vnd(4)'s `struct device` is made by hand in `bsd` (no `cfdata`, no node in the kernel's tree): its disk attaches by name and unit | N7.7 (vnd) |
 | diskmap(4)'s five `cdevsw` entry points as concrete functions over `BsdProcGlue` | `sys/dev/diskmap.rs` | `cdevsw[90].d_ioctl` and `kern_pledge.rs`'s `DIOCMAP` arm compare one function's address; a generic's instances may differ between codegen units | N8 (the device switch, U5) |
 
+## The disk queue's legacy edge (N7.4p)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The shim: `BufqSlot` (a `ReadMostly<Option<BufqRef>>` in each legacy softc, written at splbio) and LZ's function names over it (`bufq_init`, `bufq_destroy`, `bufq_drain`, `bufq_peek`, `bufq_queue`, `bufq_dequeue`), each reading the slot's handle (one reader count) where the kernel's callers hold a `BufqRef` | `sys/sys/buf.rs` | The kernel's `Bufq` holds a `Mutexed` and a `PinEntry`, not valid all zero, so the legacy softcs (zeroed by `config_make_softc`) hold a slot of its handle, as `DiskSlot`; the drivers keep their call sites | N7.4f (sd, cd), N10 (wd, fd) |
+| `bufq_queue_parked`, `bufq_dequeue_parked` | `sys/kernel/fs/bufq.rs` | The legacy strategy routines hold a buffer by address with its token parked: the queue links the buffer by a counted link of its own and leaves the token where it is; since N7.4p the first costs one section of the cache's lock (it sets `b_bq`, a handle) and a handle clone per queued buffer, where the kernel's `bufq_queue` sets it in the park's own section | With the last legacy driver: N7.4f (sd, cd), N10 (wd, fd) |
+
 ## The device tree reader's legacy edge (N7.2b0)
 
 | What | Where | Why | Removed by |
@@ -409,6 +416,31 @@ Locations are on `main` at the commit that last edited this file.
 | `PCIECAM_CD`, `PCI_CD`, `PPB_CD`: the stub names of `cfdata[14]`, `[15]`, `[46]`, `[54]` and `[53]` (`Cfdata::native` of the kernel's `PCIECAM`, `PCI`, `PPB`, N7.5d) | `sys/bsd/arch/arm64/conf/ioconf.rs` | the machine's table is `bsd`'s | N9.1 |
 | pci(4)'s match parameter a `&dyn Fn(&PciArgs) -> i32` (`pci_probe_device`, `pci_enumerate_bus`, `pci_find_device`) where the C passes a function pointer | `sys/kernel/dev/pci/pci.rs` | The edge's `pci_find_device` wraps a front's legacy match (`fn(&PciAttachArgs) -> i32`) in a closure over it | With the edge (a function pointer again, if no kernel caller needs a closure) |
 | amd64's paths into `bsd`'s deleted PCI (`crate::dev::pci::{pci, ppb}::{PCI_CA, PCI_CD, PPB_CA, PPB_CD}` in its `ioconf.rs`, `machine::pci_chipset`, `PciSoftc`, `pa_bridgetag`/`pa_bridgeih` in its `pci_machdep.rs`, `acpipci.rs`, `mainbus.rs`, `efifb.rs`, `machine/x86.rs`) | `sys/bsd/arch/amd64/`, `sys/bsd/machine/x86.rs` | decision 44: nothing of amd64 is touched before N10 | N10 |
+
+## The SCSI disk's scaffolding (N7.4b1)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `SdDriver<G>` and sd(4)'s entry points generic over `ProcGlue` (`sdattach`, `sddetach`, `sdopen`, `sdread`, `sdwrite`, `sdioctl`, `sdgetdisklabel`, `sdsize`; since N7.4f the ioconf row names `Typed<SdDriver<BsdProcGlue>>`, `sys/bsd/scsi/sd.rs:104`) | `sys/kernel/dev/scsi/sd.rs:475` | `disk_attach`, `readdisklabel`, `physio` and `vdevgone` are generic over the glue (the disk's label task, the current thread, the device vnodes), whose one instance is `bsd`'s; wsdisplay's precedent | N8/N9, with the glue parameter |
+| `XsData::Range { addr, len }`: a transfer's data as a kernel address range, for `sddump` alone (the pages of memory a crash dump writes, which no Rust value owns) | `sys/kernel/dev/scsi/scsiconf.rs:517`, `sys/kernel/dev/scsi/sd.rs:1786` | `dumpsys` is not ported; its caller hands `sddump` an address, as the C's `caddr_t va` | N8, when `dumpsys` types the memory it dumps |
+
+## cd(4)'s scaffolding (N7.4b2)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `CdDriver<G>` and the entry points generic over `ProcGlue` (`cdopen`, `cdread`, `cdwrite`, `cdioctl`, `cddetach`, `cdgetdisklabel`) | `sys/kernel/dev/scsi/cd.rs:1045`, `:1169`, `:1220`, `:1633`, `:2095` | `physio`, `readdisklabel`, `vdevgone` and the device switch take the glue (`Thread<G>`, the vnode table), whose one instance is `bsd`'s | N9, with the glue (the `G: ProcGlue` row above) |
+
+## The SCSI flip's legacy edge (N7.4f)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `bsd`'s SCSI edge, `sys/bsd/scsi/scsi_native.rs`: LZ's midlayer API (`struct scsi_adapter`, `scsi_iopool`, `scsi_iohandler`, `scsi_link`, `scsi_xfer`, `scsibus_softc`, `scsi_io_get`/`put`, `scsi_done`, `scsi_probe_*`/`detach_*`, `scsi_get_link`, ...) over the kernel's scsibus: `LegacyAdapter` (the kernel's `ScsiAdapter` over a front's table), `LegacyIo` (`IoSource` over a front's iopool), a shadow `ScsiXfer` per kernel transfer whose address is the kernel's io word (the kernel's box parked in it while the front runs), a shadow `ScsiLink` per kernel link, the bus's legacy header filled from the native node; 35 `unsafe`, each an `unsafe_left` item of `lineage.toml` | `sys/bsd/scsi/scsi_native.rs:420`, `:1305`, `:1455`, `:1546`, `:1857` | the eight arm64 HBA fronts (ahci through atascsi, mpi, nvme, sdmmc, umass, vioblk, vioscsi, softraid) are `bsd`'s and compile unedited against LZ's API (nvme's `nvme_bioctl_sdname` and softraid's transfer pool apart) | the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c) |
+| `ScsiWire` and `scsi_wire!`: byte views of the wire structures the fronts build (`unsafe trait`, kept for atascsi's three `unsafe impl`), implemented for the kernel's `AbiPod` wire types of alignment 1 | `sys/bsd/scsi/scsi_native.rs:1021`, `:1053` | the fronts read and write a command or a reply in place through LZ's `as_bytes`, `wire_ref` and `wire_mut` | with the edge |
+| LZ's paths as re-export modules of no logic: `scsi::{scsi_all, scsi_disk, scsi_message, scsi_base, scsiconf}` over the kernel's modules and the edge's items | `sys/bsd/scsi/mod.rs:38`, `:44`, `:49`, `:55`, `:66` | the fronts import LZ's paths | with the edge |
+| `ScsiLink::legacy_shadow`: a set-once slot of the kernel's link where the edge parks its shadow link (an `AnyArc`, dropped with the link) | `sys/kernel/dev/scsi/scsiconf.rs:749` | a front keeps a `&'static ScsiLink` of LZ's shape; the kernel's link is the one place that lives exactly as long | with the edge |
+| `Cfdata::native_sized` and the edge's `SCSIBUS_CA`: a native row whose `ca_devsize` is the legacy header the fronts read (`ScsibusSoftc`) | `sys/bsd/sys/device.rs:294`, `sys/bsd/scsi/scsi_native.rs:988` | a front reads its bus's softc through `Device::softc::<ScsibusSoftc>()` | with the edge |
+| `config_found_sm`'s scsibus turn (a row whose print is the edge's `scsiprint` goes to `scsibus_config_found`, which builds the kernel's attach arguments) and `config_detach`'s door (the bus's legacy header freed after the kernel's detach) | `sys/bsd/kern/subr_autoconf.rs:593`, `:695` | the fronts call `config_found(self, &saa, scsiprint)` with LZ's `struct scsibus_attach_args` | with the edge |
+| The glue of sd(4) and cd(4): `SD` and `CD` (`Typed<SdDriver<BsdProcGlue>>`, `Typed<CdDriver<BsdProcGlue>>`), the stub names `SD_CD`, `CD_CD` and `SCSIBUS_CD`, and the device switch's entry points under LZ's names over the kernel's (`Devsw::chr_major` learns `sd` and `cd`) | `sys/bsd/scsi/sd.rs:104`, `sys/bsd/scsi/cd.rs:122`, `sys/bsd/scsi/scsi_native.rs:1002`, `sys/bsd/sys/specdev.rs:287` | the machine's `cfdata[]` and `cdevsw`/`bdevsw` are `bsd`'s | N8 (the device switch) and N9.1 (the machine's table) |
 
 ## Arriving
 

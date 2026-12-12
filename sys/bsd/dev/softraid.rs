@@ -146,7 +146,6 @@ use crate::kern::kern_rwlock::{rw_assert_wrlock, rw_enter_write, rw_exit_write, 
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_task::{TaskqRef, task_add, task_set, taskq_create, taskq_destroy_leaked};
 use crate::kern::subr_autoconf::{config_detach, config_found, config_suspend};
-use crate::kern::subr_pool::{pool_get, pool_put};
 use crate::kern::subr_prf::{Str, panic, printf, snprintf};
 use crate::kern::subr_xxx::blktochr;
 use crate::kern::vfs_vops::{VOP_CLOSE, VOP_IOCTL, VOP_OPEN, VOP_STRATEGY};
@@ -161,7 +160,8 @@ use crate::scsi::scsi_all::{
     ScsiReadCapData16, ScsiWire, T_DIRECT, TEST_UNIT_READY,
 };
 use crate::scsi::scsi_base::{
-    SCSI_XFER_POOL, scsi_copy_internal_data, scsi_done, scsi_io_get, scsi_io_put, scsi_iopool_init,
+    scsi_copy_internal_data, scsi_done, scsi_io_get, scsi_io_put, scsi_iopool_init,
+    scsi_xs_standalone, scsi_xs_standalone_free,
 };
 use crate::scsi::scsi_disk::{
     READ_10, READ_16, READ_CAPACITY, READ_CAPACITY_16, READ_COMMAND, SYNCHRONIZE_CACHE, ScsiRw,
@@ -191,7 +191,6 @@ use crate::sys::ioccom::{iocgroup, iocparm_len};
 use crate::sys::lock::{LK_EXCLUSIVE, LK_RETRY};
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_WAITOK, M_ZERO};
 use crate::sys::param::{DEV_BSHIFT, DEV_BSIZE, MAXPHYS, MAXPRI, NODEV, PRIBIO, PWAIT};
-use crate::sys::pool::{PR_WAITOK, PR_ZERO};
 use crate::sys::queue::{SlistEntry, SlistHead};
 use crate::sys::sensors::{
     SENSOR_DRIVE, SENSOR_DRIVE_FAIL, SENSOR_DRIVE_ONLINE, SENSOR_DRIVE_PFAIL, SENSOR_DRIVE_REBUILD,
@@ -4641,7 +4640,7 @@ pub fn sr_raid_inquiry(wu: &'static SrWorkunit) -> Result<(), Errno> {
     let _ = strlcpy(&mut inq.vendor, &ssdi.ssd_vendor.get());
     let _ = strlcpy(&mut inq.product, &ssdi.ssd_product.get());
     let _ = strlcpy(&mut inq.revision, &ssdi.ssd_revision.get());
-    scsi_copy_internal_data(xs, inq.as_bytes());
+    scsi_copy_internal_data(xs, ScsiWire::as_bytes(&inq));
 
     Ok(())
 }
@@ -4667,13 +4666,13 @@ pub fn sr_raid_read_cap(wu: &'static SrWorkunit) -> Result<(), Errno> {
             _lto4b(addr as u32, &mut rcd.addr);
         }
         _lto4b(secsize, &mut rcd.length);
-        scsi_copy_internal_data(xs, rcd.as_bytes());
+        scsi_copy_internal_data(xs, ScsiWire::as_bytes(&rcd));
         Ok(())
     } else if opcode == READ_CAPACITY_16 {
         let mut rcd16 = ScsiReadCapData16::zeroed();
         _lto8b(addr, &mut rcd16.addr);
         _lto4b(secsize, &mut rcd16.length);
-        scsi_copy_internal_data(xs, rcd16.as_bytes());
+        scsi_copy_internal_data(xs, ScsiWire::as_bytes(&rcd16));
         Ok(())
     } else {
         Err(Errno::EIO)
@@ -5239,20 +5238,14 @@ pub fn sr_rebuild_thread(arg: *mut c_void) {
     kthread_exit(0);
 }
 
-/// A `scsi_xfer_pool` transfer, zeroed: the C's `struct scsi_xfer` locals of `sr_rebuild`.
+/// A zeroed transfer of the legacy edge's: the C's `struct scsi_xfer` locals of `sr_rebuild`.
 fn sr_xs_alloc() -> Option<(NonNull<u8>, &'static ScsiXfer)> {
-    let mem = pool_get(&SCSI_XFER_POOL, PR_WAITOK | PR_ZERO)?;
-    let p = mem.cast::<ScsiXfer>();
-    // SAFETY: a fresh, suitably aligned pool item of `size_of::<ScsiXfer>()` bytes, written
-    // once; it stays allocated until the `pool_put` of `sr_xs_free`.
-    unsafe { p.as_ptr().write(ScsiXfer::new()) };
-    // SAFETY: initialised above.
-    Some((mem, unsafe { p.as_ref() }))
+    scsi_xs_standalone()
 }
 
 /// Gives an [`sr_xs_alloc`] transfer back.
 fn sr_xs_free(mem: NonNull<u8>) {
-    pool_put(&SCSI_XFER_POOL, mem);
+    scsi_xs_standalone_free(mem);
 }
 
 /// Sets up a rebuild transfer: `READ_16` or `WRITE_16` of `lbasz` sectors at `lba`, `len`

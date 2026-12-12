@@ -51,6 +51,7 @@
 //! `<sys/mtio.h>`: structures and definitions for mag tape io control commands.
 //!
 //! Upstream: sys/sys/mtio.h @ 3ce1f3f79392
+//! LZ: sys/sys/mtio.rs@e8249449d905
 //!
 //! The ioctl ABI of the tape devices (`st(4)`); `kern_pledge.c`'s `pledge_ioctl` lists the
 //! `MTIOC*` commands for the `tape` promise.
@@ -60,8 +61,16 @@
 //!   `MT_IS*`/`MT_DS_*` constants are `i16` because they are stored in `short` fields, the
 //!   minor-number masks (`T_*`, the header's `_KERNEL` part) are `i32`.
 //! - `u_int32_t` ioctl arguments are `u32`.
+//! - `struct mtop`'s hole after `mt_op` is the named `_pad0`, so every byte is a field.
+//!
+//! ## Redesign
+//! - N7.4d: the header is `sysdefs`' (decision 54), for the kernel's sd and cd (`MTIOCTOP`)
+//!   and pledge; `bsd`'s `sys/mtio.rs` re-exports it until the SCSI flip deletes it.
+//!   `struct mtop` and `struct mtget` are `AbiPod` through [`crate::abi_pod!`] (LZ: plain
+//!   structures, read by hand from the ioctl bytes); sizes, alignments, member offsets and the
+//!   ioctl numbers are pinned by table tests against the C compiler's values for arm64.
 
-use crate::sys::ioccom::{_io, _ior, _iow};
+use crate::base::ioccom::{_io, _ior, _iow};
 
 /// `struct mtop`: the argument of `MTIOCTOP`, a mag tape op command.
 #[repr(C)]
@@ -69,9 +78,17 @@ use crate::sys::ioccom::{_io, _ior, _iow};
 pub struct Mtop {
     /// `mt_op`: operations defined below.
     pub mt_op: i16,
+    /// The C compiler's padding before `mt_count`.
+    pub _pad0: [u8; 2],
     /// `mt_count`: how many of them.
     pub mt_count: i32,
 }
+
+crate::abi_pod!(Mtop {
+    mt_op: i16,
+    _pad0: [u8; 2],
+    mt_count: i32,
+});
 
 // operations
 
@@ -135,6 +152,19 @@ pub struct Mtget {
     /// `mt_mdensity`: default density code.
     pub mt_mdensity: i32,
 }
+
+crate::abi_pod!(Mtget {
+    mt_type: i16,
+    mt_dsreg: i16,
+    mt_erreg: i16,
+    mt_resid: i16,
+    mt_fileno: i32,
+    mt_blkno: i32,
+    mt_blksiz: i32,
+    mt_density: i32,
+    mt_mblksiz: i32,
+    mt_mdensity: i32,
+});
 
 // Constants for mt_type byte. These are the same for controllers compatible with the types
 // listed.
@@ -235,36 +265,64 @@ pub const T_1600BPI: i32 = 0o010;
 pub const T_6250BPI: i32 = 0o020;
 /// `T_BADBPI`: undefined selection.
 pub const T_BADBPI: i32 = 0o030;
-
-const _: () = {
-    assert!(size_of::<Mtop>() == 8);
-    assert!(size_of::<Mtget>() == 32);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::mem::{align_of, offset_of, size_of};
+
     use super::*;
+
+    /// A row of a layout or ioctl table: the expression as written, its value, the C's.
+    macro_rules! c {
+        ($e:expr, $c:expr) => {
+            (stringify!($e), $e, $c)
+        };
+    }
+
+    #[test]
+    fn layouts_match_the_c() {
+        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
+        let table: &[(&str, usize, usize)] = &[
+            c!(size_of::<Mtop>(), 8),
+            c!(align_of::<Mtop>(), 4),
+            c!(offset_of!(Mtop, mt_op), 0),
+            c!(offset_of!(Mtop, mt_count), 4),
+            c!(size_of::<Mtget>(), 32),
+            c!(align_of::<Mtget>(), 4),
+            c!(offset_of!(Mtget, mt_type), 0),
+            c!(offset_of!(Mtget, mt_dsreg), 2),
+            c!(offset_of!(Mtget, mt_erreg), 4),
+            c!(offset_of!(Mtget, mt_resid), 6),
+            c!(offset_of!(Mtget, mt_fileno), 8),
+            c!(offset_of!(Mtget, mt_blkno), 12),
+            c!(offset_of!(Mtget, mt_blksiz), 16),
+            c!(offset_of!(Mtget, mt_density), 20),
+            c!(offset_of!(Mtget, mt_mblksiz), 24),
+            c!(offset_of!(Mtget, mt_mdensity), 28),
+        ];
+        for &(what, ours, c) in table {
+            assert_eq!(ours, c, "{what}");
+        }
+    }
 
     #[test]
     fn commands_have_openbsd_values() {
         // The values the C compiler computes for _IOW('m', 1, struct mtop) and friends.
-        assert_eq!(MTIOCTOP, 0x8008_6d01);
-        assert_eq!(MTIOCGET, 0x4020_6d02);
-        assert_eq!(MTIOCIEOT, 0x2000_6d03);
-        assert_eq!(MTIOCEEOT, 0x2000_6d04);
-        assert_eq!(MTIOCRDSPOS, 0x4004_6d05);
-        assert_eq!(MTIOCRDHPOS, 0x4004_6d06);
-        assert_eq!(MTIOCSLOCATE, 0x8004_6d05);
-        assert_eq!(MTIOCHLOCATE, 0x8004_6d06);
-    }
-
-    #[test]
-    fn layouts_match_the_c_structs() {
-        assert_eq!(core::mem::offset_of!(Mtop, mt_count), 4);
-        assert_eq!(core::mem::offset_of!(Mtget, mt_fileno), 8);
-        assert_eq!(core::mem::offset_of!(Mtget, mt_mdensity), 28);
+        let table: &[(&str, u64, u64)] = &[
+            c!(MTIOCTOP, 0x80086d01),
+            c!(MTIOCGET, 0x40206d02),
+            c!(MTIOCIEOT, 0x20006d03),
+            c!(MTIOCEEOT, 0x20006d04),
+            c!(MTIOCRDSPOS, 0x40046d05),
+            c!(MTIOCRDHPOS, 0x40046d06),
+            c!(MTIOCSLOCATE, 0x80046d05),
+            c!(MTIOCHLOCATE, 0x80046d06),
+        ];
+        for &(name, ours, c) in table {
+            assert_eq!(ours, c, "{name}");
+        }
     }
 
     #[test]

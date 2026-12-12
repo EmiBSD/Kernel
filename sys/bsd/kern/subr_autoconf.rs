@@ -182,13 +182,25 @@ static BSD_GLUE: BsdConfigGlue = BsdConfigGlue;
 /// that legacy code names (the parent of a legacy driver below a native bus, a native root
 /// `config_rootfound` returns), its shadow header, made on first use and held by the node.
 pub fn legacy_device(n: &Node) -> &Device {
+    header(header_owner(n))
+}
+
+/// The legacy header of a node as the pointer its block was allocated at, for a caller
+/// that casts it to the softc around the header (the SCSI edge's bus header): a `&Device`
+/// covers the header alone, the block's pointer the whole block.
+pub fn legacy_device_ptr(n: &Node) -> NonNull<Device> {
+    header_owner(n).dev
+}
+
+/// The `LegacySoftc` naming a node's legacy header ([`legacy_device`]).
+fn header_owner(n: &Node) -> &LegacySoftc {
     if let Some(ls) = n.softc().downcast_ref::<LegacySoftc>() {
-        return header(ls);
+        return ls;
     }
-    let dev = header(shadow(n));
+    let ls = shadow(n);
     // The node's flags are the truth (`config_deactivate`); the shadow's are a copy.
-    dev.dv_flags.set(n.flags());
-    dev
+    header(ls).dv_flags.set(n.flags());
+    ls
 }
 
 /// The header a `LegacySoftc` names, borrowed for as long as the `LegacySoftc`.
@@ -586,6 +598,14 @@ pub fn config_found_sm(
     print: Option<CfprintT>,
     submatch_: Option<CfmatchT>,
 ) -> Option<NonNull<Device>> {
+    // An adapter's `scsibus` (`scsiprint` is its print, and its `aux` a `struct
+    // scsibus_attach_args`): the kernel's bus, through the legacy adapter edge (N7.4f).
+    // Scaffolding (docs/SCAFFOLDING.md) until the last adapter in `bsd` is the kernel's.
+    if let Some(f) = print
+        && ptr::fn_addr_eq(f, crate::scsi::scsi_native::scsiprint as CfprintT)
+    {
+        return crate::scsi::scsi_native::scsibus_config_found(parent, aux);
+    }
     let p = node_of(parent);
     let pr = print.map(|f| printer(f, aux));
     let sub = submatch_.map(|f| submatch(f, aux));
@@ -676,8 +696,17 @@ pub fn config_make_softc(parent: Option<&Device>, cf: &'static Cfdata) -> NonNul
 pub unsafe fn config_detach(dev: NonNull<Device>, flags: i32) -> Result<(), Errno> {
     // SAFETY: the caller's guarantee: an attached device, alive for the call (its node, which
     // `node_of` finds, holds a reference until the detach gives it up).
-    let n = node_of(unsafe { dev.as_ref() });
-    kac::config_detach(n, flags)
+    let d = unsafe { dev.as_ref() };
+    let n = node_of(d);
+    // A `scsibus` of an adapter in `bsd` (N7.4f): its header holds its node, so it outlives
+    // the detach, and gives the node up after it; found before the detach, which may free
+    // any other device's header.
+    let bus = crate::scsi::scsi_native::bus_of(&n);
+    kac::config_detach(n, flags)?;
+    if let Some(hdr) = bus {
+        crate::scsi::scsi_native::bus_detached(hdr);
+    }
+    Ok(())
 }
 
 /// `config_deactivate`: clears `DVF_ACTIVE` and tells the device (`DVACT_DEACTIVATE`); the

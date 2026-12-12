@@ -25,6 +25,7 @@
 //! `flags` word of the `scsi_link`) and the `SC_DEBUG` macros that test them.
 //!
 //! Upstream: sys/scsi/scsi_debug.h @ 3ce1f3f79392
+//! LZ: sys/scsi/scsi_debug.rs@e8249449d905
 //!
 //! The file has no licence text; the "Written by" line is kept as it is.
 //!
@@ -32,13 +33,17 @@
 //! - `SCSIDEBUG` is not configured, so only its `#else` branch exists: [`sc_debug!`],
 //!   [`sc_debugn!`] and [`sc_debug_sense!`] expand to nothing, as `SC_DEBUG`, `SC_DEBUGN` and
 //!   `SC_DEBUG_SENSE` do without the option. Their arguments are not evaluated (the C
-//!   macros drop them too). `scsi_base.rs` still writes the call sites as comments, as it
-//!   did before this file was ported.
+//!   macros drop them too).
 //! - Everything inside `#ifdef SCSIDEBUG` is not ported: the `SCSIDEBUG_BUSES`,
 //!   `SCSIDEBUG_TARGETS`, `SCSIDEBUG_LUNS` and `SCSIDEBUG_LEVEL` defaults, the
 //!   `scsidebug_*` variables, the `flagnames`, `quirknames` and `devicetypenames` tables and
 //!   the `scsi_show_*` functions (declared here, defined in `scsi_base.c`).
 //! - The `#ifdef _KERNEL` guard is dropped: the whole tree is the kernel.
+//!
+//! ## Redesign
+//! - N7.4d: moved into the kernel beside `bsd`'s copy, which `bsd`'s midlayer keeps until the
+//!   SCSI flip. The three macros are the kernel crate's (`#[macro_export]`, so
+//!   `kernel::sc_debug!`), unchanged.
 
 /// `SDEV_DB1`: scsi commands, errors, data.
 pub const SDEV_DB1: u16 = 0x0010;
@@ -74,7 +79,6 @@ mod tests {
     use std::assert_eq;
 
     use super::*;
-    use crate::scsi::scsiconf::SDEV_DBX;
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
@@ -86,7 +90,8 @@ mod tests {
 
     #[test]
     fn the_debug_bits_fill_sdev_dbx() {
-        assert_eq!(SDEV_DB1 | SDEV_DB2 | SDEV_DB3 | SDEV_DB4, SDEV_DBX);
+        // `SDEV_DBX` (`scsiconf.h`, 0x00f0) is not the kernel's yet.
+        assert_eq!(SDEV_DB1 | SDEV_DB2 | SDEV_DB3 | SDEV_DB4, 0x00f0);
     }
 
     #[test]
