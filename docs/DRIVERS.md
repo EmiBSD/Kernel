@@ -1,0 +1,272 @@
+# Writing a driver
+
+The guide for adding a driver to the kernel crate (decision 45, `docs/ZERO_UNSAFE.md`; the
+model fixed at N7.6). It is written from viornd(4), the smallest native driver, and checked
+by `cargo xtask drivers --check`.
+
+## 1. The limit
+
+Until phase 3 a "new driver" is one OpenBSD has, or one behind a major and an interface that
+already exist: a new major, ioctl or `/dev` node is visible to userland, and what userland
+sees never changes (CLAUDE.md, Non-negotiables). A driver OpenBSD has and LZ never ported is
+written here from the C (the user's decision of 2026-11-29; section 7).
+
+The test of this guide (decision 45 (5)): a developer adds such a driver by touching only
+`sys/kernel/dev/` and the registry row. If `hal`, `bsd` beyond the registry row, or a
+`// SAFETY:` has to be opened, the guide has failed: stop and ask (section 6). Section 9 lists
+where it fails today.
+
+## 2. Where the file goes
+
+`sys/kernel/dev/` mirrors OpenBSD's `sys/dev/` one directory to one (decision 45 (1)), so
+`lz trace` and the `lz-sync` cherry-picks keep mapping:
+
+| The C | The driver |
+|---|---|
+| `sys/dev/pv/viornd.c` | `sys/kernel/dev/pv/viornd.rs` |
+| `sys/dev/pci/ppb.c` | `sys/kernel/dev/pci/ppb.rs` |
+| `sys/dev/fdt/plrtc.c` | `sys/kernel/dev/fdt/plrtc.rs` |
+| `sys/dev/ic/pluart.c` (the chip) | `sys/kernel/dev/ic/pluart.rs` |
+| `sys/arch/arm64/dev/simplebus.c` | `sys/kernel/dev/arm64/simplebus.rs` (under `#[cfg(target_arch = "aarch64")]`) |
+
+A chip on several buses is one type in `ic/` and one `impl Driver` per bus front end, in the
+bus's directory, as the C splits `ic/` from `pci/`. The file is declared in its directory's
+`mod.rs`; a directory of one architecture's drivers is declared under its `cfg`.
+`cargo xtask drivers --check` refuses a driver outside the directory of its source's name.
+
+## 3. The worked example: viornd(4)
+
+viornd asks the virtio entropy device for 16 bytes every few seconds and hands them to
+rnd(4). The pieces, in `sys/kernel/dev/pv/viornd.rs`:
+
+**The softc.** What the C's `struct viornd_softc` holds, minus `sc_dev` (the node is the
+kernel's `Device`). Autoconf allocates it before the attach (`Driver::softc`) and lends it to
+the attach, detach and activate; what the attach builds goes in a slot of it. viornd's is a
+`OnceStatic<MArc<ViorndCore>>`: the core is built whole at attach, because the timeout, the
+transport's interrupt and the node all hold it (`sys/kernel/dev/pv/viornd.rs:133`). Fields
+that change after the attach sit inside the lock that guards them (`Mutexed<ViorndState>` at
+`IPL_NET`): the data inside the lock, never beside it.
+
+**The `impl Driver`.** The C's `struct cfattach` and `struct cfdriver`, typed
+(`sys/kernel/dev/device.rs`, `Driver`):
+
+```rust
+pub struct ViorndDriver;
+pub static VIORND: Typed<ViorndDriver> = Typed::NEW;   // what the row names
+static VIORND_UNITS: UnitTable = UnitTable::new();     // the C's cd_devs
+
+impl Driver for ViorndDriver {
+    const NAME: &'static [u8] = b"viornd";             // cd_name
+    const CLASS: Devclass = DV_DULL;                   // cd_class
+    const MODE: i32 = CD_COCOVM;                       // cd_mode
+    type Bus = Virtio;                                 // the probe and attach get VirtioArgs
+    type Softc = Viornd;                               // ca_devsize, typed
+    fn units() -> &'static UnitTable { &VIORND_UNITS }
+    fn softc(_id: &Ident<'_>) -> Viornd { Viornd { core: OnceStatic::new() } }
+    fn probe(_parent: Option<&DevRef>, _m: &Match, va: &VirtioArgs) -> i32 { viornd_match(va) }
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, sc: &Viornd, va: &VirtioArgs) { .. }
+}
+```
+
+`detach` and `activate` have defaults (`EOPNOTSUPP` and "no `ca_activate`"); a driver with a
+`ca_detach` or `ca_activate` writes them (section 5). The arguments arrive already typed: the
+C's first line of every match and attach, `struct virtio_attach_args *va = aux;`, is
+`Typed<D>`'s, written once. A driver on the wrong bus does not compile; a row that hands it
+another bus's arguments probes 0 and, at attach, panics with the bus's text (`Bus::MISS`).
+
+**The attach.** The C's order and messages, one for one: claim the device, negotiate, the
+buffer, the queue, the first request, `virtio_attach_finish`; each failure prints the C's
+message and marks the child failed (`sys/kernel/dev/pv/viornd.rs:285`). The attach line
+(`viornd0 at virtio1`), the unit number and every message are autoconf's and the C's: the
+model changes none of them.
+
+**The registry row.** Today the machine's `cfdata[]` table, `sys/bsd/arch/arm64/conf/ioconf.rs`
+(the one file of `bsd` this guide touches, until the registry is the kernel's at N9.1,
+decision 45 (3)). Three pieces, beside the other rows:
+
+```rust
+use kernel::dev::pv::viornd::VIORND;
+
+/// `viornd_cd`: the name `cfdata[71]` prints in UKC's listings, `CD_COCOVM` as the C's.
+pub static VIORND_CD: Cfdriver = Cfdriver::new(b"viornd", DV_DULL, CD_COCOVM);
+
+    // 71: viornd* at virtio? (M16d; the kernel's driver, N7.3a)
+    Cfdata::new(&CFATTACH_NATIVE, &VIORND_CD, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0)
+        .native(&VIORND),
+```
+
+The row's place, locators, parents (`PV_VIRTIO`), flags and `FSTATE_STAR` are the C's
+`ioconf.c` row for the same line of `GENERIC`: `boot -c` and UKC list it, so they never
+change. The comment `// N: name* at parent?` is how `cargo xtask drivers` reads the row's
+driver; `.native(&VIORND)` is its attachment. The `Cfdriver` stub only gives UKC its name
+(scaffolding, `docs/SCAFFOLDING.md`). amd64's table is not touched before N10 (decision 44).
+
+**The test.** Host tests in the file's `<TESTS>` zone drive the driver through its
+attachment, as autoconf does, over a fake bus (`sys/kernel/dev/pv/viornd.rs`, `mod tests`):
+
+```rust
+let t = FakeTransport::make(qsize, 0);                // a virtio device in memory
+let parent = test_node(row, "virtio28");              // the transport's node
+let dev = Device::new(&id, 0, VIORND.make_softc(&id));
+let va = VirtioArgs { devid: PCI_PRODUCT_VIRTIO_ENTROPY, nintr: 1,
+                      transport: fake_transport, legacy: 0 };
+VIORND.attach(Some(&parent), &dev, &Aux::Typed(&va));
+```
+
+The tests then play the device: write the answer into the buffer, mark the slot used, run
+the interrupt, and check what reached rnd(4); the probe is checked against the entropy device
+and every other id; each attach failure against the C's message. A driver no QEMU device
+exercises is listed by `cargo xtask drivers --untested`: its host tests are all it has.
+
+## 4. The buses
+
+A bus is a marker type with its arguments (`impl Bus`, beside the arguments' struct, in the
+bus's own directory: U93). Its name is config(8)'s interface attribute, the word after `at`
+in `GENERIC`.
+
+### fdt (`kernel::dev::arm64::fdt::Fdt`, `FdtArgs`)
+
+- **Probe**: `OF_is_compatible(fa.node, b"arm,pl031")` and the C's other tests on the node.
+- **Registers**: `fa.reg()` is the node's `reg`; `fa.bus.map::<R>(reg.addr, reg.size,
+  DevCache::Device)` translates through the parent buses' `ranges` and maps the block as
+  `Mmio<R>`, an `R: RegBlock` marker the driver declares with its size and its registers as
+  `const RTCDR: Reg<Pl031, u32> = Reg::new(0x00)` (`sys/kernel/dev/fdt/plrtc.rs:77`,
+  `:176`). Every access is a method of `Mmio<R>` on a `Reg` of that layout: no address, no
+  `read_volatile`, no `unsafe`.
+- **Interrupts**: `arm_intr_establish_fdt(node, level, IntrHandler::Shared(f, arg), name)`
+  (`sys/kernel/dev/arm64/intr.rs:886`, and its `_idx`/`_cpu` forms) returns an `IntrHandle`;
+  `f(&AnyArc, &InIrq) -> i32` gets back the counted handle `arg` (the softc or the record
+  the handler needs), named by its type with `downcast_ref`.
+- **DMA memory**: `DmaBuf::alloc(km::bus_dma_memory(fa.dma_coherent), &req)`; maps through
+  the bus's tag. Correct for a node with no `iommus` (section 9).
+- **Clocks, resets, pins, regulators**: `kernel::dev::ofw::{ofw_clock, ofw_pinctrl, ...}`,
+  the C's `clock_enable`, `pinctrl_byname`, with the C's names.
+- **Children**: a bus driver offers its child nodes with `config_found_sm` and a fresh
+  `FdtArgs` per node, as simplebus(4) does (`sys/kernel/dev/arm64/simplebus.rs`).
+
+### virtio (`kernel::dev::pv::virtio::Virtio`, `VirtioArgs`)
+
+- **Probe**: `va.devid` against the device id.
+- **The transport**: `let t = (va.transport)(parent)` gives the `Box<dyn VirtioTransport>`
+  of the parent (pci or mmio, the driver does not know which); `t.claim(dev, IPL)` makes the
+  driver the device's one child (a second panics, as the C's), `t.negotiate_features(..)`.
+- **Registers**: none of the device's own; the device's configuration space is the
+  transport's `read_config_{1,2,4,8}`/`write_config_{1,2,4,8}`.
+- **Interrupts**: the transport's; the driver implements `VirtioChild` (`vq_intr`,
+  `config_change`) on its core and hands it with `ChildRef::of(&core, dev)` to
+  `virtio_attach_finish(&*t, va, child, &[queues])`.
+- **DMA memory**: `DmaBuf::alloc(t.dma(), &req)` for buffers, `Virtqueue::alloc(&*t, &f, index,
+  maxnsegs, name)` for the rings: the transport knows its bus's DMA.
+- **Failure**: `t.child_failed()` after the C's message (the transport prints "virtio
+  configuration failed").
+- **Tests**: `FakeTransport::make(qsize, features)`, `fake_transport`, `test_node`
+  (section 3).
+
+### pci (`kernel::dev::pci::pcivar::Pci`, `PciArgs`; a bus driver: `Pcibus`, `PciBusArgs`)
+
+- **Probe**: `PCI_VENDOR(pa.id)`, `PCI_PRODUCT(pa.id)`, `pa.class`, or `pci_matchbyid`.
+- **Configuration space**: `pa.pc.conf_read(pa.tag, reg)` and `conf_write`.
+- **Registers (a BAR)**: `pci_mapreg_info(pa.pc, pa.tag, reg, type)` gives the bus address
+  and size, `pa.pc.translate(space, addr, size)` the CPU's physical address,
+  `km::map_device::<R>(pa, size, DevCache::Device)` the `Mmio<R>`. `pci_mapreg_map`, which
+  does the three in one call, is not written yet (`sys/kernel/dev/pci/pci_map.rs`,
+  Deviations; its first native user is virtio_pci, N7.3d).
+- **Interrupts**: `pa.pc.intr_map(pa)` (or `intr_map_msi`, `intr_map_msix`), then
+  `pa.pc.intr_establish(ih, level, cpu, IntrHandler::Shared(f, arg), name)`, which returns the
+  `PciEstablished` the detach hands to `intr_disestablish`; `intr_string(ih)` is the attach
+  line's text.
+- **DMA**: `pa.dmat` is the bus's tag for maps (`map_create`); the memory is
+  `km::bus_dma_memory(coherent)`. Correct without an IOMMU (section 9).
+- **Bridges**: a driver that is itself a bus (ppb(4)) offers a `PciBusArgs` with
+  `config_found_sm`, and clones the extents it lends (counted `ExtentHandle`s).
+
+A bus that is not in the table (usb, i2c, scsibus, mii, acpi, sdmmc, ...) has no marker yet:
+its drivers wait for the bus (section 9).
+
+## 5. Detach and activate: counted handles in tasks and timeouts
+
+ppb(4) is the example (`sys/kernel/dev/pci/ppb.rs`).
+
+- A task or a timeout that reaches the softc is armed with `Task::set_shared(f, arg)` or
+  `Timeout::set_shared(f, arg, kclock, flags)` on a counted handle (`dev.softc().clone()`, an
+  `AnyArc`): the softc lives while the task can run, with no raw `void *`.
+- An interrupt handler holds a counted handle too. If the controller keeps a handler's
+  argument after `disestablish` (agintc and ampintc do), give the handler a small record of
+  its own, not the softc, or every detached device's softc stays (ppb's `PpbSlot`).
+- `detach` undoes the attach in the C's order, and stops each piece of work after what feeds
+  it: disestablish the interrupt, `task_del` and `taskq_barrier`, `del_barrier` for the
+  timeout, then `clear()` each task and timeout, which drops its handle and breaks the
+  softc -> task -> softc cycle (`sys/kernel/dev/pci/ppb.rs:675`). Then
+  `config_detach_children`.
+- `activate` returns `Some(result)` for the acts the C handles and `None` for "no
+  `ca_activate`" (`DVACT_SUSPEND`, `DVACT_RESUME`, `DVACT_DEACTIVATE`, ...).
+
+## 6. What a driver never opens
+
+A driver names, of `hal`, only the safe surfaces `cargo xtask drivers --check` allows:
+`hal::dev::mmio` (registers), `hal::dev::dma` (DMA buffers and segments), `hal::sync`
+(locks, `OnceStatic`), `hal::mem` (`MBox`, `MArc`, `AnyArc`, `malloc` types), `hal::ds`
+(lists, trees, `pin`), `hal::cpu::intr` (IPLs, `InIrq`), `hal::cpu::start::barrier` and
+`hal::random`. Never:
+
+- `hal`'s internals (`hal::arch`, `hal::vm`, a pmap, a register block's raw address);
+- `bsd` (the legacy tree) or a bridge of `bridges.toml`;
+- `unsafe` or a `// SAFETY:` (the kernel crate forbids it at its root: it does not compile).
+
+When the driver needs one of these (a register access `Mmio` cannot express, memory with
+an attribute no `DmaMemory` gives, a bus still in `bsd`), stop and ask: the missing piece is
+a `hal` primitive with its first user and its `docs/IDIOMS.md` row, or the move of the bus,
+and either is a slice of its own, planned and reviewed. Never work around it with a cast, a
+second mapping or a copy of `bsd`'s code.
+
+## 7. Lineage
+
+- A driver LZ ported is a `[[module]]` of `lineage.toml`: `rust` the new file, `lz` the LZ
+  file, `status = "redesigned"`, `crate = "kernel"`, the `[[module.fn]]` rows of every item
+  renamed, split, merged, moved or dropped; the file carries the LZ file's licence block
+  whole after the author's, its `//! Upstream:` line, one `//! LZ: <path>@<12-hex>` line,
+  `## Redesign` and `## Deviations` (`.claude/rules/lineage.md`). bsd's copy is deleted in
+  the same series.
+- A driver LZ never ported, written from the C, is an `[[extra]]` with `upstream`, the C
+  files (paths under `reference/openbsd-src`): the author's block, then the C's licence
+  blocks whole, one `//! Upstream: <path> @ <12-hex>` line per file, no `//! LZ:` line, and
+  `## Deviations` for what differs from the C. LandingZone is told by a note in its
+  checkout (decision 51), never by a commit.
+- `cargo xtask lz check` validates both.
+
+## 8. The checklist
+
+`cargo xtask drivers` lists the drivers per architecture, bus and row (`native`: the row
+names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that name).
+`--check` fails on:
+
+1. an `impl Driver` with no `static X: Typed<D>` or with no row of its name in any table; a
+   native row whose attachment is not a `Typed<D>` of a driver of the row's name (nor one of
+   the hand-written `DriverOps` left from before N7.6), or that cannot be found;
+2. more hand-written `impl DriverOps` than the ratchet allows (18 at N7.6, falling to 0 at
+   N7.14): a new driver is a `Driver`;
+3. a driver file outside the directory of its source's name (section 2);
+4. a driver file that names `bsd`, or of `hal` anything outside section 6's list.
+
+`--untested` prints the table's drivers that no smoke recipe's `--expect` names as a unit:
+the list N7's close carries (decision 45 (4)).
+
+Before the commit, beside the checklist: the attach line and the unit numbers are the C's on
+the same QEMU machine (`cargo xtask diff-openbsd probe` shows OpenBSD's dmesg), the
+`<TESTS>` zone drives the probe, the attach and each failure path, and `just build` and
+`just cargo check -p kernel --tests` pass.
+
+## 9. Where the guide stops today
+
+The test of section 1, walked on N7.6's tree. It holds for a driver on fdt, virtio or pci
+with no device node of its own and no IOMMU. It fails, and the driver waits, for:
+
+| Case | What must be opened | Paid by |
+|---|---|---|
+| A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | `bsd`'s `conf.rs` switch tables | N8 (`Devsw`, the roles `CharDevice`, `BlockDevice`) |
+| DMA behind an IOMMU (an fdt node with `iommus`, pci behind smmu(4)) | `bsd`'s smmu and `iommu_device_map`; `km::bus_dma_memory` maps no IOMMU | N7.11 (`Iommu`, with smmu) |
+| A bus not yet in the kernel (usb, i2c, scsibus, mii, acpi, sdmmc, ...) | that bus's `bsd` module | the bus's N7 slice |
+| A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
+
+`pci_mapreg_map` missing is not a failure: the three calls of section 4 do the same with no
+`hal` or `bsd` change.

@@ -846,9 +846,11 @@ impl KernelMapper {
 
     /// The next `len` bytes of the device window (arm64's `vmmap`, LZ's deviation of
     /// `bus_space_map`: kernel virtual space below `virtual_avail`, outside every allocation of
-    /// `kernel_map`, never given back), the holder's from here on; `None` when they do not fit
-    /// (the caller takes `km_alloc(kv_any, kp_none)` space instead, as the C does for every
-    /// mapping) or before `pmap_bootstrap` set the window up.
+    /// `kernel_map`, never given back), the holder's from here on; past the window, until uvm
+    /// takes the kernel's virtual range, `len` bytes stolen from `virtual_avail` (the C's
+    /// `pmap_bootstrap_bs_map`, the early console's). `None` when they do not fit (the caller
+    /// takes `km_alloc(kv_any, kp_none)` space instead, as the C does for every mapping) or
+    /// before `pmap_bootstrap` set the window up.
     #[cfg(target_arch = "aarch64")]
     pub fn device_va(&self, len: usize) -> Option<Vaddr> {
         // Whole pages, one at least: two empty requests would share an address, and a ragged
@@ -859,8 +861,8 @@ impl KernelMapper {
         Backend::device_va(len)
     }
 
-    /// Whether `va` lies in the device window ([`KernelMapper::device_va`]'s space, which is
-    /// never given back to an allocator).
+    /// Whether `va` lies in the device window or what was stolen after it
+    /// ([`KernelMapper::device_va`]'s space, which is never given back to an allocator).
     #[cfg(target_arch = "aarch64")]
     pub fn in_device_window(&self, va: Vaddr) -> bool {
         Backend::in_device_window(va)

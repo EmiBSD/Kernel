@@ -53,34 +53,37 @@
 //!
 //! Upstream: sys/dev/pci/pcivar.h @ 3ce1f3f79392
 //!
-//! The functions it declares live where the C defines them: `pci.rs` (`pci_probe_device`,
-//! `pci_get_capability`, `pci_find_device`, ...), `pci_map.rs` (`pci_mapreg_*`),
-//! `pci_subr.rs` (`pci_devinfo`, `pci_findvendor`, `pci_findproduct`) and `pci_quirks.rs`
-//! (`pci_lookup_quirkdata`).
+//! Since N7.5d the bus is the kernel's (`kernel::dev::pci`): what is left here is the legacy
+//! `struct pci_attach_args` the drivers not moved yet are attached with (filled by the edge,
+//! `dev/pci/pci_native.rs`, from the kernel's `PciArgs`) and amd64's `struct
+//! pcibus_attach_args`. The functions it declares are the edge's (`pci_native.rs`, as
+//! `dev::pci::pci` and `dev::pci::pci_map`) and the kernel's.
 //!
 //! ## Deviations
-//! - The extent members (`pba_ioex`, `pba_memex`, `pba_pmemex`, `pba_busex`, the `pa_*ex`
-//!   and `sc_*ex` ones) are `Option<&'static Extent>` (M16b): the host bridges that make
-//!   extents (arm64's `pciecam` and `acpipci`) hand them down; amd64's are `None` until
-//!   its `pci_init_extents` is ported, and every C test of them then takes the NULL branch.
-//! - `pba_bridgetag`/`pa_bridgetag` are `Option<&'static Pcitag>` and the bridge's
-//!   interrupt handles (`pba_bridgeih`, an array of four) an `Option` of a slice of
-//!   `Option`s: `None` is a pin `pci_intr_map` could not map, which the C marks inside the
-//!   handle (`line = -1` on amd64, `ih_type = PCI_NONE` on arm64).
+//! - The extent members of `struct pcibus_attach_args` are `Option<&'static Extent>`
+//!   (M16b; amd64's are `None` until its `pci_init_extents` is ported, and every C test of
+//!   them then takes the NULL branch); those of `struct pci_attach_args` (`pa_ioex`, ...) the
+//!   kernel's counted handles, lent `&'static` by the edge (N7.5d).
+//! - `pba_bridgetag` is an `Option<&'static Pcitag>` and the bridge's interrupt handles
+//!   (`pba_bridgeih`, an array of four) an `Option` of a slice of `Option`s: `None` is a pin
+//!   `pci_intr_map` could not map, which the C marks inside the handle (`line = -1` on
+//!   amd64, `ih_type = PCI_NONE` on arm64). A function's `pa_bridgetag` and `pa_bridgeih`
+//!   are one `pa_bridge`, the kernel's `PciBridge` by value (N7.5d); `pa_dmaref` lends the
+//!   DMA tag again as the kernel's `DmaRef`, for the kernel's interrupt code.
+//! - `struct pci_matchid` is the kernel's.
 //! - The locator macros (`cf->pcibuscf_bus`, `cf->pcicf_dev`, `cf->pcicf_function`) are
 //!   functions of the `cfdata`; a missing locator reads as its wildcard.
-//! - [`PciSoftc`] holds its members in `Cell`s (all-zero valid, `config_make_softc`
-//!   allocates it zeroed); the tags are `Option`s until `pciattach` sets them.
+//! - `struct pci_softc` is the kernel's (`kernel::dev::pci::pci::PciSoftc`, N7.5d).
 
-use core::cell::Cell;
+use kernel::base::extent::ExtentHandle;
+pub use kernel::dev::pci::pcivar::PciMatchid;
+use kernel::dev::pci::pcivar::{DmaRef, PciBridge};
 
-use crate::dev::pci::pci::PciDevList;
-use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin, PciProductId, PciVendorId};
+use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin};
 use crate::machine::bus::{BusDmaTag, BusSpaceTag};
 use crate::machine::pci_machdep::{PciChipsetTag, PciIntrHandle, Pcitag};
-use crate::sys::device::{Cfdata, Device, Softc};
+use crate::sys::device::Cfdata;
 use crate::sys::extent::Extent;
-use crate::sys::queue::ListHead;
 
 /// `pcireg_t`: configuration space register XXX.
 pub type Pcireg = u32;
@@ -93,15 +96,6 @@ pub const PCI_PWR_D1: i32 = 1;
 pub const PCI_PWR_D2: i32 = 2;
 /// `PCI_PWR_D3`.
 pub const PCI_PWR_D3: i32 = 3;
-
-/// `struct pci_matchid`: a vendor and product a driver matches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PciMatchid {
-    /// `pm_vid`.
-    pub pm_vid: PciVendorId,
-    /// `pm_pid`.
-    pub pm_pid: PciProductId,
-}
 
 /// `struct pcibus_attach_args`: PCI bus attach arguments. `#[repr(C)]` with the bus name
 /// first, which the parent's print function reads.
@@ -152,18 +146,21 @@ pub struct PciAttachArgs {
     pub pa_memt: BusSpaceTag,
     /// `pa_dmat`: DMA tag.
     pub pa_dmat: BusDmaTag,
+    /// `pa_dmat` as the kernel's DMA tag (the edge's wrapper over it), which the kernel's
+    /// interrupt code maps an MSI doorbell with.
+    pub pa_dmaref: Option<DmaRef>,
     /// `pa_pc`.
     pub pa_pc: PciChipsetTag,
     /// `pa_flags`: flags; see below.
     pub pa_flags: i32,
     /// `pa_ioex`: the bus's I/O space extent, if any.
-    pub pa_ioex: Option<&'static Extent>,
+    pub pa_ioex: Option<&'static ExtentHandle>,
     /// `pa_memex`.
-    pub pa_memex: Option<&'static Extent>,
+    pub pa_memex: Option<&'static ExtentHandle>,
     /// `pa_pmemex`.
-    pub pa_pmemex: Option<&'static Extent>,
+    pub pa_pmemex: Option<&'static ExtentHandle>,
     /// `pa_busex`.
-    pub pa_busex: Option<&'static Extent>,
+    pub pa_busex: Option<&'static ExtentHandle>,
     /// `pa_domain`.
     pub pa_domain: u32,
     /// `pa_bus`.
@@ -178,10 +175,8 @@ pub struct PciAttachArgs {
     pub pa_id: Pcireg,
     /// `pa_class`.
     pub pa_class: Pcireg,
-    /// `pa_bridgetag`.
-    pub pa_bridgetag: Option<&'static Pcitag>,
-    /// `pa_bridgeih`.
-    pub pa_bridgeih: Option<&'static [Option<PciIntrHandle>]>,
+    /// `pa_bridgetag` and `pa_bridgeih`: the parent bridge's tag and its mapped INTx pins.
+    pub pa_bridge: Option<PciBridge>,
     /// `pa_intrswiz`: how to swizzle pins if ppb.
     pub pa_intrswiz: u32,
     /// `pa_intrtag`: intr. appears to come from here.
@@ -226,62 +221,6 @@ pub struct PciQuirkdata {
 pub const PCI_QUIRK_MULTIFUNCTION: i32 = 1;
 /// `PCI_QUIRK_MONOFUNCTION`: probe function 0 only.
 pub const PCI_QUIRK_MONOFUNCTION: i32 = 2;
-
-/// `struct pci_softc`: a PCI bus.
-#[repr(C)]
-pub struct PciSoftc {
-    /// `sc_dev`.
-    pub sc_dev: Device,
-    /// `sc_iot`.
-    pub sc_iot: Cell<Option<BusSpaceTag>>,
-    /// `sc_memt`.
-    pub sc_memt: Cell<Option<BusSpaceTag>>,
-    /// `sc_dmat`.
-    pub sc_dmat: Cell<Option<BusDmaTag>>,
-    /// `sc_pc`.
-    pub sc_pc: Cell<Option<PciChipsetTag>>,
-    /// `sc_flags`.
-    pub sc_flags: Cell<i32>,
-    /// `sc_ioex`.
-    pub sc_ioex: Cell<Option<&'static Extent>>,
-    /// `sc_memex`.
-    pub sc_memex: Cell<Option<&'static Extent>>,
-    /// `sc_pmemex`.
-    pub sc_pmemex: Cell<Option<&'static Extent>>,
-    /// `sc_busex`.
-    pub sc_busex: Cell<Option<&'static Extent>>,
-    /// `sc_devs`: the functions found on the bus (`LIST_HEAD(, pci_dev)`).
-    pub sc_devs: ListHead<PciDevList>,
-    /// `sc_domain`.
-    pub sc_domain: Cell<i32>,
-    /// `sc_bus`.
-    pub sc_bus: Cell<i32>,
-    /// `sc_maxndevs`.
-    pub sc_maxndevs: Cell<i32>,
-    /// `sc_bridgetag`.
-    pub sc_bridgetag: Cell<Option<&'static Pcitag>>,
-    /// `sc_bridgeih`.
-    pub sc_bridgeih: Cell<Option<&'static [Option<PciIntrHandle>]>>,
-    /// `sc_intrswiz`.
-    pub sc_intrswiz: Cell<u32>,
-    /// `sc_intrtag`.
-    pub sc_intrtag: Cell<Pcitag>,
-}
-
-impl PciSoftc {
-    /// `sc->sc_pc`, set by `pciattach` before any device is probed.
-    pub fn pc(&self) -> PciChipsetTag {
-        match self.sc_pc.get() {
-            Some(pc) => pc,
-            None => crate::kern::subr_prf::panic(format_args!("pci: no chipset tag")),
-        }
-    }
-}
-
-// SAFETY: `#[repr(C)]` with the device first; every other member is a `Cell` of an integer,
-// an `Option` of a tag or reference, or a pcitag (an integer or a struct of integers), and
-// the list head is a null pointer when zero: all valid as zero bits.
-unsafe impl Softc for PciSoftc {}
 
 /// `pcibuscf_bus`: the `bus` locator of a device attaching to `pcibus` (`cf_loc[0]`).
 pub fn pcibuscf_bus(cf: &Cfdata) -> i32 {

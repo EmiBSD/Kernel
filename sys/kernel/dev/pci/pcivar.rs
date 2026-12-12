@@ -111,8 +111,8 @@
 //!   `struct machine_pci_chipset` is [`PciChipset`] and `pci_chipset_tag_t` [`PciChipsetRef`];
 //!   `pcitag_t` (a bare `u64`) is the newtype [`Pcitag`], `PCITAG_NODE` its [`Pcitag::node`];
 //!   the interrupt types `PCI_NONE`, `PCI_INTX`, `PCI_MSI` and `PCI_MSIX` are
-//!   [`PciIntrKind`]. `PCITAG_OFFSET` and the declarations of `arch/arm64/dev/pci_machdep.c`
-//!   come with their users (pciecam, N7.5b).
+//!   [`PciIntrKind`], `PCITAG_OFFSET` [`Pcitag::offset`] (N7.5d, with bsd's copy gone). The
+//!   declarations of `arch/arm64/dev/pci_machdep.c` come with their users (pciecam, N7.5b).
 //! - `pci_intr_handle_t` is [`PciIntr`], by value, and carries the function's DMA tag
 //!   (`ih_dmat`), which a host bridge's MSI establish needs for the doorbell. The cookie
 //!   `pci_intr_establish` returns (`void *`) is [`PciEstablished`]: not `Clone`, consumed by
@@ -146,7 +146,7 @@ use crate::base::prf::Str;
 #[cfg(target_arch = "aarch64")]
 use crate::dev::arm64::intr::IntrHandle;
 use crate::dev::bus_dma::{DmaMap, DmaTag};
-use crate::dev::device::{Aux, ConfigRow, DevRef};
+use crate::dev::device::{Aux, Bus, ConfigRow, DevRef};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin, PciProductId, PciVendorId};
 
@@ -183,6 +183,11 @@ impl Pcitag {
     /// arm64's `PCITAG_NODE(tag)`: the device tree node the tag carries.
     pub fn node(self) -> i32 {
         (self.0 >> 32) as i32
+    }
+
+    /// arm64's `PCITAG_OFFSET(tag)`: the bus, device and function bits, without the node.
+    pub fn offset(self) -> u64 {
+        self.0 & 0xffff_ffff
     }
 }
 
@@ -399,6 +404,15 @@ impl PciBusArgs {
     }
 }
 
+/// config(8)'s `pcibus` attribute: the bus a host or a PCI-PCI bridge offers pci(4) on, for
+/// a [`Driver`](crate::dev::device::Driver)'s `type Bus`.
+pub struct Pcibus;
+
+impl Bus for Pcibus {
+    type Args = PciBusArgs;
+    const MISS: &'static str = "not a pci bus's arguments";
+}
+
 /// `struct pci_attach_args`: what pci(4) hands each function's drivers.
 pub struct PciArgs {
     /// `pa_dmat`: the function's DMA tag.
@@ -526,6 +540,15 @@ impl PciArgs {
     pub fn legacy(&self) -> &OnceStatic<AnyArc> {
         &self.legacy
     }
+}
+
+/// config(8)'s `pci` attribute: the bus pci(4) offers each function on, for a
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus`.
+pub struct Pci;
+
+impl Bus for Pci {
+    type Args = PciArgs;
+    const MISS: &'static str = "not a pci function's arguments";
 }
 
 /// `PCI_FLAGS_IO_ENABLED`: I/O space is enabled.
@@ -901,6 +924,7 @@ mod tests {
             assert_eq!(tag.node(), 0);
         }
         assert_eq!(Pcitag(0x0000_1234_0001_0000).node(), 0x1234);
+        assert_eq!(Pcitag(0x0000_1234_0001_0000).offset(), 0x0001_0000);
     }
 
     // `pci_intr_string`'s buffer: the text as printed, cut at 63 bytes as `snprintf`.

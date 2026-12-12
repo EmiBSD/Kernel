@@ -93,9 +93,11 @@ pub mod if_vmxreg;
 pub mod mpi_pci;
 pub mod nvme_pci;
 pub mod ohci_pci;
-#[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/pci/pci.c
-pub mod pci;
-pub mod pci_map;
+// pci(4) and its BAR decoding are the kernel's (N7.5a, the image's since N7.5d); the legacy
+// drivers reach them through the edge under LZ's module names.
+pub use pci_native as pci;
+pub use pci_native as pci_map;
+pub mod pci_native;
 pub use kernel::dev::pci::pci_quirks; // moved into the kernel (N7.5a)
 pub use kernel::dev::pci::pci_subr; // moved into the kernel (N7.5a)
 pub use kernel::dev::pci::pcidevs; // moved into the kernel (N7.5a)
@@ -149,7 +151,6 @@ pub mod pcivar;
 pub mod piixpm;
 #[forbid(unsafe_code)]
 pub mod piixreg;
-pub mod ppb;
 pub use kernel::dev::pci::ppbreg; // moved into the kernel (N7.5a)
 #[cfg(machine_x86)]
 pub mod puc;

@@ -21,7 +21,8 @@
 //!
 //! `ampintc` is the GICv2 interrupt controller (M4), `agtimer` the ARM generic timer (M5);
 //! M12 adds `simplebus` (the device tree's `simple-bus`, also the GIC's children) and
-//! `pci_machdep` (`arch/arm64/dev/pci_machdep.c`). The root bus, `mainbus`, is the kernel's
+//! `pci_machdep` (`arch/arm64/dev/pci_machdep.c`, the kernel's `dev::arm64::pci_machdep`
+//! since N7.5d). The root bus, `mainbus`, is the kernel's
 //! since N7.2b1b (`kernel::dev::arm64::mainbus`), and so is `simplebus`
 //! (`kernel::dev::arm64::simplebus`; `bsd`'s copy went with the last legacy GIC, N7.2a3).
 //! `ampintc` and its GICv2m frames are the kernel's since N7.2a2 (`kernel::dev::arm64::ampintc`),
@@ -34,7 +35,6 @@
 
 pub mod acpiiort;
 pub mod acpipci;
-pub mod pci_machdep;
 pub mod smmu;
 pub mod smmu_acpi;
 pub mod smmu_fdt;
