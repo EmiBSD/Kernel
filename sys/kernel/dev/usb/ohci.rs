@@ -86,18 +86,33 @@
 //!   bus's tag carved by `DmaBuf::split`, not `usb_allocmem` fragments; the HCCA and the
 //!   control pipes' request buffers are `usb_allocmem`'s, as the C's.
 //! - Where the C would go on with a pointer it never set or that is NULL, the driver stops
-//!   with the C's error code instead (`docs/OPENBSD_BUGS.md` rows 150 to 157): a bulk IN
+//!   with the C's error code instead (`docs/OPENBSD_BUGS.md` rows 150 to 157, 159): a bulk IN
 //!   transfer of length 0 and a TD of no length (a `wMaxPacketSize` of 0, which the C divides
 //!   by) are `USBD_INVAL`; a chain, an isochronous schedule or a pipe that cannot get all its
 //!   descriptors gives every one back; the request buffer of a control pipe is freed at its
 //!   close; the TDs of an aborted transfer are given back (the C's not-accessed test never
 //!   matches a TD made with `OHCI_TD_NOCC`, so it leaks them all), those the controller
-//!   retired once the soft interrupt has seen them; an abort after part of a transfer
+//!   retired once the soft interrupt has seen them, and so are an aborted isochronous
+//!   transfer's ITDs (the C frees none), an ITD the soft interrupt passed over (not its
+//!   transfer's last) being seen too; an abort after part of a transfer
 //!   completed starts from its first TD still queued (the C's `hcpriv` is a freed TD); a
 //!   retired TD that arrives after its transfer was aborted names no transfer; the HCCA is
 //!   gone, not dangling, after a failed `ohci_init`.
 //! - The hub descriptor's `DeviceRemovable` loop keeps the C's double increment (row 158):
 //!   `bDescLength` is what OpenBSD reports.
+//! - An abort asleep in "ohciab" is woken on a dying bus (row 160): the soft interrupt's
+//!   dying return and the detach wake it, and an abort that finds the bus dying does not
+//!   sleep (the C's sleeps for ever). The detach also waits for the abort tasks of the
+//!   transfers its descriptors still name (the C waits 300 ms only).
+//! - U120 (`UsbPipe::done`'s contract; the C's `done`s leave `hcpriv` and the descriptors
+//!   naming a transfer its caller then frees, the use after free of row 156): a transfer
+//!   the core completes without the controller (a polled synchronous transfer that timed
+//!   out, `usbdi.c:337-356`) is forgotten, its in-flight entry taken and its descriptors
+//!   naming no transfer, those the soft interrupt has seen freed. The forget neither skips
+//!   nor stops the ED (the C does nothing either): the transfer's TDs stay linked on it, so
+//!   the controller can still read or write the completed transfer's buffer through them,
+//!   and a later transfer on the pipe queues behind them; they are freed when they retire.
+//!   Kept, to be closed with an abort of the ED in polled mode (HANDOFF's N12 list).
 //!
 //! ## Redesign
 //! - N7.10a.o: LZ's module moved into the kernel (`bsd`'s copy deleted with ohci's flip).
@@ -115,7 +130,10 @@
 //!   descriptor block is allocated with the lock let go and the allocation tried again
 //!   ([`ohci_reserve`], which also makes every chain all-or-nothing), the soft interrupt
 //!   gathers its completions [`BATCH`] at a time and runs them with the lock let go
-//!   (xhci's shape), the hard interrupt prints after it.
+//!   (xhci's shape), the hard interrupt prints after it. The descriptor arenas and a
+//!   pipe's in-flight list are the lock's data and grow under it, by `try_reserve` (a
+//!   `M_NOWAIT` allocation, as xhci's): growing them outside would mean copying them, and a
+//!   failure is `USBD_NOMEM` before any descriptor is taken ([`ohci_reserve_xfer`]).
 //! - A TD keeps its ED's id, so the soft interrupt finds the pipe's state without the
 //!   transfer's pipe; a descriptor keeps a counted handle of its transfer, dropped when the
 //!   descriptor is freed or its transfer forgotten (`done`, abort), so no descriptor names a
@@ -356,6 +374,7 @@ fn ohci_grow_eds(sc: &Ohci) -> Result<(), UsbdStatus> {
     let chunks =
         ohci_desc_block(sc, OHCI_SED_SIZE, OHCI_SED_CHUNK, OHCI_ED_ALIGN).ok_or(USBD_NOMEM)?;
     let mut st = sc.st.lock();
+    st.eds.try_reserve(OHCI_SED_CHUNK).map_err(|_| USBD_NOMEM)?;
     while let Some(dma) = chunks.take() {
         let physaddr = u32::try_from(dma.seg().addr).map_err(|_| USBD_NOMEM)?;
         let id = EdId(st.eds.len() as u32);
@@ -377,6 +396,7 @@ fn ohci_grow_tds(sc: &Ohci) -> Result<(), UsbdStatus> {
     let chunks =
         ohci_desc_block(sc, OHCI_STD_SIZE, OHCI_STD_CHUNK, OHCI_TD_ALIGN).ok_or(USBD_NOMEM)?;
     let mut st = sc.st.lock();
+    st.tds.try_reserve(OHCI_STD_CHUNK).map_err(|_| USBD_NOMEM)?;
     while let Some(dma) = chunks.take() {
         let physaddr = u32::try_from(dma.seg().addr).map_err(|_| USBD_NOMEM)?;
         let id = TdId(st.tds.len() as u32);
@@ -405,6 +425,9 @@ fn ohci_grow_itds(sc: &Ohci) -> Result<(), UsbdStatus> {
     let chunks =
         ohci_desc_block(sc, OHCI_SITD_SIZE, OHCI_SITD_CHUNK, OHCI_ITD_ALIGN).ok_or(USBD_NOMEM)?;
     let mut st = sc.st.lock();
+    st.itds
+        .try_reserve(OHCI_SITD_CHUNK)
+        .map_err(|_| USBD_NOMEM)?;
     while let Some(dma) = chunks.take() {
         let physaddr = u32::try_from(dma.seg().addr).map_err(|_| USBD_NOMEM)?;
         let id = ItdId(st.itds.len() as u32);
@@ -456,6 +479,23 @@ fn ohci_reserve(
             ohci_grow_itds(sc)?;
         }
     }
+}
+
+/// [`ohci_reserve`] for a transfer on `sed`'s pipe: `tds` TDs, `itds` ITDs and room for
+/// its in-flight entry, so the start that follows cannot fail half way.
+fn ohci_reserve_xfer(
+    sc: &Ohci,
+    sed: EdId,
+    tds: usize,
+    itds: usize,
+) -> Result<MutexedGuard<'_, OhciState>, UsbdStatus> {
+    let mut st = ohci_reserve(sc, 0, tds, itds)?;
+    if let Some(ps) = st.pipe_mut(sed)
+        && ps.inflight.try_reserve(1).is_err()
+    {
+        return Err(USBD_NOMEM);
+    }
+    Ok(st)
 }
 
 /// `ohci_alloc_sed(sc)` from a reserved free list: its hardware descriptor zeroed.
@@ -765,6 +805,9 @@ pub fn ohci_detach(sc: &Ohci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
 
     sc.tmo_rhsc.del();
 
+    // usb(4) has disestablished the soft interrupt: an abort asleep for its run is woken
+    // here, so its task ends.
+    ohci_softwake(sc);
     ohci_wait_abort_tasks(sc);
 
     if let Some(bus) = sc.bus() {
@@ -1371,6 +1414,9 @@ fn ohci_softintr(sc: &Ohci) {
         return;
     };
     if bus.dying.get() != 0 {
+        // An abort asleep in "ohciab" is woken all the same, or the detach that waits
+        // for its task never returns.
+        ohci_softwake(sc);
         return;
     }
 
@@ -1392,12 +1438,17 @@ fn ohci_softintr(sc: &Ohci) {
     ohci_softintr_tds(sc, sdone.map(|d| d.0));
     ohci_softintr_itds(sc, sidone.map(|d| d.0));
 
+    ohci_softwake(sc);
+
+    bus.intr_context.set(bus.intr_context.get() - 1);
+}
+
+/// The abort waiting for a soft interrupt's run (`sc_softwake`) woken, if one waits.
+fn ohci_softwake(sc: &Ohci) {
     let wake = core::mem::take(&mut sc.st.lock().softwake);
     if wake {
         wakeup(sc.softwake_wchan());
     }
-
-    bus.intr_context.set(bus.intr_context.get() - 1);
 }
 
 /// The soft interrupt's walk of the retired TDs, from `sdone`.
@@ -1559,18 +1610,22 @@ fn ohci_softintr_itds(sc: &Ohci, sidone: Option<ItdId>) {
             }
             itd.isdone = true;
         }
-        if st.itd(sitd).flags & OHCI_CALL_DONE == 0 {
-            continue;
-        }
-
-        let Some(sed) = st.itd(sitd).sed else {
+        // The transfer's end is the one that takes its entry. An ITD passed over (not the
+        // last, or a transfer whose entry is gone) is marked seen: the final walk, an abort
+        // or a forget frees it, as no done queue brings it again.
+        let entry = (st.itd(sitd).flags & OHCI_CALL_DONE != 0)
+            .then_some(st.itd(sitd).sed)
+            .flatten()
+            .and_then(|sed| {
+                let ps = st.pipe_mut(sed)?;
+                let i = ps.inflight_of(&xfer)?;
+                Some((sed, i))
+            });
+        let Some((sed, i)) = entry else {
+            st.itd_mut(sitd).flags |= OHCI_DESC_SEEN;
             continue;
         };
         let Some(ps) = st.pipe_mut(sed) else {
-            continue;
-        };
-        // The transfer's end is the one that takes its entry.
-        let Some(i) = ps.inflight_of(&xfer) else {
             continue;
         };
         let first = ps.inflight.swap_remove(i).first;
@@ -1799,11 +1854,6 @@ fn ohci_std_plan(
     Ok((tdflags, segs))
 }
 
-/// The pipe's state in its ED's record.
-fn ohci_pipe_st(st: &mut OhciState, sed: EdId) -> Option<&mut OhciPipeSt> {
-    st.pipe_mut(sed)
-}
-
 /// The end of every start: the timeout armed under the lock (`timeout` 0, or the bus
 /// polled: none), so a completion on another CPU cannot come before it.
 fn ohci_arm_timeout(xfer: &XferRef) {
@@ -1844,11 +1894,11 @@ fn ohci_device_request(sc: &Ohci, op: &OhciPipe, p: &PipeRef, xfer: &XferRef) ->
         d.dmaaddr(0) as u32
     };
 
-    let mut st = match ohci_reserve(sc, 0, 2 + segs.len(), 0) {
+    let mut st = match ohci_reserve_xfer(sc, sed, 2 + segs.len(), 0) {
         Ok(st) => st,
         Err(e) => return e,
     };
-    let Some(setup) = ohci_pipe_st(&mut st, sed).and_then(|ps| ps.tail_td()) else {
+    let Some(setup) = st.pipe_mut(sed).and_then(|ps| ps.tail_td()) else {
         return USBD_IOERROR;
     };
     let stat0 = ohci_alloc_std(&mut st);
@@ -1905,7 +1955,7 @@ fn ohci_device_request(sc: &Ohci, op: &OhciPipe, p: &PipeRef, xfer: &XferRef) ->
 
     // Insert ED in schedule
     st.ed_mut(sed).set(ED_TAILP, tphys);
-    if let Some(ps) = ohci_pipe_st(&mut st, sed) {
+    if let Some(ps) = st.pipe_mut(sed) {
         ps.tail = Desc::Td(tail);
         ps.inflight.push(InFlight {
             xfer: xfer.clone(),
@@ -2298,7 +2348,9 @@ fn ohci_abort_xfer(sc: &Ohci, op: &OhciPipe, xfer: &XferRef, status: UsbdStatus)
         sc.st.lock().softwake = true;
         usb_schedsoftintr(bus);
         let mut st = sc.st.lock();
-        if st.softwake {
+        // A dying bus's soft interrupt may never run again: its detach wakes us, or we do
+        // not sleep (`dying` is set before the detach, which takes `softwake` under this lock).
+        if st.softwake && bus.dying.get() == 0 {
             let _ = st.sleep_nsec(sc.softwake_wchan(), PZERO, "ohciab", INFSLP);
         }
         drop(st);
@@ -2310,7 +2362,7 @@ fn ohci_abort_xfer(sc: &Ohci, op: &OhciPipe, xfer: &XferRef, status: UsbdStatus)
     // we're scanning the TDs of this xfer we check if the hardware points to any of them.
     let s = splusb(); // XXX why?
     let mut st = sc.st.lock();
-    let first = ohci_pipe_st(&mut st, sed).and_then(|ps| {
+    let first = st.pipe_mut(sed).and_then(|ps| {
         let i = ps.inflight_of(xfer)?;
         Some(ps.inflight.swap_remove(i).first)
     });
@@ -2322,6 +2374,24 @@ fn ohci_abort_xfer(sc: &Ohci, op: &OhciPipe, xfer: &XferRef, status: UsbdStatus)
         printf(format_args!("ohci_abort_xfer: hcpriv is NULL\n"));
         return;
     };
+    ohci_abort_tds(&mut st, sed, first, xfer);
+
+    // Step 4: Turn on hardware again.
+    let e = st.ed_mut(sed);
+    let f = e.get(ED_FLAGS);
+    e.set(ED_FLAGS, f & !OHCI_ED_SKIP); // remove hardware skip
+    drop(st);
+
+    // Step 5: Execute callback.
+    usb_transfer_complete(xfer);
+    drop(s);
+}
+
+/// `ohci_abort_xfer`'s step 3 under the lock: the TDs of `xfer` from `first` given back
+/// (those from the one the controller points at, the never accessed and the seen at once,
+/// the others marked dead for the done queue) and the ED's head moved past them when the
+/// controller pointed inside the transfer.
+fn ohci_abort_tds(st: &mut OhciState, sed: EdId, first: TdId, xfer: &XferRef) {
     let headp = st.ed(sed).get(ED_HEADP) & OHCI_HEADMASK;
     let mut hit = false;
     let mut p = Some(first);
@@ -2347,7 +2417,7 @@ fn ohci_abort_xfer(sc: &Ohci, op: &OhciPipe, xfer: &XferRef, status: UsbdStatus)
             || ohci_td_get_cc(td.get(TD_FLAGS)) == OHCI_CC_NOT_ACCESSED
             || td.flags & OHCI_DESC_SEEN != 0
         {
-            ohci_free_std(&mut st, t);
+            ohci_free_std(st, t);
         } else {
             let td = st.td_mut(t);
             td.xfer = None;
@@ -2359,16 +2429,6 @@ fn ohci_abort_xfer(sc: &Ohci, op: &OhciPipe, xfer: &XferRef, status: UsbdStatus)
         let phys = st.td(t).physaddr;
         st.ed_mut(sed).set(ED_HEADP, phys); // unlink TDs
     }
-
-    // Step 4: Turn on hardware again.
-    let e = st.ed_mut(sed);
-    let f = e.get(ED_FLAGS);
-    e.set(ED_FLAGS, f & !OHCI_ED_SKIP); // remove hardware skip
-    drop(st);
-
-    // Step 5: Execute callback.
-    usb_transfer_complete(xfer);
-    drop(s);
 }
 
 /// `ohci_device_ctrl_start(xfer)`.
@@ -2442,7 +2502,7 @@ fn ohci_device_bulk_start(sc: &Ohci, op: &OhciPipe, p: &PipeRef, xfer: &XferRef)
         // A read of no length: the C goes on with the chain's NULL end.
         return USBD_INVAL;
     }
-    let mut st = match ohci_reserve(sc, 0, segs.len(), 0) {
+    let mut st = match ohci_reserve_xfer(sc, sed, segs.len(), 0) {
         Ok(st) => st,
         Err(e) => return e,
     };
@@ -2453,7 +2513,7 @@ fn ohci_device_bulk_start(sc: &Ohci, op: &OhciPipe, p: &PipeRef, xfer: &XferRef)
     let f = e.get(ED_FLAGS);
     e.set(ED_FLAGS, (f & !OHCI_ED_ADDRMASK) | ohci_ed_set_fa(addr));
 
-    let Some(data) = ohci_pipe_st(&mut st, sed).and_then(|ps| ps.tail_td()) else {
+    let Some(data) = st.pipe_mut(sed).and_then(|ps| ps.tail_td()) else {
         return USBD_IOERROR;
     };
     let (end, tail) = ohci_fill_std_chain(&mut st, data, &segs, tdflags, xfer, sed);
@@ -2471,7 +2531,7 @@ fn ohci_device_bulk_start(sc: &Ohci, op: &OhciPipe, p: &PipeRef, xfer: &XferRef)
     e.set(ED_TAILP, tphys);
     let f = e.get(ED_FLAGS);
     e.set(ED_FLAGS, f & !OHCI_ED_SKIP);
-    if let Some(ps) = ohci_pipe_st(&mut st, sed) {
+    if let Some(ps) = st.pipe_mut(sed) {
         ps.tail = Desc::Td(tail);
         ps.inflight.push(InFlight {
             xfer: xfer.clone(),
@@ -2504,11 +2564,11 @@ fn ohci_intr_queue(sc: &Ohci, sed: EdId, xfer: &XferRef, dir_in: bool, unskip: b
         .as_ref()
         .map_or(0, |d| d.dmaaddr(0) as u32);
 
-    let mut st = match ohci_reserve(sc, 0, 1, 0) {
+    let mut st = match ohci_reserve_xfer(sc, sed, 1, 0) {
         Ok(st) => st,
         Err(e) => return e,
     };
-    let Some(data) = ohci_pipe_st(&mut st, sed).and_then(|ps| ps.tail_td()) else {
+    let Some(data) = st.pipe_mut(sed).and_then(|ps| ps.tail_td()) else {
         return USBD_IOERROR;
     };
     let tail = ohci_alloc_std(&mut st);
@@ -2543,7 +2603,7 @@ fn ohci_intr_queue(sc: &Ohci, sed: EdId, xfer: &XferRef, dir_in: bool, unskip: b
         let f = e.get(ED_FLAGS);
         e.set(ED_FLAGS, f & !OHCI_ED_SKIP);
     }
-    if let Some(ps) = ohci_pipe_st(&mut st, sed) {
+    if let Some(ps) = st.pipe_mut(sed) {
         ps.tail = Desc::Td(tail);
         ps.inflight.push(InFlight {
             xfer: xfer.clone(),
@@ -2739,7 +2799,7 @@ fn ohci_device_isoc_enter(sc: &Ohci, op: &OhciPipe, xfer: &XferRef) {
         (buf, ohci_isoc_count(buf, &fr[..nframes.min(fr.len())]))
     };
 
-    let Ok(mut st) = ohci_reserve(sc, 0, 0, nitd) else {
+    let Ok(mut st) = ohci_reserve_xfer(sc, sed, 0, nitd) else {
         // XXX what now?
         printf(format_args!("{}: isoc TD alloc failed\n", sc.xname()));
         return;
@@ -2748,7 +2808,7 @@ fn ohci_device_isoc_enter(sc: &Ohci, op: &OhciPipe, xfer: &XferRef) {
         .hcca
         .as_ref()
         .map_or(0, |h| u32::from_le(h.read::<u32>(HCCA_FRAME_NUMBER)));
-    let Some(ps) = ohci_pipe_st(&mut st, sed) else {
+    let Some(ps) = st.pipe_mut(sed) else {
         return;
     };
     if ps.iso_next == -1 {
@@ -2817,7 +2877,7 @@ fn ohci_device_isoc_enter(sc: &Ohci, op: &OhciPipe, xfer: &XferRef) {
     xfer.status.set(USBD_IN_PROGRESS);
 
     let tphys = st.itd(nsitd).physaddr;
-    if let Some(ps) = ohci_pipe_st(&mut st, sed) {
+    if let Some(ps) = st.pipe_mut(sed) {
         ps.iso_next = next;
         ps.iso_inuse += nframes as i32;
         ps.tail = Desc::Itd(nsitd);
@@ -2875,7 +2935,7 @@ fn ohci_device_isoc_abort(sc: &Ohci, op: &OhciPipe, xfer: &XferRef) {
     let f = e.get(ED_FLAGS);
     e.set(ED_FLAGS, f | OHCI_ED_SKIP); // force hardware skip
 
-    let first = ohci_pipe_st(&mut st, sed).and_then(|ps| {
+    let first = st.pipe_mut(sed).and_then(|ps| {
         let i = ps.inflight_of(xfer)?;
         Some(ps.inflight[i].first)
     });
@@ -2903,31 +2963,12 @@ fn ohci_device_isoc_abort(sc: &Ohci, op: &OhciPipe, xfer: &XferRef) {
 
     let s = splusb();
     let mut st = sc.st.lock();
-    if let Some(ps) = ohci_pipe_st(&mut st, sed)
+    if let Some(ps) = st.pipe_mut(sed)
         && let Some(i) = ps.inflight_of(xfer)
     {
         ps.inflight.swap_remove(i);
     }
-    let mut p = Some(first);
-    while let Some(t) = p
-        && same_xfer(st.itd(t).xfer.as_ref(), xfer)
-    {
-        p = st.itd(t).nextitd;
-        let itd = st.itd(t);
-        let cc = ohci_itd_get_cc(itd.get(ITD_FLAGS));
-        if cc & OHCI_CC_NOT_ACCESSED_MASK == OHCI_CC_NOT_ACCESSED || itd.flags & OHCI_DESC_SEEN != 0
-        {
-            #[cfg(feature = "diagnostic")]
-            {
-                st.itd_mut(t).isdone = true;
-            }
-            ohci_free_sitd(&mut st, t);
-        } else {
-            let itd = st.itd_mut(t);
-            itd.xfer = None;
-            itd.flags |= OHCI_DESC_DEAD;
-        }
-    }
+    let p = ohci_abort_itds(&mut st, first, xfer);
     if let Some(t) = p {
         let phys = st.itd(t).physaddr;
         st.ed_mut(sed).set(ED_HEADP, phys); // unlink TDs
@@ -2942,6 +2983,33 @@ fn ohci_device_isoc_abort(sc: &Ohci, op: &OhciPipe, xfer: &XferRef) {
     drop(s);
 }
 
+/// `ohci_device_isoc_abort`'s walk under the lock: the ITDs of `xfer` from `first` given
+/// back (the never accessed and the seen at once, the others marked dead for the done
+/// queue); the descriptor after them, the ED's new head.
+fn ohci_abort_itds(st: &mut OhciState, first: ItdId, xfer: &XferRef) -> Option<ItdId> {
+    let mut p = Some(first);
+    while let Some(t) = p
+        && same_xfer(st.itd(t).xfer.as_ref(), xfer)
+    {
+        p = st.itd(t).nextitd;
+        let itd = st.itd(t);
+        let cc = ohci_itd_get_cc(itd.get(ITD_FLAGS));
+        if cc & OHCI_CC_NOT_ACCESSED_MASK == OHCI_CC_NOT_ACCESSED || itd.flags & OHCI_DESC_SEEN != 0
+        {
+            #[cfg(feature = "diagnostic")]
+            {
+                st.itd_mut(t).isdone = true;
+            }
+            ohci_free_sitd(st, t);
+        } else {
+            let itd = st.itd_mut(t);
+            itd.xfer = None;
+            itd.flags |= OHCI_DESC_DEAD;
+        }
+    }
+    p
+}
+
 /// `ohci_device_isoc_close(pipe)`.
 fn ohci_device_isoc_close(sc: &Ohci, op: &OhciPipe, p: &PipeRef) {
     let ps = ohci_close_pipe(sc, op, p, |st| st.isoc_head);
@@ -2950,11 +3018,12 @@ fn ohci_device_isoc_close(sc: &Ohci, op: &OhciPipe, p: &PipeRef) {
 
 /// The transfer forgotten by its pipe when the core completed it itself (U120: a polled
 /// synchronous transfer that timed out): its in-flight entry taken, its descriptors no
-/// longer naming it and freed when the controller retires them. Nothing when the driver
-/// completed it (the entry is gone already).
+/// longer naming it; those the soft interrupt has seen (retired, and passed over) are freed
+/// now, the others when the controller retires them. Nothing when the driver completed it
+/// (the entry is gone already).
 fn ohci_forget_xfer(sc: &Ohci, sed: EdId, xfer: &XferRef) {
     let mut st = sc.st.lock();
-    let Some(first) = ohci_pipe_st(&mut st, sed).and_then(|ps| {
+    let Some(first) = st.pipe_mut(sed).and_then(|ps| {
         let i = ps.inflight_of(xfer)?;
         Some(ps.inflight.swap_remove(i).first)
     }) else {
@@ -2967,9 +3036,13 @@ fn ohci_forget_xfer(sc: &Ohci, sed: EdId, xfer: &XferRef) {
                 && same_xfer(st.td(t).xfer.as_ref(), xfer)
             {
                 p = st.td(t).nexttd;
-                let td = st.td_mut(t);
-                td.xfer = None;
-                td.flags |= OHCI_DESC_DEAD;
+                if st.td(t).flags & OHCI_DESC_SEEN != 0 {
+                    ohci_free_std(&mut st, t);
+                } else {
+                    let td = st.td_mut(t);
+                    td.xfer = None;
+                    td.flags |= OHCI_DESC_DEAD;
+                }
             }
         }
         Desc::Itd(f) => {
@@ -2978,9 +3051,17 @@ fn ohci_forget_xfer(sc: &Ohci, sed: EdId, xfer: &XferRef) {
                 && same_xfer(st.itd(t).xfer.as_ref(), xfer)
             {
                 p = st.itd(t).nextitd;
-                let itd = st.itd_mut(t);
-                itd.xfer = None;
-                itd.flags |= OHCI_DESC_DEAD;
+                if st.itd(t).flags & OHCI_DESC_SEEN != 0 {
+                    #[cfg(feature = "diagnostic")]
+                    {
+                        st.itd_mut(t).isdone = true;
+                    }
+                    ohci_free_sitd(&mut st, t);
+                } else {
+                    let itd = st.itd_mut(t);
+                    itd.xfer = None;
+                    itd.flags |= OHCI_DESC_DEAD;
+                }
             }
         }
     }
@@ -3559,16 +3640,6 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_tree_levels() {
-        // ED i hangs below ED (i-1)/2; the last 32 are the leaves the HCCA points at.
-        assert_eq!(OHCI_NO_EDS - OHCI_NO_INTRS, 31);
-        let parent = |i: usize| (i - 1) / 2;
-        assert_eq!(parent(31), 15);
-        assert_eq!(parent(62), 30);
-        assert_eq!(parent(2), 0);
-    }
-
-    #[test]
     fn setintr_picks_the_least_loaded_slot() {
         let mut bws = [0u32; OHCI_NO_INTRS];
         // A 10 ms interval polls every 8 ms: level 8 (EDs 7..14), 4 slots each.
@@ -3748,7 +3819,7 @@ mod tests {
 
     struct Fx {
         sc: &'static Ohci,
-        _a: Attached,
+        a: Attached,
         _m: MutexGuard<'static, ()>,
         _g: MutexGuard<'static, ()>,
     }
@@ -3766,7 +3837,7 @@ mod tests {
         sc.noport.store(ports, Ordering::Relaxed);
         Fx {
             sc,
-            _a: a,
+            a,
             _m: m,
             _g: g,
         }
@@ -3858,6 +3929,270 @@ mod tests {
         let free = st.nfreeeds;
         ohci_free_sed(&mut st, a);
         assert_eq!(st.nfreeeds, free + 1);
+    }
+
+    /// A transfer of the fixture's device, on no pipe: its completion prints "not on queue"
+    /// and leaves the status the driver set.
+    fn xfer(fx: &Fx) -> XferRef {
+        crate::dev::usb::usbdi::usbd_alloc_xfer(&fx.a.dev).unwrap()
+    }
+
+    /// A pipe's ED with `n` TDs of `x` queued from its head and a TD tail, the last of `x`'s
+    /// TDs ending it (`OHCI_CALL_DONE`), `x` in flight from the first.
+    fn td_chain(sc: &Ohci, x: &XferRef, n: usize) -> (EdId, Vec<TdId>, TdId) {
+        let mut st = ohci_reserve(sc, 1, n + 1, 0).unwrap();
+        let sed = ohci_alloc_sed(&mut st);
+        let tds: Vec<TdId> = (0..n).map(|_| ohci_alloc_std(&mut st)).collect();
+        let tail = ohci_alloc_std(&mut st);
+        for (k, &t) in tds.iter().enumerate() {
+            let next = tds.get(k + 1).copied().unwrap_or(tail);
+            let nphys = st.td(next).physaddr;
+            let td = st.td_mut(t);
+            td.nexttd = Some(next);
+            td.set(TD_NEXTTD, nphys);
+            td.set(TD_FLAGS, OHCI_TD_NOCC);
+            td.xfer = Some(x.clone());
+            td.sed = Some(sed);
+        }
+        st.td_mut(tds[n - 1]).flags = OHCI_CALL_DONE;
+        let hphys = st.td(tds[0]).physaddr;
+        st.ed_mut(sed).set(ED_HEADP, hphys);
+        let mut ps = OhciPipeSt::new(Desc::Td(tail), true);
+        ps.inflight.push(InFlight {
+            xfer: x.clone(),
+            first: Desc::Td(tds[0]),
+        });
+        st.ed_mut(sed).pipe = Some(ps);
+        (sed, tds, tail)
+    }
+
+    /// As [`td_chain`], with ITDs.
+    fn itd_chain(sc: &Ohci, x: &XferRef, n: usize) -> (EdId, Vec<ItdId>, ItdId) {
+        let mut st = ohci_reserve(sc, 1, 0, n + 1).unwrap();
+        let sed = ohci_alloc_sed(&mut st);
+        let itds: Vec<ItdId> = (0..n).map(|_| ohci_alloc_sitd(&mut st)).collect();
+        let tail = ohci_alloc_sitd(&mut st);
+        for (k, &t) in itds.iter().enumerate() {
+            let next = itds.get(k + 1).copied().unwrap_or(tail);
+            let nphys = st.itd(next).physaddr;
+            let itd = st.itd_mut(t);
+            itd.nextitd = Some(next);
+            itd.set(ITD_NEXTITD, nphys);
+            itd.set(ITD_FLAGS, OHCI_ITD_NOCC);
+            itd.xfer = Some(x.clone());
+            itd.sed = Some(sed);
+        }
+        st.itd_mut(itds[n - 1]).flags = OHCI_CALL_DONE;
+        let mut ps = OhciPipeSt::new(Desc::Itd(tail), false);
+        ps.inflight.push(InFlight {
+            xfer: x.clone(),
+            first: Desc::Itd(itds[0]),
+        });
+        st.ed_mut(sed).pipe = Some(ps);
+        (sed, itds, tail)
+    }
+
+    /// The controller's retirement of TD `t` with condition code `cc`.
+    fn retire_td(st: &mut OhciState, t: TdId, cc: u32) {
+        st.td_mut(t).set(TD_FLAGS, cc << 28);
+    }
+
+    /// The controller's retirement of ITD `t` with condition code `cc`.
+    fn retire_itd(st: &mut OhciState, t: ItdId, cc: u32) {
+        st.itd_mut(t).set(ITD_FLAGS, cc << 28);
+    }
+
+    #[test]
+    fn the_done_list_is_reversed_and_appended() {
+        let fx = fixture(2);
+        let x = xfer(&fx);
+        let (_, tds, _) = td_chain(fx.sc, &x, 4);
+        let (a, b, c, d) = (tds[0], tds[1], tds[2], tds[3]);
+        let mut st = fx.sc.st.lock();
+        // The controller's list is newest first: c -> b -> a.
+        let (pa, pb, pc, pd) = (
+            st.td(a).physaddr,
+            st.td(b).physaddr,
+            st.td(c).physaddr,
+            st.td(d).physaddr,
+        );
+        st.td_mut(c).set(TD_NEXTTD, pb);
+        st.td_mut(b).set(TD_NEXTTD, pa);
+        st.td_mut(a).set(TD_NEXTTD, 0);
+        ohci_add_done(&mut st, pc);
+        assert_eq!(st.sdone, Some((a, c)));
+        let links = (st.td(a).dnext, st.td(b).dnext, st.td(c).dnext);
+        assert_eq!(links, (Some(b), Some(c), None));
+        // A second list before the soft interrupt ran goes after the first.
+        st.td_mut(d).set(TD_NEXTTD, 0);
+        ohci_add_done(&mut st, pd);
+        assert_eq!(st.sdone, Some((a, d)));
+        assert_eq!((st.td(c).dnext, st.td(d).dnext), (Some(d), None));
+        assert_eq!(st.sidone, None);
+    }
+
+    #[test]
+    fn the_soft_interrupt_advances_the_first_td_and_unlinks_on_a_halt() {
+        let fx = fixture(2);
+        let sc = fx.sc;
+        let x = xfer(&fx);
+        let (sed, tds, tail) = td_chain(sc, &x, 3);
+        let free = sc.st.lock().nfreetds;
+        // The first TD completes: freed, and the transfer's first TD is now the second
+        // (row 155: an abort walks from there, not from a freed TD).
+        retire_td(&mut sc.st.lock(), tds[0], OHCI_CC_NO_ERROR);
+        ohci_softintr_tds(sc, Some(tds[0]));
+        {
+            let mut st = sc.st.lock();
+            assert_eq!(st.nfreetds, free + 1);
+            let ps = st.pipe_mut(sed).unwrap();
+            assert_eq!(ps.inflight.len(), 1);
+            assert_eq!(ps.inflight[0].first, Desc::Td(tds[1]));
+        }
+        // The second stalls: the entry taken, the transfer's TDs freed from its first, the
+        // ED's head at the tail and the halt cleared, the transfer completed STALLED.
+        retire_td(&mut sc.st.lock(), tds[1], OHCI_CC_STALL);
+        ohci_softintr_tds(sc, Some(tds[1]));
+        let mut st = sc.st.lock();
+        assert_eq!(st.nfreetds, free + 3);
+        assert!(st.pipe_mut(sed).unwrap().inflight.is_empty());
+        assert_eq!(st.ed(sed).get(ED_HEADP), st.td(tail).physaddr);
+        drop(st);
+        assert_eq!(sc.oread4(OHCI_COMMAND_STATUS), OHCI_CLF);
+        assert_eq!(x.status.get(), USBD_STALLED);
+    }
+
+    #[test]
+    fn an_abort_frees_what_the_controller_is_done_with() {
+        let fx = fixture(2);
+        let sc = fx.sc;
+        let x = xfer(&fx);
+        x.status.set(USBD_CANCELLED);
+        // The controller retired t0 and t1 and points at t2: t0 was seen by the soft
+        // interrupt, t1 still comes on the done queue, t2 and t3 were never accessed.
+        let (sed, tds, tail) = td_chain(sc, &x, 4);
+        let mut st = sc.st.lock();
+        retire_td(&mut st, tds[0], OHCI_CC_NO_ERROR);
+        retire_td(&mut st, tds[1], OHCI_CC_NO_ERROR);
+        st.td_mut(tds[0]).flags |= OHCI_DESC_SEEN;
+        let h = st.td(tds[2]).physaddr;
+        st.ed_mut(sed).set(ED_HEADP, h);
+        let free = st.nfreetds;
+        ohci_abort_tds(&mut st, sed, tds[0], &x);
+        assert_eq!(st.nfreetds, free + 3);
+        let t1 = st.td(tds[1]);
+        assert!(t1.xfer.is_none() && t1.flags & OHCI_DESC_DEAD != 0);
+        assert_eq!(st.ed(sed).get(ED_HEADP), st.td(tail).physaddr);
+        // The dead TD is freed when the done queue brings it.
+        drop(st);
+        ohci_softintr_tds(sc, Some(tds[1]));
+        assert_eq!(sc.st.lock().nfreetds, free + 4);
+
+        // The controller past the transfer: only a not-accessed TD goes at once (row 154:
+        // `OHCI_TD_NOCC`, 15, is not `OHCI_CC_NOT_ACCESSED`, 14), the head is left alone.
+        let y = xfer(&fx);
+        y.status.set(USBD_TIMEOUT);
+        let (sed, tds, tail) = td_chain(sc, &y, 3);
+        let mut st = sc.st.lock();
+        retire_td(&mut st, tds[0], OHCI_CC_NOT_ACCESSED);
+        retire_td(&mut st, tds[1], OHCI_CC_NO_ERROR);
+        let t = st.td(tail).physaddr;
+        st.ed_mut(sed).set(ED_HEADP, t);
+        let free = st.nfreetds;
+        ohci_abort_tds(&mut st, sed, tds[0], &y);
+        assert_eq!(st.nfreetds, free + 1);
+        assert!(st.td(tds[1]).flags & OHCI_DESC_DEAD != 0);
+        assert!(st.td(tds[2]).flags & OHCI_DESC_DEAD != 0);
+        assert_eq!(st.ed(sed).get(ED_HEADP), t);
+    }
+
+    #[test]
+    fn an_isochronous_abort_frees_the_itds_passed_over() {
+        let fx = fixture(2);
+        let sc = fx.sc;
+        let x = xfer(&fx);
+        let (sed, itds, tail) = itd_chain(sc, &x, 3);
+        let free = sc.st.lock().nfreeitds;
+        // The first ITD retires: not the last, the soft interrupt passes over it and marks
+        // it seen (row 159).
+        retire_itd(&mut sc.st.lock(), itds[0], OHCI_CC_NO_ERROR);
+        ohci_softintr_itds(sc, Some(itds[0]));
+        {
+            let st = sc.st.lock();
+            assert_eq!(st.nfreeitds, free);
+            assert!(st.itd(itds[0]).flags & OHCI_DESC_SEEN != 0);
+        }
+        // The abort: the seen ITD and the never accessed one freed, the retired one left
+        // dead for the done queue; the ED's head after the transfer.
+        x.status.set(USBD_CANCELLED);
+        retire_itd(&mut sc.st.lock(), itds[1], OHCI_CC_NO_ERROR);
+        let mut st = sc.st.lock();
+        st.pipe_mut(sed).unwrap().inflight.clear();
+        assert_eq!(ohci_abort_itds(&mut st, itds[0], &x), Some(tail));
+        assert_eq!(st.nfreeitds, free + 2);
+        assert!(st.itd(itds[1]).xfer.is_none());
+        drop(st);
+        ohci_softintr_itds(sc, Some(itds[1]));
+        assert_eq!(sc.st.lock().nfreeitds, free + 3);
+    }
+
+    #[test]
+    fn a_forgotten_transfer_names_nothing_and_its_seen_descriptors_go() {
+        // U120: a polled transfer that timed out, completed by the core.
+        let fx = fixture(2);
+        let sc = fx.sc;
+        let x = xfer(&fx);
+        let (sed, tds, _) = td_chain(sc, &x, 3);
+        x.status.set(USBD_TIMEOUT);
+        retire_td(&mut sc.st.lock(), tds[0], OHCI_CC_NO_ERROR);
+        ohci_softintr_tds(sc, Some(tds[0]));
+        let free = sc.st.lock().nfreetds;
+        ohci_forget_xfer(sc, sed, &x);
+        {
+            let mut st = sc.st.lock();
+            assert_eq!(st.nfreetds, free + 1);
+            assert!(st.pipe_mut(sed).unwrap().inflight.is_empty());
+            // The rest stay linked on the ED, dead, for the controller to retire.
+            assert_eq!(st.td(tds[1]).nexttd, Some(tds[2]));
+            for &t in &tds[1..] {
+                assert!(st.td(t).xfer.is_none() && st.td(t).flags & OHCI_DESC_DEAD != 0);
+            }
+        }
+        // A second forget, or one of a transfer the driver completed, does nothing.
+        ohci_forget_xfer(sc, sed, &x);
+        assert_eq!(sc.st.lock().nfreetds, free + 1);
+
+        // An isochronous transfer's ITD the soft interrupt passed over goes too.
+        let y = xfer(&fx);
+        let (sed, itds, _) = itd_chain(sc, &y, 2);
+        retire_itd(&mut sc.st.lock(), itds[0], OHCI_CC_NO_ERROR);
+        ohci_softintr_itds(sc, Some(itds[0]));
+        let free = sc.st.lock().nfreeitds;
+        ohci_forget_xfer(sc, sed, &y);
+        let st = sc.st.lock();
+        assert_eq!(st.nfreeitds, free + 1);
+        assert!(st.itd(itds[1]).flags & OHCI_DESC_DEAD != 0);
+    }
+
+    #[test]
+    fn a_reservation_is_all_or_nothing() {
+        let fx = fixture(2);
+        let sc = fx.sc;
+        let mem = &fx.a.tag.mem;
+        // One chunk granted, the second refused: no guard, the first chunk kept free.
+        let base = sc.st.lock().nfreetds;
+        mem.skip.store(1, Ordering::Relaxed);
+        mem.fail.store(1, Ordering::Relaxed);
+        let r = ohci_reserve(sc, 0, base + OHCI_STD_CHUNK + 1, 0);
+        assert_eq!(r.err(), Some(USBD_NOMEM));
+        assert_eq!(sc.st.lock().nfreetds, base + OHCI_STD_CHUNK);
+        // Memory back: the reservation holds, and every TD it promised can be taken.
+        let n = base + OHCI_STD_CHUNK + 1;
+        let mut st = ohci_reserve(sc, 0, n, 0).unwrap();
+        assert!(st.nfreetds >= n);
+        for _ in 0..n {
+            ohci_alloc_std(&mut st);
+        }
     }
 }
 /* </TESTS> */

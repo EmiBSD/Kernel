@@ -5408,7 +5408,7 @@ rust = "sys/kernel/dev/usb/ohci.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/ohci.rs"]
 status = "redesigned"
-notes = "N7.10a.o: ohci(4) in the kernel: the core leaked once by the PCI front-end, the bus's methods OhciBus and one OhciPipe per pipe (PipeKind) over the kernel's USB core, the schedule and every descriptor record in one Mutexed at IPL_USB (typed ids, each record owning its hardware descriptor as a DmaFrag of a block split in whole chunks), the in-flight transfers by pipe (the C's hcpriv), descriptors reserved all-or-nothing before a chain is built, the RHSC completion deferred to the soft interrupt; OPENBSD_BUGS rows 150-159 (U120 kept as xhci's); 0 unsafe"
+notes = "N7.10a.o: ohci(4) in the kernel: the core leaked once by the PCI front-end, the bus's methods OhciBus and one OhciPipe per pipe (PipeKind) over the kernel's USB core, the schedule and every descriptor record in one Mutexed at IPL_USB (typed ids, each record owning its hardware descriptor as a DmaFrag of a block split in whole chunks), the in-flight transfers by pipe (the C's hcpriv), descriptors reserved all-or-nothing before a chain is built, the RHSC completion deferred to the soft interrupt; OPENBSD_BUGS rows 150-160 (the forget of U120 kept as xhci's, its TDs left linked on the ED: a Deviations line); 0 unsafe"
 
 [[module.fn]]
 lz = "sys/dev/usb/ohci.rs::OHCI_CD"
@@ -5802,25 +5802,25 @@ kind = "renamed"
 lz = "sys/dev/usb/ohcivar.rs::oread1"
 native = []
 kind = "dropped"
-reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
 
 [[module.fn]]
 lz = "sys/dev/usb/ohcivar.rs::oread2"
 native = []
 kind = "dropped"
-reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
 
 [[module.fn]]
 lz = "sys/dev/usb/ohcivar.rs::owrite1"
 native = []
 kind = "dropped"
-reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
 
 [[module.fn]]
 lz = "sys/dev/usb/ohcivar.rs::owrite2"
 native = []
 kind = "dropped"
-reason = "ohcivar.h's OREAD1, OREAD2, OWRITE1 and OWRITE2 are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
+reason = "OREAD1, OREAD2, OWRITE1 and OWRITE2 (ohci.c:171-190, which LZ put in ohcivar.rs) are never used by ohci.c or ohci_pci.c: every OHCI register is 32 bits wide, read and written with OREAD4 and OWRITE4"
 
 [[module]]
 rust = "sys/kernel/dev/usb/xhcireg.rs"
