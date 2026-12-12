@@ -158,9 +158,8 @@ use crate::scsi::scsi_disk::{
 use crate::scsi::scsiconf::{
     _lto2b, _lto4b, _lto8b, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_NOSLEEP, SCSI_POLL, SCSI_REV_SPC4,
     SDEV_S_DYING, ScsiAdapter, ScsiIo, ScsiLink, ScsiXfer, ScsibusAttachArgs, ScsibusSoftc,
-    XS_DRIVER_STUFFUP, XS_NOERROR, scsi_get_link, scsi_strvis, scsiprint,
+    XS_DRIVER_STUFFUP, XS_NOERROR, scsi_get_link, scsi_link_sd, scsi_strvis, scsiprint,
 };
-use crate::scsi::sdvar::{SDF_DYING, SdSoftc};
 use crate::sys::buf::Buf;
 use crate::sys::device::{Cfdriver, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, Device};
 use crate::sys::errno::Errno;
@@ -2385,13 +2384,14 @@ pub fn nvme_bio_status(bs: &mut BioStatus, args: core::fmt::Arguments<'_>) {
 /// away or the controller is gone.
 pub fn nvme_bioctl_sdname(sc: &NvmeSoftc, target: i32) -> Option<&'static str> {
     let link = scsi_get_link(sc.sc_scsibus.get()?, target, 0)?;
-    let sd = link.device_softc.get().map(|d| {
-        // SAFETY: the device attached on a link of an nvme scsibus is an `sd`, whose softc
-        // begins with its device; softcs live while attached.
-        unsafe { &*d.as_ptr().cast::<SdSoftc>().cast_const() }
+    // The `sd` on the link unless it is going away (`SDF_DYING`), as the edge saw it.
+    let sd = scsi_link_sd(link).map(|d| {
+        // SAFETY: the device attached on a link of an nvme scsibus, its header, which lives
+        // while it is attached (the legacy edge's `scsi_link_sd`).
+        unsafe { d.as_ref() }
     });
     let sd = match sd {
-        Some(sd) if link.state.get() & SDEV_S_DYING == 0 && sd.flags.get() & SDF_DYING == 0 => sd,
+        Some(sd) if link.state.get() & SDEV_S_DYING == 0 => sd,
         _ => return None,
     };
 
@@ -2399,7 +2399,7 @@ pub fn nvme_bioctl_sdname(sc: &NvmeSoftc, target: i32) -> Option<&'static str> {
         return None;
     }
 
-    Some(sd.sc_dev.xname())
+    Some(sd.xname())
 }
 
 /// `nvme_bioctl_inq`: BIOCINQ: the controller, its limits and its state.

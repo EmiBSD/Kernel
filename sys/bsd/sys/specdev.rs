@@ -284,6 +284,8 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
             b"wsdisplay" => crate::dev::wscons::wsdisplay::wsdisplayopen,
             b"wskbd" => crate::dev::wscons::wskbd::wskbdopen,
             b"wsmouse" => crate::dev::wscons::wsmouse::wsmouseopen,
+            b"sd" => crate::scsi::sd::sdopen,
+            b"cd" => crate::scsi::cd::cdopen,
             _ => return None,
         };
         (0..nchrdev()).find(|&maj| core::ptr::fn_addr_eq(cdevsw(maj).d_open, open))

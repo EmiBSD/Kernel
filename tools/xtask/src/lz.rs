@@ -1539,11 +1539,16 @@ fn impl_type_at(toks: &[Tok], p: usize) -> Option<String> {
 /// for a method of an `impl` block, inherent or of a trait), or of the `static`/`const`
 /// whose declaration does, of the `type` alias whose definition does (an `unsafe fn(..)`
 /// pointer type), of the `struct`/`union`/`enum` whose body does (a field of such a type),
-/// or of an `unsafe impl Trait for Name`, named `impl Trait for Name` (`None` outside all).
+/// of the `trait` whose declaration or body does (an `unsafe trait`, a default method's
+/// block), of the `macro_rules!` whose body does (the `unsafe impl` it writes), or of an
+/// `unsafe impl Trait for Name`, named `impl Trait for Name` (`None` outside all).
 /// A struct's name never covers its `impl` blocks: their methods are named by their type.
 fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
     use crate::unsafereport::matching;
     let mut best: Option<(usize, String)> = None;
+    let mut trait_span: Option<(usize, usize)> = None;
+    // A macro's body is the macro's, whatever items it writes.
+    let mut in_macro: Option<String> = None;
     for (p, t) in toks.iter().enumerate().take(i + 3) {
         let Tok::Ident(kw) = t else { continue };
         // `unsafe impl [<..>] Trait for Name [<..>] { .. }`: the item is `Name`, the span the
@@ -1560,13 +1565,32 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
             }
             continue;
         }
+        // `macro_rules! name { .. }`: the item is `name`, the span its body (an `unsafe impl`
+        // a macro writes for each type it is given is the macro's).
+        if kw == "macro_rules"
+            && toks.get(p + 1) == Some(&Tok::Punct('!'))
+            && let Some(Tok::Ident(name)) = toks.get(p + 2)
+            && let Some(open) = toks[p + 3..]
+                .iter()
+                .position(|t| matches!(t, Tok::Punct('{' | '(' | '[')))
+                .map(|d| p + 3 + d)
+            && let Some(end) = matching(toks, open)
+            && p <= i
+            && i <= end
+        {
+            in_macro = Some(name.clone());
+            continue;
+        }
         let Some(Tok::Ident(name)) = toks.get(p + 1) else {
             continue;
         };
         let end = match kw.as_str() {
             // The body: the first `{` after the name outside the signature's brackets, or a
-            // `;` first (no body).
-            "fn" => {
+            // `;` first (no body). `unsafe trait Name: Bound { .. }`: the same, so a bound's
+            // parentheses (`Fn(u8)`) or a generic's are skipped, never taken for the body; the
+            // span is the declaration and its body, default methods included (a method is the
+            // trait's, since no `impl` encloses it).
+            "fn" | "trait" => {
                 let mut k = p + 2;
                 let mut end = None;
                 while k < toks.len() {
@@ -1631,14 +1655,23 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
             && i <= end
             && best.as_ref().is_none_or(|(b, _)| p > *b)
         {
-            let name = match (kw.as_str(), impl_type_at(toks, p)) {
+            let ty = impl_type_at(toks, p);
+            // A default method of a trait (a `fn` in the trait's body, no `impl` around it)
+            // stays the trait's.
+            if kw == "fn" && ty.is_none() && trait_span.is_some_and(|(s, e)| s < p && p < e) {
+                continue;
+            }
+            if kw == "trait" {
+                trait_span = Some((p, end));
+            }
+            let name = match (kw.as_str(), ty) {
                 ("fn", Some(ty)) => format!("{ty}::{name}"),
                 _ => name.clone(),
             };
             best = Some((p, name));
         }
     }
-    best.map(|(_, n)| n)
+    in_macro.or(best.map(|(_, n)| n))
 }
 
 /// Every name [`enclosing_item`] can give in `toks`: the items it names, methods as
@@ -1660,6 +1693,13 @@ fn item_names(toks: &[Tok]) -> HashSet<String> {
                 names.insert(name.clone());
             }
             _ => {}
+        }
+    }
+    for w in toks.windows(3) {
+        if let (Tok::Ident(kw), Tok::Punct('!'), Tok::Ident(name)) = (&w[0], &w[1], &w[2])
+            && kw == "macro_rules"
+        {
+            names.insert(name.clone());
         }
     }
     for p in 1..toks.len() {
@@ -3256,6 +3296,97 @@ mod tests {
         );
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("not covered"), "{e:?}");
+    }
+
+    /// N7.4f: a listed `unsafe trait` covers its declaration and its default methods' blocks,
+    /// and a listed `macro_rules!` the `unsafe impl` its body writes; a method of an `impl`
+    /// of that trait is still named by its type, and an unlisted macro covers nothing.
+    #[test]
+    fn unsafe_left_covers_traits_and_macros() {
+        #[derive(Deserialize)]
+        struct L {
+            module: Vec<Module>,
+        }
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/scsi/x.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "Wire", paid_by = "N7" },
+                { item = "wire", paid_by = "N7" },
+            ]
+            [[module]]
+            rust = "sys/bsd/scsi/x.rs"
+            status = "redesigned"
+            unsafe_left = [{ item = "Wire", paid_by = "N7" }]
+        "#,
+        )
+        .unwrap();
+        let milestones = roadmap_milestones("| **N7 Devices** | x |\n");
+        let src = "
+            /// # Safety
+            pub unsafe trait Wire: Copy {
+                fn zeroed() -> Self {
+                    // SAFETY: x
+                    unsafe { core::mem::zeroed() }
+                }
+            }
+            macro_rules! wire {
+                ($($t:ty),*) => {
+                    $(
+                        // SAFETY: x
+                        unsafe impl Wire for $t {}
+                    )*
+                };
+            }
+            wire!(A, B);
+        ";
+        let lexed = crate::unsafereport::lex_pos(src);
+        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
+        assert!(e.is_empty(), "{e:?}");
+        // A method of an `impl` of the trait is not the trait's.
+        let more = format!(
+            "{src}\nimpl Other for A {{\n fn zeroed() -> Self {{\n // SAFETY: x\n unsafe {{ core::mem::zeroed() }}\n }}\n }}\n"
+        );
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&more),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // Unlisted, the macro's `unsafe impl` is not covered.
+        let e = unsafe_left_errors(&l.module[1], false, &lexed, &milestones);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // A supertrait's parentheses are not the trait's body: the default method's block,
+        // after `Fn(u8)` and a generic's own bound, is still the trait's.
+        let bounded = "
+            pub trait Call<T: Fn(u8)>: Fn(u8) -> u8 {
+                fn f() -> u8 {
+                    // SAFETY: x
+                    unsafe { core::mem::zeroed() }
+                }
+            }
+        ";
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/scsi/x.rs"
+            status = "redesigned"
+            unsafe_left = [{ item = "Call", paid_by = "N7" }]
+        "#,
+        )
+        .unwrap();
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(bounded),
+            &milestones,
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     /// A method is listed as `Type::method` and covers that method alone: not the same name

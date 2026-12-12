@@ -149,9 +149,9 @@ use crate::net::if_pflow::pflowattach;
 use crate::net::if_pfsync::pfsyncattach;
 use crate::net::if_wg::wgattach;
 use crate::net::pf_ioctl::pfattach;
-use crate::scsi::cd::{CD_CA, CD_CD};
+use crate::scsi::cd::{CD, CD_CD};
 use crate::scsi::scsiconf::{SCSIBUS_CA, SCSIBUS_CD};
-use crate::scsi::sd::{SD_CA, SD_CD};
+use crate::scsi::sd::{SD, SD_CD};
 use crate::sys::device::{
     CD_COCOVM, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET, FSTATE_NOTFOUND, FSTATE_STAR,
     Pdevinit,
@@ -173,6 +173,7 @@ use kernel::dev::pv::if_vio::VIO;
 use kernel::dev::pv::viogpu::ViogpuDriver;
 use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
+use kernel::dev::scsi::scsiconf::SCSIBUS;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
 use kernel::net::if_vlan::vlanattach;
@@ -569,7 +570,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     )
     .native(&EFI),
     // 9: scsibus* at scsi? (vioblk, umass, vioscsi, ahci, nvme, mpi, sdmmc), and at softraid? (GENERIC's `scsibus* at
-    // softraid?`)
+    // softraid?`) (the kernel's driver, N7.4f; `SCSIBUS_CA` sizes the adapters' header)
     Cfdata::new(
         &SCSIBUS_CA,
         &SCSIBUS_CD,
@@ -580,10 +581,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_VIOBLK,
         0,
         0,
-    ),
-    // 10: sd* at scsibus?
+    )
+    .native_sized(&SCSIBUS, &SCSIBUS_CA),
+    // 10: sd* at scsibus? (the kernel's driver, N7.4f)
     Cfdata::new(
-        &SD_CA,
+        &CFATTACH_NATIVE,
         &SD_CD,
         0,
         FSTATE_STAR,
@@ -592,7 +594,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_SCSIBUS,
         LN_SCSIBUS,
         0,
-    ),
+    )
+    .native(&SD),
     // 11: softraid0 at root
     Cfdata::new(
         &SOFTRAID_CA,
@@ -782,9 +785,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     ),
-    // 28: cd* at scsibus?
+    // 28: cd* at scsibus? (the kernel's driver, N7.4f)
     Cfdata::new(
-        &CD_CA,
+        &CFATTACH_NATIVE,
         &CD_CD,
         0,
         FSTATE_STAR,
@@ -793,7 +796,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_SCSIBUS,
         LN_SCSIBUS,
         0,
-    ),
+    )
+    .native(&CD),
     // 29: psci* at fdt? early 1 (the kernel's driver, N7.2b2a)
     Cfdata::new(
         &CFATTACH_NATIVE,

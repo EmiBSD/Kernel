@@ -22,26 +22,26 @@
 //! and detach requests of bio(4) (`SBIOCPROBE`, `SBIOCDETACH`).
 //!
 //! Upstream: sys/sys/scsiio.h @ 3ce1f3f79392
-//!
-//! The original file carries no licence text, only its `$OpenBSD$` and `$NetBSD$` lines
-//! (not kept); the user accepted it for kernel ports on 2026-10-04.
+//! LZ: sys/sys/scsiio.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The structures are `#[repr(C)]` ABI types with LP64 sizes and offsets checked at
-//!   compile time. `scsireq_t`'s hole after `cmdlen` is the named `_pad0`, so that every
-//!   byte is a field and the structure can be read and written as plain bytes
-//!   ([`AbiPod`]).
-//! - `caddr_t databuf` is a `usize`: a user address, only handed to `copyin`/`copyout`
-//!   (`docs/C_TO_RUST.md`). `sd_cookie` stays a raw pointer, as `bio_cookie` in `biovar.rs`.
+//! - The header has no licence text, only its `$OpenBSD$` and `$NetBSD$` lines (not kept).
+//! - `caddr_t databuf` is a `usize`: a user address, only handed to `copyin`/`copyout`.
+//!   `scsireq_t`'s hole after `cmdlen` is the named `_pad0`, so every byte is a field.
 //! - `u_long` is `u64`, `u_char` is `u8`; the `SCCMD_*` request flags are `u64` (they fill
 //!   `flags`), its return statuses `u8` (they fill `retsts`), and the `TYPE_*` values `i32`
-//!   (they fill `scsi_addr.type`, a raw identifier here).
+//!   (they fill `scsi_addr.type`).
+//!
+//! ## Redesign
+//! - N7.4d: the header is `sysdefs`' (decision 54), for the kernel's `scsi_ioctl` and
+//!   scsibus; `bsd`'s `sys/scsiio.rs` re-exports it until the SCSI flip deletes it.
+//!   `scsireq_t`, `struct scsi_addr` and `struct sbioc_device` are `AbiPod` through
+//!   [`crate::abi_pod!`] (LZ: three `unsafe impl AbiPod`). `sd_cookie` is a `usize` (LZ: a
+//!   `*mut c_void`): the bio(4) cookie is compared as an address, never dereferenced through
+//!   this structure. Sizes, alignments, member offsets and the ioctl numbers are pinned by
+//!   table tests against the C compiler's values for arm64 (LP64).
 
-use core::ffi::c_void;
-use core::mem::{offset_of, size_of};
-
-use crate::machine::copy::AbiPod;
-use crate::sys::ioccom::{_io, _ior, _iow, _iowr};
+use crate::base::ioccom::{_io, _ior, _iow, _iowr};
 
 /// `SENSEBUFLEN`: bytes of sense data a [`Scsireq`] returns.
 pub const SENSEBUFLEN: usize = 48;
@@ -82,6 +82,23 @@ pub struct Scsireq {
     pub error: i32,
 }
 
+crate::abi_pod!(Scsireq {
+    flags: u64,
+    timeout: u64,
+    cmd: [u8; CMDBUFLEN],
+    cmdlen: u8,
+    _pad0: [u8; 7],
+    databuf: usize,
+    datalen: u64,
+    datalen_used: u64,
+    sense: [u8; SENSEBUFLEN],
+    senselen: u8,
+    senselen_used: u8,
+    status: u8,
+    retsts: u8,
+    error: i32,
+});
+
 impl Scsireq {
     /// All zeros.
     pub const fn new() -> Self {
@@ -109,10 +126,6 @@ impl Default for Scsireq {
         Self::new()
     }
 }
-
-// SAFETY: `#[repr(C)]`, integers and byte arrays only, the one hole filled by `_pad0`
-// (checked below): every byte is initialised and every pattern is valid.
-unsafe impl AbiPod for Scsireq {}
 
 // bit definitions for flags
 
@@ -168,8 +181,12 @@ pub struct ScsiAddr {
     pub lun: i32,
 }
 
-// SAFETY: `#[repr(C)]`, four `int`s, no padding: any pattern is valid.
-unsafe impl AbiPod for ScsiAddr {}
+crate::abi_pod!(ScsiAddr {
+    r#type: i32,
+    scbus: i32,
+    target: i32,
+    lun: i32,
+});
 
 /// `TYPE_SCSI`: a real SCSI target.
 pub const TYPE_SCSI: i32 = 0;
@@ -183,63 +200,93 @@ pub const SCIOCIDENTIFY: u64 = _ior::<ScsiAddr>(b'Q', 9);
 
 /// `struct sbioc_device`: a target and LUN of the bus a bio(4) cookie names.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SbiocDevice {
-    /// `sd_cookie`: the bio(4) cookie of the bus.
-    pub sd_cookie: *mut c_void,
+    /// `sd_cookie`: the bio(4) cookie of the bus, as an address.
+    pub sd_cookie: usize,
     /// `sd_target`.
     pub sd_target: i32,
     /// `sd_lun`.
     pub sd_lun: i32,
 }
 
-impl Default for SbiocDevice {
-    fn default() -> Self {
-        Self {
-            sd_cookie: core::ptr::null_mut(),
-            sd_target: 0,
-            sd_lun: 0,
-        }
-    }
-}
-
-// SAFETY: `#[repr(C)]`, a pointer and two `int`s, no padding (checked below); a raw pointer
-// is an address, valid with any bits, and is never dereferenced through this structure.
-unsafe impl AbiPod for SbiocDevice {}
+crate::abi_pod!(SbiocDevice {
+    sd_cookie: usize,
+    sd_target: i32,
+    sd_lun: i32,
+});
 
 /// `SBIOCPROBE`: probe a target or LUN of a bus.
 pub const SBIOCPROBE: u64 = _iowr::<SbiocDevice>(b'Q', 127);
 /// `SBIOCDETACH`: detach a target or LUN of a bus.
 pub const SBIOCDETACH: u64 = _iowr::<SbiocDevice>(b'Q', 128);
-
-const _: () = {
-    assert!(size_of::<Scsireq>() == 120);
-    assert!(offset_of!(Scsireq, cmdlen) == 32);
-    assert!(offset_of!(Scsireq, databuf) == 40);
-    assert!(offset_of!(Scsireq, sense) == 64);
-    assert!(offset_of!(Scsireq, retsts) == 115);
-    assert!(offset_of!(Scsireq, error) == 116);
-    assert!(size_of::<ScsiAddr>() == 16);
-    assert!(size_of::<SbiocDevice>() == 16);
-    assert!(offset_of!(SbiocDevice, sd_lun) == 12);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::mem::{align_of, offset_of, size_of};
+
     use super::*;
+
+    /// A row of a layout or ioctl table: the expression as written, its value, the C's.
+    macro_rules! c {
+        ($e:expr, $c:expr) => {
+            (stringify!($e), $e, $c)
+        };
+    }
+
+    #[test]
+    fn layouts_match_the_c() {
+        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
+        let table: &[(&str, usize, usize)] = &[
+            c!(size_of::<Scsireq>(), 120),
+            c!(align_of::<Scsireq>(), 8),
+            c!(offset_of!(Scsireq, flags), 0),
+            c!(offset_of!(Scsireq, timeout), 8),
+            c!(offset_of!(Scsireq, cmd), 16),
+            c!(offset_of!(Scsireq, cmdlen), 32),
+            c!(offset_of!(Scsireq, databuf), 40),
+            c!(offset_of!(Scsireq, datalen), 48),
+            c!(offset_of!(Scsireq, datalen_used), 56),
+            c!(offset_of!(Scsireq, sense), 64),
+            c!(offset_of!(Scsireq, senselen), 112),
+            c!(offset_of!(Scsireq, senselen_used), 113),
+            c!(offset_of!(Scsireq, status), 114),
+            c!(offset_of!(Scsireq, retsts), 115),
+            c!(offset_of!(Scsireq, error), 116),
+            c!(size_of::<ScsiAddr>(), 16),
+            c!(align_of::<ScsiAddr>(), 4),
+            c!(offset_of!(ScsiAddr, r#type), 0),
+            c!(offset_of!(ScsiAddr, scbus), 4),
+            c!(offset_of!(ScsiAddr, target), 8),
+            c!(offset_of!(ScsiAddr, lun), 12),
+            c!(size_of::<SbiocDevice>(), 16),
+            c!(align_of::<SbiocDevice>(), 8),
+            c!(offset_of!(SbiocDevice, sd_cookie), 0),
+            c!(offset_of!(SbiocDevice, sd_target), 8),
+            c!(offset_of!(SbiocDevice, sd_lun), 12),
+        ];
+        for &(what, ours, c) in table {
+            assert_eq!(ours, c, "{what}");
+        }
+    }
 
     #[test]
     fn commands_have_openbsd_values() {
         // The values the C compiler computes on LP64 for _IOWR('Q', 1, scsireq_t) and the
         // others.
-        assert_eq!(SCIOCCOMMAND, 0xc078_5101);
-        assert_eq!(SCIOCDEBUG, 0x8004_5102);
-        assert_eq!(SCIOCRESET, 0x2000_5107);
-        assert_eq!(SCIOCIDENTIFY, 0x4010_5109);
-        assert_eq!(SBIOCPROBE, 0xc010_517f);
-        assert_eq!(SBIOCDETACH, 0xc010_5180);
+        let table: &[(&str, u64, u64)] = &[
+            c!(SCIOCCOMMAND, 0xc0785101),
+            c!(SCIOCDEBUG, 0x80045102),
+            c!(SCIOCRESET, 0x20005107),
+            c!(SCIOCIDENTIFY, 0x40105109),
+            c!(SBIOCPROBE, 0xc010517f),
+            c!(SBIOCDETACH, 0xc0105180),
+        ];
+        for &(name, ours, c) in table {
+            assert_eq!(ours, c, "{name}");
+        }
     }
 
     #[test]

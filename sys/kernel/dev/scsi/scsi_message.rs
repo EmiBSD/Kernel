@@ -23,6 +23,7 @@
 //! the parallel protocol (PPR). Only the parallel SCSI adapters use them (siop(4)).
 //!
 //! Upstream: sys/scsi/scsi_message.h @ 3ce1f3f79392
+//! LZ: sys/scsi/scsi_message.rs@e8249449d905
 //!
 //! The original file carries no licence text, only its `$OpenBSD$` line (not kept); every
 //! notice in the reference tree is accepted (the user's rule of 2026-10-04).
@@ -34,6 +35,10 @@
 //!   `MSG_IDENTIFY`'s `disc` is a `bool`, `MSG_ISIDENTIFY` a `bool` instead of the masked
 //!   byte.
 //! - Every message and value is a `u8`, the byte that goes on the bus.
+//!
+//! ## Redesign
+//! - N7.4d: moved into the kernel beside `bsd`'s copy (siop(4) keeps that one until the SCSI
+//!   flip); constants and `const fn`s only, no shape to change.
 
 /// `IS1BYTEMSG(m)`: a one-byte message.
 pub const fn is1bytemsg(m: u8) -> bool {

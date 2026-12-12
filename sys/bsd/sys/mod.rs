@@ -26,10 +26,10 @@
 #[forbid(unsafe_code)]
 pub mod _time;
 pub use ::kernel::proc::acct;
-pub mod ataio;
+pub use ::sysdefs::dev::ataio;
 pub mod audioio;
 pub mod buf;
-pub mod cdio;
+pub use ::sysdefs::dev::cdio;
 #[forbid(unsafe_code)]
 pub mod clockintr;
 #[forbid(unsafe_code)]
@@ -79,8 +79,7 @@ pub use sysdefs::vm::mman;
 pub mod mount;
 #[forbid(unsafe_code)]
 pub mod mplock;
-#[forbid(unsafe_code)]
-pub mod mtio;
+pub use ::sysdefs::dev::mtio;
 #[forbid(unsafe_code)]
 pub mod mutex;
 pub mod namei;
@@ -101,7 +100,7 @@ pub mod resource;
 pub mod resourcevar;
 pub mod rwlock;
 pub mod sched;
-pub mod scsiio;
+pub use ::sysdefs::dev::scsiio;
 pub use sysdefs::file::select;
 #[forbid(unsafe_code)]
 pub mod selinfo;

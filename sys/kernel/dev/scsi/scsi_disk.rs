@@ -73,12 +73,12 @@
 //! caching) and the block limits, device characteristics and thin provisioning VPD pages.
 //!
 //! Upstream: sys/scsi/scsi_disk.h @ 3ce1f3f79392
+//! LZ: sys/scsi/scsi_disk.rs@e8249449d905
 //!
-//! Every structure here is a wire format in the sense of [`crate::scsi::scsi_all`]:
-//! `#[repr(C)]` made of `u8`s and byte arrays only, implementing [`ScsiWire`], with its size
-//! pinned at the end of the file. Structure names are the C names in CamelCase
-//! (`struct scsi_rw_10` is [`ScsiRw10`], `struct page_disk_format` is [`PageDiskFormat`]);
-//! constants keep their C names.
+//! Every structure here is a wire format in the sense of [`crate::dev::scsi::scsi_all`]:
+//! `#[repr(C)]` made of `u8`s and byte arrays only, `AbiPod` through `sysdefs::abi_pod!`.
+//! Structure names are the C names in CamelCase (`struct scsi_rw_10` is [`ScsiRw10`], `struct
+//! page_disk_format` is [`PageDiskFormat`]); constants keep their C names.
 //!
 //! ## Deviations
 //! - The anonymous structure inside `struct scsi_reassign_blocks_data` (`defect_descriptor[1]`,
@@ -89,21 +89,15 @@
 //!   ported: it is dead code in the C as well.
 //! - `SI_PG_DISK_LIMITS_UGAVALID` is `1U << 31`, hence a `u32`; the other flags are `u8`s,
 //!   except `VPD_DISK_INFO_RPM_*` (a `u16`, compared with a 2-byte field).
+//!
+//! ## Redesign
+//! - N7.4d: written into the kernel beside `bsd`'s copy, which sd(4) and the adapters keep
+//!   until the SCSI flip. The structures are `AbiPod` through `sysdefs::abi_pod!` instead of
+//!   LZ's `unsafe impl ScsiWire` (one per type); a CDB is written into the transfer's command
+//!   bytes with `hal::mem::pod::view_mut` or `put`. LZ's compile-time size assertions are table
+//!   tests of sizes, alignments and member offsets against the C compiler's values for arm64.
 
-use core::mem::size_of;
-
-use crate::scsi::scsi_all::{ScsiVpdHdr, ScsiWire};
-
-/// Marks wire structures (see [`ScsiWire`]).
-macro_rules! scsi_wire {
-    ($($t:ty),* $(,)?) => {
-        $(
-            // SAFETY: `#[repr(C)]` of `u8`s, byte arrays and structures of them only (the size
-            // assertions at the end of the file pin that there is no padding).
-            unsafe impl ScsiWire for $t {}
-        )*
-    };
-}
+use crate::dev::scsi::scsi_all::ScsiVpdHdr;
 
 /// `FORMAT_UNIT`.
 pub const FORMAT_UNIT: u8 = 0x04;
@@ -122,6 +116,14 @@ pub struct ScsiFormatUnit {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiFormatUnit {
+    opcode: u8,
+    flags: u8,
+    vendor_specific: u8,
+    interleave: [u8; 2],
+    control: u8,
+});
 
 /// `SFU_DLF_MASK`: `scsi_format_unit.flags`.
 pub const SFU_DLF_MASK: u8 = 0x07;
@@ -149,6 +151,12 @@ pub struct ScsiFormatUnitDefectListHeader {
     /// `defect_lst_len`.
     pub defect_lst_len: [u8; 2],
 }
+
+sysdefs::abi_pod!(ScsiFormatUnitDefectListHeader {
+    reserved: u8,
+    flags: u8,
+    defect_lst_len: [u8; 2],
+});
 
 /// `DLH_VS`: vendor specific.
 pub const DLH_VS: u8 = 0x01;
@@ -183,6 +191,12 @@ pub struct ScsiInitializationPatternDescriptor {
     pub pattern_length: [u8; 2],
 }
 
+sysdefs::abi_pod!(ScsiInitializationPatternDescriptor {
+    ip_modifier: u8,
+    pattern_type: u8,
+    pattern_length: [u8; 2],
+});
+
 /// `IP_TYPE_DEFAULT`: `pattern_type`; 0x02 to 0x7f are reserved, 0x80 to 0xff vendor-specific.
 pub const IP_TYPE_DEFAULT: u8 = 0x01;
 /// `IP_TYPE_REPEAT`.
@@ -201,6 +215,10 @@ pub struct ScsiDefectDescriptorBf {
     pub block_address: [u8; 4],
 }
 
+sysdefs::abi_pod!(ScsiDefectDescriptorBf {
+    block_address: [u8; 4],
+});
+
 /// `struct scsi_defect_descriptor_bfif`: a defect descriptor, bytes from index format.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -213,6 +231,12 @@ pub struct ScsiDefectDescriptorBfif {
     pub bytes_from_index: [u8; 2],
 }
 
+sysdefs::abi_pod!(ScsiDefectDescriptorBfif {
+    cylinder: [u8; 2],
+    head: u8,
+    bytes_from_index: [u8; 2],
+});
+
 /// `struct scsi_defect_descriptor_psf`: a defect descriptor, physical sector format.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -224,6 +248,12 @@ pub struct ScsiDefectDescriptorPsf {
     /// `sector`.
     pub sector: [u8; 2],
 }
+
+sysdefs::abi_pod!(ScsiDefectDescriptorPsf {
+    cylinder: [u8; 2],
+    head: u8,
+    sector: [u8; 2],
+});
 
 /// `struct scsi_reassign_blocks`: REASSIGN BLOCKS.
 #[repr(C)]
@@ -238,6 +268,13 @@ pub struct ScsiReassignBlocks {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiReassignBlocks {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 3],
+    control: u8,
+});
 
 /// `REZERO_UNIT`.
 pub const REZERO_UNIT: u8 = 0x01;
@@ -255,6 +292,13 @@ pub struct ScsiRezeroUnit {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiRezeroUnit {
+    opcode: u8,
+    byte2: u8,
+    reserved: [u8; 3],
+    control: u8,
+});
+
 /// `struct scsi_rw`: READ (6) and WRITE (6): `READ_COMMAND` and `WRITE_COMMAND`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -268,6 +312,13 @@ pub struct ScsiRw {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiRw {
+    opcode: u8,
+    addr: [u8; 3],
+    length: u8,
+    control: u8,
+});
 
 /// `SRW_TOPADDR`: `scsi_rw.addr[0]`: only 5 bits here.
 pub const SRW_TOPADDR: u8 = 0x1F;
@@ -289,6 +340,15 @@ pub struct ScsiRw10 {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiRw10 {
+    opcode: u8,
+    byte2: u8,
+    addr: [u8; 4],
+    reserved: u8,
+    length: [u8; 2],
+    control: u8,
+});
+
 /// `SRWB_RELADDR`: `scsi_rw_10.byte2`.
 pub const SRWB_RELADDR: u8 = 0x01;
 /// `struct scsi_rw_12`: READ (12) and WRITE (12).
@@ -309,6 +369,15 @@ pub struct ScsiRw12 {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiRw12 {
+    opcode: u8,
+    byte2: u8,
+    addr: [u8; 4],
+    length: [u8; 4],
+    reserved: u8,
+    control: u8,
+});
+
 /// `struct scsi_rw_16`: READ (16) and WRITE (16).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -327,6 +396,15 @@ pub struct ScsiRw16 {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiRw16 {
+    opcode: u8,
+    byte2: u8,
+    addr: [u8; 8],
+    length: [u8; 4],
+    reserved: u8,
+    control: u8,
+});
+
 /// `struct scsi_write_same_10`: WRITE SAME (10).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -344,6 +422,15 @@ pub struct ScsiWriteSame10 {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiWriteSame10 {
+    opcode: u8,
+    flags: u8,
+    lba: [u8; 4],
+    group_number: u8,
+    length: [u8; 2],
+    control: u8,
+});
 
 /// `WRITE_SAME_F_LBDATA`: `scsi_write_same_10.flags`.
 pub const WRITE_SAME_F_LBDATA: u8 = 1 << 1;
@@ -367,6 +454,15 @@ pub struct ScsiWriteSame16 {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiWriteSame16 {
+    opcode: u8,
+    flags: u8,
+    lba: [u8; 8],
+    length: [u8; 4],
+    group_number: u8,
+    control: u8,
+});
+
 /// `WRITE_SAME_F_UNMAP`: `scsi_write_same_16.flags`, in addition to the WRITE SAME (10) flags.
 pub const WRITE_SAME_F_UNMAP: u8 = 1 << 3;
 /// `WRITE_SAME_F_ANCHOR`.
@@ -389,6 +485,15 @@ pub struct ScsiUnmap {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiUnmap {
+    opcode: u8,
+    anchor: u8,
+    _reserved: [u8; 4],
+    group_number: u8,
+    list_len: [u8; 2],
+    control: u8,
+});
+
 /// `struct scsi_unmap_data`: the UNMAP parameter list header, followed by [`ScsiUnmapDesc`]s.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -401,6 +506,12 @@ pub struct ScsiUnmapData {
     pub _reserved: [u8; 4],
 }
 
+sysdefs::abi_pod!(ScsiUnmapData {
+    data_length: [u8; 2],
+    desc_length: [u8; 2],
+    _reserved: [u8; 4],
+});
+
 /// `struct scsi_unmap_desc`: an UNMAP block descriptor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -412,6 +523,12 @@ pub struct ScsiUnmapDesc {
     /// `_reserved`.
     pub _reserved: [u8; 4],
 }
+
+sysdefs::abi_pod!(ScsiUnmapDesc {
+    logical_addr: [u8; 8],
+    logical_blocks: [u8; 4],
+    _reserved: [u8; 4],
+});
 
 /// `struct scsi_read_capacity`: READ CAPACITY (10).
 #[repr(C)]
@@ -428,6 +545,14 @@ pub struct ScsiReadCapacity {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiReadCapacity {
+    opcode: u8,
+    byte2: u8,
+    addr: [u8; 4],
+    unused: [u8; 3],
+    control: u8,
+});
 
 /// `struct scsi_read_capacity_16`: READ CAPACITY (16), a service action of `READ_CAPACITY_16`.
 #[repr(C)]
@@ -447,6 +572,15 @@ pub struct ScsiReadCapacity16 {
     pub control: u8,
 }
 
+sysdefs::abi_pod!(ScsiReadCapacity16 {
+    opcode: u8,
+    byte2: u8,
+    addr: [u8; 8],
+    length: [u8; 4],
+    reserved: u8,
+    control: u8,
+});
+
 /// `SRC16_SERVICE_ACTION`: `scsi_read_capacity_16.byte2`.
 pub const SRC16_SERVICE_ACTION: u8 = 0x10;
 /// `struct scsi_start_stop`: START STOP UNIT.
@@ -464,6 +598,14 @@ pub struct ScsiStartStop {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiStartStop {
+    opcode: u8,
+    byte2: u8,
+    unused: [u8; 2],
+    how: u8,
+    control: u8,
+});
 
 /// `SSS_STOP`: `scsi_start_stop.how`.
 pub const SSS_STOP: u8 = 0x00;
@@ -492,6 +634,15 @@ pub struct ScsiSynchronizeCache {
     /// `control`.
     pub control: u8,
 }
+
+sysdefs::abi_pod!(ScsiSynchronizeCache {
+    opcode: u8,
+    flags: u8,
+    addr: [u8; 4],
+    reserved: u8,
+    length: [u8; 2],
+    control: u8,
+});
 
 /// `SSC_RELADR`: `scsi_synchronize_cache.flags`.
 pub const SSC_RELADR: u8 = 0x01;
@@ -539,6 +690,8 @@ pub struct ScsiReassignBlocksDefectDescriptor {
     pub dlbaddr: [u8; 4],
 }
 
+sysdefs::abi_pod!(ScsiReassignBlocksDefectDescriptor { dlbaddr: [u8; 4] });
+
 /// `struct scsi_reassign_blocks_data`: the REASSIGN BLOCKS parameter list.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -550,6 +703,12 @@ pub struct ScsiReassignBlocksData {
     /// `defect_descriptor`.
     pub defect_descriptor: [ScsiReassignBlocksDefectDescriptor; 1],
 }
+
+sysdefs::abi_pod!(ScsiReassignBlocksData {
+    reserved: [u8; 2],
+    length: [u8; 2],
+    defect_descriptor: [ScsiReassignBlocksDefectDescriptor; 1],
+});
 
 /* Only the lower 6 bits of the pg_code field are used for page #. */
 /// `PAGE_DISK_FORMAT`.
@@ -598,6 +757,24 @@ pub struct PageDiskFormat {
     pub reserved3: u8,
 }
 
+sysdefs::abi_pod!(PageDiskFormat {
+    pg_code: u8,
+    pg_length: u8,
+    trk_z: [u8; 2],
+    alt_sec: [u8; 2],
+    alt_trk_z: [u8; 2],
+    alt_trk_v: [u8; 2],
+    ph_sec_t: [u8; 2],
+    bytes_s: [u8; 2],
+    interleave: [u8; 2],
+    trk_skew: [u8; 2],
+    cyl_skew: [u8; 2],
+    flags: u8,
+    reserved1: u8,
+    reserved2: u8,
+    reserved3: u8,
+});
+
 /// `DISK_FMT_SURF`: `page_disk_format.flags`.
 pub const DISK_FMT_SURF: u8 = 0x10;
 /// `DISK_FMT_RMB`.
@@ -639,6 +816,23 @@ pub struct PageRigidGeometry {
     /// `reserved3`.
     pub reserved3: u8,
 }
+
+sysdefs::abi_pod!(PageRigidGeometry {
+    pg_code: u8,
+    pg_length: u8,
+    ncyl: [u8; 3],
+    nheads: u8,
+    st_cyl_wp: [u8; 3],
+    st_cyl_rwc: [u8; 3],
+    driv_step: [u8; 2],
+    land_zone: [u8; 3],
+    sp_sync_ctl: u8,
+    rot_offset: u8,
+    reserved1: u8,
+    rpm: [u8; 2],
+    reserved2: u8,
+    reserved3: u8,
+});
 
 /// `SPINDLE_SYNCH_MASK`: mask of valid bits.
 pub const SPINDLE_SYNCH_MASK: u8 = 0x03;
@@ -704,6 +898,33 @@ pub struct PageFlexGeometry {
     pub reserved2: u8,
 }
 
+sysdefs::abi_pod!(PageFlexGeometry {
+    pg_code: u8,
+    pg_length: u8,
+    xfr_rate: [u8; 2],
+    nheads: u8,
+    ph_sec_tr: u8,
+    bytes_s: [u8; 2],
+    ncyl: [u8; 2],
+    st_cyl_wp: [u8; 2],
+    st_cyl_rwc: [u8; 2],
+    driv_step: [u8; 2],
+    driv_step_w: u8,
+    head_settle: [u8; 2],
+    motor_on: u8,
+    motor_off: u8,
+    flags: u8,
+    step_p_cyl: u8,
+    write_pre: u8,
+    head_load: u8,
+    head_unload: u8,
+    pin_34_2: u8,
+    pin_4_1: u8,
+    rpm: [u8; 2],
+    reserved1: u8,
+    reserved2: u8,
+});
+
 /// `MOTOR_ON`: motor on (pin 16)?.
 pub const MOTOR_ON: u8 = 0x20;
 /// `START_AT_SECTOR_1`: start at sector 1.
@@ -731,6 +952,17 @@ pub struct PageReducedGeometry {
     /// `reserved`.
     pub reserved: u8,
 }
+
+sysdefs::abi_pod!(PageReducedGeometry {
+    pg_code: u8,
+    pg_length: u8,
+    wcd: u8,
+    bytes_s: [u8; 2],
+    sectors: [u8; 5],
+    pow_perf: u8,
+    flags: u8,
+    reserved: u8,
+});
 
 /// `LOCK_DISABLED`.
 pub const LOCK_DISABLED: u8 = 0x1;
@@ -761,6 +993,17 @@ pub struct PageCachingMode {
     /// `max_prefetch_ceil`.
     pub max_prefetch_ceil: [u8; 2],
 }
+
+sysdefs::abi_pod!(PageCachingMode {
+    pg_code: u8,
+    pg_length: u8,
+    flags: u8,
+    priority: u8,
+    dis_prefetch_tl: [u8; 2],
+    min_prefetch: [u8; 2],
+    max_prefetch: [u8; 2],
+    max_prefetch_ceil: [u8; 2],
+});
 
 /// `PG_CACHE_FL_RCD`.
 pub const PG_CACHE_FL_RCD: u8 = 1 << 0;
@@ -823,6 +1066,21 @@ pub struct ScsiVpdDiskLimits {
     pub _reserved2: [u8; 28],
 }
 
+sysdefs::abi_pod!(ScsiVpdDiskLimits {
+    hdr: ScsiVpdHdr,
+    _reserved1: [u8; 1],
+    max_comp_wr_len: u8,
+    optimal_xfer_granularity: [u8; 2],
+    max_xfer_len: [u8; 4],
+    optimal_xfer: [u8; 4],
+    max_xd_prefetch_len: [u8; 4],
+    max_unmap_lba_count: [u8; 4],
+    max_unmap_desc_count: [u8; 4],
+    optimal_unmap_granularity: [u8; 4],
+    unmap_granularity_align: [u8; 4],
+    _reserved2: [u8; 28],
+});
+
 /// `SI_PG_DISK_LIMITS_LEN`: `scsi_vpd_disk_limits` page length.
 pub const SI_PG_DISK_LIMITS_LEN: u8 = 0x10;
 /// `SI_PG_DISK_LIMITS_LEN_THIN`: the page length with thin provisioning.
@@ -847,9 +1105,17 @@ pub struct ScsiVpdDiskInfo {
 
 impl Default for ScsiVpdDiskInfo {
     fn default() -> Self {
-        Self::zeroed()
+        hal::user::zeroed()
     }
 }
+
+sysdefs::abi_pod!(ScsiVpdDiskInfo {
+    hdr: ScsiVpdHdr,
+    rpm: [u8; 2],
+    _reserved1: [u8; 1],
+    form_factor: u8,
+    _reserved2: [u8; 56],
+});
 
 /// `VPD_DISK_INFO_RPM_UNDEF`.
 pub const VPD_DISK_INFO_RPM_UNDEF: u16 = 0x0000;
@@ -883,6 +1149,13 @@ pub struct ScsiVpdDiskThin {
     pub _reserved1: [u8; 2],
 }
 
+sysdefs::abi_pod!(ScsiVpdDiskThin {
+    hdr: ScsiVpdHdr,
+    threshold_exponent: u8,
+    flags: u8,
+    _reserved1: [u8; 2],
+});
+
 /// `VPD_DISK_THIN_DP`: descriptor present.
 pub const VPD_DISK_THIN_DP: u8 = 1 << 0;
 /// `VPD_DISK_THIN_ANC_SUP`.
@@ -895,74 +1168,6 @@ pub const VPD_DISK_THIN_ANC_SUP_YES: u8 = 0x1 << 1;
 pub const VPD_DISK_THIN_TPWS: u8 = 1 << 6;
 /// `VPD_DISK_THIN_TPU`: UNMAP.
 pub const VPD_DISK_THIN_TPU: u8 = 1 << 7;
-
-scsi_wire!(
-    ScsiFormatUnit,
-    ScsiFormatUnitDefectListHeader,
-    ScsiInitializationPatternDescriptor,
-    ScsiDefectDescriptorBf,
-    ScsiDefectDescriptorBfif,
-    ScsiDefectDescriptorPsf,
-    ScsiReassignBlocks,
-    ScsiRezeroUnit,
-    ScsiRw,
-    ScsiRw10,
-    ScsiRw12,
-    ScsiRw16,
-    ScsiWriteSame10,
-    ScsiWriteSame16,
-    ScsiUnmap,
-    ScsiUnmapData,
-    ScsiUnmapDesc,
-    ScsiReadCapacity,
-    ScsiReadCapacity16,
-    ScsiStartStop,
-    ScsiSynchronizeCache,
-    ScsiReassignBlocksDefectDescriptor,
-    ScsiReassignBlocksData,
-    PageDiskFormat,
-    PageRigidGeometry,
-    PageFlexGeometry,
-    PageReducedGeometry,
-    PageCachingMode,
-    ScsiVpdDiskLimits,
-    ScsiVpdDiskInfo,
-    ScsiVpdDiskThin,
-);
-
-const _: () = {
-    assert!(size_of::<ScsiFormatUnit>() == 6);
-    assert!(size_of::<ScsiFormatUnitDefectListHeader>() == 4);
-    assert!(size_of::<ScsiInitializationPatternDescriptor>() == 4);
-    assert!(size_of::<ScsiDefectDescriptorBf>() == 4);
-    assert!(size_of::<ScsiDefectDescriptorBfif>() == 5);
-    assert!(size_of::<ScsiDefectDescriptorPsf>() == 5);
-    assert!(size_of::<ScsiReassignBlocks>() == 6);
-    assert!(size_of::<ScsiRezeroUnit>() == 6);
-    assert!(size_of::<ScsiRw>() == 6);
-    assert!(size_of::<ScsiRw10>() == 10);
-    assert!(size_of::<ScsiRw12>() == 12);
-    assert!(size_of::<ScsiRw16>() == 16);
-    assert!(size_of::<ScsiWriteSame10>() == 10);
-    assert!(size_of::<ScsiWriteSame16>() == 16);
-    assert!(size_of::<ScsiUnmap>() == 10);
-    assert!(size_of::<ScsiUnmapData>() == 8);
-    assert!(size_of::<ScsiUnmapDesc>() == 16);
-    assert!(size_of::<ScsiReadCapacity>() == 10);
-    assert!(size_of::<ScsiReadCapacity16>() == 16);
-    assert!(size_of::<ScsiStartStop>() == 6);
-    assert!(size_of::<ScsiSynchronizeCache>() == 10);
-    assert!(size_of::<ScsiReassignBlocksDefectDescriptor>() == 4);
-    assert!(size_of::<ScsiReassignBlocksData>() == 8);
-    assert!(size_of::<PageDiskFormat>() == 24);
-    assert!(size_of::<PageRigidGeometry>() == 24);
-    assert!(size_of::<PageFlexGeometry>() == 32);
-    assert!(size_of::<PageReducedGeometry>() == 13);
-    assert!(size_of::<PageCachingMode>() == 12);
-    assert!(size_of::<ScsiVpdDiskLimits>() == 64);
-    assert!(size_of::<ScsiVpdDiskInfo>() == 64);
-    assert!(size_of::<ScsiVpdDiskThin>() == 8);
-};
 /* </CODE> */
 
 /* <TESTS> */
@@ -970,11 +1175,288 @@ const _: () = {
 mod tests {
     // Host tests for `scsi_disk.rs`.
 
-    use core::mem::offset_of;
+    use core::mem::{align_of, offset_of, size_of};
+    use core::slice;
     use std::assert_eq;
 
     use super::*;
-    use crate::scsi::scsi_all::{ScsiGeneric, wire_mut, wire_ref};
+    use crate::dev::scsi::scsi_all::ScsiGeneric;
+
+    macro_rules! c {
+        ($e:expr, $v:expr) => {
+            (stringify!($e), $e, $v)
+        };
+    }
+
+    /// Every structure's size, alignment and member offsets: the C compiler's values for
+    /// `sys/scsi/scsi_disk.h` on arm64 (LZ's size assertions, and the offsets besides).
+    #[test]
+    fn layouts_match_the_c() {
+        let rows: &[(&str, usize, usize)] = &[
+            c!(size_of::<ScsiFormatUnit>(), 6),
+            c!(align_of::<ScsiFormatUnit>(), 1),
+            c!(offset_of!(ScsiFormatUnit, opcode), 0),
+            c!(offset_of!(ScsiFormatUnit, flags), 1),
+            c!(offset_of!(ScsiFormatUnit, vendor_specific), 2),
+            c!(offset_of!(ScsiFormatUnit, interleave), 3),
+            c!(offset_of!(ScsiFormatUnit, control), 5),
+            c!(size_of::<ScsiFormatUnitDefectListHeader>(), 4),
+            c!(align_of::<ScsiFormatUnitDefectListHeader>(), 1),
+            c!(offset_of!(ScsiFormatUnitDefectListHeader, reserved), 0),
+            c!(offset_of!(ScsiFormatUnitDefectListHeader, flags), 1),
+            c!(
+                offset_of!(ScsiFormatUnitDefectListHeader, defect_lst_len),
+                2
+            ),
+            c!(size_of::<ScsiInitializationPatternDescriptor>(), 4),
+            c!(align_of::<ScsiInitializationPatternDescriptor>(), 1),
+            c!(
+                offset_of!(ScsiInitializationPatternDescriptor, ip_modifier),
+                0
+            ),
+            c!(
+                offset_of!(ScsiInitializationPatternDescriptor, pattern_type),
+                1
+            ),
+            c!(
+                offset_of!(ScsiInitializationPatternDescriptor, pattern_length),
+                2
+            ),
+            c!(size_of::<ScsiDefectDescriptorBf>(), 4),
+            c!(align_of::<ScsiDefectDescriptorBf>(), 1),
+            c!(offset_of!(ScsiDefectDescriptorBf, block_address), 0),
+            c!(size_of::<ScsiDefectDescriptorBfif>(), 5),
+            c!(align_of::<ScsiDefectDescriptorBfif>(), 1),
+            c!(offset_of!(ScsiDefectDescriptorBfif, cylinder), 0),
+            c!(offset_of!(ScsiDefectDescriptorBfif, head), 2),
+            c!(offset_of!(ScsiDefectDescriptorBfif, bytes_from_index), 3),
+            c!(size_of::<ScsiDefectDescriptorPsf>(), 5),
+            c!(align_of::<ScsiDefectDescriptorPsf>(), 1),
+            c!(offset_of!(ScsiDefectDescriptorPsf, cylinder), 0),
+            c!(offset_of!(ScsiDefectDescriptorPsf, head), 2),
+            c!(offset_of!(ScsiDefectDescriptorPsf, sector), 3),
+            c!(size_of::<ScsiReassignBlocks>(), 6),
+            c!(align_of::<ScsiReassignBlocks>(), 1),
+            c!(offset_of!(ScsiReassignBlocks, opcode), 0),
+            c!(offset_of!(ScsiReassignBlocks, byte2), 1),
+            c!(offset_of!(ScsiReassignBlocks, unused), 2),
+            c!(offset_of!(ScsiReassignBlocks, control), 5),
+            c!(size_of::<ScsiRezeroUnit>(), 6),
+            c!(align_of::<ScsiRezeroUnit>(), 1),
+            c!(offset_of!(ScsiRezeroUnit, opcode), 0),
+            c!(offset_of!(ScsiRezeroUnit, byte2), 1),
+            c!(offset_of!(ScsiRezeroUnit, reserved), 2),
+            c!(offset_of!(ScsiRezeroUnit, control), 5),
+            c!(size_of::<ScsiRw>(), 6),
+            c!(align_of::<ScsiRw>(), 1),
+            c!(offset_of!(ScsiRw, opcode), 0),
+            c!(offset_of!(ScsiRw, addr), 1),
+            c!(offset_of!(ScsiRw, length), 4),
+            c!(offset_of!(ScsiRw, control), 5),
+            c!(size_of::<ScsiRw10>(), 10),
+            c!(align_of::<ScsiRw10>(), 1),
+            c!(offset_of!(ScsiRw10, opcode), 0),
+            c!(offset_of!(ScsiRw10, byte2), 1),
+            c!(offset_of!(ScsiRw10, addr), 2),
+            c!(offset_of!(ScsiRw10, reserved), 6),
+            c!(offset_of!(ScsiRw10, length), 7),
+            c!(offset_of!(ScsiRw10, control), 9),
+            c!(size_of::<ScsiRw12>(), 12),
+            c!(align_of::<ScsiRw12>(), 1),
+            c!(offset_of!(ScsiRw12, opcode), 0),
+            c!(offset_of!(ScsiRw12, byte2), 1),
+            c!(offset_of!(ScsiRw12, addr), 2),
+            c!(offset_of!(ScsiRw12, length), 6),
+            c!(offset_of!(ScsiRw12, reserved), 10),
+            c!(offset_of!(ScsiRw12, control), 11),
+            c!(size_of::<ScsiRw16>(), 16),
+            c!(align_of::<ScsiRw16>(), 1),
+            c!(offset_of!(ScsiRw16, opcode), 0),
+            c!(offset_of!(ScsiRw16, byte2), 1),
+            c!(offset_of!(ScsiRw16, addr), 2),
+            c!(offset_of!(ScsiRw16, length), 10),
+            c!(offset_of!(ScsiRw16, reserved), 14),
+            c!(offset_of!(ScsiRw16, control), 15),
+            c!(size_of::<ScsiWriteSame10>(), 10),
+            c!(align_of::<ScsiWriteSame10>(), 1),
+            c!(offset_of!(ScsiWriteSame10, opcode), 0),
+            c!(offset_of!(ScsiWriteSame10, flags), 1),
+            c!(offset_of!(ScsiWriteSame10, lba), 2),
+            c!(offset_of!(ScsiWriteSame10, group_number), 6),
+            c!(offset_of!(ScsiWriteSame10, length), 7),
+            c!(offset_of!(ScsiWriteSame10, control), 9),
+            c!(size_of::<ScsiWriteSame16>(), 16),
+            c!(align_of::<ScsiWriteSame16>(), 1),
+            c!(offset_of!(ScsiWriteSame16, opcode), 0),
+            c!(offset_of!(ScsiWriteSame16, flags), 1),
+            c!(offset_of!(ScsiWriteSame16, lba), 2),
+            c!(offset_of!(ScsiWriteSame16, length), 10),
+            c!(offset_of!(ScsiWriteSame16, group_number), 14),
+            c!(offset_of!(ScsiWriteSame16, control), 15),
+            c!(size_of::<ScsiUnmap>(), 10),
+            c!(align_of::<ScsiUnmap>(), 1),
+            c!(offset_of!(ScsiUnmap, opcode), 0),
+            c!(offset_of!(ScsiUnmap, anchor), 1),
+            c!(offset_of!(ScsiUnmap, _reserved), 2),
+            c!(offset_of!(ScsiUnmap, group_number), 6),
+            c!(offset_of!(ScsiUnmap, list_len), 7),
+            c!(offset_of!(ScsiUnmap, control), 9),
+            c!(size_of::<ScsiUnmapData>(), 8),
+            c!(align_of::<ScsiUnmapData>(), 1),
+            c!(offset_of!(ScsiUnmapData, data_length), 0),
+            c!(offset_of!(ScsiUnmapData, desc_length), 2),
+            c!(offset_of!(ScsiUnmapData, _reserved), 4),
+            c!(size_of::<ScsiUnmapDesc>(), 16),
+            c!(align_of::<ScsiUnmapDesc>(), 1),
+            c!(offset_of!(ScsiUnmapDesc, logical_addr), 0),
+            c!(offset_of!(ScsiUnmapDesc, logical_blocks), 8),
+            c!(offset_of!(ScsiUnmapDesc, _reserved), 12),
+            c!(size_of::<ScsiReadCapacity>(), 10),
+            c!(align_of::<ScsiReadCapacity>(), 1),
+            c!(offset_of!(ScsiReadCapacity, opcode), 0),
+            c!(offset_of!(ScsiReadCapacity, byte2), 1),
+            c!(offset_of!(ScsiReadCapacity, addr), 2),
+            c!(offset_of!(ScsiReadCapacity, unused), 6),
+            c!(offset_of!(ScsiReadCapacity, control), 9),
+            c!(size_of::<ScsiReadCapacity16>(), 16),
+            c!(align_of::<ScsiReadCapacity16>(), 1),
+            c!(offset_of!(ScsiReadCapacity16, opcode), 0),
+            c!(offset_of!(ScsiReadCapacity16, byte2), 1),
+            c!(offset_of!(ScsiReadCapacity16, addr), 2),
+            c!(offset_of!(ScsiReadCapacity16, length), 10),
+            c!(offset_of!(ScsiReadCapacity16, reserved), 14),
+            c!(offset_of!(ScsiReadCapacity16, control), 15),
+            c!(size_of::<ScsiStartStop>(), 6),
+            c!(align_of::<ScsiStartStop>(), 1),
+            c!(offset_of!(ScsiStartStop, opcode), 0),
+            c!(offset_of!(ScsiStartStop, byte2), 1),
+            c!(offset_of!(ScsiStartStop, unused), 2),
+            c!(offset_of!(ScsiStartStop, how), 4),
+            c!(offset_of!(ScsiStartStop, control), 5),
+            c!(size_of::<ScsiSynchronizeCache>(), 10),
+            c!(align_of::<ScsiSynchronizeCache>(), 1),
+            c!(offset_of!(ScsiSynchronizeCache, opcode), 0),
+            c!(offset_of!(ScsiSynchronizeCache, flags), 1),
+            c!(offset_of!(ScsiSynchronizeCache, addr), 2),
+            c!(offset_of!(ScsiSynchronizeCache, reserved), 6),
+            c!(offset_of!(ScsiSynchronizeCache, length), 7),
+            c!(offset_of!(ScsiSynchronizeCache, control), 9),
+            c!(size_of::<ScsiReassignBlocksData>(), 8),
+            c!(align_of::<ScsiReassignBlocksData>(), 1),
+            c!(offset_of!(ScsiReassignBlocksData, reserved), 0),
+            c!(offset_of!(ScsiReassignBlocksData, length), 2),
+            c!(offset_of!(ScsiReassignBlocksData, defect_descriptor), 4),
+            c!(size_of::<PageDiskFormat>(), 24),
+            c!(align_of::<PageDiskFormat>(), 1),
+            c!(offset_of!(PageDiskFormat, pg_code), 0),
+            c!(offset_of!(PageDiskFormat, pg_length), 1),
+            c!(offset_of!(PageDiskFormat, trk_z), 2),
+            c!(offset_of!(PageDiskFormat, alt_sec), 4),
+            c!(offset_of!(PageDiskFormat, alt_trk_z), 6),
+            c!(offset_of!(PageDiskFormat, alt_trk_v), 8),
+            c!(offset_of!(PageDiskFormat, ph_sec_t), 10),
+            c!(offset_of!(PageDiskFormat, bytes_s), 12),
+            c!(offset_of!(PageDiskFormat, interleave), 14),
+            c!(offset_of!(PageDiskFormat, trk_skew), 16),
+            c!(offset_of!(PageDiskFormat, cyl_skew), 18),
+            c!(offset_of!(PageDiskFormat, flags), 20),
+            c!(offset_of!(PageDiskFormat, reserved1), 21),
+            c!(offset_of!(PageDiskFormat, reserved2), 22),
+            c!(offset_of!(PageDiskFormat, reserved3), 23),
+            c!(size_of::<PageRigidGeometry>(), 24),
+            c!(align_of::<PageRigidGeometry>(), 1),
+            c!(offset_of!(PageRigidGeometry, pg_code), 0),
+            c!(offset_of!(PageRigidGeometry, pg_length), 1),
+            c!(offset_of!(PageRigidGeometry, ncyl), 2),
+            c!(offset_of!(PageRigidGeometry, nheads), 5),
+            c!(offset_of!(PageRigidGeometry, st_cyl_wp), 6),
+            c!(offset_of!(PageRigidGeometry, st_cyl_rwc), 9),
+            c!(offset_of!(PageRigidGeometry, driv_step), 12),
+            c!(offset_of!(PageRigidGeometry, land_zone), 14),
+            c!(offset_of!(PageRigidGeometry, sp_sync_ctl), 17),
+            c!(offset_of!(PageRigidGeometry, rot_offset), 18),
+            c!(offset_of!(PageRigidGeometry, reserved1), 19),
+            c!(offset_of!(PageRigidGeometry, rpm), 20),
+            c!(offset_of!(PageRigidGeometry, reserved2), 22),
+            c!(offset_of!(PageRigidGeometry, reserved3), 23),
+            c!(size_of::<PageFlexGeometry>(), 32),
+            c!(align_of::<PageFlexGeometry>(), 1),
+            c!(offset_of!(PageFlexGeometry, pg_code), 0),
+            c!(offset_of!(PageFlexGeometry, pg_length), 1),
+            c!(offset_of!(PageFlexGeometry, xfr_rate), 2),
+            c!(offset_of!(PageFlexGeometry, nheads), 4),
+            c!(offset_of!(PageFlexGeometry, ph_sec_tr), 5),
+            c!(offset_of!(PageFlexGeometry, bytes_s), 6),
+            c!(offset_of!(PageFlexGeometry, ncyl), 8),
+            c!(offset_of!(PageFlexGeometry, st_cyl_wp), 10),
+            c!(offset_of!(PageFlexGeometry, st_cyl_rwc), 12),
+            c!(offset_of!(PageFlexGeometry, driv_step), 14),
+            c!(offset_of!(PageFlexGeometry, driv_step_w), 16),
+            c!(offset_of!(PageFlexGeometry, head_settle), 17),
+            c!(offset_of!(PageFlexGeometry, motor_on), 19),
+            c!(offset_of!(PageFlexGeometry, motor_off), 20),
+            c!(offset_of!(PageFlexGeometry, flags), 21),
+            c!(offset_of!(PageFlexGeometry, step_p_cyl), 22),
+            c!(offset_of!(PageFlexGeometry, write_pre), 23),
+            c!(offset_of!(PageFlexGeometry, head_load), 24),
+            c!(offset_of!(PageFlexGeometry, head_unload), 25),
+            c!(offset_of!(PageFlexGeometry, pin_34_2), 26),
+            c!(offset_of!(PageFlexGeometry, pin_4_1), 27),
+            c!(offset_of!(PageFlexGeometry, rpm), 28),
+            c!(offset_of!(PageFlexGeometry, reserved1), 30),
+            c!(offset_of!(PageFlexGeometry, reserved2), 31),
+            c!(size_of::<PageReducedGeometry>(), 13),
+            c!(align_of::<PageReducedGeometry>(), 1),
+            c!(offset_of!(PageReducedGeometry, pg_code), 0),
+            c!(offset_of!(PageReducedGeometry, pg_length), 1),
+            c!(offset_of!(PageReducedGeometry, wcd), 2),
+            c!(offset_of!(PageReducedGeometry, bytes_s), 3),
+            c!(offset_of!(PageReducedGeometry, sectors), 5),
+            c!(offset_of!(PageReducedGeometry, pow_perf), 10),
+            c!(offset_of!(PageReducedGeometry, flags), 11),
+            c!(offset_of!(PageReducedGeometry, reserved), 12),
+            c!(size_of::<PageCachingMode>(), 12),
+            c!(align_of::<PageCachingMode>(), 1),
+            c!(offset_of!(PageCachingMode, pg_code), 0),
+            c!(offset_of!(PageCachingMode, pg_length), 1),
+            c!(offset_of!(PageCachingMode, flags), 2),
+            c!(offset_of!(PageCachingMode, priority), 3),
+            c!(offset_of!(PageCachingMode, dis_prefetch_tl), 4),
+            c!(offset_of!(PageCachingMode, min_prefetch), 6),
+            c!(offset_of!(PageCachingMode, max_prefetch), 8),
+            c!(offset_of!(PageCachingMode, max_prefetch_ceil), 10),
+            c!(size_of::<ScsiVpdDiskLimits>(), 64),
+            c!(align_of::<ScsiVpdDiskLimits>(), 1),
+            c!(offset_of!(ScsiVpdDiskLimits, hdr), 0),
+            c!(offset_of!(ScsiVpdDiskLimits, _reserved1), 4),
+            c!(offset_of!(ScsiVpdDiskLimits, max_comp_wr_len), 5),
+            c!(offset_of!(ScsiVpdDiskLimits, optimal_xfer_granularity), 6),
+            c!(offset_of!(ScsiVpdDiskLimits, max_xfer_len), 8),
+            c!(offset_of!(ScsiVpdDiskLimits, optimal_xfer), 12),
+            c!(offset_of!(ScsiVpdDiskLimits, max_xd_prefetch_len), 16),
+            c!(offset_of!(ScsiVpdDiskLimits, max_unmap_lba_count), 20),
+            c!(offset_of!(ScsiVpdDiskLimits, max_unmap_desc_count), 24),
+            c!(offset_of!(ScsiVpdDiskLimits, optimal_unmap_granularity), 28),
+            c!(offset_of!(ScsiVpdDiskLimits, unmap_granularity_align), 32),
+            c!(offset_of!(ScsiVpdDiskLimits, _reserved2), 36),
+            c!(size_of::<ScsiVpdDiskInfo>(), 64),
+            c!(align_of::<ScsiVpdDiskInfo>(), 1),
+            c!(offset_of!(ScsiVpdDiskInfo, hdr), 0),
+            c!(offset_of!(ScsiVpdDiskInfo, rpm), 4),
+            c!(offset_of!(ScsiVpdDiskInfo, _reserved1), 6),
+            c!(offset_of!(ScsiVpdDiskInfo, form_factor), 7),
+            c!(offset_of!(ScsiVpdDiskInfo, _reserved2), 8),
+            c!(size_of::<ScsiVpdDiskThin>(), 8),
+            c!(align_of::<ScsiVpdDiskThin>(), 1),
+            c!(offset_of!(ScsiVpdDiskThin, hdr), 0),
+            c!(offset_of!(ScsiVpdDiskThin, threshold_exponent), 4),
+            c!(offset_of!(ScsiVpdDiskThin, flags), 5),
+            c!(offset_of!(ScsiVpdDiskThin, _reserved1), 6),
+        ];
+        for &(what, ours, c) in rows {
+            assert_eq!(ours, c, "{what}");
+        }
+    }
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
@@ -1049,13 +1531,15 @@ mod tests {
 
     #[test]
     fn cdbs_overlay_the_generic_command() {
-        let mut cmd = ScsiGeneric::zeroed();
-        let rw: &mut ScsiRw10 = wire_mut(cmd.as_bytes_mut());
+        let mut cmd: ScsiGeneric = hal::user::zeroed();
+        let bytes = hal::user::bytes_of_mut(slice::from_mut(&mut cmd));
+        let rw = hal::mem::pod::view_mut::<ScsiRw10>(bytes, 0).expect("10 of 16 bytes");
         rw.opcode = READ_10;
         rw.addr = [0x01, 0x02, 0x03, 0x04];
         rw.length = [0x00, 0x08];
         assert_eq!(&cmd.bytes[1..8], &[1, 2, 3, 4, 0, 0, 8]);
-        let back: &ScsiRw10 = wire_ref(cmd.as_bytes());
+        let back: ScsiRw10 =
+            hal::mem::pod::at(hal::user::bytes_of(slice::from_ref(&cmd)), 0).expect("a copy");
         assert_eq!(back.length, [0x00, 0x08]);
     }
 

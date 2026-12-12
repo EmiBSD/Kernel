@@ -56,14 +56,6 @@
 //! LZ: sys/ufs/mfs/mfsnode.rs@3c62ede68802
 //!
 //! ## Deviations
-//! - `mfs_bufq` (`struct bufq`, `bufq_init(BUFQ_FIFO)`) is the fifo discipline itself
-//!   (`fs::bufq::Fifo`, the C's `bufq_fifo`) under the node's own mutex at `IPL_BIO` (the C's
-//!   `bufq_mtx`), not a queue on the global registry `bufqs`: a registered queue must outlive
-//!   every buffer's back link (`b_bq`), and the node dies at reclaim. What the registry adds
-//!   and this queue lacks: `bufq_quiesce`'s stop for suspend (no suspend path on arm64) and the
-//!   outstanding count, through which the C's `bwrite` throttles a writer once `bufq_hi`
-//!   buffers are queued on the file system (`bufq_wait`); nothing userland sees but the
-//!   timing of a writer above that mark (D-N5.5b-3).
 //! - `mfs_buflist` ("list of I/O requests") is gone: nothing in the C reads or writes it.
 //! - `mfs_baseoff` is a user address (`usize`) of the process that mounted the file system,
 //!   which `mfs_doio` reaches with `copyin`/`copyout`; `mfs_size` is the C's `long` (`i64`).
@@ -84,19 +76,23 @@
 //!   `v_data` (`mfs_strategy` per request, `mfs_close`, `mfs_inactive`, `mfs_reclaim`,
 //!   `mfs_start` once); the queue's mutex is the C's `bufq_mtx` (one section per queue and
 //!   dequeue, as `bufq_queue`/`bufq_dequeue`).
+//! - `mfs_bufq` is a counted disk queue of the registry `bufqs` (N7.4p, closing D-N5.5b-3):
+//!   `bufq_init(BUFQ_FIFO)` when the node is made and `bufq_destroy` at `mfs_reclaim`, as the
+//!   C's. From N5.5b3 to N7.4p it was the fifo discipline alone under the node's own mutex,
+//!   since a queue on `bufqs` had to outlive every buffer's `&'static` back link and the node
+//!   dies at reclaim: `bufq_quiesce` did not stop it and `bwrite` did not throttle a writer on
+//!   it (`bufq_wait`). Now the node holds a handle ([`BufqRef`]) and each queued buffer
+//!   another, so the queue lives until its last I/O is done whatever the node's end; the cost
+//!   is the kernel queue's (two atomic operations per queued buffer, no lock more).
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::cpu::intr::{IPL_BIO, splraise};
 use hal::mem::malloc::{M_WAITOK, MArc};
-use hal::sync::mutex::Mutexed;
-use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
 
 use crate::assert::kpanic;
-use crate::fs::bio::biodone;
-use crate::fs::buf::{B_ERROR, BufRef};
-use crate::fs::bufq::{BufqDiscipline, Fifo, bufq_park, bufq_unpark};
+use crate::fs::buf::{BUFQ_FIFO, BufRef};
+use crate::fs::bufq::{BufqRef, bufq_dequeue, bufq_destroy, bufq_init, bufq_peek, bufq_queue};
 use crate::fs::vnode::{VT_MFS, Vnode};
 use crate::proc::ProcGlue;
 
@@ -107,8 +103,9 @@ pub const M_MFSNODE: i32 = 46;
 pub struct Mfsnode<G: ProcGlue> {
     /// `mfs_vnode`: vnode associated with this mfsnode.
     pub mfs_vnode: &'static Vnode<G>,
-    /// `mfs_bufq`: the queue of I/O requests for the file system's process (the deviations).
-    queue: Mutexed<Fifo>,
+    /// `mfs_bufq`: the queue of I/O requests for the file system's process, a fifo of the
+    /// registry, held (the redesign).
+    queue: BufqRef,
     /// `mfs_baseoff`: base of file system in memory (a user address of the process that
     /// mounted it).
     pub mfs_baseoff: usize,
@@ -135,7 +132,7 @@ impl<G: ProcGlue> Mfsnode<G> {
     pub fn new(vp: &'static Vnode<G>, base: usize, size: i64, tid: Pid) -> MfsnodeRef<G> {
         let node = Self {
             mfs_vnode: vp,
-            queue: Mutexed::new(IPL_BIO, Fifo::new()),
+            queue: bufq_init(BUFQ_FIFO),
             mfs_baseoff: base,
             mfs_size: size,
             mfs_tid: tid,
@@ -148,33 +145,26 @@ impl<G: ProcGlue> Mfsnode<G> {
     }
 
     /// `bufq_queue(&mfsp->mfs_bufq, bp)`: the request's token parked in its buffer, the buffer
-    /// at the queue's tail.
+    /// at the queue's tail, its `b_bq` a handle on the queue until `biodone`.
     pub fn queue(&self, t: BufRef) {
-        let m = bufq_park(t);
-        self.queue.lock().queue(m);
+        bufq_queue(&self.queue, t);
     }
 
     /// `bufq_dequeue(&mfsp->mfs_bufq)`: the request at the queue's head, its token taken back.
     pub fn dequeue(&self) -> Option<BufRef> {
-        let m = self.queue.lock().dequeue()?;
-        Some(bufq_unpark(m))
+        bufq_dequeue(&self.queue)
     }
 
     /// `bufq_peek(&mfsp->mfs_bufq)`: whether a request is queued.
     pub fn queued(&self) -> bool {
-        self.queue.lock().peek()
+        bufq_peek(&self.queue)
     }
 
-    /// `bufq_destroy(&mfsp->mfs_bufq)`'s drain: every request still queued fails with `ENXIO`,
-    /// `biodone` at `splbio` as an interrupt would call it.
-    pub fn drain(&self) {
-        while let Some(t) = self.dequeue() {
-            t.buf().set_error(Some(Errno::ENXIO));
-            t.buf().set(B_ERROR);
-            let s = splraise(IPL_BIO);
-            biodone(t);
-            drop(s);
-        }
+    /// `bufq_destroy(&mfsp->mfs_bufq)` (`mfs_reclaim`): every request still queued fails with
+    /// `ENXIO` (`biodone` at `splbio`, as an interrupt would call it) and the queue leaves the
+    /// registry; the node's handle goes with the node.
+    pub fn destroy(&self) {
+        bufq_destroy(&self.queue);
     }
 
     /// `mfsp->mfs_shutdown == 1`.

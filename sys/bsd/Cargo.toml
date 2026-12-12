@@ -52,15 +52,6 @@ name = "legacy_virtio"
 path = "benches/legacy_virtio.rs"
 harness = false
 
-# Host microbenchmarks of the legacy SCSI midlayer and sd(4) (N7.4.0, decision 43;
-# benches/legacy_scsi.rs), the "before" of the kernel's benches/dev.rs, over a fake adapter
-# that completes inline, never a kernel image:
-# `cargo bench -p bsd --bench legacy_scsi [--profile dev]`.
-[[bench]]
-name = "legacy_scsi"
-path = "benches/legacy_scsi.rs"
-harness = false
-
 # Host microbenchmark of the legacy USB transfer cycle (N7.10a.0, U119; benches/legacy_usb.rs),
 # the "before" of the kernel's benches/dev.rs usb.xfer-cycle, over a host controller double
 # that completes when told, never a kernel image:
@@ -100,7 +91,7 @@ encdebug = []     # OpenBSD `option ENCDEBUG` -> the IPsec DPRINTF messages (net
 tcp_sack_debug = ["kernel/tcp_sack_debug"] # OpenBSD `option TCP_SACK_DEBUG` -> tcp_print_holes in tcp_output (bsd's and, since N6.6a3, the kernel's)
 wdcdebug = []     # OpenBSD `option WDCDEBUG` -> wdc(4)/wd(4) debug messages (WDCDEBUG_PRINT) and the event trace ring (wdcevent.h, wdc_log, ATAIOGETTRACE)
 multiprocessor = [] # OpenBSD `option MULTIPROCESSOR` -> the kernel lock, the spinning mutex, the APs (M11a), the TSC sync test (M11b), the audited MP paths (M11e); a default since decision 40 (2026-10-17): the one kernel every recipe, smoke (`smoke-up` on one processor), image and host test builds, as GENERIC.MP; lib.rs refuses a build without it (the uniprocessor branches still in bsd's inherited and adapted modules are not maintained and go when N4 redesigns them; hal, kernel and abi have no such option: they are MULTIPROCESSOR code only)
-scsiterse = []    # OpenBSD `option SCSITERSE` -> sense codes printed as numbers, no adesc[] table
+scsiterse = ["kernel/scsiterse"] # OpenBSD `option SCSITERSE` -> sense codes printed as numbers, no adesc[] table (bsd's scsi_base and, since N7.4a1, the kernel's)
 miniroot = []     # OpenBSD `option MINIROOTSIZE` -> the ramdisk image compiled in (bsd.rd): rd_root_image/rd_root_size, sized by $EMIBSD_MINIROOTSIZE (sectors), filled by `cargo xtask rdsetroot`; roots on rd0a
 inet6 = []        # OpenBSD option INET6 -> IPv6 (sys/netinet6); default (GENERIC has it)
 wsemul_dumb = ["kernel/wsemul_dumb"]  # OpenBSD `option WSEMUL_DUMB` -> the kernel's wsemul table offers the dumb terminal emulation (kernel::dev::wscons::wsemul_dumb, compiled on every build for its host tests; bsd's copy went at N7.9b5)

@@ -115,6 +115,13 @@
 //! - `bufpool` (`pool_init(.., "bufpl")`) -> [`BUFPL`], a `hal::mem::pool::BoxPool<Buf>` of the
 //!   same name (`vmstat -m`'s `bufpl` row; its item size is this type's, larger than the C's
 //!   by the token's slot and the owned links: the pinned test below).
+//! - N7.4p (U101): `b_bq`, a `&'static Bufq` link (the queue a softc embedded, which lived
+//!   for ever), is a counted handle (`kernel::fs::bufq::BufqRef`) in the part the cache's
+//!   lock guards: `bufq_queue` sets it in the section that parks the token (or, for a token
+//!   parked already, `bsd`'s boundary, in a section of its own), `biodone` takes it in its
+//!   own section ([`Buf::take_bq_locked`]) and drops it after `bufq_done`, so a queue whose
+//!   owner is gone lives until the last I/O from it is done. No section of the lock is added
+//!   on the kernel's path; [`Buf::bq`] lends the queue for as long as the lock is held.
 
 use core::cmp::Ordering;
 use core::mem;
@@ -131,7 +138,7 @@ use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Daddr, Dev, Off};
 
 use super::bio::{CACHE, Cache, VnodeBufs};
-use super::bufq::Bufq;
+use super::bufq::{Bufq, BufqRef};
 use crate::assert::kpanic;
 use crate::vm::km::BufSlot;
 use crate::vm::object::{ObjKind, Object};
@@ -300,12 +307,15 @@ enum Slot {
     Parked(BufRef),
 }
 
-/// What the cache's lock guards in the buffer (the C's `splbio`): its busy state, `b_pobj` and
-/// `b_iodone`.
+/// What the cache's lock guards in the buffer (the C's `splbio`): its busy state, `b_pobj`,
+/// `b_iodone` and `b_bq`.
 struct Owned {
     slot: Slot,
     pages: Pages,
     iodone: Option<Iodone>,
+    /// `b_bq`: the disk queue the buffer is on, or in flight from (`bufq_queue` to
+    /// `biodone`), a handle that keeps the queue alive until the I/O is done.
+    bq: Option<BufqRef>,
 }
 
 /// `struct buf`: the buffer header describes an I/O operation in the kernel.
@@ -361,8 +371,6 @@ pub struct Buf {
     /// `b_vp`: the vnode the buffer belongs to (its buffer half, embedded in the vnode, which
     /// lives for ever).
     b_vp: Link<VnodeBufs>,
-    /// `b_bq`: the disk queue the buffer is on (a softc's, which lives for ever).
-    b_bq: Link<Bufq>,
     /// `b_uobj`: object containing the pages (the buffer cache's dummy object).
     b_uobj: Object,
     /// `b_poffs`: offset within object.
@@ -407,7 +415,6 @@ impl Buf {
             b_saveaddr: AtomicUsize::new(0),
             b_proc: AtomicUsize::new(0),
             b_vp: Link::new(),
-            b_bq: Link::new(),
             b_uobj: Object::dummy(ObjKind::Bufcache, 0),
             b_poffs: AtomicI64::new(0),
             owned: Guarded::new_static_mutexed(
@@ -416,6 +423,7 @@ impl Buf {
                     slot: Slot::Idle(Kva::None),
                     pages: Pages::None,
                     iodone: None,
+                    bq: None,
                 },
             ),
             state: AtomicU8::new(IDLE),
@@ -658,15 +666,25 @@ impl Buf {
         self.b_vp.set(vb);
     }
 
-    /// `bp->b_bq`: the disk queue the buffer is on, `None` for none.
-    #[inline]
-    pub fn bq(&self) -> Option<&'static Bufq> {
-        self.b_bq.get()
+    /// `bp->b_bq`: the disk queue the buffer is on (or in flight from), `None` for none; lent
+    /// for as long as the caller holds the cache's lock.
+    pub fn bq<'a>(&'a self, g: &'a Cache) -> Option<&'a Bufq> {
+        self.owned.get(g).bq.as_deref()
     }
 
-    /// `bp->b_bq = bq` (`bufq_queue`, `bufq_done`).
-    pub(crate) fn set_bq(&self, bq: Option<&'static Bufq>) {
-        self.b_bq.set(bq);
+    /// `bp->b_bq = bq` (`bufq_queue` of a buffer whose token is parked already: `bsd`'s
+    /// boundary), the cache's lock taken; the handle it held before, if any, dropped after.
+    pub(crate) fn set_bq(&self, bq: Option<BufqRef>) {
+        let mut g = CACHE.lock();
+        let old = mem::replace(&mut self.owned.get_mut(&mut g).bq, bq);
+        drop(g);
+        drop(old);
+    }
+
+    /// `bp->b_bq` taken (`biodone`'s `bufq_done(bp->b_bq, bp)`, the C's `bp->b_bq = NULL`):
+    /// the handle the buffer held, for the caller to call `bufq_done` with and drop.
+    pub(crate) fn take_bq_locked(&self, g: &mut Cache) -> Option<BufqRef> {
+        self.owned.get_mut(g).bq.take()
     }
 
     /// Whether the buffer is on one of the cache's queues (`b_freelist.tqe_next != NOLIST`).
@@ -765,6 +783,17 @@ impl Buf {
     pub fn park(t: BufRef) {
         let mut g = CACHE.lock();
         Buf::park_locked(&mut g, t);
+    }
+
+    /// [`Buf::park`] of a buffer `bufq_queue` puts on the disk queue `bq`: `b_bq` set to that
+    /// handle in the same section of the cache's lock (the handle it held before, if any,
+    /// dropped after).
+    pub(crate) fn park_queued(t: BufRef, bq: BufqRef) {
+        let mut g = CACHE.lock();
+        let old = t.buf().owned.get_mut(&mut g).bq.replace(bq);
+        Buf::park_locked(&mut g, t);
+        drop(g);
+        drop(old);
     }
 
     /// [`Buf::park`] under the cache's lock.
@@ -1345,7 +1374,9 @@ mod tests {
         // 100) and the token's slot (the view of an idle mapped buffer, its bare kva slot, or
         // the parked token), `b_pobj` and `b_iodone`: 504 bytes at N5.1's commit 2 (under a
         // leaf lock of the buffer's own), 520 with `b_vp` and `b_bq` (a word each), 528 once
-        // the slot became a cell of the cache's lock (its key a word) with its state byte.
+        // the slot became a cell of the cache's lock (its key a word) with its state byte;
+        // still 528 since N7.4p moved `b_bq` into that lock's part as a counted handle
+        // (the same word).
         assert_eq!(pool().item_size(), Some(size_of::<Buf>()));
         assert_eq!(size_of::<Buf>(), 528);
     }
