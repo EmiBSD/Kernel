@@ -204,7 +204,7 @@ use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
 use hal::mem::pod;
 use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
-use hal::user::{bytes_of, bytes_of_mut, zeroed};
+use hal::user::{bytes_of_mut, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
@@ -1015,7 +1015,7 @@ fn sd_cmd_rw(
         sd_cmd_rw6(generic, read, secno, nsecs)
     } else if disksize > u64::from(u32::MAX) {
         sd_cmd_rw16(generic, read, secno, nsecs)
-    } else if nsecs <= u32::from(u16::MAX) {
+    } else if u16::try_from(nsecs).is_ok() {
         sd_cmd_rw10(generic, read, secno, nsecs)
     } else {
         sd_cmd_rw12(generic, read, secno, nsecs)
@@ -1063,7 +1063,11 @@ pub fn sdstart(owner: AnyArc, mut xs: XsBox) {
     xs.cmdlen = sd_cmd_rw(&mut xs.cmd, old, sc.params.disksize(), read, secno, nsecs);
 
     xs.bp = Some(t);
-    xs.owner = Some(owner.clone());
+    // The transfer holds the softc until sd_buf_done; this call keeps its own handle for
+    // what follows the exec (one counted clone a transfer, named in the Redesign).
+    let held = owner.clone();
+    xs.owner = Some(owner);
+    let sc = sd_owner(&held);
     disk_busy(&sc.sc_dk);
     if !read {
         sc.set(SDF_DIRTY);
@@ -1754,10 +1758,10 @@ fn sddump_write(dev: Dev, blkno: u64, mut va: usize, size: usize) -> Result<(), 
     // Convert to disk sectors. Request must be a multiple of size.
     let g = sc.sc_dk.geom(part);
     let sectorsize = u64::from(g.secsize);
-    if sectorsize == 0 || size as u64 % sectorsize != 0 {
+    if sectorsize == 0 || !(size as u64).is_multiple_of(sectorsize) {
         return Err(Errno::EFAULT);
     }
-    if g.blkspersec() == 0 || blkno % g.blkspersec() != 0 {
+    if g.blkspersec() == 0 || !blkno.is_multiple_of(g.blkspersec()) {
         return Err(Errno::EFAULT);
     }
     let mut totwrt = size as u64 / sectorsize;
@@ -2266,6 +2270,7 @@ mod tests {
     use alloc::boxed::Box;
     use alloc::vec::Vec;
     use hal::mem::malloc::MArc;
+    use hal::user::bytes_of;
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::vec;
