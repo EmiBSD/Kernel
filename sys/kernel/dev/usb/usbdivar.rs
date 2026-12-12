@@ -106,7 +106,7 @@
 //!   configuration.
 //! - An interface's alternate setting (`idesc`, `altindex`, `endpoints`, `nendpt`) is one
 //!   counted record swapped whole ([`IfaceAlt`]): a failed `usbd_set_interface` leaves the old
-//!   setting in place (`docs/OPENBSD_BUGS.md` row 110, `usb_subr.rs`).
+//!   setting in place (`docs/OPENBSD_BUGS.md` row 126, `usb_subr.rs`).
 //! - `usbd_dump_*` (`USB_DEBUG`, not in GENERIC) are not written, as LZ.
 
 use alloc::boxed::Box;
@@ -1136,7 +1136,7 @@ pub trait UsbBus: Send + Sync + 'static {
 /// [`UsbPipe::done`] on every completion of a transfer, its own included (a polled
 /// synchronous transfer that times out, `usbd_transfer`), as the C does: there the controller
 /// must forget what it keeps of that transfer in flight, which xhci's `xhci_noop` does not
-/// (U120, `docs/OPENBSD_BUGS.md` row 109, fixed in xhci.rs, whose `done` forgets it).
+/// (U120, `docs/OPENBSD_BUGS.md` row 125, fixed in xhci.rs, whose `done` forgets it).
 ///
 /// `Any`, so the controller that made a pipe finds its own state again from the core's pipe
 /// (`p.ops()` upcast and downcast, `docs/IDIOMS.md` row 283), where the C casts

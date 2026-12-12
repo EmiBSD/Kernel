@@ -61,7 +61,7 @@
 //!   for their abort tasks (`usb_rem_wait_task`) after it, before it aborts the command ring
 //!   and frees the rings: the C goes straight to `xhci_command_abort`, and its closes only
 //!   `usb_rem_task`, so a timeout's `xhci_timeout_task` queued or running then can reach the
-//!   freed rings (`docs/OPENBSD_BUGS.md` row 137, fixed).
+//!   freed rings (`docs/OPENBSD_BUGS.md` row 153, fixed).
 //! - `XHCI_DEBUG` is not in GENERIC: the `DPRINTF`s, `xhci_dump_trb`, `xhci_cmd_noop` and the
 //!   debug blocks of `xhci_init`, `xhci_config` and `xhci_setaddr` are absent, as in a kernel
 //!   built without it.
@@ -89,9 +89,9 @@
 //!   (`USB_HUB_DESCRIPTOR_SIZE` plus the ports plus one) passes `sizeof(hubd)` and its
 //!   `memcpy` reads past the local, and the configuration descriptor's type is written at
 //!   byte 1 of the reply for a `wLength` of 0 (through NULL) or 1 (`docs/OPENBSD_BUGS.md`
-//!   row 133; LZ's port fixed the first). The reply is built in a local buffer and copied;
+//!   row 149; LZ's port fixed the first). The reply is built in a local buffer and copied;
 //!   string descriptors in a local `usb_string_descriptor_t`.
-//! - A zero-length bulk or interrupt transfer (`docs/OPENBSD_BUGS.md` row 134, fixed): the
+//! - A zero-length bulk or interrupt transfer (`docs/OPENBSD_BUGS.md` row 150, fixed): the
 //!   C queues a chain TRB of no data before its zero-length TD but counts neither in its
 //!   free TRB check's `ntrb`, overrunning a ring with one TRB left, and leaves `xx->index`
 //!   at -2, which its `xhci_xfer_done` writes as `pending_xfers[-2]`. Here both TRBs are
@@ -99,18 +99,18 @@
 //!   holds it; the zero-length TD's event still names no transfer, so the transfer ends by
 //!   its timeout as in OpenBSD.
 //! - `fls(ival)` (libkern) is `32 - ival.leading_zeros()`.
-//! - A transfer ring's free TRB count (`docs/OPENBSD_BUGS.md` row 136, fixed): the C starts
+//! - A transfer ring's free TRB count (`docs/OPENBSD_BUGS.md` row 152, fixed): the C starts
 //!   it at `ring.ntrb`, counting the link TRB, which `xhci_ring_produce` skips, so a pipe
 //!   could hold 256 TRBs in flight on a lap of 255, and the last would overwrite the oldest
 //!   (TRB and `pending_xfers[]` slot) before the controller consumed it; reachable by
 //!   isochronous starts, which queue without waiting. Here the count is one lap,
 //!   [`XFER_RING_TRBS`].
-//! - A full-speed isochronous endpoint's interval (`docs/OPENBSD_BUGS.md` row 135, fixed):
+//! - A full-speed isochronous endpoint's interval (`docs/OPENBSD_BUGS.md` row 151, fixed):
 //!   `bInterval` 14 to 16 (2^13 to 2^15 frames) converts to 16 to 18, which the C's
 //!   `KASSERT(ival <= 15)` refuses only in a DIAGNOSTIC kernel and GENERIC writes into the
 //!   endpoint context. Here it is clamped to 15 (2^15 * 125us, about 4 s), the field's
 //!   largest value.
-//! - U120, fixed (`docs/OPENBSD_BUGS.md` row 109): the C's control and isochronous pipes'
+//! - U120, fixed (`docs/OPENBSD_BUGS.md` row 125): the C's control and isochronous pipes'
 //!   `done` is `xhci_noop`, so a transfer the core completes without the controller (a
 //!   polled synchronous transfer that timed out, `usbdi.c:337-356`; a bus found dying) kept
 //!   its ring slots (`pending_xfers[]`) pointing at a transfer its caller then freed, and a
@@ -125,20 +125,20 @@
 //!   them, where the C kept them counted (and named the freed transfer); kept, to be
 //!   closed with a stop of the endpoint in polled mode (HANDOFF's N12 list).
 //! - The failure paths of `xhci_pipe_open` and `xhci_pipe_init` (`docs/OPENBSD_BUGS.md` row
-//!   130, fixed): the C leaves `sdev->pipes[dci - 1]` pointing at the pipe the core then
+//!   146, fixed): the C leaves `sdev->pipes[dci - 1]` pointing at the pipe the core then
 //!   frees (an event of that endpoint is a use after free), keeps the transfer ring when
 //!   `xhci_context_setup` fails, and, for a default pipe whose address command fails,
 //!   disables the slot without freeing its contexts (a leak, and the DCBAA entry left set).
 //!   Here the failed pipe's state and ring go, and a slot this open enabled is disabled
 //!   with its contexts freed. Disabling the device's slot when one of its other endpoints
 //!   fails to open is the C's, kept.
-//! - Indexes the controller hands back (`docs/OPENBSD_BUGS.md` row 131, fixed): the C's
+//! - Indexes the controller hands back (`docs/OPENBSD_BUGS.md` row 147, fixed): the C's
 //!   `sc_sdevs[USB_MAX_DEVICES]` is indexed by a slot up to `sc_noslot`, which
 //!   `xhci_config` clamps to `USB_MAX_DEVICES` (one past the array), and an event naming
 //!   DCI 0 reads `pipes[-1]`. The table here has `USB_MAX_DEVICES + 1` entries and an event
 //!   naming DCI 0 or above 31 is ignored, as one naming an unknown slot. A port change
 //!   event naming a port whose bit lies past the root hub's status buffer sets nothing
-//!   (row 132, fixed; the C writes past the transfer's buffer).
+//!   (row 148, fixed; the C writes past the transfer's buffer).
 //! - A pipe opened on a device whose default pipe is not one of this controller's (the C
 //!   reads its slot through a NULL pointer) is refused with `USBD_INVAL`.
 //! - The registers stay mapped after a failed attach or a detach (`bus_space_unmap`): the
@@ -595,7 +595,7 @@ pub fn xhci_config(sc: &Xhci) {
 pub fn xhci_detach(sc: &Xhci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
     // Gathered before the children go: their pipes' closes abort what is in flight and
     // forget its TDs, but only take a queued abort task off its queue, never wait for one
-    // already running (row 137).
+    // already running (row 153).
     let held = xhci_abort_tasks(sc);
     if let Err(rv) = config_detach_children(dev, flags) {
         printf(format_args!(
@@ -669,7 +669,7 @@ fn xhci_abort_tasks(sc: &Xhci) -> Vec<XferRef> {
 /// The abort tasks of `held` ([`xhci_abort_tasks`]) taken off their queue and waited for,
 /// after the children detached and before the command ring is aborted and the rings freed,
 /// so no `xhci_timeout_task` runs on the controller once they are gone; the C waits for none
-/// (`docs/OPENBSD_BUGS.md` row 137). No lock is held: a running task may need the state's.
+/// (`docs/OPENBSD_BUGS.md` row 153). No lock is held: a running task may need the state's.
 fn xhci_wait_abort_tasks(held: Vec<XferRef>) {
     // Each handle dropped after its wait: the last one may free the transfer.
     for x in held {
@@ -982,7 +982,7 @@ fn xhci_set_skip(sc: &Xhci, slot: u8, dci: u8, v: bool) {
     }
 }
 
-/// `sc->sc_sdevs[slot].pipes[dci - 1]`, `None` for an index past the tables (row 131).
+/// `sc->sc_sdevs[slot].pipes[dci - 1]`, `None` for an index past the tables (row 147).
 fn xhci_pipe_st(st: &mut XhciState, slot: usize, dci: usize) -> Option<&mut XhciPipeSt> {
     if dci == 0 || dci > 31 {
         return None;
@@ -1841,12 +1841,12 @@ fn xhci_context_write(sc: &Xhci, st: &mut XhciState, slot: u8, dci: u8, s: &CtxS
 
 /// The TRBs a transfer ring of `XHCI_MAX_XFER` holds in flight: one lap, the link TRB apart
 /// (`xhci_ring_produce` skips it). The C's `xp->free_trbs = xp->ring.ntrb` counts the link
-/// (`docs/OPENBSD_BUGS.md` row 136), so a 256th TRB in flight would overwrite the oldest.
+/// (`docs/OPENBSD_BUGS.md` row 152), so a 256th TRB in flight would overwrite the oldest.
 pub const XFER_RING_TRBS: usize = XHCI_MAX_XFER - 1;
 
 /// `xhci_pipe_init(sc, pipe)`: the pipe's ring and state installed in its slot's table, its
 /// contexts written and the controller told (Address Device with BSR for the default pipe,
-/// Configure Endpoint for the others). On a failure the state and the ring go (row 130).
+/// Configure Endpoint for the others). On a failure the state and the ring go (row 146).
 /// `trbs` and `bx` are the pipe's TRB table and its state's block, taken by the open.
 fn xhci_pipe_init(
     sc: &Xhci,
@@ -2187,7 +2187,7 @@ struct TdBuild {
     /// `xx->index`: the TRB that ends the transfer (the last `last == 1` TRB).
     last: Option<usize>,
     /// The last TRB of the chain, `pending_xfers[]`'s last entry for the transfer when no
-    /// TRB ends it (a zero-length transfer, row 134: the C's `xx->index` stays -2).
+    /// TRB ends it (a zero-length transfer, row 150: the C's `xx->index` stays -2).
     chain: Option<usize>,
     /// `xx->ntrb`.
     ntrb: u16,
@@ -2242,7 +2242,7 @@ fn xhci_xfer_get_trb(xp: &mut XhciPipeSt, td: &mut TdBuild, last: i32) -> (usize
 /// the last's index, and it joins the pipe's TDs in flight.
 ///
 /// A TD with no TRB that ends it (a zero-length transfer's chain TRB before its zero-length
-/// TD, row 134) is held by its last chain TRB, as the C's `pending_xfers[]` holds it there:
+/// TD, row 150) is held by its last chain TRB, as the C's `pending_xfers[]` holds it there:
 /// an event naming that TRB finds the transfer, the zero-length TD's event finds none (the
 /// C's "NULL xfer pointer"), and forgetting it gives back its TRBs and its zero-length TD's.
 fn xhci_td_commit(xp: &mut XhciPipeSt, td: &TdBuild, xfer: &XferRef) {
@@ -2557,7 +2557,7 @@ fn xhci_abort_xfer(sc: &Xhci, xpm: &XhciPipe, xfer: &XferRef, status: UsbdStatus
             }
         }
         xfer.status.set(status);
-        // The pipe's `done` forgets the TD (row 109; the C leaves it).
+        // The pipe's `done` forgets the TD (row 125; the C leaves it).
         usb_transfer_complete(xfer);
         return;
     }
@@ -4033,7 +4033,7 @@ mod tests {
         });
         assert!(done_with(event(&fx, 2, XHCI_CODE_SUCCESS, 0, 1, 3), &b));
         assert_eq!(b.actlen.get(), 100);
-        // A TRB of no TD, DCI 0, a slot past the controller's (row 131): nothing.
+        // A TRB of no TD, DCI 0, a slot past the controller's (row 147): nothing.
         assert!(event(&fx, 3, XHCI_CODE_SUCCESS, 0, 1, 3).is_none());
         assert!(event(&fx, 2, XHCI_CODE_SUCCESS, 0, 1, 0).is_none());
         assert!(event(&fx, 2, XHCI_CODE_SUCCESS, 0, 200, 3).is_none());
@@ -4110,7 +4110,7 @@ mod tests {
 
     #[test]
     fn done_forgets_a_td_the_controller_did_not_complete() {
-        // U120 (docs/OPENBSD_BUGS.md row 109): the core's own completion (a polled timeout)
+        // U120 (docs/OPENBSD_BUGS.md row 125): the core's own completion (a polled timeout)
         // calls `done` with the TD still in flight; the C's `xhci_noop` kept it.
         let fx = fixture(2);
         let (p, pm) = bulk(&fx);

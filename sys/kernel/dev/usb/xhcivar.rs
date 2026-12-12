@@ -420,7 +420,7 @@ pub struct XhciHw {
 pub struct XhciState {
     /// The DMA memory; `None` before `xhci_init` and after `xhci_detach`.
     pub hw: Option<XhciHw>,
-    /// `sc_sdevs`, indexed by slot id: `USB_MAX_DEVICES + 1` entries (row 131: the C has
+    /// `sc_sdevs`, indexed by slot id: `USB_MAX_DEVICES + 1` entries (row 147: the C has
     /// `USB_MAX_DEVICES` and lets slot `USB_MAX_DEVICES` index past it).
     pub sdevs: MArray<XhciSoftDev>,
     /// `sc_cmd_trb`: the index of the synchronous command waited for.

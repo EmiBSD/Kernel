@@ -309,7 +309,7 @@ pub fn usbd_get_string_desc(
 /// table, asked once, English when it has none) into `buf` as a C string, each UTF-16 unit
 /// outside Latin-1 a `?` (a unit of the high byte alone that byte, for a device with
 /// `UQ_SWAP_UNICODE`); `false` (the C's NULL) for string 0, a device without strings, or a
-/// failed request. The string is cut to `buf`'s length less its NUL (row 117).
+/// failed request. The string is cut to `buf`'s length less its NUL (row 133).
 pub fn usbd_get_string(dev: &DeviceRef, si: i32, buf: &mut [u8]) -> bool {
     let swap = dev.quirks().uq_flags & UQ_SWAP_UNICODE != 0;
     if si == 0 || dev.quirks().uq_flags & UQ_NO_STRINGS != 0 {
@@ -670,7 +670,7 @@ pub fn usbd_fill_iface_data(dev: &DeviceRef, ifaceno: usize, altno: i32) -> Usbd
 /// `usbd_fill_iface_data`'s work on the configuration bytes `cd` (the configuration being
 /// made, or the current one): `ifc` given alternate setting `altno` of its interface, with its
 /// endpoints parsed, its `priv` cleared; on failure (`USBD_INVAL` with no such setting or a
-/// bad descriptor, `USBD_NOMEM`) the interface keeps its setting (row 110).
+/// bad descriptor, `USBD_NOMEM`) the interface keeps its setting (row 126).
 pub fn usbd_fill_iface(
     dev: &UsbdDevice,
     cd: &[AtomicU8],
@@ -807,7 +807,7 @@ fn usbd_get_config_header(dev: &DeviceRef, index: i32) -> Result<UsbConfigDescri
 
 /// `usbd_set_config_no`: the configuration whose `bConfigurationValue` is `no` set
 /// ([`usbd_set_config_index`]); `USBD_INVAL` when the device has none, or when a descriptor
-/// it answers is not a configuration descriptor (row 118: the C answers success there and
+/// it answers is not a configuration descriptor (row 134: the C answers success there and
 /// configures nothing).
 pub fn usbd_set_config_no(dev: &DeviceRef, no: i32, msg: bool) -> UsbdStatus {
     // Figure out what config index to use.
@@ -871,7 +871,7 @@ pub fn usbd_set_config_index(dev: &DeviceRef, index: i32, msg: bool) -> UsbdStat
         return err;
     }
 
-    // The header as the full descriptor has it; a byte past a short one reads as 0 (row 119).
+    // The header as the full descriptor has it; a byte past a short one reads as 0 (row 135).
     let mut head = [0u8; USB_CONFIG_DESCRIPTOR_SIZE];
     let n = cdplen.min(head.len());
     head[..n].copy_from_slice(&cdp[..n]);
@@ -986,7 +986,7 @@ pub fn usbd_set_config_index(dev: &DeviceRef, index: i32, msg: bool) -> UsbdStat
 
 /// `usbd_setup_pipe`: a pipe on `ep` of `dev` (and `iface`) with the controller's methods
 /// (`open_pipe`); the endpoint counts it. On the controller's refusal its status, and the
-/// endpoint's count given back (row 112).
+/// endpoint's count given back (row 128).
 pub fn usbd_setup_pipe(
     dev: &DeviceRef,
     iface: Option<&IfaceRef>,
@@ -1152,7 +1152,7 @@ pub fn usbd_probe_and_attach(parent: &DevRef, dev: &DeviceRef, port: i32, addr: 
         i32::from(dev.config.get())
     };
     uaa.ifaceno = UHUB_UNK_INTERFACE;
-    // The interfaces of the configuration the device is in (row 120).
+    // The interfaces of the configuration the device is in (row 136).
     uaa.config = dev.cfg();
     if let Some(dv) = config_found(parent, &Aux::Typed(&uaa), Some(&usbd_print)) {
         if dev.ndevs.get() == 0 {
@@ -1403,7 +1403,7 @@ fn usbd_new_device_enum(
     dev.power.set(USB_MIN_POWER);
     dev.self_powered.set(0);
 
-    // Get device info and cache it (row 121: the C answers the errno as a status).
+    // Get device info and cache it (row 137: the C answers the errno as a status).
     if usbd_cache_devinfo(dev).is_err() {
         return USBD_NOMEM;
     }
@@ -2188,7 +2188,7 @@ pub(crate) mod tests {
         assert_eq!(ugetw([after[29], after[30]]), USB_2_MAX_CTRL_PACKET);
         assert_eq!(&after[39..], &[0xee; 4]);
         // A short endpoint at the end of a high speed device's descriptor: refused, nothing
-        // written past the end (row 113).
+        // written past the end (row 129).
         let bytes = one_iface(1, &[5, UDESC_ENDPOINT, 0x81, UE_BULK, 64], 4);
         let cd = atomic(&bytes);
         assert!(usbd_parse_idesc(&a.dev, &cd, 9, &idesc(&cd, 9)).is_err());
@@ -2358,7 +2358,7 @@ pub(crate) mod tests {
 
     /// `usbd_get_string`'s conversion of UTF-16LE, the C's table: a Latin-1 unit is its byte,
     /// a unit of the high byte alone is that byte with `UQ_SWAP_UNICODE` and `?` without, any
-    /// other `?`; the string cut to the buffer less its NUL (row 117).
+    /// other `?`; the string cut to the buffer less its NUL (row 133).
     #[test]
     fn get_string_converts_utf16() {
         let _g = serialize();

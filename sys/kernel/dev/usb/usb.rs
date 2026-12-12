@@ -306,7 +306,7 @@ pub struct UsbSoftc {
     /// `sc_bus->bpfif`: the bus's `DLT_USBPCAP` tap (`bpfsattach`), detached by `usb_detach`.
     bpfif: ReadMostly<Option<BpfIfRef>>,
     /// Whether `usb_attach` counted the bus in `usb_nbuses` (every attach does; the C
-    /// gives the count back only when a root hub is attached, OPENBSD_BUGS row 124).
+    /// gives the count back only when a root hub is attached, OPENBSD_BUGS row 140).
     counted: AtomicCell<u8>,
 }
 
@@ -505,7 +505,7 @@ pub fn usb_attach(parent: Option<&DevRef>, dev: &DevRef, sc: &UsbSoftc, bus: &Bu
     let Some(soft) = establish_shared(IPL_SOFTUSB, usb_soft_intr, MArc::erase(bus.clone())) else {
         printf(format_args!("{}: can't register softintr\n", dev.xname()));
         bus.dying.set(1);
-        // OPENBSD_BUGS row 122: the C returns with the polling count it took.
+        // OPENBSD_BUGS row 138: the C returns with the polling count it took.
         if polled {
             bus.use_polling.set(bus.use_polling.get() - 1);
         }
@@ -1041,7 +1041,7 @@ pub fn usbioctl(devt: Dev, cmd: u64, data: &mut [u8], flag: i32) -> Result<(), E
             let cdesc =
                 usb_run_fill_task(&root_hub, udc.udc_bus, udc.udc_addr, udc.udc_config_index)?;
             if let Some(cdesc) = cdesc {
-                // OPENBSD_BUGS row 127: a descriptor shorter than its header reads as 0
+                // OPENBSD_BUGS row 143: a descriptor shorter than its header reads as 0
                 // past its end.
                 let mut head = [0u8; size_of::<UsbConfigDescriptor>()];
                 let n = head.len().min(cdesc.len());
@@ -1196,7 +1196,7 @@ pub fn usb_schedsoftintr(bus: &UsbdBus) {
         drop(cell);
         bus.ops().soft_intr();
     } else {
-        // OPENBSD_BUGS row 129: the cell held across the schedule (which takes
+        // OPENBSD_BUGS row 145: the cell held across the schedule (which takes
         // `softintr_lock` and never sleeps), so `usb_detach` cannot empty it and disestablish
         // the handle between this read and its use.
         soft.schedule();
@@ -1243,7 +1243,7 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
     if bus.st.lock().root_hub.is_some() {
         usb_detach_roothub(sc, bus);
     }
-    // OPENBSD_BUGS row 124: the count every attach took, given back whether or not a root hub
+    // OPENBSD_BUGS row 140: the count every attach took, given back whether or not a root hub
     // was attached.
     if sc.counted.get() != 0 {
         sc.counted.set(0);
@@ -1259,7 +1259,7 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
 
     // Emptied with the controller's interrupt blocked, as `usb_attach` filled it; the
     // replacement also waits for a `usb_schedsoftintr` of another CPU that holds the cell
-    // across its schedule (row 129). The handler is disestablished (and waited for) after
+    // across its schedule (row 145). The handler is disestablished (and waited for) after
     // the level comes down.
     let soft = {
         let _s = splhardusb();
@@ -1269,7 +1269,7 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
         softintr_disestablish(soft);
     }
 
-    // NBPFILTER > 0. OPENBSD_BUGS row 123: no tap when the attach stopped before it.
+    // NBPFILTER > 0. OPENBSD_BUGS row 139: no tap when the attach stopped before it.
     if let Some(bp) = sc.bpfif.replace(None) {
         bpfsdetach(&bp);
     }
@@ -1982,7 +1982,7 @@ mod tests {
         hal::sync::klock::kernel_unlock();
 
         let g = USB_TASKQ.lock();
-        assert_eq!(g.nbuses, 0, "given back without a root hub (row 124)");
+        assert_eq!(g.nbuses, 0, "given back without a root hub (row 140)");
         assert!(!g.run_tasks && !g.run_abort_tasks);
         drop(g);
         assert!(a.bus.soft.read().is_none());

@@ -88,12 +88,12 @@
 //!   and `usbd_set_config_index`, which `usb_subr.c` defines: they are `usb_subr.rs`'s.
 //! - `usbd_get_hid_descriptor` stops at a descriptor of length 0, where the C loops for ever,
 //!   and answers only a HID descriptor whose structure fits before the configuration's end,
-//!   where the C hands out one that may run past it (`docs/OPENBSD_BUGS.md` row 114).
+//!   where the C hands out one that may run past it (`docs/OPENBSD_BUGS.md` row 130).
 //! - `usbd_get_hub_descriptor` and `usbd_get_hub_ss_descriptor` for 255 ports ask one byte
 //!   more than the descriptor holds (`(nports + 1) / 8` is 32 then, the structure's 32
 //!   `DeviceRemovable` bytes start one byte later than `USB_HUB_DESCRIPTOR_SIZE` counts), which
 //!   the C reads past the caller's structure; here the core refuses the request with
-//!   `USBD_INVAL` and its line (`docs/OPENBSD_BUGS.md` row 115). Up to 254 ports, as the C.
+//!   `USBD_INVAL` and its line (`docs/OPENBSD_BUGS.md` row 131). Up to 254 ports, as the C.
 //! - `USB_DEBUG` is not in GENERIC: the `DPRINTF`s are absent.
 //!
 //! ## Redesign
@@ -293,7 +293,7 @@ pub fn usbd_get_report_descriptor(
 
 /// `usbd_get_hid_descriptor`: the HID descriptor that follows the descriptor of `iface`'s
 /// current setting in `dev`'s configuration, before the next interface; `None` when there is
-/// none, at a descriptor of length 0 (row 114) or when it does not fit before the end.
+/// none, at a descriptor of length 0 (row 130) or when it does not fit before the end.
 pub fn usbd_get_hid_descriptor(
     dev: &UsbdDevice,
     iface: &UsbdInterface,
@@ -547,7 +547,7 @@ mod tests {
     }
     #[test]
     fn a_hub_descriptor_for_255_ports_is_refused_not_overrun() {
-        // docs/OPENBSD_BUGS.md row 115.
+        // docs/OPENBSD_BUGS.md row 131.
         let _g = serialize();
         let hc = FakeHc::make();
         let a = attach(hc);

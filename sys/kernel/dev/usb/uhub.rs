@@ -503,7 +503,7 @@ pub fn uhub_attach(me: &DevRef, sc: &UhubSoftc, uaa: &UsbAttachArg) {
 }
 
 /// `uhub_attach`'s `bad:`: the hub given up (its memory goes with the device's handle) and,
-/// OPENBSD_BUGS row 126, the interrupt pipe closed when it was open.
+/// OPENBSD_BUGS row 142, the interrupt pipe closed when it was open.
 fn uhub_attach_bad(dev: &DeviceRef, sc: &UhubSoftc) {
     if let Some(pipe) = sc.ipipe.replace(None) {
         let _ = usbd_close_pipe(pipe);
@@ -970,7 +970,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The ports' change map (row 125): an interrupt's bytes set bits beyond 31 (a hub of up
+    /// The ports' change map (row 141): an interrupt's bytes set bits beyond 31 (a hub of up
     /// to 255 ports), and the explore's take clears one bit without losing the others.
     #[test]
     fn status_map_holds_every_port() {

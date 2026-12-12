@@ -104,17 +104,17 @@
 //!   prints "uhci_device_isoc_enter: no memory" and leaves it out of the schedule (the
 //!   transfer ends by its timeout or its abort); the C keeps the frame in the transfer.
 //! - `uhci_abort_xfer` and `uhci_device_intr_done` act on a transfer's TDs only when it is
-//!   the one its pipe has started (docs/OPENBSD_BUGS.md row 160): the C walks the
+//!   the one its pipe has started (docs/OPENBSD_BUGS.md row 174): the C walks the
 //!   `stdstart` a transfer kept from its previous use (a queued transfer aborted before its
 //!   start), which may be TDs another transfer owns now, and `uhci_device_intr_done` frees
 //!   them a second time.
 //! - `uhci_device_ctrl_close` gives the pipe's QH, its setup and status TDs and its request
-//!   buffer back (row 161); the C's close is empty and leaks them at every close of a
+//!   buffer back (row 175); the C's close is empty and leaks them at every close of a
 //!   control pipe.
 //! - A chain for a transfer with data but no DMA buffer is refused (`USBD_INVAL`) instead of
 //!   pointing the controller at bus address 0; the C cannot meet the case (`usbd_transfer`
 //!   gives every transfer with data its buffer) and would dereference a NULL block there.
-//! - U120 (`docs/OPENBSD_BUGS.md` row 109, xhci's `done` keeping its in-flight record after
+//! - U120 (`docs/OPENBSD_BUGS.md` row 125, xhci's `done` keeping its in-flight record after
 //!   the core's polled timeout) does not arise here: uhci keeps no record of a transfer
 //!   outside its pipe's interrupt-list entry, and every `done` of the C's uhci already takes
 //!   the started transfer off that list (the interrupt pipe's puts a repeating one back),
@@ -1736,7 +1736,7 @@ fn uhci_intr_hang(d: &mut Descs, u: &UhciPipeU, data: Option<TdId>) {
 }
 
 /// `uhci_device_ctrl_close(pipe)`: the pipe's QH, its setup and status TDs and its request
-/// buffer given back (row 161: the C's close is empty).
+/// buffer given back (row 175: the C's close is empty).
 fn uhci_device_ctrl_close(sc: &Uhci, pm: &UhciPipe) {
     let reqdma = {
         let mut st = sc.st.lock();

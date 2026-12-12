@@ -382,7 +382,7 @@
 //!   device is freed (the C frees it at once), so a driver's stale interface never reads
 //!   freed memory.
 //! - `usbd_request_async` frees a transfer whose request did not start only when its
-//!   callback did not already run (docs/OPENBSD_BUGS.md row 116: a root hub completes the
+//!   callback did not already run (docs/OPENBSD_BUGS.md row 132: a root hub completes the
 //!   request inside the call, and the C frees the transfer a second time).
 //! - The device's strings (`vendor`, `product`, `serial`) are the shadow's copies, made when
 //!   the device is first presented (the kernel reads them once, at `usbd_new_device`).
@@ -1530,7 +1530,7 @@ pub fn usbd_set_interface(iface: &'static UsbdInterface, altno: i32) -> UsbdStat
 }
 
 /// `usbd_get_no_alts`: the alternate settings of interface `ifaceno` in the configuration
-/// descriptor `cdesc`; a zero `bLength` ends the walk (docs/OPENBSD_BUGS.md row 111).
+/// descriptor `cdesc`; a zero `bLength` ends the walk (docs/OPENBSD_BUGS.md row 127).
 pub fn usbd_get_no_alts(cdesc: &[u8], ifaceno: i32) -> i32 {
     let Some(cd) = usb_wire_at::<UsbConfigDescriptor>(cdesc, 0) else {
         return 0;
@@ -1593,7 +1593,7 @@ pub fn usbd_request_async_cb(xfer: &'static UsbdXfer, _priv: *mut c_void, _statu
 
 /// `usbd_request_async`: a request sent without waiting; the transfer is freed when it
 /// completes (by `callback`, or by [`usbd_request_async_cb`] when it is `None`), or here when
-/// it did not start and its callback did not run (docs/OPENBSD_BUGS.md row 116).
+/// it did not start and its callback did not run (docs/OPENBSD_BUGS.md row 132).
 pub fn usbd_request_async(
     xfer: &'static UsbdXfer,
     req: &UsbDeviceRequest,
@@ -1706,7 +1706,7 @@ pub fn usbd_get_report_descriptor(
 
 /// `usbd_get_hid_descriptor`: the HID descriptor after the interface descriptor `id` (which
 /// lies in the device's configuration descriptor), before the next interface; the walk is
-/// bounded by `wTotalLength` and stops on a zero `bLength` (docs/OPENBSD_BUGS.md row 114).
+/// bounded by `wTotalLength` and stops on a zero `bLength` (docs/OPENBSD_BUGS.md row 130).
 pub fn usbd_get_hid_descriptor(
     dev: &UsbdDevice,
     id: &UsbInterfaceDescriptor,
@@ -2165,7 +2165,7 @@ mod tests {
         }
         assert_eq!(n, 7);
 
-        // A zero `bLength` ends every walk (docs/OPENBSD_BUGS.md row 111).
+        // A zero `bLength` ends every walk (docs/OPENBSD_BUGS.md row 127).
         let mut bad = CDESC;
         bad[9] = 0;
         assert_eq!(usbd_get_no_alts(&bad, 0), 0);
@@ -2324,7 +2324,7 @@ mod tests {
 
     /// A request a root hub completes inside the call, its transfer freed by
     /// `usbd_request_async_cb` there: given back once, not twice (docs/OPENBSD_BUGS.md row
-    /// 116).
+    /// 132).
     #[test]
     fn an_async_request_completed_inside_the_call_is_freed_once() {
         let _g = setup_real_memory();

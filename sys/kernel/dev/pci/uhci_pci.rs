@@ -62,7 +62,7 @@
 //!   as `xhci_pci`'s.
 //! - `uhci_pci_attach_deferred`'s failure path forgets the interrupt's cookie after
 //!   disestablishing it, so that a later `uhci_pci_detach` does not disestablish it a second
-//!   time (LZ's; the C leaves the stale cookie, a double free: docs/OPENBSD_BUGS.md row 162).
+//!   time (LZ's; the C leaves the stale cookie, a double free: docs/OPENBSD_BUGS.md row 176).
 //! - The registers stay mapped after a failed attach, a failed deferred attach or a detach
 //!   (the C's `bus_space_unmap`): the core that holds them is leaked at the attach, so the
 //!   interrupt handler and the bus can hold it as `&'static` (as xhci(4)'s); `sc_size = 0`

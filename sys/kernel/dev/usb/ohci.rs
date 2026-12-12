@@ -86,7 +86,7 @@
 //!   bus's tag carved by `DmaBuf::split`, not `usb_allocmem` fragments; the HCCA and the
 //!   control pipes' request buffers are `usb_allocmem`'s, as the C's.
 //! - Where the C would go on with a pointer it never set or that is NULL, the driver stops
-//!   with the C's error code instead (`docs/OPENBSD_BUGS.md` rows 150 to 157, 159): a bulk IN
+//!   with the C's error code instead (`docs/OPENBSD_BUGS.md` rows 163 to 170, 172): a bulk IN
 //!   transfer of length 0 and a TD of no length (a `wMaxPacketSize` of 0, which the C divides
 //!   by) are `USBD_INVAL`; a chain, an isochronous schedule or a pipe that cannot get all its
 //!   descriptors gives every one back; the request buffer of a control pipe is freed at its
@@ -98,14 +98,14 @@
 //!   completed starts from its first TD still queued (the C's `hcpriv` is a freed TD); a
 //!   retired TD that arrives after its transfer was aborted names no transfer; the HCCA is
 //!   gone, not dangling, after a failed `ohci_init`.
-//! - The hub descriptor's `DeviceRemovable` loop keeps the C's double increment (row 158):
+//! - The hub descriptor's `DeviceRemovable` loop keeps the C's double increment (row 171):
 //!   `bDescLength` is what OpenBSD reports.
-//! - An abort asleep in "ohciab" is woken on a dying bus (row 160): the soft interrupt's
+//! - An abort asleep in "ohciab" is woken on a dying bus (row 173): the soft interrupt's
 //!   dying return and the detach wake it, and an abort that finds the bus dying does not
 //!   sleep (the C's sleeps for ever). The detach also waits for the abort tasks of the
 //!   transfers its descriptors still name (the C waits 300 ms only).
 //! - U120 (`UsbPipe::done`'s contract; the C's `done`s leave `hcpriv` and the descriptors
-//!   naming a transfer its caller then frees, the use after free of row 156): a transfer
+//!   naming a transfer its caller then frees, the use after free of row 169): a transfer
 //!   the core completes without the controller (a polled synchronous transfer that timed
 //!   out, `usbdi.c:337-356`) is forgotten, its in-flight entry taken and its descriptors
 //!   naming no transfer, those the soft interrupt has seen freed. The forget neither skips
@@ -3144,7 +3144,7 @@ fn cstr(b: &[u8]) -> &[u8] {
 /// The root hub's descriptor (`ohci_hubd` with the ports, the power switching, the power
 /// delay and the removable bits from the root hub's descriptor registers) as the bytes of
 /// `usb_hub_descriptor_t`; `bDescLength` as the C computes it (its loop counts two bytes of
-/// `DeviceRemovable` per eight ports, row 158).
+/// `DeviceRemovable` per eight ports, row 171).
 pub fn ohci_hubd(noport: u32, desca: u32, descb: u32) -> [u8; OHCI_HUBD_BYTES] {
     let mut d = [0u8; OHCI_HUBD_BYTES];
     d[0] = USB_HUB_DESCRIPTOR_SIZE as u8;
@@ -4039,7 +4039,7 @@ mod tests {
         let (sed, tds, tail) = td_chain(sc, &x, 3);
         let free = sc.st.lock().nfreetds;
         // The first TD completes: freed, and the transfer's first TD is now the second
-        // (row 155: an abort walks from there, not from a freed TD).
+        // (row 168: an abort walks from there, not from a freed TD).
         retire_td(&mut sc.st.lock(), tds[0], OHCI_CC_NO_ERROR);
         ohci_softintr_tds(sc, Some(tds[0]));
         {
@@ -4088,7 +4088,7 @@ mod tests {
         ohci_softintr_tds(sc, Some(tds[1]));
         assert_eq!(sc.st.lock().nfreetds, free + 4);
 
-        // The controller past the transfer: only a not-accessed TD goes at once (row 154:
+        // The controller past the transfer: only a not-accessed TD goes at once (row 167:
         // `OHCI_TD_NOCC`, 15, is not `OHCI_CC_NOT_ACCESSED`, 14), the head is left alone.
         let y = xfer(&fx);
         y.status.set(USBD_TIMEOUT);
@@ -4114,7 +4114,7 @@ mod tests {
         let (sed, itds, tail) = itd_chain(sc, &x, 3);
         let free = sc.st.lock().nfreeitds;
         // The first ITD retires: not the last, the soft interrupt passes over it and marks
-        // it seen (row 159).
+        // it seen (row 172).
         retire_itd(&mut sc.st.lock(), itds[0], OHCI_CC_NO_ERROR);
         ohci_softintr_itds(sc, Some(itds[0]));
         {
