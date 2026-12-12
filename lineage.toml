@@ -5410,7 +5410,204 @@ rust = "sys/kernel/dev/usb/xhcivar.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/xhcivar.rs"]
 status = "redesigned"
-notes = "N7.10a.x: <dev/usb/xhcivar.h> in the kernel beside bsd's copy: the core (Xhci, leaked once as vio's VioCore) with its rings, slots and commands in one Mutexed at IPL_USB, the DMA memory hal's DmaBufs, the transfer's tail (xhci_xfer) the pipe's per-TRB table (TrbSlot) and TD queue; 0 unsafe"
+notes = "N7.10a.x: <dev/usb/xhcivar.h> in the kernel beside bsd's copy: the core (Xhci, leaked once as vio's VioCore) with its rings, slots and commands in one Mutexed at IPL_SOFTUSB (the C's splusb), the DMA memory hal's DmaBufs, the transfer's tail (xhci_xfer) the pipe's per-TRB table (TrbSlot) and TD queue; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/usb/xhci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/xhci.rs"]
+status = "redesigned"
+notes = "N7.10a.x: xhci(4) in the kernel beside bsd's copy (the image keeps bsd's until the flip): the core leaked once, the bus's methods XhciBus and one XhciPipe per pipe over the kernel's USB core (UsbPipe: Any for the cross-pipe reads), the endpoint state in its slot's table, a TD per transfer in the pipe's per-TRB table (O(1) from an event), one Mutexed at IPL_SOFTUSB released in batches for the completions; U120 fixed (OPENBSD_BUGS 109), rows 130-134, row 9 carried; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCIXFER_INIT"
+native = ["XHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_BUS_METHODS"
+native = ["XhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_ROOT_CTRL_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_ROOT_INTR_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_CTRL_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_INTR_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_BULK_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_DEVICE_ISOC_METHODS"
+native = ["XhciPipe", "PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_ENDPCD"
+native = []
+kind = "dropped"
+reason = "xhci.c defines xhci_endpcd and never reads it; the root hub answers with the device, configuration, interface, endpoint and hub tables"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::XHCI_HUBD"
+native = ["xhci_hubd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_softc"
+native = ["XhciBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_pipe"
+native = ["xhci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_xfer"
+native = []
+kind = "dropped"
+reason = "the transfer has no controller tail to cast to: its TD lives in the pipe's per-TRB table (xhcivar's TrbSlot), found from the TRB an event names or by xhci_td_find"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::devname"
+native = ["sys/kernel/dev/usb/xhcivar.rs::Xhci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::queue_first"
+native = ["sys/kernel/dev/usb/usbdi.rs::usbd_pipe_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xfer_buf"
+native = []
+kind = "dropped"
+reason = "the transfer's buffer is its UsbDma, written and read with copy_in/copy_out at an offset; no slice is made from its address"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::set_frlength"
+native = ["sys/kernel/dev/usb/usbdivar.rs::XferOwned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::frlength_ptr"
+native = []
+kind = "dropped"
+reason = "the frame lengths are the transfer's MArray<u16> (XferOwned::frlengths), changed in place under its lock; no pointer is handed out"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::default_pipe"
+native = []
+kind = "dropped"
+reason = "the device's default pipe is the core's counted handle (UsbdDevice::default_pipe, read with a clone), its absence a refusal (USBD_INVAL) where LZ panicked"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_context_setup"
+native = ["xhci_context_compute", "xhci_context_write"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_allocx"
+native = ["XhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_freex"
+native = ["XhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::cmd_trb"
+native = ["xhci_trb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_command_sync"
+native = ["xhci_command_locked"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_cmd_set_tr_deq_async"
+native = ["xhci_cmd_set_tr_deq_trb", "xhci_command_async"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_root_ctrl_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_root_intr_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_ctrl_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_generic_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_isoc_transfer"
+native = ["XhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_noop"
+native = ["XhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_root_intr_done"
+native = ["XhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_generic_done"
+native = ["XhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_ctrl_abort"
+native = ["XhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_device_generic_abort"
+native = ["XhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/xhci.rs::xhci_arm_timeout"
+native = ["xhci_start_commit"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usb.rs"

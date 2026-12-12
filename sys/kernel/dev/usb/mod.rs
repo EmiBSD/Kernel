@@ -37,6 +37,7 @@ pub mod usbdi;
 pub mod usbdi_util;
 pub mod usbdivar;
 pub mod usbpcap;
+pub mod xhci;
 pub mod xhcireg;
 pub mod xhcivar;
 /* </CODE> */

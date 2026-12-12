@@ -101,9 +101,10 @@
 //! - `busy_free`'s checks (the C's `DIAGNOSTIC`, on in GENERIC) are always on: a completion
 //!   of a transfer no longer queued is refused with the C's line. A polled synchronous
 //!   transfer that times out is completed by the core with `USBD_TIMEOUT` (usbdi.c:337-356),
-//!   which calls the pipe's `done` as the C does; xhci's `done` is a no-op that keeps the
-//!   transfer in its ring slot (U120, `docs/OPENBSD_BUGS.md` row 109, open until xhci.rs at
-//!   N7.10a.x forgets the slot there, [`UsbPipe::done`]'s contract).
+//!   which calls the pipe's `done` as the C does; the C's xhci `done` is a no-op that keeps
+//!   the transfer in its ring slot (U120, `docs/OPENBSD_BUGS.md` row 109, fixed in the
+//!   kernel's xhci.rs at N7.10a.x, which forgets the slot there, [`UsbPipe::done`]'s
+//!   contract).
 //! - `usbd_request_async` frees the transfer when `usbd_transfer` answers other than
 //!   `USBD_IN_PROGRESS`, as the C, also when a root hub's `start` completed it and its
 //!   callback freed it already: the C's

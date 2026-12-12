@@ -1119,8 +1119,12 @@ pub trait UsbBus: Send + Sync + 'static {
 /// [`UsbPipe::done`] on every completion of a transfer, its own included (a polled
 /// synchronous transfer that times out, `usbd_transfer`), as the C does: there the controller
 /// must forget what it keeps of that transfer in flight, which xhci's `xhci_noop` does not
-/// (U120, `docs/OPENBSD_BUGS.md` row 109, open until xhci.rs at N7.10a.x).
-pub trait UsbPipe: Send + Sync + 'static {
+/// (U120, `docs/OPENBSD_BUGS.md` row 109, fixed in xhci.rs, whose `done` forgets it).
+///
+/// `Any`, so the controller that made a pipe finds its own state again from the core's pipe
+/// (`p.ops()` upcast and downcast, `docs/IDIOMS.md` row 283), where the C casts
+/// `struct usbd_pipe *` to its own `struct xhci_pipe *`.
+pub trait UsbPipe: core::any::Any + Send + Sync + 'static {
     /// `transfer`: queues `x` and starts the pipe's head when the pipe was idle
     /// (`usb_insert_transfer`, then `start(SIMPLEQ_FIRST(&pipe->queue))`, what every
     /// controller's non-isochronous `transfer` does); an isochronous pipe overrides it.

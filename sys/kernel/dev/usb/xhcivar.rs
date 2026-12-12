@@ -58,9 +58,9 @@
 //!     (`&'static`, as vio(4)'s `VioCore`): what the hard interrupt reads (`sc_dead`, the
 //!     register offsets, the parameters) is immutable or atomic, and everything the rings,
 //!     the slots and the commands change lives in one [`XhciState`] behind a `Mutexed` at
-//!     `IPL_USB` (the C's `splusb()`), held for one step at a time and never across a
-//!     completion, a callback, a pipe method or a sleep (except the command and abort
-//!     sleeps, which leave it as `msleep` does).
+//!     `IPL_SOFTUSB` (the C's `splusb()`: the hard interrupt touches none of it), never held
+//!     across a completion, a callback, a pipe method or a sleep (except the command and
+//!     abort sleeps, which leave it as `msleep` does).
 //!   - LZ's `usbd_dma_info` (tag, map, segment, raw `vaddr`) -> `hal`'s [`DmaBuf`], allocated
 //!     and mapped in one call and freed by its drop; `struct xhci_devctx`'s and `struct
 //!     xhci_erst`'s raw `segs` -> offsets into their buffers.
@@ -71,8 +71,8 @@
 //!     transfer needs no controller tail and any TRB an event names leads to its transfer in
 //!     O(1).
 //!   - LZ's `xhci_pipe` (the core's pipe with the controller's members after it,
-//!     `pipe_size`) -> [`XhciPipeSt`], boxed in its slot's table (`pipes[dci - 1]`), the
-//!     pipe's methods holding only the slot and the DCI that name it.
+//!     `pipe_size`) -> [`XhciPipeSt`], boxed in its slot's table (`pipes[dci - 1]`, an
+//!     [`XhciPipeBox`]), the pipe's methods holding only the slot and the DCI that name it.
 //!   - LZ's `XhciTrbRef` and the contexts' `*_update` volatile read-modify-writes -> reads
 //!     and writes of whole `AbiPod` values at their offsets ([`XhciRing::trb`],
 //!     [`XhciRing::set_flags`]).
@@ -81,7 +81,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32};
 
 use hal::dev::dma::{DmaBuf, DmaSync};
 use hal::dev::mmio::{Mmio, MmioWord, RegBlock};
-use hal::mem::malloc::{MArray, MBox};
+use hal::mem::malloc::MArray;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::RawRwlock;
@@ -326,6 +326,45 @@ pub struct XhciPipeSt {
     pub skip: bool,
 }
 
+/// An [`XhciPipeSt`] in a `malloc(9)` block of its own, lent `&mut` under the state's lock.
+///
+/// A one-element [`MArray`], not an [`MBox`](hal::mem::malloc::MBox): the state holds counted handles of the core's
+/// pipe and transfers, which are not `Unpin` (their blocks are pinned, a queue's entries
+/// inside), and an `MBox` lends `&mut` only to an `Unpin` value, which the kernel cannot
+/// declare (`hal-check` rule 6); an array's elements are never pinned. The element is an
+/// `Option` so the state leaves the block whole when it is freed ([`XhciPipeBox::into_inner`]);
+/// it is `Some` from [`XhciPipeBox::new`] to then.
+pub struct XhciPipeBox(MArray<Option<XhciPipeSt>>);
+
+impl XhciPipeBox {
+    /// `malloc(M_USBHC, M_NOWAIT)` holding `st`; `None` when the block cannot be had.
+    pub fn new(st: XhciPipeSt) -> Option<Self> {
+        let mut v = Some(st);
+        MArray::new(
+            crate::dev::usb::usbdivar::M_USBHC,
+            hal::mem::malloc::M_NOWAIT,
+            1,
+            |_| v.take(),
+        )
+        .map(Self)
+    }
+
+    /// The state.
+    pub fn get(&self) -> Option<&XhciPipeSt> {
+        self.0.first()?.as_ref()
+    }
+
+    /// The state, to change.
+    pub fn get_mut(&mut self) -> Option<&mut XhciPipeSt> {
+        self.0.first_mut()?.as_mut()
+    }
+
+    /// The state, out of its block, which is freed.
+    pub fn into_inner(mut self) -> Option<XhciPipeSt> {
+        self.0.first_mut()?.take()
+    }
+}
+
 /// `struct xhci_soft_dev`: a device slot's contexts and pipes.
 pub struct XhciSoftDev {
     /// `ictx_dma`, `input_ctx`, `slot_ctx` and `ep_ctx[]`: the input context, the slot
@@ -335,7 +374,7 @@ pub struct XhciSoftDev {
     /// `octx_dma`: the output context.
     pub octx: Option<DmaBuf>,
     /// `pipes[]`, by `dci - 1`.
-    pub pipes: [Option<MBox<XhciPipeSt>>; 31],
+    pub pipes: [Option<XhciPipeBox>; 31],
 }
 
 impl XhciSoftDev {
@@ -384,7 +423,8 @@ pub struct XhciHw {
 pub struct XhciState {
     /// The DMA memory; `None` before `xhci_init` and after `xhci_detach`.
     pub hw: Option<XhciHw>,
-    /// `sc_sdevs[USB_MAX_DEVICES]`.
+    /// `sc_sdevs`, indexed by slot id: `USB_MAX_DEVICES + 1` entries (row 131: the C has
+    /// `USB_MAX_DEVICES` and lets slot `USB_MAX_DEVICES` index past it).
     pub sdevs: MArray<XhciSoftDev>,
     /// `sc_cmd_trb`: the index of the synchronous command waited for.
     pub cmd_trb: Option<usize>,
@@ -438,7 +478,7 @@ pub struct Xhci {
     pub bus: OnceStatic<BusRef>,
     /// `sc_cmd_lock`: serialises the synchronous commands.
     pub cmd_lock: RawRwlock,
-    /// The rings, the slots and the commands.
+    /// The rings, the slots and the commands, at `IPL_SOFTUSB` (the C's `splusb()`).
     pub st: Mutexed<XhciState>,
     /// The wait channel of a synchronous command (`&sc->sc_cmd_trb`).
     cmd_wchan: u8,
@@ -466,7 +506,9 @@ impl Xhci {
         let sdevs = MArray::new(
             crate::dev::usb::usbdivar::M_USBHC,
             sdevs_flags,
-            sysdefs::dev::usb::usb::USB_MAX_DEVICES,
+            // Row 131: slot ids run from 1 to `USB_MAX_DEVICES`, the C's
+            // `sc_sdevs[USB_MAX_DEVICES]` one short.
+            sysdefs::dev::usb::usb::USB_MAX_DEVICES + 1,
             |_| XhciSoftDev::new(),
         )?;
         let mut sc = Self {
@@ -491,7 +533,7 @@ impl Xhci {
             bus: OnceStatic::new(),
             cmd_lock: RawRwlock::new("xhcicmd"),
             st: Mutexed::new(
-                crate::dev::usb::usbdi::IPL_USB,
+                crate::dev::usb::usbdi::IPL_SOFTUSB,
                 XhciState {
                     hw: None,
                     sdevs,
