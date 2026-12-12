@@ -1942,7 +1942,7 @@ mod tests {
         let a = attach(hc);
         // No device at address 0: every request of the enumeration times out.
         fake_dev::install(hc, &fake_dev::World::make(Vec::new(), None));
-        let (_m, root) = fake_dev::root();
+        let (_m, root) = crate::dev::usb::usb_subr::tests::root();
         {
             let mut g = USB_TASKQ.lock();
             g.nbuses = 0;

@@ -859,7 +859,7 @@ pub(crate) mod tests {
             let hc = FakeHc::make();
             let a = attach(hc);
             fake_dev::install(hc, &w);
-            let (m, top) = fake_dev::root();
+            let (m, top) = crate::dev::usb::usb_subr::tests::root();
             usb_test_taskq_reset();
             // usb at usbtst, uhub at usb, uhub at uhub.
             add_row(row_loc(&USB, &[0], &[], 0, FSTATE_STAR, 0));

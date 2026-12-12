@@ -1663,10 +1663,6 @@ pub(crate) mod fake_dev {
         UT_WRITE_CLASS_OTHER, UT_WRITE_DEVICE, UsbDeviceRequest, ugetw,
     };
 
-    use crate::dev::autoconf::config_rootfound;
-    use crate::dev::device::{
-        Aux, Bus, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
-    };
     use crate::dev::usb::usbdi::fake_hc::FakeHc;
     use crate::dev::usb::usbdi::{USBD_STALLED, USBD_TIMEOUT, UsbdStatus};
 
@@ -1964,6 +1960,24 @@ pub(crate) mod fake_dev {
             lock(&w).answer(addr, req)
         }));
     }
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+pub(crate) mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use std::sync::MutexGuard;
+
+    use sysdefs::dev::usb::usb::{UDESC_CONFIG, UE_INTERRUPT};
+
+    use super::*;
+    use crate::dev::autoconf::config_rootfound;
+    use crate::dev::device::{
+        Aux, Bus, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
+    };
+    use crate::dev::usb::usbdi::fake_hc::{CDESC, FakeHc, attach, serialize};
 
     /// The test root's bus: no arguments.
     pub struct RootBus;
@@ -1995,7 +2009,7 @@ pub(crate) mod fake_dev {
         fn attach(_parent: Option<&DevRef>, _dev: &DevRef, _sc: &(), _args: &()) {}
     }
 
-    /// The device tree reset with `usbtst0` its root (row 0): the memory lock and the root.
+    /// The device tree reset with `usbtst0` its root (row 0), for the USB tests of usb_subr, usb and uhub: the memory lock and the root.
     pub fn root() -> (MutexGuard<'static, ()>, DevRef) {
         let g = crate::dev::autoconf::tests::setup_root(&ROOT);
         let Some(r) = config_rootfound(b"usbtst", &Aux::Typed(&())) else {
@@ -2003,19 +2017,6 @@ pub(crate) mod fake_dev {
         };
         (g, r)
     }
-}
-/* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-    use alloc::vec::Vec;
-
-    use sysdefs::dev::usb::usb::{UDESC_CONFIG, UE_INTERRUPT};
-
-    use super::*;
-    use crate::dev::usb::usbdi::fake_hc::{CDESC, FakeHc, attach, serialize};
 
     /// `bytes` as a configuration's atomic bytes.
     fn atomic(bytes: &[u8]) -> Vec<AtomicU8> {
@@ -2470,7 +2471,7 @@ mod tests {
             Some(0),
         );
         let (hc, a) = modelled(&w);
-        let (_m, root) = fake_dev::root();
+        let (_m, root) = root();
         let up = root_port(&a);
         let _ = take_log();
         let line = "\"Acme Widget\" rev 2.00/1.00 addr 1 at usbtst0 not configured";
@@ -2683,7 +2684,7 @@ mod tests {
             Some(0),
         );
         let (_hc, a) = modelled(&w);
-        let (_m, root) = fake_dev::root();
+        let (_m, root) = root();
         let up = root_port(&a);
         let msg = "fakehc0: device addr 1 (config 1) exceeds power budget, 500 mA > 500 mA";
         let fail = "usbtst0: port 0, set config 0 at addr 1 failed";
@@ -2724,7 +2725,7 @@ mod tests {
         bad.ddesc[1] = UDESC_CONFIG;
         let w = World::make(vec![bad, fake_dev::device(0xff, 1, 2, 16, 50)], Some(0));
         let (_hc, a) = modelled(&w);
-        let (_m, root) = fake_dev::root();
+        let (_m, root) = root();
         let up = root_port(&a);
 
         assert_eq!(usbd_new_device(&root, &a.bus, 0, 9, 0, &up), USBD_INVAL);
