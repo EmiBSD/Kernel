@@ -821,7 +821,7 @@ fn uhub_port_connect(
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
     use std::sync::MutexGuard;
@@ -842,11 +842,11 @@ mod tests {
 
     /// A bus whose root hub is device 0 of the world (a two-port hub), with usb(4) and uhub(4)
     /// attached and the first explore done.
-    struct HubBus {
-        hc: &'static FakeHc,
-        a: Attached,
-        w: WorldRef,
-        usb: DevRef,
+    pub(crate) struct HubBus {
+        pub(crate) hc: &'static FakeHc,
+        pub(crate) a: Attached,
+        pub(crate) w: WorldRef,
+        pub(crate) usb: DevRef,
         root: Option<DeviceRef>,
         _m: MutexGuard<'static, ()>,
         _s: MutexGuard<'static, ()>,
@@ -854,7 +854,7 @@ mod tests {
 
     impl HubBus {
         /// Made under `s`, the USB tests' lock (taken first, so a test can count lines).
-        fn make(w: WorldRef, s: MutexGuard<'static, ()>) -> Self {
+        pub(crate) fn make(w: WorldRef, s: MutexGuard<'static, ()>) -> Self {
             crate::testutil::install();
             let hc = FakeHc::make();
             let a = attach(hc);
@@ -884,7 +884,7 @@ mod tests {
         }
 
         /// The root hub.
-        fn root(&self) -> &DeviceRef {
+        pub(crate) fn root(&self) -> &DeviceRef {
             self.root.as_ref().unwrap_or_else(|| panic!("root hub"))
         }
 
@@ -917,7 +917,7 @@ mod tests {
         }
 
         /// usb(4) detached, and uhub(4) and the devices below with it.
-        fn detach(self) {
+        pub(crate) fn detach(self) {
             hal::sync::klock::kernel_lock();
             assert_eq!(config_detach(self.usb.clone(), DETACH_FORCE), Ok(()));
             hal::sync::klock::kernel_unlock();

@@ -5404,7 +5404,7 @@ crate = "kernel"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 122-124), the task queues and threads (the running task by address), the soft interrupt, open and close; usbioctl follows; bsd's copy serves the controllers until the flip; 0 unsafe"
+notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 122-124), the task queues and threads (the running task by address), the soft interrupt, open, close and usbioctl (usb_fill_udc_task and usb_fill_udf_task one usb_fill_desc_task; row 127); bsd's copy serves the controllers until the flip; 0 unsafe"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhub.rs"
