@@ -423,7 +423,7 @@ impl VioblkCore {
 
         if !self.poll_done(i, generation, VIOBLK_POLL_MS) {
             printf(format_args!("vioblk_scsi_cmd: SCSI_POLL timed out\n"));
-            self.reset();
+            self.reset(i, generation);
         }
     }
 
@@ -521,32 +521,45 @@ impl VioblkCore {
     }
 
     /// The `SCSI_POLL` loop: up to `ms` steps of the transport's interrupt handler, a
-    /// millisecond apart, until slot `i` has completed since `generation`; whether it did.
+    /// millisecond apart, until slot `i` has completed since `generation`; whether it did
+    /// (looked at once more after the last step).
+    ///
+    /// The C holds `splbio` from the send through the poll (vioblk.c:484), so only
+    /// `virtio_poll_intr` can complete the request, and it counts the request done when
+    /// that call found work. Here no `spl` is held across the `delay`: the queue's
+    /// interrupt may run on this CPU between two steps and complete the request itself,
+    /// after which `poll_intr` finds nothing; so the slot's generation is read after every
+    /// step, whatever `poll_intr` returned, as vioscsi's poll does.
     fn poll_done(&self, i: usize, generation: u32, ms: u32) -> bool {
+        let done = || self.st.lock().slots[i].generation != generation;
         let mut timeout = ms;
         loop {
-            if self.t.poll_intr() != 0 {
-                let done = self.st.lock().slots[i].generation != generation;
-                if done {
-                    return true;
-                }
+            let _ = self.t.poll_intr();
+            if done() {
+                return true;
             }
             delay(1000);
             timeout = timeout.saturating_sub(1);
             if timeout == 0 {
-                return false;
+                break;
             }
         }
+        done()
     }
 
-    /// `vioblk_reset` with the reinit after it (vioblk.c:546-557): the device reset to stop
-    /// its DMA, the requests it finished taken with their status, the others aborted, the
-    /// queue initialised again and every slot's descriptors reserved again, the device
-    /// activated, and only then each transfer completed (the module's deviations).
-    fn reset(&self) {
+    /// `vioblk_reset` with the reinit after it (vioblk.c:546-557), unless slot `i` completed
+    /// since `generation` (the interrupt took it after the poll's last look): the device
+    /// reset to stop its DMA, the requests it finished taken with their status, the others
+    /// aborted, the queue initialised again and every slot's descriptors reserved again,
+    /// the device activated, and only then each transfer completed (the module's
+    /// deviations).
+    fn reset(&self, i: usize, generation: u32) {
         {
             let mut g = self.st.lock();
             let st = &mut *g;
+            if st.slots[i].generation != generation {
+                return;
+            }
 
             // reset device to stop DMA
             let mut f = self.feat;
@@ -2011,6 +2024,32 @@ mod tests {
     }
 
     #[test]
+    fn a_poll_sees_the_completion_its_interrupt_took() {
+        let a = attach(64, 0);
+        let core = a.core().clone();
+        let link = a.link();
+        let (xs, _) = xfer(&link, &rw10(READ_10, 0, 1), 10, 512);
+        let (i, generation, _) = core.submit(xs, VIRTIO_BLK_T_IN, true, 0, 1).expect("sent");
+        // The queue's interrupt runs on the polling CPU between two steps and completes
+        // the request: the poll's next `poll_intr` finds nothing, and it is done all the
+        // same.
+        device_done(&a, i, VIRTIO_BLK_S_OK, 513);
+        assert_eq!(a.t.interrupt(), 1);
+        let back = done();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].error, XS_NOERROR);
+        put_all(back);
+        assert_eq!(a.t.poll_intr(), 0, "nothing left for the poll");
+        assert!(core.poll_done(i, generation, 3));
+
+        // A timeout's reset that finds the slot completed since leaves the device alone.
+        let before = a.t.events().len();
+        core.reset(i, generation);
+        assert_eq!(a.t.events().len(), before, "no reset");
+        assert!(done().is_empty());
+    }
+
+    #[test]
     fn the_timeout_resets_and_completes_each_transfer_once() {
         let a = attach(64, 0);
         let core = a.core().clone();
@@ -2024,8 +2063,9 @@ mod tests {
         device_done(&a, i1, VIRTIO_BLK_S_OK, 1025);
         let unloads = a.t.maps.unloads.load(Ordering::Relaxed);
         let before = a.t.events().len();
+        let g2 = core.st.lock().slots[i2].generation;
 
-        core.reset();
+        core.reset(i2, g2);
 
         let ev = &a.t.events()[before..];
         assert_eq!(
