@@ -1901,10 +1901,11 @@ pub fn usb_syncmem(p: &UsbDma, offset: usize, len: usize, ops: i32) {
         // lies inside it; the driver writes it only between its own calls, so no other
         // reference to these bytes is live here.
         let bytes = unsafe { slice::from_raw_parts_mut(b.as_ptr().add(offset), end - offset) };
-        if ops & BUS_DMASYNC_PREWRITE != 0 && kdi::usbd_xfer_copy_in(&kx, offset, bytes).is_ok() {
-            if let Some(d) = kx.owned.lock().dmabuf.as_ref() {
-                kmem::usb_syncmem(d, offset, bytes.len(), DmaSync::PREWRITE);
-            }
+        if ops & BUS_DMASYNC_PREWRITE != 0
+            && kdi::usbd_xfer_copy_in(&kx, offset, bytes).is_ok()
+            && let Some(d) = kx.owned.lock().dmabuf.as_ref()
+        {
+            kmem::usb_syncmem(d, offset, bytes.len(), DmaSync::PREWRITE);
         }
         if ops & BUS_DMASYNC_POSTREAD != 0 {
             if let Some(d) = kx.owned.lock().dmabuf.as_ref() {
