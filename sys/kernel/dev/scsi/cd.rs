@@ -153,8 +153,8 @@
 //!   `cdclose` drop the unused thread. `cddetach`'s `disk_gone(cdopen, unit)` is `vdevgone`
 //!   over `findblkmajor` and the switch's `chr_major(b"cd")`, the two rows the C's loops
 //!   find, and gives back the handler's hold on the softc (`scsi_xsh_clear`). `cdminphys`
-//!   calls the adapter's `dev_minphys` (a no-op by default) and then `minphys`, as every C
-//!   `dev_minphys` ends.
+//!   calls the adapter's `dev_minphys`, or `minphys` when the adapter has none (the trait
+//!   method's answer), as sd's.
 //! - The ioctls read and write the kernel's copy of the argument with `hal::mem::pod`; the
 //!   DVD structure is filled in place in the ioctl buffer (`DVD_READ_STRUCT`'s 2056 bytes are
 //!   never copied out to the stack), the authentication union is a 16-byte copy.
@@ -1599,8 +1599,8 @@ pub fn cd_buf_done(mut xs: XsBox) {
 
 /// `cdminphys`: trims a transfer to what the device and its adapter can do.
 ///
-/// The C calls the adapter's `dev_minphys` or, without one, `minphys`; every adapter's ends
-/// in `minphys`, and [`ScsiAdapter::dev_minphys`]'s default does nothing, so both run here.
+/// The adapter's `dev_minphys` or, when it has none ([`ScsiAdapter::dev_minphys`] answers
+/// `false`), `minphys`, as the C tests the pointer.
 pub fn cdminphys(bp: &Buf) {
     let Some(dv) = cdlookup(diskunit(bp.dev())) else {
         return;
@@ -1623,8 +1623,9 @@ pub fn cdminphys(bp: &Buf) {
         }
     }
 
-    link.bus.adapter.dev_minphys(bp, link);
-    minphys(bp);
+    if !link.bus.adapter.dev_minphys(bp, link) {
+        minphys(bp);
+    }
 }
 
 /// `cdread`: the raw device's read, straight into the user thread `p`'s buffer (physio(9)).
@@ -2540,22 +2541,37 @@ fn dvd_key_cmd(xs: &mut ScsiXfer, opcode: u8, len: u8, format: u8, agid: u8) {
     cmd.bytes[9] = format | (agid << 6);
 }
 
-/// Runs the key transfer `xs`, moving `len` bytes of `buf` in `dir` (`SCSI_DATA_IN` or
-/// `SCSI_DATA_OUT`).
-fn dvd_key_run(mut xs: XsBox, dir: i32, buf: &mut [u8], len: usize) -> Result<(), Errno> {
+/// Runs the key transfer `xs` over `dma`, the buffer `dvd_auth` took before the transfer
+/// (the C's `dma_alloc` of `DVD_AUTH_BUFSIZE`), moving its first `len` bytes in `dir`
+/// (`SCSI_DATA_IN` or `SCSI_DATA_OUT`): out from `buf`, or in to `buf`.
+fn dvd_key_run(
+    mut xs: XsBox,
+    dir: i32,
+    mut dma: MArray<u8>,
+    buf: &mut [u8],
+    len: usize,
+) -> Result<(), Errno> {
     xs.flags |= dir;
-    let data = &mut buf[..len];
-    let Some(own) = scsi_data_buf(xs.flags, data.len(), |i| data[i]) else {
-        scsi_xs_put(xs);
-        return Err(Errno::ENOMEM);
-    };
-    scsi_xs_sync_data(xs, own, data)
+    if dir == SCSI_DATA_OUT {
+        dma[..len].copy_from_slice(&buf[..len]);
+    }
+    xs.datalen = len;
+    xs.data = XsData::Owned(dma);
+    let (xs, error) = scsi_xs_sync(xs);
+    if dir == SCSI_DATA_IN
+        && let Some(d) = xs.data_bytes()
+    {
+        buf[..d.len()].copy_from_slice(d);
+    }
+    scsi_xs_put(xs);
+    error
 }
 
 /// `dvd_auth`: a step of the DVD authentication (`DVD_AUTH`).
 pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
     let mut buf = [0u8; DVD_AUTH_BUFSIZE];
 
+    let dma = scsi_data_buf(0, DVD_AUTH_BUFSIZE, |_| 0).ok_or(Errno::ENOMEM)?;
     let mut xs = scsi_xs_get(sc.link(), 0).ok_or(Errno::ENOMEM)?;
     xs.cmdlen = size_of::<ScsiGeneric>();
     xs.timeout = 30000;
@@ -2563,7 +2579,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
     match a.r#type() {
         DVD_LU_SEND_AGID => {
             dvd_key_cmd(&mut xs, GPCMD_REPORT_KEY, 8, 0, 0);
-            dvd_key_run(xs, SCSI_DATA_IN, &mut buf, 8)?;
+            dvd_key_run(xs, SCSI_DATA_IN, dma, &mut buf, 8)?;
             let mut v = a.lsa();
             v.agid = buf[7] >> 6;
             a.set_lsa(&v);
@@ -2573,7 +2589,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
         DVD_LU_SEND_CHALLENGE => {
             let mut v = a.lsc();
             dvd_key_cmd(&mut xs, GPCMD_REPORT_KEY, 16, 1, v.agid);
-            dvd_key_run(xs, SCSI_DATA_IN, &mut buf, 16)?;
+            dvd_key_run(xs, SCSI_DATA_IN, dma, &mut buf, 16)?;
             v.chal.copy_from_slice(&buf[4..4 + DVD_CHALLENGE_SIZE]);
             a.set_lsc(&v);
             Ok(())
@@ -2582,7 +2598,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
         DVD_LU_SEND_KEY1 => {
             let mut v = a.lsk();
             dvd_key_cmd(&mut xs, GPCMD_REPORT_KEY, 12, 2, v.agid);
-            dvd_key_run(xs, SCSI_DATA_IN, &mut buf, 12)?;
+            dvd_key_run(xs, SCSI_DATA_IN, dma, &mut buf, 12)?;
             v.key.copy_from_slice(&buf[4..4 + DVD_KEY_SIZE]);
             a.set_lsk(&v);
             Ok(())
@@ -2592,7 +2608,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
             let mut v = a.lstk();
             dvd_key_cmd(&mut xs, GPCMD_REPORT_KEY, 12, 4, v.agid);
             _lto4b(v.lba as u32, &mut xs.cmd_mut::<ScsiGeneric>().bytes[1..5]);
-            dvd_key_run(xs, SCSI_DATA_IN, &mut buf, 12)?;
+            dvd_key_run(xs, SCSI_DATA_IN, dma, &mut buf, 12)?;
             v.cpm = (buf[4] >> 7) & 1;
             v.cp_sec = (buf[4] >> 6) & 1;
             v.cgms = (buf[4] >> 4) & 3;
@@ -2604,7 +2620,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
         DVD_LU_SEND_ASF => {
             let mut v = a.lsasf();
             dvd_key_cmd(&mut xs, GPCMD_REPORT_KEY, 8, 5, v.agid);
-            dvd_key_run(xs, SCSI_DATA_IN, &mut buf, 8)?;
+            dvd_key_run(xs, SCSI_DATA_IN, dma, &mut buf, 8)?;
             v.asf = buf[7] & 1;
             a.set_lsasf(&v);
             Ok(())
@@ -2615,7 +2631,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
             dvd_key_cmd(&mut xs, GPCMD_SEND_KEY, 16, 1, v.agid);
             buf[1] = 14;
             buf[4..4 + DVD_CHALLENGE_SIZE].copy_from_slice(&v.chal);
-            dvd_key_run(xs, SCSI_DATA_OUT, &mut buf, 16)?;
+            dvd_key_run(xs, SCSI_DATA_OUT, dma, &mut buf, 16)?;
             a.set_type(DVD_LU_SEND_KEY1);
             Ok(())
         }
@@ -2625,7 +2641,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
             dvd_key_cmd(&mut xs, GPCMD_SEND_KEY, 12, 3, v.agid);
             buf[1] = 10;
             buf[4..4 + DVD_KEY_SIZE].copy_from_slice(&v.key);
-            let error = dvd_key_run(xs, SCSI_DATA_OUT, &mut buf, 12);
+            let error = dvd_key_run(xs, SCSI_DATA_OUT, dma, &mut buf, 12);
             a.set_type(if error.is_ok() {
                 DVD_AUTH_ESTABLISHED
             } else {
@@ -2644,7 +2660,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
 
         DVD_LU_SEND_RPC_STATE => {
             dvd_key_cmd(&mut xs, GPCMD_REPORT_KEY, 8, 8, 0);
-            dvd_key_run(xs, SCSI_DATA_IN, &mut buf, 8)?;
+            dvd_key_run(xs, SCSI_DATA_IN, dma, &mut buf, 8)?;
             let mut v = a.lrpcs();
             v.r#type = (buf[4] >> 6) & 3;
             v.vra = (buf[4] >> 3) & 7;
@@ -2660,7 +2676,7 @@ pub fn dvd_auth(sc: &CdSoftc, a: &mut DvdAuthinfo) -> Result<(), Errno> {
             dvd_key_cmd(&mut xs, GPCMD_SEND_KEY, 8, 6, 0);
             buf[1] = 6;
             buf[4] = pdrc;
-            dvd_key_run(xs, SCSI_DATA_OUT, &mut buf, 8)
+            dvd_key_run(xs, SCSI_DATA_OUT, dma, &mut buf, 8)
         }
 
         _ => {
