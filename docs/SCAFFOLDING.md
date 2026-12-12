@@ -417,6 +417,13 @@ Locations are on `main` at the commit that last edited this file.
 | pci(4)'s match parameter a `&dyn Fn(&PciArgs) -> i32` (`pci_probe_device`, `pci_enumerate_bus`, `pci_find_device`) where the C passes a function pointer | `sys/kernel/dev/pci/pci.rs` | The edge's `pci_find_device` wraps a front's legacy match (`fn(&PciAttachArgs) -> i32`) in a closure over it | With the edge (a function pointer again, if no kernel caller needs a closure) |
 | amd64's paths into `bsd`'s deleted PCI (`crate::dev::pci::{pci, ppb}::{PCI_CA, PCI_CD, PPB_CA, PPB_CD}` in its `ioconf.rs`, `machine::pci_chipset`, `PciSoftc`, `pa_bridgetag`/`pa_bridgeih` in its `pci_machdep.rs`, `acpipci.rs`, `mainbus.rs`, `efifb.rs`, `machine/x86.rs`) | `sys/bsd/arch/amd64/`, `sys/bsd/machine/x86.rs` | decision 44: nothing of amd64 is touched before N10 | N10 |
 
+## The SCSI disk's scaffolding (N7.4b1)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `SdDriver<G>` and sd(4)'s entry points generic over `ProcGlue` (`sdattach`, `sddetach`, `sdopen`, `sdread`, `sdwrite`, `sdioctl`, `sdgetdisklabel`, `sdsize`; the ioconf row names `Typed<SdDriver<BsdProcGlue>>` at N7.4f) | `sys/kernel/dev/scsi/sd.rs:475` | `disk_attach`, `readdisklabel`, `physio` and `vdevgone` are generic over the glue (the disk's label task, the current thread, the device vnodes), whose one instance is `bsd`'s; wsdisplay's precedent | N8/N9, with the glue parameter |
+| `XsData::Range { addr, len }`: a transfer's data as a kernel address range, for `sddump` alone (the pages of memory a crash dump writes, which no Rust value owns) | `sys/kernel/dev/scsi/scsiconf.rs:517`, `sys/kernel/dev/scsi/sd.rs:1786` | `dumpsys` is not ported; its caller hands `sddump` an address, as the C's `caddr_t va` | N8, when `dumpsys` types the memory it dumps |
+
 ## Arriving
 
 Nothing announced.

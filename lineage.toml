@@ -26104,6 +26104,96 @@ kind = "dropped"
 reason = "a devid is a counted value (DevidRef): devid_free is the drop of its last handle"
 
 [[module]]
+rust = "sys/kernel/dev/scsi/sd.rs"
+crate = "kernel"
+lz = ["sys/scsi/sd.rs", "sys/scsi/sdvar.rs"]
+status = "redesigned"
+notes = "N7.4b1: sd.c and sdvar.h in the kernel beside bsd's copies (the flip is N7.4f): the typed softc (LinkRef, DiskRef, BufqRef set once, atomic flags and parameters, the handler boxed), the transfer an owned box (U97) from sdstart to sd_buf_done, sddump ported and untested by any smoke"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::NSD"
+native = []
+kind = "dropped"
+reason = "config(8)'s count of sd devices; the driver's unit table grows as units attach (UnitTable)"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::SD_CA"
+native = ["SdDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::SD_CD"
+native = ["SdDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::ZERO_LABEL"
+native = []
+kind = "dropped"
+reason = "the disk's in-core label is words of the Disk from its construction, zero until a label is stored (Disk::geom reads it); no stand-in label is needed"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::sd_softc"
+native = ["softc_of"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::sd_link_softc"
+native = ["sd_owner"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::link_isset"
+native = []
+kind = "dropped"
+reason = "ScsiLink::flags_isset (the kernel's scsiconf)"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::link_set"
+native = []
+kind = "dropped"
+reason = "ScsiLink::flags_set (the kernel's scsiconf)"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::link_clr"
+native = []
+kind = "dropped"
+reason = "ScsiLink::flags_clr (the kernel's scsiconf)"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::sdopen_noproc"
+native = ["sdopen"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::sdioctl_locked"
+native = ["sdioctl"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::copyout_label"
+native = ["ioctl_ret"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::ioctl_int"
+native = ["ioctl_arg"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::mtop_op"
+native = ["ioctl_arg"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::dk_cache_load"
+native = ["ioctl_arg"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::dk_cache_store"
+native = ["ioctl_ret"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::dk_inquiry_zeroed"
+native = []
+kind = "dropped"
+reason = "hal::user::zeroed, the zeroed value of any AbiPod structure"
+[[module.fn]]
+lz = "sys/scsi/sd.rs::dk_inquiry_store"
+native = ["ioctl_ret"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/sdvar.rs::DiskParms::new"
+native = []
+kind = "dropped"
+reason = "the parameters are the softc's atomics, zero from Params::new; DiskParms is the copy sd_get_parms works on (Default)"
+
+[[module]]
 rust = "sys/kernel/dev/sensors.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sensors.rs", "sys/sys/sensors.rs", "sys/kern/kern_sysctl.rs"]
