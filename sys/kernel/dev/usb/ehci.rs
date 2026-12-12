@@ -174,9 +174,11 @@
 //!     C writes into the transfer's buffer), then copied into it (xhci's shape).
 //!   - The timeouts' and the abort task's argument is the transfer's counted handle
 //!     (`Timeout::set_shared`), the interrupt list's timeout's the bus's.
-//!   - `ehci_detach` waits for every in-flight transfer's abort task (`usb_rem_wait_task`)
-//!     where the C sleeps 300 ms for a stray task; `ehci_intr` leaves completions to the soft
-//!     interrupt, at `IPL_SOFTUSB` (nothing above it calls `usb_transfer_complete`).
+//!   - `ehci_detach` gathers the transfers the controller holds before it detaches usb(4)
+//!     (whose pipe closes take them off), sleeps the C's 300 ms for a stray task after the
+//!     reset, then waits for each gathered transfer's abort task (`usb_rem_wait_task`), so
+//!     none still runs when the frame list is freed; `ehci_intr` leaves completions to the
+//!     soft interrupt, at `IPL_SOFTUSB` (nothing above it calls `usb_transfer_complete`).
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -1312,35 +1314,38 @@ fn ehci_poll(sc: &Ehci) {
     }
 }
 
-/// The abort tasks of the transfers the controller still holds taken off their queue and
-/// waited for, so none runs on the controller once `ehci_detach` frees its frame list (the
-/// C sleeps 300 ms, "let stray task complete"). The handles are gathered under the lock and
-/// waited for after it.
-fn ehci_wait_abort_tasks(sc: &Ehci) {
-    let held: alloc::vec::Vec<XferRef> = {
-        let st = sc.st.lock();
-        let mut v = alloc::vec::Vec::new();
-        for (_, r) in st.exs.iter() {
-            if v.try_reserve(1).is_ok() {
-                v.push(r.xfer.clone());
-            }
+/// The transfers the controller holds, gathered under the lock before `ehci_detach` detaches
+/// usb(4): the children's pipe closes abort them and empty `exs`, but an abort task a
+/// timeout queued may still be running then. `ehci_detach` waits for each one's task once
+/// the controller is reset, so none runs on the controller after its frame list is freed.
+fn ehci_held_xfers(sc: &Ehci) -> alloc::vec::Vec<XferRef> {
+    let st = sc.st.lock();
+    let mut v = alloc::vec::Vec::new();
+    for (_, r) in st.exs.iter() {
+        if v.try_reserve(1).is_ok() {
+            v.push(r.xfer.clone());
         }
-        v
-    };
-    for x in &held {
-        usb_rem_wait_task(&x.abort_task);
     }
+    v
 }
 
 /// `ehci_detach(self, flags)`: usb(4) detached, the controller reset, the frame list freed.
 pub fn ehci_detach(sc: &Ehci, dev: &DevRef, flags: i32) -> Result<(), Errno> {
+    let held = ehci_held_xfers(sc);
+
     config_detach_children(dev, flags)?;
 
     sc.tmo_intrlist.del();
 
     let _ = ehci_reset(sc);
 
-    ehci_wait_abort_tasks(sc);
+    if let Some(bus) = sc.bus() {
+        usb_delay_ms(bus, 300); // XXX let stray task complete
+    }
+    for x in &held {
+        usb_rem_wait_task(&x.abort_task);
+    }
+    drop(held);
 
     let (fl, softitds) = {
         let mut st = sc.st.lock();
@@ -4562,6 +4567,24 @@ mod tests {
         let q = st.pipes.get(pid.0).unwrap().sqh.unwrap();
         assert_eq!(st.qh(q).word(QH_QTD_STATUS), EHCI_QTD_HALTED);
         assert_eq!(st.qh(q).sqtd, None);
+    }
+
+    #[test]
+    fn the_detach_gathers_the_transfers_the_controller_holds() {
+        // Gathered before usb(4) detaches: the pipe closes then take them off `exs`.
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        assert!(ehci_held_xfers(fx.sc).is_empty());
+        let a = xfer(&fx, &p, 100);
+        assert_eq!(ehci_device_data_start(fx.sc, pid, &p, &a), USBD_IN_PROGRESS);
+        let held = ehci_held_xfers(fx.sc);
+        assert_eq!(held.len(), 1);
+        assert!(XferRef::ptr_eq(&held[0], &a));
+        pm.done(&p, &a);
+        // A handle gathered outlives the transfer's record.
+        assert!(ehci_held_xfers(fx.sc).is_empty());
+        assert!(XferRef::ptr_eq(&held[0], &a));
     }
 
     #[test]
