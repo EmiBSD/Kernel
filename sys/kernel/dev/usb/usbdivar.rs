@@ -73,8 +73,8 @@
 //! - `usbd_bus.use_polling` is an `int`-wide counter (the C's `char`, incremented and
 //!   decremented by `usbd_set_polling`).
 //! - `busy_free` (`DIAGNOSTIC`) is always on ([`UsbdXfer::busy_free`]): the checks it serves
-//!   refuse a transfer queued twice and a completion of a transfer not on its queue (U120,
-//!   `usbdi.rs`).
+//!   refuse a transfer queued twice and a completion of a transfer not on its queue (GENERIC
+//!   has `option DIAGNOSTIC`, so the same as the C there; `usbdi.rs`).
 //!
 //! ## Redesign
 //! - N7.10a.c1, written beside `bsd`'s copy (the class drivers keep LZ's until their slices,
@@ -128,7 +128,6 @@ use crate::dev::bus_dma::DmaTag;
 use crate::dev::device::DevRef;
 use crate::dev::usb::usb_mem::UsbDma;
 use crate::dev::usb::usb_quirks::{USBD_NO_QUIRK, UsbdQuirks};
-use crate::dev::usb::usb_subr::usbd_set_address;
 use crate::dev::usb::usbdi::{
     IPL_SOFTUSB, USBD_NORMAL_COMPLETION, UsbTask, UsbdCallback, UsbdStatus, usb_insert_transfer,
     usbd_pipe_first,
@@ -1077,12 +1076,12 @@ pub trait UsbBus: Send + Sync + 'static {
     /// `pipe.endpoint()` of `pipe.device()` (`usbd_setup_pipe`); the error is the C's status.
     fn open_pipe(&self, pipe: &PipeRef) -> Result<Box<dyn UsbPipe>, UsbdStatus>;
 
-    /// `dev_setaddr`: gives `dev` the address `addr`, 0 on success (the C's `int`). The
-    /// controllers that leave it NULL (ehci, ohci, uhci) keep this default, the standard
-    /// `SET_ADDRESS` request `usb_subr.c` sends then.
-    fn dev_setaddr(&self, dev: &DeviceRef, addr: i32) -> i32 {
-        usbd_set_address(dev, addr)
-    }
+    /// `dev_setaddr`: gives `dev` the address `addr`, 0 on success (the C's `int`). Every
+    /// controller's table fills it (uhci with `usbd_set_address`, ehci and ohci with their own
+    /// that reopen pipe 0 after the request, xhci with its address command, dwc2), so it is
+    /// required: the C's `NULL` would mean "send nothing" (`usb_subr.c`'s "if the HC didn't do
+    /// it already"), which no table uses.
+    fn dev_setaddr(&self, dev: &DeviceRef, addr: i32) -> i32;
 
     /// `soft_intr`: the bus's soft interrupt work (completions), also run by
     /// `usbd_set_polling`.
@@ -1108,8 +1107,9 @@ pub trait UsbBus: Send + Sync + 'static {
 ///
 /// The core holds none of its locks across a call of these methods, and calls
 /// [`UsbPipe::done`] on every completion of a transfer, its own included (a polled
-/// synchronous transfer that times out, `usbd_transfer`): there the controller forgets what it
-/// keeps of that transfer in flight (U120, `docs/OPENBSD_BUGS.md` row 109).
+/// synchronous transfer that times out, `usbd_transfer`), as the C does: there the controller
+/// must forget what it keeps of that transfer in flight, which xhci's `xhci_noop` does not
+/// (U120, `docs/OPENBSD_BUGS.md` row 109, open until xhci.rs at N7.10a.x).
 pub trait UsbPipe: Send + Sync + 'static {
     /// `transfer`: queues `x` and starts the pipe's head when the pipe was idle
     /// (`usb_insert_transfer`, then `start(SIMPLEQ_FIRST(&pipe->queue))`, what every

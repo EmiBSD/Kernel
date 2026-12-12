@@ -96,7 +96,7 @@ use crate::dev::usb::usbdi::{
 };
 use crate::dev::usb::usbdivar::{
     DeviceRef, EndpointRef, IfaceAlt, IfaceRef, M_USB, PipeRef, UsbdBus, UsbdDevice, UsbdEndpoint,
-    UsbdPipe, cdesc_at,
+    UsbdPipe, cdesc_at, cdesc_put,
 };
 use crate::time::clock::delay;
 
@@ -306,13 +306,10 @@ pub fn usbd_parse_idesc(
                 && ugetw(ed.wMaxPacketSize) != mps
             {
                 usetw(&mut ed.wMaxPacketSize, mps);
-                // `wMaxPacketSize`'s two bytes, inside `end` (the structure fit).
-                let off = p + core::mem::offset_of!(UsbEndpointDescriptor, wMaxPacketSize);
-                for (i, b) in ed.wMaxPacketSize.iter().enumerate() {
-                    if let Some(c) = cd.get(off + i) {
-                        c.store(*b, Ordering::Relaxed);
-                    }
-                }
+                // Written back in place, as the C's `USETW(ed->wMaxPacketSize, ..)` into the
+                // configuration descriptor: the structure fits before `end` (read above), so
+                // the write cannot fail.
+                cdesc_put(&cd[..end], p, &ed);
             }
         }
 

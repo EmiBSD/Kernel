@@ -5162,7 +5162,157 @@ crate = "kernel"
 lz = ["sys/dev/usb/usbdivar.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1: <dev/usb/usbdivar.h> in the kernel beside bsd's copy (the class drivers keep LZ's until their slices): counted handles (MArc for bus, device, configuration, interface, setting, endpoint, pipe; XferRef = PoolArc<UsbdXfer>, U111), the two method tables as the traits UsbBus and UsbPipe (decision 46, ZERO_UNSAFE 0.11), the transfer's words atomic and its handles in one Mutexed at IPL_SOFTUSB, busy_free always on (U120); 0 unsafe"
+notes = "N7.10a.c1: <dev/usb/usbdivar.h> in the kernel beside bsd's copy (the class drivers keep LZ's until their slices): counted handles (MArc for bus, device, configuration, interface, setting, endpoint, pipe; XferRef = PoolArc<UsbdXfer>, U111), the two method tables as the traits UsbBus and UsbPipe (decision 46, ZERO_UNSAFE 0.11), the transfer's words atomic and its handles in one Mutexed at IPL_SOFTUSB, busy_free always on (GENERIC's DIAGNOSTIC); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbDma"
+native = ["sys/kernel/dev/usb/usb_mem.rs::UsbDma"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdEndpoint::has_edesc"
+native = []
+kind = "dropped"
+reason = "an endpoint is made with its descriptor (UsbdEndpoint::new, set_edesc copies one in): it is never NULL, so nothing asks"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdEndpoint::edesc_ptr"
+native = []
+kind = "dropped"
+reason = "the endpoint is a counted handle (EndpointRef) that a controller compares with MArc::ptr_eq, not by its descriptor's address"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdSetaddrFn"
+native = ["UsbBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusMethods"
+native = ["UsbBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdPipeMethods"
+native = ["UsbPipe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHub::ports"
+native = []
+kind = "dropped"
+reason = "the ports are UsbdHub's field ports, an MArray<PortRef> read as a slice: no raw array to rebuild"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHub::explore"
+native = []
+kind = "dropped"
+reason = "UsbdHub's field explore is a fn the hub driver always sets (UsbdExploreFn, not an Option): callers call it directly, no NULL to refuse"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBus::methods"
+native = ["UsbdBus::ops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag"
+native = ["sys/kernel/net/if_var.rs::AtomicCell"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag::new"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag::get"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusFlag::set"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter"
+native = ["sys/kernel/net/if_var.rs::AtomicCell"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter::new"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter::get"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdBusCounter::set"
+native = ["sys/kernel/net/if_var.rs::AtomicCell::set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::cdesc"
+native = ["UsbdDevice::cfg", "UsbdConfig::bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::ifaces"
+native = ["UsbdDevice::cfg", "UsbdConfig::ifaces"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::subdevs"
+native = []
+kind = "dropped"
+reason = "UsbdDevice's field subdevs is the attached drivers' handles in a Mutexed MArray<Option<DevRef>>, read under its lock: no raw array to rebuild"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdDevice::string"
+native = ["DeviceStrings"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdInterface::endpoints"
+native = ["IfaceAlt::endpoints"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdPipe::methods"
+native = ["UsbdPipe::ops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdPipe::hc"
+native = []
+kind = "dropped"
+reason = "a controller's pipe state is its own UsbPipe value (Box<dyn UsbPipe> from open_pipe), reached through &self: no cast from the core's pipe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdXfer::hc"
+native = []
+kind = "dropped"
+reason = "what a controller keeps for a transfer in flight lives in its own records beside an XferRef: no cast from the core's transfer"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHcPipe"
+native = []
+kind = "dropped"
+reason = "no larger pipe allocation headed by the core's pipe: the controller's pipe state is its UsbPipe value"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::UsbdHcXfer"
+native = []
+kind = "dropped"
+reason = "no larger transfer headed by the core's transfer: the controller's records hold XferRef handles"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdivar.rs::usbd_bus_set_hc_types"
+native = []
+kind = "dropped"
+reason = "with UsbdHcPipe and UsbdHcXfer gone there is no pipe size or type to register; the controller hands its UsbBus to UsbdBus::alloc"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usbdi.rs"
@@ -5170,7 +5320,13 @@ crate = "kernel"
 lz = ["sys/dev/usb/usbdi.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1: usbdi.c and <dev/usb/usbdi.h> in the kernel beside bsd's copy: the transfer owns its DMA buffer (usbd_xfer_copy_in/out instead of the caller's buffer), the sync wait sleeps on the transfer's own lock, the polled timeout tells the controller (UsbPipe::done, U120, OPENBSD_BUGS row 109), usbd_get_no_alts stops at a zero bLength (row 111); FakeHc, the test controller; 0 unsafe"
+notes = "N7.10a.c1: usbdi.c and <dev/usb/usbdi.h> in the kernel beside bsd's copy: the transfer owns its DMA buffer (usbd_xfer_copy_in/out instead of the caller's buffer), the sync wait sleeps on the transfer's own lock, the polled timeout completes through the pipe's done as the C (UsbPipe::done's contract, where xhci.rs at N7.10a.x forgets its slot: U120, OPENBSD_BUGS row 109, open), busy_free always on, usbd_get_no_alts stops at a zero bLength (row 111); FakeHc, the test controller; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/usbdi.rs::UsbAttachArg::device"
+native = []
+kind = "dropped"
+reason = "UsbAttachArg's field device is a DeviceRef that usbd_probe_and_attach always sets, read directly: no NULL to refuse"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usbdi_util.rs"
@@ -5227,7 +5383,7 @@ kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/usb/usb_mem.rs::kernaddr"
 native = ["UsbDma::read", "UsbDma::write", "UsbDma::copy_in", "UsbDma::copy_out", "UsbDma::zero"]
-kind = "renamed"
+kind = "split"
 
 [[module.fn]]
 lz = "sys/dev/usb/usb_mem.rs::ptr_eq_tag"
