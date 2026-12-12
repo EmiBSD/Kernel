@@ -51,7 +51,10 @@
 //!   driver's own (their tokens kept across rounds, as LZ's buffers stayed busy) with
 //!   scattered block numbers `bufq_queue`d (the token parked), then `bufq_dequeue`d (the
 //!   token taken back) and `bufq_done` each (the sort of a segment included); an op is one
-//!   buffer's three calls.
+//!   buffer's three calls. Since N7.4p the queue is a counted handle (`bufq_init`'s
+//!   `BufqRef`) and `bufq_queue` clones it into the buffer's `b_bq`; with no `biodone` here
+//!   to take it back, the next `bufq_queue` of the buffer drops the old one in its section,
+//!   so a trip counts the same clone and drop as `biodone`'s path.
 //! - `bufq.fifo.queue-dequeue`: the same trip through a fifo queue, one buffer at a time.
 //! - `prim.splbio`: `splraise(IPL_BIO)` and its `splx`, the legacy cache's lock, beside
 //! - `prim.cache-lock`: the kernel's cache lock (`CACHE`, a `Mutexed` at `IPL_BIO`) taken and
@@ -81,7 +84,7 @@ use kernel::fs::bio::{
     getblk_parked,
 };
 use kernel::fs::buf::{B_INVAL, BUFQ_FIFO, BUFQ_NSCAN, Buf, BufRef, ByBufhead};
-use kernel::fs::bufq::{Bufq, bufq_dequeue, bufq_done, bufq_init, bufq_queue};
+use kernel::fs::bufq::{bufq_dequeue, bufq_done, bufq_init, bufq_queue};
 use kernel::testutil::{BufTestVnode, bufcache_install};
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Daddr;
@@ -329,11 +332,7 @@ fn main() {
     if wanted(names[5]) {
         const ROUNDS: usize = 500;
         const QN: usize = 128;
-        let bq: &'static Bufq = Box::leak(Box::new(Bufq::new()));
-        if bufq_init(bq, BUFQ_NSCAN).is_err() {
-            eprintln!("bio: bufq_init failed");
-            std::process::exit(1);
-        }
+        let bq = bufq_init(BUFQ_NSCAN);
         // Scattered block numbers: a multiplicative walk over the segment.
         let mut ts: Vec<BufRef> = (0..QN)
             .map(|i| {
@@ -346,10 +345,10 @@ fn main() {
             let t = Instant::now();
             for _ in 0..ROUNDS {
                 for b in ts.drain(..) {
-                    bufq_queue(bq, black_box(b));
+                    bufq_queue(&bq, black_box(b));
                 }
-                while let Some(b) = bufq_dequeue(bq) {
-                    bufq_done(bq, black_box(b.buf()));
+                while let Some(b) = bufq_dequeue(&bq) {
+                    bufq_done(&bq, black_box(b.buf()));
                     ts.push(b);
                 }
             }
@@ -360,19 +359,15 @@ fn main() {
 
     if wanted(names[6]) {
         const ROUNDS: usize = 100_000;
-        let bq: &'static Bufq = Box::leak(Box::new(Bufq::new()));
-        if bufq_init(bq, BUFQ_FIFO).is_err() {
-            eprintln!("bio: bufq_init failed");
-            std::process::exit(1);
-        }
+        let bq = bufq_init(BUFQ_FIFO);
         let bp: &'static Buf = Box::leak(Box::new(Buf::new()));
         let mut held = Some(BufRef::foreign(bp));
         let r = measure(ROUNDS, || {
             let t = Instant::now();
             for _ in 0..ROUNDS {
-                bufq_queue(bq, black_box(need(held.take(), "the token is gone")));
-                if let Some(b) = bufq_dequeue(bq) {
-                    bufq_done(bq, black_box(b.buf()));
+                bufq_queue(&bq, black_box(need(held.take(), "the token is gone")));
+                if let Some(b) = bufq_dequeue(&bq) {
+                    bufq_done(&bq, black_box(b.buf()));
                     held = Some(b);
                 }
             }
