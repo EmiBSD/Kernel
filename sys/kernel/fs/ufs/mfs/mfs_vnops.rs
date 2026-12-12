@@ -65,11 +65,12 @@
 //! - `mfs_print` prints under features `diagnostic` or `debug` (the C's
 //!   `DEBUG || DIAGNOSTIC`); without them it does nothing, as the C. `VFSLCKDEBUG` is not
 //!   configured.
-//! - The queue is the node's own fifo, without the registry of disk queues
-//!   (`mfsnode.rs`'s deviations): `mfs_reclaim` fails what is still queued with `ENXIO`, as
-//!   `bufq_destroy`'s drain does.
 //!
 //! ## Redesign
+//! - The node's queue is a counted disk queue of the registry since N7.4p (`mfsnode.rs`'s
+//!   redesign, closing D-N5.5b-3, when it was the node's own fifo without the registry):
+//!   `mfs_reclaim` calls `bufq_destroy` as the C does, which fails what is still queued with
+//!   `ENXIO` and takes the queue off `bufqs`.
 //! - LZ's `static MFS_VOPS: Vops` of function pointers over argument structures ->
 //!   [`MfsVnops`], `impl Vnops<G>` with the C's slots: `open`, `close`, `ioctl`, `inactive`,
 //!   `reclaim`, `strategy`, `print` are this module's functions; `revoke`, `fsync`
@@ -261,7 +262,7 @@ pub fn mfs_inactive<G: ProcGlue>(vp: &'static Vnode<G>) -> Result<(), Errno> {
 pub fn mfs_reclaim<G: ProcGlue>(vp: &'static Vnode<G>) -> Result<(), Errno> {
     let mfsp = vtomfs(vp);
 
-    mfsp.drain();
+    mfsp.destroy();
 
     drop(vp.take_node());
     drop(mfsp);
@@ -540,6 +541,7 @@ mod tests {
     use super::super::mfs_vfsops::fixture::{UIMAGE, attach, image};
     use super::super::mfsnode::{M_MFSNODE, MfsnodeRef};
     use super::*;
+    use crate::dev::device::M_DEVBUF;
     use crate::fs::bio::{biowait, bread, brelse, bwrite, getblk};
     use crate::fs::buf::{B_ASYNC, B_DONE};
     use crate::fs::subr::{checkalias, getnewvnode, vfs};
@@ -675,8 +677,11 @@ mod tests {
     fn reclaim_fails_what_is_queued_and_frees_the_node() {
         let (_g, p) = attach(&memory());
         let before = malloc_out(M_MFSNODE);
+        // The node's queue is a counted block of `M_DEVBUF` (`bufq_init`, N7.4p).
+        let devbuf = malloc_out(M_DEVBUF);
         let (vp, mfsp) = devvp(904, p.p_tid.get() + 1000);
         assert!(malloc_out(M_MFSNODE) > before);
+        assert!(malloc_out(M_DEVBUF) > devbuf);
 
         // A synchronous read, its requester's counted link kept for the biowait below.
         let t = getblk(&vp.bufs, 1, 512, 0, INFSLP).unwrap();
@@ -690,6 +695,9 @@ mod tests {
         mfs_reclaim(vp).unwrap();
         assert!(!vp.has_node());
         assert_eq!(malloc_out(M_MFSNODE), before);
+        // bufq_destroy took the queue off bufqs and the drain's biodone dropped the buffer's
+        // handle: the node's was the last, and the queue's block went with the node.
+        assert_eq!(malloc_out(M_DEVBUF), devbuf);
         // The requester wakes with the drain's error.
         let (t, rv) = biowait(r);
         assert_eq!(rv, Err(Errno::ENXIO));

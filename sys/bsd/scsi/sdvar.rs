@@ -82,7 +82,7 @@ use core::cell::Cell;
 
 use crate::kern::subr_prf::panic;
 use crate::scsi::scsiconf::{ScsiLink, ScsiXshandler};
-use crate::sys::buf::Bufq;
+use crate::sys::buf::BufqSlot;
 use crate::sys::device::{Device, Softc};
 use crate::sys::disk::DiskSlot;
 
@@ -135,7 +135,7 @@ pub struct SdSoftc {
     /// `sc_dk`.
     pub sc_dk: DiskSlot,
     /// `sc_bufq`: the buffers `sdstrategy` queued for `sdstart`.
-    pub sc_bufq: Bufq,
+    pub sc_bufq: BufqSlot,
     /// `flags`: `SDF_*`.
     pub flags: Cell<i32>,
     /// `sc_link`: contains our targ, lun, etc.; set by `sdattach`.
@@ -174,8 +174,8 @@ impl SdSoftc {
 }
 
 // SAFETY: `#[repr(C)]` with the device first; the disk, the buffer queue and the transfer
-// handler are all-zero valid (`sys/disk.rs`; `sys/buf.rs`: integers, null pointers, `None`s
-// and a free mutex; `scsiconf.rs`), and the other members are `Cell`s of an integer, an
+// handler are all-zero valid (`sys/disk.rs`; `sys/buf.rs`: the queue's slot, a zero state
+// word and `None`; `scsiconf.rs`), and the other members are `Cell`s of an integer, an
 // `Option` of a reference or a structure of integers.
 unsafe impl Softc for SdSoftc {}
 /* </CODE> */
