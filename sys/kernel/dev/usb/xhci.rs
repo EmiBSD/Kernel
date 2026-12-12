@@ -209,7 +209,38 @@ use crate::dev::usb::usbdivar::{
     DeviceRef, M_USBHC, PipeRef, USBREV_3_0, UsbBus, UsbPipe, UsbdBus, UsbdDevice, UsbdXfer,
     XferRef, usbd_xfer_isread, usbd_xfer_pool_get,
 };
-use crate::dev::usb::xhcireg::*;
+use crate::dev::usb::xhcireg::{
+    XHCI_CMD_ADDRESS_DEVICE, XHCI_CMD_CONFIG_EP, XHCI_CMD_CRS, XHCI_CMD_CSS, XHCI_CMD_DISABLE_SLOT,
+    XHCI_CMD_ENABLE_SLOT, XHCI_CMD_EVAL_CTX, XHCI_CMD_HCRST, XHCI_CMD_INTE, XHCI_CMD_NOOP,
+    XHCI_CMD_RESET_EP, XHCI_CMD_RS, XHCI_CMD_SET_TR_DEQ, XHCI_CMD_STOP_EP, XHCI_CMDS_RING_ALIGN,
+    XHCI_CODE_BABBLE, XHCI_CODE_MISSED_SRV, XHCI_CODE_RING_OVERRUN, XHCI_CODE_RING_UNDERRUN,
+    XHCI_CODE_SHORT_XFER, XHCI_CODE_SPLITERR, XHCI_CODE_STALL, XHCI_CODE_SUCCESS, XHCI_CODE_TXERR,
+    XHCI_CODE_XFER_STOPINV, XHCI_CODE_XFER_STOPPED, XHCI_CONFIG, XHCI_CONFIG_SLOTS_MASK,
+    XHCI_CRCR_HI, XHCI_CRCR_LO, XHCI_CRCR_LO_CA, XHCI_CRCR_LO_CRR, XHCI_CRCR_LO_RCS,
+    XHCI_DCBAA_ALIGN, XHCI_DCBAAP_HI, XHCI_DCBAAP_LO, XHCI_ERDP_LO_BUSY, XHCI_ERST_ALIGN,
+    XHCI_ERST_BOUNDARY, XHCI_EVT_CMD_COMPLETE, XHCI_EVT_PORT_CHANGE, XHCI_EVT_XFER,
+    XHCI_EVTS_RING_ALIGN, XHCI_HCCPARAMS, XHCI_HCSPARAMS2, XHCI_ICTX_ALIGN, XHCI_IMAN_INTR_ENA,
+    XHCI_IMAN_INTR_PEND, XHCI_IMOD_DEFAULT, XHCI_OCTX_ALIGN, XHCI_PS_CCS, XHCI_PS_CEC,
+    XHCI_PS_CLEAR, XHCI_PS_CSC, XHCI_PS_DR, XHCI_PS_LWS, XHCI_PS_OCA, XHCI_PS_OCC, XHCI_PS_PEC,
+    XHCI_PS_PED, XHCI_PS_PLC, XHCI_PS_PP, XHCI_PS_PR, XHCI_PS_PRC, XHCI_PS_WRC, XHCI_RING_BOUNDARY,
+    XHCI_SPAD_TABLE_ALIGN, XHCI_SPEED_FULL, XHCI_SPEED_HIGH, XHCI_SPEED_LOW, XHCI_SPEED_SUPER,
+    XHCI_STS_CNR, XHCI_STS_EINT, XHCI_STS_HCH, XHCI_STS_HSE, XHCI_STS_RSS, XHCI_STS_SSS,
+    XHCI_TRB_BSR, XHCI_TRB_CHAIN, XHCI_TRB_CYCLE, XHCI_TRB_DIR_IN, XHCI_TRB_IDT, XHCI_TRB_IOC,
+    XHCI_TRB_ISP, XHCI_TRB_LINKSEG, XHCI_TRB_MAXSIZE, XHCI_TRB_SIA, XHCI_TRB_TRT_IN,
+    XHCI_TRB_TRT_OUT, XHCI_TRB_TYPE_DATA, XHCI_TRB_TYPE_ISOCH, XHCI_TRB_TYPE_LINK,
+    XHCI_TRB_TYPE_MASK, XHCI_TRB_TYPE_NORMAL, XHCI_TRB_TYPE_SETUP, XHCI_TRB_TYPE_STATUS,
+    XHCI_USBCMD, XHCI_USBSTS, XHCI_XFER_RING_ALIGN, XhciEpctx, XhciErseg, XhciInctx, XhciSctx,
+    XhciTrb, xhci_doorbell, xhci_epctx_avg_trb_len, xhci_epctx_max_esit_payload,
+    xhci_epctx_set_cerr, xhci_epctx_set_eptype, xhci_epctx_set_ival, xhci_epctx_set_maxb,
+    xhci_epctx_set_mps, xhci_erdp_hi, xhci_erdp_lo, xhci_erstba_hi, xhci_erstba_lo, xhci_ersts_set,
+    xhci_erstsz, xhci_hcc_pind, xhci_hcc_ppc, xhci_hcs2_spb_max, xhci_iman, xhci_imod,
+    xhci_inctx_mask_dci, xhci_portsc, xhci_ps_get_pls, xhci_ps_set_pic, xhci_ps_set_pls,
+    xhci_ps_speed, xhci_sctx_dci, xhci_sctx_hub, xhci_sctx_mtt, xhci_sctx_nports, xhci_sctx_rhport,
+    xhci_sctx_route, xhci_sctx_speed, xhci_sctx_tt_hub_sid, xhci_sctx_tt_port_num,
+    xhci_sctx_tt_think_time, xhci_trb_get_code, xhci_trb_get_ep, xhci_trb_get_slot, xhci_trb_intr,
+    xhci_trb_isoc_tbc, xhci_trb_isoc_tlbpc, xhci_trb_len, xhci_trb_portid, xhci_trb_remain,
+    xhci_trb_set_ep, xhci_trb_set_slot, xhci_trb_tdrem,
+};
 use crate::dev::usb::xhcivar::{
     NO_TD, TRB_SIZE, TdQueue, TrbSlot, XHCI_CMD_TIMEOUT, XHCI_MAX_CMDS, XHCI_MAX_EVTS,
     XHCI_MAX_XFER, XHCI_NOCSS, Xhci, XhciHw, XhciPipeBox, XhciPipeSt, XhciRing, XhciScratchpad,
@@ -790,13 +821,9 @@ fn xhci_event_dequeue(sc: &'static Xhci) {
     let mut acts: [Option<Act>; BATCH] = [const { None }; BATCH];
     let mut n = 0;
     let mut st = sc.st.lock();
-    loop {
-        let Some(hw) = st.hw.as_mut() else {
-            break;
-        };
-        let Some(i) = xhci_ring_consume(&mut hw.evt) else {
-            break;
-        };
+    while let Some(hw) = st.hw.as_mut()
+        && let Some(i) = xhci_ring_consume(&mut hw.evt)
+    {
         let trb = hw.evt.trb(i);
         let paddr = trb.trb_paddr;
         let status = trb.trb_status;
@@ -849,13 +876,9 @@ fn xhci_apply(sc: &'static Xhci, acts: &mut [Option<Act>]) {
                 xhci_set_skip(sc, slot, dci, false);
             }
             Act::IsocSkip(p, x, slot, dci) => {
-                loop {
-                    let Some(skipxfer) = usbd_pipe_first(&p) else {
-                        break;
-                    };
-                    if XferRef::ptr_eq(&skipxfer, &x) {
-                        break;
-                    }
+                while let Some(skipxfer) = usbd_pipe_first(&p)
+                    && !XferRef::ptr_eq(&skipxfer, &x)
+                {
                     skipxfer.status.set(USBD_NORMAL_COMPLETION);
                     xhci_xfer_done(sc, &skipxfer);
                 }
@@ -941,9 +964,7 @@ fn xhci_event_xfer(
         _ => {}
     }
 
-    let Some(trb_idx) = xhci_trb_index(sc, &xp.ring, paddr) else {
-        return None;
-    };
+    let trb_idx = xhci_trb_index(sc, &xp.ring, paddr)?;
 
     // The transfer: held by its last TRB, which every other TRB of it names.
     let last = match &xp.trbs[trb_idx] {
@@ -1495,13 +1516,13 @@ const fn fls(x: u32) -> u32 {
 }
 
 /// `xhci_linear_interval(ed)`.
-fn xhci_linear_interval(ed: &UsbEndpointDescriptor) -> u32 {
+fn xhci_linear_interval(ed: UsbEndpointDescriptor) -> u32 {
     let ival = u32::from(ed.bInterval).clamp(1, 255);
     fls(ival) - 1
 }
 
 /// `xhci_exponential_interval(ed)`.
-fn xhci_exponential_interval(ed: &UsbEndpointDescriptor) -> u32 {
+fn xhci_exponential_interval(ed: UsbEndpointDescriptor) -> u32 {
     let ival = u32::from(ed.bInterval).clamp(1, 16);
     ival - 1
 }
@@ -1516,11 +1537,11 @@ pub fn xhci_pipe_interval(ed: &UsbEndpointDescriptor, speed: u8) -> u32 {
     } else {
         match speed {
             // Convert 1-2^(15)ms into 3-18
-            USB_SPEED_FULL if xfertype == UE_ISOCHRONOUS => xhci_exponential_interval(ed) + 3,
+            USB_SPEED_FULL if xfertype == UE_ISOCHRONOUS => xhci_exponential_interval(*ed) + 3,
             // Convert 1-255ms into 3-10
-            USB_SPEED_FULL | USB_SPEED_LOW => xhci_linear_interval(ed) + 3,
+            USB_SPEED_FULL | USB_SPEED_LOW => xhci_linear_interval(*ed) + 3,
             // Convert 1-2^(15) * 125us into 0-15
-            _ => xhci_exponential_interval(ed),
+            _ => xhci_exponential_interval(*ed),
         }
     };
     kassert!(ival <= 15);
@@ -1626,7 +1647,7 @@ fn xhci_context_compute(pipe: &PipeRef) -> Result<CtxSetup, Errno> {
     };
 
     // Setup the endpoint context
-    let cerr = if xfertype != UE_ISOCHRONOUS { 3 } else { 0 };
+    let cerr = if xfertype == UE_ISOCHRONOUS { 0 } else { 3 };
     let interval = xhci_pipe_interval(&ed, dev.speed.get());
     let maxb = xhci_pipe_maxburst(&ed, esscd.as_ref(), dev.speed.get());
     let txinfo = xhci_get_txinfo(&ed, esscd.as_ref(), dev.speed.get());
@@ -1769,19 +1790,18 @@ fn xhci_pipe_init(sc: &Xhci, pipe: &PipeRef, slot: u8, dci: u8, xfertype: u8) ->
         };
         let old = sdev.pipes[usize::from(dci) - 1].replace(xp);
         let ictx = sdev.ictx.as_ref().map(|b| b.seg().addr);
-        match &setup {
-            Ok(s) => xhci_context_write(sc, &mut st, slot, dci, s),
-            Err(_) => {
-                let failed = xhci_pipe_st_take(&mut st, slot, dci);
-                drop(st);
-                if let Some(o) = old {
-                    xhci_pipe_st_free(o);
-                }
-                if let Some(xp) = failed {
-                    xhci_pipe_st_free(xp);
-                }
-                return Err(Errno::EINVAL);
+        if let Ok(s) = &setup {
+            xhci_context_write(sc, &mut st, slot, dci, s);
+        } else {
+            let failed = xhci_pipe_st_take(&mut st, slot, dci);
+            drop(st);
+            if let Some(o) = old {
+                xhci_pipe_st_free(o);
             }
+            if let Some(xp) = failed {
+                xhci_pipe_st_free(xp);
+            }
+            return Err(Errno::EINVAL);
         }
         drop(st);
         if let Some(o) = old {
@@ -2350,7 +2370,7 @@ fn xhci_softdev_alloc(sc: &Xhci, slot: u8) -> Result<(), Errno> {
         usbd_dma_contig_free(ictx);
         return Err(Errno::EINVAL);
     };
-    let old = core::mem::replace(sdev, XhciSoftDev::new());
+    let old = core::mem::take(sdev);
     sdev.ictx = Some(ictx);
     sdev.octx = Some(octx);
 
@@ -2376,9 +2396,7 @@ fn xhci_softdev_free(sc: &Xhci, slot: u8) {
                 .sync(off, size_of::<u64>(), DmaSync::PREREAD | DmaSync::PREWRITE);
         }
     }
-    let old = sdevs
-        .get_mut(usize::from(slot))
-        .map(|s| core::mem::replace(s, XhciSoftDev::new()));
+    let old = sdevs.get_mut(usize::from(slot)).map(core::mem::take);
     drop(st);
     if let Some(old) = old {
         xhci_softdev_drop(old);
@@ -3563,6 +3581,7 @@ mod tests {
     use crate::dev::bus_dma::DmaTag;
     use crate::dev::usb::usbdi::fake_hc::{self, Attached, FakeHc};
     use crate::dev::usb::usbdi::{usbd_alloc_xfer, usbd_open_pipe, usbd_setup_xfer};
+    use crate::dev::usb::xhcireg::XHCI_HCSPARAMS1;
     use crate::dev::usb::xhcivar::XhciRegs;
     use crate::testutil;
 
