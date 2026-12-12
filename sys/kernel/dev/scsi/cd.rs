@@ -1757,7 +1757,7 @@ fn cdioctl_sc<G: ProcGlue>(
     // SC_DEBUG(sc->sc_link, SDEV_DB2, ("cdioctl 0x%lx\n", cmd)).
 
     // If the device is not valid.. abandon ship.
-    if !link.flags_isset(SDEV_MEDIA_LOADED) && !(cd_raw_ok(cmd) && part == RAW_PART) {
+    if !(link.flags_isset(SDEV_MEDIA_LOADED) || (cd_raw_ok(cmd) && part == RAW_PART)) {
         return Err(if link.flags_isset(SDEV_OPEN) {
             Errno::EIO
         } else {
@@ -2219,11 +2219,11 @@ pub fn cd_setchan(sc: &CdSoftc, p0: u8, p1: u8, p2: u8, p3: u8, flags: i32) -> R
 /// `cd_getvol`: the volume of the four ports. As the C, it answers success even when the
 /// mode sense failed (and leaves `arg` alone).
 pub fn cd_getvol(sc: &CdSoftc, arg: &mut IocVol, flags: i32) -> Result<(), Errno> {
-    if let Ok((mut data, off, _big)) = cd_sense_audio(sc, AUDIO_PAGE, flags) {
-        if let Ok(audio) = audio_page(&mut data, off) {
-            for (vol, port) in arg.vol.iter_mut().zip(audio.port.iter()) {
-                *vol = port.volume;
-            }
+    if let Ok((mut data, off, _big)) = cd_sense_audio(sc, AUDIO_PAGE, flags)
+        && let Ok(audio) = audio_page(&mut data, off)
+    {
+        for (vol, port) in arg.vol.iter_mut().zip(audio.port.iter()) {
+            *vol = port.volume;
         }
     }
 
@@ -2744,7 +2744,8 @@ pub fn dvd_read_physical(sc: &CdSoftc, s: &mut [u8]) -> Result<(), Errno> {
 
     dvd_read_generic(sc, &mut buf, physical.r#type, Some(physical.layer_num))?;
 
-    for (layer, bufp) in physical.layer.iter_mut().zip(buf[4..].chunks_exact(20)) {
+    let (records, _) = buf[4..].as_chunks::<20>();
+    for (layer, bufp) in physical.layer.iter_mut().zip(records) {
         *layer = DvdLayer::default();
         layer.book_version = bufp[0] & 0xf;
         layer.book_type = bufp[0] >> 4;
