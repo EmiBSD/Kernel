@@ -176,13 +176,6 @@ impl XhciRing {
     pub fn sync(&self, i: usize, ops: DmaSync) {
         self.dma.sync(Self::trboff(i), TRB_SIZE, ops);
     }
-
-    /// The index of the TRB a bus address names, `None` outside the ring (the C's `trb_idx`
-    /// and its range check).
-    pub fn index_of(&self, paddr: u64) -> Option<usize> {
-        let off = paddr.wrapping_sub(self.paddr()) / TRB_SIZE as u64;
-        (paddr >= self.paddr() && off < self.ntrb as u64).then_some(off as usize)
-    }
 }
 
 /// What a transfer ring's TRB is part of: `pending_xfers[i]`, `trb_processed[i]` and the
@@ -285,12 +278,6 @@ impl TdQueue {
             self.len -= 1;
         }
     }
-
-    /// Every TD forgotten.
-    pub fn clear(&mut self) {
-        self.head = 0;
-        self.len = 0;
-    }
 }
 
 impl Default for TdQueue {
@@ -333,20 +320,29 @@ pub struct XhciPipeSt {
 /// inside), and an `MBox` lends `&mut` only to an `Unpin` value, which the kernel cannot
 /// declare (`hal-check` rule 6); an array's elements are never pinned. The element is an
 /// `Option` so the state leaves the block whole when it is freed ([`XhciPipeBox::into_inner`]);
-/// it is `Some` from [`XhciPipeBox::new`] to then.
+/// it is `Some` from [`XhciPipeBox::fill`] to then.
 pub struct XhciPipeBox(MArray<Option<XhciPipeSt>>);
 
 impl XhciPipeBox {
-    /// `malloc(M_USBHC, M_NOWAIT)` holding `st`; `None` when the block cannot be had.
-    pub fn new(st: XhciPipeSt) -> Option<Self> {
-        let mut v = Some(st);
+    /// The block, `malloc(M_USBHC, M_NOWAIT)`, empty; `None` when it cannot be had. Taken
+    /// before the pipe's open, where the C's `usbd_setup_pipe` allocates the whole
+    /// `struct xhci_pipe` (and answers `USBD_NOMEM`).
+    pub fn empty() -> Option<Self> {
         MArray::new(
             crate::dev::usb::usbdivar::M_USBHC,
             hal::mem::malloc::M_NOWAIT,
             1,
-            |_| v.take(),
+            |_| None,
         )
         .map(Self)
+    }
+
+    /// The block holding `st`.
+    pub fn fill(mut self, st: XhciPipeSt) -> Self {
+        if let Some(e) = self.0.first_mut() {
+            *e = Some(st);
+        }
+        self
     }
 
     /// The state.
@@ -683,7 +679,9 @@ mod tests {
         );
         w.remove(1);
         assert_eq!((w.get(1), w.get(2), w.len()), (Some(1), Some(2), 3));
-        w.clear();
+        for _ in 0..3 {
+            w.remove(0);
+        }
         assert!(w.is_empty());
     }
 

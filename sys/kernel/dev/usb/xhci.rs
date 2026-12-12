@@ -93,6 +93,17 @@
 //!   holds it; the zero-length TD's event still names no transfer, so the transfer ends by
 //!   its timeout as in OpenBSD.
 //! - `fls(ival)` (libkern) is `32 - ival.leading_zeros()`.
+//! - A transfer ring's free TRB count (`docs/OPENBSD_BUGS.md` row 136, fixed): the C starts
+//!   it at `ring.ntrb`, counting the link TRB, which `xhci_ring_produce` skips, so a pipe
+//!   could hold 256 TRBs in flight on a lap of 255, and the last would overwrite the oldest
+//!   (TRB and `pending_xfers[]` slot) before the controller consumed it; reachable by
+//!   isochronous starts, which queue without waiting. Here the count is one lap,
+//!   [`XFER_RING_TRBS`].
+//! - A full-speed isochronous endpoint's interval (`docs/OPENBSD_BUGS.md` row 135, fixed):
+//!   `bInterval` 14 to 16 (2^13 to 2^15 frames) converts to 16 to 18, which the C's
+//!   `KASSERT(ival <= 15)` refuses only in a DIAGNOSTIC kernel and GENERIC writes into the
+//!   endpoint context. Here it is clamped to 15 (2^15 * 125us, about 4 s), the field's
+//!   largest value.
 //! - U120, fixed (`docs/OPENBSD_BUGS.md` row 109): the C's control and isochronous pipes'
 //!   `done` is `xhci_noop`, so a transfer the core completes without the controller (a
 //!   polled synchronous transfer that timed out, `usbdi.c:337-356`; a bus found dying) kept
@@ -101,6 +112,12 @@
 //!   command that fails left the same slots. Here every pipe's `done` forgets the
 //!   transfer's TD when it is still in flight ([`UsbPipe::done`]'s contract); the slots
 //!   hold a counted handle, so even before that no slot can name freed memory.
+//!   The forget does not stop the endpoint (the C's `xhci_abort_xfer` does, outside polled
+//!   mode): a polled transfer that timed out leaves its TRBs on the ring, and a late event
+//!   of them names no transfer and is dropped, as one naming a slot of no TD. Their count
+//!   is given back, so a lap of new TDs could reach them before the controller passed
+//!   them, where the C kept them counted (and named the freed transfer); kept, to be
+//!   closed with a stop of the endpoint in polled mode (HANDOFF's N12 list).
 //! - The failure paths of `xhci_pipe_open` and `xhci_pipe_init` (`docs/OPENBSD_BUGS.md` row
 //!   130, fixed): the C leaves `sdev->pipes[dci - 1]` pointing at the pipe the core then
 //!   frees (an event of that endpoint is a use after free), keeps the transfer ring when
@@ -129,6 +146,9 @@
 //! - LZ's `xhci_softc` with the bus embedded first and the casts `(struct xhci_softc *)bus`
 //!   -> [`Xhci`], leaked once by the front end; the bus is a counted `UsbdBus` whose methods
 //!   ([`XhciBus`]) hold the `&'static` core, so neither needs the other's address.
+//! - A device pipe's TRB table and its state's block are taken at the start of its open,
+//!   `M_NOWAIT`, and their failure answers `USBD_NOMEM` with no slot enabled, as the C's
+//!   `usbd_setup_pipe` allocates the whole `struct xhci_pipe` before the method's open.
 //! - The C's six `usbd_pipe_methods` tables -> one [`XhciPipe`] per pipe, holding the core,
 //!   which table it is ([`PipeKind`]), the slot and the DCI; the C's `struct xhci_pipe` tail
 //!   (the ring, `pending_xfers[]`, `aborted_xfer`, `halted`, `free_trbs`, `skip`,
@@ -147,8 +167,12 @@
 //!   known (its pipe's `done` after a completion the controller did not make, an isochronous
 //!   start already in flight) scans the pipe's TDs in flight (`TdQueue`, at most
 //!   `XHCI_MAX_XFER`, a handful in practice); the C reads `xx->index` from the transfer.
-//!   The controller's own completions mark the transfer being completed on the pipe
-//!   (`completing`), so their `done` takes no lock.
+//!   `done` takes the lock and scans for the transfer's TD on every completion, the
+//!   controller's (whose TD the event path forgot already: the scan finds nothing) and the
+//!   others (U120): one lock pair per completion the C's `splusb` does not pay, kept for
+//!   one path with no state to go stale (a marker of the transfer being completed would
+//!   outlive a `usb_transfer_complete` that returns without calling `done`, and the pool
+//!   reuses addresses).
 //! - `splusb()` and the kernel lock -> one `Mutexed<XhciState>` at `IPL_SOFTUSB`. A
 //!   command's sleep and the abort's are `msleep`s on it. The soft interrupt holds it for a
 //!   run of events and lets it go to complete transfers, in batches of [`BATCH`] in event
@@ -159,7 +183,7 @@
 
 use alloc::boxed::Box;
 use core::any::Any;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
 
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::ds::pin::project;
@@ -291,9 +315,6 @@ pub struct XhciPipe {
     pub slot: u8,
     /// `dci`: the device context index (0 for the root hub's pipes).
     pub dci: u8,
-    /// The address of the transfer whose completion the controller is running on this pipe
-    /// (0: none): its `done` then knows the TD is forgotten already and takes no lock.
-    completing: AtomicUsize,
 }
 
 impl XhciPipe {
@@ -304,7 +325,6 @@ impl XhciPipe {
             kind,
             slot,
             dci,
-            completing: AtomicUsize::new(0),
         }
     }
 }
@@ -1399,15 +1419,10 @@ fn xhci_xfer_done(sc: &Xhci, xfer: &XferRef) {
 }
 
 /// The rest of `xhci_xfer_done`: the timeout and the abort task taken off, the transfer
-/// completed, its pipe told it is the controller's completion (its `done` then takes no
-/// lock).
+/// completed.
 fn xhci_xfer_finish(xfer: &XferRef) {
     xfer.timeout_handle.del();
     usb_rem_task(&xfer.abort_task);
-    let p = xfer.pipe();
-    if let Some(xpm) = p.as_ref().and_then(xhci_pipe_of) {
-        xpm.completing.store(xfer.chan().addr(), Ordering::Relaxed);
-    }
     usb_transfer_complete(xfer);
 }
 
@@ -1441,6 +1456,13 @@ fn xhci_pipe_open(sc: &'static Xhci, pipe: &PipeRef) -> Result<Box<dyn UsbPipe>,
         return Ok(Box::new(XhciPipe::new(sc, kind, 0, 0)));
     }
 
+    // The C's `usbd_setup_pipe` allocates the whole `struct xhci_pipe` (its
+    // `pending_xfers[]` and `trb_processed[]` inside) before this open, `M_NOWAIT`, and
+    // answers `USBD_NOMEM`: the TRB table and the state's block, here, before a slot.
+    let trbs =
+        MArray::new(M_USBHC, M_NOWAIT, XHCI_MAX_XFER, |_| TrbSlot::new()).ok_or(USBD_NOMEM)?;
+    let bx = XhciPipeBox::empty().ok_or(USBD_NOMEM)?;
+
     let mut slot = 0u8;
     let kind = match xfertype {
         UE_CONTROL => {
@@ -1473,7 +1495,7 @@ fn xhci_pipe_open(sc: &'static Xhci, pipe: &PipeRef) -> Result<Box<dyn UsbPipe>,
     }
     let dci = xhci_ed2dci(&ed);
 
-    if xhci_pipe_init(sc, pipe, slot, dci, xfertype).is_err() {
+    if xhci_pipe_init(sc, pipe, slot, dci, xfertype, trbs, bx).is_err() {
         // Row 130: the C's slot disabling kept; the contexts of a slot this open enabled
         // freed with it.
         let _ = xhci_cmd_slot_control(sc, &mut slot, false);
@@ -1544,8 +1566,9 @@ pub fn xhci_pipe_interval(ed: &UsbEndpointDescriptor, speed: u8) -> u32 {
             _ => xhci_exponential_interval(*ed),
         }
     };
-    kassert!(ival <= 15);
-    xhci_epctx_set_ival(ival)
+    // Row 135: a full-speed isochronous `bInterval` of 14 to 16 gives 16 to 18, past the
+    // field's 15; the C's KASSERT stops only a DIAGNOSTIC kernel.
+    xhci_epctx_set_ival(ival.min(15))
 }
 
 /// `xhci_pipe_maxburst(pipe)`.
@@ -1754,17 +1777,27 @@ fn xhci_context_write(sc: &Xhci, st: &mut XhciState, slot: u8, dci: u8, s: &CtxS
     );
 }
 
+/// The TRBs a transfer ring of `XHCI_MAX_XFER` holds in flight: one lap, the link TRB apart
+/// (`xhci_ring_produce` skips it). The C's `xp->free_trbs = xp->ring.ntrb` counts the link
+/// (`docs/OPENBSD_BUGS.md` row 136), so a 256th TRB in flight would overwrite the oldest.
+pub const XFER_RING_TRBS: usize = XHCI_MAX_XFER - 1;
+
 /// `xhci_pipe_init(sc, pipe)`: the pipe's ring and state installed in its slot's table, its
 /// contexts written and the controller told (Address Device with BSR for the default pipe,
 /// Configure Endpoint for the others). On a failure the state and the ring go (row 130).
-fn xhci_pipe_init(sc: &Xhci, pipe: &PipeRef, slot: u8, dci: u8, xfertype: u8) -> Result<(), Errno> {
+/// `trbs` and `bx` are the pipe's TRB table and its state's block, taken by the open.
+fn xhci_pipe_init(
+    sc: &Xhci,
+    pipe: &PipeRef,
+    slot: u8,
+    dci: u8,
+    xfertype: u8,
+    trbs: MArray<TrbSlot>,
+    bx: XhciPipeBox,
+) -> Result<(), Errno> {
     let ring = xhci_ring_alloc(sc, XHCI_MAX_XFER, XHCI_XFER_RING_ALIGN, true)
         .map_err(|_| Errno::ENOMEM)?;
-    let Some(trbs) = MArray::new(M_USBHC, M_NOWAIT, XHCI_MAX_XFER, |_| TrbSlot::new()) else {
-        xhci_ring_free(ring);
-        return Err(Errno::ENOMEM);
-    };
-    let Some(xp) = XhciPipeBox::new(XhciPipeSt {
+    let xp = bx.fill(XhciPipeSt {
         pipe: pipe.clone(),
         xfertype,
         slot,
@@ -1774,11 +1807,9 @@ fn xhci_pipe_init(sc: &Xhci, pipe: &PipeRef, slot: u8, dci: u8, xfertype: u8) ->
         tds: TdQueue::new(),
         aborted_xfer: None,
         halted: USBD_NORMAL_COMPLETION,
-        free_trbs: XHCI_MAX_XFER,
+        free_trbs: XFER_RING_TRBS,
         skip: false,
-    }) else {
-        return Err(Errno::ENOMEM);
-    };
+    });
 
     let setup = xhci_context_compute(pipe);
     let ictx = {
@@ -3539,12 +3570,8 @@ impl UsbPipe for XhciPipe {
         if matches!(self.kind, PipeKind::RootCtrl | PipeKind::RootIntr) {
             return;
         }
-        // U120: a completion the controller did not make leaves the TD in flight.
-        let addr = x.chan().addr();
-        if self
-            .completing
-            .compare_exchange(addr, 0, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
+        // U120: a completion the controller did not make leaves the TD in flight; after
+        // the controller's own the scan finds nothing.
         {
             let mut st = self.sc.st.lock();
             if let Some(xp) = xhci_pipe_st(&mut st, usize::from(self.slot), usize::from(self.dci)) {
@@ -3688,6 +3715,11 @@ mod tests {
             (UE_INTERRUPT, USB_SPEED_LOW, 10, 6),
             (UE_ISOCHRONOUS, USB_SPEED_FULL, 1, 3),
             (UE_ISOCHRONOUS, USB_SPEED_FULL, 4, 6),
+            (UE_ISOCHRONOUS, USB_SPEED_FULL, 13, 15),
+            // Row 135: 16 to 18 in the C, clamped to the field's 15.
+            (UE_ISOCHRONOUS, USB_SPEED_FULL, 14, 15),
+            (UE_ISOCHRONOUS, USB_SPEED_FULL, 16, 15),
+            (UE_ISOCHRONOUS, USB_SPEED_FULL, 255, 15),
             (UE_INTERRUPT, USB_SPEED_HIGH, 4, 3),
             (UE_INTERRUPT, USB_SPEED_HIGH, 0, 0),
             (UE_ISOCHRONOUS, USB_SPEED_SUPER, 16, 15),
@@ -3833,7 +3865,7 @@ mod tests {
         let p = usbd_open_pipe(&fx.a.iface, 0x81, 0).unwrap();
         let ring = xhci_ring_alloc(fx.sc, XHCI_MAX_XFER, XHCI_XFER_RING_ALIGN, true).unwrap();
         let trbs = MArray::new(M_USBHC, M_NOWAIT, XHCI_MAX_XFER, |_| TrbSlot::new()).unwrap();
-        let xp = XhciPipeBox::new(XhciPipeSt {
+        let xp = XhciPipeBox::empty().unwrap().fill(XhciPipeSt {
             pipe: p.clone(),
             xfertype: UE_BULK,
             slot: 1,
@@ -3843,10 +3875,9 @@ mod tests {
             tds: TdQueue::new(),
             aborted_xfer: None,
             halted: USBD_NORMAL_COMPLETION,
-            free_trbs: XHCI_MAX_XFER,
+            free_trbs: XFER_RING_TRBS,
             skip: false,
-        })
-        .unwrap();
+        });
         fx.sc.st.lock().sdevs[1].pipes[2] = Some(xp);
         (p, XhciPipe::new(fx.sc, PipeKind::Generic, 1, 3))
     }
@@ -3896,7 +3927,7 @@ mod tests {
             USBD_IN_PROGRESS
         );
         with_xp(&fx, |xp| {
-            assert_eq!((xp.tds.len(), xp.free_trbs), (2, XHCI_MAX_XFER - 3));
+            assert_eq!((xp.tds.len(), xp.free_trbs), (2, XFER_RING_TRBS - 3));
             assert!(
                 xp.trbs[1]
                     .xfer
@@ -3933,7 +3964,7 @@ mod tests {
         assert!(done_with(event(&fx, 1, XHCI_CODE_SUCCESS, 0, 1, 3), &a));
         assert_eq!(a.actlen.get(), 65_536 - 100);
         with_xp(&fx, |xp| {
-            assert_eq!((xp.tds.len(), xp.free_trbs), (1, XHCI_MAX_XFER - 1));
+            assert_eq!((xp.tds.len(), xp.free_trbs), (1, XFER_RING_TRBS - 1));
             assert_eq!((xp.trbs[0].last, xp.trbs[1].xfer.is_none()), (NO_TD, true));
         });
         assert!(done_with(event(&fx, 2, XHCI_CODE_SUCCESS, 0, 1, 3), &b));
@@ -3943,7 +3974,7 @@ mod tests {
         assert!(event(&fx, 2, XHCI_CODE_SUCCESS, 0, 1, 0).is_none());
         assert!(event(&fx, 2, XHCI_CODE_SUCCESS, 0, 200, 3).is_none());
         with_xp(&fx, |xp| {
-            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XHCI_MAX_XFER));
+            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XFER_RING_TRBS));
         });
     }
 
@@ -3960,6 +3991,30 @@ mod tests {
     }
 
     #[test]
+    fn a_lap_of_the_ring_holds_its_trbs_and_refuses_one_more() {
+        // Row 136: the link TRB is no slot. 255 one-TRB transfers fill the lap and bring
+        // the producer back to TRB 0, still in flight; the 256th is refused, where the C's
+        // count of 256 let it overwrite TRB 0 and its `pending_xfers[0]`.
+        let fx = fixture(2);
+        let (p, pm) = bulk(&fx);
+        let a = xfer(&fx, &p, 100);
+        for _ in 0..XFER_RING_TRBS {
+            assert_eq!(
+                xhci_device_generic_start(fx.sc, &pm, &p, &a),
+                USBD_IN_PROGRESS
+            );
+        }
+        with_xp(&fx, |xp| {
+            assert_eq!((xp.ring.index, xp.tds.len(), xp.free_trbs), (0, 255, 0));
+        });
+        assert_eq!(xhci_device_generic_start(fx.sc, &pm, &p, &a), USBD_NOMEM);
+        with_xp(&fx, |xp| {
+            assert_eq!(xp.ring.index, 0);
+            assert!(xp.trbs[0].xfer.is_some());
+        });
+    }
+
+    #[test]
     fn a_zero_length_transfer_takes_two_trbs_and_gives_them_back() {
         // Row 134: a chain TRB of no data, then the zero-length TD; the C counts one.
         let fx = fixture(2);
@@ -3967,13 +4022,13 @@ mod tests {
         let z = xfer(&fx, &p, 0);
         with_xp(&fx, |xp| xp.free_trbs = 1);
         assert_eq!(xhci_device_generic_start(fx.sc, &pm, &p, &z), USBD_NOMEM);
-        with_xp(&fx, |xp| xp.free_trbs = XHCI_MAX_XFER);
+        with_xp(&fx, |xp| xp.free_trbs = XFER_RING_TRBS);
         assert_eq!(
             xhci_device_generic_start(fx.sc, &pm, &p, &z),
             USBD_IN_PROGRESS
         );
         with_xp(&fx, |xp| {
-            assert_eq!((xp.ring.index, xp.free_trbs), (2, XHCI_MAX_XFER - 2));
+            assert_eq!((xp.ring.index, xp.free_trbs), (2, XFER_RING_TRBS - 2));
             assert_eq!(xp.ring.flags(0) & XHCI_TRB_CHAIN, XHCI_TRB_CHAIN);
             assert_eq!(xp.ring.flags(1) & XHCI_TRB_IOC, XHCI_TRB_IOC);
             // Held by its chain TRB, as the C's `pending_xfers[]`.
@@ -3985,7 +4040,7 @@ mod tests {
         assert!(event(&fx, 1, XHCI_CODE_SUCCESS, 0, 1, 3).is_none());
         assert!(done_with(event(&fx, 0, XHCI_CODE_SUCCESS, 0, 1, 3), &z));
         with_xp(&fx, |xp| {
-            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XHCI_MAX_XFER));
+            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XFER_RING_TRBS));
         });
     }
 
@@ -4000,17 +4055,41 @@ mod tests {
             xhci_device_generic_start(fx.sc, &pm, &p, &a),
             USBD_IN_PROGRESS
         );
-        // The controller's completion marks the transfer: `done` takes no lock and leaves
-        // the TD (the event path forgot it already).
-        pm.completing.store(a.chan().addr(), Ordering::Relaxed);
-        pm.done(&p, &a);
-        assert_eq!(pm.completing.load(Ordering::Relaxed), 0);
-        with_xp(&fx, |xp| assert_eq!(xp.tds.len(), 1));
-        // Any other completion: the TD and its TRBs go.
         pm.done(&p, &a);
         with_xp(&fx, |xp| {
-            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XHCI_MAX_XFER));
+            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XFER_RING_TRBS));
             assert!(xp.trbs[0].xfer.is_none());
+        });
+    }
+
+    #[test]
+    fn done_after_the_controllers_completion_still_forgets_a_new_td() {
+        // The review of N7.10a.x: no marker of the controller's completion survives it. The
+        // controller completes `a` (the event path forgets its TD), `done` finds nothing;
+        // the same transfer (the same address, as the pool would hand it again) started
+        // anew and completed by the core alone: `done` forgets the new TD.
+        let fx = fixture(2);
+        let (p, pm) = bulk(&fx);
+        let a = xfer(&fx, &p, 100);
+        assert_eq!(
+            xhci_device_generic_start(fx.sc, &pm, &p, &a),
+            USBD_IN_PROGRESS
+        );
+        assert!(done_with(event(&fx, 0, XHCI_CODE_SUCCESS, 0, 1, 3), &a));
+        with_xp(&fx, |xp| assert_eq!(xp.tds.len(), 0));
+        pm.done(&p, &a);
+        with_xp(&fx, |xp| {
+            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XFER_RING_TRBS));
+        });
+        assert_eq!(
+            xhci_device_generic_start(fx.sc, &pm, &p, &a),
+            USBD_IN_PROGRESS
+        );
+        with_xp(&fx, |xp| assert_eq!(xp.tds.len(), 1));
+        pm.done(&p, &a);
+        with_xp(&fx, |xp| {
+            assert_eq!((xp.tds.len(), xp.free_trbs), (0, XFER_RING_TRBS));
+            assert!(xp.trbs[1].xfer.is_none());
         });
     }
 
