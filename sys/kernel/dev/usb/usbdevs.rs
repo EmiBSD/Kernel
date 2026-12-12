@@ -58,8 +58,9 @@
 //! Upstream: sys/dev/usb/usbdevs.h @ 3ce1f3f79392
 //! LZ: sys/dev/usb/usbdevs.rs@e8249449d905
 //!
-//! OpenBSD generates this header (and `usbdevs_data.h`, the names `USBVERBOSE` prints) from
-//! `sys/dev/usb/usbdevs` with `devlist2h.awk`: about 4,800 lines of defines. Here the IDs are
+//! OpenBSD generates this header (and `usbdevs_data.h`, the names `USBVERBOSE` prints, which
+//! is `usbdevs_data.rs` here) from `sys/dev/usb/usbdevs` with `devlist2h.awk`: about 4,800
+//! lines of defines. Here the IDs are
 //! added by hand as the code that uses them is ported, with the generated names, values and
 //! comments, in the header's order.
 //!
@@ -68,9 +69,9 @@
 //!   `umass_quirks.c`'s, appended as a block, and what `uhidev.c` and `ukbd.c` name: Wacom,
 //!   Apple keyboards, the TEMPer sensors, ...; `if_cdce.c`'s and `uftdi.c`'s tables, M16b,
 //!   appended as a block). The
-//!   whole header, and `usbdevs_data.h` for `option USBVERBOSE` (in GENERIC), wait for a
-//!   generator in `tools/xtask`, as `pcidevs.h` does; until then `usb_subr.c` names devices
-//!   as a kernel without the option does (`vendor 0x...`, `product 0x...`).
+//!   whole header waits for a generator in `tools/xtask`, as `pcidevs.h` does.
+//!   `usbdevs_data.h` for `option USBVERBOSE` (in GENERIC) is `usbdevs_data.rs`, with its
+//!   ids as values.
 //! - The IDs are `u16`, the type of `idVendor`/`idProduct` once read with `UGETW`.
 //!
 //! ## Redesign
