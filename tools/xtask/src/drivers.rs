@@ -31,15 +31,21 @@
 //!
 //! `--check` fails on:
 //! 1. an `impl Driver` with no attachment or no row of its name in any table; a native row
-//!    whose attachment is neither a `Typed<T>` of an `impl Driver` (of the row's name) nor a
-//!    type with a hand-written `impl DriverOps` (the model before N7.6), or that cannot be
-//!    found;
+//!    (`.native(&S)` or `.native_sized(&S, ..)`) whose attachment is neither a `Typed<T>` of
+//!    an `impl Driver` (of the row's name) nor a type with a hand-written `impl DriverOps`
+//!    (the model before N7.6), or that cannot be found. The attachment is a `static` under
+//!    `sys/kernel/dev/`; a driver generic over the glue (`impl<G: ProcGlue> Driver for
+//!    D<G>`) is instantiated where its one glue is, so its `Typed<D<Glue>>` is a `static`
+//!    under [`GLUE_DIR`] (sd(4) and cd(4): `docs/DRIVERS.md` section 8,
+//!    `docs/SCAFFOLDING.md`, paid with the glue parameter at N8/N9);
 //! 2. more hand-written `impl DriverOps` (outside `sys/kernel/dev/device.rs`, test code and
 //!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], a ratchet that only falls: the rest of
 //!    the native drivers move to `Driver` at N7.14 (U92), and a new driver is a `Driver`;
 //! 3. a driver file outside the directory of its sources' name: `sys/kernel/dev/<dir>/` is
-//!    LZ's (or, for an `[[extra]]` with `upstream`, the C's) `sys/dev/<dir>/`, and
-//!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1));
+//!    LZ's (or, for an `[[extra]]` with `upstream`, the C's) `sys/dev/<dir>/`,
+//!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1)), and a driver
+//!    directory of the C outside `sys/dev/` ([`TOP_DIRS`]: `sys/scsi/`) is
+//!    `sys/kernel/dev/<its name>/`;
 //! 4. a driver file that names `bsd`, or of `hal` anything but [`HAL_ALLOWED`].
 //!
 //! `--untested`: every driver name of a table that no smoke recipe's `--expect` names as a
@@ -61,6 +67,14 @@ use crate::unsafereport::{Tok, lex_pos};
 /// Where the drivers live.
 const DEV_DIR: &str = "sys/kernel/dev/";
 
+/// Where the legacy glue lives: a driver generic over `ProcGlue` has its `Typed<D<Glue>>`
+/// there (rule 1), since its one glue is `bsd`'s and the kernel cannot name it.
+const GLUE_DIR: &str = "sys/bsd/";
+
+/// The C's driver directories outside `sys/dev/` (rule 3), each `sys/kernel/dev/<name>/`:
+/// the SCSI midlayer and its device drivers (`sys/scsi/sd.c`, N7.4).
+const TOP_DIRS: [(&str, &str); 1] = [("sys/scsi/", "scsi")];
+
 /// The file of the typed traits and of the one adapter, whose `impl DriverOps` is not a
 /// hand-written one.
 const DEVICE_RS: &str = "sys/kernel/dev/device.rs";
@@ -76,10 +90,16 @@ const IOCONFS: [(&str, &str); 2] = [
 /// falls; `--check` says when it can.
 const DRIVEROPS_CEILING: usize = 18;
 
-/// What of `hal` a driver file may name (rule 4): registers, DMA memory, locks, allocation
-/// and handles, the lists and pins, the interrupt levels and context, the C's memory barrier
-/// (`membar_sync`), the entropy input (rnd(4)'s `enqueue_randomness`).
-const HAL_ALLOWED: [&str; 8] = [
+/// What of `hal` a driver file may name (rule 4), each a module or an item with what is
+/// under it: registers, DMA memory, locks, allocation and handles, the lists and pins, the
+/// interrupt levels and context, the C's memory barrier (`membar_sync`), the entropy input
+/// (rnd(4)'s `enqueue_randomness`); and, by the user's decision of 2026-12-12, six items of
+/// `hal::user` by name (an ioctl's copies to and from userland, `copyin`/`copyout`, and the
+/// byte views of an `AbiPod` value, the C's casts of a structure to its bytes; never the rest
+/// of `hal::user`), the root's three adapter macros (`hal::ds`'s, exported at the crate root
+/// by `#[macro_export]`; hal-check D2 allows them too) and the soft interrupt a driver
+/// establishes as the C's `softintr_establish` (usb(4)).
+const HAL_ALLOWED: [&str; 19] = [
     "dev::mmio",
     "dev::dma",
     "sync",
@@ -88,6 +108,17 @@ const HAL_ALLOWED: [&str; 8] = [
     "cpu::intr",
     "cpu::start::barrier",
     "random",
+    "user::UserPtr",
+    "user::bytes_of",
+    "user::bytes_of_mut",
+    "user::zeroed",
+    "user::pod_from_bytes",
+    "user::pod_to_bytes",
+    "list_adapter",
+    "tree_adapter",
+    "pin_adapter",
+    "cpu::softintr::SoftHandle",
+    "cpu::softintr::establish_shared",
 ];
 
 /// The role traits a driver's file may implement, with the role's name (the roles of decision
@@ -144,6 +175,8 @@ pub(crate) struct Typed {
     pub(crate) bus: String,
     /// The roles its file implements.
     pub(crate) roles: Vec<String>,
+    /// `impl<..> Driver for`: generic (over the glue), so its attachment may be the glue's.
+    pub(crate) generic: bool,
 }
 
 /// A hand-written `impl DriverOps for T`.
@@ -160,8 +193,10 @@ pub(crate) struct Static {
     pub(crate) name: String,
     /// The type's name without its arguments (`Typed`, `CpuDriver`).
     pub(crate) ty: String,
-    /// For a `Typed<T>`, `T`'s name.
+    /// For a `Typed<T>`, `T`'s name (`SdDriver` of `Typed<SdDriver<BsdProcGlue>>`).
     pub(crate) typed: Option<String>,
+    /// For a `Typed<T<..>>`, whether `T` takes arguments: a generic driver instantiated.
+    pub(crate) instantiated: bool,
 }
 
 /// One row of a `cfdata[]`.
@@ -398,7 +433,8 @@ pub(crate) fn scan_file(rel: &str, src: &str) -> (Vec<Typed>, Vec<HandOps>, Vec<
                 let line = lexed.lines[i];
                 if tr == "Driver" {
                     let close = close_brace(toks, open).unwrap_or(toks.len() - 1);
-                    impls.push((ty, line, open, close));
+                    let generic = toks.get(i + 1) == Some(&Tok::Punct('<'));
+                    impls.push((ty, line, open, close, generic));
                 } else if tr == "DriverOps" && rel != DEVICE_RS && ty != "Cfdata" {
                     hand.push(HandOps {
                         ty,
@@ -417,13 +453,14 @@ pub(crate) fn scan_file(rel: &str, src: &str) -> (Vec<Typed>, Vec<HandOps>, Vec<
     }
     let typed = impls
         .into_iter()
-        .map(|(ty, line, open, close)| Typed {
+        .map(|(ty, line, open, close, generic)| Typed {
             name: const_name(&code, lexed.lines[open], lexed.lines[close]).unwrap_or_default(),
             bus: assoc_type(toks, open, close, "Bus").unwrap_or_default(),
             ty,
             file: rel.to_string(),
             line,
             roles: roles.iter().cloned().collect(),
+            generic,
         })
         .collect();
     (typed, hand, statics)
@@ -450,22 +487,33 @@ fn static_at(toks: &[Tok], i: usize) -> Option<Static> {
     }
     let ty = ty?;
     let mut typed = None;
+    let mut instantiated = false;
     if ty == "Typed" && toks.get(j) == Some(&Tok::Punct('<')) {
-        let end = skip_angles(toks, j)?;
-        typed = toks[j..end].iter().rev().find_map(|t| match t {
-            Tok::Ident(w) => Some(plain(w).to_string()),
-            _ => None,
-        });
+        // The argument's path: its last identifier, then whether arguments follow it.
+        let mut k = j + 1;
+        while let Some(Tok::Ident(w)) = toks.get(k) {
+            typed = Some(plain(w).to_string());
+            if toks.get(k + 1) == Some(&Tok::Punct(':'))
+                && toks.get(k + 2) == Some(&Tok::Punct(':'))
+            {
+                k += 3;
+            } else {
+                k += 1;
+                break;
+            }
+        }
+        instantiated = toks.get(k) == Some(&Tok::Punct('<'));
     }
     Some(Static {
         name: plain(name).to_string(),
         ty,
         typed,
+        instantiated,
     })
 }
 
 /// A table's rows: from `static CFDATA` to its `]);`, each starting at its `// N: name ..`
-/// comment.
+/// comment; its attachment is the first argument of `.native(&S)` or `.native_sized(&S, &CA)`.
 pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
     let mut rows: Vec<CfRow> = Vec::new();
     let mut inside = false;
@@ -495,11 +543,16 @@ pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
                 name,
                 native: None,
             });
-        } else if let Some(rest) = l.strip_prefix(".native(&")
+        } else if let Some(rest) = l
+            .strip_prefix(".native(&")
+            .or_else(|| l.strip_prefix(".native_sized(&"))
             && let Some(row) = rows.last_mut()
         {
             row.native = Some(
-                rest.trim_end_matches([')', ',', ';'])
+                rest.split([',', ')', ';'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
                     .rsplit("::")
                     .next()
                     .unwrap_or("")
@@ -601,8 +654,15 @@ fn module_file(files: &BTreeMap<String, String>, path: &str) -> Option<String> {
 }
 
 /// Rule 3's directory of a source path: `sys/dev/<dir>/` gives `<dir>` (`""` at its root),
-/// `sys/arch/<arch>/..` gives `<arch>`; any other, `None`.
+/// `sys/arch/<arch>/..` gives `<arch>`, a file of a directory of [`TOP_DIRS`] its name; any
+/// other, `None`.
 pub(crate) fn source_dir(src: &str) -> Option<String> {
+    if let Some((_, name)) = TOP_DIRS.iter().find(|(top, _)| {
+        src.strip_prefix(top)
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+    }) {
+        return Some(name.to_string());
+    }
     if let Some(rest) = src.strip_prefix("sys/dev/") {
         return Some(
             rest.rsplit_once('/')
@@ -698,12 +758,21 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
         .iter()
         .map(|t| (t.ty.as_str(), t.name.as_str()))
         .collect();
+    let generic: BTreeSet<&str> = r
+        .typed
+        .iter()
+        .filter(|t| t.generic)
+        .map(|t| t.ty.as_str())
+        .collect();
     let hand_types: BTreeSet<&str> = r.hand.iter().map(|h| h.ty.as_str()).collect();
     for (file, st) in &statics {
         for s in st {
             if let Some(t) = &s.typed
                 && typed_names.contains_key(t.as_str())
-                && file.starts_with(DEV_DIR)
+                && (file.starts_with(DEV_DIR)
+                    || (file.starts_with(GLUE_DIR)
+                        && s.instantiated
+                        && generic.contains(t.as_str())))
             {
                 r.statics_of
                     .entry(t.clone())
@@ -771,8 +840,16 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
             ));
         }
         if !r.statics_of.contains_key(&t.ty) {
+            let glue = if t.generic {
+                format!(
+                    " nor, generic over the glue, a `Typed<{}<..>>` under {GLUE_DIR}",
+                    t.ty
+                )
+            } else {
+                String::new()
+            };
             r.findings.push(format!(
-                "{at}: impl Driver for {} has no `static ..: Typed<{}>` under {DEV_DIR}",
+                "{at}: impl Driver for {} has no `static ..: Typed<{}>` under {DEV_DIR}{glue}",
                 t.ty, t.ty
             ));
         }
@@ -1201,6 +1278,10 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
             ("sys/arch/arm64/dev/simplebus.rs", Some("arm64")),
             ("sys/arch/arm64/include/fdt.rs", Some("arm64")),
             ("sys/kern/subr_autoconf.rs", None),
+            ("sys/scsi/sd.rs", Some("scsi")),
+            ("sys/scsi/sdvar.rs", Some("scsi")),
+            ("sys/scsi/x/y.rs", None),
+            ("sys/scsi/", None),
         ] {
             assert_eq!(source_dir(src).as_deref(), dir, "{src}");
         }
@@ -1236,13 +1317,162 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
             "{:?}",
             check_paths(rel, ok)
         );
-        let bad = "use hal::vm::pmap::Pmap;\nuse hal::{sync::Mutexed, user::UserPtr};\nfn f() { hal::cpu::start::boot(); bsd::dev::x(); }\n";
+        let bad = "use hal::vm::pmap::Pmap;\nuse hal::{sync::Mutexed, user::KcopyToken};\nfn f() { hal::cpu::start::boot(); bsd::dev::x(); }\n";
         let f = check_paths(rel, bad);
         assert_eq!(f.len(), 4, "{f:?}");
         assert!(f[0].contains(":1: names `hal::vm::pmap::Pmap`"));
-        assert!(f[1].contains(":2: names `hal::user::UserPtr`"));
+        assert!(f[1].contains(":2: names `hal::user::KcopyToken`"));
         assert!(f[2].contains(":3: names `hal::cpu::start::boot`"));
         assert!(f[3].contains(":3: names `bsd::dev::x`; a driver never names bsd"));
+    }
+
+    /// sd(4) generic over the glue and scsibus on its own: the kernel's files.
+    const SD_SRC: &str = "pub struct SdDriver<G>(PhantomData<fn() -> G>);
+impl<G: ProcGlue> Driver for SdDriver<G> {
+    const NAME: &'static [u8] = b\"sd\";
+    type Bus = Scsibus;
+}
+";
+    const SCSIBUS_SRC: &str = "pub struct ScsibusDriver;
+pub static SCSIBUS: Typed<ScsibusDriver> = Typed::NEW;
+impl Driver for ScsibusDriver {
+    const NAME: &'static [u8] = b\"scsibus\";
+    type Bus = Scsi;
+}
+";
+    /// sd(4)'s glue in `bsd`: its one instantiation.
+    const SD_GLUE: &str = "use kernel::dev::scsi::sd::SdDriver;
+pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
+";
+
+    /// [`inputs`] with scsibus (a `native_sized` row) and sd(4) (its attachment in the glue).
+    fn scsi_inputs(glue: &str) -> Inputs {
+        let mut i = inputs();
+        let ioconf = IOCONF
+            .replace(
+                "use kernel::dev::pv::viornd::VIORND;\n",
+                "use kernel::dev::pv::viornd::VIORND;\nuse kernel::dev::scsi::scsiconf::SCSIBUS;\nuse crate::scsi::sd::{SD, SD_CD};\n",
+            )
+            .replace(
+                "]);\n",
+                "    // 4: scsibus* at scsi? (the kernel's)\n    Cfdata::new(&SCSIBUS_CA, &SCSIBUS_CD, 0)\n    .native_sized(&SCSIBUS, &SCSIBUS_CA),\n    // 5: sd* at scsibus?\n    Cfdata::new(&CFATTACH_NATIVE, &SD_CD, 0)\n    .native(&SD),\n]);\n",
+            );
+        for (p, s) in [
+            ("sys/bsd/arch/arm64/conf/ioconf.rs", ioconf.as_str()),
+            ("sys/kernel/dev/scsi/sd.rs", SD_SRC),
+            ("sys/kernel/dev/scsi/scsiconf.rs", SCSIBUS_SRC),
+            ("sys/bsd/scsi/sd.rs", glue),
+        ] {
+            i.files.insert(p.to_string(), s.to_string());
+        }
+        for (p, s) in [
+            (
+                "sys/kernel/dev/scsi/sd.rs",
+                ["sys/scsi/sd.rs", "sys/scsi/sdvar.rs"].as_slice(),
+            ),
+            ("sys/kernel/dev/scsi/scsiconf.rs", &["sys/scsi/scsiconf.rs"]),
+        ] {
+            i.sources
+                .insert(p.to_string(), s.iter().map(|x| x.to_string()).collect());
+        }
+        i
+    }
+
+    #[test]
+    fn a_driver_generic_over_the_glue_is_attached_in_the_glue() {
+        let st = static_at(
+            &lex_pos("static SD: Typed<crate::x::SdDriver<BsdProcGlue>> = Typed::NEW;").toks,
+            0,
+        );
+        assert_eq!(
+            st.as_ref().and_then(|s| s.typed.as_deref()),
+            Some("SdDriver")
+        );
+        assert!(st.is_some_and(|s| s.instantiated));
+        let (typed, _, _) = scan_file("sys/kernel/dev/scsi/sd.rs", SD_SRC);
+        assert!(typed[0].generic, "{typed:?}");
+        let r = analyse(&scsi_inputs(SD_GLUE));
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        let list = listing(&r);
+        assert!(
+            list.contains(
+                "arm64  Scsibus  -        sd         native    sys/kernel/dev/scsi/sd.rs"
+            ),
+            "{list}"
+        );
+        assert!(
+            list.contains("arm64  Scsi     -        scsibus    native"),
+            "a native_sized row: {list}"
+        );
+        // No instantiation in the glue: no attachment.
+        let r = analyse(&scsi_inputs(""));
+        assert!(
+            r.findings.iter().any(|f| f.contains(
+                "impl Driver for SdDriver has no `static ..: Typed<SdDriver>` under sys/kernel/dev/ nor, generic over the glue"
+            )),
+            "{:?}",
+            r.findings
+        );
+        // A driver that is not generic has its attachment in the kernel, never in the glue.
+        let mut i = scsi_inputs(SD_GLUE);
+        let src = viornd().replace("pub static VIORND: Typed<ViorndDriver> = Typed::NEW;", "");
+        i.files.insert("sys/kernel/dev/pv/viornd.rs".into(), src);
+        i.files.insert(
+            "sys/bsd/dev/pv/viornd.rs".into(),
+            "pub static VIORND: Typed<ViorndDriver> = Typed::NEW;\n".into(),
+        );
+        let r = analyse(&i);
+        assert!(
+            r.findings
+                .iter()
+                .any(|f| f
+                    .ends_with("has no `static ..: Typed<ViorndDriver>` under sys/kernel/dev/")),
+            "{:?}",
+            r.findings
+        );
+    }
+
+    #[test]
+    fn rule_4_the_items_the_user_allowed_on_2026_12_12() {
+        let rel = "sys/kernel/dev/scsi/x.rs";
+        // Each accepted form: hal::user's six items by name (in a group, alone, with a path
+        // below an item), the three root adapter macros, the soft interrupt's two items.
+        let ok = "use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};\n\
+use hal::user::pod_from_bytes;\n\
+fn f() {\n\
+    hal::user::pod_to_bytes(&v, b);\n\
+    hal::user::UserPtr::<u8>::new(a).copyout_slice(d);\n\
+    let h = hal::cpu::softintr::establish_shared(IPL_SOFTUSB, f, arg);\n\
+}\n\
+use hal::cpu::softintr::SoftHandle;\n\
+hal::list_adapter!(pub L: E, entry);\n\
+hal::tree_adapter!(pub T: E, node);\n\
+hal::pin_adapter!(pub P: E, entry);\n";
+        assert!(
+            check_paths(rel, ok).is_empty(),
+            "{:?}",
+            check_paths(rel, ok)
+        );
+        // Their neighbours stay refused: the rest of hal::user, the rest of softintr, a name
+        // that only starts like an allowed one.
+        let bad = "use hal::user::{kcopy_token, copyin, AbiBytes};\n\
+fn f() { hal::cpu::softintr::establish(1, g, p); hal::user::bytes_of_ptr(x); }\n\
+hal::pin_adapter_unsealed!(X);\n";
+        let f = check_paths(rel, bad);
+        for name in [
+            "hal::user::kcopy_token",
+            "hal::user::copyin",
+            "hal::user::AbiBytes",
+            "hal::cpu::softintr::establish",
+            "hal::user::bytes_of_ptr",
+            "hal::pin_adapter_unsealed",
+        ] {
+            assert!(
+                f.iter().any(|m| m.contains(&format!("names `{name}`;"))),
+                "{name}: {f:?}"
+            );
+        }
+        assert_eq!(f.len(), 6, "{f:?}");
     }
 
     #[test]
