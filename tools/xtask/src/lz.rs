@@ -1586,8 +1586,11 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
         };
         let end = match kw.as_str() {
             // The body: the first `{` after the name outside the signature's brackets, or a
-            // `;` first (no body).
-            "fn" => {
+            // `;` first (no body). `unsafe trait Name: Bound { .. }`: the same, so a bound's
+            // parentheses (`Fn(u8)`) or a generic's are skipped, never taken for the body; the
+            // span is the declaration and its body, default methods included (a method is the
+            // trait's, since no `impl` encloses it).
+            "fn" | "trait" => {
                 let mut k = p + 2;
                 let mut end = None;
                 while k < toks.len() {
@@ -1619,10 +1622,8 @@ fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
                 .position(|t| *t == Tok::Punct(';'))
                 .map(|d| p + d),
             // `struct Name { .. }`, `struct Name(..);`, `union`, `enum`: the body, after any
-            // generics (`<..>` holds no bracket these bodies open); `unsafe trait Name { .. }`:
-            // the declaration and its body, default methods included (a method is the
-            // trait's, since no `impl` encloses it).
-            "struct" | "union" | "enum" | "trait" => {
+            // generics (`<..>` holds no bracket these bodies open).
+            "struct" | "union" | "enum" => {
                 let mut k = p + 2;
                 let mut end = None;
                 while k < toks.len() {
@@ -3360,6 +3361,32 @@ mod tests {
         let e = unsafe_left_errors(&l.module[1], false, &lexed, &milestones);
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("not covered"), "{e:?}");
+        // A supertrait's parentheses are not the trait's body: the default method's block,
+        // after `Fn(u8)` and a generic's own bound, is still the trait's.
+        let bounded = "
+            pub trait Call<T: Fn(u8)>: Fn(u8) -> u8 {
+                fn f() -> u8 {
+                    // SAFETY: x
+                    unsafe { core::mem::zeroed() }
+                }
+            }
+        ";
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/scsi/x.rs"
+            status = "redesigned"
+            unsafe_left = [{ item = "Call", paid_by = "N7" }]
+        "#,
+        )
+        .unwrap();
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(bounded),
+            &milestones,
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     /// A method is listed as `Type::method` and covers that method alone: not the same name
