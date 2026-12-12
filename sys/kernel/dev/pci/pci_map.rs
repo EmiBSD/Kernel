@@ -66,6 +66,11 @@
 //!   printfs are compiled under feature `debug`.
 //! - amd64's `PCI_IO_START` and `PCI_MEM_START` (`<machine/pci_machdep.h>`: `0x400`,
 //!   `0x100000`) arrive with N10; the values here are the C's `#ifndef` defaults, arm64's.
+//! - [`pci_mapreg_map`] fails with the host's or the mapping's error (`ENXIO` for a BAR no
+//!   window of the host holds, `ENOMEM`, `EINVAL`) where the C returns `1` for a
+//!   `bus_space_map` that failed; every caller tests the answer against 0 only. It is
+//!   arm64's for now (`km::map_device` is): amd64's I/O BARs are ports, not memory, and
+//!   arrive with N10.
 //!
 //! ## Redesign
 //! - N7.5a: written in the kernel beside `bsd`'s (which the image uses until N7.5d). The
@@ -77,11 +82,19 @@
 //!   is not the kernel's.
 //! - `pci_mapreg_assign` takes the bus's windows as counted extents ([`ExtentHandle`]) and
 //!   calls the extent's own `alloc_subregion`.
-//! - `pci_mapreg_map` is not here yet: its first native user is virtio_pci (N7.3d), which
-//!   maps the translated BAR ([`PciChipset::translate`]) itself; `bsd`'s legacy drivers map
-//!   through `bsd`'s copy until N7.5d.
+//! - `pci_mapreg_map` (N7.10a.h, its first users the USB controllers' fronts): the C picks
+//!   the bus space tag (`pa_iot` or `pa_memt`), whose map is the host's `_space_map`
+//!   override (the window's translation, then the parent's map), and hands back the tag, the
+//!   handle, the base and the size through out pointers. Here the host translates the BAR
+//!   ([`PciChipset::translate`], in the space the type names) and `km::map_device` maps it,
+//!   so the answer is the typed mapping (`hal::dev::mmio::Mmio`, whose length is the C's
+//!   `*sizep`) and the BAR's base; the C's `flags` are the mapping's cache attribute
+//!   (`DevCache`: `BUS_SPACE_MAP_PREFETCHABLE` is `Uncached`, 0 `Device`). The caller gives
+//!   the mapping back with `km::unmap_device` (`bus_space_unmap`).
 
 use hal::cpu::intr::splhigh;
+#[cfg(target_arch = "aarch64")]
+use hal::dev::mmio::{DevCache, Mmio, RegBlock};
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
@@ -93,7 +106,11 @@ use crate::dev::pci::pcireg::{
     pci_mapreg_mem_prefetchable, pci_mapreg_mem_size, pci_mapreg_mem_type, pci_mapreg_mem64_addr,
     pci_mapreg_mem64_size,
 };
+#[cfg(target_arch = "aarch64")]
+use crate::dev::pci::pcivar::{PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PciSpace};
 use crate::dev::pci::pcivar::{PciArgs, PciChipset, Pcireg, Pcitag};
+#[cfg(target_arch = "aarch64")]
+use crate::vm::km;
 
 /// `PCI_IO_START`: the lowest I/O address a BAR is placed at (the C's default, arm64's).
 pub const PCI_IO_START: u64 = 0;
@@ -332,6 +349,49 @@ pub fn pci_mapreg_assign(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, 
 
     Ok((base, size))
 }
+
+/// `pci_mapreg_map(pa, reg, type, flags, &tag, &handle, &base, &size, maxsize)`: the BAR at
+/// `reg` assigned ([`pci_mapreg_assign`]: placed if the firmware left it at 0, decoding and
+/// bus mastering enabled), translated by the host in the space `type_` names and mapped as
+/// `R`'s registers with the cache attribute `cache`, at most `maxsize` bytes of it (0: all);
+/// the mapping (whose length is the size mapped) and the BAR's base. `EINVAL` when the bus
+/// does not decode that space (`PCI_FLAGS_IO_ENABLED`, `PCI_FLAGS_MEM_ENABLED`), when the BAR
+/// cannot be assigned, or when it is shorter than `R`; the host's `ENXIO` and the mapping's
+/// `ENOMEM` otherwise (the module's deviations).
+#[cfg(target_arch = "aarch64")]
+pub fn pci_mapreg_map<R: RegBlock>(
+    pa: &PciArgs,
+    reg: i32,
+    type_: Pcireg,
+    cache: DevCache,
+    maxsize: u64,
+) -> Result<(Mmio<R>, u64), Errno> {
+    let (base, mut size) = pci_mapreg_assign(pa, reg, type_)?;
+
+    let (space, enabled) = if PCI_MAPREG_TYPE(type_) == PCI_MAPREG_TYPE_IO {
+        (PciSpace::Io, PCI_FLAGS_IO_ENABLED)
+    } else {
+        (PciSpace::Mem, PCI_FLAGS_MEM_ENABLED)
+    };
+    if pa.flags & enabled == 0 {
+        return Err(Errno::EINVAL);
+    }
+
+    // The caller can request limitation of the mapping's size.
+    if maxsize != 0 && size > maxsize {
+        debug_printf!(
+            "pci_mapreg_map: limited PCI mapping from {:x} to {:x}\n",
+            size,
+            maxsize
+        );
+        size = maxsize;
+    }
+
+    let len = usize::try_from(size).map_err(|_| Errno::EINVAL)?;
+    let phys = pa.pc.translate(space, base, size)?;
+    let m = km::map_device::<R>(phys, len, cache)?;
+    Ok((m, base))
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -523,6 +583,94 @@ mod tests {
             pc.reg(0, 4, 0, 0x4),
             Some(PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE)
         );
+        drop(pa);
+    }
+
+    /// Two pages of host memory, page aligned, as a device's frames (as `pci.rs`'s and
+    /// `km`'s tests do).
+    fn device_frames() -> sysdefs::base::types::Paddr {
+        #[repr(C, align(4096))]
+        struct DevPages([u8; 8192]);
+        let p = std::boxed::Box::into_raw(std::boxed::Box::new(DevPages([0; 8192])));
+        sysdefs::base::types::Paddr::new(p.expose_provenance())
+    }
+
+    // The BAR assigned, translated by the host's window and mapped: the mapping reaches the
+    // frames the window names at the BAR's offset, as long as the BAR or `maxsize`; the bus
+    // not decoding the space, a BAR no window holds and one shorter than its registers are
+    // refused.
+    #[test]
+    fn map_reaches_the_bar_through_the_hosts_window() {
+        use hal::dev::mmio::{DevCache, RegBlock, Untyped};
+
+        use crate::dev::pci::pcivar::{PCI_FLAGS_IO_ENABLED, PciSpace};
+        use crate::vm::km;
+
+        /// A register block longer than the BAR.
+        struct Big;
+        impl RegBlock for Big {
+            const SIZE: usize = 0x2000;
+        }
+
+        let _mem = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        let frames = device_frames();
+        let mut fake = virtio_like();
+        // The host's memory window: bus 0xfebd_0000 is the frames' first page; no I/O window.
+        fake.ranges
+            .push((PciSpace::Mem, 0xfebd_0000, frames.as_usize() as u64, 0x2000));
+        let pc = fake.leak();
+        let mut pa = args(pc, 3);
+
+        let Ok((m, base)) =
+            pci_mapreg_map::<Untyped>(&pa, 0x14, PCI_MAPREG_TYPE_MEM, DevCache::Device, 0)
+        else {
+            panic!("BAR 1 not mapped");
+        };
+        assert_eq!((base, m.len()), (0xfebd_1000, 0x1000));
+        assert_eq!(
+            pc.reg(0, 3, 0, 0x4),
+            Some(PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE),
+            "assigned first"
+        );
+        m.write_at::<u32>(8, 0xc0ff_ee00);
+        // The same frames through a mapping of the test's own: the BAR's page is the second.
+        let Ok(own) = km::map_device::<Untyped>(
+            sysdefs::base::types::Paddr::new(frames.as_usize() + 0x1000),
+            0x10,
+            DevCache::Device,
+        ) else {
+            panic!("the frames");
+        };
+        assert_eq!(own.read_at::<u32>(8), 0xc0ff_ee00);
+        km::unmap_device(own);
+        km::unmap_device(m);
+
+        // `maxsize` limits the mapping.
+        let Ok((m, _)) =
+            pci_mapreg_map::<Untyped>(&pa, 0x14, PCI_MAPREG_TYPE_MEM, DevCache::Device, 0x100)
+        else {
+            panic!("BAR 1 not mapped");
+        };
+        assert_eq!(m.len(), 0x100);
+        km::unmap_device(m);
+
+        // Registers longer than the BAR.
+        assert!(matches!(
+            pci_mapreg_map::<Big>(&pa, 0x14, PCI_MAPREG_TYPE_MEM, DevCache::Device, 0),
+            Err(Errno::EINVAL)
+        ));
+        // The I/O BAR: no window of the host holds it.
+        assert!(matches!(
+            pci_mapreg_map::<Untyped>(&pa, 0x10, PCI_MAPREG_TYPE_IO, DevCache::Device, 0),
+            Err(Errno::ENXIO)
+        ));
+        // A bus that does not decode I/O: refused after the assignment, as the C.
+        pa.flags &= !PCI_FLAGS_IO_ENABLED;
+        assert!(matches!(
+            pci_mapreg_map::<Untyped>(&pa, 0x10, PCI_MAPREG_TYPE_IO, DevCache::Device, 0),
+            Err(Errno::EINVAL)
+        ));
         drop(pa);
     }
 }

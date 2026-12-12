@@ -97,11 +97,16 @@
 //!   keep; here a map is a `Box<dyn DmaMap>` its tag made, inside an [`MbufMap`] that holds
 //!   the loaded chain (the C's `viq_*mbufs[i]`) and hands it back at the unload, the map's
 //!   drop being `_dmamap_destroy`.
+//! - N7.10a.h: the C's one `bus_dma_tag_t` holds both halves (`bus_dmamem_alloc` and
+//!   `bus_dmamap_create` take the same tag), so [`DmaTag::memory`] answers the tag's memory
+//!   half: a PCI front takes `pa.dmat` and asks it for the memory its controller's rings and
+//!   transfer buffers come from (USB's, N7.10a), rather than a second member of `PciArgs`
+//!   that would have to agree with the first.
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use hal::dev::dma::{DmaSeg, DmaSync};
+use hal::dev::dma::{DmaMemory, DmaSeg, DmaSync};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray};
 use sysdefs::base::errno::Errno;
 
@@ -198,10 +203,15 @@ pub trait DmaMap: Send {
     fn sync(&self, off: usize, len: usize, ops: DmaSync);
 }
 
-/// `bus_dma_tag_t`, its map half: what makes a [`DmaMap`].
+/// `bus_dma_tag_t`: what makes a [`DmaMap`], and the same tag's memory half.
 pub trait DmaTag: Sync + 'static {
     /// `_dmamap_create(t, size, nsegments, maxsegsz, boundary, flags, &map)`.
     fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno>;
+
+    /// The tag's `_dmamem_alloc_range` .. `_dmamem_free`: what `hal::dev::dma::DmaBuf::alloc`
+    /// takes for memory this tag's device reaches (`bus_dmamem_alloc(pa->pa_dmat, ..)`).
+    /// Tags are leaked (`DmaRef`), so the answer lives as long.
+    fn memory(&'static self) -> &'static dyn DmaMemory;
 }
 
 /// What an [`MbufMap`] holds.
@@ -449,6 +459,8 @@ pub struct FakeDmaTag {
     pub iova: core::sync::atomic::AtomicU64,
     /// The next raw load refused (`EFBIG`), as a tag out of segments or IOMMU space.
     pub refuse_raw: AtomicBool,
+    /// The tag's memory half ([`DmaTag::memory`]): leaked host pages.
+    pub mem: crate::dev::pv::virtio::FakeDma,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -468,6 +480,7 @@ impl FakeDmaTag {
             lie: AtomicBool::new(false),
             iova: core::sync::atomic::AtomicU64::new(0),
             refuse_raw: AtomicBool::new(false),
+            mem: crate::dev::pv::virtio::FakeDma::new(),
         }))
     }
 }
@@ -493,6 +506,11 @@ impl DmaTag for &'static FakeDmaTag {
             req: *req,
             raw: false,
         }))
+    }
+
+    fn memory(&'static self) -> &'static dyn DmaMemory {
+        let tag: &'static FakeDmaTag = self;
+        &tag.mem
     }
 }
 
@@ -928,6 +946,31 @@ mod tests {
         };
         assert_eq!(MbufMap::create(&tag, &req).err(), Some(Errno::ENOMEM));
         assert!(MbufMap::create(&tag, &req).is_ok());
+    }
+
+    // The tag's memory half: what `bus_dmamem_alloc(pa->pa_dmat, ..)` reaches, asked of the
+    // same tag a front holds as a `DmaRef`.
+    #[test]
+    fn a_tag_names_its_memory() {
+        use hal::dev::dma::{DmaBuf, DmaReq};
+
+        let fake = FakeDmaTag::make();
+        let tag: &'static dyn DmaTag = std::boxed::Box::leak(std::boxed::Box::new(fake));
+        let req = DmaReq {
+            size: 64,
+            nowait: true,
+            ..DmaReq::default()
+        };
+        let mut b = DmaBuf::alloc(tag.memory(), &req).unwrap_or_else(|e| std::panic!("{e:?}"));
+        b.write::<u32>(0, 7);
+        assert_eq!(b.read::<u32>(0), 7);
+        assert_eq!(
+            fake.mem.allocs.load(Ordering::Relaxed),
+            1,
+            "the tag's own memory"
+        );
+        drop(b);
+        assert_eq!(fake.mem.frees.load(Ordering::Relaxed), 1);
     }
 }
 /* </TESTS> */

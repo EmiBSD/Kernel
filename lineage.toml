@@ -4322,6 +4322,7 @@ rust = "sys/kernel/dev/pci/pci_map.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci_map.rs"]
 status = "redesigned"
+notes = "N7.10a.h: pci_mapreg_map (arm64's, km::map_device being so; amd64's I/O ports at N10), the first native BAR user: pci_mapreg_assign, the PCI_FLAGS_*_ENABLED test, maxsize, the host's translate in the type's space, km::map_device as R's registers with the caller's DevCache (the C's flags); answers the typed Mmio (its len the C's *sizep) and the base; the C's 1 for a failed bus_space_map is the host's or the mapping's errno"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci_quirks.rs"
@@ -14816,7 +14817,7 @@ reason = "stand-in until /dev/console can be opened (a root file system with /de
 
 [[extra]]
 rust = "sys/bsd/dev/pv/virtio_native.rs"
-reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); no OpenBSD or LZ source; gone with the native transports (N7.3d)"
+reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); no OpenBSD or LZ source; gone with the native transports (N7.3d); N7.10a.h: LegacyDmaMemory's DmaTag::memory answers the record itself (scaffolding row, PCI's legacy edge)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -23395,7 +23396,7 @@ rust = "sys/kernel/dev/bus_dma.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/bus.rs"]
 status = "redesigned"
-notes = "N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches"
+notes = "N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches; N7.10a.h: DmaTag::memory(&'static self) -> &'static dyn DmaMemory, the same tag's memory half (bus_dmamem_alloc(pa->pa_dmat, ..)): bsd's LegacyDmaMemory answers itself, FakeDmaTag a FakeDma it holds"
 
 [[module]]
 rust = "sys/kernel/dev/autoconf.rs"
