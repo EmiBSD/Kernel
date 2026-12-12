@@ -25808,6 +25808,26 @@ native = ["ViogpuDisplay::alloc_screen"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/pv/vioblkreg.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/vioblkreg.rs"]
+status = "redesigned"
+notes = "N7.4c: vioblkreg.h in the kernel: the configuration offsets as usize (the kernel transport's read_config_*), the feature, command and status constants as LZ's, struct virtio_blk_req_hdr a wire structure (abi_pod!, repr(C): the C's __packed is the same layout) written into the driver's DmaBuf; bsd's copy beside it until bsd's vioblk goes"
+
+[[module]]
+rust = "sys/kernel/dev/pv/vioscsireg.rs"
+crate = "kernel"
+lz = ["sys/dev/pv/vioscsireg.rs"]
+status = "redesigned"
+notes = "N7.4c: vioscsireg.h in the kernel: the configuration offsets as usize, the feature, response and task-attribute constants as LZ's, the request and response headers wire structures (repr(C, packed) as the C's __packed, abi_pod!) written into and read from the driver's DmaBuf; bsd's copy beside it until bsd's vioscsi goes"
+
+[[module.fn]]
+lz = "sys/dev/pv/vioscsireg.rs::VirtioScsiResHdr::new"
+native = []
+kind = "dropped"
+reason = "the all-zero response is hal::user::zeroed's (the wire structure is abi_pod!); nothing else made one"
+
+[[module]]
 rust = "sys/kernel/dev/pv/virtioreg.rs"
 crate = "kernel"
 lz = ["sys/dev/pv/virtioreg.rs"]
