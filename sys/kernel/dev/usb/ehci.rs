@@ -117,7 +117,10 @@
 //!     thread goes on the channel's sleep queue first (`sleep_setup`) and rings after;
 //!   - row 141 (U120): the core's own completion of a polled transfer that timed out calls
 //!     the pipe's `done` with the transfer still on `sc_intrhead` and its qTDs active, which
-//!     the C frees. Here `done` takes it off the list and halts its descriptors first;
+//!     the C frees. Here `done` takes it off the list, halts its qTDs and the QH's overlay
+//!     and rings the doorbell, polling `USBCMD.IAAD` (the caller may not sleep), before it
+//!     frees them; a controller not seen to let go (the doorbell held by a sleeping ringer,
+//!     or no advance within 100 ms) leaves the halted chain allocated, a leak;
 //!   - row 142: a control pipe's `reqdma` is never freed by the C (not at close, and
 //!     `ehci_setaddr`'s two reopens allocate two more). Here it is freed at close and kept
 //!     across `ehci_setaddr`;
@@ -283,6 +286,10 @@ pub const BATCH: usize = 8;
 
 /// `msec_to_nsec(500)`: `ehci_sync_hc`'s wait for the doorbell.
 const SYNC_HC_NSEC: u64 = 500_000_000;
+
+/// [`ehci_sync_hc_polled`]'s bound, in microseconds: an async advance takes the controller
+/// one pass of the async list, a few microframes.
+const SYNC_HC_POLL_US: u32 = 100_000;
 
 /// `qtd_buffer[0]`'s offset in a qTD.
 const QTD_BUFFER: usize = offset_of!(EhciQtd, qtd_buffer);
@@ -1862,6 +1869,32 @@ fn ehci_sync_hc(sc: &Ehci) {
     let _ = error;
 }
 
+/// [`ehci_sync_hc`] for a context that may not sleep (the core's completion of a polled
+/// transfer, row 141): the doorbell rung and its bit polled. The controller clears
+/// `USBCMD.IAAD` once it has set `USBSTS.IAA` (EHCI 1.0, 2.3.1), so an interrupt handler that
+/// acknowledges `IAA` first (`ehci_intr`'s acknowledgement while polling) does not hide the
+/// end. `false` when the controller was not seen to let go: the doorbell is held by a
+/// sleeping ringer, or `IAAD` did not clear within [`SYNC_HC_POLL_US`].
+fn ehci_sync_hc_polled(sc: &Ehci) -> bool {
+    if ehci_dying(sc) {
+        return true;
+    }
+    let Some(_doorbell) = sc.doorbell_lock.try_write() else {
+        return false;
+    };
+    sc.eowrite4(EHCI_USBCMD, sc.eoread4(EHCI_USBCMD) | EHCI_CMD_IAAD);
+    let mut us = 0;
+    while sc.eoread4(EHCI_USBCMD) & EHCI_CMD_IAAD != 0 {
+        if us >= SYNC_HC_POLL_US {
+            return false;
+        }
+        delay(10);
+        us += 10;
+    }
+    sc.eowrite4(EHCI_USBSTS, EHCI_STS_IAA);
+    true
+}
+
 /// `ehci_rem_itd_chain(sc, ex)`: a transfer's iTDs or siTDs unlinked from the frame list.
 fn ehci_rem_itd_chain(st: &mut EhciState, start: ItdId) {
     let w = size_of::<u32>();
@@ -3158,13 +3191,16 @@ fn ehci_device_data_start(sc: &Ehci, pid: PipeId, p: &PipeRef, xfer: &XferRef) -
 /// freed and the record dropped; a repeating interrupt transfer started again at once.
 ///
 /// A completion the controller did not make (the core's, of a polled transfer that timed
-/// out) finds the record still on `sc_intrhead`: it is taken off and its qTDs halted before
-/// they are freed (row 141, U120).
+/// out) finds the record still on `sc_intrhead`: it is taken off, its qTDs and the QH's
+/// overlay halted and the controller made to let go of them (the abort's doorbell, polled:
+/// the caller may not sleep) before they are freed (row 141, U120). When the controller is
+/// not seen to let go, the halted chain is left allocated rather than freed under it.
 fn ehci_device_done(sc: &Ehci, pm: &EhciPipe, pid: PipeId, p: &PipeRef, xfer: &XferRef) {
     let mut st = sc.st.lock();
     let Some(ex) = st.ex_of(pid, xfer) else {
         return;
     };
+    let mut held = false;
     if let Some(r) = st.exs.get(ex.0)
         && r.linked
     {
@@ -3172,8 +3208,29 @@ fn ehci_device_done(sc: &Ehci, pm: &EhciPipe, pid: PipeId, p: &PipeRef, xfer: &X
         st.intr_remove(ex);
         let sqh = st.pipes.get(pid.0).and_then(|p| p.sqh);
         ehci_halt_qtds(&mut st, sqh, td);
+        // Nothing else reaches the record once it is off the list: the lock may go while the
+        // doorbell is polled.
+        drop(st);
+        held = !ehci_sync_hc_polled(sc);
+        st = sc.st.lock();
     }
-    ehci_free_sqtd_chain(&mut st, ex);
+    if held {
+        // The controller may still write the overlay back through these qTDs: they are
+        // never freed (a leak, against a descriptor reused while the controller holds it).
+        #[cfg(feature = "diagnostic")]
+        printf(format_args!(
+            "{}: polled abort: controller did not let go\n",
+            sc.xname()
+        ));
+        if let Some(r) = st.exs.get_mut(ex.0) {
+            r.td = Td::None;
+        }
+        if let Some(q) = st.pipes.get(pid.0).and_then(|p| p.sqh) {
+            st.qh_mut(q).sqtd = None;
+        }
+    } else {
+        ehci_free_sqtd_chain(&mut st, ex);
+    }
 
     if pm.kind == PipeKind::Intr && p.repeat() {
         drop(st);
@@ -4559,7 +4616,13 @@ mod tests {
         // The free list is filled a chunk at a time, on the first allocation: count from the
         // transfer's start. A zero-length bulk transfer holds two qTDs.
         let free = fx.sc.st.lock().nfreeqtds;
+        // The controller answers the doorbell: it sets `IAA` and clears `IAAD`.
+        let hc = doorbell_answerer(fx.sc);
         pm.done(&p, &a);
+        assert!(hc.join().unwrap());
+        // (The poller's acknowledgement of `IAA` is a write-one-to-clear the fixture's page
+        // stores as written, so it is not read back.)
+        assert_eq!(fx.sc.eoread4(EHCI_USBCMD) & EHCI_CMD_IAAD, 0);
         let st = fx.sc.st.lock();
         assert_eq!(st.intr_first, None);
         assert!(st.ex_of(pid, &a).is_none());
@@ -4567,6 +4630,47 @@ mod tests {
         let q = st.pipes.get(pid.0).unwrap().sqh.unwrap();
         assert_eq!(st.qh(q).word(QH_QTD_STATUS), EHCI_QTD_HALTED);
         assert_eq!(st.qh(q).sqtd, None);
+    }
+
+    /// A thread playing the controller's half of the doorbell: once `IAAD` is rung it sets
+    /// `IAA` and clears `IAAD` (EHCI 1.0, 2.3.1); `false` if it never saw the ring.
+    fn doorbell_answerer(sc: &'static Ehci) -> std::thread::JoinHandle<bool> {
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_secs(10) {
+                let c = sc.eoread4(EHCI_USBCMD);
+                if c & EHCI_CMD_IAAD != 0 {
+                    sc.eowrite4(EHCI_USBSTS, sc.eoread4(EHCI_USBSTS) | EHCI_STS_IAA);
+                    sc.eowrite4(EHCI_USBCMD, c & !EHCI_CMD_IAAD);
+                    return true;
+                }
+                core::hint::spin_loop();
+            }
+            false
+        })
+    }
+
+    #[test]
+    fn done_leaks_the_chain_the_controller_is_not_seen_to_let_go() {
+        // Row 141: no answer to the doorbell (the fixture's register page keeps `IAAD`): the
+        // halted chain stays allocated, the record goes.
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        let a = xfer(&fx, &p, 0);
+        assert_eq!(ehci_device_data_start(fx.sc, pid, &p, &a), USBD_IN_PROGRESS);
+        let free = fx.sc.st.lock().nfreeqtds;
+        pm.done(&p, &a);
+        let st = fx.sc.st.lock();
+        assert_eq!(st.intr_first, None);
+        assert!(st.ex_of(pid, &a).is_none());
+        assert_eq!(st.nfreeqtds, free);
+        let q = st.pipes.get(pid.0).unwrap().sqh.unwrap();
+        assert_eq!(st.qh(q).word(QH_QTD_STATUS), EHCI_QTD_HALTED);
+        assert_eq!(st.qh(q).sqtd, None);
+        drop(st);
+        // The doorbell is not held after a failed poll.
+        assert!(fx.sc.doorbell_lock.try_write().is_some());
     }
 
     #[test]
