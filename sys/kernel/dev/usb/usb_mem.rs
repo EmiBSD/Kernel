@@ -420,3 +420,144 @@ pub(crate) fn usb_mem_counts() -> (usize, usize) {
     (USB_FRAG_BLOCKS.lock().len(), USB_BLK_FREELIST.lock().len())
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+    use core::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::dev::usb::usbdi::fake_hc::{FakeHc, attach, serialize};
+
+    #[test]
+    fn small_requests_share_blocks() {
+        assert_eq!(usb_mem_round(0, 0), None);
+        assert_eq!(usb_mem_round(8, 0), None);
+        assert_eq!(usb_mem_round(USB_MEM_SMALL, USB_MEM_SMALL), None);
+    }
+
+    #[test]
+    fn large_requests_round_up_to_a_block() {
+        assert_eq!(USB_MEM_BLOCK, 4096);
+        assert_eq!(usb_mem_round(65, 0), Some(4096));
+        assert_eq!(usb_mem_round(4096, 0), Some(4096));
+        assert_eq!(usb_mem_round(4097, 0), Some(8192));
+        // A small request with a large alignment gets a block of its own.
+        assert_eq!(usb_mem_round(8, 128), Some(4096));
+    }
+
+    /// The memory's bus address.
+    fn addr(p: &UsbDma) -> u64 {
+        p.seg().addr
+    }
+
+    #[test]
+    fn a_block_gives_64_fragments_then_another_block_is_carved() {
+        let _g = serialize();
+        usb_mem_test_reset();
+        let a = attach(FakeHc::make());
+        let mut frags: Vec<UsbDma> = (0..USB_MEM_CHUNKS)
+            .map(|_| usb_allocmem(&a.bus, 8, 0, 0).expect("fragment"))
+            .collect();
+        assert_eq!(usb_mem_counts().0, 1);
+        assert_eq!(a.tag.mem.allocs.load(Ordering::Relaxed), 1);
+        let base = frags.iter().map(addr).min().expect("one");
+        let mut offs: Vec<u64> = frags.iter().map(|f| addr(f) - base).collect();
+        offs.sort_unstable();
+        let want: Vec<u64> = (0..USB_MEM_CHUNKS as u64).map(|i| i * 64).collect();
+        assert_eq!(offs, want);
+        for f in &frags {
+            assert!(matches!(f, UsbDma::Frag(_)));
+            assert_eq!(f.len(), USB_MEM_SMALL);
+            assert_eq!(f.seg().len, USB_MEM_SMALL);
+            assert_eq!(f.dmaaddr(8), addr(f) + 8);
+        }
+        // The block is exhausted: the next request carves a second one.
+        let extra = usb_allocmem(&a.bus, 1, 0, 0).expect("fragment");
+        assert_eq!(usb_mem_counts().0, 2);
+        assert_eq!(a.tag.mem.allocs.load(Ordering::Relaxed), 2);
+        // A fragment given back is taken again, from the first block.
+        let gone = frags.swap_remove(17);
+        let at = addr(&gone);
+        usb_freemem(&a.bus, gone);
+        let again = usb_allocmem(&a.bus, 64, 0, 0).expect("fragment");
+        assert_eq!(addr(&again), at);
+        assert_eq!(usb_mem_counts().0, 2);
+        assert_eq!(a.tag.mem.allocs.load(Ordering::Relaxed), 2);
+        drop(extra);
+        drop(again);
+        drop(frags);
+    }
+
+    #[test]
+    fn fragments_are_disjoint_and_outlive_their_list() {
+        let _g = serialize();
+        usb_mem_test_reset();
+        let a = attach(FakeHc::make());
+        let mut f1 = usb_allocmem(&a.bus, 64, 0, 0).expect("f1");
+        let mut f2 = usb_allocmem(&a.bus, 64, 0, 0).expect("f2");
+        f1.copy_in(0, &[0x11; 64]);
+        f2.copy_in(0, &[0x22; 64]);
+        f1.write::<u32>(60, 0xdead_beef);
+        let mut b = [0u8; 64];
+        f2.copy_out(0, &mut b);
+        assert_eq!(b, [0x22; 64]);
+        assert_eq!(f1.read::<u32>(60), 0xdead_beef);
+        f2.zero(0, 64);
+        f1.copy_out(0, &mut b);
+        assert_eq!(&b[..60], &[0x11; 60]);
+        usb_syncmem(&f1, 0, 64, DmaSync::POSTWRITE);
+        // The list's block dropped: a live fragment keeps its memory.
+        drop(core::mem::take(&mut *USB_FRAG_BLOCKS.lock()));
+        assert_eq!(a.tag.mem.frees.load(Ordering::Relaxed), 0);
+        assert_eq!(f1.read::<u32>(60), 0xdead_beef);
+        drop(f1);
+        assert_eq!(a.tag.mem.frees.load(Ordering::Relaxed), 0);
+        drop(f2);
+        // The last fragment gone, the block is freed with it.
+        assert_eq!(a.tag.mem.frees.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn large_requests_reuse_freed_blocks_of_the_same_kind() {
+        let _g = serialize();
+        usb_mem_test_reset();
+        let a = attach(FakeHc::make());
+        let p = usb_allocmem(&a.bus, 100, 0, 0).expect("block");
+        assert!(matches!(p, UsbDma::Block(_)));
+        assert_eq!(p.len(), USB_MEM_BLOCK);
+        let at = addr(&p);
+        usb_freemem(&a.bus, p);
+        assert_eq!(usb_mem_counts().1, 1);
+        // A coherent request does not take the non-coherent block.
+        let c = usb_allocmem(&a.bus, 100, 0, USB_DMA_COHERENT).expect("coherent");
+        assert_ne!(addr(&c), at);
+        // A request it fits takes it back (the C's search: tag, size, alignment, flags).
+        let q = usb_allocmem(&a.bus, 4000, 0, 0).expect("block");
+        assert_eq!(addr(&q), at);
+        assert_eq!(usb_mem_counts().1, 0);
+        // A larger one gets a new block, rounded up.
+        let r = usb_allocmem(&a.bus, 5000, 0, 0).expect("block");
+        assert_eq!(r.len(), 2 * USB_MEM_BLOCK);
+        assert_eq!(a.tag.mem.allocs.load(Ordering::Relaxed), 3);
+        usb_freemem(&a.bus, c);
+        usb_freemem(&a.bus, q);
+        usb_freemem(&a.bus, r);
+        // Blocks are kept, never freed.
+        assert_eq!(usb_mem_counts().1, 3);
+        assert_eq!(a.tag.mem.frees.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn no_memory_is_usbd_nomem() {
+        let _g = serialize();
+        usb_mem_test_reset();
+        let a = attach(FakeHc::make());
+        a.tag.mem.fail.store(2, Ordering::Relaxed);
+        assert!(matches!(usb_allocmem(&a.bus, 8, 0, 0), Err(USBD_NOMEM)));
+        assert!(matches!(usb_allocmem(&a.bus, 4096, 0, 0), Err(USBD_NOMEM)));
+        assert!(usb_allocmem(&a.bus, 8, 0, 0).is_ok());
+    }
+}
+/* </TESTS> */

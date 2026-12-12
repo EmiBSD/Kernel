@@ -1524,4 +1524,1024 @@ pub fn usbd_str(p: &mut UsbStringDescriptor, l: i32, s: &[u8]) -> i32 {
     }
     (2 * i + 2) as i32
 }
+
+/// Host tests: a host controller that completes transfers when told (`FakeHc`),
+/// and a device on its bus with one configuration: interface 0, alternate settings 0 (bulk
+/// IN 0x81, bulk OUT 0x02, interrupt IN 0x83) and 1 (bulk IN 0x81).
+#[cfg(test)]
+pub(crate) mod fake_hc {
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use hal::mem::malloc::{M_NOWAIT, MArray};
+    use hal::mem::pool::TypedPool;
+    use sysdefs::dev::usb::usb::{
+        UDESC_CONFIG, UDESC_ENDPOINT, UDESC_INTERFACE, UE_BULK, UE_CONTROL, UE_INTERRUPT,
+        UsbEndpointDescriptor,
+    };
+
+    use super::{
+        IPL_USB, USBD_CANCELLED, USBD_IN_PROGRESS, USBD_IOERROR, USBD_NORMAL_COMPLETION,
+        UsbdStatus, splusb, usb_transfer_complete,
+    };
+    use crate::dev::bus_dma::{DmaTag, FakeDmaTag};
+    use crate::dev::usb::usb_subr::{usbd_fill_iface_data, usbd_setup_pipe};
+    use crate::dev::usb::usbdivar::{
+        BusRef, DeviceRef, IfaceRef, M_USB, PipeRef, USBREV_2_0, UsbBus, UsbPipe, UsbdBus,
+        UsbdConfig, UsbdDevice, UsbdEndpoint, UsbdInterface, UsbdXfer, XferRef, usbd_xfer_isread,
+        usbd_xfer_pool_get,
+    };
+
+    /// What the controller does with a transfer it is asked to start.
+    pub const HOLD: u8 = 0;
+    /// Completes it at once, inside `start` (a root hub's transfers).
+    pub const COMPLETE: u8 = 1;
+    /// Refuses it in `transfer`, before queueing (a controller going away): `USBD_IOERROR`.
+    pub const REFUSE: u8 = 2;
+    /// Holds it until `do_poll` (a polled controller).
+    pub const POLL: u8 = 3;
+
+    /// What happened, in order (the transfer named by its address).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Event {
+        /// `open_pipe` of the endpoint address.
+        Open(u8),
+        /// `start`.
+        Start(usize),
+        /// `abort`.
+        Abort(usize),
+        /// `done`.
+        Done(usize),
+        /// A test's callback, with the status it saw.
+        Callback(usize, UsbdStatus),
+        /// `close`.
+        Close(u8),
+        /// `do_poll`.
+        Poll,
+    }
+
+    /// Every event of the controllers, for the test holding [`serialize`].
+    static LOG: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+    /// The tests that use the log one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+    /// The controllers' transfer pool (`usbd_xfer_pool_get`).
+    static XFER_POOL: TypedPool<UsbdXfer> = TypedPool::new();
+
+    /// `e` logged.
+    pub fn record(e: Event) {
+        LOG.lock().unwrap_or_else(PoisonError::into_inner).push(e);
+    }
+
+    /// The log so far, emptied.
+    pub fn take_log() -> Vec<Event> {
+        core::mem::take(&mut *LOG.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The test's turn: the doubles installed, the transfer pool made, the log emptied.
+    pub fn serialize() -> MutexGuard<'static, ()> {
+        let g = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::testutil::install();
+        let _ = XFER_POOL.init_recorded(IPL_USB, 0, "xferpl");
+        take_log();
+        g
+    }
+
+    /// A transfer's name in the log.
+    pub fn id(x: &UsbdXfer) -> usize {
+        x.chan().addr()
+    }
+
+    /// The controller's state, leaked (its bus and pipes hold it).
+    pub struct FakeHc {
+        /// `HOLD`, `COMPLETE`, `REFUSE` or `POLL`.
+        pub mode: AtomicU8,
+        /// The next `open_pipe` refused (`USBD_NOMEM`).
+        pub refuse_open: AtomicBool,
+        /// How many bytes short of their length the next completions are.
+        pub short_by: AtomicU32,
+        /// The byte a completed read fills its data with.
+        pub fill: AtomicU8,
+        /// Transfers given back (`freex`).
+        pub frees: AtomicUsize,
+        /// The transfers started and not completed, oldest first (the C's in-flight slots).
+        inflight: Mutex<Vec<XferRef>>,
+    }
+
+    impl FakeHc {
+        /// A controller in `HOLD` mode.
+        pub fn make() -> &'static FakeHc {
+            Box::leak(Box::new(FakeHc {
+                mode: AtomicU8::new(HOLD),
+                refuse_open: AtomicBool::new(false),
+                short_by: AtomicU32::new(0),
+                fill: AtomicU8::new(0xa5),
+                frees: AtomicUsize::new(0),
+                inflight: Mutex::new(Vec::new()),
+            }))
+        }
+
+        /// The transfers in flight.
+        fn slots(&self) -> MutexGuard<'_, Vec<XferRef>> {
+            self.inflight.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// How many transfers are in flight.
+        pub fn inflight(&self) -> usize {
+            self.slots().len()
+        }
+
+        /// The oldest transfer in flight completed with `status` and `actlen` (the controller's
+        /// interrupt); `false` with none in flight.
+        pub fn complete_head(&self, status: UsbdStatus, actlen: u32) -> bool {
+            let x = {
+                let mut s = self.slots();
+                if s.is_empty() {
+                    return false;
+                }
+                s.remove(0)
+            };
+            Self::finish(&x, status, actlen, self.fill.load(Ordering::Relaxed));
+            true
+        }
+
+        /// `x` given its status and `actlen` (a read's data filled) and completed at `splusb()`.
+        fn finish(x: &XferRef, status: UsbdStatus, actlen: u32, fill: u8) {
+            if usbd_xfer_isread(x) {
+                let mut og = x.owned.lock();
+                if let Some(b) = og.dmabuf.as_mut() {
+                    let n = (actlen as usize).min(b.len());
+                    let bytes: Vec<u8> = (0..n).map(|i| fill.wrapping_add(i as u8)).collect();
+                    b.copy_in(0, &bytes);
+                }
+            }
+            x.actlen.set(actlen);
+            x.status.set(status);
+            let _s = splusb();
+            usb_transfer_complete(x);
+        }
+
+        /// What a completion of `x` moves: its length less `short_by`.
+        fn actlen(&self, x: &UsbdXfer) -> u32 {
+            x.length
+                .get()
+                .saturating_sub(self.short_by.load(Ordering::Relaxed))
+        }
+    }
+
+    /// The bus methods.
+    struct FakeBus(&'static FakeHc);
+
+    impl UsbBus for FakeBus {
+        fn open_pipe(&self, pipe: &PipeRef) -> Result<Box<dyn UsbPipe>, UsbdStatus> {
+            let addr = pipe.endpoint().edesc().bEndpointAddress;
+            record(Event::Open(addr));
+            if self.0.refuse_open.swap(false, Ordering::Relaxed) {
+                return Err(super::USBD_NOMEM);
+            }
+            Ok(Box::new(FakePipe(self.0)))
+        }
+
+        fn soft_intr(&self) {}
+
+        fn do_poll(&self) {
+            record(Event::Poll);
+            if self.0.mode.load(Ordering::Relaxed) == POLL {
+                let x = self.0.slots().first().cloned();
+                if let Some(x) = x {
+                    let n = self.0.actlen(&x);
+                    self.0.complete_head(USBD_NORMAL_COMPLETION, n);
+                }
+            }
+        }
+
+        fn allocx(&self) -> Option<XferRef> {
+            usbd_xfer_pool_get(&XFER_POOL)
+        }
+
+        fn freex(&self, x: XferRef) {
+            self.0.frees.fetch_add(1, Ordering::Relaxed);
+            drop(x);
+        }
+    }
+
+    /// The pipe methods.
+    struct FakePipe(&'static FakeHc);
+
+    impl UsbPipe for FakePipe {
+        fn transfer(&self, p: &PipeRef, x: &XferRef) -> UsbdStatus {
+            if self.0.mode.load(Ordering::Relaxed) == REFUSE {
+                return USBD_IOERROR;
+            }
+            let err = super::usb_insert_transfer(x);
+            if err != USBD_NORMAL_COMPLETION {
+                return err;
+            }
+            match super::usbd_pipe_first(p) {
+                Some(first) => self.start(p, &first),
+                None => USBD_IOERROR,
+            }
+        }
+
+        fn start(&self, _p: &PipeRef, x: &XferRef) -> UsbdStatus {
+            record(Event::Start(id(x)));
+            if self.0.mode.load(Ordering::Relaxed) == COMPLETE {
+                let n = self.0.actlen(x);
+                FakeHc::finish(
+                    x,
+                    USBD_NORMAL_COMPLETION,
+                    n,
+                    self.0.fill.load(Ordering::Relaxed),
+                );
+            } else {
+                self.0.slots().push(x.clone());
+            }
+            USBD_IN_PROGRESS
+        }
+
+        fn abort(&self, _p: &PipeRef, x: &XferRef) {
+            record(Event::Abort(id(x)));
+            self.0.slots().retain(|y| !XferRef::ptr_eq(x, y));
+            FakeHc::finish(x, USBD_CANCELLED, 0, 0);
+        }
+
+        fn close(&self, p: &PipeRef) {
+            record(Event::Close(p.endpoint().edesc().bEndpointAddress));
+        }
+
+        fn done(&self, _p: &PipeRef, x: &XferRef) {
+            record(Event::Done(id(x)));
+            // The slot forgotten (U120).
+            self.0.slots().retain(|y| !XferRef::ptr_eq(x, y));
+        }
+    }
+
+    /// The configuration descriptor of [`attach`]'s device: one interface, two settings.
+    #[rustfmt::skip]
+    pub const CDESC: [u8; 55] = [
+        // configuration: wTotalLength 55, one interface
+        9, UDESC_CONFIG, 55, 0, 1, 1, 0, 0x80, 50,
+        // interface 0 setting 0, three endpoints
+        9, UDESC_INTERFACE, 0, 0, 3, 0xff, 0, 0, 0,
+        7, UDESC_ENDPOINT, 0x81, UE_BULK, 0x00, 0x02, 0,
+        7, UDESC_ENDPOINT, 0x02, UE_BULK, 0x00, 0x02, 0,
+        7, UDESC_ENDPOINT, 0x83, UE_INTERRUPT, 0x08, 0x00, 10,
+        // interface 0 setting 1, one endpoint
+        9, UDESC_INTERFACE, 0, 1, 1, 0xff, 0, 0, 0,
+        7, UDESC_ENDPOINT, 0x81, UE_BULK, 0x40, 0x00, 0,
+    ];
+
+    /// A device on a bus of `hc`, configured with [`CDESC`] (interface 0 in setting 0), and its
+    /// default pipe open.
+    pub struct Attached {
+        /// The bus.
+        pub bus: BusRef,
+        /// The device.
+        pub dev: DeviceRef,
+        /// Interface 0.
+        pub iface: IfaceRef,
+        /// The bus's DMA tag.
+        pub tag: &'static FakeDmaTag,
+    }
+
+    /// [`Attached`] on a new bus of `hc`.
+    pub fn attach(hc: &'static FakeHc) -> Attached {
+        let ftag = FakeDmaTag::make();
+        let tag: &'static dyn DmaTag = Box::leak(Box::new(ftag));
+        let bus = UsbdBus::alloc(Box::new(FakeBus(hc)), tag, false, USBREV_2_0)
+            .unwrap_or_else(|| panic!("bus"));
+        let ed0 = UsbEndpointDescriptor {
+            bLength: 7,
+            bDescriptorType: UDESC_ENDPOINT,
+            bEndpointAddress: 0,
+            bmAttributes: UE_CONTROL,
+            wMaxPacketSize: [64, 0],
+            bInterval: 0,
+        };
+        let ep0 = UsbdEndpoint::alloc(&ed0, None).unwrap_or_else(|| panic!("ep0"));
+        let dev = UsbdDevice::alloc(&bus, ep0).unwrap_or_else(|| panic!("device"));
+        let p0 = usbd_setup_pipe(&dev, None, dev.def_ep(), 0).unwrap_or_else(|e| panic!("{e:?}"));
+        dev.default_pipe.replace(Some(p0));
+        let iface = UsbdInterface::alloc(&dev, 0).unwrap_or_else(|| panic!("iface"));
+        let ifaces = MArray::new(M_USB, M_NOWAIT, 1, |_| iface.clone());
+        let bytes = UsbdConfig::bytes_alloc(&CDESC).unwrap_or_else(|| panic!("cdesc"));
+        let cfg = UsbdConfig::alloc(bytes, ifaces).unwrap_or_else(|| panic!("config"));
+        dev.set_cfg(Some(cfg));
+        assert_eq!(usbd_fill_iface_data(&dev, 0, 0), USBD_NORMAL_COMPLETION);
+        take_log();
+        Attached {
+            bus,
+            dev,
+            iface,
+            tag: ftag,
+        }
+    }
+}
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::sync::atomic::Ordering;
+
+    use hal::mem::malloc::MArc;
+    use sysdefs::dev::usb::usb::{
+        UDESC_CONFIG, UDESC_DEVICE, UDESC_ENDPOINT, UE_BULK, UR_GET_DESCRIPTOR, UT_READ_DEVICE,
+    };
+
+    use super::fake_hc::{
+        self, Attached, COMPLETE, Event, FakeHc, HOLD, POLL, REFUSE, attach, id, serialize,
+        take_log,
+    };
+    use super::*;
+    use crate::dev::usb::usbdivar::UsbdConfig;
+    use crate::testutil::printf_count;
+
+    /// A test's callback: logs the transfer and its status.
+    fn cb(x: &XferRef, _p: Option<&AnyArc>, st: UsbdStatus) {
+        fake_hc::record(Event::Callback(id(x), st));
+    }
+
+    /// A transfer of `len` bytes on `pipe`, with [`cb`] and `flags`.
+    fn xfer_on(a: &Attached, pipe: &PipeRef, len: u32, flags: u16) -> XferRef {
+        let x = usbd_alloc_xfer(&a.dev).expect("xfer");
+        usbd_setup_xfer(&x, pipe, None, len, flags, USBD_NO_TIMEOUT, Some(cb));
+        x
+    }
+
+    /// The bulk IN pipe of setting 0.
+    fn bulk_in(a: &Attached) -> PipeRef {
+        usbd_open_pipe(&a.iface, 0x81, 0).expect("pipe")
+    }
+
+    /// The queue's length.
+    fn queued(p: &PipeRef) -> usize {
+        let q = p.lock();
+        let mut n = 0;
+        let mut cur = p.queue.first(&q);
+        while let Some(x) = cur {
+            n += 1;
+            cur = p.queue.next(&q, x);
+        }
+        n
+    }
+
+    #[test]
+    fn status_values_round_trip() {
+        for (i, s) in STATUSES.iter().enumerate() {
+            assert_eq!(*s as i32, i as i32);
+            assert_eq!(UsbdStatus::from_i32(i as i32), *s);
+        }
+        assert_eq!(UsbdStatus::from_i32(-1), USBD_ERROR_MAX);
+        assert_eq!(UsbdStatus::from_i32(99), USBD_ERROR_MAX);
+        assert!(!USBD_NORMAL_COMPLETION.is_err());
+        assert!(USBD_IN_PROGRESS.is_err());
+    }
+
+    #[test]
+    fn a_completion_calls_done_then_the_callback_and_frees_the_slot() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let x = xfer_on(&a, &p, 512, 0);
+        assert_eq!(usbd_transfer(&x), USBD_IN_PROGRESS);
+        assert_eq!(x.busy_free.get(), XFER_ONQU);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 512));
+        let i = id(&x);
+        assert_eq!(
+            take_log(),
+            vec![
+                Event::Open(0x81),
+                Event::Start(i),
+                Event::Done(i),
+                Event::Callback(i, USBD_NORMAL_COMPLETION)
+            ]
+        );
+        assert_eq!(x.busy_free.get(), XFER_FREE);
+        assert!(x.done());
+        assert_eq!(queued(&p), 0);
+        assert!(!p.running());
+        // The read's data, from the transfer's buffer.
+        let mut d = [0u8; 4];
+        assert_eq!(usbd_xfer_copy_out(&x, 0, &mut d), 4);
+        assert_eq!(d, [0xa5, 0xa6, 0xa7, 0xa8]);
+        // Counted as a bulk transfer.
+        assert_eq!(a.bus.stats().uds_requests[usize::from(UE_BULK)], 1);
+        usbd_free_xfer(x);
+        assert_eq!(hc.frees.load(Ordering::Relaxed), 1);
+        assert_eq!(usbd_close_pipe(p), USBD_NORMAL_COMPLETION);
+    }
+
+    #[test]
+    fn the_queue_starts_its_next_transfer_at_a_completion() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let x1 = xfer_on(&a, &p, 64, 0);
+        let x2 = xfer_on(&a, &p, 64, 0);
+        assert_eq!(usbd_transfer(&x1), USBD_IN_PROGRESS);
+        // Queued behind the first: not started.
+        assert_eq!(usbd_transfer(&x2), USBD_IN_PROGRESS);
+        assert_eq!(queued(&p), 2);
+        assert_eq!(hc.inflight(), 1);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 64));
+        let (i1, i2) = (id(&x1), id(&x2));
+        assert_eq!(
+            take_log(),
+            vec![
+                Event::Open(0x81),
+                Event::Start(i1),
+                Event::Done(i1),
+                Event::Callback(i1, USBD_NORMAL_COMPLETION),
+                Event::Start(i2)
+            ]
+        );
+        assert!(p.running());
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 64));
+        assert!(!p.running());
+        usbd_free_xfer(x1);
+        usbd_free_xfer(x2);
+        usbd_close_pipe(p);
+    }
+
+    #[test]
+    fn an_error_stops_a_data_pipe_but_not_the_control_pipe() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let x1 = xfer_on(&a, &p, 64, 0);
+        let x2 = xfer_on(&a, &p, 64, 0);
+        usbd_transfer(&x1);
+        usbd_transfer(&x2);
+        assert!(hc.complete_head(USBD_IOERROR, 0));
+        // The C stops the queue on a data pipe: the second waits, the pipe not running.
+        assert!(!p.running());
+        assert_eq!(queued(&p), 1);
+        assert_eq!(hc.inflight(), 0);
+        usbd_abort_pipe(&p);
+        usbd_free_xfer(x1);
+        usbd_free_xfer(x2);
+        usbd_close_pipe(p);
+
+        // The default pipe goes on to its next request.
+        let p0 = a.dev.default_pipe().expect("pipe 0");
+        let y1 = xfer_on(&a, &p0, 8, 0);
+        let y2 = xfer_on(&a, &p0, 8, 0);
+        usbd_transfer(&y1);
+        usbd_transfer(&y2);
+        take_log();
+        assert!(hc.complete_head(USBD_IOERROR, 0));
+        assert!(take_log().contains(&Event::Start(id(&y2))));
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 8));
+        usbd_free_xfer(y1);
+        usbd_free_xfer(y2);
+    }
+
+    #[test]
+    fn a_repeating_pipe_calls_back_before_done_and_keeps_its_transfer() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = usbd_open_pipe_intr(&a.iface, 0x83, USBD_SHORT_XFER_OK, None, 8, cb, 10)
+            .expect("intr pipe");
+        let x = p.lock().intrxfer.clone().expect("intrxfer");
+        let i = id(&x);
+        assert!(p.repeat());
+        // A short read is fine: the pipe was opened with USBD_SHORT_XFER_OK.
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 4));
+        // Still queued: the controller restarts it itself.
+        assert_eq!(x.busy_free.get(), XFER_ONQU);
+        assert_eq!(
+            take_log(),
+            vec![
+                Event::Open(0x83),
+                Event::Start(i),
+                Event::Callback(i, USBD_NORMAL_COMPLETION),
+                Event::Done(i)
+            ]
+        );
+        assert_eq!(queued(&p), 1);
+        // The close aborts it (no longer repeating: done, then the callback) and frees it.
+        drop(x);
+        let frees = hc.frees.load(Ordering::Relaxed);
+        assert_eq!(usbd_close_pipe(p), USBD_NORMAL_COMPLETION);
+        assert_eq!(
+            take_log(),
+            vec![
+                Event::Abort(i),
+                Event::Done(i),
+                Event::Callback(i, USBD_CANCELLED),
+                Event::Close(0x83)
+            ]
+        );
+        assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 1);
+    }
+
+    #[test]
+    fn abort_pipe_cancels_every_queued_transfer_head_first() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let xs: Vec<XferRef> = (0..3).map(|_| xfer_on(&a, &p, 64, 0)).collect();
+        for x in &xs {
+            assert_eq!(usbd_transfer(x), USBD_IN_PROGRESS);
+        }
+        take_log();
+        usbd_abort_pipe(&p);
+        let mut want = Vec::new();
+        for x in &xs {
+            want.push(Event::Abort(id(x)));
+            want.push(Event::Done(id(x)));
+            want.push(Event::Callback(id(x), USBD_CANCELLED));
+        }
+        assert_eq!(take_log(), want);
+        assert_eq!(queued(&p), 0);
+        assert!(!p.aborting());
+        assert!(!p.running());
+        for x in xs {
+            assert_eq!(x.busy_free.get(), XFER_FREE);
+            usbd_free_xfer(x);
+        }
+        usbd_close_pipe(p);
+    }
+
+    #[test]
+    fn an_aborting_pipe_refuses_a_transfer() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let x = xfer_on(&a, &p, 64, 0);
+        p.lock().aborting = true;
+        assert_eq!(usbd_transfer(&x), USBD_CANCELLED);
+        p.lock().aborting = false;
+        assert_eq!(x.busy_free.get(), XFER_FREE);
+        usbd_free_xfer(x);
+        usbd_close_pipe(p);
+    }
+
+    #[test]
+    fn a_refused_submission_hands_the_transfer_back() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let x = xfer_on(&a, &p, 64, 0);
+        hc.mode.store(REFUSE, Ordering::Relaxed);
+        assert_eq!(usbd_transfer(&x), USBD_IOERROR);
+        assert_eq!(x.busy_free.get(), XFER_FREE);
+        assert_eq!(queued(&p), 0);
+        // The caller's again: submitted once the controller takes it.
+        hc.mode.store(HOLD, Ordering::Relaxed);
+        assert_eq!(usbd_transfer(&x), USBD_IN_PROGRESS);
+        // Queued twice: refused with the C's line, the queue unchanged.
+        let before = printf_count("usb_insert_transfer: xfer=");
+        assert_eq!(usb_insert_transfer(&x), USBD_INVAL);
+        assert_eq!(printf_count("usb_insert_transfer: xfer="), before + 1);
+        assert_eq!(queued(&p), 1);
+        // Freed while queued: refused, the queue keeps its count.
+        let before = printf_count("usbd_free_xfer: xfer=");
+        usbd_free_xfer(x.clone());
+        assert_eq!(printf_count("usbd_free_xfer: xfer="), before + 1);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 64));
+        assert_eq!(x.status.get(), USBD_NORMAL_COMPLETION);
+        usbd_close_pipe(p);
+    }
+
+    #[test]
+    fn a_short_transfer_is_an_error_unless_allowed() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let x = xfer_on(&a, &p, 100, 0);
+        usbd_transfer(&x);
+        hc.complete_head(USBD_NORMAL_COMPLETION, 60);
+        assert_eq!(usbd_get_xfer_status(&x).1, 60);
+        assert_eq!(x.status.get(), USBD_SHORT_XFER);
+        usbd_setup_xfer(
+            &x,
+            &p,
+            None,
+            100,
+            USBD_SHORT_XFER_OK,
+            USBD_NO_TIMEOUT,
+            Some(cb),
+        );
+        usbd_transfer(&x);
+        hc.complete_head(USBD_NORMAL_COMPLETION, 60);
+        assert_eq!(x.status.get(), USBD_NORMAL_COMPLETION);
+        // An error is kept as it is.
+        usbd_setup_xfer(&x, &p, None, 100, 0, USBD_NO_TIMEOUT, Some(cb));
+        usbd_transfer(&x);
+        hc.complete_head(USBD_STALLED, 0);
+        assert_eq!(x.status.get(), USBD_STALLED);
+        // An actlen past the length is cut to it, with the C's line.
+        usbd_setup_xfer(&x, &p, None, 100, 0, USBD_NO_TIMEOUT, Some(cb));
+        usbd_transfer(&x);
+        let before = printf_count("usb_transfer_complete: actlen > len 101 > 100");
+        hc.complete_head(USBD_NORMAL_COMPLETION, 101);
+        assert_eq!(
+            printf_count("usb_transfer_complete: actlen > len 101 > 100"),
+            before + 1
+        );
+        assert_eq!(x.actlen.get(), 100);
+        assert_eq!(x.status.get(), USBD_NORMAL_COMPLETION);
+        usbd_free_xfer(x);
+        usbd_close_pipe(p);
+    }
+
+    /// A GET_DESCRIPTOR(DEVICE) of 18 bytes.
+    fn get_dd() -> UsbDeviceRequest {
+        let mut req = UsbDeviceRequest {
+            bmRequestType: UT_READ_DEVICE,
+            bRequest: UR_GET_DESCRIPTOR,
+            ..UsbDeviceRequest::default()
+        };
+        usetw(&mut req.wValue, u16::from(UDESC_DEVICE) << 8);
+        usetw(&mut req.wLength, 18);
+        req
+    }
+
+    #[test]
+    fn a_synchronous_request_sleeps_until_the_completion() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        hc.fill.store(0x10, Ordering::Relaxed);
+        let waker = std::thread::spawn(move || {
+            while hc.inflight() == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 18));
+        });
+        let mut d = [0u8; 18];
+        let mut actlen = 0;
+        let st = usbd_do_request_flags(&a.dev, &get_dd(), &mut d, 0, Some(&mut actlen), 1000);
+        waker.join().expect("waker");
+        assert_eq!(st, USBD_NORMAL_COMPLETION);
+        assert_eq!(actlen, 18);
+        assert_eq!(d[0], 0x10);
+        assert_eq!(d[17], 0x21);
+        // The request's transfer was freed.
+        assert_eq!(hc.frees.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_request_completed_inside_start_does_not_sleep() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        hc.mode.store(COMPLETE, Ordering::Relaxed);
+        crate::testutil::forbid_sleep(true);
+        let mut d = [0u8; 18];
+        let st = usbd_do_request(&a.dev, &get_dd(), &mut d);
+        crate::testutil::forbid_sleep(false);
+        assert_eq!(st, USBD_NORMAL_COMPLETION);
+        assert_eq!(d[0], 0xa5);
+    }
+
+    #[test]
+    fn a_request_with_too_little_data_is_refused() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let mut d = [0u8; 17];
+        let before = printf_count("usbd_do_request: 17 bytes of data for a request of 18");
+        assert_eq!(usbd_do_request(&a.dev, &get_dd(), &mut d), USBD_INVAL);
+        assert_eq!(
+            printf_count("usbd_do_request: 17 bytes of data for a request of 18"),
+            before + 1
+        );
+        assert!(take_log().is_empty());
+    }
+
+    #[test]
+    fn a_polled_request_completes_by_polling() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        hc.mode.store(POLL, Ordering::Relaxed);
+        usbd_set_polling(&a.dev, true);
+        let mut d = [0u8; 18];
+        assert_eq!(
+            usbd_do_request_flags(&a.dev, &get_dd(), &mut d, 0, None, 100),
+            USBD_NORMAL_COMPLETION
+        );
+        usbd_set_polling(&a.dev, false);
+        let log = take_log();
+        assert_eq!(log.iter().filter(|e| **e == Event::Poll).count(), 1);
+        assert_eq!(d[0], 0xa5);
+    }
+
+    #[test]
+    fn a_polled_timeout_tells_the_controller_and_refuses_a_late_completion() {
+        // U120, docs/OPENBSD_BUGS.md row 109.
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        usbd_set_polling(&a.dev, true);
+        let p0 = a.dev.default_pipe().expect("pipe 0");
+        let x = usbd_alloc_xfer(&a.dev).expect("xfer");
+        usbd_setup_default_xfer(&x, &a.dev, None, 3, &get_dd(), 18, USBD_SYNCHRONOUS, None);
+        take_log();
+        assert_eq!(usbd_transfer(&x), USBD_TIMEOUT);
+        let i = id(&x);
+        let log = take_log();
+        // Four polls (timeout 3 .. 0), then the core's completion, which the controller sees.
+        assert_eq!(log.iter().filter(|e| **e == Event::Poll).count(), 4);
+        assert_eq!(log.last(), Some(&Event::Done(i)));
+        assert_eq!(hc.inflight(), 0);
+        assert_eq!(x.busy_free.get(), XFER_FREE);
+        assert_eq!(queued(&p0), 0);
+        // A late event for the transfer (the C's freed pointer in the slot): refused.
+        let before = printf_count("usb_transfer_complete: xfer=");
+        {
+            let _s = splusb();
+            usb_transfer_complete(&x);
+        }
+        assert_eq!(printf_count("usb_transfer_complete: xfer="), before + 1);
+        assert_eq!(x.status.get(), USBD_TIMEOUT);
+        assert!(take_log().is_empty());
+        usbd_set_polling(&a.dev, false);
+        usbd_free_xfer(x);
+    }
+
+    #[test]
+    fn a_device_going_away_fails_its_transfers() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        usbd_deactivate(&a.dev);
+        assert!(usbd_is_dying(&a.dev));
+        let mut d = [0u8; 18];
+        assert_eq!(usbd_do_request(&a.dev, &get_dd(), &mut d), USBD_IOERROR);
+    }
+
+    #[test]
+    fn an_exclusive_pipe_and_a_refused_open() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = usbd_open_pipe(&a.iface, 0x81, USBD_EXCLUSIVE_USE).expect("pipe");
+        assert_eq!(
+            usbd_open_pipe(&a.iface, 0x81, USBD_EXCLUSIVE_USE).err(),
+            Some(USBD_IN_USE)
+        );
+        assert_eq!(
+            usbd_open_pipe(&a.iface, 0x84, 0).err(),
+            Some(USBD_BAD_ADDRESS)
+        );
+        assert_eq!(a.iface.npipes.get(), 1);
+        // A pipe open: no new setting.
+        assert_eq!(usbd_set_interface(&a.iface, 1), USBD_IN_USE);
+        usbd_close_pipe(p);
+        assert_eq!(a.iface.npipes.get(), 0);
+        // The controller refuses: the endpoint's count given back (row 112).
+        hc.refuse_open.store(true, Ordering::Relaxed);
+        assert_eq!(usbd_open_pipe(&a.iface, 0x02, 0).err(), Some(USBD_NOMEM));
+        let ep = a.iface.endpoint(1).expect("ep");
+        assert_eq!(ep.refcnt.get(), 0);
+        assert!(
+            usbd_open_pipe(&a.iface, 0x02, USBD_EXCLUSIVE_USE).is_ok_and(|p| {
+                usbd_close_pipe(p);
+                true
+            })
+        );
+    }
+
+    #[test]
+    fn set_interface_switches_whole_or_not_at_all() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        hc.mode.store(COMPLETE, Ordering::Relaxed);
+        assert_eq!(a.iface.nendpt(), 3);
+        assert_eq!(usbd_set_interface(&a.iface, 1), USBD_NORMAL_COMPLETION);
+        assert_eq!(a.iface.altindex(), 1);
+        assert_eq!(a.iface.nendpt(), 1);
+        assert_eq!(usbd_get_interface_altindex(&a.iface), 1);
+        // No setting 2: the interface keeps setting 1 (row 110).
+        assert_eq!(usbd_set_interface(&a.iface, 2), USBD_INVAL);
+        assert_eq!(a.iface.altindex(), 1);
+        assert_eq!(a.iface.nendpt(), 1);
+        assert!(a.iface.endpoint(0).is_some());
+        assert_eq!(usbd_set_interface(&a.iface, 0), USBD_NORMAL_COMPLETION);
+        assert_eq!(a.iface.nendpt(), 3);
+    }
+
+    #[test]
+    fn interface_and_endpoint_lookups() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let ifc = usbd_device2interface_handle(&a.dev, 0).expect("iface 0");
+        assert!(MArc::ptr_eq(&ifc, &a.iface));
+        assert_eq!(
+            usbd_device2interface_handle(&a.dev, 1).err(),
+            Some(USBD_INVAL)
+        );
+        let ed = usbd_interface2endpoint_descriptor(&a.iface, 2).expect("ed");
+        assert_eq!(ed.bEndpointAddress, 0x83);
+        assert!(usbd_interface2endpoint_descriptor(&a.iface, 3).is_none());
+        let ed = usbd_get_endpoint_descriptor(&a.iface, 0x02).expect("ed");
+        assert_eq!(ed.bmAttributes, UE_BULK);
+        assert!(usbd_get_endpoint_descriptor(&a.iface, 0x82).is_none());
+        let cfg = a.dev.cfg().expect("cfg");
+        assert_eq!(usbd_get_no_alts(cfg.bytes(), 0), 2);
+        assert_eq!(usbd_get_no_alts(cfg.bytes(), 1), 0);
+    }
+
+    /// `bytes` as a configuration's atomic bytes.
+    fn atomic(bytes: &[u8]) -> Vec<AtomicU8> {
+        bytes.iter().map(|&b| AtomicU8::new(b)).collect()
+    }
+
+    #[test]
+    fn get_no_alts_stops_at_a_zero_length() {
+        // Row 111: the C loops for ever on the zero.
+        let mut cd = fake_hc::CDESC.to_vec();
+        cd[18] = 0; // the first endpoint's bLength
+        assert_eq!(usbd_get_no_alts(&atomic(&cd), 0), 1);
+        // A descriptor past wTotalLength is not counted.
+        let mut cd = fake_hc::CDESC.to_vec();
+        cd[2] = 45; // ends inside the second interface descriptor
+        assert_eq!(usbd_get_no_alts(&atomic(&cd), 0), 1);
+        cd[2] = 48; // the second interface descriptor fits whole
+        assert_eq!(usbd_get_no_alts(&atomic(&cd), 0), 2);
+        // A buffer shorter than wTotalLength ends at its end.
+        assert_eq!(usbd_get_no_alts(&atomic(&fake_hc::CDESC[..40]), 0), 1);
+        assert_eq!(usbd_get_no_alts(&[], 0), 0);
+    }
+
+    /// The offsets `usbd_desc_iter_next` answers for `bytes`.
+    fn walk(bytes: &[u8]) -> Vec<usize> {
+        let a = atomic(bytes);
+        let mut it = UsbdDescIter::new(&a);
+        let mut v = Vec::new();
+        while let Some(at) = usbd_desc_iter_next(&mut it) {
+            v.push(at);
+        }
+        v
+    }
+
+    #[test]
+    fn the_descriptor_iterator_stops_on_bad_lengths() {
+        assert_eq!(walk(&fake_hc::CDESC), [0, 9, 18, 25, 32, 39, 48]);
+        // A zero length: the walk ends there, with the C's line.
+        let mut cd = fake_hc::CDESC.to_vec();
+        cd[25] = 0;
+        let before = printf_count("usbd_desc_iter_next: descriptor length = 0");
+        assert_eq!(walk(&cd), [0, 9, 18]);
+        assert_eq!(
+            printf_count("usbd_desc_iter_next: descriptor length = 0"),
+            before + 1
+        );
+        // A length past the end.
+        let mut cd = fake_hc::CDESC.to_vec();
+        cd[48] = 8;
+        let before = printf_count("usbd_desc_iter_next: descriptor length too large");
+        assert_eq!(walk(&cd), [0, 9, 18, 25, 32, 39]);
+        assert_eq!(
+            printf_count("usbd_desc_iter_next: descriptor length too large"),
+            before + 1
+        );
+        // Ending one byte into a descriptor header: a bad descriptor.
+        let mut cd = fake_hc::CDESC.to_vec();
+        cd.truncate(49);
+        cd[2] = 49;
+        let before = printf_count("usbd_desc_iter_next: bad descriptor");
+        assert_eq!(walk(&cd), [0, 9, 18, 25, 32, 39]);
+        assert_eq!(
+            printf_count("usbd_desc_iter_next: bad descriptor"),
+            before + 1
+        );
+        // The configuration's own bytes, through the handle.
+        let bytes = UsbdConfig::bytes_alloc(&fake_hc::CDESC).expect("bytes");
+        let cfg = UsbdConfig::alloc(bytes, None).expect("cfg");
+        let mut it = usbd_desc_iter_init(&cfg);
+        let at = usbd_desc_iter_next(&mut it).expect("first");
+        let d: UsbDescriptor = it.at(at).expect("header");
+        assert_eq!(d.bDescriptorType, UDESC_CONFIG);
+        let _ = usbd_desc_iter_next(&mut it);
+        let at = usbd_desc_iter_next(&mut it).expect("endpoint");
+        let ed: UsbEndpointDescriptor = it.at(at).expect("ed");
+        assert_eq!(
+            (ed.bDescriptorType, ed.bEndpointAddress),
+            (UDESC_ENDPOINT, 0x81)
+        );
+    }
+
+    /// A small deterministic generator (xorshift64*) for the property tests.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn byte(&mut self) -> u8 {
+            self.next() as u8
+        }
+    }
+
+    #[test]
+    fn walks_over_random_descriptors_stay_inside_them() {
+        let mut r = Rng(0x5eed_0001);
+        for _ in 0..2000 {
+            let len = (r.next() % 80) as usize;
+            let mut cd: Vec<u8> = (0..len).map(|_| r.byte() % 12).collect();
+            // Mostly plausible headers: types among the ones the walks look for.
+            for b in cd.iter_mut().skip(1).step_by(3) {
+                *b = [UDESC_INTERFACE, UDESC_ENDPOINT, UDESC_CONFIG][usize::from(*b) % 3];
+            }
+            if len >= 4 {
+                cd[2] = r.byte() % 96;
+                cd[3] = 0;
+            }
+            let a = atomic(&cd);
+            let end = a.len();
+            for at in walk(&cd) {
+                assert!(at + 2 <= end);
+            }
+            let n = usbd_get_no_alts(&a, i32::from(r.byte() % 3));
+            assert!(n >= 0 && (n as usize) <= end);
+        }
+    }
+
+    #[test]
+    fn usbd_str_builds_string_descriptors() {
+        let blank = || UsbStringDescriptor {
+            bLength: 0,
+            bDescriptorType: 0,
+            bString: [[0; 2]; 126],
+        };
+        let mut p = blank();
+        // (l, s, answer, bLength)
+        let cases: [(i32, &[u8], i32, u8); 6] = [
+            (0, b"abc", 0, 0),
+            (1, b"abc", 1, 8),
+            (2, b"abc", 2, 8),
+            (4, b"abc", 4, 8),
+            (64, b"abc\0zz", 8, 8),
+            (64, b"", 2, 2),
+        ];
+        for (l, s, want, blen) in cases {
+            p = blank();
+            assert_eq!(usbd_str(&mut p, l, s), want, "l={l} s={s:?}");
+            assert_eq!(p.bLength, blen, "l={l} s={s:?}");
+        }
+        usbd_str(&mut p, 64, b"Hi");
+        assert_eq!(p.bDescriptorType, UDESC_STRING);
+        assert_eq!(p.bString[0], [b'H', 0]);
+        assert_eq!(p.bString[1], [b'i', 0]);
+    }
+
+    #[test]
+    fn device_tables_match_vendor_and_product() {
+        struct Row(UsbDevno, u8);
+        impl AsRef<UsbDevno> for Row {
+            fn as_ref(&self) -> &UsbDevno {
+                &self.0
+            }
+        }
+        let tbl = [
+            Row(
+                UsbDevno {
+                    ud_vendor: 1,
+                    ud_product: 2,
+                },
+                0,
+            ),
+            Row(
+                UsbDevno {
+                    ud_vendor: 1,
+                    ud_product: USB_PRODUCT_ANY,
+                },
+                1,
+            ),
+            Row(
+                UsbDevno {
+                    ud_vendor: 3,
+                    ud_product: 4,
+                },
+                2,
+            ),
+        ];
+        assert_eq!(usb_lookup(&tbl, 1, 2).map(|r| r.1), Some(0));
+        assert_eq!(usb_lookup(&tbl, 1, 9).map(|r| r.1), Some(1));
+        assert_eq!(usb_lookup(&tbl, 3, 4).map(|r| r.1), Some(2));
+        assert!(usb_lookup(&tbl, 3, 5).is_none());
+    }
+}
+/* </TESTS> */

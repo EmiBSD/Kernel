@@ -369,3 +369,250 @@ pub fn usbd_set_address(dev: &DeviceRef, addr: i32) -> i32 {
     0
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use sysdefs::dev::usb::usb::{UDESC_CONFIG, UE_INTERRUPT};
+
+    use super::*;
+    use crate::dev::usb::usbdi::fake_hc::{CDESC, FakeHc, attach, serialize};
+
+    /// `bytes` as a configuration's atomic bytes.
+    fn atomic(bytes: &[u8]) -> Vec<AtomicU8> {
+        bytes.iter().map(|&b| AtomicU8::new(b)).collect()
+    }
+
+    /// The interface descriptor at `at` of `cd`.
+    fn idesc(cd: &[AtomicU8], at: usize) -> UsbInterfaceDescriptor {
+        cdesc_at(cd, at).expect("idesc")
+    }
+
+    #[test]
+    fn interface_and_endpoint_descriptors_are_found_in_order() {
+        let cd = atomic(&CDESC);
+        // (ifaceno, altno, offset)
+        let cases = [
+            (0, 0, Some(9)),
+            (0, 1, Some(39)),
+            (0, 2, None),
+            (1, 0, None),
+        ];
+        for (i, a, want) in cases {
+            assert_eq!(usbd_find_idesc(&cd, i, a), want, "iface {i} alt {a}");
+        }
+        // (ifaceno, altno, endpoint index, offset)
+        let cases = [
+            (0, 0, 0, Some(18)),
+            (0, 0, 1, Some(25)),
+            (0, 0, 2, Some(32)),
+            (0, 0, 3, None),
+            (0, 1, 0, Some(48)),
+            (0, 1, 1, None),
+            (1, 0, 0, None),
+        ];
+        for (i, a, e, want) in cases {
+            assert_eq!(
+                usbd_find_edesc(&cd, i, a, e),
+                want,
+                "iface {i} alt {a} ep {e}"
+            );
+        }
+        // A zero length ends the search; past wTotalLength nothing is found.
+        let mut z = CDESC.to_vec();
+        z[25] = 0;
+        let z = atomic(&z);
+        assert_eq!(usbd_find_edesc(&z, 0, 0, 1), None);
+        assert_eq!(usbd_find_idesc(&z, 0, 1), None);
+        let mut t = CDESC.to_vec();
+        t[2] = 47;
+        assert_eq!(usbd_find_idesc(&atomic(&t), 0, 1), None);
+        assert_eq!(usbd_find_idesc(&atomic(&CDESC[..47]), 0, 1), None);
+    }
+
+    /// A configuration of one interface whose descriptors after it are `tail`, with
+    /// `nendpt` endpoints announced, `extra` bytes of 0xee past `wTotalLength`.
+    fn one_iface(nendpt: u8, tail: &[u8], extra: usize) -> Vec<u8> {
+        let total = 18 + tail.len();
+        let mut v = vec![9, UDESC_CONFIG, total as u8, 0, 1, 1, 0, 0x80, 50];
+        v.extend_from_slice(&[9, UDESC_INTERFACE, 0, 0, nendpt, 0xff, 0, 0, 0]);
+        v.extend_from_slice(tail);
+        v.extend(core::iter::repeat_n(0xee, extra));
+        v
+    }
+
+    #[test]
+    fn endpoint_parsing_refuses_bad_descriptors() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        let ep = |addr: u8, ty: u8, mps: u8| [7, UDESC_ENDPOINT, addr, ty, mps, 0, 0];
+        // (case, nendpt, tail, Ok(endpoints) or the error)
+        let ss = [6, UDESC_ENDPOINT_SS_COMP, 3, 0, 0, 4];
+        let mut with_ss = ep(0x81, UE_BULK, 64).to_vec();
+        with_ss.extend_from_slice(&ss);
+        let mut skipped = vec![5, 0x24, 1, 2, 3];
+        skipped.extend_from_slice(&ep(0x81, UE_INTERRUPT, 8));
+        let mut iface_first = vec![9, UDESC_INTERFACE, 1, 0, 0, 0, 0, 0, 0];
+        iface_first.extend_from_slice(&ep(0x81, UE_BULK, 64));
+        let cases: [(&str, u8, Vec<u8>, Result<usize, UsbdStatus>); 9] = [
+            ("none", 0, vec![], Ok(0)),
+            ("one", 1, ep(0x81, UE_BULK, 64).to_vec(), Ok(1)),
+            ("companion", 1, with_ss, Ok(1)),
+            ("class descriptor skipped", 1, skipped, Ok(1)),
+            (
+                "missing",
+                2,
+                ep(0x81, UE_BULK, 64).to_vec(),
+                Err(USBD_INVAL),
+            ),
+            (
+                "zero length",
+                1,
+                vec![0, UDESC_ENDPOINT, 0x81, 2, 64, 0, 0],
+                Err(USBD_INVAL),
+            ),
+            ("next interface first", 1, iface_first, Err(USBD_INVAL)),
+            // Row 113: shorter than the structure, at the end.
+            (
+                "short",
+                1,
+                vec![4, UDESC_ENDPOINT, 0x81, UE_BULK],
+                Err(USBD_INVAL),
+            ),
+            // Longer than what is left.
+            (
+                "overrun",
+                1,
+                vec![9, UDESC_ENDPOINT, 0x81, UE_BULK, 64, 0, 0],
+                Err(USBD_INVAL),
+            ),
+        ];
+        for (name, n, tail, want) in cases {
+            let bytes = one_iface(n, &tail, 8);
+            let cd = atomic(&bytes);
+            let got = usbd_parse_idesc(&a.dev, &cd, 9, &idesc(&cd, 9))
+                .map(|e| e.as_deref().map_or(0, <[EndpointRef]>::len));
+            assert_eq!(got, want, "{name}");
+        }
+        // The companion descriptor is the endpoint's.
+        let mut tail = ep(0x81, UE_BULK, 64).to_vec();
+        tail.extend_from_slice(&ss);
+        let cd = atomic(&one_iface(1, &tail, 0));
+        let eps = usbd_parse_idesc(&a.dev, &cd, 9, &idesc(&cd, 9))
+            .expect("parse")
+            .expect("one");
+        assert_eq!(eps[0].esscd().map(|e| e.bMaxBurst), Some(3));
+        assert_eq!(eps[0].edesc().bEndpointAddress, 0x81);
+    }
+
+    #[test]
+    fn a_high_speed_device_gets_the_fixed_packet_sizes_written_back() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        a.dev.speed.set(USB_SPEED_HIGH);
+        let ep = |addr: u8, ty: u8, mps: u8| [7, UDESC_ENDPOINT, addr, ty, mps, 0, 0];
+        let mut tail = Vec::new();
+        tail.extend_from_slice(&ep(0x81, UE_BULK, 64));
+        tail.extend_from_slice(&ep(0x02, UE_CONTROL, 8));
+        tail.extend_from_slice(&ep(0x83, UE_INTERRUPT, 8));
+        let bytes = one_iface(3, &tail, 4);
+        let cd = atomic(&bytes);
+        let eps = usbd_parse_idesc(&a.dev, &cd, 9, &idesc(&cd, 9))
+            .expect("parse")
+            .expect("three");
+        let mps: Vec<u16> = eps
+            .iter()
+            .map(|e| ugetw(e.edesc().wMaxPacketSize))
+            .collect();
+        assert_eq!(mps, [USB_2_MAX_BULK_PACKET, USB_2_MAX_CTRL_PACKET, 8]);
+        // Written into the configuration's bytes, nothing past wTotalLength touched.
+        let after: Vec<u8> = cd.iter().map(|b| b.load(Ordering::Relaxed)).collect();
+        assert_eq!(ugetw([after[22], after[23]]), USB_2_MAX_BULK_PACKET);
+        assert_eq!(ugetw([after[29], after[30]]), USB_2_MAX_CTRL_PACKET);
+        assert_eq!(&after[39..], &[0xee; 4]);
+        // A short endpoint at the end of a high speed device's descriptor: refused, nothing
+        // written past the end (row 113).
+        let bytes = one_iface(1, &[5, UDESC_ENDPOINT, 0x81, UE_BULK, 64], 4);
+        let cd = atomic(&bytes);
+        assert!(usbd_parse_idesc(&a.dev, &cd, 9, &idesc(&cd, 9)).is_err());
+        let after: Vec<u8> = cd.iter().map(|b| b.load(Ordering::Relaxed)).collect();
+        assert_eq!(after, bytes);
+    }
+
+    #[test]
+    fn fill_iface_data_needs_a_configuration_and_the_setting() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        assert_eq!(usbd_fill_iface_data(&a.dev, 0, 1), USBD_NORMAL_COMPLETION);
+        assert_eq!(a.iface.nendpt(), 1);
+        assert_eq!(a.iface.altindex(), 1);
+        assert_eq!(usbd_fill_iface_data(&a.dev, 0, 5), USBD_INVAL);
+        assert_eq!(a.iface.altindex(), 1);
+        assert_eq!(usbd_fill_iface_data(&a.dev, 1, 0), USBD_INVAL);
+        a.dev.set_cfg(None);
+        assert_eq!(usbd_fill_iface_data(&a.dev, 0, 0), USBD_INVAL);
+    }
+
+    /// A small deterministic generator (xorshift64*) for the property tests.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+    }
+
+    #[test]
+    fn parsing_random_descriptors_stays_inside_them() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        a.dev.speed.set(USB_SPEED_HIGH);
+        let mut r = Rng(0x5eed_0002);
+        let types = [
+            UDESC_ENDPOINT,
+            UDESC_ENDPOINT_SS_COMP,
+            UDESC_INTERFACE,
+            0x24,
+        ];
+        for _ in 0..3000 {
+            let n = (r.next() % 5) as u8;
+            let mut tail = Vec::new();
+            for _ in 0..(r.next() % 6) {
+                let len = (r.next() % 10) as usize;
+                let mut d: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                if len > 1 {
+                    d[0] = len as u8;
+                    d[1] = types[(r.next() % 4) as usize];
+                }
+                if len > 3 {
+                    d[3] &= 3;
+                }
+                tail.extend_from_slice(&d);
+            }
+            let extra = (r.next() % 4) as usize;
+            let bytes = one_iface(n, &tail, extra);
+            let cd = atomic(&bytes);
+            let end = bytes.len() - extra;
+            if let Ok(eps) = usbd_parse_idesc(&a.dev, &cd, 9, &idesc(&cd, 9)) {
+                assert_eq!(
+                    eps.as_deref().map_or(0, <[EndpointRef]>::len),
+                    usize::from(n)
+                );
+            }
+            let after: Vec<u8> = cd.iter().map(|b| b.load(Ordering::Relaxed)).collect();
+            assert_eq!(&after[end..], &bytes[end..]);
+            for e in 0..4 {
+                if let Some(at) = usbd_find_edesc(&cd, 0, 0, e) {
+                    assert!(at < end);
+                }
+            }
+        }
+    }
+}
+/* </TESTS> */
