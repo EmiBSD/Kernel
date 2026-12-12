@@ -128,8 +128,9 @@
 //!     leaked. Here every qTD of a transfer is reserved before the chain is built;
 //!   - row 144: `ehci_abort_xfer` and `ehci_abort_isoc_xfer` sleep on `sc_softwake` after
 //!     `usb_schedsoftintr`, which with the bus polling runs the soft interrupt at once (it
-//!     clears `sc_softwake` before the sleep): the abort sleeps for ever. Here they sleep
-//!     only while `sc_softwake` is set;
+//!     clears `sc_softwake` before the sleep): the abort sleeps for ever once the system is
+//!     no longer cold (a cold `tsleep` returns at once), as for umass(4)'s `SCSI_POLL`
+//!     commands. Here they sleep only while `sc_softwake` is set;
 //!   - row 145, kept as the C: the root hub descriptor's loop increments its index twice per
 //!     eight ports, so `bDescLength` is `USB_HUB_DESCRIPTOR_SIZE` plus two per eight ports;
 //!   - row 146: `ehci_alloc_itd` compares the descriptors' slots with `FRINDEX`'s frame
@@ -194,6 +195,7 @@ use hal::ds::pin::project;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::mem::pod;
 use hal::mem::pool::{AnyArc, PoolArc, TypedPool};
+use hal::random::arc4random;
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::sleep::{INFSLP, cold, sleep_finish, sleep_setup, tsleep_nsec, wakeup};
 use sysdefs::base::errno::Errno;
@@ -3286,7 +3288,7 @@ fn ehci_device_setintr(st: &mut EhciState, id: QhId, ival: i32) {
 
     // Pick an interrupt slot at the right level.
     // XXX could do better than picking at random
-    let islot = ehci_iqhidx(lev, hal::random::arc4random());
+    let islot = ehci_iqhidx(lev, arc4random());
 
     st.qh_mut(id).islot = islot as i32;
     let Some(&head) = st.islots.get(islot) else {

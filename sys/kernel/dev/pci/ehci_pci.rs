@@ -100,8 +100,12 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use hal::cpu::intr::IPL_NONE;
 #[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::{IPL_MPSAFE, InIrq};
+#[cfg(target_arch = "aarch64")]
+use hal::dev::mmio::DevCache;
+use hal::dev::mmio::Mmio;
 use hal::mem::malloc::{M_WAITOK, MBox};
 #[cfg(target_arch = "aarch64")]
 use hal::mem::pool::AnyArc;
@@ -142,7 +146,7 @@ use crate::dev::usb::ehcireg::{
     PCI_CBMEM, PCI_INTERFACE_EHCI, PCI_USBREV, PCI_USBREV_1_0, PCI_USBREV_1_1, PCI_USBREV_2_0,
     PCI_USBREV_MASK, PCI_USBREV_PRE_1_0, ehci_eecp_id, ehci_eecp_next, ehci_hcc_eecp,
 };
-use crate::dev::usb::ehcivar::{EHCIF_DROPPED_INTR_WORKAROUND, Ehci};
+use crate::dev::usb::ehcivar::{EHCIF_DROPPED_INTR_WORKAROUND, Ehci, EhciRegs};
 use crate::dev::usb::usb::usbctlprint;
 #[cfg(target_arch = "aarch64")]
 use crate::dev::usb::usbdi::IPL_USB;
@@ -183,7 +187,7 @@ impl EhciPci {
         Self {
             core: OnceStatic::new(),
             id: OnceStatic::new(),
-            ih: Mutexed::new(hal::cpu::intr::IPL_NONE, None),
+            ih: Mutexed::new(IPL_NONE, None),
             live: AtomicBool::new(false),
         }
     }
@@ -401,35 +405,19 @@ pub fn ehci_pci_attach(dev: &DevRef, psc: &EhciPci, pa: &PciArgs) {
 /// `pci_mapreg_map(pa, PCI_CBMEM, PCI_MAPREG_TYPE_MEM, 0, ..)`: the registers and their
 /// size.
 #[cfg(target_arch = "aarch64")]
-fn ehci_pci_map(
-    pa: &PciArgs,
-) -> Result<
-    (
-        hal::dev::mmio::Mmio<crate::dev::usb::ehcivar::EhciRegs>,
-        u64,
-    ),
-    Errno,
-> {
+fn ehci_pci_map(pa: &PciArgs) -> Result<(Mmio<EhciRegs>, u64), Errno> {
     crate::dev::pci::pci_map::pci_mapreg_map(
         pa,
         PCI_CBMEM,
         crate::dev::pci::pcireg::PCI_MAPREG_TYPE_MEM,
-        hal::dev::mmio::DevCache::Device,
+        DevCache::Device,
         0,
     )
 }
 
 /// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
 #[cfg(not(target_arch = "aarch64"))]
-fn ehci_pci_map(
-    _pa: &PciArgs,
-) -> Result<
-    (
-        hal::dev::mmio::Mmio<crate::dev::usb::ehcivar::EhciRegs>,
-        u64,
-    ),
-    Errno,
-> {
+fn ehci_pci_map(_pa: &PciArgs) -> Result<(Mmio<EhciRegs>, u64), Errno> {
     Err(Errno::ENXIO)
 }
 
