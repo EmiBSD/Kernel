@@ -4930,6 +4930,23 @@ lz = ["sys/dev/usb/ehcivar.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/usb/ehcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ehcireg.rs"]
+status = "redesigned"
+notes = "N7.10a.e: <dev/usb/ehcireg.h> in the kernel: offsets usize (LZ's BusSize), the five DMA descriptors AbiPod (sysdefs::abi_pod!) copied through DmaFrags, the member offsets ehci.rs syncs beside them; 0 unsafe (LZ 2)"
+[[module.fn]]
+lz = "sys/dev/usb/ehcireg.rs::ehci_get"
+native = []
+kind = "dropped"
+reason = "letoh32 of a Cell in DMA memory: the descriptors are AbiPod words copied by value through hal's DmaFrag::read (one volatile load per word), no reference into DMA memory"
+[[module.fn]]
+lz = "sys/dev/usb/ehcireg.rs::ehci_set"
+native = []
+kind = "dropped"
+reason = "htole32 into a Cell in DMA memory: DmaFrag::write stores the AbiPod word (one volatile store), no reference into DMA memory"
+
+[[module]]
 rust = "sys/bsd/dev/usb/if_cdce.rs"
 lz = ["sys/dev/usb/if_cdce.rs"]
 status = "adapted"
