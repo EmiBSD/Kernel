@@ -100,6 +100,7 @@
 use alloc::vec::Vec;
 use core::mem::offset_of;
 
+use hal::sync::rwlock::RawRwlock;
 use sysdefs::dev::usb::usb::{
     UE_BULK, UE_CONTROL, UE_INTERRUPT, UE_ISOCHRONOUS, UsbDeviceRequest, ue_get_xfertype,
 };
@@ -114,6 +115,10 @@ use crate::dev::usb::usbpcap::{
     UsbpcapCtlHdr, UsbpcapIsoHdr, UsbpcapIsoHdrFull, UsbpcapIsoPkt, UsbpcapPktHdr,
 };
 use crate::net::bpf::bpf_tap_hdr;
+
+/// `usbpalock`: serialises the probe and attach of USB devices (`usbd_probe_and_attach`)
+/// with the drivers that look their siblings up while attaching.
+pub static USBPALOCK: RawRwlock = RawRwlock::new("usbpalock");
 
 /// `usb_tap`'s header: `hlen`.
 const TAP_HLEN: usize = offset_of!(UsbpcapPktHdr, uph_hlen);

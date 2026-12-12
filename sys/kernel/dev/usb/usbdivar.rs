@@ -373,6 +373,12 @@ pub struct UsbdBus {
     pub bpf: BpfTap,
     /// The unit of the usb(4) attached to the bus (`usb_tap`'s `uph_bus`).
     pub usbctl_unit: AtomicCell<i32>,
+    /// `usbctl`: the usb(4) attached to the bus (`usb_attach`), cleared by `usb_detach`,
+    /// which breaks the cycle through its softc.
+    pub usbctl: ReadMostly<Option<DevRef>>,
+    /// `bdev.dv_xname`: the host controller's name, for the core's messages (`usb_attach`
+    /// copies it from its parent, the controller).
+    pub bdev_name: AtomicBytes<16>,
     /// `root_hub`, `devices`, `flags`.
     pub st: Mutexed<BusState>,
     /// `use_polling`.
@@ -408,6 +414,8 @@ impl UsbdBus {
                 usbrev,
                 bpf: BpfTap::new(),
                 usbctl_unit: AtomicCell::new(),
+                usbctl: ReadMostly::new(None),
+                bdev_name: AtomicBytes::new(),
                 st: Mutexed::new(
                     IPL_SOFTUSB,
                     BusState {
@@ -468,7 +476,7 @@ pub struct DeviceStrings {
 }
 
 /// `USBD_NOLANG`.
-pub const USBD_NOLANG: i16 = -1;
+pub const USBD_NOLANG: i32 = -1;
 
 /// `struct usbd_device`: a device on a bus.
 pub struct UsbdDevice {
@@ -492,8 +500,9 @@ pub struct UsbdDevice {
     pub self_powered: AtomicCell<u8>,
     /// `power`: mA the device uses.
     pub power: AtomicCell<u16>,
-    /// `langid`: language for strings (`USBD_NOLANG`).
-    pub langid: AtomicCell<i16>,
+    /// `langid`: language for strings (`USBD_NOLANG`); an `int`, as in C, so no language
+    /// id a device reports is taken for `USBD_NOLANG`.
+    pub langid: AtomicCell<i32>,
     /// `powersrc`: upstream hub port, or none.
     pub powersrc: ReadMostly<Option<PortRef>>,
     /// `myhub`: upstream hub.

@@ -155,6 +155,7 @@ use sysdefs::dev::usb::usb::{
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
+use crate::dev::device::Bus;
 use crate::dev::usb::usb::usb_tap;
 use crate::dev::usb::usb_mem::{usb_allocmem, usb_freemem};
 use crate::dev::usb::usb_quirks::UsbdQuirks;
@@ -411,8 +412,10 @@ impl AsRef<UsbDevno> for UsbDevno {
 pub const USB_PRODUCT_ANY: u16 = 0xffff;
 
 /// `struct usb_attach_arg`: what a USB device or interface driver's match and attach get as
-/// `aux`, from `usbd_probe_and_attach`, for the `config_found` that hands it over.
-pub struct UsbAttachArg<'a> {
+/// `aux`, from `usbd_probe_and_attach`, for the `config_found` that hands it over. It owns
+/// what it names (`Aux::Typed` hands a `'static` type), so `ifaces` is the configuration
+/// whose interfaces they are, counted, where the C points at an array of its own.
+pub struct UsbAttachArg {
     /// `port`.
     pub port: i32,
     /// `configno`.
@@ -431,11 +434,29 @@ pub struct UsbAttachArg<'a> {
     pub iface: Option<IfaceRef>,
     /// `usegeneric`.
     pub usegeneric: i32,
-    /// `ifaces[0..nifaces]`: all interfaces, empty when matching the whole device.
-    pub ifaces: &'a [IfaceRef],
+    /// `ifaces[0..nifaces]`: the configuration whose interfaces they are, `None` when
+    /// matching the whole device ([`UsbAttachArg::ifaces`] reads them).
+    pub ifaces: Option<ConfigRef>,
     /// `cookie`: correlates the drivers attached from one device (audio and wskbd); the C's
     /// `++cookie` of a static pointer, a counter never dereferenced.
     pub cookie: usize,
+}
+
+impl UsbAttachArg {
+    /// `ifaces[0..nifaces]`: all interfaces, empty when matching the whole device.
+    pub fn ifaces(&self) -> &[IfaceRef] {
+        self.ifaces.as_ref().map_or(&[], |c| c.ifaces())
+    }
+}
+
+/// config(8)'s `usb` interface attribute (`attach uhub at usb`, and every driver `at uhub`):
+/// the devices and interfaces a hub found, offered by usb(4) for the root hub and by
+/// uhub(4) for its ports ([`UsbAttachArg`]).
+pub struct Usb;
+
+impl Bus for Usb {
+    type Args = UsbAttachArg;
+    const MISS: &'static str = "usb_attach_arg expected";
 }
 
 /* Match codes. */
@@ -1565,6 +1586,12 @@ pub(crate) mod fake_hc {
     /// Holds it until `do_poll` (a polled controller).
     pub const POLL: u8 = 3;
 
+    /// A model of the devices behind the controller: the answer to a control request sent to
+    /// the device of an address (usb_subr's `fake_dev`), the data a read returns or the
+    /// status of a failure.
+    pub type Answer =
+        Box<dyn Fn(u8, &UsbDeviceRequest) -> Result<Vec<u8>, UsbdStatus> + Send + Sync>;
+
     /// What happened, in order (the transfer named by its address).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event {
@@ -1631,6 +1658,8 @@ pub(crate) mod fake_hc {
         inflight: Mutex<Vec<XferRef>>,
         /// The requests of the control transfers started, oldest first.
         requests: Mutex<Vec<UsbDeviceRequest>>,
+        /// The device model that answers control requests at once, whatever the mode.
+        answer: Mutex<Option<Answer>>,
     }
 
     impl FakeHc {
@@ -1644,7 +1673,48 @@ pub(crate) mod fake_hc {
                 frees: AtomicUsize::new(0),
                 inflight: Mutex::new(Vec::new()),
                 requests: Mutex::new(Vec::new()),
+                answer: Mutex::new(None),
             }))
+        }
+
+        /// Control requests answered by `a` from now on.
+        pub fn set_answer(&self, a: Answer) {
+            *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(a);
+        }
+
+        /// `x`, a control transfer, answered by the model when there is one: its read data
+        /// (cut to its length) or its failure, and `true`; `false` without a model.
+        fn answered(&self, x: &XferRef) -> bool {
+            let r = {
+                let a = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(f) = a.as_ref() else {
+                    return false;
+                };
+                f(x.device().address.get(), &x.request())
+            };
+            match r {
+                Ok(data) => {
+                    let n = if usbd_xfer_isread(x) {
+                        let n = data.len().min(x.length.get() as usize);
+                        let mut og = x.owned.lock();
+                        if let Some(b) = og.dmabuf.as_mut() {
+                            b.copy_in(0, &data[..n.min(b.len())]);
+                        }
+                        n as u32
+                    } else {
+                        x.length.get()
+                    };
+                    x.actlen.set(n);
+                    x.status.set(USBD_NORMAL_COMPLETION);
+                }
+                Err(st) => {
+                    x.actlen.set(0);
+                    x.status.set(st);
+                }
+            }
+            let _s = splusb();
+            usb_transfer_complete(x);
+            true
         }
 
         /// The transfers in flight.
@@ -1762,6 +1832,9 @@ pub(crate) mod fake_hc {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(x.request());
+                if self.0.answered(x) {
+                    return USBD_IN_PROGRESS;
+                }
             }
             if self.0.mode.load(Ordering::Relaxed) == COMPLETE {
                 let n = self.0.actlen(x);
