@@ -3245,11 +3245,20 @@ fn ehci_device_done(sc: &Ehci, pm: &EhciPipe, pid: PipeId, p: &PipeRef, xfer: &X
         st.intr_remove(ex);
         let sqh = st.pipes.get(pid.0).and_then(|p| p.sqh);
         ehci_halt_qtds(&mut st, sqh, td);
-        // Nothing else reaches the record once it is off the list: the lock may go while the
-        // doorbell is polled.
+        // The lock goes while the doorbell is polled. The record is off the list but still
+        // on its pipe's, where `ehci_abort_xfer` finds it (`ex_of`): once the lock is back,
+        // it is used only if it is still this transfer's, as the abort checks after its own
+        // wait.
         drop(st);
         held = !ehci_sync_hc_polled(sc);
         st = sc.st.lock();
+        if !st
+            .exs
+            .get(ex.0)
+            .is_some_and(|r| XferRef::ptr_eq(&r.xfer, xfer))
+        {
+            return;
+        }
     }
     if held {
         // The controller may still write the overlay back through these qTDs: they are
@@ -4686,6 +4695,44 @@ mod tests {
             }
             false
         })
+    }
+
+    #[test]
+    fn done_leaves_a_record_taken_while_the_doorbell_rang() {
+        // While `done` polls the doorbell with the lock let go, another path (an abort finds
+        // the record through its pipe's list) takes the record: `done` then leaves it alone.
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        let a = xfer(&fx, &p, 0);
+        assert_eq!(ehci_device_data_start(fx.sc, pid, &p, &a), USBD_IN_PROGRESS);
+        let free = fx.sc.st.lock().nfreeqtds;
+        let sc = fx.sc;
+        let hc = std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_secs(10) {
+                let c = sc.eoread4(EHCI_USBCMD);
+                if c & EHCI_CMD_IAAD != 0 {
+                    let gone = {
+                        let mut st = sc.st.lock();
+                        let ex = st.pipes.get(pid.0).unwrap().xfers[0];
+                        ehci_ex_remove(&mut st, ex)
+                    };
+                    assert!(gone.is_some());
+                    drop(gone);
+                    sc.eowrite4(EHCI_USBCMD, c & !EHCI_CMD_IAAD);
+                    return true;
+                }
+                core::hint::spin_loop();
+            }
+            false
+        });
+        pm.done(&p, &a);
+        assert!(hc.join().unwrap());
+        let st = fx.sc.st.lock();
+        assert!(st.ex_of(pid, &a).is_none());
+        // The chain was not `done`'s to free any more.
+        assert_eq!(st.nfreeqtds, free);
     }
 
     #[test]
