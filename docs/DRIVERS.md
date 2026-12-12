@@ -244,9 +244,16 @@ second mapping or a copy of `bsd`'s code.
 names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that name).
 `--check` fails on:
 
-1. an `impl Driver` with no `static X: Typed<D>` or with no row of its name in any table; a
-   native row whose attachment is not a `Typed<D>` of a driver of the row's name (nor one of
-   the hand-written `DriverOps` left from before N7.6), or that cannot be found;
+1. an `impl Driver` with no `static X: Typed<D>` under `sys/kernel/dev/` or with no row of
+   its name in any table; a native row (`.native(&X)`, `.native_sized(&X, &CA)`) whose
+   attachment is not a `Typed<D>` of a driver of the row's name (nor one of the hand-written
+   `DriverOps` left from before N7.6), or that cannot be found. One form is scaffolding: a
+   driver generic over the glue (`impl<G: ProcGlue> Driver for D<G>`, because `disk_attach`,
+   `readdisklabel`, `physio` or `vdevgone` take the glue) is instantiated where its one glue
+   is, so its `static X: Typed<D<BsdProcGlue>>` is `bsd`'s (sd(4), cd(4): `sys/bsd/scsi/`);
+   the kernel cannot name `bsd` (section 6). The checker accepts such a static under
+   `sys/bsd/` only for a generic `impl Driver` (`docs/SCAFFOLDING.md`, paid with the glue
+   parameter at N8/N9);
 2. more hand-written `impl DriverOps` than the ratchet allows (18 at N7.6, falling to 0 at
    N7.14): a new driver is a `Driver`;
 3. a driver file outside the directory of its source's name (section 2);
