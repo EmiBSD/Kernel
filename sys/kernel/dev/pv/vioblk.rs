@@ -739,11 +739,26 @@ pub fn vioblk_match(va: &VirtioArgs) -> i32 {
     i32::from(va.devid == PCI_PRODUCT_VIRTIO_BLOCK)
 }
 
-/// `vioblk_attach`: claim the device, negotiate, the limits the device announces checked,
-/// the capacity read, the queue and the request slots made, `virtio_attach_finish`, then
-/// the `scsibus` attached with the adapter and its io pool. Each failure marks the child
-/// failed after the C's message.
+/// `vioblk_attach`: the device made ready ([`vioblk_attach_virtio`]), then the `scsibus`
+/// attached with the adapter and its io pool.
 pub fn vioblk_attach(parent: &DevRef, dev: &DevRef, sc: &Vioblk, va: &VirtioArgs) {
+    let Some((core, nreqs)) = vioblk_attach_virtio(parent, dev, sc, va) else {
+        return;
+    };
+    let saa = vioblk_saa(&core, nreqs, core.feat.has(VIRTIO_BLK_F_RO));
+    let _ = config_found(dev, &Aux::Typed(&saa), Some(&scsiprint));
+}
+
+/// `vioblk_attach` up to its `config_found`: claim the device, negotiate, the limits the
+/// device announces checked, the capacity read, the queue and the request slots made,
+/// `virtio_attach_finish`; the core and its slot count. Each failure marks the child failed
+/// after the C's message.
+fn vioblk_attach_virtio(
+    parent: &DevRef,
+    dev: &DevRef,
+    sc: &Vioblk,
+    va: &VirtioArgs,
+) -> Option<(MArc<VioblkCore>, usize)> {
     let t = (va.transport)(parent);
     if !t.claim(dev, IPL_BIO) {
         kpanic(format_args!("already attached to something else"));
@@ -752,7 +767,7 @@ pub fn vioblk_attach(parent: &DevRef, dev: &DevRef, sc: &Vioblk, va: &VirtioArgs
     // err: the child marked failed; what was made goes with its drop.
     let Ok(f) = t.negotiate_features(VIOBLK_DRIVER_FEATURES, Some(vioblk_feature_names())) else {
         t.child_failed();
-        return;
+        return None;
     };
 
     if f.has(VIRTIO_BLK_F_SIZE_MAX) {
@@ -760,7 +775,7 @@ pub fn vioblk_attach(parent: &DevRef, dev: &DevRef, sc: &Vioblk, va: &VirtioArgs
         if (size_max as usize) < PAGE_SIZE {
             printf(format_args!("\nMax segment size {size_max} too low\n"));
             t.child_failed();
-            return;
+            return None;
         }
     }
 
@@ -772,7 +787,7 @@ pub fn vioblk_attach(parent: &DevRef, dev: &DevRef, sc: &Vioblk, va: &VirtioArgs
                 seg_max as i32
             ));
             t.child_failed();
-            return;
+            return None;
         }
     }
 
@@ -781,7 +796,7 @@ pub fn vioblk_attach(parent: &DevRef, dev: &DevRef, sc: &Vioblk, va: &VirtioArgs
     let Ok(mut vq) = Virtqueue::alloc(&*t, &f, 0, ALLOC_SEGS, "I/O request") else {
         printf(format_args!("\nCan't alloc virtqueue\n"));
         t.child_failed();
-        return;
+        return None;
     };
     let qsize = vq.num();
 
@@ -793,7 +808,7 @@ pub fn vioblk_attach(parent: &DevRef, dev: &DevRef, sc: &Vioblk, va: &VirtioArgs
     let Some((wire, slots)) = vioblk_alloc_reqs(&*t, &mut vq) else {
         printf(format_args!("\nCan't alloc reqs\n"));
         t.child_failed();
-        return;
+        return None;
     };
     let nreqs = slots.len();
     if VIRTIO_DEBUG >= 1 {
@@ -831,11 +846,10 @@ pub fn vioblk_attach(parent: &DevRef, dev: &DevRef, sc: &Vioblk, va: &VirtioArgs
 
     if virtio_attach_finish(&*core.t, va, ChildRef::of(&core, dev), &[queue]).is_err() {
         core.t.child_failed();
-        return;
+        return None;
     }
 
-    let saa = vioblk_saa(&core, nreqs, f.has(VIRTIO_BLK_F_RO));
-    let _ = config_found(dev, &Aux::Typed(&saa), Some(&scsiprint));
+    Some((core, nreqs))
 }
 
 /// The attach's `struct scsibus_attach_args` (vioblk.c:242-254): the adapter and its io
@@ -1249,6 +1263,87 @@ impl Driver for VioblkDriver {
         };
         vioblk_attach(parent, dev, sc, va);
     }
+}
+
+/// Host benches: `vioblk0` made ready by hand under `parent` (row `row`) over this thread's
+/// `FakeTransport`, as autoconf would, under the kernel lock, without its `scsibus` (no
+/// machine's `cfdata[]` to search); its core.
+#[cfg(any(test, feature = "doubles"))]
+pub fn vioblk_test_attach(
+    parent: &DevRef,
+    row: &'static dyn crate::dev::device::ConfigRow,
+) -> Option<MArc<VioblkCore>> {
+    use crate::dev::device::DriverOps;
+
+    let xname = *b"vioblk0\0\0\0\0\0\0\0\0\0";
+    let id = Ident {
+        class: DV_DULL,
+        unit: 0,
+        xname: &xname,
+        row,
+        parent: Some(parent),
+    };
+    let dev = crate::dev::device::Device::new(&id, 0, VIOBLK.make_softc(&id));
+    let va = VirtioArgs {
+        devid: PCI_PRODUCT_VIRTIO_BLOCK,
+        nintr: 1,
+        transport: crate::dev::pv::virtio::fake_transport,
+        legacy: 0,
+    };
+    let sc = dev.softc().downcast_ref::<Vioblk>()?;
+    hal::sync::klock::kernel_lock();
+    let core = vioblk_attach_virtio(parent, &dev, sc, &va);
+    hal::sync::klock::kernel_unlock();
+    core.map(|(core, _)| core)
+}
+
+/// Host benches: the link (target 0, lun 0) the kernel's scsibus would make on `core`'s
+/// adapter and io pool, with the attach's values.
+#[cfg(any(test, feature = "doubles"))]
+pub fn vioblk_test_link(core: &MArc<VioblkCore>) -> Option<crate::dev::scsi::scsiconf::LinkRef> {
+    use crate::dev::scsi::scsiconf::{BusShared, LinkRef, ScsiLink};
+
+    crate::dev::scsi::scsi_base::scsi_init();
+    let openings = core.st.lock().slots.len() as u16;
+    let bus = BusShared {
+        adapter: Box::new(VioblkAdapter(core.clone())),
+        pool: None,
+        adapter_xname: core.xname,
+        quirks: 0,
+        flags: 0,
+        openings,
+        buswidth: 1,
+        adapter_target: SDEV_NO_ADAPTER_TARGET,
+        luns: 1,
+        bus_unit: 0,
+    };
+    let bus = MArc::new(M_DEVBUF, M_WAITOK, bus)?;
+    let link = LinkRef::new(ScsiLink::new(bus, 0, 0), M_WAITOK)?;
+    let pool = scsi_iopool_init(Some(Box::new(VioblkIo(core.clone()))), M_WAITOK)?;
+    link.set_pool(pool).then_some(link)
+}
+
+/// Host tests and benches: the device answers the oldest request it has not used yet with
+/// `status`, `len` bytes written; `false` when none is pending.
+#[cfg(any(test, feature = "doubles"))]
+pub fn vioblk_device_use(core: &VioblkCore, status: u8, len: u32) -> bool {
+    let mut g = core.st.lock();
+    let st = &mut *g;
+    let mask = st.vq.num() - 1;
+    let qe = {
+        let d = st.vq.device();
+        let next = d.used_idx();
+        if next == d.avail_idx() {
+            return false;
+        }
+        d.avail_ring(next & mask)
+    };
+    let Some(i) = st.vq.vr_index(qe).map(usize::from) else {
+        return false;
+    };
+    st.wire.write::<u8>(i * WIRE_STRIDE + WIRE_STATUS, status);
+    st.vq.device().use_slot(u32::from(qe), len);
+    true
 }
 
 const _: () = assert!(WIRE_STATUS + size_of::<u8>() <= WIRE_STRIDE);

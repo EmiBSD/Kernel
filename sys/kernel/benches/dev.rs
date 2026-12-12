@@ -54,6 +54,17 @@
 //! - `mbufmap.cycle`: an `MbufMap` loaded with a cluster for the device, synced and unloaded
 //!   (`kernel::dev::bus_dma`).
 //!
+//! vioblk(4)'s row (N7.4c, U130), over a vioblk made ready on a fake transport of a 256-slot
+//! queue with indirect descriptors (QEMU's virtio-blk offers them), a `FakeDmaTag` and the
+//! kernel's SCSI midlayer (a link as the kernel's scsibus makes it). No "before" row exists:
+//! LZ's vioblk has no host harness; the before and after is the close's QEMU `just bench`
+//! (`fileread`), and this row the baseline for the block path:
+//! - `vioblk.rw`: a READ(10) of 64 KB end to end: `scsi_xs_get` (the slot from the io
+//!   pool), `scsi_xs_exec` (`vioblk_scsi_cmd`: the decode, the load, the trim, the header,
+//!   the syncs, the descriptors, the commit and its notify, the inline check of
+//!   `sc_queued`), the device's answer, the queue's interrupt (`vioblk_vq_done`: the syncs,
+//!   the unload, `scsi_done`), the transfer's `done`, `scsi_xs_put` (the slot back).
+//!
 //! wscons's rows (N7.9b2, U73; console output is not on decision 43's list), whose "before"
 //! was the same loop over `bsd`'s copy, run by `bsd`'s `#[ignore]`d twins (`legacy_wscons_*`:
 //! `bsd`'s emulator and queue were reached only through `unsafe` entry points, which a
@@ -91,7 +102,7 @@ use std::vec::Vec;
 use hal::cpu::intr::IPL_NET;
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
 use hal::dev::fb::FrameBuf;
-use hal::mem::malloc::{M_NOWAIT, MArc};
+use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::sync::mutex::Mutexed;
 use kernel::dev::bus_dma::{Dir, FakeDmaTag, MapReq, MbufMap};
 use kernel::dev::device::{ConfigRow, DriverOps};
@@ -99,6 +110,7 @@ use kernel::dev::pv::if_vio::{
     VIO, VIRTIO_NET_F_CSUM, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, vio_device_use, vio_init,
     vio_test_attach,
 };
+use kernel::dev::pv::vioblk::{VIOBLK, vioblk_device_use, vioblk_test_attach, vioblk_test_link};
 use kernel::dev::pv::virtio::{
     ChildRef, FakeDma, FakeTransport, Features, VirtioChild, VirtioTransport, Virtqueue, test_node,
 };
@@ -106,6 +118,9 @@ use kernel::dev::pv::virtioreg::{VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT
 use kernel::dev::rasops::rasops::{
     RI_VCONS, RasopsCfg, RasopsInfo, rasops_alloc_screen, rasops_init,
 };
+use kernel::dev::scsi::scsi_base::{scsi_xs_exec, scsi_xs_get, scsi_xs_put};
+use kernel::dev::scsi::scsi_disk::{READ_10, ScsiRw10};
+use kernel::dev::scsi::scsiconf::{Done, SCSI_DATA_IN, SCSI_NOSLEEP, XsBox, XsData};
 use kernel::dev::wscons::wsemul::{WSATTR_WSCOLORS, WsEmulOps, WsEmulator, WsscreenDescr};
 use kernel::dev::wscons::wsemul_vt100::WSEMUL_VT100_OPS;
 use kernel::dev::wscons::wsevent::Wseventvar;
@@ -232,6 +247,107 @@ impl ConfigRow for VioRow {
 }
 
 static VIO_ROW: VioRow = VioRow;
+
+/// The vioblk row's `vioblk* at virtio?` row.
+struct VioblkRow;
+
+impl ConfigRow for VioblkRow {
+    fn driver(&'static self) -> &'static dyn DriverOps {
+        &VIOBLK
+    }
+    fn parents(&self) -> &'static [i16] {
+        &[]
+    }
+    fn starunit1(&self) -> i16 {
+        0
+    }
+    fn unit(&self) -> i16 {
+        0
+    }
+    fn set_unit(&self, _unit: i16) {}
+    fn fstate(&self) -> i16 {
+        0
+    }
+    fn set_fstate(&self, _fstate: i16) {}
+}
+
+static VIOBLK_ROW: VioblkRow = VioblkRow;
+
+/// The name of vioblk's row.
+const VIOBLK_RW: &str = "vioblk.rw";
+
+/// The bytes of the row's READ(10).
+const VIOBLK_RW_LEN: usize = 64 * 1024;
+
+std::thread_local! {
+    /// The row's transfer, back from `scsi_done`.
+    static VIOBLK_BACK: RefCell<Option<XsBox>> = const { RefCell::new(None) };
+}
+
+/// The row's transfers' `done`: kept for the loop to put back.
+fn vioblk_back(xs: XsBox) {
+    VIOBLK_BACK.with(|b| *b.borrow_mut() = Some(xs));
+}
+
+/// vioblk(4)'s row (the module's documentation), as `report` prints it.
+fn vioblk_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    if !wanted(VIOBLK_RW) {
+        return;
+    }
+    let _g = testutil::pages_install(64 << 20);
+    testutil::kernel_maps_install();
+
+    let t = FakeTransport::make(256, VIRTIO_F_RING_INDIRECT_DESC);
+    let parent = test_node(&BENCH_ROW, "virtio29");
+    let core = vioblk_test_attach(&parent, &VIOBLK_ROW).expect("vioblk0 ready");
+    let link = vioblk_test_link(&core).expect("a link");
+    let (child, _) = t
+        .child
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .expect("attach_finish");
+    let data = RefCell::new(Some(
+        MArray::new(M_DEVBUF, M_NOWAIT, VIOBLK_RW_LEN, |_| 0u8).expect("the data"),
+    ));
+    let mut cdb = ScsiRw10 {
+        opcode: READ_10,
+        ..ScsiRw10::default()
+    };
+    cdb.length = ((VIOBLK_RW_LEN / 512) as u16).to_be_bytes();
+
+    hal::sync::klock::kernel_lock();
+    report(
+        VIOBLK_RW,
+        measure(
+            || {
+                let Some(mut xs) = scsi_xs_get(&link, SCSI_NOSLEEP) else {
+                    return;
+                };
+                xs.set_cmd(&cdb);
+                xs.cmdlen = size_of::<ScsiRw10>();
+                xs.flags |= SCSI_DATA_IN;
+                if let Some(d) = data.borrow_mut().take() {
+                    xs.data = XsData::Owned(d);
+                }
+                xs.datalen = VIOBLK_RW_LEN;
+                xs.done = Done::Call(vioblk_back);
+                scsi_xs_exec(xs);
+                let _ = vioblk_device_use(&core, 0, VIOBLK_RW_LEN as u32 + 1);
+                black_box(child.check_vq(0));
+                if let Some(mut xs) = VIOBLK_BACK.with(|b| b.borrow_mut().take()) {
+                    if let XsData::Owned(d) = std::mem::replace(&mut xs.data, XsData::None) {
+                        *data.borrow_mut() = Some(d);
+                    }
+                    scsi_xs_put(xs);
+                }
+            },
+            7,
+            Duration::from_millis(300),
+        ),
+    );
+    hal::sync::klock::kernel_unlock();
+}
 
 /// The vio rows' `nmbclust`.
 static BENCH_NMBCLUST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(256 * 1024);
@@ -630,6 +746,9 @@ fn main() {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     }
     vio_rows(&wanted, &|name, (min, med, max)| {
+        println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
+    });
+    vioblk_rows(&wanted, &|name, (min, med, max)| {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     rasops_rows(&wanted, &|name, (min, med, max)| {

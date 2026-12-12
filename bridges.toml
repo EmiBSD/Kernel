@@ -878,9 +878,10 @@ paid_by = "N7"
 # bsd: a SCSI host adapter (struct scsi_adapter: scsi_cmd, dev_minphys, dev_probe, dev_free,
 # ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
 # flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
-# legacy front's struct scsi_adapter, for the eight arm64 HBA fronts that are still bsd's
-# (ahci through atascsi, mpi, nvme, sdmmc, umass, vioblk, vioscsi, softraid). The trait stays
-# as API; the row goes with the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c).
+# legacy front's struct scsi_adapter, for the six arm64 HBA fronts that are still bsd's
+# (ahci through atascsi, mpi, nvme, sdmmc, umass, softraid; vioblk and vioscsi implement it in
+# the kernel since N7.4c). The trait stays as API; the row goes with the last legacy HBA
+# (N7.7a-d,f, N7.10c).
 # kernel::dev::scsi::scsiconf::ScsiAdapter
 [[bridge]]
 trait = "ScsiAdapter"
@@ -890,8 +891,9 @@ paid_by = "N7"
 # bsd: a SCSI I/O pool's source (struct scsi_iopool's io_get and io_put), received by the
 # kernel's iopool as a value (N7.4a1). Since the flip (N7.4f) bsd's SCSI edge
 # (scsi/scsi_native.rs, LegacyIo) implements it over a legacy front's scsi_iopool_init
-# callbacks, handing the kernel a shadow transfer's address as the io word. The trait stays
-# as API; the row goes with the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c).
+# callbacks, handing the kernel a shadow transfer's address as the io word (the six fronts
+# left; vioblk's and vioscsi's io pools are the kernel's since N7.4c). The trait stays as
+# API; the row goes with the last legacy HBA (N7.7a-d,f, N7.10c).
 # kernel::dev::scsi::scsiconf::IoSource
 [[bridge]]
 trait = "IoSource"
