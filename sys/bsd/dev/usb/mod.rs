@@ -27,8 +27,9 @@
 //! definitions' byte views and `/dev/usb*`'s device switch entries; `ukbdmap` holds the
 //! keyboard layouts of `ukbd`.
 //!
-//! ehci(4), ohci(4) and uhci(4) are compiled out (`cfg(any())`) between the flip and their
-//! own slices (N7.10a.e/o/u): they were written against the legacy core, which is gone.
+//! ehci(4) and ohci(4) are compiled out (`cfg(any())`) between the flip and their own
+//! slices (N7.10a.e/o): they were written against the legacy core, which is gone. uhci(4)
+//! is the kernel's since N7.10a.u (`kernel::dev::usb::uhci`).
 
 #[cfg(any())] // ehci(4): N7.10a.e, over the kernel's core
 pub mod ehci;
@@ -52,12 +53,6 @@ pub mod uftdi;
 #[forbid(unsafe_code)]
 pub mod uftdireg;
 pub mod ugen;
-#[cfg(any())] // uhci(4): N7.10a.u, over the kernel's core
-pub mod uhci;
-#[cfg(any())]
-pub mod uhcireg;
-#[cfg(any())]
-pub mod uhcivar;
 pub mod uhid;
 #[forbid(unsafe_code)]
 pub mod uhid_rdesc;

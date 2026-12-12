@@ -159,6 +159,7 @@ use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
+use kernel::dev::pci::uhci_pci::UHCI;
 use kernel::dev::pci::xhci_pci::XHCI;
 use kernel::dev::pv::if_vio::VIO;
 use kernel::dev::pv::viogpu::ViogpuDriver;
@@ -301,7 +302,8 @@ pub static UHUB_CD: Cfdriver = Cfdriver::new(b"uhub", DV_DULL, 0);
 /// kernel's core): the rows stay, with no driver behind them (`CFATTACH_NATIVE`, which
 /// matches nothing), so `cfdata[]`'s indexes and the `usb` row's parents are unchanged.
 pub static EHCI_CD: Cfdriver = Cfdriver::new(b"ehci", DV_DULL, CD_SKIPHIBERNATE);
-/// `uhci_cd` (above).
+/// `uhci_cd` (above); since N7.10a.u the driver is the kernel's
+/// (`kernel::dev::pci::uhci_pci::UHCI`, the row's `Cfdata::native`).
 pub static UHCI_CD: Cfdriver = Cfdriver::new(b"uhci", DV_DULL, CD_SKIPHIBERNATE);
 /// `ohci_cd` (above).
 pub static OHCI_CD: Cfdriver = Cfdriver::new(b"ohci", DV_DULL, CD_SKIPHIBERNATE);
@@ -1296,7 +1298,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&UHCI),
     // 66: ohci* at pci?
     Cfdata::new(
         &CFATTACH_NATIVE,

@@ -35,5 +35,6 @@ pub mod pcireg;
 pub mod pcivar;
 pub mod ppb;
 pub mod ppbreg;
+pub mod uhci_pci;
 pub mod xhci_pci;
 /* </CODE> */
