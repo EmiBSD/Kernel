@@ -743,6 +743,10 @@ pub struct ScsiLink {
     pub(crate) queue: ScsiRunq,
     /// `scsi_xs_sync`'s finished transfers, chained through `next` (U98).
     pub(crate) sync: Mutexed<Option<XsBox>>,
+    /// The legacy adapter edge's shadow of this link (`bsd`'s `scsi/scsi_native.rs`), made
+    /// once and dropped with the link: what an adapter of `bsd` reads as its `scsi_link`.
+    /// Scaffolding (docs/SCAFFOLDING.md) until the last legacy adapter is the kernel's.
+    legacy_shadow: OnceStatic<AnyArc>,
 }
 
 impl ScsiLink {
@@ -767,7 +771,14 @@ impl ScsiLink {
             pool: OnceStatic::new(),
             queue: PinList::new(),
             sync: Mutexed::new(IPL_BIO, None),
+            legacy_shadow: OnceStatic::new(),
         }
+    }
+
+    /// The slot of the legacy adapter edge's shadow of this link, set once (scaffolding:
+    /// docs/SCAFFOLDING.md).
+    pub fn legacy_shadow(&self) -> &OnceStatic<AnyArc> {
+        &self.legacy_shadow
     }
 
     /// `ISSET(link->state, bits)`.

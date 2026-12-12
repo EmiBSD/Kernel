@@ -861,12 +861,36 @@ paid_by = "N7"
 
 # bsd: bio(4)'s registry of the devices whose ioctls bioctl(8) reaches (bio_register(9),
 # bio_unregister), for the kernel's scsibus (scsibusbioctl: SBIOCPROBE, SBIOCDETACH, N7.4a2,
-# U109). The kernel holds the trait and a slot set once (scsibus_bio_register); bsd's
-# dev/bio.rs implements and registers it at the flip (N7.4f); with nothing registered the
-# bus behaves as a kernel without bio (NBIO == 0). Paid when bio(4) moves into the kernel
-# (N7.7e).
+# U109). The kernel holds the trait and a slot set once (scsibus_bio_register); since the
+# flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, ScsibusBio) implements it over
+# dev/bio.rs's bio_register and registers it before the first bus attaches; with nothing
+# registered the bus behaves as a kernel without bio (NBIO == 0). Paid when bio(4) moves
+# into the kernel (N7.7e).
 # kernel::dev::scsi::scsiconf::Bio
 [[bridge]]
 trait = "Bio"
 for = ["sys/kernel/dev/scsi/scsiconf.rs"]
+paid_by = "N7"
+
+# bsd: a SCSI host adapter (struct scsi_adapter: scsi_cmd, dev_minphys, dev_probe, dev_free,
+# ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
+# flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
+# legacy front's struct scsi_adapter, for the eight arm64 HBA fronts that are still bsd's
+# (ahci through atascsi, mpi, nvme, sdmmc, umass, vioblk, vioscsi, softraid). The trait stays
+# as API; the row goes with the last legacy HBA (N7.6, N7.7f, N7.10).
+# kernel::dev::scsi::scsiconf::ScsiAdapter
+[[bridge]]
+trait = "ScsiAdapter"
+for = ["sys/kernel/dev/scsi/scsi_base.rs", "sys/kernel/dev/scsi/scsiconf.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/scsi/scsi_ioctl.rs"]
+paid_by = "N7"
+
+# bsd: a SCSI I/O pool's source (struct scsi_iopool's io_get and io_put), received by the
+# kernel's iopool as a value (N7.4a1). Since the flip (N7.4f) bsd's SCSI edge
+# (scsi/scsi_native.rs, LegacyIo) implements it over a legacy front's scsi_iopool_init
+# callbacks, handing the kernel a shadow transfer's address as the io word. The trait stays
+# as API; the row goes with the last legacy HBA (N7.6, N7.7f, N7.10).
+# kernel::dev::scsi::scsiconf::IoSource
+[[bridge]]
+trait = "IoSource"
+for = ["sys/kernel/dev/scsi/scsi_base.rs"]
 paid_by = "N7"

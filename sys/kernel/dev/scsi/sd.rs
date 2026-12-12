@@ -161,8 +161,9 @@
 //!   are comments. `notyet` is not defined: `sd_vpd_thin`'s choice of a delete method
 //!   (`sd_unmap`, `sd_write_same_16`, which the C does not have either) is a comment.
 //!   `SD_DUMP_NOT_TRUSTED` is not defined: `sddump` writes.
-//! - `sddump` is complete and polled, but nothing calls it yet (`dumpsys` and `dumpconf` are
-//!   not ported) and no smoke covers it.
+//! - `sddump` is complete and polled, but nothing calls it: `dumpconf` and `dumpsys` are the
+//!   kernel's (`kernel::base::boot`, N7.boot9), and arm64's C writes no memory through
+//!   `d_dump` (the transfer is `#if 0`); no smoke covers it.
 //!
 //! ## Redesign
 //! - The softc is the device's typed softc (`Driver`, N7.6): its link a counted `LinkRef`

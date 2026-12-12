@@ -368,7 +368,7 @@ shared chips with their `pci` front ends, bus by bus (`com`, `pckbc`, `ahci`, `n
 native drivers at N7.14), every later driver implements them, and the roles come with `Devsw`
 at N8) (14 d). 3. `wscons` + `rasops` + `wsfont` (47,
 606) (4 d). 4. `usb` (43, 528) (5 d). 5. `acpi` (18, 205), `fdt` + `ofw` (15, 115), `isa` (19,
-106) (4 d). 6. `scsi` (10, 149), `ata` (9, 82), `sdmmc` (13, 110), `softraid` (9, 218; 8 and 195 without
+106) (4 d). 6. `scsi` (10, 139), `ata` (9, 82), `sdmmc` (13, 110), `softraid` (9, 218; 8 and 195 without
 `softraid_crypto`) (4 d). 7. `audio`, `midi`, `mii`, `ipmi`, `gpio`, `i2c`, `hid`, `rd`, `vnd`,
 `bio`, `cons`, `puc`, `efi`, `clock_subr`, `firmload`, `microcode` (2 d). 8. `dev/rnd.rs` last,
 `security-review.md` (0.5 d). 9. Close, with `docs/DRIVERS.md` (decision 45) (0.5 d). Out of `bsd`: 4,101 `unsafe`, 383 files (408 with `mod.rs`; measured by the
@@ -650,7 +650,7 @@ adds an operation the C's switch lacks.
 | `wsdisplay_emulbell`, `wsdisplay_emulinput` (the emulator's calls back into wsdisplay) | `dev/wscons/wsdisplayvar.h` | `WsEmulHost` (`bell`, `input`), passed per call beside the emulops | N7.9b2 | done (the kernel's wsdisplay implements it, N7.9b3; the image's since N7.9b5) |
 | `struct rasops_info`'s operations (`ri_ops`, the `wsdisplay_emulops` each `rasops*_init` fills by depth; `ri_do_cursor`; `ri_real_ops` and `ri_putchar`, the entries the rotation and the virtual screens save and wrap; `ri_updatecursor`) | `dev/rasops/rasopsvar.h` | not a trait: a closed table, a `Mode` word `rasops_reconfig` stores (the depth, the rotation, the write-only cursor, the families) and a `match` per entry (`kernel::dev::rasops::rasops`); the two `ri_ops` tables are the `WsEmulOps` impls of `RasopsInfo` and of `ScreenHandle` (a virtual screen); `ri_updatecursor` one optional function of the info (`UpdateCursor`) | N7.9a/c | done for the core and 32 bits (N7.9ac2) and every other depth (1, 4, 8, 15, 16, 24 bits and the bit operations, N7.9ac3; no arm left unwritten); the image's displays (simplefb, viogpu) draw through it since N7.9ac4, which deleted `bsd`'s rasops |
 | `struct audio_hw_if` | `dev/audio_if.h` | `AudioHw` | N7.7 | to name |
-| `struct scsi_adapter` | `scsi/scsiconf.h` | `ScsiAdapter` | N7.6 | to name |
+| `struct scsi_adapter` | `scsi/scsiconf.h` | `ScsiAdapter` (`kernel::dev::scsi::scsiconf`), with `IoSource` for `struct scsi_iopool`'s source; `bsd`'s legacy fronts reach it through the SCSI edge's `LegacyAdapter` (N7.4f) | N7.4a | done |
 | `struct mii_phy_funcs` | `dev/mii/miivar.h` | `MiiPhy` | N7.7 | to name |
 | `struct execsw` | `sys/exec.h` | `ExecFormat` (`struct emul` no longer exists in the C) | N8 | to name |
 | `struct cryptocap` | `crypto/cryptodev.h` | `CryptoDriver` | N8 | to name |
