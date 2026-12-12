@@ -121,7 +121,7 @@ use crate::dev::scsi::scsi_base::{scsi_xs_get, scsi_xs_put, scsi_xs_sync};
 use crate::dev::scsi::scsi_debug::{SDEV_DB1, SDEV_DB2, SDEV_DB3, SDEV_DB4};
 use crate::dev::scsi::scsiconf::{
     LinkRef, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_SILENT, SDEV_ATAPI, SDEV_DBX, SDEV_UMASS, XS_BUSY,
-    XS_DRIVER_STUFFUP, XS_NOERROR, XS_SENSE, XS_SHORTSENSE, XS_TIMEOUT, XsBox, XsData,
+    XS_NOERROR, XS_SENSE, XS_SHORTSENSE, XS_TIMEOUT, XsBox, XsData,
 };
 use crate::fs::buf::MAXPHYS;
 
@@ -286,9 +286,9 @@ fn scsi_ioc_cmd(link: &LinkRef, screq: &mut Scsireq) -> Result<(), Errno> {
             copy_sense(&xs.sense, screq);
             SCCMD_UNKNOWN
         }
-        XS_DRIVER_STUFFUP => SCCMD_UNKNOWN,
         XS_TIMEOUT => SCCMD_TIMEOUT,
         XS_BUSY => SCCMD_BUSY,
+        // XS_DRIVER_STUFFUP, which the C names, and every other error.
         _ => SCCMD_UNKNOWN,
     };
 
@@ -468,7 +468,7 @@ mod tests {
         scsi_copy_internal_data, scsi_done, scsi_init, scsi_iopool_init,
     };
     use crate::dev::scsi::scsiconf::{
-        BusShared, SDEV_NO_ADAPTER_TARGET, ScsiAdapter, ScsiLink, XS_SELTIMEOUT,
+        BusShared, SDEV_NO_ADAPTER_TARGET, ScsiAdapter, ScsiLink, XS_DRIVER_STUFFUP, XS_SELTIMEOUT,
     };
     use crate::testutil::{self, USER_BASE, user_bytes};
     use hal::mem::malloc::MArc;

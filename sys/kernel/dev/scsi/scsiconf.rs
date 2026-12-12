@@ -1990,18 +1990,15 @@ fn scsi_probe_link(
         // The bus's pool, else (none given by now) one over `link->openings`; an adapter's
         // `dev_probe` may have given the link one of its own (softraid(4)).
         if !link.has_pool() {
-            match &shared.pool {
-                Some(pool) => {
-                    let _ = link.set_pool(pool.clone());
-                }
-                None => {
-                    let Some(pool) = scsi_iopool_init(None, M_NOWAIT) else {
-                        // SC_DEBUG(link, SDEV_DB2, ("malloc(pool) failed.\n")).
-                        break 'bad Err(Errno::ENOMEM);
-                    };
-                    let _ = link.set_pool(pool);
-                    link.flags_set(SDEV_OWN_IOPL);
-                }
+            if let Some(pool) = &shared.pool {
+                let _ = link.set_pool(pool.clone());
+            } else {
+                let Some(pool) = scsi_iopool_init(None, M_NOWAIT) else {
+                    // SC_DEBUG(link, SDEV_DB2, ("malloc(pool) failed.\n")).
+                    break 'bad Err(Errno::ENOMEM);
+                };
+                let _ = link.set_pool(pool);
+                link.flags_set(SDEV_OWN_IOPL);
             }
         }
 
@@ -2114,10 +2111,8 @@ fn scsi_probe_link(
                 }
             }
             // By this time SID_Sync and SID_WBus16 were obsolete.
-            SCSI_REV_SPC3 | SCSI_REV_SPC4 | SCSI_REV_SPC5 => {
-                if inq.flags & SID_CmdQue == 0 {
-                    quirks |= SDEV_NOTAGS;
-                }
+            SCSI_REV_SPC3 | SCSI_REV_SPC4 | SCSI_REV_SPC5 if inq.flags & SID_CmdQue == 0 => {
+                quirks |= SDEV_NOTAGS;
             }
             _ => {}
         }
