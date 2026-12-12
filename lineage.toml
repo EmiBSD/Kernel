@@ -13256,6 +13256,40 @@ kind = "dropped"
 reason = "LZ's compile-time size assertions are the module's layout test, layouts_match_the_c (every structure's size and alignment against the C's, on the host and the target); N7.4f, when bsd's copy went"
 
 [[module]]
+rust = "sys/lib/sysdefs/dev/audioio.rs"
+lz = ["sys/sys/audioio.rs"]
+status = "redesigned"
+notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy (bsd's azalia, uaudio and ac97 keep it until N7.12c and N7.10d); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
+[[module.fn]]
+lz = "sys/sys/audioio.rs::MixerDevinfoUn::e_mut"
+native = ["MixerDevinfoUn::set_e"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/audioio.rs::MixerDevinfoUn::s_mut"
+native = ["MixerDevinfoUn::set_s"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/audioio.rs::MixerDevinfoUn::v_mut"
+native = ["MixerDevinfoUn::set_v"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/audioio.rs::MixerCtrlUn::value_mut"
+native = ["MixerCtrlUn::set_value"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/audioio.rs::UnionView"
+native = ["Image"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/audioio.rs::view"
+native = ["Image"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/audioio.rs::view_mut"
+native = ["Image"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/fs/buf.rs"
 crate = "kernel"
 lz = ["sys/sys/buf.rs"]
