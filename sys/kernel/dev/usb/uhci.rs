@@ -111,8 +111,14 @@
 //! - `uhci_device_ctrl_close` gives the pipe's QH, its setup and status TDs and its request
 //!   buffer back (row 161); the C's close is empty and leaks them at every close of a
 //!   control pipe.
-//! - `uhci_detach` also waits for the abort tasks of the transfers the controller still
-//!   holds (`usb_rem_wait_task`), as xhci's, so none runs on a detached controller.
+//! - A chain for a transfer with data but no DMA buffer is refused (`USBD_INVAL`) instead of
+//!   pointing the controller at bus address 0; the C cannot meet the case (`usbd_transfer`
+//!   gives every transfer with data its buffer) and would dereference a NULL block there.
+//! - U120 (`docs/OPENBSD_BUGS.md` row 109, xhci's `done` keeping its in-flight record after
+//!   the core's polled timeout) does not arise here: uhci keeps no record of a transfer
+//!   outside its pipe's interrupt-list entry, and every `done` of the C's uhci already takes
+//!   the started transfer off that list (the interrupt pipe's puts a repeating one back),
+//!   the polled timeout's call included; this driver's do the same.
 //!
 //! ## Redesign
 //! - LZ's driver was a port of the C over raw descriptors: soft TDs and QHs reached as
@@ -142,6 +148,7 @@
 //!   `uhci_init`; a transfer's timeout and abort task hold the transfer, as xhci's.
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::pin::Pin;
@@ -197,7 +204,7 @@ use crate::dev::usb::uhcivar::{
     UHCI_VFRAMELIST_COUNT, Uhci, UhciIso, UhciPipeSt, UhciPipeU, UhciSched, UhciSoftQh, UhciSoftTd,
     UhciSoftTdQh, UhciState, UhciVframe, UhciXferSt,
 };
-use crate::dev::usb::usb::{usb_add_task, usb_rem_task, usb_rem_wait_task, usb_schedsoftintr};
+use crate::dev::usb::usb::{usb_add_task, usb_rem_task, usb_schedsoftintr};
 use crate::dev::usb::usb_mem::{UsbDma, usb_allocmem, usb_syncmem};
 use crate::dev::usb::usb_subr::{usb_delay_ms, usbd_set_address};
 use crate::dev::usb::usbdi::{
@@ -604,43 +611,16 @@ fn polling(sc: &Uhci, d: i32) {
     }
 }
 
-/// `uhci_detach(self, flags)`: the children detached, the abort tasks of the transfers the
-/// controller still holds waited for.
+/// `uhci_detach(self, flags)`: the children detached. Each of their pipes was closed and its
+/// transfers aborted (`uhci_abort_xfer` takes a transfer's abort task off its queue), so
+/// nothing of the controller is left to wait for, and no root interrupt transfer.
 pub fn uhci_detach(sc: &Uhci, dev: &DevRef, flags: i32) -> Result<(), sysdefs::base::errno::Errno> {
     config_detach_children(dev, flags)?;
-
-    uhci_wait_abort_tasks(sc);
 
     kassert!(sc.st.lock().intrxfer.is_none());
 
     // XXX free other data structures XXX
     Ok(())
-}
-
-/// The abort tasks of the transfers the pipes have started or entered taken off their queue
-/// and waited for, with the state's lock let go (no task needs it to finish).
-fn uhci_wait_abort_tasks(sc: &Uhci) {
-    let mut held: Vec<XferRef> = Vec::new();
-    {
-        let st = sc.st.lock();
-        for ps in st.pipes.iter().flatten() {
-            if let Some(x) = ps.ux.xfer.as_ref()
-                && held.try_reserve(1).is_ok()
-            {
-                held.push(x.clone());
-            }
-            if let UhciPipeU::Iso(iso) = &ps.u {
-                for (x, _) in &iso.entered {
-                    if held.try_reserve(1).is_ok() {
-                        held.push(x.clone());
-                    }
-                }
-            }
-        }
-    }
-    for x in &held {
-        usb_rem_wait_task(&x.abort_task);
-    }
 }
 
 /// `uhci_poll_hub(addr)`: the root ports' change bits read into the root hub's interrupt
@@ -1389,7 +1369,7 @@ fn uhci_chain_toggles(nexttoggle: u32, ntd: usize) -> (u32, u32) {
 
 /// `uhci_alloc_std_chain`'s first half, with no lock held: the buffer synced for the
 /// controller, the chain's shape and the transfer's addresses; `USBD_INVAL` for an endpoint
-/// of `wMaxPacketSize` 0.
+/// of `wMaxPacketSize` 0, or for data with no DMA buffer behind it.
 fn uhci_chain_plan(xfer: &UsbdXfer, len: u32) -> Result<Chain, UsbdStatus> {
     let rd = usbd_xfer_isread(xfer);
     uhci_xfer_syncmem(xfer, xfer.length.get() as usize, false);
@@ -1405,12 +1385,13 @@ fn uhci_chain_plan(xfer: &UsbdXfer, len: u32) -> Result<Chain, UsbdStatus> {
     }
     let (ntd, _, flags) = uhci_chain_shape(len, mps, xfer.flags.get());
     let dev = xfer.device();
-    let base = xfer
-        .owned
-        .lock()
-        .dmabuf
-        .as_ref()
-        .map_or(0, |d| d.dmaaddr(0) as u32);
+    // A transfer with data always has its buffer (`usbd_transfer` allocates it, or the
+    // caller lent one); without it the chain would point the controller at bus address 0.
+    let base = match xfer.owned.lock().dmabuf.as_ref() {
+        Some(d) => d.dmaaddr(0) as u32,
+        None if len == 0 => 0,
+        None => return Err(USBD_INVAL),
+    };
     Ok(Chain {
         ntd,
         len,
@@ -1624,7 +1605,7 @@ fn uhci_abort_xfer(sc: &Uhci, pm: &UhciPipe, xfer: &XferRef, status: UsbdStatus)
         return;
     }
 
-    if bus.intr_context.get() != 0 || hal::cpu::curcpu().curproc().is_null() {
+    if bus.intr_context.get() != 0 || !crate::sched::curproc_is_set() {
         kpanic(format_args!("uhci_abort_xfer: not in process context"));
     }
 
@@ -1997,7 +1978,7 @@ fn uhci_device_isoc_enter(sc: &Uhci, pm: &UhciPipe, xfer: &XferRef) {
         return;
     }
     xfer.status.set(USBD_IN_PROGRESS);
-    iso.entered.push((xfer.clone(), next));
+    iso.entered.push_back((xfer.clone(), next));
 
     let mut status = uhci_td_zero_actlen(uhci_td_set_errcnt(0) | UHCI_TD_ACTIVE | UHCI_TD_IOS);
     let og = xfer.owned.lock();
@@ -2068,12 +2049,14 @@ fn uhci_device_isoc_start(sc: &Uhci, pm: &UhciPipe, xfer: &XferRef) -> UsbdStatu
     USBD_IN_PROGRESS
 }
 
-/// The first frame of `xfer`, entered into `iso` (`ux->curframe`).
+/// The first frame of `xfer`, entered into `iso` (`ux->curframe`): the front's for the
+/// started transfer (O(1)); a queued transfer's (an abort) is searched for.
 fn uhci_isoc_curframe(iso: &UhciIso, xfer: &UsbdXfer) -> Option<usize> {
-    iso.entered
-        .iter()
-        .find(|(x, _)| core::ptr::eq(core::ptr::from_ref::<UsbdXfer>(x), xfer))
-        .map(|&(_, f)| f)
+    let is = |x: &XferRef| core::ptr::eq(core::ptr::from_ref::<UsbdXfer>(x), xfer);
+    match iso.entered.front() {
+        Some((x, f)) if is(x) => Some(*f),
+        _ => iso.entered.iter().find(|(x, _)| is(x)).map(|&(_, f)| f),
+    }
 }
 
 /// `uhci_device_isoc_abort(xfer)`: the transfer's TDs made inactive, a wait as long as the
@@ -2181,7 +2164,7 @@ fn uhci_setup_isoc(sc: &Uhci, p: &PipeRef) -> Result<UhciPipeU, UsbdStatus> {
     let mut stds = Vec::new();
     stds.try_reserve(UHCI_VFRAMELIST_COUNT)
         .map_err(|_| USBD_NOMEM)?;
-    let mut entered = Vec::new();
+    let mut entered = VecDeque::new();
     entered
         .try_reserve(UHCI_VFRAMELIST_COUNT)
         .map_err(|_| USBD_NOMEM)?;
@@ -2241,13 +2224,20 @@ fn uhci_device_isoc_done(sc: &Uhci, pm: &UhciPipe, xfer: &XferRef) {
     let mut st = sc.st.lock();
     {
         let (ps, d) = pipe_and_descs(&mut st, pm.id);
-        if let UhciPipeU::Iso(iso) = &mut ps.u
-            && let Some(i) = iso
+        if let UhciPipeU::Iso(iso) = &mut ps.u {
+            // The started transfer is the front (O(1)); an aborted queued one is searched for.
+            let old = if iso
                 .entered
-                .iter()
-                .position(|(x, _)| XferRef::ptr_eq(x, xfer))
-        {
-            let old = iso.entered.remove(i);
+                .front()
+                .is_some_and(|(x, _)| XferRef::ptr_eq(x, xfer))
+            {
+                iso.entered.pop_front()
+            } else {
+                iso.entered
+                    .iter()
+                    .position(|(x, _)| XferRef::ptr_eq(x, xfer))
+                    .and_then(|i| iso.entered.remove(i))
+            };
             drop(old);
         }
 
@@ -3577,9 +3567,73 @@ mod tests {
         )
     }
 
+    /// A transfer of `len` bytes on `p`, with the buffer `usbd_transfer` would give it.
     fn xfer(fx: &Fx, p: &PipeRef, len: u32, flags: u16) -> XferRef {
         let x = crate::dev::usb::usbdi::usbd_alloc_xfer(&fx.a.dev).unwrap();
         crate::dev::usb::usbdi::usbd_setup_xfer(&x, p, None, len, flags, 0, None);
+        if len != 0 {
+            crate::dev::usb::usbdi::usbd_alloc_buffer(&x, len).unwrap();
+        }
+        x
+    }
+
+    /// The device's default pipe opened on the controller, and its method table.
+    fn open_ctrl(fx: &Fx) -> (PipeRef, UhciPipe) {
+        let p = fx.a.dev.default_pipe().unwrap();
+        let _m = uhci_open(fx.sc, &p).unwrap();
+        let id = (fx.sc.st.lock().pipes.len() - 1) as u32;
+        let kind = PipeKind::Ctrl;
+        (
+            p,
+            UhciPipe {
+                sc: fx.sc,
+                kind,
+                id,
+            },
+        )
+    }
+
+    /// An isochronous IN endpoint (0x84, 192-byte packets) of the device, its pipe opened on
+    /// the controller, and its method table.
+    fn open_isoc(fx: &Fx) -> (PipeRef, UhciPipe) {
+        use sysdefs::dev::usb::usb::{UDESC_ENDPOINT, UE_ISOCHRONOUS, UsbEndpointDescriptor};
+        let ed = UsbEndpointDescriptor {
+            bLength: 7,
+            bDescriptorType: UDESC_ENDPOINT,
+            bEndpointAddress: 0x84,
+            bmAttributes: UE_ISOCHRONOUS,
+            wMaxPacketSize: [0xc0, 0],
+            bInterval: 1,
+        };
+        let ep = crate::dev::usb::usbdivar::UsbdEndpoint::alloc(&ed, None).unwrap();
+        let p = crate::dev::usb::usb_subr::usbd_setup_pipe(&fx.a.dev, None, &ep, 0).unwrap();
+        let _m = uhci_open(fx.sc, &p).unwrap();
+        let id = (fx.sc.st.lock().pipes.len() - 1) as u32;
+        let kind = PipeKind::Isoc;
+        (
+            p,
+            UhciPipe {
+                sc: fx.sc,
+                kind,
+                id,
+            },
+        )
+    }
+
+    /// An isochronous transfer of the frames `lens` on `p`, with its buffer.
+    fn isoc_xfer(fx: &Fx, p: &PipeRef, lens: &[u16]) -> XferRef {
+        use crate::dev::usb::usbdi::{usbd_alloc_buffer, usbd_alloc_xfer, usbd_setup_isoc_xfer};
+        let x = usbd_alloc_xfer(&fx.a.dev).unwrap();
+        let fr = hal::mem::malloc::MArray::new(
+            crate::dev::usb::usbdivar::M_USB,
+            hal::mem::malloc::M_NOWAIT,
+            lens.len(),
+            |i| lens[i],
+        )
+        .unwrap();
+        usbd_setup_isoc_xfer(&x, p, None, fr, 0, None);
+        let total: u32 = lens.iter().map(|&l| u32::from(l)).sum();
+        usbd_alloc_buffer(&x, total).unwrap();
         x
     }
 
@@ -3833,6 +3887,316 @@ mod tests {
             uhci_root_ctrl_reply(fx.sc, gs3, 4, &mut buf),
             Err(USBD_IOERROR)
         );
+    }
+
+    /// Row 161: a control pipe's open takes a QH and two TDs (setup and status), and its close
+    /// gives them back with the pipe's slot (the C's close is empty and leaks them).
+    #[test]
+    fn a_control_pipes_close_gives_its_descriptors_back() {
+        let fx = fixture();
+        let start = {
+            let st = fx.sc.st.lock();
+            (st.d.nfreetds, st.d.nfreeqhs)
+        };
+        let (_p, pm) = open_ctrl(&fx);
+        {
+            let st = fx.sc.st.lock();
+            assert_eq!((st.d.nfreetds, st.d.nfreeqhs), (start.0 - 2, start.1 - 1));
+        }
+        uhci_device_ctrl_close(fx.sc, &pm);
+        let st = fx.sc.st.lock();
+        assert_eq!((st.d.nfreetds, st.d.nfreeqhs), start);
+        assert_eq!(st.pipe_free, vec![pm.id]);
+    }
+
+    /// A control request: the setup TD (8 bytes, DATA0), the data TDs from DATA1 on,
+    /// alternating, and the status TD the other way with DATA1 and the interrupt; the QH on
+    /// the full speed control queue. Its done takes the QH off and frees the data TDs only
+    /// (the setup and status TDs are the pipe's).
+    #[test]
+    fn a_control_request_says_setup_data_and_status_with_their_toggles() {
+        use crate::dev::usb::usbdi::{usbd_alloc_buffer, usbd_alloc_xfer, usbd_setup_default_xfer};
+        use sysdefs::dev::usb::usb::{
+            UDESC_CONFIG, UR_GET_DESCRIPTOR, UT_READ_DEVICE, UsbDeviceRequest,
+        };
+        let fx = fixture();
+        let (p, pm) = open_ctrl(&fx);
+        let tds = fx.sc.st.lock().d.nfreetds;
+        // GET_DESCRIPTOR(CONFIG) of 100 bytes in packets of 64: two data TDs.
+        let req = UsbDeviceRequest {
+            bmRequestType: UT_READ_DEVICE,
+            bRequest: UR_GET_DESCRIPTOR,
+            wValue: [0, UDESC_CONFIG],
+            wIndex: [0, 0],
+            wLength: [100, 0],
+        };
+        let x = usbd_alloc_xfer(&fx.a.dev).unwrap();
+        usbd_setup_default_xfer(&x, &fx.a.dev, None, 0, &req, 100, 0, None);
+        usbd_alloc_buffer(&x, 100).unwrap();
+        assert_eq!(
+            uhci_device_request(fx.sc, &pm, &p, &x),
+            USBD_NORMAL_COMPLETION
+        );
+        assert_eq!(x.status.get(), USBD_IN_PROGRESS);
+
+        let mut st = fx.sc.st.lock();
+        let (start, sqh) = {
+            let ps = st.pipes[pm.id as usize].as_ref().unwrap();
+            let UhciPipeU::Ctl { sqh, .. } = ps.u else {
+                panic!("not ctl")
+            };
+            (ps.ux.stdstart, sqh)
+        };
+        let active = uhci_td_set_errcnt(3) | UHCI_TD_ACTIVE;
+        assert_eq!(
+            chain(&st.d, start),
+            vec![
+                (active, uhci_td_setup(8, 0, 5)),
+                (uhci_td_zero_actlen(active), uhci_td_in(64, 0, 5, 1)),
+                (uhci_td_zero_actlen(active), uhci_td_in(36, 0, 5, 0)),
+                (active | UHCI_TD_IOC, uhci_td_out(0, 0, 5, 1)),
+            ]
+        );
+        assert_eq!(st.d.nfreetds, tds - 2);
+        assert_eq!(st.intrhead, vec![pm.id]);
+        {
+            let s = st.s.as_ref().unwrap();
+            assert_eq!(s.hctl_end, sqh);
+            assert_eq!(st.d.qh_ref(s.hctl_start).hlink, Some(sqh));
+            assert_eq!(st.d.qh_ref(sqh).hlink, Some(s.bulk_start));
+            assert_eq!(st.d.qh_ref(sqh).elink, start);
+        }
+
+        // The controller ran the four stages.
+        let mut std = start;
+        for n in [8, 64, 36, 0] {
+            let t = st.d.td(std.unwrap());
+            t.set(UHCI_TD_STATUS, done(n));
+            std = t.link_std();
+        }
+        let y = uhci_check_intr(&mut st, pm.id).unwrap();
+        assert!(XferRef::ptr_eq(&x, &y));
+        assert_eq!(
+            (x.actlen.get(), x.status.get()),
+            (100, USBD_NORMAL_COMPLETION)
+        );
+        drop(st);
+
+        uhci_device_ctrl_done(fx.sc, &pm, &x);
+        let st = fx.sc.st.lock();
+        let s = st.s.as_ref().unwrap();
+        assert!(st.intrhead.is_empty());
+        assert_eq!(s.hctl_end, s.hctl_start);
+        assert_eq!(st.d.qh_ref(s.hctl_start).hlink, Some(s.bulk_start));
+        assert_eq!(st.d.nfreetds, tds);
+    }
+
+    /// Row 160: a transfer done once and queued again behind the one its pipe has started
+    /// keeps nothing of its old chain, whose TD the started one reuses; its done (as after an
+    /// abort of the queued transfer) frees nothing and leaves the started chain as it is,
+    /// where the C's would free that TD a second time.
+    #[test]
+    fn a_reused_interrupt_transfers_done_leaves_the_started_chain_alone() {
+        let fx = fixture();
+        let (p, pm) = open(&fx, 0x83, PipeKind::Intr);
+        let b = xfer(&fx, &p, 8, 0);
+        assert_eq!(uhci_device_intr_start(fx.sc, &pm, &b), USBD_IN_PROGRESS);
+        let b_start = {
+            let mut st = fx.sc.st.lock();
+            let s = st.pipes[pm.id as usize].as_ref().unwrap().ux.stdstart;
+            st.d.td(s.unwrap()).set(UHCI_TD_STATUS, done(8));
+            let y = uhci_check_intr(&mut st, pm.id).unwrap();
+            assert!(XferRef::ptr_eq(&b, &y));
+            s
+        };
+        uhci_device_intr_done(fx.sc, &pm, &p, &b);
+        assert!(fx.sc.st.lock().intrhead.is_empty());
+
+        let a = xfer(&fx, &p, 8, 0);
+        assert_eq!(uhci_device_intr_start(fx.sc, &pm, &a), USBD_IN_PROGRESS);
+        let (a_start, nfree, status) = {
+            let st = fx.sc.st.lock();
+            let s = st.pipes[pm.id as usize].as_ref().unwrap().ux.stdstart;
+            (
+                s,
+                st.d.nfreetds,
+                st.d.td_ref(s.unwrap()).get(UHCI_TD_STATUS),
+            )
+        };
+        // The free list hands the same TD out again: the C's `b->stdstart` now names a's.
+        assert_eq!(a_start, b_start);
+        assert_ne!(status & UHCI_TD_ACTIVE, 0);
+
+        uhci_device_intr_done(fx.sc, &pm, &p, &b);
+        let st = fx.sc.st.lock();
+        let ps = st.pipes[pm.id as usize].as_ref().unwrap();
+        assert!(uhci_active(ps, &a));
+        assert_eq!(ps.ux.stdstart, a_start);
+        assert_eq!(st.d.nfreetds, nfree);
+        assert_eq!(st.d.td_ref(a_start.unwrap()).get(UHCI_TD_STATUS), status);
+        assert_eq!(st.intrhead, vec![pm.id]);
+        let UhciPipeU::Intr { ref qhs, .. } = ps.u else {
+            panic!("not intr")
+        };
+        assert!(qhs.iter().all(|&q| st.d.qh_ref(q).elink == a_start));
+    }
+
+    /// An isochronous pipe: each transfer entered from the next free frame (three ahead of
+    /// `FRNUM` for the first), its frames' TDs active with their lengths and the interrupt on
+    /// the last; the started one watched through its last TD; its completion reads each
+    /// frame's length back; its done forgets its first frame (the front) and turns the
+    /// interrupt off; the next transfer's first frame is then the front.
+    #[test]
+    fn an_isochronous_transfer_is_entered_started_completed_and_done() {
+        let fx = fixture();
+        let (p, pm) = open_isoc(&fx);
+        fx.sc.uwrite2(UHCI_FRNUM, 10);
+        let x1 = isoc_xfer(&fx, &p, &[100, 50, 0]);
+        let x2 = isoc_xfer(&fx, &p, &[192, 192]);
+        uhci_device_isoc_enter(fx.sc, &pm, &x1);
+        uhci_device_isoc_enter(fx.sc, &pm, &x2);
+        let base = x1.owned.lock().dmabuf.as_ref().unwrap().dmaaddr(0) as u32;
+        {
+            let st = fx.sc.st.lock();
+            let ps = st.pipes[pm.id as usize].as_ref().unwrap();
+            let UhciPipeU::Iso(ref iso) = ps.u else {
+                panic!("not iso")
+            };
+            let firsts: Vec<usize> = iso.entered.iter().map(|&(_, f)| f).collect();
+            assert_eq!(firsts, vec![13, 16]);
+            assert_eq!((iso.next, iso.inuse), (Some(18), 5));
+            let st0 = uhci_td_zero_actlen(uhci_td_set_errcnt(0) | UHCI_TD_ACTIVE | UHCI_TD_IOS);
+            for (i, (len, ioc)) in [(100, 0), (50, 0), (0, UHCI_TD_IOC)]
+                .into_iter()
+                .enumerate()
+            {
+                let t = st.d.td_ref(iso.stds[13 + i]);
+                assert_eq!(t.get(UHCI_TD_STATUS), st0 | ioc, "frame {i}");
+                assert_eq!(uhci_td_get_maxlen(t.get(UHCI_TD_TOKEN)), len, "frame {i}");
+            }
+            assert_eq!(st.d.td_ref(iso.stds[13]).get(UHCI_TD_BUFFER), base);
+            assert_eq!(st.d.td_ref(iso.stds[14]).get(UHCI_TD_BUFFER), base + 100);
+        }
+
+        assert_eq!(uhci_device_isoc_start(fx.sc, &pm, &x1), USBD_IN_PROGRESS);
+        let mut st = fx.sc.st.lock();
+        let last = {
+            let UhciState { d, pipes, .. } = &mut *st;
+            let ps = pipes[pm.id as usize].as_ref().unwrap();
+            let UhciPipeU::Iso(ref iso) = ps.u else {
+                panic!("not iso")
+            };
+            let last = iso.stds[15];
+            assert_eq!((ps.ux.stdstart, ps.ux.stdend), (Some(last), Some(last)));
+            assert_eq!(ps.ux.curframe, 13);
+            for (f, n) in [(13, 100), (14, 40), (15, 0)] {
+                d.td(iso.stds[f]).set(UHCI_TD_STATUS, done(n) | UHCI_TD_IOS);
+            }
+            last
+        };
+        assert_eq!(st.intrhead, vec![pm.id]);
+        // The last TD done: every frame's length is read back.
+        let y = uhci_check_intr(&mut st, pm.id).unwrap();
+        assert!(XferRef::ptr_eq(&x1, &y));
+        assert_eq!(
+            (x1.actlen.get(), x1.status.get()),
+            (140, USBD_NORMAL_COMPLETION)
+        );
+        let lens: Vec<u16> = x1
+            .owned
+            .lock()
+            .frlengths
+            .as_ref()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(lens, vec![100, 40, 0]);
+        // The interrupt is still asked on the last TD until the done.
+        st.d.td(last)
+            .set(UHCI_TD_STATUS, done(0) | UHCI_TD_IOS | UHCI_TD_IOC);
+        drop(st);
+
+        uhci_device_isoc_done(fx.sc, &pm, &x1);
+        let st = fx.sc.st.lock();
+        assert!(st.intrhead.is_empty());
+        assert_eq!(st.d.td_ref(last).get(UHCI_TD_STATUS) & UHCI_TD_IOC, 0);
+        let ps = st.pipes[pm.id as usize].as_ref().unwrap();
+        let UhciPipeU::Iso(ref iso) = ps.u else {
+            panic!("not iso")
+        };
+        assert_eq!(iso.inuse, 2);
+        assert_eq!(iso.entered.len(), 1);
+        assert_eq!(uhci_isoc_curframe(iso, &x2), Some(16));
+    }
+
+    /// `uhci_del_intr_list`: the pipe taken off from the head of three, the last takes its
+    /// place and learns its new index, the others keep theirs.
+    #[test]
+    fn a_pipe_off_the_interrupt_list_leaves_the_others_their_places() {
+        let fx = fixture();
+        let (pa, a) = open(&fx, 0x81, PipeKind::Bulk);
+        let (pb, b) = open(&fx, 0x02, PipeKind::Bulk);
+        let (pc, c) = open(&fx, 0x83, PipeKind::Intr);
+        let xa = xfer(&fx, &pa, 512, 0);
+        let xb = xfer(&fx, &pb, 512, 0);
+        let xc = xfer(&fx, &pc, 8, 0);
+        assert_eq!(uhci_device_bulk_start(fx.sc, &a, &xa), USBD_IN_PROGRESS);
+        assert_eq!(uhci_device_bulk_start(fx.sc, &b, &xb), USBD_IN_PROGRESS);
+        assert_eq!(uhci_device_intr_start(fx.sc, &c, &xc), USBD_IN_PROGRESS);
+        let places = |st: &UhciState| {
+            [a.id, b.id, c.id].map(|id| st.pipes[id as usize].as_ref().unwrap().ux.inext)
+        };
+        {
+            let st = fx.sc.st.lock();
+            assert_eq!(st.intrhead, vec![a.id, b.id, c.id]);
+            assert_eq!(places(&st), [Some(0), Some(1), Some(2)]);
+        }
+        uhci_device_bulk_done(fx.sc, &a, &xa);
+        {
+            let st = fx.sc.st.lock();
+            assert_eq!(st.intrhead, vec![c.id, b.id]);
+            assert_eq!(places(&st), [None, Some(1), Some(0)]);
+            // The started transfers are still theirs at the new places.
+            assert!(uhci_active(st.pipes[c.id as usize].as_ref().unwrap(), &xc));
+            assert!(uhci_active(st.pipes[b.id as usize].as_ref().unwrap(), &xb));
+        }
+        uhci_device_bulk_done(fx.sc, &b, &xb);
+        {
+            let st = fx.sc.st.lock();
+            assert_eq!(st.intrhead, vec![c.id]);
+            assert_eq!(places(&st), [None, None, Some(0)]);
+        }
+        uhci_device_intr_done(fx.sc, &c, &pc, &xc);
+        assert!(fx.sc.st.lock().intrhead.is_empty());
+    }
+
+    /// A transfer with data and no DMA buffer is refused before any TD is taken.
+    #[test]
+    fn data_without_a_buffer_is_refused() {
+        let fx = fixture();
+        let (p, pm) = open(&fx, 0x02, PipeKind::Bulk);
+        let x = crate::dev::usb::usbdi::usbd_alloc_xfer(&fx.a.dev).unwrap();
+        crate::dev::usb::usbdi::usbd_setup_xfer(&x, &p, None, 64, 0, 0, None);
+        let nfree = fx.sc.st.lock().d.nfreetds;
+        assert_eq!(uhci_device_bulk_start(fx.sc, &pm, &x), USBD_INVAL);
+        let st = fx.sc.st.lock();
+        assert_eq!(st.d.nfreetds, nfree);
+        assert!(st.intrhead.is_empty());
+    }
+
+    /// `uhci_reserve` past the free TDs grows whole chunks until there are enough.
+    #[test]
+    fn a_reserve_past_the_free_tds_grows_whole_chunks() {
+        let fx = fixture();
+        let (free, held) = {
+            let st = fx.sc.st.lock();
+            (st.d.nfreetds, st.d.tds.len())
+        };
+        assert_eq!(uhci_reserve(fx.sc, free + UHCI_STD_CHUNK + 1, 0), Ok(()));
+        let st = fx.sc.st.lock();
+        assert_eq!(st.d.nfreetds, free + 2 * UHCI_STD_CHUNK);
+        assert_eq!(st.d.tds.len(), held + 2 * UHCI_STD_CHUNK);
     }
 }
 /* </TESTS> */

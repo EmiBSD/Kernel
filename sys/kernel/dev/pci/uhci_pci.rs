@@ -330,9 +330,14 @@ pub fn uhci_pci_attach(dev: &DevRef, psc: &UhciPci, pa: &PciArgs) {
         #[cfg(not(target_arch = "aarch64"))]
         let cookie: Option<PciEstablished> = None;
         let Some(cookie) = cookie else {
-            printf(format_args!(
-                ": couldn't establish interrupt at {intrstr}\n"
-            ));
+            // The C names the interrupt only when it has a string for it.
+            if intrstr.as_bytes().is_empty() {
+                printf(format_args!(": couldn't establish interrupt\n"));
+            } else {
+                printf(format_args!(
+                    ": couldn't establish interrupt at {intrstr}\n"
+                ));
+            }
             break 'unmap_ret;
         };
         *psc.ih.lock() = Some(cookie);

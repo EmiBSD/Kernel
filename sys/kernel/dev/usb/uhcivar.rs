@@ -106,6 +106,7 @@
 //! - `uhci_init`, `uhci_run`, `uhci_intr`, `uhci_detach` and `uhci_activate`, declared here,
 //!   are defined in `uhci.rs` with the file they come from.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::sync::atomic::AtomicI32;
 
@@ -340,8 +341,9 @@ pub struct UhciIso {
     /// `inuse`.
     pub inuse: i32,
     /// `curframe` of every transfer entered and not yet done, in the order entered (the
-    /// pipe's queue order).
-    pub entered: Vec<(XferRef, usize)>,
+    /// pipe's queue order): the started transfer is the front, and its done pops it (O(1), as
+    /// the C reads `ux->curframe`); only an abort of a queued transfer searches.
+    pub entered: VecDeque<(XferRef, usize)>,
 }
 
 /// The per-type union of `struct uhci_pipe`.

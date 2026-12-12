@@ -721,7 +721,7 @@ paid_by = "N7"
 # hal::dev::dma::DmaMemory
 [[bridge]]
 trait = "DmaMemory"
-for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/pv/viogpu.rs"]
+for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/uhci.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy
@@ -734,7 +734,7 @@ paid_by = "N7"
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/bus_dma.rs"]
+for = ["sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/usb/uhci.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy tag's
