@@ -28,10 +28,14 @@ where it fails today.
 | `sys/dev/fdt/plrtc.c` | `sys/kernel/dev/fdt/plrtc.rs` |
 | `sys/dev/ic/pluart.c` (the chip) | `sys/kernel/dev/ic/pluart.rs` |
 | `sys/arch/arm64/dev/simplebus.c` | `sys/kernel/dev/arm64/simplebus.rs` (under `#[cfg(target_arch = "aarch64")]`) |
+| `sys/scsi/sd.c` (a driver directory outside `sys/dev/`) | `sys/kernel/dev/scsi/sd.rs` |
 
 A chip on several buses is one type in `ic/` and one `impl Driver` per bus front end, in the
 bus's directory, as the C splits `ic/` from `pci/`. The file is declared in its directory's
 `mod.rs`; a directory of one architecture's drivers is declared under its `cfg`.
+A driver directory the C keeps outside `sys/dev/` (`sys/scsi/`: the midlayer, sd(4), cd(4))
+is `sys/kernel/dev/<its name>/`, one row of the checker's `TOP_DIRS` each, since a driver is
+a device whichever directory the C files it in.
 `cargo xtask drivers --check` refuses a driver outside the directory of its source's name.
 
 ## 3. The worked example: viornd(4)

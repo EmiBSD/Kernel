@@ -38,8 +38,10 @@
 //!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], a ratchet that only falls: the rest of
 //!    the native drivers move to `Driver` at N7.14 (U92), and a new driver is a `Driver`;
 //! 3. a driver file outside the directory of its sources' name: `sys/kernel/dev/<dir>/` is
-//!    LZ's (or, for an `[[extra]]` with `upstream`, the C's) `sys/dev/<dir>/`, and
-//!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1));
+//!    LZ's (or, for an `[[extra]]` with `upstream`, the C's) `sys/dev/<dir>/`,
+//!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1)), and a driver
+//!    directory of the C outside `sys/dev/` ([`TOP_DIRS`]: `sys/scsi/`) is
+//!    `sys/kernel/dev/<its name>/`;
 //! 4. a driver file that names `bsd`, or of `hal` anything but [`HAL_ALLOWED`].
 //!
 //! `--untested`: every driver name of a table that no smoke recipe's `--expect` names as a
@@ -60,6 +62,10 @@ use crate::unsafereport::{Tok, lex_pos};
 
 /// Where the drivers live.
 const DEV_DIR: &str = "sys/kernel/dev/";
+
+/// The C's driver directories outside `sys/dev/` (rule 3), each `sys/kernel/dev/<name>/`:
+/// the SCSI midlayer and its device drivers (`sys/scsi/sd.c`, N7.4).
+const TOP_DIRS: [(&str, &str); 1] = [("sys/scsi/", "scsi")];
 
 /// The file of the typed traits and of the one adapter, whose `impl DriverOps` is not a
 /// hand-written one.
@@ -601,8 +607,15 @@ fn module_file(files: &BTreeMap<String, String>, path: &str) -> Option<String> {
 }
 
 /// Rule 3's directory of a source path: `sys/dev/<dir>/` gives `<dir>` (`""` at its root),
-/// `sys/arch/<arch>/..` gives `<arch>`; any other, `None`.
+/// `sys/arch/<arch>/..` gives `<arch>`, a file of a directory of [`TOP_DIRS`] its name; any
+/// other, `None`.
 pub(crate) fn source_dir(src: &str) -> Option<String> {
+    if let Some((_, name)) = TOP_DIRS.iter().find(|(top, _)| {
+        src.strip_prefix(top)
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+    }) {
+        return Some(name.to_string());
+    }
     if let Some(rest) = src.strip_prefix("sys/dev/") {
         return Some(
             rest.rsplit_once('/')
@@ -1201,6 +1214,10 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
             ("sys/arch/arm64/dev/simplebus.rs", Some("arm64")),
             ("sys/arch/arm64/include/fdt.rs", Some("arm64")),
             ("sys/kern/subr_autoconf.rs", None),
+            ("sys/scsi/sd.rs", Some("scsi")),
+            ("sys/scsi/sdvar.rs", Some("scsi")),
+            ("sys/scsi/x/y.rs", None),
+            ("sys/scsi/", None),
         ] {
             assert_eq!(source_dir(src).as_deref(), dir, "{src}");
         }
