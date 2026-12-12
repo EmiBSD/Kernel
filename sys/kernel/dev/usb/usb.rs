@@ -1161,6 +1161,24 @@ fn tap_records(
         emit(&h.0[..hlen], None, BPF_DIRECTION_IN);
     }
 }
+
+/// Host tests: the explore of usb(4) node `dev`'s bus waited for, queued or running
+/// (the drivers' tests above a bus: uhub(4)).
+#[cfg(test)]
+pub(crate) fn usb_test_wait_explore(dev: &DevRef) {
+    if let Some(sc) = usb_softc(dev) {
+        usb_wait_task(&sc.explore_task);
+    }
+}
+
+/// Host tests: no bus counted and no explore pending, as an earlier test that stopped half
+/// way may have left them (the next bus's attach then starts the task threads).
+#[cfg(test)]
+pub(crate) fn usb_test_taskq_reset() {
+    let mut g = USB_TASKQ.lock();
+    g.nbuses = 0;
+    g.explore_pending = 0;
+}
 /* </CODE> */
 
 /* <TESTS> */

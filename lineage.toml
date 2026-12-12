@@ -5407,6 +5407,14 @@ license = "NetBSD Foundation BSD-2 notice"
 notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 122-124), the task queues and threads (the running task by address), the soft interrupt, open and close; usbioctl follows; bsd's copy serves the controllers until the flip; 0 unsafe"
 
 [[module]]
+rust = "sys/kernel/dev/usb/uhub.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhub.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+notes = "N7.10a.c2: uhub(4) as one native driver for the usb and uhub rows; the hub, its ports and translators counted blocks the hub device owns (cycles broken at the detach); the change map 256 bits, atomic (OPENBSD_BUGS row 125); the attach's bad path closes the interrupt pipe (row 126); bsd's copy serves the controllers until the flip; 0 unsafe"
+
+[[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"
 lz = ["sys/dev/usb/uwacom.rs"]
 status = "redesigned"
