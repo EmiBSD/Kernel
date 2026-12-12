@@ -1680,6 +1680,8 @@ pub(crate) mod fake_hc {
         requests: Mutex<Vec<UsbDeviceRequest>>,
         /// The device model that answers control requests at once, whatever the mode.
         answer: Mutex<Option<Answer>>,
+        /// The data of the outgoing control transfers the model answered, oldest first.
+        written: Mutex<Vec<Vec<u8>>>,
     }
 
     impl FakeHc {
@@ -1694,6 +1696,7 @@ pub(crate) mod fake_hc {
                 inflight: Mutex::new(Vec::new()),
                 requests: Mutex::new(Vec::new()),
                 answer: Mutex::new(None),
+                written: Mutex::new(Vec::new()),
             }))
         }
 
@@ -1722,6 +1725,16 @@ pub(crate) mod fake_hc {
                         }
                         n as u32
                     } else {
+                        let len = x.length.get() as usize;
+                        let mut out = alloc::vec![0u8; len];
+                        if let Some(b) = x.owned.lock().dmabuf.as_ref() {
+                            let m = len.min(b.len());
+                            b.copy_out(0, &mut out[..m]);
+                        }
+                        self.written
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(out);
                         x.length.get()
                     };
                     x.actlen.set(n);
@@ -1745,6 +1758,11 @@ pub(crate) mod fake_hc {
         /// The requests started so far, emptied.
         pub fn take_requests(&self) -> Vec<UsbDeviceRequest> {
             core::mem::take(&mut *self.requests.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+
+        /// The data of the outgoing control transfers the model answered so far, emptied.
+        pub fn take_written(&self) -> Vec<Vec<u8>> {
+            core::mem::take(&mut *self.written.lock().unwrap_or_else(PoisonError::into_inner))
         }
 
         /// How many transfers are in flight.

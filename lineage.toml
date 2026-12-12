@@ -5396,7 +5396,7 @@ crate = "kernel"
 lz = ["sys/dev/usb/usb_subr.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1 wrote the part usbdi needs (usb_delay_ms, the descriptor search and parse, usbd_fill_iface_data, usbd_setup_pipe, usbd_set_address; rows 110, 112, 113); N7.10a.c2 the rest of usb_subr.c (strings and devinfo, the port reset, the configuration, usbd_new_device, usbd_probe_and_attach, USB_DEVICEINFO's fill, usb_free_device, usbd_detach; rows 117-121) and fake_dev, the tests' device model; bsd's copy serves the class drivers until the flip; 0 unsafe"
+notes = "N7.10a.c1 wrote the part usbdi needs (usb_delay_ms, the descriptor search and parse, usbd_fill_iface_data, usbd_setup_pipe, usbd_set_address; rows 110, 112, 113); N7.10a.c2 the rest of usb_subr.c (strings and devinfo, the port reset, the configuration, usbd_new_device, usbd_probe_and_attach, USB_DEVICEINFO's fill, usb_free_device, usbd_detach; rows 117-121) and fake_dev, the tests' device model; bsd's copy serves the class drivers until the flip; 0 unsafe. [[module.fn]] rows owed at the flip (bsd's copy still defines the LZ names): cstrlen -> cstr (renamed); append -> CBuf::put (renamed); cdesc_bytes -> cdesc_at (merged); usbd_walk_endpoints and usbd_fix_max_packet -> usbd_parse_idesc (merged: the high speed wMaxPacketSize correction written back in place, as the C does); usbd_free_config and usbd_free_iface_data dropped (the configuration and its interfaces' endpoints are counted records that go with their owner, set_cfg(None)); subdevs_free -> usb_free_device (merged)"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usb.rs"
@@ -5404,7 +5404,7 @@ crate = "kernel"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 122-124), the task queues and threads (the running task by address), the soft interrupt, open, close and usbioctl (usb_fill_udc_task and usb_fill_udf_task one usb_fill_desc_task; row 127); bsd's copy serves the controllers until the flip; 0 unsafe"
+notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 122-124), the task queues and threads (the running task by address), the soft interrupt, open, close and usbioctl (usb_fill_udc_task and usb_fill_udf_task one usb_fill_desc_task; rows 127, 128); bsd's copy serves the controllers until the flip; 0 unsafe. [[module.fn]] rows owed at the flip (bsd's copy still defines the LZ names): usb_fill_udc_task and usb_fill_udf_task -> usb_fill_desc_task (merged); usb_run_in_task_thread -> usb_run_fill_task (renamed); usb_run_task -> usb_take_task, usb_task_run, usb_task_done (split); UsbTaskq, USB_NBUSES, USB_RUN_TASKS, USB_RUN_ABORT_TASKS, EXPLORE_PENDING -> TaskRun, USB_TASKQ (merged); USB_TASK_THREAD_PROC and USB_ABORT_TASK_THREAD_PROC dropped (kthread_create's out parameters, read by nothing; the threads are thread::Start::UsbTask and UsbAbortTask); USB_CD and USB_CA -> UsbDriver, USB (merged); NUSB dropped (usb(4) is always configured); UsbWire and usb_wire_at dropped (the descriptors are sysdefs' plain-data types read by offset, cdesc_at and pod_from_bytes, with no unsafe view)"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhub.rs"
@@ -5412,7 +5412,7 @@ crate = "kernel"
 lz = ["sys/dev/usb/uhub.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c2: uhub(4) as one native driver for the usb and uhub rows; the hub, its ports and translators counted blocks the hub device owns (cycles broken at the detach); the change map 256 bits, atomic (OPENBSD_BUGS row 125); the attach's bad path closes the interrupt pipe (row 126); bsd's copy serves the controllers until the flip; 0 unsafe"
+notes = "N7.10a.c2: uhub(4) as one native driver for the usb and uhub rows; the hub, its ports and translators counted blocks the hub device owns (cycles broken at the detach); the change map 256 bits, atomic (OPENBSD_BUGS row 125); the attach's bad path closes the interrupt pipe (row 126); bsd's copy serves the controllers until the flip; 0 unsafe. [[module.fn]] rows owed at the flip: UHUB_CD, UHUB_CA and UHUB_UHUB_CA -> UhubDriver, UHUB (merged: one driver for both attachments)"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"

@@ -135,6 +135,7 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use alloc::vec::Vec;
 use hal::mem::malloc::{M_NOWAIT, MArray};
 use hal::sync::sleep::{PRIBIO, cold, tsleep_nsec};
+use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::dev::usb::usb::{
     UC_BUS_POWERED, UC_SELF_POWERED, UDESC_CONFIG, UDESC_DEVICE, UDESC_ENDPOINT,
@@ -218,17 +219,6 @@ pub fn usbd_errstr(err: UsbdStatus) -> &'static str {
 /// The bytes of the C string in `b`: up to its first NUL, all of `b` without one.
 pub fn cstr(b: &[u8]) -> &[u8] {
     &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]
-}
-
-/// `strlcpy(dst, src, sizeof(dst))` of the C string in `src`: as much as fits with its NUL.
-fn strlcpy(dst: &mut [u8], src: &[u8]) {
-    let s = cstr(src);
-    let Some(room) = dst.len().checked_sub(1) else {
-        return;
-    };
-    let n = s.len().min(room);
-    dst[..n].copy_from_slice(&s[..n]);
-    dst[n] = 0;
 }
 
 /// A chain of C `snprintf`s into one buffer (`cp += strlen(cp)` between them): each piece
@@ -514,8 +504,13 @@ pub fn usbd_port_disown_to_1_1(dev: &DeviceRef, port: i32) -> UsbdStatus {
         if ugetw(ps.wPortStatus) & UPS_CURRENT_CONNECT_STATUS == 0 {
             return USBD_NORMAL_COMPLETION;
         }
+        // The C's `while (!(change & UPS_C_PORT_RESET) && --n > 0)`: the change ends the
+        // wait before the count is taken, so a change seen on the tenth read is a success.
+        if ugetw(ps.wPortChange) & UPS_C_PORT_RESET != 0 {
+            break;
+        }
         n -= 1;
-        if ugetw(ps.wPortChange) & UPS_C_PORT_RESET != 0 || n == 0 {
+        if n == 0 {
             break;
         }
     }
@@ -545,8 +540,12 @@ pub fn usbd_reset_port(dev: &DeviceRef, port: i32) -> Result<(), Errno> {
         if ugetw(ps.wPortStatus) & UPS_CURRENT_CONNECT_STATUS == 0 {
             return Ok(());
         }
+        // As in `usbd_port_disown_to_1_1`: the change first, then the count.
+        if ugetw(ps.wPortChange) & UPS_C_PORT_RESET != 0 {
+            break;
+        }
         n -= 1;
-        if ugetw(ps.wPortChange) & UPS_C_PORT_RESET != 0 || n == 0 {
+        if n == 0 {
             break;
         }
     }
@@ -1377,7 +1376,8 @@ fn usbd_new_device_enum(
     if dev.quirks().uq_flags & UQ_EHCI_NEEDTO_DISOWN != 0 {
         // only effective when the target device is on ehci
         if bus.usbrev == USBREV_2_0 {
-            if let Some(h) = dev.myhub.read().clone() {
+            let myhub = dev.myhub.read().clone();
+            if let Some(h) = myhub {
                 let _ = usbd_port_disown_to_1_1(&h, port);
                 // reset_port required to finish disown request
                 let _ = usbd_reset_port(&h, port);
@@ -1470,10 +1470,10 @@ pub fn usbd_fill_deviceinfo(dev: &UsbdDevice, di: &mut UsbDeviceInfo) {
     di.udi_addr = dev.address.get();
     {
         let st = dev.strings.lock();
-        strlcpy(&mut di.udi_vendor, st.vendor.as_deref().unwrap_or(&[]));
-        strlcpy(&mut di.udi_product, st.product.as_deref().unwrap_or(&[]));
+        let _ = strlcpy(&mut di.udi_vendor, st.vendor.as_deref().unwrap_or(&[]));
+        let _ = strlcpy(&mut di.udi_product, st.product.as_deref().unwrap_or(&[]));
         if let Some(s) = st.serial.as_deref() {
-            strlcpy(&mut di.udi_serial, s);
+            let _ = strlcpy(&mut di.udi_serial, s);
         }
     }
     usbd_printBCD(&mut di.udi_release, i32::from(ugetw(dd.bcdDevice)));
@@ -1498,7 +1498,7 @@ pub fn usbd_fill_deviceinfo(dev: &UsbdDevice, di: &mut UsbDeviceInfo) {
             .iter_mut()
             .zip(sd.iter().map_while(Option::as_ref))
         {
-            strlcpy(name, d.xname_bytes());
+            let _ = strlcpy(name, d.xname_bytes());
         }
     }
 
@@ -1653,10 +1653,10 @@ pub(crate) mod fake_dev {
     use sysdefs::dev::usb::usb::{
         UDCLASS_HUB, UDESC_CONFIG, UDESC_DEVICE, UDESC_ENDPOINT, UDESC_HUB, UDESC_INTERFACE,
         UDESC_STRING, UDPROTO_HSHUBSTT, UE_DIR_IN, UE_INTERRUPT, UHF_C_PORT_CONNECTION,
-        UHF_C_PORT_RESET, UHF_PORT_ENABLE, UHF_PORT_POWER, UHF_PORT_RESET, UICLASS_HUB,
-        UPS_C_PORT_RESET, UPS_CURRENT_CONNECT_STATUS, UPS_PORT_ENABLED, UPS_PORT_POWER,
-        UR_CLEAR_FEATURE, UR_GET_DESCRIPTOR, UR_GET_STATUS, UR_SET_ADDRESS, UR_SET_CONFIG,
-        UR_SET_FEATURE, UT_READ_CLASS_DEVICE, UT_READ_CLASS_OTHER, UT_READ_DEVICE,
+        UHF_C_PORT_RESET, UHF_PORT_DISOWN_TO_1_1, UHF_PORT_ENABLE, UHF_PORT_POWER, UHF_PORT_RESET,
+        UICLASS_HUB, UPS_C_PORT_RESET, UPS_CURRENT_CONNECT_STATUS, UPS_PORT_ENABLED,
+        UPS_PORT_POWER, UR_CLEAR_FEATURE, UR_GET_DESCRIPTOR, UR_GET_STATUS, UR_SET_ADDRESS,
+        UR_SET_CONFIG, UR_SET_FEATURE, UT_READ_CLASS_DEVICE, UT_READ_CLASS_OTHER, UT_READ_DEVICE,
         UT_WRITE_CLASS_OTHER, UT_WRITE_DEVICE, UsbDeviceRequest, ugetw,
     };
 
@@ -1678,6 +1678,11 @@ pub(crate) mod fake_dev {
         pub dev: Option<usize>,
         /// A reset that never ends (`UPS_C_PORT_RESET` never set).
         pub stuck: bool,
+        /// A reset (or a disown) whose change appears at this `GET_STATUS` read after the
+        /// request (0: at once on a reset, never on a disown).
+        pub late: u8,
+        /// The reads left before a late change appears.
+        pub countdown: u8,
     }
 
     /// A device.
@@ -1889,13 +1894,28 @@ pub(crate) mod fake_dev {
                 (UT_READ_CLASS_DEVICE, UR_GET_STATUS) => Ok(vec![0; 4]),
                 (UT_READ_CLASS_OTHER, UR_GET_STATUS) => {
                     let p = port(d, index)?;
+                    let mut done = None;
+                    if p.countdown > 0 {
+                        p.countdown -= 1;
+                        if p.countdown == 0 {
+                            p.status |= UPS_PORT_ENABLED;
+                            p.change |= UPS_C_PORT_RESET;
+                            done = Some(p.dev);
+                        }
+                    }
                     let mut v = p.status.to_le_bytes().to_vec();
                     v.extend_from_slice(&p.change.to_le_bytes());
+                    if let Some(plugged) = done {
+                        self.default = plugged;
+                    }
                     Ok(v)
                 }
                 (UT_WRITE_CLASS_OTHER, UR_SET_FEATURE) => {
                     let p = port(d, index)?;
                     match i32::from(value) {
+                        UHF_PORT_RESET | UHF_PORT_DISOWN_TO_1_1 if p.late > 0 => {
+                            p.countdown = p.late;
+                        }
                         UHF_PORT_RESET if !p.stuck => {
                             p.status |= UPS_PORT_ENABLED;
                             p.change |= UPS_C_PORT_RESET;
@@ -2547,17 +2567,30 @@ mod tests {
         let sf = (UT_WRITE_CLASS_OTHER, UR_SET_FEATURE);
         let gs = (UT_READ_CLASS_OTHER, UR_GET_STATUS);
         let cf = (UT_WRITE_CLASS_OTHER, UR_CLEAR_FEATURE);
-        let cases: [(&str, i32, Result<(), Errno>, usize, usize); 4] = [
+        let cases: [(&str, i32, Result<(), Errno>, usize, usize); 7] = [
             // name, port, result, GET_STATUS count, CLEAR_FEATURE count
             ("plugged", 1, Ok(()), 1, 1),
             ("empty", 2, Ok(()), 1, 0),
             ("stuck", 3, Err(Errno::ETIMEDOUT), 10, 1),
             ("no such port", 9, Err(Errno::EIO), 0, 0),
+            // The C's `--n` is not taken once the change is seen: the tenth read ends well.
+            ("change on the tenth read", 4, Ok(()), 10, 1),
+            ("change on the fifth read", 5, Ok(()), 5, 1),
+            (
+                "change on the eleventh read",
+                6,
+                Err(Errno::ETIMEDOUT),
+                10,
+                1,
+            ),
         ];
         for (name, port, want, ngs, ncf) in cases {
-            let mut hub = fake_dev::hub(3, 1, 2);
+            let mut hub = fake_dev::hub(6, 1, 2);
             if let Some((_, ports)) = hub.hub.as_mut() {
                 ports[2].stuck = true;
+                ports[3].late = 10;
+                ports[4].late = 5;
+                ports[5].late = 11;
             }
             // The hub at address 5, so the device a reset puts at address 0 is not it.
             hub.addr = 5;
@@ -2566,6 +2599,9 @@ mod tests {
                 let mut wl = fake_dev::lock(&w);
                 wl.plug(0, 1, 1, 0);
                 wl.plug(0, 3, 1, 0);
+                wl.plug(0, 4, 1, 0);
+                wl.plug(0, 5, 1, 0);
+                wl.plug(0, 6, 1, 0);
             }
             let (hc, a) = modelled(&w);
             a.dev.address.set(5);
@@ -2610,6 +2646,27 @@ mod tests {
         fake_dev::lock(&w).unplug(0, 1);
         assert_eq!(usbd_port_disown_to_1_1(&a.dev, 1), USBD_NORMAL_COMPLETION);
         assert_eq!(hc.take_requests().len(), 2);
+
+        // A disown whose reset change comes on the tenth read ends well (the C's `--n` is
+        // not taken once the change is seen); on the eleventh it is too late.
+        for (late, want, nreq) in [
+            (10u8, USBD_NORMAL_COMPLETION, 11),
+            (3, USBD_NORMAL_COMPLETION, 4),
+            (11, USBD_TIMEOUT, 11),
+        ] {
+            let mut hub = fake_dev::hub(1, 1, 2);
+            if let Some((_, ports)) = hub.hub.as_mut() {
+                ports[0].late = late;
+            }
+            hub.addr = 5;
+            let w = World::make(vec![hub, fake_dev::device(0xff, 1, 2, 64, 50)], None);
+            fake_dev::lock(&w).plug(0, 1, 1, 0);
+            let (hc, a) = modelled(&w);
+            a.dev.address.set(5);
+            a.bus.use_polling.set(1);
+            assert_eq!(usbd_port_disown_to_1_1(&a.dev, 1), want, "late {late}");
+            assert_eq!(hc.take_requests().len(), nreq, "late {late}");
+        }
         let _ = take_log();
     }
 

@@ -391,7 +391,11 @@ pub struct UsbdBus {
     pub intr_context: AtomicCell<i32>,
     /// `no_intrs`.
     pub no_intrs: AtomicCell<u32>,
-    /// `soft`: the soft interrupt's handle (`usb_attach`), emptied by `usb_detach`.
+    /// `soft`: the soft interrupt's handle (`usb_attach`), emptied by `usb_detach`. Read by
+    /// `usb_schedsoftintr` from the controller's interrupt, so both writes run at
+    /// `splhardusb()` (`IPL_USB`): the interrupt cannot land on a writer's CPU while it holds
+    /// the cell, and another CPU's waits for the kernel lock the attach and the detach hold
+    /// (the controllers' interrupts are not `MPSAFE`).
     pub soft: ReadMostly<Option<SoftHandle>>,
 }
 

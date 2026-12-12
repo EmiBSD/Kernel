@@ -628,9 +628,12 @@ pub fn uhub_explore(dev: &DeviceRef) -> i32 {
         }
 
         // Recursive explore.
+        // Both handles bound before the explore, which sleeps: no read guard is held across
+        // it (a scrutinee's temporary would live to the end of the `if let`).
         let child = up.device.read().clone();
+        let h = child.as_ref().and_then(|c| c.hub.read().clone());
         if let Some(child) = child
-            && let Some(h) = child.hub.read().clone()
+            && let Some(h) = h
         {
             let _ = (h.explore)(&child);
         }
