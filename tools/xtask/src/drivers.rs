@@ -90,10 +90,16 @@ const IOCONFS: [(&str, &str); 2] = [
 /// falls; `--check` says when it can.
 const DRIVEROPS_CEILING: usize = 18;
 
-/// What of `hal` a driver file may name (rule 4): registers, DMA memory, locks, allocation
-/// and handles, the lists and pins, the interrupt levels and context, the C's memory barrier
-/// (`membar_sync`), the entropy input (rnd(4)'s `enqueue_randomness`).
-const HAL_ALLOWED: [&str; 8] = [
+/// What of `hal` a driver file may name (rule 4), each a module or an item with what is
+/// under it: registers, DMA memory, locks, allocation and handles, the lists and pins, the
+/// interrupt levels and context, the C's memory barrier (`membar_sync`), the entropy input
+/// (rnd(4)'s `enqueue_randomness`); and, by the user's decision of 2026-12-12, six items of
+/// `hal::user` by name (an ioctl's copies to and from userland, `copyin`/`copyout`, and the
+/// byte views of an `AbiPod` value, the C's casts of a structure to its bytes; never the rest
+/// of `hal::user`), the root's three adapter macros (`hal::ds`'s, exported at the crate root
+/// by `#[macro_export]`; hal-check D2 allows them too) and the soft interrupt a driver
+/// establishes as the C's `softintr_establish` (usb(4)).
+const HAL_ALLOWED: [&str; 19] = [
     "dev::mmio",
     "dev::dma",
     "sync",
@@ -102,6 +108,17 @@ const HAL_ALLOWED: [&str; 8] = [
     "cpu::intr",
     "cpu::start::barrier",
     "random",
+    "user::UserPtr",
+    "user::bytes_of",
+    "user::bytes_of_mut",
+    "user::zeroed",
+    "user::pod_from_bytes",
+    "user::pod_to_bytes",
+    "list_adapter",
+    "tree_adapter",
+    "pin_adapter",
+    "cpu::softintr::SoftHandle",
+    "cpu::softintr::establish_shared",
 ];
 
 /// The role traits a driver's file may implement, with the role's name (the roles of decision
@@ -1300,11 +1317,11 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
             "{:?}",
             check_paths(rel, ok)
         );
-        let bad = "use hal::vm::pmap::Pmap;\nuse hal::{sync::Mutexed, user::UserPtr};\nfn f() { hal::cpu::start::boot(); bsd::dev::x(); }\n";
+        let bad = "use hal::vm::pmap::Pmap;\nuse hal::{sync::Mutexed, user::KcopyToken};\nfn f() { hal::cpu::start::boot(); bsd::dev::x(); }\n";
         let f = check_paths(rel, bad);
         assert_eq!(f.len(), 4, "{f:?}");
         assert!(f[0].contains(":1: names `hal::vm::pmap::Pmap`"));
-        assert!(f[1].contains(":2: names `hal::user::UserPtr`"));
+        assert!(f[1].contains(":2: names `hal::user::KcopyToken`"));
         assert!(f[2].contains(":3: names `hal::cpu::start::boot`"));
         assert!(f[3].contains(":3: names `bsd::dev::x`; a driver never names bsd"));
     }
@@ -1413,6 +1430,49 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
             "{:?}",
             r.findings
         );
+    }
+
+    #[test]
+    fn rule_4_the_items_the_user_allowed_on_2026_12_12() {
+        let rel = "sys/kernel/dev/scsi/x.rs";
+        // Each accepted form: hal::user's six items by name (in a group, alone, with a path
+        // below an item), the three root adapter macros, the soft interrupt's two items.
+        let ok = "use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};\n\
+use hal::user::pod_from_bytes;\n\
+fn f() {\n\
+    hal::user::pod_to_bytes(&v, b);\n\
+    hal::user::UserPtr::<u8>::new(a).copyout_slice(d);\n\
+    let h = hal::cpu::softintr::establish_shared(IPL_SOFTUSB, f, arg);\n\
+}\n\
+use hal::cpu::softintr::SoftHandle;\n\
+hal::list_adapter!(pub L: E, entry);\n\
+hal::tree_adapter!(pub T: E, node);\n\
+hal::pin_adapter!(pub P: E, entry);\n";
+        assert!(
+            check_paths(rel, ok).is_empty(),
+            "{:?}",
+            check_paths(rel, ok)
+        );
+        // Their neighbours stay refused: the rest of hal::user, the rest of softintr, a name
+        // that only starts like an allowed one.
+        let bad = "use hal::user::{kcopy_token, copyin, AbiBytes};\n\
+fn f() { hal::cpu::softintr::establish(1, g, p); hal::user::bytes_of_ptr(x); }\n\
+hal::pin_adapter_unsealed!(X);\n";
+        let f = check_paths(rel, bad);
+        for name in [
+            "hal::user::kcopy_token",
+            "hal::user::copyin",
+            "hal::user::AbiBytes",
+            "hal::cpu::softintr::establish",
+            "hal::user::bytes_of_ptr",
+            "hal::pin_adapter_unsealed",
+        ] {
+            assert!(
+                f.iter().any(|m| m.contains(&format!("names `{name}`;"))),
+                "{name}: {f:?}"
+            );
+        }
+        assert_eq!(f.len(), 6, "{f:?}");
     }
 
     #[test]

@@ -211,7 +211,20 @@ A driver names, of `hal`, only the safe surfaces `cargo xtask drivers --check` a
 `hal::dev::mmio` (registers), `hal::dev::dma` (DMA buffers and segments), `hal::sync`
 (locks, `OnceStatic`), `hal::mem` (`MBox`, `MArc`, `AnyArc`, `malloc` types), `hal::ds`
 (lists, trees, `pin`), `hal::cpu::intr` (IPLs, `InIrq`), `hal::cpu::start::barrier` and
-`hal::random`. Never:
+`hal::random`. The user added three more on 2026-12-12 (N7.4), each named, nothing else of
+their modules:
+
+- of `hal::user`, the six items an ioctl needs: `UserPtr` (`copyin`/`copyout` of an ioctl's
+  user buffers: every driver with an ioctl copies to and from userland), `bytes_of`,
+  `bytes_of_mut`, `zeroed`, `pod_from_bytes` and `pod_to_bytes` (an `AbiPod` value as its
+  bytes and back, the C's casts of a structure to `u_int8_t *`);
+- the root's adapter macros `hal::list_adapter!`, `hal::tree_adapter!` and
+  `hal::pin_adapter!`: they are `hal::ds`'s, at the crate root only because `#[macro_export]`
+  puts them there (`cargo xtask hal-check`'s D2 allows them in `sys/kernel/dev/` too);
+- of `hal::cpu::softintr`, `SoftHandle` and `establish_shared`: a driver's soft interrupt, as
+  the C's `softintr_establish` (usb(4)).
+
+Never:
 
 - `hal`'s internals (`hal::arch`, `hal::vm`, a pmap, a register block's raw address);
 - `bsd` (the legacy tree) or a bridge of `bridges.toml`;
