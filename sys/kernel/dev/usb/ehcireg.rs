@@ -50,6 +50,7 @@
 //! `<dev/usb/ehcireg.h>`.
 //!
 //! Upstream: sys/dev/usb/ehcireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/ehcireg.rs@e8249449d905
 //!
 //! The capability registers sit at the start of the memory BAR; the operational registers
 //! follow at `EHCI_CAPLENGTH`. The periodic frame list, the queue heads (`struct ehci_qh`),
@@ -63,18 +64,21 @@
 //!   fields `u32`; the PCI configuration register numbers `i32` (`pci_conf_read`'s `int reg`).
 //! - Function-like macros (`EHCI_PORTSC(n)`, `EHCI_QTD_GET_BYTES(x)`, ...) are `const fn`s
 //!   with the macro's name in lower case (`docs/C_TO_RUST.md`).
-//! - The descriptors are `#[repr(C)]` structures of `Cell<u32>` with the C's sizes pinned by
-//!   compile-time checks. The driver keeps its software state next to them in the same DMA
-//!   chunk (`ehcivar.rs`), so it reaches them as `&'static` and every access to a member is
-//!   one volatile load or store through [`ehci_get`] and [`ehci_set`], which also do the
-//!   `letoh32`/`htole32` conversions (`docs/C_TO_RUST.md`, a structure a chip and the driver
-//!   share in DMA memory). The C marks only the isochronous descriptors' members `volatile`
-//!   and relies on `usb_syncmem` for the others; here every access is volatile.
-
-use core::cell::Cell;
-use core::ptr;
-
-use crate::machine::bus::BusSize;
+//! - The descriptors are `#[repr(C)]` and `sysdefs::abi_pod!` (no padding, any bit pattern
+//!   valid), their C sizes pinned by compile-time checks; the driver copies them, or one
+//!   word at its offset (`QH_LINK`, `QTD_STATUS`, ...), in and out of its DMA chunks by value
+//!   (`hal::dev::dma::DmaFrag::read`, `write`) and never holds a reference into DMA memory.
+//!   Their fields are the controller's little-endian words: the C's `htole32`/`letoh32` are
+//!   the identity on arm64, the one machine built before N10 (amd64 is little-endian too).
+//!
+//! ## Redesign
+//! - N7.10a.e: LZ's file moved into the kernel. Offsets are plain `usize` (LZ's `BusSize`, a
+//!   `bsd` machine type the kernel does not name). LZ's descriptors were structures of
+//!   `Cell<u32>` the driver reached as `&'static` in DMA memory, every member through one
+//!   volatile load or store (`ehci_get`, `ehci_set`, two `unsafe` blocks); they are plain
+//!   `AbiPod` words now, copied through a `DmaFrag` with no `unsafe`, and the member offsets
+//!   LZ's `ehci.rs` computed for its syncs (`QH_LINK`, `QTD_STATUS`, `ITD_NEXT`, ...) live
+//!   here beside the structures they measure.
 
 /*** PCI config registers ***/
 
@@ -129,13 +133,13 @@ pub const PCI_LEGSUP_USBLEGCTLSTS: i32 = 0x04;
 /*** EHCI capability registers ***/
 
 /// `EHCI_CAPLENGTH`: RO Capability register length field.
-pub const EHCI_CAPLENGTH: BusSize = 0x00;
+pub const EHCI_CAPLENGTH: usize = 0x00;
 /* reserved 0x01 */
 /// `EHCI_HCIVERSION`: RO Interface version number.
-pub const EHCI_HCIVERSION: BusSize = 0x02;
+pub const EHCI_HCIVERSION: usize = 0x02;
 
 /// `EHCI_HCSPARAMS`: RO Structural parameters.
-pub const EHCI_HCSPARAMS: BusSize = 0x04;
+pub const EHCI_HCSPARAMS: usize = 0x04;
 
 /// `EHCI_HCS_DEBUGPORT(x)`.
 pub const fn ehci_hcs_debugport(x: u32) -> u32 {
@@ -173,7 +177,7 @@ pub const fn ehci_hcs_n_ports(x: u32) -> u32 {
 }
 
 /// `EHCI_HCCPARAMS`: RO Capability parameters.
-pub const EHCI_HCCPARAMS: BusSize = 0x08;
+pub const EHCI_HCCPARAMS: usize = 0x08;
 
 /// `EHCI_HCC_EECP(x)`: extended ports caps.
 pub const fn ehci_hcc_eecp(x: u32) -> u32 {
@@ -201,11 +205,11 @@ pub const fn ehci_hcc_64bit(x: u32) -> u32 {
 }
 
 /// `EHCI_HCSP_PORTROUTE`: RO Companion port route description.
-pub const EHCI_HCSP_PORTROUTE: BusSize = 0x0c;
+pub const EHCI_HCSP_PORTROUTE: usize = 0x0c;
 
 /* EHCI operational registers.  Offset given by EHCI_CAPLENGTH register */
 /// `EHCI_USBCMD`: RO, RW, WO Command register.
-pub const EHCI_USBCMD: BusSize = 0x00;
+pub const EHCI_USBCMD: usize = 0x00;
 /// `EHCI_CMD_ITC_M`: RW interrupt threshold ctrl.
 pub const EHCI_CMD_ITC_M: u32 = 0x00ff0000;
 /// `EHCI_CMD_ITC_1`.
@@ -248,7 +252,7 @@ pub const EHCI_CMD_HCRESET: u32 = 0x00000002;
 pub const EHCI_CMD_RS: u32 = 0x00000001;
 
 /// `EHCI_USBSTS`: RO, RW, RWC Status register.
-pub const EHCI_USBSTS: BusSize = 0x04;
+pub const EHCI_USBSTS: usize = 0x04;
 /// `EHCI_STS_ASS`: RO async sched status.
 pub const EHCI_STS_ASS: u32 = 0x00008000;
 /// `EHCI_STS_PSS`: RO periodic sched status.
@@ -280,7 +284,7 @@ pub const EHCI_NORMAL_INTRS: u32 =
     EHCI_STS_IAA | EHCI_STS_HSE | EHCI_STS_PCD | EHCI_STS_ERRINT | EHCI_STS_INT;
 
 /// `EHCI_USBINTR`: RW Interrupt register.
-pub const EHCI_USBINTR: BusSize = 0x08;
+pub const EHCI_USBINTR: usize = 0x08;
 /// `EHCI_INTR_IAAE`: interrupt on async advance ena.
 pub const EHCI_INTR_IAAE: u32 = 0x00000020;
 /// `EHCI_INTR_HSEE`: host system error ena.
@@ -295,23 +299,23 @@ pub const EHCI_INTR_UEIE: u32 = 0x00000002;
 pub const EHCI_INTR_UIE: u32 = 0x00000001;
 
 /// `EHCI_FRINDEX`: RW Frame Index register.
-pub const EHCI_FRINDEX: BusSize = 0x0c;
+pub const EHCI_FRINDEX: usize = 0x0c;
 
 /// `EHCI_CTRLDSSEGMENT`: RW Control Data Structure Segment.
-pub const EHCI_CTRLDSSEGMENT: BusSize = 0x10;
+pub const EHCI_CTRLDSSEGMENT: usize = 0x10;
 
 /// `EHCI_PERIODICLISTBASE`: RW Periodic List Base.
-pub const EHCI_PERIODICLISTBASE: BusSize = 0x14;
+pub const EHCI_PERIODICLISTBASE: usize = 0x14;
 /// `EHCI_ASYNCLISTADDR`: RW Async List Base.
-pub const EHCI_ASYNCLISTADDR: BusSize = 0x18;
+pub const EHCI_ASYNCLISTADDR: usize = 0x18;
 
 /// `EHCI_CONFIGFLAG`: RW Configure Flag register.
-pub const EHCI_CONFIGFLAG: BusSize = 0x40;
+pub const EHCI_CONFIGFLAG: usize = 0x40;
 /// `EHCI_CONF_CF`: RW configure flag.
 pub const EHCI_CONF_CF: u32 = 0x00000001;
 
 /// `EHCI_PORTSC(n)`: RO, RW, RWC Port Status reg.
-pub const fn ehci_portsc(n: usize) -> BusSize {
+pub const fn ehci_portsc(n: usize) -> usize {
     0x40 + 4 * n
 }
 
@@ -363,7 +367,7 @@ pub const EHCI_PORT_RESET_COMPLETE: u32 = 2;
 
 /* Nonstandard register to set controller mode. */
 /// `EHCI_USBMODE`.
-pub const EHCI_USBMODE: BusSize = 0x68;
+pub const EHCI_USBMODE: usize = 0x68;
 /// `EHCI_USBMODE_CM_M`.
 pub const EHCI_USBMODE_CM_M: u32 = 0x00000003;
 /// `EHCI_USBMODE_CM_IDLE`.
@@ -431,15 +435,16 @@ pub const EHCI_ITD_NBUFFERS: usize = 7;
 
 /// `struct ehci_itd`: an isochronous transfer descriptor (high speed).
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EhciItd {
     /// `itd_next`.
-    pub itd_next: Cell<EhciLinkT>,
+    pub itd_next: EhciLinkT,
     /// `itd_ctl`: one transaction per microframe.
-    pub itd_ctl: [Cell<EhciIsocTransT>; 8],
+    pub itd_ctl: [EhciIsocTransT; 8],
     /// `itd_bufr`: the buffer pages; the low bits of the first three carry the endpoint.
-    pub itd_bufr: [Cell<EhciIsocBufrPtrT>; 7],
+    pub itd_bufr: [EhciIsocBufrPtrT; 7],
     /// `itd_bufr_hi`: 64-bit buffer pointers.
-    pub itd_bufr_hi: [Cell<EhciIsocBufrPtrT>; 7],
+    pub itd_bufr_hi: [EhciIsocBufrPtrT; 7],
 }
 
 /// `EHCI_ITD_GET_STATUS(x)`.
@@ -559,21 +564,22 @@ pub const EHCI_ITD_ALIGN: usize = 32;
 
 /// `struct ehci_sitd`: a split transaction isochronous transfer descriptor.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EhciSitd {
     /// `sitd_next`.
-    pub sitd_next: Cell<EhciLinkT>,
+    pub sitd_next: EhciLinkT,
     /// `sitd_endp`.
-    pub sitd_endp: Cell<u32>,
+    pub sitd_endp: u32,
     /// `sitd_sched`.
-    pub sitd_sched: Cell<u32>,
+    pub sitd_sched: u32,
     /// `sitd_trans`.
-    pub sitd_trans: Cell<u32>,
+    pub sitd_trans: u32,
     /// `sitd_bufr`.
-    pub sitd_bufr: [Cell<EhciPhysaddrT>; 2],
+    pub sitd_bufr: [EhciPhysaddrT; 2],
     /// `sitd_back`.
-    pub sitd_back: Cell<EhciLinkT>,
+    pub sitd_back: EhciLinkT,
     /// `sitd_bufr_hi`: 64bit.
-    pub sitd_bufr_hi: [Cell<EhciPhysaddrT>; 2],
+    pub sitd_bufr_hi: [EhciPhysaddrT; 2],
 }
 
 /// `EHCI_SITD_GET_ADDR(x)`: endpoint addr.
@@ -721,17 +727,18 @@ pub const EHCI_QTD_NBUFFERS: usize = 5;
 
 /// `struct ehci_qtd`: a queue element transfer descriptor.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EhciQtd {
     /// `qtd_next`.
-    pub qtd_next: Cell<EhciLinkT>,
+    pub qtd_next: EhciLinkT,
     /// `qtd_altnext`.
-    pub qtd_altnext: Cell<EhciLinkT>,
+    pub qtd_altnext: EhciLinkT,
     /// `qtd_status`.
-    pub qtd_status: Cell<u32>,
+    pub qtd_status: u32,
     /// `qtd_buffer`.
-    pub qtd_buffer: [Cell<EhciPhysaddrT>; EHCI_QTD_NBUFFERS],
+    pub qtd_buffer: [EhciPhysaddrT; EHCI_QTD_NBUFFERS],
     /// `qtd_buffer_hi`.
-    pub qtd_buffer_hi: [Cell<EhciPhysaddrT>; EHCI_QTD_NBUFFERS],
+    pub qtd_buffer_hi: [EhciPhysaddrT; EHCI_QTD_NBUFFERS],
 }
 
 /// `EHCI_QTD_GET_STATUS(x)`.
@@ -836,15 +843,16 @@ pub const EHCI_QTD_ALIGN: usize = 32;
 
 /// `struct ehci_qh`: a queue head, with its overlay qTD.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EhciQh {
     /// `qh_link`.
-    pub qh_link: Cell<EhciLinkT>,
+    pub qh_link: EhciLinkT,
     /// `qh_endp`.
-    pub qh_endp: Cell<u32>,
+    pub qh_endp: u32,
     /// `qh_endphub`.
-    pub qh_endphub: Cell<u32>,
+    pub qh_endphub: u32,
     /// `qh_curqtd`.
-    pub qh_curqtd: Cell<EhciLinkT>,
+    pub qh_curqtd: EhciLinkT,
     /// `qh_qtd`: the overlay.
     pub qh_qtd: EhciQtd,
 }
@@ -999,32 +1007,75 @@ pub const EHCI_QH_ALIGN: usize = 32;
 
 /// `struct ehci_fstn`: a periodic frame span traversal node.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EhciFstn {
     /// `fstn_link`.
-    pub fstn_link: Cell<EhciLinkT>,
+    pub fstn_link: EhciLinkT,
     /// `fstn_back`.
-    pub fstn_back: Cell<EhciLinkT>,
+    pub fstn_back: EhciLinkT,
 }
 
 /// `EHCI_FSTN_ALIGN`.
 pub const EHCI_FSTN_ALIGN: usize = 32;
 
-/// `letoh32(member)`: one volatile load of a descriptor member in DMA memory, converted from
-/// the controller's little-endian layout.
-#[inline]
-pub fn ehci_get(c: &Cell<u32>) -> u32 {
-    // SAFETY: the cell's own four bytes, aligned (`#[repr(C)]` at a 32-byte aligned address);
-    // the controller writes the memory, so the load is volatile; any bits are a `u32`.
-    u32::from_le(unsafe { ptr::read_volatile(c.as_ptr()) })
-}
+sysdefs::abi_pod!(EhciItd {
+    itd_next: EhciLinkT,
+    itd_ctl: [EhciIsocTransT; 8],
+    itd_bufr: [EhciIsocBufrPtrT; 7],
+    itd_bufr_hi: [EhciIsocBufrPtrT; 7],
+});
+sysdefs::abi_pod!(EhciSitd {
+    sitd_next: EhciLinkT,
+    sitd_endp: u32,
+    sitd_sched: u32,
+    sitd_trans: u32,
+    sitd_bufr: [EhciPhysaddrT; 2],
+    sitd_back: EhciLinkT,
+    sitd_bufr_hi: [EhciPhysaddrT; 2],
+});
+sysdefs::abi_pod!(EhciQtd {
+    qtd_next: EhciLinkT,
+    qtd_altnext: EhciLinkT,
+    qtd_status: u32,
+    qtd_buffer: [EhciPhysaddrT; EHCI_QTD_NBUFFERS],
+    qtd_buffer_hi: [EhciPhysaddrT; EHCI_QTD_NBUFFERS],
+});
+sysdefs::abi_pod!(EhciQh {
+    qh_link: EhciLinkT,
+    qh_endp: u32,
+    qh_endphub: u32,
+    qh_curqtd: EhciLinkT,
+    qh_qtd: EhciQtd,
+});
+sysdefs::abi_pod!(EhciFstn {
+    fstn_link: EhciLinkT,
+    fstn_back: EhciLinkT,
+});
 
-/// `member = htole32(v)`: one volatile store of a descriptor member in DMA memory.
-#[inline]
-pub fn ehci_set(c: &Cell<u32>, v: u32) {
-    // SAFETY: the cell's own four bytes, aligned; a `Cell` may be written through a shared
-    // reference, and the controller reads the memory, so the store is volatile.
-    unsafe { ptr::write_volatile(c.as_ptr(), v.to_le()) }
-}
+/// `offsetof(struct ehci_qh, qh_link)`: where a queue head's link word sits in its chunk.
+pub const QH_LINK: usize = core::mem::offset_of!(EhciQh, qh_link);
+/// `offsetof(struct ehci_qh, qh_endp)`.
+pub const QH_ENDP: usize = core::mem::offset_of!(EhciQh, qh_endp);
+/// `offsetof(struct ehci_qh, qh_endphub)`.
+pub const QH_ENDPHUB: usize = core::mem::offset_of!(EhciQh, qh_endphub);
+/// `offsetof(struct ehci_qh, qh_curqtd)`.
+pub const QH_CURQTD: usize = core::mem::offset_of!(EhciQh, qh_curqtd);
+/// `offsetof(struct ehci_qh, qh_qtd)`: the overlay.
+pub const QH_QTD: usize = core::mem::offset_of!(EhciQh, qh_qtd);
+/// The overlay's `qtd_status` in a queue head.
+pub const QH_QTD_STATUS: usize = QH_QTD + core::mem::offset_of!(EhciQtd, qtd_status);
+/// `offsetof(struct ehci_qtd, qtd_next)`.
+pub const QTD_NEXT: usize = core::mem::offset_of!(EhciQtd, qtd_next);
+/// `offsetof(struct ehci_qtd, qtd_altnext)`.
+pub const QTD_ALTNEXT: usize = core::mem::offset_of!(EhciQtd, qtd_altnext);
+/// `offsetof(struct ehci_qtd, qtd_status)`.
+pub const QTD_STATUS: usize = core::mem::offset_of!(EhciQtd, qtd_status);
+/// `offsetof(struct ehci_itd, itd_next)`.
+pub const ITD_NEXT: usize = core::mem::offset_of!(EhciItd, itd_next);
+/// `offsetof(struct ehci_itd, itd_ctl)`.
+pub const ITD_CTL: usize = core::mem::offset_of!(EhciItd, itd_ctl);
+/// `offsetof(struct ehci_sitd, sitd_trans)`.
+pub const SITD_TRANS: usize = core::mem::offset_of!(EhciSitd, sitd_trans);
 
 const _: () = {
     assert!(size_of::<EhciItd>() == 92);
@@ -1156,17 +1207,34 @@ mod tests {
     }
 
     #[test]
-    fn little_endian_access() {
+    fn descriptors_are_the_controllers_little_endian_words() {
         let qtd = EhciQtd {
-            qtd_next: Cell::new(0),
-            qtd_altnext: Cell::new(0),
-            qtd_status: Cell::new(0),
-            qtd_buffer: Default::default(),
-            qtd_buffer_hi: Default::default(),
+            qtd_status: 0x8000_0c80,
+            qtd_buffer: [0x1000, 0x2000, 0, 0, 0x5000],
+            ..EhciQtd::default()
         };
-        ehci_set(&qtd.qtd_status, 0x8000_0c80);
-        assert_eq!(qtd.qtd_status.get(), 0x8000_0c80u32.to_le());
-        assert_eq!(ehci_get(&qtd.qtd_status), 0x8000_0c80);
+        let mut b = [0u8; size_of::<EhciQh>()];
+        let qh = EhciQh {
+            qh_link: 0x1234_5662,
+            qh_qtd: qtd,
+            ..EhciQh::default()
+        };
+        assert!(hal::mem::pod::put(&mut b, 0, &qh));
+        assert_eq!(b[QH_LINK..QH_LINK + 4], 0x1234_5662u32.to_le_bytes());
+        let st = QH_QTD_STATUS;
+        assert_eq!(st, 24);
+        assert_eq!(b[st..st + 4], 0x8000_0c80u32.to_le_bytes());
+        assert_eq!(
+            b[QH_QTD + 12 + 16..QH_QTD + 12 + 20],
+            0x5000u32.to_le_bytes()
+        );
+        assert_eq!(hal::mem::pod::at::<EhciQh>(&b, 0), Some(qh));
+        assert_eq!(
+            (QH_LINK, QH_ENDP, QH_ENDPHUB, QH_CURQTD, QH_QTD),
+            (0, 4, 8, 12, 16)
+        );
+        assert_eq!((QTD_NEXT, QTD_ALTNEXT, QTD_STATUS), (0, 4, 8));
+        assert_eq!((ITD_NEXT, ITD_CTL, SITD_TRANS), (0, 4, 12));
     }
 
     #[test]

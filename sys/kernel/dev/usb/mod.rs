@@ -27,11 +27,15 @@
 //! parts of `usb_subr` and `usb` they need. Then (N7.10a.c2) the rest of `usb_subr`, usb(4)'s
 //! bus device and task threads (`usb`), and the hub driver, uhub(4) (`uhub`). Then xhci(4)
 //! (N7.10a.x): `xhcireg` (the registers and the structures in DMA memory), `xhcivar` (the core,
-//! its rings and slots) and `xhci`. Then ohci(4) (N7.10a.o): `ohcireg`, `ohcivar` (the core,
-//! its descriptor records and schedule) and `ohci`. Then uhci(4) (N7.10a.u): `uhcireg` (the
-//! registers and the descriptors in DMA memory), `uhcivar` (the core, its descriptors and
-//! schedule) and `uhci`.
+//! its rings and slots) and `xhci`. Then ehci(4) (N7.10a.e): `ehcireg`, `ehcivar` (the core,
+//! its descriptors' arenas) and `ehci`. Then ohci(4) (N7.10a.o): `ohcireg`, `ohcivar` (the
+//! core, its descriptor records and schedule) and `ohci`. Then uhci(4) (N7.10a.u): `uhcireg`
+//! (the registers and the descriptors in DMA memory), `uhcivar` (the core, its descriptors
+//! and schedule) and `uhci`.
 
+pub mod ehci;
+pub mod ehcireg;
+pub mod ehcivar;
 pub mod ohci;
 pub mod ohcireg;
 pub mod ohcivar;

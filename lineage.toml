@@ -4171,12 +4171,6 @@ status = "inherited"
 notes = "M16d: every define, typed by use (register offsets usize, 32-bit register bits u32, UART bits u8, AK4531/SRC/mixer numbers i32), the function-like macros as lower-case const fns; EAP_JYSTK_EN (defined twice) once; SRC_MAGIC keeps the C's (1<15) (unused); host tests of the macros, reference-backed test of every define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ehci_pci.rs"
-lz = ["sys/dev/pci/ehci_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/pci/gcu_reg.rs"
 lz = ["sys/dev/pci/gcu_reg.rs"]
 status = "inherited"
@@ -4903,19 +4897,488 @@ status = "adapted"
 adapted_by = ["sys/kernel/dev/sensors.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/usb/ehci.rs"
-lz = ["sys/dev/usb/ehci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ehcireg.rs"
+rust = "sys/kernel/dev/usb/ehcireg.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/ehcireg.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10a.e: <dev/usb/ehcireg.h> in the kernel: offsets usize (LZ's BusSize), the five DMA descriptors AbiPod (sysdefs::abi_pod!) copied through DmaFrags, the member offsets ehci.rs syncs beside them; 0 unsafe (LZ 2)"
+[[module.fn]]
+lz = "sys/dev/usb/ehcireg.rs::ehci_get"
+native = []
+kind = "dropped"
+reason = "letoh32 of a Cell in DMA memory: the descriptors are AbiPod words copied by value through hal's DmaFrag::read (one volatile load per word), no reference into DMA memory"
+[[module.fn]]
+lz = "sys/dev/usb/ehcireg.rs::ehci_set"
+native = []
+kind = "dropped"
+reason = "htole32 into a Cell in DMA memory: DmaFrag::write stores the AbiPod word (one volatile store), no reference into DMA memory"
 
 [[module]]
-rust = "sys/bsd/dev/usb/ehcivar.rs"
+rust = "sys/kernel/dev/usb/ehci.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ehci.rs"]
+status = "redesigned"
+notes = "N7.10a.e: ehci(4) in the kernel (bsd's copy deleted, ioconf row 64 the kernel's): the core leaked once, the bus's methods EhciBus and one EhciPipe per pipe over the kernel's USB core, the schedules, descriptors, transfers in flight and pipes' records in one Mutexed EhciState at IPL_SOFTUSB (ehcivar's arenas, typed ids), a transfer's descriptors reserved in one hold (SqtdWalk counts the qTDs first), completions in batches with the lock let go; rows 154-162 (sync_hc's lost wakeup, U120, reqdma, the leaked chain, the polled abort's sleep, alloc_itd's frames, CTRLDSSEGMENT, cur_xfers; row 159 kept); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_CD"
+native = ["sys/kernel/dev/pci/ehci_pci.rs::EHCI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::QH_LINK"
+native = ["sys/kernel/dev/usb/ehcireg.rs::QH_LINK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::QH_QTD_STATUS"
+native = ["sys/kernel/dev/usb/ehcireg.rs::QH_QTD_STATUS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::QTD_STATUS"
+native = ["sys/kernel/dev/usb/ehcireg.rs::QTD_STATUS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ITD_NEXT"
+native = ["sys/kernel/dev/usb/ehcireg.rs::ITD_NEXT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ITD_CTL"
+native = ["sys/kernel/dev/usb/ehcireg.rs::ITD_CTL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::SITD_TRANS"
+native = ["sys/kernel/dev/usb/ehcireg.rs::SITD_TRANS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EhciPipe::sqh"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciPipeSt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCIXFER_INIT"
+native = ["EHCIXFER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_BUS_METHODS"
+native = ["EhciBus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_ROOT_CTRL_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_ROOT_INTR_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_CTRL_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_INTR_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_BULK_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_DEVICE_ISOC_METHODS"
+native = ["EhciPipe", "sys/kernel/dev/usb/ehcivar.rs::PipeKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::EHCI_HUBD"
+native = ["ehci_hubd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_softc"
+native = []
+kind = "dropped"
+reason = "(struct ehci_softc *)bus: the bus methods are EhciBus, which holds the controller, and a pipe EhciPipe, which holds it too"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_pipe"
+native = ["ehci_pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_xfer"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciState::ex_of"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::devname"
+native = ["sys/kernel/dev/usb/ehcivar.rs::Ehci::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::queue_first"
+native = []
+kind = "dropped"
+reason = "SIMPLEQ_FIRST(&pipe->queue): the core's usbd_pipe_first, called by EhciPipe::transfer"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_intrhead_remove"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciState::intr_remove"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_intrhead_insert"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciState::intr_insert"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::xfer_buf"
+native = []
+kind = "dropped"
+reason = "the transfer's buffer as a raw slice: the root hub's reply is copied into its UsbDma (copy_in), the descriptors take its bus addresses (UsbDma::dmaaddr)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::frlength_ptr"
+native = []
+kind = "dropped"
+reason = "a raw pointer into frlengths: the frame lengths are an MArray borrowed under the transfer's owned lock"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::frlength"
+native = ["IsocChain::frlength"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::set_frlength"
+native = ["ehci_isoc_idone"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::sqh_sync"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQh::sync"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::sqtd_sync"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQtd::sync"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::itd_sync"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftItd::sync"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::qtd_clear"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQtd::set_qtd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::qh_clear"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftQh::set_qh"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::itd_clear"
+native = ["sys/kernel/dev/usb/ehcivar.rs::EhciSoftItd::set_itd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::qh_link_target"
+native = []
+kind = "dropped"
+reason = "an Option of a QH reference unwrapped with a panic: ehci_rem_qh takes the typed id's predecessor with a let-else that panics"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::default_pipe"
+native = []
+kind = "dropped"
+reason = "the device's default pipe unwrapped with a panic: ehci_setaddr answers EINVAL without one (UsbdDevice::default_pipe)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::sqtd_bounds"
+native = ["sys/kernel/dev/usb/ehcivar.rs::Td"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::itd_bounds"
+native = ["sys/kernel/dev/usb/ehcivar.rs::Td"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_allocx"
+native = ["EhciBus::allocx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_freex"
+native = ["EhciBus::freex"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_intr_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_isoc_transfer"
+native = ["EhciPipe::transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_isoc_abort"
+native = ["EhciPipe::abort"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_close"
+native = ["EhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_intr_close"
+native = ["EhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_isoc_close"
+native = ["EhciPipe::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_close"
+native = ["ehci_close_pipe"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_close"
+native = ["ehci_close_pipe"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_close"
+native = ["ehci_close_pipe"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_intr_done"
+native = ["EhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_root_ctrl_done"
+native = ["EhciPipe::done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_ctrl_done"
+native = ["ehci_device_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_done"
+native = ["ehci_device_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_done"
+native = ["ehci_device_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_bulk_start"
+native = ["ehci_device_data_start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehci.rs::ehci_device_intr_start"
+native = ["ehci_device_data_start"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ehcivar.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/ehcivar.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10a.e: <dev/usb/ehcivar.h> in the kernel: the softc's Cells -> Ehci (immutable, atomics, one Mutexed EhciState); the soft descriptors carved in place and linked by references -> records owning their DmaFrag, linked by typed ids in Vec arenas; ehci_xfer -> EhciXfer records in an Arena; the C's register macros as Ehci methods; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftItd::sitd"
+native = []
+kind = "dropped"
+reason = "the siTD view of an iTD's memory: an siTD's words are read and written at their offsets (EhciSoftItd::word, SITD_*)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftIslot"
+native = ["EhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftIslot::sqh"
+native = ["EhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc"
+native = ["Ehci", "EhciState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::regs"
+native = ["Ehci"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::async_head"
+native = ["EhciState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::flist_ptr"
+native = []
+kind = "dropped"
+reason = "a raw pointer into the frame list: EhciState::flist and set_flist read and write its UsbDma"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::flist"
+native = ["EhciState::flist"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::set_flist"
+native = ["EhciState::set_flist"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::softitd_slot"
+native = ["EhciState::softitd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::softitd"
+native = ["EhciState::softitd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::EhciSoftc::set_softitd"
+native = ["EhciState::set_softitd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eread1"
+native = ["Ehci::eread1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eread2"
+native = ["Ehci::eread2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eread4"
+native = ["Ehci::eread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::ewrite1"
+native = ["Ehci::ewrite1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::ewrite2"
+native = ["Ehci::ewrite2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::ewrite4"
+native = ["Ehci::ewrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoread1"
+native = ["Ehci::eoread1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoread2"
+native = ["Ehci::eoread2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoread4"
+native = ["Ehci::eoread4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eowrite1"
+native = ["Ehci::eowrite1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eowrite2"
+native = ["Ehci::eowrite2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eowrite4"
+native = ["Ehci::eowrite4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ehcivar.rs::eoff"
+native = ["Ehci::eoread1", "Ehci::eoread2", "Ehci::eoread4", "Ehci::eowrite1", "Ehci::eowrite2", "Ehci::eowrite4"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/usb/if_cdce.rs"
@@ -6062,6 +6525,28 @@ kind = "moved"
 lz = "sys/dev/usb/xhcivar.rs::xdwrite4"
 native = ["Xhci::xdwrite4"]
 kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/pci/ehci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/ehci_pci.rs"]
+status = "redesigned"
+notes = "N7.10a.e: ehci(4) at pci in the kernel (ioconf row 64 registers EHCI): a native Driver whose softc holds the leaked core, the chipset/tag once, the interrupt cookie and the C's sc_size test as a flag; the interrupt's argument the softc's counted handle; bsd's copy deleted; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/ehci_pci.rs::EhciPciSoftc"
+native = ["EhciPci", "EhciPciId"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/ehci_pci.rs::EhciPciSoftc::pc"
+native = ["EhciPciId"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ehci_pci.rs::EHCI_PCI_CA"
+native = ["EhciPciDriver", "EHCI"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/pci/ohci_pci.rs"
