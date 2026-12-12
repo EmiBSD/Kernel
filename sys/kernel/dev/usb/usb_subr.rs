@@ -84,9 +84,6 @@
 //!   configuration the device is in, counted.
 //! - Row 121: `usbd_new_device` answers `usbd_cache_devinfo`'s errno (`ENOMEM`, 12) as a
 //!   `usbd_status` (12 is `USBD_TOO_DEEP`); here `USBD_NOMEM`.
-//! - `option USBVERBOSE` is in GENERIC, but `usbdevs_data.h` (the vendor and product name
-//!   tables) is not ported (U117, the user's): `usbd_cache_devinfo` names a device without
-//!   strings as a kernel without the option does (`vendor 0x%04x`, `product 0x%04x`), as LZ.
 //! - `USB_DEBUG` is not in GENERIC: the `DPRINTF`s and its power-source check of
 //!   `usbd_set_config_index` are absent, and `usbd_probe_and_attach` prints its non-debug
 //!   message, as without the option.
@@ -164,6 +161,7 @@ use crate::dev::usb::usb_quirks::{
     UQ_BUS_POWERED, UQ_EHCI_NEEDTO_DISOWN, UQ_NO_STRINGS, UQ_POWER_CLAIM, UQ_SWAP_UNICODE,
     usbd_find_quirk,
 };
+use crate::dev::usb::usbdevs_data::{usb_known_product, usb_known_vendor};
 use crate::dev::usb::usbdi::{
     DEVINFOSIZE, USBD_DEFAULT_INTERVAL, USBD_DEFAULT_TIMEOUT, USBD_ERROR_MAX, USBD_INVAL,
     USBD_NO_ADDR, USBD_NO_POWER, USBD_NOMEM, USBD_NORMAL_COMPLETION, USBD_SET_ADDR_FAILED,
@@ -381,9 +379,10 @@ fn usb_string_alloc() -> Option<MArray<u8>> {
 }
 
 /// `usbd_cache_devinfo`: the device's serial number, vendor and product strings read and
-/// kept; a vendor or product the device does not name is its number (`vendor 0x%04x`: the
-/// name tables of `USBVERBOSE` are not ported). `ENOMEM` when a string cannot be had; those
-/// made before stay with the device, as the C's.
+/// kept; a vendor or product the device does not name is the one `option USBVERBOSE`'s
+/// tables give its ids ([`usb_known_vendor`], [`usb_known_product`]: `usbdevs_data.h`, the
+/// first entry, cut to the buffer), else its number (`vendor 0x%04x`, `product 0x%04x`).
+/// `ENOMEM` when a string cannot be had; those made before stay with the device, as the C's.
 pub fn usbd_cache_devinfo(dev: &DeviceRef) -> Result<(), Errno> {
     let udd = dev.ddesc();
 
@@ -400,7 +399,14 @@ pub fn usbd_cache_devinfo(dev: &DeviceRef) -> Result<(), Errno> {
         vendor[0] = 0;
     }
     if cstr(&vendor).is_empty() {
-        CBuf::new(&mut vendor).put(format_args!("vendor 0x{:04x}", ugetw(udd.idVendor)));
+        match usb_known_vendor(ugetw(udd.idVendor)) {
+            Some(name) => {
+                let _ = strlcpy(&mut vendor, name.as_bytes());
+            }
+            None => {
+                CBuf::new(&mut vendor).put(format_args!("vendor 0x{:04x}", ugetw(udd.idVendor)));
+            }
+        }
     }
     dev.strings.lock().vendor = Some(vendor);
 
@@ -411,7 +417,14 @@ pub fn usbd_cache_devinfo(dev: &DeviceRef) -> Result<(), Errno> {
         product[0] = 0;
     }
     if cstr(&product).is_empty() {
-        CBuf::new(&mut product).put(format_args!("product 0x{:04x}", ugetw(udd.idProduct)));
+        match usb_known_product(ugetw(udd.idVendor), ugetw(udd.idProduct)) {
+            Some(name) => {
+                let _ = strlcpy(&mut product, name.as_bytes());
+            }
+            None => {
+                CBuf::new(&mut product).put(format_args!("product 0x{:04x}", ugetw(udd.idProduct)));
+            }
+        }
     }
     dev.strings.lock().product = Some(product);
 
@@ -2412,6 +2425,35 @@ pub(crate) mod tests {
         // A string the device does not have: stalled.
         assert!(!usbd_get_string(&a.dev, 7, &mut buf));
         assert_eq!(buf[0], b'x');
+    }
+
+    #[test]
+    fn cache_devinfo_names_by_the_usbverbose_tables() {
+        let _g = serialize();
+        let w = strings_world(vec![string_units(&[0x0409])]);
+        let (_hc, a) = modelled(&w);
+        a.dev.langid.set(USBD_NOLANG);
+        let mut dd = a.dev.ddesc();
+        // No manufacturer, product or serial string: the tables name them.
+        dd.iManufacturer = 0;
+        dd.iProduct = 0;
+        dd.iSerialNumber = 0;
+        usetw(&mut dd.idVendor, 0x03f0);
+        usetw(&mut dd.idProduct, 0x0004);
+        a.dev.set_ddesc(&dd);
+        assert_eq!(usbd_cache_devinfo(&a.dev), Ok(()));
+        {
+            let st = a.dev.strings.lock();
+            assert_eq!(text(st.vendor.as_deref().unwrap_or(&[])), "Hewlett Packard");
+            assert_eq!(text(st.product.as_deref().unwrap_or(&[])), "DeskJet 895C");
+        }
+        // A known vendor with an unknown product keeps the product's number.
+        usetw(&mut dd.idProduct, 0xfffe);
+        a.dev.set_ddesc(&dd);
+        assert_eq!(usbd_cache_devinfo(&a.dev), Ok(()));
+        let st = a.dev.strings.lock();
+        assert_eq!(text(st.vendor.as_deref().unwrap_or(&[])), "Hewlett Packard");
+        assert_eq!(text(st.product.as_deref().unwrap_or(&[])), "product 0xfffe");
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub mod usb_mem;
 pub mod usb_quirks;
 pub mod usb_subr;
 pub mod usbdevs;
+#[rustfmt::skip] // its licence zone keeps a C notice's trailing space
+pub mod usbdevs_data;
 pub mod usbdi;
 pub mod usbdi_util;
 pub mod usbdivar;
