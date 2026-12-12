@@ -3870,6 +3870,8 @@ mod tests {
         sc.noport.store(ports as i32, Ordering::Relaxed);
         assert!(sc.bus.set(a.bus.clone()).is_ok());
         a.dev.speed.set(USB_SPEED_HIGH);
+        // A device behind the root hub: `ehci_open` takes depth 0 for the root hub's own.
+        a.dev.depth.set(1);
         Fx {
             sc,
             a,
@@ -4388,12 +4390,13 @@ mod tests {
             Err(USBD_IOERROR)
         );
 
-        // The hub descriptor: 4 ports, no power switching, row 145's length.
+        // The hub descriptor: 4 ports, no power switching, row 145's length (two bytes of
+        // `DeviceRemovable` per eight ports, not one).
         let h = reply((UR_GET_DESCRIPTOR, UT_READ_CLASS_DEVICE, 0, 0), 64, &mut rs).unwrap();
         let ch = UHD_PWR_NO_SWITCH.to_le_bytes();
-        assert_eq!(h, [9, UDESC_HUB, 4, ch[0], ch[1], 200, 0, 0, 0]);
+        assert_eq!(h, [10, UDESC_HUB, 4, ch[0], ch[1], 200, 0, 0, 0, 0]);
         sc.noport.store(9, Ordering::Relaxed);
-        assert_eq!(ehci_hubd(sc).bDescLength, 11);
+        assert_eq!(ehci_hubd(sc).bDescLength, 12);
         sc.noport.store(4, Ordering::Relaxed);
 
         // A port's status and its change bits; a port out of range.
@@ -4544,16 +4547,16 @@ mod tests {
         let fx = scheduled(2, 256);
         let (p, pm) = bulk(&fx);
         let pid = pm.id.unwrap();
-        let free = fx.sc.st.lock().nfreeqtds;
         let a = xfer(&fx, &p, 0);
         assert_eq!(ehci_device_data_start(fx.sc, pid, &p, &a), USBD_IN_PROGRESS);
-        // A zero-length bulk transfer: two qTDs.
-        assert_eq!(fx.sc.st.lock().nfreeqtds, free - 2);
+        // The free list is filled a chunk at a time, on the first allocation: count from the
+        // transfer's start. A zero-length bulk transfer holds two qTDs.
+        let free = fx.sc.st.lock().nfreeqtds;
         pm.done(&p, &a);
         let st = fx.sc.st.lock();
         assert_eq!(st.intr_first, None);
         assert!(st.ex_of(pid, &a).is_none());
-        assert_eq!(st.nfreeqtds, free);
+        assert_eq!(st.nfreeqtds, free + 2);
         let q = st.pipes.get(pid.0).unwrap().sqh.unwrap();
         assert_eq!(st.qh(q).word(QH_QTD_STATUS), EHCI_QTD_HALTED);
         assert_eq!(st.qh(q).sqtd, None);
