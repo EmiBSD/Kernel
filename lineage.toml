@@ -25754,6 +25754,81 @@ license = "none"
 notes = "N7.4d: scsi_message.h in the kernel beside bsd's copy (siop keeps that one until the flip), unchanged: constants and const fns"
 
 [[module]]
+rust = "sys/kernel/dev/scsi/scsiconf.rs"
+crate = "kernel"
+lz = ["sys/scsi/scsiconf.rs"]
+status = "redesigned"
+notes = "N7.4a1: scsiconf.h's half in the kernel beside bsd's copy (the .c half is N7.4a2; bsd's stays until the flip, N7.4f): the transfer an owned PoolBox moved through the adapter and back (U97), plain fields; links, pools and the bus counted (LinkRef an erased MArc, the link not Unpin), the adapter and the io source traits, handler kinds a closed enum, devid a counted value with its own bytes"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiDevProbeFn"
+native = ["ScsiAdapter"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiAdapterIoctlFn"
+native = ["ScsiAdapter"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiIoGetFn"
+native = ["IoSource"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiIoPutFn"
+native = ["IoSource"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiIopool::default"
+native = []
+kind = "dropped"
+reason = "a pool is made by scsi_iopool_init with its io source (ScsiIopool::new) and counted; no zeroed pool exists"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiLink::default"
+native = []
+kind = "dropped"
+reason = "a link is made by ScsiLink::new with its bus, target and lun (scsi_probe_link's initialisation); no zeroed link exists"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiLink::bus"
+native = []
+kind = "dropped"
+reason = "link->bus is the link's field bus, a counted BusRef (the bus's shared words), not a &'static softc read through a Cell"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::data"
+native = ["ScsiXfer::data_kva", "ScsiXfer::data_bytes"]
+kind = "split"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::datalen"
+native = []
+kind = "dropped"
+reason = "xs->datalen is the plain field datalen of an owned transfer"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::set_data"
+native = []
+kind = "dropped"
+reason = "the data is XsData (the midlayer's own buffer, the buffer of xs.bp, an address range), set as a field by the transfer's owner; no raw pointer, no unsafe contract"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::clear_data"
+native = []
+kind = "dropped"
+reason = "xs.data = XsData::None and xs.datalen = 0 on the owned transfer"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::data_slice"
+native = ["ScsiXfer::data_bytes_mut"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::with_cmd"
+native = ["ScsiXfer::cmd_mut"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::default"
+native = []
+kind = "dropped"
+reason = "a transfer is made by scsi_xs_io's ScsiXfer::new with its link, flags and io; no zeroed transfer exists"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXferList"
+native = []
+kind = "dropped"
+reason = "struct scsi_xfer_list goes with xfer_list (an adapter queues the boxes it owns in its own structure)"
+
+[[module]]
 rust = "sys/kernel/dev/sensors.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sensors.rs", "sys/sys/sensors.rs", "sys/kern/kern_sysctl.rs"]

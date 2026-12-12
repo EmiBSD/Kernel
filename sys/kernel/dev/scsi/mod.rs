@@ -28,4 +28,5 @@ pub mod scsi_all;
 pub mod scsi_debug;
 pub mod scsi_disk;
 pub mod scsi_message;
+pub mod scsiconf;
 /* </CODE> */
