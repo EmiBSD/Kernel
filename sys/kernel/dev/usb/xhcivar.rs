@@ -338,6 +338,7 @@ impl XhciPipeBox {
     }
 
     /// The block holding `st`.
+    #[must_use]
     pub fn fill(mut self, st: XhciPipeSt) -> Self {
         if let Some(e) = self.0.first_mut() {
             *e = Some(st);
