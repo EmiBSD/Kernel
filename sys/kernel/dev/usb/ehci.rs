@@ -3910,6 +3910,7 @@ mod tests {
     use crate::dev::bus_dma::DmaTag;
     use crate::dev::usb::ehcireg::{EHCI_CAPLENGTH, EHCI_PS_LS};
     use crate::dev::usb::ehcivar::EhciRegs;
+    use crate::dev::usb::ehcivar::{EHCI_SQH_CHUNK, EHCI_SQTD_CHUNK};
     use crate::dev::usb::usbdi::fake_hc::{self, Attached, FakeHc};
     use crate::dev::usb::usbdi::{usbd_alloc_xfer, usbd_open_pipe, usbd_setup_xfer};
     use crate::testutil;
@@ -4775,6 +4776,72 @@ mod tests {
         }
         drop(st);
         drop(gone);
+    }
+
+    #[test]
+    fn the_reserve_grows_the_free_lists_back_from_empty() {
+        let fx = scheduled(2, 256);
+        // Every free qTD and queue head taken: the lists are empty.
+        let mut st = ehci_reserve(fx.sc, 0, 0).unwrap();
+        while st.nfreeqtds > 0 {
+            ehci_alloc_sqtd(&mut st);
+        }
+        while st.nfreeqhs > 0 {
+            ehci_alloc_sqh(&mut st);
+        }
+        assert_eq!((st.freeqtds, st.freeqhs), (None, None));
+        drop(st);
+        // More than one chunk of each is carved back, under one hold at the end.
+        let n = EHCI_SQTD_CHUNK + 1;
+        let st = ehci_reserve(fx.sc, EHCI_SQH_CHUNK + 1, n).unwrap();
+        assert!(st.nfreeqtds >= n);
+        assert!(st.nfreeqhs > EHCI_SQH_CHUNK);
+        assert!(st.freeqtds.is_some() && st.freeqhs.is_some());
+        drop(st);
+        // What is free is enough: nothing more is carved.
+        let before = fx.sc.st.lock().nfreeqtds;
+        assert_eq!(ehci_reserve(fx.sc, 0, 1).unwrap().nfreeqtds, before);
+    }
+
+    #[test]
+    fn isoc_done_lowers_the_count_only_for_a_transfer_in_flight() {
+        // Row 148: a transfer the pipe never started (no record) leaves `cur_xfers` alone.
+        let fx = scheduled(2, 256);
+        let (p, pm) = bulk(&fx);
+        let pid = pm.id.unwrap();
+        let (a, b) = (xfer(&fx, &p, 0), xfer(&fx, &p, 0));
+        let ex = ehci_ex_add(&mut fx.sc.st.lock(), pid, &a).unwrap();
+        let (mut st, frames) = ehci_reserve_itds(fx.sc, 1).unwrap();
+        let i = ehci_alloc_itd(&mut st, frames);
+        st.exs.get_mut(ex.0).unwrap().td = Td::Itd(i, i);
+        st.pipes.get_mut(pid.0).unwrap().cur_xfers = 1;
+        drop(st);
+        ehci_device_isoc_done(fx.sc, pid, &b);
+        assert_eq!(fx.sc.st.lock().pipes.get(pid.0).unwrap().cur_xfers, 1);
+        ehci_device_isoc_done(fx.sc, pid, &a);
+        let st = fx.sc.st.lock();
+        assert_eq!(st.pipes.get(pid.0).unwrap().cur_xfers, 0);
+        assert!(st.ex_of(pid, &a).is_none());
+    }
+
+    #[test]
+    fn a_control_pipe_frees_its_request_buffer_at_close() {
+        // Row 142: the request buffer lives in the pipe's record and goes with it.
+        let fx = scheduled(2, 256);
+        let p0 = fx.a.dev.default_pipe().unwrap();
+        let pm = ehci_open(fx.sc, &p0).unwrap();
+        let id = {
+            let pm: &dyn Any = &*pm;
+            let pm = pm.downcast_ref::<EhciPipe>().unwrap();
+            assert_eq!(pm.kind, PipeKind::Ctrl);
+            pm.id.unwrap()
+        };
+        assert!(fx.sc.st.lock().pipes.get(id.0).unwrap().reqdma.is_some());
+        // A dying bus: the close does not wait on the doorbell of a fixture that never
+        // answers it.
+        fx.a.bus.dying.set(1);
+        pm.close(&p0);
+        assert!(fx.sc.st.lock().pipes.get(id.0).is_none());
     }
 
     #[test]
