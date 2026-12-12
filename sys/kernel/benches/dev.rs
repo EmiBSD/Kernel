@@ -93,14 +93,14 @@ use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
 use hal::dev::fb::FrameBuf;
 use hal::mem::malloc::{M_NOWAIT, MArc};
 use hal::sync::mutex::Mutexed;
-use kernel::dev::bus_dma::{Dir, FakeDmaTag, MapReq, MbufMap};
+use kernel::dev::bus_dma::{Dir, FakeDma, FakeDmaTag, MapReq, MbufMap};
 use kernel::dev::device::{ConfigRow, DriverOps};
 use kernel::dev::pv::if_vio::{
     VIO, VIRTIO_NET_F_CSUM, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, vio_device_use, vio_init,
     vio_test_attach,
 };
 use kernel::dev::pv::virtio::{
-    ChildRef, FakeDma, FakeTransport, Features, VirtioChild, VirtioTransport, Virtqueue, test_node,
+    ChildRef, FakeTransport, Features, VirtioChild, VirtioTransport, Virtqueue, test_node,
 };
 use kernel::dev::pv::virtioreg::{VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC};
 use kernel::dev::rasops::rasops::{

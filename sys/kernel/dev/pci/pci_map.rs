@@ -68,8 +68,10 @@
 //!   `0x100000`) arrive with N10; the values here are the C's `#ifndef` defaults, arm64's.
 //! - [`pci_mapreg_map`] fails with the host's or the mapping's error (`ENXIO` for a BAR no
 //!   window of the host holds, `ENOMEM`, `EINVAL`) where the C returns `1` for a
-//!   `bus_space_map` that failed; every caller tests the answer against 0 only. It is
-//!   arm64's for now (`km::map_device` is): amd64's I/O BARs are ports, not memory, and
+//!   `bus_space_map` that failed; every caller tests the answer against 0 only. Stricter
+//!   than the C: a BAR (or `maxsize`) shorter than the registers `R` names (`R::SIZE`) is
+//!   refused with `EINVAL` before any space is taken (`km::map_device`), where the C maps it
+//!   and the driver reads past the mapping. It is arm64's for now (`km::map_device` is): amd64's I/O BARs are ports, not memory, and
 //!   arrive with N10.
 //!
 //! ## Redesign

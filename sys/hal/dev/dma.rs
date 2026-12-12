@@ -117,11 +117,12 @@
 //! on a coherent bus a memory barrier, otherwise the cache operations of the C's
 //! `_dmamap_sync_segment` (arm64's `dc civac`, `dc cvac`, `dc ivac`).
 //!
-//! A buffer can be carved into equal chunks ([`DmaBuf::split`], [`DmaChunks`]), each owned by
-//! one [`DmaFrag`] at a time, reached as the buffer is: the C's `usb_frag_dma`
-//! (`sys/dev/usb/usb_mem.c`), whose 64-byte fragments of one block serve USB's small transfer
-//! buffers and control requests and whose controllers carve their queue heads and transfer
-//! descriptors out of whole blocks.
+//! A buffer can be carved into equal chunks ([`DmaBuf::split`], [`DmaChunks`], up to
+//! [`DMA_CHUNKS_MAX`]), each owned by one [`DmaFrag`] at a time, reached as the buffer is: the
+//! C's `usb_frag_dma` (`sys/dev/usb/usb_mem.c`), whose 64 fragments of 64 bytes of one block
+//! serve USB's small transfer buffers and control requests, and the chunks the controllers
+//! carve their queue heads and transfer descriptors from (ehci's 64 a page, ohci's and uhci's
+//! 128: `OHCI_STD_CHUNK`, `UHCI_SQH_CHUNK`).
 //!
 //! The trust boundary (`sys/hal/mem/trust.rs`): that the block is mapped kernel memory holding no
 //! Rust object, the frames its segment names, the provider's grant to this buffer alone, is
@@ -161,8 +162,9 @@
 //! - `usb_mem.c`'s fragments (N7.10a.h): the C keeps every free `struct usb_frag_dma` of
 //!   every block on one global list under `splusb`, a fragment being the block's pointer and
 //!   an offset that the driver turns into a raw pointer (`KERNADDR`). Here the block is a
-//!   counted handle ([`DmaChunks`]) whose free chunks are bits of one atomic word, so `take`
-//!   and the drop are O(1) with no lock and no level, as the C's list head; a [`DmaFrag`] owns
+//!   counted handle ([`DmaChunks`]) whose free chunks are bits of four atomic words, so
+//!   `take` (four words at most) and the drop are O(1) with no lock and no level, as the C's
+//!   list head; a [`DmaFrag`] owns
 //!   one chunk and keeps the block alive, so the buffer cannot be freed under a fragment, nor
 //!   a fragment freed twice, nor two fragments overlap. Both owners reach the bytes through
 //!   the buffer's one volatile load and one volatile store, after their own range check; the
@@ -376,15 +378,19 @@ impl DmaBuf {
             return Err(self);
         }
         let n = self.len / chunk;
-        let all = if n == DMA_CHUNKS_MAX {
-            u64::MAX
-        } else {
-            (1u64 << n) - 1
-        };
+        // Word `w` holds chunks `64 * w` to `64 * w + 63`: full words, then the rest.
+        let free = core::array::from_fn(|w| {
+            let below = n.saturating_sub(w * WORD_BITS).min(WORD_BITS);
+            AtomicU64::new(if below == WORD_BITS {
+                u64::MAX
+            } else {
+                (1u64 << below) - 1
+            })
+        });
         let chunks = Chunked {
             buf: self,
             chunk,
-            free: AtomicU64::new(all),
+            free,
         };
         match MArc::try_new(ty, flags, chunks) {
             Ok(block) => Ok(DmaChunks { block }),
@@ -614,14 +620,26 @@ impl Drop for DmaBuf {
     }
 }
 
-/// The most chunks [`DmaBuf::split`] carves a buffer into: one bit each of the free map
-/// (`USB_MEM_CHUNKS`, `usb_mem.c`).
-pub const DMA_CHUNKS_MAX: usize = 64;
+/// The most chunks [`DmaBuf::split`] carves a buffer into: one bit each of the free map's four
+/// words, room for `usb_mem.c`'s `USB_MEM_CHUNKS` (64) and ohci's and uhci's 128 a block
+/// (`OHCI_SED_CHUNK`, `OHCI_STD_CHUNK`, `UHCI_STD_CHUNK`, `UHCI_SQH_CHUNK`).
+pub const DMA_CHUNKS_MAX: usize = WORDS * WORD_BITS;
+
+/// The free map's words.
+const WORDS: usize = 4;
+/// The chunks a word of the free map holds.
+const WORD_BITS: usize = u64::BITS as usize;
 
 /// A [`DmaBuf`] carved into equal chunks, each lent as a [`DmaFrag`] (`usb_mem.c`'s block of
 /// `struct usb_frag_dma`): a counted handle, `Clone`, `Send` and `Sync`. The buffer lives until
 /// this handle, its clones and every fragment taken from them are gone; then its drop gives it
-/// back to its provider.
+/// back to its provider, in the context of whoever dropped the last one ([`DmaFrag`]'s note).
+///
+/// Chunks smaller than a cache line share lines with their neighbours: a `POSTREAD` sync of
+/// one (`dc ivac`, which discards lines) can drop a neighbour's CPU stores not yet written
+/// back by its `PREWRITE`. The owner orders the chunks' writes and syncs under one lock, as the
+/// C does under the kernel lock (`splusb` sections of one CPU at a time); the bytes stay
+/// memory no Rust reference reaches, so this is the protocol's, not the language's.
 #[derive(Clone)]
 pub struct DmaChunks {
     block: MArc<Chunked>,
@@ -630,33 +648,42 @@ pub struct DmaChunks {
 impl DmaChunks {
     /// A free chunk as its owner, `None` when every one is taken (`LIST_FIRST` of
     /// `usb_frag_freelist` among this block's): its bit cleared by an atomic test-and-clear, so
-    /// one fragment holds a chunk at a time, the lowest free one, O(1) (`trailing_zeros`). The
-    /// acquire pairs with the release of the previous holder's drop, whose accesses therefore
-    /// happen before the new holder's.
+    /// one fragment holds a chunk at a time, the lowest free one of the first word that has
+    /// one, O(1) (four words at most, `trailing_zeros`). The acquire pairs with the release of
+    /// the previous holder's drop, whose accesses therefore happen before the new holder's.
+    /// `None` reads each word once: a chunk given back to a word already passed is found by
+    /// the next call (the answer is a snapshot, as `free`'s).
     pub fn take(&self) -> Option<DmaFrag> {
-        let free = &self.block.free;
-        let mut map = free.load(Ordering::Relaxed);
-        loop {
-            if map == 0 {
-                return None;
-            }
-            let bit = map.isolate_lowest_one();
-            match free.compare_exchange_weak(map, map & !bit, Ordering::Acquire, Ordering::Relaxed)
-            {
-                Ok(_) => {
-                    return Some(DmaFrag {
-                        block: self.block.clone(),
-                        index: bit.trailing_zeros(),
-                    });
+        for (w, word) in self.block.free.iter().enumerate() {
+            let mut map = word.load(Ordering::Relaxed);
+            while map != 0 {
+                let bit = map.isolate_lowest_one();
+                match word.compare_exchange_weak(
+                    map,
+                    map & !bit,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        return Some(DmaFrag {
+                            block: self.block.clone(),
+                            index: (w * WORD_BITS) as u32 + bit.trailing_zeros(),
+                        });
+                    }
+                    Err(now) => map = now,
                 }
-                Err(now) => map = now,
             }
         }
+        None
     }
 
     /// The chunks free now (a snapshot).
     pub fn free(&self) -> u32 {
-        self.block.free.load(Ordering::Relaxed).count_ones()
+        self.block
+            .free
+            .iter()
+            .map(|w| w.load(Ordering::Relaxed).count_ones())
+            .sum()
     }
 
     /// The whole buffer's segment.
@@ -665,18 +692,24 @@ impl DmaChunks {
     }
 }
 
-/// What a [`DmaChunks`] counts: the buffer, the chunk size, and the free map (bit `i` set: chunk
-/// `i` free; the bits at and past `len / chunk` are never set).
+/// What a [`DmaChunks`] counts: the buffer, the chunk size, and the free map (bit `i % 64` of
+/// word `i / 64` set: chunk `i` free; the bits at and past `len / chunk` are never set).
 struct Chunked {
     buf: DmaBuf,
     chunk: usize,
-    free: AtomicU64,
+    free: [AtomicU64; WORDS],
 }
 
 /// One chunk of a [`DmaChunks`], owned (`struct usb_dma` of a small `usb_allocmem`: the block
 /// and the chunk's offset): reached as [`DmaBuf`] reaches its bytes, every range checked
 /// against the chunk, writes by `&mut self`; its drop gives the chunk back (`usb_freemem`'s
 /// `LIST_INSERT_HEAD`) and its count of the block. `Send` and `Sync` by its fields.
+///
+/// The drop of the block's last handle, a fragment or a [`DmaChunks`], frees the buffer
+/// (`DmaMemory::free`: the mapping removed, the pages given back) in the dropper's context,
+/// which may be a transfer's completion. The C never frees a block (`usb_freemem` puts a
+/// fragment back on the list, `usb_mem.c`), so an owner that wants the same keeps a
+/// `DmaChunks` of every block it split for as long as it lives (`usb_mem`'s list of blocks).
 pub struct DmaFrag {
     block: MArc<Chunked>,
     index: u32,
@@ -733,7 +766,9 @@ impl DmaFrag {
     /// `usb_syncmem(p, off, len, ops)`: [`DmaBuf::sync`] over the chunk's `[off, off + len)`;
     /// `panic(9)` past its end. A cache operation works on whole lines, so a chunk smaller
     /// than a line shares its lines with its neighbours, as the C's 64-byte fragments do where
-    /// a line is longer.
+    /// a line is longer: sync it under the lock that orders the neighbours' writes (the kernel
+    /// lock, as the C's callers), since a `POSTREAD` (`dc ivac`) can discard a neighbour's CPU
+    /// stores not yet written back ([`DmaChunks`]' note).
     pub fn sync(&self, off: usize, len: usize, ops: DmaSync) {
         self.range("sync", off, len);
         self.block.buf.sync(self.base() + off, len, ops);
@@ -762,8 +797,9 @@ impl Drop for DmaFrag {
     /// `usb_freemem` of a fragment: the chunk's bit set again, with release ordering so that
     /// this holder's accesses happen before the next one's; the block's count with the field.
     fn drop(&mut self) {
-        let bit = 1u64 << self.index;
-        if self.block.free.fetch_or(bit, Ordering::Release) & bit != 0 {
+        let i = self.index as usize;
+        let bit = 1u64 << (i % WORD_BITS);
+        if self.block.free[i / WORD_BITS].fetch_or(bit, Ordering::Release) & bit != 0 {
             hal_panic(format_args!(
                 "DmaFrag: chunk {} was free while held",
                 self.index
@@ -1249,8 +1285,8 @@ mod tests {
         let mem = double(Grant::Honest, false);
         let mut b = DmaBuf::alloc(mem, &req(PAGE_SIZE)).unwrap();
         b.write::<u64>(8, 0x0123_4567_89ab_cdef);
-        // No byte, not a divisor, more chunks than bits.
-        for chunk in [0, 48, 32, PAGE_SIZE + 1] {
+        // No byte, not a divisor, more chunks than bits (512), more than the buffer.
+        for chunk in [0, 48, 8, PAGE_SIZE + 1] {
             b = match b.split(chunk, M_USB, crate::mem::malloc::M_NOWAIT) {
                 Ok(_) => panic!("{chunk} accepted"),
                 Err(b) => b,
@@ -1387,6 +1423,124 @@ mod tests {
             "never more fragments than chunks"
         );
         assert_eq!(c.free(), 4, "every bit back");
+        drop(c);
+        assert_eq!(mem.frees.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn ohci_and_uhci_blocks_of_128_and_256_chunks_span_the_words() {
+        // 128 of 32 bytes (`OHCI_STD_CHUNK`, `UHCI_SQH_CHUNK`): two full words.
+        let c = chunks_of(double(Grant::Honest, false), PAGE_SIZE, 32);
+        assert_eq!(c.free(), 128);
+        let held: Vec<DmaFrag> = core::iter::from_fn(|| c.take()).collect();
+        assert_eq!(
+            held.len(),
+            128,
+            "the bits past the second word were never set"
+        );
+        for (i, f) in held.iter().enumerate() {
+            assert_eq!(f.seg().addr, c.seg().addr + (i * 32) as u64, "in order");
+        }
+        drop(held);
+        assert_eq!(c.free(), 128);
+
+        // 256 of 16 bytes: every bit of the four words, each chunk its own bytes.
+        let c = chunks_of(double(Grant::Honest, false), PAGE_SIZE, 16);
+        let mut held: Vec<DmaFrag> = core::iter::from_fn(|| c.take()).collect();
+        assert_eq!((held.len(), c.free()), (256, 0));
+        assert!(c.take().is_none());
+        for (i, f) in held.iter_mut().enumerate() {
+            f.write::<u16>(0, i as u16);
+            f.write::<u16>(14, !(i as u16));
+        }
+        for (i, f) in held.iter().enumerate() {
+            assert_eq!(
+                (f.read::<u16>(0), f.read::<u16>(14)),
+                (i as u16, !(i as u16))
+            );
+        }
+        // Given back in the last word and the first: the first word's comes first.
+        let last = held.remove(200);
+        let first = held.remove(5);
+        let (last_seg, first_seg) = (last.seg(), first.seg());
+        drop((last, first));
+        assert_eq!(c.free(), 2);
+        let first = c.take().unwrap();
+        assert_eq!(first.seg(), first_seg);
+        let again = c.take().unwrap();
+        assert_eq!(again.seg(), last_seg, "found in the fourth word");
+        assert_eq!(again.seg().addr, c.seg().addr + 200 * 16);
+    }
+
+    #[test]
+    fn split_refuses_257_chunks() {
+        crate::testutil::install();
+        let b = DmaBuf::alloc(double(Grant::Honest, false), &req(257 * 16)).unwrap();
+        let b = b
+            .split(16, M_USB, crate::mem::malloc::M_NOWAIT)
+            .err()
+            .expect("257 chunks refused");
+        assert_eq!(b.len(), 257 * 16);
+        let c = b
+            .split(257, M_USB, crate::mem::malloc::M_NOWAIT)
+            .ok()
+            .expect("16 chunks of 257 bytes");
+        assert_eq!(c.free(), 16);
+    }
+
+    #[test]
+    fn contending_takers_across_a_word_boundary_never_share_a_chunk() {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 2_000;
+        let mem = double(Grant::Honest, false);
+        // 128 chunks; all held but 62 and 63 (word 0) and 64 and 65 (word 1).
+        let c = chunks_of(mem, PAGE_SIZE, 32);
+        let mut rest: Vec<DmaFrag> = core::iter::from_fn(|| c.take()).collect();
+        let open: Vec<DmaFrag> = rest.drain(62..66).collect();
+        let open_segs: Vec<DmaSeg> = open.iter().map(DmaFrag::seg).collect();
+        drop(open);
+        assert_eq!(c.free(), 4);
+        let held = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for t in 0..THREADS {
+                let (c, held, most, open_segs) = (c.clone(), &held, &most, &open_segs);
+                s.spawn(move || {
+                    let mark = (t as u64 + 1) * 0x0101_0101_0101_0101;
+                    for round in 0..ROUNDS {
+                        let mut f = loop {
+                            if let Some(f) = c.take() {
+                                break f;
+                            }
+                            std::thread::yield_now();
+                        };
+                        assert!(open_segs.contains(&f.seg()), "only a chunk given back");
+                        let now = held.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        for off in (0..32).step_by(8) {
+                            f.write::<u64>(off, mark ^ round as u64);
+                        }
+                        std::thread::yield_now();
+                        for off in (0..32).step_by(8) {
+                            assert_eq!(
+                                f.read::<u64>(off),
+                                mark ^ round as u64,
+                                "another taker wrote"
+                            );
+                        }
+                        held.fetch_sub(1, Ordering::SeqCst);
+                        drop(f);
+                    }
+                });
+            }
+        });
+        assert!(
+            most.load(Ordering::SeqCst) <= 4,
+            "never more fragments than free chunks"
+        );
+        assert_eq!(c.free(), 4, "every bit back, in both words");
+        drop(rest);
+        assert_eq!(c.free(), 128);
         drop(c);
         assert_eq!(mem.frees.load(Ordering::Relaxed), 1);
     }

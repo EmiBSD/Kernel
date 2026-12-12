@@ -460,7 +460,7 @@ pub struct FakeDmaTag {
     /// The next raw load refused (`EFBIG`), as a tag out of segments or IOMMU space.
     pub refuse_raw: AtomicBool,
     /// The tag's memory half ([`DmaTag::memory`]): leaked host pages.
-    pub mem: crate::dev::pv::virtio::FakeDma,
+    pub mem: FakeDma,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -480,7 +480,7 @@ impl FakeDmaTag {
             lie: AtomicBool::new(false),
             iova: core::sync::atomic::AtomicU64::new(0),
             refuse_raw: AtomicBool::new(false),
-            mem: crate::dev::pv::virtio::FakeDma::new(),
+            mem: FakeDma::new(),
         }))
     }
 }
@@ -511,6 +511,96 @@ impl DmaTag for &'static FakeDmaTag {
     fn memory(&'static self) -> &'static dyn DmaMemory {
         let tag: &'static FakeDmaTag = self;
         &tag.mem
+    }
+}
+
+/// Host tests and benches: DMA memory of leaked host pages (never reused, so no test sees
+/// another's), at bus addresses of its own below the rings' limit, counting what it hands out
+/// and takes back; after `skip` more that succeed, the next `fail` allocations answer
+/// `ENOMEM`.
+#[cfg(any(test, feature = "doubles"))]
+pub struct FakeDma {
+    /// The next bus address handed out.
+    next: core::sync::atomic::AtomicU64,
+    /// Blocks handed out.
+    pub allocs: core::sync::atomic::AtomicUsize,
+    /// Blocks taken back.
+    pub frees: core::sync::atomic::AtomicUsize,
+    /// Allocations still to refuse.
+    pub fail: core::sync::atomic::AtomicUsize,
+    /// Allocations still to grant before `fail` applies.
+    pub skip: core::sync::atomic::AtomicUsize,
+}
+
+#[cfg(any(test, feature = "doubles"))]
+impl FakeDma {
+    /// A provider whose first block is at bus address 1 MiB.
+    pub const fn new() -> Self {
+        Self {
+            next: core::sync::atomic::AtomicU64::new(0x10_0000),
+            allocs: core::sync::atomic::AtomicUsize::new(0),
+            frees: core::sync::atomic::AtomicUsize::new(0),
+            fail: core::sync::atomic::AtomicUsize::new(0),
+            skip: core::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "doubles"))]
+impl Default for FakeDma {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// The provider's contract: each block is fresh, leaked, page-aligned host memory of whole
+// pages that only this block names (never handed out again), holding no Rust object but the
+// bytes.
+#[cfg(any(test, feature = "doubles"))]
+impl DmaMemory for FakeDma {
+    fn alloc(&self, req: &hal::dev::dma::DmaReq) -> Result<hal::dev::dma::DmaBlock, Errno> {
+        use sysdefs::base::param::PAGE_SIZE;
+
+        /// A page of host memory.
+        #[derive(Clone, Copy)]
+        #[repr(C, align(4096))]
+        struct Page([u8; 4096]);
+
+        let dec = |n: usize| n.checked_sub(1);
+        if self
+            .skip
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, dec)
+            .is_err()
+            && self
+                .fail
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, dec)
+                .is_ok()
+        {
+            return Err(Errno::ENOMEM);
+        }
+        let pages = req.size.div_ceil(PAGE_SIZE);
+        let align = req.align.max(PAGE_SIZE) as u64;
+        let mem: &'static mut [Page] =
+            std::vec::Vec::from_iter(core::iter::repeat_n(Page([0; 4096]), pages)).leak();
+        let va = core::ptr::NonNull::from(mem).cast::<u8>();
+        let len = pages * PAGE_SIZE;
+        let step = (len as u64).next_multiple_of(align) + align;
+        let addr = self
+            .next
+            .fetch_add(step, Ordering::Relaxed)
+            .next_multiple_of(align);
+        self.allocs.fetch_add(1, Ordering::Relaxed);
+        Ok(hal::dev::dma::DmaBlock {
+            va,
+            len,
+            seg: DmaSeg { addr, len },
+            coherent: false,
+            cookie: 0,
+        })
+    }
+
+    fn free(&self, _block: hal::dev::dma::DmaBlock) {
+        self.frees.fetch_add(1, Ordering::Relaxed);
     }
 }
 
