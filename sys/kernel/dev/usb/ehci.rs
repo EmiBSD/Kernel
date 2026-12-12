@@ -1923,6 +1923,8 @@ fn ehci_sync_hc_polled(sc: &Ehci) -> bool {
     let Some(_doorbell) = sc.doorbell_lock.try_write() else {
         return false;
     };
+    // EHCI 1.0, 2.3.1 forbids ringing IAAD with the async schedule disabled; `ASE` is on
+    // from `ehci_init`, and `ehci_sync_hc` (the C's too) rings under the same assumption.
     sc.eowrite4(EHCI_USBCMD, sc.eoread4(EHCI_USBCMD) | EHCI_CMD_IAAD);
     let mut us = 0;
     while sc.eoread4(EHCI_USBCMD) & EHCI_CMD_IAAD != 0 {
