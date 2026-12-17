@@ -108,7 +108,8 @@
 //!   `NVME_CC_SHN` writes it (the C's `NVME_CC_SHN_R` shifts by 15; docs/OPENBSD_BUGS.md
 //!   1320, fixed: every attach and resume writes `CC.SHN` as none, and bit 16 is IOSQES's
 //!   low bit, 0 for 6, so the strings differ from the C's only while a shutdown is asked
-//!   for).
+//!   for: after a suspend whose resume fails at the disable, bioctl(8) shows "Normal
+//!   shutdown" here and nothing on OpenBSD).
 //! - bio(4)'s argument (`caddr_t`) is the kernel copy of the ioctl's bytes: the structure is
 //!   read out of it and written back.
 //! - A READ or WRITE whose CDB block count, in the namespace's formatted block size, is not

@@ -55,7 +55,8 @@
 //!   by 15 (nvmereg.h:48) read SHN's high bit and IOSQES's low bit, so bioctl(8)'s "Normal
 //!   shutdown" and "Abrupt shutdown" named the wrong state (docs/OPENBSD_BUGS.md 1320,
 //!   fixed: the driver writes `CC.SHN` as none at every attach and resume, so the strings
-//!   can differ only while a shutdown is asked for).
+//!   can differ only while a shutdown is asked for: after a suspend whose resume fails at
+//!   the disable, bioctl(8) shows "Normal shutdown" here and nothing on OpenBSD).
 //!
 //! ## Redesign
 //! - N7.7a: the header moved out of `bsd` for the kernel's nvme(4) (`bsd`'s copy deleted;
