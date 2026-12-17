@@ -30006,3 +30006,10 @@ crate = "kernel"
 lz = ["sys/dev/ic/mpireg.rs"]
 status = "redesigned"
 notes = "N7.7c part A: mpireg.h in the kernel beside bsd's copy (deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
+
+[[module]]
+rust = "sys/kernel/dev/ic/mpi.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/mpi.rs", "sys/dev/ic/mpivar.rs"]
+status = "redesigned"
+notes = "N7.7c part B: mpi(4) in the kernel, mpivar.h absorbed: one counted MpiCore (the first stage's Facts by value, atomics, the frames, slots and event FIFOs in one IPL_BIO Mutexed MpiState, IOC page 2 in the Rwlocked raid), DmaBuf frames written by offset, a reply's index for struct mpi_rcb, ccb_done/ccb_cookie as the closed enums Done and How, the reply path decoded under st and its Work run with no lock, the time-out policy T1 (Abandoned slots), Regs over Mmio or a scripted IOC in host tests, build_sgl pure, CfgHdr for the two header kinds, the scsibus adapter and iopool as trait impls, bio(4) and the sensors by the kernel's APIs; C bugs rows 1101-1120 of docs/OPENBSD_BUGS.md; bsd's copy stays until the switch"
