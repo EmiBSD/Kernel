@@ -1809,8 +1809,13 @@ impl Default for SrSoftc {
     }
 }
 
-/// `sd_scsi_done`'s function (crypto's `sr_crypto_done`).
-pub type ScsiDoneFn = fn(&SdRef, WuId);
+/// `sd_scsi_done`'s function (crypto's `sr_crypto_done`), called by the done callback with
+/// no lock held: unit `w`'s transfer and extension ([`Workunit::ext`]), taken out of the unit
+/// in the callback's section of the lock for a unit that is neither the discipline's own nor
+/// a rebuild's (`WuXs::None` and `None` for those, which keep theirs). The function completes
+/// the transfer (`sr_scsi_done`) and puts the extension back first
+/// ([`softraid::sr_wu_set_ext`]), as the unit then goes back to its pool.
+pub type ScsiDoneFn = fn(&SdRef, WuId, WuXs, Option<Box<dyn Any + Send>>);
 
 /// `sr_meta_save` as a discipline's rebuild calls it (`sr_meta_save::<G>`, which the
 /// discipline cannot name without the glue): the volume's metadata, the caller's write guard
@@ -1835,7 +1840,7 @@ pub trait SrDiscipline: Send + Sync {
         &self,
         _sd: &SdRef,
         _ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _coerced_size: i64,
     ) -> Result<(), Errno> {
@@ -1847,7 +1852,7 @@ pub trait SrDiscipline: Send + Sync {
         &self,
         _sd: &SdRef,
         _ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
@@ -1906,10 +1911,11 @@ pub trait SrDiscipline: Send + Sync {
         None
     }
 
-    /// `sd_meta_opt_handler` of one optional item (its header first): `false` when the
-    /// discipline did not take it, which the core then hands `sr_meta_opt_handler` (the C's
-    /// `NULL` pointer or non-zero answer).
-    fn meta_opt_handler(&self, _sd: &SdRef, _om: &[u8]) -> bool {
+    /// `sd_meta_opt_handler` of one optional item (its header first), the `idx`th of the
+    /// volume's list (`SdMeta::opt`, where the item is once the handlers have run: the C's
+    /// pointer to it): `false` when the discipline did not take it, which the core then
+    /// hands `sr_meta_opt_handler` (the C's `NULL` pointer or non-zero answer).
+    fn meta_opt_handler(&self, _sd: &SdRef, _idx: usize, _om: &[u8]) -> bool {
         false
     }
 

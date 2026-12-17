@@ -159,7 +159,7 @@ impl SrDiscipline for Concat {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         no_chunk: usize,
         _coerced_size: i64,
     ) -> Result<(), Errno> {
@@ -186,7 +186,7 @@ impl SrDiscipline for Concat {
         &self,
         sd: &SdRef,
         _ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
@@ -377,17 +377,20 @@ mod tests {
             ],
         );
         let mut ss = status();
-        assert_eq!(sd.dis.create(&sd, &mut ss, &zeroed(), 3, 7), Ok(()));
+        assert_eq!(sd.dis.create(&sd, &mut ss, &mut zeroed(), 3, 7), Ok(()));
         assert_eq!({ sd.meta.read().md.ssdi().ssd_size }, 3507);
         assert_eq!(sd.max_ccb_per_wu(), SR_CONCAT_NOWU * 3);
 
         // assembly only sets the runtime values
         let (sd, _) = disc(sr_concat_discipline_init(), &[(BIOC_SDONLINE, 1); 2]);
-        assert_eq!(sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None), Ok(()));
+        assert_eq!(
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
+            Ok(())
+        );
         assert_eq!(sd.max_ccb_per_wu(), SR_CONCAT_NOWU * 2);
         assert_eq!({ sd.meta.read().md.ssdi().ssd_size }, 0);
         assert_eq!(
-            sd.dis.create(&sd, &mut ss, &zeroed(), 0, 0),
+            sd.dis.create(&sd, &mut ss, &mut zeroed(), 0, 0),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "CONCAT requires one or more chunks");
@@ -417,7 +420,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 3, 0)
+            .create(&sd, &mut ss, &mut zeroed(), 3, 0)
             .expect("created");
         ready(&sd);
         // The last two blocks of chunk 0, then chunk 1 at MAXPHYS a piece (128 blocks), its
@@ -450,7 +453,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 2, 0)
+            .create(&sd, &mut ss, &mut zeroed(), 2, 0)
             .expect("created");
         crate::dev::softraid::testsr::prepare(&sd);
         let w = rw_unit(&sd, true, 9, 0x4000, 1024);

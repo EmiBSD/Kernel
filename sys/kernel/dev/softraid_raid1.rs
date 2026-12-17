@@ -355,7 +355,7 @@ impl SrDiscipline for Raid1 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
@@ -376,7 +376,7 @@ impl SrDiscipline for Raid1 {
         &self,
         sd: &SdRef,
         _ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
@@ -507,7 +507,7 @@ mod tests {
         let (sd, dbl) = disc(sr_raid1_discipline_init(), &chunks);
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), states.len(), 1000)
+            .create(&sd, &mut ss, &mut zeroed(), states.len(), 1000)
             .expect("created");
         ready(&sd);
         (sd, dbl)
@@ -628,7 +628,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .assemble(&sd, &mut ss, &zeroed(), 2, None)
+            .assemble(&sd, &mut ss, &mut zeroed(), 2, None)
             .expect("assembled");
         ready(&sd);
         assert_eq!(sd.state.lock().vol_status, BIOC_SVDEGRADED);
@@ -710,15 +710,18 @@ mod tests {
     fn init_create_and_words() {
         let (sd, _) = disc(sr_raid1_discipline_init(), &[(BIOC_SDONLINE, 777); 3]);
         let mut ss = status();
-        assert_eq!(sd.dis.create(&sd, &mut ss, &zeroed(), 3, 777), Ok(()));
+        assert_eq!(sd.dis.create(&sd, &mut ss, &mut zeroed(), 3, 777), Ok(()));
         assert_eq!({ sd.meta.read().md.ssdi().ssd_size }, 777);
         assert_eq!(sd.max_ccb_per_wu(), 3);
 
         let (sd, _) = disc(sr_raid1_discipline_init(), &[(BIOC_SDONLINE, 1); 2]);
-        assert_eq!(sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None), Ok(()));
+        assert_eq!(
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
+            Ok(())
+        );
         assert_eq!(sd.max_ccb_per_wu(), 2);
         assert_eq!(
-            sd.dis.create(&sd, &mut ss, &zeroed(), 1, 1),
+            sd.dis.create(&sd, &mut ss, &mut zeroed(), 1, 1),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "RAID 1 requires two or more chunks");
@@ -792,7 +795,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .assemble(&sd, &mut ss, &zeroed(), 2, None)
+            .assemble(&sd, &mut ss, &mut zeroed(), 2, None)
             .expect("ok");
         prepare(&sd);
         let w = rw_unit(&sd, false, 16, 0x4000, 512);

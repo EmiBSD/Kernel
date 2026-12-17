@@ -647,7 +647,7 @@ impl SrDiscipline for Raid6 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
@@ -672,7 +672,7 @@ impl SrDiscipline for Raid6 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
@@ -939,7 +939,7 @@ mod tests {
     fn volume_size_create_and_words() {
         let (sd, _) = disc(sr_raid6_discipline_init(), &[(BIOC_SDONLINE, 1000); 4]);
         let mut ss = status();
-        assert_eq!(sd.dis.create(&sd, &mut ss, &zeroed(), 4, 1000), Ok(()));
+        assert_eq!(sd.dis.create(&sd, &mut ss, &mut zeroed(), 4, 1000), Ok(()));
         {
             let m = sd.meta.read();
             assert_eq!({ m.md.ssdi().ssd_strip_size }, MAXPHYS as u32);
@@ -952,7 +952,7 @@ mod tests {
         assert_eq!(sd.max_ccb_per_wu(), 8, "2 * chunks");
         assert_eq!(sd.dis.openings(&sd), Some(8), "16 >> 1: two units per I/O");
         assert_eq!(
-            sd.dis.create(&sd, &mut ss, &zeroed(), 3, 1000),
+            sd.dis.create(&sd, &mut ss, &mut zeroed(), 3, 1000),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "RAID 6 requires four or more chunks");
@@ -961,12 +961,15 @@ mod tests {
         let (sd, _) = disc(sr_raid6_discipline_init(), &[(BIOC_SDONLINE, 1000); 2]);
         sd.meta.write().md.ssdi_mut().ssd_strip_size = 1000;
         assert_eq!(
-            sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None),
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "invalid strip size");
         sd.meta.write().md.ssdi_mut().ssd_strip_size = 4096;
-        assert_eq!(sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None), Ok(()));
+        assert_eq!(
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
+            Ok(())
+        );
         assert_eq!(sd.max_ccb_per_wu(), 6);
 
         assert_eq!(sd.name(), "RAID 6");

@@ -1145,7 +1145,7 @@ impl SrDiscipline for Raid5 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
@@ -1170,7 +1170,7 @@ impl SrDiscipline for Raid5 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
@@ -1496,7 +1496,7 @@ pub(crate) mod testpar {
             let (sd, dbl) = disc(kind, &chunks);
             let mut ss = status();
             sd.dis
-                .create(&sd, &mut ss, &zeroed(), states.len(), blocks)
+                .create(&sd, &mut ss, &mut zeroed(), states.len(), blocks)
                 .expect("created");
             ready(&sd);
             sr_iopool_init(&sd);
@@ -1908,7 +1908,7 @@ mod tests {
 
         let (sd, _) = disc(sr_raid5_discipline_init(), &[(BIOC_SDONLINE, 1000); 3]);
         let mut ss = status();
-        assert_eq!(sd.dis.create(&sd, &mut ss, &zeroed(), 3, 1000), Ok(()));
+        assert_eq!(sd.dis.create(&sd, &mut ss, &mut zeroed(), 3, 1000), Ok(()));
         {
             let m = sd.meta.read();
             assert_eq!({ m.md.ssdi().ssd_strip_size }, MAXPHYS as u32);
@@ -1917,7 +1917,7 @@ mod tests {
         assert_eq!(sd.max_ccb_per_wu(), 3);
         assert_eq!(sd.dis.openings(&sd), Some(8), "(18 - 2) / 2");
         assert_eq!(
-            sd.dis.create(&sd, &mut ss, &zeroed(), 2, 1000),
+            sd.dis.create(&sd, &mut ss, &mut zeroed(), 2, 1000),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "RAID 5 requires three or more chunks");
@@ -1926,12 +1926,15 @@ mod tests {
         let (sd, _) = disc(sr_raid5_discipline_init(), &[(BIOC_SDONLINE, 1000); 4]);
         sd.meta.write().md.ssdi_mut().ssd_strip_size = 3 * 512;
         assert_eq!(
-            sd.dis.assemble(&sd, &mut ss, &zeroed(), 4, None),
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 4, None),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "invalid strip size");
         sd.meta.write().md.ssdi_mut().ssd_strip_size = 4096;
-        assert_eq!(sd.dis.assemble(&sd, &mut ss, &zeroed(), 4, None), Ok(()));
+        assert_eq!(
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 4, None),
+            Ok(())
+        );
         assert_eq!(sd.max_ccb_per_wu(), 4);
 
         assert_eq!(sd.name(), "RAID 5");

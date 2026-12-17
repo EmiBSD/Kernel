@@ -859,3 +859,16 @@ paid_by = "N7"
 trait = "IoSource"
 for = ["sys/kernel/dev/scsi/scsi_base.rs"]
 paid_by = "N7"
+
+# bsd: the factory of the softraid(4) disciplines that are still bsd's, CRYPTO ('C') and
+# RAID 1C (0x1C), whose sr_crypto_discipline_init and sr_raid1c_discipline_init make
+# implementers of the kernel's SrDiscipline (N7.7f): sr_discipline_init's arms for those
+# levels call it, unset or None being the C's `goto bad`. Implemented by sys/dev/softraid.rs
+# (bsd's glue, BsdSrDisciplines over softraid_crypto.rs and softraid_raid1c.rs) and
+# registered by its softraid_init before autoconfiguration. Paid when crypto(9) and the two
+# disciplines move into the kernel (N8).
+# kernel::dev::softraid::SrLegacyDisciplines
+[[bridge]]
+trait = "SrLegacyDisciplines"
+for = ["sys/kernel/dev/softraid.rs"]
+paid_by = "N8"

@@ -40,8 +40,9 @@
 //! default functions, the volume's metadata and the SCSI front its scsibus calls
 //! ([`SrAdapter`], each volume's pool of units [`SrIo`]), a volume's shutdown and free, the
 //! hot spares, the rebuild and the sensors, bio(4)'s commands, the boot assembly and the
-//! attach (N7.7f part B; the driver's `Driver` and row come with part D). The disciplines
-//! (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's ccbs.
+//! attach, and the driver ([`SoftraidDriver`], N7.7f). The disciplines (`softraid_raid0`,
+//! `softraid_raid1`, `softraid_concat`, ...; CRYPTO and RAID 1C `bsd`'s until N8, made by the
+//! factory it registers, [`SrLegacyDisciplines`]) build each unit's ccbs.
 //!
 //! Upstream: sys/dev/softraid.c @ 3ce1f3f79392
 //! LZ: sys/dev/softraid.rs@e8249449d905
@@ -348,11 +349,24 @@
 //!   C's `setroot` and `vfs_shutdown` call by name under `NSOFTRAID`); [`sr_detach`] takes
 //!   the sensors' task
 //!   out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
-//!   [`sr_detach`] are the driver's functions; its `Driver`, which names the process glue,
-//!   is part D's.
+//!   [`sr_detach`] are [`SoftraidDriver`]'s, generic over the process glue as sd's
+//!   (`bsd`'s glue file holds its `Typed` static for `cfdata[]`); it attaches below
+//!   [`SoftraidRoot`], `config_rootfound("softraid")`'s bus of no arguments.
+//! - Part D (the door for N8, U204): `sr_discipline_init`'s `'C'` and `0x1C` arms ask the
+//!   factory `bsd`'s glue registers ([`SrLegacyDisciplines`], a bridge until N8), whose
+//!   CRYPTO and RAID 1C implement [`SrDiscipline`] like the kernel's. For them the trait's
+//!   `create` and `assemble` take the `struct bioc_createraid` writable (crypto writes
+//!   `bc_opaque_status`, as the C), `meta_opt_handler` is told the item's index in the
+//!   volume's list (the C keeps a pointer to the item), and the done callback hands a
+//!   discipline's own `sd_scsi_done` the unit's transfer and extension taken out in its
+//!   section of the lock ([`ScsiDoneFn`]), so that crypto's decryption runs with no lock and
+//!   puts the extension back in one section ([`sr_wu_set_ext`]): the C's `splbio` around
+//!   its `sr_scsi_done`, no section more.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::any::Any;
+use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
 use core::{mem, ptr, slice};
 
@@ -410,7 +424,10 @@ use crate::base::task::{SYSTQ, task_add, task_del, taskq_create, taskq_destroy};
 use crate::crypto::md5::Md5Ctx;
 use crate::dev::autoconf::{config_detach, config_found, config_suspend};
 use crate::dev::bio::{bio_error, bio_register, bio_status_init};
-use crate::dev::device::{Aux, DETACH_FORCE, DVACT_POWERDOWN, DevRef, Device};
+use crate::dev::device::{
+    Aux, Bus, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DevRef, Devclass, Device, Driver,
+    Ident, Match, UnitTable,
+};
 use crate::dev::disk::{
     DiskRef, blktochr, disk_next, duid_iszero, findblkname, rootduid, set_rootduid, softraid_hooks,
     softraid_hooks_off,
@@ -600,8 +617,35 @@ impl SrAdapter {
 /// [`Discipline::take_iopool`] at `sr_discipline_free` breaks the cycle.
 pub struct SrIo(SdRef);
 
+/// The root softraid attaches at (`softraid0 at root`, `config_rootfound("softraid")`):
+/// it hands its child no arguments.
+pub struct SoftraidRoot;
+
+impl Bus for SoftraidRoot {
+    type Args = ();
+    const MISS: &'static str = "not softraid's root";
+}
+
+/// softraid(4)'s driver (`softraid_ca`, `softraid_cd`) over the process glue `G`; `bsd`'s
+/// glue names it in `cfdata[]` through its `Typed` static.
+pub struct SoftraidDriver<G>(PhantomData<fn() -> G>);
+
 /// `softraid0`: softraid's node, set once by `sr_attach` (there is one softraid).
 pub static SOFTRAID0: OnceStatic<DevRef> = OnceStatic::new();
+
+/// `softraid_cd`'s units.
+static SR_UNITS: UnitTable = UnitTable::new();
+
+/// The registered factory of `bsd`'s disciplines ([`sr_legacy_disciplines`]).
+static LEGACY: OnceStatic<&'static dyn SrLegacyDisciplines> = OnceStatic::new();
+
+/// The disciplines `bsd` still implements (CRYPTO `'C'` and RAID 1C `0x1C`, N8): their
+/// `*_discipline_init`, which [`sr_discipline_init`] calls for those levels. A bridge
+/// (`bridges.toml`), registered once by `bsd`'s glue before autoconfiguration.
+pub trait SrLegacyDisciplines: Sync {
+    /// The discipline of RAID level `level`, `None` for a level the factory does not make.
+    fn make(&self, level: i32) -> Option<DisciplineKind>;
+}
 
 /// Element `i` of a discipline's array; `panic(9)` past its end (a unit or ccb index is
 /// always one of the discipline's).
@@ -1542,7 +1586,7 @@ pub fn sr_boot_assembly<G: ProcGlue>(dev: &DevRef, sc: &SrSoftc) -> i32 {
     // Assemble RAID volumes.
     let boot = sr_bootuuid();
     for bv in &mut bvh {
-        let Some(bcr) = sr_boot_createraid(dev, bv, &kdh, &boot, &mut devs, &mut ondisk) else {
+        let Some(mut bcr) = sr_boot_createraid(dev, bv, &kdh, &boot, &mut devs, &mut ondisk) else {
             continue;
         };
 
@@ -1560,7 +1604,7 @@ pub fn sr_boot_assembly<G: ProcGlue>(dev: &DevRef, sc: &SrSoftc) -> i32 {
                 dev,
                 sc,
                 &mut ss,
-                &bcr,
+                &mut bcr,
                 Some((&devs[..], keyed.then_some(&key[..]))),
             );
         }
@@ -2518,10 +2562,18 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
     }
     let flags = u.flags;
     let chan = ptr::from_ref::<Workunit>(u);
-    let xs = if done_fn.is_none() && flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == 0 {
-        mem::replace(&mut u.xs, WuXs::None)
+    // A client unit's transfer leaves it here; with a discipline's own done, its extension
+    // too, in this one section (the C's `sd_scsi_done` reads both through the unit).
+    let client = flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == 0;
+    let (xs, ext) = if client {
+        let ext = if done_fn.is_some() {
+            u.ext.take()
+        } else {
+            None
+        };
+        (mem::replace(&mut u.xs, WuXs::None), ext)
     } else {
-        WuXs::None
+        (WuXs::None, None)
     };
     drop(st);
     sr_start_ccbs(sd, starts);
@@ -2531,7 +2583,7 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
     // If a discipline provides its own sd_scsi_done function, then it is responsible for
     // calling sr_scsi_done() once I/O is complete.
     match done_fn {
-        Some(f) => f(sd, w),
+        Some(f) => f(sd, w, xs, ext),
         None if flags & SR_WUF_DISCIPLINE != 0 => sr_scsi_wu_put(sd, w),
         None if flags & SR_WUF_REBUILD == 0 => match xs {
             WuXs::Scsi(xs) => sr_scsi_done(sd, xs),
@@ -2549,6 +2601,12 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
 /// `"sr_rebuild"`): its place in the discipline's array, fixed while the units exist.
 pub fn sr_wu_chan(st: &mut SdState, w: WuId) -> *const Workunit {
     ptr::from_ref::<Workunit>(st.unit(w))
+}
+
+/// Unit `w`'s extension back (`ext`, taken by the done callback for the discipline's
+/// `sd_scsi_done`), before the unit goes back to its pool: one section of the lock.
+pub fn sr_wu_set_ext(sd: &Discipline, w: WuId, ext: Option<Box<dyn Any + Send>>) {
+    sd.state.lock().unit(w).ext = ext;
 }
 
 /// The `scsi_io` of unit `w` (`xs->io`): its index plus one, never 0.
@@ -3472,8 +3530,8 @@ pub fn sr_discipline_shutdown<G: ProcGlue>(
 /// for a level softraid does not know. The tasks are set once the volume is shared
 /// ([`sr_discipline_tasks`]).
 ///
-/// CRYPTO and RAID 1C are `bsd`'s until N8, reached through the factory part D adds;
-/// until then their levels are refused here.
+/// CRYPTO and RAID 1C are `bsd`'s until N8, made by the factory its glue registers
+/// ([`SrLegacyDisciplines`]); without one their levels are unknown (the C's `goto bad`).
 pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
     match level {
         0 => Some(sr_raid0_discipline_init()),
@@ -3481,8 +3539,15 @@ pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
         5 => Some(sr_raid5_discipline_init()),
         6 => Some(sr_raid6_discipline_init()),
         l if l == i32::from(b'c') => Some(sr_concat_discipline_init()),
+        l if l == i32::from(b'C') || l == 0x1C => LEGACY.get().and_then(|f| f.make(l)),
         _ => None,
     }
+}
+
+/// Registers `bsd`'s factory of the CRYPTO and RAID 1C disciplines (the first
+/// registration is kept).
+pub fn sr_legacy_disciplines(f: &'static dyn SrLegacyDisciplines) {
+    let _ = LEGACY.set(f);
 }
 
 /// The midlayer's transfer of unit `w`; `panic(9)` for a unit without one (the C's
@@ -4977,7 +5042,7 @@ pub fn sr_ioctl_createraid<G: ProcGlue>(
     sc_dev: &DevRef,
     sc: &SrSoftc,
     ss: &mut ScState,
-    bc: &BiocCreateraid,
+    bc: &mut BiocCreateraid,
     boot: Option<(&[Dev], Option<&[u8]>)>,
 ) -> Result<(), Errno> {
     // user input
@@ -5172,8 +5237,8 @@ pub fn sr_ioctl_createraid<G: ProcGlue>(
             // An item neither takes refuses the volume (`rv` is `EINVAL`; the C panics).
             let opt = mem::take(&mut m.opt);
             drop(m);
-            let handled = opt.iter().try_for_each(|om| {
-                if sd.dis.meta_opt_handler(&sd, om) {
+            let handled = opt.iter().enumerate().try_for_each(|(idx, om)| {
+                if sd.dis.meta_opt_handler(&sd, idx, om) {
                     Ok(())
                 } else {
                     sr_meta_opt_handler(om)
@@ -5765,6 +5830,38 @@ pub fn sr_detach<G: ProcGlue>(dev: &DevRef, flags: i32) -> Result<(), Errno> {
     }
 
     Ok(())
+}
+
+impl<G: ProcGlue> Driver for SoftraidDriver<G> {
+    const NAME: &'static [u8] = b"softraid";
+    const CLASS: Devclass = DV_DULL;
+    const MODE: i32 = CD_COCOVM;
+    type Bus = SoftraidRoot;
+    type Softc = SrSoftc;
+
+    fn units() -> &'static UnitTable {
+        &SR_UNITS
+    }
+
+    /// `sizeof(struct sr_softc)`, zeroed: the softc [`sr_attach`] fills.
+    fn softc(_id: &Ident<'_>) -> SrSoftc {
+        SrSoftc::new()
+    }
+
+    /// `sr_match`.
+    fn probe(_parent: Option<&DevRef>, _m: &Match, _args: &()) -> i32 {
+        sr_match()
+    }
+
+    /// `sr_attach`.
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &SrSoftc, _args: &()) {
+        sr_attach::<G>(dev);
+    }
+
+    /// `sr_detach`.
+    fn detach(dev: &DevRef, _sc: &SrSoftc, flags: i32) -> Result<(), Errno> {
+        sr_detach::<G>(dev, flags)
+    }
 }
 
 /// What the disciplines' host tests share with the core's: softraid's node and its `srdis`
@@ -7629,10 +7726,43 @@ mod tests {
             let kind = sr_discipline_init(level).expect("a discipline");
             assert_eq!(kind.name, name, "level {level}");
         }
-        // CRYPTO and RAID 1C come with the factory of part D.
-        for level in [i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
+        for level in [2, -1, i32::from(b'x')] {
             assert!(sr_discipline_init(level).is_none(), "level {level}");
         }
+    }
+
+    /// The tests' factory of `bsd`'s levels: `'C'` a CONCAT under CRYPTO's name, `0x1C`
+    /// refused, and a count, per test thread, of the levels it was asked for.
+    struct TestLegacy;
+
+    std::thread_local! {
+        static LEGACY_ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    impl SrLegacyDisciplines for TestLegacy {
+        fn make(&self, level: i32) -> Option<DisciplineKind> {
+            LEGACY_ASKED.set(LEGACY_ASKED.get() + 1);
+            (level == i32::from(b'C')).then(|| DisciplineKind {
+                name: "CRYPTO",
+                ..sr_concat_discipline_init()
+            })
+        }
+    }
+
+    static TEST_LEGACY: TestLegacy = TestLegacy;
+
+    /// CRYPTO and RAID 1C are the registered factory's (the C's `goto bad` for a level it
+    /// does not make, as for one softraid does not know); the other levels never ask it.
+    #[test]
+    fn crypto_and_raid1c_come_from_the_registered_factory() {
+        sr_legacy_disciplines(&TEST_LEGACY);
+        let before = LEGACY_ASKED.get();
+        let kind = sr_discipline_init(i32::from(b'C')).expect("the factory's CRYPTO");
+        assert_eq!(kind.name, "CRYPTO");
+        assert!(sr_discipline_init(0x1C).is_none());
+        assert!(sr_discipline_init(1).is_some());
+        assert!(sr_discipline_init(2).is_none());
+        assert_eq!(LEGACY_ASKED.get() - before, 2);
     }
 
     #[test]
@@ -7863,7 +7993,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .create(&sd, &mut ss, &mut zeroed(), 2, 1000)
             .expect("created");
         ready(&sd);
         assert_eq!(sd.state.lock().vol_status, BIOC_SVREBUILD);
@@ -8037,7 +8167,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .create(&sd, &mut ss, &mut zeroed(), 2, 1000)
             .expect("created");
         ready(&sd);
         assert_eq!(sd.state.lock().vol_status, BIOC_SVDEGRADED);
@@ -8597,11 +8727,11 @@ mod tests {
 
         // Too long a list, and a list that cannot be copied in: no message.
         assert_eq!(
-            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &bc(1, 1028), None),
+            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &mut bc(1, 1028), None),
             Err(Errno::EINVAL)
         );
         assert_eq!(
-            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &bc(1, 4), None),
+            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &mut bc(1, 4), None),
             Err(Errno::EINVAL),
             "the list's address is 0"
         );
@@ -8612,7 +8742,7 @@ mod tests {
                 &node,
                 &sc,
                 ss,
-                &bc(level, list.len() * 4),
+                &mut bc(level, list.len() * 4),
                 Some((list, None)),
             )
         };
