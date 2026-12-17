@@ -759,15 +759,27 @@ impl Buf {
         }
     }
 
-    /// `bp->b_iodone = f`, the cache's lock taken.
+    /// `bp->b_iodone = f`, the cache's lock taken; the callback it replaces is dropped after
+    /// the lock is left (a pending [`Iodone::Shared`]'s owner may be the last handle).
     pub fn set_iodone(&self, f: Option<Iodone>) {
-        let mut g = CACHE.lock();
-        self.set_iodone_locked(&mut g, f);
+        let old = {
+            let mut g = CACHE.lock();
+            self.set_iodone_locked(&mut g, f)
+        };
+        drop(old);
     }
 
-    /// `bp->b_iodone = f` under the cache's lock.
-    pub fn set_iodone_locked(&self, g: &mut Cache, f: Option<Iodone>) {
-        self.owned.get_mut(g).iodone = f;
+    /// `bp->b_iodone = f` under the cache's lock: answers the callback it replaces, for the
+    /// caller to drop once the lock is left.
+    ///
+    /// The rule for a kernel driver's [`Iodone::Shared`] (softraid's ccb, N7.7f part B): set
+    /// it per I/O, just before the strategy call, on a buffer whose `biodone` will come;
+    /// `biodone` moves it out. A buffer is never freed with one pending (its drop panics),
+    /// and a callback it replaces is dropped outside the cache's lock, so no owner's last
+    /// handle goes under that lock.
+    #[must_use = "the old callback is dropped after the cache's lock is left"]
+    pub fn set_iodone_locked(&self, g: &mut Cache, f: Option<Iodone>) -> Option<Iodone> {
+        mem::replace(&mut self.owned.get_mut(g).iodone, f)
     }
 
     /// Whether the buffer is busy now (its token exists, parked or not): the ownership
@@ -863,6 +875,20 @@ impl Buf {
 impl Default for Buf {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for Buf {
+    /// A buffer freed with a kernel driver's callback pending would drop its owner's handle
+    /// wherever the free runs (`buf_put` holds the cache's lock): refused, as the rule of
+    /// [`Buf::set_iodone_locked`] says.
+    fn drop(&mut self) {
+        if matches!(self.owned.get_mut_owned().iodone, Some(Iodone::Shared(..))) {
+            kpanic(format_args!(
+                "buf {:p}: freed with a driver's callback pending",
+                self
+            ));
+        }
     }
 }
 
@@ -1381,10 +1407,16 @@ mod tests {
         bp.set_iodone(Some(Iodone::Legacy(done)));
         let mut g = CACHE.lock();
         assert!(matches!(bp.iodone(&g), Some(Iodone::Legacy(_))));
-        bp.set_iodone_locked(&mut g, None);
+        assert!(matches!(
+            bp.set_iodone_locked(&mut g, None),
+            Some(Iodone::Legacy(_))
+        ));
         assert!(bp.iodone(&g).is_none());
         // A legacy or kernel callback stays for the next I/O; a shared one is moved out.
-        bp.set_iodone_locked(&mut g, Some(Iodone::Legacy(done)));
+        assert!(
+            bp.set_iodone_locked(&mut g, Some(Iodone::Legacy(done)))
+                .is_none()
+        );
         assert!(matches!(
             bp.take_iodone_locked(&mut g),
             Some(Iodone::Legacy(_))
@@ -1393,7 +1425,11 @@ mod tests {
         fn shared(_: &AnyArc, _: BufRef, _: u32) {}
         let owner = hal::mem::malloc::MArc::new(2, hal::mem::malloc::M_NOWAIT, 0u32);
         let owner = hal::mem::malloc::MArc::erase(owner.expect("memory"));
-        bp.set_iodone_locked(&mut g, Some(Iodone::Shared(shared, owner, 3)));
+        // The Legacy one it replaces comes back to the caller.
+        assert!(matches!(
+            bp.set_iodone_locked(&mut g, Some(Iodone::Shared(shared, owner, 3))),
+            Some(Iodone::Legacy(_))
+        ));
         assert!(matches!(
             bp.take_iodone_locked(&mut g),
             Some(Iodone::Shared(_, _, 3))
@@ -1401,6 +1437,19 @@ mod tests {
         assert!(bp.iodone(&g).is_none());
         bp.set_pages(&mut g, Pages::Own);
         assert!(bp.has_pages(&g) && !bp.pages_are_masters(&g));
+    }
+
+    /// A buffer freed with a driver's `Shared` callback pending is refused: its owner's
+    /// handle would go wherever the free runs, the cache's lock held.
+    #[test]
+    #[should_panic(expected = "freed with a driver's callback pending")]
+    fn a_buffer_is_not_freed_with_a_shared_callback_pending() {
+        fn shared(_: &AnyArc, _: BufRef, _: u32) {}
+        let owner = hal::mem::malloc::MArc::new(2, hal::mem::malloc::M_NOWAIT, 0u32);
+        let owner = hal::mem::malloc::MArc::erase(owner.expect("memory"));
+        let bp = Buf::new();
+        bp.set_iodone(Some(Iodone::Shared(shared, owner, 1)));
+        drop(bp);
     }
 
     #[test]

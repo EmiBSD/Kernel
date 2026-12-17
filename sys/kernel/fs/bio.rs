@@ -1341,7 +1341,9 @@ fn cluster_readahead(vb: &'static VnodeBufs, blkno: Daddr, size: i32, rbp: &Dore
             // Parked in its buffer for the I/O: the callback takes it back.
             Buf::park_locked(&mut g, xt);
         }
-        bp.set_iodone_locked(&mut g, Some(Iodone::Kernel(bread_cluster_callback)));
+        // A cache buffer's callback is never a driver's `Shared` one: the old value holds no
+        // owner, and drops here.
+        drop(bp.set_iodone_locked(&mut g, Some(Iodone::Kernel(bread_cluster_callback))));
     }
 
     kassert!(bp.lblkno() == blkno + 1);
