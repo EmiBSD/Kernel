@@ -624,21 +624,6 @@ impl Exit for Machine {
     }
 }
 
-/// The barriers of `<machine/atomic.h>`: the host's fences.
-impl crate::machine::atomic::Atomic for Machine {
-    fn virtio_membar_producer() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-    }
-
-    fn virtio_membar_consumer() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-    }
-
-    fn virtio_membar_sync() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 impl BusSpace for Machine {
     type Tag = HostBusSpace;
     type Handle = HostBusSpaceHandle;

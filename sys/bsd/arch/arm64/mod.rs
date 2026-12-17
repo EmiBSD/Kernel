@@ -457,29 +457,6 @@ impl Exit for Machine {
     }
 }
 
-/// `<machine/atomic.h>`'s barriers (`arch/arm64/include/atomic.h`: "virtio needs MP membars
-/// even on SP kernels").
-impl crate::machine::atomic::Atomic for Machine {
-    #[inline]
-    fn virtio_membar_producer() {
-        // SAFETY: a data memory barrier orders memory accesses and changes nothing else; no
-        // `nomem`, so the compiler does not move accesses across it either.
-        unsafe { asm!("dmb st", options(nostack, preserves_flags)) };
-    }
-
-    #[inline]
-    fn virtio_membar_consumer() {
-        // SAFETY: as for `virtio_membar_producer`.
-        unsafe { asm!("dmb ld", options(nostack, preserves_flags)) };
-    }
-
-    #[inline]
-    fn virtio_membar_sync() {
-        // SAFETY: as for `virtio_membar_producer`.
-        unsafe { asm!("dmb sy", options(nostack, preserves_flags)) };
-    }
-}
-
 impl BusSpace for Machine {
     type Tag = &'static include::bus::BusSpace;
     type Handle = include::bus::BusSpaceHandle;
