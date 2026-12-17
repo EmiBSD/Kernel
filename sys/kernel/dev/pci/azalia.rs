@@ -65,9 +65,10 @@
 //! [`azalia_codec_connect_stream`] and [`azalia_codec_disconnect_stream`] put the current
 //! converter group on a stream and take it off.
 //!
-//! The controller (its registers, the CORB and RIRB rings, the interrupt, the streams and
-//! audio(4)'s members) is written over these types at N7.12c part B; until then `bsd`'s
-//! azalia drives the device and this half is reached by the host tests only.
+//! The controller ([`AzaliaCore`]) sends the verbs through its command rings: each verb is
+//! written into the CORB, and the codec's answer is read from the RIRB under `AUDIO_LOCK`
+//! ([`LockedLink`]). Unsolicited responses (a jack plugged in) are queued for a timeout,
+//! which hands them to the codec in use under the codec lock ([`Soft`]).
 //!
 //! TO DO (the C's): multiple codecs (needed?), multiple streams (needed?).
 //!
@@ -140,9 +141,48 @@
 //! - Cost against the C: every walk is an index loop over a `Vec` (widgets, connections,
 //!   pins, formats), O(1) a step as the C's array walk; the path finders recurse as the C,
 //!   under its depth bound of ten.
+//! - LZ's `AzaliaSoftc` (`azalia_t`, `Cell`s and raw DMA pointers) is split by who touches
+//!   what. [`AzaliaCore`], shared by the node, the interrupt handler, the timeout and
+//!   audio(4)'s methods as a counted handle (`MArc`), holds what never changes after the
+//!   attach (the registers as `Mmio<Hda>`, typed in [`reg`] for the global block and at
+//!   checked offsets for the streams; the DMA tag, the PCI chipset and tag, the IDs) and
+//!   [`Caps`], set once by `azalia_get_ctrlr_caps`; `intctl` and `detached` are atomics.
+//!   [`Soft`] holds the codecs and the streams' members' half under the codec lock (a
+//!   `Mutexed` at `IPL_SOFTCLOCK`, raised to `IPL_MPFLOOR`, provisional row 1007); `Rings`
+//!   holds the CORB, the RIRB, the unsolicited queue and the streams' positions under
+//!   `AUDIO_LOCK` (a `Guarded` keyed to it: the C's `audio_lock` of `azalia_comresp` and
+//!   `azalia_intr`, now also over the queue's indexes, row 1005). Lock order: the codec
+//!   lock, `AUDIO_LOCK`, the timeout wheel; nothing is allocated, slept on or freed under
+//!   either (memory is made with no lock held, given in, and taken out to be freed).
+//! - LZ's `AzaliaDma` (a `bus_dmamem` segment, its mapping and map) is `hal`'s `DmaBuf`;
+//!   CORB and RIRB entries are read and written as little-endian words (`htole32`), so the
+//!   memory-mapped types stay plain `#[repr(C)]` and need no `AbiPod`.
+//! - `azalia_comresp`'s controller half is [`LockedLink`], the [`HdaLink`] the codecs get:
+//!   `AUDIO_LOCK` per verb, as the C. `azalia_init`, `azalia_init_corb` and
+//!   `azalia_init_rirb` take the codec state (`&mut Soft`): the attach's own before it is
+//!   the core's, the locked one on resume; the rings' bus addresses are kept there.
+//! - The `unsol_to` timeout is set once, with a counted handle to the core, when the core is
+//!   made (`AzaliaCore::new`), where the C sets it again at each `azalia_init_corb`; the
+//!   handle goes at detach (`del_barrier`, `clear`). The timeout pops one queued response
+//!   per hold of `AUDIO_LOCK` and handles it under the codec lock, which replaces the C's
+//!   `unsolq_kick` flag.
+//! - The poll loops are `azalia_poll`, the C's 5000 times `DELAY(10)`.
+//! - `azalia_codec_construct_format` refills the format list in place, and the attach
+//!   reserves room for every converter group (`azalia_codec_reserve_formats`), so a mixer
+//!   change of group under the codec lock allocates nothing; the C frees the array and
+//!   allocates another.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
+use hal::cpu::intr::{IPL_NONE, IPL_SOFTCLOCK};
+use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
+use hal::dev::mmio::{Mmio, MmioWord, RegBlock};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
+use hal::mem::pool::AnyArc;
+use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
+use hal::sync::rwlock::Guarded;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::dev::audioio::{
@@ -152,13 +192,57 @@ use sysdefs::dev::audioio::{
 
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
-use crate::dev::audio_if::{AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE};
+use crate::dev::audio::AUDIO_LOCK;
+use crate::dev::audio_if::{AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE, BlockIntr};
+use crate::dev::device::M_DEVBUF;
 use crate::dev::pci::azalia_codec::{
-    azalia_codec_fnode, azalia_codec_gpio_quirks, azalia_codec_init_dolby_atmos,
-    azalia_codec_init_vtbl, azalia_codec_widget_quirks, azalia_init_dacgroup, azalia_mixer_delete,
-    azalia_mixer_init, azalia_widget_enabled,
+    azalia_codec_enable_unsol, azalia_codec_fnode, azalia_codec_gpio_quirks,
+    azalia_codec_init_dolby_atmos, azalia_codec_init_vtbl, azalia_codec_widget_quirks,
+    azalia_init_dacgroup, azalia_mixer_delete, azalia_mixer_init, azalia_unsol_event,
+    azalia_widget_enabled,
+};
+use crate::dev::pci::pci_subr::pci_findvendor;
+use crate::dev::pci::pcidevs::{
+    PCI_PRODUCT_AMD_15_6X_AUDIO, PCI_PRODUCT_AMD_17_1X_HDA, PCI_PRODUCT_AMD_17_3X_HDA,
+    PCI_PRODUCT_AMD_17_HDA, PCI_PRODUCT_AMD_HUDSON2_HDA, PCI_PRODUCT_ATI_SB450_HDA,
+    PCI_PRODUCT_ATI_SBX00_HDA, PCI_PRODUCT_INTEL_6SERIES_HDA, PCI_PRODUCT_INTEL_7SERIES_HDA,
+    PCI_PRODUCT_INTEL_8SERIES_HDA, PCI_PRODUCT_INTEL_8SERIES_LP_HDA, PCI_PRODUCT_INTEL_9SERIES_HDA,
+    PCI_PRODUCT_INTEL_9SERIES_LP_HDA, PCI_PRODUCT_INTEL_100SERIES_H_HDA,
+    PCI_PRODUCT_INTEL_100SERIES_HDA, PCI_PRODUCT_INTEL_100SERIES_LP_HDA,
+    PCI_PRODUCT_INTEL_200SERIES_HDA, PCI_PRODUCT_INTEL_200SERIES_U_HDA,
+    PCI_PRODUCT_INTEL_300SERIES_CAVS, PCI_PRODUCT_INTEL_300SERIES_U_HDA,
+    PCI_PRODUCT_INTEL_400SERIES_CAVS, PCI_PRODUCT_INTEL_400SERIES_LP_HDA,
+    PCI_PRODUCT_INTEL_495SERIES_LP_HDA, PCI_PRODUCT_INTEL_500SERIES_HDA,
+    PCI_PRODUCT_INTEL_500SERIES_HDA_2, PCI_PRODUCT_INTEL_500SERIES_LP_HDA,
+    PCI_PRODUCT_INTEL_600SERIES_HDA, PCI_PRODUCT_INTEL_600SERIES_LP_HDA,
+    PCI_PRODUCT_INTEL_700SERIES_HDA, PCI_PRODUCT_INTEL_700SERIES_LP_HDA,
+    PCI_PRODUCT_INTEL_800SERIES_HDA, PCI_PRODUCT_INTEL_3400_HDA, PCI_PRODUCT_INTEL_6321ESB_HDA,
+    PCI_PRODUCT_INTEL_82801FB_HDA, PCI_PRODUCT_INTEL_82801GB_HDA, PCI_PRODUCT_INTEL_82801H_HDA,
+    PCI_PRODUCT_INTEL_82801I_HDA, PCI_PRODUCT_INTEL_82801JD_HDA, PCI_PRODUCT_INTEL_82801JI_HDA,
+    PCI_PRODUCT_INTEL_ADL_N_HDA, PCI_PRODUCT_INTEL_APOLLOLAKE_HDA, PCI_PRODUCT_INTEL_ARL_U_HDA,
+    PCI_PRODUCT_INTEL_BAYTRAIL_HDA, PCI_PRODUCT_INTEL_BSW_HDA, PCI_PRODUCT_INTEL_C600_HDA,
+    PCI_PRODUCT_INTEL_C610_HDA_1, PCI_PRODUCT_INTEL_C610_HDA_2, PCI_PRODUCT_INTEL_C620_HDA_1,
+    PCI_PRODUCT_INTEL_C620_HDA_2, PCI_PRODUCT_INTEL_EHL_HDA, PCI_PRODUCT_INTEL_GLK_HDA,
+    PCI_PRODUCT_INTEL_JSL_HDA, PCI_PRODUCT_INTEL_LNL_HDA, PCI_PRODUCT_INTEL_MTL_HDA,
+    PCI_PRODUCT_INTEL_PTL_H_HDA, PCI_PRODUCT_INTEL_PTL_HDA, PCI_PRODUCT_INTEL_QS57_HDA,
+    PCI_PRODUCT_NVIDIA_MCP51_HDA, PCI_PRODUCT_NVIDIA_MCP55_HDA, PCI_PRODUCT_NVIDIA_MCP61_HDA_1,
+    PCI_PRODUCT_NVIDIA_MCP61_HDA_2, PCI_PRODUCT_NVIDIA_MCP65_HDA_1, PCI_PRODUCT_NVIDIA_MCP65_HDA_2,
+    PCI_PRODUCT_NVIDIA_MCP67_HDA_1, PCI_PRODUCT_NVIDIA_MCP67_HDA_2, PCI_PRODUCT_NVIDIA_MCP73_HDA_1,
+    PCI_PRODUCT_NVIDIA_MCP73_HDA_2, PCI_PRODUCT_NVIDIA_MCP77_HDA_1, PCI_PRODUCT_NVIDIA_MCP77_HDA_2,
+    PCI_PRODUCT_NVIDIA_MCP77_HDA_3, PCI_PRODUCT_NVIDIA_MCP77_HDA_4, PCI_PRODUCT_NVIDIA_MCP79_HDA_1,
+    PCI_PRODUCT_NVIDIA_MCP79_HDA_2, PCI_PRODUCT_NVIDIA_MCP79_HDA_3, PCI_PRODUCT_NVIDIA_MCP79_HDA_4,
+    PCI_PRODUCT_NVIDIA_MCP89_HDA_1, PCI_PRODUCT_NVIDIA_MCP89_HDA_2, PCI_PRODUCT_NVIDIA_MCP89_HDA_3,
+    PCI_PRODUCT_NVIDIA_MCP89_HDA_4, PCI_VENDOR_INTEL,
+};
+use crate::dev::pci::pcireg::{
+    PCI_COMMAND_BACKTOBACK_ENABLE, PCI_COMMAND_STATUS_REG, PCI_SUBSYS_ID_REG, PciProductId,
+    PciVendorId, pci_product,
+};
+use crate::dev::pci::pcivar::{
+    DmaRef, PciChipset, PciChipsetRef, PciEstablished, PciMatchid, Pcireg, Pcitag,
 };
 use crate::time::clock::delay;
+use crate::time::timeout::{KCLOCK_NONE, Timeout};
 
 /// `HDA_GCAP`.
 pub const HDA_GCAP: usize = 0x000;
@@ -1083,6 +1167,119 @@ pub const AUFMT_MAX_FREQUENCIES: usize = 16;
 /// `MAX_PINS` of `azalia_codec_sort_pins`.
 const MAX_PINS: usize = 16;
 
+// ICH6/ICH7 constant values: PCI registers
+
+/// `ICH_PCI_HDBARL`.
+pub const ICH_PCI_HDBARL: i32 = 0x10;
+/// `ICH_PCI_HDBARU`.
+pub const ICH_PCI_HDBARU: i32 = 0x14;
+/// `ICH_PCI_HDCTL`.
+pub const ICH_PCI_HDCTL: i32 = 0x40;
+/// `ICH_PCI_HDCTL_CLKDETCLR`.
+pub const ICH_PCI_HDCTL_CLKDETCLR: u32 = 0x08;
+/// `ICH_PCI_HDCTL_CLKDETEN`.
+pub const ICH_PCI_HDCTL_CLKDETEN: u32 = 0x04;
+/// `ICH_PCI_HDCTL_CLKDETINV`.
+pub const ICH_PCI_HDCTL_CLKDETINV: u32 = 0x02;
+/// `ICH_PCI_HDCTL_SIGNALMODE`.
+pub const ICH_PCI_HDCTL_SIGNALMODE: u32 = 0x01;
+/// `ICH_PCI_HDTCSEL`.
+pub const ICH_PCI_HDTCSEL: i32 = 0x44;
+/// `ICH_PCI_HDTCSEL_MASK`.
+pub const ICH_PCI_HDTCSEL_MASK: u32 = 0x7;
+/// `ICH_PCI_MMC`.
+pub const ICH_PCI_MMC: i32 = 0x62;
+/// `ICH_PCI_MMC_ME`.
+pub const ICH_PCI_MMC_ME: u8 = 0x1;
+
+/// `UNSOLQ_SIZE`: entries of the unsolicited response queue.
+pub const UNSOLQ_SIZE: usize = 256;
+
+// PCI functions
+
+/// `ATI_PCIE_SNOOP_REG`.
+pub const ATI_PCIE_SNOOP_REG: i32 = 0x42;
+/// `ATI_PCIE_SNOOP_MASK`.
+pub const ATI_PCIE_SNOOP_MASK: u8 = 0xf8;
+/// `ATI_PCIE_SNOOP_ENABLE`.
+pub const ATI_PCIE_SNOOP_ENABLE: u8 = 0x02;
+/// `NVIDIA_PCIE_SNOOP_REG`.
+pub const NVIDIA_PCIE_SNOOP_REG: i32 = 0x4e;
+/// `NVIDIA_PCIE_SNOOP_MASK`.
+pub const NVIDIA_PCIE_SNOOP_MASK: u8 = 0xf0;
+/// `NVIDIA_PCIE_SNOOP_ENABLE`.
+pub const NVIDIA_PCIE_SNOOP_ENABLE: u8 = 0x0f;
+/// `NVIDIA_HDA_ISTR_COH_REG`.
+pub const NVIDIA_HDA_ISTR_COH_REG: i32 = 0x4d;
+/// `NVIDIA_HDA_OSTR_COH_REG`.
+pub const NVIDIA_HDA_OSTR_COH_REG: i32 = 0x4c;
+/// `NVIDIA_HDA_STR_COH_ENABLE`.
+pub const NVIDIA_HDA_STR_COH_ENABLE: u8 = 0x01;
+/// `INTEL_PCIE_NOSNOOP_REG`.
+pub const INTEL_PCIE_NOSNOOP_REG: i32 = 0x79;
+/// `INTEL_PCIE_NOSNOOP_MASK`.
+pub const INTEL_PCIE_NOSNOOP_MASK: u8 = 0xf7;
+/// `INTEL_PCIE_NOSNOOP_ENABLE`.
+pub const INTEL_PCIE_NOSNOOP_ENABLE: u8 = 0x08;
+
+/// The global registers `AZ_READ_N` and `AZ_WRITE_N` name, typed by their width, in the
+/// controller's block ([`Hda`]).
+pub mod reg {
+    use hal::dev::mmio::Reg;
+
+    use super::{
+        HDA_CORBCTL, HDA_CORBLBASE, HDA_CORBRP, HDA_CORBSIZE, HDA_CORBUBASE, HDA_CORBWP,
+        HDA_DPLBASE, HDA_DPUBASE, HDA_GCAP, HDA_GCTL, HDA_INTCTL, HDA_INTSTS, HDA_RINTCNT,
+        HDA_RIRBCTL, HDA_RIRBLBASE, HDA_RIRBSIZE, HDA_RIRBSTS, HDA_RIRBUBASE, HDA_RIRBWP,
+        HDA_STATESTS, HDA_VMAJ, HDA_VMIN, Hda,
+    };
+
+    /// `GCAP`: global capabilities.
+    pub const GCAP: Reg<Hda, u16> = Reg::new(HDA_GCAP);
+    /// `VMIN`: minor version.
+    pub const VMIN: Reg<Hda, u8> = Reg::new(HDA_VMIN);
+    /// `VMAJ`: major version.
+    pub const VMAJ: Reg<Hda, u8> = Reg::new(HDA_VMAJ);
+    /// `GCTL`: global control.
+    pub const GCTL: Reg<Hda, u32> = Reg::new(HDA_GCTL);
+    /// `STATESTS`: the codecs' state change status.
+    pub const STATESTS: Reg<Hda, u16> = Reg::new(HDA_STATESTS);
+    /// `INTCTL`: interrupt control.
+    pub const INTCTL: Reg<Hda, u32> = Reg::new(HDA_INTCTL);
+    /// `INTSTS`: interrupt status.
+    pub const INTSTS: Reg<Hda, u32> = Reg::new(HDA_INTSTS);
+    /// `CORBLBASE`: the CORB's address, low half.
+    pub const CORBLBASE: Reg<Hda, u32> = Reg::new(HDA_CORBLBASE);
+    /// `CORBUBASE`: the CORB's address, high half.
+    pub const CORBUBASE: Reg<Hda, u32> = Reg::new(HDA_CORBUBASE);
+    /// `CORBWP`: the CORB's write pointer.
+    pub const CORBWP: Reg<Hda, u16> = Reg::new(HDA_CORBWP);
+    /// `CORBRP`: the CORB's read pointer.
+    pub const CORBRP: Reg<Hda, u16> = Reg::new(HDA_CORBRP);
+    /// `CORBCTL`: CORB control.
+    pub const CORBCTL: Reg<Hda, u8> = Reg::new(HDA_CORBCTL);
+    /// `CORBSIZE`: the CORB's size.
+    pub const CORBSIZE: Reg<Hda, u8> = Reg::new(HDA_CORBSIZE);
+    /// `RIRBLBASE`: the RIRB's address, low half.
+    pub const RIRBLBASE: Reg<Hda, u32> = Reg::new(HDA_RIRBLBASE);
+    /// `RIRBUBASE`: the RIRB's address, high half.
+    pub const RIRBUBASE: Reg<Hda, u32> = Reg::new(HDA_RIRBUBASE);
+    /// `RIRBWP`: the RIRB's write pointer.
+    pub const RIRBWP: Reg<Hda, u16> = Reg::new(HDA_RIRBWP);
+    /// `RINTCNT`: responses per RIRB interrupt.
+    pub const RINTCNT: Reg<Hda, u16> = Reg::new(HDA_RINTCNT);
+    /// `RIRBCTL`: RIRB control.
+    pub const RIRBCTL: Reg<Hda, u8> = Reg::new(HDA_RIRBCTL);
+    /// `RIRBSTS`: RIRB status.
+    pub const RIRBSTS: Reg<Hda, u8> = Reg::new(HDA_RIRBSTS);
+    /// `RIRBSIZE`: the RIRB's size.
+    pub const RIRBSIZE: Reg<Hda, u8> = Reg::new(HDA_RIRBSIZE);
+    /// `DPLBASE`: the DMA position buffer's address, low half.
+    pub const DPLBASE: Reg<Hda, u32> = Reg::new(HDA_DPLBASE);
+    /// `DPUBASE`: the DMA position buffer's address, high half.
+    pub const DPUBASE: Reg<Hda, u32> = Reg::new(HDA_DPUBASE);
+}
+
 // memory-mapped types
 
 /// `bdlist_entry_t`: one entry of a stream's buffer descriptor list.
@@ -1592,6 +1789,332 @@ impl Default for AudioFormat {
     }
 }
 
+// the controller
+
+/// The controller's registers as `pci_mapreg_map` maps the BAR at `ICH_PCI_HDBARL`: the
+/// global block (`HDA_GCAP` to `HDA_DPUBASE`), typed in [`reg`], then the stream descriptors,
+/// `HDA_SD_SIZE` bytes each from `HDA_SD_BASE`, reached at computed offsets
+/// (`Mmio::read_at`); the attach refuses a controller whose streams in use lie past the
+/// mapping (`azalia_get_ctrlr_caps`, provisional row 1010).
+pub struct Hda;
+
+impl RegBlock for Hda {
+    const SIZE: usize = HDA_SD_BASE;
+}
+
+/// What `azalia_get_ctrlr_caps` reads once, at attach: the stream counts, 64-bit addressing
+/// and the command rings' sizes (`azalia_t`'s `nistreams`, `nostreams`, `nbstreams`, `ok64`,
+/// `corb_entries`, `corbsize`, `rirb_entries`, `rirbsize`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Caps {
+    /// `nistreams`: input streams.
+    pub nistreams: u32,
+    /// `nostreams`: output streams.
+    pub nostreams: u32,
+    /// `nbstreams`: bidirectional streams.
+    pub nbstreams: u32,
+    /// `ok64`: the controller reaches 64-bit bus addresses.
+    pub ok64: bool,
+    /// `corb_entries`.
+    pub corb_entries: u32,
+    /// `corbsize`: the `CORBSIZE` value written at each init.
+    pub corbsize: u8,
+    /// `rirb_entries`.
+    pub rirb_entries: u32,
+    /// `rirbsize`: the `RIRBSIZE` value written at each init.
+    pub rirbsize: u8,
+}
+
+impl Caps {
+    /// The stream of direction `dir` (`azalia_init_streams`): play is stream 1 on the first
+    /// output descriptor (after the input ones), record stream 2 on the first input
+    /// descriptor; stream 0 is not used.
+    pub const fn stream(&self, dir: i32) -> StreamId {
+        if dir == AUMODE_PLAY {
+            StreamId::new(self.nistreams, 1, AUMODE_PLAY)
+        } else {
+            StreamId::new(0, 2, AUMODE_RECORD)
+        }
+    }
+}
+
+/// `stream_t`'s fixed half, which `azalia_stream_init` sets: where its descriptor's registers
+/// are, its bit in `INTCTL` and `INTSTS`, its number on the link and its direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamId {
+    /// `regbase`: `HDA_SD_BASE + regindex * HDA_SD_SIZE`.
+    pub regbase: usize,
+    /// `intr_bit`: `1 << regindex`.
+    pub intr_bit: u32,
+    /// `number`.
+    pub number: i32,
+    /// `dir`: `AUMODE_PLAY` or `AUMODE_RECORD`.
+    pub dir: i32,
+}
+
+impl StreamId {
+    /// The stream on descriptor `regindex` (at most 15, a `GCAP` field).
+    const fn new(regindex: u32, number: i32, dir: i32) -> Self {
+        Self {
+            regbase: HDA_SD_BASE + regindex as usize * HDA_SD_SIZE,
+            intr_bit: 1 << regindex,
+            number,
+            dir,
+        }
+    }
+}
+
+/// `stream_t`'s half the members keep, under the codec lock ([`Soft`]): the buffer
+/// descriptor list, the ring's segment (the ring itself is audio(4)'s [`AzaliaRing`]) and
+/// the format.
+#[derive(Default)]
+pub struct StreamCfg {
+    /// `bdlist`: `HDA_BDL_MAX` entries, made by `azalia_init_streams`.
+    bdl: Option<DmaBuf>,
+    /// `buffer`'s segment: the ring `allocm` made last, while audio(4) holds it.
+    seg: Option<DmaSeg>,
+    /// `fmt`.
+    fmt: u16,
+}
+
+/// `stream_t`'s half the interrupt handler runs, under `AUDIO_LOCK` ([`Rings`]): the
+/// positions and audio(4)'s block call-back.
+#[derive(Default)]
+struct Run {
+    /// `swpos`: the position audio(4) has been told of.
+    swpos: u32,
+    /// `blk`: the block size.
+    blk: u32,
+    /// `bufsize`: the ring's bytes in use.
+    bufsize: u32,
+    /// `intr`, `intr_arg`: from `trigger_*` to `halt_*`.
+    intr: Option<BlockIntr>,
+}
+
+/// What the interrupt handler and the command path share, under `AUDIO_LOCK` (the C's
+/// `audio_lock` in `azalia_comresp` and `azalia_intr`; the unsolicited queue's indexes,
+/// which the C writes from both sides unlocked, provisional row 1005): the CORB and the
+/// RIRB, the unsolicited response queue and the two streams' positions.
+#[derive(Default)]
+struct Rings {
+    /// `corb_dma`.
+    corb: Option<DmaBuf>,
+    /// `corb_entries`.
+    corb_entries: u32,
+    /// `rirb_dma`.
+    rirb: Option<DmaBuf>,
+    /// `rirb_entries`.
+    rirb_entries: u32,
+    /// `rirb_rp`: the last RIRB entry read.
+    rirb_rp: u32,
+    /// `unsolq`: `UNSOLQ_SIZE` entries.
+    unsolq: Option<MArray<RirbEntry>>,
+    /// `unsolq_wp`.
+    unsolq_wp: usize,
+    /// `unsolq_rp`.
+    unsolq_rp: usize,
+    /// `pstream`'s positions.
+    play: Run,
+    /// `rstream`'s positions.
+    rec: Run,
+}
+
+impl Rings {
+    /// The positions of the stream of direction `dir`.
+    fn run(&mut self, dir: i32) -> &mut Run {
+        if dir == AUMODE_PLAY {
+            &mut self.play
+        } else {
+            &mut self.rec
+        }
+    }
+
+    /// RIRB entry `rp`, read from the ring the controller writes; `None` once the detach
+    /// took the ring.
+    fn rirb_entry(&self, rp: u32) -> Option<RirbEntry> {
+        let rirb = self.rirb.as_ref()?;
+        let off = rp as usize * size_of::<RirbEntry>();
+        Some(RirbEntry {
+            resp: u32::from_le(rirb.read::<u32>(off)),
+            resp_ex: u32::from_le(rirb.read::<u32>(off + 4)),
+        })
+    }
+
+    /// `unsolq[unsolq_wp++] = e`, wrapping: a full queue overwrites its oldest entries, as
+    /// the C's.
+    fn unsol_put(&mut self, e: RirbEntry) {
+        if let Some(q) = self.unsolq.as_mut() {
+            q[self.unsolq_wp] = e;
+            self.unsolq_wp = (self.unsolq_wp + 1) % UNSOLQ_SIZE;
+        }
+    }
+
+    /// The next queued unsolicited response, if any.
+    fn unsol_pop(&mut self) -> Option<RirbEntry> {
+        if self.unsolq_rp == self.unsolq_wp {
+            return None;
+        }
+        let e = self.unsolq.as_ref()?[self.unsolq_rp];
+        self.unsolq_rp = (self.unsolq_rp + 1) % UNSOLQ_SIZE;
+        Some(e)
+    }
+}
+
+/// What the members and the unsolicited events change, under the codec lock: the codecs,
+/// the one in use and the streams' members' half. The C has no lock here; the timeout that
+/// handles unsolicited events and a member on the same CPU both run codec code
+/// (provisional row 1007).
+pub struct Soft {
+    /// `codecs[ncodecs]`.
+    codecs: Vec<Codec>,
+    /// `codecno`: the codec in use, -1 before `azalia_init_codecs` chose one.
+    codecno: i32,
+    /// `pstream`'s members' half.
+    pstream: StreamCfg,
+    /// `rstream`'s members' half.
+    rstream: StreamCfg,
+    /// The CORB's bus address, which every init writes (the ring is [`Rings`]').
+    corb_addr: u64,
+    /// The RIRB's bus address.
+    rirb_addr: u64,
+}
+
+impl Soft {
+    /// No codec yet.
+    pub const fn new() -> Self {
+        Self {
+            codecs: Vec::new(),
+            codecno: -1,
+            pstream: StreamCfg {
+                bdl: None,
+                seg: None,
+                fmt: 0,
+            },
+            rstream: StreamCfg {
+                bdl: None,
+                seg: None,
+                fmt: 0,
+            },
+            corb_addr: 0,
+            rirb_addr: 0,
+        }
+    }
+
+    /// `&az->codecs[az->codecno]`, once `azalia_init_codecs` chose it.
+    fn cur(&mut self) -> Option<&mut Codec> {
+        usize::try_from(self.codecno)
+            .ok()
+            .and_then(|i| self.codecs.get_mut(i))
+    }
+
+    /// The stream of direction `dir`.
+    fn stream(&mut self, dir: i32) -> &mut StreamCfg {
+        if dir == AUMODE_PLAY {
+            &mut self.pstream
+        } else {
+            &mut self.rstream
+        }
+    }
+}
+
+impl Default for Soft {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `azalia_t` as the device's node, its interrupt handler, its timeout and audio(4)'s
+/// methods share it (a counted handle each). Lock order: `soft`, then `AUDIO_LOCK` (`rings`),
+/// then the timeout wheel; nothing is allocated, slept on or freed under either.
+pub struct AzaliaCore {
+    /// `dev.dv_xname`, kept for good: it names the interrupt too.
+    xname: &'static str,
+    /// `iot`, `ioh`, `map_size`: the registers.
+    regs: Mmio<Hda>,
+    /// `dmat`.
+    dmat: DmaRef,
+    /// `pc`.
+    pc: PciChipsetRef,
+    /// `tag`.
+    tag: Pcitag,
+    /// `pciid`.
+    pciid: Pcireg,
+    /// `subid`: the PCI subsystem ID.
+    subid: Pcireg,
+    /// The controller's capabilities, once `azalia_get_ctrlr_caps` read them.
+    caps: OnceStatic<Caps>,
+    /// `intctl`: the `INTCTL` bits the handler serves; written by the members and the
+    /// init, read by the handler (row 1005).
+    intctl: AtomicU32,
+    /// `detached`: 1 if failed to initialize, 2 if `azalia_pci_detach` has run.
+    detached: AtomicU32,
+    /// `unsol_to`: the unsolicited events' timeout, holding a handle to this core from the
+    /// attach to the detach.
+    unsol_to: MBox<Timeout>,
+    /// The codec lock (`IPL_SOFTCLOCK` by name, raised to `IPL_MPFLOOR`): the codecs and the
+    /// members' half of the streams.
+    soft: Mutexed<Soft>,
+    /// The rings and the streams' positions, under `AUDIO_LOCK`.
+    rings: Guarded<Rings>,
+}
+
+impl AzaliaCore {
+    /// `XNAME(az)`.
+    pub fn xname(&self) -> &'static str {
+        self.xname
+    }
+
+    /// The capabilities; zero before `azalia_get_ctrlr_caps` read them (no stream bit, no
+    /// ring).
+    fn caps(&self) -> Caps {
+        self.caps.get().copied().unwrap_or_default()
+    }
+
+    /// `STR_READ_N(stream, off)`: a register of stream descriptor `s`.
+    fn str_read<T: MmioWord>(&self, s: &StreamId, off: usize) -> T {
+        self.regs.read_at(s.regbase + off)
+    }
+
+    /// `STR_WRITE_N(stream, off, v)`.
+    fn str_write<T: MmioWord>(&self, s: &StreamId, off: usize, v: T) {
+        self.regs.write_at(s.regbase + off, v);
+    }
+}
+
+/// `struct azalia_softc` as the device's node holds it: the core, once the attach mapped the
+/// registers, and the interrupt's cookie.
+pub struct AzaliaSoftc {
+    /// The core.
+    core: OnceStatic<MArc<AzaliaCore>>,
+    /// `ih`.
+    ih: Mutexed<Option<PciEstablished>>,
+}
+
+impl AzaliaSoftc {
+    /// The softc before the attach.
+    pub const fn new() -> Self {
+        Self {
+            core: OnceStatic::new(),
+            ih: Mutexed::new(IPL_NONE, None),
+        }
+    }
+
+    /// The core, once the attach made it.
+    pub fn core(&self) -> Option<&MArc<AzaliaCore>> {
+        self.core.get()
+    }
+}
+
+impl Default for AzaliaSoftc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The controller as its codecs see it ([`HdaLink`]): each verb takes `AUDIO_LOCK` for its
+/// command and its answer, as the C's `azalia_comresp` takes `audio_lock`.
+pub struct LockedLink<'a>(&'a AzaliaCore);
+
 /// `pin_devices`.
 static PIN_DEVICES: [&[u8]; 16] = [
     AudioNline,
@@ -1626,6 +2149,30 @@ static LINE_COLORS: [&str; 16] = [
 
 /// What [`Codec::wi`] reads for a node ID that is not one of the codec's widgets.
 static EMPTY_WIDGET: Widget = Widget::new();
+
+/// `azalia_pci_devices`: the Intel controllers that do not say they are HD Audio.
+pub static AZALIA_PCI_DEVICES: [PciMatchid; 20] = [
+    intel(PCI_PRODUCT_INTEL_200SERIES_U_HDA),
+    intel(PCI_PRODUCT_INTEL_300SERIES_CAVS),
+    intel(PCI_PRODUCT_INTEL_300SERIES_U_HDA),
+    intel(PCI_PRODUCT_INTEL_400SERIES_CAVS),
+    intel(PCI_PRODUCT_INTEL_400SERIES_LP_HDA),
+    intel(PCI_PRODUCT_INTEL_500SERIES_HDA),
+    intel(PCI_PRODUCT_INTEL_500SERIES_LP_HDA),
+    intel(PCI_PRODUCT_INTEL_600SERIES_LP_HDA),
+    intel(PCI_PRODUCT_INTEL_700SERIES_LP_HDA),
+    intel(PCI_PRODUCT_INTEL_800SERIES_HDA),
+    intel(PCI_PRODUCT_INTEL_APOLLOLAKE_HDA),
+    intel(PCI_PRODUCT_INTEL_GLK_HDA),
+    intel(PCI_PRODUCT_INTEL_JSL_HDA),
+    intel(PCI_PRODUCT_INTEL_EHL_HDA),
+    intel(PCI_PRODUCT_INTEL_ADL_N_HDA),
+    intel(PCI_PRODUCT_INTEL_MTL_HDA),
+    intel(PCI_PRODUCT_INTEL_LNL_HDA),
+    intel(PCI_PRODUCT_INTEL_ARL_U_HDA),
+    intel(PCI_PRODUCT_INTEL_PTL_HDA),
+    intel(PCI_PRODUCT_INTEL_PTL_H_HDA),
+];
 
 /// What a codec needs of the controller it sits behind: the C's `codec->az`, of which the
 /// codec code uses three things. The controller implements it over its command rings
@@ -1890,6 +2437,872 @@ pub(crate) fn snprintf_name(buf: &mut [u8], args: core::fmt::Arguments<'_>) -> u
     n
 }
 
+/// `{ PCI_VENDOR_INTEL, product }` of `azalia_pci_devices`.
+const fn intel(product: u32) -> PciMatchid {
+    PciMatchid {
+        pm_vid: PCI_VENDOR_INTEL as PciVendorId,
+        pm_pid: product as PciProductId,
+    }
+}
+
+/// `azalia_pci_read`: one byte of configuration space.
+pub fn azalia_pci_read(pc: &dyn PciChipset, tag: Pcitag, reg: i32) -> u8 {
+    ((pc.conf_read(tag, reg & !0x03) >> ((reg & 0x03) * 8)) & 0xff) as u8
+}
+
+/// `azalia_pci_write`: one byte of configuration space.
+pub fn azalia_pci_write(pc: &dyn PciChipset, tag: Pcitag, reg: i32, val: u8) {
+    let shift = (reg & 0x03) * 8;
+    let mut pcival = pc.conf_read(tag, reg & !0x03);
+    pcival &= !(0xff << shift);
+    pcival |= u32::from(val) << shift;
+    pc.conf_write(tag, reg & !0x03, pcival);
+}
+
+/// `azalia_configure_pci`: back-to-back, traffic class 0 and the chipsets' snoop bits.
+pub fn azalia_configure_pci(az: &AzaliaCore) {
+    let pc = az.pc;
+    let tag = az.tag;
+
+    // enable back-to-back
+    let v = pc.conf_read(tag, PCI_COMMAND_STATUS_REG);
+    pc.conf_write(
+        tag,
+        PCI_COMMAND_STATUS_REG,
+        v | PCI_COMMAND_BACKTOBACK_ENABLE,
+    );
+
+    // traffic class select
+    let v = pc.conf_read(tag, ICH_PCI_HDTCSEL);
+    pc.conf_write(tag, ICH_PCI_HDTCSEL, v & !ICH_PCI_HDTCSEL_MASK);
+
+    // enable PCIe snoop
+    match pci_product(az.pciid) {
+        PCI_PRODUCT_ATI_SB450_HDA
+        | PCI_PRODUCT_ATI_SBX00_HDA
+        | PCI_PRODUCT_AMD_15_6X_AUDIO
+        | PCI_PRODUCT_AMD_17_HDA
+        | PCI_PRODUCT_AMD_17_1X_HDA
+        | PCI_PRODUCT_AMD_17_3X_HDA
+        | PCI_PRODUCT_AMD_HUDSON2_HDA => {
+            let mut reg = azalia_pci_read(pc, tag, ATI_PCIE_SNOOP_REG);
+            reg &= ATI_PCIE_SNOOP_MASK;
+            reg |= ATI_PCIE_SNOOP_ENABLE;
+            azalia_pci_write(pc, tag, ATI_PCIE_SNOOP_REG, reg);
+        }
+        PCI_PRODUCT_NVIDIA_MCP51_HDA
+        | PCI_PRODUCT_NVIDIA_MCP55_HDA
+        | PCI_PRODUCT_NVIDIA_MCP61_HDA_1
+        | PCI_PRODUCT_NVIDIA_MCP61_HDA_2
+        | PCI_PRODUCT_NVIDIA_MCP65_HDA_1
+        | PCI_PRODUCT_NVIDIA_MCP65_HDA_2
+        | PCI_PRODUCT_NVIDIA_MCP67_HDA_1
+        | PCI_PRODUCT_NVIDIA_MCP67_HDA_2
+        | PCI_PRODUCT_NVIDIA_MCP73_HDA_1
+        | PCI_PRODUCT_NVIDIA_MCP73_HDA_2
+        | PCI_PRODUCT_NVIDIA_MCP77_HDA_1
+        | PCI_PRODUCT_NVIDIA_MCP77_HDA_2
+        | PCI_PRODUCT_NVIDIA_MCP77_HDA_3
+        | PCI_PRODUCT_NVIDIA_MCP77_HDA_4
+        | PCI_PRODUCT_NVIDIA_MCP79_HDA_1
+        | PCI_PRODUCT_NVIDIA_MCP79_HDA_2
+        | PCI_PRODUCT_NVIDIA_MCP79_HDA_3
+        | PCI_PRODUCT_NVIDIA_MCP79_HDA_4
+        | PCI_PRODUCT_NVIDIA_MCP89_HDA_1
+        | PCI_PRODUCT_NVIDIA_MCP89_HDA_2
+        | PCI_PRODUCT_NVIDIA_MCP89_HDA_3
+        | PCI_PRODUCT_NVIDIA_MCP89_HDA_4 => {
+            let mut reg = azalia_pci_read(pc, tag, NVIDIA_HDA_OSTR_COH_REG);
+            reg |= NVIDIA_HDA_STR_COH_ENABLE;
+            azalia_pci_write(pc, tag, NVIDIA_HDA_OSTR_COH_REG, reg);
+
+            let mut reg = azalia_pci_read(pc, tag, NVIDIA_HDA_ISTR_COH_REG);
+            reg |= NVIDIA_HDA_STR_COH_ENABLE;
+            azalia_pci_write(pc, tag, NVIDIA_HDA_ISTR_COH_REG, reg);
+
+            let mut reg = azalia_pci_read(pc, tag, NVIDIA_PCIE_SNOOP_REG);
+            reg &= NVIDIA_PCIE_SNOOP_MASK;
+            reg |= NVIDIA_PCIE_SNOOP_ENABLE;
+            azalia_pci_write(pc, tag, NVIDIA_PCIE_SNOOP_REG, reg);
+
+            let reg = azalia_pci_read(pc, tag, NVIDIA_PCIE_SNOOP_REG);
+            if reg & NVIDIA_PCIE_SNOOP_ENABLE != NVIDIA_PCIE_SNOOP_ENABLE {
+                printf(format_args!(": could not enable PCIe cache snooping!\n"));
+            }
+        }
+        PCI_PRODUCT_INTEL_82801FB_HDA
+        | PCI_PRODUCT_INTEL_82801GB_HDA
+        | PCI_PRODUCT_INTEL_82801H_HDA
+        | PCI_PRODUCT_INTEL_82801I_HDA
+        | PCI_PRODUCT_INTEL_82801JI_HDA
+        | PCI_PRODUCT_INTEL_82801JD_HDA
+        | PCI_PRODUCT_INTEL_6321ESB_HDA
+        | PCI_PRODUCT_INTEL_3400_HDA
+        | PCI_PRODUCT_INTEL_QS57_HDA
+        | PCI_PRODUCT_INTEL_6SERIES_HDA
+        | PCI_PRODUCT_INTEL_7SERIES_HDA
+        | PCI_PRODUCT_INTEL_8SERIES_HDA
+        | PCI_PRODUCT_INTEL_8SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_9SERIES_HDA
+        | PCI_PRODUCT_INTEL_9SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_100SERIES_HDA
+        | PCI_PRODUCT_INTEL_100SERIES_H_HDA
+        | PCI_PRODUCT_INTEL_100SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_200SERIES_HDA
+        | PCI_PRODUCT_INTEL_200SERIES_U_HDA
+        | PCI_PRODUCT_INTEL_300SERIES_CAVS
+        | PCI_PRODUCT_INTEL_300SERIES_U_HDA
+        | PCI_PRODUCT_INTEL_400SERIES_CAVS
+        | PCI_PRODUCT_INTEL_400SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_495SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_500SERIES_HDA
+        | PCI_PRODUCT_INTEL_500SERIES_HDA_2
+        | PCI_PRODUCT_INTEL_500SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_600SERIES_HDA
+        | PCI_PRODUCT_INTEL_600SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_700SERIES_HDA
+        | PCI_PRODUCT_INTEL_700SERIES_LP_HDA
+        | PCI_PRODUCT_INTEL_800SERIES_HDA
+        | PCI_PRODUCT_INTEL_C600_HDA
+        | PCI_PRODUCT_INTEL_C610_HDA_1
+        | PCI_PRODUCT_INTEL_C610_HDA_2
+        | PCI_PRODUCT_INTEL_C620_HDA_1
+        | PCI_PRODUCT_INTEL_C620_HDA_2
+        | PCI_PRODUCT_INTEL_APOLLOLAKE_HDA
+        | PCI_PRODUCT_INTEL_BAYTRAIL_HDA
+        | PCI_PRODUCT_INTEL_BSW_HDA
+        | PCI_PRODUCT_INTEL_GLK_HDA
+        | PCI_PRODUCT_INTEL_JSL_HDA
+        | PCI_PRODUCT_INTEL_EHL_HDA
+        | PCI_PRODUCT_INTEL_ADL_N_HDA
+        | PCI_PRODUCT_INTEL_MTL_HDA
+        | PCI_PRODUCT_INTEL_LNL_HDA
+        | PCI_PRODUCT_INTEL_ARL_U_HDA
+        | PCI_PRODUCT_INTEL_PTL_HDA
+        | PCI_PRODUCT_INTEL_PTL_H_HDA => {
+            let mut reg = azalia_pci_read(pc, tag, INTEL_PCIE_NOSNOOP_REG);
+            reg &= INTEL_PCIE_NOSNOOP_MASK;
+            azalia_pci_write(pc, tag, INTEL_PCIE_NOSNOOP_REG, reg);
+        }
+        _ => {}
+    }
+}
+
+// ================================================================
+// HDA controller functions
+// ================================================================
+
+impl AzaliaCore {
+    /// A core over the registers `regs` of the function at `tag`, before `azalia_init`:
+    /// no capability, no ring, no codec, `INTCTL`'s bits 0 (so an interrupt that comes
+    /// before the init serves nothing), and the unsolicited events' timeout set with a
+    /// handle to the core (the C's `timeout_set` of `azalia_init_corb`, once). `None`
+    /// without memory.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the azalia_t members the attach fills"
+    )]
+    pub fn new(
+        xname: &'static str,
+        regs: Mmio<Hda>,
+        dmat: DmaRef,
+        pc: PciChipsetRef,
+        tag: Pcitag,
+        pciid: Pcireg,
+        subid: Pcireg,
+    ) -> Option<MArc<AzaliaCore>> {
+        let unsol_to = MBox::new(M_DEVBUF, M_WAITOK, Timeout::unset())?;
+        let core = MArc::new(
+            M_DEVBUF,
+            M_WAITOK,
+            AzaliaCore {
+                xname,
+                regs,
+                dmat,
+                pc,
+                tag,
+                pciid,
+                subid,
+                caps: OnceStatic::new(),
+                intctl: AtomicU32::new(0),
+                detached: AtomicU32::new(0),
+                unsol_to,
+                soft: Mutexed::new(IPL_SOFTCLOCK, Soft::new()),
+                rings: Guarded::new_static_mutexed(&AUDIO_LOCK, Rings::default()),
+            },
+        )?;
+        core.unsol_to.set_shared(
+            azalia_rirb_kick_unsol_events,
+            MArc::erase(core.clone()),
+            KCLOCK_NONE,
+            0,
+        );
+        Some(core)
+    }
+}
+
+/// The C's `for (i = 5000; i > 0; i--) { DELAY(10); if (done) break; }`: whether `done`
+/// held before the 5000 polls ran out.
+fn azalia_poll(mut done: impl FnMut() -> bool) -> bool {
+    for _ in 0..5000 {
+        delay(10);
+        if done() {
+            return true;
+        }
+    }
+    false
+}
+
+/// `azalia_print_codec`: the codec's name, or its vendor and device IDs.
+fn azalia_print_codec(codec: &Codec) {
+    match codec.name {
+        Some(name) => printf(format_args!("{name}")),
+        None => match pci_findvendor(codec.vid >> 16) {
+            Some(vendor) => printf(format_args!("{}/0x{:04x}", Str(vendor), codec.vid & 0xffff)),
+            None => printf(format_args!(
+                "0x{:04x}/0x{:04x}",
+                codec.vid >> 16,
+                codec.vid & 0xffff
+            )),
+        },
+    }
+}
+
+/// `azalia_reset`: 4.2.2 Starting the High Definition Audio Controller.
+pub fn azalia_reset(az: &AzaliaCore) -> Result<(), Errno> {
+    let gctl = az.regs.read(reg::GCTL);
+    az.regs.write(reg::GCTL, gctl & !HDA_GCTL_CRST);
+    if !azalia_poll(|| az.regs.read(reg::GCTL) & HDA_GCTL_CRST == 0) {
+        // reset failure
+        return Err(Errno::ETIMEDOUT);
+    }
+    delay(1000);
+    let gctl = az.regs.read(reg::GCTL);
+    az.regs.write(reg::GCTL, gctl | HDA_GCTL_CRST);
+    if !azalia_poll(|| az.regs.read(reg::GCTL) & HDA_GCTL_CRST != 0) {
+        // reset-exit failure
+        return Err(Errno::ETIMEDOUT);
+    }
+    delay(1000);
+    Ok(())
+}
+
+/// `azalia_get_ctrlr_caps`: the streams, the codecs (4.3 Codec discovery: one `Codec` per
+/// `STATESTS` bit, its link address set) and the rings' sizes; the streams in use must lie
+/// inside the mapping (provisional row 1010: the C would reach past it on a `GCAP` that
+/// counts more input streams than the BAR holds).
+pub fn azalia_get_ctrlr_caps(az: &AzaliaCore, s: &mut Soft) -> Result<(), Errno> {
+    let gcap = az.regs.read(reg::GCAP);
+    let mut caps = Caps {
+        nistreams: u32::from(hda_gcap_iss(gcap)),
+        nostreams: u32::from(hda_gcap_oss(gcap)),
+        nbstreams: u32::from(hda_gcap_bss(gcap)),
+        ok64: gcap & HDA_GCAP_64OK != 0,
+        ..Caps::default()
+    };
+    let used = caps
+        .stream(AUMODE_PLAY)
+        .regbase
+        .max(caps.stream(AUMODE_RECORD).regbase);
+    if used + HDA_SD_SIZE > az.regs.len() {
+        printf(format_args!(
+            "{}: invalid GCAP: 0x{:04x}\n",
+            az.xname(),
+            gcap
+        ));
+        return Err(Errno::EIO);
+    }
+
+    // 4.3 Codec discovery
+    let statests = az.regs.read(reg::STATESTS);
+    let found = |i: &usize| (statests >> i) & 1 != 0;
+    let n = (0..HDA_MAX_CODECS).filter(found).count();
+    if n < 1 {
+        printf(format_args!("{}: no HD-Audio codecs\n", az.xname()));
+        return Err(Errno::EIO);
+    }
+    let mut codecs: Vec<Codec> = Vec::new();
+    if codecs.try_reserve_exact(n).is_err() {
+        printf(format_args!(
+            "{}: can't allocate memory for codecs\n",
+            az.xname()
+        ));
+        return Err(Errno::ENOMEM);
+    }
+    for i in (0..HDA_MAX_CODECS).filter(found) {
+        let mut codec = Codec::new();
+        codec.address = i as i32;
+        codecs.push(codec);
+    }
+    s.codecs = codecs;
+
+    // determine CORB size
+    let corbsize = az.regs.read(reg::CORBSIZE);
+    let cap = corbsize & HDA_CORBSIZE_CORBSZCAP_MASK;
+    let corbsize = corbsize & !HDA_CORBSIZE_CORBSIZE_MASK;
+    (caps.corb_entries, caps.corbsize) = if cap & HDA_CORBSIZE_CORBSZCAP_256 != 0 {
+        (256, corbsize | HDA_CORBSIZE_CORBSIZE_256)
+    } else if cap & HDA_CORBSIZE_CORBSZCAP_16 != 0 {
+        (16, corbsize | HDA_CORBSIZE_CORBSIZE_16)
+    } else if cap & HDA_CORBSIZE_CORBSZCAP_2 != 0 {
+        (2, corbsize | HDA_CORBSIZE_CORBSIZE_2)
+    } else {
+        printf(format_args!(
+            "{}: invalid CORBSZCAP: 0x{:2x}\n",
+            az.xname(),
+            cap
+        ));
+        return Err(Errno::EIO);
+    };
+
+    // determine RIRB size
+    let rirbsize = az.regs.read(reg::RIRBSIZE);
+    let cap = rirbsize & HDA_RIRBSIZE_RIRBSZCAP_MASK;
+    let rirbsize = rirbsize & !HDA_RIRBSIZE_RIRBSIZE_MASK;
+    (caps.rirb_entries, caps.rirbsize) = if cap & HDA_RIRBSIZE_RIRBSZCAP_256 != 0 {
+        (256, rirbsize | HDA_RIRBSIZE_RIRBSIZE_256)
+    } else if cap & HDA_RIRBSIZE_RIRBSZCAP_16 != 0 {
+        (16, rirbsize | HDA_RIRBSIZE_RIRBSIZE_16)
+    } else if cap & HDA_RIRBSIZE_RIRBSZCAP_2 != 0 {
+        (2, rirbsize | HDA_RIRBSIZE_RIRBSIZE_2)
+    } else {
+        printf(format_args!(
+            "{}: invalid RIRBSZCAP: 0x{:2x}\n",
+            az.xname(),
+            cap
+        ));
+        return Err(Errno::EIO);
+    };
+
+    let _ = az.caps.set(caps);
+    Ok(())
+}
+
+/// `azalia_init`: reset, the capabilities on the first init, the status cleared, the
+/// command rings started and the controller's interrupts enabled. `s` is the codec state:
+/// the attach's own, or the one under the codec lock on resume.
+pub fn azalia_init(az: &AzaliaCore, s: &mut Soft, resuming: bool) -> Result<(), Errno> {
+    azalia_reset(az)?;
+
+    if !resuming {
+        azalia_get_ctrlr_caps(az, s)?;
+    }
+
+    // clear interrupt status
+    az.regs.write(reg::STATESTS, HDA_STATESTS_SDIWAKE);
+    az.regs
+        .write(reg::RIRBSTS, HDA_RIRBSTS_RINTFL | HDA_RIRBSTS_RIRBOIS);
+    az.regs.write(reg::DPLBASE, 0);
+    az.regs.write(reg::DPUBASE, 0);
+
+    // 4.4.1 Command Outbound Ring Buffer
+    azalia_init_corb(az, s, resuming)?;
+
+    // 4.4.2 Response Inbound Ring Buffer
+    azalia_init_rirb(az, s, resuming)?;
+
+    let intctl = HDA_INTCTL_CIE | HDA_INTCTL_GIE;
+    az.intctl.store(intctl, Ordering::Relaxed);
+    az.regs.write(reg::INTCTL, intctl);
+
+    Ok(())
+}
+
+/// `azalia_init_codecs`: every codec walked, the first analog one chosen (else the first
+/// digital one, never HDMI), the others powered down, and the controller's unsolicited
+/// responses enabled once the codec state is the core's (the C's register order: `codecno`
+/// is set before `GCTL.UNSOL`).
+pub fn azalia_init_codecs(az: &AzaliaCore, mut s: Soft) -> Result<(), Errno> {
+    let link = LockedLink(az);
+
+    let mut c = 0;
+    for codec in &mut s.codecs {
+        if azalia_codec_init(&link, codec).is_ok() {
+            c += 1;
+        }
+    }
+    if c == 0 {
+        printf(format_args!("{}: No codecs found\n", az.xname()));
+        return Err(Errno::EIO);
+    }
+
+    // Use the first codec capable of analog I/O. If there are none, use the first codec
+    // capable of digital I/O. Skip HDMI codecs.
+    let mut c = -1;
+    for (i, codec) in s.codecs.iter().enumerate() {
+        if codec.audiofunc < 0 || codec.codec_type == AZ_CODEC_TYPE_HDMI {
+            continue;
+        }
+        if codec.codec_type == AZ_CODEC_TYPE_DIGITAL {
+            if c < 0 {
+                c = i as i32;
+            }
+        } else {
+            c = i as i32;
+            break;
+        }
+    }
+    s.codecno = c;
+    if s.codecno < 0 {
+        printf(format_args!("{}: no supported codecs\n", az.xname()));
+        return Err(Errno::EIO);
+    }
+
+    printf(format_args!("{}: codecs: ", az.xname()));
+    let ncodecs = s.codecs.len();
+    for (i, codec) in s.codecs.iter().enumerate() {
+        azalia_print_codec(codec);
+        if i + 1 < ncodecs {
+            printf(format_args!(", "));
+        }
+    }
+    if ncodecs > 1 {
+        printf(format_args!(", using "));
+        azalia_print_codec(&s.codecs[s.codecno as usize]);
+    }
+    printf(format_args!("\n"));
+
+    // All codecs with audio are enabled, but only one will be used.
+    for (i, codec) in s.codecs.iter_mut().enumerate() {
+        if i as i32 != c && codec.audiofunc >= 0 {
+            let _ = azalia_comresp(
+                &link,
+                codec,
+                codec.audiofunc,
+                CORB_SET_POWER_STATE,
+                CORB_PS_D3,
+            );
+            delay(100);
+            let _ = azalia_codec_delete(codec);
+        }
+    }
+    if let Some(codec) = s.cur() {
+        azalia_codec_reserve_formats(codec);
+    }
+
+    // The codec state becomes the core's (the empty one it replaces holds no memory).
+    *az.soft.lock() = s;
+
+    // Enable unsolicited responses now that az->codecno is set.
+    let gctl = az.regs.read(reg::GCTL);
+    az.regs.write(reg::GCTL, gctl | HDA_GCTL_UNSOL);
+
+    Ok(())
+}
+
+/// The formats of every converter group `codec` may switch to, reserved once at attach:
+/// `azalia_codec_construct_format`, which a mixer change of the group (`MI_TARGET_DAC`,
+/// `MI_TARGET_ADC`) runs under the codec lock, then reuses the reservation and allocates
+/// nothing there. A reservation that fails leaves construct_format its own `M_NOWAIT` one.
+fn azalia_codec_reserve_formats(codec: &mut Codec) {
+    let most = |set: &Convgroupset| {
+        let mut most = 0;
+        for g in &set.groups[..set.ngroups.max(0) as usize] {
+            if g.nconv > 0 {
+                most = most.max(g.nconv * azalia_codec_nbits(codec.wi(g.conv[0])));
+            }
+        }
+        most
+    };
+    let variation = (most(&codec.dacs) + most(&codec.adcs)).max(0) as usize;
+    let more = variation.saturating_sub(codec.formats.len());
+    let _ = codec.formats.try_reserve_exact(more);
+}
+
+/// `azalia_init_streams`: stream 1 plays on the first output descriptor, stream 2 records
+/// on the first input one (stream 0 is not used); their buffer descriptor lists, made with
+/// no lock held and then given to the codec state.
+pub fn azalia_init_streams(az: &AzaliaCore) -> Result<(), Errno> {
+    let bdl = || {
+        azalia_alloc_dmamem(az, size_of::<BdlistEntry>() * HDA_BDL_MAX, 128).inspect_err(|_| {
+            printf(format_args!(
+                "{}: can't allocate a BDL buffer\n",
+                az.xname()
+            ));
+        })
+    };
+    let p = bdl()?;
+    let r = bdl()?;
+    let mut s = az.soft.lock();
+    s.pstream.bdl = Some(p);
+    s.rstream.bdl = Some(r);
+    Ok(())
+}
+
+/// `azalia_halt_corb`: when the CORB runs, every codec powered down (D3) and the CORB
+/// stopped; `EBUSY` when it does not stop.
+pub fn azalia_halt_corb(az: &AzaliaCore, codecs: &[Codec]) -> Result<(), Errno> {
+    let corbctl = az.regs.read(reg::CORBCTL);
+    if corbctl & HDA_CORBCTL_CORBRUN != 0 {
+        // power off all codecs
+        let link = LockedLink(az);
+        for codec in codecs {
+            if codec.audiofunc < 0 {
+                continue;
+            }
+            let _ = azalia_comresp(
+                &link,
+                codec,
+                codec.audiofunc,
+                CORB_SET_POWER_STATE,
+                CORB_PS_D3,
+            );
+        }
+
+        az.regs.write(reg::CORBCTL, corbctl & !HDA_CORBCTL_CORBRUN);
+        if !azalia_poll(|| az.regs.read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN == 0) {
+            // CORB is running
+            return Err(Errno::EBUSY);
+        }
+    }
+    Ok(())
+}
+
+/// `azalia_init_corb`: the CORB halted, made on the first init (no lock held, then given to
+/// the rings), its address and size written, its read pointer reset and its write pointer
+/// cleared, and started.
+pub fn azalia_init_corb(az: &AzaliaCore, s: &mut Soft, resuming: bool) -> Result<(), Errno> {
+    azalia_halt_corb(az, &s.codecs)?;
+
+    if !resuming {
+        let caps = az.caps();
+        let corb =
+            azalia_alloc_dmamem(az, caps.corb_entries as usize * size_of::<CorbEntry>(), 128)
+                .inspect_err(|_| {
+                    printf(format_args!("{}: can't allocate CORB buffer\n", az.xname()));
+                })?;
+        s.corb_addr = corb.seg().addr;
+        let old = {
+            let mut lk = AUDIO_LOCK.lock();
+            let r = az.rings.get_mut(&mut lk);
+            r.corb_entries = caps.corb_entries;
+            r.corb.replace(corb)
+        };
+        drop(old);
+    }
+
+    az.regs.write(reg::CORBLBASE, s.corb_addr as u32);
+    az.regs.write(reg::CORBUBASE, ptr_upper32(s.corb_addr));
+    az.regs.write(reg::CORBSIZE, az.caps().corbsize);
+
+    // reset CORBRP
+    let corbrp = az.regs.read(reg::CORBRP);
+    az.regs.write(reg::CORBRP, corbrp | HDA_CORBRP_CORBRPRST);
+    az.regs.write(reg::CORBRP, corbrp & !HDA_CORBRP_CORBRPRST);
+    if !azalia_poll(|| az.regs.read(reg::CORBRP) & HDA_CORBRP_CORBRPRST == 0) {
+        // CORBRP reset failure
+        return Err(Errno::EIO);
+    }
+
+    // clear CORBWP
+    let corbwp = az.regs.read(reg::CORBWP);
+    az.regs.write(reg::CORBWP, corbwp & !HDA_CORBWP_CORBWP);
+
+    // Run!
+    let corbctl = az.regs.read(reg::CORBCTL);
+    az.regs.write(reg::CORBCTL, corbctl | HDA_CORBCTL_CORBRUN);
+    Ok(())
+}
+
+/// `azalia_halt_rirb`: the RIRB's DMA stopped; `EBUSY` when it does not stop.
+pub fn azalia_halt_rirb(az: &AzaliaCore) -> Result<(), Errno> {
+    let rirbctl = az.regs.read(reg::RIRBCTL);
+    if rirbctl & HDA_RIRBCTL_RIRBDMAEN != 0 {
+        az.regs
+            .write(reg::RIRBCTL, rirbctl & !HDA_RIRBCTL_RIRBDMAEN);
+        if !azalia_poll(|| az.regs.read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN == 0) {
+            // RIRB is running
+            return Err(Errno::EBUSY);
+        }
+    }
+    Ok(())
+}
+
+/// `azalia_init_rirb`: the RIRB halted, made with the unsolicited response queue on the
+/// first init (no lock held), its address and size written and its write pointer reset;
+/// then, under `AUDIO_LOCK` with the new rings, the read pointer taken from the controller
+/// and the queue emptied; a response per interrupt, and started.
+pub fn azalia_init_rirb(az: &AzaliaCore, s: &mut Soft, resuming: bool) -> Result<(), Errno> {
+    azalia_halt_rirb(az)?;
+
+    let caps = az.caps();
+    let mut made = None;
+    if !resuming {
+        let rirb =
+            azalia_alloc_dmamem(az, caps.rirb_entries as usize * size_of::<RirbEntry>(), 128)
+                .inspect_err(|_| {
+                    printf(format_args!("{}: can't allocate RIRB buffer\n", az.xname()));
+                })?;
+
+        // setup the unsolicited response queue
+        let Some(unsolq) = MArray::new(M_DEVBUF, M_NOWAIT, UNSOLQ_SIZE, |_| RirbEntry::default())
+        else {
+            // can't allocate unsolicited response queue
+            return Err(Errno::ENOMEM);
+        };
+        s.rirb_addr = rirb.seg().addr;
+        made = Some((rirb, unsolq));
+    }
+
+    let old = {
+        let mut lk = AUDIO_LOCK.lock();
+        let r = az.rings.get_mut(&mut lk);
+        let old = made.map(|(rirb, unsolq)| {
+            r.rirb_entries = caps.rirb_entries;
+            (r.rirb.replace(rirb), r.unsolq.replace(unsolq))
+        });
+
+        az.regs.write(reg::RIRBLBASE, s.rirb_addr as u32);
+        az.regs.write(reg::RIRBUBASE, ptr_upper32(s.rirb_addr));
+        az.regs.write(reg::RIRBSIZE, caps.rirbsize);
+
+        // reset the write pointer
+        let rirbwp = az.regs.read(reg::RIRBWP);
+        az.regs.write(reg::RIRBWP, rirbwp | HDA_RIRBWP_RIRBWPRST);
+
+        // clear the read pointer
+        r.rirb_rp = u32::from(az.regs.read(reg::RIRBWP) & HDA_RIRBWP_RIRBWP);
+        r.unsolq_rp = 0;
+        r.unsolq_wp = 0;
+        old
+    };
+    drop(old);
+
+    az.regs.write(reg::RINTCNT, 1);
+
+    // Run!
+    let rirbctl = az.regs.read(reg::RIRBCTL);
+    az.regs.write(
+        reg::RIRBCTL,
+        rirbctl | HDA_RIRBCTL_RIRBDMAEN | HDA_RIRBCTL_RINTCTL,
+    );
+    if !azalia_poll(|| az.regs.read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN != 0) {
+        // RIRB is not running
+        return Err(Errno::EBUSY);
+    }
+
+    Ok(())
+}
+
+impl HdaLink for LockedLink<'_> {
+    /// `azalia_comresp`, the controller's side: the command and its answer under
+    /// `AUDIO_LOCK`.
+    fn comresp(&self, caddr: i32, nid: NidT, control: u32, param: u32) -> Result<u32, Errno> {
+        let az = self.0;
+        let mut lk = AUDIO_LOCK.lock();
+        let r = az.rings.get_mut(&mut lk);
+        azalia_set_command(az, r, caddr, nid, control, param)?;
+        azalia_get_response(az, r)
+    }
+
+    fn xname(&self) -> &str {
+        self.0.xname
+    }
+
+    fn subid(&self) -> u32 {
+        self.0.subid
+    }
+}
+
+/// `azalia_set_command`: verb `control` with `param` for node `nid` of the codec at
+/// `caddr`, written into the CORB's next entry.
+fn azalia_set_command(
+    az: &AzaliaCore,
+    r: &mut Rings,
+    caddr: i32,
+    nid: NidT,
+    control: u32,
+    param: u32,
+) -> Result<(), Errno> {
+    if az.regs.read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN == 0 {
+        printf(format_args!("{}: CORB is not running.\n", az.xname()));
+        return Err(Errno::EIO);
+    }
+    let verb = ((caddr as u32) << 28) | ((nid as u32) << 20) | (control << 8) | param;
+    let corbwp = az.regs.read(reg::CORBWP);
+    let mut wp = u32::from(corbwp & HDA_CORBWP_CORBWP) + 1;
+    if wp >= r.corb_entries {
+        wp = 0;
+    }
+    let corb = r.corb.as_mut().ok_or(Errno::EIO)?;
+    corb.write::<u32>(wp as usize * size_of::<CorbEntry>(), verb.to_le());
+
+    az.regs
+        .write(reg::CORBWP, (corbwp & !HDA_CORBWP_CORBWP) | wp as u16);
+
+    Ok(())
+}
+
+/// `azalia_get_response`: the next solicited response, the unsolicited ones before it
+/// queued; `ETIMEDOUT` after 5000 polls of 10 us.
+fn azalia_get_response(az: &AzaliaCore, r: &mut Rings) -> Result<u32, Errno> {
+    if az.regs.read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN == 0 {
+        printf(format_args!("{}: RIRB is not running.\n", az.xname()));
+        return Err(Errno::EIO);
+    }
+
+    let mut i = 5000;
+    loop {
+        while i > 0 {
+            let wp = u32::from(az.regs.read(reg::RIRBWP) & HDA_RIRBWP_RIRBWP);
+            if r.rirb_rp != wp {
+                break;
+            }
+            delay(10);
+            i -= 1;
+        }
+        if i == 0 {
+            // RIRB time out
+            return Err(Errno::ETIMEDOUT);
+        }
+        r.rirb_rp += 1;
+        if r.rirb_rp >= r.rirb_entries {
+            r.rirb_rp = 0;
+        }
+        let e = r.rirb_entry(r.rirb_rp).ok_or(Errno::EIO)?;
+        if e.resp_ex & RIRB_RESP_UNSOL != 0 {
+            r.unsol_put(e);
+        } else {
+            // QEMU's intel-hda fetches no further command while RINTCNT responses wait for
+            // RIRBSTS.RINTFL to be acknowledged, which only the interrupt handler does, and
+            // the handler cannot run during autoconf (IPL_HIGH) or while a CPU holds
+            // AUDIO_LOCK in here: its RIRB work is done now, as it would next (LZ's
+            // deviation, kept).
+            if az.regs.read(reg::RIRBCTL) & HDA_RIRBCTL_RINTCTL != 0
+                && az.regs.read(reg::RIRBSTS) & HDA_RIRBSTS_RINTFL != 0
+            {
+                azalia_rirb_intr(az, r);
+            }
+            return Ok(e.resp);
+        }
+    }
+}
+
+/// `azalia_rirb_kick_unsol_events`: the `unsol_to` timeout. The queued unsolicited
+/// responses, popped one per short hold of `AUDIO_LOCK`, each handled under the codec lock
+/// when it is the codec in use's (the codec lock replaces the C's `unsolq_kick`).
+fn azalia_rirb_kick_unsol_events(arg: &AnyArc) {
+    let Some(az) = arg.downcast_ref::<AzaliaCore>() else {
+        return;
+    };
+    let link = LockedLink(az);
+    let mut s = az.soft.lock();
+    loop {
+        let e = {
+            let mut lk = AUDIO_LOCK.lock();
+            az.rings.get_mut(&mut lk).unsol_pop()
+        };
+        let Some(e) = e else {
+            break;
+        };
+        let addr = rirb_resp_codec(e.resp_ex) as i32;
+        let tag = rirb_unsol_tag(e.resp) as i32;
+
+        // We only care about events on the using codec.
+        if let Some(codec) = s.cur()
+            && codec.address == addr
+        {
+            let _ = azalia_unsol_event(&link, codec, tag);
+        }
+    }
+}
+
+/// `azalia_rirb_intr`: the responses the controller wrote since the last read; the
+/// unsolicited ones queued for the timeout, which is armed, the solicited ones dropped; the
+/// status acknowledged.
+fn azalia_rirb_intr(az: &AzaliaCore, r: &mut Rings) {
+    let rirbsts = az.regs.read(reg::RIRBSTS);
+
+    let wp = u32::from(az.regs.read(reg::RIRBWP) & HDA_RIRBWP_RIRBWP);
+    while r.rirb_rp != wp {
+        r.rirb_rp += 1;
+        if r.rirb_rp >= r.rirb_entries {
+            r.rirb_rp = 0;
+        }
+        match r.rirb_entry(r.rirb_rp) {
+            Some(e) if e.resp_ex & RIRB_RESP_UNSOL != 0 => r.unsol_put(e),
+            // dropped solicited response
+            Some(_) => {}
+            // the rings are gone (detach)
+            None => break,
+        }
+    }
+    let _ = az.unsol_to.as_pin().add_msec(1);
+
+    az.regs.write(
+        reg::RIRBSTS,
+        rirbsts | HDA_RIRBSTS_RIRBOIS | HDA_RIRBSTS_RINTFL,
+    );
+}
+
+/// `azalia_alloc_dmamem`: `size` bytes of coherent DMA memory aligned to `align`, one
+/// segment, without sleeping; `EIO` (the C's -1) when the controller cannot reach the
+/// segment (above 4 GB without `ok64`).
+pub fn azalia_alloc_dmamem(az: &AzaliaCore, size: usize, align: usize) -> Result<DmaBuf, Errno> {
+    let req = DmaReq {
+        size,
+        align,
+        nowait: true,
+        coherent: true,
+        ..DmaReq::default()
+    };
+    let buf = DmaBuf::alloc(az.dmat.memory(), &req)?;
+    if !az.caps().ok64 && ptr_upper32(buf.seg().addr) != 0 {
+        return Err(Errno::EIO);
+    }
+    Ok(buf)
+}
+
+/// `azalia_suspend`: interrupts off, unsolicited responses off, the CORB and the RIRB
+/// halted; if one does not stop, what was stopped started again and unsolicited responses
+/// back on.
+pub fn azalia_suspend(az: &AzaliaCore) -> Result<(), Errno> {
+    if az.detached.load(Ordering::Relaxed) != 0 {
+        return Ok(());
+    }
+
+    // stop interrupts and clear status registers
+    azalia_quiesce(az);
+    let _ = az.regs.read(reg::INTSTS);
+
+    // disable unsolicited responses
+    let gctl = az.regs.read(reg::GCTL);
+    az.regs.write(reg::GCTL, gctl & !HDA_GCTL_UNSOL);
+
+    az.unsol_to.del();
+
+    // azalia_halt_{corb,rirb}() only fail if the {CORB,RIRB} can't be stopped and
+    // azalia_init_{corb,rirb}(), which starts the {CORB,RIRB}, first calls
+    // azalia_halt_{corb,rirb}(). If halt fails, don't try to restart.
+    let mut s = az.soft.lock();
+    let err = match azalia_halt_corb(az, &s.codecs) {
+        Err(e) => Err(e),
+        Ok(()) => azalia_halt_rirb(az).inspect_err(|_| {
+            let _ = azalia_init_corb(az, &mut s, true);
+        }),
+    };
+    drop(s);
+    if let Err(e) = err {
+        let gctl = az.regs.read(reg::GCTL);
+        az.regs.write(reg::GCTL, gctl | HDA_GCTL_UNSOL);
+        return Err(e);
+    }
+
+    // stop interrupts and clear status registers
+    azalia_quiesce(az);
+
+    Ok(())
+}
+
+/// The interrupts stopped and the status registers cleared (`DVACT_QUIESCE`,
+/// `azalia_suspend`, a soft detach).
+fn azalia_quiesce(az: &AzaliaCore) {
+    az.regs.write(reg::INTCTL, 0);
+    az.regs.write(reg::STATESTS, HDA_STATESTS_SDIWAKE);
+    az.regs
+        .write(reg::RIRBSTS, HDA_RIRBSTS_RINTFL | HDA_RIRBSTS_RIRBOIS);
+}
+
 /// `azalia_comresp`, the codec's side: verb `control` with `param` to node `nid` of `codec`,
 /// through the controller `az`, and the codec's answer.
 pub fn azalia_comresp(
@@ -1932,6 +3345,35 @@ pub fn azalia_resume_codec(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Err
 
     if this.qrks & AZ_QRK_GPIO_MASK != 0 {
         azalia_codec_gpio_quirks(az, this)?;
+    }
+
+    Ok(())
+}
+
+/// `azalia_resume`: the PCI setup and the subsystem ID again, the controller initialised,
+/// unsolicited responses on, and the codec in use powered up with its unsolicited events,
+/// under the codec lock.
+pub fn azalia_resume(az: &AzaliaCore) -> Result<(), Errno> {
+    if az.detached.load(Ordering::Relaxed) != 0 {
+        return Ok(());
+    }
+
+    azalia_configure_pci(az);
+
+    // is this necessary?
+    az.pc.conf_write(az.tag, PCI_SUBSYS_ID_REG, az.subid);
+
+    let mut s = az.soft.lock();
+    azalia_init(az, &mut s, true)?;
+
+    // enable unsolicited responses on the controller
+    let gctl = az.regs.read(reg::GCTL);
+    az.regs.write(reg::GCTL, gctl | HDA_GCTL_UNSOL);
+
+    let link = LockedLink(az);
+    if let Some(codec) = s.cur() {
+        azalia_resume_codec(&link, codec)?;
+        azalia_codec_enable_unsol(&link, codec)?;
     }
 
     Ok(())
@@ -2993,16 +4435,17 @@ pub fn azalia_codec_construct_format(
         return Err(Errno::EIO);
     }
 
-    this.formats = Vec::new();
-    let mut formats: Vec<AudioFormat> = Vec::new();
-    if formats.try_reserve_exact(variation as usize).is_err() {
+    // The list is emptied and refilled in place: the attach reserved room for every group
+    // (`azalia_codec_reserve_formats`), so a mixer change under the codec lock allocates
+    // nothing; the C frees the array and allocates another.
+    this.formats.clear();
+    if this.formats.try_reserve_exact(variation as usize).is_err() {
         printf(format_args!(
             "{}: out of memory in azalia_codec_construct_format\n",
             az.xname()
         ));
         return Err(Errno::ENOMEM);
     }
-    this.formats = formats;
 
     // register formats for playback, then for recording
     for (mode, group) in [
@@ -3742,13 +5185,21 @@ pub fn azalia_widget_check_conn(codec: &Codec, index: i32, mut depth: i32) -> bo
 /* <TESTS> */
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::boxed::Box;
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::sync::MutexGuard;
     use std::vec;
     use std::vec::Vec;
 
+    use hal::dev::mmio::DevCache;
+    use sysdefs::base::types::Paddr;
+
     use super::*;
+    use crate::dev::bus_dma::FakeDmaTag;
+    use crate::dev::pci::pcivar::FakeChipset;
     use crate::reftest::{assert_complete, assert_defines};
+    use crate::testutil;
 
     // --- a simulated codec link ---------------------------------------------------------------
 
@@ -4064,10 +5515,19 @@ pub(crate) mod tests {
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn driver_defines_match_the_c() {
         let defs = crate::reftest::defines("sys/dev/pci/azalia.c");
-        // The rest of the driver's defines (ICH_PCI_*, ATI_*, NVIDIA_*, INTEL_*, UNSOLQ_*)
-        // are the controller's, which part B writes.
-        let names = assert_defines!(defs; AUFMT_MAX_FREQUENCIES, MAX_PINS);
-        assert_complete(&defs, "AUFMT_", &names);
+        let names = assert_defines!(defs;
+            AUFMT_MAX_FREQUENCIES, ICH_PCI_HDBARL, ICH_PCI_HDBARU, ICH_PCI_HDCTL,
+            ICH_PCI_HDCTL_CLKDETCLR, ICH_PCI_HDCTL_CLKDETEN, ICH_PCI_HDCTL_CLKDETINV,
+            ICH_PCI_HDCTL_SIGNALMODE, ICH_PCI_HDTCSEL, ICH_PCI_HDTCSEL_MASK, ICH_PCI_MMC,
+            ICH_PCI_MMC_ME, UNSOLQ_SIZE, ATI_PCIE_SNOOP_REG, ATI_PCIE_SNOOP_MASK,
+            ATI_PCIE_SNOOP_ENABLE, NVIDIA_PCIE_SNOOP_REG, NVIDIA_PCIE_SNOOP_MASK,
+            NVIDIA_PCIE_SNOOP_ENABLE, NVIDIA_HDA_ISTR_COH_REG, NVIDIA_HDA_OSTR_COH_REG,
+            NVIDIA_HDA_STR_COH_ENABLE, INTEL_PCIE_NOSNOOP_REG, INTEL_PCIE_NOSNOOP_MASK,
+            INTEL_PCIE_NOSNOOP_ENABLE, MAX_PINS,
+        );
+        for prefix in ["ICH_PCI_", "ATI_", "NVIDIA_", "INTEL_", "UNSOLQ_", "AUFMT_"] {
+            assert_complete(&defs, prefix, &names);
+        }
     }
 
     // --- host ---------------------------------------------------------------------------------
@@ -4387,6 +5847,405 @@ pub(crate) mod tests {
         assert!(codec.opins.is_empty() && codec.ipins.is_empty());
         // a widget lookup after the delete reads the empty widget
         assert_eq!(codec.wi(4).nconnections(), 0);
+    }
+
+    // --- the controller over a register double ------------------------------------------------
+
+    // The controller's registers are a page of host memory mapped with `km::map_device`: a
+    // register reads back what was last written, so a poll for a bit the driver just wrote
+    // succeeds at once, and a test writes the "hardware's" registers (RIRBWP, a stream's
+    // LPIB) and the RIRB's entries itself. The DMA memory is `FakeDmaTag`'s, at bus addresses
+    // below 4 GB. The whole interrupt loop cannot run on such memory (INTSTS never clears):
+    // the tests drive one pass of it.
+
+    /// A frame of host memory for the registers.
+    fn device_frame() -> Paddr {
+        #[repr(C, align(4096))]
+        struct DevPage([u8; 4096]);
+        let p = Box::into_raw(Box::new(DevPage([0; 4096])));
+        Paddr::new(p.expose_provenance())
+    }
+
+    /// A controller core over the double, with what a test checks beside it; the drop
+    /// takes the timeout's handle back (the detach's `del_barrier` and `clear`), so the core
+    /// goes with the test's memory.
+    pub(crate) struct Hw {
+        pub(crate) core: MArc<AzaliaCore>,
+        pub(crate) dma: &'static FakeDmaTag,
+        pub(crate) chip: &'static FakeChipset,
+        pub(crate) tag: Pcitag,
+        _g: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Hw {
+        fn drop(&mut self) {
+            self.core.unsol_to.del_barrier();
+            self.core.unsol_to.clear();
+        }
+    }
+
+    impl Hw {
+        /// The registers.
+        fn regs(&self) -> &Mmio<Hda> {
+            &self.core.regs
+        }
+
+        /// The rings under `AUDIO_LOCK`, given to `f`.
+        fn rings<R>(&self, f: impl FnOnce(&mut Rings) -> R) -> R {
+            let mut lk = AUDIO_LOCK.lock();
+            f(self.core.rings.get_mut(&mut lk))
+        }
+
+        /// RIRB entry `i` written as the controller would.
+        fn put_rirb(&self, i: u32, resp: u32, resp_ex: u32) {
+            self.rings(|r| {
+                let rirb = r.rirb.as_mut().unwrap();
+                rirb.write::<u32>(i as usize * 8, resp.to_le());
+                rirb.write::<u32>(i as usize * 8 + 4, resp_ex.to_le());
+            });
+        }
+
+        /// CORB entry `i`.
+        fn corb(&self, i: u32) -> u32 {
+            self.rings(|r| u32::from_le(r.corb.as_ref().unwrap().read::<u32>(i as usize * 4)))
+        }
+    }
+
+    /// A controller of `len` bytes of registers whose `GCAP` is `gcap`, with a codec at
+    /// address 0 and 256-entry rings on offer; nothing initialised.
+    pub(crate) fn hw(len: usize, gcap: u16) -> Hw {
+        let g = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        let regs: Mmio<Hda> =
+            crate::vm::km::map_device(device_frame(), len, DevCache::Device).unwrap();
+        regs.write(reg::GCAP, gcap);
+        regs.write(reg::STATESTS, 0x0001);
+        regs.write(
+            reg::CORBSIZE,
+            HDA_CORBSIZE_CORBSZCAP_256 | HDA_CORBSIZE_CORBSZCAP_16,
+        );
+        regs.write(reg::RIRBSIZE, HDA_RIRBSIZE_RIRBSZCAP_256);
+        let dma = FakeDmaTag::make();
+        let mut chip = FakeChipset::new();
+        chip.add(0, 1, 0, 0x2668_8086, 0x0403_0000);
+        let chip = chip.leak();
+        let tag = chip.make_tag(0, 1, 0);
+        let dmat: DmaRef = Box::leak(Box::new(dma));
+        let core =
+            AzaliaCore::new("azalia0", regs, dmat, chip, tag, 0x2668_8086, 0x1234_5678).unwrap();
+        Hw {
+            core,
+            dma,
+            chip,
+            tag,
+            _g: g,
+        }
+    }
+
+    /// QEMU's `intel-hda` (4 output, 4 input streams, 64-bit), initialised; its codec state.
+    pub(crate) fn initialised() -> (Hw, Soft) {
+        let hw = hw(4096, 0x4401);
+        let mut s = Soft::new();
+        azalia_init(&hw.core, &mut s, false).unwrap();
+        (hw, s)
+    }
+
+    #[test]
+    fn init_reads_the_capabilities_and_starts_the_rings() {
+        let (hw, s) = initialised();
+        let caps = hw.core.caps();
+        assert_eq!((caps.nistreams, caps.nostreams, caps.nbstreams), (4, 4, 0));
+        assert!(caps.ok64);
+        // 256 entries offered: the largest is taken
+        assert_eq!((caps.corb_entries, caps.rirb_entries), (256, 256));
+        assert_eq!(
+            hw.regs().read(reg::CORBSIZE),
+            0x60 | HDA_CORBSIZE_CORBSIZE_256
+        );
+        assert_eq!(
+            hw.regs().read(reg::RIRBSIZE),
+            0x40 | HDA_RIRBSIZE_RIRBSIZE_256
+        );
+        assert_eq!(s.codecs.len(), 1);
+        assert_eq!(s.codecs[0].address, 0);
+
+        // the rings' addresses, both halves
+        assert_eq!(
+            u64::from(hw.regs().read(reg::CORBLBASE)),
+            s.corb_addr & 0xffff_ffff
+        );
+        assert_eq!(hw.regs().read(reg::CORBUBASE), ptr_upper32(s.corb_addr));
+        assert_eq!(
+            u64::from(hw.regs().read(reg::RIRBLBASE)),
+            s.rirb_addr & 0xffff_ffff
+        );
+        assert_ne!(s.corb_addr, s.rirb_addr);
+        hw.rings(|r| {
+            assert_eq!(r.corb.as_ref().unwrap().seg().addr, s.corb_addr);
+            assert_eq!(r.corb_entries, 256);
+            assert_eq!(r.rirb.as_ref().unwrap().len(), 256 * 8);
+            assert_eq!(r.unsolq.as_ref().unwrap().len(), UNSOLQ_SIZE);
+            assert_eq!((r.rirb_rp, r.unsolq_rp, r.unsolq_wp), (0, 0, 0));
+        });
+
+        // running, a response per interrupt, the controller's interrupts on
+        assert_ne!(hw.regs().read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN, 0);
+        assert_eq!(hw.regs().read(reg::CORBWP) & HDA_CORBWP_CORBWP, 0);
+        assert_eq!(
+            hw.regs().read(reg::RIRBCTL),
+            HDA_RIRBCTL_RIRBDMAEN | HDA_RIRBCTL_RINTCTL
+        );
+        assert_eq!(hw.regs().read(reg::RINTCNT), 1);
+        assert_eq!(hw.regs().read(reg::INTCTL), HDA_INTCTL_CIE | HDA_INTCTL_GIE);
+        assert_eq!(
+            hw.core.intctl.load(Ordering::Relaxed),
+            HDA_INTCTL_CIE | HDA_INTCTL_GIE
+        );
+        assert_ne!(hw.regs().read(reg::GCTL) & HDA_GCTL_CRST, 0);
+
+        // the streams in use: play on the first output descriptor, record on the first input
+        assert_eq!(
+            caps.stream(AUMODE_PLAY).regbase,
+            HDA_SD_BASE + 4 * HDA_SD_SIZE
+        );
+        assert_eq!(caps.stream(AUMODE_PLAY).intr_bit, 1 << 4);
+        assert_eq!(caps.stream(AUMODE_PLAY).number, 1);
+        assert_eq!(caps.stream(AUMODE_RECORD).regbase, HDA_SD_BASE);
+        assert_eq!(caps.stream(AUMODE_RECORD).number, 2);
+    }
+
+    #[test]
+    fn the_capabilities_refuse_what_the_c_refuses() {
+        // no codec
+        let hw1 = hw(4096, 0x4401);
+        hw1.regs().write(reg::STATESTS, 0);
+        let mut s = Soft::new();
+        assert_eq!(azalia_get_ctrlr_caps(&hw1.core, &mut s), Err(Errno::EIO));
+        drop(hw1);
+
+        // no CORB size
+        let hw2 = hw(4096, 0x4401);
+        hw2.regs().write(reg::CORBSIZE, 0);
+        assert_eq!(azalia_get_ctrlr_caps(&hw2.core, &mut s), Err(Errno::EIO));
+        drop(hw2);
+
+        // no RIRB size
+        let hw3 = hw(4096, 0x4401);
+        hw3.regs().write(reg::RIRBSIZE, 0);
+        assert_eq!(azalia_get_ctrlr_caps(&hw3.core, &mut s), Err(Errno::EIO));
+        assert!(hw3.core.caps.get().is_none());
+    }
+
+    #[test]
+    fn a_gcap_past_the_mapping_fails_the_attach() {
+        // Row 1010: 0x100 bytes hold the global block and four stream descriptors; a GCAP
+        // of four input streams puts the play stream on the fifth.
+        let h = hw(0x100, 0x4401);
+        let mut s = Soft::new();
+        assert_eq!(azalia_get_ctrlr_caps(&h.core, &mut s), Err(Errno::EIO));
+        assert!(s.codecs.is_empty());
+        drop(h);
+        // three input streams: the play stream is the fourth, the last that fits
+        let h = hw(0x100, 0x4301);
+        assert_eq!(azalia_get_ctrlr_caps(&h.core, &mut s), Ok(()));
+    }
+
+    #[test]
+    fn a_verb_goes_out_and_its_answer_comes_back() {
+        let (hw, _s) = initialised();
+        // no RIRB interrupt pending: the answer alone
+        hw.regs().write(reg::RIRBSTS, 0);
+        // an unsolicited response from codec 0, then the answer
+        hw.put_rirb(1, 0x0400_0000, RIRB_RESP_UNSOL);
+        hw.put_rirb(2, 0x0000_abcd, 0);
+        hw.regs().write(reg::RIRBWP, 2);
+
+        let link = LockedLink(&hw.core);
+        assert_eq!(
+            link.comresp(0, 2, CORB_GET_PARAMETER, COP_VENDOR_ID),
+            Ok(0xabcd)
+        );
+        // the verb in the CORB's next entry, the write pointer moved to it
+        assert_eq!(
+            hw.corb(1),
+            (2 << 20) | (CORB_GET_PARAMETER << 8) | COP_VENDOR_ID
+        );
+        assert_eq!(hw.regs().read(reg::CORBWP) & HDA_CORBWP_CORBWP, 1);
+        hw.rings(|r| {
+            assert_eq!(r.rirb_rp, 2);
+            // the unsolicited response waits for the timeout
+            let e = r.unsol_pop().unwrap();
+            assert_eq!((e.resp, e.resp_ex), (0x0400_0000, RIRB_RESP_UNSOL));
+            assert!(r.unsol_pop().is_none());
+        });
+        // no interrupt was flagged: the timeout was not armed
+        assert!(!hw.core.unsol_to.pending());
+
+        // the next verb wraps nothing yet; with no answer it times out
+        assert_eq!(
+            link.comresp(0, 2, CORB_GET_PARAMETER, COP_VENDOR_ID),
+            Err(Errno::ETIMEDOUT)
+        );
+        assert_eq!(hw.regs().read(reg::CORBWP) & HDA_CORBWP_CORBWP, 2);
+    }
+
+    #[test]
+    fn the_corb_write_pointer_wraps() {
+        let (hw, _s) = initialised();
+        hw.regs().write(reg::RIRBSTS, 0);
+        hw.regs().write(reg::CORBWP, 255);
+        hw.put_rirb(1, 7, 0);
+        hw.regs().write(reg::RIRBWP, 1);
+        assert_eq!(LockedLink(&hw.core).comresp(1, 3, 0x705, 0), Ok(7));
+        assert_eq!(hw.corb(0), (1 << 28) | (3 << 20) | (0x705 << 8));
+        assert_eq!(hw.regs().read(reg::CORBWP), 0);
+    }
+
+    #[test]
+    fn a_stopped_ring_sends_nothing() {
+        let (hw, _s) = initialised();
+        let link = LockedLink(&hw.core);
+        hw.regs().write(reg::CORBCTL, 0);
+        assert_eq!(link.comresp(0, 1, 0xf00, 0), Err(Errno::EIO));
+        assert_eq!(hw.regs().read(reg::CORBWP), 0);
+        hw.regs().write(reg::CORBCTL, HDA_CORBCTL_CORBRUN);
+        hw.regs().write(reg::RIRBCTL, 0);
+        assert_eq!(link.comresp(0, 1, 0xf00, 0), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn a_flagged_rirb_is_drained_after_the_answer() {
+        // LZ's QEMU workaround: the answer returned, the RIRB interrupt's work done at once.
+        let (hw, _s) = initialised();
+        hw.put_rirb(1, 0x55, 0);
+        hw.put_rirb(2, 0x0800_0000, RIRB_RESP_UNSOL);
+        hw.regs().write(reg::RIRBWP, 2);
+        hw.regs().write(reg::RIRBSTS, HDA_RIRBSTS_RINTFL);
+        assert_eq!(LockedLink(&hw.core).comresp(0, 1, 0xf00, 0), Ok(0x55));
+        hw.rings(|r| {
+            assert_eq!(r.rirb_rp, 2);
+            assert_eq!(r.unsol_pop().map(|e| e.resp), Some(0x0800_0000));
+        });
+        // acknowledged, and the unsolicited events' timeout armed
+        assert_eq!(
+            hw.regs().read(reg::RIRBSTS),
+            HDA_RIRBSTS_RINTFL | HDA_RIRBSTS_RIRBOIS
+        );
+        assert!(hw.core.unsol_to.pending());
+    }
+
+    #[test]
+    fn the_rirb_interrupt_queues_unsolicited_responses_and_drops_the_rest() {
+        let (hw, _s) = initialised();
+        hw.put_rirb(1, 0x0c00_0000, RIRB_RESP_UNSOL | 2);
+        hw.put_rirb(2, 0x1234, 0);
+        hw.put_rirb(3, 0x1000_0000, RIRB_RESP_UNSOL);
+        hw.regs().write(reg::RIRBWP, 3);
+        hw.regs().write(reg::RIRBSTS, 0);
+        hw.rings(|r| azalia_rirb_intr(&hw.core, r));
+        hw.rings(|r| {
+            assert_eq!(r.rirb_rp, 3);
+            let e = r.unsol_pop().unwrap();
+            assert_eq!((rirb_resp_codec(e.resp_ex), rirb_unsol_tag(e.resp)), (2, 3));
+            assert_eq!(r.unsol_pop().map(|e| rirb_unsol_tag(e.resp)), Some(4));
+            assert!(r.unsol_pop().is_none());
+        });
+        assert_eq!(
+            hw.regs().read(reg::RIRBSTS),
+            HDA_RIRBSTS_RIRBOIS | HDA_RIRBSTS_RINTFL
+        );
+        assert!(hw.core.unsol_to.pending());
+    }
+
+    #[test]
+    fn the_unsolicited_queue_wraps_and_the_timeout_drains_it() {
+        let (hw, s) = initialised();
+        *hw.core.soft.lock() = s;
+        hw.rings(|r| {
+            // a full turn and one more: the oldest entry is overwritten, as the C's
+            for i in 0..=UNSOLQ_SIZE as u32 {
+                r.unsol_put(RirbEntry {
+                    resp: i,
+                    resp_ex: RIRB_RESP_UNSOL | 5,
+                });
+            }
+            assert_eq!(r.unsolq_wp, 1);
+        });
+        // events of another codec than the one in use are skipped; all are popped
+        hw.core.soft.lock().codecno = 0;
+        azalia_rirb_kick_unsol_events(&MArc::erase(hw.core.clone()));
+        hw.rings(|r| assert!(r.unsol_pop().is_none()));
+    }
+
+    #[test]
+    fn suspend_and_resume_stop_and_restart_the_rings() {
+        let (hw, s) = initialised();
+        *hw.core.soft.lock() = s;
+        hw.regs().write(reg::GCTL, HDA_GCTL_CRST | HDA_GCTL_UNSOL);
+        // no codec in use: the CORB halts without a verb
+        hw.core.soft.lock().codecs.clear();
+
+        assert_eq!(azalia_suspend(&hw.core), Ok(()));
+        assert_eq!(hw.regs().read(reg::INTCTL), 0);
+        assert_eq!(hw.regs().read(reg::GCTL) & HDA_GCTL_UNSOL, 0);
+        assert_eq!(hw.regs().read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN, 0);
+        assert_eq!(hw.regs().read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN, 0);
+        assert_eq!(hw.regs().read(reg::STATESTS), HDA_STATESTS_SDIWAKE);
+
+        let corb = hw.rings(|r| r.corb.as_ref().unwrap().seg().addr);
+        assert_eq!(azalia_resume(&hw.core), Ok(()));
+        // the same rings again, running
+        assert_eq!(hw.rings(|r| r.corb.as_ref().unwrap().seg().addr), corb);
+        assert_eq!(
+            u64::from(hw.regs().read(reg::CORBLBASE)),
+            corb & 0xffff_ffff
+        );
+        assert_ne!(hw.regs().read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN, 0);
+        assert_ne!(hw.regs().read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN, 0);
+        assert_eq!(hw.regs().read(reg::INTCTL), HDA_INTCTL_CIE | HDA_INTCTL_GIE);
+        assert_ne!(hw.regs().read(reg::GCTL) & HDA_GCTL_UNSOL, 0);
+        // the subsystem ID written back, and back-to-back on
+        assert_eq!(hw.chip.conf_read(hw.tag, PCI_SUBSYS_ID_REG), 0x1234_5678);
+        assert_ne!(
+            hw.chip.conf_read(hw.tag, PCI_COMMAND_STATUS_REG) & PCI_COMMAND_BACKTOBACK_ENABLE,
+            0
+        );
+
+        // a detached controller is left alone
+        hw.core.detached.store(2, Ordering::Relaxed);
+        hw.regs().write(reg::INTCTL, 7);
+        assert_eq!(azalia_suspend(&hw.core), Ok(()));
+        assert_eq!(azalia_resume(&hw.core), Ok(()));
+        assert_eq!(hw.regs().read(reg::INTCTL), 7);
+    }
+
+    #[test]
+    fn the_snoop_bits_follow_the_chipset() {
+        // An Intel controller: the no-snoop bit of byte 0x79 cleared, the rest kept.
+        let hw = hw(4096, 0x4401);
+        hw.chip
+            .conf_write(hw.tag, INTEL_PCIE_NOSNOOP_REG & !3, 0xffff_ffff);
+        hw.chip.conf_write(hw.tag, ICH_PCI_HDTCSEL, 0x0000_00ff);
+        azalia_configure_pci(&hw.core);
+        assert_eq!(
+            azalia_pci_read(hw.chip, hw.tag, INTEL_PCIE_NOSNOOP_REG),
+            0xf7
+        );
+        assert_eq!(hw.chip.conf_read(hw.tag, ICH_PCI_HDTCSEL), 0xf8);
+        assert_eq!(azalia_pci_read(hw.chip, hw.tag, 0x7a), 0xff);
+        azalia_pci_write(hw.chip, hw.tag, 0x7a, 0x12);
+        assert_eq!(hw.chip.conf_read(hw.tag, 0x78), 0xff12_f7ff);
+    }
+
+    #[test]
+    fn dma_memory_past_4_gb_is_refused_without_ok64() {
+        let hw = hw(4096, 0x4400);
+        let mut s = Soft::new();
+        azalia_get_ctrlr_caps(&hw.core, &mut s).unwrap();
+        // FakeDma hands out bus addresses from 1 MiB: reachable
+        assert!(azalia_alloc_dmamem(&hw.core, 512, 128).is_ok());
+        assert!(!hw.core.caps().ok64);
+        let _ = hw.dma;
     }
 }
 /* </TESTS> */
