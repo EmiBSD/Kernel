@@ -177,8 +177,8 @@
 
 use alloc::boxed::Box;
 use core::mem::{offset_of, size_of};
-use core::slice;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::{ptr, slice};
 
 use hal::cpu::intr::IPL_BIO;
 use hal::cpu::start::barrier;
@@ -217,6 +217,10 @@ use crate::dev::autoconf::{config_detach_children, config_found};
 use crate::dev::bio::{BioIoctlFn, bio_register, bio_unregister};
 use crate::dev::bus_dma::{Dir, MapReq, XsMap};
 use crate::dev::device::{Aux, DETACH_FORCE, DVACT_DEACTIVATE, DevRef, M_DEVBUF};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "mpireg.h's registers, messages and pages, named as the C names them"
+)]
 use crate::dev::ic::mpireg::*;
 use crate::dev::pci::pcivar::DmaRef;
 use crate::dev::scsi::scsi_all::{
@@ -952,15 +956,11 @@ fn mpi_attach_ioc(core: &MArc<MpiCore>, dev: &DevRef, bio: BioIoctlFn) -> Result
             }
             mpi_squash_ppr(core);
         }
-        MPI_PORTFACTS_PORTTYPE_SAS => {
-            if mpi_cfg_sas(core).is_err() {
-                return fail("unable to configure sas");
-            }
+        MPI_PORTFACTS_PORTTYPE_SAS if mpi_cfg_sas(core).is_err() => {
+            return fail("unable to configure sas");
         }
-        MPI_PORTFACTS_PORTTYPE_FC => {
-            if mpi_cfg_fc(core).is_err() {
-                return fail("unable to configure fc");
-            }
+        MPI_PORTFACTS_PORTTYPE_FC if mpi_cfg_fc(core).is_err() => {
+            return fail("unable to configure fc");
         }
         _ => {}
     }
@@ -1203,10 +1203,10 @@ fn mpi_ppr(
     pg1.req_params1 = 0;
     pg1.req_offset = offset;
     pg1.req_period = period;
-    pg1.req_params2 &= !(MPI_CFG_SPI_DEV_1_REQPARAMS_WIDTH as u8);
+    pg1.req_params2 &= !MPI_CFG_SPI_DEV_1_REQPARAMS_WIDTH;
 
     if raid || quirks & SDEV_NOSYNC == 0 {
-        pg1.req_params2 |= MPI_CFG_SPI_DEV_1_REQPARAMS_WIDTH_WIDE as u8;
+        pg1.req_params2 |= MPI_CFG_SPI_DEV_1_REQPARAMS_WIDTH_WIDE;
 
         match r#try {
             1 => pg1.req_period = 0x09, // U160
@@ -1217,11 +1217,11 @@ fn mpi_ppr(
         if pg1.req_period < 0x09 {
             // Ultra320: enable QAS & PACKETIZED
             pg1.req_params1 |=
-                (MPI_CFG_SPI_DEV_1_REQPARAMS_QAS | MPI_CFG_SPI_DEV_1_REQPARAMS_PACKETIZED) as u8;
+                MPI_CFG_SPI_DEV_1_REQPARAMS_QAS | MPI_CFG_SPI_DEV_1_REQPARAMS_PACKETIZED;
         }
         if pg1.req_period < 0xa {
             // >= Ultra160: enable dual xfers
-            pg1.req_params1 |= MPI_CFG_SPI_DEV_1_REQPARAMS_DUALXFERS as u8;
+            pg1.req_params1 |= MPI_CFG_SPI_DEV_1_REQPARAMS_DUALXFERS;
         }
     }
 
@@ -1234,7 +1234,8 @@ fn mpi_ppr(
     mpi_cfg_page(core, address, &hdr0, true, &mut pg0).map_err(|_| Errno::EIO)?;
 
     let info = u32::from_le(pg0.information);
-    if info & 0x07 == 0 && r#try == 0 {
+    // the C's `(info & 0x07) == 0`
+    if info.trailing_zeros() >= 3 && r#try == 0 {
         // U320 ppr rejected
         return Err(Errno::EAGAIN);
     }
@@ -1255,7 +1256,7 @@ fn mpi_ppr(
         0x0c => 10,
         _ => 0,
     };
-    let bit = |p: u8, f: u32| i32::from(u32::from(p) & f != 0);
+    let bit = |p: u8, f: u8| i32::from(p & f != 0);
 
     printf(format_args!(
         "{}: {} {} {} at {}MHz width {}bit offset {} QAS {} DT {} IU {}\n",
@@ -1264,21 +1265,15 @@ fn mpi_ppr(
         id,
         if mhz != 0 { "Sync" } else { "Async" },
         mhz,
-        if u32::from(pg0.neg_params2) & MPI_CFG_SPI_DEV_0_NEGPARAMS_WIDTH_WIDE as u32 != 0 {
+        if pg0.neg_params2 & MPI_CFG_SPI_DEV_0_NEGPARAMS_WIDTH_WIDE != 0 {
             16
         } else {
             8
         },
         pg0.neg_offset,
-        bit(pg0.neg_params1, MPI_CFG_SPI_DEV_0_NEGPARAMS_QAS as u32),
-        bit(
-            pg0.neg_params1,
-            MPI_CFG_SPI_DEV_0_NEGPARAMS_DUALXFERS as u32
-        ),
-        bit(
-            pg0.neg_params1,
-            MPI_CFG_SPI_DEV_0_NEGPARAMS_PACKETIZED as u32
-        ),
+        bit(pg0.neg_params1, MPI_CFG_SPI_DEV_0_NEGPARAMS_QAS),
+        bit(pg0.neg_params1, MPI_CFG_SPI_DEV_0_NEGPARAMS_DUALXFERS),
+        bit(pg0.neg_params1, MPI_CFG_SPI_DEV_0_NEGPARAMS_PACKETIZED),
     ));
 
     Ok(())
@@ -1479,7 +1474,7 @@ fn mpi_reply(core: &MArc<MpiCore>, reg: u32) -> Option<Work> {
         let reply_dva = (reg & MPI_REPLY_QUEUE_ADDRESS_MASK) << 1;
         let off = reply_dva.wrapping_sub(st.replies.seg().addr as u32) as usize;
         let i = off / MPI_REPLY_SIZE;
-        if off % MPI_REPLY_SIZE != 0 || i >= usize::from(core.facts.repq) {
+        if !off.is_multiple_of(MPI_REPLY_SIZE) || i >= usize::from(core.facts.repq) {
             return Some(Work::Stray(reg));
         }
         st.replies.sync(off, MPI_REPLY_SIZE, DmaSync::POSTREAD);
@@ -1531,7 +1526,7 @@ fn mpi_reply(core: &MArc<MpiCore>, reg: u32) -> Option<Work> {
 
     match ccb.how {
         How::Poll => None,
-        How::Wait => Some(Work::Wake(&st.ccbs[id])),
+        How::Wait => Some(Work::Wake(ptr::from_ref(&st.ccbs[id]))),
         How::Intr => mpi_done(core, st, id, reg),
     }
 }
@@ -1632,13 +1627,11 @@ fn mpi_alloc_ccbs(name: &str, dmat: DmaRef, facts: &Facts) -> Result<(DmaBuf, MA
         dma64: false,
     };
     for slot in maps.iter_mut() {
-        match XsMap::create(dmat, &req) {
-            Ok(map) => *slot = Some(map),
-            Err(_) => {
-                printf(format_args!("{name}: unable to create dma map\n"));
-                return Err(Errno::ENOMEM);
-            }
-        }
+        let Ok(map) = XsMap::create(dmat, &req) else {
+            printf(format_args!("{name}: unable to create dma map\n"));
+            return Err(Errno::ENOMEM);
+        };
+        *slot = Some(map);
     }
 
     let Some(ccbs) = MArray::new(M_DEVBUF, M_WAITOK | M_CANFAIL, n, |i| Ccb {
@@ -1758,7 +1751,7 @@ fn mpi_poll(core: &MArc<MpiCore>, id: usize, timeout: u32) -> Result<(), Errno> 
 
     let mut timeout = timeout;
     loop {
-        if let Some(w) = mpi_poll_done(core, id) {
+        if let Polled::Done(w) = mpi_poll_done(core, id) {
             if let Some(w) = w {
                 mpi_run(core, w);
             }
@@ -1789,15 +1782,23 @@ fn mpi_poll(core: &MArc<MpiCore>, id: usize, timeout: u32) -> Result<(), Errno> 
     }
 }
 
+/// What [`mpi_poll_done`] found.
+enum Polled {
+    /// The slot is not `Ready` yet.
+    Pending,
+    /// Its completion ran under `st`; the work it left to run with no lock.
+    Done(Option<Work>),
+}
+
 /// `mpi_poll_done`'s test: once slot `id` is `Ready`, its completion run under `st` and
 /// what it leaves returned.
-fn mpi_poll_done(core: &MArc<MpiCore>, id: usize) -> Option<Option<Work>> {
+fn mpi_poll_done(core: &MArc<MpiCore>, id: usize) -> Polled {
     let mut g = core.st.lock();
     if g.ccbs[id].state != CcbState::Ready {
-        return None;
+        return Polled::Pending;
     }
     g.ccbs[id].how = How::Intr;
-    Some(mpi_done(core, &mut g, id, 0))
+    Polled::Done(mpi_done(core, &mut g, id, 0))
 }
 
 /// `mpi_wait`: slot `id` started and slept on (`"mpiwait"`, with `st` as the interlock)
@@ -1806,7 +1807,7 @@ fn mpi_wait(core: &MArc<MpiCore>, id: usize) {
     let mut g = core.st.lock();
     g.ccbs[id].how = How::Wait;
     mpi_start(&core.regs, &mut g, id);
-    let chan: *const Ccb = &g.ccbs[id];
+    let chan: *const Ccb = ptr::from_ref(&g.ccbs[id]);
     while g.ccbs[id].state != CcbState::Ready {
         let _ = g.sleep(chan, PRIBIO, "mpiwait");
     }
@@ -2317,8 +2318,8 @@ fn mpi_handshake_send(regs: &Regs, query: &[u8]) -> Result<(), Errno> {
     regs.wait_db_ack()?;
 
     // write the query through the doorbell.
-    for q in query.chunks_exact(4) {
-        regs.write_db(u32::from_le_bytes([q[0], q[1], q[2], q[3]]));
+    for q in query.as_chunks::<4>().0 {
+        regs.write_db(u32::from_le_bytes(*q));
         regs.wait_db_ack()?;
     }
     Ok(())
@@ -2327,7 +2328,7 @@ fn mpi_handshake_send(regs: &Regs, query: &[u8]) -> Result<(), Errno> {
 /// `mpi_handshake_recv_dword`: one reply dword, sixteen bits at a time.
 fn mpi_handshake_recv_dword(regs: &Regs) -> Result<[u8; 4], Errno> {
     let mut dword = [0u8; 4];
-    for half in dword.chunks_exact_mut(2) {
+    for half in dword.as_chunks_mut::<2>().0 {
         regs.wait_db_int()?;
         let word = (regs.read_db() & MPI_DOORBELL_DATA_MASK) as u16;
         half.copy_from_slice(&word.to_le_bytes());
@@ -2483,7 +2484,7 @@ fn mpi_portfacts(core: &MArc<MpiCore>) -> Result<(), Errno> {
 
     let rv = match mpi_poll(core, id, MPI_POLL_MS) {
         Err(e) => Err(e),
-        Ok(()) => match mpi_take_reply(core, id, |r, off| r.read::<MpiMsgPortfactsReply>(off)) {
+        Ok(()) => match mpi_take_reply(core, id, DmaBuf::read::<MpiMsgPortfactsReply>) {
             None => Err(Errno::EIO),
             Some(pfp) => {
                 core.porttype.store(pfp.port_type, Ordering::Relaxed);
@@ -2547,8 +2548,6 @@ fn mpi_eventnotify_done(
     ch: &MpiEvtSasChange,
 ) {
     match u32::from_le(enp.event) {
-        // ignore these
-        MPI_EVENT_EVENT_CHANGE | MPI_EVENT_SAS_PHY_LINK_STATUS => {}
         MPI_EVENT_SAS_DEVICE_STATUS_CHANGE => {
             if let Some(bus) = mpi_bus(core)
                 && mpi_evt_sas(core, &bus, rcb, ch)
@@ -2557,13 +2556,13 @@ fn mpi_eventnotify_done(
                 return;
             }
         }
-        MPI_EVENT_RESCAN => {
+        MPI_EVENT_RESCAN
             if mpi_bus(core).is_some()
-                && core.porttype.load(Ordering::Relaxed) == MPI_PORTFACTS_PORTTYPE_FC
-            {
-                task_add(&SYSTQ, project(core.as_pin(), |c| &c.rescan));
-            }
+                && core.porttype.load(Ordering::Relaxed) == MPI_PORTFACTS_PORTTYPE_FC =>
+        {
+            task_add(&SYSTQ, project(core.as_pin(), |c| &c.rescan));
         }
+        // MPI_EVENT_EVENT_CHANGE and MPI_EVENT_SAS_PHY_LINK_STATUS are ignored, as the rest
         _ => {}
     }
 
@@ -2989,7 +2988,7 @@ fn mpi_req_cfg_header(
         mpi_wait(core, id);
     }
 
-    let cp = mpi_take_reply(core, id, |r, off| r.read::<MpiMsgConfigReply>(off));
+    let cp = mpi_take_reply(core, id, DmaBuf::read::<MpiMsgConfigReply>);
     let Some(cp) = cp else {
         kpanic(format_args!(
             "{}: unable to fetch config header",
@@ -3100,13 +3099,13 @@ fn mpi_req_cfg_page(
             None => Err(Errno::EIO),
             Some(rcb) => {
                 let cp: MpiMsgConfigReply = st.replies.read(usize::from(rcb) * MPI_REPLY_SIZE);
-                let rv = if u16::from_le(cp.ioc_status) != MPI_IOCSTATUS_SUCCESS {
-                    Err(Errno::EIO)
-                } else {
+                let rv = if u16::from_le(cp.ioc_status) == MPI_IOCSTATUS_SUCCESS {
                     if read {
                         st.requests.copy_out(req_off(id) + CFG_BOUNCE, page);
                     }
                     Ok(())
+                } else {
+                    Err(Errno::EIO)
                 };
                 mpi_push_reply(&core.regs, st, rcb);
                 rv
