@@ -58,7 +58,7 @@
 //!   reads and writes are declared with `sysdefs::abi_pod!` (which proves they have no
 //!   padding), so the driver reads and writes them whole in its DMA memory
 //!   (`hal::dev::dma::DmaBuf::read`/`write`) instead of through LZ's raw pointers; the
-//!   register offsets are `usize` (LZ's `usize`, `bus_space(9)`'s offset type, went with
+//!   register offsets are `usize` (LZ's `BusSize`, `bus_space(9)`'s offset type, went with
 //!   `bus_space`).
 
 /// `enum UPT1_TxStats`: the transmit counters of `struct vmxnet3_txq_shared`.
