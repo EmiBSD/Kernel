@@ -350,11 +350,16 @@ pub struct RlTx {
     prodidx: u32,
     /// `rl_txq_considx`.
     considx: u32,
+    /// The host tests' record of the descriptor syncs, in order (the host's are no-ops).
+    #[cfg(test)]
+    synced: core::cell::RefCell<std::vec::Vec<(u32, DmaSync)>>,
 }
 
 impl RlTx {
     /// `RL_TXDESCSYNC(sc, idx, ops)`.
     fn desc_sync(&self, idx: u32, ops: DmaSync) {
+        #[cfg(test)]
+        self.synced.borrow_mut().push((idx, ops));
         self.ring.sync(idx as usize * DESC, DESC, ops);
     }
 }
@@ -1425,6 +1430,8 @@ fn re_attach_dma(
             q,
             prodidx: 0,
             considx: 0,
+            #[cfg(test)]
+            synced: core::cell::RefCell::new(std::vec::Vec::new()),
         },
         RlRx {
             ring: rxring,
@@ -3400,9 +3407,18 @@ mod tests {
         re_tx_list_init(&mut g);
         let m = frame(60, |i| i as u8);
         m.m_pkthdr().csum_flags.set(M_IPV4_CSUM_OUT);
+        g.synced.borrow_mut().clear();
         let used = re_encap(sc, &mut g, 0, m).map_err(drop).expect("mapped");
         assert_eq!(used, 1);
         assert_eq!(g.q[0].descidx, 0);
+        // The ownership flip syncs the frame's first descriptor, 0, around its write (the
+        // C syncs 1, the descriptor after the frame).
+        let synced = g.synced.borrow().clone();
+        assert_eq!(
+            synced[synced.len() - 2..],
+            [(0, DmaSync::POSTWRITE), (0, DmaSync::PREWRITE)]
+        );
+        assert!(synced.iter().all(|&(i, _)| i == 0));
         let seg = g.q[0].map.segs()[0];
         let d: RlDesc = g.ring.read(0);
         // The 8139C+ pads by itself: no pad descriptor.
