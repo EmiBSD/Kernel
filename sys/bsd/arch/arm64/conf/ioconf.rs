@@ -101,7 +101,6 @@ use crate::dev::pci::ahci_pci::AHCI_PCI_CA;
 use crate::dev::pci::azalia::{AZALIA_CA, AZALIA_CD};
 use crate::dev::pci::if_em::{EM_CA, EM_CD};
 use crate::dev::pci::if_re_pci::RE_PCI_CA;
-use crate::dev::pci::if_vmx::{VMX_CA, VMX_CD};
 use crate::dev::pci::mpi_pci::MPI_PCI_CA;
 use crate::dev::pci::nvme_pci::NVME_PCI_CA;
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
@@ -153,6 +152,7 @@ use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
 use kernel::dev::pci::ehci_pci::EHCI;
+use kernel::dev::pci::if_vmx::VMX;
 use kernel::dev::pci::ohci_pci::OHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
@@ -297,6 +297,11 @@ pub static PPB_CD: Cfdriver = Cfdriver::new(b"ppb", DV_DULL, CD_COCOVM);
 /// `Cfdata::native`, N7.10a). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
 /// the kernel's (N9.1).
 pub static XHCI_CD: Cfdriver = Cfdriver::new(b"xhci", DV_DULL, CD_SKIPHIBERNATE);
+
+/// `vmx_cd`: the name `cfdata[39]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::if_vmx::VMX`, the row's `Cfdata::native`, N7.8c). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static VMX_CD: Cfdriver = Cfdriver::new(b"vmx", DV_IFNET, 0);
 
 /// `usb_cd`: the name `cfdata[21]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::usb::usb::USB`, the row's `Cfdata::native`, N7.10a). Scaffolding
@@ -999,9 +1004,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&WSDISPLAY),
-    // 39: vmx* at pci?
+    // 39: vmx* at pci? (the kernel's driver, N7.8c)
     Cfdata::new(
-        &VMX_CA,
+        &CFATTACH_NATIVE,
         &VMX_CD,
         0,
         FSTATE_STAR,
@@ -1010,7 +1015,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&VMX),
     // 40: wskbd* at ukbd? mux 1 (the kernel's driver, N7.9b5)
     Cfdata::new(
         &CFATTACH_NATIVE,
