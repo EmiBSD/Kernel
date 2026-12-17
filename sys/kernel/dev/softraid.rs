@@ -38,9 +38,10 @@
 //! softraid(4)'s core: the I/O engine of a volume (work units, ccbs, their scheduling and
 //! completion, the emulated SCSI commands every discipline shares) and the discipline's
 //! default functions, the volume's metadata and the SCSI front its scsibus calls
-//! ([`SrAdapter`], each volume's pool of units [`SrIo`]) (N7.7f part B). The disciplines
+//! ([`SrAdapter`], each volume's pool of units [`SrIo`]), a volume's shutdown and free, the
+//! hot spares, the rebuild and the sensors (N7.7f part B). The disciplines
 //! (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's ccbs; the
-//! ioctls, the assembly, the hot spares and the rebuild follow in this file.
+//! ioctls and the assembly follow in this file.
 //!
 //! Upstream: sys/dev/softraid.c @ 3ce1f3f79392
 //! LZ: sys/dev/softraid.rs@e8249449d905
@@ -96,6 +97,24 @@
 //! - [`sr_ccb_free`] takes the ccb array out of the volume's state, so a later
 //!   [`sr_ccb_alloc`] can make it again (the C leaves `sd_ccb` pointing at the freed array,
 //!   which its `sr_ccb_alloc` refuses; no path of the C allocates twice).
+//! - B4a, the C's divisions by zero (`docs/OPENBSD_BUGS.md`): [`sr_rebuild_percent`] of a
+//!   volume of no blocks is 0, and [`sr_rebuild`] of a volume whose sector size is under
+//!   `DEV_BSIZE` does nothing.
+//! - [`sr_rebuild`]'s 64 KB step buffer comes from `malloc(9)`, as `sr_block_get`'s; a unit
+//!   the volume no longer has (its pool taken by a shutdown that came before the rebuild
+//!   thread marked itself active: the C's thread would run on the freed volume) ends the
+//!   rebuild as a failed step does, with no save.
+//! - A hot spare keeps no vnode once [`sr_hotspare`] has written its metadata (the C keeps
+//!   the closed vnode in `src_vn`, which nothing reads: the rebuild opens the device again).
+//! - [`sr_hotspare_rebuild`] takes `sc_hs_lock` after `sc_lock`, as `sr_hotspare` does (the
+//!   C takes them in both orders, so an ioctl adding a hot spare while a degraded volume
+//!   looks for one deadlocks), and leaves a volume deleted while it waited alone (the C's
+//!   task runs on the freed volume); [`sr_discipline_free`] takes the volume's tasks off
+//!   their queues, which the C does not (`docs/OPENBSD_BUGS.md`, both).
+//! - [`sr_rebuild_init`] leaves the new vnode open with the chunk when the metadata cannot
+//!   be saved (the C closes it and leaves the chunk, which the volume still writes to,
+//!   pointing at it), and, kept as the C, does not close the chunk's earlier vnode
+//!   (`docs/OPENBSD_BUGS.md`, both).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -186,6 +205,47 @@
 //!   `sd_wu_mtx` once more. A unit taken by a discipline itself ([`sr_scsi_wu_get`]: RAID
 //!   5 and 6's read-modify-write, the rebuilds) counts the pool's handle in and out (two
 //!   atomics and the slot's two), no lock.
+//! - The volume's life (B4a): the lock order is the softc's `lock`, its `hs_lock`, the
+//!   volume's `meta`, its `state` ([`Discipline`]). `sr_discipline_shutdown(sd, meta_save,
+//!   dying)`'s `dying == -1` (`sr_quiesce`'s call) is [`sr_discipline_stop`], which gives the
+//!   state's guard back for its caller's `sd_ready = 1`; [`sr_discipline_shutdown`] is the
+//!   stop and the rest, `dying` a `bool`. [`sr_discipline_free`] gives every handle the
+//!   volume's tasks, pool, target slot and list place hold back (`task_del` then
+//!   `task_set(NULL)`, [`Discipline::take_iopool`]), so the volume's memory goes with the
+//!   last handle; it takes no barrier on `systq`, since `sr_hotspare_rebuild` running there
+//!   waits for the `sc_lock` the caller holds: a task already running keeps its own handle.
+//!   `softraid0` is [`SOFTRAID0`], set once by the attach; [`sr_quiesce`] and
+//!   [`sr_shutdown`] walk the list under `sc_lock` (the C takes none).
+//! - Hot spares: `sc_hotspare_list` is a `Vec<Chunk>` behind `hs_lock` ([`HsState`]);
+//!   [`sr_hotspare`] writes the spare's metadata through [`sr_meta_save_chunks`], the part
+//!   of `sr_meta_save` that needs no running volume, over a metadata of its own (the C
+//!   builds a throw-away `sr_discipline`). [`sr_chunk_in_use`] takes the list as its
+//!   caller's hold of `hs_lock`. [`sr_hotspare_rebuild`] finds the spare under a read hold,
+//!   waits for the failed chunk's I/O holding no lock, then takes `sc_lock` and `hs_lock`
+//!   and finds the spare again by its device (only this task, on the one `systq` thread,
+//!   takes spares out).
+//! - The rebuild: the thread is a `kthread_create` of a counted handle of the volume
+//!   ([`thread::Start::Shared`]), so a volume freed under it is never freed memory. The
+//!   discipline's `sd_rebuild` is the trait's `rebuild(sd, save)`, the metadata's save
+//!   passed in as a function ([`SrMetaSaveFn`], `sr_meta_save::<G>`), the trait being free
+//!   of the process glue (`docs/SCAFFOLDING.md`). A step's two transfers are the units'
+//!   own ([`WuXs::Own`], U209) built by `sr_rebuild_xfer`; the units are set up in one
+//!   section of the state's lock that also reads the abort the C reads after the previous
+//!   step's save, and the write is deferred behind the read and the read scheduled in one
+//!   more (the C's `splbio` of the deferral and `sr_schedule_wu`'s own). Cost against the
+//!   C per 64 KB step: the set-up section is one the C does not take (it writes the units'
+//!   fields at no `spl`), the scheduling is one where the C takes two, and the wait for the
+//!   write's completion tests its flag under the lock (the C's `tsleep` loop takes none):
+//!   one section more a step, about 160 a second at 10 MB/s, in a background thread
+//!   (N12's row with softraid's other items).
+//! - The sensors: `sc_sensor_task` lives under `sc_lock` ([`ScState::sensor_task`]) and is
+//!   registered with the softc's counted handle; the volume's sensor is the discipline's
+//!   pinned `Ksensor`, its fields atomic. [`sr_sensors_refresh`] walks the target table
+//!   ([`sr_next_target`], one section of its lock per volume), not `sc_dis_list`: the task
+//!   runs inside the sensor task's own lock, which [`sr_sensors_delete`] takes under
+//!   `sc_lock` to unregister it, so the refresh cannot wait for `sc_lock`. The volumes with
+//!   a sensor are exactly the system disks, which have a target; another volume's sensor
+//!   value, which the C also sets, is never attached.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -199,37 +259,45 @@ use hal::mem::pod;
 use hal::mem::pool::{AnyArc, PR_WAITOK};
 use hal::random::arc4random_buf;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
-use hal::sync::sleep::{PRIBIO, curproc_word, wakeup};
+use hal::sync::once::OnceStatic;
+use hal::sync::sleep::{INFSLP, PRIBIO, PWAIT, curproc_word, tsleep_nsec, wakeup};
 use hal::user::{AbiBytes, bytes_of, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, major};
 use sysdefs::dev::biovar::{
-    BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SVINVALID, BIOC_SVOFFLINE, BIOC_SVONLINE,
+    BIOC_SDHOTSPARE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SDREBUILD,
+    BIOC_SVDEGRADED, BIOC_SVINVALID, BIOC_SVOFFLINE, BIOC_SVONLINE, BIOC_SVREBUILD, BIOC_SVSCRUB,
 };
 use sysdefs::dev::disklabel::{
     Disklabel, FS_RAID, diskpart, diskunit, dl_getpsize, dl_partnum2name, dl_sectoblk,
 };
 use sysdefs::dev::dkio::DIOCGDINFO;
+use sysdefs::dev::sensors::{
+    SENSOR_DRIVE, SENSOR_DRIVE_FAIL, SENSOR_DRIVE_ONLINE, SENSOR_DRIVE_PFAIL, SENSOR_DRIVE_REBUILD,
+    SENSOR_S_CRIT, SENSOR_S_OK, SENSOR_S_UNKNOWN, SENSOR_S_WARN, SensorStatus,
+};
 use sysdefs::dev::softraidvar::{
-    MD5_DIGEST_LENGTH, SR_DATA_OFFSET, SR_MAGIC, SR_META_DIRTY, SR_META_F_INVALID,
-    SR_META_F_NATIVE, SR_META_OFFSET, SR_META_V3_DATA_OFFSET, SR_META_VERSION, SR_OLD_META_OPT_MD5,
-    SR_OLD_META_OPT_OFFSET, SR_OPT_BOOT, SrMetaOptHdr, SrMetadata, SrUuid,
+    MD5_DIGEST_LENGTH, SR_DATA_OFFSET, SR_HOTSPARE_LEVEL, SR_HOTSPARE_VOLID, SR_MAGIC,
+    SR_META_DIRTY, SR_META_F_INVALID, SR_META_F_NATIVE, SR_META_OFFSET, SR_META_V3_DATA_OFFSET,
+    SR_META_VERSION, SR_OLD_META_OPT_MD5, SR_OLD_META_OPT_OFFSET, SR_OPT_BOOT, SrMetaOptHdr,
+    SrMetadata, SrUuid,
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
-use crate::base::task::{SYSTQ, task_add};
+use crate::base::task::{SYSTQ, task_add, task_del, taskq_destroy};
 use crate::crypto::md5::Md5Ctx;
-use crate::dev::bio::bio_error;
-use crate::dev::device::DevRef;
+use crate::dev::autoconf::config_suspend;
+use crate::dev::bio::{bio_error, bio_status_init};
+use crate::dev::device::{DETACH_FORCE, DVACT_POWERDOWN, DevRef, Device};
 use crate::dev::disk::findblkname;
 use crate::dev::scsi::scsi_all::{
     INQUIRY, REQUEST_SENSE, SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE,
     SKEY_HARDWARE_ERROR, SKEY_ILLEGAL_REQUEST, SKEY_NOT_READY, SSD_ERRCODE_CURRENT,
-    SSD_ERRCODE_VALID, START_STOP, ScsiInquiry, ScsiInquiryData, ScsiReadCapData,
+    SSD_ERRCODE_VALID, START_STOP, ScsiGeneric, ScsiInquiry, ScsiInquiryData, ScsiReadCapData,
     ScsiReadCapData16, T_DIRECT, TEST_UNIT_READY,
 };
 use crate::dev::scsi::scsi_base::{
@@ -240,25 +308,35 @@ use crate::dev::scsi::scsi_disk::{
     ScsiRw10, ScsiRw16, WRITE_10, WRITE_16, WRITE_COMMAND,
 };
 use crate::dev::scsi::scsiconf::{
-    _3btol, _4btol, _8btol, _lto4b, _lto8b, IoSource, SCSI_DATA_IN, SCSI_REV_2, ScsiAdapter,
-    ScsiIo, ScsiLink, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR, XS_SENSE, XsBox,
+    _3btol, _4btol, _8btol, _lto4b, _lto8b, IoSource, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_REV_2,
+    ScsiAdapter, ScsiIo, ScsiLink, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR, XS_SENSE, XsBox,
+    scsi_detach_lun,
 };
+use crate::dev::sensors::{
+    sensor_attach_pin, sensor_detach, sensor_task_register_shared, sensor_task_unregister,
+};
+use crate::dev::softraid_concat::sr_concat_discipline_init;
+use crate::dev::softraid_raid0::sr_raid0_discipline_init;
+use crate::dev::softraid_raid1::sr_raid1_discipline_init;
 use crate::dev::softraidvar::{
-    Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, IdxQueue, Kicks, Printed,
-    SR_CAP_REDUNDANT, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_LD,
-    SR_MAX_STATES, SR_META_AREA, SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS,
-    SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP,
-    SR_WUF_WAKEUP, ScState, SdMeta, SdRef, SdState, Slots, SrMetaArea, SrMetaAreaMut, SrMetaError,
-    SrMetaOpt, SrSoftc, Workunit, WuId, WuQueue, WuXs,
+    Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, DisciplineKind, HsState, IdxQueue,
+    IoChunk, Kicks, Printed, SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CCB_FAILED, SR_CCB_FREE,
+    SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_LD, SR_MAX_STATES, SR_META_AREA, SR_REBUILD_IO_SIZE,
+    SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE, SR_WU_RESTART,
+    SR_WUF_DISCIPLINE, SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState, SdMeta, SdRef,
+    SdState, Slots, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc,
+    SrXfer, Workunit, WuId, WuLink, WuQueue, WuXs,
 };
 use crate::fs::bio::{CACHE, NODEV, biowait};
 use crate::fs::buf::{
     B_CALL, B_ERROR, B_PHYS, B_READ, B_WRITE, BUFPL, Buf, BufRef, ByBufhead, Iodone, MAXPHYS,
 };
 use crate::fs::subr::{bdevvp, vput};
-use crate::fs::vnode::Vnode;
-use crate::fs::vops::{Cred, IoBuf, vop_ioctl, vop_open, vop_strategy};
+use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, Vnode, vn_lock};
+use crate::fs::vops::{Cred, IoBuf, vop_close, vop_ioctl, vop_open, vop_strategy};
+use crate::proc::thread;
 use crate::proc::{ProcGlue, Thread};
+use crate::sched::MAXPRI;
 
 /// `DEV_BSHIFT`.
 pub const DEV_BSHIFT: u32 = 9;
@@ -271,6 +349,9 @@ const M_DEVBUF: i32 = 2;
 
 /// The ccbs [`sr_raid_startwu`] takes out of a unit in one section of the state's lock.
 const START_BATCH: usize = 16;
+
+/// The rebuild thread's name, `DEVNAME(sc)` of the one softraid.
+const SR_THREAD_NAME: &[u8] = b"softraid0";
 
 /// A ccb's buffer token, taken out of the ccb under the state's lock to be started after it.
 struct Start {
@@ -350,6 +431,15 @@ impl Invalid {
     }
 }
 
+/// Why a step of [`sr_rebuild`] did not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RebuildStop {
+    /// `sd_reb_abort` was set (by `sr_discipline_shutdown`) after the previous step.
+    Aborted,
+    /// The discipline could not build a transfer: the line to print.
+    Failed(&'static str),
+}
+
 /// `sr_switch` with `saa_adapter_softc`: softraid's SCSI adapter, the value its scsibus
 /// holds. It reaches the volumes through the softc's target table, and names the node for
 /// the messages (`DEVNAME(sc)`).
@@ -371,6 +461,9 @@ impl SrAdapter {
 /// being the opening. It holds the volume, which holds the pool:
 /// [`Discipline::take_iopool`] at `sr_discipline_free` breaks the cycle.
 pub struct SrIo(SdRef);
+
+/// `softraid0`: softraid's node, set once by `sr_attach` (there is one softraid).
+pub static SOFTRAID0: OnceStatic<DevRef> = OnceStatic::new();
 
 /// Element `i` of a discipline's array; `panic(9)` past its end (a unit or ccb index is
 /// always one of the discipline's).
@@ -774,11 +867,38 @@ pub fn sr_meta_save_with(
         }
     }
 
+    sr_meta_save_chunks(sd.sc(), m, flags, smd_write, &mut |i| {
+        if let Some(io) = sd.state.lock().io.chunks.get_mut(i) {
+            io.status = BIOC_SDOFFLINE;
+        }
+    })?;
+
+    // Every discipline has a sync (the core's by default): a fake unit's, not counted.
+    let _ = sd.dis.scsi_sync(sd, None);
+    Ok(())
+}
+
+/// [`sr_meta_save_with`]'s writes, for softraid `sc`'s volume or hot spare `m`: the on-disk
+/// version bumped, the area built and written to each chunk that is not offline; a chunk
+/// whose write fails is marked offline in `m`, `offline` is told its index, and the save
+/// restarts. A hot spare (`sr_hotspare`'s discipline of its own, whose `sd_scsi_sync` is
+/// `NULL`) is saved through this alone.
+///
+/// # Errors
+///
+/// `EIO`: no scratch area (printed), or the metadata does not fit one.
+pub fn sr_meta_save_chunks(
+    sc: &DevRef,
+    m: &mut SdMeta,
+    flags: u32,
+    smd_write: SrMetaIo<'_>,
+    offline: &mut dyn FnMut(usize),
+) -> Result<(), Errno> {
     // meta scratchpad
     let Some(mut area) = MArray::new(M_DEVBUF, M_NOWAIT, SR_META_AREA, |_| 0u8) else {
         printf(format_args!(
             "{}: could not allocate metadata scratch area\n",
-            sd.sc().xname()
+            sc.xname()
         ));
         return Err(Errno::EIO);
     };
@@ -803,24 +923,18 @@ pub fn sr_meta_save_with(
             if smd_write(m.chunks[i].dev, &mut area).is_err() {
                 printf(format_args!(
                     "{}: could not write metadata to {}\n",
-                    sd.sc().xname(),
+                    sc.xname(),
                     Str(&m.chunks[i].devname)
                 ));
                 // restart the meta write
                 m.chunks[i].meta.scm_status = BIOC_SDOFFLINE as u32;
-                if let Some(io) = sd.state.lock().io.chunks.get_mut(i) {
-                    io.status = BIOC_SDOFFLINE;
-                }
+                offline(i);
                 // XXX recalculate volume status
                 continue 'restart;
             }
         }
         break;
     }
-    drop(area);
-
-    // Every discipline has a sync (the core's by default): a fake unit's, not counted.
-    let _ = sd.dis.scsi_sync(sd, None);
     Ok(())
 }
 
@@ -1952,6 +2066,756 @@ impl ScsiAdapter for SrAdapter {
     }
 }
 
+/// softraid's softc, from its node (`(struct sr_softc *)sd->sd_sc`).
+pub fn sr_softc(dev: &DevRef) -> MArc<SrSoftc> {
+    match dev.softc().clone().downcast_arc::<SrSoftc>() {
+        Some(sc) => sc,
+        None => kpanic(format_args!("{}: not softraid's node", dev.xname())),
+    }
+}
+
+/// `strncmp(a, b, n) == 0` of two NUL-padded names.
+fn sr_name_eq(a: &[u8], b: &[u8], n: usize) -> bool {
+    fn upto(s: &[u8], n: usize) -> &[u8] {
+        let s = &s[..n.min(s.len())];
+        &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
+    }
+    upto(a, n) == upto(b, n)
+}
+
+/// `sr_chunk_in_use`: the state of device `dev` in a volume (its chunks' states are the
+/// I/O state's, their home while the volume runs) or among the hot spares `hs` (the caller's
+/// hold of `sc_hs_lock`, which the C does not take), else `BIOC_SDINVALID`.
+pub fn sr_chunk_in_use(ss: &ScState, hs: &HsState, dev: Dev) -> i32 {
+    if dev == NODEV {
+        return BIOC_SDINVALID;
+    }
+
+    // See if chunk is already in use.
+    for sd in &ss.dis_list {
+        let st = sd.state.lock();
+        let n = st.io.chunk_no as usize;
+        if let Some(c) = st.io.chunks.iter().take(n).find(|c| c.dev == dev) {
+            return c.status;
+        }
+    }
+
+    // Check hotspares list.
+    hs.list
+        .iter()
+        .find(|c| c.dev == dev)
+        .map_or(BIOC_SDINVALID, |c| c.meta.scm_status as i32)
+}
+
+/// `VOP_CLOSE(vn, FREAD | FWRITE, NOCRED, p); vput(vn)`.
+fn sr_close<G: ProcGlue>(vn: &'static Vnode<G>, p: Option<&Thread<G>>) {
+    let _ = vop_close(vn, FREAD | FWRITE, Cred::NOCRED, p);
+    vput(vn);
+}
+
+/// `VOP_IOCTL(vn, DIOCGDINFO, label, FREAD, NOCRED, p)`: the disklabel of the opened
+/// partition `vn` (`None`: the ioctl failed).
+fn sr_getlabel<G: ProcGlue>(vn: &'static Vnode<G>, p: &Thread<G>) -> Option<MBox<Disklabel>> {
+    let mut label = MBox::new(M_DEVBUF, M_WAITOK, zeroed::<Disklabel>())?;
+    vop_ioctl(vn, DIOCGDINFO, label.as_bytes_mut(), FREAD, Cred::NOCRED, p).ok()?;
+    Some(label)
+}
+
+/// `sr_hotspare`: device `dev` added to softraid `sc`'s hot spares: a RAID partition not in
+/// use, its metadata written as a volume of one chunk of its own (`SR_HOTSPARE_LEVEL`,
+/// `SR_HOTSPARE_VOLID`), then appended to the list. The device is closed again whatever
+/// happens (the C keeps the closed vnode in the chunk; here the hot spare holds none).
+///
+/// # Errors
+///
+/// `EINVAL`, with the error in the softc's status when the C sets one.
+pub fn sr_hotspare<G: ProcGlue>(
+    dev_sc: &DevRef,
+    sc: &SrSoftc,
+    ss: &mut ScState,
+    dev: Dev,
+) -> Result<(), Errno> {
+    // Add device to global hotspares list.
+    let devname = sr_meta_getdevname(dev);
+
+    // Make sure chunk is not already in use.
+    let c = sr_chunk_in_use(ss, &sc.hs_lock.read(), dev);
+    if c != BIOC_SDINVALID && c != BIOC_SDOFFLINE {
+        if c == BIOC_SDHOTSPARE {
+            sr_error(ss, format_args!("{} is already a hotspare", Str(&devname)));
+        } else {
+            sr_error(ss, format_args!("{} is already in use", Str(&devname)));
+        }
+        return Err(Errno::EINVAL);
+    }
+
+    // XXX - See if there is an existing degraded volume...
+
+    // Open device.
+    let Ok(Some(vn)) = bdevvp::<G>(dev) else {
+        sr_error(ss, format_args!("sr_hotspare: cannot allocate vnode"));
+        return Err(Errno::EINVAL);
+    };
+    G::with_curproc(|p| {
+        // Every caller runs in a thread (the ioctl's).
+        let Some(p) = p else {
+            vput(vn);
+            return Err(Errno::EINVAL);
+        };
+        if vop_open(vn, FREAD | FWRITE, Cred::NOCRED, p).is_err() {
+            vput(vn);
+            return Err(Errno::EINVAL);
+        }
+        // close dev on error, and on success too
+        let r = 'open: {
+            // Get partition details.
+            let Some(label) = sr_getlabel(vn, p) else {
+                break 'open Err(Errno::EINVAL);
+            };
+            let Some(pp) = label.d_partitions.get(diskpart(dev) as usize) else {
+                break 'open Err(Errno::EINVAL);
+            };
+            if pp.p_fstype != FS_RAID {
+                sr_error(
+                    ss,
+                    format_args!(
+                        "{} partition not of type RAID ({})",
+                        Str(&devname),
+                        pp.p_fstype
+                    ),
+                );
+                break 'open Err(Errno::EINVAL);
+            }
+
+            // Calculate partition size.
+            let size = dl_sectoblk(&label, dl_getpsize(pp));
+            if size <= SR_DATA_OFFSET as u64 {
+                break 'open Err(Errno::EINVAL);
+            }
+            // partition too large
+            let Ok(size) = i64::try_from(size - SR_DATA_OFFSET as u64) else {
+                break 'open Err(Errno::EINVAL);
+            };
+
+            // Create and populate chunk metadata.
+            let mut uuid = SrUuid::default();
+            sr_uuid_generate(&mut uuid);
+            let mut hotspare = Chunk::new(dev);
+            strlcpy(&mut hotspare.devname, &devname);
+            hotspare.size = size;
+            let hm = &mut hotspare.meta;
+            {
+                let i = hm.scmi_mut();
+                i.scm_volid = SR_HOTSPARE_VOLID;
+                i.scm_chunk_id = 0;
+                i.scm_size = size;
+                i.scm_coerced_size = size;
+                strlcpy(&mut i.scm_devname, &devname);
+                i.scm_uuid = uuid;
+            }
+            hm.scm_checksum = sr_checksum(hm.scmi().as_bytes());
+            hm.scm_status = BIOC_SDHOTSPARE as u32;
+
+            // Create and populate our own discipline and metadata.
+            let mut m = SdMeta::new();
+            {
+                let i = m.md.ssdi_mut();
+                i.ssd_magic = SR_MAGIC;
+                i.ssd_version = SR_META_VERSION;
+                i.ssd_vol_flags = 0;
+                i.ssd_uuid = uuid;
+                i.ssd_chunk_no = 1;
+                i.ssd_volid = SR_HOTSPARE_VOLID;
+                i.ssd_level = SR_HOTSPARE_LEVEL;
+                i.ssd_size = size;
+                i.ssd_secsize = label.d_secsize;
+                strlcpy(&mut i.ssd_vendor, b"OPENBSD");
+                let _ = snprintf(&mut i.ssd_product, format_args!("SR {}", "HOTSPARE"));
+                let _ = snprintf(&mut i.ssd_revision, format_args!("{SR_META_VERSION:03}"));
+            }
+            m.md.ssd_ondisk = 0;
+
+            // Add chunk to volume.
+            m.chunks.push(hotspare);
+
+            // Save metadata (a chunk whose write fails is marked offline, as the C's).
+            let saved = sr_meta_save_chunks(
+                dev_sc,
+                &mut m,
+                SR_META_DIRTY,
+                &mut |d, area| sr_meta_native_write::<G>(dev_sc, d, area),
+                &mut |_| {},
+            );
+            if saved.is_err() {
+                sr_error(
+                    ss,
+                    format_args!("could not save metadata to {}", Str(&devname)),
+                );
+                break 'open Err(Errno::EINVAL);
+            }
+            let Some(hotspare) = m.chunks.pop() else {
+                break 'open Err(Errno::EINVAL);
+            };
+
+            // Add chunk to hotspare list.
+            let mut hs = sc.hs_lock.write();
+            hs.list.push(hotspare);
+            hs.no += 1;
+            Ok(())
+        };
+        sr_close(vn, Some(p));
+        r
+    })
+}
+
+/// `sr_hotspare_rebuild_callback`: the discipline's `sd_hotspare_rebuild_task` (asked for by
+/// RAID 1's and RAID 5's chunk failures), on `systq`.
+fn sr_hotspare_rebuild_callback<G: ProcGlue>(owner: &AnyArc) {
+    let Some(sd) = owner.clone().downcast_arc::<Discipline>() else {
+        kpanic(format_args!(
+            "sr_hotspare_rebuild_callback: not a discipline"
+        ));
+    };
+    sr_hotspare_rebuild::<G>(&sd);
+}
+
+/// Whether a unit pending or deferred on volume `sd` has a ccb on chunk `cid`.
+fn sr_hotspare_busy(st: &SdState, cid: usize) -> bool {
+    let on_chunk = |q: &IdxQueue<WuLink>| {
+        q.iter(&st.wu).any(|w| {
+            st.wu[w]
+                .ccbs
+                .iter(&st.ccb)
+                .any(|c| usize::try_from(st.ccb[c].target) == Ok(cid))
+        })
+    };
+    on_chunk(&st.wu_pendq) || on_chunk(&st.wu_defq)
+}
+
+/// `sr_hotspare_rebuild`: the first offline chunk of volume `sd` rebuilt onto the first hot
+/// spare large enough (its sector size not over the volume's), once no I/O is pending on the
+/// failed chunk (at most 120 s), the hot spare then out of the list.
+///
+/// The C holds `sc_hs_lock` throughout and takes `sc_lock` inside it, the reverse of
+/// `sr_hotspare`'s order (an ioctl adding a hot spare while this runs deadlocks); here the
+/// hot spare is found under a read hold, the wait holds neither lock, and the rebuild starts
+/// under `sc_lock` then `sc_hs_lock`, the hot spare found again by its device (only this
+/// task, on the one `systq` thread, takes hot spares out). A volume deleted while the task
+/// waited is left alone (the C's task would run on its freed memory).
+pub fn sr_hotspare_rebuild<G: ProcGlue>(sd: &SdRef) {
+    let dev = sd.sc();
+    let sc = sr_softc(dev);
+
+    // Attempt to locate a hotspare and initiate rebuild.
+
+    // Find first offline chunk.
+    let (vol_name, offline) = {
+        let m = sd.meta.read();
+        let st = sd.state.lock();
+        let n = st.io.chunk_no as usize;
+        let cid = (0..n).find(|&c| st.io.status(c) == BIOC_SDOFFLINE);
+        let chunk = cid.and_then(|c| m.chunks.get(c).map(|ch| (c, ch.size, ch.devname)));
+        (
+            m.md.ssd_devname,
+            chunk.map(|(c, size, name)| (c, size, name, st.io.secsize)),
+        )
+    };
+    let Some((cid, size, chunk_name, secsize)) = offline else {
+        printf(format_args!(
+            "{}: no offline chunk found on {}!\n",
+            dev.xname(),
+            Str(&vol_name)
+        ));
+        return;
+    };
+
+    // See if we have a suitable hotspare...
+    let found = sc
+        .hs_lock
+        .read()
+        .list
+        .iter()
+        .find(|h| h.size >= size && h.secsize <= secsize)
+        .map(|h| (h.dev, h.devname));
+    let Some((hs_dev, hs_name)) = found else {
+        return;
+    };
+
+    printf(format_args!(
+        "{}: {} volume degraded, will attempt to rebuild on hotspare {}\n",
+        dev.xname(),
+        Str(&vol_name),
+        Str(&hs_name)
+    ));
+
+    // Ensure that all pending I/O completes on the failed chunk before trying to initiate a
+    // rebuild.
+    let mut i = 0;
+    loop {
+        let busy = sr_hotspare_busy(&sd.state.lock(), cid);
+        if busy {
+            let _ = tsleep_nsec(sd.chan(), PRIBIO, "sr_hotspare", 1_000_000_000);
+            i += 1;
+        }
+        if !busy {
+            break;
+        }
+        if i >= 120 {
+            printf(format_args!(
+                "{}: pending I/O failed to complete on failed chunk {}, hotspare rebuild \
+                 aborted...\n",
+                dev.xname(),
+                Str(&chunk_name)
+            ));
+            return;
+        }
+    }
+
+    let mut ss = sc.lock.write();
+    if !ss.dis_list.iter().any(|x| MArc::ptr_eq(x, sd)) {
+        return;
+    }
+    let mut hs = sc.hs_lock.write();
+    let Some(at) = hs.list.iter().position(|h| h.dev == hs_dev) else {
+        return;
+    };
+    bio_status_init(&mut ss.status, dev);
+    if sr_rebuild_init::<G>(sd, &mut ss, &hs, hs_dev, true).is_ok() {
+        // Remove hotspare from available list.
+        hs.no -= 1;
+        hs.list.remove(at);
+    }
+}
+
+/// `sr_rebuild_init`: a rebuild of volume `sd`'s first offline chunk onto device `dev`
+/// started: the volume degraded and able to rebuild, `dev` a RAID partition large enough,
+/// its sector size not over the volume's, and not in use (a hot spare may be, when
+/// `hotspare`); the chunk then is `dev`, opened and left open, its metadata the volume's,
+/// its state `BIOC_SDREBUILD`, the metadata saved and the rebuild thread asked for. `ss` is
+/// the caller's hold of `sc_lock`, `hs` of `sc_hs_lock` (`sr_chunk_in_use`'s list).
+///
+/// The chunk's earlier vnode, when it had one, is not closed (as the C); the new one stays
+/// with the chunk when the metadata cannot be saved (the C closes it under the chunk;
+/// `docs/OPENBSD_BUGS.md`, both).
+///
+/// # Errors
+///
+/// `EINVAL`, with the error in the softc's status when the C sets one.
+pub fn sr_rebuild_init<G: ProcGlue>(
+    sd: &SdRef,
+    ss: &mut ScState,
+    hs: &HsState,
+    dev: Dev,
+    hotspare: bool,
+) -> Result<(), Errno> {
+    let sc = sd.sc();
+
+    // Attempt to initiate a rebuild onto the specified device.
+
+    if sd.capabilities() & SR_CAP_REBUILD == 0 {
+        sr_error(ss, format_args!("discipline does not support rebuild"));
+        return Err(Errno::EINVAL);
+    }
+
+    let (vol_status, cid, csize, data_blkno, secsize) = {
+        let st = sd.state.lock();
+        let n = st.io.chunk_no as usize;
+        // Find first offline chunk.
+        let cid = (0..n).find(|&c| st.io.status(c) == BIOC_SDOFFLINE);
+        // Get coerced size from another online chunk.
+        let csize = (0..n)
+            .find(|&c| st.io.status(c) == BIOC_SDONLINE)
+            .and_then(|c| st.io.chunks.get(c))
+            .map_or(0, |c| c.coerced_size);
+        (st.vol_status, cid, csize, st.io.data_blkno, st.io.secsize)
+    };
+
+    // make sure volume is in the right state
+    if vol_status == BIOC_SVREBUILD {
+        sr_error(ss, format_args!("rebuild already in progress"));
+        return Err(Errno::EINVAL);
+    }
+    if vol_status != BIOC_SVDEGRADED {
+        sr_error(ss, format_args!("volume not degraded"));
+        return Err(Errno::EINVAL);
+    }
+    let Some(cid) = cid else {
+        sr_error(ss, format_args!("no offline chunks available to rebuild"));
+        return Err(Errno::EINVAL);
+    };
+    if csize == 0 {
+        sr_error(ss, format_args!("no online chunks available for rebuild"));
+        return Err(Errno::EINVAL);
+    }
+
+    let devname = sr_meta_getdevname(dev);
+    let Ok(Some(vn)) = bdevvp::<G>(dev) else {
+        printf(format_args!(
+            "{}: sr_rebuild_init: can't allocate vnode\n",
+            sc.xname()
+        ));
+        return Err(Errno::EINVAL);
+    };
+    G::with_curproc(|p| {
+        // Every caller runs in a thread (the ioctl's, systq's).
+        let Some(p) = p else {
+            vput(vn);
+            return Err(Errno::EINVAL);
+        };
+        if vop_open(vn, FREAD | FWRITE, Cred::NOCRED, p).is_err() {
+            vput(vn);
+            return Err(Errno::EINVAL);
+        }
+        // close dev on error
+        let mut close = true;
+        let r = 'open: {
+            // Get disklabel and check partition.
+            let Some(label) = sr_getlabel(vn, p) else {
+                break 'open Err(Errno::EINVAL);
+            };
+            let Some(pp) = label.d_partitions.get(diskpart(dev) as usize) else {
+                break 'open Err(Errno::EINVAL);
+            };
+            if pp.p_fstype != FS_RAID {
+                sr_error(
+                    ss,
+                    format_args!(
+                        "{} partition not of type RAID ({})",
+                        Str(&devname),
+                        pp.p_fstype
+                    ),
+                );
+                break 'open Err(Errno::EINVAL);
+            }
+
+            // Is the partition large enough?
+            let size = dl_sectoblk(&label, dl_getpsize(pp));
+            let data_blkno = data_blkno as u64;
+            if size <= data_blkno {
+                sr_error(
+                    ss,
+                    format_args!("{}: {} partition too small", sc.xname(), Str(&devname)),
+                );
+                break 'open Err(Errno::EINVAL);
+            }
+            let Ok(size) = i64::try_from(size - data_blkno) else {
+                sr_error(
+                    ss,
+                    format_args!("{}: {} partition too large", sc.xname(), Str(&devname)),
+                );
+                break 'open Err(Errno::EINVAL);
+            };
+            if size < csize {
+                sr_error(
+                    ss,
+                    format_args!(
+                        "{} partition too small, at least {} bytes required",
+                        Str(&devname),
+                        csize << DEV_BSHIFT
+                    ),
+                );
+                break 'open Err(Errno::EINVAL);
+            } else if size > csize {
+                sr_warn(
+                    ss,
+                    format_args!(
+                        "{} partition too large, wasting {} bytes",
+                        Str(&devname),
+                        (size - csize) << DEV_BSHIFT
+                    ),
+                );
+            }
+            if label.d_secsize > secsize {
+                sr_error(
+                    ss,
+                    format_args!(
+                        "{} sector size too large, <= {} bytes required",
+                        Str(&devname),
+                        secsize
+                    ),
+                );
+                break 'open Err(Errno::EINVAL);
+            }
+
+            // Ensure that this chunk is not already in use.
+            let status = sr_chunk_in_use(ss, hs, dev);
+            if status != BIOC_SDINVALID
+                && status != BIOC_SDOFFLINE
+                && !(hotspare && status == BIOC_SDHOTSPARE)
+            {
+                sr_error(ss, format_args!("{} is already in use", Str(&devname)));
+                break 'open Err(Errno::EINVAL);
+            }
+
+            let mut m = sd.meta.write();
+            // Reset rebuild counter since we rebuilding onto a new chunk.
+            m.md.ssd_rebuild = 0;
+
+            // leave dev open from here on out: the chunk holds it, also when the metadata
+            // cannot be saved (the C closes it then, the chunk still pointing at it)
+            close = false;
+
+            // Fix up chunk.
+            let volid = m.md.ssdi().ssd_volid;
+            let uuid = m.md.ssdi().ssd_uuid;
+            let vol_name = m.md.ssd_devname;
+            let Some(chunk) = m.chunks.get_mut(cid) else {
+                kpanic(format_args!(
+                    "{}: chunk {cid} past the volume's",
+                    sc.xname()
+                ));
+            };
+            chunk.duid = label.d_uid;
+            chunk.dev = dev;
+            chunk.vn = Some(&vn.bufs);
+
+            // Reconstruct metadata.
+            let meta = &mut chunk.meta;
+            {
+                let i = meta.scmi_mut();
+                i.scm_volid = volid;
+                i.scm_chunk_id = cid as u32;
+                strlcpy(&mut i.scm_devname, &devname);
+                i.scm_size = size;
+                i.scm_coerced_size = csize;
+                i.scm_uuid = uuid;
+            }
+            meta.scm_checksum = sr_checksum(meta.scmi().as_bytes());
+
+            // The I/O path's half of the chunk follows, its state then set (the C's
+            // `sv_chunks[cid]` is the chunk); the abort flag is cleared in this section
+            // (the C clears it once the metadata is saved: no rebuild runs before).
+            let kicks = {
+                let mut st = sd.state.lock();
+                let fresh = chunk.io();
+                if let Some(io) = st.io.chunks.get_mut(cid) {
+                    *io = IoChunk {
+                        status: io.status,
+                        ..fresh
+                    };
+                }
+                sd.dis.set_chunk_state(sd, &mut st, cid, BIOC_SDREBUILD);
+                st.reb_abort = false;
+                st.take_kicks()
+            };
+            sr_kick(sd, kicks);
+
+            if sr_meta_save::<G>(sd, &mut m, SR_META_DIRTY).is_err() {
+                sr_error(
+                    ss,
+                    format_args!("could not save metadata to {}", Str(&devname)),
+                );
+                break 'open Err(Errno::EINVAL);
+            }
+            drop(m);
+
+            sr_warn(
+                ss,
+                format_args!("rebuild of {} started on {}", Str(&vol_name), Str(&devname)),
+            );
+
+            thread::create_deferred(thread::Start::Shared(
+                sr_rebuild_start::<G>,
+                MArc::erase(sd.clone()),
+            ));
+            Ok(())
+        };
+        if close {
+            sr_close(vn, Some(p));
+        }
+        r
+    })
+}
+
+/// `sr_rebuild_percent`: how much of a volume of `ssd_size` blocks is rebuilt, from its
+/// last rebuilt block (`ssd_rebuild`). A volume of no blocks is at 0 (the C divides by
+/// zero).
+pub fn sr_rebuild_percent(md: &SrMetadata) -> i32 {
+    let sz = md.ssdi().ssd_size;
+    let rb = md.ssd_rebuild;
+
+    if rb > 0 && sz != 0 {
+        let gone = sz.wrapping_mul(100).wrapping_sub(rb.wrapping_mul(100)) / sz;
+        return (100 - gone - 1) as i32;
+    }
+
+    0
+}
+
+/// `sr_roam_chunks`: a chunk whose device name changed since its metadata was written
+/// (`scm_devname` against the device it was opened as) gets the new one, printed; the
+/// metadata is then saved when one did. `m` is the caller's write guard of `sd`'s metadata.
+pub fn sr_roam_chunks<G: ProcGlue>(sd: &SdRef, m: &mut SdMeta) {
+    let mut roamed = 0;
+
+    // Have any chunks roamed?
+    for chunk in &mut m.chunks {
+        let meta = chunk.meta.scmi_mut();
+        if !sr_name_eq(&meta.scm_devname, &chunk.devname, meta.scm_devname.len()) {
+            printf(format_args!(
+                "{}: roaming device {} -> {}\n",
+                sd.sc().xname(),
+                Str(&meta.scm_devname),
+                Str(&chunk.devname)
+            ));
+
+            strlcpy(&mut meta.scm_devname, &chunk.devname);
+
+            roamed += 1;
+        }
+    }
+
+    if roamed != 0 {
+        let _ = sr_meta_save::<G>(sd, m, SR_META_DIRTY);
+    }
+}
+
+/// `sr_chunks_unwind`: every chunk of `m` closed (`vn_lock`, `VOP_CLOSE`, `vput`) and
+/// dropped. A chunk whose buffers are not a vnode of `G`'s (a host test's double) is only
+/// dropped.
+pub fn sr_chunks_unwind<G: ProcGlue>(m: &mut SdMeta) {
+    for ch in m.chunks.drain(..) {
+        let Some(bufs) = ch.vn else {
+            continue;
+        };
+        let Some(vn) = bufs.owner().as_any().downcast_ref::<Vnode<G>>() else {
+            continue;
+        };
+        // XXX - explicitly lock the vnode until we can resolve the problem introduced by
+        // vnode aliasing... specfs has no locking, whereas ufs/ffs does!
+        let _ = vn_lock(vn, LK_EXCLUSIVE | LK_RETRY);
+        G::with_curproc(|p| {
+            let _ = vop_close(vn, FREAD | FWRITE, Cred::NOCRED, p);
+        });
+        vput(vn);
+    }
+}
+
+/// `sr_discipline_free`: volume `sd`'s resources and metadata freed, its target and its
+/// place in the volume list (`ss`, the caller's hold of `sc_lock`) given up, its pool taken
+/// out (which breaks the cycle with the pool's source) and its tasks taken off their queues
+/// and given their handles back. Its memory goes with its last handle, where its
+/// implementer's `Drop` is the C's `explicit_bzero`.
+///
+/// A `systq` task running meanwhile keeps its own handle (the C's would run on freed
+/// memory): `sr_hotspare_rebuild` finds the volume gone, `sr_meta_save_callback` has no
+/// chunk left to write. The C neither deletes nor waits for the tasks; a barrier is not
+/// taken here either, since `sr_hotspare_rebuild` waits for the `sc_lock` the caller holds.
+pub fn sr_discipline_free(sd: &SdRef, ss: &mut ScState) {
+    sd.dis.free_resources(sd);
+    {
+        let mut m = sd.meta.write();
+        m.chunks.clear();
+        m.opt.clear();
+    }
+    let chunks = mem::replace(&mut sd.state.lock().io.chunks, Slots::none());
+    drop(chunks);
+
+    let t = usize::from(sd.target());
+    if t != 0 {
+        let sc = sr_softc(sd.sc());
+        let old = {
+            let mut tg = sc.targets.lock();
+            let slot = at(&mut tg[..], t, "target");
+            kassert!(slot.as_ref().is_some_and(|x| MArc::ptr_eq(x, sd)));
+            slot.take()
+        };
+        drop(old);
+    }
+
+    if let Some(i) = ss.dis_list.iter().position(|x| MArc::ptr_eq(x, sd)) {
+        drop(ss.dis_list.remove(i));
+    }
+
+    drop(sd.take_iopool());
+    task_del(&SYSTQ, sd.meta_save_task());
+    sd.meta_save_task().clear();
+    task_del(&SYSTQ, sd.hotspare_rebuild_task());
+    sd.hotspare_rebuild_task().clear();
+    task_del(sd.taskq(), sd.done_task());
+    sd.done_task().clear();
+}
+
+/// `sr_discipline_shutdown(sd, meta_save, dying)` up to its `dying == -1` return, which
+/// `sr_quiesce` takes: a rebuild aborted and waited for, the metadata saved (`meta_save`),
+/// the volume no longer ready, a pending sync woken and waited for (with a flush the
+/// metadata task owes, at most 60 s). The state's guard is given back for the caller's
+/// last word in the same section (the C's `splbio`).
+pub fn sr_discipline_stop<G: ProcGlue>(sd: &SdRef, meta_save: bool) -> MutexedGuard<'_, SdState> {
+    // If rebuilding, abort rebuild and drain I/O.
+    {
+        let mut st = sd.state.lock();
+        if st.reb_active {
+            st.reb_abort = true;
+            while st.reb_active {
+                let _ = st.sleep_nsec(sd.chan(), PWAIT, "sr_shutdown", 1_000_000);
+            }
+        }
+    }
+
+    if meta_save {
+        let _ = sr_meta_save::<G>(sd, &mut sd.meta.write(), 0);
+    }
+
+    let mut st = sd.state.lock();
+    st.ready = false;
+
+    // make sure there isn't a sync pending and yield
+    wakeup(sd.chan());
+    while st.sync || st.must_flush {
+        let r = st.sleep_nsec(sd.sync_chan(), MAXPRI as i32, "sr_down", 60_000_000_000);
+        if r == Err(Errno::EWOULDBLOCK) {
+            break;
+        }
+    }
+    st
+}
+
+/// `sr_discipline_shutdown`: volume `sd` stopped ([`sr_discipline_stop`]), its sensor
+/// deleted, its SCSI target detached (forced unless `dying`), its chunks closed, its task
+/// queue destroyed and the volume freed. `ss` is the caller's hold of `sc_lock`.
+pub fn sr_discipline_shutdown<G: ProcGlue>(
+    sd: &SdRef,
+    ss: &mut ScState,
+    meta_save: bool,
+    dying: bool,
+) {
+    drop(sr_discipline_stop::<G>(sd, meta_save));
+
+    sr_sensors_delete(sd, ss);
+
+    let t = sd.target();
+    if t != 0 {
+        let sc = sr_softc(sd.sc());
+        if let Some(bus) = sc.scsibus.get() {
+            let flags = if dying { 0 } else { DETACH_FORCE };
+            let _ = scsi_detach_lun(bus, i32::from(t), 0, flags);
+        }
+    }
+
+    sr_chunks_unwind::<G>(&mut sd.meta.write());
+
+    taskq_destroy(sd.taskq().clone());
+
+    sr_discipline_free(sd, ss);
+}
+
+/// `sr_discipline_init`: the discipline of RAID level `level` (0, 1, 5, 6, `'c'` CONCAT;
+/// `'C'` CRYPTO and `0x1C` RAID 1C under `CRYPTO`), with its functions and words; `None`
+/// for a level softraid does not know. The tasks are set once the volume is shared
+/// ([`sr_discipline_tasks`]).
+///
+/// RAID 5 and 6 are part C's (N7.7f), CRYPTO and RAID 1C `bsd`'s until N8, reached through
+/// the factory part D adds; until then their levels are refused here.
+pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
+    match level {
+        0 => Some(sr_raid0_discipline_init()),
+        1 => Some(sr_raid1_discipline_init()),
+        l if l == i32::from(b'c') => Some(sr_concat_discipline_init()),
+        _ => None,
+    }
+}
+
 /// The midlayer's transfer of unit `w`; `panic(9)` for a unit without one (the C's
 /// `wu->swu_xs` of an emulated command is always set).
 fn unit_xs<'a>(sd: &Discipline, st: &'a mut SdState, w: WuId) -> &'a mut ScsiXfer {
@@ -2312,13 +3176,16 @@ pub fn sr_kick(sd: &SdRef, k: Kicks) {
     }
 }
 
-/// `task_set` of the discipline's tasks, each holding a counted handle of it: a cycle
-/// `sr_discipline_free` breaks after their barrier.
+/// `task_set` of the discipline's tasks (`sr_discipline_init`'s two and the done queue's),
+/// each holding a counted handle of it: a cycle [`sr_discipline_free`] breaks, each task
+/// taken off its queue and given its handle back.
 pub fn sr_discipline_tasks<G: ProcGlue>(sd: &SdRef) {
     sd.done_task()
         .set_shared(sr_wu_done_task, MArc::erase(sd.clone()));
     sd.meta_save_task()
         .set_shared(sr_meta_save_callback::<G>, MArc::erase(sd.clone()));
+    sd.hotspare_rebuild_task()
+        .set_shared(sr_hotspare_rebuild_callback::<G>, MArc::erase(sd.clone()));
 }
 
 /// `sr_raid_recreate_wu`: unit `w` and each collider after it rebuilt (`SR_WU_REQUEUE`:
@@ -2495,6 +3362,14 @@ pub fn sr_uuid_print(uuid: &SrUuid, cr: bool) {
     printf(format_args!("{}{}", Str(&s), if cr { "\n" } else { "" }));
 }
 
+/// `sr_already_assembled`: whether a volume of `ss`'s list has the uuid `uuid` (the C
+/// compares the new volume's, which is not in the list yet).
+pub fn sr_already_assembled(ss: &ScState, uuid: &SrUuid) -> bool {
+    ss.dis_list
+        .iter()
+        .any(|sd| sd.meta.read().md.ssdi().ssd_uuid == *uuid)
+}
+
 /// `sr_validate_stripsize`: the shift of strip size `b`, which must be a power of two
 /// multiple of `DEV_BSIZE` (`None`: the C's -1). A zero size is refused: the C's loop looks
 /// for its lowest set bit for ever.
@@ -2508,6 +3383,43 @@ pub fn sr_validate_stripsize(b: u32) -> Option<u32> {
         return None;
     }
     Some(s)
+}
+
+/// `sr_quiesce`: every volume of softraid0, the last attached first, stopped and made ready
+/// again (`sr_discipline_shutdown(sd, 1, -1)`: its rebuild aborted, its metadata saved, its
+/// syncs waited for), on the way down. The list is walked under a read hold of `sc_lock`
+/// (the C takes none).
+pub fn sr_quiesce<G: ProcGlue>() {
+    let Some(dev) = SOFTRAID0.get() else {
+        return;
+    };
+    let sc = sr_softc(dev);
+
+    // Shutdown disciplines in reverse attach order.
+    let ss = sc.lock.read();
+    for sd in ss.dis_list.iter().rev() {
+        sr_discipline_stop::<G>(sd, true).ready = true;
+    }
+}
+
+/// `sr_shutdown`: softraid0's children told the power is going down (softraid is not under
+/// mainbus), then every volume shut down, the last attached first, under `sc_lock` (the C
+/// takes none).
+pub fn sr_shutdown<G: ProcGlue>(dying: bool) {
+    let Some(dev) = SOFTRAID0.get() else {
+        return;
+    };
+    let sc = sr_softc(dev);
+
+    // Since softraid is not under mainbus, we have to explicitly notify its children that
+    // the power is going down, so they can execute their shutdown hooks.
+    let _ = config_suspend(dev, DVACT_POWERDOWN);
+
+    // Shutdown disciplines in reverse attach order.
+    let mut ss = sc.lock.write();
+    while let Some(sd) = ss.dis_list.last().cloned() {
+        sr_discipline_shutdown::<G>(&sd, &mut ss, true, dying);
+    }
 }
 
 /// `sr_validate_io`: unit `w`'s transfer checked against the volume (online, a block count,
@@ -2576,6 +3488,375 @@ pub fn sr_validate_io(
     }
 }
 
+/// `sr_rebuild_start` (`kthread_create_deferred`'s function): the rebuild thread of volume
+/// `arg`, named after softraid's node (`DEVNAME(sc)`).
+fn sr_rebuild_start<G: ProcGlue>(arg: AnyArc) {
+    let Some(sd) = arg.clone().downcast_arc::<Discipline>() else {
+        kpanic(format_args!("sr_rebuild_start: not a discipline"));
+    };
+    if thread::create(
+        SR_THREAD_NAME,
+        thread::Start::Shared(sr_rebuild_thread::<G>, arg),
+    )
+    .is_err()
+    {
+        printf(format_args!(
+            "{}: unable to start background operation\n",
+            sd.sc().xname()
+        ));
+    }
+}
+
+/// `sr_rebuild_thread`: the discipline's rebuild (`sd_rebuild`) of volume `arg`, marked
+/// active while it runs; its handle keeps the volume until the thread exits.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the thread owns its handle: dropped here, before the thread exits"
+)]
+fn sr_rebuild_thread<G: ProcGlue>(arg: AnyArc) {
+    let Some(sd) = arg.downcast_arc::<Discipline>() else {
+        kpanic(format_args!("sr_rebuild_thread: not a discipline"));
+    };
+    sd.state.lock().reb_active = true;
+    sd.dis.rebuild(&sd, sr_meta_save::<G>);
+    sd.state.lock().reb_active = false;
+}
+
+/// One of `sr_rebuild`'s transfers (`xs_r`, `xs_w`): a 16-byte `opcode` of `lbasz` sectors
+/// at `lba`, its `datalen` bytes at kernel address `data`.
+fn sr_rebuild_xfer(
+    flags: i32,
+    opcode: u8,
+    lba: u64,
+    lbasz: u32,
+    data: usize,
+    datalen: usize,
+) -> SrXfer {
+    let mut c = zeroed::<ScsiRw16>();
+    c.opcode = opcode;
+    _lto4b(lbasz, &mut c.length);
+    _lto8b(lba, &mut c.addr);
+    let mut cmd = ScsiGeneric::default();
+    let _ = pod::put(cmd.as_bytes_mut(), 0, &c);
+    SrXfer {
+        flags,
+        cmd,
+        cmdlen: size_of::<ScsiRw16>(),
+        data,
+        datalen,
+        error: XS_NOERROR,
+    }
+}
+
+/// One step of [`sr_rebuild`]: units `w_r` and `w_w` given the read `xs_r` and the write
+/// `xs_w` (`SR_WU_CONSTRUCT`, `SR_WUF_REBUILD`, the write `SR_WUF_WAKEUP`), built by the
+/// discipline without being scheduled; then, in one section, the write deferred as the read's
+/// collider (the read's completion starts it) and the read scheduled (the C's two `splbio`).
+/// When `check_abort` (every step but the first), the abort the C reads after the previous
+/// step's save is read in the section that sets the units up.
+fn sr_rebuild_io(
+    sd: &SdRef,
+    w_r: WuId,
+    w_w: WuId,
+    xs_r: SrXfer,
+    xs_w: SrXfer,
+    check_abort: bool,
+) -> Result<(), RebuildStop> {
+    {
+        let mut st = sd.state.lock();
+        if check_abort && st.reb_abort {
+            return Err(RebuildStop::Aborted);
+        }
+        for (w, xs, flags) in [
+            (w_r, xs_r, SR_WUF_REBUILD),
+            (w_w, xs_w, SR_WUF_REBUILD | SR_WUF_WAKEUP),
+        ] {
+            let u = st.unit(w);
+            u.state = SR_WU_CONSTRUCT;
+            u.flags |= flags;
+            u.xs = WuXs::Own(xs);
+        }
+    }
+    if sd.dis.scsi_rw(sd, w_r).is_err() {
+        return Err(RebuildStop::Failed("could not create read io"));
+    }
+    if sd.dis.scsi_rw(sd, w_w).is_err() {
+        return Err(RebuildStop::Failed("could not create write io"));
+    }
+
+    // collide with the read io so that we get automatically started when the read is done
+    let mut st = sd.state.lock();
+    st.unit(w_w).state = SR_WU_DEFERRED;
+    st.unit(w_r).collider = Some(w_w);
+    st.wu_enqueue(w_w, WuQueue::Def);
+    st.unit(w_r).state = SR_WU_INPROGRESS;
+    sr_schedule_wu(sd, st, w_r);
+    Ok(())
+}
+
+/// `sr_rebuild`: volume `sd` copied onto its rebuilding chunk, `SR_REBUILD_IO_SIZE` blocks
+/// at a time from where the metadata says it stopped: each step reads through the
+/// discipline and writes the same blocks back (the discipline sends the write to the
+/// rebuilding chunk), its write waited for; the metadata, saved through `save` at each new
+/// percent, records the progress. Once done the chunk is online. An abort
+/// (`sr_discipline_shutdown`) is seen after each step's save.
+///
+/// The step's buffer is a 64 KB array of `malloc(9)` (the C's `dma_alloc`, whose pools are
+/// still `bsd`'s, as `sr_block_get`'s). A volume whose sector size is under `DEV_BSIZE` is not
+/// rebuilt (the C divides by zero), and a unit the volume no longer has (its pool taken by a
+/// shutdown the C would race into freed memory) ends the rebuild as a failed step does.
+pub fn sr_rebuild(sd: &SdRef, save: SrMetaSaveFn) {
+    let sc = sd.sc();
+    let (vol_name, sec_size, size, rebuild_at, mut percent) = {
+        let m = sd.meta.read();
+        (
+            m.md.ssd_devname,
+            u64::from(m.md.ssdi().ssd_secsize),
+            m.md.ssdi().ssd_size as u64,
+            m.md.ssd_rebuild as u64,
+            sr_rebuild_percent(&m.md),
+        )
+    };
+    let io_size = SR_REBUILD_IO_SIZE as u64;
+    let whole_blk = size / io_size;
+    let partial_blk = size % io_size;
+    let per_sec = sec_size / DEV_BSIZE as u64;
+    if per_sec == 0 {
+        return;
+    }
+
+    let mut restart = rebuild_at / io_size;
+    if restart > whole_blk {
+        printf(format_args!(
+            "{}: bogus rebuild restart offset, starting from 0\n",
+            sc.xname()
+        ));
+        restart = 0;
+    }
+    if restart != 0 {
+        // XXX there is a hole here; there is a possibility that we had a restart however the
+        // chunk that was supposed to be rebuilt is no longer valid; we can reach this
+        // situation when a rebuild is in progress and the box crashes and on reboot the
+        // rebuild chunk is different (like zero'd or replaced). We need to check the uuid of
+        // the chunk that is being rebuilt to assert this.
+        printf(format_args!(
+            "{}: resuming rebuild on {} at {}%\n",
+            sc.xname(),
+            Str(&vol_name),
+            percent
+        ));
+    }
+
+    // currently this is 64k
+    let len = (SR_REBUILD_IO_SIZE as usize) << DEV_BSHIFT;
+    let Some(buf) = MArray::new(M_DEVBUF, M_WAITOK, len, |_| 0u8) else {
+        return;
+    };
+    let addr = buf.as_ptr().addr();
+    let mut old_percent = -1;
+    let mut stop = None;
+    let mut stepped = false;
+    for blk in restart..=whole_blk {
+        let mut sz = io_size;
+        if blk == whole_blk {
+            if partial_blk == 0 {
+                break;
+            }
+            sz = partial_blk;
+        }
+        let lba = (blk * io_size) / per_sec;
+        let lbasz = ((sz << DEV_BSHIFT) / sec_size) as u32;
+        let datalen = (sz << DEV_BSHIFT) as usize;
+
+        // get some wu
+        let w_r = sr_scsi_wu_get(sd, 0);
+        let w_w = sr_scsi_wu_get(sd, 0);
+        let (Some(w_r), Some(w_w)) = (w_r, w_w) else {
+            for w in [w_r, w_w].into_iter().flatten() {
+                sr_scsi_wu_put(sd, w);
+            }
+            stop = Some(RebuildStop::Failed(""));
+            break;
+        };
+
+        // setup read io, then write io
+        let xs_r = sr_rebuild_xfer(SCSI_DATA_IN, READ_16, lba, lbasz, addr, datalen);
+        let xs_w = sr_rebuild_xfer(SCSI_DATA_OUT, WRITE_16, lba, lbasz, addr, datalen);
+        if let Err(why) = sr_rebuild_io(sd, w_r, w_w, xs_r, xs_w, stepped) {
+            if let RebuildStop::Failed(what) = why {
+                printf(format_args!("{}: {what}\n", sc.xname()));
+            }
+            sr_scsi_wu_put(sd, w_r);
+            sr_scsi_wu_put(sd, w_w);
+            stop = Some(why);
+            break;
+        }
+        stepped = true;
+
+        // wait for write completion
+        let mut slept = false;
+        {
+            let mut st = sd.state.lock();
+            while st.unit(w_w).flags & SR_WUF_REBUILDIOCOMP == 0 {
+                let chan = sr_wu_chan(&mut st, w_w);
+                let _ = st.sleep_nsec(chan, PRIBIO, "sr_rebuild", INFSLP);
+                slept = true;
+            }
+        }
+        // yield if we didn't sleep
+        if !slept {
+            let _ = tsleep_nsec(ptr::from_ref::<Device>(sc), PWAIT, "sr_yield", 1_000_000);
+        }
+
+        sr_scsi_wu_put(sd, w_r);
+        sr_scsi_wu_put(sd, w_w);
+
+        let mut m = sd.meta.write();
+        m.md.ssd_rebuild = (lba * per_sec) as i64;
+
+        // XXX - this should be based on size, not percentage.
+        // save metadata every percent
+        percent = sr_rebuild_percent(&m.md);
+        if percent != old_percent && blk != whole_blk {
+            if save(sd, &mut m, SR_META_DIRTY).is_err() {
+                printf(format_args!(
+                    "{}: could not save metadata to {}\n",
+                    sc.xname(),
+                    Str(&vol_name)
+                ));
+            }
+            old_percent = percent;
+        }
+        // The abort is read with the next step's units, or below.
+    }
+
+    if stop.is_none() {
+        // The last step's abort, then all done: the rebuilt chunk online.
+        let kicks = {
+            let mut st = sd.state.lock();
+            if stepped && st.reb_abort {
+                stop = Some(RebuildStop::Aborted);
+            } else {
+                let n = st.io.chunk_no as usize;
+                if let Some(c) = (0..n).find(|&c| st.io.status(c) == BIOC_SDREBUILD) {
+                    sd.dis.set_chunk_state(sd, &mut st, c, BIOC_SDONLINE);
+                }
+            }
+            st.take_kicks()
+        };
+        sr_kick(sd, kicks);
+    }
+
+    if matches!(stop, None | Some(RebuildStop::Aborted)) {
+        let mut m = sd.meta.write();
+        if stop.is_none() {
+            m.md.ssd_rebuild = 0;
+        }
+        // abort:
+        if save(sd, &mut m, SR_META_DIRTY).is_err() {
+            printf(format_args!(
+                "{}: could not save metadata to {}\n",
+                sc.xname(),
+                Str(&vol_name)
+            ));
+        }
+    }
+    drop(buf);
+}
+
+/// `sr_find_discipline`: the volume of `ss`'s list named `devname` (`ssd_devname`).
+pub fn sr_find_discipline(ss: &ScState, devname: &[u8]) -> Option<SdRef> {
+    ss.dis_list
+        .iter()
+        .find(|sd| sr_name_eq(&sd.meta.read().md.ssd_devname, devname, 32))
+        .cloned()
+}
+
+/// `sr_sensors_create`: volume `sd`'s drive sensor, described by its name `devname`,
+/// attached to softraid's sensor device, and the refresh task registered with the first
+/// sensor (every 10 s). `ss` is the caller's hold of `sc_lock`.
+///
+/// # Errors
+///
+/// `EIO` when the refresh task cannot be had (the C's 1); the sensor stays attached.
+pub fn sr_sensors_create(sd: &SdRef, ss: &mut ScState, devname: &[u8]) -> Result<(), Errno> {
+    let sc = sr_softc(sd.sc());
+
+    sd.sensor.r#type.set(SENSOR_DRIVE);
+    sd.sensor.status.set(SENSOR_S_UNKNOWN);
+    let mut desc = [0u8; 32];
+    strlcpy(&mut desc, devname);
+    sd.sensor.desc.set(desc);
+
+    sensor_attach_pin(&sc.sensordev, project(sd.as_pin(), |d| &d.sensor));
+
+    if ss.sensor_task.is_none() {
+        ss.sensor_task =
+            sensor_task_register_shared(sd.sc().softc().clone(), sr_sensors_refresh, 10);
+        if ss.sensor_task.is_none() {
+            return Err(Errno::EIO);
+        }
+    }
+    Ok(())
+}
+
+/// `sr_sensors_delete`: volume `sd`'s sensor detached, and the refresh task unregistered
+/// when no volume of `ss`'s list has one attached any more.
+pub fn sr_sensors_delete(sd: &Discipline, ss: &mut ScState) {
+    if sd.sensor.is_attached() {
+        let sc = sr_softc(sd.sc());
+        sensor_detach(&sc.sensordev, &sd.sensor);
+    }
+
+    // Unregister the refresh task if we detached our last sensor.
+    if ss.dis_list.iter().any(|x| x.sensor.is_attached()) {
+        return;
+    }
+    if let Some(t) = ss.sensor_task.take() {
+        sensor_task_unregister(&t);
+    }
+}
+
+/// The drive sensor's value and status of a volume in state `vol_status` (`BIOC_SV*`).
+pub fn sr_sensor_state(vol_status: i32) -> (i64, SensorStatus) {
+    match vol_status {
+        BIOC_SVOFFLINE => (SENSOR_DRIVE_FAIL, SENSOR_S_CRIT),
+        BIOC_SVDEGRADED => (SENSOR_DRIVE_PFAIL, SENSOR_S_WARN),
+        BIOC_SVREBUILD => (SENSOR_DRIVE_REBUILD, SENSOR_S_WARN),
+        BIOC_SVSCRUB | BIOC_SVONLINE => (SENSOR_DRIVE_ONLINE, SENSOR_S_OK),
+        // unknown
+        _ => (0, SENSOR_S_UNKNOWN),
+    }
+}
+
+/// `sr_sensors_refresh` (the sensor task's, every 10 s): each volume's sensor set from its
+/// state. The volumes are walked through the target table, not `sc_dis_list`: the task runs
+/// inside its own lock, which `sr_sensors_delete` takes to unregister it under `sc_lock`,
+/// so the refresh cannot wait for `sc_lock`. The volumes with a sensor are exactly the
+/// system disks, which have a target.
+fn sr_sensors_refresh(owner: &AnyArc) {
+    let Some(sc) = owner.clone().downcast_arc::<SrSoftc>() else {
+        kpanic(format_args!("sr_sensors_refresh: not softraid's softc"));
+    };
+    let mut t = 1;
+    while let Some((at_, sd)) = sr_next_target(&sc, t) {
+        let vol_status = sd.state.lock().vol_status;
+        let (value, status) = sr_sensor_state(vol_status);
+        sd.sensor.value.set(value);
+        sd.sensor.status.set(status);
+        t = at_ + 1;
+    }
+}
+
+/// The first volume of `sc`'s target table at or after target `from`, and its target.
+fn sr_next_target(sc: &SrSoftc, from: usize) -> Option<(usize, SdRef)> {
+    let tg = sc.targets.lock();
+    tg.iter()
+        .enumerate()
+        .skip(from)
+        .find_map(|(t, sd)| sd.as_ref().map(|sd| (t, sd.clone())))
+}
+
 /// What the disciplines' host tests share with the core's: softraid's node and its `srdis`
 /// queue, volumes of a discipline over a chunk double, the softc's status and the property
 /// tests' generator.
@@ -2588,7 +3869,6 @@ pub(crate) mod testsr {
 
     use hal::cpu::intr::IPL_BIO;
     use hal::mem::malloc::{M_WAITOK, MArc, MArray};
-    use hal::user::zeroed;
     use sysdefs::base::errno::Errno;
     use sysdefs::base::types::{Daddr, Dev};
     use sysdefs::dev::biovar::{BIOC_SDONLINE, BIOC_SVONLINE};
@@ -2596,14 +3876,14 @@ pub(crate) mod testsr {
     use super::{M_DEVBUF, sr_ccb_alloc, sr_wu_alloc, sr_wu_get};
     use crate::base::prf::Str;
     use crate::base::task::{TaskqRef, taskq_create};
-    use crate::dev::device::{ConfigRow, DriverOps};
+    use crate::dev::device::{ConfigRow, DV_DULL, DevRef, Device, DriverOps, Ident};
     use crate::dev::pv::virtio::test_node;
     use crate::dev::scsi::scsi_all::ScsiGeneric;
     use crate::dev::scsi::scsi_disk::{READ_10, WRITE_10};
     use crate::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
     use crate::dev::softraidvar::{
         CcbBuf, CcbId, Chunk, Discipline, DisciplineKind, IoChunk, SR_CAP_REDUNDANT, SR_MD_RAID1,
-        SR_WU_INPROGRESS, ScState, SdRef, Slots, SrDiscipline, SrXfer, WuId, WuXs,
+        SR_WU_INPROGRESS, ScState, SdRef, Slots, SrDiscipline, SrSoftc, SrXfer, WuId, WuXs,
     };
     use crate::fs::bio::{BufVnode, NODEV, VnodeBufs};
     use crate::fs::buf::{B_READ, BUFPL, BufRef};
@@ -2656,8 +3936,6 @@ pub(crate) mod testsr {
         per_wu: u32,
         chunks: usize,
     ) -> SdRef {
-        let tq = taskq();
-        let sc = test_node(&ROW, "softraid0");
         let kind = DisciplineKind {
             dis,
             name: "RAID 1",
@@ -2665,6 +3943,36 @@ pub(crate) mod testsr {
             capabilities: SR_CAP_REDUNDANT,
             max_wu,
         };
+        let tq = taskq();
+        volume_on(test_node(&ROW, "softraid0"), tq, kind, per_wu, chunks)
+    }
+
+    /// A `softraid0` node whose softc is softraid's own, as `sr_attach` makes it.
+    pub(crate) fn sr_node() -> DevRef {
+        // The doubles first.
+        let _ = taskq();
+        let mut xname = [0u8; 16];
+        xname[..9].copy_from_slice(b"softraid0");
+        let id = Ident {
+            class: DV_DULL,
+            unit: 0,
+            xname: &xname,
+            row: &ROW,
+            parent: None,
+        };
+        let sc = MArc::new(M_DEVBUF, M_WAITOK, SrSoftc::new()).expect("memory");
+        Device::new(&id, 0, MArc::erase(sc))
+    }
+
+    /// [`volume_of`] of discipline `kind` on node `sc` and queue `tq`, its `kind.max_wu`
+    /// units of `per_wu` ccbs.
+    pub(crate) fn volume_on(
+        sc: DevRef,
+        tq: TaskqRef,
+        kind: DisciplineKind,
+        per_wu: u32,
+        chunks: usize,
+    ) -> SdRef {
         let sd = MArc::new(M_DEVBUF, M_WAITOK, Discipline::new(sc, tq, kind)).expect("memory");
         sd.set_max_ccb_per_wu(per_wu);
         sr_wu_alloc(&sd).expect("units");
@@ -2896,10 +4204,7 @@ pub(crate) mod testsr {
 
     /// An empty softc status.
     pub(crate) fn status() -> ScState {
-        ScState {
-            status: zeroed(),
-            dis_list: Vec::new(),
-        }
+        ScState::new()
     }
 
     /// The status's last message.
@@ -2942,7 +4247,7 @@ mod tests {
 
     use hal::cpu::intr::IPL_BIO;
 
-    use super::testsr::{ROW, Rng, last_msg, status, volume_of};
+    use super::testsr::{ROW, Rng, last_msg, sr_node, status, taskq, volume_of, volume_on};
     use super::*;
     use crate::dev::pv::virtio::test_node;
     use crate::dev::softraidvar::{SR_WUF_FAKE, SrDiscipline, SrXfer};
@@ -4260,6 +5565,560 @@ mod tests {
         assert_eq!(MArc::count(&sd), 1, "the cycle is gone");
         assert!(sd.set_iopool(scsi_iopool_init(None, M_WAITOK).expect("a pool")));
         assert!(!sd.set_iopool(scsi_iopool_init(None, M_WAITOK).expect("a pool")));
+    }
+
+    // Volume life, hot spares, rebuild and sensors (B4a).
+
+    /// A discipline whose chunk states go anywhere without a save, for the rebuild.
+    struct FreeDis;
+
+    impl SrDiscipline for FreeDis {
+        fn scsi_rw(&self, _sd: &SdRef, _wu: WuId) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn set_chunk_state(&self, _sd: &Discipline, st: &mut SdState, c: usize, new_state: i32) {
+            st.io.set_status(c, new_state);
+        }
+    }
+
+    /// A discipline of [`TestDis`] with capabilities `caps`, named `RAID 1`.
+    fn kind(caps: u32) -> DisciplineKind {
+        DisciplineKind {
+            dis: Box::new(TestDis),
+            name: "RAID 1",
+            r#type: crate::dev::softraidvar::SR_MD_RAID1,
+            capabilities: caps,
+            max_wu: 2,
+        }
+    }
+
+    std::thread_local! {
+        /// The saves `sr_rebuild` asked for, each with the block the rebuild had reached.
+        static SAVES: core::cell::RefCell<std::vec::Vec<i64>> =
+            const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    }
+
+    /// The rebuild's save, recorded.
+    #[allow(clippy::unnecessary_wraps, reason = "an SrMetaSaveFn")]
+    fn count_save(_sd: &SdRef, m: &mut SdMeta, flags: u32) -> Result<(), Errno> {
+        assert_eq!(flags, SR_META_DIRTY);
+        SAVES.with(|s| s.borrow_mut().push(m.md.ssd_rebuild));
+        Ok(())
+    }
+
+    /// The saves recorded since the last call.
+    fn saves() -> std::vec::Vec<i64> {
+        SAVES.with(|s| core::mem::take(&mut *s.borrow_mut()))
+    }
+
+    /// A volume of [`FreeDis`] whose second chunk is rebuilding: `size` blocks of `secsize`
+    /// bytes, its rebuild at block `at`.
+    fn rebuilding(size: i64, secsize: u32, at: i64) -> SdRef {
+        let sd = volume_of(Box::new(FreeDis), 2, 1, 2);
+        sd.state.lock().io.chunks[1].status = BIOC_SDREBUILD;
+        let mut m = sd.meta.write();
+        m.md.ssdi_mut().ssd_size = size;
+        m.md.ssdi_mut().ssd_secsize = secsize;
+        m.md.ssd_rebuild = at;
+        drop(m);
+        sd
+    }
+
+    #[test]
+    fn the_disciplines_softraid_knows_here() {
+        for (level, name) in [(0, "RAID 0"), (1, "RAID 1"), (i32::from(b'c'), "CONCAT")] {
+            let kind = sr_discipline_init(level).expect("a discipline");
+            assert_eq!(kind.name, name, "level {level}");
+        }
+        // RAID 5 and 6 come with part C, CRYPTO and RAID 1C with the factory of part D.
+        for level in [5, 6, i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
+            assert!(sr_discipline_init(level).is_none(), "level {level}");
+        }
+    }
+
+    #[test]
+    fn names_compare_as_strncmp() {
+        assert!(sr_name_eq(b"sd0a\0xx", b"sd0a\0yy", 7));
+        assert!(sr_name_eq(b"sd0a", b"sd0a\0\0\0", 32));
+        assert!(!sr_name_eq(b"sd0a", b"sd0b", 4));
+        assert!(sr_name_eq(b"sd0a", b"sd0b", 3));
+        assert!(!sr_name_eq(b"sd0", b"sd0a", 32));
+        assert!(sr_name_eq(b"abc", b"xyz", 0));
+    }
+
+    #[test]
+    fn a_chunk_in_use_is_found_in_a_volume_then_among_the_hot_spares() {
+        let sd = volume(1, 1, 3);
+        {
+            let mut st = sd.state.lock();
+            st.io.chunks[1].status = BIOC_SDOFFLINE;
+            // The third is past the volume's chunks.
+            st.io.chunk_no = 2;
+        }
+        let mut ss = status();
+        ss.dis_list.push(sd.clone());
+        let mut spare = Chunk::new(7);
+        spare.meta.scm_status = BIOC_SDHOTSPARE as u32;
+        let hs = HsState {
+            list: std::vec![spare],
+            no: 1,
+        };
+        assert_eq!(sr_chunk_in_use(&ss, &hs, NODEV), BIOC_SDINVALID);
+        assert_eq!(sr_chunk_in_use(&ss, &hs, 0), BIOC_SDONLINE);
+        assert_eq!(sr_chunk_in_use(&ss, &hs, 1), BIOC_SDOFFLINE);
+        assert_eq!(sr_chunk_in_use(&ss, &hs, 2), BIOC_SDINVALID);
+        assert_eq!(sr_chunk_in_use(&ss, &hs, 7), BIOC_SDHOTSPARE);
+        assert_eq!(sr_chunk_in_use(&ss, &hs, 9), BIOC_SDINVALID);
+    }
+
+    #[test]
+    fn a_device_in_use_is_no_hot_spare() {
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let sd = volume_on(node.clone(), taskq(), kind(SR_CAP_REDUNDANT), 1, 2);
+        let mut ss = status();
+        ss.dis_list.push(sd);
+        assert_eq!(
+            sr_hotspare::<TestGlue>(&node, &sc, &mut ss, 0),
+            Err(Errno::EINVAL)
+        );
+        assert!(last_msg(&ss).ends_with(" is already in use"));
+        let mut spare = Chunk::new(7);
+        spare.meta.scm_status = BIOC_SDHOTSPARE as u32;
+        sc.hs_lock.write().list.push(spare);
+        assert_eq!(
+            sr_hotspare::<TestGlue>(&node, &sc, &mut ss, 7),
+            Err(Errno::EINVAL)
+        );
+        assert!(last_msg(&ss).ends_with(" is already a hotspare"));
+        assert_eq!(sc.hs_lock.read().list.len(), 1);
+    }
+
+    #[test]
+    fn the_rebuild_percent_is_the_c_s() {
+        let pct = |size: i64, rb: i64| {
+            let mut m = SdMeta::new();
+            m.md.ssdi_mut().ssd_size = size;
+            m.md.ssd_rebuild = rb;
+            sr_rebuild_percent(&m.md)
+        };
+        assert_eq!(pct(100, 0), 0);
+        assert_eq!(pct(100, 50), 49);
+        assert_eq!(pct(100, 100), 99);
+        assert_eq!(pct(1000, 1), 0);
+        assert_eq!(pct(3, 1), 33);
+        assert_eq!(pct(100, -1), 0);
+        assert_eq!(pct(0, 5), 0, "the C divides by zero");
+    }
+
+    #[test]
+    fn a_rebuild_is_refused_before_any_device_is_opened() {
+        use crate::fs::testfs::TestGlue;
+        let hs = HsState {
+            list: std::vec::Vec::new(),
+            no: 0,
+        };
+        let mut ss = status();
+        let tq = taskq();
+        let node = test_node(&ROW, "softraid0");
+        let sd = volume_on(node.clone(), tq, kind(SR_CAP_REDUNDANT), 1, 2);
+        assert_eq!(
+            sr_rebuild_init::<TestGlue>(&sd, &mut ss, &hs, 5, false),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(last_msg(&ss), "discipline does not support rebuild");
+
+        let sd = volume_on(node, taskq(), kind(SR_CAP_REBUILD), 1, 2);
+        for (vol, chunks, msg) in [
+            (
+                BIOC_SVREBUILD,
+                [BIOC_SDONLINE, BIOC_SDREBUILD],
+                "rebuild already in progress",
+            ),
+            (
+                BIOC_SVONLINE,
+                [BIOC_SDONLINE, BIOC_SDONLINE],
+                "volume not degraded",
+            ),
+            (
+                BIOC_SVDEGRADED,
+                [BIOC_SDONLINE, BIOC_SDONLINE],
+                "no offline chunks available to rebuild",
+            ),
+            (
+                BIOC_SVDEGRADED,
+                [BIOC_SDOFFLINE, BIOC_SDOFFLINE],
+                "no online chunks available for rebuild",
+            ),
+        ] {
+            {
+                let mut st = sd.state.lock();
+                st.vol_status = vol;
+                for (c, s) in chunks.into_iter().enumerate() {
+                    st.io.chunks[c].status = s;
+                }
+            }
+            assert_eq!(
+                sr_rebuild_init::<TestGlue>(&sd, &mut ss, &hs, 5, false),
+                Err(Errno::EINVAL),
+                "{msg}"
+            );
+            assert_eq!(last_msg(&ss), msg);
+        }
+    }
+
+    #[test]
+    fn a_hot_spare_rebuild_takes_a_fitting_spare_of_a_listed_volume_only() {
+        use crate::fs::testfs::TestGlue;
+        use crate::testutil::printf_count;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let sd = volume_on(node, taskq(), kind(SR_CAP_REBUILD), 1, 2);
+        {
+            let mut m = sd.meta.write();
+            m.md.ssd_devname[..6].copy_from_slice(b"sdhsr0");
+            for dev in 0..2 {
+                let mut c = Chunk::new(dev);
+                c.size = 1000;
+                m.chunks.push(c);
+            }
+        }
+        sd.state.lock().io.chunks[1].status = BIOC_SDOFFLINE;
+        let spare = |dev, size, secsize| {
+            let mut c = Chunk::new(dev);
+            c.size = size;
+            c.secsize = secsize;
+            c
+        };
+        {
+            let mut hs = sc.hs_lock.write();
+            // Too small, then sectors too large.
+            hs.list.push(spare(7, 999, 512));
+            hs.list.push(spare(8, 1000, 4096));
+            hs.no = 2;
+        }
+        let line = "sdhsr0 volume degraded, will attempt to rebuild on hotspare";
+        sr_hotspare_rebuild::<TestGlue>(&sd);
+        assert_eq!(printf_count(line), 0, "no spare fits");
+
+        // One fits, but the volume is no longer listed: announced, then left alone.
+        {
+            let mut hs = sc.hs_lock.write();
+            hs.list.push(spare(9, 1200, 512));
+            hs.no = 3;
+        }
+        sr_hotspare_rebuild::<TestGlue>(&sd);
+        assert_eq!(printf_count(line), 1);
+        {
+            let hs = sc.hs_lock.read();
+            assert_eq!((hs.no, hs.list.len()), (3, 3), "no spare taken");
+        }
+
+        // No offline chunk.
+        sd.state.lock().io.chunks[1].status = BIOC_SDONLINE;
+        sr_hotspare_rebuild::<TestGlue>(&sd);
+        assert_eq!(printf_count("no offline chunk found on sdhsr0!"), 1);
+        assert_eq!(printf_count(line), 1);
+    }
+
+    #[test]
+    fn a_rebuild_transfer_is_a_sixteen_byte_cdb() {
+        let xs = sr_rebuild_xfer(
+            SCSI_DATA_IN,
+            READ_16,
+            0x0102_0304_0506_0708,
+            0x80,
+            0x9000,
+            0x1_0000,
+        );
+        assert_eq!(
+            (xs.flags, xs.cmdlen, xs.data, xs.datalen, xs.error),
+            (SCSI_DATA_IN, 16, 0x9000, 0x1_0000, XS_NOERROR)
+        );
+        assert_eq!(xs.cmd.opcode, READ_16);
+        assert_eq!(
+            xs.cmd.bytes[..15],
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0x80, 0, 0]
+        );
+        let xs = sr_rebuild_xfer(SCSI_DATA_OUT, WRITE_16, 5, 1, 0, 512);
+        assert_eq!((xs.flags, xs.cmd.opcode), (SCSI_DATA_OUT, WRITE_16));
+        assert_eq!(
+            xs.cmd.bytes[..15],
+            [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0]
+        );
+    }
+
+    #[test]
+    fn a_rebuild_step_defers_its_write_behind_its_read() {
+        use std::vec::Vec;
+
+        use hal::user::zeroed;
+
+        use super::testsr::{Started, disc, park, ready};
+        use crate::dev::softraid_raid1::sr_raid1_discipline_init;
+
+        let (sd, dbl) = disc(
+            sr_raid1_discipline_init(),
+            &[(BIOC_SDONLINE, 1000), (BIOC_SDREBUILD, 1000)],
+        );
+        let mut ss = status();
+        sd.dis
+            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .expect("created");
+        ready(&sd);
+        assert_eq!(sd.state.lock().vol_status, BIOC_SVREBUILD);
+        let step = |lba| {
+            (
+                sr_wu_get(&sd).expect("a unit"),
+                sr_wu_get(&sd).expect("a unit"),
+                sr_rebuild_xfer(SCSI_DATA_IN, READ_16, lba, 2, 0x8000, 1024),
+                sr_rebuild_xfer(SCSI_DATA_OUT, WRITE_16, lba, 2, 0x8000, 1024),
+            )
+        };
+
+        let (w_r, w_w, xs_r, xs_w) = step(40);
+        assert!(sr_rebuild_io(&sd, w_r, w_w, xs_r, xs_w, false).is_ok());
+        let started = dbl.take();
+        let words: Vec<_> = started.iter().map(Started::words).collect();
+        assert_eq!(
+            words,
+            [(0, 56, 1024, 0x8000, true)],
+            "the read alone, from the online chunk"
+        );
+        {
+            let mut st = sd.state.lock();
+            assert_eq!(st.unit(w_r).collider, Some(w_w));
+            assert_eq!(st.unit(w_r).flags & SR_WUF_REBUILD, SR_WUF_REBUILD);
+            assert_eq!(st.unit(w_w).state, SR_WU_DEFERRED);
+            assert_eq!(
+                st.unit(w_w).flags & (SR_WUF_REBUILD | SR_WUF_WAKEUP),
+                SR_WUF_REBUILD | SR_WUF_WAKEUP
+            );
+            let s = &*st;
+            assert!(s.wu_defq.iter(&s.wu).any(|w| w == w_w.0));
+            // The write goes to every working chunk, the rebuilding one with them.
+            let targets: Vec<_> = s.wu[w_w.0]
+                .ccbs
+                .iter(&s.ccb)
+                .map(|c| s.ccb[c].target)
+                .collect();
+            assert_eq!(targets, [0, 1]);
+            // Both chunks have I/O pending; a third would not.
+            assert!(sr_hotspare_busy(s, 0));
+            assert!(sr_hotspare_busy(s, 1));
+            assert!(!sr_hotspare_busy(s, 2));
+        }
+        park(&sd, w_r, started);
+
+        // An abort is seen as the next step's units are set up: nothing starts.
+        let (w_r, w_w, xs_r, xs_w) = step(42);
+        sd.state.lock().reb_abort = true;
+        assert!(matches!(
+            sr_rebuild_io(&sd, w_r, w_w, xs_r, xs_w, true),
+            Err(RebuildStop::Aborted)
+        ));
+        assert!(dbl.take().is_empty());
+        let mut st = sd.state.lock();
+        assert!(st.unit(w_r).collider.is_none());
+        assert_ne!(st.unit(w_w).state, SR_WU_DEFERRED);
+    }
+
+    #[test]
+    fn a_rebuild_with_nothing_left_to_copy_brings_its_chunk_online() {
+        use crate::testutil::printf_count;
+        let _ = saves();
+        let sd = rebuilding(0, 512, 0);
+        sr_rebuild(&sd, count_save);
+        assert_eq!(sd.state.lock().io.status(1), BIOC_SDONLINE);
+        assert_eq!(saves(), [0], "saved once, at the end");
+
+        // A restart past the volume's end starts from 0.
+        let line = "bogus rebuild restart offset, starting from 0";
+        let before = printf_count(line);
+        let sd = rebuilding(0, 512, 5 * SR_REBUILD_IO_SIZE);
+        sr_rebuild(&sd, count_save);
+        assert!(printf_count(line) > before);
+        assert_eq!(sd.state.lock().io.status(1), BIOC_SDONLINE);
+        assert_eq!(saves(), [0]);
+
+        // An abort before any step is not seen (the C reads it after a step's save).
+        let sd = rebuilding(0, 512, 0);
+        sd.state.lock().reb_abort = true;
+        sr_rebuild(&sd, count_save);
+        assert_eq!(sd.state.lock().io.status(1), BIOC_SDONLINE);
+        assert_eq!(saves(), [0]);
+
+        // Sectors under DEV_BSIZE: no rebuild (the C divides by zero).
+        let sd = rebuilding(0, 256, 0);
+        sr_rebuild(&sd, count_save);
+        assert_eq!(sd.state.lock().io.status(1), BIOC_SDREBUILD);
+        assert_eq!(saves(), [] as [i64; 0]);
+    }
+
+    #[test]
+    fn volumes_are_found_by_uuid_and_by_name() {
+        let a = volume(1, 1, 1);
+        let b = volume(1, 1, 1);
+        let uuid = |n| SrUuid { sui_id: [n; 16] };
+        for (sd, n, name) in [(&a, 1, b"sd3"), (&b, 2, b"sd4")] {
+            let mut m = sd.meta.write();
+            m.md.ssdi_mut().ssd_uuid = uuid(n);
+            m.md.ssd_devname[..3].copy_from_slice(name);
+        }
+        let mut ss = status();
+        ss.dis_list.push(a);
+        ss.dis_list.push(b.clone());
+        assert!(sr_already_assembled(&ss, &uuid(2)));
+        assert!(!sr_already_assembled(&ss, &uuid(3)));
+        assert!(sr_find_discipline(&ss, b"sd4").is_some_and(|sd| MArc::ptr_eq(&sd, &b)));
+        assert!(sr_find_discipline(&ss, b"sd4\0xx").is_some_and(|sd| MArc::ptr_eq(&sd, &b)));
+        assert!(sr_find_discipline(&ss, b"sd5").is_none());
+        assert!(sr_find_discipline(&ss, b"sd").is_none());
+    }
+
+    #[test]
+    fn unwinding_drops_every_chunk_and_closes_no_double() {
+        use crate::dev::softraid_raid1::sr_raid1_discipline_init;
+        use crate::fs::testfs::TestGlue;
+        let (sd, _dbl) = super::testsr::disc(sr_raid1_discipline_init(), &[(BIOC_SDONLINE, 10); 2]);
+        sr_chunks_unwind::<TestGlue>(&mut sd.meta.write());
+        assert!(sd.meta.read().chunks.is_empty());
+    }
+
+    #[test]
+    fn a_freed_volume_gives_up_its_target_its_place_and_its_handles() {
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let sd = volume_on(node, taskq(), kind(SR_CAP_REDUNDANT), 1, 2);
+        sd.meta.write().chunks.push(Chunk::new(0));
+        sr_discipline_tasks::<TestGlue>(&sd);
+        sr_iopool_init(&sd);
+        sc.targets.lock()[2] = Some(sd.clone());
+        sd.set_target(2);
+        let mut ss = sc.lock.write();
+        ss.dis_list.push(sd.clone());
+        assert_eq!(
+            MArc::count(&sd),
+            7,
+            "the list, the target, three tasks, the pool"
+        );
+
+        sr_discipline_free(&sd, &mut ss);
+        assert!(ss.dis_list.is_empty());
+        drop(ss);
+        assert!(sc.target(2).is_none());
+        assert!(sd.meta.read().chunks.is_empty());
+        assert_eq!(sd.state.lock().io.chunks.len(), 0);
+        assert!(sd.iopool().is_none());
+        assert!(sd.meta_save_task().work().is_none());
+        assert!(sd.hotspare_rebuild_task().work().is_none());
+        assert!(sd.done_task().work().is_none());
+        assert_eq!(MArc::count(&sd), 1, "the test's handle alone");
+    }
+
+    #[test]
+    fn a_shut_down_volume_is_stopped_unlinked_and_freed() {
+        use crate::base::task::taskq_create;
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let tq = taskq_create(b"srdis", 1, IPL_BIO, 0).expect("a queue");
+        let sd = volume_on(node, tq, kind(SR_CAP_REDUNDANT), 1, 1);
+        sr_discipline_tasks::<TestGlue>(&sd);
+        sd.state.lock().ready = true;
+        let mut ss = sc.lock.write();
+        ss.dis_list.push(sd.clone());
+        sr_discipline_shutdown::<TestGlue>(&sd, &mut ss, false, false);
+        assert!(ss.dis_list.is_empty());
+        assert!(ss.sensor_task.is_none());
+        drop(ss);
+        assert!(!sd.state.lock().ready);
+        assert_eq!(MArc::count(&sd), 1);
+
+        // A stop alone (the quiesce's) leaves the volume ready again.
+        let sd = volume_of(Box::new(TestDis), 1, 1, 1);
+        sr_discipline_stop::<TestGlue>(&sd, false).ready = true;
+        assert!(sd.state.lock().ready);
+    }
+
+    #[test]
+    fn the_sensor_follows_the_volume_state() {
+        for (vol, value, status) in [
+            (BIOC_SVOFFLINE, SENSOR_DRIVE_FAIL, SENSOR_S_CRIT),
+            (BIOC_SVDEGRADED, SENSOR_DRIVE_PFAIL, SENSOR_S_WARN),
+            (BIOC_SVREBUILD, SENSOR_DRIVE_REBUILD, SENSOR_S_WARN),
+            (BIOC_SVSCRUB, SENSOR_DRIVE_ONLINE, SENSOR_S_OK),
+            (BIOC_SVONLINE, SENSOR_DRIVE_ONLINE, SENSOR_S_OK),
+            (sysdefs::dev::biovar::BIOC_SVBUILDING, 0, SENSOR_S_UNKNOWN),
+            (sysdefs::dev::biovar::BIOC_SVINVALID, 0, SENSOR_S_UNKNOWN),
+        ] {
+            assert_eq!(sr_sensor_state(vol), (value, status), "volume state {vol}");
+        }
+    }
+
+    #[test]
+    fn the_refresh_reads_each_target_s_volume_state() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let vol = |state| {
+            let sd = volume_on(node.clone(), taskq(), kind(SR_CAP_REDUNDANT), 1, 1);
+            sd.state.lock().vol_status = state;
+            sd
+        };
+        let a = vol(BIOC_SVDEGRADED);
+        let b = vol(BIOC_SVOFFLINE);
+        let c = vol(BIOC_SVONLINE);
+        sc.targets.lock()[1] = Some(a.clone());
+        sc.targets.lock()[3] = Some(b.clone());
+        assert!(sr_next_target(&sc, 1).is_some_and(|(t, sd)| t == 1 && MArc::ptr_eq(&sd, &a)));
+        assert!(sr_next_target(&sc, 2).is_some_and(|(t, sd)| t == 3 && MArc::ptr_eq(&sd, &b)));
+        assert!(sr_next_target(&sc, 4).is_none());
+
+        sr_sensors_refresh(node.softc());
+        assert_eq!(
+            (a.sensor.value.get(), a.sensor.status.get()),
+            (SENSOR_DRIVE_PFAIL, SENSOR_S_WARN)
+        );
+        assert_eq!(
+            (b.sensor.value.get(), b.sensor.status.get()),
+            (SENSOR_DRIVE_FAIL, SENSOR_S_CRIT)
+        );
+        assert_eq!(c.sensor.value.get(), 0, "no target: not refreshed");
+    }
+
+    #[test]
+    fn the_sensor_task_comes_with_the_first_sensor_and_goes_with_the_last() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let a = volume_on(node.clone(), taskq(), kind(SR_CAP_REDUNDANT), 1, 1);
+        let b = volume_on(node, taskq(), kind(SR_CAP_REDUNDANT), 1, 1);
+        let mut ss = sc.lock.write();
+        ss.dis_list.push(a.clone());
+        ss.dis_list.push(b.clone());
+        assert_eq!(sr_sensors_create(&a, &mut ss, b"sd7"), Ok(()));
+        let task = ss.sensor_task.clone().expect("registered");
+        assert_eq!(sr_sensors_create(&b, &mut ss, b"sd8"), Ok(()));
+        assert!(
+            MArc::ptr_eq(ss.sensor_task.as_ref().expect("kept"), &task),
+            "registered once"
+        );
+        assert!(a.sensor.is_attached() && b.sensor.is_attached());
+        assert_eq!(a.sensor.desc.get()[..4], *b"sd7\0");
+        assert_eq!(a.sensor.r#type.get(), SENSOR_DRIVE);
+        assert_eq!(a.sensor.status.get(), SENSOR_S_UNKNOWN);
+
+        sr_sensors_delete(&a, &mut ss);
+        assert!(!a.sensor.is_attached());
+        assert!(ss.sensor_task.is_some(), "b's sensor is still attached");
+        sr_sensors_delete(&b, &mut ss);
+        assert!(!b.sensor.is_attached());
+        assert!(
+            ss.sensor_task.is_none(),
+            "the last sensor took the task with it"
+        );
     }
 }
 /* </TESTS> */

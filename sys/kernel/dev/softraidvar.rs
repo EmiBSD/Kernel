@@ -1433,8 +1433,9 @@ pub struct DisciplineKind {
 /// `struct sr_discipline`: one volume. Shared as a counted handle ([`SdRef`]) by the softc's
 /// target table and list, the I/O in flight and the tasks; its state is split by who reads
 /// it (U205): [`SdState`] under a mutex at `IPL_BIO` for the I/O path, [`SdMeta`] under an
-/// rwlock for thread context. Lock order: the softc's `hs_lock`, its `lock`, `meta`,
-/// `state`.
+/// rwlock for thread context. Lock order: the softc's `lock`, its `hs_lock`, `meta`,
+/// `state` (the C takes `sc_hs_lock` before `sc_lock` in `sr_hotspare_rebuild` and after it
+/// in `sr_hotspare`; here always after, `docs/OPENBSD_BUGS.md`).
 pub struct Discipline {
     /// `sd_sc`: softraid's node.
     sc: DevRef,
@@ -1632,17 +1633,38 @@ impl Drop for Discipline {
 /// A discipline as the softc, the I/O and the tasks hold it.
 pub type SdRef = MArc<Discipline>;
 
-/// `sc_lock`'s data: the messages of the running ioctl and the volumes.
+/// `sc_lock`'s data: the messages of the running ioctl, the volumes and the sensors'
+/// refresh task.
 pub struct ScState {
     /// `sc_status`.
     pub status: BioStatus,
     /// `sc_dis_list`, in creation order.
     pub dis_list: Vec<SdRef>,
+    /// `sc_sensor_task`: registered with the first volume's sensor, unregistered with the
+    /// last one's.
+    pub sensor_task: Option<SensorTaskRef>,
+}
+
+impl ScState {
+    /// No volume, no message.
+    pub fn new() -> Self {
+        Self {
+            status: zeroed(),
+            dis_list: Vec::new(),
+            sensor_task: None,
+        }
+    }
+}
+
+impl Default for ScState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// `sc_hs_lock`'s data: the hot spares.
 pub struct HsState {
-    /// `sc_hotspare_list`, in the C's order (insertion at the head).
+    /// `sc_hotspare_list`, in the C's order (each new hot spare at the tail).
     pub list: Vec<Chunk>,
     /// `sc_hotspare_no`.
     pub no: i32,
@@ -1659,8 +1681,6 @@ pub struct SrSoftc {
     pub targets: Mutexed<[Option<SdRef>; SR_MAX_LD]>,
     /// `sc_sensordev`.
     pub sensordev: Ksensordev,
-    /// `sc_sensor_task`.
-    pub sensor_task: OnceStatic<SensorTaskRef>,
     /// `sc_scsibus`: the bus the volumes attach to.
     pub scsibus: OnceStatic<DevRef>,
 }
@@ -1669,13 +1689,7 @@ impl SrSoftc {
     /// A zeroed softc.
     pub fn new() -> Self {
         Self {
-            lock: Rwlocked::new(
-                "sr_lock",
-                ScState {
-                    status: zeroed(),
-                    dis_list: Vec::new(),
-                },
-            ),
+            lock: Rwlocked::new("sr_lock", ScState::new()),
             hs_lock: Rwlocked::new(
                 "sr_hs_lock",
                 HsState {
@@ -1685,7 +1699,6 @@ impl SrSoftc {
             ),
             targets: Mutexed::new(IPL_BIO, [const { None }; SR_MAX_LD]),
             sensordev: Ksensordev::new(),
-            sensor_task: OnceStatic::new(),
             scsibus: OnceStatic::new(),
         }
     }
@@ -1704,6 +1717,11 @@ impl Default for SrSoftc {
 
 /// `sd_scsi_done`'s function (crypto's `sr_crypto_done`).
 pub type ScsiDoneFn = fn(&SdRef, WuId);
+
+/// `sr_meta_save` as a discipline's rebuild calls it (`sr_meta_save::<G>`, which the
+/// discipline cannot name without the glue): the volume's metadata, the caller's write guard
+/// of it, and the flags.
+pub type SrMetaSaveFn = fn(&SdRef, &mut SdMeta, u32) -> Result<(), Errno>;
 
 /// A discipline's functions (U203): the `sd_*` pointers `sr_discipline_init` sets, each
 /// method's default the function the C sets there or what a `NULL` pointer gives; an
@@ -1771,6 +1789,12 @@ pub trait SrDiscipline: Send + Sync {
             sd.sc().xname(),
             sd.name()
         ))
+    }
+
+    /// `sd_rebuild`: `sr_rebuild`, in the rebuild thread; `save` writes the metadata
+    /// (`sr_meta_save`).
+    fn rebuild(&self, sd: &SdRef, save: SrMetaSaveFn) {
+        softraid::sr_rebuild(sd, save);
     }
 
     /// `sd_set_chunk_state`: `sr_set_chunk_state`, under the state's lock.

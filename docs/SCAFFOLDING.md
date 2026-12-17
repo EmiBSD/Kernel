@@ -466,6 +466,12 @@ Locations are on `main` at the commit that last edited this file.
 | The legacy registration: `bio_register(&'static Device, BioIoctl)`, `bio_unregister(&Device)` and `bio_status_init(&mut BioStatus, &Device)` over the kernel's, a `LEGACY` table of the controllers' functions by node and the trampoline `legacy_bioctl` the kernel's registry calls (one leaf mutex more per legacy controller's ioctl, on bioctl(8)'s path), and LZ's `bio_info`/`bio_warn`/`bio_error`/`bio_status` path re-exported | `sys/bsd/dev/bio.rs:79`, `:106`, `:128`, `:165`, `:177` | mpi(4), nvme(4) and softraid(4) are `bsd`'s and register a legacy header with a `fn(&Device, ..)` | N7.7a (mpi), N7.7c (nvme), N7.7f part D (softraid) |
 | `sys/bsd/dev/biovar.rs` half a re-export: the constants and the pointer-free structures (`BioMsg`, `BioStatus`, `BiocDiskPatrol`) are `sysdefs::dev::biovar`'s, the twelve structures with a user pointer still LZ's `*mut c_void` ones | `sys/bsd/dev/biovar.rs:74` | softraid's crypto discipline (`softraid_crypto.rs`, N8's) tests and casts those pointers, and part A touches it at no line | N7.7f part D, then the file at N9 |
 
+## softraid's scaffolding (N7.7f part B)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `SrMetaSaveFn`, the metadata's save passed to the discipline's `rebuild(sd, save)` as `sr_meta_save::<G>`, and the `G: ProcGlue` parameter of softraid's functions that open, close or read a chunk's vnode (`sr_hotspare`, `sr_rebuild_init`, `sr_hotspare_rebuild`, `sr_discipline_shutdown`, `sr_chunks_unwind`, `sr_quiesce`, `sr_shutdown`, the tasks' callbacks, `sr_rebuild_thread`) | `sys/kernel/dev/softraidvar.rs:1724`, `sys/kernel/dev/softraid.rs` | The vnode is a `Vnode<G>` (the `G` row above), and a method of the trait object `dyn SrDiscipline` cannot be generic: the save that names `G` comes in as a plain `fn` from the rebuild thread, which is generic | N9, with `G` |
+
 ## Arriving
 
 Nothing announced.
