@@ -304,7 +304,7 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `Cells::get`, `set` (a rasops screen's character cells, N7.9ac2) | O(1): one relaxed load or store; an index past the array answers `None` or `false`, nothing written |
 | `Cells::fill`, `copy_within`, `copy_from` | O(n): one relaxed store a cell (`fill`); one relaxed load and one relaxed store a cell (the copies, ascending or descending by overlap, as `memmove`); the C's `memmove` on arm64 is libkern's byte loop, 16 accesses a cell against 2 here |
 
-## `alloc` in the `kernel` crate (seven sites, test code apart)
+## `alloc` in the `kernel` crate (eight sites, test code apart)
 
 | Site | Type | Methods | Order |
 |---|---|---|---|
@@ -315,6 +315,7 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `acct.rs` | `Box<dyn AcctSink>` | `acct_open` (an `AcctVnode`, N5.3), `close` | O(1) |
 | `sched.rs` | `Box::leak` of a `SchedCpu` | | O(1), once per CPU at boot |
 | `dev/usb/uaudio.rs` (N7.10d) | the parsed configuration's arenas and lists, `Vec<UaudioUnit>`, `Vec<UaudioName>`, `Vec<UaudioAlt>`, `Vec<UaudioParams>`, `Vec<UaudioMixent>`, `Vec<UaudioRangesEl>`; `Vec<u8>` for a name template, a ranges request and the attach's copy of the configuration descriptor | `push`, `insert` (the C's sorted insertions), indexing, `iter` | `push` O(1) amortized, `insert` O(n) as the C's walk to the insertion point, indexing O(1), a walk O(1) a step; at attach and in the mixer calls only, never on the streaming path |
+| `dev/pci/azalia.rs` (N7.12c) | the codecs and each codec's widgets, mixer items, formats and pins, `Vec<Codec>`, `Vec<Widget>`, `Vec<MixerItem>`, `Vec<AudioFormat>`, `Vec<IoPin>`; a widget's `Vec<NidT>` connection list and the DAC search's converters | `try_reserve_exact` once with the count the C `malloc`s (`M_NOWAIT`: a refusal is the C's `ENOMEM`), then `push` into the reservation; `insert` for the pins sorted by association and sequence; indexing, `iter` | the reservation O(n) once, `push` O(1) with no reallocation, `insert` O(n) as the C's insertion; sized once at the codec's initialization (and the formats at a format change), never on the streaming path or the interrupt |
 
 ## `bsd` (legacy, `sys/bsd/sys/queue.rs` and `sys/bsd/sys/tree.rs`)
 
