@@ -106,18 +106,17 @@
 //!   a `start_*` of the call-back stored a new one). `halt_*` empties the slot, so no
 //!   call-back runs after it returns.
 //! - `MixerCtrl` and `MixerDevinfo` cross between the kernel's (`sysdefs`) and `bsd`'s
-//!   layouts (byte-identical, `<sys/audioio.h>`) by their bytes.
+//!   layouts (byte-identical, `<sys/audioio.h>`) in place: the kernel's value seen as
+//!   `bsd`'s (`cross`, one `unsafe`), never copied to the stack.
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
-use core::mem::size_of;
+use core::mem::{align_of, size_of};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
-use hal::mem::pod::{at, put};
 use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::Guarded;
 use kernel::dev::audio::AUDIO_LOCK;
@@ -138,7 +137,6 @@ use crate::machine::copy::AbiPod;
 use crate::sys::audioio::{MixerCtrl, MixerDevinfo};
 use crate::sys::device::Device;
 use crate::sys::errno::Errno;
-use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::malloc::{M_DEVBUF, M_WAITOK};
 
 /// `void (*intr)(void *)`: the block call-back audio(4) hands to `start_output`,
@@ -343,13 +341,34 @@ macro_rules! legacy {
     ($hw:expr, $f:expr $(, $a:expr)* $(,)?) => {
         // SAFETY: `$f` is a member of `$hw.ops`, the table the driver handed to
         // `audio_attach_mi` together with the handle `$hw.hdl()`, and `LegacyHw::new` is
-        // only reached through that offer (`legacy_hw`), so the pair is the driver's own.
-        // The table's contract (`AudioHwIf`) is that its functions are called with that
-        // handle: it names the driver's softc, which outlives its audio(4) child, since the
-        // parent detaches its children before it frees the softc. The pointer arguments
-        // some members take are the edge's ring (`LegacyRing`, alive while the kernel's
-        // softc holds it, which is past every halt) and the slot of `legacy_intr`, inside
-        // `$hw` itself.
+        // only reached through that offer (`legacy_hw`), so the pair is the driver's own,
+        // and the table's contract (`AudioHwIf`) is that its functions take that handle.
+        // The handle names the parent driver's softc, which `bsd`'s autoconf frees once the
+        // parent's detach (and so its audio(4) child's) has returned. This `LegacyHw` does
+        // NOT die with it: the kernel's softc owns it, and that softc outlives the detach
+        // through the counted handles its knotes and its `BlockIntr`s hold. What keeps a
+        // call from reaching a freed handle is who calls, and when: (a) audio(4)'s device
+        // switch entries are not MPSAFE, so they run under the kernel lock, which
+        // `config_detach` also holds: the parent cannot detach while such an entry runs
+        // without sleeping. A new entry finds the unit gone from the device lookup
+        // (`ENXIO`); one that slept on the ring (`read`, `write`, `audio_drain`, the mixer's
+        // read) or in `uiomove` tests `DVF_ACTIVE` (cleared by `config_deactivate`
+        // before the detach) or `dying` (set first by `audio_detach`) under the lock before
+        // its next table call. (b) `audio_detach` itself runs before its parent's softc is
+        // freed. (c) The block call-backs run from the driver's own interrupt, which its
+        // halt stops. (d) The volume keys' task is cancelled and waited for by
+        // `audio_detach` (`taskq_del_barrier`). The window left is the C's own and stays
+        // open, as there: when a table function itself sleeps, or an entry sleeps while
+        // quiesced, the kernel lock is given up, and the next table call of the same entry
+        // (`audio_start_do`'s record start after its play start, `audio_stop_do`'s second
+        // halt, `audio_close` after `audio_drain`, `audio_mixer_set`'s `commit_settings`,
+        // an ioctl after the quiesce sleep) is made with no new test. Such a call is sound
+        // only while the parent does not free the handle under a thread inside one of
+        // those entries, which neither the C nor `bsd`'s autoconf enforces (a hot unplug of
+        // uaudio(4) during a sleeping table call; latent on arm64's QEMU machines, where
+        // nothing detaches). The pointer arguments some members take are the edge's ring
+        // (`LegacyRing`, alive while the kernel's softc holds it, which is past every halt)
+        // and the slot of `legacy_intr`, inside `$hw` itself.
         unsafe { ($f)($hw.hdl() $(, $a)*) }
     };
 }
@@ -781,19 +800,26 @@ impl AudioHw for LegacyHw {
     }
 }
 
-/// `k` crossed into `bsd`'s layout `B` of the same structure (`<sys/audioio.h>`, byte for
-/// byte), handed to `f`, and crossed back: the mixer's structures between the kernel's
-/// `sysdefs` and the drivers' `sys::audioio`.
+/// `k` seen in place as `bsd`'s layout `B` of the same structure (`<sys/audioio.h>`, byte
+/// for byte) and handed to `f`: the mixer's structures between the kernel's `sysdefs` and
+/// the drivers' `sys::audioio`, with no copy of either on the stack (`MixerDevinfo` is 812
+/// bytes, and amd64's kernel stacks are tight).
 fn cross<K: sysdefs::base::pod::AbiPod, B: AbiPod, R>(k: &mut K, f: impl FnOnce(&mut B) -> R) -> R {
-    let mut buf: Vec<u8> = vec![0; size_of::<K>()];
-    put(&mut buf, 0, k);
-    let mut b: B = ioctl_arg(&buf);
-    let r = f(&mut b);
-    ioctl_ret(&mut buf, &b);
-    if let Some(v) = at::<K>(&buf, 0) {
-        *k = v;
+    const {
+        assert!(size_of::<K>() == size_of::<B>());
+        assert!(align_of::<K>() >= align_of::<B>());
     }
-    r
+    // SAFETY: the invariant is that a `B` may live where `k` lives. `k` is a valid, aligned,
+    // exclusive reference to `size_of::<K>()` bytes, all initialised (`sysdefs`'s `AbiPod`:
+    // no padding); the `const` block above proves at compile time that a `B` has exactly
+    // that size and needs no stricter alignment, and `B: AbiPod` (`bsd`'s contract,
+    // `machine::copy`) makes every byte pattern a valid `B`, so the bytes are a valid `B`;
+    // and whatever `f` writes through it is a valid `K` again, every pattern being valid for
+    // `K` too. The new reference borrows `k` exclusively for `f`'s call alone (it is moved
+    // into `f` and `k` is not touched until `f` returns), so no alias of either type exists
+    // meanwhile.
+    let b = unsafe { &mut *ptr::from_mut(k).cast::<B>() };
+    f(b)
 }
 
 /// [`AudioIntr`] of the edge: the kernel's call-back in the slot `arg` (a [`LegacyHw`]'s),
@@ -889,7 +915,7 @@ mod tests {
     use core::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
     use std::vec::Vec;
-    use std::{assert, assert_eq};
+    use std::{assert, assert_eq, vec};
 
     use hal::mem::malloc::MArc;
     use sysdefs::dev::audioio::{AUMODE_RECORD, MixerLevel as KMixerLevel};

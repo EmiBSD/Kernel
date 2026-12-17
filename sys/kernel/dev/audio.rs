@@ -98,7 +98,8 @@
 //!   `pause`, `quiesce`, the mixer's events and saved state, the volume keys' pending words)
 //!   are one `State` inside a `Guarded` keyed to [`AUDIO_LOCK`]: a borrow is one scoped
 //!   `get_mut` and ends before a driver call, a `knote_locked`, a `wakeup` or a sleep. The
-//!   quiesce flag the C reads unlocked is read and set under the lock (`lk.sleep`, same
+//!   quiesce flag the C reads unlocked is set under the lock with an atomic mirror the
+//!   system calls test first, unlocked as the C, and slept on under the lock (`lk.sleep`, same
 //!   channel, message and priority).
 //! - The ring is a [`RingMem`] (the driver's `allocm`, or audio(4)'s own [`OwnRing`]) inside
 //!   `State`, never lent: user data crosses a bounce chunk of [`AUDIO_CHUNK`] bytes, copied
@@ -121,6 +122,15 @@
 //!   cookie and softc), not `device_lookup`: wskbd(4) calls them from the keyboard's
 //!   interrupt, where the device tree's lock (`IPL_NONE`) may not be taken. The task holds
 //!   the softc's handle (the C's `device_ref`/`device_unref` pair) until detach.
+//! - Lock holds against the C's: `read(2)` and `write(2)` take one hold and one pair per
+//!   chunk, `AUDIO_GETPOS` one, a mixer ioctl the C's (none, or `audio_event`'s), as the C.
+//!   Above it: the bounce chunk's allocation, one pair once per direction while the device
+//!   is open; one more pair per chunk when the driver has `copy_output` (uaudio's: the
+//!   ring is written under the lock, `copy_output` called without it), and the paths once per
+//!   stream (`open`, `close`, `audio_start`, `audio_stop`, `AUDIO_SETPAR`), whose words the
+//!   C reads under the kernel lock and these under [`AUDIO_LOCK`]. The per-chunk pair and the
+//!   bounce are the N12 row of docs/ROADMAP.md (a ring lent under a hal window would remove
+//!   both; a hal piece, the user's).
 //! - `kern.audio` is [`AudioNode`], a node of `kern`'s table, over the two atomics
 //!   [`AUDIO_RECORD_ENABLE`] and [`AUDIO_KBDCONTROL_ENABLE`].
 
@@ -132,7 +142,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use hal::cpu::intr::IPL_AUDIO;
 use hal::mem::malloc::{M_WAITOK, MArray, MBox};
-use hal::mem::pod::{at, put, view_mut};
+use hal::mem::pod::view_mut;
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::{Mutexed, SharedMutex};
 use hal::sync::once::OnceStatic;
@@ -561,6 +571,9 @@ pub struct AudioSoftc<G: ProcGlue> {
     wr_ready: AtomicBool,
     /// `filt_audioctlread`'s.
     mix_ready: AtomicBool,
+    /// `State::quiesce`'s mirror, stored under the lock beside it: the system calls' first
+    /// test, unlocked as the C's, so that a device not quiesced costs them no lock hold.
+    quiescing: AtomicBool,
     /// The sleep channels ([`CH_PLAY`], ...): stable addresses.
     chan: [u8; 4],
     /// `wskbd_task`, boxed so it stays where the queue links it; made at attach.
@@ -580,6 +593,7 @@ impl<G: ProcGlue> AudioSoftc<G> {
             rd_ready: AtomicBool::new(false),
             wr_ready: AtomicBool::new(false),
             mix_ready: AtomicBool::new(false),
+            quiescing: AtomicBool::new(false),
             chan: [0; 4],
             wskbd_task: OnceStatic::new(),
         }
@@ -638,9 +652,15 @@ impl<G: ProcGlue> AudioSoftc<G> {
         self.mix_klist.knote_locked(&*lk, 0);
     }
 
-    /// `while (sc->quiesce) tsleep_nsec(&sc->quiesce, 0, wmesg, INFSLP)`, the flag read
-    /// under the lock it is set under.
+    /// `while (sc->quiesce) tsleep_nsec(&sc->quiesce, 0, wmesg, INFSLP)`: the mirror read
+    /// first, unlocked as the C reads the flag (a caller that reads it a moment stale is one
+    /// that passed the test just before the quiesce, as in the C); while it says quiesced,
+    /// the flag itself is read and slept on under the lock it is set under, so no wakeup is
+    /// lost.
     fn quiesce_wait(&self, wmesg: &'static str) {
+        if !self.quiescing.load(Ordering::Relaxed) {
+            return;
+        }
         let mut lk = AUDIO_LOCK.lock();
         while self.st.get(&lk).quiesce {
             let _ = lk.sleep(self.chan(CH_QUIESCE), 0, wmesg);
@@ -1699,12 +1719,15 @@ impl<'a, G: ProcGlue> Au<'a, G> {
         // block if quiesced
         self.sc.quiesce_wait("au_qrd");
 
-        // start automatically if audio_ioc_start() was never called
-        if audio_canstart(self.sc.st.get(&AUDIO_LOCK.lock())) {
-            self.start()?;
-        }
-
+        // start automatically if audio_ioc_start() was never called; the test is made in
+        // the hold the transfer goes on in (the C reads under the kernel lock), so a stream
+        // already started costs one hold, as the C's
         let mut lk = AUDIO_LOCK.lock();
+        if audio_canstart(self.sc.st.get(&lk)) {
+            drop(lk);
+            self.start()?;
+            lk = AUDIO_LOCK.lock();
+        }
 
         // if there is no data then sleep
         while self.sc.st.get(&lk).rec.used == 0 {
@@ -1885,17 +1908,20 @@ fn audio_canstart(st: &State) -> bool {
     true
 }
 
-/// The ioctl argument `data` as a `T`: in place when it is aligned, otherwise a copy on the
-/// heap written back after `f`; `EINVAL` when `data` is shorter than a `T`.
+/// The ioctl argument `data` as a `T`: in place when it is aligned, otherwise viewed in a
+/// copy of its bytes on the heap written back after `f` (malloc's blocks are aligned to
+/// [`MALLOC_ALIGN`](hal::mem::malloc::MALLOC_ALIGN), more than any argument asks), so that
+/// no `T` (`MixerDevinfo`'s 812 bytes) sits on the stack; `EINVAL` when `data` is shorter
+/// than a `T`.
 fn with_arg<T: AbiPod, R>(data: &mut [u8], f: impl FnOnce(&mut T) -> R) -> Result<R, Errno> {
     if let Some(v) = view_mut::<T>(data, 0) {
         return Ok(f(v));
     }
-    let mut v = Box::new(at::<T>(data, 0).ok_or(Errno::EINVAL)?);
-    let r = f(&mut v);
-    if !put(data, 0, &*v) {
-        return Err(Errno::EINVAL);
-    }
+    let n = size_of::<T>();
+    let src = data.get(..n).ok_or(Errno::EINVAL)?;
+    let mut copy = MArray::new(M_DEVBUF, M_WAITOK, n, |i| src[i]).ok_or(Errno::ENOMEM)?;
+    let r = f(view_mut::<T>(&mut copy, 0).ok_or(Errno::EINVAL)?);
+    data[..n].copy_from_slice(&copy);
     Ok(r)
 }
 
@@ -2607,7 +2633,10 @@ fn volume_key<G: ProcGlue>(
             .and_then(Option::as_ref)
             .map(|(_, a)| a.clone())
     };
-    // The table keeps a handle under this lock: this one is never the last.
+    // The C's `device_lookup` reference (`device_ref`, an atomic increment, as this clone):
+    // a borrow of the table's handle cannot outlive the guard's shared use while `st` is
+    // borrowed mutably under the same guard. The table keeps a handle under this lock:
+    // this one is never the last.
     let arc = arc.ok_or(Errno::ENODEV)?;
     let sc = arc.downcast_ref::<AudioSoftc<G>>().ok_or(Errno::ENODEV)?;
     {
@@ -2867,6 +2896,7 @@ fn audio_activate<G: ProcGlue>(dev: &DevRef, sc: &AudioSoftc<G>, act: i32) {
                 let mut lk = AUDIO_LOCK.lock();
                 let st = sc.st.get_mut(&mut lk);
                 st.quiesce = true;
+                sc.quiescing.store(true, Ordering::Relaxed);
                 (st.mode, st.active)
             };
 
@@ -2889,6 +2919,7 @@ fn audio_activate<G: ProcGlue>(dev: &DevRef, sc: &AudioSoftc<G>, act: i32) {
                 let mut lk = AUDIO_LOCK.lock();
                 let st = sc.st.get_mut(&mut lk);
                 st.quiesce = false;
+                sc.quiescing.store(false, Ordering::Relaxed);
                 (st.mode, st.active)
             };
             wakeup(sc.chan(CH_QUIESCE));
@@ -3028,10 +3059,13 @@ pub fn audioprint(aux: &Aux<'_>, pnp: Option<&[u8]>) -> i32 {
     UNCONF
 }
 
-/// Test hook: forgets the volume keys' table (its handles are an earlier test's softcs,
-/// never dropped).
-#[cfg(test)]
-pub(crate) fn audio_test_reset() {
+/// Host tests: forgets the volume keys' table, whose handles are an earlier test's softcs
+/// (its memory, when a test of `bsd`'s gives each test fresh kernel memory, its
+/// `setup_real_memory`): never dropped, as their tasks would be queued from it. Called by
+/// audio(4)'s tests, by wskbd(4)'s tests that press a volume key and by `bsd`'s
+/// `setup_real_memory`.
+#[cfg(any(test, feature = "doubles"))]
+pub fn audio_test_reset() {
     let mut lk = AUDIO_LOCK.lock();
     if let Some(t) = AUDIO_KEYS.get_mut(&mut lk).take() {
         core::mem::forget(t);
@@ -3045,8 +3079,9 @@ mod tests {
     // Host tests of audio(4) over a fake hardware driver: the ring's arithmetic and the
     // parameters' negotiation against the C's numbers, then units attached through
     // autoconfiguration (its tests' machine) and driven through the switch entries: the
-    // automatic start, the block call-backs, the bounce chunks, the C's bugs fixed (B1, B2,
-    // B4, B6, B7, B11, B12), the mixer with its own `record` class, the three knote filters,
+    // automatic start, the block call-backs, the bounce chunks, the C's bugs fixed or closed
+    // by the shape (B1 to B4 and B6 to B12, each by a test that fails in the C's order), the
+    // mixer with its own `record` class, the three knote filters,
     // quiesce and wakeup, detach, the volume keys and `kern.audio`.
 
     use std::cell::Cell;
@@ -3061,6 +3096,7 @@ mod tests {
     use crate::dev::pv::virtio::test_node;
     use crate::file::event::tests::{Kg, T, new_kqueue, setup, thread_of};
     use crate::file::event::{test_knote, test_knote_drop};
+    use hal::mem::pod::{at, put};
     use sysdefs::base::types::makedev;
     use sysdefs::dev::audioio::MixerCtrlUn;
 
@@ -3089,6 +3125,8 @@ mod tests {
         level: Mutex<[u8; 2]>,
         /// `outputs.mute`.
         mute: AtomicI32,
+        /// `outputs.master`'s channel count (its levels past the second read as 0).
+        nch: i32,
     }
 
     impl FakeState {
@@ -3107,6 +3145,7 @@ mod tests {
                 ulaw: false,
                 level: Mutex::new([100, 100]),
                 mute: AtomicI32::new(0),
+                nch: 2,
             };
             f(&mut s);
             Box::leak(Box::new(s))
@@ -3233,7 +3272,7 @@ mod tests {
                     let mut level = [0; 8];
                     level[..2].copy_from_slice(&*self.0.level.lock().unwrap());
                     c.un.set_value(&MixerLevel {
-                        num_channels: 2,
+                        num_channels: self.0.nch,
                         level,
                     });
                 }
@@ -3253,7 +3292,7 @@ mod tests {
             d.prev = -1;
             if type_ == AUDIO_MIXER_VALUE {
                 let mut v = d.un.v();
-                v.num_channels = 2;
+                v.num_channels = self.0.nch;
                 v.delta = 4;
                 d.un.set_v(&v);
             }
@@ -3271,6 +3310,10 @@ mod tests {
         }
         fn copy_output(&self, todo: usize) {
             self.0.log("copy_output", todo);
+        }
+        fn commit_settings(&self) -> Result<(), Errno> {
+            self.0.log("commit_settings", 0);
+            Ok(())
         }
         fn underrun(&self, _lk: &mut AudioGuard<'_>) {
             self.0.log("underrun", 0);
@@ -3299,6 +3342,11 @@ mod tests {
         fn st<R>(&self, f: impl FnOnce(&State) -> R) -> R {
             let lk = AUDIO_LOCK.lock();
             f(self.sc().st.get(&lk))
+        }
+        /// Its state changed by `f`, as the hardware or another thread would.
+        fn st_mut<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+            let mut lk = AUDIO_LOCK.lock();
+            f(self.sc().st.get_mut(&mut lk))
         }
         /// The device number of its minor `kind` (0 or [`CTL`]).
         fn dev_t(&self, kind: u32) -> Dev {
@@ -3394,6 +3442,41 @@ mod tests {
         }
         fn set_resid(&mut self, resid: usize) {
             self.pos = self.data.len().saturating_sub(resid);
+        }
+    }
+
+    /// A user buffer whose first `uiomove` runs `f` first, with audio(4)'s lock dropped: the
+    /// thread that runs while this one copies (another reader or writer, a detach).
+    struct Hook<F: FnOnce()> {
+        buf: Buf,
+        f: Option<F>,
+    }
+
+    impl<F: FnOnce()> Hook<F> {
+        fn new(buf: Buf, f: F) -> Self {
+            Self { buf, f: Some(f) }
+        }
+    }
+
+    impl<F: FnOnce()> UioMove for Hook<F> {
+        fn resid(&self) -> usize {
+            self.buf.resid()
+        }
+        fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
+            assert!(!AUDIO_LOCK.owned(), "uiomove under audio_lock");
+            if let Some(f) = self.f.take() {
+                f();
+            }
+            self.buf.uiomove(buf)
+        }
+        fn nonblock(&self) -> bool {
+            self.buf.nonblock()
+        }
+        fn is_write(&self) -> bool {
+            self.buf.is_write()
+        }
+        fn set_resid(&mut self, resid: usize) {
+            self.buf.set_resid(resid);
         }
     }
 
@@ -4190,6 +4273,338 @@ mod tests {
         assert_eq!(audioprint(&Aux::Typed(&args), None), UNCONF);
         assert_eq!(audioprint(&Aux::Typed(&args), Some(b"azalia0")), UNCONF);
         assert!(crate::testutil::printf_count("audio at azalia0") >= 1);
+    }
+
+    #[test]
+    fn b2_a_committed_mixer_write_queues_its_event() {
+        let _m = machine();
+        let fake = FakeState::new(caps() | HwCaps::COMMIT_SETTINGS);
+        let u = attach(0, fake, 1);
+        audioopen::<Kg>(u.dev_t(CTL), FREAD, 0, thread_of_root()).unwrap();
+        let mut un = MixerCtrlUn::zeroed();
+        un.set_ord(1);
+        let mut c = MixerCtrl {
+            dev: 2,
+            type_: AUDIO_MIXER_ENUM,
+            un,
+        };
+        ioctl(&u, CTL, AUDIO_MIXER_WRITE, c, &mut c).unwrap();
+        assert_eq!(fake.count("commit_settings"), 1);
+        // the C returned commit_settings's result before audio_event: no event
+        assert_eq!(u.st(|st| st.mix_pending), Some(2));
+        assert!(u.sc().mix_ready.load(Ordering::Relaxed));
+        config_detach(u.dev, 0).unwrap();
+    }
+
+    #[test]
+    fn b3_a_faulting_read_leaves_the_mu_law_ring_unconverted() {
+        let _m = machine();
+        let fake = FakeState::make(caps(), |f| f.ulaw = true);
+        let u = attach(0, fake, 1);
+        audioopen::<Kg>(u.dev_t(0), FREAD, 0, thread_of_root()).unwrap();
+        u.st_mut(|st| st.record_enable = MIXER_RECORD_ENABLE_ON);
+        // the reader starts the recording; the hardware writes mu-law bytes and a block ends
+        assert_eq!(
+            audioread::<Kg>(u.dev_t(0), &mut Buf::dst(4), IO_NDELAY),
+            Err(Errno::EWOULDBLOCK)
+        );
+        let orig = [0x00u8, 0x7f, 0x80, 0xff, 0x10, 0x90, 0x55, 0xd5];
+        u.st_mut(|st| st.rec.mem.as_deref_mut().unwrap().copy_in(0, &orig));
+        u.rintr();
+        let used = u.st(|st| st.rec.used);
+        assert!(used >= orig.len());
+
+        let mut r = Buf::dst(4);
+        r.fault_at = 0;
+        assert_eq!(
+            audioread::<Kg>(u.dev_t(0), &mut r, IO_NDELAY),
+            Err(Errno::EFAULT)
+        );
+        // the C decoded the ring in place before its uiomove: these bytes would be linear now
+        let mut ring = [0u8; 8];
+        u.st(|st| st.rec.mem.as_deref().unwrap().copy_out(0, &mut ring));
+        assert_eq!(ring, orig);
+        assert_eq!(u.st(|st| st.rec.used), used, "nothing discarded");
+        // read again: decoded once
+        let mut r = Buf::dst(8);
+        audioread::<Kg>(u.dev_t(0), &mut r, IO_NDELAY).unwrap();
+        let mut want = orig;
+        mulaw_to_slinear8(&mut want);
+        assert_eq!(r.data, want);
+
+        stop(&u);
+        audioclose::<Kg>(u.dev_t(0), FREAD, 0, None).unwrap();
+        config_detach(u.dev, 0).unwrap();
+    }
+
+    #[test]
+    fn b6_a_master_of_ten_channels_steps_the_eight_levels_a_control_holds() {
+        let _m = machine();
+        let fake = FakeState::make(caps(), |f| f.nch = 10);
+        let u = attach(0, fake, 10);
+        assert_eq!(u.st(|st| st.spkr.nch), 10);
+        wskbd_set_mixervolume_dev::<Kg>(10, 1, 1).unwrap();
+        crate::base::task::taskq_barrier(&SYSTQ);
+        // the C's loop indexed level[8] and level[9]: past `struct mixer_ctrl`
+        wskbd_mixer_cb::<Kg>(u.dev.softc());
+        assert_eq!(*fake.level.lock().unwrap(), [108, 108]);
+        assert_eq!(fake.args("set_port"), [1]);
+        config_detach(u.dev, 0).unwrap();
+    }
+
+    /// A device switch with audio(4)'s character major `audio` (`u32::MAX`: no audio row).
+    struct Sw {
+        audio: core::sync::atomic::AtomicU32,
+        asked: Mutex<Vec<&'static [u8]>>,
+    }
+
+    impl crate::fs::spec::Devsw<Kg> for Sw {
+        fn nchrdev(&self) -> u32 {
+            100
+        }
+        fn nblkdev(&self) -> u32 {
+            0
+        }
+        fn cdev_type(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn cdev_flags(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn bdev_type(&self, _maj: u32) -> u32 {
+            0
+        }
+        fn cdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
+            Ok(())
+        }
+        fn cdev_read(
+            &self,
+            _: Dev,
+            _: &mut crate::file::uio::Uio<'_, Kg>,
+            _: i32,
+        ) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_write(
+            &self,
+            _: Dev,
+            _: &mut crate::file::uio::Uio<'_, Kg>,
+            _: i32,
+        ) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_ioctl(
+            &self,
+            _: Dev,
+            _: u64,
+            _: &mut [u8],
+            _: i32,
+            _: &Thread<Kg>,
+        ) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn cdev_kqfilter(&self, _: Dev, _: &Knote<Kg>) -> Option<Result<(), Errno>> {
+            None
+        }
+        fn bdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_ioctl(
+            &self,
+            _: Dev,
+            _: u64,
+            _: &mut [u8],
+            _: i32,
+            _: &Thread<Kg>,
+        ) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
+        fn bdev_psize(&self, _dev: Dev) -> i64 {
+            0
+        }
+        fn chrtoblk(&self, _dev: Dev) -> Dev {
+            crate::fs::bio::NODEV
+        }
+        fn iskmemdev(&self, _dev: Dev) -> bool {
+            false
+        }
+        fn iszerodev(&self, _dev: Dev) -> bool {
+            false
+        }
+        fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
+            self.asked.lock().unwrap().push(name);
+            let m = self.audio.load(Ordering::Relaxed);
+            (name == b"audio" && m != u32::MAX).then_some(m)
+        }
+    }
+
+    #[test]
+    fn b8_detach_revokes_vnodes_only_with_an_audio_row() {
+        use crate::fs::subr::{cdevvp, vfinddev};
+        let _m = machine();
+        crate::fs::init::vfsinit::<Kg>(&[], 64);
+        let sw: &'static Sw = Box::leak(Box::new(Sw {
+            audio: core::sync::atomic::AtomicU32::new(u32::MAX),
+            asked: Mutex::new(Vec::new()),
+        }));
+        assert!(crate::fs::spec::register_devsw::<Kg>(sw));
+
+        // no audio row: the C's loop ended at nchrdev and revoked that major's vnodes
+        let u = attach(0, FakeState::new(caps()), 1);
+        let _vp = cdevvp::<Kg>(makedev(100, 0)).unwrap().unwrap();
+        assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
+        config_detach(u.dev, 0).unwrap();
+        assert_eq!(*sw.asked.lock().unwrap(), [b"audio"]);
+        assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
+
+        // with the row: the unit's vnodes revoked
+        sw.audio.store(42, Ordering::Relaxed);
+        let u = attach(0, FakeState::new(caps()), 1);
+        let _vp = cdevvp::<Kg>(makedev(42, 0)).unwrap().unwrap();
+        assert!(vfinddev::<Kg>(makedev(42, 0), VCHR).is_some());
+        config_detach(u.dev, 0).unwrap();
+        assert!(vfinddev::<Kg>(makedev(42, 0), VCHR).is_none());
+    }
+
+    /// The system queue's gate: [`blocker`] holds the queue's thread until it opens.
+    static GATE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+    /// [`blocker`] runs.
+    static BLOCKING: AtomicBool = AtomicBool::new(false);
+
+    /// A task that keeps the system queue busy until [`GATE`] opens, so that the tasks
+    /// queued after it wait.
+    fn blocker(_: &'static (dyn core::any::Any + Send + Sync)) {
+        BLOCKING.store(true, Ordering::Relaxed);
+        let mut open = GATE.0.lock().unwrap();
+        while !*open {
+            open = GATE.1.wait(open).unwrap();
+        }
+    }
+
+    #[test]
+    fn b9_a_key_pressed_before_detach_reaches_the_driver_no_more() {
+        let _m = machine();
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 12);
+        let calls = || (fake.count("get_port"), fake.count("set_port"));
+        let before = calls();
+
+        // the queue's thread held, the key's task queued behind it
+        *GATE.0.lock().unwrap() = false;
+        BLOCKING.store(false, Ordering::Relaxed);
+        let blk: &'static Task = Box::leak(Box::new(Task::unset()));
+        static NOTHING: () = ();
+        blk.set_ref(blocker, &NOTHING);
+        assert!(task_add(&SYSTQ, core::pin::Pin::static_ref(blk)));
+        while !BLOCKING.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        wskbd_set_mixervolume_dev::<Kg>(12, 1, 1).unwrap();
+        let task = u.sc().wskbd_task.get().unwrap();
+        assert!(task.pending());
+
+        // the gate opens while detach waits for the queue
+        let opener = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            *GATE.0.lock().unwrap() = true;
+            GATE.1.notify_all();
+        });
+        let sc = u.dev.softc().clone();
+        config_detach(u.dev, 0).unwrap();
+        opener.join().unwrap();
+        crate::base::task::taskq_barrier(&SYSTQ);
+
+        // the C neither cancelled nor waited for the task, and its `sc->ops` test never
+        // stopped it: run after the detach, it called get_port and set_port on the
+        // detached driver
+        let s = sc.downcast_ref::<Sc>().unwrap();
+        assert!(!s.wskbd_task.get().unwrap().pending());
+        assert_eq!(calls(), before);
+        // and its function, were it run late, finds the device dying
+        wskbd_mixer_cb::<Kg>(&sc);
+        assert_eq!(calls(), before);
+        assert_eq!(*fake.level.lock().unwrap(), [100, 100]);
+    }
+
+    #[test]
+    fn b10_a_detach_during_uiomove_is_eio_and_the_freed_ring_is_untouched() {
+        let _m = machine();
+        let t = thread_of_root();
+        // a writer: its chunk moved, the device detached meanwhile
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 1);
+        let dev = u.dev_t(0);
+        audioopen::<Kg>(dev, FWRITE, 0, t).unwrap();
+        let dv = u.dev.clone();
+        let mut w = Hook::new(Buf::src(std::vec![7; 100]), move || {
+            config_detach(dv, 0).unwrap();
+        });
+        // the C wrote the chunk into the ring audio_detach had freed
+        assert_eq!(audiowrite::<Kg>(dev, &mut w, IO_NDELAY), Err(Errno::EIO));
+        assert!(u.st(|st| st.dying && st.play.mem.is_none()));
+
+        // a reader: the same
+        let fake = FakeState::new(caps());
+        let u = attach(1, fake, 2);
+        let dev = u.dev_t(0);
+        audioopen::<Kg>(dev, FREAD, 0, t).unwrap();
+        assert_eq!(
+            audioread::<Kg>(dev, &mut Buf::dst(4), IO_NDELAY),
+            Err(Errno::EWOULDBLOCK)
+        );
+        u.rintr();
+        let dv = u.dev.clone();
+        let mut r = Hook::new(Buf::dst(100), move || {
+            config_detach(dv, 0).unwrap();
+        });
+        assert_eq!(audioread::<Kg>(dev, &mut r, IO_NDELAY), Err(Errno::EIO));
+        assert!(u.st(|st| st.dying && st.rec.mem.is_none()));
+    }
+
+    #[test]
+    fn b11_interleaved_commits_and_discards_stay_within_the_ring() {
+        let _m = machine();
+        let t = thread_of_root();
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 1);
+        let dev = u.dev_t(0);
+        audioopen::<Kg>(dev, FREAD | FWRITE, 0, t).unwrap();
+        let ulen = u.st(|st| st.play.ulen);
+
+        // writer A's chunk computed on an empty ring; writer B fills it meanwhile
+        let mut a = Hook::new(Buf::src(std::vec![1; 100]), || {
+            let mut b = Buf::src(std::vec![2; ulen]);
+            audiowrite::<Kg>(dev, &mut b, IO_NDELAY).unwrap();
+            assert_eq!(b.resid(), 0);
+        });
+        audiowrite::<Kg>(dev, &mut a, IO_NDELAY).unwrap();
+        // the C committed A's 100 bytes too: used = ulen + 100
+        assert_eq!(u.st(|st| st.play.used), ulen);
+
+        // reader A's chunk taken from a block; reader B reads it all meanwhile
+        u.st_mut(|st| st.rec.used = 0);
+        u.rintr();
+        let blk = u.st(|st| st.rec.used);
+        assert!(blk > 100);
+        let mut a = Hook::new(Buf::dst(100), || {
+            let mut b = Buf::dst(blk);
+            audioread::<Kg>(dev, &mut b, IO_NDELAY).unwrap();
+            assert_eq!(b.resid(), 0);
+        });
+        audioread::<Kg>(dev, &mut a, IO_NDELAY).unwrap();
+        // the C discarded A's 100 bytes from an empty FIFO: `used` wrapped
+        assert_eq!(u.st(|st| st.rec.used), 0);
+
+        stop(&u);
+        audioclose::<Kg>(dev, FREAD | FWRITE, 0, None).unwrap();
+        config_detach(u.dev, 0).unwrap();
     }
 }
 /* </TESTS> */

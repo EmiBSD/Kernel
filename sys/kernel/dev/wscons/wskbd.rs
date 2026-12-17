@@ -3295,13 +3295,16 @@ mod tests {
     /// The console keyboard's globals, one test at a time.
     static CONSOLE: Mutex<()> = Mutex::new(());
 
-    /// The lock audio(4)'s tests attach their units under (the page system's): an audio key
-    /// goes to audio(4)'s unit 0 when no unit has the keyboard's cookie, and must not step
-    /// a test's unit.
+    /// The lock audio(4)'s tests attach their units under (the page system's), with the
+    /// volume keys' table forgotten: an audio key goes to audio(4)'s unit 0 when no unit has
+    /// the keyboard's cookie, and must neither step a test's unit nor queue the task of a
+    /// unit an earlier test left in the table.
     fn audio_keys() -> MutexGuard<'static, ()> {
-        crate::testutil::MEMORY
+        let g = crate::testutil::MEMORY
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner);
+        crate::dev::audio::audio_test_reset();
+        g
     }
 
     fn console() -> MutexGuard<'static, ()> {
