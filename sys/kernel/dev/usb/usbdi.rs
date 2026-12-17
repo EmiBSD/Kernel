@@ -137,6 +137,12 @@
 //! - The descriptor iterator walks the configuration's atomic bytes by offset
 //!   ([`UsbdDescIter`]) and answers offsets; the caller reads the structure it expects there
 //!   (`cdesc_at`), where the C casts the pointer.
+//! - An isochronous transfer's frame lengths are an owned array that moves into the transfer
+//!   at set-up and back to the driver after the completion (`owned.frlengths.take()`), where
+//!   the C shares a `u_int16_t *` between them. [`usbd_setup_isoc_xfer_n`] keeps the C's
+//!   `nframes` (the first entries of a longer array: uaudio(4) reuses one array of its largest
+//!   transfer, so no transfer allocates); [`usbd_setup_isoc_xfer`] is the call with the
+//!   array's length (N7.10d).
 
 use core::sync::atomic::AtomicU8;
 
@@ -936,10 +942,29 @@ pub fn usbd_setup_isoc_xfer(
     flags: u16,
     callback: Option<UsbdCallback>,
 ) {
-    let length = frlengths
+    let nframes = frlengths.len() as u32;
+    usbd_setup_isoc_xfer_n(xfer, pipe, priv_, frlengths, nframes, flags, callback);
+}
+
+/// `usbd_setup_isoc_xfer` with the C's `nframes`: `xfer` set up for the first `nframes`
+/// entries of `frlengths` (their sum the length), an array that may be longer (a driver's
+/// array of its largest transfer, reused for every one: uaudio(4)). The transfer holds the
+/// array until the driver takes it back (`owned.frlengths`), and the controller rewrites the
+/// first `nframes` entries with the actual lengths. `nframes` past the array panics.
+#[allow(clippy::too_many_arguments, reason = "the C's seven parameters")]
+pub fn usbd_setup_isoc_xfer_n(
+    xfer: &UsbdXfer,
+    pipe: &PipeRef,
+    priv_: Option<AnyArc>,
+    frlengths: MArray<u16>,
+    nframes: u32,
+    flags: u16,
+    callback: Option<UsbdCallback>,
+) {
+    kassert!(nframes as usize <= frlengths.len());
+    let length = frlengths[..nframes as usize]
         .iter()
         .fold(0u32, |a, &l| a.wrapping_add(u32::from(l)));
-    let nframes = frlengths.len() as u32;
     let old = set_owned(xfer, Some(pipe.clone()), priv_, callback);
     let old_fr = xfer.owned.lock().frlengths.replace(frlengths);
     xfer.length.set(length);
@@ -2911,6 +2936,30 @@ mod tests {
         assert_eq!(x.length.get(), 8);
         assert_eq!(x.nframes.get(), 1);
         assert_eq!(x.owned.lock().frlengths.as_deref(), Some(&[8u16][..]));
+        usbd_free_xfer(x);
+        assert_eq!(usbd_close_pipe(p), USBD_NORMAL_COMPLETION);
+    }
+
+    #[test]
+    fn an_isochronous_transfer_takes_the_first_nframes_of_its_array() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let p = bulk_in(&a);
+        let x = usbd_alloc_xfer(&a.dev).expect("xfer");
+        // A driver's array of its largest transfer: 4 entries, 2 of them this transfer's.
+        let fr = MArray::new(M_USB, M_NOWAIT, 4, |i| [100u16, 200, 7, 9][i]).expect("frames");
+        usbd_setup_isoc_xfer_n(&x, &p, None, fr, 2, USBD_SHORT_XFER_OK, Some(cb));
+        assert_eq!(x.length.get(), 300);
+        assert_eq!(x.nframes.get(), 2);
+        assert_eq!(x.flags.get(), USBD_SHORT_XFER_OK);
+        // The whole array is the transfer's until the driver takes it back, unchanged.
+        let back = x.owned.lock().frlengths.take().expect("array");
+        assert_eq!(&back[..], &[100u16, 200, 7, 9][..]);
+        // The same array again, all of it, no allocation: the existing call's length.
+        usbd_setup_isoc_xfer_n(&x, &p, None, back, 4, 0, None);
+        assert_eq!(x.length.get(), 316);
+        assert_eq!(x.nframes.get(), 4);
         usbd_free_xfer(x);
         assert_eq!(usbd_close_pipe(p), USBD_NORMAL_COMPLETION);
     }
