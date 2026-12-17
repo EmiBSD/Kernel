@@ -30013,3 +30013,10 @@ crate = "kernel"
 lz = ["sys/dev/ic/mpi.rs", "sys/dev/ic/mpivar.rs"]
 status = "redesigned"
 notes = "N7.7c part B: mpi(4) in the kernel, mpivar.h absorbed: one counted MpiCore (the first stage's Facts by value, atomics, the frames, slots and event FIFOs in one IPL_BIO Mutexed MpiState, IOC page 2 in the Rwlocked raid), DmaBuf frames written by offset, a reply's index for struct mpi_rcb, ccb_done/ccb_cookie as the closed enums Done and How, the reply path decoded under st and its Work run with no lock, the time-out policy T1 (Abandoned slots), Regs over Mmio or a scripted IOC in host tests, build_sgl pure, CfgHdr for the two header kinds, the scsibus adapter and iopool as trait impls, bio(4) and the sensors by the kernel's APIs; C bugs rows 1101-1120 of docs/OPENBSD_BUGS.md; bsd's copy stays until the switch"
+
+[[module]]
+rust = "sys/kernel/dev/pci/mpi_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/mpi_pci.rs"]
+status = "redesigned"
+notes = "N7.7c part B: mpi(4) at pci in the kernel beside bsd's copy (the switch registers MPI in ioconf): a native Driver whose softc holds the core's counted handle (set by mpi_attach) and the chipset and interrupt cookie under a lock; the interrupt's argument the softc's counted handle; bio(4)'s entry reads the core from the softc; 0 unsafe"
