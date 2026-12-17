@@ -271,6 +271,9 @@ pub trait UcomMethods<G: ProcGlue>: Send + Sync {
 
     /// `ucom_write`: the packet that sends `from` (the tty's bytes) made in `to`; its length
     /// (the C's `*count`). For the C's `NULL`, `from` copied as it is.
+    ///
+    /// It runs under the output queue's spin lock (`ucomstart`'s `peek_with`, `from` being
+    /// the queue's own bytes): it must not sleep, take a lock or call back into the tty.
     fn write(&self, _portno: i32, to: &mut [u8], from: &[u8]) -> usize {
         let n = from.len().min(to.len());
         to[..n].copy_from_slice(&from[..n]);

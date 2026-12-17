@@ -5865,7 +5865,7 @@ kind = "split"
 [[module.fn]]
 lz = "sys/dev/usb/ucom.rs::ucom_open_unwind"
 native = ["ucom_open_pipes", "ucom_open_bad"]
-kind = "merged"
+kind = "split"
 
 [[module.fn]]
 lz = "sys/dev/usb/ucom.rs::UCOMNAMES_LEN"

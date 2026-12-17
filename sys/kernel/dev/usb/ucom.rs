@@ -70,7 +70,13 @@
 //!   nothing). `ucom_hwiflow` is the C's (`#if 0`) body-less function and `ucomstop` the C's
 //!   (`#if 0`) stub returning 0.
 //! - `ucomparam` works on a copy of the requested termios (`SOFTCAR` forces `CLOCAL` and
-//!   clears `HUPCL` in the copy); the C changes the caller's.
+//!   clears `HUPCL` in the copy); the C changes the caller's (LZ's slip, kept until the
+//!   tty's side is decided). Userland sees it: `ttioctl` copies the caller's `c_cflag` into
+//!   the tty after `t_param` (`kern/tty.c:885-897`, `sys/kernel/tty/mod.rs:2506-2513`), so on
+//!   a port with `TIOCFLAG_SOFTCAR` a `tcsetattr` without `CLOCAL` leaves `CLOCAL` off and
+//!   `HUPCL` on here, where the C keeps `CLOCAL` and clears `HUPCL`: with no carrier the
+//!   tty is no longer `TS_ISOPEN`, and the last close drops DTR and RTS and waits a second
+//!   (`ucom_shutdown`), where the C's stays open and closes without the hang-up.
 //! - `ucomread`, `ucomwrite`, `ucomclose` and `ucomioctl` answer `EIO` for a unit that is not
 //!   attached, as the C's `sc == NULL` test (`ucomread` and `ucomwrite` dereference
 //!   `cd_devs[unit]` in the C, LZ's `EIO`, kept: F2); a softc whose attach did not finish
@@ -120,7 +126,11 @@
 //!   C's bare fields under the kernel lock); `sc_open` lives inside `sc_lock` ("ucomlk",
 //!   `rw_enter_write` as `ucom_lock`). The pipes and transfers are one record under a lock at
 //!   `IPL_SOFTUSB` (`splusb()`), cloned out and never held across a `usbd` call, a method, a
-//!   line discipline call or a sleep. The input and output buffers are owned arrays lent to
+//!   line discipline call or a sleep. The last close and the detach take them out of the
+//!   record before they close them, so the callbacks' "is this a bulk port" (the C's
+//!   `sc_bulkin_pipe != NULL`, still set while the C's close aborts the pipe) is the port's
+//!   kind, fixed at attach (`sc_bulkin_no != -1`), and a transfer that fails in that window
+//!   stops as the C's does. The input and output buffers are owned arrays lent to
 //!   one user at a time (`LoanSlot`): the read callback holds the input one across `l_rint`,
 //!   whose echo re-enters `ucomstart`, which borrows the output one.
 //! - The tty's driver is [`UcomTty`] (`t_oproc = ucomstart`, `t_param = ucomparam`), one for
@@ -334,9 +344,13 @@ impl<G: ProcGlue> UcomSoftc<G> {
         self.cfg.get().map_or(&[], |c| xname_of(&c.xname))
     }
 
-    /// `sc_bulkin_pipe != NULL`: the port moves its bytes on bulk pipes, open.
-    fn bulk_open(&self) -> bool {
-        self.io.lock().ipipe.is_some()
+    /// `sc_bulkin_pipe != NULL`, read as what it means: the port moves its bytes on bulk
+    /// pipes. The C's pipe stays set until `usbd_close_pipe` returns (`ucom.c:1219-1222`),
+    /// so a transfer that fails while the last close or the detach aborts it still takes the
+    /// bulk branch; here the pipes leave the record before they are closed, so the test is
+    /// the port's kind, fixed at attach (`sc_bulkin_no`), not the handle.
+    fn bulk(&self) -> bool {
+        self.cfg.get().is_some_and(|c| c.bulkin_no != -1)
     }
 
     /// `&sc` as a wait channel (`ucom_shutdown`'s).
@@ -599,7 +613,8 @@ pub fn ucom_detach<G: ProcGlue>(dev: &DevRef, sc: &UcomSoftc<G>, _flags: i32) ->
         }
     }
 
-    // locate the major number
+    // locate the major number (no device switch registered: only the host tests, as
+    // uhid's)
     let maj = try_devsw::<G>().map_or(0, |sw| {
         sw.chr_major(b"ucom").unwrap_or_else(|| sw.nchrdev())
     });
@@ -1320,8 +1335,9 @@ pub fn ucomwritecb<G: ProcGlue>(xfer: &XferRef, priv_: Option<&AnyArc>, status: 
             break 'sent false;
         }
 
-        if sc.bulk_open() && status != USBD_NORMAL_COMPLETION {
-            // The bulk-out pipe stalled (the C clears the bulk-in one: fixed, the deviations).
+        if sc.bulk() && status != USBD_NORMAL_COMPLETION {
+            // The bulk-out pipe stalled (the C clears the bulk-in one: fixed, the deviations);
+            // a pipe already out of the record is being closed, and nothing is cleared.
             let opipe = sc.io.lock().opipe.clone();
             if let Some(p) = opipe {
                 let _ = usbd_clear_endpoint_stall_async(&p);
@@ -1407,13 +1423,15 @@ pub fn ucomreadcb<G: ProcGlue>(xfer: &XferRef, priv_: Option<&AnyArc>, status: U
         return;
     }
 
-    if status != USBD_NORMAL_COMPLETION {
+    if status != USBD_NORMAL_COMPLETION && sc.bulk() {
+        // A pipe already out of the record is being closed: nothing to clear, and no read
+        // started again either way.
         let ipipe = sc.io.lock().ipipe.clone();
         if let Some(p) = ipipe {
             let _ = usbd_clear_endpoint_stall_async(&p);
-            // XXX we should restart after some delay.
-            return;
         }
+        // XXX we should restart after some delay.
+        return;
     }
 
     {
@@ -1581,7 +1599,7 @@ mod tests {
     use crate::dev::autoconf::{config_detach, config_found_sm};
     use crate::dev::device::{DETACH_FORCE, FSTATE_STAR, Typed};
     use crate::dev::usb::usbdi::fake_hc::{self, Attached, Event, FakeHc, XFER_POOL_EMPTY};
-    use crate::dev::usb::usbdi::usbd_pipe_first;
+    use crate::dev::usb::usbdi::{USBD_STALLED, usbd_deactivate, usbd_pipe_first};
     use crate::file::event::tests::{Kg, setup, thread_of};
     use crate::testutil::printf_count;
     use crate::tty::termios::{CREAD, ICANON, TIOCM_CAR, Tcflag};
@@ -2073,6 +2091,118 @@ mod tests {
             Err(Errno::EIO)
         );
         assert_eq!(sysctl_ucominit::<Kg>(), b"");
+    }
+
+    #[test]
+    fn a_bulk_port_stops_on_an_error_while_its_pipes_close() {
+        let d = Port::make(4, 1);
+        let p = setup(8771);
+        let tty = d.tty_dev();
+        let sc = d.sc();
+        sc.swflags.store(TIOCFLAG_SOFTCAR, Ordering::Relaxed);
+        assert_eq!(ucomopen::<Kg>(tty, 0, 0, p), Ok(()));
+        let tp = d.tp();
+        assert_eq!(tp.t_outq.b_to_q(b"hello"), 0);
+        ucomstart(tp);
+        assert!(tp.t_state_isset(TS_BUSY));
+        assert_eq!(d.hc.inflight(), 2);
+
+        // The last close's (or the detach's) window: the pipes out of the record, not yet
+        // closed, where the C's `sc_bulkin_pipe` is still set.
+        let io = ucom_take_io(sc);
+        d.hc.take_requests();
+        let failed = printf_count("read start failed");
+
+        // The read fails: nothing to the line and no read started, as the C's bulk branch.
+        assert!(d.hc.complete_head(USBD_STALLED, 4));
+        assert_eq!(tp.t_rawq.c_cc.get(), 0);
+        assert_eq!(printf_count("read start failed"), failed);
+        // The write fails: the port no longer busy, nothing flushed, nothing restarted.
+        assert!(d.hc.complete_head(USBD_STALLED, 5));
+        assert!(!tp.t_state_isset(TS_BUSY));
+        assert_eq!(tp.t_outq.c_cc.get(), 5);
+        assert_eq!(d.hc.inflight(), 0);
+        // No stall cleared on a pipe being closed.
+        assert!(d.hc.take_requests().is_empty());
+
+        *sc.io.lock() = io;
+        let _ = tp.t_outq.ndflush(5);
+        assert_eq!(ucomclose::<Kg>(tty, 0, 0, Some(p)), Ok(()));
+    }
+
+    #[test]
+    fn detach_wakes_an_opener_waiting_for_the_carrier() {
+        use core::time::Duration;
+        use std::time::Instant;
+
+        let d = Port::make(64, 0);
+        let _p = setup(8781);
+        let tty = d.tty_dev();
+        let tp = d.sc().tty().expect("tty").clone();
+        let me = ucom_port(ucomunit(tty)).expect("port");
+        // No carrier and no TIOCFLAG_SOFTCAR: an open of the tty device waits in "ttyopn".
+        d.log.msr.store(0, Ordering::Relaxed);
+        let q = thread_of(8782);
+        let opened = Arc::new(AtomicBool::new(false));
+        let opener = {
+            let opened = opened.clone();
+            std::thread::spawn(move || {
+                hal::sync::klock::kernel_lock();
+                let r = ucomopen::<Kg>(tty, 0, 0, q);
+                hal::sync::klock::kernel_unlock();
+                opened.store(true, Ordering::SeqCst);
+                r
+            })
+        };
+        let start = Instant::now();
+        while !tp.t_state_isset(TS_WOPEN) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the opener never waits"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // `TS_WOPEN` is set right before the sleep: give it the time to get there.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!opened.load(Ordering::SeqCst));
+
+        // The host's kernel lock excludes nothing, so the opener, woken by the detach's flush,
+        // may give its reference back (`usb_detach_wakeup`) before the detach sleeps in
+        // `usb_detach_wait`: the C's sleeper cannot run before the detacher sleeps, since it
+        // needs the kernel lock. Once the opener is back, its wakeup is repeated until the
+        // detach is over, as the kernel lock's order would have delivered it.
+        let detached = Arc::new(AtomicBool::new(false));
+        let kicker = {
+            let (opened, detached, dev) = (opened.clone(), detached.clone(), d.dev.clone());
+            std::thread::spawn(move || {
+                while !detached.load(Ordering::SeqCst) {
+                    if opened.load(Ordering::SeqCst) {
+                        usb_detach_wakeup(&dev);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+
+        let line = alloc::format!("usb_detach_wait: {} didn't detach", d.dev.xname());
+        let lines = printf_count(&line);
+        // The device gone first, as uhub's detach does (`usbd_detach`).
+        usbd_deactivate(&d._a.dev);
+        hal::sync::klock::kernel_lock();
+        assert_eq!(config_detach(d.dev.clone(), DETACH_FORCE), Ok(()));
+        hal::sync::klock::kernel_unlock();
+        detached.store(true, Ordering::SeqCst);
+        kicker.join().expect("kicker");
+        if !opened.load(Ordering::SeqCst) {
+            // Only if the detach's flush did not wake it: let the test fail, not hang.
+            hal::sync::sleep::wakeup(ptr::from_ref(&tp.t_rawq));
+        }
+        assert_eq!(opener.join().expect("opener"), Err(Errno::EIO));
+        assert_eq!(printf_count(&line), lines);
+        // The opener's reference was the last: `--sc_refcnt < 0`, the detach's wakeup.
+        let sc = me.downcast_ref::<UcomSoftc<Kg>>().expect("softc");
+        assert_eq!(sc.refcnt.load(Ordering::SeqCst), -1);
+        assert!(!tp.t_state_isset(TS_ISOPEN));
     }
 
     #[test]

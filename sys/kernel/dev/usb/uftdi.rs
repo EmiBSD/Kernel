@@ -3139,7 +3139,8 @@ fn uftdi_8u232am_divisor(type_: UftdiType, speed: i32) -> Option<i32> {
 }
 
 /// `uftdi_2232h_getrate`: the divisor for `speed` as the 2232H chips take it, or `None` where
-/// the speed is more than 3% off (or 0 or less, where the C divides by zero).
+/// the speed is more than 3% off, is 0 (where the C divides by zero) or is negative (which
+/// `ttioctl` never passes).
 pub fn uftdi_2232h_getrate(speed: i32) -> Option<i32> {
     const SUB: [i32; 8] = [0, 3, 2, 4, 1, 5, 6, 7];
 
@@ -3339,8 +3340,10 @@ mod tests {
             (3_000_000, Some(0x0002_0004)),
             (12_000_000, Some(0x0002_0000)),
             (300, None),
-            // the C divides by zero (row 707) or by an unsigned negative
+            // the C divides by zero (row 707)
             (0, None),
+            // not the C's arithmetic: the C gives 0x20000 for a negative speed, which never
+            // reaches it (`ttioctl` refuses one, `kern/tty.c:878`); here it is refused too
             (-1, None),
         ];
         for (speed, rate) in cases {
