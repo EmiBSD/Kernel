@@ -610,3 +610,5 @@ metadata:
 - `lz check` does not parse macro-generated items (`tree_adapter!`'s adapter type): a `[[module.fn]]` row naming one is refused "defines no item"; leave it out (N7.7f).
 - `drivers --check` rule 1: an `impl Driver` generic over the process glue needs its `Typed<D<Glue>>` static under `sys/bsd/` and a cfdata row, so a driver redesigned before its glue slice keeps `match`/`attach`/`detach` as free functions the later `Driver` calls (N7.7f softraid, part D).
 - `lz trace` takes `<lz path>:<item>` with ONE colon (`sys/dev/softraid.rs:sr_boot_assembly`); the `::` of lineage.toml's rows answers nothing (N7.7f).
+- The guard hook refuses a whole compound command when it holds `sed -i` and ANY `reference/` path (even a later read-only grep): edit with a separate python or Edit call, read reference in another call (N7.8c).
+- Review fixes in one file that need several commits: save the final file, write a script that strips the later groups in reverse (new text -> old) and check the last state equals `git show HEAD:<file>` before committing each state; no `git add -p` here (N7.8c).
