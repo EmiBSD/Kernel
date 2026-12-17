@@ -67,7 +67,8 @@
 //!   wrote through a dead stack frame and ran `done` on a slot back in the pool,
 //!   docs/OPENBSD_BUGS.md 1306) is T1 (the user's decisions U266, U303): the caller sees a
 //!   failure (`ETIMEDOUT`; a polled transfer ends `XS_DRIVER_STUFFUP`), the slot is
-//!   quarantined until the late completion frees it, and its buffer stays with it. A polled
+//!   quarantined until the late completion frees it, or a reset does (a disable that
+//!   succeeds: the controller completes nothing more), and its buffer stays with it. A polled
 //!   transfer's map is unloaded at the time-out, so a controller that still writes reaches
 //!   the transfer's pages after `scsi_done`, as in the C (the controller reset that would
 //!   stop it joins mpi's follow-up slice, N7.7c's F3).
@@ -1351,9 +1352,52 @@ impl Nvme {
         nvme_ready(&self.regs, self.rdy_to, NVME_CSTS_RDY)
     }
 
-    /// `nvme_disable(sc)`.
+    /// `nvme_disable(sc)`. A disabled controller completes nothing more, so once the
+    /// disable succeeds the slots abandoned by a timed-out poll (T1) are released as their
+    /// late completion would have: given back to their holder, or to the free list when it
+    /// put them back meanwhile, their buffers freed (the C never takes them back: they were
+    /// already in the pool).
     fn disable(&self) -> Result<(), Errno> {
-        nvme_disable(&self.regs, self.rdy_to)
+        nvme_disable(&self.regs, self.rdy_to)?;
+        self.release_abandoned();
+        Ok(())
+    }
+
+    /// The abandoned slots released after a reset: the set is read in one section, then
+    /// each is released in its own and its buffer dropped with the lock released (a reset
+    /// is rare; at most `NVME_CCBS` slots).
+    fn release_abandoned(&self) {
+        let mut set = 0u64;
+        {
+            let g = self.st.lock();
+            for (i, slot) in g.slots.iter().enumerate().take(64) {
+                if matches!(slot.state, SlotState::Abandoned { .. }) {
+                    set |= 1 << i;
+                }
+            }
+        }
+        while set != 0 {
+            let i = set.trailing_zeros() as usize;
+            set &= set - 1;
+            let buf = {
+                let mut g = self.st.lock();
+                let st = &mut *g;
+                let slot = &mut st.slots[i];
+                let buf = slot.buf.take();
+                slot.cqe = None;
+                match slot.state {
+                    SlotState::Abandoned { put: true } => {
+                        slot.state = SlotState::Free;
+                        slot.next_free = st.free;
+                        st.free = Some(i as u16);
+                    }
+                    SlotState::Abandoned { put: false } => slot.state = SlotState::Held,
+                    _ => {}
+                }
+                buf
+            };
+            drop(buf);
+        }
     }
 
     /// The attach's and the resume's unwinding once the controller may have been told of
@@ -2805,6 +2849,8 @@ const _: () = {
     assert!(size_of::<NvmIdentifyNamespace>() == NVME_IDENTIFY_SIZE);
     assert!(size_of::<NvmePtStatus>() == 20);
     assert!(PT_CHUNK <= 512);
+    // `release_abandoned`'s set is one word.
+    assert!(NVME_CCBS <= 64);
 };
 /* </CODE> */
 
@@ -3881,6 +3927,60 @@ mod tests {
         drop(g);
         core.io_put(i);
         assert_eq!(core.st.lock().slots[i].state, SlotState::Free);
+    }
+
+    #[test]
+    fn a_reset_releases_the_slots_abandoned_by_a_timed_out_poll() {
+        // A disabled controller completes nothing: the resume's disable gives the abandoned
+        // slots back (to their holder, or to the free list) and frees their buffers.
+        let m = attached();
+        let core = m.core().clone();
+        m.ctl.ctl().hold = Some((0, NVM_ADMIN_IDENTIFY));
+        let held = core.io_get(0).expect("a slot");
+        let put = core.io_get(0).expect("a slot");
+        for i in [held, put] {
+            let mem = dmamem_alloc(core.dmat, core.mps, NVME_IDENTIFY_SIZE).expect("memory");
+            let mut sqe = NvmeSqe::zeroed();
+            sqe.opcode = NVM_ADMIN_IDENTIFY;
+            assert!(matches!(
+                core.poll_cmd(Which::Admin, i, &sqe, Some(mem), 1),
+                Err(Errno::ETIMEDOUT)
+            ));
+        }
+        core.io_put(put);
+        {
+            let g = core.st.lock();
+            assert_eq!(g.slots[held].state, SlotState::Abandoned { put: false });
+            assert_eq!(g.slots[put].state, SlotState::Abandoned { put: true });
+            assert!(g.slots[held].buf.is_some() && g.slots[put].buf.is_some());
+        }
+        m.ctl.ctl().hold = None;
+        assert_eq!(nvme_activate(&core, &m.dev, DVACT_POWERDOWN), Ok(()));
+        assert_eq!(nvme_activate(&core, &m.dev, DVACT_RESUME), Ok(()));
+        {
+            let g = core.st.lock();
+            assert_eq!(g.slots[held].state, SlotState::Held, "back to its holder");
+            assert_eq!(g.slots[put].state, SlotState::Free, "back on the free list");
+            assert!(g.slots[held].buf.is_none() && g.slots[put].buf.is_none());
+        }
+        core.io_put(held);
+        assert!(
+            core.st
+                .lock()
+                .slots
+                .iter()
+                .all(|s| s.state == SlotState::Free),
+            "every slot back"
+        );
+        // The pool hands every slot out again.
+        let mut got = Vec::new();
+        while let Some(i) = core.ccb_get() {
+            got.push(i);
+        }
+        assert_eq!(got.len(), NVME_CCBS);
+        for i in got {
+            core.ccb_put(i);
+        }
     }
 
     #[test]
