@@ -48,68 +48,125 @@
 //!
 //! Upstream: sys/dev/softraid_crypto.c @ 3ce1f3f79392
 //!
-//! Writes are encrypted from the transfer's buffer into the work unit's own `MAXPHYS`
-//! buffer (`cr_dmabuf`), which the ccb then writes; reads are decrypted in place when the
-//! ccb is done (`sr_crypto_done`). RAID 1C (`softraid_raid1c.rs`) reuses the functions
-//! that take a `struct sr_crypto` (`*_internal`, [`sr_crypto_prepare`], ...).
+//! Since N7.7f part D the discipline is an implementer of the kernel's
+//! [`kernel::dev::softraidvar::SrDiscipline`] (crypto(9) is `bsd`'s until N8), made by
+//! `bsd`'s factory (`softraid.rs`, the `SrLegacyDisciplines` bridge). Its `struct sr_crypto`
+//! is [`SrCrypto`]: the keys, the mask key and the key disk behind a sleeping lock taken
+//! after the volume's metadata's (whose optional items hold `scr_meta`), and
+//! the sessions with the key the requests name ([`CryptoIo`]) made once by
+//! `sr_crypto_alloc_resources` and lent to every work unit, so the I/O path, which may run
+//! at interrupt level, takes no lock of its own. A work unit's `struct sr_crypto_wu` beyond
+//! the unit is its extension ([`CryptoWu`]: `cr_dmabuf` and the request's descriptors).
+//!
+//! Writes are encrypted from the transfer's bytes into the unit's `MAXPHYS` buffer, which
+//! the ccb then writes; reads are decrypted in place when the unit is done
+//! ([`sr_crypto_done`], the discipline's `sd_scsi_done`). RAID 1C (`softraid_raid1.rs`'s
+//! sibling `softraid_raid1c.rs`) reuses the functions that take a `struct sr_crypto`
+//! (`*_internal`, [`sr_crypto_write_prepare`], ...).
 //!
 //! ## Deviations
-//! - `struct sr_crypto_wu` is [`SrCryptoWuReq`] here: `softraidvar.rs`'s [`SrCryptoWu`]
-//!   (the work unit and `cr_dmabuf`) followed by the request's preallocated descriptors
-//!   (`cr_crp`), kept as the parts of an empty `Vec` between two I/Os, because a Rust
-//!   [`Cryptop`] borrows its buffer and key and so is built per I/O over those descriptors
-//!   (no allocation at I/O time, as in the C). Its `struct uio` and `struct iovec` are
-//!   locals of that request.
-//! - [`sr_crypto_prepare`] takes the call to make on the prepared request (the caller's
-//!   `crypto_invoke(crwu->cr_crp)`) and returns its result with the work unit: the request
-//!   borrows the I/O buffer and a copy of the key, which live only for that call.
+//! - `struct sr_crypto_wu` is the unit's extension [`CryptoWu`]: `cr_dmabuf` and the
+//!   request's preallocated descriptors (`cr_crp`), kept as an empty vector between two I/Os,
+//!   because a Rust [`Cryptop`] borrows its buffer and key and so is built per I/O over those
+//!   descriptors (no allocation at I/O time, as in the C). Its `struct uio` and `struct
+//!   iovec` are locals of that request. The request's key (`crd_key`, `scr_key[0]`), the
+//!   algorithm and the sessions are the volume's [`CryptoIo`], which the units share.
+//! - A write's bytes are encrypted with the unit's transfer and extension taken out of the
+//!   unit (one section of the volume's state lock), no lock held, then put back (a second
+//!   section) before the ccb is queued: one section more than a read's, which takes one; the
+//!   C takes no lock there (`KERNEL_LOCK`). A read whose transfer's bytes are known only by
+//!   address (not a slice) is decrypted through the unit's buffer and copied back.
 //! - `sr_crypto_rw` and `sr_raid1c_rw`: when encrypting a write fails, the C completes the
 //!   transfer (`sr_scsi_done`), still queues the write of the buffer, and returns the error,
 //!   so that `sr_scsi_cmd` completes the transfer a second time. Here the error return
 //!   alone fails the transfer (once, `XS_DRIVER_STUFFUP` in `sr_scsi_cmd`) and nothing is
 //!   written.
-//! - Hooks return `Result<(), Errno>`; the C's bare 1 is `Err(EIO)`. `sr_crypto_encrypt` and
-//!   `sr_crypto_decrypt` return `Err(EIO)` for the C's 1 (key setup failed) and
-//!   `Err(EINVAL)` for its -1 (unknown algorithm); their callers test for `EINVAL` where the
-//!   C tests `== -1`. They and the HMAC work on cell views (`&[Cell<u8>]`) of the key arrays.
+//! - Hooks return `Result<(), Errno>`; the C's bare 1 is `Err(EIO)` (so a failed
+//!   `BIOCDISCIPLINE` answers `EIO` where the C's 1 reaches userland as `EPERM`, inherited
+//!   from LZ). `sr_crypto_encrypt` and `sr_crypto_decrypt` return `Err(EIO)` for the C's 1
+//!   (key setup failed) and `Err(EINVAL)` for its -1 (unknown algorithm); their callers test
+//!   for `EINVAL` where the C tests `== -1`.
 //! - `dma_alloc(MAXPHYS)` for `cr_dmabuf` is `malloc(9)` (`kern/dma_alloc.c` is not
-//!   ported; both archs' `bus_dma` reach any kernel memory).
-//! - User structures are copied in as bytes and decoded (`struct sr_crypto_kdfinfo` and
-//!   `struct sr_crypto_kdfpair` are not `AbiPod`; the pair has padding). A KDF hint longer
-//!   than the 140-byte union it is copied from (`genkdf.len` up to 256 is accepted) copies
-//!   only the union: the C reads past the structure.
+//!   ported; both archs' `bus_dma` reach any kernel memory); its failure is `ENOMEM`.
+//! - A KDF hint longer than the 140-byte union it is copied from (`genkdf.len` up to 256 is
+//!   accepted) copies only the union: the C reads past the structure.
 //! - `sr_crypto_set_key`'s boot key (`data`) is a slice; one shorter than the mask key is
 //!   `EINVAL` (the C copies 32 bytes from the pointer).
-//! - `sr_crypto_create_key_disk` allocates the fake discipline's metadata as a whole
-//!   metadata area (`SR_META_SIZE * DEV_BSIZE`, as every discipline's `sd_meta` is) instead
-//!   of `sizeof(struct sr_metadata)`; it frees the key disk's optional metadata item with its
-//!   buffer, which holds the mask key, after zeroing it (the C frees the item and leaks the
-//!   buffer).
-//! - `sr_crypto_read_key_disk`, for the original key disk format (mask key in an
-//!   `SR_OPT_CRYPTO` item), reads where the C reads: `omh + sizeof(struct sr_meta_opt_hdr)`
-//!   is pointer arithmetic on a `struct sr_meta_opt_hdr *`, so `24 * 24` bytes into the
-//!   item, not 24. The bytes are kept on-disk compatible with OpenBSD's.
-//! - `sr_crypto_free_resources_internal` clears `key_disk` after freeing it (the C leaves the
-//!   pointer dangling) and zeroes it through its cells.
+//! - `sr_crypto_create_key_disk` saves the key disk's metadata as a volume of its own (an
+//!   `SdMeta` of one chunk, the kernel's `sr_meta_save_chunks`, whose fake discipline has no
+//!   sync, as the C's zeroed `fakesd`), and zeroes the optional item that holds the mask key
+//!   before it is freed (the C frees the item and leaks its buffer). The mask key it makes
+//!   is this volume's (`mdd_crypto`, RAID 1C's `sr1c_crypto`), where the C writes
+//!   `sd->mds.mdd_crypto` whatever the discipline.
+//! - `sr_crypto_read_key_disk` zeroes the key disk's optional items before they are freed
+//!   (the C frees them as they are). For the original key disk format (mask key in an
+//!   `SR_OPT_CRYPTO` item) it reads where the C reads: `omh + sizeof(struct
+//!   sr_meta_opt_hdr)` is pointer arithmetic on a `struct sr_meta_opt_hdr *`, so `24 * 24`
+//!   bytes into the item, not 24. The bytes are kept on-disk compatible with OpenBSD's.
+//! - `sr_crypto_free_resources_internal` forgets `key_disk` after zeroing it (the C leaves
+//!   the pointer dangling). The units' buffers and descriptors go with the units
+//!   (`sr_wu_free`), after the sessions, as in the C's order.
+//! - `scr_meta` is looked up in the volume's optional metadata each time a path in thread
+//!   context needs it (the last `SR_OPT_CRYPTO` item, the one the C's handler leaves it
+//!   pointing at), where the C keeps a pointer to the item: the items are the metadata's,
+//!   behind its lock, and their list changes under the volume (installboot(8) inserts its
+//!   item at the head). A walk of a few items per ioctl, create or bring-up; the I/O path
+//!   never reads it.
 //! - A missing crypto metadata item (`scr_meta`), which the C dereferences as NULL in
 //!   `sr_crypto_get_kdf`, `sr_crypto_decrypt_key`, `sr_crypto_change_maskkey`,
-//!   `sr_crypto_alloc_resources_internal` and `sr_crypto_ioctl_internal`, makes them fail.
-//! - A write reaching `sr_crypto_dev_rw` without its crypto work unit panics (the C
-//!   dereferences NULL); writing the plain text instead is never done.
+//!   `sr_crypto_alloc_resources_internal` and `sr_crypto_ioctl_internal`, makes them fail;
+//!   an `SR_OPT_CRYPTO` item shorter than `struct sr_meta_crypto` is not taken.
+//! - The rijndael, SHA1 and HMAC contexts are wiped by their own `Drop` (the C's
+//!   `explicit_bzero` of each).
 //! - `DNPRINTF` calls and `sr_crypto_dumpkeys` (`SR_DEBUG0`) are not configured; the
 //!   `DNPRINTF`s are comments. `HIBERNATE` (`lib/libsa/aes_xts.h`, softraid.c's
 //!   `sr_hibernate_io`) is not configured.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::any::Any;
 use core::ffi::c_void;
-use core::mem::{ManuallyDrop, offset_of};
-use core::ptr::{self, NonNull};
-use core::slice;
-use core::sync::atomic::{Ordering, compiler_fence};
-use hal::user::AbiBytes;
+use core::mem::{self, ManuallyDrop, offset_of};
 
 use hal::mem::explicit_bzero;
+use hal::mem::malloc::{MArc, MArray};
+use hal::mem::pod;
+use hal::sync::mutex::MutexedGuard;
+use hal::sync::rwlock::Rwlocked;
+use hal::user::{AbiBytes, zeroed};
+use kernel::base::prf::Str;
+use kernel::dev::disk::DiskRef;
+use kernel::dev::scsi::scsiconf::{
+    SCSI_DATA_IN, SCSI_DATA_OUT, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR,
+};
+use kernel::dev::softraid::{
+    sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum, sr_chunk_in_use, sr_error,
+    sr_hotplug_register, sr_hotplug_unregister, sr_meta_getdevname, sr_meta_native_read,
+    sr_meta_native_write, sr_meta_opt_load, sr_meta_save, sr_meta_save_chunks, sr_meta_validate,
+    sr_schedule_wu, sr_scsi_done, sr_softc, sr_validate_io, sr_wu_alloc, sr_wu_enqueue_ccb,
+    sr_wu_free, sr_wu_set_ext,
+};
+use kernel::dev::softraidvar::{
+    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
+    SR_CAP_SYSTEM_DISK, SR_CRYPTO_NOWU, SR_MD_CRYPTO, SR_META_AREA, ScState, ScsiDoneFn, SdMeta,
+    SdRef, SdState, SrDiscipline, SrMetaArea, WuId, WuXs, XferInfo,
+};
+use libkern::string::strlcpy::strlcpy;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::types::{Daddr, Dev};
+use sysdefs::dev::biovar::{
+    BIOC_SCNOAUTOASSEMBLE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SOIN,
+    BIOC_SOINOUT_FAILED, BIOC_SOINOUT_OK, BIOC_SOOUT, BiocCreateraid, BiocDiscipline,
+};
+use sysdefs::dev::softraidvar::{
+    SR_CRYPTO_KDFHINTBYTES, SR_CRYPTO_KEY_BLKSHIFT, SR_CRYPTO_KEYBYTES, SR_CRYPTO_MAXKEYBYTES,
+    SR_CRYPTO_MAXKEYS, SR_CRYPTO_MAXSIZE, SR_CRYPTOA_AES_XTS_128, SR_CRYPTOA_AES_XTS_256,
+    SR_CRYPTOC_HMAC_SHA1, SR_CRYPTOF_KDFHINT, SR_CRYPTOF_KEY, SR_CRYPTOKDF_HINT, SR_CRYPTOKDF_KEY,
+    SR_CRYPTOM_AES_ECB_256, SR_IOCTL_CHANGE_PASSPHRASE, SR_IOCTL_GET_KDFHINT, SR_KEYDISK_LEVEL,
+    SR_KEYDISK_VOLID, SR_MAGIC, SR_META_DIRTY, SR_META_VERSION, SR_OPT_CRYPTO, SR_OPT_KEYDISK,
+    SrCryptoChkHmacSha1, SrCryptoKdfinfo, SrCryptoKdfpair, SrCryptoPbkdf, SrMetaCrypto,
+    SrMetaKeydisk, SrMetaOptHdr, SrMetadata,
+};
 
 use crate::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
 use crate::crypto::cryptodev::{
@@ -119,43 +176,26 @@ use crate::crypto::cryptodev::{
 use crate::crypto::hmac::HmacSha1Ctx;
 use crate::crypto::rijndael::{AES_MAXKEYBYTES, RijndaelCtx};
 use crate::crypto::sha1::{SHA1_DIGEST_LENGTH, Sha1Ctx};
-use crate::dev::biovar::{
-    BIOC_SCNOAUTOASSEMBLE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SOIN,
-    BIOC_SOINOUT_FAILED, BIOC_SOINOUT_OK, BIOC_SOOUT, BIOC_SVONLINE, BiocCreateraid,
-    BiocDiscipline,
-};
 use crate::dev::rnd::arc4random_buf;
-use crate::dev::softraid::{
-    SR_META_BYTES, SrMetaBuf, sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum, sr_chunk_in_use,
-    sr_error, sr_hotplug_register, sr_hotplug_unregister, sr_meta_chunk_at, sr_meta_getdevname,
-    sr_meta_native_read, sr_meta_opt_load, sr_meta_save, sr_meta_validate, sr_schedule_wu,
-    sr_scsi_done, sr_strlcpy_cell, sr_validate_io, sr_wu_alloc, sr_wu_enqueue_ccb, sr_wu_free,
-};
-use crate::dev::softraidvar::*;
-use crate::kassert;
-use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::subr_prf::{panic, printf};
+use crate::kern::proc_glue::BsdProcGlue;
+use crate::kern::subr_prf::{printf, snprintf};
 use crate::kern::vfs_vops::{VOP_CLOSE, VOP_IOCTL, VOP_OPEN};
 use crate::machine::copy::{copyin, copyout};
 use crate::machine::cpu::curproc;
-use crate::machine::intr::{splbio, splx};
-use crate::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT, XS_DRIVER_STUFFUP, XS_NOERROR};
-use crate::sys::buf::BufLegacy;
-use crate::sys::disk::Disk;
 use crate::sys::disklabel::{Disklabel, FS_RAID, diskpart};
 use crate::sys::dkio::DIOCGDINFO;
-use crate::sys::errno::Errno;
 use crate::sys::fcntl::{FREAD, FWRITE};
 use crate::sys::malloc::{M_CANFAIL, M_DEVBUF, M_WAITOK};
 use crate::sys::param::{DEV_BSHIFT, DEV_BSIZE, MAXPHYS, NODEV};
-use crate::sys::types::{Daddr, Dev};
 use crate::sys::ucred::NOCRED;
 use crate::sys::uio::{Iovec, Uio, UioRw, UioSeg};
-use crate::sys::vnode::Vnode;
-use crate::sys::vnode::{bdevvp, vput};
+use crate::sys::vnode::{Vnode, bdevvp, vput};
 
 /// The number of descriptors a request of `MAXPHYS` bytes needs (one per sector).
 const SR_CRYPTO_NDESC: usize = MAXPHYS >> DEV_BSHIFT;
+
+/// `SR_CRYPTO_DMABUF_SIZE`: the size of a unit's buffer (`cr_dmabuf`).
+const SR_CRYPTO_DMABUF_SIZE: usize = MAXPHYS;
 
 /// The size of the key arrays (`sizeof(mdd_crypto->scr_key)`, `scm_key`).
 const SR_CRYPTO_KEYSZ: usize = SR_CRYPTO_MAXKEYS * SR_CRYPTO_KEYBYTES;
@@ -169,182 +209,235 @@ const KDFHINT_UNION_SIZE: usize = size_of::<SrCryptoPbkdf>();
 /// The size of `struct sr_crypto_kdfpair` in user space.
 const KDFPAIR_SIZE: usize = size_of::<SrCryptoKdfpair>();
 
-/// `struct sr_crypto_wu` as the crypto disciplines allocate it: the header's [`SrCryptoWu`]
-/// (the work unit, first, and `cr_dmabuf`) followed by `cr_crp`, the descriptors of the
-/// request preallocated by `sr_crypto_alloc_resources_internal`
-/// (`crypto_getreq(MAXPHYS >> DEV_BSHIFT)`) and kept empty between two I/Os.
-#[repr(C)]
-pub struct SrCryptoWuReq {
-    /// The work unit and `cr_dmabuf`.
-    pub cr: SrCryptoWu,
-    /// The descriptors' allocation (`crp_desc`), NULL while none is held.
-    cr_desc: Cell<*mut Cryptodesc<'static>>,
-    /// `crp_ndescalloc`: the capacity of `cr_desc`.
-    cr_ndescalloc: Cell<usize>,
+/// `struct sr_crypto`: a volume's keys. RAID 1C embeds one (`sr1c_crypto`).
+pub struct SrCrypto {
+    /// Everything but the I/O path's, read and written in thread context; taken after the
+    /// volume's metadata lock when both are held.
+    state: Rwlocked<CryptoState>,
 }
 
-// SAFETY: a zero-valid work unit extension, a null raw pointer and an integer cell; no
-// `Drop` (the descriptors are released by `sr_crypto_free_resources_internal`).
-unsafe impl SrZeroed for SrCryptoWuReq {}
-// SAFETY: `#[repr(C)]` with the work unit (inside `SrCryptoWu`, its first member) first;
-// `SrZeroed`.
-unsafe impl SrWorkunitExt for SrCryptoWuReq {}
+/// What [`SrCrypto`]'s lock holds.
+pub struct CryptoState {
+    /// `scr_key`: the data keys in the clear while the volume is up.
+    key: [[u8; SR_CRYPTO_KEYBYTES]; SR_CRYPTO_MAXKEYS],
+    /// `scr_maskkey`.
+    maskkey: [u8; SR_CRYPTO_MAXKEYBYTES],
+    /// `key_disk`.
+    key_disk: Option<Chunk>,
+    /// `scr_alg`, `scr_klen`, `scr_sid` and `scr_key[0]` as the I/O path reads them, from
+    /// `sr_crypto_alloc_resources` to `sr_crypto_free_resources`.
+    io: Option<MArc<CryptoIo>>,
+}
 
-impl SrCryptoWuReq {
-    /// `cr_dmabuf`.
-    pub fn cr_dmabuf(&self) -> *mut u8 {
-        self.cr.cr_dmabuf.get()
+impl CryptoState {
+    /// Nothing known yet (`M_ZERO`, every `scr_sid` -1).
+    fn new() -> Self {
+        Self {
+            key: [[0; SR_CRYPTO_KEYBYTES]; SR_CRYPTO_MAXKEYS],
+            maskkey: [0; SR_CRYPTO_MAXKEYBYTES],
+            key_disk: None,
+            io: None,
+        }
+    }
+}
+
+impl Drop for CryptoState {
+    /// `sr_discipline_free`'s `explicit_bzero` of the discipline's specific part.
+    fn drop(&mut self) {
+        explicit_bzero(self.key.as_flattened_mut());
+        explicit_bzero(&mut self.maskkey);
+    }
+}
+
+/// The volume's sessions as its requests name them: made once the sessions exist and
+/// shared by every work unit, never changed afterwards.
+pub struct CryptoIo {
+    /// `scr_alg`.
+    alg: i32,
+    /// `scr_klen`.
+    klen: i32,
+    /// `scr_sid`: one session per 2^`SR_CRYPTO_KEY_BLKSHIFT` blocks (`u64::MAX`: none).
+    sid: [u64; SR_CRYPTO_MAXKEYS],
+    /// `scr_key[0]`, which every request names (`crd_key`; see `sr_crypto_prepare`'s
+    /// `XXX`).
+    key: MArray<u8>,
+}
+
+impl Drop for CryptoIo {
+    /// The key is zeroed before it is freed.
+    fn drop(&mut self) {
+        explicit_bzero(&mut self.key);
+    }
+}
+
+/// `struct sr_crypto_wu` beyond the unit: a work unit's extension
+/// ([`kernel::dev::softraidvar::Workunit::ext`]).
+pub struct CryptoWu {
+    /// `cr_dmabuf`: a write's encrypted copy of the transfer, which its ccbs write.
+    dmabuf: MArray<u8>,
+    /// `cr_crp`'s descriptors (`crypto_getreq(MAXPHYS >> DEV_BSHIFT)`), empty between two
+    /// requests.
+    descs: Vec<Cryptodesc<'static>>,
+    /// The volume's sessions and key.
+    io: MArc<CryptoIo>,
+    /// `swu_blk_start` of the unit's current I/O, for its decryption when done.
+    blkno: Daddr,
+}
+
+/// The CRYPTO discipline (`mdd_crypto`).
+pub struct Crypto {
+    /// `mdd_crypto`.
+    crypto: SrCrypto,
+}
+
+impl SrCrypto {
+    /// `M_ZERO`: no metadata item, no keys, no key disk, no sessions.
+    pub fn new() -> Self {
+        Self {
+            state: Rwlocked::new("srcrypto", CryptoState::new()),
+        }
     }
 
-    /// Takes the preallocated descriptors (empty) for a request; `None` when the work unit
-    /// holds none.
-    fn crp_take<'a>(&self) -> Option<Vec<Cryptodesc<'a>>> {
-        let p = NonNull::new(self.cr_desc.replace(ptr::null_mut()))?;
-        // SAFETY: `cr_desc` and `cr_ndescalloc` are the pointer and capacity of a vector of
-        // `Cryptodesc`s that `crp_put` gave up (ManuallyDrop) when it was empty; clearing
-        // `cr_desc` above makes this the only vector rebuilt from them. A lifetime does not
-        // change the layout of `Cryptodesc`, and the vector holds no value.
-        Some(unsafe {
-            Vec::from_raw_parts(
-                p.as_ptr().cast::<Cryptodesc<'a>>(),
-                0,
-                self.cr_ndescalloc.get(),
-            )
+    /// The key disk `sr_ioctl_vol` and `sr_ioctl_disk` report.
+    pub fn key_disk(&self) -> Option<KeyDisk> {
+        self.state.read().key_disk.as_ref().map(|k| {
+            let i = k.meta.scmi();
+            KeyDisk {
+                status: k.meta.scm_status as i32,
+                size: i.scm_size,
+                devname: i.scm_devname,
+            }
         })
     }
+}
 
-    /// Gives the descriptors back, emptied, their allocation kept for the next request.
-    fn crp_put(&self, descs: Vec<Cryptodesc<'_>>) {
-        let mut descs = ManuallyDrop::new(descs);
-        descs.clear();
-        self.cr_ndescalloc.set(descs.capacity());
-        self.cr_desc
-            .set(descs.as_mut_ptr().cast::<Cryptodesc<'static>>());
-    }
-
-    /// `crypto_freereq(crwu->cr_crp)`.
-    fn crp_free(&self) {
-        drop(self.crp_take());
+impl Default for SrCrypto {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// The members of a `struct sr_crypto_kdfpair` copied in from user space (user addresses).
-struct KdfPair {
-    /// `kdfinfo1`.
-    kdfinfo1: usize,
-    /// `kdfsize1`.
-    kdfsize1: u32,
-    /// `kdfinfo2`.
-    kdfinfo2: usize,
-    /// `kdfsize2`.
-    kdfsize2: u32,
+/// Whether the optional item `om` is a crypto item [`sr_crypto_meta_opt_handler_internal`]
+/// takes: of type `SR_OPT_CRYPTO` and as long as `struct sr_meta_crypto`.
+fn is_crypto_item(om: &[u8]) -> bool {
+    pod::at::<SrMetaOptHdr>(om, 0).is_some_and(|h| h.som_type == SR_OPT_CRYPTO)
+        && om.len() >= size_of::<SrMetaCrypto>()
 }
 
-/// `sr_crypto_discipline_init`: discipline initialisation.
-pub fn sr_crypto_discipline_init(sd: &'static SrDiscipline) {
-    // Fill out discipline members.
-    sd.set_wu_type::<SrCryptoWuReq>();
-    sd.sd_type.set(SR_MD_CRYPTO);
-    sr_strlcpy_cell(&sd.sd_name, b"CRYPTO");
-    sd.sd_capabilities
-        .set(SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE);
-    sd.sd_max_wu.set(SR_CRYPTO_NOWU);
+/// `scr_meta`: the crypto item of the optional metadata `m` (the last, as the C's handler
+/// leaves the pointer at the last it is given), in place; `None` when there is none.
+fn scr_meta(m: &mut SdMeta) -> Option<&mut SrMetaCrypto> {
+    let om = m.opt.iter_mut().rev().find(|om| is_crypto_item(om))?;
+    pod::view_mut::<SrMetaCrypto>(om, 0)
+}
 
-    for sid in &sd.mds().mdd_crypto.scr_sid {
-        sid.set(u64::MAX);
+/// [`scr_meta`], read.
+fn scr_meta_ref(m: &SdMeta) -> Option<&SrMetaCrypto> {
+    let om = m.opt.iter().rev().find(|om| is_crypto_item(om))?;
+    pod::view::<SrMetaCrypto>(om, 0)
+}
+
+/// `sr_crypto_discipline_init`: CRYPTO's functions and words.
+pub fn sr_crypto_discipline_init() -> DisciplineKind {
+    DisciplineKind {
+        dis: Box::new(Crypto {
+            crypto: SrCrypto::new(),
+        }),
+        name: "CRYPTO",
+        r#type: SR_MD_CRYPTO,
+        capabilities: SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE,
+        max_wu: SR_CRYPTO_NOWU,
     }
-
-    // Setup discipline specific function pointers.
-    sd.sd_alloc_resources.set(Some(sr_crypto_alloc_resources));
-    sd.sd_assemble.set(Some(sr_crypto_assemble));
-    sd.sd_create.set(Some(sr_crypto_create));
-    sd.sd_free_resources.set(Some(sr_crypto_free_resources));
-    sd.sd_ioctl_handler.set(Some(sr_crypto_ioctl));
-    sd.sd_meta_opt_handler.set(Some(sr_crypto_meta_opt_handler));
-    sd.sd_scsi_rw.set(Some(sr_crypto_rw));
-    sd.sd_scsi_done.set(Some(sr_crypto_done));
 }
 
 /// `sr_crypto_create`: sets up a new CRYPTO volume of exactly one chunk of `coerced_size`
 /// blocks, its crypto metadata and keys.
 pub fn sr_crypto_create(
-    sd: &'static SrDiscipline,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     bc: &mut BiocCreateraid,
-    no_chunk: i32,
+    no_chunk: usize,
     coerced_size: i64,
 ) -> Result<(), Errno> {
     if no_chunk != 1 {
-        sr_error(
-            sd.sd_sc(),
-            format_args!("{} requires exactly one chunk", sd.name()),
-        );
+        sr_error(ss, format_args!("{} requires exactly one chunk", sd.name()));
         return Err(Errno::EINVAL);
     }
 
-    sd.sd_meta().ssdi().ssd_size.set(coerced_size);
+    sd.meta.write().md.ssdi_mut().ssd_size = coerced_size;
 
-    sr_crypto_meta_create(sd, &sd.mds().mdd_crypto, bc)?;
+    sr_crypto_meta_create(sd, ss, crypto, bc)?;
 
-    sd.sd_max_ccb_per_wu.set(no_chunk as u32);
+    sd.set_max_ccb_per_wu(no_chunk as u32);
     Ok(())
 }
 
 /// `sr_crypto_meta_create`: adds the crypto optional metadata to a new volume, gets the mask
 /// key (from userland, or a new key disk), and makes and masks the data keys.
 pub fn sr_crypto_meta_create(
-    sd: &'static SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     bc: &mut BiocCreateraid,
 ) -> Result<(), Errno> {
-    let size = sd.sd_meta().ssdi().ssd_size.get();
-    if size as u64 > SR_CRYPTO_MAXSIZE {
-        sr_error(
-            sd.sd_sc(),
-            format_args!(
-                "{} exceeds maximum size ({} > {})",
-                sd.name(),
-                size,
-                SR_CRYPTO_MAXSIZE
-            ),
-        );
-        return Err(Errno::EINVAL);
+    {
+        let mut m = sd.meta.write();
+        let size = m.md.ssdi().ssd_size;
+        if size as u64 > SR_CRYPTO_MAXSIZE {
+            drop(m);
+            sr_error(
+                ss,
+                format_args!(
+                    "{} exceeds maximum size ({} > {})",
+                    sd.name(),
+                    size,
+                    SR_CRYPTO_MAXSIZE
+                ),
+            );
+            return Err(Errno::EINVAL);
+        }
+
+        // Create crypto optional metadata.
+        let len = size_of::<SrMetaCrypto>();
+        let Some(mut omi) = MArray::new(M_DEVBUF, M_WAITOK, len, |_| 0u8) else {
+            return Err(Errno::ENOMEM);
+        };
+        let som = SrMetaOptHdr {
+            som_type: SR_OPT_CRYPTO,
+            som_length: len as u32,
+            som_checksum: [0; 16],
+        };
+        let _ = pod::put(&mut omi, 0, &som);
+        // SLIST_INSERT_HEAD: the item is the list's first.
+        m.opt.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        m.opt.insert(0, omi);
+        let ssdi = m.md.ssdi_mut();
+        ssdi.ssd_opt_no = ssdi.ssd_opt_no.wrapping_add(1);
+
+        crypto.state.write().key_disk = None;
     }
-
-    // Create crypto optional metadata.
-    let Some(omi) = SrMetaOptItem::alloc(size_of::<SrMetaCrypto>(), M_WAITOK) else {
-        return Err(Errno::ENOMEM);
-    };
-    let som = omi.omi_som();
-    som.som_type.set(SR_OPT_CRYPTO);
-    som.som_length.set(size_of::<SrMetaCrypto>() as u32);
-    // SAFETY: a new item on no list; the discipline's list owns it until
-    // `sr_discipline_free`.
-    unsafe { sd.sd_meta_opt.insert_head(omi) };
-    mdd_crypto.scr_meta.set(
-        omi.som_as::<SrMetaCrypto>()
-            .map_or(ptr::null(), ptr::from_ref),
-    );
-    let ssdi = sd.sd_meta().ssdi();
-    ssdi.ssd_opt_no.set(ssdi.ssd_opt_no.get() + 1);
-
-    mdd_crypto.key_disk.set(None);
 
     if bc.bc_key_disk != NODEV {
         // Create a key disk.
-        sr_crypto_get_kdf(bc, sd, mdd_crypto)?;
-        let key_disk = sr_crypto_create_key_disk(sd, mdd_crypto, bc.bc_key_disk);
-        if key_disk.is_none() {
-            return Err(Errno::EINVAL);
+        {
+            let mut m = sd.meta.write();
+            let mut st = crypto.state.write();
+            sr_crypto_get_kdf(bc, &mut st, scr_meta(&mut m))?;
         }
-        mdd_crypto.key_disk.set(key_disk);
-        sd.sd_capabilities
-            .set(sd.sd_capabilities.get() | SR_CAP_AUTO_ASSEMBLE);
+        let Some(key_disk) = sr_crypto_create_key_disk(sd, ss, crypto, bc.bc_key_disk) else {
+            return Err(Errno::EINVAL);
+        };
+        crypto.state.write().key_disk = Some(key_disk);
+        // sd_capabilities |= SR_CAP_AUTO_ASSEMBLE: CRYPTO's and RAID 1C's have it already.
     } else if bc.bc_opaque_flags & BIOC_SOOUT != 0 {
         // No hint available yet.
         bc.bc_opaque_status = BIOC_SOINOUT_FAILED;
         return Err(Errno::EAGAIN);
     } else {
-        sr_crypto_get_kdf(bc, sd, mdd_crypto)?;
+        let mut m = sd.meta.write();
+        let mut st = crypto.state.write();
+        sr_crypto_get_kdf(bc, &mut st, scr_meta(&mut m))?;
     }
 
     // Passphrase volumes cannot be automatically assembled.
@@ -352,7 +445,11 @@ pub fn sr_crypto_meta_create(
         return Err(Errno::EINVAL);
     }
 
-    let _ = sr_crypto_create_keys(sd, mdd_crypto);
+    let mut m = sd.meta.write();
+    let mut st = crypto.state.write();
+    if let Some(meta) = scr_meta(&mut m) {
+        let _ = sr_crypto_create_keys(&mut st, meta);
+    }
 
     Ok(())
 }
@@ -360,47 +457,45 @@ pub fn sr_crypto_meta_create(
 /// `sr_crypto_set_key`: gets the mask key of an existing volume: the boot loader's `data`,
 /// the key disk, or userland (which first asks for the KDF hint: `EAGAIN`).
 pub fn sr_crypto_set_key(
-    sd: &'static SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     bc: &mut BiocCreateraid,
-    _no_chunk: i32,
     data: Option<&[u8]>,
 ) -> Result<(), Errno> {
-    mdd_crypto.key_disk.set(None);
+    crypto.state.write().key_disk = None;
 
     // Crypto optional metadata must already exist...
-    let Some(meta) = mdd_crypto.scr_meta() else {
+    if scr_meta_ref(&sd.meta.read()).is_none() {
         return Err(Errno::EINVAL);
-    };
+    }
 
     if let Some(data) = data {
         // Kernel already has mask key.
         let Some(key) = data.get(..SR_CRYPTO_MAXKEYBYTES) else {
             return Err(Errno::EINVAL);
         };
-        let mut maskkey = [0u8; SR_CRYPTO_MAXKEYBYTES];
-        maskkey.copy_from_slice(key);
-        mdd_crypto.scr_maskkey.set(maskkey);
-        explicit_bzero(&mut maskkey);
+        crypto.state.write().maskkey.copy_from_slice(key);
     } else if bc.bc_key_disk != NODEV {
         // Read the mask key from the key disk.
-        let key_disk = sr_crypto_read_key_disk(sd, mdd_crypto, bc.bc_key_disk);
-        if key_disk.is_none() {
+        let Some(key_disk) = sr_crypto_read_key_disk(sd, ss, crypto, bc.bc_key_disk) else {
             return Err(Errno::EINVAL);
-        }
-        mdd_crypto.key_disk.set(key_disk);
+        };
+        crypto.state.write().key_disk = Some(key_disk);
     } else if bc.bc_opaque_flags & BIOC_SOOUT != 0 {
         // provide userland with kdf hint
-        if bc.bc_opaque.is_null() {
+        if bc.bc_opaque == 0 {
             return Err(Errno::EINVAL);
         }
 
-        let hint = meta.scm_kdfhint.get();
+        let Some(hint) = scr_meta_ref(&sd.meta.read()).map(|meta| meta.scm_kdfhint) else {
+            return Err(Errno::EINVAL);
+        };
         let Some(hint) = hint.get(..bc.bc_opaque_size as usize) else {
             return Err(Errno::EINVAL);
         };
 
-        if copyout(hint, bc.bc_opaque as usize).is_err() {
+        if copyout(hint, bc.bc_opaque).is_err() {
             return Err(Errno::EINVAL);
         }
 
@@ -409,7 +504,9 @@ pub fn sr_crypto_set_key(
         return Err(Errno::EAGAIN);
     } else if bc.bc_opaque_flags & BIOC_SOIN != 0 {
         // get kdf with maskkey from userland
-        sr_crypto_get_kdf(bc, sd, mdd_crypto)?;
+        let mut m = sd.meta.write();
+        let mut st = crypto.state.write();
+        sr_crypto_get_kdf(bc, &mut st, scr_meta(&mut m))?;
     } else {
         return Err(Errno::EINVAL);
     }
@@ -419,39 +516,60 @@ pub fn sr_crypto_set_key(
 
 /// `sr_crypto_assemble`: brings up an existing volume once its mask key is known.
 pub fn sr_crypto_assemble(
-    sd: &'static SrDiscipline,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     bc: &mut BiocCreateraid,
-    no_chunk: i32,
     data: Option<&[u8]>,
 ) -> Result<(), Errno> {
-    sr_crypto_set_key(sd, &sd.mds().mdd_crypto, bc, no_chunk, data)?;
+    sr_crypto_set_key(sd, ss, crypto, bc, data)?;
 
-    sd.sd_max_ccb_per_wu
-        .set(sd.sd_meta().ssdi().ssd_chunk_no.get());
+    let chunk_no = sd.meta.read().md.ssdi().ssd_chunk_no;
+    sd.set_max_ccb_per_wu(chunk_no);
     Ok(())
+}
+
+/// The descriptors given back for the next request: emptied, their allocation kept (the
+/// C keeps `cr_crp` from one I/O to the next).
+fn descs_put(mut d: Vec<Cryptodesc<'_>>) -> Vec<Cryptodesc<'static>> {
+    d.clear();
+    let mut d = ManuallyDrop::new(d);
+    let (p, cap) = (d.as_mut_ptr(), d.capacity());
+    // SAFETY: `p` and `cap` are the pointer and the capacity of a vector the global
+    // allocator gave, which `ManuallyDrop` keeps from being freed and which is not used
+    // again, so the vector made here is the allocation's only owner. `Cryptodesc<'_>` and
+    // `Cryptodesc<'static>` differ in a lifetime only, so their size and alignment, which
+    // `from_raw_parts` requires to match the allocation's, are the same. Its length is 0
+    // (cleared above): no element that borrows for a shorter lifetime is ever read as one
+    // that borrows for `'static`; the next request takes the vector back at its own
+    // lifetime (covariance) and returns it through here, emptied again.
+    unsafe { Vec::from_raw_parts(p.cast::<Cryptodesc<'static>>(), 0, cap) }
 }
 
 /// The request `sr_crypto_prepare` makes over `buf`, a run of whole sectors starting at
 /// sector `blkno`: one AES-XTS descriptor per sector, the sector number (in the machine's
 /// byte order, as the C's `memcpy` of a `daddr_t`) as its explicit IV, the session of the
-/// key that covers `blkno`. `invoke` is called on it (the caller's `crypto_invoke`); `None`
-/// when the work unit holds no descriptors.
+/// key that covers `blkno`. `invoke` is called on it (the caller's `crypto_invoke`).
+/// `ENOMEM` when the unit's descriptors are too few (none are allocated here).
 fn sr_crypto_request(
-    crwu: &SrCryptoWuReq,
-    mdd_crypto: &SrCrypto,
+    io: &CryptoIo,
+    descs: &mut Vec<Cryptodesc<'static>>,
     buf: &mut [u8],
     blkno: Daddr,
     encrypt: bool,
     invoke: impl FnOnce(&mut Cryptop<'_>) -> Result<(), Errno>,
-) -> Option<Result<(), Errno>> {
+) -> Result<(), Errno> {
     let datalen = buf.len();
     let n = datalen >> DEV_BSHIFT;
 
     // We preallocated enough crypto descs for up to MAXPHYS of I/O. Since there may be less
     // than that we need to tweak the amount of crypto desc structures to be just long enough
     // for our needs.
-    let mut descs = crwu.crp_take()?;
-    kassert!(descs.capacity() >= n);
+    let mut d: Vec<Cryptodesc<'_>> = mem::take(descs);
+    if d.capacity() < n {
+        *descs = descs_put(d);
+        return Err(Errno::ENOMEM);
+    }
     let flags = (if encrypt { CRD_F_ENCRYPT } else { 0 }) | CRD_F_IV_PRESENT | CRD_F_IV_EXPLICIT;
 
     // Select crypto session based on block number.
@@ -460,9 +578,8 @@ fn sr_crypto_request(
     // blocks (e.g. 0.5TB boundary). Currently this is already broken by the use of scr_key[0]
     // below.
     let keyndx = (blkno >> SR_CRYPTO_KEY_BLKSHIFT) as usize;
-    let sid = mdd_crypto.scr_sid.get(keyndx).map_or(u64::MAX, Cell::get);
+    let sid = io.sid.get(keyndx).copied().unwrap_or(u64::MAX);
 
-    let mut key = mdd_crypto.scr_key[0].get();
     for i in 0..n {
         let mut crd = Cryptodesc {
             crd_skip: (i << DEV_BSHIFT) as i32,
@@ -470,15 +587,15 @@ fn sr_crypto_request(
             crd_inject: 0,
             crd_flags: flags,
             CRD_INI: Cryptoini {
-                cri_alg: mdd_crypto.scr_alg.get(),
-                cri_klen: mdd_crypto.scr_klen.get(),
-                cri_key: &key,
+                cri_alg: io.alg,
+                cri_klen: io.klen,
+                cri_key: &io.key,
                 ..Cryptoini::default()
             },
         };
         let b = blkno + i as Daddr;
         crd.crd_iv_mut()[..size_of::<Daddr>()].copy_from_slice(&b.to_ne_bytes());
-        descs.push(crd);
+        d.push(crd);
     }
 
     let mut iov = [Iovec {
@@ -493,7 +610,7 @@ fn sr_crypto_request(
         uio_rw: UioRw::UIO_READ,
         uio_procp: None,
     };
-    let ndescalloc = descs.capacity() as i32;
+    let ndescalloc = d.capacity() as i32;
     let mut crp = Cryptop {
         crp_sid: sid,
         crp_ilen: datalen as i32,
@@ -501,7 +618,7 @@ fn sr_crypto_request(
         crp_alloctype: M_DEVBUF,
         crp_flags: CRYPTO_F_IOV,
         crp_buf: CryptoBuf::Iov(&mut uio),
-        crp_desc: descs,
+        crp_desc: d,
         crp_ndesc: n as i32,
         crp_ndescalloc: ndescalloc,
         crp_mac: None,
@@ -509,82 +626,105 @@ fn sr_crypto_request(
 
     let rv = invoke(&mut crp);
 
-    let descs = core::mem::take(&mut crp.crp_desc);
+    let d = mem::take(&mut crp.crp_desc);
     drop(crp);
-    crwu.crp_put(descs);
-    explicit_bzero(&mut key);
+    *descs = descs_put(d);
 
-    Some(rv)
+    rv
 }
 
-/// `sr_crypto_prepare`: the work unit's crypto request over its transfer, sector by sector
-/// from `swu_blk_start`; a write's data is first copied into `cr_dmabuf` and encrypted
-/// there, a read's is decrypted in place. The C returns the work unit with its `cr_crp` set
-/// up for the caller's `crypto_invoke`; here the request borrows the buffer and the key for
-/// one call, so the caller passes that call (`invoke`) and gets its result with the work
-/// unit.
-pub fn sr_crypto_prepare(
-    wu: &'static SrWorkunit,
-    mdd_crypto: &SrCrypto,
-    encrypt: bool,
+/// A write's `sr_crypto_prepare` and `crypto_invoke`: `datalen` bytes of the transfer
+/// (`read`, the transfer's `data_read`) copied into the unit's buffer and encrypted there
+/// from block `blkno`; the buffer's address (the ccbs' data).
+fn sr_crypto_encrypt_wu(
+    cw: &mut CryptoWu,
+    datalen: usize,
+    blkno: Daddr,
+    read: impl FnOnce(&mut [u8]) -> Result<(), Errno>,
     invoke: impl FnOnce(&mut Cryptop<'_>) -> Result<(), Errno>,
-) -> (&'static SrCryptoWuReq, Result<(), Errno>) {
-    let xs = wu.xs();
-    let crwu = sr_wu_ext::<SrCryptoWuReq>(wu);
+) -> Result<usize, Errno> {
+    cw.blkno = blkno;
+    let CryptoWu {
+        dmabuf, descs, io, ..
+    } = cw;
+    let Some(buf) = dmabuf.get_mut(..datalen) else {
+        return Err(Errno::ENOMEM);
+    };
+    read(buf)?;
+    sr_crypto_request(io, descs, buf, blkno, true, invoke)?;
+    Ok(dmabuf.as_ptr().addr())
+}
+
+/// `sr_crypto_prepare` and `crypto_invoke` of a write, for CRYPTO's and RAID 1C's
+/// `sd_scsi_rw`: unit `w`'s transfer and extension are taken out of the unit in the
+/// caller's section of the state's lock (`st`, after `sr_validate_io`), the transfer's bytes
+/// copied into the unit's buffer and encrypted there with no lock held (crypto(9) may take
+/// long), and both put back in a second section, whose guard comes back with the encrypted
+/// buffer's address or the error.
+pub fn sr_crypto_write_prepare<'a>(
+    sd: &'a Discipline,
+    mut st: MutexedGuard<'a, SdState>,
+    w: WuId,
+    blkno: Daddr,
+) -> (MutexedGuard<'a, SdState>, Result<usize, Errno>) {
+    let u = st.unit(w);
+    let xs = mem::replace(&mut u.xs, WuXs::None);
+    let mut ext = u.ext.take();
+    drop(st);
 
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_prepare wu %p encrypt %d\n")
-
-    let datalen = usize::try_from(xs.datalen()).unwrap_or(0);
-    let buf: &mut [u8] = if xs.flags.get() & SCSI_DATA_OUT != 0 {
-        let dmabuf = crwu.cr_dmabuf();
-        if dmabuf.is_null() || datalen > SR_CRYPTO_DMABUF_SIZE {
-            return (crwu, Err(Errno::ENOMEM));
+    let cw = ext.as_mut().and_then(|e| e.downcast_mut::<CryptoWu>());
+    let rv = match (&xs, cw) {
+        (WuXs::Scsi(x), Some(cw)) => {
+            let datalen = x.datalen;
+            sr_crypto_encrypt_wu(cw, datalen, blkno, |b| x.data_read(0, b), crypto_invoke)
         }
-        // SAFETY: `cr_dmabuf` is this work unit's `MAXPHYS` allocation
-        // (`sr_crypto_alloc_resources_internal`), used only by the work unit's current I/O;
-        // `datalen` fits (checked above).
-        let dma = unsafe { slice::from_raw_parts_mut(dmabuf, datalen) };
-        // SAFETY: the discipline owns the transfer between `sr_scsi_cmd` and `sr_scsi_done`
-        // and holds no other slice of its data.
-        let data = unsafe { xs.data_slice() };
-        let len = data.len().min(datalen);
-        dma[..len].copy_from_slice(&data[..len]);
-        dma
-    } else {
-        // SAFETY: as above; the read's data is decrypted in place.
-        unsafe { xs.data_slice() }
+        _ => Err(Errno::ENOMEM),
     };
 
-    let blkno = wu.swu_blk_start.get();
-    let rv = sr_crypto_request(crwu, mdd_crypto, buf, blkno, encrypt, invoke)
-        .unwrap_or(Err(Errno::ENOMEM));
-    (crwu, rv)
+    let mut st = sd.state.lock();
+    let u = st.unit(w);
+    u.xs = xs;
+    u.ext = ext;
+    (st, rv)
+}
+
+/// A read's half of `sr_crypto_prepare`: the block its decryption starts at, kept in unit
+/// `w`'s extension for [`sr_crypto_done`] (in the caller's section of the state's lock).
+pub fn sr_crypto_read_prepare(st: &mut SdState, w: WuId, blkno: Daddr) {
+    if let Some(cw) = st
+        .unit(w)
+        .ext
+        .as_mut()
+        .and_then(|e| e.downcast_mut::<CryptoWu>())
+    {
+        cw.blkno = blkno;
+    }
 }
 
 /// `sr_crypto_get_kdf`: copies in userland's `struct sr_crypto_kdfinfo` (`bc_opaque`): its
-/// KDF hint goes to the metadata, its mask key to `scr_maskkey`.
+/// KDF hint goes to the metadata `meta` (the volume's crypto item), its mask key to
+/// `scr_maskkey`. The caller holds the metadata's and the crypto state's locks.
 pub fn sr_crypto_get_kdf(
     bc: &mut BiocCreateraid,
-    _sd: &SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    st: &mut CryptoState,
+    meta: Option<&mut SrMetaCrypto>,
 ) -> Result<(), Errno> {
     if bc.bc_opaque_flags & BIOC_SOIN == 0 {
         return Err(Errno::EINVAL);
     }
-    if bc.bc_opaque.is_null() {
+    if bc.bc_opaque == 0 {
         return Err(Errno::EINVAL);
     }
     if bc.bc_opaque_size as usize != KDFINFO_SIZE {
         return Err(Errno::EINVAL);
     }
 
-    let mut raw = [0u8; KDFINFO_SIZE];
-    let mut kdfinfo = SrCryptoKdfinfo::default();
+    let mut kdfinfo: SrCryptoKdfinfo = zeroed();
     let rv = 'out: {
-        if copyin(bc.bc_opaque as usize, &mut raw).is_err() {
+        if copyin(bc.bc_opaque, kdfinfo.as_bytes_mut()).is_err() {
             break 'out Err(Errno::EINVAL);
         }
-        kdfinfo = kdfinfo_from_bytes(&raw);
 
         if kdfinfo.len != bc.bc_opaque_size {
             break 'out Err(Errno::EINVAL);
@@ -592,96 +732,101 @@ pub fn sr_crypto_get_kdf(
 
         // copy KDF hint to disk meta data
         if kdfinfo.flags & SR_CRYPTOKDF_HINT != 0 {
-            let Some(meta) = mdd_crypto.scr_meta() else {
+            let Some(meta) = meta else {
                 break 'out Err(Errno::EINVAL);
             };
             if SR_CRYPTO_KDFHINTBYTES < kdfinfo.genkdf().len as usize {
                 break 'out Err(Errno::EINVAL);
             }
-            kdfhint_copy(meta, &raw, kdfinfo.genkdf().len as usize);
+            kdfhint_copy(meta, &kdfinfo, kdfinfo.genkdf().len as usize);
         }
 
         // copy mask key to run-time meta data
         if kdfinfo.flags & SR_CRYPTOKDF_KEY != 0 {
             // sizeof(scr_maskkey) == sizeof(kdfinfo->maskkey)
-            mdd_crypto.scr_maskkey.set(kdfinfo.maskkey);
+            st.maskkey = kdfinfo.maskkey;
         }
 
         bc.bc_opaque_status = BIOC_SOINOUT_OK;
         Ok(())
     };
 
-    explicit_bzero(&mut raw);
-    kdfinfo_bzero(&mut kdfinfo);
+    explicit_bzero(kdfinfo.as_bytes_mut());
 
     rv
+}
+
+/// Runs `f` on each 16-byte block of `src` into the same block of `dst` (ECB).
+fn ecb_blocks(
+    src: &[u8],
+    dst: &mut [u8],
+    f: impl Fn(&[u8; RIJNDAEL128_BLOCK_LEN]) -> [u8; RIJNDAEL128_BLOCK_LEN],
+) {
+    for (s, d) in src
+        .as_chunks::<RIJNDAEL128_BLOCK_LEN>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<RIJNDAEL128_BLOCK_LEN>().0)
+    {
+        *d = f(s);
+    }
 }
 
 /// `sr_crypto_encrypt`: encrypts the plain text `p` into `c` (as long as `p`) under the
 /// 256-bit `key` with `alg` (`SR_CRYPTOM_AES_ECB_256`). `Err(EIO)` is the C's 1 (bad key),
-/// `Err(EINVAL)` its -1 (unknown algorithm).
-pub fn sr_crypto_encrypt(
-    p: &[Cell<u8>],
-    c: &[Cell<u8>],
-    key: &[u8],
-    alg: u32,
-) -> Result<(), Errno> {
+/// `Err(EINVAL)` its -1 (unknown algorithm). The key schedule is wiped when dropped.
+pub fn sr_crypto_encrypt(p: &[u8], c: &mut [u8], key: &[u8], alg: u32) -> Result<(), Errno> {
     let mut ctx = RijndaelCtx::default();
 
-    let rv = match alg {
-        SR_CRYPTOM_AES_ECB_256 => match ctx.set_key_enc_only(&key[..AES_MAXKEYBYTES]) {
-            Err(_) => Err(Errno::EIO),
-            Ok(()) => {
-                ecb_blocks(p, c, |src, dst| *dst = ctx.encrypt(src));
-                Ok(())
+    match alg {
+        SR_CRYPTOM_AES_ECB_256 => {
+            let Some(key) = key.get(..AES_MAXKEYBYTES) else {
+                return Err(Errno::EIO);
+            };
+            if ctx.set_key_enc_only(key).is_err() {
+                return Err(Errno::EIO);
             }
-        },
+            ecb_blocks(p, c, |src| ctx.encrypt(src));
+            Ok(())
+        }
         _ => {
             // DNPRINTF(SR_D_DIS, "%s: unsupported encryption algorithm %d\n")
             Err(Errno::EINVAL)
         }
-    };
-
-    ctx_bzero(&mut ctx);
-    rv
+    }
 }
 
 /// `sr_crypto_decrypt`: decrypts `c` into `p`; see [`sr_crypto_encrypt`].
-pub fn sr_crypto_decrypt(
-    c: &[Cell<u8>],
-    p: &[Cell<u8>],
-    key: &[u8],
-    alg: u32,
-) -> Result<(), Errno> {
+pub fn sr_crypto_decrypt(c: &[u8], p: &mut [u8], key: &[u8], alg: u32) -> Result<(), Errno> {
     let mut ctx = RijndaelCtx::default();
 
-    let rv = match alg {
-        SR_CRYPTOM_AES_ECB_256 => match ctx.set_key(&key[..AES_MAXKEYBYTES]) {
-            Err(_) => Err(Errno::EIO),
-            Ok(()) => {
-                ecb_blocks(c, p, |src, dst| *dst = ctx.decrypt(src));
-                Ok(())
+    match alg {
+        SR_CRYPTOM_AES_ECB_256 => {
+            let Some(key) = key.get(..AES_MAXKEYBYTES) else {
+                return Err(Errno::EIO);
+            };
+            if ctx.set_key(key).is_err() {
+                return Err(Errno::EIO);
             }
-        },
+            ecb_blocks(c, p, |src| ctx.decrypt(src));
+            Ok(())
+        }
         _ => {
             // DNPRINTF(SR_D_DIS, "%s: unsupported encryption algorithm %d\n")
             Err(Errno::EINVAL)
         }
-    };
-
-    ctx_bzero(&mut ctx);
-    rv
+    }
 }
 
 /// `sr_crypto_calculate_check_hmac_sha1`: `HMAC-SHA1_k(key)` with `k = SHA1(maskkey)`, the
-/// check that tells whether the data keys were decrypted with the right mask key.
+/// check that tells whether the data keys were decrypted with the right mask key. The
+/// contexts are wiped when dropped.
 pub fn sr_crypto_calculate_check_hmac_sha1(
     maskkey: &[u8],
-    key: &[Cell<u8>],
+    key: &[u8],
     check_digest: &mut [u8; SHA1_DIGEST_LENGTH],
 ) {
     let mut shactx = Sha1Ctx::new();
-    let mut chunk = [0u8; 64];
 
     // k = SHA1(mask_key)
     shactx.update(maskkey);
@@ -689,57 +834,44 @@ pub fn sr_crypto_calculate_check_hmac_sha1(
 
     // mac = HMAC_SHA1_k(unencrypted key)
     let mut hmacctx = HmacSha1Ctx::new(&check_key);
-    for part in key.chunks(chunk.len()) {
-        let bytes = &mut chunk[..part.len()];
-        cells_read(bytes, part);
-        hmacctx.update(bytes);
-    }
+    hmacctx.update(key);
     *check_digest = hmacctx.finalize();
 
     explicit_bzero(&mut check_key);
-    explicit_bzero(&mut chunk);
-    // SAFETY: `hmacctx` and `shactx` are locals borrowed exclusively here; volatile stores of
-    // their default (zero) values are not removed (the C's `explicit_bzero`).
-    unsafe {
-        ptr::write_volatile(&mut hmacctx, HmacSha1Ctx::default());
-        ptr::write_volatile(&mut shactx, Sha1Ctx::default());
-    }
 }
 
-/// `sr_crypto_decrypt_key`: decrypts the data keys from the metadata with the mask key and
-/// checks them against the stored HMAC; the mask key is forgotten either way.
-pub fn sr_crypto_decrypt_key(_sd: &SrDiscipline, mdd_crypto: &SrCrypto) -> Result<(), Errno> {
+/// `sr_crypto_decrypt_key`: decrypts the data keys from the metadata `meta` with the mask
+/// key and checks them against the stored HMAC; the mask key is forgotten either way.
+pub fn sr_crypto_decrypt_key(
+    st: &mut CryptoState,
+    meta: Option<&SrMetaCrypto>,
+) -> Result<(), Errno> {
     let mut check_digest = [0u8; SHA1_DIGEST_LENGTH];
-    let mut maskkey = mdd_crypto.scr_maskkey.get();
 
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_decrypt_key\n")
 
     let rv = 'out: {
-        let Some(meta) = mdd_crypto.scr_meta() else {
+        let Some(meta) = meta else {
             break 'out Err(Errno::EIO);
         };
-        if meta.scm_check_alg.get() != SR_CRYPTOC_HMAC_SHA1 {
+        if meta.scm_check_alg != SR_CRYPTOC_HMAC_SHA1 {
             break 'out Err(Errno::EIO);
         }
 
         if sr_crypto_decrypt(
-            key_cells(&meta.scm_key),
-            key_cells(&mdd_crypto.scr_key),
-            &maskkey,
-            meta.scm_mask_alg.get(),
+            meta.scm_key.as_flattened(),
+            st.key.as_flattened_mut(),
+            &st.maskkey,
+            meta.scm_mask_alg,
         ) == Err(Errno::EINVAL)
         {
             break 'out Err(Errno::EIO);
         }
 
         // Check that the key decrypted properly.
-        sr_crypto_calculate_check_hmac_sha1(
-            &maskkey,
-            key_cells(&mdd_crypto.scr_key),
-            &mut check_digest,
-        );
+        sr_crypto_calculate_check_hmac_sha1(&st.maskkey, st.key.as_flattened(), &mut check_digest);
         if meta.chk_hmac_sha1().sch_mac != check_digest {
-            cells_bzero(key_cells(&mdd_crypto.scr_key));
+            explicit_bzero(st.key.as_flattened_mut());
             break 'out Err(Errno::EIO);
         }
 
@@ -747,99 +879,94 @@ pub fn sr_crypto_decrypt_key(_sd: &SrDiscipline, mdd_crypto: &SrCrypto) -> Resul
     };
 
     // we don't need the mask key anymore
-    mdd_crypto.scr_maskkey.set([0; SR_CRYPTO_MAXKEYBYTES]);
-    explicit_bzero(&mut maskkey);
+    explicit_bzero(&mut st.maskkey);
     explicit_bzero(&mut check_digest);
 
     rv
 }
 
 /// `sr_crypto_create_keys`: makes random data keys (AES-XTS-256), stores them masked with
-/// the mask key (AES-256 ECB) and their HMAC check in the metadata, and forgets them.
-pub fn sr_crypto_create_keys(_sd: &SrDiscipline, mdd_crypto: &SrCrypto) -> Result<(), Errno> {
+/// the mask key (AES-256 ECB) and their HMAC check in the metadata `meta`, and forgets them.
+pub fn sr_crypto_create_keys(st: &mut CryptoState, meta: &mut SrMetaCrypto) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_create_keys\n")
 
     if AES_MAXKEYBYTES < SR_CRYPTO_MAXKEYBYTES {
         return Err(Errno::EIO);
     }
-    let Some(meta) = mdd_crypto.scr_meta() else {
-        return Err(Errno::EIO);
-    };
-    let mut maskkey = mdd_crypto.scr_maskkey.get();
 
     // XXX allow user to specify
-    meta.scm_alg.set(SR_CRYPTOA_AES_XTS_256);
+    meta.scm_alg = SR_CRYPTOA_AES_XTS_256;
 
     // generate crypto keys
-    let mut key = [0u8; SR_CRYPTO_KEYBYTES];
-    for k in &mdd_crypto.scr_key {
-        arc4random_buf(&mut key);
-        k.set(key);
-    }
-    explicit_bzero(&mut key);
+    arc4random_buf(st.key.as_flattened_mut());
 
     // Mask the disk keys.
-    meta.scm_mask_alg.set(SR_CRYPTOM_AES_ECB_256);
+    meta.scm_mask_alg = SR_CRYPTOM_AES_ECB_256;
+    let alg = meta.scm_mask_alg;
     let _ = sr_crypto_encrypt(
-        key_cells(&mdd_crypto.scr_key),
-        key_cells(&meta.scm_key),
-        &maskkey,
-        meta.scm_mask_alg.get(),
+        st.key.as_flattened(),
+        meta.scm_key.as_flattened_mut(),
+        &st.maskkey,
+        alg,
     );
 
     // Prepare key decryption check code.
-    meta.scm_check_alg.set(SR_CRYPTOC_HMAC_SHA1);
+    meta.scm_check_alg = SR_CRYPTOC_HMAC_SHA1;
     let mut chk = SrCryptoChkHmacSha1::default();
-    sr_crypto_calculate_check_hmac_sha1(&maskkey, key_cells(&mdd_crypto.scr_key), &mut chk.sch_mac);
+    sr_crypto_calculate_check_hmac_sha1(&st.maskkey, st.key.as_flattened(), &mut chk.sch_mac);
     meta.set_chk_hmac_sha1(&chk);
 
     // Erase the plaintext disk keys
-    cells_bzero(key_cells(&mdd_crypto.scr_key));
-    explicit_bzero(&mut maskkey);
+    explicit_bzero(st.key.as_flattened_mut());
 
-    meta.scm_flags.set(SR_CRYPTOF_KEY | SR_CRYPTOF_KDFHINT);
+    meta.scm_flags = SR_CRYPTOF_KEY | SR_CRYPTOF_KDFHINT;
 
     Ok(())
 }
 
-/// `sr_crypto_change_maskkey`: re-masks the data keys with the mask key of `kdfinfo2` once
-/// the one of `kdfinfo1` is shown right (`EPERM` otherwise), and stores the new KDF hint.
-/// Both mask keys are forgotten.
+/// `sr_crypto_change_maskkey`: re-masks the data keys in the metadata `meta` with the mask
+/// key of `kdfinfo2` once the one of `kdfinfo1` is shown right (`EPERM` otherwise), and
+/// stores the new KDF hint. Both mask keys are forgotten. The caller holds the metadata's
+/// lock and the crypto state's (`st`, whose plain keys the new check is made over).
 pub fn sr_crypto_change_maskkey(
-    sd: &SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    ss: &mut ScState,
+    st: &CryptoState,
+    meta: Option<&mut SrMetaCrypto>,
     kdfinfo1: &mut SrCryptoKdfinfo,
     kdfinfo2: &mut SrCryptoKdfinfo,
 ) -> Result<(), Errno> {
     let mut check_digest = [0u8; SHA1_DIGEST_LENGTH];
-    let ksz = SR_CRYPTO_KEYSZ;
-    let mut p: Option<SrMetaBuf> = None;
+    let mut p: Option<MArray<u8>> = None;
 
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_change_maskkey\n")
 
     let rv = 'out: {
-        let Some(meta) = mdd_crypto.scr_meta() else {
+        let Some(meta) = meta else {
             break 'out Err(Errno::EIO);
         };
-        if meta.scm_check_alg.get() != SR_CRYPTOC_HMAC_SHA1 {
+        if meta.scm_check_alg != SR_CRYPTOC_HMAC_SHA1 {
             break 'out Err(Errno::EIO);
         }
 
-        let c = key_cells(&meta.scm_key);
-        let Some(pb) = SrMetaBuf::new(ksz, M_WAITOK | M_CANFAIL) else {
+        let Some(pb) = MArray::new(M_DEVBUF, M_WAITOK | M_CANFAIL, SR_CRYPTO_KEYSZ, |_| 0u8) else {
             break 'out Err(Errno::EIO);
         };
-        let pc = p.insert(pb).cells();
+        let pk = p.insert(pb);
 
-        if sr_crypto_decrypt(c, pc, &kdfinfo1.maskkey, meta.scm_mask_alg.get())
-            == Err(Errno::EINVAL)
+        let alg = meta.scm_mask_alg;
+        if sr_crypto_decrypt(
+            meta.scm_key.as_flattened(),
+            &mut pk[..],
+            &kdfinfo1.maskkey,
+            alg,
+        ) == Err(Errno::EINVAL)
         {
             break 'out Err(Errno::EIO);
         }
 
-        sr_crypto_calculate_check_hmac_sha1(&kdfinfo1.maskkey, pc, &mut check_digest);
+        sr_crypto_calculate_check_hmac_sha1(&kdfinfo1.maskkey, &pk[..], &mut check_digest);
         if meta.chk_hmac_sha1().sch_mac != check_digest {
-            sr_error(sd.sd_sc(), format_args!("incorrect key or passphrase"));
+            sr_error(ss, format_args!("incorrect key or passphrase"));
             break 'out Err(Errno::EPERM);
         }
 
@@ -849,24 +976,26 @@ pub fn sr_crypto_change_maskkey(
             if len > SR_CRYPTO_KDFHINTBYTES {
                 break 'out Err(Errno::EIO);
             }
-            meta.scm_kdfhint.set([0; SR_CRYPTO_KDFHINTBYTES]);
-            let mut raw = kdfinfo_to_bytes(kdfinfo2);
-            kdfhint_copy(meta, &raw, len);
-            explicit_bzero(&mut raw);
+            explicit_bzero(&mut meta.scm_kdfhint);
+            kdfhint_copy(meta, kdfinfo2, len);
         }
 
         // Mask the disk keys.
-        if sr_crypto_encrypt(pc, c, &kdfinfo2.maskkey, meta.scm_mask_alg.get())
-            == Err(Errno::EINVAL)
+        if sr_crypto_encrypt(
+            &pk[..],
+            meta.scm_key.as_flattened_mut(),
+            &kdfinfo2.maskkey,
+            alg,
+        ) == Err(Errno::EINVAL)
         {
             break 'out Err(Errno::EIO);
         }
 
         // Prepare key decryption check code.
-        meta.scm_check_alg.set(SR_CRYPTOC_HMAC_SHA1);
+        meta.scm_check_alg = SR_CRYPTOC_HMAC_SHA1;
         sr_crypto_calculate_check_hmac_sha1(
             &kdfinfo2.maskkey,
-            key_cells(&mdd_crypto.scr_key),
+            st.key.as_flattened(),
             &mut check_digest,
         );
 
@@ -878,8 +1007,8 @@ pub fn sr_crypto_change_maskkey(
         Ok(()) // Success
     };
 
-    if let Some(pb) = p.take() {
-        cells_bzero(pb.cells());
+    if let Some(mut pb) = p {
+        explicit_bzero(&mut pb);
     }
 
     explicit_bzero(&mut check_digest);
@@ -893,67 +1022,62 @@ pub fn sr_crypto_change_maskkey(
 /// metadata of a one-chunk `KEYDISK` volume with the volume's UUID, whose optional metadata
 /// holds a new random mask key, also kept in `scr_maskkey`. Returns the key disk's chunk.
 pub fn sr_crypto_create_key_disk(
-    sd: &'static SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     dev: Dev,
-) -> Option<&'static SrChunk> {
-    let sc = sd.sd_sc();
-    let mut devname = [0u8; 32];
-
+) -> Option<Chunk> {
     // Create a metadata structure on the key disk and store keying material in the optional
     // metadata.
 
-    sr_meta_getdevname(sc, dev, &mut devname);
-    let dn = Name(devname);
+    let devname = sr_meta_getdevname(dev);
 
     // Make sure chunk is not already in use.
-    let c = sr_chunk_in_use(sc, dev);
+    let c = sr_chunk_in_use(ss, &sr_softc(sd.sc()).hs_lock.read(), dev);
     if c != BIOC_SDINVALID && c != BIOC_SDOFFLINE {
-        sr_error(sc, format_args!("{} is already in use", dn));
+        sr_error(ss, format_args!("{} is already in use", Str(&devname)));
         return None;
     }
 
     // Open device.
-    let vn = key_disk_open(sc, dev, &dn, FREAD | FWRITE)?;
+    let vn = key_disk_open(ss, dev, &devname, FREAD | FWRITE)?;
 
     let key_disk = 'done: {
         // Get partition details.
-        if !key_disk_is_raid(sc, vn, dev, &dn) {
+        if !key_disk_is_raid(ss, vn, dev, &devname) {
             break 'done None;
         }
 
         // Create and populate chunk metadata.
+        let mut key_disk = Chunk::new(dev);
+        strlcpy(&mut key_disk.devname, &devname);
+        key_disk.size = 0;
 
-        let Some(kd) = sr_malloc::<SrChunk>(M_WAITOK) else {
-            break 'done None;
+        let (level, uuid) = {
+            let m = sd.meta.read();
+            (m.md.ssdi().ssd_level, m.md.ssdi().ssd_uuid)
         };
-        // SAFETY: a zeroed chunk (`SrZeroed`); it becomes the volume's key disk, freed by
-        // `sr_crypto_free_resources_internal` (or below on failure).
-        let key_disk: &'static SrChunk = unsafe { kd.as_ref() };
-        let km = &key_disk.src_meta;
+        {
+            let i = key_disk.meta.scmi_mut();
+            i.scm_volid = level;
+            i.scm_chunk_id = 0;
+            i.scm_size = 0;
+            i.scm_coerced_size = 0;
+            strlcpy(&mut i.scm_devname, &devname);
+            i.scm_uuid = uuid;
+        }
+        key_disk.meta.scm_checksum = sr_checksum(key_disk.meta.scmi().as_bytes());
 
-        key_disk.src_dev_mm.set(dev);
-        sr_strlcpy_cell(&key_disk.src_devname, &devname);
-        key_disk.src_size.set(0);
-
-        let ssdi = sd.sd_meta().ssdi();
-        km.scmi().scm_volid.set(ssdi.ssd_level.get());
-        km.scmi().scm_chunk_id.set(0);
-        km.scmi().scm_size.set(0);
-        km.scmi().scm_coerced_size.set(0);
-        sr_strlcpy_cell(&km.scmi().scm_devname, &devname);
-        km.scmi().scm_uuid.set(ssdi.ssd_uuid.get());
-
-        km.scm_checksum.set(sr_checksum(sc, km.scmi().cells()));
-
-        km.scm_status.set(BIOC_SDONLINE as u32);
+        key_disk.meta.scm_status = BIOC_SDONLINE as u32;
 
         // Create and populate our own discipline and metadata.
-
-        if !key_disk_save(sd, mdd_crypto, key_disk) {
-            sr_error(sc, format_args!("could not save metadata to {}", dn));
-            // fail:
-            sr_free(kd, size_of::<SrChunk>());
+        let (key_disk, saved) = key_disk_save(sd, crypto, key_disk, uuid);
+        if !saved {
+            sr_error(
+                ss,
+                format_args!("could not save metadata to {}", Str(&devname)),
+            );
+            // fail: the chunk is freed
             break 'done None;
         }
 
@@ -967,102 +1091,84 @@ pub fn sr_crypto_create_key_disk(
 }
 
 /// The part of `sr_crypto_create_key_disk` that builds the fake one-chunk `KEYDISK`
-/// discipline, generates the mask key into its optional metadata and saves it; the fake
-/// discipline is freed again. Whether the save succeeded.
+/// volume (the volume's `uuid`), generates the mask key into its optional metadata and
+/// saves it: the chunk back, and whether the save succeeded.
 fn key_disk_save(
-    sd: &'static SrDiscipline,
-    mdd_crypto: &SrCrypto,
-    key_disk: &'static SrChunk,
-) -> bool {
-    let Some(smp) = sr_malloc_size::<SrMetadata>(SR_META_BYTES, M_WAITOK) else {
-        return false;
-    };
-    // SAFETY: a zeroed metadata area (`SrZeroed`), freed below.
-    let sm: &SrMetadata = unsafe { smp.as_ref() };
-    let ssdi = sd.sd_meta().ssdi();
-    sm.ssdi().ssd_magic.set(SR_MAGIC);
-    sm.ssdi().ssd_version.set(SR_META_VERSION);
-    sm.ssd_ondisk.set(0);
-    sm.ssdi().ssd_vol_flags.set(0);
-    sm.ssdi().ssd_uuid.set(ssdi.ssd_uuid.get());
-    sm.ssdi().ssd_chunk_no.set(1);
-    sm.ssdi().ssd_volid.set(SR_KEYDISK_VOLID);
-    sm.ssdi().ssd_level.set(SR_KEYDISK_LEVEL);
-    sm.ssdi().ssd_size.set(0);
-    sr_strlcpy_cell(&sm.ssdi().ssd_vendor, b"OPENBSD");
-    sr_strlcpy_cell(&sm.ssdi().ssd_product, b"SR KEYDISK");
-    let mut rev = [0u8; 4];
-    let _ = crate::kern::subr_prf::snprintf(&mut rev, format_args!("{:03}", SR_META_VERSION));
-    sm.ssdi().ssd_revision.set(rev);
-
-    let Some(fp) = sr_malloc::<SrDiscipline>(M_WAITOK) else {
-        sr_free(smp, SR_META_BYTES);
-        return false;
-    };
-    // SAFETY: a zeroed discipline (`SrZeroed`), freed below; it is never on the softc's
-    // list, so nothing else reaches it.
-    let fakesd: &'static SrDiscipline = unsafe { fp.as_ref() };
-    fakesd.sd_sc.set(sd.sd_sc.get());
-    fakesd.sd_meta.set(Some(smp));
-    fakesd.sd_meta_type.set(SR_META_F_NATIVE);
-    fakesd.sd_vol_status.set(BIOC_SVONLINE);
-    sr_strlcpy_cell(&fakesd.sd_name, b"KEYDISK");
-    fakesd.sd_meta_opt.init();
+    sd: &SdRef,
+    crypto: &SrCrypto,
+    key_disk: Chunk,
+    uuid: sysdefs::dev::softraidvar::SrUuid,
+) -> (Chunk, bool) {
+    let mut m = SdMeta::new();
+    {
+        let i = m.md.ssdi_mut();
+        i.ssd_magic = SR_MAGIC;
+        i.ssd_version = SR_META_VERSION;
+        i.ssd_vol_flags = 0;
+        i.ssd_uuid = uuid;
+        i.ssd_chunk_no = 1;
+        i.ssd_volid = SR_KEYDISK_VOLID;
+        i.ssd_level = SR_KEYDISK_LEVEL;
+        i.ssd_size = 0;
+        strlcpy(&mut i.ssd_vendor, b"OPENBSD");
+        strlcpy(&mut i.ssd_product, b"SR KEYDISK");
+        let _ = snprintf(&mut i.ssd_revision, format_args!("{:03}", SR_META_VERSION));
+    }
+    m.md.ssd_ondisk = 0;
 
     // Add chunk to volume.
+    if m.chunks.try_reserve(1).is_err() || m.opt.try_reserve(1).is_err() {
+        return (key_disk, false);
+    }
+    m.chunks.push(key_disk);
+
+    // Generate mask key, and copy it to the optional metadata area.
+    let len = size_of::<SrMetaKeydisk>();
+    let item = MArray::new(M_DEVBUF, M_WAITOK, len, |_| 0u8);
     let mut saved = false;
-    if fakesd.sd_vol.sv_chunks_alloc(1, M_WAITOK).is_ok() {
-        fakesd.sd_vol.set_sv_chunk(0, Some(key_disk));
-        fakesd.sd_vol.sv_chunk_list.init();
-        // SAFETY: the new chunk is on no list; the fake list goes away below, before the
-        // chunk is used anywhere else.
-        unsafe { fakesd.sd_vol.sv_chunk_list.insert_head(key_disk) };
-
-        // Generate mask key.
-        let mut maskkey = [0u8; SR_CRYPTO_MAXKEYBYTES];
-        arc4random_buf(&mut maskkey);
-        mdd_crypto.scr_maskkey.set(maskkey);
-
-        // Copy mask key to optional metadata area.
-        if let Some(omi) = SrMetaOptItem::alloc(size_of::<SrMetaKeydisk>(), M_WAITOK) {
-            let som = omi.omi_som();
-            som.som_type.set(SR_OPT_KEYDISK);
-            som.som_length.set(size_of::<SrMetaKeydisk>() as u32);
-            if let Some(skm) = omi.som_as::<SrMetaKeydisk>() {
-                skm.skm_maskkey.set(maskkey);
-            }
-            // SAFETY: a new item on no list; removed again below.
-            unsafe { fakesd.sd_meta_opt.insert_head(omi) };
-            let ssdi = sm.ssdi();
-            ssdi.ssd_opt_no.set(ssdi.ssd_opt_no.get() + 1);
-
-            // Save metadata.
-            saved = sr_meta_save(fakesd, SR_META_DIRTY).is_ok();
-
-            // SAFETY: the item is the fake list's only element (inserted above).
-            unsafe { fakesd.sd_meta_opt.remove(omi) };
-            cells_bzero(omi.som_cells());
-            // SAFETY: from `SrMetaOptItem::alloc`, on no list now, and unused afterwards.
-            unsafe { SrMetaOptItem::free(omi) };
+    if let Some(mut omi) = item {
+        if let Some(skm) = pod::view_mut::<SrMetaKeydisk>(&mut omi, 0) {
+            let mut st = crypto.state.write();
+            arc4random_buf(&mut st.maskkey);
+            skm.skm_hdr = SrMetaOptHdr {
+                som_type: SR_OPT_KEYDISK,
+                som_length: len as u32,
+                som_checksum: [0; 16],
+            };
+            skm.skm_maskkey = st.maskkey;
         }
-        explicit_bzero(&mut maskkey);
+        m.opt.push(omi);
+        let ssdi = m.md.ssdi_mut();
+        ssdi.ssd_opt_no = ssdi.ssd_opt_no.wrapping_add(1);
 
-        // SAFETY: the chunk is the fake list's only element (inserted above).
-        unsafe { fakesd.sd_vol.sv_chunk_list.remove(key_disk) };
-        fakesd.sd_vol.sv_chunks_free();
+        // Save metadata (the fake discipline has no sync: `sr_meta_save_chunks` alone).
+        let sc = sd.sc();
+        saved = sr_meta_save_chunks(
+            sc,
+            &mut m,
+            SR_META_DIRTY,
+            &mut |dev, area| sr_meta_native_write::<BsdProcGlue>(sc, dev, area),
+            &mut |_| {},
+        )
+        .is_ok();
+
+        for omi in &mut m.opt {
+            explicit_bzero(omi);
+        }
     }
 
-    sr_free(fp, size_of::<SrDiscipline>());
-    sr_free(smp, SR_META_BYTES);
-    saved
+    match m.chunks.pop() {
+        Some(key_disk) => (key_disk, saved),
+        None => (Chunk::new(NODEV), false),
+    }
 }
 
 /// `bdevvp` and `VOP_OPEN` of a key disk; errors are reported as the C does.
-fn key_disk_open(sc: &SrSoftc, dev: Dev, devname: &Name<32>, mode: i32) -> Option<&'static Vnode> {
+fn key_disk_open(ss: &mut ScState, dev: Dev, devname: &[u8], mode: i32) -> Option<&'static Vnode> {
     let vn = match bdevvp(dev) {
         Ok(Some(vn)) => vn,
         _ => {
-            sr_error(sc, format_args!("cannot open key disk {}", devname));
+            sr_error(ss, format_args!("cannot open key disk {}", Str(devname)));
             return None;
         }
     };
@@ -1085,7 +1191,7 @@ fn key_disk_close(vn: &'static Vnode, mode: i32) {
 }
 
 /// Whether the key disk's partition is of type `RAID` (`DIOCGDINFO`).
-fn key_disk_is_raid(sc: &SrSoftc, vn: &'static Vnode, dev: Dev, devname: &Name<32>) -> bool {
+fn key_disk_is_raid(ss: &mut ScState, vn: &'static Vnode, dev: Dev, devname: &[u8]) -> bool {
     let mut label = Disklabel::zeroed();
     let part = diskpart(dev) as usize;
     let Some(p) = curproc() else {
@@ -1098,8 +1204,8 @@ fn key_disk_is_raid(sc: &SrSoftc, vn: &'static Vnode, dev: Dev, devname: &Name<3
     let fstype = label.d_partitions.get(part).map_or(0, |pp| pp.p_fstype);
     if fstype != FS_RAID {
         sr_error(
-            sc,
-            format_args!("{} partition not of type RAID ({})", devname, fstype),
+            ss,
+            format_args!("{} partition not of type RAID ({})", Str(devname), fstype),
         );
         return false;
     }
@@ -1114,92 +1220,84 @@ const OLD_KEYDISK_MASKKEY_OFFSET: usize = size_of::<SrMetaOptHdr>() * size_of::<
 /// `sr_crypto_read_key_disk`: reads the key disk on `dev` and loads its mask key into
 /// `scr_maskkey`. Returns the key disk's chunk.
 pub fn sr_crypto_read_key_disk(
-    sd: &'static SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     dev: Dev,
-) -> Option<&'static SrChunk> {
-    let sc = sd.sd_sc();
-    let som = SrMetaOptHead::new();
-    let mut devname = [0u8; 32];
+) -> Option<Chunk> {
+    let mut som: Vec<MArray<u8>> = Vec::new();
 
     // Load a key disk and load keying material into memory.
 
-    som.init();
-
-    sr_meta_getdevname(sc, dev, &mut devname);
-    let dn = Name(devname);
+    let devname = sr_meta_getdevname(dev);
 
     // Make sure chunk is not already in use.
-    let c = sr_chunk_in_use(sc, dev);
+    let c = sr_chunk_in_use(ss, &sr_softc(sd.sc()).hs_lock.read(), dev);
     if c != BIOC_SDINVALID && c != BIOC_SDOFFLINE {
-        sr_error(sc, format_args!("{} is already in use", dn));
+        sr_error(ss, format_args!("{} is already in use", Str(&devname)));
         return None;
     }
 
     // Open device.
-    let vn = key_disk_open(sc, dev, &dn, FREAD)?;
+    let vn = key_disk_open(ss, dev, &devname, FREAD)?;
 
+    let mut sm: Option<MArray<u8>> = None;
     let key_disk = 'done: {
         // Get partition details.
-        if !key_disk_is_raid(sc, vn, dev, &dn) {
+        if !key_disk_is_raid(ss, vn, dev, &devname) {
             break 'done None;
         }
 
         // Read and validate key disk metadata.
-        let Some(smb) = SrMetaBuf::new(SR_META_BYTES, M_WAITOK) else {
+        let Some(area) = MArray::new(M_DEVBUF, M_WAITOK, SR_META_AREA, |_| 0u8) else {
             break 'done None;
         };
-        let area = smb.cells();
-        if sr_meta_native_read(sd, dev, area, ptr::null_mut()).is_err() {
+        let area = sm.insert(area);
+        if sr_meta_native_read::<BsdProcGlue>(sd.sc(), dev, area).is_err() {
             sr_error(
-                sc,
+                ss,
                 format_args!("native bootprobe could not read native metadata"),
             );
             break 'done None;
         }
 
-        let sm = smb.md();
-        if sr_meta_validate(sd, dev, sm, ptr::null_mut()).is_err() {
+        let Some(hdr) = pod::view_mut::<SrMetadata>(area, 0) else {
+            break 'done None;
+        };
+        if sr_meta_validate(ss, dev, hdr).is_err() {
             // DNPRINTF(SR_D_META, "%s: invalid metadata\n", DEVNAME(sc))
             break 'done None;
         }
 
         // Make sure this is a key disk.
-        if sm.ssdi().ssd_level.get() != SR_KEYDISK_LEVEL {
-            sr_error(sc, format_args!("{} is not a key disk", dn));
+        if hdr.ssdi().ssd_level != SR_KEYDISK_LEVEL {
+            sr_error(ss, format_args!("{} is not a key disk", Str(&devname)));
             break 'done None;
         }
 
         // Construct key disk chunk.
-        let Some(kd) = sr_malloc::<SrChunk>(M_WAITOK) else {
-            break 'done None;
-        };
-        // SAFETY: a zeroed chunk (`SrZeroed`); it becomes the volume's key disk, freed by
-        // `sr_crypto_free_resources_internal`.
-        let key_disk: &'static SrChunk = unsafe { kd.as_ref() };
-        key_disk.src_dev_mm.set(dev);
-        key_disk.src_size.set(0);
-
-        if let Some(cm) = sr_meta_chunk_at(area, 0) {
-            key_disk.src_meta.copy_from(cm);
+        let mut key_disk = Chunk::new(dev);
+        key_disk.size = 0;
+        if let Ok(cm) = SrMetaArea::new(area).and_then(|a| a.chunk_at(0)) {
+            key_disk.meta = *cm;
         }
 
         // Read mask key from optional metadata.
-        sr_meta_opt_load(sc, area, &som);
-        for omi in som.iter() {
-            let omh = omi.omi_som();
-            if omh.som_type.get() == SR_OPT_KEYDISK {
-                if let Some(skm) = omi.som_as::<SrMetaKeydisk>() {
-                    mdd_crypto.scr_maskkey.set(skm.skm_maskkey.get());
+        let _ = sr_meta_opt_load(sd.sc(), area, &mut som);
+        let mut st = crypto.state.write();
+        for omi in &som {
+            let Some(omh) = pod::at::<SrMetaOptHdr>(omi, 0) else {
+                continue;
+            };
+            if omh.som_type == SR_OPT_KEYDISK {
+                if let Some(skm) = pod::view::<SrMetaKeydisk>(omi, 0) {
+                    st.maskkey = skm.skm_maskkey;
                 }
-            } else if omh.som_type.get() == SR_OPT_CRYPTO {
+            } else if omh.som_type == SR_OPT_CRYPTO {
                 // Original keydisk format with key in crypto area.
                 let off = OLD_KEYDISK_MASKKEY_OFFSET;
-                if let Some(src) = omi.som_cells().get(off..off + SR_CRYPTO_MAXKEYBYTES) {
-                    let mut maskkey = [0u8; SR_CRYPTO_MAXKEYBYTES];
-                    cells_read(&mut maskkey, src);
-                    mdd_crypto.scr_maskkey.set(maskkey);
-                    explicit_bzero(&mut maskkey);
+                if let Some(src) = omi.get(off..off + SR_CRYPTO_MAXKEYBYTES) {
+                    st.maskkey.copy_from_slice(src);
                 }
             }
         }
@@ -1208,13 +1306,11 @@ pub fn sr_crypto_read_key_disk(
         Some(key_disk)
     };
 
-    while let Some(omi) = som.first() {
-        // SAFETY: the list's first element; `sr_meta_opt_load` made it with
-        // `SrMetaOptItem::alloc`, and it is unused once off the list.
-        unsafe {
-            som.remove_head();
-            SrMetaOptItem::free(omi);
-        }
+    for mut omi in som {
+        explicit_bzero(&mut omi);
+    }
+    if let Some(mut area) = sm {
+        explicit_bzero(&mut area);
     }
 
     key_disk_close(vn, FREAD);
@@ -1222,163 +1318,197 @@ pub fn sr_crypto_read_key_disk(
     key_disk
 }
 
-/// `sr_crypto_free_sessions`: frees the volume's crypto(9) sessions.
-pub fn sr_crypto_free_sessions(_sd: &SrDiscipline, mdd_crypto: &SrCrypto) {
-    for sid in &mdd_crypto.scr_sid {
-        if sid.get() != u64::MAX {
-            let _ = crypto_freesession(sid.get());
-            sid.set(u64::MAX);
+/// `sr_crypto_free_sessions`: frees the crypto(9) sessions `sid` names and forgets them.
+pub fn sr_crypto_free_sessions(sid: &mut [u64; SR_CRYPTO_MAXKEYS]) {
+    for s in sid {
+        if *s != u64::MAX {
+            let _ = crypto_freesession(*s);
+            *s = u64::MAX;
         }
     }
 }
 
-/// `sr_crypto_alloc_resources_internal`: the work units with their DMA buffers and crypto
+/// `sr_crypto_alloc_resources_internal`: the work units with their buffers and crypto
 /// requests, the ccbs, the data keys (decrypted with the mask key: `EPERM` when it is
 /// wrong) and one crypto(9) session per key in use.
 pub fn sr_crypto_alloc_resources_internal(
-    sd: &'static SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
 ) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_alloc_resources\n")
 
-    let Some(meta) = mdd_crypto.scr_meta() else {
-        sr_error(sd.sd_sc(), format_args!("unknown crypto algorithm"));
-        return Err(Errno::EINVAL);
+    let (scm_alg, size) = {
+        let m = sd.meta.read();
+        (
+            scr_meta_ref(&m).map(|meta| meta.scm_alg),
+            m.md.ssdi().ssd_size,
+        )
     };
-    mdd_crypto.scr_alg.set(CRYPTO_AES_XTS);
-    match meta.scm_alg.get() {
-        SR_CRYPTOA_AES_XTS_128 => mdd_crypto.scr_klen.set(256),
-        SR_CRYPTOA_AES_XTS_256 => mdd_crypto.scr_klen.set(512),
+    let alg = CRYPTO_AES_XTS;
+    let klen = match scm_alg {
+        Some(SR_CRYPTOA_AES_XTS_128) => 256,
+        Some(SR_CRYPTOA_AES_XTS_256) => 512,
         _ => {
-            sr_error(sd.sd_sc(), format_args!("unknown crypto algorithm"));
+            sr_error(ss, format_args!("unknown crypto algorithm"));
             return Err(Errno::EINVAL);
         }
-    }
+    };
 
-    for sid in &mdd_crypto.scr_sid {
-        sid.set(u64::MAX);
-    }
+    // Every scr_sid is -1 until the sessions below exist.
 
     if sr_wu_alloc(sd).is_err() {
-        sr_error(sd.sd_sc(), format_args!("unable to allocate work units"));
+        sr_error(ss, format_args!("unable to allocate work units"));
         return Err(Errno::ENOMEM);
     }
     if sr_ccb_alloc(sd).is_err() {
-        sr_error(sd.sd_sc(), format_args!("unable to allocate CCBs"));
+        sr_error(ss, format_args!("unable to allocate CCBs"));
         return Err(Errno::ENOMEM);
     }
-    if sr_crypto_decrypt_key(sd, mdd_crypto).is_err() {
-        sr_error(sd.sd_sc(), format_args!("incorrect key or passphrase"));
+    let decrypted = {
+        let m = sd.meta.read();
+        let mut st = crypto.state.write();
+        sr_crypto_decrypt_key(&mut st, scr_meta_ref(&m))
+    };
+    if decrypted.is_err() {
+        sr_error(ss, format_args!("incorrect key or passphrase"));
         return Err(Errno::EPERM);
     }
 
     // For each work unit allocate the uio, iovec and crypto structures. These have to be
     // allocated now because during runtime we cannot fail an allocation without failing the
     // I/O (which can cause real problems).
-    for wu in sd.sd_wu.iter() {
-        let crwu = sr_wu_ext::<SrCryptoWuReq>(wu);
-        if let Some(p) = malloc(MAXPHYS, M_DEVBUF, M_WAITOK) {
-            crwu.cr.cr_dmabuf.set(p.as_ptr());
-        }
+    let units = sd.state.lock().wu.len();
+    let mut bufs: Vec<(MArray<u8>, Vec<Cryptodesc<'static>>)> = Vec::new();
+    bufs.try_reserve_exact(units).map_err(|_| Errno::ENOMEM)?;
+    for _ in 0..units {
+        let Some(dmabuf) = MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_DMABUF_SIZE, |_| 0u8) else {
+            return Err(Errno::ENOMEM);
+        };
         let Some(mut crp) = crypto_getreq(SR_CRYPTO_NDESC as i32) else {
             return Err(Errno::ENOMEM);
         };
-        crwu.crp_put(core::mem::take(&mut crp.crp_desc));
+        // `crypto_getreq` fills its descriptors; the unit keeps them empty between requests.
+        bufs.push((dmabuf, descs_put(mem::take(&mut crp.crp_desc))));
     }
 
     // Allocate a session for every 2^SR_CRYPTO_KEY_BLKSHIFT blocks.
-    let num_keys = ((sd.sd_meta().ssdi().ssd_size.get() - 1) >> SR_CRYPTO_KEY_BLKSHIFT) + 1;
+    let num_keys = ((size - 1) >> SR_CRYPTO_KEY_BLKSHIFT) + 1;
     if num_keys > SR_CRYPTO_MAXKEYS as i64 {
         return Err(Errno::EFBIG);
     }
-    for i in 0..num_keys.max(0) as usize {
-        let mut key = mdd_crypto.scr_key[i].get();
+    let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
+    let st = crypto.state.read();
+    for (i, key) in st.key.iter().enumerate().take(num_keys.max(0) as usize) {
         let cri = Cryptoini {
-            cri_alg: mdd_crypto.scr_alg.get(),
-            cri_klen: mdd_crypto.scr_klen.get(),
-            cri_key: &key,
+            cri_alg: alg,
+            cri_klen: klen,
+            cri_key: key,
             ..Cryptoini::default()
         };
-        let r = crypto_newsession(&cri, 0);
-        explicit_bzero(&mut key);
-        match r {
-            Ok(sid) => mdd_crypto.scr_sid[i].set(sid),
+        match crypto_newsession(&cri, 0) {
+            Ok(s) => sid[i] = s,
             Err(_) => {
-                sr_crypto_free_sessions(sd, mdd_crypto);
+                drop(st);
+                sr_crypto_free_sessions(&mut sid);
                 return Err(Errno::EINVAL);
             }
         }
     }
+    let key = MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_KEYBYTES, |i| st.key[0][i]);
+    drop(st);
+    let io = key.and_then(|key| {
+        MArc::new(
+            M_DEVBUF,
+            M_WAITOK,
+            CryptoIo {
+                alg,
+                klen,
+                sid,
+                key,
+            },
+        )
+    });
+    let Some(io) = io else {
+        sr_crypto_free_sessions(&mut sid);
+        return Err(Errno::ENOMEM);
+    };
 
-    sr_hotplug_register(sd, sr_crypto_hotplug);
+    let mut exts: Vec<Box<dyn Any + Send>> = Vec::new();
+    exts.try_reserve_exact(units).map_err(|_| Errno::ENOMEM)?;
+    for (dmabuf, descs) in bufs {
+        exts.push(Box::new(CryptoWu {
+            dmabuf,
+            descs,
+            io: io.clone(),
+            blkno: 0,
+        }));
+    }
+    {
+        let mut st = sd.state.lock();
+        for (u, e) in st.wu.iter_mut().zip(exts) {
+            u.ext = Some(e);
+        }
+    }
+    crypto.state.write().io = Some(io);
+
+    sr_hotplug_register(sd);
 
     Ok(())
 }
 
-/// `sr_crypto_alloc_resources`.
-pub fn sr_crypto_alloc_resources(sd: &'static SrDiscipline) -> Result<(), Errno> {
-    sr_crypto_alloc_resources_internal(sd, &sd.mds().mdd_crypto)
-}
-
 /// `sr_crypto_free_resources_internal`: the key disk, the sessions, the work units with
 /// their buffers and requests, and the ccbs.
-pub fn sr_crypto_free_resources_internal(sd: &'static SrDiscipline, mdd_crypto: &SrCrypto) {
+pub fn sr_crypto_free_resources_internal(sd: &SdRef, crypto: &SrCrypto) {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_free_resources\n")
 
-    if let Some(key_disk) = mdd_crypto.key_disk.take() {
-        chunk_bzero(key_disk);
-        sr_free(NonNull::from(key_disk), size_of::<SrChunk>());
+    let (key_disk, io) = {
+        let mut st = crypto.state.write();
+        (st.key_disk.take(), st.io.take())
+    };
+    if let Some(mut key_disk) = key_disk {
+        chunk_bzero(&mut key_disk);
     }
 
-    sr_hotplug_unregister(sd, sr_crypto_hotplug);
+    sr_hotplug_unregister(sd);
 
-    sr_crypto_free_sessions(sd, mdd_crypto);
-
-    for wu in sd.sd_wu.iter() {
-        let crwu = sr_wu_ext::<SrCryptoWuReq>(wu);
-        if let Some(p) = NonNull::new(crwu.cr.cr_dmabuf.replace(ptr::null_mut())) {
-            free(p, M_DEVBUF, MAXPHYS);
-        }
-        crwu.crp_free();
+    if let Some(io) = io {
+        let mut sid = io.sid;
+        sr_crypto_free_sessions(&mut sid);
     }
 
+    // The units' buffers and requests are freed with the units.
     sr_wu_free(sd);
     sr_ccb_free(sd);
-}
-
-/// `sr_crypto_free_resources`.
-pub fn sr_crypto_free_resources(sd: &'static SrDiscipline) {
-    sr_crypto_free_resources_internal(sd, &sd.mds().mdd_crypto);
 }
 
 /// `sr_crypto_ioctl_internal`: the discipline ioctls of bioctl(8): `SR_IOCTL_GET_KDFHINT`
 /// (copy the KDF hint out) and `SR_IOCTL_CHANGE_PASSPHRASE` (re-mask the keys and save the
 /// metadata).
 pub fn sr_crypto_ioctl_internal(
-    sd: &'static SrDiscipline,
-    mdd_crypto: &SrCrypto,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     bd: &mut BiocDiscipline,
 ) -> Result<(), Errno> {
-    let mut kdfpair = [0u8; KDFPAIR_SIZE];
-    let mut kdfinfo1 = SrCryptoKdfinfo::default();
-    let mut kdfinfo2 = SrCryptoKdfinfo::default();
-    let mut raw = [0u8; KDFINFO_SIZE];
+    let mut kdfpair: SrCryptoKdfpair = zeroed();
+    let mut kdfinfo1: SrCryptoKdfinfo = zeroed();
+    let mut kdfinfo2: SrCryptoKdfinfo = zeroed();
 
     // DNPRINTF(SR_D_IOCTL, "%s: sr_crypto_ioctl %u\n")
 
     let rv = 'bad: {
-        let Some(meta) = mdd_crypto.scr_meta() else {
+        let Some(hint) = scr_meta_ref(&sd.meta.read()).map(|meta| meta.scm_kdfhint) else {
             break 'bad Err(Errno::EIO);
         };
         match bd.bd_cmd {
             SR_IOCTL_GET_KDFHINT => {
                 // Get KDF hint for userland.
                 let size = SR_CRYPTO_KDFHINTBYTES;
-                if bd.bd_data.is_null() || bd.bd_size as usize > size {
+                if bd.bd_data == 0 || bd.bd_size as usize > size {
                     break 'bad Err(Errno::EIO);
                 }
-                let hint = meta.scm_kdfhint.get();
-                if copyout(&hint[..bd.bd_size as usize], bd.bd_data as usize).is_err() {
+                if copyout(&hint[..bd.bd_size as usize], bd.bd_data).is_err() {
                     break 'bad Err(Errno::EIO);
                 }
 
@@ -1389,351 +1519,293 @@ pub fn sr_crypto_ioctl_internal(
                 // Attempt to change passphrase.
 
                 let size = KDFPAIR_SIZE;
-                if bd.bd_data.is_null() || bd.bd_size as usize > size {
+                if bd.bd_data == 0 || bd.bd_size as usize > size {
                     break 'bad Err(Errno::EIO);
                 }
-                if copyin(bd.bd_data as usize, &mut kdfpair).is_err() {
+                if copyin(bd.bd_data, kdfpair.as_bytes_mut()).is_err() {
                     break 'bad Err(Errno::EIO);
                 }
-                let pair = kdfpair_from_bytes(&kdfpair);
 
                 let size = KDFINFO_SIZE;
-                if pair.kdfinfo1 == 0 || pair.kdfsize1 as usize > size {
+                if kdfpair.kdfinfo1 == 0 || kdfpair.kdfsize1 as usize > size {
                     break 'bad Err(Errno::EIO);
                 }
-                if copyin(pair.kdfinfo1, &mut raw).is_err() {
+                if copyin(kdfpair.kdfinfo1, kdfinfo1.as_bytes_mut()).is_err() {
                     break 'bad Err(Errno::EIO);
                 }
-                kdfinfo1 = kdfinfo_from_bytes(&raw);
 
-                if pair.kdfinfo2 == 0 || pair.kdfsize2 as usize > size {
+                if kdfpair.kdfinfo2 == 0 || kdfpair.kdfsize2 as usize > size {
                     break 'bad Err(Errno::EIO);
                 }
-                if copyin(pair.kdfinfo2, &mut raw).is_err() {
+                if copyin(kdfpair.kdfinfo2, kdfinfo2.as_bytes_mut()).is_err() {
                     break 'bad Err(Errno::EIO);
                 }
-                kdfinfo2 = kdfinfo_from_bytes(&raw);
 
-                if sr_crypto_change_maskkey(sd, mdd_crypto, &mut kdfinfo1, &mut kdfinfo2).is_err() {
+                let mut m = sd.meta.write();
+                let changed = {
+                    let st = crypto.state.read();
+                    sr_crypto_change_maskkey(
+                        ss,
+                        &st,
+                        scr_meta(&mut m),
+                        &mut kdfinfo1,
+                        &mut kdfinfo2,
+                    )
+                };
+                if changed.is_err() {
                     break 'bad Err(Errno::EIO);
                 }
 
                 // Save metadata to disk.
-                sr_meta_save(sd, SR_META_DIRTY)
+                sr_meta_save::<BsdProcGlue>(sd, &mut m, SR_META_DIRTY)
             }
 
             _ => Err(Errno::EIO),
         }
     };
 
-    explicit_bzero(&mut kdfpair);
-    explicit_bzero(&mut raw);
-    kdfinfo_bzero(&mut kdfinfo1);
-    kdfinfo_bzero(&mut kdfinfo2);
+    explicit_bzero(kdfpair.as_bytes_mut());
+    explicit_bzero(kdfinfo1.as_bytes_mut());
+    explicit_bzero(kdfinfo2.as_bytes_mut());
 
     rv
 }
 
-/// `sr_crypto_ioctl`.
-pub fn sr_crypto_ioctl(sd: &'static SrDiscipline, bd: &mut BiocDiscipline) -> Result<(), Errno> {
-    sr_crypto_ioctl_internal(sd, &sd.mds().mdd_crypto, bd)
-}
-
-/// `sr_crypto_meta_opt_handler_internal`: takes the `SR_OPT_CRYPTO` item as the volume's
-/// crypto metadata; any other is left to the generic handler (`Err`).
-pub fn sr_crypto_meta_opt_handler_internal(
-    _sd: &SrDiscipline,
-    mdd_crypto: &SrCrypto,
-    omi: &'static SrMetaOptItem,
-) -> Result<(), Errno> {
-    if omi.omi_som().som_type.get() == SR_OPT_CRYPTO
-        && let Some(meta) = omi.som_as::<SrMetaCrypto>()
-    {
-        mdd_crypto.scr_meta.set(ptr::from_ref(meta));
-        return Ok(());
-    }
-
-    Err(Errno::EINVAL)
-}
-
-/// `sr_crypto_meta_opt_handler`.
-pub fn sr_crypto_meta_opt_handler(
-    sd: &'static SrDiscipline,
-    omi: &'static SrMetaOptItem,
-) -> Result<(), Errno> {
-    sr_crypto_meta_opt_handler_internal(sd, &sd.mds().mdd_crypto, omi)
+/// `sr_crypto_meta_opt_handler_internal`: whether the optional item `om` is the volume's
+/// crypto metadata (`scr_meta`, an `SR_OPT_CRYPTO` item), which [`scr_meta`] finds again
+/// among the metadata's items; any other is left to the generic handler (`false`).
+pub fn sr_crypto_meta_opt_handler_internal(om: &[u8]) -> bool {
+    is_crypto_item(om)
 }
 
 /// `sr_crypto_rw`: a write is encrypted into the work unit's buffer, which one ccb then
-/// writes; a read is one ccb into the transfer's buffer, decrypted by `sr_crypto_done`.
-pub fn sr_crypto_rw(wu: &'static SrWorkunit) -> Result<(), Errno> {
+/// writes; a read is one ccb into the transfer's buffer, decrypted by [`sr_crypto_done`].
+pub fn sr_crypto_rw(sd: &SdRef, w: WuId) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_rw wu %p\n")
 
-    sr_validate_io(wu, "sr_crypto_rw")?;
+    let mut st = sd.state.lock();
+    let blkno = match sr_validate_io(sd, &mut st, w, "sr_crypto_rw") {
+        Ok(b) => b,
+        Err(inv) => {
+            drop(st);
+            inv.report(sd);
+            return Err(Errno::EIO);
+        }
+    };
+    let Some(x) = st.xfer(w) else {
+        return Err(Errno::EIO);
+    };
 
-    if wu.xs().flags.get() & SCSI_DATA_OUT != 0 {
-        let mdd_crypto = &wu.dis().mds().mdd_crypto;
-        let (crwu, rv) = sr_crypto_prepare(wu, mdd_crypto, true, crypto_invoke);
+    if x.flags & SCSI_DATA_OUT != 0 {
+        let (st, rv) = sr_crypto_write_prepare(sd, st, w, blkno);
 
         // DNPRINTF(SR_D_INTR, "%s: sr_crypto_rw: wu %p xs: %p\n")
 
-        if rv.is_err() {
+        let Ok(data) = rv else {
             // fail io (once: see the deviations)
             return Err(Errno::EIO);
-        }
-
-        sr_crypto_dev_rw(wu, Some(crwu))
+        };
+        sr_crypto_dev_rw(sd, st, w, &x, blkno, data)
     } else {
-        sr_crypto_dev_rw(wu, None)
+        sr_crypto_read_prepare(&mut st, w, blkno);
+        let Some(data) = x.data_addr() else {
+            return Err(Errno::EIO);
+        };
+        sr_crypto_dev_rw(sd, st, w, &x, blkno, data)
     }
 }
 
-/// `sr_crypto_dev_rw`: the one ccb of the transfer on chunk 0; a write writes `crwu`'s
-/// encrypted buffer.
+/// `sr_crypto_dev_rw`: the one ccb of the transfer `x` on chunk 0 from block `blkno`,
+/// moving the bytes at `data` (a read's transfer, a write's encrypted buffer); then the unit
+/// is scheduled, in the caller's section of the state's lock.
 pub fn sr_crypto_dev_rw(
-    wu: &'static SrWorkunit,
-    crwu: Option<&'static SrCryptoWuReq>,
+    sd: &SdRef,
+    mut st: MutexedGuard<'_, SdState>,
+    w: WuId,
+    x: &XferInfo,
+    blkno: Daddr,
+    data: usize,
 ) -> Result<(), Errno> {
-    let sd = wu.dis();
-    let xs = wu.xs();
-
-    let blkno = wu.swu_blk_start.get();
-
-    // SAFETY: `xs.data()` is valid and reserved for the transfer until it completes
-    // (`ScsiXfer::set_data`), which is after this ccb completes.
-    let ccb = unsafe {
-        sr_ccb_rw(
-            sd,
-            0,
-            blkno,
-            i64::from(xs.datalen()),
-            xs.data(),
-            xs.flags.get(),
-            0,
-        )
-    };
+    let ccb = sr_ccb_rw(
+        sd,
+        &mut st,
+        0,
+        blkno,
+        x.datalen as i64,
+        CcbData::Addr(data),
+        x.flags,
+        0,
+    );
     let Some(ccb) = ccb else {
         // should never happen but handle more gracefully
+        let devname = st.io.devname;
+        drop(st);
         printf(format_args!(
             "{}: {}: too many ccbs queued\n",
-            DEVNAME(sd.sd_sc()),
-            Name(sd.sd_meta().ssd_devname.get())
+            sd.sc().xname(),
+            Str(&devname)
         ));
         return Err(Errno::EINVAL);
     };
-    if xs.flags.get() & SCSI_DATA_IN == 0 {
-        ccb_write_crypted(ccb, crwu);
+    if x.flags & SCSI_DATA_IN == 0 {
+        // The write's buffer is the unit's (`ccb_opaque = crwu`).
+        st.ccb_mut(ccb).opaque = CcbOpaque::Word(w.0);
     }
-    sr_wu_enqueue_ccb(wu, ccb);
-    sr_schedule_wu(wu);
+    sr_wu_enqueue_ccb(sd, &mut st, w, ccb);
+    sr_schedule_wu(sd, st, w);
 
     Ok(())
 }
 
-/// A write ccb writes the work unit's encrypted buffer (`uio->uio_iov->iov_base`, that is
-/// `cr_dmabuf`) and carries the crypto work unit in `ccb_opaque`.
-pub fn ccb_write_crypted(ccb: &SrCcb, crwu: Option<&'static SrCryptoWuReq>) {
-    let Some(crwu) = crwu else {
-        panic(format_args!(
-            "sr_crypto: write without its crypto work unit"
-        ));
+/// A successful read's `sr_crypto_prepare` and `crypto_invoke`: the transfer's bytes
+/// decrypted in place when they are a slice, else through the unit's buffer.
+fn sr_crypto_decrypt_xfer(cw: &mut CryptoWu, xs: &mut ScsiXfer) -> Result<(), Errno> {
+    let n = xs.datalen;
+    let CryptoWu {
+        dmabuf,
+        descs,
+        io,
+        blkno,
+    } = cw;
+    if let Some(data) = xs.data_slice_mut().and_then(|s| s.get_mut(..n)) {
+        return sr_crypto_request(io, descs, data, *blkno, false, crypto_invoke);
+    }
+    let Some(buf) = dmabuf.get_mut(..n) else {
+        return Err(Errno::ENOMEM);
     };
-    ccb.ccb_buf.set_data_ptr(crwu.cr_dmabuf());
-    ccb.ccb_opaque
-        .set(ptr::from_ref(crwu).cast_mut().cast::<c_void>());
+    xs.data_read(0, buf)?;
+    sr_crypto_request(io, descs, buf, *blkno, false, crypto_invoke)?;
+    xs.data_write(0, buf)
 }
 
-/// `sr_crypto_done_internal`: a successful read is decrypted in place; then the transfer is
-/// completed. RAID 1C's rebuild I/O is left to the rebuild.
-pub fn sr_crypto_done_internal(wu: &'static SrWorkunit, mdd_crypto: &SrCrypto) {
-    if wu.swu_flags.get() & SR_WUF_REBUILD != 0 {
+/// `sr_crypto_done`, CRYPTO's and RAID 1C's `sd_scsi_done`: a successful read is decrypted
+/// in place; then the extension goes back into unit `w` and the transfer is completed (one
+/// section of the state's lock, the C's `splbio` around `sr_scsi_done`). A unit without the
+/// midlayer's transfer (RAID 1C's rebuild) is left to its owner.
+pub fn sr_crypto_done(sd: &SdRef, w: WuId, xs: WuXs, mut ext: Option<Box<dyn Any + Send>>) {
+    let WuXs::Scsi(mut xs) = xs else {
         // RAID 1C
+        if ext.is_some() {
+            sr_wu_set_ext(sd, w, ext);
+        }
         return;
-    }
-
-    let xs = wu.xs();
-    let sd = wu.dis();
+    };
 
     // If this was a successful read, initiate decryption of the data.
-    if xs.flags.get() & SCSI_DATA_IN != 0 && xs.error.get() == XS_NOERROR {
+    if xs.flags & SCSI_DATA_IN != 0 && xs.error == XS_NOERROR {
         // DNPRINTF(SR_D_INTR, "%s: sr_crypto_done: crypto_invoke %p\n")
-        let (_crwu, rv) = sr_crypto_prepare(wu, mdd_crypto, false, crypto_invoke);
+        let rv = match ext.as_mut().and_then(|e| e.downcast_mut::<CryptoWu>()) {
+            Some(cw) => sr_crypto_decrypt_xfer(cw, &mut xs),
+            None => Err(Errno::ENOMEM),
+        };
 
         // DNPRINTF(SR_D_INTR, "%s: sr_crypto_done: wu %p xs: %p\n")
 
         if rv.is_err() {
-            xs.error.set(XS_DRIVER_STUFFUP);
+            xs.error = XS_DRIVER_STUFFUP;
         }
-
-        let s = splbio();
-        sr_scsi_done(sd, xs);
-        splx(s);
-        return;
     }
 
-    let s = splbio();
+    sr_wu_set_ext(sd, w, ext);
     sr_scsi_done(sd, xs);
-    splx(s);
-}
-
-/// `sr_crypto_done`.
-pub fn sr_crypto_done(wu: &'static SrWorkunit) {
-    sr_crypto_done_internal(wu, &wu.dis().mds().mdd_crypto);
 }
 
 /// `sr_crypto_hotplug`: disk attach and detach while the volume is up; nothing to do but the
 /// debug print.
-pub fn sr_crypto_hotplug(_sd: &'static SrDiscipline, _diskp: &Disk, _action: i32) {
+pub fn sr_crypto_hotplug(_sd: &SdRef, _dk: &DiskRef, _action: i32) {
     // DNPRINTF(SR_D_MISC, "%s: sr_crypto_hotplug: %s %d\n", DEVNAME(sd->sd_sc),
     //     diskp->dk_name, action)
 }
 
-/// The bytes of a key array (`scr_key`, `scm_key`) as one run of `sizeof(scr_key)` cells.
-fn key_cells(keys: &[Cell<[u8; SR_CRYPTO_KEYBYTES]>; SR_CRYPTO_MAXKEYS]) -> &[Cell<u8>] {
-    // SAFETY: `Cell<[u8; N]>` has the layout of `[u8; N]` (`repr(transparent)` over
-    // `UnsafeCell`), so the array is `SR_CRYPTO_KEYSZ` contiguous bytes; `[Cell<u8>]` has
-    // the same layout and allows the same writes through a shared reference (the reasoning
-    // of `Cell::as_slice_of_cells`), for as long as `keys` is borrowed.
-    unsafe { slice::from_raw_parts(keys.as_ptr().cast::<Cell<u8>>(), SR_CRYPTO_KEYSZ) }
-}
-
-/// Runs `f` on each 16-byte block of `src` into the same block of `dst` (ECB).
-fn ecb_blocks(
-    src: &[Cell<u8>],
-    dst: &[Cell<u8>],
-    f: impl Fn(&[u8; RIJNDAEL128_BLOCK_LEN], &mut [u8; RIJNDAEL128_BLOCK_LEN]),
-) {
-    let mut a = [0u8; RIJNDAEL128_BLOCK_LEN];
-    let mut b = [0u8; RIJNDAEL128_BLOCK_LEN];
-    for (s, d) in src
-        .as_chunks::<RIJNDAEL128_BLOCK_LEN>()
-        .0
-        .iter()
-        .zip(dst.as_chunks::<RIJNDAEL128_BLOCK_LEN>().0)
-    {
-        cells_read(&mut a, s);
-        f(&a, &mut b);
-        cells_write(d, &b);
-    }
-    explicit_bzero(&mut a);
-    explicit_bzero(&mut b);
-}
-
-/// `explicit_bzero(&ctx, sizeof(ctx))` of a rijndael context.
-fn ctx_bzero(ctx: &mut RijndaelCtx) {
-    // SAFETY: `ctx` is exclusively borrowed; a volatile store of the zero context is kept.
-    unsafe { ptr::write_volatile(ctx, RijndaelCtx::default()) };
-}
-
-/// `explicit_bzero` of cells.
-fn cells_bzero(c: &[Cell<u8>]) {
-    for b in c {
-        // SAFETY: `b.as_ptr()` is valid for a write of its byte, which a cell allows through
-        // a shared reference; the store is volatile so that it is kept.
-        unsafe { ptr::write_volatile(b.as_ptr(), 0) };
-    }
-    compiler_fence(Ordering::SeqCst);
-}
-
-/// `explicit_bzero` of a key disk chunk before it is freed, through its cells.
-fn chunk_bzero(c: &SrChunk) {
-    cells_bzero(c.src_meta.cells());
-    c.src_dev_mm.set(0);
-    c.src_vn.set(None);
-    c.src_meta_ondisk.set(0);
-    c.src_devname.set([0; 32]);
-    c.src_duid.set([0; 8]);
-    c.src_size.set(0);
-    c.src_secsize.set(0);
-    compiler_fence(Ordering::SeqCst);
-}
-
-/// `struct sr_crypto_kdfinfo` from its user-space bytes.
-fn kdfinfo_from_bytes(b: &[u8; KDFINFO_SIZE]) -> SrCryptoKdfinfo {
-    let u32_at = |off: usize| {
-        let mut w = [0u8; 4];
-        w.copy_from_slice(&b[off..off + 4]);
-        u32::from_ne_bytes(w)
-    };
-    let hint = offset_of!(SrCryptoKdfinfo, _kdfhint);
-    let mut k = SrCryptoKdfinfo {
-        len: u32_at(offset_of!(SrCryptoKdfinfo, len)),
-        flags: u32_at(offset_of!(SrCryptoKdfinfo, flags)),
-        ..SrCryptoKdfinfo::default()
-    };
-    let mk = offset_of!(SrCryptoKdfinfo, maskkey);
-    k.maskkey
-        .copy_from_slice(&b[mk..mk + SR_CRYPTO_MAXKEYBYTES]);
-    k._kdfhint.generic.len = u32_at(hint + offset_of!(SrCryptoGenkdf, len));
-    k._kdfhint.generic.r#type = u32_at(hint + offset_of!(SrCryptoGenkdf, r#type));
-    k._kdfhint.rounds = u32_at(hint + offset_of!(SrCryptoPbkdf, rounds));
-    let salt = hint + offset_of!(SrCryptoPbkdf, salt);
-    let salt_len = k._kdfhint.salt.len();
-    k._kdfhint.salt.copy_from_slice(&b[salt..salt + salt_len]);
-    k
-}
-
-/// The user-space bytes of a `struct sr_crypto_kdfinfo` (the inverse of
-/// [`kdfinfo_from_bytes`]).
-fn kdfinfo_to_bytes(k: &SrCryptoKdfinfo) -> [u8; KDFINFO_SIZE] {
-    let mut b = [0u8; KDFINFO_SIZE];
-    let mut put = |off: usize, v: &[u8]| b[off..off + v.len()].copy_from_slice(v);
-    let hint = offset_of!(SrCryptoKdfinfo, _kdfhint);
-    put(offset_of!(SrCryptoKdfinfo, len), &k.len.to_ne_bytes());
-    put(offset_of!(SrCryptoKdfinfo, flags), &k.flags.to_ne_bytes());
-    put(offset_of!(SrCryptoKdfinfo, maskkey), &k.maskkey);
-    put(
-        hint + offset_of!(SrCryptoGenkdf, len),
-        &k._kdfhint.generic.len.to_ne_bytes(),
-    );
-    put(
-        hint + offset_of!(SrCryptoGenkdf, r#type),
-        &k._kdfhint.generic.r#type.to_ne_bytes(),
-    );
-    put(
-        hint + offset_of!(SrCryptoPbkdf, rounds),
-        &k._kdfhint.rounds.to_ne_bytes(),
-    );
-    put(hint + offset_of!(SrCryptoPbkdf, salt), &k._kdfhint.salt);
-    b
-}
-
-/// `memcpy(scm_kdfhint, &kdfinfo->genkdf, len)` from the user-space bytes of a kdfinfo:
-/// at most the hint union is copied (see the deviations).
-fn kdfhint_copy(meta: &SrMetaCrypto, raw: &[u8; KDFINFO_SIZE], len: usize) {
+/// `memcpy(scm_kdfhint, &kdfinfo->genkdf, len)`: at most the hint union is copied (see the
+/// deviations).
+fn kdfhint_copy(meta: &mut SrMetaCrypto, kdfinfo: &SrCryptoKdfinfo, len: usize) {
+    let raw = kdfinfo.as_bytes();
     let off = offset_of!(SrCryptoKdfinfo, _kdfhint);
     let n = len.min(KDFHINT_UNION_SIZE).min(SR_CRYPTO_KDFHINTBYTES);
-    let mut hint = meta.scm_kdfhint.get();
-    hint[..n].copy_from_slice(&raw[off..off + n]);
-    meta.scm_kdfhint.set(hint);
-    explicit_bzero(&mut hint);
+    meta.scm_kdfhint[..n].copy_from_slice(&raw[off..off + n]);
 }
 
-/// `explicit_bzero(&kdfinfo, sizeof(kdfinfo))`.
-fn kdfinfo_bzero(k: &mut SrCryptoKdfinfo) {
-    explicit_bzero(&mut k.maskkey);
-    explicit_bzero(&mut k._kdfhint.salt);
-    // SAFETY: `k` is exclusively borrowed; a volatile store of the zero value is kept.
-    unsafe { ptr::write_volatile(k, SrCryptoKdfinfo::default()) };
+/// `explicit_bzero` of a key disk chunk before it is freed.
+fn chunk_bzero(c: &mut Chunk) {
+    explicit_bzero(c.meta.as_bytes_mut());
+    explicit_bzero(&mut c.devname);
+    explicit_bzero(&mut c.duid);
+    c.dev = 0;
+    c.vn = None;
+    c.meta_ondisk = false;
+    c.size = 0;
+    c.secsize = 0;
 }
 
-/// `struct sr_crypto_kdfpair` from its user-space bytes.
-fn kdfpair_from_bytes(b: &[u8; KDFPAIR_SIZE]) -> KdfPair {
-    let usize_at = |off: usize| {
-        let mut w = [0u8; size_of::<usize>()];
-        w.copy_from_slice(&b[off..off + size_of::<usize>()]);
-        usize::from_ne_bytes(w)
-    };
-    let u32_at = |off: usize| {
-        let mut w = [0u8; 4];
-        w.copy_from_slice(&b[off..off + 4]);
-        u32::from_ne_bytes(w)
-    };
-    KdfPair {
-        kdfinfo1: usize_at(offset_of!(SrCryptoKdfpair, kdfinfo1)),
-        kdfsize1: u32_at(offset_of!(SrCryptoKdfpair, kdfsize1)),
-        kdfinfo2: usize_at(offset_of!(SrCryptoKdfpair, kdfinfo2)),
-        kdfsize2: u32_at(offset_of!(SrCryptoKdfpair, kdfsize2)),
+impl SrDiscipline for Crypto {
+    /// `sr_crypto_create`.
+    fn create(
+        &self,
+        sd: &SdRef,
+        ss: &mut ScState,
+        bc: &mut BiocCreateraid,
+        no_chunk: usize,
+        coerced_size: i64,
+    ) -> Result<(), Errno> {
+        sr_crypto_create(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
+    }
+
+    /// `sr_crypto_assemble`.
+    fn assemble(
+        &self,
+        sd: &SdRef,
+        ss: &mut ScState,
+        bc: &mut BiocCreateraid,
+        _no_chunk: usize,
+        data: Option<&[u8]>,
+    ) -> Result<(), Errno> {
+        sr_crypto_assemble(sd, ss, &self.crypto, bc, data)
+    }
+
+    /// `sr_crypto_alloc_resources`.
+    fn alloc_resources(&self, sd: &SdRef, ss: &mut ScState) -> Result<(), Errno> {
+        sr_crypto_alloc_resources_internal(sd, ss, &self.crypto)
+    }
+
+    /// `sr_crypto_free_resources`.
+    fn free_resources(&self, sd: &SdRef) {
+        sr_crypto_free_resources_internal(sd, &self.crypto);
+    }
+
+    /// `sr_crypto_ioctl`.
+    fn ioctl_handler(
+        &self,
+        sd: &SdRef,
+        ss: &mut ScState,
+        bd: &mut BiocDiscipline,
+    ) -> Result<(), Errno> {
+        sr_crypto_ioctl_internal(sd, ss, &self.crypto, bd)
+    }
+
+    /// `sr_crypto_meta_opt_handler`.
+    fn meta_opt_handler(&self, _sd: &SdRef, _idx: usize, om: &[u8]) -> bool {
+        sr_crypto_meta_opt_handler_internal(om)
+    }
+
+    /// `sr_crypto_rw`.
+    fn scsi_rw(&self, sd: &SdRef, wu: WuId) -> Result<(), Errno> {
+        sr_crypto_rw(sd, wu)
+    }
+
+    /// `sr_crypto_done`.
+    fn scsi_done(&self) -> Option<ScsiDoneFn> {
+        Some(sr_crypto_done)
+    }
+
+    /// `mdd_crypto.key_disk`.
+    fn key_disk(&self) -> Option<KeyDisk> {
+        self.crypto.key_disk()
+    }
+
+    /// `sr_crypto_hotplug`.
+    fn hotplug(&self, sd: &SdRef, dk: &DiskRef, action: i32) {
+        sr_crypto_hotplug(sd, dk, action);
     }
 }
 
@@ -1747,6 +1819,8 @@ const _: () = {
     assert!(AES_MAXKEYBYTES >= SR_CRYPTO_MAXKEYBYTES);
     // A request of MAXPHYS bytes fits the work unit's buffer.
     assert!(SR_CRYPTO_DMABUF_SIZE >= MAXPHYS);
+    // `sizeof(scr_key)`.
+    assert!(SR_CRYPTO_KEYSZ == 2048);
 };
 /* </CODE> */
 
@@ -1756,21 +1830,22 @@ mod tests {
     // Tests of the CRYPTO discipline's key handling (the mask cipher, the HMAC check, key
     // creation, unlocking and re-masking, the user structures) and of its I/O path through
     // crypto(9) and the software driver, against references computed outside this tree
-    // (FIPS-197, Python's `hmac`, an IEEE 1619 XTS built on openssl(1)'s AES).
+    // (FIPS-197, Python's `hmac`, an IEEE 1619 XTS built on openssl(1)'s AES). They run on
+    // the free functions over the state they take (`CryptoState`, a `struct sr_meta_crypto`,
+    // the sessions): a volume of the kernel's softraid is not made from `bsd`'s tests.
 
     use super::*;
 
     extern crate std;
-    use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
+
+    use sysdefs::dev::softraidvar::{SR_CRYPTOKDFT_BCRYPT_PBKDF, SR_CRYPTOKDFT_KEYDISK};
 
     use crate::crypto::crypto::crypto_reset;
     use crate::crypto::cryptosoft::{swcr_init, swcr_reset};
     use crate::crypto::testutil::serial;
     use crate::kern::subr_pool::tests::setup_real_memory;
-    use crate::scsi::scsiconf::ScsiXfer;
-    use crate::sys::types::Daddr;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
@@ -1779,53 +1854,24 @@ mod tests {
             .collect()
     }
 
-    fn cells(b: &[u8]) -> Vec<Cell<u8>> {
-        b.iter().map(|&x| Cell::new(x)).collect()
-    }
-
-    fn bytes(c: &[Cell<u8>]) -> Vec<u8> {
-        c.iter().map(Cell::get).collect()
-    }
-
     fn sha1(b: &[u8]) -> [u8; SHA1_DIGEST_LENGTH] {
         let mut ctx = Sha1Ctx::new();
         ctx.update(b);
         ctx.finalize()
     }
 
-    /// A zeroed discipline of a zeroed softc, with in-memory metadata (leaked).
-    fn discipline() -> &'static SrDiscipline {
-        // SAFETY: `SrSoftc` is a `Softc`: all-zero bytes are a valid value of it.
-        let sc: &'static SrSoftc = Box::leak(Box::new(unsafe { core::mem::zeroed::<SrSoftc>() }));
-        // SAFETY: a zeroed discipline (`SrZeroed`), never freed in the tests.
-        let sd: &'static SrDiscipline =
-            unsafe { sr_malloc::<SrDiscipline>(M_WAITOK).unwrap().as_ref() };
-        sd.sd_sc.set(sc);
-        sd.sd_meta.set(Some(
-            sr_malloc_size::<SrMetadata>(SR_META_BYTES, M_WAITOK).unwrap(),
-        ));
-        sd
+    /// A crypto metadata item as `sr_crypto_meta_create` makes it: zeroed.
+    fn meta() -> SrMetaCrypto {
+        zeroed()
     }
 
-    /// An optional metadata item of `type_` and `len` bytes.
-    fn opt_item(type_: u32, len: usize) -> &'static SrMetaOptItem {
-        let omi = SrMetaOptItem::alloc(len, M_WAITOK).unwrap();
-        omi.omi_som().som_type.set(type_);
-        omi.omi_som().som_length.set(len as u32);
-        omi
-    }
-
-    /// A CRYPTO discipline whose crypto metadata item is in place (as after assembly).
-    fn crypto_volume() -> &'static SrDiscipline {
-        let sd = discipline();
-        sr_crypto_discipline_init(sd);
-        let omi = opt_item(SR_OPT_CRYPTO, size_of::<SrMetaCrypto>());
-        sr_crypto_meta_opt_handler(sd, omi).unwrap();
-        sd
-    }
-
-    fn key_bytes(keys: &[Cell<[u8; SR_CRYPTO_KEYBYTES]>; SR_CRYPTO_MAXKEYS]) -> Vec<u8> {
-        bytes(key_cells(keys))
+    /// A `struct sr_crypto_kdfinfo` of `flags` and `maskkey`, its `len` right.
+    fn kdfinfo(flags: u32, maskkey: [u8; 32]) -> SrCryptoKdfinfo {
+        let mut k: SrCryptoKdfinfo = zeroed();
+        k.len = KDFINFO_SIZE as u32;
+        k.flags = flags;
+        k.maskkey = maskkey;
+        k
     }
 
     const MASK_A: [u8; 32] = [0xa5; 32];
@@ -1835,24 +1881,29 @@ mod tests {
     fn mask_cipher_is_aes256_ecb() {
         // FIPS-197 appendix C.3
         let key: Vec<u8> = (0..32).collect();
-        let p = cells(&hex("00112233445566778899aabbccddeeff"));
-        let c = cells(&[0; 16]);
-        sr_crypto_encrypt(&p, &c, &key, SR_CRYPTOM_AES_ECB_256).unwrap();
-        assert_eq!(bytes(&c), hex("8ea2b7ca516745bfeafc49904b496089"));
+        let p = hex("00112233445566778899aabbccddeeff");
+        let mut c = [0u8; 16];
+        sr_crypto_encrypt(&p, &mut c, &key, SR_CRYPTOM_AES_ECB_256).unwrap();
+        assert_eq!(c.to_vec(), hex("8ea2b7ca516745bfeafc49904b496089"));
 
-        let back = cells(&[0; 16]);
-        sr_crypto_decrypt(&c, &back, &key, SR_CRYPTOM_AES_ECB_256).unwrap();
-        assert_eq!(bytes(&back), bytes(&p));
+        let mut back = [0u8; 16];
+        sr_crypto_decrypt(&c, &mut back, &key, SR_CRYPTOM_AES_ECB_256).unwrap();
+        assert_eq!(back.to_vec(), p);
 
         // each 16-byte block on its own (ECB)
-        let p2 = cells(&hex("00112233445566778899aabbccddeeff").repeat(2));
-        let c2 = cells(&[0; 32]);
-        sr_crypto_encrypt(&p2, &c2, &key, SR_CRYPTOM_AES_ECB_256).unwrap();
-        assert_eq!(bytes(&c2[16..]), hex("8ea2b7ca516745bfeafc49904b496089"));
+        let p2 = p.repeat(2);
+        let mut c2 = [0u8; 32];
+        sr_crypto_encrypt(&p2, &mut c2, &key, SR_CRYPTOM_AES_ECB_256).unwrap();
+        assert_eq!(c2[16..].to_vec(), hex("8ea2b7ca516745bfeafc49904b496089"));
 
-        // the C's -1
-        assert_eq!(sr_crypto_encrypt(&p, &c, &key, 7), Err(Errno::EINVAL));
-        assert_eq!(sr_crypto_decrypt(&c, &p, &key, 0), Err(Errno::EINVAL));
+        // the C's -1, and its 1 for a key that cannot be set up
+        assert_eq!(sr_crypto_encrypt(&p, &mut c, &key, 7), Err(Errno::EINVAL));
+        let mut p3 = [0u8; 16];
+        assert_eq!(sr_crypto_decrypt(&c, &mut p3, &key, 0), Err(Errno::EINVAL));
+        assert_eq!(
+            sr_crypto_encrypt(&p, &mut c, &key[..16], SR_CRYPTOM_AES_ECB_256),
+            Err(Errno::EIO)
+        );
     }
 
     #[test]
@@ -1861,7 +1912,7 @@ mod tests {
         let maskkey: Vec<u8> = (0..32).collect();
         let key: Vec<u8> = (0..SR_CRYPTO_KEYSZ).map(|i| (i * 7 + 3) as u8).collect();
         let mut digest = [0u8; SHA1_DIGEST_LENGTH];
-        sr_crypto_calculate_check_hmac_sha1(&maskkey, &cells(&key), &mut digest);
+        sr_crypto_calculate_check_hmac_sha1(&maskkey, &key, &mut digest);
         assert_eq!(
             digest.to_vec(),
             hex("f6bb212fe6c7735143942ccd3448af16c3a324c0")
@@ -1871,327 +1922,289 @@ mod tests {
     #[test]
     fn created_keys_unlock_with_the_mask_key_only() {
         let _g = setup_real_memory();
-        let sd = crypto_volume();
-        let mdd = &sd.mds().mdd_crypto;
-        let meta = mdd.scr_meta().unwrap();
+        let mut st = CryptoState::new();
+        let mut meta = meta();
 
-        mdd.scr_maskkey.set(MASK_A);
-        sr_crypto_create_keys(sd, mdd).unwrap();
-        assert_eq!(meta.scm_alg.get(), SR_CRYPTOA_AES_XTS_256);
-        assert_eq!(meta.scm_mask_alg.get(), SR_CRYPTOM_AES_ECB_256);
-        assert_eq!(meta.scm_check_alg.get(), SR_CRYPTOC_HMAC_SHA1);
-        assert_eq!(meta.scm_flags.get(), SR_CRYPTOF_KEY | SR_CRYPTOF_KDFHINT);
+        st.maskkey = MASK_A;
+        sr_crypto_create_keys(&mut st, &mut meta).unwrap();
+        assert_eq!({ meta.scm_alg }, SR_CRYPTOA_AES_XTS_256);
+        assert_eq!({ meta.scm_mask_alg }, SR_CRYPTOM_AES_ECB_256);
+        assert_eq!({ meta.scm_check_alg }, SR_CRYPTOC_HMAC_SHA1);
+        assert_eq!({ meta.scm_flags }, SR_CRYPTOF_KEY | SR_CRYPTOF_KDFHINT);
         // the plain keys are gone; the masked ones are on the metadata
-        assert!(key_bytes(&mdd.scr_key).iter().all(|&b| b == 0));
-        assert!(key_bytes(&meta.scm_key).iter().any(|&b| b != 0));
+        assert!(st.key.as_flattened().iter().all(|&b| b == 0));
+        assert!(meta.scm_key.as_flattened().iter().any(|&b| b != 0));
 
         // unlock: the keys decrypt, check, and the mask key is forgotten
-        sr_crypto_decrypt_key(sd, mdd).unwrap();
-        assert_eq!(mdd.scr_maskkey.get(), [0; 32]);
-        let plain = key_bytes(&mdd.scr_key);
+        sr_crypto_decrypt_key(&mut st, Some(&meta)).unwrap();
+        assert_eq!(st.maskkey, [0; 32]);
+        let plain = st.key.as_flattened().to_vec();
         assert!(plain.iter().any(|&b| b != 0));
         // they are the masked keys under AES-256-ECB
-        let again = cells(&[0; SR_CRYPTO_KEYSZ]);
-        sr_crypto_encrypt(&cells(&plain), &again, &MASK_A, SR_CRYPTOM_AES_ECB_256).unwrap();
-        assert_eq!(bytes(&again), key_bytes(&meta.scm_key));
+        let mut again = vec![0u8; SR_CRYPTO_KEYSZ];
+        sr_crypto_encrypt(&plain, &mut again, &MASK_A, SR_CRYPTOM_AES_ECB_256).unwrap();
+        assert_eq!(again, meta.scm_key.as_flattened());
         // and the stored check is their HMAC
         let mut digest = [0u8; SHA1_DIGEST_LENGTH];
-        sr_crypto_calculate_check_hmac_sha1(&MASK_A, &cells(&plain), &mut digest);
+        sr_crypto_calculate_check_hmac_sha1(&MASK_A, &plain, &mut digest);
         assert_eq!(meta.chk_hmac_sha1().sch_mac, digest);
 
         // a wrong mask key fails the check and leaves no key behind
-        mdd.scr_maskkey.set(MASK_B);
-        assert_eq!(sr_crypto_decrypt_key(sd, mdd), Err(Errno::EIO));
-        assert!(key_bytes(&mdd.scr_key).iter().all(|&b| b == 0));
-        assert_eq!(mdd.scr_maskkey.get(), [0; 32]);
+        st.maskkey = MASK_B;
+        assert_eq!(sr_crypto_decrypt_key(&mut st, Some(&meta)), Err(Errno::EIO));
+        assert!(st.key.as_flattened().iter().all(|&b| b == 0));
+        assert_eq!(st.maskkey, [0; 32]);
 
-        // the check algorithm must be known
-        meta.scm_check_alg.set(0);
-        mdd.scr_maskkey.set(MASK_A);
-        assert_eq!(sr_crypto_decrypt_key(sd, mdd), Err(Errno::EIO));
+        // the check algorithm must be known, and the item must exist
+        meta.scm_check_alg = 0;
+        st.maskkey = MASK_A;
+        assert_eq!(sr_crypto_decrypt_key(&mut st, Some(&meta)), Err(Errno::EIO));
+        st.maskkey = MASK_A;
+        assert_eq!(sr_crypto_decrypt_key(&mut st, None), Err(Errno::EIO));
+        assert_eq!(st.maskkey, [0; 32]);
     }
 
     #[test]
     fn change_maskkey_rewraps_the_same_keys() {
         let _g = setup_real_memory();
-        let sd = crypto_volume();
-        let mdd = &sd.mds().mdd_crypto;
-        let meta = mdd.scr_meta().unwrap();
+        let mut ss = ScState::new();
+        let mut st = CryptoState::new();
+        let mut meta = meta();
 
-        mdd.scr_maskkey.set(MASK_A);
-        sr_crypto_create_keys(sd, mdd).unwrap();
-        mdd.scr_maskkey.set(MASK_A);
-        sr_crypto_decrypt_key(sd, mdd).unwrap();
-        let plain = key_bytes(&mdd.scr_key);
+        st.maskkey = MASK_A;
+        sr_crypto_create_keys(&mut st, &mut meta).unwrap();
+        st.maskkey = MASK_A;
+        sr_crypto_decrypt_key(&mut st, Some(&meta)).unwrap();
+        let plain = st.key.as_flattened().to_vec();
 
-        let mut k1 = SrCryptoKdfinfo {
-            maskkey: MASK_A,
-            ..SrCryptoKdfinfo::default()
-        };
-        let mut k2 = SrCryptoKdfinfo {
-            flags: SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT,
-            maskkey: MASK_B,
-            ..SrCryptoKdfinfo::default()
-        };
+        let mut k1 = kdfinfo(0, MASK_A);
+        let mut k2 = kdfinfo(SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT, MASK_B);
         k2._kdfhint.generic.len = size_of::<SrCryptoPbkdf>() as u32;
         k2._kdfhint.generic.r#type = SR_CRYPTOKDFT_BCRYPT_PBKDF;
         k2._kdfhint.rounds = 16;
         k2._kdfhint.salt = [0x77; 128];
-        let hint = kdfinfo_to_bytes(&k2)[40..180].to_vec();
-        sr_crypto_change_maskkey(sd, mdd, &mut k1, &mut k2).unwrap();
+        let hint = k2.as_bytes()[40..180].to_vec();
+        sr_crypto_change_maskkey(&mut ss, &st, Some(&mut meta), &mut k1, &mut k2).unwrap();
         assert_eq!(k1.maskkey, [0; 32]);
         assert_eq!(k2.maskkey, [0; 32]);
-        let kdfhint = meta.scm_kdfhint.get();
-        assert_eq!(&kdfhint[..140], &hint[..]);
-        assert!(kdfhint[140..].iter().all(|&b| b == 0));
+        assert_eq!(&meta.scm_kdfhint[..140], &hint[..]);
+        assert!(meta.scm_kdfhint[140..].iter().all(|&b| b == 0));
 
         // the new mask key unlocks the same keys, the old one no more
-        mdd.scr_maskkey.set(MASK_B);
-        sr_crypto_decrypt_key(sd, mdd).unwrap();
-        assert_eq!(key_bytes(&mdd.scr_key), plain);
-        mdd.scr_maskkey.set(MASK_A);
-        assert_eq!(sr_crypto_decrypt_key(sd, mdd), Err(Errno::EIO));
+        st.maskkey = MASK_B;
+        sr_crypto_decrypt_key(&mut st, Some(&meta)).unwrap();
+        assert_eq!(st.key.as_flattened(), &plain[..]);
+        st.maskkey = MASK_A;
+        assert_eq!(sr_crypto_decrypt_key(&mut st, Some(&meta)), Err(Errno::EIO));
 
-        // a wrong old mask key is EPERM and changes nothing
-        mdd.scr_maskkey.set(MASK_B);
-        sr_crypto_decrypt_key(sd, mdd).unwrap();
-        let masked = key_bytes(&meta.scm_key);
-        let mut k1 = SrCryptoKdfinfo {
-            maskkey: MASK_A,
-            ..SrCryptoKdfinfo::default()
-        };
-        let mut k2 = SrCryptoKdfinfo {
-            maskkey: [1; 32],
-            ..SrCryptoKdfinfo::default()
-        };
+        // a wrong old mask key is EPERM, said to bioctl, and changes nothing
+        st.maskkey = MASK_B;
+        sr_crypto_decrypt_key(&mut st, Some(&meta)).unwrap();
+        let masked = meta.scm_key;
+        let mut k1 = kdfinfo(0, MASK_A);
+        let mut k2 = kdfinfo(0, [1; 32]);
         assert_eq!(
-            sr_crypto_change_maskkey(sd, mdd, &mut k1, &mut k2),
+            sr_crypto_change_maskkey(&mut ss, &st, Some(&mut meta), &mut k1, &mut k2),
             Err(Errno::EPERM)
         );
-        assert_eq!(key_bytes(&meta.scm_key), masked);
+        assert_eq!(meta.scm_key, masked);
+        assert_eq!((k1.maskkey, k2.maskkey), ([0; 32], [0; 32]));
+
+        // a hint longer than the metadata's is EIO; no item is EIO
+        let mut k1 = kdfinfo(0, MASK_B);
+        let mut k2 = kdfinfo(SR_CRYPTOKDF_HINT, MASK_A);
+        k2._kdfhint.generic.len = SR_CRYPTO_KDFHINTBYTES as u32 + 1;
+        assert_eq!(
+            sr_crypto_change_maskkey(&mut ss, &st, Some(&mut meta), &mut k1, &mut k2),
+            Err(Errno::EIO)
+        );
+        assert_eq!(meta.scm_key, masked);
+        let mut k1 = kdfinfo(0, MASK_B);
+        let mut k2 = kdfinfo(0, MASK_A);
+        assert_eq!(
+            sr_crypto_change_maskkey(&mut ss, &st, None, &mut k1, &mut k2),
+            Err(Errno::EIO)
+        );
         assert_eq!((k1.maskkey, k2.maskkey), ([0; 32], [0; 32]));
     }
 
     #[test]
-    fn kdfinfo_bytes_round_trip() {
+    fn kdfinfo_is_the_cs_layout() {
         let raw: [u8; KDFINFO_SIZE] = core::array::from_fn(|i| (i * 31 + 5) as u8);
-        let k = kdfinfo_from_bytes(&raw);
+        let mut k: SrCryptoKdfinfo = zeroed();
+        k.as_bytes_mut().copy_from_slice(&raw);
         assert_eq!(k.len, u32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]));
         assert_eq!(&k.maskkey[..], &raw[8..40]);
         assert_eq!(k._kdfhint.salt[127], raw[179]);
-        assert_eq!(kdfinfo_to_bytes(&k), raw);
+        explicit_bzero(k.as_bytes_mut());
+        assert_eq!(k.as_bytes(), &[0; KDFINFO_SIZE][..]);
 
-        let mut k = k;
-        kdfinfo_bzero(&mut k);
-        assert_eq!(kdfinfo_to_bytes(&k), [0; KDFINFO_SIZE]);
-
-        let mut pair = [0u8; KDFPAIR_SIZE];
-        pair[..8].copy_from_slice(&0x1000usize.to_ne_bytes());
-        pair[8..12].copy_from_slice(&180u32.to_ne_bytes());
-        pair[16..24].copy_from_slice(&0x2000usize.to_ne_bytes());
-        pair[24..28].copy_from_slice(&176u32.to_ne_bytes());
-        let p = kdfpair_from_bytes(&pair);
+        let mut pair: SrCryptoKdfpair = zeroed();
+        let b = pair.as_bytes_mut();
+        b[..8].copy_from_slice(&0x1000usize.to_ne_bytes());
+        b[8..12].copy_from_slice(&180u32.to_ne_bytes());
+        b[16..24].copy_from_slice(&0x2000usize.to_ne_bytes());
+        b[24..28].copy_from_slice(&176u32.to_ne_bytes());
         assert_eq!(
-            (p.kdfinfo1, p.kdfsize1, p.kdfinfo2, p.kdfsize2),
+            (pair.kdfinfo1, pair.kdfsize1, pair.kdfinfo2, pair.kdfsize2),
             (0x1000, 180, 0x2000, 176)
         );
     }
 
+    #[test]
+    fn a_hint_copies_at_most_the_union() {
+        let mut m = meta();
+        let mut k = kdfinfo(SR_CRYPTOKDF_HINT, MASK_A);
+        k._kdfhint.salt = [0x42; 128];
+        // the C would read 256 - 140 bytes past the structure
+        kdfhint_copy(&mut m, &k, SR_CRYPTO_KDFHINTBYTES);
+        assert_eq!(&m.scm_kdfhint[..140], &k.as_bytes()[40..180]);
+        assert!(m.scm_kdfhint[140..].iter().all(|&b| b == 0));
+        let mut m = meta();
+        kdfhint_copy(&mut m, &k, 8);
+        assert_eq!(&m.scm_kdfhint[..8], &k.as_bytes()[40..48]);
+        assert!(m.scm_kdfhint[8..].iter().all(|&b| b == 0));
+    }
+
     /// A `bioc_createraid` handing `kdf` in (`BIOC_SOIN`).
-    fn createraid_in(raw: &mut [u8; KDFINFO_SIZE]) -> BiocCreateraid {
-        // SAFETY: a plain C structure of integers and null pointers: all-zero bytes are a value.
-        let mut bc: BiocCreateraid = unsafe { core::mem::zeroed() };
+    fn createraid_in(raw: &mut SrCryptoKdfinfo) -> BiocCreateraid {
+        let mut bc: BiocCreateraid = zeroed();
         bc.bc_key_disk = NODEV;
         bc.bc_opaque_flags = BIOC_SOIN;
         bc.bc_opaque_size = KDFINFO_SIZE as u32;
-        bc.bc_opaque = raw.as_mut_ptr().cast();
+        bc.bc_opaque = raw.as_bytes_mut().as_mut_ptr().addr();
         bc
     }
 
     #[test]
     fn get_kdf_takes_the_hint_and_the_mask_key() {
         let _g = setup_real_memory();
-        let sd = crypto_volume();
-        let mdd = &sd.mds().mdd_crypto;
+        let mut st = CryptoState::new();
+        let mut m = meta();
 
-        let mut k = SrCryptoKdfinfo {
-            len: KDFINFO_SIZE as u32,
-            flags: SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT,
-            maskkey: MASK_B,
-            ..SrCryptoKdfinfo::default()
-        };
+        let mut k = kdfinfo(SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT, MASK_B);
         k._kdfhint.generic.len = 8;
         k._kdfhint.generic.r#type = SR_CRYPTOKDFT_KEYDISK;
-        let mut raw = kdfinfo_to_bytes(&k);
+        let mut raw = k;
         let mut bc = createraid_in(&mut raw);
-        sr_crypto_get_kdf(&mut bc, sd, mdd).unwrap();
+        sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)).unwrap();
         assert_eq!(bc.bc_opaque_status, BIOC_SOINOUT_OK);
-        assert_eq!(mdd.scr_maskkey.get(), MASK_B);
+        assert_eq!(st.maskkey, MASK_B);
+        assert_eq!(&m.scm_kdfhint[..8], &k.as_bytes()[40..48]);
+
+        // a hint without the item to hold it
+        let mut bc = createraid_in(&mut raw);
         assert_eq!(
-            &mdd.scr_meta().unwrap().scm_kdfhint.get()[..8],
-            &raw[40..48]
+            sr_crypto_get_kdf(&mut bc, &mut st, None),
+            Err(Errno::EINVAL)
         );
 
         // the length inside must match, and the size, and the direction
         k.len = 4;
-        let mut raw = kdfinfo_to_bytes(&k);
+        let mut raw = k;
         let mut bc = createraid_in(&mut raw);
-        assert_eq!(sr_crypto_get_kdf(&mut bc, sd, mdd), Err(Errno::EINVAL));
+        assert_eq!(
+            sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)),
+            Err(Errno::EINVAL)
+        );
         bc.bc_opaque_size = 4;
-        assert_eq!(sr_crypto_get_kdf(&mut bc, sd, mdd), Err(Errno::EINVAL));
+        assert_eq!(
+            sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)),
+            Err(Errno::EINVAL)
+        );
         bc.bc_opaque_flags = BIOC_SOOUT;
-        assert_eq!(sr_crypto_get_kdf(&mut bc, sd, mdd), Err(Errno::EINVAL));
+        assert_eq!(
+            sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)),
+            Err(Errno::EINVAL)
+        );
+        bc.bc_opaque_flags = BIOC_SOIN;
+        bc.bc_opaque_size = KDFINFO_SIZE as u32;
+        bc.bc_opaque = 0;
+        assert_eq!(
+            sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)),
+            Err(Errno::EINVAL)
+        );
     }
 
-    #[test]
-    fn meta_create_makes_a_passphrase_volume() {
-        let _g = setup_real_memory();
-        let sd = discipline();
-        sr_crypto_discipline_init(sd);
-        sd.sd_meta().ssdi().ssd_size.set(2048);
-        let mdd = &sd.mds().mdd_crypto;
-
-        let k = SrCryptoKdfinfo {
-            len: KDFINFO_SIZE as u32,
-            flags: SR_CRYPTOKDF_KEY,
-            maskkey: MASK_A,
-            ..SrCryptoKdfinfo::default()
+    /// An optional item of `type_` and `len` bytes, its header set.
+    fn item(type_: u32, len: usize) -> MArray<u8> {
+        let mut b = MArray::new(M_DEVBUF, M_WAITOK, len, |_| 0u8).unwrap();
+        let h = SrMetaOptHdr {
+            som_type: type_,
+            som_length: len as u32,
+            som_checksum: [0; 16],
         };
-        let mut raw = kdfinfo_to_bytes(&k);
-
-        // bioctl first asks for a hint: none yet
-        let mut bc = createraid_in(&mut raw);
-        bc.bc_opaque_flags = BIOC_SOOUT;
-        assert_eq!(sr_crypto_meta_create(sd, mdd, &mut bc), Err(Errno::EAGAIN));
-        assert_eq!(bc.bc_opaque_status, BIOC_SOINOUT_FAILED);
-
-        // a passphrase volume must not be auto-assembled
-        let sd = discipline();
-        sr_crypto_discipline_init(sd);
-        let mdd = &sd.mds().mdd_crypto;
-        let mut bc = createraid_in(&mut raw);
-        bc.bc_flags = BIOC_SCNOAUTOASSEMBLE;
-        sr_crypto_meta_create(sd, mdd, &mut bc).unwrap();
-        assert_eq!(sd.sd_meta().ssdi().ssd_opt_no.get(), 1);
-        let omi = sd.sd_meta_opt.first().unwrap();
-        assert_eq!(omi.omi_som().som_type.get(), SR_OPT_CRYPTO);
-        let meta = mdd.scr_meta().unwrap();
-        assert!(core::ptr::eq(meta, omi.som_as::<SrMetaCrypto>().unwrap()));
-        assert_eq!(meta.scm_flags.get(), SR_CRYPTOF_KEY | SR_CRYPTOF_KDFHINT);
-        mdd.scr_maskkey.set(MASK_A);
-        sr_crypto_decrypt_key(sd, mdd).unwrap();
+        assert!(pod::put(&mut b, 0, &h));
+        b
     }
 
     #[test]
-    fn set_key_paths() {
+    fn meta_opt_handler_takes_only_a_whole_crypto_item() {
         let _g = setup_real_memory();
-        let sd = crypto_volume();
-        let mdd = &sd.mds().mdd_crypto;
-        let mut hint = [0u8; SR_CRYPTO_KDFHINTBYTES];
-        hint[..4].copy_from_slice(&[1, 2, 3, 4]);
-        mdd.scr_meta().unwrap().scm_kdfhint.set(hint);
-        let mut raw = [0u8; KDFINFO_SIZE];
-
-        // the boot loader's key
-        let mut bc = createraid_in(&mut raw);
-        sr_crypto_set_key(sd, mdd, &mut bc, 1, Some(&MASK_B)).unwrap();
-        assert_eq!(mdd.scr_maskkey.get(), MASK_B);
-        assert_eq!(
-            sr_crypto_set_key(sd, mdd, &mut bc, 1, Some(&MASK_B[..8])),
-            Err(Errno::EINVAL)
-        );
-
-        // the hint goes out first
-        let mut out = [0u8; 16];
-        bc.bc_opaque_flags = BIOC_SOOUT;
-        bc.bc_opaque = out.as_mut_ptr().cast();
-        bc.bc_opaque_size = 16;
-        assert_eq!(
-            sr_crypto_set_key(sd, mdd, &mut bc, 1, None),
-            Err(Errno::EAGAIN)
-        );
-        assert_eq!(bc.bc_opaque_status, BIOC_SOINOUT_OK);
-        assert_eq!(&out[..4], &[1, 2, 3, 4]);
-        bc.bc_opaque_size = 300;
-        assert_eq!(
-            sr_crypto_set_key(sd, mdd, &mut bc, 1, None),
-            Err(Errno::EINVAL)
-        );
-
-        // nothing to go by
-        bc.bc_opaque_flags = 0;
-        assert_eq!(
-            sr_crypto_set_key(sd, mdd, &mut bc, 1, None),
-            Err(Errno::EINVAL)
-        );
-    }
-
-    #[test]
-    fn get_kdfhint_ioctl() {
-        let _g = setup_real_memory();
-        let sd = crypto_volume();
-        let mut hint = [0u8; SR_CRYPTO_KDFHINTBYTES];
-        hint[250] = 9;
-        sd.mds()
-            .mdd_crypto
-            .scr_meta()
-            .unwrap()
-            .scm_kdfhint
-            .set(hint);
-
-        let mut out = [0u8; SR_CRYPTO_KDFHINTBYTES];
-        // SAFETY: a plain C structure of integers and null pointers: all-zero bytes are a value.
-        let mut bd: BiocDiscipline = unsafe { core::mem::zeroed() };
-        bd.bd_cmd = SR_IOCTL_GET_KDFHINT;
-        bd.bd_size = SR_CRYPTO_KDFHINTBYTES as u32;
-        bd.bd_data = out.as_mut_ptr().cast();
-        sr_crypto_ioctl(sd, &mut bd).unwrap();
-        assert_eq!(out, hint);
-
-        bd.bd_size += 1;
-        assert_eq!(sr_crypto_ioctl(sd, &mut bd), Err(Errno::EIO));
-        bd.bd_cmd = 0x77;
-        assert_eq!(sr_crypto_ioctl(sd, &mut bd), Err(Errno::EIO));
-    }
-
-    #[test]
-    fn meta_opt_handler_takes_only_the_crypto_item() {
-        let _g = setup_real_memory();
-        let sd = discipline();
-        sr_crypto_discipline_init(sd);
-        let mdd = &sd.mds().mdd_crypto;
-        let kd = opt_item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>());
-        assert_eq!(sr_crypto_meta_opt_handler(sd, kd), Err(Errno::EINVAL));
-        assert!(mdd.scr_meta().is_none());
+        let kd = item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>());
+        assert!(!sr_crypto_meta_opt_handler_internal(&kd));
         // too short to be one
-        let short = opt_item(SR_OPT_CRYPTO, 64);
-        assert_eq!(sr_crypto_meta_opt_handler(sd, short), Err(Errno::EINVAL));
-        let cr = opt_item(SR_OPT_CRYPTO, size_of::<SrMetaCrypto>());
-        sr_crypto_meta_opt_handler(sd, cr).unwrap();
-        assert!(core::ptr::eq(
-            mdd.scr_meta().unwrap(),
-            cr.som_as::<SrMetaCrypto>().unwrap()
-        ));
+        let short = item(SR_OPT_CRYPTO, 64);
+        assert!(!sr_crypto_meta_opt_handler_internal(&short));
+        let cr = item(SR_OPT_CRYPTO, size_of::<SrMetaCrypto>());
+        assert!(sr_crypto_meta_opt_handler_internal(&cr));
     }
 
     #[test]
-    fn discipline_init_sets_up_crypto() {
+    fn the_crypto_item_is_found_among_the_items() {
         let _g = setup_real_memory();
-        let sd = discipline();
-        sr_crypto_discipline_init(sd);
-        assert_eq!(sd.sd_type.get(), SR_MD_CRYPTO);
-        assert_eq!(&sd.sd_name.get()[..7], b"CRYPTO\0");
-        assert_eq!(sd.sd_max_wu.get(), SR_CRYPTO_NOWU);
-        assert_eq!(sd.sd_wu_size(), size_of::<SrCryptoWuReq>());
-        assert!(
-            sd.mds()
-                .mdd_crypto
-                .scr_sid
-                .iter()
-                .all(|s| s.get() == u64::MAX)
+        let mut m = SdMeta::new();
+        assert!(scr_meta_ref(&m).is_none());
+        m.opt.push(item(SR_OPT_KEYDISK, size_of::<SrMetaCrypto>()));
+        m.opt.push(item(SR_OPT_CRYPTO, 64));
+        assert!(scr_meta(&mut m).is_none(), "neither is one");
+        m.opt
+            .insert(0, item(SR_OPT_CRYPTO, size_of::<SrMetaCrypto>()));
+        scr_meta(&mut m).unwrap().scm_alg = SR_CRYPTOA_AES_XTS_128;
+        // an item installboot(8) puts at the head moves it, and it is found all the same
+        m.opt.insert(0, item(0x6f, 100));
+        let meta = scr_meta_ref(&m).unwrap();
+        assert_eq!({ meta.scm_hdr.som_type }, SR_OPT_CRYPTO);
+        assert_eq!({ meta.scm_alg }, SR_CRYPTOA_AES_XTS_128);
+        assert_eq!(
+            { pod::view::<SrMetaCrypto>(&m.opt[1], 0).unwrap().scm_alg },
+            SR_CRYPTOA_AES_XTS_128
         );
-        assert!(sd.sd_scsi_rw.get().is_some() && sd.sd_scsi_done.get().is_some());
-        assert!(sd.sd_scsi_wu_done.get().is_none());
+    }
+
+    #[test]
+    fn discipline_init_names_crypto() {
+        let k = sr_crypto_discipline_init();
+        assert_eq!(k.r#type, SR_MD_CRYPTO);
+        assert_eq!(k.name, "CRYPTO");
+        assert_eq!(k.max_wu, SR_CRYPTO_NOWU);
+        assert_eq!(k.capabilities, SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE);
+        // the units' extensions are made by `sr_crypto_alloc_resources`, not with the units
+        assert!(k.dis.wu_ext().is_none());
+        assert!(k.dis.scsi_done().is_some());
+        assert!(k.dis.key_disk().is_none());
+    }
+
+    #[test]
+    fn a_key_disk_is_reported_from_its_chunk() {
+        let _g = setup_real_memory();
+        let crypto = SrCrypto::new();
+        let mut c = Chunk::new(0x0402);
+        c.meta.scm_status = BIOC_SDONLINE as u32;
+        c.meta.scmi_mut().scm_size = 77;
+        strlcpy(&mut c.meta.scmi_mut().scm_devname, b"sd2d");
+        crypto.state.write().key_disk = Some(c);
+        let kd = crypto.key_disk().unwrap();
+        assert_eq!((kd.status, kd.size), (BIOC_SDONLINE, 77));
+        assert_eq!(&kd.devname[..5], b"sd2d\0");
+
+        // freed: wiped and forgotten
+        let mut c = crypto.state.write().key_disk.take().unwrap();
+        strlcpy(&mut c.devname, b"sd2d");
+        chunk_bzero(&mut c);
+        assert!(c.meta.as_bytes().iter().all(|&b| b == 0));
+        assert!(c.devname.iter().all(|&b| b == 0));
+        assert!(crypto.key_disk().is_none());
     }
 
     /// The XTS key of the reference (`bytes(i * 3 + 1)`), its plain text (`bytes(i * 13 + 7)`)
@@ -2206,35 +2219,36 @@ mod tests {
         (0..1024).map(|i| (i * 13 + 7) as u8).collect()
     }
 
-    /// A volume with the reference key as data key 0 and its software crypto session, and a
-    /// work unit (leaked) with its buffer and descriptors as `sr_crypto_alloc_resources`
-    /// leaves it.
-    fn xts_volume() -> (&'static SrDiscipline, &'static SrCryptoWuReq) {
-        let sd = discipline();
-        sr_crypto_discipline_init(sd);
-        let mdd = &sd.mds().mdd_crypto;
-        mdd.scr_alg.set(CRYPTO_AES_XTS);
-        mdd.scr_klen.set(512);
+    /// The sessions of a volume with the reference key as data key 0 (one software session),
+    /// and a work unit's extension as `sr_crypto_alloc_resources` makes it.
+    fn xts_unit() -> CryptoWu {
         let key: [u8; 64] = core::array::from_fn(|i| (i * 3 + 1) as u8);
-        mdd.scr_key[0].set(key);
         let cri = Cryptoini {
             cri_alg: CRYPTO_AES_XTS,
             cri_klen: 512,
             cri_key: &key,
             ..Cryptoini::default()
         };
-        mdd.scr_sid[0].set(crypto_newsession(&cri, 0).unwrap());
-
-        // SAFETY: a zeroed crypto work unit (`SrZeroed`), leaked.
-        let crwu: &'static SrCryptoWuReq =
-            unsafe { sr_malloc::<SrCryptoWuReq>(M_WAITOK).unwrap().as_ref() };
-        crwu.cr.cr_wu.swu_dis.set(sd);
-        crwu.cr
-            .cr_dmabuf
-            .set(malloc(MAXPHYS, M_DEVBUF, M_WAITOK).unwrap().as_ptr());
+        let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
+        sid[0] = crypto_newsession(&cri, 0).unwrap();
+        let io = MArc::new(
+            M_DEVBUF,
+            M_WAITOK,
+            CryptoIo {
+                alg: CRYPTO_AES_XTS,
+                klen: 512,
+                sid,
+                key: MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_KEYBYTES, |i| key[i]).unwrap(),
+            },
+        )
+        .unwrap();
         let mut crp = crypto_getreq(SR_CRYPTO_NDESC as i32).unwrap();
-        crwu.crp_put(core::mem::take(&mut crp.crp_desc));
-        (sd, crwu)
+        CryptoWu {
+            dmabuf: MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_DMABUF_SIZE, |_| 0u8).unwrap(),
+            descs: descs_put(mem::take(&mut crp.crp_desc)),
+            io,
+            blkno: 0,
+        }
     }
 
     #[test]
@@ -2244,38 +2258,30 @@ mod tests {
         crypto_reset();
         swcr_reset();
         swcr_init();
-        let (sd, crwu) = xts_volume();
-        let mdd = &sd.mds().mdd_crypto;
+        let mut cw = xts_unit();
+        let io = cw.io.clone();
 
         let plain = xts_plain();
         let mut buf = plain.clone();
-        sr_crypto_request(crwu, mdd, &mut buf, 5, true, crypto_invoke)
-            .unwrap()
-            .unwrap();
+        sr_crypto_request(&io, &mut cw.descs, &mut buf, 5, true, crypto_invoke).unwrap();
         assert_eq!(sha1(&buf).to_vec(), hex(XTS_SHA1));
         assert_eq!(buf[..16].to_vec(), hex(XTS_SECTOR0));
         assert_eq!(buf[512..528].to_vec(), hex(XTS_SECTOR1));
 
         // the same plain text at another block is another ciphertext
         let mut other = plain.clone();
-        sr_crypto_request(crwu, mdd, &mut other, 6, true, crypto_invoke)
-            .unwrap()
-            .unwrap();
+        sr_crypto_request(&io, &mut cw.descs, &mut other, 6, true, crypto_invoke).unwrap();
         assert_ne!(other, buf);
 
-        sr_crypto_request(crwu, mdd, &mut buf, 5, false, crypto_invoke)
-            .unwrap()
-            .unwrap();
+        sr_crypto_request(&io, &mut cw.descs, &mut buf, 5, false, crypto_invoke).unwrap();
         assert_eq!(buf, plain);
 
         // the descriptors were given back, empty, their allocation kept
-        let descs: Vec<Cryptodesc<'_>> = crwu.crp_take().unwrap();
-        assert!(descs.is_empty() && descs.capacity() >= SR_CRYPTO_NDESC);
-        crwu.crp_put(descs);
+        assert!(cw.descs.is_empty() && cw.descs.capacity() >= SR_CRYPTO_NDESC);
 
         // the request looks as the C's does
         let mut seen = Vec::new();
-        sr_crypto_request(crwu, mdd, &mut buf, 0x1234, true, |crp| {
+        sr_crypto_request(&io, &mut cw.descs, &mut buf, 0x1234, true, |crp| {
             seen.push((crp.crp_ndesc, crp.crp_ilen, crp.crp_flags, crp.crp_sid));
             for (i, d) in crp.crp_desc.iter().enumerate() {
                 let mut iv = [0u8; 8];
@@ -2293,82 +2299,66 @@ mod tests {
             }
             Ok(())
         })
-        .unwrap()
         .unwrap();
-        assert_eq!(seen, vec![(2, 1024, CRYPTO_F_IOV, mdd.scr_sid[0].get())]);
+        assert_eq!(seen, vec![(2, 1024, CRYPTO_F_IOV, io.sid[0])]);
+        assert!(cw.descs.is_empty() && cw.descs.capacity() >= SR_CRYPTO_NDESC);
 
         // a block past the first 2^30 uses the next key's session (none here)
         let r = sr_crypto_request(
-            crwu,
-            mdd,
+            &io,
+            &mut cw.descs,
             &mut buf,
             1 << SR_CRYPTO_KEY_BLKSHIFT,
             true,
             crypto_invoke,
-        )
-        .unwrap();
+        );
         assert!(r.is_err());
 
-        // a work unit without descriptors cannot run a request
-        let none = crwu.crp_take().unwrap();
-        assert!(sr_crypto_request(crwu, mdd, &mut buf, 5, true, crypto_invoke).is_none());
-        crwu.crp_put(none);
+        // a unit without descriptors cannot run a request, and allocates none
+        let mut none = Vec::new();
+        assert_eq!(
+            sr_crypto_request(&io, &mut none, &mut buf, 5, true, crypto_invoke),
+            Err(Errno::ENOMEM)
+        );
+        assert_eq!(none.capacity(), 0);
     }
 
     #[test]
-    fn prepare_encrypts_writes_aside_and_decrypts_reads_in_place() {
+    fn a_write_is_encrypted_into_the_units_buffer() {
         let _g = setup_real_memory();
         let _s = serial();
         crypto_reset();
         swcr_reset();
         swcr_init();
-        let (sd, crwu) = xts_volume();
-        let mdd = &sd.mds().mdd_crypto;
-        let wu = &crwu.cr.cr_wu;
-        wu.swu_blk_start.set(5);
-        let xs: &'static ScsiXfer = Box::leak(Box::new(ScsiXfer::new()));
-        wu.swu_xs.set(Some(xs));
+        let mut cw = xts_unit();
 
-        // a write: the transfer's data is left alone, the work unit's buffer is encrypted
+        // the transfer's bytes are read into the buffer and encrypted there
         let plain = xts_plain();
-        let data: &'static mut [u8] = plain.clone().leak();
-        xs.flags.set(SCSI_DATA_OUT);
-        // SAFETY: a leaked buffer of 1024 bytes that only this transfer uses.
-        unsafe { xs.set_data(data.as_mut_ptr(), 1024) };
-        let (got, rv) = sr_crypto_prepare(wu, mdd, true, crypto_invoke);
-        rv.unwrap();
-        assert!(core::ptr::eq(got, crwu));
-        // SAFETY: the work unit's MAXPHYS buffer, not in use now.
-        let dma = unsafe { slice::from_raw_parts(crwu.cr_dmabuf(), 1024) };
-        assert_eq!(sha1(dma).to_vec(), hex(XTS_SHA1));
-        // SAFETY: the test owns the transfer.
-        assert_eq!(unsafe { xs.data_slice() }.to_vec(), plain);
+        let addr = sr_crypto_encrypt_wu(
+            &mut cw,
+            1024,
+            5,
+            |b| {
+                b.copy_from_slice(&plain);
+                Ok(())
+            },
+            crypto_invoke,
+        )
+        .unwrap();
+        assert_eq!(addr, cw.dmabuf.as_ptr().addr());
+        assert_eq!(cw.blkno, 5);
+        assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
 
-        // the write's ccb writes the encrypted buffer
-        let ccb: &'static SrCcb = Box::leak(Box::new(SrCcb::new()));
-        ccb_write_crypted(ccb, Some(crwu));
-        assert_eq!(ccb.ccb_buf.data_ptr(), crwu.cr_dmabuf());
+        // a transfer larger than the buffer, or one that cannot be read, is not encrypted
         assert_eq!(
-            ccb.ccb_opaque.get(),
-            ptr::from_ref(crwu).cast_mut().cast::<c_void>()
+            sr_crypto_encrypt_wu(&mut cw, MAXPHYS + 1, 5, |_| Ok(()), crypto_invoke),
+            Err(Errno::ENOMEM)
         );
-
-        // a read of what was written is decrypted in place
-        let back: &'static mut [u8] = dma.to_vec().leak();
-        xs.flags.set(SCSI_DATA_IN);
-        // SAFETY: as above.
-        unsafe { xs.set_data(back.as_mut_ptr(), 1024) };
-        let (_, rv) = sr_crypto_prepare(wu, mdd, false, crypto_invoke);
-        rv.unwrap();
-        // SAFETY: the test owns the transfer.
-        assert_eq!(unsafe { xs.data_slice() }.to_vec(), plain);
-
-        // a rebuild's work unit is not touched (RAID 1C)
-        wu.swu_flags.set(SR_WUF_REBUILD);
-        xs.error.set(XS_NOERROR);
-        sr_crypto_done_internal(wu, mdd);
-        // SAFETY: the test owns the transfer.
-        assert_eq!(unsafe { xs.data_slice() }.to_vec(), plain);
+        assert_eq!(
+            sr_crypto_encrypt_wu(&mut cw, 512, 5, |_| Err(Errno::EFAULT), crypto_invoke),
+            Err(Errno::EFAULT)
+        );
+        assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
     }
 
     #[test]
@@ -2378,11 +2368,14 @@ mod tests {
         crypto_reset();
         swcr_reset();
         swcr_init();
-        let (sd, _crwu) = xts_volume();
-        let mdd = &sd.mds().mdd_crypto;
-        assert_ne!(mdd.scr_sid[0].get(), u64::MAX);
-        sr_crypto_free_sessions(sd, mdd);
-        assert!(mdd.scr_sid.iter().all(|s| s.get() == u64::MAX));
+        let cw = xts_unit();
+        let mut sid = cw.io.sid;
+        assert_ne!(sid[0], u64::MAX);
+        sr_crypto_free_sessions(&mut sid);
+        assert!(sid.iter().all(|&s| s == u64::MAX));
+        // a second free finds none
+        sr_crypto_free_sessions(&mut sid);
+        assert!(sid.iter().all(|&s| s == u64::MAX));
     }
 
     #[test]

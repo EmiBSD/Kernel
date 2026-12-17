@@ -175,8 +175,8 @@
 //!   cd9660's `readdir`.
 //! - N7.boot9: the shutdown's trio, [`vfs_unmountall`], [`vfs_shutdown`] and
 //!   [`vfs_syncwait`] (`bsd`'s since N5.4, over the kernel's `dounmount` and `sys_sync`), is
-//!   here, for the kernel's `boot(9)`: `sr_quiesce` is softraid(4)'s third registered function
-//!   (`kernel::dev::disk`), `panicstr == NULL` is `hal::cpu::panicking` (not `past_caring`:
+//!   here, for the kernel's `boot(9)`: `sr_quiesce` is softraid(4)'s (`kernel::dev::softraid`,
+//!   a registered function of `kernel::dev::disk` until N7.7f), `panicstr == NULL` is `hal::cpu::panicking` (not `past_caring`:
 //!   ddb's `boot sync` syncs, as the C), the kernel lock's release around the wait
 //!   `hal::sync::klock`'s. The reverse walk is `mountlist_safe(true)`, O(1) a step.
 
@@ -1825,8 +1825,8 @@ pub fn vfs_shutdown<G: ProcGlue>(p: &Thread<G>) {
         vfs_unmountall(p);
     }
 
-    // NSOFTRAID > 0: softraid(4)'s registered function, nothing without one.
-    crate::dev::disk::sr_quiesce();
+    // NSOFTRAID > 0: nothing before softraid0 attaches.
+    crate::dev::softraid::sr_quiesce::<G>();
 
     if vfs_syncwait(p, true) != 0 {
         crate::base::prf::printf(format_args!(" giving up\n"));

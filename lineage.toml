@@ -1869,7 +1869,7 @@ license = "none"
 rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach"
+notes = "N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach; N7.7f part D: getbootinfo hands openbsd,sr-bootuuid and openbsd,sr-bootkey to the kernel's softraid (sr_set_bootuuid, sr_set_bootkey; the key's stack copy wiped with explicit_bzero), bsd's SR_BOOTUUID/SR_BOOTKEY StaticCells and their two unsafe blocks gone"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::BOOTSTRAP_DEVICE_MAP_SIZE"
 native = []
@@ -3364,7 +3364,7 @@ notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Au
 rust = "sys/bsd/dev/bio.rs"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
-notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi and softraid (nvme's went at N7.7a) (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7c, N7.7f part D, N8)"
+notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi and softraid (nvme's went at N7.7a) (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7c, N7.7f part D, N8); N7.7f part D: the legacy registration (bio_register, bio_unregister, BioIoctl, LEGACY, legacy_bioctl, bio_status_init) and the status messages' re-exports gone with bsd's softraid, their last user (mpi and nvme are the kernel's): cdevsw[79]'s entry points and bio_test_reset are left (N8)"
 
 [[module]]
 rust = "sys/bsd/dev/biovar.rs"
@@ -5927,52 +5927,22 @@ notes = "M16a: the whole header: struct sdmmc_csd/cid/scr, sdmmc_response, struc
 [[module]]
 rust = "sys/bsd/dev/softraid.rs"
 lz = ["sys/dev/softraid.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/crypto/md5.rs", "sys/kernel/base/task.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/dev/sensors.rs", "sys/kernel/dev/disk.rs", "sys/bsd/scsi/scsi_native.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/softraid_concat.rs"
-lz = ["sys/dev/softraid_concat.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.7f part D: the glue over the kernel's softraid(4) (kernel::dev::softraid): the stub name SOFTRAID_CD, SOFTRAID (the Typed<SoftraidDriver<BsdProcGlue>> cfdata[] names), and the factory BsdSrDisciplines (SrLegacyDisciplines, bridges.toml) of CRYPTO and RAID 1C that softraid_init registers before config_rootfound(\"softraid\"); no logic of its own; forbid; docs/SCAFFOLDING.md (N8, N9)"
 
 [[module]]
 rust = "sys/bsd/dev/softraid_crypto.rs"
 lz = ["sys/dev/softraid_crypto.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/crypto/sha1.rs", "sys/kernel/crypto/hmac.rs", "sys/bsd/crypto/rijndael.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/vnode.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/softraid_raid0.rs"
-lz = ["sys/dev/softraid_raid0.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/softraid_raid1.rs"
-lz = ["sys/dev/softraid_raid1.rs"]
-status = "inherited"
+adapted_by = ["sys/kernel/crypto/sha1.rs", "sys/kernel/crypto/hmac.rs", "sys/bsd/crypto/rijndael.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/softraid.rs", "sys/kernel/dev/softraidvar.rs"]
+notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts)"
 
 [[module]]
 rust = "sys/bsd/dev/softraid_raid1c.rs"
 lz = ["sys/dev/softraid_raid1c.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/softraid_raid5.rs"
-lz = ["sys/dev/softraid_raid5.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/softraid_raid6.rs"
-lz = ["sys/dev/softraid_raid6.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/softraidvar.rs"
-lz = ["sys/dev/softraidvar.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sensors.rs"]
+adapted_by = ["sys/kernel/dev/softraid.rs", "sys/kernel/dev/softraidvar.rs"]
+notes = "N7.7f part D: RAID 1C an implementer of the kernel's SrDiscipline (Raid1c: the read counter an atomic, CRYPTO's SrCrypto), RAID 1's chunk and volume states and completion the kernel's (softraid_raid1), the keys and ioctls CRYPTO's; 7 unsafe -> 0, forbid"
 
 [[module]]
 rust = "sys/kernel/dev/usb/ehcireg.rs"
@@ -9828,7 +9798,7 @@ adapted_by = ["sys/kernel/vm/object.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm
 rust = "sys/bsd/kern/init_main.rs"
 lz = ["sys/kern/init_main.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs"]
 notes = "M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers"
 
 [[module]]
@@ -15510,7 +15480,7 @@ rust = "sys/kernel/fs/subr.rs"
 crate = "kernel"
 lz = ["sys/kern/vfs_subr.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N5.2: vfs_subr.c's vnode table and helpers over VfsTables<G> (one per glue: the vnode BoxPool, items leaked; the free and hold lists under one Mutexed at IPL_BIO; the mount lists, speclisth and the syncer wheel; the Vnops registry by address, VopsId; rootvnode; the device switch); getnewvnode, insmntque, bdevvp, cdevvp, getdevvp, checkalias, vget, vref, vputonfreelist, vput, vrele, vhold, vdrop, vfs_mount_foreach_vnode, vflush, vclean, vrecycle, vgone, vgonel, vfinddev, vdevgone, vcount, vprint, printlockedvnodes, vfs_sysctl as the SysctlNode VfsSysctl, vfs_mountedon, vaccess, vnoperm, vfs_stall, vfs_stall_barrier, vwaitforio, vinvalbuf, vflushbuf, copy_statfs_info; the vnode's BufVnode and VnodeOps impls (from vfs_subr.rs and vm_bsd.rs); the shutdown trio and the NFS export list stay bsd's (D-N5.2-7); N5.3: VfsTables gains namei_pool, nch_pool, the name cache (part 0 of NCLOCK) and nchstats; vfs_test_reset forgets the cache; N5.7c2: hashinit (kern_subr.c's hashinit(9), LZ's kern_subr.rs one, over PinList chains in an MArray; kern_subr.rs listed for it, its other items bsd's) and siphash_key, shared by the UFS inode hash and msdosfs's denode hash; VfsTables gains msdosfs's MsdosfsTables (feature msdosfs), appended last; vfs_test_reset forgets the denode hash; N5.8c1: cd9660's IsofsTables (feature cd9660) after it; N5.8u1: udf's UdfTables (feature udf), appended last (the three pools, nothing for vfs_test_reset to forget: a second udf_init keeps them); N5.9t1: tmpfs's TmpfsTables (feature tmpfs), appended last, vfs_test_reset zeroes its byte counters; N5.9f1: fuse's FuseTables (feature fuse), appended last, vfs_test_reset forgets its inode hash and zeroes its counters (fuse_test_reset); N7.boot9: the shutdown trio from bsd's vfs_subr.rs (vfs_unmountall(p) over mountlist_safe(true) and dounmount with one retry, vfs_shutdown (acct_shutdown, the sync and unmount unless hal::cpu::panicking, the registered sr_quiesce, vfs_syncwait's verdict), vfs_syncwait (bufhead_busy and the dirty queue's head, the kernel lock released around delay; the C's post-decrement of dcount)), for the kernel's boot(9)"
+notes = "N5.2: vfs_subr.c's vnode table and helpers over VfsTables<G> (one per glue: the vnode BoxPool, items leaked; the free and hold lists under one Mutexed at IPL_BIO; the mount lists, speclisth and the syncer wheel; the Vnops registry by address, VopsId; rootvnode; the device switch); getnewvnode, insmntque, bdevvp, cdevvp, getdevvp, checkalias, vget, vref, vputonfreelist, vput, vrele, vhold, vdrop, vfs_mount_foreach_vnode, vflush, vclean, vrecycle, vgone, vgonel, vfinddev, vdevgone, vcount, vprint, printlockedvnodes, vfs_sysctl as the SysctlNode VfsSysctl, vfs_mountedon, vaccess, vnoperm, vfs_stall, vfs_stall_barrier, vwaitforio, vinvalbuf, vflushbuf, copy_statfs_info; the vnode's BufVnode and VnodeOps impls (from vfs_subr.rs and vm_bsd.rs); the shutdown trio and the NFS export list stay bsd's (D-N5.2-7); N5.3: VfsTables gains namei_pool, nch_pool, the name cache (part 0 of NCLOCK) and nchstats; vfs_test_reset forgets the cache; N5.7c2: hashinit (kern_subr.c's hashinit(9), LZ's kern_subr.rs one, over PinList chains in an MArray; kern_subr.rs listed for it, its other items bsd's) and siphash_key, shared by the UFS inode hash and msdosfs's denode hash; VfsTables gains msdosfs's MsdosfsTables (feature msdosfs), appended last; vfs_test_reset forgets the denode hash; N5.8c1: cd9660's IsofsTables (feature cd9660) after it; N5.8u1: udf's UdfTables (feature udf), appended last (the three pools, nothing for vfs_test_reset to forget: a second udf_init keeps them); N5.9t1: tmpfs's TmpfsTables (feature tmpfs), appended last, vfs_test_reset zeroes its byte counters; N5.9f1: fuse's FuseTables (feature fuse), appended last, vfs_test_reset forgets its inode hash and zeroes its counters (fuse_test_reset); N7.boot9: the shutdown trio from bsd's vfs_subr.rs (vfs_unmountall(p) over mountlist_safe(true) and dounmount with one retry, vfs_shutdown (acct_shutdown, the sync and unmount unless hal::cpu::panicking, the registered sr_quiesce, vfs_syncwait's verdict), vfs_syncwait (bufhead_busy and the dirty queue's head, the kernel lock released around delay; the C's post-decrement of dcount)), for the kernel's boot(9); N7.7f part D: vfs_shutdown calls softraid::sr_quiesce by name (softraid(4) is the kernel's)"
 [[module.fn]]
 lz = "sys/kern/vfs_subr.rs::IFTOVT_TAB"
 native = ["sys/kernel/fs/vnode.rs::IFTOVT_TAB"]
@@ -18965,7 +18935,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -27455,7 +27425,7 @@ rust = "sys/kernel/dev/disk.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_disk.rs", "sys/sys/disk.rs", "sys/conf/swapgeneric.rs"]
 status = "redesigned"
-notes = "N7.1d: struct disk a counted block (MArc, Disk::new for disk_construct), its lock a RawRwlock (Disk::lock/lock_nointr, the guard's drop disk_unlock), dk_mtx a Mutexed of the metrics at IPL_BIO, the in-core label 147 relaxed words (label_store, label, geom's LabelGeom on the I/O path), disklist a PinList under DISKS with each disk's list handle parked on it (disk_next walks), the label task a set_shared task; the label code over a LabelBuf (the geteblk token and a Strat closure: strat + biowait); softraid's two callbacks registered (softraid_hooks); LZ's 22 + 7 unsafe gone; N7.boot9: softraid_hooks(attach, map_root, quiesce): sr_quiesce is softraid(4)'s third registered function, called by the kernel's vfs_shutdown, nothing before a registration"
+notes = "N7.1d: struct disk a counted block (MArc, Disk::new for disk_construct), its lock a RawRwlock (Disk::lock/lock_nointr, the guard's drop disk_unlock), dk_mtx a Mutexed of the metrics at IPL_BIO, the in-core label 147 relaxed words (label_store, label, geom's LabelGeom on the I/O path), disklist a PinList under DISKS with each disk's list handle parked on it (disk_next walks), the label task a set_shared task; the label code over a LabelBuf (the geteblk token and a Strat closure: strat + biowait); softraid's two callbacks registered (softraid_hooks); LZ's 22 + 7 unsafe gone; N7.boot9: softraid_hooks(attach, map_root, quiesce): sr_quiesce is softraid(4)'s third registered function, called by the kernel's vfs_shutdown, nothing before a registration; N7.7f part D: the hooks gone with softraid(4) in the kernel: disk_attach and disk_detach call softraid::sr_disk_attach (a no-op until sr_attach sets SR_DISK_ATTACH, the C's softraid_disk_attach pointer), setroot sr_map_root and vfs_shutdown sr_quiesce by name"
 
 [[module.fn]]
 lz = "sys/kern/subr_disk.rs::buf_bytes"
@@ -27495,8 +27465,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/subr_disk.rs::SOFTRAID_DISK_ATTACH"
-native = ["softraid_hooks", "softraid_hooks_off"]
-kind = "split"
+native = ["sys/kernel/dev/softraid.rs::SR_DISK_ATTACH"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/disk.rs::Disk::label_mut"
@@ -31216,6 +31186,10 @@ reason = "bioioctl reads the cookie and bio_locate as sysdefs AbiPod images (hal
 lz = "sys/dev/bio.rs::bio_delegate_ioctl"
 native = ["bioioctl"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/dev/bio.rs::BioIoctl"
+native = ["BioIoctlFn"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/softraidvar.rs"
@@ -31223,6 +31197,502 @@ crate = "kernel"
 lz = ["sys/dev/softraidvar.rs"]
 status = "redesigned"
 notes = "N7.7f A1: softraid's metadata area behind bounded views, 0 unsafe: SrMetaArea and SrMetaAreaMut lend sysdefs' packed structures in place through hal::mem::pod::view/view_mut (LZ's unsafe trait SrMetaView and its Cell<u8> casts are bsd's until part B), header(), chunk_at(i), opt_iter() over the ssd_opt_no items (old fixed-length records and variable items), every offset a checked add against the area's length: a damaged chunk is an SrMetaError (OptTooShort, OptPastEnd, ChunkPastEnd, UnknownOldType for F2), never a read outside or a panic; part B (B1): the kernel structures, the work units and ccbs in arrays inside one Mutexed<SdState> at IPL_BIO with IdxQueue index queues (O(1), a double insert or a foreign removal panics), Chunk, SdMeta behind an Rwlocked, Discipline (state, meta, the ccbs' bufpl headers, tasks), SrSoftc, Kicks, and the SrDiscipline trait whose default methods are the C's sd_* defaults (U203); B5: scsi_wu_done takes and answers the state lock's guard (WuDone gone), IoChunk carries the chunk's size for CONCAT, XferInfo::data_addr; B4a: the lock order softc lock, hs_lock, meta, state (the C's hs_lock/sc_lock inversion fixed), sc_sensor_task inside ScState under sc_lock, the trait's rebuild(sd, save) with the save a plain fn (SrMetaSaveFn, sr_meta_save::<G>: a trait object method cannot be generic, docs/SCAFFOLDING.md); B4c: SrBootChunk (the header by value) and SrBootVolume (its chunks a Vec) for the boot assembly, whose lists are Vecs (SrDisk and the SLIST heads and links go with bsd's copy at part D), sc_scsibus a ReadMostly slot the attach fills and the detach empties (the scsibus's adapter holds the softc); review: SdMeta::retired, the vnodes a rebuild took from its chunk (262); sd_reb_abort an AtomicBool of Discipline, out of SdState"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCryptoPbkdf::default"
+native = []
+kind = "dropped"
+reason = "sysdefs's SrCryptoPbkdf is AbiPod: a zeroed one is hal::user::zeroed()"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::PackedInt"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::packed_int"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::PackedCell"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::PackedCell::zeroed"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::PackedCell::get"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::PackedCell::set"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::PackedCell::fmt"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaView"
+native = ["SrMetaArea", "SrMetaAreaMut"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::cells_copy"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::cells_write"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::cells_read"
+native = []
+kind = "dropped"
+reason = "the metadata structures are sysdefs's #[repr(C, packed)] AbiPod values, read and written by value through softraidvar's bounded views (SrMetaArea, SrMetaAreaMut); no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::sr_view"
+native = ["SrMetaArea::chunk_at", "SrMetaArea::opt_iter"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrZeroed"
+native = []
+kind = "dropped"
+reason = "each structure is an owned value (Box, MArray, Vec) allocated where the C mallocs it and freed with its owner; no zeroed raw allocation"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::sr_malloc"
+native = []
+kind = "dropped"
+reason = "each structure is an owned value (Box, MArray, Vec) allocated where the C mallocs it and freed with its owner; no zeroed raw allocation"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::sr_malloc_size"
+native = []
+kind = "dropped"
+reason = "each structure is an owned value (Box, MArray, Vec) allocated where the C mallocs it and freed with its owner; no zeroed raw allocation"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::sr_free"
+native = []
+kind = "dropped"
+reason = "each structure is an owned value (Box, MArray, Vec) allocated where the C mallocs it and freed with its owner; no zeroed raw allocation"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDisk"
+native = ["sys/kernel/dev/softraid.rs::sr_boot_scan"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiskHead"
+native = ["sys/kernel/dev/softraid.rs::sr_boot_scan"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaOptItem"
+native = ["SdMeta", "SrMetaOpt"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaOptItem::alloc"
+native = ["sys/kernel/dev/softraid.rs::sr_meta_opt_load"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaOptItem::free"
+native = []
+kind = "dropped"
+reason = "an optional item is an MArray<u8> of SdMeta::opt, freed with it"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaOptItem::som_cells"
+native = []
+kind = "dropped"
+reason = "an optional item is its own bytes (an MArray<u8> of SdMeta::opt)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaOptItem::omi_som"
+native = ["SrMetaOpt::hdr"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaOptItem::som_as"
+native = ["SrMetaOpt"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrMetaOptHead"
+native = ["SdMeta"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrBootChunk::sbc_metadata"
+native = []
+kind = "dropped"
+reason = "SrBootChunk keeps the validated header by value (its sbc_metadata field)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrBootChunkHead"
+native = ["sys/kernel/dev/softraid.rs::sr_boot_scan"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrBootVolumeHead"
+native = ["sys/kernel/dev/softraid.rs::sr_boot_volumes"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::DEVNAME"
+native = []
+kind = "dropped"
+reason = "the softc's name is its node's (DevRef::xname, Discipline::sc)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCcb"
+native = ["Ccb"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCcb::new"
+native = ["Ccb::new"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCcb::wu"
+native = []
+kind = "dropped"
+reason = "a ccb names its unit by index (Ccb's wu, a WuId of SdState's slots)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCcb::dis"
+native = []
+kind = "dropped"
+reason = "the discipline is the caller's SdRef; a ccb is an element of its SdState"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCcb::default"
+native = ["Ccb::default"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::sr_ccb_from_buf"
+native = ["sys/kernel/dev/softraid.rs::sr_ccb_done"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCcbList"
+native = ["IdxQueue", "CcbLink"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrWorkunit"
+native = ["Workunit"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrWorkunit::dis"
+native = []
+kind = "dropped"
+reason = "the discipline is the caller's SdRef; a unit is an element of its SdState"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrWorkunit::xs"
+native = ["WuXs", "SdState::xfer"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrWuList"
+native = ["IdxQueue", "WuLink", "WuDoneLink"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrWuAllList"
+native = ["Slots"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrWorkunitExt"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::sr_wu_ext"
+native = ["sys/kernel/dev/softraid.rs::sr_wu_set_ext"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrRaid0"
+native = ["sys/kernel/dev/softraid_raid0.rs::Raid0"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrRaid1"
+native = ["sys/kernel/dev/softraid_raid1.rs::Raid1"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrRaid5"
+native = ["sys/kernel/dev/softraid_raid5.rs::Raid5"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrRaid6"
+native = ["sys/kernel/dev/softraid_raid6.rs::Raid6"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCryptoWu"
+native = ["sys/bsd/dev/softraid_crypto.rs::CryptoWu"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SR_CRYPTO_DMABUF_SIZE"
+native = ["sys/bsd/dev/softraid_crypto.rs::SR_CRYPTO_DMABUF_SIZE"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCrypto"
+native = ["sys/bsd/dev/softraid_crypto.rs::SrCrypto"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrCrypto::scr_meta"
+native = ["sys/bsd/dev/softraid_crypto.rs::scr_meta"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrConcat"
+native = ["sys/kernel/dev/softraid_concat.rs::Concat"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrRaid1c"
+native = ["sys/bsd/dev/softraid_raid1c.rs::Raid1c"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdDisSpecific"
+native = ["DisciplineKind", "SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrChunk"
+native = ["Chunk"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrChunkHead"
+native = ["SdMeta"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrVolume"
+native = ["SdMeta"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrVolume::sv_chunks_alloc"
+native = []
+kind = "dropped"
+reason = "the volume's chunks are SdMeta's Vec<Chunk>, grown with try_reserve"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrVolume::sv_chunks_free"
+native = []
+kind = "dropped"
+reason = "the volume's chunks are SdMeta's Vec<Chunk>, freed with it"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrVolume::sv_nchunks"
+native = []
+kind = "dropped"
+reason = "the volume's chunks are SdMeta's Vec<Chunk> (its len)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrVolume::sv_chunk_opt"
+native = []
+kind = "dropped"
+reason = "the volume's chunks are SdMeta's Vec<Chunk> (get)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrVolume::sv_chunk"
+native = []
+kind = "dropped"
+reason = "the volume's chunks are SdMeta's Vec<Chunk> (indexing)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrVolume::set_sv_chunk"
+native = []
+kind = "dropped"
+reason = "the volume's chunks are SdMeta's Vec<Chunk> (push in the C's order)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdCreateFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdAssembleFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdAllocResourcesFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdFreeResourcesFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdIoctlHandlerFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdStartDisciplineFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdSetChunkStateFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdSetVolStateFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdOpeningsFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdMetaOptHandlerFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdRebuildFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdScsiFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdScsiIntrFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdScsiWuDoneFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SdScsiDoneFn"
+native = ["SrDiscipline", "ScsiDoneFn"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::hook"
+native = []
+kind = "dropped"
+reason = "a NULL-tested hook is a trait method with a default (SrDiscipline): no missing hook to panic on"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_sc"
+native = ["Discipline::sc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_meta"
+native = ["SdMeta"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_meta_cells"
+native = []
+kind = "dropped"
+reason = "the metadata is SdMeta's header by value under its rwlock, written through SrMetaAreaMut; no cell view"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::mds"
+native = []
+kind = "dropped"
+reason = "the discipline's own state is its implementer of SrDiscipline (Discipline's dis)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_wu_size"
+native = []
+kind = "dropped"
+reason = "a unit's extension is a Box the discipline makes (SrDiscipline::wu_ext); no unit size"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::set_wu_type"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::set_wu_type_default"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_create"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_assemble"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_alloc_resources"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_free_resources"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_ioctl_handler"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_start_discipline"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_set_chunk_state"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_set_vol_state"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_openings"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_meta_opt_handler"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_rebuild"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_rw"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_wu_done"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_done"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_sync"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_tur"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_start_stop"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_inquiry"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_read_cap"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_scsi_req_sense"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDiscipline::name"
+native = ["Discipline::name"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrDisciplineList"
+native = ["ScState"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::Name"
+native = []
+kind = "dropped"
+reason = "sd_name is a &'static str (DisciplineKind's name, Discipline::name)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::Name::bytes"
+native = []
+kind = "dropped"
+reason = "sd_name is a &'static str (DisciplineKind's name, Discipline::name)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::Name::fmt"
+native = []
+kind = "dropped"
+reason = "sd_name is a &'static str (DisciplineKind's name, Discipline::name)"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrSoftc::sc_scsibus"
+native = ["SrSoftc::scsibus"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::SrHotplugFn"
+native = ["SrDiscipline"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraidvar.rs::_"
+native = []
+kind = "dropped"
+reason = "the on-disk structures' layout checks are sysdefs's (sys/lib/sysdefs/dev/softraidvar.rs), beside the structures"
 
 [[module]]
 rust = "sys/kernel/dev/softraid.rs"
@@ -31277,6 +31747,191 @@ lz = "sys/dev/softraid.rs::SrHotplugListHead"
 native = []
 kind = "dropped"
 reason = "the head of sr_hotplug_callbacks, which is a flag per volume (hotplug_registered in sys/kernel/dev/softraidvar.rs's SdState)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SR_META_BYTES"
+native = ["sys/kernel/dev/softraidvar.rs::SR_META_AREA"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SmdRwFn"
+native = ["SrMetaIo"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SmdProbeFn"
+native = ["sr_meta_native_probe"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SmdAttachFn"
+native = ["sr_meta_native_attach"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SmdDetachFn"
+native = []
+kind = "dropped"
+reason = "smd_detach is NULL for the one format, native; nothing calls it"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SmdValidateFn"
+native = ["sr_meta_validate"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrMetaDriver"
+native = []
+kind = "dropped"
+reason = "one metadata format (native): sr_meta_driver's table has no second entry, so its functions are called by name (sr_meta_native_*)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SMD"
+native = []
+kind = "dropped"
+reason = "one metadata format (native): sr_meta_driver's table has no second entry, so its functions are called by name (sr_meta_native_*)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SOFTRAID_CA"
+native = ["SoftraidDriver"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SR_SWITCH"
+native = ["SrAdapter"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::dis_list"
+native = []
+kind = "dropped"
+reason = "sc_dis_list is ScState's Vec<SdRef>, walked under sc_lock"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::chunk_list"
+native = []
+kind = "dropped"
+reason = "a chunk list is a Vec<Chunk> (SdMeta, HsState), walked by index"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::softraid0"
+native = ["SOFTRAID0"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::smd"
+native = []
+kind = "dropped"
+reason = "one metadata format (native): sr_meta_driver's table has no second entry, so its functions are called by name (sr_meta_native_*)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrMetaBuf"
+native = []
+kind = "dropped"
+reason = "a metadata scratch area is an MArray<u8> of SR_META_AREA bytes, freed with it"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrMetaBuf::new"
+native = []
+kind = "dropped"
+reason = "a metadata scratch area is an MArray<u8> of SR_META_AREA bytes, freed with it"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrMetaBuf::cells"
+native = []
+kind = "dropped"
+reason = "a metadata scratch area is an MArray<u8> of SR_META_AREA bytes, freed with it"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrMetaBuf::md"
+native = ["sys/kernel/dev/softraidvar.rs::SrMetaArea::header"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrMetaBuf::drop"
+native = []
+kind = "dropped"
+reason = "a metadata scratch area is an MArray<u8> of SR_META_AREA bytes, freed with it"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_meta_chunk_at"
+native = ["sys/kernel/dev/softraidvar.rs::SrMetaArea::chunk_at"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::cstr"
+native = []
+kind = "dropped"
+reason = "device names are byte arrays printed with prf::Str and copied with strlcpy"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_strlcpy_cell"
+native = []
+kind = "dropped"
+reason = "device names are byte arrays printed with prf::Str and copied with strlcpy"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_boot_chunk_free"
+native = []
+kind = "dropped"
+reason = "a boot chunk is a value of sr_boot_scan's Vec, freed with it"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::with_status"
+native = []
+kind = "dropped"
+reason = "sc_status is ScState's, under sc_lock's write hold; bio(4)'s messages take it (kernel::dev::bio)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_status"
+native = []
+kind = "dropped"
+reason = "sc_status is ScState's, under sc_lock's write hold; bio(4)'s messages take it (kernel::dev::bio)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::wu_get"
+native = ["sr_wu_get"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::wu_put"
+native = ["sr_wu_put"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_link_softc"
+native = []
+kind = "dropped"
+reason = "the adapter holds its softc (SrAdapter, saa_adapter_softc)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::BioArg"
+native = []
+kind = "dropped"
+reason = "bio(4)'s structures are sysdefs's AbiPod, read with pod::at"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::bio_arg"
+native = []
+kind = "dropped"
+reason = "bio(4)'s structures are sysdefs's AbiPod, read with pod::at"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::bio_put"
+native = []
+kind = "dropped"
+reason = "bio(4)'s structures are sysdefs's AbiPod, written back with pod::put"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::bio_put_status"
+native = []
+kind = "dropped"
+reason = "bio(4)'s structures are sysdefs's AbiPod, written back with pod::put"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_key_disk"
+native = ["sys/kernel/dev/softraidvar.rs::SrDiscipline", "sys/kernel/dev/softraidvar.rs::KeyDisk"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_hotspare_list_append"
+native = []
+kind = "dropped"
+reason = "the hot spares are HsState's Vec<Chunk>, pushed under hs_lock"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_wipe_keys"
+native = []
+kind = "dropped"
+reason = "CRYPTO's keys are wiped by its state's Drop (softraid_crypto.rs's CryptoState) when the discipline goes"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_set_sense"
+native = ["sr_raid_tur"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_block_put"
+native = []
+kind = "dropped"
+reason = "a block is an MArray freed when its ccb lets go of it (SR_CCBF_FREEBUF)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_xs_alloc"
+native = []
+kind = "dropped"
+reason = "a rebuild's transfers are its units' own (SrXfer), no scsi_xfer pool item"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_xs_free"
+native = []
+kind = "dropped"
+reason = "a rebuild's transfers are its units' own (SrXfer), no scsi_xfer pool item"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_rebuild_xs"
+native = ["sr_rebuild_xfer"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/softraid_raid0.rs"
@@ -31460,6 +32115,16 @@ kind = "renamed"
 lz = "sys/dev/softraid_raid5.rs::sr_raid5_rebuild"
 native = ["Raid5::rebuild"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::Wu"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes (Raid5Io): the plan is built on SdState directly"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::Buf"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes (Raid5Io): the plan is built on SdState directly"
 
 [[module]]
 rust = "sys/kernel/dev/softraid_raid6.rs"
@@ -31617,6 +32282,16 @@ kind = "merged"
 lz = "sys/dev/softraid_raid6.rs::gf_map"
 native = ["sr_raid6_xorq"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::Wu"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes (Raid6Io): the plan is built on SdState directly"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::Buf"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes (Raid6Io): the plan is built on SdState directly"
 
 [[module]]
 rust = "sys/kernel/dev/softraid_concat.rs"

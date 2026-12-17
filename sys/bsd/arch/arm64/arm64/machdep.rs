@@ -129,6 +129,9 @@
 //!   (`fdtblob::with_boot_mut`) first (LZ's `bootarg_bzero` is gone). The kernel's
 //!   `fdt_take_property` parses the borrowed blob with `fdt_init`'s own `check_head`, so the
 //!   wipe and the install accept the same blobs; every other `/chosen` read stays after.
+//!   N7.7f part D: the copies are the kernel's softraid(4)'s (`sr_set_bootuuid`,
+//!   `sr_set_bootkey`, one lock each), the key through a stack copy wiped once handed over;
+//!   `bsd`'s `SR_BOOTUUID`/`SR_BOOTKEY` cells and their two `unsafe` blocks are gone.
 //! - Decision 56's U8 (E1): `setregs`' five writes of the running thread's trap frame through
 //!   the raw `pcb_tf` (an `unsafe` block outside every borrow of the frame) are
 //!   `hal::cpu::trap::set_exec_regs`, one borrow of `hal`'s `UserFrame`: the frame's
@@ -195,8 +198,6 @@ use crate::dev::ofw::fdt::{
     fdt_is_compatible, fdt_next_node, fdt_node_property,
 };
 use crate::dev::ofw::openfirm::{OF_finddevice, OF_getprop, OF_getproplen};
-use crate::dev::softraid::{SR_BOOTKEY, SR_BOOTUUID};
-use crate::dev::softraidvar::{SR_UUID_MAX, SrUuid};
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
 use crate::kern::kern_malloc::{kmeminit_nkmempages, nkmempages};
 use crate::kern::kern_sysctl::{sysctl_bounded_arr, sysctl_int, sysctl_rdquad, sysctl_rdstring};
@@ -218,6 +219,7 @@ use crate::sys::sysctl::SysctlBoundedArgs;
 use crate::sys::systm::PHYSMEM;
 use crate::sys::types::{Paddr, Psize, Vaddr};
 use crate::unported;
+use hal::mem::explicit_bzero;
 use hal::mem::fdtblob;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::{BootstrapParams, KernelImage};
@@ -225,6 +227,7 @@ use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::arm64::cpu;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::fdt_take_property;
+use kernel::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use kernel::vm::km::{KvMap, install_submap};
 use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
 use kernel::vm::map::VM_MAP_PAGEABLE;
@@ -235,6 +238,7 @@ use sysdefs::dev::efi::{
     EfiBootServicesData, EfiConventionalMemory, EfiLoaderCode, EfiLoaderData, EfiMemoryDescriptor,
     EfiRuntimeServicesCode, EfiRuntimeServicesData, EfiUnusableMemory,
 };
+use sysdefs::dev::softraidvar::{SR_CRYPTO_MAXKEYBYTES, SR_UUID_MAX};
 
 // Descriptor bits (Armv8-A VMSA, 4 KiB granule).
 /// Any descriptor: valid.
@@ -382,8 +386,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
 
     // `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` (efiboot's softraid boot volume and
     // key, copied into `sr_bootuuid`/`sr_bootkey` under NSOFTRAID): boot(8)'s entry copies
-    // them (`getbootinfo`); without them `dev/softraid.rs`'s `SR_BOOTUUID`/`SR_BOOTKEY`
-    // stay zero.
+    // them (`getbootinfo`); without them the kernel's softraid's `SR_BOOT` stays zero.
     // The lines this part of `initarm` has to say wait for the console, which the C attaches
     // after `pmap_bootstrap` (see the module's deviations): the EFI memory map's length when
     // it is not relocated, and the usable regions skipped for being smaller than a page.
@@ -622,18 +625,16 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     // `hal`'s one mutable view of the blob, before `fdt_init` adopts it for the run and every
     // other `/chosen` property is read below.
     let _ = fdtblob::with_boot_mut(|blob| {
-        let mut uuid = SrUuid {
-            sui_id: [0; SR_UUID_MAX],
-        };
-        if fdt_take_property(blob, b"/chosen", b"openbsd,sr-bootuuid", &mut uuid.sui_id) {
-            // SAFETY: the boot CPU, before softraid reads it (NSOFTRAID > 0: softraid0 is
-            // configured).
-            unsafe { SR_BOOTUUID.write(uuid) };
+        let mut uuid = [0u8; SR_UUID_MAX];
+        if fdt_take_property(blob, b"/chosen", b"openbsd,sr-bootuuid", &mut uuid) {
+            sr_set_bootuuid(&uuid);
         }
-        // SAFETY: as for the UUID: the boot CPU, before softraid reads it, and no other
-        // reference to the key exists; the key goes straight from the blob into it.
-        let key = unsafe { SR_BOOTKEY.get_mut() };
-        let _ = fdt_take_property(blob, b"/chosen", b"openbsd,sr-bootkey", key);
+        // The key's one copy outside the blob and softraid's own, wiped once handed over.
+        let mut key = [0u8; SR_CRYPTO_MAXKEYBYTES];
+        if fdt_take_property(blob, b"/chosen", b"openbsd,sr-bootkey", &mut key) {
+            sr_set_bootkey(&key);
+        }
+        explicit_bzero(&mut key);
     });
     // A blob `fdt_get_size` took by its magic and the kernel's reader refuses is still one
     // the boot cannot read: LZ's message (`fdt_get_size` checked the whole header there).

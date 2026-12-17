@@ -344,11 +344,13 @@
 //!   once, at `setroot`.
 //! - The attach: `sc_scsibus` is a slot the attach fills and the detach empties
 //!   ([`SrSoftc::scsibus`]), since the scsibus's adapter holds the softc; the scsibus gets
-//!   [`SrAdapter`] (`saa_adapter`, with `saa_adapter_softc`). [`sr_attach`] sets the disks'
-//!   hooks itself (`softraid_disk_attach`, and `sr_map_root` and `sr_quiesce`, which the
-//!   C's `setroot` and `vfs_shutdown` call by name under `NSOFTRAID`); [`sr_detach`] takes
-//!   the sensors' task
-//!   out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
+//!   [`SrAdapter`] (`saa_adapter`, with `saa_adapter_softc`). The disk layer calls
+//!   [`sr_disk_attach`] directly (the C's `softraid_disk_attach` pointer), which does nothing
+//!   until [`sr_attach`] sets its flag and after [`sr_detach`] clears it, and `setroot` and
+//!   `vfs_shutdown` call [`sr_map_root`] and [`sr_quiesce`] by name, as the C under
+//!   `NSOFTRAID` (both nothing before `softraid0` attaches; from N7.1d to part D they were
+//!   `fn`s `bsd`'s softraid registered with the disk layer); [`sr_detach`] takes the
+//!   sensors' task out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
 //!   [`sr_detach`] are [`SoftraidDriver`]'s, generic over the process glue as sd's
 //!   (`bsd`'s glue file holds its `Typed` static for `cfdata[]`); it attaches below
 //!   [`SoftraidRoot`], `config_rootfound("softraid")`'s bus of no arguments.
@@ -367,7 +369,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::marker::PhantomData;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::{mem, ptr, slice};
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
@@ -429,8 +431,7 @@ use crate::dev::device::{
     Ident, Match, UnitTable,
 };
 use crate::dev::disk::{
-    DiskRef, blktochr, disk_next, duid_iszero, findblkname, rootduid, set_rootduid, softraid_hooks,
-    softraid_hooks_off,
+    DiskRef, blktochr, disk_next, duid_iszero, findblkname, rootduid, set_rootduid,
 };
 use crate::dev::scsi::scsi_all::{
     INQUIRY, REQUEST_SENSE, SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE,
@@ -632,6 +633,10 @@ pub struct SoftraidDriver<G>(PhantomData<fn() -> G>);
 
 /// `softraid0`: softraid's node, set once by `sr_attach` (there is one softraid).
 pub static SOFTRAID0: OnceStatic<DevRef> = OnceStatic::new();
+
+/// `softraid_disk_attach != NULL` (`subr_disk.c`): set by `sr_attach`, cleared by
+/// `sr_detach`; [`sr_disk_attach`] does nothing while it is clear.
+static SR_DISK_ATTACH: AtomicBool = AtomicBool::new(false);
 
 /// `softraid_cd`'s units.
 static SR_UNITS: UnitTable = UnitTable::new();
@@ -5731,6 +5736,9 @@ pub fn sr_hotplug_unregister(sd: &Discipline) {
 /// of softraid0 that registered for it ([`sr_disk_hotplug`]); nothing before softraid0
 /// attaches.
 pub fn sr_disk_attach(dk: &DiskRef, action: i32) {
+    if !SR_DISK_ATTACH.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(node) = SOFTRAID0.get() {
         sr_disk_hotplug(&sr_softc(node), dk, action);
     }
@@ -5760,8 +5768,8 @@ pub fn sr_match() -> i32 {
 
 /// `sr_attach`: softraid `dev` made `softraid0` if it is the first, registered with bio(4)
 /// and the sensors, its scsibus attached over its adapter ([`SrAdapter`]), the disks'
-/// attach hook set (`softraid_disk_attach`, with `sr_map_root` and `sr_quiesce`), the
-/// volumes on the disks assembled and the boot key wiped.
+/// attach hook switched on (`softraid_disk_attach = sr_disk_attach`), the volumes on the
+/// disks assembled and the boot key wiped.
 pub fn sr_attach<G: ProcGlue>(dev: &DevRef) {
     let sc = sr_softc(dev);
 
@@ -5796,7 +5804,7 @@ pub fn sr_attach<G: ProcGlue>(dev: &DevRef) {
     };
     sc.set_scsibus(config_found(dev, &Aux::Typed(&saa), Some(&scsiprint)));
 
-    softraid_hooks(sr_disk_attach, sr_map_root, sr_quiesce::<G>);
+    SR_DISK_ATTACH.store(true, Ordering::Relaxed);
 
     sr_boot_assembly::<G>(dev, &sc);
 
@@ -5813,7 +5821,7 @@ pub fn sr_attach<G: ProcGlue>(dev: &DevRef) {
 pub fn sr_detach<G: ProcGlue>(dev: &DevRef, flags: i32) -> Result<(), Errno> {
     let sc = sr_softc(dev);
 
-    softraid_hooks_off();
+    SR_DISK_ATTACH.store(false, Ordering::Relaxed);
 
     sr_shutdown::<G>(false);
 
