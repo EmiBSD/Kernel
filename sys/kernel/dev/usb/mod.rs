@@ -46,6 +46,9 @@ pub mod uhid;
 pub mod uhid_rdesc;
 pub mod uhidev;
 pub mod uhub;
+pub mod ukbd;
+#[rustfmt::skip] // generated from the C, licence block verbatim (a trailing blank included)
+pub mod ukbdmap;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;
 pub mod usb_mem;

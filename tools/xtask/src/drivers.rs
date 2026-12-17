@@ -98,8 +98,9 @@ const DRIVEROPS_CEILING: usize = 18;
 /// byte views of an `AbiPod` value, the C's casts of a structure to its bytes; never the rest
 /// of `hal::user`), the root's three adapter macros (`hal::ds`'s, exported at the crate root
 /// by `#[macro_export]`; hal-check D2 allows them too) and the soft interrupt a driver
-/// establishes as the C's `softintr_establish` (usb(4)).
-const HAL_ALLOWED: [&str; 19] = [
+/// establishes as the C's `softintr_establish` (usb(4)); and, by the user's decision of
+/// 2026-12-17 (N7.10b, F1), `hal::cpu::trap::console_break`, ukbd(4)'s debugger key.
+const HAL_ALLOWED: [&str; 20] = [
     "dev::mmio",
     "dev::dma",
     "sync",
@@ -119,6 +120,7 @@ const HAL_ALLOWED: [&str; 19] = [
     "pin_adapter",
     "cpu::softintr::SoftHandle",
     "cpu::softintr::establish_shared",
+    "cpu::trap::console_break",
 ];
 
 /// The role traits a driver's file may implement, with the role's name (the roles of decision

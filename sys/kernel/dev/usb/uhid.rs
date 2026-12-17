@@ -215,7 +215,7 @@ impl<G: ProcGlue> Driver for UhidDriver<G> {
 struct UhidIntr<G: ProcGlue>(MArc<UhidSoftc<G>>);
 
 impl<G: ProcGlue> UhidevChild for UhidIntr<G> {
-    fn intr(&self, report: &[u8]) {
+    fn intr(&self, report: &mut [u8]) {
         uhid_intr(&self.0, report);
     }
 }

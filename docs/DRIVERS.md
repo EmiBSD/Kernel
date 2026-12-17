@@ -222,7 +222,10 @@ their modules:
   `hal::pin_adapter!`: they are `hal::ds`'s, at the crate root only because `#[macro_export]`
   puts them there (`cargo xtask hal-check`'s D2 allows them in `sys/kernel/dev/` too);
 - of `hal::cpu::softintr`, `SoftHandle` and `establish_shared`: a driver's soft interrupt, as
-  the C's `softintr_establish` (usb(4)).
+  the C's `softintr_establish` (usb(4));
+- of `hal::cpu::trap`, `console_break` (the user's decision of 2026-12-17, N7.10b, F1): the
+  debugger entered when `ddb.console` allows it, ukbd(4)'s CTL-ALT-ESC (`ukbd_db_enter`'s
+  `db_enter()`), as `wskbd`'s default console `debugger` routine already calls it.
 
 Never:
 

@@ -19,8 +19,10 @@
 /* <CODE> */
 //! HID class support in the kernel: OpenBSD's `sys/dev/hid/` (N7.10b). `hid` is the report
 //! descriptor parser with `<dev/hid/hid.h>`, moved from `bsd` as LZ has it; `bsd`'s
-//! `dev::hid` re-exports it under its old path.
+//! `dev::hid` re-exports it under its old path. `hidkbd` is the keyboard logic `ukbd(4)`
+//! wraps.
 
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/hid/hid.c
 pub mod hid;
+pub mod hidkbd;
 /* </CODE> */

@@ -2543,7 +2543,7 @@ pub fn wskbd_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests of the keyboard: the keysym translation (modifiers, locks, control and meta,
     // the keypad, dead keys and compose) through the console's path and through an attached
     // keyboard's map, the LEDs, event mode, the ioctls and their bounds (the bell, key repeat,
@@ -3315,7 +3315,8 @@ mod tests {
     /// The console keyboard's globals, one test at a time.
     static CONSOLE: Mutex<()> = Mutex::new(());
 
-    fn console() -> MutexGuard<'static, ()> {
+    /// The console keyboard's globals for this test (ukbd's console tests too), reset.
+    pub(crate) fn console() -> MutexGuard<'static, ()> {
         let g = CONSOLE.lock().unwrap_or_else(PoisonError::into_inner);
         testutil::install();
         wskbd_test_reset();

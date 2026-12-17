@@ -316,8 +316,9 @@ impl UhidevAttachArg {
 
 /// The C's `sc_intr`: what a child of uhidev does with an input report of its report ID.
 pub trait UhidevChild: Send + Sync {
-    /// `(*scd->sc_intr)(scd, p, cc)`: `report` is the report without its ID byte.
-    fn intr(&self, report: &[u8]);
+    /// `(*scd->sc_intr)(scd, p, cc)`: `report` is the report without its ID byte, in the
+    /// parent's input buffer, which the child may rewrite (`hidkbd`'s `sc_munge` does).
+    fn intr(&self, report: &mut [u8]);
 }
 
 /// `struct uhidev`: a child's view of the interface (the C's head of the child's softc, less
@@ -979,7 +980,7 @@ pub fn uhidev_intr(xfer: &XferRef, priv_: Option<&AnyArc>, status: UsbdStatus) {
     };
     let cc = (xfer.actlen.get() as usize).min(buf.len());
     let cc = usbd_xfer_copy_out(xfer, 0, &mut buf[..cc]);
-    let buf = &buf[..cc];
+    let buf = &mut buf[..cc];
     let Some((rep, off)) = uhidev_split_report(sc.nrepid as usize, buf) else {
         return;
     };
@@ -997,7 +998,7 @@ pub fn uhidev_intr(xfer: &XferRef, priv_: Option<&AnyArc>, status: UsbdStatus) {
         return;
     }
 
-    reg.ops.intr(&buf[off..]);
+    reg.ops.intr(&mut buf[off..]);
 }
 
 /// `uhidev_get_report_desc`: the report descriptor of the interface, read-locked while the
@@ -1758,7 +1759,7 @@ pub(crate) mod tests {
     struct Rec(u8);
 
     impl UhidevChild for Rec {
-        fn intr(&self, report: &[u8]) {
+        fn intr(&self, report: &mut [u8]) {
             GOT.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((self.0, report.to_vec()));

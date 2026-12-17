@@ -44,9 +44,7 @@ pub mod uhid;
 pub use kernel::dev::usb::uhid_rdesc; // moved into the kernel (N7.10b)
 pub mod uhidev;
 pub mod ukbd;
-#[rustfmt::skip] // generated from the C, licence block verbatim (a trailing blank included)
-#[forbid(unsafe_code)]
-pub mod ukbdmap;
+pub use kernel::dev::usb::ukbdmap; // moved into the kernel (N7.10b)
 pub mod umass;
 #[forbid(unsafe_code)]
 pub mod umass_quirks;
