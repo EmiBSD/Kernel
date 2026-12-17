@@ -587,7 +587,8 @@ pub fn ucom_detach<G: ProcGlue>(dev: &DevRef, sc: &UcomSoftc<G>, _flags: i32) ->
 
     {
         let _s = splusb();
-        if sc.refcnt.fetch_sub(1, Ordering::AcqRel) - 1 >= 0 {
+        // `--sc_refcnt >= 0`: the old count was above 0.
+        if sc.refcnt.fetch_sub(1, Ordering::AcqRel) > 0 {
             // Wake up anyone waiting
             if let Some(tp) = tp {
                 tp.t_state_clr(TS_CARR_ON);
@@ -672,12 +673,9 @@ fn ucom_open_pipes<G: ProcGlue>(sc: &UcomSoftc<G>, cfg: &UcomCfg<G>) -> Result<(
     let Ok(ipipe) = usbd_open_pipe(iface, cfg.bulkin_no as u8, 0) else {
         return Err(Errno::EIO);
     };
-    let opipe = match usbd_open_pipe(iface, cfg.bulkout_no as u8, USBD_EXCLUSIVE_USE) {
-        Ok(p) => p,
-        Err(_) => {
-            usbd_close_pipe(ipipe);
-            return Err(Errno::EIO);
-        }
+    let Ok(opipe) = usbd_open_pipe(iface, cfg.bulkout_no as u8, USBD_EXCLUSIVE_USE) else {
+        usbd_close_pipe(ipipe);
+        return Err(Errno::EIO);
     };
     let mut io = UcomIo {
         ipipe: Some(ipipe),
@@ -741,7 +739,7 @@ pub fn ucom_do_open<G: ProcGlue>(
 
         if let Err(e) = cfg.methods.open(cfg.portno) {
             drop(s);
-            ucom_cleanup(sc, &mut *open);
+            ucom_cleanup(sc, &mut open);
             return Err(e);
         }
 
@@ -870,7 +868,7 @@ pub fn ucom_do_open<G: ProcGlue>(
 /// `ucom_do_open`'s `bad:`: the port's pipes closed again, `error` returned.
 fn ucom_open_bad<G: ProcGlue>(sc: &UcomSoftc<G>, error: Errno) -> Result<(), Errno> {
     let mut open = ucom_lock(sc);
-    ucom_cleanup(sc, &mut *open);
+    ucom_cleanup(sc, &mut open);
     drop(open);
     Err(error)
 }
@@ -914,7 +912,7 @@ pub fn ucom_do_close<G: ProcGlue>(
     sc.cua.store(false, Ordering::Relaxed);
     let _ = ttyclose(tp);
     drop(s);
-    ucom_cleanup(sc, &mut *open);
+    ucom_cleanup(sc, &mut open);
 
     if let Some(cfg) = sc.cfg.get() {
         cfg.methods.close(cfg.portno);
