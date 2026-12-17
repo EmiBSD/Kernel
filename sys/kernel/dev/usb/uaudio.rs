@@ -106,6 +106,33 @@
 //! - `uaudio_stream_open`'s sizing (samples per frame, `safe_blksz`, `nframes_max`,
 //!   `maxpkt`, `nxfers` and the two size checks) is the helper `uaudio_stream_calc`, so the
 //!   host tests run it; `uaudio_stream_open` calls it first, as the C computes it first.
+//! - `uaudio_psync_intr` reads each frame of the sync transfer at its own offset and builds
+//!   the value in unsigned arithmetic; the C reads the transfer's first bytes for every
+//!   frame (`xfer->buf[3]`, `buf` never advanced) and shifts the fourth byte into an
+//!   `int32_t`'s sign bit before multiplying it (row 908). With one frame per sync transfer
+//!   the values are the C's.
+//! - An underrun sends what the ring holds where audio(4) committed its missing block, as the
+//!   C does (`uaudio_underrun`'s "actually silence" is the previous lap's audio): kept, the
+//!   user's decision pending (row 909).
+//! - The call-backs get their status from the USB stack's call (`usbd_get_xfer_status`
+//!   dropped); the transfers keep no buffer pointer: the bytes are the transfer's own DMA
+//!   buffer, reached through it.
+//! - `uaudio_block_intrs` (the loop `uaudio_pdata_intr` and `uaudio_rdata_intr` share) stops
+//!   when the stream has no block size: a stream closed by audio(4) under the call-back is
+//!   reset here (the C's keeps its fields), and `ring_icnt >= 0` would never end.
+//! - `uaudio_pdata_intr` copies what audio(4) produced into the transfers before it starts
+//!   the next one, where the C starts it and then copies. The copy reaches the transfer
+//!   being started only when audio(4) is a whole ring of transfers ahead; the C then writes
+//!   into a transfer already queued (the controller reads it frames later), here its bytes
+//!   are in place before it starts. The bytes sent are the same.
+//!   After audio(4)'s call-backs it checks again that the stream still runs and still
+//!   expects this transfer, since the lock was dropped around them.
+//! - `uaudio_trigger` prepares the play transfers under `splusb()` with the starts (the C
+//!   prepares them just before), and stops at the streams' transfer count; the C runs all
+//!   `UAUDIO_NXFERS_MAX` steps, the extra ones doing nothing.
+//! - The detach waits for the device's references only when the attach got as far as the
+//!   core: no reference can be taken without it (the C's `usbd_ref_wait` then returns at
+//!   once).
 //! - `UAUDIO_DEBUG` is not configured: the `DPRINTF` messages, the debug printers
 //!   (`uaudio_isoname` .. `uaudio_conf_print`), the mixer unit's knob dump and the `0xd0`
 //!   fills of the transfer buffers are not carried over. The `DIAGNOSTIC` checks are, behind
@@ -122,12 +149,55 @@
 //! - `uaudio_print` takes the device's name and frame rate instead of the softc.
 //! - The streams' sizing works on a plain [`UaudioStream`]: `uaudio_stream_calc` takes it by
 //!   `&mut` and writes its fields.
+//! - The softc (LZ: one struct of raw fields, reached by a raw pointer from the transfers'
+//!   `priv` and from audio(4)'s `hdl`) is split by what guards it: [`UaudioSoftc`] holds the
+//!   [`UaudioCore`] once attached; the core's device, parsed configuration and frame rates
+//!   never change after the attach, and the rest ([`Run`]: the open and trigger modes, the
+//!   rate, the parameter set, the play/record drift, `copy_todo` and the two streams) lives
+//!   inside one `Mutexed` at `IPL_SOFTUSB`, every access the C makes under `splusb()` or from
+//!   the USB call-backs. Lock order: `AUDIO_LOCK`, the core's lock, a transfer's `owned`;
+//!   the core's lock is never held across audio(4)'s block call-back, a sleep or a `usbd`
+//!   transfer call. The call-backs reach the core through their transfers' counted private
+//!   handle, audio(4) through [`UaudioHw`] (the `AudioHw` trait in place of LZ's table of
+//!   `unsafe fn`s); the core lives while either holds it.
+//! - The ring is uaudio's (`allocm`, docs/IDIOMS.md "a ring the hardware driver owns"): the
+//!   stream keeps the bytes, audio(4) writes and reads them through a [`UaudioRing`] handle
+//!   that reaches them under the core's lock and frees them when dropped (`freem`); LZ kept
+//!   raw `start`/`end` pointers into audio(4)'s ring and copied through an edge buffer.
+//! - The transfers' buffers are their own DMA memory (`usbd_alloc_buffer`, `USBD_NO_COPY`):
+//!   play bytes are copied from the ring straight into them and synced (`usb_syncmem`),
+//!   recorded frames copied out of them; LZ's edge `usb_syncmem` in `bsd` and its bounce
+//!   copy are gone. Each transfer's frame lengths are one `MArray` that moves into the
+//!   transfer when it starts (`usbd_setup_isoc_xfer_n`) and back when it completes, with the
+//!   lengths the controller wrote (docs/IDIOMS.md "an isochronous transfer's frame
+//!   lengths"); LZ shared a raw `sizes` pointer with the stack.
+//! - Each `uaudio_{pdata,psync,rdata}_xfer` is split in two: the preparation under the
+//!   lock returns a [`Submit`] (the transfer, its pipe, its frame lengths, the call-back),
+//!   which [`uaudio_submit`] starts after the lock is dropped, as the stack's completion may
+//!   run the call-back in the caller. `uaudio_stream_open` builds the stream outside the
+//!   lock (the set-up sleeps) and installs it in one hold, the ring kept; `uaudio_stream_close`
+//!   takes the stream out (the ring kept) and tears it down outside the lock.
+//! - Cost against the C, whose driver takes no lock of its own (the kernel lock and
+//!   `splusb()` guard it): a play transfer's completion takes the core's lock about six
+//!   times, uncontended, and a transfer's `owned` once per transfer it fills (C: `audio_lock`
+//!   once, the same copies and `usb_syncmem`); a record completion about five times and
+//!   `owned` once (C: `audio_lock` once, one copy per frame); `copy_output` one pair, the
+//!   lock raising to `IPL_SOFTUSB` as the C's `splusb()` pair does; `uaudio_trigger`
+//!   `splusb()` and one hold per started step (the C: the `splusb()` pair), once per start;
+//!   a write into the ring one pair per chunk. About 2,000 uncontended pairs a second per
+//!   direction with 10 ms blocks, named in docs/ROADMAP.md's N12 row; no walk searches by
+//!   key, the transfers are fixed arrays and the parser's lists index links.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 
-use hal::mem::malloc::MArray;
+use hal::dev::dma::DmaSync;
+use hal::mem::malloc::{M_WAITOK, MArc, MArray};
+use hal::mem::pool::AnyArc;
+use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::dev::audioio::{
@@ -136,14 +206,36 @@ use sysdefs::dev::audioio::{
 };
 use sysdefs::dev::usb::usb::{
     UDESC_CS_ENDPOINT, UDESC_CS_INTERFACE, UDESC_ENDPOINT, UDESC_INTERFACE, UE_DIR_IN,
-    UE_ISOCHRONOUS, UICLASS_AUDIO, UISUBCLASS_AUDIOCONTROL, UISUBCLASS_AUDIOSTREAM,
-    UT_READ_CLASS_INTERFACE, UT_WRITE_CLASS_INTERFACE, ue_get_dir, ue_get_iso_type, ue_get_size,
-    ue_get_xfertype,
+    UE_ISOCHRONOUS, UICLASS_AUDIO, UISUBCLASS_AUDIOCONTROL, UISUBCLASS_AUDIOSTREAM, USB_SPEED_FULL,
+    USB_SPEED_HIGH, USB_SPEED_LOW, USB_SPEED_SUPER, USBD_SHORT_XFER_OK, UT_READ_CLASS_INTERFACE,
+    UT_WRITE_CLASS_ENDPOINT, UT_WRITE_CLASS_INTERFACE, UsbConfigDescriptor, UsbDeviceRequest,
+    ue_get_dir, ue_get_iso_type, ue_get_size, ue_get_xfertype, ugetw, usetw,
 };
+use sysdefs::file::fcntl::{FREAD, FWRITE};
 
+use crate::assert::{kassert, kpanic};
 use crate::base::log::snprintf;
 use crate::base::prf::printf;
-use crate::dev::usb::usbdivar::{PipeRef, XferRef};
+use crate::dev::audio::{AUDIO_LOCK, audio_attach_mi};
+use crate::dev::audio_if::{
+    AUDIO_ENCODING_SLINEAR_LE, AudioGuard, AudioHw, AudioParams, BlockIntr, HwCaps, RingMem,
+    fill_sil,
+};
+use crate::dev::autoconf::config_detach_children;
+use crate::dev::device::{
+    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
+};
+use crate::dev::usb::usb_mem::usb_syncmem;
+use crate::dev::usb::usbdi::{
+    IPL_SOFTUSB, UMATCH_NONE, UMATCH_VENDOR_PRODUCT_CONF_IFACE, USBD_IN_PROGRESS, USBD_IOERROR,
+    USBD_NO_COPY, USBD_NORMAL_COMPLETION, Usb, UsbAttachArg, UsbdCallback, UsbdStatus, splusb,
+    usbd_alloc_buffer, usbd_alloc_xfer, usbd_claim_iface, usbd_close_pipe,
+    usbd_device2interface_handle, usbd_do_request, usbd_free_xfer, usbd_get_config_descriptor,
+    usbd_get_interface_descriptor, usbd_iface_claimed, usbd_is_dying, usbd_open_pipe,
+    usbd_ref_decr, usbd_ref_incr, usbd_ref_wait, usbd_set_interface, usbd_setup_isoc_xfer_n,
+    usbd_transfer,
+};
+use crate::dev::usb::usbdivar::{DeviceRef, M_USBDEV, PipeRef, XferRef, cdesc_at, cdesc_copy};
 
 /// `UE_ISO_USAGE`: isochronous endpoint usage (XXX: these belong to dev/usb/usb.h).
 pub const UE_ISO_USAGE: u32 = 0x30;
@@ -622,7 +714,211 @@ pub struct UaudioStream {
     pub ubuf_xfer: u32,
     /// `ubuf_pos`: offset in bytes in that transfer.
     pub ubuf_pos: u32,
+    /// `intr`, `arg`: audio(4)'s block call-back, dropped by the halt.
+    pub intr: Option<BlockIntr>,
 }
+
+/// The device as the parser and the mixer reach it ([`UaudioDev`]): its name and its
+/// `usbd_device`. The attach parses through it before the core exists; the core keeps it.
+pub struct UaudioUsb {
+    /// `DEVNAME(sc)`, a copy of the node's name.
+    xname: [u8; 16],
+    /// `sc->udev`.
+    udev: DeviceRef,
+}
+
+/// What `struct uaudio_softc` changes after the attach, under [`UaudioCore::run`]
+/// (`IPL_SOFTUSB`: every access the C makes under `splusb()` or from the USB call-backs).
+#[derive(Default)]
+pub struct Run {
+    /// `mode`: `open()` mode.
+    pub mode: i32,
+    /// `trigger_mode`: `trigger()` mode.
+    pub trigger_mode: i32,
+    /// `rate`: current sample rate.
+    pub rate: u32,
+    /// `params`: the current parameter set, an index into `params_list`.
+    pub params: Option<usize>,
+    /// `diff_nsamp`: samples play is ahead of rec.
+    pub diff_nsamp: i32,
+    /// `diff_nframes`: frames play is ahead of rec.
+    pub diff_nframes: i32,
+    /// `adjspf_age`: frames since the last `uaudio_adjspf`.
+    pub adjspf_age: u32,
+    /// `copy_todo`: bytes pending to be copied to the transfer buffer. This is play only,
+    /// as recorded frames are copied as soon as they are received.
+    pub copy_todo: usize,
+    /// `pstream`.
+    pub pstream: UaudioStream,
+    /// `rstream`.
+    pub rstream: UaudioStream,
+}
+
+impl Run {
+    /// The stream of direction `dir` (`AUMODE_PLAY` or `AUMODE_RECORD`).
+    fn stream(&mut self, dir: i32) -> &mut UaudioStream {
+        if dir == AUMODE_PLAY {
+            &mut self.pstream
+        } else {
+            &mut self.rstream
+        }
+    }
+}
+
+/// `struct uaudio_softc` once attached: what the attach found (read-only after it) and the
+/// run-time state under its lock. The USB call-backs reach it through their transfers'
+/// private handle, audio(4) through [`UaudioHw`] and [`UaudioRing`].
+pub struct UaudioCore {
+    /// `dev`'s name and `udev`.
+    usb: UaudioUsb,
+    /// The parsed configuration.
+    conf: UaudioConf,
+    /// `ufps`: USB frames per second.
+    ufps: u32,
+    /// `sync_pktsz`: size of sync packet.
+    sync_pktsz: u32,
+    /// `host_nframes`: max frames we can schedule.
+    host_nframes: u32,
+    /// The rest of the softc. Lock order: `AUDIO_LOCK`, then this, then a transfer's
+    /// `owned`; never held across a block call-back, a sleep or a `usbd` transfer call.
+    run: Mutexed<Run>,
+}
+
+impl UaudioCore {
+    /// `DEVNAME(sc)`.
+    fn xname(&self) -> &str {
+        self.usb.devname()
+    }
+
+    /// The alternate setting of direction `dir` in the current parameter set
+    /// (`sc->params->palt` or `ralt`). Panics without one: the C dereferences `NULL`, and
+    /// audio(4) asks for a direction only after `set_params` chose a set that has it.
+    fn alt(&self, r: &Run, dir: i32) -> UaudioAlt {
+        let p = r.params.map(|k| &self.conf.params_list[k]);
+        let a = p.and_then(|p| if dir == AUMODE_PLAY { p.palt } else { p.ralt });
+        match a {
+            Some(a) => self.conf.alts[a],
+            None => kpanic(format_args!(
+                "{}: no parameters for mode {dir}",
+                self.xname()
+            )),
+        }
+    }
+}
+
+/// `struct uaudio_softc` as the node holds it: the core, once the attach made it.
+pub struct UaudioSoftc {
+    /// The core.
+    core: OnceStatic<MArc<UaudioCore>>,
+}
+
+impl UaudioSoftc {
+    /// The softc before the attach.
+    fn new() -> Self {
+        Self {
+            core: OnceStatic::new(),
+        }
+    }
+
+    /// The core, once the attach made it.
+    pub fn core(&self) -> Option<&MArc<UaudioCore>> {
+        self.core.get()
+    }
+}
+
+/// `uaudio_cd`, `uaudio_ca`.
+pub struct UaudioDriver;
+
+/// `struct audio_hw_if uaudio_hw_if`: audio(4)'s methods over the core.
+pub struct UaudioHw(MArc<UaudioCore>);
+
+/// The ring of one direction as audio(4) holds it (`allocm`'s memory): the bytes are the
+/// stream's (`UaudioStream::ring`), reached under the core's lock; dropping the handle frees
+/// them (`freem`).
+pub struct UaudioRing {
+    /// The core whose stream holds the bytes.
+    core: MArc<UaudioCore>,
+    /// `AUMODE_PLAY` or `AUMODE_RECORD`.
+    dir: i32,
+    /// The ring's size.
+    len: usize,
+}
+
+impl UaudioRing {
+    /// The ring's bytes under the core's lock, given to `f`.
+    fn with<R>(&self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+        let mut r = self.core.run.lock();
+        match r.stream(self.dir).ring.as_mut() {
+            Some(m) => f(m),
+            None => kpanic(format_args!("{}: no ring", self.core.xname())),
+        }
+    }
+}
+
+/// One isochronous transfer ready to go: what `uaudio_{pdata,psync,rdata}_xfer` prepared
+/// under the lock, started by [`uaudio_submit`] after it.
+pub struct Submit {
+    /// The transfer.
+    xfer: XferRef,
+    /// Its pipe.
+    pipe: PipeRef,
+    /// Its frame lengths, lent to the transfer until the completion takes them back.
+    sizes: MArray<u16>,
+    /// The frames of `sizes` used.
+    nframes: u32,
+    /// The completion call-back.
+    cb: UsbdCallback,
+    /// The error message's name of the transfer.
+    what: &'static str,
+}
+
+impl UaudioXfer {
+    /// The frame lengths back from the transfer they were lent to (with the actual lengths
+    /// the controller wrote), when they are not here.
+    fn reclaim(&mut self) {
+        if self.sizes.is_none()
+            && let Some(x) = &self.usb_xfer
+        {
+            self.sizes = x.owned.lock().frlengths.take();
+        }
+    }
+
+    /// `true` when `x` is this entry's transfer (the C's pointer comparison).
+    fn is(&self, x: &XferRef) -> bool {
+        self.usb_xfer
+            .as_ref()
+            .is_some_and(|u| XferRef::ptr_eq(u, x))
+    }
+
+    /// A [`Submit`] of this transfer on `pipe`, its frame lengths moved into it; `None`
+    /// without a transfer, a pipe or the lengths (the C's transfer is never started then).
+    fn submit(
+        &mut self,
+        pipe: Option<&PipeRef>,
+        cb: UsbdCallback,
+        what: &'static str,
+    ) -> Option<Submit> {
+        self.reclaim();
+        let (Some(xfer), Some(pipe)) = (self.usb_xfer.clone(), pipe.cloned()) else {
+            return None;
+        };
+        let sizes = self.sizes.take()?;
+        Some(Submit {
+            xfer,
+            pipe,
+            sizes,
+            nframes: self.nframes,
+            cb,
+            what,
+        })
+    }
+}
+
+/// `uaudio_cd.cd_devs`.
+pub static UAUDIO_UNITS: UnitTable = UnitTable::new();
+
+/// uaudio(4): `cfdata[]`'s rows name it.
+pub static UAUDIO: Typed<UaudioDriver> = Typed::NEW;
 
 /// What the descriptor parser needs from the device: `DEVNAME(sc)`, class requests on the
 /// default pipe (`uaudio_req`) and the configuration's interfaces. The softc implements it
@@ -662,6 +958,11 @@ pub trait UaudioDev {
 fn cstr(b: &[u8]) -> &str {
     let len = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     core::str::from_utf8(&b[..len]).unwrap_or("?")
+}
+
+/// A NUL-terminated byte array as the bytes before its NUL.
+fn cbytes(b: &[u8]) -> &[u8] {
+    &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]
 }
 
 /// `strcmp` of two feature names, `NULL` comparing as an empty string (see the module's
@@ -2942,6 +3243,1366 @@ pub fn uaudio_display_name_do(
 
     p
 }
+
+impl UaudioDev for UaudioUsb {
+    fn devname(&self) -> &str {
+        cstr(&self.xname)
+    }
+
+    /// `uaudio_req`.
+    fn uaudio_req(
+        &self,
+        type_: u8,
+        req: u8,
+        sel: u32,
+        chan: u32,
+        ifnum: u32,
+        id: u32,
+        buf: &mut [u8],
+    ) -> bool {
+        let mut r = UsbDeviceRequest {
+            bmRequestType: type_,
+            bRequest: req,
+            ..UsbDeviceRequest::default()
+        };
+        usetw(&mut r.wValue, (sel << 8 | chan) as u16);
+        usetw(&mut r.wIndex, (id << 8 | ifnum) as u16);
+        usetw(&mut r.wLength, buf.len() as u16);
+        !usbd_do_request(&self.udev, &r, buf).is_err()
+    }
+
+    fn nifaces(&self) -> usize {
+        self.udev.cfg().map_or(0, |c| c.ifaces().len())
+    }
+
+    fn iface_number(&self, i: usize) -> u32 {
+        self.udev.cfg().map_or(0, |c| {
+            c.ifaces()[i]
+                .idesc()
+                .map_or(0, |d| u32::from(d.bInterfaceNumber))
+        })
+    }
+
+    fn iface_claimed(&self, i: usize) -> bool {
+        usbd_iface_claimed(&self.udev, i)
+    }
+
+    fn claim_iface(&self, i: usize) {
+        usbd_claim_iface(&self.udev, i);
+    }
+}
+
+impl Driver for UaudioDriver {
+    const NAME: &'static [u8] = b"uaudio";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Usb;
+    type Softc = UaudioSoftc;
+    fn units() -> &'static UnitTable {
+        &UAUDIO_UNITS
+    }
+    fn softc(_id: &Ident<'_>) -> UaudioSoftc {
+        UaudioSoftc::new()
+    }
+    fn probe(_parent: Option<&DevRef>, _m: &Match, uaa: &UsbAttachArg) -> i32 {
+        uaudio_match(uaa)
+    }
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &UaudioSoftc, uaa: &UsbAttachArg) {
+        uaudio_attach(dev, sc, uaa);
+    }
+    fn detach(dev: &DevRef, sc: &UaudioSoftc, flags: i32) -> Result<(), Errno> {
+        uaudio_detach(dev, sc, flags)
+    }
+}
+
+/// `uaudio_xfer_alloc`: allocates an isochronous transfer, its buffer (`count` frames of
+/// `framesize` bytes, the transfer's own DMA memory) and its frame lengths. Sleeps.
+pub fn uaudio_xfer_alloc(
+    core: &UaudioCore,
+    xfer: &mut UaudioXfer,
+    framesize: u32,
+    count: u32,
+) -> Result<(), Errno> {
+    let Some(x) = usbd_alloc_xfer(&core.usb.udev) else {
+        return Err(Errno::ENOMEM);
+    };
+    let buf = usbd_alloc_buffer(&x, framesize.wrapping_mul(count));
+    xfer.usb_xfer = Some(x);
+    if buf.is_err() {
+        return Err(Errno::ENOMEM);
+    }
+    let Some(sizes) = MArray::new(M_USBDEV, M_WAITOK, count as usize, |_| 0u16) else {
+        return Err(Errno::ENOMEM);
+    };
+    xfer.sizes = Some(sizes);
+    Ok(())
+}
+
+/// `uaudio_xfer_free`: frees an isochronous transfer (its buffer with it) and its frame
+/// lengths.
+pub fn uaudio_xfer_free(xfer: &mut UaudioXfer) {
+    if let Some(x) = xfer.usb_xfer.take() {
+        // frees request buffer as well
+        usbd_free_xfer(x);
+    }
+    xfer.sizes = None;
+}
+
+/// `uaudio_stream_close`: closes a stream and frees all associated resources. The stream
+/// leaves the lock first (its ring stays), then is torn down outside it.
+pub fn uaudio_stream_close(core: &UaudioCore, dir: i32) {
+    let (mut s, a) = {
+        let mut r = core.run.lock();
+        let a = core.alt(&r, dir);
+        let st = r.stream(dir);
+        let ring = st.ring.take();
+        let old = core::mem::take(st);
+        st.ring = ring;
+        (old, a)
+    };
+    uaudio_stream_teardown(core, &mut s, &a);
+}
+
+/// The C's `uaudio_stream_close` body over a stream no longer under the lock: the pipes
+/// closed (aborting the transfers, whose call-backs then find nothing), the interface back
+/// to its zero-bandwidth setting, the transfers freed and audio(4)'s call-back dropped.
+fn uaudio_stream_teardown(core: &UaudioCore, s: &mut UaudioStream, a: &UaudioAlt) {
+    if let Some(pipe) = s.data_pipe.take() {
+        let _ = usbd_close_pipe(pipe);
+    }
+    if let Some(pipe) = s.sync_pipe.take() {
+        let _ = usbd_close_pipe(pipe);
+    }
+
+    match usbd_device2interface_handle(&core.usb.udev, a.ifnum as u8) {
+        Err(_) => printf(format_args!("{}: can't get iface handle\n", core.xname())),
+        Ok(iface) => {
+            if usbd_set_interface(&iface, 0).is_err() {
+                printf(format_args!("{}: can't reset interface\n", core.xname()));
+            }
+        }
+    }
+
+    for x in s.data_xfers.iter_mut().chain(s.sync_xfers.iter_mut()) {
+        uaudio_xfer_free(x);
+    }
+    s.intr = None;
+}
+
+/// `uaudio_stream_open`: opens a stream of `len` ring bytes in `blksz`-byte blocks and sets
+/// the current interface alternate setting. The stream is built outside the lock (the
+/// set-up sleeps) and stored in one hold; the ring `allocm` made stays.
+pub fn uaudio_stream_open(
+    core: &UaudioCore,
+    dir: i32,
+    len: usize,
+    blksz: usize,
+    intr: BlockIntr,
+) -> Result<(), Errno> {
+    let (a, sync, rate) = {
+        let r = core.run.lock();
+        let a = core.alt(&r, dir);
+        let sync = dir == AUMODE_PLAY
+            && a.sync_addr != 0
+            && !(r.mode & AUMODE_RECORD != 0 && core.alt(&r, AUMODE_RECORD).impl_fb);
+        (a, sync, r.rate)
+    };
+
+    let mut s = UaudioStream::default();
+    uaudio_stream_calc(core.xname(), &mut s, &a, rate, core.host_nframes, blksz)?;
+
+    if uaudio_stream_setup(core, dir, &mut s, &a, sync, rate).is_err() {
+        // failed:
+        uaudio_stream_teardown(core, &mut s, &a);
+        return Err(Errno::ENOMEM);
+    }
+
+    s.intr = Some(intr);
+    s.ring_len = len;
+    s.ring_blksz = blksz as i32;
+
+    let old = {
+        let mut r = core.run.lock();
+        let st = r.stream(dir);
+        s.ring = st.ring.take();
+        kassert!(s.ring.as_ref().is_some_and(|m| len <= m.len()));
+        core::mem::replace(st, s)
+    };
+    drop(old);
+    Ok(())
+}
+
+/// The part of `uaudio_stream_open` that can fail into its `failed:` label: the transfers,
+/// the sample rate, the alternate setting and the pipes. Sleeps; no lock held.
+fn uaudio_stream_setup(
+    core: &UaudioCore,
+    dir: i32,
+    s: &mut UaudioStream,
+    a: &UaudioAlt,
+    sync: bool,
+    rate: u32,
+) -> Result<(), Errno> {
+    let conf = &core.conf;
+    let xname = core.xname();
+    for i in 0..s.nxfers as usize {
+        uaudio_xfer_alloc(core, &mut s.data_xfers[i], s.maxpkt, s.nframes_max)?;
+        if sync {
+            uaudio_xfer_alloc(core, &mut s.sync_xfers[i], core.sync_pktsz, 1)?;
+        }
+    }
+
+    let Ok(iface) = usbd_device2interface_handle(&core.usb.udev, a.ifnum as u8) else {
+        printf(format_args!("{xname}: can't get iface handle\n"));
+        return Err(Errno::ENOMEM);
+    };
+
+    // Set the sample rate and the alternate setting.
+    //
+    // Unlike UAC1 devices, UAC2 devices set their sample rate with their clock unit, which
+    // is independent of the alternate setting. It makes more sense to set the sample rate
+    // before the alternate setting, and certain devices require it.
+    //
+    // Certain devices are able to lock their clock to the data rate and expose no
+    // frequency control. In this case, the request to set the frequency would fail and
+    // freeze the device.
+    match conf.version {
+        UAUDIO_V1 => {
+            if usbd_set_interface(&iface, a.altnum as i32).is_err() {
+                printf(format_args!("{xname}: can't set interface\n"));
+                return Err(Errno::ENOMEM);
+            }
+            if a.v1_cap_freqctl {
+                let mut req_buf = [rate as u8, (rate >> 8) as u8, (rate >> 16) as u8];
+                if !core.usb.uaudio_req(
+                    UT_WRITE_CLASS_ENDPOINT,
+                    UAUDIO_V1_REQ_SET_CUR,
+                    UAUDIO_REQSEL_RATE,
+                    0,
+                    a.data_addr,
+                    0,
+                    &mut req_buf,
+                ) {
+                    printf(format_args!("{xname}: failed to set endpoint rate\n"));
+                }
+            }
+        }
+        UAUDIO_V2 => {
+            let clock = if dir == AUMODE_PLAY {
+                conf.pclock
+            } else {
+                conf.rclock
+            };
+            let Some(clock) = uaudio_clock(conf, clock) else {
+                printf(format_args!("{xname}: can't get clock\n"));
+                return Err(Errno::ENOMEM);
+            };
+            let clock = &conf.units[clock];
+            if clock.cap_freqctl {
+                let mut req_buf = rate.to_le_bytes();
+                if !core.usb.uaudio_req(
+                    UT_WRITE_CLASS_INTERFACE,
+                    UAUDIO_V2_REQ_CUR,
+                    UAUDIO_REQSEL_RATE,
+                    0,
+                    conf.ctl_ifnum,
+                    clock.id,
+                    &mut req_buf,
+                ) {
+                    printf(format_args!("{xname}: failed to set clock rate\n"));
+                }
+            }
+            if usbd_set_interface(&iface, a.altnum as i32).is_err() {
+                printf(format_args!("{xname}: can't set interface\n"));
+                return Err(Errno::ENOMEM);
+            }
+        }
+        _ => {}
+    }
+
+    match usbd_open_pipe(&iface, a.data_addr as u8, 0) {
+        Ok(pipe) => s.data_pipe = Some(pipe),
+        Err(_) => {
+            printf(format_args!("{xname}: can't open data pipe\n"));
+            return Err(Errno::ENOMEM);
+        }
+    }
+
+    if sync {
+        match usbd_open_pipe(&iface, a.sync_addr as u8, 0) {
+            Ok(pipe) => s.sync_pipe = Some(pipe),
+            Err(_) => {
+                printf(format_args!("{xname}: can't open sync pipe\n"));
+                return Err(Errno::ENOMEM);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `uaudio_adjspf`: adjusts the play samples-per-frame to keep the play and record
+/// streams in sync.
+pub fn uaudio_adjspf(core: &UaudioCore, r: &mut Run) {
+    if r.mode != (AUMODE_RECORD | AUMODE_PLAY) {
+        return;
+    }
+    if r.pstream.sync_pipe.is_some() {
+        return;
+    }
+
+    // number of samples play stream is ahead of record stream.
+    let mut diff = r.diff_nsamp;
+    let nframes = r.diff_nframes;
+    if nframes > 0 {
+        let d = u64::from(r.pstream.spf) * nframes as u64 / u64::from(UAUDIO_SPF_DIV);
+        diff = diff.wrapping_sub(d as i32);
+    } else {
+        let d = u64::from(r.rstream.spf) * u64::from(nframes.unsigned_abs())
+            / u64::from(UAUDIO_SPF_DIV);
+        diff = diff.wrapping_add(d as i32);
+    }
+
+    // adjust samples-per-frames to resync within the next second
+    let spf = (u64::from(r.rate.wrapping_sub(diff as u32)) * u64::from(UAUDIO_SPF_DIV)
+        / u64::from(core.ufps)) as u32;
+    let s = &mut r.pstream;
+    if spf > s.spf_max {
+        s.spf = s.spf_max;
+    } else if spf < s.spf_min {
+        s.spf = s.spf_min;
+    } else {
+        s.spf = spf;
+    }
+}
+
+/// `uaudio_pdata_copy`: copies what audio(4) produced (`copy_todo` bytes) from the ring
+/// to the transfer buffers.
+pub fn uaudio_pdata_copy(r: &mut Run) {
+    let Run {
+        copy_todo,
+        pstream: s,
+        ..
+    } = r;
+
+    while *copy_todo > 0 && s.ubuf_xfer < s.nxfers {
+        let mut index = s.data_nextxfer + s.ubuf_xfer;
+        if index >= s.nxfers {
+            index -= s.nxfers;
+        }
+        let xfer = &s.data_xfers[index as usize];
+        let avail = s.ring_len - s.ring_pos;
+        let ubuf_pos = s.ubuf_pos as usize;
+        let count = (xfer.size as usize - ubuf_pos).min(avail).min(*copy_todo);
+        if let (Some(ring), Some(x)) = (s.ring.as_ref(), xfer.usb_xfer.as_ref())
+            && let Some(d) = x.owned.lock().dmabuf.as_mut()
+        {
+            d.copy_in(ubuf_pos, &ring[s.ring_pos..s.ring_pos + count]);
+        }
+        *copy_todo -= count;
+        s.ring_pos += count;
+        if s.ring_pos == s.ring_len {
+            s.ring_pos = 0;
+        }
+        s.ubuf_pos = (ubuf_pos + count) as u32;
+        if s.ubuf_pos == xfer.size {
+            if let Some(x) = xfer.usb_xfer.as_ref()
+                && let Some(d) = x.owned.lock().dmabuf.as_ref()
+            {
+                usb_syncmem(d, 0, xfer.size as usize, DmaSync::PREWRITE);
+            }
+            s.ubuf_pos = 0;
+            #[cfg(feature = "diagnostic")]
+            if s.ubuf_xfer == s.nxfers {
+                printf(format_args!("uaudio_pdata_copy: overflow\n"));
+                return;
+            }
+            s.ubuf_xfer += 1;
+        }
+    }
+}
+
+/// `uaudio_pdata_calcsizes`: calculates and fills the frame sizes of play transfer `index`
+/// and zeroes its buffer.
+pub fn uaudio_pdata_calcsizes(core: &UaudioCore, r: &mut Run, index: usize) {
+    let a = core.alt(r, AUMODE_PLAY);
+    let bpf = a.bps * a.nch;
+    let s = &mut r.pstream;
+    let xfer = &mut s.data_xfers[index];
+    xfer.reclaim();
+    let Some(sizes) = xfer.sizes.as_mut() else {
+        kpanic(format_args!(
+            "{}: play transfer without frames",
+            core.xname()
+        ));
+    };
+    let mut done = s.ring_offs;
+    xfer.nframes = 0;
+
+    loop {
+        let nframes = xfer.nframes;
+
+        // if we crossed the next block boundary, we're done
+        if nframes & s.nframes_mask == 0 && done > s.safe_blksz {
+            break;
+        }
+
+        // this can't happen, debug only
+        if nframes == s.nframes_max {
+            printf(format_args!(
+                "{}: too many frames for play xfer: done = {}, blksz = {}\n",
+                core.xname(),
+                done as u32,
+                s.ring_blksz
+            ));
+            break;
+        }
+
+        // calculate frame size and adjust state
+        s.spf_remain += s.spf;
+        let fsize = s.spf_remain / UAUDIO_SPF_DIV * bpf;
+        s.spf_remain %= UAUDIO_SPF_DIV;
+        done = done.wrapping_add(fsize as i32);
+        sizes[nframes as usize] = fsize as u16;
+        xfer.nframes = nframes + 1;
+    }
+
+    xfer.size = done.wrapping_sub(s.ring_offs) as u32;
+    s.ring_offs = done.wrapping_sub(s.ring_blksz);
+
+    if let Some(x) = xfer.usb_xfer.as_ref()
+        && let Some(d) = x.owned.lock().dmabuf.as_mut()
+    {
+        d.zero(0, xfer.size as usize);
+    }
+}
+
+/// `uaudio_pdata_xfer`'s first half: the next play data transfer prepared (its frame
+/// lengths moved into it) and the ring of transfers advanced.
+fn uaudio_pdata_xfer(core: &UaudioCore, r: &mut Run) -> Option<Submit> {
+    let s = &mut r.pstream;
+    let xfer = &mut s.data_xfers[s.data_nextxfer as usize];
+
+    // this can't happen, debug only
+    if xfer.nframes == 0 {
+        printf(format_args!("{}: zero frame play xfer\n", core.xname()));
+        return None;
+    }
+
+    let sub = xfer.submit(s.data_pipe.as_ref(), uaudio_pdata_intr, "play xfer");
+
+    s.data_nextxfer += 1;
+    if s.data_nextxfer == s.nxfers {
+        s.data_nextxfer = 0;
+    }
+    sub
+}
+
+/// The `usbd_setup_isoc_xfer` + `usbd_transfer` pair the three `*_xfer` functions share,
+/// with their error message, outside the lock. Short transfers are accepted, as a transfer
+/// with babble or stale frames is short.
+pub fn uaudio_submit(core: &UaudioCore, priv_: &AnyArc, sub: Submit) {
+    usbd_setup_isoc_xfer_n(
+        &sub.xfer,
+        &sub.pipe,
+        Some(priv_.clone()),
+        sub.sizes,
+        sub.nframes,
+        USBD_NO_COPY | USBD_SHORT_XFER_OK,
+        Some(sub.cb),
+    );
+    let err = usbd_transfer(&sub.xfer);
+    if err != USBD_NORMAL_COMPLETION && err != USBD_IN_PROGRESS {
+        printf(format_args!(
+            "{}: {}, err = {}\n",
+            core.xname(),
+            sub.what,
+            err as i32
+        ));
+    }
+}
+
+/// The core behind a call-back's private handle.
+fn uaudio_xfer_core(priv_: Option<&AnyArc>) -> Option<(&UaudioCore, &AnyArc)> {
+    let p = priv_?;
+    Some((p.downcast_ref::<UaudioCore>()?, p))
+}
+
+/// `uaudio_pdata_intr`: the USB driver's completion call-back of a play data transfer.
+pub fn uaudio_pdata_intr(usb_xfer: &XferRef, priv_: Option<&AnyArc>, status: UsbdStatus) {
+    let Some((core, p)) = uaudio_xfer_core(priv_) else {
+        return;
+    };
+
+    if status != USBD_NORMAL_COMPLETION && status != USBD_IOERROR {
+        return;
+    }
+
+    let index = {
+        let mut r = core.run.lock();
+        if r.trigger_mode & AUMODE_PLAY == 0 {
+            // halted
+            return;
+        }
+        let a = core.alt(&r, AUMODE_PLAY);
+        let s = &mut r.pstream;
+        let index = s.data_nextxfer as usize;
+        let xfer = &mut s.data_xfers[index];
+        if !xfer.is(usb_xfer) {
+            // wrong xfer
+            return;
+        }
+        xfer.reclaim();
+        let (size, nframes) = (xfer.size, xfer.nframes);
+
+        // A short transfer is accepted: the upper layer gets the whole block. The upper
+        // layer call-back may call uaudio_underrun(), which needs the current size of this
+        // transfer, so the sizes are not recalculated yet.
+        s.ring_icnt = s.ring_icnt.wrapping_add(size as i32);
+        r.diff_nsamp = r.diff_nsamp.wrapping_add((size / (a.nch * a.bps)) as i32);
+        r.diff_nframes = r.diff_nframes.wrapping_add(nframes as i32);
+        index
+    };
+
+    let nintr = uaudio_block_intrs(core, AUMODE_PLAY);
+    if nintr != 1 {
+        printf(format_args!(
+            "uaudio_pdata_intr: {nintr}: bad play intr count\n"
+        ));
+    }
+
+    let sub = {
+        let mut r = core.run.lock();
+        // halted while audio(4) ran
+        if r.trigger_mode & AUMODE_PLAY == 0 || !r.pstream.data_xfers[index].is(usb_xfer) {
+            return;
+        }
+        uaudio_pdata_calcsizes(core, &mut r, index);
+        let sub = uaudio_pdata_xfer(core, &mut r);
+        #[cfg(feature = "diagnostic")]
+        if r.pstream.ubuf_xfer == 0 {
+            printf(format_args!("uaudio_pdata_intr: underflow\n"));
+            return;
+        }
+        r.pstream.ubuf_xfer = r.pstream.ubuf_xfer.wrapping_sub(1);
+        uaudio_pdata_copy(&mut r);
+        sub
+    };
+    if let Some(sub) = sub {
+        uaudio_submit(core, p, sub);
+    }
+}
+
+/// The loop of `uaudio_pdata_intr` and `uaudio_rdata_intr` that calls audio(4)'s
+/// call-back once per completed block, under `AUDIO_LOCK`, the core's lock dropped around
+/// each call (audio(4) re-enters through `underrun` and the ring); the number of calls.
+fn uaudio_block_intrs(core: &UaudioCore, dir: i32) -> i32 {
+    let mut nintr = 0;
+    let mut lk = AUDIO_LOCK.lock();
+    loop {
+        let intr = {
+            let mut r = core.run.lock();
+            let s = r.stream(dir);
+            if nintr > 0 {
+                s.ring_icnt = s.ring_icnt.wrapping_sub(s.ring_blksz);
+            }
+            // a stream closed under the call-back has no block left
+            if s.ring_blksz <= 0 || s.ring_icnt < s.ring_blksz {
+                break;
+            }
+            s.intr.clone()
+        };
+        if let Some(intr) = intr {
+            intr.block(&mut lk);
+        }
+        nintr += 1;
+    }
+    drop(lk);
+    nintr
+}
+
+/// `uaudio_psync_xfer`'s first half: the next play sync (feedback) transfer prepared.
+fn uaudio_psync_xfer(core: &UaudioCore, r: &mut Run) -> Option<Submit> {
+    let s = &mut r.pstream;
+    let xfer = &mut s.sync_xfers[s.sync_nextxfer as usize];
+    xfer.reclaim();
+    xfer.nframes = 1;
+    if let Some(sizes) = xfer.sizes.as_mut() {
+        for size in sizes.iter_mut().take(xfer.nframes as usize) {
+            *size = core.sync_pktsz as u16;
+        }
+    }
+    xfer.size = xfer.nframes * core.sync_pktsz;
+
+    let sub = xfer.submit(s.sync_pipe.as_ref(), uaudio_psync_intr, "sync play xfer");
+
+    s.sync_nextxfer += 1;
+    if s.sync_nextxfer == s.nxfers {
+        s.sync_nextxfer = 0;
+    }
+    sub
+}
+
+/// `uaudio_psync_intr`: the USB driver's completion call-back of a play sync transfer:
+/// takes the device's samples per frame.
+pub fn uaudio_psync_intr(usb_xfer: &XferRef, priv_: Option<&AnyArc>, status: UsbdStatus) {
+    let Some((core, p)) = uaudio_xfer_core(priv_) else {
+        return;
+    };
+
+    if status != USBD_NORMAL_COMPLETION {
+        return;
+    }
+
+    let sub = {
+        let mut r = core.run.lock();
+        if r.trigger_mode & AUMODE_PLAY == 0 {
+            // halted
+            return;
+        }
+        let s = &mut r.pstream;
+        let xfer = &mut s.sync_xfers[s.sync_nextxfer as usize];
+        if !xfer.is(usb_xfer) {
+            // wrong xfer
+            return;
+        }
+        xfer.reclaim();
+
+        // XXX: there's only one frame, the loop is not necessary
+        let pktsz = core.sync_pktsz as usize;
+        let og = usb_xfer.owned.lock();
+        let mut off = 0usize;
+        for i in 0..xfer.nframes as usize {
+            let size = xfer.sizes.as_ref().and_then(|z| z.get(i)).copied();
+            if size.map(usize::from) == Some(pktsz)
+                && let Some(d) = og.dmabuf.as_ref()
+            {
+                let mut b = [0u8; 4];
+                d.copy_out(off, &mut b[..pktsz]);
+                let mut val = u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16;
+                if pktsz == 4 {
+                    // the frame's fourth byte (docs/OPENBSD_BUGS.md row 908)
+                    val |= u32::from(b[3]) << 24;
+                } else {
+                    val <<= 2;
+                }
+                // the C's int arithmetic, compared as unsigned
+                let v = val.wrapping_mul(UAUDIO_SPF_DIV / (1 << 16));
+                if v > s.spf_max {
+                    s.spf = s.spf_max;
+                } else if v < s.spf_min {
+                    s.spf = s.spf_min;
+                } else {
+                    s.spf = v;
+                }
+            }
+            off += pktsz;
+        }
+        drop(og);
+
+        uaudio_psync_xfer(core, &mut r)
+    };
+    if let Some(sub) = sub {
+        uaudio_submit(core, p, sub);
+    }
+}
+
+/// `uaudio_rdata_xfer`'s first half: the next record data transfer prepared, its frames
+/// sized to cross the next block boundary.
+fn uaudio_rdata_xfer(core: &UaudioCore, r: &mut Run) -> Option<Submit> {
+    let a = core.alt(r, AUMODE_RECORD);
+    let bpf = a.bps * a.nch;
+    let s = &mut r.rstream;
+    let xfer = &mut s.data_xfers[s.data_nextxfer as usize];
+    xfer.reclaim();
+    let Some(sizes) = xfer.sizes.as_mut() else {
+        kpanic(format_args!(
+            "{}: rec transfer without frames",
+            core.xname()
+        ));
+    };
+    xfer.nframes = 0;
+    let mut done = s.ring_offs;
+
+    loop {
+        let nframes = xfer.nframes;
+
+        // if we crossed the next block boundary, we're done; "this can't happen, debug
+        // only": too many frames
+        let crossed = nframes & s.nframes_mask == 0 && done > s.safe_blksz;
+        if !crossed && nframes == s.nframes_max {
+            printf(format_args!(
+                "{}: too many frames for rec xfer: done = {}, blksz = {}\n",
+                core.xname(),
+                done,
+                s.ring_blksz
+            ));
+        }
+        if crossed || nframes == s.nframes_max {
+            xfer.size = done.wrapping_sub(s.ring_offs) as u32;
+            s.ring_offs = done.wrapping_sub(s.ring_blksz);
+            break;
+        }
+
+        // estimate next block using s->spf, but allow transfers up to maxpkt
+        s.spf_remain += s.spf;
+        let fsize = s.spf_remain / UAUDIO_SPF_DIV * bpf;
+        s.spf_remain %= UAUDIO_SPF_DIV;
+        done = done.wrapping_add(fsize as i32);
+        sizes[nframes as usize] = s.maxpkt as u16;
+        xfer.nframes = nframes + 1;
+    }
+
+    // this can't happen, debug only
+    if xfer.nframes == 0 {
+        printf(format_args!("{}: zero frame rec xfer\n", core.xname()));
+        return None;
+    }
+
+    let sub = xfer.submit(s.data_pipe.as_ref(), uaudio_rdata_intr, "rec xfer");
+
+    s.data_nextxfer += 1;
+    if s.data_nextxfer == s.nxfers {
+        s.data_nextxfer = 0;
+    }
+    sub
+}
+
+/// `uaudio_rdata_intr`: the USB driver's completion call-back of a record data transfer:
+/// copies the frames into the ring.
+pub fn uaudio_rdata_intr(usb_xfer: &XferRef, priv_: Option<&AnyArc>, status: UsbdStatus) {
+    let Some((core, p)) = uaudio_xfer_core(priv_) else {
+        return;
+    };
+
+    if status != USBD_NORMAL_COMPLETION {
+        return;
+    }
+
+    let sub = {
+        let mut r = core.run.lock();
+        if r.trigger_mode & AUMODE_RECORD == 0 {
+            // halted
+            return;
+        }
+        let a = core.alt(&r, AUMODE_RECORD);
+        let bpf = a.bps * a.nch;
+        let UaudioStream {
+            data_xfers,
+            data_nextxfer,
+            ring,
+            ring_len,
+            ring_pos,
+            ring_offs,
+            ring_icnt,
+            spf,
+            spf_min,
+            spf_remain,
+            maxpkt,
+            ..
+        } = &mut r.rstream;
+        let xfer = &mut data_xfers[*data_nextxfer as usize];
+        if !xfer.is(usb_xfer) {
+            // wrong xfer
+            return;
+        }
+        xfer.reclaim();
+
+        let maxpkt = *maxpkt as usize;
+        let fsize_min = *spf_min / UAUDIO_SPF_DIV;
+        let mut data_size = 0u32;
+        let og = usb_xfer.owned.lock();
+        for n in 0..xfer.nframes as usize {
+            // The device clock may take some time to lock, during which empty or
+            // incomplete packets arrive, for which silence is generated.
+            let mut fsize = xfer
+                .sizes
+                .as_ref()
+                .and_then(|z| z.get(n))
+                .map_or(0, |&l| u32::from(l));
+            let silence = fsize < fsize_min;
+            if silence {
+                *spf_remain += *spf;
+                fsize = *spf_remain / UAUDIO_SPF_DIV * bpf;
+                *spf_remain %= UAUDIO_SPF_DIV;
+            }
+            data_size += fsize;
+
+            // fill ring from frame buffer, handling boundary conditions
+            let Some(ring) = ring.as_mut() else {
+                continue;
+            };
+            let mut src = n * maxpkt;
+            let mut left = fsize as usize;
+            while left > 0 {
+                let count = (*ring_len - *ring_pos).min(left);
+                let dst = &mut ring[*ring_pos..*ring_pos + count];
+                match og.dmabuf.as_ref() {
+                    Some(d) if !silence => d.copy_out(src, dst),
+                    _ => dst.fill(0),
+                }
+                *ring_pos += count;
+                if *ring_pos == *ring_len {
+                    *ring_pos = 0;
+                }
+                src += count;
+                left -= count;
+            }
+        }
+        drop(og);
+
+        *ring_offs = ring_offs.wrapping_add(data_size.wrapping_sub(xfer.size) as i32);
+        *ring_icnt = ring_icnt.wrapping_add(data_size as i32);
+        let nframes = xfer.nframes;
+
+        r.diff_nsamp = r
+            .diff_nsamp
+            .wrapping_sub((data_size / (a.nch * a.bps)) as i32);
+        r.diff_nframes = r.diff_nframes.wrapping_sub(nframes as i32);
+
+        r.adjspf_age += nframes;
+        if r.adjspf_age >= core.ufps / 8 {
+            r.adjspf_age -= core.ufps / 8;
+            uaudio_adjspf(core, &mut r);
+        }
+
+        uaudio_rdata_xfer(core, &mut r)
+    };
+    if let Some(sub) = sub {
+        uaudio_submit(core, p, sub);
+    }
+
+    let nintr = uaudio_block_intrs(core, AUMODE_RECORD);
+    if nintr != 1 {
+        printf(format_args!(
+            "{}: {}: bad rec intr count\n",
+            core.xname(),
+            nintr as u32
+        ));
+    }
+}
+
+/// `uaudio_trigger`: starts playback and recording together, once both `trigger_input()`
+/// and `trigger_output()` were called for the open mode. The preparation rides in the
+/// first step's hold, and the steps stop at the streams' transfer count (the C runs
+/// `UAUDIO_NXFERS_MAX` steps, the extra ones doing nothing).
+pub fn uaudio_trigger(core: &UaudioCore, priv_: &AnyArc) {
+    // starting
+    let _s = splusb();
+    let mut mode = 0;
+    for i in 0..UAUDIO_NXFERS_MAX as u32 {
+        let mut subs: [Option<Submit>; 3] = [None, None, None];
+        {
+            let mut r = core.run.lock();
+            if i == 0 {
+                if r.mode != r.trigger_mode {
+                    return;
+                }
+
+                // preparing
+                if r.mode & AUMODE_PLAY != 0 {
+                    for k in 0..r.pstream.nxfers as usize {
+                        uaudio_pdata_calcsizes(core, &mut r, k);
+                    }
+                    uaudio_pdata_copy(&mut r);
+                }
+
+                r.diff_nsamp = 0;
+                r.diff_nframes = 0;
+                r.adjspf_age = 0;
+                mode = r.mode;
+            }
+            let play = mode & AUMODE_PLAY != 0 && i < r.pstream.nxfers;
+            let rec = mode & AUMODE_RECORD != 0 && i < r.rstream.nxfers;
+            if !play && !rec {
+                break;
+            }
+            if play {
+                if r.pstream.sync_pipe.is_some() {
+                    subs[0] = uaudio_psync_xfer(core, &mut r);
+                }
+                subs[1] = uaudio_pdata_xfer(core, &mut r);
+            }
+            if rec {
+                subs[2] = uaudio_rdata_xfer(core, &mut r);
+            }
+        }
+        for sub in subs.into_iter().flatten() {
+            uaudio_submit(core, priv_, sub);
+        }
+    }
+}
+
+/// `uaudio_match`: an audio streaming interface.
+pub fn uaudio_match(uaa: &UsbAttachArg) -> i32 {
+    let Some(iface) = uaa.iface.as_ref() else {
+        return UMATCH_NONE;
+    };
+
+    let Some(idesc) = usbd_get_interface_descriptor(iface) else {
+        return UMATCH_NONE;
+    };
+
+    if idesc.bInterfaceClass != UICLASS_AUDIO || idesc.bInterfaceSubClass != UISUBCLASS_AUDIOSTREAM
+    {
+        return UMATCH_NONE;
+    }
+
+    UMATCH_VENDOR_PRODUCT_CONF_IFACE
+}
+
+/// `uaudio_attach`: this device has an audio AC, AS or MS interface: get the full
+/// configuration descriptor and attach audio devices.
+pub fn uaudio_attach(dev: &DevRef, sc: &UaudioSoftc, uaa: &UsbAttachArg) {
+    let usb = UaudioUsb {
+        xname: *dev.xname_bytes(),
+        udev: uaa.device.clone(),
+    };
+    let xname = dev.xname();
+
+    let Some(cfg) = usbd_get_config_descriptor(&usb.udev) else {
+        return;
+    };
+    let all = cfg.bytes();
+    let Some(cdesc) = cdesc_at::<UsbConfigDescriptor>(all, 0) else {
+        return;
+    };
+    // the walk stays inside what the stack read (docs/OPENBSD_BUGS.md row 907)
+    let total = usize::from(ugetw(cdesc.wTotalLength)).min(all.len());
+    let mut bytes = alloc::vec![0u8; total];
+    cdesc_copy(all, 0, &mut bytes);
+    let mut desc = UaudioBlob::new(&bytes);
+
+    // Ideally the USB host controller should expose the number of frames we're allowed to
+    // schedule, but there's no such interface. The uhci(4) driver can buffer up to 128
+    // frames (or it crashes), ehci(4) starts recording null frames past 256 (micro-)frames,
+    // ohci(4) works with at most 50 frames.
+    let (ufps, sync_pktsz, host_nframes) = match usb.udev.speed.get() {
+        USB_SPEED_LOW | USB_SPEED_FULL => (1000, 3, 50),
+        USB_SPEED_HIGH | USB_SPEED_SUPER => (8000, 4, 240),
+        _ => {
+            printf(format_args!("{xname}: unsupported bus speed\n"));
+            return;
+        }
+    };
+
+    let mut conf = UaudioConf::new(ufps);
+    if !uaudio_process_conf(&usb, &mut conf, &mut desc) {
+        return;
+    }
+
+    // print a nice uaudio attach line
+    uaudio_print(xname, &conf, ufps);
+
+    let core = MArc::new(
+        M_USBDEV,
+        M_WAITOK,
+        UaudioCore {
+            usb,
+            conf,
+            ufps,
+            sync_pktsz,
+            host_nframes,
+            run: Mutexed::new(IPL_SOFTUSB, Run::default()),
+        },
+    );
+    let Some(core) = core else {
+        printf(format_args!("{xname}: no memory\n"));
+        return;
+    };
+    if sc.core.set(core).is_err() {
+        return;
+    }
+
+    let _ = audio_attach_mi(dev, uaudio_hw, uaa.cookie);
+}
+
+/// `uaudio_detach`: audio(4) detached (its halts close the streams), then the device's
+/// references waited for; the configuration goes with the core.
+pub fn uaudio_detach(dev: &DevRef, sc: &UaudioSoftc, flags: i32) -> Result<(), Errno> {
+    let rv = config_detach_children(dev, flags);
+
+    if let Some(core) = sc.core.get() {
+        usbd_ref_wait(&core.usb.udev);
+    }
+
+    rv
+}
+
+/// `AudioArgs::hw`: the methods audio(4) gets for its node `audio`, over its parent's core.
+fn uaudio_hw(audio: &DevRef) -> Box<dyn AudioHw> {
+    let core = audio
+        .parent()
+        .and_then(|p| p.softc().downcast_ref::<UaudioSoftc>())
+        .and_then(UaudioSoftc::core);
+    match core {
+        Some(c) => Box::new(UaudioHw(c.clone())),
+        None => kpanic(format_args!("audio: no uaudio core for {}", audio.xname())),
+    }
+}
+
+impl AudioHw for UaudioHw {
+    fn caps(&self) -> HwCaps {
+        HwCaps::ALLOCM
+            | HwCaps::UNDERRUN
+            | HwCaps::TRIGGER_OUTPUT
+            | HwCaps::TRIGGER_INPUT
+            | HwCaps::SET_BLKSZ
+            | HwCaps::COPY_OUTPUT
+            | HwCaps::DISPLAY_NAME
+    }
+
+    /// `uaudio_open`: picks the open mode the parameter sets allow for `flags`.
+    fn open(&self, flags: i32) -> Result<(), Errno> {
+        let core = &*self.0;
+        let udev = &core.usb.udev;
+        if usbd_is_dying(udev) {
+            return Err(Errno::EIO);
+        }
+
+        usbd_ref_incr(udev);
+
+        let flags = flags & (FREAD | FWRITE);
+
+        for p in &core.conf.params_list {
+            let mode = match flags {
+                FWRITE if p.palt.is_some() => AUMODE_PLAY,
+                FREAD if p.ralt.is_some() => AUMODE_RECORD,
+                f if f == FREAD | FWRITE && p.ralt.is_some() && p.palt.is_some() => {
+                    AUMODE_RECORD | AUMODE_PLAY
+                }
+                _ => continue,
+            };
+            core.run.lock().mode = mode;
+            return Ok(());
+        }
+
+        usbd_ref_decr(udev);
+        Err(Errno::ENXIO)
+    }
+
+    /// `uaudio_close`.
+    fn close(&self) {
+        self.0.run.lock().mode = 0;
+        usbd_ref_decr(&self.0.usb.udev);
+    }
+
+    /// `uaudio_set_params`: picks the parameter set closest to what audio(4) asks for and
+    /// reports what it is.
+    fn set_params(
+        &self,
+        setmode: i32,
+        usemode: i32,
+        ap: &mut AudioParams,
+        ar: &mut AudioParams,
+    ) -> Result<(), Errno> {
+        let core = &*self.0;
+        let conf = &core.conf;
+        let mode = core.run.lock().mode;
+
+        #[cfg(feature = "diagnostic")]
+        {
+            if setmode != usemode || setmode != mode {
+                printf(format_args!(
+                    "{}: bad call to uaudio_set_params()\n",
+                    core.xname()
+                ));
+                return Err(Errno::EINVAL);
+            }
+            if mode == 0 {
+                printf(format_args!(
+                    "{}: uaudio_set_params(): not open\n",
+                    core.xname()
+                ));
+                return Err(Errno::EINVAL);
+            }
+        }
+        #[cfg(not(feature = "diagnostic"))]
+        let _ = usemode;
+
+        // audio(4) layer requests equal play and record rates
+        let rate = if mode & AUMODE_PLAY != 0 {
+            ap.sample_rate as i32
+        } else {
+            ar.sample_rate as i32
+        };
+        let rateindex = uaudio_rates_indexof(!0, rate);
+
+        let (mut best_mode, mut best_rate, mut best_nch) = (None, None, None);
+        let mut found = None;
+
+        for (k, p) in conf.params_list.iter().enumerate() {
+            // test if params match the requested mode
+            if mode & AUMODE_PLAY != 0 && p.palt.is_none() {
+                continue;
+            }
+            if mode & AUMODE_RECORD != 0 && p.ralt.is_none() {
+                continue;
+            }
+            best_mode.get_or_insert(k);
+
+            // test if params match the requested rate
+            if uaudio_getrates(conf, setmode, p) & (1 << rateindex) == 0 {
+                continue;
+            }
+            best_rate.get_or_insert(k);
+
+            // test if params match the requested channel counts
+            if let Some(a) = p.palt
+                && mode & AUMODE_PLAY != 0
+                && conf.alts[a].nch != ap.channels
+            {
+                continue;
+            }
+            if let Some(a) = p.ralt
+                && mode & AUMODE_RECORD != 0
+                && conf.alts[a].nch != ar.channels
+            {
+                continue;
+            }
+            best_nch.get_or_insert(k);
+
+            // test if params match the requested precision
+            if let Some(a) = p.palt
+                && mode & AUMODE_PLAY != 0
+                && conf.alts[a].bits != ap.precision
+            {
+                continue;
+            }
+            if let Some(a) = p.ralt
+                && mode & AUMODE_RECORD != 0
+                && conf.alts[a].bits != ar.precision
+            {
+                continue;
+            }
+
+            // everything matched, we're done
+            found = Some(k);
+            break;
+        }
+
+        let Some(k) = found.or(best_nch).or(best_rate).or(best_mode) else {
+            return Err(Errno::ENOTTY);
+        };
+        let p = &conf.params_list[k];
+
+        // Recalculate the rate index, because the chosen parameters may not support the
+        // requested one.
+        let rateindex = uaudio_rates_indexof(uaudio_getrates(conf, setmode, p), rate);
+        if rateindex < 0 {
+            return Err(Errno::ENOTTY);
+        }
+
+        let rate = UAUDIO_RATES[rateindex as usize] as u32;
+        {
+            let mut r = core.run.lock();
+            r.params = Some(k);
+            r.rate = rate;
+        }
+
+        let fill = |par: &mut AudioParams, a: &UaudioAlt| {
+            par.sample_rate = u64::from(rate);
+            par.precision = a.bits;
+            par.encoding = AUDIO_ENCODING_SLINEAR_LE;
+            par.bps = a.bps;
+            par.msb = 1;
+            par.channels = a.nch;
+        };
+        if mode & AUMODE_PLAY != 0
+            && let Some(a) = p.palt
+        {
+            fill(ap, &conf.alts[a]);
+        }
+        if mode & AUMODE_RECORD != 0
+            && let Some(a) = p.ralt
+        {
+            fill(ar, &conf.alts[a]);
+        }
+
+        Ok(())
+    }
+
+    /// `uaudio_halt_output`.
+    fn halt_output(&self) -> Result<(), Errno> {
+        let core = &*self.0;
+        core.run.lock().trigger_mode &= !AUMODE_PLAY;
+        uaudio_stream_close(core, AUMODE_PLAY);
+        core.run.lock().copy_todo = 0;
+        Ok(())
+    }
+
+    /// `uaudio_halt_input`.
+    fn halt_input(&self) -> Result<(), Errno> {
+        let core = &*self.0;
+        core.run.lock().trigger_mode &= !AUMODE_RECORD;
+        uaudio_stream_close(core, AUMODE_RECORD);
+        Ok(())
+    }
+
+    /// `uaudio_set_port`.
+    fn set_port(&self, ctl: &mut MixerCtrl) -> Result<(), Errno> {
+        let core = &*self.0;
+        usbd_ref_incr(&core.usb.udev);
+        let rc = uaudio_set_port_do(&core.usb, &core.conf, ctl);
+        usbd_ref_decr(&core.usb.udev);
+        rc
+    }
+
+    /// `uaudio_get_port`.
+    fn get_port(&self, ctl: &mut MixerCtrl) -> Result<(), Errno> {
+        let core = &*self.0;
+        usbd_ref_incr(&core.usb.udev);
+        let rc = uaudio_get_port_do(&core.usb, &core.conf, ctl);
+        usbd_ref_decr(&core.usb.udev);
+        rc
+    }
+
+    /// `uaudio_query_devinfo`.
+    fn query_devinfo(&self, devinfo: &mut MixerDevinfo) -> Result<(), Errno> {
+        let core = &*self.0;
+        usbd_ref_incr(&core.usb.udev);
+        let rc = uaudio_query_devinfo_do(&core.conf, devinfo);
+        usbd_ref_decr(&core.usb.udev);
+        rc
+    }
+
+    /// The C's `allocm`, which uaudio(4) offers so that the transfers copy straight from
+    /// and into the ring: `size` bytes of `M_DEVBUF`, kept by the stream.
+    fn allocm(&self, dir: i32, size: usize) -> Option<Box<dyn RingMem>> {
+        let ring = MArray::new(M_DEVBUF, M_WAITOK, size, |_| 0u8)?;
+        let old = self.0.run.lock().stream(dir).ring.replace(ring);
+        drop(old);
+        Some(Box::new(UaudioRing {
+            core: self.0.clone(),
+            dir,
+            len: size,
+        }))
+    }
+
+    /// `uaudio_trigger_output`: the play stream opened over the ring's first `len` bytes.
+    fn trigger_output(
+        &self,
+        len: usize,
+        blksz: usize,
+        intr: BlockIntr,
+        _par: &AudioParams,
+    ) -> Result<(), Errno> {
+        let core = &*self.0;
+        uaudio_stream_open(core, AUMODE_PLAY, len, blksz, intr)?;
+
+        core.run.lock().trigger_mode |= AUMODE_PLAY;
+        uaudio_trigger(core, &MArc::erase(self.0.clone()));
+        Ok(())
+    }
+
+    /// `uaudio_trigger_input`.
+    fn trigger_input(
+        &self,
+        len: usize,
+        blksz: usize,
+        intr: BlockIntr,
+        _par: &AudioParams,
+    ) -> Result<(), Errno> {
+        let core = &*self.0;
+        uaudio_stream_open(core, AUMODE_RECORD, len, blksz, intr)?;
+
+        core.run.lock().trigger_mode |= AUMODE_RECORD;
+        uaudio_trigger(core, &MArc::erase(self.0.clone()));
+        Ok(())
+    }
+
+    /// `uaudio_copy_output`: audio(4) wrote `todo` more bytes into the play ring.
+    fn copy_output(&self, todo: usize) {
+        // the lock raises to IPL_SOFTUSB: the C's splusb() pair, not a second one
+        let mut r = self.0.run.lock();
+        r.copy_todo += todo;
+
+        if r.mode == r.trigger_mode {
+            uaudio_pdata_copy(&mut r);
+        }
+    }
+
+    /// `uaudio_underrun`: audio(4) committed a block it had no data for (row 909: what
+    /// the ring holds there is sent, as the C does).
+    fn underrun(&self, _lk: &mut AudioGuard<'_>) {
+        let mut r = self.0.run.lock();
+        r.copy_todo += r.pstream.ring_blksz as usize;
+
+        // copy data (actually silence) produced by the audio(4) layer
+        uaudio_pdata_copy(&mut r);
+    }
+
+    /// `uaudio_set_blksz`: the block size closest to `blksz` the streams can run with.
+    fn set_blksz(
+        &self,
+        mode: i32,
+        _play: &mut AudioParams,
+        _rec: &mut AudioParams,
+        blksz: u32,
+    ) -> u32 {
+        let core = &*self.0;
+        let r = core.run.lock();
+
+        // minimum block size is two transfers, see uaudio_stream_open()
+        let mut fps_min = core.ufps;
+        if mode & AUMODE_PLAY != 0 {
+            fps_min = fps_min.min(core.alt(&r, AUMODE_PLAY).fps);
+        }
+        if mode & AUMODE_RECORD != 0 {
+            fps_min = fps_min.min(core.alt(&r, AUMODE_RECORD).fps);
+        }
+        let rate = r.rate;
+        drop(r);
+        let blksz_min = (rate * 2).div_ceil(fps_min);
+
+        // max block size is only limited by the number of frames the host can schedule
+        let blksz_max = rate * (core.host_nframes / UAUDIO_NXFERS_MIN) / core.ufps * 85 / 100;
+
+        if blksz > blksz_max {
+            blksz_max
+        } else if blksz < blksz_min {
+            blksz_min
+        } else {
+            blksz
+        }
+    }
+
+    /// `uaudio_display_name`.
+    fn display_name(&self, out: &mut [u8]) -> usize {
+        let core = &*self.0;
+        let st = core.usb.udev.strings.lock();
+        uaudio_display_name_do(
+            core.xname(),
+            st.vendor.as_deref().map(cbytes),
+            st.product.as_deref().map(cbytes),
+            core.conf.instnum,
+            out,
+        )
+    }
+}
+
+impl RingMem for UaudioRing {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn copy_in(&mut self, off: usize, src: &[u8]) {
+        self.with(|m| m[off..off + src.len()].copy_from_slice(src));
+    }
+
+    fn copy_out(&self, off: usize, dst: &mut [u8]) {
+        self.with(|m| dst.copy_from_slice(&m[off..off + dst.len()]));
+    }
+
+    fn fill(&mut self, off: usize, len: usize, pat: &[u8]) {
+        self.with(|m| fill_sil(&mut m[off..off + len], pat));
+    }
+}
+
+impl Drop for UaudioRing {
+    /// The C's `freem`: the bytes leave the stream under the lock and are freed after it.
+    fn drop(&mut self) {
+        let ring = self.core.run.lock().stream(self.dir).ring.take();
+        drop(ring);
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -3701,6 +5362,528 @@ mod tests {
         assert_eq!((n, cstr(&name), name[15]), (20, "0123456789abcde", 0));
         // an empty buffer gets nothing
         assert_eq!(snprintf_name(&mut [], format_args!("x")), 1);
+    }
+
+    // The streams, over the USB core's fake controller: one transfer of a pipe in flight
+    // at a time, the next started when it completes (`usbd_start_next`).
+
+    use core::sync::atomic::{AtomicUsize, Ordering as AtOrd};
+    use std::sync::MutexGuard;
+
+    use hal::mem::malloc::M_NOWAIT;
+    use sysdefs::dev::usb::usb::UR_SET_INTERFACE;
+
+    use crate::dev::usb::usb_subr::usbd_fill_iface_data;
+    use crate::dev::usb::usbdi::fake_hc::{self, FakeHc, serialize};
+    use crate::dev::usb::usbdivar::{IfaceRef, M_USB, UsbdConfig, UsbdInterface};
+
+    /// A uaudio(4) core over a device of the fake controller configured with a fixture's
+    /// descriptor, as `uaudio_attach` makes it.
+    struct Rig {
+        _g: MutexGuard<'static, ()>,
+        hc: &'static FakeHc,
+        core: MArc<UaudioCore>,
+    }
+
+    /// The device model: the class reads of `replies`, keyed as [`FakeDev`]'s, and every
+    /// write accepted.
+    fn answer(replies: Replies) -> fake_hc::Answer {
+        Box::new(move |_addr, r: &UsbDeviceRequest| {
+            if r.bmRequestType & 0x80 == 0 {
+                return Ok(Vec::new());
+            }
+            let (v, i) = (u32::from(ugetw(r.wValue)), u32::from(ugetw(r.wIndex)));
+            replies
+                .iter()
+                .find(|(k, _)| *k == (r.bRequest, v >> 8, v & 0xff, i >> 8))
+                .map(|(_, d)| d.clone())
+                .ok_or(USBD_IOERROR)
+        })
+    }
+
+    impl Rig {
+        fn new(cdesc: &[u8], replies: Replies, ufps: u32, sync_pktsz: u32, nframes: u32) -> Self {
+            let g = serialize();
+            let hc = FakeHc::make();
+            let a = fake_hc::attach(hc);
+            let n = usize::from(cdesc[4]);
+            let ifaces = MArray::new(M_USB, M_NOWAIT, n, |i| {
+                UsbdInterface::alloc(&a.dev, i as i32).expect("iface")
+            });
+            let bytes = UsbdConfig::bytes_alloc(cdesc).expect("bytes");
+            a.dev
+                .set_cfg(Some(UsbdConfig::alloc(bytes, ifaces).expect("config")));
+            for i in 0..n {
+                assert_eq!(usbd_fill_iface_data(&a.dev, i, 0), USBD_NORMAL_COMPLETION);
+            }
+            hc.set_answer(answer(replies));
+            let mut xname = [0u8; 16];
+            xname[..7].copy_from_slice(b"uaudio0");
+            let usb = UaudioUsb {
+                xname,
+                udev: a.dev.clone(),
+            };
+            let mut conf = UaudioConf::new(ufps);
+            assert!(uaudio_process_conf(
+                &usb,
+                &mut conf,
+                &mut UaudioBlob::new(cdesc)
+            ));
+            let core = UaudioCore {
+                usb,
+                conf,
+                ufps,
+                sync_pktsz,
+                host_nframes: nframes,
+                run: Mutexed::new(IPL_SOFTUSB, Run::default()),
+            };
+            let core = MArc::new(M_USBDEV, M_WAITOK, core).expect("core");
+            hc.take_requests();
+            hc.take_written();
+            Rig { _g: g, hc, core }
+        }
+
+        fn hw(&self) -> UaudioHw {
+            UaudioHw(self.core.clone())
+        }
+
+        /// The USB transfer of entry `k` of direction `dir`'s data (or sync) transfers.
+        fn usb_xfer(&self, dir: i32, sync: bool, k: usize) -> XferRef {
+            let mut r = self.core.run.lock();
+            let s = r.stream(dir);
+            let x = if sync {
+                &s.sync_xfers[k]
+            } else {
+                &s.data_xfers[k]
+            };
+            x.usb_xfer.clone().expect("transfer")
+        }
+
+        /// The first `len` bytes of that transfer's buffer.
+        fn dma(&self, dir: i32, k: usize, len: usize) -> Vec<u8> {
+            let x = self.usb_xfer(dir, false, k);
+            let mut out = vec![0u8; len];
+            x.owned
+                .lock()
+                .dmabuf
+                .as_ref()
+                .expect("buffer")
+                .copy_out(0, &mut out);
+            out
+        }
+
+        /// The requests the device was sent since the last call: request, value, index.
+        fn requests(&self) -> Vec<(u8, u16, u16)> {
+            let reqs = self.hc.take_requests();
+            reqs.iter()
+                .map(|r| (r.bRequest, ugetw(r.wValue), ugetw(r.wIndex)))
+                .collect()
+        }
+
+        /// The last of them.
+        fn last_request(&self) -> (u8, u16, u16) {
+            *self.requests().last().expect("request")
+        }
+
+        /// The transfers given back to the controller during `f`, less the one each control
+        /// request of `f` allocated and freed.
+        fn frees_in(&self, f: impl FnOnce()) -> (usize, Vec<(u8, u16, u16)>) {
+            let before = self.hc.frees.load(AtOrd::Relaxed);
+            f();
+            let reqs = self.requests();
+            let n = self.hc.frees.load(AtOrd::Relaxed) - before - reqs.len();
+            (n, reqs)
+        }
+    }
+
+    /// audio(4)'s side of the block call-back: a count.
+    struct Blocks(AtomicUsize);
+
+    fn blocks(b: &BlockIntr, _lk: &mut AudioGuard<'_>) {
+        let n = b.arg().downcast_ref::<Blocks>().expect("blocks");
+        n.0.fetch_add(1, AtOrd::Relaxed);
+    }
+
+    fn counter() -> (MArc<Blocks>, BlockIntr) {
+        let n = MArc::new(M_DEVBUF, M_WAITOK, Blocks(AtomicUsize::new(0))).expect("count");
+        let b = BlockIntr::new(blocks, MArc::erase(n.clone()));
+        (n, b)
+    }
+
+    fn params(rate: u64, precision: u32, channels: u32) -> AudioParams {
+        AudioParams {
+            sample_rate: rate,
+            precision,
+            channels,
+            ..AudioParams::default()
+        }
+    }
+
+    #[test]
+    fn open_picks_the_mode_the_parameter_sets_allow() {
+        let rig = Rig::new(&uac1_speaker(), uac1_speaker_replies(), 1000, 3, 50);
+        let hw = rig.hw();
+        assert_eq!(hw.open(FREAD), Err(Errno::ENXIO));
+        assert_eq!(hw.open(FREAD | FWRITE), Err(Errno::ENXIO));
+        assert_eq!(hw.open(FWRITE), Ok(()));
+        assert_eq!(rig.core.run.lock().mode, AUMODE_PLAY);
+        hw.close();
+        assert_eq!(rig.core.run.lock().mode, 0);
+        drop(rig);
+
+        let rig = Rig::new(&uac1_headset(), uac1_headset_replies(), 1000, 3, 50);
+        let hw = rig.hw();
+        assert_eq!(hw.open(FREAD | FWRITE), Ok(()));
+        assert_eq!(rig.core.run.lock().mode, AUMODE_PLAY | AUMODE_RECORD);
+        let (mut ap, mut ar) = (params(44100, 16, 2), params(44100, 16, 1));
+        let both = AUMODE_PLAY | AUMODE_RECORD;
+        assert_eq!(hw.set_params(both, both, &mut ap, &mut ar), Ok(()));
+        assert_eq!((ap.sample_rate, ap.channels), (44100, 2));
+        assert_eq!((ar.sample_rate, ar.channels, ar.bps), (44100, 1, 2));
+        // 2 x 44100 / 1000, rounded up; 44100 x 25 / 1000 x 85 / 100
+        assert_eq!(hw.set_blksz(both, &mut ap, &mut ar, 1), 89);
+        assert_eq!(hw.set_blksz(both, &mut ap, &mut ar, 441), 441);
+        assert_eq!(hw.set_blksz(both, &mut ap, &mut ar, 10_000), 936);
+        hw.close();
+    }
+
+    #[test]
+    fn audio_streaming_interfaces_match() {
+        let rig = Rig::new(&uac1_speaker(), uac1_speaker_replies(), 1000, 3, 50);
+        let udev = rig.core.usb.udev.clone();
+        let uaa = |iface: Option<IfaceRef>| UsbAttachArg {
+            port: 1,
+            configno: 1,
+            ifaceno: 0,
+            vendor: 0,
+            product: 0,
+            release: 0,
+            device: udev.clone(),
+            iface,
+            usegeneric: 0,
+            config: None,
+            cookie: 0,
+        };
+        let ac = usbd_device2interface_handle(&udev, 0).ok();
+        let as_ = usbd_device2interface_handle(&udev, 1).ok();
+        assert_eq!(uaudio_match(&uaa(as_)), UMATCH_VENDOR_PRODUCT_CONF_IFACE);
+        assert_eq!(uaudio_match(&uaa(ac)), UMATCH_NONE);
+        assert_eq!(uaudio_match(&uaa(None)), UMATCH_NONE);
+    }
+
+    #[test]
+    fn the_ring_handle_reaches_the_stream_and_frees_it() {
+        let rig = Rig::new(&uac1_speaker(), uac1_speaker_replies(), 1000, 3, 50);
+        let hw = rig.hw();
+        let mut ring = hw.allocm(AUMODE_PLAY, 16).expect("ring");
+        assert_eq!(ring.len(), 16);
+        ring.copy_in(2, &[1, 2, 3]);
+        ring.fill(8, 5, &[0x80, 0x7f]);
+        let mut out = [0u8; 16];
+        ring.copy_out(0, &mut out);
+        assert_eq!(
+            out,
+            [0, 0, 1, 2, 3, 0, 0, 0, 0x80, 0x7f, 0x80, 0x7f, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            rig.core.run.lock().pstream.ring.as_ref().map(|m| m[4]),
+            Some(3)
+        );
+        assert!(rig.core.run.lock().rstream.ring.is_none());
+        drop(ring);
+        assert!(rig.core.run.lock().pstream.ring.is_none());
+    }
+
+    #[test]
+    fn play_fills_the_transfers_from_the_ring_and_calls_back_per_block() {
+        let rig = Rig::new(&uac1_speaker(), uac1_speaker_replies(), 1000, 3, 50);
+        let hw = rig.hw();
+        hw.open(FWRITE).unwrap();
+        let (mut ap, mut ar) = (params(48000, 16, 2), AudioParams::default());
+        hw.set_params(AUMODE_PLAY, AUMODE_PLAY, &mut ap, &mut ar)
+            .unwrap();
+        assert_eq!(
+            (ap.sample_rate, ap.bps, ap.channels, ap.encoding),
+            (48000, 2, 2, AUDIO_ENCODING_SLINEAR_LE)
+        );
+        assert_eq!(hw.set_blksz(AUMODE_PLAY, &mut ap, &mut ar, 480), 480);
+
+        // four 10 ms blocks, all of them written before the start
+        let (blksz, len) = (1920usize, 7680usize);
+        let mut ring = hw.allocm(AUMODE_PLAY, len).expect("ring");
+        let pat: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        ring.copy_in(0, &pat);
+        hw.copy_output(len);
+        let (n, intr) = counter();
+        hw.trigger_output(len, blksz, intr, &ap).unwrap();
+
+        // interface 1 in its setting 1
+        assert_eq!(rig.last_request(), (UR_SET_INTERFACE, 1, 1));
+        {
+            let r = rig.core.run.lock();
+            let s = &r.pstream;
+            assert_eq!(s.nxfers, 4);
+            let shape: Vec<(u32, u32)> = s.data_xfers[..4]
+                .iter()
+                .map(|x| (x.nframes, x.size))
+                .collect();
+            assert_eq!(shape, [(11, 2112), (10, 1920), (10, 1920), (10, 1920)]);
+            // the frame lengths are the transfers' while they run
+            assert!(s.data_xfers[..4].iter().all(|x| x.sizes.is_none()));
+            assert_eq!((s.ubuf_xfer, s.ubuf_pos, s.ring_pos), (3, 1728, 0));
+            assert_eq!(r.copy_todo, 0);
+        }
+        assert_eq!(rig.hc.inflight(), 1);
+        assert_eq!(rig.dma(AUMODE_PLAY, 0, 2112), pat[..2112]);
+        assert_eq!(rig.dma(AUMODE_PLAY, 1, 1920), pat[2112..4032]);
+        assert_eq!(rig.dma(AUMODE_PLAY, 2, 1920), pat[4032..5952]);
+        let last = rig.dma(AUMODE_PLAY, 3, 1920);
+        assert_eq!(last[..1728], pat[5952..]);
+        assert!(last[1728..].iter().all(|&b| b == 0));
+
+        // the first transfer done: one block, its 192 extra bytes carried, sent again
+        assert!(rig.hc.complete_head(USBD_NORMAL_COMPLETION, 0));
+        assert_eq!(n.0.load(AtOrd::Relaxed), 1);
+        {
+            let r = rig.core.run.lock();
+            let s = &r.pstream;
+            assert_eq!((s.data_nextxfer, s.ring_icnt, s.ubuf_xfer), (1, 192, 2));
+            assert_eq!((s.data_xfers[0].nframes, s.data_xfers[0].size), (10, 1920));
+            assert_eq!((r.diff_nsamp, r.diff_nframes), (528, 11));
+        }
+        assert_eq!(rig.hc.inflight(), 1);
+
+        // audio(4) writes the next block over the ring's start
+        hw.copy_output(blksz);
+        assert_eq!(rig.dma(AUMODE_PLAY, 3, 1920)[1728..], pat[..192]);
+        assert_eq!(rig.dma(AUMODE_PLAY, 0, 1920)[..1728], pat[192..1920]);
+        {
+            let r = rig.core.run.lock();
+            assert_eq!((r.pstream.ubuf_xfer, r.pstream.ubuf_pos), (3, 1728));
+            assert_eq!(r.pstream.ring_pos, 1920);
+        }
+
+        // an underrun sends what the ring holds next (docs/OPENBSD_BUGS.md row 909)
+        {
+            let mut lk = AUDIO_LOCK.lock();
+            hw.underrun(&mut lk);
+        }
+        assert_eq!(rig.dma(AUMODE_PLAY, 0, 1920)[1728..], pat[1920..2112]);
+        {
+            let r = rig.core.run.lock();
+            assert_eq!((r.pstream.ubuf_xfer, r.copy_todo), (4, 1728));
+        }
+
+        // halted with transfers queued: the pipe's abort runs their call-backs, which find
+        // the stream halted; the transfers are freed, the ring stays with its handle
+        let (frees, reqs) = rig.frees_in(|| hw.halt_output().unwrap());
+        assert_eq!(rig.hc.inflight(), 0);
+        assert_eq!(frees, 4);
+        assert_eq!(n.0.load(AtOrd::Relaxed), 1);
+        assert_eq!(reqs, [(UR_SET_INTERFACE, 0, 1)]);
+        {
+            let r = rig.core.run.lock();
+            assert_eq!((r.trigger_mode, r.copy_todo), (0, 0));
+            assert!(r.pstream.data_pipe.is_none());
+            assert!(r.pstream.data_xfers.iter().all(|x| x.usb_xfer.is_none()));
+            assert!(r.pstream.intr.is_none());
+            assert_eq!(r.pstream.ring.as_ref().map(|m| m.len()), Some(len));
+        }
+        drop(ring);
+        assert!(rig.core.run.lock().pstream.ring.is_none());
+        hw.close();
+    }
+
+    #[test]
+    fn record_copies_the_frames_and_makes_silence_of_short_ones() {
+        let rig = Rig::new(&uac1_headset(), uac1_headset_replies(), 1000, 3, 50);
+        let hw = rig.hw();
+        hw.open(FREAD).unwrap();
+        let (mut ap, mut ar) = (AudioParams::default(), params(48000, 16, 1));
+        hw.set_params(AUMODE_RECORD, AUMODE_RECORD, &mut ap, &mut ar)
+            .unwrap();
+        assert_eq!((ar.sample_rate, ar.channels, ar.bps), (48000, 1, 2));
+
+        let (blksz, len) = (960usize, 3840usize);
+        let ring = hw.allocm(AUMODE_RECORD, len).expect("ring");
+        let (n, intr) = counter();
+        hw.trigger_input(len, blksz, intr, &ar).unwrap();
+        // the setting, then the endpoint's rate (the record endpoint has the control)
+        let reqs = rig.requests();
+        assert_eq!(
+            reqs[reqs.len() - 2..],
+            [
+                (UR_SET_INTERFACE, 1, 2),
+                (
+                    UAUDIO_V1_REQ_SET_CUR,
+                    (UAUDIO_REQSEL_RATE << 8) as u16,
+                    0x81
+                )
+            ]
+        );
+        assert_eq!(
+            rig.hc.take_written().last().map(|w| w[..].to_vec()),
+            Some(vec![0x80, 0xbb, 0x00])
+        );
+
+        let (nframes, maxpkt, spf, fsize_min) = {
+            let r = rig.core.run.lock();
+            let s = &r.rstream;
+            (
+                s.data_xfers[0].nframes as usize,
+                s.maxpkt as usize,
+                s.spf,
+                s.spf_min / UAUDIO_SPF_DIV,
+            )
+        };
+        assert_eq!((maxpkt, spf), (96, 48 * UAUDIO_SPF_DIV));
+        assert!(nframes > 3);
+
+        // the device's first frames: empty, too short, short; the rest whole
+        let x = rig.usb_xfer(AUMODE_RECORD, false, 0);
+        let lens = [0u16, 30, 60];
+        {
+            let mut og = x.owned.lock();
+            let fr = og.frlengths.as_mut().expect("lengths");
+            assert!(fr[..nframes].iter().all(|&l| usize::from(l) == maxpkt));
+            fr[..3].copy_from_slice(&lens);
+        }
+        assert!(30 < fsize_min && fsize_min <= 60);
+        assert!(
+            rig.hc
+                .complete_head(USBD_NORMAL_COMPLETION, (nframes * maxpkt) as u32)
+        );
+
+        // what the controller wrote: byte `o` of the buffer is 0xa5 + o
+        let mut want = Vec::new();
+        for f in 0..nframes {
+            let l = lens.get(f).map_or(maxpkt, |&l| usize::from(l));
+            if l < fsize_min as usize {
+                want.extend(core::iter::repeat_n(0u8, 96));
+            } else {
+                want.extend((0..l).map(|k| 0xa5u8.wrapping_add((f * maxpkt + k) as u8)));
+            }
+        }
+        let mut got = vec![0u8; want.len()];
+        ring.copy_out(0, &mut got);
+        assert_eq!(got, want);
+        assert_eq!(n.0.load(AtOrd::Relaxed), want.len() / blksz);
+        {
+            let r = rig.core.run.lock();
+            let s = &r.rstream;
+            assert_eq!(s.ring_pos, want.len());
+            assert_eq!(s.ring_icnt as usize, want.len() % blksz);
+            assert_eq!(r.diff_nsamp, -((want.len() / 2) as i32));
+            assert_eq!(r.diff_nframes, -(nframes as i32));
+        }
+        // the transfer went out again, after the second
+        assert_eq!(rig.hc.inflight(), 1);
+
+        let nxfers = rig.core.run.lock().rstream.nxfers as usize;
+        let (frees, reqs) = rig.frees_in(|| hw.halt_input().unwrap());
+        assert_eq!(rig.hc.inflight(), 0);
+        assert_eq!(frees, nxfers);
+        assert_eq!(reqs, [(UR_SET_INTERFACE, 0, 2)]);
+        assert_eq!(rig.core.run.lock().rstream.nxfers, 0);
+        drop(ring);
+        hw.close();
+    }
+
+    #[test]
+    fn the_feedback_endpoint_sets_the_play_rate() {
+        let rig = Rig::new(&uac2_speaker(), uac2_speaker_replies(), 8000, 4, 240);
+        let hw = rig.hw();
+        hw.open(FWRITE).unwrap();
+        let (mut ap, mut ar) = (params(48000, 24, 2), AudioParams::default());
+        hw.set_params(AUMODE_PLAY, AUMODE_PLAY, &mut ap, &mut ar)
+            .unwrap();
+        assert_eq!((ap.sample_rate, ap.bps, ap.precision), (48000, 4, 24));
+
+        let (blksz, len) = (3840usize, 15360usize);
+        let ring = hw.allocm(AUMODE_PLAY, len).expect("ring");
+        let (_n, intr) = counter();
+        hw.trigger_output(len, blksz, intr, &ap).unwrap();
+        // the clock set to the rate, then the interface to its setting
+        let written = rig.hc.take_written();
+        assert!(written.iter().any(|w| w[..] == 48000u32.to_le_bytes()));
+        assert_eq!(rig.last_request(), (UR_SET_INTERFACE, 1, 1));
+
+        let (nxfers, spf_max) = {
+            let r = rig.core.run.lock();
+            assert!(r.pstream.sync_pipe.is_some());
+            assert_eq!(r.pstream.spf, 6 * UAUDIO_SPF_DIV);
+            (r.pstream.nxfers as usize, r.pstream.spf_max)
+        };
+        // one sync and one data transfer running, the sync one first
+        assert_eq!(rig.hc.inflight(), 2);
+
+        // 16.16 samples per micro-frame: 6 + 1/64
+        let write = |k: usize, b: [u8; 4]| {
+            let x = rig.usb_xfer(AUMODE_PLAY, true, k);
+            x.owned
+                .lock()
+                .dmabuf
+                .as_mut()
+                .expect("buffer")
+                .copy_in(0, &b);
+        };
+        write(0, [0x00, 0x04, 0x06, 0x00]);
+        assert!(rig.hc.complete_head(USBD_NORMAL_COMPLETION, 0));
+        assert_eq!(
+            rig.core.run.lock().pstream.spf,
+            6 * UAUDIO_SPF_DIV + UAUDIO_SPF_DIV / 64
+        );
+        assert_eq!(rig.core.run.lock().pstream.sync_nextxfer, 1);
+
+        // the data transfer, then the next sync one, which asks for 256 samples (its fourth
+        // byte counts): the most the endpoint allows
+        assert!(rig.hc.complete_head(USBD_NORMAL_COMPLETION, 0));
+        write(1, [0x00, 0x00, 0x00, 0x01]);
+        assert!(rig.hc.complete_head(USBD_NORMAL_COMPLETION, 0));
+        assert_eq!(rig.core.run.lock().pstream.spf, spf_max);
+
+        // a failed sync transfer is not sent again
+        let next = rig.core.run.lock().pstream.sync_nextxfer;
+        let _ = rig.hc.complete_head(USBD_NORMAL_COMPLETION, 0);
+        assert!(rig.hc.complete_head(USBD_IOERROR, 0));
+        assert_eq!(rig.core.run.lock().pstream.sync_nextxfer, next);
+
+        let (frees, _) = rig.frees_in(|| hw.halt_output().unwrap());
+        assert_eq!(rig.hc.inflight(), 0);
+        assert_eq!(frees, 2 * nxfers);
+        drop(ring);
+        hw.close();
+    }
+
+    #[test]
+    fn adjspf_resyncs_play_to_record_within_its_bounds() {
+        let rig = Rig::new(&uac1_speaker(), uac1_speaker_replies(), 1000, 3, 50);
+        let div = u64::from(UAUDIO_SPF_DIV);
+        let run = |mode: i32, nsamp: i32, nframes: i32| {
+            let mut r = Run {
+                mode,
+                rate: 48000,
+                diff_nsamp: nsamp,
+                diff_nframes: nframes,
+                ..Run::default()
+            };
+            r.pstream.spf = 48 * UAUDIO_SPF_DIV;
+            r.pstream.spf_min = 40 * UAUDIO_SPF_DIV;
+            r.pstream.spf_max = 50 * UAUDIO_SPF_DIV;
+            r.rstream.spf = 48 * UAUDIO_SPF_DIV;
+            uaudio_adjspf(&rig.core, &mut r);
+            r.pstream.spf
+        };
+        let both = AUMODE_PLAY | AUMODE_RECORD;
+        // play 48 samples ahead: a little slower for the next second
+        assert_eq!(run(both, 48, 0), ((48000 - 48) * div / 1000) as u32);
+        // 10 frames ahead: 480 samples behind, faster
+        assert_eq!(run(both, 48, 10), ((48000 + 432) * div / 1000) as u32);
+        // far ahead or far behind: the bounds
+        assert_eq!(run(both, 48, 100), 50 * UAUDIO_SPF_DIV);
+        assert_eq!(run(both, 48, -200), 40 * UAUDIO_SPF_DIV);
+        // play alone: left as it is
+        assert_eq!(run(AUMODE_PLAY, 48, 100), 48 * UAUDIO_SPF_DIV);
     }
 }
 /* </TESTS> */

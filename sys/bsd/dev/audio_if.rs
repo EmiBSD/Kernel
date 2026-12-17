@@ -57,7 +57,7 @@
 //! Upstream: sys/dev/audio_if.h @ 3ce1f3f79392
 //! LZ: sys/dev/audio_if.rs@e8249449d905
 //!
-//! A hardware driver still in `bsd` (azalia(4), uaudio(4); auich(4) and eap(4) with amd64)
+//! A hardware driver still in `bsd` (azalia(4); auich(4) and eap(4) with amd64)
 //! fills a `static` [`AudioHwIf`] and hands it, with its own softc as the opaque handle, to
 //! [`audio_attach_mi`]. The kernel's audio(4) (`kernel::dev::audio`) then reaches the driver
 //! through [`LegacyHw`], the kernel's `AudioHw` over that table, and the driver's DMA runs
@@ -85,7 +85,7 @@
 //!
 //! ## Redesign
 //! - N7.12a (the flip): audio(4) is the kernel's; this file is its legacy edge, gone with
-//!   the last legacy audio driver (azalia at N7.12c, uaudio at N7.10d; auich and eap at
+//!   the last legacy audio driver (azalia at N7.12c, uaudio having left at N7.10d; auich and eap at
 //!   N10), `docs/SCAFFOLDING.md`. `struct audio_params`, the encodings, `SPKR_*`,
 //!   `AUDIODEV_TYPE_*` and `AUDIO_BPS` are the kernel's (`kernel::dev::audio_if`), named
 //!   here again so the drivers' paths stay.

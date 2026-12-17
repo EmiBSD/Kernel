@@ -5753,12 +5753,6 @@ status = "inherited"
 license = "BSD-4"
 
 [[module]]
-rust = "sys/bsd/dev/usb/uaudio.rs"
-lz = ["sys/dev/usb/uaudio.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs", "sys/kernel/dev/audio.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/usb/ucom.rs"
 lz = ["sys/dev/usb/ucom.rs"]
 status = "adapted"
@@ -5845,6 +5839,195 @@ rust = "sys/kernel/dev/usb/uaudio.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/uaudio.rs"]
 status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc"
+native = ["UaudioSoftc", "UaudioCore", "Run", "UaudioUsb"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::conf"
+native = []
+kind = "dropped"
+reason = "the parsed configuration is UaudioCore's field conf, set once by uaudio_attach and dropped with the core"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::params"
+native = ["UaudioCore::alt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::palt"
+native = ["UaudioCore::alt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::ralt"
+native = ["UaudioCore::alt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::udev"
+native = []
+kind = "dropped"
+reason = "the device is UaudioUsb's field udev (a counted DeviceRef), in the core from the attach on"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::devname"
+native = ["UaudioUsb::devname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::uaudio_req"
+native = ["UaudioUsb::uaudio_req"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::nifaces"
+native = ["UaudioUsb::nifaces"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::iface_number"
+native = ["UaudioUsb::iface_number"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::iface_claimed"
+native = ["UaudioUsb::iface_claimed"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioSoftc::claim_iface"
+native = ["UaudioUsb::claim_iface"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioXfer::buf"
+native = []
+kind = "dropped"
+reason = "the transfer's buffer is its own DMA memory (owned.dmabuf), written and read under the transfer's lock by uaudio_pdata_copy, uaudio_pdata_calcsizes, uaudio_psync_intr and uaudio_rdata_intr"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UaudioXfer::sizes"
+native = ["UaudioXfer::reclaim"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UAUDIO_CD"
+native = ["UAUDIO", "UaudioDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::UAUDIO_CD"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UAUDIO_CA"
+native = ["UAUDIO", "UaudioDriver"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::UAUDIO_HW_IF"
+native = ["UaudioHw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_hdl"
+native = []
+kind = "dropped"
+reason = "the handle is typed: audio(4) holds a UaudioHw (made by uaudio_hw), whose MArc<UaudioCore> is the softc"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_xfer_sc"
+native = ["uaudio_xfer_core"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_isoc_start"
+native = ["UaudioXfer::submit", "uaudio_submit"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_pdata_xfer"
+native = ["uaudio_pdata_xfer", "uaudio_submit"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_psync_xfer"
+native = ["uaudio_psync_xfer", "uaudio_submit"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_rdata_xfer"
+native = ["uaudio_rdata_xfer", "uaudio_submit"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_open"
+native = ["UaudioHw::open"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_close"
+native = ["UaudioHw::close"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_set_params"
+native = ["UaudioHw::set_params"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_set_blksz"
+native = ["UaudioHw::set_blksz"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_trigger_output"
+native = ["UaudioHw::trigger_output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_trigger_input"
+native = ["UaudioHw::trigger_input"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_copy_output"
+native = ["UaudioHw::copy_output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_underrun"
+native = ["UaudioHw::underrun"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_halt_output"
+native = ["UaudioHw::halt_output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_halt_input"
+native = ["UaudioHw::halt_input"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_get_port"
+native = ["UaudioHw::get_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_set_port"
+native = ["UaudioHw::set_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_display_name"
+native = ["UaudioHw::display_name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uaudio.rs::uaudio_query_devinfo"
+native = ["UaudioHw::query_devinfo"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhidev.rs"
@@ -6050,7 +6233,6 @@ unsafe_left = [
     { item = "usbd_setup_default_xfer", paid_by = "N7" },
     { item = "usbd_setup_isoc_xfer", paid_by = "N7" },
     { item = "usbd_get_cdesc", paid_by = "N7" },
-    { item = "usb_syncmem", paid_by = "N7" },
 ]
 license = "NetBSD Foundation BSD-2 notice"
 notes = "N7.10a flip: bsd's legacy edge of the kernel's USB core (scaffolding, docs/SCAFFOLDING.md, until the last class driver of bsd moves: N7.10b-e): LZ's driver interface (usbdi, usbdivar, usbdi_util, usb_subr, usb_mem, re-exported under those names by dev/usb/mod.rs) for umass, uhidev and its children, ugen, ucom, uftdi, cdce and uaudio, over kernel::dev::usb; shadows UsbdDevice (Deref to the kernel's device; default_pipe, cdesc, the strings, ifaces(); kept in the kernel device's legacy slot, dropped by usb_free_device), a configuration shadow (a copy of the descriptor's bytes, an interface shadow each), UsbdInterface, UsbdPipe and UsbdXfer (the driver's buffer, priv and callback, a bounce buffer for USBD_NO_COPY, which usb_syncmem's PREWRITE and POSTREAD copy to and from the kernel's buffer); usbd_transfer copies out-going bytes into the kernel's buffer, the trampoline usbd_xfer_done copies in-coming ones (and isochronous frame lengths) back and calls the driver's callback; present lends the kernel's UsbAttachArg as LZ's struct usb_attach_arg (subr_autoconf's present_aux); usbd_request_async frees a transfer its callback freed inside the call once (docs/OPENBSD_BUGS.md row 132); bsd's usbdi.rs, usbdivar.rs, usbdi_util.rs, usb_subr.rs, usb_mem.rs, uhub.rs, xhci.rs, xhcireg.rs, xhcivar.rs and dev/pci/xhci_pci.rs deleted (their LZ files covered by the kernel's modules of the same names); N7.10b: uhidev's calls went with bsd's uhidev (usbd_request_async and its callback, usbd_set_idle, usbd_get_report_descriptor, usbd_get_hid_descriptor, the tests' live_device)"

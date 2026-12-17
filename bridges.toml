@@ -865,7 +865,7 @@ trait = "IoSource"
 for = ["sys/kernel/dev/scsi/scsi_base.rs"]
 paid_by = "N7"
 
-# bsd: the audio hardware drivers still in bsd (azalia, N7.12c; uaudio, N7.10d; auich and eap
+# bsd: the audio hardware drivers still in bsd (azalia, N7.12c; auich and eap
 # at N10), struct audio_hw_if with its handle, received by the kernel's audio(4) as a value
 # (AudioArgs::hw, N7.12a): bsd's audio edge (dev/audio_if.rs, LegacyHw) implements it over a
 # legacy table. The trait stays as API; the row goes with the last legacy audio driver.

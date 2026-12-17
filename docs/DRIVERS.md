@@ -195,6 +195,10 @@ in `GENERIC`.
   a callback is `fn(&XferRef, Option<&AnyArc>, UsbdStatus)` and gets back the counted
   handle the driver gave. Requests are `usbdi_util`'s (`usbd_set_idle`,
   `usbd_get_report_descriptor`, ...), the data a slice the request fills.
+- **Isochronous streams** (uaudio(4), N7.10d): each transfer keeps its own DMA buffer
+  (`usbd_alloc_buffer`, `USBD_NO_COPY`, synced by `usb_syncmem`) and one `MArray<u16>` of
+  frame lengths that moves into it at `usbd_setup_isoc_xfer_n` and back at the completion
+  with the lengths the controller wrote; prepare under the driver's lock, start after it.
 - **Children**: uhub(4) offers each device and interface; uhidev(4) is the model of a class
   driver that is itself a bus (below).
 - **Tests**: usbdi's `fake_hc` (a controller double: `FakeHc::make`, `attach`, `serialize`)

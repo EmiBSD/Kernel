@@ -21,7 +21,7 @@
 //!
 //! The machine-independent core is the kernel's since N7.10a (`kernel::dev::usb`: usb(4),
 //! uhub(4), the driver interface, enumeration, DMA memory, and xhci(4)); the class drivers
-//! still here (`umass`, `ugen`, `ucom`, `uftdi`, `cdce`, `uaudio`) reach it through the
+//! still here (`umass`, `ugen`, `ucom`, `uftdi`, `cdce`) reach it through the
 //! legacy edge `usb_native`, re-exported under LZ's module names (`usbdi`, `usbdivar`,
 //! `usbdi_util`, `usb_subr`, `usb_mem`); `usb` keeps the wire definitions' byte views and
 //! `/dev/usb*`'s device switch entries. uhidev(4) and its children (`uhid`, `ukbd`, `ums`,
@@ -33,7 +33,6 @@
 
 pub mod if_cdce;
 pub mod if_cdcereg;
-pub mod uaudio;
 pub mod ucom;
 #[forbid(unsafe_code)]
 pub mod ucomvar;
