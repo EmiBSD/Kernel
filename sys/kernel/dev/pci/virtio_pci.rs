@@ -69,9 +69,15 @@
 //!   aligned, leaves the queue disabled with one line, and its kick writes nothing; so does a
 //!   queue index past the device's `num_queues` (rows 1503, 1504). The C writes wherever
 //!   the device says at every kick.
+//! - `setup_queue` reads the queue's `queue_notify_off` after writing its ring addresses and
+//!   before `queue_enable`, so a doorbell outside the region leaves the queue disabled; the
+//!   C writes `queue_enable` 1 first and reads the offset after (rows 1503, 1504). The
+//!   specification lets a driver read it at any time once the queue is selected.
 //! - A device configuration access past the device's region (or not aligned for its width)
 //!   reads all ones and drops a write, with one line; the C reaches the neighbouring
 //!   registers (row 1510).
+//! - The attach answers `": no DMA tag\n"` for a function pci(4) handed no DMA tag
+//!   (`pa_dmat`); the C's pci(4) always hands one (a boot of the kernel always does).
 //! - The detach unmaps every BAR the attach mapped, whole and once, when the transport's last
 //!   handle goes; the C unmaps `sc_ioh` (on 1.0 a subregion) and leaves the BARs mapped
 //!   (row 1505). Every other failed attach gives its mappings back the same way, where the
@@ -170,7 +176,7 @@ use crate::dev::pci::virtio_pcireg::{
     VIRTIO_PCI_CAP_LEN, VIRTIO_PCI_CAP_NOTIFY_CFG, VirtioPciCap,
 };
 use crate::dev::pv::virtio::{
-    Attached, ChildRef, ChildState, Features, QueueSetup, VIRTIO_CF_NO_EVENT_IDX,
+    AllOnes, Attached, ChildRef, ChildState, Features, QueueSetup, VIRTIO_CF_NO_EVENT_IDX,
     VIRTIO_CF_NO_INDIRECT, VIRTIO_CF_PREFER_VERSION_09, VIRTIO_DEBUG, VIRTIO_UNITS, VecWork,
     VirtioArgs, VirtioFeatureName, VirtioTransport, virtio_child_found, virtio_log_features,
 };
@@ -781,24 +787,6 @@ impl VirtioPciCore {
             }
         }
     }
-}
-
-/// The value a read outside every window gives: all ones, a missing device's answer.
-trait AllOnes {
-    /// All bits set.
-    const ALL_ONES: Self;
-}
-
-impl AllOnes for u8 {
-    const ALL_ONES: u8 = u8::MAX;
-}
-
-impl AllOnes for u16 {
-    const ALL_ONES: u16 = u16::MAX;
-}
-
-impl AllOnes for u32 {
-    const ALL_ONES: u32 = u32::MAX;
 }
 
 /// What an established vector does (the handler and argument pairs the C passes to
@@ -1873,7 +1861,8 @@ mod tests {
         use std::vec::Vec;
 
         use hal::cpu::intr::{IPL_BIO, IPL_MPSAFE};
-        use sysdefs::base::types::Paddr;
+        use sysdefs::base::param::PAGE_SIZE;
+        use sysdefs::base::types::{Paddr, Vaddr};
 
         use super::*;
         use crate::dev::arm64::intr::{
@@ -2189,7 +2178,14 @@ mod tests {
             let (ic, pa) = device_10(Some(8), true, &[], |_| {});
             let line = "virtio0: msix per-VQ\n";
             let before = testutil::printf_count(line);
+            // BAR 1's four pages are the device window's next ones.
+            let w = crate::vm::km::device_window_next();
             let (dev, core) = attached(&pa);
+            let bar1: Vec<Vaddr> = (1..=4)
+                .map(|i| Vaddr::new(w.as_usize() + i * PAGE_SIZE))
+                .collect();
+            let mapped = |va: &Vaddr| hal::vm::pmap::kernel().extract(*va).is_some();
+            assert!(bar1.iter().all(mapped), "BAR 1 mapped");
             assert_eq!(testutil::printf_count(line), before + 1);
             assert_eq!(*FINISH.lock().unwrap(), Some(Ok(())));
             let Some(f) = *FEATURES.lock().unwrap() else {
@@ -2266,6 +2262,19 @@ mod tests {
             assert_eq!(ic.disestablished.load(Ordering::Relaxed), 3);
             assert!(sc.core().is_none());
             assert!(core.intr.lock().iter().all(Option::is_none));
+
+            // Row 1505: the BAR stays mapped while a handle lives and is unmapped whole with
+            // the last one (the C unmaps a subregion and leaves the BAR). The recording
+            // controller keeps its disestablished handlers' records; a controller that frees
+            // them (the C's) lets the transport go with the test's own handle.
+            assert!(bar1.iter().all(mapped), "still held");
+            ic.handlers.lock().unwrap().clear();
+            drop(st);
+            drop(core);
+            assert!(
+                !bar1.iter().any(mapped),
+                "BAR 1 unmapped with the last handle"
+            );
         }
 
         // Per-VQ refused at vector 2 (the host does not map it): the two vectors given back,
@@ -2398,6 +2407,33 @@ mod tests {
             let (_dev, core) = attach(&pa);
             assert_eq!(testutil::printf_count(line), before + 1);
             assert!(core.is_none());
+        }
+
+        // Row 1502: a region past its BAR, a common region shorter than its 56 bytes of
+        // registers and a notify region not aligned for its 16-bit doorbells each take the
+        // C's `can't map <what> i/o space` path, and the attach fails (`EIO`).
+        #[test]
+        fn a_region_outside_its_bar_or_too_short_is_refused() {
+            // (the capability word, its value, the line)
+            for (reg, v, line) in [
+                (0x48, 0x4000, "virtio0: can't map common i/o space\n"),
+                (0x4c, 0x30, "virtio0: can't map common i/o space\n"),
+                (0x64, 0x3001, "virtio0: can't map notify i/o space\n"),
+            ] {
+                let _m = machine(false);
+                let (_ic, pa) = device_10(Some(8), true, &[], |_| {});
+                pa.pc.conf_write(pa.tag, reg, v);
+                let before = testutil::printf_count(line);
+                let failed = testutil::printf_count(": Cannot attach (5)\n");
+                let (_dev, core) = attach(&pa);
+                assert_eq!(testutil::printf_count(line), before + 1, "{line}");
+                assert_eq!(
+                    testutil::printf_count(": Cannot attach (5)\n"),
+                    failed + 1,
+                    "{line}"
+                );
+                assert!(core.is_none(), "{line}");
+            }
         }
 
         // The C's two endings of a function without a working child: no driver matched, or

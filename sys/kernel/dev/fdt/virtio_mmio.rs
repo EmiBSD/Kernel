@@ -60,16 +60,25 @@
 //!   mapping back before the attach returns, and so does a node with no device behind it
 //!   (device id 0, most of QEMU's 32 nodes); the C returns with the registers mapped
 //!   (docs/OPENBSD_BUGS.md, row 1506). The lines printed are the C's.
-//! - A device configuration access past the node's registers (`reg`'s size, from 0x100 on)
-//!   or not aligned for its width reads all ones and drops a write, with one line; the C
-//!   reaches past the mapping (row 1510).
+//! - The registers are mapped as `bus_space_map` maps them, the whole pages that hold `reg`,
+//!   so a `reg` shorter than the 0x100 bytes of registers reads them inside its page, as the
+//!   C. A `reg` whose page ends before the registers do (it starts in the last 0x100 bytes
+//!   of a page and is shorter than they are) is answered `": no register data\n"` with
+//!   nothing mapped, where the C reads the registers past its mapping (row 1512).
+//! - A device configuration access past the mapping (the end of `reg`'s last page) or not
+//!   aligned for its width reads all ones and drops a write, with one line; the C reaches
+//!   past the mapping (row 1510).
+//! - A device id of 2^31 or more is named "Unknown"; the C hands mmio's `uint32_t` to
+//!   `virtio_device_string(int)`, which indexes its table with the negative value (row 1511,
+//!   fixed by the lookup's type).
 //! - Kept as the C, waiting for the user: a failed mapping of the registers is a `panic`
-//!   (row 1507), so is a `reg` shorter than the 0x100 bytes of registers the C reads (the
-//!   typed block refuses to map it); a version 2 device is offered feature word 0 only and
-//!   never told `FEATURES_OK`, and its `setup_queue` of a queue with no ring (address 0)
-//!   still writes `QUEUE_READY` 1 (rows 1508, 1509).
-//! - The attach answers `": no DMA tag\n"` for a node whose offer made no DMA tag
-//!   ([`FdtArgs::dmat`]); the C's buses always have one (a boot of the kernel always does).
+//!   (row 1507); a version 2 device is offered feature word 0 only and never told
+//!   `FEATURES_OK`, and its `setup_queue` of a queue with no ring (address 0) still writes
+//!   `QUEUE_READY` 1 (rows 1508, 1509).
+//! - The DMA tag is asked of the node's offer ([`FdtArgs::dmat`]) once a device was found
+//!   (the C copies `fa_dmat` first; an offer makes its tag when asked, and most nodes have no
+//!   device), and a node whose offer made none is answered `"<xname>: no DMA tag\n"`; the
+//!   C's buses always have one (a boot of the kernel always does).
 //! - The detach disestablishes the interrupt; the registers are unmapped when the transport's
 //!   last handle goes. An interrupt controller that keeps a disestablished handler (agintc,
 //!   ampintc) keeps the transport, and so the mapping, with it: bounded by one device.
@@ -84,9 +93,11 @@
 //!   once the attach found a device; the child gets it as a `Box<dyn VirtioTransport>`
 //!   ([`VirtioArgs::transport`]), each `virtio_mmio_ops` entry the method of the same name
 //!   (`intr_establish` the trait's default, the C's `ENXIO`). The node is the core's.
-//! - `sc_iot`/`sc_ioh`/`sc_iosize`: one owned `Mmio<VirtioMmioRegs>`, the registers typed
-//!   `Reg` constants of a 0x100-byte block (an access past it does not compile), the device
-//!   configuration read past them at `0x100 + off`, checked.
+//! - `sc_iot`/`sc_ioh`/`sc_iosize`: one owned `Mmio<VirtioMmioRegs>` over the pages that
+//!   hold `reg` (`bus_space_map`'s window, translated by the node's bus and mapped by
+//!   `km::map_device`), the registers typed `Reg` constants of a 0x100-byte block (an access
+//!   past it does not compile), the device configuration read past them at `0x100 + off`,
+//!   checked against the window.
 //! - The interrupt's argument is the transport itself (an `AnyArc` of the core), run by
 //!   [`virtio_mmio_vec_intr`]; `sc_ih` is an `IntrHandle` under the core's lock, taken by the
 //!   detach.
@@ -124,7 +135,7 @@ use crate::dev::device::{
 use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::dev::pv::virtio::{
-    Attached, ChildRef, ChildState, Features, QueueSetup, VIRTIO_CF_NO_EVENT_IDX,
+    AllOnes, Attached, ChildRef, ChildState, Features, QueueSetup, VIRTIO_CF_NO_EVENT_IDX,
     VIRTIO_CF_NO_INDIRECT, VIRTIO_DEBUG, VIRTIO_UNITS, VirtioArgs, VirtioFeatureName,
     VirtioTransport, virtio_child_found, virtio_device_string, virtio_log_features,
 };
@@ -427,24 +438,6 @@ impl VirtioMmioCore {
     }
 }
 
-/// The value a read outside the registers gives: all ones, a missing device's answer.
-trait AllOnes {
-    /// All bits set.
-    const ALL_ONES: Self;
-}
-
-impl AllOnes for u8 {
-    const ALL_ONES: u8 = u8::MAX;
-}
-
-impl AllOnes for u16 {
-    const ALL_ONES: u16 = u16::MAX;
-}
-
-impl AllOnes for u32 {
-    const ALL_ONES: u32 = u32::MAX;
-}
-
 /// `struct virtio_mmio_softc` as the node holds it: the transport once the attach found a
 /// device, taken by the detach.
 pub struct VirtioMmio {
@@ -487,21 +480,41 @@ pub fn virtio_mmio_match(fa: &FdtArgs) -> i32 {
     i32::from(OF_is_compatible(fa.node, b"virtio,mmio"))
 }
 
-/// `virtio_mmio_attach` with the node's DMA tag (`faa->fa_dmat`, [`FdtArgs::dmat`]).
-pub fn virtio_mmio_attach(dev: &DevRef, sc: &VirtioMmio, fa: &FdtArgs, dmat: Option<DmaRef>) {
+/// `virtio_mmio_attach` with the node's DMA tag (`faa->fa_dmat`, [`FdtArgs::dmat`]), asked
+/// for once a device was found: an offer makes a tag when asked, and most of QEMU's 32 nodes
+/// have no device.
+pub fn virtio_mmio_attach(
+    dev: &DevRef,
+    sc: &VirtioMmio,
+    fa: &FdtArgs,
+    dmat: impl FnOnce() -> Option<DmaRef>,
+) {
     let Some(reg) = fa.reg().first() else {
         printf(format_args!(": no register data\n"));
         return;
     };
-    let Some(dmat) = dmat else {
-        printf(format_args!(": no DMA tag\n"));
-        return;
-    };
 
-    let Ok(m) = fa
-        .bus
-        .map::<VirtioMmioRegs>(reg.addr, reg.size, DevCache::Device)
-    else {
+    // `bus_space_map` of `reg` maps the whole pages that hold it, and the C reads its 0x100
+    // bytes of registers and the device configuration after them inside those pages whatever
+    // `reg`'s size: the mapping is that page-rounded window (row 1512).
+    let Ok(pa) = fa.bus.translate(reg.addr, reg.size) else {
+        kpanic(format_args!("virtio_mmio_attach: bus_space_map failed!"));
+    };
+    let window = usize::try_from(reg.size)
+        .ok()
+        .and_then(|size| pa.as_usize().checked_add(size.max(1)))
+        .and_then(|end| end.checked_next_multiple_of(PAGE_SIZE))
+        .map(|end| end - pa.as_usize());
+    let Some(window) = window else {
+        kpanic(format_args!("virtio_mmio_attach: bus_space_map failed!"));
+    };
+    if window < VIRTIO_MMIO_CONFIG {
+        // The registers would run past the node's last page, where the C reads unmapped
+        // space: refused as a node without registers (row 1512).
+        printf(format_args!(": no register data\n"));
+        return;
+    }
+    let Ok(m) = crate::vm::km::map_device::<VirtioMmioRegs>(pa, window, DevCache::Device) else {
         kpanic(format_args!("virtio_mmio_attach: bus_space_map failed!"));
     };
     let regs = Regs(Some(m));
@@ -534,6 +547,11 @@ pub fn virtio_mmio_attach(dev: &DevRef, sc: &VirtioMmio, fa: &FdtArgs, dmat: Opt
     if id == 0 {
         return;
     }
+
+    let Some(dmat) = dmat() else {
+        printf(format_args!("{}: no DMA tag\n", dev.xname()));
+        return;
+    };
 
     if version == 1 {
         regs.get()
@@ -759,7 +777,7 @@ impl Driver for VirtioMmioDriver {
         virtio_mmio_match(fa)
     }
     fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &VirtioMmio, fa: &FdtArgs) {
-        virtio_mmio_attach(dev, sc, fa, fa.dmat());
+        virtio_mmio_attach(dev, sc, fa, || fa.dmat());
     }
     fn detach(_dev: &DevRef, sc: &VirtioMmio, flags: i32) -> Result<(), Errno> {
         virtio_mmio_detach(sc, flags)
@@ -788,6 +806,7 @@ mod tests {
     use std::vec::Vec;
 
     use hal::cpu::intr::IPL_BIO;
+    use sysdefs::base::types::{Paddr, Vaddr};
 
     use super::*;
     use crate::dev::arm64::fdt::FdtBus;
@@ -824,8 +843,7 @@ mod tests {
             virtio_mmio_match(fa)
         }
         fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &VirtioMmio, fa: &FdtArgs) {
-            let dmat = *DMAT.lock().unwrap();
-            virtio_mmio_attach(dev, sc, fa, dmat);
+            virtio_mmio_attach(dev, sc, fa, || *DMAT.lock().unwrap());
         }
         fn detach(_dev: &DevRef, sc: &VirtioMmio, flags: i32) -> Result<(), Errno> {
             virtio_mmio_detach(sc, flags)
@@ -950,11 +968,22 @@ mod tests {
 
     /// The test machine: `virtio0 at root` over the transport with a fake DMA tag (none when
     /// `no_dmat`), `tvc* at virtio?` unless `no_child`, the page system for the mapping, and
-    /// a tree whose `/virtio_mmio@a000000` has `reg` at `addr` (none when `addr` is 0).
+    /// a tree whose `/virtio_mmio@a000000` has `reg` at `addr`, 0x200 bytes (none when `addr`
+    /// is 0).
     fn machine(
         no_child: bool,
         no_dmat: bool,
         addr: u64,
+    ) -> (MutexGuard<'static, ()>, TreeGuard, FdtArgs) {
+        machine_reg(no_child, no_dmat, addr, 0x200)
+    }
+
+    /// [`machine`] with a `reg` of `size` bytes.
+    fn machine_reg(
+        no_child: bool,
+        no_dmat: bool,
+        addr: u64,
+        size: u32,
     ) -> (MutexGuard<'static, ()>, TreeGuard, FdtArgs) {
         let mem = setup_root(&TMMIO);
         testutil::pages_install_held(&mem, 4 << 20);
@@ -980,7 +1009,7 @@ mod tests {
         b.begin(b"virtio_mmio@a000000");
         b.prop(b"compatible", b"virtio,mmio\0");
         if addr != 0 {
-            b.prop_cells(b"reg", &[(addr >> 32) as u32, addr as u32, 0, 0x200]);
+            b.prop_cells(b"reg", &[(addr >> 32) as u32, addr as u32, 0, size]);
         }
         b.end();
         b.begin(b"other@0");
@@ -1036,6 +1065,16 @@ mod tests {
         core::mem::take(&mut *st.seen.lock().unwrap())
     }
 
+    /// The frame the kernel pmap maps at `va`, if any.
+    fn extract(va: Vaddr) -> Option<usize> {
+        hal::vm::pmap::kernel().extract(va).map(Paddr::as_usize)
+    }
+
+    /// The page after `w`: where the device window puts the next mapping once `w` is taken.
+    fn after(w: Vaddr) -> Vaddr {
+        Vaddr::new(w.as_usize() + PAGE_SIZE)
+    }
+
     #[test]
     fn only_virtio_mmio_nodes_match() {
         let (_m, _t, fa) = machine(true, false, 0);
@@ -1044,13 +1083,14 @@ mod tests {
         assert_eq!(virtio_mmio_match(&other), 0);
     }
 
-    // The C's lines of a node that is not a usable device; no transport is kept (and the
-    // registers are given back, row 1506).
+    // The C's lines of a node that is not a usable device; no transport is kept, and the
+    // registers, mapped at the device window's next page, are unmapped before the attach
+    // returns (row 1506: the C keeps them mapped).
     #[test]
     fn the_attach_gives_up_with_the_c_s_lines() {
         for (version, id, magic, no_dmat, no_reg, line) in [
             (1, 2, true, false, true, ": no register data\n"),
-            (1, 2, true, true, false, ": no DMA tag\n"),
+            (1, 2, true, true, false, "virtio0: no DMA tag\n"),
             (
                 1,
                 2,
@@ -1086,10 +1126,17 @@ mod tests {
             };
             let (_m, _t, fa) = machine(false, no_dmat, addr);
             let before = testutil::printf_count(line);
+            let w = crate::vm::km::device_window_next();
             let (_dev, core) = attach(&fa);
             assert_eq!(testutil::printf_count(line), before + 1, "{line}");
             assert!(core.is_none(), "{line}");
             assert!(FEATURES.lock().unwrap().is_none(), "no child attached");
+            // The registers' page was the window's next (none without `reg`), and no longer
+            // maps anything.
+            let next = crate::vm::km::device_window_next();
+            let pages = if no_reg { 1 } else { 2 };
+            assert_eq!(next.as_usize(), w.as_usize() + pages * PAGE_SIZE, "{line}");
+            assert_eq!(extract(after(w)), None, "{line}: unmapped");
         }
     }
 
@@ -1099,12 +1146,19 @@ mod tests {
     // the barrier with nothing established, and the detach.
     #[test]
     fn a_version_1_device_attaches() {
-        let (_m, _t, fa) = machine(false, false, device(1, 2));
+        let frame = device(1, 2);
+        let (_m, _t, fa) = machine(false, false, frame);
         let line = "virtio0: couldn't establish interrupt\n";
         let before = testutil::printf_count(line);
         let found = ": Virtio Block Device\n";
         let f0 = testutil::printf_count(found);
+        let w = crate::vm::km::device_window_next();
         let (dev, core) = attached(&fa);
+        assert_eq!(
+            extract(after(w)),
+            Some(frame as usize),
+            "the registers' page"
+        );
         assert_eq!(testutil::printf_count(found), f0 + 1);
         assert_eq!(testutil::printf_count(line), before + 1);
         assert_eq!(*FINISH.lock().unwrap(), Some(Err(Errno::EIO)));
@@ -1155,7 +1209,8 @@ mod tests {
         assert_eq!(t.poll_intr(), 0);
         assert_eq!(seen(&st), [] as [i32; 0]);
 
-        // The device configuration: 0x100 bytes after the registers, row 1510 past them.
+        // The device configuration after the registers, up to the end of `reg`'s page (the
+        // window `bus_space_map` maps), row 1510 past it.
         assert_eq!(t.read_config_4(0x10), 0xdead_beef);
         assert_eq!(t.read_config_8(0x10), 0x0123_4567_dead_beef);
         t.write_config_8(0x20, 0x1122_3344_5566_7788);
@@ -1164,10 +1219,17 @@ mod tests {
         assert_eq!(t.read_config_2(0xfe), 0x1234);
         t.write_config_1(0xff, 0x56);
         assert_eq!(t.read_config_1(0xff), 0x56);
-        let past = "virtio0: device config access of 4 bytes at 0x100 outside its region\n";
+        t.write_config_4(0x400, 0x7777_8888);
+        assert_eq!(
+            t.read_config_4(0x400),
+            0x7777_8888,
+            "past reg, inside its page"
+        );
+        assert_eq!(t.read_config_4(0xefc), 0);
+        let past = "virtio0: device config access of 4 bytes at 0xf00 outside its region\n";
         let p0 = testutil::printf_count(past);
-        assert_eq!(t.read_config_4(0x100), u32::MAX);
-        t.write_config_4(0x100, 0);
+        assert_eq!(t.read_config_4(0xf00), u32::MAX);
+        t.write_config_4(0xf00, 0);
         assert_eq!(testutil::printf_count(past), p0 + 2);
         assert_eq!(t.read_config_2(1), u16::MAX, "unaligned");
 
@@ -1188,6 +1250,52 @@ mod tests {
         };
         assert_eq!(virtio_mmio_detach(sc, 0), Ok(()));
         assert!(sc.core().is_none());
+        // The registers stay mapped while a handle lives, and go with the last one.
+        assert_eq!(extract(after(w)), Some(frame as usize));
+        drop(rec);
+        drop(core);
+        assert_eq!(extract(after(w)), None, "unmapped with the last handle");
+    }
+
+    // A `reg` shorter than the 0x100 bytes of registers: the C maps its page and reads them
+    // there, and so does the transport; a `reg` whose page ends before the registers do is
+    // refused as a node without registers (row 1512), with nothing mapped.
+    #[test]
+    fn a_short_reg_maps_its_page() {
+        let frame = device(1, 2);
+        {
+            let (_m, _t, fa) = machine_reg(false, false, frame, 0x10);
+            let (_dev, core) = attached(&fa);
+            assert_eq!(core.version, 1);
+            assert_eq!(core.read(VIRTIO_MMIO_DEVICE_ID), 2);
+            assert_eq!(core.regs.get().len(), PAGE_SIZE);
+        }
+
+        let (_m, _t, fa) = machine_reg(false, false, frame + 0xf80, 0x10);
+        let line = ": no register data\n";
+        let before = testutil::printf_count(line);
+        let w = crate::vm::km::device_window_next();
+        let (_dev, core) = attach(&fa);
+        assert!(core.is_none());
+        assert_eq!(testutil::printf_count(line), before + 1);
+        assert_eq!(
+            crate::vm::km::device_window_next(),
+            after(w),
+            "nothing mapped"
+        );
+    }
+
+    // A device id of 2^31 or more: the C passes mmio's `uint32_t` to
+    // `virtio_device_string(int)`, which indexes its table with the negative value; the
+    // kernel's lookup names it "Unknown" (row 1511).
+    #[test]
+    fn a_high_device_id_is_unknown() {
+        let frame = device(1, 0x8000_0000);
+        let (_m, _t, fa) = machine(true, false, frame);
+        let line = ": Virtio Unknown Device\n";
+        let before = testutil::printf_count(line);
+        let (_dev, _core) = attach(&fa);
+        assert_eq!(testutil::printf_count(line), before + 1);
     }
 
     // Version 2: no guest page size; the queue's three addresses, high and low words, and

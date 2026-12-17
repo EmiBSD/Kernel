@@ -1548,6 +1548,25 @@ impl Attached {
     }
 }
 
+/// The value a transport's read outside the device's registers answers: all ones, a missing
+/// device's answer (`virtio_pci`'s and `virtio_mmio`'s device configuration, row 1510).
+pub trait AllOnes {
+    /// All bits set.
+    const ALL_ONES: Self;
+}
+
+impl AllOnes for u8 {
+    const ALL_ONES: u8 = u8::MAX;
+}
+
+impl AllOnes for u16 {
+    const ALL_ONES: u16 = u16::MAX;
+}
+
+impl AllOnes for u32 {
+    const ALL_ONES: u32 = u32::MAX;
+}
+
 /// What a child asks of its transport: `struct virtio_ops`, entry by entry, then the softc
 /// members a child sets through its parent (`sc_child`, `sc_ipl`, `sc_dmat`). A trait
 /// received as a value ([`VirtioArgs::transport`]), implemented by the kernel's transports
@@ -2315,6 +2334,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
+    use crate::dev::device::{DV_DULL, Devclass, Driver, Ident, Match, Typed};
     use crate::dev::pv::virtioreg::VIRTIO_F_ANY_LAYOUT;
 
     /// Indirect descriptors and event indexes as the device offers them.
@@ -3106,6 +3126,8 @@ mod tests {
         assert_eq!(virtio_device_string(16), "GPU");
         assert_eq!(virtio_device_string(17), "Unknown");
         assert_eq!(virtio_device_string(-1), "Unknown");
+        // mmio's `uint32_t` id of 2^31 or more, as the C hands it over (row 1511).
+        assert_eq!(virtio_device_string(0x8000_0000_u32 as i32), "Unknown");
     }
 
     #[test]
@@ -3328,12 +3350,78 @@ mod tests {
         );
     }
 
+    /// Two drivers named `virtio` over [`VIRTIO_UNITS`], as the two transports' are: the
+    /// first at the root, the second its child; each takes the next unit of the one table.
+    struct TUnitsA;
+    struct TUnitsB;
+
+    static TUNITS_A: Typed<TUnitsA> = Typed::NEW;
+    static TUNITS_B: Typed<TUnitsB> = Typed::NEW;
+
+    /// The second driver's arguments: what the first hands its child.
+    static TUNITS_VA: VirtioArgs = VirtioArgs {
+        devid: 2,
+        nintr: 1,
+        transport: fake_transport,
+    };
+
+    impl Driver for TUnitsA {
+        const NAME: &'static [u8] = b"virtio";
+        const CLASS: Devclass = DV_DULL;
+        type Bus = Virtio;
+        type Softc = ();
+        fn units() -> &'static UnitTable {
+            &VIRTIO_UNITS
+        }
+        fn softc(_id: &Ident<'_>) {}
+        fn probe(_parent: Option<&DevRef>, _m: &Match, va: &VirtioArgs) -> i32 {
+            i32::from(va.devid == 1)
+        }
+        fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &(), _va: &VirtioArgs) {
+            let _ = crate::dev::autoconf::config_found(dev, &Aux::Typed(&TUNITS_VA), None);
+        }
+    }
+
+    impl Driver for TUnitsB {
+        const NAME: &'static [u8] = b"virtio";
+        const CLASS: Devclass = DV_DULL;
+        type Bus = Virtio;
+        type Softc = ();
+        fn units() -> &'static UnitTable {
+            &VIRTIO_UNITS
+        }
+        fn softc(_id: &Ident<'_>) {}
+        fn probe(_parent: Option<&DevRef>, _m: &Match, va: &VirtioArgs) -> i32 {
+            i32::from(va.devid == 2)
+        }
+        fn attach(_parent: Option<&DevRef>, _dev: &DevRef, _sc: &(), _va: &VirtioArgs) {}
+    }
+
+    // Two drivers that return VIRTIO_UNITS number their devices from it as the C's one
+    // `virtio_cd`: virtio0 and virtio1, which `same_driver` treats as one driver's.
     #[test]
     fn the_unit_table_is_one_for_both_transports() {
-        // Two attachments of one cfdriver name the same table, which same_driver compares.
-        let a: &'static UnitTable = &VIRTIO_UNITS;
-        let b: &'static UnitTable = &VIRTIO_UNITS;
-        assert!(core::ptr::eq(a, b));
+        use crate::dev::autoconf::config_rootfound;
+        use crate::dev::autoconf::tests::{add_row, row_loc, setup_root};
+        use crate::dev::device::FSTATE_STAR;
+
+        let _m = setup_root(&TUNITS_A);
+        add_row(row_loc(&TUNITS_B, &[0], &[], 0, FSTATE_STAR, 0));
+        let va = VirtioArgs {
+            devid: 1,
+            nintr: 1,
+            transport: fake_transport,
+        };
+        let Some(a) = config_rootfound(b"virtio", &Aux::Typed(&va)) else {
+            panic!("virtio0");
+        };
+        assert_eq!(a.xname(), "virtio0");
+        let Some(b) = VIRTIO_UNITS.get(1) else {
+            panic!("the second driver's device is unit 1 of VIRTIO_UNITS");
+        };
+        assert_eq!(b.xname(), "virtio1");
+        assert!(VIRTIO_UNITS.get(0).is_some_and(|d| d.xname() == "virtio0"));
+        assert_eq!(VIRTIO_UNITS.len(), 2);
     }
 }
 /* </TESTS> */

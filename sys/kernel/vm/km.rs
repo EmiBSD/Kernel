@@ -2032,6 +2032,17 @@ pub const fn page_memory() -> &'static dyn PageMemory {
 pub(crate) fn test_window(va: Vaddr, len: usize) -> ForeignWindow<'static> {
     token().foreign_window(va, len)
 }
+
+/// The device window's next page, taken and never given back: the next device mapping lands
+/// on the page after it. Test code only, for a driver's test that checks its registers were
+/// unmapped (the window is a cursor, so the mapping's address is known before it is made).
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) fn device_window_next() -> Vaddr {
+    match token().device_va(PAGE_SIZE) {
+        Some(va) => va,
+        None => kpanic(format_args!("the device window is full")),
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
