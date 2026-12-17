@@ -81,6 +81,10 @@
 //!   was then marked online (docs/OPENBSD_BUGS.md).
 //! - The rebuild of a volume of fewer than two data chunks does nothing (the C divides by
 //!   zero; `createraid` never makes one).
+//! - A negative `ssd_rebuild` (only in foreign or crafted metadata) resumes the rebuild at
+//!   strip 0: the C's loop started at the negative strip it gives, reading and writing
+//!   blocks before the chunks' data area, their metadata (docs/OPENBSD_BUGS.md). The
+//!   "resuming rebuild" line is printed as the C's.
 //! - Kept as the C: a write's strips are planned one by one, each with its own parity write
 //!   over its own range of the parity chunk. Two strips of one transfer in the same row
 //!   overlap on the parity chunk only when the strip is smaller than the transfer, which
@@ -2269,6 +2273,14 @@ mod tests {
         a.sd.meta.write().md.ssd_rebuild = 1 << 40;
         rebuild(&mut a);
         assert_eq!(a.disk[0], good);
+
+        // A negative restart (crafted metadata): from 0, never before the data area.
+        a.disk[0] = vec![0x3c; BLOCKS as usize * 512];
+        a.set(0, BIOC_SDREBUILD);
+        a.sd.meta.write().md.ssd_rebuild = -2 * 128 * 2;
+        rebuild(&mut a);
+        assert_eq!(a.disk[0], good);
+        assert_eq!(a.sd.state.lock().io.status(0), BIOC_SDONLINE);
     }
 
     #[test]
