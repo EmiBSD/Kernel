@@ -173,15 +173,18 @@ in `GENERIC`.
 - **Configuration space**: `pa.pc.conf_read(pa.tag, reg)` and `conf_write`.
 - **Registers (a BAR)**: `pci_mapreg_info(pa.pc, pa.tag, reg, type)` gives the bus address
   and size, `pa.pc.translate(space, addr, size)` the CPU's physical address,
-  `km::map_device::<R>(pa, size, DevCache::Device)` the `Mmio<R>`. `pci_mapreg_map`, which
-  does the three in one call, is not written yet (`sys/kernel/dev/pci/pci_map.rs`,
-  Deviations; its first native user is virtio_pci, N7.3d).
+  `km::map_device::<R>(pa, size, DevCache::Device)` the `Mmio<R>`; `pci_mapreg_map(pa, reg,
+  type, cache, size)` (`sys/kernel/dev/pci/pci_map.rs`) does the three in one call
+  (xhci_pci, ehci_pci, ohci_pci, uhci_pci and nvme_pci use it).
 - **Interrupts**: `pa.pc.intr_map(pa)` (or `intr_map_msi`, `intr_map_msix`), then
   `pa.pc.intr_establish(ih, level, cpu, IntrHandler::Shared(f, arg), name)`, which returns the
   `PciEstablished` the detach hands to `intr_disestablish`; `intr_string(ih)` is the attach
   line's text.
-- **DMA**: `pa.dmat` is the bus's tag for maps (`map_create`); the memory is
-  `km::bus_dma_memory(coherent)`. Correct without an IOMMU (section 9).
+- **DMA**: `pa.dmat` is the bus's tag for maps (`map_create`) and, through `memory()`, for
+  the memory a controller shares with the device (`DmaBuf::alloc(dmat.memory(), ..)`, the C's
+  one `sc_dmat`): both halves from the function's tag are correct behind an IOMMU (the
+  SMMU's tag is the function's). `km::bus_dma_memory(coherent)` is correct only without one
+  (section 9).
 - **Bridges**: a driver that is itself a bus (ppb(4)) offers a `PciBusArgs` with
   `config_found_sm`, and clones the extents it lends (counted `ExtentHandle`s).
 
@@ -346,5 +349,3 @@ with no device node of its own and no IOMMU. It fails, and the driver waits, for
 | A bus not yet in the kernel (i2c, scsibus, mii, acpi, sdmmc, ...) | that bus's `bsd` module | the bus's N7 slice |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
-`pci_mapreg_map` missing is not a failure: the three calls of section 4 do the same with no
-`hal` or `bsd` change.
