@@ -5343,18 +5343,6 @@ native = ["AhciPci"]
 kind = "renamed"
 
 [[module.fn]]
-lz = "sys/dev/pci/ahci_pci.rs::AhciMatchFn"
-native = []
-kind = "dropped"
-reason = "AhciDevice's ad_match names the fn type fn(&PciArgs) -> i32 itself; the alias had no other user"
-
-[[module.fn]]
-lz = "sys/dev/pci/ahci_pci.rs::AhciAttachFn"
-native = []
-kind = "dropped"
-reason = "AhciDevice's ad_attach names the fn type fn(&mut i32, &PciArgs) -> Result<(), Errno> itself (the quirk sets the flags the attach hands to ahci_attach); the alias had no other user"
-
-[[module.fn]]
 lz = "sys/dev/pci/ahci_pci.rs::AHCI_PCI_CA"
 native = ["AhciPciDriver", "AHCI_PCI"]
 kind = "merged"

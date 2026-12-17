@@ -81,7 +81,14 @@ use crate::dev::ic::ahci::{
     ahci_port_signature, ahci_port_stop, ahci_pread, ahci_pwait_clr, ahci_pwrite, ahci_read,
     ahci_sctl_comreset, devname,
 };
-use crate::dev::ic::ahcireg::*;
+use crate::dev::ic::ahcireg::{
+    AHCI_CMD_LIST_FLAG_C, AHCI_CMD_LIST_FLAG_PMP, AHCI_CMD_LIST_FLAG_PMP_SHIFT,
+    AHCI_CMD_LIST_FLAG_R, AHCI_PREG_CI, AHCI_PREG_CMD, AHCI_PREG_CMD_ICC, AHCI_PREG_CMD_PMA,
+    AHCI_PREG_IE, AHCI_PREG_IS, AHCI_PREG_IS_IFS, AHCI_PREG_SACT, AHCI_PREG_SCTL_DET_NONE,
+    AHCI_PREG_SCTL_IPM_DISABLED, AHCI_PREG_SERR, AHCI_PREG_SERR_DIAG_X, AHCI_PREG_SNTF,
+    AHCI_PREG_SSTS_DET, AHCI_PREG_SSTS_DET_DEV, AHCI_PREG_TFD, AHCI_PREG_TFD_STS_BSY,
+    AHCI_PREG_TFD_STS_DRQ, AHCI_REG_CAP, AHCI_REG_CAP_SCLO, AHCI_REG_CAP_SPM, AHCI_REG_CAP_SSNTF,
+};
 use crate::dev::ic::ahcivar::{
     AHCI_F_NO_PMP, AP_S_NORMAL, AP_S_PMP_PORT_PROBE, AP_S_PMP_PROBE, CcbDone, Hba, Port, PortState,
 };

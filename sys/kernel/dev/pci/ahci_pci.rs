@@ -165,6 +165,12 @@ impl Default for AhciPci {
     }
 }
 
+/// `ad_match`'s type: whether the function matches after all.
+pub type AhciMatchFn = fn(&PciArgs) -> i32;
+
+/// `ad_attach`'s type: the quirk, which sets the controller's flags.
+pub type AhciAttachFn = fn(&mut i32, &PciArgs) -> Result<(), Errno>;
+
 /// `struct ahci_device`: a controller that needs special handling.
 pub struct AhciDevice {
     /// `ad_vendor`.
@@ -172,18 +178,18 @@ pub struct AhciDevice {
     /// `ad_product`.
     pub ad_product: Pcireg,
     /// `ad_match`: whether the function matches after all (`NULL`: it does).
-    pub ad_match: Option<fn(&PciArgs) -> i32>,
+    pub ad_match: Option<AhciMatchFn>,
     /// `ad_attach`: the quirk, which sets the controller's `sc_flags`; an error stops the
     /// attach (printed by the quirk).
-    pub ad_attach: Option<fn(&mut i32, &PciArgs) -> Result<(), Errno>>,
+    pub ad_attach: Option<AhciAttachFn>,
 }
 
 /// A row of [`AHCI_DEVICES`].
 const fn ad(
     ad_vendor: Pcireg,
     ad_product: Pcireg,
-    ad_match: Option<fn(&PciArgs) -> i32>,
-    ad_attach: Option<fn(&mut i32, &PciArgs) -> Result<(), Errno>>,
+    ad_match: Option<AhciMatchFn>,
+    ad_attach: Option<AhciAttachFn>,
 ) -> AhciDevice {
     AhciDevice {
         ad_vendor,

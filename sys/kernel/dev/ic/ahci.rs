@@ -121,7 +121,29 @@ use crate::dev::ic::ahci_pmp::{
     ahci_pmp_cmd_done, ahci_pmp_port_portreset, ahci_pmp_port_probe, ahci_pmp_port_softreset,
     ahci_pmp_probe_timeout, ahci_port_detect_pmp,
 };
-use crate::dev::ic::ahcireg::*;
+use crate::dev::ic::ahcireg::{
+    AHCI_CMD_LIST_FLAG_A, AHCI_CMD_LIST_FLAG_C, AHCI_CMD_LIST_FLAG_PMP_SHIFT, AHCI_CMD_LIST_FLAG_R,
+    AHCI_CMD_LIST_FLAG_W, AHCI_MAX_PORTS, AHCI_MAX_PRDT, AHCI_PFMT_IS, AHCI_PFMT_TFD_STS,
+    AHCI_PORT_SIZE, AHCI_PRDT_FLAG_INTR, AHCI_PREG_CI, AHCI_PREG_CI_ALL_SLOTS, AHCI_PREG_CLB,
+    AHCI_PREG_CLBU, AHCI_PREG_CMD, AHCI_PREG_CMD_CLO, AHCI_PREG_CMD_CR, AHCI_PREG_CMD_FR,
+    AHCI_PREG_CMD_FRE, AHCI_PREG_CMD_ICC, AHCI_PREG_CMD_ICC_ACTIVE, AHCI_PREG_CMD_POD,
+    AHCI_PREG_CMD_ST, AHCI_PREG_CMD_SUD, AHCI_PREG_FB, AHCI_PREG_FBU, AHCI_PREG_IE,
+    AHCI_PREG_IE_DHRE, AHCI_PREG_IE_DPE, AHCI_PREG_IE_HBFE, AHCI_PREG_IE_IFE, AHCI_PREG_IE_IPME,
+    AHCI_PREG_IE_OFE, AHCI_PREG_IE_SDBE, AHCI_PREG_IE_TFEE, AHCI_PREG_IE_UFE, AHCI_PREG_IS,
+    AHCI_PREG_IS_DHRS, AHCI_PREG_IS_HBFS, AHCI_PREG_IS_IFS, AHCI_PREG_IS_IPMS, AHCI_PREG_IS_OFS,
+    AHCI_PREG_IS_TFES, AHCI_PREG_IS_UFS, AHCI_PREG_SACT, AHCI_PREG_SCTL, AHCI_PREG_SCTL_DET,
+    AHCI_PREG_SCTL_DET_INIT, AHCI_PREG_SCTL_DET_NONE, AHCI_PREG_SCTL_IPM_DISABLED,
+    AHCI_PREG_SCTL_SPD_ANY, AHCI_PREG_SCTL_SPD_GEN1, AHCI_PREG_SERR, AHCI_PREG_SERR_DIAG_X,
+    AHCI_PREG_SIG, AHCI_PREG_SSTS, AHCI_PREG_SSTS_DET, AHCI_PREG_SSTS_DET_DEV,
+    AHCI_PREG_SSTS_DET_DEV_NE, AHCI_PREG_SSTS_DET_PHYOFFLINE, AHCI_PREG_SSTS_SPD,
+    AHCI_PREG_SSTS_SPD_GEN1, AHCI_PREG_SSTS_SPD_GEN2, AHCI_PREG_SSTS_SPD_GEN3, AHCI_PREG_TFD,
+    AHCI_PREG_TFD_STS_BSY, AHCI_PREG_TFD_STS_DRQ, AHCI_PREG_TFD_STS_ERR, AHCI_REG_CAP,
+    AHCI_REG_CAP_SCLO, AHCI_REG_CAP_SMPS, AHCI_REG_CAP_SNCQ, AHCI_REG_CAP_SSNTF, AHCI_REG_CAP_SSS,
+    AHCI_REG_GHC, AHCI_REG_GHC_AE, AHCI_REG_GHC_HR, AHCI_REG_GHC_IE, AHCI_REG_IS, AHCI_REG_PI,
+    AHCI_REG_VS, AHCI_REG_VS_0_95, AHCI_REG_VS_1_0, AHCI_REG_VS_1_1, AHCI_REG_VS_1_2,
+    AHCI_REG_VS_1_3, AHCI_REG_VS_1_3_1, AhciCmdHdr, AhciCmdTable, AhciPrdt, AhciRfis,
+    ahci_port_region, ahci_preg_cmd_ccs, ahci_reg_cap_ncs,
+};
 use crate::dev::ic::ahcivar::{
     AHCI_F_IPMS_PROBE, AHCI_F_NO_NCQ, AP_S_ERROR_RECOVERY, AP_S_FATAL_ERROR, AP_S_NORMAL,
     AP_S_PMP_PORT_PROBE, AP_S_PMP_PROBE, Ahci, AhciHost, CcbDone, Hba, Load, Port, PortState, Regs,
@@ -196,7 +218,7 @@ impl Batch {
 
     /// Up to `DONE_BATCH` of the port's finished slots taken; whether more remain.
     fn take(&mut self, st: &mut PortState) -> bool {
-        for cell in self.xa.iter_mut() {
+        for cell in &mut self.xa {
             if st.done == 0 {
                 break;
             }
@@ -364,9 +386,9 @@ pub fn ahci_attach(
     }
 
     // Detection finished on every port that initialised.
-    for i in 0..AHCI_MAX_PORTS {
-        if let Some(ap) = ports[i].take() {
-            ports[i] = ahci_port_detect(&hba, ap);
+    for port in &mut ports {
+        if let Some(ap) = port.take() {
+            *port = ahci_port_detect(&hba, ap);
         }
     }
 
@@ -662,15 +684,13 @@ fn ahci_port_alloc(sc: &Hba, p: usize) -> Result<MArc<Port>, Errno> {
     };
     let table = cmd_table.seg().addr;
     for (i, m) in maps.iter_mut().enumerate() {
-        match XsMap::create(sc.dmat, &req) {
-            Ok(map) => *m = Some(map),
-            Err(_) => {
-                printf(format_args!(
-                    "{name}: unable to create dmamap for port {p} ccb {i}\n"
-                ));
-                return ahci_port_fail(sc, p, Errno::ENOMEM);
-            }
-        }
+        let Ok(map) = XsMap::create(sc.dmat, &req) else {
+            printf(format_args!(
+                "{name}: unable to create dmamap for port {p} ccb {i}\n"
+            ));
+            return ahci_port_fail(sc, p, Errno::ENOMEM);
+        };
+        *m = Some(map);
         // Each header points at its slot's table.
         cmd_list.write::<u64>(i * HDR + 8, (table + (i * TBL) as u64).to_le());
     }
@@ -1843,7 +1863,7 @@ fn ahci_port_intr(sc: &Hba, ap: &Port, st: &mut PortState, ci_mask: u32) -> u32 
 
             // Only one standard command may be out now.
             if st.sactive == 0 && ci_saved != 0 {
-                kassert!(ci_saved & (ci_saved - 1) == 0);
+                kassert!(ci_saved.is_power_of_two());
             }
             ErrEnd::Normal
         };
@@ -2403,11 +2423,10 @@ fn ahci_ata_cmd_timeout(sc: &Hba, ap: &Port, st: &mut PortState, slot: usize) {
     let bit = 1u32 << slot;
     let ncq = st.slots[slot].flags & ATA_F_NCQ != 0;
 
-    let started;
-    if st.slots[slot].state == AtaState::Pending {
+    let started = if st.slots[slot].state == AtaState::Pending {
         // Timed out before it reached the chip.
         st.pending.remove(&mut st.slots, slot);
-        started = false;
+        false
     } else if st.slots[slot].state == AtaState::Onchip && ahci_port_intr(sc, ap, st, bit) != 0 {
         // A last poll of the port completed it.
         return;
@@ -2422,8 +2441,8 @@ fn ahci_ata_cmd_timeout(sc: &Hba, ap: &Port, st: &mut PortState, slot: usize) {
         ahci_ccb_done(sc, ap, st, slot);
         return;
     } else {
-        started = true;
-    }
+        true
+    };
 
     // The slot completed with a timeout error: neither the pending commands nor atascsi's
     // completion run from here.
@@ -2494,6 +2513,7 @@ mod tests {
     use crate::dev::autoconf::config_rootfound;
     use crate::dev::bus_dma::FakeDmaTag;
     use crate::dev::device::{Aux, Bus, DV_DULL, Devclass, Driver, Match, Typed, UnitTable};
+    use crate::dev::ic::ahcireg::AHCI_PREG_IS_SDBS;
     use crate::dev::ic::ahcivar::{FAKE_SSTS_UP, FakeHba, FakeMode};
     use crate::testutil;
 
