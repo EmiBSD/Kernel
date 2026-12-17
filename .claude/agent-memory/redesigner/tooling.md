@@ -599,3 +599,4 @@ metadata:
 - macOS's BSD sed has no `\b`: a word-bounded rename or renumbering over a file is a short python3 regex pass (N7.10e).
 - `just cargo check -p kernel` can print "Fresh" even after a touch; `--tests` rechecks, and a one-line deliberate type error appended (then removed) proves the crate was really compiled (N7.10e).
 - In a worktree, read LZ with `git show e8249449d905:<path>` from the worktree itself: `git -C reference/emibsd-lz ...` is refused by the worktree isolation (N7.10e).
+- clippy on a C-shaped driver (N7.10e ugen): `match .. { Ok(p) => p, Err(_) => {..; return} }` -> `let Ok(p) = .. else {..}`; `a = b.clone()` -> `a.clone_from(&b)`; two `||` arms sharing a test -> factor it; a match arm equal to `_` -> fold it into `_` with the C's comment kept.

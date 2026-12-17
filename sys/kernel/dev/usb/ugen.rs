@@ -643,7 +643,7 @@ fn ugen_open_dir<G: ProcGlue>(sc: &MArc<Ugen<G>>, endpt: usize, dir: usize) -> R
             }
             let cb = UgenCb::make(sc, endpt).ok_or(Errno::ENOMEM)?;
             sce.q.clalloc(UGEN_IBSIZE, false);
-            let pipe = match usbd_open_pipe_intr(
+            let Ok(pipe) = usbd_open_pipe_intr(
                 &iface,
                 addr,
                 USBD_SHORT_XFER_OK,
@@ -651,12 +651,9 @@ fn ugen_open_dir<G: ProcGlue>(sc: &MArc<Ugen<G>>, endpt: usize, dir: usize) -> R
                 isize as u32,
                 ugenintr::<G>,
                 USBD_DEFAULT_INTERVAL,
-            ) {
-                Ok(p) => p,
-                Err(_) => {
-                    sce.q.clfree();
-                    return Err(Errno::EIO);
-                }
+            ) else {
+                sce.q.clfree();
+                return Err(Errno::EIO);
             };
             // Clear HC endpoint toggle.
             usbd_clear_endpoint_toggle(&pipe);
@@ -690,7 +687,7 @@ fn ugen_open_dir<G: ProcGlue>(sc: &MArc<Ugen<G>>, endpt: usize, dir: usize) -> R
                 st.cur = 0;
                 st.fill = 0;
                 st.pipe = Some(pipe);
-                st.isoreqs = reqs.clone();
+                st.isoreqs.clone_from(&reqs);
             }
             sce.avail.store(0, Ordering::Release);
             for x in reqs.iter().flatten() {
@@ -1556,8 +1553,8 @@ fn ugen_do_request<G: ProcGlue>(
     }
     // Avoid requests that would damage the bus integrity.
     let rq = ur.ucr_request;
-    if (rq.bmRequestType == UT_WRITE_DEVICE && rq.bRequest == UR_SET_ADDRESS)
-        || (rq.bmRequestType == UT_WRITE_DEVICE && rq.bRequest == UR_SET_CONFIG)
+    if (rq.bmRequestType == UT_WRITE_DEVICE
+        && (rq.bRequest == UR_SET_ADDRESS || rq.bRequest == UR_SET_CONFIG))
         || (rq.bmRequestType == UT_WRITE_INTERFACE && rq.bRequest == UR_SET_INTERFACE)
     {
         return Err(Errno::EINVAL);
@@ -1693,11 +1690,11 @@ pub fn ugenkqfilter<G: ProcGlue>(dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
             _ => return Err(Errno::EINVAL),
         },
         EVFILT_WRITE => match xfertype {
-            // XXX poll doesn't support this
-            UE_INTERRUPT | UE_ISOCHRONOUS => return Err(Errno::EINVAL),
             // We have no easy way of determining if a read will yield any data or a write
             // will happen.
             UE_BULK => return seltrue_kqfilter::<G>(kn),
+            // XXX poll doesn't support this (UE_INTERRUPT, UE_ISOCHRONOUS); nor any other
+            // type.
             _ => return Err(Errno::EINVAL),
         },
         _ => return Err(Errno::EINVAL),
