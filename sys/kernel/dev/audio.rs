@@ -4477,6 +4477,8 @@ mod tests {
     static GATE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
     /// [`blocker`] runs.
     static BLOCKING: AtomicBool = AtomicBool::new(false);
+    /// [`blocker`]'s argument, unused.
+    static NOTHING: () = ();
 
     /// A task that keeps the system queue busy until [`GATE`] opens, so that the tasks
     /// queued after it wait.
@@ -4500,7 +4502,6 @@ mod tests {
         *GATE.0.lock().unwrap() = false;
         BLOCKING.store(false, Ordering::Relaxed);
         let blk: &'static Task = Box::leak(Box::new(Task::unset()));
-        static NOTHING: () = ();
         blk.set_ref(blocker, &NOTHING);
         assert!(task_add(&SYSTQ, core::pin::Pin::static_ref(blk)));
         while !BLOCKING.load(Ordering::Relaxed) {
