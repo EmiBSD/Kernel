@@ -697,7 +697,8 @@ impl ScsiXfer {
     /// `memcpy(dst, (char *)xs->data + off, dst.len())`: `dst.len()` bytes of the data from
     /// byte `off`, a slice copy when [`ScsiXfer::data_slice`] is one, else the midlayer's
     /// [`XsKcopyToken`] copy from the data's address; `EINVAL` past `datalen` (or for no
-    /// data), `EFAULT` when a page of an address-only range faults.
+    /// data, or an address-only range whose address would wrap), `EFAULT` when a page of an
+    /// address-only range faults.
     pub fn data_read(&self, off: usize, dst: &mut [u8]) -> Result<(), Errno> {
         let end = data_end(off, dst.len(), self.datalen)?;
         if let Some(s) = self.data_slice() {
@@ -705,7 +706,7 @@ impl ScsiXfer {
             return Ok(());
         }
         let kva = self.data_addr(end)?;
-        xs_kcopy().kcopy_in(kva + off, dst)
+        xs_kcopy().kcopy_in(kva.checked_add(off).ok_or(Errno::EINVAL)?, dst)
     }
 
     /// `memcpy((char *)xs->data + off, src, src.len())`: `src` into the data from byte `off`,
@@ -719,7 +720,7 @@ impl ScsiXfer {
             return Ok(());
         }
         let kva = self.data_addr(end)?;
-        xs_kcopy().kcopy_out(src, kva + off)
+        xs_kcopy().kcopy_out(src, kva.checked_add(off).ok_or(Errno::EINVAL)?)
     }
 
     /// The data's address when the kernel has it only as one (a buffer it has not mapped, a

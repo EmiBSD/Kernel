@@ -114,7 +114,8 @@
 //! - Bug B2 (row 501): the C copies `datalen - residue` bytes of the DMA buffer after a successful
 //!   Bulk-Only command, more than the data phase moved when the device under-reports its
 //!   residue (stale bytes of an earlier command); here the copy is at most what the data
-//!   phase moved (`transfer_actlen`).
+//!   phase moved (`transfer_actlen`), and the residue the command reports is what was not
+//!   copied, so `xs.resid` and the copy agree.
 //! - Bug B3 (row 502): a CBI status block of the wrong length, or not a command completion one, left
 //!   the C's command waiting for ever; here it ends with `STATUS_WIRE_FAILED`.
 //! - Bug B4 (row 503, the user's F2): the device's max LUN is clamped to 15, the most `bCBWLUN`
@@ -129,8 +130,10 @@
 //!   `umass_scsi_cb`, whose transfer then never completed).
 //! - A command's data the kernel has only as an address (raw-device I/O) goes through a
 //!   bounce buffer of the softc: two copies each way where the C has one (docs/ROADMAP.md,
-//!   N12). A copy that faults ends the command with `STATUS_WIRE_FAILED`, where the C's
-//!   `memcpy` would take the fault.
+//!   N12). A copy into such data that faults (an IN command's end) ends the command with
+//!   `STATUS_WIRE_FAILED` (`XS_RESET`); a copy out of it that faults (an OUT command's
+//!   start) gives the command back, which ends `XS_DRIVER_STUFFUP`; the C's `memcpy` would
+//!   take the fault.
 //! - A command started while one is running is a panic: with one opening it cannot happen,
 //!   and the C would overwrite the running one's callback.
 //!
@@ -393,7 +396,7 @@ fn umass_data_xfer(sc: &UmassSoftc) -> &XferRef {
 
 /// The bytes an IN command's end copies to it (bugs B1 and B2): what the device says it sent
 /// (`datalen - residue`, the residue bounded by `datalen`), and no more than the data phase
-/// moved (`actlen`).
+/// moved (`actlen`). The command then reports `datalen` less these bytes as its residue.
 pub fn umass_copy_len(datalen: u32, residue: u32, actlen: u32) -> u32 {
     (datalen - residue.min(datalen)).min(actlen)
 }
@@ -1409,6 +1412,9 @@ fn umass_bbb_status(sc: &UmassSoftc, st: &mut UmassState, xfer: &XferRef, err: U
                 }
             }
             st.copy_len = umass_copy_len(st.datalen, residue, st.actlen);
+            // Bug B2: the residue reported is what was not copied, so the command's bytes
+            // past the copy never pass for the device's.
+            residue = st.datalen - st.copy_len;
         }
         umass_done(st, residue.min(st.datalen), STATUS_CMD_OK)
     }
@@ -1833,10 +1839,13 @@ pub(crate) mod fake {
     use crate::dev::usb::usbdi::fake_hc::{Attached, FakeHc, attach_cdesc, serialize};
 
     std::thread_local! {
-        /// Set: the states leave a polled command's status alone, the C's order (bug B7).
+        /// Set: the C's order, where the states leave a polled command's status alone (bug
+        /// B7) and a command `wire_xfer` gives back is lost (bug B8).
         pub(crate) static C_ORDER: Cell<bool> = const { Cell::new(false) };
         /// The transfers `scsi_done` handed back, in order.
         static DONE: RefCell<Vec<XsBox>> = const { RefCell::new(Vec::new()) };
+        /// The transfers the C's order lost (bug B8), kept to be put back.
+        static LOST: RefCell<Vec<XsBox>> = const { RefCell::new(Vec::new()) };
     }
 
     /// A Bulk-Only SCSI interface: bulk-in 0x81, bulk-out 0x02 (QEMU's usb-storage).
@@ -1931,6 +1940,16 @@ pub(crate) mod fake {
         DONE.with(|d| core::mem::take(&mut *d.borrow_mut()))
     }
 
+    /// `xs` lost as the C loses it: never done (bug B8's replay).
+    pub(crate) fn lose(xs: XsBox) {
+        LOST.with(|l| l.borrow_mut().push(xs));
+    }
+
+    /// The transfers lost so far, taken.
+    pub(crate) fn lost() -> Vec<XsBox> {
+        LOST.with(|l| core::mem::take(&mut *l.borrow_mut()))
+    }
+
     /// A transfer of `link` for `cdb` with `flags` and `datalen` bytes of the midlayer's own
     /// buffer.
     pub(crate) fn xfer(link: &LinkRef, cdb: &[u8], flags: i32, datalen: usize) -> XsBox {
@@ -1962,21 +1981,26 @@ mod tests {
     // and its clamp, bug B4), a Bulk-Only command through CBW, data and CSW, a failed one
     // through its REQUEST SENSE, the polled path (bug B7 replayed in the C's order), CBI with
     // command completion interrupt (bug B3), a detach with a command in flight, the command
-    // adjustments and the copy length (bugs B1, B2).
+    // adjustments and the copy length (bugs B1, B2), data the kernel has only as an address
+    // (the bounce, and its faults), the stall recoveries (DCLEAR, SCLEAR and the second CSW,
+    // CBI's data stall), the residue quirk learnt from an INQUIRY, and a device that dies
+    // before a REQUEST SENSE (bug B8, replayed in the C's order).
 
+    use alloc::boxed::Box;
     use alloc::vec::Vec;
     use core::slice;
     use std::{assert, assert_eq};
 
     use sysdefs::dev::usb::usb::ugetw;
 
-    use super::fake::{BBB, C_ORDER, CBI_I_UFI, done, fixture, uaa, xfer};
+    use super::fake::{BBB, C_ORDER, CBI_I_UFI, done, fixture, lost, uaa, xfer};
     use super::*;
     use crate::dev::scsi::scsi_all::TEST_UNIT_READY;
     use crate::dev::scsi::scsi_base::scsi_xs_put;
-    use crate::dev::scsi::scsi_disk::READ_10;
+    use crate::dev::scsi::scsi_disk::{READ_10, WRITE_10};
     use crate::dev::scsi::scsiconf::{
-        SCSI_DATA_IN, SCSI_POLL, XS_DRIVER_STUFFUP, XS_NOERROR, XS_RESET, XS_SENSE,
+        LinkRef, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_POLL, XS_DRIVER_STUFFUP, XS_NOERROR, XS_RESET,
+        XS_SENSE, XsBox, XsData,
     };
     use crate::dev::usb::umass_scsi::umass_scsi_cmd;
     use crate::dev::usb::usbdi::fake_hc::{
@@ -1994,6 +2018,33 @@ mod tests {
         b
     }
 
+    /// A transfer of `link` for `cdb` with `flags` whose `len` bytes of data the kernel has
+    /// only as an address: `addr`, or a fresh zeroed range of its own when `None`.
+    fn range_xfer(
+        link: &LinkRef,
+        cdb: &[u8],
+        flags: i32,
+        len: usize,
+        addr: Option<usize>,
+    ) -> XsBox {
+        let mut xs = xfer(link, cdb, flags, 0);
+        let addr = addr.unwrap_or_else(|| {
+            Box::leak(alloc::vec![0u8; len].into_boxed_slice())
+                .as_mut_ptr()
+                .expose_provenance()
+        });
+        xs.data = XsData::Range { addr, len };
+        xs.datalen = len;
+        xs
+    }
+
+    /// Puts back the transfers `d`.
+    fn put(d: Vec<XsBox>) {
+        for xs in d {
+            scsi_xs_put(xs);
+        }
+    }
+
     /// The CBW the controller holds: its tag, data length, flags, LUN and command block.
     fn cbw(hc: &FakeHc) -> (u32, u32, u8, u8, Vec<u8>) {
         let b = hc.head_out().expect("a CBW in flight");
@@ -2006,21 +2057,24 @@ mod tests {
 
     #[test]
     fn the_copy_length_is_bounded_by_the_residue_and_the_bytes_moved() {
-        // (datalen, residue, actlen) -> bytes copied
+        // (datalen, residue, actlen) -> bytes copied, residue reported
         let table = [
-            (512, 0, 512, 512),
-            (512, 12, 512, 500),
+            (512, 0, 512, 512, 0),
+            (512, 12, 512, 500, 12),
             // Bug B1: a residue past the length copies nothing, it does not wrap.
-            (512, 600, 512, 0),
-            // Bug B2: never more than the data phase moved.
-            (512, 0, 100, 100),
-            (512, 12, 100, 100),
-            (0, 5, 0, 0),
+            (512, 600, 512, 0, 512),
+            // Bug B2: never more than the data phase moved, and the residue reported says
+            // so (412 bytes the device never sent are not data).
+            (512, 0, 100, 100, 412),
+            (512, 12, 100, 100, 412),
+            (512, 450, 100, 62, 450),
+            (0, 5, 0, 0, 0),
         ];
-        for (datalen, residue, actlen, n) in table {
+        for (datalen, residue, actlen, n, resid) in table {
+            let copy = umass_copy_len(datalen, residue, actlen);
             assert_eq!(
-                umass_copy_len(datalen, residue, actlen),
-                n,
+                (copy, datalen - copy),
+                (n, resid),
                 "{datalen} {residue} {actlen}"
             );
         }
@@ -2370,19 +2424,234 @@ mod tests {
     }
 
     #[test]
-    fn a_command_of_a_dying_device_fails_at_once() {
+    fn a_command_whose_device_dies_before_its_sense_still_ends() {
         let fx = fixture(&BBB, 0, 0);
+        let tur = [TEST_UNIT_READY, 0, 0, 0, 0, 0];
         usbd_deactivate(&fx.a.dev);
-        umass_scsi_cmd(
-            &fx.sc,
-            xfer(&fx.link, &[TEST_UNIT_READY, 0, 0, 0, 0, 0], 0, 0),
-        );
+
+        // A command of a dying device ends at umass_scsi_cmd's own check, as in the C.
+        umass_scsi_cmd(&fx.sc, xfer(&fx.link, &tur, 0, 0));
         let d = done();
         assert_eq!(d[0].error, XS_DRIVER_STUFFUP);
         assert_eq!(fx.hc.inflight(), 0);
-        for xs in d {
-            scsi_xs_put(xs);
-        }
+        put(d);
+
+        // Bug B8: a command that failed while its device lived, whose REQUEST SENSE finds
+        // it dying: wire_xfer gives the sense back, and the command ends.
+        umass_scsi_cb(&fx.sc, xfer(&fx.link, &tur, 0, 0), 0, STATUS_CMD_FAILED);
+        let d = done();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].error, XS_DRIVER_STUFFUP);
+        assert!(!fx.sc.st.lock().sense, "no sense pending");
+        assert_eq!(fx.hc.inflight(), 0);
+        put(d);
+
+        // The C's order: wire_xfer returns without a word, and the command never ends.
+        C_ORDER.with(|c| c.set(true));
+        umass_scsi_cb(&fx.sc, xfer(&fx.link, &tur, 0, 0), 0, STATUS_CMD_FAILED);
+        C_ORDER.with(|c| c.set(false));
+        assert!(done().is_empty(), "lost");
+        let l = lost();
+        assert_eq!(l.len(), 1);
+        fx.sc.st.lock().sense = false;
+        put(l);
+    }
+
+    #[test]
+    fn address_only_data_goes_through_the_bounce() {
+        let fx = fixture(&BBB, 0, 0);
+        let hc = fx.hc;
+        let mut read = [0u8; 10];
+        read[0] = READ_10;
+        read[8] = 1;
+        let pattern: Vec<u8> = (0..512).map(|i| (i as u8) ^ 0x5a).collect();
+
+        // IN: the device's bytes reach the range through the softc's bounce.
+        umass_scsi_cmd(&fx.sc, range_xfer(&fx.link, &read, SCSI_DATA_IN, 512, None));
+        let (tag, ..) = cbw(hc);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &pattern));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 0, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!((d[0].error, d[0].resid), (XS_NOERROR, 0));
+        let mut got = [0u8; 512];
+        d[0].data_read(0, &mut got).unwrap();
+        assert_eq!(got[..], pattern[..]);
+        put(d);
+
+        // Bug B2: a data phase of 100 bytes under a CSW that reports no residue. The DMA
+        // buffer still holds the last command's bytes past 100; none is copied, and the
+        // residue says so.
+        umass_scsi_cmd(&fx.sc, range_xfer(&fx.link, &read, SCSI_DATA_IN, 512, None));
+        let (tag, ..) = cbw(hc);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &[0xee; 100]));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 0, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!((d[0].error, d[0].resid), (XS_NOERROR, 412));
+        d[0].data_read(0, &mut got).unwrap();
+        assert!(got[..100].iter().all(|&b| b == 0xee));
+        assert!(got[100..].iter().all(|&b| b == 0), "no stale bytes");
+        put(d);
+
+        // OUT: the range's bytes reach the data transfer through the bounce.
+        let mut write = read;
+        write[0] = WRITE_10;
+        let mut xs = range_xfer(&fx.link, &write, SCSI_DATA_OUT, 64, None);
+        xs.data_write(0, &pattern[..64]).unwrap();
+        umass_scsi_cmd(&fx.sc, xs);
+        let (tag, datalen, flags, ..) = cbw(hc);
+        assert_eq!((datalen, flags), (64, CBWFLAGS_OUT));
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert_eq!(hc.head_endpoint(), Some(0x02));
+        assert_eq!(hc.head_out().as_deref(), Some(&pattern[..64]));
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 64));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 0, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!((d[0].error, d[0].resid), (XS_NOERROR, 0));
+        put(d);
+
+        // A range the kernel cannot reach: an IN command's copy faults at its end, which
+        // ends it as the wire's failure, with all its data as residue.
+        let xs = range_xfer(&fx.link, &read, SCSI_DATA_IN, 16, Some(0x1000));
+        umass_scsi_cmd(&fx.sc, xs);
+        let (tag, ..) = cbw(hc);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 16));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 0, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!((d[0].error, d[0].resid), (XS_RESET, 16));
+        put(d);
+
+        // An OUT command's copy faults before anything is sent: the command is given back.
+        let xs = range_xfer(&fx.link, &write, SCSI_DATA_OUT, 16, Some(0x1000));
+        umass_scsi_cmd(&fx.sc, xs);
+        let d = done();
+        assert_eq!(d[0].error, XS_DRIVER_STUFFUP);
+        assert_eq!(hc.inflight(), 0);
+        assert!(fx.sc.st.lock().parked.is_none());
+        put(d);
+    }
+
+    #[test]
+    fn a_stalled_bulk_only_phase_is_cleared_and_the_csw_read() {
+        let fx = fixture(&BBB, 0, 0);
+        let hc = fx.hc;
+        let mut read = [0u8; 10];
+        read[0] = READ_10;
+        let clear_in = (UT_WRITE_ENDPOINT, UR_CLEAR_FEATURE, 0x81);
+        let reqs = |hc: &FakeHc| -> Vec<(u8, u8, u16)> {
+            hc.take_requests()
+                .iter()
+                .map(|r| (r.bmRequestType, r.bRequest, ugetw(r.wIndex)))
+                .collect()
+        };
+        hc.take_requests();
+
+        // DCLEAR: the data phase stalls, bulk-in's halt is cleared, the CSW is read.
+        umass_scsi_cmd(&fx.sc, xfer(&fx.link, &read, SCSI_DATA_IN, 512));
+        let (tag, ..) = cbw(hc);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head(USBD_STALLED, 0));
+        assert_eq!(reqs(hc), [clear_in]);
+        assert_eq!(fx.sc.st.lock().tstate, TSTATE_BBB_STATUS1);
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 512, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!((d[0].error, d[0].resid), (XS_NOERROR, 512));
+        put(d);
+
+        // SCLEAR: the first CSW stalls, bulk-in's halt is cleared, the CSW read again.
+        let tur = [TEST_UNIT_READY, 0, 0, 0, 0, 0];
+        umass_scsi_cmd(&fx.sc, xfer(&fx.link, &tur, 0, 0));
+        let (tag, ..) = cbw(hc);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head(USBD_STALLED, 0));
+        assert_eq!(reqs(hc), [clear_in]);
+        assert_eq!(fx.sc.st.lock().tstate, TSTATE_BBB_STATUS2);
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 0, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!(d[0].error, XS_NOERROR);
+        put(d);
+
+        // The second CSW stalls too: reset recovery, and the wire's failure.
+        umass_scsi_cmd(&fx.sc, xfer(&fx.link, &tur, 0, 0));
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head(USBD_STALLED, 0));
+        assert!(hc.complete_head(USBD_STALLED, 0));
+        let r = reqs(hc);
+        assert_eq!(r[0], clear_in);
+        assert_eq!(r[1].1, UR_BBB_RESET);
+        let d = done();
+        assert_eq!(d[0].error, XS_RESET);
+        assert_eq!(fx.sc.st.lock().tstate, TSTATE_IDLE);
+        put(d);
+    }
+
+    #[test]
+    fn an_inquiry_teaches_the_residue_quirk() {
+        let fx = fixture(&BBB, 0, 0);
+        let hc = fx.hc;
+        let inq = [INQUIRY, 0, 0, 0, 36, 0];
+
+        // A device that sends the INQUIRY data but reports all of it as residue.
+        umass_scsi_cmd(&fx.sc, xfer(&fx.link, &inq, SCSI_DATA_IN, 36));
+        let (tag, ..) = cbw(hc);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 36));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 36, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!((d[0].error, d[0].resid), (XS_NOERROR, 0));
+        assert_eq!(d[0].data_slice().expect("owned")[0], 0xa5);
+        put(d);
+        assert_ne!(fx.sc.st.lock().quirks & UMASS_QUIRK_IGNORE_RESIDUE, 0);
+
+        // From then on a whole residue is ignored for every command.
+        let mut read = [0u8; 10];
+        read[0] = READ_10;
+        umass_scsi_cmd(&fx.sc, xfer(&fx.link, &read, SCSI_DATA_IN, 512));
+        let (tag, ..) = cbw(hc);
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 31));
+        assert!(hc.complete_head(USBD_NORMAL_COMPLETION, 512));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &csw(tag, 512, CSWSTATUS_GOOD)));
+        let d = done();
+        assert_eq!((d[0].error, d[0].resid), (XS_NOERROR, 0));
+        put(d);
+    }
+
+    #[test]
+    fn a_cbi_data_stall_fails_the_command_and_fetches_its_sense() {
+        let fx = fixture(&CBI_I_UFI, 0, 0);
+        let hc = fx.hc;
+        hc.take_written();
+        hc.take_requests();
+        let mut read = [0u8; 10];
+        read[0] = READ_10;
+
+        umass_scsi_cmd(&fx.sc, xfer(&fx.link, &read, SCSI_DATA_IN, 512));
+        assert_eq!(hc.take_written().len(), 1, "the command block");
+        assert_eq!(hc.head_endpoint(), Some(0x81));
+        // The data phase stalls: bulk-in's halt cleared, the command failed, its sense
+        // fetched (a second command block, then its data and its status block).
+        assert!(hc.complete_head(USBD_STALLED, 0));
+        let r = hc.take_requests();
+        assert!(
+            r.iter()
+                .any(|r| r.bRequest == UR_CLEAR_FEATURE && ugetw(r.wIndex) == 0x81)
+        );
+        // The clear's request carries no data; the sense's command block is the last.
+        let w = hc.take_written();
+        let block = w.last().expect("the sense's command block");
+        assert_eq!(&block[..6], &[REQUEST_SENSE, 0, 0, 0, 18, 0]);
+        let mut sense = [0u8; 18];
+        sense[0] = 0x70;
+        sense[12] = 0x3a;
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &sense));
+        assert!(hc.complete_head_with(USBD_NORMAL_COMPLETION, &[0, 0]));
+        let d = done();
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].error, d[0].resid), (XS_SENSE, 512));
+        assert_eq!(bytes_of(slice::from_ref(&d[0].sense))[12], 0x3a);
+        put(d);
     }
 }
 /* </TESTS> */

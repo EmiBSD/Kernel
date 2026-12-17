@@ -300,8 +300,9 @@ pub fn umass_scsi_cmd(sc: &MArc<UmassSoftc>, mut xs: XsBox) {
     }
 }
 
-/// `sc->sc_methods->wire_xfer(...)`; a command given back (the device dying, bug B8) ends
-/// `XS_DRIVER_STUFFUP`.
+/// `sc->sc_methods->wire_xfer(...)`; a command given back (the device dying, bug B8, or an
+/// OUT command's data that cannot be read) ends `XS_DRIVER_STUFFUP`, a REQUEST SENSE with
+/// its sense no longer pending.
 #[allow(clippy::too_many_arguments, reason = "the C's wire_xfer")]
 fn umass_wire_xfer(
     sc: &MArc<UmassSoftc>,
@@ -313,6 +314,15 @@ fn umass_wire_xfer(
     c: Cmd,
 ) {
     if let Err(mut c) = sc.methods.xfer(sc, lun, cmd, datalen, dir, timeout, c) {
+        // The C's order (bug B8): wire_xfer returned without a word and the command was lost.
+        #[cfg(test)]
+        if crate::dev::usb::umass::fake::C_ORDER.with(core::cell::Cell::get) {
+            crate::dev::usb::umass::fake::lose(c.xs);
+            return;
+        }
+        if c.cb == Cb::Sense {
+            sc.st.lock().sense = false;
+        }
         c.xs.error = XS_DRIVER_STUFFUP;
         scsi_done(c.xs);
     }
