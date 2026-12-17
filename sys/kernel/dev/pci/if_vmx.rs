@@ -3177,6 +3177,16 @@ mod tests {
 
     static HOLD: Task = Task::new(hold_systq, core::ptr::null_mut());
 
+    /// Lets `systq`'s thread go when dropped, so a test that fails while [`HOLD`] runs
+    /// does not leave the kernel lock, which that thread holds, taken for every other test.
+    struct ReleaseSystq;
+
+    impl Drop for ReleaseSystq {
+        fn drop(&mut self) {
+            HOLD_RELEASE.store(true, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     #[test]
     fn a_queue_error_reinitialises_on_systq_not_in_the_interrupt() {
         // Bug 1210: the event interrupt prints the error and queues the reinitialisation;
@@ -3200,6 +3210,7 @@ mod tests {
         HOLD_RELEASE.store(false, SeqCst);
         HOLD_RUNNING.store(false, SeqCst);
         assert!(task_add(&SYSTQ, Pin::static_ref(&HOLD)));
+        let release = ReleaseSystq;
         wait_until("systq held", || HOLD_RUNNING.load(SeqCst));
 
         // The fake device's queue 0 reads as stopped (the attach's value), error 0.
@@ -3219,7 +3230,7 @@ mod tests {
 
         // systq runs `vmxnet3_init`: its stop clears the flag, and the fake device's
         // command register reads back the command, which the init takes for a failure.
-        HOLD_RELEASE.store(true, SeqCst);
+        drop(release);
         wait_until("the reinitialisation", || {
             testutil::printf_count(failed) == failed0 + 1
         });
