@@ -983,8 +983,9 @@ pub fn nvme_mdts(mdts: u8, mpsmin: u32) -> usize {
     bytes.min(NVME_MAXPHYS as u64) as usize
 }
 
-/// The bus width for `nn` namespaces: `nn + 1` as the C's `saa_adapter_buswidth` (a
-/// `u_int16_t`) takes it, 0 for 65,535 namespaces or more (1313).
+/// The bus width for `nn` namespaces: `nn + 1` modulo 65,536, as the C's
+/// `saa_adapter_buswidth` (a `u_int16_t`) takes it; 0 when `nn + 1` is a multiple of
+/// 65,536 (`nn` 0xffff, 0x1ffff, ..., 0xffffffff), and 1 for 0x10000 namespaces (1313).
 pub fn nvme_buswidth(nn: u32) -> u16 {
     nn.wrapping_add(1) as u16
 }
@@ -3381,6 +3382,8 @@ mod tests {
             (1, 2, 2),
             (0xfffe, 0xffff, 0xffff),
             (0xffff, 0, 8),
+            (0x10000, 1, 1),
+            (0x1ffff, 0, 8),
             (u32::MAX, 0, 8),
         ] {
             assert_eq!(nvme_buswidth(nn), want, "{nn}");
