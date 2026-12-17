@@ -648,7 +648,7 @@ pub fn vmxnet3_attach(dev: &DevRef, psc: &Vmx, pa: &PciArgs) {
 
     regs.write_cmd(VMXNET3_CMD_GET_INTRCFG);
     let intrcfg = regs.read_bar1(VMXNET3_BAR1_CMD);
-    let Some((ih, isr, intrmap)) = vmx_intr_map(dev, pa, intrcfg) else {
+    let Some((ih, isr, intrmap)) = vmx_intr_map(pa, intrcfg, dev.unit() as u32) else {
         printf(format_args!(": failed to map interrupt\n"));
         return;
     };
@@ -726,11 +726,12 @@ fn vmx_enaddr(macl: u32, mach: u32) -> [u8; ETHER_ADDR_LEN] {
 /// The interrupt `vmxnet3_attach`'s switch on `VMXNET3_CMD_GET_INTRCFG` maps: MSI-X vector
 /// 0 (with an interrupt map when there are spare vectors for the queues), else MSI, else
 /// INTx, each case falling through to the next as the C's; `None` when none maps, or when
-/// the device has MSI-X vectors but vector 0 does not map (bug 1200).
+/// the device has MSI-X vectors but vector 0 does not map (bug 1200). `unit` is the
+/// device's, for the interrupt map.
 fn vmx_intr_map(
-    dev: &DevRef,
     pa: &PciArgs,
     intrcfg: u32,
+    unit: u32,
 ) -> Option<(PciIntr, VmxIsr, Option<Intrmap>)> {
     let pc = pa.pc;
     let ty = intrcfg & VMXNET3_INTRCFG_TYPE_MASK;
@@ -745,7 +746,7 @@ fn vmx_intr_map(
                 return Some((ih, VmxIsr::Intr, None));
             }
             let im = intrmap_create(
-                dev.unit() as u32,
+                unit,
                 msix as u32,
                 VMX_MAX_QUEUES.min(IF_MAX_VECTORS) as u32,
                 INTRMAP_POWEROF2,
@@ -1884,17 +1885,22 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
         return;
     }
 
-    // The C gives the list to the stack at the first ring that gave buffers (the second's
-    // call finds it empty and answers 0), outside the ring's mutex; the answer is applied
-    // under it here (bug 1203).
     let livelocked = match q.ifiq.get() {
         Some(&ifiq) => ifiq_input(ifiq, &mut ml),
         None => false,
     };
-    let first = usize::from(done[0] == 0);
 
-    let mut g = q.rx.lock();
-    for (rid, ring) in g.rings.iter_mut().enumerate() {
+    vmx_rx_put(sc, qi, &mut q.rx.lock(), done, livelocked);
+}
+
+/// `vmxnet3_rxintr`'s end, under the queue's receive lock: each ring that gave `done`
+/// buffers takes them back and is filled again. The C gives the packets to the stack at
+/// the first ring that gave buffers (the second's call finds the list empty and answers
+/// 0) and applies `livelocked` to that ring outside its mutex; here the answer is applied
+/// to the same ring under the lock (bug 1203).
+fn vmx_rx_put(sc: &VmxCore, qi: usize, rx: &mut VmxRxq, done: [u32; 2], livelocked: bool) {
+    let first = usize::from(done[0] == 0);
+    for (rid, ring) in rx.rings.iter_mut().enumerate() {
         if done[rid] == 0 {
             continue;
         }
@@ -2615,8 +2621,10 @@ mod tests {
     // a completed packet harvested and its slot filled again, an error and a runt dropped,
     // the stop unloading every slot (bug 1202); a queue error reinitialising on `systq`,
     // not in the interrupt (1210); a bad slot index, an empty slot and a long length
-    // counted as input errors (1211). The reference-backed test reads the constants out
-    // of `if_vmx.c` itself, where the C keeps its private ones.
+    // counted as input errors (1211); the interrupt map's cases over `FakeChipset`
+    // (1200) and the livelock applied to the first ring with work (1203). The
+    // reference-backed test reads the constants out of `if_vmx.c` itself, where the C
+    // keeps its private ones.
 
     use std::boxed::Box;
 
@@ -3281,6 +3289,120 @@ mod tests {
         assert_eq!(g.next, 2);
         assert!(g.pkt.is_none());
         assert!(!g.rings[0].maps[0].is_loaded() && !g.rings[0].maps[1].is_loaded());
+    }
+
+    /// Function 0 of device 5 of a fake bus with an MSI-X capability of `nvec` vectors,
+    /// the vectors of `unmapped` refused, MSI enabled by the bus or not, INTx on pin A.
+    fn msix_args(nvec: u32, unmapped: &[u32], msi: bool) -> PciArgs {
+        use crate::dev::pci::pcireg::{
+            PCI_CAP_MSIX, PCI_CAPLISTPTR_REG, PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT,
+        };
+        use crate::dev::pci::pcivar::{FakeChipset, PCI_FLAGS_MSI_ENABLED, PciChipset, fake_bus};
+
+        let mut fake = FakeChipset::new();
+        let f = fake.add(0, 5, 0, 0x07b0_15ad, 0x0200_0000);
+        f.regs[PCI_COMMAND_STATUS_REG as usize / 4] = PCI_STATUS_CAPLIST_SUPPORT;
+        f.regs[PCI_CAPLISTPTR_REG as usize / 4] = 0x40;
+        f.regs[0x40 / 4] = ((nvec - 1) << 16) | PCI_CAP_MSIX as u32;
+        fake.msix_unmapped = unmapped.to_vec();
+        let pc = fake.leak();
+        let mut pa = PciArgs::new(&fake_bus(pc), 5, 0, pc.make_tag(0, 5, 0));
+        pa.intrpin = 1;
+        if msi {
+            pa.flags |= PCI_FLAGS_MSI_ENABLED;
+        }
+        pa
+    }
+
+    #[test]
+    fn msix_vector_0_must_map_and_one_vector_serves_everything() {
+        use crate::dev::pci::if_vmxreg::VMXNET3_INTRCFG_TYPE_MSI;
+        use crate::dev::pci::pcivar::PciIntrKind;
+
+        // Bug 1200: MSI-X vectors but vector 0 does not map: no interrupt at all.
+        let pa = msix_args(1, &[0], true);
+        assert!(vmx_intr_map(&pa, VMXNET3_INTRCFG_TYPE_AUTO, 0).is_none());
+        assert!(vmx_intr_map(&pa, VMXNET3_INTRCFG_TYPE_MSIX, 0).is_none());
+
+        // One vector: the events' and the only queue's, with no interrupt map.
+        let pa = msix_args(1, &[], true);
+        let Some((ih, isr, im)) = vmx_intr_map(&pa, VMXNET3_INTRCFG_TYPE_MSIX, 0) else {
+            panic!("msix not mapped");
+        };
+        assert_eq!((ih.kind, ih.pin, isr), (PciIntrKind::Msix, 0, VmxIsr::Intr));
+        assert!(im.is_none());
+
+        // MSI asked for: MSI-X is skipped.
+        let Some((ih, isr, im)) = vmx_intr_map(&pa, VMXNET3_INTRCFG_TYPE_MSI, 0) else {
+            panic!("msi not mapped");
+        };
+        assert_eq!((ih.kind, isr), (PciIntrKind::Msi, VmxIsr::Intr));
+        assert!(im.is_none());
+
+        // INTx asked for, or no MSI on the bus: the pin, through the status register.
+        for (pa, ty) in [
+            (msix_args(1, &[], true), VMXNET3_INTRCFG_TYPE_INTX),
+            (msix_args(1, &[], false), VMXNET3_INTRCFG_TYPE_AUTO),
+        ] {
+            let Some((ih, isr, im)) = vmx_intr_map(&pa, ty, 0) else {
+                panic!("intx not mapped");
+            };
+            assert_eq!((ih.kind, isr), (PciIntrKind::Intx, VmxIsr::Intx));
+            assert!(im.is_none());
+        }
+    }
+
+    #[test]
+    fn livelock_lowers_the_first_ring_with_work_only() {
+        // Bug 1203: `if_rxr_livelocked` applied under the queue's lock, to the first ring
+        // that gave buffers (the ring the C gives the packets to the stack at). Rings set
+        // so that no fill runs (as many alive as the current water mark allows) and the
+        // other ring's adjustment changes nothing (above its low water mark).
+        let _g = crate::net::if_::tests::setup();
+        let sc = core1();
+        let q = &sc.queues[0];
+        let reset = |rx: &mut VmxRxq, ago: i32| {
+            for ring in &mut rx.rings {
+                ring.rxr = IfRxring {
+                    rxr_adjusted: crate::time::clock::ticks().wrapping_sub(ago),
+                    rxr_alive: 10,
+                    rxr_cwm: 6,
+                    rxr_lwm: 2,
+                    rxr_hwm: NRXDESC - 1,
+                };
+            }
+        };
+
+        // Both rings gave buffers: ring 0 is lowered, ring 1 is not.
+        let mut g = q.rx.lock();
+        reset(&mut g, 5);
+        let old = g.rings[1].rxr.rxr_adjusted;
+        vmx_rx_put(sc, 0, &mut g, [2, 1], true);
+        assert_eq!(g.rings[0].rxr.rxr_cwm, 5);
+        assert_eq!(g.rings[0].rxr.rxr_alive, 8);
+        assert_eq!(g.rings[1].rxr.rxr_cwm, 6);
+        assert_eq!(g.rings[1].rxr.rxr_alive, 9);
+        assert_eq!(g.rings[1].rxr.rxr_adjusted, old);
+
+        // Only ring 1 gave buffers: it is the one lowered; ring 0 is not touched.
+        reset(&mut g, 5);
+        let old = g.rings[0].rxr;
+        vmx_rx_put(sc, 0, &mut g, [0, 3], true);
+        assert_eq!(g.rings[1].rxr.rxr_cwm, 5);
+        assert_eq!(g.rings[1].rxr.rxr_alive, 7);
+        assert_eq!(
+            (
+                g.rings[0].rxr.rxr_cwm,
+                g.rings[0].rxr.rxr_alive,
+                g.rings[0].rxr.rxr_adjusted
+            ),
+            (old.rxr_cwm, old.rxr_alive, old.rxr_adjusted)
+        );
+
+        // Not livelocked: no ring is lowered.
+        reset(&mut g, 5);
+        vmx_rx_put(sc, 0, &mut g, [2, 1], false);
+        assert!(g.rings.iter().all(|r| r.rxr.rxr_cwm == 6));
     }
 
     #[test]

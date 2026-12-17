@@ -676,7 +676,7 @@ impl FakeFunc {
 /// layout, reads of an absent function all ones, a BAR's write keeping only the bits its size
 /// leaves writable; `ranges` translate (space, bus base, CPU base, size); the functions in
 /// `skip` are refused by the probe hook; INTx maps the swizzled pin; MSI and MSI-X map when
-/// the bus enabled them; an interrupt is established on `ic` when a test gave one (none
+/// the bus enabled them (an MSI-X vector of `msix_unmapped` never does); an interrupt is established on `ic` when a test gave one (none
 /// otherwise), disestablished there too.
 #[cfg(test)]
 pub(crate) struct FakeChipset {
@@ -693,6 +693,8 @@ pub(crate) struct FakeChipset {
     /// The controller interrupts are established on, when a test registered one.
     #[cfg(target_arch = "aarch64")]
     pub(crate) ic: Option<crate::dev::arm64::intr::IcRef>,
+    /// The MSI-X vectors that do not map although the bus enabled MSI.
+    pub(crate) msix_unmapped: std::vec::Vec<u32>,
     legacy: OnceStatic<AnyArc>,
 }
 
@@ -708,6 +710,7 @@ impl FakeChipset {
             hooks: core::sync::atomic::AtomicUsize::new(0),
             #[cfg(target_arch = "aarch64")]
             ic: None,
+            msix_unmapped: std::vec::Vec::new(),
             legacy: OnceStatic::new(),
         }
     }
@@ -835,13 +838,15 @@ impl PciChipset for FakeChipset {
         })
     }
     fn intr_map_msix(&self, pa: &PciArgs, vec: u32) -> Option<PciIntr> {
-        (pa.flags & PCI_FLAGS_MSI_ENABLED != 0).then_some(PciIntr {
-            tag: pa.tag,
-            pin: vec,
-            line: 0,
-            kind: PciIntrKind::Msix,
-            dmat: pa.dmat,
-        })
+        (pa.flags & PCI_FLAGS_MSI_ENABLED != 0 && !self.msix_unmapped.contains(&vec)).then_some(
+            PciIntr {
+                tag: pa.tag,
+                pin: vec,
+                line: 0,
+                kind: PciIntrKind::Msix,
+                dmat: pa.dmat,
+            },
+        )
     }
     fn intr_string(&self, ih: PciIntr) -> PciIntrStr {
         match ih.kind {
