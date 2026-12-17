@@ -1006,6 +1006,8 @@ pub fn install() {
         hal::arch::host::copy::set_kernel_fault_hook(kernel_fault);
         // The window leg's token (N5.9t1, review 1's B2), as bsd's boot takes it.
         crate::file::uio::window_kcopy_take();
+        // The SCSI data token (N7.10c, the user's F1), as bsd's boot takes it.
+        crate::dev::scsi::scsiconf::xs_kcopy_take();
     });
 }
 
