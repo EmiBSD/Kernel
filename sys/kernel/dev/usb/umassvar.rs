@@ -50,6 +50,7 @@
 //! the transfer states.
 //!
 //! Upstream: sys/dev/usb/umassvar.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/umassvar.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `UMASS_DEBUG` is not in GENERIC: `DIF`, `DPRINTF`, the `UDMASS_*` masks, `umassdebug`
@@ -57,25 +58,39 @@
 //! - `umass_cbi_sbl_t`, a union of two two-byte structures, is [`UmassCbiSbl`]: the two
 //!   bytes with accessors for each view (`common.type`/`common.value`, `ufi.asc`/
 //!   `ufi.ascq`).
-//! - The softc's members the stack changes after attach are `Cell`s (under the kernel lock
-//!   at `splusb()`, as everything in USB but a host controller's hard interrupt);
-//!   `sc_udev`, `sc_iface`, `sc_pipe[]`, `transfer_xfer[]` and `next_polled_xfer` are
-//!   `Option<&'static T>` (`docs/C_TO_RUST.md`, `usbd_device *`), `bus` an
-//!   `Option<NonNull<UmassScsiSoftc>>` (allocated and freed by `umass_scsi.c`).
-//! - `umass_wire_xfer` takes the command as one slice (the C's `cmd`, `cmdlen`) and is an
-//!   `unsafe fn`: `data` is a raw buffer kept until the callback runs.
+//!
+//! ## Redesign
+//! - `struct umass_softc` and `umass_scsi.c`'s `struct umass_scsi_softc` are one
+//!   [`UmassSoftc`], built whole by the attach and shared as an `MArc` by the device's softc
+//!   ([`UmassUnit`](crate::dev::usb::umass::UmassUnit)), the SCSI adapter, its io pool and
+//!   every transfer's `priv`. What the attach decides (the device, the interface, the
+//!   endpoints, the pipes, the transfers, the protocols, the bus quirks, the max LUN) is
+//!   plain and immutable; what a command changes is [`UmassState`], inside one `Mutexed` at
+//!   `IPL_SOFTUSB` (the C's `splusb()`), which is never held across a submit, a copy or
+//!   `scsi_done`.
+//! - `transfer_cb`, `transfer_priv`, `transfer_data` and the caller's buffer are one owned
+//!   [`Cmd`] (the SCSI transfer and which of `umass_scsi.c`'s two callbacks ends it, [`Cb`]),
+//!   parked in the state while the command runs and taken once to complete it: the command
+//!   is in exactly one place, and the detach completes a parked one exactly once.
+//! - `struct umass_wire_methods` (`wire_xfer`, `wire_reset`, `wire_state`) is the trait
+//!   [`UmassWire`] (`xfer` and `state`; each protocol's reset is its own function, which no
+//!   caller reaches through the table): decision 46, a C table of functions is a trait.
+//! - The wire structures are `sysdefs::usb_wire!`s (a compile-time proof of their layout),
+//!   not `unsafe impl UsbWire`; `cbw`, `csw`, `cbl` and `sbl` are copied into and out of the
+//!   transfers' buffers, so only the CBW, which the status phase checks, stays in the state.
+//! - The data transfer's DMA buffer is the transfer's own (`usbd_alloc_buffer`), reached
+//!   through `usbd_xfer_copy_in`/`_out`; `data_buffer` and its raw pointer are gone.
 
-use core::cell::Cell;
-use core::ffi::c_void;
-use core::ptr::NonNull;
+use hal::mem::malloc::{MArc, MArray};
+use hal::sync::mutex::Mutexed;
+use sysdefs::dev::usb::usb::{UByte, UDWord};
 
-use crate::dev::usb::umass_scsi::UmassScsiSoftc;
-use crate::dev::usb::usb::{UByte, UDWord, UsbDeviceRequest, UsbWire};
-use crate::dev::usb::usbdi::{UsbdCallback, UsbdStatus};
-use crate::dev::usb::usbdivar::{UsbdDevice, UsbdInterface, UsbdPipe, UsbdXfer};
-use crate::kern::subr_prf::panic;
-use crate::sys::device::{Device, Softc};
-use crate::sys::param::MAXBSIZE;
+use crate::assert::kpanic;
+use crate::dev::device::DevRef;
+use crate::dev::scsi::scsiconf::XsBox;
+use crate::dev::usb::usbdi::UsbdStatus;
+use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef, PipeRef, XferRef};
+use crate::vm::io::MAXBSIZE;
 
 /* Generic definitions */
 
@@ -118,7 +133,7 @@ pub const CBWCDBLENGTH: usize = 16;
 
 /// `struct umass_bbb_cbw`: Command Block Wrapper.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(non_snake_case)] // the specification's member names, as in C
 pub struct UmassBbbCbw {
     /// `dCBWSignature`: `CBWSIGNATURE`.
@@ -137,8 +152,15 @@ pub struct UmassBbbCbw {
     pub CBWCDB: [UByte; CBWCDBLENGTH],
 }
 
-// SAFETY: `#[repr(C)]` of `u8`s and arrays of them.
-unsafe impl UsbWire for UmassBbbCbw {}
+sysdefs::usb_wire!(UmassBbbCbw {
+    dCBWSignature: UDWord,
+    dCBWTag: UDWord,
+    dCBWDataTransferLength: UDWord,
+    bCBWFlags: UByte,
+    bCBWLUN: UByte,
+    bCDBLength: UByte,
+    CBWCDB: [UByte; CBWCDBLENGTH]
+});
 
 /// `UMASS_BBB_CBW_SIZE`.
 pub const UMASS_BBB_CBW_SIZE: u32 = 31;
@@ -156,7 +178,7 @@ pub const CSWSTATUS_PHASE: u8 = 0x2;
 
 /// `struct umass_bbb_csw`: Command Status Wrapper.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(non_snake_case)] // the specification's member names, as in C
 pub struct UmassBbbCsw {
     /// `dCSWSignature`: `CSWSIGNATURE`.
@@ -169,8 +191,12 @@ pub struct UmassBbbCsw {
     pub bCSWStatus: UByte,
 }
 
-// SAFETY: `#[repr(C)]` of `u8`s and arrays of them.
-unsafe impl UsbWire for UmassBbbCsw {}
+sysdefs::usb_wire!(UmassBbbCsw {
+    dCSWSignature: UDWord,
+    dCSWTag: UDWord,
+    dCSWDataResidue: UDWord,
+    bCSWStatus: UByte
+});
 
 /// `UMASS_BBB_CSW_SIZE`.
 pub const UMASS_BBB_CSW_SIZE: u32 = 13;
@@ -199,7 +225,7 @@ pub const IDB_VALUE_STATUS_MASK: u8 = 0x03;
 /// `umass_cbi_sbl_t`: the status block of the interrupt endpoint, read either as
 /// `common` (`type`, `value`) or as `ufi` (`asc`, `ascq`).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UmassCbiSbl {
     /// The two bytes of the union.
     pub bytes: [UByte; 2],
@@ -227,12 +253,7 @@ impl UmassCbiSbl {
     }
 }
 
-// SAFETY: `#[repr(C)]` of an array of `u8`.
-unsafe impl UsbWire for UmassCbiSbl {}
-
-/// `umass_callback`: the end of a command (`residue` bytes not transferred, `status` one of
-/// `STATUS_*`).
-pub type UmassCallback = fn(sc: &'static UmassSoftc, priv_: *mut c_void, residue: i32, status: i32);
+sysdefs::usb_wire!(UmassCbiSbl { bytes: [UByte; 2] });
 
 /// `STATUS_CMD_OK`: everything ok.
 pub const STATUS_CMD_OK: i32 = 0;
@@ -242,42 +263,6 @@ pub const STATUS_CMD_UNKNOWN: i32 = 1;
 pub const STATUS_CMD_FAILED: i32 = 2;
 /// `STATUS_WIRE_FAILED`: couldn't even get command across.
 pub const STATUS_WIRE_FAILED: i32 = 3;
-
-/// `umass_wire_xfer`: sends the command `cmd` to `lun`, moves `datalen` bytes at `data` in
-/// direction `dir` (`DIR_*`), and calls `cb(sc, priv_, residue, status)` at the end.
-///
-/// # Safety
-///
-/// Unless `datalen` is 0, `data` is valid for `datalen` bytes (reads for `DIR_OUT`, writes
-/// for `DIR_IN`), at most `UMASS_MAX_TRANSFER_SIZE`, until `cb` has been called; `priv_` is
-/// what `cb` expects.
-pub type UmassWireXfer = unsafe fn(
-    sc: &'static UmassSoftc,
-    lun: i32,
-    cmd: &[u8],
-    data: *mut u8,
-    datalen: i32,
-    dir: i32,
-    timeout: u32,
-    cb: UmassCallback,
-    priv_: *mut c_void,
-);
-
-/// `umass_wire_reset`: starts the reset recovery, ending with `status`.
-pub type UmassWireReset = fn(sc: &'static UmassSoftc, status: i32);
-
-/// `umass_wire_state`: the transfer state machine, every xfer's callback.
-pub type UmassWireState = UsbdCallback;
-
-/// `struct umass_wire_methods`.
-pub struct UmassWireMethods {
-    /// `wire_xfer`.
-    pub wire_xfer: UmassWireXfer,
-    /// `wire_reset`.
-    pub wire_reset: UmassWireReset,
-    /// `wire_state`.
-    pub wire_state: UmassWireState,
-}
 
 /// `UMASS_WPROTO_UNSPEC` (`sc_wire`: wire protocol).
 pub const UMASS_WPROTO_UNSPEC: u8 = 0;
@@ -387,149 +372,182 @@ pub const TSTATE_CBI_RESET3: i32 = 17;
 /// `TSTATE_STATES`: # of states above.
 pub const TSTATE_STATES: i32 = 18;
 
-/// `struct umass_softc`: the per device structure.
-#[repr(C)]
+/// `UMASS_MAX_TRANSFER_SIZE`.
+pub const UMASS_MAX_TRANSFER_SIZE: usize = MAXBSIZE;
+
+/// `umass_callback` with `transfer_priv`: the SCSI transfer a command carries and which of
+/// `umass_scsi.c`'s two routines ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cb {
+    /// `umass_scsi_cb`: the command the midlayer issued; its data is the transfer's.
+    Cmd,
+    /// `umass_scsi_sense_cb`: the REQUEST SENSE of a failed command; its data is the
+    /// transfer's sense buffer.
+    Sense,
+}
+
+/// `transfer_cb` and `transfer_priv` (with `transfer_data`): one command, owned while it runs.
+pub struct Cmd {
+    /// The SCSI transfer.
+    pub xs: XsBox,
+    /// What ends it.
+    pub cb: Cb,
+}
+
+/// What a command changes in [`UmassSoftc`] while it runs (`transfer_*`, `cbw`, the polled
+/// bookkeeping, `sc_sense`, `sc_refcnt` and the SCSI half's `sc_open` and `sc_child`), under
+/// [`UmassSoftc::st`].
+pub struct UmassState {
+    /// `sc_quirks`: `UMASS_QUIRK_*` (`IGNORE_RESIDUE` is learned).
+    pub quirks: u32,
+    /// `cbw`: the command block wrapper (CBI keeps its command block in `CBWCDB`).
+    pub cbw: UmassBbbCbw,
+    /// `transfer_dir`: `DIR_*`.
+    pub dir: i32,
+    /// `transfer_datalen`: (maximum) length.
+    pub datalen: u32,
+    /// `transfer_actlen`: what the data phase moved.
+    pub actlen: u32,
+    /// How many bytes of the data transfer's buffer the completion copies to the command
+    /// (an IN command's data, decided by the status phase).
+    pub copy_len: u32,
+    /// `transfer_status`: the status a reset ends with.
+    pub status: i32,
+    /// `transfer_state`: `TSTATE_*`.
+    pub tstate: i32,
+    /// `timeout`: in msecs, of the bulk transfers.
+    pub timeout: u32,
+    /// `sc_xfer_flags`: added to every transfer's flags (`USBD_SYNCHRONOUS` when polling).
+    pub xfer_flags: u16,
+    /// `sc_sense`: a REQUEST SENSE is in progress.
+    pub sense: bool,
+    /// `polling_depth`.
+    pub polling_depth: u32,
+    /// `polled_xfer_status`.
+    pub polled: UsbdStatus,
+    /// `next_polled_xfer`.
+    pub next_polled: Option<XferRef>,
+    /// `transfer_priv` and `transfer_cb`: the command running, `None` when idle.
+    pub parked: Option<Cmd>,
+    /// `sc_refcnt`.
+    pub refcnt: i32,
+    /// `umass_scsi_softc.sc_open`: the one opening is taken.
+    pub open: bool,
+    /// `umass_scsi_softc.sc_child`: the scsibus.
+    pub child: Option<DevRef>,
+}
+
+impl UmassState {
+    /// An idle state with the quirks the attach found.
+    pub fn new(quirks: u32) -> Self {
+        UmassState {
+            quirks,
+            cbw: UmassBbbCbw::default(),
+            dir: DIR_NONE,
+            datalen: 0,
+            actlen: 0,
+            copy_len: 0,
+            status: STATUS_CMD_OK,
+            tstate: TSTATE_IDLE,
+            timeout: 0,
+            xfer_flags: 0,
+            sense: false,
+            polling_depth: 0,
+            polled: UsbdStatus::USBD_NORMAL_COMPLETION,
+            next_polled: None,
+            parked: None,
+            refcnt: 0,
+            open: false,
+            child: None,
+        }
+    }
+}
+
+/// `struct umass_softc` (with `struct umass_scsi_softc`): the per device structure, built
+/// whole by the attach.
 pub struct UmassSoftc {
-    /// `sc_dev`: base device.
-    pub sc_dev: Device,
+    /// `sc_dev.dv_xname`, for the C's lines.
+    pub xname: [u8; 16],
     /// `sc_udev`: device.
-    pub sc_udev: Cell<Option<&'static UsbdDevice>>,
+    pub udev: DeviceRef,
     /// `sc_iface`: interface.
-    pub sc_iface: Cell<Option<&'static UsbdInterface>>,
+    pub iface: IfaceRef,
     /// `sc_ifaceno`: interface number.
-    pub sc_ifaceno: Cell<i32>,
-
+    pub ifaceno: u8,
     /// `sc_epaddr`.
-    pub sc_epaddr: [Cell<u8>; UMASS_NEP],
-    /// `sc_pipe`.
-    pub sc_pipe: [Cell<Option<&'static UsbdPipe>>; UMASS_NEP],
-    /// `sc_req`.
-    pub sc_req: Cell<UsbDeviceRequest>,
-
-    /// `sc_methods`.
-    pub sc_methods: Cell<Option<&'static UmassWireMethods>>,
-
-    /// `sc_wire`: wire protocol (`UMASS_WPROTO_*`).
-    pub sc_wire: Cell<u8>,
-    /// `sc_cmd`: command protocol (`UMASS_CPROTO_*`).
-    pub sc_cmd: Cell<u8>,
-    /// `sc_quirks`: `UMASS_QUIRK_*`.
-    pub sc_quirks: Cell<u32>,
-    /// `sc_busquirks`: the SCSI link's quirks (`ADEV_*`, `SDEV_*`).
-    pub sc_busquirks: Cell<u32>,
-
-    /* Bulk specific variables for transfers in progress */
-    /// `cbw`: command block wrapper.
-    pub cbw: Cell<UmassBbbCbw>,
-    /// `csw`: command status wrapper.
-    pub csw: Cell<UmassBbbCsw>,
-    /* CBI specific variables for transfers in progress */
-    /// `cbl`: command block.
-    pub cbl: Cell<UmassCbiCbl>,
-    /// `sbl`: status block.
-    pub sbl: Cell<UmassCbiSbl>,
-
+    pub epaddr: [u8; UMASS_NEP],
+    /// `sc_pipe`: the interrupt pipe only for CBI with CCI.
+    pub pipes: [Option<PipeRef>; UMASS_NEP],
     /// `transfer_xfer`: the xfer handles. Most of our operations are initiated from
     /// interrupt context, so we need to avoid using the one that is in use. We want to
     /// avoid allocating them in the interrupt context as well.
-    pub transfer_xfer: [Cell<Option<&'static UsbdXfer>>; XFER_NR],
-
-    /// `data_buffer`: the data xfer's DMA buffer (`UMASS_MAX_TRANSFER_SIZE` bytes).
-    pub data_buffer: Cell<*mut u8>,
-
-    /// `transfer_dir`: data direction.
-    pub transfer_dir: Cell<i32>,
-    /// `transfer_data`: data buffer.
-    pub transfer_data: Cell<*mut u8>,
-    /// `transfer_datalen`: (maximum) length.
-    pub transfer_datalen: Cell<i32>,
-    /// `transfer_actlen`: actual length.
-    pub transfer_actlen: Cell<i32>,
-    /// `transfer_cb`: callback.
-    pub transfer_cb: Cell<Option<UmassCallback>>,
-    /// `transfer_priv`: for callback.
-    pub transfer_priv: Cell<*mut c_void>,
-    /// `transfer_status`.
-    pub transfer_status: Cell<i32>,
-
-    /// `transfer_state`: `TSTATE_*`.
-    pub transfer_state: Cell<i32>,
-
-    /// `timeout`: in msecs.
-    pub timeout: Cell<u32>,
-
+    pub xfers: [Option<XferRef>; XFER_NR],
+    /// `sc_methods`.
+    pub methods: &'static dyn UmassWire,
+    /// `sc_wire`: wire protocol (`UMASS_WPROTO_*`).
+    pub wire: u8,
+    /// `sc_cmd`: command protocol (`UMASS_CPROTO_*`).
+    pub cmd: u8,
+    /// `sc_busquirks`: the SCSI link's quirks (`ADEV_*`, `SDEV_*`).
+    pub busquirks: u32,
     /// `maxlun`: max lun supported.
-    pub maxlun: Cell<u8>,
-
-    /// `sc_xfer_flags`: added to every xfer's flags (`USBD_SYNCHRONOUS` when polling).
-    pub sc_xfer_flags: Cell<u16>,
-    /// `sc_refcnt`.
-    pub sc_refcnt: Cell<i32>,
-    /// `sc_sense`: a REQUEST SENSE is in progress.
-    pub sc_sense: Cell<i32>,
-
-    /// `bus`: bus dependent data.
-    pub bus: Cell<Option<NonNull<UmassScsiSoftc>>>,
-
-    /* For polled transfers */
-    /// `polling_depth`.
-    pub polling_depth: Cell<i32>,
-    /// `polled_xfer_status`.
-    pub polled_xfer_status: Cell<UsbdStatus>,
-    /// `next_polled_xfer`.
-    pub next_polled_xfer: Cell<Option<&'static UsbdXfer>>,
+    pub maxlun: u8,
+    /// The bytes of a command whose data the kernel has only as an address (a raw device's
+    /// physio, a dump), between it and the data transfer's buffer
+    /// (`UMASS_MAX_TRANSFER_SIZE` bytes).
+    pub bounce: Mutexed<MArray<u8>>,
+    /// What a command changes.
+    pub st: Mutexed<UmassState>,
 }
 
 impl UmassSoftc {
-    /// `sc->sc_udev`, which the attach sets first.
-    pub fn udev(&self) -> &'static UsbdDevice {
-        match self.sc_udev.get() {
-            Some(d) => d,
-            None => panic(format_args!("{}: no usb device", self.sc_dev.xname())),
-        }
+    /// `sc->sc_dev.dv_xname`.
+    pub fn xname(&self) -> &str {
+        let n = self
+            .xname
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.xname.len());
+        core::str::from_utf8(&self.xname[..n]).unwrap_or("umass")
     }
 
-    /// `sc->sc_iface`, which the attach sets first.
-    pub fn iface(&self) -> &'static UsbdInterface {
-        match self.sc_iface.get() {
-            Some(i) => i,
-            None => panic(format_args!("{}: no usb interface", self.sc_dev.xname())),
-        }
-    }
-
-    /// `sc->sc_pipe[i]`, open once the attach got that far.
-    pub fn pipe(&self, i: usize) -> &'static UsbdPipe {
-        match self.sc_pipe[i].get() {
+    /// `sc->sc_pipe[i]`, open since the attach.
+    pub fn pipe(&self, i: usize) -> &PipeRef {
+        match self.pipes.get(i).and_then(Option::as_ref) {
             Some(p) => p,
-            None => panic(format_args!("{}: pipe {i} not open", self.sc_dev.xname())),
+            None => kpanic(format_args!("{}: pipe {i} not open", self.xname())),
         }
     }
 
-    /// `sc->transfer_xfer[i]`, allocated once the attach got that far.
-    pub fn xfer(&self, i: usize) -> &'static UsbdXfer {
-        match self.transfer_xfer[i].get() {
+    /// `sc->transfer_xfer[i]`, allocated by the attach.
+    pub fn xfer(&self, i: usize) -> &XferRef {
+        match self.xfers.get(i).and_then(Option::as_ref) {
             Some(x) => x,
-            None => panic(format_args!("{}: no xfer {i}", self.sc_dev.xname())),
-        }
-    }
-
-    /// `sc->sc_methods`, set at the end of a successful attach.
-    pub fn methods(&self) -> &'static UmassWireMethods {
-        match self.sc_methods.get() {
-            Some(m) => m,
-            None => panic(format_args!("{}: no wire methods", self.sc_dev.xname())),
+            None => kpanic(format_args!("{}: no xfer {i}", self.xname())),
         }
     }
 }
 
-// SAFETY: `#[repr(C)]` with the device first; every other member is a `Cell` of an integer,
-// a raw pointer, an `Option` of a reference, a `NonNull` or a function pointer, a wire
-// structure of bytes, or a `UsbdStatus` (whose 0 is `USBD_NORMAL_COMPLETION`): all valid as
-// zero bits.
-unsafe impl Softc for UmassSoftc {}
+/// `struct umass_wire_methods`: a wire protocol (Bulk-Only, CBI).
+pub trait UmassWire: Sync {
+    /// `wire_xfer`: sends the command `cdb` to `lun`, moves `c`'s data (`datalen` bytes in
+    /// direction `dir`, `DIR_*`) and ends it through `c.cb`. The command comes back when the
+    /// device is dying (the C drops it there: bug B8).
+    #[allow(clippy::too_many_arguments, reason = "the C's wire_xfer")]
+    fn xfer(
+        &self,
+        sc: &MArc<UmassSoftc>,
+        lun: u8,
+        cdb: &[u8],
+        datalen: u32,
+        dir: i32,
+        timeout: u32,
+        c: Cmd,
+    ) -> Result<(), Cmd>;
 
-/// `UMASS_MAX_TRANSFER_SIZE`.
-pub const UMASS_MAX_TRANSFER_SIZE: usize = MAXBSIZE;
+    /// `wire_state`: one step of the state machine, the callback of every transfer.
+    fn state(&self, sc: &MArc<UmassSoftc>, xfer: &XferRef, err: UsbdStatus);
+}
 
 const _: () = {
     assert!(size_of::<UmassBbbCbw>() == UMASS_BBB_CBW_SIZE as usize);
@@ -542,6 +560,55 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wire_structures_are_the_specifications_bytes() {
+        let mut cbw = UmassBbbCbw::default();
+        sysdefs::dev::usb::usb::usetdw(&mut cbw.dCBWSignature, CBWSIGNATURE);
+        sysdefs::dev::usb::usb::usetdw(&mut cbw.dCBWTag, 0x0102_0304);
+        sysdefs::dev::usb::usb::usetdw(&mut cbw.dCBWDataTransferLength, 512);
+        cbw.bCBWFlags = CBWFLAGS_IN;
+        cbw.bCBWLUN = 1;
+        cbw.bCDBLength = 10;
+        cbw.CBWCDB[0] = 0x28;
+        let b = hal::user::bytes_of(core::slice::from_ref(&cbw));
+        assert_eq!(b.len(), 31);
+        assert_eq!(
+            &b[..15],
+            &[0x55, 0x53, 0x42, 0x43, 4, 3, 2, 1, 0, 2, 0, 0, 0x80, 1, 10]
+        );
+        assert_eq!(b[15], 0x28);
+
+        let csw = hal::user::pod_from_bytes::<UmassBbbCsw>(&[
+            0x55,
+            0x53,
+            0x42,
+            0x53,
+            4,
+            3,
+            2,
+            1,
+            0x10,
+            0,
+            0,
+            0,
+            CSWSTATUS_FAILED,
+        ])
+        .expect("13 bytes");
+        assert_eq!(
+            sysdefs::dev::usb::usb::ugetdw(csw.dCSWSignature),
+            CSWSIGNATURE
+        );
+        assert_eq!(sysdefs::dev::usb::usb::ugetdw(csw.dCSWTag), 0x0102_0304);
+        assert_eq!(sysdefs::dev::usb::usb::ugetdw(csw.dCSWDataResidue), 16);
+        assert_eq!(csw.bCSWStatus, CSWSTATUS_FAILED);
+
+        let sbl = UmassCbiSbl {
+            bytes: [0x3a, 0x01],
+        };
+        assert_eq!((sbl.common_type(), sbl.common_value()), (0x3a, 0x01));
+        assert_eq!((sbl.ufi_asc(), sbl.ufi_ascq()), (0x3a, 0x01));
+    }
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]

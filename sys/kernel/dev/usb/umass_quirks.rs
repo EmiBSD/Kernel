@@ -80,6 +80,7 @@
 //! match level, an init or a fixup of their own, and `umass_lookup`).
 //!
 //! Upstream: sys/dev/usb/umass_quirks.h @ 3ce1f3f79392, sys/dev/usb/umass_quirks.c @ 3ce1f3f79392
+//! LZ: sys/dev/usb/umass_quirks.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The header and the file share this module.
@@ -88,25 +89,46 @@
 //! - `umass_fixup_sony` does nothing for an interface without a descriptor, where the C
 //!   dereferences NULL (the attach has checked it already).
 //! - `UMASS_DEBUG` is not in GENERIC: the `DPRINTF` of `umass_init_insystem` is absent.
+//!
+//! ## Redesign
+//! - The hooks take what they read, not the softc: the attach runs them before the softc
+//!   exists (it is built whole once the pipes are open). An init gets the device, the
+//!   interface and its number; a fixup the device, the interface and the protocols to change
+//!   ([`UmassProto`], the C's `sc_wire` and `sc_cmd`).
+//! - The table is the C's 54 rows in the C's order, a `static` of plain data, searched by
+//!   `usb_lookup` as the C does (one linear scan at match and at attach).
 
+use sysdefs::dev::usb::usb::{UT_READ_VENDOR_DEVICE, UsbDeviceRequest, ugetw, usetw};
+
+use crate::dev::scsi::scsiconf::{ADEV_NOSENSE, SDEV_NOSYNCCACHE};
 use crate::dev::usb::umassvar::{
     UMASS_CPROTO_ATAPI, UMASS_CPROTO_ISD_ATA, UMASS_CPROTO_SCSI, UMASS_CPROTO_UFI,
     UMASS_CPROTO_UNSPEC, UMASS_QUIRK_WRONG_CSWSIG, UMASS_QUIRK_WRONG_CSWTAG, UMASS_WPROTO_BBB,
-    UMASS_WPROTO_CBI, UMASS_WPROTO_CBI_I, UMASS_WPROTO_UNSPEC, UmassSoftc,
+    UMASS_WPROTO_CBI, UMASS_WPROTO_CBI_I, UMASS_WPROTO_UNSPEC,
 };
-use crate::dev::usb::usb::{UT_READ_VENDOR_DEVICE, UsbDeviceRequest, ugetw, usetw};
+#[allow(clippy::wildcard_imports, reason = "the table names 89 generated ids")]
 use crate::dev::usb::usbdevs::*;
 use crate::dev::usb::usbdi::{
     UMATCH_DEVCLASS_DEVSUBCLASS_DEVPROTO, UMATCH_NONE, UMATCH_VENDOR_PRODUCT,
     UMATCH_VENDOR_PRODUCT_REV, USBD_NORMAL_COMPLETION, UsbDevno, UsbdStatus, usb_lookup,
     usbd_do_request, usbd_get_device_descriptor, usbd_get_interface_descriptor, usbd_set_interface,
 };
-use crate::scsi::scsiconf::{ADEV_NOSENSE, SDEV_NOSYNCCACHE};
+use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef};
 
-/// `umass_init_quirk`: a device's own initialisation, before the pipes are opened.
-pub type UmassInitQuirk = fn(sc: &'static UmassSoftc) -> UsbdStatus;
+/// The protocols a fixup may change: the C's `sc_wire` and `sc_cmd`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UmassProto {
+    /// `sc_wire`: `UMASS_WPROTO_*`.
+    pub wire: u8,
+    /// `sc_cmd`: `UMASS_CPROTO_*`.
+    pub cmd: u8,
+}
+
+/// `umass_init_quirk`: a device's own initialisation, before the pipes are opened (the
+/// device, the interface and its number).
+pub type UmassInitQuirk = fn(udev: &DeviceRef, iface: &IfaceRef, ifaceno: u8) -> UsbdStatus;
 /// `umass_fixup_quirk`: changes the wire or command protocol the table gives.
-pub type UmassFixupQuirk = fn(sc: &'static UmassSoftc);
+pub type UmassFixupQuirk = fn(udev: &DeviceRef, iface: &IfaceRef, proto: &mut UmassProto);
 
 /// `struct umass_quirk`.
 #[derive(Clone, Copy)]
@@ -849,8 +871,8 @@ pub fn umass_lookup(vendor: u16, product: u16) -> Option<&'static UmassQuirk> {
 }
 
 /// `umass_init_insystem`: switches to alternate setting 1.
-pub fn umass_init_insystem(sc: &'static UmassSoftc) -> UsbdStatus {
-    let err = usbd_set_interface(sc.iface(), 1);
+pub fn umass_init_insystem(_udev: &DeviceRef, iface: &IfaceRef, _ifaceno: u8) -> UsbdStatus {
+    let err = usbd_set_interface(iface, 1);
     if err.is_err() {
         return err;
     }
@@ -859,7 +881,7 @@ pub fn umass_init_insystem(sc: &'static UmassSoftc) -> UsbdStatus {
 }
 
 /// `umass_init_shuttle`: the vendor request the Linux driver sends.
-pub fn umass_init_shuttle(sc: &'static UmassSoftc) -> UsbdStatus {
+pub fn umass_init_shuttle(udev: &DeviceRef, _iface: &IfaceRef, ifaceno: u8) -> UsbdStatus {
     let mut status = [0u8; 2];
 
     // The Linux driver does this
@@ -869,38 +891,38 @@ pub fn umass_init_shuttle(sc: &'static UmassSoftc) -> UsbdStatus {
         ..UsbDeviceRequest::default()
     };
     usetw(&mut req.wValue, 0);
-    usetw(&mut req.wIndex, sc.sc_ifaceno.get() as u16);
+    usetw(&mut req.wIndex, u16::from(ifaceno));
     usetw(&mut req.wLength, status.len() as u16);
 
-    usbd_do_request(sc.udev(), &req, &mut status)
+    usbd_do_request(udev, &req, &mut status)
 }
 
 /// `umass_fixup_sony`: picks UFI or SCSI for the vendor subclass of the Sony cameras.
-pub fn umass_fixup_sony(sc: &'static UmassSoftc) {
-    let Some(id) = usbd_get_interface_descriptor(sc.iface()) else {
+pub fn umass_fixup_sony(udev: &DeviceRef, iface: &IfaceRef, proto: &mut UmassProto) {
+    let Some(id) = usbd_get_interface_descriptor(iface) else {
         return;
     };
     if id.bInterfaceSubClass == 0xff {
-        let dd = usbd_get_device_descriptor(sc.udev());
+        let dd = usbd_get_device_descriptor(udev);
         // Many Sony DSC cameras share the same product ID, so the revision number is used
         // to distinguish between them.
-        match ugetw(dd.bcdDevice) {
+        proto.cmd = match ugetw(dd.bcdDevice) {
             // Sony DSC-T10, rev 6.11; DSC-W50, rev 6.00; DSC-P41, rev 5.00
-            0x611 | 0x600 | 0x500 => sc.sc_cmd.set(UMASS_CPROTO_UFI),
-            _ => sc.sc_cmd.set(UMASS_CPROTO_SCSI),
-        }
+            0x611 | 0x600 | 0x500 => UMASS_CPROTO_UFI,
+            _ => UMASS_CPROTO_SCSI,
+        };
     }
 }
 
 /// `umass_fixup_yedata`: revisions < 1.28 do not handle the interrupt endpoint very well.
-pub fn umass_fixup_yedata(sc: &'static UmassSoftc) {
-    let dd = usbd_get_device_descriptor(sc.udev());
+pub fn umass_fixup_yedata(udev: &DeviceRef, _iface: &IfaceRef, proto: &mut UmassProto) {
+    let dd = usbd_get_device_descriptor(udev);
 
-    if ugetw(dd.bcdDevice) < 0x128 {
-        sc.sc_wire.set(UMASS_WPROTO_CBI);
+    proto.wire = if ugetw(dd.bcdDevice) < 0x128 {
+        UMASS_WPROTO_CBI
     } else {
-        sc.sc_wire.set(UMASS_WPROTO_CBI_I);
-    }
+        UMASS_WPROTO_CBI_I
+    };
 }
 /* </CODE> */
 
@@ -908,10 +930,16 @@ pub fn umass_fixup_yedata(sc: &'static UmassSoftc) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dev::usb::usbdi::fake_hc::{FakeHc, attach, serialize};
+    use sysdefs::dev::usb::usb::{UR_SET_INTERFACE, UT_WRITE_INTERFACE};
 
     #[test]
     fn the_table_has_the_c_entries() {
         assert_eq!(UMASS_QUIRKS.len(), 54);
+        // Four hooks in all, as the C's table.
+        let inits = UMASS_QUIRKS.iter().filter(|q| q.uq_init.is_some()).count();
+        let fixups = UMASS_QUIRKS.iter().filter(|q| q.uq_fixup.is_some()).count();
+        assert_eq!((inits, fixups), (2, 2));
     }
 
     #[test]
@@ -941,6 +969,67 @@ mod tests {
         assert!(umass_lookup(0x46f4, 0x0001).is_none());
         // The vendor alone does not match.
         assert!(umass_lookup(USB_VENDOR_SONY, 0xffff).is_none());
+    }
+
+    #[test]
+    fn the_fixups_pick_the_protocol_by_revision() {
+        let _g = serialize();
+        let a = attach(FakeHc::make());
+        let mut dd = a.dev.ddesc();
+        let proto = UmassProto {
+            wire: UMASS_WPROTO_UNSPEC,
+            cmd: UMASS_CPROTO_UNSPEC,
+        };
+        for (rev, wire) in [(0x127, UMASS_WPROTO_CBI), (0x128, UMASS_WPROTO_CBI_I)] {
+            usetw(&mut dd.bcdDevice, rev);
+            a.dev.set_ddesc(&dd);
+            let mut p = proto;
+            umass_fixup_yedata(&a.dev, &a.iface, &mut p);
+            assert_eq!(
+                p,
+                UmassProto {
+                    wire,
+                    cmd: UMASS_CPROTO_UNSPEC
+                }
+            );
+        }
+        // The fake interface's subclass is 0, not Sony's vendor 0xff: nothing changes.
+        let mut p = proto;
+        umass_fixup_sony(&a.dev, &a.iface, &mut p);
+        assert_eq!(p, proto);
+    }
+
+    #[test]
+    fn the_inits_send_their_requests() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        hc.set_answer(alloc::boxed::Box::new(|_, _| Ok(alloc::vec![0, 0])));
+        hc.take_requests();
+        assert_eq!(
+            umass_init_shuttle(&a.dev, &a.iface, 3),
+            USBD_NORMAL_COMPLETION
+        );
+        let r = hc.take_requests();
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].bmRequestType, r[0].bRequest),
+            (UT_READ_VENDOR_DEVICE, 1)
+        );
+        assert_eq!((ugetw(r[0].wIndex), ugetw(r[0].wLength)), (3, 2));
+
+        assert_eq!(
+            umass_init_insystem(&a.dev, &a.iface, 0),
+            USBD_NORMAL_COMPLETION
+        );
+        let r = hc.take_requests();
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].bmRequestType, r[0].bRequest),
+            (UT_WRITE_INTERFACE, UR_SET_INTERFACE)
+        );
+        assert_eq!(ugetw(r[0].wValue), 1);
+        assert_eq!(a.iface.idesc().map(|d| d.bAlternateSetting), Some(1));
     }
 }
 /* </TESTS> */

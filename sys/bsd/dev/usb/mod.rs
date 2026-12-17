@@ -21,7 +21,7 @@
 //!
 //! The machine-independent core is the kernel's since N7.10a (`kernel::dev::usb`: usb(4),
 //! uhub(4), the driver interface, enumeration, DMA memory, and xhci(4)); the class drivers
-//! still here (`umass`, `ugen`, `ucom`, `uftdi`, `cdce`) reach it through the
+//! still here (`ugen`, `ucom`, `uftdi`, `cdce`) reach it through the
 //! legacy edge `usb_native`, re-exported under LZ's module names (`usbdi`, `usbdivar`,
 //! `usbdi_util`, `usb_subr`, `usb_mem`); `usb` keeps the wire definitions' byte views and
 //! `/dev/usb*`'s device switch entries. uhidev(4) and its children (`uhid`, `ukbd`, `ums`,
@@ -29,6 +29,8 @@
 //! switch and `cfdata[]` name.
 //! ucom(4) and uftdi(4) are the kernel's since N7.10e (`kernel::dev::usb::{ucom, uftdi}`, with
 //! `ucomvar` and `uftdireg`); `ucom` and `uftdi` here are the same kind of shim.
+//! umass(4) is the kernel's since N7.10c (`kernel::dev::usb::{umass, umass_scsi, umassvar,
+//! umass_quirks}`); nothing of it is left here.
 //!
 //! The host controllers are the kernel's: xhci(4) since the flip, ehci(4), ohci(4) and
 //! uhci(4) since N7.10a.e/o/u (`kernel::dev::usb::{ehci, ohci, uhci}`).
@@ -43,11 +45,6 @@ pub mod ugen;
 pub mod uhid;
 #[forbid(unsafe_code)]
 pub mod ukbd;
-pub mod umass;
-#[forbid(unsafe_code)]
-pub mod umass_quirks;
-pub mod umass_scsi;
-pub mod umassvar;
 #[forbid(unsafe_code)]
 pub mod ums;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/usb/usb.c

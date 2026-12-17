@@ -116,7 +116,6 @@ use crate::dev::usb::uftdi::{UFTDI, UFTDI_CD};
 use crate::dev::usb::ugen::{UGEN, UGEN_CD};
 use crate::dev::usb::uhid::{UHID, UHID_CD};
 use crate::dev::usb::ukbd::{UKBD, UKBD_CD};
-use crate::dev::usb::umass::{UMASS_CA, UMASS_CD};
 use crate::dev::usb::ums::{UMS, UMS_CD};
 use crate::dev::usb::uwacom::{UWACOM, UWACOM_CD};
 use crate::dev::vnd::{NVND, vndattach};
@@ -169,6 +168,7 @@ use kernel::dev::usb::if_cdce::CDCE;
 use kernel::dev::usb::uaudio::UAUDIO;
 use kernel::dev::usb::uhidev::UHIDEV;
 use kernel::dev::usb::uhub::UHUB;
+use kernel::dev::usb::umass::UMASS;
 use kernel::dev::usb::usb::USB;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
@@ -317,6 +317,11 @@ pub static UHIDEV_CD: Cfdriver = Cfdriver::new(b"uhidev", DV_DULL, 0);
 /// (`kernel::dev::usb::uaudio::UAUDIO`, the row's `Cfdata::native`, N7.10d). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static UAUDIO_CD: Cfdriver = Cfdriver::new(b"uaudio", DV_DULL, 0);
+
+/// `umass_cd`: the name `cfdata[24]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::usb::umass::UMASS`, the row's `Cfdata::native`, N7.10c). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static UMASS_CD: Cfdriver = Cfdriver::new(b"umass", DV_DULL, 0);
 
 /// `ehci_cd`: the name `cfdata[64]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
 /// the driver is the kernel's (`kernel::dev::pci::ehci_pci::EHCI`, the row's
@@ -814,7 +819,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     .native(&UHUB),
     // 24: umass* at uhub?
     Cfdata::new(
-        &UMASS_CA,
+        &CFATTACH_NATIVE,
         &UMASS_CD,
         0,
         FSTATE_STAR,
@@ -823,7 +828,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHUB,
         LN_UHUB,
         0,
-    ),
+    )
+    .native(&UMASS),
     // 25: uhidev* at uhub? (the kernel's driver, N7.10b)
     Cfdata::new(
         &CFATTACH_NATIVE,

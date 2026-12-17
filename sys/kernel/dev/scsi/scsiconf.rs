@@ -248,6 +248,12 @@
 //!   counted handle's clone and drop.
 //! - The plug requests are items of a typed pool shared with their task
 //!   (`TypedPool<ScsiPlug>`, `Task::set_shared`): the task's argument is the item itself.
+//! - N7.10c: an adapter that moves a transfer's bytes itself (the C's `memcpy` to and from
+//!   `xs->data`: umass(4)) gets them by kind: `ScsiXfer::data_slice`/`data_slice_mut` when
+//!   the kernel owns or maps them (the midlayer's buffer, a mapped cache buffer: the C's one
+//!   copy, no `hal`), `data_read`/`data_write` for any data, the address-only kinds (physio's
+//!   window, a foreign buffer, a dump's range) through `hal`'s `XsKcopyToken`, which this
+//!   module alone holds (`xs_kcopy_take`, at boot, as `kernel::file::uio` its window token).
 
 use alloc::boxed::Box;
 use core::mem::{offset_of, size_of};
@@ -266,7 +272,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
 use hal::sync::sleep::cold;
 use hal::sync::slot::LoanSlot;
-use hal::user::{bytes_of, bytes_of_mut};
+use hal::user::{XsKcopyToken, bytes_of, bytes_of_mut};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::dev::scsiio::{SBIOCDETACH, SBIOCPROBE, SbiocDevice};
@@ -650,6 +656,78 @@ impl ScsiXfer {
                 a.get_mut(..n)
             }
             _ => None,
+        }
+    }
+
+    /// The data as a slice when the kernel owns it or maps it: [`XsData::Owned`], or
+    /// [`XsData::Buf`] whose buffer is mapped (`BufRef::is_mapped`, a cache buffer); `datalen`
+    /// bytes of it at most. `None` for no data, a buffer the kernel has only as an address
+    /// (physio's window, a foreign buffer) and [`XsData::Range`]: those are read and written
+    /// by [`ScsiXfer::data_read`] and [`ScsiXfer::data_write`].
+    pub fn data_slice(&self) -> Option<&[u8]> {
+        let n = self.datalen;
+        match &self.data {
+            XsData::Owned(a) => a.get(..n.min(a.len())),
+            XsData::Buf => self.bp.as_ref().filter(|bp| bp.is_mapped()).map(|bp| {
+                let b = bp.bytes();
+                &b[..n.min(b.len())]
+            }),
+            XsData::None | XsData::Range { .. } => None,
+        }
+    }
+
+    /// [`ScsiXfer::data_slice`], writable (an adapter that copies a reply into the data).
+    pub fn data_slice_mut(&mut self) -> Option<&mut [u8]> {
+        let n = self.datalen;
+        match &mut self.data {
+            XsData::Owned(a) => {
+                let n = n.min(a.len());
+                a.get_mut(..n)
+            }
+            XsData::Buf => self.bp.as_mut().filter(|bp| bp.is_mapped()).map(|bp| {
+                let b = bp.data();
+                let n = n.min(b.len());
+                &mut b[..n]
+            }),
+            XsData::None | XsData::Range { .. } => None,
+        }
+    }
+
+    /// `memcpy(dst, (char *)xs->data + off, dst.len())`: `dst.len()` bytes of the data from
+    /// byte `off`, a slice copy when [`ScsiXfer::data_slice`] is one, else the midlayer's
+    /// [`XsKcopyToken`] copy from the data's address; `EINVAL` past `datalen` (or for no
+    /// data, or an address-only range whose address would wrap), `EFAULT` when a page of an
+    /// address-only range faults.
+    pub fn data_read(&self, off: usize, dst: &mut [u8]) -> Result<(), Errno> {
+        let end = data_end(off, dst.len(), self.datalen)?;
+        if let Some(s) = self.data_slice() {
+            dst.copy_from_slice(s.get(off..end).ok_or(Errno::EINVAL)?);
+            return Ok(());
+        }
+        let kva = self.data_addr(end)?;
+        xs_kcopy().kcopy_in(kva.checked_add(off).ok_or(Errno::EINVAL)?, dst)
+    }
+
+    /// `memcpy((char *)xs->data + off, src, src.len())`: `src` into the data from byte `off`,
+    /// as [`ScsiXfer::data_read`] the other way.
+    pub fn data_write(&mut self, off: usize, src: &[u8]) -> Result<(), Errno> {
+        let end = data_end(off, src.len(), self.datalen)?;
+        if let Some(s) = self.data_slice_mut() {
+            s.get_mut(off..end)
+                .ok_or(Errno::EINVAL)?
+                .copy_from_slice(src);
+            return Ok(());
+        }
+        let kva = self.data_addr(end)?;
+        xs_kcopy().kcopy_out(src, kva.checked_add(off).ok_or(Errno::EINVAL)?)
+    }
+
+    /// The data's address when the kernel has it only as one (a buffer it has not mapped, a
+    /// range), covering `end` bytes at least; `EINVAL` otherwise.
+    fn data_addr(&self, end: usize) -> Result<usize, Errno> {
+        match self.data_kva() {
+            Some((kva, len)) if end <= len && kva != 0 => Ok(kva),
+            _ => Err(Errno::EINVAL),
         }
     }
 
@@ -1403,6 +1481,11 @@ static SCSIBUS_UNITS: UnitTable = UnitTable::new();
 /// `scsi_plug_pool`: the probes and detaches waiting on `systq` ("scsiplug").
 static SCSI_PLUG_POOL: TypedPool<ScsiPlug> = TypedPool::new();
 
+/// `hal`'s one [`XsKcopyToken`], the copies of a transfer's data the kernel has only as an
+/// address ([`ScsiXfer::data_read`], [`ScsiXfer::data_write`]): taken at boot by
+/// [`xs_kcopy_take`], private to this module, never lent.
+static XS_KCOPY: OnceStatic<&'static XsKcopyToken> = OnceStatic::new();
+
 /// One `scsi_quirk_patterns[]` entry.
 const fn quirk(
     r#type: u8,
@@ -1615,6 +1698,44 @@ fn softc(dev: &DevRef) -> &ScsibusSoftc {
     match dev.softc().downcast_ref::<ScsibusSoftc>() {
         Some(sb) => sb,
         None => kpanic(format_args!("{}: not a scsibus", dev.xname())),
+    }
+}
+
+/// Takes `hal`'s one [`XsKcopyToken`] for the adapters' copies of address-only data:
+/// `bsd`'s boot calls it in `hal_bridges_register` beside the other tokens (before any user
+/// process runs, so no other module of any crate can take it first), the host tests' doubles
+/// in `testutil::install`; another call keeps what is held. `panic(9)` when the token is gone
+/// and was not stored here: someone else took it.
+pub fn xs_kcopy_take() {
+    if XS_KCOPY.get().is_some() {
+        return;
+    }
+    match XsKcopyToken::take() {
+        Some(t) => {
+            let _ = XS_KCOPY.set(t);
+        }
+        None => kpanic(format_args!(
+            "xs_kcopy_take: the SCSI data kcopy token was taken by another"
+        )),
+    }
+}
+
+/// The token [`xs_kcopy_take`] stored; `panic(9)` when the boot did not take it (an adapter
+/// copying address-only data before `hal_bridges_register`, which nothing does).
+fn xs_kcopy() -> &'static XsKcopyToken {
+    match XS_KCOPY.get() {
+        Some(t) => t,
+        None => kpanic(format_args!(
+            "scsi_xfer: the SCSI data kcopy token was not taken at boot"
+        )),
+    }
+}
+
+/// The end of `n` bytes from `off` of a transfer's `datalen` bytes; `EINVAL` past it.
+fn data_end(off: usize, n: usize, datalen: usize) -> Result<usize, Errno> {
+    match off.checked_add(n) {
+        Some(end) if end <= datalen => Ok(end),
+        _ => Err(Errno::EINVAL),
     }
 }
 
@@ -2963,6 +3084,88 @@ mod tests {
 
         assert!(xs.take_link().is_some());
         assert!(xs.take_link().is_none());
+    }
+
+    #[test]
+    fn a_transfers_data_is_read_and_written_by_kind() {
+        let link = LinkRef::new(ScsiLink::new(bus(1, 0, 0), 0, 0), M_NOWAIT).expect("link");
+        let mut xs = ScsiXfer::new(link, SCSI_DATA_IN, Some(SCSI_IOPOOL_POISON));
+        let mut four = [0u8; 4];
+
+        // No data: no slice, and every copy is EINVAL.
+        assert!(xs.data_slice().is_none());
+        assert_eq!(xs.data_read(0, &mut four), Err(Errno::EINVAL));
+        assert_eq!(xs.data_write(0, &four), Err(Errno::EINVAL));
+
+        // The midlayer's own buffer: a slice of `datalen` bytes, copies bounded by it.
+        let buf = MArray::new(M_DEVBUF, M_WAITOK, 64, |i| i as u8).expect("buf");
+        xs.data = XsData::Owned(buf);
+        xs.datalen = 8;
+        assert_eq!(xs.data_slice().map(<[u8]>::len), Some(8));
+        xs.data_read(4, &mut four).unwrap();
+        assert_eq!(four, [4, 5, 6, 7]);
+        xs.data_write(0, &[0xa0, 0xa1]).unwrap();
+        assert_eq!(xs.data_slice().expect("owned")[..3], [0xa0, 0xa1, 2]);
+        assert_eq!(xs.data_read(5, &mut four), Err(Errno::EINVAL));
+        assert_eq!(xs.data_write(usize::MAX, &four), Err(Errno::EINVAL));
+        xs.data_slice_mut().expect("owned")[7] = 0x77;
+        xs.data_read(4, &mut four).unwrap();
+        assert_eq!(four, [4, 5, 6, 0x77]);
+
+        // A range the kernel has only as an address: no slice, copies through the token.
+        let range: &'static mut [u8; 16] = Box::leak(Box::new([0u8; 16]));
+        let addr = range.as_mut_ptr().expose_provenance();
+        xs.data = XsData::Range { addr, len: 16 };
+        xs.datalen = 12;
+        assert!(xs.data_slice().is_none());
+        assert!(xs.data_slice_mut().is_none());
+        xs.data_write(8, &[1, 2, 3, 4]).unwrap();
+        xs.data_read(8, &mut four).unwrap();
+        assert_eq!(four, [1, 2, 3, 4]);
+        assert_eq!(xs.data_write(9, &four), Err(Errno::EINVAL), "past datalen");
+        // A range the kernel cannot reach faults.
+        xs.data = XsData::Range {
+            addr: 0x1000,
+            len: 16,
+        };
+        assert_eq!(xs.data_read(0, &mut four), Err(Errno::EFAULT));
+    }
+
+    #[test]
+    fn a_buffers_data_is_a_slice_only_when_mapped() {
+        let _g = crate::testutil::bufcache_install(4 << 20, 64);
+        let link = LinkRef::new(ScsiLink::new(bus(1, 0, 0), 0, 0), M_NOWAIT).expect("link");
+        let mut xs = ScsiXfer::new(link, SCSI_DATA_OUT, Some(SCSI_IOPOOL_POISON));
+
+        // A cache buffer is mapped: the C's one copy, through a slice.
+        let t = crate::fs::bio::geteblk(4096);
+        t.buf().set_bcount(4096);
+        xs.data = XsData::Buf;
+        xs.bp = Some(t);
+        xs.datalen = 1024;
+        assert_eq!(xs.data_slice().map(<[u8]>::len), Some(1024));
+        xs.data_write(1020, &[9, 8, 7, 6]).unwrap();
+        assert_eq!(xs.data_slice().expect("mapped")[1020..], [9, 8, 7, 6]);
+        let mut four = [0u8; 4];
+        xs.data_read(1020, &mut four).unwrap();
+        assert_eq!(four, [9, 8, 7, 6]);
+        if let Some(t) = xs.bp.take() {
+            crate::fs::bio::brelse(t);
+        }
+
+        // A buffer with an address only (physio's window, a foreign buffer): the token.
+        let page: &'static mut [u8; 64] = Box::leak(Box::new([0u8; 64]));
+        let bp: &'static Buf = Box::leak(Box::new(Buf::new()));
+        bp.set_data_addr(page.as_mut_ptr().expose_provenance());
+        xs.bp = Some(BufRef::foreign(bp));
+        xs.datalen = 64;
+        assert!(xs.data_slice().is_none());
+        xs.data_write(60, &[1, 2, 3, 4]).unwrap();
+        xs.data_read(60, &mut four).unwrap();
+        assert_eq!(four, [1, 2, 3, 4]);
+        // Unmapped and with no address (b_data NULL): nothing to copy.
+        bp.set_data_addr(0);
+        assert_eq!(xs.data_read(0, &mut four), Err(Errno::EINVAL));
     }
 
     #[test]

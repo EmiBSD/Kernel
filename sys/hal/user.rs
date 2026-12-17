@@ -40,8 +40,8 @@
 //! is the byte slice they are given and whose user side the assembly checks (user half, no
 //! overflow, unprivileged accesses, a fault `EFAULT`), so they alias nothing of the kernel's.
 //! The machine's kernel copies (`kcopy_in`, `kcopy_out`) reach kernel memory by address and
-//! are `unsafe`: `hal` calls them only through a [`ForeignWindow`] and the one
-//! [`KcopyToken`], below.
+//! are `unsafe`: `hal` calls them only through a [`ForeignWindow`], the one
+//! [`KcopyToken`] and the one [`XsKcopyToken`], below.
 //!
 //! A [`ForeignWindow`] is a run of kernel virtual addresses onto pages of another address
 //! space (`uvm_io`'s `uvm_map_extract` of a process's range into `kernel_map` for
@@ -105,6 +105,11 @@
 //!   `kcopy` over raw pointers in LZ (`kern_subr.rs`), is the [`KcopyToken`]'s safe copy
 //!   (the user's decision 13 of N4.8: `kcopy` itself `pub(crate)`, behind the window and the
 //!   token).
+//! - N7.10c (the user's F1, 2026-12-17): a third token of the same shape, [`XsKcopyToken`],
+//!   for a SCSI transfer's data the kernel has only as an address (the C's `memcpy` to and
+//!   from `xs->data` in an adapter); its two copies and the [`KcopyToken`]'s share two private
+//!   functions (`vouched_kcopy_in`, `vouched_kcopy_out`) that hold the two `unsafe` blocks
+//!   the [`KcopyToken`] had, so the third holder adds none.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -547,33 +552,55 @@ impl KcopyToken {
     /// `kcopy(kva, buf, buf.len())`: the bytes at the kernel address `kva` into `buf`;
     /// `EFAULT` when a page faults (or where `hal` has no copy).
     pub fn kcopy_in(&self, kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
-        #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-        // SAFETY: the token's contract (the type's docs): `kva` names a kernel buffer of at
-        // least `buf.len()` bytes its holder vouches for, no Rust object written meanwhile; a
-        // page that is not mapped is `EFAULT`. `buf` is the caller's, borrowed for the copy.
-        let r = unsafe { machine::kcopy_in(kva, buf) };
-        #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
-        let r = {
-            let _ = (kva, buf);
-            Err(Errno::EFAULT)
-        };
-        r
+        vouched_kcopy_in(kva, buf)
     }
 
     /// `kcopy(buf, kva, buf.len())`: `buf` to the kernel address `kva`; `EFAULT` when a page
     /// faults (or where `hal` has no copy).
     pub fn kcopy_out(&self, buf: &[u8], kva: usize) -> Result<(), Errno> {
-        #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-        // SAFETY: the token's contract: `kva` names a kernel buffer of at least `buf.len()`
-        // bytes its holder vouches for, which no Rust reference covers during the copy.
-        let r = unsafe { machine::kcopy_out(buf, kva) };
-        #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
-        let r = {
-            let _ = (buf, kva);
-            Err(Errno::EFAULT)
-        };
-        r
+        vouched_kcopy_out(buf, kva)
     }
+}
+
+/// The machine's `kcopy(kva, buf, buf.len())` for the holder of a token of this module
+/// ([`KcopyToken`], [`XsKcopyToken`]): private, so no path reaches it but a token's method,
+/// whose holder vouches for `kva` (the tokens' contract).
+fn vouched_kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
+    #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+    // SAFETY: this function is private to the module and its only callers are
+    // `KcopyToken::kcopy_in` and `XsKcopyToken::kcopy_in`, so it runs only for the one holder
+    // of a token, taken once per kernel (their `take`). Each token's contract (its type's
+    // docs, decision 30's documented trust) makes that holder vouch that `kva` names a kernel
+    // buffer of at least `buf.len()` bytes that no Rust object writes during the copy (a
+    // `UIO_SYSSPACE` iovec's buffer; a SCSI transfer's data, which its issuer keeps mapped
+    // and unreferenced until `scsi_done`); the copy makes no reference of that range, and a
+    // page that is not mapped is `EFAULT` (`pcb_onfault`). `buf` is the caller's slice,
+    // borrowed exclusively for the copy.
+    let r = unsafe { machine::kcopy_in(kva, buf) };
+    #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
+    let r = {
+        let _ = (kva, buf);
+        Err(Errno::EFAULT)
+    };
+    r
+}
+
+/// The machine's `kcopy(buf, kva, buf.len())` for the holder of a token of this module, as
+/// [`vouched_kcopy_in`].
+fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
+    #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+    // SAFETY: private to the module, called only by `KcopyToken::kcopy_out` and
+    // `XsKcopyToken::kcopy_out`, so only for a token's one holder, who vouches (the tokens'
+    // contract) that `kva` names a kernel buffer of at least `buf.len()` bytes which no Rust
+    // reference covers during the copy (nothing reads or writes it through Rust meanwhile);
+    // the copy writes through no reference, and a page that is not mapped is `EFAULT`.
+    let r = unsafe { machine::kcopy_out(buf, kva) };
+    #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
+    let r = {
+        let _ = (buf, kva);
+        Err(Errno::EFAULT)
+    };
+    r
 }
 
 /// The right to a [`ForeignWindow`]'s kernel-address legs ([`ForeignWindow::kcopy_to`],
@@ -607,6 +634,56 @@ impl WindowKcopyToken {
         } else {
             Some(&WINDOW_KCOPY_TOKEN)
         }
+    }
+}
+
+/// The right to `kcopy` between a slice and a SCSI transfer's data that the kernel has only
+/// as an address (`kernel::dev::scsi::scsiconf`'s `ScsiXfer::data_read`/`data_write`, N7.10c,
+/// the user's F1 of 2026-12-17): raw-device I/O, whose buffers physio maps for the transfer
+/// and never lends as a slice (the pages are shared with user space), `bsd`'s foreign
+/// buffers and a crash dump's range. Any adapter that moves a transfer's bytes itself (the
+/// C's `memcpy` to and from `xs->data`: umass(4), softraid's disciplines, a PIO controller)
+/// goes through it. One per kernel, the [`KcopyToken`]'s shape: taken once, by
+/// `kernel::dev::scsi::scsiconf` at `bsd`'s boot (`hal_bridges_register`, before any user
+/// process runs, the [`KcopyToken`]'s argument) and by the host tests' doubles' install;
+/// later takes get `None`, and its holder keeps it private (never `Clone`, never lent).
+///
+/// The holder's contract (decision 30's documented trust, `sys/hal/mem/trust.rs`): every
+/// address it passes lies inside a transfer's data range (`xs->data`, `xs->datalen`), which
+/// the transfer's issuer keeps mapped, and names by no Rust reference, until `scsi_done` gives
+/// the transfer back (a buffer's `B_BUSY`, physio's window until `B_DONE`, `sddump`'s
+/// promise); nothing here can check it. A page that is not mapped is `EFAULT`. Gone when
+/// typed pages give such data a type of its own (`MappedBytes`, STATUS's blocker).
+pub struct XsKcopyToken {
+    _private: (),
+}
+
+/// The one SCSI data token.
+static XS_KCOPY_TOKEN: XsKcopyToken = XsKcopyToken { _private: () };
+/// Whether [`XS_KCOPY_TOKEN`] was taken.
+static XS_KCOPY_TAKEN: AtomicBool = AtomicBool::new(false);
+
+impl XsKcopyToken {
+    /// The token, to its first taker only; `None` afterwards.
+    pub fn take() -> Option<&'static XsKcopyToken> {
+        if XS_KCOPY_TAKEN.swap(true, Ordering::AcqRel) {
+            None
+        } else {
+            Some(&XS_KCOPY_TOKEN)
+        }
+    }
+
+    /// `memcpy(buf, (char *)xs->data + off, buf.len())`: the bytes at the kernel address `kva`
+    /// (inside a transfer's data, the holder's contract) into `buf`; `EFAULT` when a page
+    /// faults (or where `hal` has no copy).
+    pub fn kcopy_in(&self, kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
+        vouched_kcopy_in(kva, buf)
+    }
+
+    /// `memcpy((char *)xs->data + off, buf, buf.len())`: `buf` to the kernel address `kva`
+    /// (inside a transfer's data); `EFAULT` when a page faults (or where `hal` has no copy).
+    pub fn kcopy_out(&self, buf: &[u8], kva: usize) -> Result<(), Errno> {
+        vouched_kcopy_out(buf, kva)
     }
 }
 
@@ -946,6 +1023,24 @@ mod tests {
         t.kcopy_out(&src[..4], core::ptr::from_mut(&mut out).expose_provenance())
             .unwrap();
         assert_eq!(out, [1, 2, 3, 4, 0, 0, 0, 0]);
+        let mut buf = [0u8; 4];
+        assert_eq!(t.kcopy_in(0x10, &mut buf), Err(Errno::EFAULT));
+        assert_eq!(t.kcopy_out(&buf, 0x10), Err(Errno::EFAULT));
+    }
+
+    #[test]
+    fn the_scsi_data_token_is_taken_once_and_copies() {
+        let t = XsKcopyToken::take().expect("the first take");
+        assert!(XsKcopyToken::take().is_none(), "a second take");
+        let src = [9u8, 8, 7, 6, 5, 4, 3, 2];
+        let mut dst = [0u8; 8];
+        t.kcopy_in(core::ptr::from_ref(&src).expose_provenance(), &mut dst)
+            .unwrap();
+        assert_eq!(dst, src);
+        let mut out = [0u8; 8];
+        let at = core::ptr::from_mut(&mut out).expose_provenance() + 2;
+        t.kcopy_out(&src[..3], at).unwrap();
+        assert_eq!(out, [0, 0, 9, 8, 7, 0, 0, 0]);
         let mut buf = [0u8; 4];
         assert_eq!(t.kcopy_in(0x10, &mut buf), Err(Errno::EFAULT));
         assert_eq!(t.kcopy_out(&buf, 0x10), Err(Errno::EFAULT));

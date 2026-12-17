@@ -1712,6 +1712,8 @@ pub(crate) mod fake_hc {
         answer: Mutex<Option<Answer>>,
         /// The data of the outgoing control transfers the model answered, oldest first.
         written: Mutex<Vec<Vec<u8>>>,
+        /// The data the next reads a polled controller completes return, oldest first.
+        reads: Mutex<Vec<Vec<u8>>>,
     }
 
     impl FakeHc {
@@ -1727,7 +1729,16 @@ pub(crate) mod fake_hc {
                 requests: Mutex::new(Vec::new()),
                 answer: Mutex::new(None),
                 written: Mutex::new(Vec::new()),
+                reads: Mutex::new(Vec::new()),
             }))
+        }
+
+        /// `data` returned by the next read `do_poll` completes, after those queued before.
+        pub fn push_read(&self, data: &[u8]) {
+            self.reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(data.to_vec());
         }
 
         /// Control requests answered by `a` from now on.
@@ -1814,6 +1825,53 @@ pub(crate) mod fake_hc {
             true
         }
 
+        /// The oldest transfer in flight completed with `status`, a read with `data` (its
+        /// length the transfer's `actlen`, cut to its buffer); `false` with none in flight.
+        pub fn complete_head_with(&self, status: UsbdStatus, data: &[u8]) -> bool {
+            let x = {
+                let mut s = self.slots();
+                if s.is_empty() {
+                    return false;
+                }
+                s.remove(0)
+            };
+            let mut n = data.len();
+            if usbd_xfer_isread(&x) {
+                let mut og = x.owned.lock();
+                if let Some(b) = og.dmabuf.as_mut() {
+                    n = n.min(b.len());
+                    b.copy_in(0, &data[..n]);
+                }
+            }
+            x.actlen.set(n as u32);
+            x.status.set(status);
+            let _s = splusb();
+            usb_transfer_complete(&x);
+            true
+        }
+
+        /// The bytes the oldest transfer in flight sends (its length), `None` with none in
+        /// flight or for a read.
+        pub fn head_out(&self) -> Option<Vec<u8>> {
+            let x = self.slots().first().cloned()?;
+            if usbd_xfer_isread(&x) {
+                return None;
+            }
+            let len = x.length.get() as usize;
+            let mut out = alloc::vec![0u8; len];
+            let og = x.owned.lock();
+            let b = og.dmabuf.as_ref()?;
+            let m = len.min(b.len());
+            b.copy_out(0, &mut out[..m]);
+            Some(out)
+        }
+
+        /// The endpoint address of the oldest transfer in flight.
+        pub fn head_endpoint(&self) -> Option<u8> {
+            let x = self.slots().first().cloned()?;
+            Some(x.pipe()?.endpoint().edesc().bEndpointAddress)
+        }
+
         /// `x` given its status and `actlen` (a read's data filled) and completed at `splusb()`.
         fn finish(x: &XferRef, status: UsbdStatus, actlen: u32, fill: u8) {
             if usbd_xfer_isread(x) {
@@ -1862,7 +1920,16 @@ pub(crate) mod fake_hc {
             record(Event::Poll);
             if self.0.mode.load(Ordering::Relaxed) == POLL {
                 let x = self.0.slots().first().cloned();
-                if let Some(x) = x {
+                let scripted = match &x {
+                    Some(x) if usbd_xfer_isread(x) => {
+                        let mut r = self.0.reads.lock().unwrap_or_else(PoisonError::into_inner);
+                        (!r.is_empty()).then(|| r.remove(0))
+                    }
+                    _ => None,
+                };
+                if let Some(data) = scripted {
+                    self.0.complete_head_with(USBD_NORMAL_COMPLETION, &data);
+                } else if let Some(x) = x {
                     let n = self.0.actlen(&x);
                     self.0.complete_head(USBD_NORMAL_COMPLETION, n);
                 }
@@ -1985,6 +2052,12 @@ pub(crate) mod fake_hc {
 
     /// [`Attached`] on a new bus of `hc`.
     pub fn attach(hc: &'static FakeHc) -> Attached {
+        attach_cdesc(hc, &CDESC)
+    }
+
+    /// [`Attached`] on a new bus of `hc`, configured with `cdesc` (one interface, in setting
+    /// 0).
+    pub fn attach_cdesc(hc: &'static FakeHc, cdesc: &[u8]) -> Attached {
         let ftag = FakeDmaTag::make();
         let tag: &'static dyn DmaTag = Box::leak(Box::new(ftag));
         let bus = UsbdBus::alloc(Box::new(FakeBus(hc)), tag, false, USBREV_2_0)
@@ -2003,7 +2076,7 @@ pub(crate) mod fake_hc {
         dev.default_pipe.replace(Some(p0));
         let iface = UsbdInterface::alloc(&dev, 0).unwrap_or_else(|| panic!("iface"));
         let ifaces = MArray::new(M_USB, M_NOWAIT, 1, |_| iface.clone());
-        let bytes = UsbdConfig::bytes_alloc(&CDESC).unwrap_or_else(|| panic!("cdesc"));
+        let bytes = UsbdConfig::bytes_alloc(cdesc).unwrap_or_else(|| panic!("cdesc"));
         let cfg = UsbdConfig::alloc(bytes, ifaces).unwrap_or_else(|| panic!("config"));
         dev.set_cfg(Some(cfg));
         assert_eq!(usbd_fill_iface_data(&dev, 0, 0), USBD_NORMAL_COMPLETION);

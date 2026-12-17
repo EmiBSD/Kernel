@@ -610,3 +610,6 @@ metadata:
 - `lz check` does not parse macro-generated items (`tree_adapter!`'s adapter type): a `[[module.fn]]` row naming one is refused "defines no item"; leave it out (N7.7f).
 - `drivers --check` rule 1: an `impl Driver` generic over the process glue needs its `Typed<D<Glue>>` static under `sys/bsd/` and a cfdata row, so a driver redesigned before its glue slice keeps `match`/`attach`/`detach` as free functions the later `Driver` calls (N7.7f softraid, part D).
 - `lz trace` takes `<lz path>:<item>` with ONE colon (`sys/dev/softraid.rs:sr_boot_assembly`); the `::` of lineage.toml's rows answers nothing (N7.7f).
+- agent-guard reads the whole Bash line: a command that names `reference/` anywhere (a `grep`/`sed -n` of the C) and also has a `>` redirect or a `sed -i` on another file is refused as an edit of reference/; run the C read alone (N7.10c).
+- zsh in a `for` loop: an unquoted `grep --include=*.rs` fails "no matches found" and greps nothing (the loop then reports every name as unused); quote it, `--include='*.rs'` (N7.10c).
+- A python edit script whose `assert s.count(a)==1` fails stops before writing, but a `git commit` later on the same Bash line still runs: check each script's exit before committing, or the commit lacks the edit its body describes (N7.10c; fixed by `git reset --soft HEAD~1` and a recommit).

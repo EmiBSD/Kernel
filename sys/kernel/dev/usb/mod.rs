@@ -34,6 +34,8 @@
 //! and schedule) and `uhci`. Then the HID drivers (N7.10b): uhidev(4) (`uhidev`) and its
 //! children over `dev::hid`: uhid(4) (`uhid`, with the report descriptors of `uhid_rdesc`),
 //! ukbd(4) (`ukbd`, with its keymaps, `ukbdmap`), ums(4) (`ums`) and uwacom(4) (`uwacom`).
+//! Then umass(4) (N7.10c): `umassvar` (the softc and the wire structures), `umass_quirks`,
+//! `umass` (the driver and its two wire protocols) and `umass_scsi` (its SCSI adapter).
 //! Then the serial ports (N7.10e): ucom(4) (`ucom`, with what its parents hand it, `ucomvar`)
 //! and its parent uftdi(4) (`uftdi`, with the chip's requests, `uftdireg`).
 //! Then (N7.10e) the generic driver, ugen(4) (`ugen`), and cdce(4), the CDC Ethernet
@@ -64,6 +66,10 @@ pub mod uhub;
 pub mod ukbd;
 #[rustfmt::skip] // generated from the C, licence block verbatim (a trailing blank included)
 pub mod ukbdmap;
+pub mod umass;
+pub mod umass_quirks;
+pub mod umass_scsi;
+pub mod umassvar;
 pub mod ums;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;
