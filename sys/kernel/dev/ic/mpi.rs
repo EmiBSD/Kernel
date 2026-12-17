@@ -83,23 +83,28 @@
 //!     `action_status` is read, and an accepted change returns 0, as the C meant.
 //!   - 1102: `mpi_bio_get_pg0_raid`, `mpi_ioctl_vol` and `mpi_ioctl_disk` index the volume
 //!     list with `id > active_vols` as the bound and negative ids allowed (mpi.c:3099,
-//!     :3228, :3322); fixed: `0 <= id < active_vols`, `active_vols` capped by the page's
+//!     :3228, :3322): `id == active_vols` reads an unused entry (or past the page when it
+//!     lists no more); fixed: `0 <= id < active_vols`, `active_vols` capped by the page's
 //!     length, `EINVAL` otherwise (the C's errno).
 //!   - 1103: `mpi_ioctl_disk`'s `pdid > num_phys_disks` (mpi.c:3330); fixed: `pdid <
 //!     num_phys_disks`, capped by the page's `max_physdisks`, `EINVAL` otherwise.
-//!   - 1104, 1105, 1107: after a poll time-out the C loses the ccb (`mpi_portenable`,
-//!     `mpi_inq`, the config calls), hands it out again while the IOC still owns its frame,
-//!     or completes it later through `mpi_poll`'s dead stack cookie; fixed by the time-out
-//!     policy T1: the slot becomes `Abandoned`, is never handed out again, and its late
-//!     reply frees it. Kept (1105, part b): the IOC may still DMA into a completed
-//!     transfer's pages; the fix (an IOC reset) is the user's question F3.
+//!   - 1104, 1105, 1107: after a poll time-out the C loses the ccb (1104: `mpi_inq`,
+//!     `mpi_portenable`, `mpi_fwupload`, the config calls, `mpi_ioctl_cache`), puts it back
+//!     while the IOC still owns its frame (1105: `mpi_portfacts`' `err:`, mpi.c:2162 and
+//!     :2203, and `mpi_scsi_cmd`'s `SCSI_POLL` path, mpi.c:1377, whose xfer the midlayer
+//!     completes and puts), and that late reply then runs `mpi_poll_done` on the dead
+//!     stack cookie (1107); fixed by the time-out policy T1: the slot becomes `Abandoned`,
+//!     is never handed out again, and its late reply frees it. Kept (1105, part b): the IOC
+//!     may still DMA into a completed transfer's pages; its fix, an IOC reset, falls under
+//!     F3 (a later slice, the user's decision).
 //!   - 1106: `mpi_fwupload` frees `sc_fw` while the IOC may still write it after a
 //!     time-out (mpi.c:2647-2665); fixed: the buffer is kept.
 //!   - 1108: `mpi_reply` trusts the reply's index and context id (mpi.c:943, :967); fixed:
 //!     both are checked, a stray reply is dropped and `"%s: stray reply 0x%08x"` is printed
 //!     once per adapter (LZ panicked).
-//!   - 1109: `mpi_inq`'s SGE says 6 bytes (`sizeof(inq)`) for the 36-byte inquiry data it
-//!     reads (mpi.c:804, :810); fixed: the data's length.
+//!   - 1109: `mpi_inq`'s SGE says 6 bytes (`sizeof(inq)`) for the inquiry data it reads
+//!     (`sizeof(struct scsi_inquiry_data)`, about 96 bytes; mpi.c:804, :810); fixed: the
+//!     data's length.
 //!   - 1110 (F2, fixed, the user's answer 2026-12-17): `mpi_refresh_sensors` does not
 //!     advance its volume index when a volume's fetch fails (mpi.c:3466), so every later
 //!     link fetches the failed volume again and `hw.sensors` falls out of step with the
@@ -109,13 +114,15 @@
 //!     (mpi.c:3116); gone by shape: the page is returned owned, or nothing.
 //!   - 1112: the reply area leaks on an attach failure (mpi.c:247, :256); gone by
 //!     ownership.
-//!   - 1113 (kept): `mpi_cfg_sas` returns 0 on its errors (mpi.c:2828-2857): failing them
-//!     could fail attaches that work today.
+//!   - 1113 (kept): `mpi_cfg_sas` returns 0 on its errors (mpi.c:828-857), the C's
+//!     deliberate best effort (only `ENOMEM` fails); failing them would be visible to
+//!     userland (the disks gone, `unable to configure sas`), so it stays as the C.
 //!   - 1114: `request_frame_size`, `max_chain_depth`'s companions, `global_credits` and
 //!     `reply_queue_depth` are trusted (mpi.c:2054-2067); fixed: a frame size that does not
 //!     hold the SCSI IO message and one element, or exceeds `MPI_REQUEST_SIZE`, and a zero
 //!     credit or reply depth are refused in [`mpi_iocfacts`] (`"unable to get iocfacts"`).
-//!   - 1115 (kept): no command time-out (mpi.c:1515), as above.
+//!   - 1115 (kept): no command time-out (mpi.c:1515), as above; with the IOC reset it
+//!     falls under F3 (a later slice, the user's decision).
 //!   - 1116: an event's reply control block is overwritten by the next event, and the
 //!     event, ack and detach completions dereference a NULL rcb on a context reply;
 //!     fixed by shape: each event carries its reply's index, the detach takes its target
