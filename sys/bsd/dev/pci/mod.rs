@@ -29,8 +29,8 @@
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
 //! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`), `azalia` (with
 //! `azalia_codec`) the HD Audio controller (`azalia* at pci?`) (M12); `puc` (with `pucvar`
-//! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); `if_vmx` (with
-//! `if_vmxreg`) VMware's VMXNET3 NIC (`vmx* at pci?`, M13); `ichiic` (with `ichreg`) and `piixpm` (with
+//! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); VMware's
+//! VMXNET3 NIC (`vmx* at pci?`) is the kernel's since N7.8c; `ichiic` (with `ichreg`) and `piixpm` (with
 //! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e);
 //! the USB controllers' front-ends are the kernel's (xHCI's since the N7.10a flip, EHCI's,
 //! OHCI's and UHCI's since N7.10a.e/o/u), and so is mpi(4)'s since N7.7c; `vmwpvs` VMware's paravirtual SCSI
@@ -85,9 +85,6 @@ pub mod if_ne_pci;
 #[cfg(machine_x86)]
 pub mod if_pcn;
 pub mod if_re_pci;
-pub mod if_vmx;
-#[forbid(unsafe_code)]
-pub mod if_vmxreg;
 pub mod nvme_pci;
 // pci(4) and its BAR decoding are the kernel's (N7.5a, the image's since N7.5d); the legacy
 // drivers reach them through the edge under LZ's module names.

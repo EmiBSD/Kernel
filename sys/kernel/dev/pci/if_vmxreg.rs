@@ -37,23 +37,29 @@
 //! formats and the structures the driver shares with the device.
 //!
 //! Upstream: sys/dev/pci/if_vmxreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/pci/if_vmxreg.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The register offsets are `BusSize` (`bus_space(9)`'s offset type), every other value
-//!   a `u32` (the C's are untyped macros). The function-like macros `VMXNET3_BAR0_IMASK`,
-//!   `VMXNET3_BAR0_TXH`, `VMXNET3_BAR0_RXH1` and `VMXNET3_BAR0_RXH2` are `const fn`s with
-//!   lower-case names.
+//! - The register offsets are `usize` (the offsets `Mmio::read_at` takes), every other
+//!   value a `u32` (the C's are untyped macros). The function-like macros
+//!   `VMXNET3_BAR0_IMASK`, `VMXNET3_BAR0_TXH`, `VMXNET3_BAR0_RXH1` and `VMXNET3_BAR0_RXH2`
+//!   are `const fn`s with lower-case names.
 //! - The `__packed` enums `UPT1_TxStats` and `UPT1_RxStats` are `#[repr(u8)]` enums
 //!   with the C's names (`Upt1TxStats::UPT1_TxStat_TSO_packets`, ...).
 //! - The `__packed` structures are `#[repr(C)]`: every member falls on its natural offset,
 //!   so they have the C's packed layout, which compile-time checks below assert (sizes and
 //!   the offsets the device reads). Their alignment is the natural one (8, 4 or 2), which
-//!   the driver's DMA allocations give them. The descriptors are plain data read and
-//!   written whole and volatile by the driver (`if_vmx.rs`); `struct vmxnet3_driver_shared`'s
-//!   anonymous `rss`, `pm` and `plugin` structure is [`Vmxnet3SharedConf`].
+//!   the driver's DMA allocations give them. `struct vmxnet3_driver_shared`'s anonymous
+//!   `rss`, `pm` and `plugin` structure is [`Vmxnet3SharedConf`].
 //! - The `ZERO` constants stand for the C's `bzero` of these structures.
-
-use crate::machine::bus::BusSize;
+//!
+//! ## Redesign
+//! - N7.8c: moved into the kernel with vmx(4) (`if_vmx.rs`). The structures the device
+//!   reads and writes are declared with `sysdefs::abi_pod!` (which proves they have no
+//!   padding), so the driver reads and writes them whole in its DMA memory
+//!   (`hal::dev::dma::DmaBuf::read`/`write`) instead of through LZ's raw pointers; the
+//!   register offsets are `usize` (LZ's `BusSize`, `bus_space(9)`'s offset type, went with
+//!   `bus_space`).
 
 /// `enum UPT1_TxStats`: the transmit counters of `struct vmxnet3_txq_shared`.
 #[repr(u8)]
@@ -139,39 +145,39 @@ pub const UPT1_F_VLAN: u64 = 0x0004;
 pub const UPT1_F_LRO: u64 = 0x0008;
 
 /// `VMXNET3_BAR0_IMASK(irq)`: interrupt mask.
-pub const fn vmxnet3_bar0_imask(irq: u32) -> BusSize {
-    irq as BusSize * 8
+pub const fn vmxnet3_bar0_imask(irq: u32) -> usize {
+    irq as usize * 8
 }
 /// `VMXNET3_BAR0_TXH(q)`: Tx head.
-pub const fn vmxnet3_bar0_txh(q: u32) -> BusSize {
-    0x600 + q as BusSize * 8
+pub const fn vmxnet3_bar0_txh(q: u32) -> usize {
+    0x600 + q as usize * 8
 }
 /// `VMXNET3_BAR0_RXH1(q)`: ring1 Rx head.
-pub const fn vmxnet3_bar0_rxh1(q: u32) -> BusSize {
-    0x800 + q as BusSize * 8
+pub const fn vmxnet3_bar0_rxh1(q: u32) -> usize {
+    0x800 + q as usize * 8
 }
 /// `VMXNET3_BAR0_RXH2(q)`: ring2 Rx head.
-pub const fn vmxnet3_bar0_rxh2(q: u32) -> BusSize {
-    0xa00 + q as BusSize * 8
+pub const fn vmxnet3_bar0_rxh2(q: u32) -> usize {
+    0xa00 + q as usize * 8
 }
 /// `VMXNET3_BAR1_VRRS`: VMXNET3 revision report selection.
-pub const VMXNET3_BAR1_VRRS: BusSize = 0x000;
+pub const VMXNET3_BAR1_VRRS: usize = 0x000;
 /// `VMXNET3_BAR1_UVRS`: UPT version report selection.
-pub const VMXNET3_BAR1_UVRS: BusSize = 0x008;
+pub const VMXNET3_BAR1_UVRS: usize = 0x008;
 /// `VMXNET3_BAR1_DSL`: driver shared address low.
-pub const VMXNET3_BAR1_DSL: BusSize = 0x010;
+pub const VMXNET3_BAR1_DSL: usize = 0x010;
 /// `VMXNET3_BAR1_DSH`: driver shared address high.
-pub const VMXNET3_BAR1_DSH: BusSize = 0x018;
+pub const VMXNET3_BAR1_DSH: usize = 0x018;
 /// `VMXNET3_BAR1_CMD`: command.
-pub const VMXNET3_BAR1_CMD: BusSize = 0x020;
+pub const VMXNET3_BAR1_CMD: usize = 0x020;
 /// `VMXNET3_BAR1_MACL`: MAC address low.
-pub const VMXNET3_BAR1_MACL: BusSize = 0x028;
+pub const VMXNET3_BAR1_MACL: usize = 0x028;
 /// `VMXNET3_BAR1_MACH`: MAC address high.
-pub const VMXNET3_BAR1_MACH: BusSize = 0x030;
+pub const VMXNET3_BAR1_MACH: usize = 0x030;
 /// `VMXNET3_BAR1_INTR`: interrupt status.
-pub const VMXNET3_BAR1_INTR: BusSize = 0x038;
+pub const VMXNET3_BAR1_INTR: usize = 0x038;
 /// `VMXNET3_BAR1_EVENT`: event status.
-pub const VMXNET3_BAR1_EVENT: BusSize = 0x040;
+pub const VMXNET3_BAR1_EVENT: usize = 0x040;
 
 /// `VMXNET3_CMD_ENABLE`: enable VMXNET3.
 pub const VMXNET3_CMD_ENABLE: u32 = 0xcafe0000;
@@ -839,6 +845,116 @@ impl Vmxnet3Upt1RssConf {
         ind_table: [0; UPT1_RSS_MAX_IND_TABLE_SIZE],
     };
 }
+
+sysdefs::abi_pod!(Vmxnet3Txdesc {
+    tx_addr: u64,
+    tx_word2: u32,
+    tx_word3: u32,
+});
+sysdefs::abi_pod!(Vmxnet3Txcompdesc {
+    txc_word0: u32,
+    txc_word1: u32,
+    txc_word2: u32,
+    txc_word3: u32,
+});
+sysdefs::abi_pod!(Vmxnet3Rxdesc {
+    rx_addr: u64,
+    rx_word2: u32,
+    rx_word3: u32,
+});
+sysdefs::abi_pod!(Vmxnet3Rxcompdesc {
+    rxc_word0: u32,
+    rxc_word1: u32,
+    rxc_word2: u32,
+    rxc_word3: u32,
+});
+sysdefs::abi_pod!(Vmxnet3SharedConf {
+    version: u32,
+    len: u32,
+    paddr: u64,
+});
+sysdefs::abi_pod!(Vmxnet3DriverShared {
+    magic: u32,
+    pad1: u32,
+    version: u32,
+    guest: u32,
+    vmxnet3_revision: u32,
+    upt_version: u32,
+    upt_features: u64,
+    driver_data: u64,
+    queue_shared: u64,
+    driver_data_len: u32,
+    queue_shared_len: u32,
+    mtu: u32,
+    nrxsg_max: u16,
+    ntxqueue: u8,
+    nrxqueue: u8,
+    reserved1: [u32; 4],
+    automask: u8,
+    nintr: u8,
+    evintr: u8,
+    modlevel: [u8; VMXNET3_MAX_INTRS],
+    ictrl: u32,
+    reserved2: [u32; 2],
+    rxmode: u32,
+    mcast_tablelen: u16,
+    pad2: u16,
+    mcast_table: u64,
+    vlan_filter: [u32; 4096 / 32],
+    rss: Vmxnet3SharedConf,
+    pm: Vmxnet3SharedConf,
+    plugin: Vmxnet3SharedConf,
+    event: u32,
+    reserved3: [u32; 5],
+});
+sysdefs::abi_pod!(Vmxnet3TxqShared {
+    npending: u32,
+    intr_threshold: u32,
+    reserved1: u64,
+    cmd_ring: u64,
+    data_ring: u64,
+    comp_ring: u64,
+    driver_data: u64,
+    reserved2: u64,
+    cmd_ring_len: u32,
+    data_ring_len: u32,
+    comp_ring_len: u32,
+    driver_data_len: u32,
+    intr_idx: u8,
+    pad1: [u8; 7],
+    stopped: u8,
+    pad2: [u8; 3],
+    error: u32,
+    stats: [u64; UPT1_TxStats_count as usize],
+    pad3: [u8; 88],
+});
+sysdefs::abi_pod!(Vmxnet3RxqShared {
+    update_rxhead: u8,
+    pad1: [u8; 7],
+    reserved1: u64,
+    cmd_ring: [u64; 2],
+    comp_ring: u64,
+    driver_data: u64,
+    reserved2: u64,
+    cmd_ring_len: [u32; 2],
+    comp_ring_len: u32,
+    driver_data_len: u32,
+    intr_idx: u8,
+    pad2: [u8; 7],
+    stopped: u8,
+    pad3: [u8; 3],
+    error: u32,
+    stats: [u64; UPT1_RxStats_count as usize],
+    pad4: [u8; 88],
+});
+sysdefs::abi_pod!(Vmxnet3Upt1RssConf {
+    hash_type: u16,
+    hash_func: u16,
+    hash_key_size: u16,
+    ind_table_size: u16,
+    hash_key: [u8; UPT1_RSS_MAX_KEY_SIZE],
+    ind_table: [u8; UPT1_RSS_MAX_IND_TABLE_SIZE],
+});
 
 // The C's packed layouts: every member is at its natural offset, so `#[repr(C)]` matches.
 const _: () = {

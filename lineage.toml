@@ -4604,15 +4604,364 @@ lz = ["sys/dev/pci/if_re_pci.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/if_vmx.rs"
+rust = "sys/kernel/dev/pci/if_vmx.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/if_vmx.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/dev/intrmap.rs"]
+status = "redesigned"
+notes = "N7.8c: vmx(4) in the kernel, the driver of arm64's ioconf row 39 (bsd's copy deleted at the switch): a native Driver whose softc holds the leaked core and, during the attach, the interrupt cookies; each queue's transmit and receive halves one Mutexed each at IPL_NET, the driver-shared area, multicast table and RSS one more, the queue-shared block read-only after the attach; the interrupt map owned (SCAFFOLDING's leak paid); bugs 300-303, 304, 305 and 306 fixed (provisional 1200-1203, 1209-1211); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::MbufSlot"
+native = ["VmxTxq", "VmxRxRing"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::MapSlot"
+native = ["VmxTxq", "VmxRxRing"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem"
+native = ["VmxTxq", "VmxRxRing", "VmxRxq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::map"
+native = []
+kind = "dropped"
+reason = "a ring's memory is a hal DmaBuf, synced through DmaBuf::sync"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::dva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg().addr, the device's address of the ring"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::kva"
+native = []
+kind = "dropped"
+reason = "the descriptors are read and written whole through DmaBuf::read/write"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::len"
+native = []
+kind = "dropped"
+reason = "DmaBuf::len"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::is_empty"
+native = []
+kind = "dropped"
+reason = "DmaBuf::len; no caller needs the emptiness"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring"
+native = ["VmxTxq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::txd_ptr"
+native = []
+kind = "dropped"
+reason = "the descriptors are read and written whole through DmaBuf::read/write in vmxnet3_start"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::txd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a Vmxnet3Txdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::txd_set"
+native = []
+kind = "dropped"
+reason = "DmaBuf::write of a Vmxnet3Txdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::map"
+native = []
+kind = "dropped"
+reason = "each slot's MbufMap, inside the queue's transmit lock"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring"
+native = ["VmxRxRing"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::sc"
+native = []
+kind = "dropped"
+reason = "vmxnet3_rxfill takes the core and the queue's index"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rxd_ptr"
+native = []
+kind = "dropped"
+reason = "the descriptors are written through DmaBuf::write in vmxnet3_rxfill"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rxd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a Vmxnet3Rxdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rxd_set"
+native = []
+kind = "dropped"
+reason = "DmaBuf::write of the descriptor's words"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::map"
+native = []
+kind = "dropped"
+reason = "each slot's MbufMap, inside the queue's receive lock"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rs_update_rxhead"
+native = ["VmxCore::rs_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::with_rxr"
+native = []
+kind = "dropped"
+reason = "the ring's if_rxring is a field under the queue's receive lock"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing"
+native = ["VmxTxq", "VmxRxq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::txcd_ptr"
+native = []
+kind = "dropped"
+reason = "the completions are read through DmaBuf::read in vmxnet3_txintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::txcd_word3"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of txc_word3 in vmxnet3_txintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::txcd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a Vmxnet3Txcompdesc's words"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::rxcd_ptr"
+native = []
+kind = "dropped"
+reason = "the completions are read through DmaBuf::read in vmxnet3_rxintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::rxcd_word3"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of rxc_word3 in vmxnet3_rxintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::rxcd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a whole Vmxnet3Rxcompdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue"
+native = ["VmxTxq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue::ifq"
+native = ["VmxQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue::ts"
+native = ["VmxCore::ts_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue::ts_status"
+native = ["VmxCore::ts_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue"
+native = ["VmxRxq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue::ifiq"
+native = ["VmxQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue::rs"
+native = ["VmxCore::rs_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue::rs_status"
+native = ["VmxCore::rs_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Queue"
+native = ["VmxQueue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Queue::sc"
+native = ["VmxVec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc"
+native = ["Vmx", "VmxCore", "VmxShared", "VmxRegs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ifp"
+native = ["VmxCore::ifp"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::devname"
+native = []
+kind = "dropped"
+reason = "the interface's if_xname, printed by the callers"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::dmat"
+native = []
+kind = "dropped"
+reason = "the attach's pa.dmat; each map and buffer holds its tag"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::q"
+native = []
+kind = "dropped"
+reason = "the core's queues array, indexed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::queues"
+native = ["VmxCore::nqueues"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::bar"
+native = ["VmxRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::read_bar0"
+native = []
+kind = "dropped"
+reason = "READ_BAR0 has no caller in if_vmx.c; the BAR is VmxRegs::bar0"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::read_bar1"
+native = ["VmxRegs::read_bar1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::write_bar0"
+native = ["VmxRegs::write_bar0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::write_bar1"
+native = ["VmxRegs::write_bar1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::write_cmd"
+native = ["VmxRegs::write_cmd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds"
+native = ["VmxShared"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds_event"
+native = ["vmx_event"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds_upt_features"
+native = ["VmxShared::ds_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_upt_features"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds_ictrl"
+native = ["VmxShared::ds_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_ictrl"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_mcast_tablelen"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_rxmode"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VMX_CA"
+native = ["VmxDriver", "VMX"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VMX_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VMX_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmxnet3_softc"
+native = ["vmx_core"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmx_ring_zero"
+native = []
+kind = "dropped"
+reason = "DmaBuf::zero over the ring's memory"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmxnet3_watchdog"
+native = ["VmxCore::watchdog"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmxnet3_media_change"
+native = ["VmxCore::change"]
+kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/dev/pci/if_vmxreg.rs"
+rust = "sys/kernel/dev/pci/if_vmxreg.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/if_vmxreg.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.8c: vmx(4)'s registers and device structures in the kernel, the structures sysdefs::abi_pod! values read and written whole in their DmaBufs; offsets usize; 0 unsafe"
 
 [[module]]
 rust = "sys/bsd/dev/pci/nvme_pci.rs"
