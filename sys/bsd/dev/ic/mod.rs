@@ -78,8 +78,6 @@ pub mod ne2000var;
 pub mod nec765reg;
 #[forbid(unsafe_code)]
 pub mod ns16550reg;
-pub mod nvme;
-pub mod nvmevar;
 #[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod pcdisplay;

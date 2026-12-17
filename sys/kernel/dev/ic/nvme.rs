@@ -74,7 +74,7 @@
 //! - A completion whose command identifier is past the slots or names a slot not on the
 //!   controller is dropped and printed once per controller (the C indexes `sc_ccbs` with it
 //!   unchecked, LZ panicked; 1304). The interrupt before the queues exist, or after a failed
-//!   resume, answers "not mine" (1303, 1319: the C dereferences `sc_q`).
+//!   resume, answers "not mine" (1303, 73: the C dereferences `sc_q`).
 //! - Every return of `nvme_scsi_probe` and `nvme_identify` gives its slot back (the C leaks
 //!   it on `ENOMEM`, 1301, 1302); the passthrough gives its slot back to the pool
 //!   (`scsi_io_put`, the C's `nvme_ccb_put` bypasses the pool's waiters, 1311).
@@ -99,6 +99,10 @@
 //!   (docs/OPENBSD_BUGS.md 1320): kept as the C, since bioctl(8)'s output would change.
 //! - bio(4)'s argument (`caddr_t`) is the kernel copy of the ioctl's bytes: the structure is
 //!   read out of it and written back.
+//! - Kept as the C for now, each fixed by its own commit (the user's answers of 2026-12-17):
+//!   the passthrough buffer described by `prp[0]` alone (nvme.c:995, 1310), no `FWRITE`
+//!   check on `NVME_PASSTHROUGH_CMD` (1315), a READ/WRITE whose CDB block count is not the
+//!   data length's (nvme.c:676, :740, 1317).
 //!
 //! ## Redesign
 //! - LZ's `NvmeSoftc` (nvmevar) was the C's: a `#[repr(C)]` softc of `Cell`s whose
@@ -1385,7 +1389,7 @@ impl Nvme {
     }
 
     /// `nvme_q_delete(sc, q)`: the I/O submission queue, then its completion queue, deleted
-    /// on the controller, then freed (and `sc_q` cleared, 1319).
+    /// on the controller, then freed (and `sc_q` cleared, 73).
     fn q_delete(&self) -> Result<(), Errno> {
         let id = {
             let g = self.st.lock();

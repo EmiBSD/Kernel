@@ -24,8 +24,10 @@
 //! their old paths until its PCI code is gone. Written here beside `bsd`'s, which the image
 //! uses until N7.5d: `pcivar` (the types and the host bridge's [`pcivar::PciChipset`]),
 //! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
+//! nvme(4)'s front (`nvme_pci`) since N7.7a.
 
 pub mod ehci_pci;
+pub mod nvme_pci;
 pub mod ohci_pci;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/pci/pci.c
 pub mod pci;

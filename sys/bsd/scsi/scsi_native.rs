@@ -166,12 +166,11 @@
 /* <CODE> */
 //! The legacy adapter edge: LZ's SCSI midlayer API, kept under LZ's paths
 //! (`scsi::scsiconf`, `scsi::scsi_base`, `scsi::scsi_all`, re-exported by `scsi/mod.rs`) for
-//! the host bus adapters still in `bsd` (vioblk, vioscsi, ahci/atascsi, nvme, mpi,
-//! sdmmc, softraid, umass), over the kernel's midlayer (`kernel::dev::scsi`). An adapter
+//! the host bus adapters still in `bsd` (ahci/atascsi, mpi, sdmmc, softraid, umass), over the kernel's midlayer (`kernel::dev::scsi`). An adapter
 //! keeps its table of functions, its pool's `io_get`/`io_put` and its `&'static` transfers
 //! and links; the bus, the links, the pools and the transfers are the kernel's, and this
 //! file translates between the two shapes. Scaffolding (docs/SCAFFOLDING.md): each adapter
-//! leaves it in its own slice (N7.4c vioblk and vioscsi; N7.7a-d,f ahci, nvme, mpi, sdmmc,
+//! leaves it in its own slice (N7.4c vioblk and vioscsi, N7.7a nvme; N7.7b-d,f ahci, mpi, sdmmc,
 //! softraid; N7.10c umass), and the file goes with the last.
 //!
 //! Upstream: sys/scsi/scsiconf.h @ 3ce1f3f79392
@@ -291,7 +290,6 @@ use kernel::dev::scsi::scsi_disk::{
     ScsiWriteSame16,
 };
 use kernel::dev::scsi::scsiconf::{self as kconf, DevidRef};
-use kernel::dev::scsi::sd::{SDF_DYING, SdSoftc};
 use sysdefs::base::pod::AbiPod;
 
 use crate::kern::kern_malloc::{free, malloc};
@@ -624,9 +622,6 @@ pub struct ScsiLink {
     pub id: Cell<Option<DevidRef>>,
     /// `pool`.
     pub pool: Cell<Option<&'static ScsiIopool>>,
-    /// Whether the attached device is an `sd` going away (`SDF_DYING`), at
-    /// [`scsi_get_link`].
-    sd_dying: Cell<bool>,
 }
 
 impl ScsiLink {
@@ -646,7 +641,6 @@ impl ScsiLink {
             inqdata: Cell::new(ScsiInquiryData::new()),
             id: Cell::new(None),
             pool: Cell::new(None),
-            sd_dying: Cell::new(false),
         }
     }
 
@@ -1660,21 +1654,7 @@ pub fn scsi_get_link(
     let dev = link.dev();
     sl.device_softc
         .set(dev.as_ref().map(|d| NonNull::from(legacy_device(d))));
-    sl.sd_dying.set(dev.as_ref().is_some_and(|d| {
-        d.softc()
-            .downcast_ref::<SdSoftc>()
-            .is_some_and(|sc| sc.isset(SDF_DYING))
-    }));
     Some(sl)
-}
-
-/// The `sd` attached on `link` (a link [`scsi_get_link`] returned), unless it is going away
-/// (`SDF_DYING`): nvme's `nvme_bioctl_sdname`.
-pub fn scsi_link_sd(link: &ScsiLink) -> Option<NonNull<Device>> {
-    if link.sd_dying.get() {
-        return None;
-    }
-    link.device_softc.get()
 }
 
 /// `scsi_req_probe`: a probe of `target`/`lun` for the task queue (from interrupt context).
