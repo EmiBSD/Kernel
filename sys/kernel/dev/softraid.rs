@@ -146,6 +146,12 @@
 //! - Kept as the C (`docs/OPENBSD_BUGS.md`): [`sr_detach`] leaves softraid registered with
 //!   bio(4); the registry's handle keeps the node and its softc, so a later command finds no
 //!   volume where the C's would use freed memory.
+//! - The metadata buffers that can hold a key disk's `SR_OPT_KEYDISK` item, whose mask key
+//!   is in the clear, are wiped before they are freed: [`sr_meta_save`]'s scratch area
+//!   ([`sr_meta_save_chunks`]: the item `sr_crypto_create_key_disk`'s save writes), the
+//!   bounce of [`sr_rw`] (every metadata read and write, the key disk's included) and
+//!   [`sr_meta_native_bootprobe`]'s area (every `RAID` partition at boot, a key disk's
+//!   included). The C frees the three as they are (`docs/OPENBSD_BUGS.md`).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -859,6 +865,9 @@ pub fn sr_rw<G: ProcGlue>(
         }
         blkno += bufsize.div_ceil(DEV_BSIZE as usize) as Daddr;
     }
+    // The bounce held the metadata (a key disk's mask key among it): wiped before it is
+    // freed (the C's `dma_free` frees it as it is).
+    explicit_bzero(&mut dma_buf);
 
     // done: the header back to the pool, the vnode released.
     tok.buf().set_vp_unheld(None);
@@ -1077,7 +1086,7 @@ pub fn sr_meta_save_with(
 /// [`sr_meta_save_with`]'s writes, for softraid `sc`'s volume or hot spare `m`: the on-disk
 /// version bumped, the area built and written to each chunk that is not offline; a chunk
 /// whose write fails is marked offline in `m`, `offline` is told its index, and the save
-/// restarts. A hot spare (`sr_hotspare`'s discipline of its own, whose `sd_scsi_sync` is
+/// restarts. The scratch area is wiped before it is freed. A hot spare (`sr_hotspare`'s discipline of its own, whose `sd_scsi_sync` is
 /// `NULL`) is saved through this alone.
 ///
 /// # Errors
@@ -1098,13 +1107,30 @@ pub fn sr_meta_save_chunks(
         ));
         return Err(Errno::EIO);
     };
+    let rv = sr_meta_save_writes(sc, m, flags, smd_write, offline, &mut area);
+    // The area held the optional items in the clear (a key disk's mask key, saved by
+    // `sr_crypto_create_key_disk`): wiped before it is freed (the C frees it as it is).
+    explicit_bzero(&mut area);
+    rv
+}
+
+/// [`sr_meta_save_chunks`]'s loop over the scratch area `area`: built, sealed and written
+/// to each chunk that is not offline, restarted when a write fails.
+fn sr_meta_save_writes(
+    sc: &DevRef,
+    m: &mut SdMeta,
+    flags: u32,
+    smd_write: SrMetaIo<'_>,
+    offline: &mut dyn FnMut(usize),
+    area: &mut [u8],
+) -> Result<(), Errno> {
     let chunk_no = (m.md.ssdi().ssd_chunk_no as usize).min(m.chunks.len());
 
     // from here on out metadata is updated
     'restart: loop {
         m.md.ssd_ondisk = m.md.ssd_ondisk.wrapping_add(1);
         m.md.ssd_meta_flags = flags;
-        sr_meta_save_area(m, &mut area).map_err(|_| Errno::EIO)?;
+        sr_meta_save_area(m, area).map_err(|_| Errno::EIO)?;
 
         for i in 0..chunk_no {
             // skip disks that are offline
@@ -1113,10 +1139,10 @@ pub fn sr_meta_save_chunks(
             }
 
             // calculate metadata checksum for correct chunk
-            sr_meta_seal(&mut area, i).map_err(|_| Errno::EIO)?;
+            sr_meta_seal(area, i).map_err(|_| Errno::EIO)?;
 
             // translate and write to disk
-            if smd_write(m.chunks[i].dev, &mut area).is_err() {
+            if smd_write(m.chunks[i].dev, area).is_err() {
                 printf(format_args!(
                     "{}: could not write metadata to {}\n",
                     sc.xname(),
@@ -1544,6 +1570,9 @@ pub fn sr_meta_native_bootprobe<G: ProcGlue>(
             // we are done, close partition
             close(vn);
         }
+        // The area held each partition's metadata, a key disk's mask key among it: wiped
+        // before it is freed (the C frees it as it is).
+        explicit_bzero(&mut md);
         rv
     })
 }
