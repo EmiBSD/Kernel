@@ -5418,11 +5418,24 @@ status = "adapted"
 adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs"]
 
 [[module]]
+rust = "sys/kernel/dev/usb/uhid.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhid.rs"]
+status = "redesigned"
+
+[[module]]
 rust = "sys/kernel/dev/usb/uhid_rdesc.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/uhid_rdesc.rs"]
 status = "redesigned"
 license = "BSD-2-clause"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhidev.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhidev.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uhidev.rs"
