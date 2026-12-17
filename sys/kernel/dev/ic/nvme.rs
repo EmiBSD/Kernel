@@ -99,10 +99,15 @@
 //!   (docs/OPENBSD_BUGS.md 1320): kept as the C, since bioctl(8)'s output would change.
 //! - bio(4)'s argument (`caddr_t`) is the kernel copy of the ioctl's bytes: the structure is
 //!   read out of it and written back.
+//! - A READ or WRITE whose CDB block count, in the namespace's formatted block size, is not
+//!   the data length ends `XS_DRIVER_STUFFUP` before it reaches the controller, and one of
+//!   no blocks and no data completes `XS_NOERROR` with nothing sent (nvme.c:676, :740 send
+//!   the CDB's count with `datalen`'s PRPs, so the controller could transfer past the mapped
+//!   pages, and no blocks as `nlb` 0xffff; docs/OPENBSD_BUGS.md 1317, fixed, the user's
+//!   answer F3 of 2026-12-17).
 //! - Kept as the C for now, each fixed by its own commit (the user's answers of 2026-12-17):
 //!   the passthrough buffer described by `prp[0]` alone (nvme.c:995, 1310), no `FWRITE`
-//!   check on `NVME_PASSTHROUGH_CMD` (1315), a READ/WRITE whose CDB block count is not the
-//!   data length's (nvme.c:676, :740, 1317).
+//!   check on `NVME_PASSTHROUGH_CMD` (1315).
 //!
 //! ## Redesign
 //! - LZ's `NvmeSoftc` (nvmevar) was the C's: a `#[repr(C)]` softc of `Cell`s whose
@@ -1471,12 +1476,21 @@ impl Nvme {
 
     /// `nvme_scsi_io(xs, dir)`: the payload loaded and described by PRP entries (the
     /// slot's PRP list past two segments), the NVM read or write submitted, or polled with
-    /// `SCSI_POLL`.
+    /// `SCSI_POLL`. The CDB's block count must describe the data length in the namespace's
+    /// blocks (a stuffup otherwise; the C sends the CDB's count with `datalen`'s PRPs), and
+    /// a transfer of no blocks and no data completes with nothing sent (the C sends
+    /// `nlb` 0xffff, 65,536 blocks; docs/OPENBSD_BUGS.md 1317, the user's answer F3).
     fn scsi_io(&self, xs: XsBox, dir: i32) {
         if xs.flags & (SCSI_DATA_IN | SCSI_DATA_OUT) != dir {
             return stuffup(xs);
         }
         let (lba, blocks) = scsi_cmd_rw_decode(&xs.cmd);
+        if blocks == 0 && xs.datalen == 0 {
+            let mut xs = xs;
+            xs.error = XS_NOERROR;
+            return scsi_done(xs);
+        }
+        let target = usize::from(xs.link().target);
         let nsid = u32::from(xs.link().target);
         let poll = xs.flags & SCSI_POLL != 0;
         let timeout = xs.timeout.cast_unsigned();
@@ -1490,6 +1504,7 @@ impl Nvme {
                 prpls,
                 max_prpl,
                 io,
+                ns,
                 ..
             } = &mut *g;
             let i = self.index(xs.io, slots.len());
@@ -1497,6 +1512,16 @@ impl Nvme {
                 drop(g);
                 return stuffup(xs);
             };
+            // The CDB's blocks in the namespace's format, against the data's length (1317).
+            let bytes = ns
+                .get(target)
+                .and_then(Option::as_ref)
+                .and_then(|p| 1u64.checked_shl(ns_lbads(p.ns())))
+                .and_then(|bs| u64::from(blocks).checked_mul(bs));
+            if bytes != Some(datalen as u64) {
+                drop(g);
+                return stuffup(xs);
+            }
             let slot = &mut slots[i];
             let loaded = if datalen > 0 {
                 let d = if isread {
@@ -3033,6 +3058,16 @@ mod tests {
             )
         }
 
+        /// [`Machine::link`] with namespace 1 probed, as the scsibus does before sd(4)
+        /// sends a transfer: its block size is what a READ or WRITE is checked against.
+        fn io_link(&self) -> LinkRef {
+            let link = self.link();
+            NvmeAdapter(self.core().clone())
+                .dev_probe(&link)
+                .expect("namespace 1");
+            link
+        }
+
         /// The commands the controller read since `from`, but the sensors' log pages.
         fn cmds(&self, from: usize) -> Vec<(u16, NvmeSqe)> {
             self.ctl.ctl().log[from..]
@@ -3437,7 +3472,7 @@ mod tests {
     fn reads_of_one_two_and_many_pages_carry_their_prps() {
         let m = attached();
         let core = m.core().clone();
-        let link = m.link();
+        let link = m.io_link();
         let mut seen = [false; 3];
         for (lba, blocks, len) in [(0x10, 1, 512), (0x20, 8, 4096), (0x30, 128, 65536)] {
             let from = m.ctl.ctl().log.len();
@@ -3479,7 +3514,7 @@ mod tests {
     fn a_write_a_flush_and_a_failed_status() {
         let m = attached();
         let core = m.core().clone();
-        let link = m.link();
+        let link = m.io_link();
         let from = m.ctl.ctl().log.len();
         let (xs, _) = xfer(&link, &rw10(WRITE_10, 7, 1), 10, SCSI_DATA_OUT, 512);
         scsi_xs_exec(xs);
@@ -3529,10 +3564,69 @@ mod tests {
     }
 
     #[test]
+    fn a_block_count_that_is_not_the_data_length_is_refused() {
+        // docs/OPENBSD_BUGS.md 1317 (F3): the namespace's blocks are 512 bytes.
+        let m = attached();
+        let core = m.core().clone();
+        let link = m.io_link();
+        let from = m.ctl.ctl().log.len();
+        for (op, dir, blocks, len) in [
+            (READ_10, SCSI_DATA_IN, 2, 512),
+            (READ_10, SCSI_DATA_IN, 1, 4096),
+            (WRITE_10, SCSI_DATA_OUT, 0, 512),
+            (WRITE_10, SCSI_DATA_OUT, 9, 4096),
+        ] {
+            let (xs, i) = xfer(&link, &rw10(op, 3, blocks), 10, dir, len);
+            scsi_xs_exec(xs);
+            let back = done();
+            assert_eq!(back.len(), 1, "{blocks} blocks, {len} bytes");
+            assert_eq!(
+                back[0].error, XS_DRIVER_STUFFUP,
+                "{blocks} blocks, {len} bytes"
+            );
+            assert!(!core.st.lock().slots[i].map.is_held(), "nothing loaded");
+            for xs in back {
+                scsi_xs_put(xs);
+            }
+        }
+        // No blocks and no data: done, nothing sent (the C sent nlb 0xffff).
+        for op in [READ_10, WRITE_10] {
+            let dir = if op == READ_10 {
+                SCSI_DATA_IN
+            } else {
+                SCSI_DATA_OUT
+            };
+            let (xs, _) = xfer(&link, &rw10(op, 3, 0), 10, dir, 0);
+            scsi_xs_exec(xs);
+            let back = done();
+            assert_eq!(back.len(), 1);
+            assert_eq!(back[0].error, XS_NOERROR);
+            for xs in back {
+                scsi_xs_put(xs);
+            }
+        }
+        assert_eq!(nvme_intr(&core), 0);
+        assert!(m.cmds(from).is_empty(), "nothing reached the controller");
+        // The count that matches still goes through.
+        let (xs, _) = xfer(&link, &rw10(READ_10, 3, 8), 10, SCSI_DATA_IN, 4096);
+        scsi_xs_exec(xs);
+        assert_eq!(nvme_intr(&core), 1);
+        let cmds = m.cmds(from);
+        assert_eq!(cmds.len(), 1);
+        let mut sqe = cmds[0].1;
+        assert_eq!(u16::from_le(sqe.as_io_mut().nlb), 7);
+        let back = done();
+        assert_eq!(back[0].error, XS_NOERROR);
+        for xs in back {
+            scsi_xs_put(xs);
+        }
+    }
+
+    #[test]
     fn a_polled_command_takes_its_flags_without_the_phase() {
         let m = attached();
         let core = m.core().clone();
-        let link = m.link();
+        let link = m.io_link();
         let (mut xs, i) = xfer(
             &link,
             &rw10(READ_10, 1, 1),
@@ -3570,7 +3664,7 @@ mod tests {
     fn a_poll_that_times_out_quarantines_its_slot_until_the_late_completion() {
         let m = attached();
         let core = m.core().clone();
-        let link = m.link();
+        let link = m.io_link();
         m.ctl.ctl().hold = Some((1, NVM_CMD_READ));
         let (mut xs, i) = xfer(
             &link,
@@ -3658,7 +3752,7 @@ mod tests {
         );
         assert!(done().is_empty());
         // The queue still works.
-        let link = m.link();
+        let link = m.io_link();
         let (xs, _) = xfer(&link, &rw10(READ_10, 1, 1), 10, SCSI_DATA_IN, 512);
         scsi_xs_exec(xs);
         assert_eq!(nvme_intr(&core), 1);
@@ -4012,7 +4106,7 @@ mod tests {
         assert_eq!(m.ctl.read4(NVME_CC) & NVME_CC_EN, NVME_CC_EN);
 
         // A read goes through the new queue.
-        let link = m.link();
+        let link = m.io_link();
         let (xs, _) = xfer(&link, &rw10(READ_10, 1, 1), 10, SCSI_DATA_IN, 512);
         scsi_xs_exec(xs);
         assert_eq!(nvme_intr(&core), 1);
