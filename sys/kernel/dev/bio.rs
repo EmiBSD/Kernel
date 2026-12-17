@@ -69,7 +69,7 @@
 //! ## Redesign
 //! - N7.7f (U201, U215): LZ's `bios` was `bsd`'s `RbtHead` of `malloc(9)`ed `BioMapping`s,
 //!   intrusive and with no lock of its own (the kernel lock), behind an `unsafe impl Sync`
-//!   and two `unsafe` blocks (the allocation's write and the insert), the device a `&'static
+//!   and three `unsafe` blocks (the allocation's write, the insert and the remove), the device a `&'static
 //!   Device`, and the scsibus reached it through the `Bio` bridge. Here the registry is
 //!   [`BIOS`], a `Mutexed<Vec<Mapping>>` that owns its mappings, each holding a counted handle
 //!   of its device (`DevRef`: the device lives while it is registered, as the C's caller
@@ -154,11 +154,14 @@ pub fn bioioctl(cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {
 
 /// `bio_register`: makes `dev` reachable through bio(4) under a new random cookie; its
 /// ioctls go to `ioctl`. `ENOMEM` when the registry cannot grow (the C's `M_NOWAIT`).
+///
+/// The cookie is drawn before the registry's lock is taken (`arc4random` takes the random
+/// pool's own mutex), so [`BIOS`] stays a leaf; a cookie already used is drawn again.
 pub fn bio_register(dev: &DevRef, ioctl: BioIoctlFn) -> Result<(), Errno> {
-    let mut bios = BIOS.lock();
-    bios.try_reserve(1).map_err(|_| ENOMEM)?;
     loop {
         let cookie = arc4random() as usize;
+        let mut bios = BIOS.lock();
+        bios.try_reserve(1).map_err(|_| ENOMEM)?;
         // Lets hope we don't have 4 billion bio_registers.
         if let Err(at) = bio_search(&bios, cookie) {
             bios.insert(
