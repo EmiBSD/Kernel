@@ -393,3 +393,5 @@ metadata:
 - A `DmaRef` from the fake: `let r: &'static &'static FakeDmaTag = Box::leak(Box::new(FakeDmaTag::make()));` (`DmaTag` is implemented on `&'static FakeDmaTag`).
 - The passive MMIO register double keeps what is written: a write-1-to-clear status bit (HDA's `SD_STS` BCIS after a stream reset) stays set, so a test that expects "no completion" writes the status to 0 first (N7.12c azalia).
 - A test that proves a C-bug fix should be checked once against the C's logic (patch only the fixed lines, by a script that cuts between two anchors, not a sed over the file that may hit a look-alike line elsewhere), then restored: azalia's 1011 test (N7.12c).
+- A fixture that needs both the net setup (`net::if_::tests::setup()`, which holds `MEMORY`) and autoconf's root uses `autoconf::tests::root_install`, the lock-free half of `setup_root`; calling `setup_root` there deadlocks on `MEMORY` (N7.8a).
+- `printf_count_here` counts nothing until `testutil::install()` has run on the test (N7.8a, mii_print's test).
