@@ -19,7 +19,8 @@
 /* <CODE> */
 //! The machine-independent device drivers' chip halves in the kernel: OpenBSD's `sys/dev/ic/`.
 //! pluart(4) (`pluart`) since N7.3c; its attachments are `kernel::dev::fdt::pluart_fdt` and
-//! `bsd`'s `pluart_acpi` (N7.11).
+//! `bsd`'s `pluart_acpi` (N7.11). nvme(4)'s registers (`nvmereg`) since N7.7a.
 
+pub mod nvmereg;
 pub mod pluart;
 /* </CODE> */

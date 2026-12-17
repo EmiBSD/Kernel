@@ -102,26 +102,6 @@ use crate::dev::biovar::{
     BIOC_SVINVALID, BIOC_SVOFFLINE, BIOC_SVONLINE, BIOCDISK, BIOCINQ, BIOCVOL, Bio, BioStatus,
     BiocDisk, BiocInq, BiocVol,
 };
-use crate::dev::ic::nvmeio::{NVME_PASSTHROUGH_CMD, NvmePtCmd, NvmePtStatus};
-use crate::dev::ic::nvmereg::{
-    NVM_ADMIN_ADD_IOCQ, NVM_ADMIN_ADD_IOSQ, NVM_ADMIN_DEL_IOCQ, NVM_ADMIN_DEL_IOSQ,
-    NVM_ADMIN_GET_LOG_PG, NVM_ADMIN_IDENTIFY, NVM_ADMIN_SELFTEST, NVM_CMD_FLUSH, NVM_CMD_READ,
-    NVM_CMD_WRITE, NVM_HEALTH_CW_SPARE, NVM_HEALTH_CW_TEMP, NVM_ID_CTRL_CTRATT_FMT,
-    NVM_ID_CTRL_FNA_CRYPTOFORMAT, NVM_ID_CTRL_LPA_PE, NVM_ID_CTRL_OACS_FMT, NVM_ID_CTRL_ONCS_FMT,
-    NVM_ID_CTRL_SANICAP_FMT, NVM_ID_CTRL_VWC_PRESENT, NVM_LOG_PAGE_SMART_HEALTH, NVM_SQE_CQ_IEN,
-    NVM_SQE_Q_PC, NVME_ACQ, NVME_ADMIN_Q, NVME_AQA, NVME_ASQ, NVME_CAP, NVME_CC, NVME_CC_AMS_MASK,
-    NVME_CC_AMS_RR, NVME_CC_CSS_MASK, NVME_CC_CSS_NVM, NVME_CC_EN, NVME_CC_IOCQES_MASK,
-    NVME_CC_IOSQES_MASK, NVME_CC_MPS_MASK, NVME_CC_SHN_ABRUPT, NVME_CC_SHN_MASK, NVME_CC_SHN_NONE,
-    NVME_CC_SHN_NORMAL, NVME_CQE_PHASE, NVME_CQE_SC_SUCCESS, NVME_CSTS, NVME_CSTS_CFS,
-    NVME_CSTS_RDY, NVME_CSTS_SHST_DONE, NVME_CSTS_SHST_MASK, NVME_ID_NS_DPS_PIP,
-    NVME_ID_NS_NSFEAT_FMT, NVME_ID_NS_NSFEAT_THIN_PROV, NVME_INTMC, NVME_INTMS, NVME_VS,
-    NvmIdentifyController, NvmIdentifyNamespace, NvmSmartHealth, NvmeCqe, NvmeSqe, nvme_aqa_acqs,
-    nvme_aqa_asqs, nvme_cap_ams, nvme_cap_cqr, nvme_cap_css, nvme_cap_dstrd, nvme_cap_mpsmax,
-    nvme_cap_mpsmin, nvme_cap_mqes, nvme_cap_nssrs, nvme_cap_to, nvme_cc_ams, nvme_cc_ams_r,
-    nvme_cc_css, nvme_cc_css_r, nvme_cc_iocqes, nvme_cc_iocqes_r, nvme_cc_iosqes, nvme_cc_iosqes_r,
-    nvme_cc_mps, nvme_cc_mps_r, nvme_cc_shn, nvme_cc_shn_r, nvme_cqe_sc, nvme_cqhdbl,
-    nvme_id_ns_dps_type, nvme_id_ns_flbas, nvme_sqtdbl, nvme_vs_mjr, nvme_vs_mnr,
-};
 use crate::dev::ic::nvmevar::{
     NVME_IO_Q, NVME_MAXPHYS, NvmeCcb, NvmeCcbList, NvmeCookie, NvmeDmamem, NvmeFillFn,
     NvmeNamespace, NvmeOps, NvmeQueue, NvmeSoftc, nvme_barrier, nvme_dma_dva, nvme_dma_kva,
@@ -170,6 +150,26 @@ use crate::sys::queue::SimpleqHead;
 use crate::sys::sensors::{
     SENSOR_PERCENT, SENSOR_S_CRIT, SENSOR_S_OK, SENSOR_S_UNKNOWN, SENSOR_TEMP,
 };
+use kernel::dev::ic::nvmereg::{
+    NVM_ADMIN_ADD_IOCQ, NVM_ADMIN_ADD_IOSQ, NVM_ADMIN_DEL_IOCQ, NVM_ADMIN_DEL_IOSQ,
+    NVM_ADMIN_GET_LOG_PG, NVM_ADMIN_IDENTIFY, NVM_ADMIN_SELFTEST, NVM_CMD_FLUSH, NVM_CMD_READ,
+    NVM_CMD_WRITE, NVM_HEALTH_CW_SPARE, NVM_HEALTH_CW_TEMP, NVM_ID_CTRL_CTRATT_FMT,
+    NVM_ID_CTRL_FNA_CRYPTOFORMAT, NVM_ID_CTRL_LPA_PE, NVM_ID_CTRL_OACS_FMT, NVM_ID_CTRL_ONCS_FMT,
+    NVM_ID_CTRL_SANICAP_FMT, NVM_ID_CTRL_VWC_PRESENT, NVM_LOG_PAGE_SMART_HEALTH, NVM_SQE_CQ_IEN,
+    NVM_SQE_Q_PC, NVME_ACQ, NVME_ADMIN_Q, NVME_AQA, NVME_ASQ, NVME_CAP, NVME_CC, NVME_CC_AMS_MASK,
+    NVME_CC_AMS_RR, NVME_CC_CSS_MASK, NVME_CC_CSS_NVM, NVME_CC_EN, NVME_CC_IOCQES_MASK,
+    NVME_CC_IOSQES_MASK, NVME_CC_MPS_MASK, NVME_CC_SHN_ABRUPT, NVME_CC_SHN_MASK, NVME_CC_SHN_NONE,
+    NVME_CC_SHN_NORMAL, NVME_CQE_PHASE, NVME_CQE_SC_SUCCESS, NVME_CSTS, NVME_CSTS_CFS,
+    NVME_CSTS_RDY, NVME_CSTS_SHST_DONE, NVME_CSTS_SHST_MASK, NVME_ID_NS_DPS_PIP,
+    NVME_ID_NS_NSFEAT_FMT, NVME_ID_NS_NSFEAT_THIN_PROV, NVME_INTMC, NVME_INTMS, NVME_VS,
+    NvmIdentifyController, NvmIdentifyNamespace, NvmSmartHealth, NvmeCqe, NvmeSqe, nvme_aqa_acqs,
+    nvme_aqa_asqs, nvme_cap_ams, nvme_cap_cqr, nvme_cap_css, nvme_cap_dstrd, nvme_cap_mpsmax,
+    nvme_cap_mpsmin, nvme_cap_mqes, nvme_cap_nssrs, nvme_cap_to, nvme_cc_ams, nvme_cc_ams_r,
+    nvme_cc_css, nvme_cc_css_r, nvme_cc_iocqes, nvme_cc_iocqes_r, nvme_cc_iosqes, nvme_cc_iosqes_r,
+    nvme_cc_mps, nvme_cc_mps_r, nvme_cc_shn, nvme_cc_shn_r, nvme_cqe_sc, nvme_cqhdbl,
+    nvme_id_ns_dps_type, nvme_id_ns_flbas, nvme_sqtdbl, nvme_vs_mjr, nvme_vs_mnr,
+};
+use sysdefs::dev::nvmeio::{NVME_PASSTHROUGH_CMD, NvmePtCmd, NvmePtStatus};
 
 /// `NVME_TIMO_QOP`: ms to create/delete queue.
 pub const NVME_TIMO_QOP: u32 = 5000;
@@ -1382,7 +1382,7 @@ pub fn nvme_passthrough_cmd(
                 ps_cc: nvme_read4(sc, NVME_CC),
                 ps_csts: nvme_read4(sc, NVME_CSTS),
             };
-            let bytes = pt_status.to_bytes();
+            let bytes = hal::user::bytes_of(core::slice::from_ref(&pt_status));
             let n = bytes.len().min(pt.pt_statuslen as usize);
             rv = copyout(&bytes[..n], pt.pt_status);
         }
@@ -2812,7 +2812,7 @@ mod tests {
     use std::boxed::Box;
 
     use super::*;
-    use crate::dev::ic::nvmereg::NvmNamespaceFormat;
+    use kernel::dev::ic::nvmereg::NvmNamespaceFormat;
 
     /// A zeroed namespace identify page on the heap (4 KiB).
     fn namespace() -> Box<NvmIdentifyNamespace> {

@@ -3784,22 +3784,13 @@ status = "inherited"
 rust = "sys/bsd/dev/ic/nvme.rs"
 lz = ["sys/dev/ic/nvme.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/dev/sensors.rs", "sys/bsd/scsi/scsi_native.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmeio.rs"
-lz = ["sys/dev/ic/nvmeio.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmereg.rs"
-lz = ["sys/dev/ic/nvmereg.rs"]
-status = "inherited"
+adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/dev/sensors.rs", "sys/bsd/scsi/scsi_native.rs", "sys/kernel/dev/ic/nvmereg.rs", "sys/lib/sysdefs/dev/nvmeio.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/nvmevar.rs"
 lz = ["sys/dev/ic/nvmevar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ic/nvmereg.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/pcdisplay.rs"
@@ -14238,6 +14229,24 @@ notes = "N7.4d: <sys/ataio.h> in sysdefs; atareq_t, atagettrace AbiPod through a
 
 [[module.fn]]
 lz = "sys/sys/ataio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/nvmeio.rs"
+lz = ["sys/dev/ic/nvmeio.rs"]
+status = "redesigned"
+notes = "N7.7a: <dev/ic/nvmeio.h> in sysdefs for the kernel's nvme(4); struct nvme_pt_cmd and struct nvme_pt_status AbiPod through abi_pod!; sizes and member offsets pinned against the C compiler's values"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmeio.rs::NvmePtStatus::to_bytes"
+native = []
+kind = "dropped"
+reason = "the structure is AbiPod (abi_pod!), so its 20 bytes in member order are hal::user::bytes_of's at the copyout; the layout test pins the member offsets"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmeio.rs::_"
 native = []
 kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
@@ -27715,6 +27724,19 @@ lz = "sys/arch/arm64/include/efivar.rs::EfiSoftc"
 native = ["EfiDev", "sys/hal/cpu/efi.rs::EfiRuntime", "EfiTodr"]
 kind = "split"
 lines = "L58-L78"
+
+[[module]]
+rust = "sys/kernel/dev/ic/nvmereg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/nvmereg.rs"]
+status = "redesigned"
+notes = "N7.7a: nvmereg.h in the kernel: every structure AbiPod through abi_pod! (written into and read out of the driver's DmaBufs), the entry union the PRP view alone (nvme.c builds no SGL), the nvme_sqe_q and nvme_sqe_io views through hal::mem::pod::view_mut (LZ: two pointer casts and two union reads in unsafe); bsd's copy deleted"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmereg.rs::NvmeSqeEntry::fmt"
+native = []
+kind = "dropped"
+reason = "the hand-written Debug of LZ's union (it printed the PRP view); the entry is a struct of that view now and derives Debug, which prints the same two entries"
 
 [[module]]
 rust = "sys/kernel/dev/ic/pluart.rs"

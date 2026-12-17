@@ -20,7 +20,8 @@
 //! Group `dev` of `sysdefs`: devices: disks, sensors, interrupt maps, soft interrupts, the
 //! UEFI tables (`efi`), wscons's ABI data (`wscons`) and the SCSI, CD, tape and ATA ioctls
 //! (`scsiio`, `cdio`, `mtio`, `ataio`), the audio(4) and mixer ioctls (`audioio`), bio(4)'s ioctls
-//! (`biovar`) and softraid(4)'s on-disk metadata (`softraidvar`).
+//! (`biovar`), nvme(4)'s passthrough ioctl (`nvmeio`) and softraid(4)'s on-disk metadata
+//! (`softraidvar`).
 
 #[forbid(unsafe_code)]
 pub mod ataio;
@@ -42,6 +43,8 @@ pub mod efi;
 pub mod intrmap;
 #[forbid(unsafe_code)]
 pub mod mtio;
+#[forbid(unsafe_code)]
+pub mod nvmeio;
 #[forbid(unsafe_code)]
 pub mod scsiio;
 #[forbid(unsafe_code)]

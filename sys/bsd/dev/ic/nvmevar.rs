@@ -67,7 +67,6 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use crate::dev::ic::nvme::NvmePollState;
-use crate::dev::ic::nvmereg::{NvmIdentifyController, NvmIdentifyNamespace, NvmeSqe};
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
     BusDmaSegment, BusDmaTag, BusDmamap, BusSize, BusSpaceHandle, BusSpaceTag, bus_space_barrier,
@@ -81,6 +80,7 @@ use crate::sys::mutex::Mutex;
 use crate::sys::queue::{SimpleqEntry, SimpleqHead};
 use crate::sys::rwlock::Rwlock;
 use crate::sys::sensors::{Ksensor, Ksensordev};
+use kernel::dev::ic::nvmereg::{NvmIdentifyController, NvmIdentifyNamespace, NvmeSqe};
 
 /// `NVME_IO_Q`: the I/O queue's identifier.
 pub const NVME_IO_Q: u16 = 1;

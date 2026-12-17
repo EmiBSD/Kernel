@@ -79,9 +79,6 @@ pub mod nec765reg;
 #[forbid(unsafe_code)]
 pub mod ns16550reg;
 pub mod nvme;
-#[forbid(unsafe_code)]
-pub mod nvmeio;
-pub mod nvmereg;
 pub mod nvmevar;
 #[cfg(machine_x86)]
 #[forbid(unsafe_code)]
