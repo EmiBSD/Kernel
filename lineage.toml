@@ -4218,6 +4218,20 @@ status = "redesigned"
 notes = "N7.8a: the PHY subroutines over MiiCtx (no lock or spl of their own: the walk's guard is the C's splnet); mii_phy_auto_timeout a shared timeout on the node's softc that finds its PHY under the lock, the cycle broken at detach (Timeout::clear); mii_phy_attach the attach's common stores and the filing of the PHY's state; mii_phy_detach takes it out"
 
 [[module]]
+rust = "sys/kernel/dev/ic/re.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/re.rs"]
+status = "redesigned"
+notes = "N7.8a: re(4) in the kernel: RlCore built whole after the rings and leaked; the transmit and receive rings each a Mutexed at IPL_NET owning its DmaBuf, maps and indices; the moderation words and rl_flags atomics; the 8139C+'s PHY through the MAC registers; the system error's re_init on systq (provisional 1214); bugs provisional 1211-1217 (1217 kept as the C); 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/ic/rtl81x9reg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/rtl81x9reg.rs"]
+status = "redesigned"
+notes = "N7.8a: the Realtek registers, descriptors and constants re(4) uses; RlRegs, the register window as one Mmio<Untyped> (U295); RlDesc read and written whole through sysdefs::abi_pod!; rl(4)'s softc and chain data left out (rl(4) is not in the tree); RE_ETHER_ALIGN by target; 0 unsafe"
+
+[[module]]
 rust = "sys/kernel/dev/mii/rlphy.rs"
 crate = "kernel"
 lz = ["sys/dev/mii/rlphy.rs"]
@@ -5531,6 +5545,13 @@ crate = "kernel"
 lz = ["sys/dev/pci/if_vmxreg.rs"]
 status = "redesigned"
 notes = "N7.8c: vmx(4)'s registers and device structures in the kernel, the structures sysdefs::abi_pod! values read and written whole in their DmaBufs; offsets usize; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/pci/if_re_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_re_pci.rs"]
+status = "redesigned"
+notes = "N7.8a: re(4)'s PCI front as a native Driver (RE): the softc holds the core re_attach leaks, the chipset and the interrupt's cookie; the handler reads the core through the softc's counted handle (an interrupt before the core is not mine); the flags it finds and the product travel to re_attach in RlAttach; registers unmapped on every failure, kept with the core after a detach; 0 unsafe"
 
 [[module]]
 rust = "sys/kernel/dev/pci/nvme_pci.rs"

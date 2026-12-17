@@ -88,9 +88,10 @@
 //! ## Deviations
 //! - The registers and their bits are `i32` (the C's `int`, what `PHY_READ` returns).
 //!   `BMCR_SPEED(x)` and `BMSR_MEDIA_TO_ANAR(x)` are `const fn`s with lower-case names.
-//! - `mii_mediachg` returns `Result<(), Errno>`; `mii_pollstat` returns the two words it
-//!   gathered (the C's parent reads them back from `mii_data`; [`MiiData::words`] still
-//!   does).
+//! - `mii_mediachg` returns `Result<(), Errno>`; `mii_pollstat` and `mii_tick` return the
+//!   two words the PHYs left, read under the same lock (the C's parent reads them back from
+//!   `mii_data` under its one `splnet`, re(4)'s `re_tick`; [`MiiData::words`] still does,
+//!   with a lock pair of its own).
 //! - `mii_detach` tests `offloc` against `MII_OFFSET_ANY` where the C tests it against
 //!   `MII_PHY_ANY` (mii.c:157; both are -1, so nothing changes; docs/OPENBSD_BUGS.md row
 //!   1208).
@@ -645,13 +646,16 @@ pub fn mii_mediachg(mii: &'static MiiData) -> Result<(), Errno> {
     mii_walk(&mut g, mii, |ctx| ctx.phy_service(MII_MEDIACHG))
 }
 
-/// `mii_tick`: call the PHY tick routines, used during autonegotiation.
-pub fn mii_tick(mii: &'static MiiData) {
+/// `mii_tick`: call the PHY tick routines, used during autonegotiation; the words they
+/// left, read under the same lock (a driver's tick needs them, as the C's reads
+/// `mii_media_status` under its one `splnet`).
+pub fn mii_tick(mii: &'static MiiData) -> MiiWords {
     let mut g = mii.lock();
     let _ = mii_walk(&mut g, mii, |ctx| {
         let _ = ctx.phy_service(MII_TICK);
         Ok(())
     });
+    g.words
 }
 
 /// `mii_pollstat`: get media status from PHYs; the words gathered.
