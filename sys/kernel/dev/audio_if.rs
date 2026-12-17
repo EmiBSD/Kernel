@@ -205,6 +205,7 @@ impl HwCaps {
     pub const DISPLAY_NAME: Self = Self(1 << 14);
 
     /// The members of both sets.
+    #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -602,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "out of range")]
     fn own_ring_refuses_a_copy_past_its_end() {
         crate::testutil::install();
         let mut r = OwnRing::new(8).expect("ring");

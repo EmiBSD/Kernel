@@ -4105,6 +4105,274 @@ native = ["AudioArgs"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/audio.rs"
+crate = "kernel"
+lz = ["sys/dev/audio.rs"]
+status = "redesigned"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioBuf::bytes"
+native = []
+kind = "dropped"
+reason = "the ring is a RingMem inside the state, never lent: read(2) and write(2) copy through a bounce chunk at the offsets AudioBuf::rgetblk and AudioBuf::wgetblk return"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioBuf::offset_of"
+native = []
+kind = "dropped"
+reason = "the ring's methods return offsets, not pointers"
+[[module.fn]]
+lz = "sys/dev/audio.rs::ConvFn"
+native = ["Conv"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioSoftc::devname"
+native = ["AudioSoftc::name"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioSoftc::ops"
+native = ["Au::of"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioSoftc::as_arg"
+native = ["Au::arg"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioSoftc::mix_ents"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioSoftc::mix_evbuf"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::required"
+native = []
+kind = "dropped"
+reason = "the required members of audio_hw_if are AudioHw's required methods (a type); the start/trigger pairs are checked through AudioHw::caps in audio_attach under DIAGNOSTIC, the C's missing-method message kept"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioRef"
+native = ["Au"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioRef::lookup"
+native = ["audio_lookup"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioRef::sc"
+native = ["Au::of"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AudioRef::drop"
+native = []
+kind = "dropped"
+reason = "device_unref is the drop of the DevRef device_lookup returns"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AUDIO_CA"
+native = ["Audio"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AUDIO_CD"
+native = ["Audio"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AUDIOCTLREAD_FILTOPS"
+native = ["AudioCtlRead"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AUDIOWRITE_FILTOPS"
+native = ["AudioWrite"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::AUDIOREAD_FILTOPS"
+native = ["AudioRead"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_mixer_wakeup"
+native = ["AudioSoftc::mixer_wakeup"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_buf_wakeup"
+native = ["AudioSoftc::buf_wakeup"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_buf_done"
+native = ["audio_detach"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_buf_rgetblk"
+native = ["AudioBuf::rgetblk"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_buf_rdiscard"
+native = ["AudioBuf::rdiscard"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_buf_wcommit"
+native = ["AudioBuf::wcommit"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_buf_wgetblk"
+native = ["AudioBuf::wgetblk"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_fill_sil"
+native = ["fill_ring", "sys/kernel/dev/audio_if.rs::fill_sil"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_clear"
+native = ["Au::clear"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_pintr_sc"
+native = ["pintr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_rintr_sc"
+native = ["rintr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_start_do"
+native = ["Au::start_do"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_stop_do"
+native = ["Au::stop_do"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_start"
+native = ["Au::start"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_stop"
+native = ["Au::stop"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_setpar"
+native = ["Au::setpar", "audio_setpar_par"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioc_start"
+native = ["Au::ioc_start"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioc_stop"
+native = ["Au::ioc_stop"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioc_getpar"
+native = ["Au::ioc_getpar"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioc_setpar"
+native = ["Au::ioc_setpar"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioc_getstatus"
+native = ["Au::ioc_getstatus"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::devinfo_alloc"
+native = []
+kind = "dropped"
+reason = "a mixer_devinfo is a Box<MixerDevinfo> freed by its drop"
+[[module.fn]]
+lz = "sys/dev/audio.rs::devinfo_free"
+native = []
+kind = "dropped"
+reason = "a mixer_devinfo is a Box<MixerDevinfo> freed by its drop"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_open"
+native = ["Au::open"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_drain"
+native = ["Au::drain"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_close"
+native = ["Au::close"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_read"
+native = ["Au::read"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_write"
+native = ["Au::write"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_getdev"
+native = ["Au::getdev"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioctl"
+native = ["Au::ioctl"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioctl_arg"
+native = ["with_arg"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_mixer_devinfo"
+native = ["Au::mixer_devinfo"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_mixer_get"
+native = ["Au::mixer_get"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_mixer_set"
+native = ["Au::mixer_set"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_ioctl_mixer"
+native = ["Au::ioctl_mixer"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_mixer_read"
+native = ["Au::mixer_read"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_mixer_open"
+native = ["Au::mixer_open"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::audio_mixer_close"
+native = ["Au::mixer_close"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::filt_audiordetach"
+native = ["AudioRead::detach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::filt_audioread"
+native = ["AudioRead::event"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::filt_audiowdetach"
+native = ["AudioWrite::detach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::filt_audiowrite"
+native = ["AudioWrite::event"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::filt_audioctlrdetach"
+native = ["AudioCtlRead::detach"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::filt_audioctlread"
+native = ["AudioCtlRead::event"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::cstr_eq"
+native = ["name_is"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio.rs::wskbd_task_add"
+native = ["volume_key"]
+kind = "merged"
+
+[[module]]
 rust = "sys/bsd/dev/ofw/fdt.rs"
 lz = ["sys/dev/ofw/fdt.rs"]
 status = "adapted"
