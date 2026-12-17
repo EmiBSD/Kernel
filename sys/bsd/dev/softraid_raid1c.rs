@@ -427,7 +427,7 @@ impl SrDiscipline for Raid1c {
     }
 
     /// `sr_raid1c_meta_opt_handler`.
-    fn meta_opt_handler(&self, _sd: &SdRef, _idx: usize, om: &[u8]) -> bool {
+    fn meta_opt_handler(&self, _sd: &SdRef, om: &[u8]) -> bool {
         sr_crypto_meta_opt_handler_internal(om)
     }
 

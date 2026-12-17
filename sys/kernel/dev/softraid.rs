@@ -358,8 +358,10 @@
 //!   factory `bsd`'s glue registers ([`SrLegacyDisciplines`], a bridge until N8), whose
 //!   CRYPTO and RAID 1C implement [`SrDiscipline`] like the kernel's. For them the trait's
 //!   `create` and `assemble` take the `struct bioc_createraid` writable (crypto writes
-//!   `bc_opaque_status`, as the C), `meta_opt_handler` is told the item's index in the
-//!   volume's list (the C keeps a pointer to the item), and the done callback hands a
+//!   `bc_opaque_status`, as the C), a discipline that keeps an optional item finds it
+//!   again in the volume's list by its type (the C keeps a pointer to it; crypto's
+//!   `scr_meta`: `sr_ioctl_installboot` inserts the boot item at the head, so an index
+//!   would go stale), and the done callback hands a
 //!   discipline's own `sd_scsi_done` the unit's transfer and extension taken out in its
 //!   section of the lock ([`ScsiDoneFn`]), so that crypto's decryption runs with no lock and
 //!   puts the extension back in one section ([`sr_wu_set_ext`]): the C's `splbio` around
@@ -5242,8 +5244,8 @@ pub fn sr_ioctl_createraid<G: ProcGlue>(
             // An item neither takes refuses the volume (`rv` is `EINVAL`; the C panics).
             let opt = mem::take(&mut m.opt);
             drop(m);
-            let handled = opt.iter().enumerate().try_for_each(|(idx, om)| {
-                if sd.dis.meta_opt_handler(&sd, idx, om) {
+            let handled = opt.iter().try_for_each(|om| {
+                if sd.dis.meta_opt_handler(&sd, om) {
                     Ok(())
                 } else {
                     sr_meta_opt_handler(om)

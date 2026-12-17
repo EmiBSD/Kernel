@@ -1805,7 +1805,7 @@ impl SrDiscipline for Crypto {
     }
 
     /// `sr_crypto_meta_opt_handler`.
-    fn meta_opt_handler(&self, _sd: &SdRef, _idx: usize, om: &[u8]) -> bool {
+    fn meta_opt_handler(&self, _sd: &SdRef, om: &[u8]) -> bool {
         sr_crypto_meta_opt_handler_internal(om)
     }
 

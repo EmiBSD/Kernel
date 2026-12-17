@@ -1911,11 +1911,11 @@ pub trait SrDiscipline: Send + Sync {
         None
     }
 
-    /// `sd_meta_opt_handler` of one optional item (its header first), the `idx`th of the
-    /// volume's list (`SdMeta::opt`, where the item is once the handlers have run: the C's
-    /// pointer to it): `false` when the discipline did not take it, which the core then
-    /// hands `sr_meta_opt_handler` (the C's `NULL` pointer or non-zero answer).
-    fn meta_opt_handler(&self, _sd: &SdRef, _idx: usize, _om: &[u8]) -> bool {
+    /// `sd_meta_opt_handler` of one optional item of the volume's list (its header first):
+    /// `false` when the discipline did not take it, which the core then hands
+    /// `sr_meta_opt_handler` (the C's `NULL` pointer or non-zero answer). A discipline that
+    /// keeps the item finds it again in `SdMeta::opt` by its type (the C keeps a pointer).
+    fn meta_opt_handler(&self, _sd: &SdRef, _om: &[u8]) -> bool {
         false
     }
 
