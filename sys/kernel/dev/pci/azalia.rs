@@ -108,11 +108,15 @@
 //!   LZ panicked).
 //! - [`azalia_codec_delete`] frees the widgets' connection lists with the widgets (the C
 //!   leaks them; provisional row 1006).
-//! - Kept as the C (provisional rows 1001 and 1011): `azalia_widget_init_connection`'s
-//!   second pass tests the range bit of an entry unmasked and asks for list entry `i`, the
-//!   count of connections so far, instead of the entry's index, so a codec whose list has a
-//!   range entry followed by more entries gets a wrong list (bounded by the count; the user
-//!   decides the fix, F1 of N7.12c); `azalia_codec_init_volgroups` chooses the amplifier
+//! - `azalia_widget_init_connection` reads a connection list as the HDA specification lays
+//!   it out (7.3.3.3): the second pass asks for each entry by its index and expands a range
+//!   entry from the last connection to its end with the range bit masked, and both passes
+//!   continue a list after a range from that end, a range that ends before it starts
+//!   holding nothing. The C's second pass asks for entry `i`, the count of connections so
+//!   far, and compares the range bit unmasked, so a codec whose list has a range entry
+//!   followed by more entries got a wrong list, and a different mixer (provisional row 1001,
+//!   fixed on the user's answer of 2026-12-17; QEMU's codecs have no range entry).
+//! - Kept as the C (provisional row 1011): `azalia_codec_init_volgroups` chooses the amplifier
 //!   of a record slave with `type == AUDIO_INPUT || type != PIN_COMPLEX` (both passes over
 //!   `recvols`), so a record-class mixer or selector, taken as a slave for its output
 //!   amplifier, is judged by its input amplifier, and a pin is judged by its output
@@ -5528,11 +5532,14 @@ pub fn azalia_widget_init_connection(
             // If high bit is set, this is the end of a continuous list that started with
             // the last connection.
             if nconn > 0 && conn & hibit != 0 {
-                nconn += (conn & !hibit) - last;
+                // a range ending before it starts holds nothing (provisional row 1001)
+                let end = conn & !hibit;
+                nconn += (end - last).max(0);
+                last = end;
             } else {
                 nconn += 1;
+                last = conn;
             }
-            last = conn;
             i += 1;
             k += 1;
         }
@@ -5544,26 +5551,36 @@ pub fn azalia_widget_init_connection(
         printf(format_args!("{}: out of memory\n", az.xname()));
         return Err(Errno::ENOMEM);
     }
-    let mut i = 0;
-    while i < nconn {
-        let result = azalia_comresp(az, codec, nid, CORB_GET_CONNECTION_LIST_ENTRY, i as u32)?;
+    // The entries again, asked by entry index, a range expanded from the last connection to
+    // its end with the range bit masked (the HDA specification, 7.3.3.3). The C's second
+    // pass asks for entry `i`, the count of connections so far, and compares the range bit
+    // unmasked, so a list with a range followed by more entries came out wrong (provisional
+    // row 1001, fixed on the user's answer of 2026-12-17).
+    let nconn_len = usize::try_from(nconn).unwrap_or(0);
+    let mut last: i32 = 0;
+    let mut e = 0;
+    while e < length && connections.len() < nconn_len {
+        let result = azalia_comresp(az, codec, nid, CORB_GET_CONNECTION_LIST_ENTRY, e as u32)?;
         let mut k = 0;
-        while i < nconn && k < 32 / bits {
+        while e < length && k < 32 / bits {
             let conn = ((result >> (k * bits)) & mask) as i32;
             // If high bit is set, this is the end of a continuous list that started with
             // the last connection.
-            if i > 0 && conn & hibit != 0 {
-                let mut j = 1;
-                while i < nconn && j <= conn - last {
-                    connections.push(last + j);
-                    i += 1;
-                    j += 1;
+            if !connections.is_empty() && conn & hibit != 0 {
+                let end = conn & !hibit;
+                let mut v = last + 1;
+                while connections.len() < nconn_len && v <= end {
+                    connections.push(v);
+                    v += 1;
                 }
+                last = end;
             } else {
-                connections.push(conn);
-                i += 1;
+                if connections.len() < nconn_len {
+                    connections.push(conn);
+                }
+                last = conn;
             }
-            last = conn;
+            e += 1;
             k += 1;
         }
     }
@@ -6916,6 +6933,51 @@ pub(crate) mod tests {
         assert!(codec.opins.is_empty() && codec.ipins.is_empty());
         // a widget lookup after the delete reads the empty widget
         assert_eq!(codec.wi(4).nconnections(), 0);
+    }
+
+    #[test]
+    fn a_connection_list_with_a_range_reads_as_the_specification_lays_it_out() {
+        // Mixer 3 of the test codec: five 8-bit entries, 2, a range to 4, 8, 10 and 12,
+        // four to an answer; provisional row 1001 (the C read 2, 3, 4, 5, 6, 7).
+        let link = FakeLink::new();
+        let mut codec = test_codec();
+        link.answer(3, CORB_GET_PARAMETER, COP_CONNECTION_LIST_LENGTH, 5);
+        link.answer(3, CORB_GET_CONNECTION_LIST_ENTRY, 0, 0x0a08_8402);
+        link.answer(3, CORB_GET_CONNECTION_LIST_ENTRY, 4, 0x0000_000c);
+        link.answer(3, CORB_GET_CONNECTION_SELECT_CONTROL, 0, 3);
+        azalia_widget_init_connection(&link, &mut codec, 3).unwrap();
+        assert_eq!(codec.wi(3).connections, [2, 3, 4, 8, 10, 12]);
+        assert_eq!(codec.wi(3).selected, 3);
+        let asked: Vec<u32> = link
+            .hda
+            .borrow()
+            .log
+            .iter()
+            .filter(|&&(_, verb, _)| verb == CORB_GET_CONNECTION_LIST_ENTRY)
+            .map(|&(_, _, index)| index)
+            .collect();
+        // each pass asks by entry index
+        assert_eq!(asked, [0, 4, 0, 4]);
+
+        // the long form, two to an answer: 2, a range to 5, 9
+        let link = FakeLink::new();
+        link.answer(
+            3,
+            CORB_GET_PARAMETER,
+            COP_CONNECTION_LIST_LENGTH,
+            COP_CLL_LONG | 3,
+        );
+        link.answer(3, CORB_GET_CONNECTION_LIST_ENTRY, 0, 0x8005_0002);
+        link.answer(3, CORB_GET_CONNECTION_LIST_ENTRY, 2, 0x0000_0009);
+        azalia_widget_init_connection(&link, &mut codec, 3).unwrap();
+        assert_eq!(codec.wi(3).connections, [2, 3, 4, 5, 9]);
+
+        // a range that ends before it starts holds nothing: 6, a range to 4, 7
+        let link = FakeLink::new();
+        link.answer(3, CORB_GET_PARAMETER, COP_CONNECTION_LIST_LENGTH, 3);
+        link.answer(3, CORB_GET_CONNECTION_LIST_ENTRY, 0, 0x0007_8406);
+        azalia_widget_init_connection(&link, &mut codec, 3).unwrap();
+        assert_eq!(codec.wi(3).connections, [6, 7]);
     }
 
     // --- the controller over a register double ------------------------------------------------
