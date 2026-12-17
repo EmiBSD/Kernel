@@ -58,16 +58,16 @@
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
-use crate::dev::audio::AUDIO_LOCK;
+use kernel::dev::audio::AUDIO_LOCK;
+
 use crate::dev::audio_if::{AUDIODEV_TYPE_MIDI, AudioAttachArgs};
 use crate::dev::midi_if::{MIDI_PROP_OUT_INTR, MidiHwIf, MidiInfo};
 use crate::dev::midivar::{MIDIBUF_SIZE, MidiBuffer, MidiSoftc};
 use crate::kern::kern_event::{
-    klist_free, klist_init_mutex, klist_insert, klist_invalidate, klist_remove, knote_locked,
+    klist_free, klist_insert, klist_invalidate, klist_remove, knote_locked,
 };
-use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_subr::uiomove;
-use crate::kern::kern_synch::{msleep_nsec, tsleep_nsec, wakeup};
+use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add, timeout_set};
 use crate::kern::subr_autoconf::{config_found, device_lookup, device_unref};
 use crate::kern::subr_prf::{Str, panic, printf};
@@ -80,7 +80,6 @@ use crate::sys::event::{
     knote_modify, knote_process,
 };
 use crate::sys::fcntl::{FREAD, FWRITE};
-use crate::sys::mutex::mutex_assert_locked;
 use crate::sys::param::{PCATCH, PWAIT};
 use crate::sys::proc::Proc;
 use crate::sys::systm::{INFSLP, kernel_assert_locked};
@@ -198,6 +197,16 @@ pub fn midi_buf_wakeup(buf: &MidiBuffer) {
     knote_locked(&buf.klist, 0);
 }
 
+/// `MUTEX_ASSERT_LOCKED(&audio_lock)` (`DIAGNOSTIC`): the kernel's `AUDIO_LOCK` held here.
+fn assert_audio_locked(func: &str) {
+    #[cfg(feature = "diagnostic")]
+    if !AUDIO_LOCK.owned() {
+        panic(format_args!("mutex audio_lock not held in {func}"));
+    }
+    #[cfg(not(feature = "diagnostic"))]
+    let _ = func;
+}
+
 /// `midi_iintr`: the driver received `data`; queue it for `read`.
 ///
 /// # Safety
@@ -209,7 +218,7 @@ pub unsafe fn midi_iintr(addr: *mut c_void, data: i32) {
     let sc = unsafe { sc_of(addr) };
     let mb = &sc.inbuf;
 
-    mutex_assert_locked(&AUDIO_LOCK, "midi_iintr");
+    assert_audio_locked("midi_iintr");
     if sc.dev.dv_flags.get() & DVF_ACTIVE == 0 || sc.flags.get() & FREAD == 0 {
         return;
     }
@@ -233,16 +242,14 @@ pub fn midiread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
     let mb = &sc.inbuf;
 
     // if there is no data then sleep (unless IO_NDELAY flag is set)
-    mtx_enter(&AUDIO_LOCK);
+    let mut lk = AUDIO_LOCK.lock();
     while mb.is_empty() {
         if ioflag & IO_NDELAY != 0 {
-            mtx_leave(&AUDIO_LOCK);
             return Err(Errno::EWOULDBLOCK);
         }
         sc.inbuf.blocking.set(1);
-        let mut error = msleep_nsec(
+        let mut error = lk.sleep_nsec(
             ptr::from_ref(&sc.inbuf.blocking),
-            &AUDIO_LOCK,
             PWAIT | PCATCH,
             "mid_rd",
             INFSLP,
@@ -250,10 +257,7 @@ pub fn midiread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
         if sc.dev.dv_flags.get() & DVF_ACTIVE == 0 {
             error = Err(Errno::EIO);
         }
-        if let Err(e) = error {
-            mtx_leave(&AUDIO_LOCK);
-            return Err(e);
-        }
+        error?;
     }
 
     // at this stage, there is at least 1 byte
@@ -263,15 +267,15 @@ pub fn midiread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
             .min(mb.used())
             .min(uio.uio_resid);
         let start = mb.start();
-        mtx_leave(&AUDIO_LOCK);
+        drop(lk);
         // SAFETY: the `count` bytes from `start` hold data this reader removes below; the
         // interrupt only appends after them.
         uiomove(unsafe { mb.bytes(start, count) }, uio)?;
-        mtx_enter(&AUDIO_LOCK);
+        lk = AUDIO_LOCK.lock();
         mb.remove(count);
     }
 
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
     Ok(())
 }
 
@@ -284,7 +288,7 @@ pub unsafe fn midi_ointr(addr: *mut c_void) {
     // SAFETY: the contract.
     let sc = unsafe { sc_of(addr) };
 
-    mutex_assert_locked(&AUDIO_LOCK, "midi_ointr");
+    assert_audio_locked("midi_ointr");
     if sc.dev.dv_flags.get() & DVF_ACTIVE == 0 || sc.flags.get() & FWRITE == 0 {
         return;
     }
@@ -299,10 +303,10 @@ pub unsafe fn midi_ointr(addr: *mut c_void) {
 
 /// `midi_timeout`: the output tick of hardware without an output interrupt.
 fn midi_timeout(addr: *mut c_void) {
-    mtx_enter(&AUDIO_LOCK);
+    let lk = AUDIO_LOCK.lock();
     // SAFETY: `midiattach` set the timeout with its softc, and the lock is held.
     unsafe { midi_ointr(addr) };
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
 }
 
 /// `midi_out_start`.
@@ -362,9 +366,8 @@ pub fn midiwrite(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> 
 
     // If IO_NDELAY flag is set then check if there is enough room in the buffer to store
     // at least one byte. If not then dont start the write process.
-    mtx_enter(&AUDIO_LOCK);
+    let mut lk = AUDIO_LOCK.lock();
     if ioflag & IO_NDELAY != 0 && mb.is_full() && uio.uio_resid > 0 {
-        mtx_leave(&AUDIO_LOCK);
         return Err(Errno::EWOULDBLOCK);
     }
 
@@ -373,13 +376,11 @@ pub fn midiwrite(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> 
             if ioflag & IO_NDELAY != 0 {
                 // At this stage at least one byte is already moved so we do not return
                 // EWOULDBLOCK
-                mtx_leave(&AUDIO_LOCK);
                 return Ok(());
             }
             sc.outbuf.blocking.set(1);
-            let mut error = msleep_nsec(
+            let mut error = lk.sleep_nsec(
                 ptr::from_ref(&sc.outbuf.blocking),
-                &AUDIO_LOCK,
                 PWAIT | PCATCH,
                 "mid_wr",
                 INFSLP,
@@ -387,24 +388,21 @@ pub fn midiwrite(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> 
             if sc.dev.dv_flags.get() & DVF_ACTIVE == 0 {
                 error = Err(Errno::EIO);
             }
-            if let Err(e) = error {
-                mtx_leave(&AUDIO_LOCK);
-                return Err(e);
-            }
+            error?;
         }
 
         let count = (MIDIBUF_SIZE - mb.end()).min(mb.avail()).min(uio.uio_resid);
         let end = mb.end();
-        mtx_leave(&AUDIO_LOCK);
+        drop(lk);
         // SAFETY: the `count` free bytes from `end`, which this writer adds below; the
         // output path only reads the used bytes before them.
         uiomove(unsafe { mb.bytes(end, count) }, uio)?;
-        mtx_enter(&AUDIO_LOCK);
+        lk = AUDIO_LOCK.lock();
         mb.used.set(mb.used() + count);
         midi_out_start(sc);
     }
 
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
     Ok(())
 }
 
@@ -466,18 +464,18 @@ pub fn filt_midiwrite(kn: &Knote, _hint: i64) -> bool {
 
 /// `filt_midimodify`.
 pub fn filt_midimodify(kev: &mut Kevent, kn: &Knote) -> bool {
-    mtx_enter(&AUDIO_LOCK);
+    let lk = AUDIO_LOCK.lock();
     let active = knote_modify(kev, kn);
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
 
     active
 }
 
 /// `filt_midiprocess`.
 pub fn filt_midiprocess(kn: &Knote, kev: Option<&mut Kevent>) -> bool {
-    mtx_enter(&AUDIO_LOCK);
+    let lk = AUDIO_LOCK.lock();
     let active = knote_process(kn, kev);
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
 
     active
 }
@@ -526,15 +524,14 @@ pub fn midiclose(dev: Dev, _fflag: i32, _devtype: i32, _p: Option<&Proc>) -> Res
 
     // start draining output buffer
     let mb = &sc.outbuf;
-    mtx_enter(&AUDIO_LOCK);
+    let mut lk = AUDIO_LOCK.lock();
     if !mb.is_empty() {
         midi_out_start(sc);
     }
     while sc.isbusy.get() != 0 {
         sc.outbuf.blocking.set(1);
-        let mut error = msleep_nsec(
+        let mut error = lk.sleep_nsec(
             ptr::from_ref(&sc.outbuf.blocking),
-            &AUDIO_LOCK,
             PWAIT,
             "mid_dr",
             sec_to_nsec(5),
@@ -546,7 +543,7 @@ pub fn midiclose(dev: Dev, _fflag: i32, _devtype: i32, _p: Option<&Proc>) -> Res
             break;
         }
     }
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
 
     // some hw_if->close() reset immediately the midi uart which flushes the internal
     // buffer of the uart device, so we may lose some (important) data. To avoid this,
@@ -592,8 +589,9 @@ pub fn midiattach(_parent: Option<&Device>, self_: &Device, aux: *mut c_void) {
         return;
     }
 
-    klist_init_mutex(&sc.inbuf.klist, &AUDIO_LOCK);
-    klist_init_mutex(&sc.outbuf.klist, &AUDIO_LOCK);
+    // `klist_init_mutex(.., &audio_lock)`: each klist takes a mutex of its own.
+    sc.inbuf.klist.init_own();
+    sc.outbuf.klist.init_own();
 
     sc.hw_if.set(hwif);
     sc.hw_hdl.set(hdl);

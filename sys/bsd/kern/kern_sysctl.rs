@@ -127,7 +127,6 @@ use libkern::string::strnlen::strnlen;
 
 use crate::conf::param::{FSCALE, MAXFILES, MAXPROCESS, MAXTHREAD, UTC_OFFSET};
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::dev::audio::{AUDIO_KBDCONTROL_ENABLE, AUDIO_RECORD_ENABLE};
 use crate::dev::usb::ucom::sysctl_ucominit;
 use crate::kern::init_main::{NCPUS, NCPUSFOUND};
 use crate::kern::kern_clock::sysctl_clockrate;
@@ -1339,11 +1338,6 @@ fn kern_cpustats(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_cpustats(name, req.oldp, req.oldlenp, req.newp, req.newlen)
 }
 
-/// `kern.audio`.
-fn kern_audio(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_audio(name, req.oldp, req.oldlenp, req.newp, req.newlen)
-}
-
 /// `hw.ucomnames` (`NUCOM > 0`).
 fn hw_ucomnames(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let names = sysctl_ucominit();
@@ -1398,7 +1392,7 @@ static KERN_NODES: [(i32, &dyn SysctlNode); 27] = [
     (KERN_CPTIME2, &Node(kern_cptime2)),
     (KERN_POOL, &Node(kern_pool)),
     (KERN_CPUSTATS, &Node(kern_cpustats)),
-    (KERN_AUDIO, &Node(kern_audio)),
+    (KERN_AUDIO, &kernel::dev::audio::AudioNode),
     // `kern.intrcnt`, `kern.watchdog` and `kern.evcount`: the kernel's nodes (N7.1b).
     (KERN_INTRCNT, &kernel::dev::evcount::IntrcntNode),
     (KERN_WATCHDOG, &kernel::dev::watchdog::WatchdogNode),
@@ -1487,27 +1481,6 @@ pub fn sysctl_cptime2(
     let cp_time = sysctl_ci_cp_time(ci);
 
     sysctl_rdstruct(oldp, oldlenp, newp, cp_time.as_bytes())
-}
-
-/// `sysctl_audio`: `kern.audio.record` and `kern.audio.kbdcontrol` (audio(4)'s
-/// `audio_record_enable` and `audio_kbdcontrol_enable`; the latter with `NWSKBD > 0`, as in
-/// GENERIC).
-pub fn sysctl_audio(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let [n] = *name else {
-        return Err(Errno::ENOTDIR);
-    };
-    let intptr = match n {
-        KERN_AUDIO_RECORD => &AUDIO_RECORD_ENABLE,
-        KERN_AUDIO_KBDCONTROL => &AUDIO_KBDCONTROL_ENABLE,
-        _ => return Err(Errno::ENOENT),
-    };
-    sysctl_int(oldp, oldlenp, newp, newlen, intptr)
 }
 
 /// `sysctl_utc_offset`: `kern.utc_offset`, in minutes; a change steps the real-time clock

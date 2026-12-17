@@ -2567,6 +2567,9 @@ pub(crate) mod tests {
         kernel::dev::wscons::wskbd::wskbd_test_reset();
         kernel::dev::wscons::wsmouse::wsmouse_test_reset();
         crate::dev::wscons::legacy::legacy_test_reset();
+        // audio(4)'s volume keys' table: the handles of softcs `bsd`'s audio drivers' tests
+        // attached in an earlier memory (`dev/audio.rs`).
+        kernel::dev::audio::audio_test_reset();
         // The SCSI edge's single shadows (`scsi/scsi_native.rs`), malloc(9)'d records.
         crate::scsi::scsi_native::scsi_native_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.

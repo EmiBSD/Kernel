@@ -121,8 +121,11 @@ use core::num::NonZeroUsize;
 use core::ptr::{self, NonNull};
 use core::slice;
 
-use crate::dev::audio::{AUDIO_LOCK, audio_attach_mi};
-use crate::dev::audio_if::{AUDIO_ENCODING_SLINEAR_LE, AudioHwIf, AudioIntr, AudioParams};
+use kernel::dev::audio::AUDIO_LOCK;
+
+use crate::dev::audio_if::{
+    AUDIO_ENCODING_SLINEAR_LE, AudioHwIf, AudioIntr, AudioParams, audio_attach_mi,
+};
 use crate::dev::usb::usb::{
     UDESC_CS_ENDPOINT, UDESC_CS_INTERFACE, UDESC_ENDPOINT, UDESC_INTERFACE, UE_DIR_IN,
     UE_ISOCHRONOUS, UICLASS_AUDIO, UISUBCLASS_AUDIOCONTROL, UISUBCLASS_AUDIOSTREAM, USB_SPEED_FULL,
@@ -140,7 +143,6 @@ use crate::dev::usb::usbdi::{
     usbd_ref_incr, usbd_ref_wait, usbd_set_interface, usbd_setup_isoc_xfer, usbd_transfer,
 };
 use crate::dev::usb::usbdivar::{UsbdDevice, UsbdPipe, UsbdXfer};
-use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_malloc::{free, mallocarray};
 use crate::kern::subr_autoconf::config_detach_children;
 use crate::kern::subr_prf::{panic, printf, snprintf};
@@ -3343,18 +3345,18 @@ pub fn uaudio_pdata_intr(usb_xfer: &'static UsbdXfer, arg: *mut c_void, status: 
 /// call-back once per completed block, under `audio_lock`; the number of calls.
 fn uaudio_block_intrs(s: &UaudioStream) -> i32 {
     let mut nintr = 0;
-    mtx_enter(&AUDIO_LOCK);
+    let mut lk = AUDIO_LOCK.lock();
     while s.ring_icnt.get() >= s.ring_blksz.get() {
         if let Some(intr) = s.intr.get() {
             // SAFETY: `intr` and `arg` are the pair audio(4) handed to the trigger
-            // method, and `AUDIO_LOCK` is held, as the call-back requires.
-            unsafe { intr(s.arg.get()) };
+            // method, called with the guard of `AUDIO_LOCK`, as the call-back requires.
+            unsafe { intr(s.arg.get(), &mut lk) };
         }
         s.ring_icnt
             .set(s.ring_icnt.get().wrapping_sub(s.ring_blksz.get()));
         nintr += 1;
     }
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
     nintr
 }
 

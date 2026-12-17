@@ -32,6 +32,7 @@
 
 pub mod acpi;
 pub mod ata;
+#[forbid(unsafe_code)]
 pub mod audio;
 pub mod audio_if;
 pub mod bio;
@@ -57,8 +58,6 @@ pub mod midi;
 pub mod midi_if;
 pub mod midivar;
 pub mod mii;
-#[forbid(unsafe_code)]
-pub mod mulaw;
 pub mod ofw;
 pub mod pci;
 #[cfg(machine_x86)]

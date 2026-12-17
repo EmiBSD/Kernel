@@ -23,10 +23,13 @@
 //! plrtc(4), N7.2b2a); the virtio core and its children (`dev/pv`, N7.3a); intrmap(9) and
 //! `bus_dma(9)`'s map half (N7.3b); the console table (`cons`, N7.9b1) and wscons (`wscons`: its event queue, N7.9b1); the raster fonts
 //! (`wsfont`, N7.9a/c); the raster operations (`rasops`, N7.9a/c); the PCI bus (`pci`, N7.5); the SCSI
-//! wire formats (`scsi`, N7.4d).
+//! wire formats (`scsi`, N7.4d); audio(4) (`audio`, N7.12a), its mu-law conversions (`mulaw`) and its hardware interface
+//! (`audio_if`).
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
+pub mod audio;
+pub mod audio_if;
 pub mod autoconf;
 pub mod bus_dma;
 pub mod clock_subr;
@@ -42,6 +45,7 @@ pub mod fdt;
 pub mod ic;
 pub mod intr;
 pub mod intrmap;
+pub mod mulaw;
 pub mod ofw;
 pub mod pci;
 pub mod pv;

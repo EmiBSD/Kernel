@@ -2920,11 +2920,16 @@ smoke-bell: (build-amd64 "--features qemu")
         --pcspk --expect-tone {{disk_login}} --send-after '# ' --send '{{spkr_session}}' \
         --expect 'spkr0 at pcppi0' --expect 'spkr-rc-0' --expect 'spkr-42'
 
-# `smoke-audio`'s session: the parameters and the mixer, then the tone.
+# `smoke-audio`'s session: the parameters and the mixer, then the tone, then audio(4)'s own
+# mixer entry written (`AUDIO_MIXER_WRITE`, the superuser's `record.enable`, whatever the
+# hardware) and `kern.audio` read (N7.12a).
 audio_play := disk_login + " " + \
     "--send-after '# ' --send 'audioctl -f /dev/audioctl0; mixerctl -f /dev/audioctl0\\n' " + \
     "--send-after '# ' --send 'aucat -i /root/tone.wav && echo tone-$((40+2))\\n' " + \
-    "--expect 'rate=48000' --expect 'encoding=s16le' --expect 'tone-42'"
+    "--send-after '# ' --send 'mixerctl -f /dev/audioctl0 record.enable=on; sysctl kern.audio\\n' " + \
+    "--expect 'rate=48000' --expect 'encoding=s16le' --expect 'tone-42' " + \
+    "--expect 'record.enable: sysctl -> on' --expect 'kern.audio.record=0' " + \
+    "--expect 'kern.audio.kbdcontrol=1'"
 
 # `smoke-audio`'s three tones, played live on the Mac's speakers through QEMU's `coreaudio`
 # backend (`--speakers`, devices.rs) instead of being recorded: azalia(4) on amd64 and arm64,

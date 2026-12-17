@@ -49,7 +49,11 @@ Four tiers. Every change lands with the tier it belongs to.
    (`kernel::dev::rasops::rasops`: the rotated-font cache and the claimed frame buffers'
    list unlinked, their records forgotten, not freed), called by rasops's tests' `setup`
    after wsfont's, under wsfont's lock (a rotated font's cookie names a font of the list
-   that wsfont's reset forgot); (N6.7a1)
+   that wsfont's reset forgot); (N7.12a) the kernel's `audio_test_reset`
+   (`kernel::dev::audio`: the volume keys' table forgotten, its softcs' handles never
+   dropped), called by audio(4)'s tests' `machine`, by wskbd(4)'s tests that press a volume
+   key (under `testutil::MEMORY`: an unknown cookie falls back to audio unit 0) and by
+   `bsd`'s `setup_real_memory`; (N6.7a1)
    `softnet_test_install` (`kernel::net::if_`, called by every fixture below that has
    interfaces) also forgets the work an earlier test left on the softnets
    (`kernel::base::task::taskq_test_forget`): the nfs tests' `lo0` left its input task and its

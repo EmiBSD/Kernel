@@ -802,17 +802,6 @@ trait = "KernelFault"
 for = ["sys/hal/arch/arm64/trap.rs"]
 paid_by = "N9"
 
-# wskbd(4)'s volume keys into audio(4) (wskbd.c's NAUDIO > 0 path): audio_kbdcontrol_enable's
-# read and wskbd_set_mixervolume_dev(cookie, dir, out), both bsd's dev/audio.rs
-# (sys/bsd/dev/audio.rs:500, :2670), implemented by sys/bsd/kern/hal_bridges.rs (BsdKbdAudio)
-# and registered before main() since the flip (N7.9b5). Paid when audio(4) moves into the
-# kernel (N7.12a).
-# kernel::dev::wscons::wskbd::WsKbdAudio
-[[bridge]]
-trait = "WsKbdAudio"
-for = ["sys/kernel/dev/wscons/wskbd.rs"]
-paid_by = "N7"
-
 # bsd: the keyboard drivers still in bsd (ukbd and hidkbd, N7.10b): struct wskbd_accessops with
 # its accesscookie, given as a value (WsKbdArgs::ops) by legacy.rs's LegacyKbd, the typed offer
 # of wskbd_config_found (N7.9b5). Paid when the hid drivers move (N7.10b).
@@ -902,4 +891,23 @@ paid_by = "N7"
 [[bridge]]
 trait = "IoSource"
 for = ["sys/kernel/dev/scsi/scsi_base.rs"]
+paid_by = "N7"
+
+# bsd: the audio hardware drivers still in bsd (azalia, N7.12c; uaudio, N7.10d; auich and eap
+# at N10), struct audio_hw_if with its handle, received by the kernel's audio(4) as a value
+# (AudioArgs::hw, N7.12a): bsd's audio edge (dev/audio_if.rs, LegacyHw) implements it over a
+# legacy table. The trait stays as API; the row goes with the last legacy audio driver.
+# kernel::dev::audio_if::AudioHw
+[[bridge]]
+trait = "AudioHw"
+for = ["sys/kernel/dev/audio.rs"]
+paid_by = "N7"
+
+# bsd: a legacy audio driver's ring (its allocm memory or malloc's), received by the kernel's
+# audio(4) as a value from AudioHw::allocm (N7.12a): bsd's audio edge (dev/audio_if.rs,
+# LegacyRing) implements it, freed by the table's freem or free. Paid with AudioHw.
+# kernel::dev::audio_if::RingMem
+[[bridge]]
+trait = "RingMem"
+for = ["sys/kernel/dev/audio.rs"]
 paid_by = "N7"
