@@ -93,10 +93,15 @@ use crate::dev::mii::mii_physubr::{
     mii_anar, mii_phy_add_media, mii_phy_attach, mii_phy_auto, mii_phy_detach, mii_phy_down,
     mii_phy_match, mii_phy_reset, mii_phy_status, mii_phy_update,
 };
-use crate::dev::mii::miidevs::*;
+use crate::dev::mii::miidevs::{
+    MII_MODEL_ICPLUS_IP101, MII_MODEL_REALTEK_RTL8201L, MII_MODEL_xxREALTEK_RTL8201E,
+    MII_MODEL_xxREALTEK_RTL8201F, MII_OUI_ICPLUS, MII_OUI_REALTEK, MII_OUI_xxREALTEK,
+    MII_STR_ICPLUS_IP101, MII_STR_REALTEK_RTL8201L, MII_STR_xxREALTEK_RTL8201E,
+    MII_STR_xxREALTEK_RTL8201F,
+};
 use crate::dev::mii::miivar::{
-    MII_DOWN, MII_MEDIACHG, MII_POLLSTAT, MII_TICK, MIIF_NOISOLATE, Mii, MiiAttachArgs, MiiCtx,
-    MiiPhy, MiiPhydesc, MiiSoftc, MiiWords, mii_model, mii_oui, mii_rev,
+    MII_DOWN, MII_MEDIACHG, MII_TICK, MIIF_NOISOLATE, Mii, MiiAttachArgs, MiiCtx, MiiPhy,
+    MiiPhydesc, MiiSoftc, MiiWords, mii_model, mii_oui, mii_rev,
 };
 
 /// `RL_MEDIASTAT`: the 8139's media status register (`<dev/ic/rtl81x9reg.h>`).
@@ -205,7 +210,7 @@ pub fn rlphyattach(dev: &DevRef, ma: &MiiAttachArgs) {
             mii_rev(ma.mii_id2)
         )),
         None => printf(format_args!(": RTL internal PHY\n")),
-    };
+    }
 
     mii_phy_attach(dev, ma, &Rlphy, |ctx| {
         ctx.sc().mii_flags |= MIIF_NOISOLATE;
@@ -235,8 +240,6 @@ pub fn rlphy_service(ctx: &mut MiiCtx<'_>, cmd: i32) -> Result<(), Errno> {
     }
 
     match cmd {
-        MII_POLLSTAT => {}
-
         MII_MEDIACHG => {
             // If the interface is not up, don't do anything.
             if mii.ifp().if_flags.get() & IFF_UP != 0 {
@@ -281,6 +284,7 @@ pub fn rlphy_service(ctx: &mut MiiCtx<'_>, cmd: i32) -> Result<(), Errno> {
             return Ok(());
         }
 
+        // MII_POLLSTAT, and any other command: only the status below.
         _ => {}
     }
 

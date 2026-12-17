@@ -103,7 +103,16 @@ use sysdefs::net::if_media::{
 
 use crate::assert::kpanic;
 use crate::dev::device::{DVF_ACTIVE, DevRef, M_DEVBUF};
-use crate::dev::mii::mii::*;
+use crate::dev::mii::mii::{
+    ANAR_10, ANAR_10_FD, ANAR_CSMA, ANAR_FC, ANAR_PAUSE_ASYM, ANAR_PAUSE_SYM, ANAR_PAUSE_TOWARDS,
+    ANAR_T4, ANAR_TX, ANAR_TX_FD, ANAR_X_FD, ANAR_X_HD, ANAR_X_PAUSE_TOWARDS, ANLPAR_PAUSE_ASYM,
+    ANLPAR_PAUSE_NONE, ANLPAR_PAUSE_SYM, ANLPAR_PAUSE_TOWARDS, BMCR_AUTOEN, BMCR_FDX, BMCR_ISO,
+    BMCR_LOOP, BMCR_RESET, BMCR_S10, BMCR_S100, BMCR_S1000, BMCR_STARTNEG, BMSR_10TFDX,
+    BMSR_10THDX, BMSR_100T4, BMSR_100TXFDX, BMSR_100TXHDX, BMSR_ACOMP, BMSR_ANEG, BMSR_LINK,
+    EXTSR_1000TFDX, EXTSR_1000THDX, EXTSR_1000XFDX, EXTSR_1000XHDX, EXTSR_MEDIAMASK,
+    GTCR_ADV_1000TFDX, GTCR_ADV_1000THDX, GTCR_ADV_MS, GTCR_MAN_MS, MII_100T2CR, MII_ANAR,
+    MII_ANLPAR, MII_BMCR, MII_BMSR, bmsr_media_to_anar,
+};
 use crate::dev::mii::miivar::{
     MII_ANEGTICKS, MII_ANEGTICKS_GIGE, MII_MEDIA_10_T, MII_MEDIA_10_T_FDX, MII_MEDIA_100_T4,
     MII_MEDIA_100_TX, MII_MEDIA_100_TX_FDX, MII_MEDIA_1000_T, MII_MEDIA_1000_T_FDX,
@@ -332,7 +341,12 @@ pub fn mii_phy_auto_timeout(arg: &AnyArc) {
     let mut g = mii.lock();
     let mut ctx = MiiCtx::new(&mut g, mii, phy);
     // A detach between the firing and the lock took the PHY out.
-    if !ctx.present() || !ptr::eq::<MiiSoftc>(&**ctx.sc().softc(), node) {
+    if !ctx.present()
+        || !ptr::eq(
+            ptr::from_ref::<MiiSoftc>(ctx.sc().softc()),
+            ptr::from_ref(node),
+        )
+    {
         return;
     }
     mii_phy_auto_timeout_locked(&mut ctx);
@@ -693,17 +707,15 @@ pub fn mii_phy_flowstatus(ctx: &mut MiiCtx<'_>) -> u64 {
     if anar & ANAR_PAUSE_SYM == 0 {
         if anar & ANAR_PAUSE_ASYM != 0 && (anlpar & ANLPAR_PAUSE_TOWARDS) == ANLPAR_PAUSE_TOWARDS {
             return IFM_FLOW | IFM_ETH_TXPAUSE;
-        } else {
-            return 0;
         }
+        return 0;
     }
 
     if anar & ANAR_PAUSE_ASYM == 0 {
         if anlpar & ANLPAR_PAUSE_SYM != 0 {
             return IFM_FLOW | IFM_ETH_TXPAUSE | IFM_ETH_RXPAUSE;
-        } else {
-            return 0;
         }
+        return 0;
     }
 
     match anlpar & ANLPAR_PAUSE_TOWARDS {

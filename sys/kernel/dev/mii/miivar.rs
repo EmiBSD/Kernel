@@ -631,7 +631,7 @@ impl<'a> MiiCtx<'a> {
     pub fn parts(&mut self) -> (&mut MiiPhyEntry, &mut MiiWords) {
         let phy = self.phy;
         let gone = self.gone;
-        let st: &mut MiiState = &mut **self.st;
+        let st: &mut MiiState = self.st;
         let MiiState { phys, words, .. } = st;
         let e = phys
             .get_mut(usize::from(phy))
@@ -695,7 +695,7 @@ impl<'a> MiiCtx<'a> {
 
     /// The instance's state, for mii(4)'s own functions.
     pub(crate) fn state(&mut self) -> &mut MiiState {
-        &mut **self.st
+        self.st
     }
 }
 

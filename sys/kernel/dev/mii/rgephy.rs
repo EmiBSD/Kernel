@@ -98,7 +98,11 @@ use crate::dev::mii::mii_physubr::{
     mii_phy_add_media, mii_phy_attach, mii_phy_detach, mii_phy_flowstatus, mii_phy_match,
     mii_phy_reset, mii_phy_status, mii_phy_update,
 };
-use crate::dev::mii::miidevs::*;
+use crate::dev::mii::miidevs::{
+    MII_MODEL_xxREALTEK_RTL8169S, MII_MODEL_xxREALTEK_RTL8211FVD, MII_MODEL_xxREALTEK_RTL8251,
+    MII_OUI_REALTEK2, MII_OUI_xxREALTEK, MII_STR_xxREALTEK_RTL8169S, MII_STR_xxREALTEK_RTL8211FVD,
+    MII_STR_xxREALTEK_RTL8251,
+};
 use crate::dev::mii::miivar::{
     MII_ANEGTICKS_GIGE, MII_MEDIACHG, MII_POLLSTAT, MII_TICK, MIIF_DOPAUSE, MIIF_NOISOLATE,
     MIIF_RXID, MIIF_SETDELAY, MIIF_TXID, Mii, MiiAttachArgs, MiiCtx, MiiPhy, MiiPhyEntry,

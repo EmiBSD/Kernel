@@ -22,6 +22,7 @@
 //! `miivar`), the PHY identifiers (`miidevs`) and the PHYs arm64's kernel configures: rlphy(4),
 //! rgephy(4) with its registers, ukphy(4) and its status routine (`ukphy_subr`).
 
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/mii/mii.c
 pub mod mii;
 pub mod mii_physubr;
 pub mod miidevs;
