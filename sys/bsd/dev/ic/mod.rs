@@ -29,8 +29,6 @@
 #[cfg(machine_x86)]
 pub mod ac97;
 pub mod ahci;
-#[forbid(unsafe_code)]
-pub mod ahcireg;
 pub mod ahcivar;
 #[forbid(unsafe_code)]
 pub mod am79900reg;

@@ -68,7 +68,6 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::AtomicU32;
 
 use crate::dev::ata::atascsi::{AtaFisD2h, AtaFisH2d, AtaXfer, Atascsi};
-use crate::dev::ic::ahcireg::{AHCI_MAX_PORTS, AhciCmdHdr, AhciCmdTable, AhciPrdt, AhciRfis};
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
     BusDmaSegment, BusDmaTag, BusDmamap, BusSize, BusSpaceHandle, BusSpaceTag,
@@ -78,6 +77,7 @@ use crate::sys::device::{Device, Softc};
 use crate::sys::errno::Errno;
 use crate::sys::mutex::Mutex;
 use crate::sys::queue::{TailqEntry, TailqHead};
+use kernel::dev::ic::ahcireg::{AHCI_MAX_PORTS, AhciCmdHdr, AhciCmdTable, AhciPrdt, AhciRfis};
 
 /// `struct ahci_dmamem`: one physically contiguous, mapped and loaded DMA area.
 pub struct AhciDmamem {
@@ -200,7 +200,7 @@ impl AhciCcb {
 
     /// `ahci_load_prdt_seg(&ccb->ccb_cmd_table->prdt[i], ...)`'s store.
     pub fn set_prdt(&self, i: usize, prd: AhciPrdt) {
-        if i >= crate::dev::ic::ahcireg::AHCI_MAX_PRDT {
+        if i >= kernel::dev::ic::ahcireg::AHCI_MAX_PRDT {
             panic(format_args!("ahci: prdt entry {i} out of range"));
         }
         // SAFETY: as for `zero_cmd_table`; `i` is below `AHCI_MAX_PRDT`, and the entries are

@@ -35,11 +35,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<dev/ic/ahcireg.h>`: the AHCI (Serial ATA Advanced Host Controller Interface) registers,
-//! global and per port, and the command list, received FIS and command table structures the
-//! controller reads and writes in host memory.
+//! `<dev/ic/ahcireg.h>` in the kernel: the AHCI (Serial ATA Advanced Host Controller
+//! Interface) registers, global and per port, and the command list, received FIS and command
+//! table structures the controller reads and writes in host memory.
 //!
 //! Upstream: sys/dev/ic/ahcireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ic/ahcireg.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The function-like macros (`AHCI_REG_CAP_NP(_r)`, `AHCI_PORT_REGION(_p)`,
@@ -51,6 +52,17 @@
 //! - The structures are `__packed` with `__aligned(8)` or `__aligned(128)` in C; every member
 //!   sits at its natural alignment, so they are `#[repr(C, align(N))]` (Rust does not combine
 //!   `packed` with `align`) and their sizes and offsets are asserted at compile time.
+//!
+//! ## Redesign
+//! - N7.7b: the header moved out of `bsd` for the kernel's ahci(4) (`bsd`'s copy deleted;
+//!   `bsd`'s ahci.rs and ahcivar.rs name this one until their own deletion at N7.7b's flip).
+//! - Every structure is `AbiPod` through `sysdefs::abi_pod!` (which proves its members tile
+//!   it with no padding), so the driver writes a command header, a command table and its
+//!   PRDT into their `DmaBuf`s and reads the received FIS out of one with `DmaBuf::write`
+//!   and `DmaBuf::read` (LZ: the controller's memory reached through raw pointers cast to
+//!   these types in `bsd`'s ahcivar.rs).
+
+use sysdefs::abi_pod;
 
 /// `AHCI_REG_CAP`: HBA Capabilities.
 pub const AHCI_REG_CAP: usize = 0x000;
@@ -501,6 +513,14 @@ pub struct AhciCmdHdr {
     pub reserved: [u32; 4],
 }
 
+abi_pod!(AhciCmdHdr {
+    flags: u16,
+    prdtl: u16,
+    prdbc: u32,
+    ctba: u64,
+    reserved: [u32; 4],
+});
+
 /// `struct ahci_rfis`: a port's received FIS area.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -525,6 +545,18 @@ pub struct AhciRfis {
     pub reserved4: [u8; 96],
 }
 
+abi_pod!(AhciRfis {
+    dsfis: [u8; 28],
+    reserved1: [u8; 4],
+    psfis: [u8; 24],
+    reserved2: [u8; 8],
+    rfis: [u8; 24],
+    reserved3: [u8; 4],
+    sdbfis: [u8; 4],
+    ufis: [u8; 64],
+    reserved4: [u8; 96],
+});
+
 /// `struct ahci_prdt`: one entry of a command's physical region descriptor table.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, Default)]
@@ -536,6 +568,12 @@ pub struct AhciPrdt {
     /// `flags`: the byte count less one, and `AHCI_PRDT_FLAG_INTR`.
     pub flags: u32,
 }
+
+abi_pod!(AhciPrdt {
+    dba: u64,
+    reserved: u32,
+    flags: u32,
+});
 
 /// `AHCI_PRDT_FLAG_INTR`: interrupt on completion.
 pub const AHCI_PRDT_FLAG_INTR: u32 = 1 << 31;
@@ -556,6 +594,13 @@ pub struct AhciCmdTable {
     /// `prdt`.
     pub prdt: [AhciPrdt; AHCI_MAX_PRDT],
 }
+
+abi_pod!(AhciCmdTable {
+    cfis: [u8; 64],
+    acmd: [u8; 16],
+    reserved: [u8; 48],
+    prdt: [AhciPrdt; AHCI_MAX_PRDT],
+});
 
 /// `AHCI_MAX_PORTS`.
 pub const AHCI_MAX_PORTS: usize = 32;
@@ -578,6 +623,8 @@ const _: () = {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::{assert_eq, assert_ne};
+
     use super::*;
 
     #[test]

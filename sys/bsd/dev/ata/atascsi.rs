@@ -92,7 +92,6 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::conf::vers::OSRELEASE;
-use crate::dev::ata::pmreg::{SATA_PMP_CONTROL_PORT, SATA_PMP_MAX_PORTS};
 use crate::kern::kern_malloc::{free, malloc, mallocarray};
 use crate::kern::kern_task::{SYSTQ, task_add, task_set};
 use crate::kern::subr_autoconf::{config_detach, config_found};
@@ -134,6 +133,7 @@ use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_WAITOK, M_ZERO};
 use crate::sys::task::Task;
 use crate::sys::timeout::Timeout;
+use kernel::dev::ata::pmreg::{SATA_PMP_CONTROL_PORT, SATA_PMP_MAX_PORTS};
 
 /*
  * ATA commands

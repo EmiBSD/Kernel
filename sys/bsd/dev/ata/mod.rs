@@ -18,7 +18,8 @@
 
 /* <CODE> */
 //! ATA and SATA support: OpenBSD `sys/dev/ata/`. `atascsi` is the SCSI to ATA translation
-//! layer of the SATA host controllers (`ahci(4)`), `pmreg` the port multiplier registers;
+//! layer of the SATA host controllers (`ahci(4)`; the port multiplier registers are the
+//! kernel's `kernel::dev::ata::pmreg` since N7.7b);
 //! `wd` is wd(4), the ATA disk of a wdc(4) channel, with `ata` (IDENTIFY, SET FEATURES) and
 //! `ata_wdc` (its transfers through the channel); `atareg`, `atavar`, `satareg` and `wdvar`
 //! are the IDENTIFY block, the drive data and commands, the SATA registers and wd(4)'s
@@ -30,8 +31,6 @@ pub mod ata_wdc;
 pub mod atareg;
 pub mod atascsi;
 pub mod atavar;
-#[forbid(unsafe_code)]
-pub mod pmreg;
 #[forbid(unsafe_code)]
 pub mod satareg;
 pub mod wd;

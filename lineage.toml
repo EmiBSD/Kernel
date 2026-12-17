@@ -3321,18 +3321,14 @@ notes = "M16a: the whole header: struct ataparams (Ataparams, repr(C), 512 bytes
 [[module]]
 rust = "sys/bsd/dev/ata/atascsi.rs"
 lz = ["sys/dev/ata/atascsi.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ata/pmreg.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ata/atavar.rs"
 lz = ["sys/dev/ata/atavar.rs"]
 status = "inherited"
 notes = "M16a: the whole header: struct ata_drive_datas (AtaDriveDatas: Cells; id an UnsafeCell read in place, written through the unsafe id_mut; chnl_softc kept a void pointer; mixed-case PIO_mode.. kept), DRIVE_*, ACAP_*, NERRS_MAX, NXFER, struct ata_atapi_attach (aa_drv_data a &'static reference), T_ATA/T_ATAPI, ATA_CONFIG_*, struct wdc_command (WdcCommand: Cells, shared with the channel while it runs; data a raw pointer), AT_*, WDC_COMPLETE/QUEUED/TRY_AGAIN, CMD_OK/ERR/AGAIN; the prototypes are wdc.rs's and ata.rs's. Reference-backed test of every define"
-
-[[module]]
-rust = "sys/bsd/dev/ata/pmreg.rs"
-lz = ["sys/dev/ata/pmreg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ata/satareg.rs"
@@ -3549,17 +3545,14 @@ adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
 [[module]]
 rust = "sys/bsd/dev/ic/ahci.rs"
 lz = ["sys/dev/ic/ahci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/ahcireg.rs"
-lz = ["sys/dev/ic/ahcireg.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ic/ahcireg.rs", "sys/kernel/dev/ata/pmreg.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/ahcivar.rs"
 lz = ["sys/dev/ic/ahcivar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ic/ahcireg.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/am79900reg.rs"
@@ -29082,6 +29075,20 @@ kind = "renamed"
 lz = "sys/dev/ic/nvmevar.rs::nvme_barrier"
 native = ["Regs::barrier"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahcireg.rs"]
+status = "redesigned"
+notes = "N7.7b: ahcireg.h in the kernel: the command header, received FIS, PRDT and command table AbiPod through abi_pod! (written into and read out of the driver's DmaBufs, LZ: raw pointers cast to them in ahcivar.rs); bsd's copy deleted"
+
+[[module]]
+rust = "sys/kernel/dev/ata/pmreg.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/pmreg.rs"]
+status = "redesigned"
+notes = "N7.7b: pmreg.h in the kernel, unchanged, for atascsi(4) and ahci(4); bsd's copy deleted"
 
 [[module]]
 rust = "sys/kernel/dev/ic/nvmereg.rs"
