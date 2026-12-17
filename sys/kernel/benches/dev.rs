@@ -66,6 +66,19 @@
 //!   `sc_queued`), the device's answer, the queue's interrupt (`vioblk_vq_done`: the syncs,
 //!   the unload, `scsi_done`), the transfer's `done`, `scsi_xs_put` (the slot back).
 //!
+//! virtio_pci's rows (N7.3d), over a 1.0 function of two queues of 8 behind the tests' fake
+//! host bridge, BAR 1 four host pages mapped by the transport's own attach steps
+//! (`VirtioPciBench`, feature `doubles`), a child of one queue as `virtio.intr-empty`'s and a
+//! `FakeDmaTag`. No "before" row exists (the legacy transports had no host bench): the close
+//! reads them beside `virtio.intr-empty`, and N12's kick token (`docs/ROADMAP.md`) measures
+//! `virtio_pci.kick` first:
+//! - `virtio_pci.kick`: `virtio_pci_kick` of queue 1 through the child's
+//!   `Box<dyn VirtioTransport>`: the call, the doorbell's bound and atomic, the BAR's store.
+//! - `virtio_pci.queue-intr`: queue 0's MSI-X vector as its controller runs it
+//!   (`virtio_pci_queue_intr`): the record's downcast, the set-once load of the child, the
+//!   child's erased `vq_intr` (its state's lock, `check` of a queue the device used nothing
+//!   of).
+//!
 //! wscons's rows (N7.9b2, U73; console output is not on decision 43's list), whose "before"
 //! was the same loop over `bsd`'s copy, run by `bsd`'s `#[ignore]`d twins (`legacy_wscons_*`:
 //! `bsd`'s emulator and queue were reached only through `unsafe` entry points, which a
@@ -107,6 +120,7 @@ use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::sync::mutex::Mutexed;
 use kernel::dev::bus_dma::{Dir, FakeDma, FakeDmaTag, MapReq, MbufMap};
 use kernel::dev::device::{ConfigRow, DriverOps};
+use kernel::dev::pci::virtio_pci::VirtioPciBench;
 use kernel::dev::pv::if_vio::{
     VIO, VIRTIO_NET_F_CSUM, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, vio_device_use, vio_init,
     vio_test_attach,
@@ -288,6 +302,60 @@ std::thread_local! {
 /// The row's transfers' `done`: kept for the loop to put back.
 fn vioblk_back(xs: XsBox) {
     VIOBLK_BACK.with(|b| *b.borrow_mut() = Some(xs));
+}
+
+/// `virtio_pci.kick`.
+const VIRTIO_PCI_KICK: &str = "virtio_pci.kick";
+/// `virtio_pci.queue-intr`.
+const VIRTIO_PCI_QUEUE_INTR: &str = "virtio_pci.queue-intr";
+
+/// virtio_pci's rows: the function's transport, a child of queue 0 and queue 1 set up.
+fn virtio_pci_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    if !wanted(VIRTIO_PCI_KICK) && !wanted(VIRTIO_PCI_QUEUE_INTR) {
+        return;
+    }
+    let _g = testutil::pages_install(64 << 20);
+    testutil::kernel_maps_install();
+
+    let dmat: &'static &'static FakeDmaTag = Box::leak(Box::new(FakeDmaTag::make()));
+    let mut pci = VirtioPciBench::make(dmat).expect("a 1.0 function");
+    let t = pci.transport();
+    let plain = Features::default();
+    let mut q0 = Virtqueue::alloc(&*t, &plain, 0, 1, "bench").expect("queue 0");
+    let mut q1 = Virtqueue::alloc(&*t, &plain, 1, 1, "bench").expect("queue 1");
+    let setups = [q0.setup(), q1.setup()];
+    let child = MArc::new(
+        M_DEVBUF,
+        M_NOWAIT,
+        BenchChild {
+            vq: Mutexed::new(IPL_NET, q0),
+        },
+    )
+    .expect("the child's state");
+    let node = test_node(&BENCH_ROW, "vbenchc0");
+    pci.finish(ChildRef::of(&child, &node), &setups)
+        .expect("the queues set up");
+
+    if wanted(VIRTIO_PCI_KICK) {
+        report(
+            VIRTIO_PCI_KICK,
+            measure(|| t.kick(1), 7, Duration::from_millis(300)),
+        );
+    }
+    if wanted(VIRTIO_PCI_QUEUE_INTR) {
+        report(
+            VIRTIO_PCI_QUEUE_INTR,
+            measure(
+                || {
+                    black_box(pci.queue_intr());
+                },
+                7,
+                Duration::from_millis(300),
+            ),
+        );
+    }
+    // Told to the device: its ring is never freed (the queue says so if dropped).
+    std::mem::forget(q1);
 }
 
 /// vioblk(4)'s row (the module's documentation), as `report` prints it.
@@ -746,6 +814,9 @@ fn main() {
         let (min, med, max) = measure(f, reps, target);
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     }
+    virtio_pci_rows(&wanted, &|name, (min, med, max)| {
+        println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
+    });
     vio_rows(&wanted, &|name, (min, med, max)| {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });

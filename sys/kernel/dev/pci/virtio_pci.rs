@@ -159,9 +159,19 @@ use crate::dev::pci::pcidevs::{
 use crate::dev::pci::pcireg::{
     PCI_CAP_VENDSPEC, PCI_MAPREG_START, PCI_SUBSYS_ID_REG, pci_product, pci_revision, pci_vendor,
 };
+#[cfg(any(test, feature = "doubles"))]
+use crate::dev::pci::pcireg::{
+    PCI_CAPLISTPTR_REG, PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT,
+};
+#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+use crate::dev::pci::pcireg::{PCI_MAPREG_TYPE_MEM, pci_id_code};
+#[cfg(any(test, feature = "doubles"))]
+use crate::dev::pci::pcivar::FakeChipset;
 use crate::dev::pci::pcivar::{
     DmaRef, Pci, PciArgs, PciChipset, PciEstablished, PciIntr, PciIntrStr, Pcireg, Pcitag,
 };
+#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+use crate::dev::pci::pcivar::{PciSpace, fake_bus};
 use crate::dev::pci::virtio_pcireg::{
     COMMON_CFG_LEN, COMMON_CONFIG_MSIX_VECTOR, COMMON_DEVICE_FEATURE, COMMON_DEVICE_FEATURE_SELECT,
     COMMON_DEVICE_STATUS, COMMON_DRIVER_FEATURE, COMMON_DRIVER_FEATURE_SELECT, COMMON_NUM_QUEUES,
@@ -1197,49 +1207,7 @@ pub fn virtio_pci_attach(dev: &DevRef, sc: &VirtioPci, pa: &PciArgs) {
         }
     };
 
-    let nqueues = if layout.version_1 {
-        let common = layout.common;
-        let at = common.off as usize + COMMON_NUM_QUEUES;
-        layout
-            .bars
-            .get(common.bar)
-            .map_or(0, |m| usize::from(m.read_at::<u16>(at)))
-    } else {
-        0
-    };
-    let kick_off = MArray::new(M_DEVBUF, M_WAITOK, nqueues, |_| AtomicU32::new(NO_KICK));
-    let intr = MArray::new(M_DEVBUF, M_WAITOK, nintr as usize, |_| None);
-    let (Some(kick_off), Some(intr)) = (kick_off, intr) else {
-        kpanic(format_args!("virtio_pci_attach: out of memory"));
-    };
-    let core = MArc::new(
-        M_DEVBUF,
-        M_WAITOK,
-        VirtioPciCore {
-            xname: *dev.xname_bytes(),
-            flags,
-            pa: pa.clone(),
-            dmat,
-            version_1: layout.version_1,
-            nintr,
-            msix,
-            bars: layout.bars,
-            common: layout.common,
-            notify: layout.notify,
-            isr: layout.isr,
-            devcfg: layout.devcfg,
-            notify_mult: layout.notify_mult,
-            kick_off,
-            devcfg_off: AtomicU32::new(0),
-            irq_type: AtomicU8::new(IrqType::NoMsix as u8),
-            child: Mutexed::new(IPL_NONE, ChildState::Vacant),
-            attached: OnceStatic::new(),
-            intr: Mutexed::new(IPL_NONE, intr),
-        },
-    );
-    let Some(core) = core else {
-        kpanic(format_args!("virtio_pci_attach: out of memory"));
-    };
+    let core = make_core(*dev.xname_bytes(), flags, pa, dmat, layout, nintr, msix);
 
     core.set_irq_type(IrqType::NoMsix);
     if core.adjust_config_region(VIRTIO_CONFIG_DEVICE_CONFIG_NOMSI) {
@@ -1263,6 +1231,63 @@ pub fn virtio_pci_attach(dev: &DevRef, sc: &VirtioPci, pa: &PciArgs) {
     if !virtio_child_found(core.xname(), &child) {
         // err: no pci_mapreg_unmap() or pci_intr_unmap() (the mappings stay with the softc).
         core.set_status(VIRTIO_CONFIG_DEVICE_STATUS_FAILED);
+    }
+}
+
+/// The transport's state over what the attach mapped (`layout`): one doorbell slot per queue
+/// the 1.0 device has (`num_queues`, read once), `nintr` vector slots, no child yet.
+fn make_core(
+    xname: [u8; 16],
+    flags: i32,
+    pa: &PciArgs,
+    dmat: DmaRef,
+    layout: Layout,
+    nintr: u32,
+    msix: bool,
+) -> MArc<VirtioPciCore> {
+    let nqueues = if layout.version_1 {
+        let common = layout.common;
+        let at = common.off as usize + COMMON_NUM_QUEUES;
+        layout
+            .bars
+            .get(common.bar)
+            .map_or(0, |m| usize::from(m.read_at::<u16>(at)))
+    } else {
+        0
+    };
+    let kick_off = MArray::new(M_DEVBUF, M_WAITOK, nqueues, |_| AtomicU32::new(NO_KICK));
+    let intr = MArray::new(M_DEVBUF, M_WAITOK, nintr as usize, |_| None);
+    let (Some(kick_off), Some(intr)) = (kick_off, intr) else {
+        kpanic(format_args!("virtio_pci_attach: out of memory"));
+    };
+    let core = MArc::new(
+        M_DEVBUF,
+        M_WAITOK,
+        VirtioPciCore {
+            xname,
+            flags,
+            pa: pa.clone(),
+            dmat,
+            version_1: layout.version_1,
+            nintr,
+            msix,
+            bars: layout.bars,
+            common: layout.common,
+            notify: layout.notify,
+            isr: layout.isr,
+            devcfg: layout.devcfg,
+            notify_mult: layout.notify_mult,
+            kick_off,
+            devcfg_off: AtomicU32::new(0),
+            irq_type: AtomicU8::new(IrqType::NoMsix as u8),
+            child: Mutexed::new(IPL_NONE, ChildState::Vacant),
+            attached: OnceStatic::new(),
+            intr: Mutexed::new(IPL_NONE, intr),
+        },
+    );
+    match core {
+        Some(core) => core,
+        None => kpanic(format_args!("virtio_pci_attach: out of memory")),
     }
 }
 
@@ -1680,6 +1705,139 @@ impl Driver for VirtioPciDriver {
         None
     }
 }
+#[cfg(any(test, feature = "doubles"))]
+/// The four registers of a virtio capability: `next`, its length and type, the window.
+pub(crate) fn vcap(next: u32, len: u32, ty: u32, bar: u32, off: u32, length: u32) -> [u32; 4] {
+    [0x09 | next << 8 | len << 16 | ty << 24, bar, off, length]
+}
+
+#[cfg(any(test, feature = "doubles"))]
+/// Writes registers of function 0:3:0.
+pub(crate) fn set_regs(fake: &mut FakeChipset, regs: &[(i32, u32)]) {
+    let funcs = fake
+        .funcs
+        .get_mut()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let func = funcs.entry((0, 3, 0)).or_default();
+    for &(reg, v) in regs {
+        func.regs[(reg / 4) as usize] = v;
+    }
+}
+
+#[cfg(any(test, feature = "doubles"))]
+/// The capability list of a 1.0 function: common at 0x40 (BAR 1), then an MSI-X
+/// capability of `msix` vectors (a power management one without), notify (BAR 1, 0x3000)
+/// at 0x5c with a multiplier of 4, ISR (0x1000) at 0x70, device (0x2000) at 0x80.
+pub(crate) fn caps_10(fake: &mut FakeChipset, msix: Option<u32>) {
+    let mut regs = alloc::vec![
+        (PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT),
+        (PCI_CAPLISTPTR_REG, 0x40),
+    ];
+    let mut at = |off: i32, words: &[u32]| {
+        for (i, &w) in words.iter().enumerate() {
+            regs.push((off + 4 * i as i32, w));
+        }
+    };
+    at(0x40, &vcap(0x50, 16, 1, 1, 0, COMMON_CFG_LEN as u32));
+    let other = match msix {
+        Some(n) => 0x11 | 0x5c << 8 | (n - 1) << 16,
+        None => 0x01 | 0x5c << 8,
+    };
+    at(0x50, &[other, 0, 0]);
+    at(0x5c, &vcap(0x70, 20, 2, 1, 0x3000, 0x1000));
+    at(0x6c, &[4]);
+    at(0x70, &vcap(0x80, 16, 3, 1, 0x1000, 1));
+    at(0x80, &vcap(0, 16, 4, 1, 0x2000, 0x100));
+    set_regs(fake, &regs);
+}
+
+/// Benches (feature `doubles`, `sys/kernel/benches/dev.rs`'s `virtio_pci.*` rows): a 1.0
+/// function of two queues of 8 (no MSI-X capability) behind the tests' fake host bridge
+/// (`FakeChipset`), BAR 1 four leaked host pages, mapped and laid out by
+/// `virtio_pci_attach_10` and made a transport as the attach makes it, without autoconf;
+/// [`VirtioPciBench::finish`] hands it the child's queues as `attach_finish` does and keeps
+/// queue 0's per-VQ vector record, which [`VirtioPciBench::queue_intr`] runs as the
+/// controller would. The caller installed the page system and the kernel maps
+/// (`testutil::pages_install`, `testutil::kernel_maps_install`).
+#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+pub struct VirtioPciBench {
+    /// The transport.
+    core: MArc<VirtioPciCore>,
+    /// Queue 0's vector record, once [`VirtioPciBench::finish`] made it.
+    slot: Option<AnyArc>,
+}
+
+#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+impl VirtioPciBench {
+    /// The function's transport over `dmat`; `None` when its layout is refused.
+    pub fn make(dmat: DmaRef) -> Option<Self> {
+        #[repr(C, align(4096))]
+        struct DevPages([u8; 0x4000]);
+        let mut pages = Box::new(DevPages([0; 0x4000]));
+        for (off, v) in [
+            (COMMON_NUM_QUEUES, 2u16),
+            (COMMON_QUEUE_SIZE, 8),
+            (COMMON_QUEUE_NOTIFY_OFF, 1),
+        ] {
+            pages.0[off..off + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        let frames = Box::leak(pages).0.as_ptr().expose_provenance() as u64;
+        let mut fake = FakeChipset::new();
+        fake.add(0, 3, 0, pci_id_code(0x1af4, 0x1041), 0x0200_0001)
+            .bar(1, 0x4000, PCI_MAPREG_TYPE_MEM, 0xfe00_0000);
+        caps_10(&mut fake, None);
+        fake.ranges
+            .push((PciSpace::Mem, 0xfe00_0000, frames, 0x4000));
+        let pc = fake.leak();
+        let mut bus = fake_bus(pc);
+        bus.dmat = Some(dmat);
+        let mut pa = PciArgs::new(&bus, 3, 0, pc.make_tag(0, 3, 0));
+        pa.id = pci_id_code(0x1af4, 0x1041);
+        pa.class = 0x0200_0001;
+        let layout = virtio_pci_attach_10("vbench0", &pa).ok()?;
+        let mut xname = [0u8; 16];
+        xname[..7].copy_from_slice(b"vbench0");
+        let core = make_core(xname, 0, &pa, dmat, layout, 1, false);
+        Some(Self { core, slot: None })
+    }
+
+    /// The child's handle on the transport.
+    pub fn transport(&self) -> Box<dyn VirtioTransport> {
+        Box::new(PciHandle(self.core.clone()))
+    }
+
+    /// `attach_finish`'s first half (the child and its queues recorded, each queue set up and
+    /// its doorbell placed) and queue 0's per-VQ vector record.
+    pub fn finish(&mut self, child: ChildRef, queues: &[QueueSetup]) -> Result<(), Errno> {
+        let a = Attached::new(self.core.xname(), child, queues)?;
+        if self.core.attached.set(a).is_err() {
+            return Err(Errno::EBUSY);
+        }
+        for q in queues {
+            self.core.setup_queue(q);
+        }
+        self.core.set_irq_type(IrqType::MsixPerVq);
+        let rec = MArc::new(
+            M_DEVBUF,
+            M_NOWAIT,
+            VecSlot {
+                core: self.core.clone(),
+                work: SlotWork::Queue(0),
+            },
+        )
+        .ok_or(Errno::ENOMEM)?;
+        self.slot = Some(MArc::erase(rec));
+        Ok(())
+    }
+
+    /// Queue 0's MSI-X vector (`virtio_pci_queue_intr`), as its controller runs it; 0
+    /// before [`VirtioPciBench::finish`].
+    pub fn queue_intr(&self) -> i32 {
+        self.slot
+            .as_ref()
+            .map_or(0, |rec| virtio_pci_vec_intr(rec, &InIrq::host()))
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1695,51 +1853,9 @@ mod tests {
     // and the detach.
 
     use super::*;
-    use crate::dev::pci::pcireg::{
-        PCI_CAPLISTPTR_REG, PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT, pci_id_code,
-    };
-    use crate::dev::pci::pcivar::{FakeChipset, PciChipsetRef, fake_bus};
+    use crate::dev::pci::pcireg::pci_id_code;
+    use crate::dev::pci::pcivar::{PciChipsetRef, fake_bus};
     use crate::dev::pci::virtio_pcireg::VIRTIO_PCI_CAP_PCI_CFG;
-
-    /// The four registers of a virtio capability: `next`, its length and type, the window.
-    fn vcap(next: u32, len: u32, ty: u32, bar: u32, off: u32, length: u32) -> [u32; 4] {
-        [0x09 | next << 8 | len << 16 | ty << 24, bar, off, length]
-    }
-
-    /// Writes registers of function 0:3:0.
-    fn set_regs(fake: &mut FakeChipset, regs: &[(i32, u32)]) {
-        let funcs = fake.funcs.get_mut().unwrap();
-        let func = funcs.entry((0, 3, 0)).or_default();
-        for &(reg, v) in regs {
-            func.regs[(reg / 4) as usize] = v;
-        }
-    }
-
-    /// The capability list of a 1.0 function: common at 0x40 (BAR 1), then an MSI-X
-    /// capability of `msix` vectors (a power management one without), notify (BAR 1, 0x3000)
-    /// at 0x5c with a multiplier of 4, ISR (0x1000) at 0x70, device (0x2000) at 0x80.
-    fn caps_10(fake: &mut FakeChipset, msix: Option<u32>) {
-        let mut regs = std::vec![
-            (PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT),
-            (PCI_CAPLISTPTR_REG, 0x40),
-        ];
-        let mut at = |off: i32, words: &[u32]| {
-            for (i, &w) in words.iter().enumerate() {
-                regs.push((off + 4 * i as i32, w));
-            }
-        };
-        at(0x40, &vcap(0x50, 16, 1, 1, 0, COMMON_CFG_LEN as u32));
-        let other = match msix {
-            Some(n) => 0x11 | 0x5c << 8 | (n - 1) << 16,
-            None => 0x01 | 0x5c << 8,
-        };
-        at(0x50, &[other, 0, 0]);
-        at(0x5c, &vcap(0x70, 20, 2, 1, 0x3000, 0x1000));
-        at(0x6c, &[4]);
-        at(0x70, &vcap(0x80, 16, 3, 1, 0x1000, 1));
-        at(0x80, &vcap(0, 16, 4, 1, 0x2000, 0x100));
-        set_regs(fake, &regs);
-    }
 
     #[test]
     fn the_match_table_is_the_c_s() {
