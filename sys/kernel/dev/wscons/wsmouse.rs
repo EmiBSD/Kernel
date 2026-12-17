@@ -2437,10 +2437,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn fake_ops(_parent: &DevRef) -> Box<dyn WsMouse> {
-        Box::new(FakeMouse)
-    }
-
     /// `an_attached_mouse_feeds_its_mux`'s own count: `ENABLED` is shared with every other
     /// test that opens a `FakeMouse`, and those run in parallel with it.
     static UNIT30_ENABLED: AtomicI32 = AtomicI32::new(0);
