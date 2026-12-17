@@ -861,20 +861,27 @@ fn collider_of(st: &SdState, w: WuId) -> Option<WuId> {
 
 /// The unit a parity write `w`'s reads go to: its own (`fresh`, `wu_r`), or, for a write
 /// re-run by `sr_raid_recreate_wu` (`requeue`), the read unit already before it in the
-/// chain (a deferred write's reads unit: `SR_WUF_DISCIPLINE`, no transfer), its ccbs
-/// released. A rebuild's write unit is deferred without a transfer too, but it is the
-/// rebuild thread's (`SR_WUF_REBUILD`) and is never taken.
+/// chain (a deferred unit without a transfer), its ccbs released. That unit must be `w`'s
+/// own reads: a client write's carries `SR_WUF_DISCIPLINE`, a rebuild step's write's
+/// (`SR_WUF_REBUILD | SR_WUF_WAKEUP`) the step's read unit (`SR_WUF_REBUILD` alone). A
+/// rebuild step's write unit is deferred without a transfer too, but the rebuild thread
+/// sleeps on it: before a client write it is never taken.
 pub(crate) fn sr_parity_reads(
     st: &mut SdState,
     w: WuId,
     requeue: bool,
     fresh: Option<WuId>,
 ) -> ParityReads {
+    let own = if st.unit(w).flags & SR_WUF_REBUILD != 0 {
+        SR_WUF_REBUILD
+    } else {
+        SR_WUF_DISCIPLINE
+    };
     if requeue
         && let Some(p) = collider_of(st, w)
         && st.unit(p).xs.is_none()
         && st.unit(p).on() == WuQueue::Def
-        && st.unit(p).flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == SR_WUF_DISCIPLINE
+        && st.unit(p).flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD | SR_WUF_WAKEUP) == own
     {
         sr_wu_release_ccbs(st, p);
         return ParityReads {
@@ -2450,6 +2457,48 @@ mod tests {
         drop(st);
         sr_wu_put(sd, w);
         sr_wu_put(sd, step);
+    }
+
+    #[test]
+    fn a_requeued_rebuild_step_reuses_its_own_reads() {
+        // The rebuild step's write unit re-run (rw_own): its read unit before it
+        // (SR_WUF_REBUILD alone, deferred, no transfer) is its reads, reused; a client
+        // write's reads unit is not.
+        let a = array(3);
+        let sd = &a.sd;
+        let unit = || sr_wu_get(sd).expect("a unit");
+        let (r, w) = (unit(), unit());
+        let mut st = sd.state.lock();
+        let u = st.unit(r);
+        u.state = SR_WU_DEFERRED;
+        u.flags = SR_WUF_REBUILD;
+        u.collider = Some(w);
+        st.wu_enqueue(r, WuQueue::Def);
+        let u = st.unit(w);
+        u.state = SR_WU_DEFERRED;
+        u.flags = SR_WUF_REBUILD | SR_WUF_WAKEUP;
+        st.wu_enqueue(w, WuQueue::Def);
+        assert_eq!(
+            sr_parity_reads(&mut st, w, true, None).r,
+            Some(r),
+            "the step's reads"
+        );
+        st.unit(r).flags = SR_WUF_DISCIPLINE;
+        assert_eq!(
+            sr_parity_reads(&mut st, w, true, None).r,
+            None,
+            "not a write's reads"
+        );
+        for u in [r, w] {
+            st.wu_dequeue(u);
+            let x = st.unit(u);
+            x.state = SR_WU_PENDING;
+            x.collider = None;
+            x.flags = 0;
+        }
+        drop(st);
+        sr_wu_put(sd, w);
+        sr_wu_put(sd, r);
     }
 
     #[test]
