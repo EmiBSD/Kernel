@@ -47,37 +47,46 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<dev/pv/vioblkreg.h>`: the virtio block device's configuration registers, feature bits,
-//! request types and status codes, and the request header.
+//! `<dev/pv/vioblkreg.h>` in the kernel: the virtio block device's configuration registers,
+//! feature bits, request types and status codes, and the request header.
 //!
 //! Upstream: sys/dev/pv/vioblkreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/pv/vioblkreg.rs@e8249449d905
 //!
 //! A request on the queue is the header (device-readable), the payload of
 //! `512 * sector`-addressed bytes (absent for a flush) and one status byte the device writes.
 //!
 //! ## Deviations
-//! - The configuration register offsets are `i32`, the type the `virtio_read_device_config_*`
-//!   functions take (`dev/pv/virtiovar.rs`); the feature bits are `u64` like the core's.
-//! - `struct virtio_blk_req_hdr` is `#[repr(C, packed)]` (the C's `__packed`); its member
-//!   `type` is `r#type`. The fields are in the CPU's byte order, as in C: both archs are
+//! - The fields of the header are in the CPU's byte order, as in C: both archs are
 //!   little-endian, which is what virtio 1.0 devices expect.
+//!
+//! ## Redesign
+//! - The configuration register offsets are `usize`, the type the kernel's
+//!   `VirtioTransport::read_config_*` take (LZ's were `i32`, for the legacy
+//!   `virtio_read_device_config_*`).
+//! - `struct virtio_blk_req_hdr` is a wire structure (`sysdefs::abi_pod!`, which proves it has
+//!   no padding: the C's `__packed` is the same layout here, its members being naturally
+//!   aligned), written into the driver's `DmaBuf` with `DmaBuf::write` instead of a field of a
+//!   request the device memory holds.
+
+use sysdefs::abi_pod;
 
 // Configuration registers
 
 /// `VIRTIO_BLK_CONFIG_CAPACITY`: 64bit.
-pub const VIRTIO_BLK_CONFIG_CAPACITY: i32 = 0;
+pub const VIRTIO_BLK_CONFIG_CAPACITY: usize = 0;
 /// `VIRTIO_BLK_CONFIG_SIZE_MAX`: 32bit.
-pub const VIRTIO_BLK_CONFIG_SIZE_MAX: i32 = 8;
+pub const VIRTIO_BLK_CONFIG_SIZE_MAX: usize = 8;
 /// `VIRTIO_BLK_CONFIG_SEG_MAX`: 32bit.
-pub const VIRTIO_BLK_CONFIG_SEG_MAX: i32 = 12;
+pub const VIRTIO_BLK_CONFIG_SEG_MAX: usize = 12;
 /// `VIRTIO_BLK_CONFIG_GEOMETRY_C`: 16bit.
-pub const VIRTIO_BLK_CONFIG_GEOMETRY_C: i32 = 16;
+pub const VIRTIO_BLK_CONFIG_GEOMETRY_C: usize = 16;
 /// `VIRTIO_BLK_CONFIG_GEOMETRY_H`: 8bit.
-pub const VIRTIO_BLK_CONFIG_GEOMETRY_H: i32 = 18;
+pub const VIRTIO_BLK_CONFIG_GEOMETRY_H: usize = 18;
 /// `VIRTIO_BLK_CONFIG_GEOMETRY_S`: 8bit.
-pub const VIRTIO_BLK_CONFIG_GEOMETRY_S: i32 = 19;
+pub const VIRTIO_BLK_CONFIG_GEOMETRY_S: usize = 19;
 /// `VIRTIO_BLK_CONFIG_BLK_SIZE`: 32bit.
-pub const VIRTIO_BLK_CONFIG_BLK_SIZE: i32 = 20;
+pub const VIRTIO_BLK_CONFIG_BLK_SIZE: usize = 20;
 
 // Feature bits
 
@@ -148,7 +157,7 @@ pub const VIRTIO_BLK_SECTOR_SIZE: u32 = 512;
 
 /// `struct virtio_blk_req_hdr`: request header structure. A `512 * sector` byte payload and
 /// a 1 byte status follow it on the queue.
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VirtioBlkReqHdr {
     /// `type`: `VIRTIO_BLK_T_*`.
@@ -159,12 +168,20 @@ pub struct VirtioBlkReqHdr {
     pub sector: u64,
 }
 
+abi_pod!(VirtioBlkReqHdr {
+    r#type: u32,
+    ioprio: u32,
+    sector: u64,
+});
+
 const _: () = assert!(size_of::<VirtioBlkReqHdr>() == 16);
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::assert_eq;
+
     use super::*;
 
     #[test]
@@ -187,6 +204,22 @@ mod tests {
             VIRTIO_BLK_ID_BYTES, VIRTIO_BLK_SECTOR_SIZE,
         );
         crate::reftest::assert_complete(&defs, "VIRTIO_BLK_", &names);
+    }
+
+    #[test]
+    fn the_header_is_the_c_layout() {
+        // `struct virtio_blk_req_hdr`: type at 0, ioprio at 4, sector at 8, 16 bytes, in the
+        // CPU's (little-endian) order.
+        let h = VirtioBlkReqHdr {
+            r#type: VIRTIO_BLK_T_OUT,
+            ioprio: 0,
+            sector: 0x0102_0304_0506_0708,
+        };
+        let b = hal::user::bytes_of(core::slice::from_ref(&h));
+        assert_eq!(b.len(), 16);
+        assert_eq!(b[..4], [1, 0, 0, 0]);
+        assert_eq!(b[4..8], [0; 4]);
+        assert_eq!(b[8..], [8, 7, 6, 5, 4, 3, 2, 1]);
     }
 }
 /* </TESTS> */

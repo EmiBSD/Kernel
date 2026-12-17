@@ -19,12 +19,17 @@
 /* <CODE> */
 //! The paravirtual devices in the kernel: OpenBSD's `sys/dev/pv/`. The virtio core (the
 //! virtqueue and what a child asks of its transport, N7.3a) and its children as they move:
-//! viornd(4) and viomb(4) (N7.3a), vio(4) (N7.3b), viogpu(4) (N7.9ac4).
+//! viornd(4) and viomb(4) (N7.3a), vio(4) (N7.3b), viogpu(4) (N7.9ac4), vioblk(4) and
+//! vioscsi(4) with their registers (N7.4c).
 
 pub mod if_vio;
+pub mod vioblk;
+pub mod vioblkreg;
 pub mod viogpu;
 pub mod viomb;
 pub mod viornd;
+pub mod vioscsi;
+pub mod vioscsireg;
 pub mod virtio;
 pub mod virtioreg;
 /* </CODE> */

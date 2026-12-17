@@ -198,9 +198,15 @@
 //!   arguments for a legacy child ([`VirtioArgs::legacy`], scaffolding).
 //! - A queue the device was told about ([`Virtqueue::setup`]) and not told to forget
 //!   ([`Virtqueue::free`]) keeps its ring when it is dropped (the pages are never freed, and
-//!   the drop says so once), where the C's error paths leak the whole queue; the request a
-//!   queue holds while the device has it (the C's `qe_vr_index`) is N7.4c's, with vioblk
-//!   (P43).
+//!   the drop says so once), where the C's error paths leak the whole queue.
+//! - N7.4c: the request a slot stands for (the C's `qe_vr_index`, which vioblk and vioscsi
+//!   write into the entry and read back at the completion) is the entry's `vr_index`
+//!   ([`Virtqueue::set_vr_index`], [`Virtqueue::vr_index`]), `None` until set and again after
+//!   [`Virtqueue::init`]; a generic queue over the child's request type (P43) is not written:
+//!   the C has a field, and four children have no request. The drivers' walk of `vq_desc` to
+//!   check that a reserved chain is one block (`vd[r].next == slot + r + 1`) and their test of
+//!   `vq_indirect` are [`Virtqueue::chain_contiguous`] and [`Virtqueue::has_indirect`], so the
+//!   descriptor table and the indirect area stay private.
 //! - N7.3b: `virtio_intr_establish`'s handler and argument (vio's `vio_config_intr` with the
 //!   softc, `vio_ctrl_intr` with the control queue, `vio_queue_intr` with a `vio_queue`) ->
 //!   a [`VecWork`], data the transport's vector runs through [`ChildRef::run`]: the C has
@@ -388,6 +394,9 @@ struct VqEntry {
     next: Option<u16>,
     /// `qe_indirect` with `qe_desc_base`: the table of the chain, for a head.
     chain: Chain,
+    /// `qe_vr_index`: the child's request this slot stands for; `None` until the child sets
+    /// it ([`Virtqueue::set_vr_index`]) and again after [`Virtqueue::init`].
+    vr_index: Option<u16>,
 }
 
 /// `struct virtqueue`: one queue of a device, owned by its child's state.
@@ -586,7 +595,9 @@ impl Virtqueue {
         self.free = None;
         for i in (0..vq_size).rev() {
             let head = self.free;
-            self.entry_mut(i).next_free = head;
+            let e = self.entry_mut(i);
+            e.next_free = head;
+            e.vr_index = None;
             self.free = Some(i);
         }
         self.nfree = vq_size;
@@ -666,6 +677,41 @@ impl Virtqueue {
     /// The slots on the free list.
     pub fn nfree(&self) -> u16 {
         self.nfree
+    }
+
+    /// `vq->vq_indirect != NULL`: the queue has indirect descriptor tables (the feature was
+    /// negotiated and the queue's `maxnsegs` is above one).
+    pub fn has_indirect(&self) -> bool {
+        self.indirect_off.is_some()
+    }
+
+    /// `vq->vq_entries[slot].qe_vr_index = i`: `slot` stands for the child's request `i`
+    /// until [`Virtqueue::init`]. A slot out of the queue is `panic(9)`.
+    pub fn set_vr_index(&mut self, slot: u16, i: u16) {
+        self.entry_mut(slot).vr_index = Some(i);
+    }
+
+    /// `vq->vq_entries[slot].qe_vr_index`: the child's request `slot` stands for; `None` when
+    /// none was set since [`Virtqueue::init`] (a slot of a queue the child does not fill). A
+    /// slot out of the queue is `panic(9)`.
+    pub fn vr_index(&self, slot: u16) -> Option<u16> {
+        self.entry(slot).vr_index
+    }
+
+    /// The drivers' check after `virtio_enqueue_reserve` of `n` descriptors at `slot` in the
+    /// queue's own table (vioblk.c and vioscsi.c's `alloc_reqs`): the chain is the block
+    /// `vq_desc[slot .. slot + n]` (`vd[r].next == slot + r + 1` for every `r < n - 1`) and
+    /// the last descriptor's `next` is 0, as [`Virtqueue::enqueue_trim`] assumes. `false`
+    /// for a slot whose chain is indirect, an `n` of 0, or a block past the table.
+    pub fn chain_contiguous(&self, slot: u16, n: usize) -> bool {
+        if n == 0
+            || usize::from(slot) + n > usize::from(self.num)
+            || self.entry(slot).chain != Chain::Direct
+        {
+            return false;
+        }
+        let last = slot + (n - 1) as u16;
+        (slot..last).all(|d| self.d_next(0, d) == d + 1) && self.d_next(0, last) == 0
     }
 
     /// `vq_queued`.
@@ -2779,6 +2825,81 @@ mod tests {
         assert_eq!(virtio_device_string(16), "GPU");
         assert_eq!(virtio_device_string(17), "Unknown");
         assert_eq!(virtio_device_string(-1), "Unknown");
+    }
+
+    #[test]
+    fn a_slots_request_index_is_kept_until_init() {
+        // vioblk's and vioscsi's use: a slot reserved for good, its request named once, the
+        // name read back at each completion; gone after a reinit.
+        let (t, mut vq) = queue(8, 0, 1);
+        assert_eq!(vq.vr_index(3), None);
+        let slot = vq.enqueue_prep().unwrap();
+        vq.enqueue_reserve(slot, 3).unwrap();
+        vq.set_vr_index(slot, 5);
+        for i in 0..3u64 {
+            let seg = DmaSeg {
+                addr: 0x1000 * (i + 1),
+                len: 16,
+            };
+            vq.enqueue(slot, &[seg], i < 2);
+        }
+        vq.enqueue_commit(&t, Some(slot), true);
+        vq.device().use_slot(u32::from(slot), 1);
+        assert!(vq.check());
+        assert_eq!(vq.dequeue(), Ok((slot, 1)));
+        assert_eq!(vq.vr_index(slot), Some(5));
+        assert!((1..8).all(|s| vq.vr_index(s).is_none()));
+
+        let _ = virtio_reinit_start(&t, 0, &mut [&mut vq]);
+        virtio_reinit_end(&t);
+        assert!((0..8).all(|s| vq.vr_index(s).is_none()));
+    }
+
+    #[test]
+    fn a_fresh_reservation_is_contiguous_and_a_shuffled_one_is_not() {
+        // The drivers' check (vioblk.c and vioscsi.c's alloc_reqs): ALLOC_SEGS (19)
+        // descriptors a slot, reserved in turn on a fresh queue, are each one block.
+        let (_t, mut vq) = queue(64, 0, 1);
+        assert!(!vq.has_indirect());
+        for want in [0u16, 19, 38] {
+            let slot = vq.enqueue_prep().unwrap();
+            assert_eq!(slot, want);
+            vq.enqueue_reserve(slot, 19).unwrap();
+            assert!(vq.chain_contiguous(slot, 19));
+            assert!(
+                !vq.chain_contiguous(slot, 18),
+                "a shorter prefix's last next is not 0"
+            );
+        }
+        assert!(!vq.chain_contiguous(38, 30), "past the table");
+        assert!(!vq.chain_contiguous(0, 0));
+
+        // Slot 1 freed between 0 and 2: the next chain is 1, 3, 4.
+        let (_t, mut vq) = queue(8, 0, 1);
+        let s: Vec<u16> = (0..3).map(|_| vq.enqueue_prep().unwrap()).collect();
+        assert_eq!(s, [0, 1, 2]);
+        vq.enqueue_abort(1);
+        let slot = vq.enqueue_prep().unwrap();
+        assert_eq!(slot, 1);
+        vq.enqueue_reserve(slot, 3).unwrap();
+        assert!(!vq.chain_contiguous(slot, 3));
+    }
+
+    #[test]
+    fn has_indirect_follows_the_feature_and_maxnsegs() {
+        let (_t, vq) = queue(8, VIRTIO_F_RING_INDIRECT_DESC, 4);
+        assert!(vq.has_indirect());
+        let (_t, mut vq) = queue(8, VIRTIO_F_RING_INDIRECT_DESC, 4);
+        let slot = vq.enqueue_prep().unwrap();
+        vq.enqueue_reserve(slot, 3).unwrap();
+        assert!(
+            !vq.chain_contiguous(slot, 3),
+            "an indirect chain is not a block of vq_desc"
+        );
+        let (_t, vq) = queue(8, VIRTIO_F_RING_INDIRECT_DESC, 1);
+        assert!(!vq.has_indirect());
+        let (_t, vq) = queue(8, 0, 4);
+        assert!(!vq.has_indirect());
     }
 }
 /* </TESTS> */

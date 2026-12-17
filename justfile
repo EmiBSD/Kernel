@@ -1476,7 +1476,10 @@ cd_steps := disk_login + " " + \
 # --scsi-cd`) prints the same cd0 line and the same table. `scsibus3 at softraid0` is one
 # below OpenBSD's: vscsi(4) is not ported (arm64 conf.rs), while OpenBSD's GENERIC configures
 # vscsi0 and its scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4).
-cd_arm64 := "--expect 'scsibus0 at vioscsi0: 255 targets' " + \
+# N7.4c.0 (U129): vioscsi's own attach line, before vioscsi(4) and vioblk(4) move into the
+# kernel.
+cd_arm64 := "--expect 'vioscsi0 at virtio28: qsize 256' " + \
+    "--expect 'scsibus0 at vioscsi0: 255 targets' " + \
     "--expect 'cd0 at scsibus0 targ 0 lun 0: <QEMU, QEMU CD-ROM, 2.5+> removable' " + \
     "--expect 'scsibus1 at vioblk0: 1 targets' " + \
     "--expect 'sd0 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >' " + \

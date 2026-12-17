@@ -257,10 +257,13 @@
 //!   lookup the C does not make (its `scsi_iopool_get` and `put` take the kernel lock
 //!   alone; `iopl_mtx` guards the handler queue). The pop's walk runs only when a push
 //!   lands between its two atomics, over those pushes alone. An adapter's direct
-//!   `scsi_io_get` adds a push. bioctl(2) on a bus finds its header again through its node
-//!   (`node_of`, the unit table's entry, a lookup the C's softc pointer does not make):
-//!   bio(4) hands back the header's `&Device`, which covers the `Device` alone, and the
-//!   header is cast only from its block's own pointer (`legacy_device_ptr`).
+//!   `scsi_io_get` adds a push. bioctl(2) on a bus finds its node again from the header's
+//!   `&Device` bio(4) hands back (`node_of`, the unit table's entry, a lookup the C's softc
+//!   pointer does not make). The registry is handed to the kernel's scsibus at boot
+//!   ([`scsibus_bio_install`], `hal_bridges_register`), not by the first legacy adapter's
+//!   `config_found`, so a bus under a kernel adapter (vioblk, vioscsi: N7.4c) registers
+//!   with bio(4) as the C's every bus does; such a bus has a shadow header with no
+//!   `sb_native`, which is why the call goes through the node.
 
 use alloc::boxed::Box;
 use core::cell::Cell;
@@ -1555,15 +1558,21 @@ impl kconf::Bio for ScsibusBio {
 }
 
 /// `scsibus_bioctl`, bio(4)'s call into the kernel's bus. bio(4) hands back the header's
-/// `&Device`, which covers the `Device` alone, so the header is found again through its
-/// node (`node_of`: the unit table's entry, a lookup the C's softc pointer does not make,
-/// on bioctl(2)'s path only).
+/// `&Device`, the bus node's legacy header (a legacy adapter's filled one, or a kernel
+/// adapter's shadow), so the node is found again from it (`node_of`: the unit table's
+/// entry, a lookup the C's softc pointer does not make, on bioctl(2)'s path only).
 fn scsibus_bioctl(dev: &Device, cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {
-    let node = header_of(&crate::kern::subr_autoconf::node_of(dev)).node()?;
+    let node = crate::kern::subr_autoconf::node_of(dev);
     match SCSIBUS_BIOCTL.get() {
-        Some(f) => f(node, cmd, addr),
+        Some(f) => f(&node, cmd, addr),
         None => Err(ENOTTY),
     }
+}
+
+/// Hands bio(4)'s registry to the kernel's scsibus (the `Bio` bridge), once, before any bus
+/// attaches (`hal_bridges_register`): every bus registers, a kernel adapter's included.
+pub fn scsibus_bio_install() {
+    kconf::scsibus_bio_register(&SCSIBUS_BIO);
 }
 
 /// `config_found(parent, &saa, scsiprint)` of an adapter in `bsd`: the kernel's `scsibus`
@@ -1573,7 +1582,6 @@ pub(crate) fn scsibus_config_found(parent: &Device, aux: *mut c_void) -> Option<
     // `#[repr(C)]` structure that begins with one, sdmmc's `sdmmc_attach_args`), alive for the
     // call; it is copied out at once.
     let saa = SaaCopy::new(unsafe { &*aux.cast::<ScsibusAttachArgs>() });
-    kconf::scsibus_bio_register(&SCSIBUS_BIO);
 
     let [quirks, flags, openings, buswidth, target] = saa.words;
     let ksaa = kconf::ScsibusAttachArgs {
