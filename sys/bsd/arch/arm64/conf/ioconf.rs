@@ -89,7 +89,6 @@ use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
 use crate::dev::fdt::virtio_mmio::VIRTIO_MMIO_CA;
 use crate::dev::ic::ahci::AHCI_CD;
-use crate::dev::ic::mpi::MPI_CD;
 use crate::dev::ic::nvme::NVME_CD;
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ic::re::RE_CD;
@@ -102,7 +101,6 @@ use crate::dev::pci::azalia::{AZALIA_CA, AZALIA_CD};
 use crate::dev::pci::if_em::{EM_CA, EM_CD};
 use crate::dev::pci::if_re_pci::RE_PCI_CA;
 use crate::dev::pci::if_vmx::{VMX_CA, VMX_CD};
-use crate::dev::pci::mpi_pci::MPI_PCI_CA;
 use crate::dev::pci::nvme_pci::NVME_PCI_CA;
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
@@ -152,6 +150,7 @@ use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
 use kernel::dev::pci::ehci_pci::EHCI;
+use kernel::dev::pci::mpi_pci::MPI;
 use kernel::dev::pci::ohci_pci::OHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
@@ -297,6 +296,11 @@ pub static PPB_CD: Cfdriver = Cfdriver::new(b"ppb", DV_DULL, CD_COCOVM);
 /// `Cfdata::native`, N7.10a). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
 /// the kernel's (N9.1).
 pub static XHCI_CD: Cfdriver = Cfdriver::new(b"xhci", DV_DULL, CD_SKIPHIBERNATE);
+
+/// `mpi_cd`: the name `cfdata[73]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::mpi_pci::MPI`, the row's `Cfdata::native`, N7.7c). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static MPI_CD: Cfdriver = Cfdriver::new(b"mpi", DV_DULL, 0);
 
 /// `usb_cd`: the name `cfdata[21]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::usb::usb::USB`, the row's `Cfdata::native`, N7.10a). Scaffolding
@@ -1435,9 +1439,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&VIOGPU),
-    // 73: mpi* at pci? (M16a)
+    // 73: mpi* at pci? (M16a; the kernel's driver, N7.7c)
     Cfdata::new(
-        &MPI_PCI_CA,
+        &CFATTACH_NATIVE,
         &MPI_CD,
         0,
         FSTATE_STAR,
@@ -1446,7 +1450,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&MPI),
     // 74: sdhc* at pci? (M16a)
     Cfdata::new(
         &SDHC_PCI_CA,
