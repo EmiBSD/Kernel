@@ -114,6 +114,16 @@
 //!   amplifier, or skipped unless it is of the record class; the slaves selected by default
 //!   (`recvols.cur`, the `record.slaves` control a program reads) follow from it, so the
 //!   test is kept.
+//! - `azalia_params2fmt` refuses a parameter set with no channel or with a precision the
+//!   format register has no code for (`EINVAL`), which the C writes as `0xffff` channels
+//!   and as 8 bits (provisional row 1004).
+//! - `trigger_*` refuse (`EINVAL`) a block of 0 bytes and a ring that is not a whole number
+//!   of blocks, with which `azalia_stream_intr`'s loop never ends (provisional row 1009),
+//!   and a ring longer than the one `allocm` made or no ring at all, which the C takes on
+//!   trust; audio(4) always asks within them, so nothing it does changes.
+//! - A second `allocm` of a direction no longer leaks the first ring, and freeing a ring
+//!   that is not the stream's frees it all the same (provisional row 1003): each ring owns
+//!   its memory ([`AzaliaRing`]).
 //!
 //! ## Redesign
 //! - LZ's `codec_t::az`, a raw back pointer to the softc used for `azalia_comresp`, the
@@ -134,7 +144,7 @@
 //! - [`Codec::wi`] is total and [`Codec::wi_mut`] returns an `Option` (above).
 //! - `azalia_codec_connect_stream` and `_disconnect_stream` take the codec and the stream's
 //!   direction, number and format instead of `stream_t` (whose `az` reached the codec): the
-//!   stream belongs to the controller (part B).
+//!   stream belongs to the controller ([`StreamId`], [`StreamCfg`]).
 //! - `AudioFormat` loses `driver_data`, a pointer the C never sets for azalia.
 //! - A node's name is written with [`snprintf_name`], which terminates after what fit as
 //!   `snprintf(9)` does (the kernel's `snprintf` leaves the terminator to its caller).
@@ -171,7 +181,22 @@
 //!   reserves room for every converter group (`azalia_codec_reserve_formats`), so a mixer
 //!   change of group under the codec lock allocates nothing; the C frees the array and
 //!   allocates another.
+//! - `stream_t` is split three ways: what `azalia_stream_init` fixes is [`StreamId`],
+//!   derived from [`Caps`]; the members' half (the BDL, the ring's segment, the format) is
+//!   [`StreamCfg`] in [`Soft`]; the interrupt's half (the positions and audio(4)'s
+//!   [`BlockIntr`], the C's `intr`/`intr_arg` pair) is `Run` in `Rings`. `trigger_*` store
+//!   the call-back last, under `AUDIO_LOCK`, once nothing can fail; `halt_*` take it out
+//!   under `AUDIO_LOCK` and drop it with no lock held; `azalia_stream_intr` clones it out
+//!   of the run state for each block and calls it with the lock's witness.
+//! - `azalia_hw_if` with its `void *` handle is [`AzaliaHw`], the [`AudioHw`] audio(4) gets
+//!   (decision 46): the members take the codec lock (`open`, `close`, `set_params`, the
+//!   mixer, `trigger_*`, `halt_*`), the shapes none (`round_buffersize`, `set_blksz`,
+//!   `set_nblks`). `allocm`/`freem` become [`AzaliaRing`], a [`RingMem`] that owns its
+//!   `DmaBuf`; audio(4) copies in and out of it under `AUDIO_LOCK` with no lock of the
+//!   driver's, and its `Drop` (the C's `freem`) clears the stream's segment if it is still
+//!   its own. The BDL is written as little-endian words.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -187,19 +212,24 @@ use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::dev::audioio::{
     AUMODE_PLAY, AUMODE_RECORD, AudioNaux, AudioNcd, AudioNheadphone, AudioNline, AudioNmicrophone,
-    AudioNspeaker, MAX_AUDIO_DEV_LEN, MixerDevinfo,
+    AudioNspeaker, MAX_AUDIO_DEV_LEN, MixerCtrl, MixerDevinfo,
 };
+use sysdefs::file::fcntl::{FREAD, FWRITE};
 
+use crate::assert::kassert;
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
-use crate::dev::audio::AUDIO_LOCK;
-use crate::dev::audio_if::{AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE, BlockIntr};
+use crate::dev::audio::{AUDIO_LOCK, audio_blksz_bytes};
+use crate::dev::audio_if::{
+    AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE, AudioGuard, AudioHw, AudioParams,
+    BlockIntr, HwCaps, RingMem, audio_bps, fill_sil,
+};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::pci::azalia_codec::{
     azalia_codec_enable_unsol, azalia_codec_fnode, azalia_codec_gpio_quirks,
     azalia_codec_init_dolby_atmos, azalia_codec_init_vtbl, azalia_codec_widget_quirks,
-    azalia_init_dacgroup, azalia_mixer_delete, azalia_mixer_init, azalia_unsol_event,
-    azalia_widget_enabled,
+    azalia_init_dacgroup, azalia_mixer_delete, azalia_mixer_get, azalia_mixer_init,
+    azalia_mixer_set, azalia_unsol_event, azalia_widget_enabled,
 };
 use crate::dev::pci::pci_subr::pci_findvendor;
 use crate::dev::pci::pcidevs::{
@@ -1871,7 +1901,8 @@ impl StreamId {
 pub struct StreamCfg {
     /// `bdlist`: `HDA_BDL_MAX` entries, made by `azalia_init_streams`.
     bdl: Option<DmaBuf>,
-    /// `buffer`'s segment: the ring `allocm` made last, while audio(4) holds it.
+    /// `buffer`'s segment: the ring `allocm` made last, while audio(4) holds it; its length
+    /// is the bytes asked for ([`ring_seg`]).
     seg: Option<DmaSeg>,
     /// `fmt`.
     fmt: u16,
@@ -2114,6 +2145,22 @@ impl Default for AzaliaSoftc {
 /// The controller as its codecs see it ([`HdaLink`]): each verb takes `AUDIO_LOCK` for its
 /// command and its answer, as the C's `azalia_comresp` takes `audio_lock`.
 pub struct LockedLink<'a>(&'a AzaliaCore);
+
+/// `azalia_hw_if` with its `hdl`: audio(4)'s methods over the controller ([`AudioHw`]).
+pub struct AzaliaHw(MArc<AzaliaCore>);
+
+/// The ring `azalia_allocm` makes for audio(4): it owns the DMA memory, which audio(4)
+/// copies in and out of under `AUDIO_LOCK` with no lock of the driver's (the controller
+/// reads and writes it on its own); the stream keeps only its segment. Dropping it is
+/// `azalia_freem`.
+pub struct AzaliaRing {
+    /// `buffer`: the ring's memory.
+    buf: DmaBuf,
+    /// The controller whose stream records the segment.
+    core: MArc<AzaliaCore>,
+    /// `AUMODE_PLAY` or `AUMODE_RECORD`.
+    dir: i32,
+}
 
 /// `pin_devices`.
 static PIN_DEVICES: [&[u8]; 16] = [
@@ -5180,6 +5227,645 @@ pub fn azalia_widget_check_conn(codec: &Codec, index: i32, mut depth: i32) -> bo
     }
     false
 }
+
+// ================================================================
+// Stream functions
+// ================================================================
+
+/// `azalia_stream_reset`: the stream stopped, put through its reset and its status bits
+/// cleared; `EIO` (the C's -1) when the controller does not enter or leave the reset.
+pub fn azalia_stream_reset(az: &AzaliaCore, s: &StreamId) -> Result<(), Errno> {
+    // Make sure RUN bit is zero before resetting
+    let ctl: u16 = az.str_read(s, HDA_SD_CTL);
+    az.str_write(s, HDA_SD_CTL, ctl & !HDA_SD_CTL_RUN);
+    delay(40);
+
+    // Start reset and wait for chip to enter.
+    let ctl: u16 = az.str_read(s, HDA_SD_CTL);
+    az.str_write(s, HDA_SD_CTL, ctl | HDA_SD_CTL_SRST);
+    let mut ctl = 0u16;
+    if !azalia_poll(|| {
+        ctl = az.str_read(s, HDA_SD_CTL);
+        ctl & HDA_SD_CTL_SRST != 0
+    }) {
+        // stream reset failure 1
+        return Err(Errno::EIO);
+    }
+
+    // Clear reset and wait for chip to finish
+    az.str_write(s, HDA_SD_CTL, ctl & !HDA_SD_CTL_SRST);
+    if !azalia_poll(|| az.str_read::<u16>(s, HDA_SD_CTL) & HDA_SD_CTL_SRST == 0) {
+        // stream reset failure 2
+        return Err(Errno::EIO);
+    }
+
+    let sts: u8 = az.str_read(s, HDA_SD_STS);
+    az.str_write(
+        s,
+        HDA_SD_STS,
+        sts | HDA_SD_STS_DESE | HDA_SD_STS_FIFOE | HDA_SD_STS_BCIS,
+    );
+    Ok(())
+}
+
+/// `azalia_stream_start`: the stream reset, its buffer descriptor list filled with the
+/// ring's `bufsize / blk` blocks, its descriptor programmed with the format `soft` keeps,
+/// the converters connected, then its run state stored under `AUDIO_LOCK` and the stream
+/// run. Called under `soft`. On success the block call-back in `intr` is swapped with the
+/// one the stream had, which the caller drops once both locks are released; on failure
+/// `intr` is left as it was (the C stores it before starting; here nothing of a failed
+/// start is kept).
+fn azalia_stream_start(
+    az: &AzaliaCore,
+    s: &mut Soft,
+    id: &StreamId,
+    bufsize: u32,
+    blk: u32,
+    intr: &mut Option<BlockIntr>,
+) -> Result<(), Errno> {
+    azalia_stream_reset(az, id)?;
+
+    az.str_write(id, HDA_SD_BDPL, 0u32);
+    az.str_write(id, HDA_SD_BDPU, 0u32);
+
+    // setup BDL: one entry per block, each asking for an interrupt
+    let st = s.stream(id.dir);
+    let fmt = st.fmt;
+    let (Some(seg), Some(bdl)) = (st.seg, st.bdl.as_mut()) else {
+        return Err(Errno::EINVAL);
+    };
+    let mut dmaaddr = seg.addr;
+    let dmaend = dmaaddr + u64::from(bufsize);
+    let mut index = 0;
+    while index < HDA_BDL_MAX {
+        let off = index * size_of::<BdlistEntry>();
+        bdl.write::<u32>(off, (dmaaddr as u32).to_le());
+        bdl.write::<u32>(off + 4, ptr_upper32(dmaaddr).to_le());
+        bdl.write::<u32>(off + 8, blk.to_le());
+        bdl.write::<u32>(off + 12, BDLIST_ENTRY_IOC.to_le());
+        dmaaddr += u64::from(blk);
+        index += 1;
+        if dmaaddr >= dmaend {
+            break;
+        }
+    }
+
+    let bdladdr = bdl.seg().addr;
+    az.str_write(id, HDA_SD_BDPL, bdladdr as u32);
+    az.str_write(id, HDA_SD_BDPU, ptr_upper32(bdladdr));
+    az.str_write(
+        id,
+        HDA_SD_LVI,
+        (index as u16).wrapping_sub(1) & HDA_SD_LVI_LVI,
+    );
+    let ctl2: u8 = az.str_read(id, HDA_SD_CTL2);
+    az.str_write(
+        id,
+        HDA_SD_CTL2,
+        (ctl2 & !HDA_SD_CTL2_STRM) | ((id.number as u8) << HDA_SD_CTL2_STRM_SHIFT),
+    );
+    az.str_write(id, HDA_SD_CBL, bufsize);
+    az.str_write(id, HDA_SD_FMT, fmt);
+
+    let codec = s.cur().ok_or(Errno::EINVAL)?;
+    if azalia_codec_connect_stream(&LockedLink(az), codec, id.dir, id.number, fmt).is_err() {
+        return Err(Errno::EINVAL);
+    }
+
+    // nothing can fail from here: the interrupt handler gets the run state, then the bit
+    let mut lk = AUDIO_LOCK.lock();
+    let run = az.rings.get_mut(&mut lk).run(id.dir);
+    run.bufsize = bufsize;
+    run.blk = blk;
+    run.swpos = 0;
+    core::mem::swap(&mut run.intr, intr);
+    let intctl = az.intctl.fetch_or(id.intr_bit, Ordering::Relaxed) | id.intr_bit;
+    az.regs.write(reg::INTCTL, intctl);
+
+    let ctl: u8 = az.str_read(id, HDA_SD_CTL);
+    az.str_write(
+        id,
+        HDA_SD_CTL,
+        ctl | (HDA_SD_CTL_DEIE | HDA_SD_CTL_FEIE | HDA_SD_CTL_IOCE | HDA_SD_CTL_RUN) as u8,
+    );
+    drop(lk);
+    Ok(())
+}
+
+/// `azalia_stream_halt`: the stream stopped, its interrupt bit cleared and its converters
+/// disconnected. Called under `soft`; the block call-back is taken out under `AUDIO_LOCK`
+/// (so no call-back runs once this returns) and given back for the caller to drop outside
+/// both locks.
+fn azalia_stream_halt(az: &AzaliaCore, s: &mut Soft, id: &StreamId) -> Option<BlockIntr> {
+    let ctl: u16 = az.str_read(id, HDA_SD_CTL);
+    az.str_write(
+        id,
+        HDA_SD_CTL,
+        ctl & !(HDA_SD_CTL_DEIE | HDA_SD_CTL_FEIE | HDA_SD_CTL_IOCE | HDA_SD_CTL_RUN),
+    );
+    let intctl = az.intctl.fetch_and(!id.intr_bit, Ordering::Relaxed) & !id.intr_bit;
+    az.regs.write(reg::INTCTL, intctl);
+    let intr = {
+        let mut lk = AUDIO_LOCK.lock();
+        az.rings.get_mut(&mut lk).run(id.dir).intr.take()
+    };
+    if let Some(codec) = s.cur() {
+        let _ = azalia_codec_disconnect_stream(&LockedLink(az), codec, id.dir);
+    }
+    intr
+}
+
+/// `azalia_stream_intr`: the stream's status acknowledged and, on a buffer completion,
+/// one block call-back to audio(4) per block the controller has moved past. Called with
+/// `AUDIO_LOCK` held (`lk`); the call-back is cloned out of the run state and called with
+/// the lock's witness, and the position advanced after it, in the C's order. A stream
+/// never triggered (`blk` 0) is acknowledged only: `trigger_*` refuses a block of 0 bytes
+/// (provisional row 1009).
+fn azalia_stream_intr(az: &AzaliaCore, id: &StreamId, lk: &mut AudioGuard<'_>) -> i32 {
+    let sts: u8 = az.str_read(id, HDA_SD_STS);
+    az.str_write(
+        id,
+        HDA_SD_STS,
+        sts | HDA_SD_STS_DESE | HDA_SD_STS_FIFOE | HDA_SD_STS_BCIS,
+    );
+
+    if sts & HDA_SD_STS_BCIS != 0 {
+        let lpib: u32 = az.str_read(id, HDA_SD_LPIB);
+        let mut fifos = u32::from(az.str_read::<u16>(id, HDA_SD_FIFOS));
+        if fifos & 1 != 0 {
+            fifos += 1;
+        }
+        let mut hwpos = lpib;
+        if id.dir == AUMODE_PLAY {
+            hwpos = hwpos.wrapping_add(fifos + 1);
+        }
+        let run = az.rings.get_mut(lk).run(id.dir);
+        let (bufsize, blk) = (run.bufsize, run.blk);
+        if blk == 0 {
+            return 1;
+        }
+        if hwpos >= bufsize {
+            hwpos = hwpos.wrapping_sub(bufsize);
+        }
+        loop {
+            let run = az.rings.get_mut(lk).run(id.dir);
+            if hwpos.wrapping_sub(run.swpos) < blk {
+                break;
+            }
+            let intr = run.intr.clone();
+            if let Some(intr) = &intr {
+                intr.block(lk);
+            }
+            let run = az.rings.get_mut(lk).run(id.dir);
+            run.swpos = run.swpos.wrapping_add(blk);
+            if run.swpos == bufsize {
+                run.swpos = 0;
+            }
+        }
+    }
+    1
+}
+
+// ================================================================
+// MI audio entries
+// ================================================================
+
+/// `azalia_match_format`: the index of the codec's format with the mode, encoding,
+/// precision and channels of `par`; `nformats` if there is none.
+pub fn azalia_match_format(codec: &Codec, mode: i32, par: &AudioParams) -> i32 {
+    codec
+        .formats
+        .iter()
+        .position(|f| {
+            mode == f.mode
+                && par.encoding == f.encoding
+                && par.precision == f.precision
+                && par.channels == f.channels
+        })
+        .map_or(codec.nformats(), |i| i as i32)
+}
+
+/// `azalia_set_params_sub`: `par` bent to a format and a rate the codec has for `mode`:
+/// first as asked, then 16-bit signed little-endian, then stereo, then both; the rate
+/// asked or 48 kHz. Nothing to do for a direction the codec has no converter for.
+pub fn azalia_set_params_sub(codec: &Codec, mode: i32, par: &mut AudioParams) -> Result<(), Errno> {
+    let oenc = par.encoding;
+    let opre = par.precision;
+    let nformats = codec.nformats();
+
+    if (mode == AUMODE_PLAY && codec.dacs.ngroups == 0)
+        || (mode == AUMODE_RECORD && codec.adcs.ngroups == 0)
+    {
+        return Ok(());
+    }
+
+    let mut i = azalia_match_format(codec, mode, par);
+    if i == nformats && (par.precision != 16 || par.encoding != AUDIO_ENCODING_SLINEAR_LE) {
+        // try with default encoding/precision
+        par.encoding = AUDIO_ENCODING_SLINEAR_LE;
+        par.precision = 16;
+        i = azalia_match_format(codec, mode, par);
+    }
+    if i == nformats && par.channels != 2 {
+        // try with default channels
+        par.encoding = oenc;
+        par.precision = opre;
+        par.channels = 2;
+        i = azalia_match_format(codec, mode, par);
+    }
+    // try with default everything
+    if i == nformats {
+        par.encoding = AUDIO_ENCODING_SLINEAR_LE;
+        par.precision = 16;
+        par.channels = 2;
+        i = azalia_match_format(codec, mode, par);
+        if i == nformats {
+            return Err(Errno::EINVAL);
+        }
+    }
+    let f = &codec.formats[i as usize];
+    if f.frequency_type == 0 {
+        return Err(Errno::EINVAL);
+    }
+
+    let rates = &f.frequency[..f.frequency_type as usize];
+    if !rates.iter().any(|&r| par.sample_rate == u64::from(r)) {
+        // try again with default
+        par.sample_rate = 48000;
+        if !rates.iter().any(|&r| par.sample_rate == u64::from(r)) {
+            return Err(Errno::EINVAL);
+        }
+    }
+    par.bps = audio_bps(par.precision);
+    par.msb = 1;
+
+    Ok(())
+}
+
+/// `azalia_trigger_output` and `azalia_trigger_input` past their handle: the stream of
+/// direction `dir` run over the first `len` bytes of the ring `allocm` made, a call-back
+/// per `blk` bytes. Under `soft`; the call-back the stream had before is dropped after it.
+fn azalia_trigger(
+    az: &AzaliaCore,
+    dir: i32,
+    len: usize,
+    blk: usize,
+    intr: BlockIntr,
+    param: &AudioParams,
+) -> Result<(), Errno> {
+    let mut slot = Some(intr);
+    let mut s = az.soft.lock();
+    let rv = azalia_trigger_locked(az, &mut s, dir, len, blk, param, &mut slot);
+    drop(s);
+    drop(slot);
+    rv
+}
+
+/// [`azalia_trigger`] under `soft`: the C's checks, in its order, then two of the ring's
+/// shape (provisional row 1009: a block of 0 bytes or a ring that is not a whole number of
+/// blocks never ends `azalia_stream_intr`'s loop; and the ring must be the one `allocm`
+/// made, which the C takes on trust).
+fn azalia_trigger_locked(
+    az: &AzaliaCore,
+    s: &mut Soft,
+    dir: i32,
+    len: usize,
+    blk: usize,
+    param: &AudioParams,
+    intr: &mut Option<BlockIntr>,
+) -> Result<(), Errno> {
+    let codec = s.cur().ok_or(Errno::ENXIO)?;
+    let ngroups = if dir == AUMODE_PLAY {
+        codec.dacs.ngroups
+    } else {
+        codec.adcs.ngroups
+    };
+    if ngroups == 0 {
+        // can't play without a DAC, can't record without an ADC
+        return Err(Errno::ENXIO);
+    }
+
+    let Ok(fmt) = azalia_params2fmt(param) else {
+        return Err(Errno::EINVAL);
+    };
+
+    let (Ok(bufsize), Ok(blk)) = (u32::try_from(len), u32::try_from(blk)) else {
+        return Err(Errno::EINVAL);
+    };
+    if blk == 0 || bufsize == 0 || bufsize % blk != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let st = s.stream(dir);
+    if !st.seg.is_some_and(|seg| len <= seg.len) {
+        return Err(Errno::EINVAL);
+    }
+    st.fmt = fmt;
+
+    let id = az.caps().stream(dir);
+    azalia_stream_start(az, s, &id, bufsize, blk, intr)
+}
+
+/// `azalia_halt_output` and `azalia_halt_input` past their handle.
+fn azalia_halt(az: &AzaliaCore, dir: i32) -> Result<(), Errno> {
+    let id = az.caps().stream(dir);
+    let mut s = az.soft.lock();
+    let intr = azalia_stream_halt(az, &mut s, &id);
+    drop(s);
+    drop(intr);
+    Ok(())
+}
+
+impl AudioHw for AzaliaHw {
+    fn caps(&self) -> HwCaps {
+        HwCaps::ROUND_BUFFERSIZE
+            | HwCaps::ALLOCM
+            | HwCaps::TRIGGER_OUTPUT
+            | HwCaps::TRIGGER_INPUT
+            | HwCaps::SET_BLKSZ
+            | HwCaps::SET_NBLKS
+    }
+
+    /// `azalia_open`: `ENODEV` for a direction the codec has no converter for.
+    fn open(&self, flags: i32) -> Result<(), Errno> {
+        let mut s = self.0.soft.lock();
+        let codec = s.cur().ok_or(Errno::ENODEV)?;
+        if flags & FWRITE != 0 && codec.dacs.ngroups == 0 {
+            return Err(Errno::ENODEV);
+        }
+        if flags & FREAD != 0 && codec.adcs.ngroups == 0 {
+            return Err(Errno::ENODEV);
+        }
+        codec.running += 1;
+        Ok(())
+    }
+
+    /// `azalia_close`.
+    fn close(&self) {
+        if let Some(codec) = self.0.soft.lock().cur() {
+            codec.running -= 1;
+        }
+    }
+
+    /// `azalia_set_params`.
+    fn set_params(
+        &self,
+        setmode: i32,
+        _usemode: i32,
+        play: &mut AudioParams,
+        rec: &mut AudioParams,
+    ) -> Result<(), Errno> {
+        let mut s = self.0.soft.lock();
+        let codec = s.cur().ok_or(Errno::EINVAL)?;
+        if codec.formats.is_empty() {
+            // codec has no formats
+            return Err(Errno::EINVAL);
+        }
+        if setmode & AUMODE_RECORD != 0 {
+            azalia_set_params_sub(codec, AUMODE_RECORD, rec)?;
+        }
+        if setmode & AUMODE_PLAY != 0 {
+            azalia_set_params_sub(codec, AUMODE_PLAY, play)?;
+        }
+        Ok(())
+    }
+
+    /// `azalia_halt_output`.
+    fn halt_output(&self) -> Result<(), Errno> {
+        azalia_halt(&self.0, AUMODE_PLAY)
+    }
+
+    /// `azalia_halt_input`.
+    fn halt_input(&self) -> Result<(), Errno> {
+        azalia_halt(&self.0, AUMODE_RECORD)
+    }
+
+    /// `azalia_set_port`: under `soft`, its verbs each under `AUDIO_LOCK`.
+    fn set_port(&self, mc: &mut MixerCtrl) -> Result<(), Errno> {
+        let az = &*self.0;
+        let mut s = az.soft.lock();
+        let co = s.cur().ok_or(Errno::EINVAL)?;
+        if mc.dev < 0 || mc.dev >= co.nmixers() {
+            return Err(Errno::EINVAL);
+        }
+        let m = &co.mixers[mc.dev as usize];
+        if mc.type_ != m.devinfo.type_ {
+            return Err(Errno::EINVAL);
+        }
+        let (nid, target) = (m.nid, m.target);
+        azalia_mixer_set(&LockedLink(az), co, nid, target, mc)
+    }
+
+    /// `azalia_get_port`.
+    fn get_port(&self, mc: &mut MixerCtrl) -> Result<(), Errno> {
+        let az = &*self.0;
+        let mut s = az.soft.lock();
+        let co = s.cur().ok_or(Errno::EINVAL)?;
+        if mc.dev < 0 || mc.dev >= co.nmixers() {
+            return Err(Errno::EINVAL);
+        }
+        let m = &co.mixers[mc.dev as usize];
+        mc.type_ = m.devinfo.type_;
+        azalia_mixer_get(&LockedLink(az), co, m.nid, m.target, mc)
+    }
+
+    /// `azalia_query_devinfo`.
+    fn query_devinfo(&self, mdev: &mut MixerDevinfo) -> Result<(), Errno> {
+        let mut s = self.0.soft.lock();
+        let co = s.cur().ok_or(Errno::ENXIO)?;
+        if mdev.index < 0 || mdev.index >= co.nmixers() {
+            return Err(Errno::ENXIO);
+        }
+        *mdev = co.mixers[mdev.index as usize].devinfo;
+        Ok(())
+    }
+
+    /// `azalia_allocm`: the ring of direction `dir`, allocated with no lock held; its
+    /// segment is recorded under `soft` for `trigger_*` (a second ring replaces the first's
+    /// segment, and each ring frees its own memory: provisional row 1003).
+    fn allocm(&self, dir: i32, size: usize) -> Option<Box<dyn RingMem>> {
+        let az = &*self.0;
+        let Ok(buf) = azalia_alloc_dmamem(az, size, 128) else {
+            printf(format_args!("{}: allocm failed\n", az.xname()));
+            return None;
+        };
+        let seg = ring_seg(&buf);
+        let ring = Box::new(AzaliaRing {
+            buf,
+            core: self.0.clone(),
+            dir,
+        });
+        az.soft.lock().stream(dir).seg = Some(seg);
+        Some(ring)
+    }
+
+    /// `azalia_round_buffersize`: must be multiple of 128.
+    fn round_buffersize(&self, _dir: i32, size: usize) -> usize {
+        let size = size & !0x7f; // must be multiple of 128
+        if size == 0 { 128 } else { size }
+    }
+
+    /// `azalia_trigger_output`.
+    fn trigger_output(
+        &self,
+        len: usize,
+        blksz: usize,
+        intr: BlockIntr,
+        par: &AudioParams,
+    ) -> Result<(), Errno> {
+        azalia_trigger(&self.0, AUMODE_PLAY, len, blksz, intr, par)
+    }
+
+    /// `azalia_trigger_input`.
+    fn trigger_input(
+        &self,
+        len: usize,
+        blksz: usize,
+        intr: BlockIntr,
+        par: &AudioParams,
+    ) -> Result<(), Errno> {
+        azalia_trigger(&self.0, AUMODE_RECORD, len, blksz, intr, par)
+    }
+
+    /// `azalia_set_blksz`: the block must be a multiple of 128 bytes.
+    fn set_blksz(
+        &self,
+        mode: i32,
+        play: &mut AudioParams,
+        rec: &mut AudioParams,
+        blksz: u32,
+    ) -> u32 {
+        // must be multiple of 128 bytes
+        let mult = audio_blksz_bytes(mode, play, rec, 128) as u32;
+        let blksz = blksz - blksz % mult;
+        if blksz == 0 { mult } else { blksz }
+    }
+
+    /// `azalia_set_nblks`: number of blocks must be <= `HDA_BDL_MAX`.
+    fn set_nblks(&self, _mode: i32, _par: &mut AudioParams, _blksz: u32, nblks: u32) -> u32 {
+        nblks.min(HDA_BDL_MAX as u32)
+    }
+}
+
+impl RingMem for AzaliaRing {
+    fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    fn copy_in(&mut self, off: usize, src: &[u8]) {
+        self.buf.copy_in(off, src);
+    }
+
+    fn copy_out(&self, off: usize, dst: &mut [u8]) {
+        self.buf.copy_out(off, dst);
+    }
+
+    /// Whole copies of `pat` over `len` bytes, written from a chunk of the stack filled
+    /// once; a last partial sample is left as it is ([`fill_sil`]).
+    fn fill(&mut self, off: usize, len: usize, pat: &[u8]) {
+        kassert!(
+            off.checked_add(len)
+                .is_some_and(|end| end <= self.buf.len())
+        );
+        if pat.is_empty() {
+            return;
+        }
+        let whole = len - len % pat.len();
+        let mut chunk = [0u8; 64];
+        let n = chunk.len() - chunk.len() % pat.len();
+        if n == 0 {
+            // a sample wider than the chunk: one copy each
+            let mut o = 0;
+            while o < whole {
+                self.buf.copy_in(off + o, pat);
+                o += pat.len();
+            }
+            return;
+        }
+        fill_sil(&mut chunk[..n], pat);
+        let mut done = 0;
+        while done < whole {
+            let k = n.min(whole - done);
+            self.buf.copy_in(off + done, &chunk[..k]);
+            done += k;
+        }
+    }
+}
+
+impl Drop for AzaliaRing {
+    /// `azalia_freem`: the stream forgets the segment if it is still this ring's, under
+    /// `soft`; the memory is freed after the lock, when the field drops.
+    fn drop(&mut self) {
+        let seg = ring_seg(&self.buf);
+        let mut s = self.core.soft.lock();
+        let st = s.stream(self.dir);
+        if st.seg == Some(seg) {
+            st.seg = None;
+        }
+    }
+}
+
+// --------------------------------
+// helpers for MI audio functions
+// --------------------------------
+
+/// What the stream records of a ring: its first bus address and the bytes audio(4) asked
+/// for (the segment may be longer, whole pages), against which `trigger_*` checks `len`.
+fn ring_seg(buf: &DmaBuf) -> DmaSeg {
+    DmaSeg {
+        len: buf.len(),
+        ..buf.seg()
+    }
+}
+
+/// `azalia_params2fmt`: the stream format register value of `param`; `EINVAL` for more
+/// than `HDA_MAX_CHANNELS` channels or a rate the controller does not make, each with the
+/// C's message, and (provisional row 1004) for no channel or a precision the format has no
+/// code for, which the C writes as `0xffff` channels and as 8 bits.
+pub fn azalia_params2fmt(param: &AudioParams) -> Result<u16, Errno> {
+    if param.channels > HDA_MAX_CHANNELS as u32 {
+        printf(format_args!(
+            "azalia_params2fmt: too many channels: {}\n",
+            param.channels
+        ));
+        return Err(Errno::EINVAL);
+    }
+
+    let bits = match param.precision {
+        8 => Some(HDA_SD_FMT_BITS_8_16),
+        16 => Some(HDA_SD_FMT_BITS_16_16),
+        20 => Some(HDA_SD_FMT_BITS_20_32),
+        24 => Some(HDA_SD_FMT_BITS_24_32),
+        32 => Some(HDA_SD_FMT_BITS_32_32),
+        _ => None,
+    };
+
+    let rate = match param.sample_rate {
+        192000 => HDA_SD_FMT_BASE_48 | HDA_SD_FMT_MULT_X4 | HDA_SD_FMT_DIV_BY1,
+        176400 => HDA_SD_FMT_BASE_44 | HDA_SD_FMT_MULT_X4 | HDA_SD_FMT_DIV_BY1,
+        96000 => HDA_SD_FMT_BASE_48 | HDA_SD_FMT_MULT_X2 | HDA_SD_FMT_DIV_BY1,
+        88200 => HDA_SD_FMT_BASE_44 | HDA_SD_FMT_MULT_X2 | HDA_SD_FMT_DIV_BY1,
+        48000 => HDA_SD_FMT_BASE_48 | HDA_SD_FMT_MULT_X1 | HDA_SD_FMT_DIV_BY1,
+        44100 => HDA_SD_FMT_BASE_44 | HDA_SD_FMT_MULT_X1 | HDA_SD_FMT_DIV_BY1,
+        32000 => HDA_SD_FMT_BASE_48 | HDA_SD_FMT_MULT_X2 | HDA_SD_FMT_DIV_BY3,
+        22050 => HDA_SD_FMT_BASE_44 | HDA_SD_FMT_MULT_X1 | HDA_SD_FMT_DIV_BY2,
+        16000 => HDA_SD_FMT_BASE_48 | HDA_SD_FMT_MULT_X1 | HDA_SD_FMT_DIV_BY3,
+        11025 => HDA_SD_FMT_BASE_44 | HDA_SD_FMT_MULT_X1 | HDA_SD_FMT_DIV_BY4,
+        8000 => HDA_SD_FMT_BASE_48 | HDA_SD_FMT_MULT_X1 | HDA_SD_FMT_DIV_BY6,
+        // default, and 384000
+        rate => {
+            printf(format_args!(
+                "azalia_params2fmt: invalid sample_rate: {rate}\n"
+            ));
+            return Err(Errno::EINVAL);
+        }
+    };
+
+    // XXX: can channels be >2 ?
+    match (bits, param.channels) {
+        (Some(bits), 1..) => Ok((param.channels - 1) as u16 | bits | rate),
+        _ => Err(Errno::EINVAL),
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -6246,6 +6932,409 @@ pub(crate) mod tests {
         assert!(azalia_alloc_dmamem(&hw.core, 512, 128).is_ok());
         assert!(!hw.core.caps().ok64);
         let _ = hw.dma;
+    }
+
+    // --- the streams and audio(4)'s members ----------------------------------------------
+
+    /// 16-bit signed little-endian stereo at `rate`.
+    fn stereo16(rate: u64) -> AudioParams {
+        AudioParams {
+            sample_rate: rate,
+            encoding: AUDIO_ENCODING_SLINEAR_LE,
+            precision: 16,
+            bps: 2,
+            msb: 1,
+            channels: 2,
+        }
+    }
+
+    /// A codec at address 0 with a play and a record group of no converter (so no verb goes
+    /// out), and 16-bit stereo at 44.1 and 48 kHz both ways; no mixer.
+    fn stream_codec() -> Codec {
+        let mut c = Codec::new();
+        c.dacs.ngroups = 1;
+        c.adcs.ngroups = 1;
+        for mode in [AUMODE_PLAY, AUMODE_RECORD] {
+            let mut f = AudioFormat {
+                mode,
+                encoding: AUDIO_ENCODING_SLINEAR_LE,
+                precision: 16,
+                channels: 2,
+                frequency_type: 2,
+                ..AudioFormat::default()
+            };
+            f.frequency[0] = 44100;
+            f.frequency[1] = 48000;
+            c.formats.push(f);
+        }
+        c
+    }
+
+    /// The controller of [`initialised`] with [`stream_codec`] in use and its buffer
+    /// descriptor lists; audio(4)'s methods over it (declared after the controller, so
+    /// dropped before it).
+    fn streaming() -> (Hw, AzaliaHw) {
+        let (hw, mut s) = initialised();
+        s.codecs[0] = stream_codec();
+        s.codecno = 0;
+        *hw.core.soft.lock() = s;
+        azalia_init_streams(&hw.core).unwrap();
+        let ah = AzaliaHw(hw.core.clone());
+        (hw, ah)
+    }
+
+    /// The block call-back of these tests: counts into the test's own counter, its
+    /// argument (no counter is shared between tests).
+    fn count_block(i: &BlockIntr, _lk: &mut AudioGuard<'_>) {
+        if let Some(n) = i.arg().downcast_ref::<AtomicU32>() {
+            n.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A fresh counter and the call-back that counts into it.
+    fn counter() -> (MArc<AtomicU32>, BlockIntr) {
+        let n = MArc::new(M_DEVBUF, M_WAITOK, AtomicU32::new(0)).unwrap();
+        let intr = BlockIntr::new(count_block, MArc::erase(n.clone()));
+        (n, intr)
+    }
+
+    /// One `azalia_stream_intr` of the stream of direction `dir`, under `AUDIO_LOCK`.
+    fn stream_pass(hw: &Hw, dir: i32) -> i32 {
+        let id = hw.core.caps().stream(dir);
+        let mut lk = AUDIO_LOCK.lock();
+        azalia_stream_intr(&hw.core, &id, &mut lk)
+    }
+
+    #[test]
+    fn params2fmt() {
+        let mut p = stereo16(48000);
+        assert_eq!(azalia_params2fmt(&p), Ok(0x0011));
+        p.sample_rate = 44100;
+        assert_eq!(azalia_params2fmt(&p), Ok(0x4011));
+        p.sample_rate = 8000;
+        p.precision = 8;
+        p.channels = 1;
+        assert_eq!(
+            azalia_params2fmt(&p),
+            Ok(HDA_SD_FMT_BASE_48 | HDA_SD_FMT_MULT_X1 | HDA_SD_FMT_DIV_BY6)
+        );
+        p.sample_rate = 32000;
+        p.precision = 24;
+        assert_eq!(
+            azalia_params2fmt(&p),
+            Ok(HDA_SD_FMT_MULT_X2 | HDA_SD_FMT_DIV_BY3 | HDA_SD_FMT_BITS_24_32)
+        );
+        p.sample_rate = 384000;
+        assert_eq!(azalia_params2fmt(&p), Err(Errno::EINVAL));
+        p.sample_rate = 48000;
+        p.channels = 17;
+        assert_eq!(azalia_params2fmt(&p), Err(Errno::EINVAL));
+        p.channels = 16;
+        assert_eq!(azalia_params2fmt(&p), Ok(0x000f | HDA_SD_FMT_BITS_24_32));
+        // provisional row 1004: no channel, or a precision without a code
+        p.channels = 0;
+        assert_eq!(azalia_params2fmt(&p), Err(Errno::EINVAL));
+        p.channels = 2;
+        p.precision = 12;
+        assert_eq!(azalia_params2fmt(&p), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn formats_bend_to_what_the_codec_has() {
+        let mut codec = stream_codec();
+        // audio(4)'s defaults bend to what the codec has: 16 bits, stereo, 48 kHz
+        let mut par = AudioParams {
+            sample_rate: 22050,
+            encoding: AUDIO_ENCODING_ULINEAR_LE,
+            precision: 8,
+            bps: 1,
+            msb: 1,
+            channels: 1,
+        };
+        assert_eq!(
+            azalia_match_format(&codec, AUMODE_PLAY, &par),
+            codec.nformats()
+        );
+        azalia_set_params_sub(&codec, AUMODE_PLAY, &mut par).unwrap();
+        assert_eq!(
+            (
+                par.sample_rate,
+                par.encoding,
+                par.precision,
+                par.channels,
+                par.bps
+            ),
+            (48000, AUDIO_ENCODING_SLINEAR_LE, 16, 2, 2)
+        );
+        assert_eq!(azalia_match_format(&codec, AUMODE_RECORD, &par), 1);
+        par.sample_rate = 44100;
+        azalia_set_params_sub(&codec, AUMODE_PLAY, &mut par).unwrap();
+        assert_eq!(par.sample_rate, 44100);
+        // no ADC: recording parameters are left alone
+        codec.adcs.ngroups = 0;
+        let mut rec = par;
+        rec.sample_rate = 12345;
+        azalia_set_params_sub(&codec, AUMODE_RECORD, &mut rec).unwrap();
+        assert_eq!(rec.sample_rate, 12345);
+        // a format the codec has, at a rate it has not and not at 48 kHz either
+        codec.formats[0].frequency_type = 1;
+        codec.formats[0].frequency[0] = 44100;
+        let mut p = stereo16(96000);
+        assert_eq!(
+            azalia_set_params_sub(&codec, AUMODE_PLAY, &mut p),
+            Err(Errno::EINVAL)
+        );
+        codec.formats[0].frequency_type = 0;
+        assert_eq!(
+            azalia_set_params_sub(&codec, AUMODE_PLAY, &mut p),
+            Err(Errno::EINVAL)
+        );
+    }
+
+    #[test]
+    fn buffer_shapes() {
+        let (_hw, ah) = streaming();
+        assert_eq!(ah.round_buffersize(AUMODE_PLAY, 1000), 896);
+        assert_eq!(ah.round_buffersize(AUMODE_PLAY, 100), 128);
+        let mut p = stereo16(48000);
+        let mut r = p;
+        let mut p2 = p;
+        assert_eq!(ah.set_nblks(AUMODE_PLAY, &mut p2, 960, 300), 256);
+        assert_eq!(ah.set_nblks(AUMODE_PLAY, &mut p2, 960, 2), 2);
+        // 128 bytes are 32 stereo 16-bit frames
+        assert_eq!(ah.set_blksz(AUMODE_PLAY, &mut p, &mut r, 1000), 992);
+        assert_eq!(ah.set_blksz(AUMODE_PLAY, &mut p, &mut r, 1), 32);
+        assert_eq!(
+            ah.caps(),
+            HwCaps::ROUND_BUFFERSIZE
+                | HwCaps::ALLOCM
+                | HwCaps::TRIGGER_OUTPUT
+                | HwCaps::TRIGGER_INPUT
+                | HwCaps::SET_BLKSZ
+                | HwCaps::SET_NBLKS
+        );
+    }
+
+    #[test]
+    fn a_trigger_runs_the_stream_over_the_ring_and_a_halt_stops_it() {
+        let (hw, ah) = streaming();
+        let ring = ah.allocm(AUMODE_PLAY, 1024).unwrap();
+        let seg = hw.core.soft.lock().pstream.seg.unwrap();
+        assert_eq!(seg.len, 1024);
+        let (n, intr) = counter();
+        ah.trigger_output(1024, 256, intr, &stereo16(48000))
+            .unwrap();
+
+        // the BDL: four blocks of the ring, each asking for an interrupt
+        let id = hw.core.caps().stream(AUMODE_PLAY);
+        {
+            let s = hw.core.soft.lock();
+            assert_eq!(s.pstream.fmt, 0x0011);
+            let bdl = s.pstream.bdl.as_ref().unwrap();
+            for i in 0..4u64 {
+                let e = |w: usize| u32::from_le(bdl.read::<u32>(i as usize * 16 + w * 4));
+                let addr = seg.addr + i * 256;
+                assert_eq!(
+                    (e(0), e(1), e(2), e(3)),
+                    (addr as u32, ptr_upper32(addr), 256, BDLIST_ENTRY_IOC)
+                );
+            }
+            assert_eq!(
+                hw.core.str_read::<u32>(&id, HDA_SD_BDPL),
+                bdl.seg().addr as u32
+            );
+        }
+        assert_eq!(hw.core.str_read::<u16>(&id, HDA_SD_LVI), 3);
+        assert_eq!(hw.core.str_read::<u32>(&id, HDA_SD_CBL), 1024);
+        assert_eq!(hw.core.str_read::<u16>(&id, HDA_SD_FMT), 0x0011);
+        assert_eq!(
+            hw.core.str_read::<u8>(&id, HDA_SD_CTL2) & HDA_SD_CTL2_STRM,
+            1 << HDA_SD_CTL2_STRM_SHIFT
+        );
+        let run_bits = (HDA_SD_CTL_DEIE | HDA_SD_CTL_FEIE | HDA_SD_CTL_IOCE | HDA_SD_CTL_RUN) as u8;
+        assert_eq!(hw.core.str_read::<u8>(&id, HDA_SD_CTL) & run_bits, run_bits);
+        assert_ne!(hw.regs().read(reg::INTCTL) & id.intr_bit, 0);
+        assert_ne!(hw.core.intctl.load(Ordering::Relaxed) & id.intr_bit, 0);
+        hw.rings(|r| {
+            assert_eq!((r.play.bufsize, r.play.blk, r.play.swpos), (1024, 256, 0));
+            assert!(r.play.intr.is_some());
+            assert!(r.rec.intr.is_none());
+        });
+
+        ah.halt_output().unwrap();
+        assert_eq!(hw.core.str_read::<u8>(&id, HDA_SD_CTL) & run_bits, 0);
+        assert_eq!(hw.regs().read(reg::INTCTL) & id.intr_bit, 0);
+        assert_eq!(hw.core.intctl.load(Ordering::Relaxed) & id.intr_bit, 0);
+        hw.rings(|r| assert!(r.play.intr.is_none()));
+        // a completion after the halt calls nothing
+        hw.core.str_write::<u8>(&id, HDA_SD_STS, HDA_SD_STS_BCIS);
+        hw.core.str_write::<u32>(&id, HDA_SD_LPIB, 600);
+        assert_eq!(stream_pass(&hw, AUMODE_PLAY), 1);
+        assert_eq!(n.load(Ordering::Relaxed), 0);
+        drop(ring);
+    }
+
+    #[test]
+    fn the_block_interrupt_calls_back_per_block_and_wraps() {
+        let (hw, ah) = streaming();
+        let play = ah.allocm(AUMODE_PLAY, 1024).unwrap();
+        let rec = ah.allocm(AUMODE_RECORD, 1024).unwrap();
+        let (np, ip) = counter();
+        let (nr, ir) = counter();
+        ah.trigger_output(1024, 256, ip, &stereo16(48000)).unwrap();
+        ah.trigger_input(1024, 256, ir, &stereo16(44100)).unwrap();
+        let pid = hw.core.caps().stream(AUMODE_PLAY);
+        let rid = hw.core.caps().stream(AUMODE_RECORD);
+
+        // no completion: nothing (the double keeps the bits the reset wrote to clear them)
+        hw.core.str_write::<u8>(&pid, HDA_SD_STS, 0);
+        hw.core.str_write::<u32>(&pid, HDA_SD_LPIB, 512);
+        assert_eq!(stream_pass(&hw, AUMODE_PLAY), 1);
+        assert_eq!(np.load(Ordering::Relaxed), 0);
+
+        // play: the FIFO's 0x3f bytes rounded up to 0x40, plus one, past the position
+        hw.core.str_write::<u8>(&pid, HDA_SD_STS, HDA_SD_STS_BCIS);
+        hw.core.str_write::<u16>(&pid, HDA_SD_FIFOS, 0x3f);
+        assert_eq!(stream_pass(&hw, AUMODE_PLAY), 1);
+        assert_eq!(np.load(Ordering::Relaxed), 2);
+        hw.rings(|r| assert_eq!(r.play.swpos, 512));
+        // 1000 + 65 is past the end: 41, two more blocks, the position back at 0
+        hw.core.str_write::<u32>(&pid, HDA_SD_LPIB, 1000);
+        stream_pass(&hw, AUMODE_PLAY);
+        assert_eq!(np.load(Ordering::Relaxed), 4);
+        hw.rings(|r| assert_eq!(r.play.swpos, 0));
+
+        // record: no FIFO adjustment
+        hw.core.str_write::<u8>(&rid, HDA_SD_STS, HDA_SD_STS_BCIS);
+        hw.core.str_write::<u16>(&rid, HDA_SD_FIFOS, 0x3f);
+        hw.core.str_write::<u32>(&rid, HDA_SD_LPIB, 300);
+        stream_pass(&hw, AUMODE_RECORD);
+        assert_eq!(nr.load(Ordering::Relaxed), 1);
+        hw.rings(|r| assert_eq!(r.rec.swpos, 256));
+
+        // a second trigger replaces the call-back and starts from 0 again
+        let (n2, i2) = counter();
+        ah.trigger_output(1024, 512, i2, &stereo16(48000)).unwrap();
+        hw.rings(|r| assert_eq!((r.play.swpos, r.play.blk), (0, 512)));
+        hw.core.str_write::<u32>(&pid, HDA_SD_LPIB, 600);
+        stream_pass(&hw, AUMODE_PLAY);
+        assert_eq!(
+            (np.load(Ordering::Relaxed), n2.load(Ordering::Relaxed)),
+            (4, 1)
+        );
+        ah.halt_output().unwrap();
+        ah.halt_input().unwrap();
+        drop((play, rec));
+    }
+
+    #[test]
+    fn the_members_refuse_what_the_c_refuses() {
+        let (hw, ah) = streaming();
+        let pid = hw.core.caps().stream(AUMODE_PLAY);
+        let not_started = || hw.regs().read(reg::INTCTL) & pid.intr_bit == 0;
+
+        ah.open(FWRITE | FREAD).unwrap();
+        assert_eq!(hw.core.soft.lock().cur().unwrap().running, 1);
+        ah.close();
+        assert_eq!(hw.core.soft.lock().cur().unwrap().running, 0);
+
+        // no mixer: every control is out of range
+        let mut mc = MixerCtrl::default();
+        assert_eq!(ah.set_port(&mut mc), Err(Errno::EINVAL));
+        assert_eq!(ah.get_port(&mut mc), Err(Errno::EINVAL));
+        let mut di = MixerDevinfo::zeroed();
+        assert_eq!(ah.query_devinfo(&mut di), Err(Errno::ENXIO));
+        di.index = -1;
+        assert_eq!(ah.query_devinfo(&mut di), Err(Errno::ENXIO));
+
+        // no ring yet
+        let (_n, intr) = counter();
+        let p = stereo16(48000);
+        assert_eq!(
+            ah.trigger_output(1024, 256, intr.clone(), &p),
+            Err(Errno::EINVAL)
+        );
+        let ring = ah.allocm(AUMODE_PLAY, 1024).unwrap();
+        // the format (1004 among them)
+        for bad in [
+            AudioParams { channels: 0, ..p },
+            AudioParams { precision: 12, ..p },
+            AudioParams {
+                sample_rate: 12345,
+                ..p
+            },
+        ] {
+            assert_eq!(
+                ah.trigger_output(1024, 256, intr.clone(), &bad),
+                Err(Errno::EINVAL)
+            );
+        }
+        // provisional row 1009, and a ring longer than allocm's
+        for (len, blk) in [(1024, 0), (1000, 256), (0, 256), (2048, 256)] {
+            assert_eq!(
+                ah.trigger_output(len, blk, intr.clone(), &p),
+                Err(Errno::EINVAL)
+            );
+        }
+        assert!(not_started());
+        hw.rings(|r| assert!(r.play.intr.is_none()));
+
+        // no ADC
+        hw.core.soft.lock().cur().unwrap().adcs.ngroups = 0;
+        assert_eq!(ah.open(FREAD), Err(Errno::ENODEV));
+        assert_eq!(
+            ah.trigger_input(1024, 256, intr.clone(), &p),
+            Err(Errno::ENXIO)
+        );
+        // no format
+        hw.core.soft.lock().cur().unwrap().formats.clear();
+        let (mut pp, mut rr) = (p, p);
+        assert_eq!(
+            ah.set_params(AUMODE_PLAY, AUMODE_PLAY, &mut pp, &mut rr),
+            Err(Errno::EINVAL)
+        );
+        drop(ring);
+    }
+
+    #[test]
+    fn a_ring_copies_fills_and_forgets_only_its_own_segment() {
+        let (hw, ah) = streaming();
+        let mut a = ah.allocm(AUMODE_PLAY, 256).unwrap();
+        assert_eq!(a.len(), 256);
+        a.copy_in(10, &[1, 2, 3]);
+        let mut out = [0u8; 3];
+        a.copy_out(10, &mut out);
+        assert_eq!(out, [1, 2, 3]);
+
+        // 100 whole samples of two bytes; the odd byte after them is left as it was
+        a.copy_in(200, &[7]);
+        a.fill(0, 201, &[0xaa, 0xbb]);
+        let mut all = [0u8; 201];
+        a.copy_out(0, &mut all);
+        assert!(all[..200].chunks(2).all(|c| c == [0xaa, 0xbb]));
+        assert_eq!(all[200], 7);
+        // three-byte samples across the 63-byte chunks
+        a.fill(0, 130, &[1, 2, 3]);
+        a.copy_out(0, &mut all[..130]);
+        assert!(all[..129].chunks(3).all(|c| c == [1, 2, 3]));
+        assert_eq!(all[129], 0xbb);
+
+        let seg = |dir| hw.core.soft.lock().stream(dir).seg;
+        let sa = seg(AUMODE_PLAY).unwrap();
+        // a second ring takes the stream; the first one's free leaves it (row 1003)
+        let b = ah.allocm(AUMODE_PLAY, 512).unwrap();
+        let sb = seg(AUMODE_PLAY).unwrap();
+        assert_ne!(sa.addr, sb.addr);
+        assert_eq!(sb.len, 512);
+        drop(a);
+        assert_eq!(seg(AUMODE_PLAY), Some(sb));
+        // the record stream is apart
+        let r = ah.allocm(AUMODE_RECORD, 256).unwrap();
+        drop(b);
+        assert_eq!(seg(AUMODE_PLAY), None);
+        assert!(seg(AUMODE_RECORD).is_some());
+        drop(r);
+        assert_eq!(seg(AUMODE_RECORD), None);
     }
 }
 /* </TESTS> */
