@@ -596,3 +596,6 @@ metadata:
 - A bare `cargo` in this shell is rustup's proxy, forbidden (decision 49): every compile or test is `just cargo <args>`; a test binary already built can be rerun directly from `target/debug/deps/kernel-<hash> <filters>` to skip the rebuild (N7.10b).
 - smoke-fbcons (N7.10b): the tree root's /etc/ttys has no getty on ttyC0 and `console` off, so no login prompt reaches the frame buffer; to type on the fb console boot `boot -s` and fire `--sendkey-after` on init's DEBUGSHELL prompt read from the screen (xtask's `screen_shows`, needs `--screen-expect`).
 - arm64 tree boots attach USB (ukbd) before simplefb0: the console keyboard prints `wskbd0 at ukbd0: console keyboard` and wsdisplay0's line ends `, using wskbd0`; expect the order-free prefix only.
+- macOS's BSD sed has no `\b`: a word-bounded rename or renumbering over a file is a short python3 regex pass (N7.10e).
+- `just cargo check -p kernel` can print "Fresh" even after a touch; `--tests` rechecks, and a one-line deliberate type error appended (then removed) proves the crate was really compiled (N7.10e).
+- In a worktree, read LZ with `git show e8249449d905:<path>` from the worktree itself: `git -C reference/emibsd-lz ...` is refused by the worktree isolation (N7.10e).

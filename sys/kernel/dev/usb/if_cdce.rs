@@ -1500,16 +1500,16 @@ mod tests {
         assert_eq!(ifp.if_ierrors().get(), 1);
         assert_eq!(ifiq_len(ifp.if_rcv()), 1);
 
-        // An error is counted and the transfer started again; a stall clears the endpoint.
-        assert!(d.hc.complete_head(USBD_IOERROR, 0));
-        assert_eq!(core.rxeof_errors.load(Ordering::Relaxed), 1);
+        // A stall is counted, clears the endpoint and starts the transfer again; a good
+        // completion resets the count.
         assert!(d.hc.complete_head(USBD_STALLED, 0));
-        assert_eq!(core.rxeof_errors.load(Ordering::Relaxed), 2);
+        assert_eq!(core.rxeof_errors.load(Ordering::Relaxed), 1);
         assert!(
             d.hc.take_requests()
                 .iter()
-                .any(|r| { r.bRequest == UR_CLEAR_FEATURE && ugetw(r.wIndex) == 0x81 })
+                .any(|r| r.bRequest == UR_CLEAR_FEATURE && ugetw(r.wIndex) == 0x81)
         );
+        assert_eq!(d.hc.inflight(), 1);
         assert!(d.hc.complete_head(USBD_NORMAL_COMPLETION, 0));
         assert_eq!(core.rxeof_errors.load(Ordering::Relaxed), 0);
         assert_eq!(d.hc.inflight(), 1);
@@ -1549,6 +1549,13 @@ mod tests {
         // The watchdog counts an output error.
         d.ifc().watchdog(ifp);
         assert_eq!(ifp.if_oerrors().get(), 2);
+
+        // An I/O error is counted and the transfer queued again, but usbdi stops a data
+        // pipe's queue on it (usbdi.c's "should we stop the queue on all errors?"), so the
+        // receive side waits, as in the C.
+        assert!(d.hc.complete_head(USBD_IOERROR, 0));
+        assert_eq!(core.rxeof_errors.load(Ordering::Relaxed), 1);
+        assert_eq!(d.hc.inflight(), 0);
 
         // Detached while running: the stop closes both pipes and frees the transfers.
         fake_hc::take_log();
