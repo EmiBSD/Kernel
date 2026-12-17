@@ -491,6 +491,38 @@ impl PciArgs {
     /// writes the `pa` its parent lent it.
     #[must_use]
     pub fn with_pin(&self, pin: PciIntrPin) -> Self {
+        Self {
+            intrpin: pin,
+            intrline: 0,
+            rawintrpin: pin,
+            ..self.clone()
+        }
+    }
+
+    /// The `PciArgs` pci(4) handed as `aux`, `None` for another bus's argument: how a PCI
+    /// driver's probe tells its bus.
+    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciArgs> {
+        match aux {
+            Aux::Typed(a) => {
+                let a: &'a (dyn Any + Send + Sync) = *a;
+                a.downcast_ref::<PciArgs>()
+            }
+            Aux::Legacy(_) => None,
+        }
+    }
+
+    /// Scaffolding: the slot of `bsd`'s legacy tags for this function (its presenter's
+    /// alone).
+    pub fn legacy(&self) -> &OnceStatic<AnyArc> {
+        &self.legacy
+    }
+}
+
+/// A copy of a function's arguments, its extents' handles counted again and `bsd`'s legacy
+/// tags (scaffolding) shared: what a driver keeps of the `pa` its attach was lent (virtio_pci's
+/// `vpa_pa`, for the interrupt maps its child's `attach_finish` makes later).
+impl Clone for PciArgs {
+    fn clone(&self) -> Self {
         let legacy = OnceStatic::new();
         if let Some(l) = self.legacy.get() {
             let _ = legacy.set(l.clone());
@@ -513,29 +545,11 @@ impl PciArgs {
             bridge: self.bridge,
             intrswiz: self.intrswiz,
             intrtag: self.intrtag,
-            intrpin: pin,
-            intrline: 0,
-            rawintrpin: pin,
+            intrpin: self.intrpin,
+            intrline: self.intrline,
+            rawintrpin: self.rawintrpin,
             legacy,
         }
-    }
-
-    /// The `PciArgs` pci(4) handed as `aux`, `None` for another bus's argument: how a PCI
-    /// driver's probe tells its bus.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<PciArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
-    }
-
-    /// Scaffolding: the slot of `bsd`'s legacy tags for this function (its presenter's
-    /// alone).
-    pub fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
     }
 }
 
