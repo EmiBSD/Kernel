@@ -71,10 +71,14 @@
 //! - A device id of 2^31 or more is named "Unknown"; the C hands mmio's `uint32_t` to
 //!   `virtio_device_string(int)`, which indexes its table with the negative value (row 1511,
 //!   fixed by the lookup's type).
-//! - Kept as the C, waiting for the user: a failed mapping of the registers is a `panic`
-//!   (row 1507); a version 2 device is offered feature word 0 only and never told
-//!   `FEATURES_OK`, and its `setup_queue` of a queue with no ring (address 0) still writes
-//!   `QUEUE_READY` 1 (rows 1508, 1509).
+//! - A failed mapping of the registers (a `reg` the node's bus cannot translate, a window
+//!   past the end of the address space, a mapping the kernel cannot make) is answered
+//!   `": can't map registers\n"` and the attach returns with nothing mapped, the line and
+//!   the give-up of the fdt drivers whose `bus_space_map` fails (amliic.c); the C panics
+//!   (row 1507).
+//! - Kept as the C, waiting for the user: a version 2 device is offered feature word 0
+//!   only and never told `FEATURES_OK`, and its `setup_queue` of a queue with no ring
+//!   (address 0) still writes `QUEUE_READY` 1 (rows 1508, 1509).
 //! - The DMA tag is asked of the node's offer ([`FdtArgs::dmat`]) once a device was found
 //!   (the C copies `fa_dmat` first; an offer makes its tag when asked, and most nodes have no
 //!   device), and a node whose offer made none is answered `"<xname>: no DMA tag\n"`; the
@@ -498,7 +502,8 @@ pub fn virtio_mmio_attach(
     // bytes of registers and the device configuration after them inside those pages whatever
     // `reg`'s size: the mapping is that page-rounded window (row 1512).
     let Ok(pa) = fa.bus.translate(reg.addr, reg.size) else {
-        kpanic(format_args!("virtio_mmio_attach: bus_space_map failed!"));
+        printf(format_args!(": can't map registers\n"));
+        return;
     };
     let window = usize::try_from(reg.size)
         .ok()
@@ -506,7 +511,8 @@ pub fn virtio_mmio_attach(
         .and_then(|end| end.checked_next_multiple_of(PAGE_SIZE))
         .map(|end| end - pa.as_usize());
     let Some(window) = window else {
-        kpanic(format_args!("virtio_mmio_attach: bus_space_map failed!"));
+        printf(format_args!(": can't map registers\n"));
+        return;
     };
     if window < VIRTIO_MMIO_CONFIG {
         // The registers would run past the node's last page, where the C reads unmapped
@@ -515,7 +521,8 @@ pub fn virtio_mmio_attach(
         return;
     }
     let Ok(m) = crate::vm::km::map_device::<VirtioMmioRegs>(pa, window, DevCache::Device) else {
-        kpanic(format_args!("virtio_mmio_attach: bus_space_map failed!"));
+        printf(format_args!(": can't map registers\n"));
+        return;
     };
     let regs = Regs(Some(m));
 
@@ -1273,6 +1280,42 @@ mod tests {
 
         let (_m, _t, fa) = machine_reg(false, false, frame + 0xf80, 0x10);
         let line = ": no register data\n";
+        let before = testutil::printf_count(line);
+        let w = crate::vm::km::device_window_next();
+        let (_dev, core) = attach(&fa);
+        assert!(core.is_none());
+        assert_eq!(testutil::printf_count(line), before + 1);
+        assert_eq!(
+            crate::vm::km::device_window_next(),
+            after(w),
+            "nothing mapped"
+        );
+    }
+
+    // A `reg` the node's bus cannot translate (a parent without `ranges`) and one whose
+    // window runs past the address space: the C's `bus_space_map` fails and it panics; the
+    // transport answers `": can't map registers\n"`, maps nothing and keeps no transport
+    // (row 1507).
+    #[test]
+    fn a_failed_map_is_answered_not_a_panic() {
+        let line = ": can't map registers\n";
+        {
+            let (_m, _t, fa) = machine(false, false, device(1, 2));
+            let nobus = FdtBus::child(&FdtBus::root(), OF_finddevice(b"/other@0"), 2, 2);
+            let fa = FdtArgs::of_node(fa.node, &nobus, 2, 2);
+            let before = testutil::printf_count(line);
+            let w = crate::vm::km::device_window_next();
+            let (_dev, core) = attach(&fa);
+            assert!(core.is_none());
+            assert_eq!(testutil::printf_count(line), before + 1);
+            assert_eq!(
+                crate::vm::km::device_window_next(),
+                after(w),
+                "nothing mapped"
+            );
+        }
+
+        let (_m, _t, fa) = machine(false, false, 0xffff_ffff_ffff_ff00);
         let before = testutil::printf_count(line);
         let w = crate::vm::km::device_window_next();
         let (_dev, core) = attach(&fa);
