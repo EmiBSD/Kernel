@@ -2963,9 +2963,15 @@ smoke-usb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
         --expect 'sd2 at scsibus2 targ 1 lun 0: <QEMU, QEMU HARDDISK, 2.5+>'
     {{xtask}} fsck-msdos --arch amd64
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
-        --usb {{disk_login}} {{replace(usb_session, "SD", "sd2")}} {{usb_check}} {{xhci_arm64}} \
+        --usb {{disk_login}} {{usb_raw}} {{replace(usb_session, "SD", "sd2")}} {{usb_check}} {{xhci_arm64}} \
         --expect 'sd2 at scsibus2 targ 1 lun 0: <QEMU, QEMU HARDDISK, 2.5+>'
     {{xtask}} fsck-msdos --arch arm64
+
+# N7.10c (P1): the stick's raw device read and written in place before the mount, physio
+# both ways in 64 KB transfers (the data an adapter has only as an address); arm64 only
+# until N10 (decision 44).
+usb_raw := "--send-after '# ' --send 'dd if=/dev/rsd2c of=/dev/rsd2c bs=64k count=16\\n' " + \
+    "--expect '16+0 records out'"
 
 # `smoke-usb`'s session on the stick's disk `SD` (replaced per arch).
 usb_session := "--send-after '# ' --send 'mount_msdos /dev/SDi /mnt && cat /mnt/M12USB.TXT && " + \
