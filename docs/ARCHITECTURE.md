@@ -1973,8 +1973,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   and each queue's rings are owned as re(4)'s (a `Mutexed` per ring holding its `DmaBuf`,
   its `MbufMap` slots and its indices); `## Redesign` of each file says what changed
   against LZ. `kstat(4)` is compiled out (`NKSTAT` 0) and
-  its `NVLAN` blocks stay out: vlan(4) is configured since N7.8d and tags in software over
-  em(4), whose driver the user's U84 keeps as it is. MSI-X stays off as in C
+  its `NVLAN` blocks are in since N7.8b's F1 (vlan(4) is configured since N7.8d): em(4)
+  offers `IFCAP_VLAN_HWTAGGING` as in OpenBSD's GENERIC. MSI-X stays off as in C
   (`em_enable_msix`): the 82574L and 82576 run on MSI, the 82540EM on INTx.
 - `ifmedia`, `mii(4)` and `re(4)` (M13): `net/if_media.c` keeps a driver's media list
   (`struct ifmedia`, now in em, vio and re) and answers `SIOCGIFMEDIA`/`SIOCSIFMEDIA`.

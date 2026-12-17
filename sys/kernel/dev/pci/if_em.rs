@@ -71,9 +71,12 @@ POSSIBILITY OF SUCH DAMAGE.
 //! - `kstat(4)` is not configured (`NKSTAT` 0): `em_kstat_attach`, `em_kstat_read`,
 //!   `em_tbi_adjust_stats`, `enum em_stat` and `em_counters[]` are compiled out, as in such
 //!   a C kernel, with comments at the call sites.
-//! - `vlan(4)` is not configured: the C's `#if NVLAN > 0` blocks are kept behind the
-//!   constant [`NVLAN`] (0), so `IFCAP_VLAN_HWTAGGING` is not offered and the tags are
-//!   neither inserted nor taken from the descriptors.
+//! - `vlan(4)` is configured (N7.8d), as in OpenBSD's GENERIC: the `#if NVLAN > 0` blocks
+//!   are behind the constant [`NVLAN`] (1), so `IFCAP_VLAN_HWTAGGING` is offered, the
+//!   controller strips and inserts the tags (`E1000_CTRL_VME`), a packet's `M_VLANTAG` tag
+//!   goes in its last legacy descriptor or its advanced context descriptor, and a frame
+//!   whose descriptor has `E1000_RXD_STAT_VP` gets its tag (LZ compiled them out with
+//!   `NVLAN` 0; F1 of N7.8, the user's answer of 2026-12-17).
 //! - `SMALL_KERNEL` is not defined: the MSI-X functions are here; `em_enable_msix` is 0 as
 //!   in C (an atomic a debugger may change). The interrupt names are copies of the device's
 //!   name that are never freed, as `evcount(9)` keeps them.
@@ -340,8 +343,8 @@ pub const EM_PBA_TX_MASK: u32 = 0xFFFF_0000;
 pub const EM_FIFO_HDR: u32 = 0x10;
 /// `EM_82547_PKT_THRESH`.
 pub const EM_82547_PKT_THRESH: u32 = 0x3e0;
-/// `NVLAN`: `vlan(4)` is not configured (the C's `#include "vlan.h"`).
-pub const NVLAN: i32 = 0;
+/// `NVLAN` (`vlan.h`): `vlan(4)` is configured (the kernel's `net::if_vlan`, N7.8d).
+pub const NVLAN: i32 = 1;
 /// `offsetof(struct tcphdr, th_sum)`.
 const TCPHDR_TH_SUM: usize = 16;
 /// `offsetof(struct udphdr, uh_sum)`.
@@ -5107,6 +5110,81 @@ mod tests {
         let (sc, _back) = core(em_pch_spt, &[]);
         sc.with_hw(|_| em_flush_desc_rings(sc));
         assert_eq!(sc.que(0).tx.lock().head, 0);
+    }
+    #[test]
+    fn a_tagged_frame_puts_its_tag_in_its_last_legacy_descriptor() {
+        // F1: NVLAN 1, as GENERIC.
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(em_82540, &[]);
+        let que = sc.que(0);
+        let mut tx = que.tx.lock();
+        let m = frame(60, |_| 0);
+        m.m_pkthdr().ether_vtag.set(0x0123);
+        m.m_flags().set(m.flags() | M_VLANTAG);
+        let used = em_encap(sc, que, &mut tx, m).map_err(drop).expect("mapped");
+        assert_eq!(used, 1);
+        let d = tx.txd(0);
+        assert_eq!(u16::from_le(d.upper.fields().special), 0x0123);
+        assert_ne!(u32::from_le(d.lower.data()) & E1000_TXD_CMD_VLE, 0);
+        // An untagged frame has neither.
+        let used = em_encap(sc, que, &mut tx, frame(60, |_| 0))
+            .map_err(drop)
+            .expect("mapped");
+        assert_eq!(used, 1);
+        let d = tx.txd(1);
+        assert_eq!(d.upper.fields().special, 0);
+        assert_eq!(u32::from_le(d.lower.data()) & E1000_TXD_CMD_VLE, 0);
+    }
+
+    #[test]
+    fn a_tagged_frame_on_the_82575_has_a_context_descriptor_with_its_tag() {
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(em_82575, &[]);
+        let que = sc.que(0);
+        let mut tx = que.tx.lock();
+        let m = frame(60, |_| 0);
+        m.m_pkthdr().ether_vtag.set(0x0abc);
+        m.m_flags().set(m.flags() | M_VLANTAG);
+        let used = em_encap(sc, que, &mut tx, m).map_err(drop).expect("mapped");
+        // The context descriptor, then the data.
+        assert_eq!(used, 2);
+        let ctx: E1000AdvTxContextDesc = tx.ring.read(0);
+        assert_eq!(
+            u32::from_le(ctx.vlan_macip_lens) >> E1000_ADVTXD_VLAN_SHIFT,
+            0x0abc
+        );
+        let d = tx.txd(1);
+        assert_ne!(u32::from_le(d.lower.data()) & E1000_ADVTXD_DCMD_VLE, 0);
+        // Untagged and without offload: no context descriptor.
+        let used = em_encap(sc, que, &mut tx, frame(60, |_| 0))
+            .map_err(drop)
+            .expect("mapped");
+        assert_eq!(used, 1);
+    }
+
+    #[test]
+    fn a_stripped_tag_is_taken_from_the_receive_descriptor() {
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(em_82540, &[]);
+        em_setup_receive_structures(sc).expect("receive slots");
+        {
+            let mut rx = sc.que(0).rx.lock();
+            for (i, special) in [(0usize, 0x0123u16), (1, 0x0456)] {
+                let mut d: EmRxDesc = rx.ring.read(i * RXD);
+                d.special = special.to_le();
+                rx.ring.write(i * RXD, d);
+            }
+        }
+        let vp = E1000_RXD_STAT_VP;
+        let mut ml = deliver(sc, &[(WHOLE | vp, 68), (WHOLE, 68)]);
+        let m = ml_dequeue(&mut ml).expect("a frame");
+        assert_ne!(m.flags() & M_VLANTAG, 0);
+        assert_eq!(m.m_pkthdr().ether_vtag.get(), 0x0123);
+        drop(m);
+        // Without the bit, the descriptor's special word is not a tag.
+        let m = ml_dequeue(&mut ml).expect("a frame");
+        assert_eq!(m.flags() & M_VLANTAG, 0);
+        drop(m);
     }
 }
 /* </TESTS> */
