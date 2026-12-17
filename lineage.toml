@@ -4050,14 +4050,14 @@ rust = "sys/kernel/dev/mii/rgephyreg.rs"
 crate = "kernel"
 lz = ["sys/dev/mii/rgephyreg.rs"]
 status = "redesigned"
-notes = "N7.8a: rgephy(4)'s registers in the kernel beside bsd's copy (A2 switches re(4) and deletes it); registers u32, bits u16 as LZ's (em(4)'s shared code imports them)"
+notes = "N7.8a: rgephy(4)'s registers in the kernel (bsd's copy deleted when re(4) switched, A2); registers u32, bits u16 as LZ's (em(4)'s shared code, bsd's if_em_hw, imports them from here)"
 
 [[module]]
 rust = "sys/kernel/dev/mii/miidevs.rs"
 crate = "kernel"
 lz = ["sys/dev/mii/miidevs.rs"]
 status = "redesigned"
-notes = "N7.8a: the generated PHY identifiers in the kernel beside bsd's copy, unchanged (partial, as LZ's: the OUIs and models rlphy(4) and rgephy(4) match)"
+notes = "N7.8a: the generated PHY identifiers in the kernel (bsd's copy deleted when re(4) switched, A2), unchanged (partial, as LZ's: the OUIs and models rlphy(4) and rgephy(4) match)"
 
 [[module]]
 rust = "sys/kernel/dev/mii/miivar.rs"
@@ -4491,7 +4491,7 @@ rust = "sys/kernel/dev/mii/rlphy.rs"
 crate = "kernel"
 lz = ["sys/dev/mii/rlphy.rs"]
 status = "redesigned"
-notes = "N7.8a: rlphy(4) as the unit type Rlphy (Driver on the Mii bus, MiiPhy), RLPHY its Typed attachment; RL_MEDIASTAT local until re(4) is in the kernel; rlphy.c:189's BMCR write of the media table index kept (OPENBSD_BUGS 1210)"
+notes = "N7.8a: rlphy(4) as the unit type Rlphy (Driver on the Mii bus, MiiPhy), RLPHY its Typed attachment; RL_MEDIASTAT and its SPEED10 bit taken from re(4)'s rtl81x9reg as the MII bus's i32 register and bit; rlphy.c:189's BMCR write of the media table index kept (OPENBSD_BUGS 1210)"
 
 [[module.fn]]
 lz = "sys/dev/mii/rlphy.rs::RLPHY_CA"
@@ -4513,7 +4513,7 @@ rust = "sys/kernel/dev/mii/rgephy.rs"
 crate = "kernel"
 lz = ["sys/dev/mii/rgephy.rs"]
 status = "redesigned"
-notes = "N7.8a: rgephy(4) as the unit type Rgephy (Driver on the Mii bus, MiiPhy), RGEPHY its Typed attachment; RL_GMEDIASTAT and its bits local until re(4) is in the kernel"
+notes = "N7.8a: rgephy(4) as the unit type Rgephy (Driver on the Mii bus, MiiPhy), RGEPHY its Typed attachment; RL_GMEDIASTAT and its bits taken from re(4)'s rtl81x9reg as the MII bus's i32 register and bits"
 
 [[module.fn]]
 lz = "sys/dev/mii/rgephy.rs::RGEPHY_CA"
