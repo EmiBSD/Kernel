@@ -861,7 +861,9 @@ fn collider_of(st: &SdState, w: WuId) -> Option<WuId> {
 
 /// The unit a parity write `w`'s reads go to: its own (`fresh`, `wu_r`), or, for a write
 /// re-run by `sr_raid_recreate_wu` (`requeue`), the read unit already before it in the
-/// chain (a deferred unit without a transfer), its ccbs released.
+/// chain (a deferred write's reads unit: `SR_WUF_DISCIPLINE`, no transfer), its ccbs
+/// released. A rebuild's write unit is deferred without a transfer too, but it is the
+/// rebuild thread's (`SR_WUF_REBUILD`) and is never taken.
 pub(crate) fn sr_parity_reads(
     st: &mut SdState,
     w: WuId,
@@ -872,6 +874,7 @@ pub(crate) fn sr_parity_reads(
         && let Some(p) = collider_of(st, w)
         && st.unit(p).xs.is_none()
         && st.unit(p).on() == WuQueue::Def
+        && st.unit(p).flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == SR_WUF_DISCIPLINE
     {
         sr_wu_release_ccbs(st, p);
         return ParityReads {
@@ -2380,6 +2383,73 @@ mod tests {
         drop(st);
         sr_wu_put(sd, w);
         sr_wu_put(sd, f);
+    }
+
+    #[test]
+    fn a_requeued_write_behind_a_rebuild_step_keeps_the_step() {
+        // A write re-run while it waits behind a rebuild step's write unit (deferred, no
+        // transfer, the rebuild thread's): its reads are its own, put between the step and
+        // the write; the step is never taken as the write's reads unit.
+        let a = array(3);
+        let sd = &a.sd;
+        let unit = || sr_wu_get(sd).expect("a unit");
+        let (step, w, fresh) = (unit(), unit(), unit());
+        let mut st = sd.state.lock();
+        let u = st.unit(step);
+        u.state = SR_WU_DEFERRED;
+        u.flags = SR_WUF_REBUILD | SR_WUF_WAKEUP;
+        u.collider = Some(w);
+        st.wu_enqueue(step, WuQueue::Def);
+        st.unit(w).state = SR_WU_REQUEUE;
+        st.wu_enqueue(w, WuQueue::Def);
+        let rd = sr_parity_reads(&mut st, w, true, Some(fresh));
+        assert_eq!(rd.r, Some(fresh), "not the rebuild's unit");
+        sr_parity_addio(
+            sd,
+            &mut st,
+            fresh,
+            1,
+            0,
+            512,
+            None,
+            SCSI_DATA_IN,
+            0,
+            no_opaque,
+        )
+        .expect("a ccb");
+        sr_parity_schedule(sd, st, w, rd);
+        let mut st = sd.state.lock();
+        let s = st.unit(step);
+        assert_eq!(
+            (s.collider, s.state, s.on()),
+            (Some(fresh), SR_WU_DEFERRED, WuQueue::Def),
+            "the step stays deferred, the new reads behind it"
+        );
+        assert_eq!(s.flags, SR_WUF_REBUILD | SR_WUF_WAKEUP);
+        assert_eq!(st.unit(fresh).collider, Some(w));
+
+        // Re-run again with the reads not needed: the reads unit leaves, the step stays.
+        let fresh2 = {
+            drop(st);
+            unit()
+        };
+        let mut st = sd.state.lock();
+        let rd = sr_parity_reads(&mut st, w, true, Some(fresh2));
+        assert_eq!(rd.r, Some(fresh), "the write's own reads, reused");
+        sr_parity_schedule(sd, st, w, rd);
+        let mut st = sd.state.lock();
+        let s = st.unit(step);
+        assert_eq!((s.collider, s.on()), (Some(w), WuQueue::Def));
+        for u in [w, step] {
+            st.wu_dequeue(u);
+            let x = st.unit(u);
+            x.state = SR_WU_PENDING;
+            x.collider = None;
+            x.flags = 0;
+        }
+        drop(st);
+        sr_wu_put(sd, w);
+        sr_wu_put(sd, step);
     }
 
     #[test]
