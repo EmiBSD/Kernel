@@ -157,6 +157,16 @@ impl Regs {
             Regs::Fake(f) => f.len(),
         }
     }
+
+    /// `bus_space_unmap(iot, ioh, ios)`: the front's mapping given back (the scripted
+    /// controller has none).
+    pub(crate) fn unmap(self) {
+        match self {
+            Regs::Hw(m) => crate::vm::km::unmap_device(m),
+            #[cfg(test)]
+            Regs::Fake(_) => {}
+        }
+    }
 }
 
 /// What does not change in a controller once `ahci_init` has reset it: the part of `struct

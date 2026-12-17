@@ -845,7 +845,8 @@ paid_by = "N7"
 # flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
 # legacy front's struct scsi_adapter, for the five arm64 HBA fronts that are still bsd's
 # (ahci through atascsi, sdmmc, softraid; vioblk and vioscsi implement it in the
-# kernel since N7.4c, umass since N7.10c, mpi since N7.7c, nvme since N7.7a). The trait
+# kernel since N7.4c, umass since N7.10c, mpi since N7.7c, nvme since N7.7a, ahci through
+# the kernel's atascsi since N7.7b, which leaves sdmmc and softraid). The trait
 # stays as API; the row goes with the last legacy HBA (N7.7b,d,f).
 # kernel::dev::scsi::scsiconf::ScsiAdapter
 [[bridge]]
@@ -858,8 +859,8 @@ paid_by = "N7"
 # (scsi/scsi_native.rs, LegacyIo) implements it over a legacy front's scsi_iopool_init
 # callbacks, handing the kernel a shadow transfer's address as the io word (the five fronts
 # left; vioblk's and vioscsi's io pools are the kernel's since N7.4c, mpi's since N7.7c,
-# nvme's since N7.7a). The trait stays as API; the row goes with the last legacy HBA
-# (N7.7b,d,f).
+# nvme's since N7.7a, ahci's through atascsi since N7.7b). The trait stays as API; the
+# row goes with the last legacy HBA (N7.7b,d,f).
 # kernel::dev::scsi::scsiconf::IoSource
 [[bridge]]
 trait = "IoSource"

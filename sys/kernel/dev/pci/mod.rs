@@ -26,8 +26,9 @@
 //! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
 //! `azalia` and `azalia_codec` (N7.12c part A): azalia(4)'s codec walk and generic codec
 //! support over [`azalia::HdaLink`], not wired until part B writes the controller.
-//! nvme(4)'s front (`nvme_pci`) since N7.7a.
+//! nvme(4)'s front (`nvme_pci`) since N7.7a, ahci(4)'s (`ahci_pci`) since N7.7b.
 
+pub mod ahci_pci;
 pub mod azalia;
 pub mod azalia_codec;
 pub mod ehci_pci;
