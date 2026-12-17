@@ -120,7 +120,7 @@
 //!   as the layout's definition; nothing makes one. `VQ_USED_EVENT` and `VQ_AVAIL_EVENT` are
 //!   `ring[vq_num]` of the avail and used rings (`dev/pv/virtio.rs`).
 //! - The kernel's copy beside `bsd`'s `dev/pv/virtioreg.rs`, which the legacy core and its
-//!   five legacy children read until N7.3d (docs/SCAFFOLDING.md).
+//!   legacy transports read until N7.3d deleted them; the kernel's is the only one since.
 
 use core::mem::offset_of;
 
