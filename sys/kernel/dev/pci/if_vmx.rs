@@ -73,10 +73,12 @@
 //!   `struct vmx_kstat_tpl` and its tables, the softc's `sc_kstat_lock` and
 //!   `sc_kstat_updated` and the queues' `txkstat`/`rxkstat` are compiled out, as in such a C
 //!   kernel. `vmx_dmamem_free` is `#ifdef notyet` in C and is left out likewise.
-//! - `vlan(4)` is not configured: the `#if NVLAN > 0` blocks are behind the constant
-//!   [`NVLAN`] (0), so `IFCAP_VLAN_HWTAGGING` and `UPT1_F_VLAN` are not offered and tags are
-//!   neither inserted nor taken from the descriptors. `NBPFILTER` is configured: the
-//!   per-queue taps are attached with `bpfxattach` when the queues have their own vectors.
+//! - `vlan(4)` is configured (N7.8d), as in OpenBSD's GENERIC: the `#if NVLAN > 0` blocks
+//!   are behind the constant [`NVLAN`] (1), so `UPT1_F_VLAN` is asked of the device,
+//!   `IFCAP_VLAN_HWTAGGING` offered when it grants it, a tag inserted on transmit
+//!   (`M_VLANTAG`) and taken from a receive completion (LZ compiled them out with `NVLAN`
+//!   0). `NBPFILTER` is configured: the per-queue taps are attached with `bpfxattach` when
+//!   the queues have their own vectors.
 //! - `offsetof(struct tcphdr, th_sum)`, `offsetof(struct udphdr, uh_sum)` and
 //!   `offsetof(struct ip, ip_sum)` are the constants 16, 6 and 10, `sizeof(struct ip)` and
 //!   `sizeof(struct tcphdr)` 20.
@@ -199,8 +201,9 @@ use crate::net::ifq::{
 };
 use crate::net::mbuf::{
     M_DONTWAIT, M_FLOWID, M_IPV4_CSUM_IN_OK, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO,
-    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, MAXMCLBYTES, MChainBuilder, MHLEN, Mbuf, MbufBox, MbufList,
-    m_adj, m_clget_hdr, m_copyback, m_defrag, m_getptr_mut, m_pullup, m_removehdr, ml_enqueue,
+    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG, MAXMCLBYTES, MChainBuilder, MHLEN, Mbuf, MbufBox,
+    MbufList, m_adj, m_clget_hdr, m_copyback, m_defrag, m_getptr_mut, m_pullup, m_removehdr,
+    ml_enqueue,
 };
 use crate::net::toeplitz::stoeplitz_to_key;
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_add, tcpstat_inc};
@@ -209,8 +212,8 @@ use crate::time::timeout::{KCLOCK_NONE, Timeout};
 /// `M_TEMP` (`sys/malloc.h`).
 const M_TEMP: i32 = 127;
 
-/// `NVLAN` (`vlan.h`): `vlan(4)` is not configured.
-pub const NVLAN: i32 = 0;
+/// `NVLAN` (`vlan.h`): `vlan(4)` is configured (the kernel's `net::if_vlan`, N7.8d).
+pub const NVLAN: i32 = 1;
 
 /// `VMX_MAX_QUEUES`: `MIN(VMXNET3_MAX_TX_QUEUES, VMXNET3_MAX_RX_QUEUES)`.
 pub const VMX_MAX_QUEUES: usize = if VMXNET3_MAX_TX_QUEUES < VMXNET3_MAX_RX_QUEUES {
@@ -1866,7 +1869,14 @@ fn vmxnet3_iff(sc: &VmxCore) {
 pub fn vmxnet3_rx_offload(rxcd: &Vmxnet3Rxcompdesc, m: &Mbuf) {
     let ph = m.m_pkthdr();
 
-    // VLAN Offload: NVLAN is 0 (the module's deviations).
+    // VLAN Offload
+
+    if NVLAN > 0 && rxcd.rxc_word2 & VMXNET3_RXC_VLAN != 0 {
+        m.m_flags().set(m.flags() | M_VLANTAG);
+        ph.ether_vtag.set(u32::from_le(
+            (rxcd.rxc_word2 >> VMXNET3_RXC_VLANTAG_S) & VMXNET3_RXC_VLANTAG_M,
+        ) as u16);
+    }
 
     // Checksum Offload
 
@@ -2206,7 +2216,14 @@ pub fn vmxnet3_tx_offload(m: &mut Mbuf) -> TxOffload {
     let mut o = TxOffload::NONE;
     let csum_flags = m.m_pkthdr().csum_flags.get();
 
-    // VLAN Offload: NVLAN is 0 (the module's deviations).
+    // VLAN Offload
+
+    if NVLAN > 0 && m.flags() & M_VLANTAG != 0 {
+        o.word3 |= VMXNET3_TX_VTAG_MODE.to_le();
+        o.word3 |= ((u32::from(m.m_pkthdr().ether_vtag.get()) & VMXNET3_TX_VLANTAG_M)
+            << VMXNET3_TX_VLANTAG_S)
+            .to_le();
+    }
 
     // Checksum Offload
 
@@ -2658,6 +2675,51 @@ mod tests {
     }
 
     #[test]
+    fn a_tagged_packet_asks_the_device_to_insert_its_tag() {
+        // F1 (the user, 2026-12-17): NVLAN as GENERIC.
+        let _g = crate::net::if_::tests::setup();
+        let mut m = ipv4_packet(17, 8);
+        m.m_flags().set(m.flags() | M_VLANTAG);
+        m.m_pkthdr().ether_vtag.set(0x2064);
+        // No checksum asked: the tag alone.
+        let o = vmxnet3_tx_offload(&mut m);
+        assert_eq!(
+            o.word3,
+            VMXNET3_TX_VTAG_MODE | (0x2064 << VMXNET3_TX_VLANTAG_S)
+        );
+        assert_eq!(o.word2, 0);
+        // With the checksum, both.
+        m.m_pkthdr().csum_flags.set(M_UDP_CSUM_OUT);
+        let o = vmxnet3_tx_offload(&mut m);
+        assert_eq!(
+            o.word3,
+            VMXNET3_TX_VTAG_MODE
+                | (0x2064 << VMXNET3_TX_VLANTAG_S)
+                | (VMXNET3_OM_CSUM << VMXNET3_TX_OM_S)
+                | 34
+        );
+        assert_eq!(o.word2, 40 << VMXNET3_TX_OP_S);
+    }
+
+    #[test]
+    fn a_tagged_completion_gives_the_packet_its_tag() {
+        let _g = crate::net::if_::tests::setup();
+        let m = ipv4_packet(6, 20);
+        let mut rxcd = Vmxnet3Rxcompdesc {
+            rxc_word0: VMXNET3_RXC_NOCSUM,
+            ..Vmxnet3Rxcompdesc::default()
+        };
+        vmxnet3_rx_offload(&rxcd, &m);
+        assert_eq!(m.flags() & M_VLANTAG, 0);
+        // The tag is taken even when the device checked no checksum.
+        rxcd.rxc_word2 = VMXNET3_RXC_VLAN | (0x0123 << VMXNET3_RXC_VLANTAG_S);
+        vmxnet3_rx_offload(&rxcd, &m);
+        assert_ne!(m.flags() & M_VLANTAG, 0);
+        assert_eq!(m.m_pkthdr().ether_vtag.get(), 0x0123);
+        assert_eq!(m.m_pkthdr().csum_flags.get(), 0);
+    }
+
+    #[test]
     fn receive_offload_reports_what_the_device_checked() {
         let _g = crate::net::if_::tests::setup();
         let m = ipv4_packet(6, 20);
@@ -2757,7 +2819,7 @@ mod tests {
         assert_eq!(ds.magic, VMXNET3_REV1_MAGIC);
         assert_eq!(ds.version, VMXNET3_DRIVER_VERSION);
         assert_eq!(ds.guest, VMXNET3_GOS_FREEBSD | VMXNET3_GOS_64BIT);
-        assert_eq!(ds.upt_features, UPT1_F_CSUM);
+        assert_eq!(ds.upt_features, UPT1_F_CSUM | UPT1_F_VLAN);
         assert_eq!((ds.ntxqueue, ds.nrxqueue, ds.nintr), (1, 1, 1));
         assert_eq!(ds.modlevel[0], UPT1_IMOD_ADAPTIVE);
         assert_eq!(ds.modlevel[1], 0);
@@ -2802,7 +2864,7 @@ mod tests {
         let regs = regs();
         let dma = vmxnet3_dma_init(&regs, dmat, 4, &[1, 2, 3, 4], true).expect("dma");
         let ds: Vmxnet3DriverShared = dma.shared.ds.read(0);
-        assert_eq!(ds.upt_features, UPT1_F_CSUM | UPT1_F_RSS);
+        assert_eq!(ds.upt_features, UPT1_F_CSUM | UPT1_F_VLAN | UPT1_F_RSS);
         assert_eq!(ds.nintr, 5);
         assert!(ds.modlevel[..5].iter().all(|&l| l == UPT1_IMOD_ADAPTIVE));
         assert_eq!(ds.modlevel[5], 0);
