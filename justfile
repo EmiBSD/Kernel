@@ -3627,7 +3627,11 @@ smoke-tpm: (build-amd64 "--features qemu") build-init-amd64
 # pages free drop by at least the 32768 pages the balloon took and come back. N7.3a (P41): arm64
 # boots a second time with `--acpi`, where both devices are virtio-*-pci behind virtio_pci (its
 # MSI-X vectors named after the child, `irq89/viornd0:1`): the expectations of that boot are
-# a run of the base, b6fd024c. Part of `smoke`.
+# a run of the base, b6fd024c. N7.3d (F6): arm64 boots a third time with every virtio-mmio
+# device modern (`--virtio-mmio-modern`, QEMU's `virtio-mmio.force-legacy=false`), so
+# virtio_mmio takes its version 2 path (virtio 1.0's negotiation, OPENBSD_BUGS rows 1508
+# and 1509) for the disk, vio0, viornd and viomb alike; its lines are the legacy boot's,
+# since the attach prints nothing of the version. Part of `smoke`.
 virtio_check := "--virtio-rng --balloon --expect-ramdisk --until-seen " + disk_login + " " + \
     "--send-after '# ' --send 'pf() { vmstat -s | while read n a b; do [ $a$b = pagesfree ] && echo $n; done; }; " + \
     "f0=$(pf); echo m16d-inflate-$((40+1))\\n' " + \
@@ -3652,6 +3656,10 @@ smoke-virtio: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         --expect 'viornd0 at virtio2' --expect 'virtio2: msix per-VQ' \
         --expect 'viomb0 at virtio3' --expect 'virtio3: msix shared' --expect 'intr irq69/viornd0:1 1'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(virtio_check, "--expect-ramdisk", "--expect-root")}} \
+        --expect 'virtio27 at mainbus0: Virtio Memory Balloon Device' --expect 'viomb0 at virtio27' \
+        --expect 'virtio28 at mainbus0: Virtio Entropy Device' --expect 'viornd0 at virtio28' \
+        --expect 'intr irq76/virtio28 1'
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --virtio-mmio-modern {{replace(virtio_check, "--expect-ramdisk", "--expect-root")}} \
         --expect 'virtio27 at mainbus0: Virtio Memory Balloon Device' --expect 'viomb0 at virtio27' \
         --expect 'virtio28 at mainbus0: Virtio Entropy Device' --expect 'viornd0 at virtio28' \
         --expect 'intr irq76/virtio28 1'
