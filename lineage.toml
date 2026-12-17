@@ -1693,7 +1693,6 @@ lz = ["sys/arch/arm64/arm64/cpu.rs"]
 status = "redesigned"
 notes = "N7.2c c0 (U30): cpu.c's CVE-2025-10263 choice, which LZ's cpu_mitigate_cve_2025_10263 computed and dropped (let _ = keep): the list as tlbi_repeat_needed(midr) with the CPU_IMPL_*/CPU_PART_* constants and the CPU_IMPL/PART/VAR/REV decoders it needs, TlbiRepeat (Unknown 0 repeats, NotNeeded 1, Needed 2; settled by one fetch_max, so Needed is sticky: U31, stricter than cpu.c:641, which NOPs the repeat machine-wide when an unlisted CPU identifies after a listed one), and settle_tlbi_repeat() reading the running CPU's MIDR_EL1 for the pmap's flag (arch/arm64/pmap/cpufunc.rs); host-tested (the list against cpu.c:570-639, both A510 revisions, unlisted parts, the state machine); bsd's cpu_mitigate_cve_2025_10263 keeps its name and calls it (its identification tables stay bsd's until N7.2c c2); the five moved rows record cpu_identify_cleanup's userland views of the ID registers, kernel::trap's since the mrs emulation moved (bsd's cpu.rs stores into them), surfaced when this module listed cpu.rs N7.2c c2: the facade of the identification for the kernel's cpu(4): IdRegs (the thirteen registers cpu_identify and cpu_attach read) and read(), read_ccsidr(level, instruction) (LZ's read_ccsidr, with the interrupts masked), rndr(reseeded) (None without RNDR on this CPU), Enable {pauth, bti, sve} and cpu_init(want) (every other bit from the running CPU's own registers; a wanted feature this CPU lacks is not set), BhbMitigation moved from arch/arm64/exception.rs (host-compiled) with set_bhb_mitigation/bhb_mitigation re-exported (the host's double records the choice in the core), hwcap (arm64's <machine/elf.h>, compiled on the host too, as hal::cpu::timer re-exports timetc.h); the machine half is sys/hal/arch/arm64/ident.rs, the host's double sys/hal/arch/host/ident.rs; N7.2c c2 review: cpu_init returns Result (InitRefused on a second call per CPU), init_plan(id, want) -> InitPlan (P79's intersection, host-tested), armreg re-exported (hal's include/armreg.rs, which the host compiles too)"
 
-
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::cpu_mitigate_cve_2025_10263"
 native = ["tlbi_repeat_needed", "TlbiRepeat::settle", "settle_tlbi_repeat", "sys/hal/arch/arm64/pmap/cpufunc.rs::settle_tlbi_repeat", "sys/kernel/dev/arm64/cpu.rs::cpu_mitigate_cve_2025_10263"]
@@ -29094,6 +29093,296 @@ crate = "kernel"
 lz = ["sys/dev/ata/pmreg.rs"]
 status = "redesigned"
 notes = "N7.7b: pmreg.h in the kernel, unchanged, for atascsi(4) and ahci(4); bsd's copy deleted"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahci.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahci.rs"]
+status = "redesigned"
+notes = "N7.7b: ahci(4) in the kernel, atascsi's AtaHost: one IPL_BIO lock per port over its slots (an MArray with index free and pending lists), the DMA memory as DmaBufs, the data through each slot's XsMap; the transfer owned by its slot and given back after the lock in batches; the C's failall for a slot or log tag past sc_ncmds (bugs 1460, 1461); the port multiplier half is ahci_pmp.rs, the types ahcivar.rs"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::AHCI_ATASCSI_METHODS"
+native = ["AhciHost::ata_probe", "AhciHost::ata_free", "AhciHost::ata_get_xfer", "AhciHost::ata_put_xfer", "AhciHost::ata_cmd"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_probe"
+native = ["AhciHost::ata_probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_free"
+native = ["AhciHost::ata_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_get_xfer"
+native = ["AhciHost::ata_get_xfer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_put_xfer"
+native = ["AhciHost::ata_put_xfer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_cookie"
+native = []
+kind = "dropped"
+reason = "the void * cookie: atascsi holds an AhciHost (a counted handle of the core) and the front its own handle for the interrupt"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_cookie_sc"
+native = []
+kind = "dropped"
+reason = "the cookie cast back: atascsi calls AhciHost, whose handle is the core"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ccb_cookie"
+native = []
+kind = "dropped"
+reason = "a slot timeout argument is a SlotArg (core, port, slot), set by ahci_port_set_timeouts"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_xa_ccb"
+native = []
+kind = "dropped"
+reason = "atascsi transfer names its port and slot (tag), which index the port state"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_slot_bit"
+native = []
+kind = "dropped"
+reason = "a slot is an index: 1u32 << slot written where needed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_alloc_regs"
+native = ["ahci_port_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_deinit"
+native = ["ahci_port_alloc", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_set_fis_base"
+native = ["ahci_port_alloc", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_activate"
+native = ["ahci_port_alloc", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_reset_result"
+native = ["ahci_port_detect", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::AhciIntrFail"
+native = ["ErrEnd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_check_idle"
+native = ["ahci_get_err_ccb", "ahci_put_err_ccb", "sys/kernel/dev/ic/ahci_pmp.rs::ahci_get_pmp_ccb", "sys/kernel/dev/ic/ahci_pmp.rs::ahci_put_pmp_ccb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_dmamem_free"
+native = []
+kind = "dropped"
+reason = "the DMA memory is a DmaBuf, freed when the port record drops it"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_regs"
+native = []
+kind = "dropped"
+reason = "a port register is the controller Regs at ahci_port_region(p) (ahci_pread, ahci_pwrite); ahci_port_alloc checks the window once"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahci_pmp.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahci.rs"]
+status = "redesigned"
+notes = "N7.7b: ahci(4)'s port multiplier support, split out of ahci.rs under the kernel's size bound: probe, identify, port resets and register commands on slot 1"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahcivar.rs"]
+status = "redesigned"
+notes = "N7.7b: ahcivar.h in the kernel: the controller (Hba, Ahci), the port (Port, PortState under its lock) and the slot (Slot) as owned records, the register access (Regs: Mmio, or the tests' scripted controller)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciDmamem"
+native = []
+kind = "dropped"
+reason = "the DMA memory is a hal DmaBuf (one segment, synced and freed by it)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciDoneFn"
+native = ["CcbDone"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb"
+native = ["Slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_flags"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_prdtl"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_prdbc"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::hdr_prdbc"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_ctba"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::zero_cmd_table"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_cfis"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::cfis"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::acmd"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_prdt"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort"
+native = ["Port", "PortState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::new"
+native = ["sys/kernel/dev/ic/ahci.rs::ahci_port_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::sc"
+native = []
+kind = "dropped"
+reason = "the functions take the controller (Hba) beside the port"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::portname"
+native = ["sys/kernel/dev/ic/ahci.rs::devname"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::ccb"
+native = []
+kind = "dropped"
+reason = "a slot is PortState::slots[slot], under the port lock"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::rfis"
+native = []
+kind = "dropped"
+reason = "the received FIS area is the DmaBuf PortState::rfis"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::default"
+native = []
+kind = "dropped"
+reason = "a port record is built whole by ahci_port_alloc"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPortStartFn"
+native = []
+kind = "dropped"
+reason = "sc_port_start: no attachment of the pinned arm64 and amd64 trees sets it (only armv7 sxiahci), so every start is ahci_default_port_start"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_port_start"
+native = ["sys/kernel/dev/ic/ahci.rs::ahci_default_port_start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc"
+native = ["Hba", "Ahci"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc::regs"
+native = []
+kind = "dropped"
+reason = "Hba::regs, read and written by ahci_read and ahci_write"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc::dmat"
+native = []
+kind = "dropped"
+reason = "Hba::dmat"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc::port"
+native = []
+kind = "dropped"
+reason = "Ahci::ports, a ReadMostly cell per port"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_dma_map"
+native = []
+kind = "dropped"
+reason = "DmaBuf::sync"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_dma_dva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_dma_kva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read, write and zero"
 
 [[module]]
 rust = "sys/kernel/dev/ata/atascsi.rs"

@@ -20,9 +20,14 @@
 //! The machine-independent device drivers' chip halves in the kernel: OpenBSD's `sys/dev/ic/`.
 //! pluart(4) (`pluart`) since N7.3c; its attachments are `kernel::dev::fdt::pluart_fdt` and
 //! `bsd`'s `pluart_acpi` (N7.11). nvme(4) (`nvme`) and its registers (`nvmereg`) since N7.7a;
-//! its attachment is `kernel::dev::pci::nvme_pci`. ahci(4)'s registers (`ahcireg`) since N7.7b.
+//! its attachment is `kernel::dev::pci::nvme_pci`. ahci(4) (`ahci`, with `ahcivar` and its
+//! port multiplier support `ahci_pmp`) and its registers (`ahcireg`) since N7.7b; its
+//! attachment is `kernel::dev::pci::ahci_pci`.
 
+pub mod ahci;
+pub mod ahci_pmp;
 pub mod ahcireg;
+pub mod ahcivar;
 pub mod mpi;
 pub mod mpireg;
 pub mod nvme;
