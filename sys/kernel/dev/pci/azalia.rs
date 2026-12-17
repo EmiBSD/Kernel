@@ -142,6 +142,12 @@
 //!   waits for it (`del_barrier`); the C stops it first, so a RIRB interrupt in between
 //!   armed it again on the softc being freed (provisional row 1008). The core is a counted
 //!   handle the timeout and the interrupt hold, so neither ever reaches freed memory.
+//! - The detach turns the controller's interrupts off and halts the CORB and RIRB engines
+//!   (waiting for each, as their halts do) before it frees the rings, on every detach; the
+//!   C frees them with both engines running and writes `INTCTL` 0 only on a soft detach,
+//!   after the frees, so the controller could write a response into freed memory and a
+//!   level interrupt, which the handler no longer acknowledges, fire until the
+//!   disestablish (provisional row 1013).
 //! - A controller whose `GCAP` counts streams past its mapped registers fails the attach
 //!   ("invalid GCAP", `EIO`), where the C reads and writes past the mapping (provisional row
 //!   1010).
@@ -2890,7 +2896,7 @@ pub fn azalia_pci_detach(dev: &DevRef, sc: &AzaliaSoftc, flags: i32) -> Result<(
 
 /// The controller's half of `azalia_pci_detach`, in the C's register order: unsolicited
 /// responses off if soft detaching; the handler's bits cleared (so a late pass serves
-/// nothing); the codecs, the streams' lists and the rings taken out under their locks and
+/// nothing), interrupts off and the CORB and RIRB engines halted (row 1013); the codecs, the streams' lists and the rings taken out under their locks and
 /// freed after them; interrupts off and their status cleared if soft detaching; the
 /// interrupt disestablished; and only then the timeout stopped and its handle on the core
 /// given back (`del_barrier`, `clear`): the C stops it first, and a RIRB interrupt before
@@ -2905,6 +2911,22 @@ fn azalia_detach_core(az: &AzaliaCore, cookie: Option<PciEstablished>) {
         az.regs.write(reg::GCTL, gctl & !HDA_GCTL_UNSOL);
     }
     az.intctl.store(0, Ordering::Relaxed);
+    // The controller stopped before its memory goes, whatever the detach: interrupts off
+    // (the handler, seeing `intctl` 0, acknowledges nothing, so a level interrupt would
+    // fire until the disestablish) and the CORB and RIRB engines halted, each waited for
+    // as `azalia_halt_corb` and `azalia_halt_rirb` do (register writes only, no verb).
+    // The C frees the rings with both engines running and turns interrupts off only on a
+    // soft detach, after the frees (provisional row 1013).
+    az.regs.write(reg::INTCTL, 0);
+    let corbctl = az.regs.read(reg::CORBCTL);
+    az.regs.write(reg::CORBCTL, corbctl & !HDA_CORBCTL_CORBRUN);
+    let rirbctl = az.regs.read(reg::RIRBCTL);
+    az.regs
+        .write(reg::RIRBCTL, rirbctl & !HDA_RIRBCTL_RIRBDMAEN);
+    let _ = azalia_poll(|| {
+        az.regs.read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN == 0
+            && az.regs.read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN == 0
+    });
 
     // delete streams and codecs, then CORB, RIRB and the unsolicited queue
     let mut s = core::mem::take(&mut *az.soft.lock());
@@ -7971,6 +7993,24 @@ pub(crate) mod tests {
 
         ah.halt_output().unwrap();
         drop(ring);
+    }
+
+    #[test]
+    fn a_detach_stops_the_controller_before_its_rings_go() {
+        // Provisional row 1013: the hard detach too (detached 0), before the frees.
+        let (hw, s) = initialised();
+        *hw.core.soft.lock() = s;
+        hw.regs().write(reg::GCTL, HDA_GCTL_UNSOL | HDA_GCTL_CRST);
+        assert_ne!(hw.regs().read(reg::INTCTL), 0);
+        assert_ne!(hw.regs().read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN, 0);
+        assert_ne!(hw.regs().read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN, 0);
+        azalia_detach_core(&hw.core, None);
+        assert_eq!(hw.regs().read(reg::INTCTL), 0);
+        assert_eq!(hw.regs().read(reg::CORBCTL) & HDA_CORBCTL_CORBRUN, 0);
+        assert_eq!(hw.regs().read(reg::RIRBCTL) & HDA_RIRBCTL_RIRBDMAEN, 0);
+        // unsolicited responses stay as they were on a hard detach (the C's test)
+        assert_eq!(hw.regs().read(reg::GCTL), HDA_GCTL_UNSOL | HDA_GCTL_CRST);
+        hw.rings(|r| assert!(r.corb.is_none() && r.rirb.is_none()));
     }
 
     #[test]
