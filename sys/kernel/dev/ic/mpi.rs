@@ -100,9 +100,11 @@
 //!     once per adapter (LZ panicked).
 //!   - 1109: `mpi_inq`'s SGE says 6 bytes (`sizeof(inq)`) for the 36-byte inquiry data it
 //!     reads (mpi.c:804, :810); fixed: the data's length.
-//!   - 1110 (F2, the user's question, kept as the C): `mpi_refresh_sensors` does not
-//!     advance its volume index when a volume's fetch fails (mpi.c:3466), so the later
-//!     volumes' states land on the earlier sensors. Kept; the sensor index is bounded.
+//!   - 1110 (F2, fixed, the user's answer 2026-12-17): `mpi_refresh_sensors` does not
+//!     advance its volume index when a volume's fetch fails (mpi.c:3466), so every later
+//!     link fetches the failed volume again and `hw.sensors` falls out of step with the
+//!     volumes. Fixed: the index advances past a failed volume, whose sensor keeps its
+//!     last state.
 //!   - 1111: `sc_rpg0` is left with the uninitialised buffer after a failed fetch
 //!     (mpi.c:3116); gone by shape: the page is returned owned, or nothing.
 //!   - 1112: the reply area leaks on an attach failure (mpi.c:247, :256); gone by
@@ -3595,8 +3597,7 @@ fn mpi_vol_sensor(state: u8, status: u8) -> (i64, SensorStatus) {
 }
 
 /// `mpi_refresh_sensors` (the sensor task's, every 10 s): each volume's sensor set from its
-/// page 0, under `sc_lock`. Row 1110 (F2) is kept: a volume whose page cannot be had does
-/// not advance the index, so the next volume's state lands on its sensor.
+/// page 0, under `sc_lock`.
 fn mpi_refresh_sensors(owner: &AnyArc) {
     let Some(core) = owner.clone().downcast_arc::<MpiCore>() else {
         kpanic(format_args!("mpi_refresh_sensors: not mpi's core"));
@@ -3609,9 +3610,22 @@ fn mpi_refresh_sensors(owner: &AnyArc) {
     };
 
     let mut raid = core.raid.write();
-    let mut vol = 0usize;
-    for _link in mpi_virtual_links(&bus, core.facts.buswidth) {
-        let Ok((rpg0, _)) = mpi_bio_get_pg0_raid(&core, &mut raid, vol as i32) else {
+    let vols = mpi_virtual_links(&bus, core.facts.buswidth).map(|_| ());
+    mpi_refresh_volumes(&core, &mut raid, sensors, vols);
+}
+
+/// The refresh's walk: one step per RAID volume's link (`vols`), the `vol`-th volume's
+/// page 0 fetched and its sensor set. Row 1110 (F2), fixed, the user's answer 2026-12-17:
+/// a volume whose page cannot be had keeps its sensor's last state and the index moves
+/// on (the C's `continue` skipped `vol++`).
+fn mpi_refresh_volumes(
+    core: &MArc<MpiCore>,
+    raid: &mut Raid,
+    sensors: &[Option<MArc<Ksensor>>],
+    vols: impl Iterator<Item = ()>,
+) {
+    for (vol, ()) in vols.enumerate() {
+        let Ok((rpg0, _)) = mpi_bio_get_pg0_raid(core, raid, vol as i32) else {
             continue;
         };
 
@@ -3625,8 +3639,6 @@ fn mpi_refresh_sensors(owner: &AnyArc) {
             s.value.set(value);
             s.status.set(status);
         }
-
-        vol += 1;
     }
 }
 
@@ -4622,6 +4634,75 @@ mod tests {
 
         stop.store(true, Ordering::Release);
         h.join().expect("pump");
+        assert_eq!(free_slots(&core), 8);
+    }
+
+    #[test]
+    fn a_failed_volume_keeps_the_sensors_aligned() {
+        // F2 (row 1110), fixed: volume 0's page cannot be had; volume 1's state lands on
+        // sensor 1 (the C retried volume 0 for every later link and set none).
+        let (core, ioc) = machine(8);
+        let mut pg2 = ioc_pg2(MPI_CFG_RAID_TYPE_RAID_IM);
+        pg2[size_of::<MpiCfgHdr>() + 4] = 2; // active_vols
+        let mut vol: MpiCfgRaidVol = zeroed();
+        vol.vol_id = 1;
+        pg2.extend_from_slice(bytes_of(slice::from_ref(&vol)));
+        bio_on(&core, &pg2);
+        let mut ok = vol_pg0(1, 1);
+        ok[offset_of!(MpiCfgRaidVolPg0, volume_state)] = MPI_CFG_RAID_VOL_0_STATE_OPTIMAL;
+
+        let c = core.clone();
+        let pages = Vec::from([(MPI_CONFIG_REQ_PAGE_TYPE_IOC, pg2.clone())]);
+        ioc.answer(Box::new(move |req| {
+            let id = slot_of(&c, req);
+            let cq: MpiMsgConfigRequest = c.st.lock().requests.read(req_off(id));
+            let ty = cq.config_header.page_type & MPI_CONFIG_REQ_PAGE_TYPE_MASK;
+            let mut cp: MpiMsgConfigReply = zeroed();
+            cp.function = MPI_FUNCTION_CONFIG;
+            cp.msg_context = (id as u32).to_le();
+            cp.config_header = cq.config_header;
+            let page = if ty == MPI_CONFIG_REQ_PAGE_TYPE_RAID_VOL {
+                if u32::from_le(cq.page_address) == 0 {
+                    cp.ioc_status = 0x0022u16.to_le(); // MPI_IOCSTATUS_CONFIG_INVALID_PAGE
+                    return Some(reply(&c, id, cp));
+                }
+                &ok
+            } else {
+                &pages[0].1
+            };
+            if cq.action == MPI_CONFIG_REQ_ACTION_PAGE_HEADER {
+                cp.config_header.page_length = (page.len() / 4) as u8;
+            } else {
+                let len = (u32::from_le(cq.page_buffer.sg_hdr) & 0xff_ffff) as usize;
+                c.st.lock()
+                    .requests
+                    .copy_in(req_off(id) + CFG_BOUNCE, &page[..len]);
+            }
+            Some(reply(&c, id, cp))
+        }));
+
+        let sensors: Vec<Option<MArc<Ksensor>>> = (0..2)
+            .map(|_| MArc::new(M_DEVBUF, M_WAITOK, Ksensor::new()))
+            .collect();
+        for s in sensors.iter().flatten() {
+            s.status.set(SENSOR_S_UNKNOWN);
+        }
+        let (stop, h) = pump(&core, ioc);
+        {
+            let mut raid = core.raid.write();
+            mpi_refresh_volumes(&core, &mut raid, &sensors, core::iter::repeat_n((), 2));
+        }
+        stop.store(true, Ordering::Release);
+        h.join().expect("pump");
+
+        let [Some(s0), Some(s1)] = &sensors[..] else {
+            std::panic!("sensors");
+        };
+        assert_eq!((s0.value.get(), s0.status.get()), (0, SENSOR_S_UNKNOWN));
+        assert_eq!(
+            (s1.value.get(), s1.status.get()),
+            (SENSOR_DRIVE_ONLINE, SENSOR_S_OK)
+        );
         assert_eq!(free_slots(&core), 8);
     }
 }
