@@ -75,63 +75,90 @@
 //! PHY at the lowest priority.
 //!
 //! Upstream: sys/dev/mii/ukphy.c @ 3ce1f3f79392
+//! LZ: sys/dev/mii/ukphy.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `ukphy_service` returns `Result<(), Errno>`; it reads the selected media through
 //!   `MiiData::cur_media` (the C dereferences `ifm_cur`).
+//!
+//! ## Redesign
+//! - `ukphy_ca`, `ukphy_cd` and `ukphy_funcs` -> the unit type [`Ukphy`]: its [`Driver`]
+//!   (the bus [`Mii`], the node's softc a [`MiiSoftc`], the static [`UKPHY`]) and its
+//!   [`MiiPhy`] (`ukphy_service`, `ukphy_status`, `mii_phy_reset`).
+//! - The service takes the PHY being served ([`MiiCtx`], mii_physubr.rs's shape); the attach
+//!   is [`mii_phy_attach`] with this driver's work.
 
-use core::ffi::c_void;
+use sysdefs::base::errno::Errno;
+use sysdefs::net::if_::IFF_UP;
+use sysdefs::net::if_media::ifm_inst;
 
-use crate::dev::mii::mii::{BMCR_ISO, BMSR_EXTSTAT, BMSR_MEDIAMASK, EXTSR_MEDIAMASK, MII_BMCR};
-use crate::dev::mii::mii::{MII_BMSR, MII_EXTSR};
+use crate::base::prf::printf;
+use crate::dev::device::{
+    DV_DULL, DVF_ACTIVE, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
+};
+use crate::dev::mii::mii::{
+    BMCR_ISO, BMSR_EXTSTAT, BMSR_MEDIAMASK, EXTSR_MEDIAMASK, MII_BMCR, MII_BMSR, MII_EXTSR,
+};
 use crate::dev::mii::mii_physubr::{
-    mii_phy_add_media, mii_phy_detach, mii_phy_down, mii_phy_reset, mii_phy_setmedia,
-    mii_phy_status, mii_phy_tick, mii_phy_update,
+    mii_phy_add_media, mii_phy_attach, mii_phy_detach, mii_phy_down, mii_phy_reset,
+    mii_phy_setmedia, mii_phy_status, mii_phy_tick, mii_phy_update,
 };
 use crate::dev::mii::miivar::{
-    MII_DOWN, MII_MEDIACHG, MII_POLLSTAT, MII_TICK, MIIF_NOLOOP, MiiAttachArgs, MiiData,
-    MiiPhyFuncs, MiiSoftc, mii_model, mii_oui, mii_rev,
+    MII_DOWN, MII_MEDIACHG, MII_POLLSTAT, MII_TICK, MIIF_NOLOOP, Mii, MiiAttachArgs, MiiCtx,
+    MiiPhy, MiiSoftc, mii_model, mii_oui, mii_rev,
 };
 use crate::dev::mii::ukphy_subr::ukphy_status;
-use crate::kern::subr_prf::printf;
-use crate::net::if_::IFF_UP;
-use crate::net::if_media::ifm_inst;
-use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, DVF_ACTIVE, Device};
-use crate::sys::errno::Errno;
 
-/// `ukphy_ca`.
-pub static UKPHY_CA: Cfattach = Cfattach {
-    ca_devsize: size_of::<MiiSoftc>(),
-    ca_match: Some(ukphymatch),
-    ca_attach: ukphyattach,
-    ca_detach: Some(mii_phy_detach),
-    ca_activate: None,
-};
+/// `ukphy_ca`, `ukphy_cd` and `ukphy_funcs`: the driver.
+pub struct Ukphy;
 
-/// `ukphy_cd`.
-pub static UKPHY_CD: Cfdriver = Cfdriver::new(b"ukphy", DV_DULL, 0);
+/// ukphy(4)'s attachment, for the `cfdata[]` rows.
+pub static UKPHY: Typed<Ukphy> = Typed::NEW;
 
-/// `ukphy_funcs`.
-pub static UKPHY_FUNCS: MiiPhyFuncs = MiiPhyFuncs {
-    pf_service: ukphy_service,
-    pf_status: ukphy_status,
-    pf_reset: mii_phy_reset,
-};
+/// `ukphy_cd`'s units.
+static UKPHY_UNITS: UnitTable = UnitTable::new();
+
+impl Driver for Ukphy {
+    const NAME: &'static [u8] = b"ukphy";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Mii;
+    type Softc = MiiSoftc;
+    fn units() -> &'static UnitTable {
+        &UKPHY_UNITS
+    }
+    fn softc(_id: &Ident<'_>) -> MiiSoftc {
+        MiiSoftc::new()
+    }
+    fn probe(_parent: Option<&DevRef>, _m: &Match, _ma: &MiiAttachArgs) -> i32 {
+        ukphymatch()
+    }
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &MiiSoftc, ma: &MiiAttachArgs) {
+        ukphyattach(dev, ma);
+    }
+    fn detach(dev: &DevRef, sc: &MiiSoftc, flags: i32) -> Result<(), Errno> {
+        mii_phy_detach(dev, sc, flags)
+    }
+}
+
+impl MiiPhy for Ukphy {
+    fn service(&self, ctx: &mut MiiCtx<'_>, cmd: i32) -> Result<(), Errno> {
+        ukphy_service(ctx, cmd)
+    }
+    fn status(&self, ctx: &mut MiiCtx<'_>) {
+        ukphy_status(ctx);
+    }
+    fn reset(&self, ctx: &mut MiiCtx<'_>) {
+        mii_phy_reset(ctx);
+    }
+}
 
 /// `ukphymatch`: we know something is here, so always match at a low priority.
-pub fn ukphymatch(_parent: Option<&Device>, _match: &CfMatch, _aux: *mut c_void) -> i32 {
+pub fn ukphymatch() -> i32 {
     1
 }
 
 /// `ukphyattach`.
-pub fn ukphyattach(_parent: Option<&Device>, self_: &Device, aux: *mut c_void) {
-    // SAFETY: `ukphy_ca`'s softc is a `struct mii_softc`; softcs are never freed while their
-    // devices exist.
-    let sc: &'static MiiSoftc = unsafe { &*core::ptr::from_ref(self_.softc::<MiiSoftc>()) };
-    // SAFETY: `mii_attach` hands its children a `struct mii_attach_args`.
-    let ma = unsafe { &*aux.cast::<MiiAttachArgs>() };
-    let mii: &'static MiiData = ma.mii_data;
-
+pub fn ukphyattach(dev: &DevRef, ma: &MiiAttachArgs) {
     printf(format_args!(
         ": Generic IEEE 802.3u media interface, rev. {}:",
         mii_rev(ma.mii_id2)
@@ -142,74 +169,75 @@ pub fn ukphyattach(_parent: Option<&Device>, self_: &Device, aux: *mut c_void) {
         mii_model(ma.mii_id2)
     ));
 
-    sc.mii_inst.set(mii.mii_instance.get());
-    sc.mii_phy.set(ma.mii_phyno);
-    sc.mii_funcs.set(Some(&UKPHY_FUNCS));
-    sc.mii_oui.set(mii_oui(ma.mii_id1, ma.mii_id2));
-    sc.mii_model.set(mii_model(ma.mii_id2));
-    sc.mii_pdata.set(Some(mii));
-    sc.mii_flags.set(ma.mii_flags);
+    mii_phy_attach(dev, ma, &Ukphy, |ctx| {
+        let sc = ctx.sc();
+        sc.mii_oui = mii_oui(ma.mii_id1, ma.mii_id2);
+        sc.mii_model = mii_model(ma.mii_id2);
 
-    // Don't do loopback on unknown PHYs. It might confuse some of them.
-    sc.mii_flags.set(sc.mii_flags.get() | MIIF_NOLOOP);
+        // Don't do loopback on unknown PHYs. It might confuse some of them.
+        sc.mii_flags |= MIIF_NOLOOP;
 
-    sc.phy_reset();
+        ctx.phy_reset();
 
-    sc.mii_capabilities
-        .set(sc.phy_read(MII_BMSR) & ma.mii_capmask);
-    if sc.mii_capabilities.get() & BMSR_EXTSTAT != 0 {
-        sc.mii_extcapabilities.set(sc.phy_read(MII_EXTSR));
-    }
-    if (sc.mii_capabilities.get() & BMSR_MEDIAMASK) == 0
-        && (sc.mii_extcapabilities.get() & EXTSR_MEDIAMASK) == 0
-    {
-        printf(format_args!("{}: no media present\n", sc.mii_dev.xname()));
-    } else {
-        mii_phy_add_media(sc);
-    }
+        let caps = ctx.phy_read(MII_BMSR) & ma.mii_capmask;
+        ctx.sc().mii_capabilities = caps;
+        if caps & BMSR_EXTSTAT != 0 {
+            let ext = ctx.phy_read(MII_EXTSR);
+            ctx.sc().mii_extcapabilities = ext;
+        }
+        let ext = ctx.sc().mii_extcapabilities;
+        if (caps & BMSR_MEDIAMASK) == 0 && (ext & EXTSR_MEDIAMASK) == 0 {
+            printf(format_args!("{}: no media present\n", dev.xname()));
+        } else {
+            mii_phy_add_media(ctx);
+        }
+    });
 }
 
 /// `ukphy_service`.
-pub fn ukphy_service(sc: &'static MiiSoftc, mii: &'static MiiData, cmd: i32) -> Result<(), Errno> {
-    if sc.mii_dev.dv_flags.get() & DVF_ACTIVE == 0 {
+pub fn ukphy_service(ctx: &mut MiiCtx<'_>, cmd: i32) -> Result<(), Errno> {
+    if ctx.sc().dev.flags() & DVF_ACTIVE == 0 {
         return Err(Errno::ENXIO);
     }
+
+    let mii = ctx.mii();
+    let inst = ctx.sc().mii_inst;
 
     match cmd {
         MII_POLLSTAT => {
             // If we're not polling our PHY instance, just return.
-            if ifm_inst(mii.cur_media()) != sc.mii_inst.get() {
+            if ifm_inst(mii.cur_media()) != inst {
                 return Ok(());
             }
         }
 
         MII_MEDIACHG => {
             // If the media indicates a different PHY instance, isolate ourselves.
-            if ifm_inst(mii.cur_media()) != sc.mii_inst.get() {
-                let reg = sc.phy_read(MII_BMCR);
-                sc.phy_write(MII_BMCR, reg | BMCR_ISO);
+            if ifm_inst(mii.cur_media()) != inst {
+                let reg = ctx.phy_read(MII_BMCR);
+                ctx.phy_write(MII_BMCR, reg | BMCR_ISO);
                 return Ok(());
             }
 
             // If the interface is not up, don't do anything.
             if mii.ifp().if_flags.get() & IFF_UP != 0 {
-                mii_phy_setmedia(sc);
+                mii_phy_setmedia(ctx);
             }
         }
 
         MII_TICK => {
             // If we're not currently selected, just return.
-            if ifm_inst(mii.cur_media()) != sc.mii_inst.get() {
+            if ifm_inst(mii.cur_media()) != inst {
                 return Ok(());
             }
 
-            if mii_phy_tick(sc) == Err(Errno::EJUSTRETURN) {
+            if mii_phy_tick(ctx) == Err(Errno::EJUSTRETURN) {
                 return Ok(());
             }
         }
 
         MII_DOWN => {
-            mii_phy_down(sc);
+            mii_phy_down(ctx);
             return Ok(());
         }
 
@@ -217,10 +245,42 @@ pub fn ukphy_service(sc: &'static MiiSoftc, mii: &'static MiiData, cmd: i32) -> 
     }
 
     // Update the media status.
-    mii_phy_status(sc);
+    mii_phy_status(ctx);
 
     // Callback if something changed.
-    mii_phy_update(sc, cmd);
+    mii_phy_update(ctx, cmd);
     Ok(())
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use sysdefs::net::if_media::{IFM_AUTO, IFM_ETHER};
+
+    use super::*;
+    use crate::dev::mii::mii::tests::{NIC_OTHER, ids, machine, phy};
+    use crate::dev::mii::mii::{BMSR_ANEG, BMSR_EXTSTAT};
+    use crate::testutil;
+
+    /// ukphy(4) takes any PHY at priority 1: its attach line names the IDs, and one with no
+    /// media in its BMSR or EXTSR says so and adds none.
+    #[test]
+    fn ukphy_takes_any_phy_and_reports_no_media() {
+        let m = machine(&NIC_OTHER);
+        let (id1, id2) = ids(0x123456, 0x2a, 3);
+        phy(m.bus, 9, (id1, id2), BMSR_ANEG | BMSR_EXTSTAT);
+        m.attach(IFM_ETHER | IFM_AUTO);
+        assert_eq!(ukphymatch(), 1);
+        assert_eq!(m.with(9, |e| e.dev.driver().name()), b"ukphy");
+        assert!(m.with(9, |e| e.mii_flags & MIIF_NOLOOP != 0));
+        let xname = m.with(9, |e| std::string::String::from(e.dev.xname()));
+        let line = std::format!(
+            "{}{xname}: no media present\n",
+            ": Generic IEEE 802.3u media interface, rev. 3: OUI 0x123456, model 0x002a\n"
+        );
+        assert_eq!(testutil::printf_count_here(&line), 1);
+        assert_eq!(m.with(9, |e| (e.mii_oui, e.mii_model)), (0x123456, 0x2a));
+    }
+}
+/* </TESTS> */

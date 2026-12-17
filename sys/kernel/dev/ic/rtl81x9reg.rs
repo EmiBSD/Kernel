@@ -52,59 +52,45 @@
 
 /* <CODE> */
 //! `<dev/ic/rtl81x9reg.h>`: the registers of Realtek's 8129/8139 Fast Ethernet and
-//! 8139C+/8169/8168/8101 controllers, the C+ descriptor format and `struct rl_softc`, the
-//! softc rl(4) and re(4) share.
+//! 8139C+/8169/8168/8101 controllers, the C+ descriptor format, and the `CSR_*` register
+//! accessors over the mapped BAR. re(4)'s softc (`struct rl_softc`) is `re.rs`'s `RlCore`.
 //!
 //! Upstream: sys/dev/ic/rtl81x9reg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ic/rtl81x9reg.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Every register offset and register value is a `u32` (the C's are untyped macros);
-//!   the `CSR_*` accessors take `u32` offsets and narrow the value to the access width.
-//!   `rl_cfg0`..`rl_cfg5` and `rl_txstart` (register offsets) are `u32` too.
+//! - Every register offset and register value is a `u32` (the C's are untyped macros); the
+//!   `CSR_*` accessors take `u32` offsets and narrow the value to the access width.
 //! - The function-like macros are `const fn`s with lower-case names (`RL_TXTHRESH`,
 //!   `RL_IM_RXTIME`, `RL_IM_TXTIME`, `RL_TCPPKT`, `RL_UDPPKT`, `RL_ADDR_LO`, `RL_ADDR_HI`,
-//!   `RL_PKTSZ`, `RL_NEXT_TXQ`); those that take the softc are methods of `RlSoftc`
+//!   `RL_PKTSZ`, `RL_NEXT_TXQ`); those that take the softc are methods of `re.rs`'s `RlCore`
 //!   (`RL_TX_LIST_SZ`, `RL_RX_LIST_SZ`, `RL_NEXT_TX_DESC`, `RL_NEXT_RX_DESC`,
-//!   `RL_TXDESCSYNC`, `RL_RXDESCSYNC`, `RL_RX_DMAMEM_SZ`, `RL_TXPADOFF`, `RL_TXPADDADDR`,
-//!   `RL_CUR_*`, `RL_LAST_*`, and the `CSR_*` accessors); `RL_INC(x)` is `rl_inc(&Cell)`.
-//! - `__STRICT_ALIGNMENT` is `sys::param::STRICT_ALIGNMENT` (arm64 defines it), so
-//!   `RE_ETHER_ALIGN` and `RE_RX_DESC_BUFLEN` are one `const` each.
-//! - `CSR_WRITE_RAW_4` writes the four bytes with `bus_space_write_4` of their native-order
-//!   word: the same bytes in the same order as `bus_space_write_raw_region_4`, which is not
-//!   ported, on both (little-endian) architectures.
-//! - The descriptors (`struct rl_desc`) are `#[repr(C)]` plain data: the rings are DMA memory
-//!   reached through raw pointers, every descriptor read and written whole and volatile
-//!   (`RlSoftc::rxd_get` and friends), as em(4) does. `struct re_stats` is `#[repr(C,
-//!   align(8))]`: its members fall on their natural offsets, so it has the C's packed layout.
-//! - `struct rl_softc` is made of `Cell`s and atomics (all-zero valid: it lives in a zeroed
-//!   softc); the bus tags and maps are `Option`s. `rl_flags` and the transmit ring's
-//!   producer and consumer indices are atomics: `re_start` runs on whatever CPU serves the
-//!   send queue, `re_txeof` in the (MP-safe) interrupt, the ioctls and the tick under the
-//!   kernel lock. `rl_kstat` is left out: `kstat(4)` is not configured (`NKSTAT` 0).
-//! - The `rl_*` prototypes at the end (`rl_attach`, `rl_intr`, `rl_detach`,
-//!   `rl_activate`) belong to `rtl81x9.c`, which is not ported (rl(4), deferred).
+//!   `RL_TXDESCSYNC`, `RL_RXDESCSYNC`, `RL_RX_DMAMEM_SZ`, `RL_TXPADOFF`, `RL_TXPADDADDR`).
+//! - `__STRICT_ALIGNMENT` is arm64's (`<machine/endian.h>`), not amd64's: `RE_ETHER_ALIGN`
+//!   and `RE_RX_DESC_BUFLEN` are one `const` each, chosen by the target.
+//! - `struct re_stats` is `#[repr(C, align(8))]`: its members fall on their natural offsets,
+//!   so it has the C's packed layout.
+//! - rl(4)'s parts of the header (`struct rl_chain_data`, the `RL_CUR_*`/`RL_LAST_*` and
+//!   `RL_INC` macros, `CSR_WRITE_RAW_4`, the `rl_attach`/`rl_intr`/`rl_detach`/
+//!   `rl_activate` prototypes) belong to `rtl81x9.c`, which is not ported (rl(4) is not
+//!   configured on arm64): they are not here. `rl_kstat` is compiled out (`NKSTAT` 0).
+//!
+//! ## Redesign
+//! - LZ's `RlSoftc` (`struct rl_softc`, a `#[repr(C)]` softc of `Cell`s and raw descriptor
+//!   pointers with an `unsafe impl Softc`) is gone: re(4)'s state is `re.rs`'s `RlCore`, built
+//!   whole at the attach and leaked, its rings owned by the locks that guard them. LZ's
+//!   `RlListData`, `RlTxq` and `RlRxsoft` (raw `*mut RlDesc` rings read with `read_volatile`)
+//!   are `RlTx` and `RlRx` there, over `hal`'s `DmaBuf` and the kernel's `MbufMap`.
+//! - The `CSR_*` macros are the methods of [`RlRegs`], the whole BAR as an `Mmio<Untyped>`
+//!   (`read_at`/`write_at`, which check each access's bounds and alignment); LZ's went through
+//!   `bus_space_*` with the softc's tag and handle.
+//! - [`RlDesc`] is an `abi_pod!` structure, read and written whole through `DmaBuf`.
+//! - No `unsafe` (LZ's file had 8).
 
-use core::cell::Cell;
-use core::ffi::c_void;
-use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use hal::dev::mmio::{Mmio, Untyped};
+use sysdefs::netinet::if_ether::{ETHER_CRC_LEN, ETHER_HDR_LEN, ETHER_VLAN_ENCAP_LEN, ETHERMTU};
 
-use crate::dev::mii::miivar::MiiData;
-use crate::kern::subr_prf::panic;
-use crate::machine::bus::{
-    BusAddr, BusDmaSegment, BusDmaTag, BusDmamap, BusSize, BusSpaceHandle, BusSpaceTag,
-    bus_dmamap_sync, bus_space_read_1, bus_space_read_2, bus_space_read_4, bus_space_write_1,
-    bus_space_write_2, bus_space_write_4,
-};
-use crate::net::if_::IfRxring;
-use crate::netinet::if_ether::{
-    Arpcom, ETHER_CRC_LEN, ETHER_HDR_LEN, ETHER_VLAN_ENCAP_LEN, ETHERMTU,
-};
-use crate::sys::device::{Device, Softc};
-use crate::sys::mbuf::{MCLBYTES, Mbuf};
-use crate::sys::param::STRICT_ALIGNMENT;
-use crate::sys::task::Task;
-use crate::sys::timeout::Timeout;
+use crate::net::mbuf::MCLBYTES;
 
 /// `RL_IDR0`: ID register 0 (station addr).
 pub const RL_IDR0: u32 = 0x0000;
@@ -1070,9 +1056,9 @@ pub const RL_TX_QLEN: u32 = 64;
 
 /// `RL_RING_ALIGN`.
 pub const RL_RING_ALIGN: u32 = 256;
-/// `RE_ETHER_ALIGN`: 2 with `__STRICT_ALIGNMENT`, so the IP header of a received frame is
-/// aligned; 0 otherwise.
-pub const RE_ETHER_ALIGN: u32 = if STRICT_ALIGNMENT { 2 } else { 0 };
+/// `RE_ETHER_ALIGN`: 2 with `__STRICT_ALIGNMENT` (arm64 defines it, amd64 does not), so the
+/// IP header of a received frame is aligned; 0 otherwise.
+pub const RE_ETHER_ALIGN: u32 = if cfg!(target_arch = "aarch64") { 2 } else { 0 };
 /// `RE_RX_DESC_BUFLEN`.
 pub const RE_RX_DESC_BUFLEN: u32 = MCLBYTES as u32 - RE_ETHER_ALIGN;
 
@@ -1291,27 +1277,6 @@ pub const RL_PME_EN: u32 = 0x0100;
 /// `RL_PME_STATUS`.
 pub const RL_PME_STATUS: u32 = 0x8000;
 
-/// `struct rl_chain_data`: rl(4)'s receive buffer and its four transmit slots (the 8129 and
-/// 8139 without C+ mode).
-pub struct RlChainData {
-    /// `cur_rx`.
-    pub cur_rx: Cell<u16>,
-    /// `rl_rx_buf`.
-    pub rl_rx_buf: Cell<*mut u8>,
-    /// `rl_rx_buf_ptr`.
-    pub rl_rx_buf_ptr: Cell<*mut u8>,
-    /// `rl_rx_buf_pa`.
-    pub rl_rx_buf_pa: Cell<BusAddr>,
-    /// `rl_tx_chain`.
-    pub rl_tx_chain: [Cell<Option<&'static Mbuf>>; RL_TX_LIST_CNT as usize],
-    /// `rl_tx_dmamap`.
-    pub rl_tx_dmamap: [Cell<Option<&'static BusDmamap>>; RL_TX_LIST_CNT as usize],
-    /// `last_tx`.
-    pub last_tx: Cell<u8>,
-    /// `cur_tx`.
-    pub cur_tx: Cell<u8>,
-}
-
 /// `struct rl_desc`: RX/TX descriptor definition. When large send mode is enabled, the lower
 /// 11 bits of the TX rl_cmd word are used to hold the MSS, and the checksum offload bits are
 /// disabled. The structure layout is the same for RX and TX descriptors. Little-endian in
@@ -1387,352 +1352,52 @@ pub struct RlMiiFrame {
     pub mii_data: u16,
 }
 
-/// `struct rl_rxsoft`: a receive descriptor's mbuf and DMA map.
-pub struct RlRxsoft {
-    /// `rxs_mbuf`.
-    pub rxs_mbuf: Cell<Option<&'static Mbuf>>,
-    /// `rxs_dmamap`.
-    pub rxs_dmamap: Cell<Option<&'static BusDmamap>>,
+/// The registers: the whole BAR `re_pci_attach` mapped (`rl_btag`, `rl_bhandle`), read and
+/// written by the `CSR_*` accessors.
+pub struct RlRegs {
+    /// The BAR.
+    m: Mmio<Untyped>,
 }
 
-impl RlRxsoft {
-    /// `rxs->rxs_dmamap`, which `re_attach` created.
-    pub fn map(&self) -> &'static BusDmamap {
-        match self.rxs_dmamap.get() {
-            Some(m) => m,
-            None => panic(format_args!("re: rx slot without a dma map")),
-        }
-    }
-}
-
-/// `struct rl_txq`: a transmit slot (indexed by its first descriptor).
-pub struct RlTxq {
-    /// `txq_mbuf`.
-    pub txq_mbuf: Cell<Option<&'static Mbuf>>,
-    /// `txq_dmamap`.
-    pub txq_dmamap: Cell<Option<&'static BusDmamap>>,
-    /// `txq_descidx`: the frame's last descriptor.
-    pub txq_descidx: Cell<i32>,
-    /// `txq_nsegs`.
-    pub txq_nsegs: Cell<i32>,
-}
-
-impl RlTxq {
-    /// `txq->txq_dmamap`, which `re_attach` created.
-    pub fn map(&self) -> &'static BusDmamap {
-        match self.txq_dmamap.get() {
-            Some(m) => m,
-            None => panic(format_args!("re: tx slot without a dma map")),
-        }
-    }
-}
-
-/// `struct rl_list_data`: the C+ descriptor rings and their slots.
-///
-/// The transmit slots and descriptors are filled by `re_start` (serialised by the send
-/// queue) from `rl_txq_prodidx` and reclaimed by `re_txeof` (the interrupt) from
-/// `rl_txq_considx`: each slot belongs to one side at a time, as in C. The receive side is
-/// the interrupt's, and `re_init`/`re_stop`'s under the kernel lock with the interrupt
-/// barred.
-pub struct RlListData {
-    /// `rl_txq`.
-    pub rl_txq: [RlTxq; RL_TX_DESC_CNT as usize],
-    /// `rl_txq_considx`.
-    pub rl_txq_considx: AtomicU32,
-    /// `rl_txq_prodidx`.
-    pub rl_txq_prodidx: AtomicU32,
-
-    /// `rl_tx_list_map`.
-    pub rl_tx_list_map: Cell<Option<&'static BusDmamap>>,
-    /// `rl_tx_list`.
-    pub rl_tx_list: Cell<*mut RlDesc>,
-    /// `rl_tx_free`: # of free descriptors.
-    pub rl_tx_free: Cell<i32>,
-    /// `rl_tx_nextfree`: next descriptor to use.
-    pub rl_tx_nextfree: Cell<i32>,
-    /// `rl_tx_desc_cnt`: # of descriptors.
-    pub rl_tx_desc_cnt: Cell<i32>,
-    /// `rl_tx_ndescs`: descs per tx packet.
-    pub rl_tx_ndescs: Cell<i32>,
-    /// `rl_tx_listseg`.
-    pub rl_tx_listseg: Cell<BusDmaSegment>,
-    /// `rl_tx_listnseg`.
-    pub rl_tx_listnseg: Cell<i32>,
-
-    /// `rl_rxsoft`.
-    pub rl_rxsoft: [RlRxsoft; RL_RX_DESC_CNT as usize],
-    /// `rl_rx_list_map`.
-    pub rl_rx_list_map: Cell<Option<&'static BusDmamap>>,
-    /// `rl_rx_list`.
-    pub rl_rx_list: Cell<*mut RlDesc>,
-    /// `rl_rx_considx`.
-    pub rl_rx_considx: Cell<i32>,
-    /// `rl_rx_prodidx`.
-    pub rl_rx_prodidx: Cell<i32>,
-    /// `rl_rx_desc_cnt`: # of descriptors.
-    pub rl_rx_desc_cnt: Cell<i32>,
-    /// `rl_rx_ring`.
-    pub rl_rx_ring: Cell<IfRxring>,
-    /// `rl_rx_listseg`.
-    pub rl_rx_listseg: Cell<BusDmaSegment>,
-    /// `rl_rx_listnseg`.
-    pub rl_rx_listnseg: Cell<i32>,
-}
-
-impl RlListData {
-    /// `ldata->rl_tx_list_map`, which `re_attach` created.
-    pub fn tx_list_map(&self) -> &'static BusDmamap {
-        match self.rl_tx_list_map.get() {
-            Some(m) => m,
-            None => panic(format_args!("re: no tx list map")),
-        }
+impl RlRegs {
+    /// The registers of the BAR `m`.
+    pub fn new(m: Mmio<Untyped>) -> Self {
+        Self { m }
     }
 
-    /// `ldata->rl_rx_list_map`, which `re_attach` created.
-    pub fn rx_list_map(&self) -> &'static BusDmamap {
-        match self.rl_rx_list_map.get() {
-            Some(m) => m,
-            None => panic(format_args!("re: no rx list map")),
-        }
-    }
-
-    /// `&ldata->rl_txq[i]`.
-    pub fn txq(&self, i: u32) -> &RlTxq {
-        match self.rl_txq.get(i as usize) {
-            Some(q) => q,
-            None => panic(format_args!("re: bad tx slot {i}")),
-        }
-    }
-
-    /// `&ldata->rl_rxsoft[i]`.
-    pub fn rxsoft(&self, i: u32) -> &RlRxsoft {
-        match self.rl_rxsoft.get(i as usize) {
-            Some(r) => r,
-            None => panic(format_args!("re: bad rx slot {i}")),
-        }
-    }
-
-    /// `ldata->rl_rx_ring`, changed by `f`.
-    pub fn with_rx_ring<R>(&self, f: impl FnOnce(&mut IfRxring) -> R) -> R {
-        let mut ring = self.rl_rx_ring.get();
-        let r = f(&mut ring);
-        self.rl_rx_ring.set(ring);
-        r
-    }
-
-    /// `&ldata->rl_tx_list[i]`, a descriptor of the mapped transmit ring.
-    fn txd(&self, i: u32) -> *mut RlDesc {
-        let base = self.rl_tx_list.get();
-        if base.is_null() || i >= self.rl_tx_desc_cnt.get() as u32 {
-            panic(format_args!("re: bad tx descriptor {i}"));
-        }
-        // SAFETY: re_attach mapped `rl_tx_desc_cnt` descriptors at `base`.
-        unsafe { base.add(i as usize) }
-    }
-
-    /// `ldata->rl_tx_list[i]`, read whole as the controller left it.
-    pub fn txd_get(&self, i: u32) -> RlDesc {
-        // SAFETY: a descriptor of the mapped ring (`txd`); plain data.
-        unsafe { ptr::read_volatile(self.txd(i)) }
-    }
-
-    /// `ldata->rl_tx_list[i] = d`.
-    pub fn txd_set(&self, i: u32, d: RlDesc) {
-        // SAFETY: a descriptor of the mapped ring (`txd`).
-        unsafe { ptr::write_volatile(self.txd(i), d) }
-    }
-
-    /// `&ldata->rl_rx_list[i]`, a descriptor of the mapped receive ring.
-    fn rxd(&self, i: u32) -> *mut RlDesc {
-        let base = self.rl_rx_list.get();
-        if base.is_null() || i >= self.rl_rx_desc_cnt.get() as u32 {
-            panic(format_args!("re: bad rx descriptor {i}"));
-        }
-        // SAFETY: re_attach mapped `rl_rx_desc_cnt` descriptors at `base`.
-        unsafe { base.add(i as usize) }
-    }
-
-    /// `ldata->rl_rx_list[i]`, read whole as the controller wrote it back.
-    pub fn rxd_get(&self, i: u32) -> RlDesc {
-        // SAFETY: a descriptor of the mapped ring (`rxd`); plain data.
-        unsafe { ptr::read_volatile(self.rxd(i)) }
-    }
-
-    /// `ldata->rl_rx_list[i] = d`.
-    pub fn rxd_set(&self, i: u32, d: RlDesc) {
-        // SAFETY: a descriptor of the mapped ring (`rxd`).
-        unsafe { ptr::write_volatile(self.rxd(i), d) }
-    }
-}
-
-/// `struct rl_softc`: the softc of rl(4) and re(4).
-#[repr(C)]
-pub struct RlSoftc {
-    /// `sc_dev`: us, as a device.
-    pub sc_dev: Device,
-    /// `sc_ih`: interrupt vectoring.
-    pub sc_ih: Cell<*mut c_void>,
-    /// `rl_bhandle`: bus space handle.
-    pub rl_bhandle: Cell<Option<BusSpaceHandle>>,
-    /// `rl_btag`: bus space tag.
-    pub rl_btag: Cell<Option<BusSpaceTag>>,
-    /// `sc_dmat`.
-    pub sc_dmat: Cell<Option<BusDmaTag>>,
-    /// `sc_rx_seg`.
-    pub sc_rx_seg: Cell<BusDmaSegment>,
-    /// `sc_rx_dmamap`.
-    pub sc_rx_dmamap: Cell<Option<&'static BusDmamap>>,
-    /// `sc_arpcom`: interface info.
-    pub sc_arpcom: Arpcom,
-    /// `sc_mii`: MII information.
-    pub sc_mii: MiiData,
-    /// `rl_type`.
-    pub rl_type: Cell<u8>,
-    /// `sc_hwrev`.
-    pub sc_hwrev: Cell<u32>,
-    /// `sc_product`.
-    pub sc_product: Cell<u16>,
-    /// `rl_max_mtu`.
-    pub rl_max_mtu: Cell<i32>,
-    /// `rl_eecmd_read`.
-    pub rl_eecmd_read: Cell<i32>,
-    /// `rl_eewidth`.
-    pub rl_eewidth: Cell<i32>,
-    /// `rl_bus_speed`.
-    pub rl_bus_speed: Cell<i32>,
-    /// `rl_txthresh`.
-    pub rl_txthresh: Cell<i32>,
-    /// `rl_cfg0`.
-    pub rl_cfg0: Cell<u32>,
-    /// `rl_cfg1`.
-    pub rl_cfg1: Cell<u32>,
-    /// `rl_cfg2`.
-    pub rl_cfg2: Cell<u32>,
-    /// `rl_cfg3`.
-    pub rl_cfg3: Cell<u32>,
-    /// `rl_cfg4`.
-    pub rl_cfg4: Cell<u32>,
-    /// `rl_cfg5`.
-    pub rl_cfg5: Cell<u32>,
-    /// `rl_cdata`.
-    pub rl_cdata: RlChainData,
-    /// `sc_tick_tmo`.
-    pub sc_tick_tmo: Timeout,
-
-    /// `rl_ldata`.
-    pub rl_ldata: RlListData,
-    /// `rl_head`.
-    pub rl_head: Cell<Option<&'static Mbuf>>,
-    /// `rl_tail`.
-    pub rl_tail: Cell<Option<&'static Mbuf>>,
-    /// `rl_rxlenmask`.
-    pub rl_rxlenmask: Cell<u32>,
-    /// `timer_handle`.
-    pub timer_handle: Timeout,
-    /// `rl_start`.
-    pub rl_start: Task,
-
-    /// `rl_txstart`: the transmit poll register (`RL_TXSTART` or `RL_GTXSTART`).
-    pub rl_txstart: Cell<u32>,
-    /// `rl_flags` (`RL_FLAG_*`).
-    pub rl_flags: AtomicU32,
-
-    /// `rl_intrs`.
-    pub rl_intrs: Cell<u16>,
-    /// `rl_tx_ack`.
-    pub rl_tx_ack: Cell<u16>,
-    /// `rl_rx_ack`.
-    pub rl_rx_ack: Cell<u16>,
-    /// `rl_tx_time`.
-    pub rl_tx_time: Cell<i32>,
-    /// `rl_rx_time`.
-    pub rl_rx_time: Cell<i32>,
-    /// `rl_sim_time`.
-    pub rl_sim_time: Cell<i32>,
-    /// `rl_imtype` (`RL_IMTYPE_*`).
-    pub rl_imtype: Cell<i32>,
-    /// `rl_timerintr`.
-    pub rl_timerintr: Cell<i32>,
-    // rl_kstat: kstat(4) is not configured (NKSTAT 0).
-}
-
-impl RlSoftc {
-    /// `sc->sc_dev.dv_xname`.
-    pub fn devname(&self) -> &str {
-        self.sc_dev.xname()
-    }
-
-    /// `sc->sc_dmat`, which the bus front-end sets before the attach.
-    pub fn dmat(&self) -> BusDmaTag {
-        match self.sc_dmat.get() {
-            Some(t) => t,
-            None => panic(format_args!("{}: no DMA tag", self.devname())),
-        }
-    }
-
-    /// `sc->rl_btag` and `sc->rl_bhandle`, which the bus front-end maps first.
-    pub fn regs(&self) -> (BusSpaceTag, BusSpaceHandle) {
-        match (self.rl_btag.get(), self.rl_bhandle.get()) {
-            (Some(t), Some(h)) => (t, h),
-            _ => panic(format_args!("{}: registers not mapped", self.devname())),
-        }
-    }
-
-    /// `sc->rl_flags`.
-    pub fn flags(&self) -> u32 {
-        self.rl_flags.load(Ordering::Relaxed)
-    }
-
-    /// `sc->rl_flags |= f`.
-    pub fn set_flags(&self, f: u32) {
-        self.rl_flags.fetch_or(f, Ordering::Relaxed);
-    }
-
-    /// `sc->rl_flags &= ~f`.
-    pub fn clr_flags(&self, f: u32) {
-        self.rl_flags.fetch_and(!f, Ordering::Relaxed);
-    }
-
-    /// `CSR_WRITE_RAW_4(sc, csr, val)`.
-    pub fn csr_write_raw_4(&self, csr: u32, val: &[u8; 4]) {
-        let (t, h) = self.regs();
-        bus_space_write_4(t, h, csr as BusSize, u32::from_ne_bytes(*val));
+    /// The BAR, given back (`bus_space_unmap` is the caller's).
+    pub fn into_mmio(self) -> Mmio<Untyped> {
+        self.m
     }
 
     /// `CSR_WRITE_4(sc, csr, val)`.
     pub fn csr_write_4(&self, csr: u32, val: u32) {
-        let (t, h) = self.regs();
-        bus_space_write_4(t, h, csr as BusSize, val);
+        self.m.write_at::<u32>(csr as usize, val);
     }
 
     /// `CSR_WRITE_2(sc, csr, val)`.
     pub fn csr_write_2(&self, csr: u32, val: u32) {
-        let (t, h) = self.regs();
-        bus_space_write_2(t, h, csr as BusSize, val as u16);
+        self.m.write_at::<u16>(csr as usize, val as u16);
     }
 
     /// `CSR_WRITE_1(sc, csr, val)`.
     pub fn csr_write_1(&self, csr: u32, val: u32) {
-        let (t, h) = self.regs();
-        bus_space_write_1(t, h, csr as BusSize, val as u8);
+        self.m.write_at::<u8>(csr as usize, val as u8);
     }
 
     /// `CSR_READ_4(sc, csr)`.
     pub fn csr_read_4(&self, csr: u32) -> u32 {
-        let (t, h) = self.regs();
-        bus_space_read_4(t, h, csr as BusSize)
+        self.m.read_at::<u32>(csr as usize)
     }
 
     /// `CSR_READ_2(sc, csr)`.
     pub fn csr_read_2(&self, csr: u32) -> u32 {
-        let (t, h) = self.regs();
-        u32::from(bus_space_read_2(t, h, csr as BusSize))
+        u32::from(self.m.read_at::<u16>(csr as usize))
     }
 
     /// `CSR_READ_1(sc, csr)`.
     pub fn csr_read_1(&self, csr: u32) -> u32 {
-        let (t, h) = self.regs();
-        u32::from(bus_space_read_1(t, h, csr as BusSize))
+        u32::from(self.m.read_at::<u8>(csr as usize))
     }
 
     /// `CSR_SETBIT_1(sc, offset, val)`.
@@ -1764,111 +1429,7 @@ impl RlSoftc {
     pub fn csr_clrbit_4(&self, offset: u32, val: u32) {
         self.csr_write_4(offset, self.csr_read_4(offset) & !val);
     }
-
-    /// `RL_TX_LIST_SZ(sc)`.
-    pub fn rl_tx_list_sz(&self) -> BusSize {
-        self.rl_ldata.rl_tx_desc_cnt.get() as BusSize * size_of::<RlDesc>()
-    }
-
-    /// `RL_RX_LIST_SZ(sc)`.
-    pub fn rl_rx_list_sz(&self) -> BusSize {
-        self.rl_ldata.rl_rx_desc_cnt.get() as BusSize * size_of::<RlDesc>()
-    }
-
-    /// `RL_NEXT_TX_DESC(sc, x)`.
-    pub fn rl_next_tx_desc(&self, x: u32) -> u32 {
-        (x + 1) % self.rl_ldata.rl_tx_desc_cnt.get() as u32
-    }
-
-    /// `RL_NEXT_RX_DESC(sc, x)`.
-    pub fn rl_next_rx_desc(&self, x: u32) -> u32 {
-        (x + 1) % self.rl_ldata.rl_rx_desc_cnt.get() as u32
-    }
-
-    /// `RL_TXDESCSYNC(sc, idx, ops)`.
-    pub fn rl_txdescsync(&self, idx: u32, ops: i32) {
-        bus_dmamap_sync(
-            self.dmat(),
-            self.rl_ldata.tx_list_map(),
-            size_of::<RlDesc>() * idx as usize,
-            size_of::<RlDesc>(),
-            ops,
-        );
-    }
-
-    /// `RL_RXDESCSYNC(sc, idx, ops)`.
-    pub fn rl_rxdescsync(&self, idx: u32, ops: i32) {
-        bus_dmamap_sync(
-            self.dmat(),
-            self.rl_ldata.rx_list_map(),
-            size_of::<RlDesc>() * idx as usize,
-            size_of::<RlDesc>(),
-            ops,
-        );
-    }
-
-    /// `RL_RX_DMAMEM_SZ(sc)`: we are allocating pad DMA buffer after RX DMA descs for now
-    /// because RL_TX_LIST_SZ(sc) always occupies whole page but RL_RX_LIST_SZ is less than
-    /// PAGE_SIZE so there is some unused region.
-    pub fn rl_rx_dmamem_sz(&self) -> BusSize {
-        self.rl_rx_list_sz() + RL_IP4CSUMTX_PADLEN as BusSize
-    }
-
-    /// `RL_TXPADOFF(sc)`.
-    pub fn rl_txpadoff(&self) -> BusSize {
-        self.rl_rx_list_sz()
-    }
-
-    /// `RL_TXPADDADDR(sc)`.
-    pub fn rl_txpaddaddr(&self) -> BusAddr {
-        self.rl_ldata.rx_list_map().dm_segs()[0].get().ds_addr + self.rl_txpadoff()
-    }
-
-    /// `RL_CUR_TXADDR(x)`.
-    pub fn rl_cur_txaddr(&self) -> u32 {
-        u32::from(self.rl_cdata.cur_tx.get()) * 4 + RL_TXADDR0
-    }
-
-    /// `RL_CUR_TXSTAT(x)`.
-    pub fn rl_cur_txstat(&self) -> u32 {
-        u32::from(self.rl_cdata.cur_tx.get()) * 4 + RL_TXSTAT0
-    }
-
-    /// `RL_CUR_TXMBUF(x)`.
-    pub fn rl_cur_txmbuf(&self) -> &Cell<Option<&'static Mbuf>> {
-        &self.rl_cdata.rl_tx_chain[usize::from(self.rl_cdata.cur_tx.get()) % 4]
-    }
-
-    /// `RL_CUR_TXMAP(x)`.
-    pub fn rl_cur_txmap(&self) -> &Cell<Option<&'static BusDmamap>> {
-        &self.rl_cdata.rl_tx_dmamap[usize::from(self.rl_cdata.cur_tx.get()) % 4]
-    }
-
-    /// `RL_LAST_TXADDR(x)`.
-    pub fn rl_last_txaddr(&self) -> u32 {
-        u32::from(self.rl_cdata.last_tx.get()) * 4 + RL_TXADDR0
-    }
-
-    /// `RL_LAST_TXSTAT(x)`.
-    pub fn rl_last_txstat(&self) -> u32 {
-        u32::from(self.rl_cdata.last_tx.get()) * 4 + RL_TXSTAT0
-    }
-
-    /// `RL_LAST_TXMBUF(x)`.
-    pub fn rl_last_txmbuf(&self) -> &Cell<Option<&'static Mbuf>> {
-        &self.rl_cdata.rl_tx_chain[usize::from(self.rl_cdata.last_tx.get()) % 4]
-    }
-
-    /// `RL_LAST_TXMAP(x)`.
-    pub fn rl_last_txmap(&self) -> &Cell<Option<&'static BusDmamap>> {
-        &self.rl_cdata.rl_tx_dmamap[usize::from(self.rl_cdata.last_tx.get()) % 4]
-    }
 }
-
-// SAFETY: `#[repr(C)]` with the device first; the arpcom, the MII data, the timeouts and the
-// task are all-zero valid, and every other member is a `Cell` or an atomic of an integer, a
-// pointer, a segment (integers) or an `Option`, or an array of such.
-unsafe impl Softc for RlSoftc {}
 
 /// `RL_TXTHRESH(x)`.
 pub const fn rl_txthresh(x: u32) -> u32 {
@@ -1915,10 +1476,12 @@ pub const fn rl_addr_hi(y: u64) -> u32 {
     (y >> 32) as u32
 }
 
-/// `RL_INC(x)`: `x = (x + 1) % RL_TX_LIST_CNT`.
-pub fn rl_inc(x: &Cell<u8>) {
-    x.set(((u32::from(x.get()) + 1) % RL_TX_LIST_CNT) as u8);
-}
+sysdefs::abi_pod!(RlDesc {
+    rl_cmdstat: u32,
+    rl_vlanctl: u32,
+    rl_bufaddr_lo: u32,
+    rl_bufaddr_hi: u32,
+});
 
 const _: () = assert!(size_of::<RlDesc>() == 16);
 const _: () = assert!(size_of::<ReStats>() == 64);
@@ -1968,9 +1531,6 @@ mod tests {
         assert_eq!(rl_addr_lo(0x1_2345_6789), 0x2345_6789);
         assert_eq!(rl_addr_hi(0x1_2345_6789), 1);
         assert_eq!(rl_next_txq(RL_TX_QLEN - 1), 0);
-        let x = Cell::new(3u8);
-        rl_inc(&x);
-        assert_eq!(x.get(), 0);
         assert_eq!(RL_RXBUFLEN, 1 << 16);
     }
 }

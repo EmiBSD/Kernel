@@ -114,16 +114,16 @@
 use alloc::boxed::Box;
 use core::ptr::NonNull;
 
-use crate::dev::mii::rgephyreg::{
-    RGEPHY_CR, RGEPHY_CR_ASSERT_CRS, RGEPHY_CR_MDI_MASK, RGEPHY_LC, RGEPHY_LC_DUPLEX,
-    RGEPHY_LC_LINK, RGEPHY_LC_P2, RGEPHY_LC_PULSE_42MS, RGEPHY_LC_RX, RGEPHY_PS, RGEPHY_PS_PAGE_2,
-    RGEPHY_SR,
-};
 use crate::dev::pci::gcu_var::GcuSoftc;
 use crate::dev::pci::if_em_osdep::*;
 use crate::dev::pci::if_em_soc::{RTL8211_E_PHY_ID, gcu_miibus_readreg, gcu_miibus_writereg};
 use crate::kern::subr_prf::printf;
 use crate::machine::cpu::delay;
+use kernel::dev::mii::rgephyreg::{
+    RGEPHY_CR, RGEPHY_CR_ASSERT_CRS, RGEPHY_CR_MDI_MASK, RGEPHY_LC, RGEPHY_LC_DUPLEX,
+    RGEPHY_LC_LINK, RGEPHY_LC_P2, RGEPHY_LC_PULSE_42MS, RGEPHY_LC_RX, RGEPHY_PS, RGEPHY_PS_PAGE_2,
+    RGEPHY_SR,
+};
 
 /// `E1000_HOST_IF_MAX_SIZE`.
 pub const E1000_HOST_IF_MAX_SIZE: u32 = 2048;

@@ -54,14 +54,19 @@
 
 /* <CODE> */
 //! `<dev/mii/miidevs.h>`: the MII OUIs and PHY models, the subset the ported PHY drivers
-//! name (rlphy(4), rgephy(4), inphy(4), lxtphy(4), dcphy(4)).
+//! name (rlphy(4), rgephy(4), and `bsd`'s inphy(4), lxtphy(4) and dcphy(4)).
 //!
 //! Upstream: sys/dev/mii/miidevs.h @ 3ce1f3f79392
+//! LZ: sys/dev/mii/miidevs.rs@e8249449d905
 //!
 //! ## Deviations
 //! - Partial: only the ids the ported PHY drivers match; the file is generated from
 //!   `miidevs` and grows with the drivers. OUIs and models are `u32` (`struct mii_phydesc`'s
 //!   `u_int32_t`), the names `&str`.
+//!
+//! ## Redesign
+//! - None of shape: LZ's constants, moved from `bsd` into the kernel with mii(4) (N7.8a); the
+//!   ids of `bsd`'s amd64 PHYs (inphy, lxtphy, dcphy) stay with them for N10.
 
 #![allow(non_upper_case_globals)] // the C's `xx` prefixes (bit-reversed OUIs), verbatim
 

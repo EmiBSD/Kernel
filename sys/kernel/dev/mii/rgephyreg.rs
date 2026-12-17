@@ -54,15 +54,21 @@
 //! Realtek RTL8169S/8110S and RTL8211 gigabit PHY registers (`<dev/mii/rgephyreg.h>`).
 //!
 //! Upstream: sys/dev/mii/rgephyreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/mii/rgephyreg.rs@e8249449d905
 //!
-//! The whole header. em(4)'s shared code (`if_em_hw.c`) programs the RTL8211 PHY of the
-//! EP80579 boards through `RGEPHY_CR` and `RGEPHY_LC`; rgephy(4) itself is not ported.
-//! Register numbers are `u32` (the PHY access functions take a `uint32_t` address), register
-//! bits `u16` (a PHY register is 16 bits wide).
+//! The whole header: rgephy(4) (`kernel::dev::mii::rgephy`) reads its status and delay
+//! registers, and em(4)'s shared code (`if_em_hw.c`) programs the RTL8211 PHY of the EP80579
+//! boards through `RGEPHY_CR` and `RGEPHY_LC`. Register numbers are `u32` (the PHY access
+//! functions of em take a `uint32_t` address), register bits `u16` (a PHY register is 16 bits
+//! wide); rgephy widens them to the `int` mii(4)'s accessors take.
 //!
 //! ## Deviations
 //! - `RGEPHY_SR_SPEED(X)` and `RGEPHY_F_SR_SPEED(X)` are the const fns `rgephy_sr_speed` and
 //!   `rgephy_f_sr_speed`.
+//!
+//! ## Redesign
+//! - None of shape: LZ's constants, their names and types (em(4)'s kernel copy imports them as
+//!   they are), moved from `bsd` into the kernel with mii(4) (N7.8a).
 
 /// `RGEPHY_8211B`.
 pub const RGEPHY_8211B: u32 = 2;

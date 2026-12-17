@@ -1530,6 +1530,13 @@ pub(crate) mod tests {
         let mem = testutil::MEMORY
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        root_install(root);
+        mem
+    }
+
+    /// [`setup_root`]'s machine for a caller that already holds the page system's lock (a
+    /// fixture that also sets the network up, mii(4)'s, whose setup takes that lock itself).
+    pub(crate) fn root_install(root: &'static dyn DriverOps) {
         testutil::install();
         autoconf_test_reset();
         config_init(&GLUE_DOUBLE);
@@ -1545,7 +1552,6 @@ pub(crate) mod tests {
         GLUE_DOUBLE.root_mounted.store(false, Ordering::Relaxed);
         GLUE_DOUBLE.boothowto.store(0, Ordering::Relaxed);
         let _ = take_log();
-        mem
     }
 
     /// The power-down walk's machine (`boot(9)`'s tests, `kernel::base::boot`, and the one
