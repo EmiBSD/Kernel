@@ -178,6 +178,16 @@ fn legacy_bioctl(node: &DevRef, cmd: u64, addr: &mut [u8]) -> Result<(), Errno> 
 pub fn bio_status_init(bs: &mut BioStatus, dv: &Device) {
     kernel::dev::bio::bio_status_init(bs, &node_of(dv));
 }
+
+/// Host tests: the legacy controllers and the kernel's registry forgotten, their handles
+/// not dropped (nodes of an earlier test's memory), from `setup_real_memory`.
+#[cfg(test)]
+pub(crate) fn bio_test_reset() {
+    for l in core::mem::take(&mut *LEGACY.lock()) {
+        core::mem::forget(l);
+    }
+    kernel::dev::bio::bio_test_reset();
+}
 /* </CODE> */
 
 /* <TESTS> */
