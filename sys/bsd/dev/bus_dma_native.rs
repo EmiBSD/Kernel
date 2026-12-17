@@ -21,8 +21,8 @@
 //! and `DmaTag` ([`LegacyDmaMemory`], each map a `LegacyMap`). Not an OpenBSD file;
 //! scaffolding (docs/SCAFFOLDING.md), gone when the kernel has a DMA tag of its own (N7.11).
 //! Written at N7.3a as the legacy edge of the kernel's virtio core, whose transport half (a
-//! kernel child under `bsd`'s transports: `LegacyTransport`, the shadow queues, the vector
-//! records, `virtio_config_found` and the presenter) went with those transports at N7.3d;
+//! kernel child under `bsd`'s transports: the adapter, the shadow queues, the per-vector
+//! records, the attach of the child and the presenter) went with those transports at N7.3d;
 //! what is left is the tag's view every native driver over a legacy tag is handed: the
 //! kernel's virtio transports (a PCI function's, an FDT node's), the PCI fronts
 //! (`dev/pci/pci_native.rs`, N7.5d) and the kernel's pciecam's MSI doorbell (N7.5b).
