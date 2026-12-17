@@ -152,10 +152,11 @@
 //!   packet exactly while its map is loaded.
 //! - `re_encap` writes each descriptor once, `RL_TDESC_CMD_EOF` with the last segment's
 //!   (the C ORs it into the last one afterwards, before the first is handed over).
-//! - The interrupt moderation words (`rl_imtype`, `rl_timerintr`, `rl_intrs`,
-//!   `rl_tx_ack`, `rl_rx_ack`) and `rl_flags` are atomics: the interrupt writes them, as do
-//!   `re_init` and `re_stop` under the kernel lock with the interrupt barred. Everything else
-//!   of the softc is written once at the attach. The brief's `cfg` mutex is not here: no
+//! - The interrupt moderation words (`rl_timerintr`, `rl_intrs`, `rl_tx_ack`, `rl_rx_ack`)
+//!   and `rl_flags` are atomics: the interrupt writes them, as do `re_init` and `re_stop`
+//!   under the kernel lock with the interrupt barred. `rl_imtype` is a plain word, set once
+//!   at the attach (`RL_IMTYPE_SIM`) as in the C, where `re_setup_intr` only applies the type
+//!   it is given. Everything else of the softc is written once at the attach. The brief's `cfg` mutex is not here: no
 //!   state is left for it.
 //! - `re_tick` takes the words `mii_tick` gathered under mii(4)'s lock (one lock pair, the
 //!   C's one `splnet`).
@@ -460,8 +461,8 @@ pub struct RlCore {
     tx_ack: AtomicU32,
     /// `rl_rx_ack`.
     rx_ack: AtomicU32,
-    /// `rl_imtype`.
-    imtype: AtomicU32,
+    /// `rl_imtype`: the moderation chosen at the attach, never changed after it.
+    imtype: u32,
     /// `rl_timerintr`.
     timerintr: AtomicBool,
     /// \[`IPL_NET`\] The transmit ring.
@@ -520,7 +521,7 @@ impl RlCore {
 
     /// `sc->rl_imtype`.
     fn imtype(&self) -> u32 {
-        self.imtype.load(Ordering::Relaxed)
+        self.imtype
     }
 }
 
@@ -1483,7 +1484,7 @@ fn re_core_new(
             tx_ack: AtomicU32::new(0),
             rx_ack: AtomicU32::new(0),
             // simulated interrupt moderation
-            imtype: AtomicU32::new(RL_IMTYPE_SIM),
+            imtype: RL_IMTYPE_SIM,
             timerintr: AtomicBool::new(false),
             tx: Mutexed::new(IPL_NET, tx),
             rx: Mutexed::new(IPL_NET, rx),
@@ -1963,30 +1964,42 @@ pub fn re_intr(sc: &'static RlCore) -> i32 {
         }
     }
 
-    if sc.imtype() == RL_IMTYPE_SIM {
-        if sc.timerintr.load(Ordering::Relaxed) {
-            if tx || rx {
-                sc.regs.csr_write_4(RL_TIMERCNT, 1); // reload
-            } else {
-                // Nothing needs to be processed, fallback to use TX/RX interrupts.
-                re_setup_intr(sc, true, RL_IMTYPE_NONE);
-
-                // Recollect, mainly to avoid the possible race introduced by changing
-                // interrupt masks.
-                re_rxeof(sc);
-                re_txeof(sc);
-            }
-        } else if tx || rx {
-            // Assume that using simulated interrupt moderation (hardware timer based) could
-            // reduce the interrupt rate.
-            re_setup_intr(sc, true, RL_IMTYPE_SIM);
-        }
+    if sc.imtype() == RL_IMTYPE_SIM && re_sim_moderate(sc, tx || rx) {
+        // Recollect, mainly to avoid the possible race introduced by changing interrupt
+        // masks.
+        re_rxeof(sc);
+        re_txeof(sc);
     }
 
     sc.regs
         .csr_write_2(RL_IMR, sc.intrs.load(Ordering::Relaxed));
 
     claimed
+}
+
+/// `re_intr`'s simulated moderation (`rl_imtype` `RL_IMTYPE_SIM`), after the work of the
+/// interrupt (`busy`: frames were received or reclaimed): the timer reloaded while there is
+/// work, the plain transmit and receive interrupts again when the timer found none, the
+/// timer armed again when work comes back. `true` when it fell back, for `re_intr`'s
+/// recollection.
+fn re_sim_moderate(sc: &RlCore, busy: bool) -> bool {
+    if sc.timerintr.load(Ordering::Relaxed) {
+        if busy {
+            sc.regs.csr_write_4(RL_TIMERCNT, 1); // reload
+            false
+        } else {
+            // Nothing needs to be processed, fallback to use TX/RX interrupts.
+            re_setup_intr(sc, true, RL_IMTYPE_NONE);
+            true
+        }
+    } else {
+        if busy {
+            // Assume that using simulated interrupt moderation (hardware timer based) could
+            // reduce the interrupt rate.
+            re_setup_intr(sc, true, RL_IMTYPE_SIM);
+        }
+        false
+    }
 }
 
 /// The reinitialisation `re_intr` queues on a system error: `re_init` at `IPL_NET`, with
@@ -2750,7 +2763,6 @@ pub fn re_setup_intr(sc: &RlCore, enable_intrs: bool, imtype: u32) {
             imtype
         )),
     }
-    sc.imtype.store(imtype, Ordering::Relaxed);
 }
 
 /// `re_wol`: wake on LAN (magic packet only).
@@ -3388,6 +3400,37 @@ mod tests {
         assert!(!g.q[0].map.is_loaded());
         assert_eq!(g.considx, 1);
         assert_eq!(re_tx_harvest(sc, &mut g), TxHarvest::None);
+    }
+
+    #[test]
+    fn simulated_moderation_is_armed_again_after_a_quiet_timer() {
+        // The review's blocking finding: re_setup_intr must not change rl_imtype, or the
+        // fallback to the plain interrupts would leave the simulated moderation off for good.
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(chip(false, 0));
+        assert_eq!(sc.imtype(), RL_IMTYPE_SIM);
+        re_setup_intr(sc, true, sc.imtype());
+        assert!(sc.timerintr.load(Ordering::Relaxed));
+        assert_eq!(sc.regs.csr_read_4(RL_TIMERINT), 0x400);
+
+        // The timer fires with nothing done: back to the transmit and receive interrupts.
+        assert!(re_sim_moderate(sc, false));
+        assert!(!sc.timerintr.load(Ordering::Relaxed));
+        assert_eq!(sc.regs.csr_read_4(RL_TIMERINT), 0);
+        assert_eq!(sc.imtype(), RL_IMTYPE_SIM);
+
+        // Work comes back: the timer is armed and reloaded again.
+        sc.regs.csr_write_4(RL_TIMERCNT, 0);
+        assert!(!re_sim_moderate(sc, true));
+        assert!(sc.timerintr.load(Ordering::Relaxed));
+        assert_eq!(sc.regs.csr_read_4(RL_TIMERINT), 0x400);
+        assert_eq!(sc.regs.csr_read_4(RL_TIMERCNT), 1);
+
+        // While there is work the timer is only reloaded.
+        sc.regs.csr_write_4(RL_TIMERCNT, 0);
+        assert!(!re_sim_moderate(sc, true));
+        assert_eq!(sc.regs.csr_read_4(RL_TIMERCNT), 1);
+        assert_eq!(sc.imtype(), RL_IMTYPE_SIM);
     }
 
     #[test]
