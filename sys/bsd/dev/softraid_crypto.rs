@@ -239,10 +239,21 @@ impl CryptoState {
             io: None,
         }
     }
+
+    /// `sr_crypto_free_resources` and `sr_discipline_free`'s `explicit_bzero` of the keys,
+    /// its next step: the data keys and the mask key wiped now, under the state's lock, so a
+    /// handle on the volume that outlives its teardown (a task queued on `systq`) keeps no
+    /// key in the clear. The key disk and the I/O half are taken for the caller to free.
+    fn release(&mut self) -> (Option<Chunk>, Option<MArc<CryptoIo>>) {
+        explicit_bzero(self.key.as_flattened_mut());
+        explicit_bzero(&mut self.maskkey);
+        (self.key_disk.take(), self.io.take())
+    }
 }
 
 impl Drop for CryptoState {
-    /// `sr_discipline_free`'s `explicit_bzero` of the discipline's specific part.
+    /// `sr_discipline_free`'s `explicit_bzero` of the discipline's specific part, for a
+    /// state never released ([`CryptoState::release`] wiped a released one already).
     fn drop(&mut self) {
         explicit_bzero(self.key.as_flattened_mut());
         explicit_bzero(&mut self.maskkey);
@@ -1462,10 +1473,7 @@ pub fn sr_crypto_alloc_resources_internal(
 pub fn sr_crypto_free_resources_internal(sd: &SdRef, crypto: &SrCrypto) {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_free_resources\n")
 
-    let (key_disk, io) = {
-        let mut st = crypto.state.write();
-        (st.key_disk.take(), st.io.take())
-    };
+    let (key_disk, io) = crypto.state.write().release();
     if let Some(mut key_disk) = key_disk {
         chunk_bzero(&mut key_disk);
     }
@@ -2306,6 +2314,28 @@ mod tests {
         assert!(c.meta.as_bytes().iter().all(|&b| b == 0));
         assert!(c.devname.iter().all(|&b| b == 0));
         assert!(crypto.key_disk().is_none());
+    }
+
+    /// `sr_crypto_free_resources` wipes the keys at once: a volume still held after its
+    /// teardown keeps none in the clear (the C's `sr_discipline_free` bzeroes them next).
+    #[test]
+    fn free_resources_wipes_the_keys_while_the_volume_is_held() {
+        let _g = setup_real_memory();
+        let crypto = SrCrypto::new();
+        {
+            let mut st = crypto.state.write();
+            st.key[0] = [0x5a; SR_CRYPTO_KEYBYTES];
+            st.key[SR_CRYPTO_MAXKEYS - 1] = [0xa5; SR_CRYPTO_KEYBYTES];
+            st.maskkey = [0x33; SR_CRYPTO_MAXKEYBYTES];
+            st.key_disk = Some(Chunk::new(0x0402));
+        }
+        let (key_disk, io) = crypto.state.write().release();
+        assert!(key_disk.is_some() && io.is_none());
+        // `crypto` is still alive: what it holds is wiped, not only what it drops
+        let st = crypto.state.read();
+        assert!(st.key.as_flattened().iter().all(|&b| b == 0));
+        assert!(st.maskkey.iter().all(|&b| b == 0));
+        assert!(st.key_disk.is_none() && st.io.is_none());
     }
 
     /// The XTS key of the reference (`bytes(i * 3 + 1)`), its plain text (`bytes(i * 13 + 7)`)
