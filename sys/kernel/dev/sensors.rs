@@ -123,8 +123,9 @@
 //! - LZ's `SlistHead`s behind `unsafe impl Sync` ("at `splhigh`", "one CPU") -> `PinList`s
 //!   under one [`Mutexed`] (`SENSORS_LOCK`, the C's kernel lock and `splhigh()` around the
 //!   changes), held for the list steps only; the sysctl copies the members it read after
-//!   releasing it. Devices and sensors are linked through `Pin<&'static T>`: their owner's
-//!   detach unlinks them before the memory goes, as the C requires.
+//!   releasing it. Devices and sensors are linked through `Pin<&T>` (`Pin<&'static T>` for a
+//!   legacy driver's): their owner's detach unlinks them before the memory goes, as the C
+//!   requires.
 //! - `struct ksensor` and `struct ksensordev`: LZ's `Cell` members -> relaxed atomics with the
 //!   same `get`/`set` (`kernel::net::if_var`'s `AtomicCell` and `AtomicBytes`, and
 //!   [`TypeCell`], [`StatusCell`], [`TimevalCell`]), so the records are `Sync` by their
@@ -144,9 +145,15 @@
 //!   finds the period 0 clears the timeout and the task, and the block goes with the last
 //!   handle (the runner's, or the driver's if it kept one). The tick and the run each take
 //!   one count on the block (a refcount pair) to pin it, where the C follows its pointer.
-//! - The driver's function is the legacy `fn(*mut c_void)` and its argument a word, the
-//!   pointer's exposed address, handed back and never read through (`docs/IDIOMS.md`, a
-//!   legacy callback's `void *`).
+//! - A legacy driver's function is `fn(*mut c_void)` and its argument a word, the pointer's
+//!   exposed address, handed back and never read through (`docs/IDIOMS.md`, a legacy
+//!   callback's `void *`). N7.7f: a kernel driver registers `fn(&AnyArc)` and its owner,
+//!   counted ([`sensor_task_register_shared`]), as `Task::set_shared` does; the owner sits
+//!   with the period under the task's lock and [`sensor_task_unregister`] takes it out, so an
+//!   owner holding the task's handle is no cycle once unregistered. Devices and sensors a
+//!   kernel driver owns are linked as `Pin<&T>` of where its counted softc keeps them
+//!   ([`sensordev_install_pin`], [`sensor_attach_pin`]): the lists already take any
+//!   `Pin<&T>` and an entry dropped while linked panics, so its detach unlinks them first.
 //! - `hw.sensors` is the kernel's [`SensorsNode`] over `sysctl_sensors`, which comes from
 //!   `kern_sysctl.c` (LZ's `kern_sysctl.rs`, whose notice the licence zone carries).
 
@@ -386,16 +393,32 @@ hal::pin_adapter!(
 /// `struct sensor_task`: a driver's refresh function, run every `period` seconds on the
 /// `sensors` queue. Held by its timeout and its task, and by the driver's handle.
 pub struct SensorTask {
-    /// `func`: the driver's refresh function.
-    func: fn(*mut c_void),
-    /// `arg`: its argument's exposed address.
-    arg: usize,
-    /// `period` under `lock` (`"sensor"`): seconds between runs; 0 marks a dying task.
-    period: Rwlocked<u32>,
+    /// `period` and `func`/`arg` under `lock` (`"sensor"`).
+    call: Rwlocked<SensorCall>,
     /// `timeout`: schedules the next run.
     timeout: Timeout,
     /// `task`: the run on the `sensors` queue.
     task: Task,
+}
+
+/// What a refresh task calls (`func` and `arg`).
+enum SensorFn {
+    /// A legacy driver's function and its argument's exposed address.
+    Legacy(fn(*mut c_void), usize),
+    /// A kernel driver's function and its owner, counted: the task holds the owner while it
+    /// is registered, and [`sensor_task_unregister`] gives it back (the owner holding the
+    /// task's handle makes a cycle until then).
+    Shared(fn(&AnyArc), AnyArc),
+    /// Nothing any more: the task was unregistered.
+    Gone,
+}
+
+/// A refresh task's state under its lock.
+struct SensorCall {
+    /// `period`: seconds between runs; 0 marks a dying task.
+    period: u32,
+    /// `func` and `arg`.
+    func: SensorFn,
 }
 
 /// The driver's handle on its refresh task (the C's `struct sensor_task *`).
@@ -444,9 +467,17 @@ fn insert_after_nth<A: PinAdapter>(
     list.concat(w, &rest);
 }
 
-/// `sensordev_install`: gives `sensdev` the lowest free number and links it into
-/// `sensordev_list`, which stays sorted.
+/// `sensordev_install` of a device that lives for ever (a legacy driver's static or
+/// zeroed softc): [`sensordev_install_pin`].
 pub fn sensordev_install(sensdev: &'static Ksensordev) {
+    sensordev_install_pin(pin_static(sensdev));
+}
+
+/// `sensordev_install`: gives `sensdev` the lowest free number and links it into
+/// `sensordev_list`, which stays sorted. The device is pinned where its owner keeps it (a
+/// counted softc's member): its owner's detach calls [`sensordev_deinstall`] before the
+/// memory goes, as the C requires (an entry dropped while linked panics).
+pub fn sensordev_install_pin(sensdev: Pin<&Ksensordev>) {
     {
         let mut w = SENSORS_LOCK.lock();
         // The first device followed by a gap in the numbers, or the last one.
@@ -465,11 +496,11 @@ pub fn sensordev_install(sensdev: &'static Ksensordev) {
         match at {
             None => {
                 sensdev.num.set(0);
-                SENSORDEV_LIST.insert_head(&mut w, pin_static(sensdev));
+                SENSORDEV_LIST.insert_head(&mut w, sensdev);
             }
             Some((k, num)) => {
                 sensdev.num.set(num);
-                insert_after_nth(&SENSORDEV_LIST, &mut w, k, pin_static(sensdev));
+                insert_after_nth(&SENSORDEV_LIST, &mut w, k, sensdev);
             }
         }
         SENSORDEV_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -481,9 +512,16 @@ pub fn sensordev_install(sensdev: &'static Ksensordev) {
     }
 }
 
-/// `sensor_attach`: links `sens` into `sensdev`'s sensors after the others of its type,
-/// giving it the lowest free number of that type (`numt`).
+/// `sensor_attach` of a sensor that lives for ever (a legacy driver's static or zeroed
+/// softc): [`sensor_attach_pin`].
 pub fn sensor_attach(sensdev: &Ksensordev, sens: &'static Ksensor) {
+    sensor_attach_pin(sensdev, pin_static(sens));
+}
+
+/// `sensor_attach`: links `sens` into `sensdev`'s sensors after the others of its type,
+/// giving it the lowest free number of that type (`numt`). The sensor is pinned where its
+/// owner keeps it; its owner's detach calls [`sensor_detach`] before the memory goes.
+pub fn sensor_attach_pin(sensdev: &Ksensordev, sens: Pin<&Ksensor>) {
     let sh = &sensdev.sensors_list;
     let ty = sens.r#type.raw();
 
@@ -493,7 +531,7 @@ pub fn sensor_attach(sensdev: &Ksensordev, sens: &'static Ksensor) {
             m.set(0);
         }
         sens.numt.set(0);
-        sh.insert_head(&mut w, pin_static(sens));
+        sh.insert_head(&mut w, sens);
     } else {
         // The last sensor of this type before a gap in its numbers or another type, or
         // the last sensor.
@@ -518,10 +556,10 @@ pub fn sensor_attach(sensdev: &Ksensordev, sens: &'static Ksensor) {
         }
         if let Some((k, numt)) = at {
             sens.numt.set(numt);
-            insert_after_nth(sh, &mut w, k, pin_static(sens));
+            insert_after_nth(sh, &mut w, k, sens);
         } else {
             sens.numt.set(0);
-            sh.insert_head(&mut w, pin_static(sens));
+            sh.insert_head(&mut w, sens);
         }
     }
     // we only increment maxnumt[] if the sensor was added to the last position of sensors
@@ -605,14 +643,30 @@ fn sensors_taskq() -> &'static Taskq {
     }
 }
 
-/// `sensor_task_register`: runs `func(arg)` now and then every `period` seconds on the
-/// `sensors` task queue; `arg` is the exposed address (`expose_provenance`) of what `func` is
-/// called with. `None` when the task cannot be allocated.
+/// `sensor_task_register` of a legacy driver: runs `func(arg)` now and then every `period`
+/// seconds on the `sensors` task queue; `arg` is the exposed address (`expose_provenance`) of
+/// what `func` is called with. `None` when the task cannot be allocated.
 pub fn sensor_task_register(
     arg: usize,
     func: fn(*mut c_void),
     period: u32,
 ) -> Option<SensorTaskRef> {
+    sensor_task_new(SensorFn::Legacy(func, arg), period)
+}
+
+/// `sensor_task_register` of a kernel driver: runs `func(&owner)` now and then every
+/// `period` seconds on the `sensors` task queue, the task holding `owner` (counted) until
+/// [`sensor_task_unregister`]. `None` when the task cannot be allocated.
+pub fn sensor_task_register_shared(
+    owner: AnyArc,
+    func: fn(&AnyArc),
+    period: u32,
+) -> Option<SensorTaskRef> {
+    sensor_task_new(SensorFn::Shared(func, owner), period)
+}
+
+/// `sensor_task_register`'s body: the task calling `func`.
+fn sensor_task_new(func: SensorFn, period: u32) -> Option<SensorTaskRef> {
     #[cfg(feature = "diagnostic")]
     if period == 0 {
         kpanic(format_args!("sensor_task_register: period is 0"));
@@ -628,9 +682,7 @@ pub fn sensor_task_register(
         M_DEVBUF,
         M_NOWAIT,
         SensorTask {
-            func,
-            arg,
-            period: Rwlocked::new("sensor", period),
+            call: Rwlocked::new("sensor", SensorCall { period, func }),
             timeout: Timeout::unset(),
             task: Task::unset(),
         },
@@ -650,9 +702,15 @@ pub fn sensor_task_register(
 /// We can't reliably `timeout_del` or `task_del` because there's a window between when they
 /// come off the lists and the timeout or task code actually runs the respective handlers for
 /// them. Mark the sensor task as dying by setting period to 0 and let `sensor_task_work` mop
-/// up.
+/// up. A kernel driver's owner is given back here, outside the lock: the cycle of an owner
+/// that holds the task's handle ends.
 pub fn sensor_task_unregister(st: &SensorTaskRef) {
-    *st.period.write() = 0;
+    let gone = {
+        let mut c = st.call.write();
+        c.period = 0;
+        core::mem::replace(&mut c.func, SensorFn::Gone)
+    };
+    drop(gone);
 }
 
 /// The block an erased handle of the timeout or the task names.
@@ -705,11 +763,15 @@ fn sensor_task_work(arg: &AnyArc) {
 
     SENSORS_RUNNING.fetch_add(1, Ordering::SeqCst);
     let period = {
-        let p = st.period.write();
-        if *p > 0 && SENSORS_QUIESCED.load(Ordering::SeqCst) == 0 {
-            (st.func)(core::ptr::with_exposed_provenance_mut(st.arg));
+        let c = st.call.write();
+        if c.period > 0 && SENSORS_QUIESCED.load(Ordering::SeqCst) == 0 {
+            match &c.func {
+                SensorFn::Legacy(f, arg) => f(core::ptr::with_exposed_provenance_mut(*arg)),
+                SensorFn::Shared(f, owner) => f(owner),
+                SensorFn::Gone => {}
+            }
         }
-        *p
+        c.period
     };
     if SENSORS_RUNNING.fetch_sub(1, Ordering::SeqCst) == 1
         && SENSORS_QUIESCED.load(Ordering::SeqCst) != 0
@@ -1116,6 +1178,86 @@ mod tests {
         while MArc::count(&st) > 1 {
             std::thread::yield_now();
         }
+    }
+    /// A kernel driver's softc as the pinned forms see it: a device and two sensors in a
+    /// counted block, and its refresh count (this test's own).
+    struct Softc {
+        sensdev: Ksensordev,
+        sens: [Ksensor; 2],
+        refreshed: AtomicU32,
+    }
+
+    fn softc_refresh(owner: &AnyArc) {
+        if let Some(sc) = owner.downcast_ref::<Softc>() {
+            sc.refreshed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_counted_softc_installs_its_sensors_and_owns_its_task() {
+        let _g = setup();
+        let sc = MArc::new(
+            M_DEVBUF,
+            M_NOWAIT,
+            Softc {
+                sensdev: Ksensordev::new(),
+                sens: [const { Ksensor::new() }; 2],
+                refreshed: AtomicU32::new(0),
+            },
+        )
+        .expect("memory");
+        let pin = sc.as_pin();
+        let sd = project(pin, |s| &s.sensdev);
+        for s in &sc.sens {
+            s.r#type.set(SENSOR_TEMP);
+        }
+        sensor_attach_pin(&sc.sensdev, project(pin, |s| &s.sens[0]));
+        sensor_attach_pin(&sc.sensdev, project(pin, |s| &s.sens[1]));
+        sensordev_install_pin(sd);
+        assert!(sc.sensdev.is_installed());
+        assert_eq!(order(&sc.sensdev), [(SENSOR_TEMP, 0), (SENSOR_TEMP, 1)]);
+        let num = sc.sensdev.num.get();
+        {
+            let w = sensors_lock();
+            let found = sensor_find(&w, num, SENSOR_TEMP, 1).expect("the second sensor");
+            assert!(core::ptr::eq(found, &sc.sens[1]));
+        }
+
+        // The task holds the softc (one count) until it is unregistered.
+        let st = sensor_task_register_shared(MArc::erase(sc.clone()), softc_refresh, 3600)
+            .expect("memory");
+        let t0 = std::time::Instant::now();
+        while st.task.pending() && t0.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::yield_now();
+        }
+        if st.task.pending() {
+            let _ = crate::base::task::task_del(sensors_taskq(), &st.task);
+        }
+        while MArc::count(&st) > 3 {
+            std::thread::yield_now();
+        }
+        assert_eq!(MArc::count(&sc), 2, "the softc and the task's owner");
+        let before = sc.refreshed.load(Ordering::Relaxed);
+        sensor_task_work(&MArc::erase(st.clone()));
+        assert_eq!(sc.refreshed.load(Ordering::Relaxed), before + 1);
+
+        let _ = st.timeout.del();
+        sensor_task_unregister(&st);
+        assert_eq!(MArc::count(&sc), 1, "unregister gave the owner back");
+        sensor_task_work(&MArc::erase(st.clone()));
+        assert_eq!(sc.refreshed.load(Ordering::Relaxed), before + 1);
+        while MArc::count(&st) > 1 {
+            std::thread::yield_now();
+        }
+
+        // The detach unlinks the device and its sensors before the block goes.
+        sensordev_deinstall(&sc.sensdev);
+        for s in &sc.sens {
+            sensor_detach(&sc.sensdev, s);
+        }
+        assert!(!sc.sensdev.is_installed());
+        assert_eq!(sc.sensdev.sensors_count.get(), 0);
+        drop(sc);
     }
 }
 /* </TESTS> */
