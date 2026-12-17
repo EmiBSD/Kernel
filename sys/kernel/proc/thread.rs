@@ -135,6 +135,10 @@ pub(crate) enum Start {
     /// A kernel driver's `func(arg)`, its argument a counted handle the function owns (the
     /// C's `void *` softc): as a thread, [`run`] calls it and then `kthread_exit(0)`; as a
     /// deferred creation, the call alone.
+    #[allow(
+        dead_code,
+        reason = "softraid's rebuild (N7.7f part B) is its first user; part B removes this"
+    )]
     Shared(fn(AnyArc), AnyArc),
 }
 
