@@ -161,8 +161,11 @@ pub const SR_CRYPTOKDF_HINT: u32 = 1 << 1;
 
 /// `struct sr_crypto_kdfinfo`: copies masking keys and KDF hints from and to userland. The
 /// embedded hint structures are not interpreted by the kernel.
+///
+/// Key material: no `Debug` and no equality, so no copy is printed or compared by
+/// accident (N8 wipes the copies).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct SrCryptoKdfinfo {
     /// `len`.
     pub len: u32,
@@ -437,8 +440,11 @@ impl SrMetaChunk {
 
 /// `struct sr_crypto_chk_hmac_sha1`: check that `HMAC-SHA1_k(decrypted scm_key) ==
 /// sch_mac`, where `k = SHA1(masking key)`.
+///
+/// Key material: no `Debug` and no equality, so no copy is printed or compared by
+/// accident (N8 wipes the copies).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default)]
 pub struct SrCryptoChkHmacSha1 {
     /// `sch_mac`.
     pub sch_mac: [u8; 20],
@@ -489,8 +495,11 @@ pub const SR_CRYPTOM_AES_ECB_256: u32 = 1;
 pub const SR_CRYPTOC_HMAC_SHA1: u32 = 1;
 
 /// `struct sr_meta_crypto`: the crypto discipline's optional metadata.
+///
+/// Key material: no `Debug` and no equality, so no copy is printed or compared by
+/// accident (N8 wipes the copies).
 #[repr(C, packed)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SrMetaCrypto {
     /// `scm_hdr`.
     pub scm_hdr: SrMetaOptHdr,
@@ -797,7 +806,7 @@ mod tests {
         assert_eq!(c.chk_hmac_sha1().sch_mac[19], 0xaa);
         let mac = SrCryptoChkHmacSha1 { sch_mac: [7; 20] };
         c.set_chk_hmac_sha1(&mac);
-        assert_eq!(c.chk_hmac_sha1(), mac);
+        assert_eq!(c.chk_hmac_sha1().sch_mac, mac.sch_mac);
         // The union's bytes past the HMAC's 20 are left alone.
         let rest = c._scm_chk;
         assert_eq!(rest[20], 0xbb);
