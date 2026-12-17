@@ -95,9 +95,11 @@
 //!   registers with it: the front cannot unmap them).
 //! - The passthrough copies out at most the 20 bytes of `struct nvme_pt_status`, not
 //!   `pt_statuslen` bytes of the kernel stack (1309).
-//! - BIOCINQ's "Normal shutdown" and "Abrupt shutdown" read `CC.SHN` with the C's
-//!   `NVME_CC_SHN_R`, which shifts by 15 where `NVME_CC_SHN` writes at 14
-//!   (docs/OPENBSD_BUGS.md 1320): kept as the C, since bioctl(8)'s output would change.
+//! - BIOCINQ's "Normal shutdown" and "Abrupt shutdown" read `CC.SHN` at bit 14, where
+//!   `NVME_CC_SHN` writes it (the C's `NVME_CC_SHN_R` shifts by 15; docs/OPENBSD_BUGS.md
+//!   1320, fixed: every attach and resume writes `CC.SHN` as none, and bit 16 is IOSQES's
+//!   low bit, 0 for 6, so the strings differ from the C's only while a shutdown is asked
+//!   for).
 //! - bio(4)'s argument (`caddr_t`) is the kernel copy of the ioctl's bytes: the structure is
 //!   read out of it and written back.
 //! - A READ or WRITE whose CDB block count, in the namespace's formatted block size, is not
@@ -2869,6 +2871,7 @@ mod tests {
     // mask, the power-down and the resume.
 
     use std::collections::BTreeMap;
+    use std::string::String;
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
@@ -4442,6 +4445,49 @@ mod tests {
             testutil::printf_count("nvme_bioctl() Unknown command (7)\n"),
             n + 1
         );
+    }
+
+    #[test]
+    fn bioctl_names_the_shutdown_the_controller_was_asked_for() {
+        // docs/OPENBSD_BUGS.md 1320: CC.SHN read at bit 14, where it is written.
+        let m = attached();
+        let core = m.core().clone();
+        let en = m.ctl.read4(NVME_CC) & !NVME_CC_SHN_MASK;
+        for (shn, normal, abrupt) in [
+            (NVME_CC_SHN_NONE, false, false),
+            (NVME_CC_SHN_NORMAL, true, false),
+            (NVME_CC_SHN_ABRUPT, false, true),
+        ] {
+            m.ctl.write4(NVME_CC, en | nvme_cc_shn(shn));
+            let mut bi: BiocInq = zeroed();
+            assert_eq!(
+                core.bioctl(
+                    &m.dev,
+                    BIOCINQ,
+                    bytes_of_mut(core::slice::from_mut(&mut bi))
+                ),
+                Ok(())
+            );
+            let bs = &bi.bi_bio.bio_status;
+            let msgs: Vec<String> = bs.bs_msgs[..bs.bs_msg_count as usize]
+                .iter()
+                .map(|m| {
+                    let n = m
+                        .bm_msg
+                        .iter()
+                        .position(|&b| b == 0)
+                        .unwrap_or(m.bm_msg.len());
+                    String::from_utf8_lossy(&m.bm_msg[..n]).into_owned()
+                })
+                .collect();
+            let line = msgs
+                .iter()
+                .find(|l| l.starts_with("NVMe "))
+                .expect("the version line");
+            assert_eq!(line.contains(", Normal shutdown"), normal, "{shn}: {line}");
+            assert_eq!(line.contains(", Abrupt shutdown"), abrupt, "{shn}: {line}");
+        }
+        m.ctl.write4(NVME_CC, en);
     }
 
     #[test]

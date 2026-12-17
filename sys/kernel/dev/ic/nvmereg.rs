@@ -51,6 +51,11 @@
 //!   `#[repr(C, packed)]`.
 //! - The `%b` format strings (`NVM_ID_CTRL_CTRATT_FMT`, ...) are byte strings with the C's
 //!   octal escapes written in hexadecimal.
+//! - `NVME_CC_SHN_R` reads `CC.SHN` at bit 14, where `NVME_CC_SHN` writes it; the C's shift
+//!   by 15 (nvmereg.h:48) read SHN's high bit and IOSQES's low bit, so bioctl(8)'s "Normal
+//!   shutdown" and "Abrupt shutdown" named the wrong state (docs/OPENBSD_BUGS.md 1320,
+//!   fixed: the driver writes `CC.SHN` as none at every attach and resume, so the strings
+//!   can differ only while a shutdown is asked for).
 //!
 //! ## Redesign
 //! - N7.7a: the header moved out of `bsd` for the kernel's nvme(4) (`bsd`'s copy deleted;
@@ -161,9 +166,10 @@ pub const fn nvme_cc_shn(v: u32) -> u32 {
 }
 /// `NVME_CC_SHN_MASK`.
 pub const NVME_CC_SHN_MASK: u32 = nvme_cc_shn(0x3);
-/// `NVME_CC_SHN_R(_v)` (the C shifts by 15, not 14).
+/// `NVME_CC_SHN_R(_v)`: the field `NVME_CC_SHN` writes, read at bit 14 (the C shifts by
+/// 15; docs/OPENBSD_BUGS.md 1320).
 pub const fn nvme_cc_shn_r(v: u32) -> u32 {
-    (v >> 15) & 0x3
+    (v >> 14) & 0x3
 }
 /// `NVME_CC_SHN_NONE`.
 pub const NVME_CC_SHN_NONE: u32 = 0;
@@ -1132,6 +1138,20 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
+
+    #[test]
+    fn the_shutdown_field_reads_back_where_it_is_written() {
+        // docs/OPENBSD_BUGS.md 1320: the C's NVME_CC_SHN_R shifted by 15.
+        for v in [
+            NVME_CC_SHN_NONE,
+            NVME_CC_SHN_NORMAL,
+            NVME_CC_SHN_ABRUPT,
+            0x3,
+        ] {
+            let cc = nvme_cc_shn(v) | nvme_cc_iosqes(6) | NVME_CC_EN;
+            assert_eq!(nvme_cc_shn_r(cc), v, "{v}");
+        }
+    }
 
     #[test]
     fn capability_and_configuration_fields() {
