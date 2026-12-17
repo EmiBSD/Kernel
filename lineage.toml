@@ -5787,8 +5787,103 @@ license = "none"
 [[module]]
 rust = "sys/bsd/dev/usb/ugen.rs"
 lz = ["sys/dev/usb/ugen.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs"]
+status = "redesigned"
+notes = "N7.10e (the flip): the driver is the kernel's (sys/kernel/dev/usb/ugen.rs); this file keeps NUGEN, ugen_cd, the Typed<UgenDriver<BsdProcGlue>> row static and cdevsw[63]'s entry points over the kernel's (N8, N9)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UGEN_CA"
+native = ["UGEN"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ugen.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ugen.rs"]
+status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UgenSoftc"
+native = ["Ugen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Isoreq"
+native = ["UgenCb", "EpState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UgenEndpoint::limit"
+native = []
+kind = "dropped"
+reason = "the ring's end is its length, ring.len() under the endpoint's lock (EpState::ring)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::ugen_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; ugen_lookup answers the counted softc (Ugen) through the kernel's driver"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::ugen_unit"
+native = ["ugen_lookup"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::ugen_dying"
+native = ["Ugen::dying"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::udev_of"
+native = ["Ugen::udev"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc"
+native = ["cdesc_bytes"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::get"
+native = ["cdesc_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::bytes"
+native = ["cdesc_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::bytes_mut"
+native = []
+kind = "dropped"
+reason = "USB_GET_FULL_DESC copies the Vec of usbd_get_cdesc out with UserPtr::copyout_slice, no uio over a raw buffer"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::drop"
+native = []
+kind = "dropped"
+reason = "the free of the M_TEMP copy; usbd_get_cdesc's Vec and cdesc_bytes's MArray free themselves when dropped"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::filt_ugenread_intr"
+native = ["UgenReadIntr::event"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::filt_ugenread_isoc"
+native = ["UgenReadIsoc::event"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UGENREAD_INTR_FILTOPS"
+native = ["UgenEndpoint::INTR_FILTOPS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UGENREAD_ISOC_FILTOPS"
+native = ["UgenEndpoint::ISOC_FILTOPS"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uhid.rs"
@@ -13505,8 +13600,8 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's)"
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/bsd/dev/usb/ugen.rs"]
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: and ugen (the shim's ugenopen)"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"

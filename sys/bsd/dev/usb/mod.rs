@@ -40,6 +40,7 @@ pub mod ucomvar;
 pub mod uftdi;
 #[forbid(unsafe_code)]
 pub mod uftdireg;
+#[forbid(unsafe_code)]
 pub mod ugen;
 #[forbid(unsafe_code)]
 pub mod uhid;

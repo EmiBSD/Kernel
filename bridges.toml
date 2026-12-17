@@ -294,10 +294,11 @@ paid_by = "N10"
 # the console's cdev calls (kernel::dev::cons: cnopen, cnread, cnwrite, ... through the switch).
 # N7.9b5: chr_major also for the kernel's wsdisplay, wskbd and wsmouse (their rows in bsd's
 # cdevsw[], whose entry names are bsd's shims over the kernel's drivers until the switch moves).
+# N7.10e: chr_major also for the kernel's ugen(4) (its detach revokes its endpoints' nodes).
 # kernel::fs::spec::Devsw
 [[bridge]]
 trait = "Devsw"
-for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs"]
+for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/usb/ugen.rs"]
 paid_by = "N8"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with

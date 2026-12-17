@@ -115,7 +115,7 @@ use crate::dev::usb::if_cdce::{CDCE_CA, CDCE_CD};
 use crate::dev::usb::uaudio::{UAUDIO_CA, UAUDIO_CD};
 use crate::dev::usb::ucom::{UCOM_CA, UCOM_CD};
 use crate::dev::usb::uftdi::{UFTDI_CA, UFTDI_CD};
-use crate::dev::usb::ugen::{UGEN_CA, UGEN_CD};
+use crate::dev::usb::ugen::{UGEN, UGEN_CD};
 use crate::dev::usb::uhid::{UHID, UHID_CD};
 use crate::dev::usb::ukbd::{UKBD, UKBD_CD};
 use crate::dev::usb::umass::{UMASS_CA, UMASS_CD};
@@ -1290,7 +1290,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     ),
     // 63: ugen* at uhub?
     Cfdata::new(
-        &UGEN_CA,
+        &CFATTACH_NATIVE,
         &UGEN_CD,
         0,
         FSTATE_STAR,
@@ -1299,7 +1299,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHUB,
         LN_UHUB,
         0,
-    ),
+    )
+    .native(&UGEN),
     // 64: ehci* at pci?
     Cfdata::new(
         &CFATTACH_NATIVE,

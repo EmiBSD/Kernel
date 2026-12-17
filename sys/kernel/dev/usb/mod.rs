@@ -34,6 +34,7 @@
 //! and schedule) and `uhci`. Then the HID drivers (N7.10b): uhidev(4) (`uhidev`) and its
 //! children over `dev::hid`: uhid(4) (`uhid`, with the report descriptors of `uhid_rdesc`),
 //! ukbd(4) (`ukbd`, with its keymaps, `ukbdmap`), ums(4) (`ums`) and uwacom(4) (`uwacom`).
+//! Then (N7.10e) the generic driver, ugen(4) (`ugen`).
 
 pub mod ehci;
 pub mod ehcireg;
@@ -41,6 +42,7 @@ pub mod ehcivar;
 pub mod ohci;
 pub mod ohcireg;
 pub mod ohcivar;
+pub mod ugen;
 pub mod uhci;
 pub mod uhcireg;
 pub mod uhcivar;
