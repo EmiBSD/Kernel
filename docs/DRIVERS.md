@@ -246,7 +246,24 @@ in `GENERIC`.
 - **Tests**: uftdi's `Adapter` fixture (a device of `fake_hc` with an FTDI configuration, rows
   `uftdi at usbtst` and `ucom at uftdi`) and ucom's `Port` (`sys/kernel/dev/usb/ucom.rs`).
 
-A bus that is not in the table (i2c, mii, acpi, sdmmc, ...) has no marker yet: its
+### mii (`kernel::dev::mii::miivar::Mii`, `MiiAttachArgs`; N7.8a)
+
+- **Probe**: `mii_phy_match(ma, table)` over a `MiiPhydesc` table of OUIs and models
+  (`miidevs`); the C's `MII_OUI`, `MII_MODEL`, `MII_REV` are `mii_oui`, `mii_model`, `mii_rev`.
+- **The parent**: an interface driver keeps a `MiiData` in its core (`MiiData::new()`, made
+  before the core is leaked), names itself with `set_parent(ifp, core)` (its core implements
+  `MiiBus`: `readreg`, `writereg`, `statchg`) and calls `mii_attach`, `mii_mediachg`,
+  `mii_tick` (which returns the instance's two words, read under its lock), `mii_pollstat`,
+  `mii_down` and `mii_detach`. Every `MiiBus` method runs under the instance's lock at
+  `IPL_NET`: it may not sleep or call into mii(4).
+- **The PHY**: implements `MiiPhy` (`service`, `status`, `reset`) over a `MiiCtx`, the PHY
+  being served, and attaches through `mii_phy_attach` with its own work; the shared routines
+  are `mii_physubr`'s and `ukphy_subr`'s.
+- **Tests**: mii's bus double (a `MiiBus` of registers a test sets) in the PHYs' tests
+  (`sys/kernel/dev/mii/rlphy.rs`, `rgephy.rs`) and re(4)'s 8139C+ test of the PHY at address
+  0 (`sys/kernel/dev/ic/re.rs`).
+
+A bus that is not in the table (i2c, acpi, sdmmc, ...) has no marker yet: its
 drivers wait for the bus (section 9).
 
 ## 5. Detach and activate: counted handles in tasks and timeouts
@@ -359,7 +376,7 @@ with no device node of its own and no IOMMU. It fails, and the driver waits, for
 |---|---|---|
 | A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | `bsd`'s `conf.rs` switch tables | N8 (`Devsw`, the roles `CharDevice`, `BlockDevice`) |
 | DMA behind an IOMMU (an fdt node with `iommus`, pci behind smmu(4)) | `bsd`'s smmu and `iommu_device_map`; `km::bus_dma_memory` maps no IOMMU | N7.11 (`Iommu`, with smmu) |
-| A bus not yet in the kernel (i2c, scsibus, mii, acpi, sdmmc, ...) | that bus's `bsd` module | the bus's N7 slice |
+| A bus not yet in the kernel (i2c, acpi, sdmmc, ...) | that bus's `bsd` module | the bus's N7 slice |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
 A BAR is not a case: `pci_mapreg_map` (section 4) maps it in one call since N7.10a.
