@@ -214,7 +214,11 @@
 //!   made (`AzaliaCore::new`), where the C sets it again at each `azalia_init_corb`; the
 //!   handle goes at detach (`del_barrier`, `clear`). The timeout pops one queued response
 //!   per hold of `AUDIO_LOCK` and handles it under the codec lock, which replaces the C's
-//!   `unsolq_kick` flag.
+//!   `unsolq_kick` flag. It is armed only while the queue holds a response, and looks at
+//!   the queue under `AUDIO_LOCK` before it takes the codec lock: the C arms it on every
+//!   RIRB interrupt, and with QEMU's workaround every verb's answer would arm it, so a
+//!   member's own verbs would make another CPU's softclock wait on the codec lock for
+//!   nothing.
 //! - The poll loops are `azalia_poll`, the C's 5000 times `DELAY(10)`.
 //! - `azalia_codec_construct_format` refills the format list in place, and the attach
 //!   reserves room for every converter group (`azalia_codec_reserve_formats`), so a mixer
@@ -2038,6 +2042,11 @@ impl Rings {
         }
     }
 
+    /// Whether an unsolicited response waits in the queue.
+    fn unsol_pending(&self) -> bool {
+        self.unsolq_rp != self.unsolq_wp
+    }
+
     /// The next queued unsolicited response, if any.
     fn unsol_pop(&mut self) -> Option<RirbEntry> {
         if self.unsolq_rp == self.unsolq_wp {
@@ -3649,6 +3658,15 @@ fn azalia_rirb_kick_unsol_events(arg: &AnyArc) {
     let Some(az) = arg.downcast_ref::<AzaliaCore>() else {
         return;
     };
+    // Nothing queued, nothing to do: the codec lock is not taken, so a member's own verbs,
+    // whose answers pass through `azalia_rirb_intr`, do not make this timeout wait for that
+    // member on another CPU.
+    {
+        let mut lk = AUDIO_LOCK.lock();
+        if !az.rings.get_mut(&mut lk).unsol_pending() {
+            return;
+        }
+    }
     let link = LockedLink(az);
     let mut s = az.soft.lock();
     loop {
@@ -3672,8 +3690,8 @@ fn azalia_rirb_kick_unsol_events(arg: &AnyArc) {
 }
 
 /// `azalia_rirb_intr`: the responses the controller wrote since the last read; the
-/// unsolicited ones queued for the timeout, which is armed, the solicited ones dropped; the
-/// status acknowledged.
+/// unsolicited ones queued for the timeout, which is armed while the queue holds one, the
+/// solicited ones dropped; the status acknowledged.
 fn azalia_rirb_intr(az: &AzaliaCore, r: &mut Rings) {
     let rirbsts = az.regs.read(reg::RIRBSTS);
 
@@ -3700,7 +3718,12 @@ fn azalia_rirb_intr(az: &AzaliaCore, r: &mut Rings) {
             None => break,
         }
     }
-    let _ = az.unsol_to.as_pin().add_msec(1);
+    // Armed only when a response waits (the C arms it on every interrupt, so every verb's
+    // answer through the QEMU workaround above armed it too); one queued by
+    // `azalia_get_response` waits for the next interrupt, as in the C.
+    if r.unsol_pending() {
+        let _ = az.unsol_to.as_pin().add_msec(1);
+    }
 
     az.regs.write(
         reg::RIRBSTS,
@@ -7347,6 +7370,27 @@ pub(crate) mod tests {
         hw.regs().write(reg::CORBCTL, HDA_CORBCTL_CORBRUN);
         hw.regs().write(reg::RIRBCTL, 0);
         assert_eq!(link.comresp(0, 1, 0xf00, 0), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn a_verb_alone_arms_no_timeout_and_an_empty_queue_takes_no_codec_lock() {
+        // The QEMU workaround drains the RIRB after the answer; nothing unsolicited came,
+        // so the timeout stays unarmed (the C arms it on every RIRB interrupt).
+        let (hw, _s) = initialised();
+        hw.put_rirb(1, 0x55, 0);
+        hw.regs().write(reg::RIRBWP, 1);
+        hw.regs().write(reg::RIRBSTS, HDA_RIRBSTS_RINTFL);
+        assert_eq!(LockedLink(&hw.core).comresp(0, 1, 0xf00, 0), Ok(0x55));
+        assert_eq!(
+            hw.regs().read(reg::RIRBSTS),
+            HDA_RIRBSTS_RINTFL | HDA_RIRBSTS_RIRBOIS
+        );
+        assert!(!hw.core.unsol_to.pending());
+        // the timeout with an empty queue returns before the codec lock: it runs while
+        // a member (here the test) holds that lock
+        let held = hw.core.soft.lock();
+        azalia_rirb_kick_unsol_events(&MArc::erase(hw.core.clone()));
+        drop(held);
     }
 
     #[test]
