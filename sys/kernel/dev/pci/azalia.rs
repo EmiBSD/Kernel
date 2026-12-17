@@ -145,9 +145,14 @@
 //! - A controller whose `GCAP` counts streams past its mapped registers fails the attach
 //!   ("invalid GCAP", `EIO`), where the C reads and writes past the mapping (provisional row
 //!   1010).
-//! - Kept as the C (provisional row 1012): a `RIRBWP` beyond the ring's entries, or a
-//!   stream position (`LPIB`) beyond twice the ring, never ends `azalia_rirb_intr`'s or
-//!   `azalia_stream_intr`'s loop (a controller that lies; QEMU's and real ones do not).
+//! - A `RIRBWP` at or past the ring's entries is no pointer: `azalia_rirb_intr`
+//!   acknowledges the status and reads nothing, `azalia_get_response` polls on to
+//!   `ETIMEDOUT`; `azalia_stream_intr` folds the stream position into the ring
+//!   (`hwpos % bufsize`). The C walks `rirb_rp`, which wraps below the entries, until it
+//!   equals the pointer, and subtracts the ring's size from the position once, so a
+//!   controller that reports either (`LPIB` 0xffffffff from a device gone) kept the CPU
+//!   in the interrupt at `IPL_AUDIO` with `audio_lock` held (provisional row 1012, fixed:
+//!   userland sees nothing of it).
 //! - The attach refuses a function with no DMA tag (": no DMA tag"), which pci(4) never
 //!   passes; the registers stay mapped with the core after a detach (the C unmaps them);
 //!   the node's name is copied once into a record the interrupt's name keeps (16 bytes per
@@ -3580,7 +3585,9 @@ fn azalia_get_response(az: &AzaliaCore, r: &mut Rings) -> Result<u32, Errno> {
     loop {
         while i > 0 {
             let wp = u32::from(az.regs.read(reg::RIRBWP) & HDA_RIRBWP_RIRBWP);
-            if r.rirb_rp != wp {
+            // a pointer at or past the ring's end is no answer: the poll times out (the C
+            // takes it and reads the ring past its end or loops; provisional row 1012)
+            if r.rirb_rp != wp && wp < r.rirb_entries {
                 break;
             }
             delay(10);
@@ -3649,6 +3656,15 @@ fn azalia_rirb_intr(az: &AzaliaCore, r: &mut Rings) {
     let rirbsts = az.regs.read(reg::RIRBSTS);
 
     let wp = u32::from(az.regs.read(reg::RIRBWP) & HDA_RIRBWP_RIRBWP);
+    if wp >= r.rirb_entries {
+        // `rirb_rp` wraps below the ring's entries and would never reach this pointer: the
+        // C spins here at IPL_AUDIO (provisional row 1012). Acknowledged, nothing read.
+        az.regs.write(
+            reg::RIRBSTS,
+            rirbsts | HDA_RIRBSTS_RIRBOIS | HDA_RIRBSTS_RINTFL,
+        );
+        return;
+    }
     while r.rirb_rp != wp {
         r.rirb_rp += 1;
         if r.rirb_rp >= r.rirb_entries {
@@ -5807,12 +5823,13 @@ fn azalia_stream_intr(az: &AzaliaCore, id: &StreamId, lk: &mut AudioGuard<'_>) -
         }
         let run = az.rings.get_mut(lk).run(id.dir);
         let (bufsize, blk) = (run.bufsize, run.blk);
-        if blk == 0 {
+        if blk == 0 || bufsize == 0 {
             return 1;
         }
-        if hwpos >= bufsize {
-            hwpos = hwpos.wrapping_sub(bufsize);
-        }
+        // The position folded into the ring: the C subtracts the size once, so a position
+        // past twice the ring (LPIB 0xffffffff from a device gone) never ends the block
+        // loop below (provisional row 1012).
+        hwpos %= bufsize;
         loop {
             let run = az.rings.get_mut(lk).run(id.dir);
             if hwpos.wrapping_sub(run.swpos) < blk {
@@ -7355,6 +7372,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rirb_pointer_past_the_ring_is_no_answer() {
+        // Provisional row 1012: a 16-entry RIRB and a controller that reports 0x20.
+        let hw = hw(4096, 0x4401);
+        hw.regs().write(reg::RIRBSIZE, HDA_RIRBSIZE_RIRBSZCAP_16);
+        let mut s = Soft::new();
+        azalia_init(&hw.core, &mut s, false).unwrap();
+        assert_eq!(hw.core.caps().rirb_entries, 16);
+        let rp = hw.rings(|r| r.rirb_rp);
+        hw.put_rirb(1, 0x0800_0000, RIRB_RESP_UNSOL);
+        hw.regs().write(reg::RIRBWP, 0x20);
+        hw.regs().write(reg::RIRBSTS, 0);
+
+        // the interrupt acknowledges and reads nothing (the C spins)
+        hw.rings(|r| azalia_rirb_intr(&hw.core, r));
+        hw.rings(|r| {
+            assert_eq!(r.rirb_rp, rp);
+            assert!(r.unsol_pop().is_none());
+        });
+        assert_eq!(
+            hw.regs().read(reg::RIRBSTS),
+            HDA_RIRBSTS_RIRBOIS | HDA_RIRBSTS_RINTFL
+        );
+
+        // a command's poll runs out (the C reads a stale entry or loops)
+        assert_eq!(
+            hw.rings(|r| azalia_get_response(&hw.core, r)),
+            Err(Errno::ETIMEDOUT)
+        );
+        hw.rings(|r| assert_eq!(r.rirb_rp, rp));
+
+        // a pointer inside the ring is read again as before
+        hw.put_rirb(1, 0x77, 0);
+        hw.regs().write(reg::RIRBWP, 1);
+        assert_eq!(hw.rings(|r| azalia_get_response(&hw.core, r)), Ok(0x77));
+        drop(s);
+    }
+
+    #[test]
     fn the_unsolicited_queue_wraps_and_the_timeout_drains_it() {
         let (hw, s) = initialised();
         *hw.core.soft.lock() = s;
@@ -7736,6 +7791,29 @@ pub(crate) mod tests {
         ah.halt_output().unwrap();
         ah.halt_input().unwrap();
         drop((play, rec));
+    }
+
+    #[test]
+    fn a_position_past_the_ring_is_folded_into_it() {
+        // Provisional row 1012: LPIB at three times the ring, and 0xffffffff (a device gone)
+        let (hw, ah) = streaming();
+        let rec = ah.allocm(AUMODE_RECORD, 1024).unwrap();
+        let (n, i) = counter();
+        ah.trigger_input(1024, 256, i, &stereo16(44100)).unwrap();
+        let rid = hw.core.caps().stream(AUMODE_RECORD);
+        hw.core.str_write::<u8>(&rid, HDA_SD_STS, HDA_SD_STS_BCIS);
+        hw.core.str_write::<u32>(&rid, HDA_SD_LPIB, 3 * 1024 + 300);
+        assert_eq!(stream_pass(&hw, AUMODE_RECORD), 1);
+        // 300 in the ring: one block
+        assert_eq!(n.load(Ordering::Relaxed), 1);
+        hw.rings(|r| assert_eq!(r.rec.swpos, 256));
+        // 0xffffffff % 1024 = 1023: two blocks more, and the loop ends
+        hw.core.str_write::<u32>(&rid, HDA_SD_LPIB, u32::MAX);
+        assert_eq!(stream_pass(&hw, AUMODE_RECORD), 1);
+        assert_eq!(n.load(Ordering::Relaxed), 3);
+        hw.rings(|r| assert_eq!(r.rec.swpos, 768));
+        ah.halt_input().unwrap();
+        drop(rec);
     }
 
     #[test]
