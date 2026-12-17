@@ -960,11 +960,20 @@ pub fn nvme_mdts(mdts: u8, mpsmin: u32) -> usize {
     bytes.min(NVME_MAXPHYS as u64) as usize
 }
 
-/// The bus width and the namespace table's length for `nn` namespaces: `nn + 1` as the C's
-/// `saa_adapter_buswidth` (a `u_int16_t`) takes it; the table holds what the scsibus can
-/// probe (1313).
+/// The bus width for `nn` namespaces: `nn + 1` as the C's `saa_adapter_buswidth` (a
+/// `u_int16_t`) takes it, 0 for 65,535 namespaces or more (1313).
 pub fn nvme_buswidth(nn: u32) -> u16 {
     nn.wrapping_add(1) as u16
+}
+
+/// The namespace table's length: the targets the scsibus probes, `buswidth`, or the 8 it
+/// takes for a width of 0 (scsiconf.c:227-228). The C's table is `nn + 1` long, which
+/// wraps to 0 at `0xffffffff` (1313).
+fn nvme_ns_slots(buswidth: u16) -> usize {
+    match buswidth {
+        0 => 8,
+        w => usize::from(w),
+    }
 }
 
 impl Nvme {
@@ -2725,12 +2734,9 @@ fn nvme_attach_core(
 
     let nn = sc.nn();
     let buswidth = nvme_buswidth(nn);
-    let Some(ns) = MArray::new(
-        M_DEVBUF,
-        M_WAITOK,
-        usize::from(buswidth),
-        |_| None::<IdPage>,
-    ) else {
+    let Some(ns) = MArray::new(M_DEVBUF, M_WAITOK, nvme_ns_slots(buswidth), |_| {
+        None::<IdPage>
+    }) else {
         kpanic(format_args!(
             "nvme_attach: allocation of the namespaces failed"
         ));
@@ -3290,9 +3296,48 @@ mod tests {
 
     #[test]
     fn the_bus_width_is_nn_plus_one_in_16_bits() {
-        for (nn, want) in [(0, 1), (1, 2), (0xfffe, 0xffff), (0xffff, 0), (u32::MAX, 0)] {
+        for (nn, want, slots) in [
+            (0, 1, 1),
+            (1, 2, 2),
+            (0xfffe, 0xffff, 0xffff),
+            (0xffff, 0, 8),
+            (u32::MAX, 0, 8),
+        ] {
             assert_eq!(nvme_buswidth(nn), want, "{nn}");
+            assert_eq!(
+                nvme_ns_slots(want),
+                slots,
+                "{nn}: the targets the scsibus probes"
+            );
         }
+    }
+
+    #[test]
+    fn a_bus_width_that_wraps_keeps_the_eight_targets_the_scsibus_probes() {
+        // 1313: nn 0xffff gives the scsibus a width of 0, which it takes as 8; namespaces
+        // 1 to 7 attach, as in the C.
+        let m = machine(|c| {
+            c.ctrl.nn = 0xffffu32.to_le();
+            let page = *c.ns.get(&1).expect("namespace 1");
+            c.ns.insert(7, page);
+            c.ns.insert(8, page);
+        });
+        assert!(attach_on(&m).is_ok(), "attached");
+        let core = m.core().clone();
+        assert_eq!(core.st.lock().ns.len(), 8);
+        let adapter = NvmeAdapter(core.clone());
+        let bus = m.link().bus.clone();
+        for target in [1u16, 7] {
+            let link = ScsiLink::new(bus.clone(), target, 0);
+            assert_eq!(adapter.dev_probe(&link), Ok(()), "namespace {target}");
+        }
+        let link = ScsiLink::new(bus, 8, 0);
+        assert_eq!(
+            adapter.dev_probe(&link),
+            Err(Errno::ENXIO),
+            "past the 8 targets"
+        );
+        assert!(core.st.lock().ns[7].is_some());
     }
 
     #[test]
