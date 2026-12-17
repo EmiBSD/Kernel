@@ -74,7 +74,7 @@
 //! - `mpi_timeout_xs` and its `timeout_set` are dropped: the C's function is empty and the
 //!   timeout is never added (mpi.c:1515-1518); no command times out, as the C (row
 //!   1115, kept).
-//! - The C's bugs, rows 1101 to 1120 of `docs/OPENBSD_BUGS.md` (row 1100 + the bug's
+//! - The C's bugs, rows 1101 to 1125 of `docs/OPENBSD_BUGS.md` (row 1100 + the bug's
 //!   number):
 //!   - 1101 (F1, fixed, the user's answer 2026-12-17): `mpi_ioctl_cache` reads the RAID
 //!     action's status from the reply control block instead of the reply (mpi.c:3060);
@@ -137,9 +137,13 @@
 //!   - 1120: attach panics when bio(4) refuses the registration or IOC page 2 cannot be
 //!     had, one text saying "bio disabled" (mpi.c:327-345); fixed: the same text is printed
 //!     as a line and bio is left off ([`mpi_ioctl`] answers `EINVAL`).
-//! - The C's other panics stay `kpanic`: an unsupported context reply, a config header or
-//!   firmware upload answered with a context reply, a RAID settings change answered with
-//!   one, and `mpi_put_ccb`'s DIAGNOSTIC double free.
+//!   - 1125: the IOC can panic the kernel: `mpi_reply` on a context reply whose type is not
+//!     the initiator's (mpi.c:959), and `mpi_fwupload`, `mpi_req_cfg_header` and
+//!     `mpi_ioctl_cache` on a context reply where a frame is expected (mpi.c:2653, :2810,
+//!     :3062); fixed: the first is dropped as a stray reply (1108), the others fail with
+//!     `EIO`, as `mpi_req_cfg_page` already does for the same reply (mpi.c:2920).
+//! - `mpi_put_ccb`'s DIAGNOSTIC double free stays a `kpanic` (the driver's own bug, not
+//!   the IOC's).
 //! - The core is never freed: after a failed second stage of the attach and after a
 //!   detach the IOC may still own its frames.
 //!
@@ -1490,7 +1494,9 @@ fn mpi_reply(core: &MArc<MpiCore>, reg: u32) -> Option<Work> {
     } else {
         match reg & MPI_REPLY_QUEUE_TYPE_MASK {
             MPI_REPLY_QUEUE_TYPE_INIT => (None, (reg & MPI_REPLY_QUEUE_CONTEXT) as usize),
-            _ => kpanic(format_args!("{}: unsupported context reply", devname(core))),
+            // The C panics on any other type; here the word is dropped as a stray reply
+            // (bug 1125).
+            _ => return Some(Work::Stray(reg)),
         }
     };
 
@@ -2866,18 +2872,15 @@ fn mpi_fwupload(core: &MArc<MpiCore>) -> Result<(), Errno> {
         return Err(e);
     }
 
+    // A context reply (no frame) fails the upload where the C panics (bug 1125).
     let status = mpi_take_reply(core, id, |r, off| {
         u16::from_le(r.read::<MpiMsgFwuploadReply>(off).ioc_status)
     });
-    let Some(status) = status else {
-        kpanic(format_args!("{}: unable to do fw upload", devname(core)));
-    };
-
     scsi_io_put(pool, io);
-    if status != MPI_IOCSTATUS_SUCCESS {
-        return Err(Errno::EIO);
+    match status {
+        Some(MPI_IOCSTATUS_SUCCESS) => Ok(()),
+        _ => Err(Errno::EIO),
     }
-    Ok(())
 }
 
 /// `mpi_manufacturing`: the board's name and the firmware's version printed.
@@ -2995,14 +2998,12 @@ fn mpi_req_cfg_header(
         mpi_wait(core, id);
     }
 
+    // A context reply (no frame) fails the request where the C panics (bug 1125).
     let cp = mpi_take_reply(core, id, DmaBuf::read::<MpiMsgConfigReply>);
-    let Some(cp) = cp else {
-        kpanic(format_args!(
-            "{}: unable to fetch config header",
-            devname(core)
-        ));
-    };
     scsi_io_put(pool, io);
+    let Some(cp) = cp else {
+        return Err(Errno::EIO);
+    };
 
     if u16::from_le(cp.ioc_status) != MPI_IOCSTATUS_SUCCESS {
         return Err(Errno::EIO);
@@ -3273,19 +3274,14 @@ fn mpi_ioctl_cache(
     }
 
     // F1 (row 1101), fixed: the status is the reply's, not the reply control block's.
+    // A context reply (no frame) fails the change where the C panics (bug 1125).
     let status = mpi_take_reply(core, id, |r, off| {
         u16::from_le(r.read::<MpiMsgRaidActionReply>(off).action_status)
     });
-    let Some(status) = status else {
-        kpanic(format_args!(
-            "{}: raid volume settings change failed",
-            devname(core)
-        ));
-    };
     scsi_io_put(pool, io);
 
     match status {
-        MPI_RAID_ACTION_STATUS_OK => Ok(()),
+        Some(MPI_RAID_ACTION_STATUS_OK) => Ok(()),
         _ => Err(Errno::EIO),
     }
 }
@@ -3659,7 +3655,8 @@ mod tests {
     // tables and the disk bound (1103); then a core over a scripted IOC: an address reply
     // read and pushed back, a context reply, the time-out policy (1104, 1105, 1107), stray
     // replies (1108), an event acked and its context reply dropped (1116), the cache ioctls
-    // with F1 fixed (1101), and bio's volume and disk bounds (1102, 1103).
+    // with F1 fixed (1101), bio's volume and disk bounds (1102, 1103), the context replies
+    // the C panics on (1125).
 
     extern crate std;
 
@@ -4230,15 +4227,20 @@ mod tests {
     /// A core named `mpi<unit>` over a scripted IOC: 8 slots, 16 reply frames, 128-byte
     /// frames, the fake DMA tag.
     fn machine(unit: u8) -> (MArc<MpiCore>, &'static FakeIoc) {
+        machine_with(unit, &ifp(32, 8, 16))
+    }
+
+    /// As [`machine`], with the IOC's facts `ifp`.
+    fn machine_with(unit: u8, ifp: &MpiMsgIocfactsReply) -> (MArc<MpiCore>, &'static FakeIoc) {
         testutil::install();
         testutil::init_shared_once();
         let ioc = ioc();
         let tag: &'static &'static FakeDmaTag = Box::leak(Box::new(FakeDmaTag::make()));
         let dmat: DmaRef = tag;
-        let facts = mpi_facts(&ifp(32, 8, 16), false).expect("facts");
+        let facts = mpi_facts(ifp, false).expect("facts");
         let mut xname = [0u8; 16];
-        xname[..3].copy_from_slice(b"mpi");
-        xname[3] = b'0' + unit;
+        let name = std::format!("mpi{unit}");
+        xname[..name.len()].copy_from_slice(name.as_bytes());
         let ccbs = mpi_alloc_ccbs("mpi", dmat, &facts).expect("ccbs");
         let replies = mpi_alloc_replies(dmat, &facts).expect("replies");
         let core =
@@ -4430,8 +4432,12 @@ mod tests {
         assert_eq!(testutil::printf_count("mpi6: stray reply"), 1);
     }
 
+    /// The RAID action status that makes [`config_ioc`] answer with a context reply.
+    const CONTEXT_REPLY: u16 = u16::MAX;
+
     /// What the scripted IOC answers: config headers and pages from `pages` by page type
-    /// (the page's bytes copied into the request's bounce), RAID actions with `status`.
+    /// (the page's bytes copied into the request's bounce), RAID actions with `status` (a
+    /// context reply for [`CONTEXT_REPLY`]).
     fn config_ioc(
         core: &MArc<MpiCore>,
         ioc: &FakeIoc,
@@ -4459,6 +4465,9 @@ mod tests {
                             .copy_in(req_off(id) + CFG_BOUNCE, &page[..len]);
                     }
                     Some(reply(&c, id, cp))
+                }
+                MPI_FUNCTION_RAID_ACTION if status.load(Ordering::Relaxed) == CONTEXT_REPLY => {
+                    Some(id as u32)
                 }
                 MPI_FUNCTION_RAID_ACTION => {
                     let mut rp: MpiMsgRaidActionReply = zeroed();
@@ -4708,6 +4717,47 @@ mod tests {
         assert_eq!(
             (s1.value.get(), s1.status.get()),
             (SENSOR_DRIVE_ONLINE, SENSOR_S_OK)
+        );
+        assert_eq!(free_slots(&core), 8);
+    }
+
+    #[test]
+    fn context_replies_the_c_panics_on_fail_instead() {
+        // Row 1125: a target or LAN context reply is a stray; a firmware upload, a config
+        // header and a RAID settings change answered without a frame fail with EIO.
+        let mut r = ifp(32, 8, 16);
+        r.flags = MPI_IOCFACTS_FLAGS_FW_DOWNLOAD_BOOT;
+        r.fw_image_size = 0x100u32.to_le();
+        let (core, ioc) = machine_with(9, &r);
+        ioc.set(MPI_INTR_STATUS, MPI_INTR_STATUS_REPLY);
+        ioc.post(MPI_REPLY_QUEUE_TYPE_TARGET | 1);
+        ioc.post(MPI_REPLY_QUEUE_TYPE_LAN | 2);
+        assert_eq!(mpi_intr(&core), 1);
+        assert_eq!(testutil::printf_count("mpi9: stray reply"), 1);
+        assert_eq!(free_slots(&core), 8);
+
+        ioc.set(MPI_INTR_STATUS, MPI_INTR_STATUS_DOORBELL);
+        let c = core.clone();
+        ioc.answer(Box::new(move |req| Some(slot_of(&c, req) as u32)));
+        assert_eq!(mpi_fwupload(&core), Err(Errno::EIO));
+        assert!(matches!(
+            mpi_req_cfg_header(&core, MPI_CONFIG_REQ_PAGE_TYPE_IOC, 2, 0, MPI_PG_POLL),
+            Err(Errno::EIO)
+        ));
+        assert_eq!(free_slots(&core), 8);
+
+        bio_on(&core, &ioc_pg2(MPI_CFG_RAID_TYPE_RAID_IM));
+        let status: &'static AtomicU16 = Box::leak(Box::new(AtomicU16::new(CONTEXT_REPLY)));
+        config_ioc(
+            &core,
+            ioc,
+            Vec::from([(MPI_CONFIG_REQ_PAGE_TYPE_RAID_VOL, vol_pg0(1, 1))]),
+            status,
+        );
+        assert_eq!(cache(&core, DIOCSCACHE, 0, 0).0, Err(Errno::EIO));
+        assert!(
+            ioc.pushed().len() >= 2,
+            "the volume page's frames given back"
         );
         assert_eq!(free_slots(&core), 8);
     }
