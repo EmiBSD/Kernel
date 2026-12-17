@@ -25,8 +25,8 @@
 //! (`wsfont`, N7.9a/c); the raster operations (`rasops`, N7.9a/c); the PCI bus (`pci`, N7.5); the SCSI
 //! wire formats (`scsi`, N7.4d); audio(4) (`audio`, N7.12a), its mu-law conversions (`mulaw`) and its hardware interface
 //! (`audio_if`); bio(4) (`bio`) and softraid(4)'s metadata area and types (`softraidvar`), core (`softraid`) and its
-//! RAID 0, RAID 1, RAID 5 and CONCAT disciplines (`softraid_raid0`, `softraid_raid1`, `softraid_raid5`,
-//! `softraid_concat`, N7.7f).
+//! RAID 0, RAID 1, RAID 5, RAID 6 and CONCAT disciplines (`softraid_raid0`, `softraid_raid1`,
+//! `softraid_raid5`, `softraid_raid6`, `softraid_concat`, N7.7f).
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
@@ -61,6 +61,7 @@ pub mod softraid_concat;
 pub mod softraid_raid0;
 pub mod softraid_raid1;
 pub mod softraid_raid5;
+pub mod softraid_raid6;
 pub mod softraidvar;
 pub mod usb;
 #[cfg(feature = "boot_config")]

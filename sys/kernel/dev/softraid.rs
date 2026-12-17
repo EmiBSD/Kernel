@@ -442,6 +442,7 @@ use crate::dev::softraid_concat::sr_concat_discipline_init;
 use crate::dev::softraid_raid0::sr_raid0_discipline_init;
 use crate::dev::softraid_raid1::sr_raid1_discipline_init;
 use crate::dev::softraid_raid5::sr_raid5_discipline_init;
+use crate::dev::softraid_raid6::sr_raid6_discipline_init;
 use crate::dev::softraidvar::{
     Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, DisciplineKind, HsState, IdxQueue,
     IoChunk, Kicks, Printed, SR_CAP_AUTO_ASSEMBLE, SR_CAP_NON_COERCED, SR_CAP_REBUILD,
@@ -3230,7 +3231,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
 
             // The I/O path's half of the chunk follows, its state then set (the C's
             // `sv_chunks[cid]` is the chunk).
-            let kicks = sr_rebuild_chunk(sd, cid, chunk.io());
+            let kicks = sr_rebuild_chunk(sd, cid, &chunk.io());
             sr_kick(sd, kicks);
 
             if sr_meta_save::<G>(sd, &mut m, SR_META_DIRTY).is_err() {
@@ -3264,12 +3265,12 @@ pub fn sr_rebuild_init<G: ProcGlue>(
 /// the chunk put in rebuild and `sd_reb_abort` cleared, in one section of the state's lock
 /// (`sr_rebuild_init`): an abort asked once the chunk is in rebuild (its device failing
 /// again, `sr_discipline_shutdown`) is never cleared. The kicks the state change asked for.
-fn sr_rebuild_chunk(sd: &SdRef, cid: usize, fresh: IoChunk) -> Kicks {
+fn sr_rebuild_chunk(sd: &SdRef, cid: usize, fresh: &IoChunk) -> Kicks {
     let mut st = sd.state.lock();
     if let Some(io) = st.io.chunks.get_mut(cid) {
         *io = IoChunk {
             status: io.status,
-            ..fresh
+            ..*fresh
         };
     }
     sd.dis.set_chunk_state(sd, &mut st, cid, BIOC_SDREBUILD);
@@ -3471,13 +3472,14 @@ pub fn sr_discipline_shutdown<G: ProcGlue>(
 /// for a level softraid does not know. The tasks are set once the volume is shared
 /// ([`sr_discipline_tasks`]).
 ///
-/// RAID 6 is part C's (N7.7f), CRYPTO and RAID 1C `bsd`'s until N8, reached through the
-/// factory part D adds; until then their levels are refused here.
+/// CRYPTO and RAID 1C are `bsd`'s until N8, reached through the factory part D adds;
+/// until then their levels are refused here.
 pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
     match level {
         0 => Some(sr_raid0_discipline_init()),
         1 => Some(sr_raid1_discipline_init()),
         5 => Some(sr_raid5_discipline_init()),
+        6 => Some(sr_raid6_discipline_init()),
         l if l == i32::from(b'c') => Some(sr_concat_discipline_init()),
         _ => None,
     }
@@ -7621,13 +7623,14 @@ mod tests {
             (0, "RAID 0"),
             (1, "RAID 1"),
             (5, "RAID 5"),
+            (6, "RAID 6"),
             (i32::from(b'c'), "CONCAT"),
         ] {
             let kind = sr_discipline_init(level).expect("a discipline");
             assert_eq!(kind.name, name, "level {level}");
         }
-        // RAID 6 comes with part C, CRYPTO and RAID 1C with the factory of part D.
-        for level in [6, i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
+        // CRYPTO and RAID 1C come with the factory of part D.
+        for level in [i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
             assert!(sr_discipline_init(level).is_none(), "level {level}");
         }
     }
@@ -8044,7 +8047,7 @@ mod tests {
             dev: 77,
             ..sd.state.lock().io.chunks[1]
         };
-        let k = sr_rebuild_chunk(&sd, 1, fresh);
+        let k = sr_rebuild_chunk(&sd, 1, &fresh);
         assert!(k.meta_save);
         assert!(!sd.reb_abort(), "cleared with the state change");
         {

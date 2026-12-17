@@ -383,9 +383,17 @@ impl Raid5 {
                         )
                     })
                     .map(drop),
-                BIOC_SDONLINE | BIOC_SDSCRUB => {
-                    fold_read(sd, &mut st, w, chunk, s, &mut holder, x.datalen)
-                }
+                BIOC_SDONLINE | BIOC_SDSCRUB => fold_read(
+                    sd,
+                    &mut st,
+                    w,
+                    chunk,
+                    &s,
+                    &mut holder,
+                    x.datalen,
+                    true,
+                    None,
+                ),
                 BIOC_SDOFFLINE | BIOC_SDREBUILD | BIOC_SDHOTSPARE => {
                     // sr_raid5_regenerate: xor the data and parity of every other chunk,
                     // which must be online.
@@ -393,7 +401,7 @@ impl Raid5 {
                         if !chunk_online(st.io.status(i)) {
                             return None;
                         }
-                        fold_read(sd, &mut st, w, i, s, &mut holder, x.datalen)
+                        fold_read(sd, &mut st, w, i, &s, &mut holder, x.datalen, true, None)
                     })
                 }
                 _ => {
@@ -669,16 +677,23 @@ pub(crate) fn sr_parity_addio(
 }
 
 /// A read of strip `s` from `chunk` into a block of its own folded into the transfer's
-/// accumulator at the strip's place; the first such read of unit `w` holds the
-/// accumulator (`holder`), zeroed, `datalen` bytes.
-fn fold_read(
+/// accumulator at the strip's place: XORed (`p`) and, for RAID 6, multiplied by `q`'s
+/// factor and XORed (`sr_raid6_xorq`); the first such read of unit `w` holds the
+/// accumulator (`holder`), zeroed, `datalen` bytes (the C's `memset(data, 0, length)`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "sr_raid6_addio's targets, with the state's section of the lock"
+)]
+pub(crate) fn fold_read(
     sd: &Discipline,
     st: &mut SdState,
     w: WuId,
     chunk: usize,
-    s: Strip,
+    s: &Strip,
     holder: &mut Option<CcbId>,
     datalen: usize,
+    p: bool,
+    q: Option<u8>,
 ) -> Option<()> {
     let acc = match holder {
         Some(_) => None,
@@ -687,9 +702,9 @@ fn fold_read(
     sr_parity_addio(sd, st, w, chunk, s.lba, s.len, None, SCSI_DATA_IN, 0, |c| {
         let h = *holder.get_or_insert(c);
         CcbOpaque::Xor(XorOpaque {
-            p: Some(XorTo::Acc(h)),
-            q: None,
-            gn: 0,
+            p: p.then_some(XorTo::Acc(h)),
+            q: q.map(|_| XorTo::Acc(h)),
+            gn: q.unwrap_or(0),
             at: s.off,
             acc,
         })
