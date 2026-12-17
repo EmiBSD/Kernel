@@ -24,9 +24,7 @@
 //! touch panel logic `ums(4)` and `uwacom(4)` wrap, with `hidmsvar.h`. `hidmt` and `hidcc`
 //! (multitouch, consumer control) are not ported yet.
 
-#[allow(clippy::module_inception)] // OpenBSD's layout: dev/hid/hid.c
-#[forbid(unsafe_code)]
-pub mod hid;
+pub use kernel::dev::hid::hid; // moved into the kernel (N7.10b)
 pub mod hidkbd;
 pub mod hidms;
 #[forbid(unsafe_code)]

@@ -3432,9 +3432,10 @@ lz = ["sys/dev/gpio/gpiovar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/hid/hid.rs"
+rust = "sys/kernel/dev/hid/hid.rs"
+crate = "kernel"
 lz = ["sys/dev/hid/hid.rs"]
-status = "inherited"
+status = "redesigned"
 
 [[module]]
 rust = "sys/bsd/dev/hid/hidkbd.rs"
@@ -5417,9 +5418,10 @@ status = "adapted"
 adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/usb/uhid_rdesc.rs"
+rust = "sys/kernel/dev/usb/uhid_rdesc.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/uhid_rdesc.rs"]
-status = "inherited"
+status = "redesigned"
 license = "BSD-2-clause"
 
 [[module]]

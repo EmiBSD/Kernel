@@ -41,8 +41,7 @@ pub mod uftdi;
 pub mod uftdireg;
 pub mod ugen;
 pub mod uhid;
-#[forbid(unsafe_code)]
-pub mod uhid_rdesc;
+pub use kernel::dev::usb::uhid_rdesc; // moved into the kernel (N7.10b)
 pub mod uhidev;
 pub mod ukbd;
 #[rustfmt::skip] // generated from the C, licence block verbatim (a trailing blank included)

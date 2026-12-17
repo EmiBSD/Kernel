@@ -53,6 +53,7 @@
 //! structures and the parser's entry points.
 //!
 //! Upstream: sys/dev/hid/hid.c @ 3ce1f3f79392, sys/dev/hid/hid.h @ 3ce1f3f79392
+//! LZ: sys/dev/hid/hid.rs@e8249449d905
 //!
 //! The parser walks a report descriptor, a stream of short and long items. Global items
 //! (usage page, logical and physical ranges, report size, report count, report ID) and local
@@ -87,8 +88,16 @@
 //!   `hid_report_size` is behind the `diagnostic` feature.
 //! - `hid_report_size` and the position arithmetic wrap in 32 bits, as the C's unsigned
 //!   arithmetic does, instead of panicking on a hostile descriptor.
+//!
+//! ## Redesign
+//! - N7.10b: moved from `bsd` into the kernel as LZ has it (0 `unsafe` already); the
+//!   `diagnostic` warning prints through the kernel's `printf`. `bsd`'s `dev::hid::hid`
+//!   re-exports it under the old path while its users are still there.
 
 use alloc::boxed::Box;
+
+#[cfg(feature = "diagnostic")]
+use crate::base::prf::printf;
 
 /// `MAXUSAGE`: the most usages (or usage ranges) one Main item can collect.
 const MAXUSAGE: usize = 64;
@@ -1264,7 +1273,7 @@ pub fn hid_report_size(buf: &[u8], k: HidKind, id: u8) -> i32 {
                 lo = h.loc.pos as i32;
                 #[cfg(feature = "diagnostic")]
                 if lo != 0 {
-                    crate::kprintf!("hid_report_size: lo != 0\n");
+                    printf(format_args!("hid_report_size: lo != 0\n"));
                 }
             }
             hi = h.loc.pos.wrapping_add(h.loc.size.wrapping_mul(h.loc.count)) as i32;

@@ -42,6 +42,7 @@ pub mod ohcivar;
 pub mod uhci;
 pub mod uhcireg;
 pub mod uhcivar;
+pub mod uhid_rdesc;
 pub mod uhub;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;

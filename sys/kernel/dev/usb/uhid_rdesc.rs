@@ -49,6 +49,7 @@
 //! `uhidev_attach` (`uhidev.rs`) and, later, `uhid(4)`.
 //!
 //! Upstream: sys/dev/usb/uhid_rdesc.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/uhid_rdesc.rs@e8249449d905
 //!
 //! The tables are the header's bytes, one item per line, with its comments; the C's `static
 //! uByte` arrays are `pub static [u8; N]`.
@@ -58,6 +59,10 @@
 //! - The arrays are `pub` (the C's are `static` in a header included by `uhidev.c` and
 //!   `uhid.c`), and `const` is dropped from the C's two `static const` ones: all four are
 //!   immutable statics.
+//!
+//! ## Redesign
+//! - N7.10b: moved from `bsd` into the kernel as LZ has it (0 `unsafe`), for the kernel's
+//!   `uhidev`; `bsd`'s `dev::usb::uhid_rdesc` re-exports it under the old path.
 
 /// `uhid_graphire_report_descr`.
 #[rustfmt::skip]
@@ -412,7 +417,18 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::dev::usb::uhidev::uhidev_maxrepid;
+    use crate::dev::hid::hid::{HidItem, hid_all, hid_get_item, hid_start_parse};
+
+    /// `uhidev_maxrepid`'s walk: the largest report ID of a descriptor (-1 for none).
+    fn uhidev_maxrepid(buf: &[u8]) -> i32 {
+        let mut maxid = -1;
+        let mut h = HidItem::default();
+        let mut d = hid_start_parse(buf, hid_all);
+        while hid_get_item(&mut d, &mut h) {
+            maxid = maxid.max(h.report_ID as i32);
+        }
+        maxid
+    }
 
     #[test]
     fn the_descriptors_parse_with_their_report_ids() {
