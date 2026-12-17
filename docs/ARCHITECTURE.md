@@ -1965,10 +1965,14 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   gateway through it on both archs, with 4 queues on MSI-X.
 - `em(4)` (M13): `dev/pci/if_em.c` is OpenBSD's whole driver over the shared code of
   `if_em_hw.c`. The C changes `sc->hw` only under the kernel lock and reads `mac_type` and
-  the registers unlocked from its MP-safe paths (the send queue, the interrupt's ring work);
-  here `sc->hw` is handed out as a guard that asserts the kernel lock and refuses a second
-  borrow, and the unlocked paths use a second, read-only `struct em_hw` holding the register
-  handles and `mac_type` (C_TO_RUST.md). `kstat(4)` is compiled out (`NKSTAT` 0) and
+  the registers unlocked from its MP-safe paths (the send queue, the interrupt's ring work).
+  Since N7.8b em(4) and its shared code are the kernel's (`sys/kernel/dev/pci/if_em.rs`,
+  `if_em_hw.rs`, `if_em_osdep.rs`, `if_em_soc.rs`, `gcu_reg.rs`, `gcu_var.rs`): `sc->hw` is a
+  `Mutexed` at `IPL_NET` taken in sections, never across a barrier (docs/IDIOMS.md), the
+  unlocked paths read the registers through a second `EmHw` fixed when the core is built,
+  and each queue's rings are owned as re(4)'s (a `Mutexed` per ring holding its `DmaBuf`,
+  its `MbufMap` slots and its indices); `## Redesign` of each file says what changed
+  against LZ. `kstat(4)` is compiled out (`NKSTAT` 0) and
   its `NVLAN` blocks stay out: vlan(4) is configured since N7.8d and tags in software over
   em(4), whose driver the user's U84 keeps as it is. MSI-X stays off as in C
   (`em_enable_msix`): the 82574L and 82576 run on MSI, the 82540EM on INTx.
