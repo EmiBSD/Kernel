@@ -75,7 +75,9 @@
 //!   driver (`sys/bsd/arch/arm64/include/fdt.rs`); nothing here reads them. The node's are
 //!   made by the [`FdtOffer`] bridge, which [`FdtArgs::of_node`] calls once per offer, as the
 //!   C's buses call `iommu_device_map` once per offered node (`mainbus.c:273`,
-//!   `simplebus.c:258`), disabled nodes and every pass included.
+//!   `simplebus.c:258`), disabled nodes and every pass included. A native driver asks the
+//!   same bridge for the node's `fa_dmat` ([`FdtArgs::dmat`], `FdtOffer::dma_tag`, N7.3d:
+//!   virtio_mmio): the kernel's view of `bsd`'s tag, until the kernel's DMA tag (N7.11).
 //!
 //! ## Deviations
 //! - A node whose `reg` lines would be zero cells long (`#address-cells` and `#size-cells`
@@ -110,6 +112,7 @@ use sysdefs::base::types::Paddr;
 use hal::bridges::AlreadyRegistered;
 
 use crate::assert::kpanic;
+use crate::dev::bus_dma::DmaRef;
 use crate::dev::device::{Aux, Bus, M_DEVBUF};
 use crate::dev::ofw::fdt::{
     OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible, OF_parent,
@@ -163,6 +166,10 @@ pub struct FdtArgs {
 pub trait FdtOffer: Sync {
     /// `node` (the arguments [`FdtArgs::of_node`] made) is about to be offered.
     fn offered(&self, fa: &FdtArgs);
+    /// `fa_dmat` of an offered node: the kernel's view of the DMA tag its offer made (its
+    /// bus's, the `dma-coherent` copy, the IOMMU's), `None` when there is none. Asked once,
+    /// by a native driver's attach ([`FdtArgs::dmat`]; virtio_mmio, N7.3d).
+    fn dma_tag(&self, fa: &FdtArgs) -> Option<DmaRef>;
 }
 
 /// The registered [`FdtOffer`].
@@ -251,6 +258,12 @@ impl FdtArgs {
     /// `simplebus.c:251`), which [`FdtArgs::dma_coherent`] widens with the buses'.
     pub fn node_coherent(&self) -> bool {
         self.own_coherent
+    }
+
+    /// `fa_dmat`: the node's DMA tag, made by its offer ([`FdtOffer::dma_tag`]; `bsd`'s until
+    /// the kernel's own tag, N7.11); `None` when no offer is registered or it made none.
+    pub fn dmat(&self) -> Option<DmaRef> {
+        OFFER.get().and_then(|h| h.dma_tag(self))
     }
 
     /// Scaffolding: the slot of `bsd`'s legacy tags for this node (its presenter's alone).

@@ -2164,8 +2164,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/fdt.rs"
 lz = ["sys/arch/arm64/include/fdt.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs"]
-notes = "N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
+adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
+notes = "N7.3d: BsdFdtOffer::dma_tag, a node's DMA tag (node_tags' dmat wrapped by pci_native's dma_ref) for the kernel's virtio_mmio (FdtArgs::dmat); N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/frame.rs"
@@ -5586,7 +5586,7 @@ unsafe_left = [
     { item = "pci_intr_establish_cpu", paid_by = "N7" },
     { item = "pci_intr_disestablish", paid_by = "N7" },
 ]
-notes = "N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam)"
+notes = "N7.3d: dma_ref pub(crate), for BsdFdtOffer::dma_tag; N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam)"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pcivar.rs"
@@ -28776,6 +28776,13 @@ kind = "renamed"
 lz = "sys/dev/fdt/pluart_fdt.rs::pluart_init_cons"
 native = ["sys/bsd/dev/ic/pluart.rs::pluart_init_cons"]
 kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/fdt/virtio_mmio.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/virtio_mmio.rs"]
+status = "redesigned"
+notes = "N7.3d: virtio_mmio(4) as a native driver of the core's VirtioTransport, beside bsd's copy until the flip (not yet in ioconf); the node's registers a hal Mmio window (unmapped with the transport's last handle, and on every early return: row 1506), the device configuration checked against it (row 1510), the node's DMA tag through FdtOffer::dma_tag (FdtArgs::dmat), the interrupt's record holding the transport; the v2 handshake, feature word 0 and QUEUE_READY kept as the C (rows 1507-1509, waiting for the user); host tests over host frames and a test tree; 0 unsafe"
 
 [[module]]
 rust = "sys/kernel/dev/fdt/simplefb.rs"

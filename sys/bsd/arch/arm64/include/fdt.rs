@@ -93,6 +93,7 @@ use alloc::boxed::Box;
 use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::mem::pool::AnyArc;
 use kernel::dev::arm64::fdt::{FdtArgs, FdtBus, FdtBusRef, FdtOffer, install_fdt_offer};
+use kernel::dev::bus_dma::DmaRef;
 use kernel::dev::fdt::pciecam::{PciOffer, install_pci_offer};
 use kernel::dev::pci::pcivar::PciArgs;
 
@@ -106,7 +107,7 @@ use crate::arch::arm64::include::bus::{self, BUS_DMA_COHERENT, BusDmamap, BusSpa
 use crate::dev::ofw::fdt::FdtReg;
 use crate::dev::ofw::ofw_misc::{iommu_device_map, iommu_device_map_pci, iommu_reserve_region_pci};
 use crate::dev::ofw::openfirm::OF_getproplen;
-use crate::dev::pci::pci_native::{PciLegacyTags, pci_legacy_dmat, pci_legacy_offer};
+use crate::dev::pci::pci_native::{PciLegacyTags, dma_ref, pci_legacy_dmat, pci_legacy_offer};
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{BusAddr, BusDmaTag, BusSize, BusSpaceTag};
 use crate::sys::malloc::M_DEVBUF;
@@ -397,6 +398,14 @@ struct BsdFdtOffer;
 impl FdtOffer for BsdFdtOffer {
     fn offered(&self, fa: &FdtArgs) {
         make_node_tags(fa);
+    }
+
+    /// The node's legacy DMA tag (its offer's: the bus's, the `dma-coherent` copy, the
+    /// IOMMU's) seen by the kernel, the wrapper PCI's functions get (`pci_native`'s
+    /// `dma_ref`, keyed by the tag's address).
+    fn dma_tag(&self, fa: &FdtArgs) -> Option<DmaRef> {
+        let dmat = node_tags(fa).dmat;
+        Some(dma_ref(dmat, ptr::from_ref(dmat).addr()))
     }
 }
 

@@ -678,11 +678,12 @@ paid_by = "N9"
 # dma-coherent copy and iommu_device_map, once per offer as mainbus.c:273 and simplebus.c:258)
 # and registered by arm64's cpu_configure before config_rootfound("mainbus"). Paid by N7.11,
 # when the IOMMU registry and the kernel's DMA tag move (P25), or N7.14 with the last legacy
-# FDT child.
+# FDT child. N7.3d: also a node's DMA tag (dma_tag, FdtArgs::dmat: bsd's node_tags wrapped by
+# pci_native's dma_ref, the C's fa_dmat), for the kernel's virtio_mmio.
 # kernel::dev::arm64::fdt::FdtOffer
 [[bridge]]
 trait = "FdtOffer"
-for = ["sys/kernel/dev/arm64/fdt.rs"]
+for = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
 paid_by = "N7"
 
 # bsd: every legacy driver's attachment, `impl DriverOps for Cfdata` in
