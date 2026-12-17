@@ -91,6 +91,8 @@
 //!   chunks disagree on their on-disk version.
 //! - `sr_meta_getdevname` answers an empty name when the major has no block device name
 //!   (the C leaves its caller's uninitialised buffer as it was).
+//! - [`sr_validate_stripsize`] refuses a strip size of 0, which the C's loop looks for a
+//!   set bit in for ever (LZ's deviation, kept; `docs/OPENBSD_BUGS.md`).
 //! - [`sr_ccb_free`] takes the ccb array out of the volume's state, so a later
 //!   [`sr_ccb_alloc`] can make it again (the C leaves `sd_ccb` pointing at the freed array,
 //!   which its `sr_ccb_alloc` refuses; no path of the C allocates twice).
@@ -119,7 +121,11 @@
 //!   of the lock per 16 (the C walks them all at `splbio`).
 //! - The per-unit `swu_task` is one task per discipline draining the done queue in
 //!   completion order (the C's queue has one thread, so its callbacks run in that order
-//!   too). The tasks the C adds at `splbio` (the done task, `sd_meta_save_task`,
+//!   too). Each unit is taken off the queue in its callback's section of the state's lock,
+//!   which the discipline's `scsi_wu_done` runs in and gives back (or up, to restart the
+//!   unit): one section per unit, the C's `splbio` of the callback (where the C's task
+//!   queue takes its mutex per unit, this one takes it once per batch), and one more when
+//!   the queue is found empty. The tasks the C adds at `splbio` (the done task, `sd_meta_save_task`,
 //!   `sd_hotspare_rebuild_task`) are asked for under the state's lock ([`Kicks`]) and added
 //!   by [`sr_kick`] after it.
 //! - [`sr_wu_done_callback`] rebuilds a failed unit's colliders before the unit leaves the
@@ -243,7 +249,7 @@ use crate::dev::softraidvar::{
     SR_MAX_STATES, SR_META_AREA, SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS,
     SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP,
     SR_WUF_WAKEUP, ScState, SdMeta, SdRef, SdState, Slots, SrMetaArea, SrMetaAreaMut, SrMetaError,
-    SrMetaOpt, SrSoftc, Workunit, WuDone, WuId, WuQueue, WuXs,
+    SrMetaOpt, SrSoftc, Workunit, WuId, WuQueue, WuXs,
 };
 use crate::fs::bio::{CACHE, NODEV, biowait};
 use crate::fs::buf::{
@@ -255,10 +261,10 @@ use crate::fs::vops::{Cred, IoBuf, vop_ioctl, vop_open, vop_strategy};
 use crate::proc::{ProcGlue, Thread};
 
 /// `DEV_BSHIFT`.
-const DEV_BSHIFT: u32 = 9;
+pub const DEV_BSHIFT: u32 = 9;
 
 /// `DEV_BSIZE`.
-const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;
+pub const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;
 
 /// `M_DEVBUF`.
 const M_DEVBUF: i32 = 2;
@@ -1681,22 +1687,25 @@ pub fn sr_wu_done(st: &mut SdState, w: WuId) {
 }
 
 /// The discipline's done task (the C's `swu_task`s): [`sr_wu_done_callback`] for each unit
-/// of the done queue, in completion order.
+/// of the done queue, in completion order, each taken in its callback's section of the
+/// state's lock.
 fn sr_wu_done_task(owner: &AnyArc) {
     let Some(sd) = owner.clone().downcast_arc::<Discipline>() else {
         kpanic(format_args!("sr_wu_done_task: not a discipline"));
     };
-    while let Some(w) = sr_wu_done_pop(&sd) {
-        sr_wu_done_callback(&sd, w);
+    loop {
+        let mut st = sd.state.lock();
+        let Some(w) = sr_wu_done_pop(&mut st) else {
+            return;
+        };
+        sr_wu_done_callback(&sd, st, w);
     }
 }
 
 /// The done queue's next unit, its transfer's error set from its I/O (`None`: empty).
-fn sr_wu_done_pop(sd: &Discipline) -> Option<WuId> {
-    let mut st = sd.state.lock();
-    let s = &mut *st;
-    let w = WuId(s.wu_doneq.pop_head(&mut s.wu)?);
-    let u = s.unit(w);
+fn sr_wu_done_pop(st: &mut SdState) -> Option<WuId> {
+    let w = WuId(st.wu_doneq.pop_head(&mut st.wu)?);
+    let u = st.unit(w);
     // The SR_WUF_DISCIPLINE or SR_WUF_REBUILD flag must be set if the work unit is not
     // associated with a scsi_xfer.
     kassert!(!u.xs.is_none() || u.flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) != 0);
@@ -1711,15 +1720,15 @@ fn sr_wu_done_pop(sd: &Discipline) -> Option<WuId> {
     Some(w)
 }
 
-/// `sr_wu_done_callback`: unit `w`'s I/O is complete; the discipline may restart it
-/// (`sd_scsi_wu_done`), else it leaves the pending queue, its collider starts (rebuilt
-/// first when the unit failed) and the transfer completes.
-pub fn sr_wu_done_callback(sd: &SdRef, w: WuId) {
-    if sd.dis.scsi_wu_done(sd, w) == WuDone::Restart {
+/// `sr_wu_done_callback`: unit `w`'s I/O is complete, in `st`, the section of the state's
+/// lock it was taken from the done queue in; the discipline may restart it
+/// (`sd_scsi_wu_done`, which then gives the lock up), else it leaves the pending queue, its
+/// collider starts (rebuilt first when the unit failed) and the transfer completes.
+pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: WuId) {
+    let Some(mut st) = sd.dis.scsi_wu_done(sd, st, w) else {
         return;
-    }
+    };
     let done_fn = sd.dis.scsi_done();
-    let mut st = sd.state.lock();
     let mut rebuilt = false;
     loop {
         if st.unit(w).on() != WuQueue::Pend {
@@ -2377,12 +2386,11 @@ pub fn sr_set_chunk_state(sd: &Discipline, st: &mut SdState, c: usize, new_state
     st.kick.meta_save = true;
 }
 
-/// `sr_set_vol_state`: online when every chunk is, else offline; from a volume that is not
-/// online, `panic(9)`.
-pub fn sr_set_vol_state(sd: &Discipline, st: &mut SdState) {
-    let nd = st.io.chunk_no as usize;
+/// The number of the volume's chunks in each state (`states[BIOC_SD*]`), as
+/// `sd_set_vol_state` counts them; `panic(9)` on a state past `SR_MAX_STATES`.
+pub fn sr_chunk_states(sd: &Discipline, st: &SdState) -> [usize; SR_MAX_STATES] {
     let mut states = [0usize; SR_MAX_STATES];
-    for i in 0..nd {
+    for i in 0..st.io.chunk_no as usize {
         let s = st.io.status(i);
         match usize::try_from(s) {
             Ok(s) if s < SR_MAX_STATES => states[s] += 1,
@@ -2394,6 +2402,14 @@ pub fn sr_set_vol_state(sd: &Discipline, st: &mut SdState) {
             )),
         }
     }
+    states
+}
+
+/// `sr_set_vol_state`: online when every chunk is, else offline; from a volume that is not
+/// online, `panic(9)`.
+pub fn sr_set_vol_state(sd: &Discipline, st: &mut SdState) {
+    let nd = st.io.chunk_no as usize;
+    let states = sr_chunk_states(sd, st);
     let new_state = if states[BIOC_SDONLINE as usize] == nd {
         BIOC_SVONLINE
     } else {
@@ -2479,6 +2495,21 @@ pub fn sr_uuid_print(uuid: &SrUuid, cr: bool) {
     printf(format_args!("{}{}", Str(&s), if cr { "\n" } else { "" }));
 }
 
+/// `sr_validate_stripsize`: the shift of strip size `b`, which must be a power of two
+/// multiple of `DEV_BSIZE` (`None`: the C's -1). A zero size is refused: the C's loop looks
+/// for its lowest set bit for ever.
+pub fn sr_validate_stripsize(b: u32) -> Option<u32> {
+    if b == 0 || !b.is_multiple_of(DEV_BSIZE as u32) {
+        return None;
+    }
+    let s = b.trailing_zeros();
+    // only multiple of twos
+    if b >> s != 1 {
+        return None;
+    }
+    Some(s)
+}
+
 /// `sr_validate_io`: unit `w`'s transfer checked against the volume (online, a block count,
 /// a 6, 10 or 16-byte CDB, within the volume), its block range set; answers the first
 /// block in `DEV_BSIZE` units.
@@ -2544,33 +2575,42 @@ pub fn sr_validate_io(
         }
     }
 }
-/* </CODE> */
 
-/* <TESTS> */
+/// What the disciplines' host tests share with the core's: softraid's node and its `srdis`
+/// queue, volumes of a discipline over a chunk double, the softc's status and the property
+/// tests' generator.
 #[cfg(test)]
-mod tests {
-    // Host tests of the I/O engine over a discipline of a test softc: units and ccbs with
-    // real bufpl headers and a chunk vnode that is never started (the tokens are taken by
-    // the start and parked again by hand).
-
+pub(crate) mod testsr {
     use alloc::boxed::Box;
-    use std::sync::{Once, OnceLock};
+    use alloc::vec::Vec;
+    use std::string::String;
+    use std::sync::{Mutex, Once, OnceLock};
 
     use hal::cpu::intr::IPL_BIO;
-    use sysdefs::dev::biovar::BIOC_SDONLINE;
+    use hal::mem::malloc::{M_WAITOK, MArc, MArray};
+    use hal::user::zeroed;
+    use sysdefs::base::errno::Errno;
+    use sysdefs::base::types::{Daddr, Dev};
+    use sysdefs::dev::biovar::{BIOC_SDONLINE, BIOC_SVONLINE};
 
-    use super::*;
+    use super::{M_DEVBUF, sr_ccb_alloc, sr_wu_alloc, sr_wu_get};
+    use crate::base::prf::Str;
     use crate::base::task::{TaskqRef, taskq_create};
     use crate::dev::device::{ConfigRow, DriverOps};
     use crate::dev::pv::virtio::test_node;
+    use crate::dev::scsi::scsi_all::ScsiGeneric;
+    use crate::dev::scsi::scsi_disk::{READ_10, WRITE_10};
+    use crate::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
     use crate::dev::softraidvar::{
-        DisciplineKind, IoChunk, SR_MD_RAID1, SR_WUF_FAKE, SrDiscipline, SrXfer,
+        CcbBuf, CcbId, Chunk, Discipline, DisciplineKind, IoChunk, SR_CAP_REDUNDANT, SR_MD_RAID1,
+        SR_WU_INPROGRESS, ScState, SdRef, Slots, SrDiscipline, SrXfer, WuId, WuXs,
     };
-    use crate::fs::bio::VnodeBufs;
-    use crate::fs::buf::B_DONE;
+    use crate::fs::bio::{BufVnode, NODEV, VnodeBufs};
+    use crate::fs::buf::{B_READ, BUFPL, BufRef};
+    use crate::vm::vnode::VType;
 
     /// A `softraid*` row (its driver is never called).
-    struct Row;
+    pub(crate) struct Row;
 
     impl ConfigRow for Row {
         fn driver(&'static self) -> &'static dyn DriverOps {
@@ -2592,19 +2632,11 @@ mod tests {
         fn set_fstate(&self, _fstate: i16) {}
     }
 
-    static ROW: Row = Row;
-
-    /// A discipline whose `scsi_rw` does nothing.
-    struct TestDis;
-
-    impl SrDiscipline for TestDis {
-        fn scsi_rw(&self, _sd: &SdRef, _wu: WuId) -> Result<(), Errno> {
-            Ok(())
-        }
-    }
+    /// The tests' row.
+    pub(crate) static ROW: Row = Row;
 
     /// The doubles, `bufpl` and one `srdis` queue for every test.
-    fn taskq() -> TaskqRef {
+    pub(crate) fn taskq() -> TaskqRef {
         static INIT: Once = Once::new();
         static TQ: OnceLock<TaskqRef> = OnceLock::new();
         INIT.call_once(|| {
@@ -2615,14 +2647,15 @@ mod tests {
             .clone()
     }
 
-    /// A redundant volume of `chunks` online chunks (data at block 16, 100 blocks of 512
-    /// bytes) with `max_wu` units of `per_wu` ccbs, its resources made.
-    fn volume(max_wu: u32, per_wu: u32, chunks: usize) -> SdRef {
-        volume_of(Box::new(TestDis), max_wu, per_wu, chunks)
-    }
-
-    /// [`volume`] of discipline `dis`.
-    fn volume_of(dis: Box<dyn SrDiscipline>, max_wu: u32, per_wu: u32, chunks: usize) -> SdRef {
+    /// A redundant volume of discipline `dis` over `chunks` online chunks (data at block 16,
+    /// 100 blocks of 512 bytes, on a vnode never started) with `max_wu` units of `per_wu`
+    /// ccbs, its resources made.
+    pub(crate) fn volume_of(
+        dis: Box<dyn SrDiscipline>,
+        max_wu: u32,
+        per_wu: u32,
+        chunks: usize,
+    ) -> SdRef {
         let tq = taskq();
         let sc = test_node(&ROW, "softraid0");
         let kind = DisciplineKind {
@@ -2649,6 +2682,7 @@ mod tests {
                 dev: i32::try_from(i).expect("few"),
                 status: BIOC_SDONLINE,
                 coerced_size: 100,
+                size: 100,
                 devname: [b'c'; 32],
             })
             .expect("memory"),
@@ -2656,6 +2690,277 @@ mod tests {
         st.vol_status = BIOC_SVONLINE;
         drop(st);
         sd
+    }
+
+    /// One buffer a chunk was given: its device, block, byte count, data address, whether
+    /// it reads, and its token (kept until the test gives it back to its ccb).
+    pub(crate) struct Started {
+        /// `b_dev`.
+        pub dev: Dev,
+        /// `b_blkno`.
+        pub blkno: Daddr,
+        /// `b_bcount`.
+        pub bcount: i64,
+        /// `b_data`.
+        pub addr: usize,
+        /// `B_READ`.
+        pub read: bool,
+        /// The buffer.
+        pub tok: BufRef,
+    }
+
+    impl Started {
+        /// The buffer's words, without the token.
+        pub(crate) fn words(&self) -> (Dev, Daddr, i64, usize, bool) {
+            (self.dev, self.blkno, self.bcount, self.addr, self.read)
+        }
+    }
+
+    /// The chunks' block device: `VOP_STRATEGY` records each buffer and keeps its token,
+    /// never calling `biodone` (the test parks the token again, [`park`]).
+    pub(crate) struct ChunkDouble {
+        /// The vnode's buffers, the chunks' `src_vn`.
+        pub bufs: VnodeBufs,
+        /// The buffers started, in order.
+        started: Mutex<Vec<Started>>,
+    }
+
+    impl ChunkDouble {
+        /// A double of its own, leaked.
+        pub(crate) fn new() -> &'static Self {
+            let d: &'static Self = Box::leak(Box::new(Self {
+                bufs: VnodeBufs::new(),
+                started: Mutex::new(Vec::new()),
+            }));
+            d.bufs.set_owner(d);
+            d
+        }
+
+        /// The buffers started since the last call.
+        pub(crate) fn take(&self) -> Vec<Started> {
+            core::mem::take(&mut *self.started.lock().expect("not poisoned"))
+        }
+    }
+
+    impl BufVnode for ChunkDouble {
+        fn vhold(&'static self) {}
+
+        fn vdrop(&'static self) {}
+
+        fn strategy(&'static self, bp: BufRef) -> Result<(), Errno> {
+            let b = bp.buf();
+            let s = Started {
+                dev: b.dev(),
+                blkno: b.blkno(),
+                bcount: b.bcount(),
+                addr: b.data_addr(),
+                read: b.isset(B_READ),
+                tok: bp,
+            };
+            self.started.lock().expect("not poisoned").push(s);
+            Ok(())
+        }
+
+        fn bwrite(&'static self, bp: BufRef) -> Result<(), Errno> {
+            crate::fs::bio::bwrite(bp)
+        }
+
+        fn bmap(&'static self, bn: Daddr) -> Result<(Daddr, i32), Errno> {
+            Ok((bn, 0))
+        }
+
+        fn vtype(&self) -> VType {
+            VType::VBLK
+        }
+
+        fn rdev(&self) -> Dev {
+            NODEV
+        }
+
+        fn mnt_async(&self) -> bool {
+            false
+        }
+
+        fn count_io(&self, _write: bool, _async_: bool) {}
+
+        fn charge_io(&self, _output: bool) {}
+
+        fn syncer_add_dirty(&'static self) {}
+
+        fn syncer_remove(&'static self) {}
+
+        fn as_any(&'static self) -> &'static dyn core::any::Any {
+            self
+        }
+    }
+
+    /// A volume of discipline `kind` over `chunks` (each chunk's status and size in blocks,
+    /// device `i`, named `sd<i>a`, all on one double), its header set as `createraid` sets
+    /// it (the chunk count, 512-byte sectors, data at block 16, named `sd9`); no resources
+    /// yet: the discipline's create or assemble comes first, then [`ready`].
+    pub(crate) fn disc(
+        kind: DisciplineKind,
+        chunks: &[(i32, i64)],
+    ) -> (SdRef, &'static ChunkDouble) {
+        let tq = taskq();
+        let sc = test_node(&ROW, "softraid0");
+        let sd = MArc::new(M_DEVBUF, M_WAITOK, Discipline::new(sc, tq, kind)).expect("memory");
+        let dbl = ChunkDouble::new();
+        let mut m = sd.meta.write();
+        let i = m.md.ssdi_mut();
+        i.ssd_chunk_no = u32::try_from(chunks.len()).expect("few");
+        i.ssd_secsize = 512;
+        m.md.ssd_data_blkno = 16;
+        m.md.ssd_devname[..3].copy_from_slice(b"sd9");
+        for (n, &(status, size)) in chunks.iter().enumerate() {
+            let mut c = Chunk::new(i32::try_from(n).expect("few"));
+            c.meta.scm_status = u32::try_from(status).expect("a state");
+            let name = std::format!("sd{n}a");
+            c.meta.scmi_mut().scm_coerced_size = size;
+            c.meta.scmi_mut().scm_devname[..name.len()].copy_from_slice(name.as_bytes());
+            c.devname[..name.len()].copy_from_slice(name.as_bytes());
+            c.size = size;
+            c.vn = Some(&dbl.bufs);
+            m.chunks.push(c);
+        }
+        drop(m);
+        (sd, dbl)
+    }
+
+    /// The volume made ready for I/O as `createraid` makes it once the discipline's create
+    /// or assemble has run: [`prepare`], then the volume's state from its chunks' (the
+    /// tasks it asks for forgotten).
+    pub(crate) fn ready(sd: &Discipline) {
+        prepare(sd);
+        let mut st = sd.state.lock();
+        sd.dis.set_vol_state(sd, &mut st);
+        st.kick = crate::dev::softraidvar::Kicks::default();
+    }
+
+    /// The I/O path's copy of the metadata, the units and the ccbs; the volume online.
+    pub(crate) fn prepare(sd: &Discipline) {
+        let m = sd.meta.read();
+        let chunks =
+            MArray::new(M_DEVBUF, M_WAITOK, m.chunks.len(), |i| m.chunks[i].io()).expect("memory");
+        let mut st = sd.state.lock();
+        st.io.set_from(&m.md);
+        st.io.chunks = Slots::of(chunks);
+        drop(st);
+        drop(m);
+        sr_wu_alloc(sd).expect("units");
+        sr_ccb_alloc(sd).expect("ccbs");
+        sd.state.lock().vol_status = BIOC_SVONLINE;
+    }
+
+    /// A unit taken from the free queue as `sr_scsi_cmd` sets it up (in progress), serving
+    /// softraid's own 10-byte READ (`read`) or WRITE of `datalen` bytes at block `lba` into
+    /// or from kernel address `data`.
+    pub(crate) fn rw_unit(
+        sd: &Discipline,
+        read: bool,
+        lba: u32,
+        data: usize,
+        datalen: usize,
+    ) -> WuId {
+        let w = sr_wu_get(sd).expect("a free unit");
+        let mut cmd = ScsiGeneric {
+            opcode: if read { READ_10 } else { WRITE_10 },
+            ..Default::default()
+        };
+        cmd.bytes[1..5].copy_from_slice(&lba.to_be_bytes());
+        let mut st = sd.state.lock();
+        let u = st.unit(w);
+        u.xs = WuXs::Own(SrXfer {
+            flags: if read { SCSI_DATA_IN } else { SCSI_DATA_OUT },
+            cmd,
+            cmdlen: 10,
+            data,
+            datalen,
+            error: 0,
+        });
+        u.state = SR_WU_INPROGRESS;
+        w
+    }
+
+    /// The tokens of unit `w`'s started ccbs given back to them, in the unit's order, as
+    /// `biodone`'s callback parks them, without completing anything.
+    pub(crate) fn park(sd: &Discipline, w: WuId, started: Vec<Started>) {
+        let mut st = sd.state.lock();
+        let s = &mut *st;
+        let ccbs: Vec<usize> = s.wu[w.0].ccbs.iter(&s.ccb).collect();
+        assert_eq!(ccbs.len(), started.len(), "every ccb of the unit started");
+        for (c, x) in ccbs.into_iter().zip(started) {
+            s.ccb_mut(CcbId(c)).buf = CcbBuf::Parked(x.tok);
+        }
+    }
+
+    /// An empty softc status.
+    pub(crate) fn status() -> ScState {
+        ScState {
+            status: zeroed(),
+            dis_list: Vec::new(),
+        }
+    }
+
+    /// The status's last message.
+    pub(crate) fn last_msg(ss: &ScState) -> String {
+        let n = ss.status.bs_msg_count as usize;
+        let m = ss.status.bs_msgs[n - 1].bm_msg;
+        std::format!("{}", Str(&m))
+    }
+
+    /// xorshift64: the property tests' generator.
+    pub(crate) struct Rng(pub u64);
+
+    impl Rng {
+        /// The next number.
+        pub(crate) fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        /// A number below `n`.
+        pub(crate) fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    // Host tests of the I/O engine over a discipline of a test softc: units and ccbs with
+    // real bufpl headers and a chunk vnode that is never started (the tokens are taken by
+    // the start and parked again by hand).
+
+    use alloc::boxed::Box;
+
+    use hal::cpu::intr::IPL_BIO;
+
+    use super::testsr::{ROW, Rng, last_msg, status, volume_of};
+    use super::*;
+    use crate::dev::pv::virtio::test_node;
+    use crate::dev::softraidvar::{SR_WUF_FAKE, SrDiscipline, SrXfer};
+    use crate::fs::buf::B_DONE;
+
+    /// A discipline whose `scsi_rw` does nothing.
+    struct TestDis;
+
+    impl SrDiscipline for TestDis {
+        fn scsi_rw(&self, _sd: &SdRef, _wu: WuId) -> Result<(), Errno> {
+            Ok(())
+        }
+    }
+
+    /// A redundant volume of `chunks` online chunks (data at block 16, 100 blocks of 512
+    /// bytes) with `max_wu` units of `per_wu` ccbs, its resources made.
+    fn volume(max_wu: u32, per_wu: u32, chunks: usize) -> SdRef {
+        volume_of(Box::new(TestDis), max_wu, per_wu, chunks)
     }
 
     /// A unit taken from the free queue, serving softraid's own transfer of `datalen` bytes
@@ -2865,6 +3170,17 @@ mod tests {
     }
 
     #[test]
+    fn a_strip_size_is_a_power_of_two_of_blocks() {
+        // The C's vectors (sizes of 512 bytes to 4 GB), and 0, which the C loops on.
+        for s in 9..32 {
+            assert_eq!(sr_validate_stripsize(1 << s), Some(s));
+        }
+        for bad in [0, 1, 256, 1000, 3 * 512, 512 + 1, 0xffff_fe00, u32::MAX] {
+            assert_eq!(sr_validate_stripsize(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_transfer_is_validated_as_the_c_validates_it() {
         type Case = (&'static [u8], Result<(Daddr, Daddr), Invalid>);
         let sd = volume(1, 1, 1);
@@ -3032,38 +3348,6 @@ mod tests {
 
     /// The tests' disks: a metadata area per device.
     type Disks = BTreeMap<Dev, StdVec<u8>>;
-
-    /// xorshift64: the property tests' generator.
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            let mut x = self.0;
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            self.0 = x;
-            x
-        }
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-    }
-
-    /// An empty softc status.
-    fn status() -> ScState {
-        ScState {
-            status: zeroed(),
-            dis_list: alloc::vec::Vec::new(),
-        }
-    }
-
-    /// The status's last message.
-    fn last_msg(ss: &ScState) -> String {
-        let n = ss.status.bs_msg_count as usize;
-        let m = ss.status.bs_msgs[n - 1].bm_msg;
-        std::format!("{}", Str(&m))
-    }
 
     /// A chunk of device `dev`, `size` blocks of `secsize` bytes, named `sd<dev>a`.
     fn chunk(dev: Dev, size: i64, secsize: u32) -> Chunk {

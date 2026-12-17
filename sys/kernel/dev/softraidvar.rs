@@ -85,7 +85,7 @@ use hal::cpu::intr::IPL_BIO;
 use hal::ds::owned::OwnedList;
 use hal::mem::malloc::{MArc, MArray};
 use hal::mem::pod;
-use hal::sync::mutex::Mutexed;
+use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Rwlocked;
 use hal::sync::slot::ReadMostly;
@@ -730,6 +730,17 @@ pub struct XferInfo {
     pub data: Option<(usize, usize)>,
 }
 
+impl XferInfo {
+    /// The address of `xs->data` when it holds the whole transfer (`datalen` bytes), for a
+    /// discipline that sends the bytes to its chunks by address; `None` when it does not
+    /// (no data, or less than `datalen`: the chunks would move bytes past it).
+    pub fn data_addr(&self) -> Option<usize> {
+        self.data
+            .filter(|&(_, len)| len >= self.datalen)
+            .map(|(addr, _)| addr)
+    }
+}
+
 /// `swu_xs`: the transfer a unit serves.
 pub enum WuXs {
     /// `NULL` (a free unit, or a discipline's own I/O, `SR_WUF_DISCIPLINE`).
@@ -1034,6 +1045,8 @@ pub struct IoChunk {
     pub status: i32,
     /// `src_meta.scmi.scm_coerced_size`.
     pub coerced_size: i64,
+    /// `src_size`, in blocks (CONCAT's map of the volume).
+    pub size: i64,
     /// `src_meta.scmi.scm_devname`, for the I/O path's messages.
     pub devname: [u8; 32],
 }
@@ -1103,6 +1116,14 @@ impl IoGeom {
     pub fn status(&self, c: usize) -> i32 {
         match self.chunks.get(c) {
             Some(ch) => ch.status,
+            None => kpanic(format_args!("softraid: chunk {c} past the volume's")),
+        }
+    }
+
+    /// `sv_chunks[c]->src_meta.scm_status = s`; `panic(9)` past the chunks.
+    pub fn set_status(&mut self, c: usize, s: i32) {
+        match self.chunks.get_mut(c) {
+            Some(ch) => ch.status = s,
             None => kpanic(format_args!("softraid: chunk {c} past the volume's")),
         }
     }
@@ -1321,6 +1342,7 @@ impl Chunk {
             dev: self.dev,
             status: i32::try_from(self.meta.scm_status).unwrap_or(i32::MAX),
             coerced_size: i.scm_coerced_size,
+            size: self.size,
             devname: i.scm_devname,
         }
     }
@@ -1379,15 +1401,6 @@ pub enum Printed {
         /// `ssd_devname`: the volume's name.
         devname: [u8; 32],
     },
-}
-
-/// What `sd_scsi_wu_done` answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WuDone {
-    /// The unit is finished: the core completes it.
-    Finished,
-    /// `SR_WU_RESTART`: the discipline restarted it; the core does nothing more now.
-    Restart,
 }
 
 /// A crypto volume's key disk as `sr_ioctl_vol` and `sr_ioctl_disk` report it
@@ -1701,7 +1714,9 @@ pub type ScsiDoneFn = fn(&SdRef, WuId);
 /// unit's I/O and the tasks hold one); one the interrupt path calls under the state's lock
 /// takes `&Discipline` and the state (`&mut SdState`). The methods the C runs under
 /// `sc_lock` with `sr_error` at hand take the softc's status (`&mut ScState`), the
-/// `rw_assert_wrlock` of `sr_error` made a borrow.
+/// `rw_assert_wrlock` of `sr_error` made a borrow. `scsi_wu_done` runs in the done
+/// callback's section of the state's lock, whose guard it gives back or, to restart the
+/// unit, up.
 pub trait SrDiscipline: Send + Sync {
     /// `sd_create` (`NULL`: skipped, softraid.c:3403).
     fn create(
@@ -1793,16 +1808,23 @@ pub trait SrDiscipline: Send + Sync {
         softraid::sr_raid_intr(sd, st, ccb)
     }
 
-    /// `sd_scsi_wu_done`, in the done task without the state's lock, after the unit's
-    /// transfer error is set (`NULL`: finished).
-    fn scsi_wu_done(&self, _sd: &SdRef, _wu: WuId) -> WuDone {
-        WuDone::Finished
+    /// `sd_scsi_wu_done`, in the done task inside the completion's section of the state's
+    /// lock (`st`), the unit's transfer error set: the guard back when the unit is finished
+    /// (the core completes it in that same section), `None` when the discipline restarted
+    /// it (`SR_WU_RESTART`) and gave the lock up (`NULL`: finished).
+    fn scsi_wu_done<'a>(
+        &self,
+        _sd: &'a SdRef,
+        st: MutexedGuard<'a, SdState>,
+        _wu: WuId,
+    ) -> Option<MutexedGuard<'a, SdState>> {
+        Some(st)
     }
 
     /// `sd_scsi_done`, a nullable pointer as in the C (`None`: the core completes the unit,
     /// `sr_scsi_done` or `sr_scsi_wu_put`); the function then completes it itself, its
-    /// transfer still in the unit. Asked before the completion's section of the state's
-    /// lock, so the core takes the transfer out in that same section when it completes.
+    /// transfer still in the unit. Asked in the completion's section of the state's lock,
+    /// so the core takes the transfer out in that same section when it completes.
     fn scsi_done(&self) -> Option<ScsiDoneFn> {
         None
     }
