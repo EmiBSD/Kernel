@@ -139,7 +139,14 @@ pub fn bio_register(dev: &'static Device, ioctl: BioIoctl) -> Result<(), Errno> 
     }
     let r = kernel::dev::bio::bio_register(&node, legacy_bioctl);
     if r.is_err() {
-        LEGACY.lock().retain(|l| !MArc::ptr_eq(&l.node, &node));
+        // Only the entry pushed above goes (the last of this node's): an earlier successful
+        // registration of the same device keeps its own.
+        let mut legacy = LEGACY.lock();
+        if let Some(at) = legacy.iter().rposition(|l| MArc::ptr_eq(&l.node, &node)) {
+            let gone = legacy.remove(at);
+            drop(legacy);
+            drop(gone);
+        }
     }
     r
 }
@@ -193,13 +200,73 @@ pub(crate) fn bio_test_reset() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests of the glue: the pseudo-device's count and entry points. The registry,
-    // BIOCLOCATE and the status messages are the kernel's tests (kernel::dev::bio); the
-    // legacy registration is softraid's, run by smoke-softraid.
+    // Host tests of the glue: the pseudo-device's count and entry points, and a legacy
+    // controller's registration through the kernel's registry (BIOCLOCATE by name, an ioctl
+    // by cookie reaching the legacy function, unregistration). The registry's own cases and
+    // the status messages are the kernel's tests (kernel::dev::bio).
+
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::boxed::Box;
+
+    use hal::mem::pod;
+    use hal::user::{UserPtr, zeroed};
+    use kernel::testutil::USER_BASE;
+    use sysdefs::dev::biovar::{BIOCINQ, BIOCLOCATE, BioLocate, BiocInq};
 
     use super::*;
+    use crate::kern::subr_autoconf::device_hold;
     use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::sys::device::{Cfattach, Cfdata, Cfdriver, DV_DULL};
     use crate::sys::types::makedev;
+
+    /// The calls of [`legacy_ioctl`], this test's own counter.
+    static LEGACY_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The legacy controller's header the test registered, by address.
+    static LEGACY_DEV: AtomicUsize = AtomicUsize::new(0);
+
+    /// A legacy controller's ioctl: checks it got its own header, counts the call and
+    /// answers `BIOCINQ` with `bi_novol` 7.
+    fn legacy_ioctl(dev: &Device, cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {
+        assert_eq!(
+            core::ptr::from_ref(dev).addr(),
+            LEGACY_DEV.load(Ordering::Relaxed)
+        );
+        assert_eq!(cmd, BIOCINQ);
+        LEGACY_CALLS.fetch_add(1, Ordering::Relaxed);
+        let mut inq = pod::at::<BiocInq>(addr, 0).ok_or(Errno::EINVAL)?;
+        inq.bi_novol = 7;
+        assert!(pod::put(addr, 0, &inq));
+        Ok(())
+    }
+
+    fn noop_attach(_parent: Option<&Device>, _self: &Device, _aux: *mut c_void) {}
+
+    /// `BIOCLOCATE` of `name` through a user address of this test: the cookie.
+    fn locate(name: &[u8]) -> Result<usize, Errno> {
+        let uaddr = USER_BASE + 0x3_e800;
+        UserPtr::<u8>::new(uaddr).copyoutstr(name)?;
+        let mut loc: BioLocate = zeroed();
+        loc.bl_name = uaddr;
+        let mut arg = [0u8; size_of::<BioLocate>()];
+        assert!(pod::put(&mut arg, 0, &loc));
+        kernel::dev::bio::bioioctl(BIOCLOCATE, &mut arg)?;
+        Ok(pod::at::<BioLocate>(&arg, 0)
+            .expect("written")
+            .bl_bio
+            .bio_cookie)
+    }
+
+    /// `BIOCINQ` with `cookie`: the `bi_novol` the controller wrote.
+    fn inquire(cookie: usize) -> Result<i32, Errno> {
+        let mut inq: BiocInq = zeroed();
+        inq.bi_bio.bio_cookie = cookie;
+        let mut arg = [0u8; size_of::<BiocInq>()];
+        assert!(pod::put(&mut arg, 0, &inq));
+        kernel::dev::bio::bioioctl(BIOCINQ, &mut arg)?;
+        Ok(pod::at::<BiocInq>(&arg, 0).expect("written").bi_novol)
+    }
 
     #[test]
     fn bioattach_and_the_pseudo_device_count() {
@@ -218,6 +285,41 @@ mod tests {
             Err(Errno::ENOTTY)
         );
         bioclose(dev, 0, 0, Some(p)).expect("close");
+    }
+
+    /// A legacy controller (softraid's, mpi's or nvme's shape: a `&'static Device` header)
+    /// registered here is found by name through the kernel's registry, its ioctl reaches the
+    /// legacy function on its own header, and after its unregister both are `ENOENT`.
+    #[test]
+    fn a_legacy_controller_is_reached_through_the_kernel_then_forgotten() {
+        let _g = setup_real_memory();
+        let ca: &'static Cfattach = Box::leak(Box::new(Cfattach {
+            ca_devsize: size_of::<Device>(),
+            ca_match: None,
+            ca_attach: noop_attach,
+            ca_detach: None,
+            ca_activate: None,
+        }));
+        let cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"tlbio", DV_DULL, 0)));
+        let row: &'static Cfdata =
+            Box::leak(Box::new(Cfdata::new(ca, cd, 0, 0, &[], 0, &[], 0, 0)));
+        // A kernel node over the legacy row, and its legacy header, held for the test.
+        let node = kernel::dev::pv::virtio::test_node(row, "tlbio0");
+        let dev = device_hold(&node);
+        LEGACY_DEV.store(core::ptr::from_ref(dev).addr(), Ordering::Relaxed);
+
+        bio_register(dev, legacy_ioctl).expect("room");
+        let cookie = locate(b"tlbio0\0").expect("tlbio0 is registered");
+        let calls = LEGACY_CALLS.load(Ordering::Relaxed);
+        assert_eq!(inquire(cookie), Ok(7));
+        assert_eq!(LEGACY_CALLS.load(Ordering::Relaxed), calls + 1);
+
+        bio_unregister(dev);
+        assert_eq!(locate(b"tlbio0\0"), Err(ENOENT));
+        assert_eq!(inquire(cookie), Err(ENOENT));
+        let addr = core::ptr::from_ref(dev).addr();
+        assert!(LEGACY.lock().iter().all(|l| l.dev != addr));
+        assert_eq!(LEGACY_CALLS.load(Ordering::Relaxed), calls + 1);
     }
 }
 /* </TESTS> */
