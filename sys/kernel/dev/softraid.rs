@@ -90,9 +90,11 @@
 //!   panic text (`"unknown optional metadata type"`) is printed as a line and the volume is
 //!   not assembled, [`sr_ioctl_createraid`] answering `EINVAL` after its unwind (the C
 //!   panics; the user's answer F2, 2026-12-17; `docs/OPENBSD_BUGS.md`).
-//! - Kept as the C, for the user (`docs/OPENBSD_BUGS.md`): [`sr_meta_native_attach`] panics
-//!   (`"src_dev_mm == NODEV"`) when a degraded volume's chunks disagree on their on-disk
-//!   version.
+//! - When a volume's chunks disagree on their on-disk version,
+//!   [`sr_meta_native_attach_with`] passes over a missing chunk (offline since the probe)
+//!   and marks offline a chunk whose second read fails: the C panics on the first
+//!   (`"src_dev_mm == NODEV"`, a degraded volume at boot) and judges the second by the
+//!   previous chunk's metadata (`docs/OPENBSD_BUGS.md`).
 //! - `sr_meta_getdevname` answers an empty name when the major has no block device name
 //!   (the C leaves its caller's uninitialised buffer as it was).
 //! - [`sr_validate_stripsize`] refuses a strip size of 0, which the C's loop looks for a
@@ -1874,19 +1876,39 @@ pub fn sr_meta_native_probe<G: ProcGlue>(
     SR_META_F_NATIVE
 }
 
-/// `sr_meta_native_attach`: every chunk's native metadata read (a missing chunk skipped);
-/// each one with softraid's magic takes its chunk id from it, and all of them must be of
-/// one volume; a mix of softraid and other chunks is refused unless `force`. When their
-/// on-disk versions differ, the chunks with an older one are marked offline.
+/// `sr_meta_native_attach`: [`sr_meta_native_attach_with`] over [`sr_meta_native_read`].
 ///
 /// # Errors
 ///
-/// `EIO`, with the error in the softc's status.
+/// [`sr_meta_native_attach_with`]'s.
 pub fn sr_meta_native_attach<G: ProcGlue>(
     sc: &DevRef,
     ss: &mut ScState,
     m: &mut SdMeta,
     force: bool,
+) -> Result<(), Errno> {
+    sr_meta_native_attach_with(ss, m, force, &mut |dev, md| {
+        sr_meta_native_read::<G>(sc, dev, md)
+    })
+}
+
+/// `sr_meta_native_attach` through `smd_read`: every chunk's native metadata read (a
+/// missing chunk skipped); each one with softraid's magic takes its chunk id from it, and
+/// all of them must be of one volume; a mix of softraid and other chunks is refused unless
+/// `force`. When their on-disk versions differ, each chunk is read again and the ones
+/// with an older version, or whose second read fails, are marked offline; a missing chunk
+/// is offline already ([`sr_meta_probe`]) and is passed over (the C panics on it and
+/// judges a chunk whose second read failed by the previous chunk's buffer;
+/// `docs/OPENBSD_BUGS.md`).
+///
+/// # Errors
+///
+/// `EIO`, with the error in the softc's status.
+pub fn sr_meta_native_attach_with(
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    force: bool,
+    smd_read: SrMetaIo<'_>,
 ) -> Result<(), Errno> {
     let Some(mut md) = MArray::new(M_DEVBUF, M_NOWAIT, SR_META_AREA, |_| 0u8) else {
         sr_error(ss, format_args!("not enough memory for metadata buffer"));
@@ -1902,7 +1924,7 @@ pub fn sr_meta_native_attach<G: ProcGlue>(
         if ch.dev == NODEV {
             continue;
         }
-        if sr_meta_native_read::<G>(sc, ch.dev, &mut md).is_err() {
+        if smd_read(ch.dev, &mut md).is_err() {
             sr_error(ss, format_args!("could not read native metadata"));
             return Err(Errno::EIO);
         }
@@ -1940,20 +1962,24 @@ pub fn sr_meta_native_attach<G: ProcGlue>(
     if old_meta {
         for ch in &mut m.chunks {
             // XXX do we want to read this again?
+            // A missing chunk is offline since the probe (the C panics here).
             if ch.dev == NODEV {
-                // Kept as the C (docs/OPENBSD_BUGS.md): a degraded volume whose chunks
-                // disagree on their version panics here.
-                kpanic(format_args!("src_dev_mm == NODEV"));
+                continue;
             }
-            if sr_meta_native_read::<G>(sc, ch.dev, &mut md).is_err() {
+            // A chunk read again in vain is offline (the C goes on with the buffer of
+            // the chunk before it).
+            let ondisk = if smd_read(ch.dev, &mut md).is_err() {
                 sr_warn(ss, format_args!("could not read native metadata"));
-            }
-            // (after a failed read, the previous chunk's metadata, as the C)
-            let ondisk = SrMetaArea::new(&md)
-                .map_err(|_| Errno::EIO)?
-                .header()
-                .ssd_ondisk;
-            if ondisk != version {
+                None
+            } else {
+                Some(
+                    SrMetaArea::new(&md)
+                        .map_err(|_| Errno::EIO)?
+                        .header()
+                        .ssd_ondisk,
+                )
+            };
+            if ondisk != Some(version) {
                 ch.meta.scm_status = BIOC_SDOFFLINE as u32;
             }
         }
@@ -7088,6 +7114,75 @@ mod tests {
             "an item shorter than its header"
         );
         assert_eq!(printf_count(line), before + 2);
+    }
+
+    #[test]
+    fn mixed_versions_pass_over_a_missing_chunk_and_offline_an_unread_one() {
+        // The C panics on the missing chunk (softraid.c:1679-1680) and judges the unread
+        // one by the chunk before it (:1681-1686).
+        let area = |id: u32, ondisk: u64| {
+            let mut a = std::vec![0u8; SR_META_AREA];
+            let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+            h.ssdi_mut().ssd_magic = SR_MAGIC;
+            h.ssdi_mut().ssd_uuid.sui_id = [7; SR_UUID_MAX];
+            h.ssdi_mut().ssd_chunk_id = id;
+            h.ssd_ondisk = ondisk;
+            a
+        };
+        let disks: Disks = [(1, area(0, 5)), (2, area(2, 7)), (3, area(3, 7))].into();
+        let attach = |ss: &mut ScState, fail_again: Option<Dev>| {
+            let mut m = SdMeta::new();
+            for d in [1, NODEV, 2, 3] {
+                let mut ch = Chunk::new(d);
+                if d == NODEV {
+                    // As sr_meta_probe leaves it.
+                    ch.meta.scm_status = BIOC_SDOFFLINE as u32;
+                    ch.meta.scmi_mut().scm_chunk_id = 1;
+                }
+                m.chunks.push(ch);
+            }
+            let mut reads: BTreeMap<Dev, u32> = BTreeMap::new();
+            let r = sr_meta_native_attach_with(ss, &mut m, false, &mut |dev, md| {
+                let n = reads.entry(dev).or_insert(0);
+                *n += 1;
+                if *n == 2 && Some(dev) == fail_again {
+                    return Err(Errno::EIO);
+                }
+                md.copy_from_slice(&disks[&dev]);
+                Ok(())
+            });
+            let st: StdVec<(u32, u32)> = m
+                .chunks
+                .iter()
+                .map(|c| (c.meta.scmi().scm_chunk_id, c.meta.scm_status))
+                .collect();
+            (r, st, reads)
+        };
+        let (on, off) = (BIOC_SDONLINE as u32, BIOC_SDOFFLINE as u32);
+
+        let mut ss = status();
+        let (r, st, reads) = attach(&mut ss, None);
+        assert_eq!(r, Ok(()));
+        assert_eq!(
+            st,
+            [(0, off), (1, off), (2, on), (3, on)],
+            "the older chunk offline"
+        );
+        assert_eq!(
+            reads,
+            [(1, 2), (2, 2), (3, 2)].into(),
+            "the missing chunk never read"
+        );
+
+        let mut ss = status();
+        let (r, st, _) = attach(&mut ss, Some(3));
+        assert_eq!(r, Ok(()));
+        assert_eq!(
+            st,
+            [(0, off), (1, off), (2, on), (3, off)],
+            "not judged on chunk 2's"
+        );
+        assert_eq!(last_msg(&ss), "could not read native metadata");
     }
     std::thread_local! {
         /// What the device saw: (block, bytes, a read).
