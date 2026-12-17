@@ -4491,7 +4491,7 @@ rust = "sys/kernel/dev/mii/rlphy.rs"
 crate = "kernel"
 lz = ["sys/dev/mii/rlphy.rs"]
 status = "redesigned"
-notes = "N7.8a: rlphy(4) as the unit type Rlphy (Driver on the Mii bus, MiiPhy), RLPHY its Typed attachment; RL_MEDIASTAT and its SPEED10 bit taken from re(4)'s rtl81x9reg as the MII bus's i32 register and bit; rlphy.c:189's BMCR write of the media table index kept (OPENBSD_BUGS 1210)"
+notes = "N7.8a: rlphy(4) as the unit type Rlphy (Driver on the Mii bus, MiiPhy), RLPHY its Typed attachment; RL_MEDIASTAT and its SPEED10 bit taken from re(4)'s rtl81x9reg as the MII bus's i32 register and bit; rlphy.c:189's BMCR write of the media table index fixed, BMCR from the table entry (OPENBSD_BUGS 1210, the user's decision of 2026-12-17)"
 
 [[module.fn]]
 lz = "sys/dev/mii/rlphy.rs::RLPHY_CA"

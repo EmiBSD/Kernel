@@ -1030,16 +1030,20 @@ pub(crate) mod tests {
             }
         );
 
-        // A manual 100baseTX-FDX: ANAR from the word, BMCR the entry's data, which
-        // `mii_phy_add_media` made the media table's index, not BMCR bits (rlphy.c:189,
-        // kept as the C: docs/OPENBSD_BUGS.md row 1210), then the status.
+        // A manual 100baseTX-FDX: ANAR from the word, BMCR the bits of the media table
+        // entry the media's data names (rlphy.c:189 wrote the index: docs/OPENBSD_BUGS.md
+        // row 1210, fixed), then the status.
         ifmedia_set(
             &m.mii.mii_media,
             ifm_makeword(IFM_ETHER, IFM_100_TX, IFM_FDX, 0),
         );
         assert_eq!(mii_mediachg(m.mii), Ok(()));
         assert_eq!(m.bus.get(0, MII_ANAR), ANAR_TX_FD | ANAR_CSMA);
-        assert_eq!(m.bus.get(0, MII_BMCR), 5, "MII_MEDIA_100_TX_FDX");
+        assert_eq!(
+            m.bus.get(0, MII_BMCR),
+            BMCR_S100 | BMCR_FDX,
+            "MII_MEDIA_100_TX_FDX"
+        );
         assert_eq!(
             m.mii.words().mii_media_active,
             IFM_ETHER | IFM_100_TX | IFM_FDX

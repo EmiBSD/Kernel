@@ -58,10 +58,15 @@
 //!   is compared as bytes (`cd_name`).
 //! - `rlphy_service` returns `Result<(), Errno>`. Its media change ends when the PHY left
 //!   while `mii_phy_auto` slept (docs/OPENBSD_BUGS.md row 1209).
-//! - A manual media writes the entry's data to BMCR as the C does (rlphy.c:189), though
-//!   `mii_phy_add_media` made that data the media table's index, not BMCR bits: the PHY is
-//!   left in 10 Mb/s half duplex without autonegotiation whatever was chosen. Kept: the fix
-//!   changes the media `ifconfig` reports (docs/OPENBSD_BUGS.md row 1210).
+//! - A manual media writes to BMCR the bits of its `mii_media_table[]` entry, the index
+//!   `mii_phy_add_media` stored in the media entry's data, as `mii_phy_setmedia` does; the C
+//!   writes the index itself (rlphy.c:189, "BMCR data is stored in the ifmedia entry"),
+//!   which left the PHY at 10 Mb/s half duplex without autonegotiation whatever was chosen
+//!   (docs/OPENBSD_BUGS.md row 1210, fixed by the user's decision of 2026-12-17). What
+//!   changes for userland: `ifconfig re0 media 100baseTX mediaopt full-duplex` (or any
+//!   manual media) now sets the PHY to that speed and duplex, so the link, its traffic and
+//!   the active media `ifconfig` reports follow the media chosen, where OpenBSD's PHY stays
+//!   at 10baseT half duplex; `media autoselect` is unchanged.
 //!
 //! ## Redesign
 //! - `rlphy_ca`, `rlphy_cd` and `rlphy_funcs` -> the unit type [`Rlphy`]: its
@@ -90,8 +95,8 @@ use crate::dev::mii::mii::{
     BMSR_ACOMP, BMSR_LINK, BMSR_MEDIAMASK, MII_ANAR, MII_ANLPAR, MII_BMCR, MII_BMSR,
 };
 use crate::dev::mii::mii_physubr::{
-    mii_anar, mii_phy_add_media, mii_phy_attach, mii_phy_auto, mii_phy_detach, mii_phy_down,
-    mii_phy_match, mii_phy_reset, mii_phy_status, mii_phy_update,
+    MII_MEDIA_TABLE, mii_anar, mii_phy_add_media, mii_phy_attach, mii_phy_auto, mii_phy_detach,
+    mii_phy_down, mii_phy_match, mii_phy_reset, mii_phy_status, mii_phy_update,
 };
 use crate::dev::mii::miidevs::{
     MII_MODEL_ICPLUS_IP101, MII_MODEL_REALTEK_RTL8201L, MII_MODEL_xxREALTEK_RTL8201E,
@@ -260,10 +265,13 @@ pub fn rlphy_service(ctx: &mut MiiCtx<'_>, cmd: i32) -> Result<(), Errno> {
                         return Err(Errno::EINVAL);
                     }
                     _ => {
-                        // BMCR data is stored in the ifmedia entry. (It is not: the
-                        // entry holds the media table's index; kept, row 1210.)
+                        // The ifmedia entry holds the media table's index; BMCR takes
+                        // that entry's bits (the C writes the index, row 1210).
+                        let Some(mm) = MII_MEDIA_TABLE.get(mii.cur_data() as usize) else {
+                            kpanic(format_args!("rlphy_service: media table index"));
+                        };
                         ctx.phy_write(MII_ANAR, mii_anar(ife_media));
-                        ctx.phy_write(MII_BMCR, mii.cur_data() as i32);
+                        ctx.phy_write(MII_BMCR, mm.mm_bmcr);
                     }
                 }
             }
@@ -393,9 +401,12 @@ mod tests {
     use std::boxed::Box;
 
     use super::*;
-    use crate::dev::mii::mii::mii_pollstat;
     use crate::dev::mii::mii::tests::{BMSR_10_100, NIC_RE, ids, machine, phy};
+    use crate::dev::mii::mii::{BMCR_FDX, BMCR_S10, BMCR_S100, mii_mediachg, mii_pollstat};
     use crate::dev::mii::miivar::MiiData;
+    use sysdefs::net::if_media::ifm_makeword;
+
+    use crate::net::if_media::ifmedia_set;
 
     /// rlphy(4) takes a PHY it knows at 10, a PHY without IDs at 5 only below re(4) or
     /// rl(4), and nothing else.
@@ -417,6 +428,32 @@ mod tests {
         assert_eq!(rlphymatch(None, &ma), 10);
         (ma.mii_id1, ma.mii_id2) = ids(0x123456, 0x2a, 1);
         assert_eq!(rlphymatch(Some(&m.nic), &ma), 0);
+    }
+
+    /// A manual media sets the PHY's speed and duplex: BMCR gets the bits of the media's
+    /// table entry (row 1210: the C wrote the table index, 0 to 9, into BMCR).
+    #[test]
+    fn a_manual_media_writes_its_bmcr_bits() {
+        let m = machine(&NIC_RE);
+        phy(m.bus, 0, (0, 0), BMSR_10_100);
+        m.attach(IFM_ETHER | IFM_AUTO);
+        for (subtype, opt, bmcr) in [
+            (IFM_10_T, 0, BMCR_S10),
+            (IFM_10_T, IFM_FDX, BMCR_S10 | BMCR_FDX),
+            (IFM_100_TX, 0, BMCR_S100),
+            (IFM_100_TX, IFM_FDX, BMCR_S100 | BMCR_FDX),
+        ] {
+            m.bus.set(0, MII_BMCR, BMCR_AUTOEN);
+            ifmedia_set(&m.mii.mii_media, ifm_makeword(IFM_ETHER, subtype, opt, 0));
+            assert_eq!(mii_mediachg(m.mii), Ok(()));
+            assert_eq!(m.bus.get(0, MII_BMCR), bmcr, "media {subtype} {opt:#x}");
+            assert_eq!(m.bus.get(0, MII_ANAR), mii_anar(IFM_ETHER | subtype | opt));
+        }
+        // Autoselect again: autonegotiation restarts, as before.
+        m.bus.set(0, MII_BMCR, BMCR_S100);
+        ifmedia_set(&m.mii.mii_media, IFM_ETHER | IFM_AUTO);
+        assert_eq!(mii_mediachg(m.mii), Ok(()));
+        assert_ne!(m.bus.get(0, MII_BMCR) & BMCR_AUTOEN, 0);
     }
 
     /// Without NWay on the other side, the speed comes from re(4)'s `RL_MEDIASTAT`, half
