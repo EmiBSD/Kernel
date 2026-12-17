@@ -75,7 +75,10 @@
 //! - A completion whose command identifier is past the slots or names a slot not on the
 //!   controller is dropped and printed once per controller (the C indexes `sc_ccbs` with it
 //!   unchecked, LZ panicked; 1304). The interrupt before the queues exist, or after a failed
-//!   resume, answers "not mine" (1303, 73: the C dereferences `sc_q`).
+//!   resume, answers "not mine" (1303, 73: the C dereferences `sc_q`). One that names
+//!   another submission queue than the one it was reaped from is dropped the same way (the
+//!   C never reads `cqe->sqid`, nvme.c:1218, so it would finish whatever slot of the other
+//!   queue the identifier names; 1321).
 //! - Every return of `nvme_scsi_probe` and `nvme_identify` gives its slot back (the C leaks
 //!   it on `ENOMEM`, 1301, 1302); the passthrough gives its slot back to the pool
 //!   (`scsi_io_put`, the C's `nvme_ccb_put` bypasses the pool's waiters, 1311).
@@ -1111,8 +1114,16 @@ impl Nvme {
             let cqe: NvmeCqe = q.cq.read(off);
             let flags = u16::from_le(cqe.flags);
             let cid = usize::from(u16::from_le(cqe.cid));
+            // A completion names the submission queue its command went to: one that names
+            // another queue is not this queue's command, whatever slot its identifier
+            // matches (the C does not look; docs/OPENBSD_BUGS.md 1321).
+            let slot = if u16::from_le(cqe.sqid) == q.id {
+                slots.get_mut(cid)
+            } else {
+                None
+            };
 
-            match slots.get_mut(cid) {
+            match slot {
                 Some(slot) if slot.state == SlotState::Queued => match slot.done {
                     Done::Io | Done::Sync => {
                         slot.state = SlotState::Held;
@@ -2936,6 +2947,8 @@ mod tests {
         release: bool,
         /// Completions posted without a command: queue, identifier.
         inject: Vec<(u16, u16)>,
+        /// The submission queue the injected completions name, when not their own.
+        inject_sqid: Option<u16>,
         /// The identify controller page.
         ctrl: NvmIdentifyController,
         /// The namespaces' pages.
@@ -2987,6 +3000,7 @@ mod tests {
                 held: Vec::new(),
                 release: false,
                 inject: Vec::new(),
+                inject_sqid: None,
                 ctrl,
                 ns,
                 health,
@@ -3113,6 +3127,7 @@ mod tests {
                     }
                 }
             }
+            let sqid = c.inject_sqid;
             for (qid, cid) in core::mem::take(&mut c.inject) {
                 let q = if qid == 0 {
                     admin.as_mut()
@@ -3120,7 +3135,8 @@ mod tests {
                     io.as_mut()
                 };
                 if let Some(q) = q {
-                    post(q, &mut c.q[usize::from(qid)], cid, NVME_CQE_SC_SUCCESS);
+                    let dq = &mut c.q[usize::from(qid)];
+                    post_as(q, dq, sqid.unwrap_or(q.id), cid, NVME_CQE_SC_SUCCESS);
                 }
             }
         }
@@ -3128,11 +3144,17 @@ mod tests {
 
     /// A completion of `cid` with status `sc` written at the controller's tail.
     fn post(q: &mut Queue, dq: &mut DevQ, cid: u16, sc: u16) {
+        let sqid = q.id;
+        post_as(q, dq, sqid, cid, sc);
+    }
+
+    /// `post`, the completion naming submission queue `sqid`.
+    fn post_as(q: &mut Queue, dq: &mut DevQ, sqid: u16, cid: u16, sc: u16) {
         let cqe = NvmeCqe {
             cdw0: 0,
             _reserved: 0,
             sqhd: (dq.head as u16).to_le(),
-            sqid: q.id.to_le(),
+            sqid: sqid.to_le(),
             cid: cid.to_le(),
             flags: (sc | dq.phase).to_le(),
         };
@@ -4006,6 +4028,48 @@ mod tests {
         scsi_xs_exec(xs);
         assert_eq!(nvme_intr(&core), 1);
         let back = done();
+        assert_eq!(back[0].error, XS_NOERROR);
+        for xs in back {
+            scsi_xs_put(xs);
+        }
+    }
+
+    #[test]
+    fn a_completion_naming_another_submission_queue_is_dropped() {
+        // docs/OPENBSD_BUGS.md 1321: the completion of a queued READ's slot, but naming the
+        // admin submission queue, finishes nothing; the real one does.
+        let m = attached();
+        let core = m.core().clone();
+        let link = m.io_link();
+        m.ctl.ctl().hold = Some((1, NVM_CMD_READ));
+        let (xs, i) = xfer(&link, &rw10(READ_10, 1, 1), 10, SCSI_DATA_IN, 512);
+        scsi_xs_exec(xs);
+        assert_eq!(core.st.lock().slots[i].state, SlotState::Queued);
+        let n = testutil::printf_count("nvme0: dropped a completion of command");
+        {
+            let mut c = m.ctl.ctl();
+            c.inject = vec![(1, i as u16)];
+            c.inject_sqid = Some(NVME_ADMIN_Q);
+        }
+        assert_eq!(nvme_intr(&core), 1);
+        assert!(
+            done().is_empty(),
+            "not finished by another queue's completion"
+        );
+        assert_eq!(core.st.lock().slots[i].state, SlotState::Queued);
+        assert_eq!(
+            testutil::printf_count("nvme0: dropped a completion of command"),
+            n + 1
+        );
+        {
+            let mut c = m.ctl.ctl();
+            c.inject_sqid = None;
+            c.hold = None;
+            c.release = true;
+        }
+        assert_eq!(nvme_intr(&core), 1);
+        let back = done();
+        assert_eq!(back.len(), 1);
         assert_eq!(back[0].error, XS_NOERROR);
         for xs in back {
             scsi_xs_put(xs);
