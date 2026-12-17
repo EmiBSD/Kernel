@@ -116,13 +116,14 @@
 //!   far, and compares the range bit unmasked, so a codec whose list has a range entry
 //!   followed by more entries got a wrong list, and a different mixer (provisional row 1001,
 //!   fixed on the user's answer of 2026-12-17; QEMU's codecs have no range entry).
-//! - Kept as the C (provisional row 1011): `azalia_codec_init_volgroups` chooses the amplifier
-//!   of a record slave with `type == AUDIO_INPUT || type != PIN_COMPLEX` (both passes over
-//!   `recvols`), so a record-class mixer or selector, taken as a slave for its output
-//!   amplifier, is judged by its input amplifier, and a pin is judged by its output
-//!   amplifier, or skipped unless it is of the record class; the slaves selected by default
-//!   (`recvols.cur`, the `record.slaves` control a program reads) follow from it, so the
-//!   test is kept.
+//! - `azalia_codec_init_volgroups` judges a record slave by the amplifier it was chosen for:
+//!   an input or a pin by its input amplifier, a record-class mixer or selector by its
+//!   output amplifier. The C tests `type == AUDIO_INPUT || type != PIN_COMPLEX` in both
+//!   passes over `recvols`, so a mixer or selector was judged by its input amplifier and a
+//!   pin by its output amplifier, or skipped unless it was of the record class, and the
+//!   slaves `record.slaves` selects by default (`recvols.cur`) were not the ones meant
+//!   (provisional row 1011, fixed on the user's answer of 2026-12-17; what mixerctl shows
+//!   changes on such a codec).
 //! - `azalia_params2fmt` refuses a parameter set with no channel or with a precision the
 //!   format register has no code for (`EINVAL`), which the C writes as `0xffff` channels
 //!   and as 8 bits (provisional row 1004).
@@ -4745,10 +4746,15 @@ pub fn azalia_codec_init_volgroups(az: &dyn HdaLink, this: &mut Codec) -> Result
     }
     this.recvols.nslaves = j as i32;
 
+    // A slave is judged by the amplifier the loop above chose it for: an input or a pin by
+    // its input amplifier, a record-class mixer or selector by its output amplifier. The C
+    // tests `type != PIN_COMPLEX` here and below (azalia.c:2565, :2585), the reverse for
+    // pins, mixers and selectors (provisional row 1011, fixed on the user's answer of
+    // 2026-12-17).
     this.recvols.cur = 0;
     for i in 0..j {
         let w = this.wi(this.recvols.slaves[i]);
-        let cap = if w.type_ == COP_AWTYPE_AUDIO_INPUT || w.type_ != COP_AWTYPE_PIN_COMPLEX {
+        let cap = if w.type_ == COP_AWTYPE_AUDIO_INPUT || w.type_ == COP_AWTYPE_PIN_COMPLEX {
             w.inamp_cap
         } else if w.mixer_class != AZ_CLASS_RECORD {
             continue;
@@ -4771,7 +4777,7 @@ pub fn azalia_codec_init_volgroups(az: &dyn HdaLink, this: &mut Codec) -> Result
         for i in 0..j {
             let w = this.wi(this.recvols.slaves[i]);
             // the C computes the amplifier's capabilities here too, and does not use them
-            if !(w.type_ == COP_AWTYPE_AUDIO_INPUT || w.type_ != COP_AWTYPE_PIN_COMPLEX)
+            if !(w.type_ == COP_AWTYPE_AUDIO_INPUT || w.type_ == COP_AWTYPE_PIN_COMPLEX)
                 && w.mixer_class != AZ_CLASS_RECORD
             {
                 continue;
@@ -6978,6 +6984,65 @@ pub(crate) mod tests {
         link.answer(3, CORB_GET_CONNECTION_LIST_ENTRY, 0, 0x0007_8406);
         azalia_widget_init_connection(&link, &mut codec, 3).unwrap();
         assert_eq!(codec.wi(3).connections, [6, 7]);
+    }
+
+    #[test]
+    fn a_record_slave_is_judged_by_the_amplifier_it_was_chosen_for() {
+        // Provisional row 1011: the C judged a record selector by its input amplifier and a
+        // pin by its output amplifier (or skipped it unless of the record class).
+        const AMP: u32 = 4 << 8;
+        fn slaves(sel_out: u32, pin_in: u32) -> Codec {
+            let mut codec = test_codec();
+            let mut sel = widget(6, COP_AWTYPE_AUDIO_SELECTOR, COP_AWCAP_OUTAMP, &[]);
+            sel.mixer_class = AZ_CLASS_RECORD;
+            sel.outamp_cap = sel_out;
+            codec.w.push(sel);
+            let mut adc = widget(7, COP_AWTYPE_AUDIO_INPUT, COP_AWCAP_INAMP, &[]);
+            adc.inamp_cap = pin_in;
+            codec.w.push(adc);
+            // a pin of the input class, set to receive
+            let mut mic = widget(8, COP_AWTYPE_PIN_COMPLEX, COP_AWCAP_INAMP, &[]);
+            mic.mixer_class = AZ_CLASS_INPUT;
+            mic.inamp_cap = pin_in;
+            codec.w.push(mic);
+            // a pin of the record class, set to send
+            let mut out = widget(9, COP_AWTYPE_PIN_COMPLEX, COP_AWCAP_INAMP, &[]);
+            out.mixer_class = AZ_CLASS_RECORD;
+            out.inamp_cap = pin_in;
+            codec.w.push(out);
+            codec.wend = 10;
+            codec
+        }
+
+        // the first pass: every amplifier with a mute and steps
+        let link = FakeLink::new();
+        link.answer(9, CORB_GET_PIN_WIDGET_CONTROL, 0, CORB_PWC_OUTPUT);
+        let mut codec = slaves(COP_AMPCAP_MUTE | AMP, COP_AMPCAP_MUTE | AMP);
+        azalia_codec_init_volgroups(&link, &mut codec).unwrap();
+        assert_eq!(codec.recvols.slaves[..4], [6, 7, 8, 9]);
+        assert_eq!(codec.recvols.nslaves, 4);
+        assert_eq!(codec.recvols.mask, 0b1111);
+        // the selector by its output amplifier, both pins asked, the sending one left out
+        // (the C: 0b0010, the ADC alone)
+        assert_eq!(codec.recvols.cur, 0b0111);
+
+        // the second pass, when no amplifier has a mute
+        let link = FakeLink::new();
+        link.answer(9, CORB_GET_PIN_WIDGET_CONTROL, 0, CORB_PWC_OUTPUT);
+        let mut codec = slaves(AMP, AMP);
+        azalia_codec_init_volgroups(&link, &mut codec).unwrap();
+        assert_eq!(codec.recvols.slaves[..4], [6, 7, 8, 9]);
+        // the input-class pin asked too (the C skipped it: 0b0011)
+        assert_eq!(codec.recvols.cur, 0b0111);
+        let asked: Vec<NidT> = link
+            .hda
+            .borrow()
+            .log
+            .iter()
+            .filter(|&&(_, verb, _)| verb == CORB_GET_PIN_WIDGET_CONTROL)
+            .map(|&(nid, _, _)| nid)
+            .collect();
+        assert_eq!(asked, [8, 9]);
     }
 
     // --- the controller over a register double ------------------------------------------------
