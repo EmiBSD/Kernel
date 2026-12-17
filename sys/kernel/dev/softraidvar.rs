@@ -931,10 +931,42 @@ impl CcbData {
 pub enum CcbOpaque {
     /// `NULL`.
     None,
-    /// Owned scratch bytes (RAID 5's XOR buffer, RAID 6's P/Q).
-    Scratch(MArray<u8>),
+    /// RAID 5's and RAID 6's read: where its bytes go once it is done.
+    Xor(XorOpaque),
     /// A word (crypto's unit).
     Word(usize),
+}
+
+/// The buffer a parity discipline's read is folded into (the C's pointer in `ccb_opaque`),
+/// named by the ccb that owns it: a ccb's index stays valid until its unit's ccbs are
+/// released, which the C's pointer did not promise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XorTo {
+    /// The owned block of that ccb ([`CcbData::Owned`]): a parity write's (`xorbuf`,
+    /// `pbuf`, `qbuf` with `SR_CCBF_FREEBUF`).
+    Data(CcbId),
+    /// The accumulator that ccb holds ([`XorOpaque::acc`]): a degraded read's, where the C
+    /// folds into `xs->data` itself.
+    Acc(CcbId),
+}
+
+/// RAID 5's `xorbuf` and RAID 6's `struct sr_raid6_opaque` of one read ccb: once its read
+/// succeeded, `p[at..] ^= data` and `q[at..] ^= gn * data` (GF(2^8)).
+pub struct XorOpaque {
+    /// `pbuf` (RAID 5's `xorbuf`).
+    pub p: Option<XorTo>,
+    /// `qbuf`.
+    pub q: Option<XorTo>,
+    /// `gn`: the factor of `q`.
+    pub gn: u8,
+    /// Where in the targets the read's bytes go (a degraded read's offset in its transfer;
+    /// 0 for a parity block).
+    pub at: usize,
+    /// The accumulator this ccb holds when it is the first read of a degraded transfer: the
+    /// transfer's bytes, zeroed when made (the C's `memset(data, 0, length)`), copied into
+    /// the transfer in thread context once the unit is done (U208: the interrupt never
+    /// touches the transfer's bytes).
+    pub acc: Option<MArray<u8>>,
 }
 
 /// `struct sr_ccb`: an element of the discipline's ccb array.
@@ -1143,8 +1175,7 @@ pub struct Kicks {
     pub done: bool,
     /// `task_add(systq, &sd->sd_meta_save_task)` (`sr_set_chunk_state`).
     pub meta_save: bool,
-    /// `task_add(systq, &sd->sd_hotspare_rebuild_task)` (RAID 1's and RAID 5's
-    /// `sd_set_chunk_state`).
+    /// `task_add(systq, &sd->sd_hotspare_rebuild_task)` (RAID 1's `sd_set_vol_state`).
     pub hotspare_rebuild: bool,
 }
 
