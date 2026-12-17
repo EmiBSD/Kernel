@@ -211,8 +211,8 @@ A driver names, of `hal`, only the safe surfaces `cargo xtask drivers --check` a
 `hal::dev::mmio` (registers), `hal::dev::dma` (DMA buffers and segments), `hal::sync`
 (locks, `OnceStatic`), `hal::mem` (`MBox`, `MArc`, `AnyArc`, `malloc` types), `hal::ds`
 (lists, trees, `pin`), `hal::cpu::intr` (IPLs, `InIrq`), `hal::cpu::start::barrier` and
-`hal::random`. The user added three more on 2026-12-12 (N7.4), each named, nothing else of
-their modules:
+`hal::random`. The user added three more on 2026-12-12 (N7.4) and a fourth on 2026-12-17 (N7.10c), each
+named, nothing else of their modules:
 
 - of `hal::user`, the six items an ioctl needs: `UserPtr` (`copyin`/`copyout` of an ioctl's
   user buffers: every driver with an ioctl copies to and from userland), `bytes_of`,
@@ -223,6 +223,11 @@ their modules:
   puts them there (`cargo xtask hal-check`'s D2 allows them in `sys/kernel/dev/` too);
 - of `hal::cpu::softintr`, `SoftHandle` and `establish_shared`: a driver's soft interrupt, as
   the C's `softintr_establish` (usb(4)).
+- of `hal::user`, `XsKcopyToken` (the user's F1, 2026-12-17, N7.10c): the copy of a SCSI
+  transfer's data that the kernel has only as an address (raw-device I/O, a dump), the C's
+  `memcpy` to and from `xs->data`; one per kernel, held by the midlayer
+  (`kernel::dev::scsi::scsiconf`), which every adapter reaches through `ScsiXfer::data_read`
+  and `ScsiXfer::data_write`, never the token itself.
 
 Never:
 
