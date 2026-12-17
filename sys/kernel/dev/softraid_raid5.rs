@@ -1797,6 +1797,69 @@ mod tests {
     }
 
     #[test]
+    fn any_walk_covers_its_transfer_strip_by_strip() {
+        // A property test over random geometries and transfers (xorshift: `proptest` is not
+        // in the workspace): the strips' lengths sum to the transfer, their data offsets are
+        // contiguous, each lies inside its strip of its chunk, and `rows()` covers each
+        // strip's row.
+        let mut rng = crate::dev::softraid::testsr::Rng(0x5eed_5a1d_0000_0005);
+        for _ in 0..4000 {
+            let bits = DEV_BSHIFT + rng.below(12) as u32;
+            let no_chunk = 1 + rng.below(8) as i64;
+            let blkno = match rng.below(3) {
+                0 => rng.below(1 << 10) as i64,
+                1 => rng.below(1 << 40) as i64,
+                _ => (rng.below(1 << 20) as i64) << (bits - DEV_BSHIFT),
+            };
+            let datalen = match rng.below(3) {
+                0 => rng.below(1 << 12) as usize,
+                1 => (rng.below(1 << 13) as usize) << DEV_BSHIFT,
+                _ => rng.below(1 << 22) as usize,
+            };
+            let case = (bits, no_chunk, blkno, datalen);
+            let walk = StripWalk::new(bits, no_chunk, blkno, datalen).expect("a walk");
+            let strip = 1usize << bits;
+            let row_size = walk.row_size();
+            assert_eq!(row_size, (no_chunk << bits) / 512, "{case:?}");
+            let strips: Vec<Strip> = walk.clone().collect();
+            assert_eq!(
+                strips.iter().map(|s| s.len).sum::<usize>(),
+                datalen,
+                "{case:?}"
+            );
+            assert_eq!(strips.is_empty(), datalen == 0, "{case:?}");
+            let mut at = 0usize;
+            for (i, s) in strips.iter().enumerate() {
+                assert_eq!(s.off, at, "{case:?}: contiguous at strip {i}");
+                assert!(s.len > 0, "{case:?}");
+                // The strip holds the transfer's byte `off`.
+                let byte = blkno * 512 + at as i64;
+                assert_eq!(s.no, byte >> bits, "{case:?}: strip {i}");
+                assert_eq!(s.row, s.no / no_chunk, "{case:?}: strip {i}");
+                // Inside its strip of its chunk: the row's strip at `row << bits`.
+                let in_strip = s.lba * 512 - (s.row << bits);
+                assert_eq!(in_strip, byte & (strip as i64 - 1), "{case:?}: strip {i}");
+                assert!(in_strip as usize + s.len <= strip, "{case:?}: strip {i}");
+                if i + 1 < strips.len() {
+                    assert_eq!(in_strip as usize + s.len, strip, "{case:?}: strip {i} full");
+                }
+                at += s.len;
+            }
+            match walk.rows() {
+                None => assert!(strips.is_empty(), "{case:?}"),
+                Some((start, end)) => {
+                    assert_eq!(start, strips[0].row * row_size, "{case:?}");
+                    assert_eq!(end % row_size, row_size - 1, "{case:?}");
+                    for s in &strips {
+                        assert!(start <= s.row * row_size, "{case:?}");
+                        assert!(s.row * row_size + row_size - 1 <= end, "{case:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_transfer_across_row_0_collides_from_row_0() {
         // 2 data chunks of 64 KB strips: a row is 256 blocks. Two blocks across the end of
         // row 0 lock rows 0 and 1; the C's `swu_blk_start == 0` test gave row 1's start.
