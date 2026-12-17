@@ -100,10 +100,13 @@
 //! - The callbacks get the core as their counted argument and pass it on when they start
 //!   the next transfer; the pipes, the transfers and the mbufs move in and out of the core's
 //!   `LoanSlot` in one claim each, outside every USB call, `if_input` and `m_freem`. The
-//!   transmit path takes the handles in one claim and stores the frame in a second, after
-//!   the transfer started and the frame was tapped (the C's order; the soft USB interrupt
-//!   runs under the kernel lock, which `if_start` holds, so the completion cannot run in
-//!   between). The receive path takes the mbuf and the handles in one claim and puts the
+//!   transmit path takes the handles in one claim, stores the frame in a second and marks
+//!   the queue busy before the transfer starts (the C's `c->cdce_mbuf = m` before
+//!   `usbd_transfer`; `OACTIVE` moved before it too, so a completion that comes back at once,
+//!   were USB's soft interrupt MPSAFE, frees the frame and clears it for good), and taps the
+//!   frame in a third once the transfer is under way (the C taps after `cdce_encap`; bpf's
+//!   tap is the one call made inside a claim, and it does not reach the driver); a failed
+//!   transfer takes the frame back for `cdce_start` to free. The receive path takes the mbuf and the handles in one claim and puts the
 //!   new cluster (or the old one, on a short frame or no memory) back in a second. No
 //!   `spl` call is added: those of the C stay, and the claims change no priority level.
 //! - A frame goes into the transfer's buffer segment by segment, the CRC computed over the
@@ -559,18 +562,13 @@ fn cdce_start(core: &CdceCore, arg: &AnyArc, ifp: &'static Ifnet) {
         return;
     };
 
-    if cdce_encap(core, arg, &m_head).is_err() {
-        drop(m_head);
+    // The frame is the chain's from here (freed by `cdce_txeof` or by the stop), tapped by
+    // `cdce_encap` once its transfer is under way; a failed one gives it back.
+    if let Err(m) = cdce_encap(core, arg, ifp, m_head) {
+        drop(m);
         ifq_set_oactive(ifp.if_snd());
         return;
     }
-
-    let _ = bpf_mtap(&ifp.if_bpf, &m_head, BPF_DIRECTION_OUT);
-
-    // The chain's mbuf, freed by `cdce_txeof` (or by the stop).
-    drop(core.st.update(|s| s.tx_mbuf.replace(m_head)));
-
-    ifq_set_oactive(ifp.if_snd());
 
     ifp.if_timer.set(6);
 }
@@ -605,19 +603,29 @@ fn cdce_frame(m: &Mbuf, crc32: bool, mut put: impl FnMut(usize, &[u8])) -> usize
     off + extra
 }
 
-/// `cdce_encap`: the frame `m` copied into the transmit transfer, which is started.
-fn cdce_encap(core: &CdceCore, arg: &AnyArc, m: &Mbuf) -> Result<(), Errno> {
+/// `cdce_encap`: the frame `m` copied into the transmit transfer, which is started; the
+/// frame becomes the chain's (`c->cdce_mbuf = m`) and the queue busy before the transfer
+/// starts, so a completion that comes back at once (on another CPU, were USB's soft
+/// interrupt MPSAFE) frees it and clears `OACTIVE` for good; the tap (the C's, in
+/// `cdce_start`) follows a started transfer. On failure the frame comes back (`None` when a
+/// completion already took it), for `cdce_start` to free, after `cdce_stop`.
+fn cdce_encap(
+    core: &CdceCore,
+    arg: &AnyArc,
+    ifp: &Ifnet,
+    m: MbufBox,
+) -> Result<(), Option<MbufBox>> {
     let (Some(xfer), Some(pipe)) = core.st.update(|s| (s.tx.clone(), s.bulkout.clone())) else {
-        return Err(Errno::EIO);
+        return Err(Some(m));
     };
 
     let len = {
         let mut og = xfer.owned.lock();
         let Some(buf) = og.dmabuf.as_mut() else {
-            return Err(Errno::EIO);
+            return Err(Some(m));
         };
         let room = buf.len();
-        cdce_frame(m, core.flags & CDCE_CRC32 != 0, |off, b| {
+        cdce_frame(&m, core.flags & CDCE_CRC32 != 0, |off, b| {
             let n = b.len().min(room.saturating_sub(off));
             buf.copy_in(off, &b[..n]);
         })
@@ -632,11 +640,23 @@ fn cdce_encap(core: &CdceCore, arg: &AnyArc, m: &Mbuf) -> Result<(), Errno> {
         10000,
         Some(cdce_txeof),
     );
+    drop(core.st.update(|s| s.tx_mbuf.replace(m)));
+    ifq_set_oactive(ifp.if_snd());
     let err = usbd_transfer(&xfer);
     if err != USBD_IN_PROGRESS {
+        // c->cdce_mbuf = NULL: the frame is the caller's again (EIO).
+        let m = core.st.update(|s| s.tx_mbuf.take());
         cdce_stop(core);
-        return Err(Errno::EIO);
+        return Err(m);
     }
+
+    // The frame as the chain holds it (gone if its completion already freed it); bpf's tap
+    // is the one call a claim makes, and it does not reach this driver.
+    core.st.update(|s| {
+        if let Some(m) = s.tx_mbuf.as_ref() {
+            let _ = bpf_mtap(&ifp.if_bpf, m, BPF_DIRECTION_OUT);
+        }
+    });
 
     Ok(())
 }
