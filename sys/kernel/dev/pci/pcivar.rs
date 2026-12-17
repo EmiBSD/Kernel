@@ -145,12 +145,13 @@ use crate::base::log::snprintf;
 use crate::base::prf::Str;
 #[cfg(target_arch = "aarch64")]
 use crate::dev::arm64::intr::IntrHandle;
-use crate::dev::bus_dma::{DmaMap, DmaTag};
+use crate::dev::bus_dma::DmaMap;
 use crate::dev::device::{Aux, Bus, ConfigRow, DevRef};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin, PciProductId, PciVendorId};
 
 pub use crate::base::extent::ExtentHandle;
+pub use crate::dev::bus_dma::DmaRef;
 
 /// `pcireg_t`: a configuration register.
 pub type Pcireg = u32;
@@ -190,10 +191,6 @@ impl Pcitag {
         self.0 & 0xffff_ffff
     }
 }
-
-/// A function's DMA tag: made once by the host bridge (or the IOMMU in front of it) and
-/// leaked, as the C's `bus_dma_tag_t`, which nobody frees.
-pub type DmaRef = &'static dyn DmaTag;
 
 /// `ih_type`: how a mapped interrupt is delivered (`PCI_NONE`, `PCI_INTX`, `PCI_MSI`,
 /// `PCI_MSIX`).

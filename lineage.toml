@@ -29423,6 +29423,11 @@ lz = "sys/dev/pv/virtiovar.rs::virtio_has_feature"
 native = ["Features::has"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/dev/pv/virtio.rs::virtio_vq_dump"
+native = ["Virtqueue::dump"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/dev/pv/if_vio.rs"
 crate = "kernel"

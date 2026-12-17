@@ -165,11 +165,12 @@
 //! - [`virtio_reinit_start`] after a renegotiation that fails (the transport then marks the
 //!   device `FAILED`) initialises the queues without features, where the C keeps what the
 //!   transport set before it failed. No child resets its device in N7.3a.
-//! - `virtio_check_vqs`, `virtio_log_features`, `virtio_vq_dump`, `virtio_intr_name` and
-//!   `virtio_cd` are the transports' and stay `bsd`'s (`dev/pv/virtio.rs`) until a transport
-//!   is the kernel's (N7.3d); `virtio_intr_establish` is [`VirtioTransport::intr_establish`]
-//!   since its first caller (vio's per-queue vectors, N7.3b). `VIRTIO_DEBUG` is 0, as the
-//!   C's, and its messages are compiled behind `if VIRTIO_DEBUG > 0`.
+//! - `virtio_intr_name` (LZ's: a `malloc`'ed copy of `"<child>:<n>"`, never freed) is each
+//!   transport's own name of its vector, as the C writes it into the transport's softc
+//!   (N7.3d); `virtio_intr_establish` is [`VirtioTransport::intr_establish`] since its first
+//!   caller (vio's per-queue vectors, N7.3b). `VIRTIO_DEBUG` is 0, as the C's, and its
+//!   messages ([`virtio_log_features`], [`Virtqueue::dump`]) are compiled behind
+//!   `if VIRTIO_DEBUG > 0`.
 //!
 //! ## Redesign
 //! - LZ's `struct virtqueue` was the C's, a zeroed record of `Cell`s and raw pointers into the
@@ -214,6 +215,15 @@
 //!   (`kernel::dev::bus_dma`). `virtio_reinit_start`'s loop body is [`Virtqueue::reinit`]
 //!   and its head [`virtio_reinit_begin`], so a child whose queues sit under different locks
 //!   reinitialises each under its own (vio's `vio_stop`).
+//! - N7.3d (the transports are the kernel's, `kernel::dev::pci::virtio_pci` and
+//!   `kernel::dev::fdt::virtio_mmio`): `virtio_cd` -> [`VIRTIO_UNITS`], the one unit table
+//!   both transports' `Driver`s return, so `same_driver` numbers their units as the C's one
+//!   `cfdriver`; the softc members `sc_child`/`sc_ipl` -> [`ChildState`] and
+//!   `sc_vqs`/`sc_nvqs` with the child's handlers -> [`Attached`], written once in this module
+//!   for both transports; `virtio_check_vqs` -> [`virtio_check_vqs`] over the child's
+//!   [`QueueSetup`]s (the C's backwards walk over `sc_vqs`, an index array, O(1) a step);
+//!   `virtio_log_features` and `virtio_vq_dump` -> [`virtio_log_features`] and
+//!   [`Virtqueue::dump`].
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -229,16 +239,19 @@ use crate::base::prf::printf;
 use crate::dev::bus_dma::DmaTag;
 #[cfg(any(test, feature = "doubles"))]
 use crate::dev::bus_dma::FakeDma;
-use crate::dev::device::{Aux, Bus, DevRef, M_DEVBUF};
+use crate::dev::device::{Aux, Bus, DevRef, M_DEVBUF, UnitTable};
 use crate::dev::pv::virtioreg::{
     VIRTIO_CONFIG_DEVICE_STATUS_ACK, VIRTIO_CONFIG_DEVICE_STATUS_DRIVER,
     VIRTIO_CONFIG_DEVICE_STATUS_DRIVER_OK, VIRTIO_CONFIG_DEVICE_STATUS_RESET,
-    VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC, VIRTIO_F_VERSION_1, VIRTIO_PAGE_SIZE,
-    VRING_AVAIL_F_NO_INTERRUPT, VRING_AVAIL_FLAGS, VRING_AVAIL_IDX, VRING_AVAIL_RING,
-    VRING_DESC_ADDR, VRING_DESC_F_INDIRECT, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE,
-    VRING_DESC_FLAGS, VRING_DESC_LEN, VRING_DESC_NEXT, VRING_DESC_SIZE, VRING_USED_ELEM_ID,
-    VRING_USED_ELEM_LEN, VRING_USED_ELEM_SIZE, VRING_USED_F_NO_NOTIFY, VRING_USED_FLAGS,
-    VRING_USED_IDX, VRING_USED_RING,
+    VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_ANY_LAYOUT, VIRTIO_F_BAD_FEATURE, VIRTIO_F_IN_ORDER,
+    VIRTIO_F_NOTIF_CONFIG_DATA, VIRTIO_F_NOTIFICATION_DATA, VIRTIO_F_NOTIFY_ON_EMPTY,
+    VIRTIO_F_ORDER_PLATFORM, VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC,
+    VIRTIO_F_RING_PACKED, VIRTIO_F_RING_RESET, VIRTIO_F_SR_IOV, VIRTIO_F_VERSION_1,
+    VIRTIO_PAGE_SIZE, VRING_AVAIL_F_NO_INTERRUPT, VRING_AVAIL_FLAGS, VRING_AVAIL_IDX,
+    VRING_AVAIL_RING, VRING_DESC_ADDR, VRING_DESC_F_INDIRECT, VRING_DESC_F_NEXT,
+    VRING_DESC_F_WRITE, VRING_DESC_FLAGS, VRING_DESC_LEN, VRING_DESC_NEXT, VRING_DESC_SIZE,
+    VRING_USED_ELEM_ID, VRING_USED_ELEM_LEN, VRING_USED_ELEM_SIZE, VRING_USED_F_NO_NOTIFY,
+    VRING_USED_FLAGS, VRING_USED_IDX, VRING_USED_RING,
 };
 
 /// `VIRTIO_DEBUG`: 0, as the C defines it unless the build says otherwise.
@@ -1052,6 +1065,68 @@ impl Virtqueue {
         n
     }
 
+    /// `virtio_vq_dump`: the queue's state on the console, its descriptors and both rings'
+    /// entries besides when `VIRTIO_DEBUG >= 2`. The C compiles it only with `VIRTIO_DEBUG`;
+    /// its callers here call it behind `if VIRTIO_DEBUG > 0`.
+    pub fn dump(&self) {
+        // Common fields
+        printf(format_args!(" + addr: {:p}\n", self));
+        if self.num == 0 {
+            printf(format_args!(" + vq is unused\n"));
+            return;
+        }
+        printf(format_args!(" + vq num: {}\n", self.num));
+        printf(format_args!(" + vq mask: 0x{:X}\n", self.mask));
+        printf(format_args!(" + vq index: {}\n", self.index));
+        printf(format_args!(" + vq used idx: {}\n", self.used_idx));
+        printf(format_args!(" + vq avail idx: {}\n", self.avail_idx));
+        printf(format_args!(" + vq queued: {}\n", self.queued));
+        if VIRTIO_DEBUG >= 2 {
+            for i in 0..self.num {
+                let at = VRING_DESC_SIZE * usize::from(i);
+                let len: u32 = self.ring().read(at + VRING_DESC_LEN);
+                printf(format_args!(
+                    "  D{:<3} len:{} flags:{} next:{}\n",
+                    i,
+                    len,
+                    self.d_flags(0, i),
+                    self.d_next(0, i)
+                ));
+            }
+        }
+        // Avail ring fields
+        printf(format_args!(" + avail flags: 0x{:X}\n", self.avail_flags()));
+        printf(format_args!(
+            " + avail idx: {}\n",
+            self.avail_idx_published()
+        ));
+        printf(format_args!(" + avail event: {}\n", self.avail_event()));
+        if VIRTIO_DEBUG >= 2 {
+            for i in 0..self.num {
+                let at = self.avail_off as usize + VRING_AVAIL_RING + 2 * usize::from(i);
+                let idx: u16 = self.ring().read(at);
+                printf(format_args!("  A{:<3} idx:{}\n", i, idx));
+            }
+        }
+        // Used ring fields
+        let used_flags: u16 = self.ring().read(self.used_off as usize + VRING_USED_FLAGS);
+        let used_event: u16 = self.ring().read(self.used_event_off());
+        printf(format_args!(" + used flags: 0x{:X}\n", used_flags));
+        printf(format_args!(" + used idx: {}\n", self.used_idx_device()));
+        printf(format_args!(" + used event: {}\n", used_event));
+        if VIRTIO_DEBUG >= 2 {
+            for i in 0..self.num {
+                let at = self.used_off as usize
+                    + VRING_USED_RING
+                    + VRING_USED_ELEM_SIZE * usize::from(i);
+                let id: u32 = self.ring().read(at + VRING_USED_ELEM_ID);
+                let len: u32 = self.ring().read(at + VRING_USED_ELEM_LEN);
+                printf(format_args!("  U{:<3} id:{} len:{}\n", i, id, len));
+            }
+        }
+        printf(format_args!(" +++++++++++++++++++++++++++\n"));
+    }
+
     // Free descriptor management.
 
     /// `vq_alloc_entry`: the free list's head, taken off it.
@@ -1388,6 +1463,95 @@ impl ChildRef {
     }
 }
 
+/// `sc_child` with `sc_ipl`: a transport's one child, the C's three values of the member
+/// (`NULL`, the child's device, `VIRTIO_CHILD_ERROR`). Each transport keeps one under its
+/// lock; [`VirtioTransport::claim`] and [`VirtioTransport::child_failed`] change it.
+#[derive(Clone, Default)]
+pub enum ChildState {
+    /// `NULL`: no child has claimed the device.
+    #[default]
+    Vacant,
+    /// The child that claimed it, with its `sc_ipl`.
+    Claimed(DevRef, i32),
+    /// `VIRTIO_CHILD_ERROR`: the child's attach failed.
+    Failed,
+}
+
+impl ChildState {
+    /// `sc_child = child`, `sc_ipl = ipl`, when no child is there (`NULL`); `false` otherwise
+    /// (a child, or `VIRTIO_CHILD_ERROR`, which the C's test `sc_child != NULL` refuses too).
+    pub fn claim(&mut self, child: &DevRef, ipl: i32) -> bool {
+        if !matches!(self, ChildState::Vacant) {
+            return false;
+        }
+        *self = ChildState::Claimed(child.clone(), ipl);
+        true
+    }
+
+    /// `sc_child = VIRTIO_CHILD_ERROR`.
+    pub fn fail(&mut self) {
+        *self = ChildState::Failed;
+    }
+
+    /// `sc_child` when it is a device.
+    pub fn child(&self) -> Option<&DevRef> {
+        match self {
+            ChildState::Claimed(d, _) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// `sc_ipl`: the level the child asked for, 0 before a claim (the C's zeroed softc).
+    pub fn ipl(&self) -> i32 {
+        match self {
+            ChildState::Claimed(_, ipl) => *ipl,
+            _ => 0,
+        }
+    }
+}
+
+/// What a transport keeps of its child once `attach_finish` named it (`sc_vqs`, `sc_nvqs`,
+/// each queue's `vq_done`, `sc_config_change`): the child's handle and a copy of its queues'
+/// setups, by index. Set once; read by the transport's interrupts without a lock.
+pub struct Attached {
+    /// The child.
+    pub child: ChildRef,
+    /// `sc_vqs[0 .. sc_nvqs]`: each queue as the child set it up (`num` 0: not used).
+    pub queues: MArray<QueueSetup>,
+}
+
+impl Attached {
+    /// The child and a copy of `queues` (`M_DEVBUF`, `M_NOWAIT`: `ENOMEM` when memory is
+    /// short, the child's attach failing as for the transport's own errors). A queue whose
+    /// index is not its place in `queues` is `panic(9)`: the C's transports index `sc_vqs`
+    /// by the queue number (`virtio_pci_kick`, `virtio_pci_setup_intrs`).
+    pub fn new(xname: &str, child: ChildRef, queues: &[QueueSetup]) -> Result<Attached, Errno> {
+        for (i, q) in queues.iter().enumerate() {
+            if usize::from(q.index) != i {
+                kpanic(format_args!("{xname}: virtqueue {} at {i}", q.index));
+            }
+        }
+        let copy =
+            MArray::new(M_DEVBUF, M_NOWAIT, queues.len(), |i| queues[i]).ok_or(Errno::ENOMEM)?;
+        Ok(Attached {
+            child,
+            queues: copy,
+        })
+    }
+
+    /// `virtio_check_vqs(sc)` over the child's queues.
+    #[inline]
+    pub fn check_vqs(&self) -> i32 {
+        virtio_check_vqs(&self.child, &self.queues)
+    }
+
+    /// `sc_config_change != NULL ? sc_config_change(vsc) : 0`.
+    #[inline]
+    pub fn config_change(&self) -> i32 {
+        self.child.config_change().unwrap_or(0)
+    }
+}
+
 /// What a child asks of its transport: `struct virtio_ops`, entry by entry, then the softc
 /// members a child sets through its parent (`sc_child`, `sc_ipl`, `sc_dmat`). A trait
 /// received as a value ([`VirtioArgs::transport`]); `bsd`'s implementation over the legacy
@@ -1513,6 +1677,130 @@ pub fn virtio_device_string(id: i32) -> &'static str {
         Some(Some(name)) => name,
         Some(None) => "(null)",
         None => "Unknown",
+    }
+}
+
+/// `virtio_cd.cd_devs`: the units of both transports (`virtio* at fdt?` and `virtio* at
+/// pci?`), one table as the C's one `cfdriver` for the two attachments, so the unit numbers
+/// run on across them (`virtio28 at mainbus0`, then `virtio29 at pci0`).
+pub static VIRTIO_UNITS: UnitTable = UnitTable::new();
+
+/// `transport_feature_names[]`: the transport's own feature bits, for `VIRTIO_DEBUG`'s
+/// listing when the child's table does not name a bit.
+static TRANSPORT_FEATURE_NAMES: [VirtioFeatureName; 14] = [
+    VirtioFeatureName {
+        bit: VIRTIO_F_NOTIFY_ON_EMPTY,
+        name: "NotifyOnEmpty",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_ANY_LAYOUT,
+        name: "AnyLayout",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_RING_INDIRECT_DESC,
+        name: "RingIndirectDesc",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_RING_EVENT_IDX,
+        name: "RingEventIdx",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_BAD_FEATURE,
+        name: "BadFeature",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_VERSION_1,
+        name: "Version1",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_ACCESS_PLATFORM,
+        name: "AccessPlatf",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_RING_PACKED,
+        name: "RingPacked",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_IN_ORDER,
+        name: "InOrder",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_ORDER_PLATFORM,
+        name: "OrderPlatf",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_SR_IOV,
+        name: "SrIov",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_NOTIFICATION_DATA,
+        name: "NotifData",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_NOTIF_CONFIG_DATA,
+        name: "NotifConfData",
+    },
+    VirtioFeatureName {
+        bit: VIRTIO_F_RING_RESET,
+        name: "RingReset",
+    },
+];
+
+/// `virtio_log_features(host, neg, guest_feature_names)`: each bit the device offers, `+`
+/// when negotiated and `-` when not, named by the child's table `names`, else by the
+/// transport's, else `Unknown(<bit>)`; bit 30 (`VIRTIO_F_BAD_FEATURE`, only a check of the
+/// negotiation) skipped. The C compiles it only with `VIRTIO_DEBUG`; the transports call it
+/// behind `if VIRTIO_DEBUG > 0`.
+pub fn virtio_log_features(host: u64, neg: u64, names: &[VirtioFeatureName]) {
+    for i in 0..64u32 {
+        if i == 30 {
+            // VIRTIO_F_BAD_FEATURE is only used for checking correct negotiation
+            continue;
+        }
+        let bit = 1u64 << i;
+        if host & bit == 0 {
+            continue;
+        }
+        let name = names
+            .iter()
+            .chain(TRANSPORT_FEATURE_NAMES.iter())
+            .find(|n| n.bit == bit)
+            .map(|n| n.name);
+        let c = if neg & bit != 0 { '+' } else { '-' };
+        match name {
+            Some(n) => printf(format_args!(" {c}{n}")),
+            None => printf(format_args!(" {c}Unknown({i})")),
+        }
+    }
+}
+
+/// `virtio_check_vqs(sc)`: `virtio_check_vq` of each queue the child uses (`num` 0: not
+/// used), backwards, the results or'ed; for the transports' interrupt handlers.
+pub fn virtio_check_vqs(child: &ChildRef, queues: &[QueueSetup]) -> i32 {
+    // going backwards is better for if_vio
+    queues
+        .iter()
+        .rev()
+        .filter(|q| q.num != 0)
+        .fold(0, |r, q| r | child.check_vq(usize::from(q.index)))
+}
+
+/// The end of a transport's attach, after `config_found`: the C's two messages when no child
+/// claimed the device (`NULL`) or its attach failed (`VIRTIO_CHILD_ERROR`), `false` then (the
+/// transport sets `FAILED`); `true` when a child attached.
+pub fn virtio_child_found(xname: &str, child: &ChildState) -> bool {
+    match child {
+        ChildState::Vacant => {
+            printf(format_args!(
+                "{xname}: no matching child driver; not configured\n"
+            ));
+            false
+        }
+        ChildState::Failed => {
+            printf(format_args!("{xname}: virtio configuration failed\n"));
+            false
+        }
+        ChildState::Claimed(..) => true,
     }
 }
 
@@ -2900,6 +3188,159 @@ mod tests {
         assert!(!vq.has_indirect());
         let (_t, vq) = queue(8, 0, 4);
         assert!(!vq.has_indirect());
+    }
+
+    /// A child that records which queues its transport checked, in order.
+    struct Recorder {
+        seen: std::sync::Mutex<Vec<usize>>,
+    }
+
+    impl VirtioChild for Recorder {
+        fn vq_intr(&self, index: usize) -> i32 {
+            self.seen.lock().unwrap().push(index);
+            // Queue 1 answers 2, the others 0 or 4: the or of what ran.
+            match index {
+                1 => 2,
+                3 => 4,
+                _ => 0,
+            }
+        }
+    }
+
+    /// The setups of `nums.len()` queues, queue `i` of `nums[i]` slots.
+    fn setups(nums: &[u16]) -> Vec<QueueSetup> {
+        nums.iter()
+            .enumerate()
+            .map(|(i, &num)| QueueSetup {
+                index: u16::try_from(i).unwrap(),
+                num,
+                ..QueueSetup::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn check_vqs_goes_backwards_skips_unused_queues_and_ors() {
+        crate::testutil::install();
+        let dev = node();
+        let st = MArc::new(
+            M_DEVBUF,
+            M_NOWAIT,
+            Recorder {
+                seen: std::sync::Mutex::new(Vec::new()),
+            },
+        )
+        .unwrap();
+        let c = ChildRef::of(&st, &dev);
+        // vio's shape: queues 2 and 4 offered by the device and not used (num 0).
+        let q = setups(&[8, 8, 0, 8, 0]);
+        assert_eq!(virtio_check_vqs(&c, &q), 6);
+        assert_eq!(*st.seen.lock().unwrap(), [3, 1, 0]);
+        assert_eq!(virtio_check_vqs(&c, &[]), 0, "no queue");
+
+        // Attached keeps a copy and checks the same way.
+        st.seen.lock().unwrap().clear();
+        let a = Attached::new("vtest0", ChildRef::of(&st, &dev), &q).unwrap();
+        assert_eq!(&a.queues[..], &q[..]);
+        assert_eq!(a.check_vqs(), 6);
+        assert_eq!(*st.seen.lock().unwrap(), [3, 1, 0]);
+        assert_eq!(a.config_change(), 0, "no configuration handler");
+        let none = Attached::new("vtest0", ChildRef::of(&st, &dev), &[]).unwrap();
+        assert_eq!(none.check_vqs(), 0);
+    }
+
+    #[test]
+    fn attached_refuses_a_queue_out_of_its_place() {
+        crate::testutil::install();
+        let dev = node();
+        let st = MArc::new(M_DEVBUF, M_NOWAIT, Plain).unwrap();
+        let mut q = setups(&[8, 8]);
+        q[1].index = 0;
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            Attached::new("vtest0", ChildRef::of(&st, &dev), &q)
+        }));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn the_child_slot_takes_one_claim_and_remembers_a_failure() {
+        crate::testutil::install();
+        let dev = node();
+        let mut c = ChildState::default();
+        assert!(matches!(c, ChildState::Vacant));
+        assert!(c.child().is_none());
+        assert_eq!(c.ipl(), 0);
+        assert!(c.claim(&dev, 5));
+        assert!(MArc::ptr_eq(c.child().unwrap(), &dev));
+        assert_eq!(c.ipl(), 5);
+        assert!(!c.claim(&dev, 6), "a second child");
+        assert_eq!(c.ipl(), 5);
+        c.fail();
+        assert!(c.child().is_none());
+        assert_eq!(c.ipl(), 0);
+        assert!(!c.claim(&dev, 6), "VIRTIO_CHILD_ERROR is not NULL");
+    }
+
+    #[test]
+    fn child_found_prints_the_c_s_two_lines() {
+        crate::testutil::install();
+        let dev = node();
+        let none = "vchk7: no matching child driver; not configured\n";
+        let bad = "vchk7: virtio configuration failed\n";
+        let (n0, b0) = (
+            crate::testutil::printf_count_here(none),
+            crate::testutil::printf_count_here(bad),
+        );
+        assert!(!virtio_child_found("vchk7", &ChildState::Vacant));
+        assert!(!virtio_child_found("vchk7", &ChildState::Failed));
+        assert!(virtio_child_found("vchk7", &ChildState::Claimed(dev, 0)));
+        assert_eq!(crate::testutil::printf_count_here(none), n0 + 1);
+        assert_eq!(crate::testutil::printf_count_here(bad), b0 + 1);
+    }
+
+    #[test]
+    fn features_are_named_by_the_child_then_the_transport() {
+        crate::testutil::install();
+        let names = [VirtioFeatureName {
+            bit: 1 << 5,
+            name: "Five",
+        }];
+        let line = " +Five -RingIndirectDesc +Version1 -RingReset -Unknown(50)";
+        let before = crate::testutil::printf_count(line);
+        let host = (1 << 5)
+            | VIRTIO_F_RING_INDIRECT_DESC
+            | VIRTIO_F_BAD_FEATURE
+            | VIRTIO_F_VERSION_1
+            | VIRTIO_F_RING_RESET
+            | (1 << 50);
+        virtio_log_features(host, (1 << 5) | VIRTIO_F_VERSION_1, &names);
+        // Finish the line, so another thread's output cannot cut it.
+        printf(format_args!("\n"));
+        assert_eq!(crate::testutil::printf_count(line), before + 1);
+    }
+
+    #[test]
+    fn dump_prints_the_queue_and_its_rings() {
+        let (_t, vq) = queue(16, 0, 1);
+        let before = crate::testutil::printf_count_here(" + vq num: 16\n");
+        let end = crate::testutil::printf_count_here(" +++++++++++++++++++++++++++\n");
+        vq.dump();
+        assert_eq!(
+            crate::testutil::printf_count_here(" + vq num: 16\n"),
+            before + 1
+        );
+        assert_eq!(
+            crate::testutil::printf_count_here(" +++++++++++++++++++++++++++\n"),
+            end + 1
+        );
+    }
+
+    #[test]
+    fn the_unit_table_is_one_for_both_transports() {
+        // Two attachments of one cfdriver name the same table, which same_driver compares.
+        let a: &'static UnitTable = &VIRTIO_UNITS;
+        let b: &'static UnitTable = &VIRTIO_UNITS;
+        assert!(core::ptr::eq(a, b));
     }
 }
 /* </TESTS> */

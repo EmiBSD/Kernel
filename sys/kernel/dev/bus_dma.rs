@@ -245,6 +245,11 @@ pub trait DmaMap: Send {
     fn sync(&self, off: usize, len: usize, ops: DmaSync);
 }
 
+/// A device's DMA tag (`bus_dma_tag_t`): made once by its bus (a PCI host bridge, the IOMMU in
+/// front of it, an FDT node's offer) and leaked, as the C's, which nobody frees. Moved here
+/// from `kernel::dev::pci::pcivar` at N7.3d, when an FDT node's driver (virtio_mmio) took one.
+pub type DmaRef = &'static dyn DmaTag;
+
 /// `bus_dma_tag_t`: what makes a [`DmaMap`], and the same tag's memory half.
 pub trait DmaTag: Sync + 'static {
     /// `_dmamap_create(t, size, nsegments, maxsegsz, boundary, flags, &map)`.
