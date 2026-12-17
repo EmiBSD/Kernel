@@ -26,8 +26,9 @@
 //! `cargo bench -p kernel --features doubles --bench dev` (release: the `bench` profile) or
 //! with `--profile dev`. Arguments: the names of the benches to run (all by default).
 //!
-//! What an op is (the "before" of each `Bench:` line is `bsd`'s `benches/legacy_virtio.rs`,
-//! the same loop over LZ's `virtio.rs`):
+//! What an op is (the "before" of each `Bench:` line was `bsd`'s `benches/legacy_virtio.rs`,
+//! the same loop over LZ's `virtio.rs`, deleted with `bsd`'s virtio core at N7.3d: its
+//! numbers are the `Bench:` lines of commit a3afc91f, N7.3a):
 //! - `virtq.cycle1`: one request of one descriptor (`enqueue_prep`, `enqueue_reserve`,
 //!   `enqueue` of one segment, `enqueue_commit` with its kick), the device's answer written
 //!   in the used ring, `check`, `dequeue`, `dequeue_commit`: viornd's request.

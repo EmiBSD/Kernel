@@ -702,18 +702,6 @@ trait = "DriverOps"
 for = ["sys/kernel/dev/autoconf.rs"]
 paid_by = "N7"
 
-# bsd: `impl VirtioTransport for LegacyTransport` in sys/dev/pv/virtio_native.rs (N7.3a): a
-# kernel virtio child's transport over bsd's two legacy transports (virtio_mmio, virtio_pci),
-# their `struct virtio_ops` entries and the softc members a child sets (sc_child, sc_ipl,
-# sc_driver_features, the shadow queues of sc_vqs/sc_nvqs, sc_config_change, sc_native). A
-# trait received as a value (VirtioArgs::transport, decision 39); the row goes when the
-# transports are the kernel's (N7.3d).
-# kernel::dev::pv::virtio::VirtioTransport
-[[bridge]]
-trait = "VirtioTransport"
-for = ["sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/pv/viornd.rs", "sys/kernel/dev/pv/viomb.rs", "sys/kernel/dev/pv/if_vio.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/pv/vioblk.rs", "sys/kernel/dev/pv/vioscsi.rs"]
-paid_by = "N7"
-
 # bsd: `impl DmaMemory for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3a): a legacy
 # transport's sc_dmat as the kernel's DMA memory (bus_dmamem_alloc_range, bus_dmamem_map,
 # bus_dmamap_create and bus_dmamap_load of one segment, the device's address the loaded
@@ -722,11 +710,12 @@ paid_by = "N7"
 # driver takes (pci N7.5, the SMMU's N7.11b). N7.10a: the USB controllers' rings, contexts and
 # fragments (usb_mem's DmaChunks) come from it too, reached through DmaTag::memory of the PCI
 # front's pa.dmat (their files join `for` with their slices). N7.7c: mpi(4)'s request and
-# reply frames, the same way.
+# reply frames, the same way. N7.3d: the kernel's virtio transports hand it to their children
+# (VirtioTransport::dma): a PCI function's pa.dmat, an FDT node's FdtArgs::dmat.
 # hal::dev::dma::DmaMemory
 [[bridge]]
 trait = "DmaMemory"
-for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
+for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy
@@ -736,11 +725,12 @@ paid_by = "N7"
 # the SMMU's N7.11b), when a tag of the kernel's implements it. N7.10a.h: DmaTag::memory, the
 # same tag's memory half (LegacyDmaMemory answers itself), which the USB controllers' PCI
 # fronts ask (N7.10a; their files join `for` with their slices). N7.7c: mpi(4)'s slot maps
-# (XsMap) and its memory, through its PCI front's pa.dmat.
+# (XsMap) and its memory, through its PCI front's pa.dmat. N7.3d: the kernel's virtio
+# transports, VirtioTransport::dma_maps, the same tags.
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
+for = ["sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy tag's

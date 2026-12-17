@@ -1308,7 +1308,6 @@ pub fn vioblk_test_attach(
         devid: PCI_PRODUCT_VIRTIO_BLOCK,
         nintr: 1,
         transport: crate::dev::pv::virtio::fake_transport,
-        legacy: 0,
     };
     let sc = dev.softc().downcast_ref::<Vioblk>()?;
     hal::sync::klock::kernel_lock();
@@ -1590,7 +1589,6 @@ mod tests {
             devid: PCI_PRODUCT_VIRTIO_BLOCK,
             nintr: 1,
             transport: fake_transport,
-            legacy: 0,
         };
         (mem, t, parent, dev, va)
     }
@@ -2161,7 +2159,6 @@ mod tests {
             devid: PCI_PRODUCT_VIRTIO_BLOCK,
             nintr: 1,
             transport: fake_transport,
-            legacy: 0,
         };
         assert_eq!(VIOBLK.probe(None, &m, &Aux::Typed(&va)), 1);
         va.devid = 4;

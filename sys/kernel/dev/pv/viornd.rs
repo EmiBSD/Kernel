@@ -490,7 +490,6 @@ mod tests {
             devid: PCI_PRODUCT_VIRTIO_ENTROPY,
             nintr: 1,
             transport: fake_transport,
-            legacy: 0,
         };
         (t, parent, dev, va)
     }
@@ -522,7 +521,6 @@ mod tests {
             devid: PCI_PRODUCT_VIRTIO_ENTROPY,
             nintr: 1,
             transport: fake_transport,
-            legacy: 0,
         };
         assert_eq!(VIORND.probe(None, &m, &Aux::Typed(&va)), 1);
         va.devid = 5;

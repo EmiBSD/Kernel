@@ -116,7 +116,7 @@
 //! LZ: sys/dev/pv/virtio.rs@e8249449d905
 //! LZ: sys/dev/pv/virtiovar.rs@e8249449d905
 //!
-//! A transport (`virtio_mmio`, `virtio_pci`, `bsd`'s until N7.3d) finds a device and offers
+//! A transport (`virtio_mmio`, `virtio_pci`, the kernel's since N7.3d) finds a device and offers
 //! its child a [`VirtioArgs`] ([`Aux::Typed`]); the child makes its transport from it
 //! ([`VirtioArgs::transport`]), claims the device ([`VirtioTransport::claim`]: `sc_child`,
 //! `sc_ipl`), negotiates features, allocates its queues ([`Virtqueue::alloc`]) and finishes
@@ -186,8 +186,9 @@
 //! - `struct virtio_ops` and the softc members the child sets (`sc_child`, `sc_ipl`,
 //!   `sc_driver_features`, `sc_nvqs`/`sc_vqs`, `sc_config_change`) -> the trait
 //!   [`VirtioTransport`], received as a value (`Box<dyn VirtioTransport>`, made for the child
-//!   that attaches, P38); `bsd`'s implementation over the legacy transports is
-//!   `dev/pv/virtio_native.rs` (a `bridges.toml` row, N7.3d). `sc_active_features`,
+//!   that attaches, P38), implemented by the kernel's two transports since N7.3d (bsd's
+//!   adapter over its legacy transports, a `bridges.toml` row from N7.3a, went with them).
+//!   `sc_active_features`,
 //!   `sc_indirect`, `sc_version_1` -> [`Features`], the answer of the negotiation, which the
 //!   child keeps.
 //! - `vq_done` and `sc_config_change` (function pointers the child writes into its parent's
@@ -195,8 +196,8 @@
 //!   child's state, handed to the transport as a [`ChildRef`] (the state's counted handle
 //!   with its type erased and the two functions monomorphised: one `TypeId` compare a call).
 //! - `struct virtio_attach_args` -> [`VirtioArgs`], `'static` under [`Aux::Typed`], which also
-//!   carries the transport's constructor and, while the transports are `bsd`'s, their own
-//!   arguments for a legacy child ([`VirtioArgs::legacy`], scaffolding).
+//!   carries the transport's constructor (N7.3d: the legacy transports' own arguments, lent
+//!   to a legacy child while they were `bsd`'s, went with them).
 //! - A queue the device was told about ([`Virtqueue::setup`]) and not told to forget
 //!   ([`Virtqueue::free`]) keeps its ring when it is dropped (the pages are never freed, and
 //!   the drop says so once), where the C's error paths leak the whole queue.
@@ -284,11 +285,6 @@ pub struct VirtioArgs {
     /// `(struct virtio_softc *)parent`: the parent's transport, made for the child that
     /// attaches, given the parent's node.
     pub transport: fn(&DevRef) -> Box<dyn VirtioTransport>,
-    /// Scaffolding (docs/SCAFFOLDING.md): the legacy transport's own arguments
-    /// (`struct virtio_mmio_attach_args`, `struct virtio_pci_attach_args`) as an address whose
-    /// provenance was exposed, lent to a legacy child by `bsd`'s presenter and never read
-    /// here; 0 from a transport of the kernel's.
-    pub legacy: usize,
 }
 
 impl VirtioArgs {
@@ -1554,8 +1550,8 @@ impl Attached {
 
 /// What a child asks of its transport: `struct virtio_ops`, entry by entry, then the softc
 /// members a child sets through its parent (`sc_child`, `sc_ipl`, `sc_dmat`). A trait
-/// received as a value ([`VirtioArgs::transport`]); `bsd`'s implementation over the legacy
-/// transports is a `bridges.toml` row (N7.3d).
+/// received as a value ([`VirtioArgs::transport`]), implemented by the kernel's transports
+/// (`kernel::dev::pci::virtio_pci`, `kernel::dev::fdt::virtio_mmio`) and the tests' fake.
 pub trait VirtioTransport: Send + Sync + 'static {
     /// `kick`: the device notified of new buffers in queue `index`.
     fn kick(&self, index: u16);
@@ -2085,7 +2081,7 @@ impl FakeTransport {
     }
 
     /// Vector `vec` fires: the work the child established it with, run against the child
-    /// (the legacy transport's trampoline); 0 when it has none.
+    /// (a transport's vector record); 0 when it has none.
     pub fn fire(&self, vec: u16) -> i32 {
         let work = self
             .vectors
@@ -2927,7 +2923,6 @@ mod tests {
             devid: 4,
             nintr: 1,
             transport: fake_transport,
-            legacy: 0,
         };
         let q = vq.setup();
         let st = MArc::new(M_DEVBUF, M_NOWAIT, Plain).unwrap();
@@ -3072,7 +3067,6 @@ mod tests {
             devid: 1,
             nintr: 4,
             transport: fake_transport,
-            legacy: 0,
         };
         assert_eq!(
             t.intr_establish(&va, 0, None, VecWork::Config),
@@ -3094,11 +3088,10 @@ mod tests {
             devid: 4,
             nintr: 1,
             transport: fake_transport,
-            legacy: 0x1234,
         };
         let aux = Aux::Typed(&va);
         let got = VirtioArgs::of_aux(&aux).expect("a virtio argument");
-        assert_eq!((got.devid, got.nintr, got.legacy), (4, 1, 0x1234));
+        assert_eq!((got.devid, got.nintr), (4, 1));
         assert!(VirtioArgs::of_aux(&Aux::Legacy(0x1234)).is_none());
         assert!(VirtioArgs::of_aux(&Aux::Typed(&5u32)).is_none());
     }

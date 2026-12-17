@@ -17,28 +17,20 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The legacy edge of the kernel's virtio core (N7.3a): a kernel virtio child
-//! (`kernel::dev::pv`) under `bsd`'s transports, `virtio_mmio` and `virtio_pci`. Not an
-//! OpenBSD file; scaffolding (docs/SCAFFOLDING.md, "virtio's legacy edge"), gone when the
-//! transports are the kernel's (N7.3d, with the DMA half: no tag of the kernel's exists yet).
+//! The legacy DMA edge of the kernel: a legacy `bus_dma_tag_t` as the kernel's `DmaMemory`
+//! and `DmaTag` ([`LegacyDmaMemory`], each map a `LegacyMap`). Not an OpenBSD file;
+//! scaffolding (docs/SCAFFOLDING.md), gone when the kernel has a DMA tag of its own (N7.11).
+//! Written at N7.3a as the legacy edge of the kernel's virtio core, whose transport half (a
+//! kernel child under `bsd`'s transports: `LegacyTransport`, the shadow queues, the vector
+//! records, `virtio_config_found` and the presenter) went with those transports at N7.3d;
+//! what is left is the tag's view every native driver over a legacy tag is handed: the
+//! kernel's virtio transports (a PCI function's, an FDT node's), the PCI fronts
+//! (`dev/pci/pci_native.rs`, N7.5d) and the kernel's pciecam's MSI doorbell (N7.5b).
 //!
-//! A transport offers its child a kernel [`VirtioArgs`] ([`virtio_config_found`], the one
-//! line each transport's attach changed): its `transport` makes a [`LegacyTransport`] for a
-//! kernel child, its `legacy` is the transport's own arguments, which [`present`] lends a
-//! legacy child as the `void *aux` it always read. [`LegacyTransport`] is the kernel's
-//! `VirtioTransport` over the transport's `struct virtio_ops` and softc members, no logic of
-//! its own: each method one call of the table's entry or one member written. Its
-//! `attach_finish` gives the transport what a legacy child gives it: `sc_vqs`/`sc_nvqs` (an
-//! array of shadow queues, the index, size and offsets of each child queue and no ring, which
-//! `virtio_pci` reads for its notify offsets and MSI-X vectors), `sc_config_change`, and
-//! `sc_native`, the child's handle, to which `virtio_check_vq` hands each queue's interrupt.
-//! [`LegacyDmaMemory`] is the transport's `sc_dmat` as the kernel's `DmaMemory` and, since
-//! N7.3b, its `DmaTag` (`bus_dmamap_create`, each map a `LegacyMap`: one call of the tag's
-//! entry a method, the loaded segments copied out; `load`, a SCSI transfer's data, since
-//! N7.4c). `LegacyTransport::intr_establish` gives a
-//! kernel child its own vectors (vio's MSI-X): `virtio_intr_establish` with the legacy
-//! handler [`native_vec_intr`] and a leaked record of the work, whose child `attach_finish`
-//! fills; the shadow queues carry the vectors the child chose (`vq_intr_vec`).
+//! [`LegacyDmaMemory`] is a tag's memory half (`bus_dmamem_alloc_range`, `bus_dmamem_map`,
+//! `bus_dmamap_create` and `bus_dmamap_load` of one segment per block) and, since N7.3b,
+//! its `DmaTag` (`bus_dmamap_create`, each map a `LegacyMap`: one call of the tag's entry a
+//! method, the loaded segments copied out; `load`, a SCSI transfer's data, since N7.4c).
 //!
 //! A block is coherent when the tag is ([`bus_dma_tag_coherent`], U18): the C's sync is a
 //! barrier only for a coherent tag whose map does not bounce (`arch/arm64/arm64/bus_dma.c:
@@ -48,17 +40,6 @@
 //! is read, a block whose map bounced must answer not coherent here.
 //!
 //! ## Deviations
-//! - A shadow queue exists from `attach_finish` on: a queue freed before it (an attach's
-//!   error path) is not told to the device (`setup_queue` of address 0, which the C writes to
-//!   the registers of a queue the device never had). No kernel child frees a queue in N7.3a.
-//! - A kernel child's queues are its transport's 0 to n - 1, in order, as the C's
-//!   transports assume (`virtio_pci_kick` reads `sc_vqs[idx]`): another order is `panic(9)`.
-//! - The shadow array is one `mallocarray(9)` of `M_DEVBUF` at `attach_finish` (the C's
-//!   child lends its own `struct virtqueue`s); its failure is `ENOMEM`, the child's attach
-//!   failing as for the transport's.
-//! - A kernel child whose `attach_finish` fails keeps its state alive (the transport's
-//!   `sc_native` holds it, and nothing detaches a virtio child): its buffers are not freed
-//!   where the C frees viornd's (`dma_free`).
 //! - A map loaded with `DmaMap::load_raw` (the kernel's pciecam's MSI doorbell, N7.5b) is
 //!   synced with a fence alone, never `bus_dmamap_sync`: its segments are device addresses
 //!   with no CPU mapping (`_ds_vaddr` 0), which the tag's cache maintenance and bounce copy
@@ -70,9 +51,6 @@
 //!   (`_dm_nused`, written only by a successful load), which the C's failed load leaves
 //!   counted until its caller's unload. Nothing visible depends on it.
 
-use core::any::Any;
-use core::ffi::c_void;
-use core::mem::size_of;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{Ordering, fence};
 
@@ -81,27 +59,8 @@ use alloc::vec::Vec;
 use hal::cpu::intr::IPL_VM;
 use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg, DmaSync};
 use hal::sync::mutex::Mutexed;
-use hal::sync::once::OnceStatic;
 use kernel::dev::bus_dma::{Dir, DmaMap, DmaTag, MapReq, Owner};
-use kernel::dev::device::DevRef;
-use kernel::dev::pv::virtio::{
-    ChildRef, Features, QueueSetup, VecWork, VirtioArgs, VirtioFeatureName as NativeFeatureName,
-    VirtioTransport,
-};
 
-use crate::dev::fdt::virtio_mmio::{VIRTIO_MMIO_CA, VIRTIO_MMIO_FDT_CA};
-use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
-use crate::dev::pv::virtiovar::{
-    VIRTIO_CHILD_ERROR, VirtioAttachArgs, VirtioFeatureName, VirtioSoftc, virtio_get_status,
-    virtio_intr_barrier, virtio_intr_establish, virtio_negotiate_features, virtio_poll_intr,
-    virtio_read_device_config_1, virtio_read_device_config_2, virtio_read_device_config_4,
-    virtio_read_device_config_8, virtio_read_queue_size, virtio_set_status, virtio_setup_queue,
-    virtio_write_device_config_1, virtio_write_device_config_2, virtio_write_device_config_4,
-    virtio_write_device_config_8,
-};
-use crate::kern::kern_malloc::mallocarray;
-use crate::kern::kern_sched::cpu_info_by_number;
-use crate::kern::subr_autoconf::{config_found_typed, legacy_device};
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
     BUS_DMA_64BIT, BUS_DMA_ALLOCNOW, BUS_DMA_COHERENT, BUS_DMA_NOCACHE, BUS_DMA_NOWAIT,
@@ -111,48 +70,14 @@ use crate::machine::bus::{
     bus_dmamap_load_mbuf, bus_dmamap_load_raw, bus_dmamap_sync, bus_dmamap_unload,
     bus_dmamem_alloc, bus_dmamem_alloc_range, bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap,
 };
-use crate::sys::device::Device;
 use crate::sys::errno::Errno;
-use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_ZERO};
 use crate::sys::mbuf::Mbuf;
-
-/// The kernel's `VirtioTransport` over a legacy transport: its node, which holds its softc
-/// (the transport never detaches while it has a child, fact 6 of N7.3a's brief), its
-/// DMA memory and the vectors its child established.
-pub struct LegacyTransport {
-    /// The transport's node (`virtio28`).
-    dev: DevRef,
-    /// `sc_dmat`'s memory and map halves, made once for this child.
-    dma: &'static LegacyDmaMemory,
-    /// \[`IPL_VM`\] the records of the vectors the child established, whose child
-    /// `attach_finish` names.
-    vectors: Mutexed<Vec<&'static VecRecord>>,
-}
-
-/// A vector a kernel child established on a legacy transport: the legacy handler's argument
-/// ([`native_vec_intr`]), leaked (an established interrupt is never taken back: no virtio
-/// child detaches).
-struct VecRecord {
-    /// The child, from `attach_finish` (no interrupt comes before the device is told
-    /// `DRIVER_OK`, after it).
-    child: OnceStatic<ChildRef>,
-    /// What the vector does.
-    work: VecWork,
-}
-
-impl LegacyTransport {
-    /// The transport's `struct virtio_softc`. `panic(9)` for a node that is not a virtio
-    /// transport's.
-    fn sc(&self) -> &VirtioSoftc {
-        softc_of(&self.dev)
-    }
-}
 
 /// `sc_dmat` as the kernel's `DmaMemory`: `bus_dmamem_alloc_range` (or `bus_dmamem_alloc`
 /// for the tag's own range), `bus_dmamem_map`, `bus_dmamap_create` and `bus_dmamap_load` of
 /// one segment, the device's address the loaded map's segment; `free` the four in reverse.
 pub struct LegacyDmaMemory {
-    /// The transport's tag.
+    /// The legacy tag.
     tag: BusDmaTag,
     /// \[`IPL_VM`\] the blocks handed out and not given back, each with what `free` needs: found
     /// again by the block's address, on the cold path (an attach that fails, a queue freed).
@@ -171,286 +96,9 @@ struct DmaRecord {
     seg: BusDmaSegment,
 }
 
-/// `(struct virtio_softc *)dev` of a virtio transport's node; `panic(9)` for any other.
-fn softc_of(dev: &DevRef) -> &VirtioSoftc {
-    let d = legacy_device(dev);
-    let ca = d.cfdata().cf_attach;
-    if !(ptr::eq(ca, &VIRTIO_MMIO_CA)
-        || ptr::eq(ca, &VIRTIO_MMIO_FDT_CA)
-        || ptr::eq(ca, &VIRTIO_PCI_CA))
-    {
-        panic(format_args!(
-            "virtio: {} is not a virtio transport",
-            dev.xname()
-        ));
-    }
-    // SAFETY: `d` is the legacy header of a node whose row attaches `virtio_mmio` or
-    // `virtio_pci` (checked above), so `config_make_softc` made it as that attachment's
-    // softc, `ca_devsize` bytes of a `VirtioMmioSoftc` or a `VirtioPciSoftc`, each
-    // `#[repr(C)]` with its `struct virtio_softc` first, which `softc` checks against the
-    // block's size besides. The header lives as long as the node (its `LegacySoftc` holds a
-    // `dv_ref`), and `dev` holds the node for the reference's lifetime.
-    unsafe { d.softc::<VirtioSoftc>() }
-}
-
-/// [`VirtioArgs::transport`] of a legacy transport: the kernel child's `VirtioTransport`
-/// over `parent`, the transport's node (`(struct virtio_softc *)parent`), with its DMA
-/// memory (leaked: one per child, as the C never frees a tag).
-pub fn legacy_transport(parent: &DevRef) -> Box<dyn VirtioTransport> {
-    let tag = softc_of(parent).dmat();
-    let dma: &'static LegacyDmaMemory = Box::leak(Box::new(LegacyDmaMemory::new(tag)));
-    Box::new(LegacyTransport {
-        dev: parent.clone(),
-        dma,
-        vectors: Mutexed::new(IPL_VM, Vec::new()),
-    })
-}
-
-/// The legacy handler of a vector a kernel child established: its record's work, run
-/// against the child (0 before `attach_finish` names it).
-fn native_vec_intr(arg: *mut c_void) -> i32 {
-    // SAFETY: `intr_establish` is the only code that names this handler, and it always
-    // passes the address of a `VecRecord` that `Box::leak` then keeps for good (the record
-    // is boxed before the call, so its address does not move, and leaked once the call
-    // succeeds; a failed call establishes nothing). The legacy transport hands the handler
-    // exactly that argument, so `arg` points to a live record, which is only ever read
-    // through shared references (its child is a set-once cell).
-    let rec = unsafe { &*arg.cast_const().cast::<VecRecord>() };
-    rec.child.get().map_or(0, |c| c.run(rec.work))
-}
-
-/// The transport's `config_found(self, &vma, NULL)`: its child found with a kernel
-/// [`VirtioArgs`] (`va`'s id and vectors, the legacy transport's constructor and its own
-/// arguments `aux`, which a legacy child gets through [`present`]).
-pub fn virtio_config_found(
-    parent: &Device,
-    va: VirtioAttachArgs,
-    aux: *mut c_void,
-) -> Option<NonNull<Device>> {
-    let args = VirtioArgs {
-        devid: va.va_devid,
-        nintr: va.va_nintr,
-        transport: legacy_transport,
-        legacy: aux.expose_provenance(),
-    };
-    config_found_typed(parent, &args, None)
-}
-
-/// The virtio presenter of the shim's door (`subr_autoconf.rs`'s `present_aux`): a kernel
-/// [`VirtioArgs`] of a legacy transport lent to a legacy child as the `void *` its
-/// transport passed before (`VirtioArgs::legacy`); `false`, nothing lent, for any other
-/// argument, and for a kernel transport's (whose `legacy` is 0).
-pub fn present(aux: &(dyn Any + Send + Sync), f: &mut dyn FnMut(*mut c_void)) -> bool {
-    match aux.downcast_ref::<VirtioArgs>() {
-        Some(va) if va.legacy != 0 => {
-            f(ptr::with_exposed_provenance_mut(va.legacy));
-            true
-        }
-        _ => false,
-    }
-}
-
-/// `sc_config_change` of a kernel child: its handler.
-fn native_config_change(vsc: &VirtioSoftc) -> i32 {
-    vsc.sc_native
-        .get()
-        .and_then(ChildRef::config_change)
-        .unwrap_or(0)
-}
-
-impl VirtioTransport for LegacyTransport {
-    fn kick(&self, index: u16) {
-        let sc = self.sc();
-        (sc.ops().kick)(sc, index);
-    }
-    fn read_config_1(&self, off: usize) -> u8 {
-        virtio_read_device_config_1(self.sc(), off as i32)
-    }
-    fn read_config_2(&self, off: usize) -> u16 {
-        virtio_read_device_config_2(self.sc(), off as i32)
-    }
-    fn read_config_4(&self, off: usize) -> u32 {
-        virtio_read_device_config_4(self.sc(), off as i32)
-    }
-    fn read_config_8(&self, off: usize) -> u64 {
-        virtio_read_device_config_8(self.sc(), off as i32)
-    }
-    fn write_config_1(&self, off: usize, v: u8) {
-        virtio_write_device_config_1(self.sc(), off as i32, v);
-    }
-    fn write_config_2(&self, off: usize, v: u16) {
-        virtio_write_device_config_2(self.sc(), off as i32, v);
-    }
-    fn write_config_4(&self, off: usize, v: u32) {
-        virtio_write_device_config_4(self.sc(), off as i32, v);
-    }
-    fn write_config_8(&self, off: usize, v: u64) {
-        virtio_write_device_config_8(self.sc(), off as i32, v);
-    }
-    fn read_queue_size(&self, index: u16) -> u16 {
-        virtio_read_queue_size(self.sc(), index)
-    }
-    /// The shadow at `q.index` given the queue's members, then the transport's entry; no
-    /// shadow yet (before `attach_finish`): nothing (the module's deviations).
-    fn setup_queue(&self, q: &QueueSetup) {
-        let sc = self.sc();
-        if let Some(vq) = sc.vqs().get(usize::from(q.index)) {
-            shadow_fill(vq, q);
-            virtio_setup_queue(sc, vq, q.addr);
-        }
-    }
-    fn setup_intrs(&self) {
-        let sc = self.sc();
-        (sc.ops().setup_intrs)(sc);
-    }
-    fn get_status(&self) -> i32 {
-        virtio_get_status(self.sc())
-    }
-    fn set_status(&self, status: i32) {
-        virtio_set_status(self.sc(), status);
-    }
-    /// `sc_driver_features = driver`, `neg_features` (the names as an empty table when
-    /// given: `VIRTIO_DEBUG` is 0, so the transports read only whether there is one), then the
-    /// three members the transport set.
-    fn negotiate_features(
-        &self,
-        driver: u64,
-        names: Option<&[NativeFeatureName]>,
-    ) -> Result<Features, Errno> {
-        let sc = self.sc();
-        let none: [VirtioFeatureName; 0] = [];
-        sc.sc_driver_features.set(driver);
-        virtio_negotiate_features(sc, names.map(|_| &none[..]))?;
-        Ok(Features {
-            active: sc.sc_active_features.get(),
-            indirect: sc.sc_indirect.get() != 0,
-            version_1: sc.sc_version_1.get() != 0,
-        })
-    }
-    /// What a legacy child sets before `virtio_attach_finish`: the shadow queues
-    /// (`sc_vqs`, `sc_nvqs`), `sc_config_change` when the child has a handler, `sc_native`;
-    /// then the transport's entry with its own arguments.
-    fn attach_finish(
-        &self,
-        va: &VirtioArgs,
-        child: ChildRef,
-        queues: &[QueueSetup],
-    ) -> Result<(), Errno> {
-        let sc = self.sc();
-        for (i, q) in queues.iter().enumerate() {
-            if usize::from(q.index) != i {
-                panic(format_args!(
-                    "{}: virtqueue {} of a native child at {i}",
-                    self.dev.xname(),
-                    q.index
-                ));
-            }
-        }
-        if !queues.is_empty() {
-            let Some(vqs) = mallocarray(
-                queues.len(),
-                size_of::<crate::dev::pv::virtiovar::Virtqueue>(),
-                M_DEVBUF,
-                M_NOWAIT | M_ZERO,
-            ) else {
-                return Err(Errno::ENOMEM);
-            };
-            sc.sc_vqs.set(vqs.as_ptr().cast());
-            sc.sc_nvqs.set(queues.len() as i32);
-            for (vq, q) in sc.vqs().iter().zip(queues) {
-                vq.vq_owner.set(ptr::from_ref(sc));
-                shadow_fill(vq, q);
-            }
-        }
-        if child.has_config_change() {
-            sc.sc_config_change.set(Some(native_config_change));
-        }
-        for rec in self.vectors.lock().iter() {
-            let _ = rec.child.set(child.clone());
-        }
-        if sc.sc_native.set(child).is_err() {
-            panic(format_args!("{}: a second native child", self.dev.xname()));
-        }
-        (sc.ops().attach_finish)(sc, ptr::with_exposed_provenance_mut(va.legacy))
-    }
-    fn poll_intr(&self) -> i32 {
-        virtio_poll_intr(self.sc())
-    }
-    fn intr_barrier(&self) {
-        virtio_intr_barrier(self.sc());
-    }
-    fn dma(&self) -> &'static dyn DmaMemory {
-        self.dma
-    }
-    fn dma_maps(&self) -> &'static dyn DmaTag {
-        self.dma
-    }
-    /// `virtio_intr_establish(sc, va, vec, ci, native_vec_intr, record)`: the transport's
-    /// entry (`virtio_pci`'s MSI-X vector of the child's name; `virtio_mmio`'s `ENXIO`), on
-    /// the CPU of that number, with a record of the work, kept for `attach_finish`.
-    fn intr_establish(
-        &self,
-        va: &VirtioArgs,
-        vec: u16,
-        cpu: Option<usize>,
-        work: VecWork,
-    ) -> Result<(), Errno> {
-        // Room for the record first: once established, the vector must reach its child.
-        if self.vectors.lock().try_reserve(1).is_err() {
-            return Err(Errno::ENOMEM);
-        }
-        let rec = Box::new(VecRecord {
-            child: OnceStatic::new(),
-            work,
-        });
-        virtio_intr_establish(
-            self.sc(),
-            ptr::with_exposed_provenance_mut(va.legacy),
-            i32::from(vec),
-            cpu.and_then(cpu_info_by_number),
-            native_vec_intr,
-            ptr::from_ref(&*rec).cast_mut().cast(),
-        )?;
-        let rec: &'static VecRecord = Box::leak(rec);
-        self.vectors.lock().push(rec);
-        Ok(())
-    }
-    /// `sc_child = self` (the child's legacy header: a kernel node's shadow, whose
-    /// `dv_cfdata` the transport's negotiation reads for the child's flags), `sc_ipl`.
-    fn claim(&self, child: &DevRef, ipl: i32) -> bool {
-        let sc = self.sc();
-        if !sc.sc_child.get().is_null() {
-            return false;
-        }
-        sc.sc_child.set(ptr::from_ref(legacy_device(child)));
-        sc.sc_ipl.set(ipl);
-        true
-    }
-    fn child_failed(&self) {
-        self.sc().sc_child.set(VIRTIO_CHILD_ERROR);
-    }
-    fn xname(&self) -> &str {
-        self.dev.xname()
-    }
-}
-
-/// A shadow queue given a kernel queue's index, size, ring offsets (no ring: the kernel
-/// queue's) and, when the child established it, its vector (`vq_intr_vec`, which
-/// `virtio_pci_setup_intrs` writes to the device; otherwise the transport's own).
-fn shadow_fill(vq: &crate::dev::pv::virtiovar::Virtqueue, q: &QueueSetup) {
-    vq.vq_index.set(i32::from(q.index));
-    vq.vq_num.set(u32::from(q.num));
-    vq.vq_mask.set(u32::from(q.num).saturating_sub(1));
-    vq.vq_availoffset.set(q.avail_off as i32);
-    vq.vq_usedoffset.set(q.used_off as i32);
-    if let Some(v) = q.vector {
-        vq.vq_intr_vec.set(i32::from(v));
-    }
-}
-
 impl LegacyDmaMemory {
-    /// The kernel's view of the legacy tag `tag`, no block handed out yet: a virtio
-    /// transport's (`legacy_transport`) and, since N7.5d, a PCI function's (`pci_native.rs`).
+    /// The kernel's view of the legacy tag `tag`, no block handed out yet: a PCI function's
+    /// (`pci_native.rs`, N7.5d) or an FDT node's (`BsdFdtOffer::dma_tag`, N7.3d).
     pub fn new(tag: BusDmaTag) -> Self {
         LegacyDmaMemory {
             tag,
@@ -634,7 +282,7 @@ impl DmaMemory for LegacyDmaMemory {
         );
     }
 }
-/// `sc_dmat`'s map half (N7.3b): `bus_dmamap_create` of the transport's tag, the map a
+/// The tag's map half (N7.3b): `bus_dmamap_create` of the legacy tag, the map a
 /// [`LegacyMap`]; its memory half (N7.10a.h) the same record's `DmaMemory`.
 impl DmaTag for LegacyDmaMemory {
     fn memory(&'static self) -> &'static dyn DmaMemory {
@@ -895,34 +543,12 @@ fn legacy_segs(raw: &[DmaSeg]) -> Result<Vec<BusDmaSegment>, Errno> {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests of the presenter (the adapter's members are the shim's tests,
-    // `kern/subr_autoconf.rs`, which have the test machine's tables).
+    // Host tests of the edge (its maps are driven by the kernel drivers' tests over the
+    // host's tag).
 
-    use std::{assert, assert_eq};
+    use std::assert;
 
     use super::*;
-
-    #[test]
-    fn the_presenter_lends_the_legacy_arguments_unchanged() {
-        let mut vma = 0u64;
-        let addr = ptr::from_mut(&mut vma).expose_provenance();
-        let args = VirtioArgs {
-            devid: 4,
-            nintr: 1,
-            transport: kernel::dev::pv::virtio::fake_transport,
-            legacy: addr,
-        };
-        let mut lent = None;
-        assert!(present(&args, &mut |a| lent = Some(a.addr())));
-        assert_eq!(lent, Some(addr));
-
-        // A kernel transport's arguments, and another bus's, lend nothing.
-        let mut lent = None;
-        let native = VirtioArgs { legacy: 0, ..args };
-        assert!(!present(&native, &mut |a| lent = Some(a.addr())));
-        assert!(!present(&5u32, &mut |a| lent = Some(a.addr())));
-        assert_eq!(lent, None);
-    }
 
     #[test]
     fn the_host_tag_answers_not_coherent() {

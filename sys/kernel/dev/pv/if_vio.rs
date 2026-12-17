@@ -2935,7 +2935,6 @@ pub fn vio_test_attach(
         devid: PCI_PRODUCT_VIRTIO_NETWORK,
         nintr,
         transport: crate::dev::pv::virtio::fake_transport,
-        legacy: 0,
     };
     kernel_lock();
     VIO.attach(Some(parent), &dev, &Aux::Typed(&va));
@@ -3173,7 +3172,6 @@ mod tests {
             devid: PCI_PRODUCT_VIRTIO_NETWORK,
             nintr,
             transport: fake_transport,
-            legacy: 0,
         };
         (t, parent, dev, va)
     }

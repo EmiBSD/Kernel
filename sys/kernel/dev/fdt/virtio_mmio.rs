@@ -575,7 +575,6 @@ pub fn virtio_mmio_attach(dev: &DevRef, sc: &VirtioMmio, fa: &FdtArgs, dmat: Opt
         devid: id as i32,
         nintr: 1,
         transport: virtio_mmio_transport,
-        legacy: 0,
     };
     config_found(dev, &Aux::Typed(&args), None);
     let child = core.child.lock().clone();
@@ -1181,7 +1180,6 @@ mod tests {
             devid: 2,
             nintr: 1,
             transport: virtio_mmio_transport,
-            legacy: 0,
         };
         assert_eq!(
             t.intr_establish(&va, 0, None, VecWork::Queue(0)),

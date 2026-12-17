@@ -1271,7 +1271,6 @@ pub fn virtio_pci_attach(dev: &DevRef, sc: &VirtioPci, pa: &PciArgs) {
         devid: id as i32,
         nintr,
         transport: virtio_pci_transport,
-        legacy: 0,
     };
     config_found(dev, &Aux::Typed(&args), None);
     let child = core.child.lock().clone();
@@ -2353,7 +2352,6 @@ mod tests {
                 devid: 1,
                 nintr: 4,
                 transport: virtio_pci_transport,
-                legacy: 0,
             };
             assert_eq!(
                 t.intr_establish(&va, 4, None, VecWork::Queue(0)),
