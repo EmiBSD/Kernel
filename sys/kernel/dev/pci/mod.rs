@@ -26,6 +26,11 @@
 //! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
 
 pub mod ehci_pci;
+pub mod gcu_reg;
+pub mod gcu_var;
+pub mod if_em_hw;
+pub mod if_em_osdep;
+pub mod if_em_soc;
 pub mod ohci_pci;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/pci/pci.c
 pub mod pci;
