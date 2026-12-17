@@ -90,8 +90,8 @@
 //!   overlap on the parity chunk only when the strip is smaller than the transfer, which
 //!   `sr_raid5_create` never makes (its strip is `MAXPHYS`, the largest transfer) but an
 //!   assembled volume's metadata may claim; there the last parity write wins and the parity
-//!   of the overlap is wrong (docs/OPENBSD_BUGS.md, open for the user: the fix is one parity
-//!   block per row).
+//!   of the overlap is wrong (docs/OPENBSD_BUGS.md; kept for part D, the fix, one parity
+//!   plan per row, is a follow-up slice after it).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` whose `sd_*` cells
@@ -113,6 +113,14 @@
 //!   lock (a write in two: the check and the build); the C raises `splbio` per ccb and once
 //!   more to defer the write. `sr_raid_recreate_wu`'s predecessor of a write is found by a
 //!   walk of the units, O(`sd_max_wu`), on that error path only.
+//! - Costs above the C's, N12's: the blocks a read without a target (`sr_parity_addio`
+//!   with no data), a degraded read's accumulator ([`fold_read`]) and a rebuild step's
+//!   parity block (`raid5_build_rebuild`) are allocated and zeroed (up to a strip, 64 KB)
+//!   inside the state's spin lock at `IPL_BIO`, where the C allocates with no lock; and
+//!   [`parity_blocks`] copies each strip's new data before the lock is taken, so a write
+//!   to a volume whose parity chunk is offline copies blocks the C skips (`goto
+//!   data_write`) and drops them. Moving them out needs the plan's chunk states before
+//!   the lock, which the C reads at each strip.
 //! - The strip arithmetic is [`StripWalk`] (shared with RAID 6) and [`Raid5Geom`]; the state
 //!   machines are pure functions the tests walk through, as RAID 1's; the volume's
 //!   transition table is RAID 1's ([`raid1_vol_transition_ok`]), which the C repeats.

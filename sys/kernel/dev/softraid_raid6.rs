@@ -98,6 +98,9 @@
 //!   which XORs into `xs->data` at `splbio` (N12's row with RAID 5's). Its "regenerating"
 //!   lines are printed once the plan is built and the lock left; the C prints them as it
 //!   plans.
+//! - A cost above the C's, N12's: [`sr_raid6_xorq`] makes its factor's 256-entry table at
+//!   each call, so at each Q read's completion under the state's lock, where the C's
+//!   `gf_premul` makes each factor's once for the system's life.
 //! - The strip map is [`Raid6Geom`], the failures of a strip [`raid6_fail`], the volume's
 //!   state a pure function ([`raid6_vol_state`]); the chunk state machine and its
 //!   transition table are RAID 5's (`sr_raid5_set_chunk_state`), the volume's transition
