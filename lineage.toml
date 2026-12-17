@@ -27726,6 +27726,13 @@ kind = "split"
 lines = "L58-L78"
 
 [[module]]
+rust = "sys/kernel/dev/ic/nvme.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/nvme.rs", "sys/dev/ic/nvmevar.rs"]
+status = "redesigned"
+notes = "N7.7a: nvme(4) in the kernel, absorbing nvmevar: a counted core (registers, the function's DMA tag, one IPL_BIO state lock over the slots, both queues and the namespaces, sc_lock), slots with a closed state and an index free list, XsMap-owned transfers, DmaBuf queues and identify pages, T1 for the poll's time-out, a two-stage attach, the bio(4) and sensor halves; nvme_ops is not a trait (aplns is not in the tree, U305)"
+
+[[module]]
 rust = "sys/kernel/dev/ic/nvmereg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/nvmereg.rs"]
