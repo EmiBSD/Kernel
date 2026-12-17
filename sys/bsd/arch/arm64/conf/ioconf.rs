@@ -97,7 +97,6 @@ use crate::dev::mii::rgephy::{RGEPHY_CA, RGEPHY_CD};
 use crate::dev::mii::rlphy::{RLPHY_CA, RLPHY_CD};
 use crate::dev::mii::ukphy::{UKPHY_CA, UKPHY_CD};
 use crate::dev::pci::ahci_pci::AHCI_PCI_CA;
-use crate::dev::pci::azalia::{AZALIA_CA, AZALIA_CD};
 use crate::dev::pci::if_em::{EM_CA, EM_CD};
 use crate::dev::pci::if_re_pci::RE_PCI_CA;
 use crate::dev::pci::nvme_pci::NVME_PCI_CA;
@@ -148,6 +147,7 @@ use kernel::dev::fdt::pciecam::PCIECAM;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
+use kernel::dev::pci::azalia::AZALIA;
 use kernel::dev::pci::ehci_pci::EHCI;
 use kernel::dev::pci::if_vmx::VMX;
 use kernel::dev::pci::mpi_pci::MPI;
@@ -331,6 +331,12 @@ pub static UAUDIO_CD: Cfdriver = Cfdriver::new(b"uaudio", DV_DULL, 0);
 /// (`kernel::dev::usb::umass::UMASS`, the row's `Cfdata::native`, N7.10c). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static UMASS_CD: Cfdriver = Cfdriver::new(b"umass", DV_DULL, 0);
+
+/// `azalia_cd`: the name `cfdata[17]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the
+/// C's; the driver is the kernel's (`kernel::dev::pci::azalia::AZALIA`, the row's
+/// `Cfdata::native`, N7.12c). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
+/// the kernel's (N9.1).
+pub static AZALIA_CD: Cfdriver = Cfdriver::new(b"azalia", DV_DULL, CD_SKIPHIBERNATE);
 
 /// `ehci_cd`: the name `cfdata[64]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
 /// the driver is the kernel's (`kernel::dev::pci::ehci_pci::EHCI`, the row's
@@ -736,9 +742,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_PCI,
         0,
     ),
-    // 17: azalia* at pci?
+    // 17: azalia* at pci? (the kernel's driver, N7.12c)
     Cfdata::new(
-        &AZALIA_CA,
+        &CFATTACH_NATIVE,
         &AZALIA_CD,
         0,
         FSTATE_STAR,
@@ -747,7 +753,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&AZALIA),
     // 18: audio* at azalia?, audio* at uaudio? (the kernel's driver, N7.12a)
     Cfdata::new(
         &CFATTACH_NATIVE,

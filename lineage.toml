@@ -3361,38 +3361,6 @@ status = "redesigned"
 notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
-rust = "sys/bsd/dev/audio_if.rs"
-lz = ["sys/dev/audio_if.rs"]
-status = "redesigned"
-notes = "N7.12a: the legacy edge of audio(4) for the bsd drivers (azalia, uaudio; auich and eap at N10): LZ's struct audio_hw_if table and its unsafe fn aliases, AudioIntr with the kernel's AUDIO_LOCK guard, audio_attach_mi over the kernel's (the offers by parent node), LegacyHw (the kernel's AudioHw over a table: one macro, legacy!, for every member), LegacyRing (allocm or malloc memory, freem or free), the block call-back slots and legacy_intr; struct audio_params and the constants are the kernel's, named again; docs/SCAFFOLDING.md; goes with the last legacy audio driver (N7.12c azalia, N7.10d uaudio)"
-unsafe_left = [
-    { item = "AudioIntr", paid_by = "N7" },
-    { item = "AudioOpenFn", paid_by = "N7" },
-    { item = "AudioVoidFn", paid_by = "N7" },
-    { item = "AudioSetParamsFn", paid_by = "N7" },
-    { item = "AudioRoundBlocksizeFn", paid_by = "N7" },
-    { item = "AudioHandleFn", paid_by = "N7" },
-    { item = "AudioInitFn", paid_by = "N7" },
-    { item = "AudioStartFn", paid_by = "N7" },
-    { item = "AudioPortFn", paid_by = "N7" },
-    { item = "AudioQueryDevinfoFn", paid_by = "N7" },
-    { item = "AudioAllocmFn", paid_by = "N7" },
-    { item = "AudioFreemFn", paid_by = "N7" },
-    { item = "AudioRoundBuffersizeFn", paid_by = "N7" },
-    { item = "AudioTriggerFn", paid_by = "N7" },
-    { item = "AudioCopyOutputFn", paid_by = "N7" },
-    { item = "AudioSetBlkszFn", paid_by = "N7" },
-    { item = "AudioSetNblksFn", paid_by = "N7" },
-    { item = "AudioDisplayNameFn", paid_by = "N7" },
-    { item = "legacy", paid_by = "N7" },
-    { item = "LegacyRing::copy_in", paid_by = "N7" },
-    { item = "LegacyRing::copy_out", paid_by = "N7" },
-    { item = "LegacyRing::fill", paid_by = "N7" },
-    { item = "LegacyRing::drop", paid_by = "N7" },
-    { item = "legacy_intr", paid_by = "N7" },
-]
-
-[[module]]
 rust = "sys/bsd/dev/bio.rs"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
@@ -4063,8 +4031,8 @@ status = "inherited"
 rust = "sys/bsd/dev/midi.rs"
 lz = ["sys/dev/midi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs"]
-notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI"
+adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs"]
+notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI; N7.12c: it also defines struct audio_attach_args (AudioAttachArgs, moved here from bsd's audio edge dev/audio_if.rs when the edge went; LZ's item is covered by the kernel audio_if.rs row's AudioAttachArgs fn row) and takes AUDIODEV_TYPE_MIDI from kernel::dev::audio_if; paid with eap at N10 (docs/SCAFFOLDING.md)"
 
 [[module]]
 rust = "sys/bsd/dev/midi_if.rs"
@@ -4171,12 +4139,90 @@ lz = "sys/dev/audio_if.rs::AudioHwIf"
 native = ["AudioHw"]
 kind = "renamed"
 [[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHwIf::new"
+native = []
+kind = "dropped"
+reason = "struct audio_hw_if is the trait AudioHw, one impl per driver: there is no table of empty members to make (N7.12c, when bsd's legacy edge went with azalia)"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHwIf::default"
+native = []
+kind = "dropped"
+reason = "struct audio_hw_if is the trait AudioHw, one impl per driver: there is no table of empty members to make (N7.12c, when bsd's legacy edge went with azalia)"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioOpenFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioVoidFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetParamsFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioRoundBlocksizeFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHandleFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioInitFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioStartFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioPortFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioQueryDevinfoFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioAllocmFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioFreemFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioRoundBuffersizeFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioTriggerFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioCopyOutputFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetBlkszFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetNblksFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioDisplayNameFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
 lz = "sys/dev/audio_if.rs::AudioIntr"
 native = ["BlockIntr"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/audio_if.rs::AudioAttachArgs"
-native = ["AudioArgs"]
+native = ["AudioArgs", "sys/bsd/dev/midi.rs::AudioAttachArgs"]
 kind = "renamed"
 
 [[module]]
@@ -4489,16 +4535,372 @@ lz = ["sys/dev/pci/auich.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/azalia.rs"
+rust = "sys/kernel/dev/pci/azalia.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/azalia.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs", "sys/kernel/dev/audio.rs"]
+status = "redesigned"
+notes = "N7.12c: azalia(4) whole, azalia.h with it: part A the codec walk over the HdaLink trait, part B the controller (AzaliaCore with Soft under the codec lock and Rings under AUDIO_LOCK), the streams, audio(4)'s AudioHw and AzaliaRing, the driver; bsd's copy deleted at part B"
 
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::audio"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::audio_mut"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::pin"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::pin_mut"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::volume"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::volume_mut"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved"
+native = []
+kind = "dropped"
+reason = "mixer_item_t's union saved, which the C never reads or writes; MixerItem has no such field"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::zeroed"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::ord"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::set_ord"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::mask"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::set_mask"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::value"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::value_mut"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Codec::az"
+native = []
+kind = "dropped"
+reason = "codec_t's back pointer to the softc: every function that sends a verb, prints the name or reads subid takes the controller as az: &dyn HdaLink (HdaLink::comresp, xname, subid)"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_codec_print_audiofunc"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_codec_print_groups"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_widget_print_audio"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_widget_print_widget"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_widget_print_pin"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AudioParamsT"
+native = ["sys/kernel/dev/audio_if.rs::AudioParams"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaDma"
+native = []
+kind = "dropped"
+reason = "each DMA buffer is hal's DmaBuf (the CORB and RIRB in Rings, the BDLs in StreamCfg, a ring in AzaliaRing), mapped and loaded at allocation and freed by its Drop"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaDma::dmaaddr"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg().addr gives the bus address"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream"
+native = ["StreamId", "StreamCfg", "Run"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::az"
+native = []
+kind = "dropped"
+reason = "the stream functions take the core (&AzaliaCore) and the stream's StreamId; no back pointer"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_1"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_2"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_4"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_1"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_2"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_4"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::regs"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::pc"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::dmat"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_1"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_2"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_4"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_1"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_2"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_4"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::codecs"
+native = ["Soft"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::cur_codec"
+native = ["Soft::cur"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::intr_name"
+native = ["azalia_xname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_CA"
+native = ["AzaliaDriver", "AZALIA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_CD"
+native = ["AzaliaDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::AZALIA_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_HW_IF"
+native = ["AzaliaHw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_unsolq_put"
+native = ["Rings::unsol_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_rirb_entry"
+native = ["Rings::rirb_entry"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_free_dmamem"
+native = []
+kind = "dropped"
+reason = "a DmaBuf frees its memory when dropped, which happens with no lock held (azalia_detach_core, AzaliaRing's drop)"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_stream_init"
+native = ["azalia_init_streams", "Caps::stream", "StreamId::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_hdl"
+native = []
+kind = "dropped"
+reason = "AzaliaHw holds the core as a counted handle; audio(4) calls its methods, no void * handle"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_open"
+native = ["AzaliaHw::open"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_close"
+native = ["AzaliaHw::close"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_params"
+native = ["AzaliaHw::set_params"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_blksz"
+native = ["AzaliaHw::set_blksz"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_nblks"
+native = ["AzaliaHw::set_nblks"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_halt_output"
+native = ["AzaliaHw::halt_output", "azalia_halt"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_halt_input"
+native = ["AzaliaHw::halt_input", "azalia_halt"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_port"
+native = ["AzaliaHw::set_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_get_port"
+native = ["AzaliaHw::get_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_query_devinfo"
+native = ["AzaliaHw::query_devinfo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_allocm"
+native = ["AzaliaHw::allocm"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_freem"
+native = ["AzaliaRing::drop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_round_buffersize"
+native = ["AzaliaHw::round_buffersize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_trigger_output"
+native = ["AzaliaHw::trigger_output", "azalia_trigger_locked"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_trigger_input"
+native = ["AzaliaHw::trigger_input", "azalia_trigger_locked"]
+kind = "split"
 [[module]]
-rust = "sys/bsd/dev/pci/azalia_codec.rs"
+rust = "sys/kernel/dev/pci/azalia_codec.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/azalia_codec.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
+status = "redesigned"
+notes = "N7.12c part A: azalia_codec.c whole (names and quirks, converter groups, paths, unsolicited events, the generic mixer) over HdaLink"
 
 [[module]]
 rust = "sys/bsd/dev/pci/cy82c693.rs"
@@ -9500,7 +9902,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -12406,11 +12808,6 @@ lz = "sys/sys/_time.rs::Itimerspec::new"
 native = ["sys/kernel/time/mod.rs::Itimerspec::new"]
 kind = "moved"
 [[module]]
-rust = "sys/bsd/sys/audioio.rs"
-lz = ["sys/sys/audioio.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/sys/buf.rs"
 lz = ["sys/sys/buf.rs"]
 status = "adapted"
@@ -14767,7 +15164,7 @@ reason = "LZ's compile-time size assertions are the module's layout test, layout
 rust = "sys/lib/sysdefs/dev/audioio.rs"
 lz = ["sys/sys/audioio.rs"]
 status = "redesigned"
-notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy (bsd's azalia, uaudio and ac97 keep it until N7.12c and N7.10d); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
+notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy, which went at N7.12c with azalia (uaudio at N7.10d; x86's auich, eap and ac97 name it until N10); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
 [[module.fn]]
 lz = "sys/sys/audioio.rs::MixerDevinfoUn::e_mut"
 native = ["MixerDevinfoUn::set_e"]

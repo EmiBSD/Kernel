@@ -856,22 +856,3 @@ paid_by = "N7"
 trait = "IoSource"
 for = ["sys/kernel/dev/scsi/scsi_base.rs"]
 paid_by = "N7"
-
-# bsd: the audio hardware drivers still in bsd (azalia, N7.12c; auich and eap
-# at N10), struct audio_hw_if with its handle, received by the kernel's audio(4) as a value
-# (AudioArgs::hw, N7.12a): bsd's audio edge (dev/audio_if.rs, LegacyHw) implements it over a
-# legacy table. The trait stays as API; the row goes with the last legacy audio driver.
-# kernel::dev::audio_if::AudioHw
-[[bridge]]
-trait = "AudioHw"
-for = ["sys/kernel/dev/audio.rs"]
-paid_by = "N7"
-
-# bsd: a legacy audio driver's ring (its allocm memory or malloc's), received by the kernel's
-# audio(4) as a value from AudioHw::allocm (N7.12a): bsd's audio edge (dev/audio_if.rs,
-# LegacyRing) implements it, freed by the table's freem or free. Paid with AudioHw.
-# kernel::dev::audio_if::RingMem
-[[bridge]]
-trait = "RingMem"
-for = ["sys/kernel/dev/audio.rs"]
-paid_by = "N7"

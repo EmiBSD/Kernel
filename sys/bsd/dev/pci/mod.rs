@@ -27,8 +27,8 @@
 //! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `nvme_pci` the NVM
 //! Express front-end (`nvme* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
-//! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`), `azalia` (with
-//! `azalia_codec`) the HD Audio controller (`azalia* at pci?`) (M12); `puc` (with `pucvar`
+//! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`, M12; the HD Audio
+//! controller, azalia(4), is the kernel's since N7.12c); `puc` (with `pucvar`
 //! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); VMware's
 //! VMXNET3 NIC (`vmx* at pci?`) is the kernel's since N7.8c; `ichiic` (with `ichreg`) and `piixpm` (with
 //! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e);
@@ -50,9 +50,6 @@
 pub mod ahci_pci;
 #[cfg(machine_x86)]
 pub mod auich;
-pub mod azalia;
-#[forbid(unsafe_code)]
-pub mod azalia_codec;
 #[cfg(machine_x86)]
 pub mod cy82c693;
 #[forbid(unsafe_code)]
