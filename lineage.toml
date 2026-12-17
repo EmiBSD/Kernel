@@ -8968,6 +8968,13 @@ status = "redesigned"
 notes = "N7.8b part A: GcuSoftc over an untyped Mmio and a Mutexed<()> at IPL_NET (LZ: Device, bus space tag and handle, Mutex); never built (NGCU 0)"
 
 [[module]]
+rust = "sys/kernel/dev/pci/if_em.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_em.rs"]
+status = "redesigned"
+notes = "N7.8b part B: em(4) as a typed driver (EmDriver, EmSoftc node softc, EmCore leaked at the deferred attach); the shared code's EmHw in a Mutexed at IPL_NET taken in hardware sections (never across a barrier), a register-only EmHw and atomics for the MP paths; the queue's rings re's shape (Mutexed EmTx/EmRx, DmaBuf rings, MbufMap slots); NVLAN 0, NKSTAT 0"
+
+[[module]]
 rust = "sys/kernel/dev/pci/if_em_osdep.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/if_em_osdep.rs"]

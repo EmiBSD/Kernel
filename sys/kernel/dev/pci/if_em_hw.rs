@@ -130,10 +130,13 @@
 //!   `em_read_pcie_cap_reg` stay with their signatures and call those methods.
 //! - `hw.gcu` is `Option<&'static GcuSoftc>`, where LZ's was an `Option<NonNull<..>>` read
 //!   through `unsafe`.
+//! - `hw_addr` and `flash_address` (set and read by nothing) are addresses, `usize`, not
+//!   pointers, so `EmHw` is `Send` and em(4) keeps it in a `Mutexed`; the four descriptors
+//!   (`EmRxDesc`, `EmTxDesc`, `EmContextDesc`, `E1000AdvTxContextDesc`) are `abi_pod!`, so
+//!   the driver reads and writes them in its `DmaBuf` rings.
 //! - The imports are the kernel's (`kassert`, `printf`, `rgephyreg`'s constants from `dev::mii`).
 
 use alloc::boxed::Box;
-use core::ptr::NonNull;
 
 use hal::mem::malloc::MArc;
 
@@ -5586,6 +5589,15 @@ pub struct EmRxDesc {
     pub special: u16,
 }
 
+sysdefs::abi_pod!(EmRxDesc {
+    buffer_addr: u64,
+    length: u16,
+    csum: u16,
+    status: u8,
+    errors: u8,
+    special: u16,
+});
+
 /// The `read` member of [`EmRxDescExtended`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5950,6 +5962,12 @@ pub struct EmTxDesc {
     pub upper: EmTxDescUpper,
 }
 
+sysdefs::abi_pod!(EmTxDesc {
+    buffer_addr: u64,
+    lower: EmTxDescLower,
+    upper: EmTxDescUpper,
+});
+
 /// The `lower_setup.ip_fields` member of [`EmContextDesc`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -6128,6 +6146,13 @@ pub struct EmContextDesc {
     /// `tcp_seg_setup`.
     pub tcp_seg_setup: EmContextDescTcpSegSetup,
 }
+
+sysdefs::abi_pod!(EmContextDesc {
+    lower_setup: EmContextDescLowerSetup,
+    upper_setup: EmContextDescUpperSetup,
+    cmd_and_length: u32,
+    tcp_seg_setup: EmContextDescTcpSegSetup,
+});
 
 /// The `lower.flags` member of [`EmDataDesc`].
 #[repr(C)]
@@ -6479,10 +6504,11 @@ pub struct EmHwStats {
 )]
 pub struct EmHw {
     /// `hw_addr`: kept for the shape; OpenBSD's driver never sets or reads it (the registers
-    /// are reached through `back`).
-    pub hw_addr: Option<NonNull<u8>>,
+    /// are reached through `back`); an address, 0 for NULL, so `EmHw` is `Send` and its
+    /// lock `Sync`.
+    pub hw_addr: usize,
     /// `flash_address`: kept for the shape, unused as `hw_addr`.
-    pub flash_address: Option<NonNull<u8>>,
+    pub flash_address: usize,
     /// `mac_type`.
     pub mac_type: EmMacType,
     /// `phy_type`.
@@ -6670,8 +6696,8 @@ impl EmHw {
     /// every enumeration its 0 member, `back` not yet set.
     pub fn new() -> Self {
         Self {
-            hw_addr: None,
-            flash_address: None,
+            hw_addr: 0,
+            flash_address: 0,
             mac_type: em_undefined,
             phy_type: em_phy_m88,
             phy_init_script: 0,
@@ -6827,6 +6853,13 @@ pub struct E1000AdvTxContextDesc {
     /// `mss_l4len_idx`.
     pub mss_l4len_idx: u32,
 }
+
+sysdefs::abi_pod!(E1000AdvTxContextDesc {
+    vlan_macip_lens: u32,
+    u: E1000AdvTxContextDescU,
+    type_tucmd_mlhl: u32,
+    mss_l4len_idx: u32,
+});
 
 /// `em_mng_mode`.
 #[repr(u32)]
