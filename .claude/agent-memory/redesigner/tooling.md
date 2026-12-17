@@ -610,3 +610,5 @@ metadata:
 - `lz check` does not parse macro-generated items (`tree_adapter!`'s adapter type): a `[[module.fn]]` row naming one is refused "defines no item"; leave it out (N7.7f).
 - `drivers --check` rule 1: an `impl Driver` generic over the process glue needs its `Typed<D<Glue>>` static under `sys/bsd/` and a cfdata row, so a driver redesigned before its glue slice keeps `match`/`attach`/`detach` as free functions the later `Driver` calls (N7.7f softraid, part D).
 - `lz trace` takes `<lz path>:<item>` with ONE colon (`sys/dev/softraid.rs:sr_boot_assembly`); the `::` of lineage.toml's rows answers nothing (N7.7f).
+- The macOS host is aarch64, so a kernel PCI front's `#[cfg(target_arch = "aarch64")]` paths (intr_establish, pci_mapreg_map) compile and run in host tests; only the non-aarch64 twins go unchecked (N7.7c mpi_pci).
+- Trimming a bsd edge after its last user goes: a `[[module.fn]]` row of another module may name the deleted bsd item as a second `native` target (`scsi_base.rs::scsi_req_probe` -> `[kernel, bsd]`); `lz check` names it, drop that target only (N7.7c).
