@@ -140,7 +140,11 @@
 //!   last-descriptor index per slot, the producer and consumer indices) and [`RlRx`] (the
 //!   descriptor `DmaBuf`, a map per slot, the indices, `rl_rx_ring` and the jumbo chain
 //!   `rl_head`/`rl_tail`), each a `Mutexed` at `IPL_NET`. `re_start` holds `tx` for its
-//!   batch, `re_txeof` for its harvest; `re_rxeof` holds `rx` for its harvest and again for
+//!   batch, `ifq_dequeue` and `bpf_mtap_ether` included (the send queue's mutex and bpf's
+//!   locks nest inside it; nothing takes them before `tx`), where the C holds no driver lock:
+//!   each packet's room is the ring's free count, read and spent under `tx`, so dequeuing
+//!   outside it would take one pair per packet instead of one per batch, and the tap reads
+//!   the packet the slot's map owns. `re_txeof` holds `tx` for its harvest; `re_rxeof` holds `rx` for its harvest and again for
 //!   the livelock and the refill, the stack's `ifiq_input` running between, outside it.
 //!   The C takes no lock there (one transmit side and one receive side, serialised by the
 //!   send queue and the interrupt): these are one `IPL_NET` mutex pair per start batch and
@@ -156,8 +160,8 @@
 //!   and `rl_flags` are atomics: the interrupt writes them, as do `re_init` and `re_stop`
 //!   under the kernel lock with the interrupt barred. `rl_imtype` is a plain word, set once
 //!   at the attach (`RL_IMTYPE_SIM`) as in the C, where `re_setup_intr` only applies the type
-//!   it is given. Everything else of the softc is written once at the attach. The brief's `cfg` mutex is not here: no
-//!   state is left for it.
+//!   it is given. Everything else of the softc is written once at the attach. The brief's
+//!   `cfg` mutex is not here: no state is left for it.
 //! - `re_tick` takes the words `mii_tick` gathered under mii(4)'s lock (one lock pair, the
 //!   C's one `splnet`).
 //! - The `void *` callbacks are the traits' methods; the timeout holds a counted handle to
