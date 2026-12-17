@@ -3005,10 +3005,27 @@ mod tests {
         }
     }
 
-    /// A core of one queue over the fake tag, its interface named `vmx0`. The fake tag
-    /// loads a buffer page by page, where arm64's loads a receive cluster in the one segment
-    /// the C's maps allow, so the receive maps are made again with room for its pages.
-    fn core1() -> &'static VmxCore {
+    /// Gives every mbuf and cluster a test core's rings hold back to the pools when dropped
+    /// (also when the test fails): the core is leaked, but its buffers are counted in the
+    /// mbuf pools for the whole test process, which net::mbuf's tests check. The driver's
+    /// own stop unloads every slot of both halves; the packet being built goes too.
+    struct GiveBack(&'static VmxCore);
+
+    impl Drop for GiveBack {
+        fn drop(&mut self) {
+            for q in self.0.queues.iter() {
+                vmxnet3_txstop(q);
+                vmxnet3_rxstop(q);
+                q.rx.lock().pkt = None;
+            }
+        }
+    }
+
+    /// A core of one queue over the fake tag, its interface named `vmx0`, with the guard
+    /// that gives its buffers back. The fake tag loads a buffer page by page, where arm64's
+    /// loads a receive cluster in the one segment the C's maps allow, so the receive maps
+    /// are made again with room for its pages.
+    fn core1() -> (&'static VmxCore, GiveBack) {
         let (_tag, dmat) = dmat();
         let regs = regs();
         let mut dma = vmxnet3_dma_init(&regs, dmat, 1, &[0], false).expect("dma");
@@ -3020,7 +3037,7 @@ mod tests {
         let mut name = [0u8; 16];
         name[..4].copy_from_slice(b"vmx0");
         sc.ifp().if_xname.set(name);
-        sc
+        (sc, GiveBack(sc))
     }
 
     /// A completion of slot `idx` of ring `rid` (`qid` past the queues for ring 1), `len`
@@ -3051,7 +3068,7 @@ mod tests {
     #[test]
     fn the_receive_rings_are_filled_harvested_and_filled_again() {
         let _g = crate::net::if_::tests::setup();
-        let sc = core1();
+        let (sc, _back) = core1();
         let q = &sc.queues[0];
         vmxnet3_rxinit(sc, 0, q);
         {
@@ -3120,7 +3137,7 @@ mod tests {
     #[test]
     fn the_transmit_ring_is_emptied_by_its_completions() {
         let _g = crate::net::if_::tests::setup();
-        let sc = core1();
+        let (sc, _back) = core1();
         let q = &sc.queues[0];
         vmxnet3_txinit(q);
         // Two packets on the ring by hand, the second ending at slot 2.
@@ -3216,7 +3233,7 @@ mod tests {
 
         let _g = crate::net::if_::tests::setup();
         crate::base::task::taskq_init_once();
-        let sc = core1();
+        let (sc, _back) = core1();
         rename(sc, b"vmx9");
         let q = &sc.queues[0];
         vmxnet3_rxinit(sc, 0, q);
@@ -3271,7 +3288,7 @@ mod tests {
         // its end to slot 600 (past the 512 of the ring), then slot 5 (never filled) ends
         // one alone; slot 1 then makes a packet. Two errors, the two real slots taken.
         let _g = crate::net::if_::tests::setup();
-        let sc = core1();
+        let (sc, _back) = core1();
         let q = &sc.queues[0];
         vmxnet3_rxinit(sc, 0, q);
         let filled = {
@@ -3303,7 +3320,7 @@ mod tests {
         // packet with it, up to its end; the buffers are taken and their slots filled
         // again, and no packet is made of them. Then the next packet is built as usual.
         let _g = crate::net::if_::tests::setup();
-        let sc = core1();
+        let (sc, _back) = core1();
         let q = &sc.queues[0];
         vmxnet3_rxinit(sc, 0, q);
         let ierrors = sc.ifp().if_ierrors().get();
@@ -3356,7 +3373,7 @@ mod tests {
         // `ETHER_ALIGN`. One byte more is an error (its buffer taken, its slot filled
         // again); exactly that much is a packet.
         let _g = crate::net::if_::tests::setup();
-        let sc = core1();
+        let (sc, _back) = core1();
         let q = &sc.queues[0];
         vmxnet3_rxinit(sc, 0, q);
         let most = JUMBO_LEN - ETHER_ALIGN as u32;
@@ -3443,7 +3460,7 @@ mod tests {
         // so that no fill runs (as many alive as the current water mark allows) and the
         // other ring's adjustment changes nothing (above its low water mark).
         let _g = crate::net::if_::tests::setup();
-        let sc = core1();
+        let (sc, _back) = core1();
         let q = &sc.queues[0];
         let reset = |rx: &mut VmxRxq, ago: i32| {
             for ring in &mut rx.rings {
