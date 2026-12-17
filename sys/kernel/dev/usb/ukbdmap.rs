@@ -85,8 +85,8 @@
 //!
 //! ## Redesign
 //! - N7.10b: moved from `bsd` into the kernel as it was (0 `unsafe`), for the kernel's
-//!   `hidkbd`, which offers `wskbd` these layouts; `bsd`'s `dev::usb::ukbdmap` re-exports it
-//!   under the old path until its last user goes.
+//!   `hidkbd`, which offers `wskbd` these layouts; `bsd`'s `dev::usb::ukbdmap` re-exported it
+//!   until the flip.
 
 #[allow(
     clippy::wildcard_imports,

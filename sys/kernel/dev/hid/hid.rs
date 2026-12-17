@@ -92,7 +92,10 @@
 //! ## Redesign
 //! - N7.10b: moved from `bsd` into the kernel as LZ has it (0 `unsafe` already); the
 //!   `diagnostic` warning prints through the kernel's `printf`. `bsd`'s `dev::hid::hid`
-//!   re-exports it under the old path while its users are still there.
+//!   re-exported it under the old path until the flip deleted `bsd`'s hid.
+//! - N7.10b review: `hid_get_item`'s usage offset (`ousage`, `uint8_t` in the C) wraps as
+//!   the C's does; LZ's `+= 1` panicked in a debug kernel on a usage range wider than 256
+//!   (a device could stop `uhidev_attach` with it). An LZ slip, not the C's.
 
 use alloc::boxed::Box;
 
@@ -1024,7 +1027,10 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                     s.iusage += 1;
                     s.ousage = 0;
                 } else {
-                    s.ousage += 1;
+                    // `uint8_t` in the C: a range wider than 256 usages wraps the offset,
+                    // and the usages repeat from the range's start (LZ's `+= 1` panicked
+                    // on it in a debug kernel)
+                    s.ousage = s.ousage.wrapping_add(1);
                 }
             }
             // else: the last usage stays in force
@@ -1545,6 +1551,25 @@ mod tests {
         }
         hid_end_parse(d);
         v
+    }
+
+    /// A Button page range of 300 usages over 300 one-bit variable inputs: wider than the
+    /// parser's `u8` usage offset (LZ's slip: it panicked where the C wraps).
+    const WIDE_RANGE: &[u8] = &[
+        0x05, 0x09, 0x19, 0x01, 0x2a, 0x2c, 0x01, 0x75, 0x01, 0x96, 0x2c, 0x01, 0x81, 0x02,
+    ];
+
+    #[test]
+    fn a_usage_range_wider_than_256_wraps_as_the_c() {
+        let v = items(WIDE_RANGE, hid_input);
+        assert_eq!(v.len(), 300);
+        assert_eq!(v[0].usage, hid_usage2(HUP_BUTTON, 1));
+        assert_eq!(v[255].usage, hid_usage2(HUP_BUTTON, 256));
+        // the C's `uint8_t ousage` wrapped: the range starts again
+        assert_eq!(v[256].usage, hid_usage2(HUP_BUTTON, 1));
+        assert_eq!(v[299].usage, hid_usage2(HUP_BUTTON, 44));
+        assert_eq!(v[299].loc.pos, 299);
+        assert_eq!(hid_report_size(WIDE_RANGE, hid_input, 0), 38);
     }
 
     #[test]

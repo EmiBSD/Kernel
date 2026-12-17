@@ -93,8 +93,9 @@
 //!   member, the location setters and `sc_device` go: `hidms_setup` takes the device's name
 //!   for its messages, `hidms_attach` the bus driver's node.
 //! - What changes while the mouse runs: `sc_enabled` and `sc_buttons` are atomics (the
-//!   reports come one at a time, under uhidev(4)'s input buffer lock, and the enable is the
-//!   kernel lock's); the touch panel calibration (`sc_tsscale`, `sc_rawmode`), which an ioctl
+//!   reports come one at a time: uhidev(4) lends its input buffer to one child call at a
+//!   time through a `LoanSlot`, with no lock held while the child runs, and the enable is
+//!   the kernel lock's); the touch panel calibration (`sc_tsscale`, `sc_rawmode`), which an ioctl
 //!   writes and every report reads, is a [`ReadMostly`] cell written at `IPL_TTY`; the
 //!   `wsmouse` child is a counted handle in another, written at `IPL_TTY` too (the reports
 //!   read both from the USB soft interrupt). So a report takes no lock of the mouse's.

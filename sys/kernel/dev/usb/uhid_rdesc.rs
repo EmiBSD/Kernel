@@ -62,7 +62,7 @@
 //!
 //! ## Redesign
 //! - N7.10b: moved from `bsd` into the kernel as LZ has it (0 `unsafe`), for the kernel's
-//!   `uhidev`; `bsd`'s `dev::usb::uhid_rdesc` re-exports it under the old path.
+//!   `uhidev`; `bsd`'s `dev::usb::uhid_rdesc` re-exported it until the flip.
 
 /// `uhid_graphire_report_descr`.
 #[rustfmt::skip]
