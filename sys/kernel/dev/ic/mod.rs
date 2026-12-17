@@ -21,5 +21,6 @@
 //! pluart(4) (`pluart`) since N7.3c; its attachments are `kernel::dev::fdt::pluart_fdt` and
 //! `bsd`'s `pluart_acpi` (N7.11).
 
+pub mod mpireg;
 pub mod pluart;
 /* </CODE> */
