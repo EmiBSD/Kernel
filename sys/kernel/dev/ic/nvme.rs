@@ -84,7 +84,12 @@
 //!   (`scsi_io_put`, the C's `nvme_ccb_put` bypasses the pool's waiters, 1311).
 //! - The identify data's shifts are bounded: the transfer limit (`(1 << mdts) * (1 <<
 //!   mpsmin)`, undefined in C from `mdts` 31) saturates at `NVME_MAXPHYS` (1305); a namespace
-//!   whose formatted block size is `1 << 64` or more is refused (`ENXIO`, 1312); `nn + 1`
+//!   whose formatted block size READ CAPACITY's 32-bit length cannot carry (`lbads` 32 or
+//!   more: it would read as 0, which sd(4) takes for 512 bytes, sd.c:1779-1780) is refused
+//!   at probe (`ENXIO`, 1312); one below 512 bytes (`lbads` < 9, which the specification
+//!   does not allow) or above 64 KB attaches as in the C, and sd(4) refuses its block size
+//!   (sd.c:1776-1794, the kernel's `sd_get_parms`): nvme's own arithmetic holds for those,
+//!   the transfers' block count against the data length included (1317); `nn + 1`
 //!   wrapping at `0xffffffff` and the namespace table follow the bus width the scsibus gets
 //!   (1313); the bio(4) strings index the 16 LBA formats with a bound (1314) and `rpdesc`
 //!   with the field's two bits (1316).
@@ -1838,7 +1843,8 @@ impl Nvme {
     }
 
     /// `nvme_scsi_probe(link)`: namespace `link->target` identified; kept when it has a size
-    /// and a block size below `1 << 64` (1312), `ENXIO` otherwise.
+    /// and a block size READ CAPACITY's 32-bit length carries (below `1 << 32`, 1312),
+    /// `ENXIO` otherwise.
     fn scsi_probe(&self, link: &ScsiLink) -> Result<(), Errno> {
         let Some(i) = self.io_get(0) else {
             return Err(Errno::ENOMEM);
@@ -1861,9 +1867,9 @@ impl Nvme {
 
         let page = IdPage::from_dma(&mem);
         let ns = page.ns();
-        // Commit namespace if it has a size greater than zero (and a block size a shift
-        // can make); don't attach it otherwise.
-        if nvme_scsi_size(ns) == 0 || ns_lbads(ns) >= 64 {
+        // Commit namespace if it has a size greater than zero (and a block size READ
+        // CAPACITY can report); don't attach it otherwise.
+        if nvme_scsi_size(ns) == 0 || ns_lbads(ns) >= 32 {
             return Err(Errno::ENXIO);
         }
         let mut g = self.st.lock();
@@ -4134,14 +4140,22 @@ mod tests {
             scsi_xs_put(xs);
         }
 
-        // Refused: no size, a block size past 1 << 63, a failed identify.
+        // Refused: no size, a block size READ CAPACITY cannot report (1312), a failed
+        // identify. A block size sd(4) refuses, 256 bytes or 2 GB, attaches as in the C.
         for (page, want) in [
-            (ns_page(0, 0, 0, 9), Errno::ENXIO),
-            (ns_page(8, 8, 0, 64), Errno::ENXIO),
+            (ns_page(0, 0, 0, 9), Err(Errno::ENXIO)),
+            (ns_page(8, 8, 0, 32), Err(Errno::ENXIO)),
+            (ns_page(8, 8, 0, 64), Err(Errno::ENXIO)),
+            (ns_page(8, 8, 0, 8), Ok(())),
+            (ns_page(8, 8, 0, 31), Ok(())),
         ] {
             m.ctl.ctl().ns.insert(1, page);
-            assert_eq!(adapter.dev_probe(&link), Err(want));
+            assert_eq!(adapter.dev_probe(&link), want);
         }
+        assert_eq!(
+            nvme_read_cap_data(core.st.lock().ns[1].as_ref().expect("probed").ns()).length,
+            0x8000_0000u32.to_be_bytes()
+        );
         m.ctl.ctl().fail = Some((0, NVM_ADMIN_IDENTIFY, NVME_CQE_SC_INVALID_FIELD));
         assert_eq!(adapter.dev_probe(&link), Err(Errno::EIO));
         assert!(
