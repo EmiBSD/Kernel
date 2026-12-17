@@ -1094,15 +1094,14 @@ pub fn uaudio_mkname(conf: &mut UaudioConf, templ: &[u8], u: usize) {
     // "spkr2_mic3"), then use underscore as separator to avoid concatenating two numbers.
     let sep = if templ.contains(&b'_') { "_" } else { "" };
 
-    let n = match conf.names.iter().position(|n| n.templ == templ) {
-        Some(n) => n,
-        None => {
-            conf.names.push(UaudioName {
-                templ: templ.to_vec(),
-                unit: 0,
-            });
-            conf.names.len() - 1
-        }
+    let n = if let Some(n) = conf.names.iter().position(|n| n.templ == templ) {
+        n
+    } else {
+        conf.names.push(UaudioName {
+            templ: templ.to_vec(),
+            unit: 0,
+        });
+        conf.names.len() - 1
     };
     let templ = core::str::from_utf8(templ).unwrap_or("?");
     let unit = conf.names[n].unit;
@@ -1627,10 +1626,7 @@ pub fn uaudio_process_nch(conf: &mut UaudioConf, u: usize, p: &mut UaudioBlob<'_
 
 /// `uaudio_unit_getdesc`: the AC class-specific descriptor of unit `id` (after its type,
 /// subtype and id bytes), and its subtype.
-pub fn uaudio_unit_getdesc<'a>(
-    id: u32,
-    mut units: UaudioBlob<'a>,
-) -> Option<(UaudioBlob<'a>, u32)> {
+pub fn uaudio_unit_getdesc(id: u32, mut units: UaudioBlob<'_>) -> Option<(UaudioBlob<'_>, u32)> {
     // Find the usb descriptor for this id.
     loop {
         if units.rptr == units.wptr {
@@ -3518,21 +3514,19 @@ fn uaudio_stream_setup(
         _ => {}
     }
 
-    match usbd_open_pipe(&iface, a.data_addr as u8, 0) {
-        Ok(pipe) => s.data_pipe = Some(pipe),
-        Err(_) => {
-            printf(format_args!("{xname}: can't open data pipe\n"));
-            return Err(Errno::ENOMEM);
-        }
+    if let Ok(pipe) = usbd_open_pipe(&iface, a.data_addr as u8, 0) {
+        s.data_pipe = Some(pipe);
+    } else {
+        printf(format_args!("{xname}: can't open data pipe\n"));
+        return Err(Errno::ENOMEM);
     }
 
     if sync {
-        match usbd_open_pipe(&iface, a.sync_addr as u8, 0) {
-            Ok(pipe) => s.sync_pipe = Some(pipe),
-            Err(_) => {
-                printf(format_args!("{xname}: can't open sync pipe\n"));
-                return Err(Errno::ENOMEM);
-            }
+        if let Ok(pipe) = usbd_open_pipe(&iface, a.sync_addr as u8, 0) {
+            s.sync_pipe = Some(pipe);
+        } else {
+            printf(format_args!("{xname}: can't open sync pipe\n"));
+            return Err(Errno::ENOMEM);
         }
     }
     Ok(())
