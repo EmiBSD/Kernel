@@ -136,7 +136,8 @@
 //!     core stays allocated (bounded, once per adapter) and the sensors are detached first.
 //!   - 1120: attach panics when bio(4) refuses the registration or IOC page 2 cannot be
 //!     had, one text saying "bio disabled" (mpi.c:327-345); fixed: the same text is printed
-//!     as a line and bio is left off ([`mpi_ioctl`] answers `EINVAL`).
+//!     as a line, bio is left off ([`mpi_ioctl`] answers `EINVAL`) and a registration made
+//!     is taken back, so no dead `mpiN` outlives the device in bio's registry.
 //!   - 1125: the IOC can panic the kernel: `mpi_reply` on a context reply whose type is not
 //!     the initiator's (mpi.c:959), and `mpi_fwupload`, `mpi_req_cfg_header` and
 //!     `mpi_ioctl_cache` on a context reply where a frame is expected (mpi.c:2653, :2810,
@@ -1012,30 +1013,38 @@ fn mpi_attach_ioc(core: &MArc<MpiCore>, dev: &DevRef, bio: BioIoctlFn) -> Result
 }
 
 /// The bio(4) half of `mpi_attach`: the registration and IOC page 2. The C panics on each
-/// failure; here its text is a line and bio stays off (bug 1120).
+/// failure; here its text is a line and bio stays off (bug 1120), the registration taken
+/// back so no dead entry outlives the device (the registry looks up by name).
 fn mpi_attach_bio(core: &MArc<MpiCore>, dev: &DevRef, bio: BioIoctlFn) {
     let name = devname(core);
     if bio_register(dev, bio).is_err() {
         printf(format_args!("{name}: controller registration failed\n"));
         return;
     }
-    let Ok(CfgHdr::Basic(hdr)) =
-        mpi_req_cfg_header(core, MPI_CONFIG_REQ_PAGE_TYPE_IOC, 2, 0, MPI_PG_POLL)
-    else {
-        printf(format_args!("{name}: can't get IOC page 2 hdr\n"));
+    let pg2 = 'pg2: {
+        let Ok(CfgHdr::Basic(hdr)) =
+            mpi_req_cfg_header(core, MPI_CONFIG_REQ_PAGE_TYPE_IOC, 2, 0, MPI_PG_POLL)
+        else {
+            printf(format_args!("{name}: can't get IOC page 2 hdr\n"));
+            break 'pg2 None;
+        };
+        let len = usize::from(hdr.page_length) * 4;
+        let Some(mut page) = MArray::new(M_TEMP, M_WAITOK | M_CANFAIL, len, |_| 0u8) else {
+            printf(format_args!(
+                "{name}: can't get memory for IOC page 2, bio disabled\n"
+            ));
+            break 'pg2 None;
+        };
+        if mpi_req_cfg_page(core, 0, MPI_PG_POLL, &CfgHdr::Basic(hdr), true, &mut page).is_err() {
+            printf(format_args!("{name}: can't get IOC page 2\n"));
+            break 'pg2 None;
+        }
+        Some((hdr, page))
+    };
+    let Some((hdr, page)) = pg2 else {
+        bio_unregister(dev);
         return;
     };
-    let len = usize::from(hdr.page_length) * 4;
-    let Some(mut page) = MArray::new(M_TEMP, M_WAITOK | M_CANFAIL, len, |_| 0u8) else {
-        printf(format_args!(
-            "{name}: can't get memory for IOC page 2, bio disabled\n"
-        ));
-        return;
-    };
-    if mpi_req_cfg_page(core, 0, MPI_PG_POLL, &CfgHdr::Basic(hdr), true, &mut page).is_err() {
-        printf(format_args!("{name}: can't get IOC page 2\n"));
-        return;
-    }
     let mut raid = core.raid.write();
     raid.hdr = hdr;
     raid.vol_page = Some(page);
@@ -3656,7 +3665,7 @@ mod tests {
     // read and pushed back, a context reply, the time-out policy (1104, 1105, 1107), stray
     // replies (1108), an event acked and its context reply dropped (1116), the cache ioctls
     // with F1 fixed (1101), bio's volume and disk bounds (1102, 1103), the context replies
-    // the C panics on (1125).
+    // the C panics on (1125) and bio taken back after a failed IOC page 2.
 
     extern crate std;
 
@@ -3668,7 +3677,11 @@ mod tests {
     use std::{assert, assert_eq, assert_ne};
 
     use super::*;
+    use crate::dev::bio::bio_registered;
     use crate::dev::bus_dma::FakeDmaTag;
+    use crate::dev::device::{ConfigRow, DriverOps};
+    use crate::dev::pv::virtio::test_node;
+    use crate::dev::scsi::scsiconf::SCSIBUS;
     use crate::testutil;
 
     /// What a scripted IOC answers a posted request (its frame's bus address) with: a reply
@@ -4759,6 +4772,52 @@ mod tests {
             ioc.pushed().len() >= 2,
             "the volume page's frames given back"
         );
+        assert_eq!(free_slots(&core), 8);
+    }
+
+    /// A row for the tests' hand-made nodes (its driver is never called).
+    struct Row;
+
+    impl ConfigRow for Row {
+        fn driver(&'static self) -> &'static dyn DriverOps {
+            &SCSIBUS
+        }
+        fn parents(&self) -> &'static [i16] {
+            &[]
+        }
+        fn starunit1(&self) -> i16 {
+            0
+        }
+        fn unit(&self) -> i16 {
+            0
+        }
+        fn set_unit(&self, _unit: i16) {}
+        fn fstate(&self) -> i16 {
+            0
+        }
+        fn set_fstate(&self, _fstate: i16) {}
+    }
+
+    static ROW: Row = Row;
+
+    fn no_bio(_dev: &DevRef, _cmd: u64, _addr: &mut [u8]) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_ioc_page_2_takes_the_bio_registration_back() {
+        // Row 1120 and the review's S4: no dead entry outlives the device.
+        let (core, ioc) = machine(10);
+        let dev = test_node(&ROW, "mpi10");
+        let c = core.clone();
+        ioc.answer(Box::new(move |req| Some(slot_of(&c, req) as u32)));
+        mpi_attach_bio(&core, &dev, no_bio);
+        assert_eq!(
+            testutil::printf_count("mpi10: can't get IOC page 2 hdr\n"),
+            1
+        );
+        assert!(!bio_registered(&dev));
+        assert!(!core.bio_on.load(Ordering::Acquire));
         assert_eq!(free_slots(&core), 8);
     }
 }
