@@ -84,9 +84,11 @@
 //!   `re_kstat_read`, `re_kstat_copy`, `struct re_kstats`, `re_kstats_tpl`,
 //!   `struct re_kstat_softc` and the `RE_DTCCR_*` registers are compiled out, as in such a C
 //!   kernel; comments mark the call sites.
-//! - `vlan(4)` is not configured: the `#if NVLAN > 0` blocks are behind the constant
-//!   [`NVLAN`] (0), so `IFCAP_VLAN_HWTAGGING` is not offered and tags are neither inserted
-//!   nor taken from the descriptors. `SMALL_KERNEL` is not defined (`re_wol` is here).
+//! - `vlan(4)` is configured (N7.8d), as in OpenBSD's GENERIC: the `#if NVLAN > 0` blocks
+//!   are behind the constant [`NVLAN`] (1), so `IFCAP_VLAN_HWTAGGING` is offered,
+//!   `re_init` sets `RL_CPLUSCMD_VLANSTRIP`, a tag is inserted on transmit (`M_VLANTAG`) and
+//!   taken from a receive descriptor (LZ compiled them out with `NVLAN` 0; F1 of N7.8, the
+//!   user, 2026-12-17). `SMALL_KERNEL` is not defined (`re_wol` is here).
 //! - `RE_DEBUG` is not defined: `redebug` and `DPRINTF` are left out.
 //! - `re_encap`'s software checksum for oversized frames on `RL_FLAG_JUMBOV2` chips builds no
 //!   stack mbuf: [`re_jumbo_cksum`] sums the IP header and the payload at their offsets in
@@ -233,8 +235,8 @@ use crate::netinet::in4_cksum::in4_cksum;
 use crate::time::clock::delay;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 
-/// `NVLAN`: `vlan(4)` is not configured in this kernel.
-pub const NVLAN: i32 = 0;
+/// `NVLAN` (`vlan.h`): `vlan(4)` is configured (the kernel's `net::if_vlan`, N7.8d).
+pub const NVLAN: i32 = 1;
 
 /// `sizeof(struct ip)`.
 const IP_HDR_LEN: usize = 20;
@@ -3399,6 +3401,55 @@ mod tests {
         assert!(!g.q[0].map.is_loaded());
         assert_eq!(g.considx, 1);
         assert_eq!(re_tx_harvest(sc, &mut g), TxHarvest::None);
+    }
+
+    #[test]
+    fn a_tagged_frame_asks_the_chip_to_insert_its_tag() {
+        // F1 (the user, 2026-12-17): NVLAN as GENERIC. The tag goes in network order.
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(chip(false, 0));
+        let mut g = sc.tx.lock();
+        re_tx_list_init(&mut g);
+        let m = frame(60, |i| i as u8);
+        m.m_flags().set(m.flags() | M_VLANTAG);
+        m.m_pkthdr().ether_vtag.set(0x0123);
+        let used = re_encap(sc, &mut g, 0, m).map_err(drop).expect("mapped");
+        assert_eq!(used, 1);
+        let d: RlDesc = g.ring.read(0);
+        assert_eq!(u32::from_le(d.rl_vlanctl), RL_TDESC_VLANCTL_TAG | 0x2301);
+        assert_eq!(
+            u32::from_le(d.rl_cmdstat),
+            RL_TDESC_CMD_OWN | RL_TDESC_CMD_SOF | RL_TDESC_CMD_EOF | 60
+        );
+        // Sent: reclaimed, the mbuf back in its pool.
+        g.prodidx = 1;
+        g.ring.write::<u32>(0, 0);
+        assert_eq!(re_tx_harvest(sc, &mut g), TxHarvest::Done);
+        assert!(!g.q[0].map.is_loaded());
+    }
+
+    #[test]
+    fn a_stripped_tag_comes_up_with_its_frame() {
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(chip(false, 0));
+        re_rx_list_init(sc, &mut sc.rx.lock());
+        // The chip stripped tag 0x0123 (network order in the descriptor's low half).
+        {
+            let mut g = sc.rx.lock();
+            let i = g.considx as usize;
+            g.ring
+                .write::<u32>(i * DESC + 4, (RL_RDESC_VLANCTL_TAG | 0x2301).to_le());
+        }
+        let mut ml = deliver(sc, &[WHOLE | 68]);
+        let m = ml_dequeue(&mut ml).expect("a frame");
+        assert_ne!(m.flags() & M_VLANTAG, 0);
+        assert_eq!(m.m_pkthdr().ether_vtag.get(), 0x0123);
+        drop(m);
+        // A frame without the tag bit gets none.
+        let mut ml = deliver(sc, &[WHOLE | 68]);
+        let m = ml_dequeue(&mut ml).expect("a frame");
+        assert_eq!(m.flags() & M_VLANTAG, 0);
+        drop(m);
     }
 
     #[test]
