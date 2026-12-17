@@ -3361,38 +3361,6 @@ status = "redesigned"
 notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
-rust = "sys/bsd/dev/audio_if.rs"
-lz = ["sys/dev/audio_if.rs"]
-status = "redesigned"
-notes = "N7.12a: the legacy edge of audio(4) for the bsd drivers (azalia, uaudio; auich and eap at N10): LZ's struct audio_hw_if table and its unsafe fn aliases, AudioIntr with the kernel's AUDIO_LOCK guard, audio_attach_mi over the kernel's (the offers by parent node), LegacyHw (the kernel's AudioHw over a table: one macro, legacy!, for every member), LegacyRing (allocm or malloc memory, freem or free), the block call-back slots and legacy_intr; struct audio_params and the constants are the kernel's, named again; docs/SCAFFOLDING.md; goes with the last legacy audio driver (N7.12c azalia, N7.10d uaudio)"
-unsafe_left = [
-    { item = "AudioIntr", paid_by = "N7" },
-    { item = "AudioOpenFn", paid_by = "N7" },
-    { item = "AudioVoidFn", paid_by = "N7" },
-    { item = "AudioSetParamsFn", paid_by = "N7" },
-    { item = "AudioRoundBlocksizeFn", paid_by = "N7" },
-    { item = "AudioHandleFn", paid_by = "N7" },
-    { item = "AudioInitFn", paid_by = "N7" },
-    { item = "AudioStartFn", paid_by = "N7" },
-    { item = "AudioPortFn", paid_by = "N7" },
-    { item = "AudioQueryDevinfoFn", paid_by = "N7" },
-    { item = "AudioAllocmFn", paid_by = "N7" },
-    { item = "AudioFreemFn", paid_by = "N7" },
-    { item = "AudioRoundBuffersizeFn", paid_by = "N7" },
-    { item = "AudioTriggerFn", paid_by = "N7" },
-    { item = "AudioCopyOutputFn", paid_by = "N7" },
-    { item = "AudioSetBlkszFn", paid_by = "N7" },
-    { item = "AudioSetNblksFn", paid_by = "N7" },
-    { item = "AudioDisplayNameFn", paid_by = "N7" },
-    { item = "legacy", paid_by = "N7" },
-    { item = "LegacyRing::copy_in", paid_by = "N7" },
-    { item = "LegacyRing::copy_out", paid_by = "N7" },
-    { item = "LegacyRing::fill", paid_by = "N7" },
-    { item = "LegacyRing::drop", paid_by = "N7" },
-    { item = "legacy_intr", paid_by = "N7" },
-]
-
-[[module]]
 rust = "sys/bsd/dev/bio.rs"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
@@ -4082,7 +4050,7 @@ status = "inherited"
 rust = "sys/bsd/dev/midi.rs"
 lz = ["sys/dev/midi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs"]
+adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs"]
 notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI"
 
 [[module]]
@@ -4190,12 +4158,90 @@ lz = "sys/dev/audio_if.rs::AudioHwIf"
 native = ["AudioHw"]
 kind = "renamed"
 [[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHwIf::new"
+native = []
+kind = "dropped"
+reason = "struct audio_hw_if is the trait AudioHw, one impl per driver: there is no table of empty members to make (N7.12c, when bsd's legacy edge went with azalia)"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHwIf::default"
+native = []
+kind = "dropped"
+reason = "struct audio_hw_if is the trait AudioHw, one impl per driver: there is no table of empty members to make (N7.12c, when bsd's legacy edge went with azalia)"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioOpenFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioVoidFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetParamsFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioRoundBlocksizeFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHandleFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioInitFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioStartFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioPortFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioQueryDevinfoFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioAllocmFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioFreemFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioRoundBuffersizeFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioTriggerFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioCopyOutputFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetBlkszFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetNblksFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioDisplayNameFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
 lz = "sys/dev/audio_if.rs::AudioIntr"
 native = ["BlockIntr"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/audio_if.rs::AudioAttachArgs"
-native = ["AudioArgs"]
+native = ["AudioArgs", "sys/bsd/dev/midi.rs::AudioAttachArgs"]
 kind = "renamed"
 
 [[module]]
@@ -9406,7 +9452,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -12315,11 +12361,6 @@ lz = "sys/sys/_time.rs::Itimerspec::new"
 native = ["sys/kernel/time/mod.rs::Itimerspec::new"]
 kind = "moved"
 [[module]]
-rust = "sys/bsd/sys/audioio.rs"
-lz = ["sys/sys/audioio.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/sys/buf.rs"
 lz = ["sys/sys/buf.rs"]
 status = "adapted"
@@ -14676,7 +14717,7 @@ reason = "LZ's compile-time size assertions are the module's layout test, layout
 rust = "sys/lib/sysdefs/dev/audioio.rs"
 lz = ["sys/sys/audioio.rs"]
 status = "redesigned"
-notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy (bsd's azalia, uaudio and ac97 keep it until N7.12c and N7.10d); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
+notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy, which went at N7.12c with azalia (uaudio at N7.10d; x86's auich, eap and ac97 name it until N10); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
 [[module.fn]]
 lz = "sys/sys/audioio.rs::MixerDevinfoUn::e_mut"
 native = ["MixerDevinfoUn::set_e"]

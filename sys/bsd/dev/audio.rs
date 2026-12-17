@@ -51,8 +51,8 @@
 //!   switch (N8) and `cfdata[]` (N9) name, in the shape of wskbd's
 //!   (`dev/wscons/wskbd.rs`): the switch's entry points over the kernel's with `bsd`'s glue
 //!   (`BsdProcGlue`), a read or a write lent as a `TtyUio`. The hardware drivers' side
-//!   (`audio_attach_mi`, the `struct audio_hw_if` tables) is the legacy edge's
-//!   (`dev/audio_if.rs`).
+//!   (`audio_attach_mi`, `AudioHw`) is the kernel's `dev::audio_if`; `bsd`'s legacy edge
+//!   (`dev/audio_if.rs`) went with azalia at N7.12c.
 
 use kernel::dev::audio as kaudio;
 use kernel::dev::audio::Audio;
