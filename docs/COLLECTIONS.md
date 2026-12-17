@@ -335,10 +335,10 @@ that must find the predecessor (`SLIST_REMOVE`, `SIMPLEQ_REMOVE`, `STAILQ_REMOVE
 - A `hal` collection method whose order changes, or a new method, updates its row in the
   same commit.
 
-## `kernel::dev::softraidvar::IdxQueue` (TAILQ of array elements, by index)
+## `kernel::base::idxq::IdxQueue` (TAILQ of array elements, by index)
 
 The elements live in an array owned with the queue under one lock (softraid's units and ccbs,
-N7.7f); each method is given the array. A double insert or a removal from another queue is
+N7.7f; ahci(4)'s free and pending slots, N7.7b, which moved it out of softraidvar, U316); each method is given the array. A double insert or a removal from another queue is
 `panic(9)`.
 
 | Method | C | Order |
@@ -357,8 +357,8 @@ N7.7f); each method is given the array. A double insert or a removal from anothe
 mpi(4)'s event FIFOs (`Fifo`, over the reply frames' successor array `rcb_next`: the scan
 and ack queues, the C's `SIMPLEQ`s of `struct mpi_rcb`) and its free slot list (`free` and
 each slot's `next_free`, `sc_ccb_free`, a `SLIST` used as a stack), all inside `st` with
-the arrays they thread (N7.7c). A private copy of the shape `IdxQueue` gives softraid: when
-`IdxQueue` moves to `sys/kernel/base/idxq.rs` (U316), these adopt it.
+the arrays they thread (N7.7c). A private copy of the shape `IdxQueue` gives softraid; since
+`IdxQueue` is `sys/kernel/base/idxq.rs` (U316, N7.7b), these may adopt it.
 
 | Method | C | Order |
 |---|---|---|

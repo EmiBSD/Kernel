@@ -20773,6 +20773,11 @@ native = []
 kind = "dropped"
 reason = "LZ's compile-time check that a #[repr(C)] queue's address (the bored channel) differs from &tq_running, &tq_bthreads, &tq_bgen: the channels are distinct fields by construction now (the queue's name field outside its mutex, three counters inside it), checked by the test the_wait_channels_are_distinct"
 
+[[extra]]
+rust = "sys/kernel/base/idxq.rs"
+crate = "kernel"
+reason = "N7.7b (U316): IdxQueue, IdxLink, IdxAdapter and IdxIter, TAILQs of the elements of one array linked by index (every operation O(1), docs/COLLECTIONS.md), written for softraid's units and ccbs at N7.7f part B in kernel::dev::softraidvar and moved here when ahci(4)'s free and pending slot queues became its second user; native, no LZ item; 0 unsafe"
+
 [[module]]
 rust = "sys/kernel/base/extent.rs"
 crate = "kernel"
