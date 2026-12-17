@@ -83,8 +83,11 @@
 //!   zero; `createraid` never makes one).
 //! - A negative `ssd_rebuild` (only in foreign or crafted metadata) resumes the rebuild at
 //!   strip 0: the C's loop started at the negative strip it gives, reading and writing
-//!   blocks before the chunks' data area, their metadata (docs/OPENBSD_BUGS.md). The
-//!   "resuming rebuild" line is printed as the C's.
+//!   blocks before the chunks' data area (`SR_DATA_OFFSET`, block 528): with 64 KB strips
+//!   (128 blocks), restarts -1 to -3 land in the boot blocks and the boot loader (blocks
+//!   80-527), -4 in the metadata (16-79) and the loader, and -5 or lower below block 16 or
+//!   at a negative block number (docs/OPENBSD_BUGS.md). The "resuming rebuild" line is
+//!   printed as the C's.
 //! - Kept as the C: a write's strips are planned one by one, each with its own parity write
 //!   over its own range of the parity chunk. Two strips of one transfer in the same row
 //!   overlap on the parity chunk only when the strip is smaller than the transfer, which
@@ -1814,7 +1817,7 @@ mod tests {
         // in the workspace): the strips' lengths sum to the transfer, their data offsets are
         // contiguous, each lies inside its strip of its chunk, and `rows()` covers each
         // strip's row.
-        let mut rng = crate::dev::softraid::testsr::Rng(0x5eed_5a1d_0000_0005);
+        let mut rng = Rng(0x5eed_5a1d_0000_0005);
         for _ in 0..4000 {
             let bits = DEV_BSHIFT + rng.below(12) as u32;
             let no_chunk = 1 + rng.below(8) as i64;
@@ -1860,8 +1863,9 @@ mod tests {
             match walk.rows() {
                 None => assert!(strips.is_empty(), "{case:?}"),
                 Some((start, end)) => {
+                    let last = strips[strips.len() - 1].row;
                     assert_eq!(start, strips[0].row * row_size, "{case:?}");
-                    assert_eq!(end % row_size, row_size - 1, "{case:?}");
+                    assert_eq!(end, last * row_size + row_size - 1, "{case:?}");
                     for s in &strips {
                         assert!(start <= s.row * row_size, "{case:?}");
                         assert!(s.row * row_size + row_size - 1 <= end, "{case:?}");
