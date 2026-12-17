@@ -13236,6 +13236,18 @@ kind = "dropped"
 reason = "LZ's compile-time size assertions are the module's layout test, layouts_match_the_c (every structure's size and alignment against the C's, on the host and the target); N7.4f, when bsd's copy went"
 
 [[module]]
+rust = "sys/lib/sysdefs/dev/biovar.rs"
+lz = ["sys/dev/biovar.rs"]
+status = "redesigned"
+notes = "N7.7f A1: <dev/biovar.h> in sysdefs beside bsd's copy; the 16 structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers (bio_cookie, bl_name, bc_dev_list, bc_opaque, bd_data, bb_bootblk, bb_bootldr) usize; sizes, offsets and the BIOC* numbers pinned against the C"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/softraidvar.rs"
+lz = ["sys/dev/softraidvar.rs"]
+status = "redesigned"
+notes = "N7.7f A1: <dev/softraidvar.h>'s on-disk metadata (sr_metadata 168, sr_meta_chunk 92, sr_meta_opt_hdr 24, sr_meta_crypto 2480, sr_meta_boot, sr_meta_keydisk; repr(C, packed), alignment 1, AbiPod) and the crypto discipline's key-derivation structures (kdfinfo 180, kdfpair 32 with usize user pointers) with the SR_META_*/SR_BOOT_*/SR_CRYPTO*/SR_OPT_* constants, in sysdefs beside bsd's copy (LZ's PackedCell structures stay bsd's until part B); sizes and offsets pinned against the C"
+
+[[module]]
 rust = "sys/kernel/fs/buf.rs"
 crate = "kernel"
 lz = ["sys/sys/buf.rs"]
@@ -28676,6 +28688,13 @@ kind = "merged"
 lz = "sys/sys/sensors.rs::KsensorsHead"
 native = ["Ksensordev"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/softraidvar.rs"
+crate = "kernel"
+lz = ["sys/dev/softraidvar.rs"]
+status = "redesigned"
+notes = "N7.7f A1: softraid's metadata area behind bounded views, 0 unsafe: SrMetaArea and SrMetaAreaMut lend sysdefs' packed structures in place through hal::mem::pod::view/view_mut (LZ's unsafe trait SrMetaView and its Cell<u8> casts are bsd's until part B), header(), chunk_at(i), opt_iter() over the ssd_opt_no items (old fixed-length records and variable items), every offset a checked add against the area's length: a damaged chunk is an SrMetaError (OptTooShort, OptPastEnd, ChunkPastEnd, UnknownOldType for F2), never a read outside or a panic; part B adds the kernel structures"
 
 [[module]]
 rust = "sys/kernel/dev/userconf.rs"
