@@ -90,8 +90,16 @@
 //!   two threads that read or write one descriptor at once (a forked child's) discard or
 //!   commit at most what the ring holds, where the C's `size_t` wraps (B11, fixed);
 //!   `audio_event` posts nothing for an index outside the controls, where the C writes
-//!   outside `mix_evbuf` (B12, fixed, latent). B1 to B12 are rows 300 to 311 of
-//!   docs/OPENBSD_BUGS.md, the `audiokqfilter` slip above row 312.
+//!   outside `mix_evbuf` (B12, fixed, latent); a driver method that sleeps, or a quiesced
+//!   entry's sleep, lets the device detach, and the C's next driver call of the same entry
+//!   reached the detached driver: `DVF_ACTIVE` is tested again before it, and the entry
+//!   returns `EIO` (`audio_start_do`'s record start, `audio_stop_do`'s record halt, the
+//!   rest of `audio_close` after `audio_drain` and the halts, `audio_open` after the
+//!   driver's `open`, `audio_mixer_set`'s `commit_settings`; a quiesced sleeper of a
+//!   detached device returns `EIO` where the C slept again), while the calls of the
+//!   parameters' negotiation (`audio_setpar`), none of which gives the kernel lock up in the
+//!   drivers here, run in a row as the C's (B13, fixed). B1 to B12 are rows 300 to 311 of
+//!   docs/OPENBSD_BUGS.md, the `audiokqfilter` slip row 312, B13 row 313.
 //!
 //! ## Redesign
 //! - The softc's mutable words (the rings' counters, the parameters, `mode`, `active`,
@@ -656,13 +664,21 @@ impl<G: ProcGlue> AudioSoftc<G> {
     /// first, unlocked as the C reads the flag (a caller that reads it a moment stale is one
     /// that passed the test just before the quiesce, as in the C); while it says quiesced,
     /// the flag itself is read and slept on under the lock it is set under, so no wakeup is
-    /// lost.
-    fn quiesce_wait(&self, wmesg: &'static str) {
+    /// lost. B13: a device detached while quiesced is `EIO` to its sleepers (the C slept
+    /// again, the flag still set, or went on into the detached driver).
+    fn quiesce_wait(&self, wmesg: &'static str) -> Result<(), Errno> {
         if !self.quiescing.load(Ordering::Relaxed) {
-            return;
+            return Ok(());
         }
         let mut lk = AUDIO_LOCK.lock();
-        while self.st.get(&lk).quiesce {
+        loop {
+            let st = self.st.get(&lk);
+            if !st.quiesce {
+                return Ok(());
+            }
+            if st.dying {
+                return Err(Errno::EIO);
+            }
             let _ = lk.sleep(self.chan(CH_QUIESCE), 0, wmesg);
         }
     }
@@ -1382,6 +1398,10 @@ impl<'a, G: ProcGlue> Au<'a, G> {
             error = r;
         }
         if mode & AUMODE_RECORD != 0 {
+            // B13: the playback start may have slept, and the device detached meanwhile.
+            if mode & AUMODE_PLAY != 0 && self.gone() {
+                return error.and(Err(Errno::EIO));
+            }
             let intr = BlockIntr::new(audio_rintr::<G>, self.arg().clone());
             let r = if caps.contains(HwCaps::TRIGGER_INPUT) {
                 self.hw
@@ -1405,15 +1425,22 @@ impl<'a, G: ProcGlue> Au<'a, G> {
         error
     }
 
-    /// `audio_stop_do`: halts the transfers of the directions open.
-    fn stop_do(&self) {
+    /// `audio_stop_do`: halts the transfers of the directions open. `live` for every
+    /// caller but `audio_detach`: B13, the playback halt may have slept and the device
+    /// detached meanwhile (its own halts made), so the record halt is not made and the
+    /// call is `EIO`.
+    fn stop_do(&self, live: bool) -> Result<(), Errno> {
         let mode = self.sc.st.get(&AUDIO_LOCK.lock()).mode;
         if mode & AUMODE_PLAY != 0 {
             let _ = self.hw.ops.halt_output();
         }
         if mode & AUMODE_RECORD != 0 {
+            if live && mode & AUMODE_PLAY != 0 && self.gone() {
+                return Err(Errno::EIO);
+            }
             let _ = self.hw.ops.halt_input();
         }
+        Ok(())
     }
 
     /// `audio_start`.
@@ -1430,11 +1457,13 @@ impl<'a, G: ProcGlue> Au<'a, G> {
         self.start_do()
     }
 
-    /// `audio_stop`.
-    fn stop(&self) {
-        self.stop_do();
+    /// `audio_stop`; `live` as [`Self::stop_do`]'s, whose error it returns after the
+    /// rings are cleared.
+    fn stop(&self, live: bool) -> Result<(), Errno> {
+        let r = self.stop_do(live);
         self.clear();
         self.sc.st.get_mut(&mut AUDIO_LOCK.lock()).active = false;
+        r
     }
 
     /// `audio_ioc_start`.
@@ -1468,7 +1497,7 @@ impl<'a, G: ProcGlue> Au<'a, G> {
             st.active
         };
         if active {
-            self.stop();
+            self.stop(true)?;
         }
         Ok(())
     }
@@ -1594,6 +1623,10 @@ impl<'a, G: ProcGlue> Au<'a, G> {
             return Err(Errno::EBUSY);
         }
         self.hw.ops.open(flags)?;
+        // B13: the driver's open may have slept, and the device detached meanwhile.
+        if self.gone() {
+            return Err(Errno::EIO);
+        }
         {
             let mut lk = AUDIO_LOCK.lock();
             let st = self.sc.st.get_mut(&mut lk);
@@ -1680,11 +1713,19 @@ impl<'a, G: ProcGlue> Au<'a, G> {
         Ok(())
     }
 
-    /// `audio_close`.
+    /// `audio_close`. B13: `audio_drain` and the halts may sleep; a device detached
+    /// meanwhile was halted and closed by `audio_detach`, so nothing more is asked of its
+    /// driver.
     fn close(&self) {
         let _ = self.drain();
-        if self.sc.st.get(&AUDIO_LOCK.lock()).active {
-            self.stop();
+        if self.gone() {
+            return;
+        }
+        if self.sc.st.get(&AUDIO_LOCK.lock()).active && self.stop(true).is_err() {
+            return;
+        }
+        if self.gone() {
+            return;
         }
         self.hw.ops.close();
         self.sc.st.get_mut(&mut AUDIO_LOCK.lock()).mode = 0;
@@ -1717,7 +1758,7 @@ impl<'a, G: ProcGlue> Au<'a, G> {
         let ndelay = ioflag & IO_NDELAY != 0;
 
         // block if quiesced
-        self.sc.quiesce_wait("au_qrd");
+        self.sc.quiesce_wait("au_qrd")?;
 
         // start automatically if audio_ioc_start() was never called; the test is made in
         // the hold the transfer goes on in (the C reads under the kernel lock), so a stream
@@ -1799,7 +1840,7 @@ impl<'a, G: ProcGlue> Au<'a, G> {
         let copy_output = self.hw.caps.contains(HwCaps::COPY_OUTPUT);
 
         // block if quiesced
-        self.sc.quiesce_wait("au_qwr");
+        self.sc.quiesce_wait("au_qwr")?;
 
         // if IO_NDELAY flag is set then check if there is enough room in the buffer to
         // store at least one byte. If not then don't start the write process.
@@ -1951,7 +1992,7 @@ impl<G: ProcGlue> Au<'_, G> {
     /// `audio_ioctl`: the ioctls of `/dev/audioN` (and those `/dev/audioctlN` shares).
     fn ioctl(&self, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
         // block if quiesced
-        self.sc.quiesce_wait("au_qio");
+        self.sc.quiesce_wait("au_qio")?;
 
         match cmd {
             AUDIO_GETPOS => with_arg::<AudioPos, _>(data, |ap| {
@@ -2042,6 +2083,10 @@ impl<G: ProcGlue> Au<'_, G> {
         if c.dev < nent {
             self.hw.ops.set_port(c)?;
             if self.hw.caps.contains(HwCaps::COMMIT_SETTINGS) {
+                // B13: `set_port` may have slept, and the device detached meanwhile.
+                if self.gone() {
+                    return Err(Errno::EIO);
+                }
                 self.hw.ops.commit_settings()?;
             }
             audio_event(self.sc, c.dev);
@@ -2071,7 +2116,7 @@ impl<G: ProcGlue> Au<'_, G> {
     /// `audio_ioctl_mixer`.
     fn ioctl_mixer(&self, cmd: u64, data: &mut [u8], p: &Thread<G>) -> Result<(), Errno> {
         // block if quiesced
-        self.sc.quiesce_wait("mix_qio");
+        self.sc.quiesce_wait("mix_qio")?;
 
         match cmd {
             AUDIO_MIXER_DEVINFO => with_arg::<MixerDevinfo, _>(data, |d| self.mixer_devinfo(d))?,
@@ -2084,7 +2129,7 @@ impl<G: ProcGlue> Au<'_, G> {
     /// `audio_mixer_read`: the indices of the controls that changed, one native `int` each.
     fn mixer_read(&self, uio: &mut dyn UioMove, ioflag: i32) -> Result<(), Errno> {
         // block if quiesced
-        self.sc.quiesce_wait("mix_qrd");
+        self.sc.quiesce_wait("mix_qrd")?;
 
         let mut lk = AUDIO_LOCK.lock();
 
@@ -2903,7 +2948,7 @@ fn audio_activate<G: ProcGlue>(dev: &DevRef, sc: &AudioSoftc<G>, act: i32) {
             // once quiesce is set, interrupts may occur, but counters are not advanced and
             // consequently processes keep sleeping.
             if mode != 0 && active {
-                au.stop_do();
+                let _ = au.stop_do(true);
             }
 
             // save mixer state
@@ -2987,7 +3032,7 @@ fn audio_detach<G: ProcGlue>(dev: &DevRef, sc: &AudioSoftc<G>) {
             if active {
                 wakeup(sc.chan(CH_PLAY));
                 wakeup(sc.chan(CH_REC));
-                au.stop();
+                let _ = au.stop(false);
             }
             au.hw.ops.close();
             sc.st.get_mut(&mut AUDIO_LOCK.lock()).mode = 0;
@@ -3080,7 +3125,7 @@ mod tests {
     // parameters' negotiation against the C's numbers, then units attached through
     // autoconfiguration (its tests' machine) and driven through the switch entries: the
     // automatic start, the block call-backs, the bounce chunks, the C's bugs fixed or closed
-    // by the shape (B1 to B4 and B6 to B12, each by a test that fails in the C's order), the
+    // by the shape (B1 to B4 and B6 to B13, each by a test that fails in the C's order), the
     // mixer with its own `record` class, the three knote filters,
     // quiesce and wakeup, detach, the volume keys and `kern.audio`.
 
@@ -3127,6 +3172,9 @@ mod tests {
         mute: AtomicI32,
         /// `outputs.master`'s channel count (its levels past the second read as 0).
         nch: i32,
+        /// What the method of that name runs first, once: another thread's work while the
+        /// driver sleeps there (a detach).
+        hook: Mutex<Option<(&'static str, Box<dyn FnOnce() + Send>)>>,
     }
 
     impl FakeState {
@@ -3146,6 +3194,7 @@ mod tests {
                 level: Mutex::new([100, 100]),
                 mute: AtomicI32::new(0),
                 nch: 2,
+                hook: Mutex::new(None),
             };
             f(&mut s);
             Box::leak(Box::new(s))
@@ -3153,6 +3202,26 @@ mod tests {
 
         fn log(&self, m: &'static str, a: usize) {
             self.calls.lock().unwrap().push((m, a));
+        }
+
+        /// `f` run by the next call of the method `m`, before it does anything.
+        fn on(&self, m: &'static str, f: impl FnOnce() + Send + 'static) {
+            *self.hook.lock().unwrap() = Some((m, Box::new(f)));
+        }
+
+        /// Runs the hook of `m`, if one is set.
+        fn fire(&self, m: &str) {
+            let h = {
+                let mut g = self.hook.lock().unwrap();
+                if g.as_ref().is_some_and(|h| h.0 == m) {
+                    g.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, f)) = h {
+                f();
+            }
         }
 
         /// How many times `m` was called.
@@ -3197,6 +3266,7 @@ mod tests {
             self.0.caps
         }
         fn open(&self, flags: i32) -> Result<(), Errno> {
+            self.0.fire("open");
             self.0.log("open", flags as usize);
             Ok(())
         }
@@ -3210,6 +3280,7 @@ mod tests {
             p: &mut AudioParams,
             r: &mut AudioParams,
         ) -> Result<(), Errno> {
+            self.0.log("set_params", 0);
             if self.0.ulaw {
                 for a in [p, r] {
                     a.encoding = AUDIO_ENCODING_ULAW;
@@ -3245,7 +3316,29 @@ mod tests {
             self.0.log("start_input", off);
             Ok(())
         }
+        fn trigger_output(
+            &self,
+            len: usize,
+            _blksz: usize,
+            _intr: BlockIntr,
+            _par: &AudioParams,
+        ) -> Result<(), Errno> {
+            self.0.fire("trigger_output");
+            self.0.log("trigger_output", len);
+            Ok(())
+        }
+        fn trigger_input(
+            &self,
+            len: usize,
+            _blksz: usize,
+            _intr: BlockIntr,
+            _par: &AudioParams,
+        ) -> Result<(), Errno> {
+            self.0.log("trigger_input", len);
+            Ok(())
+        }
         fn halt_output(&self) -> Result<(), Errno> {
+            self.0.fire("halt_output");
             self.0.log("halt_output", 0);
             Ok(())
         }
@@ -3254,6 +3347,7 @@ mod tests {
             Ok(())
         }
         fn set_port(&self, c: &mut MixerCtrl) -> Result<(), Errno> {
+            self.0.fire("set_port");
             self.0.log("set_port", c.dev as usize);
             match c.dev {
                 1 => {
@@ -4605,6 +4699,125 @@ mod tests {
 
         stop(&u);
         audioclose::<Kg>(dev, FREAD | FWRITE, 0, None).unwrap();
+        config_detach(u.dev, 0).unwrap();
+    }
+
+    /// `fake` detaches `u` when its method `m` is called, as a hot unplug while it sleeps.
+    fn detach_in(fake: &FakeState, m: &'static str, u: &Unit) {
+        let dv = u.dev.clone();
+        fake.on(m, move || config_detach(dv, 0).unwrap());
+    }
+
+    #[test]
+    fn b13_a_detach_in_the_playback_start_skips_the_record_start() {
+        let _m = machine();
+        let fake = FakeState::new(HwCaps::TRIGGER_OUTPUT | HwCaps::TRIGGER_INPUT);
+        let u = attach(0, fake, 1);
+        let dev = u.dev_t(0);
+        audioopen::<Kg>(dev, FREAD | FWRITE, 0, thread_of_root()).unwrap();
+        detach_in(fake, "trigger_output", &u);
+        let ulen = u.st(|st| st.play.ulen);
+        // the ring full: started; the C then triggered the record of the detached driver
+        let mut w = Buf::src(std::vec![1; ulen]);
+        assert_eq!(audiowrite::<Kg>(dev, &mut w, IO_NDELAY), Err(Errno::EIO));
+        assert_eq!(fake.count("trigger_output"), 1);
+        assert_eq!(fake.count("trigger_input"), 0);
+        assert!(u.st(|st| st.dying));
+    }
+
+    #[test]
+    fn b13_a_detach_in_the_playback_halt_skips_the_record_halt() {
+        let _m = machine();
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 1);
+        let dev = u.dev_t(0);
+        audioopen::<Kg>(dev, FREAD | FWRITE, 0, thread_of_root()).unwrap();
+        let ulen = u.st(|st| st.play.ulen);
+        audiowrite::<Kg>(dev, &mut Buf::src(std::vec![1; ulen]), IO_NDELAY).unwrap();
+        assert!(u.st(|st| st.active));
+        detach_in(fake, "halt_output", &u);
+        // AUDIO_STOP: detach halts both directions; the C halted the record a second time
+        let mut s = AudioStatus::default();
+        assert_eq!(ioctl(&u, 0, AUDIO_STOP, s, &mut s), Err(Errno::EIO));
+        assert_eq!(fake.count("halt_output"), 2);
+        assert_eq!(fake.count("halt_input"), 1);
+        assert_eq!(fake.count("close"), 1);
+    }
+
+    #[test]
+    fn b13_a_detach_during_close_leaves_the_driver_closed_once() {
+        let _m = machine();
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 1);
+        let dev = u.dev_t(0);
+        audioopen::<Kg>(dev, FWRITE, 0, thread_of_root()).unwrap();
+        let ulen = u.st(|st| st.play.ulen);
+        audiowrite::<Kg>(dev, &mut Buf::src(std::vec![1; ulen]), IO_NDELAY).unwrap();
+        // played out: the drain returns at once, then the halt sleeps and the device goes
+        u.st_mut(|st| st.play.used = 0);
+        detach_in(fake, "halt_output", &u);
+        audioclose::<Kg>(dev, FWRITE, 0, None).unwrap();
+        // closed by audio_detach alone: the C's audio_close closed the detached driver again
+        assert_eq!(fake.count("close"), 1);
+        assert_eq!(u.st(|st| st.mode), 0);
+    }
+
+    #[test]
+    fn b13_a_detach_in_the_driver_s_open_is_eio_before_its_parameters() {
+        let _m = machine();
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 1);
+        detach_in(fake, "open", &u);
+        assert_eq!(
+            audioopen::<Kg>(u.dev_t(0), FWRITE, 0, thread_of_root()),
+            Err(Errno::EIO)
+        );
+        // the C's audio_setpar asked the detached driver for its parameters
+        assert_eq!(fake.count("set_params"), 0);
+        assert_eq!(u.st(|st| st.mode), 0);
+    }
+
+    #[test]
+    fn b13_a_detach_in_set_port_skips_commit_settings() {
+        let _m = machine();
+        let fake = FakeState::new(caps() | HwCaps::COMMIT_SETTINGS);
+        let u = attach(0, fake, 1);
+        detach_in(fake, "set_port", &u);
+        let mut un = MixerCtrlUn::zeroed();
+        un.set_ord(1);
+        let mut c = MixerCtrl {
+            dev: 2,
+            type_: AUDIO_MIXER_ENUM,
+            un,
+        };
+        assert_eq!(
+            ioctl(&u, CTL, AUDIO_MIXER_WRITE, c, &mut c),
+            Err(Errno::EIO)
+        );
+        assert_eq!(fake.count("commit_settings"), 0);
+    }
+
+    #[test]
+    fn b13_a_quiesced_sleeper_of_a_detached_device_is_eio() {
+        let _m = machine();
+        let u = attach(0, FakeState::new(caps()), 1);
+        // quiesced, then detached: the C's sleeper slept again, the flag still set
+        u.st_mut(|st| {
+            st.quiesce = true;
+            st.dying = true;
+        });
+        u.sc().quiescing.store(true, Ordering::Relaxed);
+        let mut p = AudioPos::default();
+        assert_eq!(ioctl(&u, 0, AUDIO_GETPOS, p, &mut p), Err(Errno::EIO));
+        assert_eq!(
+            audioread::<Kg>(u.dev_t(0), &mut Buf::dst(4), IO_NDELAY),
+            Err(Errno::EIO)
+        );
+        u.st_mut(|st| {
+            st.quiesce = false;
+            st.dying = false;
+        });
+        u.sc().quiescing.store(false, Ordering::Relaxed);
         config_detach(u.dev, 0).unwrap();
     }
 }

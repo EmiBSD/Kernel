@@ -106,17 +106,18 @@
 //!   a `start_*` of the call-back stored a new one). `halt_*` empties the slot, so no
 //!   call-back runs after it returns.
 //! - `MixerCtrl` and `MixerDevinfo` cross between the kernel's (`sysdefs`) and `bsd`'s
-//!   layouts (byte-identical, `<sys/audioio.h>`) in place: the kernel's value seen as
-//!   `bsd`'s (`cross`, one `unsafe`), never copied to the stack.
+//!   layouts (byte-identical, `<sys/audioio.h>`) by their bytes, on the heap (`cross`).
 
 use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
-use core::mem::{align_of, size_of};
+use core::mem::size_of;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
+use hal::mem::pod::{at, put, view};
 use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::Guarded;
 use kernel::dev::audio::AUDIO_LOCK;
@@ -137,6 +138,7 @@ use crate::machine::copy::AbiPod;
 use crate::sys::audioio::{MixerCtrl, MixerDevinfo};
 use crate::sys::device::Device;
 use crate::sys::errno::Errno;
+use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::malloc::{M_DEVBUF, M_WAITOK};
 
 /// `void (*intr)(void *)`: the block call-back audio(4) hands to `start_output`,
@@ -352,21 +354,21 @@ macro_rules! legacy {
         // `config_detach` also holds: the parent cannot detach while such an entry runs
         // without sleeping. A new entry finds the unit gone from the device lookup
         // (`ENXIO`); one that slept on the ring (`read`, `write`, `audio_drain`, the mixer's
-        // read) or in `uiomove` tests `DVF_ACTIVE` (cleared by `config_deactivate`
-        // before the detach) or `dying` (set first by `audio_detach`) under the lock before
-        // its next table call. (b) `audio_detach` itself runs before its parent's softc is
-        // freed. (c) The block call-backs run from the driver's own interrupt, which its
-        // halt stops. (d) The volume keys' task is cancelled and waited for by
-        // `audio_detach` (`taskq_del_barrier`). The window left is the C's own and stays
-        // open, as there: when a table function itself sleeps, or an entry sleeps while
-        // quiesced, the kernel lock is given up, and the next table call of the same entry
-        // (`audio_start_do`'s record start after its play start, `audio_stop_do`'s second
-        // halt, `audio_close` after `audio_drain`, `audio_mixer_set`'s `commit_settings`,
-        // an ioctl after the quiesce sleep) is made with no new test. Such a call is sound
-        // only while the parent does not free the handle under a thread inside one of
-        // those entries, which neither the C nor `bsd`'s autoconf enforces (a hot unplug of
-        // uaudio(4) during a sleeping table call; latent on arm64's QEMU machines, where
-        // nothing detaches). The pointer arguments some members take are the edge's ring
+        // read), in `uiomove`, in the quiesce wait, or inside a table function that may
+        // sleep (the driver's `open`, a playback start or halt, `set_port`, `audio_drain`)
+        // tests `DVF_ACTIVE` (cleared by `config_deactivate` before the detach) or `dying`
+        // (set first by `audio_detach`) before its next table call, and returns `EIO` when
+        // the device went (the kernel's B13, docs/OPENBSD_BUGS.md row 313: the C made that
+        // call). (b) `audio_detach` itself runs before its parent's softc is freed. (c) The
+        // block call-backs run from the driver's own interrupt, which its halt stops. (d) The
+        // volume keys' task is cancelled and waited for by `audio_detach`
+        // (`taskq_del_barrier`). What is left is the driver's own part of the contract, as
+        // in the C: its detach must not free the handle while a thread is still inside one
+        // of its table functions, and the calls of the parameters' negotiation
+        // (`audio_setpar`: `set_params`, `round_blocksize`, `set_blksz`, `set_nblks`), which
+        // do not give the kernel lock up in the drivers here, run in a row as the C's (a hot
+        // unplug of uaudio(4) during a driver call that sleeps; latent on arm64's QEMU
+        // machines, where nothing detaches). The pointer arguments some members take are the edge's ring
         // (`LegacyRing`, alive while the kernel's softc holds it, which is past every halt)
         // and the slot of `legacy_intr`, inside `$hw` itself.
         unsafe { ($f)($hw.hdl() $(, $a)*) }
@@ -800,26 +802,24 @@ impl AudioHw for LegacyHw {
     }
 }
 
-/// `k` seen in place as `bsd`'s layout `B` of the same structure (`<sys/audioio.h>`, byte
-/// for byte) and handed to `f`: the mixer's structures between the kernel's `sysdefs` and
-/// the drivers' `sys::audioio`, with no copy of either on the stack (`MixerDevinfo` is 812
-/// bytes, and amd64's kernel stacks are tight).
+/// `k` crossed into `bsd`'s layout `B` of the same structure (`<sys/audioio.h>`, byte for
+/// byte), handed to `f`, and crossed back: the mixer's structures between the kernel's
+/// `sysdefs` and the drivers' `sys::audioio`. Safe code only: the bytes cross on the heap,
+/// `B` lives in a box while `f` runs, and the bytes come back into `k` through a view of
+/// them when they are aligned for a `K` (a copy otherwise), so no `MixerDevinfo` (812
+/// bytes) stays on the stack across `f` (amd64's kernel stacks are tight).
 fn cross<K: sysdefs::base::pod::AbiPod, B: AbiPod, R>(k: &mut K, f: impl FnOnce(&mut B) -> R) -> R {
-    const {
-        assert!(size_of::<K>() == size_of::<B>());
-        assert!(align_of::<K>() >= align_of::<B>());
+    let mut bytes: Vec<u8> = vec![0; size_of::<K>()];
+    put(&mut bytes, 0, k);
+    let mut b: Box<B> = Box::new(ioctl_arg(&bytes));
+    let r = f(&mut b);
+    ioctl_ret(&mut bytes, &*b);
+    if let Some(v) = view::<K>(&bytes, 0) {
+        *k = *v;
+    } else if let Some(v) = at::<K>(&bytes, 0) {
+        *k = v;
     }
-    // SAFETY: the invariant is that a `B` may live where `k` lives. `k` is a valid, aligned,
-    // exclusive reference to `size_of::<K>()` bytes, all initialised (`sysdefs`'s `AbiPod`:
-    // no padding); the `const` block above proves at compile time that a `B` has exactly
-    // that size and needs no stricter alignment, and `B: AbiPod` (`bsd`'s contract,
-    // `machine::copy`) makes every byte pattern a valid `B`, so the bytes are a valid `B`;
-    // and whatever `f` writes through it is a valid `K` again, every pattern being valid for
-    // `K` too. The new reference borrows `k` exclusively for `f`'s call alone (it is moved
-    // into `f` and `k` is not touched until `f` returns), so no alias of either type exists
-    // meanwhile.
-    let b = unsafe { &mut *ptr::from_mut(k).cast::<B>() };
-    f(b)
+    r
 }
 
 /// [`AudioIntr`] of the edge: the kernel's call-back in the slot `arg` (a [`LegacyHw`]'s),

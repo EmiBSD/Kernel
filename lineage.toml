@@ -3389,7 +3389,6 @@ unsafe_left = [
     { item = "LegacyRing::copy_out", paid_by = "N7" },
     { item = "LegacyRing::fill", paid_by = "N7" },
     { item = "LegacyRing::drop", paid_by = "N7" },
-    { item = "cross", paid_by = "N7" },
     { item = "legacy_intr", paid_by = "N7" },
 ]
 
