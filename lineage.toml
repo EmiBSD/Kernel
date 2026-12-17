@@ -5740,17 +5740,87 @@ native = ["Ehci::eoread1", "Ehci::eoread2", "Ehci::eoread4", "Ehci::eowrite1", "
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/dev/usb/if_cdce.rs"
+rust = "sys/kernel/dev/usb/if_cdce.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/if_cdce.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs"]
+status = "redesigned"
 license = "BSD-4"
 
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::CDCE_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::CDCE_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::CDCE_CA"
+native = ["CDCE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::cdce_softc"
+native = []
+kind = "dropped"
+reason = "the Driver trait hands cdce_attach and cdce_detach the typed softc (Cdce); no cast from the device"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::cdce_ifp_softc"
+native = []
+kind = "dropped"
+reason = "the interface's NetDriver is the interface record itself (impl NetDriver for CdceIf): start, ioctl and watchdog receive it as &self instead of the ifp's softc pointer"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::cdce_udev"
+native = []
+kind = "dropped"
+reason = "CdceCore holds the device's counted handle (udev, a DeviceRef) from the attach on; no optional field to unwrap"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::cdce_priv_chain"
+native = ["core_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::cdce_chain_softc"
+native = ["core_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::cdce_chain_priv"
+native = []
+kind = "dropped"
+reason = "a transfer's private argument is the core's counted handle (MArc::erase), not a pointer to its chain; core_of reads it back"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdce.rs::cdce_desc_bytes"
+native = ["cdce_class_descs"]
+kind = "merged"
+
 [[module]]
-rust = "sys/bsd/dev/usb/if_cdcereg.rs"
+rust = "sys/kernel/dev/usb/if_cdcereg.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/if_cdcereg.rs"]
-status = "inherited"
+status = "redesigned"
 license = "BSD-4"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdcereg.rs::CdceChain"
+native = ["CdceState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdcereg.rs::CdceCdata"
+native = ["CdceState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdcereg.rs::CdceSoftc"
+native = ["Cdce", "CdceIf", "CdceCore"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/if_cdcereg.rs::CdceSoftc::get_ifp"
+native = ["CdceCore::ifp"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uaudio.rs"
@@ -5949,8 +6019,103 @@ kind = "renamed"
 [[module]]
 rust = "sys/bsd/dev/usb/ugen.rs"
 lz = ["sys/dev/usb/ugen.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs"]
+status = "redesigned"
+notes = "N7.10e (the flip): the driver is the kernel's (sys/kernel/dev/usb/ugen.rs); this file keeps NUGEN, ugen_cd, the Typed<UgenDriver<BsdProcGlue>> row static and cdevsw[63]'s entry points over the kernel's (N8, N9)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UGEN_CA"
+native = ["UGEN"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ugen.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ugen.rs"]
+status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UgenSoftc"
+native = ["Ugen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Isoreq"
+native = ["UgenCb", "EpState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UgenEndpoint::limit"
+native = []
+kind = "dropped"
+reason = "the ring's end is its length, ring.len() under the endpoint's lock (EpState::ring)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::ugen_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; ugen_lookup answers the counted softc (Ugen) through the kernel's driver"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::ugen_unit"
+native = ["ugen_lookup"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::ugen_dying"
+native = ["Ugen::dying"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::udev_of"
+native = ["Ugen::udev"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc"
+native = ["cdesc_bytes"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::get"
+native = ["cdesc_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::bytes"
+native = ["cdesc_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::bytes_mut"
+native = []
+kind = "dropped"
+reason = "USB_GET_FULL_DESC copies the Vec of usbd_get_cdesc out with UserPtr::copyout_slice, no uio over a raw buffer"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::Cdesc::drop"
+native = []
+kind = "dropped"
+reason = "the free of the M_TEMP copy; usbd_get_cdesc's Vec and cdesc_bytes's MArray free themselves when dropped"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::filt_ugenread_intr"
+native = ["UgenReadIntr::event"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::filt_ugenread_isoc"
+native = ["UgenReadIsoc::event"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UGENREAD_INTR_FILTOPS"
+native = ["UgenEndpoint::INTR_FILTOPS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UGENREAD_ISOC_FILTOPS"
+native = ["UgenEndpoint::ISOC_FILTOPS"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uhid.rs"
@@ -13667,8 +13832,8 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/kernel/dev/usb/ucom.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's)"
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/kernel/dev/usb/ucom.rs", "sys/bsd/dev/usb/ugen.rs"]
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen)"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -17745,7 +17910,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"

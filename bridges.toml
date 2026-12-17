@@ -295,10 +295,11 @@ paid_by = "N10"
 # N7.9b5: chr_major also for the kernel's wsdisplay, wskbd and wsmouse (their rows in bsd's
 # cdevsw[], whose entry names are bsd's shims over the kernel's drivers until the switch moves).
 # N7.10e: chr_major also for the kernel's ucom (its detach's vdevgone, ucom.c:271-280).
+# N7.10e: and for the kernel's ugen(4) (its detach revokes its endpoints' nodes).
 # kernel::fs::spec::Devsw
 [[bridge]]
 trait = "Devsw"
-for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/usb/ucom.rs"]
+for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/usb/ugen.rs"]
 paid_by = "N8"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
@@ -490,7 +491,8 @@ paid_by = "N8"
 # the C's NULL), which LegacyNetDriver answers from the table since N6.3b2 (the route lent for
 # the call through sys/net/route.rs's as_static). Paid when the drivers move (N7: NetDevice,
 # decision 45). N7.3b: the first native hardware implementer, vio(4)'s VioCore
-# (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer.
+# (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
+# CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"

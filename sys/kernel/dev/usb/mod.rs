@@ -36,10 +36,14 @@
 //! ukbd(4) (`ukbd`, with its keymaps, `ukbdmap`), ums(4) (`ums`) and uwacom(4) (`uwacom`).
 //! Then the serial ports (N7.10e): ucom(4) (`ucom`, with what its parents hand it, `ucomvar`)
 //! and its parent uftdi(4) (`uftdi`, with the chip's requests, `uftdireg`).
+//! Then (N7.10e) the generic driver, ugen(4) (`ugen`), and cdce(4), the CDC Ethernet
+//! adapters (`if_cdce`, `if_cdcereg`).
 
 pub mod ehci;
 pub mod ehcireg;
 pub mod ehcivar;
+pub mod if_cdce;
+pub mod if_cdcereg;
 pub mod ohci;
 pub mod ohcireg;
 pub mod ohcivar;
@@ -47,6 +51,7 @@ pub mod ucom;
 pub mod ucomvar;
 pub mod uftdi;
 pub mod uftdireg;
+pub mod ugen;
 pub mod uhci;
 pub mod uhcireg;
 pub mod uhcivar;

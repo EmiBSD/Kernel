@@ -600,3 +600,8 @@ metadata:
 - A worktree-isolated agent's `git -C reference/emibsd-lz show` is refused by the harness; an inherited or call-site-adapted `bsd` file's LZ text is `git show HEAD:sys/bsd/<path>` in the worktree (N7.10e).
 - Moving an LZ file into the kernel: carry its `<TESTS>` zone too (reftests included, `crate::reftest` exists in the kernel); copying only `<CODE>` silently drops LZ's tests (nearly lost uftdireg's four, N7.10e).
 - clippy `int_plus_one` flags the C's `--x >= 0` written `x.fetch_sub(1) - 1 >= 0`; write `x.fetch_sub(1) > 0` with the C's form in a comment (N7.10e ucom).
+- macOS's BSD sed has no `\b`: a word-bounded rename or renumbering over a file is a short python3 regex pass (N7.10e).
+- `just cargo check -p kernel` can print "Fresh" even after a touch; `--tests` rechecks, and a one-line deliberate type error appended (then removed) proves the crate was really compiled (N7.10e).
+- In a worktree, read LZ with `git show e8249449d905:<path>` from the worktree itself: `git -C reference/emibsd-lz ...` is refused by the worktree isolation (N7.10e).
+- clippy on a C-shaped driver (N7.10e ugen): `match .. { Ok(p) => p, Err(_) => {..; return} }` -> `let Ok(p) = .. else {..}`; `a = b.clone()` -> `a.clone_from(&b)`; two `||` arms sharing a test -> factor it; a match arm equal to `_` -> fold it into `_` with the C's comment kept.
+- A smoke that panics at boot only with your driver attached: run it at the base commit in the same worktree (`git checkout -q <base>`, smoke, `git checkout -q <branch>`, all committed first) to prove the regression, and symbolize the stack with DevTools' `llvm-addr2line -f -C -e target/aarch64-emibsd-none-softfloat/debug/bsd <addrs>` (the log's lines carry `\r`: grep the `at 0x..` words out) (N7.10e).

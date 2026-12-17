@@ -279,7 +279,7 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
     /// `BsdCons::attached_unit` compared): pluart(4), the console's KLUDGE row, and the
     /// wscons devices' rows (N7.9b5), which the kernel's wsdisplay, wskbd and wsmouse name,
     /// audio(4)'s (N7.12a), whose detach revokes its vnodes, and uhid's (N7.10b), whose detach
-    /// revokes its nodes.
+    /// revokes its nodes, and ugen's (N7.10e), whose detach revokes its endpoints' nodes.
     fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
         let open: DevTypeOpen = match name {
             b"pluart" => crate::dev::ic::pluart::pluartopen,
@@ -291,6 +291,7 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
             b"audio" => crate::dev::audio::audioopen,
             b"uhid" => crate::dev::usb::uhid::uhidopen,
             b"ucom" => crate::dev::usb::ucom::ucomopen,
+            b"ugen" => crate::dev::usb::ugen::ugenopen,
             _ => return None,
         };
         (0..nchrdev()).find(|&maj| core::ptr::fn_addr_eq(cdevsw(maj).d_open, open))
