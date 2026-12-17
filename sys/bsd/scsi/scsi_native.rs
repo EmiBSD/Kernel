@@ -166,13 +166,13 @@
 /* <CODE> */
 //! The legacy adapter edge: LZ's SCSI midlayer API, kept under LZ's paths
 //! (`scsi::scsiconf`, `scsi::scsi_base`, `scsi::scsi_all`, re-exported by `scsi/mod.rs`) for
-//! the host bus adapters still in `bsd` (vioblk, vioscsi, ahci/atascsi, nvme, mpi,
-//! sdmmc, softraid, umass), over the kernel's midlayer (`kernel::dev::scsi`). An adapter
+//! the host bus adapters still in `bsd` (ahci/atascsi, nvme, mpi, sdmmc, softraid),
+//! over the kernel's midlayer (`kernel::dev::scsi`). An adapter
 //! keeps its table of functions, its pool's `io_get`/`io_put` and its `&'static` transfers
 //! and links; the bus, the links, the pools and the transfers are the kernel's, and this
 //! file translates between the two shapes. Scaffolding (docs/SCAFFOLDING.md): each adapter
-//! leaves it in its own slice (N7.4c vioblk and vioscsi; N7.7a-d,f ahci, nvme, mpi, sdmmc,
-//! softraid; N7.10c umass), and the file goes with the last.
+//! leaves it in its own slice (N7.4c vioblk and vioscsi and N7.10c umass, done; N7.7a-d,f
+//! ahci, nvme, mpi, sdmmc, softraid), and the file goes with the last.
 //!
 //! Upstream: sys/scsi/scsiconf.h @ 3ce1f3f79392
 //! Upstream: sys/scsi/scsiconf.c @ 3ce1f3f79392

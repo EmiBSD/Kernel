@@ -321,7 +321,7 @@
 //! `usbdi_util.h`/`usb_subr.c`'s calls, `usb_mem.h`'s `KERNADDR` and `usb_syncmem`, `usb.h`'s
 //! byte views), kept under LZ's paths (`dev::usb::usbdi`, `usbdivar`, `usbdi_util`,
 //! `usb_subr`, `usb_mem`, re-exported by `dev/usb/mod.rs`) for the class drivers still in
-//! `bsd` (umass, uhidev and its children, ugen, ucom and uftdi, cdce, uaudio), over the
+//! `bsd` (uhidev and its children, ugen, ucom and uftdi, cdce, uaudio), over the
 //! kernel's USB core (`kernel::dev::usb`, N7.10a). A class driver keeps its `&'static`
 //! devices, interfaces, pipes and transfers, its raw buffers and its callbacks; the bus, the
 //! devices, the pipes and the transfers are the kernel's counted handles, and this file

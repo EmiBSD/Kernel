@@ -882,10 +882,10 @@ paid_by = "N7"
 # bsd: a SCSI host adapter (struct scsi_adapter: scsi_cmd, dev_minphys, dev_probe, dev_free,
 # ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
 # flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
-# legacy front's struct scsi_adapter, for the six arm64 HBA fronts that are still bsd's
-# (ahci through atascsi, mpi, nvme, sdmmc, umass, softraid; vioblk and vioscsi implement it in
-# the kernel since N7.4c). The trait stays as API; the row goes with the last legacy HBA
-# (N7.7a-d,f, N7.10c).
+# legacy front's struct scsi_adapter, for the five arm64 HBA fronts that are still bsd's
+# (ahci through atascsi, mpi, nvme, sdmmc, softraid; vioblk and vioscsi implement it in the
+# kernel since N7.4c, umass since N7.10c). The trait stays as API; the row goes with the last
+# legacy HBA (N7.7a-d,f).
 # kernel::dev::scsi::scsiconf::ScsiAdapter
 [[bridge]]
 trait = "ScsiAdapter"
