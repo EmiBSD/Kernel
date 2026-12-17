@@ -199,6 +199,10 @@ use crate::dev::usb::umass_quirks::{UmassProto, umass_lookup};
 use crate::dev::usb::umass_scsi::{
     umass_scsi_attach, umass_scsi_cb, umass_scsi_detach, umass_scsi_sense_cb,
 };
+#[allow(
+    clippy::wildcard_imports,
+    reason = "the two state machines name about 90 of the header's constants"
+)]
 use crate::dev::usb::umassvar::*;
 use crate::dev::usb::usb_subr::usbd_errstr;
 use crate::dev::usb::usbdi::{
@@ -705,13 +709,11 @@ pub fn umass_attach_wire(xname: &[u8; 16], uaa: &UsbAttachArg) -> Option<MArc<Um
         order = &order[..2];
     }
     for &ep in order {
-        match usbd_open_pipe(&iface, epaddr[ep], USBD_EXCLUSIVE_USE) {
-            Ok(p) => pipes[ep] = Some(p),
-            Err(_) => {
-                umass_disco(&udev, &pipes, &[]);
-                return None;
-            }
-        }
+        let Ok(p) = usbd_open_pipe(&iface, epaddr[ep], USBD_EXCLUSIVE_USE) else {
+            umass_disco(&udev, &pipes, &[]);
+            return None;
+        };
+        pipes[ep] = Some(p);
     }
 
     // request a sufficient number of xfer handles
@@ -757,13 +759,11 @@ pub fn umass_attach_wire(xname: &[u8; 16], uaa: &UsbAttachArg) -> Option<MArc<Um
         bounce: Mutexed::new(IPL_SOFTUSB, bounce),
         st: Mutexed::new(IPL_SOFTUSB, UmassState::new(quirks)),
     };
-    match MArc::new(M_USBDEV, M_WAITOK, core) {
-        Some(core) => Some(core),
-        None => {
-            umass_disco(&udev, &pipes, &xfers);
-            None
-        }
+    let core = MArc::new(M_USBDEV, M_WAITOK, core);
+    if core.is_none() {
+        umass_disco(&udev, &pipes, &xfers);
     }
+    core
 }
 
 /// `umass_detach`: the pipes aborted, the attach waited for, a parked command ended
@@ -876,16 +876,15 @@ pub fn umass_polled_transfer(sc: &UmassSoftc, xfer: &XferRef) -> UsbdStatus {
         // start_next_xfer:
         let err = usbd_transfer(&xfer);
         let mut g = sc.st.lock();
-        match g.next_polled.take() {
-            Some(next) => xfer = next,
-            None => {
-                g.polling_depth -= 1;
-                if err.is_err() && err != USBD_IN_PROGRESS {
-                    return err;
-                }
-                return USBD_NORMAL_COMPLETION;
-            }
+        if let Some(next) = g.next_polled.take() {
+            xfer = next;
+            continue;
         }
+        g.polling_depth -= 1;
+        if err.is_err() && err != USBD_IN_PROGRESS {
+            return err;
+        }
+        return USBD_NORMAL_COMPLETION;
     }
 }
 
@@ -960,11 +959,11 @@ fn umass_start_xfer(sc: &UmassSoftc, xfer: &XferRef, s: &Submit) -> UsbdStatus {
 /// commands; UFI's shorter INQUIRY, MODE SENSE and REQUEST SENSE data), on the state of a
 /// softc of command protocol `cmd`.
 pub fn umass_adjust_transfer(cmd: u8, st: &mut UmassState) {
+    const INQUIRY_MAX: u32 = (SID_SCSI2_HDRLEN + SID_SCSI2_ALEN) as u32;
     match cmd {
         UMASS_CPROTO_UFI => {
             st.cbw.bCDBLength = UFI_COMMAND_LENGTH;
             // Adjust the length field in certain scsi commands.
-            const INQUIRY_MAX: u32 = (SID_SCSI2_HDRLEN + SID_SCSI2_ALEN) as u32;
             match st.cbw.CBWCDB[0] {
                 INQUIRY if st.datalen > INQUIRY_MAX => {
                     st.datalen = INQUIRY_MAX;

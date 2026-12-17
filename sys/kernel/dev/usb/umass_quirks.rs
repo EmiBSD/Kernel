@@ -106,6 +106,7 @@ use crate::dev::usb::umassvar::{
     UMASS_CPROTO_UNSPEC, UMASS_QUIRK_WRONG_CSWSIG, UMASS_QUIRK_WRONG_CSWTAG, UMASS_WPROTO_BBB,
     UMASS_WPROTO_CBI, UMASS_WPROTO_CBI_I, UMASS_WPROTO_UNSPEC,
 };
+#[allow(clippy::wildcard_imports, reason = "the table names 89 generated ids")]
 use crate::dev::usb::usbdevs::*;
 use crate::dev::usb::usbdi::{
     UMATCH_DEVCLASS_DEVSUBCLASS_DEVPROTO, UMATCH_NONE, UMATCH_VENDOR_PRODUCT,
