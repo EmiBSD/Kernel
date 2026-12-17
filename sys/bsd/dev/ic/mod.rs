@@ -66,10 +66,6 @@ pub mod lptvar;
 pub mod mc146818reg;
 #[forbid(unsafe_code)]
 pub mod mc6845reg;
-pub mod mpi;
-#[forbid(unsafe_code)]
-pub mod mpireg;
-pub mod mpivar;
 pub mod ne2000;
 #[forbid(unsafe_code)]
 pub mod ne2000reg;

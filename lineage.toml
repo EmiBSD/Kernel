@@ -3730,25 +3730,6 @@ lz = ["sys/dev/ic/mc6845reg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/ic/mpi.rs"
-lz = ["sys/dev/ic/mpi.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sensors.rs"]
-notes = "M16a: the whole driver, no stubs: mpi_attach (unwinding as a labelled block), the doorbell handshake (mpi_init, reset_soft/hard, handshake_send/recv, iocfacts, iocinit), portfacts, portenable, fwupload, manufacturing, get_raid, the ccb pool and iopool (mpi_get_ccb/put_ccb), reply frames, mpi_start/poll/wait/reply/intr, the scsibus adapter (scsi_cmd, scsi_cmd_done, load_xs with SGE chaining, scsi_probe with the virtual-volume and SAS ATAPI checks, scsi_ioctl), the configuration pages (mpi_req_cfg_header/page generic over basic and extended headers, SPI port/device, SAS iou, FC port, coalescing), events (eventnotify/ack, SAS device status, detach, FC rescan task), SPI domain validation (squash_ppr, run_ppr, ppr, inq), bio(4) (BIOCINQ/VOL/DISK, ioctl_cache for DIOCGCACHE/SCACHE) and the volume sensors. MPI_DEBUG (DPRINTF, the page-0 read in mpi_ppr) is not defined and not ported. ccb_cookie is an enum and mpi_poll's rv is ccb_poll_rv (the C leaves the address of a dead stack variable in the ccb after a timeout); C bugs kept: mpi_ioctl_cache reads action_status from the rcb (not its reply), the ccb leaks when mpi_poll fails in portenable/cfg_header/cfg_page/ioctl_cache, mpi_ioctl_vol copies 32 bytes from the 8-byte vendor, mpi_ioctl_disk's strlcpy runs on from vendor_id. Host tests: header kinds, dword views, SGE flags. QEMU (`just smoke-mpi`, both archs): mpi0 (MSI) attaches QEMU's SAS1068, scsibus 8 targets, sd1 (amd64) / sd2 (arm64) 64MB; fdisk/disklabel/newfs/mount/cmp/dd as OpenBSD 8.0 does on the same QEMU"
-
-[[module]]
-rust = "sys/bsd/dev/ic/mpireg.rs"
-lz = ["sys/dev/ic/mpireg.rs"]
-status = "inherited"
-notes = "M16a: the whole header, generated from it and checked: every register, SGE flag, function, IOCStatus, event and config page constant (typed by use: register offsets usize, functions and whoinit u8, IOCStatus u16, flags the width of their member) and every message and page structure (repr(C), or repr(C, packed) where a member is unaligned; sizes and offsets asserted at compile time); the five function-like macros are const fns; the valueless #if notyet MPI_SCSIIO_ERR_STATUS_* block is not ported; mpi_msg_eventack_reply keeps the C's u32 ioc_status at offset 14 (22 bytes packed, 24 in C, size unused). just test-ref compares every define with the header"
-
-[[module]]
-rust = "sys/bsd/dev/ic/mpivar.rs"
-lz = ["sys/dev/ic/mpivar.rs"]
-status = "inherited"
-notes = "M16a: the whole header: struct mpi_dmamem (malloc'ed, &'static), mpi_ccb_bundle (repr(C)), mpi_rcb, mpi_ccb (ccb_cookie is an enum: transfer, poll, wait mutex; mpi_poll's rv is ccb_poll_rv), mpi_softc (Cells; sc_nccbs added to bound the ccb index); MPI_DEBUG not defined and not ported"
-
-[[module]]
 rust = "sys/bsd/dev/ic/ne2000.rs"
 lz = ["sys/dev/ic/ne2000.rs"]
 status = "adapted"
@@ -4632,12 +4613,6 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/dev/pci/if_vmxreg.rs"
 lz = ["sys/dev/pci/if_vmxreg.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/pci/mpi_pci.rs"
-lz = ["sys/dev/pci/mpi_pci.rs"]
-status = "inherited"
-notes = "M16a: the whole file: struct mpi_pci_softc (repr(C), the mpi softc first; Softc), mpi_pci_ca, mpi_devices[] (22 Symbios MPT chips; their PCI_PRODUCT_SYMBIOS_* ids added to pcidevs.rs with a reference-backed test), mpi_pci_match, mpi_pci_attach (first memory BAR, ROM disabled, MSI else INTx at IPL_BIO|IPL_MPSAFE, MPI_F_SPI for the 1030), mpi_pci_detach. The __sparc64__ scsi-initiator-id walk is not ported. mpi* at pci? is cfdata[85] on amd64 and cfdata[70] on arm64 (both GENERICs have it), a parent of scsibus*"
 
 [[module]]
 rust = "sys/bsd/dev/pci/nvme_pci.rs"
@@ -30014,9 +29989,393 @@ lz = ["sys/dev/ic/mpi.rs", "sys/dev/ic/mpivar.rs"]
 status = "redesigned"
 notes = "N7.7c part B: mpi(4) in the kernel, mpivar.h absorbed: one counted MpiCore (the first stage's Facts by value, atomics, the frames, slots and event FIFOs in one IPL_BIO Mutexed MpiState, IOC page 2 in the Rwlocked raid), DmaBuf frames written by offset, a reply's index for struct mpi_rcb, ccb_done/ccb_cookie as the closed enums Done and How, the reply path decoded under st and its Work run with no lock, the time-out policy T1 (Abandoned slots), Regs over Mmio or a scripted IOC in host tests, build_sgl pure, CfgHdr for the two header kinds, the scsibus adapter and iopool as trait impls, bio(4) and the sensors by the kernel's APIs; C bugs rows 1101-1120 of docs/OPENBSD_BUGS.md; bsd's copy stays until the switch"
 
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MPI_CD"
+native = ["sys/kernel/dev/pci/mpi_pci.rs::MPI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MPI_SWITCH"
+native = ["MpiAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MPI_PG_FMT"
+native = []
+kind = "dropped"
+reason = "the %b format of the page flags, read only by MPI_DEBUG's DPRINTF in mpi_req_cfg_page; MPI_DEBUG is not defined (the module's deviations)"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiPod"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe marker for the message and page layouts: mpireg's structures are AbiPod (kernel::dev::ic::mpireg, abi_pod!), read and written through hal's pod and DmaBuf"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_pod"
+native = []
+kind = "dropped"
+reason = "the macro writing LZ's unsafe MpiPod impls: mpireg's abi_pod! declares the layouts"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdrKind"
+native = ["CfgHdr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::EXTENDED"
+native = ["CfgHdr::flags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::from_reply"
+native = ["mpi_req_cfg_header"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::page_length"
+native = ["CfgHdr::page_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::to_request"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::EXTENDED"
+native = ["CfgHdr::flags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::from_reply"
+native = ["mpi_req_cfg_header"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::page_length"
+native = ["CfgHdr::page_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::to_request"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_read_db"
+native = ["Regs::read_db"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_write_db"
+native = ["Regs::write_db"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_read_intr"
+native = ["Regs::read_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_write_intr"
+native = ["Regs::write_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_pop_reply"
+native = ["Regs::pop_reply"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_push_reply_db"
+native = ["Regs::push_reply_db"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_db_int"
+native = ["Regs::wait_db_int"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_db_ack"
+native = ["Regs::wait_db_ack"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_cfg_page_bytes"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_ecfg_page"
+native = ["mpi_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_ecfg_page_bytes"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_pod_bytes_mut"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe byte view of an MpiPod: hal::user's bytes_of_mut over mpireg's AbiPod layouts"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_dwords"
+native = ["mpi_handshake_send", "mpi_handshake_recv"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_rcb_reply"
+native = ["mpi_take_reply"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_scsi_io_get"
+native = ["MpiIo::io_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_scsi_io_put"
+native = ["MpiIo::io_put"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_link_softc"
+native = ["MpiAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_xs_ccb"
+native = ["mpi_io_id"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiInqBundle"
+native = ["mpi_inq_frame"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_dmamem_free"
+native = ["sys/hal/dev/dma.rs::DmaBuf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_get_ccb"
+native = ["MpiIo::io_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_put_ccb"
+native = ["MpiIo::io_put", "mpi_free_slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_get_ccb_io"
+native = ["MpiIo::io_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_put_ccb_io"
+native = ["MpiIo::io_put"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_done"
+native = ["Done", "mpi_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_timeout_xs"
+native = []
+kind = "dropped"
+reason = "the C's function is empty (/* XXX */) and its timeout is set but never added: nothing runs it (the module's deviations)"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_read"
+native = ["Regs::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_write"
+native = ["Regs::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_eq"
+native = ["Regs::wait_eq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_ne"
+native = ["Regs::wait_ne"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_empty_done"
+native = ["Done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_eventack_done"
+native = ["Done", "mpi_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiFwuploadBundle"
+native = ["mpi_fwupload"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiBioArg"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe marker for bio(4)'s argument structures: sysdefs' BiocInq, BiocVol and BiocDisk are AbiPod, read and written with hal::mem::pod"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_bio_arg"
+native = ["mpi_ioctl_inq", "mpi_ioctl_vol", "mpi_ioctl_disk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_bio_put"
+native = ["mpi_ioctl_vol", "mpi_ioctl_disk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_rpg0"
+native = ["mpi_bio_get_pg0_raid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::dwordsof"
+native = ["mpi_handshake_send", "mpi_handshake_recv", "mpi_iocinit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiDmamem"
+native = ["sys/hal/dev/dma.rs::DmaBuf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::mpi_dma_map"
+native = ["sys/hal/dev/dma.rs::DmaBuf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::mpi_dma_dva"
+native = ["sys/hal/dev/dma.rs::DmaBuf::seg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::mpi_dma_kva"
+native = ["sys/hal/dev/dma.rs::DmaBuf::read", "sys/hal/dev/dma.rs::DmaBuf::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcbBundle"
+native = ["MCB_SGL", "MCB_SENSE"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time checks of MpiCcbBundle against MPI_REQUEST_SIZE and of its SGL offset: the bundle is the offsets MCB_SGL and MCB_SENSE inside a request frame, which build_sgl's bound (MPI_MAX_SGL) and the frame's DmaBuf writes keep"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiRcb"
+native = ["mpi_take_reply", "MpiState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiDoneFn"
+native = ["Done"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCookie"
+native = ["How"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcbState"
+native = ["CcbState"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcb"
+native = ["Ccb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcb::sc"
+native = []
+kind = "dropped"
+reason = "a slot is the index of the core's slot array, reached from the core that owns it; no back link"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcb::cmd"
+native = ["mpi_frame", "mpi_start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc"
+native = ["MpiCore", "MpiState", "Raid"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::regs"
+native = ["Regs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::dmat"
+native = ["MpiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::requests"
+native = ["MpiState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::replies"
+native = ["MpiState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::ccb"
+native = ["MpiState", "mpi_io_id"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::rcb"
+native = ["mpi_take_reply"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::cookie"
+native = []
+kind = "dropped"
+reason = "the raw scsi_iopool cookie: the pool holds the adapter's counted handle (MpiIo, an IoSource)"
+
 [[module]]
 rust = "sys/kernel/dev/pci/mpi_pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/mpi_pci.rs"]
 status = "redesigned"
 notes = "N7.7c part B: mpi(4) at pci in the kernel beside bsd's copy (the switch registers MPI in ioconf): a native Driver whose softc holds the core's counted handle (set by mpi_attach) and the chipset and interrupt cookie under a lock; the interrupt's argument the softc's counted handle; bio(4)'s entry reads the core from the softc; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/mpi_pci.rs::MpiPciSoftc"
+native = ["MpiPci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/mpi_pci.rs::MPI_PCI_CA"
+native = ["MpiPciDriver", "MPI"]
+kind = "merged"
