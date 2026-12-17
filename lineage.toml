@@ -29839,3 +29839,10 @@ rust = "sys/kernel/net/if_vlan.rs"
 crate = "kernel"
 reason = "N7.8d, the user's decision of 2026-11-29 (\"aqui\"): vlan(4) and svlan(4), if_vlan.c, which LZ never ported (NVLAN 0 at every site), written here from the C: the two cloners (Cloner), the softc its own NetDriver (enqueue, qstart, ioctl; as_any the typed if_softc), the tag tables as SmrArcWord<VlanEntry, MArc> chains of immutable records (one per publication, swapped on a key change), vlan_input/vlan_inject for ether_input and the offloads, up/down, the parent's link and detach hooks, the multicast records in a Mutexed chain; the softc leaked on destroy as lo's (U80); 0 unsafe"
 upstream = ["sys/net/if_vlan.c"]
+
+[[module]]
+rust = "sys/kernel/dev/ic/mpireg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/mpireg.rs"]
+status = "redesigned"
+notes = "N7.7c part A: mpireg.h in the kernel beside bsd's copy (deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
