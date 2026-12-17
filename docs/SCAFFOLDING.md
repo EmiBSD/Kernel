@@ -458,6 +458,14 @@ Locations are on `main` at the commit that last edited this file.
 | usb(4)'s device switch shims `usbopen`, `usbclose`, `usbioctl` under LZ's names over the kernel's, and `UsbWire`/`usb_wire_at` (byte views of the descriptors the class drivers read, `unsafe trait`) | `sys/bsd/dev/usb/usb.rs:178`, `:183`, `:188`, `:127`, `:160` | the machine's `cdevsw` is `bsd`'s; the class drivers read descriptors in place | N8 (the device switch) for the shims; `UsbWire` with the edge |
 | The four controllers' DMA tag: the kernel's xhci, ehci, ohci and uhci reach `pa_dmat` through the PCI edge's `LegacyDmaMemory` (the `DMA_REFS` row above), which answers `DmaTag::memory` (ehci keeps it as `Ehci::dmat`, `sys/kernel/dev/usb/ehcivar.rs:687`, and carves its descriptors from `usb_allocmem_chunks`; ohci's descriptor blocks, `ohci_desc_block`, and uhci's descriptor chunks, `uhci_grow`, ask `sc.dmat.memory()`; `usb_allocmem` reaches the same memory through the bus's tag) | `sys/bsd/dev/pci/pci_native.rs:260`; `sys/kernel/dev/usb/ehcivar.rs:687`; `sys/kernel/dev/usb/ohci.rs` (`ohci_desc_block`); `sys/kernel/dev/usb/uhci.rs` (`uhci_grow`) | the host bridge that offers the tag is still `bsd`'s | N7's `bus_dma` allocation half |
 
+## bio(4)'s legacy edge (N7.7f)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| bio(4)'s device switch entry points `bioattach`, `bioopen`, `bioclose`, `bioioctl` under LZ's names, the last over the kernel's `bioioctl(cmd, addr)`, and `NBIO` | `sys/bsd/dev/bio.rs:109` | `cdevsw[79]` and `pdevinit[]` are still `bsd`'s tables | N8 (the device switch) |
+| The legacy registration: `bio_register(&'static Device, BioIoctl)`, `bio_unregister(&Device)` and `bio_status_init(&mut BioStatus, &Device)` over the kernel's, a `LEGACY` table of the controllers' functions by node and the trampoline `legacy_bioctl` the kernel's registry calls (one leaf mutex more per legacy controller's ioctl, on bioctl(8)'s path), and LZ's `bio_info`/`bio_warn`/`bio_error`/`bio_status` path re-exported | `sys/bsd/dev/bio.rs:79`, `:106`, `:128`, `:165`, `:177` | mpi(4), nvme(4) and softraid(4) are `bsd`'s and register a legacy header with a `fn(&Device, ..)` | N7.7a (mpi), N7.7c (nvme), N7.7f part D (softraid) |
+| `sys/bsd/dev/biovar.rs` half a re-export: the constants and the pointer-free structures (`BioMsg`, `BioStatus`, `BiocDiskPatrol`) are `sysdefs::dev::biovar`'s, the twelve structures with a user pointer still LZ's `*mut c_void` ones | `sys/bsd/dev/biovar.rs:74` | softraid's crypto discipline (`softraid_crypto.rs`, N8's) tests and casts those pointers, and part A touches it at no line | N7.7f part D, then the file at N9 |
+
 ## Arriving
 
 Nothing announced.

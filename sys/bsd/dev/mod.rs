@@ -34,6 +34,7 @@ pub mod acpi;
 pub mod ata;
 pub mod audio;
 pub mod audio_if;
+#[forbid(unsafe_code)]
 pub mod bio;
 #[forbid(unsafe_code)]
 pub mod biovar;

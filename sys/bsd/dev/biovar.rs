@@ -52,6 +52,10 @@
 //! which start with a `struct bio`. `kern_pledge.c`'s `pledge_ioctl` allows `BIOCINQ`,
 //! `BIOCDISK`, `BIOCINSTALLBOOT` and friends for the `disklabel` promise.
 //!
+//! The constants and the structures without a user pointer (`struct bio_msg`, `struct
+//! bio_status`, `bd_patrol`) are `sysdefs::dev::biovar`'s, re-exported (N7.7f); the
+//! structures with one stay here until softraid's crypto discipline moves (N7.7f part D).
+//!
 //! ## Deviations
 //! - The `_KERNEL` prototypes (`bio_register`, `bio_unregister`, `bio_status_init`,
 //!   `bio_status`, `bio_info`, `bio_warn`, `bio_error`) are functions of `dev/bio.c`; they
@@ -67,50 +71,28 @@
 
 use core::ffi::c_void;
 
-use crate::sys::ioccom::_iowr;
-
-/// `BIO_MSG_COUNT`: messages in a `struct bio_status`.
-pub const BIO_MSG_COUNT: usize = 5;
-/// `BIO_MSG_LEN`: bytes in a `bm_msg`.
-pub const BIO_MSG_LEN: usize = 128;
-
-/// `struct bio_msg`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct BioMsg {
-    /// `bm_type`: one of the `BIO_MSG_*` types.
-    pub bm_type: i32,
-    /// `bm_msg`: the message, NUL terminated.
-    pub bm_msg: [u8; BIO_MSG_LEN],
-}
-
-/// `BIO_MSG_INFO`.
-pub const BIO_MSG_INFO: i32 = 1;
-/// `BIO_MSG_WARN`.
-pub const BIO_MSG_WARN: i32 = 2;
-/// `BIO_MSG_ERROR`.
-pub const BIO_MSG_ERROR: i32 = 3;
-
-/// `struct bio_status`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct BioStatus {
-    /// `bs_controller`: the controller's device name.
-    pub bs_controller: [u8; 16],
-    /// `bs_status`: one of the `BIO_STATUS_*` values.
-    pub bs_status: i32,
-    /// `bs_msg_count`: how many of `bs_msgs` are used.
-    pub bs_msg_count: i32,
-    /// `bs_msgs`.
-    pub bs_msgs: [BioMsg; BIO_MSG_COUNT],
-}
-
-/// `BIO_STATUS_UNKNOWN`.
-pub const BIO_STATUS_UNKNOWN: i32 = 0;
-/// `BIO_STATUS_SUCCESS`.
-pub const BIO_STATUS_SUCCESS: i32 = 1;
-/// `BIO_STATUS_ERROR`.
-pub const BIO_STATUS_ERROR: i32 = 2;
+pub use sysdefs::dev::biovar::{
+    BIO_MSG_COUNT, BIO_MSG_ERROR, BIO_MSG_INFO, BIO_MSG_LEN, BIO_MSG_WARN, BIO_STATUS_ERROR,
+    BIO_STATUS_SUCCESS, BIO_STATUS_UNKNOWN, BIOC_ALARM, BIOC_BLINK, BIOC_CREATERAID, BIOC_CRMAXLEN,
+    BIOC_CVUNKNOWN, BIOC_CVUNKNOWN_S, BIOC_CVWRITEBACK, BIOC_CVWRITEBACK_S, BIOC_CVWRITETHROUGH,
+    BIOC_CVWRITETHROUGH_S, BIOC_DELETERAID, BIOC_DEVLIST, BIOC_DISCIPLINE, BIOC_DISK,
+    BIOC_GASTATUS, BIOC_GPSTATUS, BIOC_INQ, BIOC_INSTALLBOOT, BIOC_PATROL, BIOC_SADISABLE,
+    BIOC_SAENABLE, BIOC_SASILENCE, BIOC_SATEST, BIOC_SBALARM, BIOC_SBBLINK, BIOC_SBUNBLINK,
+    BIOC_SCBOOTABLE, BIOC_SCDEVT, BIOC_SCFORCE, BIOC_SCNOAUTOASSEMBLE, BIOC_SDCLEARMETA,
+    BIOC_SDFAILED, BIOC_SDFAILED_S, BIOC_SDHOTSPARE, BIOC_SDHOTSPARE_S, BIOC_SDINVALID,
+    BIOC_SDINVALID_S, BIOC_SDOFFLINE, BIOC_SDOFFLINE_S, BIOC_SDONLINE, BIOC_SDONLINE_S,
+    BIOC_SDREBUILD, BIOC_SDREBUILD_S, BIOC_SDSCRUB, BIOC_SDSCRUB_S, BIOC_SDUNUSED, BIOC_SDUNUSED_S,
+    BIOC_SETSTATE, BIOC_SOIN, BIOC_SOINOUT_FAILED, BIOC_SOINOUT_OK, BIOC_SOINVALID, BIOC_SOOUT,
+    BIOC_SPAUTO, BIOC_SPDISABLE, BIOC_SPMANUAL, BIOC_SPMAUTO, BIOC_SPMDISABLED, BIOC_SPMMANUAL,
+    BIOC_SPSABORTED, BIOC_SPSACTIVE, BIOC_SPSREADY, BIOC_SPSSTOPPED, BIOC_SPSTART, BIOC_SPSTOP,
+    BIOC_SSHOTSPARE, BIOC_SSOFFLINE, BIOC_SSONLINE, BIOC_SSOTHER_DEVT, BIOC_SSOTHER_UNUSED,
+    BIOC_SSREBUILD, BIOC_SVBUILDING, BIOC_SVBUILDING_S, BIOC_SVDEGRADED, BIOC_SVDEGRADED_S,
+    BIOC_SVINVALID, BIOC_SVINVALID_S, BIOC_SVOFFLINE, BIOC_SVOFFLINE_S, BIOC_SVONLINE,
+    BIOC_SVONLINE_S, BIOC_SVREBUILD, BIOC_SVREBUILD_S, BIOC_SVSCRUB, BIOC_SVSCRUB_S, BIOC_VOL,
+    BIOCALARM, BIOCBLINK, BIOCCREATERAID, BIOCDELETERAID, BIOCDISCIPLINE, BIOCDISK, BIOCINQ,
+    BIOCINSTALLBOOT, BIOCLOCATE, BIOCPATROL, BIOCSETSTATE, BIOCVOL, BioMsg, BioStatus,
+    BiocDiskPatrol,
+};
 
 /// `struct bio`: the head of every bio(4) ioctl argument.
 #[repr(C)]
@@ -122,8 +104,6 @@ pub struct Bio {
     pub bio_status: BioStatus,
 }
 
-/// `BIOCLOCATE`: convert name to a cookie.
-pub const BIOCLOCATE: u64 = _iowr::<BioLocate>(b'B', 0);
 /// `struct bio_locate`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -134,8 +114,6 @@ pub struct BioLocate {
     pub bl_name: *mut u8,
 }
 
-/// `BIOCINQ`.
-pub const BIOCINQ: u64 = _iowr::<BiocInq>(b'B', 32);
 /// `struct bioc_inq`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -148,18 +126,6 @@ pub struct BiocInq {
     pub bi_novol: i32,
     /// `bi_nodisk`: nr of total disks.
     pub bi_nodisk: i32,
-}
-
-/// `BIOCDISK`.
-pub const BIOCDISK: u64 = _iowr::<BiocDisk>(b'B', 33);
-/// The anonymous `bd_patrol` struct of `struct bioc_disk`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BiocDiskPatrol {
-    /// `bdp_percent`.
-    pub bdp_percent: i32,
-    /// `bdp_seconds`.
-    pub bdp_seconds: i32,
 }
 
 /// `struct bioc_disk`: a disk in a RAID volume.
@@ -198,41 +164,6 @@ pub struct BiocDisk {
     pub bd_patrol: BiocDiskPatrol,
 }
 
-/// `BIOC_SDONLINE`.
-pub const BIOC_SDONLINE: i32 = 0x00;
-/// `BIOC_SDONLINE_S`.
-pub const BIOC_SDONLINE_S: &str = "Online";
-/// `BIOC_SDOFFLINE`.
-pub const BIOC_SDOFFLINE: i32 = 0x01;
-/// `BIOC_SDOFFLINE_S`.
-pub const BIOC_SDOFFLINE_S: &str = "Offline";
-/// `BIOC_SDFAILED`.
-pub const BIOC_SDFAILED: i32 = 0x02;
-/// `BIOC_SDFAILED_S`.
-pub const BIOC_SDFAILED_S: &str = "Failed";
-/// `BIOC_SDREBUILD`.
-pub const BIOC_SDREBUILD: i32 = 0x03;
-/// `BIOC_SDREBUILD_S`.
-pub const BIOC_SDREBUILD_S: &str = "Rebuild";
-/// `BIOC_SDHOTSPARE`.
-pub const BIOC_SDHOTSPARE: i32 = 0x04;
-/// `BIOC_SDHOTSPARE_S`.
-pub const BIOC_SDHOTSPARE_S: &str = "Hot spare";
-/// `BIOC_SDUNUSED`.
-pub const BIOC_SDUNUSED: i32 = 0x05;
-/// `BIOC_SDUNUSED_S`.
-pub const BIOC_SDUNUSED_S: &str = "Unused";
-/// `BIOC_SDSCRUB`.
-pub const BIOC_SDSCRUB: i32 = 0x06;
-/// `BIOC_SDSCRUB_S`.
-pub const BIOC_SDSCRUB_S: &str = "Scrubbing";
-/// `BIOC_SDINVALID`.
-pub const BIOC_SDINVALID: i32 = 0xff;
-/// `BIOC_SDINVALID_S`.
-pub const BIOC_SDINVALID_S: &str = "Invalid";
-
-/// `BIOCVOL`.
-pub const BIOCVOL: u64 = _iowr::<BiocVol>(b'B', 34);
 /// `struct bioc_vol`: a RAID volume.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -264,50 +195,6 @@ pub struct BiocVol {
     pub bv_vendor: [u8; 32],
 }
 
-/// `BIOC_SVONLINE`.
-pub const BIOC_SVONLINE: i32 = 0x00;
-/// `BIOC_SVONLINE_S`.
-pub const BIOC_SVONLINE_S: &str = "Online";
-/// `BIOC_SVOFFLINE`.
-pub const BIOC_SVOFFLINE: i32 = 0x01;
-/// `BIOC_SVOFFLINE_S`.
-pub const BIOC_SVOFFLINE_S: &str = "Offline";
-/// `BIOC_SVDEGRADED`.
-pub const BIOC_SVDEGRADED: i32 = 0x02;
-/// `BIOC_SVDEGRADED_S`.
-pub const BIOC_SVDEGRADED_S: &str = "Degraded";
-/// `BIOC_SVBUILDING`.
-pub const BIOC_SVBUILDING: i32 = 0x03;
-/// `BIOC_SVBUILDING_S`.
-pub const BIOC_SVBUILDING_S: &str = "Building";
-/// `BIOC_SVSCRUB`.
-pub const BIOC_SVSCRUB: i32 = 0x04;
-/// `BIOC_SVSCRUB_S`.
-pub const BIOC_SVSCRUB_S: &str = "Scrubbing";
-/// `BIOC_SVREBUILD`.
-pub const BIOC_SVREBUILD: i32 = 0x05;
-/// `BIOC_SVREBUILD_S`.
-pub const BIOC_SVREBUILD_S: &str = "Rebuild";
-/// `BIOC_SVINVALID`.
-pub const BIOC_SVINVALID: i32 = 0xff;
-/// `BIOC_SVINVALID_S`.
-pub const BIOC_SVINVALID_S: &str = "Invalid";
-
-/// `BIOC_CVUNKNOWN`.
-pub const BIOC_CVUNKNOWN: i32 = 0x00;
-/// `BIOC_CVUNKNOWN_S`.
-pub const BIOC_CVUNKNOWN_S: &str = "";
-/// `BIOC_CVWRITEBACK`.
-pub const BIOC_CVWRITEBACK: i32 = 0x01;
-/// `BIOC_CVWRITEBACK_S`.
-pub const BIOC_CVWRITEBACK_S: &str = "WB";
-/// `BIOC_CVWRITETHROUGH`.
-pub const BIOC_CVWRITETHROUGH: i32 = 0x02;
-/// `BIOC_CVWRITETHROUGH_S`.
-pub const BIOC_CVWRITETHROUGH_S: &str = "WT";
-
-/// `BIOCALARM`.
-pub const BIOCALARM: u64 = _iowr::<BiocAlarm>(b'B', 35);
 /// `struct bioc_alarm`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -321,19 +208,6 @@ pub struct BiocAlarm {
     pub ba_status: i32,
 }
 
-/// `BIOC_SADISABLE`: disable alarm.
-pub const BIOC_SADISABLE: i32 = 0x00;
-/// `BIOC_SAENABLE`: enable alarm.
-pub const BIOC_SAENABLE: i32 = 0x01;
-/// `BIOC_SASILENCE`: silence alarm.
-pub const BIOC_SASILENCE: i32 = 0x02;
-/// `BIOC_GASTATUS`: get status.
-pub const BIOC_GASTATUS: i32 = 0x03;
-/// `BIOC_SATEST`: test alarm.
-pub const BIOC_SATEST: i32 = 0x04;
-
-/// `BIOCBLINK`.
-pub const BIOCBLINK: u64 = _iowr::<BiocBlink>(b'B', 36);
 /// `struct bioc_blink`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -349,15 +223,6 @@ pub struct BiocBlink {
     pub bb_status: i32,
 }
 
-/// `BIOC_SBUNBLINK`: disable blinking.
-pub const BIOC_SBUNBLINK: i32 = 0x00;
-/// `BIOC_SBBLINK`: enable blink.
-pub const BIOC_SBBLINK: i32 = 0x01;
-/// `BIOC_SBALARM`: enable alarm blink.
-pub const BIOC_SBALARM: i32 = 0x02;
-
-/// `BIOCSETSTATE`.
-pub const BIOCSETSTATE: u64 = _iowr::<BiocSetstate>(b'B', 37);
 /// `struct bioc_setstate`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -381,22 +246,6 @@ pub struct BiocSetstate {
     pub bs_volid: i32,
 }
 
-/// `BIOC_SSOTHER_UNUSED`.
-pub const BIOC_SSOTHER_UNUSED: u16 = 0x00;
-/// `BIOC_SSOTHER_DEVT`.
-pub const BIOC_SSOTHER_DEVT: u16 = 0x01;
-
-/// `BIOC_SSONLINE`: online disk.
-pub const BIOC_SSONLINE: i32 = 0x00;
-/// `BIOC_SSOFFLINE`: offline disk.
-pub const BIOC_SSOFFLINE: i32 = 0x01;
-/// `BIOC_SSHOTSPARE`: mark as hotspare.
-pub const BIOC_SSHOTSPARE: i32 = 0x02;
-/// `BIOC_SSREBUILD`: rebuild on this disk.
-pub const BIOC_SSREBUILD: i32 = 0x03;
-
-/// `BIOCCREATERAID`.
-pub const BIOCCREATERAID: u64 = _iowr::<BiocCreateraid>(b'B', 38);
 /// `struct bioc_createraid`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -423,32 +272,6 @@ pub struct BiocCreateraid {
     pub bc_opaque: *mut c_void,
 }
 
-/// `BIOC_CRMAXLEN`.
-pub const BIOC_CRMAXLEN: i32 = 1024;
-
-/// `BIOC_SCFORCE`: do not assemble, force create.
-pub const BIOC_SCFORCE: u32 = 0x01;
-/// `BIOC_SCDEVT`: dev_t array or string in dev_list.
-pub const BIOC_SCDEVT: u32 = 0x02;
-/// `BIOC_SCNOAUTOASSEMBLE`: do not assemble during autoconf.
-pub const BIOC_SCNOAUTOASSEMBLE: u32 = 0x04;
-/// `BIOC_SCBOOTABLE`: device is bootable.
-pub const BIOC_SCBOOTABLE: u32 = 0x08;
-
-/// `BIOC_SOINVALID`: no opaque pointer.
-pub const BIOC_SOINVALID: u32 = 0x00;
-/// `BIOC_SOIN`: kernel perspective direction.
-pub const BIOC_SOIN: u32 = 0x01;
-/// `BIOC_SOOUT`: kernel perspective direction.
-pub const BIOC_SOOUT: u32 = 0x02;
-
-/// `BIOC_SOINOUT_FAILED`: operation failed.
-pub const BIOC_SOINOUT_FAILED: u32 = 0x00;
-/// `BIOC_SOINOUT_OK`: operation succeeded.
-pub const BIOC_SOINOUT_OK: u32 = 0x01;
-
-/// `BIOCDELETERAID`.
-pub const BIOCDELETERAID: u64 = _iowr::<BiocDeleteraid>(b'B', 39);
 /// `struct bioc_deleteraid`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -461,11 +284,6 @@ pub struct BiocDeleteraid {
     pub bd_dev: [u8; 16],
 }
 
-/// `BIOC_SDCLEARMETA`: clear metadata region.
-pub const BIOC_SDCLEARMETA: u32 = 0x01;
-
-/// `BIOCDISCIPLINE`.
-pub const BIOCDISCIPLINE: u64 = _iowr::<BiocDiscipline>(b'B', 40);
 /// `struct bioc_discipline`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -482,8 +300,6 @@ pub struct BiocDiscipline {
     pub bd_data: *mut c_void,
 }
 
-/// `BIOCINSTALLBOOT`.
-pub const BIOCINSTALLBOOT: u64 = _iowr::<BiocInstallboot>(b'B', 41);
 /// `struct bioc_installboot`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -502,8 +318,6 @@ pub struct BiocInstallboot {
     pub bb_bootldr_size: u32,
 }
 
-/// `BIOCPATROL`.
-pub const BIOCPATROL: u64 = _iowr::<BiocPatrol>(b'B', 42);
 /// `struct bioc_patrol`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -526,64 +340,9 @@ pub struct BiocPatrol {
     pub bp_autonow: i32,
 }
 
-/// `BIOC_SPSTOP`: stop patrol.
-pub const BIOC_SPSTOP: i32 = 0x00;
-/// `BIOC_SPSTART`: start patrol.
-pub const BIOC_SPSTART: i32 = 0x01;
-/// `BIOC_GPSTATUS`: get status.
-pub const BIOC_GPSTATUS: i32 = 0x02;
-/// `BIOC_SPDISABLE`: disable patrol.
-pub const BIOC_SPDISABLE: i32 = 0x03;
-/// `BIOC_SPAUTO`: enable patrol as auto.
-pub const BIOC_SPAUTO: i32 = 0x04;
-/// `BIOC_SPMANUAL`: enable patrol as manual.
-pub const BIOC_SPMANUAL: i32 = 0x05;
-
-/// `BIOC_SPMAUTO`.
-pub const BIOC_SPMAUTO: i32 = 0x00;
-/// `BIOC_SPMMANUAL`.
-pub const BIOC_SPMMANUAL: i32 = 0x01;
-/// `BIOC_SPMDISABLED`.
-pub const BIOC_SPMDISABLED: i32 = 0x02;
-
-/// `BIOC_SPSSTOPPED`.
-pub const BIOC_SPSSTOPPED: i32 = 0x00;
-/// `BIOC_SPSREADY`.
-pub const BIOC_SPSREADY: i32 = 0x01;
-/// `BIOC_SPSACTIVE`.
-pub const BIOC_SPSACTIVE: i32 = 0x02;
-/// `BIOC_SPSABORTED`.
-pub const BIOC_SPSABORTED: i32 = 0xff;
-
 // kernel and userspace defines
 
-/// `BIOC_INQ`.
-pub const BIOC_INQ: u32 = 0x0001;
-/// `BIOC_DISK`.
-pub const BIOC_DISK: u32 = 0x0002;
-/// `BIOC_VOL`.
-pub const BIOC_VOL: u32 = 0x0004;
-/// `BIOC_ALARM`.
-pub const BIOC_ALARM: u32 = 0x0008;
-/// `BIOC_BLINK`.
-pub const BIOC_BLINK: u32 = 0x0010;
-/// `BIOC_SETSTATE`.
-pub const BIOC_SETSTATE: u32 = 0x0020;
-/// `BIOC_CREATERAID`.
-pub const BIOC_CREATERAID: u32 = 0x0040;
-/// `BIOC_DELETERAID`.
-pub const BIOC_DELETERAID: u32 = 0x0080;
-/// `BIOC_DISCIPLINE`.
-pub const BIOC_DISCIPLINE: u32 = 0x0100;
-/// `BIOC_INSTALLBOOT`.
-pub const BIOC_INSTALLBOOT: u32 = 0x0200;
-/// `BIOC_PATROL`.
-pub const BIOC_PATROL: u32 = 0x0400;
-
 // user space defines
-
-/// `BIOC_DEVLIST`.
-pub const BIOC_DEVLIST: u32 = 0x10000;
 
 // Sizes (LP64: amd64 and arm64) and the offsets after pointers and 64-bit fields, as the C
 // compiler lays the structures out.

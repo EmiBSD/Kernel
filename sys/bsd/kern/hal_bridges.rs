@@ -511,9 +511,6 @@ pub fn hal_bridges_register() {
     // sysctl(2)'s nodes still in bsd, its bounded variables, the disk list's export and
     // physmem, for kernel::base::sysctl's dispatcher (N4.6b).
     crate::kern::kern_sysctl::sysctl_register_legacy();
-    // bio(4)'s registry for the kernel's scsibus (N7.4c): every bus registers, one under a
-    // kernel adapter (vioblk, vioscsi) included; bio(4) is still bsd's.
-    crate::scsi::scsi_native::scsibus_bio_install();
     // The keyboard's audio keys (N7.9b5): audio(4) is still bsd's.
     kernel::dev::wscons::wskbd::wskbd_audio_register(&BSD_KBD_AUDIO);
     // amd64's shootdowns; a machine that broadcasts its TLB invalidations (arm64) has none.
