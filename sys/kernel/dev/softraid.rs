@@ -37,9 +37,9 @@
 /* <CODE> */
 //! softraid(4)'s core: the I/O engine of a volume (work units, ccbs, their scheduling and
 //! completion, the emulated SCSI commands every discipline shares) and the discipline's
-//! default functions (N7.7f part B). The disciplines (`softraid_raid0`, `softraid_raid1`,
-//! `softraid_concat`, ...) build each unit's ccbs; the volume's metadata, the ioctls, the
-//! assembly, the hot spares and the rebuild follow in this file.
+//! default functions, and the volume's metadata (N7.7f part B). The disciplines
+//! (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's ccbs; the
+//! ioctls, the assembly, the hot spares and the rebuild follow in this file.
 //!
 //! Upstream: sys/dev/softraid.c @ 3ce1f3f79392
 //! LZ: sys/dev/softraid.rs@e8249449d905
@@ -71,6 +71,25 @@
 //!   constraint, and a chunk's driver loads any kernel address through `bus_dma(9)`.
 //! - A discipline without `sd_start_discipline` that is not a system disk panics with a
 //!   message instead of calling through `NULL` (no discipline of the C's is such).
+//! - Metadata read from a chunk (B2) is refused, not trusted: an optional item whose
+//!   checksum is wrong or an old item of an unknown type prints the C's panic text as a line
+//!   and fails the read (the C panics, softraid.c:844, :862, :892; the user's answer F2,
+//!   2026-12-17); an item shorter than its header (the C copies its checksum past the item,
+//!   :882-887), an item or a chunk table past the 32 KB area, or a chunk entry outside the
+//!   table (`sr_meta_read`'s `cp`, the C reads the area past `ssd_chunk_no`) fails it with
+//!   no line. A failed read is the caller's `"one of the chunks has corrupt metadata;
+//!   aborting assembly"`. Optional items that do not fit the area fail [`sr_meta_save`]
+//!   (the C writes past its scratch area). `docs/OPENBSD_BUGS.md` has a row each.
+//! - A missing chunk (`NODEV`) keeps its place in the device list as its chunk id
+//!   ([`sr_meta_probe`], LZ's deviation): the C leaves it 0, so the sort of
+//!   `sr_meta_attach` moves it behind chunk 0 and `sr_meta_read` gives every later chunk the
+//!   next one's metadata.
+//! - Kept as the C, for the user (`docs/OPENBSD_BUGS.md`): [`sr_meta_opt_handler`] panics on
+//!   an optional item of a type no discipline takes (`"unknown optional metadata type"`), and
+//!   [`sr_meta_native_attach`] panics (`"src_dev_mm == NODEV"`) when a degraded volume's
+//!   chunks disagree on their on-disk version.
+//! - `sr_meta_getdevname` answers an empty name when the major has no block device name
+//!   (the C leaves its caller's uninitialised buffer as it was).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -116,29 +135,63 @@
 //!   section as `sd_wu_pending--`.
 //! - The emulated SCSI commands read the I/O state's copy of the metadata ([`IoGeom`]),
 //!   the metadata itself being behind a sleeping lock.
+//! - The metadata (B2): `sd_meta`, `sd_meta_opt` and the chunks are the discipline's
+//!   [`SdMeta`] behind its rwlock, which the metadata functions take as `&mut SdMeta` (the
+//!   caller's write guard; lock order `lock`, `meta`, `state`); an area on disk is a byte
+//!   array read and written only through the bounded views of `softraidvar`
+//!   ([`SrMetaArea`], [`SrMetaAreaMut`]), every offset checked. The chunk list
+//!   (`sv_chunk_list`) and its array (`sv_chunks`) are one `Vec`, put in chunk id order by a
+//!   stable sort (the C's insertion after the last smaller id). `sd_meta_type` and the
+//!   foreign-metadata branches are gone: softraid has one format (`smd[]`'s one real entry),
+//!   and every discipline that reaches these functions is native (`createraid` refuses
+//!   `SR_META_F_INVALID`; hot spares and the boot probe set it). The reads and writes of an
+//!   area go through `smd_read`/`smd_write` as a closure ([`SrMetaIo`]); `sr_meta_rw` and
+//!   the native read and write take softraid's node, the only part of the discipline they
+//!   use. `sr_rw` keeps physio's shape: a `bufpl` header of its own, its token sent down
+//!   `VOP_STRATEGY` and taken back by `biowait`, a bounce array of at most `MAXPHYS`.
+//! - A chunk's status lives in the I/O state while the volume runs ([`IoChunk::status`]):
+//!   [`sr_meta_save_with`] takes it from there before it builds the area, and a chunk whose
+//!   write fails is marked offline in both.
+//! - [`sr_meta_opt_load`] adds nothing unless every item loads (the C pushes each before it
+//!   checks it, then panics); `sr_uuid_format` returns the 37 bytes by value.
 
+use alloc::vec::Vec;
 use core::{mem, ptr, slice};
 
 use hal::ds::owned::{OwnedList, SecondaryRef};
 use hal::ds::pin::project;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pod;
 use hal::mem::pool::{AnyArc, PR_WAITOK};
+use hal::random::arc4random_buf;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::sleep::{PRIBIO, curproc_word, wakeup};
-use hal::user::bytes_of;
+use hal::user::{AbiBytes, bytes_of, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Daddr;
+use sysdefs::base::types::{Daddr, Dev, major};
 use sysdefs::dev::biovar::{
     BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SVINVALID, BIOC_SVOFFLINE, BIOC_SVONLINE,
 };
+use sysdefs::dev::disklabel::{
+    Disklabel, FS_RAID, diskpart, diskunit, dl_getpsize, dl_partnum2name, dl_sectoblk,
+};
+use sysdefs::dev::dkio::DIOCGDINFO;
+use sysdefs::dev::softraidvar::{
+    MD5_DIGEST_LENGTH, SR_DATA_OFFSET, SR_MAGIC, SR_META_DIRTY, SR_META_F_INVALID,
+    SR_META_F_NATIVE, SR_META_OFFSET, SR_META_V3_DATA_OFFSET, SR_META_VERSION, SR_OLD_META_OPT_MD5,
+    SR_OLD_META_OPT_OFFSET, SR_OPT_BOOT, SrMetaOptHdr, SrMetadata, SrUuid,
+};
+use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::{kassert, kpanic};
+use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, task_add};
+use crate::crypto::md5::Md5Ctx;
 use crate::dev::bio::bio_error;
 use crate::dev::device::DevRef;
+use crate::dev::disk::findblkname;
 use crate::dev::scsi::scsi_all::{
     SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE, SKEY_HARDWARE_ERROR,
     SKEY_ILLEGAL_REQUEST, SKEY_NOT_READY, SSD_ERRCODE_CURRENT, SSD_ERRCODE_VALID, ScsiInquiry,
@@ -151,16 +204,21 @@ use crate::dev::scsi::scsiconf::{
     XS_DRIVER_STUFFUP, XS_NOERROR, XsBox,
 };
 use crate::dev::softraidvar::{
-    Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Discipline, IdxQueue, Kicks, Printed, SR_CAP_REDUNDANT,
-    SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_STATES, SR_WU_CONSTRUCT,
-    SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE,
-    SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState, SdRef, SdState, Slots, Workunit,
+    Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, IdxQueue, Kicks, Printed,
+    SR_CAP_REDUNDANT, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_STATES,
+    SR_META_AREA, SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE,
+    SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState,
+    SdMeta, SdRef, SdState, Slots, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, Workunit,
     WuDone, WuId, WuQueue, WuXs,
 };
-use crate::fs::bio::CACHE;
+use crate::fs::bio::{CACHE, NODEV, biowait};
 use crate::fs::buf::{
-    B_CALL, B_ERROR, B_PHYS, B_READ, B_WRITE, BUFPL, Buf, BufRef, ByBufhead, Iodone,
+    B_CALL, B_ERROR, B_PHYS, B_READ, B_WRITE, BUFPL, Buf, BufRef, ByBufhead, Iodone, MAXPHYS,
 };
+use crate::fs::subr::{bdevvp, vput};
+use crate::fs::vnode::Vnode;
+use crate::fs::vops::{Cred, IoBuf, vop_ioctl, vop_open, vop_strategy};
+use crate::proc::{ProcGlue, Thread};
 
 /// `DEV_BSHIFT`.
 const DEV_BSHIFT: u32 = 9;
@@ -260,6 +318,895 @@ fn at<'a, T>(a: &'a mut [T], i: usize, what: &str) -> &'a mut T {
         Some(e) => e,
         None => kpanic(format_args!("softraid: {what} {i} past the {n} there are")),
     }
+}
+
+/// What reads or writes one chunk's metadata area at `SR_META_OFFSET` (the C's
+/// `smd_read`/`smd_write` of its one metadata driver: [`sr_meta_native_read`],
+/// [`sr_meta_native_write`]).
+pub type SrMetaIo<'a> = &'a mut dyn FnMut(Dev, &mut [u8]) -> Result<(), Errno>;
+
+/// `sr_meta_attach`: the chunks' native metadata attached ([`sr_meta_native_attach`]), then
+/// the chunks put in the order of their chunk ids. The in-memory metadata is the
+/// discipline's own ([`SdMeta`]), so the C's allocations of it (and their failure,
+/// `"could not allocate memory for metadata"`) are gone.
+///
+/// # Errors
+///
+/// `EIO` when the chunks' metadata cannot be attached (the error is in the softc's status).
+pub fn sr_meta_attach<G: ProcGlue>(
+    sc: &DevRef,
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    force: bool,
+) -> Result<(), Errno> {
+    // attach metadata
+    sr_meta_native_attach::<G>(sc, ss, m, force)?;
+
+    // Force chunks into correct order now that metadata is attached: the C inserts each chunk
+    // after the last one whose id is not greater, which is a stable sort by chunk id.
+    m.chunks.sort_by_key(|c| c.meta.scmi().scm_chunk_id);
+    Ok(())
+}
+
+/// `sr_meta_probe`: the `dt` devices opened as the volume's chunks, in the user's order
+/// (`NODEV`: an offline chunk), and the metadata format they share, `SR_META_F_NATIVE`, or
+/// `SR_META_F_INVALID`. The chunks made so far stay in `m.chunks` for the caller's unwind
+/// (the C's list), each opened one with its vnode.
+pub fn sr_meta_probe<G: ProcGlue>(ss: &mut ScState, m: &mut SdMeta, dt: &[Dev]) -> i32 {
+    if dt.is_empty() {
+        return SR_META_F_INVALID;
+    }
+
+    let mut prevf = SR_META_F_INVALID;
+    for (d, &dev) in dt.iter().enumerate() {
+        // keep disks in user supplied order
+        let mut ch = Chunk::new(dev);
+        if dev == NODEV {
+            ch.meta.scm_status = BIOC_SDOFFLINE as u32;
+            // A missing chunk keeps its place as its chunk id (LZ's deviation): the C leaves
+            // it 0, so sr_meta_attach's sort moves it behind chunk 0 and sr_meta_read gives
+            // every later chunk the next one's metadata (docs/OPENBSD_BUGS.md).
+            ch.meta.scmi_mut().scm_chunk_id = d as u32;
+            m.chunks.push(ch);
+            continue;
+        }
+        m.chunks.push(ch);
+        let i = m.chunks.len() - 1;
+
+        let devname = sr_meta_getdevname(dev);
+        let Ok(Some(vn)) = bdevvp::<G>(dev) else {
+            sr_error(ss, format_args!("sr_meta_probe: cannot allocate vnode"));
+            return SR_META_F_INVALID;
+        };
+
+        // XXX leaving dev open for now; move this to attach and figure out the open/close
+        // dance for unwind.
+        let found = G::with_curproc(|p| {
+            // Every caller runs in a thread (an ioctl, the boot assembly's).
+            let Some(p) = p else {
+                vput(vn);
+                return None;
+            };
+            if vop_open(vn, FREAD | FWRITE, Cred::NOCRED, p).is_err() {
+                vput(vn);
+                return None;
+            }
+            let ch = &mut m.chunks[i];
+            strlcpy(&mut ch.devname, &devname);
+            ch.vn = Some(&vn.bufs);
+
+            // determine if this is a device we understand
+            Some(sr_meta_native_probe(ch, vn, p))
+        });
+        let Some(found) = found else {
+            return SR_META_F_INVALID;
+        };
+        if found == SR_META_F_INVALID {
+            return SR_META_F_INVALID;
+        }
+        if prevf == SR_META_F_INVALID {
+            prevf = found;
+        }
+        if prevf != found {
+            return SR_META_F_INVALID;
+        }
+    }
+    prevf
+}
+
+/// `sr_meta_getdevname`: the name of disk partition `dev` (`sd0a`), NUL-terminated; empty
+/// when its major has no block device name (the C leaves the caller's buffer as it was).
+pub fn sr_meta_getdevname(dev: Dev) -> [u8; 32] {
+    let mut buf = [0u8; 32];
+    let Some(name) = findblkname(major(dev) as i32) else {
+        return buf;
+    };
+    let n = snprintf(&mut buf, format_args!("{}{}", Str(name), diskunit(dev)));
+    // `%c` of `DL_PARTNUM2NAME(part)`: -1 (a 0xff byte) past the label's partitions.
+    let part = dl_partnum2name(diskpart(dev) as usize).unwrap_or(0xff);
+    if n + 1 < buf.len() {
+        buf[n] = part;
+    }
+    buf
+}
+
+/// `sr_rw`: reads (`B_READ`) or writes (`B_WRITE`) `buf` at block `blkno` of `dev`, at most
+/// `MAXPHYS` at a time through a bounce buffer, with a buffer header of its own (the C's
+/// `struct buf` on the stack: a `bufpl` item, physio's shape) waited for as `biowait`.
+///
+/// # Errors
+///
+/// `EIO` when `dev` has no vnode or a transfer fails (both printed).
+pub fn sr_rw<G: ProcGlue>(
+    sc: &DevRef,
+    dev: Dev,
+    buf: &mut [u8],
+    mut blkno: Daddr,
+    flags: i64,
+) -> Result<(), Errno> {
+    let dma_bufsize = buf.len().min(MAXPHYS);
+    let Some(mut dma_buf) = MArray::new(M_DEVBUF, M_WAITOK, dma_bufsize, |_| 0u8) else {
+        return Err(Errno::ENOMEM);
+    };
+
+    let Ok(Some(vp)) = bdevvp::<G>(dev) else {
+        printf(format_args!(
+            "{}: sr_rw: failed to allocate vnode\n",
+            sc.xname()
+        ));
+        return Err(Errno::EIO);
+    };
+
+    let mut own: OwnedList<ByBufhead> = OwnedList::new();
+    let Some(b) = BUFPL.get(PR_WAITOK, Buf::new) else {
+        kpanic(format_args!("sr_rw: pool_get"));
+    };
+    own.push(b);
+    let mut r = SecondaryRef::new();
+    r.set(own.last());
+    let mut tok = BufRef::acquire(&mut CACHE.lock(), r);
+
+    let mut rv = Ok(());
+    for piece in buf.chunks_mut(MAXPHYS) {
+        let bufsize = piece.len();
+        if flags == B_WRITE {
+            dma_buf[..bufsize].copy_from_slice(piece);
+        }
+
+        // bzero(&b): every member the transfer reads is set afresh (the previous one is
+        // done: biowait).
+        let bp = tok.buf();
+        bp.set_flags(flags | B_PHYS);
+        bp.set_proc_addr(curproc_word());
+        bp.set_dev(dev);
+        bp.set_error(None);
+        bp.set_blkno(blkno);
+        bp.set_data_addr(dma_buf.as_ptr().addr());
+        bp.set_bcount(bufsize as i64);
+        bp.set_bufsize(bufsize as i64);
+        bp.set_resid(bufsize);
+        bp.set_vp_unheld(Some(&vp.bufs));
+        if !bp.isset(B_READ) {
+            vp.bufs.numoutput_inc();
+        }
+
+        let Some(anchor) = tok.counted() else {
+            kpanic(format_args!("sr_rw: a driver's buffer"));
+        };
+        let _ = vop_strategy(vp, IoBuf::Token(tok));
+        let (t, _) = biowait(anchor);
+        tok = t;
+
+        let bp = tok.buf();
+        if bp.isset(B_ERROR) {
+            printf(format_args!(
+                "{}: I/O error {} on dev {:#x} at block {}\n",
+                sc.xname(),
+                bp.error().map_or(0, |e| e as i32),
+                dev,
+                bp.blkno() as u64
+            ));
+            rv = Err(Errno::EIO);
+            break;
+        }
+
+        if flags == B_READ {
+            piece.copy_from_slice(&dma_buf[..bufsize]);
+        }
+        blkno += bufsize.div_ceil(DEV_BSIZE as usize) as Daddr;
+    }
+
+    // done: the header back to the pool, the vnode released.
+    tok.buf().set_vp_unheld(None);
+    let Some(r) = tok.into_counted(&mut CACHE.lock()) else {
+        kpanic(format_args!("sr_rw: a driver's buffer"));
+    };
+    drop(own.take(r));
+    vput(vp);
+    rv
+}
+
+/// `sr_meta_rw`: reads or writes the metadata area `md` (its first `SR_META_SIZE *
+/// DEV_BSIZE` bytes) at `SR_META_OFFSET` of `dev`.
+///
+/// # Errors
+///
+/// `EIO`: `md` is shorter than an area (`"invalid metadata pointer"`, the C's `NULL`), or
+/// [`sr_rw`]'s error.
+pub fn sr_meta_rw<G: ProcGlue>(
+    sc: &DevRef,
+    dev: Dev,
+    md: &mut [u8],
+    flags: i64,
+) -> Result<(), Errno> {
+    let Some(area) = md.get_mut(..SR_META_AREA) else {
+        printf(format_args!(
+            "{}: sr_meta_rw: invalid metadata pointer\n",
+            sc.xname()
+        ));
+        return Err(Errno::EIO);
+    };
+    sr_rw::<G>(sc, dev, area, SR_META_OFFSET, flags)
+}
+
+/// `sr_meta_clear`: zeroes the metadata on every chunk (a chunk whose write fails keeps its
+/// own), and the volume's in memory. The C's `"cannot clear foreign metadata"` cannot
+/// happen: softraid has one metadata format.
+///
+/// # Errors
+///
+/// `ENOMEM` when the zeroed area cannot be had (never, `M_WAITOK`); the C answers 0.
+pub fn sr_meta_clear<G: ProcGlue>(sc: &DevRef, m: &mut SdMeta) -> Result<(), Errno> {
+    let Some(mut zero) = MArray::new(M_DEVBUF, M_WAITOK, SR_META_AREA, |_| 0u8) else {
+        return Err(Errno::ENOMEM);
+    };
+    for ch in &mut m.chunks {
+        if sr_meta_native_write::<G>(sc, ch.dev, &mut zero).is_err() {
+            // XXX mark disk offline
+            continue;
+        }
+        ch.meta = zeroed();
+    }
+    m.md = zeroed();
+    Ok(())
+}
+
+/// `sr_meta_init`: a new volume's metadata (`level`, `no_chunk` chunks, a fresh uuid) and
+/// its chunks' (in list order, all online), the chunks coerced to the smallest, the sector
+/// size the largest of the chunks' and `DEV_BSIZE`.
+pub fn sr_meta_init(m: &mut SdMeta, level: u32, no_chunk: u32) {
+    let mut max_chunk_sz: u64 = 0;
+    let mut min_chunk_sz: u64 = 0;
+    let mut secsize = DEV_BSIZE as u32;
+
+    // Initialise volume metadata.
+    let vol_flags = m.meta_flags;
+    let sm = &mut m.md;
+    {
+        let i = sm.ssdi_mut();
+        i.ssd_magic = SR_MAGIC;
+        i.ssd_version = SR_META_VERSION;
+        i.ssd_vol_flags = vol_flags;
+        i.ssd_volid = 0;
+        i.ssd_chunk_no = no_chunk;
+        i.ssd_level = level;
+        sr_uuid_generate(&mut i.ssd_uuid);
+    }
+    sm.ssd_data_blkno = SR_DATA_OFFSET as u32;
+    sm.ssd_ondisk = 0;
+    let uuid = sm.ssdi().ssd_uuid;
+
+    // Initialise chunk metadata and get min/max chunk sizes & secsize.
+    for (cid, chunk) in m.chunks.iter_mut().enumerate() {
+        let Chunk {
+            meta: scm,
+            devname,
+            size,
+            secsize: src_secsize,
+            ..
+        } = chunk;
+        {
+            let i = scm.scmi_mut();
+            i.scm_size = *size;
+            i.scm_chunk_id = cid as u32;
+            i.scm_volid = 0;
+            strlcpy(&mut i.scm_devname, devname.as_slice());
+            i.scm_uuid = uuid;
+        }
+        scm.scm_status = BIOC_SDONLINE as u32;
+        // The C checksums `sizeof(scm_checksum)` bytes from the chunk metadata's start (not
+        // its invariant part): kept, it is the on-disk format.
+        let sum = sr_checksum(&scm.as_bytes()[..MD5_DIGEST_LENGTH]);
+        scm.scm_checksum = sum;
+
+        let sz = scm.scmi().scm_size as u64;
+        if min_chunk_sz == 0 {
+            min_chunk_sz = sz;
+        }
+        if *src_secsize > secsize {
+            secsize = *src_secsize;
+        }
+        min_chunk_sz = min_chunk_sz.min(sz);
+        max_chunk_sz = max_chunk_sz.max(sz);
+    }
+
+    m.md.ssdi_mut().ssd_secsize = secsize;
+
+    // Equalize chunk sizes.
+    for chunk in &mut m.chunks {
+        chunk.meta.scmi_mut().scm_coerced_size = min_chunk_sz as i64;
+    }
+
+    m.chunk_minsz = min_chunk_sz as i64;
+    m.chunk_maxsz = max_chunk_sz as i64;
+}
+
+/// `sr_meta_init_complete`: the volume's SCSI identity: vendor `OPENBSD`, product
+/// `SR <discipline>`, revision the metadata version.
+pub fn sr_meta_init_complete(sd: &Discipline, m: &mut SdMeta) {
+    let i = m.md.ssdi_mut();
+    i.ssd_vendor = [0; 8];
+    strlcpy(&mut i.ssd_vendor, b"OPENBSD");
+    i.ssd_product = [0; 16];
+    let _ = snprintf(&mut i.ssd_product, format_args!("SR {}", sd.name()));
+    let version = i.ssd_version;
+    i.ssd_revision = [0; 4];
+    let _ = snprintf(&mut i.ssd_revision, format_args!("{version:03}"));
+}
+
+/// `sr_meta_opt_handler`: the optional item `om` no discipline took; only `SR_OPT_BOOT` is
+/// known, anything else is `panic(9)` (kept as the C, docs/OPENBSD_BUGS.md).
+pub fn sr_meta_opt_handler(om: &[u8]) {
+    let som_type = pod::view::<SrMetaOptHdr>(om, 0).map(|h| h.som_type);
+    if som_type != Some(SR_OPT_BOOT) {
+        kpanic(format_args!("unknown optional metadata type"));
+    }
+}
+
+/// `sr_meta_save_callback`: the discipline's `sd_meta_save_task` (asked for by a chunk's
+/// failure, `sr_set_chunk_state`): the metadata saved dirty, the flush request cleared.
+fn sr_meta_save_callback<G: ProcGlue>(owner: &AnyArc) {
+    let Some(sd) = owner.clone().downcast_arc::<Discipline>() else {
+        kpanic(format_args!("sr_meta_save_callback: not a discipline"));
+    };
+    if sr_meta_save::<G>(&sd, &mut sd.meta.write(), SR_META_DIRTY).is_err() {
+        printf(format_args!("{}: save metadata failed\n", sd.sc().xname()));
+    }
+    sd.state.lock().must_flush = false;
+}
+
+/// `sr_meta_save`: the volume's metadata written with `flags` to every chunk that is not
+/// offline ([`sr_meta_save_with`] over [`sr_meta_native_write`]). The caller holds the
+/// metadata's lock (`m` is its write guard's).
+///
+/// # Errors
+///
+/// `EIO`: no scratch area (printed), or the metadata does not fit one.
+pub fn sr_meta_save<G: ProcGlue>(sd: &SdRef, m: &mut SdMeta, flags: u32) -> Result<(), Errno> {
+    let sc = sd.sc();
+    sr_meta_save_with(sd, m, flags, &mut |dev, area| {
+        sr_meta_native_write::<G>(sc, dev, area)
+    })
+}
+
+/// [`sr_meta_save`] through `smd_write`: the on-disk version bumped, the area built (the
+/// header, the chunk table, the optional items with their checksums made) and written to
+/// each chunk that is not offline with its chunk id and checksum; a chunk whose write fails
+/// is marked offline and the save restarts. Then the discipline synced (a fake unit). The
+/// chunks' states are taken from the I/O state first, their home while the volume runs.
+///
+/// # Errors
+///
+/// `EIO`: no scratch area (printed), or the metadata does not fit one (the C writes past
+/// its scratch area, docs/OPENBSD_BUGS.md).
+pub fn sr_meta_save_with(
+    sd: &SdRef,
+    m: &mut SdMeta,
+    flags: u32,
+    smd_write: SrMetaIo<'_>,
+) -> Result<(), Errno> {
+    {
+        let st = sd.state.lock();
+        for (ch, io) in m.chunks.iter_mut().zip(st.io.chunks.iter()) {
+            ch.meta.scm_status = io.status as u32;
+        }
+    }
+
+    // meta scratchpad
+    let Some(mut area) = MArray::new(M_DEVBUF, M_NOWAIT, SR_META_AREA, |_| 0u8) else {
+        printf(format_args!(
+            "{}: could not allocate metadata scratch area\n",
+            sd.sc().xname()
+        ));
+        return Err(Errno::EIO);
+    };
+    let chunk_no = (m.md.ssdi().ssd_chunk_no as usize).min(m.chunks.len());
+
+    // from here on out metadata is updated
+    'restart: loop {
+        m.md.ssd_ondisk = m.md.ssd_ondisk.wrapping_add(1);
+        m.md.ssd_meta_flags = flags;
+        sr_meta_save_area(m, &mut area).map_err(|_| Errno::EIO)?;
+
+        for i in 0..chunk_no {
+            // skip disks that are offline
+            if m.chunks[i].meta.scm_status == BIOC_SDOFFLINE as u32 {
+                continue;
+            }
+
+            // calculate metadata checksum for correct chunk
+            sr_meta_seal(&mut area, i).map_err(|_| Errno::EIO)?;
+
+            // translate and write to disk
+            if smd_write(m.chunks[i].dev, &mut area).is_err() {
+                printf(format_args!(
+                    "{}: could not write metadata to {}\n",
+                    sd.sc().xname(),
+                    Str(&m.chunks[i].devname)
+                ));
+                // restart the meta write
+                m.chunks[i].meta.scm_status = BIOC_SDOFFLINE as u32;
+                if let Some(io) = sd.state.lock().io.chunks.get_mut(i) {
+                    io.status = BIOC_SDOFFLINE;
+                }
+                // XXX recalculate volume status
+                continue 'restart;
+            }
+        }
+        break;
+    }
+    drop(area);
+
+    // Every discipline has a sync (the core's by default): a fake unit's, not counted.
+    let _ = sd.dis.scsi_sync(sd, None);
+    Ok(())
+}
+
+/// The area `sr_meta_save` writes: `m`'s header, its first `ssd_chunk_no` chunks'
+/// metadata (a chunk the volume does not have is left as it was), and its optional items in
+/// list order, each with its checksum made (in `m` too, as the C).
+pub fn sr_meta_save_area(m: &mut SdMeta, area: &mut [u8]) -> Result<(), SrMetaError> {
+    let chunk_no = m.md.ssdi().ssd_chunk_no as usize;
+    let mut a = SrMetaAreaMut::new(area)?;
+    *a.header_mut()? = m.md;
+
+    // Chunk metadata.
+    for (i, ch) in m.chunks.iter().enumerate().take(chunk_no) {
+        *a.chunk_at_mut(i)? = ch.meta;
+    }
+
+    // Optional metadata.
+    let opt = a.opt_area_mut()?;
+    let mut off = 0usize;
+    for om in &mut m.opt {
+        let len = sr_meta_opt_seal(om)?;
+        let end = off.checked_add(len).ok_or(SrMetaError::OptPastEnd)?;
+        let Some(dst) = opt.get_mut(off..end) else {
+            return Err(SrMetaError::OptPastEnd);
+        };
+        dst.copy_from_slice(&om[..len]);
+        off = end;
+    }
+    Ok(())
+}
+
+/// An optional item's checksum made over its `som_length` bytes, the checksum field zeroed
+/// first; its length answered.
+fn sr_meta_opt_seal(om: &mut [u8]) -> Result<usize, SrMetaError> {
+    let Some(hdr) = pod::view_mut::<SrMetaOptHdr>(om, 0) else {
+        return Err(SrMetaError::OptPastEnd);
+    };
+    let len = hdr.som_length as usize;
+    hdr.som_checksum = [0; MD5_DIGEST_LENGTH];
+    let Some(item) = om.get(..len) else {
+        return Err(SrMetaError::OptPastEnd);
+    };
+    let sum = sr_checksum(item);
+    if let Some(hdr) = pod::view_mut::<SrMetaOptHdr>(om, 0) {
+        hdr.som_checksum = sum;
+    }
+    Ok(len)
+}
+
+/// The area's header made chunk `i`'s: its chunk id, then the checksum of its invariant
+/// part.
+fn sr_meta_seal(area: &mut [u8], i: usize) -> Result<(), SrMetaError> {
+    let Some(hdr) = pod::view_mut::<SrMetadata>(area, 0) else {
+        return Err(SrMetaError::Short);
+    };
+    hdr.ssdi_mut().ssd_chunk_id = i as u32;
+    let sum = sr_checksum(hdr.ssdi().as_bytes());
+    hdr.ssd_checksum = sum;
+    Ok(())
+}
+
+/// `sr_meta_read`: [`sr_meta_read_with`] over [`sr_meta_native_read`].
+pub fn sr_meta_read<G: ProcGlue>(sc: &DevRef, ss: &mut ScState, m: &mut SdMeta) -> i32 {
+    sr_meta_read_with(sc, ss, m, &mut |dev, area| {
+        sr_meta_native_read::<G>(sc, dev, area)
+    })
+}
+
+/// `sr_meta_read` through `smd_read`: each chunk that is not offline read and validated; the
+/// first one's header and optional items become the volume's, and each chunk takes its own
+/// entry of the chunk table (by its place among the chunks: an offline or unreadable chunk
+/// counts, one without softraid's magic does not, as the C). Answers the chunks with
+/// metadata, or -1 for corrupt metadata on one of them: an invalid header, an optional item
+/// refused, or a chunk entry outside the table.
+pub fn sr_meta_read_with(
+    sc: &DevRef,
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    smd_read: SrMetaIo<'_>,
+) -> i32 {
+    let Some(mut sm) = MArray::new(M_DEVBUF, M_WAITOK, SR_META_AREA, |_| 0u8) else {
+        return 0;
+    };
+    let mut no_disk = 0;
+    let mut got_meta = false;
+    let mut cp = 0usize;
+
+    for idx in 0..m.chunks.len() {
+        let dev = m.chunks[idx].dev;
+        // skip disks that are offline
+        if m.chunks[idx].meta.scm_status == BIOC_SDOFFLINE as u32 {
+            cp += 1; // adjust chunk pointer to match failure
+            continue;
+        }
+        if smd_read(dev, &mut sm).is_err() {
+            // read and translate
+            // XXX mark chunk offline, elsewhere!!
+            m.chunks[idx].meta.scm_status = BIOC_SDOFFLINE as u32;
+            cp += 1; // adjust chunk pointer to match failure
+            continue;
+        }
+
+        let Some(hdr) = pod::view_mut::<SrMetadata>(&mut sm, 0) else {
+            return -1;
+        };
+        if hdr.ssdi().ssd_magic != SR_MAGIC {
+            continue;
+        }
+
+        // validate metadata
+        if sr_meta_validate(ss, dev, hdr).is_err() {
+            return -1;
+        }
+        let hdr = *hdr;
+
+        // assume first chunk contains metadata
+        if !got_meta {
+            if sr_meta_opt_load(sc, &sm, &mut m.opt).is_err() {
+                return -1;
+            }
+            m.md = hdr;
+            got_meta = true;
+        }
+
+        match SrMetaArea::new(&sm).and_then(|a| a.chunk_at(cp)) {
+            Ok(c) => m.chunks[idx].meta = *c,
+            Err(_) => return -1,
+        }
+
+        no_disk += 1;
+        cp += 1;
+    }
+
+    no_disk
+}
+
+/// `sr_meta_opt_load`: the optional items of area `sm` (after its chunk table), each put at
+/// the head of `som` (the C's `SLIST_INSERT_HEAD`, so `som` holds them in reverse), an old
+/// fixed-length item converted to its type's item. Nothing is added unless every item loads.
+///
+/// # Errors
+///
+/// - An item whose checksum is wrong, or an old item of a type the C does not know: the C
+///   panics with its text; here the text is printed and the item refused (the user's
+///   answer F2, 2026-12-17).
+/// - An item shorter than its header, or a table or an item past the area's end: refused
+///   (the C reads or writes past its buffers, docs/OPENBSD_BUGS.md).
+pub fn sr_meta_opt_load(
+    sc: &DevRef,
+    sm: &[u8],
+    som: &mut Vec<MArray<u8>>,
+) -> Result<(), SrMetaError> {
+    let area = SrMetaArea::new(sm)?;
+    let hl = size_of::<SrMetaOptHdr>();
+    let mut loaded = Vec::new();
+
+    // Process optional metadata.
+    for opt in area.opt_iter() {
+        let opt = opt?;
+        let om = match opt {
+            SrMetaOpt::Old { hdr, record } => {
+                // Load old fixed length optional metadata. Validate checksum.
+                let (body, stored) = record.split_at(SR_OLD_META_OPT_MD5);
+                if sr_checksum(body) != stored {
+                    printf(format_args!(
+                        "{}: invalid optional metadata checksum\n",
+                        sc.xname()
+                    ));
+                    return Err(SrMetaError::OptChecksum);
+                }
+
+                // Determine correct length.
+                let len = match opt.loaded_length() {
+                    Ok(len) => len,
+                    Err(e) => {
+                        let som_type = hdr.som_type;
+                        printf(format_args!(
+                            "unknown old optional metadata type {som_type}\n"
+                        ));
+                        return Err(e);
+                    }
+                };
+                let Some(src) =
+                    record.get(SR_OLD_META_OPT_OFFSET..SR_OLD_META_OPT_OFFSET + len - hl)
+                else {
+                    return Err(SrMetaError::OptPastEnd);
+                };
+                let Some(mut om) = MArray::new(M_DEVBUF, M_WAITOK, len, |_| 0u8) else {
+                    return Err(SrMetaError::OptPastEnd);
+                };
+                om[hl..].copy_from_slice(src);
+                if let Some(h) = pod::view_mut::<SrMetaOptHdr>(&mut om, 0) {
+                    h.som_type = hdr.som_type;
+                    h.som_length = len as u32;
+                }
+                om
+            }
+            SrMetaOpt::Var { item, .. } => {
+                // Load variable length optional metadata.
+                let Some(mut om) = MArray::new(M_DEVBUF, M_WAITOK, item.len(), |_| 0u8) else {
+                    return Err(SrMetaError::OptPastEnd);
+                };
+                om.copy_from_slice(item);
+
+                // Validate checksum.
+                let checksum = pod::view::<SrMetaOptHdr>(&om, 0).map(|h| h.som_checksum);
+                sr_meta_opt_seal(&mut om)?;
+                let sum = pod::view::<SrMetaOptHdr>(&om, 0).map(|h| h.som_checksum);
+                if checksum != sum {
+                    printf(format_args!(
+                        "{}: invalid optional metadata checksum\n",
+                        sc.xname()
+                    ));
+                    return Err(SrMetaError::OptChecksum);
+                }
+                om
+            }
+        };
+        loaded.push(om);
+    }
+
+    for om in loaded {
+        som.insert(0, om);
+    }
+    Ok(())
+}
+
+/// `sr_meta_validate`: the header `sm` read from `dev` checked (softraid's magic, the
+/// checksum of its invariant part) and brought from versions 3 to 5 up to the current one.
+///
+/// # Errors
+///
+/// `EIO`, with the error in the softc's status.
+pub fn sr_meta_validate(ss: &mut ScState, dev: Dev, sm: &mut SrMetadata) -> Result<(), Errno> {
+    let devname = sr_meta_getdevname(dev);
+
+    // All metadata is native (softraid has one format, so the C's translation of foreign
+    // metadata and its "invalid foreign metadata" cannot happen).
+    if sm.ssdi().ssd_magic != SR_MAGIC {
+        sr_error(ss, format_args!("not valid softraid metadata"));
+        return Err(Errno::EIO);
+    }
+
+    // Verify metadata checksum.
+    if sr_checksum(sm.ssdi().as_bytes()) != sm.ssd_checksum {
+        sr_error(ss, format_args!("invalid metadata checksum"));
+        return Err(Errno::EIO);
+    }
+
+    // Handle changes between versions.
+    match sm.ssdi().ssd_version {
+        3 => {
+            // Version 3 - update metadata version and fix up data blkno value since this did
+            // not exist in version 3.
+            if sm.ssd_data_blkno == 0 {
+                sm.ssd_data_blkno = SR_META_V3_DATA_OFFSET as u32;
+            }
+            sm.ssdi_mut().ssd_secsize = DEV_BSIZE as u32;
+        }
+        4 => {
+            // Version 4 - original metadata format did not store data blkno so fix this up if
+            // necessary.
+            if sm.ssd_data_blkno == 0 {
+                sm.ssd_data_blkno = SR_DATA_OFFSET as u32;
+            }
+            sm.ssdi_mut().ssd_secsize = DEV_BSIZE as u32;
+        }
+        5 => {
+            // Version 5 - variable length optional metadata. Migration from earlier fixed
+            // length optional metadata is handled in sr_meta_read().
+            sm.ssdi_mut().ssd_secsize = DEV_BSIZE as u32;
+        }
+        SR_META_VERSION => {
+            // Version 6 - store & report a sector size.
+        }
+        v => {
+            sr_error(
+                ss,
+                format_args!(
+                    "cannot read metadata version {} on {}, expected version {} or earlier",
+                    v,
+                    Str(&devname),
+                    SR_META_VERSION
+                ),
+            );
+            return Err(Errno::EIO);
+        }
+    }
+
+    // Update version number and revision string.
+    let i = sm.ssdi_mut();
+    i.ssd_version = SR_META_VERSION;
+    i.ssd_revision = [0; 4];
+    let _ = snprintf(&mut i.ssd_revision, format_args!("{SR_META_VERSION:03}"));
+
+    // we have meta data on disk
+    Ok(())
+}
+
+/// `sr_meta_native_probe`: chunk `ch`'s partition (opened as `vn`) checked through its
+/// disklabel: of type RAID, larger than the softraid header and at most `INT64_MAX` blocks
+/// of data; its size, sector size and disklabel UID recorded. Answers `SR_META_F_NATIVE` or
+/// `SR_META_F_INVALID`.
+pub fn sr_meta_native_probe<G: ProcGlue>(
+    ch: &mut Chunk,
+    vn: &'static Vnode<G>,
+    p: &Thread<G>,
+) -> i32 {
+    let part = diskpart(ch.dev) as usize;
+    let Some(mut label) = MBox::new(M_DEVBUF, M_WAITOK, zeroed::<Disklabel>()) else {
+        return SR_META_F_INVALID;
+    };
+
+    // get disklabel
+    if vop_ioctl(vn, DIOCGDINFO, label.as_bytes_mut(), FREAD, Cred::NOCRED, p).is_err() {
+        return SR_META_F_INVALID;
+    }
+    ch.duid = label.d_uid;
+
+    // make sure the partition is of the right type
+    let Some(pp) = label.d_partitions.get(part) else {
+        return SR_META_F_INVALID;
+    };
+    if pp.p_fstype != FS_RAID {
+        return SR_META_F_INVALID;
+    }
+
+    let size = dl_sectoblk(&label, dl_getpsize(pp));
+    if size <= SR_DATA_OFFSET as u64 {
+        return SR_META_F_INVALID;
+    }
+    // partition too large
+    let Ok(size) = i64::try_from(size - SR_DATA_OFFSET as u64) else {
+        return SR_META_F_INVALID;
+    };
+    ch.size = size;
+    ch.secsize = label.d_secsize;
+    SR_META_F_NATIVE
+}
+
+/// `sr_meta_native_attach`: every chunk's native metadata read (a missing chunk skipped);
+/// each one with softraid's magic takes its chunk id from it, and all of them must be of
+/// one volume; a mix of softraid and other chunks is refused unless `force`. When their
+/// on-disk versions differ, the chunks with an older one are marked offline.
+///
+/// # Errors
+///
+/// `EIO`, with the error in the softc's status.
+pub fn sr_meta_native_attach<G: ProcGlue>(
+    sc: &DevRef,
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    force: bool,
+) -> Result<(), Errno> {
+    let Some(mut md) = MArray::new(M_DEVBUF, M_NOWAIT, SR_META_AREA, |_| 0u8) else {
+        sr_error(ss, format_args!("not enough memory for metadata buffer"));
+        return Err(Errno::EIO);
+    };
+    let mut uuid = SrUuid::default();
+    let mut version: u64 = 0;
+    let (mut sr, mut not_sr) = (0u32, 0u32);
+    let mut first = true;
+    let mut old_meta = false;
+
+    for ch in &mut m.chunks {
+        if ch.dev == NODEV {
+            continue;
+        }
+        if sr_meta_native_read::<G>(sc, ch.dev, &mut md).is_err() {
+            sr_error(ss, format_args!("could not read native metadata"));
+            return Err(Errno::EIO);
+        }
+        let h = SrMetaArea::new(&md).map_err(|_| Errno::EIO)?.header();
+        if h.ssdi().ssd_magic == SR_MAGIC {
+            sr += 1;
+            ch.meta.scmi_mut().scm_chunk_id = h.ssdi().ssd_chunk_id;
+            if first {
+                uuid = h.ssdi().ssd_uuid;
+                version = h.ssd_ondisk;
+                first = false;
+                continue;
+            } else if h.ssdi().ssd_uuid.sui_id != uuid.sui_id {
+                sr_error(ss, format_args!("not part of the same volume"));
+                return Err(Errno::EIO);
+            }
+            if h.ssd_ondisk != version {
+                old_meta = true;
+                version = version.max(h.ssd_ondisk);
+            }
+        } else {
+            not_sr += 1;
+        }
+    }
+
+    if sr != 0 && not_sr != 0 && !force {
+        sr_error(
+            ss,
+            format_args!("not all chunks are of the native metadata format"),
+        );
+        return Err(Errno::EIO);
+    }
+
+    // mixed metadata versions; mark bad disks offline
+    if old_meta {
+        for ch in &mut m.chunks {
+            // XXX do we want to read this again?
+            if ch.dev == NODEV {
+                // Kept as the C (docs/OPENBSD_BUGS.md): a degraded volume whose chunks
+                // disagree on their version panics here.
+                kpanic(format_args!("src_dev_mm == NODEV"));
+            }
+            if sr_meta_native_read::<G>(sc, ch.dev, &mut md).is_err() {
+                sr_warn(ss, format_args!("could not read native metadata"));
+            }
+            // (after a failed read, the previous chunk's metadata, as the C)
+            let ondisk = SrMetaArea::new(&md)
+                .map_err(|_| Errno::EIO)?
+                .header()
+                .ssd_ondisk;
+            if ondisk != version {
+                ch.meta.scm_status = BIOC_SDOFFLINE as u32;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// `sr_meta_native_read`: the metadata area of `dev` into `md`.
+///
+/// # Errors
+///
+/// [`sr_meta_rw`]'s.
+pub fn sr_meta_native_read<G: ProcGlue>(sc: &DevRef, dev: Dev, md: &mut [u8]) -> Result<(), Errno> {
+    sr_meta_rw::<G>(sc, dev, md, B_READ)
+}
+
+/// `sr_meta_native_write`: `md` onto the metadata area of `dev`.
+///
+/// # Errors
+///
+/// [`sr_meta_rw`]'s.
+pub fn sr_meta_native_write<G: ProcGlue>(
+    sc: &DevRef,
+    dev: Dev,
+    md: &mut [u8],
+) -> Result<(), Errno> {
+    sr_meta_rw::<G>(sc, dev, md, B_WRITE)
 }
 
 /// `sr_info`: an informational message into the softc's status (`sc_lock` held: the
@@ -1156,9 +2103,11 @@ pub fn sr_kick(sd: &SdRef, k: Kicks) {
 
 /// `task_set` of the discipline's tasks, each holding a counted handle of it: a cycle
 /// `sr_discipline_free` breaks after their barrier.
-pub fn sr_discipline_tasks(sd: &SdRef) {
+pub fn sr_discipline_tasks<G: ProcGlue>(sd: &SdRef) {
     sd.done_task()
         .set_shared(sr_wu_done_task, MArc::erase(sd.clone()));
+    sd.meta_save_task()
+        .set_shared(sr_meta_save_callback::<G>, MArc::erase(sd.clone()));
 }
 
 /// `sr_raid_recreate_wu`: unit `w` and each collider after it rebuilt (`SR_WU_REQUEUE`:
@@ -1265,6 +2214,67 @@ pub fn sr_set_vol_state(sd: &Discipline, st: &mut SdState) {
 /// (`None`: no memory); `sr_block_put` is their drop.
 pub fn sr_block_get(length: usize) -> Option<MArray<u8>> {
     MArray::new(M_DEVBUF, M_NOWAIT, length, |_| 0u8)
+}
+
+/// `sr_checksum_print`: a checksum as hexadecimal digits.
+pub fn sr_checksum_print(md5: &[u8; MD5_DIGEST_LENGTH]) {
+    for b in md5 {
+        printf(format_args!("{b:02x}"));
+    }
+}
+
+/// `sr_checksum`: the MD5 digest of `src`.
+pub fn sr_checksum(src: &[u8]) -> [u8; MD5_DIGEST_LENGTH] {
+    let mut ctx = Md5Ctx::new();
+    ctx.update(src);
+    ctx.finalize()
+}
+
+/// `sr_uuid_generate`: a random (version 4, RFC 4122 variant) uuid.
+pub fn sr_uuid_generate(uuid: &mut SrUuid) {
+    arc4random_buf(&mut uuid.sui_id);
+    // UUID version 4: random
+    uuid.sui_id[6] &= 0x0f;
+    uuid.sui_id[6] |= 0x40;
+    // RFC4122 variant
+    uuid.sui_id[8] &= 0x3f;
+    uuid.sui_id[8] |= 0x80;
+}
+
+/// `sr_uuid_format`: the uuid as `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, NUL-terminated (the
+/// C's 37-byte string, here returned by value).
+pub fn sr_uuid_format(uuid: &SrUuid) -> [u8; 37] {
+    let u = &uuid.sui_id;
+    let mut s = [0u8; 37];
+    let _ = snprintf(
+        &mut s,
+        format_args!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            u[0],
+            u[1],
+            u[2],
+            u[3],
+            u[4],
+            u[5],
+            u[6],
+            u[7],
+            u[8],
+            u[9],
+            u[10],
+            u[11],
+            u[12],
+            u[13],
+            u[14],
+            u[15]
+        ),
+    );
+    s
+}
+
+/// `sr_uuid_print`: the uuid printed, then a newline when `cr`.
+pub fn sr_uuid_print(uuid: &SrUuid, cr: bool) {
+    let s = sr_uuid_format(uuid);
+    printf(format_args!("{}{}", Str(&s), if cr { "\n" } else { "" }));
 }
 
 /// `sr_validate_io`: unit `w`'s transfer checked against the volume (online, a block count,
@@ -1796,6 +2806,728 @@ mod tests {
         assert!(!sd.state.lock().sync);
         sr_wu_put(&sd, w);
         let _ = SR_WUF_FAKE;
+    }
+
+    // The metadata (B2): areas built and read through the tests' own `smd_read`/`smd_write`
+    // over a map of devices to areas, the C's vectors and the bounded views' refusals.
+
+    use std::collections::BTreeMap;
+    use std::string::String;
+    use std::vec::Vec as StdVec;
+
+    use sysdefs::dev::softraidvar::{
+        SR_OLD_META_OPT_SIZE, SR_OPT_CRYPTO, SR_OPT_KEYDISK, SrMetaBoot, SrMetaChunk, SrMetaCrypto,
+        SrMetaKeydisk,
+    };
+
+    /// The tests' disks: a metadata area per device.
+    type Disks = BTreeMap<Dev, StdVec<u8>>;
+
+    /// xorshift64: the property tests' generator.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// An empty softc status.
+    fn status() -> ScState {
+        ScState {
+            status: zeroed(),
+            dis_list: alloc::vec::Vec::new(),
+        }
+    }
+
+    /// The status's last message.
+    fn last_msg(ss: &ScState) -> String {
+        let n = ss.status.bs_msg_count as usize;
+        let m = ss.status.bs_msgs[n - 1].bm_msg;
+        std::format!("{}", Str(&m))
+    }
+
+    /// A chunk of device `dev`, `size` blocks of `secsize` bytes, named `sd<dev>a`.
+    fn chunk(dev: Dev, size: i64, secsize: u32) -> Chunk {
+        let mut c = Chunk::new(dev);
+        c.size = size;
+        c.secsize = secsize;
+        let name = std::format!("sd{dev}a");
+        c.devname[..name.len()].copy_from_slice(name.as_bytes());
+        c
+    }
+
+    /// A variable-length optional item of type `t`, `len` bytes, its body from `fill`.
+    fn var_item(t: u32, len: usize, fill: u8) -> MArray<u8> {
+        let mut om = MArray::new(M_DEVBUF, M_WAITOK, len, |_| fill).expect("memory");
+        let h = pod::view_mut::<SrMetaOptHdr>(&mut om, 0).expect("a header");
+        h.som_type = t;
+        h.som_length = len as u32;
+        h.som_checksum = [0; MD5_DIGEST_LENGTH];
+        om
+    }
+
+    /// A new volume's metadata over `chunks` (`sr_meta_init` and `sr_meta_init_complete`),
+    /// with the optional items `opt` (in list order).
+    fn new_meta(sd: &Discipline, chunks: StdVec<Chunk>, opt: StdVec<MArray<u8>>) -> SdMeta {
+        let mut m = SdMeta::new();
+        m.chunks.extend(chunks);
+        let n = m.chunks.len() as u32;
+        sr_meta_init(&mut m, 1, n);
+        sr_meta_init_complete(sd, &mut m);
+        m.md.ssdi_mut().ssd_opt_no = opt.len() as u32;
+        m.opt.extend(opt);
+        m
+    }
+
+    /// `m` saved onto `disks` through the tests' `smd_write`.
+    fn save(sd: &SdRef, m: &mut SdMeta, disks: &mut Disks) -> Result<(), Errno> {
+        sr_meta_save_with(sd, m, SR_META_DIRTY, &mut |dev, area| {
+            disks.insert(dev, area.to_vec());
+            Ok(())
+        })
+    }
+
+    /// The volume read back from `disks` over chunks of `devs`, in that order.
+    fn load(sd: &SdRef, ss: &mut ScState, devs: &[Dev], disks: &Disks) -> (i32, SdMeta) {
+        let mut m = SdMeta::new();
+        for &d in devs {
+            m.chunks.push(Chunk::new(d));
+        }
+        let n = sr_meta_read_with(
+            sd.sc(),
+            ss,
+            &mut m,
+            &mut |dev, area| match disks.get(&dev) {
+                Some(a) => {
+                    area.copy_from_slice(a);
+                    Ok(())
+                }
+                None => Err(Errno::EIO),
+            },
+        );
+        (n, m)
+    }
+
+    /// An area of `chunk_no` chunks and the optional items `items` (their bytes as they lie
+    /// on disk), its header sealed for chunk 0.
+    fn area_with(chunk_no: u32, items: &[&[u8]]) -> StdVec<u8> {
+        let mut a = std::vec![0u8; SR_META_AREA];
+        let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+        h.ssdi_mut().ssd_magic = SR_MAGIC;
+        h.ssdi_mut().ssd_version = SR_META_VERSION;
+        h.ssdi_mut().ssd_chunk_no = chunk_no;
+        h.ssdi_mut().ssd_opt_no = items.len() as u32;
+        let mut off = size_of::<SrMetadata>() + chunk_no as usize * size_of::<SrMetaChunk>();
+        for it in items {
+            a[off..off + it.len()].copy_from_slice(it);
+            off += it.len();
+        }
+        sr_meta_seal(&mut a, 0).expect("sealed");
+        a
+    }
+
+    /// An old fixed-length record of type `t` whose body bytes are `fill`, its checksum
+    /// right.
+    fn old_record(t: u32, fill: u8) -> StdVec<u8> {
+        let mut r = std::vec![fill; SR_OLD_META_OPT_SIZE];
+        r[0..4].copy_from_slice(&t.to_ne_bytes());
+        r[4..8].copy_from_slice(&0u32.to_ne_bytes());
+        let sum = sr_checksum(&r[..SR_OLD_META_OPT_MD5]);
+        r[SR_OLD_META_OPT_MD5..].copy_from_slice(&sum);
+        r
+    }
+
+    #[test]
+    fn the_checksum_is_md5() {
+        // RFC 1321, appendix A.5.
+        let vectors: [(&[u8], &str); 4] = [
+            (b"", "d41d8cd98f00b204e9800998ecf8427e"),
+            (b"a", "0cc175b9c0f1b6a831c399e269772661"),
+            (b"abc", "900150983cd24fb0d6963f7d28e17f72"),
+            (b"message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+        ];
+        for (input, hex) in vectors {
+            let mut s = String::new();
+            for b in sr_checksum(input) {
+                s.push_str(&std::format!("{b:02x}"));
+            }
+            assert_eq!(s, hex);
+        }
+    }
+
+    #[test]
+    fn a_uuid_is_random_version_4_and_prints_as_the_c() {
+        crate::testutil::install();
+        let mut u = SrUuid::default();
+        sr_uuid_generate(&mut u);
+        assert_eq!(u.sui_id[6] & 0xf0, 0x40, "version 4");
+        assert_eq!(u.sui_id[8] & 0xc0, 0x80, "RFC 4122 variant");
+        let mut k = SrUuid::default();
+        for (i, b) in k.sui_id.iter_mut().enumerate() {
+            *b = (i as u8) * 0x11;
+        }
+        let s = sr_uuid_format(&k);
+        assert_eq!(&s[..36], b"00112233-4455-6677-8899-aabbccddeeff".as_slice());
+        assert_eq!(s[36], 0, "NUL-terminated");
+    }
+
+    #[test]
+    fn a_new_volume_coerces_its_chunks_to_the_smallest() {
+        let sd = volume(1, 1, 3);
+        let m = new_meta(
+            &sd,
+            std::vec![
+                chunk(4, 1000, 512),
+                chunk(5, 800, 4096),
+                chunk(6, 1200, 512)
+            ],
+            StdVec::new(),
+        );
+        let i = m.md.ssdi();
+        assert_eq!((i.ssd_magic, i.ssd_version), (SR_MAGIC, SR_META_VERSION));
+        assert_eq!((i.ssd_chunk_no, i.ssd_level, i.ssd_volid), (3, 1, 0));
+        assert_eq!({ i.ssd_secsize }, 4096, "the largest sector");
+        assert_eq!(
+            (m.md.ssd_data_blkno, m.md.ssd_ondisk),
+            (SR_DATA_OFFSET as u32, 0)
+        );
+        assert_eq!((m.chunk_minsz, m.chunk_maxsz), (800, 1200));
+        let uuid = i.ssd_uuid;
+        for (cid, c) in m.chunks.iter().enumerate() {
+            let s = c.meta.scmi();
+            assert_eq!(
+                (s.scm_chunk_id, s.scm_size, s.scm_coerced_size),
+                (cid as u32, c.size, 800)
+            );
+            assert_eq!({ c.meta.scm_status }, BIOC_SDONLINE as u32);
+            assert_eq!(s.scm_uuid, uuid);
+            assert_eq!(s.scm_devname, c.devname);
+            // [sic] the first 16 bytes of the chunk's metadata, as the C.
+            let sum = sr_checksum(&c.meta.as_bytes()[..MD5_DIGEST_LENGTH]);
+            assert_eq!(c.meta.scm_checksum, sum);
+        }
+        assert_eq!(&i.ssd_vendor[..8], b"OPENBSD\0");
+        assert_eq!(&i.ssd_product[..10], b"SR RAID 1\0");
+        assert_eq!(&i.ssd_revision, b"006\0");
+    }
+
+    #[test]
+    fn a_saved_volume_reads_back_as_it_was() {
+        crate::testutil::install();
+        let sd = volume(1, 1, 3);
+        let boot = var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 0x5a);
+        let other = var_item(7, 40, 0xa5);
+        let mut m = new_meta(
+            &sd,
+            std::vec![
+                chunk(4, 1000, 512),
+                chunk(5, 1000, 512),
+                chunk(6, 1000, 512)
+            ],
+            std::vec![boot, other],
+        );
+        let mut disks = Disks::new();
+        save(&sd, &mut m, &mut disks).expect("saved");
+        assert_eq!({ m.md.ssd_ondisk }, 1, "the on-disk version bumped");
+        assert_eq!({ m.md.ssd_meta_flags }, SR_META_DIRTY);
+        for (i, dev) in [4, 5, 6].into_iter().enumerate() {
+            let a = SrMetaArea::new(&disks[&dev]).expect("an area");
+            assert_eq!(
+                { a.header().ssdi().ssd_chunk_id },
+                i as u32,
+                "each chunk its id"
+            );
+            let mut h = *a.header();
+            assert_eq!(sr_meta_validate(&mut status(), dev, &mut h), Ok(()));
+        }
+
+        let mut ss = status();
+        let (n, r) = load(&sd, &mut ss, &[4, 5, 6], &disks);
+        assert_eq!(n, 3, "three chunks with metadata");
+        // The first chunk's header: chunk 0's id and checksum.
+        let mut want = m.md;
+        want.ssdi_mut().ssd_chunk_id = 0;
+        want.ssd_checksum = sr_checksum(want.ssdi().as_bytes());
+        assert_eq!(r.md.as_bytes(), want.as_bytes());
+        for (a, b) in r.chunks.iter().zip(&m.chunks) {
+            assert_eq!(
+                a.meta.as_bytes(),
+                b.meta.as_bytes(),
+                "each chunk's own entry"
+            );
+        }
+        // The C's list order: each item put at the head, so the saved list reads back
+        // reversed.
+        assert_eq!(r.opt.len(), 2);
+        assert_eq!(&r.opt[0][..], &m.opt[1][..]);
+        assert_eq!(&r.opt[1][..], &m.opt[0][..]);
+    }
+
+    #[test]
+    fn a_chunk_that_cannot_be_written_goes_offline_and_the_save_restarts() {
+        let sd = volume(1, 1, 3);
+        let mut m = new_meta(
+            &sd,
+            std::vec![
+                chunk(0, 1000, 512),
+                chunk(1, 1000, 512),
+                chunk(2, 1000, 512)
+            ],
+            StdVec::new(),
+        );
+        let mut writes: StdVec<Dev> = StdVec::new();
+        let r = sr_meta_save_with(&sd, &mut m, 0, &mut |dev, _area| {
+            writes.push(dev);
+            if dev == 1 { Err(Errno::EIO) } else { Ok(()) }
+        });
+        assert_eq!(r, Ok(()));
+        assert_eq!(writes, [0, 1, 0, 2], "restarted after chunk 1 failed");
+        assert_eq!({ m.md.ssd_ondisk }, 2, "bumped once per pass");
+        assert_eq!({ m.chunks[1].meta.scm_status }, BIOC_SDOFFLINE as u32);
+        assert_eq!(
+            sd.state.lock().io.status(1),
+            BIOC_SDOFFLINE,
+            "the I/O path's too"
+        );
+    }
+
+    #[test]
+    fn the_save_takes_the_chunk_states_from_the_io_path() {
+        let sd = volume(1, 1, 2);
+        let mut m = new_meta(
+            &sd,
+            std::vec![chunk(0, 1000, 512), chunk(1, 1000, 512)],
+            StdVec::new(),
+        );
+        sd.state.lock().io.chunks[0].status = BIOC_SDOFFLINE;
+        let mut writes: StdVec<Dev> = StdVec::new();
+        save_devs(&sd, &mut m, &mut writes);
+        assert_eq!(writes, [1], "an offline chunk is not written");
+        assert_eq!({ m.chunks[0].meta.scm_status }, BIOC_SDOFFLINE as u32);
+    }
+
+    /// `m` saved, the devices written recorded.
+    fn save_devs(sd: &SdRef, m: &mut SdMeta, writes: &mut StdVec<Dev>) {
+        let r = sr_meta_save_with(sd, m, 0, &mut |dev, _| {
+            writes.push(dev);
+            Ok(())
+        });
+        assert_eq!(r, Ok(()));
+    }
+
+    #[test]
+    fn old_metadata_versions_are_brought_up_to_date() {
+        // (version, ssd_data_blkno, the data block and sector size after it)
+        let table: [(u32, u32, u32, u32); 6] = [
+            (3, 0, SR_META_V3_DATA_OFFSET as u32, 512),
+            (3, 99, 99, 512),
+            (4, 0, SR_DATA_OFFSET as u32, 512),
+            (4, 99, 99, 512),
+            (5, 0, 0, 512),
+            (6, 0, 0, 4096),
+        ];
+        for (version, blkno, want_blkno, want_secsize) in table {
+            let mut a = area_with(0, &[]);
+            {
+                let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+                h.ssdi_mut().ssd_version = version;
+                h.ssdi_mut().ssd_secsize = 4096;
+                h.ssd_data_blkno = blkno;
+            }
+            sr_meta_seal(&mut a, 0).expect("sealed");
+            let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+            assert_eq!(
+                sr_meta_validate(&mut status(), NODEV, h),
+                Ok(()),
+                "{version}"
+            );
+            assert_eq!(
+                (h.ssd_data_blkno, h.ssdi().ssd_secsize),
+                (want_blkno, want_secsize)
+            );
+            assert_eq!({ h.ssdi().ssd_version }, SR_META_VERSION);
+            assert_eq!(&h.ssdi().ssd_revision, b"006\0");
+        }
+    }
+
+    #[test]
+    fn invalid_metadata_is_refused_with_the_c_s_messages() {
+        let mut ss = status();
+        let mut a = area_with(0, &[]);
+        pod::view_mut::<SrMetadata>(&mut a, 0)
+            .expect("a header")
+            .ssdi_mut()
+            .ssd_version = 7;
+        sr_meta_seal(&mut a, 0).expect("sealed");
+        let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+        assert_eq!(sr_meta_validate(&mut ss, NODEV, h), Err(Errno::EIO));
+        assert_eq!(
+            last_msg(&ss),
+            "cannot read metadata version 7 on , expected version 6 or earlier"
+        );
+
+        h.ssd_checksum[0] ^= 1;
+        assert_eq!(sr_meta_validate(&mut ss, NODEV, h), Err(Errno::EIO));
+        assert_eq!(last_msg(&ss), "invalid metadata checksum");
+
+        h.ssdi_mut().ssd_magic = 0;
+        assert_eq!(sr_meta_validate(&mut ss, NODEV, h), Err(Errno::EIO));
+        assert_eq!(last_msg(&ss), "not valid softraid metadata");
+    }
+
+    #[test]
+    fn old_fixed_length_items_are_converted_to_their_type() {
+        let sd = volume(1, 1, 1);
+        let test = sd.sc();
+        for (t, len) in [
+            (SR_OPT_CRYPTO, size_of::<SrMetaCrypto>()),
+            (SR_OPT_BOOT, size_of::<SrMetaBoot>()),
+            (SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>()),
+        ] {
+            let rec = old_record(t, 0x3c);
+            let a = area_with(2, &[&rec]);
+            let mut som = alloc::vec::Vec::new();
+            assert_eq!(sr_meta_opt_load(test, &a, &mut som), Ok(()));
+            assert_eq!(som.len(), 1);
+            let om = &som[0];
+            assert_eq!(om.len(), len);
+            let h = pod::view::<SrMetaOptHdr>(om, 0).expect("a header");
+            assert_eq!((h.som_type, h.som_length as usize), (t, len));
+            assert_eq!(
+                &om[size_of::<SrMetaOptHdr>()..],
+                &rec[SR_OLD_META_OPT_OFFSET..SR_OLD_META_OPT_OFFSET + len - 24]
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_optional_item_is_refused_not_a_panic() {
+        // The user's answer F2 (2026-12-17): the C panics on these (softraid.c:844, :862,
+        // :892).
+        let sd = volume(1, 1, 1);
+        let test = sd.sc();
+        let mut bad_old = old_record(SR_OPT_BOOT, 1);
+        bad_old[100] ^= 1;
+        let unknown_old = old_record(9, 1);
+        let mut bad_var = var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 2);
+        sr_meta_opt_seal(&mut bad_var).expect("sealed");
+        bad_var[40] ^= 1;
+        let mut good = var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 2);
+        sr_meta_opt_seal(&mut good).expect("sealed");
+        let cases: [(&[u8], SrMetaError); 3] = [
+            (&bad_old, SrMetaError::OptChecksum),
+            (&unknown_old, SrMetaError::UnknownOldType(9)),
+            (&bad_var, SrMetaError::OptChecksum),
+        ];
+        for (item, err) in cases {
+            let a = area_with(1, &[&good, item]);
+            let mut som = alloc::vec::Vec::new();
+            assert_eq!(sr_meta_opt_load(test, &a, &mut som), Err(err));
+            assert!(som.is_empty(), "nothing added unless every item loads");
+        }
+        let a = area_with(1, &[&good]);
+        let mut som = alloc::vec::Vec::new();
+        assert_eq!(sr_meta_opt_load(test, &a, &mut som), Ok(()));
+        assert_eq!(&som[0][..], &good[..]);
+    }
+
+    #[test]
+    fn items_and_tables_past_the_area_are_refused() {
+        let sd = volume(1, 1, 1);
+        let test = sd.sc();
+        // som_length 1..23: shorter than its own header (bug 1).
+        for len in 1..24u32 {
+            let mut it = std::vec![0u8; 24];
+            it[4..8].copy_from_slice(&len.to_ne_bytes());
+            let a = area_with(0, &[&it]);
+            let mut som = alloc::vec::Vec::new();
+            assert_eq!(
+                sr_meta_opt_load(test, &a, &mut som),
+                Err(SrMetaError::OptTooShort(len))
+            );
+        }
+        // An item running past the area's end, a count past its items, a table past it
+        // (bug 2).
+        let mut it = std::vec![0u8; 24];
+        it[4..8].copy_from_slice(&(SR_META_AREA as u32).to_ne_bytes());
+        let a = area_with(0, &[&it]);
+        let mut som = alloc::vec::Vec::new();
+        assert_eq!(
+            sr_meta_opt_load(test, &a, &mut som),
+            Err(SrMetaError::OptPastEnd)
+        );
+        // Header-only items fill the area; the count names one more, which the area's last
+        // 8 bytes cannot hold.
+        let mut it = var_item(SR_OPT_BOOT, 24, 0);
+        sr_meta_opt_seal(&mut it).expect("sealed");
+        let fit = (SR_META_AREA - size_of::<SrMetadata>()) / 24;
+        let items: StdVec<&[u8]> = (0..fit).map(|_| &it[..]).collect();
+        let mut a = area_with(0, &items);
+        pod::view_mut::<SrMetadata>(&mut a, 0)
+            .expect("a header")
+            .ssdi_mut()
+            .ssd_opt_no = fit as u32 + 1;
+        assert_eq!(
+            sr_meta_opt_load(test, &a, &mut som),
+            Err(SrMetaError::OptPastEnd)
+        );
+        let a = area_with(0, &items);
+        assert_eq!(sr_meta_opt_load(test, &a, &mut som), Ok(()), "exactly full");
+        assert_eq!(som.len(), fit);
+        som.clear();
+        let mut a = area_with(0, &[]);
+        {
+            let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+            h.ssdi_mut().ssd_chunk_no = u32::MAX;
+            h.ssdi_mut().ssd_opt_no = 1;
+        }
+        assert_eq!(
+            sr_meta_opt_load(test, &a, &mut som),
+            Err(SrMetaError::ChunkPastEnd)
+        );
+        assert!(som.is_empty());
+    }
+
+    #[test]
+    fn optional_items_that_do_not_fit_fail_the_save() {
+        crate::testutil::install();
+        let sd = volume(1, 1, 2);
+        // Two items, each of half the area: the chunk table leaves no room for both.
+        let half = SR_META_AREA / 2;
+        let mut m = new_meta(
+            &sd,
+            std::vec![chunk(4, 1000, 512), chunk(5, 1000, 512)],
+            std::vec![var_item(7, half, 1), var_item(8, half, 2)],
+        );
+        let mut area = std::vec![0u8; SR_META_AREA];
+        assert_eq!(
+            sr_meta_save_area(&mut m, &mut area),
+            Err(SrMetaError::OptPastEnd)
+        );
+        let mut disks = Disks::new();
+        assert_eq!(save(&sd, &mut m, &mut disks), Err(Errno::EIO));
+        assert!(disks.is_empty(), "nothing written");
+        // One of them fits.
+        m.opt.truncate(1);
+        m.md.ssdi_mut().ssd_opt_no = 1;
+        save(&sd, &mut m, &mut disks).expect("saved");
+        assert_eq!(disks.len(), 2);
+    }
+
+    #[test]
+    fn a_chunk_entry_past_the_table_is_corrupt_metadata() {
+        let sd = volume(1, 1, 2);
+        let mut m = new_meta(
+            &sd,
+            std::vec![chunk(4, 1000, 512), chunk(5, 1000, 512)],
+            StdVec::new(),
+        );
+        let mut disks = Disks::new();
+        save(&sd, &mut m, &mut disks).expect("saved");
+        // A third device with a copy of the second's area: its entry (2) is past the
+        // two-chunk table.
+        let copy = disks[&5].clone();
+        disks.insert(6, copy);
+        let (n, _) = load(&sd, &mut status(), &[4, 5, 6], &disks);
+        assert_eq!(n, -1);
+    }
+
+    #[test]
+    fn an_offline_or_unreadable_chunk_keeps_its_place() {
+        let sd = volume(1, 1, 3);
+        let mut m = new_meta(
+            &sd,
+            std::vec![
+                chunk(4, 1000, 512),
+                chunk(5, 1000, 512),
+                chunk(6, 1000, 512)
+            ],
+            StdVec::new(),
+        );
+        let mut disks = Disks::new();
+        save(&sd, &mut m, &mut disks).expect("saved");
+        disks.remove(&5);
+        let (n, r) = load(&sd, &mut status(), &[4, 5, 6], &disks);
+        assert_eq!(n, 2);
+        assert_eq!({ r.chunks[1].meta.scm_status }, BIOC_SDOFFLINE as u32);
+        assert_eq!(
+            { r.chunks[2].meta.scmi().scm_chunk_id },
+            2,
+            "the third chunk's own entry"
+        );
+    }
+
+    #[test]
+    fn arbitrary_areas_never_panic() {
+        // Property: whatever a chunk holds, reading it never panics and never reads outside
+        // the area (a slice past it would panic).
+        let sd = volume(1, 1, 1);
+        let test = sd.sc();
+        let mut rng = Rng(0x5eed_50f7_4a1d_0001);
+        let interesting = [0u32, 1, 23, 24, 25, 2479, 2480, 32_767, 32_768, u32::MAX];
+        for _ in 0..400 {
+            let mut items: StdVec<StdVec<u8>> = StdVec::new();
+            for _ in 0..rng.below(4) {
+                let mut it = std::vec![0u8; 24 + rng.below(64) as usize];
+                let t = rng.below(5) as u32;
+                let len = if rng.below(2) == 0 {
+                    interesting[rng.below(interesting.len() as u64) as usize]
+                } else {
+                    it.len() as u32
+                };
+                it[0..4].copy_from_slice(&t.to_ne_bytes());
+                it[4..8].copy_from_slice(&len.to_ne_bytes());
+                items.push(it);
+            }
+            let refs: StdVec<&[u8]> = items.iter().map(StdVec::as_slice).collect();
+            let chunk_no = [0u32, 1, 2, 300, 355, 356, u32::MAX][rng.below(7) as usize];
+            let mut a = area_with(chunk_no.min(300), &refs);
+            {
+                let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+                h.ssdi_mut().ssd_chunk_no = chunk_no;
+                h.ssdi_mut().ssd_opt_no = rng.below(8) as u32;
+                h.ssdi_mut().ssd_version = 2 + rng.below(6) as u32;
+            }
+            for _ in 0..rng.below(16) {
+                let i = rng.below(SR_META_AREA as u64) as usize;
+                a[i] = rng.next() as u8;
+            }
+            let mut som = alloc::vec::Vec::new();
+            let _ = sr_meta_opt_load(test, &a, &mut som);
+            let view = SrMetaArea::new(&a).expect("an area");
+            for i in [0, 1, 300, 355, usize::MAX] {
+                let _ = view.chunk_at(i);
+            }
+            let h = pod::view_mut::<SrMetadata>(&mut a, 0).expect("a header");
+            let _ = sr_meta_validate(&mut status(), NODEV, h);
+        }
+    }
+
+    #[test]
+    fn save_then_load_is_the_identity() {
+        // Property: any volume saved reads back as itself (the optional items reversed, the
+        // C's list order).
+        crate::testutil::install();
+        let mut rng = Rng(0x0dd_ba11_cafe_f00d);
+        for _ in 0..40 {
+            let n = 1 + rng.below(8) as usize;
+            let sd = volume(1, 1, n);
+            let chunks = (0..n)
+                .map(|i| chunk(10 + i as Dev, 600 + rng.below(1000) as i64, 512))
+                .collect();
+            let opt = (0..rng.below(4))
+                .map(|_| {
+                    var_item(
+                        rng.below(16) as u32,
+                        24 + rng.below(400) as usize,
+                        rng.next() as u8,
+                    )
+                })
+                .collect();
+            let mut m = new_meta(&sd, chunks, opt);
+            let mut disks = Disks::new();
+            save(&sd, &mut m, &mut disks).expect("saved");
+            let devs: StdVec<Dev> = (0..n).map(|i| 10 + i as Dev).collect();
+            let (got, r) = load(&sd, &mut status(), &devs, &disks);
+            assert_eq!(got, n as i32);
+            assert_eq!(r.md.ssdi().ssd_uuid, m.md.ssdi().ssd_uuid);
+            assert_eq!(
+                (r.md.ssdi().ssd_size, r.md.ssd_ondisk),
+                (m.md.ssdi().ssd_size, m.md.ssd_ondisk)
+            );
+            for (a, b) in r.chunks.iter().zip(&m.chunks) {
+                assert_eq!(a.meta.as_bytes(), b.meta.as_bytes());
+            }
+            let back: StdVec<&[u8]> = r.opt.iter().rev().map(|o| &o[..]).collect();
+            let sent: StdVec<&[u8]> = m.opt.iter().map(|o| &o[..]).collect();
+            assert_eq!(back, sent);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown optional metadata type")]
+    fn an_unknown_optional_item_no_discipline_takes_panics_as_the_c() {
+        // Kept as the C (docs/OPENBSD_BUGS.md); a boot item is the core's.
+        sr_meta_opt_handler(&var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 0));
+        sr_meta_opt_handler(&var_item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>(), 0));
+    }
+    std::thread_local! {
+        /// What the device saw: (block, bytes, a read).
+        static SEEN: core::cell::RefCell<StdVec<(Daddr, i64, bool)>> =
+            const { core::cell::RefCell::new(StdVec::new()) };
+        /// The block whose transfer fails.
+        static FAIL_AT: core::cell::Cell<Option<Daddr>> = const { core::cell::Cell::new(None) };
+    }
+
+    /// The device's strategy: each transfer recorded, failed at [`FAIL_AT`], done.
+    fn rec_strategy(t: BufRef) {
+        let b = t.buf();
+        SEEN.with(|s| {
+            s.borrow_mut()
+                .push((b.blkno(), b.bcount(), b.isset(B_READ)))
+        });
+        if FAIL_AT.with(core::cell::Cell::get) == Some(b.blkno()) {
+            b.set_error(Some(Errno::EIO));
+            b.set(B_ERROR);
+        }
+        crate::fs::bio::biodone(t);
+    }
+
+    #[test]
+    fn a_transfer_goes_to_the_device_maxphys_at_a_time() {
+        use crate::fs::testfs::{DISK_DEV, TestGlue, set_bdev_strategy, setup};
+        let _g = setup();
+        let _ = BUFPL.init(IPL_BIO, 0, "bufpl");
+        set_bdev_strategy(Some(rec_strategy));
+        let sc = test_node(&ROW, "softraid0");
+        let mut buf = std::vec![7u8; 2 * MAXPHYS + 1024];
+        let take = || SEEN.with(|s| core::mem::take(&mut *s.borrow_mut()));
+
+        assert_eq!(
+            sr_rw::<TestGlue>(&sc, DISK_DEV, &mut buf, 16, B_WRITE),
+            Ok(())
+        );
+        let m = MAXPHYS as i64;
+        assert_eq!(
+            take(),
+            [
+                (16, m, false),
+                (16 + m / 512, m, false),
+                (16 + 2 * m / 512, 1024, false)
+            ]
+        );
+
+        FAIL_AT.with(|f| f.set(Some(16 + m / 512)));
+        assert_eq!(
+            sr_rw::<TestGlue>(&sc, DISK_DEV, &mut buf, 16, B_READ),
+            Err(Errno::EIO),
+            "the first failure ends it"
+        );
+        assert_eq!(take(), [(16, m, true), (16 + m / 512, m, true)]);
+        FAIL_AT.with(|f| f.set(None));
+
+        let mut area = std::vec![0u8; SR_META_AREA];
+        assert_eq!(
+            sr_meta_native_read::<TestGlue>(&sc, DISK_DEV, &mut area),
+            Ok(())
+        );
+        assert_eq!(take(), [(SR_META_OFFSET, SR_META_AREA as i64, true)]);
+        assert_eq!(
+            sr_meta_native_write::<TestGlue>(&sc, DISK_DEV, &mut area[..100]),
+            Err(Errno::EIO),
+            "an area too short is the C's NULL"
+        );
+        assert_eq!(take().len(), 0);
+        set_bdev_strategy(None);
     }
 }
 /* </TESTS> */

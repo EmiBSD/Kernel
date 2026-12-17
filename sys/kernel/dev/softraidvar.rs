@@ -128,6 +128,8 @@ pub enum SrMetaError {
     OptTooShort(u32),
     /// An old fixed-length optional item of a type (the value) the C does not know.
     UnknownOldType(u32),
+    /// An optional item whose checksum is not its contents'.
+    OptChecksum,
 }
 
 /// One optional metadata item of an area, as it lies there.
