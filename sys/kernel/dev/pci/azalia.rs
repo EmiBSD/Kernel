@@ -5962,7 +5962,7 @@ fn azalia_trigger_locked(
         return Err(Errno::EINVAL);
     }
     let st = s.stream(dir);
-    if !st.seg.is_some_and(|seg| len <= seg.len) {
+    if st.seg.is_none_or(|seg| len > seg.len) {
         return Err(Errno::EINVAL);
     }
     st.fmt = fmt;
@@ -5971,14 +5971,13 @@ fn azalia_trigger_locked(
     azalia_stream_start(az, s, &id, bufsize, blk, intr)
 }
 
-/// `azalia_halt_output` and `azalia_halt_input` past their handle.
-fn azalia_halt(az: &AzaliaCore, dir: i32) -> Result<(), Errno> {
+/// `azalia_halt_output` and `azalia_halt_input` past their handle (the C's return is always 0).
+fn azalia_halt(az: &AzaliaCore, dir: i32) {
     let id = az.caps().stream(dir);
     let mut s = az.soft.lock();
     let intr = azalia_stream_halt(az, &mut s, &id);
     drop(s);
     drop(intr);
-    Ok(())
 }
 
 impl AudioHw for AzaliaHw {
@@ -6037,12 +6036,14 @@ impl AudioHw for AzaliaHw {
 
     /// `azalia_halt_output`.
     fn halt_output(&self) -> Result<(), Errno> {
-        azalia_halt(&self.0, AUMODE_PLAY)
+        azalia_halt(&self.0, AUMODE_PLAY);
+        Ok(())
     }
 
     /// `azalia_halt_input`.
     fn halt_input(&self) -> Result<(), Errno> {
-        azalia_halt(&self.0, AUMODE_RECORD)
+        azalia_halt(&self.0, AUMODE_RECORD);
+        Ok(())
     }
 
     /// `azalia_set_port`: under `soft`, its verbs each under `AUDIO_LOCK`.
