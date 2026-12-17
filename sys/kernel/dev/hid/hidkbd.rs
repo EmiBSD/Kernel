@@ -922,7 +922,8 @@ pub fn hidkbd_set_leds(kbd: &Hidkbd, leds: i32, report: &mut u8) -> bool {
     true
 }
 
-/// The `i32` at the start of an ioctl's argument.
+/// The `i32` at the start of an ioctl's argument (`WSKBDIO_SETMODE`'s).
+#[cfg(any(test, feature = "wsdisplay_compat_rawkbd"))]
 fn arg_i32(data: &[u8]) -> Result<i32, Errno> {
     data.get(..4)
         .and_then(|b| b.try_into().ok())

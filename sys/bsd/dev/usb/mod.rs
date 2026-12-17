@@ -21,11 +21,12 @@
 //!
 //! The machine-independent core is the kernel's since N7.10a (`kernel::dev::usb`: usb(4),
 //! uhub(4), the driver interface, enumeration, DMA memory, and xhci(4)); the class drivers
-//! still here (`umass`, `uhidev` and its children, `ugen`, `ucom`, `uftdi`, `cdce`,
-//! `uaudio`) reach it through the legacy edge `usb_native`, re-exported under LZ's module
-//! names (`usbdi`, `usbdivar`, `usbdi_util`, `usb_subr`, `usb_mem`); `usb` keeps the wire
-//! definitions' byte views and `/dev/usb*`'s device switch entries; `ukbdmap` holds the
-//! keyboard layouts of `ukbd`.
+//! still here (`umass`, `ugen`, `ucom`, `uftdi`, `cdce`, `uaudio`) reach it through the
+//! legacy edge `usb_native`, re-exported under LZ's module names (`usbdi`, `usbdivar`,
+//! `usbdi_util`, `usb_subr`, `usb_mem`); `usb` keeps the wire definitions' byte views and
+//! `/dev/usb*`'s device switch entries. uhidev(4) and its children (`uhid`, `ukbd`, `ums`,
+//! `uwacom`) are the kernel's since N7.10b; their modules here hold only what the device
+//! switch and `cfdata[]` name.
 //!
 //! The host controllers are the kernel's: xhci(4) since the flip, ehci(4), ohci(4) and
 //! uhci(4) since N7.10a.e/o/u (`kernel::dev::usb::{ehci, ohci, uhci}`).
@@ -40,16 +41,16 @@ pub mod uftdi;
 #[forbid(unsafe_code)]
 pub mod uftdireg;
 pub mod ugen;
+#[forbid(unsafe_code)]
 pub mod uhid;
-pub use kernel::dev::usb::uhid_rdesc; // moved into the kernel (N7.10b)
-pub mod uhidev;
+#[forbid(unsafe_code)]
 pub mod ukbd;
-pub use kernel::dev::usb::ukbdmap; // moved into the kernel (N7.10b)
 pub mod umass;
 #[forbid(unsafe_code)]
 pub mod umass_quirks;
 pub mod umass_scsi;
 pub mod umassvar;
+#[forbid(unsafe_code)]
 pub mod ums;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/usb/usb.c
 pub mod usb;
@@ -66,5 +67,6 @@ pub use usb_native as usb_subr;
 pub use usb_native as usbdi;
 pub use usb_native as usbdi_util;
 pub use usb_native as usbdivar;
+#[forbid(unsafe_code)]
 pub mod uwacom;
 /* </CODE> */

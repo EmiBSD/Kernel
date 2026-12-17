@@ -116,12 +116,11 @@ use crate::dev::usb::uaudio::{UAUDIO_CA, UAUDIO_CD};
 use crate::dev::usb::ucom::{UCOM_CA, UCOM_CD};
 use crate::dev::usb::uftdi::{UFTDI_CA, UFTDI_CD};
 use crate::dev::usb::ugen::{UGEN_CA, UGEN_CD};
-use crate::dev::usb::uhid::{UHID_CA, UHID_CD};
-use crate::dev::usb::uhidev::{UHIDEV_CA, UHIDEV_CD};
-use crate::dev::usb::ukbd::{UKBD_CA, UKBD_CD};
+use crate::dev::usb::uhid::{UHID, UHID_CD};
+use crate::dev::usb::ukbd::{UKBD, UKBD_CD};
 use crate::dev::usb::umass::{UMASS_CA, UMASS_CD};
-use crate::dev::usb::ums::{UMS_CA, UMS_CD};
-use crate::dev::usb::uwacom::{UWACOM_CA, UWACOM_CD};
+use crate::dev::usb::ums::{UMS, UMS_CD};
+use crate::dev::usb::uwacom::{UWACOM, UWACOM_CD};
 use crate::dev::vnd::{NVND, vndattach};
 use crate::dev::wscons::wsdisplay::{WSDISPLAY, WSDISPLAY_CD};
 use crate::dev::wscons::wskbd::{WSKBD, WSKBD_CD};
@@ -168,6 +167,7 @@ use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 use kernel::dev::pv::vioscsi::VIOSCSI;
 use kernel::dev::scsi::scsiconf::SCSIBUS;
+use kernel::dev::usb::uhidev::UHIDEV;
 use kernel::dev::usb::uhub::UHUB;
 use kernel::dev::usb::usb::USB;
 #[cfg(feature = "fuse")]
@@ -307,6 +307,11 @@ pub static USB_CD: Cfdriver = Cfdriver::new(b"usb", DV_DULL, 0);
 /// the kernel's (`kernel::dev::usb::uhub::UHUB`, the rows' `Cfdata::native`, N7.10a).
 /// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static UHUB_CD: Cfdriver = Cfdriver::new(b"uhub", DV_DULL, 0);
+
+/// `uhidev_cd`: the name `cfdata[25]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::usb::uhidev::UHIDEV`, the row's `Cfdata::native`, N7.10b). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static UHIDEV_CD: Cfdriver = Cfdriver::new(b"uhidev", DV_DULL, 0);
 
 /// `ehci_cd`: the name `cfdata[64]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
 /// the driver is the kernel's (`kernel::dev::pci::ehci_pci::EHCI`, the row's
@@ -808,9 +813,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_UHUB,
         0,
     ),
-    // 25: uhidev* at uhub?
+    // 25: uhidev* at uhub? (the kernel's driver, N7.10b)
     Cfdata::new(
-        &UHIDEV_CA,
+        &CFATTACH_NATIVE,
         &UHIDEV_CD,
         0,
         FSTATE_STAR,
@@ -819,10 +824,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHUB,
         LN_UHUB,
         0,
-    ),
-    // 26: ukbd* at uhidev?
+    )
+    .native(&UHIDEV),
+    // 26: ukbd* at uhidev? (the kernel's driver, N7.10b)
     Cfdata::new(
-        &UKBD_CA,
+        &CFATTACH_NATIVE,
         &UKBD_CD,
         0,
         FSTATE_STAR,
@@ -831,7 +837,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHIDEV,
         LN_UHIDBUS,
         0,
-    ),
+    )
+    .native(&UKBD),
     // 27: vioscsi* at virtio? (the kernel's driver, N7.4c)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1203,9 +1210,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_FDT,
         0,
     ),
-    // 57: ums* at uhidev?
+    // 57: ums* at uhidev? (the kernel's driver, N7.10b)
     Cfdata::new(
-        &UMS_CA,
+        &CFATTACH_NATIVE,
         &UMS_CD,
         0,
         FSTATE_STAR,
@@ -1214,7 +1221,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHIDEV,
         LN_UHIDBUS,
         0,
-    ),
+    )
+    .native(&UMS),
     // 58: wsmouse* at ums? mux 0 (the kernel's driver, N7.9b5)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1228,9 +1236,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&WSMOUSE),
-    // 59: uwacom* at uhidev?
+    // 59: uwacom* at uhidev? (the kernel's driver, N7.10b)
     Cfdata::new(
-        &UWACOM_CA,
+        &CFATTACH_NATIVE,
         &UWACOM_CD,
         0,
         FSTATE_STAR,
@@ -1239,7 +1247,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHIDEV,
         LN_UHIDBUS,
         0,
-    ),
+    )
+    .native(&UWACOM),
     // 60: wsmouse* at uwacom? mux 0 (the kernel's driver, N7.9b5)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1253,9 +1262,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&WSMOUSE),
-    // 61: uhid* at uhidev?
+    // 61: uhid* at uhidev? (the kernel's driver, N7.10b)
     Cfdata::new(
-        &UHID_CA,
+        &CFATTACH_NATIVE,
         &UHID_CD,
         0,
         FSTATE_STAR,
@@ -1264,7 +1273,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHIDEV,
         LN_UHIDBUS,
         0,
-    ),
+    )
+    .native(&UHID),
     // 62: uaudio* at uhub?
     Cfdata::new(
         &UAUDIO_CA,

@@ -25,13 +25,10 @@
 //! - `wsdisplay`, `wskbd`, `wsmouse` and `wsmux`: the names the device switch's rows 12, 67,
 //!   68 and 69, `cfdata[]` and `pdevinit[]` know, bound to the kernel's drivers (the shape
 //!   of pluart's, `dev/ic/pluart.rs`), until the switch (N8) and the configuration tables
-//!   (N9) are the kernel's;
-//! - `legacy`: the operation tables and entry points of the keyboard and mouse drivers still
-//!   in `bsd` (the hid and USB drivers), over the kernel's traits, until those drivers move
-//!   (N7.10b); the displays attach to the kernel's `wsdisplay` natively since N7.9ac4.
+//!   (N9) are the kernel's. The displays attach to the kernel's `wsdisplay` natively since
+//!   N7.9ac4, the USB keyboards and mice to `wskbd` and `wsmouse` since N7.10b (the legacy
+//!   input adapter, `legacy.rs`, went with `bsd`'s hid drivers).
 
-#[forbid(unsafe_code)]
-pub mod legacy;
 #[forbid(unsafe_code)]
 pub mod wsdisplay;
 #[forbid(unsafe_code)]

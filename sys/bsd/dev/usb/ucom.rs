@@ -88,7 +88,6 @@ use crate::dev::usb::ucomvar::{
     UCOM_SET_BREAK, UCOM_SET_DTR, UCOM_SET_RTS, UCOM_UNK_PORTNO, UMCR_DTR, UMCR_RTS, UMSR_CTS,
     UMSR_DCD, UMSR_DSR, UMSR_RI, UMSR_TERI, UcomAttachArgs, UcomMethods,
 };
-use crate::dev::usb::uhidev::UhidevSoftc;
 use crate::dev::usb::usb::USBD_SHORT_XFER_OK;
 use crate::dev::usb::usb_subr::usbd_get_location;
 use crate::dev::usb::usbdi::{
@@ -176,8 +175,8 @@ pub struct UcomSoftc {
 
     /// `sc_uparent`: USB device.
     pub sc_uparent: core::cell::Cell<Option<&'static UsbdDevice>>,
-    /// `sc_uhidev`: hid device (if deeper).
-    pub sc_uhidev: core::cell::Cell<Option<&'static UhidevSoftc>>,
+    /// `sc_uhidev`: hid device (if deeper); never set (`UcomAttachArgs::uhidev`).
+    pub sc_uhidev: core::cell::Cell<Option<core::convert::Infallible>>,
 
     /// `sc_iface`: data interface.
     pub sc_iface: core::cell::Cell<Option<&'static UsbdInterface>>,
@@ -623,15 +622,14 @@ pub fn ucom_do_open(
             }
         } else {
             // input/output pipes and xfers already allocated as is the input buffer.
+            // (the HID device's pipes and transfers: no HID-based port exists, see
+            // `UcomAttachArgs::uhidev`)
             let Some(uhidev) = sc.sc_uhidev.get() else {
                 splx(s);
                 ucom_unlock(sc);
                 return Err(Errno::EIO);
             };
-            sc.sc_ipipe.set(uhidev.sc_ipipe.get());
-            sc.sc_ixfer.set(uhidev.sc_ixfer.get());
-            sc.sc_opipe.set(uhidev.sc_opipe.get());
-            sc.sc_oxfer.set(uhidev.sc_oxfer.get());
+            match uhidev {}
         }
 
         let obuf = sc

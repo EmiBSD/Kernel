@@ -59,9 +59,10 @@
 //! (0xe000 to 0xf8ff): the modifiers (`KS_Shift_L`, ...), the keypad, the function keys, the
 //! commands (`KS_Cmd_Screen1`, ...) and `KS_voidSymbol`. A keyboard layout is a `kbd_t`: an
 //! 8-bit encoding (`KB_US`, `KB_DE`, ...) with a 24-bit variant (`KB_NODEAD`, `KB_APPLE`, ...).
-//! A keyboard driver owns a [`WskbdMapdata`]: its table of [`WsconsKeydesc`]s (one per layout,
-//! each the keymap of a code or a delta over a base layout) and the layout in force.
-//! `wskbd(4)` turns key codes into keysyms through it.
+//! A keyboard driver owns its table of [`WsconsKeydesc`]s (one per layout, each the keymap of
+//! a code or a delta over a base layout) and the layout in force, as the kernel's
+//! `kernel::dev::wscons::wskbdutil::Mapdata`; `wskbd(4)` turns key codes into keysyms
+//! through it.
 //!
 //! ## Deviations
 //! - Every `KS_*` keysym is a `u16` (a `keysym_t`); the `KS_GROUP_*` codes and
@@ -76,8 +77,6 @@
 //!   (`const struct wscons_keydesc *keydesc`, ended by an entry whose `name` is 0) is a slice
 //!   without that last entry, as `cfdata[]` is. `map_size` stays as the C's field, equal to
 //!   `map.len()`.
-//! - `wskbd_mapdata.layout` is an `AtomicU32`: a driver changes it at attach (`hidkbd` writes
-//!   `ukbd_keymapdata.layout`) through a shared `static`.
 //! - The prototypes at the end of `wsksymvar.h` (`wskbd_get_mapentry`, `wskbd_init_keymap`,
 //!   `wskbd_load_keymap`, `wskbd_compose_value`) belong to `wskbdutil.c`, not here.
 //!
@@ -86,10 +85,11 @@
 //!   (N7.9b2-b5) and `bsd`'s keyboard drivers and keymaps name one copy; `bsd`'s
 //!   `dev/wscons/wsksymdef.rs` and `wsksymvar.rs` re-export it. The items, their names and
 //!   their values are LZ's, unchanged.
+//! - N7.10b: `struct wskbd_mapdata` (`WskbdMapdata`, the layout an `AtomicU32` for `bsd`'s
+//!   keyboard drivers' statics) went with those drivers; the kernel's
+//!   `kernel::dev::wscons::wskbdutil::Mapdata` is the one copy.
 
 #![allow(non_upper_case_globals)] // the keysym names (`KS_BackSpace`), verbatim, for grep-ability
-
-use core::sync::atomic::{AtomicU32, Ordering};
 
 /// `KS_BackSpace`.
 pub const KS_BackSpace: u16 = 0x08;
@@ -1455,39 +1455,6 @@ pub struct WsconsKeydesc {
     /// `map`: the map itself.
     pub map: &'static [KeysymT],
 }
-
-/// `struct wskbd_mapdata`: a keyboard's table of layouts and the one in force.
-///
-/// Not an ABI structure: the C's is under `#ifdef _KERNEL` (`wsksymvar.h:56`). It sits here with
-/// the keymap tables it names for `bsd`'s keyboard drivers (ukbd, hidkbd), which hand it to
-/// the kernel's wskbd through `bsd`'s legacy adapter (N7.9b5); the kernel's own is
-/// `kernel::dev::wscons::wskbdutil::Mapdata`, and this one goes with those drivers (N7.10b).
-pub struct WskbdMapdata {
-    /// `keydesc`: the layouts the keyboard knows.
-    pub keydesc: &'static [WsconsKeydesc],
-    /// `layout`: the layout in force (`KB_*`).
-    layout: AtomicU32,
-}
-
-impl WskbdMapdata {
-    /// A map table for `keydesc` with layout `layout`.
-    pub const fn new(keydesc: &'static [WsconsKeydesc], layout: KbdT) -> Self {
-        Self {
-            keydesc,
-            layout: AtomicU32::new(layout),
-        }
-    }
-
-    /// `layout`.
-    pub fn layout(&self) -> KbdT {
-        self.layout.load(Ordering::Relaxed)
-    }
-
-    /// `layout = l`.
-    pub fn set_layout(&self, l: KbdT) {
-        self.layout.store(l, Ordering::Relaxed);
-    }
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -2156,15 +2123,6 @@ mod tests {
     #[test]
     fn handled_by_wskbd_is_the_three_attach_bits() {
         assert_eq!(KB_HANDLEDBYWSKBD, 0x8000_00a0);
-    }
-
-    #[test]
-    fn mapdata_layout_is_settable_through_a_shared_reference() {
-        static MAP: WskbdMapdata = WskbdMapdata::new(&[], KB_US);
-        assert_eq!(MAP.layout(), KB_US);
-        MAP.set_layout(KB_DE);
-        assert_eq!(MAP.layout(), KB_DE);
-        assert!(MAP.keydesc.is_empty());
     }
 
     #[test]

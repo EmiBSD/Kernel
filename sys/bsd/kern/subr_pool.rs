@@ -2560,15 +2560,13 @@ pub(crate) mod tests {
         #[cfg(feature = "kmemstats")]
         crate::kern::kern_malloc::kmemstats_test_reset();
         // The same for the kernel's wscons tables (the mux table, grown with malloc(9) by the
-        // tests that attach muxes; the displays, keyboards and mice), the USB console
-        // keyboard's slot and `hidkbd`'s console flag and bell hook, and the legacy input
-        // drivers' offers and units (`dev/wscons/legacy.rs`).
+        // tests that attach muxes; the displays, keyboards and mice), and the USB console
+        // keyboard's slot and `hidkbd`'s console flag and bell hook.
         kernel::dev::wscons::wsmux::wsmux_test_reset();
         kernel::dev::wscons::wsdisplay::wsdisplay_test_reset();
         kernel::dev::wscons::wskbd::wskbd_test_reset();
         kernel::dev::usb::ukbd::ukbd_test_reset();
         kernel::dev::wscons::wsmouse::wsmouse_test_reset();
-        crate::dev::wscons::legacy::legacy_test_reset();
         // The SCSI edge's single shadows (`scsi/scsi_native.rs`), malloc(9)'d records.
         crate::scsi::scsi_native::scsi_native_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.
