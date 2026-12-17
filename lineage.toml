@@ -4087,6 +4087,24 @@ lz = ["sys/dev/mulaw.rs"]
 status = "redesigned"
 
 [[module]]
+rust = "sys/kernel/dev/audio_if.rs"
+crate = "kernel"
+lz = ["sys/dev/audio_if.rs"]
+status = "redesigned"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHwIf"
+native = ["AudioHw"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioIntr"
+native = ["BlockIntr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioAttachArgs"
+native = ["AudioArgs"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/bsd/dev/ofw/fdt.rs"
 lz = ["sys/dev/ofw/fdt.rs"]
 status = "adapted"

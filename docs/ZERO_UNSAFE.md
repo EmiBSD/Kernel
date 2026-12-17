@@ -649,7 +649,7 @@ adds an operation the C's switch lacks.
 | `struct wsemul_ops` (`cnattach`, `attach`, `output`, `translate`, `detach`, `reset`) and its cookie | `dev/wscons/wsemulvar.h` | `WsEmulator` (the emulation: `name`, `cnattach`, `attach`) and `WsEmulState` (the cookie's `output`, `translate`, `detach`, `reset`), the cookie the enum `WsEmulCookie` (the console's static state or a screen's `MBox`); `kernel::dev::wscons::wsemul` | N7.9b2 | done (the image's emulators since N7.9b5) |
 | `wsdisplay_emulbell`, `wsdisplay_emulinput` (the emulator's calls back into wsdisplay) | `dev/wscons/wsdisplayvar.h` | `WsEmulHost` (`bell`, `input`), passed per call beside the emulops | N7.9b2 | done (the kernel's wsdisplay implements it, N7.9b3; the image's since N7.9b5) |
 | `struct rasops_info`'s operations (`ri_ops`, the `wsdisplay_emulops` each `rasops*_init` fills by depth; `ri_do_cursor`; `ri_real_ops` and `ri_putchar`, the entries the rotation and the virtual screens save and wrap; `ri_updatecursor`) | `dev/rasops/rasopsvar.h` | not a trait: a closed table, a `Mode` word `rasops_reconfig` stores (the depth, the rotation, the write-only cursor, the families) and a `match` per entry (`kernel::dev::rasops::rasops`); the two `ri_ops` tables are the `WsEmulOps` impls of `RasopsInfo` and of `ScreenHandle` (a virtual screen); `ri_updatecursor` one optional function of the info (`UpdateCursor`) | N7.9a/c | done for the core and 32 bits (N7.9ac2) and every other depth (1, 4, 8, 15, 16, 24 bits and the bit operations, N7.9ac3; no arm left unwritten); the image's displays (simplefb, viogpu) draw through it since N7.9ac4, which deleted `bsd`'s rasops |
-| `struct audio_hw_if` | `dev/audio_if.h` | `AudioHw` | N7.7 | to name |
+| `struct audio_hw_if` | `dev/audio_if.h` | `AudioHw` (`kernel::dev::audio_if`), received as the object `AudioArgs::hw` makes; the NULL members are default methods and `caps()` (`HwCaps`, read once at attach) the C's NULL tests; `freem` is the ring's `Drop` (`RingMem`); `(intr, arg)` is `BlockIntr`; `bsd`'s legacy drivers (azalia, uaudio) reach it through the edge `dev/audio_if.rs`'s `LegacyHw` (a `bridges.toml` row) until N7.12c and N7.10d | N7.12a | done |
 | `struct scsi_adapter` | `scsi/scsiconf.h` | `ScsiAdapter` (`kernel::dev::scsi::scsiconf`), with `IoSource` for `struct scsi_iopool`'s source; `bsd`'s legacy fronts reach it through the SCSI edge's `LegacyAdapter` (N7.4f) | N7.4a | done |
 | `struct mii_phy_funcs` | `dev/mii/miivar.h` | `MiiPhy` | N7.7 | to name |
 | `struct execsw` | `sys/exec.h` | `ExecFormat` (`struct emul` no longer exists in the C) | N8 | to name |
@@ -785,10 +785,10 @@ pub trait WsKbdCons: Sync { fn getc; fn pollc; fn bell; fn debugger; }   // stru
 pub trait WsSource<G>: Send + Sync { fn src_type; fn evsrc; fn dopen; fn dclose; fn dioctl; fn ddispioctl; fn dsetdisplay; }   // struct wssrcops
 pub trait WsMouse: Send + Sync { fn enable; fn disable; fn ioctl; }
 pub trait ConsDev: Sync { fn probe; fn init; fn getc; fn putc; fn pollc; fn bell; }   // struct consdev (kernel::dev::cons)
-pub trait AudioHw: Sync { fn open; fn close; fn set_params; fn round_blocksize; fn commit_settings; fn init_output;
-    fn init_input; fn start_output; fn start_input; fn halt_output; fn halt_input; fn set_port; fn get_port;
-    fn query_devinfo; fn allocm; fn freem; fn round_buffersize; fn trigger_output; fn trigger_input;
-    fn copy_output; fn underrun; fn set_blksz; fn set_nblks; fn display_name; }
+pub trait AudioHw: Send + Sync { fn caps; fn open; fn close; fn set_params; fn round_blocksize; fn commit_settings;
+    fn init_output; fn init_input; fn start_output; fn start_input; fn halt_output; fn halt_input; fn set_port;
+    fn get_port; fn query_devinfo; fn allocm; fn round_buffersize; fn trigger_output; fn trigger_input;
+    fn copy_output; fn underrun; fn set_blksz; fn set_nblks; fn display_name; }   // N7.12a; freem is RingMem's Drop
 pub trait ScsiAdapter: Sync { fn scsi_cmd(&self, xs: ScsiXfer); fn dev_minphys; fn dev_probe; fn dev_free; fn ioctl; }
 pub trait MiiPhy: Sync { fn service(&self, sc: &MiiSoftc, mii: &MiiData, cmd: MiiCmd) -> Result<(), Errno>; fn status; fn reset; }
 
