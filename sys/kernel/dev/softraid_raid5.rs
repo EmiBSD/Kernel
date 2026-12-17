@@ -1421,6 +1421,8 @@ impl SrDiscipline for Raid5 {
 pub(crate) mod testpar {
     use alloc::vec::Vec;
     use core::cell::RefCell;
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use std::vec;
 
     use hal::mem::malloc::{M_WAITOK, MArray};
@@ -1428,6 +1430,7 @@ pub(crate) mod testpar {
     use sysdefs::base::errno::Errno;
 
     use super::Guard;
+    use crate::base::task::{SYSTQ, task_del};
     use crate::dev::scsi::scsi_all::ScsiGeneric;
     use crate::dev::scsi::scsi_base::tests::fake_link;
     use crate::dev::scsi::scsi_base::{scsi_xs_get, scsi_xs_put};
@@ -1468,6 +1471,21 @@ pub(crate) mod testpar {
         DONE.with(|d| core::mem::take(&mut *d.borrow_mut()))
     }
 
+    /// The runs of the test volumes' systq tasks, any test's.
+    static SYSTQ_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The test volumes' `sd_meta_save_task` and `sd_hotspare_rebuild_task`: the run
+    /// counted, nothing saved or rebuilt (the tests answer the chunks themselves). Its work
+    /// is a function and a null argument, copied by the worker: nothing of the volume.
+    fn systq_noted(_: *mut c_void) {
+        SYSTQ_RUNS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A reading of the systq tasks' runs, for [`Array::meta_save_asked`].
+    pub(crate) fn systq_runs() -> usize {
+        SYSTQ_RUNS.load(Ordering::Relaxed)
+    }
+
     /// A deterministic byte stream (xorshift), for test data.
     pub(crate) fn bytes(seed: u64, n: usize) -> Vec<u8> {
         let mut r = crate::dev::softraid::testsr::Rng(seed | 1);
@@ -1500,6 +1518,11 @@ pub(crate) mod testpar {
                 .expect("created");
             ready(&sd);
             sr_iopool_init(&sd);
+            // `sr_discipline_init`'s two tasks on systq, which a rebuild's end adds (the
+            // chunk's new state saved): set, as a worker that takes a task never set panics.
+            for t in [sd.meta_save_task(), sd.hotspare_rebuild_task()] {
+                t.set(systq_noted, core::ptr::null_mut());
+            }
             let (_, link) = fake_link(b"fkraid0", 0);
             let n = states.len();
             let size = usize::try_from(blocks * 512).expect("small");
@@ -1635,6 +1658,33 @@ pub(crate) mod testpar {
                 }
             }
         }
+
+        /// Whether the volume asked for its metadata's save since `runs` (a [`systq_runs`]
+        /// reading taken before): its task pending on systq, or taken by systq's worker,
+        /// whose run is waited for (a few seconds at most; another test's run counts too).
+        pub(crate) fn meta_save_asked(&self, runs: usize) -> bool {
+            for _ in 0..5000 {
+                if self.sd.meta_save_task().pending() || systq_runs() > runs {
+                    return true;
+                }
+                std::thread::sleep(core::time::Duration::from_millis(1));
+            }
+            false
+        }
+    }
+
+    impl Drop for Array {
+        /// The volume's systq tasks taken off the queue, which every test shares, before the
+        /// volume can go: a task freed while pending would leave the queue a dangling link.
+        /// A run a worker took holds nothing of the task or the volume ([`systq_noted`]), so
+        /// no barrier is waited for (one would never pass on a systq no thread serves, as in
+        /// a filtered run).
+        fn drop(&mut self) {
+            for t in [self.sd.meta_save_task(), self.sd.hotspare_rebuild_task()] {
+                task_del(&SYSTQ, t);
+                t.clear();
+            }
+        }
     }
 
     /// The bytes ccb `c` moves: its own block's, or its transfer's at its address.
@@ -1701,7 +1751,7 @@ mod tests {
     use hal::user::zeroed;
     use sysdefs::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED, BIOC_SVBUILDING};
 
-    use super::testpar::{Array, bytes, done};
+    use super::testpar::{Array, bytes, done, systq_runs};
     use super::*;
     use crate::dev::softraid::testsr::{Rng, disc, last_msg, status};
     use crate::dev::softraid::{sr_wu_get, sr_wu_put};
@@ -2167,10 +2217,15 @@ mod tests {
         let good = a.disk[2].clone();
         a.disk[2] = bytes(42, BLOCKS as usize * 512);
         a.set(2, BIOC_SDREBUILD);
+        let runs = systq_runs();
         rebuild(&mut a);
         assert_eq!(a.disk[2], good, "the chunk regenerated");
         assert_eq!(a.sd.state.lock().io.status(2), BIOC_SDONLINE);
         assert_eq!(a.sd.state.lock().vol_status, BIOC_SVONLINE);
+        assert!(
+            a.meta_save_asked(runs),
+            "the new state saved by systq's task"
+        );
         assert_eq!({ a.sd.meta.read().md.ssd_rebuild }, 0);
         assert!(done().is_empty(), "no client transfer");
 
