@@ -1604,6 +1604,10 @@ pub(crate) mod fake_hc {
     /// (`USBD_NORMAL_COMPLETION`), as a root hub's `start` does (`xhci_root_ctrl_start`'s
     /// `ret:`).
     pub const ROOT: u8 = 4;
+    /// Queues it and refuses to start it (`USBD_IOERROR`), as `xhci_device_generic_start`
+    /// does on a halted pipe: the transfer stays on the pipe's queue until an abort
+    /// completes it (N7.10b, uhidev's row 402).
+    pub const HALTED: u8 = 5;
 
     /// A model of the devices behind the controller: the answer to a control request sent to
     /// the device of an address (usb_subr's `fake_dev`), the data a read returns or the
@@ -1665,7 +1669,7 @@ pub(crate) mod fake_hc {
 
     /// The controller's state, leaked (its bus and pipes hold it).
     pub struct FakeHc {
-        /// `HOLD`, `COMPLETE`, `REFUSE`, `POLL` or `ROOT`.
+        /// `HOLD`, `COMPLETE`, `REFUSE`, `POLL`, `ROOT` or `HALTED`.
         pub mode: AtomicU8,
         /// The next `open_pipe` refused (`USBD_NOMEM`).
         pub refuse_open: AtomicBool,
@@ -1884,6 +1888,7 @@ pub(crate) mod fake_hc {
                 }
             }
             match self.0.mode.load(Ordering::Relaxed) {
+                HALTED => return USBD_IOERROR,
                 COMPLETE => {
                     let n = self.0.actlen(x);
                     FakeHc::finish(

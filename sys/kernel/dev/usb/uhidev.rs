@@ -191,7 +191,7 @@ use crate::dev::usb::usbdi::{
     usbd_request_async, usbd_setup_xfer, usbd_transfer, usbd_xfer_copy_in, usbd_xfer_copy_out,
 };
 use crate::dev::usb::usbdi_util::{usbd_get_hid_descriptor, usbd_get_report_descriptor};
-use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef, M_USBDEV, PipeRef, XferRef};
+use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef, M_USBDEV, PipeRef, XFER_FREE, XferRef};
 
 /// `M_TEMP`.
 const M_TEMP: i32 = 127;
@@ -1340,14 +1340,23 @@ pub fn uhidev_set_report_async(
             usbd_free_xfer(xfer);
             true
         } else {
+            // `done` is the callback's mark: cleared here, since `usbd_transfer` refuses a
+            // dying device before it clears it itself and a pooled transfer keeps the last.
+            xfer.set_done(false);
             let err = usbd_transfer(&xfer);
             // Row 403: an asynchronous transfer answers USBD_IN_PROGRESS (the C's `if
             // (usbd_transfer(xfer))` took it for a failure); a root hub's may complete at
             // once, its callback having freed it.
             if err != USBD_IN_PROGRESS && err != USBD_NORMAL_COMPLETION {
                 let _ = usbd_clear_endpoint_stall_async(&opipe);
-                // Row 402: refused, the callback will not run: the transfer is freed.
-                usbd_free_xfer(xfer);
+                // Row 402: a transfer refused before the pipe queued it is freed here (its
+                // callback will not run); one the pipe queued and could not start
+                // (`xhci_device_generic_start` on a halted pipe) is the queue's, freed by
+                // its callback when the pipe is aborted; one completed at once (a root
+                // hub's `start`) was freed by its callback already.
+                if xfer.busy_free.get() == XFER_FREE && !xfer.done() {
+                    usbd_free_xfer(xfer);
+                }
                 true
             } else {
                 false
@@ -1684,7 +1693,7 @@ pub(crate) mod tests {
     use crate::dev::device::{DETACH_FORCE, FSTATE_STAR};
     use crate::dev::usb::usb_subr::usbd_fill_iface_data;
     use crate::dev::usb::usbdi::fake_hc::{
-        self, Answer, Attached, Event, FakeHc, HOLD, REFUSE, attach, serialize,
+        self, Answer, Attached, Event, FakeHc, HALTED, HOLD, REFUSE, attach, serialize,
     };
     use crate::dev::usb::usbdivar::{M_USB, UsbdConfig};
     use crate::testutil::printf_count;
@@ -2172,6 +2181,34 @@ pub(crate) mod tests {
         d.hc.mode.store(HOLD, Ordering::Relaxed);
 
         uhidev_close(&h3);
+        drop((h3, core));
+        d.detach(dev);
+    }
+
+    /// Row 402: a report the output pipe queued but could not start (a halted pipe) is the
+    /// queue's: not freed at the refusal, freed once by its callback when the close aborts
+    /// the pipe.
+    #[test]
+    fn an_async_report_queued_on_a_halted_pipe_is_freed_once() {
+        let d = HidDev::make(&THREE_IDS, THREE_IDS.len() as u16, true, &THID);
+        let dev = d.attach();
+        let core = HidDev::core(&dev);
+        let h3 = hdev_of(&core, 3);
+        uhidev_open(&h3).expect("open");
+        d.hc.mode.store(HALTED, Ordering::Relaxed);
+        let frees = d.hc.frees.load(Ordering::Relaxed);
+        let not_free = printf_count("not free");
+        assert_eq!(
+            uhidev_set_report_async(&core, i32::from(UHID_OUTPUT_REPORT), 3, &[7]),
+            Err(Errno::EIO)
+        );
+        // Only the stall's clearing request, which the device model answers, is freed.
+        assert_eq!(d.hc.frees.load(Ordering::Relaxed), frees + 1);
+        d.hc.mode.store(HOLD, Ordering::Relaxed);
+
+        uhidev_close(&h3);
+        assert!(d.hc.frees.load(Ordering::Relaxed) > frees + 1);
+        assert_eq!(printf_count("not free"), not_free);
         drop((h3, core));
         d.detach(dev);
     }
