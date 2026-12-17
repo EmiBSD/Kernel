@@ -267,7 +267,10 @@
 //!   fields at no `spl`), the scheduling is one where the C takes two, and the wait for the
 //!   write's completion tests its flag under the lock (the C's `tsleep` loop takes none):
 //!   one section more a step, about 160 a second at 10 MB/s, in a background thread
-//!   (N12's row with softraid's other items).
+//!   (N12's row with softraid's other items). `sd_reb_abort` is a word of its own
+//!   ([`Discipline::reb_abort`]), as the C's: set and read under the state's lock, and
+//!   cleared by [`sr_rebuild_init`] once the metadata is saved, at no lock, as the C
+//!   clears it at no `spl`.
 //! - A rebuild onto another device retires the failed chunk's vnode instead of dropping it
 //!   ([`sr_chunk_set_vn`]): [`SdMeta::retired`] keeps it open with the volume, and
 //!   [`sr_chunks_unwind`] closes it with the chunks, after the shutdown drained the
@@ -278,7 +281,8 @@
 //! - The sensors: `sc_sensor_task` lives under `sc_lock` ([`ScState::sensor_task`]) and is
 //!   registered with the softc's counted handle; the volume's sensor is the discipline's
 //!   pinned `Ksensor`, its fields atomic. [`sr_sensors_refresh`] walks the target table
-//!   ([`sr_next_target`], one section of its lock per volume), not `sc_dis_list`: the task
+//!   ([`sr_targets_each`]: the volumes' handles taken eight at a time, one section of the
+//!   table's lock for each eight), not `sc_dis_list`: the task
 //!   runs inside the sensor task's own lock, which [`sr_sensors_delete`] takes under
 //!   `sc_lock` to unregister it, so the refresh cannot wait for `sc_lock`. The volumes with
 //!   a sensor are exactly the system disks, which have a target; another volume's sensor
@@ -315,8 +319,8 @@
 //! - Cost against the C: `BIOCINQ`, `BIOCVOL` and `BIOCDISK` read a volume's metadata under
 //!   its rwlock and its state under its mutex, one section each per volume read, and the
 //!   hot spares under `hs_lock` (the C reads all of it at no `spl`, under the kernel lock);
-//!   [`sr_disk_hotplug`] takes the target table's lock and one volume's state per volume
-//!   where the C takes none. These are bioctl(8)'s commands and disk attaches, not I/O
+//!   [`sr_disk_hotplug`] takes the target table's lock once per eight volumes and one
+//!   volume's state per volume where the C takes none. These are bioctl(8)'s commands and disk attaches, not I/O
 //!   (N12's row with softraid's other items).
 //! - The boot assembly (B4c): the boot chunks, volumes and disks seen are `Vec`s of values
 //!   ([`SrBootChunk`], [`SrBootVolume`], the disks' `dev_t`s), freed with the function; the
@@ -3222,8 +3226,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
             meta.scm_checksum = sr_checksum(meta.scmi().as_bytes());
 
             // The I/O path's half of the chunk follows, its state then set (the C's
-            // `sv_chunks[cid]` is the chunk); the abort flag is cleared in this section
-            // (the C clears it once the metadata is saved: no rebuild runs before).
+            // `sv_chunks[cid]` is the chunk).
             let kicks = {
                 let mut st = sd.state.lock();
                 let fresh = chunk.io();
@@ -3234,7 +3237,6 @@ pub fn sr_rebuild_init<G: ProcGlue>(
                     };
                 }
                 sd.dis.set_chunk_state(sd, &mut st, cid, BIOC_SDREBUILD);
-                st.reb_abort = false;
                 st.take_kicks()
             };
             sr_kick(sd, kicks);
@@ -3253,6 +3255,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
                 format_args!("rebuild of {} started on {}", Str(&vol_name), Str(&devname)),
             );
 
+            sd.set_reb_abort(false);
             thread::create_deferred(thread::Start::Shared(
                 sr_rebuild_start::<G>,
                 MArc::erase(sd.clone()),
@@ -3401,7 +3404,7 @@ pub fn sr_discipline_stop<G: ProcGlue>(sd: &SdRef, meta_save: bool) -> MutexedGu
     {
         let mut st = sd.state.lock();
         if st.reb_active {
-            st.reb_abort = true;
+            sd.set_reb_abort(true);
             while st.reb_active {
                 let _ = st.sleep_nsec(sd.chan(), PWAIT, "sr_shutdown", 1_000_000);
             }
@@ -4219,7 +4222,7 @@ fn sr_rebuild_io(
 ) -> Result<(), RebuildStop> {
     {
         let mut st = sd.state.lock();
-        if check_abort && st.reb_abort {
+        if check_abort && sd.reb_abort() {
             return Err(RebuildStop::Aborted);
         }
         for (w, xs, flags) in [
@@ -4389,7 +4392,7 @@ pub fn sr_rebuild(sd: &SdRef, save: SrMetaSaveFn) {
         // The last step's abort, then all done: the rebuilt chunk online.
         let kicks = {
             let mut st = sd.state.lock();
-            if stepped && st.reb_abort {
+            if stepped && sd.reb_abort() {
                 stop = Some(RebuildStop::Aborted);
             } else {
                 let n = st.io.chunk_no as usize;
@@ -4493,23 +4496,50 @@ fn sr_sensors_refresh(owner: &AnyArc) {
     let Some(sc) = owner.clone().downcast_arc::<SrSoftc>() else {
         kpanic(format_args!("sr_sensors_refresh: not softraid's softc"));
     };
-    let mut t = 1;
-    while let Some((at_, sd)) = sr_next_target(&sc, t) {
+    sr_targets_each(&sc, |sd| {
         let vol_status = sd.state.lock().vol_status;
         let (value, status) = sr_sensor_state(vol_status);
         sd.sensor.value.set(value);
         sd.sensor.status.set(status);
-        t = at_ + 1;
-    }
+    });
 }
 
-/// The first volume of `sc`'s target table at or after target `from`, and its target.
-fn sr_next_target(sc: &SrSoftc, from: usize) -> Option<(usize, SdRef)> {
-    let tg = sc.targets.lock();
-    tg.iter()
-        .enumerate()
-        .skip(from)
-        .find_map(|(t, sd)| sd.as_ref().map(|sd| (t, sd.clone())))
+/// How many volumes [`sr_targets_each`] takes from one hold of the target table's lock.
+const SR_TARGETS_BATCH: usize = 8;
+
+/// Each volume of `sc`'s target table, in target order, handed to `f` with no lock held:
+/// the handles are taken [`SR_TARGETS_BATCH`] at a time under one hold of the table's
+/// lock, the walk resuming at the target after the last one taken (`docs/IDIOMS.md`, a
+/// walk that calls out: a target number is a fixed place, so it needs no insertion
+/// number). The C walks `sc_dis_list` at no lock; this takes one section for up to eight
+/// volumes, O(`SR_MAX_LD`) for the whole walk.
+fn sr_targets_each(sc: &SrSoftc, mut f: impl FnMut(&SdRef)) {
+    let mut from = 1;
+    loop {
+        let mut batch: [Option<SdRef>; SR_TARGETS_BATCH] = [const { None }; SR_TARGETS_BATCH];
+        let mut next = None;
+        {
+            let tg = sc.targets.lock();
+            let mut slots = batch.iter_mut();
+            for (t, sd) in tg.iter().enumerate().skip(from) {
+                let Some(sd) = sd else {
+                    continue;
+                };
+                let Some(slot) = slots.next() else {
+                    next = Some(t);
+                    break;
+                };
+                *slot = Some(sd.clone());
+            }
+        }
+        for sd in batch.iter().flatten() {
+            f(sd);
+        }
+        let Some(t) = next else {
+            return;
+        };
+        from = t;
+    }
 }
 
 /// `sr_bootuuid` and `sr_bootkey` (U212): the volume the machine booted from and its mask
@@ -5636,17 +5666,15 @@ pub fn sr_disk_attach(dk: &DiskRef, action: i32) {
 /// across a discipline's call: a disk attaches while `BIOCCREATERAID` probes a volume under
 /// `sc_lock`, so the walk takes none (the C walks its list unlocked).
 pub fn sr_disk_hotplug(sc: &SrSoftc, dk: &DiskRef, action: i32) {
-    let mut t = 1;
-    while let Some((at_, sd)) = sr_next_target(sc, t) {
+    sr_targets_each(sc, |sd| {
         let registered = {
             let st = sd.state.lock();
             st.ready && st.hotplug_registered
         };
         if registered {
-            sd.dis.hotplug(&sd, dk, action);
+            sd.dis.hotplug(sd, dk, action);
         }
-        t = at_ + 1;
-    }
+    });
 }
 
 /// `sr_match`: softraid attaches at root, always.
@@ -7867,7 +7895,7 @@ mod tests {
 
         // An abort is seen as the next step's units are set up: nothing starts.
         let (w_r, w_w, xs_r, xs_w) = step(42);
-        sd.state.lock().reb_abort = true;
+        sd.set_reb_abort(true);
         assert!(matches!(
             sr_rebuild_io(&sd, w_r, w_w, xs_r, xs_w, true),
             Err(RebuildStop::Aborted)
@@ -7898,7 +7926,7 @@ mod tests {
 
         // An abort before any step is not seen (the C reads it after a step's save).
         let sd = rebuilding(0, 512, 0);
-        sd.state.lock().reb_abort = true;
+        sd.set_reb_abort(true);
         sr_rebuild(&sd, count_save);
         assert_eq!(sd.state.lock().io.status(1), BIOC_SDONLINE);
         assert_eq!(saves(), [0]);
@@ -7961,10 +7989,14 @@ mod tests {
 
         assert!(sr_chunk_set_vn(&mut m, 2, &spare.bufs).is_none());
         let chunk = sr_chunk_set_vn(&mut m, 0, &spare.bufs).expect("chunk 0");
-        assert!(chunk.vn.is_some_and(|v| core::ptr::eq(v, &spare.bufs)));
+        assert!(
+            chunk
+                .vn
+                .is_some_and(|v| core::ptr::eq(v, core::ptr::from_ref(&spare.bufs)))
+        );
         assert_eq!(m.retired.len(), 1);
         assert!(
-            core::ptr::eq(m.retired[0], &failed.bufs),
+            core::ptr::eq(m.retired[0], core::ptr::from_ref(&failed.bufs)),
             "kept, not dropped"
         );
 
@@ -8050,6 +8082,34 @@ mod tests {
     }
 
     #[test]
+    fn the_target_walk_takes_eight_volumes_a_hold_and_calls_with_none() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let a = volume_on(node.clone(), taskq(), kind(SR_CAP_REDUNDANT), 1, 1);
+        let b = volume_on(node.clone(), taskq(), kind(SR_CAP_REDUNDANT), 1, 1);
+        // Ten volumes, past one batch; target 0 is never walked.
+        let at = [1, 2, 3, 5, 8, 9, 10, 11, 12, 255];
+        {
+            let mut tg = sc.targets.lock();
+            tg[0] = Some(b.clone());
+            for (i, &t) in at.iter().enumerate() {
+                tg[t] = Some(if i % 3 == 0 { a.clone() } else { b.clone() });
+            }
+        }
+        let mut seen = StdVec::new();
+        sr_targets_each(&sc, |sd| {
+            // No lock is held: the table's own can be taken.
+            drop(sc.targets.lock());
+            seen.push(MArc::ptr_eq(sd, &a));
+        });
+        let want: StdVec<bool> = (0..at.len()).map(|i| i % 3 == 0).collect();
+        assert_eq!(seen, want);
+        for t in [0].iter().chain(&at) {
+            sc.targets.lock()[*t] = None;
+        }
+    }
+
+    #[test]
     fn the_refresh_reads_each_target_s_volume_state() {
         let node = sr_node();
         let sc = sr_softc(&node);
@@ -8063,9 +8123,10 @@ mod tests {
         let c = vol(BIOC_SVONLINE);
         sc.targets.lock()[1] = Some(a.clone());
         sc.targets.lock()[3] = Some(b.clone());
-        assert!(sr_next_target(&sc, 1).is_some_and(|(t, sd)| t == 1 && MArc::ptr_eq(&sd, &a)));
-        assert!(sr_next_target(&sc, 2).is_some_and(|(t, sd)| t == 3 && MArc::ptr_eq(&sd, &b)));
-        assert!(sr_next_target(&sc, 4).is_none());
+        let mut seen = StdVec::new();
+        sr_targets_each(&sc, |sd| seen.push(sd.clone()));
+        assert!(seen.len() == 2 && MArc::ptr_eq(&seen[0], &a) && MArc::ptr_eq(&seen[1], &b));
+        drop(seen);
 
         sr_sensors_refresh(node.softc());
         assert_eq!(

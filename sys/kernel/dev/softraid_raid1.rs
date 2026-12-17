@@ -175,7 +175,7 @@ pub fn sr_raid1_set_chunk_state(sd: &Discipline, st: &mut SdState, c: usize, new
     }
     if old_state == BIOC_SDREBUILD && new_state == BIOC_SDOFFLINE {
         // Abort rebuild since the rebuild chunk disappeared.
-        st.reb_abort = true;
+        sd.set_reb_abort(true);
     }
     st.io.set_status(c, new_state);
     sd.dis.set_vol_state(sd, st);
@@ -652,9 +652,9 @@ mod tests {
         // offline -> rebuild -> offline aborts the rebuild
         sd.dis.set_chunk_state(&sd, &mut st, 1, BIOC_SDREBUILD);
         assert_eq!(st.vol_status, BIOC_SVREBUILD);
-        assert!(!st.reb_abort);
+        assert!(!sd.reb_abort());
         sd.dis.set_chunk_state(&sd, &mut st, 1, BIOC_SDOFFLINE);
-        assert!(st.reb_abort);
+        assert!(sd.reb_abort());
         assert_eq!(st.vol_status, BIOC_SVDEGRADED);
         drop(st);
         assert_eq!(chunk_states(&sd), [BIOC_SDONLINE, BIOC_SDOFFLINE]);

@@ -79,7 +79,7 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 use hal::cpu::intr::IPL_BIO;
 use hal::ds::owned::OwnedList;
@@ -1159,7 +1159,7 @@ impl Kicks {
 /// the units, the ccbs and their queues, the volume's state, the I/O copy of the metadata.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "the flags mirror the C's sd_sync, sd_must_flush, sd_ready, sd_deleted, sd_reb_active and sd_reb_abort"
+    reason = "the flags mirror the C's sd_sync, sd_must_flush, sd_ready, sd_deleted and sd_reb_active"
 )]
 pub struct SdState {
     /// `sd_wu`: every unit.
@@ -1191,8 +1191,6 @@ pub struct SdState {
     pub deleted: bool,
     /// `sd_reb_active`: rebuild in progress.
     pub reb_active: bool,
-    /// `sd_reb_abort`: abort rebuild.
-    pub reb_abort: bool,
     /// `sd_wu_pending`: units out of the free queue.
     pub wu_pending: i32,
     /// `sd_wu_collisions`.
@@ -1223,7 +1221,6 @@ impl SdState {
             ready: false,
             deleted: false,
             reb_active: false,
-            reb_abort: false,
             wu_pending: 0,
             collisions: 0,
             sense: ScsiSenseData::default(),
@@ -1486,6 +1483,11 @@ pub struct Discipline {
     max_ccb_per_wu: AtomicU32,
     /// `sd_target`: the scsibus target (0: not in the target table).
     target: AtomicU16,
+    /// `sd_reb_abort`: abort rebuild. A word of its own, as the C's: set under the state's
+    /// lock (a rebuilding chunk failing, the shutdown), read there by the rebuild, and
+    /// cleared by `sr_rebuild_init` once the metadata is saved, at no lock (the C's at no
+    /// `spl`).
+    reb_abort: AtomicBool,
     /// `sd_taskq`: "srdis", the units' callbacks.
     taskq: TaskqRef,
     /// The I/O path's state.
@@ -1526,6 +1528,7 @@ impl Discipline {
             max_wu: AtomicU32::new(kind.max_wu),
             max_ccb_per_wu: AtomicU32::new(0),
             target: AtomicU16::new(0),
+            reb_abort: AtomicBool::new(false),
             taskq,
             state: Mutexed::new(IPL_BIO, SdState::new()),
             meta: Rwlocked::new("srmeta", SdMeta::new()),
@@ -1597,6 +1600,16 @@ impl Discipline {
     /// `sd->sd_target = t`.
     pub fn set_target(&self, t: u16) {
         self.target.store(t, Ordering::Relaxed);
+    }
+
+    /// `sd_reb_abort`.
+    pub fn reb_abort(&self) -> bool {
+        self.reb_abort.load(Ordering::Relaxed)
+    }
+
+    /// `sd->sd_reb_abort = on`.
+    pub fn set_reb_abort(&self, on: bool) {
+        self.reb_abort.store(on, Ordering::Relaxed);
     }
 
     /// `sd_taskq`.
