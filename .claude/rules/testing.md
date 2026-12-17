@@ -79,7 +79,9 @@ Four tiers. Every change lands with the tier it belongs to.
    (N7.10a.c2) the kernel's `usb_test_taskq_reset` (`kernel::dev::usb::usb`: the bus and
    explore counts zeroed, the three task queues emptied with their tasks unlinked and their
    devices' handles forgotten, the running slots cleared), called by uhub's `HubBus` fixture
-   before its bus attaches
+   before its bus attaches; (N7.10e) the kernel's `ucom_test_reset`
+   (`kernel::dev::usb::ucom`: the ports table `UCOM_PORTS` forgotten, its softcs' handles
+   not dropped), called by ucom's `Port` and uftdi's `Adapter` fixtures before a port attaches
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

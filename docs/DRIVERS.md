@@ -214,6 +214,19 @@ in `GENERIC`.
   (the kernel's wscons), a constructor of the driver's `WsKbd`/`WsMouse` ops over its counted
   core.
 
+### ucombus (`kernel::dev::usb::ucomvar::Ucombus<G>`, `UcomAttachArgs<G>`; N7.10e)
+
+- **Probe**: ucom(4) takes every port (`ucom_match`); the `portno` locator is tested by
+  `ucomsubmatch`, the parent's `config_found_sm` submatch, with `ucomprint`.
+- **The parent**: a USB serial driver (uftdi(4) is the model, `sys/kernel/dev/usb/uftdi.rs`)
+  hands its bulk endpoints, buffer sizes and packet header with its methods,
+  `Box<dyn UcomMethods<G>>` over its own core (`UcomAttachArgs::new`): `self` is the C's
+  `void *sc`, a method the C leaves `NULL` is the trait's default, and `read` gets the calling
+  port for `ucom_status_change`. ucom owns the methods until its softc goes, so the parent keeps
+  only the child's node, for its detach.
+- **Tests**: uftdi's `Adapter` fixture (a device of `fake_hc` with an FTDI configuration, rows
+  `uftdi at usbtst` and `ucom at uftdi`) and ucom's `Port` (`sys/kernel/dev/usb/ucom.rs`).
+
 A bus that is not in the table (i2c, scsibus, mii, acpi, sdmmc, ...) has no marker yet: its
 drivers wait for the bus (section 9).
 

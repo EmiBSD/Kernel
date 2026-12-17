@@ -1669,7 +1669,7 @@ notes = "N7.9ac0 (debugger, 2026-12-11): redesigned under U34: generic_space_map
 rust = "sys/bsd/arch/arm64/arm64/conf.rs"
 lz = ["sys/arch/arm64/arm64/conf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs"]
+adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/dev/usb/ucom.rs"]
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
@@ -5759,30 +5759,192 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/string/strlcpy.rs", "sys/kernel/dev/audio.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/usb/ucom.rs"
-lz = ["sys/dev/usb/ucom.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/tty/mod.rs", "sys/kernel/tty/clist.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/usb/uhidev.rs"]
+rust = "sys/kernel/dev/usb/ucomvar.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ucomvar.rs"]
+status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
 
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomGetStatusFn"
+native = ["UcomMethods"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomSetFn"
+native = ["UcomMethods"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomParamFn"
+native = ["UcomMethods"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomIoctlFn"
+native = ["UcomMethods"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomOpenFn"
+native = ["UcomMethods"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomCloseFn"
+native = ["UcomMethods"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomReadFn"
+native = ["UcomMethods"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucomvar.rs::UcomWriteFn"
+native = ["UcomMethods"]
+kind = "merged"
+
 [[module]]
-rust = "sys/bsd/dev/usb/ucomvar.rs"
-lz = ["sys/dev/usb/ucomvar.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/usb/uhidev.rs"]
+rust = "sys/kernel/dev/usb/ucom.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ucom.rs"]
+status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_softc_of"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; the kernel's Driver hands ucom's entry points their UcomSoftc, and uftdi's status change gets the calling port (UcomMethods::read)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_unit"
+native = ["ucom_lookup"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::UcomSoftc::uparent"
+native = []
+kind = "dropped"
+reason = "sc_uparent read with a panic when unset; the softc's UcomCfg (set once by the attach) holds the DeviceRef"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::UcomSoftc::methods"
+native = []
+kind = "dropped"
+reason = "the methods' table read from the softc; the softc's UcomCfg owns the parent's boxed UcomMethods"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_priv"
+native = []
+kind = "dropped"
+reason = "the softc as an xfer's void * priv; the transfers' argument is the softc's counted handle (AnyArc)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_priv_softc"
+native = []
+kind = "dropped"
+reason = "the cast of an xfer's priv back to the softc; the callbacks downcast the counted handle"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_unlock"
+native = ["ucom_lock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_major"
+native = ["ucom_detach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_free_xfers"
+native = ["ucom_take_io", "ucom_close_io"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::ucom_open_unwind"
+native = ["ucom_open_pipes", "ucom_open_bad"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::UCOMNAMES_LEN"
+native = []
+kind = "dropped"
+reason = "LZ's fixed 1,024-byte hw.ucomnames buffer; sysctl_ucominit allocates (units + 1) * 64 bytes as the C (U168)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::UcomNames"
+native = []
+kind = "dropped"
+reason = "LZ's fixed buffer for hw.ucomnames; sysctl_ucominit answers a Vec<u8> of the names (U168)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::UcomNames::as_bytes"
+native = []
+kind = "dropped"
+reason = "the bytes of LZ's fixed buffer; sysctl_ucominit answers the bytes"
+
+[[module]]
+rust = "sys/bsd/dev/usb/ucom.rs"
+lz = ["sys/dev/usb/ucom.rs"]
+status = "redesigned"
+notes = "N7.10e: the driver is the kernel's (sys/kernel/dev/usb/ucom.rs); this file keeps ucom_cd, the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9) and the device switch's entry points of conf.rs row 66 and hw.ucomnames as thunks over the kernel's functions (N8)"
+license = "NetBSD Foundation BSD-2 notice"
+
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::UCOM_CA"
+native = ["UCOM"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uftdireg.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uftdireg.rs"]
+status = "redesigned"
+license = "none"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uftdi.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uftdi.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 notice"
+
+[[module.fn]]
+lz = "sys/dev/usb/uftdi.rs::UFTDI_METHODS"
+native = ["UftdiCore"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uftdi.rs::uftdi_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; the kernel's Driver hands the attach and detach their UftdiSoftc"
+
+[[module.fn]]
+lz = "sys/dev/usb/uftdi.rs::uftdi_arg"
+native = []
+kind = "dropped"
+reason = "the cast of ucom's void * back to the softc; ucom calls the methods on the UftdiCore it owns (self)"
+
+[[module.fn]]
+lz = "sys/dev/usb/uftdi.rs::uftdi_udev"
+native = []
+kind = "dropped"
+reason = "sc_udev read with a panic when unset; UftdiCore holds its DeviceRef from its making"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uftdi.rs"
 lz = ["sys/dev/usb/uftdi.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10e: the driver is the kernel's (sys/kernel/dev/usb/uftdi.rs); this file keeps uftdi_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
 license = "NetBSD Foundation BSD-2 notice"
 
-[[module]]
-rust = "sys/bsd/dev/usb/uftdireg.rs"
-lz = ["sys/dev/usb/uftdireg.rs"]
-status = "inherited"
-license = "none"
+[[module.fn]]
+lz = "sys/dev/usb/uftdi.rs::UFTDI_CA"
+native = ["UFTDI"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/usb/ugen.rs"
@@ -8945,7 +9107,7 @@ kind = "moved"
 rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/pipe.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/glue.rs", "sys/kernel/vm/io.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/mmap.rs", "sys/kernel/vm/page.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/disk.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs"]
+adapted_by = ["sys/kernel/file/pipe.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/glue.rs", "sys/kernel/vm/io.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/mmap.rs", "sys/kernel/vm/page.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/disk.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs"]
 notes = "N4.6b: the bsd half of sysctl(2): kern.file, the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; adapted, not redesigned, until kern.file moves (N5/N6): its unsafe blocks (three at N4.6b: the bound address mbuf viewed as a slice, in_pcb_iterator and its abort; two since N6.4c1, DISKLIST's insert and remove, the pcb's gone with the kernel's pcb) keep the file from the forbid a redesigned bsd module needs (lz check, ZERO_UNSAFE section 5); N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
@@ -13505,8 +13667,8 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's)"
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/kernel/dev/usb/ucom.rs"]
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's)"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -17583,7 +17745,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"

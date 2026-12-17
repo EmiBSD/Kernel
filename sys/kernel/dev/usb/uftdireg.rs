@@ -21,6 +21,7 @@
 //! data format.
 //!
 //! Upstream: sys/dev/usb/uftdireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/usb/uftdireg.rs@e8249449d905
 //!
 //! Definitions for the FTDI USB Single Port Serial Converter, known as FTDI_SIO (Serial
 //! Input/Output application of the chipset). The device is based on the FTDI FT8U100AX chip.
@@ -55,6 +56,11 @@
 //!   the same names. The function-like macros are `const fn`s of the same names.
 //! - `FTDI_LSR_MASK` is `~0x60`, an `int`; it is only ever ANDed with a `u_char`, so it is
 //!   the byte `0x9f` here.
+//!
+//! ## Redesign
+//! - N7.10e: the header is the kernel's, as data, unchanged in shape; `uftdi.rs` reads the
+//!   two status bytes only from a packet that has them (`FTDI_GET_MSR` and `FTDI_GET_LSR`
+//!   still answer 0 for a missing byte, as LZ's did).
 
 /* Vendor Request Interface */
 /// `FTDI_SIO_RESET`: Reset the port.
@@ -261,6 +267,16 @@ mod tests {
         assert_eq!(FTDI_LSR_MASK & 0x60, 0);
         assert_eq!(FTDI_OUT_TAG(5, 1), (5 << 2) | 1);
         assert_eq!(FTDI_GET_MSR(&[]), 0);
+    }
+
+    #[test]
+    fn the_packet_bytes_are_the_c_macros() {
+        // (len, port, tag): the length in bits 2..7, the port in bits 0..1
+        for (len, port, tag) in [(0, 1, 0x01), (1, 1, 0x05), (62, 1, 0xf9), (63, 2, 0xfe)] {
+            assert_eq!(FTDI_OUT_TAG(len, port), tag, "{len} {port}");
+        }
+        assert_eq!(FTDI_GET_LSR(&[0x10]), 0);
+        assert_eq!(0x61 & FTDI_LSR_MASK, 0x01);
     }
 
     #[test]

@@ -593,7 +593,7 @@ found the two boot defects fixed in 74eabc4d and 6e996212); `sys/uvm/` is gone f
 - **Still open after N3**: `MappedBytes`' token contract (no view of a frame that backs kernel
   memory) waits for typed pages (decision 30's extension; `mapped.rs` still says "until N3.5");
   21 bridges (N4 13, N5 2, N6 1, N7 2, N9 3); a diagnostic `bsd` does not compile
-  (`sys/dev/usb/ucom.rs`, inherited; N7, the user's answer of 2026-10-17).
+  (`sys/dev/usb/ucom.rs`, adapted, not inherited; N7, the user's answer of 2026-10-17; the kernel's since N7.10e).
 
 Numbers at the close (`cargo xtask unsafe-report`, `hal-check`, `lz check`, 20035fd0 -> the
 merge): `kernel` 0 in 48 files, `abi` 0, `hal` 100 in 108 files (`hal-check` 111 files, 100
@@ -669,6 +669,8 @@ adds an operation the C's switch lacks.
 | `wskbd_accessops`, `wskbd_consops`, `wsmouse_accessops` of ukbd(4), ums(4), uwacom(4) | `dev/wscons/wskbdvar.h`, `wsmousevar.h` | the existing `WsKbd`, `WsKbdCons`, `WsMouse`, implemented natively over each driver's counted core (`UkbdOps`, `UkbdCons`, `UmsOps`, `UwacomOps`) | N7.10b | done |
 | uhid(4)'s `filterops` | `sys/event.h` | `Filter<G>` (`UhidRead`) | N7.10b | done |
 | `sc_munge` (hidkbd), the keyboard bell hook (`hidkbd_bell_fn` + its argument), `uhidev_async_info` (the async report's callback and argument) | `dev/hid/hidkbdsc.h`, `dev/usb/uhidev.c` | not traits: one function each (and its counted argument), as `struct softintr_hand` | N7.10b | done |
+| `struct ucom_methods` (`ucom_get_status`, `ucom_set`, `ucom_param`, `ucom_ioctl`, `ucom_open`, `ucom_close`, `ucom_read`, `ucom_write`) with `ucom_attach_args.arg` | `dev/usb/ucomvar.h` | `kernel::dev::usb::ucomvar::UcomMethods<G>`, whose `self` is the parent's core (the C's `void *sc`), handed boxed in `UcomAttachArgs<G>` and owned by the `ucom` child; a `NULL` entry is a default method doing what ucom(4) does for it (`ENOTTY`, the plain copy, a zeroed status); `read` gets the calling port for `ucom_status_change` (U161) | N7.10e | done, `sys/kernel/dev/usb/ucomvar.rs`; uftdi(4)'s `UftdiCore` (`sys/kernel/dev/usb/uftdi.rs`) |
+| ucom(4)'s `t_oproc`/`t_param`, its `struct cfattach`/`struct cfdriver` and uftdi(4)'s, and `cdevsw[66]` | `sys/tty.h`, `sys/device.h`, `sys/conf.h` | `TtyDriver<G>` (`UcomTty<G>`, one per glue, which finds the port by the tty's minor), `Driver` (`Bus = Ucombus<G>` for ucom, `Bus = Usb` for uftdi); the switch's row stays `bsd`'s thunks until N8's `CharDevice` | N7.10e | done (the switch's row at N8) |
 
 Not traits: the per-architecture backends of `hal` (the pmaps, `bus_space`, `cpu_switch`) are
 `cfg`, one implementation per machine; only the host double needs a trait, and `MachineExec`,

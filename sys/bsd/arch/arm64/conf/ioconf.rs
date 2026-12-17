@@ -113,8 +113,8 @@ use crate::dev::sdmmc::sdmmc::{SDMMC_CA, SDMMC_CD};
 use crate::dev::softraid::{SOFTRAID_CA, SOFTRAID_CD};
 use crate::dev::usb::if_cdce::{CDCE_CA, CDCE_CD};
 use crate::dev::usb::uaudio::{UAUDIO_CA, UAUDIO_CD};
-use crate::dev::usb::ucom::{UCOM_CA, UCOM_CD};
-use crate::dev::usb::uftdi::{UFTDI_CA, UFTDI_CD};
+use crate::dev::usb::ucom::{UCOM, UCOM_CD};
+use crate::dev::usb::uftdi::{UFTDI, UFTDI_CD};
 use crate::dev::usb::ugen::{UGEN_CA, UGEN_CD};
 use crate::dev::usb::uhid::{UHID, UHID_CD};
 use crate::dev::usb::ukbd::{UKBD, UKBD_CD};
@@ -1351,9 +1351,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_UHUB,
         0,
     ),
-    // 68: uftdi* at uhub?
+    // 68: uftdi* at uhub? (the kernel's driver, N7.10e)
     Cfdata::new(
-        &UFTDI_CA,
+        &CFATTACH_NATIVE,
         &UFTDI_CD,
         0,
         FSTATE_STAR,
@@ -1362,10 +1362,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHUB,
         LN_UHUB,
         0,
-    ),
-    // 69: ucom* at uftdi?
+    )
+    .native(&UFTDI),
+    // 69: ucom* at uftdi? (the kernel's driver, N7.10e)
     Cfdata::new(
-        &UCOM_CA,
+        &CFATTACH_NATIVE,
         &UCOM_CD,
         0,
         FSTATE_STAR,
@@ -1374,7 +1375,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UFTDI,
         LN_UCOMBUS,
         0,
-    ),
+    )
+    .native(&UCOM),
     // 70: viomb* at virtio? (M16d; the kernel's driver, N7.3a)
     Cfdata::new(
         &CFATTACH_NATIVE,
