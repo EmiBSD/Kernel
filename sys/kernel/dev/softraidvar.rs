@@ -88,6 +88,7 @@ use hal::mem::pod;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Rwlocked;
+use hal::sync::slot::ReadMostly;
 use hal::user::zeroed;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev};
@@ -1448,8 +1449,11 @@ pub struct Discipline {
     bufs: Mutexed<OwnedList<ByBufhead>>,
     /// `sd_vol.sv_sensor`.
     pub sensor: Ksensor,
-    /// `sd_iopool`: the scsibus target's pool of units.
-    iopool: OnceStatic<PoolRef>,
+    /// `sd_iopool`: the scsibus target's pool of units. Its source holds the volume
+    /// ([`softraid::SrIo`]), so the pool is taken out by `sr_discipline_free`, which breaks
+    /// that cycle (docs/IDIOMS.md, the C structure hung before it is filled: a slot the
+    /// teardown takes).
+    iopool: ReadMostly<Option<PoolRef>>,
     /// `sd_meta_save_task`.
     meta_save_task: Task,
     /// `sd_hotspare_rebuild_task`.
@@ -1480,7 +1484,7 @@ impl Discipline {
             meta: Rwlocked::new("srmeta", SdMeta::new()),
             bufs: Mutexed::new(IPL_BIO, OwnedList::new()),
             sensor: Ksensor::new(),
-            iopool: OnceStatic::new(),
+            iopool: ReadMostly::new(None),
             meta_save_task: Task::unset(),
             hotspare_rebuild_task: Task::unset(),
             done_task: Task::unset(),
@@ -1553,14 +1557,31 @@ impl Discipline {
         &self.taskq
     }
 
-    /// `&sd->sd_iopool` (`None` before `sr_ioctl_createraid` made it).
-    pub fn iopool(&self) -> Option<&PoolRef> {
-        self.iopool.get()
+    /// `&sd->sd_iopool`, counted (`None` before `sr_ioctl_createraid` made it, or after
+    /// `sr_discipline_free` took it).
+    pub fn iopool(&self) -> Option<PoolRef> {
+        self.iopool.read().clone()
     }
 
-    /// `scsi_iopool_init(&sd->sd_iopool, ..)`'s pool, set once.
+    /// `scsi_iopool_init(&sd->sd_iopool, ..)`'s pool, set once: `false` (and `p` dropped)
+    /// when the volume has one.
     pub fn set_iopool(&self, p: PoolRef) -> bool {
-        self.iopool.set(p).is_ok()
+        let mut p = Some(p);
+        let set = self.iopool.update(|slot| {
+            if slot.is_some() {
+                return false;
+            }
+            *slot = p.take();
+            true
+        });
+        drop(p);
+        set
+    }
+
+    /// The pool taken out (`sr_discipline_free`): the volume no longer holds the pool whose
+    /// source holds the volume.
+    pub fn take_iopool(&self) -> Option<PoolRef> {
+        self.iopool.replace(None)
     }
 
     /// The ccbs' buffer headers.
@@ -2184,7 +2205,7 @@ mod tests {
         assert!(st.wu_defq.is_empty() && st.wu_pendq.len() == 1 && st.wu_freeq.len() == 1);
         // Off no queue: nothing.
         st.wu_dequeue(WuId(2));
-        assert!(st.unit(WuId(2)).on() == WuQueue::None);
+        assert_eq!(st.unit(WuId(2)).on(), WuQueue::None);
         let k = st.take_kicks();
         assert!(!k.any());
     }

@@ -37,7 +37,8 @@
 /* <CODE> */
 //! softraid(4)'s core: the I/O engine of a volume (work units, ccbs, their scheduling and
 //! completion, the emulated SCSI commands every discipline shares) and the discipline's
-//! default functions, and the volume's metadata (N7.7f part B). The disciplines
+//! default functions, the volume's metadata and the SCSI front its scsibus calls
+//! ([`SrAdapter`], each volume's pool of units [`SrIo`]) (N7.7f part B). The disciplines
 //! (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's ccbs; the
 //! ioctls, the assembly, the hot spares and the rebuild follow in this file.
 //!
@@ -90,6 +91,9 @@
 //!   chunks disagree on their on-disk version.
 //! - `sr_meta_getdevname` answers an empty name when the major has no block device name
 //!   (the C leaves its caller's uninitialised buffer as it was).
+//! - [`sr_ccb_free`] takes the ccb array out of the volume's state, so a later
+//!   [`sr_ccb_alloc`] can make it again (the C leaves `sd_ccb` pointing at the freed array,
+//!   which its `sr_ccb_alloc` refuses; no path of the C allocates twice).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -154,8 +158,32 @@
 //!   write fails is marked offline in both.
 //! - [`sr_meta_opt_load`] adds nothing unless every item loads (the C pushes each before it
 //!   checks it, then panics); `sr_uuid_format` returns the 37 bytes by value.
+//! - The SCSI front (B3): `sr_switch` with `saa_adapter_softc` is [`SrAdapter`], the value
+//!   the scsibus holds (the softc and its node, counted), and `scsi_iopool_init(&sd_iopool,
+//!   sd, sr_wu_get, sr_wu_put)` is [`SrIo`], a source that holds the volume
+//!   ([`sr_iopool_init`]). The volume holds its pool in a slot that `sr_discipline_free`
+//!   takes ([`Discipline::take_iopool`]), which breaks that cycle; [`sr_scsi_probe`] gives
+//!   the link a counted handle of it, as the C's `link->pool = &sd->sd_iopool`.
+//!   [`sr_scsi_cmd`] puts the transfer in its unit (`WuXs::Scsi`) for the discipline and the
+//!   emulated commands, and takes it back out to complete it: a unit never holds a
+//!   transfer the midlayer already has back. A transfer without its unit (`xs->io`, which
+//!   the midlayer always sets for an adapter with pools) is a `panic(9)` instead of the C's
+//!   `NULL` dereference.
+//! - Cost against the C, per command: a read or a write takes the state's lock once to set
+//!   its unit up (the C's one `splbio` of `sr_wu_init`; the deleted test reads the flag in
+//!   that same section), then what the discipline's `scsi_rw` takes. An emulated command
+//!   (TEST UNIT READY, INQUIRY, READ CAPACITY, REQUEST SENSE, START STOP, SYNCHRONIZE
+//!   CACHE) takes it twice more, in its function and to take the transfer and the sense
+//!   back, where the C reads both at no `spl`: those are a few per open of the volume, not
+//!   its I/O, so they stay so (N12's row, with the other softraid items). A unit's put
+//!   ([`SrIo`]'s `io_put`) is one section where the C raises `splbio` per ccb and takes
+//!   `sd_wu_mtx` once more. A unit taken by a discipline itself ([`sr_scsi_wu_get`]: RAID
+//!   5 and 6's read-modify-write, the rebuilds) counts the pool's handle in and out (two
+//!   atomics and the slot's two), no lock.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 use core::{mem, ptr, slice};
 
 use hal::ds::owned::{OwnedList, SecondaryRef};
@@ -193,23 +221,29 @@ use crate::dev::bio::bio_error;
 use crate::dev::device::DevRef;
 use crate::dev::disk::findblkname;
 use crate::dev::scsi::scsi_all::{
-    SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE, SKEY_HARDWARE_ERROR,
-    SKEY_ILLEGAL_REQUEST, SKEY_NOT_READY, SSD_ERRCODE_CURRENT, SSD_ERRCODE_VALID, ScsiInquiry,
-    ScsiInquiryData, ScsiReadCapData, ScsiReadCapData16, T_DIRECT,
+    INQUIRY, REQUEST_SENSE, SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE,
+    SKEY_HARDWARE_ERROR, SKEY_ILLEGAL_REQUEST, SKEY_NOT_READY, SSD_ERRCODE_CURRENT,
+    SSD_ERRCODE_VALID, START_STOP, ScsiInquiry, ScsiInquiryData, ScsiReadCapData,
+    ScsiReadCapData16, T_DIRECT, TEST_UNIT_READY,
 };
-use crate::dev::scsi::scsi_base::{scsi_copy_internal_data, scsi_done, scsi_io_get, scsi_io_put};
-use crate::dev::scsi::scsi_disk::{READ_CAPACITY, READ_CAPACITY_16, ScsiRw, ScsiRw10, ScsiRw16};
+use crate::dev::scsi::scsi_base::{
+    scsi_copy_internal_data, scsi_done, scsi_io_get, scsi_io_put, scsi_iopool_init,
+};
+use crate::dev::scsi::scsi_disk::{
+    READ_10, READ_16, READ_CAPACITY, READ_CAPACITY_16, READ_COMMAND, SYNCHRONIZE_CACHE, ScsiRw,
+    ScsiRw10, ScsiRw16, WRITE_10, WRITE_16, WRITE_COMMAND,
+};
 use crate::dev::scsi::scsiconf::{
-    _3btol, _4btol, _8btol, _lto4b, _lto8b, SCSI_DATA_IN, SCSI_REV_2, ScsiIo, ScsiXfer,
-    XS_DRIVER_STUFFUP, XS_NOERROR, XsBox,
+    _3btol, _4btol, _8btol, _lto4b, _lto8b, IoSource, SCSI_DATA_IN, SCSI_REV_2, ScsiAdapter,
+    ScsiIo, ScsiLink, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR, XS_SENSE, XsBox,
 };
 use crate::dev::softraidvar::{
     Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, IdxQueue, Kicks, Printed,
-    SR_CAP_REDUNDANT, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_STATES,
-    SR_META_AREA, SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE,
-    SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState,
-    SdMeta, SdRef, SdState, Slots, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, Workunit,
-    WuDone, WuId, WuQueue, WuXs,
+    SR_CAP_REDUNDANT, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_LD,
+    SR_MAX_STATES, SR_META_AREA, SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS,
+    SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP,
+    SR_WUF_WAKEUP, ScState, SdMeta, SdRef, SdState, Slots, SrMetaArea, SrMetaAreaMut, SrMetaError,
+    SrMetaOpt, SrSoftc, Workunit, WuDone, WuId, WuQueue, WuXs,
 };
 use crate::fs::bio::{CACHE, NODEV, biowait};
 use crate::fs::buf::{
@@ -309,6 +343,28 @@ impl Invalid {
         }
     }
 }
+
+/// `sr_switch` with `saa_adapter_softc`: softraid's SCSI adapter, the value its scsibus
+/// holds. It reaches the volumes through the softc's target table, and names the node for
+/// the messages (`DEVNAME(sc)`).
+pub struct SrAdapter {
+    /// `sc`.
+    sc: MArc<SrSoftc>,
+    /// `sc->sc_dev`.
+    dev: DevRef,
+}
+
+impl SrAdapter {
+    /// The adapter of softraid `dev`, whose softc is `sc` (`saa.saa_adapter_softc = sc`).
+    pub fn new(dev: DevRef, sc: MArc<SrSoftc>) -> Self {
+        Self { sc, dev }
+    }
+}
+
+/// `sr_wu_get`/`sr_wu_put` with their cookie `sd`: a volume's io pool's source, a unit
+/// being the opening. It holds the volume, which holds the pool:
+/// [`Discipline::take_iopool`] at `sr_discipline_free` breaks the cycle.
+pub struct SrIo(SdRef);
 
 /// Element `i` of a discipline's array; `panic(9)` past its end (a unit or ccb index is
 /// always one of the discipline's).
@@ -1517,6 +1573,36 @@ pub fn sr_wu_put(sd: &Discipline, w: WuId) {
     }
 }
 
+impl IoSource for SrIo {
+    /// `sr_wu_get`.
+    fn io_get(&self) -> Option<ScsiIo> {
+        sr_wu_get(&self.0).map(sr_wu_io)
+    }
+
+    /// `sr_wu_put`.
+    fn io_put(&self, io: ScsiIo) {
+        sr_wu_put(&self.0, sr_io_wu(io));
+    }
+}
+
+/// `scsi_iopool_init(&sd->sd_iopool, sd, sr_wu_get, sr_wu_put)`: the volume's pool of units,
+/// set once (`sr_ioctl_createraid`). `panic(9)` when it cannot be had (`M_WAITOK`: the C's
+/// pool is part of the discipline and cannot fail) or when the volume has one.
+pub fn sr_iopool_init(sd: &SdRef) {
+    let Some(pool) = scsi_iopool_init(Some(Box::new(SrIo(sd.clone()))), M_WAITOK) else {
+        kpanic(format_args!(
+            "{}: sr_iopool_init: malloc(M_WAITOK) failed",
+            sd.sc().xname()
+        ));
+    };
+    if !sd.set_iopool(pool) {
+        kpanic(format_args!(
+            "{}: sr_iopool_init: the volume has a pool",
+            sd.sc().xname()
+        ));
+    }
+}
+
 /// [`sr_wu_put`] under the state's lock: whether a sync waits for the last unit.
 fn sr_wu_put_locked(sd: &Discipline, st: &mut SdState, w: WuId) -> bool {
     sr_wu_release_ccbs(st, w);
@@ -1717,14 +1803,14 @@ pub fn sr_io_wu(io: ScsiIo) -> WuId {
 /// `SCSI_NOSLEEP`), `None` when there is none.
 pub fn sr_scsi_wu_get(sd: &Discipline, flags: i32) -> Option<WuId> {
     let pool = sd.iopool()?;
-    scsi_io_get(pool, flags).map(sr_io_wu)
+    scsi_io_get(&pool, flags).map(sr_io_wu)
 }
 
 /// `sr_scsi_wu_put`: unit `w` back to the volume's pool (`scsi_io_put`), which puts it
 /// ([`sr_wu_put`]).
 pub fn sr_scsi_wu_put(sd: &Discipline, w: WuId) {
     match sd.iopool() {
-        Some(pool) => scsi_io_put(pool, sr_wu_io(w)),
+        Some(pool) => scsi_io_put(&pool, sr_wu_io(w)),
         None => kpanic(format_args!(
             "{}: sr_scsi_wu_put without a pool",
             sd.sc().xname()
@@ -1739,6 +1825,122 @@ pub fn sr_scsi_done(_sd: &Discipline, mut xs: XsBox) {
         xs.resid = 0;
     }
     scsi_done(xs);
+}
+
+/// `sr_scsi_cmd`: a command for volume `xs->sc_link->target`, its unit the transfer's io.
+/// A read or a write goes to the discipline's `sd_scsi_rw`, which completes it later; the
+/// other commands the volume emulates complete here; anything else, a failed command and
+/// a volume being deleted complete with the discipline's sense data, else a driver
+/// stuffup. `panic(9)` for a target with no volume.
+pub fn sr_scsi_cmd(sc: &SrSoftc, dev: &DevRef, mut xs: XsBox) {
+    let target = usize::from(xs.link().target);
+    let Some(sd) = sc.target(target) else {
+        kpanic(format_args!("{}: sr_scsi_cmd NULL discipline", dev.xname()));
+    };
+    let Some(io) = xs.io else {
+        kpanic(format_args!("{}: sr_scsi_cmd without a unit", dev.xname()));
+    };
+    let w = sr_io_wu(io);
+    let opcode = xs.cmd.opcode;
+
+    let mut st = sd.state.lock();
+    if st.deleted {
+        let devname = st.io.devname;
+        drop(st);
+        printf(format_args!(
+            "{}: {} device is being deleted, failing io\n",
+            dev.xname(),
+            Str(&devname)
+        ));
+        sr_scsi_stuffup(&mut sd.state.lock(), &mut xs);
+        sr_scsi_done(&sd, xs);
+        return;
+    }
+
+    // scsi layer *can* re-send wu without calling sr_wu_put().
+    sr_wu_release_ccbs(&mut st, w);
+    let u = st.unit(w);
+    sr_wu_init(&sd, u);
+    u.state = SR_WU_INPROGRESS;
+    u.xs = WuXs::Scsi(xs);
+    drop(st);
+
+    let rv = match opcode {
+        READ_COMMAND | READ_10 | READ_16 | WRITE_COMMAND | WRITE_10 | WRITE_16 => {
+            if sd.dis.scsi_rw(&sd, w).is_ok() {
+                return;
+            }
+            Err(Errno::EIO)
+        }
+        SYNCHRONIZE_CACHE => sd.dis.scsi_sync(&sd, Some(w)),
+        TEST_UNIT_READY => sd.dis.scsi_tur(&sd, w),
+        START_STOP => sd.dis.scsi_start_stop(&sd, w),
+        INQUIRY => sd.dis.scsi_inquiry(&sd, w),
+        READ_CAPACITY | READ_CAPACITY_16 => sd.dis.scsi_read_cap(&sd, w),
+        REQUEST_SENSE => sd.dis.scsi_req_sense(&sd, w),
+        // XXX might need to add generic function to handle others
+        _ => Err(Errno::EINVAL),
+    };
+
+    let mut st = sd.state.lock();
+    let WuXs::Scsi(mut xs) = mem::replace(&mut st.unit(w).xs, WuXs::None) else {
+        drop(st);
+        kpanic(format_args!(
+            "{}: sr_scsi_cmd: wu {} lost its transfer",
+            dev.xname(),
+            w.0
+        ));
+    };
+    if rv.is_err() {
+        sr_scsi_stuffup(&mut st, &mut xs);
+    }
+    drop(st);
+    sr_scsi_done(&sd, xs);
+}
+
+/// `sr_scsi_cmd`'s `stuffup:`: the discipline's sense data into the transfer (and cleared),
+/// `XS_SENSE`; without any, `XS_DRIVER_STUFFUP`.
+fn sr_scsi_stuffup(st: &mut SdState, xs: &mut ScsiXfer) {
+    if st.sense.error_code != 0 {
+        xs.error = XS_SENSE;
+        xs.sense = mem::take(&mut st.sense);
+    } else {
+        xs.error = XS_DRIVER_STUFFUP;
+    }
+}
+
+/// `sr_scsi_probe`: a link of volume `link->target` takes the volume's pool of units and
+/// its openings (the discipline's `sd_openings`, else `sd_max_wu`).
+///
+/// # Errors
+///
+/// `ENODEV`: no volume at that target.
+pub fn sr_scsi_probe(sc: &SrSoftc, link: &ScsiLink) -> Result<(), Errno> {
+    kassert!(usize::from(link.target) < SR_MAX_LD && link.lun == 0);
+
+    let Some(sd) = sc.target(usize::from(link.target)) else {
+        return Err(Errno::ENODEV);
+    };
+
+    // A link is probed once: its pool is set here or not at all.
+    if let Some(pool) = sd.iopool() {
+        let _ = link.set_pool(pool);
+    }
+    let openings = sd.dis.openings(&sd).unwrap_or(sd.max_wu() as i32);
+    link.openings.store(openings as u16, Ordering::Relaxed);
+    Ok(())
+}
+
+impl ScsiAdapter for SrAdapter {
+    /// `sr_scsi_cmd`.
+    fn scsi_cmd(&self, xs: XsBox) {
+        sr_scsi_cmd(&self.sc, &self.dev, xs);
+    }
+
+    /// `sr_scsi_probe`.
+    fn dev_probe(&self, link: &ScsiLink) -> Result<(), Errno> {
+        sr_scsi_probe(&self.sc, link)
+    }
 }
 
 /// The midlayer's transfer of unit `w`; `panic(9)` for a unit without one (the C's
@@ -2416,10 +2618,15 @@ mod tests {
     /// A redundant volume of `chunks` online chunks (data at block 16, 100 blocks of 512
     /// bytes) with `max_wu` units of `per_wu` ccbs, its resources made.
     fn volume(max_wu: u32, per_wu: u32, chunks: usize) -> SdRef {
+        volume_of(Box::new(TestDis), max_wu, per_wu, chunks)
+    }
+
+    /// [`volume`] of discipline `dis`.
+    fn volume_of(dis: Box<dyn SrDiscipline>, max_wu: u32, per_wu: u32, chunks: usize) -> SdRef {
         let tq = taskq();
         let sc = test_node(&ROW, "softraid0");
         let kind = DisciplineKind {
-            dis: Box::new(TestDis),
+            dis,
             name: "RAID 1",
             r#type: SR_MD_RAID1,
             capabilities: SR_CAP_REDUNDANT,
@@ -2455,8 +2662,10 @@ mod tests {
     /// with CDB `cdb`.
     fn unit_with(sd: &Discipline, cdb: &[u8], datalen: usize) -> WuId {
         let w = sr_wu_get(sd).expect("a free unit");
-        let mut cmd = crate::dev::scsi::scsi_all::ScsiGeneric::default();
-        cmd.opcode = cdb[0];
+        let mut cmd = crate::dev::scsi::scsi_all::ScsiGeneric {
+            opcode: cdb[0],
+            ..Default::default()
+        };
         cmd.bytes[..cdb.len() - 1].copy_from_slice(&cdb[1..]);
         sd.state.lock().unit(w).xs = WuXs::Own(SrXfer {
             flags: SCSI_DATA_IN,
@@ -2537,7 +2746,7 @@ mod tests {
     fn a_unit_overlapping_a_pending_one_is_deferred_at_the_end_of_its_chain() {
         let sd = volume(4, 1, 1);
         let mut st = sd.state.lock();
-        let units: std::vec::Vec<WuId> = (0..4).map(|i| WuId(i)).collect();
+        let units: std::vec::Vec<WuId> = (0..4).map(WuId).collect();
         for &w in &units {
             st.wu_dequeue(w);
         }
@@ -2657,9 +2866,10 @@ mod tests {
 
     #[test]
     fn a_transfer_is_validated_as_the_c_validates_it() {
+        type Case = (&'static [u8], Result<(Daddr, Daddr), Invalid>);
         let sd = volume(1, 1, 1);
         // READ(6) of block 3, READ(10) of block 7, READ(16) of block 9: 2 blocks each.
-        let cases: [(&[u8], Result<(Daddr, Daddr), Invalid>); 3] = [
+        let cases: [Case; 3] = [
             (&[0x08, 0, 0, 3, 2, 0], Ok((3, 4))),
             (&[0x28, 0, 0, 0, 0, 7, 0, 0, 2, 0], Ok((7, 8))),
             (
@@ -2723,7 +2933,7 @@ mod tests {
         for (cdb, datalen, want) in bad {
             let w = unit_with(&sd, cdb, datalen);
             let mut st = sd.state.lock();
-            st.sense = Default::default();
+            st.sense = crate::dev::scsi::scsi_all::ScsiSenseData::default();
             let got = sr_validate_io(&sd, &mut st, w, "test");
             assert_eq!(got, Err(want), "cdb {cdb:02x?}");
             if want == Invalid::Range {
@@ -2958,7 +3168,7 @@ mod tests {
         for (input, hex) in vectors {
             let mut s = String::new();
             for b in sr_checksum(input) {
-                s.push_str(&std::format!("{b:02x}"));
+                let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
             }
             assert_eq!(s, hex);
         }
@@ -3473,7 +3683,7 @@ mod tests {
         let b = t.buf();
         SEEN.with(|s| {
             s.borrow_mut()
-                .push((b.blkno(), b.bcount(), b.isset(B_READ)))
+                .push((b.blkno(), b.bcount(), b.isset(B_READ)));
         });
         if FAIL_AT.with(core::cell::Cell::get) == Some(b.blkno()) {
             b.set_error(Some(Errno::EIO));
@@ -3528,6 +3738,244 @@ mod tests {
         );
         assert_eq!(take().len(), 0);
         set_bdev_strategy(None);
+    }
+
+    // The SCSI front (B3): the commands as the midlayer sends them, through the adapter a
+    // scsibus holds and the volume's pool of units.
+
+    use core::cell::RefCell;
+
+    use crate::dev::scsi::scsi_base::{scsi_init, scsi_init_inquiry, scsi_xs_get, scsi_xs_put};
+    use crate::dev::scsi::scsiconf::{
+        BusShared, Done, LinkRef, SCSI_NOSLEEP, SDEV_NO_ADAPTER_TARGET, XsData,
+    };
+
+    /// A discipline whose `scsi_rw` fails and which answers its own openings.
+    struct FailingDis;
+
+    impl SrDiscipline for FailingDis {
+        fn scsi_rw(&self, _sd: &SdRef, _wu: WuId) -> Result<(), Errno> {
+            Err(Errno::EIO)
+        }
+
+        fn openings(&self, _sd: &SdRef) -> Option<i32> {
+            Some(7)
+        }
+    }
+
+    std::thread_local! {
+        /// The transfer the last command completed.
+        static DONE: RefCell<Option<XsBox>> = const { RefCell::new(None) };
+    }
+
+    /// The `done` of the tests' transfers: the transfer kept for the test.
+    fn capture(xs: XsBox) {
+        DONE.with(|d| *d.borrow_mut() = Some(xs));
+    }
+
+    /// softraid's softc with `sd` at target `t` and its pool made, and a link of that target
+    /// on a bus whose adapter is softraid's, as scsibus makes it before `dev_probe`.
+    fn front(sd: &SdRef, t: u16) -> (MArc<SrSoftc>, LinkRef) {
+        scsi_init();
+        let sc = MArc::new(M_DEVBUF, M_WAITOK, SrSoftc::new()).expect("memory");
+        sc.targets.lock()[usize::from(t)] = Some(sd.clone());
+        sd.set_target(t);
+        sr_iopool_init(sd);
+        let mut adapter_xname = [0u8; 16];
+        adapter_xname[..9].copy_from_slice(b"softraid0");
+        let bus = BusShared {
+            adapter: Box::new(SrAdapter::new(sd.sc().clone(), sc.clone())),
+            pool: None,
+            adapter_xname,
+            quirks: 0,
+            flags: 0,
+            openings: 0,
+            buswidth: SR_MAX_LD as u16,
+            adapter_target: SDEV_NO_ADAPTER_TARGET,
+            luns: 1,
+            bus_unit: 0,
+        };
+        let bus = MArc::new(M_DEVBUF, M_WAITOK, bus).expect("bus");
+        let link = LinkRef::new(ScsiLink::new(bus, t, 0), M_WAITOK).expect("link");
+        (sc, link)
+    }
+
+    /// A transfer of `link` (its unit from the volume's pool), set by `f` and sent to the
+    /// adapter; the transfer it completed.
+    fn run(link: &LinkRef, f: impl FnOnce(&mut ScsiXfer)) -> XsBox {
+        let mut xs = scsi_xs_get(link, SCSI_NOSLEEP).expect("a unit");
+        f(&mut xs);
+        xs.done = Done::Call(capture);
+        link.bus.adapter.scsi_cmd(xs);
+        DONE.with(|d| d.borrow_mut().take()).expect("completed")
+    }
+
+    /// The CDB `cdb` into `xs`.
+    fn cdb(xs: &mut ScsiXfer, cdb: &[u8]) {
+        xs.cmd.opcode = cdb[0];
+        xs.cmd.bytes[..cdb.len() - 1].copy_from_slice(&cdb[1..]);
+        xs.cmdlen = cdb.len();
+    }
+
+    #[test]
+    fn a_volume_s_link_takes_its_pool_and_openings() {
+        let sd = volume(3, 1, 1);
+        let (sc, link) = front(&sd, 1);
+        let adapter = SrAdapter::new(sd.sc().clone(), sc.clone());
+        assert!(!link.has_pool());
+        assert_eq!(adapter.dev_probe(&link), Ok(()));
+        assert!(link.has_pool());
+        assert!(MArc::ptr_eq(link.pool(), &sd.iopool().expect("a pool")));
+        assert_eq!(link.openings.load(Ordering::Relaxed), 3, "sd_max_wu");
+        // No volume at target 2.
+        let other = LinkRef::new(ScsiLink::new(link.bus.clone(), 2, 0), M_WAITOK).expect("link");
+        assert_eq!(adapter.dev_probe(&other), Err(Errno::ENODEV));
+        assert!(!other.has_pool());
+        // A discipline's own openings.
+        let sd7 = volume_of(Box::new(FailingDis), 2, 1, 1);
+        let (sc7, link7) = front(&sd7, 3);
+        assert_eq!(sr_scsi_probe(&sc7, &link7), Ok(()));
+        assert_eq!(link7.openings.load(Ordering::Relaxed), 7);
+    }
+
+    #[test]
+    fn the_emulated_commands_complete_at_once() {
+        let sd = volume(2, 1, 1);
+        let (sc, link) = front(&sd, 1);
+        sr_scsi_probe(&sc, &link).expect("probed");
+        {
+            let mut st = sd.state.lock();
+            st.io.vendor[..7].copy_from_slice(b"OPENBSD");
+            st.io.product[..7].copy_from_slice(b"SR RAID");
+            st.io.revision[..3].copy_from_slice(b"006");
+        }
+
+        let xs = run(&link, |xs| cdb(xs, &[TEST_UNIT_READY, 0, 0, 0, 0, 0]));
+        assert_eq!((xs.error, xs.resid), (XS_NOERROR, 0));
+        assert_eq!(sd.state.lock().wu_pending, 1, "the transfer holds its unit");
+        scsi_xs_put(xs);
+        assert_eq!(sd.state.lock().wu_pending, 0, "the unit is back");
+
+        let xs = run(&link, |xs| {
+            let buf = MArray::new(M_DEVBUF, M_WAITOK, size_of::<ScsiInquiryData>(), |_| 0)
+                .expect("memory");
+            scsi_init_inquiry(xs, 0, 0, buf);
+            xs.datalen = size_of::<ScsiInquiryData>();
+        });
+        assert_eq!(xs.error, XS_NOERROR);
+        let XsData::Owned(data) = &xs.data else {
+            panic!("the midlayer's buffer");
+        };
+        let inq: &ScsiInquiryData = pod::view(&data[..], 0).expect("an inquiry");
+        assert_eq!(inq.device, T_DIRECT);
+        assert_eq!(&inq.vendor[..7], b"OPENBSD");
+        assert_eq!(&inq.product[..7], b"SR RAID");
+        assert_eq!(&inq.revision[..3], b"006");
+        scsi_xs_put(xs);
+
+        let xs = run(&link, |xs| {
+            cdb(xs, &[READ_CAPACITY, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            xs.data = XsData::Owned(MArray::new(M_DEVBUF, M_WAITOK, 8, |_| 0).expect("memory"));
+            xs.datalen = 8;
+        });
+        assert_eq!(xs.error, XS_NOERROR);
+        let XsData::Owned(data) = &xs.data else {
+            panic!("the midlayer's buffer");
+        };
+        assert_eq!(_4btol(&data[..4]), 99, "the last block of 100");
+        assert_eq!(_4btol(&data[4..8]), 512);
+        scsi_xs_put(xs);
+
+        for c in [
+            &[START_STOP, 0, 0, 0, 1, 0][..],
+            &[SYNCHRONIZE_CACHE, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
+        ] {
+            let xs = run(&link, |xs| cdb(xs, c));
+            assert_eq!(xs.error, XS_NOERROR, "opcode {:#x}", c[0]);
+            scsi_xs_put(xs);
+        }
+        let st = sd.state.lock();
+        assert_eq!((st.wu_pending, st.wu_freeq.len()), (0, 2));
+        assert!(!st.sync, "the sync is over");
+    }
+
+    #[test]
+    fn a_failed_command_completes_with_the_sense_or_a_stuffup() {
+        let sd = volume(2, 1, 1);
+        let (sc, link) = front(&sd, 1);
+        sr_scsi_probe(&sc, &link).expect("probed");
+
+        // TEST UNIT READY of an offline volume: its sense data, then cleared.
+        sd.state.lock().vol_status = BIOC_SVOFFLINE;
+        let xs = run(&link, |xs| cdb(xs, &[TEST_UNIT_READY, 0, 0, 0, 0, 0]));
+        assert_eq!(xs.error, XS_SENSE);
+        assert_eq!(
+            (xs.sense.error_code, xs.sense.flags, xs.sense.add_sense_code),
+            (SSD_ERRCODE_CURRENT, SKEY_NOT_READY, 0x04)
+        );
+        assert_eq!(sd.state.lock().sense.error_code, 0, "cleared");
+        scsi_xs_put(xs);
+
+        // A command the volume does not emulate, with no sense: a stuffup.
+        let xs = run(&link, |xs| cdb(xs, &[0x5a, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(xs.error, XS_DRIVER_STUFFUP);
+        scsi_xs_put(xs);
+
+        // A read the discipline refuses.
+        let sd2 = volume_of(Box::new(FailingDis), 2, 1, 1);
+        let (sc2, link2) = front(&sd2, 4);
+        sr_scsi_probe(&sc2, &link2).expect("probed");
+        let xs = run(&link2, |xs| cdb(xs, &[READ_10, 0, 0, 0, 0, 1, 0, 0, 1, 0]));
+        assert_eq!(xs.error, XS_DRIVER_STUFFUP);
+        assert!(
+            sd2.state
+                .lock()
+                .unit(sr_io_wu(xs.io.expect("its unit")))
+                .xs
+                .is_none()
+        );
+        scsi_xs_put(xs);
+        assert_eq!(sd2.state.lock().wu_pending, 0);
+    }
+
+    #[test]
+    fn a_volume_being_deleted_fails_its_io() {
+        let sd = volume(1, 1, 1);
+        let (sc, link) = front(&sd, 5);
+        sr_scsi_probe(&sc, &link).expect("probed");
+        let line = "softraid0: sdel42 device is being deleted, failing io\n";
+        let before = crate::testutil::printf_count(line);
+        {
+            let mut st = sd.state.lock();
+            st.io.devname = [0; 32];
+            st.io.devname[..6].copy_from_slice(b"sdel42");
+            st.deleted = true;
+        }
+        let xs = run(&link, |xs| cdb(xs, &[WRITE_10, 0, 0, 0, 0, 1, 0, 0, 1, 0]));
+        assert_eq!(xs.error, XS_DRIVER_STUFFUP);
+        assert_eq!(crate::testutil::printf_count(line), before + 1);
+        let w = sr_io_wu(xs.io.expect("its unit"));
+        assert_eq!(sd.state.lock().unit(w).state, SR_WU_FREE, "never started");
+        scsi_xs_put(xs);
+        assert_eq!(sd.state.lock().wu_pending, 0);
+    }
+
+    #[test]
+    fn taking_the_pool_breaks_the_volume_s_cycle() {
+        let sd = volume(1, 1, 1);
+        let (sc, link) = front(&sd, 6);
+        sr_scsi_probe(&sc, &link).expect("probed");
+        // The softc's target table, the pool's source: two handles besides the test's.
+        assert_eq!(MArc::count(&sd), 3);
+        sc.targets.lock()[6] = None;
+        drop(link);
+        let pool = sd.take_iopool().expect("its pool");
+        assert!(sd.iopool().is_none());
+        assert_eq!(MArc::count(&sd), 2, "the pool's source still holds it");
+        drop(pool);
+        assert_eq!(MArc::count(&sd), 1, "the cycle is gone");
+        assert!(sd.set_iopool(scsi_iopool_init(None, M_WAITOK).expect("a pool")));
+        assert!(!sd.set_iopool(scsi_iopool_init(None, M_WAITOK).expect("a pool")));
     }
 }
 /* </TESTS> */
