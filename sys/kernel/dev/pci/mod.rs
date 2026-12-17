@@ -26,6 +26,7 @@
 //! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
 //! `azalia` and `azalia_codec` (N7.12c part A): azalia(4)'s codec walk and generic codec
 //! support over [`azalia::HdaLink`], not wired until part B writes the controller.
+//! `virtio_pcireg` (N7.3d): virtio_pci(4)'s registers and capabilities.
 
 pub mod azalia;
 pub mod azalia_codec;
@@ -45,5 +46,6 @@ pub mod pcivar;
 pub mod ppb;
 pub mod ppbreg;
 pub mod uhci_pci;
+pub mod virtio_pcireg;
 pub mod xhci_pci;
 /* </CODE> */

@@ -5763,6 +5763,13 @@ lz = ["sys/dev/pci/virtio_pcireg.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/pci/virtio_pcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/virtio_pcireg.rs"]
+status = "redesigned"
+notes = "N7.3d: virtio_pci(4)'s registers and capabilities in the kernel, beside bsd's copy until the flip; the common configuration's member offsets as COMMON_* constants (offset_of! of the C's layout) and VIRTIO_PCI_CAP_LEN; a table test of the layouts against the C's numbers; 0 unsafe"
+
+[[module]]
 rust = "sys/bsd/dev/pci/vmwpvs.rs"
 lz = ["sys/dev/pci/vmwpvs.rs"]
 status = "inherited"
