@@ -3371,7 +3371,7 @@ rust = "sys/bsd/dev/biovar.rs"
 lz = ["sys/dev/biovar.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/sysdefs/dev/biovar.rs"]
-notes = "N7.7f A2: sysdefs::dev::biovar's constants, BioMsg, BioStatus and BiocDiskPatrol re-exported (the kernel's bio_status takes the one BioStatus); the twelve structures with a user pointer stay LZ's until softraid's crypto discipline moves (part D)"
+notes = "N7.7f A2: sysdefs::dev::biovar's constants, BioMsg, BioStatus and BiocDiskPatrol re-exported (the kernel's bio_status takes the one BioStatus); the twelve structures with a user pointer stay LZ's until softraid's crypto discipline moves (part D); N7.7f part D: every structure re-exported from sysdefs (crypto takes the kernel's), the file a re-export of no logic until N9 (kern_pledge's commands)"
 
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
@@ -12610,7 +12610,7 @@ notes = "N7.4f: the glue over the kernel's sd(4) (kernel::dev::scsi::sd): SD, th
 rust = "sys/bsd/scsi/scsi_native.rs"
 lz = ["sys/scsi/scsiconf.rs", "sys/scsi/scsi_base.rs", "sys/scsi/scsi_all.rs"]
 status = "redesigned"
-notes = "N7.4f: bsd's SCSI edge, LZ's midlayer API (scsiconf.h's adapter, iopool, iohandler, link and xfer, scsi_base.c's io and xs calls, scsi_all.h's ScsiWire) for the eight arm64 HBA fronts over the kernel's scsibus(4): LegacyAdapter (the kernel's ScsiAdapter over a legacy struct scsi_adapter), LegacyIo (IoSource over a legacy iopool), a shadow ScsiXfer per kernel transfer whose address is the kernel's io word, a shadow ScsiLink per kernel link (ScsiLink::legacy_shadow), the bus's legacy header ScsibusSoftc filled from the native node, config_found's scsibus row intercepted by scsiprint and config_detach's door, ScsibusBio (the Bio bridge's implementer); docs/SCAFFOLDING.md; goes with the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c); N7.4c: scsibus_bio_install hands bio(4)'s registry to the kernel's scsibus at boot (hal_bridges_register), not at the first legacy adapter's config_found, and scsibus_bioctl finds the bus node through node_of alone, so a bus under a kernel adapter (vioblk, vioscsi), whose shadow header has no sb_native, registers and answers bioctl(2); N7.7f: ScsibusBio, SCSIBUS_BIOCTL, scsibus_bio_install and scsibus_bioctl gone (bio(4) is the kernel's, the bus registers its node itself)"
+notes = "N7.4f: bsd's SCSI edge, LZ's midlayer API (scsiconf.h's adapter, iopool, iohandler, link and xfer, scsi_base.c's io and xs calls, scsi_all.h's ScsiWire) for the eight arm64 HBA fronts over the kernel's scsibus(4): LegacyAdapter (the kernel's ScsiAdapter over a legacy struct scsi_adapter), LegacyIo (IoSource over a legacy iopool), a shadow ScsiXfer per kernel transfer whose address is the kernel's io word, a shadow ScsiLink per kernel link (ScsiLink::legacy_shadow), the bus's legacy header ScsibusSoftc filled from the native node, config_found's scsibus row intercepted by scsiprint and config_detach's door, ScsibusBio (the Bio bridge's implementer); docs/SCAFFOLDING.md; goes with the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c); N7.4c: scsibus_bio_install hands bio(4)'s registry to the kernel's scsibus at boot (hal_bridges_register), not at the first legacy adapter's config_found, and scsibus_bioctl finds the bus node through node_of alone, so a bus under a kernel adapter (vioblk, vioscsi), whose shadow header has no sb_native, registers and answers bioctl(2); N7.7f: ScsibusBio, SCSIBUS_BIOCTL, scsibus_bio_install and scsibus_bioctl gone (bio(4) is the kernel's, the bus registers its node itself); N7.7f part D: scsi_xs_standalone and scsi_xs_standalone_free gone with softraid's legacy front (the kernel's softraid is a native adapter)"
 unsafe_left = [
     { item = "ScsiAdapterIoctlFn", paid_by = "N7" },
     { item = "ScsiIoGetFn", paid_by = "N7" },
@@ -12637,7 +12637,6 @@ unsafe_left = [
     { item = "pool_release", paid_by = "N7" },
     { item = "scsi_iopool_init", paid_by = "N7" },
     { item = "scsi_copy_internal_data", paid_by = "N7" },
-    { item = "scsi_xs_standalone_free", paid_by = "N7" },
 ]
 
 [[module]]
@@ -12772,8 +12771,8 @@ kind = "moved"
 rust = "sys/bsd/sys/buf.rs"
 lz = ["sys/sys/buf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/object.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/msdosfs/msdosfs_vnops.rs", "sys/kernel/fs/isofs/cd9660/cd9660_vnops.rs", "sys/kernel/fs/bufq.rs"]
-notes = "N7.4p: the drivers' shim over the kernel's counted disk queue: BufqSlot (ReadMostly<Option<BufqRef>>, valid all zero) in the legacy softcs (sd, cd, wd, fd), LZ's bufq_init/destroy/drain/peek/queue/dequeue over the slot (the disk's DiskSlot shape); the slot written at splbio, read lock-free by the strategy and start routines"
+adapted_by = ["sys/kernel/vm/object.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/msdosfs/msdosfs_vnops.rs", "sys/kernel/fs/isofs/cd9660/cd9660_vnops.rs", "sys/kernel/fs/bufq.rs", "sys/kernel/dev/softraid.rs"]
+notes = "N7.4p: the drivers' shim over the kernel's counted disk queue: BufqSlot (ReadMostly<Option<BufqRef>>, valid all zero) in the legacy softcs (sd, cd, wd, fd), LZ's bufq_init/destroy/drain/peek/queue/dequeue over the slot (the disk's DiskSlot shape); the slot written at splbio, read lock-free by the strategy and start routines; N7.7f part D: with_private_buf, BufLegacy::set_vp and BufLegacy::set_iodone_fn gone with bsd's softraid, their one user (the kernel's Iodone::Legacy with them)"
 
 [[module]]
 rust = "sys/bsd/sys/clockintr.rs"
@@ -15178,6 +15177,11 @@ rust = "sys/lib/sysdefs/dev/biovar.rs"
 lz = ["sys/dev/biovar.rs"]
 status = "redesigned"
 notes = "N7.7f A1: <dev/biovar.h> in sysdefs beside bsd's copy; the 16 structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers (bio_cookie, bl_name, bc_dev_list, bc_opaque, bd_data, bb_bootblk, bb_bootldr) usize; sizes, offsets and the BIOC* numbers pinned against the C"
+[[module.fn]]
+lz = "sys/dev/biovar.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time asserts of the LP64 sizes and offsets of its structures: the structures are sysdefs::dev::biovar's since N7.7f part D, whose test layouts_match_the_c pins every size and offset against the C compiler's"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/softraidvar.rs"

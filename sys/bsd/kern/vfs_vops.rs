@@ -1088,12 +1088,13 @@ mod tests {
     use super::*;
     use crate::kern::kern_event::tests::{owned_knote, owned_knote_drop};
     use crate::kern::vfs_subr::tests::setup;
-    use crate::sys::buf::{BufLegacy, with_private_buf};
+    use crate::sys::buf::{brelse, geteblk};
     use crate::sys::mount::{
         MNT_LOCAL, VFS_FHTOVP, VFS_QUOTACTL, VFS_ROOT, VFS_START, VFS_STATFS, VFS_SYNC,
         VFS_UNMOUNT, VFS_VGET, VFS_VPTOFH,
     };
     use crate::sys::namei::Componentname;
+    use crate::sys::param::DEV_BSIZE;
     use crate::sys::ucred::NOCRED;
     use crate::sys::uio::{Iovec, UioRw, UioSeg};
     use crate::sys::unistd::{_PC_LINK_MAX, _PC_PATH_MAX};
@@ -1288,11 +1289,12 @@ mod tests {
         kernel::fs::bio::bio_test_reset();
         kernel::fs::bufq::bufq_test_reset();
         crate::sys::buf::bufinit();
-        with_private_buf(|bp| {
-            assert_eq!(VOP_STRATEGY(vp, bp), Ok(()));
-            bp.set_vp(Some(vp));
-            assert_eq!(VOP_BWRITE(bp), Ok(()));
-        });
+        let bp = geteblk(DEV_BSIZE);
+        assert_eq!(VOP_STRATEGY(vp, bp), Ok(()));
+        bp.set_vp_unheld(Some(&vp.bufs));
+        assert_eq!(VOP_BWRITE(bp), Ok(()));
+        bp.set_vp_unheld(None);
+        brelse(bp);
         // VOP_REMOVE releases both vnodes (here the same one: a vrele, then the vput).
         vref(vp);
         vref(vp);

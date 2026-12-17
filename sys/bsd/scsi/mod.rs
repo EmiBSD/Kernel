@@ -55,7 +55,6 @@ pub mod scsi_message {
 pub mod scsi_base {
     pub use super::scsi_native::{
         scsi_copy_internal_data, scsi_done, scsi_io_get, scsi_io_put, scsi_iopool_init,
-        scsi_xs_standalone, scsi_xs_standalone_free,
     };
     pub use kernel::dev::scsi::scsi_base::scsi_cmd_rw_decode;
 }
