@@ -94,12 +94,13 @@
 //!   `EINVAL` (the C copies 32 bytes from the pointer).
 //! - `sr_crypto_create_key_disk` saves the key disk's metadata as a volume of its own (an
 //!   `SdMeta` of one chunk, the kernel's `sr_meta_save_chunks`, whose fake discipline has no
-//!   sync, as the C's zeroed `fakesd`), and zeroes the optional item that holds the mask key
-//!   before it is freed (the C frees the item and leaks its buffer). The mask key it makes
-//!   is this volume's (`mdd_crypto`, RAID 1C's `sr1c_crypto`), where the C writes
-//!   `sd->mds.mdd_crypto` whatever the discipline.
-//! - `sr_crypto_read_key_disk` zeroes the key disk's optional items before they are freed
-//!   (the C frees them as they are). For the original key disk format (mask key in an
+//!   sync, as the C's zeroed `fakesd`), and zeroes the optional item that holds the mask key,
+//!   then frees it (the C frees the item's header and leaks the buffer with the key:
+//!   `docs/OPENBSD_BUGS.md` row 1502). The mask key it makes is this volume's (`mdd_crypto`,
+//!   RAID 1C's `sr1c_crypto`), as the C's `mdd_crypto` argument.
+//! - `sr_crypto_read_key_disk` zeroes the key disk's optional items and its metadata area
+//!   before they are freed (the C frees them as they are, the mask key with them:
+//!   `docs/OPENBSD_BUGS.md` row 1501). For the original key disk format (mask key in an
 //!   `SR_OPT_CRYPTO` item) it reads where the C reads: `omh + sizeof(struct
 //!   sr_meta_opt_hdr)` is pointer arithmetic on a `struct sr_meta_opt_hdr *`, so `24 * 24`
 //!   bytes into the item, not 24. The bytes are kept on-disk compatible with OpenBSD's.
@@ -115,7 +116,8 @@
 //! - A missing crypto metadata item (`scr_meta`), which the C dereferences as NULL in
 //!   `sr_crypto_get_kdf`, `sr_crypto_decrypt_key`, `sr_crypto_change_maskkey`,
 //!   `sr_crypto_alloc_resources_internal` and `sr_crypto_ioctl_internal`, makes them fail;
-//!   an `SR_OPT_CRYPTO` item shorter than `struct sr_meta_crypto` is not taken.
+//!   an `SR_OPT_CRYPTO` item shorter than `struct sr_meta_crypto` is not taken, where the C
+//!   reads and writes past it (`docs/OPENBSD_BUGS.md` row 1500), so its volume is refused.
 //! - The rijndael, SHA1 and HMAC contexts are wiped by their own `Drop` (the C's
 //!   `explicit_bzero` of each).
 //! - `DNPRINTF` calls and `sr_crypto_dumpkeys` (`SR_DEBUG0`) are not configured; the
