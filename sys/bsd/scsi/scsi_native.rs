@@ -166,13 +166,14 @@
 /* <CODE> */
 //! The legacy adapter edge: LZ's SCSI midlayer API, kept under LZ's paths
 //! (`scsi::scsiconf`, `scsi::scsi_base`, `scsi::scsi_all`, re-exported by `scsi/mod.rs`) for
-//! the host bus adapters still in `bsd` (vioblk, vioscsi, ahci/atascsi, nvme, mpi,
-//! sdmmc, softraid, umass), over the kernel's midlayer (`kernel::dev::scsi`). An adapter
+//! the host bus adapters still in `bsd` (ahci/atascsi, nvme, sdmmc, softraid, umass), over the kernel's midlayer (`kernel::dev::scsi`). An adapter
 //! keeps its table of functions, its pool's `io_get`/`io_put` and its `&'static` transfers
 //! and links; the bus, the links, the pools and the transfers are the kernel's, and this
 //! file translates between the two shapes. Scaffolding (docs/SCAFFOLDING.md): each adapter
-//! leaves it in its own slice (N7.4c vioblk and vioscsi; N7.7a-d,f ahci, nvme, mpi, sdmmc,
-//! softraid; N7.10c umass), and the file goes with the last.
+//! leaves it in its own slice (N7.4c vioblk and vioscsi; N7.7c mpi, whose io handlers and
+//! hotplug calls were the last users of the edge's `scsi_ioh_*`, `scsi_activate`,
+//! `scsi_probe_target`, `scsi_detach_target` and `scsi_req_*`, gone with it; N7.7a-d,f ahci,
+//! nvme, sdmmc, softraid; N7.10c umass), and the file goes with the last.
 //!
 //! Upstream: sys/scsi/scsiconf.h @ 3ce1f3f79392
 //! Upstream: sys/scsi/scsiconf.c @ 3ce1f3f79392
@@ -193,7 +194,7 @@
 //!   [`SCSIBUS_CA`], sizes it), which the adapter casts as before; it is filled from the
 //!   attach arguments before the first probe and holds the node (`sb_native`) until the
 //!   bus detaches ([`bus_detached`]), so an adapter's call on the bus (even from its
-//!   interrupt, mpi's events) finds the kernel's bus without a lookup.
+//!   interrupt) finds the kernel's bus without a lookup.
 //! - A kernel link has a shadow [`ScsiLink`] (its `legacy_shadow` slot, made at the
 //!   adapter's `dev_probe`, or at the first command of a link the adapter never probed:
 //!   the LUN 1 INQUIRY of a USB device); what the adapter's `dev_probe` sets (flags, quirks,
@@ -218,7 +219,7 @@
 //!   whose put runs the pool, or finds the adapter without an opening while an io is out.
 //!   So a pool has at most one shadow per io the adapter had out at once, plus the first.
 //! - An adapter's own use of its pool (`scsi_io_get`/`scsi_io_put` for its internal
-//!   commands, mpi's io handlers) goes through the kernel's pool too, the shadow unwrapped
+//!   commands) goes through the kernel's pool too, the shadow unwrapped
 //!   on the way out and the io tagged on the way back (its low bit: an adapter's io is the
 //!   address of an aligned ccb).
 //!
@@ -264,13 +265,11 @@ use alloc::boxed::Box;
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::mem::{align_of, size_of};
-use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::slice;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use hal::mem::malloc::MArc;
-use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use hal::sync::slot::LoanSlot;
 use kernel::dev::autoconf as kac;
@@ -340,10 +339,6 @@ pub type ScsiIoGetFn = unsafe fn(iocookie: *mut c_void) -> Option<ScsiIo>;
 /// `io_put`: gives back an opening `io_get` gave.
 pub type ScsiIoPutFn = unsafe fn(iocookie: *mut c_void, io: ScsiIo);
 
-/// An io handler's function: `cookie` is the one given to [`scsi_ioh_set`], `io` the
-/// opening found for it (`None` when the pool is going).
-pub type ScsiIohFn = unsafe fn(cookie: *mut c_void, io: Option<ScsiIo>);
-
 /// The kernel's handle on an edge record: an address `record_new` returned, alive until
 /// `record_free`.
 struct Legacy<T>(NonNull<T>);
@@ -382,28 +377,6 @@ impl<T> Legacy<T> {
         // a pool's is freed only off the list, at the bus's detach. Only shared references
         // are made; the objects' members are `Cell`s and atomics.
         unsafe { self.0.as_ref() }
-    }
-}
-
-/// `struct scsi_iohandler`: a waiter for an opening of a pool, now a handle on the
-/// kernel's handler (made at [`scsi_ioh_set`]).
-pub struct ScsiIohandler {
-    /// The kernel's handler, pinned for ever.
-    native: Cell<Option<&'static kconf::ScsiIohandler>>,
-}
-
-impl ScsiIohandler {
-    /// A handler bound to no pool.
-    pub const fn new() -> Self {
-        Self {
-            native: Cell::new(None),
-        }
-    }
-}
-
-impl Default for ScsiIohandler {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1511,26 +1484,6 @@ fn io_unwrap(iopl: &ScsiIopool, io: kconf::ScsiIo) -> Option<ScsiIo> {
     real
 }
 
-/// An io handler's owner: the adapter's function and cookie, and its pool.
-struct IohOwner {
-    /// The function.
-    handler: ScsiIohFn,
-    /// The cookie, as an address.
-    cookie: usize,
-    /// The pool.
-    pool: Legacy<ScsiIopool>,
-}
-
-/// The kernel's call of a legacy handler: the adapter's io out of its shadow.
-fn ioh_call(owner: AnyArc, io: Option<kconf::ScsiIo>) {
-    let Some(o) = owner.downcast_ref::<IohOwner>() else {
-        panic(format_args!("scsi_ioh: not a legacy handler"));
-    };
-    let io = io.and_then(|io| io_unwrap(o.pool.get(), io));
-    // SAFETY: `scsi_ioh_set` paired the handler with its cookie (the adapter's contract).
-    unsafe { (o.handler)(ptr::with_exposed_provenance_mut(o.cookie), io) };
-}
-
 /// `config_found(parent, &saa, scsiprint)` of an adapter in `bsd`: the kernel's `scsibus`
 /// attached with the adapter's arguments made the kernel's; its legacy header, filled.
 pub(crate) fn scsibus_config_found(parent: &Device, aux: *mut c_void) -> Option<NonNull<Device>> {
@@ -1611,29 +1564,9 @@ pub fn scsiprint(aux: *mut c_void, pnp: Option<&[u8]>) -> i32 {
     UNCONF
 }
 
-/// `scsi_activate`: hands `act` to the devices of the bus, a target or a LUN (-1: all).
-pub fn scsi_activate(
-    sb: &'static ScsibusSoftc,
-    target: i32,
-    lun: i32,
-    act: i32,
-) -> Result<(), Errno> {
-    kconf::scsi_activate(sb.node()?, target, lun, act)
-}
-
-/// `scsi_probe_target`: probes every LUN of `target`.
-pub fn scsi_probe_target(sb: &'static ScsibusSoftc, target: i32) -> Result<(), Errno> {
-    kconf::scsi_probe_target(sb.node()?, target)
-}
-
 /// `scsi_probe_lun`: probes one LUN.
 pub fn scsi_probe_lun(sb: &'static ScsibusSoftc, target: i32, lun: i32) -> Result<(), Errno> {
     kconf::scsi_probe_lun(sb.node()?, target, lun)
-}
-
-/// `scsi_detach_target`: detaches every LUN of `target`.
-pub fn scsi_detach_target(sb: &'static ScsibusSoftc, target: i32, flags: i32) -> Result<(), Errno> {
-    kconf::scsi_detach_target(sb.node()?, target, flags)
 }
 
 /// `scsi_detach_lun`: detaches one LUN.
@@ -1675,21 +1608,6 @@ pub fn scsi_link_sd(link: &ScsiLink) -> Option<NonNull<Device>> {
         return None;
     }
     link.device_softc.get()
-}
-
-/// `scsi_req_probe`: a probe of `target`/`lun` for the task queue (from interrupt context).
-pub fn scsi_req_probe(sb: &'static ScsibusSoftc, target: i32, lun: i32) -> Result<(), Errno> {
-    kconf::scsi_req_probe(sb.node()?, target, lun)
-}
-
-/// `scsi_req_detach`: a detach of `target`/`lun` for the task queue.
-pub fn scsi_req_detach(
-    sb: &'static ScsibusSoftc,
-    target: i32,
-    lun: i32,
-    how: i32,
-) -> Result<(), Errno> {
-    kconf::scsi_req_detach(sb.node()?, target, lun, how)
 }
 
 /// `scsi_iopool_init`: makes `iopl` the source of a kernel pool.
@@ -1739,59 +1657,6 @@ pub fn scsi_io_put(iopl: &ScsiIopool, io: ScsiIo) {
         pool_native(iopl),
         kconf::ScsiIo(io.as_ptr().expose_provenance() | 1),
     );
-}
-
-/// `scsi_ioh_set`: binds `ioh` to `iopl`, `handler` to be called with `cookie`.
-///
-/// # Safety
-///
-/// `handler` accepts `cookie` for as long as the handler may run.
-pub unsafe fn scsi_ioh_set(
-    ioh: &ScsiIohandler,
-    iopl: &'static ScsiIopool,
-    handler: ScsiIohFn,
-    cookie: *mut c_void,
-) {
-    let native = match ioh.native.get() {
-        Some(n) => n,
-        None => match record_new(kconf::ScsiIohandler::new(), M_WAITOK) {
-            Some(p) => {
-                // Pinned for ever: the record is never freed (an adapter's handlers live as
-                // long as the adapter).
-                let n = Legacy(p).get();
-                ioh.native.set(Some(n));
-                n
-            }
-            None => panic(format_args!("scsi_ioh_set: no memory")),
-        },
-    };
-    let owner = IohOwner {
-        handler,
-        cookie: cookie.expose_provenance(),
-        pool: Legacy(NonNull::from(iopl)),
-    };
-    let Some(owner) = MArc::new(M_DEVBUF, M_WAITOK, owner) else {
-        panic(format_args!("scsi_ioh_set: no memory"));
-    };
-    kbase::scsi_ioh_set(native, pool_native(iopl), ioh_call, MArc::erase(owner));
-}
-
-/// The kernel's handler of `ioh`.
-fn ioh_native(ioh: &ScsiIohandler) -> &'static kconf::ScsiIohandler {
-    match ioh.native.get() {
-        Some(n) => n,
-        None => panic(format_args!("scsi_ioh: handler not set")),
-    }
-}
-
-/// `scsi_ioh_add`: queues `ioh` for an opening; whether it was not queued already.
-pub fn scsi_ioh_add(ioh: &'static ScsiIohandler) -> bool {
-    kbase::scsi_ioh_add(Pin::static_ref(ioh_native(ioh)))
-}
-
-/// `scsi_ioh_del`: takes `ioh` off its pool's queue; whether it was on it.
-pub fn scsi_ioh_del(ioh: &ScsiIohandler) -> bool {
-    kbase::scsi_ioh_del(ioh_native(ioh))
 }
 
 /// `scsi_copy_internal_data`: an adapter's emulated reply copied into the transfer: the

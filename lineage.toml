@@ -11777,7 +11777,6 @@ unsafe_left = [
     { item = "ScsiAdapterIoctlFn", paid_by = "N7" },
     { item = "ScsiIoGetFn", paid_by = "N7" },
     { item = "ScsiIoPutFn", paid_by = "N7" },
-    { item = "ScsiIohFn", paid_by = "N7" },
     { item = "impl Send for Legacy", paid_by = "N7" },
     { item = "impl Sync for Legacy", paid_by = "N7" },
     { item = "Legacy::get", paid_by = "N7" },
@@ -11795,12 +11794,10 @@ unsafe_left = [
     { item = "LegacyAdapter::ioctl", paid_by = "N7" },
     { item = "LegacyIo::put_real", paid_by = "N7" },
     { item = "LegacyIo::io_get", paid_by = "N7" },
-    { item = "ioh_call", paid_by = "N7" },
     { item = "scsibus_config_found", paid_by = "N7" },
     { item = "bus_detached", paid_by = "N7" },
     { item = "pool_release", paid_by = "N7" },
     { item = "scsi_iopool_init", paid_by = "N7" },
-    { item = "scsi_ioh_set", paid_by = "N7" },
     { item = "scsi_copy_internal_data", paid_by = "N7" },
     { item = "scsi_xs_standalone_free", paid_by = "N7" },
 ]
@@ -29555,11 +29552,11 @@ native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_plug_add"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/scsi/scsi_base.rs::scsi_req_probe"
-native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_probe", "sys/bsd/scsi/scsi_native.rs::scsi_req_probe"]
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_probe"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/scsi/scsi_base.rs::scsi_req_detach"
-native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_detach", "sys/bsd/scsi/scsi_native.rs::scsi_req_detach"]
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_detach"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/scsi/scsi_base.rs::scsi_plug_take"
