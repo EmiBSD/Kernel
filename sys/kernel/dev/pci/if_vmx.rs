@@ -70,6 +70,10 @@
 //!   the C reinitialises in the interrupt, and `vmxnet3_stop` waits there for the queues'
 //!   vectors (`intr_barrier`), which with MSI-X run on other CPUs, a sleep in interrupt
 //!   context (1210). An interface stopped between the event and the task stays stopped.
+//! - `vmxnet3_rxintr` drops a completion whose slot is past the ring or holds no buffer,
+//!   and one whose length is past the buffer it names, counting an input error and dropping
+//!   the packet being built (the C indexes `ring->m[idx]` with the device's index and sets
+//!   the device's length as `m_len`, reading past the cluster; 1211).
 //! - `kstat(4)` is not configured (`NKSTAT` 0): `vmx_kstat_init`, `vmx_kstat_read`,
 //!   `vmx_kstat_create`, `vmx_kstat_txstats`, `vmx_kstat_rxstats`, `vmx_kstat_rate`,
 //!   `struct vmx_kstat_tpl` and its tables, the softc's `sc_kstat_lock` and
@@ -1788,8 +1792,17 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
             let qid = u32::from_le((rxcd.rxc_word0 >> VMXNET3_RXC_QID_S) & VMXNET3_RXC_QID_M);
             let rid = usize::from(qid >= nqueues);
 
-            let Some(map) = rx.rings[rid].maps.get_mut(idx as usize) else {
-                kpanic(format_args!("vmxnet3_rxintr: slot {idx} past the ring"));
+            // A slot past the ring or one that holds no buffer is the device's error, not
+            // a buffer to take (the C indexes `ring->m[idx]` with what the device wrote and
+            // asserts the buffer is there; bug 1211): the packet being built goes with it.
+            let Some(map) = rx.rings[rid]
+                .maps
+                .get_mut(idx as usize)
+                .filter(|map| map.is_loaded())
+            else {
+                ifp.if_ierrors().set(ifp.if_ierrors().get() + 1);
+                rx.pkt = None;
+                continue;
             };
             map.sync(DmaSync::POSTREAD);
             let Some(m) = map.unload() else {
@@ -1797,6 +1810,17 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
             };
 
             done[rid] += 1;
+
+            // A length past the buffer the descriptor offered is the device's error too
+            // (the C sets it as `m_len` and reads past the cluster; bug 1211): the buffer
+            // was taken, its slot is filled again, the packet being built goes with it.
+            let len = u32::from_le((rxcd.rxc_word2 >> VMXNET3_RXC_LEN_S) & VMXNET3_RXC_LEN_M);
+            if len > m.m_len().get() {
+                ifp.if_ierrors().set(ifp.if_ierrors().get() + 1);
+                drop(m);
+                rx.pkt = None;
+                continue;
+            }
 
             // A receive descriptor of type 4 which is flagged as start of packet, contains
             // the number of TCP segment of an LRO packet.
@@ -1808,9 +1832,7 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
                     .set(u32::from_le(rxcd.rxc_word1 & VMXNET3_RXC_SEG_CNT_M) as u16);
             }
 
-            m.m_len().set(u32::from_le(
-                (rxcd.rxc_word2 >> VMXNET3_RXC_LEN_S) & VMXNET3_RXC_LEN_M,
-            ));
+            m.m_len().set(len);
 
             vmx_rx_append(&mut rx.pkt, m);
 
@@ -2592,8 +2614,9 @@ mod tests {
     // and four with RSS, bug 1201); and a core built from them: the receive rings filled,
     // a completed packet harvested and its slot filled again, an error and a runt dropped,
     // the stop unloading every slot (bug 1202); a queue error reinitialising on `systq`,
-    // not in the interrupt (1210). The reference-backed test reads the constants out of
-    // `if_vmx.c` itself, where the C keeps its private ones.
+    // not in the interrupt (1210); a bad slot index, an empty slot and a long length
+    // counted as input errors (1211). The reference-backed test reads the constants out
+    // of `if_vmx.c` itself, where the C keeps its private ones.
 
     use std::boxed::Box;
 
@@ -3201,6 +3224,63 @@ mod tests {
         let failed1 = testutil::printf_count(failed);
         vmxnet3_reinit(sc);
         assert_eq!(testutil::printf_count(failed), failed1);
+    }
+
+    #[test]
+    fn a_completion_past_the_ring_or_of_an_empty_slot_is_an_input_error() {
+        // Bug 1211: the device's index is not trusted. A packet started in slot 0 loses
+        // its end to slot 600 (past the 512 of the ring), then slot 5 (never filled) ends
+        // one alone; slot 1 then makes a packet. Two errors, the two real slots taken.
+        let _g = crate::net::if_::tests::setup();
+        let sc = core1();
+        let q = &sc.queues[0];
+        vmxnet3_rxinit(sc, 0, q);
+        let filled = {
+            let mut g = q.rx.lock();
+            assert!(!g.rings[0].maps[5].is_loaded());
+            let c = &mut g.comp;
+            c.write(0, completion(0, 0, 100, true, false, VMX_RXC_GEN));
+            c.write(DESC, completion(600, 0, 60, false, true, VMX_RXC_GEN));
+            c.write(2 * DESC, completion(5, 0, 60, true, true, VMX_RXC_GEN));
+            c.write(3 * DESC, completion(1, 0, 80, true, true, VMX_RXC_GEN));
+            if_rxr_inuse(&g.rings[0].rxr)
+        };
+        let ierrors = sc.ifp().if_ierrors().get();
+        vmxnet3_rxintr(sc, 0);
+        assert_eq!(sc.ifp().if_ierrors().get(), ierrors + 2);
+        let g = q.rx.lock();
+        assert_eq!(g.next, 4);
+        assert!(g.pkt.is_none());
+        // Slots 0 and 1 taken and the ring filled after them; ring 1 untouched.
+        assert!(!g.rings[0].maps[0].is_loaded() && !g.rings[0].maps[1].is_loaded());
+        assert!(g.rings[0].fill > filled);
+        assert_eq!(if_rxr_inuse(&g.rings[1].rxr), g.rings[1].fill);
+        assert!(g.rings[1].maps[0].is_loaded() && g.rings[1].maps[1].is_loaded());
+    }
+
+    #[test]
+    fn a_completion_longer_than_its_buffer_is_an_input_error() {
+        // Bug 1211: the length is at most what the descriptor offered, the cluster less
+        // `ETHER_ALIGN`. One byte more is an error (its buffer taken, its slot filled
+        // again); exactly that much is a packet.
+        let _g = crate::net::if_::tests::setup();
+        let sc = core1();
+        let q = &sc.queues[0];
+        vmxnet3_rxinit(sc, 0, q);
+        let most = JUMBO_LEN - ETHER_ALIGN as u32;
+        {
+            let mut g = q.rx.lock();
+            let c = &mut g.comp;
+            c.write(0, completion(0, 0, most + 1, true, true, VMX_RXC_GEN));
+            c.write(DESC, completion(1, 0, most, true, true, VMX_RXC_GEN));
+        }
+        let ierrors = sc.ifp().if_ierrors().get();
+        vmxnet3_rxintr(sc, 0);
+        assert_eq!(sc.ifp().if_ierrors().get(), ierrors + 1);
+        let g = q.rx.lock();
+        assert_eq!(g.next, 2);
+        assert!(g.pkt.is_none());
+        assert!(!g.rings[0].maps[0].is_loaded() && !g.rings[0].maps[1].is_loaded());
     }
 
     #[test]
