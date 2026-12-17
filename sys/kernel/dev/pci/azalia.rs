@@ -70,6 +70,11 @@
 //! ([`LockedLink`]). Unsolicited responses (a jack plugged in) are queued for a timeout,
 //! which hands them to the codec in use under the codec lock ([`Soft`]).
 //!
+//! The driver ([`AZALIA`], `azalia* at pci?`) maps the controller's registers, makes the
+//! core, establishes the interrupt ([`azalia_intr`], `IPL_AUDIO | IPL_MPSAFE`), initialises
+//! the controller, its codecs and its two streams, and attaches audio(4) over [`AzaliaHw`];
+//! audio(4)'s rings are [`AzaliaRing`]s.
+//!
 //! TO DO (the C's): multiple codecs (needed?), multiple streams (needed?).
 //!
 //! ## Deviations
@@ -124,6 +129,24 @@
 //! - A second `allocm` of a direction no longer leaks the first ring, and freeing a ring
 //!   that is not the stream's frees it all the same (provisional row 1003): each ring owns
 //!   its memory ([`AzaliaRing`]).
+//! - The unsolicited queue's indexes and `intctl`, which the C writes from the interrupt
+//!   and from the command and member paths with no common lock, are under `AUDIO_LOCK` and
+//!   an atomic (provisional row 1005); the unsolicited timeout and audio(4)'s members, which
+//!   the C lets run codec code at once on one CPU, take the codec lock (row 1007).
+//! - The detach stops the unsolicited timeout after the interrupt is disestablished, and
+//!   waits for it (`del_barrier`); the C stops it first, so a RIRB interrupt in between
+//!   armed it again on the softc being freed (provisional row 1008). The core is a counted
+//!   handle the timeout and the interrupt hold, so neither ever reaches freed memory.
+//! - A controller whose `GCAP` counts streams past its mapped registers fails the attach
+//!   ("invalid GCAP", `EIO`), where the C reads and writes past the mapping (provisional row
+//!   1010).
+//! - Kept as the C (provisional row 1012): a `RIRBWP` beyond the ring's entries, or a
+//!   stream position (`LPIB`) beyond twice the ring, never ends `azalia_rirb_intr`'s or
+//!   `azalia_stream_intr`'s loop (a controller that lies; QEMU's and real ones do not).
+//! - The attach refuses a function with no DMA tag (": no DMA tag"), which pci(4) never
+//!   passes; the registers stay mapped with the core after a detach (the C unmaps them);
+//!   the node's name is copied once into a record the interrupt's name keeps (16 bytes per
+//!   attach, never freed).
 //!
 //! ## Redesign
 //! - LZ's `codec_t::az`, a raw back pointer to the softc used for `azalia_comresp`, the
@@ -195,11 +218,19 @@
 //!   `DmaBuf`; audio(4) copies in and out of it under `AUDIO_LOCK` with no lock of the
 //!   driver's, and its `Drop` (the C's `freem`) clears the stream's segment if it is still
 //!   its own. The BDL is written as little-endian words.
+//! - The driver is a `Driver` of the kernel's autoconf ([`AzaliaDriver`]), with the core in
+//!   [`AzaliaSoftc`] and the interrupt's argument the core's counted handle; `audio(4)`'s
+//!   methods come from `azalia_hw`, as uaudio's. `azalia_intr`'s loop body is
+//!   `azalia_intr_pass`, one pass under the lock's witness; a detached core serves
+//!   nothing (`intctl` 0). The detach's controller half is `azalia_detach_core`: the codec
+//!   state and the rings are taken out under their locks and freed after them.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(target_arch = "aarch64")]
+use hal::cpu::intr::{IPL_AUDIO, IPL_MPSAFE, InIrq};
 use hal::cpu::intr::{IPL_NONE, IPL_SOFTCLOCK};
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
 use hal::dev::mmio::{Mmio, MmioWord, RegBlock};
@@ -216,21 +247,28 @@ use sysdefs::dev::audioio::{
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
-use crate::assert::kassert;
+use crate::assert::{kassert, kpanic};
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
-use crate::dev::audio::{AUDIO_LOCK, audio_blksz_bytes};
+use crate::dev::audio::{AUDIO_LOCK, audio_attach_mi, audio_blksz_bytes};
 use crate::dev::audio_if::{
     AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE, AudioGuard, AudioHw, AudioParams,
     BlockIntr, HwCaps, RingMem, audio_bps, fill_sil,
 };
-use crate::dev::device::M_DEVBUF;
+use crate::dev::autoconf::{config_activate_children, config_detach_children};
+use crate::dev::device::{
+    CD_SKIPHIBERNATE, DV_DULL, DVACT_POWERDOWN, DVACT_QUIESCE, DVACT_RESUME, DVACT_SUSPEND, DevRef,
+    Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
+};
+#[cfg(target_arch = "aarch64")]
+use crate::dev::intr::IntrHandler;
 use crate::dev::pci::azalia_codec::{
     azalia_codec_enable_unsol, azalia_codec_fnode, azalia_codec_gpio_quirks,
     azalia_codec_init_dolby_atmos, azalia_codec_init_vtbl, azalia_codec_widget_quirks,
     azalia_init_dacgroup, azalia_mixer_delete, azalia_mixer_get, azalia_mixer_init,
     azalia_mixer_set, azalia_unsol_event, azalia_widget_enabled,
 };
+use crate::dev::pci::pci::{pci_matchbyid, pci_set_powerstate};
 use crate::dev::pci::pci_subr::pci_findvendor;
 use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_AMD_15_6X_AUDIO, PCI_PRODUCT_AMD_17_1X_HDA, PCI_PRODUCT_AMD_17_3X_HDA,
@@ -265,11 +303,15 @@ use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_NVIDIA_MCP89_HDA_4, PCI_VENDOR_INTEL,
 };
 use crate::dev::pci::pcireg::{
-    PCI_COMMAND_BACKTOBACK_ENABLE, PCI_COMMAND_STATUS_REG, PCI_SUBSYS_ID_REG, PciProductId,
-    PciVendorId, pci_product,
+    PCI_CLASS_MULTIMEDIA, PCI_COMMAND_BACKTOBACK_ENABLE, PCI_COMMAND_STATUS_REG,
+    PCI_MAPREG_MEM_TYPE_MASK, PCI_MAPREG_TYPE_MASK, PCI_PMCSR_STATE_D0,
+    PCI_SUBCLASS_MULTIMEDIA_HDAUDIO, PCI_SUBSYS_ID_REG, PciProductId, PciVendorId, pci_class,
+    pci_product, pci_subclass, pci_vendor,
 };
+#[cfg(target_arch = "aarch64")]
+use crate::dev::pci::pcivar::PciIntr;
 use crate::dev::pci::pcivar::{
-    DmaRef, PciChipset, PciChipsetRef, PciEstablished, PciMatchid, Pcireg, Pcitag,
+    DmaRef, Pci, PciArgs, PciChipset, PciChipsetRef, PciEstablished, PciMatchid, Pcireg, Pcitag,
 };
 use crate::time::clock::delay;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -1902,7 +1944,7 @@ pub struct StreamCfg {
     /// `bdlist`: `HDA_BDL_MAX` entries, made by `azalia_init_streams`.
     bdl: Option<DmaBuf>,
     /// `buffer`'s segment: the ring `allocm` made last, while audio(4) holds it; its length
-    /// is the bytes asked for ([`ring_seg`]).
+    /// is the bytes asked for (`ring_seg`).
     seg: Option<DmaSeg>,
     /// `fmt`.
     fmt: u16,
@@ -2146,6 +2188,9 @@ impl Default for AzaliaSoftc {
 /// command and its answer, as the C's `azalia_comresp` takes `audio_lock`.
 pub struct LockedLink<'a>(&'a AzaliaCore);
 
+/// azalia(4)'s `cfattach` (`azalia_ca`) and `cfdriver` (`azalia_cd`).
+pub struct AzaliaDriver;
+
 /// `azalia_hw_if` with its `hdl`: audio(4)'s methods over the controller ([`AudioHw`]).
 pub struct AzaliaHw(MArc<AzaliaCore>);
 
@@ -2220,6 +2265,12 @@ pub static AZALIA_PCI_DEVICES: [PciMatchid; 20] = [
     intel(PCI_PRODUCT_INTEL_PTL_HDA),
     intel(PCI_PRODUCT_INTEL_PTL_H_HDA),
 ];
+
+/// azalia(4).
+pub static AZALIA: Typed<AzaliaDriver> = Typed::NEW;
+
+/// `azalia_cd.cd_devs`.
+static AZALIA_UNITS: UnitTable = UnitTable::new();
 
 /// What a codec needs of the controller it sits behind: the C's `codec->az`, of which the
 /// codec code uses three things. The controller implements it over its command rings
@@ -2632,6 +2683,338 @@ pub fn azalia_configure_pci(az: &AzaliaCore) {
             azalia_pci_write(pc, tag, INTEL_PCIE_NOSNOOP_REG, reg);
         }
         _ => {}
+    }
+}
+
+/// `azalia_pci_match`: every HD Audio function, and the Intel controllers that do not say
+/// they are one.
+pub fn azalia_pci_match(pa: &PciArgs) -> i32 {
+    if pci_class(pa.class) == PCI_CLASS_MULTIMEDIA
+        && pci_subclass(pa.class) == PCI_SUBCLASS_MULTIMEDIA_HDAUDIO
+    {
+        return 1;
+    }
+    pci_matchbyid(pa, &AZALIA_PCI_DEVICES)
+}
+
+/// `XNAME(az)` for the life of the core, which the interrupt's name needs: the node's name
+/// copied once into a record that is never freed (16 bytes per attach).
+fn azalia_xname(dev: &DevRef) -> Option<&'static str> {
+    let b: &'static [u8; 16] = MBox::leak(MBox::new(M_DEVBUF, M_WAITOK, *dev.xname_bytes())?);
+    let len = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    core::str::from_utf8(&b[..len]).ok()
+}
+
+/// `pci_mapreg_map(pa, ICH_PCI_HDBARL, type, 0, ..)`: the registers, the whole BAR.
+#[cfg(target_arch = "aarch64")]
+fn azalia_pci_map(pa: &PciArgs, type_: Pcireg) -> Result<Mmio<Hda>, Errno> {
+    crate::dev::pci::pci_map::pci_mapreg_map(
+        pa,
+        ICH_PCI_HDBARL,
+        type_,
+        hal::dev::mmio::DevCache::Device,
+        0,
+    )
+    .map(|(regs, _)| regs)
+}
+
+/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
+#[cfg(not(target_arch = "aarch64"))]
+fn azalia_pci_map(_pa: &PciArgs, _type_: Pcireg) -> Result<Mmio<Hda>, Errno> {
+    Err(Errno::ENXIO)
+}
+
+/// `azalia_intr` through the core's counted handle, the interrupt's argument.
+#[cfg(target_arch = "aarch64")]
+fn azalia_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
+    arg.downcast_ref::<AzaliaCore>().map_or(0, azalia_intr)
+}
+
+/// `pci_intr_establish(pc, ih, IPL_AUDIO | IPL_MPSAFE, azalia_intr, sc, XNAME(sc))`.
+#[cfg(target_arch = "aarch64")]
+fn azalia_pci_establish(
+    core: &MArc<AzaliaCore>,
+    pc: PciChipsetRef,
+    ih: PciIntr,
+) -> Option<PciEstablished> {
+    let h = IntrHandler::Shared(azalia_pci_intr, MArc::erase(core.clone()));
+    pc.intr_establish(ih, IPL_AUDIO | IPL_MPSAFE, None, h, core.xname())
+}
+
+/// `azalia_pci_attach`: the registers mapped, the core made, the PCI quirks applied, the
+/// interrupt established, then the controller, its codecs and its streams initialised and
+/// audio(4) attached; a failure past the interrupt is the C's soft detach.
+pub fn azalia_pci_attach(dev: &DevRef, sc: &AzaliaSoftc, pa: &PciArgs) {
+    // pci(4) passes its tag to every function; a function without one is refused.
+    let Some(dmat) = pa.dmat else {
+        printf(format_args!(": no DMA tag\n"));
+        return;
+    };
+    let pc = pa.pc;
+
+    let _ = pci_set_powerstate(pc, pa.tag, PCI_PMCSR_STATE_D0 as i32);
+
+    let v =
+        pc.conf_read(pa.tag, ICH_PCI_HDBARL) & (PCI_MAPREG_TYPE_MASK | PCI_MAPREG_MEM_TYPE_MASK);
+    let Ok(regs) = azalia_pci_map(pa, v) else {
+        printf(format_args!(": can't map device i/o space\n"));
+        return;
+    };
+
+    let subid = pc.conf_read(pa.tag, PCI_SUBSYS_ID_REG);
+    let core = azalia_xname(dev)
+        .and_then(|xname| AzaliaCore::new(xname, regs, dmat, pc, pa.tag, pa.id, subid));
+    let Some(core) = core else {
+        kpanic(format_args!("{}: malloc(M_WAITOK) failed", dev.xname()));
+    };
+    if sc.core.set(core.clone()).is_err() {
+        kpanic(format_args!("{}: attached twice", dev.xname()));
+    }
+
+    azalia_configure_pci(&core);
+
+    // disable MSI, use INTx instead
+    if pci_vendor(core.pciid) == PCI_VENDOR_INTEL {
+        let reg = azalia_pci_read(pc, pa.tag, ICH_PCI_MMC) & !ICH_PCI_MMC_ME;
+        azalia_pci_write(pc, pa.tag, ICH_PCI_MMC, reg);
+    }
+
+    // interrupt
+    let Some(ih) = pc.intr_map_msi(pa).or_else(|| pc.intr_map(pa)) else {
+        printf(format_args!(": can't map interrupt\n"));
+        return;
+    };
+    let intrstr = pc.intr_string(ih);
+    #[cfg(target_arch = "aarch64")]
+    let cookie = azalia_pci_establish(&core, pc, ih);
+    #[cfg(not(target_arch = "aarch64"))]
+    let cookie: Option<PciEstablished> = None;
+    let Some(cookie) = cookie else {
+        printf(format_args!(": can't establish interrupt at {intrstr}\n"));
+        return;
+    };
+    *sc.ih.lock() = Some(cookie);
+    printf(format_args!(": {intrstr}\n"));
+
+    let mut s = Soft::new();
+    if azalia_init(&core, &mut s, false).is_ok()
+        && azalia_init_codecs(&core, s).is_ok()
+        && azalia_init_streams(&core).is_ok()
+    {
+        let _ = audio_attach_mi(dev, azalia_hw, 0);
+        return;
+    }
+
+    // err_exit:
+    core.detached.store(1, Ordering::Relaxed);
+    let _ = azalia_pci_detach(dev, sc, 0);
+}
+
+/// `AudioArgs::hw`: the methods audio(4) gets for its node `audio`, over its parent's core.
+fn azalia_hw(audio: &DevRef) -> Box<dyn AudioHw> {
+    let core = audio
+        .parent()
+        .and_then(|p| p.softc().downcast_ref::<AzaliaSoftc>())
+        .and_then(AzaliaSoftc::core);
+    match core {
+        Some(c) => Box::new(AzaliaHw(c.clone())),
+        None => kpanic(format_args!("audio: no azalia core for {}", audio.xname())),
+    }
+}
+
+/// `azalia_pci_activate`.
+pub fn azalia_pci_activate(dev: &DevRef, sc: &AzaliaSoftc, act: i32) -> Result<(), Errno> {
+    let Some(az) = sc.core() else {
+        return Ok(());
+    };
+    if az.detached.load(Ordering::Relaxed) != 0 {
+        return Ok(());
+    }
+
+    match act {
+        DVACT_QUIESCE => {
+            let rv = config_activate_children(dev, act);
+            // stop interrupts and clear status registers
+            azalia_quiesce(az);
+            let _ = az.regs.read(reg::INTSTS);
+            rv
+        }
+        DVACT_SUSPEND => {
+            let rv = config_activate_children(dev, act);
+            let _ = azalia_suspend(az);
+            rv
+        }
+        DVACT_RESUME => {
+            let _ = azalia_resume(az);
+            config_activate_children(dev, act)
+        }
+        DVACT_POWERDOWN => {
+            let rv = config_activate_children(dev, act);
+            azalia_shutdown(az);
+            rv
+        }
+        _ => config_activate_children(dev, act),
+    }
+}
+
+/// `azalia_pci_detach`: audio(4) detached, then the controller torn down
+/// (`azalia_detach_core`). Also the cleanup of a failed attach, which set `detached` to
+/// 1 first; nothing is done a second time (`detached` 2). A softc whose attach stopped
+/// before the core was made has only children to detach (none).
+pub fn azalia_pci_detach(dev: &DevRef, sc: &AzaliaSoftc, flags: i32) -> Result<(), Errno> {
+    let Some(az) = sc.core() else {
+        return config_detach_children(dev, flags);
+    };
+    // this function is called if the device could not be supported, in which case
+    // az->detached == 1. check if this function has already cleaned up.
+    if az.detached.load(Ordering::Relaxed) > 1 {
+        return Ok(());
+    }
+
+    let _ = config_detach_children(dev, flags);
+
+    let cookie = sc.ih.lock().take();
+    azalia_detach_core(az, cookie);
+    Ok(())
+}
+
+/// The controller's half of `azalia_pci_detach`, in the C's register order: unsolicited
+/// responses off if soft detaching; the handler's bits cleared (so a late pass serves
+/// nothing); the codecs, the streams' lists and the rings taken out under their locks and
+/// freed after them; interrupts off and their status cleared if soft detaching; the
+/// interrupt disestablished; and only then the timeout stopped and its handle on the core
+/// given back (`del_barrier`, `clear`): the C stops it first, and a RIRB interrupt before
+/// the disestablish armed it again on the freed softc (provisional row 1008). The mapping
+/// stays with the core.
+fn azalia_detach_core(az: &AzaliaCore, cookie: Option<PciEstablished>) {
+    let soft = az.detached.load(Ordering::Relaxed) == 1;
+
+    // disable unsolicited responses if soft detaching
+    if soft {
+        let gctl = az.regs.read(reg::GCTL);
+        az.regs.write(reg::GCTL, gctl & !HDA_GCTL_UNSOL);
+    }
+    az.intctl.store(0, Ordering::Relaxed);
+
+    // delete streams and codecs, then CORB, RIRB and the unsolicited queue
+    let mut s = core::mem::take(&mut *az.soft.lock());
+    for codec in &mut s.codecs {
+        let _ = azalia_codec_delete(codec);
+    }
+    drop(s);
+    let rings = {
+        let mut lk = AUDIO_LOCK.lock();
+        core::mem::take(az.rings.get_mut(&mut lk))
+    };
+    drop(rings);
+
+    // disable interrupts if soft detaching
+    if soft {
+        // and clear them
+        azalia_quiesce(az);
+    }
+
+    // delete PCI resources
+    #[cfg(target_arch = "aarch64")]
+    if let Some(e) = cookie {
+        az.pc.intr_disestablish(e);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    drop(cookie);
+
+    az.unsol_to.del_barrier();
+    az.unsol_to.clear();
+
+    az.detached.store(2, Ordering::Relaxed);
+}
+
+/// `azalia_intr`: established `IPL_AUDIO | IPL_MPSAFE`; one hold of `AUDIO_LOCK` over
+/// passes of `azalia_intr_pass` until none is pending.
+pub fn azalia_intr(az: &AzaliaCore) -> i32 {
+    let mut ret = 0;
+    let mut lk = AUDIO_LOCK.lock();
+    while let Some(r) = azalia_intr_pass(az, &mut lk) {
+        ret |= r;
+    }
+    drop(lk);
+    ret
+}
+
+/// One pass of `azalia_intr`'s loop: `None` when no interrupt the handler serves is
+/// pending (or the controller is gone, all ones), else whether this pass served one. A
+/// detached core serves none (`intctl` 0).
+fn azalia_intr_pass(az: &AzaliaCore, lk: &mut AudioGuard<'_>) -> Option<i32> {
+    let intsts = az.regs.read(reg::INTSTS);
+    if intsts & az.intctl.load(Ordering::Relaxed) == 0 || intsts == 0xffff_ffff {
+        return None;
+    }
+
+    let mut ret = 0;
+    let caps = az.caps();
+    let play = caps.stream(AUMODE_PLAY);
+    if intsts & play.intr_bit != 0 {
+        azalia_stream_intr(az, &play, lk);
+        ret = 1;
+    }
+
+    let rec = caps.stream(AUMODE_RECORD);
+    if intsts & rec.intr_bit != 0 {
+        azalia_stream_intr(az, &rec, lk);
+        ret = 1;
+    }
+
+    if intsts & HDA_INTSTS_CIS != 0
+        && az.regs.read(reg::RIRBCTL) & HDA_RIRBCTL_RINTCTL != 0
+        && az.regs.read(reg::RIRBSTS) & HDA_RIRBSTS_RINTFL != 0
+    {
+        azalia_rirb_intr(az, az.rings.get_mut(lk));
+        ret = 1;
+    }
+    Some(ret)
+}
+
+/// `azalia_shutdown`: unsolicited responses off, CORB and RIRB halted.
+pub fn azalia_shutdown(az: &AzaliaCore) {
+    if az.detached.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+
+    // disable unsolicited response
+    let gctl = az.regs.read(reg::GCTL);
+    az.regs.write(reg::GCTL, gctl & !HDA_GCTL_UNSOL);
+
+    az.unsol_to.del();
+
+    // halt CORB/RIRB
+    let s = az.soft.lock();
+    let _ = azalia_halt_corb(az, &s.codecs);
+    drop(s);
+    let _ = azalia_halt_rirb(az);
+}
+
+impl Driver for AzaliaDriver {
+    const NAME: &'static [u8] = b"azalia";
+    const CLASS: Devclass = DV_DULL;
+    const MODE: i32 = CD_SKIPHIBERNATE;
+    type Bus = Pci;
+    type Softc = AzaliaSoftc;
+    fn units() -> &'static UnitTable {
+        &AZALIA_UNITS
+    }
+    fn softc(_id: &Ident<'_>) -> AzaliaSoftc {
+        AzaliaSoftc::new()
+    }
+    fn probe(_parent: Option<&DevRef>, _m: &Match, pa: &PciArgs) -> i32 {
+        azalia_pci_match(pa)
+    }
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &AzaliaSoftc, pa: &PciArgs) {
+        azalia_pci_attach(dev, sc, pa);
+    }
+    fn detach(dev: &DevRef, sc: &AzaliaSoftc, flags: i32) -> Result<(), Errno> {
+        azalia_pci_detach(dev, sc, flags)
+    }
+    fn activate(dev: &DevRef, sc: &AzaliaSoftc, act: i32) -> Option<Result<(), Errno>> {
+        Some(azalia_pci_activate(dev, sc, act))
     }
 }
 
@@ -7335,6 +7718,104 @@ pub(crate) mod tests {
         assert!(seg(AUMODE_RECORD).is_some());
         drop(r);
         assert_eq!(seg(AUMODE_RECORD), None);
+    }
+
+    // --- the driver: the interrupt and the detach ---------------------------------------------
+
+    /// One `azalia_intr_pass` under `AUDIO_LOCK`.
+    fn intr_pass(hw: &Hw) -> Option<i32> {
+        let mut lk = AUDIO_LOCK.lock();
+        azalia_intr_pass(&hw.core, &mut lk)
+    }
+
+    #[test]
+    fn an_interrupt_pass_serves_the_streams_and_the_rirb() {
+        let (hw, ah) = streaming();
+        let ring = ah.allocm(AUMODE_PLAY, 1024).unwrap();
+        let (n, intr) = counter();
+        ah.trigger_output(1024, 256, intr, &stereo16(48000))
+            .unwrap();
+        let pid = hw.core.caps().stream(AUMODE_PLAY);
+
+        // nothing the handler serves: the loop ends
+        hw.regs().write(reg::INTSTS, 0);
+        assert_eq!(intr_pass(&hw), None);
+        // the controller gone: all ones
+        hw.regs().write(reg::INTSTS, 0xffff_ffff);
+        assert_eq!(intr_pass(&hw), None);
+
+        // the play stream's bit: its blocks called back
+        hw.core.str_write::<u8>(&pid, HDA_SD_STS, HDA_SD_STS_BCIS);
+        hw.core.str_write::<u32>(&pid, HDA_SD_LPIB, 512);
+        hw.regs().write(reg::INTSTS, pid.intr_bit | HDA_INTSTS_GIS);
+        assert_eq!(intr_pass(&hw), Some(1));
+        assert_eq!(n.load(Ordering::Relaxed), 2);
+
+        // a response interrupt: an unsolicited response queued, the status acknowledged
+        hw.put_rirb(1, 0x0400_0000, RIRB_RESP_UNSOL);
+        hw.regs().write(reg::RIRBWP, 1);
+        hw.regs().write(reg::RIRBSTS, HDA_RIRBSTS_RINTFL);
+        hw.regs()
+            .write(reg::INTSTS, HDA_INTSTS_CIS | HDA_INTSTS_GIS);
+        assert_eq!(intr_pass(&hw), Some(1));
+        hw.rings(|r| assert_eq!((r.rirb_rp, r.unsolq_wp), (1, 1)));
+        // CIS without a response flagged: nothing served this pass
+        hw.regs().write(reg::RIRBCTL, HDA_RIRBCTL_RIRBDMAEN);
+        assert_eq!(intr_pass(&hw), Some(0));
+
+        ah.halt_output().unwrap();
+        drop(ring);
+    }
+
+    #[test]
+    fn a_detach_leaves_nothing_for_a_late_interrupt_or_timeout() {
+        let (hw, ah) = streaming();
+        let ring = ah.allocm(AUMODE_PLAY, 1024).unwrap();
+        let (n, intr) = counter();
+        ah.trigger_output(1024, 256, intr, &stereo16(48000))
+            .unwrap();
+        let pid = hw.core.caps().stream(AUMODE_PLAY);
+        // an unsolicited response queued and the timeout armed, as a RIRB interrupt leaves
+        hw.put_rirb(1, 0x0400_0000, RIRB_RESP_UNSOL);
+        hw.regs().write(reg::RIRBWP, 1);
+        hw.rings(|r| azalia_rirb_intr(&hw.core, r));
+        assert!(hw.core.unsol_to.pending());
+
+        // the failed attach's soft detach
+        hw.core.detached.store(1, Ordering::Relaxed);
+        hw.regs().write(reg::GCTL, HDA_GCTL_UNSOL | HDA_GCTL_CRST);
+        azalia_detach_core(&hw.core, None);
+        assert_eq!(hw.core.detached.load(Ordering::Relaxed), 2);
+        assert_eq!(hw.regs().read(reg::GCTL), HDA_GCTL_CRST);
+        assert_eq!(hw.regs().read(reg::INTCTL), 0);
+        assert_eq!(hw.core.intctl.load(Ordering::Relaxed), 0);
+        assert!(!hw.core.unsol_to.pending());
+        {
+            let mut s = hw.core.soft.lock();
+            assert!(s.codecs.is_empty() && s.cur().is_none());
+            assert!(s.pstream.bdl.is_none() && s.pstream.seg.is_none());
+        }
+        hw.rings(|r| {
+            assert!(r.corb.is_none() && r.rirb.is_none() && r.unsolq.is_none());
+            assert!(r.play.intr.is_none());
+        });
+
+        // a late interrupt serves nothing, a late timeout handles nothing, no verb goes out
+        hw.core.str_write::<u8>(&pid, HDA_SD_STS, HDA_SD_STS_BCIS);
+        hw.regs().write(reg::INTSTS, pid.intr_bit | HDA_INTSTS_CIS);
+        assert_eq!(intr_pass(&hw), None);
+        assert_eq!(n.load(Ordering::Relaxed), 0);
+        azalia_rirb_kick_unsol_events(&MArc::erase(hw.core.clone()));
+        assert_eq!(
+            LockedLink(&hw.core).comresp(0, 1, CORB_GET_PARAMETER, 0),
+            Err(Errno::EIO)
+        );
+        // audio(4)'s methods find no codec; its ring goes after the controller
+        assert_eq!(ah.open(FWRITE), Err(Errno::ENODEV));
+        drop(ring);
+        // a second detach does nothing; a later activate neither
+        azalia_shutdown(&hw.core);
+        assert_eq!(hw.core.detached.load(Ordering::Relaxed), 2);
     }
 }
 /* </TESTS> */

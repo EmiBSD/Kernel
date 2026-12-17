@@ -4508,23 +4508,11 @@ lz = ["sys/dev/pci/auich.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/azalia.rs"
-lz = ["sys/dev/pci/azalia.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs", "sys/kernel/dev/audio.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/pci/azalia_codec.rs"
-lz = ["sys/dev/pci/azalia_codec.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
 rust = "sys/kernel/dev/pci/azalia.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/azalia.rs"]
 status = "redesigned"
-notes = "N7.12c part A: azalia.h's registers, verbs and codec types and azalia.c's codec walk (azalia_resume_codec, azalia_codec_init .. azalia_widget_init_connection, the stream connect/disconnect), over the HdaLink trait; not wired: bsd's azalia drives the device until part B writes the controller here and deletes bsd's copy"
+notes = "N7.12c: azalia(4) whole, azalia.h with it: part A the codec walk over the HdaLink trait, part B the controller (AzaliaCore with Soft under the codec lock and Rings under AUDIO_LOCK), the streams, audio(4)'s AudioHw and AzaliaRing, the driver; bsd's copy deleted at part B"
 
 [[module.fn]]
 lz = "sys/dev/pci/azalia.rs::WidgetD::audio"
@@ -4646,12 +4634,246 @@ native = []
 kind = "dropped"
 reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
 
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AudioParamsT"
+native = ["sys/kernel/dev/audio_if.rs::AudioParams"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaDma"
+native = []
+kind = "dropped"
+reason = "each DMA buffer is hal's DmaBuf (the CORB and RIRB in Rings, the BDLs in StreamCfg, a ring in AzaliaRing), mapped and loaded at allocation and freed by its Drop"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaDma::dmaaddr"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg().addr gives the bus address"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream"
+native = ["StreamId", "StreamCfg", "Run"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::az"
+native = []
+kind = "dropped"
+reason = "the stream functions take the core (&AzaliaCore) and the stream's StreamId; no back pointer"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_1"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_2"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_4"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_1"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_2"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_4"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::regs"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::pc"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::dmat"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_1"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_2"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_4"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_1"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_2"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_4"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::codecs"
+native = ["Soft"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::cur_codec"
+native = ["Soft::cur"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::intr_name"
+native = ["azalia_xname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_CA"
+native = ["AzaliaDriver", "AZALIA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_CD"
+native = ["AzaliaDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::AZALIA_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_HW_IF"
+native = ["AzaliaHw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_unsolq_put"
+native = ["Rings::unsol_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_rirb_entry"
+native = ["Rings::rirb_entry"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_free_dmamem"
+native = []
+kind = "dropped"
+reason = "a DmaBuf frees its memory when dropped, which happens with no lock held (azalia_detach_core, AzaliaRing's drop)"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_stream_init"
+native = ["azalia_init_streams", "Caps::stream", "StreamId::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_hdl"
+native = []
+kind = "dropped"
+reason = "AzaliaHw holds the core as a counted handle; audio(4) calls its methods, no void * handle"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_open"
+native = ["AzaliaHw::open"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_close"
+native = ["AzaliaHw::close"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_params"
+native = ["AzaliaHw::set_params"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_blksz"
+native = ["AzaliaHw::set_blksz"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_nblks"
+native = ["AzaliaHw::set_nblks"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_halt_output"
+native = ["AzaliaHw::halt_output", "azalia_halt"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_halt_input"
+native = ["AzaliaHw::halt_input", "azalia_halt"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_port"
+native = ["AzaliaHw::set_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_get_port"
+native = ["AzaliaHw::get_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_query_devinfo"
+native = ["AzaliaHw::query_devinfo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_allocm"
+native = ["AzaliaHw::allocm"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_freem"
+native = ["AzaliaRing::drop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_round_buffersize"
+native = ["AzaliaHw::round_buffersize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_trigger_output"
+native = ["AzaliaHw::trigger_output", "azalia_trigger_locked"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_trigger_input"
+native = ["AzaliaHw::trigger_input", "azalia_trigger_locked"]
+kind = "split"
 [[module]]
 rust = "sys/kernel/dev/pci/azalia_codec.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/azalia_codec.rs"]
 status = "redesigned"
-notes = "N7.12c part A: azalia_codec.c whole (names and quirks, converter groups, paths, unsolicited events, the generic mixer) over HdaLink; not wired until part B"
+notes = "N7.12c part A: azalia_codec.c whole (names and quirks, converter groups, paths, unsolicited events, the generic mixer) over HdaLink"
 
 [[module]]
 rust = "sys/bsd/dev/pci/cy82c693.rs"
