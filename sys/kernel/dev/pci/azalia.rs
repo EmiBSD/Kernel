@@ -159,6 +159,10 @@
 //!   controller that reports either (`LPIB` 0xffffffff from a device gone) kept the CPU
 //!   in the interrupt at `IPL_AUDIO` with `audio_lock` held (provisional row 1012, fixed:
 //!   userland sees nothing of it).
+//! - Out of memory only: the attach reserves the format list for every converter group of
+//!   the codec in use, and a refused reservation fails the whole attach (`ENOMEM`, with
+//!   the C's "out of memory in azalia_codec_construct_format"), where the C's allocation
+//!   fails one codec at its init (then skipped) or a later mixer write (`ENOMEM`).
 //! - The attach refuses a function with no DMA tag (": no DMA tag"), which pci(4) never
 //!   passes; the registers stay mapped with the core after a detach (the C unmaps them);
 //!   the node's name is copied once into a record the interrupt's name keeps (16 bytes per
@@ -222,9 +226,9 @@
 //! - The poll loops are `azalia_poll`, the C's 5000 times `DELAY(10)`.
 //! - `azalia_codec_construct_format` refills the format list in place, and the attach
 //!   reserves room for every converter group (`azalia_codec_reserve_formats`; a refused
-//!   reservation fails the attach with `ENOMEM`, as the C's own allocation there would), so
-//!   a mixer change of group under the codec lock allocates nothing; the C frees the array
-//!   and allocates another.
+//!   reservation fails the whole attach with `ENOMEM`, where the C fails the codec at its
+//!   init or a later mixer write), so a mixer change of group under the codec lock
+//!   allocates nothing; the C frees the array and allocates another.
 //! - `stream_t` is split three ways: what `azalia_stream_init` fixes is [`StreamId`],
 //!   derived from [`Caps`]; the members' half (the BDL, the ring's segment, the format) is
 //!   [`StreamCfg`] in [`Soft`]; the interrupt's half (the positions and audio(4)'s
@@ -3705,16 +3709,10 @@ fn azalia_rirb_intr(az: &AzaliaCore, r: &mut Rings) {
     let rirbsts = az.regs.read(reg::RIRBSTS);
 
     let wp = u32::from(az.regs.read(reg::RIRBWP) & HDA_RIRBWP_RIRBWP);
-    if wp >= r.rirb_entries {
-        // `rirb_rp` wraps below the ring's entries and would never reach this pointer: the
-        // C spins here at IPL_AUDIO (provisional row 1012). Acknowledged, nothing read.
-        az.regs.write(
-            reg::RIRBSTS,
-            rirbsts | HDA_RIRBSTS_RIRBOIS | HDA_RIRBSTS_RINTFL,
-        );
-        return;
-    }
-    while r.rirb_rp != wp {
+    // A pointer at or past the ring's entries is not walked: `rirb_rp` wraps below them and
+    // would never reach it, and the C spins here at IPL_AUDIO (provisional row 1012). The
+    // rest (the timeout for what already waits, the acknowledgement) is done as for any.
+    while wp < r.rirb_entries && r.rirb_rp != wp {
         r.rirb_rp += 1;
         if r.rirb_rp >= r.rirb_entries {
             r.rirb_rp = 0;
@@ -7395,11 +7393,22 @@ pub(crate) mod tests {
             HDA_RIRBSTS_RINTFL | HDA_RIRBSTS_RIRBOIS
         );
         assert!(!hw.core.unsol_to.pending());
-        // the timeout with an empty queue returns before the codec lock: it runs while
-        // a member (here the test) holds that lock
+        // the timeout with an empty queue returns before the codec lock: it runs, on a
+        // thread of its own, while a member (here the test) holds that lock; a timeout that
+        // took the lock would wait, and the test fails after ten seconds instead of hanging
         let held = hw.core.soft.lock();
-        azalia_rirb_kick_unsol_events(&MArc::erase(hw.core.clone()));
+        let arg = MArc::erase(hw.core.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            azalia_rirb_kick_unsol_events(&arg);
+            let _ = tx.send(());
+        });
+        let returned = rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
         drop(held);
+        assert!(
+            returned,
+            "the timeout waited for the codec lock with nothing queued"
+        );
     }
 
     #[test]
@@ -7469,6 +7478,21 @@ pub(crate) mod tests {
             hw.regs().read(reg::RIRBSTS),
             HDA_RIRBSTS_RIRBOIS | HDA_RIRBSTS_RINTFL
         );
+        assert!(!hw.core.unsol_to.pending());
+        // a response a command's poll queued still gets its timeout (the C arms it on
+        // every interrupt)
+        hw.rings(|r| {
+            r.unsol_put(RirbEntry {
+                resp: 0x0800_0000,
+                resp_ex: RIRB_RESP_UNSOL,
+            })
+        });
+        hw.rings(|r| azalia_rirb_intr(&hw.core, r));
+        assert!(hw.core.unsol_to.pending());
+        hw.rings(|r| {
+            assert_eq!(r.rirb_rp, rp);
+            assert!(r.unsol_pop().is_some() && r.unsol_pop().is_none());
+        });
 
         // a command's poll runs out (the C reads a stale entry or loops)
         assert_eq!(
@@ -8049,8 +8073,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_detach_stops_the_controller_before_its_rings_go() {
-        // Provisional row 1013: the hard detach too (detached 0), before the frees.
+    fn a_detach_leaves_the_controller_stopped() {
+        // Provisional row 1013: the hard detach too (detached 0). The double keeps no write
+        // order, so that the stops come before the frees is `azalia_detach_core`'s code.
         let (hw, s) = initialised();
         *hw.core.soft.lock() = s;
         hw.regs().write(reg::GCTL, HDA_GCTL_UNSOL | HDA_GCTL_CRST);
