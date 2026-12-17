@@ -3771,12 +3771,6 @@ status = "redesigned"
 notes = "N7.3c: the glue of kernel::dev::ic::pluart (0 unsafe, forbid): PLUART (the kernel's PluartDriver over BsdProcGlue, cfdata[]'s row 6 native and the ACPI attachment's chain), pluart_cd's name for both rows, the switch's entry names over the kernel's (TtyUio as the pty's), pluartdev (cdev_tty_init(3, ..)), pluart_init_cons (pluart_fdt.c's, moved here beside the console table: the kernel's pluartcnattach, then com's major, cn_register of the kernel's PluartCons and cn_select, cn_dev, cdevsw_set: the KLUDGE, ENXIO as the C; N7.9b1: pluartcons, its fn(Dev) routines and pluartcnprobe/pluartcninit went to the kernel's PluartCons); LZ's seventeen unsafe went with the softc and the console's StaticCells; paid by the console table (N7.9b), the switch (N8) and machdep's consinit (N9)"
 
 [[module]]
-rust = "sys/bsd/dev/ic/re.rs"
-lz = ["sys/dev/ic/re.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/ic/rtl80x9.rs"
 lz = ["sys/dev/ic/rtl80x9.rs"]
 status = "inherited"
@@ -3787,11 +3781,6 @@ rust = "sys/bsd/dev/ic/rtl80x9reg.rs"
 lz = ["sys/dev/ic/rtl80x9reg.rs"]
 status = "inherited"
 notes = "M16c: RTL8019/8029 registers (NERTL_* usize, bits u8)"
-
-[[module]]
-rust = "sys/bsd/dev/ic/rtl81x9reg.rs"
-lz = ["sys/dev/ic/rtl81x9reg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ic/siop.rs"
@@ -4057,52 +4046,6 @@ status = "inherited"
 notes = "M16c: the whole header (LXT970 registers and bits, i32 as PHY_READ returns them); test-ref of every define"
 
 [[module]]
-rust = "sys/bsd/dev/mii/mii.rs"
-lz = ["sys/dev/mii/mii.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/mii_physubr.rs"
-lz = ["sys/dev/mii/mii_physubr.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/miidevs.rs"
-lz = ["sys/dev/mii/miidevs.rs"]
-status = "inherited"
-notes = "M13 (re): generated header; BSD-2 (NetBSD Foundation) block kept whole; partial: the OUIs and models rlphy(4) and rgephy(4) match (REALTEK, REALTEK2, xxREALTEK, ICPLUS; RTL8201L/E/F, RTL8169S, RTL8251, RTL8211FVD, IP101), u32 ids and &str names; reference-backed test"
-
-[[module]]
-rust = "sys/bsd/dev/mii/miivar.rs"
-lz = ["sys/dev/mii/miivar.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/rgephy.rs"
-lz = ["sys/dev/mii/rgephy.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/rgephyreg.rs"
-lz = ["sys/dev/mii/rgephyreg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/rlphy.rs"
-lz = ["sys/dev/mii/rlphy.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/ukphy.rs"
-lz = ["sys/dev/mii/ukphy.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/ukphy_subr.rs"
-lz = ["sys/dev/mii/ukphy_subr.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/kernel/dev/mii/rgephyreg.rs"
 crate = "kernel"
 lz = ["sys/dev/mii/rgephyreg.rs"]
@@ -4224,12 +4167,324 @@ lz = ["sys/dev/ic/re.rs"]
 status = "redesigned"
 notes = "N7.8a: re(4) in the kernel: RlCore built whole after the rings and leaked; the transmit and receive rings each a Mutexed at IPL_NET owning its DmaBuf, maps and indices; the moderation words and rl_flags atomics; the 8139C+'s PHY through the MAC registers; the system error's re_init on systq (provisional 1214); bugs provisional 1211-1217 (1217 kept as the C); 0 unsafe"
 
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::RE_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::RE_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_softc"
+native = []
+kind = "dropped"
+reason = "the interface's calls (NetDriver, MediaCallbacks) are RlCore's methods and get the core as self; no softc is recovered from the ifnet's if_softc"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_arg"
+native = []
+kind = "dropped"
+reason = "the tick's timeout gets the core through its counted handle (re_tick) and the start and reinit tasks through Task::set_ref (re_txstart, re_reinit); no untyped argument is cast back"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_dev_sc"
+native = []
+kind = "dropped"
+reason = "mii(4) calls back through the MiiBus trait, implemented by RlCore, which gets the core as self; no softc is recovered from a device"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_ifp"
+native = ["RlCore::ifp"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/dev/ic/rtl81x9reg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/rtl81x9reg.rs"]
 status = "redesigned"
 notes = "N7.8a: the Realtek registers, descriptors and constants re(4) uses; RlRegs, the register window as one Mmio<Untyped> (U295); RlDesc read and written whole through sysdefs::abi_pod!; rl(4)'s softc and chain data left out (rl(4) is not in the tree); RE_ETHER_ALIGN by target; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlChainData"
+native = ["sys/kernel/dev/ic/re.rs::RlTx", "sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlRxsoft"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlRxsoft::map"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlTxq"
+native = ["sys/kernel/dev/ic/re.rs::RlTxq"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlTxq::map"
+native = ["sys/kernel/dev/ic/re.rs::RlTxq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData"
+native = ["sys/kernel/dev/ic/re.rs::RlTx", "sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::tx_list_map"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rx_list_map"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txq"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxsoft"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::with_rx_ring"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txd"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txd_get"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txd_set"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxd"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxd_get"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxd_set"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc"
+native = ["sys/kernel/dev/ic/re.rs::RlCore", "sys/kernel/dev/ic/re.rs::RlAttach", "RlRegs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::devname"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::dmat"
+native = ["sys/kernel/dev/ic/re.rs::RlAttach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::regs"
+native = ["RlRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::flags"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::set_flags"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::set_flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::clr_flags"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::clr_flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_next_tx_desc"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::rl_next_tx_desc"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_next_rx_desc"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::rl_next_rx_desc"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_raw_4"
+native = ["RlRegs::csr_write_4", "sys/kernel/dev/ic/re.rs::re_idr_words"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_4"
+native = ["RlRegs::csr_write_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_2"
+native = ["RlRegs::csr_write_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_1"
+native = ["RlRegs::csr_write_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_read_4"
+native = ["RlRegs::csr_read_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_read_2"
+native = ["RlRegs::csr_read_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_read_1"
+native = ["RlRegs::csr_read_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_setbit_1"
+native = ["RlRegs::csr_setbit_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_clrbit_1"
+native = ["RlRegs::csr_clrbit_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_setbit_2"
+native = ["RlRegs::csr_setbit_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_clrbit_2"
+native = ["RlRegs::csr_clrbit_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_setbit_4"
+native = ["RlRegs::csr_setbit_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_clrbit_4"
+native = ["RlRegs::csr_clrbit_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_tx_list_sz"
+native = ["sys/kernel/dev/ic/re.rs::rl_list_sz"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_rx_list_sz"
+native = ["sys/kernel/dev/ic/re.rs::rl_list_sz"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_txdescsync"
+native = ["sys/kernel/dev/ic/re.rs::RlTx::desc_sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_rxdescsync"
+native = ["sys/kernel/dev/ic/re.rs::RlRx::desc_sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_rx_dmamem_sz"
+native = ["sys/kernel/dev/ic/re.rs::rl_rx_dmamem_sz"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_txpadoff"
+native = ["sys/kernel/dev/ic/re.rs::re_core_new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_txpaddaddr"
+native = ["sys/kernel/dev/ic/re.rs::re_core_new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txaddr"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txstat"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txmbuf"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txmap"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txaddr"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txstat"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txmbuf"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txmap"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::rl_inc"
+native = []
+kind = "dropped"
+reason = "RL_INC, rl(4)'s 8139 transmit slot step; re(4) never used it and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
 
 [[module]]
 rust = "sys/kernel/dev/mii/rlphy.rs"
@@ -5150,7 +5405,8 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 [[module]]
 rust = "sys/bsd/dev/pci/if_em_hw.rs"
 lz = ["sys/dev/pci/if_em_hw.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/mii/rgephyreg.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/pci/if_em_osdep.rs"
@@ -5180,11 +5436,6 @@ lz = ["sys/dev/pci/if_pcn.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs"]
 notes = "M16c: pcn(4), amd64 GENERIC only (pcn* at pci?); not MPSAFE (kernel lock, as C); address from the PROM (PCN_NO_PROM off); pcn_set_filter hash split out as pcn_hash_multi for host tests; smoke-pcn pings 10.0.2.2 on QEMU pcnet (Am79c970A, no PHY); PCI vendor/product names are not printed (the tree has no pcidevs name table), as em/re"
-
-[[module]]
-rust = "sys/bsd/dev/pci/if_re_pci.rs"
-lz = ["sys/dev/pci/if_re_pci.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/kernel/dev/pci/if_vmx.rs"
@@ -5552,6 +5803,22 @@ crate = "kernel"
 lz = ["sys/dev/pci/if_re_pci.rs"]
 status = "redesigned"
 notes = "N7.8a: re(4)'s PCI front as a native Driver (RE): the softc holds the core re_attach leaks, the chipset and the interrupt's cookie; the handler reads the core through the softc's counted handle (an interrupt before the core is not mine); the flags it finds and the product travel to re_attach in RlAttach; registers unmapped on every failure, kept with the core after a detach; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_re_pci.rs::RePciSoftc"
+native = ["RePci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_re_pci.rs::RE_PCI_CA"
+native = ["RePciDriver", "RE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_re_pci.rs::re_pci_sc"
+native = []
+kind = "dropped"
+reason = "the native Driver's attach, detach and activate get the softc typed (Typed<RePciDriver>); no cast from the device"
 
 [[module]]
 rust = "sys/kernel/dev/pci/nvme_pci.rs"
@@ -19174,7 +19441,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"

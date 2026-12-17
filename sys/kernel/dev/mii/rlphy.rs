@@ -69,10 +69,10 @@
 //!   its [`MiiPhy`] (`rlphy_service`, `rlphy_status`, `mii_phy_reset`).
 //! - The service and the status take the PHY being served ([`MiiCtx`], mii_physubr.rs's
 //!   shape); the attach is [`mii_phy_attach`] with this driver's work.
-//! - `RL_MEDIASTAT` and `RL_MEDIASTAT_SPEED10` are this file's, the two values of
-//!   `<dev/ic/rtl81x9reg.h>` the PHY reads through re(4)'s register map, until re(4) is in
-//!   the kernel.
+//! - `RL_MEDIASTAT` and `RL_MEDIASTAT_SPEED10` are re(4)'s (`rtl81x9reg`), taken as the
+//!   `i32` register numbers and bits of the MII bus the PHY reads them through.
 
+use crate::dev::ic::rtl81x9reg;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_UP;
 use sysdefs::net::if_media::{
@@ -105,9 +105,9 @@ use crate::dev::mii::miivar::{
 };
 
 /// `RL_MEDIASTAT`: the 8139's media status register (`<dev/ic/rtl81x9reg.h>`).
-const RL_MEDIASTAT: i32 = 0x0058;
+const RL_MEDIASTAT: i32 = rtl81x9reg::RL_MEDIASTAT as i32;
 /// `RL_MEDIASTAT_SPEED10`.
-const RL_MEDIASTAT_SPEED10: i32 = 0x08;
+const RL_MEDIASTAT_SPEED10: i32 = rtl81x9reg::RL_MEDIASTAT_SPEED10 as i32;
 
 /// `rlphy_ca`, `rlphy_cd` and `rlphy_funcs`: the driver.
 pub struct Rlphy;

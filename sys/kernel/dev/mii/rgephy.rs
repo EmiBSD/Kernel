@@ -75,9 +75,10 @@
 //! - Every function takes the PHY being served ([`MiiCtx`], mii_physubr.rs's shape); the
 //!   attach is [`mii_phy_attach`] with this driver's work. `rgephy_status` builds the two
 //!   words in locals and publishes them at its two ends.
-//! - `RL_GMEDIASTAT` and its bits are this file's, the values of `<dev/ic/rtl81x9reg.h>` the
-//!   PHY reads through re(4)'s register map, until re(4) is in the kernel.
+//! - `RL_GMEDIASTAT` and its bits are re(4)'s (`rtl81x9reg`), taken as the `i32` register
+//!   numbers and bits of the MII bus the PHY reads them through.
 
+use crate::dev::ic::rtl81x9reg;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_UP;
 use sysdefs::net::if_media::{
@@ -118,17 +119,17 @@ use crate::dev::mii::rgephyreg::{
 use crate::time::clock::delay;
 
 /// `RL_GMEDIASTAT`: the 8169's media status register (`<dev/ic/rtl81x9reg.h>`).
-const RL_GMEDIASTAT: i32 = 0x006C;
+const RL_GMEDIASTAT: i32 = rtl81x9reg::RL_GMEDIASTAT as i32;
 /// `RL_GMEDIASTAT_FDX`.
-const RL_GMEDIASTAT_FDX: i32 = 0x01;
+const RL_GMEDIASTAT_FDX: i32 = rtl81x9reg::RL_GMEDIASTAT_FDX as i32;
 /// `RL_GMEDIASTAT_LINK`.
-const RL_GMEDIASTAT_LINK: i32 = 0x02;
+const RL_GMEDIASTAT_LINK: i32 = rtl81x9reg::RL_GMEDIASTAT_LINK as i32;
 /// `RL_GMEDIASTAT_10MBPS`.
-const RL_GMEDIASTAT_10MBPS: i32 = 0x04;
+const RL_GMEDIASTAT_10MBPS: i32 = rtl81x9reg::RL_GMEDIASTAT_10MBPS as i32;
 /// `RL_GMEDIASTAT_100MBPS`.
-const RL_GMEDIASTAT_100MBPS: i32 = 0x08;
+const RL_GMEDIASTAT_100MBPS: i32 = rtl81x9reg::RL_GMEDIASTAT_100MBPS as i32;
 /// `RL_GMEDIASTAT_1000MBPS`.
-const RL_GMEDIASTAT_1000MBPS: i32 = 0x10;
+const RL_GMEDIASTAT_1000MBPS: i32 = rtl81x9reg::RL_GMEDIASTAT_1000MBPS as i32;
 
 /// `RGEPHY_8211F` as the `int` `mii_rev` is compared with.
 const REV_8211F: i32 = RGEPHY_8211F as i32;
