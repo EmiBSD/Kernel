@@ -110,8 +110,10 @@
 //!   otherwise), as `SCIOCCOMMAND`'s commands that are not read-safe (scsi_ioctl.c:318-321):
 //!   the C passes it to the adapter with no check, so a read-only descriptor could send any
 //!   command the passthrough allows (docs/OPENBSD_BUGS.md 1315, fixed, the user's answer F1
-//!   of 2026-12-17). bio(4)'s `NVME_PASSTHROUGH_CMD` stays as the C: `bioioctl` checks no
-//!   open flag for any command (bio.c:89) and passes none to the controller.
+//!   of 2026-12-17). `Nvme::bioctl` answers `NVME_PASSTHROUGH_CMD` as the C's `nvme_bioctl`
+//!   does, but no descriptor reaches it there: `bioioctl` delegates only its own commands
+//!   and answers `ENOTTY` for any other (bio.c:122-123), so the passthrough is only the
+//!   SCSI device's ioctl.
 //! - The passthrough's buffer covers what the command itself transfers (an identify page,
 //!   the log page's NUMD + 1 dwords, nothing for a self-test) or `pt_databuflen`, whichever
 //!   is larger, and is described whole, PRP1 and PRP2 or, past two pages, the slot's PRP
