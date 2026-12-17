@@ -111,11 +111,15 @@
 //!   command the passthrough allows (docs/OPENBSD_BUGS.md 1315, fixed, the user's answer F1
 //!   of 2026-12-17). bio(4)'s `NVME_PASSTHROUGH_CMD` stays as the C: `bioioctl` checks no
 //!   open flag for any command (bio.c:89) and passes none to the controller.
-//! - The passthrough's data buffer is described whole, PRP1 and PRP2 or, past two pages,
-//!   the slot's PRP list, and one longer than the transfer limit (`sc_mdts`) is refused
-//!   with `EINVAL` before anything is allocated or sent (nvme.c:995 describes a buffer of
-//!   any user length with `prp[0]` alone, so the controller wrote past its first page;
-//!   docs/OPENBSD_BUGS.md 1310, fixed, the user's answer F2 of 2026-12-17). Every internal
+//! - The passthrough's buffer covers what the command itself transfers (an identify page,
+//!   the log page's NUMD + 1 dwords, nothing for a self-test) or `pt_databuflen`, whichever
+//!   is larger, and is described whole, PRP1 and PRP2 or, past two pages, the slot's PRP
+//!   list; either length past the transfer limit (`sc_mdts`) is refused with `EINVAL`
+//!   before anything is allocated or sent, and `pt_databuflen` bytes are copied out
+//!   (nvme.c:988-997 allocates `pt_databuflen` and describes it with `prp[0]` alone, so the
+//!   controller wrote past the buffer's first page, past a buffer shorter than the
+//!   command's length, or at bus address 0 for a zero-length one; docs/OPENBSD_BUGS.md
+//!   1310, fixed, the user's answer F2 of 2026-12-17). Every internal
 //!   command's buffer goes through the same description (`poll_cmd`); the identify pages
 //!   and the SMART log fit one page, so their entries are the C's.
 //!
@@ -782,6 +786,20 @@ fn slot_unload(
     });
     slot.nsegs = 0;
     slot.map.unload()
+}
+
+/// The bytes a passthrough command makes the controller transfer: an identify page, a log
+/// page of NUMD + 1 dwords (NUMDL in `cdw10`'s high half, NUMDU in `cdw11`'s low half), none
+/// for a self-test. The opcodes are the ones `nvme_passthrough_cmd` admits.
+fn nvme_pt_xfer_len(pt: &NvmePtCmd) -> u64 {
+    match pt.pt_opcode {
+        NVM_ADMIN_IDENTIFY => NVME_IDENTIFY_SIZE as u64,
+        NVM_ADMIN_GET_LOG_PG => {
+            let numd = (u64::from(pt.pt_cdw11 & 0xffff) << 16) | u64::from(pt.pt_cdw10 >> 16);
+            (numd + 1) * 4
+        }
+        _ => 0,
+    }
 }
 
 /// An internal command's buffer (one segment, aligned to the controller's page) described
@@ -1835,15 +1853,21 @@ impl Nvme {
             _ => return Err(Errno::ENOTTY),
         }
 
-        // The buffer is described whole, PRP1 and PRP2 or the slot's PRP list (by
-        // `poll_cmd`), so it may not pass the transfer limit (the C describes any length
-        // with PRP1 alone; docs/OPENBSD_BUGS.md 1310, the user's answer F2).
+        // The controller transfers the command's own length, not `pt_databuflen`: the
+        // buffer is the larger of the two, described whole, PRP1 and PRP2 or the slot's PRP
+        // list (by `poll_cmd`), and neither may pass the transfer limit; only
+        // `pt_databuflen` bytes are copied out (the C allocates `pt_databuflen` and
+        // describes it with PRP1 alone, a zero-length buffer as bus address 0;
+        // docs/OPENBSD_BUGS.md 1310, the user's answer F2).
         let len = pt.pt_databuflen as usize;
-        if len > self.mdts() {
+        let xfer = nvme_pt_xfer_len(pt);
+        let mdts = self.mdts();
+        if len > mdts || xfer > mdts as u64 {
             return Err(Errno::EINVAL);
         }
-        let mem = if len > 0 {
-            Some(dmamem_alloc(self.dmat, self.mps, len).ok_or(Errno::ENOMEM)?)
+        let size = len.max(xfer as usize);
+        let mem = if size > 0 {
+            Some(dmamem_alloc(self.dmat, self.mps, size).ok_or(Errno::ENOMEM)?)
         } else {
             None
         };
@@ -1852,6 +1876,7 @@ impl Nvme {
 
         if let Some(mem) = &mem
             && flags == 0
+            && len > 0
         {
             let mut chunk = [0u8; PT_CHUNK];
             let mut off = 0;
@@ -4076,6 +4101,92 @@ mod tests {
                 .all(|s| s.state == SlotState::Free),
             "slots back"
         );
+    }
+
+    #[test]
+    fn the_passthrough_buffer_covers_the_commands_own_length() {
+        // docs/OPENBSD_BUGS.md 1310: the controller transfers the command's length, so the
+        // buffer and its PRPs cover it whatever pt_databuflen says; only pt_databuflen
+        // bytes reach the user.
+        let m = attached();
+        let core = m.core().clone();
+        let link = m.link();
+        let adapter = NvmeAdapter(core.clone());
+        let mps = core.mps as u64;
+        let send = |c: &mut NvmePtCmd| -> (Result<(), Errno>, Vec<(u16, NvmeSqe)>) {
+            let from = m.ctl.ctl().log.len();
+            let bytes = bytes_of_mut(core::slice::from_mut(c));
+            let r = adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, FWRITE);
+            // The raw log: `cmds` leaves the log pages out (the sensors').
+            (r, m.ctl.ctl().log[from..].to_vec())
+        };
+        let fill = || {
+            UserPtr::<u8>::new(PT_DATA)
+                .copyout_slice(&[0xee; 0x4000])
+                .expect("user memory");
+        };
+
+        // IDENTIFY with no buffer: a page of the driver's own, nothing copied out.
+        fill();
+        let mut c = pt(NVM_ADMIN_IDENTIFY, 1, 0, 0);
+        let (r, cmds) = send(&mut c);
+        assert_eq!(r, Ok(()));
+        assert_eq!(cmds.len(), 1);
+        let prp1 = u64::from_le(cmds[0].1.entry.prp(0));
+        assert!(prp1 != 0 && prp1 % mps == 0, "never bus address 0");
+        assert_eq!(cmds[0].1.entry.prp(1), 0);
+        let data = testutil::user_bytes(PT_DATA, 0x4000).expect("data");
+        assert!(data.iter().all(|&b| b == 0xee), "nothing copied out");
+
+        // GET LOG PAGE of two pages (NUMD 2047: 2048 dwords) into a one-page buffer.
+        fill();
+        let mut c = pt(NVM_ADMIN_GET_LOG_PG, (2047 << 16) | 2, 0x1000, 0);
+        let (r, cmds) = send(&mut c);
+        assert_eq!(r, Ok(()));
+        let sqe = cmds[0].1;
+        let prp1 = u64::from_le(sqe.entry.prp(0));
+        assert_eq!(
+            u64::from_le(sqe.entry.prp(1)),
+            prp1 + mps,
+            "the second page"
+        );
+        let data = testutil::user_bytes(PT_DATA, 0x4000).expect("data");
+        let health = bytes_of(core::slice::from_ref(&m.ctl.ctl().health)).to_vec();
+        assert_eq!(&data[..health.len()], &health[..]);
+        assert!(
+            data[0x1000..].iter().all(|&b| b == 0xee),
+            "pt_databuflen only"
+        );
+
+        // Four pages (NUMDL 4095) into a one-page buffer: the slot's PRP list, written.
+        let mut c = pt(NVM_ADMIN_GET_LOG_PG, (4095 << 16) | 2, 0x1000, 0);
+        let (r, cmds) = send(&mut c);
+        assert_eq!(r, Ok(()));
+        let sqe = cmds[0].1;
+        let i = usize::from(u16::from_le(sqe.cid));
+        let prp1 = u64::from_le(sqe.entry.prp(0));
+        {
+            let g = core.st.lock();
+            let p = g.prpls.as_ref().expect("the lists");
+            let off = i * g.max_prpl * 8;
+            assert_eq!(u64::from_le(sqe.entry.prp(1)), p.seg().addr + off as u64);
+            for k in 1..4u64 {
+                let e = u64::from_le(p.read::<u64>(off + (k as usize - 1) * 8));
+                assert_eq!(e, prp1 + k * mps);
+            }
+        }
+
+        // NUMDU set: a log page past the transfer limit is refused, nothing sent.
+        let mut c = pt(NVM_ADMIN_GET_LOG_PG, 2, 0x1000, 0);
+        c.pt_cdw11 = 1;
+        let (r, cmds) = send(&mut c);
+        assert_eq!(r, Err(Errno::EINVAL));
+        assert!(cmds.is_empty());
+        // A self-test moves no data: no buffer at all.
+        let mut c = pt(NVM_ADMIN_SELFTEST, 1, 0, 0);
+        let (r, cmds) = send(&mut c);
+        assert_eq!(r, Ok(()));
+        assert_eq!(cmds[0].1.entry.prp(0), 0);
     }
 
     #[test]
