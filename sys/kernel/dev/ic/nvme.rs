@@ -84,11 +84,13 @@
 //! - The identify data's shifts are bounded: the transfer limit (`(1 << mdts) * (1 <<
 //!   mpsmin)`, undefined in C from `mdts` 31) saturates at `NVME_MAXPHYS` (1305); a namespace
 //!   whose formatted block size READ CAPACITY's 32-bit length cannot carry (`lbads` 32 or
-//!   more: it would read as 0, which sd(4) takes for 512 bytes, sd.c:1779-1780) is refused
-//!   at probe (`ENXIO`, 1312); one below 512 bytes (`lbads` < 9, which the specification
-//!   does not allow) or above 64 KB attaches as in the C, and sd(4) refuses its block size
-//!   (sd.c:1776-1794, the kernel's `sd_get_parms`): nvme's own arithmetic holds for those,
-//!   the transfers' block count against the data length included (1317); `nn + 1`
+//!   more, where the C's `1 << f->lbads` is undefined) reports the length `0xffffffff`,
+//!   which sd(4) refuses (not 0, which it would take for 512 bytes, sd.c:1779-1780; 1312);
+//!   so it attaches, and its sd(4) is offline, as one below 512 bytes (`lbads` < 9, which
+//!   the specification does not allow) or above 64 KB is in the C (sd.c:1776-1794, the
+//!   kernel's `sd_get_parms`). nvme's own arithmetic holds for every shift: the transfers'
+//!   block count against the data length is a checked shift that turns away every
+//!   transfer of a block size of `1 << 64` or more (1317); `nn + 1`
 //!   wrapping at `0xffffffff` and the namespace table follow the bus width the scsibus gets
 //!   (1313); the bio(4) strings index the 16 LBA formats with a bound (1314) and `rpdesc`
 //!   with the field's two bits (1316).
@@ -913,6 +915,15 @@ fn ns_lbads(ns: &NvmIdentifyNamespace) -> u32 {
     ns.lbaf.get(f).map_or(0, |f| u32::from(f.lbads))
 }
 
+/// READ CAPACITY's block length of `ns`: `1 << lbads`, or `0xffffffff` when that does not
+/// fit the 32-bit field (`lbads` 32 or more, undefined in the C), a length sd(4) refuses
+/// (docs/OPENBSD_BUGS.md 1312).
+fn ns_block_length(ns: &NvmIdentifyNamespace) -> u32 {
+    1u64.checked_shl(ns_lbads(ns))
+        .and_then(|b| u32::try_from(b).ok())
+        .unwrap_or(u32::MAX)
+}
+
 /// The index of a namespace's formatted LBA size for bio(4), with the extended bits when it
 /// has more than `extended_over` formats (the C's `(flbas >> 1) & 0x3f`).
 fn nvme_ns_lbaf(idns: &NvmIdentifyNamespace, extended_over: usize) -> usize {
@@ -947,7 +958,7 @@ pub fn nvme_inquiry_data(mn: &[u8; 40], fr: &[u8; 8]) -> ScsiInquiryData {
 pub fn nvme_read_cap_data_16(ns: &NvmIdentifyNamespace) -> ScsiReadCapData16 {
     let mut rcd: ScsiReadCapData16 = zeroed();
     _lto8b(nvme_scsi_size(ns).wrapping_sub(1), &mut rcd.addr);
-    _lto4b((1u64 << ns_lbads(ns)) as u32, &mut rcd.length);
+    _lto4b(ns_block_length(ns), &mut rcd.length);
     _lto2b(u32::from(READ_CAP_16_TPE), &mut rcd.lowest_aligned);
     rcd
 }
@@ -957,7 +968,7 @@ pub fn nvme_read_cap_data(ns: &NvmIdentifyNamespace) -> ScsiReadCapData {
     let addr = nvme_scsi_size(ns).wrapping_sub(1).min(0xffff_ffff);
     let mut rcd = ScsiReadCapData::default();
     _lto4b(addr as u32, &mut rcd.addr);
-    _lto4b((1u64 << ns_lbads(ns)) as u32, &mut rcd.length);
+    _lto4b(ns_block_length(ns), &mut rcd.length);
     rcd
 }
 
@@ -1834,9 +1845,8 @@ impl Nvme {
         scsi_done(xs);
     }
 
-    /// `nvme_scsi_probe(link)`: namespace `link->target` identified; kept when it has a size
-    /// and a block size READ CAPACITY's 32-bit length carries (below `1 << 32`, 1312),
-    /// `ENXIO` otherwise.
+    /// `nvme_scsi_probe(link)`: namespace `link->target` identified; kept when it has a
+    /// size, `ENXIO` otherwise.
     fn scsi_probe(&self, link: &ScsiLink) -> Result<(), Errno> {
         let Some(i) = self.io_get(0) else {
             return Err(Errno::ENOMEM);
@@ -1859,9 +1869,8 @@ impl Nvme {
 
         let page = IdPage::from_dma(&mem);
         let ns = page.ns();
-        // Commit namespace if it has a size greater than zero (and a block size READ
-        // CAPACITY can report); don't attach it otherwise.
-        if nvme_scsi_size(ns) == 0 || ns_lbads(ns) >= 32 {
+        // Commit namespace if it has a size greater than zero; don't attach it otherwise.
+        if nvme_scsi_size(ns) == 0 {
             return Err(Errno::ENXIO);
         }
         let mut g = self.st.lock();
@@ -4129,22 +4138,34 @@ mod tests {
             scsi_xs_put(xs);
         }
 
-        // Refused: no size, a block size READ CAPACITY cannot report (1312), a failed
-        // identify. A block size sd(4) refuses, 256 bytes or 2 GB, attaches as in the C.
-        for (page, want) in [
-            (ns_page(0, 0, 0, 9), Err(Errno::ENXIO)),
-            (ns_page(8, 8, 0, 32), Err(Errno::ENXIO)),
-            (ns_page(8, 8, 0, 64), Err(Errno::ENXIO)),
-            (ns_page(8, 8, 0, 8), Ok(())),
-            (ns_page(8, 8, 0, 31), Ok(())),
+        // Refused: no size, a failed identify. A block size sd(4) refuses attaches, as in
+        // the C, with READ CAPACITY's length `1 << lbads` while it fits 32 bits and
+        // 0xffffffff past them (1312), never 0, which sd(4) would take for 512 bytes.
+        m.ctl.ctl().ns.insert(1, ns_page(0, 0, 0, 9));
+        assert_eq!(adapter.dev_probe(&link), Err(Errno::ENXIO));
+        for (lbads, length) in [
+            (8, 0x100u32),
+            (31, 0x8000_0000),
+            (32, u32::MAX),
+            (63, u32::MAX),
+            (64, u32::MAX),
+            (255, u32::MAX),
         ] {
-            m.ctl.ctl().ns.insert(1, page);
-            assert_eq!(adapter.dev_probe(&link), want);
+            m.ctl.ctl().ns.insert(1, ns_page(8, 8, 0, lbads));
+            assert_eq!(adapter.dev_probe(&link), Ok(()), "lbads {lbads}");
+            let g = core.st.lock();
+            let ns = g.ns[1].as_ref().expect("probed").ns();
+            assert_eq!(nvme_read_cap_data(ns).length, length.to_be_bytes());
+            assert_eq!(nvme_read_cap_data_16(ns).length, length.to_be_bytes());
         }
-        assert_eq!(
-            nvme_read_cap_data(core.st.lock().ns[1].as_ref().expect("probed").ns()).length,
-            0x8000_0000u32.to_be_bytes()
-        );
+        // A block size of 1 << 255: every transfer is turned away (1317's checked shift).
+        let (xs, _) = xfer(&link, &rw10(READ_10, 1, 1), 10, SCSI_DATA_IN, 512);
+        scsi_xs_exec(xs);
+        let back = done();
+        assert_eq!(back[0].error, XS_DRIVER_STUFFUP);
+        for xs in back {
+            scsi_xs_put(xs);
+        }
         m.ctl.ctl().fail = Some((0, NVM_ADMIN_IDENTIFY, NVME_CQE_SC_INVALID_FIELD));
         assert_eq!(adapter.dev_probe(&link), Err(Errno::EIO));
         assert!(
