@@ -350,3 +350,19 @@ N7.7f); each method is given the array. A double insert or a removal from anothe
 | `remove(a, i)` | `TAILQ_REMOVE` | O(1) |
 | `pop_head` | `TAILQ_FIRST` + `TAILQ_REMOVE` | O(1) |
 | `iter(a)` | `TAILQ_FOREACH` | O(1) to make, O(1) a step, O(n) the walk |
+
+## `kernel::dev::ic::mpi`'s `Fifo` and free list (SIMPLEQs of array elements, by index)
+
+mpi(4)'s event FIFOs (`Fifo`, over the reply frames' successor array `rcb_next`: the scan
+and ack queues, the C's `SIMPLEQ`s of `struct mpi_rcb`) and its free slot list (`free` and
+each slot's `next_free`, `sc_ccb_free`, a `SLIST` used as a stack), all inside `st` with
+the arrays they thread (N7.7c). A private copy of the shape `IdxQueue` gives softraid: when
+`IdxQueue` moves to `sys/kernel/base/idxq.rs` (U316), these adopt it.
+
+| Method | C | Order |
+|---|---|---|
+| `Fifo::push` | `SIMPLEQ_INSERT_TAIL` | O(1) |
+| `Fifo::pop` | `SIMPLEQ_FIRST` + `SIMPLEQ_REMOVE_HEAD` | O(1) |
+| `Fifo::head.is_some()` | `!SIMPLEQ_EMPTY` | O(1) |
+| `mpi_free_slot` (push on `free`, `mpi_put_ccb`'s tail) | `SLIST_INSERT_HEAD` | O(1) |
+| `MpiIo::io_get` (pop from `free`, `mpi_get_ccb`) | `SLIST_FIRST` + `SLIST_REMOVE_HEAD` | O(1) |

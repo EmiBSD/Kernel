@@ -29977,7 +29977,7 @@ rust = "sys/kernel/dev/ic/mpireg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/mpireg.rs"]
 status = "redesigned"
-notes = "N7.7c part A: mpireg.h in the kernel beside bsd's copy (deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
+notes = "N7.7c part A: mpireg.h in the kernel (bsd's copy deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
 
 [[module]]
 rust = "sys/kernel/dev/ic/mpi.rs"
@@ -30365,7 +30365,7 @@ rust = "sys/kernel/dev/pci/mpi_pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/mpi_pci.rs"]
 status = "redesigned"
-notes = "N7.7c part B: mpi(4) at pci in the kernel beside bsd's copy (the switch registers MPI in ioconf): a native Driver whose softc holds the core's counted handle (set by mpi_attach) and the chipset and interrupt cookie under a lock; the interrupt's argument the softc's counted handle; bio(4)'s entry reads the core from the softc; 0 unsafe"
+notes = "N7.7c part B: mpi(4) at pci in the kernel, registered as MPI in arm64's ioconf (bsd's copy deleted): a native Driver whose softc holds the core's counted handle (set by mpi_attach) and the chipset and interrupt cookie under a lock; the interrupt's argument the softc's counted handle; bio(4)'s entry reads the core from the softc; 0 unsafe"
 
 [[module.fn]]
 lz = "sys/dev/pci/mpi_pci.rs::MpiPciSoftc"
