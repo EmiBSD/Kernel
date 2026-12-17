@@ -1407,16 +1407,20 @@ impl Nvme {
                 let mut g = self.st.lock();
                 let st = &mut *g;
                 let slot = &mut st.slots[i];
+                // Between the two sections the late completion may have released it, and
+                // a new holder may already use its buffer: only a slot still abandoned is
+                // touched.
+                let SlotState::Abandoned { put } = slot.state else {
+                    continue;
+                };
                 let buf = slot.buf.take();
                 slot.cqe = None;
-                match slot.state {
-                    SlotState::Abandoned { put: true } => {
-                        slot.state = SlotState::Free;
-                        slot.next_free = st.free;
-                        st.free = Some(i as u16);
-                    }
-                    SlotState::Abandoned { put: false } => slot.state = SlotState::Held,
-                    _ => {}
+                if put {
+                    slot.state = SlotState::Free;
+                    slot.next_free = st.free;
+                    st.free = Some(i as u16);
+                } else {
+                    slot.state = SlotState::Held;
                 }
                 buf
             };
