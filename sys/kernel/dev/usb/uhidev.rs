@@ -944,10 +944,10 @@ pub fn uhidev_detach(sc: &UhidevSoftc, flags: i32) -> Result<(), Errno> {
 /// ID is 0; otherwise the first byte is the ID, and `None` is a transfer too short to have it
 /// (row 400: the C's `cc--` would wrap).
 fn uhidev_split_report(nrepid: usize, buf: &[u8]) -> Option<(usize, usize)> {
-    if nrepid != 1 {
-        buf.first().map(|&rep| (usize::from(rep), 1))
-    } else {
+    if nrepid == 1 {
         Some((0, 0))
+    } else {
+        buf.first().map(|&rep| (usize::from(rep), 1))
     }
 }
 
@@ -1235,47 +1235,44 @@ fn set_report_raw(
     let actlen = data.len();
     let len = data.len() + usize::from(id > 0);
 
-    let failed = match out {
-        Some((opipe, owxfer)) => {
-            let Some(owxfer) = owxfer else {
-                return Err(Errno::EIO);
-            };
-            usbd_setup_xfer(
-                &owxfer,
-                &opipe,
-                None,
-                len as u32,
-                USBD_SYNCHRONOUS | USBD_CATCH,
-                0,
-                None,
-            );
-            if copy_report_in(&owxfer, id, data).is_err() || usbd_transfer(&owxfer).is_err() {
-                let _ = usbd_clear_endpoint_stall(&opipe);
-                true
-            } else {
-                false
-            }
+    let failed = if let Some((opipe, owxfer)) = out {
+        let Some(owxfer) = owxfer else {
+            return Err(Errno::EIO);
+        };
+        usbd_setup_xfer(
+            &owxfer,
+            &opipe,
+            None,
+            len as u32,
+            USBD_SYNCHRONOUS | USBD_CATCH,
+            0,
+            None,
+        );
+        if copy_report_in(&owxfer, id, data).is_err() || usbd_transfer(&owxfer).is_err() {
+            let _ = usbd_clear_endpoint_stall(&opipe);
+            true
+        } else {
+            false
         }
-        None => {
-            let req = report_request(
-                ifaceno,
-                UT_WRITE_CLASS_INTERFACE,
-                UR_SET_REPORT,
-                type_,
-                id,
-                len,
-            );
-            if id > 0 {
-                // Prepend the reportID.
-                let Some(mut buf) = MArray::new(M_TEMP, M_WAITOK, len, |i| {
-                    if i == 0 { id as u8 } else { data[i - 1] }
-                }) else {
-                    return Err(Errno::ENOMEM);
-                };
-                usbd_do_request(udev, &req, &mut buf).is_err()
-            } else {
-                usbd_do_request(udev, &req, data).is_err()
-            }
+    } else {
+        let req = report_request(
+            ifaceno,
+            UT_WRITE_CLASS_INTERFACE,
+            UR_SET_REPORT,
+            type_,
+            id,
+            len,
+        );
+        if id > 0 {
+            // Prepend the reportID.
+            let Some(mut buf) = MArray::new(M_TEMP, M_WAITOK, len, |i| {
+                if i == 0 { id as u8 } else { data[i - 1] }
+            }) else {
+                return Err(Errno::ENOMEM);
+            };
+            usbd_do_request(udev, &req, &mut buf).is_err()
+        } else {
+            usbd_do_request(udev, &req, data).is_err()
         }
     };
 
@@ -1647,8 +1644,11 @@ pub fn uhidev_set_report_dev(sc: &UhidevCore, dev: &Uhidev, repid: usize) -> Res
     }
 
     let me = (0..sc.subdevs.len()).find_map(|i| {
-        sc.child(i)
-            .filter(|c| c.reg.as_ref().is_some_and(|r| core::ptr::eq(&*r.hdev, dev)))
+        sc.child(i).filter(|c| {
+            c.reg
+                .as_ref()
+                .is_some_and(|r| core::ptr::eq(&raw const *r.hdev, dev))
+        })
     });
     let Some(me) = me else {
         return Err(Errno::ENODEV);

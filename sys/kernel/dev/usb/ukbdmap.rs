@@ -88,6 +88,10 @@
 //!   `hidkbd`, which offers `wskbd` these layouts; `bsd`'s `dev::usb::ukbdmap` re-exports it
 //!   under the old path until its last user goes.
 
+#[allow(
+    clippy::wildcard_imports,
+    reason = "wsksymdef.h's keysyms and layouts, named as the C's tables name them"
+)]
 use sysdefs::dev::wscons::ksym::*;
 
 /// `KC(n)`: the keysym of key code `n` (`KS_KEYCODE(n)`).

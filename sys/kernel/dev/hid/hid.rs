@@ -801,8 +801,9 @@ pub struct HidLocation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(non_snake_case)] // `report_ID`, as OpenBSD names it
 pub struct HidItem {
-    /// `_usage_page`: the usage page, already shifted into the high half.
-    pub _usage_page: u32,
+    /// `_usage_page`: the usage page, already shifted into the high half (the C's
+    /// leading underscore dropped: a used field).
+    pub usage_page: u32,
     /// `logical_minimum`.
     pub logical_minimum: i32,
     /// `logical_maximum`.
@@ -914,12 +915,12 @@ impl HidData<'_> {
 
         // lookup last position for next rID
         let i = self.find_pos_slot(nextid);
-        if i != MAXID {
-            self.last_pos[i].rid = nextid;
-            self.cur[ci].loc.pos = self.last_pos[i].pos;
-        } else {
+        if i == MAXID {
             // out of RID entries, position is set to zero
             self.cur[ci].loc.pos = 0;
+        } else {
+            self.last_pos[i].rid = nextid;
+            self.cur[ci].loc.pos = self.last_pos[i].pos;
         }
     }
 
@@ -1151,7 +1152,7 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                 1 => {
                     // Global
                     match b_tag {
-                        0 => s.cur[ci]._usage_page = uval << 16,
+                        0 => s.cur[ci].usage_page = uval << 16,
                         1 => s.cur[ci].logical_minimum = dval,
                         2 => s.cur[ci].logical_maximum = dval,
                         3 => s.cur[ci].physical_minimum = dval,
@@ -1193,7 +1194,7 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                     match b_tag {
                         0 => {
                             if b_size != 4 {
-                                uval |= s.cur[ci]._usage_page;
+                                uval |= s.cur[ci].usage_page;
                             }
 
                             // set last usage, in case of a collection
@@ -1214,13 +1215,13 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                             if b_tag == 1 {
                                 s.susage |= 1;
                                 if b_size != 4 {
-                                    uval |= s.cur[ci]._usage_page;
+                                    uval |= s.cur[ci].usage_page;
                                 }
                                 s.cur[ci].usage_minimum = uval;
                             } else {
                                 s.susage |= 2;
                                 if b_size != 4 {
-                                    uval |= s.cur[ci]._usage_page;
+                                    uval |= s.cur[ci].usage_page;
                                 }
                                 s.cur[ci].usage_maximum = uval;
                             }
