@@ -122,12 +122,12 @@ use core::ptr::{self, NonNull};
 use core::slice;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
+use kernel::dev::audio::{AUDIO_LOCK, audio_blksz_bytes};
 use libkern::string::strlcpy::strlcpy;
 
-use crate::dev::audio::{AUDIO_LOCK, audio_attach_mi, audio_blksz_bytes};
 use crate::dev::audio_if::{
-    AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE, AudioHwIf, AudioIntr, AudioParams,
-    audio_bps,
+    AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE, AudioGuard, AudioHwIf, AudioIntr,
+    AudioParams, audio_attach_mi, audio_bps,
 };
 use crate::dev::pci::azalia_codec::{
     azalia_codec_enable_unsol, azalia_codec_fnode, azalia_codec_gpio_quirks,
@@ -146,7 +146,6 @@ use crate::dev::pci::pcireg::{
     pci_product, pci_subclass, pci_vendor,
 };
 use crate::dev::pci::pcivar::{PciAttachArgs, PciMatchid, Pcireg};
-use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_malloc::{free, malloc, mallocarray};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_del, timeout_set};
 use crate::kern::subr_autoconf::{config_activate_children, config_detach_children};
@@ -2774,7 +2773,7 @@ pub fn azalia_intr(v: *mut c_void) -> i32 {
     let az = unsafe { &*v.cast::<AzaliaSoftc>() };
     let mut ret = 0;
 
-    mtx_enter(&AUDIO_LOCK);
+    let mut lk = AUDIO_LOCK.lock();
     loop {
         let intsts = az.az_read_4(HDA_INTSTS);
         if intsts & az.intctl.load(Ordering::Relaxed) == 0 || intsts == 0xffffffff {
@@ -2782,12 +2781,12 @@ pub fn azalia_intr(v: *mut c_void) -> i32 {
         }
 
         if intsts & az.pstream.intr_bit.get() != 0 {
-            azalia_stream_intr(&az.pstream);
+            azalia_stream_intr(&az.pstream, &mut lk);
             ret = 1;
         }
 
         if intsts & az.rstream.intr_bit.get() != 0 {
-            azalia_stream_intr(&az.rstream);
+            azalia_stream_intr(&az.rstream, &mut lk);
             ret = 1;
         }
 
@@ -2799,7 +2798,7 @@ pub fn azalia_intr(v: *mut c_void) -> i32 {
             ret = 1;
         }
     }
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
     ret
 }
 
@@ -3207,10 +3206,10 @@ pub fn azalia_comresp(codec: &Codec, nid: NidT, control: u32, param: u32) -> Res
         return r;
     }
     let az = codec.az();
-    mtx_enter(&AUDIO_LOCK);
+    let lk = AUDIO_LOCK.lock();
     let r = azalia_set_command(az, codec.address, nid, control, param)
         .and_then(|()| azalia_get_response(az));
-    mtx_leave(&AUDIO_LOCK);
+    drop(lk);
     r
 }
 
@@ -5439,8 +5438,8 @@ pub fn azalia_stream_halt(this: &Stream) -> Result<(), Errno> {
 }
 
 /// `azalia_stream_intr`: one call-back to audio(4) per block the controller has moved
-/// past. Called with `audio_lock` held.
-pub fn azalia_stream_intr(this: &Stream) -> i32 {
+/// past. Called with `audio_lock` held: `lk` is its guard.
+pub fn azalia_stream_intr(this: &Stream, lk: &mut AudioGuard<'_>) -> i32 {
     let sts = this.str_read_1(HDA_SD_STS);
     this.str_write_1(
         HDA_SD_STS,
@@ -5464,9 +5463,9 @@ pub fn azalia_stream_intr(this: &Stream) -> i32 {
         let blk = this.blk.get() as u32;
         while hwpos.wrapping_sub(this.swpos.get()) >= blk {
             if let Some(intr) = this.intr.get() {
-                // SAFETY: the call-back and argument audio(4) handed to `trigger_*`;
-                // `audio_lock` is held, as audio(4) requires.
-                unsafe { intr(this.intr_arg.get()) };
+                // SAFETY: the call-back and argument audio(4) handed to `trigger_*`, with
+                // the guard of `audio_lock` this interrupt holds, as audio(4) requires.
+                unsafe { intr(this.intr_arg.get(), lk) };
             }
             let mut swpos = this.swpos.get().wrapping_add(blk);
             if swpos == bufsize {

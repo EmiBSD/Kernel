@@ -247,10 +247,9 @@
 //! - `sc_refcnt` is an atomic; the detach's sleep is `sleep_setup` and `sleep_finish` with
 //!   the count tested between them, so a reader's wake-up cannot fall between the test and
 //!   the sleep (the C relies on the kernel lock for it).
-//! - `wskbd_set_mixervolume_dev` and `audio_kbdcontrol_enable` -> the bridge [`WsKbdAudio`]
-//!   ([`wskbd_audio_register`], `bridges.toml`), implemented by `bsd`'s audio(4) at the flip
-//!   and paid when audio moves (N7.12a); unregistered, an audio key is consumed and changes
-//!   nothing, as `audio_kbdcontrol_enable` off.
+//! - `wskbd_set_mixervolume_dev` and `audio_kbdcontrol_enable` are the kernel's audio(4)'s
+//!   (`crate::dev::audio`, N7.12a; until then a bridge to `bsd`'s): an audio key with no
+//!   audio device is consumed and changes nothing, as `audio_kbdcontrol_enable` off.
 //! - `wskbd_get_backlight`/`wskbd_set_backlight` -> `OnceStatic` hooks
 //!   ([`wskbd_set_backlight_hooks`]), as `ws_get_param`'s.
 //! - `WSKBDIO_SETMAP` copies the user's map straight into the new map (`M_DEVBUF`), where
@@ -733,7 +732,8 @@ pub struct WsKbdArgs {
     /// `accessops` with `accesscookie`: the keyboard's operations, made for the wskbd that
     /// attaches, given the parent's node.
     pub ops: fn(&DevRef) -> Box<dyn WsKbd>,
-    /// `audiocookie`: the audio device the volume keys control, for [`WsKbdAudio`].
+    /// `audiocookie`: the audio device the volume keys control
+    /// (`crate::dev::audio::wskbd_set_mixervolume_dev`).
     pub audiocookie: usize,
 }
 
@@ -813,9 +813,6 @@ static GET_BACKLIGHT: OnceStatic<WskbdBacklightFn> = OnceStatic::new();
 /// `wskbd_set_backlight`.
 static SET_BACKLIGHT: OnceStatic<WskbdBacklightFn> = OnceStatic::new();
 
-/// The audio keys' bridge, once `bsd`'s audio(4) registers it (N7.9b5).
-static WSKBD_AUDIO: OnceStatic<&'static dyn WsKbdAudio> = OnceStatic::new();
-
 /// `struct wskbd_accessops`: keyboard access functions (must be provided by all
 /// keyboards), on the driver's object for its wskbd.
 pub trait WsKbd: Send + Sync {
@@ -847,21 +844,6 @@ pub trait WsKbdCons: Sync {
     fn debugger(&self) {
         hal::cpu::trap::console_break();
     }
-}
-
-/// The audio keys' bridge (`bridges.toml`): `wskbd_set_mixervolume_dev` and
-/// `audio_kbdcontrol_enable` of audio(4), which is `bsd`'s until N7.12a.
-pub trait WsKbdAudio: Sync {
-    /// `atomic_load_int(&audio_kbdcontrol_enable) == 1`.
-    fn enabled(&self) -> bool;
-    /// `wskbd_set_mixervolume_dev(cookie, dir, out)`: the volume of the audio device
-    /// `cookie` stepped by `dir` (-1, 0 mute, 1), its output when `out`.
-    fn set_volume(&self, cookie: usize, dir: i32, out: bool) -> Result<(), Errno>;
-}
-
-/// The audio keys' bridge registered (`bsd`'s audio(4), at the flip): the first kept.
-pub fn wskbd_audio_register(a: &'static dyn WsKbdAudio) {
-    let _ = WSKBD_AUDIO.set(a);
 }
 
 /// `wskbd_get_backlight = get; wskbd_set_backlight = set`: a backlight driver's hooks, the
@@ -2258,13 +2240,11 @@ pub fn wskbd_translate<G: ProcGlue>(
             _ => None,
         };
         if let Some(dir) = dir {
-            if let Some(a) = WSKBD_AUDIO.get()
-                && a.enabled()
-            {
+            if crate::dev::audio::kbdcontrol_enabled() {
                 // Before the console keyboard attaches there is no softc (the module's
                 // deviations): the cookie of none.
                 let cookie = sc.map_or(0, |s| s.audiocookie.load(Ordering::Relaxed));
-                let _ = a.set_volume(cookie, dir, true);
+                let _ = crate::dev::audio::wskbd_set_mixervolume_dev::<G>(cookie, dir, 1);
             }
             return 0;
         }
@@ -2520,8 +2500,8 @@ impl<G: ProcGlue> DriverOps for WskbdDriver<G> {
 
 /// Test hook: the console keyboard's state forgotten (`wskbd_console_*`, `wskbd_cngetc`'s
 /// position, the defaults). The console device's handle is forgotten, not dropped: it may
-/// be an earlier test's memory (`testing.md`). The backlight hooks and the audio bridge
-/// are set once for the process and stay.
+/// be an earlier test's memory (`testing.md`). The backlight hooks are set once for the
+/// process and stay.
 #[cfg(any(test, feature = "doubles"))]
 pub fn wskbd_test_reset() {
     core::mem::forget(CONSOLE_DEVICE.replace(None));
@@ -2548,7 +2528,7 @@ mod tests {
     // the keypad, dead keys and compose) through the console's path and through an attached
     // keyboard's map, the LEDs, event mode, the ioctls and their bounds (the bell, key repeat,
     // the map, the encodings), binding to a display and to a mux, the console's polled
-    // routines, the audio keys' bridge, and the commands the C compiles for arm64.
+    // routines, the audio keys, and the commands the C compiles for arm64.
     //
     // The keyboards are attached by hand on nodes of their own, so the tests run in
     // parallel; the ones that need `wskbd_cd.cd_devs` (the unit table) hold the page system's
@@ -3315,6 +3295,15 @@ mod tests {
     /// The console keyboard's globals, one test at a time.
     static CONSOLE: Mutex<()> = Mutex::new(());
 
+    /// The lock audio(4)'s tests attach their units under (the page system's): an audio key
+    /// goes to audio(4)'s unit 0 when no unit has the keyboard's cookie, and must not step
+    /// a test's unit.
+    fn audio_keys() -> MutexGuard<'static, ()> {
+        crate::testutil::MEMORY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn console() -> MutexGuard<'static, ()> {
         let g = CONSOLE.lock().unwrap_or_else(PoisonError::into_inner);
         testutil::install();
@@ -3324,6 +3313,8 @@ mod tests {
 
     #[test]
     fn the_console_keyboard_is_polled_through_its_driver() {
+        // Its audio key reaches audio(4)'s unit 0, which audio's tests attach under this lock.
+        let _mem = audio_keys();
         let _g = console();
         assert_eq!(wskbd_cngetc::<Kg>(0), 0, "no console keyboard yet");
         wskbd_cnbell(0, 1, 2, 3);
@@ -3464,31 +3455,15 @@ mod tests {
     }
 
     #[test]
-    fn audio_keys_go_to_the_bridge_when_registered() {
-        /// The audio keys' calls.
-        struct FakeAudio(Mutex<Vec<(usize, i32, bool)>>);
-        impl WsKbdAudio for FakeAudio {
-            fn enabled(&self) -> bool {
-                true
-            }
-            fn set_volume(&self, cookie: usize, dir: i32, out: bool) -> Result<(), Errno> {
-                self.0.lock().unwrap().push((cookie, dir, out));
-                Ok(())
-            }
-        }
-        static AUDIO: FakeAudio = FakeAudio(Mutex::new(Vec::new()));
-
+    fn audio_keys_are_consumed() {
+        // With no audio device of the keyboard's cookie (none attached here) the key changes
+        // nothing (`ENODEV`, ignored) and gives no character, as the C's.
+        let _mem = audio_keys();
         let k = keyboard(KB_US);
         let sc = Some(&*k.sc);
         let id = k.sc.id();
-        if !WSKBD_AUDIO.is_set() {
-            // Unregistered: consumed, nothing changes.
-            assert_eq!(tap_sc(sc, id, MUTE), []);
-        }
-        wskbd_audio_register(&AUDIO);
+        assert!(crate::dev::audio::kbdcontrol_enabled());
         assert_eq!(tap_sc(sc, id, MUTE), []);
-        // The console test's audio key, with no softc, may have come first (cookie 0).
-        assert_eq!(AUDIO.0.lock().unwrap().last(), Some(&(7, 0, true)));
     }
 
     #[test]

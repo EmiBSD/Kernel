@@ -82,7 +82,7 @@ use crate::dev::acpi::acpi::ACPI_CD;
 use crate::dev::acpi::acpimcfg::{ACPIMCFG_CA, ACPIMCFG_CD};
 use crate::dev::acpi::ipmi_acpi::IPMI_ACPI_CA;
 use crate::dev::acpi::pluart_acpi::PLUART_ACPI_CA;
-use crate::dev::audio::{AUDIO_CA, AUDIO_CD};
+use crate::dev::audio::{AUDIO, AUDIO_CD};
 use crate::dev::bio::bioattach;
 use crate::dev::fdt::gpiokeys::{GPIOKEYS_CA, GPIOKEYS_CD};
 use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
@@ -708,9 +708,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_PCI,
         0,
     ),
-    // 18: audio* at azalia?, audio* at uaudio?
+    // 18: audio* at azalia?, audio* at uaudio? (the kernel's driver, N7.12a)
     Cfdata::new(
-        &AUDIO_CA,
+        &CFATTACH_NATIVE,
         &AUDIO_CD,
         0,
         FSTATE_STAR,
@@ -719,7 +719,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_AZALIA,
         0,
         0,
-    ),
+    )
+    .native(&AUDIO),
     // 19: cpu0 at mainbus? (the kernel's driver, N7.2c c2)
     Cfdata::new(
         &CFATTACH_NATIVE,

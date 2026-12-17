@@ -32,6 +32,7 @@
 
 pub mod acpi;
 pub mod ata;
+#[forbid(unsafe_code)]
 pub mod audio;
 pub mod audio_if;
 pub mod bio;
