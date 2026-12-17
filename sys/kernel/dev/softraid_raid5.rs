@@ -1701,7 +1701,7 @@ mod tests {
     use super::testpar::{Array, bytes, done};
     use super::*;
     use crate::dev::softraid::testsr::{Rng, disc, last_msg, status};
-    use crate::dev::softraid::{sr_raid_recreate_wu, sr_wu_get, sr_wu_put};
+    use crate::dev::softraid::{sr_wu_get, sr_wu_put};
     use crate::dev::softraidvar::{SR_WU_PENDING, SdMeta};
     use crate::testutil::printf_count_here;
 
@@ -2383,13 +2383,12 @@ mod tests {
         assert_eq!(a.sd.dis.scsi_rw(&a.sd, w1), Ok(()));
         let w2 = a.unit(false, 8, &[2; 512]);
         assert_eq!(a.sd.dis.scsi_rw(&a.sd, w2), Ok(()));
-        let r2 = {
+        {
             let mut st = a.sd.state.lock();
             let r2 = collider_of(&st, w2).expect("the second's reads");
             assert_eq!(st.unit(w1).collider, Some(r2), "behind the first");
             assert_eq!(st.unit(r2).on(), WuQueue::Def);
-            r2
-        };
+        }
         a.fail[0] = true;
         a.run();
         let d = done();
@@ -2407,7 +2406,6 @@ mod tests {
                 "r2 reused, then given back once"
             );
         }
-        let _ = r2;
         a.fail[0] = false;
         let mut want = vec![0u8; 8192];
         want[..512].fill(1);
@@ -2601,7 +2599,6 @@ mod tests {
         a.sd.state.lock().vol_status = BIOC_SVOFFLINE;
         assert_eq!(a.sd.dis.scsi_rw(&a.sd, r), Err(Errno::EIO));
         sr_wu_put(&a.sd, r);
-        let _ = sr_raid_recreate_wu;
     }
 
     #[test]
