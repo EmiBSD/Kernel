@@ -76,11 +76,11 @@
 //!   1115, kept).
 //! - The C's bugs, rows 1101 to 1120 of `docs/OPENBSD_BUGS.md` (row 1100 + the bug's
 //!   number):
-//!   - 1101 (F1, the user's question, kept as the C): `mpi_ioctl_cache` reads the RAID
+//!   - 1101 (F1, fixed, the user's answer 2026-12-17): `mpi_ioctl_cache` reads the RAID
 //!     action's status from the reply control block instead of the reply (mpi.c:3060);
-//!     on LP64 that is the high half of `rcb_reply`'s pointer, never 0, so `DIOCSCACHE`
-//!     that reaches the IOC returns `EIO` whatever the IOC answers. Kept: every address
-//!     reply gives `EIO`.
+//!     on LP64 that is part of `rcb_reply`'s pointer, never 0, so a `DIOCSCACHE` that
+//!     reaches the IOC returns `EIO` whatever the IOC answers. Fixed: the reply's
+//!     `action_status` is read, and an accepted change returns 0, as the C meant.
 //!   - 1102: `mpi_bio_get_pg0_raid`, `mpi_ioctl_vol` and `mpi_ioctl_disk` index the volume
 //!     list with `id > active_vols` as the bound and negative ids allowed (mpi.c:3099,
 //!     :3228, :3322); fixed: `0 <= id < active_vols`, `active_vols` capped by the page's
@@ -3191,8 +3191,8 @@ fn mpi_vol_page(raid: &Raid) -> Option<MpiCfgIocPg2> {
 }
 
 /// `mpi_ioctl_cache`: `DIOCGCACHE` reads the write cache setting of the volume at
-/// `target`, `DIOCSCACHE` changes it with a RAID action. Row 1101 (F1) is kept: an answered
-/// change returns `EIO`.
+/// `target`, `DIOCSCACHE` changes it with a RAID action, whose reply's status decides
+/// (row 1101, F1, fixed).
 fn mpi_ioctl_cache(
     core: &MArc<MpiCore>,
     target: u16,
@@ -3264,17 +3264,22 @@ fn mpi_ioctl_cache(
         return Err(Errno::EIO);
     }
 
-    if mpi_take_reply(core, id, |_, _| ()).is_none() {
+    // F1 (row 1101), fixed: the status is the reply's, not the reply control block's.
+    let status = mpi_take_reply(core, id, |r, off| {
+        u16::from_le(r.read::<MpiMsgRaidActionReply>(off).action_status)
+    });
+    let Some(status) = status else {
         kpanic(format_args!(
             "{}: raid volume settings change failed",
             devname(core)
         ));
-    }
+    };
     scsi_io_put(pool, io);
 
-    // F1 (row 1101), kept: the C reads the status from the reply control block, never
-    // zero, so an answered change is EIO whatever the IOC says.
-    Err(Errno::EIO)
+    match status {
+        MPI_RAID_ACTION_STATUS_OK => Ok(()),
+        _ => Err(Errno::EIO),
+    }
 }
 
 /// `mpi_bio_get_pg0_raid`: IOC page 2 read again into `raid`, then volume `id`'s page 0
@@ -3636,14 +3641,14 @@ mod tests {
     // tables and the disk bound (1103); then a core over a scripted IOC: an address reply
     // read and pushed back, a context reply, the time-out policy (1104, 1105, 1107), stray
     // replies (1108), an event acked and its context reply dropped (1116), the cache ioctls
-    // with F1 kept (1101), and bio's volume and disk bounds (1102, 1103).
+    // with F1 fixed (1101), and bio's volume and disk bounds (1102, 1103).
 
     extern crate std;
 
     use std::boxed::Box;
     use std::collections::VecDeque;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU16};
     use std::vec::Vec;
     use std::{assert, assert_eq, assert_ne};
 
@@ -4409,7 +4414,12 @@ mod tests {
 
     /// What the scripted IOC answers: config headers and pages from `pages` by page type
     /// (the page's bytes copied into the request's bounce), RAID actions with `status`.
-    fn config_ioc(core: &MArc<MpiCore>, ioc: &FakeIoc, pages: Vec<(u8, Vec<u8>)>) {
+    fn config_ioc(
+        core: &MArc<MpiCore>,
+        ioc: &FakeIoc,
+        pages: Vec<(u8, Vec<u8>)>,
+        status: &'static AtomicU16,
+    ) {
         let c = core.clone();
         ioc.answer(Box::new(move |req| {
             let id = slot_of(&c, req);
@@ -4435,7 +4445,7 @@ mod tests {
                 MPI_FUNCTION_RAID_ACTION => {
                     let mut rp: MpiMsgRaidActionReply = zeroed();
                     rp.message_context = (id as u32).to_le();
-                    rp.action_status = MPI_RAID_ACTION_STATUS_OK.to_le();
+                    rp.action_status = status.load(Ordering::Relaxed).to_le();
                     Some(reply(&c, id, rp))
                 }
                 _ => Some(id as u32),
@@ -4486,13 +4496,16 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_ioctls_keep_f1() {
+    fn the_cache_ioctls_answer_the_actions_status() {
         let (core, ioc) = machine(7);
         bio_on(&core, &ioc_pg2(MPI_CFG_RAID_TYPE_RAID_IM));
+        let status: &'static AtomicU16 =
+            Box::leak(Box::new(AtomicU16::new(MPI_RAID_ACTION_STATUS_OK)));
         config_ioc(
             &core,
             ioc,
             Vec::from([(MPI_CONFIG_REQ_PAGE_TYPE_RAID_VOL, vol_pg0(1, 1))]),
+            status,
         );
 
         let (r, dc) = cache(&core, DIOCGCACHE, 0, 7);
@@ -4505,9 +4518,12 @@ mod tests {
         assert_eq!(cache(&core, DIOCSCACHE, 0, 1).0, Err(Errno::EOPNOTSUPP));
         assert_eq!(ioc.requests(), n + 4);
 
-        // F1 (row 1101), kept: the IOC answers OK and the ioctl says EIO.
-        assert_eq!(cache(&core, DIOCSCACHE, 0, 0).0, Err(Errno::EIO));
+        // F1 (row 1101), fixed: the IOC's OK is 0, the C's EIO on LP64 gone.
+        assert_eq!(cache(&core, DIOCSCACHE, 0, 0).0, Ok(()));
         assert_eq!(ioc.requests(), n + 7);
+        // A refusal is EIO.
+        status.store(0x0001, Ordering::Relaxed);
+        assert_eq!(cache(&core, DIOCSCACHE, 0, 0).0, Err(Errno::EIO));
         assert_eq!(free_slots(&core), 8);
 
         // Without IOC page 2 (bio off) there is no page size: EIO.
@@ -4559,6 +4575,7 @@ mod tests {
                 (MPI_CONFIG_REQ_PAGE_TYPE_RAID_VOL, vol_pg0(1, 1)),
                 (MPI_CONFIG_REQ_PAGE_TYPE_RAID_PD, pd),
             ]),
+            Box::leak(Box::new(AtomicU16::new(MPI_RAID_ACTION_STATUS_OK))),
         );
 
         // bio off: EINVAL, as the C's sc_ioctl test.
