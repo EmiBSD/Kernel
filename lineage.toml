@@ -5933,16 +5933,123 @@ notes = "N7.7f part D: the glue over the kernel's softraid(4) (kernel::dev::soft
 [[module]]
 rust = "sys/bsd/dev/softraid_crypto.rs"
 lz = ["sys/dev/softraid_crypto.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/crypto/sha1.rs", "sys/kernel/crypto/hmac.rs", "sys/bsd/crypto/rijndael.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/softraid.rs", "sys/kernel/dev/softraidvar.rs"]
+status = "redesigned"
+unsafe_left = [{ item = "descs_put", paid_by = "N8" }]
 notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts)"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq"
+native = ["CryptoWu"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq::cr_dmabuf"
+native = ["CryptoWu"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq::crp_take"
+native = ["sr_crypto_request"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq::crp_put"
+native = ["descs_put"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq::crp_free"
+native = []
+kind = "dropped"
+reason = "the descriptors are a Vec of the unit's extension (CryptoWu), freed with it when the units go (sr_wu_free); no pointer and capacity are parked in cells"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::KdfPair"
+native = ["sys/lib/sysdefs/dev/softraidvar.rs::SrCryptoKdfpair"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::sr_crypto_prepare"
+native = ["sr_crypto_write_prepare", "sr_crypto_read_prepare", "sr_crypto_request"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::sr_crypto_alloc_resources"
+native = ["Crypto::alloc_resources"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::sr_crypto_free_resources"
+native = ["Crypto::free_resources"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::sr_crypto_ioctl"
+native = ["Crypto::ioctl_handler"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::sr_crypto_meta_opt_handler"
+native = ["Crypto::meta_opt_handler"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::ccb_write_crypted"
+native = ["sr_crypto_dev_rw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::sr_crypto_done_internal"
+native = ["sr_crypto_done"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::key_cells"
+native = []
+kind = "dropped"
+reason = "the data keys are arrays inside CryptoState's lock (an Rwlocked), read and written as slices; no view of Cell bytes is made (its unsafe went with it)"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::ctx_bzero"
+native = []
+kind = "dropped"
+reason = "the rijndael context is wiped by its own Drop, the C's explicit_bzero of it"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::cells_bzero"
+native = []
+kind = "dropped"
+reason = "the keys and the key disk's metadata are plain arrays wiped with hal's explicit_bzero (chunk_bzero, CryptoState::release and its Drop)"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::kdfinfo_from_bytes"
+native = []
+kind = "dropped"
+reason = "struct sr_crypto_kdfinfo is sysdefs's SrCryptoKdfinfo, an AbiPod copied in whole through as_bytes_mut"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::kdfinfo_to_bytes"
+native = []
+kind = "dropped"
+reason = "struct sr_crypto_kdfinfo is sysdefs's SrCryptoKdfinfo, an AbiPod whose bytes are as_bytes"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::kdfinfo_bzero"
+native = []
+kind = "dropped"
+reason = "the copies are wiped with explicit_bzero of their as_bytes_mut"
+[[module.fn]]
+lz = "sys/dev/softraid_crypto.rs::kdfpair_from_bytes"
+native = []
+kind = "dropped"
+reason = "struct sr_crypto_kdfpair is sysdefs's SrCryptoKdfpair, an AbiPod copied in whole through as_bytes_mut"
 
 [[module]]
 rust = "sys/bsd/dev/softraid_raid1c.rs"
 lz = ["sys/dev/softraid_raid1c.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/softraid.rs", "sys/kernel/dev/softraidvar.rs"]
+status = "redesigned"
 notes = "N7.7f part D: RAID 1C an implementer of the kernel's SrDiscipline (Raid1c: the read counter an atomic, CRYPTO's SrCrypto), RAID 1's chunk and volume states and completion the kernel's (softraid_raid1), the keys and ioctls CRYPTO's; 7 unsafe -> 0, forbid"
+[[module.fn]]
+lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_ioctl"
+native = ["Raid1c::ioctl_handler"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_alloc_resources"
+native = ["Raid1c::alloc_resources"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_free_resources"
+native = ["Raid1c::free_resources"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_meta_opt_handler"
+native = ["Raid1c::meta_opt_handler"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_done"
+native = ["Raid1c::scsi_done", "sys/bsd/dev/softraid_crypto.rs::sr_crypto_done"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/ehcireg.rs"

@@ -46,6 +46,7 @@
 //! on the `sr1c_crypto` half of the discipline.
 //!
 //! Upstream: sys/dev/softraid_raid1c.c @ 3ce1f3f79392
+//! LZ: sys/dev/softraid_raid1c.rs@e8249449d905
 //!
 //! A rebuild (`SR_WUF_REBUILD`) copies the encrypted sectors from a working chunk to the
 //! one being rebuilt: its writes are not encrypted again and its reads not decrypted.
@@ -70,8 +71,23 @@
 //! - A read of a volume with no chunk in its I/O view (`ssd_chunk_no` 0, which no
 //!   assembled volume has) finds the volume offline, where the C divides by zero
 //!   (`sr1_counter++ % no_chunk`).
-//! - Hooks return `Result<(), Errno>`, the C's 1 being `Err(EIO)`; `DNPRINTF` calls are
-//!   comments.
+//! - Hooks return `Result<(), Errno>`, the C's 1 being `Err(EIO)` (the discipline ioctl's
+//!   `EPERM` is CRYPTO's, `sr_crypto_ioctl_internal`); `DNPRINTF` calls are comments.
+//!
+//! ## Redesign
+//! - LZ's RAID 1C was free functions over `bsd`'s `&'static SrDiscipline`, its
+//!   `mdd_raid1c` (RAID 1's read counter in a `Cell` and CRYPTO's `struct sr_crypto`) in
+//!   the discipline's union. N7.7f part D makes it [`Raid1c`], an implementer of the
+//!   kernel's `SrDiscipline`: its read counter an `AtomicU32`, its crypto half CRYPTO's
+//!   [`crate::dev::softraid_crypto::SrCrypto`]; `sr_raid1c_ioctl`,
+//!   `sr_raid1c_alloc_resources`, `sr_raid1c_free_resources` and
+//!   `sr_raid1c_meta_opt_handler` are its trait methods over CRYPTO's `*_internal`, and
+//!   `sr_raid1c_done` is CRYPTO's `sr_crypto_done`, its `scsi_done`.
+//! - RAID 1's chunk and volume state machines and its work unit completion are the
+//!   kernel's (`softraid_raid1`), reached through the trait's defaults and the kernel's
+//!   functions; the read's chunk and the write's action per chunk are pure functions over
+//!   the states ([`raid1c_read_chunk`], [`raid1c_write_action`]). LZ's 7 `unsafe` are gone
+//!   and the module is `forbid`.
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU32, Ordering};

@@ -47,6 +47,7 @@
 //! metadata holds it.
 //!
 //! Upstream: sys/dev/softraid_crypto.c @ 3ce1f3f79392
+//! LZ: sys/dev/softraid_crypto.rs@e8249449d905
 //!
 //! Since N7.7f part D the discipline is an implementer of the kernel's
 //! [`kernel::dev::softraidvar::SrDiscipline`] (crypto(9) is `bsd`'s until N8), made by
@@ -123,6 +124,40 @@
 //! - `DNPRINTF` calls and `sr_crypto_dumpkeys` (`SR_DEBUG0`) are not configured; the
 //!   `DNPRINTF`s are comments. `HIBERNATE` (`lib/libsa/aes_xts.h`, softraid.c's
 //!   `sr_hibernate_io`) is not configured.
+//!
+//! ## Redesign
+//! - LZ's discipline was a set of free functions over `bsd`'s `&'static SrDiscipline`, its
+//!   `mdd_crypto` a struct of `Cell`s in the discipline's union (`mds`), its keys read and
+//!   wiped through a view of `Cell<u8>` (`key_cells`, `cells_bzero`, one `unsafe` each), its
+//!   crypto work unit (`SrCryptoWuReq`) a zeroed raw allocation whose descriptors were a
+//!   pointer and a capacity parked in cells (`crp_take`, `crp_put`). N7.7f part D makes it
+//!   an implementer of the kernel's `SrDiscipline` ([`Crypto`]: `create`, `assemble`,
+//!   `alloc_resources`, `free_resources`, `ioctl_handler`, `meta_opt_handler`, `scsi_rw`,
+//!   `scsi_done`, `key_disk`, `hotplug`), so the C's function table is the trait and RAID 1C
+//!   shares the `*_internal` functions over its own [`SrCrypto`].
+//! - Ownership: `struct sr_crypto` is [`SrCrypto`], whose keys, mask key, key disk and I/O
+//!   half are one [`CryptoState`] inside an `Rwlocked` taken after the volume's metadata
+//!   lock; the keys are wiped when the resources are freed ([`CryptoState::release`]) and
+//!   again by `Drop`. The I/O half ([`CryptoIo`]: algorithm, key length, sessions, the copy
+//!   of `scr_key[0]` the requests name) is made once by `alloc_resources` and shared by
+//!   the units through a counted handle, so the I/O path takes no lock of its own. A work
+//!   unit's `struct sr_crypto_wu` is its extension ([`CryptoWu`]: buffer, descriptors kept
+//!   empty between two requests, the handle, the read's block).
+//! - `sr_crypto_prepare` is split: [`sr_crypto_write_prepare`] (the transfer encrypted
+//!   into the unit's buffer, with the unit's transfer and extension taken out of the lock
+//!   for the cipher), [`sr_crypto_read_prepare`] (the block a read's decryption starts at)
+//!   and [`sr_crypto_request`] (the request itself over a slice, `crypto_invoke` passed in);
+//!   `sr_crypto_done_internal` is [`sr_crypto_done`], the discipline's `sd_scsi_done`,
+//!   given the unit's transfer and extension taken out in its section of the lock.
+//!   `ccb_write_crypted` is the address [`sr_crypto_dev_rw`] gives the write's ccb.
+//! - The user structures (`struct sr_crypto_kdfinfo`, `struct sr_crypto_kdfpair`) are
+//!   `sysdefs`'s `AbiPod`s, copied in and out whole and wiped through their bytes (LZ's
+//!   `kdfinfo_from_bytes`, `kdfinfo_to_bytes`, `kdfinfo_bzero`, `kdfpair_from_bytes` and
+//!   `KdfPair` go); the discipline ioctl's decoding is [`sr_crypto_ioctl_cmd`], over the
+//!   volume's hint and a re-keying closure, whose every failure is the C's `EPERM`.
+//! - `unsafe`: LZ's 34 are down to one, [`descs_put`]'s `Vec::from_raw_parts`, which gives
+//!   the descriptors' allocation back at the `'static` lifetime the unit keeps (paid at N8,
+//!   when crypto(9)'s requests stop borrowing).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
