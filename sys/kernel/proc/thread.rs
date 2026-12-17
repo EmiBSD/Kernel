@@ -429,10 +429,17 @@ mod tests {
     use super::*;
     use crate::testutil;
 
+    /// The tests that file tickets in [`STARTS`]: the round trip's slot reuse holds only with
+    /// no other ticket filed meanwhile.
+    static TICKETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The word that crosses to `bsd` is never 0 (`fork1` would hand the thread its own `p`
     /// for it), 0 names nothing, and a ticket round-trips once.
     #[test]
     fn a_ticket_is_never_zero_and_round_trips_once() {
+        let _t = TICKETS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         testutil::install();
         let t = ticket(Start::Softclock).ok().unwrap();
         assert_ne!(t, 0);
@@ -456,6 +463,9 @@ mod tests {
             let sc = arg.downcast_ref::<Softc>().expect("the softc's type");
             sc.calls.fetch_add(1, Ordering::Relaxed);
         }
+        let _t = TICKETS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         testutil::install();
         let sc = hal::mem::malloc::MArc::new(
             2, // M_DEVBUF
@@ -479,6 +489,33 @@ mod tests {
             hal::mem::malloc::MArc::erase(sc.clone()),
         ));
         assert_eq!(sc.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(hal::mem::malloc::MArc::count(&sc), 1);
+
+        // A creation that fails (fork1's error) drops the start: the count is back, nothing
+        // ran.
+        assert_eq!(
+            create(
+                testutil::KTHREAD_CREATE_FAILS,
+                Start::Shared(start, hal::mem::malloc::MArc::erase(sc.clone()))
+            ),
+            Err(Errno::EAGAIN)
+        );
+        assert_eq!(hal::mem::malloc::MArc::count(&sc), 1);
+        assert_eq!(sc.calls.load(Ordering::Relaxed), 2);
+
+        // A thread runs it, then exits; its handle goes with the function's return.
+        create(
+            b"tshared",
+            Start::Shared(start, hal::mem::malloc::MArc::erase(sc.clone())),
+        )
+        .expect("a host thread");
+        let t0 = std::time::Instant::now();
+        while (sc.calls.load(Ordering::Relaxed) < 3 || hal::mem::malloc::MArc::count(&sc) > 1)
+            && t0.elapsed() < std::time::Duration::from_secs(5)
+        {
+            std::thread::yield_now();
+        }
+        assert_eq!(sc.calls.load(Ordering::Relaxed), 3);
         assert_eq!(hal::mem::malloc::MArc::count(&sc), 1);
     }
 

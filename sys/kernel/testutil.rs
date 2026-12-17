@@ -598,9 +598,17 @@ struct TestKthread;
 /// What a test kernel thread's `kthread_exit` unwinds with.
 struct KthreadExit;
 
+/// The thread name whose host `kthread_create` fails (`EAGAIN`): a test of a creation's
+/// failure path names its thread so.
+pub const KTHREAD_CREATE_FAILS: &[u8] = b"tkthread-fails";
+
 impl TestKthread {
-    /// `kthread_create` of a ticket: a host thread running `kernel::proc::thread::run`.
+    /// `kthread_create` of a ticket: a host thread running `kernel::proc::thread::run`;
+    /// [`KTHREAD_CREATE_FAILS`] fails as `fork1` can (`EAGAIN`), for the failure paths.
     fn create(name: &'static [u8], ticket: usize) -> Result<(), Errno> {
+        if name == KTHREAD_CREATE_FAILS {
+            return Err(Errno::EAGAIN);
+        }
         std::thread::Builder::new()
             .name(String::from_utf8_lossy(name).into_owned())
             .spawn(move || {
