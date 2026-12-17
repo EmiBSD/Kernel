@@ -139,6 +139,15 @@
 //!     had, one text saying "bio disabled" (mpi.c:327-345); fixed: the same text is printed
 //!     as a line, bio is left off ([`mpi_ioctl`] answers `EINVAL`) and a registration made
 //!     is taken back, so no dead `mpiN` outlives the device in bio's registry.
+//!   - 1121: `mpi_run_ppr` walks IOC page 3's `no_phys_disks` entries whatever the page's
+//!     length (mpi.c:541); fixed: the walk stops at the page's end.
+//!   - 1122: `mpi_get_raid` reads `capabilities` from an IOC page 2 of any length
+//!     (mpi.c:2735); fixed: a page too short to hold it leaves RAID off.
+//!   - 1123: `mpi_cfg_sas` reads and writes `max_sata_q_depth` in a SAS IO unit page 1
+//!     shorter than the field's offset (mpi.c:847); fixed: such a page is left as it is.
+//!   - 1124: `mpi_refresh_sensors` indexes `sc_sensors[vol]` by the volumes it walks now,
+//!     past `nsensors` when volumes appeared after `mpi_create_sensors` (mpi.c:3449ff);
+//!     fixed: a volume without a sensor is skipped.
 //!   - 1125: the IOC can panic the kernel: `mpi_reply` on a context reply whose type is not
 //!     the initiator's (mpi.c:959), and `mpi_fwupload`, `mpi_req_cfg_header` and
 //!     `mpi_ioctl_cache` on a context reply where a frame is expected (mpi.c:2653, :2810,
@@ -146,6 +155,11 @@
 //!     `EIO`, as `mpi_req_cfg_page` already does for the same reply (mpi.c:2920).
 //! - `mpi_put_ccb`'s DIAGNOSTIC double free stays a `kpanic` (the driver's own bug, not
 //!   the IOC's).
+//! - A transfer's data map is always loaded without sleeping ([`XsMap::load`] is
+//!   `BUS_DMA_NOWAIT`), where the C sleeps unless `SCSI_NOSLEEP` (mpi.c:1541-1542): the
+//!   load runs under the slots' `IPL_BIO` mutex, and a load short of resources fails the
+//!   command (`"error %d loading dmamap"`, `XS_DRIVER_STUFFUP`) instead of sleeping (the
+//!   brief's answer 3).
 //! - The core is never freed: after a failed second stage of the attach and after a
 //!   detach the IOC may still own its frames.
 //!
