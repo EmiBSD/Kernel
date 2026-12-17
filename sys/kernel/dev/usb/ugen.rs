@@ -85,6 +85,13 @@
 //!   `EIO`, for a unit that is not attached (the C dereferences `cd_devs[unit]`; row 804, F2).
 //! - `ugenkqfilter` answers `EINVAL` on an endpoint with no descriptor (the C dereferences
 //!   NULL; row 802).
+//! - `USB_DO_REQUEST` passes the caller's `ucr_flags` to `usbd_do_request_flags` as the C
+//!   does, `USBD_NO_COPY` included. A read request with it copies out the request's buffer,
+//!   which usbdi did not fill: the C's is an uninitialised `M_TEMP` block (kernel heap
+//!   disclosed to the program), ours a zeroed `Vec`, so the program reads zeros. A write
+//!   request with it sends the transfer's DMA fragment as it was, recycled from the bus's
+//!   pool and not zeroed, as in the C (kept; masking the flag is the user's decision; row
+//!   811).
 //!
 //! ## Redesign
 //! - N7.10e: ugen(4) is the kernel's, generic over the process glue (`UgenDriver<G>`: the
@@ -532,11 +539,16 @@ pub fn ugen_set_config<G: ProcGlue>(sc: &Ugen<G>, configno: i32) -> UsbdStatus {
         return USBD_INVAL;
     };
 
-    // memset(sc->sc_endpoints, 0, sizeof sc->sc_endpoints): no endpoint is open, so no pipe,
-    // ring or transfer is dropped here; the clists and knote lists are empty.
+    // memset(sc->sc_endpoints, 0, sizeof sc->sc_endpoints). No endpoint is open, but one
+    // that revoke(2) closed (VOP_CLOSE with FNONBLOCK, vfs_subr.c:1098: neither direction's
+    // flag, so sc_is_open cleared and the pipes left open, as in the C) still holds its
+    // pipe, ring and transfers: the C's memset forgets them; here the state is taken out
+    // under the endpoint's lock and dropped after it (the pipe's handle only: the pipe
+    // stays open, as the C leaves it).
     for ends in sc.eps.iter() {
         for sce in ends {
-            drop(core::mem::take(&mut *sce.st.lock()));
+            let old = core::mem::take(&mut *sce.st.lock());
+            drop(old);
             sce.state.store(0, Ordering::Release);
             sce.timeout.store(0, Ordering::Release);
             sce.avail.store(0, Ordering::Release);
@@ -1342,10 +1354,9 @@ pub fn ugen_get_alt_index<G: ProcGlue>(sc: &Ugen<G>, ifaceno: i32) -> i32 {
 
 /// `usbd_get_cdesc(dev, index)` as a configuration's bytes (`M_TEMP`), for the walks of
 /// `usbd_find_idesc` and `usbd_get_no_alts`.
-fn cdesc_bytes(dev: &DeviceRef, index: i32) -> Option<(Vec<u8>, MArray<AtomicU8>)> {
+fn cdesc_bytes(dev: &DeviceRef, index: i32) -> Option<MArray<AtomicU8>> {
     let cd = usbd_get_cdesc(dev, index)?;
-    let bytes = MArray::new(M_TEMP, M_WAITOK, cd.len(), |i| AtomicU8::new(cd[i]))?;
-    Some((cd, bytes))
+    MArray::new(M_TEMP, M_WAITOK, cd.len(), |i| AtomicU8::new(cd[i]))
 }
 
 /// The argument of an ioctl, `EINVAL` when the buffer is too short for it.
@@ -1455,7 +1466,7 @@ pub fn ugen_do_ioctl<G: ProcGlue>(
         }
         USB_GET_NO_ALT => {
             let mut ai: UsbAltInterface = arg(addr)?;
-            let Some((_, cd)) = cdesc_bytes(dev, ai.uai_config_index) else {
+            let Some(cd) = cdesc_bytes(dev, ai.uai_config_index) else {
                 return Err(Errno::EINVAL);
             };
             let Some(idesc) = usbd_find_idesc(&cd, ai.uai_interface_index, 0)
@@ -1480,7 +1491,7 @@ pub fn ugen_do_ioctl<G: ProcGlue>(
         }
         USB_GET_INTERFACE_DESC => {
             let mut id: UsbInterfaceDesc = arg(addr)?;
-            let Some((_, cd)) = cdesc_bytes(dev, id.uid_config_index) else {
+            let Some(cd) = cdesc_bytes(dev, id.uid_config_index) else {
                 return Err(Errno::EINVAL);
             };
             let alt = alt_index(
@@ -1499,7 +1510,7 @@ pub fn ugen_do_ioctl<G: ProcGlue>(
         }
         USB_GET_ENDPOINT_DESC => {
             let mut ed: UsbEndpointDesc = arg(addr)?;
-            let Some((_, cd)) = cdesc_bytes(dev, ed.ued_config_index) else {
+            let Some(cd) = cdesc_bytes(dev, ed.ued_config_index) else {
                 return Err(Errno::EINVAL);
             };
             let alt = alt_index(
@@ -1586,6 +1597,8 @@ fn ugen_do_request<G: ProcGlue>(
         if buf.try_reserve_exact(len).is_err() {
             return Err(Errno::ENOMEM);
         }
+        // Zeroed: a read with USBD_NO_COPY (the caller's ucr_flags) leaves it unfilled, and
+        // the C copies its uninitialised M_TEMP block out then; here zeros (row 811).
         buf.resize(len, 0);
         if !read {
             udata.copyin_slice(&mut buf)?;
@@ -1786,7 +1799,7 @@ mod tests {
     use sysdefs::base::types::makedev;
     use sysdefs::dev::usb::usb::{
         UDESC_CONFIG, UDESC_ENDPOINT, UDESC_INTERFACE, UR_GET_CONFIG, UR_GET_DESCRIPTOR,
-        UT_READ_DEVICE, UsbDeviceDescriptor, UsbDeviceRequest, usetw,
+        UT_READ_DEVICE, UT_WRITE_VENDOR_DEVICE, UsbDeviceDescriptor, UsbDeviceRequest, usetw,
     };
 
     use super::*;
@@ -2477,6 +2490,49 @@ mod tests {
         assert_eq!(io(USB_DO_REQUEST, &mut b, rw), Ok(()));
         assert_eq!(back::<UsbCtlRequest>(&b).ucr_actlen, 12);
         assert_eq!(user_bytes(UDATA, 12), Some(vec![0x5a; 12]));
+
+        // The same read with USBD_NO_COPY in ucr_flags: usbdi leaves the request's buffer
+        // unfilled, and the program reads zeros where the C copies out its uninitialised
+        // M_TEMP block (row 811).
+        UserPtr::<u8>::new(UDATA)
+            .copyout_slice(&[0xee; 16])
+            .expect("user");
+        let nocopy = UsbCtlRequest {
+            ucr_flags: i32::from(USBD_NO_COPY),
+            ..ur
+        };
+        let mut b = bytes(&nocopy);
+        assert_eq!(io(USB_DO_REQUEST, &mut b, rw), Ok(()));
+        assert_eq!(back::<UsbCtlRequest>(&b).ucr_actlen, 12);
+        assert_eq!(user_bytes(UDATA, 12), Some(vec![0; 12]));
+        assert_eq!(user_bytes(UDATA + 12, 4), Some(vec![0xee; 4]));
+
+        // A write request: exactly wLength bytes copied in from the program and sent,
+        // nothing copied out.
+        let sent: Vec<u8> = (1..=8).collect();
+        UserPtr::<u8>::new(UDATA)
+            .copyout_slice(&sent)
+            .expect("user");
+        UserPtr::<u8>::new(UDATA + 8)
+            .copyout_slice(&[0xee; 8])
+            .expect("user");
+        let mut wreq = UsbDeviceRequest {
+            bmRequestType: UT_WRITE_VENDOR_DEVICE,
+            bRequest: 0x01,
+            ..UsbDeviceRequest::default()
+        };
+        usetw(&mut wreq.wLength, 8);
+        let w = UsbCtlRequest {
+            ucr_request: wreq,
+            ucr_data: UDATA,
+            ..UsbCtlRequest::default()
+        };
+        let _ = d.hc.take_written();
+        let mut b = bytes(&w);
+        assert_eq!(io(USB_DO_REQUEST, &mut b, rw), Ok(()));
+        assert_eq!(d.hc.take_written(), vec![sent.clone()]);
+        assert_eq!(user_bytes(UDATA, 8), Some(sent));
+        assert_eq!(user_bytes(UDATA + 8, 8), Some(vec![0xee; 8]));
 
         // The device's information, a short argument, an unknown command.
         let mut di = bytes(&hal::user::zeroed::<UsbDeviceInfo>());
