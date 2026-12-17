@@ -111,8 +111,13 @@
 //!   command the passthrough allows (docs/OPENBSD_BUGS.md 1315, fixed, the user's answer F1
 //!   of 2026-12-17). bio(4)'s `NVME_PASSTHROUGH_CMD` stays as the C: `bioioctl` checks no
 //!   open flag for any command (bio.c:89) and passes none to the controller.
-//! - Kept as the C for now, fixed by its own commit (the user's answer of 2026-12-17): the
-//!   passthrough buffer described by `prp[0]` alone (nvme.c:995, 1310).
+//! - The passthrough's data buffer is described whole, PRP1 and PRP2 or, past two pages,
+//!   the slot's PRP list, and one longer than the transfer limit (`sc_mdts`) is refused
+//!   with `EINVAL` before anything is allocated or sent (nvme.c:995 describes a buffer of
+//!   any user length with `prp[0]` alone, so the controller wrote past its first page;
+//!   docs/OPENBSD_BUGS.md 1310, fixed, the user's answer F2 of 2026-12-17). Every internal
+//!   command's buffer goes through the same description (`poll_cmd`); the identify pages
+//!   and the SMART log fit one page, so their entries are the C's.
 //!
 //! ## Redesign
 //! - LZ's `NvmeSoftc` (nvmevar) was the C's: a `#[repr(C)]` softc of `Cell`s whose
@@ -779,6 +784,46 @@ fn slot_unload(
     slot.map.unload()
 }
 
+/// An internal command's buffer (one segment, aligned to the controller's page) described
+/// by PRP entries: PRP1 its first page, PRP2 its second page or, past two pages, the list
+/// of the pages after the first, written at entry `first` of the slots' PRP list memory
+/// (`max` entries a slot). `EINVAL` when the list does not fit (the caller keeps the length
+/// within the transfer limit, `sc_max_prpl` pages).
+fn buf_prps(
+    sqe: &mut NvmeSqe,
+    b: &DmaBuf,
+    mps: usize,
+    prpls: Option<&mut DmaBuf>,
+    first: usize,
+    max: usize,
+) -> Result<(), Errno> {
+    let addr = b.seg().addr;
+    let pages = b.len().div_ceil(mps);
+    sqe.entry.set_prp(0, addr);
+    match pages {
+        0 | 1 => {}
+        2 => sqe.entry.set_prp(1, addr + mps as u64),
+        n => {
+            let Some(p) = prpls else {
+                return Err(Errno::EINVAL);
+            };
+            if n - 1 > max {
+                return Err(Errno::EINVAL);
+            }
+            let off = first * size_of::<u64>();
+            for k in 1..n {
+                p.write(
+                    off + (k - 1) * size_of::<u64>(),
+                    (addr + (k * mps) as u64).to_le(),
+                );
+            }
+            p.sync(off, size_of::<u64>() * (n - 1), DmaSync::PREWRITE);
+            sqe.entry.set_prp(1, p.seg().addr + off as u64);
+        }
+    }
+    Ok(())
+}
+
 /// The transfer's verdict from a completion's flags (`nvme_scsi_io_done`,
 /// `nvme_scsi_sync_done`): `XS_NOERROR` for success, a stuffup otherwise; the status good,
 /// nothing left over.
@@ -1175,9 +1220,10 @@ impl Nvme {
     }
 
     /// `nvme_poll(sc, q, ccb, nvme_sqe_fill, ms)` of an internal command on `which`: `sqe`
-    /// submitted on slot `i` with `buf` (synced for the controller to write it), then the
-    /// poll. The completion's flags but the phase (0: success) and the buffer;
-    /// `ETIMEDOUT` (T1) or `ENXIO` when the queue is gone.
+    /// submitted on slot `i` with `buf` (described by its PRPs, [`buf_prps`], and synced for
+    /// the controller to write it), then the poll. The completion's flags but the phase (0:
+    /// success) and the buffer; `ETIMEDOUT` (T1), `ENXIO` when the queue is gone, `EINVAL`
+    /// when the buffer's PRP list does not fit the slot's.
     fn poll_cmd(
         &self,
         which: Which,
@@ -1189,7 +1235,12 @@ impl Nvme {
         {
             let mut g = self.st.lock();
             let NvmeState {
-                slots, admin, io, ..
+                slots,
+                prpls,
+                max_prpl,
+                admin,
+                io,
+                ..
             } = &mut *g;
             let q = match which {
                 Which::Admin => admin.as_mut(),
@@ -1198,14 +1249,23 @@ impl Nvme {
             let Some(q) = q else {
                 return Err(Errno::ENXIO);
             };
-            let slot = &mut slots[i];
+            let mut sqe = *sqe;
             if let Some(b) = &buf {
+                buf_prps(
+                    &mut sqe,
+                    b,
+                    self.mps,
+                    prpls.as_mut(),
+                    i * *max_prpl,
+                    *max_prpl,
+                )?;
                 b.sync(0, b.len(), DmaSync::PREREAD);
             }
+            let slot = &mut slots[i];
             slot.buf = buf;
             slot.cqe = None;
             slot.done = Done::Poll;
-            q_submit(&self.regs, q, slot, i, sqe);
+            q_submit(&self.regs, q, slot, i, &sqe);
         }
         match self.wait(which, i, ms) {
             Waited::Done(flags, buf, _) => {
@@ -1301,7 +1361,6 @@ impl Nvme {
         };
         let mut sqe = NvmeSqe::zeroed();
         sqe.opcode = NVM_ADMIN_IDENTIFY;
-        sqe.entry.set_prp(0, mem.seg().addr);
         sqe.cdw10 = 1u32.to_le();
 
         let r = self.poll_cmd(Which::Admin, i, &sqe, Some(mem), NVME_TIMO_IDENT);
@@ -1706,7 +1765,6 @@ impl Nvme {
         let mut sqe = NvmeSqe::zeroed();
         sqe.opcode = NVM_ADMIN_IDENTIFY;
         sqe.nsid = u32::from(link.target).to_le();
-        sqe.entry.set_prp(0, mem.seg().addr);
         sqe.cdw10 = 0u32.to_le();
 
         let r = self.poll_cmd(Which::Admin, i, &sqe, Some(mem), NVME_TIMO_IDENT);
@@ -1777,11 +1835,15 @@ impl Nvme {
             _ => return Err(Errno::ENOTTY),
         }
 
+        // The buffer is described whole, PRP1 and PRP2 or the slot's PRP list (by
+        // `poll_cmd`), so it may not pass the transfer limit (the C describes any length
+        // with PRP1 alone; docs/OPENBSD_BUGS.md 1310, the user's answer F2).
         let len = pt.pt_databuflen as usize;
+        if len > self.mdts() {
+            return Err(Errno::EINVAL);
+        }
         let mem = if len > 0 {
-            let mem = dmamem_alloc(self.dmat, self.mps, len).ok_or(Errno::ENOMEM)?;
-            sqe.entry.set_prp(0, mem.seg().addr);
-            Some(mem)
+            Some(dmamem_alloc(self.dmat, self.mps, len).ok_or(Errno::ENOMEM)?)
         } else {
             None
         };
@@ -2230,7 +2292,6 @@ impl Nvme {
         sqe.opcode = NVM_ADMIN_GET_LOG_PG;
         sqe.nsid = 0xffff_ffffu32.to_le();
         sqe.cdw10 = (dwlen << 16 | NVM_LOG_PAGE_SMART_HEALTH).to_le();
-        sqe.entry.set_prp(0, mem.seg().addr);
 
         let Ok((0, Some(mem))) =
             self.poll_cmd(Which::Admin, i, &sqe, Some(mem), NVME_TIMO_LOG_PAGE)
@@ -3938,6 +3999,82 @@ mod tests {
                 .iter()
                 .all(|s| s.state == SlotState::Free),
             "slots back (1311)"
+        );
+    }
+
+    #[test]
+    fn the_passthrough_describes_its_whole_buffer() {
+        // docs/OPENBSD_BUGS.md 1310 (F2): PRP1, then PRP2 or the slot's PRP list, up to the
+        // transfer limit; EINVAL past it, before anything is allocated or sent.
+        let m = attached();
+        let core = m.core().clone();
+        let link = m.link();
+        let adapter = NvmeAdapter(core.clone());
+        let mps = core.mps;
+        for pages in [1usize, 2, 4] {
+            let len = pages * mps;
+            UserPtr::<u8>::new(PT_DATA)
+                .copyout_slice(&vec![0xee; len])
+                .expect("user memory");
+            let mut c = pt(NVM_ADMIN_IDENTIFY, 0, len as u32, 0);
+            let from = m.ctl.ctl().log.len();
+            let bytes = bytes_of_mut(core::slice::from_mut(&mut c));
+            assert_eq!(
+                adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, FWRITE),
+                Ok(()),
+                "{pages} pages"
+            );
+            let cmds = m.cmds(from);
+            assert_eq!(cmds.len(), 1);
+            let sqe = cmds[0].1;
+            let i = usize::from(u16::from_le(sqe.cid));
+            let prp1 = u64::from_le(sqe.entry.prp(0));
+            let prp2 = u64::from_le(sqe.entry.prp(1));
+            assert_ne!(prp1, 0);
+            assert_eq!(prp1 % mps as u64, 0, "aligned to the page");
+            match pages {
+                1 => assert_eq!(prp2, 0),
+                2 => assert_eq!(prp2, prp1 + mps as u64),
+                n => {
+                    let g = core.st.lock();
+                    let p = g.prpls.as_ref().expect("the lists");
+                    let off = i * g.max_prpl * 8;
+                    assert_eq!(prp2, p.seg().addr + off as u64);
+                    for k in 1..n {
+                        assert_eq!(
+                            u64::from_le(p.read::<u64>(off + (k - 1) * 8)),
+                            prp1 + (k * mps) as u64
+                        );
+                    }
+                }
+            }
+            // The namespace page lands at the start; the rest is the zeroed buffer.
+            let data = testutil::user_bytes(PT_DATA, len).expect("data");
+            let ns = {
+                let c = m.ctl.ctl();
+                bytes_of(core::slice::from_ref(c.ns.get(&1).expect("namespace 1"))).to_vec()
+            };
+            let n = ns.len().min(len);
+            assert_eq!(&data[..n], &ns[..n]);
+            assert!(data[n..].iter().all(|&b| b == 0));
+        }
+
+        // Past the transfer limit: EINVAL, nothing sent, the slot back.
+        let from = m.ctl.ctl().log.len();
+        let mut c = pt(NVM_ADMIN_IDENTIFY, 0, (core.mdts() + 1) as u32, 0);
+        let bytes = bytes_of_mut(core::slice::from_mut(&mut c));
+        assert_eq!(
+            adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, FWRITE),
+            Err(Errno::EINVAL)
+        );
+        assert!(m.cmds(from).is_empty());
+        assert!(
+            core.st
+                .lock()
+                .slots
+                .iter()
+                .all(|s| s.state == SlotState::Free),
+            "slots back"
         );
     }
 
