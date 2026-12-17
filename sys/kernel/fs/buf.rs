@@ -885,8 +885,7 @@ impl Drop for Buf {
     fn drop(&mut self) {
         if matches!(self.owned.get_mut_owned().iodone, Some(Iodone::Shared(..))) {
             kpanic(format_args!(
-                "buf {:p}: freed with a driver's callback pending",
-                self
+                "buf {self:p}: freed with a driver's callback pending"
             ));
         }
     }
