@@ -439,6 +439,7 @@ use crate::dev::sensors::{
 use crate::dev::softraid_concat::sr_concat_discipline_init;
 use crate::dev::softraid_raid0::sr_raid0_discipline_init;
 use crate::dev::softraid_raid1::sr_raid1_discipline_init;
+use crate::dev::softraid_raid5::sr_raid5_discipline_init;
 use crate::dev::softraidvar::{
     Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, DisciplineKind, HsState, IdxQueue,
     IoChunk, Kicks, Printed, SR_CAP_AUTO_ASSEMBLE, SR_CAP_NON_COERCED, SR_CAP_REBUILD,
@@ -3463,12 +3464,13 @@ pub fn sr_discipline_shutdown<G: ProcGlue>(
 /// for a level softraid does not know. The tasks are set once the volume is shared
 /// ([`sr_discipline_tasks`]).
 ///
-/// RAID 5 and 6 are part C's (N7.7f), CRYPTO and RAID 1C `bsd`'s until N8, reached through
-/// the factory part D adds; until then their levels are refused here.
+/// RAID 6 is part C's (N7.7f), CRYPTO and RAID 1C `bsd`'s until N8, reached through the
+/// factory part D adds; until then their levels are refused here.
 pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
     match level {
         0 => Some(sr_raid0_discipline_init()),
         1 => Some(sr_raid1_discipline_init()),
+        5 => Some(sr_raid5_discipline_init()),
         l if l == i32::from(b'c') => Some(sr_concat_discipline_init()),
         _ => None,
     }
@@ -7608,12 +7610,17 @@ mod tests {
 
     #[test]
     fn the_disciplines_softraid_knows_here() {
-        for (level, name) in [(0, "RAID 0"), (1, "RAID 1"), (i32::from(b'c'), "CONCAT")] {
+        for (level, name) in [
+            (0, "RAID 0"),
+            (1, "RAID 1"),
+            (5, "RAID 5"),
+            (i32::from(b'c'), "CONCAT"),
+        ] {
             let kind = sr_discipline_init(level).expect("a discipline");
             assert_eq!(kind.name, name, "level {level}");
         }
-        // RAID 5 and 6 come with part C, CRYPTO and RAID 1C with the factory of part D.
-        for level in [5, 6, i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
+        // RAID 6 comes with part C, CRYPTO and RAID 1C with the factory of part D.
+        for level in [6, i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
             assert!(sr_discipline_init(level).is_none(), "level {level}");
         }
     }
