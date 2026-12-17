@@ -194,11 +194,11 @@ use kernel::dev::pci::pcivar::{
     Pcitag as NativeTag,
 };
 
+use crate::dev::bus_dma_native::LegacyDmaMemory;
 use crate::dev::pci::pcireg::{PCI_MAPREG_TYPE, PCI_MAPREG_TYPE_IO};
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PciAttachArgs, PciMatchid, Pcireg,
 };
-use crate::dev::pv::virtio_native::LegacyDmaMemory;
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_sched::cpu_number_of;
 use crate::kern::subr_prf::panic;
@@ -264,8 +264,9 @@ static DMA_REFS: Mutexed<Vec<(usize, &'static LegacyDmaMemory)>> = Mutexed::new(
 static EXTENTS: Mutexed<Vec<&'static ExtentHandle>> = Mutexed::new(IPL_VM, Vec::new());
 
 /// The kernel's view of the legacy DMA tag `tag` (known by `key`, its address): the cached
-/// wrapper, or a new one, leaked (a function's tag lives as long as the C's).
-fn dma_ref(tag: BusDmaTag, key: usize) -> DmaRef {
+/// wrapper, or a new one, leaked (a function's tag lives as long as the C's). Also the FDT
+/// offer's `fa_dmat` (`FdtOffer::dma_tag`, N7.3d's virtio_mmio).
+pub(crate) fn dma_ref(tag: BusDmaTag, key: usize) -> DmaRef {
     if let Some(&(_, m)) = DMA_REFS.lock().iter().find(|(k, _)| *k == key) {
         return m;
     }

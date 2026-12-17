@@ -114,7 +114,7 @@ let t = FakeTransport::make(qsize, 0);                // a virtio device in memo
 let parent = test_node(row, "virtio28");              // the transport's node
 let dev = Device::new(&id, 0, VIORND.make_softc(&id));
 let va = VirtioArgs { devid: PCI_PRODUCT_VIRTIO_ENTROPY, nintr: 1,
-                      transport: fake_transport, legacy: 0 };
+                      transport: fake_transport };
 VIORND.attach(Some(&parent), &dev, &Aux::Typed(&va));
 ```
 
@@ -155,6 +155,8 @@ in `GENERIC`.
 - **The transport**: `let t = (va.transport)(parent)` gives the `Box<dyn VirtioTransport>`
   of the parent (pci or mmio, the driver does not know which); `t.claim(dev, IPL)` makes the
   driver the device's one child (a second panics, as the C's), `t.negotiate_features(..)`.
+  Both parents are the kernel's since N7.3d (`kernel::dev::pci::virtio_pci`,
+  `kernel::dev::fdt::virtio_mmio`), units of one table, `VIRTIO_UNITS` (`virtio0`, ...).
 - **Registers**: none of the device's own; the device's configuration space is the
   transport's `read_config_{1,2,4,8}`/`write_config_{1,2,4,8}`.
 - **Interrupts**: the transport's; the driver implements `VirtioChild` (`vq_intr`,

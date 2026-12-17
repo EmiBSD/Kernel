@@ -23,8 +23,8 @@
 //! `pcidevs` are the kernel's since N7.5a, re-exported here under their old paths); `pci` the bus driver
 //! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
 //! descriptions and `pci_quirks` the multi/mono-function quirk table (both the kernel's since
-//! N7.5a, re-exported here); `virtio_pci` (with
-//! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
+//! N7.5a, re-exported here); the virtio transport (`virtio* at pci?`, with its registers) is
+//! the kernel's since N7.3d (`kernel::dev::pci::virtio_pci`), `ahci_pci` the AHCI SATA front-end (`ahci* at
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
 //! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`, M12; the HD Audio
 //! controller, azalia(4), is the kernel's since N7.12c); `puc` (with `pucvar`
@@ -156,9 +156,6 @@ pub mod siop_pci_common;
 pub mod vga_pci;
 #[cfg(machine_x86)]
 pub mod vga_pcivar;
-pub mod virtio_pci;
-#[forbid(unsafe_code)]
-pub mod virtio_pcireg;
 #[cfg(machine_x86)]
 pub mod vmwpvs;
 /* </CODE> */

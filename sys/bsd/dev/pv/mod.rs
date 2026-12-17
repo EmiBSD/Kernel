@@ -19,21 +19,18 @@
 /* <CODE> */
 //! Paravirtual devices: OpenBSD `sys/dev/pv/`.
 //!
-//! `virtioreg` and `virtiovar` are the virtio headers, `virtio` the core the transports
-//! (`dev/pci/virtio_pci.rs`, `dev/fdt/virtio_mmio.rs`) and the device drivers share;
-//! the block driver, `vioblk(4)`, and the SCSI host adapter driver, `vioscsi(4)`, are the
+//! The virtio core, its headers and both transports are the kernel's since N7.3d
+//! (`kernel::dev::pv::virtio`, `virtioreg`, `kernel::dev::pci::virtio_pci`,
+//! `kernel::dev::fdt::virtio_mmio`); the block driver, `vioblk(4)`, and the SCSI host adapter driver, `vioscsi(4)`, are the
 //! kernel's since N7.4c (`kernel::dev::pv::vioblk`, `vioscsi`, with their registers; the
 //! entropy source, `viornd(4)`, and the memory balloon,
 //! `viomb(4)`, are the kernel's since N7.3a: `kernel::dev::pv::viornd`, `viomb`; the network driver, `vio(4)`, since N7.3b: `kernel::dev::pv::if_vio`; the GPU frame buffer, `viogpu(4)`, since N7.9a/c);
-//! `viocon` the console, `viocon(4)`, compiled on every build but configured only with the
-//! cargo feature `viocon` (amd64 GENERIC's commented-out line). `virtio_native` (N7.3a) is the
-//! legacy edge of the kernel's virtio core: a kernel child (`kernel::dev::pv`) under these
-//! transports.
+//! `viocon` the console, `viocon(4)`, configured only with the cargo feature `viocon` (amd64
+//! GENERIC's commented-out line) and built for `machine_x86` only since N7.3d (decision 51,
+//! U1 = B: it is a client of the legacy virtio core, which went with bsd's transports; it
+//! comes back with amd64 at N10). The legacy DMA edge, `virtio_native` until N7.3d, is
+//! `dev/bus_dma_native.rs`.
 
+#[cfg(machine_x86)]
 pub mod viocon;
-pub mod virtio;
-pub mod virtio_native;
-#[forbid(unsafe_code)]
-pub mod virtioreg;
-pub mod virtiovar;
 /* </CODE> */

@@ -568,6 +568,9 @@ pub(crate) mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(fa.node);
         }
+        fn dma_tag(&self, _fa: &FdtArgs) -> Option<crate::dev::bus_dma::DmaRef> {
+            None
+        }
     }
 
     static OFFERS: Offers = Offers(Mutex::new(Vec::new()));

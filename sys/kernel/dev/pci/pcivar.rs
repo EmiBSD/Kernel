@@ -145,12 +145,13 @@ use crate::base::log::snprintf;
 use crate::base::prf::Str;
 #[cfg(target_arch = "aarch64")]
 use crate::dev::arm64::intr::IntrHandle;
-use crate::dev::bus_dma::{DmaMap, DmaTag};
+use crate::dev::bus_dma::DmaMap;
 use crate::dev::device::{Aux, Bus, ConfigRow, DevRef};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin, PciProductId, PciVendorId};
 
 pub use crate::base::extent::ExtentHandle;
+pub use crate::dev::bus_dma::DmaRef;
 
 /// `pcireg_t`: a configuration register.
 pub type Pcireg = u32;
@@ -190,10 +191,6 @@ impl Pcitag {
         self.0 & 0xffff_ffff
     }
 }
-
-/// A function's DMA tag: made once by the host bridge (or the IOMMU in front of it) and
-/// leaked, as the C's `bus_dma_tag_t`, which nobody frees.
-pub type DmaRef = &'static dyn DmaTag;
 
 /// `ih_type`: how a mapped interrupt is delivered (`PCI_NONE`, `PCI_INTX`, `PCI_MSI`,
 /// `PCI_MSIX`).
@@ -494,6 +491,38 @@ impl PciArgs {
     /// writes the `pa` its parent lent it.
     #[must_use]
     pub fn with_pin(&self, pin: PciIntrPin) -> Self {
+        Self {
+            intrpin: pin,
+            intrline: 0,
+            rawintrpin: pin,
+            ..self.clone()
+        }
+    }
+
+    /// The `PciArgs` pci(4) handed as `aux`, `None` for another bus's argument: how a PCI
+    /// driver's probe tells its bus.
+    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciArgs> {
+        match aux {
+            Aux::Typed(a) => {
+                let a: &'a (dyn Any + Send + Sync) = *a;
+                a.downcast_ref::<PciArgs>()
+            }
+            Aux::Legacy(_) => None,
+        }
+    }
+
+    /// Scaffolding: the slot of `bsd`'s legacy tags for this function (its presenter's
+    /// alone).
+    pub fn legacy(&self) -> &OnceStatic<AnyArc> {
+        &self.legacy
+    }
+}
+
+/// A copy of a function's arguments, its extents' handles counted again and `bsd`'s legacy
+/// tags (scaffolding) shared: what a driver keeps of the `pa` its attach was lent (virtio_pci's
+/// `vpa_pa`, for the interrupt maps its child's `attach_finish` makes later).
+impl Clone for PciArgs {
+    fn clone(&self) -> Self {
         let legacy = OnceStatic::new();
         if let Some(l) = self.legacy.get() {
             let _ = legacy.set(l.clone());
@@ -516,29 +545,11 @@ impl PciArgs {
             bridge: self.bridge,
             intrswiz: self.intrswiz,
             intrtag: self.intrtag,
-            intrpin: pin,
-            intrline: 0,
-            rawintrpin: pin,
+            intrpin: self.intrpin,
+            intrline: self.intrline,
+            rawintrpin: self.rawintrpin,
             legacy,
         }
-    }
-
-    /// The `PciArgs` pci(4) handed as `aux`, `None` for another bus's argument: how a PCI
-    /// driver's probe tells its bus.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<PciArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
-    }
-
-    /// Scaffolding: the slot of `bsd`'s legacy tags for this function (its presenter's
-    /// alone).
-    pub fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
     }
 }
 
@@ -606,10 +617,10 @@ pub fn pcicf_function(row: &dyn ConfigRow) -> i64 {
     row.loc(1).unwrap_or(PCI_UNK_FUNCTION)
 }
 
-/// Host tests: one function's configuration space (1,024 registers, the extended space
+/// Host tests and benches (feature `doubles`): one function's configuration space (1,024 registers, the extended space
 /// included) and the size each BAR decodes with its type bits (size 0: not implemented; a
 /// 64-bit BAR's size is given on its low register).
-#[cfg(test)]
+#[cfg(any(test, feature = "doubles"))]
 #[derive(Clone)]
 pub(crate) struct FakeFunc {
     /// The registers, by word index.
@@ -620,7 +631,7 @@ pub(crate) struct FakeFunc {
     pub(crate) vpd: std::vec::Vec<u32>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "doubles"))]
 impl Default for FakeFunc {
     fn default() -> Self {
         Self {
@@ -631,9 +642,10 @@ impl Default for FakeFunc {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "doubles"))]
 impl FakeFunc {
     /// Sets the BHLC register's header type byte.
+    #[cfg(test)]
     pub(crate) fn hdrtype(&mut self, ty: u32) -> &mut Self {
         self.regs[3] = (self.regs[3] & !0x00ff_0000) | (ty << 16);
         self
@@ -672,13 +684,13 @@ impl FakeFunc {
     }
 }
 
-/// Host tests: a host bridge over [`FakeFunc`]s by (bus, device, function), arm64's tag
+/// Host tests and benches (feature `doubles`): a host bridge over [`FakeFunc`]s by (bus, device, function), arm64's tag
 /// layout, reads of an absent function all ones, a BAR's write keeping only the bits its size
 /// leaves writable; `ranges` translate (space, bus base, CPU base, size); the functions in
 /// `skip` are refused by the probe hook; INTx maps the swizzled pin; MSI and MSI-X map when
 /// the bus enabled them (an MSI-X vector of `msix_unmapped` never does); an interrupt is
 /// established on `ic` when a test gave one (none otherwise), disestablished there too.
-#[cfg(test)]
+#[cfg(any(test, feature = "doubles"))]
 pub(crate) struct FakeChipset {
     /// The functions.
     pub(crate) funcs: std::sync::Mutex<std::collections::BTreeMap<(u32, u32, u32), FakeFunc>>,
@@ -698,7 +710,7 @@ pub(crate) struct FakeChipset {
     legacy: OnceStatic<AnyArc>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "doubles"))]
 impl FakeChipset {
     /// An empty bus of 32 devices.
     pub(crate) fn new() -> Self {
@@ -727,7 +739,7 @@ impl FakeChipset {
         let f = self
             .funcs
             .get_mut()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry((bus, dev, func))
             .or_default();
         f.regs[0] = id;
@@ -741,15 +753,19 @@ impl FakeChipset {
     }
 
     /// One register of a function, `None` when there is no function.
+    #[cfg(test)]
     pub(crate) fn reg(&self, bus: u32, dev: u32, func: u32, reg: i32) -> Option<u32> {
-        let funcs = self.funcs.lock().unwrap();
+        let funcs = self
+            .funcs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         funcs
             .get(&(bus, dev, func))
             .map(|f| f.regs[(reg / 4) as usize])
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "doubles"))]
 impl PciChipset for FakeChipset {
     fn attach_hook(&self, _parent: Option<&DevRef>, _bus: &DevRef, _pba: &PciBusArgs) {
         self.hooks
@@ -769,14 +785,20 @@ impl PciChipset for FakeChipset {
         0x1000
     }
     fn conf_read(&self, tag: Pcitag, reg: i32) -> Pcireg {
-        let funcs = self.funcs.lock().unwrap();
+        let funcs = self
+            .funcs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match funcs.get(&self.decompose_tag(tag)) {
             Some(f) => f.regs[(reg / 4) as usize],
             None => 0xffff_ffff,
         }
     }
     fn conf_write(&self, tag: Pcitag, reg: i32, data: Pcireg) {
-        let mut funcs = self.funcs.lock().unwrap();
+        let mut funcs = self
+            .funcs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(f) = funcs.get_mut(&self.decompose_tag(tag)) else {
             return;
         };
@@ -887,8 +909,8 @@ impl PciChipset for FakeChipset {
     }
 }
 
-/// Host tests: the arguments of a bus over `pc`, bus 0 of domain 0, below the host.
-#[cfg(test)]
+/// Host tests and benches (feature `doubles`): the arguments of a bus over `pc`, bus 0 of domain 0, below the host.
+#[cfg(any(test, feature = "doubles"))]
 pub(crate) fn fake_bus(pc: PciChipsetRef) -> PciBusArgs {
     PciBusArgs {
         busname: b"pci",

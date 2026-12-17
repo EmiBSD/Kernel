@@ -21,7 +21,8 @@
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`], [`db_machdep`],
-//! [`fdt`], [`proc`], [`signal`], [`tcb`], [`pci_machdep`], [`isa_machdep`], [`atomic`];
+//! [`fdt`], [`proc`], [`signal`], [`tcb`], [`pci_machdep`], [`isa_machdep`] (`<machine/atomic.h>`'s
+//! virtio barriers went with `bsd`'s virtio core at N7.3d: the kernel's core uses `core`'s fences);
 //! [`acpi_machdep`] is the machine half of `<dev/acpi/acpivar.h>` (each arch's `acpi_machdep.c`)
 //! and [`pciide_machdep`] that of `<dev/pci/pciidevar.h>` (each arch's `pciide_machdep.c`);
 //! [`autoconf`] is what `ioconf.c` and the machine's `autoconf.c` give `subr_autoconf.c`;
@@ -38,7 +39,6 @@
 //! means implementing it for amd64, arm64 and the host test double in the same commit.
 
 pub mod acpi_machdep;
-pub mod atomic;
 pub mod autoconf;
 pub mod bootinfo;
 pub mod bus;
@@ -65,7 +65,6 @@ pub mod tcb;
 pub mod x86;
 
 pub use acpi_machdep::*;
-pub use atomic::*;
 pub use autoconf::*;
 pub use bootinfo::*;
 pub use bus::*;
@@ -101,7 +100,6 @@ const _: () = {
     const fn assert_impl<
         M: MachineInfo
             + AcpiMachdep
-            + Atomic
             + Autoconf
             + MachineParam
             + VmParam

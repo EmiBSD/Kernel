@@ -1756,7 +1756,6 @@ mod tests {
             devid: PCI_PRODUCT_VIRTIO_GPU,
             nintr: 1,
             transport: fake_transport,
-            legacy: 0,
         }
     }
 

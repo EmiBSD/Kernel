@@ -75,9 +75,9 @@
 //! The entries come with their first users: `load_mbuf` with vio(4) (N7.3b); `_dmamap_load`
 //! ([`DmaMap::load`]) with vioblk's and vioscsi's `xs->data` (N7.4c), `load_raw` with
 //! pciecam's MSI doorbell (N7.5a: the entry, its user at N7.5b), `load_uio` and
-//! `_dmamem_mmap` with theirs. A tag of the kernel's is the second implementer (N7.3d's
-//! mainbus tag); until then
-//! every tag is `bsd`'s (`dev/pv/virtio_native.rs`, a `bridges.toml` row), whose load is a
+//! `_dmamem_mmap` with theirs. A tag of the kernel's is the second implementer (its
+//! streaming tag, N7.11: N7.3d's transports still take `bsd`'s, from `FdtOffer::dma_tag` and
+//! `PciArgs`); until then every tag is `bsd`'s (`dev/bus_dma_native.rs`, a `bridges.toml` row), whose load is a
 //! legacy `unsafe fn` behind this safe trait: the chain allocated until the unload is
 //! [`DmaMap`]'s documented contract (the trust boundary of decision 30's kind), which only
 //! [`MbufMap`] can call ([`Owner`]) and which it keeps by owning the chain.
@@ -244,6 +244,11 @@ pub trait DmaMap: Send {
     /// function).
     fn sync(&self, off: usize, len: usize, ops: DmaSync);
 }
+
+/// A device's DMA tag (`bus_dma_tag_t`): made once by its bus (a PCI host bridge, the IOMMU in
+/// front of it, an FDT node's offer) and leaked, as the C's, which nobody frees. Moved here
+/// from `kernel::dev::pci::pcivar` at N7.3d, when an FDT node's driver (virtio_mmio) took one.
+pub type DmaRef = &'static dyn DmaTag;
 
 /// `bus_dma_tag_t`: what makes a [`DmaMap`], and the same tag's memory half.
 pub trait DmaTag: Sync + 'static {

@@ -197,6 +197,10 @@
 //!   slots are handed out from the top down, so they are found before the disks and vio0
 //!   (`virtioN` numbers move, the driver names do not). The balloon is driven from the
 //!   monitor (`--monitor-after LINE --monitor 'balloon MB'`, `info balloon`).
+//! - `--virtio-mmio-modern` (`qemu`, `smoke`, N7.3d, arm64 without `--acpi`): every
+//!   virtio-mmio device of the VM is a modern one (version 2 registers, virtio 1.0),
+//!   `-global virtio-mmio.force-legacy=false`, so virtio_mmio(4) takes its version 2 path
+//!   (the disks, vio0 and the `--virtio-rng`/`--balloon` devices alike).
 //! - `--parallel FILE` (`qemu`, `smoke`, M16d, amd64 only, lpt(4)): the first parallel port
 //!   (`-parallel`, QEMU's `isa-parallel` at 0x378, IRQ 7, as GENERIC's `lpt0`) writes what the
 //!   guest prints to FILE in the run directory, made afresh each run. `--expect-parallel TEXT`
@@ -402,6 +406,9 @@ static BALLOON: OnceLock<()> = OnceLock::new();
 /// `--virtio-gpu`: QEMU's virtio GPU (set once by `main`).
 static VIRTIO_GPU: OnceLock<()> = OnceLock::new();
 
+/// `--virtio-mmio-modern`: QEMU's virtio-mmio devices modern, not legacy (set once by `main`).
+static VIRTIO_MMIO_MODERN: OnceLock<()> = OnceLock::new();
+
 /// `--parallel FILE` (in the run directory): the parallel port's output (set once by `main`).
 static PARALLEL: OnceLock<PathBuf> = OnceLock::new();
 
@@ -602,7 +609,7 @@ fn parse_gic(v: &str, what: &str) -> Result<u8> {
 /// Records this run's device options (`--nvme`, `--ahci`, `--scsi-cd`, `--lsi`, `--lsi-cd`,
 /// `--pci-serial`, `--expect-pci-serial`, `--pci-bridges`, `--ipmi`, `--reboot`, `--vio-mq`,
 /// `--nic`, `--acpi`, `--gic`, `--iommu`, `--machine`, `--tpm`, `--virtio-rng`, `--balloon`,
-/// `--virtio-gpu`, `--parallel`, `--expect-parallel`).
+/// `--virtio-gpu`, `--virtio-mmio-modern`, `--parallel`, `--expect-parallel`).
 pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
     if let Some(model) = opt_path(args, "--tpm")? {
         let Some(&(_, dev)) = TPM_MODELS.iter().find(|(m, _)| *m == model) else {
@@ -756,6 +763,14 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
     }
     if args.contains(&"--virtio-gpu") {
         let _ = VIRTIO_GPU.set(());
+    }
+    if args.contains(&"--virtio-mmio-modern") {
+        if !args.windows(2).any(|w| w == ["--arch", "arm64"]) || args.contains(&"--acpi") {
+            return Err(
+                "--virtio-mmio-modern: arm64 without --acpi (the only VM with virtio-mmio)".into(),
+            );
+        }
+        let _ = VIRTIO_MMIO_MODERN.set(());
     }
     if let Some(file) = opt_path(args, "--parallel")? {
         if args.windows(2).any(|w| w == ["--arch", "arm64"]) {
@@ -1212,6 +1227,9 @@ pub(crate) fn add_devices(cmd: &mut Command, root: &Path, arch: Arch) -> Result<
         if on {
             cmd.args(["-device", &virtio_dev(arch, name)]);
         }
+    }
+    if VIRTIO_MMIO_MODERN.get().is_some() {
+        cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
     if let Some(file) = PARALLEL.get() {
         // QEMU truncates a file chardev when it opens it; a stale file would only matter if

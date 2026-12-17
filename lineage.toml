@@ -2164,8 +2164,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/fdt.rs"
 lz = ["sys/arch/arm64/include/fdt.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs"]
-notes = "N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
+adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
+notes = "N7.3d: BsdFdtOffer::dma_tag, a node's DMA tag (node_tags' dmat wrapped by pci_native's dma_ref) for the kernel's virtio_mmio (FdtArgs::dmat); N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/frame.rs"
@@ -3402,13 +3402,6 @@ rust = "sys/bsd/dev/fdt/plgpio.rs"
 lz = ["sys/dev/fdt/plgpio.rs"]
 status = "inherited"
 
-
-[[module]]
-rust = "sys/bsd/dev/fdt/virtio_mmio.rs"
-lz = ["sys/dev/fdt/virtio_mmio.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/pv/virtio.rs"]
-notes = "N7.3a: its child is found with a kernel VirtioArgs (virtio_native.rs's virtio_config_found, the one line of the attach that changed: U3)"
 
 [[module]]
 rust = "sys/bsd/dev/firmload.rs"
@@ -6053,7 +6046,7 @@ unsafe_left = [
     { item = "pci_intr_establish_cpu", paid_by = "N7" },
     { item = "pci_intr_disestablish", paid_by = "N7" },
 ]
-notes = "N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam)"
+notes = "N7.3d: dma_ref pub(crate), for BsdFdtOffer::dma_tag; N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam)"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pcivar.rs"
@@ -6218,16 +6211,250 @@ status = "inherited"
 license = "Carnegie Mellon notice"
 
 [[module]]
-rust = "sys/bsd/dev/pci/virtio_pci.rs"
+rust = "sys/kernel/dev/pci/virtio_pci.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/virtio_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/pv/virtio.rs"]
-notes = "N7.3a: its child is found with a kernel VirtioArgs (virtio_native.rs's virtio_config_found, the one line of the attach that changed: U3)"
+status = "redesigned"
+notes = "N7.3d: virtio_pci(4) as a native driver of the core's VirtioTransport, beside bsd's copy until the flip (not yet in ioconf); the BARs as hal Mmio windows checked at attach (rows 363-367, 373), the vectors' records holding the transport, the interrupt types in the C's fallback order; host tests over FakeChipset with a recording controller; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VirtioPciIntr"
+native = ["VirtioPciCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VirtioPciSoftc"
+native = ["VirtioPci", "VirtioPciCore"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VirtioPciSoftc::pc"
+native = []
+kind = "dropped"
+reason = "the core keeps the function's PciArgs (U339) and reads its chipset there, set once at attach; no Option to unwrap"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VirtioPciSoftc::intr"
+native = []
+kind = "dropped"
+reason = "sc_intr[] is the core's MArray of established vectors inside its mutex, indexed by the slice's bounds; no raw base to check"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::region"
+native = ["Region::at"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VirtioPciAttachArgs"
+native = []
+kind = "dropped"
+reason = "struct virtio_pci_attach_args only lent vpa_pa to a legacy child; a child gets the core's VirtioArgs and reaches the function through its transport, which keeps the PciArgs"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VirtioPciAttachArgs::pa"
+native = []
+kind = "dropped"
+reason = "as VirtioPciAttachArgs: the transport keeps the function's PciArgs"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VIRTIO_PCI_CA"
+native = ["VIRTIO_PCI"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::VIRTIO_PCI_OPS"
+native = ["PciHandle"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::psc"
+native = []
+kind = "dropped"
+reason = "the child's handle is a PciHandle over the core itself; no cast of a struct virtio_softc back to its transport"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::psc_arg"
+native = []
+kind = "dropped"
+reason = "a vector's argument is its counted VecSlot, downcast once by virtio_pci_vec_intr"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::_cread"
+native = ["VirtioPciCore::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::_cwrite"
+native = ["VirtioPciCore::write", "VirtioPciCore::cwrite_8"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::cfg_size"
+native = []
+kind = "dropped"
+reason = "an access's width is the accessor's type (MmioWord) at virtio_pcireg's offset_of! offsets"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::cread"
+native = ["VirtioPciCore::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::cwrite"
+native = ["VirtioPciCore::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_read_queue_size"
+native = ["VirtioPciCore::read_queue_size"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_setup_queue"
+native = ["VirtioPciCore::setup_queue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_setup_intrs"
+native = ["VirtioPciCore::setup_intrs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_get_status"
+native = ["VirtioPciCore::get_status"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_set_status"
+native = ["VirtioPciCore::set_status"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_adjust_config_region"
+native = ["VirtioPciCore::adjust_config_region"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_negotiate_features"
+native = ["VirtioPciCore::negotiate_features"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_negotiate_features_10"
+native = ["VirtioPciCore::negotiate_features_10"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::devcfg"
+native = ["VirtioPciCore::devcfg_region"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_read_device_config_1"
+native = ["VirtioPciCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_read_device_config_2"
+native = ["VirtioPciCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_read_device_config_4"
+native = ["VirtioPciCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_read_device_config_8"
+native = ["VirtioPciCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_write_device_config_1"
+native = ["VirtioPciCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_write_device_config_2"
+native = ["VirtioPciCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_write_device_config_4"
+native = ["VirtioPciCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_write_device_config_8"
+native = ["VirtioPciCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_set_msix_queue_vector"
+native = ["VirtioPciCore::set_msix_queue_vector"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_set_msix_config_vector"
+native = ["VirtioPciCore::set_msix_config_vector"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_free_irqs"
+native = ["VirtioPciCore::free_irqs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_intr_establish"
+native = ["PciHandle::intr_establish"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_intr_barrier"
+native = ["VirtioPciCore::intr_barrier"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_legacy_intr"
+native = ["SlotWork", "VecSlot::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_legacy_intr_mpsafe"
+native = ["SlotWork", "VecSlot::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_config_intr"
+native = ["SlotWork", "VecSlot::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_queue_intr"
+native = ["SlotWork", "VecSlot::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_shared_queue_intr"
+native = ["SlotWork", "VecSlot::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_poll_intr"
+native = ["VirtioPciCore::poll_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/virtio_pci.rs::virtio_pci_kick"
+native = ["VirtioPciCore::kick"]
+kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/dev/pci/virtio_pcireg.rs"
+rust = "sys/kernel/dev/pci/virtio_pcireg.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/virtio_pcireg.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.3d: virtio_pci(4)'s registers and capabilities in the kernel, beside bsd's copy until the flip; the common configuration's member offsets as COMMON_* constants (offset_of! of the C's layout) and VIRTIO_PCI_CAP_LEN; a table test of the layouts against the C's numbers; 0 unsafe"
 
 [[module]]
 rust = "sys/bsd/dev/pci/vmwpvs.rs"
@@ -6287,25 +6514,6 @@ lz = ["sys/dev/pv/viocon.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs"]
 notes = "M16d: the whole file: virtio_console_control(_resize), viocon_ca/cd, match, attach (one port, malloc'ed sc_vqs and sc_ports), viocon_port_create (queues p0rx/p0tx, the soft interrupt, the buffers in DMA memory, the tty), tx_drain, tx_intr, rx_fill, rx_intr, rx_soft, vioconstart, vioconhwiflow, vioconparam, vioconopen/close/read/write/tty/stop/ioctl, the CTASSERT; compiled on every build; cargo feature viocon (amd64 GENERIC's commented-out line) adds viocon* at virtio? to amd64's ioconf and NVIOCON 1 to cdevsw 94 (0 without it: ENXIO, as config(8) counts it); deviations: dev2sc/dev2port return Option (ENXIO or nothing where the C would dereference a missing unit), Result returns; no smoke (in neither GENERIC)"
-
-[[module]]
-rust = "sys/bsd/dev/pv/virtio.rs"
-lz = ["sys/dev/pv/virtio.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/pv/virtio.rs"]
-notes = "N7.3a: virtio_check_vq hands a kernel child's shadow queue to its ChildRef (sc_native) before touching a ring"
-
-[[module]]
-rust = "sys/bsd/dev/pv/virtioreg.rs"
-lz = ["sys/dev/pv/virtioreg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/pv/virtiovar.rs"
-lz = ["sys/dev/pv/virtiovar.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/pv/virtio.rs"]
-notes = "N7.3a: VirtioSoftc::sc_native, a kernel child's ChildRef set once by virtio_native.rs (an empty OnceStatic for a legacy child; the Softc SAFETY note says why all zero is valid)"
 
 [[module]]
 rust = "sys/bsd/dev/rd.rs"
@@ -10842,7 +11050,7 @@ rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/bsd/scsi/scsi_native.rs", "sys/bsd/dev/usb/usb_native.rs"]
-notes = "N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs)"
+notes = "N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_log.rs"
@@ -19441,7 +19649,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core)"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -19452,8 +19660,8 @@ rust = "sys/bsd/dev/consfile.rs"
 reason = "stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
 
 [[extra]]
-rust = "sys/bsd/dev/pv/virtio_native.rs"
-reason = "N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); N7.4c: LegacyMap::load (bus_dmamap_load of a SCSI transfer's data for the kernel's XsMap: vioblk, vioscsi); no OpenBSD or LZ source; gone with the native transports (N7.3d); N7.10a.h: LegacyDmaMemory's DmaTag::memory answers the record itself (scaffolding row, PCI's legacy edge)"
+rust = "sys/bsd/dev/bus_dma_native.rs"
+reason = "N7.3d: moved from sys/bsd/dev/pv/virtio_native.rs (git mv), the DMA edge being all that is left; the transport half gone with bsd's virtio transports (LegacyTransport, VecRecord, softc_of, legacy_transport, native_vec_intr, virtio_config_found, present, native_config_change, shadow_fill and the presenter's test), the DMA edge left (LegacyDmaMemory and LegacyMap: the DmaMemory, DmaTag and DmaMap bridges, for the kernel's transports, the PCI fronts and pciecam; scaffolding until N7.11); N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); N7.4c: LegacyMap::load (bus_dmamap_load of a SCSI transfer's data for the kernel's XsMap: vioblk, vioscsi); no OpenBSD or LZ source; gone with the native transports (N7.3d); N7.10a.h: LegacyDmaMemory's DmaTag::memory answers the record itself (scaffolding row, PCI's legacy edge)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -20897,10 +21105,6 @@ reason = "decision 43: host microbenchmarks of the legacy timeout(9) adapter's p
 [[extra]]
 rust = "sys/bsd/benches/legacy_sched.rs"
 reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setrunqueue, remrunqueue, a sleep_setup and unsleep trip) over the host machine double and the kernel crate's doubles, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
-
-[[extra]]
-rust = "sys/bsd/benches/legacy_virtio.rs"
-reason = "decision 43, N7.3a: the before of the kernel benches/dev.rs, the same loops (virtq.cycle1, virtq.cycle3-indirect, virtio.intr-empty) over bsd legacy virtio.rs on a queue built by hand over leaked host memory with a test transport, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
@@ -25249,7 +25453,7 @@ reason = "N5.2: the kernel VFS core's test file system and glue (TestGlue, TestF
 [[extra]]
 rust = "sys/kernel/testutil.rs"
 crate = "kernel"
-reason = "N2.6: the kernel crate's host test doubles of hal's bridges (cfg(test), safe code: the crate forbids unsafe, its tests included); hal's own doubles are crate-private; N5.3: the test glues' FileGlue members of namei (Componentname, Nameidata, UnveilMatch, vnode_of) and the ProcGlue hooks of namei (pledge_namei, the unveil hooks), answered by set_namei_pledge and set_unveil_final, recorded while file_log_on; N5.4: the test glues' vnode_file and the ProcGlue hooks of the system calls (pledge_chown, unveil_add, unveil_removevnode, unveil_set_done, unveil_state), answered by set_pledge_chown, set_unveil_add, set_unveil_paths_pid and the unveil_done flag; pledge_flock answered by set_pledge_flock; N5.9f2: the pool double's npages (whole pages per item out); N6.0: the NetLock double gone (the vnode test takes hal::sync::netlock's real lock); the pool double takes a PageSource (create_with: an item a page of it); pages_reset forgets hal::sync::smr's queues (smr_test_reset); N6.6a0: the pool double keeps a hard limit (counted out before the block is carved, EINVAL below the items out; at the limit None whatever the flags) and the random double fills a buffer from its words; N7.5b: pages_reset also puts hal's host device window back at its start (device_window_test_reset)"
+reason = "N2.6: the kernel crate's host test doubles of hal's bridges (cfg(test), safe code: the crate forbids unsafe, its tests included); hal's own doubles are crate-private; N5.3: the test glues' FileGlue members of namei (Componentname, Nameidata, UnveilMatch, vnode_of) and the ProcGlue hooks of namei (pledge_namei, the unveil hooks), answered by set_namei_pledge and set_unveil_final, recorded while file_log_on; N5.4: the test glues' vnode_file and the ProcGlue hooks of the system calls (pledge_chown, unveil_add, unveil_removevnode, unveil_set_done, unveil_state), answered by set_pledge_chown, set_unveil_add, set_unveil_paths_pid and the unveil_done flag; pledge_flock answered by set_pledge_flock; N5.9f2: the pool double's npages (whole pages per item out); N6.0: the NetLock double gone (the vnode test takes hal::sync::netlock's real lock); the pool double takes a PageSource (create_with: an item a page of it); pages_reset forgets hal::sync::smr's queues (smr_test_reset); N6.6a0: the pool double keeps a hard limit (counted out before the block is carved, EINVAL below the items out; at the limit None whatever the flags) and the random double fills a buffer from its words; N7.5b: pages_reset also puts hal's host device window back at its start (device_window_test_reset); N7.3d: pages_reset_held and pages_install_held, the same for a test that holds MEMORY already (an autoconf machine's setup_root whose driver maps its BARs)"
 
 [[extra]]
 rust = "sys/kernel/benches/vm.rs"
@@ -29776,6 +29980,153 @@ native = ["sys/bsd/dev/ic/pluart.rs::pluart_init_cons"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/dev/fdt/virtio_mmio.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/virtio_mmio.rs"]
+status = "redesigned"
+notes = "N7.3d: virtio_mmio(4) as a native driver of the core's VirtioTransport, beside bsd's copy until the flip (not yet in ioconf); the node's registers a hal Mmio window (unmapped with the transport's last handle, and on every early return: row 369), the device configuration checked against it (row 373), the node's DMA tag through FdtOffer::dma_tag (FdtArgs::dmat), the interrupt's record holding the transport; a failed map answered with a line, the v2 handshake negotiating virtio 1.0 (both feature words, VERSION_1, FEATURES_OK) and QUEUE_READY 0 for a queue with no ring (rows 370-372, fixed by the user's decision of 2026-12-17); host tests over host frames and a test tree; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::VirtioMmioSoftc"
+native = ["VirtioMmio", "VirtioMmioCore"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::VirtioMmioSoftc::io"
+native = ["Regs::get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::VirtioMmioAttachArgs"
+native = []
+kind = "dropped"
+reason = "struct virtio_mmio_attach_args only lent vma_fa to a legacy child; a child gets the core's VirtioArgs and reaches the node through its transport"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::VIRTIO_MMIO_CA"
+native = ["VIRTIO_MMIO"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::VIRTIO_MMIO_FDT_CA"
+native = []
+kind = "dropped"
+reason = "LZ's second cfattach without a match, named by no cfdata row and by no C file (the C has one, virtio_mmio_ca); the one Driver serves the fdt row"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::VIRTIO_MMIO_OPS"
+native = ["MmioHandle"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::msc"
+native = []
+kind = "dropped"
+reason = "the child's handle is an MmioHandle over the core itself; no cast of a struct virtio_softc back to its transport"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_read_queue_size"
+native = ["VirtioMmioCore::read_queue_size"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_setup_queue"
+native = ["VirtioMmioCore::setup_queue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_setup_intrs"
+native = ["MmioHandle::setup_intrs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_get_status"
+native = ["VirtioMmioCore::get_status"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_set_status"
+native = ["VirtioMmioCore::set_status"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::fdt_args"
+native = []
+kind = "dropped"
+reason = "the bus's argument is typed (Driver::Bus = Fdt, an FdtArgs); no void * to cast"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_negotiate_features"
+native = ["VirtioMmioCore::negotiate_features"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::config_reg"
+native = ["VirtioMmioCore::devcfg_at"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_read_device_config_1"
+native = ["VirtioMmioCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_read_device_config_2"
+native = ["VirtioMmioCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_read_device_config_4"
+native = ["VirtioMmioCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_read_device_config_8"
+native = ["VirtioMmioCore::devcfg_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_write_device_config_1"
+native = ["VirtioMmioCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_write_device_config_2"
+native = ["VirtioMmioCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_write_device_config_4"
+native = ["VirtioMmioCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_write_device_config_8"
+native = ["VirtioMmioCore::devcfg_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_intr"
+native = ["VirtioMmioCore::intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_kick"
+native = ["MmioHandle::kick"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_intr_barrier"
+native = ["VirtioMmioCore::intr_barrier"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/fdt/virtio_mmio.rs::virtio_mmio_intr_establish"
+native = []
+kind = "dropped"
+reason = "the trait's default, VirtioTransport::intr_establish, is the C's ENXIO: virtio_mmio has one interrupt for the node"
+
+[[module]]
 rust = "sys/kernel/dev/fdt/simplefb.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/simplefb.rs"]
@@ -30019,7 +30370,7 @@ rust = "sys/kernel/dev/pv/virtio.rs"
 crate = "kernel"
 lz = ["sys/dev/pv/virtio.rs", "sys/dev/pv/virtiovar.rs"]
 status = "redesigned"
-notes = "N7.3a: the virtio core in the kernel, 0 unsafe. struct virtqueue as Virtqueue, a plain value owned by its child's state: the rings one hal::dev::dma::DmaBuf of the C's size and layout (bus_dmamem_alloc_range below VIRTIO_PAGE_SIZE << 32, map, create, load in one, U13: the four failure messages are the first), reached at virtioreg.rs's offsets, every sync a DmaBuf::sync of the C's range; vq_entries an MArray of M_DEVBUF with the free list an index threaded through it (nfree counts it, virtio_free_vq's walk O(1)); every mutating method &mut self, the transport a parameter where the C follows vq_owner; event_idx copied at alloc and init; the barriers core::sync::atomic::fence (P35). struct virtio_ops and the softc members a child sets -> the trait VirtioTransport (Box<dyn> per child, P38), sc_active_features/sc_indirect/sc_version_1 -> Features; vq_done and sc_config_change -> the trait VirtioChild of the child's state, handed to the transport as a ChildRef (AnyArc + monomorphised fns); struct virtio_attach_args -> VirtioArgs ('static under Aux::Typed, the transport's constructor, the legacy transport's arguments as scaffolding). A queue the device was told about keeps its ring when dropped (P43). Stricter than the C: a used slot outside the queue, an unreserved enqueue, a direct trim past the queue panic. Host doubles (feature doubles): FakeTransport, FakeDma, DeviceView, test_node. bsd's virtio.rs, virtiovar.rs and virtioreg.rs stay for the five legacy children and the transports until N7.3d"
+notes = "N7.3a: the virtio core in the kernel, 0 unsafe. struct virtqueue as Virtqueue, a plain value owned by its child's state: the rings one hal::dev::dma::DmaBuf of the C's size and layout (bus_dmamem_alloc_range below VIRTIO_PAGE_SIZE << 32, map, create, load in one, U13: the four failure messages are the first), reached at virtioreg.rs's offsets, every sync a DmaBuf::sync of the C's range; vq_entries an MArray of M_DEVBUF with the free list an index threaded through it (nfree counts it, virtio_free_vq's walk O(1)); every mutating method &mut self, the transport a parameter where the C follows vq_owner; event_idx copied at alloc and init; the barriers core::sync::atomic::fence (P35). struct virtio_ops and the softc members a child sets -> the trait VirtioTransport (Box<dyn> per child, P38), sc_active_features/sc_indirect/sc_version_1 -> Features; vq_done and sc_config_change -> the trait VirtioChild of the child's state, handed to the transport as a ChildRef (AnyArc + monomorphised fns); struct virtio_attach_args -> VirtioArgs ('static under Aux::Typed, the transport's constructor, the legacy transport's arguments as scaffolding). A queue the device was told about keeps its ring when dropped (P43). Stricter than the C: a used slot outside the queue, an unreserved enqueue, a direct trim past the queue panic. Host doubles (feature doubles): FakeTransport, FakeDma, DeviceView, test_node. bsd's virtio.rs, virtiovar.rs and virtioreg.rs stayed for the legacy children and the transports until N7.3d, which deleted them with the legacy transports; N7.3d: the unit table VIRTIO_UNITS for both native transports (virtio_cd), ChildState and Attached, virtio_check_vqs over the child's QueueSetups, the debug helpers; a test of two drivers numbering from VIRTIO_UNITS"
 
 [[module.fn]]
 lz = "sys/dev/pv/virtio.rs::virtio_init_vq"
@@ -30427,6 +30778,22 @@ kind = "merged"
 lz = "sys/dev/pv/virtiovar.rs::virtio_has_feature"
 native = ["Features::has"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/virtio.rs::virtio_vq_dump"
+native = ["Virtqueue::dump"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/virtio.rs::VIRTIO_CD"
+native = ["VIRTIO_UNITS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pv/virtio.rs::virtio_intr_name"
+native = []
+kind = "dropped"
+reason = "LZ's port helper, not the C's: each transport leaks its own vector names (MBox::leak in virtio_pci_msix_establish and virtio_mmio_attach_finish), as the C writes them into its softc"
 
 [[module]]
 rust = "sys/kernel/dev/pv/if_vio.rs"
@@ -31238,7 +31605,7 @@ rust = "sys/kernel/dev/pv/virtioreg.rs"
 crate = "kernel"
 lz = ["sys/dev/pv/virtioreg.rs"]
 status = "redesigned"
-notes = "N7.3a: virtioreg.h in the kernel: the ids, feature and status bits and the ring structures as LZ's, plus the ring layout as byte offsets taken with offset_of! (VRING_DESC_*, VRING_AVAIL_*, VRING_USED_*, VRING_USED_ELEM_*), checked against the C's numbers and a packed mirror; the kernel's copy beside bsd's until N7.3d"
+notes = "N7.3a: virtioreg.h in the kernel: the ids, feature and status bits and the ring structures as LZ's, plus the ring layout as byte offsets taken with offset_of! (VRING_DESC_*, VRING_AVAIL_*, VRING_USED_*, VRING_USED_ELEM_*), checked against the C's numbers and a packed mirror; the kernel's copy beside bsd's until N7.3d, the only one since (bsd's deleted with the legacy core)"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/cd.rs"

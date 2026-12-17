@@ -23,7 +23,8 @@
 //! ```text
 //! cargo xtask diff-openbsd [--arch A]... [--smp N] [fetch | install | run | powerbtn]
 //! cargo xtask diff-openbsd --arch A [--ipmi] [--nic MODEL] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--ukc CMD]...
-//!                           [--virtio-rng] [--balloon] [--virtio-gpu] [--parallel FILE] [--pcspk]
+//!                           [--virtio-rng] [--balloon] [--virtio-gpu] [--virtio-mmio-modern]
+//!                           [--parallel FILE] [--pcspk]
 //!                           [--audio MODEL] [--sendkey-after LINE --sendkeys KEYS]...
 //!                           [--monitor-after LINE --monitor CMD]... [--machine pc]
 //!                           [--ide|--megasas|...|--floppy FILE]... [--sh CMD] probe
@@ -166,8 +167,17 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
             }
             // A device option: `hwopts::set` or `devices::set_from_args` (main) has recorded
             // it; `probe` adds the device.
-            "--ipmi" | "--usb" | "--virtio-rng" | "--balloon" | "--virtio-gpu" | "--pcspk"
-            | "--expect-tone" | "--usb-mouse" | "--usb-tablet" | "--usb-wacom-tablet"
+            "--ipmi"
+            | "--usb"
+            | "--virtio-rng"
+            | "--balloon"
+            | "--virtio-gpu"
+            | "--pcspk"
+            | "--virtio-mmio-modern"
+            | "--expect-tone"
+            | "--usb-mouse"
+            | "--usb-tablet"
+            | "--usb-wacom-tablet"
             | "--usb-ccid" => {}
             "--usb-hc" | "--nic" | "--audio" | "--parallel" | "--monitor-after" | "--monitor"
             | "--sendkey-after" | "--sendkeys" | "--machine" | "--scsi-cd" => {

@@ -87,15 +87,12 @@ use crate::dev::bio::bioattach;
 use crate::dev::fdt::gpiokeys::{GPIOKEYS_CA, GPIOKEYS_CD};
 use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
-use crate::dev::fdt::virtio_mmio::VIRTIO_MMIO_CA;
 use crate::dev::ic::ahci::AHCI_CD;
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ipmi::IPMI_CD;
 use crate::dev::pci::ahci_pci::AHCI_PCI_CA;
 use crate::dev::pci::if_em::{EM_CA, EM_CD};
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
-use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
-use crate::dev::pv::virtio::VIRTIO_CD;
 use crate::dev::rd::rdattach;
 use crate::dev::sdmmc::sdhc::SDHC_CD;
 use crate::dev::sdmmc::sdmmc::{SDMMC_CA, SDMMC_CD};
@@ -140,6 +137,7 @@ use kernel::dev::fdt::pciecam::PCIECAM;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
+use kernel::dev::fdt::virtio_mmio::VIRTIO_MMIO;
 use kernel::dev::mii::rgephy::RGEPHY;
 use kernel::dev::mii::rlphy::RLPHY;
 use kernel::dev::mii::ukphy::UKPHY;
@@ -153,6 +151,7 @@ use kernel::dev::pci::ohci_pci::OHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
 use kernel::dev::pci::uhci_pci::UHCI;
+use kernel::dev::pci::virtio_pci::VIRTIO_PCI;
 use kernel::dev::pci::xhci_pci::XHCI;
 use kernel::dev::pv::if_vio::VIO;
 use kernel::dev::pv::vioblk::VIOBLK;
@@ -214,6 +213,13 @@ static CPU: CpuDriver<crate::kern::proc_glue::BsdProcGlue> = CpuDriver::new();
 /// (`kernel::dev::fdt::psci::PSCI`, the row's `Cfdata::native`, N7.2b2a). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static PSCI_CD: Cfdriver = Cfdriver::new(b"psci", DV_DULL, 0);
+
+/// `virtio_cd`: the name `cfdata[3]` and `cfdata[16]` print in UKC's listings, `CD_COCOVM` as
+/// the C's; the drivers are the kernel's (`kernel::dev::fdt::virtio_mmio::VIRTIO_MMIO` and
+/// `kernel::dev::pci::virtio_pci::VIRTIO_PCI`, the rows' `Cfdata::native`, whose units are one
+/// table, `VIRTIO_UNITS`, N7.3d). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
+/// the kernel's (N9.1).
+pub static VIRTIO_CD: Cfdriver = Cfdriver::new(b"virtio", DV_DULL, CD_COCOVM);
 
 /// `vio_cd`: the name `cfdata[4]` prints in UKC's listings, `DV_IFNET` and `CD_COCOVM` as the
 /// C's; the driver is the kernel's (`kernel::dev::pv::if_vio::VIO`, the row's
@@ -585,9 +591,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&AGTIMER),
-    // 3: virtio* at fdt?
+    // 3: virtio* at fdt? (the kernel's driver, N7.3d)
     Cfdata::new(
-        &VIRTIO_MMIO_CA,
+        &CFATTACH_NATIVE,
         &VIRTIO_CD,
         0,
         FSTATE_STAR,
@@ -596,7 +602,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
+    )
+    .native(&VIRTIO_MMIO),
     // 4: vio* at virtio? (the kernel's driver, N7.3b)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -753,9 +760,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&PCI),
-    // 16: virtio* at pci?
+    // 16: virtio* at pci? (the kernel's driver, N7.3d)
     Cfdata::new(
-        &VIRTIO_PCI_CA,
+        &CFATTACH_NATIVE,
         &VIRTIO_CD,
         0,
         FSTATE_STAR,
@@ -764,7 +771,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&VIRTIO_PCI),
     // 17: azalia* at pci? (the kernel's driver, N7.12c)
     Cfdata::new(
         &CFATTACH_NATIVE,

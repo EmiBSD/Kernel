@@ -37,12 +37,20 @@
 //! 1.0 capabilities.
 //!
 //! Upstream: sys/dev/pci/virtio_pcireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/pci/virtio_pcireg.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The structures are `__packed` in C; their natural layout has no padding, so `#[repr(C)]`
 //!   gives the same offsets (checked at compile time). Capabilities are read out of
 //!   configuration space a register at a time, so they are built from the 32-bit words
 //!   (`VirtioPciCap::from_regs`) instead of through the C's union with `pcireg_t reg[]`.
+//!
+//! ## Redesign
+//! - N7.3d: moved into the kernel with virtio_pci(4), its only user; `Pcireg` is the kernel's
+//!   (`kernel::dev::pci::pcivar`). The common configuration's member offsets the transport
+//!   reads and writes are constants here (`COMMON_*`, `core::mem::offset_of!` of the C's
+//!   layout, so a member and its offset cannot disagree), and `VIRTIO_PCI_CAP_LEN` is the
+//!   capability's size, the shortest one the transport accepts.
 
 use core::mem::offset_of;
 
@@ -195,6 +203,45 @@ pub struct VirtioPciCommonCfg {
     pub queue_used: u64,
 }
 
+/// `sizeof(struct virtio_pci_cap)`: a capability's 16 bytes, the four registers
+/// [`VirtioPciCap::from_regs`] reads.
+pub const VIRTIO_PCI_CAP_LEN: usize = size_of::<VirtioPciCap>();
+
+/// `offsetof(struct virtio_pci_common_cfg, device_feature_select)`.
+pub const COMMON_DEVICE_FEATURE_SELECT: usize =
+    offset_of!(VirtioPciCommonCfg, device_feature_select);
+/// `offsetof(.., device_feature)`.
+pub const COMMON_DEVICE_FEATURE: usize = offset_of!(VirtioPciCommonCfg, device_feature);
+/// `offsetof(.., driver_feature_select)`.
+pub const COMMON_DRIVER_FEATURE_SELECT: usize =
+    offset_of!(VirtioPciCommonCfg, driver_feature_select);
+/// `offsetof(.., driver_feature)`.
+pub const COMMON_DRIVER_FEATURE: usize = offset_of!(VirtioPciCommonCfg, driver_feature);
+/// `offsetof(.., config_msix_vector)`.
+pub const COMMON_CONFIG_MSIX_VECTOR: usize = offset_of!(VirtioPciCommonCfg, config_msix_vector);
+/// `offsetof(.., num_queues)`.
+pub const COMMON_NUM_QUEUES: usize = offset_of!(VirtioPciCommonCfg, num_queues);
+/// `offsetof(.., device_status)`.
+pub const COMMON_DEVICE_STATUS: usize = offset_of!(VirtioPciCommonCfg, device_status);
+/// `offsetof(.., queue_select)`.
+pub const COMMON_QUEUE_SELECT: usize = offset_of!(VirtioPciCommonCfg, queue_select);
+/// `offsetof(.., queue_size)`.
+pub const COMMON_QUEUE_SIZE: usize = offset_of!(VirtioPciCommonCfg, queue_size);
+/// `offsetof(.., queue_msix_vector)`.
+pub const COMMON_QUEUE_MSIX_VECTOR: usize = offset_of!(VirtioPciCommonCfg, queue_msix_vector);
+/// `offsetof(.., queue_enable)`.
+pub const COMMON_QUEUE_ENABLE: usize = offset_of!(VirtioPciCommonCfg, queue_enable);
+/// `offsetof(.., queue_notify_off)`.
+pub const COMMON_QUEUE_NOTIFY_OFF: usize = offset_of!(VirtioPciCommonCfg, queue_notify_off);
+/// `offsetof(.., queue_desc)`.
+pub const COMMON_QUEUE_DESC: usize = offset_of!(VirtioPciCommonCfg, queue_desc);
+/// `offsetof(.., queue_avail)`.
+pub const COMMON_QUEUE_AVAIL: usize = offset_of!(VirtioPciCommonCfg, queue_avail);
+/// `offsetof(.., queue_used)`.
+pub const COMMON_QUEUE_USED: usize = offset_of!(VirtioPciCommonCfg, queue_used);
+/// `sizeof(struct virtio_pci_common_cfg)`: the shortest common region the transport accepts.
+pub const COMMON_CFG_LEN: usize = size_of::<VirtioPciCommonCfg>();
+
 // The C's `__packed` offsets.
 const _: () = {
     assert!(size_of::<VirtioPciCap>() == 16);
@@ -243,6 +290,36 @@ mod tests {
         assert_eq!(cap.bar, 4);
         assert_eq!(cap.offset, 0);
         assert_eq!(cap.length, 0x1000);
+    }
+
+    // The common configuration's members at the offsets of the C's `__packed` layout (the
+    // virtio 1.0 specification's table 4.1.4.3), member by member, and the sizes.
+    #[test]
+    fn the_layouts_are_the_c_headers() {
+        for &(name, off, c) in &[
+            ("device_feature_select", COMMON_DEVICE_FEATURE_SELECT, 0),
+            ("device_feature", COMMON_DEVICE_FEATURE, 4),
+            ("driver_feature_select", COMMON_DRIVER_FEATURE_SELECT, 8),
+            ("driver_feature", COMMON_DRIVER_FEATURE, 12),
+            ("config_msix_vector", COMMON_CONFIG_MSIX_VECTOR, 16),
+            ("num_queues", COMMON_NUM_QUEUES, 18),
+            ("device_status", COMMON_DEVICE_STATUS, 20),
+            ("queue_select", COMMON_QUEUE_SELECT, 22),
+            ("queue_size", COMMON_QUEUE_SIZE, 24),
+            ("queue_msix_vector", COMMON_QUEUE_MSIX_VECTOR, 26),
+            ("queue_enable", COMMON_QUEUE_ENABLE, 28),
+            ("queue_notify_off", COMMON_QUEUE_NOTIFY_OFF, 30),
+            ("queue_desc", COMMON_QUEUE_DESC, 32),
+            ("queue_avail", COMMON_QUEUE_AVAIL, 40),
+            ("queue_used", COMMON_QUEUE_USED, 48),
+        ] {
+            assert_eq!(off, c, "{name}");
+        }
+        assert_eq!(COMMON_CFG_LEN, 56);
+        assert_eq!(VIRTIO_PCI_CAP_LEN, 16);
+        assert_eq!(size_of::<VirtioPciNotifyCap>(), 20);
+        assert_eq!(offset_of!(VirtioPciNotifyCap, notify_off_multiplier), 16);
+        assert_eq!(size_of::<VirtioPciCfgCap>(), 20);
     }
 }
 /* </TESTS> */

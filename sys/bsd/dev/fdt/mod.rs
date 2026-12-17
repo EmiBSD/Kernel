@@ -21,7 +21,8 @@
 //!
 //! pluart(4)'s attachment is the kernel's since N7.3c (`kernel::dev::fdt::pluart_fdt`; the
 //! console's `pluart_init_cons` is `dev/ic/pluart.rs`'s); the rest attach with
-//! autoconfiguration: `virtio_mmio` is the virtio transport of the `virtio,mmio` nodes (`virtio* at fdt?`);
+//! autoconfiguration: the virtio transport of the `virtio,mmio` nodes (`virtio* at fdt?`) is the
+//! kernel's since N7.3d (`kernel::dev::fdt::virtio_mmio`);
 //! psci(4) (`psci* at fdt? early 1`, M13) is the kernel's since N7.2b2a (`kernel::dev::fdt`) and
 //! the firmware's frame buffer, `simplefb* at fdt?` (M13), since N7.9a/c; `pciecam`, the
 //! generic ECAM PCIe host bridge (`pciecam* at fdt?`, M12), is the kernel's since N7.5d
@@ -33,5 +34,4 @@
 pub mod gpiokeys;
 pub mod ipmi_fdt;
 pub mod plgpio;
-pub mod virtio_mmio;
 /* </CODE> */

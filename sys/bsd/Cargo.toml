@@ -44,14 +44,6 @@ name = "legacy_pf"
 path = "benches/legacy_pf.rs"
 harness = false
 
-# Host microbenchmarks of the legacy virtio core (N7.3a, decision 43; benches/legacy_virtio.rs),
-# the "before" of the kernel's benches/dev.rs, on a queue built by hand over host memory, never
-# a kernel image: `cargo bench -p bsd --bench legacy_virtio [--profile dev]`.
-[[bench]]
-name = "legacy_virtio"
-path = "benches/legacy_virtio.rs"
-harness = false
-
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
 default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
@@ -89,7 +81,7 @@ wsemul_dumb = ["kernel/wsemul_dumb"]  # OpenBSD `option WSEMUL_DUMB` -> the kern
 wsemul_no_vt100 = ["kernel/wsemul_no_vt100"] # OpenBSD `option WSEMUL_NO_VT100` -> the kernel's wsemul table does not offer the vt100 emulation (compiled on every build for its host tests)
 wsdisplay_compat_usl = ["kernel/wsdisplay_compat_usl"] # OpenBSD `option WSDISPLAY_COMPAT_USL` -> wsdisplay(4)'s VT_*/KD* ioctls and process-controlled screen switching (kernel::dev::wscons::wsdisplay_compat_usl); default (both GENERICs have it)
 wsdisplay_compat_rawkbd = ["kernel/wsdisplay_compat_rawkbd"] # OpenBSD `option WSDISPLAY_COMPAT_RAWKBD` -> raw scancodes through wsdisplay (WSKBDIO_SETMODE per screen), needed for X11; default (both GENERICs have it)
-viocon = []       # amd64 GENERIC's commented-out `#viocon* at virtio?`, uncommented -> viocon(4) in amd64's ioconf.rs and cdevsw 94 (NVIOCON 1); dev/pv/viocon.rs compiles on every build (M16d)
+viocon = []       # amd64 GENERIC's commented-out `#viocon* at virtio?`, uncommented -> viocon(4) in amd64's ioconf.rs and cdevsw 94 (NVIOCON 1); dev/pv/viocon.rs compiles for machine_x86 only since N7.3d (M16d; amd64's, N10)
 
 [dependencies]
 # The crates of docs/ZERO_UNSAFE.md section 0: bsd calls down into them, never the reverse.

@@ -1392,6 +1392,13 @@ pub fn pmap_boot() -> &'static LegacyLend {
 /// segments may be loaded next.
 pub fn pages_reset() -> MutexGuard<'static, ()> {
     let guard = lock(&MEMORY);
+    pages_reset_held(&guard);
+    guard
+}
+
+/// [`pages_reset`] for a test that holds [`MEMORY`] already (`held`, the guard of an
+/// autoconf machine's `setup_root`, whose drivers map their devices).
+pub fn pages_reset_held(_held: &MutexGuard<'static, ()>) {
     let _ = pmap_boot();
     uvm_page_test_reset();
     hal::sync::smr::smr_test_reset();
@@ -1401,7 +1408,6 @@ pub fn pages_reset() -> MutexGuard<'static, ()> {
     hal::arch::host::device_window_test_reset();
     UVMEXP.pagesize.store(TEST_PAGE as i32, Ordering::Relaxed);
     uvm_setpagesize();
-    guard
 }
 
 /// The page system over `segs` (page frame ranges, every frame available) and `constraints`
@@ -1425,13 +1431,25 @@ pub fn pages_setup(
 /// one segment, no constraint: its frames are memory through the host pmap's identity direct
 /// map, for the tests that write the pages they get (`vm::km`). [`MEMORY`] held.
 pub fn pages_install(bytes: usize) -> MutexGuard<'static, ()> {
+    let guard = lock(&MEMORY);
+    pages_install_held(&guard, bytes);
+    guard
+}
+
+/// [`pages_install`] for a test that holds [`MEMORY`] already (`held`: an autoconf machine's
+/// `setup_root`, whose drivers map their devices; virtio_pci's tests, N7.3d).
+pub fn pages_install_held(held: &MutexGuard<'static, ()>, bytes: usize) {
     let block: &'static mut [u8] = vec![0u8; bytes + TEST_PAGE].leak();
     let base = block
         .as_ptr()
         .expose_provenance()
         .next_multiple_of(TEST_PAGE);
     let (start, end) = (base / TEST_PAGE, (base + bytes) / TEST_PAGE);
-    pages_setup(&[(start, end)], &[])
+    pages_reset_held(held);
+    if uvm_page_physload(start, end, start, end, 0, HOST_SEGS).is_err() {
+        crate::assert::kpanic(format_args!("pages_install: the segment was refused"));
+    }
+    uvm_page_init(&[]);
 }
 
 /// The machine's constants of `vm::init` for the host tests: amd64's numbers, no DMA
