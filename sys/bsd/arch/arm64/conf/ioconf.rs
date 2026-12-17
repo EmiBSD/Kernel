@@ -111,7 +111,6 @@ use crate::dev::rd::rdattach;
 use crate::dev::sdmmc::sdhc::SDHC_CD;
 use crate::dev::sdmmc::sdmmc::{SDMMC_CA, SDMMC_CD};
 use crate::dev::softraid::{SOFTRAID_CA, SOFTRAID_CD};
-use crate::dev::usb::uaudio::{UAUDIO_CA, UAUDIO_CD};
 use crate::dev::usb::ucom::{UCOM, UCOM_CD};
 use crate::dev::usb::uftdi::{UFTDI, UFTDI_CD};
 use crate::dev::usb::ugen::{UGEN, UGEN_CD};
@@ -167,6 +166,7 @@ use kernel::dev::pv::viornd::VIORND;
 use kernel::dev::pv::vioscsi::VIOSCSI;
 use kernel::dev::scsi::scsiconf::SCSIBUS;
 use kernel::dev::usb::if_cdce::CDCE;
+use kernel::dev::usb::uaudio::UAUDIO;
 use kernel::dev::usb::uhidev::UHIDEV;
 use kernel::dev::usb::uhub::UHUB;
 use kernel::dev::usb::usb::USB;
@@ -312,6 +312,11 @@ pub static UHUB_CD: Cfdriver = Cfdriver::new(b"uhub", DV_DULL, 0);
 /// (`kernel::dev::usb::uhidev::UHIDEV`, the row's `Cfdata::native`, N7.10b). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static UHIDEV_CD: Cfdriver = Cfdriver::new(b"uhidev", DV_DULL, 0);
+
+/// `uaudio_cd`: the name `cfdata[62]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::usb::uaudio::UAUDIO`, the row's `Cfdata::native`, N7.10d). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static UAUDIO_CD: Cfdriver = Cfdriver::new(b"uaudio", DV_DULL, 0);
 
 /// `ehci_cd`: the name `cfdata[64]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
 /// the driver is the kernel's (`kernel::dev::pci::ehci_pci::EHCI`, the row's
@@ -1281,9 +1286,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&UHID),
-    // 62: uaudio* at uhub?
+    // 62: uaudio* at uhub? (the kernel's driver, N7.10d)
     Cfdata::new(
-        &UAUDIO_CA,
+        &CFATTACH_NATIVE,
         &UAUDIO_CD,
         0,
         FSTATE_STAR,
@@ -1292,7 +1297,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHUB,
         LN_UHUB,
         0,
-    ),
+    )
+    .native(&UAUDIO),
     // 63: ugen* at uhub?
     Cfdata::new(
         &CFATTACH_NATIVE,

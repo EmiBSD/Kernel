@@ -38,6 +38,7 @@
 //! and its parent uftdi(4) (`uftdi`, with the chip's requests, `uftdireg`).
 //! Then (N7.10e) the generic driver, ugen(4) (`ugen`), and cdce(4), the CDC Ethernet
 //! adapters (`if_cdce`, `if_cdcereg`).
+//! Then the audio class driver, uaudio(4) (`uaudio`, N7.10d), over `dev::audio`.
 
 pub mod ehci;
 pub mod ehcireg;
@@ -47,6 +48,7 @@ pub mod if_cdcereg;
 pub mod ohci;
 pub mod ohcireg;
 pub mod ohcivar;
+pub mod uaudio;
 pub mod ucom;
 pub mod ucomvar;
 pub mod uftdi;
