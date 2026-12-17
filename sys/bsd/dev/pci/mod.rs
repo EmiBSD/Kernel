@@ -60,21 +60,12 @@ pub mod cy82c693var;
 pub mod eap;
 #[forbid(unsafe_code)]
 pub mod eapreg;
-#[forbid(unsafe_code)]
-pub mod gcu_reg;
-#[forbid(unsafe_code)]
-pub mod gcu_var;
 #[cfg(machine_x86)]
 pub mod ichiic;
 #[forbid(unsafe_code)]
 pub mod ichreg;
 #[cfg(machine_x86)]
 pub mod if_dc_pci;
-pub mod if_em;
-pub mod if_em_hw;
-#[forbid(unsafe_code)]
-pub mod if_em_osdep;
-pub mod if_em_soc;
 #[cfg(machine_x86)]
 pub mod if_fxp_pci;
 #[cfg(machine_x86)]
