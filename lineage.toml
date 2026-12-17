@@ -5910,8 +5910,8 @@ reason = "the transfer's buffer is its own DMA memory (owned.dmabuf), written an
 
 [[module.fn]]
 lz = "sys/dev/usb/uaudio.rs::UaudioXfer::sizes"
-native = ["UaudioXfer::reclaim"]
-kind = "renamed"
+native = ["UaudioXfer::reclaim", "UaudioXfer::submit"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/dev/usb/uaudio.rs::UAUDIO_CD"

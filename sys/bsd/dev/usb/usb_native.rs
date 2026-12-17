@@ -451,15 +451,12 @@ pub use kernel::dev::usb::usbdi::{
 };
 
 /// `struct usb_dma` of a shadow transfer: the bounce buffer [`usbd_alloc_buffer`] made, what
-/// the driver reads and writes as the transfer's DMA buffer (`KERNADDR`), and the kernel
-/// transfer whose DMA buffer it stands for.
+/// the driver reads and writes as the transfer's DMA buffer (`KERNADDR`).
 pub struct UsbDma {
     /// The buffer (`malloc(M_USB)`), `None` before `usbd_alloc_buffer`.
     ptr: Cell<Option<NonNull<u8>>>,
     /// Its size.
     len: Cell<usize>,
-    /// The kernel transfer that holds the device buffer, set with the bounce buffer.
-    kx: Cell<Option<XferRef>>,
 }
 
 impl UsbDma {
@@ -468,7 +465,6 @@ impl UsbDma {
         Self {
             ptr: Cell::new(None),
             len: Cell::new(0),
-            kx: Cell::new(None),
         }
     }
 
@@ -478,7 +474,6 @@ impl UsbDma {
             free(p, M_USB, self.len.get().max(1));
         }
         self.len.set(0);
-        drop(self.kx.take());
     }
 }
 
@@ -1234,7 +1229,6 @@ pub fn usbd_alloc_buffer(xfer: &UsbdXfer, size: u32) -> Option<NonNull<u8>> {
     let p = malloc((size as usize).max(1), M_USB, M_NOWAIT | M_ZERO)?;
     xfer.dmabuf.ptr.set(Some(p));
     xfer.dmabuf.len.set(size as usize);
-    xfer.dmabuf.kx.set(Some(xfer.kx.clone()));
     Some(p)
 }
 

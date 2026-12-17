@@ -106,11 +106,31 @@
 //! - `uaudio_stream_open`'s sizing (samples per frame, `safe_blksz`, `nframes_max`,
 //!   `maxpkt`, `nxfers` and the two size checks) is the helper `uaudio_stream_calc`, so the
 //!   host tests run it; `uaudio_stream_open` calls it first, as the C computes it first.
-//! - `uaudio_psync_intr` reads each frame of the sync transfer at its own offset and builds
-//!   the value in unsigned arithmetic; the C reads the transfer's first bytes for every
-//!   frame (`xfer->buf[3]`, `buf` never advanced) and shifts the fourth byte into an
+//! - `uaudio_psync_intr` reads each frame's four bytes at the frame's offset and builds the
+//!   value in unsigned arithmetic; the C advances `buf` per frame but reads every frame's
+//!   fourth byte from the transfer's first frame (`xfer->buf[3]`), and shifts it into an
 //!   `int32_t`'s sign bit before multiplying it (row 908). With one frame per sync transfer
 //!   the values are the C's.
+//! - The walks over the unit circuit stop after one step a unit: a chain the device made
+//!   circular (a feature unit that is its own source, a clock selector that selects
+//!   itself) ends as the C's `NULL` case (no name in `uaudio_setname_*`, no clock in
+//!   `uaudio_clock` and `uaudio_alt_getrates`), where the C walks it for ever at attach or at
+//!   open(2) (row 910).
+//! - `uaudio_process_unit` refuses a circuit nested more than `UAUDIO_DEPTH_MAX` (16) units
+//!   deep, the C's failure path of a bad descriptor, with a message; the C recurses as deep
+//!   as the device's chain, past its kernel stack (row 911). Measured in the arm64 kernel
+//!   (`llvm-objdump` of the prologues): 208 bytes for `uaudio_process_unit`'s frame and 160
+//!   for `uaudio_process_srcs`', so the cap holds the walk under 6 KB of the 24 KB
+//!   (`USPACE`) stack; a real device's circuit is a few units deep.
+//! - An alternate setting without channels or a sample size (no general or format
+//!   descriptor) is skipped; the C keeps it with `nch` 0 and `bps` uninitialised, and the
+//!   stream's sizing divides by them (row 912).
+//! - The `*_xfer` preparations advance `data_nextxfer` (`sync_nextxfer`) before the transfer
+//!   starts, where the C starts it first: a play data start that completes at once with
+//!   `USBD_IOERROR` (the controller gone) runs a call-back that finds the next transfer
+//!   expected and returns as for a wrong transfer, where the C's `uaudio_pdata_intr`, which
+//!   accepts that status, would count it played (the sync and record call-backs return on
+//!   any error in both).
 //! - An underrun sends what the ring holds where audio(4) committed its missing block, as the
 //!   C does (`uaudio_underrun`'s "actually silence" is the previous lap's audio): kept, the
 //!   user's decision pending (row 909).
@@ -411,6 +431,12 @@ pub const UAUDIO_MIX_ENUM: i32 = 2;
 
 /// `UAUDIO_NXFERS_MIN`: the fewest transfers a stream keeps in flight.
 pub const UAUDIO_NXFERS_MIN: u32 = 2;
+
+/// How deep `uaudio_process_unit` nests over a unit's sources before the configuration is
+/// refused as malformed (docs/OPENBSD_BUGS.md row 911): about 370 bytes of stack a level on
+/// arm64 (its frame and `uaudio_process_srcs`'), 6 KB at most of a 24 KB kernel stack; a
+/// real device's circuit is a few units deep.
+pub const UAUDIO_DEPTH_MAX: u32 = 16;
 /// `UAUDIO_NXFERS_MAX`: the most transfers a stream keeps in flight.
 pub const UAUDIO_NXFERS_MAX: usize = 8;
 
@@ -637,6 +663,8 @@ impl UaudioConf {
             s = self.units[cur].src_next;
             Some(cur)
         })
+        // a list the device made circular ends after one pass over the units (row 910)
+        .take(self.units.len())
     }
 }
 
@@ -1390,8 +1418,12 @@ pub fn uaudio_alt_getrates(conf: &UaudioConf, p: &UaudioAlt) -> i32 {
             } else {
                 conf.rclock
             };
-            // The C dereferences a missing clock; see the module's deviations.
-            while let Some(ui) = u {
+            // The C dereferences a missing clock, and follows a chain the device made
+            // circular for ever; see the module's deviations (rows 903 and 910).
+            for _ in 0..conf.units.len() {
+                let Some(ui) = u else {
+                    return 0;
+                };
                 let unit = &conf.units[ui];
                 match unit.type_ {
                     UAUDIO_AC_CLKSRC => return uaudio_ranges_getrates(&unit.rates, mult, div),
@@ -1407,9 +1439,10 @@ pub fn uaudio_alt_getrates(conf: &UaudioConf, p: &UaudioAlt) -> i32 {
     }
 }
 
-/// `uaudio_clock`: the clock source unit of a clock chain.
+/// `uaudio_clock`: the clock source unit of a clock chain; none for a chain without one,
+/// or one longer than the units (a cycle the device built, row 910).
 pub fn uaudio_clock(conf: &UaudioConf, mut u: Option<usize>) -> Option<usize> {
-    loop {
+    for _ in 0..conf.units.len() {
         let ui = u?;
         let unit = &conf.units[ui];
         match unit.type_ {
@@ -1419,6 +1452,7 @@ pub fn uaudio_clock(conf: &UaudioConf, mut u: Option<usize>) -> Option<usize> {
             _ => return None,
         }
     }
+    None
 }
 
 /// `uaudio_getrates`: the rates bitmap of a parameter set for `mode`.
@@ -1582,6 +1616,7 @@ pub fn uaudio_process_srcs<D: UaudioDev + ?Sized>(
     u: usize,
     units: UaudioBlob<'_>,
     p: &mut UaudioBlob<'_>,
+    depth: u32,
 ) -> bool {
     let Some(npin) = uaudio_getnum(p, 1) else {
         return false;
@@ -1591,7 +1626,7 @@ pub fn uaudio_process_srcs<D: UaudioDev + ?Sized>(
         let Some(sid) = uaudio_getnum(p, 1) else {
             return false;
         };
-        let Some(s) = uaudio_process_unit(sc, conf, Some(u), sid, units) else {
+        let Some(s) = uaudio_process_unit(sc, conf, Some(u), sid, units, depth + 1) else {
             return false;
         };
         conf.units[s].src_next = None;
@@ -1643,15 +1678,24 @@ pub fn uaudio_unit_getdesc(id: u32, mut units: UaudioBlob<'_>) -> Option<(Uaudio
 }
 
 /// `uaudio_process_unit`: parses unit `id`, possibly processing its sources recursively;
-/// `dest` is the unit it feeds, if any. Returns the unit (the C's `*rchild`), `None` on
-/// error.
+/// `dest` is the unit it feeds, if any, and `depth` how many units feed through to it.
+/// Returns the unit (the C's `*rchild`), `None` on error.
 pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
     sc: &D,
     conf: &mut UaudioConf,
     dest: Option<usize>,
     id: u32,
     units: UaudioBlob<'_>,
+    depth: u32,
 ) -> Option<usize> {
+    if depth >= UAUDIO_DEPTH_MAX {
+        printf(format_args!(
+            "{}: unit {:02} nested too deep\n",
+            sc.devname(),
+            id
+        ));
+        return None;
+    }
     let (mut p, subtype) = uaudio_unit_getdesc(id, units)?;
 
     // find this unit on the list as it may be already processed as the source of another
@@ -1709,7 +1753,7 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
             }
             if conf.version == UAUDIO_V2 {
                 let clk = uaudio_getnum(&mut p, 1)?;
-                let c = uaudio_process_unit(sc, conf, None, clk, units)?;
+                let c = uaudio_process_unit(sc, conf, None, clk, units, depth + 1)?;
                 conf.units[u].clock = Some(c);
             }
             conf.units[u].nch = uaudio_getnum(&mut p, 1)?;
@@ -1718,13 +1762,13 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
             conf.units[u].term = uaudio_getnum(&mut p, 2)?;
             let _assoc = uaudio_getnum(&mut p, 1)?;
             let id = uaudio_getnum(&mut p, 1)?;
-            let s = uaudio_process_unit(sc, conf, Some(u), id, units)?;
+            let s = uaudio_process_unit(sc, conf, Some(u), id, units, depth + 1)?;
             if conf.units[u].term >> 8 != 1 {
                 conf.nout += 1;
             }
             if conf.version == UAUDIO_V2 {
                 let clk = uaudio_getnum(&mut p, 1)?;
-                let c = uaudio_process_unit(sc, conf, None, clk, units)?;
+                let c = uaudio_process_unit(sc, conf, None, clk, units, depth + 1)?;
                 conf.units[u].clock = Some(c);
             }
             conf.units[u].src_list = Some(s);
@@ -1732,7 +1776,7 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
             conf.units[u].nch = conf.units[s].nch;
         }
         UAUDIO_AC_MIXER => {
-            if !uaudio_process_srcs(sc, conf, u, units, &mut p) {
+            if !uaudio_process_srcs(sc, conf, u, units, &mut p, depth) {
                 return None;
             }
             if !uaudio_process_nch(conf, u, &mut p) {
@@ -1744,7 +1788,7 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
         }
         UAUDIO_AC_SELECTOR => {
             // Selectors are extremely rare, so not supported yet.
-            if !uaudio_process_srcs(sc, conf, u, units, &mut p) {
+            if !uaudio_process_srcs(sc, conf, u, units, &mut p, depth) {
                 return None;
             }
             let Some(s) = conf.units[u].src_list else {
@@ -1759,7 +1803,7 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
         }
         UAUDIO_AC_FEATURE => {
             let id = uaudio_getnum(&mut p, 1)?;
-            let s = uaudio_process_unit(sc, conf, Some(u), id, units)?;
+            let s = uaudio_process_unit(sc, conf, Some(u), id, units, depth + 1)?;
             conf.units[s].src_next = conf.units[u].src_list;
             conf.units[u].src_list = Some(s);
             conf.units[u].nch = conf.units[s].nch;
@@ -1796,14 +1840,14 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
         UAUDIO_AC_EFFECT => {
             let _type = uaudio_getnum(&mut p, 2)?;
             let id = uaudio_getnum(&mut p, 1)?;
-            let s = uaudio_process_unit(sc, conf, Some(u), id, units)?;
+            let s = uaudio_process_unit(sc, conf, Some(u), id, units, depth + 1)?;
             conf.units[s].src_next = conf.units[u].src_list;
             conf.units[u].src_list = Some(s);
             conf.units[u].nch = conf.units[s].nch;
         }
         UAUDIO_AC_PROCESSING | UAUDIO_AC_EXTENSION => {
             let _type = uaudio_getnum(&mut p, 2)?;
-            if !uaudio_process_srcs(sc, conf, u, units, &mut p) {
+            if !uaudio_process_srcs(sc, conf, u, units, &mut p, depth) {
                 return None;
             }
             if !uaudio_process_nch(conf, u, &mut p) {
@@ -1816,7 +1860,7 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
             conf.units[u].cap_freqctl = ctl & UAUDIO_CLKSRC_FREQCTL != 0;
         }
         UAUDIO_AC_CLKSEL => {
-            if !uaudio_process_srcs(sc, conf, u, units, &mut p) {
+            if !uaudio_process_srcs(sc, conf, u, units, &mut p, depth) {
                 return None;
             }
             if conf.units[u].src_list.is_none() {
@@ -1851,16 +1895,17 @@ pub fn uaudio_process_unit<D: UaudioDev + ?Sized>(
 /// is ambiguous (already given to another source unit, or several destinations); with
 /// `name`, only that name is taken.
 pub fn uaudio_setname_dsts(conf: &mut UaudioConf, u: usize, name: Option<&str>) -> bool {
-    let mut d = Some(u);
+    let mut di = u;
 
-    while let Some(di) = d {
+    // one step a unit: a cycle the device built ends the walk (row 910)
+    for _ in 0..conf.units.len() {
         let Some(dl) = conf.units[di].dst_list else {
             break;
         };
         if conf.units[dl].dst_next.is_some() {
             break;
         }
-        let di = dl;
+        di = dl;
         let Some(sl) = conf.units[di].src_list else {
             break;
         };
@@ -1877,7 +1922,6 @@ pub fn uaudio_setname_dsts(conf: &mut UaudioConf, u: usize, name: Option<&str>) 
             strlcpy(&mut conf.units[u].name, &dname);
             return true;
         }
-        d = Some(di);
     }
     false
 }
@@ -1886,16 +1930,17 @@ pub fn uaudio_setname_dsts(conf: &mut UaudioConf, u: usize, name: Option<&str>) 
 /// ambiguous (already given to another destination unit, or several sources); with
 /// `name`, only that name is taken.
 pub fn uaudio_setname_srcs(conf: &mut UaudioConf, u: usize, name: Option<&str>) -> bool {
-    let mut s = Some(u);
+    let mut si = u;
 
-    while let Some(si) = s {
+    // one step a unit: a cycle the device built ends the walk (row 910)
+    for _ in 0..conf.units.len() {
         let Some(sl) = conf.units[si].src_list else {
             break;
         };
         if conf.units[sl].src_next.is_some() {
             break;
         }
-        let si = sl;
+        si = sl;
         let Some(dl) = conf.units[si].dst_list else {
             break;
         };
@@ -1912,7 +1957,6 @@ pub fn uaudio_setname_srcs(conf: &mut UaudioConf, u: usize, name: Option<&str>) 
             strlcpy(&mut conf.units[u].name, &sname);
             return true;
         }
-        s = Some(si);
     }
     false
 }
@@ -1920,26 +1964,25 @@ pub fn uaudio_setname_srcs(conf: &mut UaudioConf, u: usize, name: Option<&str>) 
 /// `uaudio_setname_middle`: names unit `u` after both its source and its destination, for
 /// units whose name would be ambiguous with either alone.
 pub fn uaudio_setname_middle(conf: &mut UaudioConf, u: usize) {
-    let mut s = conf.units[u].src_list;
-    let s = loop {
-        let Some(si) = s else {
-            return;
+    // the first named unit along `next`, one step a unit: none when the chain ends or the
+    // device made it circular (row 910), the C's "has no srcs" or "has no dests"
+    let named =
+        |conf: &UaudioConf, first: Option<usize>, next: fn(&UaudioUnit) -> Option<usize>| {
+            let mut v = first;
+            for _ in 0..conf.units.len() {
+                let vi = v?;
+                if conf.units[vi].name[0] != 0 {
+                    return Some(vi);
+                }
+                v = next(&conf.units[vi]);
+            }
+            None
         };
-        if conf.units[si].name[0] != 0 {
-            break si;
-        }
-        s = conf.units[si].src_list;
+    let Some(s) = named(conf, conf.units[u].src_list, |x| x.src_list) else {
+        return;
     };
-
-    let mut d = conf.units[u].dst_list;
-    let d = loop {
-        let Some(di) = d else {
-            return;
-        };
-        if conf.units[di].name[0] != 0 {
-            break di;
-        }
-        d = conf.units[di].dst_list;
+    let Some(d) = named(conf, conf.units[u].dst_list, |x| x.dst_list) else {
+        return;
     };
 
     let mut name: UaudioUnitName = [0; UAUDIO_NAMEMAX];
@@ -2117,7 +2160,7 @@ pub fn uaudio_process_ac<D: UaudioDev + ?Sized>(
             let Some(id) = uaudio_getnum(&mut pu, 1) else {
                 return false;
             };
-            if uaudio_process_unit(sc, conf, None, id, units).is_none() {
+            if uaudio_process_unit(sc, conf, None, id, units, 0).is_none() {
                 return false;
             }
         }
@@ -2639,6 +2682,13 @@ pub fn uaudio_process_as<D: UaudioDev + ?Sized>(
 
     if a.mode == 0 {
         printf(format_args!("{}: no data endpoints found\n", sc.devname()));
+        return true;
+    }
+
+    // An alternate setting without its general or format descriptor has no channels or no
+    // sample size, which the streams divide by (docs/OPENBSD_BUGS.md row 912): skipped, as
+    // a bad descriptor.
+    if a.nch == 0 || a.bps == 0 {
         return true;
     }
 
@@ -3762,7 +3812,7 @@ pub fn uaudio_pdata_intr(usb_xfer: &XferRef, priv_: Option<&AnyArc>, status: Usb
         ));
     }
 
-    let sub = {
+    let (sub, underflow) = {
         let mut r = core.run.lock();
         // halted while audio(4) ran
         if r.trigger_mode & AUMODE_PLAY == 0 || !r.pstream.data_xfers[index].is(usb_xfer) {
@@ -3770,17 +3820,19 @@ pub fn uaudio_pdata_intr(usb_xfer: &XferRef, priv_: Option<&AnyArc>, status: Usb
         }
         uaudio_pdata_calcsizes(core, &mut r, index);
         let sub = uaudio_pdata_xfer(core, &mut r);
-        #[cfg(feature = "diagnostic")]
-        if r.pstream.ubuf_xfer == 0 {
-            printf(format_args!("uaudio_pdata_intr: underflow\n"));
-            return;
+        // DIAGNOSTIC: the transfer goes out all the same, as the C has started it
+        let underflow = cfg!(feature = "diagnostic") && r.pstream.ubuf_xfer == 0;
+        if !underflow {
+            r.pstream.ubuf_xfer = r.pstream.ubuf_xfer.wrapping_sub(1);
+            uaudio_pdata_copy(&mut r);
         }
-        r.pstream.ubuf_xfer = r.pstream.ubuf_xfer.wrapping_sub(1);
-        uaudio_pdata_copy(&mut r);
-        sub
+        (sub, underflow)
     };
     if let Some(sub) = sub {
         uaudio_submit(core, p, sub);
+    }
+    if underflow {
+        printf(format_args!("uaudio_pdata_intr: underflow\n"));
     }
 }
 
@@ -4461,8 +4513,12 @@ impl AudioHw for UaudioHw {
     /// and into the ring: `size` bytes of `M_DEVBUF`, kept by the stream.
     fn allocm(&self, dir: i32, size: usize) -> Option<Box<dyn RingMem>> {
         let ring = MArray::new(M_DEVBUF, M_WAITOK, size, |_| 0u8)?;
-        let old = self.0.run.lock().stream(dir).ring.replace(ring);
-        drop(old);
+        // once a direction: audio(4) allocates its rings at attach and keeps them
+        let mut r = self.0.run.lock();
+        let st = r.stream(dir);
+        kassert!(st.ring.is_none());
+        st.ring = Some(ring);
+        drop(r);
         Some(Box::new(UaudioRing {
             core: self.0.clone(),
             dir,
@@ -5808,6 +5864,17 @@ mod tests {
             assert_eq!(r.pstream.spf, 6 * UAUDIO_SPF_DIV);
             (r.pstream.nxfers as usize, r.pstream.spf_max)
         };
+        // high speed: each data transfer's frames a multiple of the 8 micro-frames of a
+        // frame (`nframes_mask`), each of 6 samples of 8 bytes
+        for k in 0..nxfers {
+            let n = rig.core.run.lock().pstream.data_xfers[k].nframes as usize;
+            assert!(n > 0 && n % 8 == 0, "transfer {k}: {n} frames");
+            let x = rig.usb_xfer(AUMODE_PLAY, false, k);
+            let og = x.owned.lock();
+            let fr = og.frlengths.as_ref().expect("lengths");
+            assert!(fr[..n].iter().all(|&l| l == 48));
+        }
+
         // one sync and one data transfer running, the sync one first
         assert_eq!(rig.hc.inflight(), 2);
 
@@ -5878,6 +5945,144 @@ mod tests {
         assert_eq!(run(both, 48, -200), 40 * UAUDIO_SPF_DIV);
         // play alone: left as it is
         assert_eq!(run(AUMODE_PLAY, 48, 100), 48 * UAUDIO_SPF_DIV);
+    }
+
+    /// `f` on a thread of its own, failed if it has not returned in ten seconds: a walk that
+    /// never ends fails its test instead of hanging the shared run.
+    fn within_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the walk never ended")
+    }
+
+    #[test]
+    fn a_feature_unit_that_is_its_own_source_ends_its_walks() {
+        let (fu, src_list, named, srcs, middle_name) = within_time(|| {
+            // uac1_speaker's feature unit 2 fed by itself instead of terminal 1
+            let mut cdesc = uac1_speaker();
+            let at = cdesc
+                .windows(5)
+                .position(|w| w == [10, 0x24, 6, 2, 1])
+                .expect("feature unit");
+            cdesc[at + 4] = 2;
+            let dev = FakeDev::new(&[0, 1], uac1_speaker_replies());
+            let (_, mut conf) = parse(&dev, &cdesc, 1000);
+            let fu = uaudio_unit_byid(&conf, 2).expect("unit 2");
+            let named = uaudio_setname_srcs(&mut conf, fu, None);
+            let srcs = conf.src_iter(fu).count();
+            uaudio_setname_middle(&mut conf, fu);
+            let name = std::string::String::from(cstr(&conf.units[fu].name));
+            (fu, conf.units[fu].src_list, named, srcs, name)
+        });
+        // its source list is itself, and every walk along it ends, finding no name
+        assert_eq!(src_list, Some(fu));
+        assert!(!named);
+        assert!(srcs >= 1);
+        assert_eq!(middle_name, "");
+    }
+
+    #[test]
+    fn a_clock_selector_that_selects_itself_has_no_clock() {
+        let (sel, clock, rates) = within_time(|| {
+            // uac2_speaker's terminal 1 clocked by selector 11, whose only source is itself
+            let mut cdesc = uac2_speaker();
+            let it = cdesc
+                .windows(4)
+                .position(|w| w == [17, 0x24, 2, 1])
+                .expect("input terminal");
+            cdesc[it + 7] = 11;
+            let src = cdesc
+                .windows(4)
+                .position(|w| w == [8, 0x24, 0x0a, 10])
+                .expect("clock source");
+            let selector = [8u8, 0x24, 0x0b, 11, 1, 11, 0x03, 0];
+            cdesc.splice(src + 8..src + 8, selector);
+            let total = cdesc.len() as u16;
+            cdesc[2..4].copy_from_slice(&total.to_le_bytes());
+            let mut replies = uac2_speaker_replies();
+            replies.push(((UAUDIO_V2_REQ_CUR, UAUDIO_V2_REQSEL_CLKSEL, 0, 11), vec![1]));
+            let dev = FakeDev::new(&[0, 1], replies);
+            let (_, conf) = parse(&dev, &cdesc, 8000);
+            let sel = uaudio_unit_byid(&conf, 11).expect("selector");
+            let rates: Vec<i32> = conf
+                .alts
+                .iter()
+                .map(|a| uaudio_alt_getrates(&conf, a))
+                .collect();
+            (
+                (sel, conf.units[sel].type_, conf.units[sel].clock),
+                uaudio_clock(&conf, Some(sel)),
+                rates,
+            )
+        });
+        assert_eq!(sel.1, UAUDIO_AC_CLKSEL);
+        assert_eq!(sel.2, Some(sel.0));
+        assert_eq!(clock, None);
+        assert!(rates.iter().all(|&r| r == 0));
+    }
+
+    #[test]
+    fn a_circuit_nested_too_deep_is_refused() {
+        crate::testutil::install();
+        // feature units 2 .. 21 in a chain, each fed by the next, the last by terminal 1
+        let mut body = vec![
+            9, 4, 0, 0, 0, 1, 1, 0, 0, //
+            9, 0x24, 1, 0x00, 0x01, 0, 0, 0, 0, //
+            12, 0x24, 2, 1, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0,
+        ];
+        for id in 2u8..22 {
+            let src = if id == 21 { 1 } else { id + 1 };
+            body.extend_from_slice(&[8, 0x24, 6, id, src, 1, 0x00, 0]);
+        }
+        body.extend_from_slice(&[9, 0x24, 3, 30, 0x01, 0x03, 0, 2, 0]);
+        let dev = FakeDev::new(&[0], Vec::new());
+        let (ok, _) = parse(&dev, &config(1, &body), 1000);
+        assert!(!ok);
+        assert!(crate::testutil::printf_count("unit 17 nested too deep") >= 1);
+
+        // a short chain parses
+        let mut body = body[..30].to_vec();
+        body.extend_from_slice(&[8, 0x24, 6, 2, 1, 1, 0x00, 0]);
+        body.extend_from_slice(&[9, 0x24, 3, 30, 0x01, 0x03, 0, 2, 0]);
+        let (ok, conf) = parse(&dev, &config(1, &body), 1000);
+        assert!(ok);
+        assert!(uaudio_unit_byid(&conf, 2).is_some());
+    }
+
+    #[test]
+    fn play_at_44_1_khz_carries_the_fraction_into_45_sample_frames() {
+        let rig = Rig::new(&uac1_headset(), uac1_headset_replies(), 1000, 3, 50);
+        let hw = rig.hw();
+        hw.open(FWRITE).unwrap();
+        let (mut ap, mut ar) = (params(44100, 16, 2), AudioParams::default());
+        hw.set_params(AUMODE_PLAY, AUMODE_PLAY, &mut ap, &mut ar)
+            .unwrap();
+        assert_eq!(ap.sample_rate, 44100);
+        let (blksz, len) = (1764usize, 4 * 1764usize);
+        let ring = hw.allocm(AUMODE_PLAY, len).expect("ring");
+        let (_n, intr) = counter();
+        hw.trigger_output(len, blksz, intr, &ap).unwrap();
+
+        // 44.1 samples a frame: the remainder carried makes every tenth frame 45 samples
+        let nxfers = rig.core.run.lock().pstream.nxfers as usize;
+        let mut got = Vec::new();
+        for k in 0..nxfers {
+            let n = rig.core.run.lock().pstream.data_xfers[k].nframes as usize;
+            let x = rig.usb_xfer(AUMODE_PLAY, false, k);
+            let og = x.owned.lock();
+            got.extend_from_slice(&og.frlengths.as_ref().expect("lengths")[..n]);
+        }
+        let want: Vec<u16> = (1..=got.len() as u32)
+            .map(|j| ((j * 441 / 10 - (j - 1) * 441 / 10) * 4) as u16)
+            .collect();
+        assert_eq!(got, want);
+        assert!(got.contains(&180) && got.contains(&176));
+        hw.halt_output().unwrap();
+        drop(ring);
+        hw.close();
     }
 }
 /* </TESTS> */
