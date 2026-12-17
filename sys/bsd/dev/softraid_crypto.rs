@@ -81,9 +81,9 @@
 //!   so that `sr_scsi_cmd` completes the transfer a second time. Here the error return
 //!   alone fails the transfer (once, `XS_DRIVER_STUFFUP` in `sr_scsi_cmd`) and nothing is
 //!   written.
-//! - Hooks return `Result<(), Errno>`; the C's bare 1 is `Err(EIO)` (so a failed
-//!   `BIOCDISCIPLINE` answers `EIO` where the C's 1 reaches userland as `EPERM`, inherited
-//!   from LZ). `sr_crypto_encrypt` and `sr_crypto_decrypt` return `Err(EIO)` for the C's 1
+//! - Hooks return `Result<(), Errno>`; the C's bare 1 is `Err(EPERM)` where it reaches
+//!   userland (`BIOCDISCIPLINE`, as the C's 1 does; LZ answered `EIO` there, closed at N7.7f
+//!   part D) and `Err(EIO)` inside. `sr_crypto_encrypt` and `sr_crypto_decrypt` return `Err(EIO)` for the C's 1
 //!   (key setup failed) and `Err(EINVAL)` for its -1 (unknown algorithm); their callers test
 //!   for `EINVAL` where the C tests `== -1`.
 //! - `dma_alloc(MAXPHYS)` for `cr_dmabuf` is `malloc(9)` (`kern/dma_alloc.c` is not
@@ -1484,12 +1484,40 @@ pub fn sr_crypto_free_resources_internal(sd: &SdRef, crypto: &SrCrypto) {
 
 /// `sr_crypto_ioctl_internal`: the discipline ioctls of bioctl(8): `SR_IOCTL_GET_KDFHINT`
 /// (copy the KDF hint out) and `SR_IOCTL_CHANGE_PASSPHRASE` (re-mask the keys and save the
-/// metadata).
+/// metadata), for the volume `sd` ([`sr_crypto_ioctl_cmd`] over its hint and its re-keying).
+///
+/// # Errors
+///
+/// `EPERM`, the C's `rv = 1`, for every failure, as bioctl(8) sees it from the C.
 pub fn sr_crypto_ioctl_internal(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
     bd: &mut BiocDiscipline,
+) -> Result<(), Errno> {
+    let hint = scr_meta_ref(&sd.meta.read()).map(|meta| meta.scm_kdfhint);
+    sr_crypto_ioctl_cmd(bd, hint, |kdfinfo1, kdfinfo2| {
+        let mut m = sd.meta.write();
+        {
+            let st = crypto.state.read();
+            sr_crypto_change_maskkey(ss, &st, scr_meta(&mut m), kdfinfo1, kdfinfo2)?;
+        }
+
+        // Save metadata to disk.
+        sr_meta_save::<BsdProcGlue>(sd, &mut m, SR_META_DIRTY)
+    })
+}
+
+/// The body of `sr_crypto_ioctl_internal` over the volume's KDF hint (`None` when it has no
+/// crypto item) and `rekey`, which re-masks the keys with the two `kdfinfo`s copied in and
+/// saves the metadata. The C starts from `rv = 1` and sets 0 only where a command succeeds,
+/// so every failure (an unknown command, a NULL or oversized argument, a failed copy, a
+/// wrong old passphrase, a failed save, whose own C value is 1 too) reaches userland as
+/// `EPERM`; the copies of the user's structures are wiped on every return.
+fn sr_crypto_ioctl_cmd(
+    bd: &BiocDiscipline,
+    hint: Option<[u8; SR_CRYPTO_KDFHINTBYTES]>,
+    rekey: impl FnOnce(&mut SrCryptoKdfinfo, &mut SrCryptoKdfinfo) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let mut kdfpair: SrCryptoKdfpair = zeroed();
     let mut kdfinfo1: SrCryptoKdfinfo = zeroed();
@@ -1498,18 +1526,18 @@ pub fn sr_crypto_ioctl_internal(
     // DNPRINTF(SR_D_IOCTL, "%s: sr_crypto_ioctl %u\n")
 
     let rv = 'bad: {
-        let Some(hint) = scr_meta_ref(&sd.meta.read()).map(|meta| meta.scm_kdfhint) else {
-            break 'bad Err(Errno::EIO);
+        let Some(hint) = hint else {
+            break 'bad Err(Errno::EPERM);
         };
         match bd.bd_cmd {
             SR_IOCTL_GET_KDFHINT => {
                 // Get KDF hint for userland.
                 let size = SR_CRYPTO_KDFHINTBYTES;
                 if bd.bd_data == 0 || bd.bd_size as usize > size {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
                 if copyout(&hint[..bd.bd_size as usize], bd.bd_data).is_err() {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
 
                 Ok(())
@@ -1520,47 +1548,32 @@ pub fn sr_crypto_ioctl_internal(
 
                 let size = KDFPAIR_SIZE;
                 if bd.bd_data == 0 || bd.bd_size as usize > size {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
                 if copyin(bd.bd_data, kdfpair.as_bytes_mut()).is_err() {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
 
                 let size = KDFINFO_SIZE;
                 if kdfpair.kdfinfo1 == 0 || kdfpair.kdfsize1 as usize > size {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
                 if copyin(kdfpair.kdfinfo1, kdfinfo1.as_bytes_mut()).is_err() {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
 
                 if kdfpair.kdfinfo2 == 0 || kdfpair.kdfsize2 as usize > size {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
                 if copyin(kdfpair.kdfinfo2, kdfinfo2.as_bytes_mut()).is_err() {
-                    break 'bad Err(Errno::EIO);
+                    break 'bad Err(Errno::EPERM);
                 }
 
-                let mut m = sd.meta.write();
-                let changed = {
-                    let st = crypto.state.read();
-                    sr_crypto_change_maskkey(
-                        ss,
-                        &st,
-                        scr_meta(&mut m),
-                        &mut kdfinfo1,
-                        &mut kdfinfo2,
-                    )
-                };
-                if changed.is_err() {
-                    break 'bad Err(Errno::EIO);
-                }
-
-                // Save metadata to disk.
-                sr_meta_save::<BsdProcGlue>(sd, &mut m, SR_META_DIRTY)
+                // The new mask key, then the metadata saved to disk.
+                rekey(&mut kdfinfo1, &mut kdfinfo2).map_err(|_| Errno::EPERM)
             }
 
-            _ => Err(Errno::EIO),
+            _ => Err(Errno::EPERM),
         }
     };
 
@@ -2123,6 +2136,94 @@ mod tests {
         assert_eq!(
             sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)),
             Err(Errno::EINVAL)
+        );
+    }
+
+    /// Every failure of the discipline ioctl is the C's `rv = 1`, `EPERM` to bioctl(8): a
+    /// NULL or oversized argument, a volume without its crypto item, an unknown command, and
+    /// a re-keying that fails (a wrong old passphrase, a save that fails).
+    #[test]
+    fn a_failed_discipline_ioctl_is_eperm() {
+        let _g = setup_real_memory();
+        let never = |_: &mut SrCryptoKdfinfo, _: &mut SrCryptoKdfinfo| -> Result<(), Errno> {
+            panic!("no re-keying for this command")
+        };
+        let hint: [u8; SR_CRYPTO_KDFHINTBYTES] = core::array::from_fn(|i| (i + 1) as u8);
+        let mut out = [0u8; SR_CRYPTO_KDFHINTBYTES];
+        let mut bd: BiocDiscipline = zeroed();
+
+        // the hint copied out, as many bytes as asked
+        bd.bd_cmd = SR_IOCTL_GET_KDFHINT;
+        bd.bd_data = out.as_mut_ptr().expose_provenance();
+        bd.bd_size = 16;
+        assert_eq!(sr_crypto_ioctl_cmd(&bd, Some(hint), never), Ok(()));
+        assert_eq!(out[..16], hint[..16]);
+        assert!(out[16..].iter().all(|&b| b == 0));
+        bd.bd_size = SR_CRYPTO_KDFHINTBYTES as u32 + 1;
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
+        );
+        bd.bd_size = 16;
+        bd.bd_data = 0;
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
+        );
+        bd.bd_data = out.as_mut_ptr().expose_provenance();
+        assert_eq!(sr_crypto_ioctl_cmd(&bd, None, never), Err(Errno::EPERM));
+        bd.bd_cmd = 0x77;
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
+        );
+
+        // the passphrase changed: both kdfinfos reach the re-keying, whose failure is EPERM
+        let mut k1 = kdfinfo(SR_CRYPTOKDF_KEY, MASK_A);
+        let mut k2 = kdfinfo(SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT, MASK_B);
+        let mut pair: SrCryptoKdfpair = zeroed();
+        pair.kdfinfo1 = k1.as_bytes_mut().as_mut_ptr().expose_provenance();
+        pair.kdfsize1 = KDFINFO_SIZE as u32;
+        pair.kdfinfo2 = k2.as_bytes_mut().as_mut_ptr().expose_provenance();
+        pair.kdfsize2 = KDFINFO_SIZE as u32;
+        bd.bd_cmd = SR_IOCTL_CHANGE_PASSPHRASE;
+        bd.bd_data = pair.as_bytes_mut().as_mut_ptr().expose_provenance();
+        bd.bd_size = KDFPAIR_SIZE as u32;
+        let mut seen = None;
+        let rv = sr_crypto_ioctl_cmd(&bd, Some(hint), |a, b| {
+            seen = Some((a.maskkey, b.maskkey));
+            Ok(())
+        });
+        assert_eq!(rv, Ok(()));
+        assert_eq!(seen, Some((MASK_A, MASK_B)));
+        for e in [Errno::EPERM, Errno::EIO, Errno::EINVAL] {
+            let rv = sr_crypto_ioctl_cmd(&bd, Some(hint), |_, _| Err(e));
+            assert_eq!(rv, Err(Errno::EPERM));
+        }
+        bd.bd_size = KDFPAIR_SIZE as u32 + 1;
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
+        );
+        bd.bd_size = KDFPAIR_SIZE as u32;
+        // (the pair is read through its address: taken again after each change)
+        pair.kdfsize2 = KDFINFO_SIZE as u32 + 1;
+        bd.bd_data = pair.as_bytes_mut().as_mut_ptr().expose_provenance();
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
+        );
+        pair.kdfsize2 = KDFINFO_SIZE as u32;
+        pair.kdfinfo1 = 0;
+        bd.bd_data = pair.as_bytes_mut().as_mut_ptr().expose_provenance();
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
+        );
+        bd.bd_data = 0;
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
         );
     }
 
