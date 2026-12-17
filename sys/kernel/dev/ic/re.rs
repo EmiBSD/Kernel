@@ -144,8 +144,9 @@
 //!   locks nest inside it; nothing takes them before `tx`), where the C holds no driver lock:
 //!   each packet's room is the ring's free count, read and spent under `tx`, so dequeuing
 //!   outside it would take one pair per packet instead of one per batch, and the tap reads
-//!   the packet the slot's map owns. `re_txeof` holds `tx` for its harvest; `re_rxeof` holds `rx` for its harvest and again for
-//!   the livelock and the refill, the stack's `ifiq_input` running between, outside it.
+//!   the packet the slot's map owns. `re_txeof` holds `tx` for its harvest; `re_rxeof`
+//!   holds `rx` for its harvest and again for the livelock and the refill, the stack's
+//!   `ifiq_input` running between, outside it.
 //!   The C takes no lock there (one transmit side and one receive side, serialised by the
 //!   send queue and the interrupt): these are one `IPL_NET` mutex pair per start batch and
 //!   per transmit harvest, two per receive harvest, the cost docs/ROADMAP.md's N12 row
