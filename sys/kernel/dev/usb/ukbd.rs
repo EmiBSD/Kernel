@@ -187,7 +187,7 @@ use crate::dev::hid::hid::{
     hid_input, hid_is_collection, hid_locate, hid_usage2,
 };
 use crate::dev::hid::hidkbd::{
-    HIDKBD_IS_CONSOLE, HIDKBD_SPUR_BUT_UP, Hidkbd, hidkbd_apple_iso_mba_munge,
+    HIDKBD_IS_CONSOLE, HIDKBD_SPUR_BUT_UP, Hidkbd, hidkbd_abandon, hidkbd_apple_iso_mba_munge,
     hidkbd_apple_iso_munge, hidkbd_apple_mba_munge, hidkbd_apple_munge, hidkbd_attach,
     hidkbd_attach_wskbd, hidkbd_bell, hidkbd_cngetc, hidkbd_detach, hidkbd_enable, hidkbd_input,
     hidkbd_ioctl, hidkbd_set_leds,
@@ -510,6 +510,7 @@ pub fn ukbd_attach<G: ProcGlue>(dev: &DevRef, sc: &UkbdSoftc, uha: &UhidevAttach
     printf(format_args!("\n"));
 
     let Some(ddb) = MBox::new(M_DEVBUF, M_WAITOK, Timeout::unset()) else {
+        hidkbd_abandon(&kbd);
         return;
     };
     ddb.set(Some(ukbd_db_enter), ptr::null_mut(), KCLOCK_NONE, 0);
@@ -523,6 +524,7 @@ pub fn ukbd_attach<G: ProcGlue>(dev: &DevRef, sc: &UkbdSoftc, uha: &UhidevAttach
             ddb,
         },
     ) else {
+        hidkbd_abandon(&kbd);
         return;
     };
     uha.register(hdev, Box::new(UkbdIntr::<G>(core.clone(), PhantomData)));

@@ -108,15 +108,19 @@
 //!   parse leaves (the variables, an owned zeroed array; the locations) is constant after
 //!   [`hidkbd_attach`], the bus driver's two additions (`sc_fn`, `sc_munge`) are set once;
 //!   the decode's state (`sc_ndata`, `sc_odata`, `sc_data`, the poll buffer) is in a mutex
-//!   at `IPL_TTY`, the C's `spltty()`; the flags read on every report (`sc_enabled`,
+//!   taken only at `IPL_TTY` ([`Hidkbd::state`]); the flags read on every report (`sc_enabled`,
 //!   `sc_polling`, `sc_rawkbd`, `sc_leds`) are atomics; the `wskbd` child is a counted
 //!   handle in a `ReadMostly` slot; the debounce timeout holds a handle to the keyboard,
 //!   cleared by [`hidkbd_detach`]; the bell hook is one function and a counted argument.
-//! - The decode runs and delivers its events under the state lock, whose `IPL_TTY` stands
-//!   for the C's `spltty()` around the `wskbd` calls: one level pair a report, as in the C.
-//!   Nothing `wskbd_input` calls back takes that lock (`set_leds` reads and swaps an
-//!   atomic), and the console's `getc`, which does, is reached with no lock of `wskbd`'s
-//!   held, so the order is the state lock before `wskbd`'s.
+//! - The decode copies its events out of the state lock and delivers them after dropping
+//!   it, under the C's `spltty()` (N7.10b review): no lock of the keyboard's is held across
+//!   `wskbd_input` and what it reaches (the tty's echo, the display's drawing, a signal), so
+//!   no lock order with them exists to keep. The mutex is at `IPL_NONE` and every path
+//!   takes it inside an `splraise(IPL_TTY)` it already holds ([`Hidkbd::state`], or the
+//!   report's own raise in [`hidkbd_input`] and the delayed decode), so a report costs one
+//!   level pair whether or not it has events: the C's pair, around the delivery, with the
+//!   decode inside it too (the C raises only when there are events; the native also on
+//!   a report that changes nothing, one pair, the price of the lock the C lacks).
 //! - `hidkbd_set_leds` lights no LED whose bit position is 8 or more, as the C's `1 << pos`
 //!   truncated to the report's byte does (0 for 8 to 31); LZ's `wrapping_shl` lit bit
 //!   `pos % 8` instead (host test `leds_build_the_output_report`).
@@ -125,10 +129,10 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use hal::cpu::intr::{IPL_HIGH, IPL_TTY, splraise};
+use hal::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_TTY, SplGuard, splraise};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
-use hal::sync::mutex::Mutexed;
+use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::slot::ReadMostly;
 use hal::user::pod_from_bytes;
@@ -330,7 +334,7 @@ impl Default for HidkbdData {
 /// The type of `sc_munge`: rewrites an input report before it is decoded.
 pub type HidkbdMungeFn = fn(&Hidkbd, &mut [u8]);
 
-/// The decode's state (`IPL_TTY`, the C's `spltty()`).
+/// The decode's state, taken at `IPL_TTY` only ([`Hidkbd::state`]).
 struct KbdState {
     /// `sc_ndata`: the report being decoded.
     ndata: HidkbdData,
@@ -383,8 +387,32 @@ pub struct Hidkbd {
     wskbddev: ReadMostly<Option<DevRef>>,
     /// `sc_delay`: the debounce timeout, boxed so it stays where its wheel links it.
     delay: MBox<Timeout>,
-    /// The decode's state.
+    /// The decode's state: a mutex at `IPL_NONE` taken only with the level at `IPL_TTY`
+    /// already (the report's raise, or [`Hidkbd::state`]'s), so the USB soft interrupt and
+    /// the debounce timeout cannot interrupt a holder on its own CPU.
     st: Mutexed<KbdState>,
+}
+
+/// The decode's state locked inside its own `splraise(IPL_TTY)` ([`Hidkbd::state`]): the
+/// lock is dropped before the level comes back (fields drop in declaration order).
+struct StateGuard<'a> {
+    /// The state.
+    st: MutexedGuard<'a, KbdState>,
+    /// The level raised to `IPL_TTY` before the lock was taken.
+    _spl: SplGuard,
+}
+
+impl core::ops::Deref for StateGuard<'_> {
+    type Target = KbdState;
+    fn deref(&self) -> &KbdState {
+        &self.st
+    }
+}
+
+impl core::ops::DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut KbdState {
+        &mut self.st
+    }
 }
 
 impl Hidkbd {
@@ -411,7 +439,7 @@ impl Hidkbd {
             wskbddev: ReadMostly::new(None),
             delay: MBox::new(M_DEVBUF, M_WAITOK, Timeout::unset())?,
             st: Mutexed::new(
-                IPL_TTY,
+                IPL_NONE,
                 KbdState {
                     ndata: HidkbdData::new(),
                     odata: HidkbdData::new(),
@@ -470,7 +498,17 @@ impl Hidkbd {
 
     /// `sc_npollchar`: the events a poll decoded and the console has not read.
     pub fn npollchar(&self) -> i32 {
-        self.st.lock().npollchar
+        self.state().npollchar
+    }
+
+    /// The decode's state, for a path that does not hold `IPL_TTY` yet: the level raised,
+    /// then the lock taken.
+    fn state(&self) -> StateGuard<'_> {
+        let spl = splraise(IPL_TTY);
+        StateGuard {
+            st: self.st.lock(),
+            _spl: spl,
+        }
     }
 
     /// `sc_wskbddev`, for the bus drivers' tests.
@@ -646,6 +684,17 @@ pub fn hidkbd_detach(xname: &str, kbd: &Hidkbd, flags: i32) -> Result<(), Errno>
     rv
 }
 
+/// The keyboard of a bus driver's attach that failed after [`hidkbd_attach`] (no memory for
+/// its own state): the console claim given back and the debounce timeout's handle to the
+/// keyboard dropped, so the keyboard goes with its last handle. The C's `ukbd_attach` has
+/// no failure after `hidkbd_attach`; here the cycle through the timeout would leak it.
+pub fn hidkbd_abandon(kbd: &Hidkbd) {
+    if kbd.console_keyboard() {
+        HIDKBD_IS_CONSOLE.store(true, Ordering::Relaxed);
+    }
+    kbd.delay.clear();
+}
+
 /// `hidkbd_translate`: what `table` rewrites `keycode` to; 0 if it does not.
 pub fn hidkbd_translate(table: &[HidkbdTranslation], keycode: u8) -> u8 {
     table
@@ -715,13 +764,14 @@ pub fn hidkbd_apple_iso_mba_munge(kbd: &Hidkbd, ibuf: &mut [u8]) {
 
 /// `hidkbd_input`: an input report arrived: let `sc_munge` rewrite it, extract the modifiers
 /// and the key codes, and decode them (at once, or after 20 ms for the spurious-up quirk).
-/// The state lock's `IPL_TTY` is the C's `spltty()` around the delivery: one level change
-/// per report, as in the C.
+/// One `splraise(IPL_TTY)` per report, the C's `spltty()` around the delivery: the state
+/// lock is taken inside it and dropped before the events go to `wskbd`.
 pub fn hidkbd_input<G: ProcGlue>(kbd: &Hidkbd, data: &mut [u8]) {
     if let Some(munge) = kbd.munge.get() {
         munge(kbd, data);
     }
 
+    let spl = splraise(IPL_TTY);
     let mut st = kbd.st.lock();
     let mut ud = st.ndata;
 
@@ -745,9 +795,15 @@ pub fn hidkbd_input<G: ProcGlue>(kbd: &Hidkbd, data: &mut [u8]) {
         // off decoding for 20 ms.
         st.data = ud;
         drop(st);
+        drop(spl);
         let _ = kbd.delay.as_pin().add_msec(20);
     } else {
-        hidkbd_decode::<G>(kbd, &mut st, &ud);
+        let ev = hidkbd_decode(kbd, &mut st, &ud);
+        drop(st);
+        if let Some(ev) = ev {
+            hidkbd_deliver::<G>(kbd, &ev);
+        }
+        drop(spl);
     }
 }
 
@@ -757,9 +813,15 @@ fn hidkbd_delayed_decode<G: ProcGlue>(arg: &AnyArc) {
         return;
     };
 
+    let spl = splraise(IPL_TTY);
     let mut st = kbd.st.lock();
     let ud = st.data;
-    hidkbd_decode::<G>(kbd, &mut st, &ud);
+    let ev = hidkbd_decode(kbd, &mut st, &ud);
+    drop(st);
+    if let Some(ev) = ev {
+        hidkbd_deliver::<G>(kbd, &ev);
+    }
+    drop(spl);
 }
 
 /// The `RELEASE` or `PRESS` of an event word as the wscons event type.
@@ -798,10 +860,11 @@ pub fn hidkbd_raw_translate(ibuf: &[u16], cbuf: &mut [u8]) -> usize {
 
 /// `hidkbd_decode`, under the state lock: the differences between the report `ud` and the
 /// previous one as key events, `ud` made the previous one; while polling the events go to
-/// the poll buffer, otherwise to the `wskbd` child.
-fn hidkbd_decode<G: ProcGlue>(kbd: &Hidkbd, st: &mut KbdState, ud: &HidkbdData) {
+/// the poll buffer, otherwise they are returned for [`hidkbd_deliver`], which the caller
+/// runs after dropping the lock.
+fn hidkbd_decode(kbd: &Hidkbd, st: &mut KbdState, ud: &HidkbdData) -> Option<Events> {
     if ud.keycode[0] == KEY_ERROR {
-        return; // ignore
+        return None; // ignore
     }
     let mut ev = Events::new();
 
@@ -840,20 +903,20 @@ fn hidkbd_decode<G: ProcGlue>(kbd: &Hidkbd, st: &mut KbdState, ud: &HidkbdData) 
     st.odata = *ud;
 
     if ev.n == 0 {
-        return;
+        return None;
     }
 
     if kbd.polling.load(Ordering::Relaxed) {
         st.pollchars[..ev.n].copy_from_slice(ev.keys());
         st.npollchar = ev.n as i32;
-        return;
+        return None;
     }
 
-    hidkbd_deliver::<G>(kbd, &ev);
+    Some(ev)
 }
 
-/// `hidkbd_decode`'s delivery, under the state lock (`IPL_TTY`, the C's `spltty()`): the
-/// events to the `wskbd` child: XT scancodes in raw mode (with the audio, brightness and sleep
+/// `hidkbd_decode`'s delivery, at `IPL_TTY` (the C's `spltty()`) with no lock of the
+/// keyboard's held: the events to the `wskbd` child: XT scancodes in raw mode (with the audio, brightness and sleep
 /// keys as events too), key events otherwise.
 fn hidkbd_deliver<G: ProcGlue>(kbd: &Hidkbd, ev: &Events) {
     let Some(wskbddev) = kbd.wskbddev.read().clone() else {
@@ -959,7 +1022,7 @@ pub fn hidkbd_ioctl(kbd: &Hidkbd, cmd: u64, data: &mut [u8], _flag: i32) -> Resu
 /// `hidkbd_cngetc`: the next event decoded while polling: its type (`WSCONS_EVENT_KEY_UP` or
 /// `_DOWN`) and key code. Only meaningful when an event is waiting, as in C.
 pub fn hidkbd_cngetc(kbd: &Hidkbd) -> (u32, i32) {
-    let mut st = kbd.st.lock();
+    let mut st = kbd.state();
     let c = st.pollchars[0];
     let n = (st.npollchar - 1).max(0);
     st.npollchar = n;
@@ -1162,7 +1225,7 @@ pub(crate) mod tests {
     /// Decodes `report` while polling and returns the events as (type, key code).
     fn poll(kbd: &Hidkbd, report: &[u8]) -> Vec<(u32, i32)> {
         kbd.set_polling(true);
-        kbd.st.lock().npollchar = 0;
+        kbd.state().npollchar = 0;
         hidkbd_input::<Kg>(kbd, &mut report.to_vec());
         let mut v = Vec::new();
         while kbd.npollchar() > 0 {
@@ -1236,6 +1299,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_abandoned_keyboard_gives_the_console_and_its_timeout_handle_back() {
+        let _g = globals();
+        testutil::install();
+        HIDKBD_IS_CONSOLE.store(true, Ordering::Relaxed);
+        let kbd = hidkbd_attach::<Kg>("ukbd0", true, 0, 0, QEMU_KBD).expect("attach");
+        assert!(kbd.console_keyboard());
+        // the debounce timeout holds the second handle
+        assert_eq!(MArc::count(&kbd), 2);
+        hidkbd_abandon(&kbd);
+        assert_eq!(MArc::count(&kbd), 1);
+        assert!(HIDKBD_IS_CONSOLE.load(Ordering::Relaxed));
+        hidkbd_test_reset();
+    }
+
+    #[test]
     fn reports_decode_to_presses_and_releases() {
         let kbd = kbd_for(QEMU_KBD);
         // 'a' goes down
@@ -1294,10 +1372,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_decode_hands_its_events_out_of_the_lock() {
+        let kbd = kbd_for(QEMU_KBD);
+        let ud = {
+            let mut ud = HidkbdData::new();
+            ud.keycode[0] = 4;
+            ud
+        };
+        // the events leave the decode for a delivery after the lock is dropped
+        let ev = hidkbd_decode(&kbd, &mut kbd.state(), &ud);
+        assert!(!kbd.st.is_locked());
+        assert_eq!(ev.as_ref().map(Events::keys), Some(&[4 | PRESS][..]));
+        // the same report again: nothing changed, nothing to deliver
+        assert!(hidkbd_decode(&kbd, &mut kbd.state(), &ud).is_none());
+        // while polling the events stay in the poll buffer, under the lock
+        kbd.set_polling(true);
+        assert!(hidkbd_decode(&kbd, &mut kbd.state(), &HidkbdData::new()).is_none());
+        assert_eq!(kbd.npollchar(), 1);
+        // a report delivered at once leaves the lock free
+        kbd.set_polling(false);
+        hidkbd_input::<Kg>(&kbd, &mut [0, 0, 5, 0, 0, 0, 0, 0]);
+        assert!(!kbd.st.is_locked());
+    }
+
+    #[test]
     fn without_a_child_the_events_are_decoded_then_dropped() {
         let kbd = kbd_for(QEMU_KBD);
         hidkbd_input::<Kg>(&kbd, &mut [0, 0, 4, 0, 0, 0, 0, 0]);
-        assert_eq!(kbd.st.lock().odata.keycode[0], 4);
+        assert_eq!(kbd.state().odata.keycode[0], 4);
         assert_eq!(kbd.npollchar(), 0);
     }
 
@@ -1555,13 +1657,13 @@ pub(crate) mod tests {
         assert!(kbd.debounce);
         // not polling: the report waits in sc_data, nothing is decoded yet
         hidkbd_input::<Kg>(&kbd, &mut [0, 0, 4, 0, 0, 0, 0, 0]);
-        assert_eq!(kbd.st.lock().data.keycode[0], 4);
-        assert_eq!(kbd.st.lock().odata.keycode[0], 0);
+        assert_eq!(kbd.state().data.keycode[0], 4);
+        assert_eq!(kbd.state().odata.keycode[0], 0);
         assert!(kbd.delay.pending());
         // the timeout decodes it (run by hand, the wheel is not ticking)
         assert!(kbd.delay.del());
         hidkbd_delayed_decode::<Kg>(&MArc::erase(kbd.clone()));
-        assert_eq!(kbd.st.lock().odata.keycode[0], 4);
+        assert_eq!(kbd.state().odata.keycode[0], 4);
         // while polling there is no holding back
         kbd.set_polling(true);
         hidkbd_input::<Kg>(&kbd, &mut [0, 0, 5, 0, 0, 0, 0, 0]);
