@@ -31,7 +31,9 @@
 //! its descriptors' arenas) and `ehci`. Then ohci(4) (N7.10a.o): `ohcireg`, `ohcivar` (the
 //! core, its descriptor records and schedule) and `ohci`. Then uhci(4) (N7.10a.u): `uhcireg`
 //! (the registers and the descriptors in DMA memory), `uhcivar` (the core, its descriptors
-//! and schedule) and `uhci`.
+//! and schedule) and `uhci`. Then umass(4) (N7.10c): `umassvar` (the softc and the wire
+//! structures), `umass_quirks`, `umass` (the driver and its two wire protocols) and
+//! `umass_scsi` (its SCSI adapter).
 
 pub mod ehci;
 pub mod ehcireg;
@@ -43,6 +45,10 @@ pub mod uhci;
 pub mod uhcireg;
 pub mod uhcivar;
 pub mod uhub;
+pub mod umass;
+pub mod umass_quirks;
+pub mod umass_scsi;
+pub mod umassvar;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;
 pub mod usb_mem;

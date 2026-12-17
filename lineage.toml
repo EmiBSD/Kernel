@@ -5451,24 +5451,150 @@ status = "adapted"
 adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/usb/umass.rs"
+rust = "sys/kernel/dev/usb/umass.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/umass.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10c: umass(4) in the kernel, 0 unsafe (bsd's copy deleted, the standing OK of 2026-11-07): a typed Driver on the kernel's USB stack (UMASS, Bus = Usb; cfdata[] row 24 names it, Cfdata::native, with the stub UMASS_CD in ioconf.rs). The softc a counted UmassSoftc built whole by umass_attach_wire (the C's attach up to the bus) and published in the unit's OnceStatic; the protocol state (umassvar's UmassState) in one Mutexed at IPL_SOFTUSB; the running command parked there as an owned Cmd (its XsBox and which routine ends it), taken exactly once by the state machine's end, a reset's end or the detach. The two wire protocols' tables (umass_bbb_methods, umass_cbi_methods) are the trait UmassWire on two unit structs; each state machine (umass_bbb_state, umass_cbi_state) decides under the lock and returns a Step (a transfer to start, a quiet one, the end) run with no lock held, so the polled path's inline chain re-enters freely; a transfer carries the softc as its counted priv (AnyArc). The data moves through ScsiXfer's data_slice/data_read/data_write (the hal XsKcopyToken for a kernel range, through a bounce buffer). Fixed C bugs: B1 (a residue past the length), B2 (the IN copy bounded by what the data phase moved), B3 (a short or non-CCI status block ends the command), B4 (Get Max LUN clamped to 15, the user's F2), B7 (a polled success reported as success, the user's F3), B6's overrun kept as the C's panic (docs/OPENBSD_BUGS.md rows 500-505)."
+
+[[module.fn]]
+lz = "sys/dev/usb/umass.rs::UMASS_CA"
+native = ["UMASS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass.rs::UMASS_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::UMASS_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass.rs::umass_softc"
+native = ["UmassUnit::core"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass.rs::umass_priv_softc"
+native = ["umass_xfer_cb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass.rs::umass_priv"
+native = ["umass_setup_transfer", "umass_setup_ctrl_transfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass.rs::umass_cbw_ptr"
+native = []
+kind = "dropped"
+reason = "the CBW's bytes are copied into the command transfer's buffer from the state when it is set up (Submit::set_out, umass_bbb_transfer); no pointer into the softc is handed out"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass.rs::umass_cbwcdb_ptr"
+native = []
+kind = "dropped"
+reason = "the command block reaches the ADSC request as a slice of the state's copy (umass_cbi_adsc), copied into the transfer's buffer when it is set up; no pointer into the softc is handed out"
+
 
 [[module]]
-rust = "sys/bsd/dev/usb/umass_quirks.rs"
+rust = "sys/kernel/dev/usb/umass_quirks.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/umass_quirks.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10c: umass(4)'s quirk table in the kernel (bsd's copy deleted): the 54 rows as LZ has them; the four hooks typed (UmassInitQuirk over the device and interface handles, returning the USB status; UmassFixupQuirk writing a UmassProto, the wire and command protocols) instead of LZ's raw softc pointers."
 
 [[module]]
-rust = "sys/bsd/dev/usb/umass_scsi.rs"
+rust = "sys/kernel/dev/usb/umass_scsi.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/umass_scsi.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10c: umass(4)'s SCSI adapter in the kernel (bsd's copy deleted): struct umass_scsi_softc merged into the softc (sc_open and sc_child in its state, the REQUEST SENSE block built on the stack); UmassAdapter (ScsiAdapter: umass_scsi_cmd, umass_scsi_probe) and UmassIo (IoSource: umass_io_get/put, the one opening) are counted handles on the softc that the kernel's scsibus holds; the scsibus attached through the kernel's config_found with the C's values (umass_scsi_saa); a command the wire protocol gives back (the device dying before a REQUEST SENSE) ends XS_DRIVER_STUFFUP (B8, docs/OPENBSD_BUGS.md)."
+
+[[module.fn]]
+lz = "sys/dev/usb/umass_scsi.rs::UmassScsiSoftc"
+native = ["sys/kernel/dev/usb/umassvar.rs::UmassState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass_scsi.rs::UmassScsiSoftc::new"
+native = ["sys/kernel/dev/usb/umassvar.rs::UmassState::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass_scsi.rs::UmassScsiSoftc::default"
+native = ["sys/kernel/dev/usb/umassvar.rs::UmassState::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass_scsi.rs::UMASS_SCSI_SWITCH"
+native = ["UmassAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass_scsi.rs::umass_scsi_bus"
+native = []
+kind = "dropped"
+reason = "the bus softc's fields (sc_open, sc_child) are the softc's state, reached under its lock; the REQUEST SENSE block is built on the stack (umass_scsi_cb); no lookup is left"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass_scsi.rs::umass_link_softc"
+native = ["UmassAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umass_scsi.rs::umass_priv_xs"
+native = []
+kind = "dropped"
+reason = "the command reaches its end owned (the parked Cmd's XsBox, umass_scsi_cb and umass_scsi_sense_cb take it by value); no cast of a priv"
 
 [[module]]
-rust = "sys/bsd/dev/usb/umassvar.rs"
+rust = "sys/kernel/dev/usb/umassvar.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/umassvar.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.10c: umassvar.h in the kernel (bsd's copy deleted): the constants as LZ has them; the CBW, CSW and status block as sysdefs::usb_wire! structures (byte-identical, alignment 1); struct umass_softc as UmassSoftc (the handles and the attach's fixed values outside the lock, the protocol state UmassState in a Mutexed, the bounce buffer in another) and the method table as the trait UmassWire."
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassCallback"
+native = ["Cb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassWireXfer"
+native = ["UmassWire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassWireReset"
+native = ["sys/kernel/dev/usb/umass.rs::ResetFn"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassWireState"
+native = ["UmassWire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassWireMethods"
+native = ["UmassWire"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassSoftc::udev"
+native = []
+kind = "dropped"
+reason = "the device handle is the softc's public field udev, set once when the attach builds the softc; no accessor is needed"
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassSoftc::iface"
+native = []
+kind = "dropped"
+reason = "the interface handle is the softc's public field iface, set once when the attach builds the softc; no accessor is needed"
+
+[[module.fn]]
+lz = "sys/dev/usb/umassvar.rs::UmassSoftc::methods"
+native = []
+kind = "dropped"
+reason = "the wire protocol is the softc's public field methods (a &'static dyn UmassWire), set once when the attach builds the softc; no accessor is needed"
 
 [[module]]
 rust = "sys/bsd/dev/usb/ums.rs"
@@ -16985,7 +17111,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"

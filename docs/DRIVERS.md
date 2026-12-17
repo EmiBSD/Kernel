@@ -184,7 +184,16 @@ in `GENERIC`.
 - **Bridges**: a driver that is itself a bus (ppb(4)) offers a `PciBusArgs` with
   `config_found_sm`, and clones the extents it lends (counted `ExtentHandle`s).
 
-A bus that is not in the table (usb, i2c, scsibus, mii, acpi, sdmmc, ...) has no marker yet:
+### usb (`kernel::dev::usb::usbdi::Usb`, `UsbAttachArg`)
+
+- **Match**: the interface or the device in `UsbAttachArg` (`iface`, `vendor`, `product`),
+  read through `usbd_get_interface_descriptor`; the answer is a `UMATCH_*`.
+- **Transfers**: pipes from `usbd_open_pipe`, transfers from `usbd_alloc_xfer`; a transfer's
+  `priv` is the counted softc (`MArc::erase`), downcast in its callback; the detach closes
+  the pipes and frees the transfers, which forgets the `priv`s. umass(4) is the first
+  interface driver here (N7.10c, `kernel::dev::usb::umass`), over the kernel's scsibus.
+
+A bus that is not in the table (i2c, mii, acpi, sdmmc, ...) has no marker yet:
 its drivers wait for the bus (section 9).
 
 ## 5. Detach and activate: counted handles in tasks and timeouts
