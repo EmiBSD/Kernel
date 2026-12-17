@@ -269,8 +269,10 @@
 //!   one section more a step, about 160 a second at 10 MB/s, in a background thread
 //!   (N12's row with softraid's other items). `sd_reb_abort` is a word of its own
 //!   ([`Discipline::reb_abort`]), as the C's: set and read under the state's lock, and
-//!   cleared by [`sr_rebuild_init`] once the metadata is saved, at no lock, as the C
-//!   clears it at no `spl`.
+//!   cleared by [`sr_rebuild_init`] in the section that puts the chunk in rebuild, where
+//!   the C clears it after the metadata's save at no `spl`: an abort asked in between (the
+//!   new device failing during the save) was lost there, and the rebuild started on an
+//!   offline chunk.
 //! - A rebuild onto another device retires the failed chunk's vnode instead of dropping it
 //!   ([`sr_chunk_set_vn`]): [`SdMeta::retired`] keeps it open with the volume, and
 //!   [`sr_chunks_unwind`] closes it with the chunks, after the shutdown drained the
@@ -3228,18 +3230,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
 
             // The I/O path's half of the chunk follows, its state then set (the C's
             // `sv_chunks[cid]` is the chunk).
-            let kicks = {
-                let mut st = sd.state.lock();
-                let fresh = chunk.io();
-                if let Some(io) = st.io.chunks.get_mut(cid) {
-                    *io = IoChunk {
-                        status: io.status,
-                        ..fresh
-                    };
-                }
-                sd.dis.set_chunk_state(sd, &mut st, cid, BIOC_SDREBUILD);
-                st.take_kicks()
-            };
+            let kicks = sr_rebuild_chunk(sd, cid, chunk.io());
             sr_kick(sd, kicks);
 
             if sr_meta_save::<G>(sd, &mut m, SR_META_DIRTY).is_err() {
@@ -3256,7 +3247,6 @@ pub fn sr_rebuild_init<G: ProcGlue>(
                 format_args!("rebuild of {} started on {}", Str(&vol_name), Str(&devname)),
             );
 
-            sd.set_reb_abort(false);
             thread::create_deferred(thread::Start::Shared(
                 sr_rebuild_start::<G>,
                 MArc::erase(sd.clone()),
@@ -3268,6 +3258,23 @@ pub fn sr_rebuild_init<G: ProcGlue>(
         }
         r
     })
+}
+
+/// The I/O path's half of chunk `cid` given its new device (`fresh`, its state kept), then
+/// the chunk put in rebuild and `sd_reb_abort` cleared, in one section of the state's lock
+/// (`sr_rebuild_init`): an abort asked once the chunk is in rebuild (its device failing
+/// again, `sr_discipline_shutdown`) is never cleared. The kicks the state change asked for.
+fn sr_rebuild_chunk(sd: &SdRef, cid: usize, fresh: IoChunk) -> Kicks {
+    let mut st = sd.state.lock();
+    if let Some(io) = st.io.chunks.get_mut(cid) {
+        *io = IoChunk {
+            status: io.status,
+            ..fresh
+        };
+    }
+    sd.dis.set_chunk_state(sd, &mut st, cid, BIOC_SDREBUILD);
+    sd.set_reb_abort(false);
+    st.take_kicks()
 }
 
 /// `chunk->src_vn = vn` of `sr_rebuild_init`: chunk `cid` of `m` given the opened device
@@ -8014,6 +8021,45 @@ mod tests {
             (refs.0 - 1, refs.1 - 1),
             "each closed and released once"
         );
+    }
+
+    #[test]
+    fn a_chunk_put_in_rebuild_clears_a_stale_abort_in_the_same_section() {
+        use super::testsr::{disc, ready};
+        use crate::dev::softraid_raid1::sr_raid1_discipline_init;
+        use hal::user::zeroed;
+        let (sd, _dbl) = disc(
+            sr_raid1_discipline_init(),
+            &[(BIOC_SDONLINE, 1000), (BIOC_SDOFFLINE, 1000)],
+        );
+        let mut ss = status();
+        sd.dis
+            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .expect("created");
+        ready(&sd);
+        assert_eq!(sd.state.lock().vol_status, BIOC_SVDEGRADED);
+        // A rebuild aborted earlier left its flag set.
+        sd.set_reb_abort(true);
+        let fresh = IoChunk {
+            dev: 77,
+            ..sd.state.lock().io.chunks[1]
+        };
+        let k = sr_rebuild_chunk(&sd, 1, fresh);
+        assert!(k.meta_save);
+        assert!(!sd.reb_abort(), "cleared with the state change");
+        {
+            let st = sd.state.lock();
+            assert_eq!(st.io.status(1), BIOC_SDREBUILD);
+            assert_eq!(st.vol_status, BIOC_SVREBUILD);
+            assert_eq!(st.io.chunks[1].dev, 77, "the new device's half");
+        }
+        // The new device fails once the chunk is in rebuild: the abort stays asked.
+        {
+            let mut st = sd.state.lock();
+            sd.dis.set_chunk_state(&sd, &mut st, 1, BIOC_SDOFFLINE);
+            let _ = st.take_kicks();
+        }
+        assert!(sd.reb_abort());
     }
 
     #[test]
