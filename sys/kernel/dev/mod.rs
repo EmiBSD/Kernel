@@ -24,7 +24,7 @@
 //! `bus_dma(9)`'s map half (N7.3b); the console table (`cons`, N7.9b1) and wscons (`wscons`: its event queue, N7.9b1); the raster fonts
 //! (`wsfont`, N7.9a/c); the raster operations (`rasops`, N7.9a/c); the PCI bus (`pci`, N7.5); the SCSI
 //! wire formats (`scsi`, N7.4d); bio(4) (`bio`) and
-//! softraid(4)'s metadata area (`softraidvar`, N7.7f).
+//! softraid(4)'s metadata area and types (`softraidvar`) and core (`softraid`, N7.7f).
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
@@ -50,6 +50,7 @@ pub mod pv;
 pub mod rasops;
 pub mod scsi;
 pub mod sensors;
+pub mod softraid;
 pub mod softraidvar;
 pub mod usb;
 #[cfg(feature = "boot_config")]

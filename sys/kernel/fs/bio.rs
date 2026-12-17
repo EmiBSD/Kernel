@@ -424,6 +424,12 @@ impl VnodeBufs {
         self.numoutput.fetch_add(1, Mem::Relaxed);
     }
 
+    /// [`VnodeBufs::numoutput_inc`] in a section of the cache's lock the caller holds:
+    /// softraid's ccb start, which sets the buffer's callback in the same section (N7.7f).
+    pub fn numoutput_inc_locked(&self, _g: &mut Cache) {
+        self.numoutput.fetch_add(1, Mem::Relaxed);
+    }
+
     /// `vp->v_bioflag`.
     pub fn bioflag(&self) -> u32 {
         self.bioflag.load(Mem::Relaxed)
