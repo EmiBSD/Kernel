@@ -86,10 +86,13 @@
 //!   ([`sr_meta_probe`], LZ's deviation): the C leaves it 0, so the sort of
 //!   `sr_meta_attach` moves it behind chunk 0 and `sr_meta_read` gives every later chunk the
 //!   next one's metadata.
-//! - Kept as the C, for the user (`docs/OPENBSD_BUGS.md`): [`sr_meta_opt_handler`] panics on
-//!   an optional item of a type no discipline takes (`"unknown optional metadata type"`), and
-//!   [`sr_meta_native_attach`] panics (`"src_dev_mm == NODEV"`) when a degraded volume's
-//!   chunks disagree on their on-disk version.
+//! - [`sr_meta_opt_handler`] refuses an optional item of a type no discipline takes: the C's
+//!   panic text (`"unknown optional metadata type"`) is printed as a line and the volume is
+//!   not assembled, [`sr_ioctl_createraid`] answering `EINVAL` after its unwind (the C
+//!   panics; the user's answer F2, 2026-12-17; `docs/OPENBSD_BUGS.md`).
+//! - Kept as the C, for the user (`docs/OPENBSD_BUGS.md`): [`sr_meta_native_attach`] panics
+//!   (`"src_dev_mm == NODEV"`) when a degraded volume's chunks disagree on their on-disk
+//!   version.
 //! - `sr_meta_getdevname` answers an empty name when the major has no block device name
 //!   (the C leaves its caller's uninitialised buffer as it was).
 //! - [`sr_validate_stripsize`] refuses a strip size of 0, which the C's loop looks for a
@@ -926,12 +929,19 @@ pub fn sr_meta_init_complete(sd: &Discipline, m: &mut SdMeta) {
 }
 
 /// `sr_meta_opt_handler`: the optional item `om` no discipline took; only `SR_OPT_BOOT` is
-/// known, anything else is `panic(9)` (kept as the C, docs/OPENBSD_BUGS.md).
-pub fn sr_meta_opt_handler(om: &[u8]) {
+/// known.
+///
+/// # Errors
+///
+/// `EINVAL` for any other item: the C panics with its text; here the text is printed as a
+/// line and the volume is refused (the user's answer F2, 2026-12-17; docs/OPENBSD_BUGS.md).
+pub fn sr_meta_opt_handler(om: &[u8]) -> Result<(), Errno> {
     let som_type = pod::view::<SrMetaOptHdr>(om, 0).map(|h| h.som_type);
     if som_type != Some(SR_OPT_BOOT) {
-        kpanic(format_args!("unknown optional metadata type"));
+        printf(format_args!("unknown optional metadata type\n"));
+        return Err(Errno::EINVAL);
     }
+    Ok(())
 }
 
 /// `sr_meta_save_callback`: the discipline's `sd_meta_save_task` (asked for by a chunk's
@@ -5067,14 +5077,20 @@ pub fn sr_ioctl_createraid<G: ProcGlue>(
 
             // Each optional item to the discipline's handler, else the core's; the items
             // are lent out of the metadata so that no lock is held across the discipline.
+            // An item neither takes refuses the volume (`rv` is `EINVAL`; the C panics).
             let opt = mem::take(&mut m.opt);
             drop(m);
-            for om in &opt {
-                if !sd.dis.meta_opt_handler(&sd, om) {
-                    sr_meta_opt_handler(om);
+            let handled = opt.iter().try_for_each(|om| {
+                if sd.dis.meta_opt_handler(&sd, om) {
+                    Ok(())
+                } else {
+                    sr_meta_opt_handler(om)
                 }
-            }
+            });
             sd.meta.write().opt = opt;
+            if handled.is_err() {
+                break 'unwind;
+            }
 
             // The discipline takes the metadata's lock itself.
             if let Err(e) = sd.dis.assemble(&sd, ss, bc, no_chunk, data) {
@@ -7050,11 +7066,28 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "unknown optional metadata type")]
-    fn an_unknown_optional_item_no_discipline_takes_panics_as_the_c() {
-        // Kept as the C (docs/OPENBSD_BUGS.md); a boot item is the core's.
-        sr_meta_opt_handler(&var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 0));
-        sr_meta_opt_handler(&var_item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>(), 0));
+    fn an_unknown_optional_item_no_discipline_takes_refuses_the_volume() {
+        // The user's answer F2 (2026-12-17): the C panics (softraid.c:614-619). A boot item
+        // is the core's; anything else is the C's text as one line and EINVAL, which
+        // `sr_ioctl_createraid` answers after unwinding the volume.
+        use crate::testutil::printf_count;
+        let line = "unknown optional metadata type\n";
+        let before = printf_count(line);
+        assert_eq!(
+            sr_meta_opt_handler(&var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 0)),
+            Ok(())
+        );
+        assert_eq!(printf_count(line), before);
+        assert_eq!(
+            sr_meta_opt_handler(&var_item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>(), 0)),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            sr_meta_opt_handler(&[0u8; 4]),
+            Err(Errno::EINVAL),
+            "an item shorter than its header"
+        );
+        assert_eq!(printf_count(line), before + 2);
     }
     std::thread_local! {
         /// What the device saw: (block, bytes, a read).
