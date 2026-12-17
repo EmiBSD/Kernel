@@ -283,12 +283,11 @@ impl VirtioMmioCore {
 
     /// A device configuration read; all ones and one line past the registers (row 1510).
     fn devcfg_read<T: MmioWord + AllOnes>(&self, off: usize) -> T {
-        match self.devcfg_at(off, size_of::<T>()) {
-            Some(at) => self.regs.get().read_at::<T>(at),
-            None => {
-                self.devcfg_refused(off, size_of::<T>());
-                T::ALL_ONES
-            }
+        if let Some(at) = self.devcfg_at(off, size_of::<T>()) {
+            self.regs.get().read_at::<T>(at)
+        } else {
+            self.devcfg_refused(off, size_of::<T>());
+            T::ALL_ONES
         }
     }
 
@@ -360,11 +359,7 @@ impl VirtioMmioCore {
 
     /// `virtio_mmio_negotiate_features` with `sc_driver_features` = `driver`: feature word 0
     /// only, on version 2 too (row 1508, kept as the C).
-    fn negotiate_features(
-        &self,
-        mut driver: u64,
-        names: Option<&[VirtioFeatureName]>,
-    ) -> Result<Features, Errno> {
+    fn negotiate_features(&self, mut driver: u64, names: Option<&[VirtioFeatureName]>) -> Features {
         let child_flags = self.child.lock().child().map_or(0, |c| c.row().flags());
 
         // We enable indirect descriptors by default. They can be switched off by setting bit 1
@@ -397,11 +392,11 @@ impl VirtioMmioCore {
         }
         self.write(VIRTIO_MMIO_GUEST_FEATURES_SEL, 0);
         self.write(VIRTIO_MMIO_GUEST_FEATURES, negotiated as u32);
-        Ok(Features {
+        Features {
             active: negotiated,
             indirect: negotiated & VIRTIO_F_RING_INDIRECT_DESC != 0,
             version_1: false,
-        })
+        }
     }
 
     /// `virtio_mmio_intr`: check and ack the interrupt, then the configuration change and the
@@ -709,7 +704,7 @@ impl VirtioTransport for MmioHandle {
         driver: u64,
         names: Option<&[VirtioFeatureName]>,
     ) -> Result<Features, Errno> {
-        self.0.negotiate_features(driver, names)
+        Ok(self.0.negotiate_features(driver, names))
     }
     /// `sc_vqs`, `sc_nvqs` and `sc_config_change` from the child, then the interrupt.
     fn attach_finish(
@@ -1158,7 +1153,7 @@ mod tests {
         assert_eq!(seen(&st), [1, 0]);
         core.write(VIRTIO_MMIO_INTERRUPT_STATUS, 0);
         assert_eq!(t.poll_intr(), 0);
-        assert!(seen(&st).is_empty());
+        assert_eq!(seen(&st), [] as [i32; 0]);
 
         // The device configuration: 0x100 bytes after the registers, row 1510 past them.
         assert_eq!(t.read_config_4(0x10), 0xdead_beef);

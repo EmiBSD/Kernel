@@ -1066,7 +1066,7 @@ impl Virtqueue {
     /// its callers here call it behind `if VIRTIO_DEBUG > 0`.
     pub fn dump(&self) {
         // Common fields
-        printf(format_args!(" + addr: {:p}\n", self));
+        printf(format_args!(" + addr: {self:p}\n"));
         if self.num == 0 {
             printf(format_args!(" + vq is unused\n"));
             return;
@@ -1101,15 +1101,15 @@ impl Virtqueue {
             for i in 0..self.num {
                 let at = self.avail_off as usize + VRING_AVAIL_RING + 2 * usize::from(i);
                 let idx: u16 = self.ring().read(at);
-                printf(format_args!("  A{:<3} idx:{}\n", i, idx));
+                printf(format_args!("  A{i:<3} idx:{idx}\n"));
             }
         }
         // Used ring fields
         let used_flags: u16 = self.ring().read(self.used_off as usize + VRING_USED_FLAGS);
         let used_event: u16 = self.ring().read(self.used_event_off());
-        printf(format_args!(" + used flags: 0x{:X}\n", used_flags));
+        printf(format_args!(" + used flags: 0x{used_flags:X}\n"));
         printf(format_args!(" + used idx: {}\n", self.used_idx_device()));
-        printf(format_args!(" + used event: {}\n", used_event));
+        printf(format_args!(" + used event: {used_event}\n"));
         if VIRTIO_DEBUG >= 2 {
             for i in 0..self.num {
                 let at = self.used_off as usize
@@ -1117,7 +1117,7 @@ impl Virtqueue {
                     + VRING_USED_ELEM_SIZE * usize::from(i);
                 let id: u32 = self.ring().read(at + VRING_USED_ELEM_ID);
                 let len: u32 = self.ring().read(at + VRING_USED_ELEM_LEN);
-                printf(format_args!("  U{:<3} id:{} len:{}\n", i, id, len));
+                printf(format_args!("  U{i:<3} id:{id} len:{len}\n"));
             }
         }
         printf(format_args!(" +++++++++++++++++++++++++++\n"));

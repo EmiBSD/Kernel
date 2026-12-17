@@ -403,12 +403,11 @@ impl VirtioPciCore {
     /// 1510).
     fn devcfg_read<T: MmioWord + AllOnes>(&self, off: usize) -> T {
         let r = self.devcfg_region();
-        match r.at(off, size_of::<T>()) {
-            Some(at) => self.bar_read::<T>(r.bar, at).unwrap_or(T::ALL_ONES),
-            None => {
-                self.devcfg_refused(off, size_of::<T>());
-                T::ALL_ONES
-            }
+        if let Some(at) = r.at(off, size_of::<T>()) {
+            self.bar_read::<T>(r.bar, at).unwrap_or(T::ALL_ONES)
+        } else {
+            self.devcfg_refused(off, size_of::<T>());
+            T::ALL_ONES
         }
     }
 
@@ -1080,12 +1079,11 @@ fn virtio_pci_attach_10(xname: &str, pa: &PciArgs) -> Result<Layout, Errno> {
         }
         let reg = PCI_MAPREG_START + i as i32 * 4;
         let ty = pci_mapreg_type(pc, tag, reg);
-        match map_bar(pa, reg, ty, maxsize) {
-            Ok(m) => bars.0[i] = Some(m),
-            Err(_) => {
-                printf(format_args!("{xname}: can't map bar {i} \n"));
-                return Err(Errno::EIO);
-            }
+        if let Ok(m) = map_bar(pa, reg, ty, maxsize) {
+            bars.0[i] = Some(m);
+        } else {
+            printf(format_args!("{xname}: can't map bar {i} \n"));
+            return Err(Errno::EIO);
         }
     }
 
@@ -2317,7 +2315,7 @@ mod tests {
                 assert_eq!(core.bar_read::<u16>(1, COMMON_QUEUE_MSIX_VECTOR), Some(0));
                 let st = child_state(&core);
                 assert_eq!(ic.fire(0), 0, "ISR clear");
-                assert!(seen(&st).is_empty());
+                assert_eq!(seen(&st), [] as [i32; 0]);
                 core.bar_write::<u8>(1, 0x1000, 1);
                 assert_eq!(ic.fire(0), 1);
                 assert_eq!(seen(&st), [1, 0], "backwards");
@@ -2423,7 +2421,7 @@ mod tests {
                         | VIRTIO_CONFIG_DEVICE_STATUS_DRIVER
                         | VIRTIO_CONFIG_DEVICE_STATUS_FAILED
                 );
-                assert!(ic.names().is_empty());
+                assert_eq!(ic.names(), [] as [(&str, i32); 0]);
             }
         }
 
