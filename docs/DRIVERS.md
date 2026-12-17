@@ -198,7 +198,9 @@ in `GENERIC`.
 - **Children**: uhub(4) offers each device and interface; uhidev(4) is the model of a class
   driver that is itself a bus (below); ugen(4) (N7.10e, `sys/kernel/dev/usb/ugen.rs`) of a
   device-level child with a device node of its own (`bsd` keeps its `cdevsw` row's entry
-  points as a shim over the kernel's until N8) and of an isochronous pipe.
+  points as a shim over the kernel's until N8) and of an isochronous pipe; cdce(4) (N7.10e,
+  `sys/kernel/dev/usb/if_cdce.rs`) of an interface child that is a network interface (a
+  `NetDriver` on its leaked interface record, the transfers' state in a `LoanSlot`).
 - **Tests**: usbdi's `fake_hc` (a controller double: `FakeHc::make`, `attach`, `serialize`)
   and uhidev's `HidDev` fixture for a HID child (`sys/kernel/dev/usb/uhidev.rs`, `mod
   tests`).

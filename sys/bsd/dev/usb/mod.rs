@@ -31,8 +31,6 @@
 //! The host controllers are the kernel's: xhci(4) since the flip, ehci(4), ohci(4) and
 //! uhci(4) since N7.10a.e/o/u (`kernel::dev::usb::{ehci, ohci, uhci}`).
 
-pub mod if_cdce;
-pub mod if_cdcereg;
 pub mod uaudio;
 pub mod ucom;
 #[forbid(unsafe_code)]

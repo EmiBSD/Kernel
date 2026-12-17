@@ -111,7 +111,6 @@ use crate::dev::rd::rdattach;
 use crate::dev::sdmmc::sdhc::SDHC_CD;
 use crate::dev::sdmmc::sdmmc::{SDMMC_CA, SDMMC_CD};
 use crate::dev::softraid::{SOFTRAID_CA, SOFTRAID_CD};
-use crate::dev::usb::if_cdce::{CDCE_CA, CDCE_CD};
 use crate::dev::usb::uaudio::{UAUDIO_CA, UAUDIO_CD};
 use crate::dev::usb::ucom::{UCOM_CA, UCOM_CD};
 use crate::dev::usb::uftdi::{UFTDI_CA, UFTDI_CD};
@@ -167,6 +166,7 @@ use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 use kernel::dev::pv::vioscsi::VIOSCSI;
 use kernel::dev::scsi::scsiconf::SCSIBUS;
+use kernel::dev::usb::if_cdce::CDCE;
 use kernel::dev::usb::uhidev::UHIDEV;
 use kernel::dev::usb::uhub::UHUB;
 use kernel::dev::usb::usb::USB;
@@ -324,6 +324,11 @@ pub static UHCI_CD: Cfdriver = Cfdriver::new(b"uhci", DV_DULL, CD_SKIPHIBERNATE)
 /// `ohci_cd`: as `ehci_cd` (above); since N7.10a.o the driver is the kernel's
 /// (`kernel::dev::pci::ohci_pci::OHCI`, the row's `Cfdata::native`).
 pub static OHCI_CD: Cfdriver = Cfdriver::new(b"ohci", DV_DULL, CD_SKIPHIBERNATE);
+
+/// `cdce_cd`: the name `cfdata[67]` prints in UKC's listings, `DV_IFNET` as the C's; the
+/// driver is the kernel's (`kernel::dev::usb::if_cdce::CDCE`, the row's `Cfdata::native`,
+/// N7.10e). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static CDCE_CD: Cfdriver = Cfdriver::new(b"cdce", DV_IFNET, 0);
 
 /// `pv[]` for children of the `fdt` attribute: `mainbus0` (`cfdata[0]`), `ampintc*`
 /// (`cfdata[1]`), `simplebus*` (`cfdata[12]`) and `agintc*` (`cfdata[51]`).
@@ -1342,7 +1347,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     .native(&OHCI),
     // 67: cdce* at uhub?
     Cfdata::new(
-        &CDCE_CA,
+        &CFATTACH_NATIVE,
         &CDCE_CD,
         0,
         FSTATE_STAR,
@@ -1351,7 +1356,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_UHUB,
         LN_UHUB,
         0,
-    ),
+    )
+    .native(&CDCE),
     // 68: uftdi* at uhub?
     Cfdata::new(
         &UFTDI_CA,

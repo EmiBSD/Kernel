@@ -490,7 +490,8 @@ paid_by = "N8"
 # the C's NULL), which LegacyNetDriver answers from the table since N6.3b2 (the route lent for
 # the call through sys/net/route.rs's as_static). Paid when the drivers move (N7: NetDevice,
 # decision 45). N7.3b: the first native hardware implementer, vio(4)'s VioCore
-# (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer.
+# (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
+# CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"
