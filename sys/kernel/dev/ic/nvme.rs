@@ -4436,6 +4436,41 @@ mod tests {
     }
 
     #[test]
+    fn the_passthrough_takes_a_length_at_the_transfer_limit_and_not_a_dword_more() {
+        // docs/OPENBSD_BUGS.md 1310: the command's own length and pt_databuflen may each be
+        // the transfer limit (`sc_mdts`) exactly; one dword past it is EINVAL, nothing sent.
+        let m = attached();
+        let core = m.core().clone();
+        let link = m.link();
+        let adapter = NvmeAdapter(core.clone());
+        let mdts = core.mdts() as u32;
+        let send = |c: &mut NvmePtCmd| -> (Result<(), Errno>, usize) {
+            let from = m.ctl.ctl().log.len();
+            let bytes = bytes_of_mut(core::slice::from_mut(c));
+            let r = adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, FWRITE);
+            (r, m.ctl.ctl().log.len() - from)
+        };
+        // A GET LOG PAGE of `dwords` dwords into a one-page buffer.
+        let log = |dwords: u32| {
+            let numd = dwords - 1;
+            let mut c = pt(NVM_ADMIN_GET_LOG_PG, ((numd & 0xffff) << 16) | 2, 0x1000, 0);
+            c.pt_cdw11 = numd >> 16;
+            c
+        };
+        let (r, sent) = send(&mut log(mdts / 4));
+        assert_eq!(r, Ok(()), "the limit exactly");
+        assert_eq!(sent, 1);
+        let (r, sent) = send(&mut log(mdts / 4 + 1));
+        assert_eq!(r, Err(Errno::EINVAL), "a dword past the limit");
+        assert_eq!(sent, 0);
+        // pt_databuflen a dword past the limit, for a command that moves no data.
+        let mut c = pt(NVM_ADMIN_SELFTEST, 1, mdts + 4, 0);
+        let (r, sent) = send(&mut c);
+        assert_eq!(r, Err(Errno::EINVAL), "pt_databuflen past the limit");
+        assert_eq!(sent, 0);
+    }
+
+    #[test]
     fn the_passthrough_needs_a_descriptor_open_for_writing() {
         // docs/OPENBSD_BUGS.md 1315 (F1): EPERM without FWRITE, before anything is read,
         // written back or sent; another ioctl is still ENOTTY.
