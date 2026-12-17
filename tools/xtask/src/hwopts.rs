@@ -146,7 +146,10 @@
 //!   line contains LINE, each of the space-separated KEYS (QEMU key names: `h`, `shift-a`,
 //!   `ret`, ...) is typed with the monitor's `sendkey` on the guest's keyboard (with `--usb`,
 //!   the `usb-kbd` on `qemu-xhci`), one every [`SENDKEY_GAP`] ([`parse_sendkeys`],
-//!   [`poll_sendkey`]). The run fails if a LINE never came.
+//!   [`poll_sendkey`]). The run fails if a LINE never came. With `--screen-expect` (N7.10b,
+//!   `smoke-fbcons`: the display is the console, so the serial line says nothing after the
+//!   boot loader) LINE may also show on the screen: a row of the last picture read that
+//!   contains it fires the pair as a serial line would ([`screen_shows`]).
 //! - `--iommu intel|amd` (`qemu`, `smoke`, M16e, amd64): a DMA remapping unit on `q35`,
 //!   QEMU's `intel-iommu` (VT-d, with an ACPI `DMAR` table) or `amd-iommu` (AMD-Vi, an `IVRS`
 //!   table and the unit's own PCI function) with `dma-remap=on` (without it QEMU's AMD-Vi
@@ -1657,7 +1660,7 @@ fn poll_sendkey(serial: &str) -> Result<()> {
     let (Some((after, keys)), Some((_, dir))) = (next_sendkeys(), SENDKEY.get()) else {
         return Ok(());
     };
-    if !serial.contains(after.as_str()) {
+    if !serial.contains(after.as_str()) && !screen_shows(after) {
         return Ok(());
     }
     let sock = monitor_sock(dir);
@@ -1674,6 +1677,16 @@ fn poll_sendkey(serial: &str) -> Result<()> {
         *s += 1;
     }
     Ok(())
+}
+
+/// Whether a row of the last picture `--screen-expect` read contains `text` (false without
+/// `--screen-expect`, or before its first picture).
+fn screen_shows(text: &str) -> bool {
+    SCREEN_EXPECT.get().is_some()
+        && SCREEN_READ
+            .lock()
+            .map(|r| r.rows.iter().any(|row| row.contains(text)))
+            .unwrap_or(false)
 }
 
 /// Sends one human-monitor command `cmd` on the monitor socket `sock` and waits for its
@@ -2219,7 +2232,7 @@ pub(crate) fn after_smoke() -> Result<()> {
             let _ = fs::remove_file(monitor_sock(dir));
         }
         if let Some((after, _)) = next_sendkeys() {
-            return Err(format!("no keys sent: the serial line {after:?} never came").into());
+            return Err(format!("no keys sent: the line {after:?} never came").into());
         }
     }
     if let Some((after, dir)) = SCREENSHOT.get() {

@@ -103,7 +103,8 @@
 //!   kernel's (`kernel::dev::wscons::wskbd`'s documentation has the shape); LZ's `bsd` copy
 //!   and its `unsafe` are gone. What stays is what the device switch (N8) and `cfdata[]`
 //!   (N9) name, in the shape of pluart's (`dev/ic/pluart.rs`). The keyboard drivers' side
-//!   (`config_found`, `wskbd_input`, `wskbd_cnattach`) is `legacy.rs`'s.
+//!   (`config_found`, `wskbd_input`, `wskbd_cnattach`) is the kernel's since N7.10b
+//!   (`kernel::dev::usb::ukbd`).
 
 use kernel::dev::wscons::wskbd as kwskbd;
 use kernel::dev::wscons::wskbd::WskbdDriver;

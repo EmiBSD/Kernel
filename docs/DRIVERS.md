@@ -185,8 +185,37 @@ in `GENERIC`.
 - **Bridges**: a driver that is itself a bus (ppb(4)) offers a `PciBusArgs` with
   `config_found_sm`, and clones the extents it lends (counted `ExtentHandle`s).
 
-A bus that is not in the table (usb, i2c, scsibus, mii, acpi, sdmmc, ...) has no marker yet:
-its drivers wait for the bus (section 9).
+### usb (`kernel::dev::usb::usbdi::Usb`, `UsbAttachArg`)
+
+- **Probe**: `uaa.vendor`, `uaa.product` (`usb_lookup` over a `UsbDevno` table), and with
+  `uaa.iface` an interface's class, subclass and protocol (`usbd_get_interface_descriptor`);
+  the C's `UMATCH_*` answers.
+- **Transfers**: the copy-based driver interface of `kernel::dev::usb::usbdi`
+  (`usbd_open_pipe_intr`, `usbd_setup_xfer`, `usbd_transfer`, `usbd_xfer_copy_in`/`_out`);
+  a callback is `fn(&XferRef, Option<&AnyArc>, UsbdStatus)` and gets back the counted
+  handle the driver gave. Requests are `usbdi_util`'s (`usbd_set_idle`,
+  `usbd_get_report_descriptor`, ...), the data a slice the request fills.
+- **Children**: uhub(4) offers each device and interface; uhidev(4) is the model of a class
+  driver that is itself a bus (below).
+- **Tests**: usbdi's `fake_hc` (a controller double: `FakeHc::make`, `attach`, `serialize`)
+  and uhidev's `HidDev` fixture for a HID child (`sys/kernel/dev/usb/uhidev.rs`, `mod
+  tests`).
+
+### uhidbus (`kernel::dev::usb::uhidev::Uhidbus`, `UhidevAttachArg`; N7.10b)
+
+- **Probe**: the report descriptor (`uhidev_report_desc(&uha.parent)`, a read guard) with
+  `hid_is_collection` and `hid_locate`, `uha.reportid`, and `uha.claim_multiple_reportid()`
+  for a driver that takes every report ID (the C's `UHIDEV_CLAIM_MULTIPLE_REPORTID`).
+- **The header**: `Uhidev::new(&uha.parent, repid)` reads the report sizes; the child keeps
+  it counted (`MArc<Uhidev>`), opens and closes the interrupt pipe with `uhidev_open` and
+  `uhidev_close`, and sends reports with `uhidev_set_report` and its async form.
+- **Reports**: the child registers one handler, `uha.register(hdev, Box<dyn UhidevChild>)`, whose `intr(&self, &mut [u8])` gets each report (the C's `sc_intr`).
+- **Children of the child**: ukbd(4) offers `WsKbdArgs`, ums(4) and uwacom(4) `WsMouseArgs`
+  (the kernel's wscons), a constructor of the driver's `WsKbd`/`WsMouse` ops over its counted
+  core.
+
+A bus that is not in the table (i2c, scsibus, mii, acpi, sdmmc, ...) has no marker yet: its
+drivers wait for the bus (section 9).
 
 ## 5. Detach and activate: counted handles in tasks and timeouts
 
@@ -223,7 +252,10 @@ their modules:
   `hal::pin_adapter!`: they are `hal::ds`'s, at the crate root only because `#[macro_export]`
   puts them there (`cargo xtask hal-check`'s D2 allows them in `sys/kernel/dev/` too);
 - of `hal::cpu::softintr`, `SoftHandle` and `establish_shared`: a driver's soft interrupt, as
-  the C's `softintr_establish` (usb(4)).
+  the C's `softintr_establish` (usb(4));
+- of `hal::cpu::trap`, `console_break` (the user's decision of 2026-12-17, N7.10b, F1): the
+  debugger entered when `ddb.console` allows it, ukbd(4)'s CTL-ALT-ESC (`ukbd_db_enter`'s
+  `db_enter()`), as `wskbd`'s default console `debugger` routine already calls it.
 
 Never:
 
@@ -290,7 +322,7 @@ with no device node of its own and no IOMMU. It fails, and the driver waits, for
 |---|---|---|
 | A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | `bsd`'s `conf.rs` switch tables | N8 (`Devsw`, the roles `CharDevice`, `BlockDevice`) |
 | DMA behind an IOMMU (an fdt node with `iommus`, pci behind smmu(4)) | `bsd`'s smmu and `iommu_device_map`; `km::bus_dma_memory` maps no IOMMU | N7.11 (`Iommu`, with smmu) |
-| A bus not yet in the kernel (usb, i2c, scsibus, mii, acpi, sdmmc, ...) | that bus's `bsd` module | the bus's N7 slice |
+| A bus not yet in the kernel (i2c, scsibus, mii, acpi, sdmmc, ...) | that bus's `bsd` module | the bus's N7 slice |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
 `pci_mapreg_map` missing is not a failure: the three calls of section 4 do the same with no

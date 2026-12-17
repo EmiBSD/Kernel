@@ -116,7 +116,8 @@
 //!   the kernel's (`kernel::dev::wscons::wsmouse`'s documentation has the shape); LZ's
 //!   `bsd` copy and its `unsafe` are gone. What stays is what the device switch (N8) and
 //!   `cfdata[]` (N9) name, in the shape of pluart's (`dev/ic/pluart.rs`). The mouse drivers'
-//!   side (`config_found`, `wsmouse_buttons`, `WSMOUSE_INPUT!`) is `legacy.rs`'s.
+//!   side (`config_found`, `wsmouse_buttons`, `WSMOUSE_INPUT!`) is the kernel's since
+//!   N7.10b (`kernel::dev::usb::{ums, uwacom}`).
 
 use kernel::dev::wscons::wsmouse as kwsmouse;
 use kernel::dev::wscons::wsmouse::WsmouseDriver;

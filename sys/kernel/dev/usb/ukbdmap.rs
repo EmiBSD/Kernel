@@ -66,6 +66,7 @@
 //! changes, by USB HID key code (usage page 7).
 //!
 //! Upstream: sys/dev/usb/ukbdmap.c @ 3ce1f3f79392
+//! LZ: sys/dev/usb/ukbdmap.rs@e8249449d905
 //!
 //! The C file is generated (by `makemap.awk` from `dev/pckbc/wskbdmap_mfii.c`); so is this
 //! one, from the C, keeping every line of the tables and their comments. A table is a list
@@ -81,7 +82,16 @@
 //!   `kbd_map`; the tables are `&[KeysymT]` slices (`map_size` is their length) and
 //!   `ukbd_keydesctab` has no `{0, 0, 0, 0}` terminator (`sysdefs::dev::wscons::ksym`).
 //! - The C's block comments are line comments.
+//!
+//! ## Redesign
+//! - N7.10b: moved from `bsd` into the kernel as it was (0 `unsafe`), for the kernel's
+//!   `hidkbd`, which offers `wskbd` these layouts; `bsd`'s `dev::usb::ukbdmap` re-exported it
+//!   until the flip.
 
+#[allow(
+    clippy::wildcard_imports,
+    reason = "wsksymdef.h's keysyms and layouts, named as the C's tables name them"
+)]
 use sysdefs::dev::wscons::ksym::*;
 
 /// `KC(n)`: the keysym of key code `n` (`KS_KEYCODE(n)`).

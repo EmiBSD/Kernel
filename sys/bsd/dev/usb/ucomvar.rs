@@ -67,7 +67,6 @@
 
 use core::ffi::c_void;
 
-use crate::dev::usb::uhidev::UhidevSoftc;
 use crate::dev::usb::usbdivar::{UsbdDevice, UsbdInterface};
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
@@ -185,8 +184,10 @@ pub struct UcomAttachArgs {
     pub bulkin: i32,
     /// `bulkout`: the bulk-out endpoint's address, -1 for none.
     pub bulkout: i32,
-    /// `uhidev`: the HID device that carries the port, for the HID-based drivers.
-    pub uhidev: Option<&'static UhidevSoftc>,
+    /// `uhidev`: the HID device that carries the port, for the HID-based drivers. Always
+    /// `None`: uhidev(4) is the kernel's since N7.10b and no HID-based ucom driver (uslhcom,
+    /// ucycom) is ported; N7.10e gives it the kernel's uhidev.
+    pub uhidev: Option<core::convert::Infallible>,
     /// `ibufsize`.
     pub ibufsize: u32,
     /// `ibufsizepad`.

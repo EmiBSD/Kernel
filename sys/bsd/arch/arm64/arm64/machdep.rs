@@ -1264,7 +1264,7 @@ fn simplefb_init_cons() {
     }
 
     // Allow USB keyboards to become the console input device.
-    let _ = crate::dev::usb::ukbd::ukbd_cnattach();
+    kernel::dev::usb::ukbd::ukbd_cnattach();
 }
 
 /// `stdout_node`: the console's device tree node.

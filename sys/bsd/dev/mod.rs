@@ -47,7 +47,6 @@ pub mod diskmap;
 pub mod fdt;
 pub mod firmload;
 pub mod gpio;
-pub mod hid;
 pub mod i2c;
 pub mod ic;
 pub mod ipmi;

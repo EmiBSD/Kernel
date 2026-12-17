@@ -802,34 +802,6 @@ trait = "KernelFault"
 for = ["sys/hal/arch/arm64/trap.rs"]
 paid_by = "N9"
 
-# bsd: the keyboard drivers still in bsd (ukbd and hidkbd, N7.10b): struct wskbd_accessops with
-# its accesscookie, given as a value (WsKbdArgs::ops) by legacy.rs's LegacyKbd, the typed offer
-# of wskbd_config_found (N7.9b5). Paid when the hid drivers move (N7.10b).
-# kernel::dev::wscons::wskbd::WsKbd
-[[bridge]]
-trait = "WsKbd"
-for = ["sys/kernel/dev/wscons/wskbd.rs"]
-paid_by = "N7"
-
-# bsd: the console keyboard's struct wskbd_consops (ukbd's ukbd_consops on arm64), held by
-# legacy.rs's LegacyKbdCons, which bsd's wskbd_cnattach fills and hands to the kernel's
-# (N7.9b5; read without a lock, U67). Paid with WsKbd (N7.10b).
-# kernel::dev::wscons::wskbd::WsKbdCons
-[[bridge]]
-trait = "WsKbdCons"
-for = ["sys/kernel/dev/wscons/wskbd.rs"]
-paid_by = "N7"
-
-# bsd: the pointing drivers still in bsd (ums, uwacom and hidms, N7.10b): struct
-# wsmouse_accessops with its accesscookie, given as a value (WsMouseArgs::ops) by legacy.rs's
-# LegacyMouse, the typed offer of wsmouse_config_found (N7.9b5). Paid when the hid drivers move
-# (N7.10b).
-# kernel::dev::wscons::wsmouse::WsMouse
-[[bridge]]
-trait = "WsMouse"
-for = ["sys/kernel/dev/wscons/wsmouse.rs"]
-paid_by = "N7"
-
 # bsd: the IOMMU registry's look at a PCI function below the kernel's pciecam
 # (pciecam_probe_device_hook's iommu_device_map_pci and iommu_reserve_region_pci),
 # implemented by sys/arch/arm64/include/fdt.rs (BsdPciOffer, N7.5d) and installed by its

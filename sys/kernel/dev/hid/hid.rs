@@ -53,6 +53,7 @@
 //! structures and the parser's entry points.
 //!
 //! Upstream: sys/dev/hid/hid.c @ 3ce1f3f79392, sys/dev/hid/hid.h @ 3ce1f3f79392
+//! LZ: sys/dev/hid/hid.rs@e8249449d905
 //!
 //! The parser walks a report descriptor, a stream of short and long items. Global items
 //! (usage page, logical and physical ranges, report size, report count, report ID) and local
@@ -87,8 +88,19 @@
 //!   `hid_report_size` is behind the `diagnostic` feature.
 //! - `hid_report_size` and the position arithmetic wrap in 32 bits, as the C's unsigned
 //!   arithmetic does, instead of panicking on a hostile descriptor.
+//!
+//! ## Redesign
+//! - N7.10b: moved from `bsd` into the kernel as LZ has it (0 `unsafe` already); the
+//!   `diagnostic` warning prints through the kernel's `printf`. `bsd`'s `dev::hid::hid`
+//!   re-exported it under the old path until the flip deleted `bsd`'s hid.
+//! - N7.10b review: `hid_get_item`'s usage offset (`ousage`, `uint8_t` in the C) wraps as
+//!   the C's does; LZ's `+= 1` panicked in a debug kernel on a usage range wider than 256
+//!   (a device could stop `uhidev_attach` with it). An LZ slip, not the C's.
 
 use alloc::boxed::Box;
+
+#[cfg(feature = "diagnostic")]
+use crate::base::prf::printf;
 
 /// `MAXUSAGE`: the most usages (or usage ranges) one Main item can collect.
 const MAXUSAGE: usize = 64;
@@ -792,8 +804,9 @@ pub struct HidLocation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(non_snake_case)] // `report_ID`, as OpenBSD names it
 pub struct HidItem {
-    /// `_usage_page`: the usage page, already shifted into the high half.
-    pub _usage_page: u32,
+    /// `_usage_page`: the usage page, already shifted into the high half (the C's
+    /// leading underscore dropped: a used field).
+    pub usage_page: u32,
     /// `logical_minimum`.
     pub logical_minimum: i32,
     /// `logical_maximum`.
@@ -905,12 +918,12 @@ impl HidData<'_> {
 
         // lookup last position for next rID
         let i = self.find_pos_slot(nextid);
-        if i != MAXID {
-            self.last_pos[i].rid = nextid;
-            self.cur[ci].loc.pos = self.last_pos[i].pos;
-        } else {
+        if i == MAXID {
             // out of RID entries, position is set to zero
             self.cur[ci].loc.pos = 0;
+        } else {
+            self.last_pos[i].rid = nextid;
+            self.cur[ci].loc.pos = self.last_pos[i].pos;
         }
     }
 
@@ -1014,7 +1027,10 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                     s.iusage += 1;
                     s.ousage = 0;
                 } else {
-                    s.ousage += 1;
+                    // `uint8_t` in the C: a range wider than 256 usages wraps the offset,
+                    // and the usages repeat from the range's start (LZ's `+= 1` panicked
+                    // on it in a debug kernel)
+                    s.ousage = s.ousage.wrapping_add(1);
                 }
             }
             // else: the last usage stays in force
@@ -1142,7 +1158,7 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                 1 => {
                     // Global
                     match b_tag {
-                        0 => s.cur[ci]._usage_page = uval << 16,
+                        0 => s.cur[ci].usage_page = uval << 16,
                         1 => s.cur[ci].logical_minimum = dval,
                         2 => s.cur[ci].logical_maximum = dval,
                         3 => s.cur[ci].physical_minimum = dval,
@@ -1184,7 +1200,7 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                     match b_tag {
                         0 => {
                             if b_size != 4 {
-                                uval |= s.cur[ci]._usage_page;
+                                uval |= s.cur[ci].usage_page;
                             }
 
                             // set last usage, in case of a collection
@@ -1205,13 +1221,13 @@ pub fn hid_get_item(s: &mut HidData<'_>, h: &mut HidItem) -> bool {
                             if b_tag == 1 {
                                 s.susage |= 1;
                                 if b_size != 4 {
-                                    uval |= s.cur[ci]._usage_page;
+                                    uval |= s.cur[ci].usage_page;
                                 }
                                 s.cur[ci].usage_minimum = uval;
                             } else {
                                 s.susage |= 2;
                                 if b_size != 4 {
-                                    uval |= s.cur[ci]._usage_page;
+                                    uval |= s.cur[ci].usage_page;
                                 }
                                 s.cur[ci].usage_maximum = uval;
                             }
@@ -1264,7 +1280,7 @@ pub fn hid_report_size(buf: &[u8], k: HidKind, id: u8) -> i32 {
                 lo = h.loc.pos as i32;
                 #[cfg(feature = "diagnostic")]
                 if lo != 0 {
-                    crate::kprintf!("hid_report_size: lo != 0\n");
+                    printf(format_args!("hid_report_size: lo != 0\n"));
                 }
             }
             hi = h.loc.pos.wrapping_add(h.loc.size.wrapping_mul(h.loc.count)) as i32;
@@ -1535,6 +1551,25 @@ mod tests {
         }
         hid_end_parse(d);
         v
+    }
+
+    /// A Button page range of 300 usages over 300 one-bit variable inputs: wider than the
+    /// parser's `u8` usage offset (LZ's slip: it panicked where the C wraps).
+    const WIDE_RANGE: &[u8] = &[
+        0x05, 0x09, 0x19, 0x01, 0x2a, 0x2c, 0x01, 0x75, 0x01, 0x96, 0x2c, 0x01, 0x81, 0x02,
+    ];
+
+    #[test]
+    fn a_usage_range_wider_than_256_wraps_as_the_c() {
+        let v = items(WIDE_RANGE, hid_input);
+        assert_eq!(v.len(), 300);
+        assert_eq!(v[0].usage, hid_usage2(HUP_BUTTON, 1));
+        assert_eq!(v[255].usage, hid_usage2(HUP_BUTTON, 256));
+        // the C's `uint8_t ousage` wrapped: the range starts again
+        assert_eq!(v[256].usage, hid_usage2(HUP_BUTTON, 1));
+        assert_eq!(v[299].usage, hid_usage2(HUP_BUTTON, 44));
+        assert_eq!(v[299].loc.pos, 299);
+        assert_eq!(hid_report_size(WIDE_RANGE, hid_input, 0), 38);
     }
 
     #[test]

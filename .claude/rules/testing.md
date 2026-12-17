@@ -21,9 +21,10 @@ Four tiers. Every change lands with the tier it belongs to.
    trees keep no global),
    the kernel's `wsmux_test_reset` (the mux table; since N7.9b5, `bsd`'s copy gone, called by
    `setup_real_memory` with the kernel's `wsdisplay_test_reset`, `wskbd_test_reset`,
-   `wsmouse_test_reset` and `bsd`'s `legacy_test_reset`, `dev::wscons::legacy`: the legacy
-   adapter's offers and unit tables forgotten and the console keyboard's slot emptied; since
-   N7.9ac4 the adapter is the input half alone, the displays being the kernel's),
+   `wsmouse_test_reset`, (N7.10b) `ukbd_test_reset` (`kernel::dev::usb::ukbd`: the USB
+   console keyboard's slot forgotten, not dropped, and `hidkbd_test_reset`'s console flag
+   and bell hook; `bsd`'s `legacy_test_reset` went with the legacy input adapter at
+   N7.10b),
    `autoconf_test_reset` (`autoconf_attdet`),
    `pf_osfp_test_reset` (the fingerprint list), `kmemstats_test_reset`, (N7.5b) `hal`'s host
    `device_window_test_reset` (`hal::arch::host`: the host pmap's device window, arm64's

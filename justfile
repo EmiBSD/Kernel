@@ -3177,6 +3177,16 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 # with screens 1-5 beside it, and /etc/rc's line comes through /dev/console, the vcons
 # screen. arm64 only: amd64's half (efifb as the console, chosen at its boot(8)) is
 # written when N10 boots it. Part of `smoke`.
+# N7.10b (F5): the second boot types on the console keyboard. With `--usb`, QEMU's `usb-kbd`
+# on `qemu-xhci`; simplefb_init_cons calls ukbd_cnattach, so ukbd0's wskbd0 attaches as the
+# console keyboard (the kernel's hidkbd, ukbd and wskbd since N7.10b; USB attaches before
+# simplefb0 here, so wsdisplay0's line ends `, using wskbd0`, as OpenBSD prints it in that
+# order, and wskbd0's has no `, using wsdisplay0`). `boot -s`
+# brings init's single-user prompt to /dev/console, the display; once the screen shows it
+# (`--sendkey-after` reads the screen with `--screen-expect`, hwopts.rs), Return and a line
+# for sh(1) are typed with shifted keys (`$`, `(`, `+`, `)`, the US layout), and the shell's
+# answer, which the typed line does not contain, must reach the screen.
+fbcons_keys := "ret e c h o spc f b k b d shift-4 shift-9 shift-9 4 0 shift-equal 2 shift-0 shift-0 ret"
 smoke-fbcons: (build-arm64 "--features qemu") efiboot-images-arm64
     @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
         { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
@@ -3189,6 +3199,13 @@ smoke-fbcons: (build-arm64 "--features qemu") efiboot-images-arm64
         --screen-expect 'wsdisplay0: screen 1-5 added (std, vt100 emulation)' \
         --screen-expect 'selftest: wscons grid x=0 y=0 cw=8 ch=16 cols=100 rows=37 on simplefb0' \
         --screen-expect 'rc: multi-user'
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --boot-manual --usb --until-seen \
+        --send-after 'boot> ' --send 'set tty fb0\n' --send-after 'boot> ' --send 'boot -s\n' \
+        --expect 'switching console to fb0' --expect 'booting sd0a:/bsd' --reject 'bsd: booted' \
+        --screen-expect 'wskbd0 at ukbd0: console keyboard' \
+        --screen-expect 'Enter pathname of shell or RETURN for sh:' \
+        --sendkey-after 'Enter pathname of shell or RETURN for sh:' --sendkeys '{{fbcons_keys}}' \
+        --screen-expect 'fbkbd42'
 
 # M13: vga(4) (vga0 at isa?, vga* at pci?, wsdisplay0 at vga? console 1), amd64 only: arm64
 # GENERIC has no vga. QEMU's q35 brings its std VGA (PCI 1234:1111) by default, and OVMF has set

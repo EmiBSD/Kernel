@@ -1869,7 +1869,7 @@ license = "none"
 rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach)"
+notes = "N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::BOOTSTRAP_DEVICE_MAP_SIZE"
 native = []
@@ -3459,26 +3459,91 @@ lz = ["sys/dev/gpio/gpiovar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/hid/hid.rs"
+rust = "sys/kernel/dev/hid/hid.rs"
+crate = "kernel"
 lz = ["sys/dev/hid/hid.rs"]
-status = "inherited"
+status = "redesigned"
 
 [[module]]
-rust = "sys/bsd/dev/hid/hidkbd.rs"
+rust = "sys/kernel/dev/hid/hidkbd.rs"
+crate = "kernel"
 lz = ["sys/dev/hid/hidkbd.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/lib/sysdefs/dev/wscons/ksym.rs"]
+status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidkbd.rs::Hidkbd::default"
+native = ["Hidkbd::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidkbd.rs::hidkbd_is_console"
+native = ["HIDKBD_IS_CONSOLE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidkbd.rs::UKBD_KEYMAPDATA"
+native = ["hidkbd_attach_wskbd"]
+kind = "merged"
 
 [[module]]
-rust = "sys/bsd/dev/hid/hidms.rs"
-lz = ["sys/dev/hid/hidms.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/wscons/wsmouse.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs"]
+rust = "sys/kernel/dev/hid/hidms.rs"
+crate = "kernel"
+lz = ["sys/dev/hid/hidms.rs", "sys/dev/hid/hidmsvar.rs"]
+status = "redesigned"
 
-[[module]]
-rust = "sys/bsd/dev/hid/hidmsvar.rs"
-lz = ["sys/dev/hid/hidmsvar.rs"]
-status = "inherited"
+[[module.fn]]
+lz = "sys/dev/hid/hidms.rs::locate"
+native = []
+kind = "dropped"
+reason = "a helper that copied a Cell<HidLocation> around hid_locate; the parse writes the Hidms's plain fields through &mut, so hidms_setup calls hid_locate on them directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::loc_btn"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::set_loc_btn"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::update_loc_btn"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::update_loc_x"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::update_loc_y"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::update_loc_z"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::update_tsscale"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
+
+[[module.fn]]
+lz = "sys/dev/hid/hidmsvar.rs::Hidms::flags_or"
+native = []
+kind = "dropped"
+reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
 
 [[module]]
 rust = "sys/bsd/dev/i2c/i2c.rs"
@@ -5697,13 +5762,14 @@ adapted_by = ["sys/lib/libkern/string/strlcpy.rs", "sys/kernel/dev/audio.rs"]
 rust = "sys/bsd/dev/usb/ucom.rs"
 lz = ["sys/dev/usb/ucom.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/tty/mod.rs", "sys/kernel/tty/clist.rs", "sys/kernel/fs/vnode.rs"]
+adapted_by = ["sys/kernel/tty/mod.rs", "sys/kernel/tty/clist.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/usb/uhidev.rs"]
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
 rust = "sys/bsd/dev/usb/ucomvar.rs"
 lz = ["sys/dev/usb/ucomvar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/usb/uhidev.rs"]
 license = "NetBSD Foundation BSD-2 notice"
 
 [[module]]
@@ -5727,42 +5793,161 @@ adapted_by = ["sys/kernel/fs/vnode.rs"]
 [[module]]
 rust = "sys/bsd/dev/usb/uhid.rs"
 lz = ["sys/dev/usb/uhid.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs"]
+status = "redesigned"
+notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/uhid.rs); this file keeps NUHID, uhid_cd, the Typed<UhidDriver<BsdProcGlue>> row static and cdevsw[62]'s entry points over the kernel's (N8, N9)"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::UHID_CA"
+native = ["UHID"]
+kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/dev/usb/uhid_rdesc.rs"
+rust = "sys/kernel/dev/usb/uhid.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uhid.rs"]
+status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::uhid_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; uhid_lookup answers the counted softc (UhidSoftc) through the kernel's driver"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::uhid_dying"
+native = ["UhidSoftc::dying"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::filt_uhidrdetach"
+native = ["UhidRead::detach"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::filt_uhidread"
+native = ["UhidRead::event"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::UHIDREAD_FILTOPS"
+native = ["UhidRead"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uhid_rdesc.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/uhid_rdesc.rs"]
-status = "inherited"
+status = "redesigned"
 license = "BSD-2-clause"
 
 [[module]]
-rust = "sys/bsd/dev/usb/uhidev.rs"
+rust = "sys/kernel/dev/usb/uhidev.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/uhidev.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/dev/usb/ums.rs", "sys/bsd/dev/usb/uwacom.rs", "sys/bsd/dev/usb/ukbd.rs", "sys/bsd/dev/usb/usb_native.rs"]
+status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::UhidevIntrFn"
+native = ["UhidevChild"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::UhidevSoftc::udev"
+native = ["UhidevCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::UhidevSoftc::subdevs"
+native = ["UhidevCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::UhidevSoftc::repdesc"
+native = ["uhidev_report_desc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::Uhidev::parent"
+native = ["Uhidev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::UHIDEV_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::UHIDEV_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::UHIDEV_CA"
+native = ["UHIDEV"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::uhidev_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; the kernel's UhidevSoftc holds the counted UhidevCore and the children hold it as their parent"
+
+[[module.fn]]
+lz = "sys/dev/usb/uhidev.rs::uhidev_get_report_desc"
+native = ["uhidev_report_desc"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/usb/ukbd.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ukbd.rs"]
+status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::UkbdSoftc::sc_ledsize"
+native = ["UkbdCore::ledsize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::UKBD_CONSOPS"
+native = ["UkbdCons"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::UKBD_ACCESSOPS"
+native = ["UkbdOps"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::ukbd_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; the kernel's UkbdSoftc holds the counted UkbdCore, which the wskbd ops and the uhidev child hold"
+
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::ukbd_cookie"
+native = []
+kind = "dropped"
+reason = "wskbd's cookie as the device's address turned into a &'static softc; the kernel's WsKbd ops (UkbdOps) and the console slot hold the counted UkbdCore"
+
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::ukbd_intr"
+native = ["UkbdIntr::intr"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/usb/ukbd.rs"
 lz = ["sys/dev/usb/ukbd.rs"]
 status = "redesigned"
-unsafe_left = [
-    { item = "impl Softc for UkbdSoftc", paid_by = "N7" },
-    { item = "ukbd_softc", paid_by = "N7" },
-    { item = "ukbd_cookie", paid_by = "N7" },
-    { item = "ukbd_match", paid_by = "N7" },
-    { item = "ukbd_attach", paid_by = "N7" },
-    { item = "ukbd_intr", paid_by = "N7" },
-    { item = "ukbd_cnattach", paid_by = "N7" },
-]
+notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/ukbd.rs); this file keeps ukbd_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
 license = "NetBSD Foundation BSD-2 notice + ISC"
 
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::UKBD_CA"
+native = ["UKBD"]
+kind = "renamed"
+
 [[module]]
-rust = "sys/bsd/dev/usb/ukbdmap.rs"
+rust = "sys/kernel/dev/usb/ukbdmap.rs"
+crate = "kernel"
 lz = ["sys/dev/usb/ukbdmap.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/wscons/ksym.rs"]
+status = "redesigned"
 
 [[module]]
 rust = "sys/bsd/dev/usb/umass.rs"
@@ -5785,18 +5970,43 @@ lz = ["sys/dev/usb/umassvar.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/usb/ums.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ums.rs"]
+status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/usb/ums.rs::UMS_ACCESSOPS"
+native = ["UmsOps"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/ums.rs::ums_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; the kernel's UmsSoftc holds the counted UmsCore"
+
+[[module.fn]]
+lz = "sys/dev/usb/ums.rs::ums_cookie"
+native = []
+kind = "dropped"
+reason = "wsmouse's cookie as the device's address turned into a &'static softc; the kernel's WsMouse ops (UmsOps) hold the counted UmsCore"
+
+[[module.fn]]
+lz = "sys/dev/usb/ums.rs::ums_intr"
+native = ["UmsIntr::intr"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/bsd/dev/usb/ums.rs"
 lz = ["sys/dev/usb/ums.rs"]
 status = "redesigned"
-unsafe_left = [
-    { item = "impl Softc for UmsSoftc", paid_by = "N7" },
-    { item = "ums_softc", paid_by = "N7" },
-    { item = "ums_cookie", paid_by = "N7" },
-    { item = "ums_match", paid_by = "N7" },
-    { item = "ums_attach", paid_by = "N7" },
-    { item = "ums_intr", paid_by = "N7" },
-    { item = "ums_fix_elecom_descriptor", paid_by = "N7" },
-]
+notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/ums.rs); this file keeps ums_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
+
+[[module.fn]]
+lz = "sys/dev/usb/ums.rs::UMS_CA"
+native = ["UMS"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/usb/usb.rs"
@@ -5833,13 +6043,11 @@ unsafe_left = [
     { item = "usbd_setup_xfer", paid_by = "N7" },
     { item = "usbd_setup_default_xfer", paid_by = "N7" },
     { item = "usbd_setup_isoc_xfer", paid_by = "N7" },
-    { item = "usbd_request_async_cb", paid_by = "N7" },
-    { item = "usbd_request_async", paid_by = "N7" },
     { item = "usbd_get_cdesc", paid_by = "N7" },
     { item = "usb_syncmem", paid_by = "N7" },
 ]
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a flip: bsd's legacy edge of the kernel's USB core (scaffolding, docs/SCAFFOLDING.md, until the last class driver of bsd moves: N7.10b-e): LZ's driver interface (usbdi, usbdivar, usbdi_util, usb_subr, usb_mem, re-exported under those names by dev/usb/mod.rs) for umass, uhidev and its children, ugen, ucom, uftdi, cdce and uaudio, over kernel::dev::usb; shadows UsbdDevice (Deref to the kernel's device; default_pipe, cdesc, the strings, ifaces(); kept in the kernel device's legacy slot, dropped by usb_free_device), a configuration shadow (a copy of the descriptor's bytes, an interface shadow each), UsbdInterface, UsbdPipe and UsbdXfer (the driver's buffer, priv and callback, a bounce buffer for USBD_NO_COPY, which usb_syncmem's PREWRITE and POSTREAD copy to and from the kernel's buffer); usbd_transfer copies out-going bytes into the kernel's buffer, the trampoline usbd_xfer_done copies in-coming ones (and isochronous frame lengths) back and calls the driver's callback; present lends the kernel's UsbAttachArg as LZ's struct usb_attach_arg (subr_autoconf's present_aux); usbd_request_async frees a transfer its callback freed inside the call once (docs/OPENBSD_BUGS.md row 132); bsd's usbdi.rs, usbdivar.rs, usbdi_util.rs, usb_subr.rs, usb_mem.rs, uhub.rs, xhci.rs, xhcireg.rs, xhcivar.rs and dev/pci/xhci_pci.rs deleted (their LZ files covered by the kernel's modules of the same names)"
+notes = "N7.10a flip: bsd's legacy edge of the kernel's USB core (scaffolding, docs/SCAFFOLDING.md, until the last class driver of bsd moves: N7.10b-e): LZ's driver interface (usbdi, usbdivar, usbdi_util, usb_subr, usb_mem, re-exported under those names by dev/usb/mod.rs) for umass, uhidev and its children, ugen, ucom, uftdi, cdce and uaudio, over kernel::dev::usb; shadows UsbdDevice (Deref to the kernel's device; default_pipe, cdesc, the strings, ifaces(); kept in the kernel device's legacy slot, dropped by usb_free_device), a configuration shadow (a copy of the descriptor's bytes, an interface shadow each), UsbdInterface, UsbdPipe and UsbdXfer (the driver's buffer, priv and callback, a bounce buffer for USBD_NO_COPY, which usb_syncmem's PREWRITE and POSTREAD copy to and from the kernel's buffer); usbd_transfer copies out-going bytes into the kernel's buffer, the trampoline usbd_xfer_done copies in-coming ones (and isochronous frame lengths) back and calls the driver's callback; present lends the kernel's UsbAttachArg as LZ's struct usb_attach_arg (subr_autoconf's present_aux); usbd_request_async frees a transfer its callback freed inside the call once (docs/OPENBSD_BUGS.md row 132); bsd's usbdi.rs, usbdivar.rs, usbdi_util.rs, usb_subr.rs, usb_mem.rs, uhub.rs, xhci.rs, xhcireg.rs, xhcivar.rs and dev/pci/xhci_pci.rs deleted (their LZ files covered by the kernel's modules of the same names); N7.10b: uhidev's calls went with bsd's uhidev (usbd_request_async and its callback, usbd_set_idle, usbd_get_report_descriptor, usbd_get_hid_descriptor, the tests' live_device)"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usb_quirks.rs"
@@ -7620,19 +7828,44 @@ native = ["UhubDriver"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/usb/uwacom.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uwacom.rs"]
+status = "redesigned"
+
+[[module.fn]]
+lz = "sys/dev/usb/uwacom.rs::UWACOM_ACCESSOPS"
+native = ["UwacomOps"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/usb/uwacom.rs::uwacom_softc"
+native = []
+kind = "dropped"
+reason = "the cast of a device to its softc; the kernel's UwacomSoftc holds the counted UwacomCore"
+
+[[module.fn]]
+lz = "sys/dev/usb/uwacom.rs::uwacom_cookie"
+native = []
+kind = "dropped"
+reason = "wsmouse's cookie as the device's address turned into a &'static softc; the kernel's WsMouse ops (UwacomOps) hold the counted UwacomCore"
+
+[[module.fn]]
+lz = "sys/dev/usb/uwacom.rs::uwacom_of_hdev"
+native = []
+kind = "dropped"
+reason = "the cast of the uhidev header back to the softc in the interrupt handlers; the kernel's UwacomIntr holds the counted UwacomCore"
+
+[[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"
 lz = ["sys/dev/usb/uwacom.rs"]
 status = "redesigned"
-unsafe_left = [
-    { item = "impl Softc for UwacomSoftc", paid_by = "N7" },
-    { item = "uwacom_softc", paid_by = "N7" },
-    { item = "uwacom_cookie", paid_by = "N7" },
-    { item = "uwacom_of_hdev", paid_by = "N7" },
-    { item = "uwacom_match", paid_by = "N7" },
-    { item = "uwacom_attach", paid_by = "N7" },
-    { item = "uwacom_intr_legacy", paid_by = "N7" },
-    { item = "uwacom_intr", paid_by = "N7" },
-]
+notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/uwacom.rs); this file keeps uwacom_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
+
+[[module.fn]]
+lz = "sys/dev/usb/uwacom.rs::UWACOM_CA"
+native = ["UWACOM"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/vnd.rs"
@@ -7645,12 +7878,6 @@ notes = "N5.3: vnd_rdwr, a private vn_rdwr over b_data's address (vfs_vnops.c:30
 rust = "sys/bsd/dev/vndioctl.rs"
 lz = ["sys/dev/vndioctl.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/legacy.rs"
-lz = ["sys/dev/wscons/wskbdvar.rs", "sys/dev/wscons/wsmousevar.rs"]
-status = "redesigned"
-notes = "N7.9b5 (the flip): the legacy edge of the kernel's wscons (docs/SCAFFOLDING.md): the C-style tables bsd's input drivers still fill (wskbd_accessops, wskbd_consops, wsmouse_accessops, the attach arguments) behind the kernel's traits WsKbd, WsKbdCons and WsMouse (bridges.toml): LegacyKbd, LegacyKbdCons, LegacyMouse; the parents' config_found as ws*_config_found (a typed offer keyed by the parent, U65), the console's wskbd_cnattach (lock-free, U67), the input entry points (wskbd_input, wskbd_rawinput, wsmouse_*, WSMOUSE_INPUT!) on per-unit tables that grow as cd_devs does, read without the device tree's lock. N7.9ac4: the display half (LZ's wsdisplayvar.rs and wsconsio.rs's struct wsdisplay_font: the emulation and access tables, the screen lists, the display's attach arguments and console, LegacyDisplay and LegacyEmulOps, every unsafe_left item) deleted with its last users (rasops, wsfont, simplefb, viogpu moved into the kernel): the file holds no unsafe; the hid drivers' half goes at N7.10b"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
@@ -8796,7 +9023,7 @@ status = "inherited"
 rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/bsd/scsi/scsi_native.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/bsd/scsi/scsi_native.rs", "sys/kernel/dev/usb/ukbd.rs"]
 notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign"
 
 [[module]]
@@ -13239,6 +13466,29 @@ lz = ["sys/dev/wscons/wsksymdef.rs", "sys/dev/wscons/wsksymvar.rs"]
 status = "redesigned"
 notes = "N7.9b1: <dev/wscons/wsksymdef.h> and wsksymvar.h in one module; items unchanged"
 
+[[module.fn]]
+lz = "sys/dev/wscons/wsksymvar.rs::WskbdMapdata"
+native = ["sys/kernel/dev/wscons/wskbdutil.rs::Mapdata"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsksymvar.rs::WskbdMapdata::new"
+native = []
+kind = "dropped"
+reason = "the kernel's Mapdata (sys/kernel/dev/wscons/wskbdutil.rs) is a Copy value built where wskbd takes it, its layout a plain field; no shared static's atomic layout is left to read or set"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsksymvar.rs::WskbdMapdata::layout"
+native = []
+kind = "dropped"
+reason = "the kernel's Mapdata (sys/kernel/dev/wscons/wskbdutil.rs) is a Copy value built where wskbd takes it, its layout a plain field; no shared static's atomic layout is left to read or set"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsksymvar.rs::WskbdMapdata::set_layout"
+native = []
+kind = "dropped"
+reason = "the kernel's Mapdata (sys/kernel/dev/wscons/wskbdutil.rs) is a Copy value built where wskbd takes it, its layout a plain field; no shared static's atomic layout is left to read or set"
+
 [[module]]
 rust = "sys/lib/sysdefs/dev/wscons/usl.rs"
 lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
@@ -13255,8 +13505,8 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's)"
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs"]
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's)"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"

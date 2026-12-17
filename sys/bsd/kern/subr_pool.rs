@@ -2560,13 +2560,13 @@ pub(crate) mod tests {
         #[cfg(feature = "kmemstats")]
         crate::kern::kern_malloc::kmemstats_test_reset();
         // The same for the kernel's wscons tables (the mux table, grown with malloc(9) by the
-        // tests that attach muxes; the displays, keyboards and mice) and the legacy input
-        // drivers' offers and units (`dev/wscons/legacy.rs`).
+        // tests that attach muxes; the displays, keyboards and mice), and the USB console
+        // keyboard's slot and `hidkbd`'s console flag and bell hook.
         kernel::dev::wscons::wsmux::wsmux_test_reset();
         kernel::dev::wscons::wsdisplay::wsdisplay_test_reset();
         kernel::dev::wscons::wskbd::wskbd_test_reset();
+        kernel::dev::usb::ukbd::ukbd_test_reset();
         kernel::dev::wscons::wsmouse::wsmouse_test_reset();
-        crate::dev::wscons::legacy::legacy_test_reset();
         // audio(4)'s volume keys' table: the handles of softcs `bsd`'s audio drivers' tests
         // attached in an earlier memory (`dev/audio.rs`).
         kernel::dev::audio::audio_test_reset();

@@ -593,3 +593,6 @@ metadata:
 - `lz check`: an item of bsd's kern_sysctl.rs that moves into a kernel driver (sysctl_audio -> the driver's node) takes its `moved` row under the kernel's `sys/kernel/base/sysctl.rs` module, the one whose `lz` list names kern_sysctl.rs, with `native = ["sys/kernel/dev/<x>.rs::Item"]` (N7.12a).
 - A bsd file that becomes glue with 0 unsafe and `status = "redesigned"` needs `#[forbid(unsafe_code)]` on its `mod` line in the parent, or `lz check` refuses the row (N7.12a).
 - `cargo test` takes one name filter: `just cargo test -p kernel --lib a b` fails with a usage error; loop one filter per run (N7.12a).
+- A bare `cargo` in this shell is rustup's proxy, forbidden (decision 49): every compile or test is `just cargo <args>`; a test binary already built can be rerun directly from `target/debug/deps/kernel-<hash> <filters>` to skip the rebuild (N7.10b).
+- smoke-fbcons (N7.10b): the tree root's /etc/ttys has no getty on ttyC0 and `console` off, so no login prompt reaches the frame buffer; to type on the fb console boot `boot -s` and fire `--sendkey-after` on init's DEBUGSHELL prompt read from the screen (xtask's `screen_shows`, needs `--screen-expect`).
+- arm64 tree boots attach USB (ukbd) before simplefb0: the console keyboard prints `wskbd0 at ukbd0: console keyboard` and wsdisplay0's line ends `, using wskbd0`; expect the order-free prefix only.

@@ -321,7 +321,7 @@
 //! `usbdi_util.h`/`usb_subr.c`'s calls, `usb_mem.h`'s `KERNADDR` and `usb_syncmem`, `usb.h`'s
 //! byte views), kept under LZ's paths (`dev::usb::usbdi`, `usbdivar`, `usbdi_util`,
 //! `usb_subr`, `usb_mem`, re-exported by `dev/usb/mod.rs`) for the class drivers still in
-//! `bsd` (umass, uhidev and its children, ugen, ucom and uftdi, cdce, uaudio), over the
+//! `bsd` (umass, ugen, ucom and uftdi, cdce, uaudio), over the
 //! kernel's USB core (`kernel::dev::usb`, N7.10a). A class driver keeps its `&'static`
 //! devices, interfaces, pipes and transfers, its raw buffers and its callbacks; the bus, the
 //! devices, the pipes and the transfers are the kernel's counted handles, and this file
@@ -381,9 +381,6 @@
 //!   bytes. A configuration replaced by `usbd_set_config_*` keeps its shadow until the
 //!   device is freed (the C frees it at once), so a driver's stale interface never reads
 //!   freed memory.
-//! - `usbd_request_async` frees a transfer whose request did not start only when its
-//!   callback did not already run (docs/OPENBSD_BUGS.md row 132: a root hub completes the
-//!   request inside the call, and the C frees the transfer a second time).
 //! - The device's strings (`vendor`, `product`, `serial`) are the shadow's copies, made when
 //!   the device is first presented (the kernel reads them once, at `usbd_new_device`).
 //!
@@ -394,12 +391,17 @@
 //!   the kernel's functions, and LZ's shapes as shadows of the kernel's handles (the
 //!   records `record_new` makes in `malloc(9)` memory, each freed where the C frees the
 //!   object it stands for). The byte walks LZ's drivers call on a descriptor they hold
-//!   (`usbd_desc_iter_*`, `usbd_get_no_alts`, `usbd_find_idesc`, `usbd_find_edesc`,
-//!   `usbd_get_hid_descriptor`) work on the shadow's bytes, as LZ's did on the device's.
+//!   (`usbd_desc_iter_*`, `usbd_get_no_alts`, `usbd_find_idesc`, `usbd_find_edesc`) work
+//!   on the shadow's bytes, as LZ's did on the device's.
 //!   LZ's `UsbWire` (the byte views of `usb.h`'s wire structures) stays in `usb.rs`, with
 //!   the device switch's shims.
 //! - The structures no class driver reads (the bus's and the host controllers' tables, the
 //!   hubs, the ports, the task queues, `usb_mem`'s blocks) are not shadowed.
+//! - N7.10b: uhidev(4) and its children are the kernel's; what only they called went with
+//!   them: `usbd_request_async` and its callback (with the transfer's in-call state and its
+//!   one-free rule of docs/OPENBSD_BUGS.md row 132; the kernel's `usbd_request_async` keeps
+//!   the rule), `usbd_set_idle`, `usbd_get_report_descriptor`, `usbd_get_hid_descriptor` and
+//!   the tests' `live_device`.
 
 use core::cell::{Cell, OnceCell};
 use core::ffi::c_void;
@@ -407,7 +409,7 @@ use core::mem::{align_of, size_of};
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::slice;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::Ordering;
 
 use hal::dev::dma::DmaSync;
 use hal::mem::malloc::{M_NOWAIT as KM_NOWAIT, MArc, MArray};
@@ -427,7 +429,6 @@ use crate::dev::usb::usb::{
     UsbEndpointDescriptor, UsbInterfaceDescriptor, UsbStringDescriptor, UsbWire, ugetw,
     usb_wire_at,
 };
-use crate::dev::usb::usbhid::{UDESC_HID, UsbHidDescriptor};
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::subr_prf::{panic, printf};
@@ -654,13 +655,6 @@ impl UsbdPipe {
 /// `usbd_callback`: a transfer's completion, with the driver's argument.
 pub type UsbdCallback = fn(xfer: &'static UsbdXfer, priv_: *mut c_void, status: UsbdStatus);
 
-/// A transfer outside `usbd_request_async`.
-const ASYNC_NONE: u8 = 0;
-/// A transfer inside `usbd_request_async`.
-const ASYNC_IN: u8 = 1;
-/// A transfer its callback freed inside `usbd_request_async`.
-const ASYNC_FREED: u8 = 2;
-
 /// `struct usbd_xfer` as a class driver of `bsd` holds it: the kernel's transfer and what LZ
 /// kept beside it (the driver's buffer, argument and callback, the bounce buffer).
 pub struct UsbdXfer {
@@ -690,9 +684,6 @@ pub struct UsbdXfer {
     nframes: Cell<u32>,
     /// `dmabuf`: the bounce buffer.
     pub dmabuf: UsbDma,
-    /// Where `usbd_request_async` is: [`ASYNC_NONE`], [`ASYNC_IN`] (inside it), [`ASYNC_FREED`]
-    /// (the callback freed the transfer inside it, the shadow's free left to it).
-    async_: AtomicU8,
     /// The last set up could not be made (no memory for the frame lengths).
     nomem: Cell<bool>,
 }
@@ -1276,7 +1267,6 @@ pub fn usbd_alloc_xfer(dev: &'static UsbdDevice) -> Option<&'static UsbdXfer> {
         frlengths: Cell::new(ptr::null_mut()),
         nframes: Cell::new(0),
         dmabuf: UsbDma::new(),
-        async_: AtomicU8::new(ASYNC_NONE),
         nomem: Cell::new(false),
     });
     let link = p.and_then(|p| MArc::new(M_USB, KM_NOWAIT, XferLink(Legacy(p))));
@@ -1305,11 +1295,7 @@ pub unsafe fn usbd_free_xfer(xfer: NonNull<UsbdXfer>) {
     x.dmabuf.release();
     let free_ = x.kx.busy_free.get() == XFER_FREE;
     kdi::usbd_free_xfer(x.kx.clone());
-    if free_
-        && x.async_
-            .compare_exchange(ASYNC_IN, ASYNC_FREED, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-    {
+    if free_ {
         // SAFETY: the caller's contract, and the kernel's transfer is off every queue, so no
         // completion reaches the shadow again.
         unsafe { record_free(xfer) };
@@ -1580,72 +1566,6 @@ pub fn usbd_do_request_flags(
     kdi::usbd_do_request_flags(&dev.kdev, req, data, flags, actlen, timeout)
 }
 
-/// `usbd_request_async_cb`: the transfer of a request with no callback freed.
-pub fn usbd_request_async_cb(xfer: &'static UsbdXfer, _priv: *mut c_void, _status: UsbdStatus) {
-    // SAFETY: the transfer of `usbd_request_async` belongs to this callback, its last user
-    // (the trampoline `usbd_xfer_done` does not touch the shadow after the callback). The
-    // record may go back to `malloc(9)` here (`usbd_free_xfer`, or `usbd_request_async` when
-    // it is still inside its call) while `xfer`, a `&'static` argument that LZ's callback type
-    // (`UsbdCallback`) makes it, is still in scope: nothing reads through it after this call,
-    // which is this function's last statement.
-    unsafe { usbd_free_xfer(NonNull::from(xfer)) };
-}
-
-/// `usbd_request_async`: a request sent without waiting; the transfer is freed when it
-/// completes (by `callback`, or by [`usbd_request_async_cb`] when it is `None`), or here when
-/// it did not start and its callback did not run (docs/OPENBSD_BUGS.md row 132).
-pub fn usbd_request_async(
-    xfer: &'static UsbdXfer,
-    req: &UsbDeviceRequest,
-    priv_: *mut c_void,
-    callback: Option<UsbdCallback>,
-) -> UsbdStatus {
-    let callback = callback.unwrap_or(usbd_request_async_cb);
-    xfer.async_.store(ASYNC_IN, Ordering::Relaxed);
-    // SAFETY: no buffer (`USBD_NO_COPY`): the data stage stays in the bounce buffer.
-    unsafe {
-        usbd_setup_default_xfer(
-            xfer,
-            xfer.dev,
-            ptr::null_mut(),
-            USBD_DEFAULT_TIMEOUT,
-            req,
-            ptr::null_mut(),
-            u32::from(ugetw(req.wLength)),
-            USBD_NO_COPY,
-            Some(callback),
-        )
-    };
-    // `priv` is only handed back to the callback, never read here.
-    xfer.priv_.set(priv_);
-    let err = usbd_transfer(xfer);
-    // A root hub completes the request inside the call, and its callback may free the
-    // transfer: then the shadow is still here (`usbd_free_xfer` left it), and is freed now,
-    // once. The swap is one instruction, so a completion interrupting this function on this
-    // CPU either ran before it (and left the shadow) or runs after it (and frees it).
-    if xfer.async_.swap(ASYNC_NONE, Ordering::Relaxed) == ASYNC_FREED {
-        // SAFETY: the callback gave the transfer back (the kernel's part is free) and left
-        // the shadow to this function, its last user. The record goes back to `malloc(9)`
-        // while `xfer`, this function's `&'static` argument (LZ's signature), is still in
-        // scope: nothing reads through it after this line (the return value is `err`, a
-        // copy taken before).
-        unsafe { record_free(NonNull::from(xfer)) };
-        return if err == USBD_IN_PROGRESS {
-            USBD_NORMAL_COMPLETION
-        } else {
-            err
-        };
-    }
-    if err != USBD_IN_PROGRESS {
-        // SAFETY: the transfer did not start and its callback did not free it, so it is ours
-        // alone. As above, `xfer` stays in scope after its record is freed and is not read
-        // again (`err` is a copy).
-        unsafe { usbd_free_xfer(NonNull::from(xfer)) };
-        return err;
-    }
-    USBD_NORMAL_COMPLETION
-}
-
 /// `usbd_desc_iter_init`: a walk over the device's current configuration descriptor.
 pub fn usbd_desc_iter_init(dev: &'static UsbdDevice) -> UsbdDescIter<'static> {
     let _ = config_sync(dev);
@@ -1687,52 +1607,6 @@ pub fn usbd_desc_iter_next<'a>(iter: &mut UsbdDescIter<'a>) -> Option<&'a UsbDes
 /// `usbd_clear_endpoint_feature`.
 pub fn usbd_clear_endpoint_feature(dev: &'static UsbdDevice, epaddr: i32, sel: i32) -> UsbdStatus {
     kutil::usbd_clear_endpoint_feature(&dev.kdev, epaddr, sel)
-}
-
-/// `usbd_set_idle`.
-pub fn usbd_set_idle(dev: &'static UsbdDevice, ifaceno: i32, duration: i32, id: i32) -> UsbdStatus {
-    kutil::usbd_set_idle(&dev.kdev, ifaceno, duration, id)
-}
-
-/// `usbd_get_report_descriptor`.
-pub fn usbd_get_report_descriptor(
-    dev: &'static UsbdDevice,
-    ifaceno: i32,
-    data: &mut [u8],
-    len: i32,
-) -> UsbdStatus {
-    kutil::usbd_get_report_descriptor(&dev.kdev, ifaceno, data, len)
-}
-
-/// `usbd_get_hid_descriptor`: the HID descriptor after the interface descriptor `id` (which
-/// lies in the device's configuration descriptor), before the next interface; the walk is
-/// bounded by `wTotalLength` and stops on a zero `bLength` (docs/OPENBSD_BUGS.md row 130).
-pub fn usbd_get_hid_descriptor(
-    dev: &UsbdDevice,
-    id: &UsbInterfaceDescriptor,
-) -> Option<&'static UsbHidDescriptor> {
-    let cdesc = dev.cdesc.get()?;
-    let cd = dev.cdesc()?;
-    let end = usize::from(ugetw(cd.wTotalLength)).min(cdesc.len());
-    // `(char *)id - (char *)cdesc`: `id` must lie inside the descriptor.
-    let base = cdesc.as_ptr() as usize;
-    let at = ptr::from_ref(id) as usize;
-    if at < base || at >= base + end {
-        return None;
-    }
-    let mut p = at - base + usize::from(id.bLength);
-    while p < end {
-        let blen = usize::from(cdesc[p]);
-        let btype = cdesc.get(p + 1).copied();
-        if p + blen <= end && btype == Some(UDESC_HID) {
-            return usb_wire_at::<UsbHidDescriptor>(&cdesc[..end], p);
-        }
-        if btype == Some(UDESC_INTERFACE) || blen == 0 {
-            break;
-        }
-        p += blen;
-    }
-    None
 }
 
 /// `usbd_get_config`.
@@ -2099,14 +1973,6 @@ pub(crate) mod testusb {
         let d = device_shadow(&kdev).unwrap_or_else(|| panic!("shadow"));
         (hc, kdev, d)
     }
-
-    /// A live (not dying) device's shadow on a bus of its own, its kernel device kept for
-    /// good (uhidev's `live_child`); needs the kernel's memory (`setup_real_memory`).
-    pub(crate) fn live_device() -> &'static UsbdDevice {
-        let (_, kdev, d) = device();
-        core::mem::forget(kdev);
-        d
-    }
 }
 /* </CODE> */
 
@@ -2114,8 +1980,8 @@ pub(crate) mod testusb {
 #[cfg(test)]
 mod tests {
     // Host tests of the edge's own shapes: LZ's byte walks, and the crossing of a transfer
-    // (the copies in and out, the bounce buffer, the callback with the shadow,
-    // `usbd_request_async`'s single free) and of an attach argument over a kernel device.
+    // (the copies in and out, the bounce buffer, the callback with the shadow) and of an
+    // attach argument over a kernel device.
 
     use core::sync::atomic::AtomicUsize;
     use std::boxed::Box;
@@ -2320,21 +2186,6 @@ mod tests {
 
         // SAFETY: the transfer is not used again.
         unsafe { usbd_free_xfer(NonNull::from(x)) };
-    }
-
-    /// A request a root hub completes inside the call, its transfer freed by
-    /// `usbd_request_async_cb` there: given back once, not twice (docs/OPENBSD_BUGS.md row
-    /// 132).
-    #[test]
-    fn an_async_request_completed_inside_the_call_is_freed_once() {
-        let _g = setup_real_memory();
-        let (hc, _kdev, dev) = device();
-        let x = usbd_alloc_xfer(dev).unwrap();
-        assert_eq!(
-            usbd_request_async(x, &request(UT_READ_DEVICE, 2), ptr::null_mut(), None),
-            USBD_NORMAL_COMPLETION
-        );
-        assert_eq!(hc.frees.load(Ordering::Relaxed), 1);
     }
 
     /// The statuses `note` saw.
@@ -2547,28 +2398,6 @@ mod tests {
             let _ = usbd_close_pipe(NonNull::from(pipe));
         }
         assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 1);
-    }
-
-    /// An asynchronous request the kernel refuses before it starts (a dying device): its
-    /// error back, its callback never called, its transfer freed once, here.
-    #[test]
-    fn an_async_request_refused_before_it_starts_is_freed_once() {
-        let _g = setup_real_memory();
-        let (hc, kdev, dev) = device();
-        let x = usbd_alloc_xfer(dev).unwrap();
-        usbd_deactivate(&kdev);
-        SEEN.store(0, Ordering::Relaxed);
-        assert_eq!(
-            usbd_request_async(
-                x,
-                &request(UT_READ_DEVICE, 2),
-                ptr::without_provenance_mut(5),
-                Some(seen)
-            ),
-            USBD_IOERROR
-        );
-        assert_eq!(SEEN.load(Ordering::Relaxed), 0);
-        assert_eq!(hc.frees.load(Ordering::Relaxed), 1);
     }
 
     #[test]
