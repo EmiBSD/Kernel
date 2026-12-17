@@ -178,9 +178,7 @@
 //!   make, its words being in the softc) set once and the link chain under an IPL_BIO
 //!   mutex; its attach arguments are typed ([`Scsi`] for `scsibus`, [`Scsibus`] for its
 //!   children).
-//! - `bio_register(9)`, `bio_unregister` reach bio(4) through the [`Bio`] bridge
-//!   (`bridges.toml`) until bio(4) is the kernel's; with nothing registered the bus behaves
-//!   as a kernel without `bio` (`NBIO == 0`). `scsibusbioctl` reads its argument as bytes.
+//! - `scsibusbioctl` reads its argument as bytes (bio(4)'s [`BioIoctlFn`](crate::dev::bio::BioIoctlFn)).
 //! - `scsi_activate_link` passes a link's NULL device on to `config_deactivate` or
 //!   `config_suspend` when its driver has not attached yet (the window between
 //!   `scsi_add_link` and `config_attach` in `scsi_probe_link`, where a TEST UNIT READY may
@@ -279,6 +277,7 @@ use crate::base::task::{SYSTQ, SharedTaskFn, Task, task_add};
 use crate::dev::autoconf::{
     config_attach, config_deactivate, config_detach, config_search, config_suspend,
 };
+use crate::dev::bio::{bio_register, bio_unregister};
 use crate::dev::device::{
     Aux, Bus, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_DEACTIVATE, DevRef, Devclass, Driver, Ident,
     M_DEVBUF, Match, Typed, UNCONF, UnitTable,
@@ -1404,9 +1403,6 @@ static SCSIBUS_UNITS: UnitTable = UnitTable::new();
 /// `scsi_plug_pool`: the probes and detaches waiting on `systq` ("scsiplug").
 static SCSI_PLUG_POOL: TypedPool<ScsiPlug> = TypedPool::new();
 
-/// bio(4)'s registry, through the [`Bio`] bridge.
-static BIO: OnceStatic<&'static dyn Bio> = OnceStatic::new();
-
 /// One `scsi_quirk_patterns[]` entry.
 const fn quirk(
     r#type: u8,
@@ -1614,25 +1610,6 @@ pub static SCSI_QUIRK_PATTERNS: [ScsiQuirkInquiryPattern; 33] = [
     ), // Acer
 ];
 
-/// `bio_register(9)`'s ioctl: a controller's bio(4) commands, on its node.
-pub type BioIoctlFn = fn(dev: &DevRef, cmd: u64, addr: &mut [u8]) -> Result<(), Errno>;
-
-/// Bridge (`bridges.toml`): bio(4)'s registry of controllers (`bio_register`,
-/// `bio_unregister`), `bsd`'s `dev/bio.rs` until bio moves into the kernel (N7.7e). Before
-/// it is registered a bus registers nothing, as a kernel without bio(4) (`NBIO == 0`).
-pub trait Bio: Sync {
-    /// `bio_register(dev, ioctl)`: `ENOMEM` when the registry has no room.
-    fn register(&self, dev: &DevRef, ioctl: BioIoctlFn) -> Result<(), Errno>;
-    /// `bio_unregister(dev)`.
-    fn unregister(&self, dev: &DevRef);
-}
-
-/// Registers bio(4)'s registry (the [`Bio`] bridge), once; `bsd` does it before any bus
-/// attaches.
-pub fn scsibus_bio_register(b: &'static dyn Bio) {
-    let _ = BIO.set(b);
-}
-
 /// The `scsibus` softc of `dev`, a node [`SCSIBUS`] made.
 fn softc(dev: &DevRef) -> &ScsibusSoftc {
     match dev.softc().downcast_ref::<ScsibusSoftc>() {
@@ -1717,9 +1694,7 @@ pub fn scsibusattach(
     // `scsi_init`'s second pool, made at the first bus as the C makes it (EBUSY after).
     let _ = SCSI_PLUG_POOL.init(IPL_BIO, 0, "scsiplug");
 
-    if let Some(bio) = BIO.get()
-        && bio.register(dev, scsibusbioctl).is_err()
-    {
+    if bio_register(dev, scsibusbioctl).is_err() {
         printf(format_args!("{}: unable to register bio\n", dev.xname()));
     }
 
@@ -1733,9 +1708,7 @@ pub fn scsibusactivate(dev: &DevRef, act: i32) -> Result<(), Errno> {
 
 /// `scsibusdetach`: detaches every link of the bus.
 pub fn scsibusdetach(dev: &DevRef, flags: i32) -> Result<(), Errno> {
-    if let Some(bio) = BIO.get() {
-        bio.unregister(dev);
-    }
+    bio_unregister(dev);
 
     scsi_detach_bus(dev, flags)?;
 
@@ -3301,27 +3274,6 @@ mod tests {
         }
     }
 
-    /// The bio(4) double: what was registered.
-    struct FakeBio(StdMutex<Vec<String>>);
-
-    impl Bio for FakeBio {
-        fn register(&self, dev: &DevRef, _ioctl: BioIoctlFn) -> Result<(), Errno> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(std::format!("register {}", dev.xname()));
-            Ok(())
-        }
-        fn unregister(&self, dev: &DevRef) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(std::format!("unregister {}", dev.xname()));
-        }
-    }
-
-    static FAKE_BIO: FakeBio = FakeBio(StdMutex::new(Vec::new()));
-
     /// The bus of a test: `scsibus0 at root` (`buswidth` targets, the adapter at
     /// `adapter_target`, the bus's `flags` and `luns`) over the devices `devs`, with `tsd*` at
     /// any target and LUN below it; the machine's guard, the adapter's record and the bus.
@@ -3334,7 +3286,6 @@ mod tests {
     ) -> (std::sync::MutexGuard<'static, ()>, Arc<FakeBus>, DevRef) {
         let mem = setup_root(&SCSIBUS);
         add_row(row_loc(&TSD, &[0], &[-1, -1], 0, FSTATE_STAR, 0));
-        scsibus_bio_register(&FAKE_BIO);
         let _ = take_tsd_log();
         let fake = Arc::new(FakeBus::default());
         *fake.devs.lock().unwrap_or_else(PoisonError::into_inner) = devs;
@@ -3376,15 +3327,7 @@ mod tests {
         assert_eq!(bus.xname(), "scsibus0");
         assert_eq!(printf_count(attach_line), a0 + 1);
         assert_eq!(printf_count(line), l0 + 1);
-        assert_eq!(
-            FAKE_BIO
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .last()
-                .map(String::as_str),
-            Some("register scsibus0")
-        );
+        assert!(crate::dev::bio::bio_registered(&bus), "the bus is bio(4)'s");
 
         let link = scsi_get_link(&bus, 1, 0).expect("the disk");
         assert!(
@@ -3431,14 +3374,9 @@ mod tests {
             ]
         );
         assert!(link.dev().is_none() && link.id().is_none());
-        assert_eq!(
-            FAKE_BIO
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .last()
-                .map(String::as_str),
-            Some("unregister scsibus0")
+        assert!(
+            !crate::dev::bio::bio_registered(&bus),
+            "detach unregistered the bus"
         );
     }
 

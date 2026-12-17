@@ -3395,13 +3395,15 @@ unsafe_left = [
 [[module]]
 rust = "sys/bsd/dev/bio.rs"
 lz = ["sys/dev/bio.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
+status = "redesigned"
+notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi, nvme and softraid (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7a, N7.7c, N7.7f part D, N8)"
 
 [[module]]
 rust = "sys/bsd/dev/biovar.rs"
 lz = ["sys/dev/biovar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/biovar.rs"]
+notes = "N7.7f A2: sysdefs::dev::biovar's constants, BioMsg, BioStatus and BiocDiskPatrol re-exported (the kernel's bio_status takes the one BioStatus); the twelve structures with a user pointer stay LZ's until softraid's crypto discipline moves (part D)"
 
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
@@ -9538,7 +9540,7 @@ status = "inherited"
 rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/bsd/scsi/scsi_native.rs", "sys/kernel/dev/usb/ukbd.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/bsd/scsi/scsi_native.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/bsd/dev/bio.rs"]
 notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign"
 
 [[module]]
@@ -11795,7 +11797,7 @@ notes = "N7.4f: the glue over the kernel's sd(4) (kernel::dev::scsi::sd): SD, th
 rust = "sys/bsd/scsi/scsi_native.rs"
 lz = ["sys/scsi/scsiconf.rs", "sys/scsi/scsi_base.rs", "sys/scsi/scsi_all.rs"]
 status = "redesigned"
-notes = "N7.4f: bsd's SCSI edge, LZ's midlayer API (scsiconf.h's adapter, iopool, iohandler, link and xfer, scsi_base.c's io and xs calls, scsi_all.h's ScsiWire) for the eight arm64 HBA fronts over the kernel's scsibus(4): LegacyAdapter (the kernel's ScsiAdapter over a legacy struct scsi_adapter), LegacyIo (IoSource over a legacy iopool), a shadow ScsiXfer per kernel transfer whose address is the kernel's io word, a shadow ScsiLink per kernel link (ScsiLink::legacy_shadow), the bus's legacy header ScsibusSoftc filled from the native node, config_found's scsibus row intercepted by scsiprint and config_detach's door, ScsibusBio (the Bio bridge's implementer); docs/SCAFFOLDING.md; goes with the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c); N7.4c: scsibus_bio_install hands bio(4)'s registry to the kernel's scsibus at boot (hal_bridges_register), not at the first legacy adapter's config_found, and scsibus_bioctl finds the bus node through node_of alone, so a bus under a kernel adapter (vioblk, vioscsi), whose shadow header has no sb_native, registers and answers bioctl(2)"
+notes = "N7.4f: bsd's SCSI edge, LZ's midlayer API (scsiconf.h's adapter, iopool, iohandler, link and xfer, scsi_base.c's io and xs calls, scsi_all.h's ScsiWire) for the eight arm64 HBA fronts over the kernel's scsibus(4): LegacyAdapter (the kernel's ScsiAdapter over a legacy struct scsi_adapter), LegacyIo (IoSource over a legacy iopool), a shadow ScsiXfer per kernel transfer whose address is the kernel's io word, a shadow ScsiLink per kernel link (ScsiLink::legacy_shadow), the bus's legacy header ScsibusSoftc filled from the native node, config_found's scsibus row intercepted by scsiprint and config_detach's door, ScsibusBio (the Bio bridge's implementer); docs/SCAFFOLDING.md; goes with the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c); N7.4c: scsibus_bio_install hands bio(4)'s registry to the kernel's scsibus at boot (hal_bridges_register), not at the first legacy adapter's config_found, and scsibus_bioctl finds the bus node through node_of alone, so a bus under a kernel adapter (vioblk, vioscsi), whose shadow header has no sb_native, registers and answers bioctl(2); N7.7f: ScsibusBio, SCSIBUS_BIOCTL, scsibus_bio_install and scsibus_bioctl gone (bio(4) is the kernel's, the bus registers its node itself)"
 unsafe_left = [
     { item = "ScsiAdapterIoctlFn", paid_by = "N7" },
     { item = "ScsiIoGetFn", paid_by = "N7" },
@@ -14349,11 +14351,23 @@ native = ["Image"]
 kind = "merged"
 
 [[module]]
+rust = "sys/lib/sysdefs/dev/biovar.rs"
+lz = ["sys/dev/biovar.rs"]
+status = "redesigned"
+notes = "N7.7f A1: <dev/biovar.h> in sysdefs beside bsd's copy; the 16 structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers (bio_cookie, bl_name, bc_dev_list, bc_opaque, bd_data, bb_bootblk, bb_bootldr) usize; sizes, offsets and the BIOC* numbers pinned against the C"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/softraidvar.rs"
+lz = ["sys/dev/softraidvar.rs"]
+status = "redesigned"
+notes = "N7.7f A1: <dev/softraidvar.h>'s on-disk metadata (sr_metadata 168, sr_meta_chunk 92, sr_meta_opt_hdr 24, sr_meta_crypto 2480, sr_meta_boot, sr_meta_keydisk; repr(C, packed), alignment 1, AbiPod) and the crypto discipline's key-derivation structures (kdfinfo 180, kdfpair 32 with usize user pointers) with the SR_META_*/SR_BOOT_*/SR_CRYPTO*/SR_OPT_* constants, in sysdefs beside bsd's copy (LZ's PackedCell structures stay bsd's until part B); sizes and offsets pinned against the C"
+
+[[module]]
 rust = "sys/kernel/fs/buf.rs"
 crate = "kernel"
 lz = ["sys/sys/buf.rs"]
 status = "redesigned"
-notes = "N5.1: struct buf as a bufpl item of hal::mem::pool::BoxPool (BUFPL, vmstat -m's bufpl) with hal::ds::owned links (ByBufhead owning, ByLblkno, ByVnbufs, ByFreelist, ByValist, ByBufq), atomic scalars with the C's names as getters/setters, the busy state, b_pobj (Pages: none, own, a cluster master's counted link) and b_iodone (Iodone: a kernel callback given the token, or a bsd driver's given the address) in a Guarded cell of the cache's lock (a state byte for the unlocked is_held/is_parked); BufRef, B_BUSY's owner as a value holding a counted link (or a driver's &'static) and the view of the bytes (data() safe), parked in the buffer while a driver or a queue holds it by address (Buf::park, Buf::take_parked); buf.h's flags and limits; the cache (vfs_bio, vfs_biomem), the disk queues (kern_bufq) and physio follow in fs::bio, fs::biomem, fs::bufq, fs::physio"
+notes = "N5.1: struct buf as a bufpl item of hal::mem::pool::BoxPool (BUFPL, vmstat -m's bufpl) with hal::ds::owned links (ByBufhead owning, ByLblkno, ByVnbufs, ByFreelist, ByValist, ByBufq), atomic scalars with the C's names as getters/setters, the busy state, b_pobj (Pages: none, own, a cluster master's counted link) and b_iodone (Iodone: a kernel callback given the token, or a bsd driver's given the address) in a Guarded cell of the cache's lock (a state byte for the unlocked is_held/is_parked); BufRef, B_BUSY's owner as a value holding a counted link (or a driver's &'static) and the view of the bytes (data() safe), parked in the buffer while a driver or a queue holds it by address (Buf::park, Buf::take_parked); buf.h's flags and limits; the cache (vfs_bio, vfs_biomem), the disk queues (kern_bufq) and physio follow in fs::bio, fs::biomem, fs::bufq, fs::physio; N7.7f (U206): Iodone::Shared(fn(&AnyArc, BufRef, u32), AnyArc, u32), a kernel driver's callback with its owner and word (softraid's ccb), moved out by biodone (take_iodone_locked; Kernel and Legacy copied and kept); Iodone no longer Copy, iodone() lends; bufpl item 528 -> 544; set_iodone_locked answers the callback it replaces (dropped by the caller after the cache lock), and a Buf dropped with a Shared pending panics"
 [[module.fn]]
 lz = "sys/sys/buf.rs::Bufq"
 native = ["sys/kernel/fs/bufq.rs::Bufq"]
@@ -14408,7 +14422,7 @@ rust = "sys/kernel/fs/bio.rs"
 crate = "kernel"
 lz = ["sys/kern/vfs_bio.rs", "sys/kern/vfs_subr.rs"]
 status = "redesigned"
-notes = "N5.1: the buffer cache (vfs_bio.c) over one Mutexed CACHE at IPL_BIO (the C's splbio domain): bufhead an OwnedList that owns every buffer, the 2Q queues, the dirty queue and buf_valist SecondaryLists of counted members, the kva arena; bcstats atomics (Bcstats, snapshot into hal's Bcachestats), the tunables atomics (bufpages and bufcachepercent from conf/param.c); B_BUSY the token: getblk, bread, breadn, bread_cluster, geteblk, buf_get give it, brelse, bwrite, bdwrite, bawrite, biodone consume it, a synchronous I/O's caller keeping a counted link for biowait, which takes back the token biodone parks; VnodeBufs, the vnode's [B] half (tree, clean and dirty lists under the cache's lock, v_numoutput, v_bioflag) embedded in bsd's vnode, and the bridge BufVnode for what the cache asks of the vnode; bgetvp, brelvp, buf_replacevnode, reassignbuf, vwaitforio, vwakeup from vfs_subr.c; bread_cluster without the xbpp array (the read-ahead buffers found in one walk of the vnode's tree from the first buffer, their tokens parked; a stack array while they are set up); bwrite's bufq_wait on the queue a note keyed by the buffer names (bufq_queue writes it, bufq_done marks it done); the cleaner (buf_daemon) and the syncer identified by thread words"
+notes = "N5.1: the buffer cache (vfs_bio.c) over one Mutexed CACHE at IPL_BIO (the C's splbio domain): bufhead an OwnedList that owns every buffer, the 2Q queues, the dirty queue and buf_valist SecondaryLists of counted members, the kva arena; bcstats atomics (Bcstats, snapshot into hal's Bcachestats), the tunables atomics (bufpages and bufcachepercent from conf/param.c); B_BUSY the token: getblk, bread, breadn, bread_cluster, geteblk, buf_get give it, brelse, bwrite, bdwrite, bawrite, biodone consume it, a synchronous I/O's caller keeping a counted link for biowait, which takes back the token biodone parks; VnodeBufs, the vnode's [B] half (tree, clean and dirty lists under the cache's lock, v_numoutput, v_bioflag) embedded in bsd's vnode, and the bridge BufVnode for what the cache asks of the vnode; bgetvp, brelvp, buf_replacevnode, reassignbuf, vwaitforio, vwakeup from vfs_subr.c; bread_cluster without the xbpp array (the read-ahead buffers found in one walk of the vnode's tree from the first buffer, their tokens parked; a stack array while they are set up); bwrite's bufq_wait on the queue a note keyed by the buffer names (bufq_queue writes it, bufq_done marks it done); the cleaner (buf_daemon) and the syncer identified by thread words; N7.7f: biodone calls Iodone::Shared after the cache lock is left, as Kernel, then drops the owner's handle; numoutput_inc_locked for softraid's ccb start"
 [[module.fn]]
 lz = "sys/kern/vfs_subr.rs::VFS_STALLING"
 native = ["sys/kernel/file/mod.rs::VFS_STALLING"]
@@ -18948,7 +18962,7 @@ reason = "hal runtime, written new: the trust boundary of the memory bridges (al
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches)"
+reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's)"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -19950,7 +19964,7 @@ rust = "sys/kernel/proc/thread.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_kthread.rs"]
 status = "redesigned"
-notes = "N4.1 (an extra then): kthread_create(9) and kthread_exit for the kernel's threads over the Kthread bridge (fork1 and exit1 are bsd's until N4.6), the start ticket (a Start filed in a table, its number the only thing that crosses, taken back in safe code), the primary-CPU peg; N4.5a: the deferred creations, kernel's and bsd's, in one ordered VecDeque inside a Mutexed (kthread_create_deferred with bsd's function and its argument's exposed address, kthread_run_deferred_queue, KTHREAD_CREATE_NOW), where LZ had a malloc'd SIMPLEQ behind an unsafe impl Sync"
+notes = "N4.1 (an extra then): kthread_create(9) and kthread_exit for the kernel's threads over the Kthread bridge (fork1 and exit1 are bsd's until N4.6), the start ticket (a Start filed in a table, its number the only thing that crosses, taken back in safe code), the primary-CPU peg; N4.5a: the deferred creations, kernel's and bsd's, in one ordered VecDeque inside a Mutexed (kthread_create_deferred with bsd's function and its argument's exposed address, kthread_run_deferred_queue, KTHREAD_CREATE_NOW), where LZ had a malloc'd SIMPLEQ behind an unsafe impl Sync; N7.7f (U211): Start::Shared(fn(AnyArc), AnyArc), a kernel driver's kthread_create(func, arg) and kthread_create_deferred with a counted argument the function owns; run calls it then kthread_exit(0)"
 
 [[module.fn]]
 lz = "sys/kern/kern_kthread.rs::KthreadQ"
@@ -29628,7 +29642,7 @@ rust = "sys/kernel/dev/scsi/scsiconf.rs"
 crate = "kernel"
 lz = ["sys/scsi/scsiconf.rs"]
 status = "redesigned"
-notes = "N7.4a1: scsiconf.h's half in the kernel beside bsd's copy (the .c half is N7.4a2; bsd's stays until the flip, N7.4f): the transfer an owned PoolBox moved through the adapter and back (U97), plain fields; links, pools and the bus counted (LinkRef an erased MArc, the link not Unpin), the adapter and the io source traits, handler kinds a closed enum, devid a counted value with its own bytes; N7.4a2: scsiconf.c's half beside it: scsibus a native typed driver (ScsibusDriver, SCSIBUS), its links an owned chain of counted links under the softc's IPL_BIO mutex, the walks that sleep over a snapshot of handles (scsi_links), the probe in the C's order with goto bad a labelled block, bio_register through the Bio bridge, scsi_plug's requests (moved from scsi_base) a TypedPool item shared with its task holding the bus counted; fixed: scsi_activate_link's NULL device, scsi_get_target_luns past 256 LUNs, the plug's freed bus; kept: scsi_devid_pg80's u_int8_t length; N7.4f: ScsiLink::legacy_shadow, a set-once slot where bsd's SCSI edge parks its shadow link (docs/SCAFFOLDING.md, N7.4c, N7.7a-d,f, N7.10c)"
+notes = "N7.4a1: scsiconf.h's half in the kernel beside bsd's copy (the .c half is N7.4a2; bsd's stays until the flip, N7.4f): the transfer an owned PoolBox moved through the adapter and back (U97), plain fields; links, pools and the bus counted (LinkRef an erased MArc, the link not Unpin), the adapter and the io source traits, handler kinds a closed enum, devid a counted value with its own bytes; N7.4a2: scsiconf.c's half beside it: scsibus a native typed driver (ScsibusDriver, SCSIBUS), its links an owned chain of counted links under the softc's IPL_BIO mutex, the walks that sleep over a snapshot of handles (scsi_links), the probe in the C's order with goto bad a labelled block, bio_register through the Bio bridge, scsi_plug's requests (moved from scsi_base) a TypedPool item shared with its task holding the bus counted; fixed: scsi_activate_link's NULL device, scsi_get_target_luns past 256 LUNs, the plug's freed bus; kept: scsi_devid_pg80's u_int8_t length; N7.4f: ScsiLink::legacy_shadow, a set-once slot where bsd's SCSI edge parks its shadow link (docs/SCAFFOLDING.md, N7.4c, N7.7a-d,f, N7.10c); N7.7f: bio_register and bio_unregister are kernel::dev::bio's, called directly (the Bio bridge, its slot BIO, scsibus_bio_register and BioIoctlFn, moved to dev::bio, gone)"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiDevProbeFn"
 native = ["ScsiAdapter", "sys/bsd/scsi/scsi_native.rs::ScsiDevProbeFn"]
@@ -29785,7 +29799,7 @@ rust = "sys/kernel/dev/sensors.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sensors.rs", "sys/sys/sensors.rs", "sys/kern/kern_sysctl.rs"]
 status = "redesigned"
-notes = "N7.1b: kern_sensors.c and struct ksensor/ksensordev in the kernel, 0 unsafe: the records valid all zero with relaxed-atomic members (AtomicCell, AtomicBytes, TypeCell, StatusCell, TimevalCell) keeping LZ's get/set, sensordev_list and each device's sensors PinLists under one Mutexed (the C's kernel lock and splhigh), the C's ordered walks with the insert as a splice; struct sensor_task a counted M_DEVBUF block held by its timeout and task (set_shared), period in an Rwlocked \"sensor\" held across the call, the dying run clearing both; the function a legacy fn(*mut c_void) and its argument an exposed address; hw.sensors the kernel's SensorsNode (sysctl_sensors moved from kern_sysctl.rs)"
+notes = "N7.1b: kern_sensors.c and struct ksensor/ksensordev in the kernel, 0 unsafe: the records valid all zero with relaxed-atomic members (AtomicCell, AtomicBytes, TypeCell, StatusCell, TimevalCell) keeping LZ's get/set, sensordev_list and each device's sensors PinLists under one Mutexed (the C's kernel lock and splhigh), the C's ordered walks with the insert as a splice; struct sensor_task a counted M_DEVBUF block held by its timeout and task (set_shared), period in an Rwlocked \"sensor\" held across the call, the dying run clearing both; the function a legacy fn(*mut c_void) and its argument an exposed address; hw.sensors the kernel's SensorsNode (sysctl_sensors moved from kern_sysctl.rs). N7.7f (U210): sensordev_install_pin and sensor_attach_pin take a Pin<&_> of a counted softc's field (the &'static forms wrap them), and sensor_task_register_shared stores fn(&AnyArc) with its owner, a counted handle the task holds until sensor_task_unregister drops it outside the lock (SensorFn: Legacy, Shared, Gone)"
 [[module.fn]]
 lz = "sys/kern/kern_sensors.rs::SensordevListHead"
 native = ["SENSORDEV_LIST", "SENSORS_LOCK"]
@@ -29794,6 +29808,152 @@ kind = "merged"
 lz = "sys/sys/sensors.rs::KsensorsHead"
 native = ["Ksensordev"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/bio.rs"
+crate = "kernel"
+lz = ["sys/dev/bio.rs"]
+status = "redesigned"
+notes = "N7.7f A2 (U201, U215): bio(4) in the kernel, 0 unsafe: the registry BIOS a Mutexed<Vec<Mapping>> owning each controller's DevRef and BioIoctlFn, sorted by cookie descending (the C's RBT order: bio_lookup's walk, bio_validate a binary search), the cookie hal::random's arc4random retried on collision, try_reserve for M_NOWAIT; bioioctl(cmd, addr) reads bio_locate and bio as sysdefs AbiPod images, BIOCLOCATE's name through UserPtr::copyinstr, the controller's function called outside the lock with a cloned handle; bio_status's vsnprintf over base::log::snprintf, NUL-terminated; the scsibus calls bio_register directly (the Bio bridge and bsd's ScsibusBio gone); bsd's LZ RbtHead, unsafe impl Sync and 2 unsafe gone"
+[[module.fn]]
+lz = "sys/dev/bio.rs::BioMapping"
+native = ["Mapping"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/bio.rs::bio_cookie_cmp"
+native = ["bio_search"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/bio.rs::BioMappings"
+native = ["BIOS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/bio.rs::arg_usize"
+native = []
+kind = "dropped"
+reason = "bioioctl reads the cookie and bio_locate as sysdefs AbiPod images (hal::mem::pod::at), bounds checked; a short argument is still EINVAL"
+[[module.fn]]
+lz = "sys/dev/bio.rs::bio_delegate_ioctl"
+native = ["bioioctl"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/softraidvar.rs"
+crate = "kernel"
+lz = ["sys/dev/softraidvar.rs"]
+status = "redesigned"
+notes = "N7.7f A1: softraid's metadata area behind bounded views, 0 unsafe: SrMetaArea and SrMetaAreaMut lend sysdefs' packed structures in place through hal::mem::pod::view/view_mut (LZ's unsafe trait SrMetaView and its Cell<u8> casts are bsd's until part B), header(), chunk_at(i), opt_iter() over the ssd_opt_no items (old fixed-length records and variable items), every offset a checked add against the area's length: a damaged chunk is an SrMetaError (OptTooShort, OptPastEnd, ChunkPastEnd, UnknownOldType for F2), never a read outside or a panic; part B (B1): the kernel structures, the work units and ccbs in arrays inside one Mutexed<SdState> at IPL_BIO with IdxQueue index queues (O(1), a double insert or a foreign removal panics), Chunk, SdMeta behind an Rwlocked, Discipline (state, meta, the ccbs' bufpl headers, tasks), SrSoftc, Kicks, and the SrDiscipline trait whose default methods are the C's sd_* defaults (U203); B5: scsi_wu_done takes and answers the state lock's guard (WuDone gone), IoChunk carries the chunk's size for CONCAT, XferInfo::data_addr; B4a: the lock order softc lock, hs_lock, meta, state (the C's hs_lock/sc_lock inversion fixed), sc_sensor_task inside ScState under sc_lock, the trait's rebuild(sd, save) with the save a plain fn (SrMetaSaveFn, sr_meta_save::<G>: a trait object method cannot be generic, docs/SCAFFOLDING.md); B4c: SrBootChunk (the header by value) and SrBootVolume (its chunks a Vec) for the boot assembly, whose lists are Vecs (SrDisk and the SLIST heads and links go with bsd's copy at part D), sc_scsibus a ReadMostly slot the attach fills and the detach empties (the scsibus's adapter holds the softc); review: SdMeta::retired, the vnodes a rebuild took from its chunk (262); sd_reb_abort an AtomicBool of Discipline, out of SdState"
+
+[[module]]
+rust = "sys/kernel/dev/softraid.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid.rs"]
+status = "redesigned"
+notes = "N7.7f part B, B1: softraid's I/O engine, 0 unsafe: ccbs and units alloc/free/get/put over SdState's arrays and index queues, each ccb owning a bufpl header token started with Iodone::Shared (the discipline's handle, the ccb's index) and v_numoutput in one CACHE section, the done queue drained by one discipline task, sr_schedule_wu/sr_raid_startwu (16 tokens a section, the REQUEUE double link fixed), sr_raid_recreate_wu before the failed unit leaves the pending queue, the emulated SCSI commands over IoGeom, sr_raid_sync, sr_set_chunk_state/vol_state, sr_validate_io (negative or overflowing LBAs refused); B2: the metadata (SdMeta under its rwlock: probe, attach, read, save with its restart, the native probe/attach/read/write, sr_rw over a bufpl header and biowait, the optional items, validate with the old versions' fix-ups, checksum and uuid) read and written only through softraidvar's bounded views, smd_read/smd_write as closures, sd_meta_type gone; a bad optional item refused with the C's line, not its panic (F2); B3: the SCSI front (SrAdapter for sr_switch, SrIo the pool's source holding the volume, the pool a ReadMostly slot sr_discipline_free takes to break the cycle, sr_scsi_cmd with the transfer in its unit, sr_scsi_probe); nothing attaches it yet (bsd's softraid runs until part D); B5: the done task pops a unit and hands the discipline its completion with the state lock held (scsi_wu_done takes the guard, gives it up only to restart), sr_chunk_states and sr_validate_stripsize (a strip size 0 refused, LZ's fix) shared with the disciplines, the testsr fixtures (a volume over chunk doubles that record each started buffer) for their tests; B4a: the volume's life (sr_discipline_stop for the C's dying == -1 and sr_discipline_shutdown, sr_discipline_free giving back every handle its tasks, pool, target and list place hold, task_del then task_set(NULL), no systq barrier under sc_lock; sr_quiesce and sr_shutdown over SOFTRAID0 under sc_lock), the hot spares (a Vec behind hs_lock, sr_hotspare over sr_meta_save_chunks, sr_hotspare_rebuild in sc_lock then hs_lock order, a deleted volume left alone), sr_rebuild_init, the rebuild thread (thread::Start::Shared, the volume counted) and sr_rebuild (each step's transfers the units' own, set up and scheduled in two sections of the state lock, one more than the C's spl pairs per 64 KB step), the sensors (the refresh over the target table, not sc_dis_list, which sc_lock guards and the sensor task's lock cannot wait for); the C's divisions by zero and a stale vnode after a failed save fixed (docs/OPENBSD_BUGS.md 259-263); B4b: bio(4)'s commands (sr_bio_handler::<G> on the kernel's copy of the argument, each structure read and written back through pod, the status put at bio_status; the adapter's ioctl through the SrBioFn it stores, docs/SCAFFOLDING.md), inq/vol/disk/setstate, createraid split where the volume is listed (sr_ioctl_createraid, sr_createraid_attach), deleteraid (the boot volume refused through SR_BOOT, one Mutexed static for sr_bootuuid and sr_bootkey, U212), the discipline ioctl, installboot split at the DUID (sr_installboot: secsize 0 and a short boot item refused, LZ's, docs/OPENBSD_BUGS.md 265), the hot-plug registration a flag per volume walked through the target table (U213, 264); the I/O state's copy made by sr_io_init; B4c: the boot probe (the header kept by value, no fake discipline), the boot assembly split at the C's steps (sr_boot_scan, sr_boot_volumes, sr_boot_hotspares, sr_boot_createraid) over Vecs of values taken in the C's list order, a chunk id past the device array ignored (LZ's, 266), the boot key copied and wiped, sr_map_root's search sr_root_duid (a short boot item passed over, 267), sr_match/sr_attach/sr_detach (the scsibus a ReadMostly slot the detach empties, the disks' hooks set by the attach, bio's registration kept as the C, 268); the Driver and its row are part D's; review: an optional item no discipline takes refuses the volume with the C's line (F2, 253); sr_meta_native_attach over sr_meta_native_attach_with (a closure as smd_read, as sr_meta_read_with), mixed versions passing over a missing chunk and marking an unread one offline (254); a rebuild retires the failed chunk's vnode into SdMeta::retired (sr_chunk_set_vn), closed by sr_chunks_unwind (262); sd_reb_abort cleared after the save as the C (an atomic of the volume), the target table walked eight volumes a hold (sr_targets_each, replacing sr_next_target's hold per volume)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_discipline_shutdown"
+native = ["sr_discipline_stop", "sr_discipline_shutdown"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_ioctl_createraid"
+native = ["sr_ioctl_createraid", "sr_createraid_attach"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_ioctl_installboot"
+native = ["sr_ioctl_installboot", "sr_installboot"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_disk_attach"
+native = ["sr_disk_attach", "sr_disk_hotplug"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_boot_assembly"
+native = ["sr_boot_assembly", "sr_boot_scan", "sr_boot_volumes", "sr_boot_hotspares", "sr_boot_createraid"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_map_root"
+native = ["sr_map_root", "sr_root_duid"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SR_BOOTUUID"
+native = ["SR_BOOT", "SrBoot"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SR_BOOTKEY"
+native = ["SR_BOOT", "SrBoot"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SR_HOTPLUG_CALLBACKS"
+native = []
+kind = "dropped"
+reason = "the callbacks' list is a flag per volume (hotplug_registered in sys/kernel/dev/softraidvar.rs's SdState, set by sr_hotplug_register), walked through the target table by sr_disk_hotplug (U213)"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrHotplugList"
+native = []
+kind = "dropped"
+reason = "a list entry of sr_hotplug_callbacks, which is a flag per volume (hotplug_registered in sys/kernel/dev/softraidvar.rs's SdState); the discipline's function is its trait's hotplug method"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SrHotplugListHead"
+native = []
+kind = "dropped"
+reason = "the head of sr_hotplug_callbacks, which is a flag per volume (hotplug_registered in sys/kernel/dev/softraidvar.rs's SdState)"
+
+[[module]]
+rust = "sys/kernel/dev/softraid_raid0.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid_raid0.rs"]
+status = "redesigned"
+notes = "N7.7f part B, B5: RAID 0 in the kernel, 0 unsafe: Raid0 implements SrDiscipline (create, assemble, scsi_rw; the strip shift an atomic word of the discipline, set by init from the metadata), the strip walk (Raid0Walk) with checked arithmetic so an overflowing offset fails the transfer instead of the C's wrapped chunk index (docs/OPENBSD_BUGS.md), one ccb per strip queued in the state lock's one section as the C's splbio; bsd's copy runs until part D"
+[[module.fn]]
+lz = "sys/dev/softraid_raid0.rs::sr_raid0_create"
+native = ["Raid0::create"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid0.rs::sr_raid0_assemble"
+native = ["Raid0::assemble"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid0.rs::sr_raid0_init"
+native = ["Raid0::init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid0.rs::sr_raid0_rw"
+native = ["Raid0::scsi_rw"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/softraid_raid1.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid_raid1.rs"]
+status = "redesigned"
+notes = "N7.7f part B, B5: RAID 1 in the kernel, 0 unsafe: Raid1 implements SrDiscipline (create, assemble, set_chunk_state, set_vol_state, scsi_rw, scsi_wu_done), the read balancing counter an atomic of the discipline; the state machines as LZ's tables over the state lock's SdState, a needed metadata save or rebuild a Kicks bit run after the lock; sr_raid1_wu_done takes the completion's guard and gives it up only to restart a failed read on the next mirror (no lock taken above the C's count); assemble, init, set_chunk_state and set_vol_state stay free functions for RAID 1C (N8); bsd's copy runs until part D"
+[[module.fn]]
+lz = "sys/dev/softraid_raid1.rs::sr_raid1_create"
+native = ["Raid1::create"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid1.rs::sr_raid1_rw"
+native = ["Raid1::scsi_rw"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/softraid_concat.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid_concat.rs"]
+status = "redesigned"
+notes = "N7.7f part B, B5: CONCAT in the kernel, 0 unsafe: Concat implements SrDiscipline (create, assemble, scsi_rw); the chunk search resumed from the last piece's chunk (ConcatSpan) instead of the C's search from chunk 0 for every piece, the same chunk found (a property test against the C's search); a transfer past the last chunk or overflowing fails (EIO, LZ's) instead of the C's read past the chunk array (docs/OPENBSD_BUGS.md); bsd's copy runs until part D"
+[[module.fn]]
+lz = "sys/dev/softraid_concat.rs::sr_concat_create"
+native = ["Concat::create"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_concat.rs::sr_concat_assemble"
+native = ["Concat::assemble"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_concat.rs::sr_concat_rw"
+native = ["Concat::scsi_rw"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/userconf.rs"

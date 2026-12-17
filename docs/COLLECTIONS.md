@@ -333,3 +333,20 @@ that must find the predecessor (`SLIST_REMOVE`, `SIMPLEQ_REMOVE`, `STAILQ_REMOVE
   is the only place a search per step is right.
 - A `hal` collection method whose order changes, or a new method, updates its row in the
   same commit.
+
+## `kernel::dev::softraidvar::IdxQueue` (TAILQ of array elements, by index)
+
+The elements live in an array owned with the queue under one lock (softraid's units and ccbs,
+N7.7f); each method is given the array. A double insert or a removal from another queue is
+`panic(9)`.
+
+| Method | C | Order |
+|---|---|---|
+| `new` | `TAILQ_INIT` | O(1) |
+| `is_empty`, `len` | `TAILQ_EMPTY` | O(1) |
+| `first`, `last` | `TAILQ_FIRST`, `TAILQ_LAST` | O(1) |
+| `next(a, i)`, `prev(a, i)` | `TAILQ_NEXT`, `TAILQ_PREV` | O(1) |
+| `insert_head`, `insert_tail` | `TAILQ_INSERT_HEAD`, `TAILQ_INSERT_TAIL` | O(1) |
+| `remove(a, i)` | `TAILQ_REMOVE` | O(1) |
+| `pop_head` | `TAILQ_FIRST` + `TAILQ_REMOVE` | O(1) |
+| `iter(a)` | `TAILQ_FOREACH` | O(1) to make, O(1) a step, O(n) the walk |

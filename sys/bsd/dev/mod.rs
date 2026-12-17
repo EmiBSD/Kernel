@@ -35,6 +35,7 @@ pub mod ata;
 #[forbid(unsafe_code)]
 pub mod audio;
 pub mod audio_if;
+#[forbid(unsafe_code)]
 pub mod bio;
 #[forbid(unsafe_code)]
 pub mod biovar;

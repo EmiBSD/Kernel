@@ -257,13 +257,8 @@
 //!   lookup the C does not make (its `scsi_iopool_get` and `put` take the kernel lock
 //!   alone; `iopl_mtx` guards the handler queue). The pop's walk runs only when a push
 //!   lands between its two atomics, over those pushes alone. An adapter's direct
-//!   `scsi_io_get` adds a push. bioctl(2) on a bus finds its node again from the header's
-//!   `&Device` bio(4) hands back (`node_of`, the unit table's entry, a lookup the C's softc
-//!   pointer does not make). The registry is handed to the kernel's scsibus at boot
-//!   ([`scsibus_bio_install`], `hal_bridges_register`), not by the first legacy adapter's
-//!   `config_found`, so a bus under a kernel adapter (vioblk, vioscsi: N7.4c) registers
-//!   with bio(4) as the C's every bus does; such a bus has a shadow header with no
-//!   `sb_native`, which is why the call goes through the node.
+//!   `scsi_io_get` adds a push. bio(4) is the kernel's (N7.7f): every bus registers there
+//!   itself, with its node.
 
 use alloc::boxed::Box;
 use core::cell::Cell;
@@ -295,11 +290,10 @@ use kernel::dev::scsi::scsi_disk::{
     ScsiUnmapDesc, ScsiVpdDiskInfo, ScsiVpdDiskLimits, ScsiVpdDiskThin, ScsiWriteSame10,
     ScsiWriteSame16,
 };
-use kernel::dev::scsi::scsiconf::{self as kconf, BioIoctlFn, DevidRef};
+use kernel::dev::scsi::scsiconf::{self as kconf, DevidRef};
 use kernel::dev::scsi::sd::{SDF_DYING, SdSoftc};
 use sysdefs::base::pod::AbiPod;
 
-use crate::dev::bio::{bio_register, bio_unregister};
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::subr_autoconf::{legacy_device, legacy_device_ptr};
 use crate::kern::subr_prf::{Str, panic};
@@ -1004,17 +998,11 @@ pub static SCSIBUS_CA: Cfattach = Cfattach {
 /// `scsibus_cd`, the row's name for UKC.
 pub static SCSIBUS_CD: Cfdriver = Cfdriver::new(b"scsibus", DV_DULL, CD_COCOVM);
 
-/// bio(4)'s registry, for the kernel's `scsibusbioctl` (the `Bio` bridge).
-static SCSIBUS_BIO: ScsibusBio = ScsibusBio;
-
 /// The idle single shadows: a transfer whose io is no legacy pool's takes one at
 /// [`LegacyAdapter`]'s `scsi_cmd` and gives it back at [`scsi_done`], so a shadow is never
 /// freed under the adapter's `&'static` argument; they are few (a link whose adapter gave
 /// no pool at its attach or probe; none on arm64 today) and kept for the kernel's life.
 static SINGLES: ShadowList = ShadowList::new();
-
-/// The kernel's `scsibusbioctl`, the one function the kernel registers.
-static SCSIBUS_BIOCTL: OnceStatic<BioIoctlFn> = OnceStatic::new();
 
 /// `ScsiWire`: a `#[repr(C)]` wire structure of bytes, alignment 1, valid for any bytes.
 ///
@@ -1541,38 +1529,6 @@ fn ioh_call(owner: AnyArc, io: Option<kconf::ScsiIo>) {
     let io = io.and_then(|io| io_unwrap(o.pool.get(), io));
     // SAFETY: `scsi_ioh_set` paired the handler with its cookie (the adapter's contract).
     unsafe { (o.handler)(ptr::with_exposed_provenance_mut(o.cookie), io) };
-}
-
-/// bio(4)'s registry for the kernel's bus.
-struct ScsibusBio;
-
-impl kconf::Bio for ScsibusBio {
-    fn register(&self, dev: &DevRef, ioctl: BioIoctlFn) -> Result<(), Errno> {
-        let _ = SCSIBUS_BIOCTL.set(ioctl);
-        bio_register(&header_of(dev).sc_dev, scsibus_bioctl)
-    }
-
-    fn unregister(&self, dev: &DevRef) {
-        bio_unregister(&header_of(dev).sc_dev);
-    }
-}
-
-/// `scsibus_bioctl`, bio(4)'s call into the kernel's bus. bio(4) hands back the header's
-/// `&Device`, the bus node's legacy header (a legacy adapter's filled one, or a kernel
-/// adapter's shadow), so the node is found again from it (`node_of`: the unit table's
-/// entry, a lookup the C's softc pointer does not make, on bioctl(2)'s path only).
-fn scsibus_bioctl(dev: &Device, cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {
-    let node = crate::kern::subr_autoconf::node_of(dev);
-    match SCSIBUS_BIOCTL.get() {
-        Some(f) => f(&node, cmd, addr),
-        None => Err(ENOTTY),
-    }
-}
-
-/// Hands bio(4)'s registry to the kernel's scsibus (the `Bio` bridge), once, before any bus
-/// attaches (`hal_bridges_register`): every bus registers, a kernel adapter's included.
-pub fn scsibus_bio_install() {
-    kconf::scsibus_bio_register(&SCSIBUS_BIO);
 }
 
 /// `config_found(parent, &saa, scsiprint)` of an adapter in `bsd`: the kernel's `scsibus`

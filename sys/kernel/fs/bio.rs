@@ -424,6 +424,12 @@ impl VnodeBufs {
         self.numoutput.fetch_add(1, Mem::Relaxed);
     }
 
+    /// [`VnodeBufs::numoutput_inc`] in a section of the cache's lock the caller holds:
+    /// softraid's ccb start, which sets the buffer's callback in the same section (N7.7f).
+    pub fn numoutput_inc_locked(&self, _g: &mut Cache) {
+        self.numoutput.fetch_add(1, Mem::Relaxed);
+    }
+
     /// `vp->v_bioflag`.
     pub fn bioflag(&self) -> u32 {
         self.bioflag.load(Mem::Relaxed)
@@ -1341,7 +1347,9 @@ fn cluster_readahead(vb: &'static VnodeBufs, blkno: Daddr, size: i32, rbp: &Dore
             // Parked in its buffer for the I/O: the callback takes it back.
             Buf::park_locked(&mut g, xt);
         }
-        bp.set_iodone_locked(&mut g, Some(Iodone::Kernel(bread_cluster_callback)));
+        // A cache buffer's callback is never a driver's `Shared` one: the old value holds no
+        // owner, and drops here.
+        drop(bp.set_iodone_locked(&mut g, Some(Iodone::Kernel(bread_cluster_callback))));
     }
 
     kassert!(bp.lblkno() == blkno + 1);
@@ -2073,12 +2081,18 @@ fn biodone_locked(t: BufRef, mut g: Cache) {
 
     if flags & B_CALL != 0 {
         // if necessary, call out (without the cache's lock: the callbacks take it)
-        let iodone = t.buf().iodone(&g);
+        let iodone = t.buf().take_iodone_locked(&mut g);
         drop(g);
         drop(bq);
         t.buf().clr(B_CALL); // but note callout done
         match iodone {
             Some(Iodone::Kernel(f)) => f(t),
+            Some(Iodone::Shared(f, owner, word)) => {
+                // The owner's handle is dropped after the call, outside the cache's lock: the
+                // last one may free the driver's softc.
+                f(&owner, t, word);
+                drop(owner);
+            }
             Some(Iodone::Legacy(f)) => {
                 let Some(bp) = t.foreign_buf() else {
                     kpanic(format_args!(
@@ -2818,6 +2832,9 @@ mod tests {
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
+    use hal::mem::malloc::{M_NOWAIT, MArc};
+    use hal::mem::pool::AnyArc;
+
     use super::*;
     use crate::fs::buf::B_RELEASED;
     use crate::testutil::{BufTestVnode, bufcache_install};
@@ -3481,6 +3498,43 @@ mod tests {
             r.is_err(),
             "a cache buffer's token never goes to a driver's callback"
         );
+    }
+
+    /// A kernel driver's request around the buffer (softraid's ccb): its owner and word
+    /// reach the callback, and `biodone` gives the owner's handle back after the call.
+    #[test]
+    fn a_shared_callback_gets_its_owner_and_word_and_gives_the_handle_back() {
+        struct Owner {
+            calls: AtomicUsize,
+            word: AtomicU32,
+        }
+        fn done(owner: &AnyArc, t: BufRef, word: u32) {
+            let o = owner.downcast_ref::<Owner>().expect("the owner's type");
+            o.calls.fetch_add(1, Mem::Relaxed);
+            o.word.store(word, Mem::Relaxed);
+            assert!(t.buf().isset(B_DONE));
+            brelse(t);
+        }
+        let (_g, _tv) = setup(16);
+        let owner = MArc::new(
+            2, // M_DEVBUF
+            M_NOWAIT,
+            Owner {
+                calls: AtomicUsize::new(0),
+                word: AtomicU32::new(0),
+            },
+        )
+        .expect("memory");
+        let t = geteblk(PAGE_SIZE);
+        t.buf().set(B_CALL);
+        t.buf()
+            .set_iodone(Some(Iodone::Shared(done, MArc::erase(owner.clone()), 7)));
+        assert_eq!(MArc::count(&owner), 2, "the I/O holds its owner");
+        biodone(t);
+        assert_eq!(owner.calls.load(Mem::Relaxed), 1);
+        assert_eq!(owner.word.load(Mem::Relaxed), 7);
+        assert_eq!(MArc::count(&owner), 1, "biodone gave the handle back");
+        assert_eq!(stat(&BCSTATS.numbufs), 0);
     }
 
     /// A cluster read cut short: the read-ahead buffers past what came in are invalidated

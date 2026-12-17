@@ -830,19 +830,6 @@ trait = "PciChipset"
 for = ["sys/kernel/dev/pci/pci.rs", "sys/kernel/dev/pci/ppb.rs", "sys/kernel/dev/pci/pci_map.rs", "sys/kernel/dev/arm64/pci_machdep.rs"]
 paid_by = "N7"
 
-# bsd: bio(4)'s registry of the devices whose ioctls bioctl(8) reaches (bio_register(9),
-# bio_unregister), for the kernel's scsibus (scsibusbioctl: SBIOCPROBE, SBIOCDETACH, N7.4a2,
-# U109). The kernel holds the trait and a slot set once (scsibus_bio_register); since the
-# flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, ScsibusBio) implements it over
-# dev/bio.rs's bio_register and registers it before the first bus attaches; with nothing
-# registered the bus behaves as a kernel without bio (NBIO == 0). Paid when bio(4) moves
-# into the kernel (N7.7e).
-# kernel::dev::scsi::scsiconf::Bio
-[[bridge]]
-trait = "Bio"
-for = ["sys/kernel/dev/scsi/scsiconf.rs"]
-paid_by = "N7"
-
 # bsd: a SCSI host adapter (struct scsi_adapter: scsi_cmd, dev_minphys, dev_probe, dev_free,
 # ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
 # flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
