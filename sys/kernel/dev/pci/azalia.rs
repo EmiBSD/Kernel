@@ -221,9 +221,10 @@
 //!   nothing.
 //! - The poll loops are `azalia_poll`, the C's 5000 times `DELAY(10)`.
 //! - `azalia_codec_construct_format` refills the format list in place, and the attach
-//!   reserves room for every converter group (`azalia_codec_reserve_formats`), so a mixer
-//!   change of group under the codec lock allocates nothing; the C frees the array and
-//!   allocates another.
+//!   reserves room for every converter group (`azalia_codec_reserve_formats`; a refused
+//!   reservation fails the attach with `ENOMEM`, as the C's own allocation there would), so
+//!   a mixer change of group under the codec lock allocates nothing; the C frees the array
+//!   and allocates another.
 //! - `stream_t` is split three ways: what `azalia_stream_init` fixes is [`StreamId`],
 //!   derived from [`Caps`]; the members' half (the BDL, the ring's segment, the format) is
 //!   [`StreamCfg`] in [`Soft`]; the interrupt's half (the positions and audio(4)'s
@@ -3348,7 +3349,7 @@ pub fn azalia_init_codecs(az: &AzaliaCore, mut s: Soft) -> Result<(), Errno> {
         }
     }
     if let Some(codec) = s.cur() {
-        azalia_codec_reserve_formats(codec);
+        azalia_codec_reserve_formats(az, codec)?;
     }
 
     // The codec state becomes the core's (the empty one it replaces holds no memory).
@@ -3364,8 +3365,9 @@ pub fn azalia_init_codecs(az: &AzaliaCore, mut s: Soft) -> Result<(), Errno> {
 /// The formats of every converter group `codec` may switch to, reserved once at attach:
 /// `azalia_codec_construct_format`, which a mixer change of the group (`MI_TARGET_DAC`,
 /// `MI_TARGET_ADC`) runs under the codec lock, then reuses the reservation and allocates
-/// nothing there. A reservation that fails leaves construct_format its own `M_NOWAIT` one.
-fn azalia_codec_reserve_formats(codec: &mut Codec) {
+/// nothing there. A reservation that fails fails the attach (`ENOMEM`, with the message the
+/// C's `M_NOWAIT` allocation prints there), so no later change allocates under the lock.
+fn azalia_codec_reserve_formats(az: &AzaliaCore, codec: &mut Codec) -> Result<(), Errno> {
     let most = |set: &Convgroupset| {
         let mut most = 0;
         for g in &set.groups[..set.ngroups.max(0) as usize] {
@@ -3377,7 +3379,14 @@ fn azalia_codec_reserve_formats(codec: &mut Codec) {
     };
     let variation = (most(&codec.dacs) + most(&codec.adcs)).max(0) as usize;
     let more = variation.saturating_sub(codec.formats.len());
-    let _ = codec.formats.try_reserve_exact(more);
+    if codec.formats.try_reserve_exact(more).is_err() {
+        printf(format_args!(
+            "{}: out of memory in azalia_codec_construct_format\n",
+            az.xname()
+        ));
+        return Err(Errno::ENOMEM);
+    }
+    Ok(())
 }
 
 /// `azalia_init_streams`: stream 1 plays on the first output descriptor, stream 2 records
