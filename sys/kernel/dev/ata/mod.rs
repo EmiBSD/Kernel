@@ -17,9 +17,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! ATA and SATA support in the kernel: OpenBSD's `sys/dev/ata/`. `pmreg` is the SATA port
-//! multiplier's registers (N7.7b). ata(4), wd(4) and their headers stay in `bsd` until N10
-//! (wdc(4) and pciide(4) are amd64's).
+//! ATA and SATA support in the kernel: OpenBSD's `sys/dev/ata/`. `atascsi` is the SCSI to ATA
+//! translation layer of the SATA controllers, `atascsi_host` its interface with them
+//! (`atascsi.h`), `pmreg` the SATA port multiplier's registers (N7.7b). ata(4), wd(4) and
+//! their headers stay in `bsd` until N10 (wdc(4) and pciide(4) are amd64's).
 
+pub mod atascsi;
+pub mod atascsi_host;
 pub mod pmreg;
 /* </CODE> */

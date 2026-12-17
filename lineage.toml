@@ -29091,6 +29091,155 @@ status = "redesigned"
 notes = "N7.7b: pmreg.h in the kernel, unchanged, for atascsi(4) and ahci(4); bsd's copy deleted"
 
 [[module]]
+rust = "sys/kernel/dev/ata/atascsi.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/atascsi.rs"]
+status = "redesigned"
+notes = "N7.7b part B: the SCSI to ATA translation layer (atascsi.c) in the kernel over the AtaHost trait, an owned AtaXfer, counted records in ReadMostly tables, one UNMAP task per host port; not wired until part C's flip (bsd's atascsi drives ahci until then); bugs 1450-1457"
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiMethods"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaProbeFn"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaFreeFn"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaGetXferFn"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaPrivate"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaDone", "sys/kernel/dev/ata/atascsi_host.rs::AtaXfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::state"
+native = []
+kind = "dropped"
+reason = "xa->state is the owned transfer's plain field state (AtaState), the controller's to set while it holds the transfer"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::set_state"
+native = []
+kind = "dropped"
+reason = "xa->state is the owned transfer's plain field state (AtaState), written by the controller that holds it"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::with_fis"
+native = []
+kind = "dropped"
+reason = "the FIS is the owned transfer's field fis, a value atascsi builds and the controller copies into its command table"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::set_packetcmd"
+native = []
+kind = "dropped"
+reason = "packetcmd is the owned transfer's field, written by atascsi_atapi_cmd before the transfer goes to the controller"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::run_complete"
+native = ["ata_complete"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::xs"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaXfer::take_xs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::Atascsi::host_port_slot"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::Atascsi::host_port"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiHostPort::port_slot"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiHostPort::port"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiPort::identify"
+native = []
+kind = "dropped"
+reason = "ap_identify is the port record's field identify, read inside Atascsi::with_port while the cell holds the record"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiPort::pmp_flags"
+native = ["PortInfo::pmp_flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_lookup_port"
+native = ["Atascsi::with_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_link_as"
+native = []
+kind = "dropped"
+reason = "the adapter holds its atascsi (AtascsiAdapter), so no link is cast back to its softc"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_xs_xa"
+native = ["xs_tag"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_xs_port"
+native = ["xs_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::ATASCSI_SWITCH"
+native = ["AtascsiAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_io_get"
+native = ["PortSource::io_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_io_put"
+native = ["PortSource::io_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::ata_polled_complete"
+native = ["ata_polled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_disk_unmap_task"
+native = ["atascsi_disk_unmap_task", "atascsi_disk_unmap_trim"]
+kind = "split"
+
+[[module]]
+rust = "sys/kernel/dev/ata/atascsi_host.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/atascsi.rs"]
+status = "redesigned"
+notes = "N7.7b part B: atascsi.h split out of LZ's merged atascsi.rs: the ATA commands, the FIS layouts, AtaIdentify as bytes, the owned AtaXfer and the AtaHost trait a controller implements"
+
+[[module]]
 rust = "sys/kernel/dev/ic/nvmereg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/nvmereg.rs"]

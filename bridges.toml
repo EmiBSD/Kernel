@@ -722,11 +722,12 @@ paid_by = "N7"
 # fragments (usb_mem's DmaChunks) come from it too, reached through DmaTag::memory of the PCI
 # front's pa.dmat (their files join `for` with their slices). N7.7c: mpi(4)'s request and
 # reply frames, the same way. N7.7a: nvme(4)'s queues, PRP lists and identify pages
-# (sys/kernel/dev/ic/nvme.rs), from its PCI front's pa.dmat.
+# (sys/kernel/dev/ic/nvme.rs), from its PCI front's pa.dmat. N7.7b: atascsi's IDENTIFY
+# buffer and TRIM range lists (sys/kernel/dev/ata/atascsi.rs), from its controller's tag.
 # hal::dev::dma::DmaMemory
 [[bridge]]
 trait = "DmaMemory"
-for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
+for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy
@@ -737,11 +738,12 @@ paid_by = "N7"
 # same tag's memory half (LegacyDmaMemory answers itself), which the USB controllers' PCI
 # fronts ask (N7.10a; their files join `for` with their slices). N7.7c: mpi(4)'s slot maps
 # (XsMap) and its memory, through its PCI front's pa.dmat. N7.7a: nvme(4) asks it for its
-# memory and its transfers' maps (XsMap).
+# memory and its transfers' maps (XsMap). N7.7b: atascsi(4) holds its controller's tag
+# (AtascsiAttachArgs, sys/kernel/dev/ata/atascsi_host.rs) and asks it for its own buffers.
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
+for = ["sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy tag's
