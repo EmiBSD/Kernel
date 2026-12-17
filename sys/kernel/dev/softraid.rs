@@ -118,8 +118,10 @@
 //!   their queues, which the C does not (`docs/OPENBSD_BUGS.md`, both).
 //! - [`sr_rebuild_init`] leaves the new vnode open with the chunk when the metadata cannot
 //!   be saved (the C closes it and leaves the chunk, which the volume still writes to,
-//!   pointing at it), and, kept as the C, does not close the chunk's earlier vnode
-//!   (`docs/OPENBSD_BUGS.md`, both).
+//!   pointing at it), and keeps the chunk's earlier vnode (the failed device's, still open)
+//!   with the volume, closed with its chunks by [`sr_chunks_unwind`] (the C drops it open,
+//!   one vnode and one open of the failed device lost per rebuild; `docs/OPENBSD_BUGS.md`,
+//!   both).
 //! - B4b: a system disk created when softraid has no scsibus, or whose probed link has no
 //!   disk, is refused and shut down ([`sr_createraid_attach`]: `"scsi_probe_lun failed"`,
 //!   or `ENXIO` with no message): the C calls `scsi_probe_lun` with a `NULL` bus and
@@ -266,6 +268,13 @@
 //!   write's completion tests its flag under the lock (the C's `tsleep` loop takes none):
 //!   one section more a step, about 160 a second at 10 MB/s, in a background thread
 //!   (N12's row with softraid's other items).
+//! - A rebuild onto another device retires the failed chunk's vnode instead of dropping it
+//!   ([`sr_chunk_set_vn`]): [`SdMeta::retired`] keeps it open with the volume, and
+//!   [`sr_chunks_unwind`] closes it with the chunks, after the shutdown drained the
+//!   volume's I/O. Closing it at once would need the failed chunk's I/O finished first,
+//!   the hot spare task's wait of up to 120 s ([`sr_hotspare_busy`]), which
+//!   `BIOCSETSTATE`'s rebuild would take holding `sc_lock`, every bio(4) command waiting
+//!   behind it; a retired vnode costs one reference and one open until the volume goes.
 //! - The sensors: `sc_sensor_task` lives under `sc_lock` ([`ScState::sensor_task`]) and is
 //!   registered with the softc's counted handle; the volume's sensor is the discipline's
 //!   pinned `Ksensor`, its fields atomic. [`sr_sensors_refresh`] walks the target table
@@ -436,7 +445,7 @@ use crate::dev::softraidvar::{
     SrBootVolume, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc, SrXfer,
     Workunit, WuId, WuLink, WuQueue, WuXs,
 };
-use crate::fs::bio::{CACHE, NODEV, biowait};
+use crate::fs::bio::{CACHE, NODEV, VnodeBufs, biowait};
 use crate::fs::buf::{
     B_CALL, B_ERROR, B_PHYS, B_READ, B_WRITE, BUFPL, Buf, BufRef, ByBufhead, Iodone, MAXPHYS,
 };
@@ -3024,9 +3033,10 @@ pub fn sr_hotspare_rebuild<G: ProcGlue>(sd: &SdRef) {
 /// its state `BIOC_SDREBUILD`, the metadata saved and the rebuild thread asked for. `ss` is
 /// the caller's hold of `sc_lock`, `hs` of `sc_hs_lock` (`sr_chunk_in_use`'s list).
 ///
-/// The chunk's earlier vnode, when it had one, is not closed (as the C); the new one stays
-/// with the chunk when the metadata cannot be saved (the C closes it under the chunk;
-/// `docs/OPENBSD_BUGS.md`, both).
+/// The chunk's earlier vnode, when it had one (the failed device's, still open), is kept
+/// with the volume and closed with its chunks ([`sr_chunk_set_vn`]; the C drops it open);
+/// the new one stays with the chunk when the metadata cannot be saved (the C closes it
+/// under the chunk; `docs/OPENBSD_BUGS.md`, both).
 ///
 /// # Errors
 ///
@@ -3189,7 +3199,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
             let volid = m.md.ssdi().ssd_volid;
             let uuid = m.md.ssdi().ssd_uuid;
             let vol_name = m.md.ssd_devname;
-            let Some(chunk) = m.chunks.get_mut(cid) else {
+            let Some(chunk) = sr_chunk_set_vn(&mut m, cid, &vn.bufs) else {
                 kpanic(format_args!(
                     "{}: chunk {cid} past the volume's",
                     sc.xname()
@@ -3197,7 +3207,6 @@ pub fn sr_rebuild_init<G: ProcGlue>(
             };
             chunk.duid = label.d_uid;
             chunk.dev = dev;
-            chunk.vn = Some(&vn.bufs);
 
             // Reconstruct metadata.
             let meta = &mut chunk.meta;
@@ -3257,6 +3266,23 @@ pub fn sr_rebuild_init<G: ProcGlue>(
     })
 }
 
+/// `chunk->src_vn = vn` of `sr_rebuild_init`: chunk `cid` of `m` given the opened device
+/// `vn`. The vnode it had (a failed device's, still open, its last I/O perhaps still
+/// pending) goes to the volume's retired vnodes, which [`sr_chunks_unwind`] closes once the
+/// volume is drained: the C drops it open (`docs/OPENBSD_BUGS.md`). `None` when the volume
+/// has no chunk `cid`.
+fn sr_chunk_set_vn<'m>(
+    m: &'m mut SdMeta,
+    cid: usize,
+    vn: &'static VnodeBufs,
+) -> Option<&'m mut Chunk> {
+    let chunk = m.chunks.get_mut(cid)?;
+    if let Some(old) = chunk.vn.replace(vn) {
+        m.retired.push(old);
+    }
+    Some(chunk)
+}
+
 /// `sr_rebuild_percent`: how much of a volume of `ssd_size` blocks is rebuilt, from its
 /// last rebuilt block (`ssd_rebuild`). A volume of no blocks is at 0 (the C divides by
 /// zero).
@@ -3301,13 +3327,11 @@ pub fn sr_roam_chunks<G: ProcGlue>(sd: &SdRef, m: &mut SdMeta) {
 }
 
 /// `sr_chunks_unwind`: every chunk of `m` closed (`vn_lock`, `VOP_CLOSE`, `vput`) and
-/// dropped. A chunk whose buffers are not a vnode of `G`'s (a host test's double) is only
-/// dropped.
+/// dropped, then the vnodes rebuilds retired ([`sr_chunk_set_vn`]). A chunk whose buffers
+/// are not a vnode of `G`'s (a host test's double) is only dropped.
 pub fn sr_chunks_unwind<G: ProcGlue>(m: &mut SdMeta) {
-    for ch in m.chunks.drain(..) {
-        let Some(bufs) = ch.vn else {
-            continue;
-        };
+    let retired = mem::take(&mut m.retired);
+    for bufs in m.chunks.drain(..).filter_map(|ch| ch.vn).chain(retired) {
         let Some(vn) = bufs.owner().as_any().downcast_ref::<Vnode<G>>() else {
             continue;
         };
@@ -3337,6 +3361,7 @@ pub fn sr_discipline_free(sd: &SdRef, ss: &mut ScState) {
         let mut m = sd.meta.write();
         m.chunks.clear();
         m.opt.clear();
+        m.retired.clear();
     }
     let chunks = mem::replace(&mut sd.state.lock().io.chunks, Slots::none());
     drop(chunks);
@@ -7913,6 +7938,43 @@ mod tests {
         let (sd, _dbl) = super::testsr::disc(sr_raid1_discipline_init(), &[(BIOC_SDONLINE, 10); 2]);
         sr_chunks_unwind::<TestGlue>(&mut sd.meta.write());
         assert!(sd.meta.read().chunks.is_empty());
+    }
+
+    #[test]
+    fn a_rebuild_retires_the_failed_chunk_s_vnode_and_the_unwind_closes_it() {
+        // The C drops the failed chunk's vnode open (softraid.c:3222).
+        use crate::fs::testfs::{TestGlue, setup};
+        use sysdefs::base::types::makedev;
+        let _g = setup();
+        let vnode = |minor| {
+            bdevvp::<TestGlue>(makedev(2, minor))
+                .expect("a vnode")
+                .expect("a device")
+        };
+        let (failed, spare) = (vnode(5), vnode(6));
+        let refs = (failed.usecount(), spare.usecount());
+        let mut m = SdMeta::new();
+        let mut ch = Chunk::new(makedev(2, 5));
+        ch.vn = Some(&failed.bufs);
+        m.chunks.push(ch);
+        m.chunks.push(Chunk::new(NODEV));
+
+        assert!(sr_chunk_set_vn(&mut m, 2, &spare.bufs).is_none());
+        let chunk = sr_chunk_set_vn(&mut m, 0, &spare.bufs).expect("chunk 0");
+        assert!(chunk.vn.is_some_and(|v| core::ptr::eq(v, &spare.bufs)));
+        assert_eq!(m.retired.len(), 1);
+        assert!(
+            core::ptr::eq(m.retired[0], &failed.bufs),
+            "kept, not dropped"
+        );
+
+        sr_chunks_unwind::<TestGlue>(&mut m);
+        assert!(m.chunks.is_empty() && m.retired.is_empty());
+        assert_eq!(
+            (failed.usecount(), spare.usecount()),
+            (refs.0 - 1, refs.1 - 1),
+            "each closed and released once"
+        );
     }
 
     #[test]

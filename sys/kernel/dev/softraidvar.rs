@@ -1362,6 +1362,10 @@ pub struct SdMeta {
     pub chunk_minsz: i64,
     /// `sv_chunk_maxsz`.
     pub chunk_maxsz: i64,
+    /// The vnodes a rebuild took from its chunk (the failed device's, still open, its
+    /// I/O perhaps still pending): closed with the chunks once the volume is drained
+    /// (`sr_chunks_unwind`). The C drops them (`docs/OPENBSD_BUGS.md`).
+    pub retired: Vec<&'static VnodeBufs>,
 }
 
 impl SdMeta {
@@ -1374,6 +1378,7 @@ impl SdMeta {
             chunks: Vec::new(),
             chunk_minsz: 0,
             chunk_maxsz: 0,
+            retired: Vec::new(),
         }
     }
 }
