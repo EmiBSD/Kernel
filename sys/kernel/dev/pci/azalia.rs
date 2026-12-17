@@ -143,8 +143,22 @@
 
 use alloc::vec::Vec;
 
+use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
-use sysdefs::dev::audioio::{MAX_AUDIO_DEV_LEN, MixerDevinfo};
+use sysdefs::dev::audioio::{
+    AUMODE_PLAY, AUMODE_RECORD, AudioNaux, AudioNcd, AudioNheadphone, AudioNline, AudioNmicrophone,
+    AudioNspeaker, MAX_AUDIO_DEV_LEN, MixerDevinfo,
+};
+
+use crate::base::log::snprintf;
+use crate::base::prf::{Str, printf};
+use crate::dev::audio_if::{AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE};
+use crate::dev::pci::azalia_codec::{
+    azalia_codec_fnode, azalia_codec_gpio_quirks, azalia_codec_init_dolby_atmos,
+    azalia_codec_init_vtbl, azalia_codec_widget_quirks, azalia_init_dacgroup, azalia_mixer_delete,
+    azalia_mixer_init, azalia_widget_enabled,
+};
+use crate::time::clock::delay;
 
 /// `HDA_GCAP`.
 pub const HDA_GCAP: usize = 0x000;
@@ -1066,6 +1080,9 @@ pub const AZ_SPKR_MUTE_DAC_MUTE: i32 = 3;
 /// `AUFMT_MAX_FREQUENCIES`.
 pub const AUFMT_MAX_FREQUENCIES: usize = 16;
 
+/// `MAX_PINS` of `azalia_codec_sort_pins`.
+const MAX_PINS: usize = 16;
+
 // memory-mapped types
 
 /// `bdlist_entry_t`: one entry of a stream's buffer descriptor list.
@@ -1575,6 +1592,38 @@ impl Default for AudioFormat {
     }
 }
 
+/// `pin_devices`.
+static PIN_DEVICES: [&[u8]; 16] = [
+    AudioNline,
+    AudioNspeaker,
+    AudioNheadphone,
+    AudioNcd,
+    b"SPDIF",
+    b"digital-out",
+    b"modem-line",
+    b"modem-handset",
+    b"line-in",
+    AudioNaux,
+    AudioNmicrophone,
+    b"telephony",
+    b"SPDIF-in",
+    b"digital-in",
+    b"beep",
+    b"other",
+];
+
+/// `wtypes`.
+static WTYPES: [&str; 16] = [
+    "dac", "adc", "mix", "sel", "pin", "pow", "volume", "beep", "wid08", "wid09", "wid0a", "wid0b",
+    "wid0c", "wid0d", "wid0e", "vendor",
+];
+
+/// `line_colors`.
+static LINE_COLORS: [&str; 16] = [
+    "unk", "blk", "gry", "blu", "grn", "red", "org", "yel", "pur", "pnk", "0xa", "0xb", "0xc",
+    "0xd", "wht", "oth",
+];
+
 /// What [`Codec::wi`] reads for a node ID that is not one of the codec's widgets.
 static EMPTY_WIDGET: Widget = Widget::new();
 
@@ -1830,13 +1879,2056 @@ pub fn valid_widget_nid(nid: NidT, codec: &Codec) -> bool {
     nid == codec.audiofunc || (nid >= codec.wstart && nid < codec.wend)
 }
 
+/// `snprintf(9)` into a node's or a control's name: the kernel's [`snprintf`] leaves the
+/// terminator to its caller (as uaudio(4)'s `snprintf_name`), and `snprintf(9)` writes it
+/// after what fit, so a shorter name never keeps the tail of the one it replaces.
+pub(crate) fn snprintf_name(buf: &mut [u8], args: core::fmt::Arguments<'_>) -> usize {
+    let n = snprintf(buf, args);
+    if let Some(last) = buf.len().checked_sub(1) {
+        buf[n.min(last)] = 0;
+    }
+    n
+}
+
+/// `azalia_comresp`, the codec's side: verb `control` with `param` to node `nid` of `codec`,
+/// through the controller `az`, and the codec's answer.
+pub fn azalia_comresp(
+    az: &dyn HdaLink,
+    codec: &Codec,
+    nid: NidT,
+    control: u32,
+    param: u32,
+) -> Result<u32, Errno> {
+    az.comresp(codec.address, nid, control, param)
+}
+
+/// `azalia_resume_codec`: power the codec's nodes up again and redo the pin setup and
+/// quirks.
+pub fn azalia_resume_codec(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno> {
+    // An error is only reported under AZALIA_DEBUG.
+    let _ = azalia_comresp(az, this, this.audiofunc, CORB_SET_POWER_STATE, CORB_PS_D0);
+    delay(100);
+
+    if this.qrks & AZ_QRK_DOLBY_ATMOS != 0 {
+        azalia_codec_init_dolby_atmos(az, this);
+    }
+
+    for i in this.widgets() {
+        let (widgetcap, type_, nid) = {
+            let w = this.wi(i);
+            (w.widgetcap, w.type_, w.nid)
+        };
+        if widgetcap & COP_AWCAP_POWER != 0 {
+            let _ = azalia_comresp(az, this, nid, CORB_SET_POWER_STATE, CORB_PS_D0);
+            delay(100);
+        }
+        if type_ == COP_AWTYPE_PIN_COMPLEX {
+            let _ = azalia_widget_init_pin(az, this, i);
+        }
+        if this.qrks & AZ_QRK_WID_MASK != 0 {
+            let _ = azalia_codec_widget_quirks(az, this, nid);
+        }
+    }
+
+    if this.qrks & AZ_QRK_GPIO_MASK != 0 {
+        azalia_codec_gpio_quirks(az, this)?;
+    }
+
+    Ok(())
+}
+
+// HDA codec functions
+// ================================================================
+
+/// `azalia_codec_init`: identify the codec, walk its audio function's widgets, choose
+/// converters and pins, and build the formats, volume groups and mixer.
+pub fn azalia_codec_init(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno> {
+    // codec vendor/device/revision
+    let _rev = azalia_comresp(az, this, CORB_NID_ROOT, CORB_GET_PARAMETER, COP_REVISION_ID)?;
+    let id = azalia_comresp(az, this, CORB_NID_ROOT, CORB_GET_PARAMETER, COP_VENDOR_ID)?;
+    this.vid = id;
+    this.subid = az.subid();
+    let _ = azalia_codec_init_vtbl(this);
+
+    // identify function nodes
+    let result = azalia_comresp(
+        az,
+        this,
+        CORB_NID_ROOT,
+        CORB_GET_PARAMETER,
+        COP_SUBORDINATE_NODE_COUNT,
+    )?;
+    this.nfunctions = cop_nsubnodes(result) as i32;
+    if cop_nsubnodes(result) == 0 {
+        // No function groups
+        return Err(Errno::EIO);
+    }
+    // iterate function nodes and find an audio function
+    let n = cop_start_nid(result) as NidT;
+    this.audiofunc = -1;
+    for i in 0..this.nfunctions {
+        let Ok(result) =
+            azalia_comresp(az, this, n + i, CORB_GET_PARAMETER, COP_FUNCTION_GROUP_TYPE)
+        else {
+            continue;
+        };
+        if cop_ftype(result) == COP_FTYPE_AUDIO {
+            this.audiofunc = n + i;
+            break; // XXX multiple audio functions?
+        }
+    }
+    if this.audiofunc < 0 {
+        // No audio function groups
+        return Err(Errno::EIO);
+    }
+    let af = this.audiofunc;
+
+    // power the audio function
+    let _ = azalia_comresp(az, this, af, CORB_SET_POWER_STATE, CORB_PS_D0);
+    delay(100);
+
+    // check widgets in the audio function
+    let mut result = azalia_comresp(az, this, af, CORB_GET_PARAMETER, COP_SUBORDINATE_NODE_COUNT)?;
+    this.wstart = cop_start_nid(result) as NidT;
+    this.wend = this.wstart + cop_nsubnodes(result) as NidT;
+    // The audio function is a node of `w[]` too (its formats, amplifiers and name): one
+    // past the widgets is refused with the C's message for a bad start (provisional row
+    // 1000; the C writes past the array).
+    if this.wstart < 2 || af >= this.wend {
+        printf(format_args!("{}: invalid node structure\n", az.xname()));
+        return Err(Errno::EIO);
+    }
+    let mut w: Vec<Widget> = Vec::new();
+    if w.try_reserve_exact(this.wend as usize).is_err() {
+        printf(format_args!("{}: out of memory\n", az.xname()));
+        return Err(Errno::ENOMEM);
+    }
+    w.resize_with(this.wend as usize, Widget::new);
+    this.w = w;
+
+    if this.qrks & AZ_QRK_DOLBY_ATMOS != 0 {
+        azalia_codec_init_dolby_atmos(az, this);
+    }
+
+    // query the base parameters; as in C, a failed query leaves `result` as it was
+    if let Ok(r) = azalia_comresp(az, this, af, CORB_GET_PARAMETER, COP_STREAM_FORMATS) {
+        result = r;
+    }
+    if let Some(widget) = this.wi_mut(af) {
+        widget.d.audio.encodings = result;
+    }
+    if let Ok(r) = azalia_comresp(az, this, af, CORB_GET_PARAMETER, COP_PCM) {
+        result = r;
+    }
+    if let Some(widget) = this.wi_mut(af) {
+        widget.d.audio.bits_rates = result;
+    }
+    if let Ok(r) = azalia_comresp(az, this, af, CORB_GET_PARAMETER, COP_INPUT_AMPCAP) {
+        result = r;
+    }
+    if let Some(widget) = this.wi_mut(af) {
+        widget.inamp_cap = result;
+    }
+    if let Ok(r) = azalia_comresp(az, this, af, CORB_GET_PARAMETER, COP_OUTPUT_AMPCAP) {
+        result = r;
+    }
+    if let Some(widget) = this.wi_mut(af) {
+        widget.outamp_cap = result;
+    }
+
+    if let Some(widget) = this.wi_mut(CORB_NID_ROOT) {
+        strlcpy(&mut widget.name, b"root");
+    }
+    if let Some(widget) = this.wi_mut(af) {
+        strlcpy(&mut widget.name, b"hdaudio");
+        widget.enable = true;
+    }
+
+    for i in this.widgets() {
+        azalia_widget_init(az, this, i)?;
+        azalia_widget_init_connection(az, this, i)?;
+
+        if this.qrks & AZ_QRK_WID_MASK != 0 {
+            let _ = azalia_codec_widget_quirks(az, this, i);
+        }
+    }
+
+    this.na_dacs = 0;
+    this.na_dacs_d = 0;
+    this.na_adcs = 0;
+    this.na_adcs_d = 0;
+    this.speaker = -1;
+    this.speaker2 = -1;
+    this.spkr_dac = -1;
+    this.fhp = -1;
+    this.fhp_dac = -1;
+    this.mic = -1;
+    this.mic_adc = -1;
+    this.nsense_pins = 0;
+    this.nout_jacks = 0;
+    let mut nspdif = 0;
+    let mut nhdmi = 0;
+    for i in this.widgets() {
+        let w = this.wi(i);
+        if !w.enable {
+            continue;
+        }
+
+        match w.type_ {
+            COP_AWTYPE_AUDIO_MIXER | COP_AWTYPE_AUDIO_SELECTOR => {
+                if !azalia_widget_check_conn(this, i, 0)
+                    && let Some(widget) = this.wi_mut(i)
+                {
+                    widget.enable = false;
+                }
+            }
+
+            COP_AWTYPE_AUDIO_OUTPUT => {
+                if w.widgetcap & COP_AWCAP_DIGITAL == 0 {
+                    if (this.na_dacs as usize) < HDA_MAX_CHANNELS {
+                        this.a_dacs[this.na_dacs as usize] = i;
+                        this.na_dacs += 1;
+                    }
+                } else if (this.na_dacs_d as usize) < HDA_MAX_CHANNELS {
+                    this.a_dacs_d[this.na_dacs_d as usize] = i;
+                    this.na_dacs_d += 1;
+                }
+            }
+
+            COP_AWTYPE_AUDIO_INPUT => {
+                if w.widgetcap & COP_AWCAP_DIGITAL == 0 {
+                    if (this.na_adcs as usize) < HDA_MAX_CHANNELS {
+                        this.a_adcs[this.na_adcs as usize] = i;
+                        this.na_adcs += 1;
+                    }
+                } else if (this.na_adcs_d as usize) < HDA_MAX_CHANNELS {
+                    this.a_adcs_d[this.na_adcs_d as usize] = i;
+                    this.na_adcs_d += 1;
+                }
+            }
+
+            COP_AWTYPE_PIN_COMPLEX => {
+                let pin = w.d.pin;
+                match corb_cd_port(pin.config) {
+                    CORB_CD_FIXED => match pin.device {
+                        CORB_CD_SPEAKER => {
+                            if this.speaker == -1 {
+                                this.speaker = i;
+                            } else {
+                                let sp = this.wi(this.speaker).d.pin;
+                                if pin.association < sp.association
+                                    || (pin.association == sp.association
+                                        && pin.sequence < sp.sequence)
+                                {
+                                    this.speaker2 = this.speaker;
+                                    this.speaker = i;
+                                } else {
+                                    this.speaker2 = i;
+                                }
+                            }
+                            if this.speaker == i {
+                                this.spkr_dac = azalia_codec_find_defdac(this, i, 0);
+                            }
+                        }
+                        CORB_CD_MICIN => {
+                            this.mic = i;
+                            this.mic_adc = azalia_codec_find_defadc(this, i, 0);
+                        }
+                        _ => {}
+                    },
+                    CORB_CD_JACK => {
+                        if pin.device == CORB_CD_LINEOUT {
+                            this.nout_jacks += 1;
+                        } else if pin.device == CORB_CD_HEADPHONE
+                            && corb_cd_loc_geo(pin.config) == CORB_CD_FRONT
+                        {
+                            this.fhp = i;
+                            this.fhp_dac = azalia_codec_find_defdac(this, i, 0);
+                        }
+                        if (this.nsense_pins as usize) < HDA_MAX_SENSE_PINS
+                            && pin.cap & COP_PINCAP_PRESENCE != 0
+                        {
+                            // check override bit
+                            if let Ok(result) =
+                                azalia_comresp(az, this, i, CORB_GET_CONFIGURATION_DEFAULT, 0)
+                                && corb_cd_misc(result) & CORB_CD_PRESENCEOV == 0
+                            {
+                                this.sense_pins[this.nsense_pins as usize] = i;
+                                this.nsense_pins += 1;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if pin.device == CORB_CD_DIGITALOUT && pin.cap & COP_PINCAP_HDMI != 0 {
+                    nhdmi += 1;
+                } else if pin.device == CORB_CD_SPDIFOUT || pin.device == CORB_CD_SPDIFIN {
+                    nspdif += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    this.codec_type = AZ_CODEC_TYPE_ANALOG;
+    if this.na_dacs == 0 && this.na_adcs == 0 {
+        this.codec_type = AZ_CODEC_TYPE_DIGITAL;
+        if nspdif == 0 && nhdmi > 0 {
+            this.codec_type = AZ_CODEC_TYPE_HDMI;
+        }
+    }
+
+    // make sure built-in mic is connected to an adc
+    if this.mic != -1 && this.mic_adc == -1 {
+        // A failure is only reported under AZALIA_DEBUG.
+        let _ = azalia_codec_select_micadc(az, this);
+    }
+
+    azalia_codec_sort_pins(this)?;
+
+    azalia_codec_find_inputmixer(this)?;
+
+    // If the codec can do multichannel, select different DACs for the multichannel jack
+    // group. Also be sure to keep track of which DAC the front headphone is connected to.
+    if this.na_dacs >= 3 && this.nopins() >= 3 {
+        azalia_codec_select_dacs(az, this)?;
+    }
+
+    azalia_codec_select_spkrdac(az, this)?;
+
+    azalia_init_dacgroup(this)?;
+
+    azalia_widget_label_widgets(this)?;
+
+    azalia_codec_construct_format(az, this, 0, 0)?;
+
+    azalia_codec_init_volgroups(az, this)?;
+
+    if this.qrks & AZ_QRK_GPIO_MASK != 0 {
+        azalia_codec_gpio_quirks(az, this)?;
+    }
+
+    azalia_mixer_init(az, this)?;
+
+    Ok(())
+}
+
+/// `azalia_codec_find_inputmixer`: a mixer that takes an input pin and feeds both an
+/// output pin and an ADC.
+pub fn azalia_codec_find_inputmixer(this: &mut Codec) -> Result<(), Errno> {
+    this.input_mixer = -1;
+
+    for i in this.widgets() {
+        let w = this.wi(i);
+        if w.type_ != COP_AWTYPE_AUDIO_MIXER {
+            continue;
+        }
+
+        // can input from a pin
+        if !this
+            .ipins
+            .iter()
+            .any(|p| azalia_codec_fnode(this, p.nid, w.nid, 0) != -1)
+        {
+            continue;
+        }
+
+        // can output to a pin
+        if !this
+            .opins
+            .iter()
+            .any(|p| azalia_codec_fnode(this, w.nid, p.nid, 0) != -1)
+        {
+            continue;
+        }
+
+        // can output to an ADC
+        if !this.a_adcs[..this.na_adcs as usize]
+            .iter()
+            .any(|&adc| azalia_codec_fnode(this, w.nid, adc, 0) != -1)
+        {
+            continue;
+        }
+
+        this.input_mixer = i;
+        break;
+    }
+    Ok(())
+}
+
+/// `azalia_codec_select_micadc`: route the built-in mic to an ADC through the selectors.
+pub fn azalia_codec_select_micadc(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno> {
+    let nadcs = this.na_adcs as usize;
+    let Some(conv) = this.a_adcs[..nadcs]
+        .iter()
+        .copied()
+        .find(|&adc| azalia_codec_fnode(this, this.mic, adc, 0) >= 0)
+    else {
+        return Err(Errno::EIO);
+    };
+
+    let mut w = conv;
+    for j in 0..10 {
+        let nconn = this.wi(w).connections.len();
+        let mut i = 0;
+        while i < nconn {
+            let c = this.wi(w).connections[i];
+            if azalia_widget_enabled(this, c) && azalia_codec_fnode(this, this.mic, c, j + 1) >= 0 {
+                break;
+            }
+            i += 1;
+        }
+        if i >= nconn {
+            return Err(Errno::EIO);
+        }
+        let nid = this.wi(w).nid;
+        azalia_comresp(az, this, nid, CORB_SET_CONNECTION_SELECT_CONTROL, i as u32)?;
+        if let Some(widget) = this.wi_mut(w) {
+            widget.selected = i as i32;
+        }
+        let c = this.wi(w).connections[i];
+        if c == this.mic {
+            this.mic_adc = conv;
+            return Ok(());
+        }
+        w = c;
+    }
+    Err(Errno::EIO)
+}
+
+/// The C's insertion of the pins found by `azalia_codec_sort_pins` into a new array,
+/// ordered by `prio` (equal priorities keep their order). A port helper.
+fn azalia_sorted_pins(pins: &[IoPin]) -> Result<Vec<IoPin>, Errno> {
+    let mut sorted: Vec<IoPin> = Vec::new();
+    sorted
+        .try_reserve_exact(pins.len())
+        .map_err(|_| Errno::ENOMEM)?;
+    for pin in pins {
+        let j = sorted
+            .iter()
+            .position(|p| p.prio > pin.prio)
+            .unwrap_or(sorted.len());
+        sorted.insert(j, *pin);
+    }
+    Ok(sorted)
+}
+
+/// `azalia_codec_sort_pins`: the analog and digital output and input pins with their
+/// default converters, by priority.
+pub fn azalia_codec_sort_pins(this: &mut Codec) -> Result<(), Errno> {
+    let mut opins = [IoPin::default(); MAX_PINS];
+    let mut opins_d = [IoPin::default(); MAX_PINS];
+    let mut ipins = [IoPin::default(); MAX_PINS];
+    let mut ipins_d = [IoPin::default(); MAX_PINS];
+    let (mut nopins, mut nopins_d, mut nipins, mut nipins_d) = (0, 0, 0, 0);
+
+    for i in this.widgets() {
+        let w = this.wi(i);
+        if !w.enable || w.type_ != COP_AWTYPE_PIN_COMPLEX {
+            continue;
+        }
+        let pin = w.d.pin;
+        let digital = w.widgetcap & COP_AWCAP_DIGITAL != 0;
+
+        let mut loc = 0;
+        if this.na_dacs >= 3 && this.nout_jacks < 3 {
+            loc = corb_cd_loc_geo(pin.config) as i32;
+        }
+
+        let mut prio = ((pin.association << 4) | pin.sequence) as i32;
+
+        // analog out
+        if pin.cap & COP_PINCAP_OUTPUT != 0 && !digital {
+            let (mut add, mut nd) = (false, 0);
+            let conv = azalia_codec_find_defdac(this, w.nid, 0);
+            match pin.device {
+                // primary - output by default
+                CORB_CD_SPEAKER if w.nid == this.speaker || w.nid == this.speaker2 => {}
+                CORB_CD_SPEAKER | CORB_CD_HEADPHONE | CORB_CD_LINEOUT => add = true,
+                // secondary - input by default
+                CORB_CD_MICIN if w.nid == this.mic => {}
+                CORB_CD_MICIN | CORB_CD_LINEIN => {
+                    add = true;
+                    nd = 1;
+                }
+                _ => {}
+            }
+            if add && nopins < MAX_PINS {
+                prio |= (nd << 8) | (loc << 9);
+                opins[nopins] = IoPin {
+                    nid: w.nid,
+                    conv,
+                    prio,
+                };
+                nopins += 1;
+            }
+        }
+        // digital out
+        if pin.cap & COP_PINCAP_OUTPUT != 0 && digital {
+            let conv = azalia_codec_find_defdac(this, w.nid, 0);
+            if matches!(pin.device, CORB_CD_SPDIFOUT | CORB_CD_DIGITALOUT) && nopins_d < MAX_PINS {
+                opins_d[nopins_d] = IoPin {
+                    nid: w.nid,
+                    conv,
+                    prio,
+                };
+                nopins_d += 1;
+            }
+        }
+        // analog in
+        if pin.cap & COP_PINCAP_INPUT != 0 && !digital {
+            let (mut add, mut nd) = (false, 0);
+            let conv = azalia_codec_find_defadc(this, w.nid, 0);
+            match pin.device {
+                // primary - input by default
+                CORB_CD_MICIN | CORB_CD_LINEIN => add = true,
+                // secondary - output by default
+                CORB_CD_SPEAKER if w.nid == this.speaker || w.nid == this.speaker2 => {}
+                CORB_CD_SPEAKER | CORB_CD_HEADPHONE | CORB_CD_LINEOUT => {
+                    add = true;
+                    nd = 1;
+                }
+                _ => {}
+            }
+            if add && nipins < MAX_PINS {
+                ipins[nipins] = IoPin {
+                    nid: w.nid,
+                    prio: prio | (nd << 8),
+                    conv,
+                };
+                nipins += 1;
+            }
+        }
+        // digital in
+        if pin.cap & COP_PINCAP_INPUT != 0 && digital {
+            let conv = azalia_codec_find_defadc(this, w.nid, 0);
+            if matches!(
+                pin.device,
+                CORB_CD_SPDIFIN | CORB_CD_DIGITALIN | CORB_CD_MICIN
+            ) && nipins_d < MAX_PINS
+            {
+                ipins_d[nipins_d] = IoPin {
+                    nid: w.nid,
+                    prio,
+                    conv,
+                };
+                nipins_d += 1;
+            }
+        }
+    }
+
+    this.opins = azalia_sorted_pins(&opins[..nopins])?;
+    this.opins_d = azalia_sorted_pins(&opins_d[..nopins_d])?;
+    this.ipins = azalia_sorted_pins(&ipins[..nipins])?;
+    this.ipins_d = azalia_sorted_pins(&ipins_d[..nipins_d])?;
+
+    Ok(())
+}
+
+/// `azalia_codec_select_dacs`: give the output pins of a multichannel codec different
+/// DACs where their selectors allow.
+pub fn azalia_codec_select_dacs(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno> {
+    let na_dacs = this.na_dacs as usize;
+    let mut convs: Vec<NidT> = Vec::new();
+    convs
+        .try_reserve_exact(na_dacs)
+        .map_err(|_| Errno::ENOMEM)?;
+
+    let mut err = Ok(());
+    for i in 0..this.opins.len() {
+        let w = this.opins[i].nid;
+
+        let mut conv = this.opins[i].conv;
+        if convs.contains(&conv) {
+            // find a different dac
+            conv = -1;
+            let nconn = this.wi(w).connections.len();
+            let mut j = 0;
+            while j < nconn {
+                let c = this.wi(w).connections[j];
+                if azalia_widget_enabled(this, c) {
+                    conv = azalia_codec_find_defdac(this, c, 1);
+                    if conv != -1 && !convs.contains(&conv) {
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if j < nconn && conv != -1 {
+                let nid = this.wi(w).nid;
+                if let Err(e) =
+                    azalia_comresp(az, this, nid, CORB_SET_CONNECTION_SELECT_CONTROL, j as u32)
+                {
+                    err = Err(e);
+                    break;
+                }
+                if let Some(widget) = this.wi_mut(w) {
+                    widget.selected = j as i32;
+                }
+                this.opins[i].conv = conv;
+                if nid == this.fhp {
+                    this.fhp_dac = conv;
+                }
+                convs.push(conv);
+                if convs.len() >= na_dacs {
+                    break;
+                }
+            }
+        } else {
+            convs.push(conv);
+            if this.wi(w).nid == this.fhp {
+                this.fhp_dac = conv;
+            }
+            if convs.len() >= na_dacs {
+                break;
+            }
+        }
+    }
+
+    err
+}
+
+/// `azalia_codec_select_spkrdac`: connect the speaker to a DAC that no other output pin is
+/// connected to by default. If that is not possible, connect to a DAC other than the one
+/// the first output pin is connected to.
+pub fn azalia_codec_select_spkrdac(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno> {
+    let mut convs = [0 as NidT; HDA_MAX_CHANNELS];
+    let mut nconv = 0;
+    let mut fspkr = false;
+    for i in 0..this.opins.len() {
+        let conv = this.opins[i].conv;
+        if !convs[..nconv].contains(&conv) {
+            if conv == this.spkr_dac {
+                fspkr = true;
+            }
+            convs[nconv] = conv;
+            nconv += 1;
+            if nconv as i32 == this.na_dacs {
+                break;
+            }
+        }
+    }
+
+    if fspkr {
+        let mut conn: i32 = -1;
+        let mut conv: NidT = -1;
+        let mut w = this.speaker;
+        let nconn = this.wi(w).connections.len();
+        let mut i = 0;
+        while i < nconn {
+            conv = azalia_codec_find_defdac(this, this.wi(w).connections[i], 1);
+            if !convs[..nconv].contains(&conv) {
+                break;
+            }
+            i += 1;
+        }
+        if i < nconn {
+            conn = i as i32;
+        } else {
+            // Couldn't get a unique DAC. Try to get a different DAC than the first pin's
+            // DAC.
+            if this.spkr_dac == this.opins[0].conv {
+                // If the speaker connection can't be changed, change the first pin's
+                // connection.
+                if this.wi(w).connections.len() == 1 {
+                    w = this.opins[0].nid;
+                }
+                for j in 0..this.wi(w).connections.len() {
+                    conv = azalia_codec_find_defdac(this, this.wi(w).connections[j], 1);
+                    if conv != this.opins[0].conv {
+                        conn = j as i32;
+                        break;
+                    }
+                }
+            }
+        }
+        if conn != -1 && conv != -1 {
+            let nid = this.wi(w).nid;
+            azalia_comresp(
+                az,
+                this,
+                nid,
+                CORB_SET_CONNECTION_SELECT_CONTROL,
+                conn as u32,
+            )?;
+            if let Some(widget) = this.wi_mut(w) {
+                widget.selected = conn;
+            }
+            if nid == this.speaker {
+                this.spkr_dac = conv;
+            } else {
+                this.opins[0].conv = conv;
+            }
+        }
+    }
+
+    // If there is a speaker2, try to connect it to spkr_dac.
+    if this.speaker2 != -1 {
+        let mut conn: i32 = -1;
+        let w = this.speaker2;
+        for i in 0..this.wi(w).connections.len() {
+            let conv = azalia_codec_find_defdac(this, this.wi(w).connections[i], 1);
+            if this.qrks & AZ_QRK_ROUTE_SPKR2_DAC != 0 {
+                if conv != this.spkr_dac {
+                    conn = i as i32;
+                    break;
+                }
+            } else if conv == this.spkr_dac {
+                conn = i as i32;
+                break;
+            }
+        }
+        if conn != -1 {
+            let nid = this.wi(w).nid;
+            azalia_comresp(
+                az,
+                this,
+                nid,
+                CORB_SET_CONNECTION_SELECT_CONTROL,
+                conn as u32,
+            )?;
+            if let Some(widget) = this.wi_mut(w) {
+                widget.selected = conn;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The connection a selector or pin uses by default, `w->connections[w->selected]`, under
+/// the C's guard `w->selected >= 0 && w->selected < sizeof(w->connections)` (the size of a
+/// pointer); an index past the list is `None` here where the C reads past the array. A port
+/// helper.
+fn azalia_selected_conn(w: &Widget) -> Option<NidT> {
+    if w.selected >= 0 && (w.selected as usize) < size_of::<*const NidT>() {
+        w.connections.get(w.selected as usize).copied()
+    } else {
+        None
+    }
+}
+
+/// `azalia_codec_find_defdac`: the DAC that widget `index` plays from by default, -1 for
+/// none.
+pub fn azalia_codec_find_defdac(this: &Codec, mut index: i32, mut depth: i32) -> i32 {
+    let w = this.wi(index);
+    if !w.enable {
+        return -1;
+    }
+
+    if w.type_ == COP_AWTYPE_AUDIO_OUTPUT {
+        return index;
+    }
+
+    if depth > 0
+        && (w.type_ == COP_AWTYPE_PIN_COMPLEX
+            || w.type_ == COP_AWTYPE_BEEP_GENERATOR
+            || w.type_ == COP_AWTYPE_AUDIO_INPUT)
+    {
+        return -1;
+    }
+    depth += 1;
+    if depth >= 10 {
+        return -1;
+    }
+
+    if !w.connections.is_empty() {
+        // by default, all mixer connections are active
+        if w.type_ == COP_AWTYPE_AUDIO_MIXER {
+            for &c in &w.connections {
+                index = c;
+                if !azalia_widget_enabled(this, index) {
+                    continue;
+                }
+                let ret = azalia_codec_find_defdac(this, index, depth);
+                if ret >= 0 {
+                    return ret;
+                }
+            }
+        // 7.3.3.2 Connection Select Control
+        // If an attempt is made to Set an index value greater than the number of list
+        // entries (index is equal to or greater than the Connection List Length property
+        // for the widget) the behavior is not predictable.
+
+        // negative index values are wrong too
+        } else if let Some(index) = azalia_selected_conn(w)
+            && valid_widget_nid(index, this)
+        {
+            let ret = azalia_codec_find_defdac(this, index, depth);
+            if ret >= 0 {
+                return ret;
+            }
+        }
+    }
+
+    -1
+}
+
+/// `azalia_codec_find_defadc_sub`: `index` if node `node` reaches it by default, walking
+/// back from the ADC side; -1 otherwise.
+pub fn azalia_codec_find_defadc_sub(this: &Codec, node: NidT, index: i32, mut depth: i32) -> i32 {
+    let w = this.wi(index);
+    if w.nid == node {
+        return index;
+    }
+    // back at the beginning or a bad end
+    if depth > 0
+        && (w.type_ == COP_AWTYPE_PIN_COMPLEX
+            || w.type_ == COP_AWTYPE_BEEP_GENERATOR
+            || w.type_ == COP_AWTYPE_AUDIO_OUTPUT
+            || w.type_ == COP_AWTYPE_AUDIO_INPUT)
+    {
+        return -1;
+    }
+    depth += 1;
+    if depth >= 10 {
+        return -1;
+    }
+
+    if !w.connections.is_empty() {
+        // by default, all mixer connections are active
+        if w.type_ == COP_AWTYPE_AUDIO_MIXER {
+            for &c in &w.connections {
+                if !azalia_widget_enabled(this, c) {
+                    continue;
+                }
+                let ret = azalia_codec_find_defadc_sub(this, node, c, depth);
+                if ret >= 0 {
+                    return ret;
+                }
+            }
+        // 7.3.3.2 Connection Select Control (see azalia_codec_find_defdac); negative index
+        // values are wrong too
+        } else if let Some(index) = azalia_selected_conn(w)
+            && valid_widget_nid(index, this)
+        {
+            let ret = azalia_codec_find_defadc_sub(this, node, index, depth);
+            if ret >= 0 {
+                return ret;
+            }
+        }
+    }
+    -1
+}
+
+/// `azalia_codec_find_defadc`: the ADC that records widget `index` by default, -1 for
+/// none.
+pub fn azalia_codec_find_defadc(this: &Codec, index: i32, _depth: i32) -> i32 {
+    this.a_adcs[..this.na_adcs as usize]
+        .iter()
+        .copied()
+        .find(|&adc| azalia_codec_find_defadc_sub(this, index, adc, 0) >= 0)
+        .unwrap_or(-1)
+}
+
+/// `azalia_codec_init_volgroups`: the amplifiers `outputs.master` and `record.volume`
+/// drive, and which of them are on by default.
+pub fn azalia_codec_init_volgroups(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno> {
+    let mut j = 0;
+    this.playvols.mask = 0;
+    for i in this.widgets() {
+        let w = this.wi(i);
+        if !w.enable {
+            continue;
+        }
+        if w.mixer_class == AZ_CLASS_RECORD {
+            continue;
+        }
+        if w.widgetcap & COP_AWCAP_OUTAMP == 0 {
+            continue;
+        }
+        if cop_ampcap_numsteps(w.outamp_cap) == 0 && w.outamp_cap & COP_AMPCAP_MUTE == 0 {
+            continue;
+        }
+        let nid = w.nid;
+        this.playvols.mask |= 1 << j;
+        this.playvols.slaves[j] = nid;
+        j += 1;
+        if j >= AZ_MAX_VOL_SLAVES {
+            break;
+        }
+    }
+    this.playvols.nslaves = j as i32;
+
+    let defdac = this.dacs.current().conv[0];
+    this.playvols.cur = 0;
+    for i in 0..j {
+        let w = this.wi(this.playvols.slaves[i]);
+        if w.nid == this.input_mixer || w.parent == this.input_mixer || widget_channels(w) < 2 {
+            continue;
+        }
+        // azalia_codec_find_defdac only goes 10 connections deep. Start the connection
+        // depth at 7 so it doesn't go more than 3 connections deep.
+        let depth = if w.type_ == COP_AWTYPE_AUDIO_MIXER || w.type_ == COP_AWTYPE_AUDIO_SELECTOR {
+            7
+        } else {
+            0
+        };
+        let dac = azalia_codec_find_defdac(this, w.nid, depth);
+        if dac == -1 {
+            continue;
+        }
+        if dac != defdac && dac != this.spkr_dac && dac != this.fhp_dac {
+            continue;
+        }
+        let cap = w.outamp_cap;
+        if cap & COP_AMPCAP_MUTE != 0
+            && cop_ampcap_numsteps(cap) != 0
+            && w.type_ != COP_AWTYPE_BEEP_GENERATOR
+        {
+            if w.type_ == COP_AWTYPE_PIN_COMPLEX {
+                if let Ok(result) = azalia_comresp(az, this, w.nid, CORB_GET_PIN_WIDGET_CONTROL, 0)
+                    && result & CORB_PWC_OUTPUT != 0
+                {
+                    this.playvols.cur |= 1 << i;
+                }
+            } else {
+                this.playvols.cur |= 1 << i;
+            }
+        }
+    }
+    if this.playvols.cur == 0 {
+        for i in 0..j {
+            let w = this.wi(this.playvols.slaves[i]);
+            let depth = if w.type_ == COP_AWTYPE_AUDIO_MIXER || w.type_ == COP_AWTYPE_AUDIO_SELECTOR
+            {
+                7
+            } else {
+                0
+            };
+            let dac = azalia_codec_find_defdac(this, w.nid, depth);
+            if dac == -1 {
+                continue;
+            }
+            if dac != defdac && dac != this.spkr_dac && dac != this.fhp_dac {
+                continue;
+            }
+            if w.type_ == COP_AWTYPE_BEEP_GENERATOR {
+                continue;
+            }
+            if w.type_ == COP_AWTYPE_PIN_COMPLEX {
+                if let Ok(result) = azalia_comresp(az, this, w.nid, CORB_GET_PIN_WIDGET_CONTROL, 0)
+                    && result & CORB_PWC_OUTPUT != 0
+                {
+                    this.playvols.cur |= 1 << i;
+                }
+            } else {
+                this.playvols.cur |= 1 << i;
+            }
+        }
+    }
+
+    this.playvols.master = this.audiofunc;
+    if this.playvols.nslaves > 0 {
+        for i in this.widgets() {
+            let w = this.wi(i);
+            if w.type_ != COP_AWTYPE_VOLUME_KNOB {
+                continue;
+            }
+            if cop_vkcap_numsteps(w.d.volume.cap) == 0 {
+                continue;
+            }
+            this.playvols.master = w.nid;
+            break;
+        }
+    }
+
+    let mut j = 0;
+    this.recvols.mask = 0;
+    for i in this.widgets() {
+        let w = this.wi(i);
+        if !w.enable {
+            continue;
+        }
+        if w.type_ == COP_AWTYPE_AUDIO_INPUT || w.type_ == COP_AWTYPE_PIN_COMPLEX {
+            if w.widgetcap & COP_AWCAP_INAMP == 0 {
+                continue;
+            }
+            if cop_ampcap_numsteps(w.inamp_cap) == 0 && w.inamp_cap & COP_AMPCAP_MUTE == 0 {
+                continue;
+            }
+        } else if w.type_ == COP_AWTYPE_AUDIO_MIXER || w.type_ == COP_AWTYPE_AUDIO_SELECTOR {
+            if w.mixer_class != AZ_CLASS_RECORD {
+                continue;
+            }
+            if w.widgetcap & COP_AWCAP_OUTAMP == 0 {
+                continue;
+            }
+            if cop_ampcap_numsteps(w.outamp_cap) == 0 && w.outamp_cap & COP_AMPCAP_MUTE == 0 {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        let nid = w.nid;
+        this.recvols.mask |= 1 << j;
+        this.recvols.slaves[j] = nid;
+        j += 1;
+        if j >= AZ_MAX_VOL_SLAVES {
+            break;
+        }
+    }
+    this.recvols.nslaves = j as i32;
+
+    this.recvols.cur = 0;
+    for i in 0..j {
+        let w = this.wi(this.recvols.slaves[i]);
+        let cap = if w.type_ == COP_AWTYPE_AUDIO_INPUT || w.type_ != COP_AWTYPE_PIN_COMPLEX {
+            w.inamp_cap
+        } else if w.mixer_class != AZ_CLASS_RECORD {
+            continue;
+        } else {
+            w.outamp_cap
+        };
+        if cap & COP_AMPCAP_MUTE != 0 && cop_ampcap_numsteps(cap) != 0 {
+            if w.type_ == COP_AWTYPE_PIN_COMPLEX {
+                if let Ok(result) = azalia_comresp(az, this, w.nid, CORB_GET_PIN_WIDGET_CONTROL, 0)
+                    && result & CORB_PWC_OUTPUT == 0
+                {
+                    this.recvols.cur |= 1 << i;
+                }
+            } else {
+                this.recvols.cur |= 1 << i;
+            }
+        }
+    }
+    if this.recvols.cur == 0 {
+        for i in 0..j {
+            let w = this.wi(this.recvols.slaves[i]);
+            // the C computes the amplifier's capabilities here too, and does not use them
+            if !(w.type_ == COP_AWTYPE_AUDIO_INPUT || w.type_ != COP_AWTYPE_PIN_COMPLEX)
+                && w.mixer_class != AZ_CLASS_RECORD
+            {
+                continue;
+            }
+            if w.type_ == COP_AWTYPE_PIN_COMPLEX {
+                if let Ok(result) = azalia_comresp(az, this, w.nid, CORB_GET_PIN_WIDGET_CONTROL, 0)
+                    && result & CORB_PWC_OUTPUT == 0
+                {
+                    this.recvols.cur |= 1 << i;
+                }
+            } else {
+                this.recvols.cur |= 1 << i;
+            }
+        }
+    }
+
+    this.recvols.master = this.audiofunc;
+
+    Ok(())
+}
+
+/// `azalia_codec_delete`: free what [`azalia_codec_init`] allocated.
+pub fn azalia_codec_delete(this: &mut Codec) -> Result<(), Errno> {
+    let _ = azalia_mixer_delete(this);
+
+    this.formats = Vec::new();
+    this.opins = Vec::new();
+    this.opins_d = Vec::new();
+    this.ipins = Vec::new();
+    this.ipins_d = Vec::new();
+    this.w = Vec::new();
+
+    Ok(())
+}
+
+/// The number of sample sizes a converter supports, `nbits` of
+/// `azalia_codec_construct_format`; 32 bits do not count on a digital converter. A port
+/// helper for the C's two identical blocks.
+fn azalia_codec_nbits(w: &Widget) -> i32 {
+    let bits_rates = w.d.audio.bits_rates;
+    let mut nbits = 0;
+    for b in [COP_PCM_B8, COP_PCM_B16, COP_PCM_B20, COP_PCM_B24] {
+        if bits_rates & b != 0 {
+            nbits += 1;
+        }
+    }
+    if bits_rates & COP_PCM_B32 != 0 && w.widgetcap & COP_AWCAP_DIGITAL == 0 {
+        nbits += 1;
+    }
+    nbits
+}
+
+/// `azalia_codec_construct_format`: the formats of DAC group `newdac` and ADC group
+/// `newadc`.
+pub fn azalia_codec_construct_format(
+    az: &dyn HdaLink,
+    this: &mut Codec,
+    newdac: i32,
+    newadc: i32,
+) -> Result<(), Errno> {
+    let mut variation = 0;
+
+    if this.dacs.ngroups > 0 && newdac < this.dacs.ngroups && newdac >= 0 {
+        this.dacs.cur = newdac;
+        let w = this.wi(this.dacs.current().conv[0]);
+        let nbits = azalia_codec_nbits(w);
+        if nbits == 0 {
+            printf(format_args!(
+                "{}: invalid DAC PCM format: 0x{:08x}\n",
+                az.xname(),
+                w.d.audio.bits_rates
+            ));
+            return Err(Errno::EIO);
+        }
+        variation += this.dacs.current().nconv * nbits;
+    }
+
+    if this.adcs.ngroups > 0 && newadc < this.adcs.ngroups && newadc >= 0 {
+        this.adcs.cur = newadc;
+        let w = this.wi(this.adcs.current().conv[0]);
+        let nbits = azalia_codec_nbits(w);
+        if nbits == 0 {
+            printf(format_args!(
+                "{}: invalid ADC PCM format: 0x{:08x}\n",
+                az.xname(),
+                w.d.audio.bits_rates
+            ));
+            return Err(Errno::EIO);
+        }
+        variation += this.adcs.current().nconv * nbits;
+    }
+
+    if variation == 0 {
+        // no converter groups
+        return Err(Errno::EIO);
+    }
+
+    this.formats = Vec::new();
+    let mut formats: Vec<AudioFormat> = Vec::new();
+    if formats.try_reserve_exact(variation as usize).is_err() {
+        printf(format_args!(
+            "{}: out of memory in azalia_codec_construct_format\n",
+            az.xname()
+        ));
+        return Err(Errno::ENOMEM);
+    }
+    this.formats = formats;
+
+    // register formats for playback, then for recording
+    for (mode, group) in [
+        (
+            AUMODE_PLAY,
+            (this.dacs.ngroups > 0).then(|| *this.dacs.current()),
+        ),
+        (
+            AUMODE_RECORD,
+            (this.adcs.ngroups > 0).then(|| *this.adcs.current()),
+        ),
+    ] {
+        let Some(group) = group else {
+            continue;
+        };
+        for c in 0..group.nconv as usize {
+            let mut chan = 0;
+            let mut bits_rates = !0u32;
+            if this.wi(group.conv[0]).widgetcap & COP_AWCAP_DIGITAL != 0 {
+                bits_rates &= !COP_PCM_B32;
+            }
+            for &nid in &group.conv[..=c] {
+                chan += widget_channels(this.wi(nid));
+                bits_rates &= this.wi(nid).d.audio.bits_rates;
+            }
+            azalia_codec_add_bits(this, chan, bits_rates, mode);
+        }
+    }
+
+    Ok(())
+}
+
+/// `azalia_codec_add_bits`: one format per sample size in `bits_rates`.
+pub fn azalia_codec_add_bits(this: &mut Codec, chan: i32, bits_rates: u32, mode: i32) {
+    for (bit, prec) in [
+        (COP_PCM_B8, 8),
+        (COP_PCM_B16, 16),
+        (COP_PCM_B20, 20),
+        (COP_PCM_B24, 24),
+        (COP_PCM_B32, 32),
+    ] {
+        if bits_rates & bit != 0 {
+            azalia_codec_add_format(this, chan, prec, bits_rates, mode);
+        }
+    }
+}
+
+/// `azalia_codec_add_format`: append a format with the rates in `rates`.
+pub fn azalia_codec_add_format(this: &mut Codec, chan: i32, prec: i32, rates: u32, mode: i32) {
+    let mut f = AudioFormat::new();
+    f.mode = mode;
+    f.encoding = AUDIO_ENCODING_SLINEAR_LE;
+    if prec == 8 {
+        f.encoding = AUDIO_ENCODING_ULINEAR_LE;
+    }
+    f.precision = prec as u32;
+    f.channels = chan as u32;
+    f.frequency_type = 0;
+    for (bit, rate) in [
+        (COP_PCM_R80, 8000),
+        (COP_PCM_R110, 11025),
+        (COP_PCM_R160, 16000),
+        (COP_PCM_R220, 22050),
+        (COP_PCM_R320, 32000),
+        (COP_PCM_R441, 44100),
+        (COP_PCM_R480, 48000),
+        (COP_PCM_R882, 88200),
+        (COP_PCM_R960, 96000),
+        (COP_PCM_R1764, 176400),
+        (COP_PCM_R1920, 192000),
+        (COP_PCM_R3840, 384000),
+    ] {
+        if rates & bit != 0 {
+            f.frequency[f.frequency_type as usize] = rate;
+            f.frequency_type += 1;
+        }
+    }
+    this.formats.push(f);
+}
+
+/// `azalia_codec_connect_stream`: program the converters of the current group of
+/// direction `dir` (`AUMODE_PLAY` or `AUMODE_RECORD`) with stream `number`'s format `fmt`
+/// and channels. The controller passes its stream's three fields; the C reads them from
+/// the `stream_t` and the codec through `this->az`.
+pub fn azalia_codec_connect_stream(
+    az: &dyn HdaLink,
+    codec: &Codec,
+    dir: i32,
+    number: i32,
+    fmt: u16,
+) -> Result<(), Errno> {
+    let mut err = Ok(());
+    let nchan = i32::from(fmt & HDA_SD_FMT_CHAN) + 1;
+
+    let group = if dir == AUMODE_RECORD {
+        codec.adcs.current()
+    } else {
+        codec.dacs.current()
+    };
+
+    let mut curchan = 0;
+    for &conv in &group.conv[..group.nconv as usize] {
+        let w = codec.wi(conv);
+        let widchan = widget_channels(w);
+
+        let mut stream_chan = (number as u32) << 4;
+        if curchan < nchan {
+            stream_chan |= curchan as u32;
+        } else if w.nid == codec.spkr_dac || w.nid == codec.fhp_dac {
+            // first channel(s)
+        } else {
+            stream_chan = 0; // idle stream
+        }
+
+        if let Err(e) = azalia_comresp(az, codec, w.nid, CORB_SET_CONVERTER_FORMAT, u32::from(fmt))
+        {
+            err = Err(e);
+            break;
+        }
+        if let Err(e) = azalia_comresp(
+            az,
+            codec,
+            w.nid,
+            CORB_SET_CONVERTER_STREAM_CHANNEL,
+            stream_chan,
+        ) {
+            err = Err(e);
+            break;
+        }
+
+        if w.widgetcap & COP_AWCAP_DIGITAL != 0 {
+            let digital = match azalia_comresp(az, codec, w.nid, CORB_GET_DIGITAL_CONTROL, 0) {
+                Ok(d) => d,
+                Err(e) => {
+                    err = Err(e);
+                    break;
+                }
+            };
+            let digital = (digital & 0xff) | CORB_DCC_DIGEN;
+            if let Err(e) = azalia_comresp(az, codec, w.nid, CORB_SET_DIGITAL_CONTROL_L, digital) {
+                err = Err(e);
+                break;
+            }
+        }
+        curchan += widchan;
+    }
+
+    err
+}
+
+/// `azalia_codec_disconnect_stream`: put the converters of the current group of
+/// direction `dir` on stream #0 and turn S/PDIF off.
+pub fn azalia_codec_disconnect_stream(
+    az: &dyn HdaLink,
+    codec: &Codec,
+    dir: i32,
+) -> Result<(), Errno> {
+    let group = if dir == AUMODE_RECORD {
+        codec.adcs.current()
+    } else {
+        codec.dacs.current()
+    };
+    for &nid in &group.conv[..group.nconv as usize] {
+        let _ = azalia_comresp(az, codec, nid, CORB_SET_CONVERTER_STREAM_CHANNEL, 0); // stream#0
+        if codec.wi(nid).widgetcap & COP_AWCAP_DIGITAL != 0 {
+            // disable S/PDIF
+            let v = azalia_comresp(az, codec, nid, CORB_GET_DIGITAL_CONTROL, 0).unwrap_or(0);
+            let v = (v & !CORB_DCC_DIGEN) & 0xff;
+            let _ = azalia_comresp(az, codec, nid, CORB_SET_DIGITAL_CONTROL_L, v);
+        }
+    }
+    Ok(())
+}
+
+// ================================================================
+// HDA widget functions
+// ================================================================
+
+/// `azalia_widget_init`: the capabilities, type, power, amplifiers and type-specific
+/// parameters of widget `nid`.
+pub fn azalia_widget_init(az: &dyn HdaLink, codec: &mut Codec, nid: NidT) -> Result<(), Errno> {
+    let result = azalia_comresp(az, codec, nid, CORB_GET_PARAMETER, COP_AUDIO_WIDGET_CAP)?;
+    if let Some(this) = codec.wi_mut(nid) {
+        this.nid = nid;
+        this.widgetcap = result;
+        this.type_ = cop_awcap_type(result);
+    }
+    if result & COP_AWCAP_POWER != 0 {
+        let _ = azalia_comresp(az, codec, nid, CORB_SET_POWER_STATE, CORB_PS_D0);
+        delay(100);
+    }
+
+    let af = codec.audiofunc;
+    if let Some(this) = codec.wi_mut(nid) {
+        this.enable = true;
+        this.mixer_class = -1;
+        this.parent = af;
+    }
+
+    match codec.wi(nid).type_ {
+        COP_AWTYPE_AUDIO_OUTPUT | COP_AWTYPE_AUDIO_INPUT => {
+            let _ = azalia_widget_init_audio(az, codec, nid);
+        }
+        COP_AWTYPE_PIN_COMPLEX => {
+            let _ = azalia_widget_init_pin(az, codec, nid);
+        }
+        COP_AWTYPE_VOLUME_KNOB => {
+            let result = azalia_comresp(
+                az,
+                codec,
+                nid,
+                CORB_GET_PARAMETER,
+                COP_VOLUME_KNOB_CAPABILITIES,
+            )?;
+            if let Some(widget) = codec.wi_mut(nid) {
+                widget.d.volume.cap = result;
+            }
+        }
+        COP_AWTYPE_POWER | COP_AWTYPE_VENDOR_DEFINED => {
+            if let Some(widget) = codec.wi_mut(nid) {
+                widget.enable = false;
+            }
+        }
+        _ => {}
+    }
+
+    // amplifier information
+    // XXX (ab)use bits 24-30 to store the "control offset", which is the number of steps,
+    // starting at 0, that have no effect. these bits are reserved in HDA 1.0.
+    let widgetcap = codec.wi(nid).widgetcap;
+    if widgetcap & COP_AWCAP_INAMP != 0 {
+        let mut cap = codec.wi(nid).inamp_cap;
+        if widgetcap & COP_AWCAP_AMPOV != 0 {
+            if let Ok(r) = azalia_comresp(az, codec, nid, CORB_GET_PARAMETER, COP_INPUT_AMPCAP) {
+                cap = r;
+            }
+        } else {
+            cap = codec.wi(af).inamp_cap;
+        }
+        if let Some(widget) = codec.wi_mut(nid) {
+            widget.inamp_cap = cap & !(0x7f << 24);
+        }
+    }
+    if widgetcap & COP_AWCAP_OUTAMP != 0 {
+        let mut cap = codec.wi(nid).outamp_cap;
+        if widgetcap & COP_AWCAP_AMPOV != 0 {
+            if let Ok(r) = azalia_comresp(az, codec, nid, CORB_GET_PARAMETER, COP_OUTPUT_AMPCAP) {
+                cap = r;
+            }
+        } else {
+            cap = codec.wi(af).outamp_cap;
+        }
+        if let Some(widget) = codec.wi_mut(nid) {
+            widget.outamp_cap = cap & !(0x7f << 24);
+        }
+    }
+    Ok(())
+}
+
+/// `azalia_widget_sole_conn`: the converter or pin that is the only user of widget `nid`,
+/// -1 if there is none or more than one.
+pub fn azalia_widget_sole_conn(this: &Codec, nid: NidT) -> i32 {
+    // connected to ADC, then to DAC
+    for set in [&this.adcs, &this.dacs] {
+        for group in &set.groups[..set.ngroups as usize] {
+            for &target in &group.conv[..group.nconv as usize] {
+                let w = this.wi(target);
+                if w.connections.len() == 1 && w.connections[0] == nid {
+                    return target;
+                }
+            }
+        }
+    }
+    // connected to pin complex
+    let mut target = -1;
+    for i in this.widgets() {
+        let w = this.wi(i);
+        if w.type_ != COP_AWTYPE_PIN_COMPLEX {
+            continue;
+        }
+        if w.connections.len() == 1 && w.connections[0] == nid {
+            if target != -1 {
+                return -1;
+            }
+            target = i;
+        } else {
+            let mut nconn = 0;
+            let mut has_target = false;
+            for &c in &w.connections {
+                if !this.wi(c).enable {
+                    continue;
+                }
+                nconn += 1;
+                if c == nid {
+                    has_target = true;
+                }
+            }
+            if has_target {
+                if nconn == 1 {
+                    if target != -1 {
+                        return -1;
+                    }
+                    target = i;
+                } else {
+                    // not sole connection at least once
+                    return -1;
+                }
+            }
+        }
+    }
+    if target != -1 {
+        return target;
+    }
+
+    -1
+}
+
+/// The name of the converter `w` in convgroup `group`: `"<prefix><type>-<first>:<last>"`
+/// with its channels in the group, as the C's two loops per converter type write it. A
+/// port helper.
+fn azalia_widget_label_conv(w: &mut Widget, group: &Convgroup, prefix: &str) {
+    let ch = widget_channels(w);
+    let mut schan = 0;
+    for &conv in &group.conv[..group.nconv as usize] {
+        if w.nid == conv {
+            snprintf_name(
+                &mut w.name,
+                format_args!(
+                    "{prefix}{}-{}:{}",
+                    WTYPES[w.type_ as usize],
+                    schan,
+                    schan + ch - 1
+                ),
+            );
+        }
+        schan += ch;
+    }
+}
+
+/// `azalia_widget_label_widgets`: the mixer names of the widgets.
+pub fn azalia_widget_label_widgets(codec: &mut Codec) -> Result<(), Errno> {
+    let mut types = [0i32; 16];
+    let mut pins = [0i32; 16];
+
+    // If codec has more than one line-out jack, check if the jacks have unique colors.
+    // If so, use the colors in the mixer names.
+    let mut use_colors = true;
+    let mut colors_used: u32 = 0;
+    if codec.nout_jacks < 2 {
+        use_colors = false;
+    }
+    for p in &codec.opins {
+        if !use_colors {
+            break;
+        }
+        let pin = codec.wi(p.nid).d.pin;
+        if pin.device != CORB_CD_LINEOUT {
+            continue;
+        }
+        if colors_used & (1 << pin.color) != 0 {
+            use_colors = false;
+        } else {
+            colors_used |= 1 << pin.color;
+        }
+    }
+
+    let dacs = codec.dacs;
+    let adcs = codec.adcs;
+    for i in codec.widgets() {
+        let Some(w) = codec.wi_mut(i) else {
+            continue;
+        };
+        // default for disabled/unused widgets
+        let nid = w.nid;
+        snprintf_name(&mut w.name, format_args!("u-wid{nid:02x}"));
+        if !w.enable {
+            continue;
+        }
+        match w.type_ {
+            COP_AWTYPE_PIN_COMPLEX => {
+                let pin = w.d.pin;
+                let dev = pin.device as usize;
+                pins[dev] += 1;
+                if use_colors && pin.device == CORB_CD_LINEOUT {
+                    snprintf_name(
+                        &mut w.name,
+                        format_args!(
+                            "{}-{}",
+                            Str(PIN_DEVICES[dev]),
+                            LINE_COLORS[pin.color as usize]
+                        ),
+                    );
+                } else if pins[dev] > 1 {
+                    snprintf_name(
+                        &mut w.name,
+                        format_args!("{}{}", Str(PIN_DEVICES[dev]), pins[dev]),
+                    );
+                } else {
+                    snprintf_name(&mut w.name, format_args!("{}", Str(PIN_DEVICES[dev])));
+                }
+            }
+            COP_AWTYPE_AUDIO_OUTPUT => {
+                if dacs.ngroups < 1 {
+                    continue;
+                }
+                azalia_widget_label_conv(w, &dacs.groups[0], "");
+                if dacs.ngroups < 2 {
+                    continue;
+                }
+                azalia_widget_label_conv(w, &dacs.groups[1], "dig-");
+            }
+            COP_AWTYPE_AUDIO_INPUT => {
+                w.mixer_class = AZ_CLASS_RECORD;
+                if adcs.ngroups < 1 {
+                    continue;
+                }
+                azalia_widget_label_conv(w, &adcs.groups[0], "");
+                if adcs.ngroups < 2 {
+                    continue;
+                }
+                azalia_widget_label_conv(w, &adcs.groups[1], "dig-");
+            }
+            t => {
+                let t = t as usize;
+                types[t] += 1;
+                if types[t] > 1 {
+                    snprintf_name(&mut w.name, format_args!("{}{}", WTYPES[t], types[t]));
+                } else {
+                    snprintf_name(&mut w.name, format_args!("{}", WTYPES[t]));
+                }
+            }
+        }
+    }
+
+    // Mixers and selectors that connect to only one other widget are functionally part of
+    // the widget they are connected to. Show that relationship in the name.
+    for i in codec.widgets() {
+        let w = codec.wi(i);
+        if w.type_ != COP_AWTYPE_AUDIO_MIXER && w.type_ != COP_AWTYPE_AUDIO_SELECTOR {
+            continue;
+        }
+        if !w.enable {
+            continue;
+        }
+        let mut j = azalia_widget_sole_conn(codec, i);
+        if j == -1 {
+            // Special case. A selector with outamp capabilities and is connected to a
+            // single widget that has either no input or no output capabilities. This
+            // widget serves as the input or output amp for the widget it is connected to.
+            let w = codec.wi(i);
+            if w.type_ == COP_AWTYPE_AUDIO_SELECTOR
+                && w.widgetcap & COP_AWCAP_OUTAMP != 0
+                && w.connections.len() == 1
+            {
+                j = w.connections[0];
+                if !azalia_widget_enabled(codec, j) {
+                    continue;
+                }
+                let jcap = codec.wi(j).widgetcap;
+                if jcap & COP_AWCAP_INAMP == 0 {
+                    if let Some(widget) = codec.wi_mut(i) {
+                        widget.mixer_class = AZ_CLASS_INPUT;
+                    }
+                } else if jcap & COP_AWCAP_OUTAMP == 0 {
+                    if let Some(widget) = codec.wi_mut(i) {
+                        widget.mixer_class = AZ_CLASS_OUTPUT;
+                    }
+                } else {
+                    continue;
+                }
+            }
+        }
+        if j >= 0 {
+            // As part of a disabled widget, this widget should be disabled as well.
+            if !codec.wi(j).enable {
+                if let Some(w) = codec.wi_mut(i) {
+                    w.enable = false;
+                    snprintf_name(&mut w.name, format_args!("u-wid{i:02x}"));
+                }
+                continue;
+            }
+            let name = codec.wi(j).name;
+            let jclass = codec.wi(j).mixer_class;
+            let Some(w) = codec.wi_mut(i) else {
+                continue;
+            };
+            snprintf_name(&mut w.name, format_args!("{}", Str(&name)));
+            if jclass == AZ_CLASS_RECORD {
+                w.mixer_class = AZ_CLASS_RECORD;
+            }
+            w.parent = j;
+        }
+    }
+
+    Ok(())
+}
+
+/// `azalia_widget_init_audio`: the stream formats and PCM sizes and rates of converter
+/// `nid`, its own or the audio function's.
+pub fn azalia_widget_init_audio(
+    az: &dyn HdaLink,
+    codec: &mut Codec,
+    nid: NidT,
+) -> Result<(), Errno> {
+    let af = codec.wi(codec.audiofunc).d.audio;
+
+    // check audio format
+    if codec.wi(nid).widgetcap & COP_AWCAP_FORMATOV != 0 {
+        let result = azalia_comresp(az, codec, nid, CORB_GET_PARAMETER, COP_STREAM_FORMATS)?;
+        if let Some(widget) = codec.wi_mut(nid) {
+            widget.d.audio.encodings = result;
+        }
+        if result == 0 {
+            // quirk for CMI9880. This must not occur usually...
+            if let Some(widget) = codec.wi_mut(nid) {
+                widget.d.audio = af;
+            }
+        } else {
+            if result & COP_STREAM_FORMAT_PCM == 0 {
+                printf(format_args!(
+                    "{}: {}: No PCM support: {:x}\n",
+                    az.xname(),
+                    Str(&codec.wi(nid).name),
+                    result
+                ));
+                return Err(Errno::EIO);
+            }
+            let result = azalia_comresp(az, codec, nid, CORB_GET_PARAMETER, COP_PCM)?;
+            if let Some(widget) = codec.wi_mut(nid) {
+                widget.d.audio.bits_rates = result;
+            }
+        }
+    } else if let Some(widget) = codec.wi_mut(nid) {
+        widget.d.audio = af;
+    }
+    Ok(())
+}
+
+/// `azalia_widget_init_pin`: the configuration default, capabilities, direction and EAPD of
+/// pin `nid`; pins with no connection are disabled.
+pub fn azalia_widget_init_pin(az: &dyn HdaLink, codec: &mut Codec, nid: NidT) -> Result<(), Errno> {
+    let result = azalia_comresp(az, codec, nid, CORB_GET_CONFIGURATION_DEFAULT, 0)?;
+    if let Some(w) = codec.wi_mut(nid) {
+        let pin = &mut w.d.pin;
+        pin.config = result;
+        pin.sequence = corb_cd_sequence(result);
+        pin.association = corb_cd_association(result);
+        pin.color = corb_cd_color(result);
+        pin.device = corb_cd_device(result);
+    }
+
+    let result = azalia_comresp(az, codec, nid, CORB_GET_PARAMETER, COP_PINCAP)?;
+    if let Some(widget) = codec.wi_mut(nid) {
+        widget.d.pin.cap = result;
+    }
+    let pin = codec.wi(nid).d.pin;
+
+    let mut dir = CORB_PWC_INPUT;
+    if matches!(
+        pin.device,
+        CORB_CD_LINEOUT
+            | CORB_CD_SPEAKER
+            | CORB_CD_HEADPHONE
+            | CORB_CD_SPDIFOUT
+            | CORB_CD_DIGITALOUT
+    ) {
+        dir = CORB_PWC_OUTPUT;
+    }
+
+    if dir == CORB_PWC_INPUT && pin.cap & COP_PINCAP_INPUT == 0 {
+        dir = CORB_PWC_OUTPUT;
+    }
+    if dir == CORB_PWC_OUTPUT && pin.cap & COP_PINCAP_OUTPUT == 0 {
+        dir = CORB_PWC_INPUT;
+    }
+
+    if dir == CORB_PWC_INPUT && pin.device == CORB_CD_MICIN {
+        if cop_pincap_vref(pin.cap) & (1 << CORB_PWC_VREF_80) != 0 {
+            dir |= CORB_PWC_VREF_80;
+        } else if cop_pincap_vref(pin.cap) & (1 << CORB_PWC_VREF_50) != 0 {
+            dir |= CORB_PWC_VREF_50;
+        }
+    }
+
+    if codec.qrks & AZ_QRK_WID_OVREF50 != 0 && dir == CORB_PWC_OUTPUT {
+        dir |= CORB_PWC_VREF_50;
+    }
+
+    let _ = azalia_comresp(az, codec, nid, CORB_SET_PIN_WIDGET_CONTROL, dir);
+
+    if pin.cap & COP_PINCAP_EAPD != 0 {
+        let mut result = azalia_comresp(az, codec, nid, CORB_GET_EAPD_BTL_ENABLE, 0)?;
+        result &= 0xff;
+        result |= CORB_EAPD_EAPD;
+        azalia_comresp(az, codec, nid, CORB_SET_EAPD_BTL_ENABLE, result)?;
+    }
+
+    // Disable unconnected pins
+    if corb_cd_port(pin.config) == CORB_CD_NONE
+        && let Some(widget) = codec.wi_mut(nid)
+    {
+        widget.enable = false;
+    }
+
+    Ok(())
+}
+
+/// `azalia_widget_init_connection`: the connection list of widget `nid` and the connection
+/// it has selected.
+pub fn azalia_widget_init_connection(
+    az: &dyn HdaLink,
+    codec: &mut Codec,
+    nid: NidT,
+) -> Result<(), Errno> {
+    if let Some(widget) = codec.wi_mut(nid) {
+        widget.selected = -1;
+    }
+    if codec.wi(nid).widgetcap & COP_AWCAP_CONNLIST == 0 {
+        return Ok(());
+    }
+
+    let result = azalia_comresp(
+        az,
+        codec,
+        nid,
+        CORB_GET_PARAMETER,
+        COP_CONNECTION_LIST_LENGTH,
+    )?;
+
+    let bits: u32 = if result & COP_CLL_LONG != 0 { 16 } else { 8 };
+    let hibit: i32 = 1 << (bits - 1);
+    let mask: u32 = (1 << bits) - 1;
+
+    let length = cop_cll_length(result) as i32;
+    if length == 0 {
+        return Ok(());
+    }
+
+    // 'length' is the number of entries, not the number of connections. Find the number of
+    // connections, 'nconn', so enough space can be allocated for the list of connected
+    // nids.
+    let mut nconn: i32 = 0;
+    let mut last: i32 = 0;
+    let mut i = 0;
+    while i < length {
+        let result = azalia_comresp(az, codec, nid, CORB_GET_CONNECTION_LIST_ENTRY, i as u32)?;
+        let mut k = 0;
+        while i < length && k < 32 / bits {
+            let conn = ((result >> (k * bits)) & mask) as i32;
+            // If high bit is set, this is the end of a continuous list that started with
+            // the last connection.
+            if nconn > 0 && conn & hibit != 0 {
+                nconn += (conn & !hibit) - last;
+            } else {
+                nconn += 1;
+            }
+            last = conn;
+            i += 1;
+            k += 1;
+        }
+    }
+
+    let mut connections: Vec<NidT> = Vec::new();
+    let reserved = usize::try_from(nconn).is_ok_and(|n| connections.try_reserve_exact(n).is_ok());
+    if !reserved {
+        printf(format_args!("{}: out of memory\n", az.xname()));
+        return Err(Errno::ENOMEM);
+    }
+    let mut i = 0;
+    while i < nconn {
+        let result = azalia_comresp(az, codec, nid, CORB_GET_CONNECTION_LIST_ENTRY, i as u32)?;
+        let mut k = 0;
+        while i < nconn && k < 32 / bits {
+            let conn = ((result >> (k * bits)) & mask) as i32;
+            // If high bit is set, this is the end of a continuous list that started with
+            // the last connection.
+            if i > 0 && conn & hibit != 0 {
+                let mut j = 1;
+                while i < nconn && j <= conn - last {
+                    connections.push(last + j);
+                    i += 1;
+                    j += 1;
+                }
+            } else {
+                connections.push(conn);
+                i += 1;
+            }
+            last = conn;
+            k += 1;
+        }
+    }
+    if let Some(widget) = codec.wi_mut(nid) {
+        widget.connections = connections;
+    }
+
+    if nconn > 0 {
+        let result = azalia_comresp(az, codec, nid, CORB_GET_CONNECTION_SELECT_CONTROL, 0)?;
+        if let Some(widget) = codec.wi_mut(nid) {
+            widget.selected = corb_csc_index(result) as i32;
+        }
+    }
+    Ok(())
+}
+
+/// `azalia_widget_check_conn`: whether mixer or selector `index` connects, within ten
+/// hops, to an enabled pin or converter.
+pub fn azalia_widget_check_conn(codec: &Codec, index: i32, mut depth: i32) -> bool {
+    let w = codec.wi(index);
+
+    if w.type_ == COP_AWTYPE_BEEP_GENERATOR {
+        return false;
+    }
+
+    if depth > 0
+        && (w.type_ == COP_AWTYPE_PIN_COMPLEX
+            || w.type_ == COP_AWTYPE_AUDIO_OUTPUT
+            || w.type_ == COP_AWTYPE_AUDIO_INPUT)
+    {
+        return w.enable;
+    }
+    depth += 1;
+    if depth >= 10 {
+        return false;
+    }
+    for &c in &w.connections {
+        if !azalia_widget_enabled(codec, c) {
+            continue;
+        }
+        if azalia_widget_check_conn(codec, c, depth) {
+            return true;
+        }
+    }
+    false
+}
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::vec;
+    use std::vec::Vec;
+
     use super::*;
     use crate::reftest::{assert_complete, assert_defines};
+
+    // --- a simulated codec link ---------------------------------------------------------------
+
+    /// The state behind [`FakeLink`]: fixed answers, the registers the mixer writes and reads
+    /// back, and a log of the verbs sent.
+    #[derive(Default)]
+    pub(crate) struct FakeHda {
+        /// (node, verb, parameter) -> the codec's answer, looked up first: the parameters,
+        /// configuration defaults and connection list entries of a simulated codec.
+        pub(crate) table: HashMap<(NidT, u32, u32), u32>,
+        /// (node, output?, left?, index) -> mute bit | gain.
+        pub(crate) amps: HashMap<(NidT, bool, bool, u32), u32>,
+        /// Node -> connection select.
+        pub(crate) conn_sel: HashMap<NidT, u32>,
+        /// Node -> pin widget control.
+        pub(crate) pin_ctl: HashMap<NidT, u32>,
+        /// Every verb sent: (node, verb, parameter).
+        pub(crate) log: Vec<(NidT, u32, u32)>,
+    }
+
+    impl FakeHda {
+        fn verb(&mut self, nid: NidT, control: u32, param: u32) -> u32 {
+            self.log.push((nid, control, param));
+            if let Some(&answer) = self.table.get(&(nid, control, param)) {
+                return answer;
+            }
+            match control {
+                CORB_GET_AMPLIFIER_GAIN_MUTE => self.amp(
+                    nid,
+                    param & CORB_GAGM_OUTPUT != 0,
+                    param & CORB_GAGM_LEFT != 0,
+                    param & 0xf, // the input's index
+                ),
+                CORB_SET_AMPLIFIER_GAIN_MUTE => {
+                    let key = (
+                        nid,
+                        param & CORB_AGM_OUTPUT != 0,
+                        param & CORB_AGM_LEFT != 0,
+                        (param >> CORB_AGM_INDEX_SHIFT) & 0xf,
+                    );
+                    self.amps.insert(key, param & 0xff);
+                    0
+                }
+                CORB_GET_CONNECTION_SELECT_CONTROL => *self.conn_sel.get(&nid).unwrap_or(&0),
+                CORB_SET_CONNECTION_SELECT_CONTROL => {
+                    self.conn_sel.insert(nid, param);
+                    0
+                }
+                CORB_GET_PIN_WIDGET_CONTROL => *self.pin_ctl.get(&nid).unwrap_or(&0),
+                CORB_SET_PIN_WIDGET_CONTROL => {
+                    self.pin_ctl.insert(nid, param);
+                    0
+                }
+                _ => 0,
+            }
+        }
+
+        /// The amplifier register (node, output?, left?, index).
+        pub(crate) fn amp(&self, nid: NidT, output: bool, left: bool, index: u32) -> u32 {
+            *self.amps.get(&(nid, output, left, index)).unwrap_or(&0)
+        }
+    }
+
+    /// A simulated HD Audio link: [`HdaLink`] over a [`FakeHda`], one per test (no global:
+    /// the tests run in parallel and each counts its own verbs). It replaces LZ's thread-local
+    /// `fake_comresp` hook.
+    #[derive(Default)]
+    pub(crate) struct FakeLink {
+        /// The simulated codec.
+        pub(crate) hda: RefCell<FakeHda>,
+        /// What [`HdaLink::subid`] answers.
+        pub(crate) subid: u32,
+    }
+
+    impl FakeLink {
+        /// A link whose codec answers 0 to every verb the table does not hold.
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+
+        /// Answer `answer` to verb `control` with `param` on node `nid`.
+        pub(crate) fn answer(&self, nid: NidT, control: u32, param: u32, answer: u32) {
+            self.hda
+                .borrow_mut()
+                .table
+                .insert((nid, control, param), answer);
+        }
+    }
+
+    impl HdaLink for FakeLink {
+        fn comresp(&self, caddr: i32, nid: NidT, control: u32, param: u32) -> Result<u32, Errno> {
+            assert_eq!(caddr, 0, "one codec at address 0");
+            Ok(self.hda.borrow_mut().verb(nid, control, param))
+        }
+
+        fn xname(&self) -> &'static str {
+            "azalia0"
+        }
+
+        fn subid(&self) -> u32 {
+            self.subid
+        }
+    }
+
+    // --- a synthetic codec --------------------------------------------------------------------
+
+    /// A widget of type `type_` with node ID `nid`, enabled, connected to `connections`, the
+    /// first selected.
+    fn widget(nid: NidT, type_: u32, widgetcap: u32, connections: &[NidT]) -> Widget {
+        let mut w = Widget::new();
+        w.nid = nid;
+        w.type_ = type_;
+        w.widgetcap = widgetcap | (type_ << 20);
+        w.enable = true;
+        w.mixer_class = -1;
+        w.connections = connections.to_vec();
+        w.selected = if connections.is_empty() { -1 } else { 0 };
+        w
+    }
+
+    /// A pin widget whose configuration default says `device`, `port`, `association` and
+    /// `sequence`, with capabilities `cap`.
+    fn pin(nid: NidT, cap: u32, device: u32, port: u32, conns: &[NidT]) -> Widget {
+        let mut w = widget(nid, COP_AWTYPE_PIN_COMPLEX, COP_AWCAP_CONNLIST, conns);
+        let p = &mut w.d.pin;
+        p.cap = cap;
+        p.device = device;
+        p.config = (port << CORB_CD_PORT_OFFSET) | (device << CORB_CD_DEVICE_OFFSET);
+        w
+    }
+
+    /// The audio function of QEMU's `hda-output` shape, plus a mixer: function node 1, a
+    /// stereo DAC (2), a mixer (3) fed by the DAC, a fixed speaker pin (4) fed by the mixer and a
+    /// line-out jack (5) fed by the DAC. Built by hand, with no link behind it: the functions
+    /// that send verbs take a [`FakeLink`].
+    pub(crate) fn test_codec() -> Codec {
+        let mut codec = Codec::new();
+        codec.audiofunc = 1;
+        codec.wstart = 2;
+        codec.wend = 6;
+        codec.w = vec![Widget::new(), Widget::new()];
+        codec.w[1].nid = 1;
+        codec.w[1].enable = true;
+        let mut dac = widget(2, COP_AWTYPE_AUDIO_OUTPUT, COP_AWCAP_STEREO, &[]);
+        dac.d.audio = WidgetAudio {
+            encodings: COP_STREAM_FORMAT_PCM,
+            bits_rates: COP_PCM_B16 | COP_PCM_R441 | COP_PCM_R480,
+        };
+        codec.w.push(dac);
+        codec
+            .w
+            .push(widget(3, COP_AWTYPE_AUDIO_MIXER, COP_AWCAP_CONNLIST, &[2]));
+        codec.w.push(pin(
+            4,
+            COP_PINCAP_OUTPUT,
+            CORB_CD_SPEAKER,
+            CORB_CD_FIXED,
+            &[3],
+        ));
+        codec.w.push(pin(
+            5,
+            COP_PINCAP_OUTPUT,
+            CORB_CD_LINEOUT,
+            CORB_CD_JACK,
+            &[2],
+        ));
+        codec.speaker = -1;
+        codec.speaker2 = -1;
+        codec.spkr_dac = -1;
+        codec.mic = -1;
+        codec.fhp = -1;
+        codec
+    }
+
+    /// The name of widget `nid`, up to its NUL.
+    fn name(codec: &Codec, nid: NidT) -> &str {
+        let n = &codec.wi(nid).name;
+        let len = n.iter().position(|&b| b == 0).unwrap_or(n.len());
+        core::str::from_utf8(&n[..len]).unwrap()
+    }
 
     // --- reference-backed ---------------------------------------------------------------------
 
@@ -1974,7 +4066,7 @@ mod tests {
         let defs = crate::reftest::defines("sys/dev/pci/azalia.c");
         // The rest of the driver's defines (ICH_PCI_*, ATI_*, NVIDIA_*, INTEL_*, UNSOLQ_*)
         // are the controller's, which part B writes.
-        let names = assert_defines!(defs; AUFMT_MAX_FREQUENCIES);
+        let names = assert_defines!(defs; AUFMT_MAX_FREQUENCIES, MAX_PINS);
         assert_complete(&defs, "AUFMT_", &names);
     }
 
@@ -2010,20 +4102,291 @@ mod tests {
     }
 
     #[test]
-    fn a_node_outside_the_widgets_reads_empty() {
-        // provisional row 1002: `wi` is total, `wi_mut` refuses a node the codec lacks
+    fn paths_through_the_widgets() {
+        let codec = test_codec();
+        // pin 4 -> mixer 3 -> DAC 2
+        assert_eq!(azalia_codec_find_defdac(&codec, 4, 0), 2);
+        assert_eq!(azalia_codec_find_defdac(&codec, 5, 0), 2);
+        assert!(azalia_widget_check_conn(&codec, 3, 0));
+        // the speaker is the only user of the mixer
+        assert_eq!(azalia_widget_sole_conn(&codec, 3), 4);
+        // no ADC
+        assert_eq!(azalia_codec_find_defadc(&codec, 4, 0), -1);
+
+        // The C's guard against `selected` (the size of a pointer), and a selection past the
+        // list, which the C would read beyond.
+        let mut w = widget(9, COP_AWTYPE_AUDIO_SELECTOR, 0, &[2, 3]);
+        assert_eq!(azalia_selected_conn(&w), Some(2));
+        w.selected = 1;
+        assert_eq!(azalia_selected_conn(&w), Some(3));
+        w.selected = 2;
+        assert_eq!(azalia_selected_conn(&w), None);
+        w.selected = 8;
+        assert_eq!(azalia_selected_conn(&w), None);
+        w.selected = -1;
+        assert_eq!(azalia_selected_conn(&w), None);
+    }
+
+    #[test]
+    fn pins_sort_by_priority_stably() {
+        let p = |nid, prio| IoPin { nid, conv: 2, prio };
+        let sorted = azalia_sorted_pins(&[p(4, 0x10), p(5, 0x01), p(6, 0x10), p(7, 0x00)]).unwrap();
+        let nids: Vec<NidT> = sorted.iter().map(|p| p.nid).collect();
+        assert_eq!(nids, [7, 5, 4, 6]);
+    }
+
+    #[test]
+    fn groups_labels_and_formats() {
+        let link = FakeLink::new();
+        let mut codec = test_codec();
+        for i in codec.widgets() {
+            if codec.wi(i).type_ == COP_AWTYPE_AUDIO_OUTPUT {
+                codec.a_dacs[codec.na_dacs as usize] = i;
+                codec.na_dacs += 1;
+            }
+        }
+        codec.speaker = 4;
+        codec.spkr_dac = azalia_codec_find_defdac(&codec, 4, 0);
+        azalia_codec_sort_pins(&mut codec).unwrap();
+        // the speaker itself is not an output jack
+        assert_eq!(
+            codec.opins,
+            [IoPin {
+                nid: 5,
+                conv: 2,
+                prio: 0
+            }]
+        );
+        azalia_init_dacgroup(&mut codec).unwrap();
+        assert_eq!(codec.dacs.ngroups, 1);
+        assert_eq!(codec.dacs.groups[0].nconv, 1);
+        assert_eq!(codec.dacs.groups[0].conv[0], 2);
+        assert_eq!(codec.adcs.ngroups, 0);
+
+        azalia_widget_label_widgets(&mut codec).unwrap();
+        assert_eq!(name(&codec, 2), "dac-0:1");
+        assert_eq!(name(&codec, 4), "spkr");
+        assert_eq!(name(&codec, 5), "line");
+        // the mixer only feeds the speaker: it takes its name
+        assert_eq!(name(&codec, 3), "spkr");
+        assert_eq!(codec.wi(3).parent, 4);
+
+        azalia_codec_construct_format(&link, &mut codec, 0, 0).unwrap();
+        assert_eq!(codec.nformats(), 1);
+        let f = codec.formats[0];
+        assert_eq!(
+            (f.mode, f.encoding, f.precision, f.channels),
+            (AUMODE_PLAY, AUDIO_ENCODING_SLINEAR_LE, 16, 2)
+        );
+        assert_eq!(&f.frequency[..f.frequency_type as usize], &[44100, 48000]);
+    }
+
+    #[test]
+    fn add_bits_one_format_per_size() {
+        let mut codec = test_codec();
+        azalia_codec_add_bits(
+            &mut codec,
+            2,
+            COP_PCM_B8 | COP_PCM_B16 | COP_PCM_R80 | COP_PCM_R3840,
+            AUMODE_RECORD,
+        );
+        assert_eq!(codec.nformats(), 2);
+        assert_eq!(codec.formats[0].encoding, AUDIO_ENCODING_ULINEAR_LE);
+        assert_eq!(codec.formats[0].precision, 8);
+        assert_eq!(codec.formats[1].encoding, AUDIO_ENCODING_SLINEAR_LE);
+        assert_eq!(codec.formats[1].frequency_type, 2);
+        assert_eq!(&codec.formats[1].frequency[..2], &[8000, 384000]);
+    }
+
+    // --- the codec walk over a link ----------------------------------------------------------
+
+    /// A codec in the shape of QEMU's `hda-duplex`, answered by a [`FakeLink`]'s table: the
+    /// root (0) with one function group, the audio function (1) with widgets 2 to 5: a stereo
+    /// DAC (2), a stereo ADC (3) fed by the microphone, a line-out jack (4) fed by the DAC and
+    /// a microphone jack (5). `pin4_conns` is the line-out's connection list response, `len`
+    /// entries of eight bits.
+    fn duplex_link(pin4_conns: u32, len: u32) -> FakeLink {
+        let link = FakeLink::new();
+        let param = |nid, p, v| link.answer(nid, CORB_GET_PARAMETER, p, v);
+        param(CORB_NID_ROOT, COP_VENDOR_ID, 0x1af4_0022);
+        param(CORB_NID_ROOT, COP_REVISION_ID, 0x0010_0101);
+        param(CORB_NID_ROOT, COP_SUBORDINATE_NODE_COUNT, 0x0001_0001);
+        param(1, COP_FUNCTION_GROUP_TYPE, COP_FTYPE_AUDIO);
+        param(1, COP_SUBORDINATE_NODE_COUNT, 0x0002_0004);
+        param(1, COP_STREAM_FORMATS, COP_STREAM_FORMAT_PCM);
+        param(1, COP_PCM, COP_PCM_B16 | COP_PCM_R441 | COP_PCM_R480);
+        param(
+            2,
+            COP_AUDIO_WIDGET_CAP,
+            (COP_AWTYPE_AUDIO_OUTPUT << 20) | COP_AWCAP_STEREO,
+        );
+        param(
+            3,
+            COP_AUDIO_WIDGET_CAP,
+            (COP_AWTYPE_AUDIO_INPUT << 20) | COP_AWCAP_STEREO | COP_AWCAP_CONNLIST,
+        );
+        param(3, COP_CONNECTION_LIST_LENGTH, 1);
+        link.answer(3, CORB_GET_CONNECTION_LIST_ENTRY, 0, 5);
+        param(
+            4,
+            COP_AUDIO_WIDGET_CAP,
+            (COP_AWTYPE_PIN_COMPLEX << 20) | COP_AWCAP_STEREO | COP_AWCAP_CONNLIST,
+        );
+        param(4, COP_PINCAP, COP_PINCAP_OUTPUT);
+        param(4, COP_CONNECTION_LIST_LENGTH, len);
+        link.answer(4, CORB_GET_CONNECTION_LIST_ENTRY, 0, pin4_conns);
+        // jack, rear, 1/8", green, line-out, association 1
+        link.answer(4, CORB_GET_CONFIGURATION_DEFAULT, 0, 0x0101_4010);
+        param(
+            5,
+            COP_AUDIO_WIDGET_CAP,
+            (COP_AWTYPE_PIN_COMPLEX << 20) | COP_AWCAP_STEREO,
+        );
+        param(5, COP_PINCAP, COP_PINCAP_INPUT);
+        // jack, rear, 1/8", pink, microphone, association 2
+        link.answer(5, CORB_GET_CONFIGURATION_DEFAULT, 0, 0x01a1_9020);
+        link
+    }
+
+    #[test]
+    fn codec_init_walks_the_widgets() {
+        let link = duplex_link(2, 1);
         let mut codec = Codec::new();
-        codec.w.resize_with(4, Widget::new);
-        if let Some(w) = codec.wi_mut(3) {
-            w.enable = true;
-            w.nid = 3;
+        azalia_codec_init(&link, &mut codec).unwrap();
+
+        assert_eq!(codec.vid, 0x1af4_0022);
+        assert_eq!((codec.name, codec.qrks), (None, AZ_QRK_NONE));
+        assert_eq!((codec.audiofunc, codec.wstart, codec.wend), (1, 2, 6));
+        assert_eq!(codec.w.len(), 6);
+        for nid in 2..6 {
+            assert!(codec.wi(nid).enable, "widget {nid}");
+            assert_eq!(codec.wi(nid).nid, nid);
         }
-        assert!(codec.wi(3).enable);
-        for nid in [4, 0x7f, -1] {
-            assert!(!codec.wi(nid).enable);
-            assert_eq!(codec.wi(nid).nid, 0);
-            assert!(codec.wi_mut(nid).is_none());
-        }
+        assert_eq!(codec.wi(4).connections, [2]);
+        assert_eq!(codec.wi(3).connections, [5]);
+        assert_eq!(codec.wi(4).d.pin.device, CORB_CD_LINEOUT);
+        assert_eq!(codec.wi(5).d.pin.device, CORB_CD_MICIN);
+        assert_eq!(name(&codec, 0), "root");
+        assert_eq!(name(&codec, 1), "hdaudio");
+
+        // one analog DAC group and one ADC group
+        assert_eq!(codec.dacs.ngroups, 1);
+        assert_eq!(codec.dacs.groups[0].conv[..1], [2]);
+        assert_eq!(codec.adcs.ngroups, 1);
+        assert_eq!(codec.adcs.groups[0].conv[..1], [3]);
+        // a play and a record format, each 16 bits stereo at 44.1 and 48 kHz
+        assert_eq!(codec.nformats(), 2);
+        let modes: Vec<i32> = codec.formats.iter().map(|f| f.mode).collect();
+        assert_eq!(modes, [AUMODE_PLAY, AUMODE_RECORD]);
+        // the three classes come first in the mixer
+        assert!(codec.mixers.len() > 3);
+        assert_eq!(
+            codec.mixers[0].devinfo.type_,
+            sysdefs::dev::audioio::AUDIO_MIXER_CLASS
+        );
+        // the line-out's pin control was set to output
+        let hda = link.hda.borrow();
+        assert_eq!(
+            hda.pin_ctl.get(&4).map(|c| c & CORB_PWC_OUTPUT),
+            Some(CORB_PWC_OUTPUT)
+        );
+        // every verb went to a node of the codec
+        assert!(hda.log.iter().all(|&(nid, _, _)| (0..6).contains(&nid)));
+    }
+
+    #[test]
+    fn codec_init_refuses_an_audio_function_past_the_widgets() {
+        // provisional row 1000: the function group is node 5, its widgets 2 and 3
+        let link = duplex_link(2, 1);
+        link.answer(
+            CORB_NID_ROOT,
+            CORB_GET_PARAMETER,
+            COP_SUBORDINATE_NODE_COUNT,
+            0x0005_0001,
+        );
+        link.answer(
+            5,
+            CORB_GET_PARAMETER,
+            COP_FUNCTION_GROUP_TYPE,
+            COP_FTYPE_AUDIO,
+        );
+        link.answer(
+            5,
+            CORB_GET_PARAMETER,
+            COP_SUBORDINATE_NODE_COUNT,
+            0x0002_0002,
+        );
+        let mut codec = Codec::new();
+        assert_eq!(azalia_codec_init(&link, &mut codec), Err(Errno::EIO));
+        assert!(codec.w.is_empty());
+
+        // the C's own check: widgets that start below 2
+        let link = duplex_link(2, 1);
+        link.answer(
+            1,
+            CORB_GET_PARAMETER,
+            COP_SUBORDINATE_NODE_COUNT,
+            0x0001_0004,
+        );
+        let mut codec = Codec::new();
+        assert_eq!(azalia_codec_init(&link, &mut codec), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn a_node_the_codec_does_not_have_reads_empty() {
+        // provisional row 1002: the line-out lists node 0x30 besides the DAC
+        let link = duplex_link((0x30 << 8) | 2, 2);
+        let mut codec = Codec::new();
+        azalia_codec_init(&link, &mut codec).unwrap();
+        assert_eq!(codec.wi(4).connections, [2, 0x30]);
+        assert!(!azalia_widget_enabled(&codec, 0x30));
+        assert!(!codec.wi(0x30).enable);
+        assert_eq!(codec.wi(0x30).nid, 0);
+        assert_eq!(codec.wi(-1).nconnections(), 0);
+        assert!(codec.wi_mut(0x30).is_none());
+        assert!(codec.wi_mut(-1).is_none());
+        // the walk still found the DAC behind the line-out
+        assert_eq!(azalia_codec_find_defdac(&codec, 4, 0), 2);
+    }
+
+    #[test]
+    fn streams_connect_and_disconnect_the_current_group() {
+        let link = duplex_link(2, 1);
+        let mut codec = Codec::new();
+        azalia_codec_init(&link, &mut codec).unwrap();
+        link.hda.borrow_mut().log.clear();
+
+        // stream 1, 48 kHz, 16 bits, stereo
+        azalia_codec_connect_stream(&link, &codec, AUMODE_PLAY, 1, 0x0011).unwrap();
+        assert_eq!(
+            link.hda.borrow().log,
+            [
+                (2, CORB_SET_CONVERTER_FORMAT, 0x0011),
+                (2, CORB_SET_CONVERTER_STREAM_CHANNEL, 1 << 4),
+            ]
+        );
+        link.hda.borrow_mut().log.clear();
+        azalia_codec_disconnect_stream(&link, &codec, AUMODE_RECORD).unwrap();
+        assert_eq!(
+            link.hda.borrow().log,
+            [(3, CORB_SET_CONVERTER_STREAM_CHANNEL, 0)]
+        );
+    }
+
+    #[test]
+    fn codec_delete_frees_the_widgets_with_their_connections() {
+        // provisional row 1006: the connection lists go with the widgets
+        let link = duplex_link(2, 1);
+        let mut codec = Codec::new();
+        azalia_codec_init(&link, &mut codec).unwrap();
+        assert!(!codec.mixers.is_empty());
+        azalia_codec_delete(&mut codec).unwrap();
+        assert!(codec.w.is_empty());
+        assert!(codec.mixers.is_empty());
+        assert_eq!(codec.nformats(), 0);
+        assert!(codec.opins.is_empty() && codec.ipins.is_empty());
+        // a widget lookup after the delete reads the empty widget
+        assert_eq!(codec.wi(4).nconnections(), 0);
     }
 }
 /* </TESTS> */

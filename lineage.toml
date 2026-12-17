@@ -4645,6 +4645,13 @@ kind = "dropped"
 reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
 
 [[module]]
+rust = "sys/kernel/dev/pci/azalia_codec.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/azalia_codec.rs"]
+status = "redesigned"
+notes = "N7.12c part A: azalia_codec.c whole (names and quirks, converter groups, paths, unsolicited events, the generic mixer) over HdaLink; not wired until part B"
+
+[[module]]
 rust = "sys/bsd/dev/pci/cy82c693.rs"
 lz = ["sys/dev/pci/cy82c693.rs"]
 status = "adapted"
