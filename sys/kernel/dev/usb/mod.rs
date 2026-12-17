@@ -34,6 +34,8 @@
 //! and schedule) and `uhci`. Then the HID drivers (N7.10b): uhidev(4) (`uhidev`) and its
 //! children over `dev::hid`: uhid(4) (`uhid`, with the report descriptors of `uhid_rdesc`),
 //! ukbd(4) (`ukbd`, with its keymaps, `ukbdmap`), ums(4) (`ums`) and uwacom(4) (`uwacom`).
+//! Then the serial ports (N7.10e): ucom(4) (`ucom`, with what its parents hand it, `ucomvar`)
+//! and its parent uftdi(4) (`uftdi`, with the chip's requests, `uftdireg`).
 
 pub mod ehci;
 pub mod ehcireg;
@@ -41,6 +43,10 @@ pub mod ehcivar;
 pub mod ohci;
 pub mod ohcireg;
 pub mod ohcivar;
+pub mod ucom;
+pub mod ucomvar;
+pub mod uftdi;
+pub mod uftdireg;
 pub mod uhci;
 pub mod uhcireg;
 pub mod uhcivar;

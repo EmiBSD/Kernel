@@ -1341,7 +1341,7 @@ fn kern_cpustats(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 /// `hw.ucomnames` (`NUCOM > 0`).
 fn hw_ucomnames(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let names = sysctl_ucominit();
-    sysctl_rdstring(req.oldp, req.oldlenp, req.newp, names.as_bytes())
+    sysctl_rdstring(req.oldp, req.oldlenp, req.newp, &names)
 }
 
 /// `hw.smt`.

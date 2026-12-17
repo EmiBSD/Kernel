@@ -91,7 +91,7 @@ use crate::dev::rnd::{
     randomclose, randomioctl, randomkqfilter, randomopen, randomread, randomwrite,
 };
 use crate::dev::usb::ucom::{
-    NUCOM, ucomclose, ucomioctl, ucomopen, ucomread, ucomstop, ucomtty, ucomwrite,
+    NUCOM, ucomclose, ucomioctl, ucomkqfilter, ucomopen, ucomread, ucomstop, ucomtty, ucomwrite,
 };
 use crate::dev::usb::ugen::{
     NUGEN, ugenclose, ugenioctl, ugenkqfilter, ugenopen, ugenread, ugenwrite,
@@ -401,10 +401,14 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     )),
     cnotdef(), // 64: USB printers (ulpt: not ported)
     cnotdef(), // 65: urio
-    // 66: USB tty
-    Cell::new(cdev_tty_init(
-        NUCOM, ucomopen, ucomclose, ucomread, ucomwrite, ucomioctl, ucomstop, ucomtty,
-    )),
+    // 66: USB tty; its kqfilter the kernel's over the port's counted tty (N7.10e), not
+    // `ttkqfilter` over `d_tty`'s leaked `&'static` (docs/SCAFFOLDING.md)
+    Cell::new(Cdevsw {
+        d_kqfilter: Some(ucomkqfilter),
+        ..cdev_tty_init(
+            NUCOM, ucomopen, ucomclose, ucomread, ucomwrite, ucomioctl, ucomstop, ucomtty,
+        )
+    }),
     // 67: keyboards
     Cell::new(cdev_mouse_init(
         NWSKBD,

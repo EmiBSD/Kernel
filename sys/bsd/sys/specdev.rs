@@ -290,6 +290,7 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
             b"cd" => crate::scsi::cd::cdopen,
             b"audio" => crate::dev::audio::audioopen,
             b"uhid" => crate::dev::usb::uhid::uhidopen,
+            b"ucom" => crate::dev::usb::ucom::ucomopen,
             _ => return None,
         };
         (0..nchrdev()).find(|&maj| core::ptr::fn_addr_eq(cdevsw(maj).d_open, open))

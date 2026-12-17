@@ -596,3 +596,7 @@ metadata:
 - A bare `cargo` in this shell is rustup's proxy, forbidden (decision 49): every compile or test is `just cargo <args>`; a test binary already built can be rerun directly from `target/debug/deps/kernel-<hash> <filters>` to skip the rebuild (N7.10b).
 - smoke-fbcons (N7.10b): the tree root's /etc/ttys has no getty on ttyC0 and `console` off, so no login prompt reaches the frame buffer; to type on the fb console boot `boot -s` and fire `--sendkey-after` on init's DEBUGSHELL prompt read from the screen (xtask's `screen_shows`, needs `--screen-expect`).
 - arm64 tree boots attach USB (ukbd) before simplefb0: the console keyboard prints `wskbd0 at ukbd0: console keyboard` and wsdisplay0's line ends `, using wskbd0`; expect the order-free prefix only.
+- `lz check` does not index trait methods as `[[module.fn]]` targets: an LZ `fn`-pointer type merged into a trait method is `native = ["Trait"]`, not `"Trait::method"` (N7.10e ucomvar).
+- A worktree-isolated agent's `git -C reference/emibsd-lz show` is refused by the harness; an inherited or call-site-adapted `bsd` file's LZ text is `git show HEAD:sys/bsd/<path>` in the worktree (N7.10e).
+- Moving an LZ file into the kernel: carry its `<TESTS>` zone too (reftests included, `crate::reftest` exists in the kernel); copying only `<CODE>` silently drops LZ's tests (nearly lost uftdireg's four, N7.10e).
+- clippy `int_plus_one` flags the C's `--x >= 0` written `x.fetch_sub(1) - 1 >= 0`; write `x.fetch_sub(1) > 0` with the C's form in a comment (N7.10e ucom).

@@ -27,6 +27,8 @@
 //! `/dev/usb*`'s device switch entries. uhidev(4) and its children (`uhid`, `ukbd`, `ums`,
 //! `uwacom`) are the kernel's since N7.10b; their modules here hold only what the device
 //! switch and `cfdata[]` name.
+//! ucom(4) and uftdi(4) are the kernel's since N7.10e (`kernel::dev::usb::{ucom, uftdi}`, with
+//! `ucomvar` and `uftdireg`); `ucom` and `uftdi` here are the same kind of shim.
 //!
 //! The host controllers are the kernel's: xhci(4) since the flip, ehci(4), ohci(4) and
 //! uhci(4) since N7.10a.e/o/u (`kernel::dev::usb::{ehci, ohci, uhci}`).
@@ -34,12 +36,10 @@
 pub mod if_cdce;
 pub mod if_cdcereg;
 pub mod uaudio;
+#[forbid(unsafe_code)]
 pub mod ucom;
 #[forbid(unsafe_code)]
-pub mod ucomvar;
 pub mod uftdi;
-#[forbid(unsafe_code)]
-pub mod uftdireg;
 pub mod ugen;
 #[forbid(unsafe_code)]
 pub mod uhid;
