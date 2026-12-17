@@ -4634,6 +4634,20 @@ lz = ["sys/dev/pci/if_vmxreg.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/pci/if_vmx.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_vmx.rs"]
+status = "redesigned"
+notes = "N7.8c: vmx(4) in the kernel beside bsd's copy (the switch registers VMX in ioconf): a native Driver whose softc holds the leaked core and, during the attach, the interrupt cookies; each queue's transmit and receive halves one Mutexed each at IPL_NET, the driver-shared area, multicast table and RSS one more, the queue-shared block read-only after the attach; the interrupt map owned (SCAFFOLDING's leak paid); bugs 1200-1203 and 1209 fixed, 1210 kept; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/pci/if_vmxreg.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_vmxreg.rs"]
+status = "redesigned"
+notes = "N7.8c: vmx(4)'s registers and device structures in the kernel, the structures sysdefs::abi_pod! values read and written whole in their DmaBufs; offsets usize; 0 unsafe"
+
+[[module]]
 rust = "sys/bsd/dev/pci/mpi_pci.rs"
 lz = ["sys/dev/pci/mpi_pci.rs"]
 status = "inherited"
