@@ -3309,6 +3309,31 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_descriptor_leaves_its_slot_unloaded() {
+        // Provisional 1212: the C frees the new cluster while the slot's map stays loaded
+        // with it; here the map is unloaded and the cluster goes with it.
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(chip(false, 0));
+        let mut g = sc.rx.lock();
+        re_rx_list_init(sc, &mut g);
+        let idx = g.prodidx;
+        assert!(!g.maps[idx as usize].is_loaded());
+        // The chip still owns the slot's descriptor.
+        g.ring
+            .write::<u32>(idx as usize * DESC, RL_RDESC_STAT_OWN.to_le());
+        assert_eq!(re_newbuf(sc, &mut g), Err(Errno::ENOBUFS));
+        assert!(!g.maps[idx as usize].is_loaded());
+        assert_eq!(g.prodidx, idx);
+        // The descriptor is left as the chip has it.
+        let d: RlDesc = g.ring.read(idx as usize * DESC);
+        assert_eq!(u32::from_le(d.rl_cmdstat), RL_RDESC_STAT_OWN);
+        // Given back by the chip, the slot takes a cluster.
+        g.ring.write::<u32>(idx as usize * DESC, 0);
+        assert_eq!(re_newbuf(sc, &mut g), Ok(()));
+        assert!(g.maps[idx as usize].is_loaded());
+    }
+
+    #[test]
     fn a_frame_over_two_buffers_is_one_chain_without_its_crc() {
         let _g = crate::net::if_::tests::setup();
         let (sc, _back) = core(chip(false, 0));
