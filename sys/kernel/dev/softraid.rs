@@ -39,9 +39,9 @@
 //! completion, the emulated SCSI commands every discipline shares) and the discipline's
 //! default functions, the volume's metadata and the SCSI front its scsibus calls
 //! ([`SrAdapter`], each volume's pool of units [`SrIo`]), a volume's shutdown and free, the
-//! hot spares, the rebuild and the sensors (N7.7f part B). The disciplines
-//! (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's ccbs; the
-//! ioctls and the assembly follow in this file.
+//! hot spares, the rebuild and the sensors, and bio(4)'s commands (N7.7f part B). The
+//! disciplines (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's
+//! ccbs; the boot assembly and the attach follow in this file.
 //!
 //! Upstream: sys/dev/softraid.c @ 3ce1f3f79392
 //! LZ: sys/dev/softraid.rs@e8249449d905
@@ -115,6 +115,22 @@
 //!   be saved (the C closes it and leaves the chunk, which the volume still writes to,
 //!   pointing at it), and, kept as the C, does not close the chunk's earlier vnode
 //!   (`docs/OPENBSD_BUGS.md`, both).
+//! - B4b: a system disk created when softraid has no scsibus, or whose probed link has no
+//!   disk, is refused and shut down ([`sr_createraid_attach`]: `"scsi_probe_lun failed"`,
+//!   or `ENXIO` with no message): the C calls `scsi_probe_lun` with a `NULL` bus and
+//!   dereferences the link's `NULL` `device_softc`.
+//! - [`sr_installboot`] of a volume whose metadata gives a sector size of 0 rounds the boot
+//!   block and loader to the byte (the C divides by it), and refuses with `EINVAL` and no
+//!   message a boot item shorter than `struct sr_meta_boot` (the C writes the whole
+//!   structure into it); both LZ's (`docs/OPENBSD_BUGS.md`).
+//! - The hot-plug registration is a flag per volume ([`sr_hotplug_register`]): the C keeps
+//!   one entry per function, so a second volume of a discipline would never be told of a
+//!   disk and its unregister would remove the first's (`docs/OPENBSD_BUGS.md`; no
+//!   discipline of the C's registers yet).
+//! - Kept as the C: the boot assembly's `BIOC_SCNOAUTOASSEMBLE` test in
+//!   [`sr_ioctl_createraid`] reads `sd_meta_flags`, which only a create sets, so it never
+//!   refuses; a volume found offline, or whose discipline does not start, is shut down and
+//!   its `BIOCCREATERAID` answers 0 (the offline one with its message).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -246,12 +262,48 @@
 //!   `sc_lock` to unregister it, so the refresh cannot wait for `sc_lock`. The volumes with
 //!   a sensor are exactly the system disks, which have a target; another volume's sensor
 //!   value, which the C also sets, is never attached.
+//! - The ioctls (B4b): [`sr_bio_handler`] works on the kernel's copy of the argument
+//!   (bio(4) and the disk's ioctl copy it in and out); each command's structure is read
+//!   from those bytes, handed to its function and written back ([`sr_bioc`], every offset
+//!   checked), and the softc's status put at the argument's `bio_status`, where the C casts
+//!   `addr`. The handler is generic over the process glue, and the adapter, which its
+//!   scsibus holds as a `dyn ScsiAdapter`, keeps it as a function ([`SrBioFn`],
+//!   `docs/SCAFFOLDING.md`). `sr_bootuuid` and `sr_bootkey` are one `Mutexed` static
+//!   ([`SrBoot`], U212) that machdep fills through [`sr_set_bootuuid`] and
+//!   [`sr_set_bootkey`].
+//! - `sr_ioctl_createraid` is split where the volume's metadata is complete and the volume
+//!   listed: [`sr_ioctl_createraid`] (the device list, copied in from userland or the boot
+//!   assembly's slice, the discipline, the probe, the create or the assembly) and
+//!   [`sr_createraid_attach`] (the resources, the target and its probe, the names, the
+//!   sensor or the discipline's start, the save, the rebuild), each with the C's unwind.
+//!   The disciplines' `create` and `assemble` take the metadata's lock themselves, so the
+//!   core holds none across them, and the optional items are lent out of the metadata to
+//!   their handlers. The I/O state's copy of the metadata is made once it is complete
+//!   ([`sr_io_init`]) and its names once the attach renamed the volume and its chunks.
+//! - `sr_ioctl_installboot` is split at the DUID ([`sr_installboot`]), found by walking the
+//!   disk list with `disk_next` (one section of its lock a step; the C walks it under the
+//!   kernel lock); the boot item is the metadata's byte item seen as `struct sr_meta_boot`
+//!   (`pod::view_mut`), and the chunks' statuses are the I/O state's, taken first as the
+//!   save takes them. LZ printed the oversized boot block and loader sizes unsigned; they
+//!   are the C's `%d` here.
+//! - `sr_hotplug_callbacks` is gone (U213): a volume registers in its state, and
+//!   [`sr_disk_attach`] walks the target table ([`sr_disk_hotplug`]; a volume that
+//!   registers is a system disk, which has a target), calling each ready registered
+//!   volume's `hotplug` with no lock held, since a disk attaches while `BIOCCREATERAID`
+//!   probes a volume under `sc_lock`.
+//! - Cost against the C: `BIOCINQ`, `BIOCVOL` and `BIOCDISK` read a volume's metadata under
+//!   its rwlock and its state under its mutex, one section each per volume read, and the
+//!   hot spares under `hs_lock` (the C reads all of it at no `spl`, under the kernel lock);
+//!   [`sr_disk_hotplug`] takes the target table's lock and one volume's state per volume
+//!   where the C takes none. These are bioctl(8)'s commands and disk attaches, not I/O
+//!   (N12's row with softraid's other items).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 use core::{mem, ptr, slice};
 
+use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::owned::{OwnedList, SecondaryRef};
 use hal::ds::pin::project;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
@@ -261,39 +313,48 @@ use hal::random::arc4random_buf;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PRIBIO, PWAIT, curproc_word, tsleep_nsec, wakeup};
-use hal::user::{AbiBytes, bytes_of, zeroed};
+use hal::user::{AbiBytes, UserPtr, bytes_of, bytes_of_mut, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::ioccom::iocgroup;
+use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev, major};
 use sysdefs::dev::biovar::{
-    BIOC_SDHOTSPARE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SDREBUILD,
-    BIOC_SVDEGRADED, BIOC_SVINVALID, BIOC_SVOFFLINE, BIOC_SVONLINE, BIOC_SVREBUILD, BIOC_SVSCRUB,
+    BIO_STATUS_ERROR, BIO_STATUS_SUCCESS, BIOC_CRMAXLEN, BIOC_SCBOOTABLE, BIOC_SCFORCE,
+    BIOC_SCNOAUTOASSEMBLE, BIOC_SDHOTSPARE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE,
+    BIOC_SDREBUILD, BIOC_SDSCRUB, BIOC_SSHOTSPARE, BIOC_SSOFFLINE, BIOC_SSOTHER_UNUSED,
+    BIOC_SSREBUILD, BIOC_SVDEGRADED, BIOC_SVINVALID, BIOC_SVOFFLINE, BIOC_SVONLINE, BIOC_SVREBUILD,
+    BIOC_SVSCRUB, BIOCALARM, BIOCBLINK, BIOCCREATERAID, BIOCDELETERAID, BIOCDISCIPLINE, BIOCDISK,
+    BIOCINQ, BIOCINSTALLBOOT, BIOCSETSTATE, BIOCVOL, Bio, BiocCreateraid, BiocDeleteraid,
+    BiocDiscipline, BiocDisk, BiocInq, BiocInstallboot, BiocSetstate, BiocVol,
 };
 use sysdefs::dev::disklabel::{
     Disklabel, FS_RAID, diskpart, diskunit, dl_getpsize, dl_partnum2name, dl_sectoblk,
 };
-use sysdefs::dev::dkio::DIOCGDINFO;
+use sysdefs::dev::dkio::{DIOCGCACHE, DIOCGDINFO, DIOCSCACHE};
 use sysdefs::dev::sensors::{
     SENSOR_DRIVE, SENSOR_DRIVE_FAIL, SENSOR_DRIVE_ONLINE, SENSOR_DRIVE_PFAIL, SENSOR_DRIVE_REBUILD,
     SENSOR_S_CRIT, SENSOR_S_OK, SENSOR_S_UNKNOWN, SENSOR_S_WARN, SensorStatus,
 };
 use sysdefs::dev::softraidvar::{
-    MD5_DIGEST_LENGTH, SR_DATA_OFFSET, SR_HOTSPARE_LEVEL, SR_HOTSPARE_VOLID, SR_MAGIC,
-    SR_META_DIRTY, SR_META_F_INVALID, SR_META_F_NATIVE, SR_META_OFFSET, SR_META_V3_DATA_OFFSET,
-    SR_META_VERSION, SR_OLD_META_OPT_MD5, SR_OLD_META_OPT_OFFSET, SR_OPT_BOOT, SrMetaOptHdr,
-    SrMetadata, SrUuid,
+    MD5_DIGEST_LENGTH, SR_BOOT_BLOCKS_OFFSET, SR_BOOT_BLOCKS_SIZE, SR_BOOT_LOADER_OFFSET,
+    SR_BOOT_LOADER_SIZE, SR_BOOT_OFFSET, SR_BOOT_SIZE, SR_CRYPTO_MAXKEYBYTES, SR_DATA_OFFSET,
+    SR_HOTSPARE_LEVEL, SR_HOTSPARE_VOLID, SR_MAGIC, SR_MAX_BOOT_DISKS, SR_META_DIRTY,
+    SR_META_F_INVALID, SR_META_F_NATIVE, SR_META_OFFSET, SR_META_V3_DATA_OFFSET, SR_META_VERSION,
+    SR_OLD_META_OPT_MD5, SR_OLD_META_OPT_OFFSET, SR_OPT_BOOT, SR_UUID_MAX, SrMetaBoot,
+    SrMetaOptHdr, SrMetadata, SrUuid,
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
-use crate::base::task::{SYSTQ, task_add, task_del, taskq_destroy};
+use crate::base::task::{SYSTQ, task_add, task_del, taskq_create, taskq_destroy};
 use crate::crypto::md5::Md5Ctx;
 use crate::dev::autoconf::config_suspend;
 use crate::dev::bio::{bio_error, bio_status_init};
 use crate::dev::device::{DETACH_FORCE, DVACT_POWERDOWN, DevRef, Device};
-use crate::dev::disk::findblkname;
+use crate::dev::disk::{DiskRef, disk_next, duid_iszero, findblkname};
 use crate::dev::scsi::scsi_all::{
     INQUIRY, REQUEST_SENSE, SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE,
     SKEY_HARDWARE_ERROR, SKEY_ILLEGAL_REQUEST, SKEY_NOT_READY, SSD_ERRCODE_CURRENT,
@@ -310,7 +371,7 @@ use crate::dev::scsi::scsi_disk::{
 use crate::dev::scsi::scsiconf::{
     _3btol, _4btol, _8btol, _lto4b, _lto8b, IoSource, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_REV_2,
     ScsiAdapter, ScsiIo, ScsiLink, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR, XS_SENSE, XsBox,
-    scsi_detach_lun,
+    scsi_detach_lun, scsi_get_link, scsi_probe_lun,
 };
 use crate::dev::sensors::{
     sensor_attach_pin, sensor_detach, sensor_task_register_shared, sensor_task_unregister,
@@ -320,12 +381,13 @@ use crate::dev::softraid_raid0::sr_raid0_discipline_init;
 use crate::dev::softraid_raid1::sr_raid1_discipline_init;
 use crate::dev::softraidvar::{
     Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, DisciplineKind, HsState, IdxQueue,
-    IoChunk, Kicks, Printed, SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CCB_FAILED, SR_CCB_FREE,
-    SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_LD, SR_MAX_STATES, SR_META_AREA, SR_REBUILD_IO_SIZE,
-    SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE, SR_WU_RESTART,
-    SR_WUF_DISCIPLINE, SR_WUF_REBUILD, SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState, SdMeta, SdRef,
-    SdState, Slots, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc,
-    SrXfer, Workunit, WuId, WuLink, WuQueue, WuXs,
+    IoChunk, Kicks, Printed, SR_CAP_AUTO_ASSEMBLE, SR_CAP_NON_COERCED, SR_CAP_REBUILD,
+    SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK,
+    SR_MAX_LD, SR_MAX_STATES, SR_META_AREA, SR_REBUILD_IO_SIZE, SR_WU_CONSTRUCT, SR_WU_DEFERRED,
+    SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD,
+    SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState, SdMeta, SdRef, SdState, Slots, SrMetaArea,
+    SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc, SrXfer, Workunit, WuId, WuLink,
+    WuQueue, WuXs,
 };
 use crate::fs::bio::{CACHE, NODEV, biowait};
 use crate::fs::buf::{
@@ -441,19 +503,25 @@ enum RebuildStop {
 }
 
 /// `sr_switch` with `saa_adapter_softc`: softraid's SCSI adapter, the value its scsibus
-/// holds. It reaches the volumes through the softc's target table, and names the node for
-/// the messages (`DEVNAME(sc)`).
+/// holds. It reaches the volumes through the softc's target table, names the node for the
+/// messages (`DEVNAME(sc)`) and hands a volume's bio commands to the bio handler.
 pub struct SrAdapter {
     /// `sc`.
     sc: MArc<SrSoftc>,
     /// `sc->sc_dev`.
     dev: DevRef,
+    /// `sr_bio_handler` of the process glue the attach was made with.
+    bio: SrBioFn,
 }
 
 impl SrAdapter {
     /// The adapter of softraid `dev`, whose softc is `sc` (`saa.saa_adapter_softc = sc`).
-    pub fn new(dev: DevRef, sc: MArc<SrSoftc>) -> Self {
-        Self { sc, dev }
+    pub fn new<G: ProcGlue>(dev: DevRef, sc: MArc<SrSoftc>) -> Self {
+        Self {
+            sc,
+            dev,
+            bio: sr_bio_handler::<G>,
+        }
     }
 }
 
@@ -2063,6 +2131,11 @@ impl ScsiAdapter for SrAdapter {
     /// `sr_scsi_probe`.
     fn dev_probe(&self, link: &ScsiLink) -> Result<(), Errno> {
         sr_scsi_probe(&self.sc, link)
+    }
+
+    /// `sr_scsi_ioctl`.
+    fn ioctl(&self, link: &ScsiLink, cmd: u64, data: &mut [u8], _flag: i32) -> Result<(), Errno> {
+        sr_scsi_ioctl(self, link, cmd, data)
     }
 }
 
@@ -3857,6 +3930,1122 @@ fn sr_next_target(sc: &SrSoftc, from: usize) -> Option<(usize, SdRef)> {
         .find_map(|(t, sd)| sd.as_ref().map(|sd| (t, sd.clone())))
 }
 
+/// `sr_bootuuid` and `sr_bootkey` (U212): the volume the machine booted from and its mask
+/// key, as efiboot hands them over (`openbsd,sr-bootuuid` and `openbsd,sr-bootkey` in
+/// `/chosen`, copied by machdep before autoconfiguration); zero when it did not. The key is
+/// wiped once the attach has assembled the volumes.
+pub struct SrBoot {
+    /// `sr_bootuuid`.
+    pub uuid: SrUuid,
+    /// `sr_bootkey`.
+    pub key: [u8; SR_CRYPTO_MAXKEYBYTES],
+}
+
+/// [`SrBoot`]: written by machdep, read by the boot assembly and `BIOCDELETERAID`.
+static SR_BOOT: Mutexed<SrBoot> = Mutexed::new(
+    IPL_NONE,
+    SrBoot {
+        uuid: SrUuid {
+            sui_id: [0; SR_UUID_MAX],
+        },
+        key: [0; SR_CRYPTO_MAXKEYBYTES],
+    },
+);
+
+/// `memcpy(&sr_bootuuid, prop, sizeof(sr_bootuuid))`: machdep's copy of the boot volume's
+/// uuid.
+pub fn sr_set_bootuuid(uuid: &[u8; SR_UUID_MAX]) {
+    SR_BOOT.lock().uuid.sui_id = *uuid;
+}
+
+/// `memcpy(&sr_bootkey, prop, sizeof(sr_bootkey))`: machdep's copy of the boot volume's
+/// mask key (machdep wipes its own).
+pub fn sr_set_bootkey(key: &[u8; SR_CRYPTO_MAXKEYBYTES]) {
+    SR_BOOT.lock().key = *key;
+}
+
+/// `sr_bootuuid`, read.
+pub fn sr_bootuuid() -> SrUuid {
+    SR_BOOT.lock().uuid
+}
+
+/// [`sr_bio_handler`] of one process glue (`docs/SCAFFOLDING.md`): the function the
+/// adapter's ioctl hands a bio command to.
+pub type SrBioFn = fn(&DevRef, &SrSoftc, Option<&SdRef>, u64, &mut [u8]) -> Result<(), Errno>;
+
+/// `sr_scsi_ioctl`: a bio(4) command (`IOCGROUP(cmd) == 'B'`) sent to a volume's disk goes
+/// to the bio handler with that volume; the cache ioctls are not supported.
+///
+/// # Errors
+///
+/// `ENODEV` (no volume at the link's target), `EOPNOTSUPP` (`DIOCGCACHE`, `DIOCSCACHE`),
+/// `ENOTTY` (anything else), or the handler's.
+pub fn sr_scsi_ioctl(
+    a: &SrAdapter,
+    link: &ScsiLink,
+    cmd: u64,
+    addr: &mut [u8],
+) -> Result<(), Errno> {
+    let Some(sd) = a.sc.target(usize::from(link.target)) else {
+        return Err(Errno::ENODEV);
+    };
+
+    // Pass bio ioctls through to the bio handler.
+    if iocgroup(cmd) == u64::from(b'B') {
+        return (a.bio)(&a.dev, &a.sc, Some(&sd), cmd, addr);
+    }
+
+    match cmd {
+        DIOCGCACHE | DIOCSCACHE => Err(Errno::EOPNOTSUPP),
+        _ => Err(Errno::ENOTTY),
+    }
+}
+
+/// `sr_bio_ioctl`: bio(4)'s entry for softraid's node (the function `bio_register` takes).
+///
+/// # Errors
+///
+/// As [`sr_bio_handler`].
+pub fn sr_bio_ioctl<G: ProcGlue>(dev: &DevRef, cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {
+    let sc = sr_softc(dev);
+    sr_bio_handler::<G>(dev, &sc, None, cmd, addr)
+}
+
+/// `sr_bio_handler`: bio command `cmd` on its argument `addr` (the kernel's copy; every
+/// command's structure starts with its `struct bio`), from bio(4) (`sd` `None`) or from a
+/// volume's disk ([`sr_scsi_ioctl`]), under `sc_lock`. The softc's status is started
+/// afresh, given the command's result (`BIO_STATUS_SUCCESS` or `BIO_STATUS_ERROR`) and
+/// copied into the argument's `bio_status`; a command that left a message answers 0
+/// whatever it found, bioctl(8) printing the messages. `BIOCALARM` and `BIOCBLINK` do
+/// nothing (the C's calls are commented out).
+///
+/// # Errors
+///
+/// The command's error when it left no message; `ENOTTY` for a command softraid does not
+/// know.
+pub fn sr_bio_handler<G: ProcGlue>(
+    dev: &DevRef,
+    sc: &SrSoftc,
+    sd: Option<&SdRef>,
+    cmd: u64,
+    addr: &mut [u8],
+) -> Result<(), Errno> {
+    let mut guard = sc.lock.write();
+    let ss: &mut ScState = &mut guard;
+
+    bio_status_init(&mut ss.status, dev);
+
+    let rv = match cmd {
+        BIOCINQ => sr_bioc(addr, |bi: &mut BiocInq| {
+            sr_ioctl_inq(dev, sc, &*ss, bi);
+            Ok(())
+        }),
+        BIOCVOL => sr_bioc(addr, |bv: &mut BiocVol| sr_ioctl_vol(sc, &*ss, bv)),
+        BIOCDISK => sr_bioc(addr, |bd: &mut BiocDisk| sr_ioctl_disk(sc, &*ss, bd)),
+        // sr_ioctl_alarm, sr_ioctl_blink: not written.
+        BIOCALARM | BIOCBLINK => Ok(()),
+        BIOCSETSTATE => sr_bioc(addr, |bs: &mut BiocSetstate| {
+            sr_ioctl_setstate::<G>(dev, sc, &mut *ss, bs)
+        }),
+        BIOCCREATERAID => sr_bioc(addr, |bc: &mut BiocCreateraid| {
+            sr_ioctl_createraid::<G>(dev, sc, &mut *ss, bc, None)
+        }),
+        BIOCDELETERAID => sr_bioc(addr, |bd: &mut BiocDeleteraid| {
+            sr_ioctl_deleteraid::<G>(&mut *ss, sd, bd)
+        }),
+        BIOCDISCIPLINE => sr_bioc(addr, |bd: &mut BiocDiscipline| {
+            sr_ioctl_discipline(&mut *ss, sd, bd)
+        }),
+        BIOCINSTALLBOOT => sr_bioc(addr, |bb: &mut BiocInstallboot| {
+            sr_ioctl_installboot::<G>(dev, &mut *ss, sd, bb)
+        }),
+        _ => Err(Errno::ENOTTY),
+    };
+
+    ss.status.bs_status = if rv.is_err() {
+        BIO_STATUS_ERROR
+    } else {
+        BIO_STATUS_SUCCESS
+    };
+
+    let rv = if ss.status.bs_msg_count > 0 {
+        Ok(())
+    } else {
+        rv
+    };
+
+    let _ = pod::put(addr, mem::offset_of!(Bio, bio_status), &ss.status);
+    rv
+}
+
+/// A bio command's structure `T` read from its argument, handed to `f` and written back
+/// (the C works on the argument in place). `EINVAL` when the argument is too short for it,
+/// which bio(4) and the disk's ioctl never give (they copy in `IOCPARM_LEN(cmd)` bytes).
+fn sr_bioc<T: AbiPod>(
+    addr: &mut [u8],
+    f: impl FnOnce(&mut T) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    let mut t = pod::at::<T>(addr, 0).ok_or(Errno::EINVAL)?;
+    let rv = f(&mut t);
+    let _ = pod::put(addr, 0, &t);
+    rv
+}
+
+/// `sr_ioctl_inq`: softraid's name and its numbers of volumes and of disks, each hot spare
+/// counted as a volume of one disk.
+pub fn sr_ioctl_inq(dev: &Device, sc: &SrSoftc, ss: &ScState, bi: &mut BiocInq) {
+    let mut vol: i32 = 0;
+    let mut disk: i32 = 0;
+    for sd in &ss.dis_list {
+        vol += 1;
+        let chunk_no = sd.meta.read().md.ssdi().ssd_chunk_no;
+        disk = disk.wrapping_add(chunk_no.cast_signed());
+    }
+
+    strlcpy(&mut bi.bi_dev, dev.xname_bytes());
+    let hotspare_no = sc.hs_lock.read().no;
+    bi.bi_novol = vol.wrapping_add(hotspare_no);
+    bi.bi_nodisk = disk.wrapping_add(hotspare_no);
+}
+
+/// `sr_ioctl_vol`: volume `bv_volid`, counting the volumes in list order, then the hot
+/// spares, each a volume of level -1 and one disk named after its device.
+///
+/// # Errors
+///
+/// `EINVAL`: no such volume.
+pub fn sr_ioctl_vol(sc: &SrSoftc, ss: &ScState, bv: &mut BiocVol) -> Result<(), Errno> {
+    let Ok(want) = usize::try_from(bv.bv_volid) else {
+        return Err(Errno::EINVAL);
+    };
+
+    if let Some(sd) = ss.dis_list.get(want) {
+        let m = sd.meta.read();
+        let i = m.md.ssdi();
+        bv.bv_status = sd.state.lock().vol_status;
+        bv.bv_size = (i.ssd_size << DEV_BSHIFT).cast_unsigned();
+        bv.bv_level = i.ssd_level.cast_signed();
+        bv.bv_nodisk = i.ssd_chunk_no.cast_signed();
+
+        // CRYPTO: the key disk counts as a disk of a crypto or RAID 1C volume.
+        if sd.dis.key_disk().is_some() {
+            bv.bv_nodisk = bv.bv_nodisk.wrapping_add(1);
+        }
+        if bv.bv_status == BIOC_SVREBUILD {
+            bv.bv_percent = sr_rebuild_percent(&m.md) as i16;
+        }
+
+        strlcpy(&mut bv.bv_dev, &m.md.ssd_devname);
+        strlcpy(&mut bv.bv_vendor, &i.ssd_vendor);
+        return Ok(());
+    }
+
+    // Check hotspares list.
+    let hs = sc.hs_lock.read();
+    let Some(hotspare) = hs.list.get(want - ss.dis_list.len()) else {
+        return Err(Errno::EINVAL);
+    };
+    let i = hotspare.meta.scmi();
+    bv.bv_status = BIOC_SVONLINE;
+    bv.bv_size = (i.scm_size << DEV_BSHIFT).cast_unsigned();
+    bv.bv_level = -1; // Hotspare.
+    bv.bv_nodisk = 1;
+    strlcpy(&mut bv.bv_dev, &i.scm_devname);
+    strlcpy(&mut bv.bv_vendor, &i.scm_devname);
+    Ok(())
+}
+
+/// `sr_ioctl_disk`: disk `bd_diskid` of volume `bd_volid` (as [`sr_ioctl_vol`] counts
+/// them): one of its chunks, its key disk right after them, or a hot spare's one disk. A
+/// running volume's chunk reports its I/O state's status, the C's chunk status.
+///
+/// # Errors
+///
+/// `EINVAL`: no such disk.
+pub fn sr_ioctl_disk(sc: &SrSoftc, ss: &ScState, bd: &mut BiocDisk) -> Result<(), Errno> {
+    fn fill(bd: &mut BiocDisk, vol: usize, status: i32, size: i64, name: &[u8]) {
+        bd.bd_status = status;
+        bd.bd_size = (size << DEV_BSHIFT).cast_unsigned();
+        bd.bd_channel = vol as u16;
+        bd.bd_target = bd.bd_diskid as u16;
+        strlcpy(&mut bd.bd_vendor, name);
+    }
+
+    let (Ok(diskid), Ok(want)) = (usize::try_from(bd.bd_diskid), usize::try_from(bd.bd_volid))
+    else {
+        return Err(Errno::EINVAL);
+    };
+
+    if let Some(sd) = ss.dis_list.get(want) {
+        let m = sd.meta.read();
+        let chunk_no = m.md.ssdi().ssd_chunk_no as usize;
+        if diskid < chunk_no {
+            let Some(src) = m.chunks.get(diskid) else {
+                return Err(Errno::EINVAL);
+            };
+            let status = sd
+                .state
+                .lock()
+                .io
+                .chunks
+                .get(diskid)
+                .map_or(src.meta.scm_status as i32, |c| c.status);
+            let i = src.meta.scmi();
+            fill(bd, want, status, i.scm_size, &i.scm_devname);
+            return Ok(());
+        }
+        // CRYPTO: the key disk follows the chunks.
+        if diskid == chunk_no
+            && let Some(k) = sd.dis.key_disk()
+        {
+            fill(bd, want, k.status, k.size, &k.devname);
+            return Ok(());
+        }
+        return Err(Errno::EINVAL);
+    }
+
+    // Check hotspares list.
+    let hs = sc.hs_lock.read();
+    let Some(hotspare) = hs.list.get(want - ss.dis_list.len()) else {
+        return Err(Errno::EINVAL);
+    };
+    if diskid != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let i = hotspare.meta.scmi();
+    fill(
+        bd,
+        want,
+        hotspare.meta.scm_status as i32,
+        i.scm_size,
+        &i.scm_devname,
+    );
+    Ok(())
+}
+
+/// `sr_ioctl_setstate`: device `bs_other_id` made a hot spare, or a chunk of volume
+/// `bs_volid` taken offline (its metadata saved) or rebuilt onto it.
+///
+/// # Errors
+///
+/// `EINVAL`, with the error in the softc's status when the C sets one; [`sr_hotspare`]'s
+/// and [`sr_rebuild_init`]'s.
+pub fn sr_ioctl_setstate<G: ProcGlue>(
+    dev: &DevRef,
+    sc: &SrSoftc,
+    ss: &mut ScState,
+    bs: &BiocSetstate,
+) -> Result<(), Errno> {
+    if bs.bs_other_id_type == BIOC_SSOTHER_UNUSED {
+        return Err(Errno::EINVAL);
+    }
+
+    if bs.bs_status == BIOC_SSHOTSPARE {
+        return sr_hotspare::<G>(dev, sc, ss, bs.bs_other_id);
+    }
+
+    let Some(sd) = usize::try_from(bs.bs_volid)
+        .ok()
+        .and_then(|v| ss.dis_list.get(v))
+        .cloned()
+    else {
+        return Err(Errno::EINVAL);
+    };
+
+    match bs.bs_status {
+        BIOC_SSOFFLINE => {
+            // Take chunk offline
+            let kicks = {
+                let mut st = sd.state.lock();
+                let n = st.io.chunk_no as usize;
+                let found = st
+                    .io
+                    .chunks
+                    .iter()
+                    .take(n)
+                    .position(|c| c.dev == bs.bs_other_id);
+                found.map(|c| {
+                    // XXX: check current state first
+                    sd.dis.set_chunk_state(&sd, &mut st, c, BIOC_SDOFFLINE);
+                    st.take_kicks()
+                })
+            };
+            let Some(kicks) = kicks else {
+                sr_error(ss, format_args!("chunk not part of array"));
+                return Err(Errno::EINVAL);
+            };
+            sr_kick(&sd, kicks);
+
+            let mut m = sd.meta.write();
+            if sr_meta_save::<G>(&sd, &mut m, SR_META_DIRTY).is_err() {
+                let devname = m.md.ssd_devname;
+                drop(m);
+                sr_error(
+                    ss,
+                    format_args!("could not save metadata for {}", Str(&devname)),
+                );
+                return Err(Errno::EINVAL);
+            }
+            Ok(())
+        }
+        BIOC_SDSCRUB => Err(Errno::EINVAL),
+        BIOC_SSREBUILD => sr_rebuild_init::<G>(&sd, ss, &sc.hs_lock.read(), bs.bs_other_id, false),
+        _ => {
+            sr_error(
+                ss,
+                format_args!("unsupported state request {}", bs.bs_status),
+            );
+            Err(Errno::EINVAL)
+        }
+    }
+}
+
+/// The I/O state's copy of volume `sd`'s complete metadata ([`IoGeom`]): the header's words
+/// and each chunk's I/O half (the C's `sv_chunks` are the chunks themselves), made once its
+/// create or assemble has filled it in. `panic(9)` when the array cannot be had
+/// (`M_WAITOK`: the C has nothing to allocate).
+pub fn sr_io_init(sd: &Discipline) {
+    let m = sd.meta.read();
+    let Some(chunks) = MArray::new(M_DEVBUF, M_WAITOK, m.chunks.len(), |i| m.chunks[i].io()) else {
+        kpanic(format_args!(
+            "{}: sr_io_init: malloc(M_WAITOK) failed",
+            sd.sc().xname()
+        ));
+    };
+    let mut st = sd.state.lock();
+    st.io.set_from(&m.md);
+    st.io.chunks = Slots::of(chunks);
+}
+
+/// The I/O state's copies of the volume's name and its chunks' names, from `m` (the
+/// caller's hold of `sd`'s metadata) once the attach has renamed them.
+fn sr_io_names(sd: &Discipline, m: &SdMeta) {
+    let mut st = sd.state.lock();
+    st.io.devname = m.md.ssd_devname;
+    for (io, ch) in st.io.chunks.iter_mut().zip(&m.chunks) {
+        io.devname = ch.meta.scmi().scm_devname;
+    }
+}
+
+/// `sr_ioctl_createraid`: a volume of level `bc_level` created over the devices of
+/// `bc_dev_list` or assembled from their metadata, then brought up
+/// ([`sr_createraid_attach`]). `boot` is the boot assembly's call (the C's `user == 0`):
+/// its device list, in kernel memory, and its key (`data`); an ioctl's list is copied in.
+/// `sc_dev` is softraid's node, `ss` the caller's hold of `sc_lock`.
+///
+/// # Errors
+///
+/// The C's `rv`: `EINVAL` for a refusal (most leave a message in the softc's status), a
+/// discipline's error from its create or assemble (`EAGAIN` answers 0), or
+/// [`sr_createraid_attach`]'s.
+pub fn sr_ioctl_createraid<G: ProcGlue>(
+    sc_dev: &DevRef,
+    sc: &SrSoftc,
+    ss: &mut ScState,
+    bc: &BiocCreateraid,
+    boot: Option<(&[Dev], Option<&[u8]>)>,
+) -> Result<(), Errno> {
+    // user input
+    if i32::from(bc.bc_dev_list_len) > BIOC_CRMAXLEN {
+        return Err(Errno::EINVAL);
+    }
+    let len = usize::from(bc.bc_dev_list_len);
+    let no_chunk = len / size_of::<Dev>();
+
+    let mut copied = None;
+    let (dt, data): (&[Dev], Option<&[u8]>) = if let Some((list, data)) = boot {
+        (&list[..no_chunk.min(list.len())], data)
+    } else {
+        let n = len.div_ceil(size_of::<Dev>());
+        let Some(buf) = MArray::<Dev>::new(M_DEVBUF, M_WAITOK, n, |_| 0) else {
+            kpanic(format_args!(
+                "{}: sr_ioctl_createraid: malloc(M_WAITOK) failed",
+                sc_dev.xname()
+            ));
+        };
+        let buf = copied.insert(buf);
+        let bytes = &mut bytes_of_mut(&mut buf[..])[..len];
+        if UserPtr::<u8>::new(bc.bc_dev_list)
+            .copyin_slice(bytes)
+            .is_err()
+        {
+            return Err(Errno::EINVAL);
+        }
+        (&buf[..no_chunk], None)
+    };
+
+    // Initialise discipline.
+    let Some(tq) = taskq_create(b"srdis", 1, IPL_BIO, 0) else {
+        sr_error(ss, format_args!("could not create discipline taskq"));
+        return Err(Errno::EINVAL);
+    };
+    let Some(kind) = sr_discipline_init(i32::from(bc.bc_level)) else {
+        sr_error(ss, format_args!("could not initialize discipline"));
+        taskq_destroy(tq);
+        return Err(Errno::EINVAL);
+    };
+    let Some(sd) = MArc::new(
+        M_DEVBUF,
+        M_WAITOK,
+        Discipline::new(sc_dev.clone(), tq, kind),
+    ) else {
+        kpanic(format_args!(
+            "{}: sr_ioctl_createraid: malloc(M_WAITOK) failed",
+            sc_dev.xname()
+        ));
+    };
+    sr_discipline_tasks::<G>(&sd);
+
+    let mut rv = Err(Errno::EINVAL);
+    'unwind: {
+        // Ensure that chunks are not already in use.
+        {
+            let hs = sc.hs_lock.read();
+            let busy = dt
+                .iter()
+                .copied()
+                .find(|&d| sr_chunk_in_use(&*ss, &hs, d) != BIOC_SDINVALID);
+            drop(hs);
+            if let Some(d) = busy {
+                let devname = sr_meta_getdevname(d);
+                sr_error(ss, format_args!("chunk {} already in use", Str(&devname)));
+                break 'unwind;
+            }
+        }
+
+        let mut m = sd.meta.write();
+        if sr_meta_probe::<G>(ss, &mut m, dt) == SR_META_F_INVALID {
+            sr_error(ss, format_args!("invalid metadata format"));
+            break 'unwind;
+        }
+
+        let force = bc.bc_flags & BIOC_SCFORCE != 0;
+        if sr_meta_attach::<G>(sc_dev, ss, &mut m, force).is_err() {
+            break 'unwind;
+        }
+
+        // force the raid volume by clearing metadata region
+        if force {
+            // make sure disk isn't up and running
+            if sr_meta_read::<G>(sc_dev, ss, &mut m) != 0
+                && sr_already_assembled(ss, &m.md.ssdi().ssd_uuid)
+            {
+                let uuid = sr_uuid_format(&m.md.ssdi().ssd_uuid);
+                sr_error(
+                    ss,
+                    format_args!(
+                        "disk {} is currently in use; cannot force create",
+                        Str(&uuid)
+                    ),
+                );
+                break 'unwind;
+            }
+
+            if sr_meta_clear::<G>(sc_dev, &mut m).is_err() {
+                sr_error(ss, format_args!("failed to clear metadata"));
+                break 'unwind;
+            }
+        }
+
+        let no_meta = sr_meta_read::<G>(sc_dev, ss, &mut m);
+        if no_meta == -1 {
+            // Corrupt metadata on one or more chunks.
+            sr_error(
+                ss,
+                format_args!("one of the chunks has corrupt metadata; aborting assembly"),
+            );
+            break 'unwind;
+        } else if no_meta == 0 {
+            // Initialise volume and chunk metadata.
+            sr_meta_init(&mut m, u32::from(bc.bc_level), no_chunk as u32);
+            m.meta_flags = bc.bc_flags & BIOC_SCNOAUTOASSEMBLE;
+            let coerced_size = m.chunk_minsz;
+            drop(m);
+            sd.state.lock().vol_status = BIOC_SVONLINE;
+            // The discipline takes the metadata's lock itself.
+            if let Err(e) = sd.dis.create(&sd, ss, bc, no_chunk, coerced_size) {
+                rv = Err(e);
+                break 'unwind;
+            }
+
+            let mut m = sd.meta.write();
+            sr_meta_init_complete(&sd, &mut m);
+
+            // Warn if we've wasted chunk space due to coercing.
+            if sd.capabilities() & SR_CAP_NON_COERCED == 0 && m.chunk_minsz != m.chunk_maxsz {
+                let wasted = (m.chunk_maxsz - m.chunk_minsz).cast_unsigned();
+                sr_warn(
+                    ss,
+                    format_args!(
+                        "chunk sizes are not equal; up to {wasted} blocks wasted per chunk"
+                    ),
+                );
+            }
+        } else {
+            // Ensure we are assembling the correct # of chunks.
+            let chunk_no = m.md.ssdi().ssd_chunk_no as usize;
+            if bc.bc_level == 0x1C && chunk_no > no_chunk {
+                sr_warn(
+                    ss,
+                    format_args!("trying to bring up {} degraded", Str(&m.md.ssd_devname)),
+                );
+            } else if chunk_no != no_chunk {
+                sr_error(
+                    ss,
+                    format_args!("volume chunk count does not match metadata chunk count"),
+                );
+                break 'unwind;
+            }
+
+            // Ensure metadata level matches requested assembly level.
+            if m.md.ssdi().ssd_level != u32::from(bc.bc_level) {
+                sr_error(
+                    ss,
+                    format_args!("volume level does not match metadata level"),
+                );
+                break 'unwind;
+            }
+
+            if sr_already_assembled(ss, &m.md.ssdi().ssd_uuid) {
+                let uuid = sr_uuid_format(&m.md.ssdi().ssd_uuid);
+                sr_error(ss, format_args!("disk {} already assembled", Str(&uuid)));
+                break 'unwind;
+            }
+
+            // `sd_meta_flags` is set only by a create, so this never refuses (the C's).
+            if boot.is_some() && m.meta_flags & BIOC_SCNOAUTOASSEMBLE != 0 {
+                // disk not auto assembled from metadata
+                break 'unwind;
+            }
+
+            if no_meta != no_chunk as i32 {
+                sr_warn(
+                    ss,
+                    format_args!("trying to bring up {} degraded", Str(&m.md.ssd_devname)),
+                );
+            }
+
+            if m.md.ssd_meta_flags & SR_META_DIRTY != 0 {
+                sr_warn(
+                    ss,
+                    format_args!("{} was not shutdown properly", Str(&m.md.ssd_devname)),
+                );
+            }
+
+            // Each optional item to the discipline's handler, else the core's; the items
+            // are lent out of the metadata so that no lock is held across the discipline.
+            let opt = mem::take(&mut m.opt);
+            drop(m);
+            for om in &opt {
+                if !sd.dis.meta_opt_handler(&sd, om) {
+                    sr_meta_opt_handler(om);
+                }
+            }
+            sd.meta.write().opt = opt;
+
+            // The discipline takes the metadata's lock itself.
+            if let Err(e) = sd.dis.assemble(&sd, ss, bc, no_chunk, data) {
+                rv = Err(e);
+                break 'unwind;
+            }
+        }
+
+        // Metadata MUST be fully populated by this point.
+        sr_io_init(&sd);
+        ss.dis_list.push(sd.clone());
+
+        return sr_createraid_attach::<G>(sc, ss, &sd, bc.bc_flags);
+    }
+
+    sr_discipline_shutdown::<G>(&sd, ss, false, false);
+
+    if rv == Err(Errno::EAGAIN) { Ok(()) } else { rv }
+}
+
+/// The rest of `sr_ioctl_createraid`, once volume `sd`'s metadata is complete and the
+/// volume is listed: its resources made and its auto-assembly flag set; then, as a system
+/// disk, its state computed (an offline volume is refused), its pool made, a target given
+/// and the scsibus asked to probe it, the volume named after the disk that attached, its
+/// chunks' new names and its sensor; otherwise the discipline started. Then its metadata is
+/// saved dirty, the volume made ready and a rebuild in progress restarted. The volume is
+/// shut down when it cannot be brought up.
+///
+/// # Errors
+///
+/// The C's `rv`: the resources' error, `ENXIO` when the volume gets no target, no probe or
+/// no disk, or `EPERM` (the C's 1) when its metadata cannot be saved. A volume found offline
+/// or whose discipline does not start is shut down and answers 0 (the resources' `rv`, as
+/// the C's).
+pub fn sr_createraid_attach<G: ProcGlue>(
+    sc: &SrSoftc,
+    ss: &mut ScState,
+    sd: &SdRef,
+    bc_flags: u32,
+) -> Result<(), Errno> {
+    let mut rv;
+    'unwind: {
+        // Allocate all resources.
+        rv = sd.dis.alloc_resources(sd, ss);
+        if rv.is_err() {
+            break 'unwind;
+        }
+
+        // Adjust flags if necessary.
+        if sd.capabilities() & SR_CAP_AUTO_ASSEMBLE != 0 {
+            let mut m = sd.meta.write();
+            let i = m.md.ssdi_mut();
+            i.ssd_vol_flags =
+                (i.ssd_vol_flags & !BIOC_SCNOAUTOASSEMBLE) | (bc_flags & BIOC_SCNOAUTOASSEMBLE);
+        }
+
+        if sd.capabilities() & SR_CAP_SYSTEM_DISK != 0 {
+            // Initialise volume state; clear sense data (the C clears it once it has a
+            // target, before which nothing reads it).
+            let (vol_status, kicks) = {
+                let mut st = sd.state.lock();
+                sd.dis.set_vol_state(sd, &mut st);
+                st.sense = zeroed();
+                (st.vol_status, st.take_kicks())
+            };
+            sr_kick(sd, kicks);
+            let devname = sd.meta.read().md.ssd_devname;
+            if vol_status == BIOC_SVOFFLINE {
+                sr_error(
+                    ss,
+                    format_args!("{} is offline, will not be brought online", Str(&devname)),
+                );
+                break 'unwind;
+            }
+
+            // Setup SCSI iopool.
+            sr_iopool_init(sd);
+
+            // All checks passed - return ENXIO if volume cannot be created.
+            rv = Err(Errno::ENXIO);
+
+            // Find a free target.
+            //
+            // XXX: We reserve sd_target == 0 to indicate the discipline is not linked into
+            // sc->sc_targets, so begin the search with target = 1.
+            let target = {
+                let mut tg = sc.targets.lock();
+                let t = (1..SR_MAX_LD).find(|&t| tg[t].is_none());
+                if let Some(t) = t {
+                    tg[t] = Some(sd.clone());
+                }
+                t
+            };
+            let Some(target) = target else {
+                sr_error(ss, format_args!("no free target for {}", Str(&devname)));
+                break 'unwind;
+            };
+
+            // Attach discipline and get midlayer to probe it.
+            sd.set_target(target as u16);
+            let bus = sc.scsibus.get();
+            if bus.is_none_or(|bus| scsi_probe_lun(bus, target as i32, 0).is_err()) {
+                sr_error(ss, format_args!("scsi_probe_lun failed"));
+                let old = sc.targets.lock()[target].take();
+                drop(old);
+                sd.set_target(0);
+                break 'unwind;
+            }
+
+            let Some(dev) = bus
+                .and_then(|bus| scsi_get_link(bus, target as i32, 0))
+                .and_then(|link| link.dev())
+            else {
+                break 'unwind;
+            };
+
+            // XXX - Count volumes, not targets.
+            let vol = sc.targets.lock()[..=target]
+                .iter()
+                .filter(|s| s.is_some())
+                .count()
+                - 1;
+
+            // From here on the volume comes up (the C's `rv = 0`).
+            let mut m = sd.meta.write();
+            if m.md.ssd_devname[0] != 0 && !sr_name_eq(&m.md.ssd_devname, dev.xname_bytes(), 16) {
+                sr_warn(
+                    ss,
+                    format_args!(
+                        "volume {} is roaming, it used to be {}, updating metadata",
+                        dev.xname(),
+                        Str(&m.md.ssd_devname)
+                    ),
+                );
+            }
+
+            // Populate remaining volume metadata.
+            m.md.ssdi_mut().ssd_volid = vol as u32;
+            strlcpy(&mut m.md.ssd_devname, dev.xname_bytes());
+            let devname = m.md.ssd_devname;
+
+            sr_info(
+                ss,
+                format_args!("{} volume attached as {}", sd.name(), Str(&devname)),
+            );
+
+            // Update device name on any roaming chunks.
+            sr_roam_chunks::<G>(sd, &mut m);
+            sr_io_names(sd, &m);
+            drop(m);
+
+            if sr_sensors_create(sd, ss, &devname).is_err() {
+                sr_warn(
+                    ss,
+                    format_args!("unable to create sensor for {}", dev.xname()),
+                );
+            }
+        } else {
+            // This volume does not attach as a system disk.
+            {
+                let mut m = sd.meta.write();
+                // XXX
+                if let Some(first) = m.chunks.first().map(|c| c.devname) {
+                    strlcpy(&mut m.md.ssd_devname, &first);
+                }
+                sr_io_names(sd, &m);
+            }
+
+            if sd.dis.start_discipline(sd).is_err() {
+                break 'unwind;
+            }
+        }
+
+        // Save current metadata to disk.
+        let rv =
+            sr_meta_save::<G>(sd, &mut sd.meta.write(), SR_META_DIRTY).map_err(|_| Errno::EPERM);
+
+        let rebuild = {
+            let mut st = sd.state.lock();
+            st.ready = true;
+            st.vol_status == BIOC_SVREBUILD
+        };
+        if rebuild {
+            thread::create_deferred(thread::Start::Shared(
+                sr_rebuild_start::<G>,
+                MArc::erase(sd.clone()),
+            ));
+        }
+        return rv;
+    }
+
+    sr_discipline_shutdown::<G>(sd, ss, false, false);
+
+    if rv == Err(Errno::EAGAIN) { Ok(()) } else { rv }
+}
+
+/// `sr_ioctl_deleteraid`: volume `sd` (a volume's disk's ioctl) or the one named `bd_dev`
+/// marked deleted and not to be assembled again, then shut down with its metadata saved.
+/// The volume the machine booted from is refused.
+///
+/// # Errors
+///
+/// `EPERM` (the C's 1), with the error in the softc's status.
+pub fn sr_ioctl_deleteraid<G: ProcGlue>(
+    ss: &mut ScState,
+    sd: Option<&SdRef>,
+    bd: &BiocDeleteraid,
+) -> Result<(), Errno> {
+    let Some(sd) = sd.cloned().or_else(|| sr_find_discipline(ss, &bd.bd_dev)) else {
+        sr_error(ss, format_args!("volume {} not found", Str(&bd.bd_dev)));
+        return Err(Errno::EPERM);
+    };
+
+    // XXX Better check for mounted file systems and refuse to detach any volume that is
+    // actively in use.
+    if sr_bootuuid() == sd.meta.read().md.ssdi().ssd_uuid {
+        sr_error(ss, format_args!("refusing to delete boot volume"));
+        return Err(Errno::EPERM);
+    }
+
+    sd.state.lock().deleted = true;
+    sd.meta.write().md.ssdi_mut().ssd_vol_flags = BIOC_SCNOAUTOASSEMBLE;
+    sr_discipline_shutdown::<G>(&sd, ss, true, false);
+    Ok(())
+}
+
+/// `sr_ioctl_discipline`: a discipline's own command, for volume `sd` or the one named
+/// `bd_dev`.
+///
+/// # Errors
+///
+/// `EPERM` (the C's 1) when there is no such volume (with the error in the softc's status)
+/// or its discipline has no handler; the handler's.
+pub fn sr_ioctl_discipline(
+    ss: &mut ScState,
+    sd: Option<&SdRef>,
+    bd: &mut BiocDiscipline,
+) -> Result<(), Errno> {
+    // Dispatch a discipline specific ioctl.
+    let Some(sd) = sd.cloned().or_else(|| sr_find_discipline(ss, &bd.bd_dev)) else {
+        sr_error(ss, format_args!("volume {} not found", Str(&bd.bd_dev)));
+        return Err(Errno::EPERM);
+    };
+    sd.dis.ioctl_handler(&sd, ss, bd)
+}
+
+/// `sr_ioctl_installboot`: volume `sd` (or the one named `bb_dev`) made bootable
+/// ([`sr_installboot`]) with the DUID of its disk, found on the disk list by its name.
+/// `sc_dev` is softraid's node.
+///
+/// # Errors
+///
+/// `EINVAL`, with the error in the softc's status, when there is no such volume or its disk
+/// has no DUID; [`sr_installboot`]'s.
+pub fn sr_ioctl_installboot<G: ProcGlue>(
+    sc_dev: &DevRef,
+    ss: &mut ScState,
+    sd: Option<&SdRef>,
+    bb: &BiocInstallboot,
+) -> Result<(), Errno> {
+    let Some(sd) = sd.cloned().or_else(|| sr_find_discipline(ss, &bb.bb_dev)) else {
+        sr_error(ss, format_args!("volume {} not found", Str(&bb.bb_dev)));
+        return Err(Errno::EINVAL);
+    };
+
+    let mut found = None;
+    let mut dk = disk_next(None);
+    while let Some(d) = dk {
+        if sr_name_eq(d.name(), &bb.bb_dev, bb.bb_dev.len()) {
+            found = Some(d.uid());
+            break;
+        }
+        dk = disk_next(Some(&d));
+    }
+    let duid = match found {
+        Some(uid) if !duid_iszero(&uid) => uid,
+        _ => {
+            sr_error(ss, format_args!("failed to get DUID for softraid volume"));
+            return Err(Errno::EINVAL);
+        }
+    };
+
+    sr_installboot::<G>(sc_dev, ss, &sd, bb, duid)
+}
+
+/// The rest of `sr_ioctl_installboot`, once the volume's disk's DUID `duid` is known: the
+/// boot block and the boot loader written to the boot area of each working chunk of `sd`,
+/// the volume's boot optional item made or updated (the DUID, the chunks' DUIDs, the sizes)
+/// and its metadata saved bootable.
+///
+/// # Errors
+///
+/// `EINVAL`, most with the error in the softc's status; a boot item shorter than the C's
+/// `struct sr_meta_boot` (a crafted one: the C writes past it) is refused with no message,
+/// as a copy-in that faults is.
+pub fn sr_installboot<G: ProcGlue>(
+    sc_dev: &DevRef,
+    ss: &mut ScState,
+    sd: &SdRef,
+    bb: &BiocInstallboot,
+    duid: [u8; 8],
+) -> Result<(), Errno> {
+    // Ensure that boot storage area is large enough.
+    let (data_blkno, secsize) = {
+        let m = sd.meta.read();
+        (Daddr::from(m.md.ssd_data_blkno), m.md.ssdi().ssd_secsize)
+    };
+    if data_blkno < SR_BOOT_OFFSET + SR_BOOT_SIZE as Daddr {
+        sr_error(ss, format_args!("insufficient boot storage"));
+        return Err(Errno::EINVAL);
+    }
+
+    // The C prints the sizes with `%d`.
+    let max_blk = SR_BOOT_BLOCKS_SIZE as i64 * DEV_BSIZE;
+    if i64::from(bb.bb_bootblk_size) > max_blk {
+        sr_error(
+            ss,
+            format_args!(
+                "boot block too large ({} > {})",
+                bb.bb_bootblk_size.cast_signed(),
+                max_blk
+            ),
+        );
+        return Err(Errno::EINVAL);
+    }
+
+    let max_ldr = SR_BOOT_LOADER_SIZE as i64 * DEV_BSIZE;
+    if i64::from(bb.bb_bootldr_size) > max_ldr {
+        sr_error(
+            ss,
+            format_args!(
+                "boot loader too large ({} > {})",
+                bb.bb_bootldr_size.cast_signed(),
+                max_ldr
+            ),
+        );
+        return Err(Errno::EINVAL);
+    }
+
+    // A sector size of 0 (the C divides by it) rounds to the byte.
+    let secsize = secsize.max(1) as usize;
+
+    // Copy in boot block, then boot loader: each rounded up to whole sectors, zero filled.
+    let copy = |uaddr: usize, size: u32| -> Result<MArray<u8>, Errno> {
+        let size = size as usize;
+        let rounded = size.div_ceil(secsize) * secsize;
+        let Some(mut buf) = MArray::new(M_DEVBUF, M_WAITOK, rounded, |_| 0u8) else {
+            kpanic(format_args!(
+                "{}: sr_ioctl_installboot: malloc(M_WAITOK) failed",
+                sc_dev.xname()
+            ));
+        };
+        UserPtr::<u8>::new(uaddr)
+            .copyin_slice(&mut buf[..size])
+            .map_err(|_| Errno::EINVAL)?;
+        Ok(buf)
+    };
+    let mut bootblk = copy(bb.bb_bootblk, bb.bb_bootblk_size)?;
+    let mut bootldr = copy(bb.bb_bootldr, bb.bb_bootldr_size)?;
+
+    let mut guard = sd.meta.write();
+    let m: &mut SdMeta = &mut guard;
+
+    // Create or update optional meta for bootable volumes.
+    let boot = m
+        .opt
+        .iter()
+        .position(|om| pod::view::<SrMetaOptHdr>(om, 0).map(|h| h.som_type) == Some(SR_OPT_BOOT));
+    let boot = if let Some(i) = boot {
+        i
+    } else {
+        let Some(mut om) = MArray::new(M_DEVBUF, M_WAITOK, size_of::<SrMetaBoot>(), |_| 0u8) else {
+            kpanic(format_args!(
+                "{}: sr_ioctl_installboot: malloc(M_WAITOK) failed",
+                sc_dev.xname()
+            ));
+        };
+        let hdr = SrMetaOptHdr {
+            som_type: SR_OPT_BOOT,
+            som_length: size_of::<SrMetaBoot>() as u32,
+            ..zeroed()
+        };
+        let _ = pod::put(&mut om, 0, &hdr);
+        m.opt.insert(0, om);
+        let i = m.md.ssdi_mut();
+        i.ssd_opt_no = i.ssd_opt_no.wrapping_add(1);
+        0
+    };
+
+    // Statuses as the I/O path has them (the C's chunk statuses).
+    {
+        let st = sd.state.lock();
+        for (ch, io) in m.chunks.iter_mut().zip(st.io.chunks.iter()) {
+            ch.meta.scm_status = io.status as u32;
+        }
+    }
+
+    let SdMeta {
+        md, opt, chunks, ..
+    } = &mut *m;
+    let Some(sbm) = pod::view_mut::<SrMetaBoot>(&mut opt[boot], 0) else {
+        return Err(Errno::EINVAL);
+    };
+    sbm.sbm_root_duid = duid;
+    sbm.sbm_boot_duid = [[0; 8]; SR_MAX_BOOT_DISKS];
+    sbm.sbm_bootblk_size = bootblk.len() as u32;
+    sbm.sbm_bootldr_size = bootldr.len() as u32;
+
+    // Save boot block and boot loader to each chunk.
+    let chunk_no = md.ssdi().ssd_chunk_no as usize;
+    for (i, chunk) in chunks.iter().enumerate().take(chunk_no) {
+        let status = chunk.meta.scm_status;
+        if status != BIOC_SDONLINE as u32 && status != BIOC_SDREBUILD as u32 {
+            continue;
+        }
+
+        if let Some(d) = sbm.sbm_boot_duid.get_mut(i) {
+            *d = chunk.duid;
+        }
+
+        // Save boot blocks.
+        if sr_rw::<G>(
+            sc_dev,
+            chunk.dev,
+            &mut bootblk,
+            SR_BOOT_BLOCKS_OFFSET,
+            B_WRITE,
+        )
+        .is_err()
+        {
+            sr_error(ss, format_args!("failed to write boot block"));
+            return Err(Errno::EINVAL);
+        }
+
+        // Save boot loader.
+        if sr_rw::<G>(
+            sc_dev,
+            chunk.dev,
+            &mut bootldr,
+            SR_BOOT_LOADER_OFFSET,
+            B_WRITE,
+        )
+        .is_err()
+        {
+            sr_error(ss, format_args!("failed to write boot loader"));
+            return Err(Errno::EINVAL);
+        }
+    }
+
+    // XXX - Install boot block on disk - MD code.
+
+    // Mark volume as bootable and save metadata.
+    md.ssdi_mut().ssd_vol_flags |= BIOC_SCBOOTABLE;
+    if sr_meta_save::<G>(sd, m, SR_META_DIRTY).is_err() {
+        sr_error(
+            ss,
+            format_args!("could not save metadata to {}", sc_dev.xname()),
+        );
+        return Err(Errno::EINVAL);
+    }
+
+    Ok(())
+}
+
+/// `sr_hotplug_register`: volume `sd`'s discipline told of disks attached and detached from
+/// now on ([`sr_disk_attach`]) through its `hotplug` (U213: a flag per volume, where the C
+/// keeps one entry per function, so a second crypto volume was never told).
+pub fn sr_hotplug_register(sd: &Discipline) {
+    sd.state.lock().hotplug_registered = true;
+}
+
+/// `sr_hotplug_unregister`.
+pub fn sr_hotplug_unregister(sd: &Discipline) {
+    sd.state.lock().hotplug_registered = false;
+}
+
+/// `sr_disk_attach`: disk `dk` attached or detached (`action`), told to each ready volume
+/// of softraid0 that registered for it ([`sr_disk_hotplug`]); nothing before softraid0
+/// attaches.
+pub fn sr_disk_attach(dk: &DiskRef, action: i32) {
+    if let Some(node) = SOFTRAID0.get() {
+        sr_disk_hotplug(&sr_softc(node), dk, action);
+    }
+}
+
+/// [`sr_disk_attach`]'s walk over softc `sc`: each ready volume that registered gets
+/// `dk` and `action` through its discipline's `hotplug`. The volumes are walked through the
+/// target table (a registered volume is a system disk, which has a target), holding no lock
+/// across a discipline's call: a disk attaches while `BIOCCREATERAID` probes a volume under
+/// `sc_lock`, so the walk takes none (the C walks its list unlocked).
+pub fn sr_disk_hotplug(sc: &SrSoftc, dk: &DiskRef, action: i32) {
+    let mut t = 1;
+    while let Some((at_, sd)) = sr_next_target(sc, t) {
+        let registered = {
+            let st = sd.state.lock();
+            st.ready && st.hotplug_registered
+        };
+        if registered {
+            sd.dis.hotplug(&sd, dk, action);
+        }
+        t = at_ + 1;
+    }
+}
+
 /// What the disciplines' host tests share with the core's: softraid's node and its `srdis`
 /// queue, volumes of a discipline over a chunk double, the softc's status and the property
 /// tests' generator.
@@ -3873,7 +5062,7 @@ pub(crate) mod testsr {
     use sysdefs::base::types::{Daddr, Dev};
     use sysdefs::dev::biovar::{BIOC_SDONLINE, BIOC_SVONLINE};
 
-    use super::{M_DEVBUF, sr_ccb_alloc, sr_wu_alloc, sr_wu_get};
+    use super::{M_DEVBUF, sr_ccb_alloc, sr_io_init, sr_wu_alloc, sr_wu_get};
     use crate::base::prf::Str;
     use crate::base::task::{TaskqRef, taskq_create};
     use crate::dev::device::{ConfigRow, DV_DULL, DevRef, Device, DriverOps, Ident};
@@ -4147,14 +5336,7 @@ pub(crate) mod testsr {
 
     /// The I/O path's copy of the metadata, the units and the ccbs; the volume online.
     pub(crate) fn prepare(sd: &Discipline) {
-        let m = sd.meta.read();
-        let chunks =
-            MArray::new(M_DEVBUF, M_WAITOK, m.chunks.len(), |i| m.chunks[i].io()).expect("memory");
-        let mut st = sd.state.lock();
-        st.io.set_from(&m.md);
-        st.io.chunks = Slots::of(chunks);
-        drop(st);
-        drop(m);
+        sr_io_init(sd);
         sr_wu_alloc(sd).expect("units");
         sr_ccb_alloc(sd).expect("ccbs");
         sd.state.lock().vol_status = BIOC_SVONLINE;
@@ -5373,7 +6555,10 @@ mod tests {
         let mut adapter_xname = [0u8; 16];
         adapter_xname[..9].copy_from_slice(b"softraid0");
         let bus = BusShared {
-            adapter: Box::new(SrAdapter::new(sd.sc().clone(), sc.clone())),
+            adapter: Box::new(SrAdapter::new::<crate::fs::testfs::TestGlue>(
+                sd.sc().clone(),
+                sc.clone(),
+            )),
             pool: None,
             adapter_xname,
             quirks: 0,
@@ -5410,7 +6595,7 @@ mod tests {
     fn a_volume_s_link_takes_its_pool_and_openings() {
         let sd = volume(3, 1, 1);
         let (sc, link) = front(&sd, 1);
-        let adapter = SrAdapter::new(sd.sc().clone(), sc.clone());
+        let adapter = SrAdapter::new::<crate::fs::testfs::TestGlue>(sd.sc().clone(), sc.clone());
         assert!(!link.has_pool());
         assert_eq!(adapter.dev_probe(&link), Ok(()));
         assert!(link.has_pool());
@@ -6119,6 +7304,772 @@ mod tests {
             ss.sensor_task.is_none(),
             "the last sensor took the task with it"
         );
+    }
+
+    // B4b: the ioctls, over volumes whose metadata names them (no device behind their
+    // chunks: a save that reaches one marks it offline, so the tests that save leave the
+    // metadata without chunks).
+
+    /// The argument of a bio command: `T` zeroed, then set by `f`, as bytes.
+    fn arg<T: AbiPod>(f: impl FnOnce(&mut T)) -> std::vec::Vec<u8> {
+        let mut t = zeroed::<T>();
+        f(&mut t);
+        bytes_of(core::slice::from_ref(&t)).to_vec()
+    }
+
+    /// The `T` an argument holds.
+    fn back<T: AbiPod>(a: &[u8]) -> T {
+        pod::at::<T>(a, 0).expect("the whole structure")
+    }
+
+    /// A discipline of `dis` with capabilities `caps`, named `RAID 1`.
+    fn kind_of(dis: Box<dyn SrDiscipline>, caps: u32) -> DisciplineKind {
+        DisciplineKind {
+            dis,
+            name: "RAID 1",
+            r#type: crate::dev::softraidvar::SR_MD_RAID1,
+            capabilities: caps,
+            max_wu: 2,
+        }
+    }
+
+    /// A volume of `kind` on node `node` and queue `tq`, no resources made, whose metadata
+    /// names it `name` (and gives it uuid `name[2]` repeated): RAID 1 of 2,000 blocks of
+    /// 512 bytes, data at block 600, `chunks` online chunks `wd<c>a` of 1,000 blocks (device
+    /// `c`), the I/O state's copy made.
+    fn named_volume(
+        node: &DevRef,
+        tq: crate::base::task::TaskqRef,
+        kind: DisciplineKind,
+        name: &[u8],
+        chunks: usize,
+    ) -> SdRef {
+        let sd =
+            MArc::new(M_DEVBUF, M_WAITOK, Discipline::new(node.clone(), tq, kind)).expect("memory");
+        {
+            let mut m = sd.meta.write();
+            let i = m.md.ssdi_mut();
+            i.ssd_chunk_no = chunks as u32;
+            i.ssd_level = 1;
+            i.ssd_size = 2000;
+            i.ssd_secsize = 512;
+            i.ssd_vendor[..7].copy_from_slice(b"OPENBSD");
+            i.ssd_uuid.sui_id = [name[2]; 16];
+            m.md.ssd_data_blkno = 600;
+            strlcpy(&mut m.md.ssd_devname, name);
+            for c in 0..chunks {
+                let mut ch = Chunk::new(c as Dev);
+                ch.meta.scm_status = BIOC_SDONLINE as u32;
+                let cname = [b'w', b'd', b'0' + c as u8, b'a'];
+                strlcpy(&mut ch.devname, &cname);
+                let s = ch.meta.scmi_mut();
+                s.scm_chunk_id = c as u32;
+                s.scm_size = 1000;
+                s.scm_coerced_size = 1000;
+                strlcpy(&mut s.scm_devname, &cname);
+                m.chunks.push(ch);
+            }
+        }
+        sr_io_init(&sd);
+        sd
+    }
+
+    /// A hot spare of device `dev` named `name`, of 500 blocks.
+    fn spare(dev: Dev, name: &[u8]) -> Chunk {
+        let mut ch = Chunk::new(dev);
+        ch.meta.scm_status = BIOC_SDHOTSPARE as u32;
+        let s = ch.meta.scmi_mut();
+        s.scm_size = 500;
+        strlcpy(&mut s.scm_devname, name);
+        ch
+    }
+
+    /// The number of messages in the softc's status.
+    fn msgs(ss: &ScState) -> i32 {
+        ss.status.bs_msg_count
+    }
+
+    #[test]
+    fn the_bio_handler_counts_the_volumes_and_the_hot_spares() {
+        use crate::fs::testfs::TestGlue;
+        use sysdefs::dev::biovar::{BIOCPATROL, BiocAlarm, BiocPatrol};
+        let node = sr_node();
+        let sc = sr_softc(&node);
+
+        let mut a = arg::<BiocInq>(|_| {});
+        assert_eq!(
+            sr_bio_handler::<TestGlue>(&node, &sc, None, BIOCINQ, &mut a),
+            Ok(())
+        );
+        let bi = back::<BiocInq>(&a);
+        assert_eq!(bi.bi_dev[..10], *b"softraid0\0");
+        assert_eq!((bi.bi_novol, bi.bi_nodisk), (0, 0));
+        assert_eq!(bi.bi_bio.bio_status.bs_status, BIO_STATUS_SUCCESS);
+        assert_eq!(bi.bi_bio.bio_status.bs_controller[..10], *b"softraid0\0");
+
+        sc.lock.write().dis_list.push(named_volume(
+            &node,
+            taskq(),
+            kind(SR_CAP_SYSTEM_DISK),
+            b"sd5",
+            3,
+        ));
+        {
+            let mut hs = sc.hs_lock.write();
+            hs.list.push(spare(9, b"wd9a"));
+            hs.no = 1;
+        }
+        let mut a = arg::<BiocInq>(|_| {});
+        assert_eq!(
+            sr_bio_handler::<TestGlue>(&node, &sc, None, BIOCINQ, &mut a),
+            Ok(())
+        );
+        let bi = back::<BiocInq>(&a);
+        assert_eq!((bi.bi_novol, bi.bi_nodisk), (2, 4), "the spare twice");
+
+        let mut a = arg::<BiocAlarm>(|_| {});
+        assert_eq!(
+            sr_bio_handler::<TestGlue>(&node, &sc, None, BIOCALARM, &mut a),
+            Ok(()),
+            "not written: nothing to do"
+        );
+        let mut a = arg::<BiocPatrol>(|_| {});
+        assert_eq!(
+            sr_bio_handler::<TestGlue>(&node, &sc, None, BIOCPATROL, &mut a),
+            Err(Errno::ENOTTY)
+        );
+        assert_eq!(
+            back::<BiocPatrol>(&a).bp_bio.bio_status.bs_status,
+            BIO_STATUS_ERROR
+        );
+    }
+
+    #[test]
+    fn a_command_that_left_a_message_answers_zero() {
+        use crate::fs::testfs::TestGlue;
+        use sysdefs::dev::biovar::BIOC_SSOTHER_DEVT;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        sc.lock.write().dis_list.push(named_volume(
+            &node,
+            taskq(),
+            kind(SR_CAP_SYSTEM_DISK),
+            b"sd5",
+            2,
+        ));
+        let setstate = |status: i32, volid: i32, other: u16| {
+            let mut a = arg::<BiocSetstate>(|bs| {
+                bs.bs_other_id_type = other;
+                bs.bs_status = status;
+                bs.bs_volid = volid;
+            });
+            let r = sr_bio_handler::<TestGlue>(&node, &sc, None, BIOCSETSTATE, &mut a);
+            (r, back::<BiocSetstate>(&a).bs_bio.bio_status)
+        };
+
+        let (r, st) = setstate(9, 0, BIOC_SSOTHER_DEVT);
+        assert_eq!(r, Ok(()), "a message: 0");
+        assert_eq!(st.bs_status, BIO_STATUS_ERROR);
+        assert_eq!(st.bs_msg_count, 1);
+        assert!(last_msg(&sc.lock.read()).ends_with("unsupported state request 9"));
+
+        for (status, volid, other) in [
+            (BIOC_SSOFFLINE, 0, BIOC_SSOTHER_UNUSED),
+            (BIOC_SDSCRUB, 0, BIOC_SSOTHER_DEVT),
+            (BIOC_SSOFFLINE, 1, BIOC_SSOTHER_DEVT),
+            (BIOC_SSOFFLINE, -1, BIOC_SSOTHER_DEVT),
+        ] {
+            let (r, st) = setstate(status, volid, other);
+            assert_eq!(r, Err(Errno::EINVAL), "state {status}, volume {volid}");
+            assert_eq!(st.bs_status, BIO_STATUS_ERROR);
+            assert_eq!(st.bs_msg_count, 0, "started afresh, no message");
+        }
+    }
+
+    #[test]
+    fn a_volume_and_its_disks_are_reported_as_the_c_reports_them() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let sd = named_volume(&node, taskq(), kind(SR_CAP_SYSTEM_DISK), b"sd5", 2);
+        let mut ss = status();
+        ss.dis_list.push(sd.clone());
+        {
+            let mut hs = sc.hs_lock.write();
+            hs.list.push(spare(9, b"wd9a"));
+            hs.no = 1;
+        }
+
+        let vol = |ss: &ScState, id: i32| {
+            let mut bv = zeroed::<BiocVol>();
+            bv.bv_volid = id;
+            sr_ioctl_vol(&sc, ss, &mut bv).map(|()| bv)
+        };
+        let bv = vol(&ss, 0).expect("the volume");
+        assert_eq!(bv.bv_status, BIOC_SVONLINE);
+        assert_eq!(bv.bv_size, 2000 << 9);
+        assert_eq!((bv.bv_level, bv.bv_nodisk, bv.bv_percent), (1, 2, 0));
+        assert_eq!(bv.bv_dev[..4], *b"sd5\0");
+        assert_eq!(bv.bv_vendor[..8], *b"OPENBSD\0");
+
+        let hv = vol(&ss, 1).expect("the hot spare");
+        assert_eq!(
+            (hv.bv_status, hv.bv_level, hv.bv_nodisk),
+            (BIOC_SVONLINE, -1, 1)
+        );
+        assert_eq!(hv.bv_size, 500 << 9);
+        assert_eq!(hv.bv_dev[..5], *b"wd9a\0");
+        assert_eq!(hv.bv_vendor[..5], *b"wd9a\0");
+        assert_eq!(vol(&ss, 2).err(), Some(Errno::EINVAL));
+        assert_eq!(vol(&ss, -1).err(), Some(Errno::EINVAL));
+
+        // A rebuild reports how far it is.
+        sd.state.lock().vol_status = BIOC_SVREBUILD;
+        sd.meta.write().md.ssd_rebuild = 500;
+        assert_eq!(vol(&ss, 0).expect("the volume").bv_percent, 24);
+
+        let disk = |ss: &ScState, volid: i32, diskid: i32| {
+            let mut bd = zeroed::<BiocDisk>();
+            bd.bd_volid = volid;
+            bd.bd_diskid = diskid;
+            sr_ioctl_disk(&sc, ss, &mut bd).map(|()| bd)
+        };
+        // The chunk's status is the I/O path's.
+        sd.state.lock().io.set_status(1, BIOC_SDOFFLINE);
+        let bd = disk(&ss, 0, 1).expect("chunk 1");
+        assert_eq!(bd.bd_status, BIOC_SDOFFLINE);
+        assert_eq!(bd.bd_size, 1000 << 9);
+        assert_eq!((bd.bd_channel, bd.bd_target), (0, 1));
+        assert_eq!(bd.bd_vendor[..5], *b"wd1a\0");
+        assert_eq!(disk(&ss, 0, 2).err(), Some(Errno::EINVAL), "no key disk");
+        assert_eq!(disk(&ss, 0, -1).err(), Some(Errno::EINVAL));
+
+        let bd = disk(&ss, 1, 0).expect("the hot spare's disk");
+        assert_eq!(bd.bd_status, BIOC_SDHOTSPARE);
+        assert_eq!(bd.bd_size, 500 << 9);
+        assert_eq!((bd.bd_channel, bd.bd_target), (1, 0));
+        assert_eq!(disk(&ss, 1, 1).err(), Some(Errno::EINVAL));
+        assert_eq!(disk(&ss, 2, 0).err(), Some(Errno::EINVAL));
+    }
+
+    /// A crypto discipline's double: a key disk.
+    struct KeyDis;
+
+    impl SrDiscipline for KeyDis {
+        fn scsi_rw(&self, _sd: &SdRef, _wu: WuId) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn key_disk(&self) -> Option<crate::dev::softraidvar::KeyDisk> {
+            let mut devname = [0u8; 32];
+            devname[..4].copy_from_slice(b"sd8d");
+            Some(crate::dev::softraidvar::KeyDisk {
+                status: BIOC_SDONLINE,
+                size: 64,
+                devname,
+            })
+        }
+    }
+
+    #[test]
+    fn a_key_disk_follows_the_chunks() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let sd = named_volume(&node, taskq(), kind_of(Box::new(KeyDis), 0), b"sd6", 2);
+        let mut ss = status();
+        ss.dis_list.push(sd);
+
+        let mut bv = zeroed::<BiocVol>();
+        assert_eq!(sr_ioctl_vol(&sc, &ss, &mut bv), Ok(()));
+        assert_eq!(bv.bv_nodisk, 3);
+
+        let mut bd = zeroed::<BiocDisk>();
+        bd.bd_diskid = 2;
+        assert_eq!(sr_ioctl_disk(&sc, &ss, &mut bd), Ok(()));
+        assert_eq!((bd.bd_status, bd.bd_size), (BIOC_SDONLINE, 64 << 9));
+        assert_eq!(bd.bd_vendor[..5], *b"sd8d\0");
+        bd.bd_diskid = 3;
+        assert_eq!(sr_ioctl_disk(&sc, &ss, &mut bd), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn a_chunk_is_taken_offline_by_its_device() {
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let sd = named_volume(&node, taskq(), kind_of(Box::new(FreeDis), 0), b"sd5", 2);
+        sd.meta.write().chunks.clear();
+        let mut ss = status();
+        ss.dis_list.push(sd.clone());
+        let bs = |other_id: Dev| BiocSetstate {
+            bs_other_id_type: sysdefs::dev::biovar::BIOC_SSOTHER_DEVT,
+            bs_other_id: other_id,
+            bs_status: BIOC_SSOFFLINE,
+            ..zeroed()
+        };
+
+        assert_eq!(
+            sr_ioctl_setstate::<TestGlue>(&node, &sc, &mut ss, &bs(1)),
+            Ok(())
+        );
+        assert_eq!(sd.state.lock().io.status(1), BIOC_SDOFFLINE);
+        assert_eq!(sd.state.lock().io.status(0), BIOC_SDONLINE);
+        assert_eq!(msgs(&ss), 0);
+
+        assert_eq!(
+            sr_ioctl_setstate::<TestGlue>(&node, &sc, &mut ss, &bs(9)),
+            Err(Errno::EINVAL)
+        );
+        assert!(last_msg(&ss).ends_with("chunk not part of array"));
+    }
+
+    #[test]
+    fn createraid_refuses_before_any_volume_is_listed() {
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let mut ss = status();
+        let busy = named_volume(&node, taskq(), kind(SR_CAP_SYSTEM_DISK), b"sd5", 1);
+        ss.dis_list.push(busy);
+        let bc = |level: u16, len: usize| BiocCreateraid {
+            bc_level: level,
+            bc_dev_list_len: len as u16,
+            ..zeroed()
+        };
+
+        // Too long a list, and a list that cannot be copied in: no message.
+        assert_eq!(
+            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &bc(1, 1028), None),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &bc(1, 4), None),
+            Err(Errno::EINVAL),
+            "the list's address is 0"
+        );
+        assert_eq!(msgs(&ss), 0);
+
+        let boot = |ss: &mut ScState, level: u16, list: &[Dev]| {
+            sr_ioctl_createraid::<TestGlue>(
+                &node,
+                &sc,
+                ss,
+                &bc(level, list.len() * 4),
+                Some((list, None)),
+            )
+        };
+        assert_eq!(boot(&mut ss, 7, &[NODEV]), Err(Errno::EINVAL));
+        assert!(last_msg(&ss).ends_with("could not initialize discipline"));
+        assert_eq!(boot(&mut ss, 1, &[0]), Err(Errno::EINVAL));
+        let m = last_msg(&ss);
+        assert!(
+            m.contains("chunk ") && m.ends_with(" already in use"),
+            "{m}"
+        );
+        assert_eq!(boot(&mut ss, 1, &[]), Err(Errno::EINVAL));
+        assert!(last_msg(&ss).ends_with("invalid metadata format"));
+        assert_eq!(boot(&mut ss, 1, &[NODEV, NODEV]), Err(Errno::EINVAL));
+        assert!(last_msg(&ss).ends_with("invalid metadata format"));
+
+        assert_eq!(ss.dis_list.len(), 1, "the busy volume alone");
+        assert!((1..SR_MAX_LD).all(|t| sc.target(t).is_none()));
+    }
+
+    #[test]
+    fn a_volume_found_offline_is_unwound_and_answers_zero() {
+        use crate::base::task::taskq_create;
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let tq = taskq_create(b"srdis", 1, IPL_BIO, 0).expect("a queue");
+        let sd = named_volume(&node, tq, kind(SR_CAP_SYSTEM_DISK), b"sd5", 2);
+        sr_discipline_tasks::<TestGlue>(&sd);
+        for c in 0..2 {
+            sd.state.lock().io.set_status(c, BIOC_SDOFFLINE);
+        }
+        let mut ss = sc.lock.write();
+        ss.dis_list.push(sd.clone());
+        assert_eq!(
+            sr_createraid_attach::<TestGlue>(&sc, &mut ss, &sd, 0),
+            Ok(()),
+            "the resources' 0"
+        );
+        assert!(last_msg(&ss).ends_with("sd5 is offline, will not be brought online"));
+        assert!(ss.dis_list.is_empty());
+        drop(ss);
+        assert!(sd.iopool().is_none(), "no pool was made");
+        assert_eq!(MArc::count(&sd), 1, "the test's handle alone");
+    }
+
+    #[test]
+    fn a_volume_no_bus_probes_gives_its_target_back() {
+        use crate::base::task::taskq_create;
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let tq = taskq_create(b"srdis", 1, IPL_BIO, 0).expect("a queue");
+        let sd = named_volume(&node, tq, kind(SR_CAP_SYSTEM_DISK), b"sd5", 2);
+        sr_discipline_tasks::<TestGlue>(&sd);
+        let mut ss = sc.lock.write();
+        ss.dis_list.push(sd.clone());
+        assert_eq!(
+            sr_createraid_attach::<TestGlue>(&sc, &mut ss, &sd, 0),
+            Err(Errno::ENXIO)
+        );
+        assert!(last_msg(&ss).ends_with("scsi_probe_lun failed"));
+        assert!(ss.dis_list.is_empty());
+        drop(ss);
+        assert!(sc.target(1).is_none());
+        assert_eq!(sd.target(), 0);
+        assert!(sd.iopool().is_none(), "taken by the free");
+        assert_eq!(MArc::count(&sd), 1, "the test's handle alone");
+    }
+
+    #[test]
+    fn no_free_target_is_enxio() {
+        use crate::base::task::taskq_create;
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let other = volume_on(node.clone(), taskq(), kind(SR_CAP_SYSTEM_DISK), 1, 1);
+        for t in 1..SR_MAX_LD {
+            sc.targets.lock()[t] = Some(other.clone());
+        }
+        let tq = taskq_create(b"srdis", 1, IPL_BIO, 0).expect("a queue");
+        let sd = named_volume(&node, tq, kind(SR_CAP_SYSTEM_DISK), b"sd5", 2);
+        sr_discipline_tasks::<TestGlue>(&sd);
+        let mut ss = sc.lock.write();
+        ss.dis_list.push(sd.clone());
+        assert_eq!(
+            sr_createraid_attach::<TestGlue>(&sc, &mut ss, &sd, 0),
+            Err(Errno::ENXIO)
+        );
+        assert!(last_msg(&ss).ends_with("no free target for sd5"));
+        drop(ss);
+        assert_eq!(sd.target(), 0);
+        for t in 1..SR_MAX_LD {
+            assert!(MArc::ptr_eq(&sc.target(t).expect("kept"), &other));
+            sc.targets.lock()[t] = None;
+        }
+    }
+
+    /// A discipline that is no system disk: its start answers `start`.
+    struct StartDis {
+        start: Result<(), Errno>,
+    }
+
+    impl SrDiscipline for StartDis {
+        fn scsi_rw(&self, _sd: &SdRef, _wu: WuId) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn start_discipline(&self, _sd: &SdRef) -> Result<(), Errno> {
+            self.start
+        }
+    }
+
+    #[test]
+    fn a_volume_that_is_no_system_disk_is_named_after_its_first_chunk() {
+        use crate::base::task::taskq_create;
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let sc = sr_softc(&node);
+
+        let tq = taskq_create(b"srdis", 1, IPL_BIO, 0).expect("a queue");
+        let dis = Box::new(StartDis { start: Ok(()) });
+        let sd = named_volume(&node, tq, kind_of(dis, SR_CAP_AUTO_ASSEMBLE), b"sd5", 2);
+        sr_discipline_tasks::<TestGlue>(&sd);
+        // No name yet; the chunks offline, so that the save writes to none of them.
+        sd.meta.write().md.ssd_devname = [0; 32];
+        for c in 0..2 {
+            sd.state.lock().io.set_status(c, BIOC_SDOFFLINE);
+        }
+        let mut ss = sc.lock.write();
+        ss.dis_list.push(sd.clone());
+        assert_eq!(
+            sr_createraid_attach::<TestGlue>(&sc, &mut ss, &sd, BIOC_SCNOAUTOASSEMBLE),
+            Ok(())
+        );
+        assert_eq!(ss.dis_list.len(), 1);
+        drop(ss);
+        assert_eq!(sd.meta.read().md.ssd_devname[..5], *b"wd0a\0");
+        assert_eq!(sd.state.lock().io.devname[..5], *b"wd0a\0");
+        assert!(sd.state.lock().ready);
+        assert_eq!(sd.target(), 0, "no target");
+        assert_eq!(
+            sd.meta.read().md.ssdi().ssd_vol_flags & BIOC_SCNOAUTOASSEMBLE,
+            BIOC_SCNOAUTOASSEMBLE,
+            "the auto-assembly flag follows the request"
+        );
+
+        // A discipline that does not start: shut down, and the C's rv, 0, with no message.
+        let tq = taskq_create(b"srdis", 1, IPL_BIO, 0).expect("a queue");
+        let dis = Box::new(StartDis {
+            start: Err(Errno::EIO),
+        });
+        let sd = named_volume(&node, tq, kind_of(dis, 0), b"sd6", 2);
+        sr_discipline_tasks::<TestGlue>(&sd);
+        let mut ss = sc.lock.write();
+        let before = msgs(&ss);
+        ss.dis_list.push(sd.clone());
+        assert_eq!(
+            sr_createraid_attach::<TestGlue>(&sc, &mut ss, &sd, 0),
+            Ok(())
+        );
+        assert_eq!(msgs(&ss), before);
+        assert_eq!(ss.dis_list.len(), 1, "the first volume alone");
+        drop(ss);
+        assert_eq!(MArc::count(&sd), 1);
+    }
+
+    /// Tests that set the boot volume's uuid, one at a time.
+    static BOOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_volume_is_deleted_by_name_but_never_the_boot_volume() {
+        use crate::base::task::taskq_create;
+        use crate::fs::testfs::TestGlue;
+        let _boot = BOOT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let mut ss = sc.lock.write();
+        let del = |ss: &mut ScState, name: &[u8]| {
+            let mut bd = zeroed::<BiocDeleteraid>();
+            strlcpy(&mut bd.bd_dev, name);
+            sr_ioctl_deleteraid::<TestGlue>(ss, None, &bd)
+        };
+        assert_eq!(del(&mut ss, b"sd9"), Err(Errno::EPERM));
+        assert!(last_msg(&ss).ends_with("volume sd9 not found"));
+
+        let tq = taskq_create(b"srdis", 1, IPL_BIO, 0).expect("a queue");
+        let sd = named_volume(&node, tq, kind(SR_CAP_SYSTEM_DISK), b"sd5", 2);
+        sr_discipline_tasks::<TestGlue>(&sd);
+        sd.meta.write().chunks.clear();
+        ss.dis_list.push(sd.clone());
+
+        sr_set_bootuuid(&[b'5'; 16]);
+        assert_eq!(del(&mut ss, b"sd5"), Err(Errno::EPERM));
+        assert!(last_msg(&ss).ends_with("refusing to delete boot volume"));
+        assert_eq!(ss.dis_list.len(), 1);
+        sr_set_bootuuid(&[0; 16]);
+
+        assert_eq!(del(&mut ss, b"sd5"), Ok(()));
+        assert!(ss.dis_list.is_empty());
+        drop(ss);
+        assert!(sd.state.lock().deleted);
+        assert_eq!(
+            { sd.meta.read().md.ssdi().ssd_vol_flags },
+            BIOC_SCNOAUTOASSEMBLE
+        );
+        assert_eq!(MArc::count(&sd), 1);
+    }
+
+    #[test]
+    fn a_discipline_command_needs_a_volume_and_a_handler() {
+        let node = sr_node();
+        let mut ss = status();
+        let mut bd = zeroed::<BiocDiscipline>();
+        strlcpy(&mut bd.bd_dev, b"sd5");
+        assert_eq!(
+            sr_ioctl_discipline(&mut ss, None, &mut bd),
+            Err(Errno::EPERM)
+        );
+        assert!(last_msg(&ss).ends_with("volume sd5 not found"));
+
+        let sd = named_volume(&node, taskq(), kind(SR_CAP_SYSTEM_DISK), b"sd5", 1);
+        ss.dis_list.push(sd.clone());
+        let before = msgs(&ss);
+        assert_eq!(
+            sr_ioctl_discipline(&mut ss, None, &mut bd),
+            Err(Errno::EPERM),
+            "no handler: the C's 1"
+        );
+        assert_eq!(msgs(&ss), before);
+        assert_eq!(
+            sr_ioctl_discipline(&mut ss, Some(&sd), &mut zeroed()),
+            Err(Errno::EPERM),
+            "the disk's volume, whatever the name"
+        );
+    }
+
+    #[test]
+    fn installboot_checks_the_volume_the_area_and_the_sizes() {
+        use crate::fs::testfs::TestGlue;
+        let node = sr_node();
+        let mut ss = status();
+        let mut bb = zeroed::<BiocInstallboot>();
+        strlcpy(&mut bb.bb_dev, b"zz9");
+        assert_eq!(
+            sr_ioctl_installboot::<TestGlue>(&node, &mut ss, None, &bb),
+            Err(Errno::EINVAL)
+        );
+        assert!(last_msg(&ss).ends_with("volume zz9 not found"));
+
+        let sd = named_volume(&node, taskq(), kind(SR_CAP_SYSTEM_DISK), b"zz9", 1);
+        sd.meta.write().chunks.clear();
+        ss.dis_list.push(sd.clone());
+        assert_eq!(
+            sr_ioctl_installboot::<TestGlue>(&node, &mut ss, None, &bb),
+            Err(Errno::EINVAL),
+            "no disk zz9"
+        );
+        assert!(last_msg(&ss).ends_with("failed to get DUID for softraid volume"));
+
+        let duid = [1, 2, 3, 4, 5, 6, 7, 8];
+        let install = |ss: &mut ScState, bb: &BiocInstallboot| {
+            sr_installboot::<TestGlue>(&node, ss, &sd, bb, duid)
+        };
+        // Copies of no bytes, at an address that is mapped.
+        let base = crate::testutil::USER_BASE;
+        bb.bb_bootblk = base;
+        bb.bb_bootldr = base;
+
+        sd.meta.write().md.ssd_data_blkno = (SR_BOOT_OFFSET + SR_BOOT_SIZE as Daddr - 1) as u32;
+        assert_eq!(install(&mut ss, &bb), Err(Errno::EINVAL));
+        assert!(last_msg(&ss).ends_with("insufficient boot storage"));
+        sd.meta.write().md.ssd_data_blkno = (SR_BOOT_OFFSET + SR_BOOT_SIZE as Daddr) as u32;
+
+        for (blk, ldr, msg) in [
+            (65_537, 0, "boot block too large (65537 > 65536)"),
+            (u32::MAX, 0, "boot block too large (-1 > 65536)"),
+            (0, 163_841, "boot loader too large (163841 > 163840)"),
+        ] {
+            bb.bb_bootblk_size = blk;
+            bb.bb_bootldr_size = ldr;
+            // A status of BIO_MSG_COUNT messages takes no more: started afresh.
+            ss.status = zeroed();
+            assert_eq!(install(&mut ss, &bb), Err(Errno::EINVAL), "{msg}");
+            assert!(last_msg(&ss).ends_with(msg), "{msg}");
+        }
+
+        // A copy-in that faults: no message.
+        let before = msgs(&ss);
+        bb.bb_bootblk = 0;
+        bb.bb_bootblk_size = 1;
+        bb.bb_bootldr_size = 0;
+        assert_eq!(install(&mut ss, &bb), Err(Errno::EINVAL));
+        assert_eq!(msgs(&ss), before);
+        bb.bb_bootblk = base;
+        bb.bb_bootblk_size = 0;
+
+        // The boot item is made in front, counted, and updated after.
+        {
+            let mut m = sd.meta.write();
+            m.opt.push(var_item(0x40, 40, 0xa5));
+            m.md.ssdi_mut().ssd_opt_no = 1;
+        }
+        assert_eq!(install(&mut ss, &bb), Ok(()));
+        assert_eq!(install(&mut ss, &bb), Ok(()));
+        let m = sd.meta.read();
+        assert_eq!(m.opt.len(), 2);
+        assert_eq!({ m.md.ssdi().ssd_opt_no }, 2);
+        assert_eq!(
+            pod::at::<SrMetaOptHdr>(&m.opt[1], 0).map(|h| h.som_type),
+            Some(0x40)
+        );
+        assert_ne!({ m.md.ssdi().ssd_vol_flags } & BIOC_SCBOOTABLE, 0);
+        let sbm = pod::at::<SrMetaBoot>(&m.opt[0], 0).expect("a boot item");
+        assert_eq!(
+            ({ sbm.sbm_hdr.som_type }, { sbm.sbm_hdr.som_length }),
+            (SR_OPT_BOOT, size_of::<SrMetaBoot>() as u32)
+        );
+        assert_eq!(sbm.sbm_root_duid, duid);
+        assert_eq!(({ sbm.sbm_bootblk_size }, { sbm.sbm_bootldr_size }), (0, 0));
+        drop(m);
+
+        // A boot item shorter than the C's structure (a crafted one): refused, no message.
+        let mut short = MArray::new(M_DEVBUF, M_WAITOK, 24, |_| 0u8).expect("an item");
+        let hdr = SrMetaOptHdr {
+            som_type: SR_OPT_BOOT,
+            som_length: 24,
+            ..zeroed()
+        };
+        assert!(pod::put(&mut short, 0, &hdr));
+        sd.meta.write().opt = std::vec![short];
+        let before = msgs(&ss);
+        assert_eq!(install(&mut ss, &bb), Err(Errno::EINVAL));
+        assert_eq!(msgs(&ss), before);
+    }
+
+    /// The hot-plug calls a discipline was given: its volume's name and the action.
+    struct HotDis;
+
+    std::thread_local! {
+        static HOTPLUGS: core::cell::RefCell<std::vec::Vec<(u8, i32)>> =
+            const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    }
+
+    impl SrDiscipline for HotDis {
+        fn scsi_rw(&self, _sd: &SdRef, _wu: WuId) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn hotplug(&self, sd: &SdRef, _dk: &DiskRef, action: i32) {
+            let n = sd.meta.read().md.ssd_devname[2];
+            HOTPLUGS.with(|h| h.borrow_mut().push((n, action)));
+        }
+    }
+
+    #[test]
+    fn a_disk_is_told_to_each_ready_registered_volume() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let dk = crate::dev::disk::Disk::new(b"sd0", 0);
+        for (t, name, ready, registered) in [
+            (1, b"sd1", true, true),
+            (2, b"sd2", true, false),
+            (3, b"sd3", false, true),
+            (5, b"sd5", true, true),
+        ] {
+            let sd = named_volume(&node, taskq(), kind_of(Box::new(HotDis), 0), name, 1);
+            if registered {
+                sr_hotplug_register(&sd);
+            }
+            sd.state.lock().ready = ready;
+            sc.targets.lock()[t] = Some(sd);
+        }
+        let sd2 = sc.target(2).expect("volume 2");
+        sr_hotplug_register(&sd2);
+        sr_hotplug_unregister(&sd2);
+
+        sr_disk_hotplug(&sc, &dk, 1);
+        assert_eq!(
+            HOTPLUGS.with(|h| h.borrow_mut().split_off(0)),
+            [(b'1', 1), (b'5', 1)]
+        );
+        for t in [1, 2, 3, 5] {
+            sc.targets.lock()[t] = None;
+        }
+    }
+
+    #[test]
+    fn a_volume_s_disk_takes_bio_commands_and_refuses_the_cache_ones() {
+        use sysdefs::dev::dkio::DIOCGCACHE;
+        let sd = volume_of(Box::new(TestDis), 1, 1, 1);
+        let (sc, link) = front(&sd, 3);
+        sc.lock.write().dis_list.push(sd.clone());
+        let adapter = &link.bus.adapter;
+
+        let mut a = arg::<BiocInq>(|_| {});
+        assert_eq!(adapter.ioctl(&link, BIOCINQ, &mut a, 0), Ok(()));
+        assert_eq!(back::<BiocInq>(&a).bi_novol, 1);
+        assert_eq!(
+            adapter.ioctl(&link, DIOCGCACHE, &mut [0u8; 4], 0),
+            Err(Errno::EOPNOTSUPP)
+        );
+        assert_eq!(
+            adapter.ioctl(&link, DIOCGDINFO, &mut [0u8; 4], 0),
+            Err(Errno::ENOTTY)
+        );
+
+        sc.targets.lock()[3] = None;
+        assert_eq!(
+            adapter.ioctl(&link, BIOCINQ, &mut a, 0),
+            Err(Errno::ENODEV),
+            "no volume at the target"
+        );
+        sc.lock.write().dis_list.clear();
     }
 }
 /* </TESTS> */
