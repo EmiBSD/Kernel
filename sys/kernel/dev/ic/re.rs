@@ -201,6 +201,10 @@ use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::arm64::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
 use crate::dev::device::{DevRef, M_DEVBUF};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "rtl81x9reg.h's registers, bits and accessors, named as the C names them"
+)]
 use crate::dev::ic::rtl81x9reg::*;
 use crate::dev::mii::mii::{
     BMCR_ISO, BMCR_LOOP, MII_ANAR, MII_ANER, MII_ANLPAR, MII_BMCR, MII_BMSR, MII_PHYIDR1,
@@ -908,7 +912,8 @@ fn re_hwrev_flags(hwrev: u32, product: u16) -> (u32, Option<u32>) {
                 | RL_FLAG_WOL_MANLINK;
             Some(RL_JUMBO_MTU_6K)
         }
-        RL_HWREV_8168D => {
+        // The C's two cases, RL_HWREV_8168D and RL_HWREV_8168E, set the same flags.
+        RL_HWREV_8168D | RL_HWREV_8168E => {
             f |= RL_FLAG_PHYWAKE
                 | RL_FLAG_PHYWAKE_PM
                 | RL_FLAG_PAR
@@ -928,18 +933,6 @@ fn re_hwrev_flags(hwrev: u32, product: u16) -> (u32, Option<u32>) {
                 | RL_FLAG_AUTOPAD
                 | RL_FLAG_JUMBOV2
                 | RL_FLAG_WAIT_TXPOLL
-                | RL_FLAG_WOL_MANLINK;
-            Some(RL_JUMBO_MTU_9K)
-        }
-        RL_HWREV_8168E => {
-            f |= RL_FLAG_PHYWAKE
-                | RL_FLAG_PHYWAKE_PM
-                | RL_FLAG_PAR
-                | RL_FLAG_DESCV2
-                | RL_FLAG_MACSTAT
-                | RL_FLAG_CMDSTOP
-                | RL_FLAG_AUTOPAD
-                | RL_FLAG_JUMBOV2
                 | RL_FLAG_WOL_MANLINK;
             Some(RL_JUMBO_MTU_9K)
         }
@@ -1029,7 +1022,7 @@ fn re_revision_name(hwrev: u32) -> Option<&'static str> {
 
 /// The station address the EEPROM's words hold, low byte first in each word (the C's
 /// `letoh16` then `bcopy`).
-fn re_eeprom_enaddr(words: &[u16; ETHER_ADDR_LEN / 2]) -> [u8; ETHER_ADDR_LEN] {
+fn re_eeprom_enaddr(words: [u16; ETHER_ADDR_LEN / 2]) -> [u8; ETHER_ADDR_LEN] {
     let mut eaddr = [0u8; ETHER_ADDR_LEN];
     for (i, w) in words.iter().enumerate() {
         eaddr[2 * i..2 * i + 2].copy_from_slice(&w.to_le_bytes());
@@ -1175,7 +1168,7 @@ fn re_read_enaddr(regs: &RlRegs, flags: u32) -> [u8; ETHER_ADDR_LEN] {
     // Get station address from the EEPROM.
     let mut as_ = [0u16; ETHER_ADDR_LEN / 2];
     re_read_eeprom(regs, eewidth, &mut as_, RL_EE_EADDR);
-    re_eeprom_enaddr(&as_)
+    re_eeprom_enaddr(as_)
 }
 
 /// `re_attach`: the chip identified, the rings allocated, the core built and leaked, the
@@ -1759,39 +1752,36 @@ fn re_rx_harvest(sc: &RlCore, rx: &mut RlRx, ml: &mut MbufList) -> bool {
             continue;
         }
 
-        let m = match rx.head.take() {
-            Some(mut c) => {
-                let mut len = total_len % framelen;
-                if len == 0 {
-                    len = framelen;
-                }
-                // Special case: if there's 4 bytes or less in this buffer, the mbuf can be
-                // discarded: the last 4 bytes is the CRC, which we don't care about anyway.
-                if len <= ETHER_CRC_LEN as u32 {
-                    let t = c.tail.m_len().get();
-                    c.tail.m_len().set(t - (ETHER_CRC_LEN as u32 - len));
-                    drop(m);
-                    c.chain.push(c.tail);
-                } else {
-                    m.m_len().set(len - ETHER_CRC_LEN as u32);
-                    m_removehdr(&mut m);
-                    c.chain.push(c.tail);
-                    c.chain.push(m);
-                }
-                let Some(head) = c.chain.into_head() else {
-                    continue;
-                };
-                head.m_pkthdr()
-                    .len
-                    .set((total_len - ETHER_CRC_LEN as u32) as i32);
-                head
+        let m = if let Some(mut c) = rx.head.take() {
+            let mut len = total_len % framelen;
+            if len == 0 {
+                len = framelen;
             }
-            None => {
-                let len = total_len - ETHER_CRC_LEN as u32;
-                m.m_pkthdr().len.set(len as i32);
-                m.m_len().set(len);
-                m
+            // Special case: if there's 4 bytes or less in this buffer, the mbuf can be
+            // discarded: the last 4 bytes is the CRC, which we don't care about anyway.
+            if len <= ETHER_CRC_LEN as u32 {
+                let t = c.tail.m_len().get();
+                c.tail.m_len().set(t - (ETHER_CRC_LEN as u32 - len));
+                drop(m);
+                c.chain.push(c.tail);
+            } else {
+                m.m_len().set(len - ETHER_CRC_LEN as u32);
+                m_removehdr(&mut m);
+                c.chain.push(c.tail);
+                c.chain.push(m);
             }
+            let Some(head) = c.chain.into_head() else {
+                continue;
+            };
+            head.m_pkthdr()
+                .len
+                .set((total_len - ETHER_CRC_LEN as u32) as i32);
+            head
+        } else {
+            let len = total_len - ETHER_CRC_LEN as u32;
+            m.m_pkthdr().len.set(len as i32);
+            m.m_len().set(len);
+            m
         };
 
         // Do RX checksumming
@@ -1913,7 +1903,7 @@ fn re_tick(arg: &AnyArc) {
         return;
     };
 
-    let _s = splraise(IPL_NET);
+    let s = splraise(IPL_NET);
 
     let words = mii_tick(&sc.mii);
 
@@ -1921,7 +1911,7 @@ fn re_tick(arg: &AnyArc) {
         re_miibus_statchg(sc, words);
     }
 
-    drop(_s);
+    drop(s);
 
     let _ = Pin::static_ref(&sc.tick).add_sec(1);
 }
@@ -1975,7 +1965,9 @@ pub fn re_intr(sc: &'static RlCore) -> i32 {
 
     if sc.imtype() == RL_IMTYPE_SIM {
         if sc.timerintr.load(Ordering::Relaxed) {
-            if !(tx || rx) {
+            if tx || rx {
+                sc.regs.csr_write_4(RL_TIMERCNT, 1); // reload
+            } else {
                 // Nothing needs to be processed, fallback to use TX/RX interrupts.
                 re_setup_intr(sc, true, RL_IMTYPE_NONE);
 
@@ -1983,8 +1975,6 @@ pub fn re_intr(sc: &'static RlCore) -> i32 {
                 // interrupt masks.
                 re_rxeof(sc);
                 re_txeof(sc);
-            } else {
-                sc.regs.csr_write_4(RL_TIMERCNT, 1); // reload
             }
         } else if tx || rx {
             // Assume that using simulated interrupt moderation (hardware timer based) could
@@ -2334,7 +2324,7 @@ pub fn re_init(sc: &'static RlCore) -> Result<(), Errno> {
     // Init our MAC address. Even though the chipset documentation doesn't mention it, we
     // need to enter "Config register write enable" mode to modify the ID registers. The
     // address is read through an 8-byte zeroed copy (provisional 1211).
-    let (lo, hi) = re_idr_words(&sc.ac.ac_enaddr.get());
+    let (lo, hi) = re_idr_words(sc.ac.ac_enaddr.get());
     regs.csr_write_1(RL_EECMD, RL_EEMODE_WRITECFG);
     regs.csr_write_4(RL_IDR4, hi);
     regs.csr_write_4(RL_IDR0, lo);
@@ -2424,9 +2414,9 @@ pub fn re_init(sc: &'static RlCore) -> Result<(), Errno> {
 
 /// The words `re_init` writes to `RL_IDR0` and `RL_IDR4`: the address's bytes, low first,
 /// with two zero bytes after it (the C's union reads two bytes past it; provisional 1211).
-fn re_idr_words(enaddr: &[u8; ETHER_ADDR_LEN]) -> (u32, u32) {
+fn re_idr_words(enaddr: [u8; ETHER_ADDR_LEN]) -> (u32, u32) {
     let mut eaddr = [0u8; 8];
-    eaddr[..ETHER_ADDR_LEN].copy_from_slice(enaddr);
+    eaddr[..ETHER_ADDR_LEN].copy_from_slice(&enaddr);
     (
         u32::from_le_bytes([eaddr[0], eaddr[1], eaddr[2], eaddr[3]]),
         u32::from_le_bytes([eaddr[4], eaddr[5], eaddr[6], eaddr[7]]),
@@ -2939,7 +2929,7 @@ mod tests {
     #[test]
     fn the_eeprom_words_give_the_address_low_byte_first() {
         assert_eq!(
-            re_eeprom_enaddr(&[0x3412, 0x7856, 0xbc9a]),
+            re_eeprom_enaddr([0x3412, 0x7856, 0xbc9a]),
             [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]
         );
     }
@@ -2947,10 +2937,7 @@ mod tests {
     #[test]
     fn the_id_registers_get_the_address_and_two_zero_bytes() {
         // Provisional 1211: the C's union reads the two bytes past the address.
-        assert_eq!(
-            re_idr_words(&[1, 2, 3, 4, 5, 6]),
-            (0x0403_0201, 0x0000_0605)
-        );
+        assert_eq!(re_idr_words([1, 2, 3, 4, 5, 6]), (0x0403_0201, 0x0000_0605));
     }
 
     #[test]
@@ -3282,8 +3269,8 @@ mod tests {
             );
             assert_eq!(u32::from_le(d.rl_bufaddr_lo), seg.addr as u32);
             // The cluster is the frame's length, shifted for the payload's alignment.
-            let m = g.maps[0].lent().expect("a cluster");
-            assert_eq!(m.m_len().get(), framelen);
+            assert_eq!(g.maps[0].mapsize(), framelen as usize);
+            assert_eq!(seg.len, framelen as usize);
             assert!(!g.maps[n as usize].is_loaded());
         }
 
