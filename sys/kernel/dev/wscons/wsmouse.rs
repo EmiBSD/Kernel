@@ -2441,6 +2441,30 @@ pub(crate) mod tests {
         Box::new(FakeMouse)
     }
 
+    /// `an_attached_mouse_feeds_its_mux`'s own count: `ENABLED` is shared with every other
+    /// test that opens a `FakeMouse`, and those run in parallel with it.
+    static UNIT30_ENABLED: AtomicI32 = AtomicI32::new(0);
+
+    /// The fake driver of `an_attached_mouse_feeds_its_mux`: `FakeMouse` counted apart.
+    struct Unit30Mouse;
+
+    impl WsMouse for Unit30Mouse {
+        fn enable(&self) -> Result<(), Errno> {
+            UNIT30_ENABLED.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn ioctl(&self, cmd: u64, data: &mut [u8], flag: i32) -> Result<bool, Errno> {
+            FakeMouse.ioctl(cmd, data, flag)
+        }
+        fn disable(&self) {
+            UNIT30_ENABLED.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn unit30_ops(_parent: &DevRef) -> Box<dyn WsMouse> {
+        Box::new(Unit30Mouse)
+    }
+
     /// A row of nothing: the fixture's node is never attached.
     struct NoRow;
 
@@ -3385,7 +3409,7 @@ pub(crate) mod tests {
             let _ = WSMOUSE_UNITS.grow(&mut w, 30);
             let _none = WSMOUSE_UNITS.set(&mut w, 30, Some(dev.clone()));
         }
-        let args = WsMouseArgs { ops: fake_ops };
+        let args = WsMouseArgs { ops: unit30_ops };
         THIS.attach(Some(&parent), &dev, &Aux::Typed(&args));
         let unit = dev.unit();
         assert_eq!(unit, 30);
@@ -3421,15 +3445,15 @@ pub(crate) mod tests {
 
         // Opening /dev/wsmouseN takes the mouse out of its mux; closing puts it back.
         let d = makedev(68, unit as u32);
-        let before = ENABLED.load(Ordering::Relaxed);
+        let before = UNIT30_ENABLED.load(Ordering::Relaxed);
         wsmouseopen::<Kg>(d, FREAD, 0, p).unwrap();
         assert!(list(mux).is_empty());
         assert_eq!(wsmouseopen::<Kg>(d, FREAD, 0, p), Err(Errno::EBUSY));
-        assert_eq!(ENABLED.load(Ordering::Relaxed), before + 1);
+        assert_eq!(UNIT30_ENABLED.load(Ordering::Relaxed), before + 1);
         let mut t = [0u8; 4];
         wsmouseioctl::<Kg>(d, WSMOUSEIO_GTYPE, &mut t, FREAD, p).unwrap();
         wsmouseclose::<Kg>(d, FREAD, 0, None).unwrap();
-        assert_eq!(ENABLED.load(Ordering::Relaxed), before);
+        assert_eq!(UNIT30_ENABLED.load(Ordering::Relaxed), before);
         assert_eq!(list(mux), [(WSMUX_MOUSE, unit)]);
         assert_eq!(
             wsmouseopen::<Kg>(makedev(68, 99), FREAD, 0, p),
