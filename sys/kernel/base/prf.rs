@@ -115,6 +115,8 @@
 //!   `ttycheckoutq` allowed it and to the log but NUL, CR and DEL (`kputchar`'s `TOLOG` leg);
 //!   the console legs of `kputchar` (`TOCONS`, `TODDB`) are never asked for here. Compiled
 //!   always: the kernel crate has no feature for nfs's server, and unused they cost nothing.
+//! - `%b` is [`Bitmask`], LZ's `subr_prf.rs` adaptor of the same name (N7.7a): it was mbuf's
+//!   private `Bits` until nvme(4)'s bio status became its second user.
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -136,6 +138,61 @@ impl core::fmt::Display for Str<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         for &c in self.0.iter().take_while(|&&c| c != 0) {
             core::fmt::Write::write_char(f, char::from(c))?;
+        }
+        Ok(())
+    }
+}
+
+/// `%b` (subr_prf.c's `kprintf`): a value followed by the names of its set bits, from a
+/// descriptor string of the form `"\x10\x01FLAG1\x02FLAG2..."`: the first byte is the base
+/// (8, 10 or 16) the value is printed in, then each bit's number (a byte at most `' '`,
+/// counted from 1, or a byte with the high bit set, counted from 0) followed by its name.
+/// `Bitmask(0x5, b"\x10\x01READ\x02WRITE\x03EXEC")` prints `5<READ,EXEC>`; a zero value
+/// prints its digits only. The kernel's one `%b` printer (mbuf's `m_print`, nvme's bio
+/// status).
+pub struct Bitmask<'a>(pub u64, pub &'a [u8]);
+
+impl fmt::Display for Bitmask<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some((&base, mut b)) = self.1.split_first() else {
+            return Ok(());
+        };
+        let v = self.0;
+        match base {
+            8 => write!(f, "{v:o}")?,
+            10 => write!(f, "{v}")?,
+            16 => write!(f, "{v:x}")?,
+            _ => return Ok(()),
+        }
+        if v == 0 {
+            return Ok(());
+        }
+        let mut any = false;
+        while let Some((&bit, rest)) = b.split_first() {
+            b = rest;
+            if bit == 0 {
+                break;
+            }
+            let n = if bit & 0x80 != 0 {
+                bit & 0x7f
+            } else if bit <= b' ' {
+                bit - 1
+            } else {
+                bit
+            };
+            let name_len = b.iter().take_while(|&&c| c > b' ' && c & 0x80 == 0).count();
+            let (name, rest) = b.split_at(name_len);
+            b = rest;
+            if n < 64 && v & (1u64 << n) != 0 {
+                f.write_str(if any { "," } else { "<" })?;
+                for &c in name {
+                    fmt::Write::write_char(f, char::from(c))?;
+                }
+                any = true;
+            }
+        }
+        if any {
+            f.write_str(">")?;
         }
         Ok(())
     }
@@ -254,6 +311,27 @@ mod tests {
         assert_eq!(site(), Errno::ENOSYS);
         assert_eq!(site(), Errno::ENOSYS);
         assert_eq!(testutil::printf_count("unported: prf test gap\n"), 1);
+    }
+
+    #[test]
+    fn bitmask_prints_the_set_bits_names_as_kprintf() {
+        use std::format;
+        let d = b"\x10\x01READ\x02WRITE\x03EXEC";
+        for (v, want) in [
+            (0x5, "5<READ,EXEC>"),
+            (0x2, "2<WRITE>"),
+            (0, "0"),
+            (0x8, "8"),
+        ] {
+            assert_eq!(format!("{}", Bitmask(v, d)), want);
+        }
+        // Octal and decimal bases, a bit numbered from 0 by its high bit.
+        assert_eq!(
+            format!("{}", Bitmask(9, b"\x08\x01ONE\x04FOUR")),
+            "11<ONE,FOUR>"
+        );
+        assert_eq!(format!("{}", Bitmask(0x40, b"\x0a\x86SIX")), "64<SIX>");
+        assert_eq!(format!("{}", Bitmask(3, b"\x05")), "");
     }
 
     #[test]

@@ -3364,7 +3364,7 @@ notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Au
 rust = "sys/bsd/dev/bio.rs"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
-notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi, nvme and softraid (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7a, N7.7c, N7.7f part D, N8)"
+notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi and softraid (nvme's went at N7.7a) (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7c, N7.7f part D, N8)"
 
 [[module]]
 rust = "sys/bsd/dev/biovar.rs"
@@ -3727,27 +3727,6 @@ notes = "M16a: the whole header: main status bits, ST0-ST3 bits with their %b st
 [[module]]
 rust = "sys/bsd/dev/ic/ns16550reg.rs"
 lz = ["sys/dev/ic/ns16550reg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvme.rs"
-lz = ["sys/dev/ic/nvme.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/dev/sensors.rs", "sys/bsd/scsi/scsi_native.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmeio.rs"
-lz = ["sys/dev/ic/nvmeio.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmereg.rs"
-lz = ["sys/dev/ic/nvmereg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmevar.rs"
-lz = ["sys/dev/ic/nvmevar.rs"]
 status = "inherited"
 
 [[module]]
@@ -5366,9 +5345,21 @@ status = "redesigned"
 notes = "N7.8c: vmx(4)'s registers and device structures in the kernel, the structures sysdefs::abi_pod! values read and written whole in their DmaBufs; offsets usize; 0 unsafe"
 
 [[module]]
-rust = "sys/bsd/dev/pci/nvme_pci.rs"
+rust = "sys/kernel/dev/pci/nvme_pci.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/nvme_pci.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.7a: nvme(4)'s PCI front as a native Driver (NVME_PCI, cfdata[31] on arm64 through Cfdata::native): the softc holds the core nvme_attach publishes, the chipset and the interrupt's cookie; the handler reads the core through the softc's counted handle (an interrupt before the core is not mine); registers unmapped only when the attach failed before the core; bio(4)'s entry nvme_pci_bioctl; bsd's copy deleted"
+
+[[module.fn]]
+lz = "sys/dev/pci/nvme_pci.rs::NvmePciSoftc"
+native = ["NvmePci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/nvme_pci.rs::NVME_PCI_CA"
+native = ["NvmePciDriver", "NVME_PCI"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
@@ -15087,6 +15078,24 @@ kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
 
 [[module]]
+rust = "sys/lib/sysdefs/dev/nvmeio.rs"
+lz = ["sys/dev/ic/nvmeio.rs"]
+status = "redesigned"
+notes = "N7.7a: <dev/ic/nvmeio.h> in sysdefs for the kernel's nvme(4); struct nvme_pt_cmd and struct nvme_pt_status AbiPod through abi_pod!; sizes and member offsets pinned against the C compiler's values"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmeio.rs::NvmePtStatus::to_bytes"
+native = []
+kind = "dropped"
+reason = "the structure is AbiPod (abi_pod!), so its 20 bytes in member order are hal::user::bytes_of's at the copyout; the layout test pins the member offsets"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmeio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
 rust = "sys/lib/sysdefs/dev/mtio.rs"
 lz = ["sys/sys/mtio.rs"]
 status = "redesigned"
@@ -18956,7 +18965,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -28559,6 +28568,533 @@ lz = "sys/arch/arm64/include/efivar.rs::EfiSoftc"
 native = ["EfiDev", "sys/hal/cpu/efi.rs::EfiRuntime", "EfiTodr"]
 kind = "split"
 lines = "L58-L78"
+
+[[module]]
+rust = "sys/kernel/dev/ic/nvme.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/nvme.rs", "sys/dev/ic/nvmevar.rs"]
+status = "redesigned"
+notes = "N7.7a: nvme(4) in the kernel, absorbing nvmevar: a counted core (registers, the function's DMA tag, one IPL_BIO state lock over the slots, both queues and the namespaces, sc_lock), slots with a closed state and an index free list, XsMap-owned transfers, DmaBuf queues and identify pages, T1 for the poll's time-out, a two-stage attach, the bio(4) and sensor halves; nvme_ops is not a trait (aplns is not in the tree, U305)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NvmePollState"
+native = ["SlotState", "Waited"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NvmeAttachUnwind"
+native = ["Nvme::unwind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NVME_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::NVME_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NVME_SWITCH"
+native = ["NvmeAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NVME_OPS"
+native = ["Nvme::enable", "q_alloc", "q_submit", "Nvme::reap"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NvmeBioArg"
+native = []
+kind = "dropped"
+reason = "the bio(4) structures are AbiPod (sysdefs), read out of the ioctl's bytes and written back by hal::mem::pod::at and put in Nvme::bioctl; no marker trait"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_link_softc"
+native = []
+kind = "dropped"
+reason = "the adapter is NvmeAdapter(MArc<Nvme>), the counted core itself; no softc pointer to recover from the bus"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_io_ccb"
+native = ["Nvme::index"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_xs_ccb"
+native = ["Nvme::index"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_cookie"
+native = []
+kind = "dropped"
+reason = "no void * cookie: the io pool is NvmePool(MArc<Nvme>) and the interrupt handler receives the front's softc as a counted AnyArc (sys/kernel/dev/pci/nvme_pci.rs::nvme_pci_intr)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io_get"
+native = ["Nvme::io_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_read8"
+native = ["Regs::read8"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_write8"
+native = ["Regs::write8"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dumpregs"
+native = []
+kind = "dropped"
+reason = "a debugging aid nvme.c calls from nowhere; no behaviour depends on it"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_enable"
+native = ["Nvme::enable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_resume"
+native = ["Nvme::resume"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_probe"
+native = ["Nvme::scsi_probe", "NvmeAdapter::dev_probe"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_shutdown"
+native = ["Nvme::shutdown"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_cmd"
+native = ["Nvme::scsi_cmd", "NvmeAdapter::scsi_cmd"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_minphys"
+native = ["NvmeAdapter::dev_minphys"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io"
+native = ["Nvme::scsi_io", "Nvme::finish_polled"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccb_xs"
+native = []
+kind = "dropped"
+reason = "the transfer is owned by its slot's XsMap from load to completion and taken out of it by Nvme::reap; no pointer back from the ccb"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io_fill"
+native = ["Nvme::scsi_io"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io_done"
+native = ["Nvme::reap", "slot_unload", "xs_complete"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_sync"
+native = ["Nvme::scsi_sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_sync_fill"
+native = ["Nvme::scsi_sync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_sync_done"
+native = ["Nvme::reap", "xs_complete"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_inq"
+native = ["Nvme::scsi_inq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_xs_ns"
+native = ["Nvme::ns_reply"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_inquiry"
+native = ["Nvme::scsi_inquiry"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_copy_reply"
+native = ["copy_reply"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_capacity16"
+native = ["Nvme::scsi_capacity16"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_capacity"
+native = ["Nvme::scsi_capacity"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_free"
+native = ["Nvme::scsi_free", "NvmeAdapter::dev_free"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_passthrough_cmd"
+native = ["Nvme::passthrough", "Nvme::passthrough_slot"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_ioctl"
+native = ["Nvme::scsi_ioctl", "NvmeAdapter::ioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_enter"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_enter_locked"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_leave_locked"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_leave"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_sqe_write"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_submit"
+native = ["q_submit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_poll"
+native = ["Nvme::poll_cmd", "Nvme::wait", "Nvme::take_polled"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_poll_fill"
+native = ["Nvme::poll_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_poll_done"
+native = ["Nvme::take_polled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_sqe_fill"
+native = ["Nvme::poll_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_empty_done"
+native = ["Done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_cq_done"
+native = []
+kind = "dropped"
+reason = "the standard controller's op_cq_done does nothing, and nvme_ops is not a hook table here (aplns(4) is not in the tree, U305): Nvme::reap has no hook to call"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_complete"
+native = ["Nvme::reap", "Nvme::complete", "Batch"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_identify"
+native = ["Nvme::identify"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_create"
+native = ["Nvme::q_create"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_delete"
+native = ["Nvme::q_delete"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_fill_identify"
+native = ["Nvme::identify"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccbs_alloc"
+native = ["ccbs_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccb_get"
+native = ["Nvme::ccb_get", "NvmePool::io_get"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccb_put"
+native = ["Nvme::ccb_put", "NvmePool::io_put"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccbs_free"
+native = []
+kind = "dropped"
+reason = "the slots (an MArray<Slot>, each with its XsMap) and the PRP lists' DmaBuf are NvmeState's and freed by Drop (Nvme::unwind takes the PRP lists out on a failed attach)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_alloc"
+native = ["q_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_reset"
+native = ["Nvme::q_reset_admin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_free"
+native = []
+kind = "dropped"
+reason = "a Queue owns its two DmaBufs: taking it out of NvmeState (Nvme::unwind, Nvme::q_delete) frees them by Drop"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dmamem_alloc"
+native = ["dmamem_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dmamem_sync"
+native = []
+kind = "dropped"
+reason = "each site calls hal's DmaBuf::sync on the range it means; the helper added nothing"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dmamem_free"
+native = []
+kind = "dropped"
+reason = "a DmaBuf frees its memory and unloads its map on Drop"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bio_arg"
+native = []
+kind = "dropped"
+reason = "hal::mem::pod::at reads the AbiPod structure out of the ioctl's bytes (Nvme::bioctl)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bio_put"
+native = []
+kind = "dropped"
+reason = "hal::mem::pod::put writes the whole structure back (Nvme::bioctl), as the C's ioctl copies its data out whole"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bio_status_bytes"
+native = []
+kind = "dropped"
+reason = "struct bio_status is AbiPod inside the structure Nvme::bioctl writes back with hal::mem::pod::put; no byte view by hand"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl"
+native = ["Nvme::bioctl", "sys/kernel/dev/pci/nvme_pci.rs::nvme_pci_bioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_sdname"
+native = ["Nvme::bioctl_sdname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_inq"
+native = ["Nvme::bioctl_inq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_vol"
+native = ["Nvme::bioctl_vol"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_disk"
+native = ["Nvme::bioctl_disk", "nvme_disk_report", "DiskReport"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeDmamem"
+native = []
+kind = "dropped"
+reason = "struct nvme_dmamem is hal's DmaBuf (the map, the segment, the kernel mapping, the size, freed on Drop)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeDoneFn"
+native = ["Done"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeFillFn"
+native = []
+kind = "dropped"
+reason = "each caller builds its NvmeSqe whole and q_submit writes it into the ring; no fill callback"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeCookie"
+native = ["SlotState"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeCcb"
+native = ["Slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeQueue"
+native = ["Queue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeNamespace"
+native = ["IdPage"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeQAllocFn"
+native = []
+kind = "dropped"
+reason = "nvme_ops is not a hook table here (aplns(4) is not in the tree, U305); q_alloc is the standard controller's"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeOps"
+native = []
+kind = "dropped"
+reason = "nvme_ops is not a hook table here (aplns(4), its only other user, is not in the tree, U305): the standard controller's operations are Nvme::enable, q_alloc and q_submit's own steps"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc"
+native = ["Nvme", "NvmeState", "Ident", "sys/kernel/dev/pci/nvme_pci.rs::NvmePci"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::regs"
+native = ["Regs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::dmat"
+native = ["Nvme"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::ops"
+native = []
+kind = "dropped"
+reason = "no ops table (U305)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::admin_q"
+native = ["NvmeState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::io_q"
+native = ["NvmeState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::ccb"
+native = ["Nvme::index"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::identify"
+native = ["Nvme::mdts", "Nvme::nn", "IdPage::ctrl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::namespace"
+native = ["Nvme::ns_reply"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::ns_ident"
+native = ["IdPage::ns"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_map"
+native = []
+kind = "dropped"
+reason = "a DmaBuf's own map (hal), reached by its methods"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_len"
+native = []
+kind = "dropped"
+reason = "DmaBuf::len (hal)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_dva"
+native = []
+kind = "dropped"
+reason = "the address of DmaBuf::seg (hal)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_kva"
+native = []
+kind = "dropped"
+reason = "no kernel pointer: the driver reads and writes a DmaBuf through its copy_in/copy_out and pod views (hal)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_read4"
+native = ["Regs::read4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_write4"
+native = ["Regs::write4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_barrier"
+native = ["Regs::barrier"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/ic/nvmereg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/nvmereg.rs"]
+status = "redesigned"
+notes = "N7.7a: nvmereg.h in the kernel: every structure AbiPod through abi_pod! (written into and read out of the driver's DmaBufs), the entry union the PRP view alone (nvme.c builds no SGL), the nvme_sqe_q and nvme_sqe_io views through hal::mem::pod::view_mut (LZ: two pointer casts and two union reads in unsafe); bsd's copy deleted"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmereg.rs::NvmeSqeEntry::fmt"
+native = []
+kind = "dropped"
+reason = "the hand-written Debug of LZ's union (it printed the PRP view); the entry is a struct of that view now and derives Debug, which prints the same two entries"
 
 [[module]]
 rust = "sys/kernel/dev/ic/pluart.rs"

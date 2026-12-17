@@ -67,7 +67,7 @@ pub mod scsiconf {
     pub use super::scsi_native::{
         SCSIBUS_CA, SCSIBUS_CD, ScsiAdapter, ScsiAdapterIoctlFn, ScsiDevProbeFn, ScsiIo,
         ScsiIoGetFn, ScsiIoPutFn, ScsiIopool, ScsiLink, ScsiXfer, ScsibusAttachArgs, ScsibusSoftc,
-        scsi_detach_lun, scsi_get_link, scsi_link_sd, scsi_probe_lun, scsiprint,
+        scsi_detach_lun, scsi_get_link, scsi_probe_lun, scsiprint,
     };
     pub use kernel::dev::scsi::scsiconf::*;
 }

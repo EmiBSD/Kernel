@@ -26,6 +26,7 @@
 //! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
 //! `azalia` and `azalia_codec` (N7.12c part A): azalia(4)'s codec walk and generic codec
 //! support over [`azalia::HdaLink`], not wired until part B writes the controller.
+//! nvme(4)'s front (`nvme_pci`) since N7.7a.
 
 pub mod azalia;
 pub mod azalia_codec;
@@ -33,6 +34,7 @@ pub mod ehci_pci;
 pub mod if_vmx;
 pub mod if_vmxreg;
 pub mod mpi_pci;
+pub mod nvme_pci;
 pub mod ohci_pci;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/pci/pci.c
 pub mod pci;

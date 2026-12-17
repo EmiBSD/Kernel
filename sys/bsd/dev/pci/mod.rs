@@ -24,8 +24,7 @@
 //! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
 //! descriptions and `pci_quirks` the multi/mono-function quirk table (both the kernel's since
 //! N7.5a, re-exported here); `virtio_pci` (with
-//! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `nvme_pci` the NVM
-//! Express front-end (`nvme* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
+//! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
 //! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`, M12; the HD Audio
 //! controller, azalia(4), is the kernel's since N7.12c); `puc` (with `pucvar`
@@ -82,7 +81,6 @@ pub mod if_ne_pci;
 #[cfg(machine_x86)]
 pub mod if_pcn;
 pub mod if_re_pci;
-pub mod nvme_pci;
 // pci(4) and its BAR decoding are the kernel's (N7.5a, the image's since N7.5d); the legacy
 // drivers reach them through the edge under LZ's module names.
 pub use pci_native as pci;

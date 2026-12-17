@@ -177,17 +177,19 @@ in `GENERIC`.
   `pci_mapreg_map::<R>(pa, reg, type, DevCache::Device, maxsize)` does the three in one call,
   the BAR assigned first if the firmware left it unplaced, and returns the `Mmio<R>` and the
   BAR's base (`sys/kernel/dev/pci/pci_map.rs`, N7.10a; arm64 only until N10, with a twin
-  returning `ENXIO` elsewhere; the USB controllers' fronts, mpi(4), N7.7c, and azalia,
-  N7.12c, use it).
+  returning `ENXIO` elsewhere; the USB controllers' fronts, mpi(4), N7.7c, azalia, N7.12c,
+  and nvme_pci, N7.7a, use it).
 - **Interrupts**: `pa.pc.intr_map(pa)` (or `intr_map_msi`, `intr_map_msix`), then
   `pa.pc.intr_establish(ih, level, cpu, IntrHandler::Shared(f, arg), name)`, which returns the
   `PciEstablished` the detach hands to `intr_disestablish`; `intr_string(ih)` is the attach
   line's text.
-- **DMA**: `pa.dmat` is the bus's tag for maps (`map_create`); the memory is
-  `km::bus_dma_memory(coherent)`. Correct without an IOMMU (section 9). A host adapter
-  (mpi(4), N7.7c) takes its command memory from the same tag: `DmaBuf::alloc(dmat.memory(),
-  &DmaReq { .. })`, one buffer for the frames inside its state lock, and an `XsMap` per slot
-  for the transfers.
+- **DMA**: `pa.dmat` is the bus's tag for maps (`map_create`) and, through `memory()`, for
+  the memory a controller shares with the device (`DmaBuf::alloc(dmat.memory(), ..)`, the C's
+  one `sc_dmat`): both halves from the function's tag are correct behind an IOMMU (the
+  SMMU's tag is the function's). `km::bus_dma_memory(coherent)` is correct only without one
+  (section 9). A host adapter
+  (mpi(4), N7.7c; nvme(4), N7.7a) takes its command memory from that tag: one buffer for the
+  frames or queues inside its state lock, and an `XsMap` per slot for the transfers.
 - **Bridges**: a driver that is itself a bus (ppb(4)) offers a `PciBusArgs` with
   `config_found_sm`, and clones the extents it lends (counted `ExtentHandle`s).
 
