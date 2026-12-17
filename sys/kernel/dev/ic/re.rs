@@ -162,6 +162,11 @@
 //!   at the attach (`RL_IMTYPE_SIM`) as in the C, where `re_setup_intr` only applies the type
 //!   it is given. Everything else of the softc is written once at the attach. The brief's
 //!   `cfg` mutex is not here: no state is left for it.
+//! - `re_reinit`, the `systq` task that does `re_intr`'s reinitialisation (provisional 1214),
+//!   runs `re_init` only while the interface is `IFF_RUNNING`, a test the C's inline call
+//!   lacks: the task runs later than the C's call, and an interface stopped in between
+//!   (`ifconfig down`, a detach's `re_stop`) stays stopped, as it would had the C's
+//!   reinitialisation come first.
 //! - `re_tick` takes the words `mii_tick` gathered under mii(4)'s lock (one lock pair, the
 //!   C's one `splnet`).
 //! - The `void *` callbacks are the traits' methods; the timeout holds a counted handle to
