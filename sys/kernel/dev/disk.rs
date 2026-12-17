@@ -2060,7 +2060,7 @@ pub fn findblkname(maj: i32) -> Option<&'static [u8]> {
 
 /// `blktochr`: the character device of a block device (the machine's `chrtoblktbl[]`,
 /// walked through the device switch's `chrtoblk`), `NODEV` for none.
-fn blktochr<G: ProcGlue>(dev: Dev) -> Dev {
+pub fn blktochr<G: ProcGlue>(dev: Dev) -> Dev {
     let sw = crate::fs::spec::devsw::<G>();
     let blkmaj = major(dev);
 

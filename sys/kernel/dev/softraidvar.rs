@@ -86,7 +86,6 @@ use hal::ds::owned::OwnedList;
 use hal::mem::malloc::{MArc, MArray};
 use hal::mem::pod;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
-use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Rwlocked;
 use hal::sync::slot::ReadMostly;
 use hal::user::zeroed;
@@ -95,7 +94,7 @@ use sysdefs::base::types::{Daddr, Dev};
 use sysdefs::dev::biovar::{BioStatus, BiocCreateraid, BiocDiscipline};
 use sysdefs::dev::softraidvar::{
     SR_META_SIZE, SR_OLD_META_OPT_SIZE, SR_OPT_BOOT, SR_OPT_CRYPTO, SR_OPT_KEYDISK, SrMetaBoot,
-    SrMetaChunk, SrMetaCrypto, SrMetaKeydisk, SrMetaOptHdr, SrMetadata,
+    SrMetaChunk, SrMetaCrypto, SrMetaKeydisk, SrMetaOptHdr, SrMetadata, SrUuid,
 };
 
 use crate::assert::kpanic;
@@ -1385,6 +1384,35 @@ impl Default for SdMeta {
     }
 }
 
+/// `struct sr_boot_chunk`: a chunk the boot probe found (`sr_meta_native_bootprobe`).
+pub struct SrBootChunk {
+    /// `*sbc_metadata`: its metadata's header, validated.
+    pub md: SrMetadata,
+    /// `sbc_mm`: its partition.
+    pub mm: Dev,
+    /// `sbc_chunk_id`: the header's chunk id, once `sr_boot_assembly` took the chunk.
+    pub chunk_id: u32,
+}
+
+/// `struct sr_boot_volume`: a volume `sr_boot_assembly` gathers chunks into, from the first
+/// chunk's header.
+pub struct SrBootVolume {
+    /// `sbv_uuid`.
+    pub uuid: SrUuid,
+    /// `sbv_level`.
+    pub level: u32,
+    /// `sbv_volid`.
+    pub volid: u32,
+    /// `sbv_chunk_no`: the chunks the volume has.
+    pub chunk_no: u32,
+    /// `sbv_flags`: the volume's `ssd_vol_flags`.
+    pub flags: u32,
+    /// `sbv_chunks_found`.
+    pub chunks_found: u32,
+    /// `sbv_chunks`: by chunk id, each after those of its id taken before it.
+    pub chunks: Vec<SrBootChunk>,
+}
+
 /// What a discipline's interrupt asks to print once the state's lock is left (the C prints
 /// at `splbio`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1681,8 +1709,9 @@ pub struct SrSoftc {
     pub targets: Mutexed<[Option<SdRef>; SR_MAX_LD]>,
     /// `sc_sensordev`.
     pub sensordev: Ksensordev,
-    /// `sc_scsibus`: the bus the volumes attach to.
-    pub scsibus: OnceStatic<DevRef>,
+    /// `sc_scsibus`: the bus the volumes attach to, set by the attach and taken by the
+    /// detach (its adapter holds the softc).
+    scsibus: ReadMostly<Option<DevRef>>,
 }
 
 impl SrSoftc {
@@ -1699,13 +1728,29 @@ impl SrSoftc {
             ),
             targets: Mutexed::new(IPL_BIO, [const { None }; SR_MAX_LD]),
             sensordev: Ksensordev::new(),
-            scsibus: OnceStatic::new(),
+            scsibus: ReadMostly::new(None),
         }
     }
 
     /// `sc->sc_targets[t]`, counted.
     pub fn target(&self, t: usize) -> Option<SdRef> {
         self.targets.lock().get(t).and_then(Clone::clone)
+    }
+
+    /// `sc->sc_scsibus`, counted (`None` before the attach found it, or after the detach).
+    pub fn scsibus(&self) -> Option<DevRef> {
+        self.scsibus.read().clone()
+    }
+
+    /// `sc->sc_scsibus = bus` (the attach's `config_found`).
+    pub fn set_scsibus(&self, bus: Option<DevRef>) {
+        drop(self.scsibus.replace(bus));
+    }
+
+    /// `sc->sc_scsibus = NULL` (the detach): the softc no longer holds the bus whose adapter
+    /// holds the softc.
+    pub fn take_scsibus(&self) -> Option<DevRef> {
+        self.scsibus.replace(None)
     }
 }
 

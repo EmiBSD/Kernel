@@ -39,9 +39,9 @@
 //! completion, the emulated SCSI commands every discipline shares) and the discipline's
 //! default functions, the volume's metadata and the SCSI front its scsibus calls
 //! ([`SrAdapter`], each volume's pool of units [`SrIo`]), a volume's shutdown and free, the
-//! hot spares, the rebuild and the sensors, and bio(4)'s commands (N7.7f part B). The
-//! disciplines (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's
-//! ccbs; the boot assembly and the attach follow in this file.
+//! hot spares, the rebuild and the sensors, bio(4)'s commands, the boot assembly and the
+//! attach (N7.7f part B; the driver's `Driver` and row come with part D). The disciplines
+//! (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's ccbs.
 //!
 //! Upstream: sys/dev/softraid.c @ 3ce1f3f79392
 //! LZ: sys/dev/softraid.rs@e8249449d905
@@ -131,6 +131,13 @@
 //!   [`sr_ioctl_createraid`] reads `sd_meta_flags`, which only a create sets, so it never
 //!   refuses; a volume found offline, or whose discipline does not start, is shut down and
 //!   its `BIOCCREATERAID` answers 0 (the offline one with its message).
+//! - B4c: the boot assembly ignores a chunk whose metadata gives a chunk id past its
+//!   `BIOC_CRMAXLEN` device array (the C writes past the array), and [`sr_map_root`] passes
+//!   over a boot item shorter than `struct sr_meta_boot` (the C reads past it); both LZ's
+//!   (`docs/OPENBSD_BUGS.md`).
+//! - Kept as the C (`docs/OPENBSD_BUGS.md`): [`sr_detach`] leaves softraid registered with
+//!   bio(4); the registry's handle keeps the node and its softc, so a later command finds no
+//!   volume where the C's would use freed memory.
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -297,6 +304,32 @@
 //!   [`sr_disk_hotplug`] takes the target table's lock and one volume's state per volume
 //!   where the C takes none. These are bioctl(8)'s commands and disk attaches, not I/O
 //!   (N12's row with softraid's other items).
+//! - The boot assembly (B4c): the boot chunks, volumes and disks seen are `Vec`s of values
+//!   ([`SrBootChunk`], [`SrBootVolume`], the disks' `dev_t`s), freed with the function; the
+//!   chunks found are taken from the end of their vector, as the C's list has the last found
+//!   first, so the volumes, their chunks, the duplicate chosen and the key disk found are
+//!   the C's. Each insertion is the C's walk to the first greater id, O(n) as the C's list.
+//!   A boot chunk keeps its metadata's header by value, validated, where the C copies it into
+//!   an allocation of its own; the probe's fake discipline is gone (the metadata functions
+//!   take softraid's node, B2), and with it its allocation's message. The disk scan walks
+//!   the disk list with `disk_next`, one section of its lock a step (the C's walk is under
+//!   the kernel lock), and begins again after each probe, as the C. The function is split
+//!   at the C's steps ([`sr_boot_scan`], [`sr_boot_volumes`], [`sr_boot_hotspares`],
+//!   [`sr_boot_createraid`]), each with the C's unwind. The boot volume's mask key is
+//!   copied into the assembly's buffer, wiped once its `BIOCCREATERAID` returned, and the
+//!   static's own is wiped by the attach ([`sr_bootkey_wipe`]), as the C's.
+//! - [`sr_map_root`]'s search is [`sr_root_duid`], which reads the volume list under a read
+//!   hold of `sc_lock` and each volume's metadata under its rwlock (the C takes neither),
+//!   once, at `setroot`.
+//! - The attach: `sc_scsibus` is a slot the attach fills and the detach empties
+//!   ([`SrSoftc::scsibus`]), since the scsibus's adapter holds the softc; the scsibus gets
+//!   [`SrAdapter`] (`saa_adapter`, with `saa_adapter_softc`). [`sr_attach`] sets the disks'
+//!   hooks itself (`softraid_disk_attach`, and `sr_map_root` and `sr_quiesce`, which the
+//!   C's `setroot` and `vfs_shutdown` call by name under `NSOFTRAID`); [`sr_detach`] takes
+//!   the sensors' task
+//!   out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
+//!   [`sr_detach`] are the driver's functions; its `Driver`, which names the process glue,
+//!   is part D's.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -306,6 +339,7 @@ use core::{mem, ptr, slice};
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::owned::{OwnedList, SecondaryRef};
 use hal::ds::pin::project;
+use hal::mem::explicit_bzero;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pod;
 use hal::mem::pool::{AnyArc, PR_WAITOK};
@@ -313,6 +347,7 @@ use hal::random::arc4random_buf;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PRIBIO, PWAIT, curproc_word, tsleep_nsec, wakeup};
+use hal::sync::slot::LoanSlot;
 use hal::user::{AbiBytes, UserPtr, bytes_of, bytes_of_mut, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
@@ -320,16 +355,18 @@ use sysdefs::base::ioccom::iocgroup;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev, major};
 use sysdefs::dev::biovar::{
-    BIO_STATUS_ERROR, BIO_STATUS_SUCCESS, BIOC_CRMAXLEN, BIOC_SCBOOTABLE, BIOC_SCFORCE,
-    BIOC_SCNOAUTOASSEMBLE, BIOC_SDHOTSPARE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE,
-    BIOC_SDREBUILD, BIOC_SDSCRUB, BIOC_SSHOTSPARE, BIOC_SSOFFLINE, BIOC_SSOTHER_UNUSED,
-    BIOC_SSREBUILD, BIOC_SVDEGRADED, BIOC_SVINVALID, BIOC_SVOFFLINE, BIOC_SVONLINE, BIOC_SVREBUILD,
-    BIOC_SVSCRUB, BIOCALARM, BIOCBLINK, BIOCCREATERAID, BIOCDELETERAID, BIOCDISCIPLINE, BIOCDISK,
-    BIOCINQ, BIOCINSTALLBOOT, BIOCSETSTATE, BIOCVOL, Bio, BiocCreateraid, BiocDeleteraid,
-    BiocDiscipline, BiocDisk, BiocInq, BiocInstallboot, BiocSetstate, BiocVol,
+    BIO_STATUS_ERROR, BIO_STATUS_SUCCESS, BIOC_CRMAXLEN, BIOC_SCBOOTABLE, BIOC_SCDEVT,
+    BIOC_SCFORCE, BIOC_SCNOAUTOASSEMBLE, BIOC_SDHOTSPARE, BIOC_SDINVALID, BIOC_SDOFFLINE,
+    BIOC_SDONLINE, BIOC_SDREBUILD, BIOC_SDSCRUB, BIOC_SSHOTSPARE, BIOC_SSOFFLINE,
+    BIOC_SSOTHER_UNUSED, BIOC_SSREBUILD, BIOC_SVDEGRADED, BIOC_SVINVALID, BIOC_SVOFFLINE,
+    BIOC_SVONLINE, BIOC_SVREBUILD, BIOC_SVSCRUB, BIOCALARM, BIOCBLINK, BIOCCREATERAID,
+    BIOCDELETERAID, BIOCDISCIPLINE, BIOCDISK, BIOCINQ, BIOCINSTALLBOOT, BIOCSETSTATE, BIOCVOL, Bio,
+    BiocCreateraid, BiocDeleteraid, BiocDiscipline, BiocDisk, BiocInq, BiocInstallboot,
+    BiocSetstate, BiocVol,
 };
 use sysdefs::dev::disklabel::{
-    Disklabel, FS_RAID, diskpart, diskunit, dl_getpsize, dl_partnum2name, dl_sectoblk,
+    Disklabel, FS_RAID, MAXPARTITIONS, RAW_PART, diskpart, diskunit, dl_getpsize, dl_partnum2name,
+    dl_sectoblk, makediskdev,
 };
 use sysdefs::dev::dkio::{DIOCGCACHE, DIOCGDINFO, DIOCSCACHE};
 use sysdefs::dev::sensors::{
@@ -339,10 +376,10 @@ use sysdefs::dev::sensors::{
 use sysdefs::dev::softraidvar::{
     MD5_DIGEST_LENGTH, SR_BOOT_BLOCKS_OFFSET, SR_BOOT_BLOCKS_SIZE, SR_BOOT_LOADER_OFFSET,
     SR_BOOT_LOADER_SIZE, SR_BOOT_OFFSET, SR_BOOT_SIZE, SR_CRYPTO_MAXKEYBYTES, SR_DATA_OFFSET,
-    SR_HOTSPARE_LEVEL, SR_HOTSPARE_VOLID, SR_MAGIC, SR_MAX_BOOT_DISKS, SR_META_DIRTY,
-    SR_META_F_INVALID, SR_META_F_NATIVE, SR_META_OFFSET, SR_META_V3_DATA_OFFSET, SR_META_VERSION,
-    SR_OLD_META_OPT_MD5, SR_OLD_META_OPT_OFFSET, SR_OPT_BOOT, SR_UUID_MAX, SrMetaBoot,
-    SrMetaOptHdr, SrMetadata, SrUuid,
+    SR_HOTSPARE_LEVEL, SR_HOTSPARE_VOLID, SR_KEYDISK_LEVEL, SR_MAGIC, SR_MAX_BOOT_DISKS,
+    SR_META_DIRTY, SR_META_F_INVALID, SR_META_F_NATIVE, SR_META_OFFSET, SR_META_V3_DATA_OFFSET,
+    SR_META_VERSION, SR_OLD_META_OPT_MD5, SR_OLD_META_OPT_OFFSET, SR_OPT_BOOT, SR_UUID_MAX,
+    SrMetaBoot, SrMetaOptHdr, SrMetadata, SrUuid,
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
@@ -351,10 +388,13 @@ use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, task_add, task_del, taskq_create, taskq_destroy};
 use crate::crypto::md5::Md5Ctx;
-use crate::dev::autoconf::config_suspend;
-use crate::dev::bio::{bio_error, bio_status_init};
-use crate::dev::device::{DETACH_FORCE, DVACT_POWERDOWN, DevRef, Device};
-use crate::dev::disk::{DiskRef, disk_next, duid_iszero, findblkname};
+use crate::dev::autoconf::{config_detach, config_found, config_suspend};
+use crate::dev::bio::{bio_error, bio_register, bio_status_init};
+use crate::dev::device::{Aux, DETACH_FORCE, DVACT_POWERDOWN, DevRef, Device};
+use crate::dev::disk::{
+    DiskRef, blktochr, disk_next, duid_iszero, findblkname, rootduid, set_rootduid, softraid_hooks,
+    softraid_hooks_off,
+};
 use crate::dev::scsi::scsi_all::{
     INQUIRY, REQUEST_SENSE, SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE,
     SKEY_HARDWARE_ERROR, SKEY_ILLEGAL_REQUEST, SKEY_NOT_READY, SSD_ERRCODE_CURRENT,
@@ -370,11 +410,13 @@ use crate::dev::scsi::scsi_disk::{
 };
 use crate::dev::scsi::scsiconf::{
     _3btol, _4btol, _8btol, _lto4b, _lto8b, IoSource, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_REV_2,
-    ScsiAdapter, ScsiIo, ScsiLink, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR, XS_SENSE, XsBox,
-    scsi_detach_lun, scsi_get_link, scsi_probe_lun,
+    SDEV_NO_ADAPTER_TARGET, ScsiAdapter, ScsiIo, ScsiLink, ScsiXfer, ScsibusAttachArgs,
+    XS_DRIVER_STUFFUP, XS_NOERROR, XS_SENSE, XsBox, scsi_detach_lun, scsi_get_link, scsi_probe_lun,
+    scsiprint,
 };
 use crate::dev::sensors::{
     sensor_attach_pin, sensor_detach, sensor_task_register_shared, sensor_task_unregister,
+    sensordev_deinstall, sensordev_install_pin,
 };
 use crate::dev::softraid_concat::sr_concat_discipline_init;
 use crate::dev::softraid_raid0::sr_raid0_discipline_init;
@@ -385,15 +427,15 @@ use crate::dev::softraidvar::{
     SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK,
     SR_MAX_LD, SR_MAX_STATES, SR_META_AREA, SR_REBUILD_IO_SIZE, SR_WU_CONSTRUCT, SR_WU_DEFERRED,
     SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD,
-    SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState, SdMeta, SdRef, SdState, Slots, SrMetaArea,
-    SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc, SrXfer, Workunit, WuId, WuLink,
-    WuQueue, WuXs,
+    SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState, SdMeta, SdRef, SdState, Slots, SrBootChunk,
+    SrBootVolume, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc, SrXfer,
+    Workunit, WuId, WuLink, WuQueue, WuXs,
 };
 use crate::fs::bio::{CACHE, NODEV, biowait};
 use crate::fs::buf::{
     B_CALL, B_ERROR, B_PHYS, B_READ, B_WRITE, BUFPL, Buf, BufRef, ByBufhead, Iodone, MAXPHYS,
 };
-use crate::fs::subr::{bdevvp, vput};
+use crate::fs::subr::{bdevvp, cdevvp, vput};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, Vnode, vn_lock};
 use crate::fs::vops::{Cred, IoBuf, vop_close, vop_ioctl, vop_open, vop_strategy};
 use crate::proc::thread;
@@ -408,6 +450,12 @@ pub const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;
 
 /// `M_DEVBUF`.
 const M_DEVBUF: i32 = 2;
+
+/// `SR_META_NOTCLAIMED`: the boot probe found no chunk on the disk.
+pub const SR_META_NOTCLAIMED: i32 = 0;
+
+/// `SR_META_CLAIMED`: the boot probe found a chunk.
+pub const SR_META_CLAIMED: i32 = 1;
 
 /// The ccbs [`sr_raid_startwu`] takes out of a unit in one section of the state's lock.
 const START_BATCH: usize = 16;
@@ -1300,6 +1348,479 @@ pub fn sr_meta_validate(ss: &mut ScState, dev: Dev, sm: &mut SrMetadata) -> Resu
 
     // we have meta data on disk
     Ok(())
+}
+
+/// `sr_meta_native_bootprobe`: the disklabel of the disk `devno` is on read through its raw
+/// partition's character device (no complaint from a removable disk without its medium),
+/// then each `RAID` partition's native metadata read and validated; each partition whose
+/// metadata is valid is pushed on `bch` as a boot chunk. Called under `sc_lock` (`ss`),
+/// whose status takes the messages. Answers [`SR_META_CLAIMED`] when it found one.
+pub fn sr_meta_native_bootprobe<G: ProcGlue>(
+    sc: &DevRef,
+    ss: &mut ScState,
+    devno: Dev,
+    bch: &mut Vec<SrBootChunk>,
+) -> i32 {
+    let mut rv = SR_META_NOTCLAIMED;
+
+    // Use character raw device to avoid SCSI complaints about missing media on removable
+    // media devices.
+    let chrdev = blktochr::<G>(devno);
+    let rawdev = makediskdev(major(chrdev), diskunit(devno), RAW_PART);
+    let Ok(Some(vn)) = cdevvp::<G>(rawdev) else {
+        sr_error(
+            ss,
+            format_args!("sr_meta_native_bootprobe: cannot allocate vnode"),
+        );
+        return rv;
+    };
+
+    G::with_curproc(|p| {
+        // The attach runs in a thread (proc0's at autoconfiguration).
+        let Some(p) = p else {
+            vput(vn);
+            return rv;
+        };
+
+        // open device
+        if vop_open(vn, FREAD, Cred::NOCRED, p).is_err() {
+            vput(vn);
+            return rv;
+        }
+
+        // get disklabel
+        let Some(label) = sr_getlabel(vn, p) else {
+            let _ = vop_close(vn, FREAD, Cred::NOCRED, Some(p));
+            vput(vn);
+            return rv;
+        };
+
+        // we are done, close device
+        if vop_close(vn, FREAD, Cred::NOCRED, Some(p)).is_err() {
+            vput(vn);
+            return rv;
+        }
+        vput(vn);
+
+        let Some(mut md) = MArray::new(M_DEVBUF, M_NOWAIT, SR_META_AREA, |_| 0u8) else {
+            sr_error(ss, format_args!("not enough memory for metadata buffer"));
+            return rv;
+        };
+
+        // A partition opened here is closed again whatever it holds.
+        let close = |vn: &'static Vnode<G>| {
+            let _ = vop_close(vn, FREAD, Cred::NOCRED, Some(p));
+            vput(vn);
+        };
+        for (i, pp) in label.d_partitions.iter().enumerate().take(MAXPARTITIONS) {
+            if pp.p_fstype != FS_RAID {
+                continue;
+            }
+
+            // open partition
+            let rawdev = makediskdev(major(devno), diskunit(devno), i as u32);
+            let Ok(Some(vn)) = bdevvp::<G>(rawdev) else {
+                sr_error(
+                    ss,
+                    format_args!("sr_meta_native_bootprobe: cannot allocate vnode for partition"),
+                );
+                break;
+            };
+            if vop_open(vn, FREAD, Cred::NOCRED, p).is_err() {
+                vput(vn);
+                continue;
+            }
+
+            if sr_meta_native_read::<G>(sc, rawdev, &mut md).is_err() {
+                sr_error(
+                    ss,
+                    format_args!("native bootprobe could not read native metadata"),
+                );
+                close(vn);
+                continue;
+            }
+
+            // are we a softraid partition? (The header is copied out of the area: a boot
+            // chunk keeps the header alone, which the validation updates.)
+            let Ok(area) = SrMetaArea::new(&md) else {
+                close(vn);
+                continue;
+            };
+            let mut sm = *area.header();
+            if sm.ssdi().ssd_magic != SR_MAGIC {
+                close(vn);
+                continue;
+            }
+
+            if sr_meta_validate(ss, rawdev, &mut sm).is_ok() {
+                bch.push(SrBootChunk {
+                    md: sm,
+                    mm: rawdev,
+                    chunk_id: 0,
+                });
+                rv = SR_META_CLAIMED;
+            }
+
+            // we are done, close partition
+            close(vn);
+        }
+        rv
+    })
+}
+
+/// `sr_boot_assembly`: the chunks on every `sd` and `wd` disk gathered into volumes, the
+/// hot spares among them added to softraid's, and every other volume assembled through
+/// `BIOCCREATERAID` (the crypto one machdep booted from with its mask key). Answers the
+/// volumes it tried; 0 when it ran out of memory first (the C's `goto unwind`).
+pub fn sr_boot_assembly<G: ProcGlue>(dev: &DevRef, sc: &SrSoftc) -> i32 {
+    let mut rv = 0;
+
+    let Some(bch) = sr_boot_scan::<G>(dev, sc) else {
+        return rv;
+    };
+
+    // Create a list of volumes and associate chunks with each volume.
+    let Some((mut bvh, kdh)) = sr_boot_volumes(dev, bch) else {
+        return rv;
+    };
+
+    // Allocate memory for device and ondisk version arrays.
+    let n = BIOC_CRMAXLEN as usize;
+    let mut devs: Vec<Dev> = Vec::new();
+    if devs.try_reserve_exact(n).is_err() {
+        printf(format_args!(
+            "{}: failed to allocate device array\n",
+            dev.xname()
+        ));
+        return rv;
+    }
+    devs.resize(n, NODEV);
+    let mut ondisk: Vec<u64> = Vec::new();
+    if ondisk.try_reserve_exact(n).is_err() {
+        printf(format_args!(
+            "{}: failed to allocate ondisk array\n",
+            dev.xname()
+        ));
+        return rv;
+    }
+    ondisk.resize(n, 0);
+
+    // Assemble hotspare "volumes".
+    if sr_boot_hotspares(dev, sc, &bvh).is_err() {
+        return rv;
+    }
+
+    // Assemble RAID volumes.
+    let boot = sr_bootuuid();
+    for bv in &mut bvh {
+        let Some(bcr) = sr_boot_createraid(dev, bv, &kdh, &boot, &mut devs, &mut ondisk) else {
+            continue;
+        };
+
+        // The key of the crypto volume machdep booted from, in a copy wiped after it.
+        let mut key = [0u8; SR_CRYPTO_MAXKEYBYTES];
+        let keyed = (bv.level == u32::from(b'C') || bv.level == 0x1C) && boot == bv.uuid;
+        if keyed {
+            sr_bootkey_copy(&mut key);
+        }
+
+        {
+            let mut ss = sc.lock.write();
+            bio_status_init(&mut ss.status, dev);
+            let _ = sr_ioctl_createraid::<G>(
+                dev,
+                sc,
+                &mut ss,
+                &bcr,
+                Some((&devs[..], keyed.then_some(&key[..]))),
+            );
+        }
+        explicit_bzero(&mut key);
+
+        rv += 1;
+    }
+
+    // done with metadata
+    rv
+}
+
+/// `sr_boot_assembly`'s disk scan: every attached disk looked at once, the `sd` and `wd`
+/// ones probed for native chunks under `sc_lock` ([`sr_meta_native_bootprobe`]) and the
+/// scan begun again after each probe (the probe sleeps), as the C. The chunks come back in
+/// the order they were found; `None` when the list of the disks seen cannot grow (the C's
+/// `goto unwind`, with no message).
+fn sr_boot_scan<G: ProcGlue>(dev: &DevRef, sc: &SrSoftc) -> Option<Vec<SrBootChunk>> {
+    let mut sdklist: Vec<Dev> = Vec::new();
+    let mut bch = Vec::new();
+
+    let mut next = disk_next(None);
+    while let Some(dk) = next {
+        // See if this disk has been checked.
+        let devno = dk.devno();
+        if devno == NODEV || sdklist.contains(&devno) {
+            next = disk_next(Some(&dk));
+            continue;
+        }
+
+        // Add this disk to the list that we've checked.
+        sdklist.try_reserve(1).ok()?;
+        sdklist.push(devno);
+
+        // Only check sd(4) and wd(4) devices.
+        let name = dk.name();
+        if !name.starts_with(b"sd") && !name.starts_with(b"wd") {
+            next = disk_next(Some(&dk));
+            continue;
+        }
+
+        // native softraid uses partitions
+        {
+            let mut ss = sc.lock.write();
+            bio_status_init(&mut ss.status, dev);
+            sr_meta_native_bootprobe::<G>(dev, &mut ss, devno, &mut bch);
+        }
+
+        // probe non-native disks if native failed.
+
+        // Restart scan since we may have slept.
+        next = disk_next(None);
+    }
+    Some(bch)
+}
+
+/// `sr_boot_assembly`'s grouping: the chunks `bch` found (in that order) gathered into
+/// volumes by uuid, the volumes by volume id and each volume's chunks by chunk id, each
+/// after those of its id taken before it; the key disks apart, in the order taken. The C's
+/// list of chunks has the last found first, so they are taken from the end. `None` when a
+/// volume cannot be allocated (the C's `goto unwind`).
+fn sr_boot_volumes(
+    dev: &Device,
+    mut bch: Vec<SrBootChunk>,
+) -> Option<(Vec<SrBootVolume>, Vec<SrBootChunk>)> {
+    let mut bvh: Vec<SrBootVolume> = Vec::new();
+    let mut kdh: Vec<SrBootChunk> = Vec::new();
+
+    while let Some(mut bc) = bch.pop() {
+        let i = *bc.md.ssdi();
+        bc.chunk_id = i.ssd_chunk_id;
+
+        // Handle key disks separately.
+        if i.ssd_level == SR_KEYDISK_LEVEL {
+            kdh.push(bc);
+            continue;
+        }
+
+        let at = if let Some(at) = bvh.iter().position(|bv| bv.uuid == i.ssd_uuid) {
+            at
+        } else {
+            if bvh.try_reserve(1).is_err() {
+                printf(format_args!(
+                    "{}: failed to allocate boot volume\n",
+                    dev.xname()
+                ));
+                return None;
+            }
+            // Maintain volume order.
+            let at = bvh
+                .iter()
+                .position(|bv1| bv1.volid > i.ssd_volid)
+                .unwrap_or(bvh.len());
+            bvh.insert(
+                at,
+                SrBootVolume {
+                    uuid: i.ssd_uuid,
+                    level: i.ssd_level,
+                    volid: i.ssd_volid,
+                    chunk_no: i.ssd_chunk_no,
+                    flags: i.ssd_vol_flags,
+                    chunks_found: 0,
+                    chunks: Vec::new(),
+                },
+            );
+            at
+        };
+        let bv = &mut bvh[at];
+
+        // Maintain chunk order.
+        let c = bv
+            .chunks
+            .iter()
+            .position(|bc1| bc1.chunk_id > bc.chunk_id)
+            .unwrap_or(bv.chunks.len());
+        bv.chunks.insert(c, bc);
+
+        bv.chunks_found = bv.chunks_found.wrapping_add(1);
+    }
+    Some((bvh, kdh))
+}
+
+/// `sr_boot_assembly`'s hot spares: each volume of `bvh` that is a hot spare (its level
+/// `SR_HOTSPARE_LEVEL`, one chunk) appended to softraid's spares as `sr_hotspare` makes
+/// one, its metadata the chunk's header's. `Err` when the list cannot grow (the C's
+/// `goto unwind` after its message).
+fn sr_boot_hotspares(dev: &DevRef, sc: &SrSoftc, bvh: &[SrBootVolume]) -> Result<(), ()> {
+    for bv in bvh {
+        // Check if this is a hotspare "volume".
+        if bv.level != SR_HOTSPARE_LEVEL || bv.chunk_no != 1 {
+            continue;
+        }
+
+        // A volume exists for the chunk that made it.
+        let Some(bc) = bv.chunks.first() else {
+            continue;
+        };
+
+        // Create hotspare chunk metadata.
+        let i = bc.md.ssdi();
+        let devname = sr_meta_getdevname(bc.mm);
+        let mut hotspare = Chunk::new(bc.mm);
+        strlcpy(&mut hotspare.devname, &devname);
+        hotspare.size = i.ssd_size;
+
+        let hm = &mut hotspare.meta;
+        {
+            let s = hm.scmi_mut();
+            s.scm_volid = SR_HOTSPARE_VOLID;
+            s.scm_chunk_id = 0;
+            s.scm_size = i.ssd_size;
+            s.scm_coerced_size = i.ssd_size;
+            strlcpy(&mut s.scm_devname, &devname);
+            s.scm_uuid = i.ssd_uuid;
+        }
+        hm.scm_checksum = sr_checksum(hm.scmi().as_bytes());
+        hm.scm_status = BIOC_SDHOTSPARE as u32;
+
+        // Add chunk to hotspare list.
+        let mut hs = sc.hs_lock.write();
+        if hs.list.try_reserve(1).is_err() {
+            drop(hs);
+            printf(format_args!(
+                "{}: failed to allocate hotspare\n",
+                dev.xname()
+            ));
+            return Err(());
+        }
+        hs.list.push(hotspare);
+        hs.no += 1;
+    }
+    Ok(())
+}
+
+/// `sr_boot_assembly`'s `bioc_createraid` for volume `bv`: its device list in `devs` (by
+/// chunk id, the newest copy of a chunk found twice), its key disk from `kdh` for a crypto
+/// volume, its level and flags. `None` for a hot spare "volume", or one that does not
+/// assemble at boot and is not the volume machdep booted from (`boot`). A chunk id past
+/// the arrays is ignored (the C writes past them).
+fn sr_boot_createraid(
+    dev: &Device,
+    bv: &mut SrBootVolume,
+    kdh: &[SrBootChunk],
+    boot: &SrUuid,
+    devs: &mut [Dev],
+    ondisk: &mut [u64],
+) -> Option<BiocCreateraid> {
+    let mut bcr: BiocCreateraid = zeroed();
+
+    // Check if this is a hotspare "volume".
+    if bv.level == SR_HOTSPARE_LEVEL && bv.chunk_no == 1 {
+        return None;
+    }
+
+    // Skip volumes that are marked as no auto assemble, unless this was the volume which we
+    // actually booted from.
+    if *boot != bv.uuid && bv.flags & BIOC_SCNOAUTOASSEMBLE != 0 {
+        return None;
+    }
+
+    // If this is a crypto volume, try to find a matching key disk... (The C's list of key
+    // disks has the last taken first and keeps its last match: the first taken here.)
+    bcr.bc_key_disk = NODEV;
+    if (bv.level == u32::from(b'C') || bv.level == 0x1C)
+        && let Some(kd) = kdh.iter().find(|bc| bc.md.ssdi().ssd_uuid == bv.uuid)
+    {
+        bcr.bc_key_disk = kd.mm;
+    }
+
+    devs.fill(NODEV); // mark device as illegal
+    ondisk.fill(0);
+
+    for bc in &bv.chunks {
+        let id = bc.chunk_id as usize;
+        let (Some(&d), Some(&v)) = (devs.get(id), ondisk.get(id)) else {
+            continue;
+        };
+        if d != NODEV {
+            bv.chunks_found = bv.chunks_found.wrapping_sub(1);
+            let devname = sr_meta_getdevname(bc.mm);
+            printf(format_args!(
+                "{}: found duplicate chunk {} for volume {} on device {}\n",
+                dev.xname(),
+                bc.chunk_id,
+                bv.volid,
+                Str(&devname)
+            ));
+        }
+
+        let version = bc.md.ssd_ondisk;
+        if d == NODEV || version > v {
+            devs[id] = bc.mm;
+            ondisk[id] = version;
+        }
+    }
+
+    if bv.chunk_no != bv.chunks_found {
+        printf(format_args!(
+            "{}: not all chunks were provided; attempting to bring volume {} online\n",
+            dev.xname(),
+            bv.volid as i32
+        ));
+    }
+
+    bcr.bc_level = bv.level as u16;
+    bcr.bc_dev_list_len = (u64::from(bv.chunk_no) * size_of::<Dev>() as u64) as u16;
+    bcr.bc_flags = BIOC_SCDEVT | (bv.flags & BIOC_SCNOAUTOASSEMBLE);
+    Some(bcr)
+}
+
+/// `sr_map_root`: the root disk named by the DUID of a chunk of a bootable volume
+/// (`sbm_boot_duid`) becomes the volume's own (`sbm_root_duid`) in `rootduid`.
+pub fn sr_map_root() {
+    let Some(dev) = SOFTRAID0.get() else {
+        return;
+    };
+
+    let root = rootduid();
+    if duid_iszero(&root) {
+        return;
+    }
+
+    if let Some(duid) = sr_root_duid(&sr_softc(dev), &root) {
+        set_rootduid(duid);
+    }
+}
+
+/// `sr_map_root`'s search: the `sbm_root_duid` of the first boot item, volume by volume,
+/// that lists `root` among its `sbm_boot_duid`; the volume list under a read hold of
+/// `sc_lock` and each volume's metadata under its own (the C takes neither). A boot item
+/// shorter than `struct sr_meta_boot` is passed over (the C reads past it).
+pub fn sr_root_duid(sc: &SrSoftc, root: &[u8; 8]) -> Option<[u8; 8]> {
+    let ss = sc.lock.read();
+    for sd in &ss.dis_list {
+        let m = sd.meta.read();
+        for om in &m.opt {
+            if pod::view::<SrMetaOptHdr>(om, 0).map(|h| h.som_type) != Some(SR_OPT_BOOT) {
+                continue;
+            }
+            let Some(sbm) = pod::view::<SrMetaBoot>(om, 0) else {
+                continue;
+            };
+            let boot = sbm.sbm_boot_duid;
+            if boot.iter().any(|duid| duid == root) {
+                return Some(sbm.sbm_root_duid);
+            }
+        }
+    }
+    None
 }
 
 /// `sr_meta_native_probe`: chunk `ch`'s partition (opened as `vn`) checked through its
@@ -2860,9 +3381,9 @@ pub fn sr_discipline_shutdown<G: ProcGlue>(
     let t = sd.target();
     if t != 0 {
         let sc = sr_softc(sd.sc());
-        if let Some(bus) = sc.scsibus.get() {
+        if let Some(bus) = sc.scsibus() {
             let flags = if dying { 0 } else { DETACH_FORCE };
-            let _ = scsi_detach_lun(bus, i32::from(t), 0, flags);
+            let _ = scsi_detach_lun(&bus, i32::from(t), 0, flags);
         }
     }
 
@@ -3969,6 +4490,18 @@ pub fn sr_bootuuid() -> SrUuid {
     SR_BOOT.lock().uuid
 }
 
+/// `data = sr_bootkey` (`sr_boot_assembly`): the boot volume's mask key copied into the
+/// caller's `out`, which the caller wipes once the volume is assembled.
+pub fn sr_bootkey_copy(out: &mut [u8; SR_CRYPTO_MAXKEYBYTES]) {
+    out.copy_from_slice(&SR_BOOT.lock().key);
+}
+
+/// `explicit_bzero(sr_bootkey, sizeof(sr_bootkey))` (`sr_attach`, after the boot
+/// assembly).
+pub fn sr_bootkey_wipe() {
+    explicit_bzero(&mut SR_BOOT.lock().key);
+}
+
 /// [`sr_bio_handler`] of one process glue (`docs/SCAFFOLDING.md`): the function the
 /// adapter's ioctl hands a bio command to.
 pub type SrBioFn = fn(&DevRef, &SrSoftc, Option<&SdRef>, u64, &mut [u8]) -> Result<(), Errno>;
@@ -4642,8 +5175,11 @@ pub fn sr_createraid_attach<G: ProcGlue>(
 
             // Attach discipline and get midlayer to probe it.
             sd.set_target(target as u16);
-            let bus = sc.scsibus.get();
-            if bus.is_none_or(|bus| scsi_probe_lun(bus, target as i32, 0).is_err()) {
+            let bus = sc.scsibus();
+            if bus
+                .as_ref()
+                .is_none_or(|bus| scsi_probe_lun(bus, target as i32, 0).is_err())
+            {
                 sr_error(ss, format_args!("scsi_probe_lun failed"));
                 let old = sc.targets.lock()[target].take();
                 drop(old);
@@ -4652,7 +5188,7 @@ pub fn sr_createraid_attach<G: ProcGlue>(
             }
 
             let Some(dev) = bus
-                .and_then(|bus| scsi_get_link(bus, target as i32, 0))
+                .and_then(|bus| scsi_get_link(&bus, target as i32, 0))
                 .and_then(|link| link.dev())
             else {
                 break 'unwind;
@@ -5044,6 +5580,85 @@ pub fn sr_disk_hotplug(sc: &SrSoftc, dk: &DiskRef, action: i32) {
         }
         t = at_ + 1;
     }
+}
+
+/// `sr_match`: softraid attaches at root, always.
+pub fn sr_match() -> i32 {
+    1
+}
+
+/// `sr_attach`: softraid `dev` made `softraid0` if it is the first, registered with bio(4)
+/// and the sensors, its scsibus attached over its adapter ([`SrAdapter`]), the disks'
+/// attach hook set (`softraid_disk_attach`, with `sr_map_root` and `sr_quiesce`), the
+/// volumes on the disks assembled and the boot key wiped.
+pub fn sr_attach<G: ProcGlue>(dev: &DevRef) {
+    let sc = sr_softc(dev);
+
+    // `if (softraid0 == NULL)`: a second softraid leaves the first's.
+    let _ = SOFTRAID0.set(dev.clone());
+
+    // NBIO > 0
+    if bio_register(dev, sr_bio_ioctl::<G>).is_err() {
+        printf(format_args!(
+            "{}: controller registration failed",
+            dev.xname()
+        ));
+    }
+
+    // !SMALL_KERNEL
+    sc.sensordev.xname.set(*dev.xname_bytes());
+    sensordev_install_pin(project(sc.as_pin(), |s| &s.sensordev));
+
+    printf(format_args!("\n"));
+
+    let saa = ScsibusAttachArgs {
+        saa_adapter: LoanSlot::new(Some(Box::new(SrAdapter::new::<G>(dev.clone(), sc.clone())))),
+        saa_pool: None,
+        saa_wwpn: 0,
+        saa_wwnn: 0,
+        saa_quirks: 0,
+        saa_flags: 0,
+        saa_openings: 0,
+        saa_adapter_target: SDEV_NO_ADAPTER_TARGET,
+        saa_adapter_buswidth: SR_MAX_LD as u16,
+        saa_luns: 1,
+    };
+    sc.set_scsibus(config_found(dev, &Aux::Typed(&saa), Some(&scsiprint)));
+
+    softraid_hooks(sr_disk_attach, sr_map_root, sr_quiesce::<G>);
+
+    sr_boot_assembly::<G>(dev, &sc);
+
+    sr_bootkey_wipe();
+}
+
+/// `sr_detach`: the disks' attach hook cleared, every volume shut down, the sensors
+/// removed and the scsibus detached. bio(4)'s registration stays, as the C's (its handle
+/// keeps the node: a later command finds no volume).
+///
+/// # Errors
+///
+/// The scsibus's `config_detach` error; the bus then stays softraid's.
+pub fn sr_detach<G: ProcGlue>(dev: &DevRef, flags: i32) -> Result<(), Errno> {
+    let sc = sr_softc(dev);
+
+    softraid_hooks_off();
+
+    sr_shutdown::<G>(false);
+
+    // !SMALL_KERNEL
+    let task = sc.lock.write().sensor_task.take();
+    if let Some(task) = task {
+        sensor_task_unregister(&task);
+    }
+    sensordev_deinstall(&sc.sensordev);
+
+    if let Some(bus) = sc.scsibus() {
+        config_detach(bus, flags)?;
+        drop(sc.take_scsibus());
+    }
+
+    Ok(())
 }
 
 /// What the disciplines' host tests share with the core's: softraid's node and its `srdis`
@@ -8070,6 +8685,338 @@ mod tests {
             "no volume at the target"
         );
         sc.lock.write().dis_list.clear();
+    }
+
+    /// A boot chunk of volume `uuid` (every byte of it), level `level`, id `volid`, of
+    /// `chunk_no` chunks, this one chunk `id` on device `mm`, written `ondisk` times.
+    fn boot_chunk(
+        uuid: u8,
+        level: u32,
+        volid: u32,
+        chunk_no: u32,
+        id: u32,
+        mm: Dev,
+        ondisk: u64,
+    ) -> SrBootChunk {
+        let mut md: SrMetadata = zeroed();
+        let i = md.ssdi_mut();
+        i.ssd_magic = SR_MAGIC;
+        i.ssd_uuid.sui_id = [uuid; SR_UUID_MAX];
+        i.ssd_level = level;
+        i.ssd_volid = volid;
+        i.ssd_chunk_no = chunk_no;
+        i.ssd_chunk_id = id;
+        i.ssd_size = 1234;
+        md.ssd_ondisk = ondisk;
+        SrBootChunk {
+            md,
+            mm,
+            chunk_id: id,
+        }
+    }
+
+    /// A boot volume of `uuid`, level `level`, id `volid`, `chunk_no` chunks, holding
+    /// `chunks` (counted found).
+    fn boot_volume(
+        uuid: u8,
+        level: u32,
+        volid: u32,
+        chunk_no: u32,
+        chunks: Vec<SrBootChunk>,
+    ) -> SrBootVolume {
+        SrBootVolume {
+            uuid: SrUuid {
+                sui_id: [uuid; SR_UUID_MAX],
+            },
+            level,
+            volid,
+            chunk_no,
+            flags: 0,
+            chunks_found: chunks.len() as u32,
+            chunks,
+        }
+    }
+
+    #[test]
+    fn boot_chunks_gather_into_volumes_in_the_c_s_order() {
+        let node = sr_node();
+        // In the order the probes found them; the C takes the last found first.
+        let found = std::vec![
+            boot_chunk(b'a', 1, 2, 3, 0, 10, 1),
+            boot_chunk(b'b', 1, 1, 2, 1, 11, 1),
+            boot_chunk(b'a', 1, 2, 3, 1, 12, 1),
+            boot_chunk(b'k', SR_KEYDISK_LEVEL, 9, 1, 0, 13, 1),
+            boot_chunk(b'b', 1, 1, 2, 0, 14, 1),
+            boot_chunk(b'a', 1, 2, 3, 1, 15, 1),
+            boot_chunk(b'c', 1, 1, 1, 0, 16, 1),
+            boot_chunk(b'l', SR_KEYDISK_LEVEL, 9, 1, 0, 17, 1),
+        ];
+        let (bvh, kdh) = sr_boot_volumes(&node, found).expect("memory");
+
+        let vols: Vec<(u8, u32, u32)> = bvh
+            .iter()
+            .map(|bv| (bv.uuid.sui_id[0], bv.volid, bv.chunks_found))
+            .collect();
+        assert_eq!(
+            vols,
+            [(b'c', 1, 1), (b'b', 1, 2), (b'a', 2, 3)],
+            "by volume id, a later volume of the same id after the earlier"
+        );
+        let a: Vec<(u32, Dev)> = bvh[2].chunks.iter().map(|c| (c.chunk_id, c.mm)).collect();
+        assert_eq!(
+            a,
+            [(0, 10), (1, 15), (1, 12)],
+            "by chunk id, the one taken first first"
+        );
+        let b: Vec<Dev> = bvh[1].chunks.iter().map(|c| c.mm).collect();
+        assert_eq!(b, [14, 11]);
+        assert_eq!((bvh[2].level, bvh[2].chunk_no), (1, 3));
+        let keys: Vec<Dev> = kdh.iter().map(|c| c.mm).collect();
+        assert_eq!(keys, [17, 13], "the key disks apart, in the order taken");
+    }
+
+    #[test]
+    fn boot_devices_take_the_newest_copy_and_ignore_a_chunk_past_the_arrays() {
+        let node = sr_node();
+        let n = BIOC_CRMAXLEN as usize;
+        let (mut devs, mut ondisk) = (std::vec![7; n], std::vec![7; n]);
+        let mut bv = boot_volume(
+            b'n',
+            1,
+            4242,
+            3,
+            std::vec![
+                boot_chunk(b'n', 1, 4242, 3, 0, 10, 5),
+                boot_chunk(b'n', 1, 4242, 3, 1, 11, 7),
+                boot_chunk(b'n', 1, 4242, 3, 1, 12, 9),
+                boot_chunk(b'n', 1, 4242, 3, 1, 13, 9),
+                boot_chunk(b'n', 1, 4242, 3, 5000, 14, 99),
+            ],
+        );
+        let dup = "softraid0: found duplicate chunk 1 for volume 4242 on device ";
+        let before = crate::testutil::printf_count(dup);
+        let bcr = sr_boot_createraid(
+            &node,
+            &mut bv,
+            &[],
+            &SrUuid::default(),
+            &mut devs,
+            &mut ondisk,
+        )
+        .expect("assembled");
+
+        assert_eq!(
+            &devs[..3],
+            [10, 12, NODEV],
+            "the newest copy, the first of a tie"
+        );
+        assert!(devs[3..].iter().all(|&d| d == NODEV));
+        assert_eq!(&ondisk[..3], [5, 9, 0]);
+        assert_eq!(
+            crate::testutil::printf_count(dup),
+            before + 2,
+            "one line per duplicate"
+        );
+        assert_eq!(bv.chunks_found, 3, "the duplicates uncounted");
+        assert_eq!(
+            crate::testutil::printf_count("attempting to bring volume 4242 online"),
+            0,
+            "three chunks found for three"
+        );
+        assert_eq!({ bcr.bc_level }, 1);
+        assert_eq!({ bcr.bc_dev_list_len }, 12);
+        assert_eq!({ bcr.bc_flags }, BIOC_SCDEVT);
+        assert_eq!({ bcr.bc_key_disk }, NODEV);
+        assert_eq!({ bcr.bc_dev_list }, 0, "the list is passed apart");
+    }
+
+    #[test]
+    fn a_boot_volume_is_skipped_or_keyed_as_the_c_does() {
+        let node = sr_node();
+        let n = BIOC_CRMAXLEN as usize;
+        let (mut devs, mut ondisk) = (std::vec![NODEV; n], std::vec![0; n]);
+        let none = SrUuid::default();
+
+        let mut spare = boot_volume(b's', SR_HOTSPARE_LEVEL, 1, 1, Vec::new());
+        assert!(
+            sr_boot_createraid(&node, &mut spare, &[], &none, &mut devs, &mut ondisk).is_none()
+        );
+
+        let mut noauto = boot_volume(b'm', 1, 2, 1, Vec::new());
+        noauto.flags = BIOC_SCNOAUTOASSEMBLE;
+        assert!(
+            sr_boot_createraid(&node, &mut noauto, &[], &none, &mut devs, &mut ondisk).is_none(),
+            "not assembled at boot"
+        );
+        let booted = noauto.uuid;
+        let bcr = sr_boot_createraid(&node, &mut noauto, &[], &booted, &mut devs, &mut ondisk)
+            .expect("the volume booted from");
+        assert_eq!({ bcr.bc_flags }, BIOC_SCDEVT | BIOC_SCNOAUTOASSEMBLE);
+
+        // A crypto volume's key disk: the C keeps its list's last match, the first taken.
+        let kdh = [
+            boot_chunk(b'x', SR_KEYDISK_LEVEL, 0, 1, 0, 20, 1),
+            boot_chunk(b'v', SR_KEYDISK_LEVEL, 0, 1, 0, 21, 1),
+            boot_chunk(b'v', SR_KEYDISK_LEVEL, 0, 1, 0, 22, 1),
+        ];
+        let lost = u32::MAX - 7;
+        let mut crypto = boot_volume(
+            b'v',
+            u32::from(b'C'),
+            lost,
+            0x4001,
+            std::vec![boot_chunk(b'v', u32::from(b'C'), lost, 0x4001, 0, 30, 1)],
+        );
+        let line =
+            "softraid0: not all chunks were provided; attempting to bring volume -8 online\n";
+        let before = crate::testutil::printf_count(line);
+        let bcr = sr_boot_createraid(&node, &mut crypto, &kdh, &none, &mut devs, &mut ondisk)
+            .expect("assembled");
+        assert_eq!({ bcr.bc_key_disk }, 21);
+        assert_eq!({ bcr.bc_level }, u16::from(b'C'));
+        assert_eq!(
+            { bcr.bc_dev_list_len },
+            4,
+            "the C's u_int16_t of 0x4001 * 4"
+        );
+        assert_eq!(
+            crate::testutil::printf_count(line),
+            before + 1,
+            "the volume id as the C's %d"
+        );
+
+        let mut other = boot_volume(b'w', 0x1C, 3, 1, Vec::new());
+        let bcr = sr_boot_createraid(&node, &mut other, &kdh, &none, &mut devs, &mut ondisk)
+            .expect("assembled");
+        assert_eq!({ bcr.bc_key_disk }, NODEV, "no key disk of its own");
+    }
+
+    #[test]
+    fn boot_hot_spares_join_the_softc_s_list() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        let bvh = [
+            boot_volume(
+                b'h',
+                SR_HOTSPARE_LEVEL,
+                SR_HOTSPARE_VOLID,
+                1,
+                std::vec![boot_chunk(
+                    b'h',
+                    SR_HOTSPARE_LEVEL,
+                    SR_HOTSPARE_VOLID,
+                    1,
+                    0,
+                    30,
+                    1
+                )],
+            ),
+            boot_volume(
+                b'i',
+                SR_HOTSPARE_LEVEL,
+                SR_HOTSPARE_VOLID,
+                2,
+                std::vec![boot_chunk(
+                    b'i',
+                    SR_HOTSPARE_LEVEL,
+                    SR_HOTSPARE_VOLID,
+                    2,
+                    0,
+                    31,
+                    1
+                )],
+            ),
+            boot_volume(
+                b'r',
+                1,
+                1,
+                1,
+                std::vec![boot_chunk(b'r', 1, 1, 1, 0, 32, 1)],
+            ),
+        ];
+        assert_eq!(sr_boot_hotspares(&node, &sc, &bvh), Ok(()));
+
+        let hs = sc.hs_lock.read();
+        assert_eq!(
+            (hs.list.len(), hs.no),
+            (1, 1),
+            "one chunk of the hot spare level only"
+        );
+        let ch = &hs.list[0];
+        assert_eq!((ch.dev, ch.size, ch.vn.is_none()), (30, 1234, true));
+        let s = ch.meta.scmi();
+        assert_eq!(
+            ({ s.scm_volid }, { s.scm_chunk_id }, { s.scm_size }, {
+                s.scm_coerced_size
+            }),
+            (SR_HOTSPARE_VOLID, 0, 1234, 1234)
+        );
+        assert_eq!({ s.scm_uuid }.sui_id, [b'h'; SR_UUID_MAX]);
+        assert_eq!({ ch.meta.scm_status }, BIOC_SDHOTSPARE as u32);
+        assert_eq!({ ch.meta.scm_checksum }, sr_checksum(s.as_bytes()));
+    }
+
+    #[test]
+    fn the_root_duid_maps_through_a_whole_boot_item_only() {
+        let node = sr_node();
+        let sc = sr_softc(&node);
+        // A boot item shorter than `struct sr_meta_boot` (its DUIDs would be past it), an
+        // item of another type, then a whole boot item.
+        let short = volume_on(node.clone(), taskq(), kind(0), 1, 1);
+        short
+            .meta
+            .write()
+            .opt
+            .push(var_item(SR_OPT_BOOT, size_of::<SrMetaOptHdr>() + 16, 0x77));
+        let other = volume_on(node.clone(), taskq(), kind(0), 1, 1);
+        {
+            let mut m = other.meta.write();
+            m.opt
+                .push(var_item(SR_OPT_BOOT + 1, size_of::<SrMetaBoot>(), 0x77));
+            let mut om = var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 0);
+            let sbm = pod::view_mut::<SrMetaBoot>(&mut om, 0).expect("a whole item");
+            sbm.sbm_root_duid = [2; 8];
+            sbm.sbm_boot_duid[3] = [0x77; 8];
+            m.opt.push(om);
+        }
+        sc.lock
+            .write()
+            .dis_list
+            .extend([short.clone(), other.clone()]);
+
+        assert_eq!(sr_root_duid(&sc, &[0x77; 8]), Some([2; 8]));
+        assert_eq!(sr_root_duid(&sc, &[0x78; 8]), None);
+        sc.lock.write().dis_list.clear();
+    }
+
+    #[test]
+    fn the_boot_key_is_copied_and_wiped() {
+        let _boot = BOOT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sr_set_bootkey(&[7; SR_CRYPTO_MAXKEYBYTES]);
+        let mut key = [0u8; SR_CRYPTO_MAXKEYBYTES];
+        sr_bootkey_copy(&mut key);
+        assert_eq!(key, [7; SR_CRYPTO_MAXKEYBYTES]);
+        sr_bootkey_wipe();
+        sr_bootkey_copy(&mut key);
+        assert_eq!(key, [0; SR_CRYPTO_MAXKEYBYTES]);
+    }
+
+    #[test]
+    fn the_scsibus_slot_is_filled_and_emptied() {
+        let node = sr_node();
+        let bus = sr_node();
+        let sc = sr_softc(&node);
+        assert_eq!(sr_match(), 1);
+        assert!(sc.scsibus().is_none());
+        let n = MArc::count(&bus);
+        sc.set_scsibus(Some(bus.clone()));
+        assert_eq!(MArc::count(&bus), n + 1, "the softc holds the bus");
+        assert!(sc.scsibus().is_some_and(|b| MArc::ptr_eq(&b, &bus)));
+        assert!(sc.take_scsibus().is_some_and(|b| MArc::ptr_eq(&b, &bus)));
+        assert!(sc.scsibus().is_none());
+        assert_eq!(MArc::count(&bus), n, "and no longer");
     }
 }
 /* </TESTS> */
