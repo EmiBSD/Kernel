@@ -65,9 +65,11 @@
 //!   `BUS_DMASYNC_PREWRITE`, so a bounce buffer or a non-coherent cache can send the old
 //!   checksum; 1209); the TSO counters are counted after a successful load, as the C counts
 //!   them, so they are the same.
-//! - `vmxnet3_evintr` reinitialises the interface from the event interrupt, and
-//!   `vmxnet3_stop` waits there for the queues' vectors (`intr_barrier`), which with MSI-X
-//!   run on other CPUs: a sleep in interrupt context, kept as the C has it (1210).
+//! - `vmxnet3_evintr` prints a queue error from the event interrupt and queues the
+//!   reinitialisation on `systq` (`vmxnet3_reinit`, under the kernel lock, at `IPL_NET`):
+//!   the C reinitialises in the interrupt, and `vmxnet3_stop` waits there for the queues'
+//!   vectors (`intr_barrier`), which with MSI-X run on other CPUs, a sleep in interrupt
+//!   context (1210). An interface stopped between the event and the task stays stopped.
 //! - `kstat(4)` is not configured (`NKSTAT` 0): `vmx_kstat_init`, `vmx_kstat_read`,
 //!   `vmx_kstat_create`, `vmx_kstat_txstats`, `vmx_kstat_rxstats`, `vmx_kstat_rate`,
 //!   `struct vmx_kstat_tpl` and its tables, the softc's `sc_kstat_lock` and
@@ -133,9 +135,14 @@
 //!   index `intrmap_cpu` gives.
 //! - The receive and transmit taps of a queue are its own `BpfTap` (`q->bpf`); the transmit
 //!   path taps it when set, which is the C's `*tq->bpfp`.
+//! - The reinitialisation a queue error asks for is the core's `reinit` task, fixed on the
+//!   leaked core (`Task::set_ref`) and queued on `systq` by `vmxnet3_evintr` (bug 1210):
+//!   one task per device, as iavf(4) keeps its reset task (`sc_reset_task`).
 
+use core::any::Any;
 use core::fmt;
 use core::mem::offset_of;
+use core::pin::Pin;
 
 #[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::InIrq;
@@ -168,6 +175,7 @@ use sysdefs::netinet::if_ether::{ETHER_ADDR_LEN, ETHER_ALIGN, ETHER_HDR_LEN, Eth
 use crate::assert::{kassert, kpanic};
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
+use crate::base::task::{SYSTQ, Task, task_add};
 #[cfg(target_arch = "aarch64")]
 use crate::dev::arm64::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
@@ -472,6 +480,9 @@ pub struct VmxCore {
     /// takes no lock.
     #[cfg(target_arch = "aarch64")]
     barrier: [Option<IntrHandle>; VMX_MAX_QUEUES],
+    /// The reinitialisation a queue error asks for, run on `systq` (bug 1210): fixed on
+    /// the core once it is leaked.
+    reinit: Task,
 }
 
 impl VmxCore {
@@ -1140,11 +1151,13 @@ fn vmx_core_new(
             intrs: Mutexed::new(IPL_NET, intrs),
             #[cfg(target_arch = "aarch64")]
             barrier,
+            reinit: Task::unset(),
         },
     ) else {
         kpanic(format_args!("vmx: malloc(M_WAITOK) failed"));
     };
     let sc: &'static VmxCore = MBox::leak(core);
+    sc.reinit.set_ref(vmxnet3_reinit, sc);
 
     for (i, q) in sc.queues.iter().enumerate() {
         for (rid, t) in q.refill.iter().enumerate() {
@@ -1621,7 +1634,10 @@ fn vmxnet3_evintr(sc: &'static VmxCore) {
                 sc.rs_read::<u32>(0, offset_of!(Vmxnet3RxqShared, error))
             ));
         }
-        let _ = vmxnet3_init(sc);
+        // The C reinitialises here, whose `vmxnet3_stop` waits on the queues' vectors from
+        // this interrupt (bug 1210): the work goes to `systq`, which runs it with the kernel
+        // lock as this handler holds it.
+        let _ = task_add(&SYSTQ, Pin::static_ref(&sc.reinit));
     }
 
     if event & VMXNET3_EVENT_DIC != 0 {
@@ -1631,6 +1647,20 @@ fn vmxnet3_evintr(sc: &'static VmxCore) {
     }
     if event & VMXNET3_EVENT_DEBUG != 0 {
         printf(format_args!("{xname}: debug event\n"));
+    }
+}
+
+/// The reinitialisation `vmxnet3_evintr` queues on a queue error: `vmxnet3_init` at
+/// `IPL_NET`, as the C's runs in the interrupt, with the kernel lock `systq` holds. An
+/// interface stopped since the event (an ioctl between the interrupt and the task) stays
+/// stopped, as if the C's reinitialisation had run before that ioctl.
+fn vmxnet3_reinit(target: &'static (dyn Any + Send + Sync)) {
+    let Some(sc) = target.downcast_ref::<VmxCore>() else {
+        return;
+    };
+    let _s = splraise(IPL_NET);
+    if sc.ifp().if_flags.get() & IFF_RUNNING != 0 {
+        let _ = vmxnet3_init(sc);
     }
 }
 
@@ -2561,8 +2591,9 @@ mod tests {
     // structures over a fake DMA tag and two mapped pages standing for the BARs (one queue,
     // and four with RSS, bug 1201); and a core built from them: the receive rings filled,
     // a completed packet harvested and its slot filled again, an error and a runt dropped,
-    // the stop unloading every slot (bug 1202). The reference-backed test reads the
-    // constants out of `if_vmx.c` itself, where the C keeps its private ones.
+    // the stop unloading every slot (bug 1202); a queue error reinitialising on `systq`,
+    // not in the interrupt (1210). The reference-backed test reads the constants out of
+    // `if_vmx.c` itself, where the C keeps its private ones.
 
     use std::boxed::Box;
 
@@ -2572,6 +2603,7 @@ mod tests {
     use super::*;
     use crate::dev::bus_dma::FakeDmaTag;
     use crate::net::mbuf::M_TCP_TSO;
+    use crate::testutil;
     use crate::vm::km::map_device;
 
     /// A buffer of `len` bytes of `fill` in a cluster, with its packet header.
@@ -3078,6 +3110,97 @@ mod tests {
         assert_eq!(&vmx_ring_name(0)[..2], b"0\0");
         assert_eq!(&vmx_ring_name(7)[..2], b"7\0");
         assert_eq!(&vmx_ring_name(12)[..3], b"12\0");
+    }
+
+    /// The core's interface renamed `name` (four bytes), for a test's own `printf` lines.
+    fn rename(sc: &VmxCore, name: &[u8; 4]) {
+        let mut n = [0u8; 16];
+        n[..4].copy_from_slice(name);
+        sc.ifp().if_xname.set(n);
+    }
+
+    /// Waits until `f` holds, five seconds at most.
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !f() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    static HOLD_RELEASE: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
+    static HOLD_RUNNING: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
+
+    /// Holds `systq`'s thread until [`HOLD_RELEASE`].
+    fn hold_systq(_arg: *mut core::ffi::c_void) {
+        HOLD_RUNNING.store(true, core::sync::atomic::Ordering::SeqCst);
+        while !HOLD_RELEASE.load(core::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    static HOLD: Task = Task::new(hold_systq, core::ptr::null_mut());
+
+    #[test]
+    fn a_queue_error_reinitialises_on_systq_not_in_the_interrupt() {
+        // Bug 1210: the event interrupt prints the error and queues the reinitialisation;
+        // `systq` runs it (held here until the interrupt has returned, so the test sees
+        // the interface as the interrupt left it).
+        use core::sync::atomic::Ordering::SeqCst;
+
+        let _g = crate::net::if_::tests::setup();
+        crate::base::task::taskq_init_once();
+        let sc = core1();
+        rename(sc, b"vmx9");
+        let q = &sc.queues[0];
+        vmxnet3_rxinit(sc, 0, q);
+        let ifp = sc.ifp();
+        ifp.if_flags.set(ifp.if_flags.get() | IFF_RUNNING);
+        sc.shared.lock().ds_write::<u32>(
+            offset_of!(Vmxnet3DriverShared, event),
+            VMXNET3_EVENT_TQERROR,
+        );
+
+        HOLD_RELEASE.store(false, SeqCst);
+        HOLD_RUNNING.store(false, SeqCst);
+        assert!(task_add(&SYSTQ, Pin::static_ref(&HOLD)));
+        wait_until("systq held", || HOLD_RUNNING.load(SeqCst));
+
+        // The fake device's queue 0 reads as stopped (the attach's value), error 0.
+        let txerr = "vmx9: TX error 0x0";
+        let failed = "vmx9: failed to initialize";
+        let (txerr0, failed0) = (
+            testutil::printf_count(txerr),
+            testutil::printf_count(failed),
+        );
+        vmxnet3_evintr(sc);
+        assert_eq!(testutil::printf_count(txerr), txerr0 + 1);
+        assert!(sc.reinit.pending());
+        // Nothing stopped in the interrupt.
+        assert_ne!(ifp.if_flags.get() & IFF_RUNNING, 0);
+        assert!(q.rx.lock().rings[0].maps[0].is_loaded());
+        assert_eq!(testutil::printf_count(failed), failed0);
+
+        // systq runs `vmxnet3_init`: its stop clears the flag, and the fake device's
+        // command register reads back the command, which the init takes for a failure.
+        HOLD_RELEASE.store(true, SeqCst);
+        wait_until("the reinitialisation", || {
+            testutil::printf_count(failed) == failed0 + 1
+        });
+        crate::base::task::taskq_barrier(&SYSTQ);
+        assert!(!sc.reinit.pending());
+        assert_eq!(ifp.if_flags.get() & IFF_RUNNING, 0);
+        assert!(!q.rx.lock().rings[0].maps[0].is_loaded());
+
+        // An interface stopped before the task runs stays stopped.
+        let failed1 = testutil::printf_count(failed);
+        vmxnet3_reinit(sc);
+        assert_eq!(testutil::printf_count(failed), failed1);
     }
 
     #[test]
