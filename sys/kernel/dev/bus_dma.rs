@@ -77,7 +77,7 @@
 //! pciecam's MSI doorbell (N7.5a: the entry, its user at N7.5b), `load_uio` and
 //! `_dmamem_mmap` with theirs. A tag of the kernel's is the second implementer (N7.3d's
 //! mainbus tag); until then
-//! every tag is `bsd`'s (`dev/pv/virtio_native.rs`, a `bridges.toml` row), whose load is a
+//! every tag is `bsd`'s (`dev/bus_dma_native.rs`, a `bridges.toml` row), whose load is a
 //! legacy `unsafe fn` behind this safe trait: the chain allocated until the unload is
 //! [`DmaMap`]'s documented contract (the trust boundary of decision 30's kind), which only
 //! [`MbufMap`] can call ([`Owner`]) and which it keeps by owning the chain.

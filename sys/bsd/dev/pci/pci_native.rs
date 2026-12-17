@@ -194,11 +194,11 @@ use kernel::dev::pci::pcivar::{
     Pcitag as NativeTag,
 };
 
+use crate::dev::bus_dma_native::LegacyDmaMemory;
 use crate::dev::pci::pcireg::{PCI_MAPREG_TYPE, PCI_MAPREG_TYPE_IO};
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PciAttachArgs, PciMatchid, Pcireg,
 };
-use crate::dev::pv::virtio_native::LegacyDmaMemory;
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_sched::cpu_number_of;
 use crate::kern::subr_prf::panic;

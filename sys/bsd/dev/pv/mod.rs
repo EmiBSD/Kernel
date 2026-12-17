@@ -28,11 +28,9 @@
 //! `viocon` the console, `viocon(4)`, configured only with the cargo feature `viocon` (amd64
 //! GENERIC's commented-out line) and built for `machine_x86` only since N7.3d (decision 51,
 //! U1 = B: it is a client of the legacy virtio core, which went with bsd's transports; it
-//! comes back with amd64 at N10). `virtio_native` is the legacy DMA edge (a legacy
-//! `bus_dma_tag_t` as the kernel's `DmaMemory` and `DmaTag`), the transports' half gone at
-//! N7.3d.
+//! comes back with amd64 at N10). The legacy DMA edge, `virtio_native` until N7.3d, is
+//! `dev/bus_dma_native.rs`.
 
 #[cfg(machine_x86)]
 pub mod viocon;
-pub mod virtio_native;
 /* </CODE> */
