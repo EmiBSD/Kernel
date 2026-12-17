@@ -66,11 +66,12 @@
 //!   through; RAID 1's helpers are private to its module, and RAID 1C's write rule differs
 //!   anyway (a rebuild skips the chunks that are online).
 //! - `sr_raid1c_add_offline_chunks` with no chunk present (`no_chunk == 0`), where the C
-//!   reads `chunks[-1]`, is `EINVAL`. It grows the volume's chunk list in place (the C
-//!   copies the array into a larger one and frees the old).
+//!   reads `chunks[-1]` (`docs/OPENBSD_BUGS.md` row 1503), is `EINVAL`. It grows the
+//!   volume's chunk list in place (the C copies the array into a larger one and frees the
+//!   old).
 //! - A read of a volume with no chunk in its I/O view (`ssd_chunk_no` 0, which no
 //!   assembled volume has) finds the volume offline, where the C divides by zero
-//!   (`sr1_counter++ % no_chunk`).
+//!   (`sr1_counter++ % no_chunk`, `docs/OPENBSD_BUGS.md` row 1504).
 //! - Hooks return `Result<(), Errno>`, the C's 1 being `Err(EIO)` (the discipline ioctl's
 //!   `EPERM` is CRYPTO's, `sr_crypto_ioctl_internal`); `DNPRINTF` calls are comments.
 //!
