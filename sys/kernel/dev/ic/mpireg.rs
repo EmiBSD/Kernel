@@ -40,6 +40,7 @@
 //! Fibre Channel, SAS, IOC and RAID).
 //!
 //! Upstream: sys/dev/ic/mpireg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ic/mpireg.rs@e8249449d905
 //!
 //! ## Deviations
 //! - Every constant and structure of the header, in its order. The function-like macros
@@ -64,6 +65,16 @@
 //!   [`MpiCfgSpiPortPg2DeviceSettings`].
 //! - `char` members (`chip_name`, ...) are `u8` arrays.
 //! - The `#if notyet` block of `MPI_SCSIIO_ERR_STATUS_*` (macros with no value) is not ported.
+//!
+//! ## Redesign
+//! - Written into the kernel (`sys/kernel/dev/ic/`) from LZ's file, which stays in `bsd` until
+//!   the mpi(4) driver moves (N7.7c part B). Constants and the five `const fn`s are LZ's.
+//! - Every structure is a wire structure the driver writes into and reads from a `DmaBuf` or a
+//!   configuration page's bytes, so each is declared `sysdefs::abi_pod!`, which proves at compile
+//!   time that its fields tile it with no padding and are all integers, arrays or other pods. The
+//!   byte views of the driver's own types (LZ's `MpiPod` of mpivar.rs) are replaced by that marker.
+
+use sysdefs::abi_pod;
 
 /// `MPI_DOORBELL`.
 pub const MPI_DOORBELL: usize = 0x00;
@@ -246,6 +257,12 @@ pub struct MpiSge {
     /// `sg_addr_hi`.
     pub sg_addr_hi: u32,
 }
+
+abi_pod!(MpiSge {
+    sg_hdr: u32,
+    sg_addr_lo: u32,
+    sg_addr_hi: u32,
+});
 const _: () = {
     assert!(size_of::<MpiSge>() == 12);
     assert!(core::mem::offset_of!(MpiSge, sg_hdr) == 0);
@@ -271,6 +288,16 @@ pub struct MpiFwTce {
     /// `image_size`.
     pub image_size: u32,
 }
+
+abi_pod!(MpiFwTce {
+    reserved1: u8,
+    context_size: u8,
+    details_length: u8,
+    flags: u8,
+    reserved2: u32,
+    image_offset: u32,
+    image_size: u32,
+});
 const _: () = {
     assert!(size_of::<MpiFwTce>() == 16);
     assert!(core::mem::offset_of!(MpiFwTce, context_size) == 1);
@@ -590,6 +617,18 @@ pub struct MpiMsgRequest {
     /// `msg_context`.
     pub msg_context: u32,
 }
+
+abi_pod!(MpiMsgRequest {
+    reserved1: u8,
+    reserved2: u8,
+    chain_offset: u8,
+    function: u8,
+    reserved3: u8,
+    reserved4: u8,
+    reserved5: u8,
+    msg_flags: u8,
+    msg_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgRequest>() == 12);
     assert!(core::mem::offset_of!(MpiMsgRequest, chain_offset) == 2);
@@ -628,6 +667,22 @@ pub struct MpiMsgReply {
     /// `ioc_loginfo`.
     pub ioc_loginfo: u32,
 }
+
+abi_pod!(MpiMsgReply {
+    reserved1: u8,
+    reserved2: u8,
+    msg_length: u8,
+    function: u8,
+    reserved3: u8,
+    reserved4: u8,
+    reserved5: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved6: u8,
+    reserved7: u8,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgReply>() == 20);
     assert!(core::mem::offset_of!(MpiMsgReply, msg_length) == 2);
@@ -686,6 +741,28 @@ pub struct MpiMsgIocinitRequest {
     /// `hdr_version_dev`.
     pub hdr_version_dev: u8,
 }
+
+abi_pod!(MpiMsgIocinitRequest {
+    whoinit: u8,
+    reserved1: u8,
+    chain_offset: u8,
+    function: u8,
+    flags: u8,
+    max_devices: u8,
+    max_buses: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reply_frame_size: u16,
+    reserved2: u16,
+    host_mfa_hi_addr: u32,
+    sense_buffer_hi_addr: u32,
+    reply_fifo_host_signalling_addr: u32,
+    host_page_buffer_sge: MpiSge,
+    msg_version_min: u8,
+    msg_version_maj: u8,
+    hdr_version_unit: u8,
+    hdr_version_dev: u8,
+});
 const _: () = {
     assert!(size_of::<MpiMsgIocinitRequest>() == 44);
     assert!(core::mem::offset_of!(MpiMsgIocinitRequest, whoinit) == 0);
@@ -735,6 +812,21 @@ pub struct MpiMsgIocinitReply {
     /// `ioc_loginfo`.
     pub ioc_loginfo: u32,
 }
+
+abi_pod!(MpiMsgIocinitReply {
+    whoinit: u8,
+    reserved1: u8,
+    msg_length: u8,
+    function: u8,
+    flags: u8,
+    max_devices: u8,
+    max_buses: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved2: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgIocinitReply>() == 20);
     assert!(core::mem::offset_of!(MpiMsgIocinitReply, whoinit) == 0);
@@ -771,6 +863,18 @@ pub struct MpiMsgIocfactsRequest {
     /// `msg_context`.
     pub msg_context: u32,
 }
+
+abi_pod!(MpiMsgIocfactsRequest {
+    reserved1: u8,
+    reserved2: u8,
+    chain_offset: u8,
+    function: u8,
+    reserved3: u8,
+    reserved4: u8,
+    reserved5: u8,
+    msg_flags: u8,
+    msg_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgIocfactsRequest>() == 12);
     assert!(core::mem::offset_of!(MpiMsgIocfactsRequest, chain_offset) == 2);
@@ -895,6 +999,47 @@ pub struct MpiMsgIocfactsReply {
     /// `reply_fifo_host_signalling_addr`.
     pub reply_fifo_host_signalling_addr: u32,
 }
+
+abi_pod!(MpiMsgIocfactsReply {
+    msg_version_min: u8,
+    msg_version_maj: u8,
+    msg_length: u8,
+    function: u8,
+    header_version_min: u8,
+    header_version_maj: u8,
+    ioc_number: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    ioc_exceptions: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+    max_chain_depth: u8,
+    whoinit: u8,
+    block_size: u8,
+    flags: u8,
+    reply_queue_depth: u16,
+    request_frame_size: u16,
+    reserved1: u16,
+    product_id: u16,
+    current_host_mfa_hi_addr: u32,
+    global_credits: u16,
+    number_of_ports: u8,
+    event_state: u8,
+    current_sense_buffer_hi_addr: u32,
+    current_reply_frame_size: u16,
+    max_devices: u8,
+    max_buses: u8,
+    fw_image_size: u32,
+    ioc_capabilities: u32,
+    fw_version_dev: u8,
+    fw_version_unit: u8,
+    fw_version_min: u8,
+    fw_version_maj: u8,
+    hi_priority_queue_depth: u16,
+    reserved2: u16,
+    host_page_buffer_sge: MpiSge,
+    reply_fifo_host_signalling_addr: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgIocfactsReply>() == 80);
     assert!(core::mem::offset_of!(MpiMsgIocfactsReply, msg_version_min) == 0);
@@ -957,6 +1102,18 @@ pub struct MpiMsgPortfactsRequest {
     /// `msg_context`.
     pub msg_context: u32,
 }
+
+abi_pod!(MpiMsgPortfactsRequest {
+    reserved1: u8,
+    reserved2: u8,
+    chain_offset: u8,
+    function: u8,
+    reserved3: u8,
+    reserved4: u8,
+    port_number: u8,
+    msg_flags: u8,
+    msg_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgPortfactsRequest>() == 12);
     assert!(core::mem::offset_of!(MpiMsgPortfactsRequest, chain_offset) == 2);
@@ -1028,6 +1185,29 @@ pub struct MpiMsgPortfactsReply {
     /// `reserved6`.
     pub reserved6: u32,
 }
+
+abi_pod!(MpiMsgPortfactsReply {
+    reserved1: u16,
+    msg_length: u8,
+    function: u8,
+    reserved2: u16,
+    port_number: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved3: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+    reserved4: u8,
+    port_type: u8,
+    max_devices: u16,
+    port_scsi_id: u16,
+    protocol_flags: u16,
+    max_posted_cmd_buffers: u16,
+    max_persistent_ids: u16,
+    max_lan_buckets: u16,
+    reserved5: u16,
+    reserved6: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgPortfactsReply>() == 40);
     assert!(core::mem::offset_of!(MpiMsgPortfactsReply, msg_length) == 2);
@@ -1064,6 +1244,16 @@ pub struct MpiMsgPortenableRequest {
     /// `msg_context`.
     pub msg_context: u32,
 }
+
+abi_pod!(MpiMsgPortenableRequest {
+    reserved1: u16,
+    chain_offset: u8,
+    function: u8,
+    reserved2: u16,
+    port_number: u8,
+    msg_flags: u8,
+    msg_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgPortenableRequest>() == 12);
     assert!(core::mem::offset_of!(MpiMsgPortenableRequest, chain_offset) == 2);
@@ -1097,6 +1287,19 @@ pub struct MpiMsgPortenableReply {
     /// `ioc_loginfo`.
     pub ioc_loginfo: u32,
 }
+
+abi_pod!(MpiMsgPortenableReply {
+    reserved1: u16,
+    msg_length: u8,
+    function: u8,
+    reserved2: u16,
+    port_number: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved3: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgPortenableReply>() == 20);
     assert!(core::mem::offset_of!(MpiMsgPortenableReply, msg_length) == 2);
@@ -1130,6 +1333,16 @@ pub struct MpiMsgEventRequest {
     /// `msg_context`.
     pub msg_context: u32,
 }
+
+abi_pod!(MpiMsgEventRequest {
+    event_switch: u8,
+    reserved1: u8,
+    chain_offset: u8,
+    function: u8,
+    reserved2: [u8; 3],
+    msg_flags: u8,
+    msg_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgEventRequest>() == 12);
     assert!(core::mem::offset_of!(MpiMsgEventRequest, event_switch) == 0);
@@ -1171,6 +1384,21 @@ pub struct MpiMsgEventReply {
     /// `event_context`.
     pub event_context: u32,
 }
+
+abi_pod!(MpiMsgEventReply {
+    data_length: u16,
+    msg_length: u8,
+    function: u8,
+    reserved1: u16,
+    ack_required: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved2: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+    event: u32,
+    event_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgEventReply>() == 28);
     assert!(core::mem::offset_of!(MpiMsgEventReply, data_length) == 0);
@@ -1193,6 +1421,11 @@ pub struct MpiEvtChange {
     /// `reserved`.
     pub reserved: [u8; 3],
 }
+
+abi_pod!(MpiEvtChange {
+    event_state: u8,
+    reserved: [u8; 3],
+});
 const _: () = {
     assert!(size_of::<MpiEvtChange>() == 4);
     assert!(core::mem::offset_of!(MpiEvtChange, event_state) == 0);
@@ -1216,6 +1449,14 @@ pub struct MpiEvtLinkStatusChange {
     /// `_reserved3`.
     pub _reserved3: [u8; 2],
 }
+
+abi_pod!(MpiEvtLinkStatusChange {
+    state: u8,
+    _reserved1: [u8; 3],
+    _reserved2: [u8; 1],
+    port: u8,
+    _reserved3: [u8; 2],
+});
 const _: () = {
     assert!(size_of::<MpiEvtLinkStatusChange>() == 8);
     assert!(core::mem::offset_of!(MpiEvtLinkStatusChange, state) == 0);
@@ -1246,6 +1487,16 @@ pub struct MpiEvtLoopStatusChange {
     /// `_reserved3`.
     pub _reserved3: [u8; 2],
 }
+
+abi_pod!(MpiEvtLoopStatusChange {
+    character4: u8,
+    character3: u8,
+    r#type: u8,
+    _reserved1: [u8; 1],
+    _reserved2: [u8; 1],
+    port: u8,
+    _reserved3: [u8; 2],
+});
 const _: () = {
     assert!(size_of::<MpiEvtLoopStatusChange>() == 8);
     assert!(core::mem::offset_of!(MpiEvtLoopStatusChange, character4) == 0);
@@ -1266,6 +1517,13 @@ pub struct MpiEvtLogout {
     /// `_reserved`.
     pub _reserved: [u8; 2],
 }
+
+abi_pod!(MpiEvtLogout {
+    n_portid: u32,
+    alias_index: u8,
+    port: u8,
+    _reserved: [u8; 2],
+});
 const _: () = {
     assert!(size_of::<MpiEvtLogout>() == 8);
     assert!(core::mem::offset_of!(MpiEvtLogout, n_portid) == 0);
@@ -1305,6 +1563,13 @@ pub struct MpiEvtSasPhy {
     /// `sas_addr`.
     pub sas_addr: u64,
 }
+
+abi_pod!(MpiEvtSasPhy {
+    phy_num: u8,
+    link_rates: u8,
+    dev_handle: u16,
+    sas_addr: u64,
+});
 const _: () = {
     assert!(size_of::<MpiEvtSasPhy>() == 12);
     assert!(core::mem::offset_of!(MpiEvtSasPhy, phy_num) == 0);
@@ -1385,6 +1650,21 @@ pub struct MpiEvtSasChange {
     /// `sas_addr`.
     pub sas_addr: u64,
 }
+
+abi_pod!(MpiEvtSasChange {
+    target: u8,
+    bus: u8,
+    reason: u8,
+    reserved1: u8,
+    asc: u8,
+    ascq: u8,
+    dev_handle: u16,
+    device_info: u32,
+    parent_dev_handle: u16,
+    phy_num: u8,
+    reserved2: u8,
+    sas_addr: u64,
+});
 const _: () = {
     assert!(size_of::<MpiEvtSasChange>() == 24);
     assert!(core::mem::offset_of!(MpiEvtSasChange, target) == 0);
@@ -1419,6 +1699,17 @@ pub struct MpiMsgEventackRequest {
     /// `event_context`.
     pub event_context: u32,
 }
+
+abi_pod!(MpiMsgEventackRequest {
+    reserved1: u16,
+    chain_offset: u8,
+    function: u8,
+    reserved2: [u8; 3],
+    msg_flags: u8,
+    msg_context: u32,
+    event: u32,
+    event_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgEventackRequest>() == 20);
     assert!(core::mem::offset_of!(MpiMsgEventackRequest, chain_offset) == 2);
@@ -1451,6 +1742,18 @@ pub struct MpiMsgEventackReply {
     /// `ioc_loginfo`.
     pub ioc_loginfo: u32,
 }
+
+abi_pod!(MpiMsgEventackReply {
+    reserved1: u16,
+    msg_length: u8,
+    function: u8,
+    reserved2: [u8; 3],
+    msg_flags: u8,
+    msg_context: u32,
+    reserved3: u16,
+    ioc_status: u32,
+    ioc_loginfo: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgEventackReply>() == 22);
     assert!(core::mem::offset_of!(MpiMsgEventackReply, msg_length) == 2);
@@ -1493,6 +1796,17 @@ pub struct MpiMsgFwuploadRequest {
     /// `tce`.
     pub tce: MpiFwTce,
 }
+
+abi_pod!(MpiMsgFwuploadRequest {
+    image_type: u8,
+    reserved1: u8,
+    chain_offset: u8,
+    function: u8,
+    reserved2: [u8; 3],
+    msg_flags: u8,
+    msg_context: u32,
+    tce: MpiFwTce,
+});
 const _: () = {
     assert!(size_of::<MpiMsgFwuploadRequest>() == 28);
     assert!(core::mem::offset_of!(MpiMsgFwuploadRequest, image_type) == 0);
@@ -1529,6 +1843,20 @@ pub struct MpiMsgFwuploadReply {
     /// `actual_image_size`.
     pub actual_image_size: u32,
 }
+
+abi_pod!(MpiMsgFwuploadReply {
+    image_type: u8,
+    reserved1: u8,
+    msg_length: u8,
+    function: u8,
+    reserved2: [u8; 3],
+    msg_flags: u8,
+    msg_context: u32,
+    reserved3: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+    actual_image_size: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgFwuploadReply>() == 24);
     assert!(core::mem::offset_of!(MpiMsgFwuploadReply, image_type) == 0);
@@ -1611,6 +1939,26 @@ pub struct MpiMsgScsiIo {
     /// `sense_buf_low_addr`.
     pub sense_buf_low_addr: u32,
 }
+
+abi_pod!(MpiMsgScsiIo {
+    target_id: u8,
+    bus: u8,
+    chain_offset: u8,
+    function: u8,
+    cdb_length: u8,
+    sense_buf_len: u8,
+    reserved1: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    lun: [u16; 4],
+    reserved2: u8,
+    tagging: u8,
+    reserved3: u8,
+    direction: u8,
+    cdb: [u8; MPI_CDB_LEN],
+    data_length: u32,
+    sense_buf_low_addr: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgScsiIo>() == 48);
     assert!(core::mem::offset_of!(MpiMsgScsiIo, target_id) == 0);
@@ -1681,6 +2029,27 @@ pub struct MpiMsgScsiIoError {
     /// `reserved2`.
     pub reserved2: u16,
 }
+
+abi_pod!(MpiMsgScsiIoError {
+    target_id: u8,
+    bus: u8,
+    msg_length: u8,
+    function: u8,
+    cdb_length: u8,
+    sense_buf_len: u8,
+    reserved1: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    scsi_status: u8,
+    scsi_state: u8,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+    transfer_count: u32,
+    sense_count: u32,
+    response_info: u32,
+    tag: u16,
+    reserved2: u16,
+});
 const _: () = {
     assert!(size_of::<MpiMsgScsiIoError>() == 36);
     assert!(core::mem::offset_of!(MpiMsgScsiIoError, target_id) == 0);
@@ -1739,6 +2108,21 @@ pub struct MpiMsgScsiTaskRequest {
     /// `target_msg_context`.
     pub target_msg_context: u32,
 }
+
+abi_pod!(MpiMsgScsiTaskRequest {
+    target_id: u8,
+    bus: u8,
+    chain_offset: u8,
+    function: u8,
+    reserved1: u8,
+    task_type: u8,
+    reserved2: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    lun: [u16; 4],
+    reserved3: [u32; 7],
+    target_msg_context: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgScsiTaskRequest>() == 52);
     assert!(core::mem::offset_of!(MpiMsgScsiTaskRequest, target_id) == 0);
@@ -1782,6 +2166,22 @@ pub struct MpiMsgScsiTaskReply {
     /// `termination_count`.
     pub termination_count: u32,
 }
+
+abi_pod!(MpiMsgScsiTaskReply {
+    target_id: u8,
+    bus: u8,
+    msg_length: u8,
+    function: u8,
+    response_code: u8,
+    task_type: u8,
+    reserved1: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved2: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+    termination_count: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgScsiTaskReply>() == 24);
     assert!(core::mem::offset_of!(MpiMsgScsiTaskReply, target_id) == 0);
@@ -1867,6 +2267,21 @@ pub struct MpiMsgRaidActionRequest {
     /// `data_sge`.
     pub data_sge: u32,
 }
+
+abi_pod!(MpiMsgRaidActionRequest {
+    action: u8,
+    _reserved1: u8,
+    chain_offset: u8,
+    function: u8,
+    vol_id: u8,
+    vol_bus: u8,
+    phys_disk_num: u8,
+    message_flags: u8,
+    msg_context: u32,
+    _reserved2: u32,
+    data_word: u32,
+    data_sge: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgRaidActionRequest>() == 24);
     assert!(core::mem::offset_of!(MpiMsgRaidActionRequest, action) == 0);
@@ -1921,6 +2336,23 @@ pub struct MpiMsgRaidActionReply {
     /// `action_data`.
     pub action_data: u32,
 }
+
+abi_pod!(MpiMsgRaidActionReply {
+    action: u8,
+    _reserved1: u8,
+    message_length: u8,
+    function: u8,
+    vol_id: u8,
+    vol_bus: u8,
+    phys_disk_num: u8,
+    message_flags: u8,
+    message_context: u32,
+    action_status: u16,
+    ioc_status: u16,
+    ioc_log_info: u32,
+    volume_status: u32,
+    action_data: u32,
+});
 const _: () = {
     assert!(size_of::<MpiMsgRaidActionReply>() == 28);
     assert!(core::mem::offset_of!(MpiMsgRaidActionReply, action) == 0);
@@ -1980,6 +2412,13 @@ pub struct MpiCfgHdr {
     /// `page_type`.
     pub page_type: u8,
 }
+
+abi_pod!(MpiCfgHdr {
+    page_version: u8,
+    page_length: u8,
+    page_number: u8,
+    page_type: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgHdr>() == 4);
     assert!(core::mem::offset_of!(MpiCfgHdr, page_version) == 0);
@@ -2006,6 +2445,16 @@ pub struct MpiEcfgHdr {
     /// `reserved2`.
     pub reserved2: u8,
 }
+
+abi_pod!(MpiEcfgHdr {
+    page_version: u8,
+    reserved1: u8,
+    page_number: u8,
+    page_type: u8,
+    ext_page_length: u16,
+    ext_page_type: u8,
+    reserved2: u8,
+});
 const _: () = {
     assert!(size_of::<MpiEcfgHdr>() == 8);
     assert!(core::mem::offset_of!(MpiEcfgHdr, page_version) == 0);
@@ -2067,6 +2516,21 @@ pub struct MpiMsgConfigRequest {
     /// `page_buffer`.
     pub page_buffer: MpiSge,
 }
+
+abi_pod!(MpiMsgConfigRequest {
+    action: u8,
+    reserved1: u8,
+    chain_offset: u8,
+    function: u8,
+    ext_page_len: u16,
+    ext_page_type: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved2: [u32; 2],
+    config_header: MpiCfgHdr,
+    page_address: u32,
+    page_buffer: MpiSge,
+});
 const _: () = {
     assert!(size_of::<MpiMsgConfigRequest>() == 40);
     assert!(core::mem::offset_of!(MpiMsgConfigRequest, action) == 0);
@@ -2109,6 +2573,21 @@ pub struct MpiMsgConfigReply {
     /// `config_header`.
     pub config_header: MpiCfgHdr,
 }
+
+abi_pod!(MpiMsgConfigReply {
+    action: u8,
+    reserved1: u8,
+    msg_length: u8,
+    function: u8,
+    ext_page_length: u16,
+    ext_page_type: u8,
+    msg_flags: u8,
+    msg_context: u32,
+    reserved2: u16,
+    ioc_status: u16,
+    ioc_loginfo: u32,
+    config_header: MpiCfgHdr,
+});
 const _: () = {
     assert!(size_of::<MpiMsgConfigReply>() == 24);
     assert!(core::mem::offset_of!(MpiMsgConfigReply, action) == 0);
@@ -2169,6 +2648,17 @@ pub struct MpiCfgSpiPortPg0 {
     /// `connected_id`.
     pub connected_id: u8,
 }
+
+abi_pod!(MpiCfgSpiPortPg0 {
+    config_header: MpiCfgHdr,
+    capabilities1: u8,
+    min_period: u8,
+    max_offset: u8,
+    capabilities2: u8,
+    signalling_type: u8,
+    reserved: u16,
+    connected_id: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSpiPortPg0>() == 12);
     assert!(core::mem::offset_of!(MpiCfgSpiPortPg0, config_header) == 0);
@@ -2204,6 +2694,17 @@ pub struct MpiCfgSpiPortPg1 {
     /// `id_config`.
     pub id_config: u16,
 }
+
+abi_pod!(MpiCfgSpiPortPg1 {
+    config_header: MpiCfgHdr,
+    port_scsi_id: u8,
+    reserved1: u8,
+    port_resp_ids: u16,
+    on_bus_timer_value: u32,
+    target_config: u8,
+    reserved2: u8,
+    id_config: u16,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSpiPortPg1>() == 16);
     assert!(core::mem::offset_of!(MpiCfgSpiPortPg1, config_header) == 0);
@@ -2236,6 +2737,12 @@ pub struct MpiCfgSpiPortPg2DeviceSettings {
     /// `device_flags`.
     pub device_flags: u16,
 }
+
+abi_pod!(MpiCfgSpiPortPg2DeviceSettings {
+    timeout: u8,
+    sync_factor: u8,
+    device_flags: u16,
+});
 const _: () = assert!(size_of::<MpiCfgSpiPortPg2DeviceSettings>() == 4);
 /// `MPI_CFG_SPI_PORT_2_PORT_FLAGS_SCAN_HI2LOW`.
 pub const MPI_CFG_SPI_PORT_2_PORT_FLAGS_SCAN_HI2LOW: u32 = 1;
@@ -2290,6 +2797,13 @@ pub struct MpiCfgSpiPortPg2 {
     /// `device_settings`.
     pub device_settings: [MpiCfgSpiPortPg2DeviceSettings; 16],
 }
+
+abi_pod!(MpiCfgSpiPortPg2 {
+    config_header: MpiCfgHdr,
+    port_flags: u32,
+    port_settings: u32,
+    device_settings: [MpiCfgSpiPortPg2DeviceSettings; 16],
+});
 const _: () = {
     assert!(size_of::<MpiCfgSpiPortPg2>() == 76);
     assert!(core::mem::offset_of!(MpiCfgSpiPortPg2, config_header) == 0);
@@ -2348,6 +2862,15 @@ pub struct MpiCfgSpiDevPg0 {
     /// `information`.
     pub information: u32,
 }
+
+abi_pod!(MpiCfgSpiDevPg0 {
+    config_header: MpiCfgHdr,
+    neg_params1: u8,
+    neg_period: u8,
+    neg_offset: u8,
+    neg_params2: u8,
+    information: u32,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSpiDevPg0>() == 12);
     assert!(core::mem::offset_of!(MpiCfgSpiDevPg0, config_header) == 0);
@@ -2410,6 +2933,16 @@ pub struct MpiCfgSpiDevPg1 {
     /// `configuration`.
     pub configuration: u32,
 }
+
+abi_pod!(MpiCfgSpiDevPg1 {
+    config_header: MpiCfgHdr,
+    req_params1: u8,
+    req_period: u8,
+    req_offset: u8,
+    req_params2: u8,
+    reserved: u32,
+    configuration: u32,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSpiDevPg1>() == 16);
     assert!(core::mem::offset_of!(MpiCfgSpiDevPg1, config_header) == 0);
@@ -2454,6 +2987,13 @@ pub struct MpiCfgSpiDevPg2 {
     /// `data_pipe_select`.
     pub data_pipe_select: u32,
 }
+
+abi_pod!(MpiCfgSpiDevPg2 {
+    config_header: MpiCfgHdr,
+    domain_validation: u32,
+    parity_pipe_select: u32,
+    data_pipe_select: u32,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSpiDevPg2>() == 16);
     assert!(core::mem::offset_of!(MpiCfgSpiDevPg2, config_header) == 0);
@@ -2476,6 +3016,14 @@ pub struct MpiCfgSpiDevPg3 {
     /// `reserved`.
     pub reserved: u16,
 }
+
+abi_pod!(MpiCfgSpiDevPg3 {
+    config_header: MpiCfgHdr,
+    msg_reject_count: u16,
+    phase_error_count: u16,
+    parity_error_count: u16,
+    reserved: u16,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSpiDevPg3>() == 12);
     assert!(core::mem::offset_of!(MpiCfgSpiDevPg3, config_header) == 0);
@@ -2500,6 +3048,15 @@ pub struct MpiCfgManufacturingPg0 {
     /// `board_tracer_number`.
     pub board_tracer_number: [u8; 16],
 }
+
+abi_pod!(MpiCfgManufacturingPg0 {
+    config_header: MpiCfgHdr,
+    chip_name: [u8; 16],
+    chip_revision: [u8; 8],
+    board_name: [u8; 16],
+    board_assembly: [u8; 16],
+    board_tracer_number: [u8; 16],
+});
 const _: () = {
     assert!(size_of::<MpiCfgManufacturingPg0>() == 76);
     assert!(core::mem::offset_of!(MpiCfgManufacturingPg0, config_header) == 0);
@@ -2530,6 +3087,15 @@ pub struct MpiCfgIocPg1 {
     /// `_reserved`.
     pub _reserved: [u8; 2],
 }
+
+abi_pod!(MpiCfgIocPg1 {
+    config_header: MpiCfgHdr,
+    flags: u32,
+    coalescing_timeout: u32,
+    coalescing_depth: u8,
+    pci_slot_num: u8,
+    _reserved: [u8; 2],
+});
 const _: () = {
     assert!(size_of::<MpiCfgIocPg1>() == 16);
     assert!(core::mem::offset_of!(MpiCfgIocPg1, config_header) == 0);
@@ -2570,6 +3136,15 @@ pub struct MpiCfgIocPg2 {
     /// `max_physdisks`.
     pub max_physdisks: u8,
 }
+
+abi_pod!(MpiCfgIocPg2 {
+    config_header: MpiCfgHdr,
+    capabilities: u32,
+    active_vols: u8,
+    max_vols: u8,
+    active_physdisks: u8,
+    max_physdisks: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgIocPg2>() == 12);
     assert!(core::mem::offset_of!(MpiCfgIocPg2, config_header) == 0);
@@ -2614,6 +3189,16 @@ pub struct MpiCfgRaidVol {
     /// `reserved`.
     pub reserved: u16,
 }
+
+abi_pod!(MpiCfgRaidVol {
+    vol_id: u8,
+    vol_bus: u8,
+    vol_ioc: u8,
+    vol_page: u8,
+    vol_type: u8,
+    flags: u8,
+    reserved: u16,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidVol>() == 8);
     assert!(core::mem::offset_of!(MpiCfgRaidVol, vol_id) == 0);
@@ -2634,6 +3219,12 @@ pub struct MpiCfgIocPg3 {
     /// `reserved`.
     pub reserved: [u8; 3],
 }
+
+abi_pod!(MpiCfgIocPg3 {
+    config_header: MpiCfgHdr,
+    no_phys_disks: u8,
+    reserved: [u8; 3],
+});
 const _: () = {
     assert!(size_of::<MpiCfgIocPg3>() == 8);
     assert!(core::mem::offset_of!(MpiCfgIocPg3, config_header) == 0);
@@ -2652,6 +3243,13 @@ pub struct MpiCfgRaidPhysdisk {
     /// `phys_disk_num`.
     pub phys_disk_num: u8,
 }
+
+abi_pod!(MpiCfgRaidPhysdisk {
+    phys_disk_id: u8,
+    phys_disk_bus: u8,
+    phys_disk_ioc: u8,
+    phys_disk_num: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidPhysdisk>() == 4);
     assert!(core::mem::offset_of!(MpiCfgRaidPhysdisk, phys_disk_id) == 0);
@@ -2706,6 +3304,30 @@ pub struct MpiCfgFcPortPg0 {
     /// `reserved2`.
     pub reserved2: u8,
 }
+
+abi_pod!(MpiCfgFcPortPg0 {
+    config_header: MpiCfgHdr,
+    flags: u32,
+    mpi_port_nr: u8,
+    link_type: u8,
+    port_state: u8,
+    reserved1: u8,
+    port_id: u32,
+    wwnn: u64,
+    wwpn: u64,
+    supported_service_class: u32,
+    supported_speeds: u32,
+    current_speed: u32,
+    max_frame_size: u32,
+    fabric_wwnn: u64,
+    fabric_wwpn: u64,
+    discovered_port_count: u32,
+    max_initiators: u32,
+    max_aliases_supported: u8,
+    max_hard_aliases_supported: u8,
+    num_current_aliases: u8,
+    reserved2: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgFcPortPg0>() == 76);
     assert!(core::mem::offset_of!(MpiCfgFcPortPg0, config_header) == 0);
@@ -2799,6 +3421,21 @@ pub struct MpiCfgFcPortPg1 {
     /// `initiator_lo_pend_to`.
     pub initiator_lo_pend_to: u8,
 }
+
+abi_pod!(MpiCfgFcPortPg1 {
+    config_header: MpiCfgHdr,
+    flags: u32,
+    noseepromwwnn: u64,
+    noseepromwwpn: u64,
+    hard_alpa: u8,
+    link_config: u8,
+    topology_config: u8,
+    alt_connector: u8,
+    num_req_aliases: u8,
+    rr_tov: u8,
+    initiator_dev_to: u8,
+    initiator_lo_pend_to: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgFcPortPg1>() == 32);
     assert!(core::mem::offset_of!(MpiCfgFcPortPg1, config_header) == 0);
@@ -2853,6 +3490,23 @@ pub struct MpiCfgFcDevicePg0 {
     /// `current_bus`.
     pub current_bus: u8,
 }
+
+abi_pod!(MpiCfgFcDevicePg0 {
+    config_header: MpiCfgHdr,
+    wwnn: u64,
+    wwpn: u64,
+    port_id: u32,
+    protocol: u8,
+    flags: u8,
+    bb_credit: u16,
+    max_rx_frame_size: u16,
+    adisc_hard_alpa: u8,
+    port_nr: u8,
+    fc_ph_low_version: u8,
+    fc_ph_high_version: u8,
+    current_target_id: u8,
+    current_bus: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgFcDevicePg0>() == 36);
     assert!(core::mem::offset_of!(MpiCfgFcDevicePg0, config_header) == 0);
@@ -2897,6 +3551,12 @@ pub struct MpiRaidSettings {
     /// `reserved2`.
     pub reserved2: u8,
 }
+
+abi_pod!(MpiRaidSettings {
+    volume_settings: u16,
+    hot_spare_pool: u8,
+    reserved2: u8,
+});
 const _: () = {
     assert!(size_of::<MpiRaidSettings>() == 4);
     assert!(core::mem::offset_of!(MpiRaidSettings, volume_settings) == 0);
@@ -2973,6 +3633,27 @@ pub struct MpiCfgRaidVolPg0 {
     /// `inactive_status`.
     pub inactive_status: u8,
 }
+
+abi_pod!(MpiCfgRaidVolPg0 {
+    config_header: MpiCfgHdr,
+    volume_id: u8,
+    volume_bus: u8,
+    volume_ioc: u8,
+    volume_type: u8,
+    volume_status: u8,
+    volume_state: u8,
+    _reserved1: u16,
+    settings: MpiRaidSettings,
+    max_lba: u32,
+    _reserved2: u32,
+    stripe_size: u32,
+    _reserved3: u32,
+    _reserved4: u32,
+    num_phys_disks: u8,
+    data_scrub_rate: u8,
+    resync_rate: u8,
+    inactive_status: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidVolPg0>() == 40);
     assert!(core::mem::offset_of!(MpiCfgRaidVolPg0, config_header) == 0);
@@ -3001,6 +3682,12 @@ pub struct MpiCfgRaidVolPg0Physdisk {
     /// `phys_disk_num`.
     pub phys_disk_num: u8,
 }
+
+abi_pod!(MpiCfgRaidVolPg0Physdisk {
+    reserved: u16,
+    phys_disk_map: u8,
+    phys_disk_num: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidVolPg0Physdisk>() == 4);
     assert!(core::mem::offset_of!(MpiCfgRaidVolPg0Physdisk, phys_disk_map) == 2);
@@ -3031,6 +3718,19 @@ pub struct MpiCfgRaidVolPg1 {
     /// `reserved3`.
     pub reserved3: u32,
 }
+
+abi_pod!(MpiCfgRaidVolPg1 {
+    config_header: MpiCfgHdr,
+    volume_id: u8,
+    volume_bus: u8,
+    volume_ioc: u8,
+    reserved1: u8,
+    guid: [u8; 24],
+    name: [u8; 32],
+    wwid: u64,
+    reserved2: u32,
+    reserved3: u32,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidVolPg1>() == 80);
     assert!(core::mem::offset_of!(MpiCfgRaidVolPg1, config_header) == 0);
@@ -3130,6 +3830,38 @@ pub struct MpiCfgRaidPhysdiskPg0 {
     /// `smart_ascq`.
     pub smart_ascq: u8,
 }
+
+abi_pod!(MpiCfgRaidPhysdiskPg0 {
+    config_header: MpiCfgHdr,
+    phys_disk_id: u8,
+    phys_disk_bus: u8,
+    phys_disk_ioc: u8,
+    phys_disk_num: u8,
+    enc_id: u8,
+    enc_bus: u8,
+    hot_spare_pool: u8,
+    enc_type: u8,
+    reserved1: u32,
+    ext_disk_id: [u8; 8],
+    disk_id: [u8; 16],
+    vendor_id: [u8; 8],
+    product_id: [u8; 16],
+    product_rev: [u8; 4],
+    info: [u8; 32],
+    phys_disk_status: u8,
+    phys_disk_state: u8,
+    reserved2: u16,
+    max_lba: u32,
+    error_cdb_byte: u8,
+    error_sense_key: u8,
+    reserved3: u16,
+    error_count: u16,
+    error_asc: u8,
+    error_ascq: u8,
+    smart_count: u16,
+    smart_asc: u8,
+    smart_ascq: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidPhysdiskPg0>() == 120);
     assert!(core::mem::offset_of!(MpiCfgRaidPhysdiskPg0, config_header) == 0);
@@ -3174,6 +3906,14 @@ pub struct MpiCfgRaidPhysdiskPg1 {
     /// `reserved2`.
     pub reserved2: u32,
 }
+
+abi_pod!(MpiCfgRaidPhysdiskPg1 {
+    config_header: MpiCfgHdr,
+    num_phys_disk_paths: u8,
+    phys_disk_num: u8,
+    reserved1: u16,
+    reserved2: u32,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidPhysdiskPg1>() == 12);
     assert!(core::mem::offset_of!(MpiCfgRaidPhysdiskPg1, config_header) == 0);
@@ -3205,6 +3945,17 @@ pub struct MpiCfgRaidPhysdiskPath {
     /// `flags`.
     pub flags: u16,
 }
+
+abi_pod!(MpiCfgRaidPhysdiskPath {
+    phys_disk_id: u8,
+    phys_disk_bus: u8,
+    reserved1: u16,
+    wwwid: u64,
+    owner_wwid: u64,
+    ownder_id: u8,
+    reserved2: u8,
+    flags: u16,
+});
 const _: () = {
     assert!(size_of::<MpiCfgRaidPhysdiskPath>() == 24);
     assert!(core::mem::offset_of!(MpiCfgRaidPhysdiskPath, phys_disk_id) == 0);
@@ -3229,6 +3980,14 @@ pub struct MpiCfgSasIouPg0 {
     /// `_reserved1`.
     pub _reserved1: [u8; 3],
 }
+
+abi_pod!(MpiCfgSasIouPg0 {
+    config_header: MpiEcfgHdr,
+    nvdata_version_default: u16,
+    nvdata_version_persistent: u16,
+    num_phys: u8,
+    _reserved1: [u8; 3],
+});
 const _: () = {
     assert!(size_of::<MpiCfgSasIouPg0>() == 16);
     assert!(core::mem::offset_of!(MpiCfgSasIouPg0, config_header) == 0);
@@ -3257,6 +4016,17 @@ pub struct MpiCfgSasIouPg0Phy {
     /// `discovery_status`.
     pub discovery_status: u32,
 }
+
+abi_pod!(MpiCfgSasIouPg0Phy {
+    port: u8,
+    port_flags: u8,
+    phy_flags: u8,
+    negotiated_link_rate: u8,
+    controller_phy_dev_info: u32,
+    attached_dev_handle: u16,
+    controller_dev_handle: u16,
+    discovery_status: u32,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSasIouPg0Phy>() == 16);
     assert!(core::mem::offset_of!(MpiCfgSasIouPg0Phy, port) == 0);
@@ -3291,6 +4061,18 @@ pub struct MpiCfgSasIouPg1 {
     /// `io_dev_missing_delay`.
     pub io_dev_missing_delay: u8,
 }
+
+abi_pod!(MpiCfgSasIouPg1 {
+    config_header: MpiEcfgHdr,
+    control_flags: u16,
+    max_sata_targets: u16,
+    additional_control_flags: u16,
+    _reserved1: u16,
+    num_phys: u8,
+    max_sata_q_depth: u8,
+    report_dev_missing_delay: u8,
+    io_dev_missing_delay: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSasIouPg1>() == 20);
     assert!(core::mem::offset_of!(MpiCfgSasIouPg1, config_header) == 0);
@@ -3321,6 +4103,16 @@ pub struct MpiCfgSasIouPg1Phy {
     /// `_reserved1`.
     pub _reserved1: u16,
 }
+
+abi_pod!(MpiCfgSasIouPg1Phy {
+    port: u8,
+    port_flags: u8,
+    phy_flags: u8,
+    max_min_link_rate: u8,
+    controller_phy_dev_info: u32,
+    max_target_port_connect_time: u16,
+    _reserved1: u16,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSasIouPg1Phy>() == 12);
     assert!(core::mem::offset_of!(MpiCfgSasIouPg1Phy, port) == 0);
@@ -3423,6 +4215,23 @@ pub struct MpiCfgSasDevPg0 {
     /// `reserved`.
     pub reserved: u8,
 }
+
+abi_pod!(MpiCfgSasDevPg0 {
+    config_header: MpiEcfgHdr,
+    slot: u16,
+    enc_handle: u16,
+    sas_addr: u64,
+    parent_dev_handle: u16,
+    phy_num: u8,
+    access_status: u8,
+    dev_handle: u16,
+    target: u8,
+    bus: u8,
+    device_info: u32,
+    flags: u16,
+    physical_port: u8,
+    reserved: u8,
+});
 const _: () = {
     assert!(size_of::<MpiCfgSasDevPg0>() == 36);
     assert!(core::mem::offset_of!(MpiCfgSasDevPg0, config_header) == 0);

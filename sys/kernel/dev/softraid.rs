@@ -269,8 +269,10 @@
 //!   one section more a step, about 160 a second at 10 MB/s, in a background thread
 //!   (N12's row with softraid's other items). `sd_reb_abort` is a word of its own
 //!   ([`Discipline::reb_abort`]), as the C's: set and read under the state's lock, and
-//!   cleared by [`sr_rebuild_init`] once the metadata is saved, at no lock, as the C
-//!   clears it at no `spl`.
+//!   cleared by [`sr_rebuild_init`] in the section that puts the chunk in rebuild, where
+//!   the C clears it after the metadata's save at no `spl`: an abort asked in between (the
+//!   new device failing during the save) was lost there, and the rebuild started on an
+//!   offline chunk.
 //! - A rebuild onto another device retires the failed chunk's vnode instead of dropping it
 //!   ([`sr_chunk_set_vn`]): [`SdMeta::retired`] keeps it open with the volume, and
 //!   [`sr_chunks_unwind`] closes it with the chunks, after the shutdown drained the
@@ -439,6 +441,8 @@ use crate::dev::sensors::{
 use crate::dev::softraid_concat::sr_concat_discipline_init;
 use crate::dev::softraid_raid0::sr_raid0_discipline_init;
 use crate::dev::softraid_raid1::sr_raid1_discipline_init;
+use crate::dev::softraid_raid5::sr_raid5_discipline_init;
+use crate::dev::softraid_raid6::sr_raid6_discipline_init;
 use crate::dev::softraidvar::{
     Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, DisciplineKind, HsState, IdxQueue,
     IoChunk, Kicks, Printed, SR_CAP_AUTO_ASSEMBLE, SR_CAP_NON_COERCED, SR_CAP_REBUILD,
@@ -3227,18 +3231,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
 
             // The I/O path's half of the chunk follows, its state then set (the C's
             // `sv_chunks[cid]` is the chunk).
-            let kicks = {
-                let mut st = sd.state.lock();
-                let fresh = chunk.io();
-                if let Some(io) = st.io.chunks.get_mut(cid) {
-                    *io = IoChunk {
-                        status: io.status,
-                        ..fresh
-                    };
-                }
-                sd.dis.set_chunk_state(sd, &mut st, cid, BIOC_SDREBUILD);
-                st.take_kicks()
-            };
+            let kicks = sr_rebuild_chunk(sd, cid, &chunk.io());
             sr_kick(sd, kicks);
 
             if sr_meta_save::<G>(sd, &mut m, SR_META_DIRTY).is_err() {
@@ -3255,7 +3248,6 @@ pub fn sr_rebuild_init<G: ProcGlue>(
                 format_args!("rebuild of {} started on {}", Str(&vol_name), Str(&devname)),
             );
 
-            sd.set_reb_abort(false);
             thread::create_deferred(thread::Start::Shared(
                 sr_rebuild_start::<G>,
                 MArc::erase(sd.clone()),
@@ -3267,6 +3259,23 @@ pub fn sr_rebuild_init<G: ProcGlue>(
         }
         r
     })
+}
+
+/// The I/O path's half of chunk `cid` given its new device (`fresh`, its state kept), then
+/// the chunk put in rebuild and `sd_reb_abort` cleared, in one section of the state's lock
+/// (`sr_rebuild_init`): an abort asked once the chunk is in rebuild (its device failing
+/// again, `sr_discipline_shutdown`) is never cleared. The kicks the state change asked for.
+fn sr_rebuild_chunk(sd: &SdRef, cid: usize, fresh: &IoChunk) -> Kicks {
+    let mut st = sd.state.lock();
+    if let Some(io) = st.io.chunks.get_mut(cid) {
+        *io = IoChunk {
+            status: io.status,
+            ..*fresh
+        };
+    }
+    sd.dis.set_chunk_state(sd, &mut st, cid, BIOC_SDREBUILD);
+    sd.set_reb_abort(false);
+    st.take_kicks()
 }
 
 /// `chunk->src_vn = vn` of `sr_rebuild_init`: chunk `cid` of `m` given the opened device
@@ -3463,12 +3472,14 @@ pub fn sr_discipline_shutdown<G: ProcGlue>(
 /// for a level softraid does not know. The tasks are set once the volume is shared
 /// ([`sr_discipline_tasks`]).
 ///
-/// RAID 5 and 6 are part C's (N7.7f), CRYPTO and RAID 1C `bsd`'s until N8, reached through
-/// the factory part D adds; until then their levels are refused here.
+/// CRYPTO and RAID 1C are `bsd`'s until N8, reached through the factory part D adds;
+/// until then their levels are refused here.
 pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
     match level {
         0 => Some(sr_raid0_discipline_init()),
         1 => Some(sr_raid1_discipline_init()),
+        5 => Some(sr_raid5_discipline_init()),
+        6 => Some(sr_raid6_discipline_init()),
         l if l == i32::from(b'c') => Some(sr_concat_discipline_init()),
         _ => None,
     }
@@ -7608,12 +7619,18 @@ mod tests {
 
     #[test]
     fn the_disciplines_softraid_knows_here() {
-        for (level, name) in [(0, "RAID 0"), (1, "RAID 1"), (i32::from(b'c'), "CONCAT")] {
+        for (level, name) in [
+            (0, "RAID 0"),
+            (1, "RAID 1"),
+            (5, "RAID 5"),
+            (6, "RAID 6"),
+            (i32::from(b'c'), "CONCAT"),
+        ] {
             let kind = sr_discipline_init(level).expect("a discipline");
             assert_eq!(kind.name, name, "level {level}");
         }
-        // RAID 5 and 6 come with part C, CRYPTO and RAID 1C with the factory of part D.
-        for level in [5, 6, i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
+        // CRYPTO and RAID 1C come with the factory of part D.
+        for level in [i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
             assert!(sr_discipline_init(level).is_none(), "level {level}");
         }
     }
@@ -8007,6 +8024,82 @@ mod tests {
             (refs.0 - 1, refs.1 - 1),
             "each closed and released once"
         );
+    }
+
+    #[test]
+    fn a_chunk_put_in_rebuild_clears_a_stale_abort_in_the_same_section() {
+        use super::testsr::{disc, ready};
+        use crate::dev::softraid_raid1::sr_raid1_discipline_init;
+        use hal::user::zeroed;
+        let (sd, _dbl) = disc(
+            sr_raid1_discipline_init(),
+            &[(BIOC_SDONLINE, 1000), (BIOC_SDOFFLINE, 1000)],
+        );
+        let mut ss = status();
+        sd.dis
+            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .expect("created");
+        ready(&sd);
+        assert_eq!(sd.state.lock().vol_status, BIOC_SVDEGRADED);
+        // A rebuild aborted earlier left its flag set.
+        sd.set_reb_abort(true);
+        let fresh = IoChunk {
+            dev: 77,
+            ..sd.state.lock().io.chunks[1]
+        };
+        let k = sr_rebuild_chunk(&sd, 1, &fresh);
+        assert!(k.meta_save);
+        assert!(!sd.reb_abort(), "cleared with the state change");
+        {
+            let st = sd.state.lock();
+            assert_eq!(st.io.status(1), BIOC_SDREBUILD);
+            assert_eq!(st.vol_status, BIOC_SVREBUILD);
+            assert_eq!(st.io.chunks[1].dev, 77, "the new device's half");
+        }
+        // The new device fails once the chunk is in rebuild: the abort stays asked.
+        {
+            let mut st = sd.state.lock();
+            sd.dis.set_chunk_state(&sd, &mut st, 1, BIOC_SDOFFLINE);
+            let _ = st.take_kicks();
+        }
+        assert!(sd.reb_abort());
+    }
+
+    #[test]
+    fn a_rebuild_onto_the_same_device_closes_it_once_per_open() {
+        // BIOCSETSTATE's rebuild onto the failed chunk's own device: the chunk's open and
+        // sr_rebuild_init's are both closed by the unwind, once each.
+        use crate::fs::testfs::{TestGlue, setup};
+        use sysdefs::base::types::makedev;
+        let _g = setup();
+        let vnode = || {
+            bdevvp::<TestGlue>(makedev(2, 5))
+                .expect("a vnode")
+                .expect("a device")
+        };
+        let assembled = vnode();
+        let rebuild = vnode();
+        assert!(core::ptr::eq(assembled, rebuild), "one vnode per device");
+        let refs = rebuild.usecount();
+        let mut m = SdMeta::new();
+        let mut ch = Chunk::new(makedev(2, 5));
+        ch.vn = Some(&assembled.bufs);
+        m.chunks.push(ch);
+
+        let chunk = sr_chunk_set_vn(&mut m, 0, &rebuild.bufs).expect("chunk 0");
+        assert!(
+            chunk
+                .vn
+                .is_some_and(|v| core::ptr::eq(v, core::ptr::from_ref(&rebuild.bufs)))
+        );
+        assert_eq!(
+            m.retired.len(),
+            1,
+            "the assembly's open kept until the unwind"
+        );
+        sr_chunks_unwind::<TestGlue>(&mut m);
+        assert!(m.chunks.is_empty() && m.retired.is_empty());
+        assert_eq!(rebuild.usecount(), refs - 2, "both opens closed, once each");
     }
 
     #[test]

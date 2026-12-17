@@ -24,7 +24,11 @@
 //! `machine_x86` only, as the display chips (`pcdisplay*`, `vga*`), `pckbc` and `ac97` (the
 //! codec layer of auich and eap, amd64's, N7.12a); `siopreg`
 //! names nothing and stays built. `wdc` stays built: `dev/ata`'s `wd` and `ata` call into it,
-//! and arm64's `conf.rs` names wd(4)'s switch entries.
+//! and arm64's `conf.rs` names wd(4)'s switch entries. re(4) (`re`, `rtl81x9reg`) is the
+//! kernel's since N7.8a; the chips whose PHYs or NE2000 core name its mii(4) (`dc`,
+//! `dcreg`, `fxp`, `fxpvar`, `dp8390`, `dp8390var`, `ne2000`, `ne2000var`, `rtl80x9`) have
+//! no arm64 attachment and are built for `machine_x86` only with them (N7.8a's U281), until
+//! N10 redesigns them over the kernel's mii(4).
 
 #[cfg(machine_x86)]
 pub mod ac97;
@@ -40,15 +44,21 @@ pub mod com;
 #[forbid(unsafe_code)]
 pub mod comreg;
 pub mod comvar;
+#[cfg(machine_x86)]
 pub mod dc;
+#[cfg(machine_x86)]
 pub mod dcreg;
+#[cfg(machine_x86)]
 pub mod dp8390;
 #[forbid(unsafe_code)]
 pub mod dp8390reg;
+#[cfg(machine_x86)]
 pub mod dp8390var;
+#[cfg(machine_x86)]
 pub mod fxp;
 #[forbid(unsafe_code)]
 pub mod fxpreg;
+#[cfg(machine_x86)]
 pub mod fxpvar;
 #[forbid(unsafe_code)]
 pub mod i8042reg;
@@ -66,23 +76,16 @@ pub mod lptvar;
 pub mod mc146818reg;
 #[forbid(unsafe_code)]
 pub mod mc6845reg;
-pub mod mpi;
-#[forbid(unsafe_code)]
-pub mod mpireg;
-pub mod mpivar;
+#[cfg(machine_x86)]
 pub mod ne2000;
 #[forbid(unsafe_code)]
 pub mod ne2000reg;
+#[cfg(machine_x86)]
 pub mod ne2000var;
 #[forbid(unsafe_code)]
 pub mod nec765reg;
 #[forbid(unsafe_code)]
 pub mod ns16550reg;
-pub mod nvme;
-#[forbid(unsafe_code)]
-pub mod nvmeio;
-pub mod nvmereg;
-pub mod nvmevar;
 #[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod pcdisplay;
@@ -99,12 +102,11 @@ pub mod pckbc;
 pub mod pckbcvar;
 #[forbid(unsafe_code)]
 pub mod pluart;
-pub mod re;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod rtl80x9;
 #[forbid(unsafe_code)]
 pub mod rtl80x9reg;
-pub mod rtl81x9reg;
 #[cfg(machine_x86)]
 pub mod siop;
 #[cfg(machine_x86)]

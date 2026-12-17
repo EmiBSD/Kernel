@@ -89,21 +89,10 @@ use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
 use crate::dev::fdt::virtio_mmio::VIRTIO_MMIO_CA;
 use crate::dev::ic::ahci::AHCI_CD;
-use crate::dev::ic::mpi::MPI_CD;
-use crate::dev::ic::nvme::NVME_CD;
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
-use crate::dev::ic::re::RE_CD;
 use crate::dev::ipmi::IPMI_CD;
-use crate::dev::mii::rgephy::{RGEPHY_CA, RGEPHY_CD};
-use crate::dev::mii::rlphy::{RLPHY_CA, RLPHY_CD};
-use crate::dev::mii::ukphy::{UKPHY_CA, UKPHY_CD};
 use crate::dev::pci::ahci_pci::AHCI_PCI_CA;
-use crate::dev::pci::azalia::{AZALIA_CA, AZALIA_CD};
 use crate::dev::pci::if_em::{EM_CA, EM_CD};
-use crate::dev::pci::if_re_pci::RE_PCI_CA;
-use crate::dev::pci::if_vmx::{VMX_CA, VMX_CD};
-use crate::dev::pci::mpi_pci::MPI_PCI_CA;
-use crate::dev::pci::nvme_pci::NVME_PCI_CA;
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI_CA;
 use crate::dev::pv::virtio::VIRTIO_CD;
@@ -151,7 +140,15 @@ use kernel::dev::fdt::pciecam::PCIECAM;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
+use kernel::dev::mii::rgephy::RGEPHY;
+use kernel::dev::mii::rlphy::RLPHY;
+use kernel::dev::mii::ukphy::UKPHY;
+use kernel::dev::pci::azalia::AZALIA;
 use kernel::dev::pci::ehci_pci::EHCI;
+use kernel::dev::pci::if_re_pci::RE;
+use kernel::dev::pci::if_vmx::VMX;
+use kernel::dev::pci::mpi_pci::MPI;
+use kernel::dev::pci::nvme_pci::NVME_PCI;
 use kernel::dev::pci::ohci_pci::OHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
@@ -292,11 +289,46 @@ pub static PCI_CD: Cfdriver = Cfdriver::new(b"pci", DV_DULL, CD_COCOVM);
 /// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static PPB_CD: Cfdriver = Cfdriver::new(b"ppb", DV_DULL, CD_COCOVM);
 
+/// `nvme_cd`: the name `cfdata[31]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::nvme_pci::NVME_PCI`, the row's `Cfdata::native`, N7.7a). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static NVME_CD: Cfdriver = Cfdriver::new(b"nvme", DV_DULL, 0);
+
 /// `xhci_cd`: the name `cfdata[20]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
 /// the driver is the kernel's (`kernel::dev::pci::xhci_pci::XHCI`, the row's
 /// `Cfdata::native`, N7.10a). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
 /// the kernel's (N9.1).
 pub static XHCI_CD: Cfdriver = Cfdriver::new(b"xhci", DV_DULL, CD_SKIPHIBERNATE);
+
+/// `vmx_cd`: the name `cfdata[39]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::if_vmx::VMX`, the row's `Cfdata::native`, N7.8c). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static VMX_CD: Cfdriver = Cfdriver::new(b"vmx", DV_IFNET, 0);
+
+/// `re_cd`: the name `cfdata[34]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::if_re_pci::RE`, the row's `Cfdata::native`, N7.8a). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static RE_CD: Cfdriver = Cfdriver::new(b"re", DV_IFNET, 0);
+
+/// `rgephy_cd`: the name `cfdata[35]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::mii::rgephy::RGEPHY`, the row's `Cfdata::native`, N7.8a). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static RGEPHY_CD: Cfdriver = Cfdriver::new(b"rgephy", DV_DULL, 0);
+
+/// `rlphy_cd`: the name `cfdata[36]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::mii::rlphy::RLPHY`, the row's `Cfdata::native`, N7.8a). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static RLPHY_CD: Cfdriver = Cfdriver::new(b"rlphy", DV_DULL, 0);
+
+/// `ukphy_cd`: the name `cfdata[37]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::mii::ukphy::UKPHY`, the row's `Cfdata::native`, N7.8a). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static UKPHY_CD: Cfdriver = Cfdriver::new(b"ukphy", DV_DULL, 0);
+
+/// `mpi_cd`: the name `cfdata[73]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::mpi_pci::MPI`, the row's `Cfdata::native`, N7.7c). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static MPI_CD: Cfdriver = Cfdriver::new(b"mpi", DV_DULL, 0);
 
 /// `usb_cd`: the name `cfdata[21]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::usb::usb::USB`, the row's `Cfdata::native`, N7.10a). Scaffolding
@@ -322,6 +354,12 @@ pub static UAUDIO_CD: Cfdriver = Cfdriver::new(b"uaudio", DV_DULL, 0);
 /// (`kernel::dev::usb::umass::UMASS`, the row's `Cfdata::native`, N7.10c). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static UMASS_CD: Cfdriver = Cfdriver::new(b"umass", DV_DULL, 0);
+
+/// `azalia_cd`: the name `cfdata[17]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the
+/// C's; the driver is the kernel's (`kernel::dev::pci::azalia::AZALIA`, the row's
+/// `Cfdata::native`, N7.12c). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is
+/// the kernel's (N9.1).
+pub static AZALIA_CD: Cfdriver = Cfdriver::new(b"azalia", DV_DULL, CD_SKIPHIBERNATE);
 
 /// `ehci_cd`: the name `cfdata[64]` prints in UKC's listings, `CD_SKIPHIBERNATE` as the C's;
 /// the driver is the kernel's (`kernel::dev::pci::ehci_pci::EHCI`, the row's
@@ -727,9 +765,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_PCI,
         0,
     ),
-    // 17: azalia* at pci?
+    // 17: azalia* at pci? (the kernel's driver, N7.12c)
     Cfdata::new(
-        &AZALIA_CA,
+        &CFATTACH_NATIVE,
         &AZALIA_CD,
         0,
         FSTATE_STAR,
@@ -738,7 +776,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&AZALIA),
     // 18: audio* at azalia?, audio* at uaudio? (the kernel's driver, N7.12a)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -909,7 +948,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     ),
     // 31: nvme* at pci?
     Cfdata::new(
-        &NVME_PCI_CA,
+        &CFATTACH_NATIVE,
         &NVME_CD,
         0,
         FSTATE_STAR,
@@ -918,7 +957,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&NVME_PCI),
     // 32: em* at pci?
     Cfdata::new(
         &EM_CA,
@@ -944,9 +984,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&SIMPLEFB),
-    // 34: re* at pci?
+    // 34: re* at pci? (the kernel's driver, N7.8a)
     Cfdata::new(
-        &RE_PCI_CA,
+        &CFATTACH_NATIVE,
         &RE_CD,
         0,
         FSTATE_STAR,
@@ -955,10 +995,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
-    // 35: rgephy* at mii?
+    )
+    .native(&RE),
+    // 35: rgephy* at mii? (the kernel's driver, N7.8a)
     Cfdata::new(
-        &RGEPHY_CA,
+        &CFATTACH_NATIVE,
         &RGEPHY_CD,
         0,
         FSTATE_STAR,
@@ -967,10 +1008,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_MII,
         LN_MII,
         0,
-    ),
-    // 36: rlphy* at mii?
+    )
+    .native(&RGEPHY),
+    // 36: rlphy* at mii? (the kernel's driver, N7.8a)
     Cfdata::new(
-        &RLPHY_CA,
+        &CFATTACH_NATIVE,
         &RLPHY_CD,
         0,
         FSTATE_STAR,
@@ -979,10 +1021,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_MII,
         LN_MII,
         0,
-    ),
-    // 37: ukphy* at mii?
+    )
+    .native(&RLPHY),
+    // 37: ukphy* at mii? (the kernel's driver, N7.8a)
     Cfdata::new(
-        &UKPHY_CA,
+        &CFATTACH_NATIVE,
         &UKPHY_CD,
         0,
         FSTATE_STAR,
@@ -991,7 +1034,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_MII,
         LN_MII,
         0,
-    ),
+    )
+    .native(&UKPHY),
     // 38: wsdisplay* at simplefb?, wsdisplay* at viogpu? (the kernel's driver, N7.9b5)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1005,9 +1049,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&WSDISPLAY),
-    // 39: vmx* at pci?
+    // 39: vmx* at pci? (the kernel's driver, N7.8c)
     Cfdata::new(
-        &VMX_CA,
+        &CFATTACH_NATIVE,
         &VMX_CD,
         0,
         FSTATE_STAR,
@@ -1016,7 +1060,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&VMX),
     // 40: wskbd* at ukbd? mux 1 (the kernel's driver, N7.9b5)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1435,9 +1480,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&VIOGPU),
-    // 73: mpi* at pci? (M16a)
+    // 73: mpi* at pci? (M16a; the kernel's driver, N7.7c)
     Cfdata::new(
-        &MPI_PCI_CA,
+        &CFATTACH_NATIVE,
         &MPI_CD,
         0,
         FSTATE_STAR,
@@ -1446,7 +1491,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&MPI),
     // 74: sdhc* at pci? (M16a)
     Cfdata::new(
         &SDHC_PCI_CA,

@@ -43,8 +43,8 @@
 
 /* <CODE> */
 //! bio(4)'s glue over the kernel's (`kernel::dev::bio`): the pseudo-device's entry points of
-//! `cdevsw[79]` and the registration of the controllers still in `bsd` (mpi(4), nvme(4),
-//! softraid(4)).
+//! `cdevsw[79]` and the registration of the controllers still in `bsd` (mpi(4), softraid(4); nvme(4) is the
+//! kernel's since N7.7a).
 //!
 //! Upstream: sys/dev/bio.c @ 3ce1f3f79392
 //! LZ: sys/dev/bio.rs@e8249449d905
@@ -65,7 +65,7 @@
 //! ## Redesign
 //! - N7.7f (U201): bio(4) is the kernel's (`kernel::dev::bio`: the registry, `bioioctl`,
 //!   `bio_status`); this file keeps the device switch's entry points and the legacy
-//!   registration, scaffolding until mpi (N7.7a), nvme (N7.7c) and softraid (N7.7f part D)
+//!   registration, scaffolding until mpi (N7.7c) and softraid (N7.7f part D)
 //!   register their nodes themselves and `cdevsw` is the kernel's (N8): docs/SCAFFOLDING.md.
 //!   A legacy controller's ioctl takes the kernel registry's lock and then [`LEGACY`]'s, one
 //!   leaf mutex more than a kernel controller's, on bioctl(8)'s path only.

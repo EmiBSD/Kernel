@@ -24,13 +24,23 @@
 //! their old paths until its PCI code is gone. Written here beside `bsd`'s, which the image
 //! uses until N7.5d: `pcivar` (the types and the host bridge's [`pcivar::PciChipset`]),
 //! `pci_map` (BAR decoding and assignment), `pci` (pci(4)) and `ppb` (ppb(4), N7.5c).
+//! `azalia` and `azalia_codec` (N7.12c part A): azalia(4)'s codec walk and generic codec
+//! support over [`azalia::HdaLink`], not wired until part B writes the controller.
+//! nvme(4)'s front (`nvme_pci`) since N7.7a; re(4)'s (`if_re_pci`) since N7.8a.
 
+pub mod azalia;
+pub mod azalia_codec;
 pub mod ehci_pci;
 pub mod gcu_reg;
 pub mod gcu_var;
 pub mod if_em_hw;
 pub mod if_em_osdep;
 pub mod if_em_soc;
+pub mod if_re_pci;
+pub mod if_vmx;
+pub mod if_vmxreg;
+pub mod mpi_pci;
+pub mod nvme_pci;
 pub mod ohci_pci;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/pci/pci.c
 pub mod pci;

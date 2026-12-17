@@ -3361,42 +3361,10 @@ status = "redesigned"
 notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9)"
 
 [[module]]
-rust = "sys/bsd/dev/audio_if.rs"
-lz = ["sys/dev/audio_if.rs"]
-status = "redesigned"
-notes = "N7.12a: the legacy edge of audio(4) for the bsd drivers (azalia, uaudio; auich and eap at N10): LZ's struct audio_hw_if table and its unsafe fn aliases, AudioIntr with the kernel's AUDIO_LOCK guard, audio_attach_mi over the kernel's (the offers by parent node), LegacyHw (the kernel's AudioHw over a table: one macro, legacy!, for every member), LegacyRing (allocm or malloc memory, freem or free), the block call-back slots and legacy_intr; struct audio_params and the constants are the kernel's, named again; docs/SCAFFOLDING.md; goes with the last legacy audio driver (N7.12c azalia, N7.10d uaudio)"
-unsafe_left = [
-    { item = "AudioIntr", paid_by = "N7" },
-    { item = "AudioOpenFn", paid_by = "N7" },
-    { item = "AudioVoidFn", paid_by = "N7" },
-    { item = "AudioSetParamsFn", paid_by = "N7" },
-    { item = "AudioRoundBlocksizeFn", paid_by = "N7" },
-    { item = "AudioHandleFn", paid_by = "N7" },
-    { item = "AudioInitFn", paid_by = "N7" },
-    { item = "AudioStartFn", paid_by = "N7" },
-    { item = "AudioPortFn", paid_by = "N7" },
-    { item = "AudioQueryDevinfoFn", paid_by = "N7" },
-    { item = "AudioAllocmFn", paid_by = "N7" },
-    { item = "AudioFreemFn", paid_by = "N7" },
-    { item = "AudioRoundBuffersizeFn", paid_by = "N7" },
-    { item = "AudioTriggerFn", paid_by = "N7" },
-    { item = "AudioCopyOutputFn", paid_by = "N7" },
-    { item = "AudioSetBlkszFn", paid_by = "N7" },
-    { item = "AudioSetNblksFn", paid_by = "N7" },
-    { item = "AudioDisplayNameFn", paid_by = "N7" },
-    { item = "legacy", paid_by = "N7" },
-    { item = "LegacyRing::copy_in", paid_by = "N7" },
-    { item = "LegacyRing::copy_out", paid_by = "N7" },
-    { item = "LegacyRing::fill", paid_by = "N7" },
-    { item = "LegacyRing::drop", paid_by = "N7" },
-    { item = "legacy_intr", paid_by = "N7" },
-]
-
-[[module]]
 rust = "sys/bsd/dev/bio.rs"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
-notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi, nvme and softraid (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7a, N7.7c, N7.7f part D, N8)"
+notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi and softraid (nvme's went at N7.7a) (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7c, N7.7f part D, N8)"
 
 [[module]]
 rust = "sys/bsd/dev/biovar.rs"
@@ -3730,25 +3698,6 @@ lz = ["sys/dev/ic/mc6845reg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/ic/mpi.rs"
-lz = ["sys/dev/ic/mpi.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sensors.rs"]
-notes = "M16a: the whole driver, no stubs: mpi_attach (unwinding as a labelled block), the doorbell handshake (mpi_init, reset_soft/hard, handshake_send/recv, iocfacts, iocinit), portfacts, portenable, fwupload, manufacturing, get_raid, the ccb pool and iopool (mpi_get_ccb/put_ccb), reply frames, mpi_start/poll/wait/reply/intr, the scsibus adapter (scsi_cmd, scsi_cmd_done, load_xs with SGE chaining, scsi_probe with the virtual-volume and SAS ATAPI checks, scsi_ioctl), the configuration pages (mpi_req_cfg_header/page generic over basic and extended headers, SPI port/device, SAS iou, FC port, coalescing), events (eventnotify/ack, SAS device status, detach, FC rescan task), SPI domain validation (squash_ppr, run_ppr, ppr, inq), bio(4) (BIOCINQ/VOL/DISK, ioctl_cache for DIOCGCACHE/SCACHE) and the volume sensors. MPI_DEBUG (DPRINTF, the page-0 read in mpi_ppr) is not defined and not ported. ccb_cookie is an enum and mpi_poll's rv is ccb_poll_rv (the C leaves the address of a dead stack variable in the ccb after a timeout); C bugs kept: mpi_ioctl_cache reads action_status from the rcb (not its reply), the ccb leaks when mpi_poll fails in portenable/cfg_header/cfg_page/ioctl_cache, mpi_ioctl_vol copies 32 bytes from the 8-byte vendor, mpi_ioctl_disk's strlcpy runs on from vendor_id. Host tests: header kinds, dword views, SGE flags. QEMU (`just smoke-mpi`, both archs): mpi0 (MSI) attaches QEMU's SAS1068, scsibus 8 targets, sd1 (amd64) / sd2 (arm64) 64MB; fdisk/disklabel/newfs/mount/cmp/dd as OpenBSD 8.0 does on the same QEMU"
-
-[[module]]
-rust = "sys/bsd/dev/ic/mpireg.rs"
-lz = ["sys/dev/ic/mpireg.rs"]
-status = "inherited"
-notes = "M16a: the whole header, generated from it and checked: every register, SGE flag, function, IOCStatus, event and config page constant (typed by use: register offsets usize, functions and whoinit u8, IOCStatus u16, flags the width of their member) and every message and page structure (repr(C), or repr(C, packed) where a member is unaligned; sizes and offsets asserted at compile time); the five function-like macros are const fns; the valueless #if notyet MPI_SCSIIO_ERR_STATUS_* block is not ported; mpi_msg_eventack_reply keeps the C's u32 ioc_status at offset 14 (22 bytes packed, 24 in C, size unused). just test-ref compares every define with the header"
-
-[[module]]
-rust = "sys/bsd/dev/ic/mpivar.rs"
-lz = ["sys/dev/ic/mpivar.rs"]
-status = "inherited"
-notes = "M16a: the whole header: struct mpi_dmamem (malloc'ed, &'static), mpi_ccb_bundle (repr(C)), mpi_rcb, mpi_ccb (ccb_cookie is an enum: transfer, poll, wait mutex; mpi_poll's rv is ccb_poll_rv), mpi_softc (Cells; sc_nccbs added to bound the ccb index); MPI_DEBUG not defined and not ported"
-
-[[module]]
 rust = "sys/bsd/dev/ic/ne2000.rs"
 lz = ["sys/dev/ic/ne2000.rs"]
 status = "adapted"
@@ -3778,27 +3727,6 @@ notes = "M16a: the whole header: main status bits, ST0-ST3 bits with their %b st
 [[module]]
 rust = "sys/bsd/dev/ic/ns16550reg.rs"
 lz = ["sys/dev/ic/ns16550reg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvme.rs"
-lz = ["sys/dev/ic/nvme.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/dev/sensors.rs", "sys/bsd/scsi/scsi_native.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmeio.rs"
-lz = ["sys/dev/ic/nvmeio.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmereg.rs"
-lz = ["sys/dev/ic/nvmereg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/nvmevar.rs"
-lz = ["sys/dev/ic/nvmevar.rs"]
 status = "inherited"
 
 [[module]]
@@ -3843,12 +3771,6 @@ status = "redesigned"
 notes = "N7.3c: the glue of kernel::dev::ic::pluart (0 unsafe, forbid): PLUART (the kernel's PluartDriver over BsdProcGlue, cfdata[]'s row 6 native and the ACPI attachment's chain), pluart_cd's name for both rows, the switch's entry names over the kernel's (TtyUio as the pty's), pluartdev (cdev_tty_init(3, ..)), pluart_init_cons (pluart_fdt.c's, moved here beside the console table: the kernel's pluartcnattach, then com's major, cn_register of the kernel's PluartCons and cn_select, cn_dev, cdevsw_set: the KLUDGE, ENXIO as the C; N7.9b1: pluartcons, its fn(Dev) routines and pluartcnprobe/pluartcninit went to the kernel's PluartCons); LZ's seventeen unsafe went with the softc and the console's StaticCells; paid by the console table (N7.9b), the switch (N8) and machdep's consinit (N9)"
 
 [[module]]
-rust = "sys/bsd/dev/ic/re.rs"
-lz = ["sys/dev/ic/re.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/ic/rtl80x9.rs"
 lz = ["sys/dev/ic/rtl80x9.rs"]
 status = "inherited"
@@ -3859,11 +3781,6 @@ rust = "sys/bsd/dev/ic/rtl80x9reg.rs"
 lz = ["sys/dev/ic/rtl80x9reg.rs"]
 status = "inherited"
 notes = "M16c: RTL8019/8029 registers (NERTL_* usize, bits u8)"
-
-[[module]]
-rust = "sys/bsd/dev/ic/rtl81x9reg.rs"
-lz = ["sys/dev/ic/rtl81x9reg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ic/siop.rs"
@@ -4082,8 +3999,8 @@ status = "inherited"
 rust = "sys/bsd/dev/midi.rs"
 lz = ["sys/dev/midi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs"]
-notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI"
+adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs"]
+notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI; N7.12c: it also defines struct audio_attach_args (AudioAttachArgs, moved here from bsd's audio edge dev/audio_if.rs when the edge went; LZ's item is covered by the kernel audio_if.rs row's AudioAttachArgs fn row) and takes AUDIODEV_TYPE_MIDI from kernel::dev::audio_if; paid with eap at N10 (docs/SCAFFOLDING.md)"
 
 [[module]]
 rust = "sys/bsd/dev/midi_if.rs"
@@ -4129,50 +4046,518 @@ status = "inherited"
 notes = "M16c: the whole header (LXT970 registers and bits, i32 as PHY_READ returns them); test-ref of every define"
 
 [[module]]
-rust = "sys/bsd/dev/mii/mii.rs"
-lz = ["sys/dev/mii/mii.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/mii_physubr.rs"
-lz = ["sys/dev/mii/mii_physubr.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/miidevs.rs"
-lz = ["sys/dev/mii/miidevs.rs"]
-status = "inherited"
-notes = "M13 (re): generated header; BSD-2 (NetBSD Foundation) block kept whole; partial: the OUIs and models rlphy(4) and rgephy(4) match (REALTEK, REALTEK2, xxREALTEK, ICPLUS; RTL8201L/E/F, RTL8169S, RTL8251, RTL8211FVD, IP101), u32 ids and &str names; reference-backed test"
-
-[[module]]
-rust = "sys/bsd/dev/mii/miivar.rs"
-lz = ["sys/dev/mii/miivar.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/rgephy.rs"
-lz = ["sys/dev/mii/rgephy.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/mii/rgephyreg.rs"
+rust = "sys/kernel/dev/mii/rgephyreg.rs"
+crate = "kernel"
 lz = ["sys/dev/mii/rgephyreg.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.8a: rgephy(4)'s registers in the kernel (bsd's copy deleted when re(4) switched, A2); registers u32, bits u16 as LZ's (em(4)'s shared code, bsd's if_em_hw, imports them from here)"
 
 [[module]]
-rust = "sys/bsd/dev/mii/rlphy.rs"
+rust = "sys/kernel/dev/mii/miidevs.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/miidevs.rs"]
+status = "redesigned"
+notes = "N7.8a: the generated PHY identifiers in the kernel (bsd's copy deleted when re(4) switched, A2), unchanged (partial, as LZ's: the OUIs and models rlphy(4) and rgephy(4) match)"
+
+[[module]]
+rust = "sys/kernel/dev/mii/miivar.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/miivar.rs"]
+status = "redesigned"
+notes = "N7.8a: struct mii_data as MiiData, the driver's media, its interface and its MiiBus set once, and a Mutexed<MiiState> at IPL_NET holding the flags, the instance count, the two media words and every PHY's struct mii_softc (MiiPhyEntry, a one-element MArray block) by address; the PHY list threaded through that table (head, next: O(1) a walk step); the node's softc MiiSoftc is a handle (instance, address, mii_phy_timo); struct mii_phy_funcs is the trait MiiPhy and the three callbacks the trait MiiBus; a PHY being served is a MiiCtx (the guard and the address), whose sleep (MIIF_AUTOTSLEEP) leaves the lock and ends the walk when the PHY left (OPENBSD_BUGS 354)"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiReadregT"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiWriteregT"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiStatchgT"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiData::mii_readreg"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiData::mii_writereg"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiData::mii_statchg"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiPhyFuncs"
+native = ["MiiPhy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc"
+native = ["MiiSoftc", "MiiPhyEntry", "MiiState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::pdata"
+native = ["MiiCtx::mii"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::parent"
+native = ["mii_entry"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::funcs"
+native = ["MiiCtx::phy_service", "MiiCtx::phy_status", "MiiCtx::phy_reset"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_read"
+native = ["MiiCtx::phy_read"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_write"
+native = ["MiiCtx::phy_write"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_service"
+native = ["MiiCtx::phy_service"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_status"
+native = ["MiiCtx::phy_status"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_reset"
+native = ["MiiCtx::phy_reset"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/mii/mii.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/mii.rs"]
+status = "redesigned"
+notes = "N7.8a: mii(4)'s bus layer over MiiData: mii_attach reads and attaches without the lock and links each child at the head after its attach filed its state; the walks (mii_mediachg, mii_tick, mii_pollstat, mii_down) hold the instance's guard; mii_detach unlinks under the lock and detaches after it, offloc tested against MII_OFFSET_ANY (OPENBSD_BUGS 353); mii_print and mii_submatch over Aux::Typed; mii_pollstat returns the words"
+
+[[module]]
+rust = "sys/kernel/dev/mii/mii_physubr.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/mii_physubr.rs"]
+status = "redesigned"
+notes = "N7.8a: the PHY subroutines over MiiCtx (no lock or spl of their own: the walk's guard is the C's splnet); mii_phy_auto_timeout a shared timeout on the node's softc that finds its PHY under the lock, the cycle broken at detach (Timeout::clear); mii_phy_attach the attach's common stores and the filing of the PHY's state; mii_phy_detach takes it out"
+
+[[module]]
+rust = "sys/kernel/dev/ic/re.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/re.rs"]
+status = "redesigned"
+notes = "N7.8a: re(4) in the kernel: RlCore built whole after the rings and leaked; the transmit and receive rings each a Mutexed at IPL_NET owning its DmaBuf, maps and indices; the moderation words and rl_flags atomics; the 8139C+'s PHY through the MAC registers; the system error's re_init on systq (row 359); bugs rows 356-362 (362 kept as the C); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::RE_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::RE_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_softc"
+native = []
+kind = "dropped"
+reason = "the interface's calls (NetDriver, MediaCallbacks) are RlCore's methods and get the core as self; no softc is recovered from the ifnet's if_softc"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_arg"
+native = []
+kind = "dropped"
+reason = "the tick's timeout gets the core through its counted handle (re_tick) and the start and reinit tasks through Task::set_ref (re_txstart, re_reinit); no untyped argument is cast back"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_dev_sc"
+native = []
+kind = "dropped"
+reason = "mii(4) calls back through the MiiBus trait, implemented by RlCore, which gets the core as self; no softc is recovered from a device"
+
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::re_ifp"
+native = ["RlCore::ifp"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/ic/rtl81x9reg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/rtl81x9reg.rs"]
+status = "redesigned"
+notes = "N7.8a: the Realtek registers, descriptors and constants re(4) uses; RlRegs, the register window as one Mmio<Untyped> (U295); RlDesc read and written whole through sysdefs::abi_pod!; rl(4)'s softc and chain data left out (rl(4) is not in the tree); RE_ETHER_ALIGN by target; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlChainData"
+native = ["sys/kernel/dev/ic/re.rs::RlTx", "sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlRxsoft"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlRxsoft::map"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlTxq"
+native = ["sys/kernel/dev/ic/re.rs::RlTxq"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlTxq::map"
+native = ["sys/kernel/dev/ic/re.rs::RlTxq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData"
+native = ["sys/kernel/dev/ic/re.rs::RlTx", "sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::tx_list_map"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rx_list_map"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txq"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxsoft"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::with_rx_ring"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txd"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txd_get"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::txd_set"
+native = ["sys/kernel/dev/ic/re.rs::RlTx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxd"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxd_get"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlListData::rxd_set"
+native = ["sys/kernel/dev/ic/re.rs::RlRx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc"
+native = ["sys/kernel/dev/ic/re.rs::RlCore", "sys/kernel/dev/ic/re.rs::RlAttach", "RlRegs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::devname"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::dmat"
+native = ["sys/kernel/dev/ic/re.rs::RlAttach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::regs"
+native = ["RlRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::flags"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::set_flags"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::set_flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::clr_flags"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::clr_flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_next_tx_desc"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::rl_next_tx_desc"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_next_rx_desc"
+native = ["sys/kernel/dev/ic/re.rs::RlCore::rl_next_rx_desc"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_raw_4"
+native = ["RlRegs::csr_write_4", "sys/kernel/dev/ic/re.rs::re_idr_words"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_4"
+native = ["RlRegs::csr_write_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_2"
+native = ["RlRegs::csr_write_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_write_1"
+native = ["RlRegs::csr_write_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_read_4"
+native = ["RlRegs::csr_read_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_read_2"
+native = ["RlRegs::csr_read_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_read_1"
+native = ["RlRegs::csr_read_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_setbit_1"
+native = ["RlRegs::csr_setbit_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_clrbit_1"
+native = ["RlRegs::csr_clrbit_1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_setbit_2"
+native = ["RlRegs::csr_setbit_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_clrbit_2"
+native = ["RlRegs::csr_clrbit_2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_setbit_4"
+native = ["RlRegs::csr_setbit_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::csr_clrbit_4"
+native = ["RlRegs::csr_clrbit_4"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_tx_list_sz"
+native = ["sys/kernel/dev/ic/re.rs::rl_list_sz"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_rx_list_sz"
+native = ["sys/kernel/dev/ic/re.rs::rl_list_sz"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_txdescsync"
+native = ["sys/kernel/dev/ic/re.rs::RlTx::desc_sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_rxdescsync"
+native = ["sys/kernel/dev/ic/re.rs::RlRx::desc_sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_rx_dmamem_sz"
+native = ["sys/kernel/dev/ic/re.rs::rl_rx_dmamem_sz"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_txpadoff"
+native = ["sys/kernel/dev/ic/re.rs::re_core_new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_txpaddaddr"
+native = ["sys/kernel/dev/ic/re.rs::re_core_new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txaddr"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txstat"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txmbuf"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_cur_txmap"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txaddr"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txstat"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txmbuf"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::RlSoftc::rl_last_txmap"
+native = []
+kind = "dropped"
+reason = "rl(4)'s 8129/8139 transmit slots (RL_CUR_*, RL_LAST_*); re(4) never used them and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module.fn]]
+lz = "sys/dev/ic/rtl81x9reg.rs::rl_inc"
+native = []
+kind = "dropped"
+reason = "RL_INC, rl(4)'s 8139 transmit slot step; re(4) never used it and rl(4) is not in the tree (LZ never ported rtl81x9.c)"
+
+[[module]]
+rust = "sys/kernel/dev/mii/rlphy.rs"
+crate = "kernel"
 lz = ["sys/dev/mii/rlphy.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.8a: rlphy(4) as the unit type Rlphy (Driver on the Mii bus, MiiPhy), RLPHY its Typed attachment; RL_MEDIASTAT and its SPEED10 bit taken from re(4)'s rtl81x9reg as the MII bus's i32 register and bit; rlphy.c:189's BMCR write of the media table index fixed, BMCR from the table entry (OPENBSD_BUGS 355, the user's decision of 2026-12-17)"
+
+[[module.fn]]
+lz = "sys/dev/mii/rlphy.rs::RLPHY_CA"
+native = ["Rlphy", "RLPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rlphy.rs::RLPHY_CD"
+native = ["Rlphy", "RLPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rlphy.rs::RLPHY_FUNCS"
+native = ["Rlphy"]
+kind = "merged"
 
 [[module]]
-rust = "sys/bsd/dev/mii/ukphy.rs"
+rust = "sys/kernel/dev/mii/rgephy.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/rgephy.rs"]
+status = "redesigned"
+notes = "N7.8a: rgephy(4) as the unit type Rgephy (Driver on the Mii bus, MiiPhy), RGEPHY its Typed attachment; RL_GMEDIASTAT and its bits taken from re(4)'s rtl81x9reg as the MII bus's i32 register and bits"
+
+[[module.fn]]
+lz = "sys/dev/mii/rgephy.rs::RGEPHY_CA"
+native = ["Rgephy", "RGEPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rgephy.rs::RGEPHY_CD"
+native = ["Rgephy", "RGEPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rgephy.rs::RGEPHY_FUNCS"
+native = ["Rgephy"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/mii/ukphy.rs"
+crate = "kernel"
 lz = ["sys/dev/mii/ukphy.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.8a: ukphy(4) as the unit type Ukphy (Driver on the Mii bus, MiiPhy), UKPHY its Typed attachment"
+
+[[module.fn]]
+lz = "sys/dev/mii/ukphy.rs::UKPHY_CA"
+native = ["Ukphy", "UKPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/ukphy.rs::UKPHY_CD"
+native = ["Ukphy", "UKPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/ukphy.rs::UKPHY_FUNCS"
+native = ["Ukphy"]
+kind = "merged"
 
 [[module]]
-rust = "sys/bsd/dev/mii/ukphy_subr.rs"
+rust = "sys/kernel/dev/mii/ukphy_subr.rs"
+crate = "kernel"
 lz = ["sys/dev/mii/ukphy_subr.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.8a: ukphy_status over MiiCtx, the words built in locals"
 
 [[module]]
 rust = "sys/kernel/dev/mulaw.rs"
@@ -4190,12 +4575,90 @@ lz = "sys/dev/audio_if.rs::AudioHwIf"
 native = ["AudioHw"]
 kind = "renamed"
 [[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHwIf::new"
+native = []
+kind = "dropped"
+reason = "struct audio_hw_if is the trait AudioHw, one impl per driver: there is no table of empty members to make (N7.12c, when bsd's legacy edge went with azalia)"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHwIf::default"
+native = []
+kind = "dropped"
+reason = "struct audio_hw_if is the trait AudioHw, one impl per driver: there is no table of empty members to make (N7.12c, when bsd's legacy edge went with azalia)"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioOpenFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioVoidFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetParamsFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioRoundBlocksizeFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioHandleFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioInitFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioStartFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioPortFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioQueryDevinfoFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioAllocmFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioFreemFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioRoundBuffersizeFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioTriggerFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioCopyOutputFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetBlkszFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioSetNblksFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio_if.rs::AudioDisplayNameFn"
+native = ["AudioHw"]
+kind = "merged"
+[[module.fn]]
 lz = "sys/dev/audio_if.rs::AudioIntr"
 native = ["BlockIntr"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/audio_if.rs::AudioAttachArgs"
-native = ["AudioArgs"]
+native = ["AudioArgs", "sys/bsd/dev/midi.rs::AudioAttachArgs"]
 kind = "renamed"
 
 [[module]]
@@ -4508,16 +4971,372 @@ lz = ["sys/dev/pci/auich.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/azalia.rs"
+rust = "sys/kernel/dev/pci/azalia.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/azalia.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs", "sys/kernel/dev/audio.rs"]
+status = "redesigned"
+notes = "N7.12c: azalia(4) whole, azalia.h with it: part A the codec walk over the HdaLink trait, part B the controller (AzaliaCore with Soft under the codec lock and Rings under AUDIO_LOCK), the streams, audio(4)'s AudioHw and AzaliaRing, the driver; bsd's copy deleted at part B"
 
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::audio"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::audio_mut"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::pin"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::pin_mut"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::volume"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::WidgetD::volume_mut"
+native = []
+kind = "dropped"
+reason = "WidgetD is a struct of its three members (audio, pin, volume), read and written as fields; each widget's type selects the one its code uses, so the union's unsafe accessors have no use"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved"
+native = []
+kind = "dropped"
+reason = "mixer_item_t's union saved, which the C never reads or writes; MixerItem has no such field"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::zeroed"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::ord"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::set_ord"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::mask"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::set_mask"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::value"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::MixerItemSaved::value_mut"
+native = []
+kind = "dropped"
+reason = "an accessor of mixer_item_t's never-used union saved, dropped with it"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Codec::az"
+native = []
+kind = "dropped"
+reason = "codec_t's back pointer to the softc: every function that sends a verb, prints the name or reads subid takes the controller as az: &dyn HdaLink (HdaLink::comresp, xname, subid)"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_codec_print_audiofunc"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_codec_print_groups"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_widget_print_audio"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_widget_print_widget"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_widget_print_pin"
+native = []
+kind = "dropped"
+reason = "an AZALIA_DEBUG printer; without AZALIA_DEBUG the C's function is empty, and the option is not configured"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AudioParamsT"
+native = ["sys/kernel/dev/audio_if.rs::AudioParams"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaDma"
+native = []
+kind = "dropped"
+reason = "each DMA buffer is hal's DmaBuf (the CORB and RIRB in Rings, the BDLs in StreamCfg, a ring in AzaliaRing), mapped and loaded at allocation and freed by its Drop"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaDma::dmaaddr"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg().addr gives the bus address"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream"
+native = ["StreamId", "StreamCfg", "Run"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::az"
+native = []
+kind = "dropped"
+reason = "the stream functions take the core (&AzaliaCore) and the stream's StreamId; no back pointer"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_1"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_2"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_read_4"
+native = ["AzaliaCore::str_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_1"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_2"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::Stream::str_write_4"
+native = ["AzaliaCore::str_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::regs"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::pc"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::dmat"
+native = ["AzaliaCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_1"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_2"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_read_4"
+native = ["sys/hal/dev/mmio.rs::Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_1"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_2"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::az_write_4"
+native = ["sys/hal/dev/mmio.rs::Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::codecs"
+native = ["Soft"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::cur_codec"
+native = ["Soft::cur"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AzaliaSoftc::intr_name"
+native = ["azalia_xname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_CA"
+native = ["AzaliaDriver", "AZALIA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_CD"
+native = ["AzaliaDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::AZALIA_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::AZALIA_HW_IF"
+native = ["AzaliaHw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_unsolq_put"
+native = ["Rings::unsol_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_rirb_entry"
+native = ["Rings::rirb_entry"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_free_dmamem"
+native = []
+kind = "dropped"
+reason = "a DmaBuf frees its memory when dropped, which happens with no lock held (azalia_detach_core, AzaliaRing's drop)"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_stream_init"
+native = ["azalia_init_streams", "Caps::stream", "StreamId::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_hdl"
+native = []
+kind = "dropped"
+reason = "AzaliaHw holds the core as a counted handle; audio(4) calls its methods, no void * handle"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_open"
+native = ["AzaliaHw::open"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_close"
+native = ["AzaliaHw::close"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_params"
+native = ["AzaliaHw::set_params"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_blksz"
+native = ["AzaliaHw::set_blksz"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_nblks"
+native = ["AzaliaHw::set_nblks"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_halt_output"
+native = ["AzaliaHw::halt_output", "azalia_halt"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_halt_input"
+native = ["AzaliaHw::halt_input", "azalia_halt"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_set_port"
+native = ["AzaliaHw::set_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_get_port"
+native = ["AzaliaHw::get_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_query_devinfo"
+native = ["AzaliaHw::query_devinfo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_allocm"
+native = ["AzaliaHw::allocm"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_freem"
+native = ["AzaliaRing::drop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_round_buffersize"
+native = ["AzaliaHw::round_buffersize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_trigger_output"
+native = ["AzaliaHw::trigger_output", "azalia_trigger_locked"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/azalia.rs::azalia_trigger_input"
+native = ["AzaliaHw::trigger_input", "azalia_trigger_locked"]
+kind = "split"
 [[module]]
-rust = "sys/bsd/dev/pci/azalia_codec.rs"
+rust = "sys/kernel/dev/pci/azalia_codec.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/azalia_codec.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
+status = "redesigned"
+notes = "N7.12c part A: azalia_codec.c whole (names and quirks, converter groups, paths, unsolicited events, the generic mixer) over HdaLink"
 
 [[module]]
 rust = "sys/bsd/dev/pci/cy82c693.rs"
@@ -4586,7 +5405,8 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 [[module]]
 rust = "sys/bsd/dev/pci/if_em_hw.rs"
 lz = ["sys/dev/pci/if_em_hw.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/mii/rgephyreg.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/pci/if_em_osdep.rs"
@@ -4618,31 +5438,404 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 notes = "M16c: pcn(4), amd64 GENERIC only (pcn* at pci?); not MPSAFE (kernel lock, as C); address from the PROM (PCN_NO_PROM off); pcn_set_filter hash split out as pcn_hash_multi for host tests; smoke-pcn pings 10.0.2.2 on QEMU pcnet (Am79c970A, no PHY); PCI vendor/product names are not printed (the tree has no pcidevs name table), as em/re"
 
 [[module]]
-rust = "sys/bsd/dev/pci/if_re_pci.rs"
-lz = ["sys/dev/pci/if_re_pci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/pci/if_vmx.rs"
+rust = "sys/kernel/dev/pci/if_vmx.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/if_vmx.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/dev/intrmap.rs"]
+status = "redesigned"
+notes = "N7.8c: vmx(4) in the kernel, the driver of arm64's ioconf row 39 (bsd's copy deleted at the switch): a native Driver whose softc holds the leaked core and, during the attach, the interrupt cookies; each queue's transmit and receive halves one Mutexed each at IPL_NET, the driver-shared area, multicast table and RSS one more, the queue-shared block read-only after the attach; the interrupt map owned (SCAFFOLDING's leak paid); bugs 300-303, 304, 305 and 306 fixed (provisional 1200-1203, 1209-1211); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::MbufSlot"
+native = ["VmxTxq", "VmxRxRing"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::MapSlot"
+native = ["VmxTxq", "VmxRxRing"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem"
+native = ["VmxTxq", "VmxRxRing", "VmxRxq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::map"
+native = []
+kind = "dropped"
+reason = "a ring's memory is a hal DmaBuf, synced through DmaBuf::sync"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::dva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg().addr, the device's address of the ring"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::kva"
+native = []
+kind = "dropped"
+reason = "the descriptors are read and written whole through DmaBuf::read/write"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::len"
+native = []
+kind = "dropped"
+reason = "DmaBuf::len"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VmxDmamem::is_empty"
+native = []
+kind = "dropped"
+reason = "DmaBuf::len; no caller needs the emptiness"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring"
+native = ["VmxTxq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::txd_ptr"
+native = []
+kind = "dropped"
+reason = "the descriptors are read and written whole through DmaBuf::read/write in vmxnet3_start"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::txd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a Vmxnet3Txdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::txd_set"
+native = []
+kind = "dropped"
+reason = "DmaBuf::write of a Vmxnet3Txdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txring::map"
+native = []
+kind = "dropped"
+reason = "each slot's MbufMap, inside the queue's transmit lock"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring"
+native = ["VmxRxRing"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::sc"
+native = []
+kind = "dropped"
+reason = "vmxnet3_rxfill takes the core and the queue's index"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rxd_ptr"
+native = []
+kind = "dropped"
+reason = "the descriptors are written through DmaBuf::write in vmxnet3_rxfill"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rxd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a Vmxnet3Rxdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rxd_set"
+native = []
+kind = "dropped"
+reason = "DmaBuf::write of the descriptor's words"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::map"
+native = []
+kind = "dropped"
+reason = "each slot's MbufMap, inside the queue's receive lock"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::rs_update_rxhead"
+native = ["VmxCore::rs_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxring::with_rxr"
+native = []
+kind = "dropped"
+reason = "the ring's if_rxring is a field under the queue's receive lock"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing"
+native = ["VmxTxq", "VmxRxq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::txcd_ptr"
+native = []
+kind = "dropped"
+reason = "the completions are read through DmaBuf::read in vmxnet3_txintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::txcd_word3"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of txc_word3 in vmxnet3_txintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::txcd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a Vmxnet3Txcompdesc's words"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::rxcd_ptr"
+native = []
+kind = "dropped"
+reason = "the completions are read through DmaBuf::read in vmxnet3_rxintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::rxcd_word3"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of rxc_word3 in vmxnet3_rxintr"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3CompRing::rxcd_get"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read of a whole Vmxnet3Rxcompdesc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue"
+native = ["VmxTxq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue::ifq"
+native = ["VmxQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue::ts"
+native = ["VmxCore::ts_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Txqueue::ts_status"
+native = ["VmxCore::ts_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue"
+native = ["VmxRxq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue::ifiq"
+native = ["VmxQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue::rs"
+native = ["VmxCore::rs_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Rxqueue::rs_status"
+native = ["VmxCore::rs_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Queue"
+native = ["VmxQueue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Queue::sc"
+native = ["VmxVec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc"
+native = ["Vmx", "VmxCore", "VmxShared", "VmxRegs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ifp"
+native = ["VmxCore::ifp"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::devname"
+native = []
+kind = "dropped"
+reason = "the interface's if_xname, printed by the callers"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::dmat"
+native = []
+kind = "dropped"
+reason = "the attach's pa.dmat; each map and buffer holds its tag"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::q"
+native = []
+kind = "dropped"
+reason = "the core's queues array, indexed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::queues"
+native = ["VmxCore::nqueues"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::bar"
+native = ["VmxRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::read_bar0"
+native = []
+kind = "dropped"
+reason = "READ_BAR0 has no caller in if_vmx.c; the BAR is VmxRegs::bar0"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::read_bar1"
+native = ["VmxRegs::read_bar1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::write_bar0"
+native = ["VmxRegs::write_bar0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::write_bar1"
+native = ["VmxRegs::write_bar1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::write_cmd"
+native = ["VmxRegs::write_cmd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds"
+native = ["VmxShared"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds_event"
+native = ["vmx_event"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds_upt_features"
+native = ["VmxShared::ds_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_upt_features"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::ds_ictrl"
+native = ["VmxShared::ds_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_ictrl"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_mcast_tablelen"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::Vmxnet3Softc::set_ds_rxmode"
+native = ["VmxShared::ds_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VMX_CA"
+native = ["VmxDriver", "VMX"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::VMX_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VMX_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmxnet3_softc"
+native = ["vmx_core"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmx_ring_zero"
+native = []
+kind = "dropped"
+reason = "DmaBuf::zero over the ring's memory"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmxnet3_watchdog"
+native = ["VmxCore::watchdog"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_vmx.rs::vmxnet3_media_change"
+native = ["VmxCore::change"]
+kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/dev/pci/if_vmxreg.rs"
+rust = "sys/kernel/dev/pci/if_vmxreg.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/if_vmxreg.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.8c: vmx(4)'s registers and device structures in the kernel, the structures sysdefs::abi_pod! values read and written whole in their DmaBufs; offsets usize; 0 unsafe"
 
 [[module]]
-rust = "sys/bsd/dev/pci/mpi_pci.rs"
-lz = ["sys/dev/pci/mpi_pci.rs"]
-status = "inherited"
-notes = "M16a: the whole file: struct mpi_pci_softc (repr(C), the mpi softc first; Softc), mpi_pci_ca, mpi_devices[] (22 Symbios MPT chips; their PCI_PRODUCT_SYMBIOS_* ids added to pcidevs.rs with a reference-backed test), mpi_pci_match, mpi_pci_attach (first memory BAR, ROM disabled, MSI else INTx at IPL_BIO|IPL_MPSAFE, MPI_F_SPI for the 1030), mpi_pci_detach. The __sparc64__ scsi-initiator-id walk is not ported. mpi* at pci? is cfdata[85] on amd64 and cfdata[70] on arm64 (both GENERICs have it), a parent of scsibus*"
+rust = "sys/kernel/dev/pci/if_re_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_re_pci.rs"]
+status = "redesigned"
+notes = "N7.8a: re(4)'s PCI front as a native Driver (RE): the softc holds the core re_attach leaks, the chipset and the interrupt's cookie; the handler reads the core through the softc's counted handle (an interrupt before the core is not mine); the flags it finds and the product travel to re_attach in RlAttach; registers unmapped on every failure, kept with the core after a detach; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_re_pci.rs::RePciSoftc"
+native = ["RePci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_re_pci.rs::RE_PCI_CA"
+native = ["RePciDriver", "RE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_re_pci.rs::re_pci_sc"
+native = []
+kind = "dropped"
+reason = "the native Driver's attach, detach and activate get the softc typed (Typed<RePciDriver>); no cast from the device"
 
 [[module]]
-rust = "sys/bsd/dev/pci/nvme_pci.rs"
+rust = "sys/kernel/dev/pci/nvme_pci.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/nvme_pci.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N7.7a: nvme(4)'s PCI front as a native Driver (NVME_PCI, cfdata[31] on arm64 through Cfdata::native): the softc holds the core nvme_attach publishes, the chipset and the interrupt's cookie; the handler reads the core through the softc's counted handle (an interrupt before the core is not mine); registers unmapped only when the attach failed before the core; bio(4)'s entry nvme_pci_bioctl; bsd's copy deleted"
+
+[[module.fn]]
+lz = "sys/dev/pci/nvme_pci.rs::NvmePciSoftc"
+native = ["NvmePci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/nvme_pci.rs::NVME_PCI_CA"
+native = ["NvmePciDriver", "NVME_PCI"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
@@ -9217,7 +10410,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -11969,7 +13162,6 @@ unsafe_left = [
     { item = "ScsiAdapterIoctlFn", paid_by = "N7" },
     { item = "ScsiIoGetFn", paid_by = "N7" },
     { item = "ScsiIoPutFn", paid_by = "N7" },
-    { item = "ScsiIohFn", paid_by = "N7" },
     { item = "impl Send for Legacy", paid_by = "N7" },
     { item = "impl Sync for Legacy", paid_by = "N7" },
     { item = "Legacy::get", paid_by = "N7" },
@@ -11987,12 +13179,10 @@ unsafe_left = [
     { item = "LegacyAdapter::ioctl", paid_by = "N7" },
     { item = "LegacyIo::put_real", paid_by = "N7" },
     { item = "LegacyIo::io_get", paid_by = "N7" },
-    { item = "ioh_call", paid_by = "N7" },
     { item = "scsibus_config_found", paid_by = "N7" },
     { item = "bus_detached", paid_by = "N7" },
     { item = "pool_release", paid_by = "N7" },
     { item = "scsi_iopool_init", paid_by = "N7" },
-    { item = "scsi_ioh_set", paid_by = "N7" },
     { item = "scsi_copy_internal_data", paid_by = "N7" },
     { item = "scsi_xs_standalone_free", paid_by = "N7" },
 ]
@@ -12125,11 +13315,6 @@ kind = "moved"
 lz = "sys/sys/_time.rs::Itimerspec::new"
 native = ["sys/kernel/time/mod.rs::Itimerspec::new"]
 kind = "moved"
-[[module]]
-rust = "sys/bsd/sys/audioio.rs"
-lz = ["sys/sys/audioio.rs"]
-status = "inherited"
-
 [[module]]
 rust = "sys/bsd/sys/buf.rs"
 lz = ["sys/sys/buf.rs"]
@@ -14410,6 +15595,24 @@ kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
 
 [[module]]
+rust = "sys/lib/sysdefs/dev/nvmeio.rs"
+lz = ["sys/dev/ic/nvmeio.rs"]
+status = "redesigned"
+notes = "N7.7a: <dev/ic/nvmeio.h> in sysdefs for the kernel's nvme(4); struct nvme_pt_cmd and struct nvme_pt_status AbiPod through abi_pod!; sizes and member offsets pinned against the C compiler's values"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmeio.rs::NvmePtStatus::to_bytes"
+native = []
+kind = "dropped"
+reason = "the structure is AbiPod (abi_pod!), so its 20 bytes in member order are hal::user::bytes_of's at the copyout; the layout test pins the member offsets"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmeio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+
+[[module]]
 rust = "sys/lib/sysdefs/dev/mtio.rs"
 lz = ["sys/sys/mtio.rs"]
 status = "redesigned"
@@ -14487,7 +15690,7 @@ reason = "LZ's compile-time size assertions are the module's layout test, layout
 rust = "sys/lib/sysdefs/dev/audioio.rs"
 lz = ["sys/sys/audioio.rs"]
 status = "redesigned"
-notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy (bsd's azalia, uaudio and ac97 keep it until N7.12c and N7.10d); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
+notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy, which went at N7.12c with azalia (uaudio at N7.10d; x86's auich, eap and ac97 name it until N10); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
 [[module.fn]]
 lz = "sys/sys/audioio.rs::MixerDevinfoUn::e_mut"
 native = ["MixerDevinfoUn::set_e"]
@@ -18279,7 +19482,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -27884,6 +29087,533 @@ kind = "split"
 lines = "L58-L78"
 
 [[module]]
+rust = "sys/kernel/dev/ic/nvme.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/nvme.rs", "sys/dev/ic/nvmevar.rs"]
+status = "redesigned"
+notes = "N7.7a: nvme(4) in the kernel, absorbing nvmevar: a counted core (registers, the function's DMA tag, one IPL_BIO state lock over the slots, both queues and the namespaces, sc_lock), slots with a closed state and an index free list, XsMap-owned transfers, DmaBuf queues and identify pages, T1 for the poll's time-out, a two-stage attach, the bio(4) and sensor halves; nvme_ops is not a trait (aplns is not in the tree, U305)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NvmePollState"
+native = ["SlotState", "Waited"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NvmeAttachUnwind"
+native = ["Nvme::unwind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NVME_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::NVME_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NVME_SWITCH"
+native = ["NvmeAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NVME_OPS"
+native = ["Nvme::enable", "q_alloc", "q_submit", "Nvme::reap"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::NvmeBioArg"
+native = []
+kind = "dropped"
+reason = "the bio(4) structures are AbiPod (sysdefs), read out of the ioctl's bytes and written back by hal::mem::pod::at and put in Nvme::bioctl; no marker trait"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_link_softc"
+native = []
+kind = "dropped"
+reason = "the adapter is NvmeAdapter(MArc<Nvme>), the counted core itself; no softc pointer to recover from the bus"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_io_ccb"
+native = ["Nvme::index"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_xs_ccb"
+native = ["Nvme::index"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_cookie"
+native = []
+kind = "dropped"
+reason = "no void * cookie: the io pool is NvmePool(MArc<Nvme>) and the interrupt handler receives the front's softc as a counted AnyArc (sys/kernel/dev/pci/nvme_pci.rs::nvme_pci_intr)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io_get"
+native = ["Nvme::io_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_read8"
+native = ["Regs::read8"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_write8"
+native = ["Regs::write8"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dumpregs"
+native = []
+kind = "dropped"
+reason = "a debugging aid nvme.c calls from nowhere; no behaviour depends on it"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_enable"
+native = ["Nvme::enable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_resume"
+native = ["Nvme::resume"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_probe"
+native = ["Nvme::scsi_probe", "NvmeAdapter::dev_probe"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_shutdown"
+native = ["Nvme::shutdown"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_cmd"
+native = ["Nvme::scsi_cmd", "NvmeAdapter::scsi_cmd"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_minphys"
+native = ["NvmeAdapter::dev_minphys"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io"
+native = ["Nvme::scsi_io", "Nvme::finish_polled"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccb_xs"
+native = []
+kind = "dropped"
+reason = "the transfer is owned by its slot's XsMap from load to completion and taken out of it by Nvme::reap; no pointer back from the ccb"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io_fill"
+native = ["Nvme::scsi_io"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_io_done"
+native = ["Nvme::reap", "slot_unload", "xs_complete"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_sync"
+native = ["Nvme::scsi_sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_sync_fill"
+native = ["Nvme::scsi_sync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_sync_done"
+native = ["Nvme::reap", "xs_complete"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_inq"
+native = ["Nvme::scsi_inq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_xs_ns"
+native = ["Nvme::ns_reply"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_inquiry"
+native = ["Nvme::scsi_inquiry"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_copy_reply"
+native = ["copy_reply"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_capacity16"
+native = ["Nvme::scsi_capacity16"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_capacity"
+native = ["Nvme::scsi_capacity"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_free"
+native = ["Nvme::scsi_free", "NvmeAdapter::dev_free"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_passthrough_cmd"
+native = ["Nvme::passthrough", "Nvme::passthrough_slot"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_scsi_ioctl"
+native = ["Nvme::scsi_ioctl", "NvmeAdapter::ioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_enter"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_enter_locked"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_leave_locked"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_sq_leave"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_sqe_write"
+native = ["q_submit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_submit"
+native = ["q_submit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_poll"
+native = ["Nvme::poll_cmd", "Nvme::wait", "Nvme::take_polled"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_poll_fill"
+native = ["Nvme::poll_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_poll_done"
+native = ["Nvme::take_polled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_sqe_fill"
+native = ["Nvme::poll_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_empty_done"
+native = ["Done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_op_cq_done"
+native = []
+kind = "dropped"
+reason = "the standard controller's op_cq_done does nothing, and nvme_ops is not a hook table here (aplns(4) is not in the tree, U305): Nvme::reap has no hook to call"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_complete"
+native = ["Nvme::reap", "Nvme::complete", "Batch"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_identify"
+native = ["Nvme::identify"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_create"
+native = ["Nvme::q_create"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_delete"
+native = ["Nvme::q_delete"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_fill_identify"
+native = ["Nvme::identify"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccbs_alloc"
+native = ["ccbs_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccb_get"
+native = ["Nvme::ccb_get", "NvmePool::io_get"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccb_put"
+native = ["Nvme::ccb_put", "NvmePool::io_put"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_ccbs_free"
+native = []
+kind = "dropped"
+reason = "the slots (an MArray<Slot>, each with its XsMap) and the PRP lists' DmaBuf are NvmeState's and freed by Drop (Nvme::unwind takes the PRP lists out on a failed attach)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_alloc"
+native = ["q_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_reset"
+native = ["Nvme::q_reset_admin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_q_free"
+native = []
+kind = "dropped"
+reason = "a Queue owns its two DmaBufs: taking it out of NvmeState (Nvme::unwind, Nvme::q_delete) frees them by Drop"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dmamem_alloc"
+native = ["dmamem_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dmamem_sync"
+native = []
+kind = "dropped"
+reason = "each site calls hal's DmaBuf::sync on the range it means; the helper added nothing"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_dmamem_free"
+native = []
+kind = "dropped"
+reason = "a DmaBuf frees its memory and unloads its map on Drop"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bio_arg"
+native = []
+kind = "dropped"
+reason = "hal::mem::pod::at reads the AbiPod structure out of the ioctl's bytes (Nvme::bioctl)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bio_put"
+native = []
+kind = "dropped"
+reason = "hal::mem::pod::put writes the whole structure back (Nvme::bioctl), as the C's ioctl copies its data out whole"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bio_status_bytes"
+native = []
+kind = "dropped"
+reason = "struct bio_status is AbiPod inside the structure Nvme::bioctl writes back with hal::mem::pod::put; no byte view by hand"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl"
+native = ["Nvme::bioctl", "sys/kernel/dev/pci/nvme_pci.rs::nvme_pci_bioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_sdname"
+native = ["Nvme::bioctl_sdname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_inq"
+native = ["Nvme::bioctl_inq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_vol"
+native = ["Nvme::bioctl_vol"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvme.rs::nvme_bioctl_disk"
+native = ["Nvme::bioctl_disk", "nvme_disk_report", "DiskReport"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeDmamem"
+native = []
+kind = "dropped"
+reason = "struct nvme_dmamem is hal's DmaBuf (the map, the segment, the kernel mapping, the size, freed on Drop)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeDoneFn"
+native = ["Done"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeFillFn"
+native = []
+kind = "dropped"
+reason = "each caller builds its NvmeSqe whole and q_submit writes it into the ring; no fill callback"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeCookie"
+native = ["SlotState"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeCcb"
+native = ["Slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeQueue"
+native = ["Queue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeNamespace"
+native = ["IdPage"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeQAllocFn"
+native = []
+kind = "dropped"
+reason = "nvme_ops is not a hook table here (aplns(4) is not in the tree, U305); q_alloc is the standard controller's"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeOps"
+native = []
+kind = "dropped"
+reason = "nvme_ops is not a hook table here (aplns(4), its only other user, is not in the tree, U305): the standard controller's operations are Nvme::enable, q_alloc and q_submit's own steps"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc"
+native = ["Nvme", "NvmeState", "Ident", "sys/kernel/dev/pci/nvme_pci.rs::NvmePci"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::regs"
+native = ["Regs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::dmat"
+native = ["Nvme"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::ops"
+native = []
+kind = "dropped"
+reason = "no ops table (U305)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::admin_q"
+native = ["NvmeState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::io_q"
+native = ["NvmeState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::ccb"
+native = ["Nvme::index"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::identify"
+native = ["Nvme::mdts", "Nvme::nn", "IdPage::ctrl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::namespace"
+native = ["Nvme::ns_reply"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::NvmeSoftc::ns_ident"
+native = ["IdPage::ns"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_map"
+native = []
+kind = "dropped"
+reason = "a DmaBuf's own map (hal), reached by its methods"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_len"
+native = []
+kind = "dropped"
+reason = "DmaBuf::len (hal)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_dva"
+native = []
+kind = "dropped"
+reason = "the address of DmaBuf::seg (hal)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_dma_kva"
+native = []
+kind = "dropped"
+reason = "no kernel pointer: the driver reads and writes a DmaBuf through its copy_in/copy_out and pod views (hal)"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_read4"
+native = ["Regs::read4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_write4"
+native = ["Regs::write4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmevar.rs::nvme_barrier"
+native = ["Regs::barrier"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/ic/nvmereg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/nvmereg.rs"]
+status = "redesigned"
+notes = "N7.7a: nvmereg.h in the kernel: every structure AbiPod through abi_pod! (written into and read out of the driver's DmaBufs), the entry union the PRP view alone (nvme.c builds no SGL), the nvme_sqe_q and nvme_sqe_io views through hal::mem::pod::view_mut (LZ: two pointer casts and two union reads in unsafe); bsd's copy deleted"
+
+[[module.fn]]
+lz = "sys/dev/ic/nvmereg.rs::NvmeSqeEntry::fmt"
+native = []
+kind = "dropped"
+reason = "the hand-written Debug of LZ's union (it printed the PRP view); the entry is a struct of that view now and derives Debug, which prints the same two entries"
+
+[[module]]
 rust = "sys/kernel/dev/ic/pluart.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/pluart.rs"]
@@ -29747,11 +31477,11 @@ native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_plug_add"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/scsi/scsi_base.rs::scsi_req_probe"
-native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_probe", "sys/bsd/scsi/scsi_native.rs::scsi_req_probe"]
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_probe"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/scsi/scsi_base.rs::scsi_req_detach"
-native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_detach", "sys/bsd/scsi/scsi_native.rs::scsi_req_detach"]
+native = ["sys/kernel/dev/scsi/scsiconf.rs::scsi_req_detach"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/scsi/scsi_base.rs::scsi_plug_take"
@@ -30104,6 +31834,308 @@ native = ["Raid1::scsi_rw"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/softraid_raid5.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid_raid5.rs"]
+status = "redesigned"
+notes = "N7.7f part C, C1: RAID 5 in the kernel, 0 unsafe: Raid5 implements SrDiscipline; a read names where its bytes go by the ccb that owns the target (XorTo: the parity write's own block, or the accumulator a degraded read's first ccb holds), so the interrupt XORs into memory the state lock guards and the transfer is touched only in thread context (U208: parity_blocks before the build, sr_parity_copyout after the unit); the parity machinery (sr_parity_addio, sr_parity_intr, sr_parity_reads, sr_parity_schedule, sr_parity_copyout, sr_parity_failed, StripWalk) shared with RAID 6; the C's row-0 collision start, the NULL swu_xs of recreated DISCIPLINE and rebuild units, the double sd_wu_defq insert of a requeued write and the leaked blocks fixed (docs/OPENBSD_BUGS.md); bsd's copy runs until part D"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Strip"
+native = ["Strip", "StripWalk"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Strip::new"
+native = ["StripWalk::new"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf"
+native = []
+kind = "dropped"
+reason = "the blocks are owned MArrays (CcbData::Owned) and the transfer's bytes are reached through ScsiXfer::data_read/data_write; no pointer type is left"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf::new"
+native = []
+kind = "dropped"
+reason = "the unsafe constructor of a pointer view: the blocks are owned (sr_block_get)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf::as_ptr"
+native = []
+kind = "dropped"
+reason = "no pointer view: the blocks are owned"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf::span"
+native = []
+kind = "dropped"
+reason = "no pointer view: a block's length is its MArray's"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs"
+native = []
+kind = "dropped"
+reason = "the discipline's ccbs and units are SdState's slots; the I/O is built in one section of the state's lock"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Io"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes: the plan is built on SdState directly (raid5_build_write, raid5_build_rebuild, sr_parity_addio)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::chunk_no"
+native = []
+kind = "dropped"
+reason = "SdState's io.chunk_no"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::chunk_status"
+native = []
+kind = "dropped"
+reason = "SdState's io.status"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::addio"
+native = ["sr_parity_addio"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::block_get"
+native = ["sys/kernel/dev/softraid.rs::sr_block_get"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::block_put"
+native = []
+kind = "dropped"
+reason = "a block is freed when its ccb lets go of it (SR_CCBF_FREEBUF)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::zero"
+native = []
+kind = "dropped"
+reason = "sr_block_get's blocks are zeroed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::copy"
+native = ["parity_blocks"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_create"
+native = ["Raid5::create"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::raid5_volume_size"
+native = ["parity_volume_size"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_assemble"
+native = ["Raid5::assemble"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_init"
+native = ["Raid5::init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_openings"
+native = ["Raid5::openings"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::raid5_chunk_state_ok"
+native = ["raid5_chunk_transition_ok"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::raid5_vol_state_ok"
+native = ["sys/kernel/dev/softraid_raid1.rs::raid1_vol_transition_ok"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_chunk_online"
+native = ["chunk_online"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_chunk_rebuild"
+native = ["chunk_rebuild"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_rw"
+native = ["Raid5::scsi_rw", "Raid5::read", "Raid5::write", "Raid5::rw_own", "sr_parity_reads", "sr_parity_schedule"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_rw_strips"
+native = ["Raid5::read", "raid5_build_write", "fold_read"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_regenerate"
+native = ["Raid5::read", "raid5_build_rebuild"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_write"
+native = ["raid5_build_write"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_intr"
+native = ["Raid5::scsi_intr", "sr_parity_intr"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_wu_done"
+native = ["Raid5::scsi_wu_done", "sr_parity_copyout", "sr_parity_failed"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_addio"
+native = ["sr_parity_addio"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_rebuild"
+native = ["Raid5::rebuild"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/softraid_raid6.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid_raid6.rs"]
+status = "redesigned"
+notes = "N7.7f part C, C2: RAID 6 in the kernel, 0 unsafe: Raid6 implements SrDiscipline over RAID 5's parity machinery (StripWalk, sr_parity_addio, fold_read with a Q factor, sr_parity_intr with sr_raid6_xorq, sr_parity_reads, sr_parity_schedule, sr_parity_copyout, sr_parity_failed); the GF(2^8) tables built at compile time, gf_map gone (a 256-byte table on the stack per xorq); the strip map Raid6Geom, the failures raid6_fail; the C's row-0 collision start, the NULL swu_xs of a recreated read unit, the double sd_wu_defq insert of a requeued write and the leaked pbuf/qbuf, block, ccb and opaque fixed (docs/OPENBSD_BUGS.md); bsd's copy runs until part D"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::SrRaid6Opaque"
+native = ["sys/kernel/dev/softraidvar.rs::XorOpaque"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Strip"
+native = ["sys/kernel/dev/softraid_raid5.rs::Strip", "sys/kernel/dev/softraid_raid5.rs::StripWalk", "Raid6Geom"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Strip::new"
+native = ["sys/kernel/dev/softraid_raid5.rs::StripWalk::new", "Raid6Geom::chunks"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf"
+native = []
+kind = "dropped"
+reason = "the blocks are owned MArrays (CcbData::Owned) and the transfer's bytes are reached through ScsiXfer::data_read/data_write; no pointer type is left"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf::new"
+native = []
+kind = "dropped"
+reason = "the unsafe constructor of a pointer view: the blocks are owned (sr_block_get)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf::as_ptr"
+native = []
+kind = "dropped"
+reason = "no pointer view: the blocks are owned"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf::span"
+native = []
+kind = "dropped"
+reason = "no pointer view: a block's length is its MArray's"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs"
+native = []
+kind = "dropped"
+reason = "the discipline's ccbs and units are SdState's slots; the I/O is built in one section of the state's lock"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::chunk_status"
+native = []
+kind = "dropped"
+reason = "SdState's io.status, read by raid6_fail"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::addio"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_parity_addio"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::block_get"
+native = ["sys/kernel/dev/softraid.rs::sr_block_get"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::block_put"
+native = []
+kind = "dropped"
+reason = "a block is freed when its ccb lets go of it (SR_CCBF_FREEBUF, an owned MArray dropped)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::zero"
+native = []
+kind = "dropped"
+reason = "sr_block_get's blocks are zeroed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::xorp"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_raid5_xor"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::xorq"
+native = ["sr_raid6_xorq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::GF_MAP"
+native = []
+kind = "dropped"
+reason = "no global per-factor table: sr_raid6_xorq makes its factor's 256-byte table on the stack for each call (gf_premul's allocation, its failure and its unlocked install go)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Io"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes: the plan is built on SdState directly (Raid6::read, raid6_build_write)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_create"
+native = ["Raid6::create"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::raid6_volume_size"
+native = ["sys/kernel/dev/softraid_raid5.rs::parity_volume_size"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_assemble"
+native = ["Raid6::assemble"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_init"
+native = ["Raid6::init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_openings"
+native = ["Raid6::openings"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::raid6_chunk_state_ok"
+native = ["sys/kernel/dev/softraid_raid5.rs::raid5_chunk_transition_ok"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_set_chunk_state"
+native = ["Raid6::set_chunk_state", "sys/kernel/dev/softraid_raid5.rs::sr_raid5_set_chunk_state"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::raid6_vol_state_ok"
+native = ["sys/kernel/dev/softraid_raid1.rs::raid1_vol_transition_ok"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_rw"
+native = ["Raid6::scsi_rw", "Raid6::read", "Raid6::write", "sys/kernel/dev/softraid_raid5.rs::sr_parity_reads", "sys/kernel/dev/softraid_raid5.rs::sr_parity_schedule"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_rw_strips"
+native = ["Raid6::read", "raid6_build_write"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_strip"
+native = ["Raid6::read", "raid6_build_write", "raid6_fail", "pq_blocks"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_intr"
+native = ["Raid6::scsi_intr", "sys/kernel/dev/softraid_raid5.rs::sr_parity_intr"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_wu_done"
+native = ["Raid6::scsi_wu_done", "sys/kernel/dev/softraid_raid5.rs::sr_parity_copyout", "sys/kernel/dev/softraid_raid5.rs::sr_parity_failed"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_addio"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_parity_addio", "sys/kernel/dev/softraid_raid5.rs::fold_read", "pq_into"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_xorp"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_raid5_xor"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::gf_pow"
+native = ["gf_g"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::gf_premul"
+native = ["sr_raid6_xorq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::gf_map"
+native = ["sr_raid6_xorq"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/softraid_concat.rs"
 crate = "kernel"
 lz = ["sys/dev/softraid_concat.rs"]
@@ -30166,3 +32198,408 @@ rust = "sys/kernel/net/if_vlan.rs"
 crate = "kernel"
 reason = "N7.8d, the user's decision of 2026-11-29 (\"aqui\"): vlan(4) and svlan(4), if_vlan.c, which LZ never ported (NVLAN 0 at every site), written here from the C: the two cloners (Cloner), the softc its own NetDriver (enqueue, qstart, ioctl; as_any the typed if_softc), the tag tables as SmrArcWord<VlanEntry, MArc> chains of immutable records (one per publication, swapped on a key change), vlan_input/vlan_inject for ether_input and the offloads, up/down, the parent's link and detach hooks, the multicast records in a Mutexed chain; the softc leaked on destroy as lo's (U80); 0 unsafe"
 upstream = ["sys/net/if_vlan.c"]
+
+[[module]]
+rust = "sys/kernel/dev/ic/mpireg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/mpireg.rs"]
+status = "redesigned"
+notes = "N7.7c part A: mpireg.h in the kernel (bsd's copy deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
+
+[[module]]
+rust = "sys/kernel/dev/ic/mpi.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/mpi.rs", "sys/dev/ic/mpivar.rs"]
+status = "redesigned"
+notes = "N7.7c part B: mpi(4) in the kernel, mpivar.h absorbed: one counted MpiCore (the first stage's Facts by value, atomics, the frames, slots and event FIFOs in one IPL_BIO Mutexed MpiState, IOC page 2 in the Rwlocked raid), DmaBuf frames written by offset, a reply's index for struct mpi_rcb, ccb_done/ccb_cookie as the closed enums Done and How, the reply path decoded under st and its Work run with no lock, the time-out policy T1 (Abandoned slots), Regs over Mmio or a scripted IOC in host tests, build_sgl pure, CfgHdr for the two header kinds, the scsibus adapter and iopool as trait impls, bio(4) and the sensors by the kernel's APIs; C bugs rows 275-294 of docs/OPENBSD_BUGS.md; bsd's copy stays until the switch"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MPI_CD"
+native = ["sys/kernel/dev/pci/mpi_pci.rs::MPI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MPI_SWITCH"
+native = ["MpiAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MPI_PG_FMT"
+native = []
+kind = "dropped"
+reason = "the %b format of the page flags, read only by MPI_DEBUG's DPRINTF in mpi_req_cfg_page; MPI_DEBUG is not defined (the module's deviations)"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiPod"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe marker for the message and page layouts: mpireg's structures are AbiPod (kernel::dev::ic::mpireg, abi_pod!), read and written through hal's pod and DmaBuf"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_pod"
+native = []
+kind = "dropped"
+reason = "the macro writing LZ's unsafe MpiPod impls: mpireg's abi_pod! declares the layouts"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdrKind"
+native = ["CfgHdr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::EXTENDED"
+native = ["CfgHdr::flags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::from_reply"
+native = ["mpi_req_cfg_header"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::page_length"
+native = ["CfgHdr::page_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiCfgHdr::to_request"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::EXTENDED"
+native = ["CfgHdr::flags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::from_reply"
+native = ["mpi_req_cfg_header"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::page_length"
+native = ["CfgHdr::page_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiEcfgHdr::to_request"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_read_db"
+native = ["Regs::read_db"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_write_db"
+native = ["Regs::write_db"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_read_intr"
+native = ["Regs::read_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_write_intr"
+native = ["Regs::write_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_pop_reply"
+native = ["Regs::pop_reply"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_push_reply_db"
+native = ["Regs::push_reply_db"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_db_int"
+native = ["Regs::wait_db_int"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_db_ack"
+native = ["Regs::wait_db_ack"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_cfg_page_bytes"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_ecfg_page"
+native = ["mpi_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_ecfg_page_bytes"
+native = ["mpi_req_cfg_page"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_pod_bytes_mut"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe byte view of an MpiPod: hal::user's bytes_of_mut over mpireg's AbiPod layouts"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_dwords"
+native = ["mpi_handshake_send", "mpi_handshake_recv"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_rcb_reply"
+native = ["mpi_take_reply"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_scsi_io_get"
+native = ["MpiIo::io_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_scsi_io_put"
+native = ["MpiIo::io_put"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_link_softc"
+native = ["MpiAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_xs_ccb"
+native = ["mpi_io_id"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiInqBundle"
+native = ["mpi_inq_frame"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_dmamem_free"
+native = ["sys/hal/dev/dma.rs::DmaBuf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_get_ccb"
+native = ["MpiIo::io_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_put_ccb"
+native = ["MpiIo::io_put", "mpi_free_slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_get_ccb_io"
+native = ["MpiIo::io_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_put_ccb_io"
+native = ["MpiIo::io_put"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_done"
+native = ["Done", "mpi_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_timeout_xs"
+native = []
+kind = "dropped"
+reason = "the C's function is empty (/* XXX */) and its timeout is set but never added: nothing runs it (the module's deviations)"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_read"
+native = ["Regs::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_write"
+native = ["Regs::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_eq"
+native = ["Regs::wait_eq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_wait_ne"
+native = ["Regs::wait_ne"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_empty_done"
+native = ["Done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_eventack_done"
+native = ["Done", "mpi_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiFwuploadBundle"
+native = ["mpi_fwupload"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::MpiBioArg"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe marker for bio(4)'s argument structures: sysdefs' BiocInq, BiocVol and BiocDisk are AbiPod, read and written with hal::mem::pod"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_bio_arg"
+native = ["mpi_ioctl_inq", "mpi_ioctl_vol", "mpi_ioctl_disk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_bio_put"
+native = ["mpi_ioctl_vol", "mpi_ioctl_disk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpi.rs::mpi_rpg0"
+native = ["mpi_bio_get_pg0_raid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::dwordsof"
+native = ["mpi_handshake_send", "mpi_handshake_recv", "mpi_iocinit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiDmamem"
+native = ["sys/hal/dev/dma.rs::DmaBuf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::mpi_dma_map"
+native = ["sys/hal/dev/dma.rs::DmaBuf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::mpi_dma_dva"
+native = ["sys/hal/dev/dma.rs::DmaBuf::seg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::mpi_dma_kva"
+native = ["sys/hal/dev/dma.rs::DmaBuf::read", "sys/hal/dev/dma.rs::DmaBuf::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcbBundle"
+native = ["MCB_SGL", "MCB_SENSE"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time checks of MpiCcbBundle against MPI_REQUEST_SIZE and of its SGL offset: the bundle is the offsets MCB_SGL and MCB_SENSE inside a request frame, which build_sgl's bound (MPI_MAX_SGL) and the frame's DmaBuf writes keep"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiRcb"
+native = ["mpi_take_reply", "MpiState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiDoneFn"
+native = ["Done"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCookie"
+native = ["How"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcbState"
+native = ["CcbState"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcb"
+native = ["Ccb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcb::sc"
+native = []
+kind = "dropped"
+reason = "a slot is the index of the core's slot array, reached from the core that owns it; no back link"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiCcb::cmd"
+native = ["mpi_frame", "mpi_start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc"
+native = ["MpiCore", "MpiState", "Raid"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::regs"
+native = ["Regs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::dmat"
+native = ["MpiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::requests"
+native = ["MpiState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::replies"
+native = ["MpiState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::ccb"
+native = ["MpiState", "mpi_io_id"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::rcb"
+native = ["mpi_take_reply"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/mpivar.rs::MpiSoftc::cookie"
+native = []
+kind = "dropped"
+reason = "the raw scsi_iopool cookie: the pool holds the adapter's counted handle (MpiIo, an IoSource)"
+
+[[module]]
+rust = "sys/kernel/dev/pci/mpi_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/mpi_pci.rs"]
+status = "redesigned"
+notes = "N7.7c part B: mpi(4) at pci in the kernel, registered as MPI in arm64's ioconf (bsd's copy deleted): a native Driver whose softc holds the core's counted handle (set by mpi_attach) and the chipset and interrupt cookie under a lock; the interrupt's argument the softc's counted handle; bio(4)'s entry reads the core from the softc; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/pci/mpi_pci.rs::MpiPciSoftc"
+native = ["MpiPci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/mpi_pci.rs::MPI_PCI_CA"
+native = ["MpiPciDriver", "MPI"]
+kind = "merged"

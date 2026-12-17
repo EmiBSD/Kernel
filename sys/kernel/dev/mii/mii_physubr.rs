@@ -51,48 +51,84 @@
 //! autonegotiation, the tick, reset, status reporting and the generic media list).
 //!
 //! Upstream: sys/dev/mii/mii_physubr.c @ 3ce1f3f79392
+//! LZ: sys/dev/mii/mii_physubr.rs@e8249449d905
 //!
 //! ## Deviations
 //! - Functions returning 0 or an errno return `Result<(), Errno>` (`mii_phy_auto`,
 //!   `mii_phy_tick`, `mii_phy_detach`); `mii_phy_auto`'s `waitfor` and
 //!   `mii_phy_statusmsg`'s result are `bool`s.
-//! - `mii_phy_setmedia`'s `DIAGNOSTIC` check of the table index is under feature
-//!   `diagnostic`; its "MASTER on wrong media" panic is the C's.
+//! - `mii_phy_setmedia`'s `DIAGNOSTIC` check of the table index is made in every kernel (the
+//!   C without `DIAGNOSTIC` reads past the table): `panic(9)`, as LZ's; its "MASTER on wrong
+//!   media" panic is the C's.
 //! - `mii_phy_match` takes a slice (no `{ 0, 0, NULL }` terminator) and returns
 //!   `Option<&MiiPhydesc>`.
-//! - `mii_phy_auto_timeout`'s argument is the PHY's softc, as in C; `mii_phy_auto` sets the
-//!   timeout up with it.
+//! - `mii_phy_auto` under `MIIF_AUTOTSLEEP` runs the timeout's work after its sleep only when
+//!   the PHY is still attached (docs/OPENBSD_BUGS.md row 354).
+//!
+//! ## Redesign
+//! - Every function takes the PHY being served ([`MiiCtx`]: the instance's guard and the
+//!   PHY's address) where LZ's took `&'static MiiSoftc` of `Cell`s: `sc->` is `ctx.sc()`,
+//!   `mii->mii_media_*` `ctx.words()`, `PHY_READ`/`PHY_WRITE` `ctx.phy_read`/`ctx.phy_write`.
+//!   No function takes a lock or raises the spl: the walk's guard is the C's `splnet`, so
+//!   `mii_phy_update`'s `splnet` pair around `if_link_state_change` and
+//!   `mii_phy_auto_timeout`'s are the guard already held (one lock pair a timeout, where the
+//!   C raises the spl once).
+//! - `mii_phy_auto_timeout` is the timeout's counted callback (`Timeout::set_shared`, the
+//!   node's softc as its argument): it finds the instance and the address in the softc, takes
+//!   the lock and goes on only while that address still holds this PHY (a detach between the
+//!   firing and the lock ends it, where the C's `timeout_del` is enough under the kernel
+//!   lock). The softc's handle the timeout holds is a cycle (`MiiSoftc` holds the timeout)
+//!   `mii_phy_detach` breaks (`Timeout::clear`), as the C's frees the softc after
+//!   `timeout_del`.
+//! - [`mii_phy_attach`] is the stores every PHY attach makes (`sc->mii_inst`, `mii_phy`,
+//!   `mii_funcs`, `mii_pdata`, `mii_flags`) with the filing of the PHY's state at its
+//!   address, then the driver's own attach work under the lock.
+//! - `mii_phy_detach` also takes the PHY's state out of its instance (the C's softc is freed
+//!   by `config_detach` with the node).
 
-use core::ffi::c_void;
 use core::ptr;
 
-use crate::dev::mii::mii::*;
+use hal::ds::pin::project;
+use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
+use hal::mem::pool::AnyArc;
+use sysdefs::base::errno::Errno;
+use sysdefs::net::if_::{
+    IFF_UP, LINK_STATE_DOWN, LINK_STATE_FULL_DUPLEX, LINK_STATE_HALF_DUPLEX, LINK_STATE_UNKNOWN,
+};
+use sysdefs::net::if_media::{
+    IFM_10_T, IFM_100_T4, IFM_100_TX, IFM_1000_SX, IFM_1000_T, IFM_ACTIVE, IFM_AUTO, IFM_AVALID,
+    IFM_ETH_MASTER, IFM_ETH_RXPAUSE, IFM_ETH_TXPAUSE, IFM_ETHER, IFM_FDX, IFM_FLOW, IFM_LOOP,
+    IFM_NMASK, IFM_NONE, IFM_TMASK, ifm_makeword, ifm_subtype,
+};
+
+use crate::assert::kpanic;
+use crate::dev::device::{DVF_ACTIVE, DevRef, M_DEVBUF};
+use crate::dev::mii::mii::{
+    ANAR_10, ANAR_10_FD, ANAR_CSMA, ANAR_FC, ANAR_PAUSE_ASYM, ANAR_PAUSE_SYM, ANAR_PAUSE_TOWARDS,
+    ANAR_T4, ANAR_TX, ANAR_TX_FD, ANAR_X_FD, ANAR_X_HD, ANAR_X_PAUSE_TOWARDS, ANLPAR_PAUSE_ASYM,
+    ANLPAR_PAUSE_NONE, ANLPAR_PAUSE_SYM, ANLPAR_PAUSE_TOWARDS, BMCR_AUTOEN, BMCR_FDX, BMCR_ISO,
+    BMCR_LOOP, BMCR_RESET, BMCR_S10, BMCR_S100, BMCR_S1000, BMCR_STARTNEG, BMSR_10TFDX,
+    BMSR_10THDX, BMSR_100T4, BMSR_100TXFDX, BMSR_100TXHDX, BMSR_ACOMP, BMSR_ANEG, BMSR_LINK,
+    EXTSR_1000TFDX, EXTSR_1000THDX, EXTSR_1000XFDX, EXTSR_1000XHDX, EXTSR_MEDIAMASK,
+    GTCR_ADV_1000TFDX, GTCR_ADV_1000THDX, GTCR_ADV_MS, GTCR_MAN_MS, MII_100T2CR, MII_ANAR,
+    MII_ANLPAR, MII_BMCR, MII_BMSR, bmsr_media_to_anar,
+};
 use crate::dev::mii::miivar::{
     MII_ANEGTICKS, MII_ANEGTICKS_GIGE, MII_MEDIA_10_T, MII_MEDIA_10_T_FDX, MII_MEDIA_100_T4,
     MII_MEDIA_100_TX, MII_MEDIA_100_TX_FDX, MII_MEDIA_1000_T, MII_MEDIA_1000_T_FDX,
     MII_MEDIA_1000_X, MII_MEDIA_1000_X_FDX, MII_MEDIA_NONE, MII_MEDIACHG, MII_NMEDIA, MII_POLLSTAT,
     MIIF_AUTOTSLEEP, MIIF_DOINGAUTO, MIIF_DOPAUSE, MIIF_FORCEANEG, MIIF_HAVE_GTCR, MIIF_IS_1000X,
-    MIIF_NOISOLATE, MiiAttachArgs, MiiMedia, MiiPhydesc, MiiSoftc, mii_model, mii_oui,
+    MIIF_NOISOLATE, MiiAttachArgs, MiiCtx, MiiMedia, MiiPhy, MiiPhydesc, MiiSoftc, mii_entry,
+    mii_entry_file, mii_entry_take, mii_model, mii_oui,
 };
-use crate::kern::kern_synch::tsleep_nsec;
-use crate::kern::kern_timeout::{timeout_add_msec, timeout_del, timeout_set};
-use crate::kern::subr_prf::panic;
-use crate::machine::cpu::delay;
-use crate::machine::intr::{splnet, splx};
-use crate::net::if_::{
-    IFF_UP, LINK_STATE_DOWN, LINK_STATE_FULL_DUPLEX, LINK_STATE_HALF_DUPLEX, LINK_STATE_UNKNOWN,
-    if_link_state_change,
-};
-use crate::net::if_media::{
-    IFM_10_T, IFM_100_T4, IFM_100_TX, IFM_1000_SX, IFM_1000_T, IFM_ACTIVE, IFM_AUTO, IFM_AVALID,
-    IFM_ETH_MASTER, IFM_ETH_RXPAUSE, IFM_ETH_TXPAUSE, IFM_ETHER, IFM_FDX, IFM_FLOW, IFM_LOOP,
-    IFM_NMASK, IFM_NONE, IFM_TMASK, ifm_makeword, ifm_subtype, ifmedia_add, ifmedia_baudrate,
-    ifmedia_delete_instance,
-};
-use crate::sys::device::{DVF_ACTIVE, Device};
-use crate::sys::errno::Errno;
-use crate::sys::param::PZERO;
-use crate::sys::time::msec_to_nsec;
+use crate::net::if_::if_link_state_change;
+use crate::net::if_media::{ifmedia_add, ifmedia_baudrate, ifmedia_delete_instance};
+use crate::sched::PZERO;
+use crate::time::clock::delay;
+use crate::time::timeout::KCLOCK_NONE;
+
+/// `MSEC_TO_NSEC(500)`: how long `mii_phy_auto` sleeps under `MIIF_AUTOTSLEEP`.
+const MIIAUT_NSEC: u64 = 500 * 1_000_000;
 
 /// `mii_media_table[]`: media to register setting conversion table. Order matters.
 /// XXX 802.3 doesn't specify ANAR or ANLPAR bits for 1000base.
@@ -161,56 +197,53 @@ pub static MII_MEDIA_TABLE: [MiiMedia; MII_NMEDIA as usize] = [
 
 /// `mii_phy_setmedia`: programs the PHY for the selected media (autonegotiation, or the
 /// table entry whose index the media entry holds).
-pub fn mii_phy_setmedia(sc: &'static MiiSoftc) {
-    let mii = sc.pdata();
+pub fn mii_phy_setmedia(ctx: &mut MiiCtx<'_>) {
+    let mii = ctx.mii();
     let ife_media = mii.cur_media();
     let ife_data = mii.cur_data();
 
     if ifm_subtype(ife_media) == IFM_AUTO {
-        if (sc.phy_read(MII_BMCR) & BMCR_AUTOEN) == 0 || (sc.mii_flags.get() & MIIF_FORCEANEG) != 0
+        if (ctx.phy_read(MII_BMCR) & BMCR_AUTOEN) == 0 || (ctx.sc().mii_flags & MIIF_FORCEANEG) != 0
         {
-            let _ = mii_phy_auto(sc, true);
+            let _ = mii_phy_auto(ctx, true);
         }
         return;
     }
 
     // Table index is stored in the media entry.
-    #[cfg(feature = "diagnostic")]
-    if ife_data >= MII_NMEDIA {
-        panic(format_args!("mii_phy_setmedia"));
-    }
     let Some(mm) = MII_MEDIA_TABLE.get(ife_data as usize) else {
-        // Without DIAGNOSTIC the C reads past the table.
-        panic(format_args!("mii_phy_setmedia: bad media index {ife_data}"));
+        kpanic(format_args!("mii_phy_setmedia"));
     };
 
     let anar = mm.mm_anar;
-    let mut bmcr = mm.mm_bmcr;
+    let bmcr = mm.mm_bmcr;
     let mut gtcr = mm.mm_gtcr;
 
     if mii.mii_media.ifm_media.get() & IFM_ETH_MASTER != 0 {
         match ifm_subtype(ife_media) {
             IFM_1000_T => gtcr |= GTCR_MAN_MS | GTCR_ADV_MS,
-            _ => panic(format_args!("mii_phy_setmedia: MASTER on wrong media")),
+            _ => kpanic(format_args!("mii_phy_setmedia: MASTER on wrong media")),
         }
     }
 
-    if ife_media & IFM_LOOP != 0 {
-        bmcr |= BMCR_LOOP;
-    }
+    let bmcr = if ife_media & IFM_LOOP != 0 {
+        bmcr | BMCR_LOOP
+    } else {
+        bmcr
+    };
 
-    sc.phy_write(MII_ANAR, anar);
-    sc.phy_write(MII_BMCR, bmcr);
-    if sc.mii_flags.get() & MIIF_HAVE_GTCR != 0 {
-        sc.phy_write(MII_100T2CR, gtcr);
+    ctx.phy_write(MII_ANAR, anar);
+    ctx.phy_write(MII_BMCR, bmcr);
+    if ctx.sc().mii_flags & MIIF_HAVE_GTCR != 0 {
+        ctx.phy_write(MII_100T2CR, gtcr);
     }
 }
 
 /// `mii_phy_auto`: starts autonegotiation; with `waitfor`, waits up to 500ms for it (`EIO`
 /// when it did not complete), otherwise lets it finish asynchronously (`EJUSTRETURN`).
-pub fn mii_phy_auto(sc: &'static MiiSoftc, waitfor: bool) -> Result<(), Errno> {
-    let flags = sc.mii_flags.get();
-    let ext = sc.mii_extcapabilities.get();
+pub fn mii_phy_auto(ctx: &mut MiiCtx<'_>, waitfor: bool) -> Result<(), Errno> {
+    let sc = ctx.sc();
+    let (flags, caps, ext) = (sc.mii_flags, sc.mii_capabilities, sc.mii_extcapabilities);
 
     if flags & MIIF_DOINGAUTO == 0 {
         // Check for 1000BASE-X. Autonegotiation is a bit different on such devices.
@@ -228,13 +261,13 @@ pub fn mii_phy_auto(sc: &'static MiiSoftc, waitfor: bool) -> Result<(), Errno> {
                 anar |= ANAR_X_PAUSE_TOWARDS;
             }
 
-            sc.phy_write(MII_ANAR, anar);
+            ctx.phy_write(MII_ANAR, anar);
         } else {
-            let mut anar = bmsr_media_to_anar(sc.mii_capabilities.get()) | ANAR_CSMA;
+            let mut anar = bmsr_media_to_anar(caps) | ANAR_CSMA;
             // Most 100baseTX PHY's only support symmetric PAUSE, so we don't advertise
             // asymmetric PAUSE unless we also have 1000baseT capability.
             if flags & MIIF_DOPAUSE != 0 {
-                if sc.mii_capabilities.get() & BMSR_100TXFDX != 0 {
+                if caps & BMSR_100TXFDX != 0 {
                     anar |= ANAR_FC;
                 }
                 if ext & EXTSR_1000TFDX != 0 {
@@ -242,7 +275,7 @@ pub fn mii_phy_auto(sc: &'static MiiSoftc, waitfor: bool) -> Result<(), Errno> {
                 }
             }
             // The C's `uint16_t anar`.
-            sc.phy_write(MII_ANAR, anar & 0xffff);
+            ctx.phy_write(MII_ANAR, anar & 0xffff);
             if flags & MIIF_HAVE_GTCR != 0 {
                 let mut gtcr = 0;
 
@@ -253,16 +286,16 @@ pub fn mii_phy_auto(sc: &'static MiiSoftc, waitfor: bool) -> Result<(), Errno> {
                     gtcr |= GTCR_ADV_1000THDX;
                 }
 
-                sc.phy_write(MII_100T2CR, gtcr);
+                ctx.phy_write(MII_100T2CR, gtcr);
             }
         }
-        sc.phy_write(MII_BMCR, BMCR_AUTOEN | BMCR_STARTNEG);
+        ctx.phy_write(MII_BMCR, BMCR_AUTOEN | BMCR_STARTNEG);
     }
 
     if waitfor {
         // Wait 500ms for it to complete.
         for _ in 0..500 {
-            if sc.phy_read(MII_BMSR) & BMSR_ACOMP != 0 {
+            if ctx.phy_read(MII_BMSR) & BMSR_ACOMP != 0 {
                 return Ok(());
             }
             delay(1000);
@@ -275,44 +308,68 @@ pub fn mii_phy_auto(sc: &'static MiiSoftc, waitfor: bool) -> Result<(), Errno> {
 
     // Just let it finish asynchronously. This is for the benefit of the tick handler driving
     // autonegotiation. Don't want 500ms delays all the time while the system is running!
-    if sc.mii_flags.get() & MIIF_AUTOTSLEEP != 0 {
-        sc.mii_flags.set(sc.mii_flags.get() | MIIF_DOINGAUTO);
-        let _ = tsleep_nsec(sc.mii_flags.as_ptr(), PZERO, "miiaut", msec_to_nsec(500));
-        mii_phy_auto_timeout(ptr::from_ref(sc).cast_mut().cast());
-    } else if sc.mii_flags.get() & MIIF_DOINGAUTO == 0 {
-        sc.mii_flags.set(sc.mii_flags.get() | MIIF_DOINGAUTO);
-        timeout_set(
-            &sc.mii_phy_timo,
+    let sc = ctx.sc();
+    if sc.mii_flags & MIIF_AUTOTSLEEP != 0 {
+        sc.mii_flags |= MIIF_DOINGAUTO;
+        if ctx.sleep_nsec(PZERO, "miiaut", MIIAUT_NSEC) {
+            mii_phy_auto_timeout_locked(ctx);
+        }
+    } else if sc.mii_flags & MIIF_DOINGAUTO == 0 {
+        sc.mii_flags |= MIIF_DOINGAUTO;
+        let node = sc.softc().clone();
+        node.mii_phy_timo.set_shared(
             mii_phy_auto_timeout,
-            ptr::from_ref(sc).cast_mut().cast(),
+            MArc::erase(node.clone()),
+            KCLOCK_NONE,
+            0,
         );
-        timeout_add_msec(&sc.mii_phy_timo, 500);
+        let _ = project(node.as_pin(), |s| &s.mii_phy_timo).add_msec(500);
     }
     Err(Errno::EJUSTRETURN)
 }
 
-/// `mii_phy_auto_timeout`: autonegotiation had its time; update the media status.
-pub fn mii_phy_auto_timeout(arg: *mut c_void) {
-    // SAFETY: `mii_phy_auto` passes its PHY's softc, never freed while the device exists.
-    let sc: &'static MiiSoftc = unsafe { &*arg.cast::<MiiSoftc>() };
+/// `mii_phy_auto_timeout`: autonegotiation had its time; update the media status. The
+/// timeout's argument is the PHY node's softc.
+pub fn mii_phy_auto_timeout(arg: &AnyArc) {
+    let Some(node) = arg.downcast_ref::<MiiSoftc>() else {
+        return;
+    };
+    let Some((mii, phy)) = node.at() else {
+        return;
+    };
 
-    if sc.mii_dev.dv_flags.get() & DVF_ACTIVE == 0 {
+    let mut g = mii.lock();
+    let mut ctx = MiiCtx::new(&mut g, mii, phy);
+    // A detach between the firing and the lock took the PHY out.
+    if !ctx.present()
+        || !ptr::eq(
+            ptr::from_ref::<MiiSoftc>(ctx.sc().softc()),
+            ptr::from_ref(node),
+        )
+    {
+        return;
+    }
+    mii_phy_auto_timeout_locked(&mut ctx);
+}
+
+/// `mii_phy_auto_timeout`'s work, under the instance's lock.
+fn mii_phy_auto_timeout_locked(ctx: &mut MiiCtx<'_>) {
+    let sc = ctx.sc();
+    if sc.dev.flags() & DVF_ACTIVE == 0 {
         return;
     }
 
-    let s = splnet();
-    sc.mii_flags.set(sc.mii_flags.get() & !MIIF_DOINGAUTO);
-    let _bmsr = sc.phy_read(MII_BMSR);
+    sc.mii_flags &= !MIIF_DOINGAUTO;
+    let _bmsr = ctx.phy_read(MII_BMSR);
 
     // Update the media status.
-    let _ = sc.phy_service(sc.pdata(), MII_POLLSTAT);
-    splx(s);
+    let _ = ctx.phy_service(MII_POLLSTAT);
 }
 
 /// `mii_phy_tick`: the once-per-second work of an autonegotiating PHY; `EJUSTRETURN` when
 /// the caller should not update the status.
-pub fn mii_phy_tick(sc: &'static MiiSoftc) -> Result<(), Errno> {
-    let mii = sc.pdata();
+pub fn mii_phy_tick(ctx: &mut MiiCtx<'_>) -> Result<(), Errno> {
+    let mii = ctx.mii();
     let ife_media = mii.cur_media();
 
     // Just bail now if the interface is down.
@@ -328,26 +385,27 @@ pub fn mii_phy_tick(sc: &'static MiiSoftc) -> Result<(), Errno> {
     }
 
     // Read the status register twice; BMSR_LINK is latch-low.
-    let reg = sc.phy_read(MII_BMSR) | sc.phy_read(MII_BMSR);
+    let reg = ctx.phy_read(MII_BMSR) | ctx.phy_read(MII_BMSR);
     if reg & BMSR_LINK != 0 {
         // See above.
         return Ok(());
     }
 
     // Only retry autonegotiation every mii_anegticks seconds.
-    if sc.mii_anegticks.get() == 0 {
-        sc.mii_anegticks.set(MII_ANEGTICKS);
+    let sc = ctx.sc();
+    if sc.mii_anegticks == 0 {
+        sc.mii_anegticks = MII_ANEGTICKS;
     }
 
-    sc.mii_ticks.set(sc.mii_ticks.get() + 1);
-    if sc.mii_ticks.get() <= sc.mii_anegticks.get() {
+    sc.mii_ticks += 1;
+    if sc.mii_ticks <= sc.mii_anegticks {
         return Err(Errno::EJUSTRETURN);
     }
 
-    sc.mii_ticks.set(0);
-    sc.phy_reset();
+    sc.mii_ticks = 0;
+    ctx.phy_reset();
 
-    if mii_phy_auto(sc, false) == Err(Errno::EJUSTRETURN) {
+    if mii_phy_auto(ctx, false) == Err(Errno::EJUSTRETURN) {
         return Err(Errno::EJUSTRETURN);
     }
 
@@ -357,13 +415,14 @@ pub fn mii_phy_tick(sc: &'static MiiSoftc) -> Result<(), Errno> {
 
 /// `mii_phy_reset`: resets the PHY and waits for it, isolating it unless it is instance 0
 /// or may not be isolated.
-pub fn mii_phy_reset(sc: &'static MiiSoftc) {
-    let mut reg = if sc.mii_flags.get() & MIIF_NOISOLATE != 0 {
+pub fn mii_phy_reset(ctx: &mut MiiCtx<'_>) {
+    let noisolate = ctx.sc().mii_flags & MIIF_NOISOLATE != 0;
+    let mut reg = if noisolate {
         BMCR_RESET
     } else {
         BMCR_RESET | BMCR_ISO
     };
-    sc.phy_write(MII_BMCR, reg);
+    ctx.phy_write(MII_BMCR, reg);
 
     // It is best to allow a little time for the reset to settle in before we start polling
     // the BMCR again. Notably, the DP83840A manual states that there should be a 500us delay
@@ -373,64 +432,66 @@ pub fn mii_phy_reset(sc: &'static MiiSoftc) {
 
     // Wait another 100ms for it to complete.
     for _ in 0..100 {
-        reg = sc.phy_read(MII_BMCR);
+        reg = ctx.phy_read(MII_BMCR);
         if reg & BMCR_RESET == 0 {
             break;
         }
         delay(1000);
     }
 
-    if sc.mii_inst.get() != 0 && (sc.mii_flags.get() & MIIF_NOISOLATE) == 0 {
-        sc.phy_write(MII_BMCR, reg | BMCR_ISO);
+    if ctx.sc().mii_inst != 0 && !noisolate {
+        ctx.phy_write(MII_BMCR, reg | BMCR_ISO);
     }
 }
 
 /// `mii_phy_down`: the interface went down; stop a pending autonegotiation timeout.
-pub fn mii_phy_down(sc: &MiiSoftc) {
-    if sc.mii_flags.get() & MIIF_DOINGAUTO != 0 {
-        sc.mii_flags.set(sc.mii_flags.get() & !MIIF_DOINGAUTO);
-        timeout_del(&sc.mii_phy_timo);
+pub fn mii_phy_down(ctx: &mut MiiCtx<'_>) {
+    let sc = ctx.sc();
+    if sc.mii_flags & MIIF_DOINGAUTO != 0 {
+        sc.mii_flags &= !MIIF_DOINGAUTO;
+        sc.softc().mii_phy_timo.del();
     }
 }
 
 /// `mii_phy_status`: `PHY_STATUS(sc)`.
-pub fn mii_phy_status(sc: &'static MiiSoftc) {
-    sc.phy_status();
+pub fn mii_phy_status(ctx: &mut MiiCtx<'_>) {
+    ctx.phy_status();
 }
 
 /// `mii_phy_update`: tells the driver and the stack when the media or its status changed.
-pub fn mii_phy_update(sc: &'static MiiSoftc, cmd: i32) {
-    let mii = sc.pdata();
+pub fn mii_phy_update(ctx: &mut MiiCtx<'_>, cmd: i32) {
+    let mii = ctx.mii();
     let ifp = mii.ifp();
 
-    if sc.mii_media_active.get() != mii.mii_media_active.get()
-        || sc.mii_media_status.get() != mii.mii_media_status.get()
+    let (sc, words) = ctx.parts();
+    if sc.mii_media_active != words.mii_media_active
+        || sc.mii_media_status != words.mii_media_status
         || cmd == MII_MEDIACHG
     {
-        let announce = mii_phy_statusmsg(sc);
-        mii.mii_statchg(sc.parent());
-        sc.mii_media_active.set(mii.mii_media_active.get());
-        sc.mii_media_status.set(mii.mii_media_status.get());
+        let words = *words;
+        let announce = mii_phy_statusmsg(ctx);
+        mii.bus().statchg(words);
+        let sc = ctx.sc();
+        sc.mii_media_active = words.mii_media_active;
+        sc.mii_media_status = words.mii_media_status;
 
         if announce {
-            let s = splnet();
             if_link_state_change(ifp);
-            splx(s);
         }
     }
 }
 
 /// `mii_phy_statusmsg`: updates the interface's link state and baudrate from the media;
 /// whether either changed.
-pub fn mii_phy_statusmsg(sc: &MiiSoftc) -> bool {
-    let mii = sc.pdata();
-    let ifp = mii.ifp();
+pub fn mii_phy_statusmsg(ctx: &mut MiiCtx<'_>) -> bool {
+    let ifp = ctx.mii().ifp();
+    let words = *ctx.words();
     let mut announce = false;
-    let status = mii.mii_media_status.get();
+    let status = words.mii_media_status;
 
     let link_state = if status & IFM_AVALID != 0 {
         if status & IFM_ACTIVE != 0 {
-            if mii.mii_media_active.get() & IFM_FDX != 0 {
+            if words.mii_media_active & IFM_FDX != 0 {
                 LINK_STATE_FULL_DUPLEX
             } else {
                 LINK_STATE_HALF_DUPLEX
@@ -442,7 +503,7 @@ pub fn mii_phy_statusmsg(sc: &MiiSoftc) -> bool {
         LINK_STATE_UNKNOWN
     };
 
-    let baudrate = ifmedia_baudrate(mii.mii_media_active.get());
+    let baudrate = ifmedia_baudrate(words.mii_media_active);
 
     if link_state != ifp.if_link_state.get() {
         ifp.if_link_state.set(link_state);
@@ -462,14 +523,15 @@ pub fn mii_phy_statusmsg(sc: &MiiSoftc) -> bool {
 
 /// `mii_phy_add_media`: initialize generic PHY media based on BMSR, called when a PHY is
 /// attached.
-pub fn mii_phy_add_media(sc: &MiiSoftc) {
-    let mii = sc.pdata();
-    let inst = sc.mii_inst.get();
-    let caps = sc.mii_capabilities.get();
-    let ext = sc.mii_extcapabilities.get();
-    let add = |m: u64, c: u32| ifmedia_add(&mii.mii_media, m, c as i32, ptr::null_mut());
+pub fn mii_phy_add_media(ctx: &mut MiiCtx<'_>) {
+    let mii = ctx.mii();
+    let sc = ctx.sc();
+    let inst = sc.mii_inst;
+    let caps = sc.mii_capabilities;
+    let ext = sc.mii_extcapabilities;
+    let add = |m: u64, c: u32| ifmedia_add(&mii.mii_media, m, c as i32, 0);
 
-    if sc.mii_flags.get() & MIIF_NOISOLATE == 0 {
+    if sc.mii_flags & MIIF_NOISOLATE == 0 {
         add(ifm_makeword(IFM_ETHER, IFM_NONE, 0, inst), MII_MEDIA_NONE);
     }
 
@@ -504,16 +566,16 @@ pub fn mii_phy_add_media(sc: &MiiSoftc) {
         // XXX Right now only handle 1000SX and 1000TX. Need
         // XXX to handle 1000LX and 1000CX some how.
         if ext & EXTSR_1000XHDX != 0 {
-            sc.mii_anegticks.set(MII_ANEGTICKS_GIGE);
-            sc.mii_flags.set(sc.mii_flags.get() | MIIF_IS_1000X);
+            sc.mii_anegticks = MII_ANEGTICKS_GIGE;
+            sc.mii_flags |= MIIF_IS_1000X;
             add(
                 ifm_makeword(IFM_ETHER, IFM_1000_SX, 0, inst),
                 MII_MEDIA_1000_X,
             );
         }
         if ext & EXTSR_1000XFDX != 0 {
-            sc.mii_anegticks.set(MII_ANEGTICKS_GIGE);
-            sc.mii_flags.set(sc.mii_flags.get() | MIIF_IS_1000X);
+            sc.mii_anegticks = MII_ANEGTICKS_GIGE;
+            sc.mii_flags |= MIIF_IS_1000X;
             add(
                 ifm_makeword(IFM_ETHER, IFM_1000_SX, IFM_FDX, inst),
                 MII_MEDIA_1000_X_FDX,
@@ -525,8 +587,8 @@ pub fn mii_phy_add_media(sc: &MiiSoftc) {
         //
         // All 1000baseT PHYs have a 1000baseT control register.
         if ext & EXTSR_1000THDX != 0 {
-            sc.mii_anegticks.set(MII_ANEGTICKS_GIGE);
-            sc.mii_flags.set(sc.mii_flags.get() | MIIF_HAVE_GTCR);
+            sc.mii_anegticks = MII_ANEGTICKS_GIGE;
+            sc.mii_flags |= MIIF_HAVE_GTCR;
             let m = &mii.mii_media.ifm_mask;
             m.set(m.get() | IFM_ETH_MASTER);
             add(
@@ -535,8 +597,8 @@ pub fn mii_phy_add_media(sc: &MiiSoftc) {
             );
         }
         if ext & EXTSR_1000TFDX != 0 {
-            sc.mii_anegticks.set(MII_ANEGTICKS_GIGE);
-            sc.mii_flags.set(sc.mii_flags.get() | MIIF_HAVE_GTCR);
+            sc.mii_anegticks = MII_ANEGTICKS_GIGE;
+            sc.mii_flags |= MIIF_HAVE_GTCR;
             let m = &mii.mii_media.ifm_mask;
             m.set(m.get() | IFM_ETH_MASTER);
             add(
@@ -553,22 +615,63 @@ pub fn mii_phy_add_media(sc: &MiiSoftc) {
 }
 
 /// `mii_phy_delete_media`: removes this PHY instance's media from its parent's list.
-pub fn mii_phy_delete_media(sc: &MiiSoftc) {
-    let mii = sc.pdata();
+pub fn mii_phy_delete_media(ctx: &mut MiiCtx<'_>) {
+    let mii = ctx.mii();
+    let inst = ctx.sc().mii_inst;
 
-    ifmedia_delete_instance(&mii.mii_media, sc.mii_inst.get());
+    ifmedia_delete_instance(&mii.mii_media, inst);
+}
+
+/// The common part of every PHY attach (the C repeats it in each driver): the node's softc
+/// handed its instance and address, the PHY's state (`sc->mii_inst = mii->mii_instance`,
+/// `mii_phy`, `mii_funcs`, `mii_pdata`, `mii_flags`) filed at its address, then `body`, the
+/// driver's own work (reset, capabilities, media), under the instance's lock.
+pub fn mii_phy_attach(
+    dev: &DevRef,
+    ma: &MiiAttachArgs,
+    funcs: &'static dyn MiiPhy,
+    body: impl FnOnce(&mut MiiCtx<'_>),
+) {
+    let mii = ma.mii_data;
+    let Some(node) = dev.softc().clone().downcast_arc::<MiiSoftc>() else {
+        kpanic(format_args!("{}: softc is not a mii_softc", dev.xname()));
+    };
+    let Some(phy) = u8::try_from(ma.mii_phyno).ok() else {
+        kpanic(format_args!("{}: phy {}", dev.xname(), ma.mii_phyno));
+    };
+    let mut entry = Some(mii_entry(dev, node.clone(), ma, funcs));
+    let Some(block) = MArray::new(M_DEVBUF, M_NOWAIT, 1, |_| entry.take()) else {
+        kpanic(format_args!(
+            "config_make_softc: allocation for device softc failed"
+        ));
+    };
+    node.set_at(mii, phy);
+
+    let mut g = mii.lock();
+    mii_entry_file(&mut g, phy, block);
+    body(&mut MiiCtx::new(&mut g, mii, phy));
 }
 
 /// `mii_phy_detach`: the `ca_detach` of the PHY drivers.
-pub fn mii_phy_detach(self_: &Device, _flags: i32) -> Result<(), Errno> {
-    // SAFETY: the PHY drivers' softcs are `struct mii_softc`s (their `ca_devsize`).
-    let sc: &MiiSoftc = unsafe { self_.softc::<MiiSoftc>() };
+pub fn mii_phy_detach(dev: &DevRef, node: &MiiSoftc, _flags: i32) -> Result<(), Errno> {
+    let entry = node.at().and_then(|(mii, phy)| {
+        let mut g = mii.lock();
+        let mut ctx = MiiCtx::new(&mut g, mii, phy);
+        if !ctx.present() || !MArc::ptr_eq(&ctx.sc().dev, dev) {
+            return None;
+        }
 
-    if sc.mii_flags.get() & MIIF_DOINGAUTO != 0 {
-        timeout_del(&sc.mii_phy_timo);
-    }
+        if ctx.sc().mii_flags & MIIF_DOINGAUTO != 0 {
+            node.mii_phy_timo.del();
+        }
 
-    mii_phy_delete_media(sc);
+        mii_phy_delete_media(&mut ctx);
+
+        mii_entry_take(ctx.state(), phy, dev)
+    });
+    // The timeout's handle on the softc, after the lock (it may be the last).
+    node.mii_phy_timo.clear();
+    drop(entry);
 
     Ok(())
 }
@@ -582,16 +685,17 @@ pub fn mii_phy_match<'a>(ma: &MiiAttachArgs, mpd: &'a [MiiPhydesc]) -> Option<&'
 }
 
 /// `mii_phy_flowstatus`: return the flow control status flag from MII_ANAR & MII_ANLPAR.
-pub fn mii_phy_flowstatus(sc: &MiiSoftc) -> u64 {
-    if sc.mii_flags.get() & MIIF_DOPAUSE == 0 {
+pub fn mii_phy_flowstatus(ctx: &mut MiiCtx<'_>) -> u64 {
+    let flags = ctx.sc().mii_flags;
+    if flags & MIIF_DOPAUSE == 0 {
         return 0;
     }
 
-    let mut anar = sc.phy_read(MII_ANAR);
-    let mut anlpar = sc.phy_read(MII_ANLPAR);
+    let mut anar = ctx.phy_read(MII_ANAR);
+    let mut anlpar = ctx.phy_read(MII_ANLPAR);
 
     // For 1000baseX, the bits are in a different location.
-    if sc.mii_flags.get() & MIIF_IS_1000X != 0 {
+    if flags & MIIF_IS_1000X != 0 {
         anar <<= 3;
         anlpar <<= 3;
     }
@@ -603,17 +707,15 @@ pub fn mii_phy_flowstatus(sc: &MiiSoftc) -> u64 {
     if anar & ANAR_PAUSE_SYM == 0 {
         if anar & ANAR_PAUSE_ASYM != 0 && (anlpar & ANLPAR_PAUSE_TOWARDS) == ANLPAR_PAUSE_TOWARDS {
             return IFM_FLOW | IFM_ETH_TXPAUSE;
-        } else {
-            return 0;
         }
+        return 0;
     }
 
     if anar & ANAR_PAUSE_ASYM == 0 {
         if anlpar & ANLPAR_PAUSE_SYM != 0 {
             return IFM_FLOW | IFM_ETH_TXPAUSE | IFM_ETH_RXPAUSE;
-        } else {
-            return 0;
         }
+        return 0;
     }
 
     match anlpar & ANLPAR_PAUSE_TOWARDS {
@@ -640,7 +742,11 @@ pub fn mii_anar(media: u64) -> i32 {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::boxed::Box;
+
     use super::*;
+    use crate::dev::mii::mii::tests::{BMSR_10_100, NIC_OTHER, ids, machine, phy};
+    use crate::dev::mii::miivar::{MIIF_DOPAUSE, MiiData};
 
     #[test]
     fn anar_of_media_words() {
@@ -672,8 +778,7 @@ mod tests {
             mpd_model: 0x20,
             mpd_name: "RTL8201L",
         }];
-        let mii: &'static crate::dev::mii::miivar::MiiData =
-            std::boxed::Box::leak(std::boxed::Box::new(crate::dev::mii::miivar::MiiData::new()));
+        let mii: &'static MiiData = Box::leak(Box::new(MiiData::new()));
         let mut ma = MiiAttachArgs {
             mii_data: mii,
             mii_phyno: 0,
@@ -685,6 +790,41 @@ mod tests {
         assert_eq!(mii_phy_match(&ma, &T).map(|d| d.mpd_name), Some("RTL8201L"));
         ma.mii_id2 = 0;
         assert!(mii_phy_match(&ma, &T).is_none());
+    }
+
+    /// `mii_phy_flowstatus`'s table (IEEE 802.3 annex 28B): our ANAR and the partner's
+    /// ANLPAR to the pause words, nothing without `MIIF_DOPAUSE`.
+    #[test]
+    fn flowstatus_resolves_pause_as_the_c_table() {
+        let m = machine(&NIC_OTHER);
+        phy(m.bus, 3, ids(0x123456, 0x2a, 1), BMSR_10_100);
+        crate::dev::mii::mii::mii_attach(&m.nic, m.mii, -1, 3, -1, MIIF_DOPAUSE);
+        let (sym, asym) = (ANAR_PAUSE_SYM, ANAR_PAUSE_ASYM);
+        let rows = [
+            (
+                sym,
+                ANLPAR_PAUSE_SYM,
+                IFM_FLOW | IFM_ETH_TXPAUSE | IFM_ETH_RXPAUSE,
+            ),
+            (asym, ANLPAR_PAUSE_TOWARDS, IFM_FLOW | IFM_ETH_TXPAUSE),
+            (asym, ANLPAR_PAUSE_ASYM, 0),
+            (sym, 0, 0),
+            (sym | asym, ANLPAR_PAUSE_ASYM, IFM_FLOW | IFM_ETH_RXPAUSE),
+            (sym | asym, ANLPAR_PAUSE_NONE, 0),
+            (0, ANLPAR_PAUSE_SYM, 0),
+        ];
+        for (anar, anlpar, want) in rows {
+            m.bus.set(3, MII_ANAR, anar);
+            m.bus.set(3, MII_ANLPAR, anlpar);
+            let mut g = m.mii.lock();
+            let got = mii_phy_flowstatus(&mut MiiCtx::new(&mut g, m.mii, 3));
+            assert_eq!(got, want, "anar {anar:#x} anlpar {anlpar:#x}");
+        }
+
+        let mut g = m.mii.lock();
+        let mut ctx = MiiCtx::new(&mut g, m.mii, 3);
+        ctx.sc().mii_flags &= !MIIF_DOPAUSE;
+        assert_eq!(mii_phy_flowstatus(&mut ctx), 0);
     }
 }
 /* </TESTS> */

@@ -1981,7 +1981,12 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   0x20, which `re_pci_probe` takes (`rl_pci_match` takes the RT8139 only at revision 0x10,
   so rl(4) stays deferred). As in em(4), the descriptors are read and written whole and
   volatile, and what the MP-safe send queue and interrupt share (`rl_flags`, the transmit
-  producer and consumer) are atomics. One deviation fixes a race QEMU exposes: `re_init`
+  producer and consumer) are atomics. Since N7.8a mii(4), its three PHYs and re(4) are the
+  kernel's (`sys/kernel/dev/mii/`, `sys/kernel/dev/ic/re.rs`, `sys/kernel/dev/pci/if_re_pci.rs`):
+  the core is built whole after its rings and leaked, each ring a `Mutexed` at `IPL_NET` that
+  owns its descriptor memory, its maps and its indices, the registers one `Mmio` window, the
+  PHY reached through the `MiiBus` the core implements; `## Redesign` of each file says what
+  changed against LZ. One deviation fixes a race QEMU exposes: `re_init`
   acknowledges `RL_ISR` before it starts the simulated-moderation timer, which can expire
   into the C's later acknowledgement and leave the timer-only interrupt mask silent.
   `__STRICT_ALIGNMENT` became `MachineParam::STRICT_ALIGNMENT` (arm64 true), for

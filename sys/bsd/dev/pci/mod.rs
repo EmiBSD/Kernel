@@ -24,16 +24,16 @@
 //! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
 //! descriptions and `pci_quirks` the multi/mono-function quirk table (both the kernel's since
 //! N7.5a, re-exported here); `virtio_pci` (with
-//! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `nvme_pci` the NVM
-//! Express front-end (`nvme* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
+//! `virtio_pcireg`) is the virtio transport (`virtio* at pci?`), `ahci_pci` the AHCI SATA front-end (`ahci* at
 //! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
-//! pci?`) (M13); `mpi_pci` the LSI Fusion-MPT front-end (`mpi* at pci?`, M16a); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`), `azalia` (with
-//! `azalia_codec`) the HD Audio controller (`azalia* at pci?`) (M12); `puc` (with `pucvar`
-//! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); `if_vmx` (with
-//! `if_vmxreg`) VMware's VMXNET3 NIC (`vmx* at pci?`, M13); `ichiic` (with `ichreg`) and `piixpm` (with
+//! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`, M12; the HD Audio
+//! controller, azalia(4), is the kernel's since N7.12c); `puc` (with `pucvar`
+//! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); VMware's
+//! VMXNET3 NIC (`vmx* at pci?`) is the kernel's since N7.8c, and re(4)'s front (`re* at
+//! pci?`) since N7.8a; `ichiic` (with `ichreg`) and `piixpm` (with
 //! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e);
 //! the USB controllers' front-ends are the kernel's (xHCI's since the N7.10a flip, EHCI's,
-//! OHCI's and UHCI's since N7.10a.e/o/u); `vmwpvs` VMware's paravirtual SCSI
+//! OHCI's and UHCI's since N7.10a.e/o/u), and so is mpi(4)'s since N7.7c; `vmwpvs` VMware's paravirtual SCSI
 //! adapter (`vmwpvs* at pci?`, M16a); `sdhc_pci` the SD Host Controller front-end (`sdhc* at
 //! pci?`, M16a); `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
 //! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
@@ -50,9 +50,6 @@
 pub mod ahci_pci;
 #[cfg(machine_x86)]
 pub mod auich;
-pub mod azalia;
-#[forbid(unsafe_code)]
-pub mod azalia_codec;
 #[cfg(machine_x86)]
 pub mod cy82c693;
 #[forbid(unsafe_code)]
@@ -84,12 +81,6 @@ pub mod if_fxp_pci;
 pub mod if_ne_pci;
 #[cfg(machine_x86)]
 pub mod if_pcn;
-pub mod if_re_pci;
-pub mod if_vmx;
-#[forbid(unsafe_code)]
-pub mod if_vmxreg;
-pub mod mpi_pci;
-pub mod nvme_pci;
 // pci(4) and its BAR decoding are the kernel's (N7.5a, the image's since N7.5d); the legacy
 // drivers reach them through the edge under LZ's module names.
 pub use pci_native as pci;

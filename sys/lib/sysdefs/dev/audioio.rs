@@ -69,8 +69,9 @@
 //!
 //! ## Redesign
 //! - N7.12a: the header is `sysdefs`' (decision 54), for the kernel's audio(4); `bsd`'s
-//!   `sys/audioio.rs` stays as LZ wrote it for the legacy hardware drivers (azalia(4),
-//!   uaudio(4), ac97) until N7.12c and N7.10d move them. Every structure is `AbiPod`
+//!   `sys/audioio.rs`, LZ's copy for the legacy hardware drivers, went at N7.12c with
+//!   azalia(4) (uaudio(4) at N7.10d; x86's auich, eap and ac97 name it until N10), and
+//!   pledge(2)'s ioctl list reads its codes here. Every structure is `AbiPod`
 //!   through [`crate::abi_pod!`] (LZ: 7 `unsafe impl AbiPod`).
 //! - The two unions (`mixer_devinfo.un`, `mixer_ctrl.un`; LZ: byte arrays read through an
 //!   `unsafe trait UnionView` and `unsafe` reference casts) are their bytes in a

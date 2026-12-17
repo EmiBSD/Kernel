@@ -33,28 +33,49 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<dev/ic/nvmereg.h>`: the NVM Express controller registers, the submission and completion
-//! queue entries, the admin and NVM command opcodes and the identify and log page data.
+//! `<dev/ic/nvmereg.h>` in the kernel: the NVM Express controller registers, the submission
+//! and completion queue entries, the admin and NVM command opcodes and the identify and log
+//! page data.
 //!
 //! Upstream: sys/dev/ic/nvmereg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ic/nvmereg.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The function-like macros (`NVME_CAP_MPSMAX(_r)`, `NVME_CC_IOSQES(_v)`,
-//!   `NVME_SQTDBL(_q, _s)`, `NVME_CQE_SC(_f)`, ...) are lower-case `const fn`s
-//!   (`docs/C_TO_RUST.md`); `NVME_CAP_NSSRS` and `NVME_CAP_CQR`, which the C writes with
-//!   `ISSET`, return `bool`.
+//!   `NVME_SQTDBL(_q, _s)`, `NVME_CQE_SC(_f)`, ...) are lower-case `const fn`s;
+//!   `NVME_CAP_NSSRS` and `NVME_CAP_CQR`, which the C writes with `ISSET`, return `bool`.
 //! - The structures are `__packed __aligned(8)` in C. Every one but `struct nvm_smart_health`
 //!   has its members at their natural alignment, so they are `#[repr(C, align(8))]` (Rust
 //!   does not combine `packed` with `align`) and their sizes and member offsets are asserted
 //!   at compile time; `NvmSmartHealth`, whose `temperature` sits at offset 1, is
 //!   `#[repr(C, packed)]`.
-//! - The `entry` union of `struct nvme_sqe` and `struct nvme_sqe_io` is [`NvmeSqeEntry`];
-//!   its PRP view is read and written through [`NvmeSqeEntry::prp`] and
-//!   [`NvmeSqeEntry::set_prp`]. `struct nvme_sqe_q` and `struct nvme_sqe_io` are other
-//!   views of the same 64 bytes, reached from an [`NvmeSqe`] through
-//!   [`NvmeSqe::as_q_mut`] and [`NvmeSqe::as_io_mut`] where the C casts the pointer.
 //! - The `%b` format strings (`NVM_ID_CTRL_CTRATT_FMT`, ...) are byte strings with the C's
 //!   octal escapes written in hexadecimal.
+//! - `NVME_CC_SHN_R` reads `CC.SHN` at bit 14, where `NVME_CC_SHN` writes it; the C's shift
+//!   by 15 (nvmereg.h:48) read SHN's high bit and IOSQES's low bit, so bioctl(8)'s "Normal
+//!   shutdown" and "Abrupt shutdown" named the wrong state (docs/OPENBSD_BUGS.md 339,
+//!   fixed: the driver writes `CC.SHN` as none at every attach and resume, so the strings
+//!   can differ only while a shutdown is asked for: after a suspend whose resume fails at
+//!   the disable, bioctl(8) shows "Normal shutdown" here and nothing on OpenBSD).
+//!
+//! ## Redesign
+//! - N7.7a: the header moved out of `bsd` for the kernel's nvme(4) (`bsd`'s copy deleted;
+//!   `bsd`'s nvme.rs named this one until its own deletion).
+//! - Every structure is `AbiPod` through `sysdefs::abi_pod!` (which proves its members tile
+//!   it with no padding), so the driver writes an entry into its queue's `DmaBuf` and reads
+//!   the identify and log pages out of one with `DmaBuf::write` and `DmaBuf::read`.
+//! - The `entry` union of `struct nvme_sqe` and `struct nvme_sqe_io` (LZ: a `union` read
+//!   and written in `unsafe`) is [`NvmeSqeEntry`], the PRP view alone, the only one nvme.c
+//!   uses (it never builds an SGL); its 16 bytes are those of the C's union, and
+//!   [`NvmeSge`] stays a type. [`NvmeSqeEntry::prp`] and [`NvmeSqeEntry::set_prp`] keep
+//!   LZ's API.
+//! - `struct nvme_sqe_q` and `struct nvme_sqe_io` are other views of the same 64 bytes,
+//!   reached from an [`NvmeSqe`] through [`NvmeSqe::as_q_mut`] and [`NvmeSqe::as_io_mut`]
+//!   (the C casts the pointer): `hal::mem::pod::view_mut` over the entry's bytes (LZ: a
+//!   pointer cast in `unsafe`). The three are 64 bytes aligned to 8, asserted at compile
+//!   time, so the view is always there.
+
+use sysdefs::abi_pod;
 
 /// `NVME_CAP`: Controller Capabilities.
 pub const NVME_CAP: usize = 0x0000;
@@ -146,9 +167,10 @@ pub const fn nvme_cc_shn(v: u32) -> u32 {
 }
 /// `NVME_CC_SHN_MASK`.
 pub const NVME_CC_SHN_MASK: u32 = nvme_cc_shn(0x3);
-/// `NVME_CC_SHN_R(_v)` (the C shifts by 15, not 14).
+/// `NVME_CC_SHN_R(_v)`: the field `NVME_CC_SHN` writes, read at bit 14 (the C shifts by
+/// 15; docs/OPENBSD_BUGS.md 339).
 pub const fn nvme_cc_shn_r(v: u32) -> u32 {
-    (v >> 15) & 0x3
+    (v >> 14) & 0x3
 }
 /// `NVME_CC_SHN_NONE`.
 pub const NVME_CC_SHN_NONE: u32 = 0;
@@ -248,6 +270,11 @@ pub struct NvmeSge {
     pub _reserved: [u8; 15],
 }
 
+abi_pod!(NvmeSge {
+    id: u8,
+    _reserved: [u8; 15],
+});
+
 /// `struct nvme_sge_data`.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, Default)]
@@ -261,6 +288,13 @@ pub struct NvmeSgeData {
     /// `address`.
     pub address: u64,
 }
+
+abi_pod!(NvmeSgeData {
+    id: u8,
+    _reserved: [u8; 3],
+    length: u32,
+    address: u64,
+});
 
 /// `struct nvme_sge_bit_bucket`.
 #[repr(C, align(8))]
@@ -276,42 +310,39 @@ pub struct NvmeSgeBitBucket {
     pub address: u64,
 }
 
-/// The `entry` union of `struct nvme_sqe` and `struct nvme_sqe_io`: two PRP entries or an
-/// SGL descriptor.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub union NvmeSqeEntry {
+abi_pod!(NvmeSgeBitBucket {
+    id: u8,
+    _reserved: [u8; 3],
+    length: u32,
+    address: u64,
+});
+
+/// The `entry` union of `struct nvme_sqe` and `struct nvme_sqe_io`: its PRP view, two
+/// physical region page entries (the C's other member, an SGL descriptor, is the same 16
+/// bytes, never built by nvme.c).
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NvmeSqeEntry {
     /// `prp`: physical region page entries, little-endian.
     pub prp: [u64; 2],
-    /// `sge`.
-    pub sge: NvmeSge,
 }
 
+abi_pod!(NvmeSqeEntry { prp: [u64; 2] });
+
 impl NvmeSqeEntry {
-    /// Both views zero.
+    /// Both entries zero.
     pub const fn zeroed() -> Self {
         Self { prp: [0; 2] }
     }
 
     /// `entry.prp[i]`, as stored (little-endian).
     pub fn prp(&self, i: usize) -> u64 {
-        // SAFETY: both members are 16 bytes of plain integers, so every bit pattern is a
-        // valid `[u64; 2]`.
-        unsafe { self.prp[i] }
+        self.prp[i]
     }
 
     /// `htolem64(&entry.prp[i], v)`.
     pub fn set_prp(&mut self, i: usize, v: u64) {
-        // SAFETY: as for `prp`; writing one element leaves the union valid either way.
-        unsafe { self.prp[i] = v.to_le() };
-    }
-}
-
-impl core::fmt::Debug for NvmeSqeEntry {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("NvmeSqeEntry")
-            .field("prp", &[self.prp(0), self.prp(1)])
-            .finish()
+        self.prp[i] = v.to_le();
     }
 }
 
@@ -347,6 +378,22 @@ pub struct NvmeSqe {
     pub cdw15: u32,
 }
 
+abi_pod!(NvmeSqe {
+    opcode: u8,
+    flags: u8,
+    cid: u16,
+    nsid: u32,
+    _reserved: [u8; 8],
+    mptr: u64,
+    entry: NvmeSqeEntry,
+    cdw10: u32,
+    cdw11: u32,
+    cdw12: u32,
+    cdw13: u32,
+    cdw14: u32,
+    cdw15: u32,
+});
+
 impl NvmeSqe {
     /// `memset(&sqe, 0, sizeof(sqe))`.
     pub const fn zeroed() -> Self {
@@ -369,15 +416,25 @@ impl NvmeSqe {
 
     /// `(struct nvme_sqe_q *)sqe`: the queue-creation view of the entry.
     pub fn as_q_mut(&mut self) -> &mut NvmeSqeQ {
-        // SAFETY: both types are 64 bytes of plain integers with alignment 8 (asserted
-        // below), so every bit pattern of one is a valid other, and the borrow is exclusive.
-        unsafe { &mut *core::ptr::from_mut(self).cast::<NvmeSqeQ>() }
+        let Some(q) =
+            hal::mem::pod::view_mut(hal::user::bytes_of_mut(core::slice::from_mut(self)), 0)
+        else {
+            // Never: both are 64 bytes aligned to 8 (asserted below), and `self` is a whole,
+            // aligned `NvmeSqe`.
+            unreachable!("nvme_sqe_q is the size and alignment of nvme_sqe")
+        };
+        q
     }
 
     /// `(struct nvme_sqe_io *)sqe`: the I/O command view of the entry.
     pub fn as_io_mut(&mut self) -> &mut NvmeSqeIo {
-        // SAFETY: as for `as_q_mut`.
-        unsafe { &mut *core::ptr::from_mut(self).cast::<NvmeSqeIo>() }
+        let Some(io) =
+            hal::mem::pod::view_mut(hal::user::bytes_of_mut(core::slice::from_mut(self)), 0)
+        else {
+            // Never: as for `as_q_mut`.
+            unreachable!("nvme_sqe_io is the size and alignment of nvme_sqe")
+        };
+        io
     }
 }
 
@@ -410,6 +467,21 @@ pub struct NvmeSqeQ {
     /// `_reserved4`.
     pub _reserved4: [u8; 16],
 }
+
+abi_pod!(NvmeSqeQ {
+    opcode: u8,
+    flags: u8,
+    cid: u16,
+    _reserved1: [u8; 20],
+    prp1: u64,
+    _reserved2: [u8; 8],
+    qid: u16,
+    qsize: u16,
+    qflags: u8,
+    _reserved3: u8,
+    cqid: u16,
+    _reserved4: [u8; 16],
+});
 
 /// `NVM_SQE_SQ_QPRIO_URG`.
 pub const NVM_SQE_SQ_QPRIO_URG: u8 = 0x0 << 1;
@@ -460,6 +532,24 @@ pub struct NvmeSqeIo {
     pub elbatm: u16,
 }
 
+abi_pod!(NvmeSqeIo {
+    opcode: u8,
+    flags: u8,
+    cid: u16,
+    nsid: u32,
+    _reserved: [u8; 8],
+    mptr: u64,
+    entry: NvmeSqeEntry,
+    slba: u64,
+    nlb: u16,
+    ioflags: u16,
+    dsm: u8,
+    _reserved2: [u8; 3],
+    eilbrt: u32,
+    elbat: u16,
+    elbatm: u16,
+});
+
 /// `struct nvme_cqe`: a completion queue entry.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, Default)]
@@ -477,6 +567,15 @@ pub struct NvmeCqe {
     /// `flags`: `NVME_CQE_*`.
     pub flags: u16,
 }
+
+abi_pod!(NvmeCqe {
+    cdw0: u32,
+    _reserved: u32,
+    sqhd: u16,
+    sqid: u16,
+    cid: u16,
+    flags: u16,
+});
 
 /// `NVME_CQE_DNR`.
 pub const NVME_CQE_DNR: u16 = 1 << 15;
@@ -609,6 +708,18 @@ pub struct NvmIdentifyPsd {
     pub _reserved: [u8; 16],
 }
 
+abi_pod!(NvmIdentifyPsd {
+    mp: u16,
+    flags: u16,
+    enlat: u32,
+    exlat: u32,
+    rrt: u8,
+    rrl: u8,
+    rwt: u8,
+    rwl: u8,
+    _reserved: [u8; 16],
+});
+
 /// `struct nvm_identify_controller`: what Identify (CNS 1) returns. 4 KiB: never built on
 /// the kernel stack, only read in place.
 #[repr(C, align(8))]
@@ -715,6 +826,53 @@ pub struct NvmIdentifyController {
     pub _reserved8: [u8; 1024],
 }
 
+abi_pod!(NvmIdentifyController {
+    vid: u16,
+    ssvid: u16,
+    sn: [u8; 20],
+    mn: [u8; 40],
+    fr: [u8; 8],
+    rab: u8,
+    ieee: [u8; 3],
+    cmic: u8,
+    mdts: u8,
+    cntlid: u16,
+    _reserved1: [u8; 16],
+    ctratt: u32,
+    _reserved9: [u8; 156],
+    oacs: u16,
+    acl: u8,
+    aerl: u8,
+    frmw: u8,
+    lpa: u8,
+    elpe: u8,
+    npss: u8,
+    avscc: u8,
+    apsta: u8,
+    _reserved2: [u8; 62],
+    sanicap: u32,
+    _reserved10: [u8; 180],
+    sqes: u8,
+    cqes: u8,
+    _reserved3: [u8; 2],
+    nn: u32,
+    oncs: u16,
+    fuses: u16,
+    fna: u8,
+    vwc: u8,
+    awun: u16,
+    awupf: u16,
+    nvscc: u8,
+    _reserved4: [u8; 1],
+    acwu: u16,
+    _reserved5: [u8; 2],
+    sgls: u32,
+    _reserved6: [u8; 164],
+    _reserved7: [u8; 1344],
+    psd: [NvmIdentifyPsd; 32],
+    _reserved8: [u8; 1024],
+});
+
 /// `NVM_ID_CTRL_CTRATT_FMT`: `%b` names of the `ctratt` bits.
 pub const NVM_ID_CTRL_CTRATT_FMT: &[u8] = b"\x10\
     \x0eDELEG\x0fDEVNVM\x10ELBAS\x05ENDURGRPS\
@@ -752,6 +910,12 @@ pub struct NvmNamespaceFormat {
     pub rp: u8,
 }
 
+abi_pod!(NvmNamespaceFormat {
+    ms: u16,
+    lbads: u8,
+    rp: u8,
+});
+
 /// `struct nvm_identify_namespace`: what Identify (CNS 0) returns for a namespace. 4 KiB:
 /// never built on the kernel stack.
 #[repr(C, align(8))]
@@ -788,6 +952,24 @@ pub struct NvmIdentifyNamespace {
     /// `vs`.
     pub vs: [u8; 3712],
 }
+
+abi_pod!(NvmIdentifyNamespace {
+    nsze: u64,
+    ncap: u64,
+    nuse: u64,
+    nsfeat: u8,
+    nlbaf: u8,
+    flbas: u8,
+    mc: u8,
+    dpc: u8,
+    dps: u8,
+    _reserved1: [u8; 74],
+    nguid: [u8; 16],
+    eui64: [u8; 8],
+    lbaf: [NvmNamespaceFormat; 16],
+    _reserved2: [u8; 192],
+    vs: [u8; 3712],
+});
 
 /// `NVME_ID_NS_NSFEAT_THIN_PROV`.
 pub const NVME_ID_NS_NSFEAT_THIN_PROV: u8 = 1 << 0;
@@ -867,6 +1049,34 @@ pub struct NvmSmartHealth {
     pub _reserved2: [u8; 280],
 }
 
+abi_pod!(NvmSmartHealth {
+    critical_warning: u8,
+    temperature: u16,
+    avail_spare: u8,
+    avail_spare_threshold: u8,
+    percent_used: u8,
+    end_grp_summary: u8,
+    _reserved1: [u8; 25],
+    data_units_read: [u64; 2],
+    data_units_written: [u64; 2],
+    host_read_commands: [u64; 2],
+    host_write_commands: [u64; 2],
+    busy_time: [u64; 2],
+    power_cycles: [u64; 2],
+    power_on_hours: [u64; 2],
+    unsafe_shutdowns: [u64; 2],
+    integrity_errors: [u64; 2],
+    error_log_entries: [u64; 2],
+    warn_temp_time: u32,
+    crit_temp_time: u32,
+    temp_sensors: [u16; 8],
+    therm_mgmt_count_1: u32,
+    therm_mgmt_count_2: u32,
+    therm_mgmt_time_1: u32,
+    therm_mgmt_time_2: u32,
+    _reserved2: [u8; 280],
+});
+
 /// `NVM_HEALTH_CW_SPARE`.
 pub const NVM_HEALTH_CW_SPARE: u8 = 1 << 0;
 /// `NVM_HEALTH_CW_TEMP`.
@@ -926,7 +1136,23 @@ const _: () = {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::{assert, assert_eq};
+
     use super::*;
+
+    #[test]
+    fn the_shutdown_field_reads_back_where_it_is_written() {
+        // docs/OPENBSD_BUGS.md 339: the C's NVME_CC_SHN_R shifted by 15.
+        for v in [
+            NVME_CC_SHN_NONE,
+            NVME_CC_SHN_NORMAL,
+            NVME_CC_SHN_ABRUPT,
+            0x3,
+        ] {
+            let cc = nvme_cc_shn(v) | nvme_cc_iosqes(6) | NVME_CC_EN;
+            assert_eq!(nvme_cc_shn_r(cc), v, "{v}");
+        }
+    }
 
     #[test]
     fn capability_and_configuration_fields() {

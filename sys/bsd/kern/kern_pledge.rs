@@ -105,10 +105,6 @@ use crate::netinet6::in6_var::{
     SIOCGIFINFO_IN6, SIOCGIFNETMASK_IN6, SIOCGNBRINFO_IN6,
 };
 use crate::sys::acct::APLEDGE;
-use crate::sys::audioio::{
-    AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
-    AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
-};
 use crate::sys::conf::{D_DISK, DevTypeIoctl, DevTypeOpen};
 use crate::sys::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
 use crate::sys::errno::Errno;
@@ -159,6 +155,10 @@ use crate::sys::types::{Gid, Pid, Register, Uid, major};
 use crate::sys::vnode::VNOPS;
 use crate::sys::vnode::{VBAD, VBLK, VCHR, VDIR, VISTTY, Vnode};
 use hal::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
+use sysdefs::dev::audioio::{
+    AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
+    AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
+};
 
 /// `pledgereq[]`: the promise names and their flags, sorted by name (`pledgereq_flags`
 /// searches it by bisection).

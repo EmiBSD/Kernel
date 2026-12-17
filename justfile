@@ -2204,16 +2204,21 @@ smoke-vmx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
     @test {{ramdisks}} || \
         { echo "smoke-vmx: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
-        --nic vmxnet3 {{vmx_session}} {{em_ping}}
+        --nic vmxnet3 {{vmx_session}} {{vmx_queues4}} {{em_ping}}
     {{xtask}} smoke {{reject}} {{smp4}} --arch arm64 --image tree --expect-root --until-seen \
-        --nic vmxnet3 {{vmx_session}} {{em_ping}}
+        --nic vmxnet3 {{vmx_session}} {{vmx_queues4}} {{em_ping}}
+    {{xtask}} smoke {{reject}} --smp 1 --arch arm64 --image tree --expect-root --until-seen \
+        --nic vmxnet3 {{vmx_session}} {{vmx_queue1}} {{em_ping}}
 
-# `smoke-vmx`'s login and commands and the expectations both archs share.
+# `smoke-vmx`'s login and commands and the expectations both archs share. N7.8c (U294): a
+# third boot, arm64 on one CPU, takes the one-queue path (the interrupt map's one queue and
+# its vector beside the event's); `vmx_queues4` and `vmx_queue1` are each boot's attach line.
+vmx_queues4 := "--expect 'vendor 0x15ad product 0x07b0 rev 0x01: msix, 4 queues, address 52:54:00:12:34:56'"
+vmx_queue1 := "--expect 'vendor 0x15ad product 0x07b0 rev 0x01: msix, 1 queue, address 52:54:00:12:34:56'"
 vmx_session := "--send-after 'login:' --send 'root\\n' --send-after 'Password:' --send 'emibsd\\n' " + \
     "--send-after '# ' --send 'ifconfig vmx0\\n' --send-after '# ' --send 'ping -c 1 10.0.2.2\\n' " + \
     "--send-after 'packet loss' --send 'vmstat -i\\n' " + \
     "--expect 'vmx0 at pci0 dev ' " + \
-    "--expect 'vendor 0x15ad product 0x07b0 rev 0x01: msix, 4 queues, address 52:54:00:12:34:56' " + \
     "--expect 'selftest: ping 10.0.2.2: echo reply received' --expect 'rc: multi-user' " + \
     "--expect 'vmx0: flags=' --expect 'media: Ethernet autoselect' --expect 'status: active' " + \
     "--expect 'inet 10.0.2.15 netmask 0xffffff00' --expect '/vmx0:0 '"

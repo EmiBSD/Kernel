@@ -720,11 +720,14 @@ paid_by = "N7"
 # trait itself (kernel::vm::km::bus_dma_memory); the row goes with the last legacy tag a kernel
 # driver takes (pci N7.5, the SMMU's N7.11b). N7.10a: the USB controllers' rings, contexts and
 # fragments (usb_mem's DmaChunks) come from it too, reached through DmaTag::memory of the PCI
-# front's pa.dmat (their files join `for` with their slices).
+# front's pa.dmat (their files join `for` with their slices). N7.7c: mpi(4)'s request and
+# reply frames, the same way. N7.7a: nvme(4)'s queues, PRP lists and identify pages
+# (sys/kernel/dev/ic/nvme.rs), from its PCI front's pa.dmat. N7.8a: re(4)'s descriptor rings
+# (sys/kernel/dev/ic/re.rs), the same way.
 # hal::dev::dma::DmaMemory
 [[bridge]]
 trait = "DmaMemory"
-for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
+for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy
@@ -733,11 +736,14 @@ paid_by = "N7"
 # row goes with the last legacy tag a kernel driver takes (N7.3d's mainbus tag, pci N7.5,
 # the SMMU's N7.11b), when a tag of the kernel's implements it. N7.10a.h: DmaTag::memory, the
 # same tag's memory half (LegacyDmaMemory answers itself), which the USB controllers' PCI
-# fronts ask (N7.10a; their files join `for` with their slices).
+# fronts ask (N7.10a; their files join `for` with their slices). N7.7c: mpi(4)'s slot maps
+# (XsMap) and its memory, through its PCI front's pa.dmat. N7.7a: nvme(4) asks it for its
+# memory and its transfers' maps (XsMap). N7.8a: re(4) asks it for its rings' memory and its
+# packets' maps (MbufMap).
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
+for = ["sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/pv/virtio_native.rs (N7.3b): a legacy tag's
@@ -834,9 +840,9 @@ paid_by = "N7"
 # ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
 # flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
 # legacy front's struct scsi_adapter, for the five arm64 HBA fronts that are still bsd's
-# (ahci through atascsi, mpi, nvme, sdmmc, softraid; vioblk and vioscsi implement it in the
-# kernel since N7.4c, umass since N7.10c). The trait stays as API; the row goes with the last
-# legacy HBA (N7.7a-d,f).
+# (ahci through atascsi, sdmmc, softraid; vioblk and vioscsi implement it in the
+# kernel since N7.4c, umass since N7.10c, mpi since N7.7c, nvme since N7.7a). The trait
+# stays as API; the row goes with the last legacy HBA (N7.7b,d,f).
 # kernel::dev::scsi::scsiconf::ScsiAdapter
 [[bridge]]
 trait = "ScsiAdapter"
@@ -846,30 +852,12 @@ paid_by = "N7"
 # bsd: a SCSI I/O pool's source (struct scsi_iopool's io_get and io_put), received by the
 # kernel's iopool as a value (N7.4a1). Since the flip (N7.4f) bsd's SCSI edge
 # (scsi/scsi_native.rs, LegacyIo) implements it over a legacy front's scsi_iopool_init
-# callbacks, handing the kernel a shadow transfer's address as the io word (the six fronts
-# left; vioblk's and vioscsi's io pools are the kernel's since N7.4c). The trait stays as
-# API; the row goes with the last legacy HBA (N7.7a-d,f, N7.10c).
+# callbacks, handing the kernel a shadow transfer's address as the io word (the five fronts
+# left; vioblk's and vioscsi's io pools are the kernel's since N7.4c, mpi's since N7.7c,
+# nvme's since N7.7a). The trait stays as API; the row goes with the last legacy HBA
+# (N7.7b,d,f).
 # kernel::dev::scsi::scsiconf::IoSource
 [[bridge]]
 trait = "IoSource"
 for = ["sys/kernel/dev/scsi/scsi_base.rs"]
-paid_by = "N7"
-
-# bsd: the audio hardware drivers still in bsd (azalia, N7.12c; auich and eap
-# at N10), struct audio_hw_if with its handle, received by the kernel's audio(4) as a value
-# (AudioArgs::hw, N7.12a): bsd's audio edge (dev/audio_if.rs, LegacyHw) implements it over a
-# legacy table. The trait stays as API; the row goes with the last legacy audio driver.
-# kernel::dev::audio_if::AudioHw
-[[bridge]]
-trait = "AudioHw"
-for = ["sys/kernel/dev/audio.rs"]
-paid_by = "N7"
-
-# bsd: a legacy audio driver's ring (its allocm memory or malloc's), received by the kernel's
-# audio(4) as a value from AudioHw::allocm (N7.12a): bsd's audio edge (dev/audio_if.rs,
-# LegacyRing) implements it, freed by the table's freem or free. Paid with AudioHw.
-# kernel::dev::audio_if::RingMem
-[[bridge]]
-trait = "RingMem"
-for = ["sys/kernel/dev/audio.rs"]
 paid_by = "N7"

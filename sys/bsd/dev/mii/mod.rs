@@ -19,29 +19,20 @@
 /* <CODE> */
 //! Media-independent interface PHYs: OpenBSD `sys/dev/mii/`.
 //!
-//! The mii(4) layer (`mii.c`, `mii_physubr.c`, `<dev/mii/mii.h>`, `<dev/mii/miivar.h>`), the
-//! PHY drivers the GENERICs attach at `mii?` that are ported (`inphy`, `rlphy`, `rgephy`, `ukphy` with
-//! `ukphy_subr`, `lxtphy`, `dcphy`), the ids they match (`miidevs.h`), `rgephyreg`, `inphyreg`
-//! and `lxtphyreg`.
+//! What is left of it in `bsd`: amd64's PHYs (`inphy`, `lxtphy`, `dcphy`) and their
+//! registers (`inphyreg`, `lxtphyreg`). The mii(4) layer, `rgephy`, `rlphy` and `ukphy` with
+//! their tables are the kernel's since N7.8a (`kernel::dev::mii`); the three PHYs here leave
+//! the arm64 build with their parents (dc, fxp, ne; `cfg(machine_x86)`) and are redesigned
+//! over the kernel's mii(4) at N10.
 
+#[cfg(machine_x86)]
 pub mod dcphy;
+#[cfg(machine_x86)]
 pub mod inphy;
 #[forbid(unsafe_code)]
 pub mod inphyreg;
+#[cfg(machine_x86)]
 pub mod lxtphy;
 #[forbid(unsafe_code)]
 pub mod lxtphyreg;
-#[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/mii/mii.c
-pub mod mii;
-pub mod mii_physubr;
-#[forbid(unsafe_code)]
-pub mod miidevs;
-pub mod miivar;
-pub mod rgephy;
-#[forbid(unsafe_code)]
-pub mod rgephyreg;
-pub mod rlphy;
-pub mod ukphy;
-#[forbid(unsafe_code)]
-pub mod ukphy_subr;
 /* </CODE> */

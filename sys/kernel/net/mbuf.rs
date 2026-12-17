@@ -301,6 +301,7 @@ pub use sysdefs::net::mbuf::{
 };
 
 use crate::assert::{kassert, kdassert, kpanic};
+use crate::base::prf::Bitmask;
 use crate::base::sysctl::{SysctlReq, int as sysctl_int, rdint as sysctl_rdint};
 use crate::net::mbuf2::m_tag_copy_chain;
 use crate::net::pf_hooks;
@@ -2888,57 +2889,6 @@ pub fn m_pool_used() -> u32 {
     ((MBUF_MEM_ALLOC.load(Ordering::Relaxed) * 100) / limit) as u32
 }
 
-/// `%b`: a value followed by the set bits' names, from a descriptor string of the form
-/// `"\x10\x01FLAG1\x02FLAG2..."` (subr_prf.c's `kprintf`; `bsd`'s `Bitmask` until the printf
-/// family moves).
-struct Bits<'a>(u64, &'a [u8]);
-
-impl fmt::Display for Bits<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some((&base, mut b)) = self.1.split_first() else {
-            return Ok(());
-        };
-        let v = self.0;
-        match base {
-            8 => write!(f, "{v:o}")?,
-            10 => write!(f, "{v}")?,
-            16 => write!(f, "{v:x}")?,
-            _ => return Ok(()),
-        }
-        if v == 0 {
-            return Ok(());
-        }
-        let mut any = false;
-        while let Some((&bit, rest)) = b.split_first() {
-            b = rest;
-            if bit == 0 {
-                break;
-            }
-            let n = if bit & 0x80 != 0 {
-                bit & 0x7f
-            } else if bit <= b' ' {
-                bit - 1
-            } else {
-                bit
-            };
-            let name_len = b.iter().take_while(|&&c| c > b' ' && c & 0x80 == 0).count();
-            let (name, rest) = b.split_at(name_len);
-            b = rest;
-            if n < 64 && v & (1u64 << n) != 0 {
-                f.write_str(if any { "," } else { "<" })?;
-                for &c in name {
-                    write!(f, "{}", char::from(c))?;
-                }
-                any = true;
-            }
-        }
-        if any {
-            f.write_str(">")?;
-        }
-        Ok(())
-    }
-}
-
 /// The address of an optional mbuf, for `%p`.
 fn mptr(m: Option<&Mbuf>) -> *const Mbuf {
     m.map_or(core::ptr::null(), core::ptr::from_ref)
@@ -2951,7 +2901,7 @@ pub fn m_print(m: &Mbuf, pr: &mut dyn fmt::Write) -> fmt::Result {
         pr,
         "m_type: {}\tm_flags: {}",
         m.m_type().get(),
-        Bits(u64::from(m.flags()), M_BITS)
+        Bitmask(u64::from(m.flags()), M_BITS)
     )?;
     writeln!(
         pr,
@@ -2979,7 +2929,7 @@ pub fn m_print(m: &Mbuf, pr: &mut dyn fmt::Write) -> fmt::Result {
             ph.ph_tags
                 .get()
                 .map_or(core::ptr::null(), core::ptr::from_ref),
-            Bits(u64::from(ph.ph_tagsset.get()), MTAG_BITS)
+            Bitmask(u64::from(ph.ph_tagsset.get()), MTAG_BITS)
         )?;
         writeln!(
             pr,
@@ -2990,7 +2940,7 @@ pub fn m_print(m: &Mbuf, pr: &mut dyn fmt::Write) -> fmt::Result {
         writeln!(
             pr,
             "m_pkthdr.csum_flags: {}",
-            Bits(u64::from(ph.csum_flags.get()), MCS_BITS)
+            Bitmask(u64::from(ph.csum_flags.get()), MCS_BITS)
         )?;
         writeln!(
             pr,
@@ -3013,7 +2963,7 @@ pub fn m_print(m: &Mbuf, pr: &mut dyn fmt::Write) -> fmt::Result {
         writeln!(
             pr,
             "m_pkthdr.pf.flags: {}",
-            Bits(u64::from(ph.pf.flags.get()), MPF_BITS)
+            Bitmask(u64::from(ph.pf.flags.get()), MPF_BITS)
         )?;
         writeln!(
             pr,

@@ -54,9 +54,8 @@ pub mod scsi_message {
 /// `scsi_cmd_rw_decode`.
 pub mod scsi_base {
     pub use super::scsi_native::{
-        scsi_copy_internal_data, scsi_done, scsi_io_get, scsi_io_put, scsi_ioh_add, scsi_ioh_del,
-        scsi_ioh_set, scsi_iopool_init, scsi_req_detach, scsi_req_probe, scsi_xs_standalone,
-        scsi_xs_standalone_free,
+        scsi_copy_internal_data, scsi_done, scsi_io_get, scsi_io_put, scsi_iopool_init,
+        scsi_xs_standalone, scsi_xs_standalone_free,
     };
     pub use kernel::dev::scsi::scsi_base::scsi_cmd_rw_decode;
 }
@@ -67,9 +66,8 @@ pub mod scsiconf {
     pub(crate) use super::scsi_native::DmaBuf;
     pub use super::scsi_native::{
         SCSIBUS_CA, SCSIBUS_CD, ScsiAdapter, ScsiAdapterIoctlFn, ScsiDevProbeFn, ScsiIo,
-        ScsiIoGetFn, ScsiIoPutFn, ScsiIohFn, ScsiIohandler, ScsiIopool, ScsiLink, ScsiXfer,
-        ScsibusAttachArgs, ScsibusSoftc, scsi_activate, scsi_detach_lun, scsi_detach_target,
-        scsi_get_link, scsi_link_sd, scsi_probe_lun, scsi_probe_target, scsiprint,
+        ScsiIoGetFn, ScsiIoPutFn, ScsiIopool, ScsiLink, ScsiXfer, ScsibusAttachArgs, ScsibusSoftc,
+        scsi_detach_lun, scsi_get_link, scsi_probe_lun, scsiprint,
     };
     pub use kernel::dev::scsi::scsiconf::*;
 }

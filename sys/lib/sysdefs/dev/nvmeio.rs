@@ -37,16 +37,22 @@
 //! namespace's `sd(4)` raw device or bio(4).
 //!
 //! Upstream: sys/dev/ic/nvmeio.h @ 3ce1f3f79392
+//! LZ: sys/dev/ic/nvmeio.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `caddr_t pt_status` and `pt_databuf` are user addresses, `usize`, as for the other
-//!   ioctl structures (`docs/C_TO_RUST.md`); the holes of the LP64 layout are named
-//!   `_pad*` members, the sizes and offsets asserted at compile time.
+//!   ioctl structures; the holes of the LP64 layout are named `_pad*` members.
+//!
+//! ## Redesign
+//! - N7.7a: the header is `sysdefs`' (decision 54), for the kernel's nvme(4); LZ's
+//!   `bsd::dev::ic::nvmeio` goes. `struct nvme_pt_status` and `struct nvme_pt_cmd` are
+//!   `AbiPod` through [`crate::abi_pod!`], which proves the tiling; LZ's
+//!   `NvmePtStatus::to_bytes` (the 20 bytes in member order, by hand) is
+//!   `hal::user::bytes_of` at the copyout. The sizes and member offsets are pinned by a
+//!   table test against the C compiler's values for arm64 (LZ: compile-time asserts).
 
-use core::mem::{offset_of, size_of};
-
+use crate::base::ioccom::_iowr;
 use crate::dev::biovar::Bio;
-use crate::sys::ioccom::_iowr;
 
 /// `NVME_PASSTHROUGH_CMD`: `_IOWR('n', 0, struct nvme_pt_cmd)`.
 pub const NVME_PASSTHROUGH_CMD: u64 = _iowr::<NvmePtCmd>(b'n', 0);
@@ -67,18 +73,13 @@ pub struct NvmePtStatus {
     pub ps_cc: u32,
 }
 
-impl NvmePtStatus {
-    /// The structure's 20 bytes, in memory order.
-    pub fn to_bytes(&self) -> [u8; size_of::<NvmePtStatus>()] {
-        let mut b = [0u8; size_of::<NvmePtStatus>()];
-        b[0..4].copy_from_slice(&self.ps_dv_unit.to_ne_bytes());
-        b[4..8].copy_from_slice(&self.ps_nsid.to_ne_bytes());
-        b[8..12].copy_from_slice(&self.ps_flags.to_ne_bytes());
-        b[12..16].copy_from_slice(&self.ps_csts.to_ne_bytes());
-        b[16..20].copy_from_slice(&self.ps_cc.to_ne_bytes());
-        b
-    }
-}
+crate::abi_pod!(NvmePtStatus {
+    ps_dv_unit: i32,
+    ps_nsid: i32,
+    ps_flags: i32,
+    ps_csts: u32,
+    ps_cc: u32,
+});
 
 /// `struct nvme_pt_cmd`: one admin command from user space.
 #[repr(C)]
@@ -122,25 +123,39 @@ pub struct NvmePtCmd {
     pub _pad2: u32,
 }
 
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(size_of::<Bio>() == 696);
-    assert!(offset_of!(NvmePtCmd, pt_opcode) == 696);
-    assert!(offset_of!(NvmePtCmd, pt_nsid) == 700);
-    assert!(offset_of!(NvmePtCmd, pt_cdw15) == 724);
-    assert!(offset_of!(NvmePtCmd, pt_status) == 728);
-    assert!(offset_of!(NvmePtCmd, pt_statuslen) == 736);
-    assert!(offset_of!(NvmePtCmd, pt_databuf) == 744);
-    assert!(offset_of!(NvmePtCmd, pt_databuflen) == 752);
-    assert!(size_of::<NvmePtCmd>() == 760);
-    assert!(size_of::<NvmePtStatus>() == 20);
-};
+crate::abi_pod!(NvmePtCmd {
+    pt_bio: Bio,
+    pt_opcode: u8,
+    _pad0: [u8; 3],
+    pt_nsid: u32,
+    pt_cdw10: u32,
+    pt_cdw11: u32,
+    pt_cdw12: u32,
+    pt_cdw13: u32,
+    pt_cdw14: u32,
+    pt_cdw15: u32,
+    pt_status: usize,
+    pt_statuslen: u32,
+    _pad1: u32,
+    pt_databuf: usize,
+    pt_databuflen: u32,
+    _pad2: u32,
+});
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::mem::{align_of, offset_of, size_of};
+
     use super::*;
+
+    /// A row of a layout or ioctl table: the expression as written, its value, the C's.
+    macro_rules! c {
+        ($e:expr, $c:expr) => {
+            (stringify!($e), $e, $c)
+        };
+    }
 
     #[test]
     fn passthrough_ioctl_number() {
@@ -152,18 +167,42 @@ mod tests {
     }
 
     #[test]
-    fn status_bytes_are_in_member_order() {
-        let s = NvmePtStatus {
-            ps_dv_unit: 1,
-            ps_nsid: 2,
-            ps_flags: 3,
-            ps_csts: 4,
-            ps_cc: 5,
-        };
-        let b = s.to_bytes();
-        assert_eq!(b[0], 1);
-        assert_eq!(b[4], 2);
-        assert_eq!(b[16], 5);
+    fn layouts_match_the_c() {
+        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
+        let table: &[(&str, usize, usize)] = &[
+            c!(size_of::<Bio>(), 696),
+            c!(size_of::<NvmePtCmd>(), 760),
+            c!(align_of::<NvmePtCmd>(), 8),
+            c!(offset_of!(NvmePtCmd, pt_opcode), 696),
+            c!(offset_of!(NvmePtCmd, pt_nsid), 700),
+            c!(offset_of!(NvmePtCmd, pt_cdw10), 704),
+            c!(offset_of!(NvmePtCmd, pt_cdw15), 724),
+            c!(offset_of!(NvmePtCmd, pt_status), 728),
+            c!(offset_of!(NvmePtCmd, pt_statuslen), 736),
+            c!(offset_of!(NvmePtCmd, pt_databuf), 744),
+            c!(offset_of!(NvmePtCmd, pt_databuflen), 752),
+            c!(size_of::<NvmePtStatus>(), 20),
+            c!(align_of::<NvmePtStatus>(), 4),
+        ];
+        for &(what, ours, c) in table {
+            assert_eq!(ours, c, "{what}");
+        }
+    }
+
+    #[test]
+    fn status_members_are_in_c_order() {
+        // LZ's `status_bytes_are_in_member_order`: the 20 bytes copied out are the five
+        // members in declaration order, 4 bytes each.
+        let table: &[(&str, usize, usize)] = &[
+            c!(offset_of!(NvmePtStatus, ps_dv_unit), 0),
+            c!(offset_of!(NvmePtStatus, ps_nsid), 4),
+            c!(offset_of!(NvmePtStatus, ps_flags), 8),
+            c!(offset_of!(NvmePtStatus, ps_csts), 12),
+            c!(offset_of!(NvmePtStatus, ps_cc), 16),
+        ];
+        for &(what, ours, c) in table {
+            assert_eq!(ours, c, "{what}");
+        }
     }
 }
 /* </TESTS> */

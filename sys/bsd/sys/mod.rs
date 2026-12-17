@@ -27,7 +27,6 @@
 pub mod _time;
 pub use ::kernel::proc::acct;
 pub use ::sysdefs::dev::ataio;
-pub mod audioio;
 pub mod buf;
 pub use ::sysdefs::dev::cdio;
 #[forbid(unsafe_code)]

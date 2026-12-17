@@ -853,34 +853,66 @@ static TEST_PAGES: TestPages = TestPages;
 static TEST_POOLS: TestPools = TestPools;
 static TEST_MALLOC: TestMalloc = TestMalloc;
 
-/// The `printf(9)` double: every line formatted into one buffer, and into the calling
-/// thread's own (`PRINTF_HERE`).
+/// The `printf(9)` double: every line formatted into one buffer, whole (`printf_record`), and
+/// into the calling thread's own (`PRINTF_HERE`).
 struct TestPrintf;
 
 impl Printf for TestPrintf {
     fn printf(&self, args: core::fmt::Arguments<'_>) {
-        let _ = core::fmt::Write::write_fmt(&mut *lock(&PRINTF_OUT), args);
-        PRINTF_HERE.with(|h| {
-            let _ = core::fmt::Write::write_fmt(&mut *h.borrow_mut(), args);
-        });
+        let mut piece = String::new();
+        let _ = core::fmt::Write::write_fmt(&mut piece, args);
+        printf_record(&piece);
     }
 
     /// `log(9)`: the line after its `<level>`, as the message buffer holds it.
     fn log(&self, level: i32, args: core::fmt::Arguments<'_>) {
-        let mut out = lock(&PRINTF_OUT);
-        let _ = core::fmt::Write::write_fmt(&mut *out, format_args!("<{level}>"));
-        let _ = core::fmt::Write::write_fmt(&mut *out, args);
+        let mut piece = String::new();
+        let _ = core::fmt::Write::write_fmt(&mut piece, format_args!("<{level}>"));
+        let _ = core::fmt::Write::write_fmt(&mut piece, args);
+        printf_record(&piece);
     }
 }
 
-/// What the `printf(9)` double was given.
+/// What the `printf(9)` double was given, a whole line at a time: a line printed in several
+/// calls (`pci_devinfo`'s "not configured" line, `scsi_print_link`'s identifier, one call per
+/// character) is never cut by another test's output (the N7.10c post-merge runs' two
+/// failures, `report_luns_and_device_identifiers` and
+/// `attach_probes_offers_and_records_every_function`).
 static PRINTF_OUT: Mutex<String> = Mutex::new(String::new());
 
+/// A thread's line not yet ended by a newline: moved into [`PRINTF_OUT`] at the newline, or
+/// when the thread ends.
+struct PendingLine(String);
+
+impl Drop for PendingLine {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            lock(&PRINTF_OUT).push_str(&self.0);
+        }
+    }
+}
+
 std::thread_local! {
-    /// What the `printf(9)` double was given on this thread: a line printed piece by piece
-    /// (`scsi_print_link`'s identifier, one call per character) stays whole here while other
-    /// tests print into `PRINTF_OUT` between its pieces.
+    /// What the `printf(9)` double was given on this thread.
     static PRINTF_HERE: core::cell::RefCell<String> = const { core::cell::RefCell::new(String::new()) };
+
+    /// This thread's unfinished line ([`PendingLine`]).
+    static PRINTF_PENDING: core::cell::RefCell<PendingLine> =
+        const { core::cell::RefCell::new(PendingLine(String::new())) };
+}
+
+/// Appends `piece` to this thread's buffers, and every line it finishes to [`PRINTF_OUT`] in
+/// one append.
+fn printf_record(piece: &str) {
+    PRINTF_HERE.with(|h| h.borrow_mut().push_str(piece));
+    PRINTF_PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        p.0.push_str(piece);
+        if let Some(end) = p.0.rfind('\n') {
+            let done: String = p.0.drain(..=end).collect();
+            lock(&PRINTF_OUT).push_str(&done);
+        }
+    });
 }
 
 static TEST_PRINTF: TestPrintf = TestPrintf;
@@ -1043,9 +1075,20 @@ fn kernel_fault(va: usize, write: bool) -> bool {
         .is_some_and(|map| crate::vm::fault::uvm_fault(map, va, 0, access, None).is_ok())
 }
 
-/// How many times the `printf(9)` double was given `s` (whole, by any test of the process).
+/// How many times the `printf(9)` double was given `s` (whole, by any test of the process):
+/// the finished lines of every thread and this thread's unfinished one.
 pub fn printf_count(s: &str) -> usize {
-    lock(&PRINTF_OUT).matches(s).count()
+    let out = lock(&PRINTF_OUT);
+    PRINTF_PENDING.with(|p| {
+        let p = p.borrow();
+        if p.0.is_empty() {
+            out.matches(s).count()
+        } else {
+            let mut all = out.clone();
+            all.push_str(&p.0);
+            all.matches(s).count()
+        }
+    })
 }
 
 /// How many times the `printf(9)` double was given `s` on this thread: for a line printed in

@@ -59,8 +59,8 @@ use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
 use kernel::dev::audio::AUDIO_LOCK;
+use kernel::dev::audio_if::AUDIODEV_TYPE_MIDI;
 
-use crate::dev::audio_if::{AUDIODEV_TYPE_MIDI, AudioAttachArgs};
 use crate::dev::midi_if::{MIDI_PROP_OUT_INTR, MidiHwIf, MidiInfo};
 use crate::dev::midivar::{MIDIBUF_SIZE, MidiBuffer, MidiSoftc};
 use crate::kern::kern_event::{
@@ -91,6 +91,21 @@ use crate::sys::vnode::{IO_NDELAY, VCHR};
 
 /// `NMIDI`: `midi* at ...` is configured (`needs-flag`).
 pub const NMIDI: i32 = 1;
+
+/// `struct audio_attach_args`: what a hardware driver hands to midi(4) through
+/// `config_found` (audio(4) takes the kernel's `AudioArgs`). It lived in `bsd`'s audio edge
+/// (`dev/audio_if.rs`), gone at N7.12c; midi(4) and eap, its one parent here (N10), keep it.
+#[derive(Clone, Copy, Debug)]
+pub struct AudioAttachArgs {
+    /// `type`: `AUDIODEV_TYPE_*`.
+    pub type_: i32,
+    /// `hwif`: a `midi_hw_if *`.
+    pub hwif: *const c_void,
+    /// `hdl`: the driver's handle, first argument of every `hwif` operation.
+    pub hdl: *mut c_void,
+    /// `cookie`: the wskbd(4) cookie that names this device for the volume keys.
+    pub cookie: *mut c_void,
+}
 
 /// A reference to an attached midi device, from `device_lookup`, given back with
 /// `device_unref` when dropped.

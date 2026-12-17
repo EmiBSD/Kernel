@@ -204,7 +204,7 @@ fn raid1_vol_state(states: &[usize; SR_MAX_STATES], nd: usize) -> Option<i32> {
 /// Whether the volume may go from `old_state` to `new_state` (`BIOC_SV*`; staying where it
 /// is is allowed from every state but offline, which no state may leave, nor stay in). The
 /// nested `switch` of `sr_raid1_set_vol_state`.
-fn raid1_vol_transition_ok(old_state: i32, new_state: i32) -> bool {
+pub(crate) fn raid1_vol_transition_ok(old_state: i32, new_state: i32) -> bool {
     match old_state {
         // can go to same state; REBUILD happens on boot
         BIOC_SVONLINE => matches!(
