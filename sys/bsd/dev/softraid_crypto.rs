@@ -76,7 +76,9 @@
 //!   unit (one section of the volume's state lock), no lock held, then put back (a second
 //!   section) before the ccb is queued: one section more than a read's, which takes one; the
 //!   C takes no lock there (`KERNEL_LOCK`). A read whose transfer's bytes are known only by
-//!   address (not a slice) is decrypted through the unit's buffer and copied back.
+//!   address (not a slice) is decrypted through the unit's buffer and copied back, and the
+//!   buffer is wiped at once (one `explicit_bzero` of the transfer's length the C does not
+//!   do, since it decrypts in place): no plain text stays in it.
 //! - `sr_crypto_rw` and `sr_raid1c_rw`: when encrypting a write fails, the C completes the
 //!   transfer (`sr_scsi_done`), still queues the write of the buffer, and returns the error,
 //!   so that `sr_scsi_cmd` completes the transfer a second time. Here the error return
@@ -321,7 +323,8 @@ impl Drop for CryptoIo {
 /// `struct sr_crypto_wu` beyond the unit: a work unit's extension
 /// ([`kernel::dev::softraidvar::Workunit::ext`]).
 pub struct CryptoWu {
-    /// `cr_dmabuf`: a write's encrypted copy of the transfer, which its ccbs write.
+    /// `cr_dmabuf`: a write's encrypted copy of the transfer, which its ccbs write (and an
+    /// address-only read's bounce, wiped after the copy back).
     dmabuf: MArray<u8>,
     /// `cr_crp`'s descriptors (`crypto_getreq(MAXPHYS >> DEV_BSHIFT)`), empty between two
     /// requests.
@@ -1716,7 +1719,9 @@ pub fn sr_crypto_dev_rw(
 }
 
 /// A successful read's `sr_crypto_prepare` and `crypto_invoke`: the transfer's bytes
-/// decrypted in place when they are a slice, else through the unit's buffer.
+/// decrypted in place when they are a slice, else through the unit's buffer, which is wiped
+/// once the plain text is back in the transfer (the C decrypts in place and never leaves
+/// plain text in `cr_dmabuf`).
 fn sr_crypto_decrypt_xfer(cw: &mut CryptoWu, xs: &mut ScsiXfer) -> Result<(), Errno> {
     let n = xs.datalen;
     let CryptoWu {
@@ -1731,9 +1736,12 @@ fn sr_crypto_decrypt_xfer(cw: &mut CryptoWu, xs: &mut ScsiXfer) -> Result<(), Er
     let Some(buf) = dmabuf.get_mut(..n) else {
         return Err(Errno::ENOMEM);
     };
-    xs.data_read(0, buf)?;
-    sr_crypto_request(io, descs, buf, *blkno, false, crypto_invoke)?;
-    xs.data_write(0, buf)
+    let rv = xs
+        .data_read(0, buf)
+        .and_then(|()| sr_crypto_request(io, descs, buf, *blkno, false, crypto_invoke))
+        .and_then(|()| xs.data_write(0, buf));
+    explicit_bzero(buf);
+    rv
 }
 
 /// `sr_crypto_done`, CRYPTO's and RAID 1C's `sd_scsi_done`: a successful read is decrypted
