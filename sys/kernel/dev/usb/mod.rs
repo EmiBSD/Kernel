@@ -31,7 +31,9 @@
 //! its descriptors' arenas) and `ehci`. Then ohci(4) (N7.10a.o): `ohcireg`, `ohcivar` (the
 //! core, its descriptor records and schedule) and `ohci`. Then uhci(4) (N7.10a.u): `uhcireg`
 //! (the registers and the descriptors in DMA memory), `uhcivar` (the core, its descriptors
-//! and schedule) and `uhci`.
+//! and schedule) and `uhci`. Then the HID drivers (N7.10b): uhidev(4) (`uhidev`) and its
+//! children over `dev::hid`: uhid(4) (`uhid`, with the report descriptors of `uhid_rdesc`),
+//! ukbd(4) (`ukbd`, with its keymaps, `ukbdmap`), ums(4) (`ums`) and uwacom(4) (`uwacom`).
 
 pub mod ehci;
 pub mod ehcireg;
@@ -49,6 +51,7 @@ pub mod uhub;
 pub mod ukbd;
 #[rustfmt::skip] // generated from the C, licence block verbatim (a trailing blank included)
 pub mod ukbdmap;
+pub mod ums;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/usb/usb.c
 pub mod usb;
 pub mod usb_mem;
@@ -61,6 +64,7 @@ pub mod usbdi;
 pub mod usbdi_util;
 pub mod usbdivar;
 pub mod usbpcap;
+pub mod uwacom;
 pub mod xhci;
 pub mod xhcireg;
 pub mod xhcivar;

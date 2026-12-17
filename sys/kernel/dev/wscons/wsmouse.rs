@@ -229,7 +229,10 @@
 //!   [`WsmouseInput`] named without the `wsmouse_` prefix (`WsmouseInput::touch`), so one
 //!   report calling another (`wsmouse_set` -> `wsmouse_position`) does not take the lock
 //!   twice. `WSMOUSE_INPUT` and `WSMOUSE_TOUCH` are [`wsmouse_input_frame`] and
-//!   [`wsmouse_touch_frame`], one lock for the report and its sync.
+//!   [`wsmouse_touch_frame`], one lock for the report and its sync; a driver whose report
+//!   is another sequence of calls (hidms(4)'s absolute positions before `WSMOUSE_INPUT`,
+//!   uwacom(4)'s position and buttons) writes it under one lock too, through
+//!   [`wsmouse_frame`] (N7.10b).
 //! - `wsmouse_input_sync`'s and `wstpad_tap_timeout`'s frame is written under one guard of
 //!   the queue's ring ([`WsBatch`](crate::dev::wscons::wsevent::WsBatch)); the C takes `ws_mtx` to read `ws_put`, once per event
 //!   to read `ws_get`, and once to publish. A full ring drops the frame as the C's.
@@ -1661,6 +1664,16 @@ pub fn wsmouse_touch_frame<G: ProcGlue>(
     cell.input.buttons(btns);
     cell.input.position(x, y);
     cell.input.touch(pressure, contacts);
+    sync_and_wake(cell);
+}
+
+/// A driver's report and its `wsmouse_input_sync`, under one lock of the input: `f` makes
+/// the report's calls on the input (the bodies of `wsmouse_buttons`, `wsmouse_motion`,
+/// `wsmouse_position`, `wsmouse_set`, ...), then the frame is synced and the readers woken
+/// with the lock left.
+pub fn wsmouse_frame<G: ProcGlue>(dev: &DevRef, f: impl FnOnce(&mut WsmouseInput)) {
+    let mut cell = sc_of::<G>(dev).input();
+    f(&mut cell.input);
     sync_and_wake(cell);
 }
 

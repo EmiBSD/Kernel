@@ -3450,6 +3450,12 @@ status = "adapted"
 adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/bsd/dev/wscons/legacy.rs", "sys/lib/sysdefs/dev/wscons/io.rs", "sys/lib/sysdefs/dev/wscons/ksym.rs"]
 
 [[module]]
+rust = "sys/kernel/dev/hid/hidms.rs"
+crate = "kernel"
+lz = ["sys/dev/hid/hidms.rs", "sys/dev/hid/hidmsvar.rs"]
+status = "redesigned"
+
+[[module]]
 rust = "sys/bsd/dev/hid/hidms.rs"
 lz = ["sys/dev/hid/hidms.rs"]
 status = "adapted"
@@ -5498,6 +5504,12 @@ lz = ["sys/dev/usb/umassvar.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/usb/ums.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/ums.rs"]
+status = "redesigned"
+
+[[module]]
 rust = "sys/bsd/dev/usb/ums.rs"
 lz = ["sys/dev/usb/ums.rs"]
 status = "redesigned"
@@ -7331,6 +7343,12 @@ kind = "merged"
 lz = "sys/dev/usb/uhub.rs::uhub_softc"
 native = ["UhubDriver"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/usb/uwacom.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uwacom.rs"]
+status = "redesigned"
 
 [[module]]
 rust = "sys/bsd/dev/usb/uwacom.rs"

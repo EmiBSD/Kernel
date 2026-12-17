@@ -1865,7 +1865,12 @@ pub(crate) mod tests {
 
         /// uhidev(4) attached to the interface.
         pub(crate) fn attach(&self) -> DevRef {
-            let uaa = self.uaa(0, 0);
+            self.attach_as(0, 0)
+        }
+
+        /// uhidev(4) attached to the interface of the device `vendor`, `product`.
+        pub(crate) fn attach_as(&self, vendor: i32, product: i32) -> DevRef {
+            let uaa = self.uaa(vendor, product);
             hal::sync::klock::kernel_lock();
             let d = config_found_sm(&self.top, &Aux::Typed(&uaa), None, None);
             hal::sync::klock::kernel_unlock();
@@ -1902,6 +1907,11 @@ pub(crate) mod tests {
     /// The node of report ID `rep`'s child.
     pub(crate) fn child_dev(core: &UhidevCore, rep: usize) -> DevRef {
         core.child(rep).expect("child").dev.clone()
+    }
+
+    /// The node of report ID `rep`'s child, if a driver attached there.
+    pub(crate) fn try_child_dev(core: &UhidevCore, rep: usize) -> Option<DevRef> {
+        core.child(rep).map(|c| c.dev.clone())
     }
 
     /// The header of report ID `rep`'s child.
