@@ -610,3 +610,6 @@ metadata:
 - `lz check` does not parse macro-generated items (`tree_adapter!`'s adapter type): a `[[module.fn]]` row naming one is refused "defines no item"; leave it out (N7.7f).
 - `drivers --check` rule 1: an `impl Driver` generic over the process glue needs its `Typed<D<Glue>>` static under `sys/bsd/` and a cfdata row, so a driver redesigned before its glue slice keeps `match`/`attach`/`detach` as free functions the later `Driver` calls (N7.7f softraid, part D).
 - `lz trace` takes `<lz path>:<item>` with ONE colon (`sys/dev/softraid.rs:sr_boot_assembly`); the `::` of lineage.toml's rows answers nothing (N7.7f).
+- ~100 `[[module.fn]]` rows for a deleted LZ pair: write a pipe-separated table (lz|native,..|kind|reason) in the scratchpad, generate the TOML with a short `python3 -I` script and insert it after the module's block; `lz check` went 100 errors -> 0 in one pass (N7.7a nvme).
+- An OPENBSD_BUGS row fixed by a later commit of the same series cannot hold that commit's hash: name it as `<slice>'s F<n> commit ("<subject>")` and write the subject first so it matches (N7.7a).
+- Shell redirections in `just smoke-*` logs: serial output makes `grep` treat the log as binary and print nothing; use `grep -a` for evidence lines (N7.7a).
