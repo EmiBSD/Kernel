@@ -75,10 +75,9 @@
 //! - A completion whose command identifier is past the slots or names a slot not on the
 //!   controller is dropped and printed once per controller (the C indexes `sc_ccbs` with it
 //!   unchecked, LZ panicked; 1304). The interrupt before the queues exist, or after a failed
-//!   resume, answers "not mine" (1303, 73: the C dereferences `sc_q`). One that names
-//!   another submission queue than the one it was reaped from is dropped the same way (the
-//!   C never reads `cqe->sqid`, nvme.c:1218, so it would finish whatever slot of the other
-//!   queue the identifier names; 1321).
+//!   resume, answers "not mine" (1303, 73: the C dereferences `sc_q`). As in the C, the
+//!   completion's `sqid` is not read: both queues take their slots from one pool, so the
+//!   identifier alone names the command (nvme.c:1217, :1417-1438).
 //! - Every return of `nvme_scsi_probe` and `nvme_identify` gives its slot back (the C leaks
 //!   it on `ENOMEM`, 1301, 1302); the passthrough gives its slot back to the pool
 //!   (`scsi_io_put`, the C's `nvme_ccb_put` bypasses the pool's waiters, 1311).
@@ -1119,16 +1118,9 @@ impl Nvme {
             let cqe: NvmeCqe = q.cq.read(off);
             let flags = u16::from_le(cqe.flags);
             let cid = usize::from(u16::from_le(cqe.cid));
-            // A completion names the submission queue its command went to: one that names
-            // another queue is not this queue's command, whatever slot its identifier
-            // matches (the C does not look; docs/OPENBSD_BUGS.md 1321).
-            let slot = if u16::from_le(cqe.sqid) == q.id {
-                slots.get_mut(cid)
-            } else {
-                None
-            };
-
-            match slot {
+            // The identifier alone names the command: one pool of slots for both queues,
+            // so `sqid` is not read (nvme.c:1217).
+            match slots.get_mut(cid) {
                 Some(slot) if slot.state == SlotState::Queued => match slot.done {
                     Done::Io | Done::Sync => {
                         slot.state = SlotState::Held;
@@ -4041,9 +4033,10 @@ mod tests {
     }
 
     #[test]
-    fn a_completion_naming_another_submission_queue_is_dropped() {
-        // docs/OPENBSD_BUGS.md 1321: the completion of a queued READ's slot, but naming the
-        // admin submission queue, finishes nothing; the real one does.
+    fn a_completion_naming_another_submission_queue_still_finishes_its_command() {
+        // As the C: the identifier alone names the command (one pool for both queues), so a
+        // completion of a queued READ's slot that names the admin submission queue
+        // finishes it, and nothing is dropped.
         let m = attached();
         let core = m.core().clone();
         let link = m.io_link();
@@ -4058,22 +4051,18 @@ mod tests {
             c.inject_sqid = Some(NVME_ADMIN_Q);
         }
         assert_eq!(nvme_intr(&core), 1);
-        assert!(
-            done().is_empty(),
-            "not finished by another queue's completion"
-        );
-        assert_eq!(core.st.lock().slots[i].state, SlotState::Queued);
         assert_eq!(
             testutil::printf_count("nvme0: dropped a completion of command"),
-            n + 1
+            n,
+            "nothing dropped"
         );
         {
+            // The held command was answered: the controller forgets it.
             let mut c = m.ctl.ctl();
             c.inject_sqid = None;
             c.hold = None;
-            c.release = true;
+            c.held.clear();
         }
-        assert_eq!(nvme_intr(&core), 1);
         let back = done();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].error, XS_NOERROR);
