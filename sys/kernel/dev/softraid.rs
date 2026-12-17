@@ -8063,6 +8063,43 @@ mod tests {
     }
 
     #[test]
+    fn a_rebuild_onto_the_same_device_closes_it_once_per_open() {
+        // BIOCSETSTATE's rebuild onto the failed chunk's own device: the chunk's open and
+        // sr_rebuild_init's are both closed by the unwind, once each.
+        use crate::fs::testfs::{TestGlue, setup};
+        use sysdefs::base::types::makedev;
+        let _g = setup();
+        let vnode = || {
+            bdevvp::<TestGlue>(makedev(2, 5))
+                .expect("a vnode")
+                .expect("a device")
+        };
+        let assembled = vnode();
+        let rebuild = vnode();
+        assert!(core::ptr::eq(assembled, rebuild), "one vnode per device");
+        let refs = rebuild.usecount();
+        let mut m = SdMeta::new();
+        let mut ch = Chunk::new(makedev(2, 5));
+        ch.vn = Some(&assembled.bufs);
+        m.chunks.push(ch);
+
+        let chunk = sr_chunk_set_vn(&mut m, 0, &rebuild.bufs).expect("chunk 0");
+        assert!(
+            chunk
+                .vn
+                .is_some_and(|v| core::ptr::eq(v, core::ptr::from_ref(&rebuild.bufs)))
+        );
+        assert_eq!(
+            m.retired.len(),
+            1,
+            "the assembly's open kept until the unwind"
+        );
+        sr_chunks_unwind::<TestGlue>(&mut m);
+        assert!(m.chunks.is_empty() && m.retired.is_empty());
+        assert_eq!(rebuild.usecount(), refs - 2, "both opens closed, once each");
+    }
+
+    #[test]
     fn a_freed_volume_gives_up_its_target_its_place_and_its_handles() {
         use crate::fs::testfs::TestGlue;
         let node = sr_node();
