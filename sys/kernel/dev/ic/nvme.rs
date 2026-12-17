@@ -105,9 +105,14 @@
 //!   the CDB's count with `datalen`'s PRPs, so the controller could transfer past the mapped
 //!   pages, and no blocks as `nlb` 0xffff; docs/OPENBSD_BUGS.md 1317, fixed, the user's
 //!   answer F3 of 2026-12-17).
-//! - Kept as the C for now, each fixed by its own commit (the user's answers of 2026-12-17):
-//!   the passthrough buffer described by `prp[0]` alone (nvme.c:995, 1310), no `FWRITE`
-//!   check on `NVME_PASSTHROUGH_CMD` (1315).
+//! - `NVME_PASSTHROUGH_CMD` on a SCSI device needs the descriptor open for writing (`EPERM`
+//!   otherwise), as `SCIOCCOMMAND`'s commands that are not read-safe (scsi_ioctl.c:318-321):
+//!   the C passes it to the adapter with no check, so a read-only descriptor could send any
+//!   command the passthrough allows (docs/OPENBSD_BUGS.md 1315, fixed, the user's answer F1
+//!   of 2026-12-17). bio(4)'s `NVME_PASSTHROUGH_CMD` stays as the C: `bioioctl` checks no
+//!   open flag for any command (bio.c:89) and passes none to the controller.
+//! - Kept as the C for now, fixed by its own commit (the user's answer of 2026-12-17): the
+//!   passthrough buffer described by `prp[0]` alone (nvme.c:995, 1310).
 //!
 //! ## Redesign
 //! - LZ's `NvmeSoftc` (nvmevar) was the C's: a `#[repr(C)]` softc of `Cell`s whose
@@ -193,6 +198,7 @@ use sysdefs::dev::nvmeio::{NVME_PASSTHROUGH_CMD, NvmePtCmd, NvmePtStatus};
 use sysdefs::dev::sensors::{
     SENSOR_PERCENT, SENSOR_S_CRIT, SENSOR_S_OK, SENSOR_S_UNKNOWN, SENSOR_TEMP,
 };
+use sysdefs::file::fcntl::FWRITE;
 
 use crate::assert::kpanic;
 use crate::base::log::snprintf;
@@ -1811,16 +1817,22 @@ impl Nvme {
     }
 
     /// `nvme_scsi_ioctl(link, cmd, addr, flag)`: the passthrough on the link's namespace
-    /// (its identifier filled in when the command names none), under `sc_lock`.
+    /// (its identifier filled in when the command names none), under `sc_lock`. The
+    /// descriptor must be open for writing (`EPERM` otherwise, as `SCIOCCOMMAND`'s
+    /// commands that are not read-safe, scsi_ioctl.c:318-321; the C asks nothing,
+    /// docs/OPENBSD_BUGS.md 1315, the user's answer F1).
     fn scsi_ioctl(
         &self,
         link: &ScsiLink,
         cmd: u64,
         addr: &mut [u8],
-        _flag: i32,
+        flag: i32,
     ) -> Result<(), Errno> {
         if cmd != NVME_PASSTHROUGH_CMD {
             return Err(Errno::ENOTTY);
+        }
+        if flag & FWRITE == 0 {
+            return Err(Errno::EPERM);
         }
         let Some(mut pt) = pod::at::<NvmePtCmd>(addr, 0) else {
             return Err(Errno::EINVAL);
@@ -2732,6 +2744,7 @@ mod tests {
     use crate::dev::scsi::scsiconf::{Done as XsDone, LinkRef};
     use crate::dev::sensors::sensor_task_unregister;
     use crate::testutil;
+    use sysdefs::file::fcntl::FREAD;
 
     /// The passthrough tests' user memory (`hal::arch::host::copy`'s ranges): the data at
     /// `0x3_b000`, the status at `0x3_b800`.
@@ -3874,7 +3887,7 @@ mod tests {
                 &link,
                 NVME_PASSTHROUGH_CMD,
                 bytes_of_mut(core::slice::from_mut(&mut c)),
-                0,
+                FWRITE,
             );
             assert_eq!(r, Ok(()));
             let cmds = m.cmds(from);
@@ -3903,7 +3916,10 @@ mod tests {
         let mut c = pt(NVM_ADMIN_IDENTIFY, 0, 0x800, 0);
         let from = m.ctl.ctl().log.len();
         let bytes = bytes_of_mut(core::slice::from_mut(&mut c));
-        assert_eq!(adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, 0), Ok(()));
+        assert_eq!(
+            adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, FWRITE),
+            Ok(())
+        );
         assert_eq!(c.pt_nsid, 1);
         assert_eq!(u32::from_le(m.cmds(from)[0].1.nsid), 1);
 
@@ -3911,10 +3927,10 @@ mod tests {
         let mut c = pt(NVM_ADMIN_ADD_IOSQ, 1, 0, 0);
         let bytes = bytes_of_mut(core::slice::from_mut(&mut c));
         assert_eq!(
-            adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, 0),
+            adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, FWRITE),
             Err(Errno::ENOTTY)
         );
-        assert_eq!(adapter.ioctl(&link, 0, bytes, 0), Err(Errno::ENOTTY));
+        assert_eq!(adapter.ioctl(&link, 0, bytes, FWRITE), Err(Errno::ENOTTY));
         assert!(
             core.st
                 .lock()
@@ -3923,6 +3939,36 @@ mod tests {
                 .all(|s| s.state == SlotState::Free),
             "slots back (1311)"
         );
+    }
+
+    #[test]
+    fn the_passthrough_needs_a_descriptor_open_for_writing() {
+        // docs/OPENBSD_BUGS.md 1315 (F1): EPERM without FWRITE, before anything is read,
+        // written back or sent; another ioctl is still ENOTTY.
+        let m = attached();
+        let core = m.core().clone();
+        let link = m.link();
+        let adapter = NvmeAdapter(core.clone());
+        let from = m.ctl.ctl().log.len();
+        for flag in [0, FREAD] {
+            let mut c = pt(NVM_ADMIN_IDENTIFY, 0, 0x800, 20);
+            let bytes = bytes_of_mut(core::slice::from_mut(&mut c));
+            assert_eq!(
+                adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, flag),
+                Err(Errno::EPERM)
+            );
+            assert_eq!(c.pt_nsid, 0, "nothing written back");
+            let bytes = bytes_of_mut(core::slice::from_mut(&mut c));
+            assert_eq!(adapter.ioctl(&link, 0, bytes, flag), Err(Errno::ENOTTY));
+        }
+        assert!(m.cmds(from).is_empty(), "nothing reached the controller");
+        let mut c = pt(NVM_ADMIN_IDENTIFY, 0, 0x800, 20);
+        let bytes = bytes_of_mut(core::slice::from_mut(&mut c));
+        assert_eq!(
+            adapter.ioctl(&link, NVME_PASSTHROUGH_CMD, bytes, FREAD | FWRITE),
+            Ok(())
+        );
+        assert_eq!(m.cmds(from).len(), 1);
     }
 
     #[test]
