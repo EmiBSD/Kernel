@@ -3322,7 +3322,7 @@ mod tests {
     use crate::dev::device::{DVACT_SUSPEND, FSTATE_STAR};
     use crate::dev::scsi::scsi_all::{INQUIRY, REPORT_LUNS, SI_EVPD, T_PROCESSOR, TEST_UNIT_READY};
     use crate::dev::scsi::scsi_base::{scsi_copy_internal_data, scsi_done};
-    use crate::testutil::printf_count;
+    use crate::testutil::printf_count_here;
     use std::string::String;
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Mutex as StdMutex, PoisonError};
@@ -3524,12 +3524,12 @@ mod tests {
     fn probe_bus_attaches_lun0_and_detach_frees_every_link() {
         let attach_line = ": 4 targets, initiator 3\n";
         let line = "tsd0 at scsibus0 targ 1 lun 0: <EMIBSDA, FAKE DISK A, 1.0>\n";
-        let (a0, l0) = (printf_count(attach_line), printf_count(line));
+        let (a0, l0) = (printf_count_here(attach_line), printf_count_here(line));
         let inq = std_inquiry(T_DIRECT, SCSI_REV_2, 0, b"EMIBSDA", b"FAKE DISK A");
         let (_mem, fake, bus) = attach_bus(std::vec![dev(1, None, inq)], 4, 3, 0, 8);
         assert_eq!(bus.xname(), "scsibus0");
-        assert_eq!(printf_count(attach_line), a0 + 1);
-        assert_eq!(printf_count(line), l0 + 1);
+        assert_eq!(printf_count_here(attach_line), a0 + 1);
+        assert_eq!(printf_count_here(line), l0 + 1);
         assert!(crate::dev::bio::bio_registered(&bus), "the bus is bio(4)'s");
 
         let link = scsi_get_link(&bus, 1, 0).expect("the disk");
@@ -3647,10 +3647,10 @@ mod tests {
         ];
         let l0 = "targ 0 lun 0: <EMIBSDB, FAKE DISK B, 1.0> naa.6001405a00000001\n";
         let l2 = "targ 0 lun 2: <EMIBSDB, FAKE DISK B, 1.0> serial.EMIBSDB_FAKE_DISK_B_SER2\n";
-        let (c0, c2) = (printf_count(l0), printf_count(l2));
+        let (c0, c2) = (printf_count_here(l0), printf_count_here(l2));
         let (_mem, fake, bus) = attach_bus(std::vec![lun0, lun2], 1, SDEV_NO_ADAPTER_TARGET, 0, 8);
-        assert_eq!(printf_count(l0), c0 + 1);
-        assert_eq!(printf_count(l2), c2 + 1);
+        assert_eq!(printf_count_here(l0), c0 + 1);
+        assert_eq!(printf_count_here(l2), c2 + 1);
         assert!(scsi_get_link(&bus, 0, 2).is_some());
         // LUN 5 is not type 0 and LUN 1 was never listed: neither was asked about.
         assert!(fake.cmds().iter().all(|c| c.1 == 0 || c.1 == 2));
@@ -3670,9 +3670,9 @@ mod tests {
         inq.truncate(8);
         inq[4] = 3;
         let line = "scsibus0 targ 0 lun 0: <, , > not configured\n";
-        let before = printf_count(line);
+        let before = printf_count_here(line);
         let (_mem, fake, bus) = attach_bus(std::vec![dev(0, Some(0), inq)], 1, 7, 0, 1);
-        assert_eq!(printf_count(line), before + 1);
+        assert_eq!(printf_count_here(line), before + 1);
         assert!(scsi_get_link(&bus, 0, 0).is_none());
         detach_bus(&fake, bus);
     }

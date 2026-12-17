@@ -853,12 +853,16 @@ static TEST_PAGES: TestPages = TestPages;
 static TEST_POOLS: TestPools = TestPools;
 static TEST_MALLOC: TestMalloc = TestMalloc;
 
-/// The `printf(9)` double: every line formatted into one buffer.
+/// The `printf(9)` double: every line formatted into one buffer, and into the calling
+/// thread's own (`PRINTF_HERE`).
 struct TestPrintf;
 
 impl Printf for TestPrintf {
     fn printf(&self, args: core::fmt::Arguments<'_>) {
         let _ = core::fmt::Write::write_fmt(&mut *lock(&PRINTF_OUT), args);
+        PRINTF_HERE.with(|h| {
+            let _ = core::fmt::Write::write_fmt(&mut *h.borrow_mut(), args);
+        });
     }
 
     /// `log(9)`: the line after its `<level>`, as the message buffer holds it.
@@ -871,6 +875,13 @@ impl Printf for TestPrintf {
 
 /// What the `printf(9)` double was given.
 static PRINTF_OUT: Mutex<String> = Mutex::new(String::new());
+
+std::thread_local! {
+    /// What the `printf(9)` double was given on this thread: a line printed piece by piece
+    /// (`scsi_print_link`'s identifier, one call per character) stays whole here while other
+    /// tests print into `PRINTF_OUT` between its pieces.
+    static PRINTF_HERE: core::cell::RefCell<String> = const { core::cell::RefCell::new(String::new()) };
+}
 
 static TEST_PRINTF: TestPrintf = TestPrintf;
 
@@ -1035,6 +1046,13 @@ fn kernel_fault(va: usize, write: bool) -> bool {
 /// How many times the `printf(9)` double was given `s` (whole, by any test of the process).
 pub fn printf_count(s: &str) -> usize {
     lock(&PRINTF_OUT).matches(s).count()
+}
+
+/// How many times the `printf(9)` double was given `s` on this thread: for a line printed in
+/// several calls on the test's own thread, which [`printf_count`]'s shared buffer may hold cut
+/// by another test's output (N7.10c's post-merge run, `report_luns_and_device_identifiers`).
+pub fn printf_count_here(s: &str) -> usize {
+    PRINTF_HERE.with(|h| h.borrow().matches(s).count())
 }
 
 /// The kernel map double, for `KmBuf` and `kernel::file::pipe::Pipes::new` (a provider passed as a
