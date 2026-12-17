@@ -85,6 +85,11 @@
 //! ## Redesign
 //! - `kthread_create(func, arg, NULL, name)` with `arg` cast back by `func` -> [`create`] with
 //!   a [`Start`]: the argument is typed, owned by the ticket until the thread takes it.
+//! - A kernel driver's `kthread_create(func, arg)` and `kthread_create_deferred(func, arg)`
+//!   (softraid's rebuild, N7.7f) -> [`Start::Shared`]: the function and a counted handle of
+//!   its argument (the softc), given to the function by value. The thread's handle lives as
+//!   long as its function runs, so the softc cannot go under it; the function's return is the
+//!   C's `kthread_exit(0)` at its end, made by [`run`].
 //! - LZ's `kthread_q` was a `SIMPLEQ` of `malloc`'d `struct kthread_q` entries behind an
 //!   `unsafe impl Sync` (filled and run by the boot CPU alone). The queue is a
 //!   `VecDeque<Deferred>` inside a `Mutexed` ([`DEFERRED`]): an entry is a kernel [`Start`] or
@@ -99,6 +104,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
+use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
@@ -107,7 +113,8 @@ use crate::assert::kpanic;
 
 /// What a kernel thread made through this module runs, or what a deferred creation calls:
 /// filed under a ticket until the thread takes it (a deferred one waits in [`DEFERRED`]). The
-/// variants are the kernel's subsystems that make threads (timeout(9), task(9), usb(4)).
+/// variants are the kernel's subsystems that make threads (timeout(9), task(9), usb(4)) and
+/// a kernel driver's own function with its counted argument.
 pub(crate) enum Start {
     /// timeout(9)'s `softclock_create_thread` (deferred by `timeout_proc_init`).
     SoftclockCreate,
@@ -125,6 +132,10 @@ pub(crate) enum Start {
     UsbTask,
     /// usb(4)'s `usb_abort_task_thread`, `usbatsk`.
     UsbAbortTask,
+    /// A kernel driver's `func(arg)`, its argument a counted handle the function owns (the
+    /// C's `void *` softc): as a thread, [`run`] calls it and then `kthread_exit(0)`; as a
+    /// deferred creation, the call alone.
+    Shared(fn(AnyArc), AnyArc),
 }
 
 /// `struct kthread_q`: a creation put off until threads can be made.
@@ -238,6 +249,11 @@ pub fn run(ticket: usize) -> ! {
         Some(Start::TaskqWorker(tq)) => crate::base::task::taskq_thread(tq),
         Some(Start::UsbTask) => crate::dev::usb::usb::usb_task_thread(),
         Some(Start::UsbAbortTask) => crate::dev::usb::usb::usb_abort_task_thread(),
+        Some(Start::Shared(f, arg)) => {
+            // The handle is the function's: dropped by it, before the thread exits.
+            f(arg);
+            exit(0)
+        }
         Some(Start::SoftclockCreate | Start::TaskqCreate(_) | Start::UsbCreate) | None => {
             kpanic(format_args!("kthread: ticket {ticket} names no thread"))
         }
@@ -250,6 +266,7 @@ fn run_start_deferred(s: Start) {
         Start::SoftclockCreate => crate::time::timeout::softclock_create_thread(),
         Start::TaskqCreate(tq) => crate::base::task::taskq_create_thread(tq),
         Start::UsbCreate => crate::dev::usb::usb::usb_create_task_threads(),
+        Start::Shared(f, arg) => f(arg),
         Start::Softclock
         | Start::SoftclockMp
         | Start::TaskqWorker(_)
@@ -422,6 +439,43 @@ mod tests {
         let again = ticket(Start::SoftclockMp).ok().unwrap();
         assert_eq!(again, t);
         assert!(matches!(take(again), Some(Start::SoftclockMp)));
+    }
+
+    /// A kernel driver's deferred creation, filed before the queue ran and called at once
+    /// after: it gets its argument's handle and gives it back when it returns.
+    #[test]
+    fn a_shared_start_owns_its_argument() {
+        struct Softc {
+            calls: AtomicUsize,
+        }
+        fn start(arg: AnyArc) {
+            let sc = arg.downcast_ref::<Softc>().expect("the softc's type");
+            sc.calls.fetch_add(1, Ordering::Relaxed);
+        }
+        testutil::install();
+        let sc = hal::mem::malloc::MArc::new(
+            2, // M_DEVBUF
+            hal::mem::malloc::M_NOWAIT,
+            Softc {
+                calls: AtomicUsize::new(0),
+            },
+        )
+        .expect("memory");
+        // Filed (here as a value: the ticket table is the other tests'), the start holds one
+        // count until its call takes it.
+        let s = Start::Shared(start, hal::mem::malloc::MArc::erase(sc.clone()));
+        assert_eq!(hal::mem::malloc::MArc::count(&sc), 2);
+        run_start_deferred(s);
+        assert_eq!(sc.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(hal::mem::malloc::MArc::count(&sc), 1, "the call dropped it");
+        // After the queue ran, a deferred creation is called at once.
+        assert!(KTHREAD_CREATE_NOW.load(Ordering::Relaxed));
+        create_deferred(Start::Shared(
+            start,
+            hal::mem::malloc::MArc::erase(sc.clone()),
+        ));
+        assert_eq!(sc.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(hal::mem::malloc::MArc::count(&sc), 1);
     }
 
     /// The order the deferred calls ran in, as the arguments' first bytes.

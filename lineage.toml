@@ -18851,7 +18851,7 @@ rust = "sys/kernel/proc/thread.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_kthread.rs"]
 status = "redesigned"
-notes = "N4.1 (an extra then): kthread_create(9) and kthread_exit for the kernel's threads over the Kthread bridge (fork1 and exit1 are bsd's until N4.6), the start ticket (a Start filed in a table, its number the only thing that crosses, taken back in safe code), the primary-CPU peg; N4.5a: the deferred creations, kernel's and bsd's, in one ordered VecDeque inside a Mutexed (kthread_create_deferred with bsd's function and its argument's exposed address, kthread_run_deferred_queue, KTHREAD_CREATE_NOW), where LZ had a malloc'd SIMPLEQ behind an unsafe impl Sync"
+notes = "N4.1 (an extra then): kthread_create(9) and kthread_exit for the kernel's threads over the Kthread bridge (fork1 and exit1 are bsd's until N4.6), the start ticket (a Start filed in a table, its number the only thing that crosses, taken back in safe code), the primary-CPU peg; N4.5a: the deferred creations, kernel's and bsd's, in one ordered VecDeque inside a Mutexed (kthread_create_deferred with bsd's function and its argument's exposed address, kthread_run_deferred_queue, KTHREAD_CREATE_NOW), where LZ had a malloc'd SIMPLEQ behind an unsafe impl Sync; N7.7f (U211): Start::Shared(fn(AnyArc), AnyArc), a kernel driver's kthread_create(func, arg) and kthread_create_deferred with a counted argument the function owns; run calls it then kthread_exit(0)"
 
 [[module.fn]]
 lz = "sys/kern/kern_kthread.rs::KthreadQ"
