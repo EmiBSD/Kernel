@@ -676,8 +676,8 @@ impl FakeFunc {
 /// layout, reads of an absent function all ones, a BAR's write keeping only the bits its size
 /// leaves writable; `ranges` translate (space, bus base, CPU base, size); the functions in
 /// `skip` are refused by the probe hook; INTx maps the swizzled pin; MSI and MSI-X map when
-/// the bus enabled them (an MSI-X vector of `msix_unmapped` never does); an interrupt is established on `ic` when a test gave one (none
-/// otherwise), disestablished there too.
+/// the bus enabled them (an MSI-X vector of `msix_unmapped` never does); an interrupt is
+/// established on `ic` when a test gave one (none otherwise), disestablished there too.
 #[cfg(test)]
 pub(crate) struct FakeChipset {
     /// The functions.
