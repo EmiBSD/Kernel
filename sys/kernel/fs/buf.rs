@@ -90,8 +90,12 @@
 //!   the C's code compare and print. The kernel reaches a buffer's bytes only through its
 //!   token's view; `b_data` records the view's address (exposed, for `bsd`'s legacy
 //!   `unsafe fn data`, N7) or physio's window.
-//! - `b_iodone` is an [`Iodone`]: a kernel callback given the token, or a `bsd` driver's given
-//!   the buffer by address.
+//! - `b_iodone` is an [`Iodone`]: a kernel callback given the token, a `bsd` driver's given
+//!   the buffer by address, or (N7.7f) a kernel driver's given its owner, a counted handle,
+//!   and a word beside the token: what the C's callback reached through `container_of` (the
+//!   ccb around softraid's header). That one is set per I/O and moved out by `biodone`
+//!   ([`Buf::take_iodone_locked`]), so a buffer never keeps its driver alive; `Iodone` is not
+//!   `Copy` since.
 //! - `b_pobj` is [`Pages`]: none, the buffer's own `b_uobj`, or, during a cluster read, the
 //!   first buffer's, held by a counted link (`bread_cluster`).
 //! - `clrbuf` is [`BufRef::clear`]; the prototypes are `kernel::fs`'s functions.
@@ -131,7 +135,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, AtomicUsize, Ordering a
 use hal::ds::link::Link;
 use hal::ds::owned::{OwnedEntry, SecondaryEntry, SecondaryRef};
 use hal::mem::mapped::MappedBytes;
-use hal::mem::pool::BoxPool;
+use hal::mem::pool::{AnyArc, BoxPool};
 use hal::sync::rwlock::Guarded;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
@@ -266,13 +270,17 @@ pub struct ClusterInfo {
 }
 
 /// `b_iodone`: what `biodone` calls for a buffer with `B_CALL` (at `splbio`).
-#[derive(Clone, Copy)]
 pub enum Iodone {
     /// A kernel callback, given the buffer's token (`bread_cluster_callback`).
     Kernel(fn(BufRef)),
     /// A `bsd` driver's callback, given the buffer by address (`softraid`'s ccb completion):
     /// only for a buffer the driver embeds, whose token is a foreign one.
     Legacy(fn(&'static Buf)),
+    /// A kernel driver's callback, given its owner, the buffer's token and its word (the C's
+    /// `container_of` from the header to the request around it: softraid's ccb is the owner's
+    /// request `word`). The handle is held from the I/O's start to its `biodone`, which moves
+    /// it out and drops it after the call.
+    Shared(fn(&AnyArc, BufRef, u32), AnyArc, u32),
 }
 
 /// `b_pobj`: where the buffer's pages are.
@@ -733,9 +741,22 @@ impl Buf {
         matches!(self.owned.get(g).pages, Pages::Master(_))
     }
 
-    /// `bp->b_iodone`.
-    pub fn iodone(&self, g: &Cache) -> Option<Iodone> {
-        self.owned.get(g).iodone
+    /// `bp->b_iodone`, lent for the cache's lock.
+    pub fn iodone<'a>(&'a self, g: &'a Cache) -> Option<&'a Iodone> {
+        self.owned.get(g).iodone.as_ref()
+    }
+
+    /// `biodone`'s read of `bp->b_iodone` under the cache's lock: a `Shared` callback is moved
+    /// out (its owner's handle goes with the call, set again by the next I/O); a `Kernel` or a
+    /// `Legacy` one is copied and stays, as the C's pointer does.
+    pub fn take_iodone_locked(&self, g: &mut Cache) -> Option<Iodone> {
+        let slot = &mut self.owned.get_mut(g).iodone;
+        match slot {
+            Some(Iodone::Kernel(f)) => Some(Iodone::Kernel(*f)),
+            Some(Iodone::Legacy(f)) => Some(Iodone::Legacy(*f)),
+            Some(Iodone::Shared(..)) => slot.take(),
+            None => None,
+        }
     }
 
     /// `bp->b_iodone = f`, the cache's lock taken.
@@ -1362,6 +1383,22 @@ mod tests {
         assert!(matches!(bp.iodone(&g), Some(Iodone::Legacy(_))));
         bp.set_iodone_locked(&mut g, None);
         assert!(bp.iodone(&g).is_none());
+        // A legacy or kernel callback stays for the next I/O; a shared one is moved out.
+        bp.set_iodone_locked(&mut g, Some(Iodone::Legacy(done)));
+        assert!(matches!(
+            bp.take_iodone_locked(&mut g),
+            Some(Iodone::Legacy(_))
+        ));
+        assert!(bp.iodone(&g).is_some());
+        fn shared(_: &AnyArc, _: BufRef, _: u32) {}
+        let owner = hal::mem::malloc::MArc::new(2, hal::mem::malloc::M_NOWAIT, 0u32);
+        let owner = hal::mem::malloc::MArc::erase(owner.expect("memory"));
+        bp.set_iodone_locked(&mut g, Some(Iodone::Shared(shared, owner, 3)));
+        assert!(matches!(
+            bp.take_iodone_locked(&mut g),
+            Some(Iodone::Shared(_, _, 3))
+        ));
+        assert!(bp.iodone(&g).is_none());
         bp.set_pages(&mut g, Pages::Own);
         assert!(bp.has_pages(&g) && !bp.pages_are_masters(&g));
     }
@@ -1376,9 +1413,10 @@ mod tests {
         // leaf lock of the buffer's own), 520 with `b_vp` and `b_bq` (a word each), 528 once
         // the slot became a cell of the cache's lock (its key a word) with its state byte;
         // still 528 since N7.4p moved `b_bq` into that lock's part as a counted handle
-        // (the same word).
+        // (the same word); 544 since N7.7f's `Iodone::Shared` (a function, a counted handle
+        // and a 32-bit word beside the tag: `b_iodone` 16 -> 32 bytes).
         assert_eq!(pool().item_size(), Some(size_of::<Buf>()));
-        assert_eq!(size_of::<Buf>(), 528);
+        assert_eq!(size_of::<Buf>(), 544);
     }
 }
 /* </TESTS> */
