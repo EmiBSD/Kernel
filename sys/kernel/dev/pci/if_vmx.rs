@@ -72,8 +72,9 @@
 //!   context (1210). An interface stopped between the event and the task stays stopped.
 //! - `vmxnet3_rxintr` drops a completion whose slot is past the ring or holds no buffer,
 //!   and one whose length is past the buffer it names, counting an input error and dropping
-//!   the packet being built (the C indexes `ring->m[idx]` with the device's index and sets
-//!   the device's length as `m_len`, reading past the cluster; 1211).
+//!   the packet being built with the rest of its buffers up to its end (the C indexes
+//!   `ring->m[idx]` with the device's index and sets the device's length as `m_len`,
+//!   reading past the cluster; 1211).
 //! - `kstat(4)` is not configured (`NKSTAT` 0): `vmx_kstat_init`, `vmx_kstat_read`,
 //!   `vmx_kstat_create`, `vmx_kstat_txstats`, `vmx_kstat_rxstats`, `vmx_kstat_rate`,
 //!   `struct vmx_kstat_tpl` and its tables, the softc's `sc_kstat_lock` and
@@ -431,6 +432,9 @@ pub struct VmxRxq {
     comp_gen: u32,
     /// `comp_ring.sendmp`/`lastmp`.
     pkt: Option<RxPkt>,
+    /// The rest of a packet whose completion was bad is being thrown away, up to its end
+    /// (bug 1211; the C has no such state).
+    discard: bool,
 }
 
 /// `struct vmxnet3_queue`.
@@ -1001,6 +1005,7 @@ fn vmxnet3_alloc_rxring(
         next: 0,
         comp_gen: 0,
         pkt: None,
+        discard: false,
     })
 }
 
@@ -1419,6 +1424,7 @@ fn vmxnet3_rxinit(sc: &VmxCore, qi: usize, q: &VmxQueue) {
     g.next = 0;
     g.comp_gen = VMX_RXC_GEN;
     g.pkt = None;
+    g.discard = false;
 
     let len = g.comp.len();
     g.comp.zero(0, len);
@@ -1793,9 +1799,12 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
             let qid = u32::from_le((rxcd.rxc_word0 >> VMXNET3_RXC_QID_S) & VMXNET3_RXC_QID_M);
             let rid = usize::from(qid >= nqueues);
 
+            let eop = rxcd.rxc_word0 & VMXNET3_RXC_EOP != 0;
+
             // A slot past the ring or one that holds no buffer is the device's error, not
             // a buffer to take (the C indexes `ring->m[idx]` with what the device wrote and
-            // asserts the buffer is there; bug 1211): the packet being built goes with it.
+            // asserts the buffer is there; bug 1211): the packet being built goes with it,
+            // and so does the rest of it, up to its end.
             let Some(map) = rx.rings[rid]
                 .maps
                 .get_mut(idx as usize)
@@ -1803,6 +1812,7 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
             else {
                 ifp.if_ierrors().set(ifp.if_ierrors().get() + 1);
                 rx.pkt = None;
+                rx.discard = !eop;
                 continue;
             };
             map.sync(DmaSync::POSTREAD);
@@ -1814,12 +1824,22 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
 
             // A length past the buffer the descriptor offered is the device's error too
             // (the C sets it as `m_len` and reads past the cluster; bug 1211): the buffer
-            // was taken, its slot is filled again, the packet being built goes with it.
+            // was taken, its slot is filled again, the packet being built goes with it, and
+            // so does the rest of it.
             let len = u32::from_le((rxcd.rxc_word2 >> VMXNET3_RXC_LEN_S) & VMXNET3_RXC_LEN_M);
             if len > m.m_len().get() {
                 ifp.if_ierrors().set(ifp.if_ierrors().get() + 1);
                 drop(m);
                 rx.pkt = None;
+                rx.discard = !eop;
+                continue;
+            }
+
+            // The rest of a packet a bad completion cut: its buffers are taken and freed,
+            // up to its end.
+            if rx.discard {
+                drop(m);
+                rx.discard = !eop;
                 continue;
             }
 
@@ -1837,7 +1857,7 @@ fn vmxnet3_rxintr(sc: &VmxCore, qi: usize) {
 
             vmx_rx_append(&mut rx.pkt, m);
 
-            if rxcd.rxc_word0 & VMXNET3_RXC_EOP == 0 {
+            if !eop {
                 continue;
             }
 
@@ -3275,6 +3295,59 @@ mod tests {
         assert!(g.rings[0].fill > filled);
         assert_eq!(if_rxr_inuse(&g.rings[1].rxr), g.rings[1].fill);
         assert!(g.rings[1].maps[0].is_loaded() && g.rings[1].maps[1].is_loaded());
+    }
+
+    #[test]
+    fn a_bad_completion_inside_a_packet_drops_the_rest_of_it() {
+        // Bug 1211: a bad completion that is not the packet's end takes the rest of the
+        // packet with it, up to its end; the buffers are taken and their slots filled
+        // again, and no packet is made of them. Then the next packet is built as usual.
+        let _g = crate::net::if_::tests::setup();
+        let sc = core1();
+        let q = &sc.queues[0];
+        vmxnet3_rxinit(sc, 0, q);
+        let ierrors = sc.ifp().if_ierrors().get();
+
+        // Slot 0 starts a packet; slot 600 (past the ring) continues it.
+        {
+            let mut g = q.rx.lock();
+            let c = &mut g.comp;
+            c.write(0, completion(0, 0, 100, true, false, VMX_RXC_GEN));
+            c.write(DESC, completion(600, 0, 60, false, false, VMX_RXC_GEN));
+        }
+        vmxnet3_rxintr(sc, 0);
+        assert_eq!(sc.ifp().if_ierrors().get(), ierrors + 1);
+        {
+            let g = q.rx.lock();
+            assert!(g.pkt.is_none() && g.discard);
+            assert!(!g.rings[0].maps[0].is_loaded());
+        }
+
+        // A body buffer of the same packet: taken and freed, not a packet's head.
+        q.rx.lock()
+            .comp
+            .write(2 * DESC, completion(0, 1, 60, false, false, VMX_RXC_GEN));
+        vmxnet3_rxintr(sc, 0);
+        {
+            let g = q.rx.lock();
+            assert!(g.pkt.is_none() && g.discard);
+            assert!(!g.rings[1].maps[0].is_loaded());
+        }
+
+        // Its end: taken, and the throwing away stops. The next packet starts as usual.
+        {
+            let mut g = q.rx.lock();
+            let c = &mut g.comp;
+            c.write(3 * DESC, completion(1, 1, 60, false, true, VMX_RXC_GEN));
+            c.write(4 * DESC, completion(1, 0, 100, true, false, VMX_RXC_GEN));
+        }
+        vmxnet3_rxintr(sc, 0);
+        assert_eq!(sc.ifp().if_ierrors().get(), ierrors + 1);
+        let g = q.rx.lock();
+        assert!(!g.discard);
+        assert!(!g.rings[1].maps[1].is_loaded() && !g.rings[0].maps[1].is_loaded());
+        assert_eq!(g.pkt.as_ref().map(|p| p.len), Some(100));
+        assert_eq!(g.next, 5);
     }
 
     #[test]
