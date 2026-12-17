@@ -131,9 +131,9 @@
 //!   expected and returns as for a wrong transfer, where the C's `uaudio_pdata_intr`, which
 //!   accepts that status, would count it played (the sync and record call-backs return on
 //!   any error in both).
-//! - An underrun sends what the ring holds where audio(4) committed its missing block, as the
-//!   C does (`uaudio_underrun`'s "actually silence" is the previous lap's audio): kept, the
-//!   user's decision pending (row 240).
+//! - An underrun sends the block audio(4) committed for it, which audio(4) now fills with
+//!   silence first; the C sent the previous lap's audio there (`uaudio_underrun`'s "actually
+//!   silence"): fixed in audio(4), the user's answer of 2026-12-17 (row 240).
 //! - The call-backs get their status from the USB stack's call (`usbd_get_xfer_status`
 //!   dropped); the transfers keep no buffer pointer: the bytes are the transfer's own DMA
 //!   buffer, reached through it.
@@ -4569,8 +4569,8 @@ impl AudioHw for UaudioHw {
         }
     }
 
-    /// `uaudio_underrun`: audio(4) committed a block it had no data for (row 240: what
-    /// the ring holds there is sent, as the C does).
+    /// `uaudio_underrun`: audio(4) committed a block it had no data for, filled with
+    /// silence (row 240); it is sent as the ring holds it.
     fn underrun(&self, _lk: &mut AudioGuard<'_>) {
         let mut r = self.0.run.lock();
         r.copy_todo += r.pstream.ring_blksz as usize;
@@ -5713,7 +5713,7 @@ mod tests {
             assert_eq!(r.pstream.ring_pos, 1920);
         }
 
-        // an underrun sends what the ring holds next (docs/OPENBSD_BUGS.md row 240)
+        // an underrun sends what the ring holds next (audio(4) silences it first: row 240)
         {
             let mut lk = AUDIO_LOCK.lock();
             hw.underrun(&mut lk);

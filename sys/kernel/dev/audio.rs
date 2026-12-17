@@ -100,6 +100,9 @@
 //!   parameters' negotiation (`audio_setpar`), none of which gives the kernel lock up in the
 //!   drivers here, run in a row as the C's (B13, fixed). B1 to B12 are rows 183 to 194 of
 //!   docs/OPENBSD_BUGS.md, the `audiokqfilter` slip row 195, B13 row 196.
+//! - A play underrun with a driver that has `underrun` (uaudio(4)) commits a block of the
+//!   encoding's silence: the C skips the fill for such drivers, so uaudio sent the audio of one
+//!   ring lap before (row 240, fixed, the user's answer of 2026-12-17).
 //!
 //! ## Redesign
 //! - The softc's mutable words (the rings' counters, the parameters, `mode`, `active`,
@@ -879,6 +882,16 @@ fn pintr<G: ProcGlue>(sc: &AudioSoftc<G>, hw: &Hw, b: &BlockIntr, lk: &mut Audio
     st.play.rdiscard(blksz);
     let underrun = st.play.used < blksz;
     if underrun {
+        // A driver with `underrun` plays the block committed here (uaudio(4) copies it):
+        // silence, not what the ring held one lap before (docs/OPENBSD_BUGS.md row 240,
+        // the user's answer of 2026-12-17; the C commits the stale block).
+        if caps.contains(HwCaps::UNDERRUN) {
+            let (end, _) = st.play.wgetblk();
+            let (sil, n) = st.par.sil();
+            if let Some(m) = st.play.mem.as_deref_mut() {
+                m.fill(end, blksz, &sil[..n]);
+            }
+        }
         st.play.xrun = st.play.xrun.wrapping_add(blksz as u32);
         st.play.wcommit(blksz);
     }
@@ -3817,6 +3830,41 @@ mod tests {
         assert_eq!(fake.count("halt_output"), 1);
         assert_eq!(fake.count("close"), 1);
         assert_eq!(u.st(|st| (st.mode, st.active)), (0, false));
+        config_detach(u.dev, 0).unwrap();
+    }
+
+    #[test]
+    fn a_play_underrun_with_a_driver_underrun_commits_silence() {
+        let _m = machine();
+        let fake = FakeState::new(caps() | HwCaps::UNDERRUN);
+        let u = attach(0, fake, 1);
+        let t = thread_of_root();
+        audioopen::<Kg>(u.dev_t(0), FWRITE, 0, t).unwrap();
+        // the ring holds an earlier lap's audio everywhere
+        {
+            let mut lk = AUDIO_LOCK.lock();
+            let st = u.sc().st.get_mut(&mut lk);
+            let klen = st.play.klen;
+            st.play.mem.as_deref_mut().unwrap().fill(0, klen, &[7]);
+        }
+        // the FIFO full: started
+        let blksz = u.st(|st| st.play.blksz);
+        let mut w = Buf::src(std::vec![2; 2 * blksz]);
+        audiowrite::<Kg>(u.dev_t(0), &mut w, IO_NDELAY).unwrap();
+        assert_eq!(fake.count("start_output"), 1);
+        // a block played: one left, no underrun
+        u.pintr();
+        assert_eq!(u.st(|st| (st.play.used, st.play.xrun)), (blksz, 0));
+        assert_eq!(fake.count("underrun"), 0);
+        // the last block played: the block committed for the driver is silence (row 240)
+        let end = u.st(|st| st.play.wgetblk().0);
+        u.pintr();
+        assert_eq!(u.st(|st| st.play.xrun), blksz as u32);
+        assert_eq!(fake.count("underrun"), 1);
+        let mut blk = std::vec![9u8; blksz];
+        u.st(|st| st.play.mem.as_deref().unwrap().copy_out(end, &mut blk));
+        assert!(blk.iter().all(|&b| b == 0), "silence, not the earlier lap");
+        audioclose::<Kg>(u.dev_t(0), FWRITE, 0, None).unwrap();
         config_detach(u.dev, 0).unwrap();
     }
 
