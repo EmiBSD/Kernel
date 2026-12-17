@@ -2398,11 +2398,15 @@ mod tests {
     /// The sessions of a volume with the reference key as data key 0 (one software session),
     /// and a work unit's extension as `sr_crypto_alloc_resources` makes it.
     fn xts_unit() -> CryptoWu {
-        let key: [u8; 64] = core::array::from_fn(|i| (i * 3 + 1) as u8);
+        xts_unit_with(&core::array::from_fn(|i| (i * 3 + 1) as u8))
+    }
+
+    /// [`xts_unit`] with `key` as data key 0 (the data half, then the tweak half).
+    fn xts_unit_with(key: &[u8; 64]) -> CryptoWu {
         let cri = Cryptoini {
             cri_alg: CRYPTO_AES_XTS,
             cri_klen: 512,
-            cri_key: &key,
+            cri_key: key,
             ..Cryptoini::default()
         };
         let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
@@ -2497,6 +2501,53 @@ mod tests {
             Err(Errno::ENOMEM)
         );
         assert_eq!(none.capacity(), 0);
+    }
+
+    /// IEEE 1619 (IEEE P1619/D16, annex B) XTS-AES-256 vector 10: Key1 (data), Key2
+    /// (tweak), data unit sequence number 0xff, the plain text bytes 0 to 255 twice (one
+    /// 512-byte data unit, one sector) and its ciphertext.
+    const XTS_V10_KEY: &str = concat!(
+        "2718281828459045235360287471352662497757247093699959574966967627",
+        "3141592653589793238462643383279502884197169399375105820974944592",
+    );
+    const XTS_V10_CTX: &str = concat!(
+        "1c3b3a102f770386e4836c99e370cf9bea00803f5e482357a4ae12d414a3e63b",
+        "5d31e276f8fe4a8d66b317f9ac683f44680a86ac35adfc3345befecb4bb188fd",
+        "5776926c49a3095eb108fd1098baec70aaa66999a72a82f27d848b21d4a741b0",
+        "c5cd4d5fff9dac89aeba122961d03a757123e9870f8acf1000020887891429ca",
+        "2a3e7a7d7df7b10355165c8b9a6d0a7de8b062c4500dc4cd120c0f7418dae3d0",
+        "b5781c34803fa75421c790dfe1de1834f280d7667b327f6c8cd7557e12ac3a0f",
+        "93ec05c52e0493ef31a12d3d9260f79a289d6a379bc70c50841473d1a8cc81ec",
+        "583e9645e07b8d9670655ba5bbcfecc6dc3966380ad8fecb17b6ba02469a020a",
+        "84e18e8f84252070c13e9f1f289be54fbc481457778f616015e1327a02b140f1",
+        "505eb309326d68378f8374595c849d84f4c333ec4423885143cb47bd71c5edae",
+        "9be69a2ffeceb1bec9de244fbe15992b11b77c040f12bd8f6a975a44a0f90c29",
+        "a9abc3d4d893927284c58754cce294529f8614dcd2aba991925fedc4ae74ffac",
+        "6e333b93eb4aff0479da9a410e4450e0dd7ae4c6e2910900575da401fc07059f",
+        "645e8b7e9bfdef33943054ff84011493c27b3429eaedb4ed5376441a77ed4385",
+        "1ad77f16f541dfd269d50d6a5f14fb0aab1cbb4c1550be97f7ab4066193c4caa",
+        "773dad38014bd2092fa755c824bb5e54c4f36ffda9fcea70b9c6e693e148c151",
+    );
+
+    /// A sector at block 0xff is the standard's data unit 0xff: the block number is the
+    /// tweak, little-endian, as `aes_xts_reinit` takes the IV.
+    #[test]
+    fn a_sector_is_ieee_1619_vector_10() {
+        let _g = setup_real_memory();
+        let _s = serial();
+        crypto_reset();
+        swcr_reset();
+        swcr_init();
+        let key: [u8; 64] = hex(XTS_V10_KEY).try_into().unwrap();
+        let mut cw = xts_unit_with(&key);
+        let io = cw.io.clone();
+
+        let plain: Vec<u8> = (0..DEV_BSIZE).map(|i| i as u8).collect();
+        let mut buf = plain.clone();
+        sr_crypto_request(&io, &mut cw.descs, &mut buf, 0xff, true, crypto_invoke).unwrap();
+        assert_eq!(buf, hex(XTS_V10_CTX));
+        sr_crypto_request(&io, &mut cw.descs, &mut buf, 0xff, false, crypto_invoke).unwrap();
+        assert_eq!(buf, plain);
     }
 
     #[test]
