@@ -31317,6 +31317,308 @@ native = ["Raid1::scsi_rw"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/softraid_raid5.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid_raid5.rs"]
+status = "redesigned"
+notes = "N7.7f part C, C1: RAID 5 in the kernel, 0 unsafe: Raid5 implements SrDiscipline; a read names where its bytes go by the ccb that owns the target (XorTo: the parity write's own block, or the accumulator a degraded read's first ccb holds), so the interrupt XORs into memory the state lock guards and the transfer is touched only in thread context (U208: parity_blocks before the build, sr_parity_copyout after the unit); the parity machinery (sr_parity_addio, sr_parity_intr, sr_parity_reads, sr_parity_schedule, sr_parity_copyout, sr_parity_failed, StripWalk) shared with RAID 6; the C's row-0 collision start, the NULL swu_xs of recreated DISCIPLINE and rebuild units, the double sd_wu_defq insert of a requeued write and the leaked blocks fixed (docs/OPENBSD_BUGS.md); bsd's copy runs until part D"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Strip"
+native = ["Strip", "StripWalk"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Strip::new"
+native = ["StripWalk::new"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf"
+native = []
+kind = "dropped"
+reason = "the blocks are owned MArrays (CcbData::Owned) and the transfer's bytes are reached through ScsiXfer::data_read/data_write; no pointer type is left"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf::new"
+native = []
+kind = "dropped"
+reason = "the unsafe constructor of a pointer view: the blocks are owned (sr_block_get)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf::as_ptr"
+native = []
+kind = "dropped"
+reason = "no pointer view: the blocks are owned"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Buf::span"
+native = []
+kind = "dropped"
+reason = "no pointer view: a block's length is its MArray's"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs"
+native = []
+kind = "dropped"
+reason = "the discipline's ccbs and units are SdState's slots; the I/O is built in one section of the state's lock"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Io"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes: the plan is built on SdState directly (raid5_build_write, raid5_build_rebuild, sr_parity_addio)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::chunk_no"
+native = []
+kind = "dropped"
+reason = "SdState's io.chunk_no"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::chunk_status"
+native = []
+kind = "dropped"
+reason = "SdState's io.status"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::addio"
+native = ["sr_parity_addio"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::block_get"
+native = ["sys/kernel/dev/softraid.rs::sr_block_get"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::block_put"
+native = []
+kind = "dropped"
+reason = "a block is freed when its ccb lets go of it (SR_CCBF_FREEBUF)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::zero"
+native = []
+kind = "dropped"
+reason = "sr_block_get's blocks are zeroed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::Raid5Ccbs::copy"
+native = ["parity_blocks"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_create"
+native = ["Raid5::create"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::raid5_volume_size"
+native = ["parity_volume_size"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_assemble"
+native = ["Raid5::assemble"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_init"
+native = ["Raid5::init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_openings"
+native = ["Raid5::openings"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::raid5_chunk_state_ok"
+native = ["raid5_chunk_transition_ok"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::raid5_vol_state_ok"
+native = ["sys/kernel/dev/softraid_raid1.rs::raid1_vol_transition_ok"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_chunk_online"
+native = ["chunk_online"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_chunk_rebuild"
+native = ["chunk_rebuild"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_rw"
+native = ["Raid5::scsi_rw", "Raid5::read", "Raid5::write", "Raid5::rw_own", "sr_parity_reads", "sr_parity_schedule"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_rw_strips"
+native = ["Raid5::read", "raid5_build_write", "fold_read"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_regenerate"
+native = ["Raid5::read", "raid5_build_rebuild"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_write"
+native = ["raid5_build_write"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_intr"
+native = ["Raid5::scsi_intr", "sr_parity_intr"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_wu_done"
+native = ["Raid5::scsi_wu_done", "sr_parity_copyout", "sr_parity_failed"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_addio"
+native = ["sr_parity_addio"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid5.rs::sr_raid5_rebuild"
+native = ["Raid5::rebuild"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/softraid_raid6.rs"
+crate = "kernel"
+lz = ["sys/dev/softraid_raid6.rs"]
+status = "redesigned"
+notes = "N7.7f part C, C2: RAID 6 in the kernel, 0 unsafe: Raid6 implements SrDiscipline over RAID 5's parity machinery (StripWalk, sr_parity_addio, fold_read with a Q factor, sr_parity_intr with sr_raid6_xorq, sr_parity_reads, sr_parity_schedule, sr_parity_copyout, sr_parity_failed); the GF(2^8) tables built at compile time, gf_map gone (a 256-byte table on the stack per xorq); the strip map Raid6Geom, the failures raid6_fail; the C's row-0 collision start, the NULL swu_xs of a recreated read unit, the double sd_wu_defq insert of a requeued write and the leaked pbuf/qbuf, block, ccb and opaque fixed (docs/OPENBSD_BUGS.md); bsd's copy runs until part D"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::SrRaid6Opaque"
+native = ["sys/kernel/dev/softraidvar.rs::XorOpaque"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Strip"
+native = ["sys/kernel/dev/softraid_raid5.rs::Strip", "sys/kernel/dev/softraid_raid5.rs::StripWalk", "Raid6Geom"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Strip::new"
+native = ["sys/kernel/dev/softraid_raid5.rs::StripWalk::new", "Raid6Geom::chunks"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf"
+native = []
+kind = "dropped"
+reason = "the blocks are owned MArrays (CcbData::Owned) and the transfer's bytes are reached through ScsiXfer::data_read/data_write; no pointer type is left"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf::new"
+native = []
+kind = "dropped"
+reason = "the unsafe constructor of a pointer view: the blocks are owned (sr_block_get)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf::as_ptr"
+native = []
+kind = "dropped"
+reason = "no pointer view: the blocks are owned"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Buf::span"
+native = []
+kind = "dropped"
+reason = "no pointer view: a block's length is its MArray's"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs"
+native = []
+kind = "dropped"
+reason = "the discipline's ccbs and units are SdState's slots; the I/O is built in one section of the state's lock"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::chunk_status"
+native = []
+kind = "dropped"
+reason = "SdState's io.status, read by raid6_fail"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::addio"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_parity_addio"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::block_get"
+native = ["sys/kernel/dev/softraid.rs::sr_block_get"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::block_put"
+native = []
+kind = "dropped"
+reason = "a block is freed when its ccb lets go of it (SR_CCBF_FREEBUF, an owned MArray dropped)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::zero"
+native = []
+kind = "dropped"
+reason = "sr_block_get's blocks are zeroed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::xorp"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_raid5_xor"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Ccbs::xorq"
+native = ["sr_raid6_xorq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::GF_MAP"
+native = []
+kind = "dropped"
+reason = "no global per-factor table: sr_raid6_xorq makes its factor's 256-byte table on the stack for each call (gf_premul's allocation, its failure and its unlocked install go)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::Raid6Io"
+native = []
+kind = "dropped"
+reason = "the trait over pointer views goes: the plan is built on SdState directly (Raid6::read, raid6_build_write)"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_create"
+native = ["Raid6::create"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::raid6_volume_size"
+native = ["sys/kernel/dev/softraid_raid5.rs::parity_volume_size"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_assemble"
+native = ["Raid6::assemble"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_init"
+native = ["Raid6::init"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_openings"
+native = ["Raid6::openings"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::raid6_chunk_state_ok"
+native = ["sys/kernel/dev/softraid_raid5.rs::raid5_chunk_transition_ok"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_set_chunk_state"
+native = ["Raid6::set_chunk_state", "sys/kernel/dev/softraid_raid5.rs::sr_raid5_set_chunk_state"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::raid6_vol_state_ok"
+native = ["sys/kernel/dev/softraid_raid1.rs::raid1_vol_transition_ok"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_rw"
+native = ["Raid6::scsi_rw", "Raid6::read", "Raid6::write", "sys/kernel/dev/softraid_raid5.rs::sr_parity_reads", "sys/kernel/dev/softraid_raid5.rs::sr_parity_schedule"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_rw_strips"
+native = ["Raid6::read", "raid6_build_write"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_strip"
+native = ["Raid6::read", "raid6_build_write", "raid6_fail", "pq_blocks"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_intr"
+native = ["Raid6::scsi_intr", "sys/kernel/dev/softraid_raid5.rs::sr_parity_intr"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_wu_done"
+native = ["Raid6::scsi_wu_done", "sys/kernel/dev/softraid_raid5.rs::sr_parity_copyout", "sys/kernel/dev/softraid_raid5.rs::sr_parity_failed"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_addio"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_parity_addio", "sys/kernel/dev/softraid_raid5.rs::fold_read", "pq_into"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::sr_raid6_xorp"
+native = ["sys/kernel/dev/softraid_raid5.rs::sr_raid5_xor"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::gf_pow"
+native = ["gf_g"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::gf_premul"
+native = ["sr_raid6_xorq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/softraid_raid6.rs::gf_map"
+native = ["sr_raid6_xorq"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/softraid_concat.rs"
 crate = "kernel"
 lz = ["sys/dev/softraid_concat.rs"]
