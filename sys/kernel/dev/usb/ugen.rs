@@ -92,8 +92,12 @@
 //!   switch's six entry points over its glue until the switch moves (N8). LZ's softc was a
 //!   `#[repr(C)]` struct whose first member was the device, with every endpoint's fields in
 //!   `Cell`s and raw pointers into the softc for the callbacks and the knotes.
-//! - The softc is counted (`Ugen<G>`), its endpoints inline (`eps[number][OUT or IN]`): the
-//!   address of an endpoint is the readers' wait channel, as the C's `sce`. What the open,
+//! - The softc is counted (`Ugen<G>`), its endpoints in one `MArray` of the softc
+//!   (`eps[number][OUT or IN]`), built in place one endpoint pair at a time: inline, the
+//!   softc was 11.5 KB, built on the attaching thread's stack before `make_softc` moved it
+//!   into its `MArc`, which overran the boot stack (the C's softc is `config_attach`'s
+//!   zeroed `malloc`, never on a stack). The address of an endpoint is the readers' wait
+//!   channel, as the C's `sce`. What the open,
 //!   the close, the configuration and the callbacks share (the descriptor, the interface, the
 //!   pipe, the isochronous ring and its transfers) is `EpState`, under the endpoint's mutex
 //!   (`IPL_SOFTUSB`, the C's `splusb()`); the flags (`UGEN_ASLP`, `UGEN_SHORT_OK`) and the
@@ -130,7 +134,7 @@ use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
-use hal::mem::malloc::{M_WAITOK, MArc, MArray};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -154,7 +158,7 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, UnitTable};
+use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable};
 use crate::dev::usb::usb_subr::{
     usbd_fill_deviceinfo, usbd_find_edesc, usbd_find_idesc, usbd_get_cdesc, usbd_set_config_index,
     usbd_set_config_no,
@@ -304,8 +308,10 @@ pub struct Ugen<G: ProcGlue> {
     udev: OnceStatic<DeviceRef>,
     /// `sc_is_open`.
     is_open: [AtomicBool; USB_MAX_ENDPOINTS],
-    /// `sc_endpoints`: `[number][OUT or IN]`.
-    eps: [[UgenEndpoint<G>; 2]; USB_MAX_ENDPOINTS],
+    /// `sc_endpoints`: `[number][OUT or IN]`, `USB_MAX_ENDPOINTS` pairs allocated with the
+    /// softc and built in place (a pair is 720 bytes; the whole array would not fit a
+    /// kernel stack).
+    eps: MArray<[UgenEndpoint<G>; 2]>,
     /// `sc_refcnt`.
     refcnt: AtomicI32,
     /// `sc_secondary`.
@@ -318,7 +324,16 @@ impl<G: ProcGlue> Ugen<G> {
         Self {
             udev: OnceStatic::new(),
             is_open: core::array::from_fn(|_| AtomicBool::new(false)),
-            eps: core::array::from_fn(|_| [UgenEndpoint::new(), UgenEndpoint::new()]),
+            eps: match MArray::new(M_DEVBUF, M_NOWAIT, USB_MAX_ENDPOINTS, |_| {
+                [UgenEndpoint::new(), UgenEndpoint::new()]
+            }) {
+                Some(eps) => eps,
+                // config_make_softc's own failure: the C allocates the endpoints with the
+                // softc.
+                None => kpanic(format_args!(
+                    "config_make_softc: allocation for device softc failed"
+                )),
+            },
             refcnt: AtomicI32::new(0),
             secondary: AtomicBool::new(false),
         }
@@ -519,7 +534,7 @@ pub fn ugen_set_config<G: ProcGlue>(sc: &Ugen<G>, configno: i32) -> UsbdStatus {
 
     // memset(sc->sc_endpoints, 0, sizeof sc->sc_endpoints): no endpoint is open, so no pipe,
     // ring or transfer is dropped here; the clists and knote lists are empty.
-    for ends in &sc.eps {
+    for ends in sc.eps.iter() {
         for sce in ends {
             drop(core::mem::take(&mut *sce.st.lock()));
             sce.state.store(0, Ordering::Release);
@@ -1118,7 +1133,7 @@ pub fn ugen_detach<G: ProcGlue>(dev: &DevRef, sc: &Ugen<G>, _flags: i32) -> Resu
 
     if sc.refcnt.fetch_sub(1, Ordering::AcqRel) > 0 {
         // Wake everyone
-        for ends in &sc.eps {
+        for ends in sc.eps.iter() {
             wakeup_all::<G>(ends[IN].chan());
         }
         // Wait for processes to go away.
