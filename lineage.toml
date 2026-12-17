@@ -5841,6 +5841,12 @@ status = "redesigned"
 license = "BSD-2-clause"
 
 [[module]]
+rust = "sys/kernel/dev/usb/uaudio.rs"
+crate = "kernel"
+lz = ["sys/dev/usb/uaudio.rs"]
+status = "redesigned"
+
+[[module]]
 rust = "sys/kernel/dev/usb/uhidev.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/uhidev.rs"]
