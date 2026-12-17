@@ -55,6 +55,11 @@
 //!   `" at <intrstr>"`.
 //! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, until N10):
 //!   elsewhere the establish fails as the C's does when the controller refuses.
+//! - The detach fails with a child's errno when a child of the adapter (its scsibus and
+//!   the disks below) refuses its own detach, where the C returns 0: the C's `mpi_detach`
+//!   is empty and unmaps the registers under live children (`docs/OPENBSD_BUGS.md` row
+//!   1117); here [`mpi_detach`] detaches them first and the front keeps its interrupt and
+//!   the core when one refuses, as autoconf(9) expects of a parent.
 //!
 //! ## Redesign
 //! - LZ's `MpiPciSoftc` with `struct mpi_softc` embedded first and cast back from the device

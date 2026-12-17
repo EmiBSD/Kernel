@@ -128,7 +128,8 @@
 //!     fixed by shape: each event carries its reply's index, the detach takes its target
 //!     from its own request, and such a context reply is dropped as 1108.
 //!   - 1117: `mpi_pci_detach` unmaps the registers under a live scsibus, bio entry,
-//!     sensors and io handlers; fixed: [`mpi_detach`] detaches them first.
+//!     sensors and io handlers; fixed: [`mpi_detach`] detaches them first, and a child
+//!     that refuses its detach fails mpi's with its errno (`mpi_pci.rs`, its deviations).
 //!   - 1118: the frame addresses are truncated to 32 bits while arm64's tag hands out the
 //!     whole range; fixed: both frame areas are requested below 4 GiB and checked.
 //!   - 1119: attach's failure paths free frames the operational IOC still holds
@@ -1437,7 +1438,9 @@ fn mpi_cfg_fc(core: &MArc<MpiCore>) -> Result<(), Errno> {
 /// A child's refusal to detach, from `config_detach_children`; nothing is taken off then.
 pub fn mpi_detach(core: &MArc<MpiCore>, dev: &DevRef, flags: i32) -> Result<(), Errno> {
     config_detach_children(dev, flags)?;
-    *core.bus.lock() = None;
+    // The scsibus's handle is dropped outside the `IPL_BIO` mutex that held it.
+    let bus = core.bus.lock().take();
+    drop(bus);
 
     if core.bio_on.swap(false, Ordering::AcqRel) {
         bio_unregister(dev);
@@ -3546,6 +3549,21 @@ fn mpi_create_sensors(core: &MArc<MpiCore>) -> Result<(), Errno> {
 
     // count volumes
     let vols = mpi_virtual_links(&bus, core.facts.buswidth).count();
+    mpi_attach_sensors(
+        core,
+        vols,
+        mpi_virtual_links(&bus, core.facts.buswidth).map(|link| link.dev_xname()),
+    )
+}
+
+/// `mpi_create_sensors`' second half: one drive sensor for each of the `vols` volumes, named
+/// by `names` (each volume's disk, the bus's second walk), the refresh task and the sensor
+/// device. A failed task detaches the sensors it attached (bug 1119).
+fn mpi_attach_sensors(
+    core: &MArc<MpiCore>,
+    vols: usize,
+    names: impl Iterator<Item = Option<[u8; 16]>>,
+) -> Result<(), Errno> {
     if vols == 0 {
         return Ok(());
     }
@@ -3560,13 +3578,9 @@ fn mpi_create_sensors(core: &MArc<MpiCore>) -> Result<(), Errno> {
 
     core.sensdev.xname.set(core.xname);
 
-    for (s, link) in sensors
-        .iter()
-        .flatten()
-        .zip(mpi_virtual_links(&bus, core.facts.buswidth))
-    {
+    for (s, name) in sensors.iter().flatten().zip(names) {
         let mut desc = [0u8; 32];
-        if let Some(xname) = link.dev_xname() {
+        if let Some(xname) = name {
             strlcpy(&mut desc, &xname);
         }
         s.desc.set(desc);
@@ -3665,7 +3679,8 @@ mod tests {
     // read and pushed back, a context reply, the time-out policy (1104, 1105, 1107), stray
     // replies (1108), an event acked and its context reply dropped (1116), the cache ioctls
     // with F1 fixed (1101), bio's volume and disk bounds (1102, 1103), the context replies
-    // the C panics on (1125) and bio taken back after a failed IOC page 2.
+    // the C panics on (1125), bio taken back after a failed IOC page 2, the detach (1117),
+    // a failed sensor task (1119) and a SAS target reset from its own request (1116).
 
     extern crate std;
 
@@ -3679,7 +3694,7 @@ mod tests {
     use super::*;
     use crate::dev::bio::bio_registered;
     use crate::dev::bus_dma::FakeDmaTag;
-    use crate::dev::device::{ConfigRow, DriverOps};
+    use crate::dev::device::{ConfigRow, DV_DULL, Device, DriverOps, Ident};
     use crate::dev::pv::virtio::test_node;
     use crate::dev::scsi::scsiconf::SCSIBUS;
     use crate::testutil;
@@ -4800,6 +4815,20 @@ mod tests {
 
     static ROW: Row = Row;
 
+    /// An empty scsibus named `name`, outside the device tree.
+    fn empty_bus(name: &str) -> DevRef {
+        let mut xname = [0u8; 16];
+        xname[..name.len()].copy_from_slice(name.as_bytes());
+        let id = Ident {
+            class: DV_DULL,
+            unit: 0,
+            xname: &xname,
+            row: &ROW,
+            parent: None,
+        };
+        Device::new(&id, 0, SCSIBUS.make_softc(&id))
+    }
+
     fn no_bio(_dev: &DevRef, _cmd: u64, _addr: &mut [u8]) -> Result<(), Errno> {
         Ok(())
     }
@@ -4818,6 +4847,129 @@ mod tests {
         );
         assert!(!bio_registered(&dev));
         assert!(!core.bio_on.load(Ordering::Acquire));
+        assert_eq!(free_slots(&core), 8);
+    }
+
+    #[test]
+    fn detach_takes_back_what_attach_gave() {
+        // Row 1117: the bus's handle, the bio entry and the interrupts, before the front
+        // unmaps the registers.
+        let (core, ioc) = machine(11);
+        let dev = test_node(&ROW, "mpi11");
+        let status: &'static AtomicU16 = Box::leak(Box::new(AtomicU16::new(0)));
+        config_ioc(
+            &core,
+            ioc,
+            Vec::from([(
+                MPI_CONFIG_REQ_PAGE_TYPE_IOC,
+                ioc_pg2(MPI_CFG_RAID_TYPE_RAID_IM),
+            )]),
+            status,
+        );
+        mpi_attach_bio(&core, &dev, no_bio);
+        assert!(bio_registered(&dev));
+        assert!(core.bio_on.load(Ordering::Acquire));
+        *core.bus.lock() = Some(empty_bus("scsibus11"));
+
+        assert_eq!(mpi_detach(&core, &dev, 0), Ok(()));
+        assert!(!bio_registered(&dev));
+        assert!(!core.bio_on.load(Ordering::Acquire));
+        assert!(mpi_bus(&core).is_none());
+        assert!(core.task.lock().is_none());
+        assert_eq!(
+            ioc.read(MPI_INTR_MASK),
+            MPI_INTR_MASK_REPLY | MPI_INTR_MASK_DOORBELL
+        );
+        // A second detach finds nothing left.
+        assert_eq!(mpi_detach(&core, &dev, 0), Ok(()));
+        assert_eq!(free_slots(&core), 8);
+    }
+
+    #[test]
+    fn a_failed_sensor_task_detaches_the_sensors() {
+        // Row 1119: `mpi_create_sensors`' `bad:` freed attached sensors; here they are
+        // detached and nothing is kept.
+        let (core, _ioc) = machine(12);
+        // The sensors' task queue exists before allocations are made to fail.
+        let owner = MArc::erase(core.clone());
+        let task = sensor_task_register_shared(owner, |_| {}, 10).expect("task");
+        sensor_task_unregister(&task);
+
+        let names = || [Some(*b"sd12\0\0\0\0\0\0\0\0\0\0\0\0"), None].into_iter();
+        let mut failed = None;
+        for skip in 0..8 {
+            testutil::fail_pages(skip, 1);
+            let r = mpi_attach_sensors(&core, 2, names());
+            testutil::fail_pages(0, 0);
+            if r == Err(Errno::EIO) {
+                failed = Some(skip);
+                break;
+            }
+            assert_eq!(r, Err(Errno::ENOMEM), "an allocation before the task's");
+        }
+        assert!(failed.is_some(), "the task's allocation failed");
+        assert_eq!(core.sensdev.sensors_count.get(), 0);
+        assert!(core.task.lock().is_none());
+        assert!(core.sensors.get().is_none());
+    }
+
+    #[test]
+    fn a_device_not_responding_is_reset_from_its_own_request() {
+        // Row 1116: the SAS change is queued with its frame, the target reset takes the
+        // target from that frame into its own completion, and a later reuse of the frame
+        // does not change it.
+        let (core, ioc) = machine(13);
+        scsi_ioh_set(
+            &core.evt_detach,
+            mpi_pool(&core),
+            mpi_evt_sas_detach,
+            MArc::erase(core.clone()),
+        );
+        let bus = empty_bus("scsibus13");
+
+        let rcb = 4u16;
+        let at = usize::from(rcb) * MPI_REPLY_SIZE + size_of::<MpiMsgEventReply>();
+        let mut ch: MpiEvtSasChange = zeroed();
+        ch.target = 5;
+        ch.reason = MPI_EVT_SASCH_REASON_NOT_RESPONDING;
+        {
+            let mut st = core.st.lock();
+            st.replies.write(
+                usize::from(rcb) * MPI_REPLY_SIZE,
+                zeroed::<MpiMsgEventReply>(),
+            );
+            st.replies.write(at, ch);
+        }
+        assert!(mpi_evt_sas(&core, &bus, rcb, &ch), "the frame is kept");
+
+        // The handler ran at once: a target reset on a slot, the event's frame given back.
+        assert_eq!(ioc.requests(), 1);
+        let req = ioc.st.lock().unwrap().requests[0];
+        let id = slot_of(&core, req);
+        let tm: MpiMsgScsiTaskRequest = core.st.lock().requests.read(req_off(id));
+        assert_eq!(
+            (tm.function, tm.task_type, tm.target_id),
+            (
+                MPI_FUNCTION_SCSI_TASK_MGMT,
+                MPI_MSG_SCSI_TASK_TYPE_TARGET_RESET,
+                5
+            )
+        );
+        assert_eq!(core.st.lock().ccbs[id].done, Done::SasDetach { target: 5 });
+        let base = core.st.lock().replies.seg().addr as u32;
+        assert_eq!(
+            ioc.pushed(),
+            [base + u32::from(rcb) * MPI_REPLY_SIZE as u32]
+        );
+
+        // The IOC reuses the frame for another change before the reset completes.
+        ch.target = 9;
+        core.st.lock().replies.write(at, ch);
+        let Some(w) = mpi_reply(&core, id as u32) else {
+            std::panic!("the reset's completion");
+        };
+        assert!(matches!(w, Work::SasDetach { target: 5, .. }));
+        mpi_run(&core, w);
         assert_eq!(free_slots(&core), 8);
     }
 }
