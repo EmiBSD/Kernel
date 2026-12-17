@@ -4124,6 +4124,194 @@ lz = ["sys/dev/mii/ukphy_subr.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/mii/rgephyreg.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/rgephyreg.rs"]
+status = "redesigned"
+notes = "N7.8a: rgephy(4)'s registers in the kernel beside bsd's copy (A2 switches re(4) and deletes it); registers u32, bits u16 as LZ's (em(4)'s shared code imports them)"
+
+[[module]]
+rust = "sys/kernel/dev/mii/miidevs.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/miidevs.rs"]
+status = "redesigned"
+notes = "N7.8a: the generated PHY identifiers in the kernel beside bsd's copy, unchanged (partial, as LZ's: the OUIs and models rlphy(4) and rgephy(4) match)"
+
+[[module]]
+rust = "sys/kernel/dev/mii/miivar.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/miivar.rs"]
+status = "redesigned"
+notes = "N7.8a: struct mii_data as MiiData, the driver's media, its interface and its MiiBus set once, and a Mutexed<MiiState> at IPL_NET holding the flags, the instance count, the two media words and every PHY's struct mii_softc (MiiPhyEntry, a one-element MArray block) by address; the PHY list threaded through that table (head, next: O(1) a walk step); the node's softc MiiSoftc is a handle (instance, address, mii_phy_timo); struct mii_phy_funcs is the trait MiiPhy and the three callbacks the trait MiiBus; a PHY being served is a MiiCtx (the guard and the address), whose sleep (MIIF_AUTOTSLEEP) leaves the lock and ends the walk when the PHY left (OPENBSD_BUGS 1209)"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiReadregT"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiWriteregT"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiStatchgT"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiData::mii_readreg"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiData::mii_writereg"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiData::mii_statchg"
+native = ["MiiBus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiPhyFuncs"
+native = ["MiiPhy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc"
+native = ["MiiSoftc", "MiiPhyEntry", "MiiState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::pdata"
+native = ["MiiCtx::mii"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::parent"
+native = ["mii_entry"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::funcs"
+native = ["MiiCtx::phy_service", "MiiCtx::phy_status", "MiiCtx::phy_reset"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_read"
+native = ["MiiCtx::phy_read"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_write"
+native = ["MiiCtx::phy_write"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_service"
+native = ["MiiCtx::phy_service"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_status"
+native = ["MiiCtx::phy_status"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/mii/miivar.rs::MiiSoftc::phy_reset"
+native = ["MiiCtx::phy_reset"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/mii/mii.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/mii.rs"]
+status = "redesigned"
+notes = "N7.8a: mii(4)'s bus layer over MiiData: mii_attach reads and attaches without the lock and links each child at the head after its attach filed its state; the walks (mii_mediachg, mii_tick, mii_pollstat, mii_down) hold the instance's guard; mii_detach unlinks under the lock and detaches after it, offloc tested against MII_OFFSET_ANY (OPENBSD_BUGS 1208); mii_print and mii_submatch over Aux::Typed; mii_pollstat returns the words"
+
+[[module]]
+rust = "sys/kernel/dev/mii/mii_physubr.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/mii_physubr.rs"]
+status = "redesigned"
+notes = "N7.8a: the PHY subroutines over MiiCtx (no lock or spl of their own: the walk's guard is the C's splnet); mii_phy_auto_timeout a shared timeout on the node's softc that finds its PHY under the lock, the cycle broken at detach (Timeout::clear); mii_phy_attach the attach's common stores and the filing of the PHY's state; mii_phy_detach takes it out"
+
+[[module]]
+rust = "sys/kernel/dev/mii/rlphy.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/rlphy.rs"]
+status = "redesigned"
+notes = "N7.8a: rlphy(4) as the unit type Rlphy (Driver on the Mii bus, MiiPhy), RLPHY its Typed attachment; RL_MEDIASTAT local until re(4) is in the kernel; rlphy.c:189's BMCR write of the media table index kept (OPENBSD_BUGS 1210)"
+
+[[module.fn]]
+lz = "sys/dev/mii/rlphy.rs::RLPHY_CA"
+native = ["Rlphy", "RLPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rlphy.rs::RLPHY_CD"
+native = ["Rlphy", "RLPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rlphy.rs::RLPHY_FUNCS"
+native = ["Rlphy"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/mii/rgephy.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/rgephy.rs"]
+status = "redesigned"
+notes = "N7.8a: rgephy(4) as the unit type Rgephy (Driver on the Mii bus, MiiPhy), RGEPHY its Typed attachment; RL_GMEDIASTAT and its bits local until re(4) is in the kernel"
+
+[[module.fn]]
+lz = "sys/dev/mii/rgephy.rs::RGEPHY_CA"
+native = ["Rgephy", "RGEPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rgephy.rs::RGEPHY_CD"
+native = ["Rgephy", "RGEPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/rgephy.rs::RGEPHY_FUNCS"
+native = ["Rgephy"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/mii/ukphy.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/ukphy.rs"]
+status = "redesigned"
+notes = "N7.8a: ukphy(4) as the unit type Ukphy (Driver on the Mii bus, MiiPhy), UKPHY its Typed attachment"
+
+[[module.fn]]
+lz = "sys/dev/mii/ukphy.rs::UKPHY_CA"
+native = ["Ukphy", "UKPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/ukphy.rs::UKPHY_CD"
+native = ["Ukphy", "UKPHY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/mii/ukphy.rs::UKPHY_FUNCS"
+native = ["Ukphy"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/mii/ukphy_subr.rs"
+crate = "kernel"
+lz = ["sys/dev/mii/ukphy_subr.rs"]
+status = "redesigned"
+notes = "N7.8a: ukphy_status over MiiCtx, the words built in locals"
+
+[[module]]
 rust = "sys/kernel/dev/mulaw.rs"
 crate = "kernel"
 lz = ["sys/dev/mulaw.rs"]
