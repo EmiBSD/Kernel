@@ -76,9 +76,13 @@
 //!   `": can't map registers\n"` and the attach returns with nothing mapped, the line and
 //!   the give-up of the fdt drivers whose `bus_space_map` fails (amliic.c); the C panics
 //!   (row 1507).
-//! - Kept as the C, waiting for the user: a version 2 device is offered feature word 0
-//!   only and never told `FEATURES_OK`, and its `setup_queue` of a queue with no ring
-//!   (address 0) still writes `QUEUE_READY` 1 (rows 1508, 1509).
+//! - A version 2 (modern) device negotiates as virtio 1.0 asks and as virtio_pci does for
+//!   its 1.0 devices: both feature words, `VERSION_1` (and `ACCESS_PLATFORM`) offered,
+//!   `FEATURES_OK` set and checked, `"<xname>: Feature negotiation failed\n"` and `FAILED`
+//!   when the device refuses; the C reads and writes feature word 0 only and never sets
+//!   `FEATURES_OK`, so a modern device runs with no feature applied (row 1508). Its
+//!   `setup_queue` of a queue with no ring (address 0) writes `QUEUE_READY` 0; the C writes
+//!   1 (row 1509).
 //! - The DMA tag is asked of the node's offer ([`FdtArgs::dmat`]) once a device was found
 //!   (the C copies `fa_dmat` first; an offer makes its tag when asked, and most nodes have no
 //!   device), and a node whose offer made none is answered `"<xname>: no DMA tag\n"`; the
@@ -145,8 +149,10 @@ use crate::dev::pv::virtio::{
 };
 use crate::dev::pv::virtioreg::{
     VIRTIO_CONFIG_DEVICE_STATUS_ACK, VIRTIO_CONFIG_DEVICE_STATUS_DRIVER,
-    VIRTIO_CONFIG_DEVICE_STATUS_FAILED, VIRTIO_CONFIG_DEVICE_STATUS_RESET, VIRTIO_F_ANY_LAYOUT,
-    VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC, VIRTIO_PAGE_SIZE,
+    VIRTIO_CONFIG_DEVICE_STATUS_FAILED, VIRTIO_CONFIG_DEVICE_STATUS_FEATURES_OK,
+    VIRTIO_CONFIG_DEVICE_STATUS_RESET, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_ANY_LAYOUT,
+    VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC,
+    VIRTIO_F_VERSION_1, VIRTIO_PAGE_SIZE,
 };
 
 /// `VIRTIO_MMIO_MAGIC`: "virt" in little-endian order.
@@ -329,8 +335,8 @@ impl VirtioMmioCore {
     }
 
     /// `virtio_mmio_setup_queue`: the queue's size, then version 1's page number of the
-    /// ring, or version 2's three addresses and `QUEUE_READY` (written for a queue with no
-    /// ring too, as the C: row 1509).
+    /// ring, or version 2's three addresses and `QUEUE_READY`: 1 for a ring, 0 for a queue
+    /// with no ring (address 0), which the C also told ready (row 1509).
     fn setup_queue(&self, q: &QueueSetup) {
         self.write(VIRTIO_MMIO_QUEUE_SEL, u32::from(q.index));
         self.write(VIRTIO_MMIO_QUEUE_NUM, self.read(VIRTIO_MMIO_QUEUE_NUM_MAX));
@@ -349,7 +355,7 @@ impl VirtioMmioCore {
             self.write(VIRTIO_MMIO_QUEUE_AVAIL_HIGH, (avail >> 32) as u32);
             self.write(VIRTIO_MMIO_QUEUE_USED_LOW, used as u32);
             self.write(VIRTIO_MMIO_QUEUE_USED_HIGH, (used >> 32) as u32);
-            self.write(VIRTIO_MMIO_QUEUE_READY, 1);
+            self.write(VIRTIO_MMIO_QUEUE_READY, u32::from(q.addr != 0));
         }
     }
 
@@ -372,9 +378,14 @@ impl VirtioMmioCore {
         }
     }
 
-    /// `virtio_mmio_negotiate_features` with `sc_driver_features` = `driver`: feature word 0
-    /// only, on version 2 too (row 1508, kept as the C).
-    fn negotiate_features(&self, mut driver: u64, names: Option<&[VirtioFeatureName]>) -> Features {
+    /// `virtio_mmio_negotiate_features` with `sc_driver_features` = `driver`: version 1's
+    /// feature word 0, or version 2's virtio 1.0 handshake ([`Self::negotiate_features_10`];
+    /// the C negotiates word 0 on both, row 1508).
+    fn negotiate_features(
+        &self,
+        mut driver: u64,
+        names: Option<&[VirtioFeatureName]>,
+    ) -> Result<Features, Errno> {
         let child_flags = self.child.lock().child().map_or(0, |c| c.row().flags());
 
         // We enable indirect descriptors by default. They can be switched off by setting bit 1
@@ -397,6 +408,10 @@ impl VirtioMmioCore {
         }
 
         driver |= VIRTIO_F_ANY_LAYOUT;
+        if self.version != 1 {
+            return self.negotiate_features_10(driver, names);
+        }
+
         self.write(VIRTIO_MMIO_HOST_FEATURES_SEL, 0);
         let host = u64::from(self.read(VIRTIO_MMIO_HOST_FEATURES));
         let negotiated = host & driver;
@@ -407,11 +422,74 @@ impl VirtioMmioCore {
         }
         self.write(VIRTIO_MMIO_GUEST_FEATURES_SEL, 0);
         self.write(VIRTIO_MMIO_GUEST_FEATURES, negotiated as u32);
-        Features {
+        Ok(Features {
             active: negotiated,
             indirect: negotiated & VIRTIO_F_RING_INDIRECT_DESC != 0,
             version_1: false,
+        })
+    }
+
+    /// Version 2's virtio 1.0 negotiation (virtio 1.0, 3.1.1 and 4.2.3.1; virtio_pci's
+    /// `virtio_pci_negotiate_features_10` over mmio's registers): both feature words read
+    /// and written through their selectors, `VERSION_1` offered, `FEATURES_OK` set and read
+    /// back. A device that clears it, or does not offer `VERSION_1`, is told `FAILED` and the
+    /// child's attach fails, as virtio_pci's (row 1508).
+    fn negotiate_features_10(
+        &self,
+        mut driver: u64,
+        names: Option<&[VirtioFeatureName]>,
+    ) -> Result<Features, Errno> {
+        driver |= VIRTIO_F_VERSION_1;
+        // As virtio_pci's: accepted when offered, since every DMA goes through the tag.
+        driver |= VIRTIO_F_ACCESS_PLATFORM;
+        // notify on empty is 0.9 only
+        driver &= !VIRTIO_F_NOTIFY_ON_EMPTY;
+        self.write(VIRTIO_MMIO_HOST_FEATURES_SEL, 0);
+        let mut host = u64::from(self.read(VIRTIO_MMIO_HOST_FEATURES));
+        self.write(VIRTIO_MMIO_HOST_FEATURES_SEL, 1);
+        host |= u64::from(self.read(VIRTIO_MMIO_HOST_FEATURES)) << 32;
+
+        let negotiated = host & driver;
+        if VIRTIO_DEBUG > 0
+            && let Some(names) = names
+        {
+            virtio_log_features(host, negotiated, names);
         }
+        self.write(VIRTIO_MMIO_GUEST_FEATURES_SEL, 0);
+        self.write(VIRTIO_MMIO_GUEST_FEATURES, negotiated as u32);
+        self.write(VIRTIO_MMIO_GUEST_FEATURES_SEL, 1);
+        self.write(VIRTIO_MMIO_GUEST_FEATURES, (negotiated >> 32) as u32);
+        self.set_status(VIRTIO_CONFIG_DEVICE_STATUS_FEATURES_OK);
+
+        if self.get_status() & VIRTIO_CONFIG_DEVICE_STATUS_FEATURES_OK == 0 {
+            printf(format_args!(
+                "{}: Feature negotiation failed\n",
+                self.xname()
+            ));
+            self.write(
+                VIRTIO_MMIO_STATUS,
+                VIRTIO_CONFIG_DEVICE_STATUS_FAILED as u32,
+            );
+            return Err(Errno::ENXIO);
+        }
+
+        if negotiated & VIRTIO_F_VERSION_1 == 0 {
+            if VIRTIO_DEBUG > 0 {
+                printf(format_args!(
+                    "virtio_mmio_negotiate_features_10: Host rejected Version_1\n"
+                ));
+            }
+            self.write(
+                VIRTIO_MMIO_STATUS,
+                VIRTIO_CONFIG_DEVICE_STATUS_FAILED as u32,
+            );
+            return Err(Errno::EINVAL);
+        }
+        Ok(Features {
+            active: negotiated,
+            indirect: negotiated & VIRTIO_F_RING_INDIRECT_DESC != 0,
+            version_1: true,
+        })
     }
 
     /// `virtio_mmio_intr`: check and ack the interrupt, then the configuration change and the
@@ -729,7 +807,7 @@ impl VirtioTransport for MmioHandle {
         driver: u64,
         names: Option<&[VirtioFeatureName]>,
     ) -> Result<Features, Errno> {
-        Ok(self.0.negotiate_features(driver, names))
+        self.0.negotiate_features(driver, names)
     }
     /// `sc_vqs`, `sc_nvqs` and `sc_config_change` from the child, then the interrupt.
     fn attach_finish(
@@ -1341,20 +1419,35 @@ mod tests {
         assert_eq!(testutil::printf_count(line), before + 1);
     }
 
-    // Version 2: no guest page size; the queue's three addresses, high and low words, and
-    // `QUEUE_READY`, for a queue with no ring too (row 1509, kept as the C); feature word 0
-    // only (row 1508, kept as the C).
+    // Version 2: no guest page size; virtio 1.0's negotiation (row 1508: the C wrote word 0
+    // only and never `FEATURES_OK`); the queue's three addresses, high and low words, and
+    // `QUEUE_READY` 1, and 0 for a queue with no ring (row 1509: the C wrote 1). The fake
+    // registers have one feature word, so the device offers `(1 << 28) | 1` in both: word 1's
+    // bit 0 is `VERSION_1`.
     #[test]
     fn a_version_2_device_writes_the_ring_addresses() {
         let (_m, _t, fa) = machine(false, false, device(2, 1));
         let (dev, core) = attached(&fa);
         assert_eq!(core.version, 2);
         assert_eq!(core.read(VIRTIO_MMIO_GUEST_PAGE_SIZE), 0);
-        assert_eq!(core.read(VIRTIO_MMIO_GUEST_FEATURES), 1 << 28);
         let Some(f) = *FEATURES.lock().unwrap() else {
             panic!("not negotiated");
         };
-        assert!(!f.version_1);
+        assert_eq!(
+            (f.active, f.indirect, f.version_1),
+            ((1 << 28) | VIRTIO_F_VERSION_1, true, true)
+        );
+        // Word 1 last: `VERSION_1`'s bit.
+        assert_eq!(core.read(VIRTIO_MMIO_HOST_FEATURES_SEL), 1);
+        assert_eq!(core.read(VIRTIO_MMIO_GUEST_FEATURES_SEL), 1);
+        assert_eq!(core.read(VIRTIO_MMIO_GUEST_FEATURES), 1);
+        // RESET, ACK, DRIVER, FEATURES_OK; DRIVER_OK never came (no interrupt).
+        assert_eq!(
+            core.get_status(),
+            VIRTIO_CONFIG_DEVICE_STATUS_ACK
+                | VIRTIO_CONFIG_DEVICE_STATUS_DRIVER
+                | VIRTIO_CONFIG_DEVICE_STATUS_FEATURES_OK
+        );
         let t = virtio_mmio_transport(&dev);
         t.setup_queue(&QueueSetup {
             index: 1,
@@ -1389,7 +1482,45 @@ mod tests {
             vector: None,
         });
         assert_eq!(core.read(VIRTIO_MMIO_QUEUE_DESC_LOW), 0);
-        assert_eq!(core.read(VIRTIO_MMIO_QUEUE_READY), 1, "as the C");
+        core.write(VIRTIO_MMIO_QUEUE_READY, 1);
+        t.setup_queue(&QueueSetup {
+            index: 1,
+            num: 8,
+            addr: 0,
+            avail_off: 0x80,
+            used_off: 0x1000,
+            vector: None,
+        });
+        assert_eq!(core.read(VIRTIO_MMIO_QUEUE_READY), 0, "no ring, not ready");
+    }
+
+    // A version 2 device that does not offer `VERSION_1`: told `FAILED`, `EINVAL` to the
+    // child, as virtio_pci's 1.0 path. A version 1 device is not asked for it: word 0 only.
+    #[test]
+    fn a_version_2_device_without_version_1_is_failed() {
+        {
+            let (_m, _t, fa) = machine(true, false, device(2, 1));
+            let (_dev, core) = attached(&fa);
+            core.write(VIRTIO_MMIO_HOST_FEATURES, 1 << 28);
+            core.write(VIRTIO_MMIO_STATUS, 0);
+            assert!(matches!(
+                core.negotiate_features(0, None),
+                Err(Errno::EINVAL)
+            ));
+            assert_eq!(core.get_status(), VIRTIO_CONFIG_DEVICE_STATUS_FAILED);
+            assert_eq!(core.read(VIRTIO_MMIO_GUEST_FEATURES_SEL), 1);
+        }
+
+        let (_m, _t, fa) = machine(true, false, device(1, 1));
+        let (_dev, core) = attached(&fa);
+        core.write(VIRTIO_MMIO_HOST_FEATURES, 1 << 28);
+        core.write(VIRTIO_MMIO_STATUS, 0);
+        let Ok(f) = core.negotiate_features(0, None) else {
+            panic!("version 1 refused");
+        };
+        assert_eq!((f.active, f.version_1), (1 << 28, false));
+        assert_eq!(core.get_status(), 0, "no FEATURES_OK on version 1");
+        assert_eq!(core.read(VIRTIO_MMIO_GUEST_FEATURES_SEL), 0);
     }
 
     // The C's two endings of a device without a working child: no driver matched, or its
