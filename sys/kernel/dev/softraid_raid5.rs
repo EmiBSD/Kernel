@@ -74,6 +74,11 @@
 //!   degraded read of one fails.
 //! - `sr_raid5_scrub` is `#if 0` in the C and is not written.
 //! - `DNPRINTF` calls are left out (`SR_DEBUG` is not configured).
+//! - A rebuild step locks the row it rebuilds: the C's `swu_blk_start = (strip_no /
+//!   chunk_count) * row_size` divides the chunk's strip, which is already the row, by the
+//!   data chunks once more, so the step for row `R` locked row `R / (n - 1)` and a client
+//!   write to row `R` was not deferred behind it: the rebuilt chunk got a stale strip and
+//!   was then marked online (docs/OPENBSD_BUGS.md).
 //! - The rebuild of a volume of fewer than two data chunks does nothing (the C divides by
 //!   zero; `createraid` never makes one).
 //! - Kept as the C: a write's strips are planned one by one, each with its own parity write
@@ -1236,8 +1241,9 @@ impl SrDiscipline for Raid5 {
             self.step_lba.store(chunk_lba, Ordering::Relaxed);
             self.step_len.store(len, Ordering::Relaxed);
             // Collide write work unit with read work unit; block I/O to this strip while we
-            // rebuild it.
-            let blk_start = (strip_no / chunk_count) * row_size;
+            // rebuild it: the chunk's strip `strip_no` is the volume's row `strip_no` (the C
+            // divides it by the data chunks once more and locks another row).
+            let blk_start = strip_no * row_size;
             let blk_end = blk_start + row_size - 1;
             let r = st.unit(w_r);
             r.state = SR_WU_INPROGRESS;
@@ -2089,6 +2095,74 @@ mod tests {
         let strip = STRIP;
         assert_eq!(a.disk[2][..strip], good[..strip], "the first strip only");
         assert_ne!(a.disk[2][strip..2 * strip], good[strip..2 * strip]);
+    }
+
+    #[test]
+    fn a_write_into_the_row_being_rebuilt_waits_for_the_step() {
+        // 4 chunks, chunk 3 rebuilt from row 2: the step locks row 2 (the C's row 0), and a
+        // client write into row 2 is deferred behind it.
+        let mut a = array(4);
+        let size = a.size();
+        let mut model = bytes(51, size);
+        for off in (0..size).step_by(STRIP) {
+            a.write(off, &model[off..off + STRIP]);
+        }
+        let row_size = 3 * STRIP as i64 / 512;
+        a.set(3, BIOC_SDREBUILD);
+        a.sd.meta.write().md.ssd_rebuild = 2 * row_size;
+        let sd = a.sd.clone();
+        let t = std::thread::spawn(move || sd.dis.rebuild(&sd, count_save));
+        // The step of row 2, its reads pending.
+        let step = loop {
+            {
+                let st = a.sd.state.lock();
+                let s = &*st;
+                let found = s
+                    .wu_pendq
+                    .iter(&s.wu)
+                    .find(|&i| s.wu[i].flags & SR_WUF_REBUILD != 0)
+                    .map(|i| (s.wu[i].blk_start, s.wu[i].blk_end));
+                if let Some(f) = found {
+                    break f;
+                }
+            }
+            assert!(!t.is_finished(), "the rebuild stopped before its step");
+            std::thread::yield_now();
+        };
+        assert_eq!(step, (2 * row_size, 3 * row_size - 1), "row 2 locked");
+        let off = 2 * row_size as usize * 512 + 4096;
+        let data = bytes(52, 8192);
+        let w = a.unit(false, (off / 512) as u32, &data);
+        assert_eq!(a.sd.dis.scsi_rw(&a.sd, w), Ok(()));
+        {
+            let mut st = a.sd.state.lock();
+            let r = collider_of(&st, w).expect("the write's reads");
+            assert_eq!(
+                st.unit(r).state,
+                SR_WU_DEFERRED,
+                "behind the rebuild's step"
+            );
+        }
+        while !t.is_finished() {
+            a.run();
+            std::thread::yield_now();
+        }
+        a.run();
+        t.join().expect("the rebuild");
+        sr_wu_put(&a.sd, w);
+        let d = done();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].0, XS_NOERROR);
+        model[off..off + data.len()].copy_from_slice(&data);
+        assert_eq!(a.sd.state.lock().io.status(3), BIOC_SDONLINE);
+        assert_parity(&a);
+        for off in (0..size).step_by(STRIP) {
+            assert_eq!(
+                a.read(off, STRIP),
+                model[off..off + STRIP],
+                "strip at {off}"
+            );
+        }
     }
 
     #[test]
