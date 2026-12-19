@@ -142,11 +142,15 @@
 //! - `viogpu_send_cmd` is three steps, [`viogpu_cmd_submit`], [`viogpu_vq_done`] polled after
 //!   `Virtqueue::check` and [`viogpu_cmd_reply`], so the host tests can answer for the device
 //!   between them; the C's order of syncs and descriptors is unchanged.
-//! - `viogpu_ca`/`viogpu_cd` -> [`ViogpuDriver`], a [`DriverOps`] generic over the glue the
+//! - `viogpu_ca`/`viogpu_cd` -> [`ViogpuDriver`], a `DriverOps` generic over the glue the
 //!   console's `wsdisplay_cnattach` runs with; `cfdata[]`'s `viogpu* at virtio?` row names a
 //!   static of it (`Cfdata::native`). `viogpu_accessops` -> [`ViogpuDisplay`]'s
 //!   `WsDisplay`; `viogpu_wsmmap` is arm64's `_dmamem_mmap` of the one segment (its address
 //!   plus the offset, no `PMAP_NOCACHE`: `BUS_DMA_WAITOK` asks for none).
+//! - N7.14b (U92): `viogpu_ca` is a [`Driver`] on the `Virtio` bus, generic over the glue as
+//!   before, its `Typed` static the glue's (`bsd`'s `ioconf.rs`); its softc [`Viogpu`] is
+//!   allocated by `Typed` with the C's `M_NOWAIT` and `config_make_softc`'s panic, where the
+//!   hand-written one slept (`M_WAITOK`).
 
 use alloc::boxed::Box;
 use core::marker::PhantomData;
@@ -172,11 +176,11 @@ use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::dev::autoconf::config_found_sm;
 use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    Aux, Bus, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
 };
 use crate::dev::pv::virtio::{
-    ChildRef, VIRTIO_DEBUG, VirtioArgs, VirtioChild, VirtioFeatureName, VirtioTransport, Virtqueue,
-    virtio_attach_finish,
+    ChildRef, VIRTIO_DEBUG, Virtio, VirtioArgs, VirtioChild, VirtioFeatureName, VirtioTransport,
+    Virtqueue, virtio_attach_finish,
 };
 use crate::dev::pv::virtioreg::PCI_PRODUCT_VIRTIO_GPU;
 use crate::dev::rasops::rasops::{
@@ -918,19 +922,6 @@ pub struct ViogpuDisplay(&'static ViogpuSc);
 /// `wsdisplay_cnattach` runs with.
 pub struct ViogpuDriver<G>(PhantomData<fn() -> G>);
 
-impl<G> ViogpuDriver<G> {
-    /// The driver.
-    pub const fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
-impl<G> Default for ViogpuDriver<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// `viogpu_feature_names[]` with `VIRTIO_DEBUG`.
 static VIOGPU_FEATURE_NAMES_DEBUG: [VirtioFeatureName; 2] = [
     VirtioFeatureName {
@@ -1635,40 +1626,27 @@ impl WsDisplay for ViogpuDisplay {
     }
 }
 
-impl<G: ProcGlue> DriverOps for ViogpuDriver<G> {
-    fn name(&self) -> &'static [u8] {
-        b"viogpu"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl<G: ProcGlue> Driver for ViogpuDriver<G> {
+    const NAME: &'static [u8] = b"viogpu";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Virtio;
+    type Softc = Viogpu;
+
+    fn units() -> &'static UnitTable {
         &VIOGPU_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(
-            M_DEVBUF,
-            M_WAITOK,
-            Viogpu {
-                core: OnceStatic::new(),
-                sc: OnceStatic::new(),
-            },
-        ) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
+    fn softc(_id: &Ident<'_>) -> Viogpu {
+        Viogpu {
+            core: OnceStatic::new(),
+            sc: OnceStatic::new(),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        VirtioArgs::of_aux(aux).map_or(0, viogpu_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, va: &VirtioArgs) -> i32 {
+        viogpu_match(va)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let (Some(parent), Some(va)) = (parent, VirtioArgs::of_aux(aux)) else {
-            kpanic(format_args!("{}: not a virtio device", dev.xname()));
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, _sc: &Viogpu, va: &VirtioArgs) {
+        let Some(parent) = parent else {
+            kpanic(format_args!("{}: {}", dev.xname(), Virtio::MISS));
         };
         viogpu_attach::<G>(parent, dev, va);
     }
@@ -1712,7 +1690,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::dev::device::ConfigRow;
+    use crate::dev::device::{ConfigRow, DriverOps, Typed};
     use crate::dev::pv::virtio::{FakeTransport, fake_transport, test_node};
     use crate::dev::pv::virtioreg::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use crate::dev::rasops::rasops::tests::{cfg, init, setup};
@@ -1721,7 +1699,7 @@ mod tests {
     crate::test_file_glue!(Files, Procs);
     crate::test_proc_glue!(Procs, Files);
 
-    static VIOGPU: ViogpuDriver<Procs> = ViogpuDriver::new();
+    static VIOGPU: Typed<ViogpuDriver<Procs>> = Typed::NEW;
 
     /// A `viogpu* at virtio?` row.
     struct Row;

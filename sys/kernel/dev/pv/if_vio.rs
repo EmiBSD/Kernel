@@ -162,6 +162,11 @@
 //!   read out of the first buffer once the map gave it back; one buffer's step is
 //!   [`vio_rx_buf`]. `vio_tx_offload` writes the TSO checksum fold through the buffer the
 //!   TCP header is in (`m_copyback` when that buffer is read-only).
+//! - N7.14b (U92): `vio_ca` is a `Driver` on the `Virtio` bus behind the `Typed` static [`VIO`]
+//!   instead of a hand-written `DriverOps`; its softc [`Vio`] is allocated by `Typed` with the
+//!   C's `M_NOWAIT` and `config_make_softc`'s panic, where the hand-written one slept
+//!   (`M_WAITOK`). Its `ncpus > 1` reads `hal::cpu::ncpus`, which `cargo xtask drivers --check`
+//!   allows every driver since the user's F2 of 2026-12-19.
 
 use alloc::boxed::Box;
 use core::mem::offset_of;
@@ -197,11 +202,11 @@ use crate::base::prf::{Str, printf};
 use crate::dev::autoconf::device_lookup;
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
 use crate::dev::device::{
-    Aux, CD_COCOVM, DV_IFNET, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    Bus, CD_COCOVM, DV_IFNET, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::intrmap::{Intrmap, intrmap_create};
 use crate::dev::pv::virtio::{
-    ChildRef, Features, QueueSetup, VIRTIO_DEBUG, VecWork, VirtioArgs, VirtioChild,
+    ChildRef, Features, QueueSetup, VIRTIO_DEBUG, VecWork, Virtio, VirtioArgs, VirtioChild,
     VirtioFeatureName, VirtioTransport, Virtqueue, virtio_attach_finish, virtio_reinit_begin,
     virtio_reinit_end, virtio_reset,
 };
@@ -860,7 +865,7 @@ static VIO_UNITS: UnitTable = UnitTable::new();
 pub struct VioDriver;
 
 /// The driver `cfdata[]`'s `vio* at virtio?` row names (`Cfdata::native`).
-pub static VIO: VioDriver = VioDriver;
+pub static VIO: Typed<VioDriver> = Typed::NEW;
 
 /// `vio_match`: the virtio network device.
 pub fn vio_match(va: &VirtioArgs) -> i32 {
@@ -2870,39 +2875,27 @@ impl MediaCallbacks for VioCore {
     }
 }
 
-impl DriverOps for VioDriver {
-    fn name(&self) -> &'static [u8] {
-        b"vio"
-    }
-    fn class(&self) -> Devclass {
-        DV_IFNET
-    }
-    fn mode(&self) -> i32 {
-        CD_COCOVM
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for VioDriver {
+    const NAME: &'static [u8] = b"vio";
+    const CLASS: Devclass = DV_IFNET;
+    const MODE: i32 = CD_COCOVM;
+    type Bus = Virtio;
+    type Softc = Vio;
+
+    fn units() -> &'static UnitTable {
         &VIO_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(
-            M_DEVBUF,
-            M_WAITOK,
-            Vio {
-                core: OnceStatic::new(),
-            },
-        ) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
+    fn softc(_id: &Ident<'_>) -> Vio {
+        Vio {
+            core: OnceStatic::new(),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        VirtioArgs::of_aux(aux).map_or(0, vio_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, va: &VirtioArgs) -> i32 {
+        vio_match(va)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let (Some(parent), Some(va)) = (parent, VirtioArgs::of_aux(aux)) else {
-            kpanic(format_args!("{}: not a virtio device", dev.xname()));
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, _sc: &Vio, va: &VirtioArgs) {
+        let Some(parent) = parent else {
+            kpanic(format_args!("{}: {}", dev.xname(), Virtio::MISS));
         };
         vio_attach(parent, dev, va);
     }
@@ -2930,14 +2923,23 @@ pub fn vio_test_attach(
         row,
         parent: Some(parent),
     };
-    let dev = crate::dev::device::Device::new(&id, 0, VIO.make_softc(&id));
+    let dev = crate::dev::device::Device::new(
+        &id,
+        0,
+        crate::dev::device::DriverOps::make_softc(&VIO, &id),
+    );
     let va = VirtioArgs {
         devid: PCI_PRODUCT_VIRTIO_NETWORK,
         nintr,
         transport: crate::dev::pv::virtio::fake_transport,
     };
     kernel_lock();
-    VIO.attach(Some(parent), &dev, &Aux::Typed(&va));
+    crate::dev::device::DriverOps::attach(
+        &VIO,
+        Some(parent),
+        &dev,
+        &crate::dev::device::Aux::Typed(&va),
+    );
     kernel_unlock();
     vio_of(&dev)
 }
@@ -2997,7 +2999,7 @@ mod tests {
     use std::{assert, assert_eq, assert_ne};
 
     use super::*;
-    use crate::dev::device::{ConfigRow, Device};
+    use crate::dev::device::{Aux, ConfigRow, Device, DriverOps};
     use crate::dev::intrmap::testcpus;
     use crate::dev::pv::virtio::{FakeEvent, FakeTransport, fake_transport, test_node};
     use crate::net::mbuf::{MT_DATA, m_gethdr};

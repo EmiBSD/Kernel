@@ -269,7 +269,8 @@ static SIMPLEFB: kernel::dev::device::Typed<SimplefbDriver<BsdProcGlue>> =
 pub static VIOGPU_CD: Cfdriver = Cfdriver::new(b"viogpu", DV_DULL, 0);
 
 /// The kernel's viogpu over `bsd`'s glue, as [`SIMPLEFB`].
-static VIOGPU: ViogpuDriver<crate::kern::proc_glue::BsdProcGlue> = ViogpuDriver::new();
+static VIOGPU: kernel::dev::device::Typed<ViogpuDriver<BsdProcGlue>> =
+    kernel::dev::device::Typed::NEW;
 
 /// `plgpio_cd`: the name `cfdata[49]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::fdt::plgpio::PLGPIO`, the row's `Cfdata::native`, N7.12b). Scaffolding
