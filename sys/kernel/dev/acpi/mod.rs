@@ -27,7 +27,9 @@
 //! `acpi_machdep`, so it is built where that is, with `acpivar`, whose types name the
 //! interpreter's (`NodeId`); N10 brings amd64's `acpi_machdep`. The three files of part A
 //! stay built everywhere: `bsd`'s re-export of them serves its legacy files on every
-//! target.
+//! target. Part D brings acpi(4)'s machine-independent children of arm64's kernel
+//! configuration: acpimcfg(4) (`acpimcfg`), ipmi(4)'s and pluart(4)'s ACPI attachments
+//! (`ipmi_acpi`, `pluart_acpi`).
 
 pub mod acpidev;
 pub mod acpireg;
@@ -37,9 +39,15 @@ pub mod acpiutil;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/acpi/acpi.c
 pub mod acpi;
 #[cfg(target_arch = "aarch64")]
+pub mod acpimcfg;
+#[cfg(target_arch = "aarch64")]
 pub mod acpivar;
 #[cfg(target_arch = "aarch64")]
 pub mod amltypes;
 #[cfg(target_arch = "aarch64")]
 pub mod dsdt;
+#[cfg(target_arch = "aarch64")]
+pub mod ipmi_acpi;
+#[cfg(target_arch = "aarch64")]
+pub mod pluart_acpi;
 /* </CODE> */

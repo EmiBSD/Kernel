@@ -51,6 +51,9 @@
 //! ([`crate::dev::ofw::ofw_clock`]: `clock_enable_all`, `clock_get_frequency`). On QEMU's
 //! `virt` the PL011's `clocks` are the root's `apb-pclk`, a 24 MHz `fixed-clock`.
 //!
+//! The same [`DriverOps`] serve the ACPI attachment (`pluart* at acpi?`,
+//! [`crate::dev::acpi::pluart_acpi`], N7.11a part D): the arguments' type says which.
+//!
 //! ## Deviations
 //! - The registers are mapped before the interrupt is established (the C establishes first,
 //!   `pluart_fdt.c:80-86`): the handler's port holds its mapping. A failed map is the C's
@@ -74,6 +77,8 @@ use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
+use crate::dev::acpi::acpivar::AcpiAttachArgs;
+use crate::dev::acpi::pluart_acpi::{pluart_acpi_attach, pluart_acpi_match};
 use crate::dev::arm64::fdt::{FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::arm_intr_establish_fdt;
 use crate::dev::device::{
@@ -126,13 +131,24 @@ impl<G: ProcGlue> DriverOps for PluartDriver<G> {
         }
     }
     fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, pluart_fdt_match)
+        if let Some(fa) = FdtArgs::of_aux(aux) {
+            return pluart_fdt_match(fa);
+        }
+        aux.downcast_ref::<AcpiAttachArgs>()
+            .map_or(0, pluart_acpi_match)
     }
     fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
+        let sc = if let Some(fa) = FdtArgs::of_aux(aux) {
+            pluart_fdt_attach(self, dev.xname_bytes(), dev.unit(), fa)
+        } else if let Some(aaa) = aux.downcast_ref::<AcpiAttachArgs>() {
+            pluart_acpi_attach(self, dev.xname_bytes(), dev.unit(), aaa)
+        } else {
+            kpanic(format_args!(
+                "{}: neither a device-tree node nor an ACPI device",
+                dev.xname()
+            ));
         };
-        if let Some(sc) = pluart_fdt_attach(self, dev.xname_bytes(), dev.unit(), fa)
+        if let Some(sc) = sc
             && let Some(d) = dev.softc().downcast_ref::<PluartDev<G>>()
         {
             let _ = d.port.set(sc);

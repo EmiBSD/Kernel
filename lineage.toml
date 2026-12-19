@@ -3335,6 +3335,13 @@ lz = ["sys/dev/acpi/acpimcfg.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/acpi/acpimcfg.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/acpimcfg.rs"]
+status = "redesigned"
+notes = "N7.11a part D: acpimcfg(4) in the kernel, 0 unsafe (LZ 5): a typed Driver of acpi0's bus with no softc, the MCFG's entries read whole within hdr.length through an abi_pod! layout and handed to arm64's acpipci pci_mcfg_init"
+
+[[module]]
 rust = "sys/bsd/dev/acpi/acpiprt.rs"
 lz = ["sys/dev/acpi/acpiprt.rs"]
 status = "inherited"
@@ -3584,11 +3591,25 @@ unsafe_left = [
 notes = "unsafe_left is N7.11a's (the ACPI device move; paid_by names N7): the zero-bits Softc, the match's and the attach's aux and softc casts. N7.12b (review N3): redesigned under U34, as it gained a behaviour of its own: an I/O space interface is a failed map on arm64 where the C crashes on acpi0's NULL sc_iot. N7.12b B.4: the softc's header is the device alone (struct ipmi_softc is the kernel's core, found by unit for ipmi_activate); the attach calls the kernel's ipmi_attach_common with its IpmiAttachArgs and a map over acpi0's memory tag (km::map_device; arm64's acpi0 has no I/O tag). Stays in bsd until N7.11a's ACPI bus"
 
 [[module]]
+rust = "sys/kernel/dev/acpi/ipmi_acpi.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/ipmi_acpi.rs"]
+status = "redesigned"
+notes = "N7.11a part D: ipmi(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 3, its unsafe_left): a typed Driver of acpi0's bus over ipmi_cd's IPMI_CD_UNITS (one unit table, as the C), its softc the core for ipmi_activate (ipmi_core's lookup by unit gone), the softc's fields the attach's locals (_IFT, _SRV under acpi(4)'s lock, the _CRS walk's IpmiAcpiRes), the map over acpi0's memory tag (acpi_bus_space_map; no I/O tag on arm64, OPENBSD_BUGS 409)"
+
+[[module]]
 rust = "sys/bsd/dev/acpi/pluart_acpi.rs"
 lz = ["sys/dev/acpi/pluart_acpi.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/ic/pluart.rs"]
 notes = "N7.3c: the generic PL011 is the kernel's port (sc_port, Pluart::new after the map and before the interrupt, attach_common), the registers mapped by kernel::vm::km::map_device, the interrupt a trampoline from the softc to the port (bus_space_map's unsafe and the interrupt name's gone, the trampoline's one added); its units its own pluart_cd table's until N7.11"
+
+[[module]]
+rust = "sys/kernel/dev/acpi/pluart_acpi.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/pluart_acpi.rs"]
+status = "redesigned"
+notes = "N7.11a part D: pluart(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 6): no softc of its own (pluart(4)'s PluartDev, the one pluart_cd's units), PluartDriver's DriverOps dispatch on the arguments' type; the node's name read under acpi(4)'s lock, the interrupt pluart_intr over the port's counted handle (the trampoline gone), the SPCR read through an abi_pod! layout"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/tpm.rs"

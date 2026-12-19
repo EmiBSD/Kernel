@@ -287,10 +287,8 @@ pub fn acpipci_attach(dev: &DevRef, sc: &AcpipciSoftc, aaa: &AcpiAttachArgs) {
         return;
     };
     let mut w = acpi_lock();
-    let name = aml_node(&w, node)
-        .map(|n| cstr(n.name()).to_vec())
-        .unwrap_or_default();
-    printf(format_args!(" {}", Str(&name)));
+    let name = aml_node(&w, node).map_or(&[][..], |n| cstr(n.name()));
+    printf(format_args!(" {}", Str(name)));
 
     let Ok(res) = aml_evalname(&mut w, Some(node), b"_CRS", &[]) else {
         printf(format_args!(": can't find resources\n"));
