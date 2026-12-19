@@ -443,3 +443,4 @@ metadata:
 - A register write arm64 sends nowhere (acpi's GPE enables, no port space) is tested through a cfg(test) thread_local recorder in the writer plus a take_ helper, like FdtOffer's OFFERED (N7.11b part G review).
 - The host double never zeroes pages (hal host `zero_page` is a no-op): a boot self-test run as a host test must report "not zeroed" as its own failure and the test tolerate only that one (N7.11c).
 - hal-check D2 binds `sys/kernel/dev/` tests too: no `hal::vm` there even under cfg(test); go through `kernel::vm::km` (kernel_frame, dcache_*_range) (N7.11c).
+- Rewriting a recorder handler shared by two `#[test]`s (one static both write) so one of them now asserts the recorded value races under the parallel harness: give the asserting test its own statics (N7.14a, kernel dev::intr).

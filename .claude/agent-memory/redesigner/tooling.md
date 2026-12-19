@@ -699,3 +699,5 @@ metadata:
 - OPENBSD_BUGS' last column for a slice's rows is "(N7.11c)" in parentheses, the slice not a hash (N7.11c).
 - Smoke logs in the scratchpad hold console bytes: `grep -a` or grep says nothing (N7.11c).
 - A hunk picker (split `git diff -U3 <file>` at `@@`, keep the header and the chosen hunks, pipe to `git apply --cached`) splits one file's changes across commits in seconds when the hunks are separate; it fails only when one hunk mixes two steps (N7.11c review).
+- lz check does not parse `pub use x as y` aliases as LZ items: a bsd header that only aliased functions (arm64 include/fdt.rs) is deleted with no fn rows, the file's row gone and its LZ file still listed by a kernel module (N7.14a).
+- Gating a legacy `machine` contract item amd64 still implements: `#[cfg(machine_x86)]` on the trait method, its wrapper and the imports they alone use; the arm64 and host impls deleted; the cfg goes after the `///` docs (a script that inserts it before them leaves odd style), and the unsafe-report row of `machine` does not move (the counter reads gated code) (N7.14a).
