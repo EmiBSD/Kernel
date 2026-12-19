@@ -429,3 +429,5 @@ metadata:
 - A driver that asks a block device through `VOP_IOCTL` (vnd's `vndbdevsize`, DIOCGDINFO) is tested with testfs's thread-local `set_bdev_ioctl` double; `setup_on` resets it (N7.12b E).
 - `fs::buf`'s `a_buffer_is_not_freed_with_a_shared_callback_pending` fails when run alone by filter (no memory installed): pre-existing, not a regression (N7.12b E).
 - Generator vectors (rnd(4), N7.13): the tests' `hal::random` double is not the kernel's generator, so test `kernel::dev::rnd`'s private `RsState`, `Ring` and `EntropyPool` instances; expected bytes for any seed came from a scratchpad Python ChaCha20 (djb, 64-bit nonce) checked first against RFC 8439 2.3.2's block; the first rekey hands out block 0's bytes 40..64.
+- A kernel test that registers a malloc(9) record (acpiiort_smmu_register) needs `crate::testutil::install()` first: run alone it panics "out of memory" with no malloc bridge (N7.11b part G).
+- `malloc_out(ty)`/`malloc_requests(ty)` deltas prove a kernel module allocates under the C's type (M_DEVBUF): count every MBox/MArray (record and leaked array are two requests each) (N7.11b part G).
