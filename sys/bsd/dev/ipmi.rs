@@ -174,7 +174,6 @@ use crate::machine::isa_machdep::{IST_EDGE, IST_LEVEL};
 use crate::machine::x86::{Smbtable, smbios_find_table};
 use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, DVACT_POWERDOWN, Device};
 use crate::sys::errno::Errno;
-use crate::sys::ioccom::{_ior, _iow, _iowr};
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_TEMP, M_WAITOK, M_ZERO};
 use crate::sys::mutex::Mutex;
 use crate::sys::param::PWAIT;
@@ -195,88 +194,21 @@ use kernel::dev::watchdog::{wdog_register, wdog_shutdown};
 
 // ---- ipmi.h ----
 
-/// `IPMI_MAX_ADDR_SIZE`.
-pub const IPMI_MAX_ADDR_SIZE: usize = 0x20;
-/// `IPMI_MAX_RX`: the largest response.
-pub const IPMI_MAX_RX: usize = 1024;
-/// `IPMI_BMC_SLAVE_ADDR`: Linux default slave address.
-pub const IPMI_BMC_SLAVE_ADDR: i32 = 0x20;
-/// `IPMI_BMC_CHANNEL`: Linux BMC channel.
-pub const IPMI_BMC_CHANNEL: i32 = 0x0f;
-
-/// `IPMI_BMC_SMS_LUN`.
-pub const IPMI_BMC_SMS_LUN: i32 = 0x02;
-
-/// `IPMI_SYSTEM_INTERFACE_ADDR_TYPE`.
-pub const IPMI_SYSTEM_INTERFACE_ADDR_TYPE: i32 = 0x0c;
-/// `IPMI_IPMB_ADDR_TYPE`.
-pub const IPMI_IPMB_ADDR_TYPE: i32 = 0x01;
-/// `IPMI_IPMB_BROADCAST_ADDR_TYPE`.
-pub const IPMI_IPMB_BROADCAST_ADDR_TYPE: i32 = 0x41;
-
-/// `IPMI_IOC_MAGIC`.
-pub const IPMI_IOC_MAGIC: u8 = b'i';
-/// `IPMICTL_RECEIVE_MSG_TRUNC`.
-pub const IPMICTL_RECEIVE_MSG_TRUNC: u64 = _iowr::<IpmiRecv>(IPMI_IOC_MAGIC, 11);
-/// `IPMICTL_RECEIVE_MSG`.
-pub const IPMICTL_RECEIVE_MSG: u64 = _iowr::<IpmiRecv>(IPMI_IOC_MAGIC, 12);
-/// `IPMICTL_SEND_COMMAND`.
-pub const IPMICTL_SEND_COMMAND: u64 = _iow::<IpmiReq>(IPMI_IOC_MAGIC, 13);
-/// `IPMICTL_REGISTER_FOR_CMD`.
-pub const IPMICTL_REGISTER_FOR_CMD: u64 = _iow::<IpmiCmdspec>(IPMI_IOC_MAGIC, 14);
-/// `IPMICTL_UNREGISTER_FOR_CMD`.
-pub const IPMICTL_UNREGISTER_FOR_CMD: u64 = _iow::<IpmiCmdspec>(IPMI_IOC_MAGIC, 15);
-/// `IPMICTL_SET_GETS_EVENTS_CMD`.
-pub const IPMICTL_SET_GETS_EVENTS_CMD: u64 = _iow::<i32>(IPMI_IOC_MAGIC, 16);
-/// `IPMICTL_SET_MY_ADDRESS_CMD`.
-pub const IPMICTL_SET_MY_ADDRESS_CMD: u64 = _iow::<u32>(IPMI_IOC_MAGIC, 17);
-/// `IPMICTL_GET_MY_ADDRESS_CMD`.
-pub const IPMICTL_GET_MY_ADDRESS_CMD: u64 = _ior::<u32>(IPMI_IOC_MAGIC, 18);
-/// `IPMICTL_SET_MY_LUN_CMD`.
-pub const IPMICTL_SET_MY_LUN_CMD: u64 = _iow::<u32>(IPMI_IOC_MAGIC, 19);
-/// `IPMICTL_GET_MY_LUN_CMD`.
-pub const IPMICTL_GET_MY_LUN_CMD: u64 = _ior::<u32>(IPMI_IOC_MAGIC, 20);
-
-/// `IPMI_RESPONSE_RECV_TYPE`.
-pub const IPMI_RESPONSE_RECV_TYPE: i32 = 1;
-/// `IPMI_ASYNC_EVENT_RECV_TYPE`.
-pub const IPMI_ASYNC_EVENT_RECV_TYPE: i32 = 2;
-/// `IPMI_CMD_RECV_TYPE`.
-pub const IPMI_CMD_RECV_TYPE: i32 = 3;
-
-/// `IPMI_APP_REQUEST`.
-pub const IPMI_APP_REQUEST: i32 = 0x06;
-/// `IPMI_GET_DEVICE_ID`.
-pub const IPMI_GET_DEVICE_ID: i32 = 0x01;
-/// `IPMI_CLEAR_FLAGS`.
-pub const IPMI_CLEAR_FLAGS: i32 = 0x30;
-/// `IPMI_GET_MSG_FLAGS`.
-pub const IPMI_GET_MSG_FLAGS: i32 = 0x31;
-/// `IPMI_MSG_AVAILABLE`.
-pub const IPMI_MSG_AVAILABLE: i32 = 0x01;
-/// `IPMI_MSG_BUFFER_FULL`.
-pub const IPMI_MSG_BUFFER_FULL: i32 = 0x02;
-/// `IPMI_WDT_PRE_TIMEOUT`.
-pub const IPMI_WDT_PRE_TIMEOUT: i32 = 0x08;
-/// `IPMI_GET_MSG`.
-pub const IPMI_GET_MSG: i32 = 0x33;
-/// `IPMI_SEND_MSG`.
-pub const IPMI_SEND_MSG: i32 = 0x34;
-/// `IPMI_GET_CHANNEL_INFO`.
-pub const IPMI_GET_CHANNEL_INFO: i32 = 0x42;
-/// `IPMI_RESET_WDOG`.
-pub const IPMI_RESET_WDOG: i32 = 0x22;
-/// `IPMI_SET_WDOG`.
-pub const IPMI_SET_WDOG: i32 = 0x24;
-/// `IPMI_GET_WDOG`.
-pub const IPMI_GET_WDOG: i32 = 0x25;
-
-/// `IPMI_SET_WD_TIMER_SMS_OS`.
-pub const IPMI_SET_WD_TIMER_SMS_OS: i32 = 0x04;
-/// `IPMI_SET_WD_TIMER_DONT_STOP`.
-pub const IPMI_SET_WD_TIMER_DONT_STOP: i32 = 0x40;
-/// `IPMI_SET_WD_ACTION_RESET`.
-pub const IPMI_SET_WD_ACTION_RESET: i32 = 0x01;
+// The header is `sysdefs::dev::ipmi`'s (N7.12b): re-exported under LZ's names.
+pub use sysdefs::dev::ipmi::{
+    IPMI_APP_REQUEST, IPMI_ASYNC_EVENT_RECV_TYPE, IPMI_BMC_CHANNEL, IPMI_BMC_SLAVE_ADDR,
+    IPMI_BMC_SMS_LUN, IPMI_CLEAR_FLAGS, IPMI_CMD_RECV_TYPE, IPMI_GET_CHANNEL_INFO,
+    IPMI_GET_DEVICE_ID, IPMI_GET_MSG, IPMI_GET_MSG_FLAGS, IPMI_GET_WDOG, IPMI_IOC_MAGIC,
+    IPMI_IPMB_ADDR_TYPE, IPMI_IPMB_BROADCAST_ADDR_TYPE, IPMI_MAX_ADDR_SIZE, IPMI_MAX_RX,
+    IPMI_MSG_AVAILABLE, IPMI_MSG_BUFFER_FULL, IPMI_RESET_WDOG, IPMI_RESPONSE_RECV_TYPE,
+    IPMI_SEND_MSG, IPMI_SET_WD_ACTION_RESET, IPMI_SET_WD_TIMER_DONT_STOP, IPMI_SET_WD_TIMER_SMS_OS,
+    IPMI_SET_WDOG, IPMI_SYSTEM_INTERFACE_ADDR_TYPE, IPMI_WDT_PRE_TIMEOUT,
+    IPMICTL_GET_MY_ADDRESS_CMD, IPMICTL_GET_MY_LUN_CMD, IPMICTL_RECEIVE_MSG,
+    IPMICTL_RECEIVE_MSG_TRUNC, IPMICTL_REGISTER_FOR_CMD, IPMICTL_SEND_COMMAND,
+    IPMICTL_SET_GETS_EVENTS_CMD, IPMICTL_SET_MY_ADDRESS_CMD, IPMICTL_SET_MY_LUN_CMD,
+    IPMICTL_UNREGISTER_FOR_CMD, IpmiAddr, IpmiCmdspec, IpmiIpmbAddr, IpmiMsg, IpmiRecv, IpmiReq,
+    IpmiSystemInterfaceAddr,
+};
 
 // ---- ipmi.c ----
 
@@ -540,98 +472,6 @@ const IPMI_IOSPACING_DWORD: u8 = 1;
 
 /// `SMBIOS_TYPE_IPMIDEV` (`<machine/smbiosvar.h>`).
 pub const SMBIOS_TYPE_IPMIDEV: u8 = 38;
-
-/// `struct ipmi_msg`: a message to or from `/dev/ipmi`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpmiMsg {
-    /// `netfn`.
-    pub netfn: u8,
-    /// `cmd`.
-    pub cmd: u8,
-    /// `data_len`.
-    pub data_len: u16,
-    /// `data`: a user address.
-    pub data: usize,
-}
-
-/// `struct ipmi_req`: `IPMICTL_SEND_COMMAND`'s argument.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpmiReq {
-    /// `addr`: a user address.
-    pub addr: usize,
-    /// `addr_len`.
-    pub addr_len: u32,
-    /// `msgid`.
-    pub msgid: i64,
-    /// `msg`.
-    pub msg: IpmiMsg,
-}
-
-/// `struct ipmi_recv`: `IPMICTL_RECEIVE_MSG`'s argument.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpmiRecv {
-    /// `recv_type`.
-    pub recv_type: i32,
-    /// `addr`: a user address.
-    pub addr: usize,
-    /// `addr_len`.
-    pub addr_len: u32,
-    /// `msgid`.
-    pub msgid: i64,
-    /// `msg`.
-    pub msg: IpmiMsg,
-}
-
-/// `struct ipmi_cmdspec`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpmiCmdspec {
-    /// `netfn`.
-    pub netfn: u8,
-    /// `cmd`.
-    pub cmd: u8,
-}
-
-/// `struct ipmi_addr`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpmiAddr {
-    /// `addr_type`.
-    pub addr_type: i32,
-    /// `channel`.
-    pub channel: i16,
-    /// `data`.
-    pub data: [u8; IPMI_MAX_ADDR_SIZE],
-}
-
-/// `struct ipmi_system_interface_addr`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpmiSystemInterfaceAddr {
-    /// `addr_type`.
-    pub addr_type: i32,
-    /// `channel`.
-    pub channel: i16,
-    /// `lun`.
-    pub lun: u8,
-}
-
-/// `struct ipmi_ipmb_addr`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpmiIpmbAddr {
-    /// `addr_type`.
-    pub addr_type: i32,
-    /// `channel`.
-    pub channel: i16,
-    /// `slave_addr`.
-    pub slave_addr: u8,
-    /// `lun`.
-    pub lun: u8,
-}
 
 /// `struct ipmi_sensor`: a BMC sensor exported to `sensors(9)`.
 pub struct IpmiSensor {

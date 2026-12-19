@@ -3824,7 +3824,8 @@ notes = "M16a: license: NetBSD Foundation BSD-2, kept whole; the whole header: s
 rust = "sys/bsd/dev/ipmi.rs"
 lz = ["sys/dev/ipmi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs"]
+adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs"]
+notes = "N7.12b A: ipmi.h's constants and structures re-exported from sysdefs::dev::ipmi"
 
 [[module]]
 rust = "sys/bsd/dev/ipmivar.rs"
@@ -10312,7 +10313,9 @@ notes = "N5.3: vnd_rdwr, a private vn_rdwr over b_data's address (vfs_vnops.c:30
 [[module]]
 rust = "sys/bsd/dev/vndioctl.rs"
 lz = ["sys/dev/vndioctl.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/vndioctl.rs"]
+notes = "N7.12b A: a re-export of sysdefs::dev::vndioctl until vnd(4) moves (part E)"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
@@ -14011,7 +14014,9 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/sys/gpio.rs"
 lz = ["sys/sys/gpio.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/gpio.rs"]
+notes = "N7.12b A: a re-export of sysdefs::dev::gpio"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/intrmap.rs"
@@ -16113,6 +16118,34 @@ lz = "sys/dev/efi/efi.rs::efi_guidcmp"
 native = []
 kind = "dropped"
 reason = "the GUIDs' derived ==, which is what the C's callers test (efi_guidcmp(..) == 0)"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/gpio.rs"
+lz = ["sys/sys/gpio.rs"]
+status = "redesigned"
+notes = "N7.12b A: <sys/gpio.h> in sysdefs; the four ioctl structures AbiPod through abi_pod!, sizes and offsets pinned against the C; bsd's sys/gpio.rs re-exports it"
+[[module.fn]]
+lz = "sys/sys/gpio.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time asserts of the structures' sizes: sysdefs::dev::gpio keeps its own and its test layouts_match_the_c pins every size and offset"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/vndioctl.rs"
+lz = ["sys/dev/vndioctl.rs"]
+status = "redesigned"
+notes = "N7.12b A: <dev/vndioctl.h> in sysdefs; vnd_ioctl and vnd_user AbiPod through abi_pod! (the tail hole a named _pad0, the user pointers usize); bsd's dev/vndioctl.rs re-exports it until vnd(4) moves"
+[[module.fn]]
+lz = "sys/dev/vndioctl.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time asserts of the structures' sizes and offsets: sysdefs::dev::vndioctl keeps its own and its test layouts_match_the_c pins them"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/ipmi.rs"
+lz = ["sys/dev/ipmi.rs"]
+status = "redesigned"
+notes = "N7.12b A: <dev/ipmi.h> in sysdefs (LZ keeps it at the top of ipmi.rs); the seven structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers usize, the IPMICTL_* numbers and IPMI_* constants; the rest of ipmi.c stays bsd's until part B"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/dkio.rs"
