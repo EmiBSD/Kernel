@@ -384,13 +384,11 @@ fn gpiokeys_update_key(key: &Key) {
         match LID_ACTION.load(Ordering::Relaxed) {
             // simplefb_burn_hook, when a backlight driver set it.
             0 => simplefb_burn(u32::from(val == 0)),
-            1 => {
-                // SUSPEND
-                if val != 0 {
-                    let _ = unported!("request_sleep");
-                }
+            // SUSPEND: request_sleep(SLEEP_SUSPEND) when the lid closes.
+            1 if val != 0 => {
+                let _ = unported!("request_sleep");
             }
-            2 => { /* XXX: hibernate */ }
+            // 1 with the lid open; 2: XXX: hibernate.
             _ => {}
         }
     }

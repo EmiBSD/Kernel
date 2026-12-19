@@ -94,7 +94,7 @@ const FIRMWARE_DIR: &[u8] = b"/etc/firmware/";
 /// `ENAMETOOLONG`, `namei`'s and the vnode operations' errors, `EINVAL` for a file that is
 /// not regular or is empty, `E2BIG` for one over [`FIRMWARE_MAX`].
 pub fn loadfirmware<G: ProcGlue>(name: &[u8]) -> Result<MArray<u8>, Errno> {
-    if !<G::FileGlue as FileGlue>::rootvp().is_some_and(|rv| vcount(rv) != 0) {
+    if <G::FileGlue as FileGlue>::rootvp().is_none_or(|rv| vcount(rv) == 0) {
         return Err(Errno::EIO);
     }
 
