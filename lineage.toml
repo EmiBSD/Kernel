@@ -1635,6 +1635,13 @@ adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.
 notes = "N7.5d: acpi_intr_establish_cpu, acpi_intr_establish's safe half (the kernel's IntrHandler, CPU and IntrHandle) for acpipci's chipset; acpi_intr_establish wraps it in the adapter's handle; N7.2a2 (U12, the user's B): acpi_intr_establish finds the GIC (phandle 1) in the kernel's registry and establishes through IcReg::establish, its handle the adapter's (new_handle); acpi_intr_disestablish is arm_intr_disestablish_fdt"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/acpi_machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
+status = "redesigned"
+notes = "N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock); the rest of the file (the attach, the interrupts, the sleep states) comes with part C"
+
+[[module]]
 rust = "sys/bsd/arch/arm64/arm64/autoconf.rs"
 lz = ["sys/arch/arm64/arm64/autoconf.rs"]
 status = "adapted"
@@ -3215,12 +3222,20 @@ lz = ["sys/dev/acpi/acpi.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/acpi/acpi.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/acpi.rs"]
+status = "redesigned"
+notes = "N7.11a part B: the seed the AML interpreter calls: acpi(4)'s lock (sc_lck, ACPI_LCK, its write witness AmlLock), acpi_gasio over the kernel's device mappings and the PCI chipset, the softc's tables, FACS, poll and wakeup flags as statics until part C brings the softc; acpi_maptable, acpi_read_pmreg/acpi_write_pmreg, pci_lookup_segment and the task queue (acpi_addtask, acpi_dotask, acpi_wakeup) are visible gaps (unported!) closed by parts C and D. bsd's acpi.rs still runs the machine"
+
+[[module]]
 rust = "sys/bsd/dev/acpi/acpicpu_x86.rs"
 lz = ["sys/dev/acpi/acpicpu_x86.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpidev.rs"
+rust = "sys/kernel/dev/acpi/acpidev.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpidev.rs"]
 status = "inherited"
 
@@ -3251,7 +3266,8 @@ lz = ["sys/dev/acpi/acpiprt.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpireg.rs"
+rust = "sys/kernel/dev/acpi/acpireg.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpireg.rs"]
 status = "inherited"
 
@@ -3261,7 +3277,8 @@ lz = ["sys/dev/acpi/acpitimer.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpiutil.rs"
+rust = "sys/kernel/dev/acpi/acpiutil.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpiutil.rs"]
 status = "inherited"
 
@@ -3269,6 +3286,13 @@ status = "inherited"
 rust = "sys/bsd/dev/acpi/acpivar.rs"
 lz = ["sys/dev/acpi/acpivar.rs"]
 status = "inherited"
+
+[[module]]
+rust = "sys/kernel/dev/acpi/acpivar.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/acpivar.rs"]
+status = "redesigned"
+notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list); the softc and the attach arguments come with part C"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/amd_iommu.rs"
@@ -3281,10 +3305,159 @@ lz = ["sys/dev/acpi/amltypes.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/acpi/amltypes.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/amltypes.rs"]
+status = "redesigned"
+notes = "N7.11a part B: AML values are MArc handles (M_ACPI) whose contents are a Guarded cell of acpi(4)'s lock; namespace nodes live in dsdt's slab and are named by NodeId (slot and generation); not wired: bsd's interpreter still runs the machine until part D's flip"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlNodeRef"
+native = ["NodeId"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlMtx::default"
+native = []
+kind = "dropped"
+reason = "AmlMtx derives Default: its owner is an Option of the acquiring thread, no null pointer to write"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlValue::set_obj"
+native = ["AmlValue::replace_obj"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlValue::take_obj"
+native = ["AmlValue::replace_obj"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlValue::with_obj"
+native = ["AmlValue::obj_mut"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlNode::parent"
+native = ["sys/kernel/dev/acpi/dsdt.rs::aml_parent"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlNode::sons"
+native = []
+kind = "dropped"
+reason = "the children are the slab ids first_child, last_child and next (the C SIMPLEQ), followed one step at a time by aml_walknodes, aml_find_node and aml_delchildren in dsdt.rs; no list of handles is made"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlNode::add_son"
+native = ["sys/kernel/dev/acpi/dsdt.rs::__aml_search"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlNode::take_first_son"
+native = ["sys/kernel/dev/acpi/dsdt.rs::aml_delchildren"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/amltypes.rs::AmlNode::value"
+native = ["sys/kernel/dev/acpi/dsdt.rs::aml_nodevalue"]
+kind = "moved"
+
+[[module]]
 rust = "sys/bsd/dev/acpi/dsdt.rs"
 lz = ["sys/dev/acpi/dsdt.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/sysctl.rs"]
+
+[[module]]
+rust = "sys/kernel/dev/acpi/dsdt.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/dsdt.rs"]
+status = "redesigned"
+notes = "N7.11a part B: the AML interpreter under acpi(4)'s lock: every entry point takes the write witness (AmlLock); the namespace a slab of ids in one Guarded cell with the interpreter's globals; scopes MArc handles with a Guarded state; AML Sleep, a contended Acquire and Wait sleep through the witness. Not wired: bsd's interpreter still runs the machine until part D's flip; the task queue waits for part C (F2)"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AmlRegionHandler"
+native = ["AmlRegionFn"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AmlRegionspace"
+native = ["Namespace"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AmlGlobal"
+native = []
+kind = "dropped"
+reason = "the interpreter state is one Guarded cell of acpi(4)'s lock (Namespace in AML) reached through the write witness; no wrapper with an unsafe impl Sync is needed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AmlGlobal::new"
+native = []
+kind = "dropped"
+reason = "Guarded::new_static makes the cell (AML in dsdt.rs)"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AmlGlobal::get"
+native = []
+kind = "dropped"
+reason = "Guarded::get and get_mut with the witness (ns and ns_mut in dsdt.rs)"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AML_INTLEN"
+native = []
+kind = "dropped"
+reason = "nothing writes aml_intlen in the C: it is the constant aml_intlen() of amltypes.rs"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::aml_intlen"
+native = ["sys/kernel/dev/acpi/amltypes.rs::aml_intlen"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AML_GLOBAL_LOCK"
+native = ["Namespace", "aml_global_lock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AML_LASTSCOPE"
+native = ["Namespace"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AML_NOTIFY_LIST"
+native = ["Namespace"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::defspace"
+native = []
+kind = "dropped"
+reason = "Namespace::new sets the four default handlers of rs_handler at compile time"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::AML_REGIONSPACE"
+native = ["Namespace"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::notify_list"
+native = []
+kind = "dropped"
+reason = "the notify walks read one entry at a time under the witness (notify_entry), with no copy of the list"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::facs_global_lock"
+native = []
+kind = "dropped"
+reason = "the FACS is the typed mapping ACPI_FACS of acpi.rs, which acpi_glk_enter and acpi_glk_leave pass to arm64's acpi_acquire_glk and acpi_release_glk; no raw pointer to the lock word"
+
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::aml_hashopcodes"
+native = []
+kind = "dropped"
+reason = "the opcode hash AML_OPHASH is built at compile time, so the run-time builder had nothing left to do; acpi(4)'s attach in the kernel (N7.11a part C) does not call it"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/ipmi_acpi.rs"
