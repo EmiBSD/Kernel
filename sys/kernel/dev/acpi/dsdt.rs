@@ -5413,3 +5413,1406 @@ pub fn aml_test_reset(w: &mut AmlLock) {
     MAXDP.store(0, Ordering::Relaxed);
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    // Host tests of the AML interpreter: hand-assembled AML (each block says the ASL it
+    // encodes) parsed into a fresh namespace and evaluated through the external API, with
+    // acpi(4)'s lock taken as the evaluators take it.
+
+    use alloc::boxed::Box;
+    use alloc::string::String;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use super::*;
+    use crate::dev::acpi::acpi::acpi_lock;
+
+    /// The namespace is global: a test holds this lock for its whole run, beside the
+    /// witness, which an AML sleep releases.
+    static NS_LOCK: Mutex<()> = Mutex::new(());
+
+    /// A fresh namespace (`aml_test_reset`, then `aml_create_defaultobjects`) and the
+    /// witness, for the test's run.
+    fn fresh() -> (MutexGuard<'static, ()>, AmlLock) {
+        crate::testutil::install();
+        let g = NS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut w = acpi_lock();
+        aml_test_reset(&mut w);
+        aml_create_defaultobjects(&mut w);
+        (g, w)
+    }
+
+    /// Parses `aml` as a definition block's byte code; the parser keeps pointers into it, so
+    /// it lives for the rest of the test run, as a mapped table does.
+    fn load(w: &mut AmlLock, aml: Vec<u8>) -> i32 {
+        let aml: &'static [u8] = Box::leak(aml.into_boxed_slice());
+        acpi_parse_aml(w, None, aml)
+    }
+
+    /// `aml_evalinteger(\, name)`.
+    fn int(w: &mut AmlLock, name: &[u8], argv: &[AmlValueRef]) -> i64 {
+        aml_evalinteger(w, Some(aml_root()), name, argv)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", String::from_utf8_lossy(name)))
+    }
+
+    /// `aml_evalname(\, name)`.
+    fn eval(w: &mut AmlLock, name: &[u8], argv: &[AmlValueRef]) -> AmlValueRef {
+        aml_evalname(w, Some(aml_root()), name, argv)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", String::from_utf8_lossy(name)))
+    }
+
+    /// A counted argument for a callback that reads none (the C's NULL `void *`).
+    fn cookie() -> AnyArc {
+        MArc::erase(MArc::new(M_ACPI, M_WAITOK, ()).expect("cookie"))
+    }
+
+    // A few encoders, so the byte strings below stay readable.
+
+    /// `PkgLength` of a body of `n` bytes (the length counts its own bytes).
+    fn pkglen(n: usize) -> Vec<u8> {
+        if n < 0x3F {
+            vec![(n + 1) as u8]
+        } else if n + 2 <= 0xFFF {
+            let t = n + 2;
+            vec![0x40 | (t & 0xF) as u8, (t >> 4) as u8]
+        } else {
+            let t = n + 3;
+            vec![0x80 | (t & 0xF) as u8, (t >> 4) as u8, (t >> 12) as u8]
+        }
+    }
+
+    /// Concatenates byte strings.
+    fn cat(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    /// `op PkgLength body`.
+    fn pkg(op: &[u8], body: &[u8]) -> Vec<u8> {
+        cat(&[op, &pkglen(body.len()), body])
+    }
+
+    /// `0x1234` as a `WordPrefix` constant.
+    fn wd(x: u16) -> Vec<u8> {
+        cat(&[&[0x0B], &x.to_le_bytes()])
+    }
+
+    /// A `DWordPrefix` constant.
+    fn d(x: u32) -> Vec<u8> {
+        cat(&[&[0x0C], &x.to_le_bytes()])
+    }
+
+    /// A `BytePrefix` constant.
+    fn b(x: u8) -> Vec<u8> {
+        vec![0x0A, x]
+    }
+
+    /// A string constant.
+    fn s(x: &str) -> Vec<u8> {
+        cat(&[&[0x0D], x.as_bytes(), &[0]])
+    }
+
+    /// `Name(n, v)`.
+    fn name(n: &[u8], v: &[u8]) -> Vec<u8> {
+        cat(&[&[0x08], n, v])
+    }
+
+    /// `Method(n, flags) { body }`.
+    fn method(n: &[u8], flags: u8, body: &[u8]) -> Vec<u8> {
+        pkg(&[0x14], &cat(&[n, &[flags], body]))
+    }
+
+    /// `Return(t)`.
+    fn ret(t: &[u8]) -> Vec<u8> {
+        cat(&[&[0xA4], t])
+    }
+
+    /// `Buffer(size) { bytes }`.
+    fn buffer(size: &[u8], bytes: &[u8]) -> Vec<u8> {
+        pkg(&[0x11], &cat(&[size, bytes]))
+    }
+
+    /// `Package(n) { elems }`.
+    fn package(n: u8, elems: &[u8]) -> Vec<u8> {
+        pkg(&[0x12], &cat(&[&[n], elems]))
+    }
+
+    /// `Device(n) { body }`.
+    fn device(n: &[u8], body: &[u8]) -> Vec<u8> {
+        pkg(&[0x5B, 0x82], &cat(&[n, body]))
+    }
+
+    /// `Scope(n) { body }`.
+    fn scope(n: &[u8], body: &[u8]) -> Vec<u8> {
+        pkg(&[0x10], &cat(&[n, body]))
+    }
+
+    /// `If (pred) { body }`.
+    fn if_(pred: &[u8], body: &[u8]) -> Vec<u8> {
+        pkg(&[0xA0], &cat(&[pred, body]))
+    }
+
+    /// `Else { body }`.
+    fn else_(body: &[u8]) -> Vec<u8> {
+        pkg(&[0xA1], body)
+    }
+
+    /// `While (pred) { body }`.
+    fn while_(pred: &[u8], body: &[u8]) -> Vec<u8> {
+        pkg(&[0xA2], &cat(&[pred, body]))
+    }
+
+    const LOCAL0: u8 = 0x60;
+    const LOCAL1: u8 = 0x61;
+    const ARG0: u8 = 0x68;
+    const ARG1: u8 = 0x69;
+    const NULLNAME: u8 = 0x00;
+
+    #[test]
+    fn opcode_table_is_a_perfect_hash() {
+        for op in &AML_TABLE {
+            let found = aml_findopcode(op.opcode as i32).map(|o| o.mnem);
+            assert_eq!(found, Some(op.mnem));
+        }
+        assert!(aml_findopcode(0x5B99).is_none());
+        assert!(aml_findopcode(AMLOP_INVALID).is_none());
+        assert_eq!(aml_mnem(AMLOP_STORE, None), b"Store");
+        assert_eq!(aml_mnem(0x5B99, None), b"xxx");
+    }
+
+    #[test]
+    fn math_and_logic_follow_the_c() {
+        assert_eq!(aml_evalexpr(u64::MAX, 2, AMLOP_ADD), 1);
+        assert_eq!(aml_evalexpr(1, 65, AMLOP_SHL), 2);
+        assert_eq!(aml_evalexpr(3, 3, AMLOP_LEQUAL), u64::MAX);
+        assert_eq!(aml_evalexpr(3, 4, AMLOP_LGREATER), 0);
+        assert_eq!(aml_evalexpr(0x80, 0, AMLOP_FINDSETLEFTBIT), 8);
+        assert_eq!(aml_evalexpr(0x80, 0, AMLOP_FINDSETRIGHTBIT), 8);
+        assert_eq!(aml_evalexpr(0x1234, 0, AMLOP_FROMBCD), 1234);
+        assert_eq!(aml_evalexpr(1234, 0, AMLOP_TOBCD), 0x1234);
+        assert_eq!(aml_evalexpr(7, 0, AMLOP_MOD), 0);
+        assert_eq!(aml_hextoint(b"1fZ"), 0x1f);
+
+        let mut dst = [0u8; 4];
+        aml_bufcpy(&mut dst, 4, &[0xAB], 0, 8);
+        assert_eq!(dst, [0xB0, 0x0A, 0, 0]);
+    }
+
+    #[test]
+    fn names_and_ids_decode() {
+        assert_eq!(aml_getname(b"\\\x2e_SB_PCI0"), b"\\_SB_.PCI0");
+        assert_eq!(aml_getname(b"\x2f\x03ABCDEFGHIJKL"), b"ABCD.EFGH.IJKL");
+        assert_eq!(aml_getname(b"^^FOO_"), b"^^FOO_");
+        assert_eq!(aml_getname(b"\\\0"), b"");
+        assert_eq!(&aml_eisaid(0x030A_D041), b"PNP0A03");
+        assert_eq!(&aml_eisaid(0x080A_D041), b"PNP0A08");
+    }
+
+    #[test]
+    fn data_objects() {
+        let (_g, mut w) = fresh();
+        // Name(INT1, 0x1234)
+        // Name(STR1, "abc")
+        // Name(BUF1, Buffer(4) {1, 2, 3})
+        // Name(PKG1, Package(3) {One, "x", Package(1) {2}})
+        // Name(ONES, Ones)
+        let aml = cat(&[
+            &name(b"INT1", &wd(0x1234)),
+            &name(b"STR1", &s("abc")),
+            &name(b"BUF1", &buffer(&b(4), &[1, 2, 3])),
+            &name(
+                b"PKG1",
+                &package(3, &cat(&[&[0x01], &s("x"), &package(1, &b(2))])),
+            ),
+            &name(b"ONES", &[0xFF]),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+
+        assert_eq!(int(&mut w, b"INT1", &[]), 0x1234);
+        assert_eq!(int(&mut w, b"ONES", &[]), -1);
+        let s1 = eval(&mut w, b"STR1", &[]);
+        assert_eq!(s1.r#type(&w), AML_OBJTYPE_STRING);
+        assert_eq!(s1.v_string(&w), b"abc");
+        let b1 = eval(&mut w, b"BUF1", &[]);
+        assert_eq!(b1.v_buffer(&w), [1, 2, 3, 0]);
+        let p = eval(&mut w, b"PKG1", &[]);
+        assert_eq!(p.length(&w), 3);
+        assert_eq!(p.v_package(&w, 0).map(|v| v.v_integer(&w)), Some(1));
+        assert_eq!(
+            p.v_package(&w, 1).map(|v| v.v_string(&w)),
+            Some(b"x".to_vec())
+        );
+        let inner = p.v_package(&w, 2).expect("inner package");
+        assert_eq!(inner.v_package(&w, 0).map(|v| v.v_integer(&w)), Some(2));
+
+        // The default objects.
+        assert_eq!(
+            eval(&mut w, b"_OS_", &[]).v_string(&w),
+            b"Microsoft Windows NT"
+        );
+        assert_eq!(int(&mut w, b"_REV", &[]), 2);
+        assert!(aml_searchname(&w, Some(aml_root()), b"\\_SB_").is_some());
+        assert!(aml_global_lock(&w).is_some());
+    }
+
+    #[test]
+    fn methods_arguments_and_control_flow() {
+        let (_g, mut w) = fresh();
+        // Method(ADD1, 2) { Return(Add(Arg0, Arg1)) }
+        let add1 = method(b"ADD1", 2, &ret(&[0x72, ARG0, ARG1, NULLNAME]));
+        // Method(MAXV, 2) { If (LGreater(Arg0, Arg1)) { Return(Arg0) } Else { Return(Arg1) } }
+        let maxv = method(
+            b"MAXV",
+            2,
+            &cat(&[
+                &if_(&[0x94, ARG0, ARG1], &ret(&[ARG0])),
+                &else_(&ret(&[ARG1])),
+            ]),
+        );
+        // Method(SUMN, 1) {
+        //     Store(Zero, Local0)
+        //     Store(Zero, Local1)
+        //     While (LLess(Local1, Arg0)) { Increment(Local1); Add(Local0, Local1, Local0) }
+        //     Return(Local0)
+        // }
+        let sumn = method(
+            b"SUMN",
+            1,
+            &cat(&[
+                &[0x70, 0x00, LOCAL0],
+                &[0x70, 0x00, LOCAL1],
+                &while_(
+                    &[0x95, LOCAL1, ARG0],
+                    &[0x75, LOCAL1, 0x72, LOCAL0, LOCAL1, LOCAL0],
+                ),
+                &ret(&[LOCAL0]),
+            ]),
+        );
+        // Method(BRKT) {
+        //     Store(Zero, Local0)
+        //     While (One) { Increment(Local0); If (LEqual(Local0, 5)) { Break } }
+        //     Return(Local0)
+        // }
+        let brkt = method(
+            b"BRKT",
+            0,
+            &cat(&[
+                &[0x70, 0x00, LOCAL0],
+                &while_(
+                    &[0x01],
+                    &cat(&[
+                        &[0x75, LOCAL0],
+                        &if_(&cat(&[&[0x93, LOCAL0], &b(5)]), &[0xA5]),
+                    ]),
+                ),
+                &ret(&[LOCAL0]),
+            ]),
+        );
+        // Method(CALL) { Return(ADD1(MAXV(3, 9), 1)) }: a method calling methods, its arguments
+        // parsed from the byte code.
+        let call = method(
+            b"CALL",
+            0,
+            &ret(&cat(&[b"ADD1", b"MAXV", &b(3), &b(9), &[0x01]])),
+        );
+        // Method(RIW_) { While (One) { Return(42) } }: a Return inside a While.
+        let riw = method(b"RIW_", 0, &while_(&[0x01], &ret(&b(42))));
+        assert_eq!(
+            load(&mut w, cat(&[&add1, &maxv, &sumn, &brkt, &call, &riw])),
+            0
+        );
+
+        assert_eq!(
+            int(
+                &mut w,
+                b"ADD1",
+                &[
+                    AmlValue::integer(2).into_ref(),
+                    AmlValue::integer(3).into_ref()
+                ]
+            ),
+            5
+        );
+        assert_eq!(
+            int(
+                &mut w,
+                b"MAXV",
+                &[
+                    AmlValue::integer(7).into_ref(),
+                    AmlValue::integer(4).into_ref()
+                ]
+            ),
+            7
+        );
+        assert_eq!(
+            int(
+                &mut w,
+                b"MAXV",
+                &[
+                    AmlValue::integer(1).into_ref(),
+                    AmlValue::integer(4).into_ref()
+                ]
+            ),
+            4
+        );
+        assert_eq!(
+            int(&mut w, b"SUMN", &[AmlValue::integer(10).into_ref()]),
+            55
+        );
+        assert_eq!(int(&mut w, b"BRKT", &[]), 5);
+        assert_eq!(int(&mut w, b"CALL", &[]), 10);
+        assert_eq!(int(&mut w, b"RIW_", &[]), 42);
+        // Locals start fresh on every call.
+        assert_eq!(int(&mut w, b"BRKT", &[]), 5);
+    }
+
+    #[test]
+    fn names_made_by_a_method_go_away() {
+        let (_g, mut w) = fresh();
+        // Method(TMPN) { Name(TEMP, 7); Return(Add(TEMP, 1)) }
+        let tmpn = method(
+            b"TMPN",
+            0,
+            &cat(&[
+                &name(b"TEMP", &b(7)),
+                &ret(&cat(&[&[0x72], b"TEMP", &[0x01, NULLNAME]])),
+            ]),
+        );
+        assert_eq!(load(&mut w, tmpn), 0);
+        assert_eq!(int(&mut w, b"TMPN", &[]), 8);
+        let node = aml_searchname(&w, Some(aml_root()), b"TMPN").expect("TMPN");
+        assert!(aml_node(&w, node).is_some_and(|n| n.first_child.is_none()));
+        assert_eq!(int(&mut w, b"TMPN", &[]), 8);
+    }
+
+    #[test]
+    fn buffer_fields_and_store() {
+        let (_g, mut w) = fresh();
+        // Name(BUF0, Buffer(8) {})
+        // CreateDWordField(BUF0, 0, DW00)
+        // CreateByteField(BUF0, 4, BY04)
+        // CreateBitField(BUF0, 47, BI47)
+        // CreateField(BUF0, 40, 4, NB40)
+        // Method(SETF) { Store(0x11223344, DW00); Store(0xAB, BY04); Store(One, BI47);
+        //                Store(0x5, NB40); Return(DW00) }
+        let aml = cat(&[
+            &name(b"BUF0", &buffer(&b(8), &[])),
+            &cat(&[&[0x8A], b"BUF0", &[0x00], b"DW00"]),
+            &cat(&[&[0x8C], b"BUF0", &b(4), b"BY04"]),
+            &cat(&[&[0x8D], b"BUF0", &b(47), b"BI47"]),
+            &cat(&[&[0x5B, 0x13], b"BUF0", &b(40), &b(4), b"NB40"]),
+            &method(
+                b"SETF",
+                0,
+                &cat(&[
+                    &cat(&[&[0x70], &d(0x1122_3344), b"DW00"]),
+                    &cat(&[&[0x70], &b(0xAB), b"BY04"]),
+                    &cat(&[&[0x70, 0x01], b"BI47"]),
+                    &cat(&[&[0x70], &b(5), b"NB40"]),
+                    &ret(b"DW00"),
+                ]),
+            ),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        assert_eq!(int(&mut w, b"SETF", &[]), 0x1122_3344);
+        assert_eq!(
+            eval(&mut w, b"BUF0", &[]).v_buffer(&w),
+            [0x44, 0x33, 0x22, 0x11, 0xAB, 0x85, 0, 0]
+        );
+        assert_eq!(int(&mut w, b"BY04", &[]), 0xAB);
+        assert_eq!(int(&mut w, b"BI47", &[]), 1);
+    }
+
+    /// The memory behind the test address space (0x80, an OEM space).
+    static TESTMEM: Mutex<[u8; 16]> = Mutex::new([0; 16]);
+
+    /// The handler of space 0x80: `TESTMEM` at 0x100..0x110.
+    fn testspace(
+        _w: &mut AmlLock,
+        _cookie: Option<&AnyArc>,
+        iodir: i32,
+        address: u64,
+        size: i32,
+        value: &mut u64,
+    ) -> i32 {
+        let mut m = TESTMEM.lock().unwrap_or_else(|e| e.into_inner());
+        let off = (address - 0x100) as usize;
+        for i in 0..size as usize {
+            if iodir == ACPI_IOREAD {
+                let b = u64::from(m[off + i]);
+                if i == 0 {
+                    *value = 0;
+                }
+                *value |= b << (8 * i);
+            } else {
+                m[off + i] = (*value >> (8 * i)) as u8;
+            }
+        }
+        0
+    }
+
+    #[test]
+    fn operation_region_fields() {
+        let (_g, mut w) = fresh();
+        *TESTMEM.lock().unwrap_or_else(|e| e.into_inner()) =
+            [0x5A, 0x34, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        // OperationRegion(TREG, 0x80, 0x100, 0x10)
+        // Field(TREG, ByteAcc, NoLock, Preserve) { FLD0, 8, FLD1, 16, , 4, NIB0, 4 }
+        // Method(WRF1, 1) { Store(Arg0, FLD1); Store(0xF, NIB0) }
+        // Method(_REG, 2) { Store(Arg0, REGS) }
+        // Name(REGS, Zero)
+        let aml = cat(&[
+            &cat(&[&[0x5B, 0x80], b"TREG", &[0x80], &wd(0x100), &b(0x10)]),
+            &pkg(
+                &[0x5B, 0x81],
+                &cat(&[
+                    b"TREG",
+                    &[0x01],
+                    b"FLD0",
+                    &[8],
+                    b"FLD1",
+                    &[16],
+                    &[0x00, 4],
+                    b"NIB0",
+                    &[4],
+                ]),
+            ),
+            &method(
+                b"WRF1",
+                1,
+                &cat(&[&[0x70, ARG0], b"FLD1", &[0x70], &b(0xF), b"NIB0"]),
+            ),
+            &method(b"_REG", 2, &cat(&[&[0x70, ARG0], b"REGS"])),
+            &name(b"REGS", &[0x00]),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        aml_register_regionspace(&mut w, aml_root(), 0x80, cookie(), testspace);
+        assert_eq!(int(&mut w, b"REGS", &[]), 0x80);
+
+        assert_eq!(int(&mut w, b"FLD0", &[]), 0x5A);
+        assert_eq!(int(&mut w, b"FLD1", &[]), 0x1234);
+        let argv = [AmlValue::integer(0xBEEF).into_ref()];
+        assert!(aml_evalname(&mut w, Some(aml_root()), b"WRF1", &argv).is_ok());
+        let m = *TESTMEM.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(&m[..4], &[0x5A, 0xEF, 0xBE, 0xF0]);
+    }
+
+    #[test]
+    fn osi_answers_windows() {
+        let (_g, mut w) = fresh();
+        // Method(OSIT, 1) { If (_OSI(Arg0)) { Return(One) } Return(Zero) }
+        // Method(OSIW) { Return(_OSI("Windows 2015")) }
+        let aml = cat(&[
+            &method(
+                b"OSIT",
+                1,
+                &cat(&[
+                    &if_(&cat(&[b"_OSI", &[ARG0]]), &ret(&[0x01])),
+                    &ret(&[0x00]),
+                ]),
+            ),
+            &method(b"OSIW", 0, &ret(&cat(&[b"_OSI", &s("Windows 2015")]))),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        assert_eq!(int(&mut w, b"OSIW", &[]), 1);
+        assert_eq!(
+            int(
+                &mut w,
+                b"OSIT",
+                &[AmlValue::string(b"Windows 2009").into_ref()]
+            ),
+            1
+        );
+        assert_eq!(
+            int(&mut w, b"OSIT", &[AmlValue::string(b"Linux").into_ref()]),
+            0
+        );
+        assert!(ACPI_MAX_OSI.load(Ordering::Relaxed) >= OSI_WIN_10);
+    }
+
+    #[test]
+    fn strings_conversions_and_references() {
+        let (_g, mut w) = fresh();
+        // Name(PKG2, Package(3) {0x10, 0x20, 0x30})
+        // Method(CONC) { Return(Concat("ab", "cd")) }
+        // Method(HEXS) { Return(ToHexString(0x1F)) }
+        // Method(DECS) { Return(ToDecString(42)) }
+        // Method(MIDS) { Return(Mid("abcdef", 2, 3)) }
+        // Method(TOIN) { Return(ToInteger("1F")) }
+        // Method(SIZE) { Return(SizeOf(PKG2)) }
+        // Method(OTYP) { Return(ObjectType(PKG2)) }
+        // Method(IDX1) { Return(DerefOf(Index(PKG2, 1))) }
+        // Method(MTCH) { Return(Match(PKG2, MEQ, 0x30, MTR, 0, 0)) }
+        // Method(REFT) { Store(RefOf(PKG2), Local0); Return(SizeOf(DerefOf(Local0))) }
+        // Method(SIDX) { Store(5, Index(PKG2, 0)); Return(DerefOf(Index(PKG2, 0))) }
+        // Method(DIV0) { Return(Divide(1, 0)) }
+        // Method(DIVM) { Divide(17, 5, Local0, Local1); Return(Add(Multiply(Local1, 10), Local0)) }
+        let aml = cat(&[
+            &name(b"PKG2", &package(3, &cat(&[&b(0x10), &b(0x20), &b(0x30)]))),
+            &method(
+                b"CONC",
+                0,
+                &ret(&cat(&[&[0x73], &s("ab"), &s("cd"), &[NULLNAME]])),
+            ),
+            &method(b"HEXS", 0, &ret(&cat(&[&[0x98], &b(0x1F), &[NULLNAME]]))),
+            &method(b"DECS", 0, &ret(&cat(&[&[0x97], &b(42), &[NULLNAME]]))),
+            &method(
+                b"MIDS",
+                0,
+                &ret(&cat(&[&[0x9E], &s("abcdef"), &b(2), &b(3), &[NULLNAME]])),
+            ),
+            &method(b"TOIN", 0, &ret(&cat(&[&[0x99], &s("1F"), &[NULLNAME]]))),
+            &method(b"SIZE", 0, &ret(&cat(&[&[0x87], b"PKG2"]))),
+            &method(b"OTYP", 0, &ret(&cat(&[&[0x8E], b"PKG2"]))),
+            &method(
+                b"IDX1",
+                0,
+                &ret(&cat(&[&[0x83, 0x88], b"PKG2", &[0x01, NULLNAME]])),
+            ),
+            &method(
+                b"MTCH",
+                0,
+                &ret(&cat(&[
+                    &[0x89],
+                    b"PKG2",
+                    &[1],
+                    &b(0x30),
+                    &[0],
+                    &[0x00],
+                    &[0x00],
+                ])),
+            ),
+            &method(
+                b"REFT",
+                0,
+                &cat(&[
+                    &[0x70, 0x71],
+                    b"PKG2",
+                    &[LOCAL0],
+                    &ret(&[0x87, 0x83, LOCAL0]),
+                ]),
+            ),
+            &method(
+                b"SIDX",
+                0,
+                &cat(&[
+                    &cat(&[&[0x70], &b(5), &[0x88], b"PKG2", &[0x00, NULLNAME]]),
+                    &ret(&cat(&[&[0x83, 0x88], b"PKG2", &[0x00, NULLNAME]])),
+                ]),
+            ),
+            &method(b"DIV0", 0, &ret(&[0x78, 0x01, 0x00, NULLNAME, NULLNAME])),
+            &method(
+                b"DIVM",
+                0,
+                &cat(&[
+                    &cat(&[&[0x78], &b(17), &b(5), &[LOCAL0, LOCAL1]]),
+                    &ret(&cat(&[
+                        &[0x72, 0x77, LOCAL1],
+                        &b(10),
+                        &[NULLNAME, LOCAL0, NULLNAME],
+                    ])),
+                ]),
+            ),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        assert_eq!(eval(&mut w, b"CONC", &[]).v_string(&w), b"abcd");
+        assert_eq!(eval(&mut w, b"HEXS", &[]).v_string(&w), b"0x1f");
+        assert_eq!(eval(&mut w, b"DECS", &[]).v_string(&w), b"42");
+        assert_eq!(eval(&mut w, b"MIDS", &[]).v_string(&w), b"cde");
+        assert_eq!(int(&mut w, b"TOIN", &[]), 0x1F);
+        assert_eq!(int(&mut w, b"SIZE", &[]), 3);
+        assert_eq!(int(&mut w, b"OTYP", &[]), i64::from(AML_OBJTYPE_PACKAGE));
+        assert_eq!(int(&mut w, b"IDX1", &[]), 0x20);
+        assert_eq!(int(&mut w, b"MTCH", &[]), 2);
+        assert_eq!(int(&mut w, b"REFT", &[]), 3);
+        assert_eq!(int(&mut w, b"SIDX", &[]), 5);
+        assert_eq!(int(&mut w, b"DIVM", &[]), 32);
+
+        assert_eq!(
+            aml_evalname(&mut w, Some(aml_root()), b"DIV0", &[]).map(drop),
+            Err(Errno::EIO)
+        );
+    }
+
+    #[test]
+    fn devices_and_namespace_walks() {
+        let (_g, mut w) = fresh();
+        // Scope(\_SB) {
+        //     Device(PCI0) {
+        //         Name(_HID, EisaId("PNP0A08"))
+        //         Name(_CID, EisaId("PNP0A03"))
+        //         Name(_ADR, Zero)
+        //         Device(ISA_) { Name(_ADR, 0x001F0000) }
+        //     }
+        //     Device(COM1) { Name(_HID, "PNP0501") }
+        // }
+        // Alias(\_SB.PCI0, \PCIA)
+        let aml = cat(&[
+            &scope(
+                b"\\_SB_",
+                &cat(&[
+                    &device(
+                        b"PCI0",
+                        &cat(&[
+                            &name(b"_HID", &d(0x080A_D041)),
+                            &name(b"_CID", &d(0x030A_D041)),
+                            &name(b"_ADR", &[0x00]),
+                            &device(b"ISA_", &name(b"_ADR", &d(0x001F_0000))),
+                        ]),
+                    ),
+                    &device(b"COM1", &name(b"_HID", &s("PNP0501"))),
+                ]),
+            ),
+            &cat(&[&[0x06, b'\\', 0x2E], b"_SB_PCI0", b"\\", b"PCIA"]),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+
+        let mut hids = Vec::new();
+        aml_find_node(&mut w, aml_root(), b"_HID", &mut |w, n| {
+            let parent = aml_parent(w, n).expect("parent");
+            let hid = aml_evalhid(w, parent).expect("_HID");
+            hids.push((aml_nodename(w, Some(parent)), hid.v_string(w)));
+            0
+        });
+        assert_eq!(
+            hids,
+            [
+                (b"\\_SB_.PCI0".to_vec(), b"PNP0A08".to_vec()),
+                (b"\\_SB_.COM1".to_vec(), b"PNP0501".to_vec()),
+            ]
+        );
+
+        let isa = aml_searchname(&w, Some(aml_root()), b"\\_SB_.PCI0.ISA_").expect("ISA_");
+        assert_eq!(aml_nodename(&w, Some(isa)), b"\\_SB_.PCI0.ISA_");
+        assert_eq!(
+            aml_evalinteger(&mut w, Some(isa), b"_ADR", &[]),
+            Ok(0x001F_0000)
+        );
+        assert!(aml_searchrel(&w, Some(isa), b"COM1").is_some());
+        assert!(aml_searchrel(&w, Some(isa), b"NOPE").is_none());
+        assert!(aml_searchrel(&w, Some(isa), b"PCI0").is_some());
+
+        let mut count = 0;
+        aml_walknodes(&mut w, Some(aml_root()), AML_WALK_POST, &mut |_, _| {
+            count += 1;
+            0
+        });
+        // \, _OS_, _REV, _GL, _OSI, _GPE, _PR_, _SB_, _TZ_, _SI_, PCI0 (+5), COM1 (+1), PCIA
+        assert_eq!(count, 19);
+
+        // The alias reads as the device it names.
+        let pcia = aml_searchname(&w, Some(aml_root()), b"PCIA").expect("PCIA");
+        let (_, v) = aml_parsename(&mut w, Some(aml_root()), AmlPtr::new(b"PCIA"), false);
+        assert_eq!(v.r#type(&w), AML_OBJTYPE_DEVICE);
+        assert!(aml_nodevalue(&w, pcia).is_some_and(|v| v.r#type(&w) == AML_OBJTYPE_OBJREF));
+    }
+
+    #[test]
+    fn resource_templates_parse() {
+        let (_g, mut w) = fresh();
+        // Name(_CRS, ResourceTemplate() {
+        //     IO(Decode16, 0x3F8, 0x3F8, 1, 8)
+        //     IRQNoFlags() {4}
+        //     DWordMemory(ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable,
+        //                 ReadWrite, 0, 0xFEBC0000, 0xFEBFFFFF, 0, 0x40000)
+        // })
+        let io = [0x47, 0x01, 0xF8, 0x03, 0xF8, 0x03, 0x01, 0x08];
+        let irq = [0x22, 0x10, 0x00];
+        let mut dw = vec![0x87, 0x17, 0x00, 0x00, 0x0C, 0x01];
+        for x in [0u32, 0xFEBC_0000, 0xFEBF_FFFF, 0, 0x4_0000] {
+            dw.extend_from_slice(&x.to_le_bytes());
+        }
+        let tmpl = cat(&[&io, &irq, &dw, &[0x79, 0x00]]);
+        assert_eq!(
+            load(&mut w, name(b"_CRS", &buffer(&b(tmpl.len() as u8), &tmpl))),
+            0
+        );
+
+        let crs = eval(&mut w, b"_CRS", &[]);
+        let mut seen = Vec::new();
+        assert_eq!(
+            aml_parse_resource(&w, &crs, &mut |idx, r| {
+                match aml_crstype(r) {
+                    SR_IOPORT => seen.push((
+                        idx,
+                        u64::from(r.sr_ioport__min()),
+                        u64::from(r.sr_ioport__len()),
+                    )),
+                    SR_IRQ => seen.push((idx, u64::from(r.sr_irq_irq_mask()), 0u64)),
+                    LR_DWORD => seen.push((
+                        idx,
+                        u64::from(r.lr_dword__min()),
+                        u64::from(r.lr_dword__len()),
+                    )),
+                    t => panic!("unexpected descriptor {t:#x}"),
+                }
+                0
+            }),
+            0
+        );
+        assert_eq!(
+            seen,
+            [(0, 0x3F8, 8), (1, 0x10, 0), (2, 0xFEBC_0000, 0x4_0000)]
+        );
+
+        // ConcatenateResTemplate of the template with itself keeps one end tag.
+        let (c1, c2) = (eval(&mut w, b"_CRS", &[]), eval(&mut w, b"_CRS", &[]));
+        let both = aml_concatres(&w, &c1, &c2);
+        assert_eq!(both.length(&w) as usize, 2 * (tmpl.len() - 2) + 2);
+    }
+
+    #[test]
+    fn forward_references_in_packages_are_fixed_up() {
+        let (_g, mut w) = fresh();
+        // Name(DEPS, Package(1) {\LATE})
+        // Device(LATE) {}
+        let aml = cat(&[
+            &name(b"DEPS", &package(1, b"\\LATE")),
+            &device(b"LATE", &[]),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        let deps = aml_searchname(&w, Some(aml_root()), b"DEPS")
+            .and_then(|n| aml_nodevalue(&w, n))
+            .expect("DEPS");
+        assert_eq!(
+            deps.v_package(&w, 0).map(|v| v.r#type(&w)),
+            Some(AML_OBJTYPE_NAMEREF)
+        );
+        let mut list = AcpiDevlistHead::new();
+        acpi_getdevlist(&w, &mut list, Some(aml_root()), &deps, 0);
+        assert_eq!(list.len(), 1);
+        aml_postparse(&mut w);
+        assert_eq!(
+            deps.v_package(&w, 0).map(|v| v.r#type(&w)),
+            Some(AML_OBJTYPE_OBJREF)
+        );
+        acpi_freedevlist(&mut list);
+        assert!(list.is_empty());
+    }
+
+    /// Counts the callbacks of `notify_dev_reaches_its_callback`.
+    static NOTIFIED: AtomicI32 = AtomicI32::new(0);
+
+    fn on_notify(_w: &mut AmlLock, _node: NodeId, value: i32, _arg: &AnyArc) -> i32 {
+        NOTIFIED.fetch_add(value, Ordering::Relaxed);
+        0
+    }
+
+    #[test]
+    fn notify_dev_reaches_its_callback() {
+        let (_g, mut w) = fresh();
+        let sb = aml_searchname(&w, Some(aml_root()), b"_SB_").expect("_SB_");
+        aml_register_notify(&mut w, sb, Some(b"ACPI0003\0"), on_notify, cookie(), 0);
+        aml_notify_dev(&mut w, Some(b"ACPI0003"), 0x80);
+        aml_notify_dev(&mut w, Some(b"PNP0C0A"), 0x80);
+        assert_eq!(NOTIFIED.load(Ordering::Relaxed), 0x80);
+    }
+
+    /// A piece of a real DSDT, written the way QEMU's q35 one is: `\_S5`, `\_SB.PCI0` with a
+    /// `_CRS` method that patches a resource template through `CreateDWordField`s, and an
+    /// `_OSC` that reads and edits its capabilities buffer.
+    #[test]
+    fn q35_style_dsdt_excerpt() {
+        let (_g, mut w) = fresh();
+        // Name(\_S5, Package(4) {Zero, Zero, Zero, Zero})
+        // Scope(\_SB) {
+        //     Device(PCI0) {
+        //         Name(_HID, EisaId("PNP0A08"))
+        //         Name(_UID, Zero)
+        //         Name(CRES, ResourceTemplate() {
+        //             DWordMemory(ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable,
+        //                         ReadWrite, 0, 0x80000000, 0xFEBFFFFF, 0, 0x7EC00000)
+        //         })
+        //         Method(_CRS) {
+        //             CreateDWordField(CRES, 0x0A, PMIN)    // _MIN of the descriptor
+        //             CreateDWordField(CRES, 0x16, PLEN)    // _LEN
+        //             Store(0xC0000000, PMIN)
+        //             Subtract(0xFEC00000, PMIN, PLEN)
+        //             Return(CRES)
+        //         }
+        //         Method(_OSC, 4) {
+        //             CreateDWordField(Arg3, 0, CDW1)
+        //             CreateDWordField(Arg3, 8, CDW3)
+        //             If (LEqual(Arg1, One)) { And(CDW3, 0x1F, CDW3) } Else { Or(CDW1, 0x08, CDW1) }
+        //             Return(Arg3)
+        //         }
+        //     }
+        // }
+        let mut dw = vec![0x87, 0x17, 0x00, 0x00, 0x0C, 0x01];
+        for x in [0u32, 0x8000_0000, 0xFEBF_FFFF, 0, 0x7EC0_0000] {
+            dw.extend_from_slice(&x.to_le_bytes());
+        }
+        let tmpl = cat(&[&dw, &[0x79, 0x00]]);
+        let crs = method(
+            b"_CRS",
+            0,
+            &cat(&[
+                &cat(&[&[0x8A], b"CRES", &b(0x0A), b"PMIN"]),
+                &cat(&[&[0x8A], b"CRES", &b(0x16), b"PLEN"]),
+                &cat(&[&[0x70], &d(0xC000_0000), b"PMIN"]),
+                &cat(&[&[0x74], &d(0xFEC0_0000), b"PMIN", b"PLEN"]),
+                &ret(b"CRES"),
+            ]),
+        );
+        let osc = method(
+            b"_OSC",
+            4,
+            &cat(&[
+                &cat(&[&[0x8A, 0x6B, 0x00], b"CDW1"]),
+                &cat(&[&[0x8A, 0x6B], &b(8), b"CDW3"]),
+                &if_(
+                    &[0x93, ARG1, 0x01],
+                    &cat(&[&[0x7B], b"CDW3", &b(0x1F), b"CDW3"]),
+                ),
+                &else_(&cat(&[&[0x7D], b"CDW1", &b(0x08), b"CDW1"])),
+                &ret(&[0x6B]),
+            ]),
+        );
+        let aml = cat(&[
+            &name(b"\\_S5_", &package(4, &[0, 0, 0, 0])),
+            &scope(
+                b"\\_SB_",
+                &device(
+                    b"PCI0",
+                    &cat(&[
+                        &name(b"_HID", &d(0x080A_D041)),
+                        &name(b"_UID", &[0x00]),
+                        &name(b"CRES", &buffer(&b(tmpl.len() as u8), &tmpl)),
+                        &crs,
+                        &osc,
+                    ]),
+                ),
+            ),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+
+        assert_eq!(eval(&mut w, b"\\_S5_", &[]).length(&w), 4);
+
+        let pci0 = aml_searchname(&w, Some(aml_root()), b"\\_SB_.PCI0").expect("PCI0");
+        let res = aml_evalname(&mut w, Some(pci0), b"_CRS", &[]).expect("_CRS");
+        let mut win = None;
+        aml_parse_resource(&w, &res, &mut |_, r| {
+            win = Some((r.lr_dword__min(), r.lr_dword__len()));
+            0
+        });
+        assert_eq!(win, Some((0xC000_0000, 0x3EC0_0000)));
+
+        let caps = [1u32, 0, 0xFF, 0];
+        let mut bytes = Vec::new();
+        for c in caps {
+            bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        let argv = [
+            AmlValue::buffer(&[0; 16]).into_ref(),
+            AmlValue::integer(1).into_ref(),
+            AmlValue::integer(4).into_ref(),
+            AmlValue::buffer(&bytes).into_ref(),
+        ];
+        let out = aml_evalname(&mut w, Some(pci0), b"_OSC", &argv).expect("_OSC");
+        let o = out.v_buffer(&w);
+        assert_eq!(&o[8..12], &0x1Fu32.to_le_bytes());
+        assert_eq!(&o[0..4], &1u32.to_le_bytes());
+    }
+
+    #[test]
+    fn bad_byte_code_reports_an_error() {
+        let (_g, mut w) = fresh();
+        // Method(UNDF) { Return(NOPE) }: NOPE does not exist.
+        assert_eq!(load(&mut w, method(b"UNDF", 0, &ret(b"NOPE"))), 0);
+        assert_eq!(
+            aml_evalname(&mut w, Some(aml_root()), b"UNDF", &[]).map(drop),
+            Err(Errno::EIO)
+        );
+        assert_eq!(
+            aml_evalname(&mut w, Some(aml_root()), b"NONE", &[]).map(drop),
+            Err(Errno::EINVAL)
+        );
+    }
+
+    /// The index/data register pair behind space 0x81: 0x100 selects, 0x101 reads and writes
+    /// the selected register.
+    static INDEXREGS: Mutex<(usize, [u8; 8])> = Mutex::new((0, [0; 8]));
+
+    /// The handler of space 0x81.
+    fn indexspace(
+        _w: &mut AmlLock,
+        _cookie: Option<&AnyArc>,
+        iodir: i32,
+        address: u64,
+        _size: i32,
+        value: &mut u64,
+    ) -> i32 {
+        let mut r = INDEXREGS.lock().unwrap_or_else(|e| e.into_inner());
+        match (address, iodir) {
+            (0x100, ACPI_IOWRITE) => r.0 = (*value as usize) & 7,
+            (0x100, _) => *value = r.0 as u64,
+            (_, ACPI_IOWRITE) => {
+                let i = r.0;
+                r.1[i] = *value as u8;
+            }
+            _ => *value = u64::from(r.1[r.0]),
+        }
+        0
+    }
+
+    #[test]
+    fn index_and_bank_fields() {
+        let (_g, mut w) = fresh();
+        *INDEXREGS.lock().unwrap_or_else(|e| e.into_inner()) = (0, [0, 0, 0, 0x34, 0x12, 0, 0, 0]);
+        // OperationRegion(IREG, 0x81, 0x100, 2)
+        // Field(IREG, ByteAcc, NoLock, Preserve) { IDX0, 8, DAT0, 8 }
+        // IndexField(IDX0, DAT0, ByteAcc, NoLock, Preserve) { , 16, REG2, 8, REG3, 16 }
+        // OperationRegion(BREG, 0x80, 0x108, 4)
+        // Field(BREG, ByteAcc, NoLock, Preserve) { BNK0, 8 }
+        // BankField(BREG, BNK0, One, ByteAcc, NoLock, Preserve) { Offset(2), BFL0, 8 }
+        // Method(WREG, 1) { Store(Arg0, REG2) }
+        let aml = cat(&[
+            &cat(&[&[0x5B, 0x80], b"IREG", &[0x81], &wd(0x100), &b(2)]),
+            &pkg(
+                &[0x5B, 0x81],
+                &cat(&[b"IREG", &[0x01], b"IDX0", &[8], b"DAT0", &[8]]),
+            ),
+            &pkg(
+                &[0x5B, 0x86],
+                &cat(&[
+                    b"IDX0",
+                    b"DAT0",
+                    &[0x01],
+                    &[0x00, 16],
+                    b"REG2",
+                    &[8],
+                    b"REG3",
+                    &[16],
+                ]),
+            ),
+            &cat(&[&[0x5B, 0x80], b"BREG", &[0x80], &wd(0x108), &b(4)]),
+            &pkg(&[0x5B, 0x81], &cat(&[b"BREG", &[0x01], b"BNK0", &[8]])),
+            &pkg(
+                &[0x5B, 0x87],
+                &cat(&[
+                    b"BREG",
+                    b"BNK0",
+                    &[0x01],
+                    &[0x01],
+                    &[0x00, 16],
+                    b"BFL0",
+                    &[8],
+                ]),
+            ),
+            &method(b"WREG", 1, &cat(&[&[0x70, ARG0], b"REG2"])),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        aml_register_regionspace(&mut w, aml_root(), 0x81, cookie(), indexspace);
+        aml_register_regionspace(&mut w, aml_root(), 0x80, cookie(), testspace);
+        *TESTMEM.lock().unwrap_or_else(|e| e.into_inner()) =
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99, 0, 0, 0, 0, 0];
+
+        assert_eq!(int(&mut w, b"REG3", &[]), 0x1234);
+        let argv = [AmlValue::integer(0x77).into_ref()];
+        assert!(aml_evalname(&mut w, Some(aml_root()), b"WREG", &argv).is_ok());
+        assert_eq!(
+            INDEXREGS.lock().unwrap_or_else(|e| e.into_inner()).1[2],
+            0x77
+        );
+
+        // BFL0 is the byte at 0x10A once bank 1 is selected in BNK0 (0x108).
+        assert_eq!(int(&mut w, b"BFL0", &[]), 0x99);
+        assert_eq!(TESTMEM.lock().unwrap_or_else(|e| e.into_inner())[8], 1);
+    }
+
+    #[test]
+    fn mutexes_events_and_small_operators() {
+        let (_g, mut w) = fresh();
+        // Mutex(MUT0, 0)
+        // Event(EVT0)
+        // Name(BUFX, Buffer(2) {})
+        // Method(MTXT) { Store(Acquire(MUT0, 0xFFFF), Local0); Release(MUT0); Return(Local0) }
+        // Method(EVTT) { Signal(EVT0); Return(Wait(EVT0, 10)) }
+        // Method(CRF1) { Return(CondRefOf(EVT0, Local0)) }
+        // Method(CRF0) { Return(CondRefOf(NONE, Local0)) }
+        // Method(IDXB) { Store(0x55, Index(BUFX, 1)); Return(DerefOf(Index(BUFX, 1))) }
+        // Method(MISC) { Return(Add(ShiftLeft(1, 4), FindSetLeftBit(0x10))) }
+        // Method(LNEQ) { Return(LNotEqual(1, 2)) }
+        // Method(LNOT) { Return(LNot(Zero)) }
+        // Method(CATI) { Return(SizeOf(Concat(1, 2))) }
+        // Method(TBUF) { Return(ToBuffer("ab")) }
+        // Method(VPKG) { Store(3, Local0); Return(SizeOf(VarPackage(Local0) {1, 2, 3})) }
+        let aml = cat(&[
+            &cat(&[&[0x5B, 0x01], b"MUT0", &[0x00]]),
+            &cat(&[&[0x5B, 0x02], b"EVT0"]),
+            &name(b"BUFX", &buffer(&b(2), &[])),
+            &method(
+                b"MTXT",
+                0,
+                &cat(&[
+                    &cat(&[&[0x70, 0x5B, 0x23], b"MUT0", &[0xFF, 0xFF, LOCAL0]]),
+                    &cat(&[&[0x5B, 0x27], b"MUT0"]),
+                    &ret(&[LOCAL0]),
+                ]),
+            ),
+            &method(
+                b"EVTT",
+                0,
+                &cat(&[
+                    &cat(&[&[0x5B, 0x24], b"EVT0"]),
+                    &ret(&cat(&[&[0x5B, 0x25], b"EVT0", &b(10)])),
+                ]),
+            ),
+            &method(b"CRF1", 0, &ret(&cat(&[&[0x5B, 0x12], b"EVT0", &[LOCAL0]]))),
+            &method(b"CRF0", 0, &ret(&cat(&[&[0x5B, 0x12], b"NONE", &[LOCAL0]]))),
+            &method(
+                b"IDXB",
+                0,
+                &cat(&[
+                    &cat(&[&[0x70], &b(0x55), &[0x88], b"BUFX", &[0x01, NULLNAME]]),
+                    &ret(&cat(&[&[0x83, 0x88], b"BUFX", &[0x01, NULLNAME]])),
+                ]),
+            ),
+            &method(
+                b"MISC",
+                0,
+                &ret(&cat(&[
+                    &[0x72, 0x79, 0x01],
+                    &b(4),
+                    &[NULLNAME, 0x81],
+                    &b(0x10),
+                    &[NULLNAME, NULLNAME],
+                ])),
+            ),
+            &method(b"LNEQ", 0, &ret(&[0x92, 0x93, 0x01, 0x0A, 0x02])),
+            &method(b"LNOT", 0, &ret(&[0x92, 0x00])),
+            &method(b"CATI", 0, &ret(&[0x87, 0x73, 0x01, 0x0A, 0x02, NULLNAME])),
+            &method(b"TBUF", 0, &ret(&cat(&[&[0x96], &s("ab"), &[NULLNAME]]))),
+            &method(
+                b"VPKG",
+                0,
+                &cat(&[
+                    &[0x70, 0x0A, 0x03, LOCAL0],
+                    &ret(&cat(&[
+                        &[0x87],
+                        &pkg(&[0x13], &[LOCAL0, 0x01, 0x0A, 0x02, 0x0A, 0x03]),
+                    ])),
+                ]),
+            ),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        assert_eq!(int(&mut w, b"MTXT", &[]), 0);
+        assert_eq!(int(&mut w, b"EVTT", &[]), 0);
+        assert_eq!(int(&mut w, b"CRF1", &[]), -1);
+        assert_eq!(int(&mut w, b"CRF0", &[]), 0);
+        assert_eq!(int(&mut w, b"IDXB", &[]), 0x55);
+        assert_eq!(eval(&mut w, b"BUFX", &[]).v_buffer(&w), [0, 0x55]);
+        assert_eq!(int(&mut w, b"MISC", &[]), 16 + 5);
+        assert_eq!(int(&mut w, b"LNEQ", &[]), -1);
+        assert_eq!(int(&mut w, b"LNOT", &[]), -1);
+        assert_eq!(int(&mut w, b"CATI", &[]), 16);
+        let tb = eval(&mut w, b"TBUF", &[]);
+        assert_eq!(
+            (tb.r#type(&w), tb.v_buffer(&w)),
+            (AML_OBJTYPE_BUFFER, b"ab".to_vec())
+        );
+        assert_eq!(int(&mut w, b"VPKG", &[]), 3);
+    }
+
+    // The redesign's own tests: the ids, the witness across threads, the table-driven rows.
+
+    #[test]
+    fn stale_node_ids_answer_none() {
+        let (_g, mut w) = fresh();
+        let child = __aml_searchname(&mut w, Some(aml_root()), b"\\TMP1.CHLD", true).expect("made");
+        let tmp1 = aml_parent(&w, child).expect("parent");
+        assert_eq!(aml_nodename(&w, Some(child)), b"\\TMP1.CHLD");
+        assert!(aml_nodevalue(&w, child).is_some_and(|v| v.node(&w) == Some(child)));
+        aml_delchildren(&mut w, Some(tmp1));
+        // The deleted node answers None through the id that outlived it ...
+        assert!(aml_node(&w, child).is_none());
+        assert!(aml_nodevalue(&w, child).is_none());
+        assert!(!aml_node_live(&w, child));
+        assert!(aml_searchname(&w, Some(tmp1), b"CHLD").is_none());
+        assert!(aml_node(&w, tmp1).is_some_and(|n| n.first_child.is_none()));
+        // ... and still once its slot holds another node.
+        let again = __aml_searchname(&mut w, Some(tmp1), b"NEW_", true).expect("made");
+        assert!(again != child);
+        assert!(aml_node(&w, child).is_none());
+        assert!(aml_node(&w, again).is_some_and(|n| n.name() == b"NEW_"));
+    }
+
+    #[test]
+    fn a_contended_acquire_waits_or_times_out() {
+        let (_g, mut w) = fresh();
+        // Mutex(MTX0, 0)
+        // Method(ACQF) { Return(Acquire(MTX0, 0xFFFF)) }
+        // Method(ACQT) { Return(Acquire(MTX0, 100)) }
+        // Method(ACQ0) { Return(Acquire(MTX0, 0)) }
+        // Method(REL_) { Release(MTX0) }
+        let aml = cat(&[
+            &cat(&[&[0x5B, 0x01], b"MTX0", &[0x00]]),
+            &method(
+                b"ACQF",
+                0,
+                &ret(&cat(&[&[0x5B, 0x23], b"MTX0", &[0xFF, 0xFF]])),
+            ),
+            &method(b"ACQT", 0, &ret(&cat(&[&[0x5B, 0x23], b"MTX0", &[100, 0]]))),
+            &method(b"ACQ0", 0, &ret(&cat(&[&[0x5B, 0x23], b"MTX0", &[0, 0]]))),
+            &method(b"REL_", 0, &cat(&[&[0x5B, 0x27], b"MTX0"])),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        // This thread owns it, and acquires it again (the owner is the thread).
+        assert_eq!(int(&mut w, b"ACQF", &[]), 0);
+        assert_eq!(int(&mut w, b"ACQ0", &[]), 0);
+        drop(w);
+
+        // Another evaluator: without a timeout it fails at once; with 100 ms it sleeps on the
+        // mutex, the witness released, and answers AE_TIME (Ones); the C answered success
+        // without owning the mutex (docs/OPENBSD_BUGS.md row 425).
+        let other = std::thread::spawn(|| {
+            crate::testutil::install();
+            let mut w = acpi_lock();
+            (int(&mut w, b"ACQ0", &[]), int(&mut w, b"ACQT", &[]))
+        });
+        assert_eq!(other.join().expect("evaluator"), (-1, -1));
+
+        // A wait without a timeout ends when the owner releases the mutex; the waiter owns
+        // it then.
+        let other = std::thread::spawn(|| {
+            crate::testutil::install();
+            let mut w = acpi_lock();
+            int(&mut w, b"ACQF", &[])
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut w = acpi_lock();
+        assert!(aml_evalname(&mut w, Some(aml_root()), b"REL_", &[]).is_ok());
+        drop(w);
+        assert_eq!(other.join().expect("evaluator"), 0);
+        let mut w = acpi_lock();
+        assert_eq!(int(&mut w, b"ACQ0", &[]), -1);
+    }
+
+    #[test]
+    fn integer_operators_table() {
+        let (_g, mut w) = fresh();
+        // (ASL, its byte code): each row is Method(Tnnn) { Return(<term>) }.
+        let rows: &[(&str, Vec<u8>, i64)] = &[
+            (
+                "ShiftLeft(1, 65)",
+                cat(&[&[0x79, 0x01], &b(65), &[NULLNAME]]),
+                2,
+            ),
+            (
+                "ShiftRight(0x80, 4)",
+                cat(&[&[0x7A], &b(0x80), &b(4), &[NULLNAME]]),
+                8,
+            ),
+            (
+                "And(0xF0, 0x3C)",
+                cat(&[&[0x7B], &b(0xF0), &b(0x3C), &[NULLNAME]]),
+                0x30,
+            ),
+            (
+                "Or(0xF0, 0x0F)",
+                cat(&[&[0x7D], &b(0xF0), &b(0x0F), &[NULLNAME]]),
+                0xFF,
+            ),
+            (
+                "XOr(0xFF, 0x0F)",
+                cat(&[&[0x7F], &b(0xFF), &b(0x0F), &[NULLNAME]]),
+                0xF0,
+            ),
+            ("NAnd(Ones, Ones)", vec![0x7C, 0xFF, 0xFF, NULLNAME], 0),
+            ("NOr(Zero, Zero)", vec![0x7E, 0x00, 0x00, NULLNAME], -1),
+            ("Not(Zero)", vec![0x80, 0x00, NULLNAME], -1),
+            (
+                "Subtract(1, 2)",
+                cat(&[&[0x74, 0x01], &b(2), &[NULLNAME]]),
+                -1,
+            ),
+            (
+                "Multiply(6, 7)",
+                cat(&[&[0x77], &b(6), &b(7), &[NULLNAME]]),
+                42,
+            ),
+            ("Mod(17, 5)", cat(&[&[0x85], &b(17), &b(5), &[NULLNAME]]), 2),
+            (
+                "FindSetRightBit(0x18)",
+                cat(&[&[0x82], &b(0x18), &[NULLNAME]]),
+                4,
+            ),
+            ("FindSetLeftBit(Zero)", vec![0x81, 0x00, NULLNAME], 0),
+            (
+                "ToBCD(99)",
+                cat(&[&[0x5B, 0x29], &b(99), &[NULLNAME]]),
+                0x99,
+            ),
+            (
+                "FromBCD(0x42)",
+                cat(&[&[0x5B, 0x28], &b(0x42), &[NULLNAME]]),
+                42,
+            ),
+            ("LAnd(One, Zero)", vec![0x90, 0x01, 0x00], 0),
+            ("LOr(One, Zero)", vec![0x91, 0x01, 0x00], -1),
+            ("LLess(1, 2)", cat(&[&[0x95, 0x01], &b(2)]), -1),
+            ("LGreaterEqual(1, 2)", cat(&[&[0x92, 0x95, 0x01], &b(2)]), 0),
+            ("LLessEqual(2, 2)", cat(&[&[0x92, 0x94], &b(2), &b(2)]), -1),
+            ("SizeOf(\"abc\")", cat(&[&[0x87], &s("abc")]), 3),
+        ];
+        let names: Vec<[u8; 4]> = (0..rows.len())
+            .map(|i| {
+                let d = |k: usize| b'0' + ((i / k) % 10) as u8;
+                [b'T', d(100), d(10), d(1)]
+            })
+            .collect();
+        let aml: Vec<u8> = rows
+            .iter()
+            .zip(&names)
+            .flat_map(|((_, term, _), n)| method(n, 0, &ret(term)))
+            .collect();
+        assert_eq!(load(&mut w, aml), 0);
+        for ((asl, _, val), n) in rows.iter().zip(&names) {
+            assert_eq!(int(&mut w, n, &[]), *val, "{asl}");
+        }
+    }
+
+    #[test]
+    fn buffer_and_string_operators_table() {
+        let (_g, mut w) = fresh();
+        // (ASL, its byte code, the result's type and bytes): Method(Bnnn) { Return(<term>) }.
+        let rows: &[(&str, Vec<u8>, i32, &[u8])] = &[
+            (
+                "Mid(Buffer(4) {1, 2, 3, 4}, 1, 2)",
+                cat(&[
+                    &[0x9E],
+                    &buffer(&b(4), &[1, 2, 3, 4]),
+                    &[0x01],
+                    &b(2),
+                    &[NULLNAME],
+                ]),
+                AML_OBJTYPE_BUFFER,
+                &[2, 3],
+            ),
+            (
+                "Concatenate(Buffer(1) {1}, Buffer(1) {2})",
+                cat(&[
+                    &[0x73],
+                    &buffer(&b(1), &[1]),
+                    &buffer(&b(1), &[2]),
+                    &[NULLNAME],
+                ]),
+                AML_OBJTYPE_BUFFER,
+                &[1, 2],
+            ),
+            (
+                "ToBuffer(0x0102)",
+                cat(&[&[0x96], &wd(0x0102), &[NULLNAME]]),
+                AML_OBJTYPE_BUFFER,
+                &[2, 1, 0, 0, 0, 0, 0, 0],
+            ),
+            (
+                "ToDecimalString(1234)",
+                cat(&[&[0x97], &wd(1234), &[NULLNAME]]),
+                AML_OBJTYPE_STRING,
+                b"1234",
+            ),
+            (
+                "Mid(\"abcdef\", 4, 10)",
+                cat(&[&[0x9E], &s("abcdef"), &b(4), &b(10), &[NULLNAME]]),
+                AML_OBJTYPE_STRING,
+                b"ef",
+            ),
+        ];
+        let names: Vec<[u8; 4]> = (0..rows.len())
+            .map(|i| [b'B', b'0', b'0', b'0' + i as u8])
+            .collect();
+        let aml: Vec<u8> = rows
+            .iter()
+            .zip(&names)
+            .flat_map(|((_, term, _, _), n)| method(n, 0, &ret(term)))
+            .collect();
+        assert_eq!(load(&mut w, aml), 0);
+        for ((asl, _, ty, bytes), n) in rows.iter().zip(&names) {
+            let v = eval(&mut w, n, &[]);
+            assert_eq!((v.r#type(&w), v.bytes(&w)), (*ty, *bytes), "{asl}");
+        }
+    }
+
+    #[test]
+    fn truncated_byte_code_reads_zeros() {
+        // (a definition block cut inside a constant, its name, the value): the bytes cut off
+        // read as zeros, where the C reads past the table (docs/OPENBSD_BUGS.md row 426).
+        let rows: &[(&[u8], &[u8], i64)] = &[
+            (&[0x08, b'W', b'R', b'D', b'_', 0x0B, 0x34], b"WRD_", 0x34),
+            (
+                &[0x08, b'D', b'W', b'R', b'D', 0x0C, 0x78, 0x56],
+                b"DWRD",
+                0x5678,
+            ),
+            (&[0x08, b'Q', b'W', b'R', b'D', 0x0E, 0x01], b"QWRD", 1),
+            (&[0x08, b'B', b'Y', b'T', b'E', 0x0A], b"BYTE", 0),
+        ];
+        for &(aml, name, val) in rows {
+            let (_g, mut w) = fresh();
+            assert_eq!(load(&mut w, aml.to_vec()), 0);
+            assert_eq!(int(&mut w, name, &[]), val);
+        }
+    }
+
+    #[test]
+    fn large_resource_descriptors_parse() {
+        let (_g, mut w) = fresh();
+        // Memory32Fixed(ReadWrite, 0xFE000000, 0x1000)
+        // Interrupt(ResourceConsumer, Level, ActiveHigh, Shared) {33}
+        // QWordMemory(ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
+        //             0, 0x8000000000, 0xFFFFFFFFFF, 0, 0x8000000000)
+        let mut m32 = vec![0x86, 0x09, 0x00, 0x01];
+        m32.extend_from_slice(&0xFE00_0000u32.to_le_bytes());
+        m32.extend_from_slice(&0x1000u32.to_le_bytes());
+        let extirq = [0x89, 0x06, 0x00, 0x09, 0x01, 33, 0, 0, 0];
+        let mut qw = vec![0x8A, 0x2B, 0x00, 0x00, 0x0C, 0x03];
+        for x in [0u64, 0x80_0000_0000, 0xFF_FFFF_FFFF, 0, 0x80_0000_0000] {
+            qw.extend_from_slice(&x.to_le_bytes());
+        }
+        let tmpl = cat(&[&m32, &extirq, &qw, &[0x79, 0x00]]);
+        assert_eq!(
+            load(&mut w, name(b"_CRS", &buffer(&b(tmpl.len() as u8), &tmpl))),
+            0
+        );
+        let crs = eval(&mut w, b"_CRS", &[]);
+        let mut seen = Vec::new();
+        assert_eq!(
+            aml_parse_resource(&w, &crs, &mut |_, r| {
+                match aml_crstype(r) {
+                    LR_MEM32FIXED => seen.push((
+                        LR_MEM32FIXED,
+                        u64::from(r.lr_m32fixed__bas()),
+                        u64::from(r.lr_m32fixed__len()),
+                    )),
+                    LR_EXTIRQ => seen.push((
+                        LR_EXTIRQ,
+                        u64::from(r.lr_extirq_irq(0)),
+                        u64::from(r.lr_extirq_flags()),
+                    )),
+                    LR_QWORD => seen.push((LR_QWORD, r.lr_qword__min(), r.lr_qword__len())),
+                    t => panic!("unexpected descriptor {t:#x}"),
+                }
+                0
+            }),
+            0
+        );
+        assert_eq!(
+            seen,
+            [
+                (LR_MEM32FIXED, 0xFE00_0000, 0x1000),
+                (LR_EXTIRQ, 33, 0x09),
+                (LR_QWORD, 0x80_0000_0000, 0x80_0000_0000),
+            ]
+        );
+        // A template cut inside its last descriptor ends the walk without reading past it.
+        let short = AmlValue::buffer(&tmpl[..tmpl.len() - 20]).into_ref();
+        let mut n = 0;
+        aml_parse_resource(&w, &short, &mut |_, _| {
+            n += 1;
+            0
+        });
+        assert!(n <= 3);
+    }
+}
+/* </TESTS> */

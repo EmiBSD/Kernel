@@ -54,7 +54,11 @@ Four tiers. Every change lands with the tier it belongs to.
    (`kernel::dev::audio`: the volume keys' table forgotten, its softcs' handles never
    dropped), called by audio(4)'s tests' `machine`, by wskbd(4)'s tests that press a volume
    key (under `testutil::MEMORY`: an unknown cookie falls back to audio unit 0) and by
-   `bsd`'s `setup_real_memory`; (N6.7a1)
+   `bsd`'s `setup_real_memory`; (N7.11a) the kernel's `aml_test_reset`
+   (`kernel::dev::acpi::dsdt`: the AML namespace's slab, its notify list, region handlers
+   and last scope forgotten, not freed, and the parser's counters zeroed), called by dsdt's
+   tests' `fresh` under their own lock (`NS_LOCK`) with the witness of acpi(4)'s lock;
+   (N6.7a1)
    `softnet_test_install` (`kernel::net::if_`, called by every fixture below that has
    interfaces) also forgets the work an earlier test left on the softnets
    (`kernel::base::task::taskq_test_forget`): the nfs tests' `lo0` left its input task and its
