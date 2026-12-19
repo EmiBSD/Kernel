@@ -48,16 +48,16 @@
 //! - `DPRINTF`s (`SDMMC_DEBUG`, not configured) are comments.
 
 use crate::dev::sdmmc::sdmmc_io::sdmmc_io_read_1;
-use crate::dev::sdmmc::sdmmc_ioreg::{
-    SD_IO_CCCR_CISPTR, SD_IO_CCCR_SIZE, SD_IO_CIS_SIZE, SD_IO_CIS_START, SD_IO_CISTPL_END,
-    SD_IO_CISTPL_FUNCID, SD_IO_CISTPL_MANFID, SD_IO_CISTPL_NULL, SD_IO_CISTPL_VERS_1,
-    TPLFID_FUNCTION_SDIO,
-};
-use crate::dev::sdmmc::sdmmcdevs::{SDMMC_PRODUCT_SPECTEC_SDW820, SDMMC_VENDOR_SPECTEC};
 use crate::dev::sdmmc::sdmmcvar::{Cis1Info, SdmmcCis, SdmmcFunction};
 use crate::kern::kern_rwlock::rw_assert_wrlock;
 use crate::kern::subr_prf::{Str, printf};
 use crate::sys::errno::Errno;
+use kernel::dev::sdmmc::sdmmc_ioreg::{
+    SD_IO_CCCR_CISPTR, SD_IO_CCCR_SIZE, SD_IO_CIS_SIZE, SD_IO_CIS_START, SD_IO_CISTPL_END,
+    SD_IO_CISTPL_FUNCID, SD_IO_CISTPL_MANFID, SD_IO_CISTPL_NULL, SD_IO_CISTPL_VERS_1,
+    TPLFID_FUNCTION_SDIO,
+};
+use kernel::dev::sdmmc::sdmmcdevs::{SDMMC_PRODUCT_SPECTEC_SDW820, SDMMC_VENDOR_SPECTEC};
 
 /// `sdmmc_cisptr`: the function's CIS pointer, from its CCCR/FBR.
 pub fn sdmmc_cisptr(sf: &SdmmcFunction) -> u32 {

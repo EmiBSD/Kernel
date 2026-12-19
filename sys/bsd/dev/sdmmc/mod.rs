@@ -21,26 +21,18 @@
 //! slot, with `sdmmc_mem` (memory cards), `sdmmc_io` and `sdmmc_cis` (SDIO functions) and
 //! `sdmmc_scsi` (the SCSI emulation sd(4) attaches through); `sdhc` is sdhc(4), the SD Host
 //! Controller Standard chip driver its attachments (`dev/pci/sdhc_pci`) call;
-//! `sdmmcchip`, `sdmmcreg`, `sdmmcvar`, `sdmmc_ioreg`, `sdmmcdevs`, `sdhcreg` and `sdhcvar`
-//! are their headers.
+//! `sdmmcchip`, `sdmmcvar` and `sdhcvar` are their headers; `sdmmcreg`, `sdmmc_ioreg`,
+//! `sdmmcdevs` and `sdhcreg` are the kernel's (`kernel::dev::sdmmc`, N7.7d).
 
 pub mod sdhc;
-#[forbid(unsafe_code)]
-pub mod sdhcreg;
 pub mod sdhcvar;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/sdmmc/sdmmc.c
 pub mod sdmmc;
 #[forbid(unsafe_code)]
 pub mod sdmmc_cis;
 pub mod sdmmc_io;
-#[forbid(unsafe_code)]
-pub mod sdmmc_ioreg;
 pub mod sdmmc_mem;
 pub mod sdmmc_scsi;
 pub mod sdmmcchip;
-#[forbid(unsafe_code)]
-pub mod sdmmcdevs;
-#[forbid(unsafe_code)]
-pub mod sdmmcreg;
 pub mod sdmmcvar;
 /* </CODE> */

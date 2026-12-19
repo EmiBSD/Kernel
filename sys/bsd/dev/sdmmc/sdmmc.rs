@@ -74,10 +74,6 @@ use crate::dev::sdmmc::sdmmcchip::{
     sdmmc_chip_bus_clock, sdmmc_chip_bus_power, sdmmc_chip_card_detect, sdmmc_chip_exec_command,
     sdmmc_chip_host_maxblklen, sdmmc_chip_host_ocr,
 };
-use crate::dev::sdmmc::sdmmcreg::{
-    MMC_APP_CMD, MMC_GO_IDLE_STATE, MMC_R1_APP_CMD, MMC_SELECT_CARD, MMC_SET_RELATIVE_ADDR,
-    SD_OCR_VOL_MASK, SD_SEND_IF_COND, SD_SEND_RELATIVE_ADDR, mmc_arg_rca, mmc_r1, sd_r6_rca,
-};
 use crate::dev::sdmmc::sdmmcvar::{
     SCF_CMD_AC, SCF_CMD_BC, SCF_CMD_BCR, SCF_RSP_R0, SCF_RSP_R1, SCF_RSP_R6, SCF_RSP_R7,
     SDMMC_FUNCTION_INVALID, SDMMC_MAXNSEGS, SDMMC_PRODUCT_INVALID, SDMMC_VENDOR_INVALID, SFF_ERROR,
@@ -110,6 +106,10 @@ use crate::sys::param::{MAXPHYS, PWAIT};
 use crate::sys::queue::SimpleqEntry;
 use crate::sys::systm::{COLD, INFSLP};
 use crate::sys::time::usec_to_nsec;
+use kernel::dev::sdmmc::sdmmcreg::{
+    MMC_APP_CMD, MMC_GO_IDLE_STATE, MMC_R1_APP_CMD, MMC_SELECT_CARD, MMC_SET_RELATIVE_ADDR,
+    SD_OCR_VOL_MASK, SD_SEND_IF_COND, SD_SEND_RELATIVE_ADDR, mmc_arg_rca, mmc_r1, sd_r6_rca,
+};
 
 /// `sdmmc_ca`.
 pub static SDMMC_CA: Cfattach = Cfattach {
@@ -815,7 +815,7 @@ pub fn sdmmc_select_card(sc: &SdmmcSoftc, sf: Option<&SdmmcFunction>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::sdmmc::sdmmcreg::{
+    use kernel::dev::sdmmc::sdmmcreg::{
         MMC_OCR_1_65V_1_95V, MMC_OCR_2_9V_3_0V, MMC_OCR_3_0V_3_1V, MMC_OCR_3_2V_3_3V,
         MMC_OCR_3_3V_3_4V,
     };

@@ -43,12 +43,16 @@
 //! tuple.
 //!
 //! Upstream: sys/dev/sdmmc/sdmmcdevs.h @ 3ce1f3f79392
+//! LZ: sys/dev/sdmmc/sdmmcdevs.rs@e8249449d905
 //!
 //! OpenBSD generates this header from `sys/dev/sdmmc/sdmmcdevs` with `devlist2h.awk`; here it
 //! is written whole, with the generated names and values.
 //!
 //! ## Deviations
 //! - The IDs are `u16`, the type of `struct sdmmc_cis`'s `manufacturer` and `product`.
+//!
+//! ## Redesign
+//! - N7.7d: moved into the kernel as it was; the tests are the same.
 /* List of known SD card vendors */
 /// `SDMMC_VENDOR_CGUYS`: C-guys, Inc.
 pub const SDMMC_VENDOR_CGUYS: u16 = 0x0092;

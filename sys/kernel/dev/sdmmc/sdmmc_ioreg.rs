@@ -38,12 +38,16 @@
 //! the Card Information Structure tuple codes.
 //!
 //! Upstream: sys/dev/sdmmc/sdmmc_ioreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/sdmmc/sdmmc_ioreg.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The function-like macros are functions with the macros' names in lower case
 //!   (`SD_R5_DATA(resp)` is [`sd_r5_data`]).
 //! - Command indices are `u16` (`c_opcode`), argument and OCR bits `u32`, register
 //!   addresses `i32` (the C's `int reg`), register values `u8`.
+//!
+//! ## Redesign
+//! - N7.7d: moved into the kernel as it was; the tests are the same.
 
 #![allow(clippy::identity_op)] // the constants' `(value << 0)`, kept as the C writes them
 

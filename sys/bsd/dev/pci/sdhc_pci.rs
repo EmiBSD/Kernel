@@ -67,10 +67,6 @@ use crate::dev::pci::pcireg::{
 };
 use crate::dev::pci::pcivar::{PciAttachArgs, Pcireg};
 use crate::dev::sdmmc::sdhc::{sdhc_activate, sdhc_host_found, sdhc_intr, sdhc_write_2};
-use crate::dev::sdmmc::sdhcreg::{
-    SDHC_64BIT_DMA_SUPP, SDHC_CLOCK_CTL, SDHC_DDR50_SUPP, SDHC_PCI_BAR_END, SDHC_PCI_BAR_START,
-    SDHC_PCI_INTERFACE_DMA,
-};
 use crate::dev::sdmmc::sdhcvar::{SDHC_F_32BIT_ACCESS, SDHC_F_NOPWR0, SdhcSoftc};
 use crate::dev::sdmmc::sdmmcvar::IPL_SDMMC;
 use crate::kern::kern_malloc::mallocarray;
@@ -83,6 +79,10 @@ use crate::machine::pci_machdep::{
 use crate::sys::device::{CfMatch, Cfattach, DVACT_RESUME, DVACT_SUSPEND, Device, Softc};
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_WAITOK};
+use kernel::dev::sdmmc::sdhcreg::{
+    SDHC_64BIT_DMA_SUPP, SDHC_CLOCK_CTL, SDHC_DDR50_SUPP, SDHC_PCI_BAR_END, SDHC_PCI_BAR_START,
+    SDHC_PCI_INTERFACE_DMA,
+};
 
 /// `SDHC_PCI_CONF_SLOT_INFO`: 8-bit PCI configuration register that tells us how many slots
 /// there are and which BAR entry corresponds to the first slot.

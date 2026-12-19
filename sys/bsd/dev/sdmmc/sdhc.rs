@@ -67,7 +67,41 @@ use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering;
 
-use crate::dev::sdmmc::sdhcreg::{
+use crate::dev::sdmmc::sdhcvar::{
+    SDHC_F_32BIT_ACCESS, SDHC_F_NO_HS_BIT, SDHC_F_NONREMOVABLE, SDHC_F_NOPWR0, SdhcSoftc,
+};
+use crate::dev::sdmmc::sdmmc::{sdmmc_delay, sdmmc_needs_discover};
+use crate::dev::sdmmc::sdmmc_io::sdmmc_card_intr;
+use crate::dev::sdmmc::sdmmcchip::{
+    SDMMC_SDCLK_OFF, SDMMC_SIGNAL_VOLTAGE_180, SDMMC_SIGNAL_VOLTAGE_330, SDMMC_TIMING_LEGACY,
+    SDMMC_TIMING_MMC_DDR52, SdmmcChipFunctions, SdmmcChipsetHandle, SdmmcbusAttachArgs,
+};
+use crate::dev::sdmmc::sdmmcvar::{
+    SCF_CMD_READ, SCF_ITSDONE, SCF_RSP_136, SCF_RSP_BSY, SCF_RSP_CRC, SCF_RSP_IDX, SCF_RSP_PRESENT,
+    SMC_CAPS_4BIT_MODE, SMC_CAPS_8BIT_MODE, SMC_CAPS_DMA, SMC_CAPS_MMC_DDR52,
+    SMC_CAPS_MMC_HIGHSPEED, SMC_CAPS_NONREMOVABLE, SMC_CAPS_SD_HIGHSPEED, SdmmcCommand, splsdmmc,
+};
+use crate::kassert;
+use crate::kern::kern_malloc::{free, malloc};
+use crate::kern::kern_synch::{tsleep_nsec, wakeup};
+use crate::kern::subr_autoconf::{config_activate_children, config_found};
+use crate::kern::subr_prf::{panic, printf};
+use crate::machine::bus::{
+    BUS_DMA_COHERENT, BUS_DMA_WAITOK, BUS_DMA_WRITE, BUS_DMA_ZERO, BUS_DMASYNC_POSTWRITE,
+    BUS_DMASYNC_PREWRITE, BusDmaSegment, BusDmamap, BusSize, BusSpaceHandle, BusSpaceTag,
+    bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load, bus_dmamap_sync, bus_dmamem_alloc,
+    bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap, bus_space_read_1, bus_space_read_2,
+    bus_space_read_4, bus_space_write_1, bus_space_write_2, bus_space_write_4,
+};
+use crate::machine::cpu::delay;
+use crate::machine::intr::splx;
+use crate::sys::device::{Cfdriver, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, Device};
+use crate::sys::errno::Errno;
+use crate::sys::malloc::{M_DEVBUF, M_WAITOK, M_ZERO};
+use crate::sys::param::{PAGE_SIZE, PWAIT};
+use crate::sys::systm::COLD;
+use crate::sys::time::sec_to_nsec;
+use kernel::dev::sdmmc::sdhcreg::{
     SDHC_1_8V_SIGNAL_EN, SDHC_4BIT_MODE, SDHC_8BIT_MODE, SDHC_8BIT_MODE_SUPP, SDHC_64BIT_DMA_SUPP,
     SDHC_ADMA_SYSTEM_ADDR, SDHC_ADMA2_ACT_TRANS, SDHC_ADMA2_END, SDHC_ADMA2_SUPP, SDHC_ADMA2_VALID,
     SDHC_ARGUMENT, SDHC_AUTO_CMD12_ENABLE, SDHC_BLOCK_COUNT, SDHC_BLOCK_COUNT_ENABLE,
@@ -95,44 +129,10 @@ use crate::dev::sdmmc::sdhcreg::{
     SdhcAdma2Descriptor32, SdhcAdma2Descriptor64, sdhc_base_freq_khz, sdhc_base_freq_khz_v3,
     sdhc_sdclk_div, sdhc_sdclk_div_v3, sdhc_spec_version,
 };
-use crate::dev::sdmmc::sdhcvar::{
-    SDHC_F_32BIT_ACCESS, SDHC_F_NO_HS_BIT, SDHC_F_NONREMOVABLE, SDHC_F_NOPWR0, SdhcSoftc,
-};
-use crate::dev::sdmmc::sdmmc::{sdmmc_delay, sdmmc_needs_discover};
-use crate::dev::sdmmc::sdmmc_io::sdmmc_card_intr;
-use crate::dev::sdmmc::sdmmc_ioreg::SD_IO_RW_EXTENDED;
-use crate::dev::sdmmc::sdmmcchip::{
-    SDMMC_SDCLK_OFF, SDMMC_SIGNAL_VOLTAGE_180, SDMMC_SIGNAL_VOLTAGE_330, SDMMC_TIMING_LEGACY,
-    SDMMC_TIMING_MMC_DDR52, SdmmcChipFunctions, SdmmcChipsetHandle, SdmmcbusAttachArgs,
-};
-use crate::dev::sdmmc::sdmmcreg::{
+use kernel::dev::sdmmc::sdmmc_ioreg::SD_IO_RW_EXTENDED;
+use kernel::dev::sdmmc::sdmmcreg::{
     MMC_OCR_1_65V_1_95V, MMC_OCR_2_9V_3_0V, MMC_OCR_3_0V_3_1V, MMC_OCR_3_2V_3_3V, MMC_OCR_3_3V_3_4V,
 };
-use crate::dev::sdmmc::sdmmcvar::{
-    SCF_CMD_READ, SCF_ITSDONE, SCF_RSP_136, SCF_RSP_BSY, SCF_RSP_CRC, SCF_RSP_IDX, SCF_RSP_PRESENT,
-    SMC_CAPS_4BIT_MODE, SMC_CAPS_8BIT_MODE, SMC_CAPS_DMA, SMC_CAPS_MMC_DDR52,
-    SMC_CAPS_MMC_HIGHSPEED, SMC_CAPS_NONREMOVABLE, SMC_CAPS_SD_HIGHSPEED, SdmmcCommand, splsdmmc,
-};
-use crate::kassert;
-use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::kern_synch::{tsleep_nsec, wakeup};
-use crate::kern::subr_autoconf::{config_activate_children, config_found};
-use crate::kern::subr_prf::{panic, printf};
-use crate::machine::bus::{
-    BUS_DMA_COHERENT, BUS_DMA_WAITOK, BUS_DMA_WRITE, BUS_DMA_ZERO, BUS_DMASYNC_POSTWRITE,
-    BUS_DMASYNC_PREWRITE, BusDmaSegment, BusDmamap, BusSize, BusSpaceHandle, BusSpaceTag,
-    bus_dmamap_create, bus_dmamap_destroy, bus_dmamap_load, bus_dmamap_sync, bus_dmamem_alloc,
-    bus_dmamem_free, bus_dmamem_map, bus_dmamem_unmap, bus_space_read_1, bus_space_read_2,
-    bus_space_read_4, bus_space_write_1, bus_space_write_2, bus_space_write_4,
-};
-use crate::machine::cpu::delay;
-use crate::machine::intr::splx;
-use crate::sys::device::{Cfdriver, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, Device};
-use crate::sys::errno::Errno;
-use crate::sys::malloc::{M_DEVBUF, M_WAITOK, M_ZERO};
-use crate::sys::param::{PAGE_SIZE, PWAIT};
-use crate::sys::systm::COLD;
-use crate::sys::time::sec_to_nsec;
 
 /* Timeouts in seconds */
 
@@ -1678,9 +1678,9 @@ pub unsafe fn sdhc_hibernate_init(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::sdmmc::sdhcreg::SDHC_SPEC_V2;
-    use crate::dev::sdmmc::sdmmcreg::{MMC_READ_BLOCK_MULTIPLE, MMC_SEND_CSD};
     use crate::dev::sdmmc::sdmmcvar::{SCF_CMD_AC, SCF_CMD_ADTC, SCF_RSP_R1, SCF_RSP_R2};
+    use kernel::dev::sdmmc::sdhcreg::SDHC_SPEC_V2;
+    use kernel::dev::sdmmc::sdmmcreg::{MMC_READ_BLOCK_MULTIPLE, MMC_SEND_CSD};
 
     #[test]
     fn clock_divisors() {

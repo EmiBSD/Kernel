@@ -69,7 +69,27 @@ use crate::dev::sdmmc::sdmmcchip::{
     SDMMC_TIMING_UHS_SDR104, sdmmc_chip_bus_clock, sdmmc_chip_bus_width, sdmmc_chip_execute_tuning,
     sdmmc_chip_host_maxblklen, sdmmc_chip_host_ocr, sdmmc_chip_signal_voltage,
 };
-use crate::dev::sdmmc::sdmmcreg::{
+use crate::dev::sdmmc::sdmmcvar::{
+    SCF_CMD_AC, SCF_CMD_ADTC, SCF_CMD_BCR, SCF_CMD_READ, SCF_RSP_R1, SCF_RSP_R1B, SCF_RSP_R2,
+    SCF_RSP_R3, SFF_ERROR, SFF_SDHC, SMC_CAPS_4BIT_MODE, SMC_CAPS_8BIT_MODE, SMC_CAPS_DMA,
+    SMC_CAPS_MMC_DDR52, SMC_CAPS_MMC_HIGHSPEED, SMC_CAPS_MMC_HS200, SMC_CAPS_SD_HIGHSPEED,
+    SMC_CAPS_SINGLE_ONLY, SMC_CAPS_UHS_DDR50, SMC_CAPS_UHS_SDR50, SMC_CAPS_UHS_SDR104, SMF_IO_MODE,
+    SMF_MEM_MODE, SMF_SD_MODE, SMF_STOP_AFTER_MULTIPLE, SMF_UHS_MODE, SdmmcCommand, SdmmcFunction,
+    SdmmcResponse, SdmmcSoftc,
+};
+use crate::kassert;
+use crate::kern::kern_malloc::{free, malloc};
+use crate::kern::kern_rwlock::{rw_assert_wrlock, rw_enter_write, rw_exit};
+use crate::kern::subr_prf::printf;
+use crate::machine::bus::{
+    BUS_DMA_NOWAIT, BUS_DMA_READ, BUS_DMA_WRITE, BUS_DMASYNC_POSTREAD, BUS_DMASYNC_POSTWRITE,
+    BUS_DMASYNC_PREREAD, BUS_DMASYNC_PREWRITE, BusDmamap, bus_dmamap_load, bus_dmamap_sync,
+    bus_dmamap_unload,
+};
+use crate::machine::cpu::delay;
+use crate::sys::errno::Errno;
+use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_ZERO};
+use kernel::dev::sdmmc::sdmmcreg::{
     EXT_CSD_BUS_WIDTH, EXT_CSD_BUS_WIDTH_1, EXT_CSD_BUS_WIDTH_4, EXT_CSD_BUS_WIDTH_4_DDR,
     EXT_CSD_BUS_WIDTH_8, EXT_CSD_BUS_WIDTH_8_DDR, EXT_CSD_CARD_TYPE, EXT_CSD_CARD_TYPE_F_26M,
     EXT_CSD_CARD_TYPE_F_52M, EXT_CSD_CARD_TYPE_F_DDR52_1_8V, EXT_CSD_CARD_TYPE_F_HS200_1_8V,
@@ -92,26 +112,6 @@ use crate::dev::sdmmc::sdmmcreg::{
     sd_cid_rev, sd_csd_capacity, sd_csd_ccc, sd_csd_csdver, sd_csd_read_bl_len, sd_csd_v2_capacity,
     sfunc_status_group,
 };
-use crate::dev::sdmmc::sdmmcvar::{
-    SCF_CMD_AC, SCF_CMD_ADTC, SCF_CMD_BCR, SCF_CMD_READ, SCF_RSP_R1, SCF_RSP_R1B, SCF_RSP_R2,
-    SCF_RSP_R3, SFF_ERROR, SFF_SDHC, SMC_CAPS_4BIT_MODE, SMC_CAPS_8BIT_MODE, SMC_CAPS_DMA,
-    SMC_CAPS_MMC_DDR52, SMC_CAPS_MMC_HIGHSPEED, SMC_CAPS_MMC_HS200, SMC_CAPS_SD_HIGHSPEED,
-    SMC_CAPS_SINGLE_ONLY, SMC_CAPS_UHS_DDR50, SMC_CAPS_UHS_SDR50, SMC_CAPS_UHS_SDR104, SMF_IO_MODE,
-    SMF_MEM_MODE, SMF_SD_MODE, SMF_STOP_AFTER_MULTIPLE, SMF_UHS_MODE, SdmmcCommand, SdmmcFunction,
-    SdmmcResponse, SdmmcSoftc,
-};
-use crate::kassert;
-use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::kern_rwlock::{rw_assert_wrlock, rw_enter_write, rw_exit};
-use crate::kern::subr_prf::printf;
-use crate::machine::bus::{
-    BUS_DMA_NOWAIT, BUS_DMA_READ, BUS_DMA_WRITE, BUS_DMASYNC_POSTREAD, BUS_DMASYNC_POSTWRITE,
-    BUS_DMASYNC_PREREAD, BUS_DMASYNC_PREWRITE, BusDmamap, bus_dmamap_load, bus_dmamap_sync,
-    bus_dmamap_unload,
-};
-use crate::machine::cpu::delay;
-use crate::sys::errno::Errno;
-use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_ZERO};
 
 /// `sdmmc_bitfield512_t`: the 512-bit switch function status, as `__bitfield` reads it.
 #[repr(C, align(4))]
