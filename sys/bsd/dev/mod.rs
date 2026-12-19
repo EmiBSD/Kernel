@@ -48,7 +48,6 @@ pub mod consfile;
 #[forbid(unsafe_code)]
 pub mod diskmap;
 pub mod fdt;
-pub mod firmload;
 pub mod gpio;
 pub mod i2c;
 pub mod ic;

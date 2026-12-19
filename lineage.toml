@@ -3385,13 +3385,6 @@ lz = ["sys/dev/fdt/ipmi_fdt.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/firmload.rs"
-lz = ["sys/dev/firmload.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vops.rs"]
-notes = "M16c: the whole file but RAMDISK_HOOKS (not configured, so no retry under /mnt/etc/firmware): loadfirmware(9) returning Result<(NonNull<u8>, usize), Errno> instead of the two out-parameters; EIO without a root vnode in use, and (deviation) EIO without a current process, where the C takes curproc unchecked; ENAMETOOLONG, ENOENT, EINVAL (not a regular file or empty), E2BIG (over FIRMWARE_MAX), ENOMEM; the caller frees the M_DEVBUF buffer; host tests (no root, name too long)"
-
-[[module]]
 rust = "sys/bsd/dev/gpio/gpio.rs"
 lz = ["sys/dev/gpio/gpio.rs"]
 status = "adapted"
@@ -3401,6 +3394,18 @@ adapted_by = ["sys/kernel/fs/vnode.rs"]
 rust = "sys/bsd/dev/gpio/gpiovar.rs"
 lz = ["sys/dev/gpio/gpiovar.rs"]
 status = "inherited"
+
+[[module]]
+rust = "sys/kernel/dev/firmload.rs"
+crate = "kernel"
+lz = ["sys/dev/firmload.rs"]
+status = "redesigned"
+notes = "N7.12b part C: loadfirmware(9) in the kernel, generic over the process glue (rootvp, curproc, the vnode calls), returning the M_DEVBUF block itself (Result<MArray<u8>, Errno>, freed on drop) instead of LZ's (NonNull<u8>, usize) the caller freed; the path an M_TEMP MArray as the C's; RAMDISK_HOOKS not compiled and the no-curproc EIO kept (LZ's deviations); bsd's one unsafe gone; its one caller, amd64's fxp(4), dangles until N10"
+[[module.fn]]
+lz = "sys/dev/firmload.rs::loadfirmware_path"
+native = ["loadfirmware_at", "firmware_path", "firmware_size", "loadfirmware_read"]
+kind = "split"
+lines = "L107-L178"
 
 [[module]]
 rust = "sys/kernel/dev/hid/hid.rs"

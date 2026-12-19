@@ -78,9 +78,10 @@
 //! both, over its `Cfdata` (`sys/kern/subr_autoconf.rs`, `bridges.toml`'s `DriverOps`).
 //!
 //! ## Deviations
-//! - The prototypes of the suspend/resume, root-device and `loadfirmware` functions, and the
-//!   types and constants only they use, stay in `bsd`'s `sys/sys/device.rs` with the files
-//!   that are not ported (`subr_suspend.c`, `dev/firmload.c`), as in LZ.
+//! - The prototypes of the suspend/resume and root-device functions, and the types and
+//!   constants only they use, stay in `bsd`'s `sys/sys/device.rs` with the files that are not
+//!   ported (`subr_suspend.c`), as in LZ. `loadfirmware` and `FIRMWARE_MAX` are the kernel's
+//!   since N7.12b (`kernel::dev::firmload`).
 //!
 //! ## Redesign
 //! - LZ's `Device` was the C's header, `#[repr(C)]` first in every softc, every member a
@@ -177,6 +178,9 @@ pub const QUIET: i32 = 0;
 pub const UNCONF: i32 = 1;
 /// `UNSUPP`: print " not supported\n".
 pub const UNSUPP: i32 = 2;
+
+/// `FIRMWARE_MAX`: the largest file `loadfirmware` reads (`kernel::dev::firmload`).
+pub const FIRMWARE_MAX: usize = 24 * 1024 * 1024;
 
 /// `M_DEVBUF` (`<sys/malloc.h>`): device driver memory, where the C allocates a softc and
 /// `cd_devs`.
