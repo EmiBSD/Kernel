@@ -1114,6 +1114,45 @@ mod tests {
     }
 
     #[test]
+    fn writes_over_strips_of_one_row_with_a_data_chunk_gone_keep_p_and_q() {
+        // Row 344 with another data chunk failed (FAILY): 4 KB strips over 5 chunks, row 0's
+        // data on 0, 1, 2, P on 3, Q on 4. Chunk 2 gone, transfers over chunks 0 and 1 of
+        // row 0, the first two of them one plan of two strips: P and Q are made from the old
+        // P and Q and the old data of the strips, chunk 2 neither read nor written, and stay
+        // right for it.
+        let mut a = array(5);
+        a.restripe(4096);
+        let size = a.size();
+        let mut model = bytes(41, size);
+        for off in (0..size).step_by(STRIP) {
+            a.write(off, &model[off..off + STRIP]);
+        }
+        a.set(2, BIOC_SDOFFLINE);
+        a.fail[2] = true;
+        let transfers = [(1024, 5 * 1024), (0, 8192), (512, 4096), (3584, 1024)];
+        for (i, &(off, len)) in transfers.iter().enumerate() {
+            let walk = StripWalk::new(12, 3, (off / 512) as i64, len).expect("a walk");
+            let (_, plans) = walk.plans();
+            if i < 2 {
+                assert_eq!(
+                    (plans.len(), plans[0].strips.len()),
+                    (1, 2),
+                    "one plan of two"
+                );
+            }
+            let data = bytes(42 + i as u64, len);
+            a.write(off, &data);
+            model[off..off + len].copy_from_slice(&data);
+        }
+        a.fail[2] = false;
+        a.set(2, BIOC_SDONLINE);
+        assert_pq_strips(&a, 4096);
+        for off in (0..size).step_by(STRIP) {
+            assert_eq!(a.read(off, STRIP), model[off..off + STRIP], "at {off}");
+        }
+    }
+
+    #[test]
     fn any_one_or_two_missing_chunks_are_regenerated() {
         let n = 5;
         let mut a = array(n);

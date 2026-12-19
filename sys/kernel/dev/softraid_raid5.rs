@@ -2231,6 +2231,72 @@ mod tests {
     }
 
     #[test]
+    fn writes_over_strips_of_one_row_with_a_chunk_in_rebuild_keep_parity() {
+        // Row 344 with a chunk in rebuild: it is not online, so a piece of a row that it does
+        // not write, and whose parity it does not hold, reads the old data of the chunks
+        // written there and the old parity (case 4); it still takes its own writes.
+        // 4 KB strips over 4 chunks, row 0: data on 0, 1, 2, parity on 3. Chunk 2 rebuilds;
+        // from 1 KB into strip 0 to 2 KB into strip 1: one plan over [0, 4 KB), whose
+        // pieces [0, 1 KB) (strip 1 written), [1 KB, 2 KB) (both) and [2 KB, 4 KB) (strip
+        // 0) each read their written chunks, then the parity.
+        let mut a = array(4);
+        a.restripe(4096);
+        let size = a.size();
+        let mut model = bytes(31, size);
+        for off in (0..size).step_by(STRIP) {
+            a.write(off, &model[off..off + STRIP]);
+        }
+        a.set(2, BIOC_SDREBUILD);
+        let data = bytes(32, 5 * 1024);
+        let w = a.unit(false, 2, &data);
+        assert_eq!(a.sd.dis.scsi_rw(&a.sd, w), Ok(()));
+        {
+            let st = a.sd.state.lock();
+            let s = &*st;
+            let r = s
+                .wu_pendq
+                .iter(&s.wu)
+                .next()
+                .map(WuId)
+                .expect("the reads pending");
+            let targets: Vec<_> = s.wu[r.0]
+                .ccbs
+                .iter(&s.ccb)
+                .map(|c| s.ccb[c].target)
+                .collect();
+            assert_eq!(targets, [1, 3, 0, 1, 3, 0, 3], "case 4 on every piece");
+        }
+        a.run();
+        sr_wu_put(&a.sd, w);
+        assert_eq!(done().len(), 1);
+        model[1024..1024 + data.len()].copy_from_slice(&data);
+        assert_parity(&a);
+
+        // And any chunk in rebuild under random writes over several strips of a row.
+        for rebuilding in 0..4 {
+            a.set(2, BIOC_SDONLINE);
+            a.set(rebuilding, BIOC_SDREBUILD);
+            let mut rng = Rng(0x3441 + rebuilding as u64);
+            for i in 0..16 {
+                let len = (1 + rng.below(32 * 1024 / 512) as usize) * 512;
+                let off = rng.below(((size - len) / 512) as u64) as usize * 512;
+                let data = bytes(200 + i, len);
+                a.write(off, &data);
+                model[off..off + len].copy_from_slice(&data);
+                assert_parity(&a);
+            }
+            a.set(rebuilding, BIOC_SDONLINE);
+            for off in (0..size).step_by(16 * 1024) {
+                assert_eq!(
+                    a.read(off, 16 * 1024),
+                    model[off..off + 16 * 1024],
+                    "chunk {rebuilding} rebuilt, at {off}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_transfer_across_row_0_collides_from_row_0() {
         // 2 data chunks of 64 KB strips: a row is 256 blocks. Two blocks across the end of
         // row 0 lock rows 0 and 1; the C's `swu_blk_start == 0` test gave row 1's start.
