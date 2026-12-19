@@ -102,14 +102,15 @@
 //!   caller can enter a page of its choosing into the pmap the runtime runs under.
 //! - `efi_gettime`'s range checks and both conversions ([`efi_time_to_secs`],
 //!   [`efi_time_of_secs`]) are pure, over `kernel::dev::clock_subr`.
+//! - N7.14b (U92): `efi_ca` is a `Driver` on the `Fdt` bus (mainbus hands its `efi` pseudo-node
+//!   as an `FdtArgs`) behind the `Typed` static [`EFI`] instead of a hand-written `DriverOps`;
+//!   `Typed` allocates [`EfiDev`] as `config_make_softc` does.
 
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal::cpu::efi::{EfiReads, EfiRuntime};
 use hal::dev::mmio::{DevCache, Mmio, Untyped};
-use hal::mem::malloc::{M_NOWAIT, MArc};
-use hal::mem::pool::AnyArc;
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
 use sysdefs::dev::efi::{
@@ -119,14 +120,12 @@ use sysdefs::dev::efi::{
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::{FdtArgs, FdtReg};
+use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtReg};
 use crate::dev::autoconf::config_found;
 use crate::dev::clock_subr::{
     ClockYmdhms, POSIX_BASE_YEAR, clock_secs_to_ymdhms, clock_ymdhms_to_secs,
 };
-use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
-};
+use crate::dev::device::{Aux, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
 use crate::dev::ofw::fdt::{OF_finddevice, OF_getpropint64};
 use crate::time::clock::Timeval;
 use crate::time::{Todr, todr_attach};
@@ -138,7 +137,7 @@ pub struct EfiDev;
 pub struct EfiDriver;
 
 /// The driver `cfdata[]`'s `efi0 at mainbus?` row names (`Cfdata::native`).
-pub static EFI: EfiDriver = EfiDriver;
+pub static EFI: Typed<EfiDriver> = Typed::NEW;
 
 /// `efi_cd`'s `cd_devs`.
 static EFI_UNITS: UnitTable = UnitTable::new();
@@ -183,34 +182,22 @@ pub fn efi_match(fa: &FdtArgs) -> i32 {
     i32::from(fa.name == b"efi")
 }
 
-impl DriverOps for EfiDriver {
-    fn name(&self) -> &'static [u8] {
-        b"efi"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for EfiDriver {
+    const NAME: &'static [u8] = b"efi";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = EfiDev;
+
+    fn units() -> &'static UnitTable {
         &EFI_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, EfiDev) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> EfiDev {
+        EfiDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, efi_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        efi_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &EfiDev, fa: &FdtArgs) {
         efi_attach(dev, fa);
     }
 }

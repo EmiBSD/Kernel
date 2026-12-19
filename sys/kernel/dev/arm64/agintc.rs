@@ -174,6 +174,10 @@
 //!   (`BarrierWait::Cpu`), which the core's `intr_barrier` waits for.
 //! - `ci_mpidr` of every CPU -> the softc's copy, read from `hal::cpu::CpuCore::hwid` at the
 //!   attach; `curcpu()->ci_midr` (the ITS's Oryon test) -> `CpuCore::midr`.
+//! - N7.14b (U92): `agintc_ca` and `agintcmsi_ca` are `Driver`s on the `Fdt` bus behind `Typed`
+//!   statics instead of hand-written `DriverOps`; their one softc, [`GicDev`], is allocated by
+//!   `Typed` with the C's `M_NOWAIT` and `config_make_softc`'s panic, where the hand-written
+//!   one slept (`M_WAITOK`).
 
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
@@ -197,7 +201,7 @@ use sysdefs::base::param::PAGE_SIZE;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
-use crate::dev::arm64::fdt::{FdtArgs, FdtBusRef};
+use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::{
     ARM_IPI_DDB, ARM_IPI_HALT, ARM_IPI_NOP, BarrierWait, IST_EDGE_RISING, IST_LEVEL_HIGH, IcCookie,
     IcDesc, InterruptController, arm_intr_register_fdt, intr_set_send_ipi,
@@ -206,7 +210,7 @@ use crate::dev::arm64::mainbus::MPIDR_AFF;
 use crate::dev::arm64::simplebus::simplebus_attach;
 use crate::dev::autoconf::config_activate_children;
 use crate::dev::device::{
-    Aux, DV_DULL, DVACT_RESUME, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    DV_DULL, DVACT_RESUME, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::evcount::{Evcount, evcount_attach, evcount_detach};
 use crate::dev::intr::IntrHandler;
@@ -1005,7 +1009,7 @@ pub static AGINTC: OnceStatic<MArc<AgintcSoftc>> = OnceStatic::new();
 pub struct AgintcDriver;
 
 /// The driver of `agintc*`.
-pub static AGINTC_CA: AgintcDriver = AgintcDriver;
+pub static AGINTC_CA: Typed<AgintcDriver> = Typed::NEW;
 
 /// `agintc_cd`'s `cd_devs`.
 static AGINTC_UNITS: UnitTable = UnitTable::new();
@@ -1014,7 +1018,7 @@ static AGINTC_UNITS: UnitTable = UnitTable::new();
 pub struct AgintcMsiDriver;
 
 /// The driver of `agintcmsi*`.
-pub static AGINTCMSI_CA: AgintcMsiDriver = AgintcMsiDriver;
+pub static AGINTCMSI_CA: Typed<AgintcMsiDriver> = Typed::NEW;
 
 /// `agintcmsi_cd`'s `cd_devs`.
 static AGINTCMSI_UNITS: UnitTable = UnitTable::new();
@@ -1024,71 +1028,47 @@ static AGINTC_COMPATIBLES: [&[u8]; 2] = [b"arm,gic-v3", b"arm,gic-v4"];
 
 /// The device softc both drivers make: the state is [`AGINTC`]'s and the ITS's own, built at
 /// attach.
-struct GicDev;
+pub struct GicDev;
 
-/// The softc of a device of either driver.
-fn make_softc() -> AnyArc {
-    match MArc::new(M_DEVBUF, M_WAITOK, GicDev) {
-        Some(sc) => MArc::erase(sc),
-        None => kpanic(format_args!(
-            "config_make_softc: allocation for device softc failed"
-        )),
-    }
-}
+impl Driver for AgintcDriver {
+    const NAME: &'static [u8] = b"agintc";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = GicDev;
 
-impl DriverOps for AgintcDriver {
-    fn name(&self) -> &'static [u8] {
-        b"agintc"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+    fn units() -> &'static UnitTable {
         &AGINTC_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        make_softc()
+    fn softc(_id: &Ident<'_>) -> GicDev {
+        GicDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, agintc_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        agintc_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &GicDev, fa: &FdtArgs) {
         agintc_attach(dev, fa);
     }
-    fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
+    fn activate(dev: &DevRef, _sc: &GicDev, act: i32) -> Option<Result<(), Errno>> {
         Some(agintc_activate(dev, act))
     }
 }
 
-impl DriverOps for AgintcMsiDriver {
-    fn name(&self) -> &'static [u8] {
-        b"agintcmsi"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for AgintcMsiDriver {
+    const NAME: &'static [u8] = b"agintcmsi";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = GicDev;
+
+    fn units() -> &'static UnitTable {
         &AGINTCMSI_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        make_softc()
+    fn softc(_id: &Ident<'_>) -> GicDev {
+        GicDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, agintc_msi_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        agintc_msi_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &GicDev, fa: &FdtArgs) {
         agintc_msi_attach(dev, fa);
     }
 }

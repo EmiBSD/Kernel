@@ -94,21 +94,23 @@
 //! - Every operation is a method of [`Psci`] and its C-named free function the same over
 //!   `PSCI_SC`, so the tests run the C's decisions on a softc of their own; the attach line is
 //!   [`PsciLine`], printed whole.
+//! - N7.14b (U92): `psci_ca` is a `Driver` on the `Fdt` bus behind the `Typed` static [`PSCI`]
+//!   instead of a hand-written `DriverOps`; `Typed` allocates [`PsciDev`] as
+//!   `config_make_softc` does.
 
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::cpu::smccc::{self, Conduit, Psci01Ids};
 use hal::ds::link::SyncLink;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MBox};
-use hal::mem::pool::AnyArc;
+use hal::mem::malloc::{M_WAITOK, MBox};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::{set_cpuresetfn, set_powerdownfn};
-use crate::dev::arm64::fdt::FdtArgs;
+use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::fdt::pscivar::{
     CPU_OFF, CPU_ON, CPU_SUSPEND, PSCI_FEATURES, PSCI_METHOD_HVC, PSCI_METHOD_NONE,
@@ -392,7 +394,7 @@ pub struct PsciDev;
 pub struct PsciDriver;
 
 /// The driver `cfdata[]`'s `psci* at fdt? early 1` row names (`Cfdata::native`).
-pub static PSCI: PsciDriver = PsciDriver;
+pub static PSCI: Typed<PsciDriver> = Typed::NEW;
 
 /// `psci_cd`'s `cd_devs`.
 static PSCI_UNITS: UnitTable = UnitTable::new();
@@ -415,34 +417,22 @@ pub fn psci_match(fa: &FdtArgs) -> i32 {
     )
 }
 
-impl DriverOps for PsciDriver {
-    fn name(&self) -> &'static [u8] {
-        b"psci"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for PsciDriver {
+    const NAME: &'static [u8] = b"psci";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = PsciDev;
+
+    fn units() -> &'static UnitTable {
         &PSCI_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, PsciDev) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> PsciDev {
+        PsciDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, psci_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        psci_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &PsciDev, fa: &FdtArgs) {
         psci_attach(dev, fa);
     }
 }

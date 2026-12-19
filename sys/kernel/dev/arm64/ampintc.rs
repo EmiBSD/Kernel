@@ -141,6 +141,9 @@
 //!   `LIST_FOREACH` on `interrupt_controllers`), and the doorbell's physical address is the
 //!   bus's translation of the frame's `reg` (what the C's `pmap_extract` of the mapping
 //!   answers, read without a page table walk).
+//! - N7.14b (U92): `ampintc_ca` and `ampintcmsi_ca` are `Driver`s on the `Fdt` bus behind
+//!   `Typed` statics instead of hand-written `DriverOps`; their one softc, [`GicDev`], is
+//!   allocated by `Typed` as `config_make_softc` does.
 
 use core::any::Any;
 use core::sync::atomic::{
@@ -161,7 +164,7 @@ use hal::sync::once::OnceStatic;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
-use crate::dev::arm64::fdt::FdtArgs;
+use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::arm64::intr::{
     ARM_IPI_DDB, ARM_IPI_HALT, ARM_IPI_NOP, BarrierWait, IST_EDGE_RISING, IST_LEVEL_HIGH, IcCookie,
     IcDesc, IcRef, InterruptController, IntrHandle, arm_intr_disestablish_fdt,
@@ -169,7 +172,7 @@ use crate::dev::arm64::intr::{
 };
 use crate::dev::arm64::simplebus::simplebus_attach;
 use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::evcount::{Evcount, evcount_attach, evcount_detach};
 use crate::dev::intr::IntrHandler;
@@ -545,7 +548,7 @@ pub static AMPINTC: OnceStatic<MArc<AmpintcSoftc>> = OnceStatic::new();
 pub struct AmpintcDriver;
 
 /// The driver of `ampintc*`.
-pub static AMPINTC_CA: AmpintcDriver = AmpintcDriver;
+pub static AMPINTC_CA: Typed<AmpintcDriver> = Typed::NEW;
 
 /// `ampintc_cd`'s `cd_devs`.
 static AMPINTC_UNITS: UnitTable = UnitTable::new();
@@ -554,7 +557,7 @@ static AMPINTC_UNITS: UnitTable = UnitTable::new();
 pub struct AmpintcMsiDriver;
 
 /// The driver of `ampintcmsi*`.
-pub static AMPINTCMSI_CA: AmpintcMsiDriver = AmpintcMsiDriver;
+pub static AMPINTCMSI_CA: Typed<AmpintcMsiDriver> = Typed::NEW;
 
 /// `ampintcmsi_cd`'s `cd_devs`.
 static AMPINTCMSI_UNITS: UnitTable = UnitTable::new();
@@ -569,68 +572,44 @@ static AMPINTC_COMPATIBLES: [&[u8]; 4] = [
 
 /// The device softc both drivers make: the state is [`AMPINTC`]'s and the frame's own,
 /// built at attach.
-struct GicDev;
+pub struct GicDev;
 
-/// The softc of a device of either driver.
-fn make_softc() -> AnyArc {
-    match MArc::new(M_DEVBUF, M_NOWAIT, GicDev) {
-        Some(sc) => MArc::erase(sc),
-        None => kpanic(format_args!(
-            "config_make_softc: allocation for device softc failed"
-        )),
-    }
-}
+impl Driver for AmpintcDriver {
+    const NAME: &'static [u8] = b"ampintc";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = GicDev;
 
-impl DriverOps for AmpintcDriver {
-    fn name(&self) -> &'static [u8] {
-        b"ampintc"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+    fn units() -> &'static UnitTable {
         &AMPINTC_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        make_softc()
+    fn softc(_id: &Ident<'_>) -> GicDev {
+        GicDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, ampintc_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        ampintc_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &GicDev, fa: &FdtArgs) {
         ampintc_attach(dev, fa);
     }
 }
 
-impl DriverOps for AmpintcMsiDriver {
-    fn name(&self) -> &'static [u8] {
-        b"ampintcmsi"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for AmpintcMsiDriver {
+    const NAME: &'static [u8] = b"ampintcmsi";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = GicDev;
+
+    fn units() -> &'static UnitTable {
         &AMPINTCMSI_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        make_softc()
+    fn softc(_id: &Ident<'_>) -> GicDev {
+        GicDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, ampintc_msi_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        ampintc_msi_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, _dev: &DevRef, _sc: &GicDev, fa: &FdtArgs) {
         ampintc_msi_attach(fa);
     }
 }
