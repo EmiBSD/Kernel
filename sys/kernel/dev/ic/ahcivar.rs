@@ -378,6 +378,9 @@ pub(crate) struct FakePort {
     pub(crate) issued: std::vec::Vec<u32>,
     /// The indexes in `issued` of the `CI` writes left on the chip whatever `mode` says.
     pub(crate) hang: std::vec::Vec<usize>,
+    /// A `CI` write made while `CMD.ST` is clear is dropped, as a controller may (AHCI 1.3.1,
+    /// 3.3.14: `PxCI` is valid only while `PxCMD.ST` is set); it is still counted in `issued`.
+    pub(crate) st_gate: bool,
 }
 
 /// Host tests: the scripted controller's registers.
@@ -420,6 +423,7 @@ impl FakeHba {
                 present: true,
                 issued: std::vec::Vec::new(),
                 hang: std::vec::Vec::new(),
+                st_gate: false,
             }
         });
         std::boxed::Box::leak(std::boxed::Box::new(FakeHba(std::sync::Mutex::new(
@@ -508,6 +512,9 @@ impl FakeHba {
                     }
                 }
                 AHCI_PREG_SACT => w[off / 4] |= v,
+                AHCI_PREG_CI if fp.st_gate && w[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST == 0 => {
+                    fp.issued.push(v);
+                }
                 AHCI_PREG_CI => {
                     let mode = if fp.hang.contains(&fp.issued.len()) {
                         FakeMode::Hang

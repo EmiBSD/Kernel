@@ -83,12 +83,15 @@
 //!   the controller named neither its slot in `CMD.CCS` nor its CI bit (marked before the
 //!   fatal end, whose `ci_saved & active` misses it); the other command out runs again where
 //!   the recovery goes on (and fails with the port when it gives up); the `kassert!` holds.
-//! - Kept as the C, open for the user (bug 443): after a command error the errored
-//!   command's completion starts a waiting command (its CI bit written) while the port is
-//!   still stopped; the restart after the completion loop re-issues only the commands out
-//!   before the error, and the give-up never restarts the port. A controller that drops a
-//!   CI write made with ST clear (AHCI 1.3.1, 3.3.14) leaves that command unrun until its
-//!   timeout, whose last poll completes it as a success.
+//! - After a command error the errored command's completion may start a waiting command
+//!   while the port is still stopped (its CI bit written with ST clear, which a controller
+//!   may drop: AHCI 1.3.1, 3.3.14). The restart writes such commands again with the ones
+//!   out before the error, when the port was stopped at their write (as
+//!   `ahci_ata_cmd_timeout` re-issues what its reset aborted); on a port that gave up they
+//!   fail at once, as `ahci_ata_cmd`'s `failcmd`. The C re-issues only the commands out
+//!   before the error and never restarts a port that gave up, so such a command does not
+//!   run until its timeout, whose last poll completes it as a success (bug 443,
+//!   docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
 //! - The port's own give-up after an error whose slot the controller named neither in
 //!   `CMD.CCS` nor in CI fails the errored command (`EIO`), which the C completes as a
 //!   success (its fatal end's `ci_saved & active` misses it): marked before the fatal end,
@@ -115,7 +118,8 @@
 //!   port's lock once where the C runs under the kernel lock alone. A transfer is moved into
 //!   its slot and out of it (one copy each way of the C's in-place `ccb_xa`). The port table
 //!   is read through a `ReadMostly` cell per entry (one reader count) where the C reads a
-//!   pointer.
+//!   pointer. `ahci_port_intr` keeps the commands out before its completions (two words, a
+//!   few masks after them, bug 443), and a restart after an error reads CMD once more.
 
 use alloc::boxed::Box;
 use core::cmp::max;
@@ -1998,6 +2002,10 @@ fn ahci_port_intr(sc: &Hba, ap: &Port, st: &mut PortState, ci_mask: u32) -> u32 
         }
     }
 
+    // The commands out before the completions run: a completion may start a waiting command
+    // (`ahci_issue_pending_commands`) while the port is stopped (bug 443).
+    let before = (st.active, st.sactive);
+
     // A slot is complete once its bit in CI is clear some time after it was set; a poll may
     // look at some slots only.
     let mut ci_masked = !ci_saved & *active_of(st, ncq) & ci_mask;
@@ -2022,26 +2030,70 @@ fn ahci_port_intr(sc: &Hba, ap: &Port, st: &mut PortState, ci_mask: u32) -> u32 
         ahci_ccb_done(sc, ap, st, slot);
     }
 
+    // What the completions started, its CI bit written with the port stopped when the error
+    // path stopped it (bug 443: the C re-issues only `ci_saved` below, and never restarts a
+    // port that gave up, so a controller that drops such a write never runs them).
+    let kept = (st.active & before.0, st.sactive & before.1);
+    let started = (st.active & !kept.0, st.sactive & !kept.1);
+
+    if st.state == AP_S_FATAL_ERROR {
+        // A command for a port that gave up fails at once, as `ahci_ata_cmd`'s `failcmd`; its
+        // completion may start the next waiting one, which fails in turn.
+        loop {
+            let (std, ncq_new) = (st.active & !kept.0, st.sactive & !kept.1);
+            let (bits, q) = if ncq_new != 0 {
+                (ncq_new, true)
+            } else {
+                (std, false)
+            };
+            if bits == 0 {
+                break;
+            }
+            let slot = bits.trailing_zeros() as usize;
+            let bit = 1u32 << slot;
+            st.cmd_list.sync(slot * HDR, HDR, DmaSync::POSTWRITE);
+            st.cmd_table.sync(slot * TBL, TBL, DmaSync::POSTWRITE);
+            *active_of(st, q) &= !bit;
+            st.slots[slot].state = AtaState::Error;
+            processed |= bit;
+            ahci_ccb_done(sc, ap, st, slot);
+        }
+    }
+
     if need_restart {
+        // Whether the completions above started commands on a stopped port: nothing between
+        // them and here changes ST.
+        let stopped = ahci_pread(sc, p, AHCI_PREG_CMD) & AHCI_PREG_CMD_ST == 0;
+        let started = if stopped { started } else { (0, 0) };
+
         // Command DMA restarted on the port.
         ahci_default_port_start(sc, p, false);
 
-        // The commands still out enabled again.
-        if ci_saved != 0 {
-            #[cfg(feature = "diagnostic")]
-            {
-                let mut tmp = ci_saved;
-                while tmp != 0 {
-                    let slot = tmp.trailing_zeros() as usize;
-                    tmp &= !(1u32 << slot);
-                    kassert!(st.slots[slot].state == AtaState::Onchip);
-                    kassert!((st.slots[slot].flags & ATA_F_NCQ != 0) == (st.sactive != 0));
-                }
+        // The commands still out enabled again, and those the completions started while
+        // the port was stopped (bug 443), as `ahci_ata_cmd_timeout` re-issues every command
+        // its reset aborted; on a running port their writes counted, and a second one could
+        // run a finished command again.
+        let (std, ncq_out) = if ncq {
+            (started.0, ci_saved | started.1)
+        } else {
+            (ci_saved | started.0, started.1)
+        };
+        #[cfg(feature = "diagnostic")]
+        for (bits, q) in [(std, false), (ncq_out, true)] {
+            let mut tmp = bits;
+            while tmp != 0 {
+                let slot = tmp.trailing_zeros() as usize;
+                tmp &= !(1u32 << slot);
+                kassert!(st.slots[slot].state == AtaState::Onchip);
+                kassert!((st.slots[slot].flags & ATA_F_NCQ != 0) == q);
             }
-            if st.sactive != 0 {
-                ahci_pwrite(sc, p, AHCI_PREG_SACT, ci_saved);
-            }
-            ahci_pwrite(sc, p, AHCI_PREG_CI, ci_saved);
+        }
+        if ncq_out != 0 {
+            ahci_pwrite(sc, p, AHCI_PREG_SACT, ncq_out);
+            ahci_pwrite(sc, p, AHCI_PREG_CI, ncq_out);
+        }
+        if std != 0 {
+            ahci_pwrite(sc, p, AHCI_PREG_CI, std);
         }
     }
 
@@ -2980,17 +3032,26 @@ mod tests {
             let fatal = ap.st.lock().state == AP_S_FATAL_ERROR;
             assert_eq!(fatal, gives_up, "{path:?}");
             if gives_up {
-                // Every command out fails with the port, the errored one as an error.
-                let want = [(x, AtaState::Error), (y, AtaState::Error)];
+                // Every command fails with the port, the errored one as an error, and the
+                // waiting one, which the errored one's completion started, at once (bug 443).
+                let want = [
+                    (x, AtaState::Error),
+                    (y, AtaState::Error),
+                    (z, AtaState::Error),
+                ];
                 assert_eq!(done_states(), want, "{path:?}");
                 continue;
             }
-            // The errored command alone comes back, as an error; the other one out is
-            // restarted after the one waiting was started by the errored one's completion.
+            // The errored command alone comes back, as an error; the one waiting is started
+            // by its completion, and the other one out is restarted with the port. Without a
+            // time-out in the soft reset the port is still stopped when the waiting one is
+            // written, so the restart writes it again (bug 443); after one,
+            // `ahci_pmp_probe_timeout` had restarted the port and that write counted.
             assert_eq!(done_states(), [(x, AtaState::Error)], "{path:?}");
             let issued = m.issued(0, 0);
             let last = &issued[issued.len() - 2..];
-            assert_eq!(last, [1u32 << z, 1u32 << y], "{path:?}");
+            let again = if soft_fail { 0 } else { 1u32 << z };
+            assert_eq!(last, [1u32 << z, (1u32 << y) | again], "{path:?}");
             // The scripted controller finished both at once: the next interrupt gives them
             // back, and nothing is left counted out.
             ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
@@ -3030,55 +3091,62 @@ mod tests {
     }
 
     #[test]
-    fn pmp_port_give_up_leaves_the_waiting_command_on_the_chip() {
-        // Bug 443, kept as the C (open for the user). The port gives up: the soft reset's
-        // three tries are left on the chip (3, 7, 11; 12 is its SError write) and so is the
-        // port reset's first command (13), then the waiting command's CI write (14), which
-        // the errored command's completion makes after the fatal end stopped the port. Both
-        // commands out fail with the port; the waiting one stays counted out on a stopped
-        // port until its timeout, whose last poll fails it when the controller kept its CI
-        // bit, and completes it as a success when the controller dropped the bit (a write
-        // with ST clear, AHCI 1.3.1, 3.3.14), as the C does.
+    fn pmp_port_give_up_fails_the_waiting_command_with_the_port() {
+        // Bug 443. The port gives up: the soft reset's three tries are left on the chip (3,
+        // 7, 11; 12 is its SError write) and so is the port reset's first command (13). The
+        // errored command's completion starts the waiting one on the port the fatal end
+        // stopped, which nothing restarts; the C leaves it counted out until its timeout,
+        // whose last poll completes it as a success when the controller dropped that write
+        // (AHCI 1.3.1, 3.3.14). It fails at once, as a command for a port that gave up.
         let hang: Vec<usize> = [3, 7, 11].into_iter().chain(13..=20).collect();
-        for dropped in [false, true] {
-            let m = attached(CAP8, 0);
-            let [x, y, z] = busy_error(&m, true, &hang, 0, 3, false)[..] else {
-                panic!("three slots");
-            };
-            let ap = m.port(0);
-            assert_eq!(ap.st.lock().state, AP_S_FATAL_ERROR);
-            let want = [(x, AtaState::Error), (y, AtaState::Error)];
-            assert_eq!(done_states(), want);
-            {
-                let st = ap.st.lock();
-                assert_eq!((st.active, st.active_cnt, st.sactive), (1u32 << z, 1, 0));
-                assert!(st.pending.is_empty());
-                assert_eq!(st.slots[z].state, AtaState::Onchip);
-            }
-            {
-                let mut c = m.hba.ctl();
-                let fp = &mut c.ports[0];
-                // Written last, with the port stopped, and never restarted.
-                assert_eq!(fp.issued.last(), Some(&(1u32 << z)));
-                assert_eq!(fp.r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST, 0);
-                assert_eq!(fp.r[AHCI_PREG_CI / 4], 1u32 << z);
-                if dropped {
-                    fp.r[AHCI_PREG_CI / 4] = 0;
-                }
-            }
-            // No interrupt gives it back: it waits for its timeout.
-            ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
-                ahci_ata_cmd_timeout(hba, ap, st, z);
-            });
-            let state = if dropped {
-                AtaState::Complete
-            } else {
-                AtaState::Error
-            };
-            assert_eq!(done_states(), [(z, state)], "dropped {dropped}");
-            let st = ap.st.lock();
-            assert_eq!((st.active, st.active_cnt, st.sactive), (0, 0, 0));
-        }
+        let m = attached(CAP8, 0);
+        let [x, y, z] = busy_error(&m, true, &hang, 0, 3, false)[..] else {
+            panic!("three slots");
+        };
+        let ap = m.port(0);
+        assert_eq!(ap.st.lock().state, AP_S_FATAL_ERROR);
+        let want = [
+            (x, AtaState::Error),
+            (y, AtaState::Error),
+            (z, AtaState::Error),
+        ];
+        assert_eq!(done_states(), want);
+        let st = ap.st.lock();
+        assert_eq!((st.active, st.active_cnt, st.sactive), (0, 0, 0));
+        assert!(st.pending.is_empty());
+        // Its write was the last, with the port stopped.
+        let c = m.hba.ctl();
+        assert_eq!(c.ports[0].issued.last(), Some(&(1u32 << z)));
+        assert_eq!(c.ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST, 0);
+    }
+
+    #[test]
+    fn port_recovery_issues_the_waiting_command_once_the_port_runs() {
+        // Bug 443 on the port's own recovery: its soft reset fails (the device stays busy,
+        // no CLO) and the port reset succeeds; both restore the CMD saved with ST clear, so
+        // the waiting command the errored one's completion starts is written to a stopped
+        // port, and a controller that drops that write (`st_gate`) never runs it in the C.
+        // The restart writes it again with the commands out.
+        let m = attached(CAP8, 0);
+        m.hba.ctl().ports[0].st_gate = true;
+        let [x, y, z] = busy_error(&m, false, &[], 0, 3, false)[..] else {
+            panic!("three slots");
+        };
+        let ap = m.port(0);
+        assert_eq!(ap.st.lock().state, AP_S_NORMAL);
+        assert_eq!(done_states(), [(x, AtaState::Error)]);
+        let issued = m.issued(0, 0);
+        let last = &issued[issued.len() - 2..];
+        assert_eq!(last, [1u32 << z, (1u32 << y) | (1u32 << z)]);
+        assert!(m.hba.ctl().ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST != 0);
+        // The controller ran both with the port started: the next interrupt gives them back.
+        ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
+            ahci_port_intr(hba, ap, st, AHCI_PREG_CI_ALL_SLOTS)
+        });
+        let want = [(y, AtaState::Complete), (z, AtaState::Complete)];
+        assert_eq!(done_states(), want);
+        let st = ap.st.lock();
+        assert_eq!((st.active, st.active_cnt, st.sactive), (0, 0, 0));
     }
 
     #[test]
