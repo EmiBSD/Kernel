@@ -76,11 +76,12 @@
 //!   the pending list aside while the port multiplier port's soft and port resets run, as
 //!   `ahci_get_err_ccb` does for the port's own resets, and brings them back after; the C
 //!   leaves them counted out, so the resets' first poll completes the errored command and
-//!   any other out as successes, its `KASSERT(state == ATA_S_ONCHIP)` panicking a
-//!   `DIAGNOSTIC` kernel when the recovery goes on (bug 442, docs/OPENBSD_BUGS.md; the
-//!   user's answer of 2026-12-19). The errored command comes back as an error on every path,
-//!   the giving up included (`EIO` where the C gave a false success), the other command out
-//!   is restarted, and the `kassert!` holds.
+//!   any other out as successes, no data moved, on every path, and its
+//!   `KASSERT(state == ATA_S_ONCHIP)` panics a `DIAGNOSTIC` kernel when the recovery goes on
+//!   (bug 442, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19). Here the errored
+//!   command comes back as an error (`EIO`) on every path, the giving up included; the other
+//!   command out runs again where the recovery goes on (and fails with the port when it
+//!   gives up); the `kassert!` holds.
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign
