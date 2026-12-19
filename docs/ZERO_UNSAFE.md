@@ -368,7 +368,7 @@ shared chips with their `pci` front ends, bus by bus (`com`, `pckbc`, `ahci`, `n
 native drivers at N7.14), every later driver implements them, and the roles come with `Devsw`
 at N8) (14 d). 3. `wscons` + `rasops` + `wsfont` (47,
 606) (4 d). 4. `usb` (43, 528) (5 d). 5. `acpi` (18, 205), `fdt` + `ofw` (15, 115), `isa` (19,
-106) (4 d). 6. `scsi` (10, 139), `ata` (9, 82), `sdmmc` (13, 110), `softraid` (9, 218; 8 and 195 without
+106) (4 d). 6. `scsi` (10, 139), `ata` (9, 82), `sdmmc` (13, 110), `softraid` (9, 210; 8 and 187 without
 `softraid_crypto`) (4 d). 7. `audio`, `midi`, `mii`, `ipmi`, `gpio`, `i2c`, `hid`, `rd`, `vnd`,
 `bio`, `cons`, `puc`, `efi`, `clock_subr`, `firmload`, `microcode` (2 d). 8. `dev/rnd.rs` last,
 `security-review.md` (0.5 d). 9. Close, with `docs/DRIVERS.md` (decision 45) (0.5 d). Out of `bsd`: 4,101 `unsafe`, 383 files (408 with `mod.rs`; measured by the
@@ -674,6 +674,7 @@ adds an operation the C's switch lacks.
 | ucom(4)'s `t_oproc`/`t_param`, its `struct cfattach`/`struct cfdriver` and uftdi(4)'s, and `cdevsw[66]` | `sys/tty.h`, `sys/device.h`, `sys/conf.h` | `TtyDriver<G>` (`UcomTty<G>`, one per glue, which finds the port by the tty's minor), `Driver` (`Bus = Ucombus<G>` for ucom, `Bus = Usb` for uftdi); the switch's row stays `bsd`'s thunks until N8's `CharDevice` | N7.10e | done (the switch's row at N8) |
 | `struct nvme_ops` (`op_enable`, `op_q_alloc`, `op_q_free`, `op_sq_enter`/`op_sq_leave` and their `_locked` forms, `op_cq_done`) | `dev/ic/nvmevar.h` | not a trait yet: its only other implementation is aplns(4) (`arch/arm64/dev/aplns.c`, not in the tree), so the hooks are the generic controller's own methods in `kernel::dev::ic::nvme` (`Queue`'s submission and completion steps, the core's enable and queue allocation), the seam a later `NvmeOps` trait cuts along; the trait comes with aplns (U305) | N7.7a | kept as methods (a trait with aplns) |
 | `struct atascsi_methods` (`ata_probe`, `ata_free`, `ata_get_xfer`, `ata_put_xfer`, `ata_cmd`) with `aaa_minphys` | `dev/ata/atascsi.h` | `AtaHost` (`kernel::dev::ata::atascsi`), implemented by ahci(4)'s host; `aaa_minphys` a default method (U310) | N7.7b | to write |
+| `struct sr_discipline`'s function members (`sd_create`, `sd_assemble`, `sd_alloc_resources`, `sd_free_resources`, `sd_ioctl_handler`, `sd_start_discipline`, `sd_rebuild`, `sd_set_chunk_state`, `sd_set_vol_state`, `sd_openings`, `sd_meta_opt_handler`, `sd_scsi_rw` .. `sd_scsi_req_sense`, `sd_scsi_intr`, `sd_scsi_wu_done`, `sd_scsi_done`) with the `mds` union; `struct sr_meta_driver` (`smd_*`) | `dev/softraidvar.h` | `SrDiscipline` (`kernel::dev::softraidvar`): one implementer per discipline, its state the union's member, the C's `NULL` entries and the core's `sr_raid_*` defaults default methods; `sr_meta_driver` no trait: its one entry, the native metadata, is a set of functions | N7.7f | done; CRYPTO and RAID 1C implement it from `bsd` (`BsdSrDisciplines`, the `SrLegacyDisciplines` bridge) until N8 |
 
 Not traits: the per-architecture backends of `hal` (the pmaps, `bus_space`, `cpu_switch`) are
 `cfg`, one implementation per machine; only the host double needs a trait, and `MachineExec`,

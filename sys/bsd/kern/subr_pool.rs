@@ -2572,8 +2572,7 @@ pub(crate) mod tests {
         kernel::dev::audio::audio_test_reset();
         // The SCSI edge's single shadows (`scsi/scsi_native.rs`), malloc(9)'d records.
         crate::scsi::scsi_native::scsi_native_test_reset();
-        // bio(4)'s registry (the kernel's) and its legacy controllers' table, whose entries
-        // hold devices' handles.
+        // bio(4)'s registry (the kernel's), whose entries hold devices' handles.
         crate::dev::bio::bio_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.
         crate::kern::subr_autoconf::autoconf_test_reset();
