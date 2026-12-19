@@ -59,7 +59,9 @@ use crate::base::prf::printf;
 use crate::dev::acpi::acpireg::{AcpiMcfg, AcpiMcfgEntry, AcpiTableHeader, MCFG_SIG};
 use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
 use crate::dev::arm64::acpipci::pci_mcfg_init;
-use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
+use crate::dev::device::{
+    CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
+};
 
 sysdefs::abi_pod!(AcpiMcfgEntry {
     base_address: u64,
@@ -130,6 +132,7 @@ pub fn acpimcfg_attach(dev: &DevRef, aaa: &AcpiAttachArgs) {
 impl Driver for AcpimcfgDriver {
     const NAME: &'static [u8] = b"acpimcfg";
     const CLASS: Devclass = DV_DULL;
+    const MODE: i32 = CD_COCOVM;
     type Bus = Acpi;
     type Softc = ();
     fn units() -> &'static UnitTable {
@@ -197,6 +200,15 @@ mod tests {
         assert_eq!(mcfg_entries(&t).count(), 1);
         // A table shorter than its header names nothing.
         assert_eq!(mcfg_entries(&t[..20]).count(), 0);
+    }
+
+    #[test]
+    fn the_driver_is_acpimcfg_cd() {
+        use crate::dev::device::DriverOps;
+        assert_eq!(
+            (ACPIMCFG.name(), ACPIMCFG.class(), ACPIMCFG.mode()),
+            (&b"acpimcfg"[..], DV_DULL, CD_COCOVM)
+        );
     }
 
     #[test]

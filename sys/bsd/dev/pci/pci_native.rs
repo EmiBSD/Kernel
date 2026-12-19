@@ -211,8 +211,6 @@ use crate::machine::intr::NativeIntrHandle;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_WAITOK};
 
-pub use crate::machine::{pci_lookup_segment, pci_mcfg_init};
-
 /// `printf` under `DEBUG`.
 macro_rules! debug_printf {
     ($($arg:tt)*) => {

@@ -53,7 +53,7 @@
 //!   unchecked; a record past the table fails the attach.
 //! - `smmu_acpi_foundqcom` reads each `_HID` with [`acpi_parsehid`], which needs no softc:
 //!   the C passes the SMMU's softc where `acpi_parsehid` takes acpi0's
-//!   (`docs/OPENBSD_BUGS.md`), which the C's `aml_evalname` never reads.
+//!   (`docs/OPENBSD_BUGS.md` 1990), which the C's `aml_evalname` never reads.
 //! - An SMMU node offered without a DMA tag (`aia_dmat`, which acpi0 always gives) is
 //!   `panic(9)`: the SMMU's tables and queues are allocated through it.
 //!

@@ -39,8 +39,8 @@
 //! the machine's choices acpi(4)'s core reads (`pwr_action`, the `#ifdef __arm64__` walks,
 //! the processors' ACPI ids), acpi0's attachment to the device tree node efiboot makes for
 //! the ACPI tables (`openbsd,acpi-5.0`, its `reg` the RSDP), and the interrupts of acpi0's
-//! children on the GIC. Until N7.11a part D names [`AcpiFdtDriver`] in `cfdata[]`, `bsd`'s
-//! copy (`arch/arm64/arm64/acpi_machdep.rs`) is the one the image runs.
+//! children on the GIC. `cfdata[41]` names [`AcpiFdtDriver`] since N7.11a part D, which
+//! deleted `bsd`'s copy (`arch/arm64/arm64/acpi_machdep.rs`).
 //!
 //! Upstream: sys/arch/arm64/arm64/acpi_machdep.c @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/acpi_machdep.rs@e8249449d905

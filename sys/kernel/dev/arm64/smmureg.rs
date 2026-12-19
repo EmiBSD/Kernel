@@ -55,7 +55,7 @@
 //!
 //! ## Redesign
 //! - None of shape: the hardware's layout, moved into the kernel crate (N7.11b part S) for
-//!   smmu(4)'s core there; `bsd`'s copy stays for smmu(4)'s ACPI front until N7.11a part D.
+//!   smmu(4)'s core there; `bsd`'s copy went with smmu(4)'s ACPI front (N7.11a part D).
 #![allow(clippy::identity_op)] // the constants' `(value << 0)`, kept as the C writes them
 
 // SMMU v2

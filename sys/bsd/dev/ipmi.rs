@@ -75,7 +75,7 @@
 //! (major 96), and the C's `#if defined(__amd64__)` part. The driver is the kernel's
 //! (`kernel::dev::ipmi`, N7.12b): its interfaces, commands, sensors, watchdog and
 //! `/dev/ipmi`'s requests; its FDT attachment is `kernel::dev::fdt::ipmi_fdt` (arm64's
-//! `cfdata[]` row, `Cfdata::native`) and its ACPI one `bsd`'s `dev/acpi/ipmi_acpi.rs`.
+//! `cfdata[]` row, `Cfdata::native`) and its ACPI one `kernel::dev::acpi::ipmi_acpi` (N7.11a).
 //!
 //! Upstream: sys/dev/ipmi.c @ 3ce1f3f79392, sys/dev/ipmi.h @ 3ce1f3f79392
 //!
@@ -201,10 +201,9 @@ pub struct SmbiosIpmi {
 /// `NIPMI`: `config(8)`'s count of ipmi devices (`ipmi0` on amd64, `ipmi*` on arm64).
 pub const NIPMI: i32 = 1;
 
-/// `ipmi_cd`: the name `cfdata[]`'s `ipmi*` rows print (UKC), and the unit table of the
-/// ACPI row's legacy attachment (the FDT row's kernel driver numbers from the kernel's
-/// `IPMI_CD_UNITS`; the two never attach on one boot). Scaffolding (docs/SCAFFOLDING.md)
-/// until ipmi_acpi is the kernel's (N7.11a) and the machine's table too (N9.1).
+/// `ipmi_cd`: the name `cfdata[]`'s `ipmi*` rows print (UKC); both rows' kernel drivers
+/// number from the kernel's `IPMI_CD_UNITS` (N7.11a). Scaffolding (docs/SCAFFOLDING.md)
+/// until the machine's table is the kernel's (N9.1).
 pub static IPMI_CD: Cfdriver = Cfdriver::new(b"ipmi", DV_DULL, 0);
 
 /// `ipmiopen(dev, flags, mode, p)`: the kernel's.

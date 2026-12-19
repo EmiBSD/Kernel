@@ -40,17 +40,18 @@
 //! `re* at pci?`, `rgephy* at mii?`, `rlphy* at mii?` and `ukphy* at mii?` (M13);
 //! `vmx* at pci?` (M13); `wskbd* at ukbd? mux 1` and `pseudo-device wsmux 2` (M13);
 //! arm64 ACPI (M14): `acpi0 at mainbus?` (the `acpi_fdt` attachment), `acpimcfg* at acpi?`,
-//! `acpiiort* at acpi?`, `acpipci* at acpi?`, `pci* at acpipci?` and `pluart* at acpi?`;
+//! `acpiiort* at acpi?`, `acpipci* at acpi?`, `pci* at acpipci?` and `pluart* at acpi?`
+//! (the kernel's drivers since N7.11a; `pluart* at acpi?` names row 6's `PLUART`, whose
+//! `DriverOps` read the bus's arguments by type);
 //! M16f: `smmu* at acpiiort?`, `smmu* at fdt?`, `plgpio* at fdt? early 1`, `gpiokeys* at
 //! fdt?`, `agintc* at fdt? early 1` and `agintcmsi* at fdt? early 1` (the `smmu* at fdt?`
-//! row's driver is the kernel's since N7.11b, `SMMU_FDT`, numbering from the kernel's
-//! `SMMU_UNITS` while the IORT row numbers from `SMMU_CD`'s: the two never attach on one
-//! boot);
+//! row's driver is the kernel's since N7.11b, `SMMU_FDT`, the `smmu* at acpiiort?` row's
+//! since N7.11a, `SMMU_ACPI`: both number from the kernel's `SMMU_UNITS`, the C's one
+//! `smmu_cd`);
 //! `ppb* at pci?` and `pci* at ppb?` (M16e); `ipmi* at acpi?` and `ipmi* at fdt?` (M16e;
 //! QEMU's `virt` has no IPMI device; `ipmi* at iic?` waits for `ipmi_i2c.c`, SSIF, and the
-//! iic(4) stack; the FDT row's driver is the kernel's since N7.12b, `IPMI_FDT`, numbering
-//! from the kernel's `ipmi_cd` units while the ACPI row numbers from `IPMI_CD`'s: the two
-//! never attach on one boot, `kernel::dev::fdt::ipmi_fdt`'s `## Redesign`);
+//! iic(4) stack; the FDT row's driver is the kernel's since N7.12b, `IPMI_FDT`, the ACPI
+//! row's since N7.11a, `IPMI_ACPI`: both number from the kernel's `ipmi_cd` units);
 //! M16b: `ehci* at pci?` and `usb* at ehci?`, `uhci* at pci?` and `usb* at uhci?`, `ohci* at pci?` and `usb* at ohci?`,
 //! `cdce* at uhub?`, `uftdi* at uhub?` and `ucom* at uftdi?`;
 //! M16d: `viomb* at virtio?`, `viornd* at virtio?`, `viogpu* at virtio?` and `wsdisplay* at
@@ -77,15 +78,6 @@
 
 use crate::sys::staticcell::StaticCell;
 
-use crate::arch::arm64::arm64::acpi_machdep::ACPI_FDT_CA;
-use crate::arch::arm64::dev::acpiiort::{ACPIIORT_CA, ACPIIORT_CD};
-use crate::arch::arm64::dev::acpipci::{ACPIPCI_CA, ACPIPCI_CD};
-use crate::arch::arm64::dev::smmu::SMMU_CD;
-use crate::arch::arm64::dev::smmu_acpi::SMMU_ACPI_CA;
-use crate::dev::acpi::acpi::ACPI_CD;
-use crate::dev::acpi::acpimcfg::{ACPIMCFG_CA, ACPIMCFG_CD};
-use crate::dev::acpi::ipmi_acpi::IPMI_ACPI_CA;
-use crate::dev::acpi::pluart_acpi::PLUART_ACPI_CA;
 use crate::dev::audio::{AUDIO, AUDIO_CD};
 use crate::dev::bio::bioattach;
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
@@ -121,7 +113,11 @@ use crate::sys::device::{
     CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
     FSTATE_NOTFOUND, FSTATE_STAR, Pdevinit,
 };
+use kernel::dev::acpi::acpimcfg::ACPIMCFG;
+use kernel::dev::acpi::ipmi_acpi::IPMI_ACPI;
 use kernel::dev::arm64::acpi_machdep::AcpiFdtDriver;
+use kernel::dev::arm64::acpiiort::ACPIIORT;
+use kernel::dev::arm64::acpipci::ACPIPCI;
 use kernel::dev::arm64::agintc::{AGINTC_CA, AGINTCMSI_CA};
 use kernel::dev::arm64::agtimer::AGTIMER;
 use kernel::dev::arm64::ampintc::{AMPINTC_CA, AMPINTCMSI_CA};
@@ -129,6 +125,7 @@ use kernel::dev::arm64::cpu::CpuDriver;
 use kernel::dev::arm64::efi_machdep::EFI;
 use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
+use kernel::dev::arm64::smmu_acpi::SMMU_ACPI;
 use kernel::dev::arm64::smmu_fdt::SMMU_FDT;
 use kernel::dev::fdt::gpiokeys::GpiokeysDriver;
 use kernel::dev::fdt::ipmi_fdt::IPMI_FDT;
@@ -284,11 +281,30 @@ static GPIOKEYS: kernel::dev::device::Typed<GpiokeysDriver<BsdProcGlue>> =
     kernel::dev::device::Typed::NEW;
 
 /// The kernel's acpi(4) attachment (`acpi_fdt`, N7.11a part C) over `bsd`'s glue (the acpi
-/// thread's `kthread_create_deferred`, the power button): `cfdata[41]` still names `bsd`'s
-/// `ACPI_FDT_CA` until N7.11a part D flips the row to it. Scaffolding until the process
-/// glue is the kernel's (docs/SCAFFOLDING.md).
+/// thread's `kthread_create_deferred`, the power button): `cfdata[41]`'s driver since N7.11a
+/// part D. Scaffolding until the process glue is the kernel's (docs/SCAFFOLDING.md).
 pub static ACPI_FDT: kernel::dev::device::Typed<AcpiFdtDriver<BsdProcGlue>> =
     kernel::dev::device::Typed::NEW;
+
+/// `acpi_cd`, `acpimcfg_cd`, `acpiiort_cd`, `acpipci_cd` and `smmu_cd`: the names
+/// `cfdata[41]` to `cfdata[44]`, `cfdata[47]` and `cfdata[48]` print in UKC's listings; the
+/// drivers are the kernel's (`kernel::dev::arm64::acpi_machdep`, `kernel::dev::acpi::acpimcfg`,
+/// `kernel::dev::arm64::{acpiiort, acpipci, smmu_acpi, smmu_fdt}`, the rows'
+/// `Cfdata::native`, N7.11a part D; the stubs moved here from `bsd`'s deleted files).
+/// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static ACPI_CD: Cfdriver = Cfdriver::new(b"acpi", DV_DULL, CD_COCOVM);
+
+/// `acpimcfg_cd`, as [`ACPI_CD`].
+pub static ACPIMCFG_CD: Cfdriver = Cfdriver::new(b"acpimcfg", DV_DULL, CD_COCOVM);
+
+/// `acpiiort_cd`, as [`ACPI_CD`].
+pub static ACPIIORT_CD: Cfdriver = Cfdriver::new(b"acpiiort", DV_DULL, 0);
+
+/// `acpipci_cd`, as [`ACPI_CD`].
+pub static ACPIPCI_CD: Cfdriver = Cfdriver::new(b"acpipci", DV_DULL, 0);
+
+/// `smmu_cd`, as [`ACPI_CD`].
+pub static SMMU_CD: Cfdriver = Cfdriver::new(b"smmu", DV_DULL, 0);
 
 /// `agintc_cd` and `agintcmsi_cd`: the names `cfdata[51]` and `cfdata[52]` print in UKC's
 /// listings; the drivers are the kernel's (`kernel::dev::arm64::agintc`, the rows'
@@ -1132,9 +1148,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&WSKBD),
-    // 41: acpi0 at mainbus? (attach acpi at fdt with acpi_fdt)
+    // 41: acpi0 at mainbus? (attach acpi at fdt with acpi_fdt; the kernel's driver, N7.11a)
     Cfdata::new(
-        &ACPI_FDT_CA,
+        &CFATTACH_NATIVE,
         &ACPI_CD,
         0,
         FSTATE_NOTFOUND,
@@ -1143,10 +1159,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_MAINBUS,
         LN_FDT,
         0,
-    ),
-    // 42: acpimcfg* at acpi?
+    )
+    .native(&ACPI_FDT),
+    // 42: acpimcfg* at acpi? (the kernel's driver, N7.11a)
     Cfdata::new(
-        &ACPIMCFG_CA,
+        &CFATTACH_NATIVE,
         &ACPIMCFG_CD,
         0,
         FSTATE_STAR,
@@ -1155,10 +1172,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_ACPI,
         0,
         0,
-    ),
-    // 43: acpiiort* at acpi?
+    )
+    .native(&ACPIMCFG),
+    // 43: acpiiort* at acpi? (the kernel's driver, N7.11a)
     Cfdata::new(
-        &ACPIIORT_CA,
+        &CFATTACH_NATIVE,
         &ACPIIORT_CD,
         0,
         FSTATE_STAR,
@@ -1167,10 +1185,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_ACPI,
         0,
         0,
-    ),
-    // 44: acpipci* at acpi?
+    )
+    .native(&ACPIIORT),
+    // 44: acpipci* at acpi? (the kernel's driver, N7.11a)
     Cfdata::new(
-        &ACPIPCI_CA,
+        &CFATTACH_NATIVE,
         &ACPIPCI_CD,
         0,
         FSTATE_STAR,
@@ -1179,10 +1198,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_ACPI,
         0,
         0,
-    ),
-    // 45: pluart* at acpi?
+    )
+    .native(&ACPIPCI),
+    // 45: pluart* at acpi? (the kernel's driver, row 6's, N7.11a)
     Cfdata::new(
-        &PLUART_ACPI_CA,
+        &CFATTACH_NATIVE,
         &PLUART_CD,
         0,
         FSTATE_STAR,
@@ -1191,7 +1211,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_ACPI,
         0,
         0,
-    ),
+    )
+    .native(&PLUART),
     // 46: pci* at acpipci?
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1205,9 +1226,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&PCI),
-    // 47: smmu* at acpiiort?
+    // 47: smmu* at acpiiort? (the kernel's driver, N7.11a)
     Cfdata::new(
-        &SMMU_ACPI_CA,
+        &CFATTACH_NATIVE,
         &SMMU_CD,
         0,
         FSTATE_STAR,
@@ -1216,7 +1237,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_ACPIIORT,
         0,
         0,
-    ),
+    )
+    .native(&SMMU_ACPI),
     // 48: smmu* at fdt? (the kernel's driver, N7.11b; `smmu_cd` shared with row 47)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1308,9 +1330,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&PCI),
-    // 55: ipmi* at acpi?
+    // 55: ipmi* at acpi? (the kernel's driver, N7.11a; `ipmi_cd` shared with row 56)
     Cfdata::new(
-        &IPMI_ACPI_CA,
+        &CFATTACH_NATIVE,
         &IPMI_CD,
         0,
         FSTATE_STAR,
@@ -1319,7 +1341,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_ACPI,
         0,
         0,
-    ),
+    )
+    .native(&IPMI_ACPI),
     // 56: ipmi* at fdt? (the kernel's driver, N7.12b)
     Cfdata::new(
         &CFATTACH_NATIVE,

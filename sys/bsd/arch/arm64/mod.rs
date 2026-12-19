@@ -20,14 +20,13 @@
 //! arm64 (aarch64) machine-dependent code: OpenBSD `sys/arch/arm64/`.
 //!
 //! Layout follows OpenBSD: `arm64/` for `.c`/`.S` ports (`locore`, `machdep`, `pmap`, `trap`),
-//! `include/` for header ports, `dev/` for arch-only drivers (GIC, generic timer),
-//! `conf/kernel.ld` for the linker script and `conf/ioconf.rs` for the autoconfiguration
+//! `include/` for header ports (the arch-only drivers of `dev/` are the kernel's since
+//! N7.11a, `kernel::dev::arm64`), `conf/kernel.ld` for the linker script and `conf/ioconf.rs` for the autoconfiguration
 //! tables.
 
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/arch/arm64/arm64/
 pub mod arm64;
 pub mod conf;
-pub mod dev;
 pub mod include;
 
 use core::arch::asm;
@@ -38,10 +37,8 @@ use core::ptr::NonNull;
 use self::include::bus;
 
 pub use self::arm64::intr::NativeIntrHandle;
-pub use self::dev::acpipci::{pci_lookup_segment, pci_mcfg_init};
 
 use crate::machine::bus::{BusAddr, BusDma, BusSize, BusSpace};
-use crate::machine::bus::{BusSpaceHandle, BusSpaceTag};
 use crate::machine::cpu::CpuInfo;
 use crate::machine::db_machdep::{DbMachdep, PrFn};
 use crate::sys::proc::ProcExt;
@@ -871,99 +868,6 @@ impl crate::machine::isa_machdep::IsaMachdep for Machine {
         _ih_what: &'static str,
     ) -> Option<core::ptr::NonNull<c_void>> {
         None
-    }
-}
-
-// arm64's acpi_machdep.c (arch/arm64/arm64/acpi_machdep.rs, M14): acpi0 at the device tree
-// node efiboot makes from the UEFI configuration table.
-impl crate::machine::acpi_machdep::AcpiMachdep for Machine {
-    const ACPI_PRT: bool = false;
-    const ACPI_SECTWO: bool = true;
-
-    fn acpi_map(pa: Paddr, len: usize) -> Result<crate::dev::acpi::acpivar::AcpiMemMap, Errno> {
-        arm64::acpi_machdep::acpi_map(pa, len)
-    }
-
-    fn acpi_unmap(handle: &crate::dev::acpi::acpivar::AcpiMemMap) {
-        arm64::acpi_machdep::acpi_unmap(handle)
-    }
-
-    unsafe fn acpi_bus_space_map(
-        t: BusSpaceTag,
-        addr: BusAddr,
-        size: BusSize,
-        flags: i32,
-    ) -> Result<BusSpaceHandle, Errno> {
-        // SAFETY: the caller's guarantee, forwarded.
-        unsafe { arm64::acpi_machdep::acpi_bus_space_map(t, addr, size, flags) }
-    }
-
-    fn acpi_bus_space_unmap(t: BusSpaceTag, bsh: BusSpaceHandle, size: BusSize) {
-        arm64::acpi_machdep::acpi_bus_space_unmap(t, bsh, size)
-    }
-
-    fn acpi_intr_establish(
-        irq: i32,
-        flags: i32,
-        level: i32,
-        handler: fn(*mut c_void) -> i32,
-        arg: *mut c_void,
-        what: &'static str,
-    ) -> Option<core::ptr::NonNull<c_void>> {
-        arm64::acpi_machdep::acpi_intr_establish(irq, flags, level, handler, arg, what)
-    }
-
-    unsafe fn acpi_intr_disestablish(cookie: core::ptr::NonNull<c_void>) {
-        // SAFETY: the caller's guarantee, forwarded.
-        unsafe { arm64::acpi_machdep::acpi_intr_disestablish(cookie) }
-    }
-
-    fn acpi_attach_machdep(sc: &'static crate::dev::acpi::acpivar::AcpiSoftc) {
-        arm64::acpi_machdep::acpi_attach_machdep(sc)
-    }
-
-    unsafe fn acpi_acquire_glk(lock: *mut u32) -> i32 {
-        arm64::acpi_machdep::acpi_acquire_glk(lock)
-    }
-
-    unsafe fn acpi_release_glk(lock: *mut u32) -> i32 {
-        arm64::acpi_machdep::acpi_release_glk(lock)
-    }
-
-    fn acpi_iommu_device_map(
-        node: &crate::dev::acpi::amltypes::AmlNodeRef,
-        dmat: Option<crate::machine::bus::BusDmaTag>,
-    ) -> Option<crate::machine::bus::BusDmaTag> {
-        arm64::acpi_machdep::acpi_iommu_device_map(node, dmat)
-    }
-
-    fn pwr_action() -> i32 {
-        arm64::acpi_machdep::PWR_ACTION
-    }
-
-    fn ci_acpi_proc_id(ci: &CpuInfo) -> u32 {
-        ci.ci_acpi_proc_id.get()
-    }
-
-    fn cpu_suspended() -> &'static core::sync::atomic::AtomicI32 {
-        // arm64 cpu.c's cpu_suspended, here until its suspend code (cpu_suspend_primary) is
-        // ported; nothing sets it yet.
-        static CPU_SUSPENDED: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
-        &CPU_SUSPENDED
-    }
-
-    fn delay_init(_f: fn(i32), _fn_quality: i32) {
-        // arm64 has no delay_init: its delay(9) is agtimer's, and acpitimer/acpihpet, the
-        // callers, are amd64/i386 drivers that arm64 GENERIC does not configure.
-        let _ = crate::unported!("delay_init (not on arm64: acpitimer/acpihpet are x86 drivers)");
-    }
-
-    fn delay_fini(_f: fn(i32)) {
-        let _ = crate::unported!("delay_fini (not on arm64: acpitimer/acpihpet are x86 drivers)");
-    }
-
-    fn cpu_recalibrate_tsc(_tc: &'static crate::sys::timetc::Timecounter) {
-        // #if defined(__amd64__) in the drivers: nothing to recalibrate on arm64.
     }
 }
 

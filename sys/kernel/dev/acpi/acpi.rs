@@ -41,9 +41,8 @@
 //! up the general-purpose events, finds the sleep states and the devices that can wake the
 //! machine, attaches its children (the PM timer, the tables' drivers, and the namespace's
 //! devices by `_HID`, with their `_CRS` in [`AcpiAttachArgs`]), and runs its thread.
-//! `acpi_powerdown` enters S5; `acpi_reset` writes the FADT's reset register. Nothing
-//! attaches acpi0 from the kernel before N7.11a part D flips the machine's row; until then
-//! `bsd`'s copy (`dev/acpi/acpi.rs`) is the one the image runs.
+//! `acpi_powerdown` enters S5; `acpi_reset` writes the FADT's reset register. arm64's
+//! `cfdata[41]` names the kernel's attachment since N7.11a part D, which deleted `bsd`'s copy.
 //!
 //! Upstream: sys/dev/acpi/acpi.c @ 3ce1f3f79392
 //! LZ: sys/dev/acpi/acpi.rs@e8249449d905
@@ -172,7 +171,7 @@ use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, splhigh, splraise};
 use hal::cpu::{intr_disable, ncpus};
 use hal::dev::mmio::{Mmio, Untyped};
 use hal::ds::owned::OwnedSlist;
-use hal::mem::malloc::{M_WAITOK, MArc};
+use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, BoxPool, PR_NOWAIT};
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -920,9 +919,13 @@ fn eval_or_minus1(w: &mut AmlLock, node: NodeId, name: &[u8]) -> i32 {
     aml_evalinteger(w, Some(node), name, &[]).map_or(-1, |v| v as i32)
 }
 
-/// A leaked `struct acpi_pci`, built whole before it is shared (never freed, as in C).
+/// A leaked `struct acpi_pci` (`malloc(sizeof(*pci), M_DEVBUF, M_WAITOK|M_ZERO)`), built
+/// whole before it is shared (never freed, as in C).
 fn acpi_pci_leak(pci: AcpiPci) -> &'static AcpiPci {
-    alloc::boxed::Box::leak(alloc::boxed::Box::new(pci))
+    let Some(pci) = MBox::new(M_DEVBUF, M_WAITOK, pci) else {
+        kpanic(format_args!("acpi_pci: out of memory"));
+    };
+    MBox::leak(pci)
 }
 
 /// `acpi_getpci(node, sc)`: maps an ACPI device node to PCI: host bridges go to
@@ -2498,9 +2501,11 @@ pub fn acpi_init_gpes(w: &mut AmlLock, sc: &AcpiSoftc) {
     sc.sc_lastgpe.store(lastgpe, Ordering::Relaxed);
 
     // Allocate GPE table
-    let _ = sc
-        .gpe_table
-        .set((0..lastgpe).map(|_| GpeBlock::new()).collect());
+    let n = usize::try_from(lastgpe).unwrap_or(0);
+    let Some(table) = MArray::new(M_DEVBUF, M_WAITOK, n, |_| GpeBlock::new()) else {
+        kpanic(format_args!("acpi_init_gpes: out of memory"));
+    };
+    let _ = sc.gpe_table.set(table);
 
     // Clear GPE status
     acpi_disable_allgpes(sc);

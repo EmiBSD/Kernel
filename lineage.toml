@@ -1628,13 +1628,6 @@ lz = ["sys/arch/amd64/stand/libsa/mdrandom.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/arm64/acpi_machdep.rs"
-lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/pci/pcivar.rs"]
-notes = "N7.5d: acpi_intr_establish_cpu, acpi_intr_establish's safe half (the kernel's IntrHandler, CPU and IntrHandle) for acpipci's chipset; acpi_intr_establish wraps it in the adapter's handle; N7.2a2 (U12, the user's B): acpi_intr_establish finds the GIC (phandle 1) in the kernel's registry and establishes through IcReg::establish, its handle the adapter's (new_handle); acpi_intr_disestablish is arm_intr_disestablish_fdt"
-
-[[module]]
 rust = "sys/kernel/dev/arm64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
@@ -1859,7 +1852,7 @@ notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONC
 rust = "sys/bsd/arch/arm64/arm64/intr.rs"
 lz = ["sys/arch/arm64/arm64/intr.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/bsd/dev/pci/pci_native.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/arm64/acpi_machdep.rs"]
 notes = "N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
@@ -2015,51 +2008,82 @@ adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.
 notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/dev/acpiiort.rs"
-lz = ["sys/arch/arm64/dev/acpiiort.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/kernel/dev/arm64/acpiiort.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/dev/acpiiort.rs"]
 status = "redesigned"
 notes = "N7.11a part D: acpiiort(4) in the kernel, 0 unsafe (LZ 10): the IORT read in bounds through hal::user::pod_from_bytes over the layouts' abi_pod! (LZ's unsafe trait IortPlain and read_unaligned gone), a node named by its offset in the table, the SMMU registry a hal List of M_DEVBUF records naming a &'static dyn Iommu (decision 46) with no unsafe impl Sync, a Driver over acpi0's bus offering each node on the AcpiiortBus; acpiiort_device_map wired into acpi_iommu_device_map"
 
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpiiort.rs::IortPlain"
+native = []
+kind = "dropped"
+reason = "the marker trait of the IORT layouts LZ read with read_unaligned: the layouts are sysdefs::abi_pod! types, read in bounds by iort_read through hal::user::pod_from_bytes"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpiiort.rs::AcpiiortSmmuHead"
+native = ["ACPIIORT_SMMU_LIST"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpiiort.rs::ACPIIORT_CA"
+native = ["AcpiiortDriver", "ACPIIORT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpiiort.rs::ACPIIORT_CD"
+native = ["AcpiiortDriver", "ACPIIORT_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPIIORT_CD"]
+kind = "merged"
+
 [[module]]
-rust = "sys/bsd/arch/arm64/dev/acpipci.rs"
+rust = "sys/kernel/dev/arm64/acpipci.rs"
+crate = "kernel"
 lz = ["sys/arch/arm64/dev/acpipci.rs"]
 status = "redesigned"
-unsafe_left = [
-    { item = "impl Sync for AcpipciMcfg", paid_by = "N7" },
-    { item = "AcpipciSoftc::acpi", paid_by = "N7" },
-    { item = "AcpipciSoftc::exname", paid_by = "N7" },
-    { item = "impl Softc for AcpipciSoftc", paid_by = "N7" },
-    { item = "impl Sync for AcpipciMcfgs", paid_by = "N7" },
-    { item = "AcpipciMcfg::softc", paid_by = "N7" },
-    { item = "acpipci_match", paid_by = "N7" },
-    { item = "acpipci_attach", paid_by = "N7" },
-    { item = "pci_mcfg_init", paid_by = "N7" },
-]
-notes = "unsafe_left is N7.11b's (the IORT registry and the ACPI device move; ROADMAP has no N7.11b row, so paid_by names N7): the window list and its Sync impls, am_sc's and sc_acpi's pointers, the zero-bits Softc and its name buffers, the attach's aux and softc casts, the window's bus_space_map. N7.5d (U88): an MCFG window is the kernel's PciChipset (impl PciChipset for AcpipciMcfg, the C's table of functions and its two cookies; acpipci_dummy_chipset a static window without one), the C's functions kept under their names with the window for the cookie; the bridge's windows (AcpipciHost: the translation lists in _CRS order, walked last first, acpi0's memory space and DMA tag) kept by the window for translate (acpipci_bs_map/acpipci_bs_mmap's lookup) and the probe hook, which offers each function its legacy tags (pci_legacy_offer); the bus is the kernel's pci(4) (config_found_typed of a PciBusArgs, the kernel's extents); MSI through IcReg::establish_msi and the kernel's DmaMap::load_raw doorbell, INTx through acpi_intr_establish_cpu, the cookie a PciEstablished; AcpipciIntrHandle, the bus spaces and the softc's extents and lists gone; N7.2a2 (U12, the user's B): the three walks of interrupt_controllers are the kernel's registry (controllers(), InterruptController::has_msi, IcReg::gic_its_id); sc_msi_ic and the IORT walk's controller an IcRef; an MSI establishes through IcReg::establish_msi and its handle embeds the adapter's NativeIntrHandle first, told back by native_intr_handle at disestablish"
+notes = "N7.11a part D: acpipci(4) in the kernel, 0 unsafe: the MCFG windows a hal List of M_DEVBUF windows walked newest first (the C's SLIST), the dummy chipset a static window answering all ones and given the host as the C's, pci_lookup_segment always a chipset; the host (windows as M_DEVBUF records on hal Lists, node, segment, MSI controller, the IORT looked up once, the extents' names) leaked once and set once on the window; the probe hook writes pa_dmat only when an SMMU maps the function, as the C; a Driver over acpi0's bus"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::bus_iot"
 native = []
 kind = "dropped"
-reason = "the copied I/O bus space whose bs_map translated through the bridge's windows: the chipset translates a BAR (AcpipciMcfg::translate) and bsd's PCI edge maps the CPU address on acpi0's memory space (AcpipciHost::iot), so no copy is made"
+reason = "the copied I/O bus space whose bs_map translated through the bridge's windows: the chipset translates a BAR (AcpipciMcfg::translate) and the bus maps the CPU address itself, so no copy is made"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::bus_memt"
 native = []
 kind = "dropped"
-reason = "the copied memory bus space, as bus_iot: AcpipciMcfg::translate and the edge's mapping on AcpipciHost::iot replace it"
+reason = "the copied memory bus space, as bus_iot: AcpipciMcfg::translate replaces it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::acpi"
+native = ["sys/kernel/dev/acpi/acpi.rs::acpi_softc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::exname"
+native = ["exname"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciIntrHandle"
 native = []
 kind = "dropped"
-reason = "the interrupt cookie: an INTx's handle (acpi_intr_establish_cpu) or an MSI's (IcReg::establish_msi) is owned by the kernel's PciEstablished, which AcpipciMcfg::intr_disestablish takes back"
+reason = "the interrupt cookie: an INTx's handle (acpi_intr_establish) or an MSI's (IcReg::establish_msi) is owned by the kernel's PciEstablished, which acpipci_intr_disestablish takes back"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::ACPIPCI_CA"
+native = ["AcpipciDriver", "ACPIPCI"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::ACPIPCI_CD"
+native = ["AcpipciDriver", "ACPIPCI_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPIPCI_CD"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciMcfgs"
+native = ["ACPIPCI_MCFGS"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::mcfg_of"
@@ -2069,12 +2093,12 @@ reason = "the void * cookie's cast to the window: the chipset is the window itse
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::softc_of"
-native = ["AcpipciMcfg::softc"]
+native = ["AcpipciMcfg::host"]
 kind = "renamed"
 
 [[module.fn]]
-lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_trans_push"
-native = ["acpipci_parse_resources"]
+lz = "sys/arch/arm64/dev/acpipci.rs::iort_node_ptr"
+native = ["sys/kernel/dev/arm64/acpiiort.rs::iort_read"]
 kind = "merged"
 
 [[module.fn]]
@@ -2088,6 +2112,11 @@ native = ["AcpipciMcfg::conf_size"]
 kind = "renamed"
 
 [[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_tag_in_window"
+native = ["AcpipciMcfg::covers"]
+kind = "renamed"
+
+[[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_bs_map"
 native = ["AcpipciMcfg::translate", "acpipci_trans_find"]
 kind = "merged"
@@ -2098,27 +2127,14 @@ native = ["AcpipciMcfg::translate", "acpipci_trans_find"]
 kind = "merged"
 
 [[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_dummy_conf_read"
+native = ["acpipci_conf_read"]
+kind = "merged"
+
+[[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::acpipci_dummy_conf_write"
 native = ["acpipci_conf_write"]
 kind = "merged"
-
-[[module]]
-rust = "sys/kernel/dev/arm64/acpipci.rs"
-crate = "kernel"
-lz = ["sys/arch/arm64/dev/acpipci.rs"]
-status = "redesigned"
-notes = "N7.11a part D: acpipci(4) in the kernel, 0 unsafe: the MCFG windows a hal List of M_DEVBUF windows walked newest first (the C's SLIST), the dummy chipset a static window answering all ones and given the host as the C's, pci_lookup_segment always a chipset; the host (windows as M_DEVBUF records on hal Lists, node, segment, MSI controller, the IORT looked up once, the extents' names) leaked once and set once on the window; the probe hook writes pa_dmat only when an SMMU maps the function, as the C; a Driver over acpi0's bus"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/dev/smmu.rs"
-lz = ["sys/arch/arm64/dev/smmu.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/arch/arm64/pmap/layout.rs", "sys/hal/vm/param.rs", "sys/kernel/base/extent.rs", "sys/bsd/sys/extent.rs"]
-
-[[module]]
-rust = "sys/bsd/arch/arm64/dev/smmu_acpi.rs"
-lz = ["sys/arch/arm64/dev/smmu_acpi.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/smmu_acpi.rs"
@@ -2127,15 +2143,46 @@ lz = ["sys/arch/arm64/dev/smmu_acpi.rs"]
 status = "redesigned"
 notes = "N7.11a part D: smmu(4)'s IORT attachment in the kernel over part S's SmmuCore, 0 unsafe: a Driver over the AcpiiortBus with smmu_cd's SMMU_UNITS, the core leaked and registered with acpiiort as an Iommu, the v3 coherent override the tag's coherent twin, the interrupts through acpi_intr_establish over counted cookies"
 
-[[module]]
-rust = "sys/bsd/arch/arm64/dev/smmureg.rs"
-lz = ["sys/arch/arm64/dev/smmureg.rs"]
-status = "inherited"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::SmmuV2AcpiSoftc"
+native = ["SmmuAcpiDev"]
+kind = "merged"
 
-[[module]]
-rust = "sys/bsd/arch/arm64/dev/smmuvar.rs"
-lz = ["sys/arch/arm64/dev/smmuvar.rs"]
-status = "inherited"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::SmmuV3AcpiSoftc"
+native = ["SmmuAcpiDev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::SmmuAcpiSoftc"
+native = ["SmmuAcpiDev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::SMMU_ACPI_CA"
+native = ["SmmuAcpiDriver", "SMMU_ACPI"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::aia_node"
+native = ["sys/kernel/dev/arm64/acpiiort.rs::AcpiiortAttachArgs::node_hdr"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::iort_of"
+native = []
+kind = "dropped"
+reason = "the IORT table and offset found back from a raw node pointer: the IORT's attach arguments carry the table and the node's offset (AcpiiortAttachArgs::iort, node)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::smmu_cookie"
+native = ["sys/kernel/dev/arm64/smmu.rs::smmu_irq_cookie"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_acpi.rs::smmu_acpi_findqcom"
+native = ["smmu_acpi_foundqcom"]
+kind = "merged"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/_types.rs"
@@ -3238,11 +3285,6 @@ status = "inherited"
 license = "Mach notice"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpi.rs"
-lz = ["sys/dev/acpi/acpi.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/kernel/dev/acpi/acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpi.rs"]
@@ -3251,7 +3293,7 @@ notes = "N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::ACPI_CD"
-native = ["ACPI_CD_UNITS", "sys/kernel/dev/arm64/acpi_machdep.rs::AcpiFdtDriver"]
+native = ["ACPI_CD_UNITS", "sys/kernel/dev/arm64/acpi_machdep.rs::AcpiFdtDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPI_CD"]
 kind = "merged"
 
 [[module.fn]]
@@ -3330,16 +3372,21 @@ lz = ["sys/dev/acpi/acpimadt.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpimcfg.rs"
-lz = ["sys/dev/acpi/acpimcfg.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/kernel/dev/acpi/acpimcfg.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpimcfg.rs"]
 status = "redesigned"
 notes = "N7.11a part D: acpimcfg(4) in the kernel, 0 unsafe (LZ 5): a typed Driver of acpi0's bus with no softc, the MCFG's entries read whole within hdr.length through an abi_pod! layout and handed to arm64's acpipci pci_mcfg_init"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpimcfg.rs::ACPIMCFG_CA"
+native = ["AcpimcfgDriver", "ACPIMCFG"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpimcfg.rs::ACPIMCFG_CD"
+native = ["AcpimcfgDriver", "ACPIMCFG_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPIMCFG_CD"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/acpiprt.rs"
@@ -3361,11 +3408,6 @@ status = "inherited"
 rust = "sys/kernel/dev/acpi/acpiutil.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpiutil.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/acpi/acpivar.rs"
-lz = ["sys/dev/acpi/acpivar.rs"]
 status = "inherited"
 
 [[module]]
@@ -3417,11 +3459,6 @@ kind = "moved"
 [[module]]
 rust = "sys/bsd/dev/acpi/amd_iommu.rs"
 lz = ["sys/dev/acpi/amd_iommu.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/acpi/amltypes.rs"
-lz = ["sys/dev/acpi/amltypes.rs"]
 status = "inherited"
 
 [[module]]
@@ -3482,12 +3519,6 @@ kind = "merged"
 lz = "sys/dev/acpi/amltypes.rs::AmlNode::value"
 native = ["sys/kernel/dev/acpi/dsdt.rs::aml_nodevalue"]
 kind = "moved"
-
-[[module]]
-rust = "sys/bsd/dev/acpi/dsdt.rs"
-lz = ["sys/dev/acpi/dsdt.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs"]
 
 [[module]]
 rust = "sys/kernel/dev/acpi/dsdt.rs"
@@ -3580,29 +3611,27 @@ kind = "dropped"
 reason = "the opcode hash AML_OPHASH is built at compile time, so the run-time builder had nothing left to do; acpi(4)'s attach in the kernel (N7.11a part C) does not call it"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/ipmi_acpi.rs"
-lz = ["sys/dev/acpi/ipmi_acpi.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "impl Softc for IpmiAcpiSoftc", paid_by = "N7" },
-    { item = "ipmi_acpi_match", paid_by = "N7" },
-    { item = "ipmi_acpi_attach", paid_by = "N7" },
-]
-notes = "unsafe_left is N7.11a's (the ACPI device move; paid_by names N7): the zero-bits Softc, the match's and the attach's aux and softc casts. N7.12b (review N3): redesigned under U34, as it gained a behaviour of its own: an I/O space interface is a failed map on arm64 where the C crashes on acpi0's NULL sc_iot. N7.12b B.4: the softc's header is the device alone (struct ipmi_softc is the kernel's core, found by unit for ipmi_activate); the attach calls the kernel's ipmi_attach_common with its IpmiAttachArgs and a map over acpi0's memory tag (km::map_device; arm64's acpi0 has no I/O tag). Stays in bsd until N7.11a's ACPI bus"
-
-[[module]]
 rust = "sys/kernel/dev/acpi/ipmi_acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/ipmi_acpi.rs"]
 status = "redesigned"
 notes = "N7.11a part D: ipmi(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 3, its unsafe_left): a typed Driver of acpi0's bus over ipmi_cd's IPMI_CD_UNITS (one unit table, as the C), its softc the core for ipmi_activate (ipmi_core's lookup by unit gone), the softc's fields the attach's locals (_IFT, _SRV under acpi(4)'s lock, the _CRS walk's IpmiAcpiRes), the map over acpi0's memory tag (acpi_bus_space_map; no I/O tag on arm64, OPENBSD_BUGS 409)"
 
-[[module]]
-rust = "sys/bsd/dev/acpi/pluart_acpi.rs"
-lz = ["sys/dev/acpi/pluart_acpi.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/ic/pluart.rs"]
-notes = "N7.3c: the generic PL011 is the kernel's port (sc_port, Pluart::new after the map and before the interrupt, attach_common), the registers mapped by kernel::vm::km::map_device, the interrupt a trampoline from the softc to the port (bus_space_map's unsafe and the interrupt name's gone, the trampoline's one added); its units its own pluart_cd table's until N7.11"
+[[module.fn]]
+lz = "sys/dev/acpi/ipmi_acpi.rs::IpmiAcpiSoftc"
+native = ["IpmiAcpi", "IpmiAcpiRes"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/acpi/ipmi_acpi.rs::IPMI_ACPI_CA"
+native = ["IpmiAcpiDriver", "IPMI_ACPI"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/ipmi_acpi.rs::devname"
+native = []
+kind = "dropped"
+reason = "DEVNAME(sc): the attach hands the device's name to ipmi_acpi_parse_crs, which prints it"
 
 [[module]]
 rust = "sys/kernel/dev/acpi/pluart_acpi.rs"
@@ -3610,6 +3639,16 @@ crate = "kernel"
 lz = ["sys/dev/acpi/pluart_acpi.rs"]
 status = "redesigned"
 notes = "N7.11a part D: pluart(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 6): no softc of its own (pluart(4)'s PluartDev, the one pluart_cd's units), PluartDriver's DriverOps dispatch on the arguments' type; the node's name read under acpi(4)'s lock, the interrupt pluart_intr over the port's counted handle (the trampoline gone), the SPCR read through an abi_pod! layout"
+
+[[module.fn]]
+lz = "sys/dev/acpi/pluart_acpi.rs::PluartAcpiSoftc"
+native = ["sys/kernel/dev/ic/pluart.rs::PluartDev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/pluart_acpi.rs::PLUART_ACPI_CA"
+native = ["pluart_acpi_match", "pluart_acpi_attach", "sys/bsd/dev/ic/pluart.rs::PLUART"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/tpm.rs"
@@ -4131,7 +4170,7 @@ notes = "M16a: license: NetBSD Foundation BSD-2, kept whole; the whole header: s
 rust = "sys/bsd/dev/ipmi.rs"
 lz = ["sys/dev/ipmi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs", "sys/kernel/dev/ipmi.rs"]
+adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/dev/acpi/ipmi_acpi.rs"]
 notes = "N7.12b A: ipmi.h's constants and structures re-exported from sysdefs::dev::ipmi. N7.12b B.4: the driver is the kernel's (sys/kernel/dev/ipmi.rs); left here ipmi_cd (IPMI_CD, the name both arm64 rows print and the ACPI row's unit table), NIPMI, cdevsw[96]'s three thunks over the kernel's, the re-export, and amd64's mainbus attachment (ipmi_ca, ipmi_match, ipmi_attach, scan_sig, ipmi_smbios_probe, ipmi_probe, smbios_ipmi, dmd_ipmi) as LZ's text under cfg machine_x86, frozen (decision 44): it names LZ's core, which N10 points at the kernel's"
 
 [[module]]
@@ -6791,7 +6830,7 @@ notes = "M16d: the two prototypes, re-exports of pckbd.rs's pckbd_cnattach and p
 rust = "sys/bsd/dev/pckbc/pms.rs"
 lz = ["sys/dev/pckbc/pms.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/bsd/sys/timeout.rs", "sys/kernel/dev/acpi/acpi.rs"]
 notes = "M16d: the whole file: probe (reset on the aux slot), attach (input handler, wsmouse child, protocol lookup, disabled until opened), every protocol of pms_protocols[] (standard, IntelliMouse, Synaptics with its pass-through wsmouse, ALPS with the Dualpoint trackpoint, Elantech v1..v4 with the v4 trackpoint), the reset announcement task and timeout, pms_change_state under sc_state_lock, the ioctls, activate; the command helpers return Result<(), Errno> (ENXIO where the C returns -1 for an unaccepted answer), enable bool, sync true when in sync; sub-softcs malloced M_WAITOK|M_ZERO and freed where the C frees; None wsmouse/sub-softc/protocol arms (unreachable once attached) skip instead of dereferencing NULL; mouse_has_softbtn is acpi's flag by MACHINE_PC; DIAGNOSTIC messages follow the diagnostic feature, DEBUG ones not compiled; kept as the C has them: the Elantech v1..v3 read-back loops end on a failed command, the v1 parity table is inverted on every refill (external bugs); no stubs; host tests of the packet sync and decoding, the reset detection, the state counting, the parity table, the ioctls, and reference-backed tests of the defines and alps_models"
 
 [[module]]
@@ -29301,6 +29340,47 @@ native = []
 kind = "dropped"
 reason = "no caller, in the C either"
 
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuVp0"
+native = ["sys/kernel/dev/arm64/smmuvar.rs::SmmuVp0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuVp1"
+native = ["sys/kernel/dev/arm64/smmuvar.rs::SmmuVp1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuVp2"
+native = ["sys/kernel/dev/arm64/smmuvar.rs::SmmuVp2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuVp3"
+native = ["sys/kernel/dev/arm64/smmuvar.rs::SmmuVp3"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SMMU_CD"
+native = ["sys/kernel/dev/arm64/smmu_fdt.rs::SMMU_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::SMMU_CD"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::q_idx"
+native = ["sys/kernel/dev/arm64/smmureg.rs::smmu_v3_q_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::q_wrp"
+native = ["sys/kernel/dev/arm64/smmureg.rs::smmu_v3_q_wrp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time check that the four page-table levels of a domain fit their pool's items: the kernel's tables are smmuvar's PtTable and PtLeaf, typed pool items whose sizes the pool states"
+
 [[module]]
 rust = "sys/kernel/dev/arm64/smmuvar.rs"
 crate = "kernel"
@@ -31433,7 +31513,7 @@ rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs)"
+notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs); N7.11a part D: the DriverOps also serve the ACPI attachment (pluart_acpi_match, pluart_acpi_attach for an AcpiAttachArgs), the arguments' type telling which"
 [[module.fn]]
 lz = "sys/dev/fdt/pluart_fdt.rs::PLUART_FDT_CA"
 native = ["sys/kernel/dev/ic/pluart.rs::PluartDriver"]

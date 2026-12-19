@@ -23,21 +23,24 @@
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`], [`db_machdep`],
 //! [`fdt`], [`proc`], [`signal`], [`tcb`], [`pci_machdep`], [`isa_machdep`] (`<machine/atomic.h>`'s
 //! virtio barriers went with `bsd`'s virtio core at N7.3d: the kernel's core uses `core`'s fences);
-//! [`acpi_machdep`] is the machine half of `<dev/acpi/acpivar.h>` (each arch's `acpi_machdep.c`)
-//! and [`pciide_machdep`] that of `<dev/pci/pciidevar.h>` (each arch's `pciide_machdep.c`);
+//! `acpi_machdep` is the machine half of `<dev/acpi/acpivar.h>` (each arch's `acpi_machdep.c`)
+//! for amd64's legacy ACPI files (cfg `machine_x86`, N10; arm64's acpi(4) is the kernel's
+//! since N7.11a, with its own `acpi_machdep`) and [`pciide_machdep`] that of `<dev/pci/pciidevar.h>` (each arch's `pciide_machdep.c`);
 //! [`autoconf`] is what `ioconf.c` and the machine's `autoconf.c` give `subr_autoconf.c`;
 //! [`conf`] is the device switch the machine's `conf.c` fills (`bdevsw[]`, `cdevsw[]`); [`bootinfo`]
 //! is the record the boot glue hands over), all re-exported here. `x86` (cfg `machine_x86`,
 //! amd64 only) is not a contract but the x86 items `dev/acpi/acpidmar.c` and
 //! `dev/acpi/acpicpu_x86.c` use directly, reached by its path. Since N7.5d [`pci_machdep`] is
 //! amd64's contract only (its frozen `impl PciMachdep`, N10): on arm64 and the host the bus
-//! is the kernel's and `pci_machdep` is `bsd`'s PCI edge (`dev/pci/pci_native.rs`), with the
-//! machine's two ACPI entries ([`pci_lookup_segment`], [`pci_mcfg_init`], arm64's acpipci).
+//! is the kernel's and `pci_machdep` is `bsd`'s PCI edge (`dev/pci/pci_native.rs`); the
+//! machine's two ACPI entries (`pci_lookup_segment`, `pci_mcfg_init`) are arm64's acpipci(4)
+//! in the kernel since N7.11a.
 //! The selected
 //! architecture is re-exported as [`Machine`]; the block at the
 //! bottom proves at compile time that it implements every trait. Adding a trait method therefore
 //! means implementing it for amd64, arm64 and the host test double in the same commit.
 
+#[cfg(machine_x86)]
 pub mod acpi_machdep;
 pub mod autoconf;
 pub mod bootinfo;
@@ -64,6 +67,7 @@ pub mod tcb;
 #[cfg(machine_x86)]
 pub mod x86;
 
+#[cfg(machine_x86)]
 pub use acpi_machdep::*;
 pub use autoconf::*;
 pub use bootinfo::*;
@@ -89,17 +93,11 @@ pub use tcb::*;
 
 /// The selected architecture's implementation of the machine interface.
 pub use crate::arch::current::Machine;
-/// `pci_lookup_segment(segment, bus)` and `pci_mcfg_init(iot, addr, segment, min, max)` of
-/// the machine (arm64's acpipci; the host's stand-ins): the ACPI files' way to the host
-/// bridges of the PCI segments.
-#[cfg(not(machine_x86))]
-pub use crate::arch::current::{pci_lookup_segment, pci_mcfg_init};
 
 // Compile-time proof that the selected architecture implements the whole contract.
 const _: () = {
     const fn assert_impl<
         M: MachineInfo
-            + AcpiMachdep
             + Autoconf
             + MachineParam
             + VmParam
@@ -126,10 +124,10 @@ const _: () = {
     assert_impl::<Machine>();
 };
 
-// amd64's PCI contract (N10); arm64's PCI is the kernel's.
+// amd64's PCI and ACPI contracts (N10); arm64's PCI and ACPI are the kernel's.
 #[cfg(machine_x86)]
 const _: () = {
-    const fn assert_pci<M: PciMachdep>() {}
+    const fn assert_pci<M: PciMachdep + AcpiMachdep>() {}
     assert_pci::<Machine>();
 };
 

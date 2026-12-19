@@ -161,24 +161,6 @@ impl NativeIntrHandle {
     }
 }
 
-/// `pci_lookup_segment`: the host has no PCI segment.
-pub fn pci_lookup_segment(
-    _segment: i32,
-    _bus: i32,
-) -> Option<kernel::dev::pci::pcivar::PciChipsetRef> {
-    None
-}
-
-/// `pci_mcfg_init`: the host has no ECAM window to keep.
-pub fn pci_mcfg_init(
-    _iot: crate::machine::bus::BusSpaceTag,
-    _addr: BusAddr,
-    _segment: i32,
-    _min_bus: i32,
-    _max_bus: i32,
-) {
-}
-
 /// Where the host pretends kernel virtual space starts (amd64's `VM_MIN_KERNEL_ADDRESS`).
 const HOST_KVA_START: usize = 0xffff_8000_0000_0000;
 /// Where it ends (amd64's `VM_MAX_KERNEL_ADDRESS`).
@@ -1187,88 +1169,6 @@ impl crate::machine::isa_machdep::IsaMachdep for Machine {
     ) -> Option<core::ptr::NonNull<c_void>> {
         None
     }
-}
-
-// The host double has no firmware: no table maps, no interrupt, no attachment. The global
-// lock keeps the shared compare and swap (`machine::acpi_glk_cas`) so that the
-// interpreter's tests see a working lock.
-impl crate::machine::acpi_machdep::AcpiMachdep for Machine {
-    const ACPI_PRT: bool = false;
-    const ACPI_SECTWO: bool = false;
-
-    fn acpi_map(_pa: Paddr, _len: usize) -> Result<crate::dev::acpi::acpivar::AcpiMemMap, Errno> {
-        Err(Errno::ENOMEM)
-    }
-
-    fn acpi_unmap(_handle: &crate::dev::acpi::acpivar::AcpiMemMap) {}
-
-    unsafe fn acpi_bus_space_map(
-        _t: crate::machine::bus::BusSpaceTag,
-        _addr: crate::machine::bus::BusAddr,
-        _size: crate::machine::bus::BusSize,
-        _flags: i32,
-    ) -> Result<crate::machine::bus::BusSpaceHandle, Errno> {
-        Err(Errno::ENOMEM)
-    }
-
-    fn acpi_bus_space_unmap(
-        _t: crate::machine::bus::BusSpaceTag,
-        _bsh: crate::machine::bus::BusSpaceHandle,
-        _size: crate::machine::bus::BusSize,
-    ) {
-    }
-
-    fn acpi_intr_establish(
-        _irq: i32,
-        _flags: i32,
-        _level: i32,
-        _handler: fn(*mut c_void) -> i32,
-        _arg: *mut c_void,
-        _what: &'static str,
-    ) -> Option<core::ptr::NonNull<c_void>> {
-        None
-    }
-
-    unsafe fn acpi_intr_disestablish(_cookie: core::ptr::NonNull<c_void>) {}
-
-    fn acpi_attach_machdep(_sc: &'static crate::dev::acpi::acpivar::AcpiSoftc) {}
-
-    unsafe fn acpi_acquire_glk(lock: *mut u32) -> i32 {
-        // SAFETY: the caller's guarantee, forwarded.
-        unsafe { crate::machine::acpi_machdep::acpi_glk_cas(lock, true) }
-    }
-
-    unsafe fn acpi_release_glk(lock: *mut u32) -> i32 {
-        // SAFETY: the caller's guarantee, forwarded.
-        unsafe { crate::machine::acpi_machdep::acpi_glk_cas(lock, false) }
-    }
-
-    fn acpi_iommu_device_map(
-        _node: &crate::dev::acpi::amltypes::AmlNodeRef,
-        dmat: Option<crate::machine::bus::BusDmaTag>,
-    ) -> Option<crate::machine::bus::BusDmaTag> {
-        dmat
-    }
-
-    fn pwr_action() -> i32 {
-        1
-    }
-
-    fn ci_acpi_proc_id(_ci: &crate::machine::cpu::CpuInfo) -> u32 {
-        0
-    }
-
-    fn cpu_suspended() -> &'static core::sync::atomic::AtomicI32 {
-        static CPU_SUSPENDED: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
-        &CPU_SUSPENDED
-    }
-
-    // The host's delay(9) is its own; no TSC to recalibrate.
-    fn delay_init(_f: fn(i32), _fn_quality: i32) {}
-
-    fn delay_fini(_f: fn(i32)) {}
-
-    fn cpu_recalibrate_tsc(_tc: &'static crate::sys::timetc::Timecounter) {}
 }
 
 /// No I/O APIC and no MP configuration tables: the x86 ACPI drivers (`acpimadt`,

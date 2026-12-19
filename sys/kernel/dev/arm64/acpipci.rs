@@ -54,7 +54,7 @@
 //!   tables before any child attaches and never again, so the answer is the same.
 //!
 //! ## Redesign
-//! N7.11a part D moves LZ's N7.5d port into the kernel.
+//! N7.11a part D moved LZ's N7.5d port into the kernel and deleted `bsd`'s copy.
 //! - LZ kept the C's `struct machine_pci_chipset` as the trait implemented on the window
 //!   (`impl PciChipset for AcpipciMcfg`), the bridge as a raw pointer set once (`am_sc`, an
 //!   `AtomicPtr`) and the window list as `bsd`'s `SLIST` with an `unsafe impl Sync`. The
