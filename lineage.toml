@@ -5333,16 +5333,6 @@ status = "inherited"
 notes = "M16d: every define, typed by use (register offsets usize, 32-bit register bits u32, UART bits u8, AK4531/SRC/mixer numbers i32), the function-like macros as lower-case const fns; EAP_JYSTK_EN (defined twice) once; SRC_MAGIC keeps the C's (1<15) (unused); host tests of the macros, reference-backed test of every define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/gcu_reg.rs"
-lz = ["sys/dev/pci/gcu_reg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/pci/gcu_var.rs"
-lz = ["sys/dev/pci/gcu_var.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/pci/ichiic.rs"
 lz = ["sys/dev/pci/ichiic.rs"]
 status = "inherited"
@@ -5357,28 +5347,6 @@ rust = "sys/bsd/dev/pci/if_dc_pci.rs"
 lz = ["sys/dev/pci/if_dc_pci.rs"]
 status = "inherited"
 notes = "M16c: license: BSD-4 (Bill Paul), kept whole; the whole file: dc_devs[] (no terminator), dc_pci_match (pure dc_pci_match_id, host-tested), dc_pci_attach (I/O space: DC_USEIOSPACE; chip switch as dc_pci_chip), dc_pci_detach (Result), dc_pci_ca with dc_activate; ca_devsize is sizeof(struct dc_pci_softc) (the C's sizeof(struct dc_softc) is a bug); __sparc64__ and SRM_MEDIA not compiled; dc* at pci? on amd64 (GENERIC; cardbus out of scope)"
-
-[[module]]
-rust = "sys/bsd/dev/pci/if_em.rs"
-lz = ["sys/dev/pci/if_em.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_media.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/pci/if_em_hw.rs"
-lz = ["sys/dev/pci/if_em_hw.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/mii/rgephyreg.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/pci/if_em_osdep.rs"
-lz = ["sys/dev/pci/if_em_osdep.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/pci/if_em_soc.rs"
-lz = ["sys/dev/pci/if_em_soc.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/pci/if_fxp_pci.rs"
@@ -9177,6 +9145,335 @@ kind = "merged"
 lz = "sys/dev/pci/xhci_pci.rs::XHCI_PCI_CA"
 native = ["XhciPciDriver", "XHCI"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/pci/gcu_reg.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/gcu_reg.rs"]
+status = "redesigned"
+notes = "N7.8b part A: em(4)'s shared code in the kernel beside bsd's copy (deleted by the switch with if_em.rs): the register offsets are usize, Mmio's offset type; nothing else changed"
+
+[[module]]
+rust = "sys/kernel/dev/pci/gcu_var.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/gcu_var.rs"]
+status = "redesigned"
+notes = "N7.8b part A: GcuSoftc over an untyped Mmio and a Mutexed<()> at IPL_NET (LZ: Device, bus space tag and handle, Mutex); never built (NGCU 0)"
+
+[[module]]
+rust = "sys/kernel/dev/pci/if_em.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_em.rs"]
+status = "redesigned"
+notes = "N7.8b part B: em(4) as a typed driver (EmDriver, EmSoftc node softc, EmCore built and leaked in em_attach once the rings and the interrupt plan are made); the shared code's EmHw in a Mutexed at IPL_NET taken in hardware sections (never across a barrier), a register-only EmHw and atomics for the MP paths; the queue's rings re's shape (Mutexed EmTx/EmRx, DmaBuf rings, MbufMap slots); NVLAN 1 (hardware VLAN tagging, as GENERIC), NKSTAT 0"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::DEBUG_INIT"
+native = []
+kind = "dropped"
+reason = "DEBUG_INIT is 0 and the *_DEBUGOUT* macros are empty in the C: nothing is printed, so neither the constant nor the macros are kept (the module's Deviations)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::DEBUG_IOCTL"
+native = []
+kind = "dropped"
+reason = "as DEBUG_INIT: 0 in the C and only read by the empty IOCTL_DEBUGOUT macros"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::DEBUG_HW"
+native = []
+kind = "dropped"
+reason = "as DEBUG_INIT: 0 in the C and only read by the empty HW_DEBUGOUT macros"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmPacket"
+native = ["EmTxPacket", "EmRx"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmPacket::map"
+native = ["EmTxPacket"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmDmaAlloc"
+native = []
+kind = "dropped"
+reason = "a descriptor ring is a DmaBuf (hal::dev::dma) owned by EmTx/EmRx: its segment, length, sync and by-value reads and writes replace the tag, map, segment and kva the C keeps"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmDmaAlloc::map"
+native = []
+kind = "dropped"
+reason = "the DmaBuf's sync covers the ring (EmTx::ring_sync, EmRx::ring_sync)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::sc"
+native = []
+kind = "dropped"
+reason = "the functions take the core (&EmCore) beside the queue; no back link is stored"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::tx_pkt"
+native = ["em_tx_pkt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::rx_pkt"
+native = ["em_rx_pkt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::txd"
+native = ["EmTx::txd"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::txd_get"
+native = ["EmTx::txd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::txd_set"
+native = []
+kind = "dropped"
+reason = "a descriptor is written whole by value with DmaBuf::write under the transmit lock"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::rxd"
+native = []
+kind = "dropped"
+reason = "a receive descriptor is read by value with DmaBuf::read under the receive lock (em_rx_harvest)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::rxd_get"
+native = []
+kind = "dropped"
+reason = "as EmQueue::rxd: DmaBuf::read"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::rxd_status"
+native = []
+kind = "dropped"
+reason = "the status is a field of the descriptor read by value (em_rx_harvest)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::rxd_set"
+native = []
+kind = "dropped"
+reason = "a descriptor is written whole by value with DmaBuf::write (em_get_buf)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmQueue::with_rx_ring"
+native = []
+kind = "dropped"
+reason = "the receive ring is EmRx's, reached through its Mutexed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmHwGuard"
+native = ["EmCore::with_hw"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmHwGuard::Target"
+native = ["EmCore::with_hw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmHwGuard::deref"
+native = ["EmCore::with_hw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmHwGuard::deref_mut"
+native = ["EmCore::with_hw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmHwGuard::drop"
+native = ["EmCore::with_hw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::ifp"
+native = ["EmCore::ifp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::devname"
+native = []
+kind = "dropped"
+reason = "DEVNAME(sc) is the core's name field, a copy of the device's name made at the attach"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::dmat"
+native = []
+kind = "dropped"
+reason = "sc_dmat is the core's dmat field (a DmaRef)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::em_hw"
+native = ["EmCore::with_hw"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::regs"
+native = []
+kind = "dropped"
+reason = "the register handle for the MP paths is the core's regs field, set once when the core is built"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::mac_type"
+native = ["EmCore::mac_type"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::osdep"
+native = []
+kind = "dropped"
+reason = "the osdep is built whole by em_allocate_pci_resources and held by the shared code (EmHw::osdep, a counted handle)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::osdep_ptr"
+native = []
+kind = "dropped"
+reason = "as EmSoftc::osdep: no pointer to the osdep is handed out"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::em_pa"
+native = []
+kind = "dropped"
+reason = "the attach's PciArgs are borrowed by em_attach and its callees; the chipset and tag the C keeps from them are the core's pc and tag fields"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::que"
+native = ["EmCore::que"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EmSoftc::queues"
+native = []
+kind = "dropped"
+reason = "the queues are the core's MArray<EmQueue>, iterated directly"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EM_CA"
+native = ["EmDriver", "EM"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EM_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::EM_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::EM_PCI_OPS"
+native = []
+kind = "dropped"
+reason = "the shared code's five PCI callbacks are EmOsdep's methods (sys/kernel/dev/pci/if_em_osdep.rs), part A"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_softc"
+native = []
+kind = "dropped"
+reason = "the interface's calls (NetDriver, MediaCallbacks) are EmCore's methods and get the core as self; no softc is recovered from the ifnet's if_softc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_intr_name"
+native = ["em_leak_name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_sc"
+native = []
+kind = "dropped"
+reason = "the Driver gets its softc typed (EmSoftc), the timeouts and handlers a counted handle to the core or the device's softc"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_dma_free"
+native = []
+kind = "dropped"
+reason = "the rings are DmaBufs kept by the core, which is leaked with them (the module's Deviations: nothing on arm64 detaches em(4))"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_allocate_transmit_structures"
+native = ["em_setup_transmit_structures", "em_create_maps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_write_adv_ctx"
+native = []
+kind = "dropped"
+reason = "em_tso_setup and em_tx_ctx_setup write the E1000AdvTxContextDesc whole with DmaBuf::write"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_allocate_receive_structures"
+native = ["em_setup_receive_structures", "em_create_maps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_write_pci_cfg"
+native = ["sys/kernel/dev/pci/if_em_hw.rs::em_write_pci_cfg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_read_pci_cfg"
+native = ["sys/kernel/dev/pci/if_em_hw.rs::em_read_pci_cfg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_pci_set_mwi"
+native = ["sys/kernel/dev/pci/if_em_hw.rs::em_pci_set_mwi"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_pci_clear_mwi"
+native = ["sys/kernel/dev/pci/if_em_hw.rs::em_pci_clear_mwi"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em.rs::em_read_pcie_cap_reg"
+native = ["sys/kernel/dev/pci/if_em_hw.rs::em_read_pcie_cap_reg"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/pci/if_em_osdep.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_em_osdep.rs"]
+status = "redesigned"
+notes = "N7.8b part A: EmOsdep over Mmio<Untyped> (mem, io, EmFlash) with the PCI chipset and tag; EmPciOps's five callbacks are its methods (pci_set_mwi, pci_clear_mwi, read_pci_cfg, write_pci_cfg, read_pcie_cap_reg); the 25 register accessors keep their names and signatures"
+
+[[module]]
+rust = "sys/kernel/dev/pci/if_em_soc.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_em_soc.rs"]
+status = "redesigned"
+notes = "N7.8b part A: em_lookup_gcu gives Option<&'static GcuSoftc> (None, NGCU 0); the MDIO functions reach the GCU's Mmio under its Mutexed, the device name through the osdep"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em_soc.rs::em_gcu"
+native = []
+kind = "dropped"
+reason = "EmHw::gcu is an Option<&'static GcuSoftc> (part A), read directly by the MDIO functions"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em_soc.rs::em_devname"
+native = []
+kind = "dropped"
+reason = "the device's name is the osdep's devname, read directly by the MDIO functions' messages"
+
+[[module]]
+rust = "sys/kernel/dev/pci/if_em_hw.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/if_em_hw.rs"]
+status = "redesigned"
+notes = "N7.8b part A: the 11 descriptor unions are word structs (abi_pod!) with the getters of LZ and a from_* constructor per member, no unsafe; back is osdep: Option<MArc<EmOsdep>> and EmHw::new is safe; gcu is Option<&'static GcuSoftc>; EmPciOps is gone (its five functions call EmOsdep's methods); imports are the kernel's; the rgephyreg constants come from 8a's kernel dev::mii::rgephyreg (the mii slice's file, not merged when this was written)"
+
+[[module.fn]]
+lz = "sys/dev/pci/if_em_hw.rs::EmPciOps"
+native = []
+kind = "dropped"
+reason = "the table of the five if_em.c callbacks the C links by name: they are methods of EmOsdep (pci_set_mwi, pci_clear_mwi, read_pci_cfg, write_pci_cfg, read_pcie_cap_reg) over its chipset and tag; the free functions of if_em_hw.rs of the same names call them"
 
 [[module]]
 rust = "sys/kernel/dev/usb/xhci.rs"

@@ -54,20 +54,24 @@
 //! the MDIO bus of the SoC's integrated em(4) MACs (`<dev/pci/gcu_reg.h>`).
 //!
 //! Upstream: sys/dev/pci/gcu_reg.h @ 3ce1f3f79392
+//! LZ: sys/dev/pci/gcu_reg.rs@e8249449d905
 //!
-//! The whole header. Register offsets are `BusSize` (they go to `bus_space_read_4`), fields
+//! The whole header. Register offsets are `usize` (they go to `Mmio::read_at`), fields
 //! `u32`. gcu(4) is configured only by i386 GENERIC; `if_em_soc.c` reaches these registers
 //! when a GCU attached.
 //!
 //! ## Deviations
 //! - None.
-
-use crate::machine::bus::BusSize;
+//!
+//! ## Redesign
+//! - N7.8b part A: written into the kernel beside `bsd`'s copy (which stays until em(4)'s
+//!   switch). Register offsets are `usize`, `Mmio`'s offset type, where LZ's are `BusSize`;
+//!   nothing else changed.
 
 /// `MDIO_STATUS_REG`.
-pub const MDIO_STATUS_REG: BusSize = 0x00000010;
+pub const MDIO_STATUS_REG: usize = 0x00000010;
 /// `MDIO_COMMAND_REG`.
-pub const MDIO_COMMAND_REG: BusSize = 0x00000014;
+pub const MDIO_COMMAND_REG: usize = 0x00000014;
 /// `MDIO_STATUS_STATUS_MASK`: bit 31 = 1 on error.
 pub const MDIO_STATUS_STATUS_MASK: u32 = 0x80000000;
 /// `MDIO_STATUS_READ_DATA_MASK`.

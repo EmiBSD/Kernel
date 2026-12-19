@@ -89,7 +89,6 @@ use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ipmi::IPMI_CD;
-use crate::dev::pci::if_em::{EM_CA, EM_CD};
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::rd::rdattach;
 use crate::dev::sdmmc::sdhc::SDHC_CD;
@@ -142,6 +141,7 @@ use kernel::dev::mii::ukphy::UKPHY;
 use kernel::dev::pci::ahci_pci::AHCI_PCI;
 use kernel::dev::pci::azalia::AZALIA;
 use kernel::dev::pci::ehci_pci::EHCI;
+use kernel::dev::pci::if_em::EM;
 use kernel::dev::pci::if_re_pci::RE;
 use kernel::dev::pci::if_vmx::VMX;
 use kernel::dev::pci::mpi_pci::MPI;
@@ -319,6 +319,11 @@ pub static VMX_CD: Cfdriver = Cfdriver::new(b"vmx", DV_IFNET, 0);
 /// (`kernel::dev::pci::if_re_pci::RE`, the row's `Cfdata::native`, N7.8a). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static RE_CD: Cfdriver = Cfdriver::new(b"re", DV_IFNET, 0);
+
+/// `em_cd`: the name `cfdata[32]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::if_em::EM`, the row's `Cfdata::native`, N7.8b). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static EM_CD: Cfdriver = Cfdriver::new(b"em", DV_IFNET, 0);
 
 /// `rgephy_cd`: the name `cfdata[35]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::mii::rgephy::RGEPHY`, the row's `Cfdata::native`, N7.8a). Scaffolding
@@ -972,9 +977,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&NVME_PCI),
-    // 32: em* at pci?
+    // 32: em* at pci? (the kernel's driver, N7.8b)
     Cfdata::new(
-        &EM_CA,
+        &CFATTACH_NATIVE,
         &EM_CD,
         0,
         FSTATE_STAR,
@@ -983,7 +988,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&EM),
     // 33: simplefb* at fdt? (the kernel's driver, N7.9a/c)
     Cfdata::new(
         &CFATTACH_NATIVE,

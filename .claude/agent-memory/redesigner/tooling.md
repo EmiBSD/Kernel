@@ -645,3 +645,5 @@ metadata:
 - A brief's exit grep over `sys/` also hits doc comments that name the deleted items as history; describe them by role and keep the names in lineage.toml's reason (N7.3d).
 - `just cargo clippy -p kernel --tests -- -D warnings` drowns in tree-wide test lints (hundreds); the justfile's clippy has no `--tests`, so check a slice with `just cargo clippy -p kernel -- -D warnings` (lib, host, no lock) and compile the tests with `check --tests` (N7.7b).
 - Removing a wildcard import (`clippy::wildcard_imports`) with clippy's suggested list breaks `mod tests { use super::*; }` for items only the tests used: import those in the test module (N7.7b ahci).
+- A worktree agent may not run `git -C reference/emibsd-lz ...` (the harness refuses git outside the worktree); before a switch read LZ's text from bsd's copy at HEAD (`git show HEAD:sys/bsd/...`), which equals LZ for an inherited file.
+- A Python script that searches the session transcript for a string matches its own command too: filter on a prefix only the wanted command has (N7.8b).

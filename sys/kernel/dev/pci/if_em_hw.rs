@@ -54,6 +54,7 @@
 //! (`<dev/pci/if_em_hw.h>` and `if_em_hw.c`).
 //!
 //! Upstream: sys/dev/pci/if_em_hw.h @ 3ce1f3f79392, sys/dev/pci/if_em_hw.c @ 3ce1f3f79392
+//! LZ: sys/dev/pci/if_em_hw.rs@e8249449d905
 //!
 //! The header's register map, bit definitions, descriptor layouts, enumerations and
 //! `struct em_hw` come first; then the functions of `if_em_hw.c`, which identify the MAC
@@ -69,12 +70,12 @@
 //! and read the variable, which keeps its previous value when the read failed.
 //!
 //! ## Deviations
-//! - `struct em_hw` keeps the C's members; `back` is a `NonNull<EmOsdep>` (the C's `void *`
-//!   is only ever that), `gcu` an `Option<NonNull<GcuSoftc>>`, and one member is added:
-//!   `pci_ops`, the table of the functions if_em.c defines for the shared code
-//!   (`em_pci_set_mwi`, `em_pci_clear_mwi`, `em_read_pci_cfg`, `em_write_pci_cfg`,
-//!   `em_read_pcie_cap_reg`), which the C links by name. The functions of the same names
-//!   here call through it.
+//! - `struct em_hw` keeps the C's members; `back` is `osdep`, a counted handle on the
+//!   softc's [`EmOsdep`] (the C's `void *` is only ever that), and `gcu` an
+//!   `Option<&'static GcuSoftc>`, never `Some` (`NGCU` is 0 here, as on the C's amd64 and
+//!   arm64). The functions if_em.c defines for the shared code (`em_pci_set_mwi`,
+//!   `em_pci_clear_mwi`, `em_read_pci_cfg`, `em_write_pci_cfg`, `em_read_pcie_cap_reg`),
+//!   which the C links by name, are called here through the osdep's methods.
 //! - `em_init_hw` and `em_initialize_hardware_bits` take `struct em_softc *` in the C and
 //!   read only `sc->hw` and `sc->num_queues`: they take the `EmHw` and the queue count.
 //! - Register names are full constants (`e1000_read_reg(hw, E1000_CTRL)`), see
@@ -89,8 +90,7 @@
 //!   `_regacc`) and `struct sfp_e1000_flags` are a register word with one getter and setter
 //!   per field; `ich8_hws_flash_regacc`'s `regval` is 32 bits wide (the C's is a `uint16_t`
 //!   under a 32-bit field structure; nothing uses it).
-//! - The descriptor unions are `repr(C)` unions of plain-integer structures with a safe
-//!   getter per member.
+//! - The descriptor unions are word structures (see the Redesign below).
 //! - `DBG` is not defined: the `DEBUGFUNC`/`DEBUGOUT*` calls (empty in the C) are left out.
 //! - `E1000_READ_REG_IO` expands to `em_read_reg_io()`, which no file defines and nothing
 //!   uses; it has no counterpart.
@@ -110,20 +110,53 @@
 //!   `em_lplu_disable_smart_speed` (the D3/D0 LPLU functions), `em_ich8_read_hsfsts`,
 //!   `em_ich8_write_hsfsts` and `em_ich8_retry_after_error` (the flash cycles).
 //! - `em_valid_nvm_bank_detect_ich8lan`'s bare `-1` is `Err(-1)`.
+//!
+//! ## Redesign
+//! - N7.8b part A: written into the kernel beside `bsd`'s copy (which stays until em(4)'s
+//!   switch), with a closed list of edits against LZ's file and no change of logic.
+//! - The 11 descriptor unions (`em_rx_desc_extended`, `em_rx_desc_packet_split`, the
+//!   `hi_dword`, `lower` and `upper` words of the transmit, context and data descriptors, and
+//!   the advanced context descriptor's `u`) were `repr(C)` unions read with `unsafe`. Each is
+//!   a word structure (`sysdefs::abi_pod!`, which proves it has no padding): its words as
+//!   the device reads them, a getter per member (the same names as LZ's) that decodes the
+//!   bytes in memory order (`to_ne_bytes`, so the result is the C union's on any machine),
+//!   and a constructor per member (`from_data`, `from_flags`, `from_read`, ...) where LZ wrote
+//!   `Union { member: value }`. No `unsafe` remains.
+//! - `back: NonNull<EmOsdep>` and `unsafe EmHw::new(back, ops)` are `osdep: Option<MArc<EmOsdep>>`
+//!   and a safe `EmHw::new()` (`osdep` is set when the attach has mapped the registers);
+//!   [`EmHw::osdep`] is `panic(9)` when it is unset, where the C faults.
+//! - LZ's `EmPciOps` goes (the five callbacks are methods of [`EmOsdep`]); the free functions
+//!   `em_pci_set_mwi`, `em_pci_clear_mwi`, `em_read_pci_cfg`, `em_write_pci_cfg` and
+//!   `em_read_pcie_cap_reg` stay with their signatures and call those methods.
+//! - `hw.gcu` is `Option<&'static GcuSoftc>`, where LZ's was an `Option<NonNull<..>>` read
+//!   through `unsafe`.
+//! - `hw_addr` and `flash_address` (set and read by nothing) are addresses, `usize`, not
+//!   pointers, so `EmHw` is `Send` and em(4) keeps it in a `Mutexed`; the four descriptors
+//!   (`EmRxDesc`, `EmTxDesc`, `EmContextDesc`, `E1000AdvTxContextDesc`) are `abi_pod!`, so
+//!   the driver reads and writes them in its `DmaBuf` rings.
+//! - The imports are the kernel's (`kassert`, `printf`, `rgephyreg`'s constants from `dev::mii`).
 
 use alloc::boxed::Box;
-use core::ptr::NonNull;
 
-use crate::dev::pci::gcu_var::GcuSoftc;
-use crate::dev::pci::if_em_osdep::*;
-use crate::dev::pci::if_em_soc::{RTL8211_E_PHY_ID, gcu_miibus_readreg, gcu_miibus_writereg};
-use crate::kern::subr_prf::printf;
-use crate::machine::cpu::delay;
-use kernel::dev::mii::rgephyreg::{
+use hal::mem::malloc::MArc;
+
+use crate::assert::{kassert, kpanic};
+use crate::base::prf::printf;
+use crate::dev::mii::rgephyreg::{
     RGEPHY_CR, RGEPHY_CR_ASSERT_CRS, RGEPHY_CR_MDI_MASK, RGEPHY_LC, RGEPHY_LC_DUPLEX,
     RGEPHY_LC_LINK, RGEPHY_LC_P2, RGEPHY_LC_PULSE_42MS, RGEPHY_LC_RX, RGEPHY_PS, RGEPHY_PS_PAGE_2,
     RGEPHY_SR,
 };
+use crate::dev::pci::gcu_var::GcuSoftc;
+use crate::dev::pci::if_em_osdep::{
+    CMD_MEM_WRT_INVALIDATE, EmOsdep, e1000_read_ich_flash_reg, e1000_read_ich_flash_reg16,
+    e1000_read_ich_flash_reg32, e1000_read_reg, e1000_read_reg_array, e1000_write_flush,
+    e1000_write_ich_flash_reg16, e1000_write_ich_flash_reg32, e1000_write_reg,
+    e1000_write_reg_array, em_io_write, em_read_reg, em_write_reg, msec_delay, msec_delay_irq,
+    usec_delay,
+};
+use crate::dev::pci::if_em_soc::{RTL8211_E_PHY_ID, gcu_miibus_readreg, gcu_miibus_writereg};
+use crate::time::clock::delay;
 
 /// `E1000_HOST_IF_MAX_SIZE`.
 pub const E1000_HOST_IF_MAX_SIZE: u32 = 2048;
@@ -5556,6 +5589,15 @@ pub struct EmRxDesc {
     pub special: u16,
 }
 
+sysdefs::abi_pod!(EmRxDesc {
+    buffer_addr: u64,
+    length: u16,
+    csum: u16,
+    status: u8,
+    errors: u8,
+    special: u16,
+});
+
 /// The `read` member of [`EmRxDescExtended`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5578,32 +5620,49 @@ pub struct EmRxDescCsumIp {
 
 /// The `hi_dword` union of the write-back descriptors: the RSS hash or the IP id and checksum.
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmRxDescHiDword {
-    /// `rss`: RSS hash.
-    pub rss: u32,
-    /// `csum_ip`.
-    pub csum_ip: EmRxDescCsumIp,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmRxDescHiDword {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmRxDescHiDword { word: u32 });
 
 impl EmRxDescHiDword {
-    /// `hi_dword.rss`.
+    /// `hi_dword.rss`: RSS hash.
     pub fn rss(&self) -> u32 {
-        // SAFETY: both members are plain integers covering the same four bytes; every bit
-        // pattern is a valid value of either.
-        unsafe { self.rss }
+        self.word
     }
 
     /// `hi_dword.csum_ip`.
     pub fn csum_ip(&self) -> EmRxDescCsumIp {
-        // SAFETY: as in `rss`: plain integers, every bit pattern valid.
-        unsafe { self.csum_ip }
+        let b = self.word.to_ne_bytes();
+        EmRxDescCsumIp {
+            ip_id: u16::from_ne_bytes([b[0], b[1]]),
+            csum: u16::from_ne_bytes([b[2], b[3]]),
+        }
+    }
+
+    /// The word `rss` names.
+    pub fn from_rss(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `csum_ip` is `v`.
+    pub fn from_csum_ip(v: EmRxDescCsumIp) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.ip_id.to_ne_bytes()[0],
+                v.ip_id.to_ne_bytes()[1],
+                v.csum.to_ne_bytes()[0],
+                v.csum.to_ne_bytes()[1],
+            ]),
+        }
     }
 }
 
 /// The `wb.lower` member of the extended and packet-split descriptors.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EmRxDescWbLower {
     /// `mrq`: multiple Rx queues.
     pub mrq: u32,
@@ -5625,7 +5684,7 @@ pub struct EmRxDescExtendedWbUpper {
 
 /// The `wb` (writeback) member of [`EmRxDescExtended`].
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EmRxDescExtendedWb {
     /// `lower`.
     pub lower: EmRxDescWbLower,
@@ -5633,28 +5692,51 @@ pub struct EmRxDescExtendedWb {
     pub upper: EmRxDescExtendedWbUpper,
 }
 
-/// `union em_rx_desc_extended`: receive descriptor, extended.
+/// `union em_rx_desc_extended`: receive descriptor, extended. The union's 16 bytes, read as
+/// the `read` or the `wb` structure by [`EmRxDescExtended::read`] and
+/// [`EmRxDescExtended::wb`] (the bytes' order in memory, as the C's union gives).
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmRxDescExtended {
-    /// `read`.
-    pub read: EmRxDescExtendedRead,
-    /// `wb`: writeback.
-    pub wb: EmRxDescExtendedWb,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmRxDescExtended {
+    /// The first eight bytes.
+    lo: u64,
+    /// The last eight bytes.
+    hi: u64,
 }
+sysdefs::abi_pod!(EmRxDescExtended { lo: u64, hi: u64 });
 
 impl EmRxDescExtended {
     /// The `read` view.
     pub fn read(&self) -> EmRxDescExtendedRead {
-        // SAFETY: both members are `repr(C)` structures of plain integers over the same 16
-        // bytes; every bit pattern is a valid value of either.
-        unsafe { self.read }
+        EmRxDescExtendedRead {
+            buffer_addr: self.lo,
+            reserved: self.hi,
+        }
     }
 
     /// The `wb` view.
     pub fn wb(&self) -> EmRxDescExtendedWb {
-        // SAFETY: as in `read`.
-        unsafe { self.wb }
+        let l = self.lo.to_ne_bytes();
+        let h = self.hi.to_ne_bytes();
+        EmRxDescExtendedWb {
+            lower: EmRxDescWbLower {
+                mrq: u32::from_ne_bytes([l[0], l[1], l[2], l[3]]),
+                hi_dword: EmRxDescHiDword::from_rss(u32::from_ne_bytes([l[4], l[5], l[6], l[7]])),
+            },
+            upper: EmRxDescExtendedWbUpper {
+                status_error: u32::from_ne_bytes([h[0], h[1], h[2], h[3]]),
+                length: u16::from_ne_bytes([h[4], h[5]]),
+                vlan: u16::from_ne_bytes([h[6], h[7]]),
+            },
+        }
+    }
+
+    /// The descriptor whose `read` view is `r`.
+    pub fn from_read(r: EmRxDescExtendedRead) -> Self {
+        Self {
+            lo: r.buffer_addr,
+            hi: r.reserved,
+        }
     }
 }
 
@@ -5691,7 +5773,7 @@ pub struct EmRxDescPacketSplitWbUpper {
 
 /// The `wb` (writeback) member of [`EmRxDescPacketSplit`].
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EmRxDescPacketSplitWb {
     /// `lower`.
     pub lower: EmRxDescWbLower,
@@ -5703,28 +5785,58 @@ pub struct EmRxDescPacketSplitWb {
     pub reserved: u64,
 }
 
-/// `union em_rx_desc_packet_split`: receive descriptor, packet split.
+/// `union em_rx_desc_packet_split`: receive descriptor, packet split. The union's 32 bytes,
+/// read as the `read` or the `wb` structure by [`EmRxDescPacketSplit::read`] and
+/// [`EmRxDescPacketSplit::wb`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmRxDescPacketSplit {
-    /// `read`.
-    pub read: EmRxDescPacketSplitRead,
-    /// `wb`: writeback.
-    pub wb: EmRxDescPacketSplitWb,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmRxDescPacketSplit {
+    /// The 32 bytes, as four words.
+    words: [u64; MAX_PS_BUFFERS],
 }
+sysdefs::abi_pod!(EmRxDescPacketSplit {
+    words: [u64; MAX_PS_BUFFERS]
+});
 
 impl EmRxDescPacketSplit {
     /// The `read` view.
     pub fn read(&self) -> EmRxDescPacketSplitRead {
-        // SAFETY: both members are `repr(C)` structures of plain integers over the same 32
-        // bytes; every bit pattern is a valid value of either.
-        unsafe { self.read }
+        EmRxDescPacketSplitRead {
+            buffer_addr: self.words,
+        }
     }
 
     /// The `wb` view.
     pub fn wb(&self) -> EmRxDescPacketSplitWb {
-        // SAFETY: as in `read`.
-        unsafe { self.wb }
+        let mut b = [0u8; 32];
+        for (chunk, w) in b.as_chunks_mut::<8>().0.iter_mut().zip(self.words) {
+            chunk.copy_from_slice(&w.to_ne_bytes());
+        }
+        let u16_at = |i: usize| u16::from_ne_bytes([b[i], b[i + 1]]);
+        let u32_at = |i: usize| u32::from_ne_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        EmRxDescPacketSplitWb {
+            lower: EmRxDescWbLower {
+                mrq: u32_at(0),
+                hi_dword: EmRxDescHiDword::from_rss(u32_at(4)),
+            },
+            middle: EmRxDescPacketSplitWbMiddle {
+                status_error: u32_at(8),
+                length0: u16_at(12),
+                vlan: u16_at(14),
+            },
+            upper: EmRxDescPacketSplitWbUpper {
+                header_status: u16_at(16),
+                length: [u16_at(18), u16_at(20), u16_at(22)],
+            },
+            reserved: self.words[3],
+        }
+    }
+
+    /// The descriptor whose `read` view is `r`.
+    pub fn from_read(r: EmRxDescPacketSplitRead) -> Self {
+        Self {
+            words: r.buffer_addr,
+        }
     }
 }
 
@@ -5742,26 +5854,44 @@ pub struct EmTxDescLowerFlags {
 
 /// The `lower` union of [`EmTxDesc`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmTxDescLower {
-    /// `data`.
-    pub data: u32,
-    /// `flags`.
-    pub flags: EmTxDescLowerFlags,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmTxDescLower {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmTxDescLower { word: u32 });
 
 impl EmTxDescLower {
     /// `lower.data`.
     pub fn data(&self) -> u32 {
-        // SAFETY: both members are plain integers over the same four bytes; every bit pattern
-        // is a valid value of either.
-        unsafe { self.data }
+        self.word
     }
 
     /// `lower.flags`.
     pub fn flags(&self) -> EmTxDescLowerFlags {
-        // SAFETY: as in `data`.
-        unsafe { self.flags }
+        let b = self.word.to_ne_bytes();
+        EmTxDescLowerFlags {
+            length: u16::from_ne_bytes([b[0], b[1]]),
+            cso: b[2],
+            cmd: b[3],
+        }
+    }
+
+    /// The word `data` names.
+    pub fn from_data(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `flags` is `v`.
+    pub fn from_flags(v: EmTxDescLowerFlags) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.length.to_ne_bytes()[0],
+                v.length.to_ne_bytes()[1],
+                v.cso,
+                v.cmd,
+            ]),
+        }
     }
 }
 
@@ -5779,26 +5909,44 @@ pub struct EmTxDescUpperFields {
 
 /// The `upper` union of [`EmTxDesc`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmTxDescUpper {
-    /// `data`.
-    pub data: u32,
-    /// `fields`.
-    pub fields: EmTxDescUpperFields,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmTxDescUpper {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmTxDescUpper { word: u32 });
 
 impl EmTxDescUpper {
     /// `upper.data`.
     pub fn data(&self) -> u32 {
-        // SAFETY: both members are plain integers over the same four bytes; every bit pattern
-        // is a valid value of either.
-        unsafe { self.data }
+        self.word
     }
 
     /// `upper.fields`.
     pub fn fields(&self) -> EmTxDescUpperFields {
-        // SAFETY: as in `data`.
-        unsafe { self.fields }
+        let b = self.word.to_ne_bytes();
+        EmTxDescUpperFields {
+            status: b[0],
+            css: b[1],
+            special: u16::from_ne_bytes([b[2], b[3]]),
+        }
+    }
+
+    /// The word `data` names.
+    pub fn from_data(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `fields` is `v`.
+    pub fn from_fields(v: EmTxDescUpperFields) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.status,
+                v.css,
+                v.special.to_ne_bytes()[0],
+                v.special.to_ne_bytes()[1],
+            ]),
+        }
     }
 }
 
@@ -5814,6 +5962,12 @@ pub struct EmTxDesc {
     pub upper: EmTxDescUpper,
 }
 
+sysdefs::abi_pod!(EmTxDesc {
+    buffer_addr: u64,
+    lower: EmTxDescLower,
+    upper: EmTxDescUpper,
+});
+
 /// The `lower_setup.ip_fields` member of [`EmContextDesc`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5828,26 +5982,44 @@ pub struct EmContextDescIpFields {
 
 /// The `lower_setup` union of [`EmContextDesc`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmContextDescLowerSetup {
-    /// `ip_config`.
-    pub ip_config: u32,
-    /// `ip_fields`.
-    pub ip_fields: EmContextDescIpFields,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmContextDescLowerSetup {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmContextDescLowerSetup { word: u32 });
 
 impl EmContextDescLowerSetup {
     /// `lower_setup.ip_config`.
     pub fn ip_config(&self) -> u32 {
-        // SAFETY: both members are plain integers over the same four bytes; every bit pattern
-        // is a valid value of either.
-        unsafe { self.ip_config }
+        self.word
     }
 
     /// `lower_setup.ip_fields`.
     pub fn ip_fields(&self) -> EmContextDescIpFields {
-        // SAFETY: as in `ip_config`.
-        unsafe { self.ip_fields }
+        let b = self.word.to_ne_bytes();
+        EmContextDescIpFields {
+            ipcss: b[0],
+            ipcso: b[1],
+            ipcse: u16::from_ne_bytes([b[2], b[3]]),
+        }
+    }
+
+    /// The word `ip_config` names.
+    pub fn from_ip_config(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `ip_fields` is `v`.
+    pub fn from_ip_fields(v: EmContextDescIpFields) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.ipcss,
+                v.ipcso,
+                v.ipcse.to_ne_bytes()[0],
+                v.ipcse.to_ne_bytes()[1],
+            ]),
+        }
     }
 }
 
@@ -5865,26 +6037,44 @@ pub struct EmContextDescTcpFields {
 
 /// The `upper_setup` union of [`EmContextDesc`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmContextDescUpperSetup {
-    /// `tcp_config`.
-    pub tcp_config: u32,
-    /// `tcp_fields`.
-    pub tcp_fields: EmContextDescTcpFields,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmContextDescUpperSetup {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmContextDescUpperSetup { word: u32 });
 
 impl EmContextDescUpperSetup {
     /// `upper_setup.tcp_config`.
     pub fn tcp_config(&self) -> u32 {
-        // SAFETY: both members are plain integers over the same four bytes; every bit pattern
-        // is a valid value of either.
-        unsafe { self.tcp_config }
+        self.word
     }
 
     /// `upper_setup.tcp_fields`.
     pub fn tcp_fields(&self) -> EmContextDescTcpFields {
-        // SAFETY: as in `tcp_config`.
-        unsafe { self.tcp_fields }
+        let b = self.word.to_ne_bytes();
+        EmContextDescTcpFields {
+            tucss: b[0],
+            tucso: b[1],
+            tucse: u16::from_ne_bytes([b[2], b[3]]),
+        }
+    }
+
+    /// The word `tcp_config` names.
+    pub fn from_tcp_config(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `tcp_fields` is `v`.
+    pub fn from_tcp_fields(v: EmContextDescTcpFields) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.tucss,
+                v.tucso,
+                v.tucse.to_ne_bytes()[0],
+                v.tucse.to_ne_bytes()[1],
+            ]),
+        }
     }
 }
 
@@ -5902,26 +6092,44 @@ pub struct EmContextDescSegFields {
 
 /// The `tcp_seg_setup` union of [`EmContextDesc`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmContextDescTcpSegSetup {
-    /// `data`.
-    pub data: u32,
-    /// `fields`.
-    pub fields: EmContextDescSegFields,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmContextDescTcpSegSetup {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmContextDescTcpSegSetup { word: u32 });
 
 impl EmContextDescTcpSegSetup {
     /// `tcp_seg_setup.data`.
     pub fn data(&self) -> u32 {
-        // SAFETY: both members are plain integers over the same four bytes; every bit pattern
-        // is a valid value of either.
-        unsafe { self.data }
+        self.word
     }
 
     /// `tcp_seg_setup.fields`.
     pub fn fields(&self) -> EmContextDescSegFields {
-        // SAFETY: as in `data`.
-        unsafe { self.fields }
+        let b = self.word.to_ne_bytes();
+        EmContextDescSegFields {
+            status: b[0],
+            hdr_len: b[1],
+            mss: u16::from_ne_bytes([b[2], b[3]]),
+        }
+    }
+
+    /// The word `data` names.
+    pub fn from_data(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `fields` is `v`.
+    pub fn from_fields(v: EmContextDescSegFields) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.status,
+                v.hdr_len,
+                v.mss.to_ne_bytes()[0],
+                v.mss.to_ne_bytes()[1],
+            ]),
+        }
     }
 }
 
@@ -5939,6 +6147,13 @@ pub struct EmContextDesc {
     pub tcp_seg_setup: EmContextDescTcpSegSetup,
 }
 
+sysdefs::abi_pod!(EmContextDesc {
+    lower_setup: EmContextDescLowerSetup,
+    upper_setup: EmContextDescUpperSetup,
+    cmd_and_length: u32,
+    tcp_seg_setup: EmContextDescTcpSegSetup,
+});
+
 /// The `lower.flags` member of [`EmDataDesc`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5953,26 +6168,44 @@ pub struct EmDataDescLowerFlags {
 
 /// The `lower` union of [`EmDataDesc`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmDataDescLower {
-    /// `data`.
-    pub data: u32,
-    /// `flags`.
-    pub flags: EmDataDescLowerFlags,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmDataDescLower {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmDataDescLower { word: u32 });
 
 impl EmDataDescLower {
     /// `lower.data`.
     pub fn data(&self) -> u32 {
-        // SAFETY: both members are plain integers over the same four bytes; every bit pattern
-        // is a valid value of either.
-        unsafe { self.data }
+        self.word
     }
 
     /// `lower.flags`.
     pub fn flags(&self) -> EmDataDescLowerFlags {
-        // SAFETY: as in `data`.
-        unsafe { self.flags }
+        let b = self.word.to_ne_bytes();
+        EmDataDescLowerFlags {
+            length: u16::from_ne_bytes([b[0], b[1]]),
+            typ_len_ext: b[2],
+            cmd: b[3],
+        }
+    }
+
+    /// The word `data` names.
+    pub fn from_data(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `flags` is `v`.
+    pub fn from_flags(v: EmDataDescLowerFlags) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.length.to_ne_bytes()[0],
+                v.length.to_ne_bytes()[1],
+                v.typ_len_ext,
+                v.cmd,
+            ]),
+        }
     }
 }
 
@@ -5990,26 +6223,44 @@ pub struct EmDataDescUpperFields {
 
 /// The `upper` union of [`EmDataDesc`].
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union EmDataDescUpper {
-    /// `data`.
-    pub data: u32,
-    /// `fields`.
-    pub fields: EmDataDescUpperFields,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmDataDescUpper {
+    /// The four bytes, as the device reads and writes them.
+    word: u32,
 }
+sysdefs::abi_pod!(EmDataDescUpper { word: u32 });
 
 impl EmDataDescUpper {
     /// `upper.data`.
     pub fn data(&self) -> u32 {
-        // SAFETY: both members are plain integers over the same four bytes; every bit pattern
-        // is a valid value of either.
-        unsafe { self.data }
+        self.word
     }
 
     /// `upper.fields`.
     pub fn fields(&self) -> EmDataDescUpperFields {
-        // SAFETY: as in `data`.
-        unsafe { self.fields }
+        let b = self.word.to_ne_bytes();
+        EmDataDescUpperFields {
+            status: b[0],
+            popts: b[1],
+            special: u16::from_ne_bytes([b[2], b[3]]),
+        }
+    }
+
+    /// The word `data` names.
+    pub fn from_data(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word whose `fields` is `v`.
+    pub fn from_fields(v: EmDataDescUpperFields) -> Self {
+        Self {
+            word: u32::from_ne_bytes([
+                v.status,
+                v.popts,
+                v.special.to_ne_bytes()[0],
+                v.special.to_ne_bytes()[1],
+            ]),
+        }
     }
 }
 
@@ -6243,17 +6494,21 @@ pub struct EmHwStats {
 
 /// `struct em_hw`: the variables the shared code (`if_em_hw.c`) reads and writes.
 ///
-/// The C's shape is kept member for member; if_em(4) embeds it in its softc as `sc->hw` and
-/// hands `&sc->hw` to every function here. Two members are typed rather than `void *`:
-/// `back` points at the softc's [`EmOsdep`] (the register handles), and `gcu` at the EP80579
-/// GCU softc. One member is added: `pci_ops`, the if_em.c functions the shared code calls
-/// back into (see [`EmPciOps`]).
+/// The C's shape is kept member for member; if_em(4) keeps it in its softc as `sc->hw` and
+/// hands it to every function here. Two members are typed rather than `void *`: `back`
+/// (here `osdep`) holds a counted handle on the softc's [`EmOsdep`] (the register handles),
+/// and `gcu` the EP80579 GCU softc.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the members mirror the C struct em_hw, member for member"
+)]
 pub struct EmHw {
     /// `hw_addr`: kept for the shape; OpenBSD's driver never sets or reads it (the registers
-    /// are reached through `back`).
-    pub hw_addr: Option<NonNull<u8>>,
+    /// are reached through `back`); an address, 0 for NULL, so `EmHw` is `Send` and its
+    /// lock `Sync`.
+    pub hw_addr: usize,
     /// `flash_address`: kept for the shape, unused as `hw_addr`.
-    pub flash_address: Option<NonNull<u8>>,
+    pub flash_address: usize,
     /// `mac_type`.
     pub mac_type: EmMacType,
     /// `phy_type`.
@@ -6262,8 +6517,9 @@ pub struct EmHw {
     pub phy_init_script: u32,
     /// `media_type`.
     pub media_type: EmMediaType,
-    /// `back`: the softc's `struct em_osdep` (the C's `void *`, always cast to it).
-    pub back: NonNull<EmOsdep>,
+    /// `back`: the softc's `struct em_osdep` (the C's `void *`, always cast to it), `None`
+    /// until the attach has mapped the registers.
+    pub osdep: Option<MArc<EmOsdep>>,
     /// `eeprom_shadow_ram`: the ICH8 shadow RAM, `NULL` (`None`) unless the driver allocates
     /// it (OpenBSD's never does).
     pub eeprom_shadow_ram: Option<Box<[EmShadowRam]>>,
@@ -6422,7 +6678,7 @@ pub struct EmHw {
     /// `icp_xxxx_port_num`.
     pub icp_xxxx_port_num: u32,
     /// `gcu`: the EP80579 GCU that owns the MDIO bus of an `em_icp_xxxx` MAC.
-    pub gcu: Option<NonNull<GcuSoftc>>,
+    pub gcu: Option<&'static GcuSoftc>,
     /// `bus_func`.
     pub bus_func: u8,
     /// `swfw`.
@@ -6433,29 +6689,20 @@ pub struct EmHw {
     pub sw_flag: i32,
     /// `sgmii_active`.
     pub sgmii_active: bool,
-    /// Not in the C: the callbacks into if_em.c (`em_pci_set_mwi`, `em_read_pci_cfg`, ...),
-    /// which the C links by name.
-    pub pci_ops: &'static EmPciOps,
 }
 
 impl EmHw {
-    /// A `struct em_hw` as the C's zeroed softc holds it, with `back` and the if_em.c
-    /// callbacks set: every integer 0, every flag false, every enumeration its 0 member.
-    ///
-    /// # Safety
-    ///
-    /// `back` must point at an [`EmOsdep`] that stays valid, and whose members are not
-    /// written, for as long as any function of this module runs on the returned value (in
-    /// if_em(4) both live in the same softc and the osdep is filled before the first call).
-    pub unsafe fn new(back: NonNull<EmOsdep>, pci_ops: &'static EmPciOps) -> Self {
+    /// A `struct em_hw` as the C's zeroed softc holds it: every integer 0, every flag false,
+    /// every enumeration its 0 member, `back` not yet set.
+    pub fn new() -> Self {
         Self {
-            hw_addr: None,
-            flash_address: None,
+            hw_addr: 0,
+            flash_address: 0,
             mac_type: em_undefined,
             phy_type: em_phy_m88,
             phy_init_script: 0,
             media_type: em_media_type_copper,
-            back,
+            osdep: None,
             eeprom_shadow_ram: None,
             flash_bank_size: 0,
             flash_base_addr: 0,
@@ -6540,49 +6787,56 @@ impl EmHw {
             eee_enable: false,
             sw_flag: 0,
             sgmii_active: false,
-            pci_ops,
         }
     }
 
-    /// The softc's `struct em_osdep`, `(struct em_osdep *)hw->back` in the C.
+    /// The softc's `struct em_osdep`, `(struct em_osdep *)hw->back` in the C: `panic(9)` when
+    /// the attach has not set it (the C faults on its NULL `back`).
     pub fn osdep(&self) -> &EmOsdep {
-        // SAFETY: `EmHw::new`'s contract: `back` points at a live `EmOsdep` that nothing
-        // writes while the shared code runs, so a shared reference for this borrow is sound.
-        unsafe { self.back.as_ref() }
+        match &self.osdep {
+            Some(o) => o,
+            None => kpanic(format_args!(
+                "em_hw: osdep not set (the attach maps the registers before the shared code runs)"
+            )),
+        }
     }
 }
 
-/// The functions if_em.c defines for the shared code (prototypes in `if_em_hw.h`). The C
-/// links them by name; here if_em(4) passes a `static` table of them to [`EmHw::new`], and
-/// the free functions of the same names in this module call through it.
-pub struct EmPciOps {
-    /// `em_pci_set_mwi`: sets Memory Write and Invalidate in the PCI command register.
-    pub em_pci_set_mwi: fn(&EmHw),
-    /// `em_pci_clear_mwi`: clears it.
-    pub em_pci_clear_mwi: fn(&EmHw),
-    /// `em_read_pci_cfg`: reads the 16-bit configuration word at `reg`.
-    pub em_read_pci_cfg: fn(&EmHw, u32, &mut u16),
-    /// `em_write_pci_cfg`: writes the 16-bit configuration word at `reg`.
-    pub em_write_pci_cfg: fn(&EmHw, u32, &u16),
-    /// `em_read_pcie_cap_reg`: reads a PCIe capability register; the C's status as `Err`.
-    pub em_read_pcie_cap_reg: fn(&EmHw, u32, &mut u16) -> Result<(), i32>,
+impl Default for EmHw {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-/// The `u` union of [`E1000AdvTxContextDesc`].
+/// The `u` union of [`E1000AdvTxContextDesc`]: `launch_time` and `seqnum_seed` are the same
+/// 32-bit word.
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub union E1000AdvTxContextDescU {
-    /// `launch_time`.
-    pub launch_time: u32,
-    /// `seqnum_seed`.
-    pub seqnum_seed: u32,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct E1000AdvTxContextDescU {
+    /// The word, as the device reads it.
+    word: u32,
 }
+sysdefs::abi_pod!(E1000AdvTxContextDescU { word: u32 });
 
 impl E1000AdvTxContextDescU {
+    /// `u.launch_time`.
+    pub fn launch_time(&self) -> u32 {
+        self.word
+    }
+
     /// `u.seqnum_seed` (the same word as `u.launch_time`).
     pub fn seqnum_seed(&self) -> u32 {
-        // SAFETY: both members are the same `u32`; every bit pattern is valid.
-        unsafe { self.seqnum_seed }
+        self.word
+    }
+
+    /// The word `launch_time` names.
+    pub fn from_launch_time(word: u32) -> Self {
+        Self { word }
+    }
+
+    /// The word `seqnum_seed` names.
+    pub fn from_seqnum_seed(word: u32) -> Self {
+        Self { word }
     }
 }
 
@@ -6599,6 +6853,13 @@ pub struct E1000AdvTxContextDesc {
     /// `mss_l4len_idx`.
     pub mss_l4len_idx: u32,
 }
+
+sysdefs::abi_pod!(E1000AdvTxContextDesc {
+    vlan_macip_lens: u32,
+    u: E1000AdvTxContextDescU,
+    type_tucmd_mlhl: u32,
+    mss_l4len_idx: u32,
+});
 
 /// `em_mng_mode`.
 #[repr(u32)]
@@ -6757,30 +7018,31 @@ static EM_IGP_2_CABLE_LENGTH_TABLE: [u16; IGP02E1000_AGC_LENGTH_TABLE_SIZE] = [
     89, 95, 100, 105, 109, 113, 116, 119, 122, 124, 104, 109, 114, 118, 121, 124,
 ];
 
-/// `em_pci_set_mwi` (if_em.c): sets Memory Write and Invalidate, through `hw.pci_ops`.
+/// `em_pci_set_mwi` (if_em.c): sets Memory Write and Invalidate, through the osdep.
 pub fn em_pci_set_mwi(hw: &EmHw) {
-    (hw.pci_ops.em_pci_set_mwi)(hw)
+    hw.osdep().pci_set_mwi(hw.pci_cmd_word);
 }
 
-/// `em_pci_clear_mwi` (if_em.c): clears Memory Write and Invalidate, through `hw.pci_ops`.
+/// `em_pci_clear_mwi` (if_em.c): clears Memory Write and Invalidate, through the osdep.
 pub fn em_pci_clear_mwi(hw: &EmHw) {
-    (hw.pci_ops.em_pci_clear_mwi)(hw)
+    hw.osdep().pci_clear_mwi(hw.pci_cmd_word);
 }
 
-/// `em_read_pci_cfg` (if_em.c): reads a 16-bit configuration word, through `hw.pci_ops`.
+/// `em_read_pci_cfg` (if_em.c): reads a 16-bit configuration word, through the osdep.
 pub fn em_read_pci_cfg(hw: &EmHw, reg: u32, value: &mut u16) {
-    (hw.pci_ops.em_read_pci_cfg)(hw, reg, value)
+    *value = hw.osdep().read_pci_cfg(reg);
 }
 
-/// `em_write_pci_cfg` (if_em.c): writes a 16-bit configuration word, through `hw.pci_ops`.
+/// `em_write_pci_cfg` (if_em.c): writes a 16-bit configuration word, through the osdep.
 pub fn em_write_pci_cfg(hw: &EmHw, reg: u32, value: &u16) {
-    (hw.pci_ops.em_write_pci_cfg)(hw, reg, value)
+    hw.osdep().write_pci_cfg(reg, *value);
 }
 
-/// `em_read_pcie_cap_reg` (if_em.c): reads a PCIe capability register, through
-/// `hw.pci_ops`.
+/// `em_read_pcie_cap_reg` (if_em.c): reads a PCIe capability register, through the osdep;
+/// `value` is left as it was when the read fails.
 pub fn em_read_pcie_cap_reg(hw: &EmHw, reg: u32, value: &mut u16) -> Result<(), i32> {
-    (hw.pci_ops.em_read_pcie_cap_reg)(hw, reg, value)
+    *value = hw.osdep().read_pcie_cap_reg(reg)?;
+    Ok(())
 }
 
 /// Sets the phy type member in the hw struct.
@@ -6917,7 +7179,7 @@ pub fn em_set_mac_type(hw: &mut EmHw) -> Result<(), i32> {
         | E1000_DEV_ID_82540EP_LP => hw.mac_type = em_82540,
         E1000_DEV_ID_82545EM_COPPER | E1000_DEV_ID_82545EM_FIBER => hw.mac_type = em_82545,
         E1000_DEV_ID_82545GM_COPPER | E1000_DEV_ID_82545GM_FIBER | E1000_DEV_ID_82545GM_SERDES => {
-            hw.mac_type = em_82545_rev_3
+            hw.mac_type = em_82545_rev_3;
         }
         E1000_DEV_ID_82546EB_COPPER
         | E1000_DEV_ID_82546EB_FIBER
@@ -6930,7 +7192,7 @@ pub fn em_set_mac_type(hw: &mut EmHw) -> Result<(), i32> {
         | E1000_DEV_ID_82546GB_QUAD_COPPER_KSP3
         | E1000_DEV_ID_82546GB_2 => hw.mac_type = em_82546_rev_3,
         E1000_DEV_ID_82541EI | E1000_DEV_ID_82541EI_MOBILE | E1000_DEV_ID_82541ER_LOM => {
-            hw.mac_type = em_82541
+            hw.mac_type = em_82541;
         }
         E1000_DEV_ID_82541ER
         | E1000_DEV_ID_82541GI
@@ -7042,7 +7304,7 @@ pub fn em_set_mac_type(hw: &mut EmHw) -> Result<(), i32> {
         | E1000_DEV_ID_ICH10_R_BM_LM
         | E1000_DEV_ID_ICH10_R_BM_V => hw.mac_type = em_ich9lan,
         E1000_DEV_ID_ICH10_D_BM_LF | E1000_DEV_ID_ICH10_D_BM_LM | E1000_DEV_ID_ICH10_D_BM_V => {
-            hw.mac_type = em_ich10lan
+            hw.mac_type = em_ich10lan;
         }
         E1000_DEV_ID_PCH_M_HV_LC
         | E1000_DEV_ID_PCH_M_HV_LM
@@ -7388,9 +7650,8 @@ pub fn em_reset_hw(hw: &mut EmHw) -> Result<(), i32> {
 
             if extcnf_ctrl & E1000_EXTCNF_CTRL_MDIO_SW_OWNERSHIP != 0 {
                 break;
-            } else {
-                extcnf_ctrl |= E1000_EXTCNF_CTRL_MDIO_SW_OWNERSHIP;
             }
+            extcnf_ctrl |= E1000_EXTCNF_CTRL_MDIO_SW_OWNERSHIP;
 
             msec_delay(2);
             timeout -= 1;
@@ -8149,10 +8410,10 @@ fn em_adjust_serdes_amplitude(hw: &mut EmHw) -> Result<(), i32> {
 pub fn em_setup_link(hw: &mut EmHw) -> Result<(), i32> {
     let mut eeprom_data = [0u16; 1];
 
-    let eeprom_control2_reg_offset = if hw.mac_type != em_icp_xxxx {
-        EEPROM_INIT_CONTROL2_REG
-    } else {
+    let eeprom_control2_reg_offset = if hw.mac_type == em_icp_xxxx {
         eeprom_init_control3_icp_xxxx(hw.icp_xxxx_port_num)
+    } else {
+        EEPROM_INIT_CONTROL2_REG
     };
     // In the case of the phy reset being blocked, we already have a link. We do not have to
     // set it up again.
@@ -8211,9 +8472,8 @@ pub fn em_setup_link(hw: &mut EmHw) -> Result<(), i32> {
     if let Err(e) = em_detect_gig_phy(hw) {
         if hw.mac_type == em_icp_xxxx {
             return Err(E1000_DEFER_INIT);
-        } else {
-            return Err(e);
         }
+        return Err(e);
     }
 
     // Call the necessary subroutine to configure the link.
@@ -8348,12 +8608,11 @@ fn em_setup_fiber_serdes_link(hw: &mut EmHw) -> Result<(), i32> {
             let _ = em_force_mac_fc(hw);
             hw.autoneg_failed = 0;
             return Ok(());
-        } else {
-            // Set switch control to serdes energy detect.
-            let mut reg = e1000_read_reg(hw, E1000_CONNSW);
-            reg |= E1000_CONNSW_ENRGSRC;
-            e1000_write_reg(hw, E1000_CONNSW, reg);
         }
+        // Set switch control to serdes energy detect.
+        let mut reg = e1000_read_reg(hw, E1000_CONNSW);
+        reg |= E1000_CONNSW_ENRGSRC;
+        e1000_write_reg(hw, E1000_CONNSW, reg);
     }
 
     // Adjust VCO speed to improve BER performance.
@@ -8379,12 +8638,13 @@ fn em_setup_fiber_serdes_link(hw: &mut EmHw) -> Result<(), i32> {
         // over-ride. Since there really isn't a way to advertise that we are capable of RX
         // Pause ONLY, we will advertise that we support both symmetric and asymmetric RX
         // PAUSE. Later, we will disable the adapter's ability to send PAUSE frames.
-        E1000_FC_RX_PAUSE => E1000_TXCW_ANE | E1000_TXCW_FD | E1000_TXCW_PAUSE_MASK,
+        //
+        // Flow control (both RX and TX) is enabled by a software over-ride, the same
+        // advertisement.
+        E1000_FC_RX_PAUSE | E1000_FC_FULL => E1000_TXCW_ANE | E1000_TXCW_FD | E1000_TXCW_PAUSE_MASK,
         // TX Flow control is enabled, and RX Flow control is disabled, by a software
         // over-ride.
         E1000_FC_TX_PAUSE => E1000_TXCW_ANE | E1000_TXCW_FD | E1000_TXCW_ASM_DIR,
-        // Flow control (both RX and TX) is enabled by a software over-ride.
-        E1000_FC_FULL => E1000_TXCW_ANE | E1000_TXCW_FD | E1000_TXCW_PAUSE_MASK,
         // Flow control param set incorrectly.
         _ => return Err(-E1000_ERR_CONFIG),
     };
@@ -8574,7 +8834,7 @@ fn em_copper_link_igp_setup(hw: &mut EmHw) -> Result<(), i32> {
                 phy_data &= !CR_1000T_MS_VALUE;
             }
             em_ms_auto => phy_data &= !CR_1000T_MS_ENABLE,
-            _ => {}
+            em_ms_hw_default => {}
         }
         em_write_phy_reg(hw, PHY_1000T_CTRL, phy_data)?;
     }
@@ -9090,11 +9350,11 @@ pub fn em_phy_setup_autoneg(hw: &mut EmHw) -> Result<(), i32> {
     // Read the MII Auto-Neg Advertisement Register (Address 4).
     em_read_phy_reg(hw, PHY_AUTONEG_ADV, &mut mii_autoneg_adv_reg)?;
 
-    if hw.phy_type != em_phy_ife {
+    if hw.phy_type == em_phy_ife {
+        mii_1000t_ctrl_reg = 0;
+    } else {
         // Read the MII 1000Base-T Control Register (Address 9).
         em_read_phy_reg(hw, PHY_1000T_CTRL, &mut mii_1000t_ctrl_reg)?;
-    } else {
-        mii_1000t_ctrl_reg = 0;
     }
     // Need to parse both autoneg_advertised and fc and set up the appropriate PHY
     // registers. First we will parse for autoneg_advertised software override. Since we
@@ -9496,8 +9756,8 @@ fn em_config_fc_after_link_up(hw: &mut EmHw) -> Result<(), i32> {
     // Check for the case where we have fiber media and auto-neg failed so we had to force
     // link. In this case, we need to force the configuration of the MAC to match the "fc"
     // parameter.
-    if (hw.media_type == em_media_type_fiber && hw.autoneg_failed != 0)
-        || (hw.media_type == em_media_type_internal_serdes && hw.autoneg_failed != 0)
+    if ((hw.media_type == em_media_type_fiber || hw.media_type == em_media_type_internal_serdes)
+        && hw.autoneg_failed != 0)
         || (hw.media_type == em_media_type_copper && hw.autoneg == 0)
         || (hw.media_type == em_media_type_oem && hw.autoneg == 0)
     {
@@ -9741,17 +10001,7 @@ pub fn em_check_for_link(hw: &mut EmHw) -> Result<(), i32> {
             let mut speed: u16 = 0;
             let mut duplex: u16 = 0;
             em_get_speed_and_duplex(hw, &mut speed, &mut duplex)?;
-            if speed != SPEED_1000 {
-                // If link speed is not set to gigabit speed, we do not need to enable TBI
-                // compatibility.
-                if hw.tbi_compatibility_on {
-                    // If we previously were in the mode, turn it off.
-                    let mut rctl = e1000_read_reg(hw, E1000_RCTL);
-                    rctl &= !E1000_RCTL_SBP;
-                    e1000_write_reg(hw, E1000_RCTL, rctl);
-                    hw.tbi_compatibility_on = false;
-                }
-            } else {
+            if speed == SPEED_1000 {
                 // If TBI compatibility is was previously off, turn it on. For compatibility
                 // with a TBI link partner, we will store bad packets. Some frames have an
                 // additional byte on the end and will look like CRC errors to the hardware.
@@ -9760,6 +10010,16 @@ pub fn em_check_for_link(hw: &mut EmHw) -> Result<(), i32> {
                     let mut rctl = e1000_read_reg(hw, E1000_RCTL);
                     rctl |= E1000_RCTL_SBP;
                     e1000_write_reg(hw, E1000_RCTL, rctl);
+                }
+            } else {
+                // If link speed is not set to gigabit speed, we do not need to enable TBI
+                // compatibility.
+                if hw.tbi_compatibility_on {
+                    // If we previously were in the mode, turn it off.
+                    let mut rctl = e1000_read_reg(hw, E1000_RCTL);
+                    rctl &= !E1000_RCTL_SBP;
+                    e1000_write_reg(hw, E1000_RCTL, rctl);
+                    hw.tbi_compatibility_on = false;
                 }
             }
         }
@@ -10954,16 +11214,16 @@ fn em_match_gig_phy(hw: &mut EmHw) -> Result<(), i32> {
         em_82543 => r#match = id == M88E1000_E_PHY_ID,
         em_82544 => r#match = id == M88E1000_I_PHY_ID,
         em_82540 | em_82545 | em_82545_rev_3 | em_82546 | em_82546_rev_3 => {
-            r#match = id == M88E1011_I_PHY_ID
+            r#match = id == M88E1011_I_PHY_ID;
         }
         em_82541 | em_82541_rev_2 | em_82547 | em_82547_rev_2 => {
-            r#match = id == IGP01E1000_I_PHY_ID
+            r#match = id == IGP01E1000_I_PHY_ID;
         }
         em_82573 => r#match = id == M88E1111_I_PHY_ID,
         em_82574 => r#match = id == BME1000_E_PHY_ID,
         em_82575 | em_82576 => {
             r#match =
-                id == M88E1000_E_PHY_ID || id == IGP01E1000_I_PHY_ID || id == IGP03E1000_E_PHY_ID
+                id == M88E1000_E_PHY_ID || id == IGP01E1000_I_PHY_ID || id == IGP03E1000_E_PHY_ID;
         }
         em_82580 | em_i210 | em_i350 => {
             if id == I82580_I_PHY_ID
@@ -10992,7 +11252,7 @@ fn em_match_gig_phy(hw: &mut EmHw) -> Result<(), i32> {
                 || id == BME1000_E_PHY_ID
                 || id == I82577_E_PHY_ID
                 || id == I82578_E_PHY_ID
-                || id == I82579_E_PHY_ID
+                || id == I82579_E_PHY_ID;
         }
         em_pch_lpt | em_pch_spt | em_pch_cnp | em_pch_tgp | em_pch_adp | em_pch_mtp
         | em_pch_ptp => r#match = id == I217_E_PHY_ID,
@@ -11016,10 +11276,10 @@ fn em_detect_gig_phy(hw: &mut EmHw) -> Result<(), i32> {
     }
 
     // Default phy address, most phys reside here, but not all (ICH10).
-    if hw.mac_type != em_icp_xxxx {
-        hw.phy_addr = 1;
-    } else {
+    if hw.mac_type == em_icp_xxxx {
         hw.phy_addr = 0; // There is a phy at phy_addr 0 on EP80579.
+    } else {
+        hw.phy_addr = 1;
     }
 
     // The 82571 firmware may still be configuring the PHY. In this case, we cannot access
@@ -11719,10 +11979,10 @@ pub fn em_validate_eeprom_checksum(hw: &mut EmHw) -> Result<(), i32> {
     let mut checksum: u16 = 0;
     let mut eeprom_data = [0u16; 1];
 
-    let checksum_reg = if hw.mac_type != em_icp_xxxx {
-        EEPROM_CHECKSUM_REG
-    } else {
+    let checksum_reg = if hw.mac_type == em_icp_xxxx {
         EEPROM_CHECKSUM_REG_ICP_xxxx
+    } else {
+        EEPROM_CHECKSUM_REG
     };
 
     if (hw.mac_type == em_82573 || hw.mac_type == em_82574) && !em_is_onboard_nvm_eeprom(hw) {
@@ -12080,23 +12340,22 @@ fn em_commit_shadow_ram(hw: &mut EmHw) -> Result<(), i32> {
             // If the write of the low byte was successful, go ahread and write the high byte
             // while checking to make sure that if it is the signature byte, then it is
             // handled properly.
-            if !sector_write_failed {
-                // If the word is 0x13, then make sure the signature bits (15:14) are 11b
-                // until the commit has completed. This will allow us to write 10b which
-                // indicates the signature is valid. We want to do this after the write has
-                // completed so that we don't mark the segment valid while the write is
-                // still in progress.
-                if i == E1000_ICH_NVM_SIG_WORD {
-                    high_byte |= E1000_ICH_NVM_VALID_SIG_MASK as u8;
-                }
-
-                error = em_verify_write_ich8_byte(hw, (i << 1) + new_bank_offset + 1, high_byte);
-                if error.is_err() {
-                    sector_write_failed = true;
-                }
-            } else {
+            if sector_write_failed {
                 // If the write failed then break from the loop and return an error.
                 break;
+            }
+            // If the word is 0x13, then make sure the signature bits (15:14) are 11b
+            // until the commit has completed. This will allow us to write 10b which
+            // indicates the signature is valid. We want to do this after the write has
+            // completed so that we don't mark the segment valid while the write is
+            // still in progress.
+            if i == E1000_ICH_NVM_SIG_WORD {
+                high_byte |= E1000_ICH_NVM_VALID_SIG_MASK as u8;
+            }
+
+            error = em_verify_write_ich8_byte(hw, (i << 1) + new_bank_offset + 1, high_byte);
+            if error.is_err() {
+                sector_write_failed = true;
             }
         }
         // Don't bother writing the segment valid bits if sector programming failed.
@@ -13201,16 +13460,7 @@ fn em_set_d0_lplu_state(hw: &mut EmHw, active: bool) -> Result<(), i32> {
         em_read_phy_reg(hw, IGP02E1000_PHY_POWER_MGMT, &mut phy_data)?;
     }
 
-    if !active {
-        if is_ich8(hw.mac_type) {
-            phy_ctrl &= !E1000_PHY_CTRL_D0A_LPLU;
-            e1000_write_reg(hw, E1000_PHY_CTRL, phy_ctrl);
-        } else {
-            phy_data &= !IGP02E1000_PM_D0_LPLU;
-            em_write_phy_reg(hw, IGP02E1000_PHY_POWER_MGMT, phy_data)?;
-        }
-        em_lplu_restore_smart_speed(hw)?;
-    } else {
+    if active {
         if is_ich8(hw.mac_type) {
             phy_ctrl |= E1000_PHY_CTRL_D0A_LPLU;
             e1000_write_reg(hw, E1000_PHY_CTRL, phy_ctrl);
@@ -13221,6 +13471,15 @@ fn em_set_d0_lplu_state(hw: &mut EmHw, active: bool) -> Result<(), i32> {
 
         // When LPLU is enabled we should disable SmartSpeed.
         em_lplu_disable_smart_speed(hw)?;
+    } else {
+        if is_ich8(hw.mac_type) {
+            phy_ctrl &= !E1000_PHY_CTRL_D0A_LPLU;
+            e1000_write_reg(hw, E1000_PHY_CTRL, phy_ctrl);
+        } else {
+            phy_data &= !IGP02E1000_PM_D0_LPLU;
+            em_write_phy_reg(hw, IGP02E1000_PHY_POWER_MGMT, phy_data)?;
+        }
+        em_lplu_restore_smart_speed(hw)?;
     }
     Ok(())
 }
@@ -13442,9 +13701,8 @@ pub fn em_disable_pciex_master(hw: &EmHw) -> Result<(), i32> {
     while timeout != 0 {
         if e1000_read_reg(hw, E1000_STATUS) & E1000_STATUS_GIO_MASTER_ENABLE == 0 {
             break;
-        } else {
-            usec_delay(100);
         }
+        usec_delay(100);
         timeout -= 1;
     }
 
@@ -13467,9 +13725,8 @@ fn em_get_auto_rd_done(hw: &EmHw) -> Result<(), i32> {
             while timeout != 0 {
                 if e1000_read_reg(hw, E1000_EECD) & E1000_EECD_AUTO_RD != 0 {
                     break;
-                } else {
-                    msec_delay(1);
                 }
+                msec_delay(1);
                 timeout -= 1;
             }
 
@@ -13490,6 +13747,10 @@ fn em_get_auto_rd_done(hw: &EmHw) -> Result<(), i32> {
 }
 
 /// Checks if the PHY configuration is done (a timeout is only a debug message).
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the C's int32_t status protocol: every caller propagates it with `?`"
+)]
 fn em_get_phy_cfg_done(hw: &EmHw) -> Result<(), i32> {
     let mut timeout = PHY_CFG_TIMEOUT;
     let mut cfg_mask = E1000_NVM_CFG_DONE_PORT_0;
@@ -13508,9 +13769,8 @@ fn em_get_phy_cfg_done(hw: &EmHw) -> Result<(), i32> {
             while timeout != 0 {
                 if e1000_read_reg(hw, E1000_EEMNGCTL) & cfg_mask != 0 {
                     break;
-                } else {
-                    msec_delay(1);
                 }
+                msec_delay(1);
                 timeout -= 1;
             }
             // A timeout ("MNG configuration cycle has not completed") is not an error.
@@ -13658,6 +13918,10 @@ pub fn em_check_phy_reset_block(hw: &EmHw) -> Result<(), i32> {
 }
 
 /// Configures PCI-Ex no-snoop; `no_snoop` is the bitmap of no-snoop events.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the C's int32_t status protocol: every caller propagates it with `?`"
+)]
 fn em_set_pci_ex_no_snoop(hw: &mut EmHw, no_snoop: u32) -> Result<(), i32> {
     if hw.bus_type == em_bus_type_unknown {
         em_get_bus_info(hw);
@@ -13739,7 +14003,7 @@ fn em_get_software_flag(hw: &mut EmHw) -> Result<(), i32> {
 /// Releases the software semaphore FLAG bit (SWFLAG) when the last nested holder lets go.
 fn em_release_software_flag(hw: &mut EmHw) {
     if is_ich8(hw.mac_type) {
-        crate::kassert!(hw.sw_flag > 0);
+        kassert!(hw.sw_flag > 0);
         hw.sw_flag -= 1;
         if hw.sw_flag > 0 {
             return;
@@ -14431,17 +14695,16 @@ pub fn em_erase_ich8_4k_segment(hw: &EmHw, bank: u32) -> Result<(), i32> {
             // more times else Done.
             if error.is_ok() {
                 break;
-            } else {
-                let hsfsts = Ich8HwsFlashStatus {
-                    regval: e1000_read_ich_flash_reg16(hw, ICH_FLASH_HSFSTS),
-                };
-                if hsfsts.flcerr() != 1 && hsfsts.flcdone() == 0 {
-                    error_flag = true;
-                    break;
-                }
-                // FCERR: repeat for some time before giving up.
             }
-            if !(count < ICH_FLASH_CYCLE_REPEAT_COUNT && !error_flag) {
+            let hsfsts = Ich8HwsFlashStatus {
+                regval: e1000_read_ich_flash_reg16(hw, ICH_FLASH_HSFSTS),
+            };
+            if hsfsts.flcerr() != 1 && hsfsts.flcdone() == 0 {
+                error_flag = true;
+                break;
+            }
+            // FCERR: repeat for some time before giving up.
+            if count >= ICH_FLASH_CYCLE_REPEAT_COUNT || error_flag {
                 break;
             }
         }
@@ -15106,70 +15369,74 @@ pub const fn em_translate_82542_register(reg: u32) -> u32 {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::ptr::NonNull;
+    use std::boxed::Box;
+    use std::sync::MutexGuard;
+
+    use hal::dev::mmio::{DevCache, Mmio, Untyped};
+    use hal::mem::malloc::M_WAITOK;
+    use sysdefs::base::types::Paddr;
 
     use super::*;
-    use crate::dev::pci::pci_map::tests::attach_args;
-    use crate::machine::bus::{BusSpaceTag, bus_space_map};
-
-    fn no_mwi(_: &EmHw) {}
-
-    fn no_cfg_read(_: &EmHw, _: u32, v: &mut u16) {
-        *v = 0;
-    }
-
-    fn no_cfg_write(_: &EmHw, _: u32, _: &u16) {}
-
-    fn no_cap(_: &EmHw, _: u32, _: &mut u16) -> Result<(), i32> {
-        Err(-E1000_NOT_IMPLEMENTED)
-    }
-
-    /// What if_em.c will pass: the C's `em_read_pcie_cap_reg` is "not implemented".
-    static TEST_PCI_OPS: EmPciOps = EmPciOps {
-        em_pci_set_mwi: no_mwi,
-        em_pci_clear_mwi: no_mwi,
-        em_read_pci_cfg: no_cfg_read,
-        em_write_pci_cfg: no_cfg_write,
-        em_read_pcie_cap_reg: no_cap,
+    use crate::dev::device::M_DEVBUF;
+    use crate::dev::pci::if_em_osdep::{
+        EmFlash, e1000_read_offset, e1000_reg_tr, e1000_write_ich_flash_reg8,
+        e1000_write_reg_array_byte, e1000_write_reg_array_word, em_io_read, em_read_reg_array,
+        em_write_reg_array,
     };
+    use crate::dev::pci::pcireg::PCI_COMMAND_STATUS_REG;
+    use crate::dev::pci::pcivar::{FakeChipset, PciChipsetRef, Pcitag};
+    use crate::testutil;
 
-    /// A softc's osdep over the host's fake bus space (every register reads 0).
-    fn osdep() -> Box<EmOsdep> {
-        let t = BusSpaceTag::default();
-        // SAFETY: the host bus space maps nothing; its handles only carry the address.
-        let h = unsafe { bus_space_map(t, 0, 0x20000, 0) }.expect("host map");
-        Box::new(EmOsdep {
-            mem_bus_space_tag: t,
-            mem_bus_space_handle: h,
-            io_bus_space_tag: t,
-            io_bus_space_handle: h,
-            flash_bus_space_tag: t,
-            flash_bus_space_handle: h,
-            dev: None,
-            em_pa: attach_args(0, 3, 0),
-            em_memsize: 0x20000,
-            em_membase: 0,
-            em_iosize: 0,
-            em_iobase: 0,
-            em_flashsize: 0,
-            em_flashbase: 0,
-            em_flashoffset: 0,
-        })
+    const PAGE: usize = 4096;
+
+    /// Kernel memory, and the device window the fixtures' registers are mapped from.
+    fn setup() -> MutexGuard<'static, ()> {
+        let g = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        g
     }
 
-    /// An `EmHw` for `device_id`/`revision_id`, its osdep kept alive beside it.
-    fn hw_for(device_id: u16, revision_id: u8) -> (Box<EmOsdep>, EmHw) {
-        let mut o = osdep();
-        let back = NonNull::from(&mut *o);
-        // SAFETY: the osdep is boxed, lives as long as the returned pair, and is never written.
-        let mut hw = unsafe { EmHw::new(back, &TEST_PCI_OPS) };
+    /// `pages` pages of host memory standing for a BAR: a register reads back what was last
+    /// written.
+    fn bar(pages: usize) -> Mmio<Untyped> {
+        #[repr(C, align(4096))]
+        struct DevPage([u8; PAGE]);
+        let v: Box<[DevPage]> = (0..pages).map(|_| DevPage([0; PAGE])).collect();
+        let p = Box::into_raw(v).cast::<DevPage>();
+        crate::vm::km::map_device(
+            Paddr::new(p.expose_provenance()),
+            pages * PAGE,
+            DevCache::Device,
+        )
+        .expect("map the fixture's BAR")
+    }
+
+    /// A configuration space with the device at 0:3:0, its command register 0.
+    fn chipset() -> (PciChipsetRef, Pcitag) {
+        let mut fake = FakeChipset::new();
+        fake.add(0, 3, 0, 0x100e_8086, 0x0200_0000);
+        let pc: PciChipsetRef = fake.leak();
+        (pc, pc.make_tag(0, 3, 0))
+    }
+
+    /// A softc's osdep over `mem`: no I/O BAR and no flash.
+    fn osdep_over(mem: Mmio<Untyped>) -> MArc<EmOsdep> {
+        let (pc, tag) = chipset();
+        MArc::new(M_DEVBUF, M_WAITOK, EmOsdep::new(mem, pc, tag)).expect("osdep")
+    }
+
+    /// An `EmHw` for `device_id`/`revision_id` over one page of registers.
+    fn hw_for(device_id: u16, revision_id: u8) -> EmHw {
+        let mut hw = EmHw::new();
+        hw.osdep = Some(osdep_over(bar(1)));
         hw.device_id = device_id;
         hw.revision_id = revision_id;
-        (o, hw)
+        hw
     }
 
     #[test]
     fn mac_type_from_device_id() {
+        let _g = setup();
         for (id, rev, mac) in [
             (E1000_DEV_ID_82540EM, 0, em_82540),
             (E1000_DEV_ID_82574L, 0, em_82574),
@@ -15181,20 +15448,21 @@ mod tests {
             (E1000_DEV_ID_PCH_SPT_I219_LM, 0, em_pch_spt),
             (E1000_DEV_ID_EP80579_LAN_5, 0, em_icp_xxxx),
         ] {
-            let (_o, mut hw) = hw_for(id, rev);
+            let mut hw = hw_for(id, rev);
             assert_eq!(em_set_mac_type(&mut hw), Ok(()), "{id:#x}");
             assert_eq!(hw.mac_type, mac, "{id:#x}");
         }
-        let (_o, mut hw) = hw_for(E1000_DEV_ID_82542, 7);
+        let mut hw = hw_for(E1000_DEV_ID_82542, 7);
         assert_eq!(em_set_mac_type(&mut hw), Err(-E1000_ERR_MAC_TYPE));
-        let (_o, mut hw) = hw_for(0xffff, 0);
+        let mut hw = hw_for(0xffff, 0);
         assert_eq!(em_set_mac_type(&mut hw), Err(-E1000_ERR_MAC_TYPE));
     }
 
     #[test]
     fn mac_type_semaphore_flags() {
+        let _g = setup();
         // The C's fall-through: 82576 has all three, 82574 the EEPROM semaphore and ASF.
-        let (_o, mut hw) = hw_for(E1000_DEV_ID_82576, 0);
+        let mut hw = hw_for(E1000_DEV_ID_82576, 0);
         em_set_mac_type(&mut hw).expect("82576");
         assert_eq!(
             (
@@ -15205,7 +15473,7 @@ mod tests {
             (1, 1, 1)
         );
         assert!(hw.initialize_hw_bits_disable);
-        let (_o, mut hw) = hw_for(E1000_DEV_ID_82574L, 0);
+        let mut hw = hw_for(E1000_DEV_ID_82574L, 0);
         em_set_mac_type(&mut hw).expect("82574");
         assert_eq!(
             (
@@ -15215,7 +15483,7 @@ mod tests {
             ),
             (0, 1, 1)
         );
-        let (_o, mut hw) = hw_for(E1000_DEV_ID_82540EM, 0);
+        let mut hw = hw_for(E1000_DEV_ID_82540EM, 0);
         em_set_mac_type(&mut hw).expect("82540");
         assert_eq!(
             (
@@ -15225,7 +15493,7 @@ mod tests {
             ),
             (0, 0, 0)
         );
-        let (_o, mut hw) = hw_for(E1000_DEV_ID_ICH9_BM, 0);
+        let mut hw = hw_for(E1000_DEV_ID_ICH9_BM, 0);
         em_set_mac_type(&mut hw).expect("ich9");
         assert_eq!(
             (hw.swfwhw_semaphore_present, hw.asf_firmware_present),
@@ -15236,9 +15504,10 @@ mod tests {
 
     #[test]
     fn multicast_hash() {
+        let _g = setup();
         // The C's comment example: 01 AA 00 12 34 56.
         let addr = [0x01, 0xAA, 0x00, 0x12, 0x34, 0x56];
-        let (_o, mut hw) = hw_for(E1000_DEV_ID_82540EM, 0);
+        let mut hw = hw_for(E1000_DEV_ID_82540EM, 0);
         hw.mac_type = em_82540;
         // Type 2 is 0x58D: the C comment's 0x5D8 is a typo of its own code, `(0x34 >> 2) | (0x56 << 6)`.
         for (t, v) in [(0, 0x563), (1, 0xAC6), (2, 0x58D), (3, 0x634)] {
@@ -15318,6 +15587,211 @@ mod tests {
         assert_eq!(EmBusWidth::from_pcie_link_width(1), em_bus_width_pciex_1);
         assert_eq!(EmBusWidth::from_pcie_link_width(4), em_bus_width_pciex_4);
         assert_eq!(EmBusWidth::from_pcie_link_width(8), em_bus_width_reserved);
+    }
+
+    #[test]
+    fn descriptor_words_decode_like_the_c_unions() {
+        // The bytes of a transmit descriptor's lower word, in memory order: length 0x0102
+        // (little-endian), cso 3, cmd 4.
+        let lower = EmTxDescLower::from_flags(EmTxDescLowerFlags {
+            length: 0x0102,
+            cso: 3,
+            cmd: 4,
+        });
+        assert_eq!(
+            lower.data().to_ne_bytes(),
+            [0x0102u16.to_ne_bytes()[0], 0x0102u16.to_ne_bytes()[1], 3, 4]
+        );
+        assert_eq!(
+            lower.flags(),
+            EmTxDescLowerFlags {
+                length: 0x0102,
+                cso: 3,
+                cmd: 4
+            }
+        );
+        // The other way: the word first, then its fields.
+        let word = u32::from_ne_bytes([9, 8, 7, 6]);
+        let upper = EmTxDescUpper::from_data(word);
+        assert_eq!(upper.data(), word);
+        assert_eq!(upper.fields().status, 9);
+        assert_eq!(upper.fields().css, 8);
+        assert_eq!(upper.fields().special, u16::from_ne_bytes([7, 6]));
+        assert_eq!(EmTxDescUpper::from_fields(upper.fields()), upper);
+        // The context and data descriptors' words.
+        let ip = EmContextDescLowerSetup::from_ip_config(word);
+        assert_eq!(ip.ip_fields().ipcss, 9);
+        assert_eq!(ip.ip_fields().ipcse, u16::from_ne_bytes([7, 6]));
+        let tcp = EmContextDescUpperSetup::from_tcp_config(word);
+        assert_eq!((tcp.tcp_fields().tucss, tcp.tcp_fields().tucso), (9, 8));
+        let seg = EmContextDescTcpSegSetup::from_data(word);
+        assert_eq!(seg.fields().mss, u16::from_ne_bytes([7, 6]));
+        assert_eq!(seg.fields().hdr_len, 8);
+        let dl = EmDataDescLower::from_data(word);
+        assert_eq!(dl.flags().length, u16::from_ne_bytes([9, 8]));
+        assert_eq!((dl.flags().typ_len_ext, dl.flags().cmd), (7, 6));
+        let du = EmDataDescUpper::from_data(word);
+        assert_eq!((du.fields().status, du.fields().popts), (9, 8));
+        // The advanced context descriptor's one word, under both names.
+        let u = E1000AdvTxContextDescU::from_seqnum_seed(0x1234_5678);
+        assert_eq!(
+            (u.launch_time(), u.seqnum_seed()),
+            (0x1234_5678, 0x1234_5678)
+        );
+        // A descriptor keeps its size: the rings are arrays of them.
+        assert_eq!(size_of::<EmTxDesc>(), 16);
+        assert_eq!(size_of::<EmContextDesc>(), 16);
+        assert_eq!(size_of::<EmDataDesc>(), 16);
+        assert_eq!(size_of::<EmRxDescExtended>(), 16);
+        assert_eq!(size_of::<EmRxDescPacketSplit>(), 32);
+        assert_eq!(size_of::<E1000AdvTxContextDesc>(), 16);
+    }
+
+    #[test]
+    fn receive_descriptors_read_and_write_back() {
+        let r = EmRxDescExtendedRead {
+            buffer_addr: 0x1122_3344_5566_7788,
+            reserved: 0,
+        };
+        let d = EmRxDescExtended::from_read(r);
+        assert_eq!(d.read(), r);
+        // The write-back view of the same bytes: `mrq`, the hi dword, then the upper half.
+        let b = d.read().buffer_addr.to_ne_bytes();
+        let wb = d.wb();
+        assert_eq!(wb.lower.mrq, u32::from_ne_bytes([b[0], b[1], b[2], b[3]]));
+        assert_eq!(
+            wb.lower.hi_dword.rss(),
+            u32::from_ne_bytes([b[4], b[5], b[6], b[7]])
+        );
+        assert_eq!(
+            wb.lower.hi_dword.csum_ip().ip_id,
+            u16::from_ne_bytes([b[4], b[5]])
+        );
+        assert_eq!(wb.upper, EmRxDescExtendedWbUpper::default());
+
+        let mut ps = EmRxDescPacketSplitRead::default();
+        ps.buffer_addr = [1, 2, 3, 0x0004_0003_0002_0001];
+        let d = EmRxDescPacketSplit::from_read(ps);
+        assert_eq!(d.read(), ps);
+        let wb = d.wb();
+        // The fourth word is the `reserved` member; the third holds `upper`.
+        assert_eq!(wb.reserved, 0x0004_0003_0002_0001);
+        assert_eq!(
+            wb.upper.header_status,
+            u16::from_ne_bytes(3u64.to_ne_bytes()[..2].try_into().unwrap())
+        );
+    }
+
+    #[test]
+    fn an_unset_osdep_is_a_panic_not_a_wild_read() {
+        let hw = EmHw::new();
+        assert!(hw.osdep.is_none());
+        let r = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            let _ = e1000_read_reg(&hw, E1000_STATUS);
+        }));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn registers_go_through_the_osdep() {
+        let _g = setup();
+        let mut hw = hw_for(E1000_DEV_ID_82540EM, 0);
+        // 32 KiB of registers: the multicast table is at 0x5200.
+        hw.osdep = Some(osdep_over(bar(8)));
+        hw.mac_type = em_82540;
+        e1000_write_reg(&hw, E1000_CTRL, 0xdead_beef);
+        assert_eq!(e1000_read_reg(&hw, E1000_CTRL), 0xdead_beef);
+        assert_eq!(em_read_reg(&hw, E1000_CTRL), 0xdead_beef);
+        assert_eq!(e1000_read_offset(&hw, E1000_CTRL), 0xdead_beef);
+        e1000_write_reg_array(&hw, E1000_MTA, 3, 7);
+        assert_eq!(e1000_read_reg_array(&hw, E1000_MTA, 3), 7);
+        assert_eq!(em_read_reg(&hw, E1000_MTA + 12), 7);
+        em_write_reg_array(&hw, E1000_MTA, 1, 9);
+        assert_eq!(em_read_reg_array(&hw, E1000_MTA, 1), 9);
+        e1000_write_reg_array_byte(&hw, E1000_MTA, 1, 0xab);
+        assert_eq!(em_read_reg(&hw, E1000_MTA) >> 8 & 0xff, 0xab);
+        e1000_write_reg_array_word(&hw, E1000_MTA, 1, 0xcafe);
+        assert_eq!(em_read_reg(&hw, E1000_MTA) >> 16, 0xcafe);
+        // The 82542 places the receive ring's registers elsewhere (the macro's translation).
+        hw.mac_type = em_82542_rev2_0;
+        assert_eq!(e1000_reg_tr(&hw, e1000_rdbal(0)), 0x00110);
+        e1000_write_reg(&hw, e1000_rdbal(0), 5);
+        assert_eq!(em_read_reg(&hw, 0x00110), 5);
+    }
+
+    #[test]
+    fn the_flash_registers_are_in_a_bar_or_in_the_memory_bar() {
+        let _g = setup();
+        let mut hw = hw_for(E1000_DEV_ID_ICH9_BM, 0);
+        // No flash mapping: not an access (the C faults on its zeroed handle).
+        let r = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            let _ = e1000_read_ich_flash_reg(&hw, 0);
+        }));
+        assert!(r.is_err());
+        // A BAR of its own: the register at its own offset.
+        let mut o = EmOsdep::new(bar(1), hw.osdep().pc, hw.osdep().tag);
+        o.flash = EmFlash::Bar(bar(1));
+        hw.osdep = Some(MArc::new(M_DEVBUF, M_WAITOK, o).expect("osdep"));
+        e1000_write_ich_flash_reg32(&hw, 0x10, 0x1122_3344);
+        assert_eq!(e1000_read_ich_flash_reg(&hw, 0x10), 0x1122_3344);
+        assert_eq!(e1000_read_ich_flash_reg32(&hw, 0x10), 0x1122_3344);
+        e1000_write_ich_flash_reg16(&hw, 0x20, 0xbeef);
+        assert_eq!(e1000_read_ich_flash_reg16(&hw, 0x20), 0xbeef);
+        e1000_write_ich_flash_reg8(&hw, 0x30, 0x5a);
+        assert_eq!(e1000_read_ich_flash_reg32(&hw, 0x30), 0x5a);
+        // Inside the memory BAR, from an offset (the PCH SPT's 0xe000 in the C).
+        let mut o = EmOsdep::new(bar(16), hw.osdep().pc, hw.osdep().tag);
+        o.flash = EmFlash::InMem { offset: 0xe000 };
+        hw.osdep = Some(MArc::new(M_DEVBUF, M_WAITOK, o).expect("osdep"));
+        e1000_write_ich_flash_reg32(&hw, 0x10, 0x5566_7788);
+        assert_eq!(em_read_reg(&hw, 0xe010), 0x5566_7788);
+        assert_eq!(e1000_read_ich_flash_reg(&hw, 0x10), 0x5566_7788);
+    }
+
+    #[test]
+    fn the_io_bar_is_the_osdep_s_or_a_panic() {
+        let _g = setup();
+        let mut hw = hw_for(E1000_DEV_ID_82540EM, 0);
+        let r = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            let _ = em_io_read(&hw, 0);
+        }));
+        assert!(r.is_err());
+        let mut o = EmOsdep::new(bar(1), hw.osdep().pc, hw.osdep().tag);
+        o.io = Some(bar(1));
+        hw.osdep = Some(MArc::new(M_DEVBUF, M_WAITOK, o).expect("osdep"));
+        em_io_write(&hw, 8, 0xa5a5_5a5a);
+        assert_eq!(em_io_read(&hw, 8), 0xa5a5_5a5a);
+    }
+
+    #[test]
+    fn the_five_callbacks_are_the_osdep_s_over_configuration_space() {
+        let _g = setup();
+        let mut hw = hw_for(E1000_DEV_ID_82540EM, 0);
+        let pc = hw.osdep().pc;
+        let tag = hw.osdep().tag;
+        // MWI: the command word the shared code kept, with the bit set or cleared.
+        hw.pci_cmd_word = 0x0107;
+        em_pci_set_mwi(&hw);
+        assert_eq!(pc.conf_read(tag, PCI_COMMAND_STATUS_REG), 0x0117);
+        hw.pci_cmd_word = 0x0117;
+        em_pci_clear_mwi(&hw);
+        assert_eq!(pc.conf_read(tag, PCI_COMMAND_STATUS_REG), 0x0107);
+        // A 16-bit word of either half of a dword.
+        let mut v = 0;
+        em_write_pci_cfg(&hw, 0x2e, &0xabcd);
+        em_write_pci_cfg(&hw, 0x2c, &0x1234);
+        assert_eq!(pc.conf_read(tag, 0x2c), 0xabcd_1234);
+        em_read_pci_cfg(&hw, 0x2e, &mut v);
+        assert_eq!(v, 0xabcd);
+        em_read_pci_cfg(&hw, 0x2c, &mut v);
+        assert_eq!(v, 0x1234);
+        // "Not implemented", and the value untouched.
+        v = 77;
+        assert_eq!(
+            em_read_pcie_cap_reg(&hw, 0x12, &mut v),
+            Err(-E1000_NOT_IMPLEMENTED)
+        );
+        assert_eq!(v, 77);
     }
 
     /// Every simple `#define` of `if_em_hw.h`, with its Rust value.
