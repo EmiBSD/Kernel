@@ -30,6 +30,7 @@
 //! and atascsi(4), the SCSI to ATA layer of the SATA host controllers (`ata`, N7.7b); ipmi(4)
 //! (`ipmi`, `ipmivar`, N7.12b); loadfirmware(9) (`firmload`, N7.12b).
 
+pub mod acpi;
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
 pub mod ata;
