@@ -24,7 +24,6 @@
 //! (ddb-lite) are partial ports; the emulator exit under feature `qemu` is `hal`'s since
 //! N7.boot9 (`hal::cpu::qemu`). `bus_dma` (M7b) is a whole port.
 
-pub mod acpi_machdep;
 pub mod autoconf;
 pub mod bus_dma;
 pub mod bus_space;

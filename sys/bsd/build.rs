@@ -86,9 +86,6 @@ fn date_string(epoch: i64) -> String {
 /// The `option`s and device lines only some architectures' GENERIC sets: (cargo feature,
 /// `None` for a line no feature gates; cfg emitted; the architectures whose GENERIC has it).
 /// - `option NTFS` is in `arch/amd64/conf/GENERIC` alone.
-/// - `acpi_x86_timers`: `acpitimer* at acpi?` and `acpihpet* at acpi?` (amd64's GENERIC,
-///   lines 42-43, and i386's; not arm64's, whose `ioconf.rs` has no row for them): the two
-///   drivers (`dev/acpi/acpitimer.rs`, `acpihpet.rs`), N7's U14a.
 /// - `bsd_machine_clock`: the machine's clock and timecounters are `bsd`'s drivers
 ///   (amd64's `isa/clock.c`, lapic and tsc, with the ACPI timers), not the kernel's
 ///   (arm64's agtimer(4) since N7.2b2b): the `bsd` side of the `ClockHardware` and
@@ -99,7 +96,6 @@ fn date_string(epoch: i64) -> String {
 ///   `MachineBoot` bridge (`kern/hal_bridges.rs`'s `BsdMachineBoot` and its registration).
 const ARCH_OPTIONS: &[(Option<&str>, &str, &[&str])] = &[
     (Some("ntfs"), "option_ntfs", &["amd64"]),
-    (None, "acpi_x86_timers", &["amd64"]),
     (None, "bsd_machine_clock", &["amd64"]),
     (None, "bsd_machine_boot", &["amd64"]),
 ];

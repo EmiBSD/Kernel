@@ -292,8 +292,23 @@ in `GENERIC`.
   holding the bus's lock (`&mut BusState`: the C's `rw_assert_wrlock`), and registers its
   interrupt with `sdmmc_intr_establish`.
 
-A bus that is not in the table (i2c, acpi, ...) has no marker yet: its
-drivers wait for the bus (section 9).
+### acpi (`kernel::dev::acpi::acpivar::Acpi`, `AcpiAttachArgs`; N7.11a)
+
+- **Probe**: `acpi_matchhids(aaa, &HIDS, "name")` for a namespace device, or the table's
+  signature (`aaa.table`, the bytes of a table acpi0 loaded) for a table driver
+  (`sys/kernel/dev/acpi/acpimcfg.rs`).
+- **Registers**: `aaa.map::<R>(i)` maps `_CRS`'s range `i` (memory space; I/O ports are
+  `ENXIO` on arm64). A table is read through `sysdefs::abi_pod!` layouts with
+  `hal::user::pod_from_bytes`, in bounds.
+- **Interrupts**: `acpi_intr_establish(aaa.irq[i], aaa.irq_flags[i], level,
+  IntrHandler::Shared(f, arg), name)` (arm64's `kernel::dev::arm64::acpi_machdep`).
+- **The namespace**: under `acpi_lock()` (`aml_evalname`, `aml_evalinteger`,
+  `aml_parse_resource` take the lock's witness); a child attaches with the lock released.
+- The IORT's children attach on `kernel::dev::arm64::acpiiort::AcpiiortBus`
+  (`AcpiiortAttachArgs`: the table and the node's offset).
+
+A bus that is not in the table (i2c, ...) has no marker yet: its drivers wait for the bus
+(section 9).
 
 ## 5. Detach and activate: counted handles in tasks and timeouts
 
@@ -413,7 +428,7 @@ with no device node of its own and no IOMMU. It fails, and the driver waits, for
 |---|---|---|
 | A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | `bsd`'s `conf.rs` switch tables | N8 (`Devsw`, the roles `CharDevice`, `BlockDevice`) |
 | DMA behind an IOMMU (an fdt node with `iommus`, pci behind smmu(4)) | `bsd`'s smmu and `iommu_device_map`; `km::bus_dma_memory` maps no IOMMU | N7.11 (`Iommu`, with smmu) |
-| A bus not yet in the kernel (i2c, acpi, ...) | that bus's `bsd` module | the bus's N7 slice |
+| A bus not yet in the kernel (i2c, ...) | that bus's `bsd` module | the bus's N7 slice |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
 A BAR is not a case: `pci_mapreg_map` (section 4) maps it in one call since N7.10a.

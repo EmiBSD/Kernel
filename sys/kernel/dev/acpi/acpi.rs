@@ -41,9 +41,8 @@
 //! up the general-purpose events, finds the sleep states and the devices that can wake the
 //! machine, attaches its children (the PM timer, the tables' drivers, and the namespace's
 //! devices by `_HID`, with their `_CRS` in [`AcpiAttachArgs`]), and runs its thread.
-//! `acpi_powerdown` enters S5; `acpi_reset` writes the FADT's reset register. Nothing
-//! attaches acpi0 from the kernel before N7.11a part D flips the machine's row; until then
-//! `bsd`'s copy (`dev/acpi/acpi.rs`) is the one the image runs.
+//! `acpi_powerdown` enters S5; `acpi_reset` writes the FADT's reset register. arm64's
+//! `cfdata[41]` names the kernel's attachment since N7.11a part D, which deleted `bsd`'s copy.
 //!
 //! Upstream: sys/dev/acpi/acpi.c @ 3ce1f3f79392
 //! LZ: sys/dev/acpi/acpi.rs@e8249449d905
@@ -69,13 +68,6 @@
 //!   configured), so it answers "EC not initialized" as the C does then. `GAS_SYSTEM_IOSPACE`
 //!   has no tag on arm64 (`acpi_fdt_attach` sets only `sc_memt`): "unable to map iospace"
 //!   and -1, where the C calls through the NULL tag; amd64's port I/O is N10's.
-//! - `pci_lookup_segment` is arm64's acpipci's (`acpipci.c:788-800`, N7.11a part D); until
-//!   then it is a visible gap (`unported!`) that answers no chipset. `acpi_gasio` on PCI
-//!   configuration space then fails (-1, `buffer` untouched), where the C's answer for a
-//!   segment no MCFG window covers, `acpipci_dummy_chipset` (`acpipci.c:767-786`), reads
-//!   all ones and returns 0. With no chipset `acpi_getpci` records no device and
-//!   `acpi_pci_notify` writes nothing, as the C does with that one (an invalid vendor, no
-//!   power management capability).
 //! - The fixed registers are not mapped on arm64: the C maps them through `sc_iot`, NULL
 //!   there, whatever the FADT's address space (`docs/OPENBSD_BUGS.md` row 438). A register
 //!   reads 0 and a write goes nowhere, as in LZ; hardware-reduced ACPI (QEMU's arm64 `virt`
@@ -105,6 +97,19 @@
 //! - `acpi_pciroots_attach` reserves no bus numbers (`extent_alloc_region` on `pba_busex`)
 //!   and reports it, as in LZ (U430); only amd64's mainbus calls it.
 //! - `aml_intlen` stays 64: `acpi.c` at the pin never sets it to 32 for a revision-1 DSDT.
+//! - vmstat -m counts acpi0's tables and lists in `M_TEMP` where the C counts `M_DEVBUF`,
+//!   inherited from LZ: [`acpi_copy`] copies each table into the global allocator's `Vec`
+//!   (`M_TEMP`), leaked into `sc_tables`, and copies the header the same way first, where the
+//!   C makes one `malloc(sizeof(*entry) + len, M_DEVBUF, M_NOWAIT)` per table and reads the
+//!   header from its mapping (`acpi.c:1451`); `sc_tables` and `sc_wakedevs`
+//!   (`acpivar.rs`) and [`ACPI_PCIDEVS`] and `ACPI_PCIROOTDEVS` grow as `VecDeque`/`Vec`
+//!   (`M_TEMP`), where the C links `M_DEVBUF` records. The tables need a `hal` way to keep an
+//!   `MArray` for good (`MArray::leak`, the user's decision); the four lists could become
+//!   `hal` `List`s of `MBox`-leaked records as acpipci's and acpiiort's are, with no `hal`
+//!   change, but that is some 25 sites and the wake records' in-place updates
+//!   (`acpi_toggle_wakedev` through `iter_mut`) need interior mutability: left for the
+//!   same slice.
+//!   The `acpi_pci` records and the GPE table are `M_DEVBUF` as in the C (N7.11a part D).
 //!
 //! ## Redesign
 //! - acpi0's softc is [`AcpiSoftc`] (`acpivar.rs`), leaked by its attachment and published
@@ -179,7 +184,7 @@ use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, splhigh, splraise};
 use hal::cpu::{intr_disable, ncpus};
 use hal::dev::mmio::{Mmio, Untyped};
 use hal::ds::owned::OwnedSlist;
-use hal::mem::malloc::{M_WAITOK, MArc};
+use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, BoxPool, PR_NOWAIT};
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -234,6 +239,7 @@ use crate::dev::arm64::acpi_machdep::{
     ACPI_PRT, ACPI_SECTWO, PWR_ACTION, acpi_attach_machdep, acpi_bus_space_map,
     acpi_bus_space_unmap, acpi_iommu_device_map, acpi_map, acpi_proc_id_known, acpi_unmap,
 };
+pub use crate::dev::arm64::acpipci::pci_lookup_segment;
 use crate::dev::arm64::cpu::CPU_SUSPENDED;
 use crate::dev::autoconf::{Print, config_found, config_found_sm};
 use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
@@ -543,14 +549,6 @@ fn deref_objref(w: &AmlLock, v: AmlValueRef) -> AmlValueRef {
     v
 }
 
-/// `pci_lookup_segment(segment, bus)` (`<machine/pci_machdep.h>`): the chipset of the
-/// segment's buses. arm64's is acpipci's list of MCFG windows (N7.11a part D); until then a
-/// visible gap, `None`.
-pub fn pci_lookup_segment(_segment: i32, _bus: i32) -> Option<&'static dyn PciChipset> {
-    let _ = unported!("pci_lookup_segment");
-    None
-}
-
 /// `acpi_pci_conf_read_1(pc, tag, reg)`.
 pub fn acpi_pci_conf_read_1(pc: &dyn PciChipset, tag: Pcitag, reg: i32) -> u8 {
     let val = pc.conf_read(tag, reg & !0x3);
@@ -669,12 +667,10 @@ pub fn acpi_gasio(
                 return 0;
             }
 
-            let Some(pc) = pci_lookup_segment(
+            let pc = pci_lookup_segment(
                 i32::from(acpi_pci_seg(address)),
                 i32::from(acpi_pci_bus(address)),
-            ) else {
-                return -1;
-            };
+            );
             let tag = pc.make_tag(
                 u32::from(acpi_pci_bus(address)),
                 u32::from(acpi_pci_dev(address)),
@@ -936,9 +932,13 @@ fn eval_or_minus1(w: &mut AmlLock, node: NodeId, name: &[u8]) -> i32 {
     aml_evalinteger(w, Some(node), name, &[]).map_or(-1, |v| v as i32)
 }
 
-/// A leaked `struct acpi_pci`, built whole before it is shared (never freed, as in C).
+/// A leaked `struct acpi_pci` (`malloc(sizeof(*pci), M_DEVBUF, M_WAITOK|M_ZERO)`), built
+/// whole before it is shared (never freed, as in C).
 fn acpi_pci_leak(pci: AcpiPci) -> &'static AcpiPci {
-    alloc::boxed::Box::leak(alloc::boxed::Box::new(pci))
+    let Some(pci) = MBox::new(M_DEVBUF, M_WAITOK, pci) else {
+        kpanic(format_args!("acpi_pci: out of memory"));
+    };
+    MBox::leak(pci)
 }
 
 /// `acpi_getpci(node, sc)`: maps an ACPI device node to PCI: host bridges go to
@@ -1017,9 +1017,7 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
     if dev > 0x1F || fun > 7 {
         return 1;
     }
-    let Some(pc) = pci_lookup_segment(seg, bus) else {
-        return 1;
-    };
+    let pc = pci_lookup_segment(seg, bus);
     let tag = pc.make_tag(bus as u32, dev as u32, fun as u32);
     let reg = pc.conf_read(tag, PCI_ID_REG);
     if pci_vendor(reg) == PCI_VENDOR_INVALID {
@@ -1186,9 +1184,7 @@ fn acpi_pci_notify(_w: &mut AmlLock, _node: NodeId, ntype: i32, arg: &AnyArc) ->
         return 0;
     }
 
-    let Some(pc) = pci_lookup_segment(pdev.seg, pdev.bus) else {
-        return 0;
-    };
+    let pc = pci_lookup_segment(pdev.seg, pdev.bus);
     let tag = pc.make_tag(pdev.bus as u32, pdev.dev as u32, pdev.fun as u32);
     if let Some((offset, _)) = pci_get_capability(pc, tag, PCI_CAP_PWRMGMT) {
         // Clear the PME Status bit if it is set.
@@ -2518,9 +2514,11 @@ pub fn acpi_init_gpes(w: &mut AmlLock, sc: &AcpiSoftc) {
     sc.sc_lastgpe.store(lastgpe, Ordering::Relaxed);
 
     // Allocate GPE table
-    let _ = sc
-        .gpe_table
-        .set((0..lastgpe).map(|_| GpeBlock::new()).collect());
+    let n = usize::try_from(lastgpe).unwrap_or(0);
+    let Some(table) = MArray::new(M_DEVBUF, M_WAITOK, n, |_| GpeBlock::new()) else {
+        kpanic(format_args!("acpi_init_gpes: out of memory"));
+    };
+    let _ = sc.gpe_table.set(table);
 
     // Clear GPE status
     acpi_disable_allgpes(sc);

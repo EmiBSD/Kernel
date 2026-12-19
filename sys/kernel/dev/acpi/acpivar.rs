@@ -37,9 +37,8 @@
 //! children attach to ([`Acpi`]) and their arguments ([`AcpiAttachArgs`]), the records of a
 //! loaded table, a wakeup device, a fixed register, a sleep state and a general-purpose
 //! event, the fixed registers' indices, the direction of an access and the global lock's
-//! bits. acpi(4)'s core (`acpi.rs`) and the AML interpreter (`dsdt.rs`) read them; nothing
-//! wires them into the image before N7.11a part D, and `bsd`'s copy
-//! (`dev/acpi/acpivar.rs`) is the one the image runs until then.
+//! bits. acpi(4)'s core (`acpi.rs`), the AML interpreter (`dsdt.rs`) and acpi0's children
+//! read them (`bsd`'s copy went with N7.11a part D).
 //!
 //! Upstream: sys/dev/acpi/acpivar.h @ 3ce1f3f79392
 //! LZ: sys/dev/acpi/acpivar.rs@e8249449d905
@@ -96,7 +95,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32};
 
 use hal::dev::mmio::{DevCache, Mmio, RegBlock, Untyped};
 use hal::ds::owned::SlistLink;
-use hal::mem::malloc::MArc;
+use hal::mem::malloc::{MArc, MArray};
 use hal::mem::pool::{AnyArc, BoxPool, Pooled};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
@@ -542,7 +541,7 @@ pub struct AcpiSoftc {
     /// `sc_wakegpio`.
     pub sc_wakegpio: AtomicI32,
     /// `gpe_table`: `sc_lastgpe` blocks.
-    pub gpe_table: OnceStatic<Vec<GpeBlock>>,
+    pub gpe_table: OnceStatic<MArray<GpeBlock>>,
     /// `sc_threadwaiting`: the acpi thread sleeps while it is set; `acpi_wakeup` clears it
     /// before its `wakeup`. `SeqCst` on both sides: the thread is on the channel's sleep
     /// queue before it reads the flag (`acpi.rs`, `acpi_thread_wait`).
@@ -639,7 +638,7 @@ impl AcpiSoftc {
 
     /// The GPE blocks (`gpe_table`, `sc_lastgpe` of them; none before `acpi_init_gpes`).
     pub fn gpes(&self) -> &[GpeBlock] {
-        self.gpe_table.get().map_or(&[], Vec::as_slice)
+        self.gpe_table.get().map_or(&[], |t| &t[..])
     }
 }
 

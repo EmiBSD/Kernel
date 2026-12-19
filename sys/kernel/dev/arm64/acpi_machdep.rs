@@ -39,8 +39,8 @@
 //! the machine's choices acpi(4)'s core reads (`pwr_action`, the `#ifdef __arm64__` walks,
 //! the processors' ACPI ids), acpi0's attachment to the device tree node efiboot makes for
 //! the ACPI tables (`openbsd,acpi-5.0`, its `reg` the RSDP), and the interrupts of acpi0's
-//! children on the GIC. Until N7.11a part D names [`AcpiFdtDriver`] in `cfdata[]`, `bsd`'s
-//! copy (`arch/arm64/arm64/acpi_machdep.rs`) is the one the image runs.
+//! children on the GIC. `cfdata[41]` names [`AcpiFdtDriver`] since N7.11a part D, which
+//! deleted `bsd`'s copy (`arch/arm64/arm64/acpi_machdep.rs`).
 //!
 //! Upstream: sys/arch/arm64/arm64/acpi_machdep.c @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/acpi_machdep.rs@e8249449d905
@@ -49,9 +49,6 @@
 //! - `acpi_attach_machdep`'s `apm_setinfohook(acpi_apminfo)` (`NAPM > 0`: arm64 GENERIC has
 //!   `apm0 at mainbus?`) is reported, as in LZ: `apm(4)` and `acpi_apm.c` are not ported.
 //! - `pwr_action` is the constant 1, as in LZ (nothing on arm64 writes it).
-//! - `acpi_iommu_device_map` answers the tag it is given, visibly (`unported!`), until
-//!   acpiiort(4) moves into the kernel (N7.11a part D): a device behind an SMMU would get
-//!   the untranslated tag.
 //! - A node without `reg` ends the attach after its line (`acpi_fdt_attach`, as LZ's
 //!   port): the C reads `fa_reg[0]` without looking at `fa_nreg` (`docs/OPENBSD_BUGS.md`
 //!   row 440).
@@ -104,6 +101,7 @@ use crate::dev::acpi::acpi::{ACPI_CD_UNITS, AmlLock, acpi_attach_common};
 use crate::dev::acpi::acpivar::AcpiSoftc;
 use crate::dev::acpi::amltypes::NodeId;
 use crate::dev::acpi::dsdt::{LR_EXTIRQ_MODE, LR_EXTIRQ_POLARITY};
+use crate::dev::arm64::acpiiort::acpiiort_device_map;
 use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::arm64::intr::{IntrHandle, arm_intr_disestablish_fdt, controllers};
 use crate::dev::bus_dma::{DmaRef, DmaTag};
@@ -275,15 +273,13 @@ pub fn acpi_intr_disestablish(ih: IntrHandle) {
 }
 
 /// `acpi_iommu_device_map(node, dmat)`: `acpiiort_device_map(node, dmat)`, the tag as the
-/// IORT maps the device; acpiiort(4) is N7.11a part D's, so until then the tag as given,
-/// reported (the module docs).
+/// IORT maps the device.
 pub fn acpi_iommu_device_map(
-    _w: &mut AmlLock,
-    _node: NodeId,
+    w: &mut AmlLock,
+    node: NodeId,
     dmat: Option<DmaRef>,
 ) -> Option<DmaRef> {
-    let _ = unported!("acpiiort_device_map");
-    dmat
+    acpiiort_device_map(w, node, dmat)
 }
 
 /// `CPU_INFO_FOREACH(cii, ci) if (ci->ci_acpi_proc_id == proc_id)`: whether a CPU has ACPI

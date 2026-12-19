@@ -17,53 +17,38 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! ACPI: OpenBSD `sys/dev/acpi/`. M13 brings the headers, the AML interpreter (`dsdt`), the
-//! core (`acpi`, acpi0), the table checksum (`acpiutil`), the timers (`acpitimer`,
-//! `acpihpet`), the MADT (`acpimadt`) and the PCI interrupt routing (`acpiprt`). M14 adds
-//! the MCFG (`acpimcfg`) and arm64's console UART (`pluart_acpi`). M16e adds the DMA remapping
-//! units (`acpidmar`, with `amd_iommu`) the TPM (`tpm`) and the x86 processor power management (`acpicpu_x86`).
+//! ACPI: OpenBSD `sys/dev/acpi/`, the files of it still in `bsd`: amd64's. M13 brought the
+//! headers, the AML interpreter, the core (acpi0), the timers (`acpitimer`, `acpihpet`), the
+//! MADT (`acpimadt`) and the PCI interrupt routing (`acpiprt`); M16e the DMA remapping units
+//! (`acpidmar`, with `amd_iommu`), the TPM (`tpm`) and the x86 processor power management
+//! (`acpicpu_x86`).
 //!
-//! The six amd64-only files (`acpicpu_x86`, `acpidmar`, `acpimadt`, `acpiprt`, `amd_iommu`, `tpm`)
-//! are built for `machine_x86` only (N7.11a, as N7.4's and N7.8a's drivers): arm64 configures none
-//! of them, and they wait for N10 (decision 44).
-//!
-//! `acpireg`, `acpidev` and `acpiutil` are the kernel's (`kernel::dev::acpi`, N7.11a A: the register
-//! layouts, the device constants and the table checksum, moved as they were); the re-export
-//! below keeps every `crate::dev::acpi::acpireg::..` path of the legacy files as it was, until
-//! the files that name them are the kernel's too.
-//!
-//! The timers are compiled for amd64 and the host only (`acpi_x86_timers`, `build.rs`'s
-//! `ARCH_OPTIONS`; N7, U14): OpenBSD configures
-//! `acpitimer* at acpi?` and `acpihpet* at acpi?` in amd64's GENERIC (and i386's), not in
-//! arm64's, whose autoconf table has no row for them; acpi0 still offers `acpitimer` by name
-//! (`acpi.c`), and on arm64 nothing matches it, as in the C.
+//! acpi(4) itself, its interpreter and arm64's children of it are the kernel's
+//! (`kernel::dev::acpi`, N7.11a): the headers and the checksum since part A, the interpreter
+//! since part B, acpi0 since part C, and `acpimcfg`, `pluart_acpi` and `ipmi_acpi` since part
+//! D, which deleted `bsd`'s copies. The eight files left are amd64's (the timers are in
+//! amd64's and i386's GENERIC, not arm64's): they are built for `machine_x86` only and name
+//! the legacy acpi(4) LZ's text knows, gone from `bsd`, so they wait for N10 (decision 44),
+//! which re-points them at the kernel's.
 
-#[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/acpi/acpi.c
-pub mod acpi;
 #[cfg(machine_x86)]
 pub mod acpicpu_x86;
 #[cfg(machine_x86)]
 pub mod acpidmar;
-#[cfg(acpi_x86_timers)]
+#[cfg(machine_x86)]
 pub mod acpihpet;
 #[cfg(machine_x86)]
 pub mod acpimadt;
-pub mod acpimcfg;
 #[cfg(machine_x86)]
 pub mod acpiprt;
-#[cfg(acpi_x86_timers)]
+#[cfg(machine_x86)]
 pub mod acpitimer;
-pub mod acpivar;
 #[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod amd_iommu;
-#[forbid(unsafe_code)]
-pub mod amltypes;
-pub mod dsdt;
-pub mod ipmi_acpi;
-pub mod pluart_acpi;
 #[cfg(machine_x86)]
 pub mod tpm;
 
+#[cfg(machine_x86)]
 pub use kernel::dev::acpi::{acpidev, acpireg, acpiutil};
 /* </CODE> */

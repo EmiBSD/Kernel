@@ -84,14 +84,14 @@
 //!   `ci_cpl`, `ci_ipending` and the `arm_dflt_*` bodies are `hal::cpu::intr`'s.
 //! - `interrupt_controllers` is the kernel's registry (`controllers()`, every registered
 //!   controller and the pre-registrations, in the C's order) since N7.2a2:
-//!   `acpipci` and `acpi_machdep` walk it there, and `ampintc`'s GICv2m frames, its last
+//!   the kernel's `acpipci` and `acpi_machdep` walk it there, and `ampintc`'s GICv2m frames, its last
 //!   walker here, are the kernel's. `bsd`'s mirror list of the legacy structures is gone.
 //! - The `spl` functions (`splraise`, `spllower`, `splx`) and `arm_splassert_check`'s
 //!   `setipl` go through the installed controller (`hal::cpu::intr`): the controller's method,
 //!   one indirect call, as LZ's `arm_intr_func`.
 //! - Every handle is a native one since N7.5d: a null `ih_ic` and the kernel's `IntrHandle`
 //!   after it ([`NativeIntrHandle`]), made by [`new_handle`] (the `arm_intr_establish_fdt*`
-//!   family, `acpi_intr_establish`) or embedded first in a cookie of its own (the PCI edge's,
+//!   family) or embedded first in a cookie of its own (the PCI edge's,
 //!   `dev/pci/pci_native.rs`); every handle function reads the kernel's handle from it. LZ's
 //!   other kind, `ih_ic` naming a driver's own `struct interrupt_controller` (bsd's
 //!   `pciecam`'s, the last since N7.2a3), went with bsd's pciecam (N7.5d).
@@ -255,9 +255,8 @@ fn alloc<T>(v: T) -> Option<NonNull<T>> {
 }
 
 /// The handle a driver gets for the kernel's `ih`: a [`NativeIntrHandle`] (every registered
-/// controller is the kernel's since N7.2a3). What `acpi_intr_establish` hands back for the
-/// handle it made by hand (`malloc`, then `ih_ic` and `ih_ih` filled; scaffolding, N7.11).
-pub(crate) fn new_handle(ih: IntrHandle) -> Option<NonNull<MachineIntrHandle>> {
+/// controller is the kernel's since N7.2a3).
+fn new_handle(ih: IntrHandle) -> Option<NonNull<MachineIntrHandle>> {
     alloc(NativeIntrHandle::new(ih)).map(NonNull::cast)
 }
 

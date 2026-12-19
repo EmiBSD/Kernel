@@ -173,8 +173,8 @@
 //!   lock of the driver's (the period is an atomic).
 //! - `ipmi_attach_common` takes the unit, the name, the attach arguments and the front's
 //!   map ([`IpmiAttach`]) instead of the softc and `struct ipmi_attach_args`'s tags, and
-//!   answers the core: the FDT front keeps it in its softc, the ACPI one (`bsd`'s, until
-//!   N7.11a) finds it by unit ([`ipmi_core`]).
+//!   answers the core: each front keeps it in its softc (`ipmi_fdt`, and `ipmi_acpi` since
+//!   N7.11a), for `ipmi_activate`; `/dev/ipmiN` finds it by unit (`ipmi_core`).
 //! - `/dev/ipmi`'s ioctl takes the request's argument bytes (`ipmiioctl(dev, cmd, data)`,
 //!   decoded with `pod_from_bytes` and written back with `pod_to_bytes`) and returns
 //!   `Result<(), Errno>`; the C's `goto reset` is the switch's second result.
@@ -1093,10 +1093,9 @@ pub static IPMI_ENABLED: AtomicI32 = AtomicI32::new(0);
 /// `maxsdrlen`: the bytes of a record one Get SDR asks for.
 pub static MAXSDRLEN: AtomicUsize = AtomicUsize::new(0x10);
 
-/// `ipmi_cd`'s `cd_devs`: the units of the device-tree attachment
-/// ([`crate::dev::fdt::ipmi_fdt::IPMI_FDT`]); the ACPI one, `bsd`'s until N7.11a, numbers
-/// from its legacy row's table, and the two never attach on one boot (ipmi_fdt.rs's
-/// `## Redesign`).
+/// `ipmi_cd`'s `cd_devs`: the units of both attachments, the device tree's
+/// ([`crate::dev::fdt::ipmi_fdt::IPMI_FDT`]) and ACPI's
+/// ([`crate::dev::acpi::ipmi_acpi::IPMI_ACPI`], N7.11a).
 pub static IPMI_CD_UNITS: UnitTable = UnitTable::new();
 
 /// The units `/dev/ipmiN` reaches (`ipmilookup`): a core by its device's unit, whichever front
@@ -2097,9 +2096,9 @@ pub fn ipmi_activate(core: &MArc<IpmiCore>, act: i32) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The core attached as unit `unit` (`device_lookup(&ipmi_cd, unit)`'s softc), for a front
-/// whose softc does not keep it.
-pub fn ipmi_core(unit: i32) -> Option<MArc<IpmiCore>> {
+/// The core attached as unit `unit` (`device_lookup(&ipmi_cd, unit)`'s softc), for
+/// `/dev/ipmiN`.
+fn ipmi_core(unit: i32) -> Option<MArc<IpmiCore>> {
     let unit = usize::try_from(unit).ok()?;
     IPMI_UNITS.lock().get(unit)?.clone()
 }

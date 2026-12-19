@@ -27,6 +27,8 @@
 //! MMU, `smmu(4)` with its registers, its state and its device-tree attachment (N7.11b).
 
 pub mod acpi_machdep;
+pub mod acpiiort;
+pub mod acpipci;
 pub mod agintc;
 pub mod agtimer;
 pub mod ampintc;
@@ -38,6 +40,7 @@ pub mod mainbus;
 pub mod pci_machdep;
 pub mod simplebus;
 pub mod smmu;
+pub mod smmu_acpi;
 pub mod smmu_fdt;
 pub mod smmureg;
 pub mod smmuvar;

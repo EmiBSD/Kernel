@@ -53,10 +53,10 @@
 //!   `unsafe` for the aux and the softc) -> [`IpmiFdtDriver`], a [`Driver`] on the
 //!   [`Fdt`] bus ([`IPMI_FDT`] is what `cfdata[]`'s row names): the bus's [`FdtArgs`] by
 //!   type, the softc ([`IpmiFdt`]) the core's cell. Its units are `ipmi_cd`'s,
-//!   [`IPMI_CD_UNITS`], the core's (the C's `ipmi_cd` is `ipmi.c`'s). The ACPI attachment,
-//!   `bsd`'s until N7.11a, numbers from its legacy row's `IPMI_CD`; the two never both
-//!   attach on one boot: arm64's kernel gets either the firmware's device tree, with no
-//!   `acpi` node, or the one efiboot makes from the ACPI tables (`efi_acpi()`,
+//!   [`IPMI_CD_UNITS`], the core's (the C's `ipmi_cd` is `ipmi.c`'s), and so are the ACPI
+//!   attachment's (`kernel::dev::acpi::ipmi_acpi`, N7.11a); the two never both
+//!   attach on one boot anyway: arm64's kernel gets either the firmware's device tree, with
+//!   no `acpi` node, or the one efiboot makes from the ACPI tables (`efi_acpi()`,
 //!   efiboot.c:639), with no `ipmi-kcs` node, so the units are the C's
 //!   (docs/SCAFFOLDING.md, paid at N7.11a).
 //! - `ipmi_activate` is the kernel's over the softc's core.

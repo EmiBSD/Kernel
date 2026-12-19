@@ -99,7 +99,7 @@
 //!   the C's loop, kept as it is: it starts at `parity[0] ^= 1`, so every refill (each
 //!   enable after the first) inverts the table (docs/EXTERNAL_BUGS.md).
 //! - `mouse_has_softbtn` is `acpi(4)`'s flag on a PC (`MACHINE_PC`, where the C's
-//!   `NACPI > 0`), and the driver's own never-set flag elsewhere (arm64, where the C does
+//!   `NACPI > 0`; the kernel's acpi(4) since N7.11a, built for arm64 until N10), and the driver's own never-set flag elsewhere (arm64, where the C does
 //!   not include `acpi.h`). `SMALL_KERNEL` is not defined.
 //! - The `#ifdef DIAGNOSTIC` messages (`pms_print_packet`, the out-of-sync and the device
 //!   reset messages) follow the `diagnostic` cargo feature; the `DEBUG` ones (`DPRINTF`,
@@ -769,7 +769,7 @@ pub static PMS_PROTOCOLS: [PmsProtocol; 8] = [
 /// `mouse_has_softbtn`: `acpi(4)`'s flag on a PC, the driver's own elsewhere.
 fn mouse_has_softbtn() -> i32 {
     if MACHINE_PC {
-        crate::dev::acpi::acpi::MOUSE_HAS_SOFTBTN.load(Ordering::Relaxed)
+        kernel::dev::acpi::acpi::MOUSE_HAS_SOFTBTN.load(Ordering::Relaxed)
     } else {
         MOUSE_HAS_SOFTBTN.load(Ordering::Relaxed)
     }
