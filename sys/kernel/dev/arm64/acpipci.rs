@@ -52,6 +52,14 @@
 //! - The IORT is looked up once, when the bridge attaches ([`AcpipciHost`]), where the C
 //!   walks acpi0's tables again at each probe hook and each MSI establish: acpi0 loads its
 //!   tables before any child attaches and never again, so the answer is the same.
+//! - A second host bridge whose `_SEG`/bus resolves to a chipset that already has a host
+//!   (one MCFG window covering two bridges' buses, or `acpipci_dummy_chipset`, shared by
+//!   every bridge no window covers) keeps the first bridge's host: the set fails and the
+//!   second bridge's functions route through the first's `_PRT`, windows and IORT. The C
+//!   panics there under `DIAGNOSTIC` (`KASSERT(pc_intr_v == NULL)`, `acpipci.c:203`) and,
+//!   without it, overwrites `pc_intr_v`, so the first bridge's functions route through the
+//!   second's (`docs/OPENBSD_BUGS.md` row 1991): neither is right, and one chipset per
+//!   bridge is a change of shape left open.
 //!
 //! ## Redesign
 //! N7.11a part D moved LZ's N7.5d port into the kernel and deleted `bsd`'s copy.
@@ -243,12 +251,6 @@ impl AcpipciHost {
     }
 }
 
-/// `struct acpipci_softc`'s place: the host the attach made.
-pub struct AcpipciSoftc {
-    /// The host bridge, once attached.
-    host: OnceStatic<&'static AcpipciHost>,
-}
-
 /// `acpipci_ca` with `acpipci_cd`'s constants.
 pub struct AcpipciDriver;
 
@@ -286,7 +288,7 @@ fn exname(args: core::fmt::Arguments<'_>) -> ([u8; 32], usize) {
 }
 
 /// `acpipci_attach(parent, self, aux)`.
-pub fn acpipci_attach(dev: &DevRef, sc: &AcpipciSoftc, aaa: &AcpiAttachArgs) {
+pub fn acpipci_attach(dev: &DevRef, aaa: &AcpiAttachArgs) {
     let Some(node) = aaa.node else {
         return;
     };
@@ -321,7 +323,6 @@ pub fn acpipci_attach(dev: &DevRef, sc: &AcpipciSoftc, aaa: &AcpiAttachArgs) {
         kpanic(format_args!("acpipci_attach: out of memory"));
     };
     let host: &'static AcpipciHost = MBox::leak(host);
-    let _ = sc.host.set(host);
     let ex = AcpipciExtents {
         busex: Extent::create_shared(
             AcpipciHost::name(&host.busex_name),
@@ -1130,20 +1131,16 @@ impl Driver for AcpipciDriver {
     const NAME: &'static [u8] = b"acpipci";
     const CLASS: Devclass = DV_DULL;
     type Bus = Acpi;
-    type Softc = AcpipciSoftc;
+    type Softc = ();
     fn units() -> &'static UnitTable {
         &ACPIPCI_UNITS
     }
-    fn softc(_id: &Ident<'_>) -> AcpipciSoftc {
-        AcpipciSoftc {
-            host: OnceStatic::new(),
-        }
-    }
+    fn softc(_id: &Ident<'_>) {}
     fn probe(_parent: Option<&DevRef>, _m: &Match, aaa: &AcpiAttachArgs) -> i32 {
         acpipci_match(aaa)
     }
-    fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &AcpipciSoftc, aaa: &AcpiAttachArgs) {
-        acpipci_attach(dev, sc, aaa);
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &(), aaa: &AcpiAttachArgs) {
+        acpipci_attach(dev, aaa);
     }
 }
 

@@ -2043,6 +2043,11 @@ status = "redesigned"
 notes = "N7.11a part D: acpipci(4) in the kernel, 0 unsafe: the MCFG windows a hal List of M_DEVBUF windows walked newest first (the C's SLIST), the dummy chipset a static window answering all ones and given the host as the C's, pci_lookup_segment always a chipset; the host (windows as M_DEVBUF records on hal Lists, node, segment, MSI controller, the IORT looked up once, the extents' names) leaked once and set once on the window; the probe hook writes pa_dmat only when an SMMU maps the function, as the C; a Driver over acpi0's bus"
 
 [[module.fn]]
+lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc"
+native = ["AcpipciHost"]
+kind = "renamed"
+
+[[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::AcpipciSoftc::bus_iot"
 native = []
 kind = "dropped"

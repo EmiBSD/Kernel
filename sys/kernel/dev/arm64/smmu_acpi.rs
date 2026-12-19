@@ -50,7 +50,9 @@
 //! ## Deviations
 //! - The node's data, its global and context interrupt records are read from acpi0's copy
 //!   of the IORT in bounds (acpiiort's [`iort_read`]), where the C follows the offsets
-//!   unchecked; a record past the table fails the attach.
+//!   unchecked. A node or global interrupt record past the table fails the attach; a
+//!   context interrupt record past it ends the establishing loop there (the contexts before
+//!   it keep their interrupts) and the attach goes on.
 //! - `smmu_acpi_foundqcom` reads each `_HID` with [`acpi_parsehid`], which needs no softc:
 //!   the C passes the SMMU's softc where `acpi_parsehid` takes acpi0's
 //!   (`docs/OPENBSD_BUGS.md` 1990), which the C's `aml_evalname` never reads.

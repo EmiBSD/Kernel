@@ -97,6 +97,19 @@
 //! - `acpi_pciroots_attach` reserves no bus numbers (`extent_alloc_region` on `pba_busex`)
 //!   and reports it, as in LZ (U430); only amd64's mainbus calls it.
 //! - `aml_intlen` stays 64: `acpi.c` at the pin never sets it to 32 for a revision-1 DSDT.
+//! - vmstat -m counts acpi0's tables and lists in `M_TEMP` where the C counts `M_DEVBUF`,
+//!   inherited from LZ: [`acpi_copy`] copies each table into the global allocator's `Vec`
+//!   (`M_TEMP`), leaked into `sc_tables`, and copies the header the same way first, where the
+//!   C makes one `malloc(sizeof(*entry) + len, M_DEVBUF, M_NOWAIT)` per table and reads the
+//!   header from its mapping (`acpi.c:1451`); `sc_tables` and `sc_wakedevs`
+//!   (`acpivar.rs`) and [`ACPI_PCIDEVS`] and `ACPI_PCIROOTDEVS` grow as `VecDeque`/`Vec`
+//!   (`M_TEMP`), where the C links `M_DEVBUF` records. The tables need a `hal` way to keep an
+//!   `MArray` for good (`MArray::leak`, the user's decision); the four lists could become
+//!   `hal` `List`s of `MBox`-leaked records as acpipci's and acpiiort's are, with no `hal`
+//!   change, but that is some 25 sites and the wake records' in-place updates
+//!   (`acpi_toggle_wakedev` through `iter_mut`) need interior mutability: left for the
+//!   same slice.
+//!   The `acpi_pci` records and the GPE table are `M_DEVBUF` as in the C (N7.11a part D).
 //!
 //! ## Redesign
 //! - acpi0's softc is [`AcpiSoftc`] (`acpivar.rs`), leaked by its attachment and published
