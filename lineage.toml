@@ -34599,7 +34599,7 @@ rust = "sys/kernel/dev/ipmi.rs"
 crate = "kernel"
 lz = ["sys/dev/ipmi.rs"]
 status = "redesigned"
-notes = "N7.12b: ipmi(4) in the kernel, 0 unsafe. B.2: the KCS, SMIC and BT interfaces as IpmiIf implementers over Regs (Mmio<Untyped> or a host test double), every copy bounded (OPENBSD_BUGS 1701), ipmi_sendcmd/ipmi_recvcmd over the registers and an IpmiXfer. B.3: the core (IpmiCore: the softc, thread and ioctl state in one counted block; commands polled cold or queued with a done flag, OPENBSD_BUGS 1700/1708; SDRs and sensors per core, 1703/1707; the watchdog over its owner; /dev/ipmi by minor, 1704; attach stops on a failed map, 1705; a failed scan keeps the registers, 1706), not attached yet"
+notes = "N7.12b: ipmi(4) in the kernel, 0 unsafe. B.2: the KCS, SMIC and BT interfaces as IpmiIf implementers over Regs (Mmio<Untyped> or a host test double), every copy bounded (OPENBSD_BUGS 1701), ipmi_sendcmd/ipmi_recvcmd over the registers and an IpmiXfer. B.3: the core (IpmiCore: the softc, thread and ioctl state in one counted block; commands polled cold or queued with a done flag, OPENBSD_BUGS 1700/1708; SDRs and sensors per core, 1703/1707; the watchdog over its owner; /dev/ipmi by minor, 1704; attach stops on a failed map, 1705; a failed scan keeps the registers, 1706). B.4: attached (the FDT front, sys/kernel/dev/fdt/ipmi_fdt.rs; ipmi_acpi, bsd's until N7.11a, through IpmiAttach's map and ipmi_core). Review: one lock for a queued command (CmdWork and its flag), the reading's long arithmetic wrapping as the C's, a register span too wide a refused map, BT's 0xFF length recorded (1701)"
 
 [[module.fn]]
 lz = "sys/dev/ipmi.rs::IpmiSensorsHead"
