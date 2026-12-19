@@ -21,7 +21,9 @@
 //! identifier headers come first (`sdhcreg`, `sdmmcreg`, `sdmmc_ioreg`, `sdmmcdevs`); the
 //! bus, the cards and the host controller follow with their drivers.
 
+pub mod sdhc;
 pub mod sdhcreg;
+pub mod sdhcvar;
 pub mod sdmmc;
 pub mod sdmmc_cis;
 pub mod sdmmc_io;

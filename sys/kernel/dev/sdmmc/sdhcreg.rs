@@ -487,6 +487,19 @@ pub struct SdhcAdma2Descriptor64 {
     pub address_hi: u32,
 }
 
+// The descriptors are written into the host's ADMA2 page (`DmaBuf::write`).
+sysdefs::abi_pod!(SdhcAdma2Descriptor32 {
+    attribute: u16,
+    length: u16,
+    address: u32,
+});
+sysdefs::abi_pod!(SdhcAdma2Descriptor64 {
+    attribute: u16,
+    length: u16,
+    address_lo: u32,
+    address_hi: u32,
+});
+
 /* SDHC_CLOCK_CTL encoding */
 
 /// `SDHC_SDCLK_DIV(div)`.

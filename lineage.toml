@@ -34700,6 +34700,122 @@ native = ["SdmmcChip"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/sdmmc/sdhc.rs"
+crate = "kernel"
+lz = ["sys/dev/sdmmc/sdhc.rs"]
+status = "redesigned"
+notes = "N7.7d: sdhc(4)'s core over Regs (Mmio or the tests' FakeSdhc): a counted SdhcHost whose capability fields are atomics set before the bus attaches and whose interrupt-shared state (intr_status, intr_error_status, the suspend registers, the ADMA2 DmaBuf) is HostState in a Mutexed at IPL_SDMMC; the bus's core a ReadMostly cell; SdhcChip(MArc<SdhcHost>) is sdhc_functions; the 32-bit access mode's shadows are one Hregs::command sequence; PIO data through slices; bugs 1800 (the page freed with a host whose bus does not attach), 1804 (block counts checked before narrowing, blklen 0 and blocks past 16 bits EINVAL), 1807 (no bus yet: card events dropped), 1810 (a cold wait's error is 0 after the soft reset); hibernate_init not written (N10); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::SdhcHost::devname"
+native = ["sys/kernel/dev/sdmmc/sdhcvar.rs::Sdhc::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::SdhcHost::sdmmc"
+native = []
+kind = "dropped"
+reason = "the raw device pointer read back: the host's bus is its `sdmmc` ReadMostly cell of the bus's counted core, read in place by sdhc_intr and sdhc_needs_discover"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::SdhcHost::adma_map"
+native = ["HostState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::SDHC_FUNCTIONS"
+native = ["SdhcChip"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::sdhc_host"
+native = ["SdhcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::hread4"
+native = ["Hregs::read_4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::hwrite4"
+native = ["Hregs::write_4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::hclr1"
+native = ["Hregs::clr1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::hclr2"
+native = ["Hregs::clr2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::hset1"
+native = ["Hregs::set1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::hset2"
+native = ["Hregs::set2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::sdhc_read_1"
+native = ["Hregs::read_1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::sdhc_read_2"
+native = ["Hregs::read_2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::sdhc_write_1"
+native = ["Hregs::write_1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::sdhc_hibernate_init"
+native = []
+kind = "dropped"
+reason = "HIBERNATE is not compiled (amd64 alone has it): N10 writes it with SdmmcChip's hibernate_init; userland sees nothing"
+
+[[module]]
+rust = "sys/kernel/dev/sdmmc/sdhcvar.rs"
+crate = "kernel"
+lz = ["sys/dev/sdmmc/sdhcvar.rs"]
+status = "redesigned"
+notes = "N7.7d: struct sdhc_softc without its device is Sdhc (counted, the hosts a fixed MArray of ReadMostly cells sized by the attachment, sc_nhosts an atomic); the attachment's four hooks are the trait SdhcFront (NoFront: the C's NULLs); Regs (Hw Mmio<SdhcRegs>, test Fake) and the tests' scripted FakeSdhc; the SDHC_F_* flags; reference-backed test; 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhcvar.rs::SdhcSoftc"
+native = ["Sdhc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhcvar.rs::SdhcSoftc::host"
+native = ["Sdhc::host"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhcvar.rs::SdhcBusClockFn"
+native = ["SdhcFront"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhcvar.rs::SdhcCardDetectFn"
+native = ["SdhcFront"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhcvar.rs::SdhcSignalVoltageFn"
+native = ["SdhcFront"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/sdmmc/sdmmcvar.rs"
 crate = "kernel"
 lz = ["sys/dev/sdmmc/sdmmcvar.rs"]
