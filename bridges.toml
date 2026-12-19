@@ -679,11 +679,12 @@ paid_by = "N9"
 # and registered by arm64's cpu_configure before config_rootfound("mainbus"). Paid by N7.11,
 # when the IOMMU registry and the kernel's DMA tag move (P25), or N7.14 with the last legacy
 # FDT child. N7.3d: also a node's DMA tag (dma_tag, FdtArgs::dmat: bsd's node_tags wrapped by
-# pci_native's dma_ref, the C's fa_dmat), for the kernel's virtio_mmio.
+# pci_native's dma_ref, the C's fa_dmat), for the kernel's virtio_mmio. N7.11a part C: the
+# kernel's acpi0 (AcpiFdtDriver) takes its node's tag the same way (sc_ci_dmat).
 # kernel::dev::arm64::fdt::FdtOffer
 [[bridge]]
 trait = "FdtOffer"
-for = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
+for = ["sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
 paid_by = "N7"
 
 # bsd: every legacy driver's attachment, `impl DriverOps for Cfdata` in
@@ -750,11 +751,13 @@ paid_by = "N7"
 # N7.11a: DmaTag::coherent, the tag's copy with BUS_DMA_COHERENT (the kernel's acpi(4)'s
 # sc_cc_dmat, acpi_machdep.c:64-70): LegacyDmaMemory answers itself when its tag is coherent,
 # else the view of the machine's copy (BusDma::bus_dma_tag_coherent_copy), made once per view
-# and cached in pci_native's DMA_REFS (coherent_dma_ref).
+# and cached in pci_native's DMA_REFS (coherent_dma_ref). Its caller is the kernel's acpi0
+# attach (sys/kernel/dev/arm64/acpi_machdep.rs), which keeps both tags in its softc
+# (sys/kernel/dev/acpi/acpivar.rs) for its children's attach arguments.
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/sdmmc/sdhcvar.rs", "sys/kernel/dev/sdmmc/sdmmc.rs", "sys/kernel/dev/sdmmc/sdmmcchip.rs", "sys/kernel/dev/sdmmc/sdmmcvar.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
+for = ["sys/kernel/dev/acpi/acpivar.rs", "sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/sdmmc/sdhcvar.rs", "sys/kernel/dev/sdmmc/sdmmc.rs", "sys/kernel/dev/sdmmc/sdmmcchip.rs", "sys/kernel/dev/sdmmc/sdmmcvar.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/bus_dma_native.rs (N7.3b): a legacy tag's

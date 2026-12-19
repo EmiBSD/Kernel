@@ -1639,7 +1639,12 @@ rust = "sys/kernel/dev/arm64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock). N7.11a part C: acpi_map/acpi_unmap (a Cacheable window), pwr_action (PWR_ACTION), the #ifdef walks as ACPI_SECTWO/ACPI_PRT, acpi_attach_machdep (apm_setinfohook reported), acpi_iommu_device_map (acpiiort reported until part D) and acpi_proc_id_known (ci_acpi_proc_id, 0 on every arm64 CPU)"
+notes = "N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock). N7.11a part C: acpi_map/acpi_unmap (a Cacheable window), pwr_action (PWR_ACTION), the #ifdef walks as ACPI_SECTWO/ACPI_PRT, acpi_attach_machdep (apm_setinfohook reported), acpi_iommu_device_map (acpiiort reported until part D), acpi_proc_id_known (ci_acpi_proc_id, 0 on every arm64 CPU); acpi0's FDT attachment (AcpiFdtDriver<G>, a Driver on the Fdt bus over acpi_cd's units, the softc leaked with the node's tag and its coherent copy; no reg: the attach ends, row 440) and acpi_intr_establish/acpi_intr_disestablish over the kernel's registry and IntrHandle. Not named by cfdata[] until part D"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/acpi_machdep.rs::ACPI_FDT_CA"
+native = ["AcpiFdtDriver"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/autoconf.rs"
@@ -3227,6 +3232,11 @@ crate = "kernel"
 lz = ["sys/dev/acpi/acpi.rs"]
 status = "redesigned"
 notes = "N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (acpi_addtask, acpi_dotask, acpi_wakeup) stays a visible gap for the user's F2 and pci_lookup_segment for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::ACPI_CD"
+native = ["ACPI_CD_UNITS", "sys/kernel/dev/arm64/acpi_machdep.rs::AcpiFdtDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::ACPI_TASKQ"

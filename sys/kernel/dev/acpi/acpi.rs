@@ -204,7 +204,7 @@ use crate::dev::arm64::acpi_machdep::{
 };
 use crate::dev::arm64::cpu::CPU_SUSPENDED;
 use crate::dev::autoconf::{Print, config_found, config_found_sm};
-use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF};
+use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
 use crate::dev::pci::pci::{PCI_DOPM, pci_get_capability, pci_get_powerstate};
 use crate::dev::pci::pcidevs::PCI_VENDOR_INVALID;
 use crate::dev::pci::pcireg::{
@@ -328,6 +328,10 @@ pub static ACPI_LCK: RawRwlock = RawRwlock::new("acpilk");
 
 /// `acpi_softc`: acpi0, once it attached.
 pub static ACPI_SOFTC: OnceStatic<&'static AcpiSoftc> = OnceStatic::new();
+
+/// `acpi_cd`'s units (`cd_devs`, `cd_ndevs`): the machine's attachment of acpi(4) numbers
+/// from them (arm64's `AcpiFdtDriver`).
+pub static ACPI_CD_UNITS: UnitTable = UnitTable::new();
 
 /// `acpi_poll_enabled`: the fixed events are polled (no SCI); the `ACPIDEV_POLL` devices
 /// then ride on that poll instead of `sc_dev_timeout`.
