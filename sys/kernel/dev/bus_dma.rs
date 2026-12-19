@@ -274,6 +274,14 @@ pub trait DmaTag: Sync + 'static {
     /// frees; a tag that is coherent already may answer itself (setting the flag again
     /// changes nothing).
     fn coherent(&'static self) -> DmaRef;
+
+    /// For an IOMMU's tag, the tag it translates over (the entries the C's copy of a tag
+    /// keeps from the tag it copied); `None` for a tag that translates nothing. An IOMMU
+    /// handed one of its own kind's tags wraps that tag's parent instead, so a buffer is
+    /// translated once.
+    fn iommu_parent(&self) -> Option<DmaRef> {
+        None
+    }
 }
 
 /// What an [`MbufMap`] holds.

@@ -29097,7 +29097,7 @@ rust = "sys/kernel/dev/arm64/smmu.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/dev/smmu.rs"]
 status = "redesigned"
-notes = "N7.11b part S (S4): a domain tag over another SMMU tag takes that tag's parent (SMMU_TAGS, the tags' list; the C's copy keeps the parent's entries), the shared core fixture pub(crate); N7.11b part S: smmu(4)'s core in the kernel, 0 unsafe (bsd's copy stays for smmu_acpi until N7.11a part D): the page tables over hal::mem::ptpool (the C's pools and item sizes), the domain's tag a DmaTag over its first caller's (maps and memory through the domain's IOVA), the domain list and the banks under one rwlock (bug 1951), the rollbacks of bugs 1952 and 1954, the EL1 forms without Hyp (bug 1957)"
+notes = "N7.11b part S (S4): a domain tag over another SMMU tag takes that tag's parent (DmaTag::iommu_parent; the C's copy keeps the parent's entries), the shared core fixture pub(crate); N7.11b part S: smmu(4)'s core in the kernel, 0 unsafe (bsd's copy stays for smmu_acpi until N7.11a part D): the page tables over hal::mem::ptpool (the C's pools and item sizes), the domain's tag a DmaTag over its first caller's (maps and memory through the domain's IOVA), the domain list and the banks under one rwlock (bug 1951), the rollbacks of bugs 1952 and 1954, the EL1 forms without Hyp (bug 1957)"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/smmu.rs::SmmuMapState"
 native = ["SmmuMap"]

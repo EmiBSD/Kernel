@@ -107,8 +107,9 @@
 //!   parent's, mapped once at an IOVA of the domain (the C's driver does that with
 //!   `bus_dmamem_alloc` and a map through the SMMU tag): the block's segment is its IOVA.
 //!   A device's tag that is itself an SMMU domain's (a PCI function behind a bridge with a
-//!   stream of its own) is replaced by that tag's parent ([`SMMU_TAGS`], the tags' list):
-//!   the C's copy keeps the parent's entries of such a tag, so a buffer is translated once.
+//!   stream of its own) is replaced by that tag's parent (`DmaTag::iommu_parent`): the C's
+//!   copy keeps the parent's entries of such a tag, so a buffer is translated once. The
+//!   tag answers it itself, so no list of the SMMUs' tags is kept.
 //! - The page tables are `hal::mem::ptpool` items of the core's two pools, their entries
 //!   stored with one atomic store and the next level set once under the domain's
 //!   `levels` lock (`sd_pmap_mtx`), read without it, as the C; `smmu_vp_enter` takes the
@@ -123,7 +124,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use hal::dev::dma::{DmaBlock, DmaBuf, DmaMemory, DmaReq, DmaSeg, DmaSync};
-use hal::ds::list::{List, ListEntry};
+use hal::ds::list::ListEntry;
 use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, PR_NOWAIT, PR_WAITOK};
 use hal::mem::ptpool::PtTable;
@@ -251,22 +252,15 @@ pub struct SmmuTag {
     /// The domain (the C's tag cookie).
     dom: &'static SmmuDomain,
     /// The tag the SMMU's maps are made from (the device's: its sync is kept), never an
-    /// SMMU's own ([`smmu_tag_root`]).
+    /// SMMU's own ([`DmaTag::iommu_parent`]).
     parent: DmaRef,
     /// What [`DmaMemory::alloc`] lent: the parent's block (its mapping's address, its
     /// segment and cookie) and the IOVA range it is mapped at. Found by address on free, the
     /// cold path.
     blocks: Mutexed<Vec<SmmuBlock>>,
-    /// The link in [`SMMU_TAGS`].
-    link: ListEntry<SmmuTag>,
     /// Its copy with `BUS_DMA_COHERENT` ([`DmaTag::coherent`]), made at the first call.
     coherent: OnceStatic<&'static SmmuTag>,
 }
-
-hal::list_adapter!(
-    /// Every SMMU's domain tags, through [`SmmuTag::link`].
-    SmmuTagList: SmmuTag, link
-);
 
 /// A block of [`SmmuTag`]'s memory half.
 struct SmmuBlock {
@@ -306,11 +300,6 @@ struct SmmuIrq {
     /// `cbi_idx`.
     idx: usize,
 }
-
-/// \[`IPL_VM`\] every domain tag of every SMMU, leaked as their domains: how
-/// [`smmu_device_map`] knows a tag it is handed is one of an SMMU's (the C knows by the
-/// copied tag's entries).
-static SMMU_TAGS: Mutexed<List<SmmuTagList>> = Mutexed::new(hal::cpu::intr::IPL_VM, List::new());
 
 /// The core of an interrupt handler's cookie.
 fn irq_of(cookie: &AnyArc) -> &SmmuIrq {
@@ -688,40 +677,27 @@ pub fn smmu_device_map(core: &'static SmmuCore, sid: u32, dmat: DmaRef) -> DmaRe
     if let Some(tag) = dom.tag.get() {
         return *tag;
     }
-    let tag = smmu_tag_new(dom, smmu_tag_root(dmat));
+    // A tag of an SMMU domain (a function behind a bridge whose stream has one) is
+    // replaced by its parent: one translation, never two.
+    let tag = smmu_tag_new(dom, dmat.iommu_parent().unwrap_or(dmat));
     if dom.tag.set(tag).is_err() {
         kpanic(format_args!("smmu_device_map: tag set twice"));
     }
     tag
 }
 
-/// A domain tag over `parent`, leaked as the C's `malloc`'d copy and put on [`SMMU_TAGS`].
+/// A domain tag over `parent`, leaked as the C's `malloc`'d copy.
 fn smmu_tag_new(dom: &'static SmmuDomain, parent: DmaRef) -> &'static SmmuTag {
     let tag = SmmuTag {
         dom,
         parent,
         blocks: Mutexed::new(hal::cpu::intr::IPL_VM, Vec::new()),
-        link: ListEntry::new(),
         coherent: OnceStatic::new(),
     };
     let Some(tag) = MBox::new(M_DEVBUF, M_WAITOK, tag) else {
         kpanic(format_args!("smmu_device_map: out of memory"));
     };
-    let tag: &'static SmmuTag = MBox::leak(tag);
-    SMMU_TAGS.lock().insert_tail(tag);
-    tag
-}
-
-/// The tag a new domain's maps go through when a device's tag is `dmat`: `dmat`, or, when
-/// it is an SMMU domain's own (a function behind a bridge whose stream has one), that tag's
-/// parent. The C's copy of such a tag keeps the entries no SMMU replaces, which are its
-/// parent's, and replaces the rest with the new domain's: one translation, never two.
-fn smmu_tag_root(dmat: DmaRef) -> DmaRef {
-    SMMU_TAGS
-        .lock()
-        .iter()
-        .find(|t| core::ptr::addr_eq(core::ptr::from_ref(*t), core::ptr::from_ref(dmat)))
-        .map_or(dmat, |t| t.parent)
+    MBox::leak(tag)
 }
 
 /// `smmu_domain_lookup(sc, sid)`: stream `sid`'s domain, made if there is none yet (bug
@@ -1529,6 +1505,11 @@ impl DmaTag for SmmuTag {
             kpanic(format_args!("smmu: coherent copy set twice"));
         }
         copy
+    }
+
+    /// The tag the domain's maps and memory go through: the C's copy keeps its entries.
+    fn iommu_parent(&self) -> Option<DmaRef> {
+        Some(self.parent)
     }
 }
 
@@ -2580,7 +2561,6 @@ pub(crate) mod tests {
             dom,
             parent: p,
             blocks: Mutexed::new(hal::cpu::intr::IPL_VM, Vec::new()),
-            link: ListEntry::new(),
             coherent: OnceStatic::new(),
         }))
     }
