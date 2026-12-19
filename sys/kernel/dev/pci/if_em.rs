@@ -2366,11 +2366,19 @@ pub fn em_stop(sc: &'static EmCore, softonly: bool) {
     });
 
     em_intr_barrier(sc);
-    ifq_barrier(ifp.if_snd());
+    // Before `if_attach` (the EP80579's failed deferred attach) the send queue is not
+    // made yet: the C's `ifq_barrier` returns at once on its NULL serializer
+    // (ifq.c:191-194), and clearing a zeroed queue's oactive changes nothing.
+    let snd = ifp.rt.get().map(|rt| &rt.if_snd);
+    if let Some(snd) = snd {
+        ifq_barrier(snd);
+    }
 
     kassert!(ifp.if_flags.get() & IFF_RUNNING == 0);
 
-    ifq_clr_oactive(ifp.if_snd());
+    if let Some(snd) = snd {
+        ifq_clr_oactive(snd);
+    }
     ifp.if_timer.set(0);
 
     em_free_transmit_structures(sc);
@@ -4916,6 +4924,33 @@ mod tests {
         assert_eq!(em_tx_harvest(sc, &mut tx), (1, true));
         assert_eq!(tx.tail, 1);
         assert!(!em_tx_pkt(&mut tx.pkts, 0).map.is_loaded());
+    }
+
+    #[test]
+    fn a_stop_before_if_attach_skips_the_send_queue_and_frees_the_slots() {
+        // em_defer_attach's failure branch (every EP80579 while NGCU is 0) stops the
+        // adapter before em_setup_interface: the C's ifq_barrier returns on the queue's
+        // NULL serializer; here the queue does not exist yet and is left alone.
+        let _g = crate::net::if_::tests::setup();
+        let (sc, _back) = core(em_82540, &[]);
+        let ifp = sc.ifp();
+        assert!(ifp.rt.get().is_none());
+        {
+            let que = sc.que(0);
+            let mut tx = que.tx.lock();
+            em_encap(sc, que, &mut tx, frame(60, |i| i as u8))
+                .map_err(drop)
+                .expect("mapped");
+        }
+        ifp.if_flags.set(ifp.if_flags.get() | IFF_RUNNING);
+        ifp.if_timer.set(5);
+
+        em_stop(sc, true);
+
+        assert_eq!(ifp.if_flags.get() & IFF_RUNNING, 0);
+        assert_eq!(ifp.if_timer.get(), 0);
+        assert!(ifp.rt.get().is_none());
+        assert!(sc.que(0).tx.lock().pkts.is_none());
     }
 
     #[test]
