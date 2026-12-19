@@ -1313,7 +1313,9 @@ ufsopts_dirhash_mfs := disk_login + " " + \
 # are assembled degraded and their files still read; no chunk may come up under another
 # chunk's metadata (`roaming device`). Then the CONCAT volume is deleted (`bioctl -d`) and
 # the degraded RAID 1 rebuilt onto its freed chunk sd0e (`bioctl -R`, 14 MB), waited for
-# until its volume line reads Online, and its file read back. `v LEVEL` prints the sd unit
+# until its volume line reads Online (200 s at most, so the boot's limit is 300), and its file
+# read back (`wr`, not `r`: ksh(1) predefines `r` as an alias of `fc -s`, so `r() {..}` is a
+# syntax error and a bare `r` runs the previous command again). `v LEVEL` prints the sd unit
 # and status of the volume of that level (bioctl's volume line: name and number, status,
 # size, unit, level, then a rebuild's percentage or the cache mode). The volumes' sd units differ per arch
 # (arm64's boot disk is a vioblk too: sd4), so the scripts find them in `hw.disknames`. The
@@ -1393,15 +1395,15 @@ softraid_check := disk_login + " " + sr_pass + sr_cat + \
     "--expect ': m10f-raid6-42' --expect ': m10f-concat-42' --expect ': m10f-raid1c-42' --expect ': m10f-crypto-42' " + \
     "--expect 'softraid0: RAID 1C volume attached as sd' --expect 'softraid0: CRYPTO volume attached as sd' " + \
     "--expect 'unlocked-42' --expect 'hw.sensors.softraid0.drive0=online'"
-softraid_degraded := disk_login + " " + sr_cat + \
+softraid_degraded := disk_login + " --timeout 300 " + sr_cat + \
     "--send-after '# ' --send 'bioctl softraid0; sr_cat\\n' " + \
     "--send-after 'cat-done-42' --send 'v() { bioctl softraid0 | while read a b c d e f g; do [ \"$f\" = $1 ] && echo $e $c; done; }\\n' " + \
     "--send-after '# ' --send 'c2() { mount -r /dev/$1a /mnt && echo \"rebuilt: $(cat /mnt/m10f.txt)\" && umount /mnt; }\\n' " + \
     "--send-after '# ' --send 'w1() { set -- $(v RAID1); [ \"$2\" = Online ]; }\\n' " + \
-    "--send-after '# ' --send 'r() { i=0; until w1 || [ $i -ge 300 ]; do i=$((i+1)); sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'wr() { i=0; until w1 || [ $i -ge 200 ]; do i=$((i+1)); sleep 1; done; }\\n' " + \
     "--send-after '# ' --send 'set -- $(v CONCAT); bioctl -d $1 && echo del-$((40+2))\\n' " + \
     "--send-after 'del-42' --send 'set -- $(v RAID1); bioctl -R /dev/sd0e $1 && echo rb-$((40+2))\\n' " + \
-    "--send-after 'rb-42' --send 'r; set -- $(v RAID1); echo r1-$2-$((40+2)); c2 $1\\n' " + \
+    "--send-after 'rb-42' --send 'wr; set -- $(v RAID1); echo r1-$2-$((40+2)); c2 $1\\n' " + \
     "--expect 'trying to bring up' --expect 'Degraded' --expect ': m10f-raid1-42' --expect ': m10f-raid6-42' --expect 'cat-done-42' " + \
     "--expect 'del-42' --expect 'rb-42' --expect 'r1-Online-42' --expect 'rebuilt: m10f-raid1-42' " + \
     "--reject 'roaming device'"
