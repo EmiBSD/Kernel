@@ -26395,7 +26395,7 @@ rust = "sys/kernel/vm/km.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_km.rs", "sys/uvm/uvm_extern.rs", "sys/kern/vfs_biomem.rs", "sys/arch/arm64/arm64/vm_machdep.rs", "sys/arch/arm64/arm64/bus_space.rs", "sys/arch/arm64/arm64/bus_dma.rs"]
 status = "redesigned"
-notes = "N3.2: km_alloc/km_free, uvm_km_pgremove_intrsafe, the kv_*/kp_*/kd_* modes (kp_dma* stay in bsd's uvm_km.rs), no_constraint and the kmem_*_mode structs in the kernel crate, over the KmMaps bridge (the kernel maps, N3.5); N3.3: the page system is the kernel's (kernel::vm::page), so the KmPages bridge is gone and km_alloc/km_free work in the C's order over page lists (km_alloc: the pages, then the space, then the mappings; km_free: the range's pages on one list, the mappings removed, the list freed); kp_nomem/kp_pageable on the host double report LZ's unported line again (kernel::base::prf); holds the KernelMapper token (adopt_mapper from machine::pmap's pmap_bootstrap, lent to the legacy wrappers by legacy_mapper until N7); implements hal's PageMemory (KmBuf) and ModuleMemory (the module loader, gone with it at the N5 close, decision 47); N3.5 S1: the kernel maps' slots (kernel_map, kmem_map, exec_map, phys_map: OnceStatic<&'static VmMap>, install_submap, map_of, is_kernel_map) and uvm_km_pgremove (from bsd's uvm_km.rs, whose copy stays until the flip); uvm_km_init over a static kernel_map_store, uvm_km_suballoc, VM_KERNEL_SPACE_SIZE (from uvm_param.rs: a moved row at S2); Extracted, KernelWindow, uvm_map_extract_window and foreign_window (a window minted only from uvm_map_extract's result, unmapped by its drop); dma_memory (KmBuf's DMA-reachable provider); N3.5 S2: the KmMaps bridge is gone: a mode's virtual space is uvm_map/uvm_unmap of the kernel's own map in its slot (kernel_map from uvm_km_init, kmem_map from kmeminit, exec_map/phys_map from cpu_startup, install_submap), km_allocva sleeps on the map's address; kp_dma* are bsd's sys/kern/vm_bsd.rs; N5.1: the buffer cache's kva arena as BufArena (buf_mem_init's uvm_map of kernel_map, PROT_NONE; fake ranges no arena reuses without an MMU) handing out BufSlots of MAXPHYS, the only addresses BufSlot::map enters a buffer's pages at (KernelMapper::kenter_frames) and BufArena::unmap takes a view back to (buf_unmap); physio's window as PhysWindow (vm_machdep.c's vmapbuf/vunmapbuf: kv_physwait space, the user pmap's extract per wired page, the token's kenter; kremove and km_free on drop), made only by glue's DeviceLock::vmapbuf over the range it wired and borrowing it, the address only, no slice; KV_PHYSWAIT moved here (arm64's copy, vmapbuf and vunmapbuf left vm_machdep.rs and the machine contract with physio's switch); lz gains sys/kern/vfs_biomem.rs and sys/arch/arm64/arm64/vm_machdep.rs; N7.0: map_device and unmap_device (bus_space_map's and bus_space_unmap's bodies: the device window by KernelMapper::device_va, else km_alloc(kv_any, kp_none, kd_nowait); hal's map_device/unmap_device; km_free unless the space is the window's, never reused), cfg(aarch64) as the token's device entries; lz gains sys/arch/arm64/arm64/bus_space.rs; N7.0 (commit 4): bus_dma_memory(coherent), hal::dev::dma::DmaMemory for a bus with no IOMMU (KmBusDma: _dmamem_alloc_range of one segment then _dmamem_map in the C's order and cache choice, _dmamem_unmap then _dmamem_free; the direct map without an MMU); lz gains sys/arch/arm64/arm64/bus_dma.rs; review N1: map_device takes one page at least (an empty block's page), so the device window is asked whole pages only; N7.2c c2: tlb_window (feature qemu, arm64), the CPU self-check's window: km_alloc(kv_any, kp_none) space mapped by hal::cpu::qemu::TlbWindow through the token"
+notes = "N3.2: km_alloc/km_free, uvm_km_pgremove_intrsafe, the kv_*/kp_*/kd_* modes (kp_dma* stay in bsd's uvm_km.rs), no_constraint and the kmem_*_mode structs in the kernel crate, over the KmMaps bridge (the kernel maps, N3.5); N3.3: the page system is the kernel's (kernel::vm::page), so the KmPages bridge is gone and km_alloc/km_free work in the C's order over page lists (km_alloc: the pages, then the space, then the mappings; km_free: the range's pages on one list, the mappings removed, the list freed); kp_nomem/kp_pageable on the host double report LZ's unported line again (kernel::base::prf); holds the KernelMapper token (adopt_mapper from machine::pmap's pmap_bootstrap, lent to the legacy wrappers by legacy_mapper until N7); implements hal's PageMemory (KmBuf) and ModuleMemory (the module loader, gone with it at the N5 close, decision 47); N3.5 S1: the kernel maps' slots (kernel_map, kmem_map, exec_map, phys_map: OnceStatic<&'static VmMap>, install_submap, map_of, is_kernel_map) and uvm_km_pgremove (from bsd's uvm_km.rs, whose copy stays until the flip); uvm_km_init over a static kernel_map_store, uvm_km_suballoc, VM_KERNEL_SPACE_SIZE (from uvm_param.rs: a moved row at S2); Extracted, KernelWindow, uvm_map_extract_window and foreign_window (a window minted only from uvm_map_extract's result, unmapped by its drop); dma_memory (KmBuf's DMA-reachable provider); N3.5 S2: the KmMaps bridge is gone: a mode's virtual space is uvm_map/uvm_unmap of the kernel's own map in its slot (kernel_map from uvm_km_init, kmem_map from kmeminit, exec_map/phys_map from cpu_startup, install_submap), km_allocva sleeps on the map's address; kp_dma* are bsd's sys/kern/vm_bsd.rs; N5.1: the buffer cache's kva arena as BufArena (buf_mem_init's uvm_map of kernel_map, PROT_NONE; fake ranges no arena reuses without an MMU) handing out BufSlots of MAXPHYS, the only addresses BufSlot::map enters a buffer's pages at (KernelMapper::kenter_frames) and BufArena::unmap takes a view back to (buf_unmap); physio's window as PhysWindow (vm_machdep.c's vmapbuf/vunmapbuf: kv_physwait space, the user pmap's extract per wired page, the token's kenter; kremove and km_free on drop), made only by glue's DeviceLock::vmapbuf over the range it wired and borrowing it, the address only, no slice; KV_PHYSWAIT moved here (arm64's copy, vmapbuf and vunmapbuf left vm_machdep.rs and the machine contract with physio's switch); lz gains sys/kern/vfs_biomem.rs and sys/arch/arm64/arm64/vm_machdep.rs; N7.0: map_device and unmap_device (bus_space_map's and bus_space_unmap's bodies: the device window by KernelMapper::device_va, else km_alloc(kv_any, kp_none, kd_nowait); hal's map_device/unmap_device; km_free unless the space is the window's, never reused), cfg(aarch64) as the token's device entries; lz gains sys/arch/arm64/arm64/bus_space.rs; N7.0 (commit 4): bus_dma_memory(coherent), hal::dev::dma::DmaMemory for a bus with no IOMMU (KmBusDma: _dmamem_alloc_range of one segment then _dmamem_map in the C's order and cache choice, _dmamem_unmap then _dmamem_free; the direct map without an MMU); lz gains sys/arch/arm64/arm64/bus_dma.rs; review N1: map_device takes one page at least (an empty block's page), so the device window is asked whole pages only; N7.2c c2: tlb_window (feature qemu, arm64), the CPU self-check's window: km_alloc(kv_any, kp_none) space mapped by hal::cpu::qemu::TlbWindow through the token; N7.11c: dcache_wbinv_range (cpu_dcache_wbinv_range for the kernel's DMA tag's PREREAD and POSTREAD, with its test record)"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamem_alloc_range"
 native = ["KmBusDma::alloc"]
@@ -30134,6 +30134,105 @@ lz = "sys/arch/arm64/dev/agintc.rs::agintc_attached"
 native = []
 kind = "dropped"
 reason = "not in the C: cpu.rs's qemu self-check sums both GICs' IPI counts (agintc_ipi_count is 0 before the GICv3 attached)"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/bus_dma.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/bus_dma.rs"]
+status = "redesigned"
+notes = "N7.11c: arm64's bus_dma(9) map half in the kernel, the tag every FDT node's fa_dmat starts from: BusDmaTag (mainbus's two statics, MAINBUS_DMA_TAG and its coherent copy, and simplebus's translating tag for a bus whose chain has dma-ranges, leaked, with its coherent twin made once), its maps BusDmaMap (the segments written straight into the caller's array, the CPU's side an MArray of SyncSeg in M_DEVBUF only on a tag that is not coherent: F4), the loads (_dmamap_load_buffer's rules, the chain, the raw runs without _ds_vaddr), the sync (the barrier alone for a coherent tag or a raw map, else the C's walk; POSTREAD is dc civac, F1, row 2000), each segment translated once after the load through FdtBus::dma_addr (rows 2001, 2003); bus_dma_init; the bounce not ported, a visible unported! (F2)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::NO_VA"
+native = []
+kind = "dropped"
+reason = "the bounce's -1 for no bounce page (_ds_bounce_va): the bounce is not ported (F2 of N7.11c, a visible unported! at the C's two tests), so a segment has no bounce address"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::BUS_DMA_HIGH_PAGES"
+native = ["bus_dma_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::BUS_DMA_BOUNCE_PAGES"
+native = []
+kind = "dropped"
+reason = "the bounce pages' count, grown at every create and never lowered (row 2005), read only by the mainbus0 dma kstat: neither the bounce (F2) nor kstat(4) is ported"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::BUS_DMA_BOUNCES"
+native = []
+kind = "dropped"
+reason = "the bounce copies' count, read only by the mainbus0 dma kstat: neither the bounce (F2) nor kstat(4) is ported"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::dmamap_size"
+native = []
+kind = "dropped"
+reason = "the bytes of LZ's map record with its trailing segments; the map is a typed BusDmaMap with an MArray of SyncSeg, sized by the compiler"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_create"
+native = ["BusDmaTag::new_map", "BusDmaTag::map_create"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_destroy"
+native = []
+kind = "dropped"
+reason = "the map is a Box<dyn DmaMap> whose drop frees it and its MArray of SyncSeg (M_DEVBUF); with no bounce pages (F2) there is nothing else to give back"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load"
+native = ["BusDmaMap::load_kva"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load_mbuf"
+native = ["BusDmaMap::load_chain"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load_uio"
+native = []
+kind = "dropped"
+reason = "no kernel caller loads a uio yet (kernel::dev::bus_dma's doc: load_uio comes with its first user); its USERSPACE form records user addresses a later sync uses in the current address space (row 2006)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::dmamap_add_chunk"
+native = ["BusDmaMap::add_chunk", "BusDmaMap::chunk"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load_raw"
+native = ["BusDmaMap::load_runs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_unload"
+native = ["BusDmaMap::unload", "BusDmaMap::empty"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_sync"
+native = ["BusDmaMap::sync", "CacheOp::of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamem_alloc"
+native = ["sys/kernel/vm/km.rs::bus_dma_memory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamem_mmap"
+native = []
+kind = "dropped"
+reason = "no kernel caller maps DMA memory into a process yet (kernel::dev::bus_dma's doc: _dmamem_mmap comes with its first user)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load_buffer"
+native = ["BusDmaMap::load_buffer", "Cursor"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/ampintc.rs"
