@@ -98,8 +98,9 @@
 //! (`struct ksensor`, `struct ksensordev`), with the sysctl node `hw.sensors`. Drivers embed a
 //! [`Ksensordev`] and its [`Ksensor`]s, attach them ([`sensor_attach`],
 //! [`sensordev_install`]) and write the values; [`sensor_task_register_shared`] runs a
-//! driver's refresh function every `period` seconds on the `sensors` task queue; `sysctl hw.sensors`
-//! copies a device or a sensor out as `struct sensordev` or `struct sensor`.
+//! driver's refresh function every `period` seconds on the `sensors` task queue;
+//! `sysctl hw.sensors` copies a device or a sensor out as `struct sensordev` or
+//! `struct sensor`.
 //!
 //! Upstream: sys/kern/kern_sensors.c @ 3ce1f3f79392
 //! Upstream: sys/sys/sensors.h @ 3ce1f3f79392
