@@ -143,7 +143,6 @@ use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::device::M_DEVBUF;
 use crate::dev::scsi::scsiconf::XsBox;
 use crate::net::mbuf::{Mbuf, MbufBox};
 
@@ -775,7 +774,7 @@ pub fn bus_dma_selftest(tag: DmaRef) {
     // Two pages of kernel memory from offset 100: one segment at most a page each through the
     // paged map, the length whole; synced as a read and back; then through the coherent copy.
     let by = Owner(());
-    match MArray::new(M_DEVBUF, M_NOWAIT, 2 * P + 100, |_| 0u8) {
+    match MArray::new(crate::dev::device::M_DEVBUF, M_NOWAIT, 2 * P + 100, |_| 0u8) {
         Some(lin) => {
             let addr = lin.as_ptr().addr() + 100;
             let check = |r: Result<usize, Errno>, segs: &[DmaSeg], most: usize| {
@@ -1654,7 +1653,9 @@ mod tests {
 
     /// The midlayer's own buffer of `len` bytes.
     fn owned(len: usize) -> XsData {
-        XsData::Owned(MArray::new(M_DEVBUF, M_WAITOK, len, |_| 0u8).expect("a buffer"))
+        XsData::Owned(
+            MArray::new(crate::dev::device::M_DEVBUF, M_WAITOK, len, |_| 0u8).expect("a buffer"),
+        )
     }
 
     /// A transfer map of `nsegs` segments of up to a page, for up to `size` bytes.
