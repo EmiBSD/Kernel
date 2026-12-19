@@ -53,7 +53,10 @@ the attach, detach and activate; what the attach builds goes in a slot of it. vi
 `OnceStatic<MArc<ViorndCore>>`: the core is built whole at attach, because the timeout, the
 transport's interrupt and the node all hold it (`sys/kernel/dev/pv/viornd.rs:133`). Fields
 that change after the attach sit inside the lock that guards them (`Mutexed<ViorndState>` at
-`IPL_NET`): the data inside the lock, never beside it.
+`IPL_NET`): the data inside the lock, never beside it. Driver memory is
+`crate::dev::device::M_DEVBUF`; an `M_WAITOK` request answers `Some`, as the C's `malloc`
+never fails, and a driver that gets `None` panics with its function's name
+(`kpanic(format_args!("acpige_attach: out of memory"))`, `sys/kernel/dev/acpi/acpige.rs`).
 
 **The `impl Driver`.** The C's `struct cfattach` and `struct cfdriver`, typed
 (`sys/kernel/dev/device.rs`, `Driver`):
@@ -105,7 +108,10 @@ pub static VIORND_CD: Cfdriver = Cfdriver::new(b"viornd", DV_DULL, CD_COCOVM);
 
 The row's place, locators, parents (`PV_VIRTIO`), flags and `FSTATE_STAR` are the C's
 `ioconf.c` row for the same line of `GENERIC`: `boot -c` and UKC list it, so they never
-change. The comment `// N: name* at parent?` is how `cargo xtask drivers` reads the row's
+change. A row for a line the table did not have yet goes last, after `cpu*` and before the
+free slots, so no `pv[]` index moves, and `NCFDATA` grows by one in both its values (with
+and without `multiprocessor`); the table's own order is already not `config(8)`'s (N7.14c's
+`77: acpige* at acpi?`). The comment `// N: name* at parent?` is how `cargo xtask drivers` reads the row's
 driver; `.native(&VIORND)` is its attachment. The `Cfdriver` stub only gives UKC its name
 (scaffolding, `docs/SCAFFOLDING.md`). amd64's table is not touched before N10 (decision 44).
 
@@ -144,9 +150,14 @@ in `GENERIC`.
 - **Interrupts**: `arm_intr_establish_fdt(node, level, IntrHandler::Shared(f, arg), name)`
   (`sys/kernel/dev/arm64/intr.rs:886`, and its `_idx`/`_cpu` forms) returns an `IntrHandle`;
   `f(&AnyArc, &InIrq) -> i32` gets back the counted handle `arg` (the softc or the record
-  the handler needs), named by its type with `downcast_ref`.
-- **DMA memory**: `DmaBuf::alloc(km::bus_dma_memory(fa.dma_coherent), &req)`; maps through
-  the bus's tag. Correct for a node with no `iommus` (section 9).
+  the handler needs), named by its type with `downcast_ref`. The `name` is `&'static` (the
+  interrupt's event counter keeps it): the C's `dv_xname` is a copy of the device's name
+  leaked once into an `M_DEVBUF` block (`ppb_intrname`, `sys/kernel/dev/pci/ppb.rs`; every
+  bus below names it the same way).
+- **DMA memory**: `fa.dmat()` is the node's tag, mapped through its IOMMU when it names one
+  (`iommus`, or a bus an IOMMU translates; the C's `iommu_device_map`, N7.11b/c): maps with
+  `map_create` and memory with `DmaBuf::alloc(fa.dmat().memory(), &req)`.
+  `km::bus_dma_memory(fa.dma_coherent)` is correct only for a node no IOMMU translates.
 - **Clocks, resets, pins, regulators**: `kernel::dev::ofw::{ofw_clock, ofw_pinctrl, ...}`,
   the C's `clock_enable`, `pinctrl_byname`, with the C's names.
 - **Children**: a bus driver offers its child nodes with `config_found_sm` and a fresh
@@ -187,12 +198,12 @@ in `GENERIC`.
 - **Interrupts**: `pa.pc.intr_map(pa)` (or `intr_map_msi`, `intr_map_msix`), then
   `pa.pc.intr_establish(ih, level, cpu, IntrHandler::Shared(f, arg), name)`, which returns the
   `PciEstablished` the detach hands to `intr_disestablish`; `intr_string(ih)` is the attach
-  line's text.
+  line's text. `name` is `&'static`, as fdt's.
 - **DMA**: `pa.dmat` is the bus's tag for maps (`map_create`) and, through `memory()`, for
   the memory a controller shares with the device (`DmaBuf::alloc(dmat.memory(), ..)`, the C's
   one `sc_dmat`): both halves from the function's tag are correct behind an IOMMU (the
-  SMMU's tag is the function's). `km::bus_dma_memory(coherent)` is correct only without one
-  (section 9). A host adapter
+  SMMU's tag is the function's). `km::bus_dma_memory(coherent)` is correct only without one.
+  A host adapter
   (mpi(4), N7.7c; nvme(4), N7.7a) takes its command memory from that tag: one buffer for the
   frames or queues inside its state lock, and an `XsMap` per slot for the transfers.
 - **Bridges**: a driver that is itself a bus (ppb(4)) offers a `PciBusArgs` with
@@ -301,9 +312,25 @@ in `GENERIC`.
   `ENXIO` on arm64). A table is read through `sysdefs::abi_pod!` layouts with
   `hal::user::pod_from_bytes`, in bounds.
 - **Interrupts**: `acpi_intr_establish(aaa.irq[i], aaa.irq_flags[i], level,
-  IntrHandler::Shared(f, arg), name)` (arm64's `kernel::dev::arm64::acpi_machdep`).
+  IntrHandler::Shared(f, arg), name)` (arm64's `kernel::dev::arm64::acpi_machdep`), `name`
+  `&'static` as fdt's. `aaa.irq` is `_CRS`'s interrupts in order, `aaa.nirq` of them (at
+  most 8).
 - **The namespace**: under `acpi_lock()` (`aml_evalname`, `aml_evalinteger`,
   `aml_parse_resource` take the lock's witness); a child attaches with the lock released.
+  The C's `sc_acpi` (the parent, acpi0) is `acpi_softc()`, `None` before acpi0 attached and
+  in a host test.
+- **Tasks**: a handler that must run on the acpi thread (it evaluates AML) is queued with
+  `acpi_addtask(AcpiTask::Node(f, node, arg))` and the thread woken with `acpi_wakeup`, from
+  an interrupt too: `f(&mut AmlLock, NodeId, i32)` gets the device's namespace node, which
+  the C's handler reads from the softc it is given, and the C's integer (acpige(4),
+  `sys/kernel/dev/acpi/acpige.rs`; N7.14c). The queue's item is the C's 32 bytes.
+- **Tests**: a namespace of the test's own, under `dsdt::AML_TEST_LOCK` and with
+  `aml_test_reset`, `aml_create_defaultobjects` and `acpi_parse_aml` over a hand-assembled
+  block whose comment gives its ASL; the task pool made with `ACPIWQPOOL.init(IPL_BIO, 0,
+  "acpiwqpl")`, a queued task run with `acpi_dotask`. acpige(4)'s `machine()` is the model
+  (`sys/kernel/dev/acpi/acpige.rs`, `mod tests`). No controller is registered on the host:
+  `acpi_intr_establish` answers `None`, so the refusal path is a host test and the
+  establishment a smoke's.
 - The IORT's children attach on `kernel::dev::arm64::acpiiort::AcpiiortBus`
   (`AcpiiortAttachArgs`: the table and the node's offset).
 
@@ -415,20 +442,58 @@ names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that
 the list N7's close carries (decision 45 (4)).
 
 Before the commit, beside the checklist: the attach line and the unit numbers are the C's on
-the same QEMU machine (`cargo xtask diff-openbsd probe` shows OpenBSD's dmesg), the
+the same QEMU machine (`cargo xtask diff-openbsd probe` shows OpenBSD's dmesg; `--acpi`
+boots arm64's ACPI machine, smoke-acpi's, since N7.14c), the
 `<TESTS>` zone drives the probe, the attach and each failure path, and `just build` and
 `just cargo check -p kernel --tests` pass.
 
 ## 9. Where the guide stops today
 
-The test of section 1, walked on N7.6's tree. It holds for a driver on fdt, virtio or pci
-with no device node of its own and no IOMMU. It fails, and the driver waits, for:
+The test of section 1, walked on N7.6's tree and run for real at N7.14c (below). It holds
+for a driver on fdt, virtio, pci or acpi with no device node of its own. It fails, and the
+driver waits, for:
 
 | Case | What must be opened | Paid by |
 |---|---|---|
 | A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | `bsd`'s `conf.rs` switch tables | N8 (`Devsw`, the roles `CharDevice`, `BlockDevice`) |
-| DMA behind an IOMMU (an fdt node with `iommus`, pci behind smmu(4)) | `bsd`'s smmu and `iommu_device_map`; `km::bus_dma_memory` maps no IOMMU | N7.11 (`Iommu`, with smmu) |
 | A bus not yet in the kernel (i2c, ...) | that bus's `bsd` module | the bus's N7 slice |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
 A BAR is not a case: `pci_mapreg_map` (section 4) maps it in one call since N7.10a.
+
+DMA behind an IOMMU was a case until N7.11b/c: an fdt node's `fa.dmat()` and a PCI
+function's `pa.dmat` are mapped through smmu(4) by the kernel (section 4).
+
+### The test, run (N7.14c)
+
+Walked on `main` at d2430c85 (2026-12-19) with acpige(4) (`sys/dev/acpi/acpige.c`, 128
+lines, the ACPI Generic Event Device, `ACPI0013`), a driver of arm64's `GENERIC` that LZ never
+ported, written from this guide first and the C second by one agent who logged every fact
+the guide did not give.
+
+- Under `sys/`, the slice changed `sys/kernel/dev/acpi/acpige.rs` (new),
+  `sys/kernel/dev/acpi/mod.rs` (its declaration), `sys/kernel/dev/acpi/acpi.rs` (one task
+  variant, below), `sys/kernel/dev/acpi/acpivar.rs` (a doc sentence) and the registry row
+  in `sys/bsd/arch/arm64/conf/ioconf.rs`. Nothing of `hal`, `abi`, `entry`, `sysdefs` or
+  another `bsd` file; no `unsafe` or `// SAFETY:`; no bridge (35). Outside `sys/`: the
+  records every slice carries (`lineage.toml`'s `[[extra]]`, smoke-acpi's expectation,
+  these docs) and `tools/xtask` (below).
+- `cargo xtask unsafe-report`: kernel 0, hal 273, bsd 3,397 before and after.
+- The lines: smoke-acpi (GICv2) and smoke-gicv3's ACPI boot (GICv3) print `acpige0 at acpi0
+  irq 41` where they printed `"ACPI0013" at acpi0 not configured`; OpenBSD 8.0 prints the
+  same line on the same machine (`cargo xtask diff-openbsd --arch arm64 --acpi probe`).
+  Every other line of both boots is as before.
+- Verdict: passed as the user reads the test (F2 of N7.14c, 2026-12-19: under `sys/`, only
+  `sys/kernel/dev/` and the registry row); read strictly (the driver's own file and its
+  `mod` line), it failed at the acpi thread's task and the midlayer change fixed it.
+
+| Finding | Where the guide stopped | Now |
+|---|---|---|
+| An ACPI driver's task for the acpi thread | `AcpiTask` was a closed enum of acpi.c's own handlers: a driver could not queue its own | `AcpiTask::Node(f, node, arg)` in `acpi.rs`; section 4's acpi "Tasks" |
+| The interrupt's name | `&'static`, not said; every driver carries its own copy of `ppb_intrname` (acpige's is the eighth) | Section 4 says it; one helper in `kernel::dev::device` for the eight is a `mechanical` follow-up at N7.14's close (U538) |
+| acpi0 from a child (`sc_acpi`) | Not said | `acpi_softc()`, section 4 |
+| An ACPI driver's host tests | No fixture named (the other buses have one) | Section 4's acpi "Tests", acpige's `machine()` |
+| OpenBSD's line on the same machine (section 8) | `diff-openbsd probe` booted arm64 without ACPI only | `--acpi` (an `xtask:` commit of N7.14c) |
+| The registry row of a new line | Its place and `NCFDATA` not said | Section 3 |
+| Driver memory, `M_WAITOK`'s `None` | Where `M_DEVBUF` is, and what a driver does with `None` | Section 3 |
+| The IOMMU row of this table | Stale since N7.11b/c (`fa.dmat()` maps through smmu(4)) | Removed; section 4's fdt "DMA memory" |
