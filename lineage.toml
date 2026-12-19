@@ -3285,9 +3285,13 @@ adapted_by = ["sys/kernel/base/sysctl.rs"]
 [[module]]
 rust = "sys/bsd/dev/acpi/ipmi_acpi.rs"
 lz = ["sys/dev/acpi/ipmi_acpi.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/ipmi.rs"]
-notes = "N7.12b B.4: the softc's header is the device alone (struct ipmi_softc is the kernel's core, found by unit for ipmi_activate); the attach calls the kernel's ipmi_attach_common with its IpmiAttachArgs and a map over acpi0's memory tag (km::map_device; arm64's acpi0 has no I/O tag). Stays in bsd until N7.11a's ACPI bus"
+status = "redesigned"
+unsafe_left = [
+    { item = "impl Softc for IpmiAcpiSoftc", paid_by = "N7" },
+    { item = "ipmi_acpi_match", paid_by = "N7" },
+    { item = "ipmi_acpi_attach", paid_by = "N7" },
+]
+notes = "unsafe_left is N7.11a's (the ACPI device move; paid_by names N7): the zero-bits Softc, the match's and the attach's aux and softc casts. N7.12b (review N3): redesigned under U34, as it gained a behaviour of its own: an I/O space interface is a failed map on arm64 where the C crashes on acpi0's NULL sc_iot. N7.12b B.4: the softc's header is the device alone (struct ipmi_softc is the kernel's core, found by unit for ipmi_activate); the attach calls the kernel's ipmi_attach_common with its IpmiAttachArgs and a map over acpi0's memory tag (km::map_device; arm64's acpi0 has no I/O tag). Stays in bsd until N7.11a's ACPI bus"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/pluart_acpi.rs"

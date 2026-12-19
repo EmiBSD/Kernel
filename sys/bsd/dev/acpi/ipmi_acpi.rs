@@ -40,6 +40,7 @@
 //! interrupts are ignored (the driver polls). The rest is `ipmi_attach_common`.
 //!
 //! Upstream: sys/dev/acpi/ipmi_acpi.c @ 3ce1f3f79392
+//! LZ: sys/dev/acpi/ipmi_acpi.rs@e8249449d905
 //!
 //! amd64's GENERIC has `ipmi0 at acpi? disable` (enabled with `boot -c`), arm64's `ipmi* at
 //! acpi?`. QEMU's `isa-ipmi-kcs` (amd64 `q35`) puts an `IPI0001` device in its DSDT, whose
@@ -52,6 +53,21 @@
 //! - The softc's own members are `Cell`s (autoconfiguration hands out zeroed softcs);
 //!   `sc_iotype` is a byte (`b'i'`, `b'm'`, 0 for none).
 //! - `_IFT` and `_SRV` are truncated to `int` as the C's assignments do.
+//! - An I/O space interface (`_CRS`'s first descriptor an I/O port) is a failed map on
+//!   arm64 (`ipmi_attach_common`'s `bus_space_map(..) failed` line and its stop), where the
+//!   C maps through acpi0's `sc_iot`, which arm64's `acpi_machdep.c` leaves NULL, and
+//!   crashes (`docs/OPENBSD_BUGS.md` 1709). A memory one maps through the kernel's device mapping
+//!   (`kernel::vm::km::map_device`, arm64's only, hence the `target_arch` pair of
+//!   `map_mem`; amd64's acpi0 and its I/O ports are N10's).
+//!
+//! ## Redesign
+//! - `struct ipmi_acpi_softc`'s embedded `struct ipmi_softc` is the kernel's core
+//!   (`kernel::dev::ipmi::IpmiCore`, N7.12b): the softc keeps the device header, and the
+//!   attach hands the kernel's `ipmi_attach_common` its unit, name, `IpmiAttachArgs` and a
+//!   map over acpi0's tags (`ipmi_acpi_map`, the C's `iaa_iot`/`iaa_memt`); the activate
+//!   finds the core by the unit (`ipmi_core`). docs/SCAFFOLDING.md, until the ACPI bus is
+//!   the kernel's (N7.11a). The `unsafe` left (the zero-bits `Softc`, the match's and the
+//!   attach's aux and softc casts) is `lineage.toml`'s `unsafe_left`.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
@@ -129,7 +145,7 @@ fn ipmi_acpi_activate(self_: &Device, act: i32) -> Result<(), Errno> {
 /// `bus_space_map(iaa_iot or iaa_memt, addr, size, 0, &ioh)`: acpi0's memory tag maps
 /// physical addresses as they are (arm64's `acpi_machdep.c` sets `sc_memt` to the device
 /// tree's root tag); arm64's acpi0 has no I/O tag (`sc_iot` is NULL), so an I/O space
-/// interface maps nothing.
+/// interface maps nothing (`docs/OPENBSD_BUGS.md` 1709).
 fn ipmi_acpi_map(iotype: u8, addr: u64, size: usize) -> Option<Mmio<Untyped>> {
     if iotype != b'm' {
         return None;
