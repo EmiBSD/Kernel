@@ -83,10 +83,9 @@
 //!   `FEATURES_OK`, so a modern device runs with no feature applied (row 371). Its
 //!   `setup_queue` of a queue with no ring (address 0) writes `QUEUE_READY` 0; the C writes
 //!   1 (row 372).
-//! - The DMA tag is asked of the node's offer ([`FdtArgs::dmat`]) once a device was found
-//!   (the C copies `fa_dmat` first; an offer makes its tag when asked, and most nodes have no
-//!   device), and a node whose offer made none is answered `"<xname>: no DMA tag\n"`; the
-//!   C's buses always have one (a boot of the kernel always does).
+//! - The DMA tag is asked of the node ([`FdtArgs::dmat`], the kernel's own since N7.11c,
+//!   never absent) once a device was found (the C copies `fa_dmat` first; a bus with
+//!   `dma-ranges` makes its tag when first asked, and most nodes have no device).
 //! - The detach disestablishes the interrupt; the registers are unmapped when the transport's
 //!   last handle goes. An interrupt controller that keeps a disestablished handler (agintc,
 //!   ampintc) keeps the transport, and so the mapping, with it: bounded by one device.
@@ -563,13 +562,13 @@ pub fn virtio_mmio_match(fa: &FdtArgs) -> i32 {
 }
 
 /// `virtio_mmio_attach` with the node's DMA tag (`faa->fa_dmat`, [`FdtArgs::dmat`]), asked
-/// for once a device was found: an offer makes a tag when asked, and most of QEMU's 32 nodes
-/// have no device.
+/// for once a device was found: a bus with `dma-ranges` makes its tag when first asked, and
+/// most of QEMU's 32 nodes have no device.
 pub fn virtio_mmio_attach(
     dev: &DevRef,
     sc: &VirtioMmio,
     fa: &FdtArgs,
-    dmat: impl FnOnce() -> Option<DmaRef>,
+    dmat: impl FnOnce() -> DmaRef,
 ) {
     let Some(reg) = fa.reg().first() else {
         printf(format_args!(": no register data\n"));
@@ -633,10 +632,7 @@ pub fn virtio_mmio_attach(
         return;
     }
 
-    let Some(dmat) = dmat() else {
-        printf(format_args!("{}: no DMA tag\n", dev.xname()));
-        return;
-    };
+    let dmat = dmat();
 
     if version == 1 {
         regs.get()
@@ -878,7 +874,7 @@ impl Driver for VirtioMmioDriver {
 mod tests {
     // The transport over a node of a test tree whose `reg` is host frames standing for the
     // registers, attached at the root of a test machine with a recording child (`tvc`): the
-    // match, the attach's failure lines (no `reg`, no DMA tag, wrong magic, unknown version,
+    // match, the attach's failure lines (no `reg`, wrong magic, unknown version,
     // no device), version 1 and version 2 end to end (the status sequence, the guest page
     // size, feature word 0, the queue registers of each layout), the interrupt's status and
     // ack with the configuration change and the queues, the doorbell, the device
@@ -928,7 +924,9 @@ mod tests {
             virtio_mmio_match(fa)
         }
         fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &VirtioMmio, fa: &FdtArgs) {
-            virtio_mmio_attach(dev, sc, fa, || *DMAT.lock().unwrap());
+            virtio_mmio_attach(dev, sc, fa, || {
+                DMAT.lock().unwrap().expect("the test machine's tag")
+            });
         }
         fn detach(_dev: &DevRef, sc: &VirtioMmio, flags: i32) -> Result<(), Errno> {
             virtio_mmio_detach(sc, flags)
@@ -1051,22 +1049,17 @@ mod tests {
         })
     }
 
-    /// The test machine: `virtio0 at root` over the transport with a fake DMA tag (none when
-    /// `no_dmat`), `tvc* at virtio?` unless `no_child`, the page system for the mapping, and
+    /// The test machine: `virtio0 at root` over the transport with a fake DMA tag,
+    /// `tvc* at virtio?` unless `no_child`, the page system for the mapping, and
     /// a tree whose `/virtio_mmio@a000000` has `reg` at `addr`, 0x200 bytes (none when `addr`
     /// is 0).
-    fn machine(
-        no_child: bool,
-        no_dmat: bool,
-        addr: u64,
-    ) -> (MutexGuard<'static, ()>, TreeGuard, FdtArgs) {
-        machine_reg(no_child, no_dmat, addr, 0x200)
+    fn machine(no_child: bool, addr: u64) -> (MutexGuard<'static, ()>, TreeGuard, FdtArgs) {
+        machine_reg(no_child, addr, 0x200)
     }
 
     /// [`machine`] with a `reg` of `size` bytes.
     fn machine_reg(
         no_child: bool,
-        no_dmat: bool,
         addr: u64,
         size: u32,
     ) -> (MutexGuard<'static, ()>, TreeGuard, FdtArgs) {
@@ -1076,14 +1069,8 @@ mod tests {
         if !no_child {
             add_row(row_loc(&TCHILD, &[0], &[], 0, FSTATE_STAR, 0));
         }
-        let dmat: Option<DmaRef> = if no_dmat {
-            None
-        } else {
-            Some(std::boxed::Box::leak(std::boxed::Box::new(
-                FakeDmaTag::make(),
-            )))
-        };
-        *DMAT.lock().unwrap() = dmat;
+        let dmat: DmaRef = std::boxed::Box::leak(std::boxed::Box::new(FakeDmaTag::make()));
+        *DMAT.lock().unwrap() = Some(dmat);
         FAIL.store(false, Ordering::Relaxed);
         *FEATURES.lock().unwrap() = None;
         *FINISH.lock().unwrap() = None;
@@ -1162,7 +1149,7 @@ mod tests {
 
     #[test]
     fn only_virtio_mmio_nodes_match() {
-        let (_m, _t, fa) = machine(true, false, 0);
+        let (_m, _t, fa) = machine(true, 0);
         assert_eq!(virtio_mmio_match(&fa), 1);
         let other = FdtArgs::of_node(OF_finddevice(b"/other@0"), &FdtBus::root(), 2, 2);
         assert_eq!(virtio_mmio_match(&other), 0);
@@ -1173,34 +1160,18 @@ mod tests {
     // returns (row 369: the C keeps them mapped).
     #[test]
     fn the_attach_gives_up_with_the_c_s_lines() {
-        for (version, id, magic, no_dmat, no_reg, line) in [
-            (1, 2, true, false, true, ": no register data\n"),
-            (1, 2, true, true, false, "virtio0: no DMA tag\n"),
+        for (version, id, magic, no_reg, line) in [
+            (1, 2, true, true, ": no register data\n"),
             (
                 1,
                 2,
                 false,
                 false,
-                false,
                 ": wrong magic value 0x00000000; giving up\n",
             ),
-            (
-                3,
-                2,
-                true,
-                false,
-                false,
-                ": unknown version 0x03; giving up\n",
-            ),
-            (
-                0,
-                2,
-                true,
-                false,
-                false,
-                ": unknown version 0x00; giving up\n",
-            ),
-            (1, 0, true, false, false, ": Virtio Unknown (0) Device\n"),
+            (3, 2, true, false, ": unknown version 0x03; giving up\n"),
+            (0, 2, true, false, ": unknown version 0x00; giving up\n"),
+            (1, 0, true, false, ": Virtio Unknown (0) Device\n"),
         ] {
             let addr = if no_reg {
                 0
@@ -1209,7 +1180,7 @@ mod tests {
             } else {
                 frames(|_| {})
             };
-            let (_m, _t, fa) = machine(false, no_dmat, addr);
+            let (_m, _t, fa) = machine(false, addr);
             let before = testutil::printf_count(line);
             let w = crate::vm::km::device_window_next();
             let (_dev, core) = attach(&fa);
@@ -1232,7 +1203,7 @@ mod tests {
     #[test]
     fn a_version_1_device_attaches() {
         let frame = device(1, 2);
-        let (_m, _t, fa) = machine(false, false, frame);
+        let (_m, _t, fa) = machine(false, frame);
         let line = "virtio0: couldn't establish interrupt\n";
         let before = testutil::printf_count(line);
         let found = ": Virtio Block Device\n";
@@ -1349,14 +1320,14 @@ mod tests {
     fn a_short_reg_maps_its_page() {
         let frame = device(1, 2);
         {
-            let (_m, _t, fa) = machine_reg(false, false, frame, 0x10);
+            let (_m, _t, fa) = machine_reg(false, frame, 0x10);
             let (_dev, core) = attached(&fa);
             assert_eq!(core.version, 1);
             assert_eq!(core.read(VIRTIO_MMIO_DEVICE_ID), 2);
             assert_eq!(core.regs.get().len(), PAGE_SIZE);
         }
 
-        let (_m, _t, fa) = machine_reg(false, false, frame + 0xf80, 0x10);
+        let (_m, _t, fa) = machine_reg(false, frame + 0xf80, 0x10);
         let line = ": no register data\n";
         let before = testutil::printf_count(line);
         let w = crate::vm::km::device_window_next();
@@ -1378,7 +1349,7 @@ mod tests {
     fn a_failed_map_is_answered_not_a_panic() {
         let line = ": can't map registers\n";
         {
-            let (_m, _t, fa) = machine(false, false, device(1, 2));
+            let (_m, _t, fa) = machine(false, device(1, 2));
             let nobus = FdtBus::child(&FdtBus::root(), OF_finddevice(b"/other@0"), 2, 2);
             let fa = FdtArgs::of_node(fa.node, &nobus, 2, 2);
             let before = testutil::printf_count(line);
@@ -1393,7 +1364,7 @@ mod tests {
             );
         }
 
-        let (_m, _t, fa) = machine(false, false, 0xffff_ffff_ffff_ff00);
+        let (_m, _t, fa) = machine(false, 0xffff_ffff_ffff_ff00);
         let before = testutil::printf_count(line);
         let w = crate::vm::km::device_window_next();
         let (_dev, core) = attach(&fa);
@@ -1412,7 +1383,7 @@ mod tests {
     #[test]
     fn a_high_device_id_is_unknown() {
         let frame = device(1, 0x8000_0000);
-        let (_m, _t, fa) = machine(true, false, frame);
+        let (_m, _t, fa) = machine(true, frame);
         let line = ": Virtio Unknown Device\n";
         let before = testutil::printf_count(line);
         let (_dev, _core) = attach(&fa);
@@ -1426,7 +1397,7 @@ mod tests {
     // bit 0 is `VERSION_1`.
     #[test]
     fn a_version_2_device_writes_the_ring_addresses() {
-        let (_m, _t, fa) = machine(false, false, device(2, 1));
+        let (_m, _t, fa) = machine(false, device(2, 1));
         let (dev, core) = attached(&fa);
         assert_eq!(core.version, 2);
         assert_eq!(core.read(VIRTIO_MMIO_GUEST_PAGE_SIZE), 0);
@@ -1499,7 +1470,7 @@ mod tests {
     #[test]
     fn a_version_2_device_without_version_1_is_failed() {
         {
-            let (_m, _t, fa) = machine(true, false, device(2, 1));
+            let (_m, _t, fa) = machine(true, device(2, 1));
             let (_dev, core) = attached(&fa);
             core.write(VIRTIO_MMIO_HOST_FEATURES, 1 << 28);
             core.write(VIRTIO_MMIO_STATUS, 0);
@@ -1511,7 +1482,7 @@ mod tests {
             assert_eq!(core.read(VIRTIO_MMIO_GUEST_FEATURES_SEL), 1);
         }
 
-        let (_m, _t, fa) = machine(true, false, device(1, 1));
+        let (_m, _t, fa) = machine(true, device(1, 1));
         let (_dev, core) = attached(&fa);
         core.write(VIRTIO_MMIO_HOST_FEATURES, 1 << 28);
         core.write(VIRTIO_MMIO_STATUS, 0);
@@ -1531,7 +1502,7 @@ mod tests {
             (true, "virtio0: no matching child driver; not configured\n"),
             (false, "virtio0: virtio configuration failed\n"),
         ] {
-            let (_m, _t, fa) = machine(no_child, false, device(1, 4));
+            let (_m, _t, fa) = machine(no_child, device(1, 4));
             FAIL.store(!no_child, Ordering::Relaxed);
             let before = testutil::printf_count(line);
             let (_dev, core) = attached(&fa);

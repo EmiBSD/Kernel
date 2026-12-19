@@ -66,9 +66,9 @@
 //! - An MSI or MSI-X establish on a function with no DMA tag (`ih.dmat` `None`: the host's
 //!   node was offered without one) is refused, the controller's handle disestablished, where
 //!   the C would create the doorbell's map through a NULL tag.
-//! - The bus's DMA tag (`pba_dmat`, the C's `faa->fa_dmat`) is `FdtArgs::dmat`, `None` when
-//!   the node's offer made none (the host tests); a function with no tag keeps `None`
-//!   through the probe hook, which still reserves the windows.
+//! - The bus's DMA tag (`pba_dmat`, the C's `faa->fa_dmat`) is `FdtArgs::dmat` (never absent
+//!   since N7.11c); a function with no tag (a host test's bus) keeps `None` through the probe
+//!   hook, which still reserves the windows.
 //!
 //! ## Redesign
 //! - N7.5b: `struct pciecam_softc` (LZ: a `#[repr(C)]` softc of `Cell`s, the bus space copy
@@ -488,7 +488,7 @@ pub fn pciecam_attach(dev: &DevRef, fa: &FdtArgs) {
 
     let mut pba = PciBusArgs {
         busname: b"pci",
-        dmat: fa.dmat(),
+        dmat: Some(fa.dmat()),
         pc: host,
         flags: 0,
         ioex,

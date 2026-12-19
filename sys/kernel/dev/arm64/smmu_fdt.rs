@@ -162,9 +162,7 @@ pub fn smmu_fdt_attach(dev: &DevRef, sc: &SmmuFdtDev, fa: &FdtArgs) {
             return;
         }
     };
-    let Some(dmat) = fa.dmat() else {
-        kpanic(format_args!("{}: no DMA tag", dev.xname()));
-    };
+    let dmat = fa.dmat();
 
     let node = fa.node;
     let ret = if OF_is_compatible(node, b"arm,smmu-v3") {

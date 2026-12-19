@@ -58,7 +58,6 @@ use core::sync::atomic::Ordering;
 #[cfg(feature = "nfsclient")]
 use crate::sys::staticcell::StaticCell;
 
-use crate::arch::arm64::arm64::bus_dma::bus_dma_init;
 use crate::arch::arm64::arm64::machdep::COLD;
 use crate::kern::kern_softintr::softintr_init;
 use crate::kern::subr_autoconf::config_rootfound;
@@ -148,13 +147,11 @@ pub fn cpu_configure() {
     kernel::time::clockintr::set_uptime_check(cfg!(feature = "qemu"));
 
     softintr_init();
-    bus_dma_init();
+    // The kernel's DMA tag (N7.11c): bus_dma_init and the self-test over mainbus's tag.
+    kernel::dev::arm64::bus_dma::bus_dma_init();
     #[cfg(feature = "qemu")]
-    crate::kern::selftest::bus_dma_check(&crate::arch::arm64::include::fdt::MAINBUS_DMA_TAG);
+    kernel::dev::bus_dma::bus_dma_selftest(&kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG);
 
-    // The kernel's mainbus and simplebus hand every offered node to bsd's legacy edge first
-    // (the FdtOffer bridge, N7.2b1b): registered before the root attaches.
-    crate::arch::arm64::include::fdt::register_fdt_offer();
     let _ = config_rootfound(b"mainbus", ptr::null_mut());
 
     let _ = unported!("unmap_startup (M6)");

@@ -55,11 +55,11 @@
 //!   end, the root's cells and the early nodes the deferred framebuffer pass reads.
 //! - `fa_iot = &arm64_bs_tag`, `fa_dmat = &mainbus_dma_tag` (or a `dma-coherent` copy, then
 //!   `iommu_device_map`) -> every child's [`FdtArgs`] names the root's [`FdtBus`]; the
-//!   coherent copy is [`FdtArgs::dma_coherent`]. The legacy tables are `bsd`'s, made for
-//!   every offered node through the `FdtOffer` bridge that [`FdtArgs::of_node`] calls, and
-//!   lent to the legacy children by its presenter (`sys/bsd/arch/arm64/include/fdt.rs`,
-//!   scaffolding); `mainbus_dma_tag` moved there. `iommu_device_map` is `of_node`'s, once
-//!   per offer as the C's (`mainbus.c:273`), through the kernel's registry (N7.11b).
+//!   coherent copy is [`FdtArgs::dma_coherent`]. `mainbus_dma_tag` is the kernel's
+//!   `kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG` (N7.11c; `bsd`'s copy and the `FdtOffer`
+//!   bridge that lent it are gone), a node's `fa_dmat` [`FdtArgs::dmat`]. `iommu_device_map`
+//!   is `of_node`'s, once per offer as the C's (`mainbus.c:273`), through the kernel's
+//!   registry (N7.11b).
 //! - `mainbus_match_status`, `mainbus_match_primary` and `mainbus_match_secondary` (submatch
 //!   functions that cast `aux` and the parent back) -> closures of [`mainbus_attach_node`]
 //!   and [`mainbus_attach_cpus`] over the node's arguments and the pass; the boot CPU's id is
