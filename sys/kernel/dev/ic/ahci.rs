@@ -92,10 +92,12 @@
 //!   (bug 443, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19). Here, per controller
 //!   kind: one that dropped the write (its CI bit reads 0 while ST is still clear) gets the
 //!   command written again after the restart, as `ahci_ata_cmd_timeout` re-issues what its
-//!   reset aborted; one that kept it (the bit reads 1) runs it once when ST is set and gets
-//!   no second write; a port the recovery left running (the port multiplier port's, started
-//!   by `ahci_pmp_probe_timeout`) took the first write and gets none; on a port that gave up
-//!   the command fails at once, as `ahci_ata_cmd`'s `failcmd`.
+//!   reset aborted (a queued one with its SACT bit); one that kept it (the bit reads 1) runs
+//!   it once when ST is set and gets no second write (CI alone decides, also for a queued
+//!   command: a controller that keeps CI but drops SACT is not covered); a port the recovery
+//!   left running (the port multiplier port's, started by `ahci_pmp_probe_timeout`) took the
+//!   first write and gets none; on a port that gave up the command fails at once, as
+//!   `ahci_ata_cmd`'s `failcmd`.
 //! - The port's own give-up after an error whose slot the controller named neither in
 //!   `CMD.CCS` nor in CI fails the errored command (`EIO`), which the C completes as a
 //!   success (its fatal end's `ci_saved & active` misses it): marked before the fatal end,
