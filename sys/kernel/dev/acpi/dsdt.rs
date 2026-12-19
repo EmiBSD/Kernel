@@ -2199,21 +2199,20 @@ pub fn aml_evalexpr(lhs: u64, rhs: u64, opcode: i32) -> u64 {
 
 /// `aml_bufcpy(dst, dstpos, src, srcpos, len)`: copies `len` bits from bit `srcpos` of
 /// `src` to bit `dstpos` of `dst`, bytewise when everything is byte-aligned. Bits outside
-/// either buffer are not copied.
+/// the destination are not written, and bits outside the source read as 0 (the C reads and
+/// writes past both: `docs/OPENBSD_BUGS.md` row 429).
 pub fn aml_bufcpy(dst: &mut [u8], dst_pos: i32, src: &[u8], src_pos: i32, len: i32) {
     if len <= 0 {
         return;
     }
     if aml_bytealigned(dst_pos | src_pos | len) {
-        // Aligned transfer: use memcpy
-        let d = aml_bytepos(dst_pos) as usize;
-        let s = aml_bytepos(src_pos) as usize;
-        let n = aml_bytelen(len) as usize;
-        let n = n
-            .min(dst.len().saturating_sub(d))
-            .min(src.len().saturating_sub(s));
-        if n > 0 {
-            dst[d..d + n].copy_from_slice(&src[s..s + n]);
+        // Aligned transfer: bytewise, over the destination's bytes the copy covers
+        let d = i64::from(aml_bytepos(dst_pos));
+        let s = i64::from(aml_bytepos(src_pos));
+        let end = i64::from(aml_bytelen(len)).min(dst.len() as i64 - d);
+        for i in 0.max(-d)..end {
+            let byte = usize::try_from(s + i).ok().and_then(|j| src.get(j));
+            dst[(d + i) as usize] = byte.copied().unwrap_or(0);
         }
         return;
     }
@@ -6781,6 +6780,159 @@ mod tests {
         assert_eq!(holder.join().expect("holder"), 1);
         let w = acpi_lock();
         assert_eq!(mutex_owner(&w, b"MTX0"), None);
+    }
+
+    #[test]
+    fn a_wait_from_a_second_evaluator_is_signalled_or_times_out() {
+        let (_g, mut w) = fresh();
+        // Event(EVT0)
+        // Name(FLAG, Zero)
+        // Method(WT50) { Return(Wait(EVT0, 50)) }
+        // Method(WTF_) { Store(One, FLAG); Return(Wait(EVT0, 0xFFFF)) }
+        // Method(SIG_) { Signal(EVT0) }
+        let wait = |t: &[u8]| cat(&[&[0x5B, 0x25], b"EVT0", t]);
+        let aml = cat(&[
+            &cat(&[&[0x5B, 0x02], b"EVT0"]),
+            &name(b"FLAG", &[0x00]),
+            &method(b"WT50", 0, &ret(&wait(&b(50)))),
+            &method(
+                b"WTF_",
+                0,
+                &cat(&[&[0x70, 0x01], b"FLAG", &ret(&wait(&wd(0xFFFF)))]),
+            ),
+            &method(b"SIG_", 0, &cat(&[&[0x5B, 0x24], b"EVT0"])),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        // Nothing signals it: the wait times out and answers Ones.
+        assert_eq!(int(&mut w, b"WT50", &[]), -1);
+        drop(w);
+
+        // A second evaluator waits on the event with the witness of acpi(4)'s lock released
+        // (the C's rwsleep on a lock only the acpi thread holds: docs/OPENBSD_BUGS.md row
+        // 424), so this thread's Signal reaches it.
+        let waiter = std::thread::spawn(|| {
+            crate::testutil::install();
+            let mut w = acpi_lock();
+            int(&mut w, b"WTF_", &[])
+        });
+        loop {
+            let mut w = acpi_lock();
+            if int(&mut w, b"FLAG", &[]) == 1 {
+                assert!(aml_evalname(&mut w, Some(aml_root()), b"SIG_", &[]).is_ok());
+                break;
+            }
+            drop(w);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(waiter.join().expect("waiter"), 0);
+    }
+
+    #[test]
+    fn an_aml_sleep_lets_another_evaluator_run() {
+        let (_g, mut w) = fresh();
+        // Name(FLAG, Zero)
+        // Method(SLPF) { Store(One, FLAG); Sleep(500); Return(FLAG) }
+        // Method(SET2) { Store(2, FLAG) }
+        let aml = cat(&[
+            &name(b"FLAG", &[0x00]),
+            &method(
+                b"SLPF",
+                0,
+                &cat(&[
+                    &[0x70, 0x01],
+                    b"FLAG",
+                    &[0x5B, 0x22],
+                    &wd(500),
+                    &ret(b"FLAG"),
+                ]),
+            ),
+            &method(b"SET2", 0, &cat(&[&[0x70], &b(2), b"FLAG"])),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+        drop(w);
+        // SLPF's Sleep releases the witness: this thread evaluates SET2 meanwhile, and SLPF
+        // returns what it stored.
+        let sleeper = std::thread::spawn(|| {
+            crate::testutil::install();
+            let mut w = acpi_lock();
+            int(&mut w, b"SLPF", &[])
+        });
+        loop {
+            let mut w = acpi_lock();
+            if int(&mut w, b"FLAG", &[]) == 1 {
+                assert!(aml_evalname(&mut w, Some(aml_root()), b"SET2", &[]).is_ok());
+                break;
+            }
+            drop(w);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(sleeper.join().expect("sleeper"), 2);
+    }
+
+    #[test]
+    fn bit_copies_stay_inside_both_buffers() {
+        // (destination, its bit position, source, its bit position, bits, the destination
+        // after): a copy stops at the destination's end and reads zeros past the source's
+        // (docs/OPENBSD_BUGS.md row 429).
+        let rows: &[(&[u8], i32, &[u8], i32, i32, &[u8])] = &[
+            (&[0, 0], 0, &[1, 2, 3], 0, 24, &[1, 2]),
+            (&[0], 4, &[0xFF], 0, 8, &[0xF0]),
+            (&[0xFF, 0xFF], 0, &[0x0F], 4, 12, &[0x00, 0xF0]),
+            (&[0], -4, &[0xAB], 0, 8, &[0x0A]),
+            (&[0x55], 0, &[], 0, 8, &[0x00]),
+            (&[0x55], 1, &[], 0, 7, &[0x01]),
+        ];
+        for &(dst, dpos, src, spos, len, after) in rows {
+            let mut d = dst.to_vec();
+            aml_bufcpy(&mut d, dpos, src, spos, len);
+            assert_eq!(d, after, "{dst:?} {dpos} {src:?} {spos} {len}");
+        }
+    }
+
+    #[test]
+    fn buffer_fields_past_their_buffer_or_wider_than_an_integer() {
+        let (_g, mut w) = fresh();
+        // Name(BUF0, Buffer(4) {0x11, 0x22, 0x33, 0x44})
+        // CreateField(BUF0, 24, 16, FX__)        half past the end, aligned
+        // CreateField(BUF0, 28, 8, FY__)         half past the end, a bit copy
+        // Method(WRX_) { Store(0xABCD, FX__) }
+        // Name(BUF1, Buffer(16) {1, ..., 16})
+        // CreateField(BUF1, 0, 96, WIDE)         wider than an integer
+        // Method(WRW_) { Store(Buffer(12) {0xA0, ..., 0xAB}, WIDE) }
+        let one_to_16: Vec<u8> = (1..=16).collect();
+        let a0_to_ab: Vec<u8> = (0xA0..=0xAB).collect();
+        let aml = cat(&[
+            &name(b"BUF0", &buffer(&b(4), &[0x11, 0x22, 0x33, 0x44])),
+            &cat(&[&[0x5B, 0x13], b"BUF0", &b(24), &b(16), b"FX__"]),
+            &cat(&[&[0x5B, 0x13], b"BUF0", &b(28), &b(8), b"FY__"]),
+            &method(b"WRX_", 0, &cat(&[&[0x70], &wd(0xABCD), b"FX__"])),
+            &name(b"BUF1", &buffer(&b(16), &one_to_16)),
+            &cat(&[&[0x5B, 0x13], b"BUF1", &[0x00], &b(96), b"WIDE"]),
+            &method(
+                b"WRW_",
+                0,
+                &cat(&[&[0x70], &buffer(&b(12), &a0_to_ab), b"WIDE"]),
+            ),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+
+        // The bits past BUF0 read as zeros, and a write stops at its end (row 429).
+        assert_eq!(int(&mut w, b"FX__", &[]), 0x44);
+        assert_eq!(int(&mut w, b"FY__", &[]), 0x04);
+        assert!(aml_evalname(&mut w, Some(aml_root()), b"WRX_", &[]).is_ok());
+        assert_eq!(
+            eval(&mut w, b"BUF0", &[]).v_buffer(&w),
+            [0x11, 0x22, 0x33, 0xCD]
+        );
+
+        // A 96-bit field reads as a 12-byte buffer and is written from one (row 430).
+        let wide = eval(&mut w, b"WIDE", &[]);
+        assert_eq!(wide.r#type(&w), AML_OBJTYPE_BUFFER);
+        assert_eq!(wide.v_buffer(&w), one_to_16[..12]);
+        assert!(aml_evalname(&mut w, Some(aml_root()), b"WRW_", &[]).is_ok());
+        let mut after = a0_to_ab.clone();
+        after.extend_from_slice(&one_to_16[12..]);
+        assert_eq!(eval(&mut w, b"BUF1", &[]).v_buffer(&w), after);
     }
 
     #[test]

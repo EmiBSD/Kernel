@@ -375,3 +375,70 @@ pub fn acpi_wakeup() {
     let _ = unported!("acpi_wakeup");
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dev::acpi::acpivar::ACPI_IOWRITE;
+    use crate::dev::pci::pcivar::FakeChipset;
+
+    #[test]
+    fn pci_conf_byte_and_word_writes_merge_into_the_dword() {
+        let mut c = FakeChipset::new();
+        c.add(0, 1, 0, 0x1234_5678, 0);
+        let tag = c.make_tag(0, 1, 0);
+        acpi_pci_conf_write_4(&c, tag, 0x40, 0x1122_3344);
+        // (the access's width, the register, the value, the dword after it): a byte or a
+        // word is merged into the dword read back, the other bytes kept.
+        let rows: &[(u8, i32, u16, u32)] = &[
+            (1, 0x41, 0xAA, 0x1122_AA44),
+            (1, 0x43, 0xBB, 0xBB22_AA44),
+            (1, 0x40, 0x00, 0xBB22_AA00),
+            (2, 0x42, 0xCCDD, 0xCCDD_AA00),
+            (2, 0x40, 0xEEFF, 0xCCDD_EEFF),
+        ];
+        for &(width, reg, val, dword) in rows {
+            if width == 1 {
+                acpi_pci_conf_write_1(&c, tag, reg, val as u8);
+            } else {
+                acpi_pci_conf_write_2(&c, tag, reg, val);
+            }
+            assert_eq!(
+                acpi_pci_conf_read_4(&c, tag, 0x40),
+                dword,
+                "{width} {reg:#x}"
+            );
+        }
+        // The reads take their byte or word out of the same dword.
+        assert_eq!(acpi_pci_conf_read_1(&c, tag, 0x43), 0xCC);
+        assert_eq!(acpi_pci_conf_read_1(&c, tag, 0x41), 0xEE);
+        assert_eq!(acpi_pci_conf_read_2(&c, tag, 0x42), 0xCCDD);
+        assert_eq!(acpi_pci_conf_read_2(&c, tag, 0x40), 0xEEFF);
+    }
+
+    #[test]
+    fn gasio_chunks_stay_inside_the_buffer() {
+        // (where, how many bytes, the chunk's length or None): an access past the buffer's
+        // end is not made (the C reads or writes past it).
+        let rows: &[(usize, usize, Option<usize>)] = &[
+            (0, 4, Some(4)),
+            (4, 4, Some(4)),
+            (6, 4, None),
+            (8, 1, None),
+            (8, 0, Some(0)),
+            (usize::MAX, 2, None),
+        ];
+        let mut buffer = [0u8; 8];
+        for &(at, n, len) in rows {
+            assert_eq!(chunk(&mut buffer, at, n).map(|b| b.len()), len, "{at} {n}");
+        }
+        // Without acpi0, acpi_gasio fails (the C dereferences NULL).
+        assert!(ACPI_SOFTC.get().is_none());
+        assert_eq!(
+            acpi_gasio(ACPI_IOWRITE, GAS_SYSTEM_MEMORY, 0x1000, 4, 8, &mut buffer),
+            -1
+        );
+    }
+}
+/* </TESTS> */
