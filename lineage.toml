@@ -28813,6 +28813,13 @@ native = ["gpio_pin"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/smmureg.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmureg.rs"]
+status = "redesigned"
+notes = "N7.11b part S: smmureg.h's constants and field functions in the kernel crate for smmu(4)'s core, no change of shape (the hardware's layout); bsd's copy stays for smmu_acpi until N7.11a part D"
+
+[[module]]
 rust = "sys/kernel/dev/ofw/ofw_misc.rs"
 crate = "kernel"
 lz = ["sys/dev/ofw/ofw_misc.rs"]
