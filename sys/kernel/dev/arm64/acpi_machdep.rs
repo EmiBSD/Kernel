@@ -91,7 +91,6 @@
 
 use core::marker::PhantomData;
 
-use hal::cpu::ncpus;
 use hal::dev::mmio::{DevCache, Mmio, Untyped};
 use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::sync::once::OnceStatic;
@@ -288,9 +287,11 @@ pub fn acpi_iommu_device_map(
 }
 
 /// `CPU_INFO_FOREACH(cii, ci) if (ci->ci_acpi_proc_id == proc_id)`: whether a CPU has ACPI
-/// processor id `proc_id`. arm64's `cpu.c` never sets the id, so every CPU's is 0.
+/// processor id `proc_id`. The walk always visits a CPU (`cpu_info_list` starts with
+/// `cpu_info_primary`), and arm64's `cpu.c` never sets the id, so every CPU's is 0: only id
+/// 0 is known.
 pub fn acpi_proc_id_known(proc_id: i32) -> bool {
-    proc_id == 0 && ncpus() > 0
+    proc_id == 0
 }
 /* </CODE> */
 
@@ -357,6 +358,14 @@ mod tests {
     fn arm64_has_no_global_lock() {
         assert!(acpi_acquire_glk(None));
         assert!(!acpi_release_glk(None));
+    }
+
+    #[test]
+    fn only_processor_id_0_is_known() {
+        // Every arm64 CPU's ACPI processor id is 0, and the boot CPU is always there.
+        for (proc_id, known) in [(0, true), (1, false), (255, false), (-1, false)] {
+            assert_eq!(acpi_proc_id_known(proc_id), known, "{proc_id}");
+        }
     }
 
     #[test]
