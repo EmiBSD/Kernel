@@ -611,9 +611,9 @@ const NFREE: usize = 8;
 
 /// How many `cfdata[]` entries: `cpu*` comes with `MULTIPROCESSOR` (`GENERIC.MP`).
 const NCFDATA: usize = if cfg!(feature = "multiprocessor") {
-    77
+    78
 } else {
-    76
+    77
 };
 
 /// `cfdata[]`, edited by UKC (`boot -c`) before autoconfiguration reads it
@@ -1622,6 +1622,19 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         1,
     )
     .native(&CPU),
+    // 77: acpige* at acpi? (N7.14c; the kernel's driver, written from the C)
+    Cfdata::new(
+        &CFATTACH_NATIVE,
+        &ACPIGE_CD,
+        0,
+        FSTATE_STAR,
+        &[],
+        0,
+        PV_ACPI,
+        0,
+        0,
+    )
+    .native(&ACPIGE),
     // The free slots.
     Cfdata::free(),
     Cfdata::free(),
@@ -1759,4 +1772,13 @@ pub static LOCNAMP: [i16; 33] = [
     -1, 0, -1, 1, 2, -1, 3, -1, 4, 5, -1, 6, 7, 8, 9, 10, 11, -1, 12, -1, 13, -1, 14, 15, 16, -1,
     14, 16, -1, 16, -1, 17, -1,
 ];
+
+// acpige(4), N7.14c: the kernel's driver of `cfdata[77]`, written from the C (LZ never
+// ported it), and its name.
+use kernel::dev::acpi::acpige::ACPIGE;
+
+/// `acpige_cd`: the name `cfdata[77]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::acpi::acpige::ACPIGE`, the row's `Cfdata::native`, N7.14c). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static ACPIGE_CD: Cfdriver = Cfdriver::new(b"acpige", DV_DULL, 0);
 /* </CODE> */

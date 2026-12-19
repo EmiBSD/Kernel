@@ -35128,6 +35128,12 @@ crate = "kernel"
 reason = "N7.8d, the user's decision of 2026-11-29 (\"aqui\"): vlan(4) and svlan(4), if_vlan.c, which LZ never ported (NVLAN 0 at every site), written here from the C: the two cloners (Cloner), the softc its own NetDriver (enqueue, qstart, ioctl; as_any the typed if_softc), the tag tables as SmrArcWord<VlanEntry, MArc> chains of immutable records (one per publication, swapped on a key change), vlan_input/vlan_inject for ether_input and the offloads, up/down, the parent's link and detach hooks, the multicast records in a Mutexed chain; the softc leaked on destroy as lo's (U80); 0 unsafe"
 upstream = ["sys/net/if_vlan.c"]
 
+[[extra]]
+rust = "sys/kernel/dev/acpi/acpige.rs"
+crate = "kernel"
+reason = "N7.14c, decision 51's driver and the test of docs/DRIVERS.md (the user's C2 and F1, 2026-12-19): acpige(4), acpige.c, which LZ never ported (arm64 GENERIC's acpige* at acpi?), written here from the C: the ACPI Generic Event Device (ACPI0013), a typed driver of the Acpi bus (AcpigeDriver, ACPIGE, its own units), the softc each interrupt's handle inline (Acpige), one counted M_DEVBUF record per interrupt (AcpigeIrq: the device's node and the number) as the handler's argument, established at IPL_BIO through acpi_intr_establish with a leaked copy of the name; the interrupt queues AcpiTask::Node(acpige_event_task, node, irq) and wakes the acpi thread, the task evaluates _EVT with the number; the C's names kept; 0 unsafe"
+upstream = ["sys/dev/acpi/acpige.c"]
+
 [[module]]
 rust = "sys/kernel/dev/ic/mpireg.rs"
 crate = "kernel"
