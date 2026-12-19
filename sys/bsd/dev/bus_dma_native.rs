@@ -39,6 +39,12 @@
 //! `unported!` (`arch/arm64/arm64/machdep.rs`, `initarm`): exact today; the day that value
 //! is read, a block whose map bounced must answer not coherent here.
 //!
+//! `DmaTag::coherent` (N7.11a, the kernel's acpi(4) for a device whose `_CCA` says so) is the
+//! view itself when its tag is coherent already, else the view of the machine's coherent copy
+//! of the tag (`bus_dma_tag_coherent_copy`), made once per view and cached with the
+//! offered tags' views (`dev/pci/pci_native.rs`, `coherent_dma_ref`), where
+//! `pci_legacy_dmat` finds it as it finds the others.
+//!
 //! ## Deviations
 //! - A map loaded with `DmaMap::load_raw` (the kernel's pciecam's MSI doorbell, N7.5b) is
 //!   synced with a fence alone, never `bus_dmamap_sync`: its segments are device addresses
@@ -59,8 +65,9 @@ use alloc::vec::Vec;
 use hal::cpu::intr::IPL_VM;
 use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg, DmaSync};
 use hal::sync::mutex::Mutexed;
-use kernel::dev::bus_dma::{Dir, DmaMap, DmaTag, MapReq, Owner};
+use kernel::dev::bus_dma::{Dir, DmaMap, DmaRef, DmaTag, MapReq, Owner};
 
+use crate::dev::pci::pci_native::coherent_dma_ref;
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
     BUS_DMA_64BIT, BUS_DMA_ALLOCNOW, BUS_DMA_COHERENT, BUS_DMA_NOCACHE, BUS_DMA_NOWAIT,
@@ -287,6 +294,15 @@ impl DmaMemory for LegacyDmaMemory {
 impl DmaTag for LegacyDmaMemory {
     fn memory(&'static self) -> &'static dyn DmaMemory {
         self
+    }
+
+    /// Itself when the tag is coherent already; else the view of the tag's coherent copy,
+    /// made at the first call (`coherent_dma_ref`).
+    fn coherent(&'static self) -> DmaRef {
+        if bus_dma_tag_coherent(self.tag) {
+            return self;
+        }
+        coherent_dma_ref(self)
     }
 
     fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno> {
@@ -554,6 +570,18 @@ mod tests {
     fn the_host_tag_answers_not_coherent() {
         // U18: the host's tag maps nothing and keeps the answer it gave before the query.
         assert!(!bus_dma_tag_coherent(BusDmaTag::default()));
+    }
+
+    #[test]
+    fn a_coherent_view_is_made_once_per_view() {
+        // DmaTag::coherent of a tag that is not coherent: the copy's view, the same at every
+        // call (cached, no second copy), distinct from the view it was asked of. The key is
+        // a leaked word's address, which no other test's offer uses.
+        let key = ptr::from_ref(Box::leak(Box::new(0u64))).addr();
+        let view = crate::dev::pci::pci_native::dma_ref(BusDmaTag::default(), key);
+        let copy = view.coherent();
+        assert!(!ptr::addr_eq(copy, view));
+        assert!(ptr::addr_eq(view.coherent(), copy));
     }
 }
 /* </TESTS> */

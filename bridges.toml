@@ -747,6 +747,10 @@ paid_by = "N7"
 # bus's map of a memory card's transfers (XsMap).
 # N7.7d: sdhc(4) holds its PCI front's (Sdhc::dmat, sys/kernel/dev/sdmmc/sdhcvar.rs) for its
 # descriptor pages and hands it to its bus.
+# N7.11a: DmaTag::coherent, the tag's copy with BUS_DMA_COHERENT (the kernel's acpi(4)'s
+# sc_cc_dmat, acpi_machdep.c:64-70): LegacyDmaMemory answers itself when its tag is coherent,
+# else the view of the machine's copy (BusDma::bus_dma_tag_coherent_copy), made once per view
+# and cached in pci_native's DMA_REFS (coherent_dma_ref).
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
