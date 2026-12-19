@@ -194,22 +194,20 @@ pub fn sdmmc_mem_enable(core: &SdmmcCore, st: &mut BusState) -> Result<(), Errno
     // value from memory-only SD cards. MMC cards will not respond to CMD55 or ACMD41 and
     // this is how we distinguish them from SD cards.
     let card_ocr = loop {
-        match sdmmc_mem_send_op_cond(core, st, 0) {
-            Ok(ocr) => break ocr,
-            Err(_) => {
-                if st.has_flag(SMF_SD_MODE) && !st.has_flag(SMF_IO_MODE) {
-                    // Not a SD card, switch to MMC mode.
-                    st.flags &= !SMF_SD_MODE;
-                    continue;
-                }
-                if !st.has_flag(SMF_SD_MODE) {
-                    return Err(Errno::EIO);
-                }
-                // Not a "combo" card.
-                st.flags &= !SMF_MEM_MODE;
-                return Ok(());
-            }
+        if let Ok(ocr) = sdmmc_mem_send_op_cond(core, st, 0) {
+            break ocr;
         }
+        if st.has_flag(SMF_SD_MODE) && !st.has_flag(SMF_IO_MODE) {
+            // Not a SD card, switch to MMC mode.
+            st.flags &= !SMF_SD_MODE;
+            continue;
+        }
+        if !st.has_flag(SMF_SD_MODE) {
+            return Err(Errno::EIO);
+        }
+        // Not a "combo" card.
+        st.flags &= !SMF_MEM_MODE;
+        return Ok(());
     };
 
     // Set the lowest voltage supported by the card and host.
@@ -433,7 +431,6 @@ pub fn sdmmc_mem_send_scr(core: &SdmmcCore, st: &mut BusState) -> Result<[u8; 8]
     let mut cmd = SdmmcCommand::new(SD_APP_SEND_SCR, 0, SCF_CMD_ADTC | SCF_CMD_READ | SCF_RSP_R1)
         .with_data(CmdData::Pio(&mut buf), 8);
     sdmmc_app_command(core, st, &mut cmd)?;
-    drop(cmd);
     Ok(buf)
 }
 
@@ -527,10 +524,9 @@ pub fn sdmmc_mem_sd_switch(
     )
     .with_data(CmdData::Pio(&mut buf), 64);
     sdmmc_mmc_command(core, st, &mut cmd)?;
-    drop(cmd);
     let mut status = SdmmcBitfield512::default();
-    for (w, b) in status.bits.iter_mut().zip(buf.chunks_exact(4)) {
-        *w = u32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+    for (w, b) in status.bits.iter_mut().zip(buf.as_chunks::<4>().0) {
+        *w = u32::from_ne_bytes(*b);
     }
     sdmmc_be512_to_bitfield512(&mut status);
     Ok(status)
@@ -639,11 +635,12 @@ pub fn sdmmc_mem_sd_init(core: &SdmmcCore, st: &mut BusState, sf: FnId) -> Resul
     };
     sdmmc_mem_decode_scr(&raw_scr, st.sf_mut(sf))?;
 
-    if core.has_caps(SMC_CAPS_4BIT_MODE) && st.sf(sf).scr.bus_width & SCR_SD_BUS_WIDTHS_4BIT != 0 {
-        if let Err(e) = sdmmc_mem_set_bus_width(core, st, 4) {
-            printf(format_args!("{name}: can't change bus width\n"));
-            return Err(e);
-        }
+    if core.has_caps(SMC_CAPS_4BIT_MODE)
+        && st.sf(sf).scr.bus_width & SCR_SD_BUS_WIDTHS_4BIT != 0
+        && let Err(e) = sdmmc_mem_set_bus_width(core, st, 4)
+    {
+        printf(format_args!("{name}: can't change bus width\n"));
+        return Err(e);
     }
 
     let mut best_func = 0;
@@ -935,7 +932,6 @@ fn sdmmc_mem_rw_block_subr(
         cmd.flags = SCF_CMD_ADTC | SCF_RSP_R1;
     }
     sdmmc_mmc_command(core, st, &mut cmd)?;
-    drop(cmd);
 
     if st.has_flag(SMF_STOP_AFTER_MULTIPLE) && multiple {
         // The C sends the read's stop with the card's address, the write's without.

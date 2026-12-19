@@ -751,7 +751,7 @@ pub fn sdmmc_intr_establish(
         sdmmc_intr_enable(core, st, fn0);
         core.chip.card_intr_mask(true);
     }
-    let old = core::mem::replace(&mut *core.intrq.lock(), Some(list));
+    let old = core.intrq.lock().replace(list);
     drop(old);
     Some(IntrId(ih))
 }
@@ -759,6 +759,7 @@ pub fn sdmmc_intr_establish(
 /// `sdmmc_intr_disestablish`: the handler `id` removed; the last one masks the card
 /// interrupt.
 pub fn sdmmc_intr_disestablish(core: &SdmmcCore, st: &mut BusState, id: IntrId) {
+    let IntrId(ih) = id;
     if !core.chip.has_card_intr() {
         return;
     }
@@ -768,7 +769,7 @@ pub fn sdmmc_intr_disestablish(core: &SdmmcCore, st: &mut BusState, id: IntrId) 
         if v.try_reserve(l.0.len()).is_err() {
             kpanic(format_args!("{}: no memory for the handlers", core.name));
         }
-        v.extend(l.0.iter().filter(|h| !MArc::ptr_eq(h, &id.0)).cloned());
+        v.extend(l.0.iter().filter(|h| !MArc::ptr_eq(h, &ih)).cloned());
     }
     let list = if v.is_empty() {
         None

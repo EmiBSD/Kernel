@@ -554,15 +554,14 @@ pub fn sdhc_host_found(
 
         if flags & SHF_USE_DMA != 0 {
             // Allocate ADMA2 descriptor memory.
-            match sdhc_adma_alloc(sc) {
-                Ok(page) => hp.st.lock().adma2 = Some(page),
-                Err(_) => {
-                    printf(format_args!(
-                        "{}: can't allocate DMA descriptor table\n",
-                        sc.xname()
-                    ));
-                    flags &= !SHF_USE_DMA;
-                }
+            if let Ok(page) = sdhc_adma_alloc(sc) {
+                hp.st.lock().adma2 = Some(page);
+            } else {
+                printf(format_args!(
+                    "{}: can't allocate DMA descriptor table\n",
+                    sc.xname()
+                ));
+                flags &= !SHF_USE_DMA;
             }
         }
         hp.flags.store(flags, Ordering::Relaxed);
@@ -1117,7 +1116,7 @@ pub fn sdhc_start_command(hp: &SdhcHost, cmd: &SdmmcCommand<'_>) -> Result<(), E
         }
         blksize = datalen.min(cmd.blklen);
         blkcount = datalen / blksize;
-        if datalen % blksize > 0 {
+        if !datalen.is_multiple_of(blksize) {
             // XXX: Split this command. (1.7.4)
             printf(format_args!(
                 "{}: data not a multiple of {} bytes\n",
@@ -1265,11 +1264,10 @@ pub fn sdhc_transfer_data(hp: &SdhcHost, cmd: &mut SdmmcCommand<'_>) {
 
 /// `sdhc_read_data`: `data` filled from the buffer data port, four bytes a read.
 pub fn sdhc_read_data(hp: &SdhcHost, data: &mut [u8]) {
-    let mut words = data.chunks_exact_mut(4);
-    for w in &mut words {
-        w.copy_from_slice(&hp.r.read_4(SDHC_DATA).to_ne_bytes());
+    let (words, tail) = data.as_chunks_mut::<4>();
+    for w in words {
+        *w = hp.r.read_4(SDHC_DATA).to_ne_bytes();
     }
-    let tail = words.into_remainder();
     if !tail.is_empty() {
         let mut rv = hp.r.read_4(SDHC_DATA);
         for b in tail {
@@ -1281,11 +1279,10 @@ pub fn sdhc_read_data(hp: &SdhcHost, data: &mut [u8]) {
 
 /// `sdhc_write_data`: `data` written to the buffer data port, four bytes a write.
 pub fn sdhc_write_data(hp: &SdhcHost, data: &[u8]) {
-    let mut words = data.chunks_exact(4);
-    for w in &mut words {
-        hp.r.write_4(SDHC_DATA, u32::from_ne_bytes([w[0], w[1], w[2], w[3]]));
+    let (words, tail) = data.as_chunks::<4>();
+    for w in words {
+        hp.r.write_4(SDHC_DATA, u32::from_ne_bytes(*w));
     }
-    let tail = words.remainder();
     if !tail.is_empty() {
         let rv = tail
             .iter()

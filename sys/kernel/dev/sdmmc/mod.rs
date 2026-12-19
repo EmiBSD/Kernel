@@ -24,6 +24,7 @@
 pub mod sdhc;
 pub mod sdhcreg;
 pub mod sdhcvar;
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/sdmmc/sdmmc.c
 pub mod sdmmc;
 pub mod sdmmc_cis;
 pub mod sdmmc_io;

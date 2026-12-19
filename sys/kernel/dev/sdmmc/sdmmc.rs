@@ -84,7 +84,6 @@
 //!   ([`BusState::fns`]) owns it, and `sdmmc_function_free` is the list's clear.
 //! - `sdmmc_holds_root_device` compares the root's grandparent with the node by handle.
 
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
@@ -254,12 +253,11 @@ pub fn sdmmc_attach(dev: &DevRef, sc: &SdmmcSoftc, saa: &SdmmcbusAttachArgs) {
             allocnow: true,
             dma64: false,
         };
-        match saa.dmat.map(|t| XsMap::create(t, &req)) {
-            Some(Ok(m)) => dmap = Some(m),
-            _ => {
-                printf(format_args!("{name}: can't create DMA map\n"));
-                return;
-            }
+        if let Some(Ok(m)) = saa.dmat.map(|t| XsMap::create(t, &req)) {
+            dmap = Some(m);
+        } else {
+            printf(format_args!("{name}: can't create DMA map\n"));
+            return;
         }
     }
     let bounce_len = if saa.caps & SMC_CAPS_SINGLE_ONLY != 0 {
@@ -820,7 +818,7 @@ pub fn sdmmc_core(dev: &DevRef) -> Option<MArc<SdmmcCore>> {
 
 /// The functions' records of a card a test identified (host tests).
 #[cfg(test)]
-pub(crate) fn sdmmc_functions(core: &SdmmcCore) -> Vec<Function> {
+pub(crate) fn sdmmc_functions(core: &SdmmcCore) -> alloc::vec::Vec<Function> {
     core.bus.write().st.fns.clone()
 }
 
