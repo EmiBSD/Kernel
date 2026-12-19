@@ -97,7 +97,10 @@
 //!   its range by the C's four cases, the chunks written on the piece in the strip's place.
 //!   `sr_raid5_create` never makes such a volume (its strip is `MAXPHYS`, the largest
 //!   transfer); only an assembled volume's metadata can claim a smaller strip. With
-//!   `MAXPHYS` strips every plan is one strip, and the I/O is the C's.
+//!   `MAXPHYS` strips every plan is one strip, and the I/O is the C's. A strip that does not
+//!   end on a block (the last of a transfer whose length is not whole blocks, which only
+//!   `SCIOCCOMMAND` can send) keeps its own plan, as the C: its data and parity writes both
+//!   fail on the chunk.
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` whose `sd_*` cells
@@ -299,13 +302,20 @@ impl StripWalk {
     /// whose band of the chunks no other row shares); otherwise it starts a plan of its own.
     /// The strips of a row are consecutive, the first from its offset to the strip's end,
     /// the others from the strip's start: only two of them can miss each other, so the
-    /// plan before is the only one a strip can overlap.
+    /// plan before is the only one a strip can overlap. A strip that does not end on a
+    /// block (the last of a transfer whose length is not whole blocks: `SCIOCCOMMAND`'s,
+    /// which `sr_validate_io` does not refuse) keeps a plan of its own, the C's: its data
+    /// write fails on the chunk, and so does its parity write.
     pub(crate) fn plans(self) -> (Vec<Strip>, Vec<ParityPlan>) {
         let strips: Vec<Strip> = self.collect();
         let mut plans: Vec<ParityPlan> = Vec::new();
+        let whole = |s: &Strip| s.len.is_multiple_of(DEV_BSIZE as usize);
         for (k, s) in strips.iter().enumerate() {
             let (lo, hi) = byte_range(s.lba, s.len);
-            if let Some(p) = plans.last_mut() {
+            if let Some(p) = plans.last_mut()
+                && whole(s)
+                && p.of(&strips).iter().all(whole)
+            {
                 let (plo, phi) = byte_range(p.lba, p.len);
                 if lo < phi && plo < hi {
                     let (lo, hi) = (lo.min(plo), hi.max(phi));
@@ -361,15 +371,14 @@ impl ParityPlan {
     }
 
     /// The pieces of the plan's range between its strips' edges, in order, as offsets in
-    /// the range: on each piece every strip of the plan is written whole or not at all. An
-    /// edge is rounded up to a block (only a transfer whose length is not one can end
-    /// inside one), so a piece starts on a block of the chunks.
+    /// the range: on each piece every strip of the plan is written whole or not at all. The
+    /// strips of a plan of more than one end on blocks ([`StripWalk::plans`]), so a piece
+    /// starts on a block of the chunks; a lone strip is one piece.
     pub(crate) fn pieces<'a>(
         &'a self,
         strips: &'a [Strip],
     ) -> impl Iterator<Item = (usize, usize)> + 'a {
         let mine = self.of(strips);
-        let block = DEV_BSIZE as usize;
         let mut u = 0;
         core::iter::from_fn(move || {
             if u >= self.len {
@@ -381,7 +390,6 @@ impl ParityPlan {
                     let a = self.at(s);
                     [a, a.saturating_add(s.len)]
                 })
-                .map(|e| e.div_ceil(block).saturating_mul(block))
                 .filter(|&e| e > u)
                 .min()
                 .unwrap_or(self.len)
@@ -400,7 +408,7 @@ impl ParityPlan {
     ) -> impl Iterator<Item = &'a Strip> + 'a {
         self.of(strips).iter().filter(move |s| {
             let a = self.at(s);
-            a <= u && v <= a.saturating_add(s.len).div_ceil(DEV_BSIZE as usize) * DEV_BSIZE as usize
+            a <= u && v <= a.saturating_add(s.len)
         })
     }
 }
@@ -2133,13 +2141,19 @@ mod tests {
         let (_, p) = plans(4, 4096);
         assert_eq!(p, [plan(4, 2048, 0..1), plan(0, 2048, 1..2)]);
 
-        // A length that is not whole blocks: the edge inside a block is rounded up to it.
+        // A length that is not whole blocks (`SCIOCCOMMAND`): its last strip, which ends
+        // inside a block, keeps a plan of its own, the C's, though it overlaps the strip
+        // before it; its data write and its parity write both fail on the chunk, as the C's.
         let (strips, p) = plans(4, 4096 + 100);
-        assert_eq!(p, [plan(0, 4096, 0..2)]);
-        let pieces: Vec<_> = p[0].pieces(&strips).collect();
-        assert_eq!(pieces, [(0, 2048), (2048, 2560), (2560, 4096)]);
-        assert_eq!(written(&p[0], &strips, (2048, 2560)), [0, 1]);
-        assert_eq!(written(&p[0], &strips, (2560, 4096)), [0]);
+        assert_eq!(p, [plan(4, 2048, 0..1), plan(0, 2148, 1..2)]);
+        assert_eq!(p[1].pieces(&strips).collect::<Vec<_>>(), [(0, 2148)]);
+        assert_eq!(written(&p[1], &strips, (0, 2148)), [1]);
+        // Over a whole row and into the next: the row's whole strips share a plan, the
+        // partial one does not join it.
+        let (_, p) = plans(0, 3 * 4096 + 2048 + 100);
+        assert_eq!(p, [plan(0, 4096, 0..3), plan(8, 2148, 3..4)]);
+        let (_, p) = plans(4, 2 * 4096 + 100);
+        assert_eq!(p, [plan(0, 4096, 0..2), plan(0, 2148, 2..3)]);
 
         // `MAXPHYS` strips, every volume `create` makes: a plan per strip, the C's.
         let mut rng = Rng(0x0344);

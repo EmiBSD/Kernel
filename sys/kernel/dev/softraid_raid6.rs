@@ -84,7 +84,8 @@
 //!   than the transfer, never one `sr_raid6_create` makes) each wrote a P and Q with only
 //!   their own change, and the last one won. Here they share one P and one Q block, into
 //!   which each strip's old data folds at its place; with `MAXPHYS` strips every plan is
-//!   one strip, the C's I/O.
+//!   one strip, the C's I/O. A strip that does not end on a block (`SCIOCCOMMAND`'s
+//!   transfer of a length that is not whole blocks) keeps its own plan, as the C.
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` filled by `sr_raid6_discipline_init`,
