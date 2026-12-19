@@ -1727,10 +1727,10 @@ pub fn disk_attach<G: ProcGlue>(dv: Option<&DevRef>, dk: &DiskRef) {
     attach::<G>(dv, dv.map(|d| (d.xname().as_bytes(), d.unit())), dk);
 }
 
-/// `disk_attach` of a pseudo-device's disk that has no node in the device tree (`bsd`'s
-/// vnd(4), whose `struct device` its `vndattach` makes by hand): no `dk_device`, the block
-/// device from the device's name `xname` and `unit`, as the C's `findblkmajor(dv)` and
-/// `dv->dv_unit` give it.
+/// `disk_attach` of a pseudo-device's disk that has no node in the device tree (vnd(4),
+/// `kernel::dev::vnd`, whose units `vndattach` makes as a table with no `struct device` in
+/// the tree): no `dk_device`, the block device from the unit's name `xname` and `unit`, as
+/// the C's `findblkmajor(dv)` and `dv->dv_unit` give it.
 pub fn disk_attach_unit<G: ProcGlue>(xname: &[u8], unit: i32, dk: &DiskRef) {
     attach::<G>(None, Some((xname, unit)), dk);
 }
