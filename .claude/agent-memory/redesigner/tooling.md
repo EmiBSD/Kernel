@@ -699,3 +699,5 @@ metadata:
 - OPENBSD_BUGS' last column for a slice's rows is "(N7.11c)" in parentheses, the slice not a hash (N7.11c).
 - Smoke logs in the scratchpad hold console bytes: `grep -a` or grep says nothing (N7.11c).
 - A hunk picker (split `git diff -U3 <file>` at `@@`, keep the header and the chosen hunks, pipe to `git apply --cached`) splits one file's changes across commits in seconds when the hunks are separate; it fails only when one hunk mixes two steps (N7.11c review).
+- `diff-openbsd probe` keeps only the last `--sh`; a `--monitor-after` marker must not appear in the typed command (the console echoes it and fires the monitor early): split it, `echo POWER""DOWN-NOW` (N7.14c).
+- OpenBSD 8.0 on `virt,acpi=on` (acpibtn0 attached) syncs and powers off within a second of `system_powerdown`: a `vmstat -i` after the key never runs, even from a 50 ms loop started before it (N7.14c probe).

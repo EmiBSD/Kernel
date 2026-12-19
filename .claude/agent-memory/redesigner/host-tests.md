@@ -443,3 +443,4 @@ metadata:
 - A register write arm64 sends nowhere (acpi's GPE enables, no port space) is tested through a cfg(test) thread_local recorder in the writer plus a take_ helper, like FdtOffer's OFFERED (N7.11b part G review).
 - The host double never zeroes pages (hal host `zero_page` is a no-op): a boot self-test run as a host test must report "not zeroed" as its own failure and the test tolerate only that one (N7.11c).
 - hal-check D2 binds `sys/kernel/dev/` tests too: no `hal::vm` there even under cfg(test); go through `kernel::vm::km` (kernel_frame, dcache_*_range) (N7.11c).
+- An ACPI driver's host test reaches `acpi_intr_establish` only as a refusal (no controller with phandle 1 is registered on the host); test the handler by calling it with a record `MArc::erase`d as the controller would hold it, then `acpi_dotask` (N7.14c acpige).
