@@ -111,6 +111,10 @@
 //!   computes, where amd64 traps (LZ's port answered 0). Bit copies into a buffer stop at its end, and
 //!   read zeros past their source's end (a buffer field past its buffer).
 //!   (`docs/OPENBSD_BUGS.md`, rows 426 to 431.)
+//! - Bit positions and lengths are summed in 64 bits or saturate, where the C's `int` sums
+//!   overflow: a bit past `i32::MAX` is out of range (read as 0, not written), `Mid` is cut
+//!   at its source's end, and a field list past 2^31 bits keeps its later fields at the
+//!   last representable bit (row 434).
 //! - A buffer field wider than an integer reads as a buffer and is written from a buffer
 //!   (the C copies its bits into and out of the 8-byte `v_integer`, past its end).
 //! - `AML_ARG_CONST` turns `Ones` (`0xFF`) into -1 through `(char)opcode`; that is amd64's
@@ -1898,7 +1902,7 @@ pub fn aml_val2int(w: &AmlLock, rval: Option<&AmlValue>) -> i64 {
         AmlObj::Integer(i) => *i,
         AmlObj::Buffer(b) => {
             let mut ival = [0u8; 8];
-            let bits = aml_intlen().min(b.len() as i32 * 8);
+            let bits = i64::from(aml_intlen()).min(b.len() as i64 * 8) as i32;
             aml_bufcpy(&mut ival, 0, b, 0, bits);
             i64::from_le_bytes(ival)
         }
@@ -2190,9 +2194,32 @@ pub fn aml_bufcpy(dst: &mut [u8], dst_pos: i32, src: &[u8], src_pos: i32, len: i
         return;
     }
 
-    // Misaligned transfer: perform bitwise copy (slow)
-    for idx in 0..len {
-        aml_setbit(dst, idx + dst_pos, aml_tstbit(src, idx + src_pos) != 0);
+    // Misaligned transfer: perform bitwise copy (slow). The positions are 64-bit sums, so
+    // a position past `i32::MAX` is out of range (read as 0, not written), and the walk
+    // stops at the destination's end.
+    let (dst_pos, src_pos) = (i64::from(dst_pos), i64::from(src_pos));
+    let end = i64::from(len).min(dst.len() as i64 * 8 - dst_pos);
+    for idx in 0.max(-dst_pos)..end {
+        put_bit(dst, dst_pos + idx, bit_at(src, src_pos + idx));
+    }
+}
+
+/// Bit `bit` of `pb`; false outside it.
+fn bit_at(pb: &[u8], bit: i64) -> bool {
+    usize::try_from(bit >> 3)
+        .ok()
+        .and_then(|i| pb.get(i))
+        .is_some_and(|b| b & (1 << (bit & 7)) != 0)
+}
+
+/// Sets or clears bit `bit` of `pb`; nothing outside it.
+fn put_bit(pb: &mut [u8], bit: i64, val: bool) {
+    if let Some(b) = usize::try_from(bit >> 3).ok().and_then(|i| pb.get_mut(i)) {
+        if val {
+            *b |= 1 << (bit & 7);
+        } else {
+            *b &= !(1 << (bit & 7));
+        }
     }
 }
 
@@ -3113,7 +3140,8 @@ pub fn aml_mid(w: &AmlLock, src: &AmlValue, mut index: i32, mut length: i32) -> 
     if index > len {
         index = len;
     }
-    if index + length > len {
+    // In 64 bits: a sum past `i32::MAX` is past the end.
+    if i64::from(index) + i64::from(length) > i64::from(len) {
         length = len - index;
     }
     let b = src.bytes(w);
@@ -3392,8 +3420,8 @@ fn le_i64(b: &[u8]) -> i64 {
     i64::from_le_bytes(x)
 }
 
-/// `roundup(x, y)`.
-const fn roundup(x: i32, y: i32) -> i32 {
+/// `roundup(x, y)`, in 64 bits (a field's end bit can pass `i32::MAX`).
+const fn roundup(x: i64, y: i64) -> i64 {
     ((x + (y - 1)) / y) * y
 }
 
@@ -3424,7 +3452,8 @@ pub fn aml_rwgen(
     let mut pi = AmlpciT {
         addr: r.iobase.wrapping_add((bpos >> 3) as u64) & !((sz - 1) as u64),
     };
-    bpos += ((r.iobase & (sz - 1) as u64) << 3) as i32;
+    // Only the bits below the access width are kept: the sum may wrap, as the C's does.
+    bpos = bpos.wrapping_add(((r.iobase & (sz - 1) as u64) << 3) as i32);
     bpos &= (sz << 3) - 1;
 
     if i32::from(r.iospace) == ACPI_OPREG_PCICFG {
@@ -3434,7 +3463,7 @@ pub fn aml_rwgen(
         }
     }
 
-    let tlen = roundup(bpos + blen, sz << 3);
+    let tlen = roundup(i64::from(bpos) + i64::from(blen), i64::from(sz << 3));
     let r#type = i32::from(r.iospace);
 
     if ns(w).rs_handler[r#type as usize].is_none() {
@@ -3443,21 +3472,22 @@ pub fn aml_rwgen(
     }
 
     // Allocate temporary storage
-    let tmp_is_buffer = tlen > aml_intlen();
-    let mut tbit = vec![0u8; ((tlen >> 3) as usize).max(8)];
+    let tmp_is_buffer = tlen > i64::from(aml_intlen());
+    let tbytes = (tlen >> 3) as i32;
+    let mut tbit = vec![0u8; (tbytes as usize).max(8)];
 
     let big = blen > aml_intlen();
     let vbit: Vec<u8> = if mode == ACPI_IOREAD {
         // Read from a large field: create buffer; from a short field: an integer
         if big {
-            vec![0u8; ((blen + 7) >> 3) as usize]
+            vec![0u8; aml_bytelen(blen) as usize]
         } else {
             vec![0u8; 8]
         }
     } else if big {
         // Write to a large field.. create or convert buffer
         let v = aml_convert(w, val, AML_OBJTYPE_BUFFER, -1);
-        if blen > v.length(w) << 3 {
+        if i64::from(blen) > i64::from(v.length(w)) * 8 {
             blen = v.length(w) << 3;
         }
         v.v_buffer(w)
@@ -3470,7 +3500,7 @@ pub fn aml_rwgen(
     if mode == ACPI_IOREAD {
         // Read bits from opregion
         let mut vbit = vbit;
-        acpi_genio(w, ACPI_IOREAD, r#type, pi.addr, sz, tlen >> 3, &mut tbit);
+        acpi_genio(w, ACPI_IOREAD, r#type, pi.addr, sz, tbytes, &mut tbit);
         aml_bufcpy(&mut vbit, 0, &tbit, bpos, blen);
         let obj = if big {
             AmlObj::Buffer(vbit)
@@ -3480,15 +3510,15 @@ pub fn aml_rwgen(
         drop(val.replace_obj(w, obj));
     } else {
         // Write bits to opregion
-        if aml_field_update(flag) == AML_FIELD_PRESERVE && (bpos != 0 || blen != tlen) {
-            acpi_genio(w, ACPI_IOREAD, r#type, pi.addr, sz, tlen >> 3, &mut tbit);
+        if aml_field_update(flag) == AML_FIELD_PRESERVE && (bpos != 0 || i64::from(blen) != tlen) {
+            acpi_genio(w, ACPI_IOREAD, r#type, pi.addr, sz, tbytes, &mut tbit);
         } else if aml_field_update(flag) == AML_FIELD_WRITEASONES && tmp_is_buffer {
             // (an integer temporary has a length of 0 in C: nothing is set)
             tbit.fill(0xff);
         }
         // Copy target bits, then write to region
         aml_bufcpy(&mut tbit, bpos, &vbit, 0, blen);
-        acpi_genio(w, ACPI_IOWRITE, r#type, pi.addr, sz, tlen >> 3, &mut tbit);
+        acpi_genio(w, ACPI_IOWRITE, r#type, pi.addr, sz, tbytes, &mut tbit);
     }
 }
 
@@ -3641,7 +3671,7 @@ pub fn aml_rwindexfield(w: &mut AmlLock, fld: &AmlValue, val: &AmlValueRef, mode
                 w,
                 val,
                 AML_OBJTYPE_BUFFER,
-                i64::from((blen + 7) >> 3),
+                i64::from(aml_bytelen(blen)),
                 Bval::Null,
             );
         } else {
@@ -3736,17 +3766,25 @@ pub fn aml_rwfield(
                 aml_rwgpio(w, ref2, bpos, blen, val, mode, f.flags);
             }
             (ACPI_OPREG_GSB, _, Some(ref2)) => {
-                aml_rwgsb(w, ref2, f.ref3, f.bitpos + bpos, blen, val, mode, f.flags);
+                let bpos = f.bitpos.saturating_add(bpos);
+                aml_rwgsb(w, ref2, f.ref3, bpos, blen, val, mode, f.flags);
             }
-            (_, Some(ref1), _) => aml_rwgen(w, ref1, f.bitpos + bpos, blen, val, mode, f.flags),
+            (_, Some(ref1), _) => {
+                let bpos = f.bitpos.saturating_add(bpos);
+                aml_rwgen(w, ref1, bpos, blen, val, mode, f.flags);
+            }
             _ => {}
         }
     } else if mode == ACPI_IOREAD {
         // bufferfield:read
         let src: &[u8] = f.ref1.as_ref().map_or(&[], |r| r.bytes(w));
         let obj = if f.bitlen > aml_intlen() {
-            let mut b = vec![0u8; ((f.bitlen + 7) >> 3) as usize];
-            aml_bufcpy(&mut b, 0, src, f.bitpos, f.bitlen);
+            let mut b = vec![0u8; aml_bytelen(f.bitlen) as usize];
+            // The bits past the source's end read as zeros, which the new buffer holds:
+            // copy only those the source has.
+            let avail = (src.len() as i64 * 8 - i64::from(f.bitpos)).max(0);
+            let n = i64::from(f.bitlen).min(avail) as i32;
+            aml_bufcpy(&mut b, 0, src, f.bitpos, n);
             AmlObj::Buffer(b)
         } else {
             let mut b = [0u8; 8];
@@ -3765,7 +3803,7 @@ pub fn aml_rwfield(
                 .to_vec()
         };
         if let Some(ref1) = &f.ref1 {
-            let bitlen = f.bitlen.min(src.len() as i32 * 8);
+            let bitlen = i64::from(f.bitlen).min(src.len() as i64 * 8) as i32;
             if let AmlObj::Buffer(b) = ref1.obj_mut(w) {
                 aml_bufcpy(b, f.bitpos, &src, 0, bitlen);
             }
@@ -3901,7 +3939,9 @@ pub fn aml_parsefieldlist(
                 blen
             }
         };
-        bpos += blen;
+        // A field list past 2^31 bits is out of range: its later fields stay at the last
+        // representable bit (the C's int overflows).
+        bpos = bpos.saturating_add(blen);
     }
     aml_popscope(w, mscope);
 }
@@ -6799,6 +6839,65 @@ mod tests {
                 "{asl}"
             );
         }
+    }
+
+    #[test]
+    fn overflowing_bit_positions_are_out_of_range() {
+        let (_g, mut w) = fresh();
+        // Name(BUF0, Buffer(4) {1, 2, 3, 4})
+        // CreateField(BUF0, 0x7FFFFFF9, 16, FHI_)   bits from 0x7FFFFFF9 (aml_bufcpy's sum)
+        // CreateField(BUF0, 0, 0x7FFFFFFF, FWID)    the widest field (its length in bytes)
+        // Method(MID_) { Return(Mid(BUF0, 1, 0x7FFFFFFF)) }   (aml_mid's sum)
+        // OperationRegion(TREG, 0x80, 0x100, 0x10)
+        // Field(TREG, ByteAcc, NoLock, Preserve) { , 0xFFFFFFF (nine times), FAR_, 8 }
+        let far = [0x00, 0xCF, 0xFF, 0xFF, 0xFF]; // a reserved field of 0x0FFFFFFF bits
+        let aml = cat(&[
+            &name(b"BUF0", &buffer(&b(4), &[1, 2, 3, 4])),
+            &cat(&[&[0x5B, 0x13], b"BUF0", &d(0x7FFF_FFF9), &b(16), b"FHI_"]),
+            &cat(&[&[0x5B, 0x13], b"BUF0", &[0x00], &d(0x7FFF_FFFF), b"FWID"]),
+            &method(
+                b"MID_",
+                0,
+                &ret(&cat(&[
+                    &[0x9E],
+                    b"BUF0",
+                    &[0x01],
+                    &d(0x7FFF_FFFF),
+                    &[NULLNAME],
+                ])),
+            ),
+            &cat(&[&[0x5B, 0x80], b"TREG", &[0x80], &wd(0x100), &b(0x10)]),
+            &pkg(
+                &[0x5B, 0x81],
+                &cat(&[b"TREG", &[0x01], &far.repeat(9), b"FAR_", &[8]]),
+            ),
+        ]);
+        assert_eq!(load(&mut w, aml), 0);
+
+        // The bits past the buffer, at positions past i32::MAX, read as zeros.
+        assert_eq!(int(&mut w, b"FHI_", &[]), 0);
+
+        // The widest field reads as a buffer of 2^28 bytes, the buffer's four first.
+        let fwid = aml_searchname(&w, Some(aml_root()), b"FWID")
+            .and_then(|n| aml_nodevalue(&w, n))
+            .expect("FWID");
+        let v = AmlValue::new().into_ref();
+        aml_rwfield(&mut w, &fwid, 0, 0x7FFF_FFFF, &v, ACPI_IOREAD);
+        assert_eq!(v.r#type(&w), AML_OBJTYPE_BUFFER);
+        assert_eq!(v.length(&w), 0x1000_0000);
+        assert_eq!(&v.bytes(&w)[..6], &[1, 2, 3, 4, 0, 0]);
+        drop(v.replace_obj(&mut w, AmlObj::Uninitialized));
+
+        // Mid past i32::MAX is cut at the end.
+        let mid = eval(&mut w, b"MID_", &[]);
+        assert_eq!(mid.bytes(&w), &[2, 3, 4]);
+
+        // A field list past 2^31 bits keeps its later fields at the last bit.
+        let far = aml_searchname(&w, Some(aml_root()), b"FAR_")
+            .and_then(|n| aml_nodevalue(&w, n))
+            .and_then(|v| v.v_field(&w))
+            .expect("FAR_");
+        assert_eq!((far.bitpos, far.bitlen), (i32::MAX, 8));
     }
 
     #[test]

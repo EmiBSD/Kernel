@@ -1203,9 +1203,10 @@ pub const fn aml_bytepos(n: i32) -> i32 {
     n >> 3
 }
 
-/// `aml_bytelen(n)`: the bytes `n` bits span.
+/// `aml_bytelen(n)`: the bytes `n` bits span (summed in 64 bits: `n + 7` passes
+/// `i32::MAX` for the widest fields, where the C's int overflows).
 pub const fn aml_bytelen(n: i32) -> i32 {
-    (n + 7) >> 3
+    ((n as i64 + 7) >> 3) as i32
 }
 
 /// `aml_bytealigned(x)`.
