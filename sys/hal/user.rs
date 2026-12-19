@@ -722,7 +722,9 @@ impl XsKcopyToken {
 /// own DMA buffer for a metadata transfer until its `biowait`; `:2341`, a SCSI transfer's
 /// data, which the transfer's issuer keeps until `scsi_done`) and `bsd`'s legacy drivers and
 /// file systems (`BufLegacy::set_data_ptr`, `sys/bsd/sys/buf.rs:202`, their own memory for
-/// the buffer's life). Nothing here can check either half. A page that is not mapped is
+/// the buffer's life). The cluster read's `set_data_addr(0)` (`sys/kernel/fs/bio.rs:1344`,
+/// a child buffer over its master's pages) is harmless: the holder refuses a NULL `b_data`
+/// (`data_kva`, `EINVAL`) and copies nothing. Nothing here can check either half. A page that is not mapped is
 /// `EFAULT`. Gone when typed pages give `b_data` a type of its own (`MappedBytes`, STATUS's
 /// blocker).
 pub struct BufKcopyToken {
