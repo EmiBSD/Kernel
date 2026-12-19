@@ -28840,6 +28840,42 @@ kind = "dropped"
 reason = "the Sync wrapper of LZ's static list: the list is a hal::ds::list::List (atomic links), Sync itself, the static PINCTRLS"
 
 [[module]]
+rust = "sys/kernel/dev/ofw/ofw_gpio.rs"
+crate = "kernel"
+lz = ["sys/dev/ofw/ofw_gpio.rs"]
+status = "redesigned"
+notes = "N7.12b part C: the GPIO controllers' registry in the kernel, 0 unsafe (LZ 4): struct gpio_controller the record GpioController (decision 46, U404: not a trait, as ClockDevice/ResetDevice/pinctrl), its four functions Option<fn> over the controller's counted AnyArc cookie, handed by value and leaked once into a hal::ds::list::List (LIST_INSERT_HEAD/LIST_FOREACH order and cost); the cells ofw_clock's Cells read in place (the hogs' gpios no longer copied); gc_intr_establish over the kernel's IntrHandler and IntrHandle, gpio_controller_intr_disestablish safe; fixed: bug 1710 (hog loop: no end for #gpio-cells 0, a partial tuple read past the end, a NULL member called) and 1711 (an entry shorter than its controller's cells is no pin); arm64 only (the C's fdt option)"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_gpio.rs::GcConfigPin"
+native = ["GpioConfigPinFn"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_gpio.rs::GcGetPin"
+native = ["GpioGetPinFn"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_gpio.rs::GcSetPin"
+native = ["GpioSetPinFn"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_gpio.rs::GcIntrEstablish"
+native = ["GpioIntrEstablishFn"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_gpio.rs::GpioControllers"
+native = []
+kind = "dropped"
+reason = "the Sync wrapper of LZ's static list: the list is a hal::ds::list::List (atomic links), Sync itself, the static GPIO_CONTROLLERS"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_gpio.rs::gpio_controller_byphandle"
+native = ["gpio_controller"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_gpio.rs::gpio_controller_of"
+native = ["gpio_pin"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/intr.rs"]

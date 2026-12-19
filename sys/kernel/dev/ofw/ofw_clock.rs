@@ -164,8 +164,14 @@ impl<'a> Cells<'a> {
     }
 
     /// The cells from `n` on (`cells + n`), `None` past the end.
-    fn skip(self, n: usize) -> Option<Self> {
+    pub fn skip(self, n: usize) -> Option<Self> {
         self.0.get(n..).map(Self)
+    }
+
+    /// The first `n` cells, `None` when the run holds fewer (a GPIO pin's specifier, its
+    /// controller's `#gpio-cells`: `kernel::dev::ofw::ofw_gpio`).
+    pub fn first(self, n: usize) -> Option<Self> {
+        self.0.get(..n).map(Self)
     }
 
     /// The specifier: the cells after the phandle (`&cells[1]`).
@@ -851,6 +857,11 @@ mod tests {
         assert_eq!(c.specifier(), Cells::of(&[0x12, 0x34, 0x56, 0x78]));
         assert!(Cells::of(&[0, 0, 1]).is_empty());
         assert!(Cells::of(&[0, 0, 0, 1]).specifier().is_empty());
+        // The first cells of a run, none when it is shorter.
+        assert_eq!(c.first(1), Some(Cells::of(&[0, 0, 0, 1])));
+        assert_eq!(c.first(2), Some(c));
+        assert_eq!(c.first(3), None);
+        assert_eq!(c.skip(2).and_then(|r| r.first(0)), Some(Cells::of(&[])));
     }
 
     #[test]
