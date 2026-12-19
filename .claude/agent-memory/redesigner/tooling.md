@@ -699,3 +699,6 @@ metadata:
 - OPENBSD_BUGS' last column for a slice's rows is "(N7.11c)" in parentheses, the slice not a hash (N7.11c).
 - Smoke logs in the scratchpad hold console bytes: `grep -a` or grep says nothing (N7.11c).
 - A hunk picker (split `git diff -U3 <file>` at `@@`, keep the header and the chosen hunks, pipe to `git apply --cached`) splits one file's changes across commits in seconds when the hunks are separate; it fails only when one hunk mixes two steps (N7.11c review).
+- `drivers --check`'s test fixture (`inputs()`) is a tree of before N7.14 with two hand-written `DriverOps`: since the ceiling is 0, tests over it discount rule 2 (`but_rule_2`) instead of rewriting the fixture (N7.14b).
+- A method of `DriverOps` on a `Typed<D>` static needs the trait in scope, or the full path `crate::dev::device::DriverOps::make_softc(&S, &id)`; a test that drove a hand impl's inherent call breaks there first (N7.14b).
+- `just cargo test -p kernel --lib a b c` refuses several filters ("unexpected argument"): give one substring that matches all the modules (`pluart` for ic, fdt and acpi) (N7.14b).
