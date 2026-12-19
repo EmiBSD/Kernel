@@ -64,7 +64,8 @@
 //!
 //! ## Redesign
 //! - N7.7f: the header is `sysdefs`' (decision 54), for the kernel's bio(4) and softraid(4);
-//!   `bsd`'s `dev/biovar.rs` re-exports what has no user pointer until softraid's flip.
+//!   `bsd`'s `dev/biovar.rs` re-exported it until N7.14a, when pledge(2)'s commands, its last
+//!   reader, came here.
 //! - LZ's structures had padding the compiler chose and user pointers as `*mut c_void` and
 //!   `*mut u8`; here every hole is a named `_padN` field and every user pointer (`bio_cookie`,
 //!   `bl_name`, `bc_dev_list`, `bc_opaque`, `bd_data`, `bb_bootblk`, `bb_bootldr`) a `usize`,

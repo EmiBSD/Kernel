@@ -3739,13 +3739,6 @@ status = "redesigned"
 notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi and softraid (nvme's went at N7.7a) (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7c, N7.7f part D, N8); N7.7f part D: the legacy registration (bio_register, bio_unregister, BioIoctl, LEGACY, legacy_bioctl, bio_status_init) and the status messages' re-exports gone with bsd's softraid, their last user (mpi and nvme are the kernel's): cdevsw[79]'s entry points and bio_test_reset are left (N8)"
 
 [[module]]
-rust = "sys/bsd/dev/biovar.rs"
-lz = ["sys/dev/biovar.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/biovar.rs"]
-notes = "N7.7f A2: sysdefs::dev::biovar's constants, BioMsg, BioStatus and BiocDiskPatrol re-exported (the kernel's bio_status takes the one BioStatus); the twelve structures with a user pointer stay LZ's until softraid's crypto discipline moves (part D); N7.7f part D: every structure re-exported from sysdefs (crypto takes the kernel's), the file a re-export of no logic until N9 (kern_pledge's commands)"
-
-[[module]]
 rust = "sys/bsd/dev/cons.rs"
 lz = ["sys/dev/cons.rs"]
 status = "redesigned"
@@ -11308,7 +11301,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
