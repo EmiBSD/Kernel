@@ -863,8 +863,13 @@ pub(crate) fn acpi() -> bool {
 /// installs the device tree), its GIC version (`--gic`, `EMIBSD_GIC`) and its SMMUv3
 /// (`--iommu smmuv3`).
 pub(crate) fn virt_machine() -> String {
+    virt_machine_for(acpi())
+}
+
+/// [`virt_machine`] with the ACPI choice given (`diff-openbsd probe --acpi`'s VM, N7.14c).
+pub(crate) fn virt_machine_for(acpi: bool) -> String {
     virt_machine_arg(
-        acpi(),
+        acpi,
         GIC.get().copied().unwrap_or(2),
         IOMMU.get() == Some(&"smmuv3"),
     )
