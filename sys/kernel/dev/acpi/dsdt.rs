@@ -143,10 +143,8 @@
 //!   are released then (ACPICA's rule), so a method that returns without `Release` cannot
 //!   leave another evaluator's `Acquire` asleep for ever; the C keeps them owned. Those
 //!   acquired by a table's own code at load time stay owned, as in C.
-//! - A visible gap until the part of N7.11a that owns it lands (`unported!`, in
-//!   [`super::acpi`]): a PCI configuration region's bus behind a bridge
-//!   (`pci_lookup_segment`, part D). The PM1 write after a pending global lock release goes
-//!   to a register arm64 does not map (`acpi_write_pmreg`).
+//! - The PM1 write after a pending global lock release goes to a register arm64 does not
+//!   map (`acpi_write_pmreg`).
 //! - `aml_evalnode`'s `argv` is a slice (the C's `argc` is its length) and its result the
 //!   function's: [`aml_evalnode`], [`aml_evalname`] and [`aml_evalinteger`] answer
 //!   `Result`s, `ACPI_E_BADVALUE` being `EINVAL` (no node, or nothing to evaluate) and the
@@ -3316,12 +3314,10 @@ pub fn aml_rdpciaddr(w: &mut AmlLock, pcidev: NodeId, addr: &mut AmlpciT) -> i32
         }
 
         // an intermediate device, if it's a bridge jump busses
-        let Some(pc) = pci_lookup_segment(
+        let pc = pci_lookup_segment(
             i32::from(acpi_pci_seg(addr.addr)),
             i32::from(acpi_pci_bus(addr.addr)),
-        ) else {
-            continue;
-        };
+        );
         let tag = pc.make_tag(
             u32::from(addr.bus()),
             u32::from(addr.dev()),

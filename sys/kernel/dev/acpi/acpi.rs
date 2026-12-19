@@ -69,13 +69,6 @@
 //!   configured), so it answers "EC not initialized" as the C does then. `GAS_SYSTEM_IOSPACE`
 //!   has no tag on arm64 (`acpi_fdt_attach` sets only `sc_memt`): "unable to map iospace"
 //!   and -1, where the C calls through the NULL tag; amd64's port I/O is N10's.
-//! - `pci_lookup_segment` is arm64's acpipci's (`acpipci.c:788-800`, N7.11a part D); until
-//!   then it is a visible gap (`unported!`) that answers no chipset. `acpi_gasio` on PCI
-//!   configuration space then fails (-1, `buffer` untouched), where the C's answer for a
-//!   segment no MCFG window covers, `acpipci_dummy_chipset` (`acpipci.c:767-786`), reads
-//!   all ones and returns 0. With no chipset `acpi_getpci` records no device and
-//!   `acpi_pci_notify` writes nothing, as the C does with that one (an invalid vendor, no
-//!   power management capability).
 //! - The fixed registers are not mapped on arm64: the C maps them through `sc_iot`, NULL
 //!   there, whatever the FADT's address space (`docs/OPENBSD_BUGS.md` row 438). A register
 //!   reads 0 and a write goes nowhere, as in LZ; hardware-reduced ACPI (QEMU's arm64 `virt`
@@ -234,6 +227,7 @@ use crate::dev::arm64::acpi_machdep::{
     ACPI_PRT, ACPI_SECTWO, PWR_ACTION, acpi_attach_machdep, acpi_bus_space_map,
     acpi_bus_space_unmap, acpi_iommu_device_map, acpi_map, acpi_proc_id_known, acpi_unmap,
 };
+pub use crate::dev::arm64::acpipci::pci_lookup_segment;
 use crate::dev::arm64::cpu::CPU_SUSPENDED;
 use crate::dev::autoconf::{Print, config_found, config_found_sm};
 use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
@@ -543,14 +537,6 @@ fn deref_objref(w: &AmlLock, v: AmlValueRef) -> AmlValueRef {
     v
 }
 
-/// `pci_lookup_segment(segment, bus)` (`<machine/pci_machdep.h>`): the chipset of the
-/// segment's buses. arm64's is acpipci's list of MCFG windows (N7.11a part D); until then a
-/// visible gap, `None`.
-pub fn pci_lookup_segment(_segment: i32, _bus: i32) -> Option<&'static dyn PciChipset> {
-    let _ = unported!("pci_lookup_segment");
-    None
-}
-
 /// `acpi_pci_conf_read_1(pc, tag, reg)`.
 pub fn acpi_pci_conf_read_1(pc: &dyn PciChipset, tag: Pcitag, reg: i32) -> u8 {
     let val = pc.conf_read(tag, reg & !0x3);
@@ -669,12 +655,10 @@ pub fn acpi_gasio(
                 return 0;
             }
 
-            let Some(pc) = pci_lookup_segment(
+            let pc = pci_lookup_segment(
                 i32::from(acpi_pci_seg(address)),
                 i32::from(acpi_pci_bus(address)),
-            ) else {
-                return -1;
-            };
+            );
             let tag = pc.make_tag(
                 u32::from(acpi_pci_bus(address)),
                 u32::from(acpi_pci_dev(address)),
@@ -1017,9 +1001,7 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
     if dev > 0x1F || fun > 7 {
         return 1;
     }
-    let Some(pc) = pci_lookup_segment(seg, bus) else {
-        return 1;
-    };
+    let pc = pci_lookup_segment(seg, bus);
     let tag = pc.make_tag(bus as u32, dev as u32, fun as u32);
     let reg = pc.conf_read(tag, PCI_ID_REG);
     if pci_vendor(reg) == PCI_VENDOR_INVALID {
@@ -1186,9 +1168,7 @@ fn acpi_pci_notify(_w: &mut AmlLock, _node: NodeId, ntype: i32, arg: &AnyArc) ->
         return 0;
     }
 
-    let Some(pc) = pci_lookup_segment(pdev.seg, pdev.bus) else {
-        return 0;
-    };
+    let pc = pci_lookup_segment(pdev.seg, pdev.bus);
     let tag = pc.make_tag(pdev.bus as u32, pdev.dev as u32, pdev.fun as u32);
     if let Some((offset, _)) = pci_get_capability(pc, tag, PCI_CAP_PWRMGMT) {
         // Clear the PME Status bit if it is set.

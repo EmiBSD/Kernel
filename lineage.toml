@@ -2020,6 +2020,13 @@ lz = ["sys/arch/arm64/dev/acpiiort.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/acpiiort.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/acpiiort.rs"]
+status = "redesigned"
+notes = "N7.11a part D: acpiiort(4) in the kernel, 0 unsafe (LZ 10): the IORT read in bounds through hal::user::pod_from_bytes over the layouts' abi_pod! (LZ's unsafe trait IortPlain and read_unaligned gone), a node named by its offset in the table, the SMMU registry a hal List of M_DEVBUF records naming a &'static dyn Iommu (decision 46) with no unsafe impl Sync, a Driver over acpi0's bus offering each node on the AcpiiortBus; acpiiort_device_map wired into acpi_iommu_device_map"
+
+[[module]]
 rust = "sys/bsd/arch/arm64/dev/acpipci.rs"
 lz = ["sys/arch/arm64/dev/acpipci.rs"]
 status = "redesigned"
@@ -2096,6 +2103,13 @@ native = ["acpipci_conf_write"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/acpipci.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/acpipci.rs"]
+status = "redesigned"
+notes = "N7.11a part D: acpipci(4) in the kernel, 0 unsafe: the MCFG windows a hal List of M_DEVBUF windows walked newest first (the C's SLIST), the dummy chipset a static window answering all ones and given the host as the C's, pci_lookup_segment always a chipset; the host (windows as M_DEVBUF records on hal Lists, node, segment, MSI controller, the IORT looked up once, the extents' names) leaked once and set once on the window; the probe hook writes pa_dmat only when an SMMU maps the function, as the C; a Driver over acpi0's bus"
+
+[[module]]
 rust = "sys/bsd/arch/arm64/dev/smmu.rs"
 lz = ["sys/arch/arm64/dev/smmu.rs"]
 status = "adapted"
@@ -2105,6 +2119,13 @@ adapted_by = ["sys/hal/arch/arm64/pmap/layout.rs", "sys/hal/vm/param.rs", "sys/k
 rust = "sys/bsd/arch/arm64/dev/smmu_acpi.rs"
 lz = ["sys/arch/arm64/dev/smmu_acpi.rs"]
 status = "inherited"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/smmu_acpi.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmu_acpi.rs"]
+status = "redesigned"
+notes = "N7.11a part D: smmu(4)'s IORT attachment in the kernel over part S's SmmuCore, 0 unsafe: a Driver over the AcpiiortBus with smmu_cd's SMMU_UNITS, the core leaked and registered with acpiiort as an Iommu, the v3 coherent override the tag's coherent twin, the interrupts through acpi_intr_establish over counted cookies"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/dev/smmureg.rs"

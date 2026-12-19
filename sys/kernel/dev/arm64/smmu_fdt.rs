@@ -192,7 +192,7 @@ fn smmu_fdt_core(core: SmmuCore) -> &'static SmmuCore {
 
 /// `dv_xname` for the interrupts' names: a copy leaked once per device (`"smmu"` when
 /// memory is short, as the PCI drivers' names).
-fn smmu_fdt_intrname(dev: &DevRef) -> &'static str {
+pub fn smmu_fdt_intrname(dev: &DevRef) -> &'static str {
     let xname = *dev.xname_bytes();
     let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
     match MBox::new(M_DEVBUF, M_NOWAIT, xname) {
