@@ -576,7 +576,8 @@ mod tests {
     fn a_coherent_view_is_made_once_per_view() {
         // DmaTag::coherent of a tag that is not coherent: the copy's view, the same at every
         // call (cached, no second copy), distinct from the view it was asked of. The key is
-        // a leaked word's address, which no other test's offer uses.
+        // a leaked word's address, which no other test's offer uses. The views are malloc'd.
+        let _g = crate::kern::subr_pool::tests::setup_real_memory();
         let key = ptr::from_ref(Box::leak(Box::new(0u64))).addr();
         let view = crate::dev::pci::pci_native::dma_ref(BusDmaTag::default(), key);
         let copy = view.coherent();

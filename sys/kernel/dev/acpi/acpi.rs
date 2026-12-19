@@ -938,11 +938,11 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
                 bus,
                 dev: 0,
                 fun: 0,
-                _s0w: 0,
-                _s3d: 0,
-                _s3w: 0,
-                _s4d: 0,
-                _s4w: 0,
+                s0w: 0,
+                s3d: 0,
+                s3w: 0,
+                s4d: 0,
+                s4w: 0,
                 d3cold: 0,
             });
             if let Some(n) = aml_node_mut(w, node) {
@@ -967,11 +967,11 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
     let fun = i32::from(acpi_adr_pcifun(val as u64));
 
     // Collect device power state information.
-    let _s0w = eval_or_minus1(w, node, b"_S0W");
-    let _s3d = eval_or_minus1(w, node, b"_S3D");
-    let _s3w = eval_or_minus1(w, node, b"_S3W");
-    let _s4d = eval_or_minus1(w, node, b"_S4D");
-    let _s4w = eval_or_minus1(w, node, b"_S4W");
+    let s0w = eval_or_minus1(w, node, b"_S0W");
+    let s3d = eval_or_minus1(w, node, b"_S3D");
+    let s3w = eval_or_minus1(w, node, b"_S3W");
+    let s4d = eval_or_minus1(w, node, b"_S4D");
+    let s4w = eval_or_minus1(w, node, b"_S4W");
     let d3cold = acpi_storaged3enable(w, node);
 
     // Check if PCI device exists
@@ -1004,11 +1004,11 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
         bus,
         dev,
         fun,
-        _s0w,
-        _s3d,
-        _s3w,
-        _s4d,
-        _s4w,
+        s0w,
+        s3d,
+        s3w,
+        s4d,
+        s4w,
         d3cold,
     });
     if let Some(n) = aml_node_mut(w, node) {
@@ -1085,15 +1085,15 @@ pub fn acpi_pci_min_powerstate(w: &AmlLock, pc: &dyn PciChipset, tag: Pcitag) ->
                 s if s == i32::from(ACPI_STATE_S0) => {
                     if BOOTHOWTO.load(Ordering::Relaxed) & RB_POWERDOWN != 0 {
                         defaultstate = PCI_PMCSR_STATE_D3 as i32;
-                        state = pdev._s0w;
+                        state = pdev.s0w;
                     }
                 }
                 s if s == i32::from(ACPI_STATE_S3) => {
                     defaultstate = PCI_PMCSR_STATE_D3 as i32;
-                    state = pdev._s3d.max(pdev._s3w);
+                    state = pdev.s3d.max(pdev.s3w);
                 }
                 s if s == i32::from(ACPI_STATE_S4) => {
-                    state = pdev._s4d.max(pdev._s4w);
+                    state = pdev.s4d.max(pdev.s4w);
                 }
                 _ => {}
             }
@@ -1809,7 +1809,6 @@ pub fn acpi_read_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32) -> i32 {
 /// `acpi_write_pmreg(sc, reg, offset, regval)`: writes fixed register `reg`; the
 /// `ACPIREG_PM1_*` pseudo-registers write both blocks.
 pub fn acpi_write_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32, regval: i32) {
-    let mut reg = reg;
     let hw_reduced = sc.sc_hw_reduced.load(Ordering::Relaxed) != 0;
 
     // For Hardware-reduced ACPI we also emulate PM1A_STS using SLEEP_STATUS_REG, and
@@ -1831,7 +1830,6 @@ pub fn acpi_write_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32, regval: i32) {
     }
 
     // Special cases: 1A/1B blocks can be written with same value
-    let gpe0_half = i32::from(sc.fadt().gpe0_blk_len >> 1);
     match reg {
         ACPIREG_PM1_EN => {
             acpi_write_pmreg(sc, ACPIREG_PM1A_EN, offset, regval);
@@ -1845,18 +1843,12 @@ pub fn acpi_write_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32, regval: i32) {
             acpi_write_pmreg(sc, ACPIREG_PM1A_CNT, offset, regval);
             acpi_write_pmreg(sc, ACPIREG_PM1B_CNT, offset, regval);
         }
-        ACPIREG_GPE_STS if offset < gpe0_half => reg = ACPIREG_GPE0_STS,
-        ACPIREG_GPE_EN if offset < gpe0_half => reg = ACPIREG_GPE0_EN,
+        // Every other register (GPE_STS and GPE_EN in the GPE0 block below half its
+        // length): `bus_space_write_{1,2,4}(sc->sc_iot, ioh, offset, regval)` of the
+        // register the FADT names, which arm64 never reaches: it maps no fixed register
+        // (acpi_map_pmregs, the module docs), so the write goes nowhere.
         _ => {}
     }
-
-    // All special case return here
-    if reg < 0 || reg as usize >= ACPIREG_MAXREG || pmreg(sc, reg).size == 0 {
-        return;
-    }
-
-    // bus_space_write_{1,2,4}(sc->sc_iot, ioh, offset, regval): not mapped on arm64, the
-    // write goes nowhere (the module docs).
 }
 
 /// An `x_*_blk` register of the FADT: its address and access width (`1 << access_size`).

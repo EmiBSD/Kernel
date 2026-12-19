@@ -1088,15 +1088,15 @@ pub struct AcpiPci {
     /// `fun`.
     pub fun: i32,
     /// `_s0w`.
-    pub _s0w: i32,
+    pub s0w: i32,
     /// `_s3d`.
-    pub _s3d: i32,
+    pub s3d: i32,
     /// `_s3w`.
-    pub _s3w: i32,
+    pub s3w: i32,
     /// `_s4d`.
-    pub _s4d: i32,
+    pub s4d: i32,
     /// `_s4w`.
-    pub _s4w: i32,
+    pub s4w: i32,
     /// `d3cold`.
     pub d3cold: i32,
 }

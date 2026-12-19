@@ -79,7 +79,7 @@
 //!   the process glue (the acpi thread and the power button; docs/SCAFFOLDING.md, the glue
 //!   generic), its units `acpi_cd`'s ([`ACPI_CD_UNITS`], `acpi.c`'s). The node's softc
 //!   ([`AcpiFdt`]) holds acpi0's [`AcpiSoftc`], which the attach builds whole (its device,
-//!   the node's DMA tag, the coherent copy `DmaTag::coherent` makes, the glue's power
+//!   the node's DMA tag, the coherent copy [`DmaTag::coherent`] makes, the glue's power
 //!   button) and leaks, because acpi(4) keeps it for the machine's life (`acpi_softc`) and
 //!   its thread and timeouts name it. `sc_memt` is not kept: efiboot puts the node at the
 //!   root, whose tag is the kernel's own device mapping ([`acpi_bus_space_map`]).
@@ -107,7 +107,7 @@ use crate::dev::acpi::amltypes::NodeId;
 use crate::dev::acpi::dsdt::{LR_EXTIRQ_MODE, LR_EXTIRQ_POLARITY};
 use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::arm64::intr::{IntrHandle, arm_intr_disestablish_fdt, controllers};
-use crate::dev::bus_dma::DmaRef;
+use crate::dev::bus_dma::{DmaRef, DmaTag};
 use crate::dev::device::{
     CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
 };
@@ -156,7 +156,7 @@ pub fn acpi_fdt_attach<G: ProcGlue>(dev: &DevRef, node: &AcpiFdt, fa: &FdtArgs) 
     let ci_dmat = fa.dmat();
 
     // Create coherent DMA tag.
-    let cc_dmat = ci_dmat.map(|t| t.coherent());
+    let cc_dmat = ci_dmat.map(DmaTag::coherent);
 
     let Some(sc) = MBox::new(
         M_DEVBUF,
