@@ -120,6 +120,11 @@
 //!   half: a PCI front takes `pa.dmat` and asks it for the memory its controller's rings and
 //!   transfer buffers come from (USB's, N7.10a), rather than a second member of `PciArgs`
 //!   that would have to agree with the first.
+//! - N7.11a: a bus that knows its devices snoop the CPU's caches copies its tag with
+//!   `BUS_DMA_COHERENT` set (arm64's acpi(4) for a device whose `_CCA` says so,
+//!   `acpi_machdep.c:64-70`; mainbus and simplebus for a `dma-coherent` node), a copy LZ made
+//!   by hand in each bus over the machine's `struct machine_bus_dma_tag`. Here the tag makes
+//!   its own coherent copy, [`DmaTag::coherent`], so the bus never reads the tag's members.
 //! - LZ's vioblk and vioscsi loaded `xs->data` (a raw pointer) into a map beside a request
 //!   that kept `vr_xs` as another raw pointer; here an [`XsMap`] owns the transfer from the
 //!   load (or [`XsMap::park`], for a command without data) to the unload.
@@ -259,6 +264,14 @@ pub trait DmaTag: Sync + 'static {
     /// takes for memory this tag's device reaches (`bus_dmamem_alloc(pa->pa_dmat, ..)`).
     /// Tags are leaked (`DmaRef`), so the answer lives as long.
     fn memory(&'static self) -> &'static dyn DmaMemory;
+
+    /// The tag's copy with `BUS_DMA_COHERENT` set, for the devices of a bus that snoops the
+    /// CPU's caches (arm64's `*sc->sc_cc_dmat = *faa->fa_dmat; sc->sc_cc_dmat->_flags |=
+    /// BUS_DMA_COHERENT`, `acpi_machdep.c:64-70`): the same tag, whose syncs of memory that
+    /// does not bounce are a barrier alone. Leaked, as the C's `malloc`'d copy, which nobody
+    /// frees; a tag that is coherent already may answer itself (setting the flag again
+    /// changes nothing).
+    fn coherent(&'static self) -> DmaRef;
 }
 
 /// What an [`MbufMap`] holds.
@@ -678,6 +691,11 @@ pub struct FakeDmaTag {
     pub mem: FakeDma,
     /// The next range's load refused (`ENOMEM`), as a tag out of bounce pages.
     pub refuse_load: AtomicBool,
+    /// It is a coherent copy ([`DmaTag::coherent`]); the copy of a tag that is not, made
+    /// once, its first call's.
+    pub coherent: AtomicBool,
+    /// The coherent copy [`DmaTag::coherent`] made of it.
+    copy: hal::sync::once::OnceStatic<DmaRef>,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -699,6 +717,8 @@ impl FakeDmaTag {
             refuse_raw: AtomicBool::new(false),
             mem: FakeDma::new(),
             refuse_load: AtomicBool::new(false),
+            coherent: AtomicBool::new(false),
+            copy: hal::sync::once::OnceStatic::new(),
         }))
     }
 }
@@ -729,6 +749,26 @@ impl DmaTag for &'static FakeDmaTag {
     fn memory(&'static self) -> &'static dyn DmaMemory {
         let tag: &'static FakeDmaTag = self;
         &tag.mem
+    }
+
+    /// Itself when it is a coherent copy; otherwise its copy, a fresh tag marked coherent,
+    /// made at the first call (the counters are the copy's own).
+    fn coherent(&'static self) -> DmaRef {
+        let tag: &'static FakeDmaTag = self;
+        if tag.coherent.load(Ordering::Relaxed) {
+            return self;
+        }
+        if let Some(&copy) = tag.copy.get() {
+            return copy;
+        }
+        let c = FakeDmaTag::make();
+        c.coherent.store(true, Ordering::Relaxed);
+        let copy: DmaRef = Box::leak(Box::new(c));
+        // A test's tag is asked from one thread: no other call set the slot meanwhile.
+        match tag.copy.set(copy) {
+            Ok(()) => copy,
+            Err(_) => tag.copy.get().copied().unwrap_or(copy),
+        }
     }
 }
 
@@ -1589,6 +1629,21 @@ mod tests {
             assert_eq!(map.mapsize(), len);
             scsi_xs_put(map.unload().expect("the transfer"));
         }
+    }
+
+    // `DmaTag::coherent`: a tag that is not coherent answers one copy, the same at every
+    // call, which is coherent and answers itself; the original is untouched.
+    #[test]
+    fn a_coherent_copy_is_made_once_and_answers_itself() {
+        let tag = FakeDmaTag::make();
+        let r: DmaRef = Box::leak(Box::new(tag));
+        let c = r.coherent();
+        assert!(!core::ptr::addr_eq(c, r));
+        assert!(core::ptr::addr_eq(r.coherent(), c));
+        assert!(core::ptr::addr_eq(c.coherent(), c));
+        assert!(!tag.coherent.load(Ordering::Relaxed));
+        let copy = tag.copy.get().copied().expect("the copy");
+        assert!(core::ptr::addr_eq(copy, c));
     }
 }
 /* </TESTS> */

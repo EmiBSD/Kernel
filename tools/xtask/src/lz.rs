@@ -489,11 +489,12 @@ pub(crate) fn lz_home(rust: &str) -> String {
             return format!("sys/lib/{leaf}/{file}");
         }
     }
-    const MOVED: [(&str, &str); 4] = [
+    const MOVED: [(&str, &str); 5] = [
         ("sys/hal/arch/", "sys/arch/"),
         ("sys/hal/machine/", "sys/machine/"),
         ("sys/abi/sys/", "sys/sys/"),
         ("sys/kernel/crypto/", "sys/crypto/"),
+        ("sys/kernel/dev/", "sys/dev/"),
     ];
     for (native, lz) in MOVED {
         if let Some(rest) = rust.strip_prefix(native) {
@@ -2774,6 +2775,10 @@ mod tests {
             "sys/arch/amd64/amd64/pmap.rs"
         );
         assert_eq!(lz_home("sys/kernel/crypto/sha2.rs"), "sys/crypto/sha2.rs");
+        assert_eq!(
+            lz_home("sys/kernel/dev/acpi/acpireg.rs"),
+            "sys/dev/acpi/acpireg.rs"
+        );
         assert_eq!(lz_home("sys/abi/sys/errno.rs"), "sys/sys/errno.rs");
         assert_eq!(lz_home("sys/hal/machine/mod.rs"), "sys/machine/mod.rs");
         assert_eq!(lz_home("sys/lib/sysdefs/base/types.rs"), "sys/sys/types.rs");

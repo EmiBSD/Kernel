@@ -832,6 +832,11 @@ impl BusDma for Machine {
     fn bus_dma_tag_coherent(_t: Self::DmaTag) -> bool {
         false
     }
+
+    /// The tag itself: the host's tag carries no flags.
+    fn bus_dma_tag_coherent_copy(t: Self::DmaTag) -> Self::DmaTag {
+        t
+    }
 }
 
 impl DbMachdep for Machine {

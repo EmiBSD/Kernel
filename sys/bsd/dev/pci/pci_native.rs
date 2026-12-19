@@ -203,7 +203,8 @@ use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_sched::cpu_number_of;
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
-    BusAddr, BusDmaTag, BusSize, BusSpaceHandle, BusSpaceTag, bus_space_map,
+    BusAddr, BusDmaTag, BusSize, BusSpaceHandle, BusSpaceTag, bus_dma_tag_coherent_copy,
+    bus_space_map,
 };
 use crate::machine::cpu::CpuInfo;
 use crate::machine::intr::NativeIntrHandle;
@@ -281,6 +282,20 @@ pub(crate) fn dma_ref(tag: BusDmaTag, key: usize) -> DmaRef {
     let m: &'static LegacyDmaMemory = MBox::leak(m);
     g.push((key, m));
     m
+}
+
+/// The kernel's view of `of`'s coherent copy (`DmaTag::coherent` of a legacy tag that is not
+/// coherent, N7.11a): the machine's copy of `of`'s tag with `BUS_DMA_COHERENT`
+/// ([`bus_dma_tag_coherent_copy`]), made at the first call and cached under `of`'s address
+/// with its low bit set (a view's address is aligned, so no offered tag's key is the same):
+/// a second call makes no second copy, and `pci_legacy_dmat` finds the copy's view as it
+/// finds every offered tag's.
+pub(crate) fn coherent_dma_ref(of: &'static LegacyDmaMemory) -> DmaRef {
+    let key = ptr::from_ref(of).addr() | 1;
+    if let Some(&(_, m)) = DMA_REFS.lock().iter().find(|(k, _)| *k == key) {
+        return m;
+    }
+    dma_ref(bus_dma_tag_coherent_copy(of.tag()), key)
 }
 
 /// The `&'static` lent to a front for the extent `h`: one leaked handle per extent.

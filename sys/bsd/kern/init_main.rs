@@ -703,7 +703,7 @@ pub fn main() -> ! {
         kernel::dev::rasops::fbtest::wscons_grid();
     }
     // selftest=tpm sends tpm0 a TPM2_SelfTest through the driver's command path (M16e).
-    #[cfg(feature = "qemu")]
+    #[cfg(all(feature = "qemu", machine_x86))]
     if crate::kern::selftest::tpm_requested() {
         crate::dev::acpi::tpm::tpm_selftest();
     }

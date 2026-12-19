@@ -253,6 +253,8 @@ pub struct SmmuTag {
     blocks: Mutexed<Vec<SmmuBlock>>,
     /// The link in [`SMMU_TAGS`].
     link: ListEntry<SmmuTag>,
+    /// Its copy with `BUS_DMA_COHERENT` ([`DmaTag::coherent`]), made at the first call.
+    coherent: OnceStatic<&'static SmmuTag>,
 }
 
 hal::list_adapter!(
@@ -680,19 +682,26 @@ pub fn smmu_device_map(core: &'static SmmuCore, sid: u32, dmat: DmaRef) -> DmaRe
     if let Some(tag) = dom.tag.get() {
         return *tag;
     }
+    let tag = smmu_tag_new(dom, smmu_tag_root(dmat));
+    if dom.tag.set(tag).is_err() {
+        kpanic(format_args!("smmu_device_map: tag set twice"));
+    }
+    tag
+}
+
+/// A domain tag over `parent`, leaked as the C's `malloc`'d copy and put on [`SMMU_TAGS`].
+fn smmu_tag_new(dom: &'static SmmuDomain, parent: DmaRef) -> &'static SmmuTag {
     let tag = SmmuTag {
         dom,
-        parent: smmu_tag_root(dmat),
+        parent,
         blocks: Mutexed::new(hal::cpu::intr::IPL_VM, Vec::new()),
         link: ListEntry::new(),
+        coherent: OnceStatic::new(),
     };
     let Some(tag) = MBox::new(M_DEVBUF, M_WAITOK, tag) else {
         kpanic(format_args!("smmu_device_map: out of memory"));
     };
     let tag: &'static SmmuTag = MBox::leak(tag);
-    if dom.tag.set(tag).is_err() {
-        kpanic(format_args!("smmu_device_map: tag set twice"));
-    }
     SMMU_TAGS.lock().insert_tail(tag);
     tag
 }
@@ -1490,6 +1499,30 @@ impl DmaTag for SmmuTag {
 
     fn memory(&'static self) -> &'static dyn DmaMemory {
         self
+    }
+
+    /// The tag's copy with `BUS_DMA_COHERENT` (`acpi_machdep.c:64-70` on a tag
+    /// `smmu_device_map` made): the C's copy keeps the domain's entries and the parent's, and
+    /// the parent's sync reads the copy's flag, so the copy is the same domain over the
+    /// parent's coherent copy; itself when the parent is coherent already. Made once, under
+    /// the core's state lock as the domain's tag.
+    fn coherent(&'static self) -> DmaRef {
+        if let Some(copy) = self.coherent.get() {
+            return *copy;
+        }
+        let parent = self.parent.coherent();
+        if core::ptr::addr_eq(parent, self.parent) {
+            return self;
+        }
+        let _st = self.dom.core.state.write();
+        if let Some(copy) = self.coherent.get() {
+            return *copy;
+        }
+        let copy = smmu_tag_new(self.dom, parent);
+        if self.coherent.set(copy).is_err() {
+            kpanic(format_args!("smmu: coherent copy set twice"));
+        }
+        copy
     }
 }
 
@@ -2523,6 +2556,7 @@ pub(crate) mod tests {
             parent: p,
             blocks: Mutexed::new(hal::cpu::intr::IPL_VM, Vec::new()),
             link: ListEntry::new(),
+            coherent: OnceStatic::new(),
         }))
     }
 
@@ -2867,6 +2901,45 @@ pub(crate) mod tests {
             .and_then(|dom| dom.tag.get().copied())
             .expect("a tag");
         assert!(core::ptr::addr_eq(d.parent, p));
+    }
+
+    #[test]
+    fn a_domain_tag_has_one_coherent_copy_over_its_parents() {
+        let (_g, core, fake) = machine(false);
+        let p: &'static &'static FakeDmaTag = Box::leak(Box::new(fake));
+        let a = smmu_device_map(core, 0x41, p);
+        let c = a.coherent();
+        // A copy of its own, made once, which is its own coherent copy.
+        assert!(!core::ptr::addr_eq(a, c));
+        assert!(core::ptr::addr_eq(a.coherent(), c));
+        assert!(core::ptr::addr_eq(c.coherent(), c));
+        // The same domain over the parent's coherent copy.
+        let dom = smmu_domain_lookup(core, 0x41).expect("found");
+        let tag = dom.tag.get().copied().expect("a tag");
+        let copy = tag.coherent.get().copied().expect("a copy");
+        assert!(core::ptr::addr_eq(copy, c));
+        assert!(core::ptr::eq(copy.dom, dom));
+        assert!(core::ptr::addr_eq(copy.parent, p.coherent()));
+        assert!(!core::ptr::addr_eq(copy.parent, p));
+        // Its maps take their IOVA from the domain.
+        let req = MapReq {
+            size: 4096,
+            nsegments: 1,
+            maxsegsz: 4096,
+            ..MapReq::default()
+        };
+        let mut map = c.map_create(&req).expect("a map");
+        let mut segs = [DmaSeg::default(); 1];
+        let raw = [DmaSeg {
+            addr: 0x4000_0000,
+            len: 4096,
+        }];
+        assert_eq!(map.load_raw(&raw, 4096, true, &mut segs), Ok(1));
+        assert!(
+            dom.iova
+                .alloc_region(segs[0].addr, PAGE_SIZE, EX_NOWAIT)
+                .is_err()
+        );
     }
 
     #[test]
