@@ -3022,6 +3022,58 @@ mod tests {
     }
 
     #[test]
+    fn pmp_port_give_up_leaves_the_waiting_command_on_the_chip() {
+        // Bug 443, kept as the C (open for the user). The port gives up: the soft reset's
+        // three tries are left on the chip (3, 7, 11; 12 is its SError write) and so is the
+        // port reset's first command (13), then the waiting command's CI write (14), which
+        // the errored command's completion makes after the fatal end stopped the port. Both
+        // commands out fail with the port; the waiting one stays counted out on a stopped
+        // port until its timeout, whose last poll fails it when the controller kept its CI
+        // bit, and completes it as a success when the controller dropped the bit (a write
+        // with ST clear, AHCI 1.3.1, 3.3.14), as the C does.
+        let hang: Vec<usize> = [3, 7, 11].into_iter().chain(13..=20).collect();
+        for dropped in [false, true] {
+            let m = attached(CAP8, 0);
+            let [x, y, z] = pmp_busy_error(&m, &hang, 0, 3, false)[..] else {
+                panic!("three slots");
+            };
+            let ap = m.port(0);
+            assert_eq!(ap.st.lock().state, AP_S_FATAL_ERROR);
+            let want = [(x, AtaState::Error), (y, AtaState::Error)];
+            assert_eq!(done_states(), want);
+            {
+                let st = ap.st.lock();
+                assert_eq!((st.active, st.active_cnt, st.sactive), (1u32 << z, 1, 0));
+                assert!(st.pending.is_empty());
+                assert_eq!(st.slots[z].state, AtaState::Onchip);
+            }
+            {
+                let mut c = m.hba.ctl();
+                let fp = &mut c.ports[0];
+                // Written last, with the port stopped, and never restarted.
+                assert_eq!(fp.issued.last(), Some(&(1u32 << z)));
+                assert_eq!(fp.r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST, 0);
+                assert_eq!(fp.r[AHCI_PREG_CI / 4], 1u32 << z);
+                if dropped {
+                    fp.r[AHCI_PREG_CI / 4] = 0;
+                }
+            }
+            // No interrupt gives it back: it waits for its timeout.
+            ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
+                ahci_ata_cmd_timeout(hba, ap, st, z);
+            });
+            let state = if dropped {
+                AtaState::Complete
+            } else {
+                AtaState::Error
+            };
+            assert_eq!(done_states(), [(z, state)], "dropped {dropped}");
+            let st = ap.st.lock();
+            assert_eq!((st.active, st.active_cnt, st.sactive), (0, 0, 0));
+        }
+    }
+
+    #[test]
     fn pmp_port_soft_reset_succeeds_when_a_retry_does() {
         // Bug 388: the C keeps a failed try's EBUSY when a later try succeeds. A try is four
         // commands on slot 1 (the PHY status read and write, the SError write, the SRST FIS)
