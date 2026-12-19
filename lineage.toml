@@ -28757,7 +28757,7 @@ rust = "sys/kernel/dev/watchdog.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_watchdog.rs"]
 status = "redesigned"
-notes = "N7.1b: the watchdog framework in the kernel, 0 unsafe: the callback and its argument (a word, the pointer's exposed address, handed back and never read through) in one Mutexed at IPL_SOFTCLOCK, copied out before the call; wdog_timeout a pinned kernel Timeout static; kern.watchdog the kernel's WatchdogNode over sysctl_wdog, every bound and errno the C's"
+notes = "N7.1b: the watchdog framework in the kernel, 0 unsafe: the callback and its argument (a word, the pointer's exposed address, handed back and never read through) in one Mutexed at IPL_SOFTCLOCK, copied out before the call; wdog_timeout a pinned kernel Timeout static; kern.watchdog the kernel's WatchdogNode over sysctl_wdog, every bound and errno the C's; N7.12b: the callback typed, fn(&AnyArc, i32) -> i32 with the driver's counted owner (wdog_register(owner, cb)), wdog_shutdown(&owner) by AnyArc::ptr_eq"
 [[module.fn]]
 lz = "sys/kern/kern_watchdog.rs::WDOG_CTL_CB"
 native = ["WDOG_CTL"]

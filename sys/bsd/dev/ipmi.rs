@@ -189,6 +189,9 @@ use crate::sys::task::{SYSTQ, TASKQ_MPSAFE, Task};
 use crate::sys::time::{msec_to_nsec, sec_to_nsec};
 use crate::sys::types::{Dev, minor};
 use crate::{kassert, kprintf};
+use hal::mem::malloc::MArc;
+use hal::mem::pool::AnyArc;
+use hal::sync::once::OnceStatic;
 use kernel::dev::sensors::{sensor_attach, sensordev_install};
 use kernel::dev::watchdog::{wdog_register, wdog_shutdown};
 
@@ -1959,7 +1962,19 @@ pub fn ipmi_attach_common(sc: &'static IpmiSoftc, ia: &IpmiAttachArgs) {
         ipmi_watchdog_tickle,
         ptr::from_ref(sc).cast_mut().cast(),
     );
-    wdog_register(ipmi_watchdog, ptr::from_ref(sc).expose_provenance());
+    // The kernel's watchdog takes a counted owner (N7.12b): the softc's word in a block of
+    // its own, kept for `ipmi_activate`; the first device's alone, as the C's first
+    // registration wins.
+    if let Some(o) = MArc::new(
+        M_DEVBUF,
+        M_WAITOK,
+        IpmiWdogOwner(ptr::from_ref(sc).expose_provenance()),
+    ) {
+        let o = MArc::erase(o);
+        if IPMI_WDOG_OWNER.set(o.clone()).is_ok() {
+            wdog_register(o, ipmi_watchdog_owned);
+        }
+    }
 
     // SAFETY: the softc is the device's, never detached, and `dv_xname` is not written
     // after attach.
@@ -1978,7 +1993,13 @@ pub fn ipmi_attach_common(sc: &'static IpmiSoftc, ia: &IpmiAttachArgs) {
 /// `ipmi_activate(self, act)`: disarms the watchdog at powerdown.
 pub fn ipmi_activate(self_: &Device, act: i32) -> Result<(), Errno> {
     if act == DVACT_POWERDOWN {
-        wdog_shutdown(ptr::from_ref(self_).addr());
+        if let Some(o) = IPMI_WDOG_OWNER.get() {
+            if o.downcast_ref::<IpmiWdogOwner>()
+                .is_some_and(|w| w.0 == ptr::from_ref(self_).addr())
+            {
+                wdog_shutdown(o);
+            }
+        }
     }
 
     Ok(())
@@ -2205,6 +2226,21 @@ pub fn ipmi_watchdog(arg: *mut c_void, period: i32) -> i32 {
         if period == 0 { "dis" } else { "en" }
     );
     period
+}
+
+/// The watchdog's owner of a legacy ipmi device: its softc's exposed address, the word
+/// [`ipmi_watchdog`] casts back (the kernel's `wdog_register` takes a counted owner, N7.12b).
+struct IpmiWdogOwner(usize);
+
+/// The owner the first attached device registered, for its `ipmi_activate`.
+static IPMI_WDOG_OWNER: OnceStatic<AnyArc> = OnceStatic::new();
+
+/// [`ipmi_watchdog`] called with its owner's word.
+fn ipmi_watchdog_owned(owner: &AnyArc, period: i32) -> i32 {
+    match owner.downcast_ref::<IpmiWdogOwner>() {
+        Some(w) => ipmi_watchdog(ptr::with_exposed_provenance_mut(w.0), period),
+        None => period,
+    }
 }
 
 /// `ipmi_watchdog_tickle(arg)`: Reset Watchdog Timer.

@@ -62,11 +62,14 @@
 //!   lock) beside an `AtomicPtr` argument -> the pair in one [`Mutexed`] at `IPL_SOFTCLOCK`
 //!   (the tickle runs from softclock), copied out before the call, so the callback never
 //!   runs under the lock and a registration is seen whole.
-//! - The callback is the legacy driver's `fn(*mut c_void, i32) -> i32` and its argument a
-//!   word (the pointer's exposed address): the kernel keeps the word, hands it back as a
-//!   pointer with `core::ptr::with_exposed_provenance_mut` and never reads through it
-//!   (`docs/IDIOMS.md`, a legacy callback's `void *`). [`wdog_shutdown`] compares addresses
-//!   only. The typed form comes with the first native caller (ipmi, N7.12).
+//! - `wdog_ctl_cb_arg`, the C's `void *`, is its driver's counted handle with the type
+//!   erased ([`AnyArc`]), and the callback a `fn(&AnyArc, i32) -> i32` that names its softc
+//!   back by type (`downcast_ref`), as `Task::set_shared` (N7.12b; until then the legacy
+//!   driver's `fn(*mut c_void, i32)` and a word, the argument's exposed address, with ipmi
+//!   still in `bsd`). The registration holds one count until [`wdog_shutdown`], which drops it
+//!   after the lock; [`wdog_shutdown`]'s "is this the driver registered" is
+//!   [`AnyArc::ptr_eq`], identity, where the C compares the pointers (`docs/IDIOMS.md`, a
+//!   legacy callback's `void *`).
 //! - `wdog_timeout` is a kernel [`Timeout`] static, pinned; `wdog_period` and `wdog_auto`
 //!   are private atomics, `kern.watchdog` the kernel's [`WatchdogNode`] (LZ's
 //!   `sysctl_wdog` behind `kern_sysctl.rs`'s wrapper).
@@ -77,6 +80,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::cpu::intr::IPL_SOFTCLOCK;
 use hal::ds::pin::pin_static;
+use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::sysctl::{KERN_WATCHDOG_AUTO, KERN_WATCHDOG_PERIOD};
@@ -84,13 +88,14 @@ use sysdefs::proc::sysctl::{KERN_WATCHDOG_AUTO, KERN_WATCHDOG_PERIOD};
 use crate::base::sysctl::{SysctlNode, SysctlReq, int_bounded};
 use crate::time::timeout::Timeout;
 
-/// `int (*)(void *, int)`: a watchdog driver's control callback. It sets the period (in
-/// seconds, 0 disarms) and returns the period it really set.
-pub type WdogCtlFn = fn(*mut c_void, i32) -> i32;
+/// `int (*)(void *, int)`: a watchdog driver's control callback, called with the owner it
+/// was registered with. It sets the period (in seconds, 0 disarms) and returns the period it
+/// really set.
+pub type WdogCtlFn = fn(&AnyArc, i32) -> i32;
 
-/// `wdog_ctl_cb` and `wdog_ctl_cb_arg` (the argument's exposed address): the registered
-/// driver's callback, `None` for none.
-static WDOG_CTL: Mutexed<Option<(WdogCtlFn, usize)>> = Mutexed::new(IPL_SOFTCLOCK, None);
+/// `wdog_ctl_cb` and `wdog_ctl_cb_arg`: the registered driver's callback and its counted
+/// owner, `None` for none.
+static WDOG_CTL: Mutexed<Option<(WdogCtlFn, AnyArc)>> = Mutexed::new(IPL_SOFTCLOCK, None);
 /// `wdog_period`: the period in seconds the driver accepted; 0 when disarmed.
 static WDOG_PERIOD: AtomicI32 = AtomicI32::new(0);
 /// `wdog_auto`: re-arm the watchdog from a timeout.
@@ -103,15 +108,21 @@ fn wdog_timeout() -> Pin<&'static Timeout> {
     pin_static(&WDOG_TIMEOUT)
 }
 
-/// The registered callback and its argument.
-fn wdog_ctl_cb() -> Option<(WdogCtlFn, usize)> {
-    *WDOG_CTL.lock()
+/// The registered callback and a count of its owner, cloned out of the lock (the call runs
+/// outside it).
+fn wdog_ctl_cb() -> Option<(WdogCtlFn, AnyArc)> {
+    WDOG_CTL.lock().as_ref().map(|(cb, arg)| (*cb, arg.clone()))
+}
+
+/// Whether a driver is registered (`wdog_ctl_cb != NULL`), without a count.
+fn wdog_registered() -> bool {
+    WDOG_CTL.lock().is_some()
 }
 
 /// `(*wdog_ctl_cb)(wdog_ctl_cb_arg, period)`; `None` when no driver is registered.
 fn wdog_ctl(period: i32) -> Option<i32> {
     let (cb, arg) = wdog_ctl_cb()?;
-    Some(cb(core::ptr::with_exposed_provenance_mut(arg), period))
+    Some(cb(&arg, period))
 }
 
 /// Half of `period` seconds, in milliseconds (`period * 1000 / 2`).
@@ -119,13 +130,21 @@ fn wdog_half_period_msec(period: i32) -> u64 {
     (i64::from(period) * 1000 / 2).max(0) as u64
 }
 
-/// `wdog_register(cb, cb_arg)`: makes `cb` the watchdog, with `cb_arg` the exposed address
-/// (`expose_provenance`) of what it is called with. The first driver to register keeps it.
-pub fn wdog_register(cb: WdogCtlFn, cb_arg: usize) {
-    let mut g = WDOG_CTL.lock();
-    if g.is_none() {
-        *g = Some((cb, cb_arg));
-    }
+/// `wdog_register(cb, cb_arg)`: makes `cb` the watchdog, called with `owner` (the C's
+/// `cb_arg`, its driver's softc), which the registration holds until [`wdog_shutdown`]. The
+/// first driver to register keeps it; a later one's owner is given back (dropped after the
+/// lock).
+pub fn wdog_register(owner: AnyArc, cb: WdogCtlFn) {
+    let refused = {
+        let mut g = WDOG_CTL.lock();
+        if g.is_none() {
+            *g = Some((cb, owner));
+            None
+        } else {
+            Some(owner)
+        }
+    };
+    drop(refused);
 }
 
 /// `wdog_tickle(arg)`: re-arms the watchdog for the current period and comes back after half
@@ -137,16 +156,18 @@ pub fn wdog_tickle(_arg: *mut c_void) {
     let _ = wdog_timeout().add_msec(wdog_half_period_msec(WDOG_PERIOD.load(Ordering::Relaxed)));
 }
 
-/// `wdog_shutdown(arg)`: disarms and unregisters the watchdog if `arg` is the address it was
-/// registered with (a driver passes its device, which begins its softc).
-pub fn wdog_shutdown(arg: usize) {
+/// `wdog_shutdown(arg)`: disarms and unregisters the watchdog if `owner` is the one it was
+/// registered with (the same counted object, [`AnyArc::ptr_eq`]: the C's `wdog_ctl_cb_arg !=
+/// arg`). The registration's count is dropped after the lock.
+pub fn wdog_shutdown(owner: &AnyArc) {
     match wdog_ctl_cb() {
-        Some((_, a)) if a == arg => {}
+        Some((_, a)) if AnyArc::ptr_eq(&a, owner) => {}
         _ => return,
     }
     let _ = WDOG_TIMEOUT.del();
     let _ = wdog_ctl(0);
-    *WDOG_CTL.lock() = None;
+    let old = WDOG_CTL.lock().take();
+    drop(old);
     WDOG_PERIOD.store(0, Ordering::Relaxed);
     WDOG_AUTO.store(1, Ordering::Relaxed);
 }
@@ -154,7 +175,7 @@ pub fn wdog_shutdown(arg: usize) {
 /// `sysctl_wdog`: `kern.watchdog.period` and `kern.watchdog.auto`. `EOPNOTSUPP` while no
 /// watchdog is registered.
 fn sysctl_wdog(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    if wdog_ctl_cb().is_none() {
+    if !wdog_registered() {
         return Err(Errno::EOPNOTSUPP);
     }
 
@@ -194,11 +215,13 @@ impl SysctlNode for WatchdogNode {
 }
 
 /// Forgets the registered driver and the settings, the timeout stopped, for the host tests
-/// (`testing.md`).
+/// (`testing.md`): the owner's count is forgotten, never dropped (it may be an earlier test's
+/// memory).
 #[cfg(any(test, feature = "doubles"))]
 pub fn wdog_test_reset() {
     let _ = WDOG_TIMEOUT.del();
-    *WDOG_CTL.lock() = None;
+    let old = WDOG_CTL.lock().take();
+    core::mem::forget(old);
     WDOG_PERIOD.store(0, Ordering::Relaxed);
     WDOG_AUTO.store(1, Ordering::Relaxed);
 }
@@ -213,20 +236,31 @@ mod tests {
     use std::sync::Mutex;
     use std::vec::Vec;
 
+    use hal::mem::malloc::{M_WAITOK, MArc};
     use hal::user::UserPtr;
 
     use super::*;
+    use crate::dev::device::M_DEVBUF;
     use crate::testutil;
 
-    /// The periods the fake driver was asked for, with its argument, in order.
+    /// The periods the fake driver was asked for, with its owner's number, in order.
     static CALLS: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
 
+    /// A fake driver's softc: its number.
+    struct Owner(usize);
+
+    /// A counted owner numbered `n`.
+    fn owner(n: usize) -> AnyArc {
+        MArc::erase(MArc::new(M_DEVBUF, M_WAITOK, Owner(n)).unwrap())
+    }
+
     /// A driver that rounds periods below 10 s up to 10, as ipmi(4) does.
-    fn fake_cb(arg: *mut c_void, period: i32) -> i32 {
+    fn fake_cb(arg: &AnyArc, period: i32) -> i32 {
+        let n = arg.downcast_ref::<Owner>().unwrap().0;
         CALLS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((arg.addr(), period));
+            .push((n, period));
         if period > 0 && period < 10 {
             10
         } else {
@@ -278,10 +312,13 @@ mod tests {
             Err(Errno::EOPNOTSUPP)
         );
 
-        let me = 0x1000usize;
-        wdog_register(fake_cb, me);
-        // A second driver does not replace the first.
-        wdog_register(fake_cb, 0x2000);
+        let me = 1usize;
+        let mine = owner(me);
+        // Another owner with the same number, to show the shutdown compares identities.
+        let other = owner(me);
+        wdog_register(mine.clone(), fake_cb);
+        // A second driver does not replace the first, and gets its count back.
+        wdog_register(other.clone(), fake_cb);
 
         assert_eq!(sysctl(KERN_WATCHDOG_PERIOD, u, None), Ok(0));
         assert_eq!(sysctl(KERN_WATCHDOG_AUTO, u, None), Ok(1));
@@ -325,12 +362,18 @@ mod tests {
         assert_eq!(calls(), [(me, 20)]);
         assert!(!WDOG_TIMEOUT.pending());
 
-        // Another argument does not shut it down; the right one does.
-        wdog_shutdown(0x2000);
-        assert!(wdog_ctl_cb().is_some());
-        wdog_shutdown(me);
+        // Another owner does not shut it down, even one equal by value; the registered one
+        // does, and the registration's count goes with it.
+        wdog_shutdown(&other);
+        assert!(wdog_registered());
+        assert!(calls().is_empty());
+        wdog_shutdown(&mine);
         assert_eq!(calls(), [(me, 0)]);
-        assert!(wdog_ctl_cb().is_none());
+        assert!(!wdog_registered());
+        let mine = mine.downcast_arc::<Owner>().unwrap();
+        assert_eq!(MArc::count(&mine), 1);
+        let other = other.downcast_arc::<Owner>().unwrap();
+        assert_eq!(MArc::count(&other), 1);
         assert_eq!(WDOG_PERIOD.load(Ordering::Relaxed), 0);
         assert_eq!(WDOG_AUTO.load(Ordering::Relaxed), 1);
         assert_eq!(
