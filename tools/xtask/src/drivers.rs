@@ -42,8 +42,8 @@
 //!    instead of a table: a `static NAME: Cfdata = Cfdata::new(..).native(&S)` under
 //!    [`GLUE_DIR`] whose `S` is that file's `Typed<D<Glue>>` ([`hand_rows`], N7.12b);
 //! 2. more hand-written `impl DriverOps` (outside `sys/kernel/dev/device.rs`, test code and
-//!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], a ratchet that only falls: the rest of
-//!    the native drivers move to `Driver` at N7.14 (U92), and a new driver is a `Driver`;
+//!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], 0 since N7.14 moved the last eighteen
+//!    native drivers to `Driver` (U92): a driver is a `Driver`;
 //! 3. a driver file outside the directory of its sources' name: `sys/kernel/dev/<dir>/` is
 //!    LZ's (or, for an `[[extra]]` with `upstream`, the C's) `sys/dev/<dir>/`,
 //!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1)), and a driver
@@ -89,10 +89,10 @@ const IOCONFS: [(&str, &str); 2] = [
     ("arm64", "sys/bsd/arch/arm64/conf/ioconf.rs"),
 ];
 
-/// The hand-written `impl DriverOps` left (N7.6: eighteen, the native drivers before the typed
-/// model that U92 leaves to N7.14's sweep, simplefb and viogpu of N7.9ac4 among them). Only
-/// falls; `--check` says when it can.
-const DRIVEROPS_CEILING: usize = 1;
+/// The hand-written `impl DriverOps` allowed: none since N7.14 (N7.6 counted eighteen, the
+/// native drivers before the typed model, which U92 left to N7.14's sweep). A ratchet at its
+/// floor: every one is a finding.
+const DRIVEROPS_CEILING: usize = 0;
 
 /// What of `hal` a driver file may name (rule 4), each a module or an item with what is
 /// under it: registers, DMA memory, locks, allocation and handles, the lists and pins, the
@@ -273,8 +273,6 @@ pub(crate) struct Report {
     /// Per driver name, the glue's row of a pseudo-device attached by hand (`file:line`).
     pub(crate) by_hand: BTreeMap<String, String>,
     pub(crate) findings: Vec<String>,
-    /// `--check`'s notes that fail nothing (the ratchet can fall).
-    pub(crate) notes: Vec<String>,
 }
 
 /// `cargo xtask drivers`.
@@ -294,9 +292,6 @@ pub(crate) fn drivers(root: &Path, args: &[&str]) -> Result<()> {
         print!("{}", untested_listing(&report, &inputs.justfile));
     }
     if check {
-        for n in &report.notes {
-            println!("note: {n}");
-        }
         for f in &report.findings {
             println!("error: {f}");
         }
@@ -304,7 +299,7 @@ pub(crate) fn drivers(root: &Path, args: &[&str]) -> Result<()> {
             return Err(format!("drivers --check: {} finding(s)", report.findings.len()).into());
         }
         println!(
-            "drivers --check: {} typed drivers, {} hand-written DriverOps <= {DRIVEROPS_CEILING}; rows, directories and the hal allow-list hold",
+            "drivers --check: {} typed drivers, {} hand-written DriverOps (ceiling {DRIVEROPS_CEILING}); rows, directories and the hal allow-list hold",
             report.typed.len(),
             report.hand.len()
         );
@@ -988,11 +983,6 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
             "{} hand-written impl DriverOps, above the ceiling {DRIVEROPS_CEILING}: a driver implements Driver and its row names its Typed attachment (docs/DRIVERS.md)",
             r.hand.len()
         ));
-    } else if r.hand.len() < DRIVEROPS_CEILING {
-        r.notes.push(format!(
-            "{} hand-written impl DriverOps: lower DRIVEROPS_CEILING in tools/xtask/src/drivers.rs from {DRIVEROPS_CEILING}",
-            r.hand.len()
-        ));
     }
 
     // Rules 3 and 4, over the files with an impl Driver.
@@ -1067,7 +1057,7 @@ pub(crate) fn listing(r: &Report) -> String {
         ));
     }
     s.push_str(&format!(
-        "hand-written DriverOps (to Driver at N7.14): {}\n",
+        "hand-written DriverOps (none allowed since N7.14): {}\n",
         r.hand.len()
     ));
     for h in &r.hand {
@@ -1214,6 +1204,15 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
 ]);
 ";
 
+    /// The findings of `r` but rule 2's: [`inputs`] is a tree of before N7.14, whose two
+    /// hand-written impls (`PSCI`, `CPU`) keep the hand-written paths tested.
+    fn but_rule_2(r: &Report) -> Vec<&String> {
+        r.findings
+            .iter()
+            .filter(|f| !f.contains("hand-written impl DriverOps, above the ceiling"))
+            .collect()
+    }
+
     fn inputs() -> Inputs {
         let mut i = Inputs::default();
         for (p, s) in [
@@ -1293,17 +1292,23 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
     }
 
     #[test]
-    fn the_tree_as_it_should_be_passes_and_lists() {
+    fn the_tree_lists_its_rows_and_refuses_only_its_hand_written_impls() {
         let r = analyse(&inputs());
-        // The ceiling note aside (the fixture has two hand-written impls).
-        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        // The fixture is a tree of before N7.14: its rows hold, its two hand-written impls
+        // are rule 2's one finding.
+        assert_eq!(
+            r.findings,
+            [
+                "2 hand-written impl DriverOps, above the ceiling 0: a driver implements Driver and its row names its Typed attachment (docs/DRIVERS.md)"
+            ],
+        );
         let list = listing(&r);
         assert!(
             list.contains("arm64  Virtio   -        viornd     native"),
             "{list}"
         );
         assert!(
-            list.contains("hand-written DriverOps (to Driver at N7.14): 2"),
+            list.contains("hand-written DriverOps (none allowed since N7.14): 2"),
             "{list}"
         );
         assert!(
@@ -1372,26 +1377,21 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
     }
 
     #[test]
-    fn rule_2_the_ratchet_only_falls() {
-        let mut i = inputs();
-        let mut more = String::new();
-        for k in 0..DRIVEROPS_CEILING {
-            more.push_str(&format!("impl DriverOps for Extra{k} {{}}\n"));
-        }
-        i.files.insert("sys/kernel/dev/ic/extra.rs".into(), more);
+    fn rule_2_one_hand_written_impl_is_refused_at_ceiling_0() {
+        assert_eq!(DRIVEROPS_CEILING, 0);
+        let mut i = Inputs::default();
+        assert!(analyse(&i).findings.is_empty());
+        i.files.insert(
+            "sys/kernel/dev/ic/extra.rs".into(),
+            "pub struct Extra;\nimpl DriverOps for Extra {}\n".into(),
+        );
         let r = analyse(&i);
         assert!(
-            r.findings.iter().any(|f| f.contains("above the ceiling")),
+            r.findings
+                .iter()
+                .any(|f| f.starts_with("1 hand-written impl DriverOps, above the ceiling 0")),
             "{:?}",
             r.findings
-        );
-        let r = analyse(&inputs());
-        assert!(
-            r.notes
-                .iter()
-                .any(|n| n.contains("lower DRIVEROPS_CEILING")),
-            "{:?}",
-            r.notes
         );
     }
 
@@ -1519,7 +1519,7 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
         let (typed, _, _) = scan_file("sys/kernel/dev/scsi/sd.rs", SD_SRC);
         assert!(typed[0].generic, "{typed:?}");
         let r = analyse(&scsi_inputs(SD_GLUE));
-        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        assert!(but_rule_2(&r).is_empty(), "{:?}", r.findings);
         let list = listing(&r);
         assert!(
             list.contains(
@@ -1584,7 +1584,7 @@ static RD_CF: Cfdata =
             analyse(&i)
         };
         let r = with(glue);
-        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        assert!(but_rule_2(&r).is_empty(), "{:?}", r.findings);
         assert_eq!(
             r.by_hand.get("rd").map(String::as_str),
             Some("sys/bsd/dev/rd.rs:2")
