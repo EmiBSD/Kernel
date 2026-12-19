@@ -417,6 +417,16 @@ pub fn iommu_reserve_region_pci(node: i32, rid: u32, addr: u64, size: u64) {
         iommu_device_do_reserve(phandle, &cells, addr, size);
     }
 }
+
+/// Forgets every register map and IOMMU an earlier test registered (unlinked, not freed: the
+/// records are that test's memory, leaked with it), for the host tests (`testing.md`). The
+/// registries name nodes and phandles of the tree a test installs, so the tree's fixture
+/// (`testfdt::install`, under the tree's lock) calls it.
+#[cfg(any(test, feature = "doubles"))]
+pub fn ofw_misc_test_reset() {
+    while REGMAPS.pop_head().is_some() {}
+    while IOMMU_DEVICES.pop_head().is_some() {}
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -622,6 +632,25 @@ mod tests {
         iommu_device_do_reserve(0, &[0x1008], 0, 0x1000);
         assert_eq!(r.reserves.lock().unwrap().len(), 1);
         assert!(other.maps.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_tree_starts_with_empty_registries() {
+        testutil::install();
+        {
+            let _t = install(tree(0xb101));
+            iommu_device_register(OF_finddevice(b"/smmu"), recorder());
+            assert!(!IOMMU_DEVICES.is_empty());
+        }
+        let _t = install(tree(0xb102));
+        assert!(IOMMU_DEVICES.is_empty());
+        assert!(REGMAPS.is_empty());
+        // No IOMMU is registered for the new tree's phandle: the tag is kept.
+        let dmat = tag();
+        assert_eq!(
+            addr(iommu_device_map(OF_finddevice(b"/dev"), dmat)),
+            addr(dmat)
+        );
     }
 
     /// A page of the host's device window over leaked host memory.

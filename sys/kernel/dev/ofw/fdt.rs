@@ -1006,7 +1006,8 @@ pub fn fdt_take_property(blob: &mut [u8], path: &[u8], name: &[u8], out: &mut [u
 /// the fixture of the reader's tests and of the drivers' that read the tree (`bsd`'s adapter,
 /// the interrupt core). The tree is process-wide, so an install holds a test lock until its
 /// guard drops, which empties the tree again. The blobs are host memory, leaked, never kernel
-/// memory: `setup_real_memory` has nothing to reset.
+/// memory: `setup_real_memory` has nothing to reset; an install empties `ofw_misc`'s
+/// registries (`ofw_misc_test_reset`), whose records name an earlier tree's nodes.
 #[cfg(any(test, feature = "doubles"))]
 pub mod testfdt {
     use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -1165,9 +1166,11 @@ pub mod testfdt {
         }
     }
 
-    /// Installs `blob` as the tree (`fdt_init`), for the guard's life.
+    /// Installs `blob` as the tree (`fdt_init`), for the guard's life, the registries of
+    /// `ofw_misc` emptied first (`ofw_misc_test_reset`: they name an earlier tree's nodes).
     pub fn install(blob: Vec<u8>) -> TreeGuard {
         let lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::dev::ofw::ofw_misc::ofw_misc_test_reset();
         let blob: &'static [u8] = blob.leak();
         TreeGuard {
             version: fdt_init(Some(blob)),
@@ -1179,6 +1182,7 @@ pub mod testfdt {
     /// No tree, for the guard's life.
     pub fn empty() -> TreeGuard {
         let lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::dev::ofw::ofw_misc::ofw_misc_test_reset();
         TreeGuard {
             version: fdt_init(None),
             blob: &[],
