@@ -130,7 +130,7 @@
 //!   buffer with no view goes through a bounce (`MArray<u8>`, `M_WAITOK`) and
 //!   `BufRef::data_read`/`data_write`: one more copy of at most `MAXPHYS` (N12's line,
 //!   until `b_data` is typed over typed pages). The encryption walks the buffer's whole
-//!   `DEV_BSIZE` sectors as slices (`chunks_exact_mut`), the C's `size / bsize` loop.
+//!   `DEV_BSIZE` sectors as arrays (`as_chunks_mut`), the C's `size / bsize` loop.
 //! - The disk lock is a guard dropped on every path; `VNDIOCSET`'s `goto fail` is a
 //!   labelled block; the configuration is written inside the unit's mutex under the disk
 //!   lock, as the C writes it under `disk_lock`, and `vndclear` takes it out before it
@@ -307,7 +307,7 @@ fn vnode_of<G: ProcGlue>(bufs: &'static VnodeBufs) -> &'static Vnode<G> {
 /// whole sectors are encrypted, as the C's `size / bsize` loop: a tail shorter than
 /// `DEV_BSIZE` stays as it is (OPENBSD_BUGS 1724, kept as the C).
 pub fn vndencrypt(ctx: &BlfCtx, addr: &mut [u8], off: Daddr, encrypt: bool) {
-    for (off, sector) in (off..).zip(addr.chunks_exact_mut(DEV_BSIZE)) {
+    for (off, sector) in (off..).zip(addr.as_chunks_mut::<DEV_BSIZE>().0) {
         let mut iv = off.to_ne_bytes();
         ctx.ecb_encrypt(&mut iv);
         if encrypt {
