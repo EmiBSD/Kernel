@@ -99,8 +99,10 @@ pub fn mcfg_entries(table: &[u8]) -> impl Iterator<Item = AcpiMcfgEntry> + '_ {
     table
         .get(size_of::<AcpiMcfg>()..)
         .unwrap_or_default()
-        .chunks_exact(size_of::<AcpiMcfgEntry>())
-        .filter_map(pod_from_bytes::<AcpiMcfgEntry>)
+        .as_chunks::<{ size_of::<AcpiMcfgEntry>() }>()
+        .0
+        .iter()
+        .filter_map(|entry| pod_from_bytes::<AcpiMcfgEntry>(entry))
 }
 
 /// `acpimcfg_attach(parent, self, aux)`: prints and registers each window.

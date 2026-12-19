@@ -141,6 +141,10 @@ impl Bus for AcpiiortBus {
 }
 
 /// `struct acpiiort_smmu`: an IOMMU an SMMU driver registered for its IORT node.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct acpiiort_smmu's as_* names so the C can be grepped"
+)]
 pub struct AcpiiortSmmu {
     /// `as_node`: the SMMU's IORT node, by its offset in the IORT.
     as_node: usize,

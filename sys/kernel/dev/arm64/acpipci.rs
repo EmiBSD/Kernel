@@ -154,6 +154,10 @@ pub const ACPIPCI_HIDS: [&str; 1] = ["PNP0A08"];
 
 /// `struct acpipci_mcfg`: an MCFG window, the configuration space of a segment's buses,
 /// and the chipset of its buses (the C's `am_pc`, here the window itself).
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct acpipci_mcfg's am_* names so the C can be grepped"
+)]
 pub struct AcpipciMcfg {
     /// `am_segment`.
     am_segment: u16,
@@ -612,10 +616,10 @@ pub fn acpipci_probe_device_hook(am: &AcpipciMcfg, pa: &mut PciArgs) -> bool {
     let node = iort_read::<AcpiIortNode>(iort, offset);
     if node.is_some_and(|n| n.r#type == ACPI_IORT_SMMU || n.r#type == ACPI_IORT_SMMU_V3) {
         pa.dmat = pa.dmat.map(|dmat| acpiiort_smmu_map(offset, rid, dmat));
-        for at in host.io_trans.iter() {
+        for at in &host.io_trans {
             acpiiort_smmu_reserve_region(offset, rid, at.at_base, at.at_size);
         }
-        for at in host.mem_trans.iter() {
+        for at in &host.mem_trans {
             acpiiort_smmu_reserve_region(offset, rid, at.at_base, at.at_size);
         }
     }
@@ -717,13 +721,11 @@ pub fn acpipci_intr_map(am: &AcpipciMcfg, pa: &PciArgs) -> Option<PciIntr> {
     // _PRT, we need to swizzle. If we're not behind a bridge we need to look for a _PRT on
     // the host bridge node itself.
     if let Some(bridge) = &pa.bridge {
-        match acpi_find_pci(&w, pa.pc, bridge.tag) {
-            Some(n) => node = n,
-            None => {
-                drop(w);
-                return acpipci_intr_swizzle(am, pa);
-            }
-        }
+        let Some(n) = acpi_find_pci(&w, pa.pc, bridge.tag) else {
+            drop(w);
+            return acpipci_intr_swizzle(am, pa);
+        };
+        node = n;
     }
 
     let Ok(res) = aml_evalname(&mut w, Some(node), b"_PRT", &[]) else {
@@ -813,27 +815,28 @@ pub fn acpipci_intr_establish(
 
     kassert!(ih.kind != PciIntrKind::None);
 
-    if ih.kind != PciIntrKind::Intx {
-        let mut ic: IcRef = host.sc_msi_ic?;
-        let mut addr: u64 = 0;
-
-        // Map Requester ID through IORT to get sideband data.
-        let mut data = u64::from(acpipci_iort_map_msi(am, ih.tag, &mut ic));
-        let cookie = ic.establish_msi(&mut addr, &mut data, level, cpu, h, name)?;
-
-        let Some(map) = acpipci_msi_doorbell(am, &ih, addr, data as u32) else {
-            arm_intr_disestablish_fdt(cookie);
-            return None;
-        };
-        Some(PciEstablished::new(cookie, Some(map)))
-    } else {
+    if ih.kind == PciIntrKind::Intx {
         // Only the primary CPU can route ACPI interrupts.
         if cpu.is_some_and(|n| !is_primary(n)) {
             return None;
         }
         let cookie = acpi_intr_establish(ih.pin as i32, 0, level, h, name)?;
-        Some(PciEstablished::new(cookie, None))
+        return Some(PciEstablished::new(cookie, None));
     }
+
+    // MSI or MSI-X.
+    let mut ic: IcRef = host.sc_msi_ic?;
+    let mut addr: u64 = 0;
+
+    // Map Requester ID through IORT to get sideband data.
+    let mut data = u64::from(acpipci_iort_map_msi(am, ih.tag, &mut ic));
+    let cookie = ic.establish_msi(&mut addr, &mut data, level, cpu, h, name)?;
+
+    let Some(map) = acpipci_msi_doorbell(am, &ih, addr, data as u32) else {
+        arm_intr_disestablish_fdt(cookie);
+        return None;
+    };
+    Some(PciEstablished::new(cookie, Some(map)))
 }
 
 /// The MSI half of `acpipci_intr_establish` once the controller gave the doorbell's `addr`

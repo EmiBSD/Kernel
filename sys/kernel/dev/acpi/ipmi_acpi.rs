@@ -208,19 +208,16 @@ pub fn ipmi_acpi_parse_crs(
     r: &mut IpmiAcpiRes,
     name: &str,
 ) -> i32 {
-    let r#type = aml_crstype(crs);
+    let ty = aml_crstype(crs);
 
-    let (addr, iotype): (u64, u8) = match r#type {
-        // Ignore for now.
-        SR_IRQ => return 0,
+    let (addr, iotype): (u64, u8) = match ty {
+        // Ignore for now (the C's two cases).
+        SR_IRQ | LR_EXTIRQ => return 0,
         SR_IOPORT => (u64::from(crs.sr_ioport__max()), b'i'),
         LR_MEM32FIXED => (u64::from(crs.lr_m32fixed__bas()), b'm'),
-        // Ignore for now.
-        LR_EXTIRQ => return 0,
         _ => {
             printf(format_args!(
-                "\n{}: unexpected resource #{} type {}",
-                name, crsidx, r#type
+                "\n{name}: unexpected resource #{crsidx} type {ty}"
             ));
             r.iotype = 0;
             return -1;
@@ -236,8 +233,7 @@ pub fn ipmi_acpi_parse_crs(
         1 => {
             if r.iotype != iotype {
                 printf(format_args!(
-                    "\n{}: unexpected resource #{} type {}\n",
-                    name, crsidx, r#type
+                    "\n{name}: unexpected resource #{crsidx} type {ty}\n"
                 ));
                 r.iotype = 0;
                 return -1;
@@ -250,8 +246,8 @@ pub fn ipmi_acpi_parse_crs(
         }
         _ => {
             printf(format_args!(
-                "\n{}: invalid resource #{} type {} (ift {})",
-                name, crsidx, r#type, r.ift
+                "\n{name}: invalid resource #{crsidx} type {ty} (ift {})",
+                r.ift
             ));
             r.iotype = 0;
             return -1;
