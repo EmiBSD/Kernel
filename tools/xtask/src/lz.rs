@@ -1712,9 +1712,11 @@ fn item_names(toks: &[Tok]) -> HashSet<String> {
     names
 }
 
-/// The name of the free item an outer attribute decorates when the `unsafe` at `i` opens
-/// that attribute's argument (`#[unsafe(no_mangle)]`, `#[unsafe(export_name = "..")]`):
-/// past its `]`, any further attributes and the visibility, the keyword and its name.
+/// The name of the item an outer attribute decorates when the `unsafe` at `i` opens that
+/// attribute's argument (`#[unsafe(no_mangle)]`, `#[unsafe(export_name = "..")]`): past its
+/// `]`, any further attributes and the visibility, the keyword and its name; a method of an
+/// `impl` block as `Type::method`, as [`enclosing_item`] names it, so a free item of the
+/// same name never covers it.
 fn attributed_item(toks: &[Tok], i: usize) -> Option<String> {
     if i < 2 || toks[i - 1] != Tok::Punct('[') || toks[i - 2] != Tok::Punct('#') {
         return None;
@@ -1736,13 +1738,17 @@ fn attributed_item(toks: &[Tok], i: usize) -> Option<String> {
             Tok::Ident(kw)
                 if matches!(kw.as_str(), "static" | "fn" | "const" | "struct" | "enum") =>
             {
-                return match toks.get(k + 1)? {
+                let name = match toks.get(k + 1)? {
                     Tok::Ident(name) if name == "mut" => match toks.get(k + 2)? {
-                        Tok::Ident(name) => Some(name.clone()),
-                        _ => None,
+                        Tok::Ident(name) => name.clone(),
+                        _ => return None,
                     },
-                    Tok::Ident(name) => Some(name.clone()),
-                    _ => None,
+                    Tok::Ident(name) => name.clone(),
+                    _ => return None,
+                };
+                return match (kw.as_str(), impl_type_at(toks, k)) {
+                    ("fn", Some(ty)) => Some(format!("{ty}::{name}")),
+                    _ => Some(name),
                 };
             }
             _ => return None,
@@ -3381,6 +3387,19 @@ mod tests {
             &l.module[0],
             false,
             &crate::unsafereport::lex_pos(&more),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // A method's attribute is the method's, `Type::method`: the free `entry` listed
+        // above does not cover a method of the same name (N7.12b part E review).
+        let method = format!(
+            "{src}\nstruct S;\nimpl S {{\n    #[unsafe(no_mangle)]\n    extern \"C\" fn entry() {{}}\n}}\n"
+        );
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&method),
             &milestones,
         );
         assert_eq!(e.len(), 1, "{e:?}");
