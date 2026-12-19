@@ -157,7 +157,10 @@
 //!   established), so its interrupt handler reads no namespace: the C reads `node->gpio` in
 //!   the interrupt, which here would need the interpreter's lock.
 //! - The queued work is [`AcpiTask`], data naming the handler (`acpi_gpe_task`,
-//!   `acpi_pbtn_task`, ...), where the C queues a function and its `void *`. The queue is
+//!   `acpi_pbtn_task`, ...), where the C queues a function and its `void *`; a driver's own
+//!   handler is [`AcpiTask::Node`] (N7.14c, acpige(4)), the function with its device's
+//!   namespace node, the `sc_devnode` the C's handler reads from the softc it is given, and
+//!   the C's integer, so `acpi.c` never names a driver. The queue is
 //!   the C's again (the user's F2: `acpiwqpl` is a row of `vmstat -m`, as OpenBSD's): an
 //!   [`AcpiTaskq`] per task from [`ACPIWQPOOL`] (`IPL_BIO`, `PR_NOWAIT`, low-water mark 16),
 //!   owned by [`ACPI_TASKQ`], a `SIMPLEQ` (`OwnedSlist`: tail insert and head removal O(1))
@@ -350,7 +353,15 @@ pub enum AcpiTask {
     Sleep(i32),
     /// `acpi_gpio_event_task(ev, pin)`: a GPIO-signalled event.
     GpioEvent(MArc<AcpiGpioEvent>, i32),
+    /// `handler(arg0, arg1)` of a driver (`acpige_event_task(sc, irq)`): the function, its
+    /// device's node (what the handler reads of the softc it is given as `arg0`) and
+    /// `arg1`. With the link it fills the C's 32-byte item (`acpivar.rs`'s size check).
+    Node(AcpiNodeTask, NodeId, i32),
 }
+
+/// A driver's task for the acpi thread ([`AcpiTask::Node`]): run under the interpreter's
+/// lock with its device's node and its integer argument.
+pub type AcpiNodeTask = fn(&mut AmlLock, NodeId, i32);
 
 /// `struct acpi_gpio_event`: an event a GPIO pin signals (`_AEI`), with its controller.
 pub struct AcpiGpioEvent {
@@ -2128,6 +2139,7 @@ pub fn acpi_runtask(w: &mut AmlLock, task: &AcpiTask) {
         AcpiTask::SleepButton => acpi_sbtn_task(w),
         AcpiTask::Sleep(sleepmode) => acpi_sleep_task(sleepmode),
         AcpiTask::GpioEvent(ref ev, pin) => acpi_gpio_event_task(w, ev, pin),
+        AcpiTask::Node(f, node, arg) => f(w, node, arg),
     }
 }
 
@@ -4393,6 +4405,43 @@ mod tests {
             [(sb, 0x80), (root, 0x81), (sb, 0x82), (root, 0x90)]
         );
         assert!(!acpi_dotask(&mut m.w));
+    }
+
+    /// What [`ran_on`] was given, in order: the node and the argument.
+    static RAN_ON: std::sync::Mutex<Vec<(NodeId, i32)>> = std::sync::Mutex::new(Vec::new());
+
+    /// A driver's task that records its node and argument.
+    fn ran_on(_w: &mut AmlLock, node: NodeId, arg: i32) {
+        RAN_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((node, arg));
+    }
+
+    #[test]
+    fn a_driver_s_task_runs_its_function_with_its_node_and_argument() {
+        let mut m = machine();
+        acpiwqpool_init();
+        // The variant with a function, a node and an int keeps the C's 32-byte item.
+        assert_eq!(ACPIWQPOOL.item_size(), Some(32));
+        RAN_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let root = aml_root();
+        let sb = aml_searchname(&m.w, Some(root), b"_SB_").expect("_SB_");
+        {
+            let _s = splraise(IPL_BIO);
+            acpi_addtask(AcpiTask::Node(ran_on, sb, 41));
+            acpi_addtask(AcpiTask::Node(ran_on, root, -1));
+        }
+        assert!(acpi_dotask(&mut m.w));
+        assert!(acpi_dotask(&mut m.w));
+        assert!(!acpi_dotask(&mut m.w));
+        assert_eq!(
+            *RAN_ON.lock().unwrap_or_else(PoisonError::into_inner),
+            [(sb, 41), (root, -1)]
+        );
     }
 
     #[test]
