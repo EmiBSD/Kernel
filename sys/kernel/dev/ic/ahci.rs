@@ -2888,6 +2888,37 @@ mod tests {
     }
 
     #[test]
+    fn pmp_port_soft_reset_succeeds_when_a_retry_does() {
+        // Bug 388: the C keeps a failed try's EBUSY when a later try succeeds. A try is four
+        // commands on slot 1 (the PHY status read and write, the SError write, the SRST FIS)
+        // and the signature FIS; the commands named are left on the chip and time out (each
+        // time-out polls 1,000 or 5,000 times: the cases are few).
+        let cases: [(&[usize], Result<(), Errno>); 4] = [
+            (&[], Ok(())),
+            (&[3], Ok(())),
+            (&[4], Ok(())),
+            (&[3, 7, 11], Err(Errno::EBUSY)),
+        ];
+        for (hang, want) in cases {
+            let m = attached(CAP8, 0);
+            {
+                let mut c = m.hba.ctl();
+                let base = c.ports[0].issued.len();
+                c.ports[0].hang = hang.iter().map(|i| base + i).collect();
+            }
+            let ap = m.port(0);
+            let rc = ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
+                ahci_pmp_port_softreset(hba, ap, st, 1)
+            });
+            assert_eq!(rc, want, "{hang:?}");
+            // Slot 1 given back, nothing left out.
+            let st = ap.st.lock();
+            assert_eq!((st.active, st.active_cnt), (0, 0), "{hang:?}");
+            assert_eq!(st.slots[1].state, AtaState::Put, "{hang:?}");
+        }
+    }
+
+    #[test]
     fn errored_slot_past_the_slots_fails_all() {
         // Bug 384: CMD.CCS names slot 31 of a controller of eight.
         let m = attached(CAP8, 0);
