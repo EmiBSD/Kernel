@@ -41,8 +41,8 @@
 //! `vmx* at pci?` (M13); `wskbd* at ukbd? mux 1` and `pseudo-device wsmux 2` (M13);
 //! arm64 ACPI (M14): `acpi0 at mainbus?` (the `acpi_fdt` attachment), `acpimcfg* at acpi?`,
 //! `acpiiort* at acpi?`, `acpipci* at acpi?`, `pci* at acpipci?` and `pluart* at acpi?`
-//! (the kernel's drivers since N7.11a; `pluart* at acpi?` names row 6's `PLUART`, whose
-//! `DriverOps` read the bus's arguments by type);
+//! (the kernel's drivers since N7.11a; `pluart* at acpi?` named row 6's `PLUART` until
+//! N7.14b, which gave it a typed driver of its own, `PLUART_ACPI`, over the same units);
 //! M16f: `smmu* at acpiiort?`, `smmu* at fdt?`, `plgpio* at fdt? early 1`, `gpiokeys* at
 //! fdt?`, `agintc* at fdt? early 1` and `agintcmsi* at fdt? early 1` (the `smmu* at fdt?`
 //! row's driver is the kernel's since N7.11b, `SMMU_FDT`, the `smmu* at acpiiort?` row's
@@ -80,7 +80,7 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::dev::audio::{AUDIO, AUDIO_CD};
 use crate::dev::bio::bioattach;
-use crate::dev::ic::pluart::{PLUART, PLUART_CD};
+use crate::dev::ic::pluart::{PLUART_ACPI, PLUART_CD, PLUART_FDT};
 use crate::dev::ipmi::IPMI_CD;
 use crate::dev::rd::rdattach;
 use crate::dev::softraid::{SOFTRAID, SOFTRAID_CD};
@@ -711,7 +711,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_FDT,
         0,
     )
-    .native(&PLUART),
+    .native(&PLUART_FDT),
     // 7: plrtc* at fdt? (the kernel's driver, N7.2b2a)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1207,7 +1207,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&ACPIPCI),
-    // 45: pluart* at acpi? (the kernel's driver, row 6's, N7.11a)
+    // 45: pluart* at acpi? (the kernel's driver, N7.11a; its own since N7.14b)
     Cfdata::new(
         &CFATTACH_NATIVE,
         &PLUART_CD,
@@ -1219,7 +1219,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     )
-    .native(&PLUART),
+    .native(&PLUART_ACPI),
     // 46: pci* at acpipci?
     Cfdata::new(
         &CFATTACH_NATIVE,
