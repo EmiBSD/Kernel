@@ -534,3 +534,4 @@ metadata:
 - A typed driver's `const MODE` must copy the C cfdriver's `cd_mode` (acpimcfg is CD_COCOVM); the default 0 silently differs (N7.11a D).
 - A `dyn Trait`'s methods need no `use` of the trait: importing it only for calls on a `&dyn` reference is an unused-import warning (N7.11c).
 - A per-bus kernel object made once and kept for ever (a translating bus's DMA tag) is an `OnceStatic<&'static T>` field of the bus, the value an `MBox::leak` of M_DEVBUF: the C's malloc'd tag, no lookup table (N7.11c).
+- A trait whose maps the caller owns (bus_dma's DmaMap, dm_segs in the caller) still owes the C's one devbuf block per map from the tag itself: a caller that keeps only the tag's map (an MSI doorbell) would otherwise charge 0; make the tag's private array the map's block at every create and move the caller's copy to M_TEMP (N7.11c review S3).

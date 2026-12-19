@@ -698,3 +698,4 @@ metadata:
 - clippy `items_after_statements` fires on a local `type` alias after `let`s even in a cfg(feature) fn the host build skips: the arm64 clippy pass sees it (N7.11c).
 - OPENBSD_BUGS' last column for a slice's rows is "(N7.11c)" in parentheses, the slice not a hash (N7.11c).
 - Smoke logs in the scratchpad hold console bytes: `grep -a` or grep says nothing (N7.11c).
+- A hunk picker (split `git diff -U3 <file>` at `@@`, keep the header and the chosen hunks, pipe to `git apply --cached`) splits one file's changes across commits in seconds when the hunks are separate; it fails only when one hunk mixes two steps (N7.11c review).
