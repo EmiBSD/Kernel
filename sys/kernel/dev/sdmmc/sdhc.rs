@@ -53,9 +53,9 @@
 //!   or its segment).
 //! - Bug 1804: a command's block count is computed in `usize` and checked against
 //!   `SDHC_BLOCK_COUNT_MAX` before it is narrowed to the 16-bit register, where the C
-//!   narrows first (70,000 blocks pass its check); a command with data and a block length of
-//!   0, which the C divides by, and a block size past 16 bits, which it truncates, are
-//!   `EINVAL` too, without a message (the C has none to print).
+//!   narrows first (65,636 one-byte blocks become 100 and pass its check); a command with
+//!   data and a block length of 0, which the C divides by, and a block size past 16 bits,
+//!   which it truncates, are `EINVAL` too, without a message (the C has none to print).
 //! - Bug 1807: a card event or a card interrupt before the bus is attached (the C passes the
 //!   NULL `hp->sdmmc` on; LZ panicked) is dropped: the bus's thread discovers the card when
 //!   it starts (`sdmmc.c`'s `sdmmc_task_thread`). `sdhc_needs_discover` skips a host without
