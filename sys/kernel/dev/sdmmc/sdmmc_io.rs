@@ -807,9 +807,9 @@ pub fn sdmmc_intr_disestablish(core: &SdmmcCore, st: &mut BusState, id: IntrId) 
     let old = core::mem::replace(&mut *core.intrq.lock(), list);
     drop(old);
     if last {
+        core.chip.card_intr_mask(false);
         let fn0 = sdmmc_fn0(st);
         sdmmc_intr_disable(core, st, fn0);
-        core.chip.card_intr_mask(false);
     }
 }
 

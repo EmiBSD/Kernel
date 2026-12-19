@@ -898,6 +898,8 @@ pub(crate) mod fake {
         pub regs: BTreeMap<(u32, u32), u8>,
         /// The card interrupt's mask (`card_intr_mask`).
         pub intr_mask: bool,
+        /// The length of `log` when the card interrupt was last masked.
+        pub masked_at: Option<usize>,
         /// `card_intr_ack` calls.
         pub acks: usize,
         /// `bus_clock` calls.
@@ -936,6 +938,7 @@ pub(crate) mod fake {
                 dma: Vec::new(),
                 regs,
                 intr_mask: false,
+                masked_at: None,
                 acks: 0,
                 clocks: Vec::new(),
                 widths: Vec::new(),
@@ -1101,7 +1104,11 @@ pub(crate) mod fake {
             matches!(self.0.st().kind, Kind::Sdio(_))
         }
         fn card_intr_mask(&self, enable: bool) {
-            self.0.st().intr_mask = enable;
+            let mut st = self.0.st();
+            st.intr_mask = enable;
+            if !enable {
+                st.masked_at = Some(st.log.len());
+            }
         }
         fn card_intr_ack(&self) {
             self.0.st().acks += 1;
@@ -1405,7 +1412,9 @@ mod tests {
         sdmmc_io_set_blocklen, sdmmc_io_set_bus_width, sdmmc_io_set_highspeed, sdmmc_io_write_1,
         sdmmc_io_write_4, sdmmc_io_write_multi_1, sdmmc_io_write_region_1, sdmmc_io_xchg,
     };
-    use crate::dev::sdmmc::sdmmc_ioreg::{SD_ARG_CMD52_READ, SD_IO_CCCR_INT_ENABLE};
+    use crate::dev::sdmmc::sdmmc_ioreg::{
+        SD_ARG_CMD52_READ, SD_IO_CCCR_INT_ENABLE, SD_IO_RW_DIRECT,
+    };
     use crate::dev::sdmmc::sdmmc_mem::{
         sdmmc_mem_execute_tuning, sdmmc_mem_read_block, sdmmc_mem_write_block,
     };
@@ -2009,12 +2018,24 @@ mod tests {
         assert_eq!(z.runs.load(Ordering::Relaxed), 2);
         assert!(slot.st().intr_mask);
 
-        // The last one masks the interrupt and disables it on the card.
+        // The last one masks the interrupt on the host, then disables it on the card (its
+        // CMD52 read and write come after the mask, as the C's).
         {
             let mut b = core.bus.write();
             sdmmc_intr_disestablish(core, &mut b.st, idz.expect("a cookie"));
         }
         assert!(!slot.st().intr_mask);
+        {
+            let st = slot.st();
+            let at = st.masked_at.expect("masked");
+            assert_eq!(
+                st.log[at..]
+                    .iter()
+                    .filter(|(op, _)| *op == SD_IO_RW_DIRECT)
+                    .count(),
+                2
+            );
+        }
         assert_eq!(slot.reg(0, SD_IO_CCCR_INT_ENABLE as u32) & 1, 0);
         assert!(core.intrq.lock().is_none());
     }
