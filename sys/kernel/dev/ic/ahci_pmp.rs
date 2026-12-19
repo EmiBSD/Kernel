@@ -46,9 +46,9 @@
 //! - The functions that return the C's 0/1 return `Result<(), Errno>` (`EIO` or `EBUSY` for
 //!   the C's 1); `ahci_pmp_read` and `ahci_pmp_phy_status` return the register,
 //!   `ahci_pmp_identify` the port count.
-//! - `ahci_get_pmp_ccb` on a controller of one command slot (slot 1 is then the error slot,
-//!   on no list) is `panic(9)` where the C's `TAILQ_REMOVE` corrupts the free list (bug
-//!   1465, docs/OPENBSD_BUGS.md).
+//! - `ahci_get_pmp_ccb` on a controller of one or two command slots (`sc_ncmds` is then 2,
+//!   and slot 1 the error slot, on no list) is `panic(9)` where the C's `TAILQ_REMOVE`
+//!   corrupts the free list (bug 1465, docs/OPENBSD_BUGS.md).
 //! - `ahci_pmp_identify` leaves the port count of a SiI3726 that reports none at 0 where the
 //!   C's decrement wraps to -1 (bug 1462).
 //! - Kept as the C: `ahci_pmp_port_softreset` returns `EBUSY` when a retry succeeded after a
