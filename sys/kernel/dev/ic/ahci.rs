@@ -72,13 +72,15 @@
 //!   softreset" and port-resets the port when its soft reset failed, and goes on when it
 //!   succeeded, where the C tests for success and does the opposite (bug 387,
 //!   docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
-//! - Kept as the C (bug 442, the user's to answer): that recovery soft-resets the port
-//!   multiplier port with the errored command still counted out, so the reset's first poll
-//!   runs its completion. Given back after the lock with the state the recovery left, it
-//!   comes back as an error whenever the recovery does not give up (the soft reset succeeds,
-//!   or it fails and the port reset succeeds; `diagnostic`'s `kassert!(state == Onchip)`
-//!   after the reset fires then), and as a success, as in the C, when it gives up (the
-//!   `Fatal` end leaves before that `kassert!`, as the C's `goto fatal`).
+//! - That recovery sets the commands out (`ap_active`, `ap_active_cnt`, `ap_sactive`) and
+//!   the pending list aside while the port multiplier port's soft and port resets run, as
+//!   `ahci_get_err_ccb` does for the port's own resets, and brings them back after; the C
+//!   leaves them counted out, so the resets' first poll completes the errored command and
+//!   any other out as successes, its `KASSERT(state == ATA_S_ONCHIP)` panicking a
+//!   `DIAGNOSTIC` kernel when the recovery goes on (bug 442, docs/OPENBSD_BUGS.md; the
+//!   user's answer of 2026-12-19). The errored command comes back as an error on every path,
+//!   the giving up included (`EIO` where the C gave a false success), the other command out
+//!   is restarted, and the `kassert!` holds.
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign
@@ -1809,18 +1811,35 @@ fn ahci_port_intr(sc: &Hba, ap: &Port, st: &mut PortState, ci_mask: u32) -> u32 
                     printf(format_args!(
                         "{name}: error on PMP port {pmp_port}, idling device\n"
                     ));
+                    // The commands out, and those waiting behind them, set aside while
+                    // the resets' commands run on slot 1, as `ahci_get_err_ccb` does, so
+                    // that their completions do not run early (bug 442: the C leaves
+                    // them counted out and the resets' first poll completes them as
+                    // successes; `ahci_pmp_cmd_done` would start the waiting ones).
+                    let aside = (st.active, st.active_cnt, st.sactive);
+                    let waiting = core::mem::take(&mut st.pending);
+                    st.active = 0;
+                    st.active_cnt = 0;
+                    st.sactive = 0;
                     // The port reset follows a soft reset that failed (bug 387: the C
                     // tests for success).
-                    if ahci_pmp_port_softreset(sc, ap, st, pmp_port).is_err() {
+                    let reset = ahci_pmp_port_softreset(sc, ap, st, pmp_port).is_ok() || {
                         printf(format_args!(
                             "{name}: unable to softreset port {pmp_port}\n"
                         ));
-                        if ahci_pmp_port_portreset(sc, ap, st, pmp_port).is_err() {
-                            printf(format_args!(
-                                "{name}: failed to port  reset {pmp_port}, giving up on it\n"
-                            ));
-                            break 'err ErrEnd::Fatal;
-                        }
+                        ahci_pmp_port_portreset(sc, ap, st, pmp_port).is_ok()
+                    };
+                    // Slot 1 given back after each command: nothing out but the
+                    // commands set aside, which come back.
+                    kassert!(st.active == 0 && st.active_cnt == 0 && st.sactive == 0);
+                    kassert!(st.pending.is_empty());
+                    (st.active, st.active_cnt, st.sactive) = aside;
+                    st.pending = waiting;
+                    if !reset {
+                        printf(format_args!(
+                            "{name}: failed to port  reset {pmp_port}, giving up on it\n"
+                        ));
+                        break 'err ErrEnd::Fatal;
                     }
                 } else {
                     printf(format_args!("{name}: attempting to idle device\n"));
@@ -2822,20 +2841,41 @@ mod tests {
         assert!(m.hba.ctl().ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST != 0);
     }
 
-    /// A queued command for port multiplier port 1 of port 0 left on the chip, then failed
-    /// by the controller with the device busy (`TFD.BSY`), as `ahci_port_intr` finds it.
-    /// The commands issued from then on, counted from that moment, that the controller leaves
-    /// on the chip are `hang`.
-    fn pmp_busy_error(m: &Machine, hang: &[usize]) {
+    /// Three queued commands for port multiplier port 1 of port 0 (slot 1, which the port
+    /// multiplier's own commands need, left free): two left on the chip, the third waiting
+    /// behind them; then the first failed by the controller with the device busy
+    /// (`TFD.BSY`), as `ahci_port_intr` finds it. The commands issued from then on, counted
+    /// from that moment, that the controller leaves on the chip are `hang`; the port
+    /// multiplier's register reads answer `ssts` (the received D2H FIS's count, which the
+    /// scripted controller never writes). The three slots, in that order.
+    fn pmp_busy_error(m: &Machine, hang: &[usize], ssts: u8) -> [usize; 3] {
         let ap = m.port(0);
-        ap.st.lock().pmp_ports = 2;
+        {
+            let mut st = ap.st.lock();
+            st.pmp_ports = 2;
+            st.rfis.write::<u8>(RFIS_D2H + 12, ssts);
+        }
         m.hba.ctl().ports[0].mode = FakeMode::Hang;
-        let tag = m.host().ata_get_xfer(0).expect("a free slot");
-        let mut xa = AtaXfer::polled(0, 1, tag);
-        xa.flags = 0;
-        xa.timeout = 1000;
-        xa.fis.command = 0xec;
-        assert!(matches!(m.host().ata_cmd(xa), AtaIssued::Queued));
+        let mut tags = Vec::new();
+        let mut spare = Vec::new();
+        while tags.len() < 3 {
+            let tag = m.host().ata_get_xfer(0).expect("a free slot");
+            if tag == 1 {
+                spare.push(tag)
+            } else {
+                tags.push(tag)
+            }
+        }
+        for tag in spare {
+            m.host().ata_put_xfer(0, tag);
+        }
+        for &tag in &tags {
+            let mut xa = AtaXfer::polled(0, 1, tag);
+            xa.flags = 0;
+            xa.timeout = 1000;
+            xa.fis.command = 0xec;
+            assert!(matches!(m.host().ata_cmd(xa), AtaIssued::Queued));
+        }
         {
             let mut c = m.hba.ctl();
             let base = c.ports[0].issued.len();
@@ -2845,47 +2885,90 @@ mod tests {
             let w = &mut fp.r;
             w[AHCI_PREG_IS / 4] |= AHCI_PREG_IS_TFES;
             w[AHCI_PREG_TFD / 4] = AHCI_PREG_TFD_STS_BSY | 0x50;
-            w[AHCI_PREG_CMD / 4] = (w[AHCI_PREG_CMD / 4] & !0x1f00) | (u32::from(tag) << 8);
+            w[AHCI_PREG_CMD / 4] = (w[AHCI_PREG_CMD / 4] & !0x1f00) | (u32::from(tags[0]) << 8);
             c.glob[AHCI_REG_IS / 4] |= 1;
         }
         ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
             ahci_port_intr(hba, ap, st, AHCI_PREG_CI_ALL_SLOTS)
         });
+        [
+            usize::from(tags[0]),
+            usize::from(tags[1]),
+            usize::from(tags[2]),
+        ]
+    }
+
+    /// The transfers given back since the last look, as (slot, state), in slot order.
+    fn done_states() -> Vec<(usize, AtaState)> {
+        let mut d: Vec<_> = done()
+            .iter()
+            .map(|xa| (usize::from(xa.tag), xa.state))
+            .collect();
+        d.sort_by_key(|e| e.0);
+        d
     }
 
     #[test]
-    fn pmp_port_error_port_resets_only_when_the_soft_reset_fails() {
+    fn pmp_port_error_sets_the_commands_out_aside_while_it_resets() {
         // Bug 387: the C prints "unable to softreset" and port-resets the port multiplier
         // port when its soft reset succeeded. Each of the soft reset's three tries issues
         // four commands on slot 1 (the PHY status read and write, the SError write, the SRST
-        // FIS), the fourth being the reset; the port reset that follows a failed one finds
-        // the port unplugged (the scripted controller writes no received FIS) and gives up.
+        // FIS), the fourth being the reset; the port reset that follows a failed one finds a
+        // device when the register reads answer SStatus DET 3, and the port unplugged (it
+        // gives up) when they answer 0.
+        // Bug 442: the C runs those commands with the errored command and the other one
+        // still counted out, so the reset's first poll completes both as successes.
         let unable = "ahci0: unable to softreset port 1\n";
         let giving_up = "ahci0: failed to port  reset 1, giving up on it\n";
-        for (hang, reset_fails) in [(&[][..], false), (&[3, 7, 11][..], true)] {
+        let soft_fails: &[usize] = &[3, 7, 11];
+        let dev = AHCI_PREG_SSTS_DET_DEV as u8;
+        // (the commands left on the chip, SStatus, the soft reset fails, the port gives up)
+        let cases = [
+            (&[][..], 0, false, false),
+            (soft_fails, dev, true, false),
+            (soft_fails, 0, true, true),
+        ];
+        for (hang, ssts, soft_fail, gives_up) in cases {
             let m = attached(CAP8, 0);
             let (u, g) = (
                 testutil::printf_count_here(unable),
                 testutil::printf_count_here(giving_up),
             );
-            pmp_busy_error(&m, hang);
-            let n = usize::from(reset_fails);
-            assert_eq!(testutil::printf_count_here(unable), u + n, "{hang:?}");
-            assert_eq!(testutil::printf_count_here(giving_up), g + n, "{hang:?}");
-            let fatal = m.port(0).st.lock().state == AP_S_FATAL_ERROR;
-            assert_eq!(fatal, reset_fails, "{hang:?}");
-            // Bug 442, kept as the C: the soft reset's first command, issued with the errored
-            // one still counted on the chip, runs that one's completion. It is given back
-            // after the lock with the state the recovery left: an error whenever the recovery
-            // goes on, a success (the C's on every path) when the port gave up.
-            let d = done();
-            assert_eq!(d.len(), 1, "{hang:?}");
-            let want = if reset_fails {
-                AtaState::Complete
-            } else {
-                AtaState::Error
-            };
-            assert_eq!(d[0].state, want, "{hang:?}");
+            let [x, y, z] = pmp_busy_error(&m, hang, ssts);
+            let path = (hang, ssts);
+            let n = usize::from(soft_fail);
+            assert_eq!(testutil::printf_count_here(unable), u + n, "{path:?}");
+            let n = usize::from(gives_up);
+            assert_eq!(testutil::printf_count_here(giving_up), g + n, "{path:?}");
+            let ap = m.port(0);
+            let fatal = ap.st.lock().state == AP_S_FATAL_ERROR;
+            assert_eq!(fatal, gives_up, "{path:?}");
+            if gives_up {
+                // Every command out fails with the port, the errored one as an error.
+                let want = [(x, AtaState::Error), (y, AtaState::Error)];
+                assert_eq!(done_states(), want, "{path:?}");
+                continue;
+            }
+            // The errored command alone comes back, as an error; the other one out is
+            // restarted after the one waiting was started by the errored one's completion.
+            assert_eq!(done_states(), [(x, AtaState::Error)], "{path:?}");
+            let issued = m.issued(0, 0);
+            let last = &issued[issued.len() - 2..];
+            assert_eq!(last, [1u32 << z, 1u32 << y], "{path:?}");
+            // The scripted controller finished both at once: the next interrupt gives them
+            // back, and nothing is left counted out.
+            ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
+                ahci_port_intr(hba, ap, st, AHCI_PREG_CI_ALL_SLOTS)
+            });
+            let want = [(y, AtaState::Complete), (z, AtaState::Complete)];
+            assert_eq!(done_states(), want, "{path:?}");
+            let st = ap.st.lock();
+            assert_eq!(
+                (st.active, st.active_cnt, st.sactive),
+                (0, 0, 0),
+                "{path:?}"
+            );
+            assert!(st.pending.is_empty(), "{path:?}");
         }
     }
 
