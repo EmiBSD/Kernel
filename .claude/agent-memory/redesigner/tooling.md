@@ -678,3 +678,7 @@ metadata:
 - The manual QEMU checks a brief names are run as `target/debug/xtask smoke --arch arm64 --image tree --expect-root --until-seen --send-after .. --send ..` under the lock, with `$((40+2))` markers so the echoed command never matches an `--expect` (N7.12b E).
 - `just cargo xtask smoke --send '...'` loses the quoting (`just cargo` re-splits its arguments): run a hand-made smoke session as `target/debug/xtask smoke ...` after a recipe built it (N7.12b E).
 - clippy 1.99's `chunks_exact_to_as_chunks` refuses `chunks_exact_mut(CONST)`: write `as_chunks_mut::<CONST>().0` (whole chunks only, the tail in `.1`); host checks do not run clippy, so only `just clippy` shows it (N7.12b E review).
+- `just cargo check -p bsd --tests` on the host never compiles arm64's ioconf or `sys/bsd/arch/arm64/`: an edit there is checked with `just cargo check -p bsd --target aarch64-emibsd-none-softfloat [--features qemu]` (single target, allowed without the lock) (N7.11a D).
+- `lz check` does not see a type made by `hal::list_adapter!` as an item: a `[[module.fn]]` row's `native` names the static list, never the macro-made adapter type (N7.11a D).
+- The worktree isolation refuses `git -C reference/emibsd-lz show`; an inherited bsd file equals LZ at the pin, so read LZ as `git show HEAD:sys/bsd/<path>` before deleting it (N7.11a D).
+- Deleting a bsd module's `[[module]]` row drops its old `[[module.fn]]` rows too: save them first, then re-add each under the kernel module that now lists the LZ file (N7.11a D).
