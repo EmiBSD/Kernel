@@ -121,7 +121,13 @@
 //! - `cpu_rnd_messybits` is arm64's virtual counter through `hal::cpu::timer::readcnt64`
 //!   (with its `isb` and the erratum's second read) folded with its bit reversal, the C's
 //!   `mrs CNTVCT_EL0; rbit`: the same noise, two instructions more per sample (docs/ROADMAP.md,
-//!   N12). amd64's (`rdtsc`, `hi ^ lo`) is N10's.
+//!   N12). On an Allwinner A64 (`agtimer`'s sun50i reader) `readcnt64` rereads the counter up
+//!   to 150 times around the erratum's roll-over and `kassert`s that it found a good value
+//!   (`agtimer_readcnt64_sun50i`), where the C's `cpu_rnd_messybits` reads it once and cannot
+//!   fail: every sample may spin that long (`enqueue_randomness`'s from interrupt handlers
+//!   too), and `extract_entropy` takes one under `RS` (`IPL_HIGH`) when `_rs_stir_if_needed`
+//!   reseeds, where the `kassert` would panic with the generator's lock held. QEMU's `virt`
+//!   is not affected. amd64's (`rdtsc`, `hi ^ lo`) is N10's.
 //! - `random_start` mixes the 8 KB of text below `etext` in eight 1 KB pieces read by
 //!   `hal::mem::randomdata::text_sample` (bounded by the image's record; the C reads them
 //!   unchecked, through a `u_int32_t *` that is misaligned when the text ends off a word
