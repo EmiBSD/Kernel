@@ -31,6 +31,7 @@ where it fails today.
 | `sys/scsi/sd.c` (a driver directory outside `sys/dev/`) | `sys/kernel/dev/scsi/sd.rs` |
 | `sys/dev/audio.c` (a midlayer; its drivers' interface `audio_if.h` beside it) | `sys/kernel/dev/audio.rs` (with `sys/kernel/dev/audio_if.rs`) |
 | `sys/dev/softraid.c` (a pseudo-device at `root`; its disciplines `softraid_raid*.c`, `softraid_concat.c` and `softraidvar.h` beside it) and `sys/dev/bio.c` (the `bio(4)` registry its ioctls reach) | `sys/kernel/dev/softraid.rs` (with `softraid_raid0.rs` .. `softraid_raid6.rs`, `softraid_concat.rs`, `softraidvar.rs`) and `sys/kernel/dev/bio.rs`; CRYPTO and RAID 1C implement `SrDiscipline` from `bsd` until N8 |
+| `sys/dev/rd.c` and `sys/dev/vnd.c` (pseudo-devices: disks whose data the CPU copies, from the kernel image or through a vnode) | `sys/kernel/dev/rd.rs` and `sys/kernel/dev/vnd.rs`; their device switch entry points stay `bsd`'s thunks until N8 |
 
 A chip on several buses is one type in `ic/` and one `impl Driver` per bus front end, in the
 bus's directory, as the C splits `ic/` from `pci/`. The file is declared in its directory's
@@ -337,6 +338,11 @@ named, nothing else of their modules:
   `memcpy` to and from `xs->data`; one per kernel, held by the midlayer
   (`kernel::dev::scsi::scsiconf`), which every adapter reaches through `ScsiXfer::data_read`
   and `ScsiXfer::data_write`, never the token itself.
+
+A disk driver that copies a buffer's data with the CPU (rd(4), vnd(4)) adds nothing to this
+list: it reaches the bytes through `BufRef::data_read` and `BufRef::data_write`, whatever gave
+the buffer its data, and `hal::user::BufKcopyToken` is held by `kernel::fs::buf` alone (the
+user's F1, 2026-12-19, N7.12b).
 
 Never:
 
