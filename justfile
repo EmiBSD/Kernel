@@ -3665,7 +3665,14 @@ smoke-tpm: (build-amd64 "--features qemu") build-init-amd64
 # 512 MB, then `balloon 512`; ten seconds after each,
 # hw.sensors.viomb0 shows what OpenBSD 8.0 shows on the same machine (the C's sensors lag the
 # last 1 MB request: 128 MB desired, 127 MB current; then 0 and 1 MB), and `vmstat -s`'s
-# pages free drop by at least the 32768 pages the balloon took and come back. N7.3a (P41): arm64
+# pages free drop by the 32768 pages the balloon took and come back. The drop is measured
+# within one request (256 pages, 1 MB) of 32768: at least 32512, as the deflate step's
+# 32512, and below 33024, so a balloon that takes too much (a request sent twice, the C's
+# race viomb's U29 guards against) fails too. The free count moves by more than the balloon
+# in ten seconds (the pool GC, the shell's first exec of sleep(1)): on EmiBSD f0-f1 ran
+# 32772..32884 over about 100 boots, and OpenBSD 8.0 on the same machine (diff-openbsd probe,
+# `balloon 896` of 1 GB, the same 32768 pages) gave 32748..32780, so the old `-ge 32768`
+# failed 3 of 4 on OpenBSD and twice in full `just smoke` runs here (2026-12-19). N7.3a (P41): arm64
 # boots a second time with `--acpi`, where both devices are virtio-*-pci behind virtio_pci (its
 # MSI-X vectors named after the child, `irq89/viornd0:1`): the expectations of that boot are
 # a run of the base, b6fd024c. N7.3d (F6): arm64 boots a third time with every virtio-mmio
@@ -3679,7 +3686,8 @@ virtio_check := "--virtio-rng --balloon --expect-ramdisk --until-seen " + disk_l
     "--monitor-after 'm16d-inflate-41' --monitor 'balloon 384' " + \
     "--send-after 'm16d-inflate-41' --send 'sleep 10; f1=$(pf); " + \
     "echo inflated: $(sysctl -n hw.sensors.viomb0.raw0) / $(sysctl -n hw.sensors.viomb0.raw1); " + \
-    "[ $((f0-f1)) -ge 32768 ] && echo m16d-took-$((32000+768)); echo m16d-deflate-$((40+2))\\n' " + \
+    "[ $((f0-f1)) -ge 32512 ] && [ $((f0-f1)) -lt 33024 ] && echo m16d-took-$((32000+768)); " + \
+    "echo m16d-deflate-$((40+2))\\n' " + \
     "--monitor-after 'm16d-deflate-42' --monitor 'balloon 512' " + \
     "--send-after 'm16d-deflate-42' --send 'sleep 10; f2=$(pf); " + \
     "echo deflated: $(sysctl -n hw.sensors.viomb0.raw0) / $(sysctl -n hw.sensors.viomb0.raw1); " + \
