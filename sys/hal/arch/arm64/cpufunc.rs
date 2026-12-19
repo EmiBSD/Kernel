@@ -77,6 +77,8 @@
 //!   `bus_dma` keeps) has a safe twin for `hal::dev::dma::DmaBuf::sync`, `cpu_dcache_inv_dma`,
 //!   whose argument is the buffer itself: the range is checked inside it, so the lines it
 //!   discards are the buffer's own.
+//! - N7.11c: `membar_sync` (`<machine/atomic.h>`'s `dmb sy`, which LZ wrote `fence(SeqCst)`, a
+//!   `dmb ish`: row 2008) for `bus_dmamap_sync`'s barrier, `hal::dev::dma::membar_sync`.
 
 use core::arch::asm;
 
@@ -88,6 +90,19 @@ pub fn cpu_wfi() {
     // SAFETY: waiting for an interrupt changes no memory and no register; the barrier only
     // completes the CPU's pending accesses first. No stack, no flags.
     unsafe { asm!("dsb sy", "wfi", options(nomem, nostack, preserves_flags)) };
+}
+
+/// `membar_sync()` (`<machine/atomic.h>`: `__asm volatile("dmb sy" ::: "memory")`): orders
+/// every memory access before it before every one after it, for every observer of the system,
+/// a device outside the inner-shareable domain included (`dmb ish`, Rust's
+/// `fence(SeqCst)`, orders them for the CPUs alone). `bus_dmamap_sync`'s barrier.
+#[inline(always)]
+pub fn membar_sync() {
+    // SAFETY: a barrier writes no memory and no register: it only orders the CPU's own memory
+    // accesses, which this function neither makes nor changes. No stack, no flags. Memory is
+    // a clobber (no `nomem`), so the compiler keeps every access of the caller on the side of
+    // the barrier the program puts it, which is the ordering the caller asks for.
+    unsafe { asm!("dmb sy", options(nostack, preserves_flags)) };
 }
 
 /// `cpu_tlb_flush`: invalidates every TLB entry of the inner-shareable domain.

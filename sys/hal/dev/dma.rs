@@ -159,6 +159,9 @@
 //!   `bsd`'s `unsafe fn`, it discards dirty lines) is `hal`'s for this caller alone
 //!   (`arch/arm64/cpufunc.rs`'s `cpu_dcache_inv_dma`), over lines that lie inside the
 //!   buffer's own page-aligned mapping.
+//! - N7.11c: the barrier of a coherent sync and of a `POSTREAD`, the C's `membar_sync()`, is
+//!   [`membar_sync`], arm64's `dmb sy`, where LZ wrote `fence(SeqCst)`, a `dmb ish` that
+//!   orders nothing against a device outside the inner-shareable domain (row 2008).
 //! - `usb_mem.c`'s fragments (N7.10a.h): the C keeps every free `struct usb_frag_dma` of
 //!   every block on one global list under `splusb`, a fragment being the block's pointer and
 //!   an offset that the driver turns into a raw pointer (`KERNADDR`). Here the block is a
@@ -175,7 +178,7 @@ use core::mem::{align_of, size_of};
 use core::num::NonZeroUsize;
 use core::ops::BitOr;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::current::param::PAGE_SIZE;
 use crate::assert::hal_panic;
@@ -438,7 +441,7 @@ impl DmaBuf {
     pub fn sync(&self, off: usize, len: usize, ops: DmaSync) {
         let va = self.range("sync", off, len);
         if self.coherent {
-            fence(Ordering::SeqCst);
+            membar_sync();
             return;
         }
         if len == 0 {
@@ -448,7 +451,7 @@ impl DmaBuf {
             DmaSync::PREREAD | PRE_BOTH => cache::wbinv(va, len),
             DmaSync::PREWRITE => cache::wb(va, len),
             DmaSync::POSTREAD | POST_BOTH => {
-                fence(Ordering::SeqCst);
+                membar_sync();
                 cache::inv(self, off, len);
             }
             _ => {}
@@ -826,6 +829,18 @@ pub trait DmaMemory: Sync {
     fn alloc(&self, req: &DmaReq) -> Result<DmaBlock, Errno>;
     /// Takes back a block `alloc` gave, unchanged: the mapping removed, then the memory freed.
     fn free(&self, block: DmaBlock);
+}
+
+/// `membar_sync()`, `bus_dmamap_sync`'s barrier (`arch/arm64/arm64/bus_dma.c:559`, `:589`):
+/// every memory access before it ordered before every one after it for every observer, the
+/// devices included: arm64's `dmb sy` (`<machine/atomic.h>`); elsewhere (amd64, whose tags are
+/// coherent, and the host double) a sequentially consistent fence.
+#[inline(always)]
+pub fn membar_sync() {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    crate::arch::arm64::cpufunc::membar_sync();
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    core::sync::atomic::fence(Ordering::SeqCst);
 }
 
 /// How many bytes from `a` go one by one before an address aligned for a [`Word`], at most
