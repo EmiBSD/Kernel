@@ -84,9 +84,12 @@
 //! - `VNDIOCSET`'s clamped `vnd_keylen` and returned `vnd_size` are written back into the
 //!   ioctl buffer only when the ioctl succeeds (`sys_ioctl` copies nothing out on an
 //!   error).
-//! - The rounding of a sloppy request up to a multiple of `d_secsize` divides
-//!   ([`vnd_round`]); the C's mask is right only for a power of two, and `VNDIOCSET` takes
-//!   the sector size from the user (`vnconfig -t`'s disktype, `vnd_secsize`;
+//! - The rounding of a request up to a multiple of `d_secsize` divides ([`vnd_round`]);
+//!   the C's mask, applied to every request of an unencrypted unit, is right only for a
+//!   power of two, and `VNDIOCSET` takes the sector size from the user (`vnconfig -t`'s
+//!   disktype, `vnd_secsize`): at another size even an exact request grows to no multiple
+//!   of it (1000 bytes at 1000 give 1032) and the label check refuses every transfer with
+//!   `EINVAL`, where here such a unit works (the user's F4, 2026-12-19;
 //!   `docs/OPENBSD_BUGS.md`, 1720).
 //! - `VNDIOCCLR` drops the unit's key with its configuration (the C frees `sc_keyctx` and
 //!   leaves the pointer until the next `VNDIOCSET`: 1721); the schedule is wiped when its
@@ -1293,6 +1296,8 @@ mod tests {
         assert_eq!(vnd_round(7, 0), 7);
         // The C's mask at 1000 (1720): neither a multiple of 1000 nor the division's answer.
         let mask = |bcount: i64, secsize: i64| (bcount + secsize - 1) & !(secsize - 1);
+        assert_eq!(mask(1000, 1000), 1032);
+        assert_eq!(vnd_round(1000, 1000), 1000);
         assert_eq!(mask(1500, 1000), 2048);
         assert_eq!(mask(1001, 1000), 1040);
         assert_eq!(vnd_round(1500, 1000), 2000);
