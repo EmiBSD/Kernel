@@ -83,10 +83,13 @@ impl Arch {
         }
     }
 
-    pub(crate) fn edk2_vars(self) -> &'static str {
+    /// The variable store templates, in the order they are looked for: QEMU 11 ships
+    /// arm64's as `edk2-aarch64-vars.fd` and no longer `edk2-arm-vars.fd`, the name QEMU 10
+    /// and older used for it (same 64 MiB template).
+    pub(crate) fn edk2_vars(self) -> &'static [&'static str] {
         match self {
-            Arch::Amd64 => "edk2-i386-vars.fd",
-            Arch::Arm64 => "edk2-arm-vars.fd",
+            Arch::Amd64 => &["edk2-i386-vars.fd"],
+            Arch::Arm64 => &["edk2-arm-vars.fd", "edk2-aarch64-vars.fd"],
         }
     }
 }
@@ -476,6 +479,18 @@ fn locate(env: &str, formula: &str, rel: &str, extra: &[&str], file: &str) -> Re
         })
 }
 
+/// The first of `files` [`edk2_file`] finds; the error is the last one's.
+pub(crate) fn edk2_first(files: &[&str]) -> Result<PathBuf> {
+    let mut last = None;
+    for file in files {
+        match edk2_file(file) {
+            Ok(path) => return Ok(path),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| "no EDK2 file named".into()))
+}
+
 pub(crate) fn edk2_file(file: &str) -> Result<PathBuf> {
     locate(
         "EMIBSD_EDK2_DIR",
@@ -573,7 +588,7 @@ pub(crate) fn qemu_command(
         ensure_disk(disk, disks.fresh)?;
     }
     let code = edk2_file(arch.edk2_code())?;
-    let vars_src = edk2_file(arch.edk2_vars())?;
+    let vars_src = edk2_first(arch.edk2_vars())?;
     let vars = run_dir(root).join(format!(
         "edk2-{}{}-vars.fd",
         arch.name(),
