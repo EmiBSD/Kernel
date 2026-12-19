@@ -741,10 +741,12 @@ paid_by = "N7"
 # ahci(4) holds its PCI front's (Hba::dmat, sys/kernel/dev/ic/ahcivar.rs) for its memory and
 # its slots' maps (XsMap).
 # N7.8b: em(4), the same.
+# N7.7d: sdmmc(4) holds its host's tag (SdmmcbusAttachArgs::dmat, SdmmcCore::dmat) for the
+# bus's map of a memory card's transfers (XsMap).
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
+for = ["sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/sdmmc/sdmmc.rs", "sys/kernel/dev/sdmmc/sdmmcchip.rs", "sys/kernel/dev/sdmmc/sdmmcvar.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/bus_dma_native.rs (N7.3b): a legacy tag's

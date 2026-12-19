@@ -22,7 +22,11 @@
 //! bus, the cards and the host controller follow with their drivers.
 
 pub mod sdhcreg;
+pub mod sdmmc;
+pub mod sdmmc_cis;
+pub mod sdmmc_io;
 pub mod sdmmc_ioreg;
+pub mod sdmmc_mem;
 pub mod sdmmcchip;
 pub mod sdmmcdevs;
 pub mod sdmmcreg;

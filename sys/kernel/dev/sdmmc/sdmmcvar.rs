@@ -42,7 +42,7 @@
 //!
 //! The functions the header declares live in `sdmmc.rs`, `sdmmc_io.rs`, `sdmmc_cis.rs` and
 //! `sdmmc_mem.rs`, the modules of the C files that define them; `struct sdmmc_softc` is
-//! `sdmmc.rs`'s `SdmmcCore`, the slot's bus.
+//! [`SdmmcCore`], the slot's bus, with what its lock guards in [`SdmmcBus`].
 //!
 //! ## Deviations
 //! - The ioctl structures and numbers (`struct bio_sdmmc_command`, `struct bio_sdmmc_debug`,
@@ -63,24 +63,47 @@
 //!   (the C's `c_dmamap == NULL`), or the segments of the bus's loaded DMA map (the C's
 //!   `c_dmamap->dm_segs`). The command borrows the data for its run, so a host can neither
 //!   keep it nor reach memory that is not the command's.
-//! - `c_task` goes: no command is ever queued as a task (the C's three tasks are
-//!   `sdmmc.rs`'s `Task`, U361).
+//! - `c_task` goes: no command is ever queued as a task (the C's tasks are [`Task`], U361).
 //! - `struct sdmmc_function` ([`Function`]) is a plain record in the bus's list, under the
 //!   bus's lock with the list; a [`FnId`] (an index into the list) stands for the C's
 //!   `struct sdmmc_function *` (`sc_card`, `sc_fn0`, a target's card). Its `sc` back pointer
 //!   and its `sf_list` link go (the list owns it), and so does `cookie` (`cookies[]` is not
 //!   written: U369). `child` is a counted handle of the function's driver.
-//! - `sdmmc_init_task`, `sdmmc_task_pending`, `splsdmmc` and `SDMMC_ASSERT_LOCKED` go with
-//!   the shapes they served: the tasks are a closed enum on an index queue, `splsdmmc` the
-//!   task list's mutex at `IPL_SDMMC`, and the assertion is a function's `&mut` of the bus's
-//!   locked state (`sdmmc.rs`).
+//! - `struct sdmmc_task` (a function, its argument, a TAILQ link and `onqueue`) is [`Task`],
+//!   a closed enum of the bus's own jobs (the discovery, the SDIO interrupt, a SCSI
+//!   transfer's slot), each with one node of an index queue ([`TaskState`]): the function a
+//!   task runs is the enum's arm, its argument the bus, `onqueue` the node's link.
+//!   `sdmmc_init_task` is the node's place, `sdmmc_task_pending` [`TaskState::pending`].
+//! - `struct sdmmc_softc` is split by what guards each member: [`SdmmcCore`] holds what is
+//!   fixed at attach (the chip, the capabilities, the transfer limits) and the locks;
+//!   `sc_lock` is an `Rwlocked<`[`SdmmcBus`]`>` over the members it guards ([`BusState`]:
+//!   the mode flags, the function list, the selected card, function 0; the DMA map); the
+//!   task list with `sc_dying` and `sc_task_thread` is a `Mutexed<`[`TaskState`]`>` at
+//!   `IPL_SDMMC` (`splsdmmc`); `SMF_CARD_PRESENT` and `SMF_CONFIG_PENDING`, which the C sets
+//!   and reads outside `sc_lock` (the task thread, `sdmmc_activate`), are atomics.
+//!   `SDMMC_ASSERT_LOCKED` and `rw_assert_wrlock` are a function's `&mut BusState`: the
+//!   borrow is the assertion, and no callee can give the lock up under its caller.
+//! - `struct sdmmc_attach_args` hands an SDIO function's driver the bus and the function's
+//!   [`FnId`] ([`SdmmcAttachArgs`]) on the bus [`Sdmmc`].
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::sync::atomic::AtomicBool;
 
 use hal::cpu::intr::IPL_BIO;
 use hal::dev::dma::DmaSeg;
+use hal::mem::malloc::{MArc, MArray};
+use hal::sync::mutex::Mutexed;
+use hal::sync::rwlock::Rwlocked;
+use hal::sync::slot::LoanSlot;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 
-use crate::dev::device::DevRef;
+use crate::base::idxq::{IdxAdapter, IdxLink, IdxQueue};
+use crate::dev::bus_dma::{DmaRef, XsMap};
+use crate::dev::device::{Bus, DevRef};
+use crate::dev::sdmmc::sdmmc_io::IntrList;
+use crate::dev::sdmmc::sdmmcchip::SdmmcChip;
 use crate::fs::buf::MAXPHYS;
 
 /// `SCF_ITSDONE`: command is complete.
@@ -454,6 +477,250 @@ impl Function {
     pub fn has_flag(&self, f: i32) -> bool {
         self.flags & f != 0
     }
+}
+/// A job of the bus's task thread: `struct sdmmc_task`'s function and argument, of which
+/// the C has three (`sdmmc_discover_task`, `sdmmc_intr_task`, a SCSI transfer's
+/// `sdmmc_start_xs`), all the bus's own. Each has one node of [`TaskState`]'s queue, so a
+/// task is queued once at most, as the C's `onqueue` makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Task {
+    /// `sc_discover_task`: `sdmmc_discover_task(sc)`.
+    Discover,
+    /// `sc_intr_task`: `sdmmc_intr_task(sc)`.
+    Intr,
+}
+
+impl Task {
+    /// The task's node in [`TaskState::nodes`].
+    pub const fn node(self) -> usize {
+        match self {
+            Task::Discover => 0,
+            Task::Intr => 1,
+        }
+    }
+
+    /// The task whose node is `i`.
+    pub fn of(i: usize) -> Option<Task> {
+        match i {
+            0 => Some(Task::Discover),
+            1 => Some(Task::Intr),
+            _ => None,
+        }
+    }
+}
+
+/// The nodes of the task queue: one per [`Task`].
+pub const SDMMC_TASK_NODES: usize = 2;
+
+/// A task's node: its link on the queue (`next`, and `onqueue` as whether it is linked).
+#[derive(Default)]
+pub struct TaskNode {
+    link: IdxLink,
+}
+
+/// The queue's family of links.
+pub struct TaskLink;
+
+impl IdxAdapter for TaskLink {
+    type Elem = TaskNode;
+    fn link(e: &TaskNode) -> &IdxLink {
+        &e.link
+    }
+    fn link_mut(e: &mut TaskNode) -> &mut IdxLink {
+        &mut e.link
+    }
+}
+
+/// What `splsdmmc` guards: `sc_tskq` over the tasks' nodes, `sc_dying` and whether the task
+/// thread runs (`sc_task_thread != NULL`).
+pub struct TaskState {
+    /// The tasks' nodes, [`Task::node`] each.
+    pub nodes: [TaskNode; SDMMC_TASK_NODES],
+    /// `sc_tskq`.
+    pub q: IdxQueue<TaskLink>,
+    /// `sc_dying`: 1 when the bus detaches, -1 when a suspend asks the thread to detach the
+    /// card and discover it again.
+    pub dying: i8,
+    /// `sc_task_thread != NULL`.
+    pub thread: bool,
+}
+
+impl TaskState {
+    /// An empty queue, the thread not made.
+    pub fn new() -> Self {
+        Self {
+            nodes: core::array::from_fn(|_| TaskNode::default()),
+            q: IdxQueue::new(),
+            dying: 0,
+            thread: false,
+        }
+    }
+
+    /// `sdmmc_task_pending(task)`: the task is queued.
+    pub fn pending(&self, t: Task) -> bool {
+        self.nodes.get(t.node()).is_some_and(|n| n.link.is_linked())
+    }
+
+    /// `TAILQ_INSERT_TAIL(&sc->sc_tskq, task, next)`; a queued task stays where it is.
+    pub fn add(&mut self, t: Task) {
+        if !self.pending(t) {
+            self.q.insert_tail(&mut self.nodes, t.node());
+        }
+    }
+
+    /// `sdmmc_del_task(task)`: off the queue if it is on it.
+    pub fn del(&mut self, t: Task) {
+        if self.pending(t) {
+            self.q.remove(&mut self.nodes, t.node());
+        }
+    }
+
+    /// `TAILQ_FIRST` taken off the queue.
+    pub fn pop(&mut self) -> Option<Task> {
+        self.q.pop_head(&mut self.nodes).and_then(Task::of)
+    }
+}
+
+impl Default for TaskState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The members of `struct sdmmc_softc` that `sc_lock` guards, but for the DMA map.
+pub struct BusState {
+    /// `sc_flags`'s mode bits (`SMF_SD_MODE`, `SMF_IO_MODE`, `SMF_MEM_MODE`,
+    /// `SMF_UHS_MODE`, `SMF_CARD_ATTACHED`, `SMF_STOP_AFTER_MULTIPLE`, the host's flags).
+    pub flags: i32,
+    /// `sf_head`: the functions found, in the C's order. It only grows until
+    /// `sdmmc_card_detach` empties it, so a [`FnId`] names one function for a card's life.
+    pub fns: Vec<Function>,
+    /// `sc_card`: the selected card.
+    pub card: Option<FnId>,
+    /// `sc_fn0`: function 0 (or the first memory card).
+    pub fn0: Option<FnId>,
+    /// `sc_function_count`: the SDIO functions but 0.
+    pub function_count: i32,
+}
+
+impl BusState {
+    /// The bus's state at attach, with the host's `flags`.
+    pub fn new(flags: i32) -> Self {
+        Self {
+            flags,
+            fns: Vec::new(),
+            card: None,
+            fn0: None,
+            function_count: 0,
+        }
+    }
+
+    /// `ISSET(sc->sc_flags, f)`.
+    pub fn has_flag(&self, f: i32) -> bool {
+        self.flags & f != 0
+    }
+
+    /// The function `sf` names.
+    pub fn sf(&self, sf: FnId) -> &Function {
+        match self.fns.get(sf.index()) {
+            Some(f) => f,
+            None => crate::assert::kpanic(format_args!("sdmmc: no function {}", sf.index())),
+        }
+    }
+
+    /// The function `sf` names, to change.
+    pub fn sf_mut(&mut self, sf: FnId) -> &mut Function {
+        match self.fns.get_mut(sf.index()) {
+            Some(f) => f,
+            None => crate::assert::kpanic(format_args!("sdmmc: no function {}", sf.index())),
+        }
+    }
+
+    /// `SIMPLEQ_INSERT_TAIL(&sc->sf_head, sf, sf_list)`: the new function's name.
+    pub fn insert(&mut self, f: Function) -> FnId {
+        let id = self.next_id();
+        self.fns.push(f);
+        id
+    }
+
+    /// The name the next function inserted takes.
+    pub fn next_id(&self) -> FnId {
+        match u8::try_from(self.fns.len()) {
+            Ok(i) => FnId::new(i),
+            Err(_) => crate::assert::kpanic(format_args!("sdmmc: too many functions")),
+        }
+    }
+
+    /// The functions' names, in the list's order.
+    pub fn ids(&self) -> impl Iterator<Item = FnId> + use<> {
+        (0..self.fns.len()).filter_map(|i| u8::try_from(i).ok().map(FnId::new))
+    }
+}
+
+/// What `sc_lock` guards: the bus's state and its DMA map (`sc_dmap`), siblings, so a
+/// command can borrow the map's segments while it changes the state.
+pub struct SdmmcBus {
+    /// The state.
+    pub st: BusState,
+    /// `sc_dmap`: made at attach on a host with `SMC_CAPS_DMA`; in a slot, which is `Sync`
+    /// for a map that is only `Send` (reached through `get_mut` under the write lock).
+    pub dmap: LoanSlot<Option<XsMap>>,
+    /// The bus's buffer for a PIO transfer whose data the kernel has only as an address:
+    /// made at attach on a host without DMA (`MAXPHYS` bytes) or with `SMC_CAPS_SINGLE_ONLY`
+    /// (one block, the host's longest).
+    pub bounce: Option<MArray<u8>>,
+}
+
+/// `struct sdmmc_softc`: one slot's bus.
+pub struct SdmmcCore {
+    /// `DEVNAME(sc)`, the unit's name, made once per attach: also the task thread's and the
+    /// bus lock's name.
+    pub name: &'static str,
+    /// `sct`, `sch`: the host's chip.
+    pub chip: Box<dyn SdmmcChip>,
+    /// `sc_dmat`.
+    pub dmat: Option<DmaRef>,
+    /// `sc_caps`.
+    pub caps: u32,
+    /// `sc_max_seg`: the longest DMA segment.
+    pub max_seg: usize,
+    /// `sc_max_xfer`: the most blocks a transfer moves (0: no limit but `minphys`).
+    pub max_xfer: usize,
+    /// `sc_lock`.
+    pub bus: Rwlocked<SdmmcBus>,
+    /// `splsdmmc`'s data.
+    pub tasks: Mutexed<TaskState>,
+    /// `sc_intrq`: the SDIO interrupt handlers (`splhigh`), a list replaced whole.
+    pub intrq: Mutexed<Option<MArc<IntrList>>>,
+    /// `SMF_CARD_PRESENT`.
+    pub present: AtomicBool,
+    /// `SMF_CONFIG_PENDING`.
+    pub config_pending: AtomicBool,
+}
+
+impl SdmmcCore {
+    /// `ISSET(sc->sc_caps, c)`.
+    pub fn has_caps(&self, c: u32) -> bool {
+        self.caps & c != 0
+    }
+}
+
+/// `struct sdmmc_attach_args`: an SDIO function found on the bus, for its driver.
+pub struct SdmmcAttachArgs {
+    /// The bus.
+    pub core: MArc<SdmmcCore>,
+    /// `sf`: the function.
+    pub sf: FnId,
+    /// `sf->number`.
+    pub number: i32,
+}
+
+/// The bus an SDIO function's driver attaches to (`sdmmc_io_attach`'s `config_found_sm`).
+pub struct Sdmmc;
+
+impl Bus for Sdmmc {
+    type Args = SdmmcAttachArgs;
+    const MISS: &'static str = "not a sdmmc_attach_args";
 }
 /* </CODE> */
 
