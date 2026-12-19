@@ -1693,7 +1693,6 @@ lz = ["sys/arch/arm64/arm64/cpu.rs"]
 status = "redesigned"
 notes = "N7.2c c0 (U30): cpu.c's CVE-2025-10263 choice, which LZ's cpu_mitigate_cve_2025_10263 computed and dropped (let _ = keep): the list as tlbi_repeat_needed(midr) with the CPU_IMPL_*/CPU_PART_* constants and the CPU_IMPL/PART/VAR/REV decoders it needs, TlbiRepeat (Unknown 0 repeats, NotNeeded 1, Needed 2; settled by one fetch_max, so Needed is sticky: U31, stricter than cpu.c:641, which NOPs the repeat machine-wide when an unlisted CPU identifies after a listed one), and settle_tlbi_repeat() reading the running CPU's MIDR_EL1 for the pmap's flag (arch/arm64/pmap/cpufunc.rs); host-tested (the list against cpu.c:570-639, both A510 revisions, unlisted parts, the state machine); bsd's cpu_mitigate_cve_2025_10263 keeps its name and calls it (its identification tables stay bsd's until N7.2c c2); the five moved rows record cpu_identify_cleanup's userland views of the ID registers, kernel::trap's since the mrs emulation moved (bsd's cpu.rs stores into them), surfaced when this module listed cpu.rs N7.2c c2: the facade of the identification for the kernel's cpu(4): IdRegs (the thirteen registers cpu_identify and cpu_attach read) and read(), read_ccsidr(level, instruction) (LZ's read_ccsidr, with the interrupts masked), rndr(reseeded) (None without RNDR on this CPU), Enable {pauth, bti, sve} and cpu_init(want) (every other bit from the running CPU's own registers; a wanted feature this CPU lacks is not set), BhbMitigation moved from arch/arm64/exception.rs (host-compiled) with set_bhb_mitigation/bhb_mitigation re-exported (the host's double records the choice in the core), hwcap (arm64's <machine/elf.h>, compiled on the host too, as hal::cpu::timer re-exports timetc.h); the machine half is sys/hal/arch/arm64/ident.rs, the host's double sys/hal/arch/host/ident.rs; N7.2c c2 review: cpu_init returns Result (InitRefused on a second call per CPU), init_plan(id, want) -> InitPlan (P79's intersection, host-tested), armreg re-exported (hal's include/armreg.rs, which the host compiles too)"
 
-
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::cpu_mitigate_cve_2025_10263"
 native = ["tlbi_repeat_needed", "TlbiRepeat::settle", "settle_tlbi_repeat", "sys/hal/arch/arm64/pmap/cpufunc.rs::settle_tlbi_repeat", "sys/kernel/dev/arm64/cpu.rs::cpu_mitigate_cve_2025_10263"]
@@ -3319,20 +3318,10 @@ status = "inherited"
 notes = "M16a: the whole header: struct ataparams (Ataparams, repr(C), 512 bytes and the word offsets asserted; the byte pairs ordered by target_endian as the C by BYTE_ORDER; from_bytes/as_bytes for the C's bcopy/bcmp of the IDENTIFY block), every WDC_/ATA_/ATAPI_/SATA_ bit, ATAPI_CFG_TYPE as a const fn. Reference-backed test of every define"
 
 [[module]]
-rust = "sys/bsd/dev/ata/atascsi.rs"
-lz = ["sys/dev/ata/atascsi.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/ata/atavar.rs"
 lz = ["sys/dev/ata/atavar.rs"]
 status = "inherited"
 notes = "M16a: the whole header: struct ata_drive_datas (AtaDriveDatas: Cells; id an UnsafeCell read in place, written through the unsafe id_mut; chnl_softc kept a void pointer; mixed-case PIO_mode.. kept), DRIVE_*, ACAP_*, NERRS_MAX, NXFER, struct ata_atapi_attach (aa_drv_data a &'static reference), T_ATA/T_ATAPI, ATA_CONFIG_*, struct wdc_command (WdcCommand: Cells, shared with the channel while it runs; data a raw pointer), AT_*, WDC_COMPLETE/QUEUED/TRY_AGAIN, CMD_OK/ERR/AGAIN; the prototypes are wdc.rs's and ata.rs's. Reference-backed test of every define"
-
-[[module]]
-rust = "sys/bsd/dev/ata/pmreg.rs"
-lz = ["sys/dev/ata/pmreg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ata/satareg.rs"
@@ -3538,21 +3527,6 @@ rust = "sys/bsd/dev/ic/ac97.rs"
 lz = ["sys/dev/ic/ac97.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/ic/ahci.rs"
-lz = ["sys/dev/ic/ahci.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/ahcireg.rs"
-lz = ["sys/dev/ic/ahcireg.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/ic/ahcivar.rs"
-lz = ["sys/dev/ic/ahcivar.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ic/am79900reg.rs"
@@ -4954,11 +4928,6 @@ status = "inherited"
 notes = "re-exports the OF_* functions fdt.c implements, and OFMAXPARAM; struct ofprobe/ofb_softc (autoconf, M5) and the real-OpenFirmware calls are for machines this kernel does not run on"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ahci_pci.rs"
-lz = ["sys/dev/pci/ahci_pci.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/dev/pci/auich.rs"
 lz = ["sys/dev/pci/auich.rs"]
 status = "inherited"
@@ -5829,6 +5798,54 @@ kind = "renamed"
 lz = "sys/dev/pci/nvme_pci.rs::NVME_PCI_CA"
 native = ["NvmePciDriver", "NVME_PCI"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/pci/ahci_pci.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/ahci_pci.rs"]
+status = "redesigned"
+notes = "N7.7b part C: ahci(4)'s PCI front as a native Driver (AHCI_PCI, cfdata[30] on arm64 through Cfdata::native): the softc holds the core ahci_attach publishes, the chipset and the interrupt's cookie; the quirks' table AHCI_DEVICES with safe fn pointers that set the controller's flags; MSI left out under AHCI_F_NO_MSI; a failed ahci_attach disestablishes the handler before the registers are unmapped (bug 390) and ahci_pci_detach returns ahci_detach's error with nothing torn down (bug 391); ahci_jmb_ca not written (jmb(4) is not in arm64's kernel); bsd's copy deleted"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::AhciPciSoftc"
+native = ["AhciPci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::AHCI_PCI_CA"
+native = ["AhciPciDriver", "AHCI_PCI"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::AHCI_JMB_CA"
+native = []
+kind = "dropped"
+reason = "ahci at jmb (ahci_jmb_ca, jmb(4)'s second function) is not in arm64's GENERIC and jmb(4) is not ported; amd64's ioconf names bsd's copy until N10 (decision 44), which writes it over the kernel's AhciPciDriver"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::ahci_pci_match_class"
+native = ["ahci_pci_match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::ahci_map_regs"
+native = ["ahci_pci_attach", "ahci_pci_map"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::ahci_unmap_regs"
+native = ["ahci_pci_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::ahci_map_intr"
+native = ["ahci_pci_attach", "ahci_pci_establish"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/ahci_pci.rs::ahci_unmap_intr"
+native = ["ahci_pci_disestablish"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci.rs"
@@ -19649,7 +19666,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core)"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -21459,6 +21476,11 @@ lz = "sys/kern/kern_task.rs::_"
 native = []
 kind = "dropped"
 reason = "LZ's compile-time check that a #[repr(C)] queue's address (the bored channel) differs from &tq_running, &tq_bthreads, &tq_bgen: the channels are distinct fields by construction now (the queue's name field outside its mutex, three counters inside it), checked by the test the_wait_channels_are_distinct"
+
+[[extra]]
+rust = "sys/kernel/base/idxq.rs"
+crate = "kernel"
+reason = "N7.7b (U316): IdxQueue, IdxLink, IdxAdapter and IdxIter, TAILQs of the elements of one array linked by index (every operation O(1), docs/COLLECTIONS.md), written for softraid's units and ccbs at N7.7f part B in kernel::dev::softraidvar and moved here when ahci(4)'s free and pending slot queues became its second user; native, no LZ item; 0 unsafe"
 
 [[module]]
 rust = "sys/kernel/base/extent.rs"
@@ -29762,6 +29784,464 @@ kind = "renamed"
 lz = "sys/dev/ic/nvmevar.rs::nvme_barrier"
 native = ["Regs::barrier"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahcireg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahcireg.rs"]
+status = "redesigned"
+notes = "N7.7b: ahcireg.h in the kernel: the command header, received FIS, PRDT and command table AbiPod through abi_pod! (written into and read out of the driver's DmaBufs, LZ: raw pointers cast to them in ahcivar.rs); bsd's copy deleted"
+
+[[module]]
+rust = "sys/kernel/dev/ata/pmreg.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/pmreg.rs"]
+status = "redesigned"
+notes = "N7.7b: pmreg.h in the kernel, unchanged, for atascsi(4) and ahci(4); bsd's copy deleted"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahci.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahci.rs"]
+status = "redesigned"
+notes = "N7.7b: ahci(4) in the kernel, atascsi's AtaHost: one IPL_BIO lock per port over its slots (an MArray with index free and pending lists), the DMA memory as DmaBufs, the data through each slot's XsMap; the transfer owned by its slot and given back after the lock in batches; the C's failall for a slot or log tag past sc_ncmds (bugs 384, 385); the port multiplier half is ahci_pmp.rs, the types ahcivar.rs"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::AHCI_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::AHCI_CD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::AHCI_ATASCSI_METHODS"
+native = ["AhciHost::ata_probe", "AhciHost::ata_free", "AhciHost::ata_get_xfer", "AhciHost::ata_put_xfer", "AhciHost::ata_cmd"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_probe"
+native = ["AhciHost::ata_probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_free"
+native = ["AhciHost::ata_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_get_xfer"
+native = ["AhciHost::ata_get_xfer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ata_put_xfer"
+native = ["AhciHost::ata_put_xfer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_cookie"
+native = []
+kind = "dropped"
+reason = "the void * cookie: atascsi holds an AhciHost (a counted handle of the core) and the front its own handle for the interrupt"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_cookie_sc"
+native = []
+kind = "dropped"
+reason = "the cookie cast back: atascsi calls AhciHost, whose handle is the core"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_ccb_cookie"
+native = []
+kind = "dropped"
+reason = "a slot timeout argument is a SlotArg (core, port, slot), set by ahci_port_set_timeouts"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_xa_ccb"
+native = []
+kind = "dropped"
+reason = "atascsi transfer names its port and slot (tag), which index the port state"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_slot_bit"
+native = []
+kind = "dropped"
+reason = "a slot is an index: 1u32 << slot written where needed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_alloc_regs"
+native = ["ahci_port_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_deinit"
+native = ["ahci_port_alloc", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_set_fis_base"
+native = ["ahci_port_alloc", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_activate"
+native = ["ahci_port_alloc", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_reset_result"
+native = ["ahci_port_detect", "ahci_port_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::AhciIntrFail"
+native = ["ErrEnd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_check_idle"
+native = ["ahci_get_err_ccb", "ahci_put_err_ccb", "sys/kernel/dev/ic/ahci_pmp.rs::ahci_get_pmp_ccb", "sys/kernel/dev/ic/ahci_pmp.rs::ahci_put_pmp_ccb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_dmamem_free"
+native = []
+kind = "dropped"
+reason = "the DMA memory is a DmaBuf, freed when the port record drops it"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahci.rs::ahci_port_regs"
+native = []
+kind = "dropped"
+reason = "a port register is the controller Regs at ahci_port_region(p) (ahci_pread, ahci_pwrite); ahci_port_alloc checks the window once"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahci_pmp.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahci.rs"]
+status = "redesigned"
+notes = "N7.7b: ahci(4)'s port multiplier support, split out of ahci.rs under the kernel's size bound: probe, identify, port resets and register commands on slot 1"
+
+[[module]]
+rust = "sys/kernel/dev/ic/ahcivar.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/ahcivar.rs"]
+status = "redesigned"
+notes = "N7.7b: ahcivar.h in the kernel: the controller (Hba, Ahci), the port (Port, PortState under its lock) and the slot (Slot) as owned records, the register access (Regs: Mmio, or the tests' scripted controller)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciDmamem"
+native = []
+kind = "dropped"
+reason = "the DMA memory is a hal DmaBuf (one segment, synced and freed by it)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciDoneFn"
+native = ["CcbDone"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb"
+native = ["Slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_flags"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_prdtl"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_prdbc"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::hdr_prdbc"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_hdr_ctba"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::zero_cmd_table"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_cfis"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::cfis"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::acmd"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciCcb::set_prdt"
+native = []
+kind = "dropped"
+reason = "the command list and tables are DmaBufs the driver reads and writes at the slot offset (ahci.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort"
+native = ["Port", "PortState"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::new"
+native = ["sys/kernel/dev/ic/ahci.rs::ahci_port_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::sc"
+native = []
+kind = "dropped"
+reason = "the functions take the controller (Hba) beside the port"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::portname"
+native = ["sys/kernel/dev/ic/ahci.rs::devname"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::ccb"
+native = []
+kind = "dropped"
+reason = "a slot is PortState::slots[slot], under the port lock"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::rfis"
+native = []
+kind = "dropped"
+reason = "the received FIS area is the DmaBuf PortState::rfis"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPort::default"
+native = []
+kind = "dropped"
+reason = "a port record is built whole by ahci_port_alloc"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciPortStartFn"
+native = []
+kind = "dropped"
+reason = "sc_port_start: no attachment of the pinned arm64 and amd64 trees sets it (only armv7 sxiahci), so every start is ahci_default_port_start"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_port_start"
+native = ["sys/kernel/dev/ic/ahci.rs::ahci_default_port_start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc"
+native = ["Hba", "Ahci"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc::regs"
+native = []
+kind = "dropped"
+reason = "Hba::regs, read and written by ahci_read and ahci_write"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc::dmat"
+native = []
+kind = "dropped"
+reason = "Hba::dmat"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::AhciSoftc::port"
+native = []
+kind = "dropped"
+reason = "Ahci::ports, a ReadMostly cell per port"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_dma_map"
+native = []
+kind = "dropped"
+reason = "DmaBuf::sync"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_dma_dva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg"
+
+[[module.fn]]
+lz = "sys/dev/ic/ahcivar.rs::ahci_dma_kva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read, write and zero"
+
+[[module]]
+rust = "sys/kernel/dev/ata/atascsi.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/atascsi.rs"]
+status = "redesigned"
+notes = "N7.7b part B: the SCSI to ATA translation layer (atascsi.c) in the kernel over the AtaHost trait, an owned AtaXfer, counted records in ReadMostly tables, one UNMAP task per host port; not wired until part C's flip (bsd's atascsi drives ahci until then); bugs 376-383"
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiMethods"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaProbeFn"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaFreeFn"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaGetXferFn"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaHost"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaPrivate"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaDone", "sys/kernel/dev/ata/atascsi_host.rs::AtaXfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::state"
+native = []
+kind = "dropped"
+reason = "xa->state is the owned transfer's plain field state (AtaState), the controller's to set while it holds the transfer"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::set_state"
+native = []
+kind = "dropped"
+reason = "xa->state is the owned transfer's plain field state (AtaState), written by the controller that holds it"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::with_fis"
+native = []
+kind = "dropped"
+reason = "the FIS is the owned transfer's field fis, a value atascsi builds and the controller copies into its command table"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::set_packetcmd"
+native = []
+kind = "dropped"
+reason = "packetcmd is the owned transfer's field, written by atascsi_atapi_cmd before the transfer goes to the controller"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::run_complete"
+native = ["ata_complete"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtaXfer::xs"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaXfer::take_xs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::Atascsi::host_port_slot"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::Atascsi::host_port"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiHostPort::port_slot"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiHostPort::port"
+native = ["Atascsi::with_port"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiPort::identify"
+native = []
+kind = "dropped"
+reason = "ap_identify is the port record's field identify, read inside Atascsi::with_port while the cell holds the record"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::AtascsiPort::pmp_flags"
+native = ["PortInfo::pmp_flags"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_lookup_port"
+native = ["Atascsi::with_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_link_as"
+native = []
+kind = "dropped"
+reason = "the adapter holds its atascsi (AtascsiAdapter), so no link is cast back to its softc"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_xs_xa"
+native = ["xs_tag"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_xs_port"
+native = ["xs_port"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::ATASCSI_SWITCH"
+native = ["AtascsiAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_io_get"
+native = ["PortSource::io_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_io_put"
+native = ["PortSource::io_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::ata_polled_complete"
+native = ["ata_polled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_disk_unmap_task"
+native = ["atascsi_disk_unmap_task", "atascsi_disk_unmap_trim"]
+kind = "split"
+
+[[module]]
+rust = "sys/kernel/dev/ata/atascsi_host.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/atascsi.rs"]
+status = "redesigned"
+notes = "N7.7b part B: atascsi.h split out of LZ's merged atascsi.rs: the ATA commands, the FIS layouts, AtaIdentify as bytes, the owned AtaXfer and the AtaHost trait a controller implements"
 
 [[module]]
 rust = "sys/kernel/dev/ic/nvmereg.rs"

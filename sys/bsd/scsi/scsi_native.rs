@@ -166,7 +166,7 @@
 /* <CODE> */
 //! The legacy adapter edge: LZ's SCSI midlayer API, kept under LZ's paths
 //! (`scsi::scsiconf`, `scsi::scsi_base`, `scsi::scsi_all`, re-exported by `scsi/mod.rs`) for
-//! the host bus adapters still in `bsd` (ahci/atascsi, sdmmc, softraid),
+//! the host bus adapters still in `bsd` (sdmmc, softraid),
 //! over the kernel's midlayer (`kernel::dev::scsi`). An adapter
 //! keeps its table of functions, its pool's `io_get`/`io_put` and its `&'static` transfers
 //! and links; the bus, the links, the pools and the transfers are the kernel's, and this
@@ -174,8 +174,8 @@
 //! leaves it in its own slice (N7.4c vioblk and vioscsi, N7.10c umass and N7.7a nvme, done;
 //! N7.7c mpi, done, whose io handlers and hotplug calls were the last users of the edge's
 //! `scsi_ioh_*`, `scsi_activate`, `scsi_probe_target`, `scsi_detach_target` and
-//! `scsi_req_*`, gone with it; N7.7b,d,f ahci, sdmmc, softraid), and the file goes with the
-//! last.
+//! `scsi_req_*`, gone with it; N7.7b ahci and atascsi, done; N7.7d,f sdmmc, softraid), and
+//! the file goes with the last.
 //!
 //! Upstream: sys/scsi/scsiconf.h @ 3ce1f3f79392
 //! Upstream: sys/scsi/scsiconf.c @ 3ce1f3f79392
@@ -228,9 +228,9 @@
 //! ## Deviations
 //! - A shadow transfer's `bp` is `NULL` (no adapter of the arm64 kernel reads it; vmwpvs,
 //!   gated to N10, does) and its `stimeout` is the shadow's own.
-//! - The memory of a legacy pool that a bus was not given at its attach (atascsi's and
-//!   softraid's per-link pools) is not given back: those adapters never destroy a pool
-//!   (no `scsi_iopool_destroy` in the tree), and the kernel's pool, the record and the
+//! - The memory of a legacy pool that a bus was not given at its attach (softraid's
+//!   per-link pools; atascsi's until N7.7b) is not given back: those adapters never destroy
+//!   a pool (no `scsi_iopool_destroy` in the tree), and the kernel's pool, the record and the
 //!   shadows of a deleted softraid volume stay allocated (a few hundred bytes per volume)
 //!   until N7.7f. The bus's own pool goes with the bus ([`bus_detached`]).
 //! - A legacy pool's `io_get` runs while the kernel lock is held, as LZ's; the kernel lock

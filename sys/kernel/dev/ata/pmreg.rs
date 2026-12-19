@@ -51,10 +51,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<dev/ata/pmreg.h>`: the SATA port multiplier registers (the PSCR and GSCR numbers and
-//! their bits), read and written by `ahci(4)` through READ/WRITE PORT MULTIPLIER commands.
+//! `<dev/ata/pmreg.h>` in the kernel: the SATA port multiplier registers (the PSCR and GSCR
+//! numbers and their bits), read and written by ahci(4) through READ/WRITE PORT MULTIPLIER
+//! commands, and the port multiplier's port count atascsi(4) sizes its links by.
 //!
 //! Upstream: sys/dev/ata/pmreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ata/pmreg.rs@e8249449d905
 //!
 //! The header comes from DragonFly BSD and has no `$OpenBSD$` line; its copyright and licence
 //! are kept as they are.
@@ -63,6 +65,11 @@
 //! - The register numbers (`SATA_PMREG_*`), `SATA_PMP_MAX_PORTS` and `SATA_PMP_CONTROL_PORT`
 //!   are `i32` (the C's `int` arguments and port numbers), the register bits `u32`.
 //! - The `%b` format strings are byte strings with the C's octal escapes in hexadecimal.
+//!
+//! ## Redesign
+//! - N7.7b: the header moved out of `bsd` unchanged, for the kernel's atascsi(4) and ahci(4)
+//!   (`bsd`'s copy deleted; `bsd`'s ahci.rs and atascsi.rs name this one until their own
+//!   deletion at N7.7b's flip).
 
 /// `SATA_PMREG_SSTS`: use SATA_PM_SSTS_ bit defs.
 pub const SATA_PMREG_SSTS: i32 = 0;
@@ -209,6 +216,8 @@ pub const SATA_PMP_CONTROL_PORT: i32 = 0x0f;
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::assert_eq;
+
     use super::*;
 
     #[test]

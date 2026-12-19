@@ -22,7 +22,13 @@
 //! `bsd`'s `pluart_acpi` (N7.11). nvme(4) (`nvme`) and its registers (`nvmereg`) since N7.7a;
 //! its attachment is `kernel::dev::pci::nvme_pci`. re(4) (`re`) and its registers
 //! (`rtl81x9reg`) since N7.8a; its attachment is `kernel::dev::pci::if_re_pci`.
+//! ahci(4) (`ahci`, with `ahcivar` and its port multiplier support `ahci_pmp`) and its
+//! registers (`ahcireg`) since N7.7b; its attachment is `kernel::dev::pci::ahci_pci`.
 
+pub mod ahci;
+pub mod ahci_pmp;
+pub mod ahcireg;
+pub mod ahcivar;
 pub mod mpi;
 pub mod mpireg;
 pub mod nvme;

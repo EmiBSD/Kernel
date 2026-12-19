@@ -404,6 +404,7 @@ use sysdefs::dev::softraidvar::{
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::{kassert, kpanic};
+use crate::base::idxq::IdxQueue;
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, task_add, task_del, taskq_create, taskq_destroy};
@@ -444,11 +445,11 @@ use crate::dev::softraid_raid1::sr_raid1_discipline_init;
 use crate::dev::softraid_raid5::sr_raid5_discipline_init;
 use crate::dev::softraid_raid6::sr_raid6_discipline_init;
 use crate::dev::softraidvar::{
-    Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, DisciplineKind, HsState, IdxQueue,
-    IoChunk, Kicks, Printed, SR_CAP_AUTO_ASSEMBLE, SR_CAP_NON_COERCED, SR_CAP_REBUILD,
-    SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK,
-    SR_MAX_LD, SR_MAX_STATES, SR_META_AREA, SR_REBUILD_IO_SIZE, SR_WU_CONSTRUCT, SR_WU_DEFERRED,
-    SR_WU_FREE, SR_WU_INPROGRESS, SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD,
+    Ccb, CcbBuf, CcbData, CcbId, CcbOpaque, Chunk, Discipline, DisciplineKind, HsState, IoChunk,
+    Kicks, Printed, SR_CAP_AUTO_ASSEMBLE, SR_CAP_NON_COERCED, SR_CAP_REBUILD, SR_CAP_REDUNDANT,
+    SR_CAP_SYSTEM_DISK, SR_CCB_FAILED, SR_CCB_FREE, SR_CCB_INPROGRESS, SR_CCB_OK, SR_MAX_LD,
+    SR_MAX_STATES, SR_META_AREA, SR_REBUILD_IO_SIZE, SR_WU_CONSTRUCT, SR_WU_DEFERRED, SR_WU_FREE,
+    SR_WU_INPROGRESS, SR_WU_REQUEUE, SR_WU_RESTART, SR_WUF_DISCIPLINE, SR_WUF_REBUILD,
     SR_WUF_REBUILDIOCOMP, SR_WUF_WAKEUP, ScState, SdMeta, SdRef, SdState, Slots, SrBootChunk,
     SrBootVolume, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc, SrXfer,
     Workunit, WuId, WuLink, WuQueue, WuXs,

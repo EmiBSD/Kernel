@@ -87,10 +87,8 @@ use crate::dev::bio::bioattach;
 use crate::dev::fdt::gpiokeys::{GPIOKEYS_CA, GPIOKEYS_CD};
 use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
-use crate::dev::ic::ahci::AHCI_CD;
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ipmi::IPMI_CD;
-use crate::dev::pci::ahci_pci::AHCI_PCI_CA;
 use crate::dev::pci::if_em::{EM_CA, EM_CD};
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::rd::rdattach;
@@ -141,6 +139,7 @@ use kernel::dev::fdt::virtio_mmio::VIRTIO_MMIO;
 use kernel::dev::mii::rgephy::RGEPHY;
 use kernel::dev::mii::rlphy::RLPHY;
 use kernel::dev::mii::ukphy::UKPHY;
+use kernel::dev::pci::ahci_pci::AHCI_PCI;
 use kernel::dev::pci::azalia::AZALIA;
 use kernel::dev::pci::ehci_pci::EHCI;
 use kernel::dev::pci::if_re_pci::RE;
@@ -294,6 +293,11 @@ pub static PCI_CD: Cfdriver = Cfdriver::new(b"pci", DV_DULL, CD_COCOVM);
 /// driver is the kernel's (`kernel::dev::pci::ppb::PPB`, the row's `Cfdata::native`, N7.5d).
 /// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static PPB_CD: Cfdriver = Cfdriver::new(b"ppb", DV_DULL, CD_COCOVM);
+
+/// `ahci_cd`: the name `cfdata[30]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::ahci_pci::AHCI_PCI`, the row's `Cfdata::native`, N7.7b). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static AHCI_CD: Cfdriver = Cfdriver::new(b"ahci", DV_DULL, 0);
 
 /// `nvme_cd`: the name `cfdata[31]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::pci::nvme_pci::NVME_PCI`, the row's `Cfdata::native`, N7.7a). Scaffolding
@@ -944,7 +948,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     .native(&PSCI),
     // 30: ahci* at pci? flags 0x0000
     Cfdata::new(
-        &AHCI_PCI_CA,
+        &CFATTACH_NATIVE,
         &AHCI_CD,
         0,
         FSTATE_STAR,
@@ -953,7 +957,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
+    )
+    .native(&AHCI_PCI),
     // 31: nvme* at pci?
     Cfdata::new(
         &CFATTACH_NATIVE,

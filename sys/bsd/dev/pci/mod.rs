@@ -24,8 +24,8 @@
 //! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
 //! descriptions and `pci_quirks` the multi/mono-function quirk table (both the kernel's since
 //! N7.5a, re-exported here); the virtio transport (`virtio* at pci?`, with its registers) is
-//! the kernel's since N7.3d (`kernel::dev::pci::virtio_pci`), `ahci_pci` the AHCI SATA front-end (`ahci* at
-//! pci?`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
+//! the kernel's since N7.3d (`kernel::dev::pci::virtio_pci`), the AHCI SATA front-end (`ahci* at
+//! pci?`) since N7.7b (`kernel::dev::pci::ahci_pci`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
 //! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`, M12; the HD Audio
 //! controller, azalia(4), is the kernel's since N7.12c); `puc` (with `pucvar`
 //! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); VMware's
@@ -47,7 +47,6 @@
 //! none of them, and pci's move into the kernel (N7.5) then keeps a legacy edge for the 13
 //! arm64 front ends alone. They come back with amd64 at N10.
 
-pub mod ahci_pci;
 #[cfg(machine_x86)]
 pub mod auich;
 #[cfg(machine_x86)]
