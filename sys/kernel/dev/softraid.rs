@@ -186,9 +186,9 @@
 //!   which the discipline's `scsi_wu_done` runs in and gives back (or up, to restart the
 //!   unit): one section per unit, the C's `splbio` of the callback (where the C's task
 //!   queue takes its mutex per unit, this one takes it once per batch), and one more when
-//!   the queue is found empty. The tasks the C adds at `splbio` (the done task, `sd_meta_save_task`,
-//!   `sd_hotspare_rebuild_task`) are asked for under the state's lock ([`Kicks`]) and added
-//!   by [`sr_kick`] after it.
+//!   the queue is found empty. The tasks the C adds at `splbio` (the done task,
+//!   `sd_meta_save_task`, `sd_hotspare_rebuild_task`) are asked for under the state's lock
+//!   ([`Kicks`]) and added by [`sr_kick`] after it.
 //! - [`sr_wu_done_callback`] rebuilds a failed unit's colliders before the unit leaves the
 //!   pending queue (the C removes it first, then rebuilds them at `splbio` under the kernel
 //!   lock): the rebuild calls the discipline without the state's lock, and a unit arriving
@@ -334,8 +334,8 @@
 //!   its rwlock and its state under its mutex, one section each per volume read, and the
 //!   hot spares under `hs_lock` (the C reads all of it at no `spl`, under the kernel lock);
 //!   [`sr_disk_hotplug`] takes the target table's lock once per eight volumes and one
-//!   volume's state per volume where the C takes none. These are bioctl(8)'s commands and disk attaches, not I/O
-//!   (N12's row with softraid's other items).
+//!   volume's state per volume where the C takes none. These are bioctl(8)'s commands and
+//!   disk attaches, not I/O (N12's row with softraid's other items).
 //! - The boot assembly (B4c): the boot chunks, volumes and disks seen are `Vec`s of values
 //!   ([`SrBootChunk`], [`SrBootVolume`], the disks' `dev_t`s), freed with the function; the
 //!   chunks found are taken from the end of their vector, as the C's list has the last found
@@ -1091,8 +1091,8 @@ pub fn sr_meta_save_with(
 /// [`sr_meta_save_with`]'s writes, for softraid `sc`'s volume or hot spare `m`: the on-disk
 /// version bumped, the area built and written to each chunk that is not offline; a chunk
 /// whose write fails is marked offline in `m`, `offline` is told its index, and the save
-/// restarts. The scratch area is wiped before it is freed. A hot spare (`sr_hotspare`'s discipline of its own, whose `sd_scsi_sync` is
-/// `NULL`) is saved through this alone.
+/// restarts. The scratch area is wiped before it is freed. A hot spare (`sr_hotspare`'s
+/// discipline of its own, whose `sd_scsi_sync` is `NULL`) is saved through this alone.
 ///
 /// # Errors
 ///

@@ -86,9 +86,9 @@
 //!   written.
 //! - Hooks return `Result<(), Errno>`; the C's bare 1 is `Err(EPERM)` where it reaches
 //!   userland (`BIOCDISCIPLINE`, as the C's 1 does; LZ answered `EIO` there, closed at N7.7f
-//!   part D) and `Err(EIO)` inside. `sr_crypto_encrypt` and `sr_crypto_decrypt` return `Err(EIO)` for the C's 1
-//!   (key setup failed) and `Err(EINVAL)` for its -1 (unknown algorithm); their callers test
-//!   for `EINVAL` where the C tests `== -1`.
+//!   part D) and `Err(EIO)` inside. `sr_crypto_encrypt` and `sr_crypto_decrypt` return
+//!   `Err(EIO)` for the C's 1 (key setup failed) and `Err(EINVAL)` for its -1 (unknown
+//!   algorithm); their callers test for `EINVAL` where the C tests `== -1`.
 //! - `dma_alloc(MAXPHYS)` for `cr_dmabuf` is `malloc(9)` (`kern/dma_alloc.c` is not
 //!   ported; both archs' `bus_dma` reach any kernel memory); its failure is `ENOMEM`.
 //! - A KDF hint longer than the 140-byte union it is copied from (`genkdf.len` up to 256 is
