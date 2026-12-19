@@ -392,7 +392,7 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PRIBIO, PWAIT, curproc_word, tsleep_nsec, wakeup};
 use hal::sync::slot::LoanSlot;
-use hal::user::{AbiBytes, UserPtr, bytes_of, bytes_of_mut, zeroed};
+use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::iocgroup;
@@ -969,7 +969,7 @@ pub fn sr_meta_init(m: &mut SdMeta, level: u32, no_chunk: u32) {
         scm.scm_status = BIOC_SDONLINE as u32;
         // The C checksums `sizeof(scm_checksum)` bytes from the chunk metadata's start (not
         // its invariant part): kept, it is the on-disk format.
-        let sum = sr_checksum(&scm.as_bytes()[..MD5_DIGEST_LENGTH]);
+        let sum = sr_checksum(&bytes_of(slice::from_ref(scm))[..MD5_DIGEST_LENGTH]);
         scm.scm_checksum = sum;
 
         let sz = scm.scmi().scm_size as u64;
@@ -1213,7 +1213,7 @@ fn sr_meta_seal(area: &mut [u8], i: usize) -> Result<(), SrMetaError> {
         return Err(SrMetaError::Short);
     };
     hdr.ssdi_mut().ssd_chunk_id = i as u32;
-    let sum = sr_checksum(hdr.ssdi().as_bytes());
+    let sum = sr_checksum(bytes_of(slice::from_ref(hdr.ssdi())));
     hdr.ssd_checksum = sum;
     Ok(())
 }
@@ -1401,7 +1401,7 @@ pub fn sr_meta_validate(ss: &mut ScState, dev: Dev, sm: &mut SrMetadata) -> Resu
     }
 
     // Verify metadata checksum.
-    if sr_checksum(sm.ssdi().as_bytes()) != sm.ssd_checksum {
+    if sr_checksum(bytes_of(slice::from_ref(sm.ssdi()))) != sm.ssd_checksum {
         sr_error(ss, format_args!("invalid metadata checksum"));
         return Err(Errno::EIO);
     }
@@ -1796,7 +1796,7 @@ fn sr_boot_hotspares(dev: &DevRef, sc: &SrSoftc, bvh: &[SrBootVolume]) -> Result
             strlcpy(&mut s.scm_devname, &devname);
             s.scm_uuid = i.ssd_uuid;
         }
-        hm.scm_checksum = sr_checksum(hm.scmi().as_bytes());
+        hm.scm_checksum = sr_checksum(bytes_of(slice::from_ref(hm.scmi())));
         hm.scm_status = BIOC_SDHOTSPARE as u32;
 
         // Add chunk to hotspare list.
@@ -1947,7 +1947,16 @@ pub fn sr_meta_native_probe<G: ProcGlue>(
     };
 
     // get disklabel
-    if vop_ioctl(vn, DIOCGDINFO, label.as_bytes_mut(), FREAD, Cred::NOCRED, p).is_err() {
+    if vop_ioctl(
+        vn,
+        DIOCGDINFO,
+        bytes_of_mut(slice::from_mut(&mut *label)),
+        FREAD,
+        Cred::NOCRED,
+        p,
+    )
+    .is_err()
+    {
         return SR_META_F_INVALID;
     }
     ch.duid = label.d_uid;
@@ -2858,7 +2867,15 @@ fn sr_close<G: ProcGlue>(vn: &'static Vnode<G>, p: Option<&Thread<G>>) {
 /// partition `vn` (`None`: the ioctl failed).
 fn sr_getlabel<G: ProcGlue>(vn: &'static Vnode<G>, p: &Thread<G>) -> Option<MBox<Disklabel>> {
     let mut label = MBox::new(M_DEVBUF, M_WAITOK, zeroed::<Disklabel>())?;
-    vop_ioctl(vn, DIOCGDINFO, label.as_bytes_mut(), FREAD, Cred::NOCRED, p).ok()?;
+    vop_ioctl(
+        vn,
+        DIOCGDINFO,
+        bytes_of_mut(slice::from_mut(&mut *label)),
+        FREAD,
+        Cred::NOCRED,
+        p,
+    )
+    .ok()?;
     Some(label)
 }
 
@@ -2954,7 +2971,7 @@ pub fn sr_hotspare<G: ProcGlue>(
                 strlcpy(&mut i.scm_devname, &devname);
                 i.scm_uuid = uuid;
             }
-            hm.scm_checksum = sr_checksum(hm.scmi().as_bytes());
+            hm.scm_checksum = sr_checksum(bytes_of(slice::from_ref(hm.scmi())));
             hm.scm_status = BIOC_SDHOTSPARE as u32;
 
             // Create and populate our own discipline and metadata.
@@ -3321,7 +3338,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
                 i.scm_coerced_size = csize;
                 i.scm_uuid = uuid;
             }
-            meta.scm_checksum = sr_checksum(meta.scmi().as_bytes());
+            meta.scm_checksum = sr_checksum(bytes_of(slice::from_ref(meta.scmi())));
 
             // The I/O path's half of the chunk follows, its state then set (the C's
             // `sv_chunks[cid]` is the chunk).
@@ -4307,7 +4324,7 @@ fn sr_rebuild_xfer(
     _lto4b(lbasz, &mut c.length);
     _lto8b(lba, &mut c.addr);
     let mut cmd = ScsiGeneric::default();
-    let _ = pod::put(cmd.as_bytes_mut(), 0, &c);
+    let _ = pod::put(bytes_of_mut(slice::from_mut(&mut cmd)), 0, &c);
     SrXfer {
         flags,
         cmd,
@@ -6850,7 +6867,7 @@ mod tests {
             assert_eq!(s.scm_uuid, uuid);
             assert_eq!(s.scm_devname, c.devname);
             // [sic] the first 16 bytes of the chunk's metadata, as the C.
-            let sum = sr_checksum(&c.meta.as_bytes()[..MD5_DIGEST_LENGTH]);
+            let sum = sr_checksum(&bytes_of(slice::from_ref(&c.meta))[..MD5_DIGEST_LENGTH]);
             assert_eq!(c.meta.scm_checksum, sum);
         }
         assert_eq!(&i.ssd_vendor[..8], b"OPENBSD\0");
@@ -6894,12 +6911,15 @@ mod tests {
         // The first chunk's header: chunk 0's id and checksum.
         let mut want = m.md;
         want.ssdi_mut().ssd_chunk_id = 0;
-        want.ssd_checksum = sr_checksum(want.ssdi().as_bytes());
-        assert_eq!(r.md.as_bytes(), want.as_bytes());
+        want.ssd_checksum = sr_checksum(bytes_of(slice::from_ref(want.ssdi())));
+        assert_eq!(
+            bytes_of(slice::from_ref(&r.md)),
+            bytes_of(slice::from_ref(&want))
+        );
         for (a, b) in r.chunks.iter().zip(&m.chunks) {
             assert_eq!(
-                a.meta.as_bytes(),
-                b.meta.as_bytes(),
+                bytes_of(slice::from_ref(&a.meta)),
+                bytes_of(slice::from_ref(&b.meta)),
                 "each chunk's own entry"
             );
         }
@@ -7283,7 +7303,10 @@ mod tests {
                 (m.md.ssdi().ssd_size, m.md.ssd_ondisk)
             );
             for (a, b) in r.chunks.iter().zip(&m.chunks) {
-                assert_eq!(a.meta.as_bytes(), b.meta.as_bytes());
+                assert_eq!(
+                    bytes_of(slice::from_ref(&a.meta)),
+                    bytes_of(slice::from_ref(&b.meta))
+                );
             }
             let back: StdVec<&[u8]> = r.opt.iter().rev().map(|o| &o[..]).collect();
             let sent: StdVec<&[u8]> = m.opt.iter().map(|o| &o[..]).collect();
@@ -9466,7 +9489,10 @@ mod tests {
         );
         assert_eq!({ s.scm_uuid }.sui_id, [b'h'; SR_UUID_MAX]);
         assert_eq!({ ch.meta.scm_status }, BIOC_SDHOTSPARE as u32);
-        assert_eq!({ ch.meta.scm_checksum }, sr_checksum(s.as_bytes()));
+        assert_eq!(
+            { ch.meta.scm_checksum },
+            sr_checksum(bytes_of(slice::from_ref(s)))
+        );
     }
 
     #[test]
