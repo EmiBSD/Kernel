@@ -24,16 +24,20 @@
 //! Part B brings the AML interpreter: `amltypes` (`amltypes.h`), `dsdt` (`dsdt.c`), the
 //! types of `acpivar.h` it names, and the seed of `acpi` (`acpi.c`'s lock and the I/O
 //! the interpreter calls). The interpreter reaches the machine through arm64's
-//! `acpi_machdep`, so it is built where that is.
+//! `acpi_machdep`, so it is built where that is, with `acpivar`, whose types name the
+//! interpreter's (`NodeId`); N10 brings amd64's `acpi_machdep`. The three files of part A
+//! stay built everywhere: `bsd`'s re-export of them serves its legacy files on every
+//! target.
 
 pub mod acpidev;
 pub mod acpireg;
 pub mod acpiutil;
-pub mod acpivar;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/acpi/acpi.c
 pub mod acpi;
+#[cfg(target_arch = "aarch64")]
+pub mod acpivar;
 #[cfg(target_arch = "aarch64")]
 pub mod amltypes;
 #[cfg(target_arch = "aarch64")]
