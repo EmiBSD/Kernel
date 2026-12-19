@@ -135,9 +135,13 @@
 //! - The presenter ([`present`], the shim's door `subr_autoconf.rs`'s `present_aux`): the
 //!   kernel's [`PciArgs`] lent to a legacy driver as LZ's `struct pci_attach_args`, on the
 //!   stack for the call, with the function's legacy tags.
-//! - The legacy tags a host's probe hook sets on each function ([`pci_legacy_offer`]: the
-//!   bus spaces a BAR is mapped through and the DMA tag, with the kernel's view of that tag,
-//!   a `LegacyDmaMemory`, cached per tag).
+//! - The legacy tags of a function ([`PciLegacyTags`], read from the kernel's
+//!   [`PciArgs::legacy`] slot: the bus spaces a BAR is mapped through and the DMA tag, with
+//!   the kernel's view of that tag, a `LegacyDmaMemory`, cached per tag). No host writes the
+//!   slot since acpipci's offer went (N7.7d) and pciecam's (N7.11b), and `pci_legacy_offer`,
+//!   its writer, went at N7.11b part G with no caller but its tests: the readers stay, the
+//!   presenter's `legacy_args` and `pci_find_device` (pciide's), which `panic(9)` on a
+//!   function without tags, as no legacy PCI driver is attached on arm64.
 //! - The interrupt cookie: an `M_DEVBUF` record whose first member is the machine's native
 //!   handle (so `intr_barrier` reads it as any native cookie) and which owns the kernel's
 //!   [`PciEstablished`] until `pci_intr_disestablish`.
@@ -232,9 +236,9 @@ pub type PciIntrFn = fn(*mut c_void) -> i32;
 /// per bus, not per host bridge.
 pub const PCI_MSI_PER_BRIDGE: bool = false;
 
-/// The legacy tags of one function, set by its host's probe hook ([`pci_legacy_offer`]) in
-/// the kernel's [`PciArgs::legacy`] slot: what a front gets as `pa_iot`, `pa_memt` and
-/// `pa_dmat`. The two bus spaces map CPU addresses (the edge translates a BAR first).
+/// The legacy tags of one function, the type the kernel's [`PciArgs::legacy`] slot is read
+/// as (no host sets it any more, the module docs): what a front gets as `pa_iot`, `pa_memt`
+/// and `pa_dmat`. The two bus spaces map CPU addresses (the edge translates a BAR first).
 pub struct PciLegacyTags {
     /// `pa_iot`.
     pub iot: BusSpaceTag,
@@ -311,18 +315,6 @@ fn extent_ref(h: &ExtentHandle) -> &'static ExtentHandle {
     let r: &'static ExtentHandle = MBox::leak(b);
     g.push(r);
     r
-}
-
-/// A host's probe hook's legacy half for one function: the legacy tags stored in its
-/// [`PciArgs::legacy`] slot and its kernel DMA tag (`pa.dmat`) the cached wrapper over
-/// `tags.dmat`, whose address `dmat_key` is. Set once per function, as the C's
-/// `pa->pa_dmat = ...` of `pci_probe_device_hook`.
-pub fn pci_legacy_offer(pa: &mut PciArgs, tags: PciLegacyTags, dmat_key: usize) {
-    pa.dmat = Some(dma_ref(tags.dmat, dmat_key));
-    let Some(a) = MArc::new(M_DEVBUF, M_WAITOK, tags) else {
-        panic(format_args!("pci: out of memory for legacy tags"));
-    };
-    let _ = pa.legacy().set(MArc::erase(a));
 }
 
 /// The C's incoming `pa->pa_dmat` of a host's probe hook: the legacy tag whose kernel view
@@ -651,7 +643,6 @@ pub(crate) mod tests {
     use std::sync::Mutex;
     use std::{assert, assert_eq};
 
-    use hal::sync::once::OnceStatic;
     use kernel::base::extent::Extent;
     use kernel::dev::device::DevRef;
     use kernel::dev::pci::pcivar::{PciBridge, PciChipset, PciIntrKind};
@@ -673,7 +664,6 @@ pub(crate) mod tests {
     pub(crate) struct TestChipset {
         regs: Mutex<BTreeMap<(u32, u32), [u32; 64]>>,
         bar0: BTreeMap<(u32, u32), u64>,
-        legacy: OnceStatic<AnyArc>,
     }
 
     impl TestChipset {
@@ -690,7 +680,6 @@ pub(crate) mod tests {
             Box::leak(Box::new(TestChipset {
                 regs: Mutex::new(regs),
                 bar0,
-                legacy: OnceStatic::new(),
             }))
         }
 
@@ -780,9 +769,6 @@ pub(crate) mod tests {
                 _ => Err(Errno::ENXIO),
             }
         }
-        fn legacy(&self) -> &OnceStatic<AnyArc> {
-            &self.legacy
-        }
     }
 
     /// The bus arguments of the host `pc`'s bus 0.
@@ -810,7 +796,6 @@ pub(crate) mod tests {
         let pc: PciChipsetRef = Box::leak(Box::new(TestChipset {
             regs: Mutex::new(BTreeMap::new()),
             bar0: BTreeMap::new(),
-            legacy: OnceStatic::new(),
         }));
         let tag = pci_make_tag(pc, bus, dev, func);
         PciAttachArgs {
@@ -840,22 +825,23 @@ pub(crate) mod tests {
         }
     }
 
-    /// The kernel's arguments of function `(3, 0)` of `pc`, offered with the host's tags.
+    /// The kernel's arguments of function `(3, 0)` of `pc`, with legacy tags in its slot.
     fn offered(pc: PciChipsetRef) -> PciArgs {
         let bus = bus_args(pc);
         let mut pa = PciArgs::new(&bus, 3, 0, pc.make_tag(0, 3, 0));
         pa.id = pc.conf_read(pa.tag, 0);
         pa.intrpin = 1;
         pa.rawintrpin = 1;
-        pci_legacy_offer(
-            &mut pa,
-            PciLegacyTags {
-                iot: Default::default(),
-                memt: Default::default(),
-                dmat: Default::default(),
-            },
-            1,
-        );
+        // What a host's probe hook set before N7.11b part G: the slot and the cached view of
+        // the DMA tag, keyed by the tag's address (1 here).
+        let tags = PciLegacyTags {
+            iot: Default::default(),
+            memt: Default::default(),
+            dmat: Default::default(),
+        };
+        pa.dmat = Some(dma_ref(tags.dmat, 1));
+        let tags = MArc::new(M_DEVBUF, M_WAITOK, tags).expect("legacy tags");
+        let _ = pa.legacy().set(MArc::erase(tags));
         pa
     }
 

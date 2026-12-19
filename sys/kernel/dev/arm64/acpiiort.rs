@@ -518,6 +518,8 @@ mod tests {
     #[test]
     fn the_registry_maps_through_the_node_that_registered() {
         let _g = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        // The registry's records are malloc(9) blocks: the doubles first.
+        crate::testutil::install();
         acpiiort_test_reset();
         let mapped: DmaRef = std::boxed::Box::leak(std::boxed::Box::new(FakeDmaTag::make()));
         let plain: DmaRef = std::boxed::Box::leak(std::boxed::Box::new(FakeDmaTag::make()));

@@ -25,24 +25,35 @@
 //! driver is attached, and the `fdt_intr_*` names of the machine's interrupt functions
 //! (M12: the `interrupt-map` and MSI ones, `fdt_intr_establish_imap*` and
 //! `fdt_intr_establish_msi*`, which PCI host bridges use). A
-//! machine without a device tree answers "no node", never attaches anything with
-//! [`FdtAttachArgs`] (its type only has the members, so the machine-independent `sys/dev/fdt`
-//! drivers compile everywhere) and establishes no interrupt.
+//! machine without a device tree answers "no node" and establishes no interrupt.
+//!
+//! `struct fdt_attach_args` (the associated type `FdtAttachArgs`, `NoFdtAttachArgs` and
+//! `fdt_attach_args_public_members`) is compiled for `machine_x86` alone since N7.11b part
+//! G: arm64's FDT buses are the kernel's (`kernel::dev::arm64::fdt::FdtArgs`) and its last
+//! legacy FDT child left at N7.11a part D, so arm64's `struct fdt_attach_args` and its
+//! presenter went; the host double had no child either. amd64's implementation names the
+//! type (frozen until N10, decision 44), whose homologation removes or keeps it.
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
-use crate::dev::ofw::fdt::{FdtNode, FdtReg};
+use crate::dev::ofw::fdt::FdtNode;
+#[cfg(machine_x86)]
+use crate::dev::ofw::fdt::FdtReg;
 use crate::machine::Machine;
-use crate::machine::bus::{BusDmaTag, BusSpaceTag};
+#[cfg(machine_x86)]
+use crate::machine::bus::BusDmaTag;
+use crate::machine::bus::BusSpaceTag;
 use crate::machine::cpu::CpuInfo;
 use crate::machine::intr::IntrFn;
 
-/// `struct fdt_attach_args` of the selected machine.
+/// `struct fdt_attach_args` of the selected machine (amd64's, frozen until N10).
+#[cfg(machine_x86)]
 pub type FdtAttachArgs<'a> = <Machine as Fdt>::FdtAttachArgs<'a>;
 
 /// The `struct fdt_attach_args` of a machine without a device tree: the members, so the
 /// device-tree drivers compile; nothing ever makes one.
+#[cfg(machine_x86)]
 pub struct NoFdtAttachArgs<'a> {
     /// `fa_name`.
     pub fa_name: &'a [u8],
@@ -66,7 +77,9 @@ pub struct NoFdtAttachArgs<'a> {
 pub trait Fdt {
     /// `struct fdt_attach_args`: what a node's driver is attached with (`aux`). Every
     /// machine names the members `fa_name`, `fa_node`, `fa_iot`, `fa_dmat`, `fa_reg`,
-    /// `fa_intr`, `fa_acells` and `fa_scells` ([`fdt_attach_args_public_members`]).
+    /// `fa_intr`, `fa_acells` and `fa_scells` ([`fdt_attach_args_public_members`]); amd64's
+    /// alone (the module docs).
+    #[cfg(machine_x86)]
     type FdtAttachArgs<'a>;
 
     /// `fdt_find_cons(name)`: the node of the console `/chosen`'s `stdout-path` (or the
@@ -231,6 +244,7 @@ pub unsafe fn fdt_intr_disestablish(cookie: NonNull<c_void>) {
 
 /// The members machine-independent drivers read, by the names `<machine/fdt.h>` gives them.
 /// Compiling it for every architecture checks that each defines them.
+#[cfg(machine_x86)]
 pub fn fdt_attach_args_public_members(
     fa: &FdtAttachArgs<'_>,
 ) -> (usize, i32, BusSpaceTag, BusDmaTag, usize, usize, i32, i32) {

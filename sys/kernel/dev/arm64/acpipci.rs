@@ -105,7 +105,6 @@ use hal::dev::dma::DmaSeg;
 use hal::dev::mmio::{Mmio, Untyped};
 use hal::ds::list::{List, ListEntry};
 use hal::mem::malloc::{M_WAITOK, MBox};
-use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Paddr;
@@ -179,9 +178,6 @@ pub struct AcpipciMcfg {
     /// What the host bridge's attach writes into the chipset (`pc_intr_v` and the
     /// members), once.
     am_host: OnceStatic<&'static AcpipciHost>,
-    /// Scaffolding (docs/SCAFFOLDING.md): the chipset's legacy slot, unused (no legacy
-    /// driver below an acpipci).
-    am_legacy: OnceStatic<AnyArc>,
     /// `am_list`: the link in `acpipci_mcfgs`.
     am_list: ListEntry<AcpipciMcfg>,
 }
@@ -271,7 +267,6 @@ static ACPIPCI_DUMMY_CHIPSET: AcpipciMcfg = AcpipciMcfg {
     am_max_bus: 0,
     am_ioh: None,
     am_host: OnceStatic::new(),
-    am_legacy: OnceStatic::new(),
     am_list: ListEntry::new(),
 };
 
@@ -907,7 +902,6 @@ pub fn pci_mcfg_init(addr: u64, segment: i32, min_bus: i32, max_bus: i32) {
         am_max_bus: max_bus as u8,
         am_ioh: Some(ioh),
         am_host: OnceStatic::new(),
-        am_legacy: OnceStatic::new(),
         am_list: ListEntry::new(),
     };
     let Some(am) = MBox::new(M_DEVBUF, M_WAITOK, am) else {
@@ -1019,10 +1013,6 @@ impl PciChipset for AcpipciMcfg {
         let at = acpipci_trans_find(list, addr).ok_or(Errno::ENXIO)?;
         let pa = usize::try_from(addr.wrapping_add(at.at_offset)).map_err(|_| Errno::ENXIO)?;
         Ok(Paddr::new(pa))
-    }
-
-    fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.am_legacy
     }
 }
 
@@ -1228,7 +1218,6 @@ mod tests {
             am_max_bus: max,
             am_ioh: None,
             am_host: OnceStatic::new(),
-            am_legacy: OnceStatic::new(),
             am_list: ListEntry::new(),
         }))
     }

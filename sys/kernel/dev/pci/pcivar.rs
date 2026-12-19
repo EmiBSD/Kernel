@@ -127,10 +127,10 @@
 //!   (`pba_iot`, `pba_memt`, `pa_iot`, `pa_memt`) are gone: a BAR's address is translated by
 //!   the host ([`PciChipset::translate`], the step its `_space_map` override took) and mapped
 //!   by the driver; the DMA tag is a [`DmaRef`].
-//! - Scaffolding (docs/SCAFFOLDING.md): [`PciChipset::legacy`] and [`PciArgs::legacy`] are
-//!   set-once slots for `bsd`'s legacy tags (the bus spaces and the DMA tag a legacy PCI
-//!   driver still maps through), as [`crate::dev::arm64::fdt::FdtArgs::legacy`]; nothing here
-//!   reads them.
+//! - Scaffolding (docs/SCAFFOLDING.md): [`PciArgs::legacy`] is a set-once slot for `bsd`'s
+//!   legacy tags (the bus spaces and the DMA tag a legacy PCI driver still maps through);
+//!   nothing here reads it. The host's slot, `PciChipset::legacy`, went at N7.11b part G
+//!   (no host had filled it since N7.11b part S), as the FDT's `FdtArgs::legacy`.
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -340,8 +340,6 @@ pub trait PciChipset: Sync + 'static {
     /// The step of the host's `_space_map` override: the CPU's physical address of
     /// `[addr, addr + size)` of `space` on the bus; `ENXIO` when no window holds it.
     fn translate(&self, space: PciSpace, addr: u64, size: u64) -> Result<Paddr, Errno>;
-    /// Scaffolding (docs/SCAFFOLDING.md): the slot of `bsd`'s legacy tags for this host.
-    fn legacy(&self) -> &OnceStatic<AnyArc>;
 }
 
 /// A host bridge's chipset, leaked once at its attach (host bridges never detach).
@@ -707,7 +705,6 @@ pub(crate) struct FakeChipset {
     pub(crate) ic: Option<crate::dev::arm64::intr::IcRef>,
     /// The MSI-X vectors that do not map although the bus enabled MSI.
     pub(crate) msix_unmapped: std::vec::Vec<u32>,
-    legacy: OnceStatic<AnyArc>,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -723,7 +720,6 @@ impl FakeChipset {
             #[cfg(target_arch = "aarch64")]
             ic: None,
             msix_unmapped: std::vec::Vec::new(),
-            legacy: OnceStatic::new(),
         }
     }
 
@@ -903,9 +899,6 @@ impl PciChipset for FakeChipset {
             })
             .map(|&(_, base, cpu, _)| Paddr::new((addr - base + cpu) as usize))
             .ok_or(Errno::ENXIO)
-    }
-    fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
     }
 }
 

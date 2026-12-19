@@ -103,11 +103,11 @@
 //!   success (its fatal end's `ci_saved & active` misses it): marked before the fatal end,
 //!   as the port multiplier port's give-up does (bug 461, docs/OPENBSD_BUGS.md; the user's
 //!   answer of 2026-12-19).
-//! - Kept, open for the user (bug 462, docs/OPENBSD_BUGS.md): a fail-all that is not fatal
-//!   and comes before the error path's `need_restart` (`CMD.CCS` naming a slot whose CI bit
-//!   is clear with two standard commands out, as the C; bug 384's slot past `sc_ncmds`, and
-//!   the IPMS quirk's) stops the port and nothing restarts it, so the commands its failures
-//!   start and every later one go to a stopped port and wait for their timeouts.
+//! - A fail-all that is not fatal restarts the port, as the IFS path's does: the C's exit
+//!   before the error path's stop (`CMD.CCS` naming a slot whose CI bit is clear with two
+//!   standard commands out) leaves the port stopped, so the commands its failures start and
+//!   every later one wait for their timeouts; here they run, and so after bug 384's slot
+//!   checks (bug 462, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign
@@ -2008,6 +2008,14 @@ fn ahci_port_intr(sc: &Hba, ap: &Port, st: &mut PortState, ci_mask: u32) -> u32 
         // The completion runs for every active slot.
         ci_saved &= !*active_of(st, ncq);
 
+        // A fail-all that is not fatal restarts the port, as the IFS path's does (bug 462:
+        // the C's exits before the error path's stop, `CMD.CCS` naming a slot whose CI bit
+        // is clear with two standard commands out, leave `need_restart` clear, and so do
+        // bug 384's slot checks here, so the port stayed stopped for every later command).
+        if end == ErrEnd::FailAll {
+            need_restart = true;
+        }
+
         // No restart when the problems were deemed fatal.
         if st.state == AP_S_FATAL_ERROR {
             need_restart = false;
@@ -2094,10 +2102,13 @@ fn ahci_port_intr(sc: &Hba, ap: &Port, st: &mut PortState, ci_mask: u32) -> u32 
 
         // The commands still out enabled again, and those a dropping controller lost
         // (bug 460), as `ahci_ata_cmd_timeout` re-issues every command its reset aborted.
+        // Only commands still out: since a fail-all restarts too (bug 462), the CI bit of no
+        // command that bug 384's slot checks fail on (a slot past `sc_ncmds`) is not
+        // written back.
         let (standard, queued) = if ncq {
-            (lost.0, ci_saved | lost.1)
+            (lost.0, (ci_saved & kept.1) | lost.1)
         } else {
-            (ci_saved | lost.0, lost.1)
+            ((ci_saved & kept.0) | lost.0, lost.1)
         };
         #[cfg(feature = "diagnostic")]
         for (bits, q) in [(standard, false), (queued, true)] {
@@ -3320,6 +3331,63 @@ mod tests {
     }
 
     #[test]
+    fn fail_all_with_two_out_restarts_the_port() {
+        // Bug 462: `CMD.CCS` names a free slot while two standard commands are out, both
+        // still in CI, so neither is known to be the errored one and both fail. The C's
+        // exit to `failall` comes before the error path's stop and `need_restart`, and the
+        // fail-all end stops the port and leaves it stopped: the waiting command its
+        // failures start, and every later one, never run (each waits for its timeout).
+        // Here the port restarts: the waiting one runs once, whether the controller dropped
+        // its CI write made with ST clear or kept it (bug 460), and so does a later one.
+        for dropped in [true, false] {
+            let m = attached(CAP8, 0);
+            m.hba.ctl().ports[0].st_gate = dropped;
+            let from = m.issued(0, 0).len();
+            let [x, y, z] = busy_setup(&m, false, &[], 0, &[0, 0, 0], false)[..] else {
+                panic!("three slots");
+            };
+            {
+                let mut c = m.hba.ctl();
+                let w = &mut c.ports[0].r;
+                let free = (2u32..7)
+                    .find(|&s| ![x, y, z].contains(&(s as usize)))
+                    .expect("a free slot");
+                w[AHCI_PREG_CMD / 4] = (w[AHCI_PREG_CMD / 4] & !0x1f00) | (free << 8);
+                assert_eq!(w[AHCI_PREG_CI / 4], (1 << x) | (1 << y));
+            }
+            let ap = m.port(0);
+            ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
+                ahci_port_intr(hba, ap, st, AHCI_PREG_CI_ALL_SLOTS)
+            });
+            assert_eq!(ap.st.lock().state, AP_S_NORMAL);
+            let want = [(x, AtaState::Error), (y, AtaState::Error)];
+            assert_eq!(done_states(), want, "dropped {dropped}");
+            let bit = 1u32 << z;
+            let want = if dropped {
+                std::vec![bit, bit]
+            } else {
+                std::vec![bit]
+            };
+            assert_eq!(writes_of(&m, from, bit), want, "dropped {dropped}");
+            assert!(m.hba.ctl().ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST != 0);
+            ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
+                ahci_port_intr(hba, ap, st, AHCI_PREG_CI_ALL_SLOTS)
+            });
+            assert_eq!(
+                done_states(),
+                [(z, AtaState::Complete)],
+                "dropped {dropped}"
+            );
+            // A later command runs on the port.
+            m.hba.ctl().ports[0].r[AHCI_PREG_TFD / 4] = 0x50;
+            let xa = over(m.host().ata_cmd(m.xfer(ATA_F_POLL, 100)));
+            assert_eq!(xa.state, AtaState::Complete, "dropped {dropped}");
+            let st = ap.st.lock();
+            assert_eq!((st.active, st.active_cnt, st.sactive), (0, 0, 0));
+        }
+    }
+
+    #[test]
     fn errored_slot_past_the_slots_fails_all() {
         // Bug 384: CMD.CCS names slot 31 of a controller of eight.
         let m = attached(CAP8, 0);
@@ -3333,6 +3401,13 @@ mod tests {
         assert_eq!(xa.state, AtaState::Error);
         let ap = m.port(0);
         assert_eq!(ap.st.lock().active, 0);
+        // Not fatal: the port restarted (bug 462) and runs the next command.
+        let mut c = m.hba.ctl();
+        assert!(c.ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST != 0);
+        c.ports[0].mode = FakeMode::Complete;
+        drop(c);
+        let xa = over(m.host().ata_cmd(m.xfer(ATA_F_POLL, 100)));
+        assert_eq!(xa.state, AtaState::Complete);
     }
 
     #[test]
@@ -3358,6 +3433,8 @@ mod tests {
         let d = done();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].state, AtaState::Error);
+        // Not fatal: the port restarted (bug 462), where the C's IPMS path never stops it.
+        assert!(m.hba.ctl().ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST != 0);
     }
 
     #[test]

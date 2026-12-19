@@ -661,15 +661,15 @@ for = ["sys/kernel/dev/autoconf.rs"]
 paid_by = "N9"
 
 # bsd: the look at every node the kernel's FDT buses offer (mainbus, simplebus; N7.2b1b),
-# implemented by sys/arch/arm64/include/fdt.rs (BsdFdtOffer: the node's legacy tags and its
-# dma-coherent copy, once per offer as mainbus.c:266-272 and simplebus.c:251-257) and
-# registered by arm64's cpu_configure before config_rootfound("mainbus"). Paid by the
-# kernel's own DMA tag (F1 of N7.11) and N7.14 with the last legacy FDT child. N7.3d: also a
-# node's DMA tag (dma_tag, FdtArgs::dmat: bsd's node_tags wrapped by pci_native's dma_ref, the
-# C's fa_dmat), for the kernel's virtio_mmio. N7.11a part C: the kernel's acpi0
-# (AcpiFdtDriver) takes its node's tag the same way (sc_ci_dmat). N7.11b: the node's
-# iommu_device_map is the kernel's (FdtArgs::of_node over kernel::dev::ofw::ofw_misc), which
-# asks dma_tag for the tag it maps; smmu(4)'s attach and pciecam's take their fa_dmat from it.
+# implemented by sys/arch/arm64/include/fdt.rs (BsdFdtOffer) and registered by arm64's
+# cpu_configure before config_rootfound("mainbus"). Since N7.11b part G it answers one thing,
+# the node's DMA tag (dma_tag, FdtArgs::dmat, the C's fa_dmat): its bus's legacy DMA tag or the
+# dma-coherent copy of it (mainbus.c:266-272, simplebus.c:251-257), wrapped by pci_native's
+# dma_ref; the per-offer look that made a legacy FDT child's tags (offered) went with the last
+# legacy FDT child. Users: virtio_mmio (N7.3d), acpi0's AcpiFdtDriver (N7.11a part C,
+# sc_ci_dmat), and since N7.11b of_node's iommu_device_map over the kernel's registry
+# (kernel::dev::ofw::ofw_misc), smmu(4)'s attach and pciecam's. Paid by the kernel's own DMA
+# tag (F1 of N7.11).
 # kernel::dev::arm64::fdt::FdtOffer
 [[bridge]]
 trait = "FdtOffer"

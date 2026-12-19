@@ -95,10 +95,6 @@
 //! - `_dmamem_alloc_range` takes the pages off its local list before returning, so no page's
 //!   queue entry points into a dead stack frame.
 //! - `_dmamap_sync`'s "ran off map" panics with or without `DIAGNOSTIC`, as in C.
-//! - `km_alloc(kv_any, kp_none)` (bounce-page and `bus_dmamem_map` virtual space) is reported
-//!   by `uvm_km.rs` until it maps virtual-only space; those paths fail with `ENOMEM`, as the C
-//!   does when `km_alloc` returns NULL. With the direct map (an arm64 deviation of this
-//!   project, `docs/ARCHITECTURE.md`) drivers can still load buffers that live there.
 
 use core::cell::Cell;
 use core::ptr::{self, NonNull};

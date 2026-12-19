@@ -265,6 +265,7 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `StaticArena::extend`, `init_arena` | | O(N) once, at init |
 | `MBox::new`, `MArray::new` | `malloc(9)` | O(1) amortized: the bucket's free list; `km_alloc` when the bucket is empty (below) |
 | drop of an `MBox`/`MArray` | `free(9)` | O(1) |
+| `MBox::leak`, `MArray::leak` (N7.11b) | a `malloc(9)` block never freed | O(1): no call, the block stays counted under its type |
 | `MArc::new`; drop of the last `MArc` | `malloc(9)`, `free(9)` | as `MBox::new` and its drop, plus one atomic |
 | `MArc::clone`, drop of a handle | the refcount | O(1), one atomic |
 | `MArc::ptr_eq`, `erase`, `as_pin` | | O(1), no atomic |

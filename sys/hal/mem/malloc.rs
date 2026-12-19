@@ -624,6 +624,21 @@ impl<T> MArray<T> {
         let this = core::mem::ManuallyDrop::new(this);
         (this.ptr, this.len)
     }
+
+    /// Gives the array up for a slice that lives for ever: the block is never freed and its
+    /// elements never dropped, and it stays counted under its type (`acpi_maptable`'s table
+    /// copies, `malloc(sizeof(*entry) + len, M_DEVBUF, M_NOWAIT)` kept on `sc_tables` for
+    /// the kernel's life), as [`MBox::leak`] does for one value.
+    pub fn leak(this: Self) -> &'static [T] {
+        let this = ManuallyDrop::new(this);
+        // SAFETY: `ptr` holds `len` initialised `T`s, aligned, in one block of at most
+        // `isize::MAX` bytes that only this array references (the invariant); the array is
+        // never dropped (`ManuallyDrop`, not returned), so the block is never freed and the
+        // elements stay valid for the rest of the kernel's life; the array is gone, so the
+        // shared slice made here is the only way to the elements from now on, and no
+        // `&mut` can be made of them again.
+        unsafe { core::slice::from_raw_parts(this.ptr.as_ptr(), this.len) }
+    }
 }
 
 impl<T> Deref for MArray<T> {
@@ -855,6 +870,29 @@ mod tests {
             testutil::malloc_out(M_KEVENT),
             before + size_of::<Timer>() as isize
         );
+    }
+
+    #[test]
+    fn a_leaked_array_stays_counted_and_its_elements_are_never_dropped() {
+        // acpi_maptable's copies: a block of the C's type kept for good.
+        testutil::install();
+        let drops = Arc::new(AtomicU32::new(0));
+        let before = testutil::malloc_out(M_KEVENT);
+        let a = MArray::new(M_KEVENT, M_NOWAIT, 3, |i| Timer {
+            ticks: i as u64 * 10,
+            drops: Arc::clone(&drops),
+        })
+        .unwrap();
+        let s: &'static [Timer] = MArray::leak(a);
+        assert!(s.iter().map(|t| t.ticks).eq([0, 10, 20]));
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            testutil::malloc_out(M_KEVENT),
+            before + (3 * size_of::<Timer>()) as isize
+        );
+        // An empty array is a block of its own too (`malloc(0)`), kept the same way.
+        let e: &'static [u8] = MArray::leak(MArray::new(M_KEVENT, M_NOWAIT, 0, |_| 0u8).unwrap());
+        assert!(e.is_empty());
     }
 
     #[test]

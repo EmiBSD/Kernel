@@ -103,7 +103,8 @@
 //! - `pciecam_probe_device_hook` calls the kernel's IOMMU registry (`ofw_misc`, N7.11b):
 //!   the `PciOffer` bridge of N7.5d, through which `bsd`'s registry gave each function its
 //!   tag and its legacy tags, is gone with `bsd`'s last legacy PCI row on arm64 (N7.7d).
-//!   [`PciChipset::legacy`]'s slot is left empty (no legacy driver below a pciecam).
+//!   The chipset's legacy slot (`PciChipset::legacy`), left empty since, went at N7.11b
+//!   part G.
 //! - `pciecam_ca`/`pciecam_cd` -> [`PCIECAM`], a `DriverOps` (decision 46) whose probe reads
 //!   the bus's `FdtArgs`; the child bus gets typed arguments ([`PciBusArgs`] as
 //!   `Aux::Typed`).
@@ -218,9 +219,6 @@ pub struct PciecamHost {
     ioex_name: ([u8; 32], usize),
     /// `sc_memex_name`, its length.
     memex_name: ([u8; 32], usize),
-    /// Scaffolding (docs/SCAFFOLDING.md): [`PciChipset::legacy`]'s slot, empty: no legacy
-    /// driver sits below a pciecam since N7.7d.
-    legacy: OnceStatic<AnyArc>,
 }
 
 impl PciecamHost {
@@ -476,7 +474,6 @@ pub fn pciecam_attach(dev: &DevRef, fa: &FdtArgs) {
         dw_quirk,
         ioex_name: exname(format_args!("{xname} pciio")),
         memex_name: exname(format_args!("{xname} pcimem")),
-        legacy: OnceStatic::new(),
     };
     let Some(host) = MBox::new(M_DEVBUF, M_WAITOK, host) else {
         kpanic(format_args!("pciecam_attach: out of memory"));
@@ -671,10 +668,6 @@ impl PciChipset for PciecamHost {
             }
         }
         Err(Errno::ENXIO)
-    }
-
-    fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
     }
 }
 /* </CODE> */
@@ -888,7 +881,6 @@ mod tests {
             dw_quirk,
             ioex_name: exname(format_args!("pciecam{} pciio", 0)),
             memex_name: exname(format_args!("pciecam{} pcimem", 0)),
-            legacy: OnceStatic::new(),
         };
         Box::leak(Box::new(host))
     }

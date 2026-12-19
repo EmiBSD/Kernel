@@ -556,27 +556,10 @@ pub(crate) mod tests {
     /// What the leaves attached, in order: `xname node`.
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// The `FdtOffer` bridge of the tests: the nodes offered, in order (every test that
-    /// offers holds the tree's lock, so one test's offers are its own between two
-    /// `take_offers`).
-    struct Offers(Mutex<Vec<i32>>);
-
-    impl crate::dev::arm64::fdt::FdtOffer for Offers {
-        fn offered(&self, fa: &FdtArgs) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(fa.node);
-        }
-        fn dma_tag(&self, _fa: &FdtArgs) -> Option<crate::dev::bus_dma::DmaRef> {
-            None
-        }
-    }
-
-    static OFFERS: Offers = Offers(Mutex::new(Vec::new()));
-
+    /// The nodes offered, in order (`FdtArgs::of_node`'s; every test that offers holds the
+    /// tree's lock, so one test's offers are its own between two `take_offers`).
     fn take_offers() -> Vec<i32> {
-        core::mem::take(&mut *OFFERS.0.lock().unwrap_or_else(PoisonError::into_inner))
+        crate::dev::arm64::fdt::take_offered()
     }
 
     fn take_log() -> Vec<String> {
@@ -665,7 +648,6 @@ pub(crate) mod tests {
     /// leaf of its own (row 11).
     fn machine() -> std::sync::MutexGuard<'static, ()> {
         let mem = setup_root(&MAINBUS);
-        let _ = crate::dev::arm64::fdt::install_fdt_offer(&OFFERS);
         let _ = take_log();
         leaf(b"cpu", Want::Cpu, &[0], &[]); // 1
         leaf(b"psci", Want::Compatible(b"arm,psci-1.0"), &[0], &[1]); // 2
