@@ -31,9 +31,9 @@
 //!
 //! `--check` fails on:
 //! 1. an `impl Driver` with no attachment or no row of its name in any table; a native row
-//!    (`.native(&S)` or `.native_sized(&S, ..)`) whose attachment is neither a `Typed<T>` of
-//!    an `impl Driver` (of the row's name) nor a type with a hand-written `impl DriverOps`
-//!    (the model before N7.6), or that cannot be found. The attachment is a `static` under
+//!    (`.native(&S)`) whose attachment is neither a `Typed<T>` of an `impl Driver` (of the
+//!    row's name) nor a type with a hand-written `impl DriverOps` (the model before N7.6), or
+//!    that cannot be found. The attachment is a `static` under
 //!    `sys/kernel/dev/`; a driver generic over the glue (`impl<G: ProcGlue> Driver for
 //!    D<G>`) is instantiated where its one glue is, so its `Typed<D<Glue>>` is a `static`
 //!    under [`GLUE_DIR`] (sd(4) and cd(4): `docs/DRIVERS.md` section 8,
@@ -518,7 +518,7 @@ fn static_at(toks: &[Tok], i: usize) -> Option<Static> {
 }
 
 /// A table's rows: from `static CFDATA` to its `]);`, each starting at its `// N: name ..`
-/// comment; its attachment is the first argument of `.native(&S)` or `.native_sized(&S, &CA)`.
+/// comment; its attachment is the argument of `.native(&S)`.
 pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
     let mut rows: Vec<CfRow> = Vec::new();
     let mut inside = false;
@@ -548,9 +548,7 @@ pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
                 name,
                 native: None,
             });
-        } else if let Some(rest) = l
-            .strip_prefix(".native(&")
-            .or_else(|| l.strip_prefix(".native_sized(&"))
+        } else if let Some(rest) = l.strip_prefix(".native(&")
             && let Some(row) = rows.last_mut()
         {
             row.native = Some(
@@ -1350,7 +1348,7 @@ impl Driver for ScsibusDriver {
 pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
 ";
 
-    /// [`inputs`] with scsibus (a `native_sized` row) and sd(4) (its attachment in the glue).
+    /// [`inputs`] with scsibus and sd(4) (its attachment in the glue).
     fn scsi_inputs(glue: &str) -> Inputs {
         let mut i = inputs();
         let ioconf = IOCONF
@@ -1360,7 +1358,7 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
             )
             .replace(
                 "]);\n",
-                "    // 4: scsibus* at scsi? (the kernel's)\n    Cfdata::new(&SCSIBUS_CA, &SCSIBUS_CD, 0)\n    .native_sized(&SCSIBUS, &SCSIBUS_CA),\n    // 5: sd* at scsibus?\n    Cfdata::new(&CFATTACH_NATIVE, &SD_CD, 0)\n    .native(&SD),\n]);\n",
+                "    // 4: scsibus* at scsi? (the kernel's)\n    Cfdata::new(&CFATTACH_NATIVE, &SCSIBUS_CD, 0)\n    .native(&SCSIBUS),\n    // 5: sd* at scsibus?\n    Cfdata::new(&CFATTACH_NATIVE, &SD_CD, 0)\n    .native(&SD),\n]);\n",
             );
         for (p, s) in [
             ("sys/bsd/arch/arm64/conf/ioconf.rs", ioconf.as_str()),
@@ -1407,7 +1405,7 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
         );
         assert!(
             list.contains("arm64  Scsi     -        scsibus    native"),
-            "a native_sized row: {list}"
+            "a native row: {list}"
         );
         // No instantiation in the glue: no attachment.
         let r = analyse(&scsi_inputs(""));

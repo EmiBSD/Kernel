@@ -2570,8 +2570,6 @@ pub(crate) mod tests {
         // audio(4)'s volume keys' table: the handles of softcs `bsd`'s audio drivers' tests
         // attached in an earlier memory (`dev/audio.rs`).
         kernel::dev::audio::audio_test_reset();
-        // The SCSI edge's single shadows (`scsi/scsi_native.rs`), malloc(9)'d records.
-        crate::scsi::scsi_native::scsi_native_test_reset();
         // bio(4)'s registry (the kernel's), whose entries hold devices' handles.
         crate::dev::bio::bio_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.

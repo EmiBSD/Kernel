@@ -254,6 +254,9 @@
 //!   copy, no `hal`), `data_read`/`data_write` for any data, the address-only kinds (physio's
 //!   window, a foreign buffer, a dump's range) through `hal`'s `XsKcopyToken`, which this
 //!   module alone holds (`xs_kcopy_take`, at boot, as `kernel::file::uio` its window token).
+//! - N7.7h: the link's `legacy_shadow` slot (N7.4f), where `bsd`'s SCSI edge parked its
+//!   shadow link for the adapters still in `bsd`, is gone with the edge: no adapter of the
+//!   arm64 kernel is `bsd`'s.
 
 use alloc::boxed::Box;
 use core::mem::{offset_of, size_of};
@@ -820,10 +823,6 @@ pub struct ScsiLink {
     pub(crate) queue: ScsiRunq,
     /// `scsi_xs_sync`'s finished transfers, chained through `next` (U98).
     pub(crate) sync: Mutexed<Option<XsBox>>,
-    /// The legacy adapter edge's shadow of this link (`bsd`'s `scsi/scsi_native.rs`), made
-    /// once and dropped with the link: what an adapter of `bsd` reads as its `scsi_link`.
-    /// Scaffolding (docs/SCAFFOLDING.md) until the last legacy adapter is the kernel's.
-    legacy_shadow: OnceStatic<AnyArc>,
 }
 
 impl ScsiLink {
@@ -848,14 +847,7 @@ impl ScsiLink {
             pool: OnceStatic::new(),
             queue: PinList::new(),
             sync: Mutexed::new(IPL_BIO, None),
-            legacy_shadow: OnceStatic::new(),
         }
-    }
-
-    /// The slot of the legacy adapter edge's shadow of this link, set once (scaffolding:
-    /// docs/SCAFFOLDING.md).
-    pub fn legacy_shadow(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy_shadow
     }
 
     /// `ISSET(link->state, bits)`.

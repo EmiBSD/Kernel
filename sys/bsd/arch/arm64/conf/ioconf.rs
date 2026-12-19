@@ -113,7 +113,6 @@ use crate::net::if_pfsync::pfsyncattach;
 use crate::net::if_wg::wgattach;
 use crate::net::pf_ioctl::pfattach;
 use crate::scsi::cd::{CD, CD_CD};
-use crate::scsi::scsiconf::{SCSIBUS_CA, SCSIBUS_CD};
 use crate::scsi::sd::{SD, SD_CD};
 use crate::sys::device::{
     CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
@@ -232,6 +231,12 @@ pub static VIO_CD: Cfdriver = Cfdriver::new(b"vio", DV_IFNET, CD_COCOVM);
 /// driver is the kernel's (`kernel::dev::pv::vioblk::VIOBLK`, the row's `Cfdata::native`,
 /// N7.4c). Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static VIOBLK_CD: Cfdriver = Cfdriver::new(b"vioblk", DV_DULL, CD_COCOVM);
+
+/// `scsibus_cd`: the name `cfdata[9]` prints in UKC's listings, `CD_COCOVM` as the C's; the
+/// driver is the kernel's (`kernel::dev::scsi::scsiconf::SCSIBUS`, the row's
+/// `Cfdata::native`, N7.4f; here since N7.7h, with the SCSI edge gone). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static SCSIBUS_CD: Cfdriver = Cfdriver::new(b"scsibus", DV_DULL, CD_COCOVM);
 
 /// `vioscsi_cd`: the name `cfdata[27]` prints in UKC's listings, `CD_COCOVM` as the C's; the
 /// driver is the kernel's (`kernel::dev::pv::vioscsi::VIOSCSI`, the row's `Cfdata::native`,
@@ -713,9 +718,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
     )
     .native(&EFI),
     // 9: scsibus* at scsi? (vioblk, umass, vioscsi, ahci, nvme, mpi, sdmmc), and at softraid? (GENERIC's `scsibus* at
-    // softraid?`) (the kernel's driver, N7.4f; `SCSIBUS_CA` sizes the adapters' header)
+    // softraid?`) (the kernel's driver, N7.4f)
     Cfdata::new(
-        &SCSIBUS_CA,
+        &CFATTACH_NATIVE,
         &SCSIBUS_CD,
         0,
         FSTATE_STAR,
@@ -725,7 +730,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     )
-    .native_sized(&SCSIBUS, &SCSIBUS_CA),
+    .native(&SCSIBUS),
     // 10: sd* at scsibus? (the kernel's driver, N7.4f)
     Cfdata::new(
         &CFATTACH_NATIVE,

@@ -372,9 +372,9 @@ names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that
 `--check` fails on:
 
 1. an `impl Driver` with no `static X: Typed<D>` under `sys/kernel/dev/` or with no row of
-   its name in any table; a native row (`.native(&X)`, `.native_sized(&X, &CA)`) whose
-   attachment is not a `Typed<D>` of a driver of the row's name (nor one of the hand-written
-   `DriverOps` left from before N7.6), or that cannot be found. One form is scaffolding: a
+   its name in any table; a native row (`.native(&X)`) whose attachment is not a `Typed<D>`
+   of a driver of the row's name (nor one of the hand-written `DriverOps` left from before
+   N7.6), or that cannot be found. One form is scaffolding: a
    driver generic over the glue (`impl<G: ProcGlue> Driver for D<G>`, because `disk_attach`,
    `readdisklabel`, `physio` or `vdevgone` take the glue) is instantiated where its one glue
    is, so its `static X: Typed<D<BsdProcGlue>>` is `bsd`'s (sd(4), cd(4): `sys/bsd/scsi/`);

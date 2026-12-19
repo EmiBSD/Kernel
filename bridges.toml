@@ -850,34 +850,6 @@ trait = "PciChipset"
 for = ["sys/kernel/dev/pci/pci.rs", "sys/kernel/dev/pci/ppb.rs", "sys/kernel/dev/pci/pci_map.rs", "sys/kernel/dev/arm64/pci_machdep.rs"]
 paid_by = "N7"
 
-# bsd: a SCSI host adapter (struct scsi_adapter: scsi_cmd, dev_minphys, dev_probe, dev_free,
-# ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
-# flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
-# legacy front's struct scsi_adapter; no arm64 HBA front is bsd's since N7.7d (vioblk and
-# vioscsi implement it in the kernel since N7.4c, umass since N7.10c, mpi since N7.7c, nvme
-# since N7.7a, ahci through the kernel's atascsi since N7.7b, softraid since N7.7f, sdmmc
-# since N7.7d). The trait stays as API; the legacy implementers left are the edge's own,
-# for wdc's pool and amd64's siop and vmwpvs, and the row goes with the edge.
-# kernel::dev::scsi::scsiconf::ScsiAdapter
-[[bridge]]
-trait = "ScsiAdapter"
-for = ["sys/kernel/dev/scsi/scsi_base.rs", "sys/kernel/dev/scsi/scsiconf.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/scsi/scsi_ioctl.rs"]
-paid_by = "N7"
-
-# bsd: a SCSI I/O pool's source (struct scsi_iopool's io_get and io_put), received by the
-# kernel's iopool as a value (N7.4a1). Since the flip (N7.4f) bsd's SCSI edge
-# (scsi/scsi_native.rs, LegacyIo) implements it over a legacy front's scsi_iopool_init
-# callbacks, handing the kernel a shadow transfer's address as the io word (the fronts
-# left; vioblk's and vioscsi's io pools are the kernel's since N7.4c, mpi's since N7.7c,
-# nvme's since N7.7a, ahci's through atascsi since N7.7b, softraid's since N7.7f, sdmmc's
-# since N7.7d). The trait stays as API; the one arm64 implementer left is wdc's LegacyIo
-# (amd64's siop and vmwpvs compile against the edge too), and the row goes with the edge.
-# kernel::dev::scsi::scsiconf::IoSource
-[[bridge]]
-trait = "IoSource"
-for = ["sys/kernel/dev/scsi/scsi_base.rs"]
-paid_by = "N7"
-
 # bsd: the factory of the softraid(4) disciplines that are still bsd's, CRYPTO ('C') and
 # RAID 1C (0x1C), whose sr_crypto_discipline_init and sr_raid1c_discipline_init make
 # implementers of the kernel's SrDiscipline (N7.7f): sr_discipline_init's arms for those

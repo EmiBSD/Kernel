@@ -1681,7 +1681,8 @@ notes = "N7.9ac0 (debugger, 2026-12-11): redesigned under U34: generic_space_map
 rust = "sys/bsd/arch/arm64/arm64/conf.rs"
 lz = ["sys/arch/arm64/arm64/conf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/dev/usb/ucom.rs"]
+adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/scsi/scsiconf.rs"]
+notes = "N7.7h: wd(4) is built for machine_x86 only (bsd's SCSI edge, whose pool wdc stood on, gone with its last arm64 user): bdevsw[0] and cdevsw[3] are the C's NWD 0 entries written without wd's names (sys/conf.rs's bdev_disk_init_absent, cdev_disk_init_absent), every entry point ENXIO as before"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
@@ -11622,8 +11623,8 @@ kind = "renamed"
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/bsd/scsi/scsi_native.rs"]
-notes = "N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's)"
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs"]
+notes = "N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's); N7.7h: config_found_sm's scsibus turn, config_detach's door and legacy_device_ptr gone with bsd's SCSI edge (scsi/scsi_native.rs, no arm64 user left)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_log.rs"
@@ -11640,7 +11641,7 @@ status = "inherited"
 rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/bsd/scsi/scsi_native.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/bsd/dev/bio.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/bsd/dev/bio.rs"]
 notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign"
 
 [[module]]
@@ -13894,39 +13895,6 @@ status = "redesigned"
 notes = "N7.4f: the glue over the kernel's sd(4) (kernel::dev::scsi::sd): SD, the Typed<SdDriver<BsdProcGlue>> cfdata[] names, the stub name SD_CD, and the device switch's entry points under LZ's names over the kernel's, BsdProcGlue its one glue; no logic of its own; forbid; docs/SCAFFOLDING.md"
 
 [[module]]
-rust = "sys/bsd/scsi/scsi_native.rs"
-lz = ["sys/scsi/scsiconf.rs", "sys/scsi/scsi_base.rs", "sys/scsi/scsi_all.rs"]
-status = "redesigned"
-notes = "N7.4f: bsd's SCSI edge, LZ's midlayer API (scsiconf.h's adapter, iopool, iohandler, link and xfer, scsi_base.c's io and xs calls, scsi_all.h's ScsiWire) for the eight arm64 HBA fronts over the kernel's scsibus(4): LegacyAdapter (the kernel's ScsiAdapter over a legacy struct scsi_adapter), LegacyIo (IoSource over a legacy iopool), a shadow ScsiXfer per kernel transfer whose address is the kernel's io word, a shadow ScsiLink per kernel link (ScsiLink::legacy_shadow), the bus's legacy header ScsibusSoftc filled from the native node, config_found's scsibus row intercepted by scsiprint and config_detach's door, ScsibusBio (the Bio bridge's implementer); docs/SCAFFOLDING.md; goes with the last legacy HBA (N7.4c, N7.7a-d,f, N7.10c); N7.4c: scsibus_bio_install hands bio(4)'s registry to the kernel's scsibus at boot (hal_bridges_register), not at the first legacy adapter's config_found, and scsibus_bioctl finds the bus node through node_of alone, so a bus under a kernel adapter (vioblk, vioscsi), whose shadow header has no sb_native, registers and answers bioctl(2); N7.7f: ScsibusBio, SCSIBUS_BIOCTL, scsibus_bio_install and scsibus_bioctl gone (bio(4) is the kernel's, the bus registers its node itself); N7.7f part D: scsi_xs_standalone and scsi_xs_standalone_free gone with softraid's legacy front (the kernel's softraid is a native adapter)"
-unsafe_left = [
-    { item = "ScsiAdapterIoctlFn", paid_by = "N7" },
-    { item = "ScsiIoGetFn", paid_by = "N7" },
-    { item = "ScsiIoPutFn", paid_by = "N7" },
-    { item = "impl Send for Legacy", paid_by = "N7" },
-    { item = "impl Sync for Legacy", paid_by = "N7" },
-    { item = "Legacy::get", paid_by = "N7" },
-    { item = "ScsiXfer::set_data", paid_by = "N7" },
-    { item = "ScsiXfer::data_slice", paid_by = "N7" },
-    { item = "DmaBuf::bytes", paid_by = "N7" },
-    { item = "ScsiWire", paid_by = "N7" },
-    { item = "scsi_wire", paid_by = "N7" },
-    { item = "wire_ref", paid_by = "N7" },
-    { item = "wire_mut", paid_by = "N7" },
-    { item = "record_new", paid_by = "N7" },
-    { item = "record_free", paid_by = "N7" },
-    { item = "header_of", paid_by = "N7" },
-    { item = "LinkShadow::drop", paid_by = "N7" },
-    { item = "LegacyAdapter::ioctl", paid_by = "N7" },
-    { item = "LegacyIo::put_real", paid_by = "N7" },
-    { item = "LegacyIo::io_get", paid_by = "N7" },
-    { item = "scsibus_config_found", paid_by = "N7" },
-    { item = "bus_detached", paid_by = "N7" },
-    { item = "pool_release", paid_by = "N7" },
-    { item = "scsi_iopool_init", paid_by = "N7" },
-    { item = "scsi_copy_internal_data", paid_by = "N7" },
-]
-
-[[module]]
 rust = "sys/boot/loader/boot.rs"
 lz = ["sys/stand/boot/boot.rs"]
 status = "adapted"
@@ -14070,14 +14038,16 @@ notes = "N4.8a: the structures and constants are kernel::time::clockintr's (re-e
 [[module]]
 rust = "sys/bsd/sys/conf.rs"
 lz = ["sys/sys/conf.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/scsi/scsiconf.rs"]
+notes = "N7.7h: bdev_disk_init_absent and cdev_disk_init_absent, bdev_disk_init(0, n) and cdev_disk_init(0, n) for a disk driver that is not built (arm64's wd, NWD 0, once bsd's SCSI edge went: the kernel's midlayer is the only one), whose names the C's dev_init never reads with a count of 0"
 
 [[module]]
 rust = "sys/bsd/sys/device.rs"
 lz = ["sys/sys/device.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/device.rs", "sys/kernel/dev/autoconf.rs", "sys/kernel/dev/disk.rs", "sys/bsd/scsi/scsi_native.rs"]
-notes = "N7.1a: the legacy driver interface over kernel::dev::device: the constants and Devclass re-exported from the kernel, the legacy header written once from its node (dv_list and the alldevs types gone), Cfdriver::cd_units the kernel's unit table with cd_devs/cd_ndevs its mirror; N7.2b1a: a row may name a native driver (Cfdata::cf_native, the const fn Cfdata::native over a row new() wrote, CFATTACH_NATIVE: not free, ca_match 0, ca_attach panics), UKC's Clone keeps it (docs/SCAFFOLDING.md); Device::softc::<T>() panics when T is larger than the row's ca_devsize (a shadow header cast to a legacy softc); N7.4f: Cfdata::native_sized, a native row whose ca_devsize is the legacy header the edge hands the fronts (scsibus's ScsibusSoftc), Cfdata::native over it with CFATTACH_NATIVE"
+adapted_by = ["sys/kernel/dev/device.rs", "sys/kernel/dev/autoconf.rs", "sys/kernel/dev/disk.rs"]
+notes = "N7.1a: the legacy driver interface over kernel::dev::device: the constants and Devclass re-exported from the kernel, the legacy header written once from its node (dv_list and the alldevs types gone), Cfdriver::cd_units the kernel's unit table with cd_devs/cd_ndevs its mirror; N7.2b1a: a row may name a native driver (Cfdata::cf_native, the const fn Cfdata::native over a row new() wrote, CFATTACH_NATIVE: not free, ca_match 0, ca_attach panics), UKC's Clone keeps it (docs/SCAFFOLDING.md); Device::softc::<T>() panics when T is larger than the row's ca_devsize (a shadow header cast to a legacy softc); N7.4f: Cfdata::native_sized, a native row whose ca_devsize is the legacy header the edge hands the fronts (scsibus's ScsibusSoftc), Cfdata::native over it with CFATTACH_NATIVE; N7.7h: Cfdata::native_sized gone with the edge (scsibus's row is .native)"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/dirent.rs"
@@ -32880,16 +32850,20 @@ status = "redesigned"
 notes = "N7.4d: scsi_all.h in the kernel beside bsd's copy: the structures AbiPod through abi_pod! (LZ's unsafe trait ScsiWire and its wire_ref/wire_mut casts gone, 9 unsafe in bsd's copy until the flip), the mode sense buffer's headers as copies, sizes and offsets pinned against the C"
 [[module.fn]]
 lz = "sys/scsi/scsi_all.rs::scsi_wire"
-native = ["sys/lib/sysdefs/base/pod.rs::abi_pod", "sys/bsd/scsi/scsi_native.rs::scsi_wire"]
+native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsi_all.rs::wire_ref"
-native = ["sys/hal/mem/pod.rs::view", "sys/bsd/scsi/scsi_native.rs::wire_ref"]
+native = ["sys/hal/mem/pod.rs::view"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsi_all.rs::wire_mut"
-native = ["sys/hal/mem/pod.rs::view_mut", "sys/bsd/scsi/scsi_native.rs::wire_mut"]
+native = ["sys/hal/mem/pod.rs::view_mut"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsi_all.rs::ScsiWire"
+native = ["sys/lib/sysdefs/base/pod.rs::AbiPod"]
+kind = "renamed"
 [[module.fn]]
 lz = "sys/scsi/scsi_all.rs::ScsiModeSenseBuf::hdr_mut"
 native = ["ScsiModeSenseBuf::set_hdr"]
@@ -33054,31 +33028,31 @@ status = "redesigned"
 notes = "N7.4a1: scsiconf.h's half in the kernel beside bsd's copy (the .c half is N7.4a2; bsd's stays until the flip, N7.4f): the transfer an owned PoolBox moved through the adapter and back (U97), plain fields; links, pools and the bus counted (LinkRef an erased MArc, the link not Unpin), the adapter and the io source traits, handler kinds a closed enum, devid a counted value with its own bytes; N7.4a2: scsiconf.c's half beside it: scsibus a native typed driver (ScsibusDriver, SCSIBUS), its links an owned chain of counted links under the softc's IPL_BIO mutex, the walks that sleep over a snapshot of handles (scsi_links), the probe in the C's order with goto bad a labelled block, bio_register through the Bio bridge, scsi_plug's requests (moved from scsi_base) a TypedPool item shared with its task holding the bus counted; fixed: scsi_activate_link's NULL device, scsi_get_target_luns past 256 LUNs, the plug's freed bus; kept: scsi_devid_pg80's u_int8_t length; N7.4f: ScsiLink::legacy_shadow, a set-once slot where bsd's SCSI edge parks its shadow link (docs/SCAFFOLDING.md, N7.4c, N7.7a-d,f, N7.10c); N7.7f: bio_register and bio_unregister are kernel::dev::bio's, called directly (the Bio bridge, its slot BIO, scsibus_bio_register and BioIoctlFn, moved to dev::bio, gone)"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiDevProbeFn"
-native = ["ScsiAdapter", "sys/bsd/scsi/scsi_native.rs::ScsiDevProbeFn"]
+native = ["ScsiAdapter"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiAdapterIoctlFn"
-native = ["ScsiAdapter", "sys/bsd/scsi/scsi_native.rs::ScsiAdapterIoctlFn"]
+native = ["ScsiAdapter"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiIoGetFn"
-native = ["IoSource", "sys/bsd/scsi/scsi_native.rs::ScsiIoGetFn"]
+native = ["IoSource"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiIoPutFn"
-native = ["IoSource", "sys/bsd/scsi/scsi_native.rs::ScsiIoPutFn"]
+native = ["IoSource"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiXfer::data"
-native = ["ScsiXfer::data_kva", "ScsiXfer::data_bytes", "sys/bsd/scsi/scsi_native.rs::ScsiXfer::data"]
+native = ["ScsiXfer::data_kva", "ScsiXfer::data_bytes"]
 kind = "split"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiXfer::data_slice"
-native = ["ScsiXfer::data_bytes_mut", "sys/bsd/scsi/scsi_native.rs::ScsiXfer::data_slice"]
+native = ["ScsiXfer::data_bytes_mut"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiXfer::with_cmd"
-native = ["ScsiXfer::cmd_mut", "sys/bsd/scsi/scsi_native.rs::ScsiXfer::with_cmd"]
+native = ["ScsiXfer::cmd_mut"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiXferList"
@@ -33092,12 +33066,76 @@ kind = "dropped"
 reason = "hal::mem::pod::view_mut over the MArray (DmaBuf's row)"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::SCSIBUS_CA"
-native = ["ScsibusDriver", "SCSIBUS", "sys/bsd/scsi/scsi_native.rs::SCSIBUS_CA"]
+native = ["ScsibusDriver", "SCSIBUS"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::SCSIBUS_CD"
-native = ["ScsibusDriver", "SCSIBUS", "sys/bsd/scsi/scsi_native.rs::SCSIBUS_CD"]
+native = ["ScsibusDriver", "SCSIBUS", "sys/bsd/arch/arm64/conf/ioconf.rs::SCSIBUS_CD"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiIopool::default"
+native = ["sys/kernel/dev/scsi/scsi_base.rs::scsi_iopool_init"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiLink::bus"
+native = []
+kind = "dropped"
+reason = "the kernel's link holds its bus as the public counted member `bus` (a BusRef ScsiLink::new sets and nothing unsets): no accessor and no \"has no bus\" panic"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiLink::default"
+native = ["ScsiLink::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsibusAttachArgs::new"
+native = []
+kind = "dropped"
+reason = "the C's memset of saa: every adapter writes the kernel's ScsibusAttachArgs whole as a literal (vioblk_saa, softraid's), so no zeroed value is needed to start from"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsibusAttachArgs::default"
+native = []
+kind = "dropped"
+reason = "as ScsibusAttachArgs::new: the kernel's attach arguments are written whole by each adapter"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsibusSoftc::adapter"
+native = ["ScsibusSoftc::bus"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::datalen"
+native = []
+kind = "dropped"
+reason = "`datalen` is the kernel transfer's public member (a usize), read in place"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::set_data"
+native = []
+kind = "dropped"
+reason = "the data is the kernel transfer's public member `data`, an XsData (Owned, Buf, Range) the issuer assigns with `datalen`: an owned or counted value, no raw pointer whose validity an unsafe fn must promise"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::clear_data"
+native = []
+kind = "dropped"
+reason = "`data = XsData::None` with `datalen = 0`, the members assigned in place (ScsiXfer::new starts there)"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::ScsiXfer::default"
+native = ["ScsiXfer::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf"
+native = ["sys/kernel/dev/scsi/scsi_base.rs::scsi_data_buf"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf::new"
+native = ["sys/kernel/dev/scsi/scsi_base.rs::scsi_data_buf"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf::bytes"
+native = []
+kind = "dropped"
+reason = "the buffer is an MArray<u8>, its bytes its own slice (no raw allocation to view)"
+[[module.fn]]
+lz = "sys/scsi/scsiconf.rs::DmaBuf::drop"
+native = []
+kind = "dropped"
+reason = "the MArray<u8>'s own drop gives the malloc(9) memory back"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::scsibus_softc"
 native = ["softc"]

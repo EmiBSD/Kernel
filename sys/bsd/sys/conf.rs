@@ -80,6 +80,10 @@
 //!   others are `enodev`, `nullop`, `seltrue_kqfilter`, `ttkqfilter` or NULL as the macro
 //!   writes them. The casts of `enodev`/`enxio`/`nullop` to each pointer type are small
 //!   functions of the right type here.
+//! - A disk driver that is not built at all (arm64's `wd` since N7.7h) cannot be named,
+//!   where the C's `bdev_disk_init(NWD,wd)` with `NWD` 0 never reads the names it pastes:
+//!   [`bdev_disk_init_absent`] and [`cdev_disk_init_absent`] are those entries without the
+//!   names (every `dev_init` entry `enxio`, the others as the macro writes them).
 //! - `l_ioctl` returns `Ok(false)` for the C's `-1` ("not mine, try `ttioctl`"), `Ok(true)`
 //!   for 0 (`docs/C_TO_RUST.md`); `-1` is `ERESTART` in `Errno`.
 //! - The `cdev_decl`/`bdev_decl` prototypes and the `ptstty`/`ptctty`/`ptsioctl`/`ptcioctl`
@@ -367,6 +371,22 @@ pub const fn bdev_disk_init(
     }
 }
 
+/// `bdev_disk_init(0, n)` for a disk driver that is not built at all (arm64's `wd`, whose
+/// `NWD` is 0): with a count of 0 the C's `dev_init` names none of the driver's functions,
+/// so none is asked for. The entry is [`bdev_disk_init`]'s with a count of 0: every entry
+/// point `enxio`, no `d_psize`, `D_DISK`.
+pub const fn bdev_disk_init_absent() -> Bdevsw {
+    Bdevsw {
+        d_open: enxio_open,
+        d_close: enxio_close,
+        d_strategy: enxio_strategy,
+        d_ioctl: enxio_ioctl,
+        d_dump: enxio_dump,
+        d_psize: None,
+        d_type: D_DISK,
+    }
+}
+
 /// `bdev_swap_init(c, n)`.
 pub const fn bdev_swap_init(c: i32, strategy: DevTypeStrategy) -> Bdevsw {
     Bdevsw {
@@ -408,6 +428,24 @@ pub const fn cdev_disk_init(
         di_rw(c, read),
         di_rw(c, write),
         di_ioctl(c, ioctl),
+        enodev_stop,
+        None,
+        enodev_mmap,
+        D_DISK,
+        0,
+        Some(seltrue_kqfilter),
+    )
+}
+
+/// `cdev_disk_init(0, n)` for a disk driver that is not built at all, as
+/// [`bdev_disk_init_absent`]: [`cdev_disk_init`]'s entry with a count of 0.
+pub const fn cdev_disk_init_absent() -> Cdevsw {
+    cdev(
+        enxio_open,
+        enxio_close,
+        enxio_rw,
+        enxio_rw,
+        enxio_ioctl,
         enodev_stop,
         None,
         enodev_mmap,
@@ -1293,6 +1331,37 @@ mod tests {
         let b = bdev_notdef();
         assert!(b.d_psize.is_none());
         assert_eq!((b.d_close)(NODEV, 0, 0, None), Err(Errno::ENODEV));
+    }
+
+    fn dump_ok(_: Dev, _: Daddr, _: *mut u8, _: usize) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    /// A disk driver that is not built (arm64's `wd`, `NWD` 0) answers as the entries the
+    /// macros write for a count of 0: `ENXIO` from every `dev_init` entry, `ENODEV` from
+    /// the ones the macro always fills with `enodev`, no size, `D_DISK`.
+    #[test]
+    fn absent_disk_is_a_count_of_zero() {
+        let tp = Tty::new();
+        let null = core::ptr::null_mut();
+
+        let zero = bdev_disk_init(0, open_ok, close_ok, |_| {}, ioctl_ok, dump_ok, |_| 1);
+        for b in [bdev_disk_init_absent(), zero] {
+            assert_eq!((b.d_close)(NODEV, 0, 0, None), Err(Errno::ENXIO));
+            assert_eq!((b.d_dump)(NODEV, 0, null, 0), Err(Errno::ENXIO));
+            assert!(b.d_psize.is_none());
+            assert_eq!(b.d_type, D_DISK);
+        }
+
+        let zero = cdev_disk_init(0, open_ok, close_ok, rw_ok, rw_ok, ioctl_ok);
+        for c in [cdev_disk_init_absent(), zero] {
+            assert_eq!((c.d_close)(NODEV, 0, 0, None), Err(Errno::ENXIO));
+            assert_eq!((c.d_stop)(&tp, 0), Err(Errno::ENODEV));
+            assert!(c.d_tty.is_none());
+            assert_eq!((c.d_mmap)(NODEV, 0, 0), None);
+            assert_eq!((c.d_type, c.d_flags), (D_DISK, 0));
+            assert!(c.d_kqfilter.is_some());
+        }
     }
 }
 /* </TESTS> */
