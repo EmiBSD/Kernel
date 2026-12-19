@@ -380,7 +380,10 @@ names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that
    is, so its `static X: Typed<D<BsdProcGlue>>` is `bsd`'s (sd(4), cd(4): `sys/bsd/scsi/`);
    the kernel cannot name `bsd` (section 6). The checker accepts such a static under
    `sys/bsd/` only for a generic `impl Driver` (`docs/SCAFFOLDING.md`, paid with the glue
-   parameter at N8/N9);
+   parameter at N8/N9). A pseudo-device the C attaches by hand with a fake `cfdata` (rd(4)'s
+   `rdattach`, N7.12b) has no table row: its row is that `static Cfdata` in the glue file,
+   `Cfdata::new(..).native(&X)` naming the file's own `Typed<D<BsdProcGlue>>`, which the
+   checker reads as the driver's row and lists `by hand`;
 2. more hand-written `impl DriverOps` than the ratchet allows (18 at N7.6, falling to 0 at
    N7.14): a new driver is a `Driver`;
 3. a driver file outside the directory of its source's name (section 2);

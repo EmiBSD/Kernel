@@ -1712,6 +1712,44 @@ fn item_names(toks: &[Tok]) -> HashSet<String> {
     names
 }
 
+/// The name of the free item an outer attribute decorates when the `unsafe` at `i` opens
+/// that attribute's argument (`#[unsafe(no_mangle)]`, `#[unsafe(export_name = "..")]`):
+/// past its `]`, any further attributes and the visibility, the keyword and its name.
+fn attributed_item(toks: &[Tok], i: usize) -> Option<String> {
+    if i < 2 || toks[i - 1] != Tok::Punct('[') || toks[i - 2] != Tok::Punct('#') {
+        return None;
+    }
+    let mut k = crate::unsafereport::matching(toks, i - 1)? + 1;
+    loop {
+        match toks.get(k)? {
+            Tok::Punct('#') if toks.get(k + 1) == Some(&Tok::Punct('[')) => {
+                k = crate::unsafereport::matching(toks, k + 1)? + 1;
+            }
+            Tok::Ident(w) if w == "pub" => {
+                k += 1;
+                if toks.get(k) == Some(&Tok::Punct('(')) {
+                    k = crate::unsafereport::matching(toks, k)? + 1;
+                }
+            }
+            Tok::Ident(w) if matches!(w.as_str(), "unsafe" | "extern" | "mut") => k += 1,
+            Tok::Str(_) => k += 1,
+            Tok::Ident(kw)
+                if matches!(kw.as_str(), "static" | "fn" | "const" | "struct" | "enum") =>
+            {
+                return match toks.get(k + 1)? {
+                    Tok::Ident(name) if name == "mut" => match toks.get(k + 2)? {
+                        Tok::Ident(name) => Some(name.clone()),
+                        _ => None,
+                    },
+                    Tok::Ident(name) => Some(name.clone()),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// U34 (the user, 2026-11-28): a `redesigned` module of `bsd` may keep `unsafe` when its row
 /// lists every item that still holds it, with the milestone that removes it. Errors when the
 /// row is on a module that may not carry one (not `bsd`, not `redesigned`, or `forbid`, which
@@ -1745,6 +1783,13 @@ fn unsafe_left_errors(
         }
         let mut covers: Vec<&str> = Vec::new();
         if let Some(item) = enclosing_item(toks, i)
+            && let Some(l) = listed.get(item.as_str())
+        {
+            covers.push(l);
+        }
+        // An outer attribute (`#[unsafe(export_name = ..)]`) is part of the item it
+        // decorates, as Rust's grammar has it: that item covers it.
+        if let Some(item) = attributed_item(toks, i)
             && let Some(l) = listed.get(item.as_str())
         {
             covers.push(l);
@@ -3288,6 +3333,50 @@ mod tests {
         // An `unsafe impl` for a type no item lists is not covered.
         let more =
             format!("{src}\npub struct Other;\n// SAFETY: x\nunsafe impl Sync for Other {{}}\n");
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&more),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+    }
+
+    /// N7.12b: an outer `#[unsafe(..)]` attribute is covered by the item it decorates, as
+    /// the item's own `unsafe`; an unlisted one is not.
+    #[test]
+    fn unsafe_left_covers_an_items_unsafe_attribute() {
+        #[derive(Deserialize)]
+        struct L {
+            module: Vec<Module>,
+        }
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/dev/x/legacy.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "ROOT_IMAGE", paid_by = "N9" },
+                { item = "entry", paid_by = "N9" },
+            ]
+        "#,
+        )
+        .unwrap();
+        let milestones = roadmap_milestones("| **N9 Delete bsd** | x |\n");
+        let src = r#"
+            /// The image.
+            #[cfg(feature = "miniroot")]
+            #[unsafe(export_name = "rd_root_image")]
+            static ROOT_IMAGE: [u64; 4] = [0; 4];
+            #[unsafe(no_mangle)]
+            #[inline(never)]
+            pub(crate) extern "C" fn entry() {}
+        "#;
+        let lexed = crate::unsafereport::lex_pos(src);
+        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
+        assert!(e.is_empty(), "{e:?}");
+        let more = format!("{src}\n#[unsafe(export_name = \"x\")]\nstatic OTHER: u32 = 0;\n");
         let e = unsafe_left_errors(
             &l.module[0],
             false,
