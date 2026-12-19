@@ -156,7 +156,7 @@
 //! - `_dmamap_sync`'s segment walk and bounce pages belong to a loaded map (the streaming
 //!   half, `kernel::dev::bus_dma` at N7.3a); a buffer of its own memory has neither, so its
 //!   sync is the C's per-segment switch over one range. `dc ivac` (`cpu_dcache_inv_range`,
-//!   `bsd`'s `unsafe fn`, it discards dirty lines) is `hal`'s for this caller alone
+//!   which discards dirty lines; `bsd`'s `unsafe fn` until N7.11c) is `hal`'s for this caller alone
 //!   (`arch/arm64/cpufunc.rs`'s `cpu_dcache_inv_dma`), over lines that lie inside the
 //!   buffer's own page-aligned mapping.
 //! - N7.11c: the barrier of a coherent sync and of a `POSTREAD`, the C's `membar_sync()`, is

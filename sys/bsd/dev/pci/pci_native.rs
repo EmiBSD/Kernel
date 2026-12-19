@@ -136,8 +136,9 @@
 //!   kernel's [`PciArgs`] lent to a legacy driver as LZ's `struct pci_attach_args`, on the
 //!   stack for the call, with the function's legacy tags.
 //! - The legacy tags of a function ([`PciLegacyTags`], read from the kernel's
-//!   [`PciArgs::legacy`] slot: the bus spaces a BAR is mapped through and the DMA tag, with
-//!   the kernel's view of that tag, a `LegacyDmaMemory`, cached per tag). No host writes the
+//!   [`PciArgs::legacy`] slot: the bus spaces a BAR is mapped through and the DMA tag; the
+//!   kernel's tag is the function's own `PciArgs::dmat`, lent as `pa_dmaref`, and since
+//!   N7.11c every such tag is the kernel's, so no legacy tag has a kernel view). No host writes the
 //!   slot since acpipci's offer went (N7.7d) and pciecam's (N7.11b), and `pci_legacy_offer`,
 //!   its writer, went at N7.11b part G with no caller but its tests: the readers stay, the
 //!   presenter's `legacy_args` and `pci_find_device` (pciide's), which `panic(9)` on a
@@ -194,11 +195,9 @@ use kernel::dev::pci::pci_map::{
 };
 pub use kernel::dev::pci::pcivar::PciIntrStr;
 use kernel::dev::pci::pcivar::{
-    DmaRef, PciArgs, PciBusArgs, PciChipsetRef, PciEstablished, PciIntr, PciSpace,
-    Pcitag as NativeTag,
+    PciArgs, PciBusArgs, PciChipsetRef, PciEstablished, PciIntr, PciSpace, Pcitag as NativeTag,
 };
 
-use crate::dev::bus_dma_native::LegacyDmaMemory;
 use crate::dev::pci::pcireg::{PCI_MAPREG_TYPE, PCI_MAPREG_TYPE_IO};
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PciAttachArgs, PciMatchid, Pcireg,
@@ -207,8 +206,7 @@ use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_sched::cpu_number_of;
 use crate::kern::subr_prf::panic;
 use crate::machine::bus::{
-    BusAddr, BusDmaTag, BusSize, BusSpaceHandle, BusSpaceTag, bus_dma_tag_coherent_copy,
-    bus_space_map,
+    BusAddr, BusDmaTag, BusSize, BusSpaceHandle, BusSpaceTag, bus_space_map,
 };
 use crate::machine::cpu::CpuInfo;
 use crate::machine::intr::NativeIntrHandle;
@@ -259,46 +257,8 @@ struct PciCookie {
     est: PciEstablished,
 }
 
-/// \[`IPL_VM`\] the kernel's view of each legacy DMA tag a host offered, by the caller's key
-/// (the tag's address): one wrapper per tag, so a rescan leaks nothing new.
-static DMA_REFS: Mutexed<Vec<(usize, &'static LegacyDmaMemory)>> = Mutexed::new(IPL_VM, Vec::new());
-
 /// \[`IPL_VM`\] one leaked handle per extent lent to a front (`pa_ioex`, ...).
 static EXTENTS: Mutexed<Vec<&'static ExtentHandle>> = Mutexed::new(IPL_VM, Vec::new());
-
-/// The kernel's view of the legacy DMA tag `tag` (known by `key`, its address): the cached
-/// wrapper, or a new one, leaked (a function's tag lives as long as the C's). Also the FDT
-/// offer's `fa_dmat` (`FdtOffer::dma_tag`, N7.3d's virtio_mmio).
-pub(crate) fn dma_ref(tag: BusDmaTag, key: usize) -> DmaRef {
-    if let Some(&(_, m)) = DMA_REFS.lock().iter().find(|(k, _)| *k == key) {
-        return m;
-    }
-    let Some(m) = MBox::new(M_DEVBUF, M_WAITOK, LegacyDmaMemory::new(tag)) else {
-        panic(format_args!("pci: out of memory for a DMA tag"));
-    };
-    let mut g = DMA_REFS.lock();
-    // Autoconfiguration is serial: no other offer made one for this key meanwhile.
-    if let Some(&(_, old)) = g.iter().find(|(k, _)| *k == key) {
-        return old;
-    }
-    let m: &'static LegacyDmaMemory = MBox::leak(m);
-    g.push((key, m));
-    m
-}
-
-/// The kernel's view of `of`'s coherent copy (`DmaTag::coherent` of a legacy tag that is not
-/// coherent, N7.11a): the machine's copy of `of`'s tag with `BUS_DMA_COHERENT`
-/// ([`bus_dma_tag_coherent_copy`]), made at the first call and cached under `of`'s address
-/// with its low bit set (a view's address is aligned, so no offered tag's key is the same):
-/// a second call makes no second copy, and `pci_legacy_dmat` finds the copy's view as it
-/// finds every offered tag's.
-pub(crate) fn coherent_dma_ref(of: &'static LegacyDmaMemory) -> DmaRef {
-    let key = ptr::from_ref(of).addr() | 1;
-    if let Some(&(_, m)) = DMA_REFS.lock().iter().find(|(k, _)| *k == key) {
-        return m;
-    }
-    dma_ref(bus_dma_tag_coherent_copy(of.tag()), key)
-}
 
 /// The `&'static` lent to a front for the extent `h`: one leaked handle per extent.
 fn extent_ref(h: &ExtentHandle) -> &'static ExtentHandle {
@@ -315,19 +275,6 @@ fn extent_ref(h: &ExtentHandle) -> &'static ExtentHandle {
     let r: &'static ExtentHandle = MBox::leak(b);
     g.push(r);
     r
-}
-
-/// The C's incoming `pa->pa_dmat` of a host's probe hook: the legacy tag whose kernel view
-/// is `pa.dmat` (a bridge's function's tag, which the kernel's ppb(4) passes to its bus),
-/// found by the view's identity among the offered ones; `None` for a view no offer made
-/// (the host's own bus), where the hook starts from the host's tag.
-pub fn pci_legacy_dmat(pa: &PciArgs) -> Option<BusDmaTag> {
-    let d = pa.dmat?;
-    DMA_REFS
-        .lock()
-        .iter()
-        .find(|&&(_, m)| ptr::addr_eq(ptr::from_ref(m), ptr::from_ref(d)))
-        .map(|&(_, m)| m.tag())
 }
 
 /// The legacy tags a host's probe hook set on `pa`; `panic(9)` for a function no hook
@@ -620,11 +567,10 @@ pub unsafe fn pci_intr_disestablish(pc: PciChipsetTag, cookie: NonNull<c_void>) 
     free(cookie.cast(), M_DEVBUF, size_of::<PciCookie>());
 }
 
-/// Host tests: the extents and DMA wrappers lent so far forgotten (never freed: a front may
-/// still hold them); called by the tests that offer tags.
+/// Host tests: the extents lent so far forgotten (never freed: a front may still hold
+/// them); called by the tests that offer tags.
 #[cfg(test)]
 pub(crate) fn pci_native_test_reset() {
-    core::mem::forget(core::mem::take(&mut *DMA_REFS.lock()));
     core::mem::forget(core::mem::take(&mut *EXTENTS.lock()));
 }
 /* </CODE> */
@@ -634,8 +580,8 @@ pub(crate) fn pci_native_test_reset() {
 pub(crate) mod tests {
     // Host tests of the edge over a one-bus host built here: the tag and configuration
     // wrappers, the presenter (the legacy arguments a front gets, its flags carried back to
-    // the kernel's), the BAR mapped through the host's translation, the DMA wrapper and the
-    // extent handles cached, a refused establish. [`attach_args`] is shared with `if_em_hw`'s
+    // the kernel's), the BAR mapped through the host's translation, the extent handles
+    // cached, a refused establish. [`attach_args`] is shared with `if_em_hw`'s
     // tests (as `pci_map::tests::attach_args`).
 
     use std::boxed::Box;
@@ -644,6 +590,7 @@ pub(crate) mod tests {
     use std::{assert, assert_eq};
 
     use kernel::base::extent::Extent;
+    use kernel::dev::bus_dma::FakeDmaTag;
     use kernel::dev::device::DevRef;
     use kernel::dev::pci::pcivar::{PciBridge, PciChipset, PciIntrKind};
     use sysdefs::base::types::Paddr;
@@ -832,14 +779,15 @@ pub(crate) mod tests {
         pa.id = pc.conf_read(pa.tag, 0);
         pa.intrpin = 1;
         pa.rawintrpin = 1;
-        // What a host's probe hook set before N7.11b part G: the slot and the cached view of
-        // the DMA tag, keyed by the tag's address (1 here).
+        // What a host's probe hook set before N7.11b part G: the slot, and the function's
+        // kernel tag (since N7.11c every `PciArgs::dmat` is a tag of the kernel's).
         let tags = PciLegacyTags {
             iot: Default::default(),
             memt: Default::default(),
             dmat: Default::default(),
         };
-        pa.dmat = Some(dma_ref(tags.dmat, 1));
+        let fake: &'static &'static FakeDmaTag = Box::leak(Box::new(FakeDmaTag::make()));
+        pa.dmat = Some(fake);
         let tags = MArc::new(M_DEVBUF, M_WAITOK, tags).expect("legacy tags");
         let _ = pa.legacy().set(MArc::erase(tags));
         pa
@@ -898,8 +846,8 @@ pub(crate) mod tests {
         assert!(MArc::ptr_eq(lpa.pa_memex.unwrap(), &ex));
         assert!(lpa.pa_ioex.is_none());
 
-        // The same extent and the same DMA tag are lent through the same leaked handle and
-        // wrapper, a second presentation leaking nothing new.
+        // The same extent is lent through the same leaked handle, and the same DMA tag, a
+        // second presentation leaking nothing new.
         let again = presented(&pa);
         assert!(ptr::eq(again.pa_memex.unwrap(), lpa.pa_memex.unwrap()));
         assert!(ptr::addr_eq(
@@ -907,37 +855,9 @@ pub(crate) mod tests {
             lpa.pa_dmaref.unwrap()
         ));
         assert_eq!(EXTENTS.lock().len(), 1);
-        assert_eq!(DMA_REFS.lock().len(), 1);
 
         // Another type is not the presenter's.
         assert!(!present(&5u32, &mut |_| {}));
-        pci_native_test_reset();
-    }
-
-    #[test]
-    fn a_hook_behind_a_bridge_starts_from_the_bridges_tag() {
-        let _g = setup_real_memory();
-        pci_native_test_reset();
-        let pc = TestChipset::with(3, 0, 0x1000_1af4, 0x1000, 0x1000_0000);
-        // On the host's own bus the incoming view is none: the hook starts from the host's.
-        let bus = bus_args(pc);
-        let root = PciArgs::new(&bus, 3, 0, pc.make_tag(0, 3, 0));
-        assert!(pci_legacy_dmat(&root).is_none());
-
-        // A bridge's function offered its tag; ppb(4) passes its view to the bus behind it,
-        // whose functions' hooks find the bridge's legacy tag again.
-        let bridge = offered(pc);
-        let mut behind = bus_args(pc);
-        behind.bus = 1;
-        behind.dmat = bridge.dmat;
-        let pa = PciArgs::new(&behind, 0, 0, pc.make_tag(1, 0, 0));
-        assert_eq!(pci_legacy_dmat(&pa), Some(Default::default()));
-
-        // A view no offer made (a kernel tag) is not the edge's: the host's again.
-        let other: DmaRef = Box::leak(Box::new(LegacyDmaMemory::new(Default::default())));
-        behind.dmat = Some(other);
-        let pa = PciArgs::new(&behind, 0, 0, pc.make_tag(1, 0, 0));
-        assert!(pci_legacy_dmat(&pa).is_none());
         pci_native_test_reset();
     }
 

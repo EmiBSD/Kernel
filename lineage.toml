@@ -1127,6 +1127,22 @@ lz = "sys/arch/arm64/arm64/cpufunc.rs::cpu_icache_sync_range"
 native = ["cpu_icache_sync_range"]
 kind = "split"
 
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpufunc.rs::dcache_line_size"
+native = ["cache_handle_range"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpufunc.rs::dcache_range"
+native = ["cache_handle_range"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/cpufunc.rs::cpu_dcache_inv_range"
+native = []
+kind = "dropped"
+reason = "N7.11c: its last caller was bsd's bus_dma (_dmamap_sync_segment's POSTREAD); the kernel's tag (sys/kernel/dev/arm64/bus_dma.rs) cleans and invalidates there with hal's cpu_dcache_wbinv_range (dc civac: the same as ivac on the clean lines the C presumes, and it never discards a neighbour's store; docs/OPENBSD_BUGS.md row 2000), and a DmaBuf's own discard is hal's cpu_dcache_inv_dma; nothing userland sees changes"
+
 [[module]]
 rust = "sys/hal/arch/arm64/pmap/layout.rs"
 crate = "hal"
@@ -1647,12 +1663,6 @@ adapted_by = ["sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/disk.rs", "sys/
 notes = "N7.11c: cpu_configure calls the kernel's bus_dma_init and bus_dma_selftest over the kernel's MAINBUS_DMA_TAG (bsd's bus_dma_init and selftest::bus_dma_check no longer on arm64's path) and registers no FdtOffer; N7.2b2b: cpu_configure switches the kernel's backward-uptime check on under feature qemu (bsd's N4.8a copy of agtimer_startclock did; not in LZ). M4/M5: cpu_configure as far as the interrupts go; M7b: cpu_configure in the C's order (splhigh, softintr_init, config_rootfound(\"mainbus\"), cold = 0, spl0; the GIC and the generic timer now attach through mainbus, attach_interrupt_controller and attach_timer are gone); unmap_startup (with codepatch_disable) and cpu_identify_cleanup reported; M7b: bus_dma_init runs (then selftest bus_dma_check on mainbus_dma_tag under feature qemu); device_register (empty, as in C) through machine::autoconf; nam2blk[]; diskconf waits for disks; cold lives in sys/systm.rs; M8: diskconf (setroot without a boot device; dumpconf reported); M10e: diskconf with NFSCLIENT: the interface whose MAC is bootmac (BOOTMAC, a StaticCell nothing fills under Limine) becomes the boot device through parsedisk; M11a: cpu_identify_cleanup runs (cpu.rs); cryptox_setup (CRYPTO with arm64_has_aes) still not called; N7.boot9: diskconf calls the kernel's dumpconf (kernel::base::boot) where LZ reported it unported; N7.2c c2: cpu_configure stores the kernel's cpu_identify_cleanup's (hwcap, hwcap2) in exec_elf's HWCAP/HWCAP2 (P85)"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/arm64/bus_dma.rs"
-lz = ["sys/arch/arm64/arm64/bus_dma.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/pmap/layout.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/types.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/net/mbuf.rs"]
-
-[[module]]
 rust = "sys/bsd/arch/arm64/arm64/bus_space.rs"
 lz = ["sys/arch/arm64/arm64/bus_space.rs"]
 status = "redesigned"
@@ -1679,10 +1689,10 @@ notes = "N7.7h: wd(4) is built for machine_x86 only (bsd's SCSI edge, whose pool
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
-adapted_by = ["sys/hal/arch/arm64/cpufunc.rs", "sys/hal/arch/arm64/pmap/cpufunc.rs", "sys/hal/arch/arm64/smccc.rs"]
+adapted_by = ["sys/hal/arch/arm64/cpufunc.rs", "sys/hal/arch/arm64/pmap/cpufunc.rs", "sys/hal/arch/arm64/smccc.rs", "sys/kernel/dev/arm64/bus_dma.rs"]
 lz = ["sys/arch/arm64/arm64/cpufunc.rs"]
 status = "adapted"
-notes = "TLB invalidations and cpu_setttb as asm! blocks (no RETGUARD, no CPTAG_REPEAT_TLBI codepatch until M4); M6-b2: cpu_icache_sync_range (line sizes from CTR_EL0); M7b: cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_dcache_inv_range (unsafe: it discards dirty lines) for bus_dma, the cache_handle_range macro as dcache_range! with dcache_line_size read from CTR_EL0; M16f: cpu_idcache_wbinv_range (idcache_line_size from CTR_EL0), called by pmap_kenter_cache for non-cacheable mappings of managed pages (agintc's tables); N4.8b: cpu_wfi, the four TLB flushes and the non-discarding cache operations are hal's (hal::arch::arm64::cpufunc), re-exported; smc_call, hvc_call, cpu_setttb and cpu_dcache_inv_range stay (unsafe fn or firmware calls, until typed); N7.2c c1: smc_call and hvc_call go into hal's smccc trap"
+notes = "N7.11c: cpu_dcache_inv_range (bsd's bus_dma its last caller; the kernel's tag runs hal's cpu_dcache_wbinv_range at POSTREAD, row 2000) and cpu_setttb (no caller; hal's pmap switches TTBR0 itself) deleted with dcache_line_size and dcache_range!: the module is hal's re-exports alone; TLB invalidations and cpu_setttb as asm! blocks (no RETGUARD, no CPTAG_REPEAT_TLBI codepatch until M4); M6-b2: cpu_icache_sync_range (line sizes from CTR_EL0); M7b: cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_dcache_inv_range (unsafe: it discards dirty lines) for bus_dma, the cache_handle_range macro as dcache_range! with dcache_line_size read from CTR_EL0; M16f: cpu_idcache_wbinv_range (idcache_line_size from CTR_EL0), called by pmap_kenter_cache for non-cacheable mappings of managed pages (agintc's tables); N4.8b: cpu_wfi, the four TLB flushes and the non-discarding cache operations are hal's (hal::arch::arm64::cpufunc), re-exported; smc_call, hvc_call, cpu_setttb and cpu_dcache_inv_range stay (unsafe fn or firmware calls, until typed); N7.2c c1: smc_call and hvc_call go into hal's smccc trap"
 
 [[module]]
 rust = "sys/hal/arch/arm64/cpufunc.rs"
@@ -6445,7 +6455,7 @@ unsafe_left = [
     { item = "pci_intr_establish_cpu", paid_by = "N7" },
     { item = "pci_intr_disestablish", paid_by = "N7" },
 ]
-notes = "N7.11b part G: pci_legacy_offer, the slot's writer, gone (no caller but its tests; the tests fill PciArgs::legacy themselves); PciLegacyTags stays, the type legacy_args and pci_find_device read the slot as; N7.3d: dma_ref pub(crate), for BsdFdtOffer::dma_tag; N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam); N7.11a: coherent_dma_ref, the view of a legacy tag's coherent copy (DmaTag::coherent of a tag that is not coherent, for acpi(4)'s _CCA: the machine's bus_dma_tag_coherent_copy, cached in DMA_REFS under the asking view's address with its low bit set, so pci_legacy_dmat finds it)"
+notes = "N7.11c: DMA_REFS, dma_ref, coherent_dma_ref and pci_legacy_dmat gone with bsd's DMA edge (every PciArgs::dmat is a tag of the kernel's; pa_dmaref lends it as is); N7.11b part G: pci_legacy_offer, the slot's writer, gone (no caller but its tests; the tests fill PciArgs::legacy themselves); PciLegacyTags stays, the type legacy_args and pci_find_device read the slot as; N7.3d: dma_ref pub(crate), for BsdFdtOffer::dma_tag; N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam); N7.11a: coherent_dma_ref, the view of a legacy tag's coherent copy (DmaTag::coherent of a tag that is not coherent, for acpi(4)'s _CCA: the machine's bus_dma_tag_coherent_copy, cached in DMA_REFS under the asking view's address with its low bit set, so pci_legacy_dmat finds it)"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pcivar.rs"
@@ -20380,10 +20390,6 @@ reason = "host test helper: hex decoding for the known-answer vectors of sys/cry
 [[extra]]
 rust = "sys/bsd/dev/consfile.rs"
 reason = "stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
-
-[[extra]]
-rust = "sys/bsd/dev/bus_dma_native.rs"
-reason = "N7.3d: moved from sys/bsd/dev/pv/virtio_native.rs (git mv), the DMA edge being all that is left; the transport half gone with bsd's virtio transports (LegacyTransport, VecRecord, softc_of, legacy_transport, native_vec_intr, virtio_config_found, present, native_config_change, shadow_fill and the presenter's test), the DMA edge left (LegacyDmaMemory and LegacyMap: the DmaMemory, DmaTag and DmaMap bridges, for the kernel's transports, the PCI fronts and pciecam; scaffolding until N7.11); N7.3a: scaffolding (docs/SCAFFOLDING.md, virtio's legacy edge): a kernel virtio child (kernel::dev::pv) under bsd's legacy transports: LegacyTransport (the VirtioTransport bridge over struct virtio_ops and the softc members, the shadow queues, sc_native), LegacyDmaMemory (the DmaMemory bridge over the transport's sc_dmat), legacy_transport, virtio_config_found (the transports' config_found with a kernel VirtioArgs) and the virtio presenter of the shim's door; N7.3b: the map half (impl DmaTag for LegacyDmaMemory, LegacyMap: the DmaTag and DmaMap bridges) and a kernel child's own vectors (intr_establish, VecRecord, native_vec_intr); N7.5a/N7.5b: LegacyMap::load_raw (bus_dmamap_load_raw of device addresses, its raw flag making a sync a fence alone), first used by the kernel's pciecam's MSI doorbell; N7.5d: LegacyDmaMemory::new, also a PCI function's tag for the PCI edge (dev/pci/pci_native.rs); N7.4c: LegacyMap::load (bus_dmamap_load of a SCSI transfer's data for the kernel's XsMap: vioblk, vioscsi); no OpenBSD or LZ source; gone with the native transports (N7.3d); N7.10a.h: LegacyDmaMemory's DmaTag::memory answers the record itself (scaffolding row, PCI's legacy edge); N7.11a: LegacyDmaMemory's DmaTag::coherent (the kernel's acpi(4) for a device whose _CCA says so): itself when its tag is coherent, else the view of the machine's coherent copy (bus_dma_tag_coherent_copy, dev/pci/pci_native.rs's coherent_dma_ref; scaffolding row)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"

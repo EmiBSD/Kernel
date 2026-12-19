@@ -177,8 +177,9 @@
 //! when the boot memory map is a type (N9).
 //!
 //! A bus's DMA memory provider (`hal::dev::dma::DmaMemory`, N7.0) is a seventh, a value the kernel
-//! passes (`kernel::vm::km::bus_dma_memory`; since N7.3a also `bsd`'s `LegacyDmaMemory`, a
-//! legacy bus's tag for a kernel driver, the virtio transports' since N7.3d; the SMMU's at N7.11): a block
+//! passes (`kernel::vm::km::bus_dma_memory`; the kernel's bus tags,
+//! `kernel::dev::arm64::bus_dma::BusDmaTag`, over it since N7.11c, where `bsd`'s
+//! `LegacyDmaMemory` was from N7.3a; the SMMU's since N7.11b): a block
 //! it answers is `len` bytes at `va` of kernel memory mapped read and write
 //! for the CPU, holding no Rust object (pages of the page system no pool, `KmBuf` or `malloc`
 //! holds), whose frames are the bus addresses of its one segment, the caller's alone until
