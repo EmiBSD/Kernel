@@ -3404,6 +3404,27 @@ mod tests {
         );
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("not covered"), "{e:?}");
+        // Listed as `S::entry`, the method covers its own attribute.
+        let with_method: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/dev/x/legacy.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "ROOT_IMAGE", paid_by = "N9" },
+                { item = "entry", paid_by = "N9" },
+                { item = "S::entry", paid_by = "N9" },
+            ]
+        "#,
+        )
+        .unwrap();
+        let e = unsafe_left_errors(
+            &with_method.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&method),
+            &milestones,
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     /// N7.4f: a listed `unsafe trait` covers its declaration and its default methods' blocks,
