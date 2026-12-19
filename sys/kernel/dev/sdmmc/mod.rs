@@ -23,6 +23,8 @@
 
 pub mod sdhcreg;
 pub mod sdmmc_ioreg;
+pub mod sdmmcchip;
 pub mod sdmmcdevs;
 pub mod sdmmcreg;
+pub mod sdmmcvar;
 /* </CODE> */

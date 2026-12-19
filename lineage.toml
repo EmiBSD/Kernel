@@ -34501,3 +34501,161 @@ crate = "kernel"
 lz = ["sys/dev/sdmmc/sdmmcdevs.rs"]
 status = "redesigned"
 notes = "N7.7d: the SDIO vendor and product ids (the generated header written by hand) moved out of bsd as they were, the generator's banner above the licence zone; reference-backed test; 0 unsafe"
+
+[[module]]
+rust = "sys/kernel/dev/sdmmc/sdmmcchip.rs"
+crate = "kernel"
+lz = ["sys/dev/sdmmc/sdmmcchip.rs"]
+status = "redesigned"
+notes = "N7.7d: struct sdmmc_chip_functions with its handle is the trait SdmmcChip (U361: one method per entry; card_intr_mask's NULL test is has_card_intr, execute_tuning's default answers EINVAL, bug 1806; hibernate_init not written, HIBERNATE not compiled); struct sdmmcbus_attach_args lends the chip as a boxed trait object in a LoanSlot (saa_adapter's idiom), no dmap and no cookies[] (U369); the Sdmmcbus marker; reference-backed test"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::SdmmcChipFunctions"
+native = ["SdmmcChip"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::SdmmcChipsetHandle"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::SdmmcChipsetTag"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::SdmmcChipSetFn"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::HibernateInitFn"
+native = []
+kind = "dropped"
+reason = "HIBERNATE is not compiled (amd64 alone has it): N10 writes hibernate_init with sdmmc_scsi_hibernate_io and sdmmc_mem_hibernate_write, as a method of SdmmcChip; userland sees nothing"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::SdmmcbusAttachArgs::new"
+native = []
+kind = "dropped"
+reason = "the zeroed attach arguments: a host builds them whole with its chip (bzero then every field set, as the C's attach does); no caller is left"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_host_reset"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_host_ocr"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_host_maxblklen"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_card_detect"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_bus_power"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_bus_clock"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_bus_width"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_exec_command"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_card_intr_mask"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_card_intr_ack"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_signal_voltage"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_execute_tuning"
+native = ["SdmmcChip"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/sdmmc/sdmmcvar.rs"
+crate = "kernel"
+lz = ["sys/dev/sdmmc/sdmmcvar.rs"]
+status = "redesigned"
+notes = "N7.7d: the CSD, CID, SCR and CIS records, SCF_* (u32), SFF_*, SMF_*, SMC_CAPS_*, IPL_SDMMC, SDMMC_MAXNSEGS; struct sdmmc_command borrows its data for the run (CmdData: none, a PIO slice, or the bus map's segments; c_task, c_resid, c_buf gone); struct sdmmc_function is Function, a plain record of the bus's list named by FnId (no sc pointer, no link, no cookie, child a DevRef); the ioctl records and numbers not written (SDMMC_IOCTL not configured, U369); reference-backed test"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::SdmmcFunction"
+native = ["Function", "FnId"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::SdmmcCommand::new"
+native = ["SdmmcCommand::new", "SdmmcCommand::with_data"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::BioSdmmcCommand"
+native = []
+kind = "dropped"
+reason = "SDMMC_IOCTL is not configured: no bio_register, and the structure embeds the kernel's own command record (U369); userland reaches no sdmmc ioctl"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::BioSdmmcDebug"
+native = []
+kind = "dropped"
+reason = "SDMMC_IOCTL is not configured (U369); userland reaches no sdmmc ioctl"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::SDIOCEXECMMC"
+native = []
+kind = "dropped"
+reason = "SDMMC_IOCTL is not configured (U369): no ioctl handler, the number unused"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::SDIOCEXECAPP"
+native = []
+kind = "dropped"
+reason = "SDMMC_IOCTL is not configured (U369): no ioctl handler, the number unused"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::SDIOCSETDEBUG"
+native = []
+kind = "dropped"
+reason = "SDMMC_IOCTL is not configured (U369): no ioctl handler, the number unused"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::BIO_SDMMC_COMMAND_SIZE"
+native = []
+kind = "dropped"
+reason = "the LP64 size behind SDIOCEXECMMC, not written with it (U369)"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcvar.rs::BIO_SDMMC_DEBUG_SIZE"
+native = []
+kind = "dropped"
+reason = "the LP64 size behind SDIOCSETDEBUG, not written with it (U369)"
