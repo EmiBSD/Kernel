@@ -4914,6 +4914,13 @@ status = "redesigned"
 notes = "N7.13 (F1-F3, the user, 2026-12-19): the boot loader's random data in the image, out of bsd's dev/rnd.rs and kern/init_main.rs: entropy_pool0 (ENTROPY_POOL0, [AtomicU32; 2048]), rs_buf0 (RS_BUF0, [AtomicU8; 1024]) and __guard_local (GUARD_LOCAL, AtomicI64, export_name __guard_local) in .openbsd.randomdata, private, atomics so no volatile read is needed; pool_seed, rs_seed, guard_filled, clear_seeds (_rs_clearseed of both seeds: atomic stores through the direct map's view of each page, alias, where the C maps a temporary km_alloc page; panics _rs_clearseed on a page with no frame or outside the direct map, LZ's deviation) and text_sample (the words below etext from the pmap's record of the image, KernelImage::text_end in arm64's IMAGE[3], kernel_text, read as bytes: OPENBSD_BUGS row 29 kept); 6 unsafe (3 link_section, 1 export_name, alias, read_text); host: no section, alias the identity, text_sample false"
 
 [[module]]
+rust = "sys/kernel/dev/rnd.rs"
+crate = "kernel"
+lz = ["sys/dev/rnd.rs"]
+status = "redesigned"
+notes = "N7.13: rnd(4) written for the kernel from rnd.c with LZ's shape as reference: the generator's state one RsState inside RS (Mutexed at IPL_HIGH; StaticCell, rs_state, rndlock_enter/leave and the host spin flag gone; _rs_stir takes Option<&mut RsState>), the input ring one Ring and the pool an EntropyPool of atomics (Relaxed: the C's lock-free races), their methods over instances the tests make; secrets in Wiped (explicit_bzero on drop, every return path), the read/write buffer a PoolBuf (MArray M_TEMP, M_WAITOK panics on failure as ifmedia_ioctl); arc4random_ctx_new by value (Arc4randomCtx, ChachaCtx wiped on drop); boot seed, guard and text through hal::mem::randomdata (no unsafe); cpu_rnd_messybits through hal::cpu::timer::readcnt64 (N12 row); getentropy's buffer wiped on every return (OPENBSD_BUGS row 1980); RandomRead/RandomWrite Filter<G> with RndFiltops<G>::READ/WRITE; KernelRandom implements hal::random::Random (RANDOM)"
+
+[[module]]
 rust = "sys/bsd/dev/ofw/ofw_misc.rs"
 lz = ["sys/dev/ofw/ofw_misc.rs"]
 status = "inherited"
