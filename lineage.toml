@@ -10219,16 +10219,8 @@ kind = "renamed"
 [[module]]
 rust = "sys/bsd/dev/vnd.rs"
 lz = ["sys/dev/vnd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/crypto/blf.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/disk.rs"]
-notes = "N5.3: vnd_rdwr, a private vn_rdwr over b_data's address (vfs_vnops.c:308-340 but the unused aresid == NULL leg), no unsafe: the kernel's vn_rdwr takes a slice and vndstrategy has only the buffer's address; accepted by the main session (D-N5.3-10, review 1 S4); N7 removes it with vnd's redesign"
-
-[[module]]
-rust = "sys/bsd/dev/vndioctl.rs"
-lz = ["sys/dev/vndioctl.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/vndioctl.rs"]
-notes = "N7.12b A: a re-export of sysdefs::dev::vndioctl until vnd(4) moves (part E)"
+status = "redesigned"
+notes = "N7.12b part E: the glue over the kernel's vnd(4) (kernel::dev::vnd): NVND, vndattach and the device switch's entry points under LZ's names over the kernel's, 0 unsafe; LZ's softcs, vnd_rdwr and vndbdevsize's pointer read are gone; docs/SCAFFOLDING.md"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
@@ -32885,6 +32877,42 @@ kind = "split"
 lines = "L314-L324"
 [[module.fn]]
 lz = "sys/dev/rd.rs::copyout_label"
+native = ["ioctl_ret"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/vnd.rs"
+crate = "kernel"
+lz = ["sys/dev/vnd.rs"]
+status = "redesigned"
+notes = "N7.12b part E (N7.7e): vnd.c in the kernel: VndUnit (name, DiskRef, VndState under its Mutexed) in a table vndattach fills once (OnceStatic<MArray>), the file as its vnode's VnodeBufs, the credentials a CredRef, the key a counted schedule (MArc<MBox<BlfCtx>>, wiped on drop); the strategy over BufRef (vn_rdwr over the view, or a bounce and BufRef::data_read/data_write by address); vndbdevsize by VOP_IOCTL(DIOCGDINFO); bugs 1720 (rounding by division), 1721 (key dropped with the configuration), 1722 (VNDIOCGET under the unit's disk lock), 1723 (the key copy wiped on failure)"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::VndSoftc"
+native = ["VndUnit", "VndState"]
+kind = "split"
+lines = "L159-L186"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::VND_SOFTC"
+native = ["VND"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::NUMVND"
+native = ["VND"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::vnd_softc"
+native = ["vnd_unit"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::vndrw"
+native = ["VndState::rw"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::vndencryptbuf"
+native = ["vnd_transfer", "vnd_bounce"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::copyout_label"
 native = ["ioctl_ret"]
 kind = "renamed"
 

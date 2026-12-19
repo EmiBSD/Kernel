@@ -75,6 +75,7 @@ pub mod softraidvar;
 pub mod usb;
 #[cfg(feature = "boot_config")]
 pub mod userconf;
+pub mod vnd;
 pub mod watchdog;
 pub mod wscons;
 pub mod wsfont;

@@ -251,6 +251,17 @@ std::thread_local! {
     static STRATEGY_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
     /// The block devices' strategy of this thread (`None`: the buffer completes at once).
     static BDEV_STRATEGY: core::cell::Cell<Option<fn(super::buf::BufRef)>> = const { core::cell::Cell::new(None) };
+    /// The block devices' `d_ioctl` of this thread (`None`: `ENOTTY`).
+    static BDEV_IOCTL: core::cell::Cell<Option<BdevIoctl>> = const { core::cell::Cell::new(None) };
+}
+
+/// A block device's `d_ioctl` double: the device, the command, the argument's bytes.
+pub type BdevIoctl = fn(Dev, u64, &mut [u8]) -> Result<(), Errno>;
+
+/// Gives this thread's block devices the `d_ioctl` `f` (vnd(4)'s `vndbdevsize` over a disk
+/// double's `DIOCGDINFO`), until the next [`setup`].
+pub fn set_bdev_ioctl(f: Option<BdevIoctl>) {
+    BDEV_IOCTL.with(|c| c.set(f));
 }
 
 /// Makes this thread's next `VOP_STRATEGY` complete its buffer with `e` (`B_ERROR`), as a
@@ -1320,15 +1331,19 @@ impl Devsw<TestGlue> for TestDevsw {
         CLOSES.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+    /// This thread's [`set_bdev_ioctl`] double, `ENOTTY` without one.
     fn bdev_ioctl(
         &self,
-        _dev: Dev,
-        _cmd: u64,
-        _data: &mut [u8],
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
         _fflag: i32,
         _p: &Thread<TestGlue>,
     ) -> Result<(), Errno> {
-        Err(Errno::ENOTTY)
+        match BDEV_IOCTL.with(core::cell::Cell::get) {
+            Some(f) => f(dev, cmd, data),
+            None => Err(Errno::ENOTTY),
+        }
     }
     fn bdev_strategy(&self, bp: IoBuf) {
         if let Some(t) = bp.into_token() {
@@ -1403,6 +1418,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     CREATE_ERROR.with(|c| c.set(None));
     STRATEGY_ERROR.with(|c| c.set(None));
     BDEV_STRATEGY.with(|c| c.set(None));
+    BDEV_IOCTL.with(|c| c.set(None));
     crate::testutil::unveil_done_reset();
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
