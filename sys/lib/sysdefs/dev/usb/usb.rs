@@ -85,8 +85,8 @@
 //!
 //! The descriptors and requests are `__packed` structures of bytes and little-endian byte
 //! pairs (`uWord`, `uDWord`); here they are `#[repr(C)]` structures of `u8` and `[u8; N]`,
-//! declared by [`usb_wire!`](crate::usb_wire) (which makes them [`AbiPod`] and [`UsbPacked`]:
-//! alignment 1, no padding, any bytes a valid value), read and written with
+//! declared by [`usb_wire!`](crate::usb_wire) (which makes them [`AbiPod`] and checks their
+//! alignment of 1: no padding, any bytes a valid value), read and written with
 //! [`ugetw`]/[`usetw`] as the C's `UGETW`/`USETW`.
 //!
 //! ## Deviations
@@ -106,19 +106,24 @@
 //! - N7.10a.d: the header's half of `bsd`'s `usb.rs` (LZ's `usb.rs` shares the header and
 //!   `usb.c`), moved here unchanged so the kernel's USB core and `bsd`'s class drivers name
 //!   one set of wire types. LZ's `unsafe trait UsbWire` and `usb_wire_at` (the byte views)
-//!   stay in `bsd`; here the structures are marked by the safe [`UsbPacked`], which
-//!   [`usb_wire!`](crate::usb_wire) can only give to a structure it proved to have alignment 1
+//!   stayed in `bsd`; here the structures were marked by a safe `UsbPacked`, which
+//!   [`usb_wire!`](crate::usb_wire) gave only to a structure it proved to have alignment 1
 //!   and no padding. LZ's 16 `unsafe impl UsbWire` and 14 `unsafe impl AbiPod` of this
 //!   header's types are now `abi_pod!`'s checked impls (0 `unsafe`).
+//! - N7.10e part Z: `bsd`'s byte views went with USB's legacy edge, their last user, and
+//!   `UsbPacked` with them (no reader left): the kernel reads these structures as
+//!   [`AbiPod`] through `hal::mem::pod`'s checked views, and `usb_wire!` keeps its
+//!   compile-time check of the alignment.
 //!
 //! The members keep the C's names.
+//!
+//! [`AbiPod`]: crate::base::pod::AbiPod
 #![allow(non_snake_case)] // the USB specification's member names, as in C
 
 use core::mem::{align_of, offset_of, size_of};
 
 use crate::abi_pod;
 use crate::base::ioccom::{_ior, _iow, _iowr};
-use crate::base::pod::AbiPod;
 
 /*
  * USB_STACK_VERSION and the bus limits.
@@ -173,13 +178,11 @@ pub const fn usetdw(w: &mut UDWord, v: u32) {
     *w = v.to_le_bytes();
 }
 
-/// A USB wire structure: a request or a descriptor, `__packed` in C: alignment 1, no
-/// padding, every bit pattern a valid value. Implemented only by [`usb_wire!`](crate::usb_wire),
-/// which checks it at compile time; the byte views that trust it are `bsd`'s `UsbWire`.
-pub trait UsbPacked: AbiPod {}
-
-/// Declares the listed structures [`AbiPod`] (the fields tile each with no padding) and
-/// [`UsbPacked`] (alignment 1).
+/// Declares the listed USB wire structures (a request or a descriptor, `__packed` in C)
+/// [`AbiPod`] (the fields tile each with no padding) and checks at compile time that each has
+/// alignment 1.
+///
+/// [`AbiPod`]: crate::base::pod::AbiPod
 #[macro_export]
 macro_rules! usb_wire {
     ($($ty:ident { $($field:ident : $fty:ty),+ $(,)? }),+ $(,)?) => {
@@ -189,7 +192,6 @@ macro_rules! usb_wire {
                 ::core::mem::align_of::<$ty>() == 1,
                 "usb_wire!: a wire structure has alignment 1"
             );
-            impl $crate::dev::usb::usb::UsbPacked for $ty {}
         )+
     };
 }

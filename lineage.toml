@@ -8057,41 +8057,8 @@ kind = "renamed"
 rust = "sys/bsd/dev/usb/usb.rs"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
-unsafe_left = [
-    { item = "UsbWire", paid_by = "N7" },
-    { item = "usb_wire_at", paid_by = "N7" },
-    { item = "impl UsbWire for T", paid_by = "N7" },
-]
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a flip: usb.c is the kernel's (kernel::dev::usb::usb); what stays is usb.h's re-export (sysdefs) with the byte views UsbWire and usb_wire_at the class drivers of bsd read descriptors with, and /dev/usb*'s cdevsw shims usbopen, usbclose, usbioctl over the kernel's (the struct proc * dropped: the C bodies never read it), and usb_needs_reattach re-exported from the edge (usb_native.rs); scaffolding, docs/SCAFFOLDING.md: the shims go with the device switch (N8), the byte views with the last class driver (N7.10b-e)"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usb_native.rs"
-lz = ["sys/dev/usb/usbdivar.rs", "sys/dev/usb/usbdi.rs", "sys/dev/usb/usbdi_util.rs", "sys/dev/usb/usb_subr.rs", "sys/dev/usb/usb_mem.rs", "sys/dev/usb/usb.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "DeviceShadow::drop", paid_by = "N7" },
-    { item = "impl Send for Legacy", paid_by = "N7" },
-    { item = "impl Sync for Legacy", paid_by = "N7" },
-    { item = "Legacy::get", paid_by = "N7" },
-    { item = "UsbAttachArg::ifaces", paid_by = "N7" },
-    { item = "record_new", paid_by = "N7" },
-    { item = "record_free", paid_by = "N7" },
-    { item = "device_shadow", paid_by = "N7" },
-    { item = "config_sync", paid_by = "N7" },
-    { item = "usbd_open_pipe_intr", paid_by = "N7" },
-    { item = "usbd_close_pipe", paid_by = "N7" },
-    { item = "usbd_transfer", paid_by = "N7" },
-    { item = "usbd_xfer_done", paid_by = "N7" },
-    { item = "usbd_alloc_xfer", paid_by = "N7" },
-    { item = "usbd_free_xfer", paid_by = "N7" },
-    { item = "usbd_setup_xfer", paid_by = "N7" },
-    { item = "usbd_setup_default_xfer", paid_by = "N7" },
-    { item = "usbd_setup_isoc_xfer", paid_by = "N7" },
-    { item = "usbd_get_cdesc", paid_by = "N7" },
-]
-license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a flip: bsd's legacy edge of the kernel's USB core (scaffolding, docs/SCAFFOLDING.md, until the last class driver of bsd moves: N7.10b-e): LZ's driver interface (usbdi, usbdivar, usbdi_util, usb_subr, usb_mem, re-exported under those names by dev/usb/mod.rs) for uhidev and its children, ugen, ucom, uftdi, cdce and uaudio, over kernel::dev::usb; shadows UsbdDevice (Deref to the kernel's device; default_pipe, cdesc, the strings, ifaces(); kept in the kernel device's legacy slot, dropped by usb_free_device), a configuration shadow (a copy of the descriptor's bytes, an interface shadow each), UsbdInterface, UsbdPipe and UsbdXfer (the driver's buffer, priv and callback, a bounce buffer for USBD_NO_COPY, which usb_syncmem's PREWRITE and POSTREAD copy to and from the kernel's buffer); usbd_transfer copies out-going bytes into the kernel's buffer, the trampoline usbd_xfer_done copies in-coming ones (and isochronous frame lengths) back and calls the driver's callback; present lends the kernel's UsbAttachArg as LZ's struct usb_attach_arg (subr_autoconf's present_aux); usbd_request_async frees a transfer its callback freed inside the call once (docs/OPENBSD_BUGS.md row 132); bsd's usbdi.rs, usbdivar.rs, usbdi_util.rs, usb_subr.rs, usb_mem.rs, uhub.rs, xhci.rs, xhcireg.rs, xhcivar.rs and dev/pci/xhci_pci.rs deleted (their LZ files covered by the kernel's modules of the same names); N7.10b: uhidev's calls went with bsd's uhidev (usbd_request_async and its callback, usbd_set_idle, usbd_get_report_descriptor, usbd_get_hid_descriptor, the tests' live_device); N7.10c: umass's calls went with bsd's umass (its four modules are the kernel's)"
+notes = "N7.10a flip: usb.c is the kernel's (kernel::dev::usb::usb); what stays is usb.h's re-export (sysdefs) and /dev/usb*'s cdevsw shims usbopen, usbclose, usbioctl over the kernel's (the struct proc * dropped: the C bodies never read it); scaffolding, docs/SCAFFOLDING.md: the shims go with the device switch (N8). N7.10e part Z: the byte views UsbWire (an unsafe trait, its blanket impl over sysdefs's UsbPacked) and usb_wire_at went with the legacy edge usb_native.rs, their last user, and so did the re-export of the edge's usb_needs_reattach (LZ's items are the kernel's: hal::mem::pod's checked views, kernel::dev::usb::usb::usb_needs_reattach); 0 unsafe, forbid in dev/usb/mod.rs"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usb_quirks.rs"
@@ -8397,6 +8364,11 @@ reason = "the configuration and its interfaces are counted records the device ow
 lz = "sys/dev/usb/usb_subr.rs::subdevs_free"
 native = ["usb_free_device"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb_subr.rs::cdesc_bytes"
+native = ["cdesc_end"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/usb/ohci.rs"
@@ -10076,7 +10048,7 @@ crate = "kernel"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 138-140), the task queues and threads (the running task by address), the soft interrupt, open, close and usbioctl (usb_fill_udc_task and usb_fill_udf_task one usb_fill_desc_task; rows 143, 144); bsd's copy serves the controllers until the flip; 0 unsafe. [[module.fn]] rows written at the flip (N7.10a, bsd's copy deleted): usb_fill_udc_task and usb_fill_udf_task -> usb_fill_desc_task (merged); usb_run_in_task_thread -> usb_run_fill_task (renamed); usb_run_task -> usb_take_task, usb_task_run, usb_task_done (split); UsbTaskq, USB_NBUSES, USB_RUN_TASKS, USB_RUN_ABORT_TASKS, EXPLORE_PENDING -> TaskRun, USB_TASKQ (merged); USB_TASK_THREAD_PROC and USB_ABORT_TASK_THREAD_PROC dropped (kthread_create's out parameters, read by nothing; the threads are thread::Start::UsbTask and UsbAbortTask); USB_CD and USB_CA -> UsbDriver, USB (merged); NUSB, UsbWire and usb_wire_at stay in bsd's usb.rs for the class drivers until they move (the kernel's descriptors are sysdefs' plain-data types read by offset, cdesc_at and pod_from_bytes)"
+notes = "N7.10a.c1 wrote usb_tap (the transfer's data copied out of its DMA memory only while bpf listens); N7.10a.c2 usb(4) as a native driver (attach, root hub, explore, activate, detach; OPENBSD_BUGS rows 138-140), the task queues and threads (the running task by address), the soft interrupt, open, close and usbioctl (usb_fill_udc_task and usb_fill_udf_task one usb_fill_desc_task; rows 143, 144); bsd's copy serves the controllers until the flip; 0 unsafe. [[module.fn]] rows written at the flip (N7.10a, bsd's copy deleted): usb_fill_udc_task and usb_fill_udf_task -> usb_fill_desc_task (merged); usb_run_in_task_thread -> usb_run_fill_task (renamed); usb_run_task -> usb_take_task, usb_task_run, usb_task_done (split); UsbTaskq, USB_NBUSES, USB_RUN_TASKS, USB_RUN_ABORT_TASKS, EXPLORE_PENDING -> TaskRun, USB_TASKQ (merged); USB_TASK_THREAD_PROC and USB_ABORT_TASK_THREAD_PROC dropped (kthread_create's out parameters, read by nothing; the threads are thread::Start::UsbTask and UsbAbortTask); USB_CD and USB_CA -> UsbDriver, USB (merged); NUSB stays in bsd's usb.rs with the /dev/usb shims (N8); UsbWire and usb_wire_at stayed there for the class drivers and went with bsd's USB edge at N7.10e part Z (the kernel's descriptors are sysdefs' plain-data types read by offset, cdesc_at and pod_from_bytes; lineage rows under sysdefs's usb.rs)"
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::UsbSoftc::bus"
@@ -11380,8 +11352,8 @@ kind = "renamed"
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/bsd/scsi/scsi_native.rs", "sys/bsd/dev/usb/usb_native.rs"]
-notes = "N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs)"
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/bsd/scsi/scsi_native.rs"]
+notes = "N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_log.rs"
@@ -28709,13 +28681,23 @@ rust = "sys/lib/sysdefs/dev/usb/usb.rs"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod! and the safe UsbPacked marker, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stay in bsd, which implements UsbWire for every UsbPacked type (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path"
+notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod!, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stayed in bsd, which implemented UsbWire for every type of the safe UsbPacked marker (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path. N7.10e part Z: the byte views went with bsd's USB edge and UsbPacked with them (no reader left); the kernel reads the structures as AbiPod through hal::mem::pod's checked views"
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::usb_abi"
 native = []
 kind = "dropped"
 reason = "LZ's macro wrote 14 unsafe impl AbiPod; the ioctl structures are declared with sysdefs::abi_pod!, which proves the layout at compile time (0 unsafe)"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::UsbWire"
+native = ["sys/lib/sysdefs/base/pod.rs::AbiPod", "usb_wire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::usb_wire_at"
+native = ["sys/hal/mem/pod.rs::view"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/usb/usbcdc.rs"

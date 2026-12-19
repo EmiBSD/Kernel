@@ -410,7 +410,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
     };
     let disk = cloned.unwrap_or_else(|| cache_dir(root, arch).join("disk.img"));
     let code = boot::edk2_file(arch.edk2_code())?;
-    let vars_src = boot::edk2_file(arch.edk2_vars())?;
+    let vars_src = boot::edk2_first(arch.edk2_vars())?;
     let link = match mode {
         Boot::Link(l) => Some(*l),
         _ => None,

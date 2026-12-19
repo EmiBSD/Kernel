@@ -2297,6 +2297,39 @@ mod tests {
         assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 1);
     }
 
+    /// `usbd_open_pipe_intr`'s undo (usbdi.c's `bad2` and `bad1`): a first transfer that
+    /// does not start leaves no pipe, no repeating transfer and no count behind, and the
+    /// callback is never called.
+    #[test]
+    fn an_interrupt_pipe_whose_transfer_cannot_start_is_undone() {
+        let _g = serialize();
+        let hc = FakeHc::make();
+        let a = attach(hc);
+        let ep = a.iface.endpoint(2).expect("ep 0x83");
+        assert_eq!(ep.edesc().bEndpointAddress, 0x83);
+        take_log();
+        usbd_deactivate(&a.dev);
+        let frees = hc.frees.load(Ordering::Relaxed);
+        assert_eq!(
+            usbd_open_pipe_intr(&a.iface, 0x83, 0, None, 8, cb, 10).err(),
+            Some(USBD_IOERROR)
+        );
+        // The pipe opened and closed again; nothing started, no callback.
+        assert_eq!(take_log(), vec![Event::Open(0x83), Event::Close(0x83)]);
+        // The transfer freed once, the endpoint's and the interface's counts given back.
+        assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 1);
+        assert_eq!(ep.refcnt.get(), 0);
+        assert_eq!(a.iface.npipes.get(), 0);
+        // The endpoint is free for an exclusive open again.
+        a.dev.dying.set(0);
+        let p = usbd_open_pipe_intr(&a.iface, 0x83, 0, None, 8, cb, 10).expect("reopen");
+        assert_eq!(ep.refcnt.get(), 1);
+        assert_eq!(usbd_close_pipe(p), USBD_NORMAL_COMPLETION);
+        assert_eq!(ep.refcnt.get(), 0);
+        assert_eq!(hc.frees.load(Ordering::Relaxed), frees + 2);
+        take_log();
+    }
+
     #[test]
     fn abort_pipe_cancels_every_queued_transfer_head_first() {
         let _g = serialize();
