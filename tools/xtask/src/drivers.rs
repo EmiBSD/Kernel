@@ -92,7 +92,7 @@ const IOCONFS: [(&str, &str); 2] = [
 /// The hand-written `impl DriverOps` left (N7.6: eighteen, the native drivers before the typed
 /// model that U92 leaves to N7.14's sweep, simplefb and viogpu of N7.9ac4 among them). Only
 /// falls; `--check` says when it can.
-const DRIVEROPS_CEILING: usize = 4;
+const DRIVEROPS_CEILING: usize = 1;
 
 /// What of `hal` a driver file may name (rule 4), each a module or an item with what is
 /// under it: registers, DMA memory, locks, allocation and handles, the lists and pins, the

@@ -283,6 +283,11 @@
 //! - Every entry point is generic over the glue ([`ProcGlue`]), as `pluart`'s (scaffolding,
 //!   N8, `docs/SCAFFOLDING.md`); [`DISPLAYS`] erases the softcs' glue type and names it back
 //!   by type.
+//! - N7.14b (U92, U493): `wsdisplay_ca` is a [`Driver`] on the `wsemuldisplaydev` attribute's
+//!   bus, [`WsEmulDisplayDev`], whose arguments are [`WsDisplayArgs`]; its `Typed` static is
+//!   the glue's (`bsd`'s shim). The softc is made in `softc()`: the burner's timeout block
+//!   first, `config_make_softc`'s panic when it fails, then `Typed`'s `M_NOWAIT` block, as the
+//!   hand-written `make_softc` did.
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -328,7 +333,7 @@ use crate::base::prf::printf;
 use crate::base::task::{Task, TaskqRef, task_add, taskq_create, taskq_del_barrier, taskq_destroy};
 use crate::dev::cons::{CN_LOWPRI, ConsDev, ConsReg, cn_is, cn_register, cn_select, cn_tab};
 use crate::dev::device::{
-    Aux, Bus, DV_TTY, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    Aux, Bus, DV_TTY, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
 };
 #[cfg(feature = "wsdisplay_compat_usl")]
 use crate::dev::wscons::wsdisplay_compat_usl::{
@@ -1044,19 +1049,6 @@ pub struct WsConsKbd {
 /// The driver: `wsdisplay_cd` (`"wsdisplay"`, `DV_TTY`) with `wsdisplay_ca`, for the glue
 /// `G` of its ttys.
 pub struct WsdisplayDriver<G: ProcGlue>(PhantomData<fn() -> G>);
-
-impl<G: ProcGlue> WsdisplayDriver<G> {
-    /// The driver.
-    pub const fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
-impl<G: ProcGlue> Default for WsdisplayDriver<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// `wsdisplaystart` and `wsdisplayparam`: a screen's tty driver, one for every screen of
 /// every display of the glue `G`, which finds the screen by the tty's device number.
@@ -1983,49 +1975,33 @@ pub fn wsdisplay_cnattach<G: ProcGlue>(
     hal::cpu::trap::db_resize(type_.ncols, type_.nrows);
 }
 
-impl<G: ProcGlue> DriverOps for WsdisplayDriver<G> {
-    fn name(&self) -> &'static [u8] {
-        b"wsdisplay"
-    }
-    fn class(&self) -> Devclass {
-        DV_TTY
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl<G: ProcGlue> Driver for WsdisplayDriver<G> {
+    const NAME: &'static [u8] = b"wsdisplay";
+    const CLASS: Devclass = DV_TTY;
+    type Bus = WsEmulDisplayDev;
+    type Softc = WsdisplaySoftc<G>;
+
+    fn units() -> &'static UnitTable {
         &WSDISPLAY_UNITS
     }
-    fn make_softc(&self, id: &Ident<'_>) -> AnyArc {
+    fn softc(id: &Ident<'_>) -> WsdisplaySoftc<G> {
         let Some(burner) = MBox::new(M_DEVBUF, M_NOWAIT, Timeout::unset()) else {
             kpanic(format_args!(
                 "config_make_softc: allocation for device softc failed"
             ));
         };
-        match MArc::new(
-            M_DEVBUF,
-            M_NOWAIT,
-            WsdisplaySoftc::<G>::new(*id.xname, id.unit, burner),
-        ) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+        WsdisplaySoftc::<G>::new(*id.xname, id.unit, burner)
     }
-    fn probe(&self, _parent: Option<&DevRef>, m: &Match, aux: &Aux<'_>) -> i32 {
-        WsDisplayArgs::of_aux(aux).map_or(0, |ap| wsdisplay_match(m.row(), ap))
+    fn probe(_parent: Option<&DevRef>, m: &Match, ap: &WsDisplayArgs) -> i32 {
+        wsdisplay_match(m.row(), ap)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(ap) = WsDisplayArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a display", dev.xname()));
-        };
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, _sc: &WsdisplaySoftc<G>, ap: &WsDisplayArgs) {
         wsdisplay_attach::<G>(parent, dev, ap);
     }
-    fn detach(&self, dev: &DevRef, flags: i32) -> Result<(), Errno> {
+    fn detach(dev: &DevRef, _sc: &WsdisplaySoftc<G>, flags: i32) -> Result<(), Errno> {
         wsdisplay_detach::<G>(dev, flags)
     }
-    fn activate(&self, _dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
+    fn activate(_dev: &DevRef, _sc: &WsdisplaySoftc<G>, act: i32) -> Option<Result<(), Errno>> {
         Some(wsdisplay_activate::<G>(act))
     }
 }

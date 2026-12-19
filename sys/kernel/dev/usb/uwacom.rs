@@ -569,7 +569,7 @@ mod tests {
     use crate::file::event::tests::Kg;
 
     static UWACOM: Typed<UwacomDriver<Kg>> = Typed::NEW;
-    static WSMOUSE: WsmouseDriver<Kg> = WsmouseDriver::THIS;
+    static WSMOUSE: Typed<WsmouseDriver<Kg>> = Typed::NEW;
 
     /// A pointer usage on the Wacom page, as the Intuos Draw's descriptor has: one 8-byte
     /// input report of report ID 0 whose fields carry the pointer usage (`hid_locate` finds

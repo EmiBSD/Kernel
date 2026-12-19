@@ -269,6 +269,12 @@
 //!   console's attach and detach) is +1 spl pair, none on a key's path.
 //!   `wskbd_pickfree` takes the unit table's lock once per unit where the C reads
 //!   `cd_devs` bare (an ioctl's path, not a key's).
+//! - N7.14b (U92, U493): `wskbd_ca` is a [`Driver`] on the `wskbddev` attribute's bus,
+//!   [`WsKbdDev`], whose arguments are [`WsKbdArgs`]; its `Typed` static is the glue's (`bsd`'s
+//!   shim). The softc's own `M_NOWAIT` blocks are made in `softc()`, which panics with
+//!   `config_make_softc`'s text when one fails, then `Typed`'s block, as the hand-written
+//!   `make_softc` did. The `log(9)` it calls is `crate::base::prf::log`, the kernel's re-export
+//!   of `hal::prf::log`.
 
 use alloc::boxed::Box;
 use core::any::Any;
@@ -323,7 +329,7 @@ use crate::base::log::LOG_WARNING;
 use crate::base::prf::{printf, unported};
 use crate::base::task::{SYSTQ, Task, task_add, taskq_del_barrier};
 use crate::dev::device::{
-    Aux, Bus, ConfigRow, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, DriverOps, Ident, M_DEVBUF,
+    Aux, Bus, ConfigRow, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, Driver, Ident, M_DEVBUF,
     Match, UNCONF, UnitTable,
 };
 use crate::dev::wscons::wsdisplay::{
@@ -761,19 +767,6 @@ impl Bus for WsKbdDev {
 
 /// The driver: `wskbd_cd` (`"wskbd"`, `DV_TTY`) with `wskbd_ca`, for the glue `G`.
 pub struct WskbdDriver<G: ProcGlue>(PhantomData<fn() -> G>);
-
-impl<G: ProcGlue> WskbdDriver<G> {
-    /// The driver.
-    pub const fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
-impl<G: ProcGlue> Default for WskbdDriver<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// The type of the backlight hooks (`wskbd_get_backlight`, `wskbd_set_backlight`).
 pub type WskbdBacklightFn = fn(&mut WskbdBacklight) -> Result<(), Errno>;
@@ -1326,7 +1319,7 @@ pub fn wskbd_deliver_event<G: ProcGlue>(sc: &WskbdSoftc<G>, type_: u32, value: i
         })
     };
     if !put {
-        hal::prf::log(
+        crate::base::prf::log(
             LOG_WARNING,
             format_args!("{}: event queue overflow\n", sc.sc_base.xname()),
         );
@@ -2467,42 +2460,33 @@ impl<G: ProcGlue> WsSource<G> for WskbdSoftc<G> {
     }
 }
 
-impl<G: ProcGlue> DriverOps for WskbdDriver<G> {
-    fn name(&self) -> &'static [u8] {
-        b"wskbd"
-    }
-    fn class(&self) -> Devclass {
-        DV_TTY
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl<G: ProcGlue> Driver for WskbdDriver<G> {
+    const NAME: &'static [u8] = b"wskbd";
+    const CLASS: Devclass = DV_TTY;
+    type Bus = WsKbdDev;
+    type Softc = WskbdSoftc<G>;
+
+    fn units() -> &'static UnitTable {
         &WSKBD_UNITS
     }
-    fn make_softc(&self, id: &Ident<'_>) -> AnyArc {
-        let sc = WskbdSoftc::<G>::new(*id.xname, id.unit, M_NOWAIT)
-            .and_then(|sc| MArc::new(M_DEVBUF, M_NOWAIT, sc));
-        match sc {
-            Some(sc) => MArc::erase(sc),
+    fn softc(id: &Ident<'_>) -> WskbdSoftc<G> {
+        match WskbdSoftc::<G>::new(*id.xname, id.unit, M_NOWAIT) {
+            Some(sc) => sc,
             None => kpanic(format_args!(
                 "config_make_softc: allocation for device softc failed"
             )),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, m: &Match, aux: &Aux<'_>) -> i32 {
-        WsKbdArgs::of_aux(aux).map_or(0, |ap| wskbd_match(m.row(), ap))
+    fn probe(_parent: Option<&DevRef>, m: &Match, ap: &WsKbdArgs) -> i32 {
+        wskbd_match(m.row(), ap)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(ap) = WsKbdArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a keyboard", dev.xname()));
-        };
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, _sc: &WskbdSoftc<G>, ap: &WsKbdArgs) {
         wskbd_attach::<G>(parent, dev, ap);
     }
-    fn detach(&self, dev: &DevRef, flags: i32) -> Result<(), Errno> {
+    fn detach(dev: &DevRef, _sc: &WskbdSoftc<G>, flags: i32) -> Result<(), Errno> {
         wskbd_detach::<G>(dev, flags)
     }
-    fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
+    fn activate(dev: &DevRef, _sc: &WskbdSoftc<G>, act: i32) -> Option<Result<(), Errno>> {
         Some(wskbd_activate::<G>(dev, act))
     }
 }
@@ -2552,7 +2536,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::dev::autoconf::config_attach;
     use crate::dev::autoconf::tests::row_loc;
-    use crate::dev::device::{DV_TTY, Device, FSTATE_NOTFOUND};
+    use crate::dev::device::{DV_TTY, Device, DriverOps, FSTATE_NOTFOUND, Typed};
     use crate::dev::pv::virtio::test_node;
     use crate::dev::wscons::wsdisplay::tests::Fixture;
     use crate::dev::wscons::wsdisplay::wsdisplay_getactivescreen;
@@ -2607,7 +2591,7 @@ pub(crate) mod tests {
         Box::new(FakeOps(NEXT.with(Cell::get).unwrap()))
     }
 
-    static DRIVER: WskbdDriver<Kg> = WskbdDriver::new();
+    static DRIVER: Typed<WskbdDriver<Kg>> = Typed::NEW;
 
     /// An attached keyboard with its node, its softc and its fake driver's state.
     struct Kbd {

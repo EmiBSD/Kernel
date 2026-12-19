@@ -106,6 +106,7 @@
 //!   (`config_found`, `wskbd_input`, `wskbd_cnattach`) is the kernel's since N7.10b
 //!   (`kernel::dev::usb::ukbd`).
 
+use kernel::dev::device::Typed;
 use kernel::dev::wscons::wskbd as kwskbd;
 use kernel::dev::wscons::wskbd::WskbdDriver;
 
@@ -126,7 +127,7 @@ pub const NWSKBD: i32 = 1;
 pub static WSKBD_CD: Cfdriver = Cfdriver::new(b"wskbd", DV_TTY, 0);
 
 /// The kernel's wskbd(4) over `bsd`'s glue: `cfdata[]`'s row names it.
-pub static WSKBD: WskbdDriver<BsdProcGlue> = WskbdDriver::new();
+pub static WSKBD: Typed<WskbdDriver<BsdProcGlue>> = Typed::NEW;
 
 /// `wskbdopen`: open a keyboard (the kernel's).
 pub fn wskbdopen(dev: Dev, flags: i32, mode: i32, p: &Proc) -> Result<(), Errno> {

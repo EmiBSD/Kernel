@@ -119,6 +119,7 @@
 //!   side (`config_found`, `wsmouse_buttons`, `WSMOUSE_INPUT!`) is the kernel's since
 //!   N7.10b (`kernel::dev::usb::{ums, uwacom}`).
 
+use kernel::dev::device::Typed;
 use kernel::dev::wscons::wsmouse as kwsmouse;
 use kernel::dev::wscons::wsmouse::WsmouseDriver;
 
@@ -139,7 +140,7 @@ pub const NWSMOUSE: i32 = 1;
 pub static WSMOUSE_CD: Cfdriver = Cfdriver::new(b"wsmouse", DV_TTY, 0);
 
 /// The kernel's wsmouse(4) over `bsd`'s glue: `cfdata[]`'s rows name it.
-pub static WSMOUSE: WsmouseDriver<BsdProcGlue> = WsmouseDriver::THIS;
+pub static WSMOUSE: Typed<WsmouseDriver<BsdProcGlue>> = Typed::NEW;
 
 /// `wsmouseopen`: open a mouse (the kernel's).
 pub fn wsmouseopen(dev: Dev, flags: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
