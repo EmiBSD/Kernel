@@ -2093,15 +2093,6 @@ fn biodone_locked(t: BufRef, mut g: Cache) {
                 f(&owner, t, word);
                 drop(owner);
             }
-            Some(Iodone::Legacy(f)) => {
-                let Some(bp) = t.foreign_buf() else {
-                    kpanic(format_args!(
-                        "biodone: a driver's callback on a cache buffer"
-                    ));
-                };
-                t.release_unlocked();
-                f(bp);
-            }
             None => kpanic(format_args!("biodone: B_CALL without b_iodone")),
         }
     } else if flags & B_ASYNC != 0 {
@@ -3483,21 +3474,6 @@ mod tests {
         let t = getblk(vb, 0, PAGE_SIZE as i32, 0, INFSLP).expect("cached");
         assert!(t.buf().isset(B_CACHE));
         brelse(t);
-    }
-
-    #[test]
-    fn a_drivers_callback_is_refused_on_a_cache_buffer() {
-        fn done(_: &'static Buf) {}
-        let (_g, tv) = setup(64);
-        let vb = &tv.bufs;
-        let t = getblk(vb, 0, PAGE_SIZE as i32, 0, INFSLP).expect("a buffer");
-        t.buf().set(B_CALL);
-        t.buf().set_iodone(Some(Iodone::Legacy(done)));
-        let r = catch_unwind(AssertUnwindSafe(|| biodone(t)));
-        assert!(
-            r.is_err(),
-            "a cache buffer's token never goes to a driver's callback"
-        );
     }
 
     /// A kernel driver's request around the buffer (softraid's ccb): its owner and word

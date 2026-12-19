@@ -70,15 +70,11 @@ pub mod pv;
 pub mod rd;
 pub mod rnd;
 pub mod sdmmc;
+#[forbid(unsafe_code)]
 pub mod softraid;
-pub mod softraid_concat;
 pub mod softraid_crypto;
-pub mod softraid_raid0;
-pub mod softraid_raid1;
+#[forbid(unsafe_code)]
 pub mod softraid_raid1c;
-pub mod softraid_raid5;
-pub mod softraid_raid6;
-pub mod softraidvar;
 pub mod usb;
 pub mod vnd;
 pub mod vndioctl;

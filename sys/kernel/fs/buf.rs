@@ -62,8 +62,8 @@
 //! A buffer is a `bufpl` item ([`BUFPL`]) that the buffer cache's `bufhead` owns
 //! (`hal::ds::owned::OwnedList`), linked through its own entries on the vnode's tree and lists,
 //! the cache's queues, `buf_valist` and a disk's queue; physio's buffer is a `bufpl` item on
-//! physio's own list; a driver may embed one in its softc (`softraid`'s `ccb_buf`, `fd`'s
-//! format buffer) and hand it down by address. Locks: the cache's (`splbio`, `kernel::fs`'s
+//! physio's own list; a driver may embed one in its softc (`fd`'s format buffer) and hand
+//! it down by address. Locks: the cache's (`splbio`, `kernel::fs`'s
 //! cache lock) for the links and the 2Q flags; the rest belongs to the buffer's owner, the
 //! holder of its [`BufRef`].
 //!
@@ -90,12 +90,13 @@
 //!   the C's code compare and print. The kernel reaches a buffer's bytes only through its
 //!   token's view; `b_data` records the view's address (exposed, for `bsd`'s legacy
 //!   `unsafe fn data`, N7) or physio's window.
-//! - `b_iodone` is an [`Iodone`]: a kernel callback given the token, a `bsd` driver's given
-//!   the buffer by address, or (N7.7f) a kernel driver's given its owner, a counted handle,
-//!   and a word beside the token: what the C's callback reached through `container_of` (the
-//!   ccb around softraid's header). That one is set per I/O and moved out by `biodone`
-//!   ([`Buf::take_iodone_locked`]), so a buffer never keeps its driver alive; `Iodone` is not
-//!   `Copy` since.
+//! - `b_iodone` is an [`Iodone`]: a kernel callback given the token, or (N7.7f) a kernel
+//!   driver's given its owner, a counted handle, and a word beside the token: what the C's
+//!   callback reached through `container_of` (the ccb around softraid's header). That one is
+//!   set per I/O and moved out by `biodone` ([`Buf::take_iodone_locked`]), so a buffer never
+//!   keeps its driver alive; `Iodone` is not `Copy` since. A `bsd` driver's callback given
+//!   the buffer by address (`Iodone::Legacy`) went with its one user, `bsd`'s softraid (N7.7f
+//!   part D).
 //! - `b_pobj` is [`Pages`]: none, the buffer's own `b_uobj`, or, during a cluster read, the
 //!   first buffer's, held by a counted link (`bread_cluster`).
 //! - `clrbuf` is [`BufRef::clear`]; the prototypes are `kernel::fs`'s functions.
@@ -273,9 +274,6 @@ pub struct ClusterInfo {
 pub enum Iodone {
     /// A kernel callback, given the buffer's token (`bread_cluster_callback`).
     Kernel(fn(BufRef)),
-    /// A `bsd` driver's callback, given the buffer by address (`softraid`'s ccb completion):
-    /// only for a buffer the driver embeds, whose token is a foreign one.
-    Legacy(fn(&'static Buf)),
     /// A kernel driver's callback, given its owner, the buffer's token and its word (the C's
     /// `container_of` from the header to the request around it: softraid's ccb is the owner's
     /// request `word`). The handle is held from the I/O's start to its `biodone`, which moves
@@ -747,13 +745,12 @@ impl Buf {
     }
 
     /// `biodone`'s read of `bp->b_iodone` under the cache's lock: a `Shared` callback is moved
-    /// out (its owner's handle goes with the call, set again by the next I/O); a `Kernel` or a
-    /// `Legacy` one is copied and stays, as the C's pointer does.
+    /// out (its owner's handle goes with the call, set again by the next I/O); a `Kernel` one
+    /// is copied and stays, as the C's pointer does.
     pub fn take_iodone_locked(&self, g: &mut Cache) -> Option<Iodone> {
         let slot = &mut self.owned.get_mut(g).iodone;
         match slot {
             Some(Iodone::Kernel(f)) => Some(Iodone::Kernel(*f)),
-            Some(Iodone::Legacy(f)) => Some(Iodone::Legacy(*f)),
             Some(Iodone::Shared(..)) => slot.take(),
             None => None,
         }
@@ -959,8 +956,7 @@ impl BufRef {
         }
     }
 
-    /// The token of a buffer a driver embeds (`softraid`'s `ccb_buf`, `fd`'s format buffer,
-    /// a test's): marks it busy. Panics when it is busy already (a second owner) or when an
+    /// The token of a buffer a driver embeds (`fd`'s format buffer, a test's): marks it busy. Panics when it is busy already (a second owner) or when an
     /// owning container owns it (a pool item is never a driver's).
     pub fn foreign(bp: &'static Buf) -> BufRef {
         if bp.b_list.is_linked() {
@@ -1401,33 +1397,33 @@ mod tests {
 
     #[test]
     fn the_callback_and_the_pages_follow_the_owner() {
-        fn done(_: &'static Buf) {}
+        fn done(_: BufRef) {}
         let bp = Buf::new();
-        bp.set_iodone(Some(Iodone::Legacy(done)));
+        bp.set_iodone(Some(Iodone::Kernel(done)));
         let mut g = CACHE.lock();
-        assert!(matches!(bp.iodone(&g), Some(Iodone::Legacy(_))));
+        assert!(matches!(bp.iodone(&g), Some(Iodone::Kernel(_))));
         assert!(matches!(
             bp.set_iodone_locked(&mut g, None),
-            Some(Iodone::Legacy(_))
+            Some(Iodone::Kernel(_))
         ));
         assert!(bp.iodone(&g).is_none());
-        // A legacy or kernel callback stays for the next I/O; a shared one is moved out.
+        // A kernel callback stays for the next I/O; a shared one is moved out.
         assert!(
-            bp.set_iodone_locked(&mut g, Some(Iodone::Legacy(done)))
+            bp.set_iodone_locked(&mut g, Some(Iodone::Kernel(done)))
                 .is_none()
         );
         assert!(matches!(
             bp.take_iodone_locked(&mut g),
-            Some(Iodone::Legacy(_))
+            Some(Iodone::Kernel(_))
         ));
         assert!(bp.iodone(&g).is_some());
         fn shared(_: &AnyArc, _: BufRef, _: u32) {}
         let owner = hal::mem::malloc::MArc::new(2, hal::mem::malloc::M_NOWAIT, 0u32);
         let owner = hal::mem::malloc::MArc::erase(owner.expect("memory"));
-        // The Legacy one it replaces comes back to the caller.
+        // The kernel one it replaces comes back to the caller.
         assert!(matches!(
             bp.set_iodone_locked(&mut g, Some(Iodone::Shared(shared, owner, 3))),
-            Some(Iodone::Legacy(_))
+            Some(Iodone::Kernel(_))
         ));
         assert!(matches!(
             bp.take_iodone_locked(&mut g),

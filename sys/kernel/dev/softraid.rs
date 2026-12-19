@@ -40,8 +40,9 @@
 //! default functions, the volume's metadata and the SCSI front its scsibus calls
 //! ([`SrAdapter`], each volume's pool of units [`SrIo`]), a volume's shutdown and free, the
 //! hot spares, the rebuild and the sensors, bio(4)'s commands, the boot assembly and the
-//! attach (N7.7f part B; the driver's `Driver` and row come with part D). The disciplines
-//! (`softraid_raid0`, `softraid_raid1`, `softraid_concat`, ...) build each unit's ccbs.
+//! attach, and the driver ([`SoftraidDriver`], N7.7f). The disciplines (`softraid_raid0`,
+//! `softraid_raid1`, `softraid_concat`, ...; CRYPTO and RAID 1C `bsd`'s until N8, made by the
+//! factory it registers, [`SrLegacyDisciplines`]) build each unit's ccbs.
 //!
 //! Upstream: sys/dev/softraid.c @ 3ce1f3f79392
 //! LZ: sys/dev/softraid.rs@e8249449d905
@@ -145,6 +146,17 @@
 //! - Kept as the C (`docs/OPENBSD_BUGS.md`): [`sr_detach`] leaves softraid registered with
 //!   bio(4); the registry's handle keeps the node and its softc, so a later command finds no
 //!   volume where the C's would use freed memory.
+//! - The metadata buffers that can hold a key disk's `SR_OPT_KEYDISK` item, whose mask key
+//!   is in the clear, are wiped before they are freed: [`sr_meta_save`]'s scratch area
+//!   ([`sr_meta_save_chunks`]: the item `sr_crypto_create_key_disk`'s save writes), the
+//!   bounce of [`sr_rw`] (every metadata read and write, the key disk's included),
+//!   [`sr_meta_native_bootprobe`]'s area (every `RAID` partition at boot, a key disk's
+//!   included), the areas of [`sr_meta_native_attach_with`] and [`sr_meta_read_with`] (a
+//!   key disk's partition named as a chunk at assembly: `bioctl -c 1 -l /dev/sdXd`), and the
+//!   optional items: those [`sr_meta_opt_load`] loaded before it refuses one, and a volume's
+//!   in [`sr_discipline_free`] (a key disk's item is the volume's when its partition was
+//!   assembled as a chunk and the level is refused). The C frees them as they are
+//!   (`docs/OPENBSD_BUGS.md`).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -174,9 +186,9 @@
 //!   which the discipline's `scsi_wu_done` runs in and gives back (or up, to restart the
 //!   unit): one section per unit, the C's `splbio` of the callback (where the C's task
 //!   queue takes its mutex per unit, this one takes it once per batch), and one more when
-//!   the queue is found empty. The tasks the C adds at `splbio` (the done task, `sd_meta_save_task`,
-//!   `sd_hotspare_rebuild_task`) are asked for under the state's lock ([`Kicks`]) and added
-//!   by [`sr_kick`] after it.
+//!   the queue is found empty. The tasks the C adds at `splbio` (the done task,
+//!   `sd_meta_save_task`, `sd_hotspare_rebuild_task`) are asked for under the state's lock
+//!   ([`Kicks`]) and added by [`sr_kick`] after it.
 //! - [`sr_wu_done_callback`] rebuilds a failed unit's colliders before the unit leaves the
 //!   pending queue (the C removes it first, then rebuilds them at `splbio` under the kernel
 //!   lock): the rebuild calls the discipline without the state's lock, and a unit arriving
@@ -322,8 +334,8 @@
 //!   its rwlock and its state under its mutex, one section each per volume read, and the
 //!   hot spares under `hs_lock` (the C reads all of it at no `spl`, under the kernel lock);
 //!   [`sr_disk_hotplug`] takes the target table's lock once per eight volumes and one
-//!   volume's state per volume where the C takes none. These are bioctl(8)'s commands and disk attaches, not I/O
-//!   (N12's row with softraid's other items).
+//!   volume's state per volume where the C takes none. These are bioctl(8)'s commands and
+//!   disk attaches, not I/O (N12's row with softraid's other items).
 //! - The boot assembly (B4c): the boot chunks, volumes and disks seen are `Vec`s of values
 //!   ([`SrBootChunk`], [`SrBootVolume`], the disks' `dev_t`s), freed with the function; the
 //!   chunks found are taken from the end of their vector, as the C's list has the last found
@@ -343,17 +355,34 @@
 //!   once, at `setroot`.
 //! - The attach: `sc_scsibus` is a slot the attach fills and the detach empties
 //!   ([`SrSoftc::scsibus`]), since the scsibus's adapter holds the softc; the scsibus gets
-//!   [`SrAdapter`] (`saa_adapter`, with `saa_adapter_softc`). [`sr_attach`] sets the disks'
-//!   hooks itself (`softraid_disk_attach`, and `sr_map_root` and `sr_quiesce`, which the
-//!   C's `setroot` and `vfs_shutdown` call by name under `NSOFTRAID`); [`sr_detach`] takes
-//!   the sensors' task
-//!   out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
-//!   [`sr_detach`] are the driver's functions; its `Driver`, which names the process glue,
-//!   is part D's.
+//!   [`SrAdapter`] (`saa_adapter`, with `saa_adapter_softc`). The disk layer calls
+//!   [`sr_disk_attach`] directly (the C's `softraid_disk_attach` pointer), which does nothing
+//!   until [`sr_attach`] sets its flag and after [`sr_detach`] clears it, and `setroot` and
+//!   `vfs_shutdown` call [`sr_map_root`] and [`sr_quiesce`] by name, as the C under
+//!   `NSOFTRAID` (both nothing before `softraid0` attaches; from N7.1d to part D they were
+//!   `fn`s `bsd`'s softraid registered with the disk layer); [`sr_detach`] takes the
+//!   sensors' task out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
+//!   [`sr_detach`] are [`SoftraidDriver`]'s, generic over the process glue as sd's
+//!   (`bsd`'s glue file holds its `Typed` static for `cfdata[]`); it attaches below
+//!   [`SoftraidRoot`], `config_rootfound("softraid")`'s bus of no arguments.
+//! - Part D (the door for N8, U204): `sr_discipline_init`'s `'C'` and `0x1C` arms ask the
+//!   factory `bsd`'s glue registers ([`SrLegacyDisciplines`], a bridge until N8), whose
+//!   CRYPTO and RAID 1C implement [`SrDiscipline`] like the kernel's. For them the trait's
+//!   `create` and `assemble` take the `struct bioc_createraid` writable (crypto writes
+//!   `bc_opaque_status`, as the C), a discipline that keeps an optional item finds it
+//!   again in the volume's list by its type (the C keeps a pointer to it; crypto's
+//!   `scr_meta`: `sr_ioctl_installboot` inserts the boot item at the head, so an index
+//!   would go stale), and the done callback hands a
+//!   discipline's own `sd_scsi_done` the unit's transfer and extension taken out in its
+//!   section of the lock ([`ScsiDoneFn`]), so that crypto's decryption runs with no lock and
+//!   puts the extension back in one section ([`sr_wu_set_ext`]): the C's `splbio` around
+//!   its `sr_scsi_done`, no section more.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+use core::any::Any;
+use core::marker::PhantomData;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::{mem, ptr, slice};
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
@@ -368,7 +397,7 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PRIBIO, PWAIT, curproc_word, tsleep_nsec, wakeup};
 use hal::sync::slot::LoanSlot;
-use hal::user::{AbiBytes, UserPtr, bytes_of, bytes_of_mut, zeroed};
+use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::iocgroup;
@@ -411,10 +440,12 @@ use crate::base::task::{SYSTQ, task_add, task_del, taskq_create, taskq_destroy};
 use crate::crypto::md5::Md5Ctx;
 use crate::dev::autoconf::{config_detach, config_found, config_suspend};
 use crate::dev::bio::{bio_error, bio_register, bio_status_init};
-use crate::dev::device::{Aux, DETACH_FORCE, DVACT_POWERDOWN, DevRef, Device};
+use crate::dev::device::{
+    Aux, Bus, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DevRef, Devclass, Device, Driver,
+    Ident, Match, UnitTable,
+};
 use crate::dev::disk::{
-    DiskRef, blktochr, disk_next, duid_iszero, findblkname, rootduid, set_rootduid, softraid_hooks,
-    softraid_hooks_off,
+    DiskRef, blktochr, disk_next, duid_iszero, findblkname, rootduid, set_rootduid,
 };
 use crate::dev::scsi::scsi_all::{
     INQUIRY, REQUEST_SENSE, SI_EVPD, SID_CmdQue, SID_SCSI2_ALEN, SID_SCSI2_RESPONSE,
@@ -601,8 +632,39 @@ impl SrAdapter {
 /// [`Discipline::take_iopool`] at `sr_discipline_free` breaks the cycle.
 pub struct SrIo(SdRef);
 
+/// The root softraid attaches at (`softraid0 at root`, `config_rootfound("softraid")`):
+/// it hands its child no arguments.
+pub struct SoftraidRoot;
+
+impl Bus for SoftraidRoot {
+    type Args = ();
+    const MISS: &'static str = "not softraid's root";
+}
+
+/// softraid(4)'s driver (`softraid_ca`, `softraid_cd`) over the process glue `G`; `bsd`'s
+/// glue names it in `cfdata[]` through its `Typed` static.
+pub struct SoftraidDriver<G>(PhantomData<fn() -> G>);
+
 /// `softraid0`: softraid's node, set once by `sr_attach` (there is one softraid).
 pub static SOFTRAID0: OnceStatic<DevRef> = OnceStatic::new();
+
+/// `softraid_disk_attach != NULL` (`subr_disk.c`): set by `sr_attach`, cleared by
+/// `sr_detach`; [`sr_disk_attach`] does nothing while it is clear.
+static SR_DISK_ATTACH: AtomicBool = AtomicBool::new(false);
+
+/// `softraid_cd`'s units.
+static SR_UNITS: UnitTable = UnitTable::new();
+
+/// The registered factory of `bsd`'s disciplines ([`sr_legacy_disciplines`]).
+static LEGACY: OnceStatic<&'static dyn SrLegacyDisciplines> = OnceStatic::new();
+
+/// The disciplines `bsd` still implements (CRYPTO `'C'` and RAID 1C `0x1C`, N8): their
+/// `*_discipline_init`, which [`sr_discipline_init`] calls for those levels. A bridge
+/// (`bridges.toml`), registered once by `bsd`'s glue before autoconfiguration.
+pub trait SrLegacyDisciplines: Sync {
+    /// The discipline of RAID level `level`, `None` for a level the factory does not make.
+    fn make(&self, level: i32) -> Option<DisciplineKind>;
+}
 
 /// Element `i` of a discipline's array; `panic(9)` past its end (a unit or ccb index is
 /// always one of the discipline's).
@@ -809,6 +871,9 @@ pub fn sr_rw<G: ProcGlue>(
         }
         blkno += bufsize.div_ceil(DEV_BSIZE as usize) as Daddr;
     }
+    // The bounce held the metadata (a key disk's mask key among it): wiped before it is
+    // freed (the C's `dma_free` frees it as it is).
+    explicit_bzero(&mut dma_buf);
 
     // done: the header back to the pool, the vnode released.
     tok.buf().set_vp_unheld(None);
@@ -910,7 +975,7 @@ pub fn sr_meta_init(m: &mut SdMeta, level: u32, no_chunk: u32) {
         scm.scm_status = BIOC_SDONLINE as u32;
         // The C checksums `sizeof(scm_checksum)` bytes from the chunk metadata's start (not
         // its invariant part): kept, it is the on-disk format.
-        let sum = sr_checksum(&scm.as_bytes()[..MD5_DIGEST_LENGTH]);
+        let sum = sr_checksum(&bytes_of(slice::from_ref(scm))[..MD5_DIGEST_LENGTH]);
         scm.scm_checksum = sum;
 
         let sz = scm.scmi().scm_size as u64;
@@ -1027,8 +1092,8 @@ pub fn sr_meta_save_with(
 /// [`sr_meta_save_with`]'s writes, for softraid `sc`'s volume or hot spare `m`: the on-disk
 /// version bumped, the area built and written to each chunk that is not offline; a chunk
 /// whose write fails is marked offline in `m`, `offline` is told its index, and the save
-/// restarts. A hot spare (`sr_hotspare`'s discipline of its own, whose `sd_scsi_sync` is
-/// `NULL`) is saved through this alone.
+/// restarts. The scratch area is wiped before it is freed. A hot spare (`sr_hotspare`'s
+/// discipline of its own, whose `sd_scsi_sync` is `NULL`) is saved through this alone.
 ///
 /// # Errors
 ///
@@ -1048,13 +1113,30 @@ pub fn sr_meta_save_chunks(
         ));
         return Err(Errno::EIO);
     };
+    let rv = sr_meta_save_writes(sc, m, flags, smd_write, offline, &mut area);
+    // The area held the optional items in the clear (a key disk's mask key, saved by
+    // `sr_crypto_create_key_disk`): wiped before it is freed (the C frees it as it is).
+    explicit_bzero(&mut area);
+    rv
+}
+
+/// [`sr_meta_save_chunks`]'s loop over the scratch area `area`: built, sealed and written
+/// to each chunk that is not offline, restarted when a write fails.
+fn sr_meta_save_writes(
+    sc: &DevRef,
+    m: &mut SdMeta,
+    flags: u32,
+    smd_write: SrMetaIo<'_>,
+    offline: &mut dyn FnMut(usize),
+    area: &mut [u8],
+) -> Result<(), Errno> {
     let chunk_no = (m.md.ssdi().ssd_chunk_no as usize).min(m.chunks.len());
 
     // from here on out metadata is updated
     'restart: loop {
         m.md.ssd_ondisk = m.md.ssd_ondisk.wrapping_add(1);
         m.md.ssd_meta_flags = flags;
-        sr_meta_save_area(m, &mut area).map_err(|_| Errno::EIO)?;
+        sr_meta_save_area(m, area).map_err(|_| Errno::EIO)?;
 
         for i in 0..chunk_no {
             // skip disks that are offline
@@ -1063,10 +1145,10 @@ pub fn sr_meta_save_chunks(
             }
 
             // calculate metadata checksum for correct chunk
-            sr_meta_seal(&mut area, i).map_err(|_| Errno::EIO)?;
+            sr_meta_seal(area, i).map_err(|_| Errno::EIO)?;
 
             // translate and write to disk
-            if smd_write(m.chunks[i].dev, &mut area).is_err() {
+            if smd_write(m.chunks[i].dev, area).is_err() {
                 printf(format_args!(
                     "{}: could not write metadata to {}\n",
                     sc.xname(),
@@ -1137,7 +1219,7 @@ fn sr_meta_seal(area: &mut [u8], i: usize) -> Result<(), SrMetaError> {
         return Err(SrMetaError::Short);
     };
     hdr.ssdi_mut().ssd_chunk_id = i as u32;
-    let sum = sr_checksum(hdr.ssdi().as_bytes());
+    let sum = sr_checksum(bytes_of(slice::from_ref(hdr.ssdi())));
     hdr.ssd_checksum = sum;
     Ok(())
 }
@@ -1154,7 +1236,7 @@ pub fn sr_meta_read<G: ProcGlue>(sc: &DevRef, ss: &mut ScState, m: &mut SdMeta) 
 /// entry of the chunk table (by its place among the chunks: an offline or unreadable chunk
 /// counts, one without softraid's magic does not, as the C). Answers the chunks with
 /// metadata, or -1 for corrupt metadata on one of them: an invalid header, an optional item
-/// refused, or a chunk entry outside the table.
+/// refused, or a chunk entry outside the table. The area is wiped before it is freed.
 pub fn sr_meta_read_with(
     sc: &DevRef,
     ss: &mut ScState,
@@ -1164,6 +1246,21 @@ pub fn sr_meta_read_with(
     let Some(mut sm) = MArray::new(M_DEVBUF, M_WAITOK, SR_META_AREA, |_| 0u8) else {
         return 0;
     };
+    let no_disk = sr_meta_read_chunks(sc, ss, m, smd_read, &mut sm);
+    // The area held the first chunk's optional items in the clear (a key disk's mask key):
+    // wiped before it is freed (the C frees it as it is).
+    explicit_bzero(&mut sm);
+    no_disk
+}
+
+/// [`sr_meta_read_with`]'s loop over the chunks, each read into the area `sm`.
+fn sr_meta_read_chunks(
+    sc: &DevRef,
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    smd_read: SrMetaIo<'_>,
+    sm: &mut [u8],
+) -> i32 {
     let mut no_disk = 0;
     let mut got_meta = false;
     let mut cp = 0usize;
@@ -1175,7 +1272,7 @@ pub fn sr_meta_read_with(
             cp += 1; // adjust chunk pointer to match failure
             continue;
         }
-        if smd_read(dev, &mut sm).is_err() {
+        if smd_read(dev, &mut *sm).is_err() {
             // read and translate
             // XXX mark chunk offline, elsewhere!!
             m.chunks[idx].meta.scm_status = BIOC_SDOFFLINE as u32;
@@ -1183,7 +1280,7 @@ pub fn sr_meta_read_with(
             continue;
         }
 
-        let Some(hdr) = pod::view_mut::<SrMetadata>(&mut sm, 0) else {
+        let Some(hdr) = pod::view_mut::<SrMetadata>(sm, 0) else {
             return -1;
         };
         if hdr.ssdi().ssd_magic != SR_MAGIC {
@@ -1198,14 +1295,14 @@ pub fn sr_meta_read_with(
 
         // assume first chunk contains metadata
         if !got_meta {
-            if sr_meta_opt_load(sc, &sm, &mut m.opt).is_err() {
+            if sr_meta_opt_load(sc, sm, &mut m.opt).is_err() {
                 return -1;
             }
             m.md = hdr;
             got_meta = true;
         }
 
-        match SrMetaArea::new(&sm).and_then(|a| a.chunk_at(cp)) {
+        match SrMetaArea::new(sm).and_then(|a| a.chunk_at(cp)) {
             Ok(c) => m.chunks[idx].meta = *c,
             Err(_) => return -1,
         }
@@ -1219,7 +1316,9 @@ pub fn sr_meta_read_with(
 
 /// `sr_meta_opt_load`: the optional items of area `sm` (after its chunk table), each put at
 /// the head of `som` (the C's `SLIST_INSERT_HEAD`, so `som` holds them in reverse), an old
-/// fixed-length item converted to its type's item. Nothing is added unless every item loads.
+/// fixed-length item converted to its type's item. Nothing is added unless every item loads;
+/// the items loaded before a refused one, and the refused one, are wiped before they are freed
+/// (a key disk's `SR_OPT_KEYDISK` item holds its mask key in the clear).
 ///
 /// # Errors
 ///
@@ -1234,8 +1333,27 @@ pub fn sr_meta_opt_load(
     som: &mut Vec<MArray<u8>>,
 ) -> Result<(), SrMetaError> {
     let area = SrMetaArea::new(sm)?;
-    let hl = size_of::<SrMetaOptHdr>();
     let mut loaded = Vec::new();
+    if let Err(e) = sr_meta_opt_load_items(sc, &area, &mut loaded) {
+        // The C keeps what it loaded; refused here, the items go, wiped first.
+        sr_meta_opt_wipe(&mut loaded);
+        return Err(e);
+    }
+
+    for om in loaded {
+        som.insert(0, om);
+    }
+    Ok(())
+}
+
+/// [`sr_meta_opt_load`]'s loop: each optional item of `area` copied into `loaded`, in the
+/// area's order. An item refused for its checksum is wiped before it is freed.
+fn sr_meta_opt_load_items(
+    sc: &DevRef,
+    area: &SrMetaArea<'_>,
+    loaded: &mut Vec<MArray<u8>>,
+) -> Result<(), SrMetaError> {
+    let hl = size_of::<SrMetaOptHdr>();
 
     // Process optional metadata.
     for opt in area.opt_iter() {
@@ -1287,13 +1405,18 @@ pub fn sr_meta_opt_load(
 
                 // Validate checksum.
                 let checksum = pod::view::<SrMetaOptHdr>(&om, 0).map(|h| h.som_checksum);
-                sr_meta_opt_seal(&mut om)?;
+                let sealed = sr_meta_opt_seal(&mut om);
                 let sum = pod::view::<SrMetaOptHdr>(&om, 0).map(|h| h.som_checksum);
+                if let Err(e) = sealed {
+                    explicit_bzero(&mut om);
+                    return Err(e);
+                }
                 if checksum != sum {
                     printf(format_args!(
                         "{}: invalid optional metadata checksum\n",
                         sc.xname()
                     ));
+                    explicit_bzero(&mut om);
                     return Err(SrMetaError::OptChecksum);
                 }
                 om
@@ -1301,11 +1424,15 @@ pub fn sr_meta_opt_load(
         };
         loaded.push(om);
     }
-
-    for om in loaded {
-        som.insert(0, om);
-    }
     Ok(())
+}
+
+/// Optional items `opt` wiped in place: each may be a key disk's `SR_OPT_KEYDISK` item, whose
+/// mask key is in the clear (the C frees them as they are, `docs/OPENBSD_BUGS.md`).
+fn sr_meta_opt_wipe(opt: &mut [MArray<u8>]) {
+    for om in opt {
+        explicit_bzero(om);
+    }
 }
 
 /// `sr_meta_validate`: the header `sm` read from `dev` checked (softraid's magic, the
@@ -1325,7 +1452,7 @@ pub fn sr_meta_validate(ss: &mut ScState, dev: Dev, sm: &mut SrMetadata) -> Resu
     }
 
     // Verify metadata checksum.
-    if sr_checksum(sm.ssdi().as_bytes()) != sm.ssd_checksum {
+    if sr_checksum(bytes_of(slice::from_ref(sm.ssdi()))) != sm.ssd_checksum {
         sr_error(ss, format_args!("invalid metadata checksum"));
         return Err(Errno::EIO);
     }
@@ -1494,6 +1621,9 @@ pub fn sr_meta_native_bootprobe<G: ProcGlue>(
             // we are done, close partition
             close(vn);
         }
+        // The area held each partition's metadata, a key disk's mask key among it: wiped
+        // before it is freed (the C frees it as it is).
+        explicit_bzero(&mut md);
         rv
     })
 }
@@ -1543,7 +1673,7 @@ pub fn sr_boot_assembly<G: ProcGlue>(dev: &DevRef, sc: &SrSoftc) -> i32 {
     // Assemble RAID volumes.
     let boot = sr_bootuuid();
     for bv in &mut bvh {
-        let Some(bcr) = sr_boot_createraid(dev, bv, &kdh, &boot, &mut devs, &mut ondisk) else {
+        let Some(mut bcr) = sr_boot_createraid(dev, bv, &kdh, &boot, &mut devs, &mut ondisk) else {
             continue;
         };
 
@@ -1561,7 +1691,7 @@ pub fn sr_boot_assembly<G: ProcGlue>(dev: &DevRef, sc: &SrSoftc) -> i32 {
                 dev,
                 sc,
                 &mut ss,
-                &bcr,
+                &mut bcr,
                 Some((&devs[..], keyed.then_some(&key[..]))),
             );
         }
@@ -1717,7 +1847,7 @@ fn sr_boot_hotspares(dev: &DevRef, sc: &SrSoftc, bvh: &[SrBootVolume]) -> Result
             strlcpy(&mut s.scm_devname, &devname);
             s.scm_uuid = i.ssd_uuid;
         }
-        hm.scm_checksum = sr_checksum(hm.scmi().as_bytes());
+        hm.scm_checksum = sr_checksum(bytes_of(slice::from_ref(hm.scmi())));
         hm.scm_status = BIOC_SDHOTSPARE as u32;
 
         // Add chunk to hotspare list.
@@ -1868,7 +1998,16 @@ pub fn sr_meta_native_probe<G: ProcGlue>(
     };
 
     // get disklabel
-    if vop_ioctl(vn, DIOCGDINFO, label.as_bytes_mut(), FREAD, Cred::NOCRED, p).is_err() {
+    if vop_ioctl(
+        vn,
+        DIOCGDINFO,
+        bytes_of_mut(slice::from_mut(&mut *label)),
+        FREAD,
+        Cred::NOCRED,
+        p,
+    )
+    .is_err()
+    {
         return SR_META_F_INVALID;
     }
     ch.duid = label.d_uid;
@@ -1917,7 +2056,7 @@ pub fn sr_meta_native_attach<G: ProcGlue>(
 /// with an older version, or whose second read fails, are marked offline; a missing chunk
 /// is offline already ([`sr_meta_probe`]) and is passed over (the C panics on it and
 /// judges a chunk whose second read failed by the previous chunk's buffer;
-/// `docs/OPENBSD_BUGS.md`).
+/// `docs/OPENBSD_BUGS.md`). The area is wiped before it is freed.
 ///
 /// # Errors
 ///
@@ -1932,6 +2071,21 @@ pub fn sr_meta_native_attach_with(
         sr_error(ss, format_args!("not enough memory for metadata buffer"));
         return Err(Errno::EIO);
     };
+    let rv = sr_meta_native_attach_reads(ss, m, force, smd_read, &mut md);
+    // The area held each chunk's metadata, a key disk's mask key among it when a key disk
+    // is named as a chunk: wiped before it is freed (the C frees it as it is).
+    explicit_bzero(&mut md);
+    rv
+}
+
+/// [`sr_meta_native_attach_with`]'s reads of every chunk's metadata into the area `md`.
+fn sr_meta_native_attach_reads(
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    force: bool,
+    smd_read: SrMetaIo<'_>,
+    md: &mut [u8],
+) -> Result<(), Errno> {
     let mut uuid = SrUuid::default();
     let mut version: u64 = 0;
     let (mut sr, mut not_sr) = (0u32, 0u32);
@@ -1942,11 +2096,11 @@ pub fn sr_meta_native_attach_with(
         if ch.dev == NODEV {
             continue;
         }
-        if smd_read(ch.dev, &mut md).is_err() {
+        if smd_read(ch.dev, &mut *md).is_err() {
             sr_error(ss, format_args!("could not read native metadata"));
             return Err(Errno::EIO);
         }
-        let h = SrMetaArea::new(&md).map_err(|_| Errno::EIO)?.header();
+        let h = SrMetaArea::new(md).map_err(|_| Errno::EIO)?.header();
         if h.ssdi().ssd_magic == SR_MAGIC {
             sr += 1;
             ch.meta.scmi_mut().scm_chunk_id = h.ssdi().ssd_chunk_id;
@@ -1986,12 +2140,12 @@ pub fn sr_meta_native_attach_with(
             }
             // A chunk read again in vain is offline (the C goes on with the buffer of
             // the chunk before it).
-            let ondisk = if smd_read(ch.dev, &mut md).is_err() {
+            let ondisk = if smd_read(ch.dev, &mut *md).is_err() {
                 sr_warn(ss, format_args!("could not read native metadata"));
                 None
             } else {
                 Some(
-                    SrMetaArea::new(&md)
+                    SrMetaArea::new(md)
                         .map_err(|_| Errno::EIO)?
                         .header()
                         .ssd_ondisk,
@@ -2519,10 +2673,18 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
     }
     let flags = u.flags;
     let chan = ptr::from_ref::<Workunit>(u);
-    let xs = if done_fn.is_none() && flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == 0 {
-        mem::replace(&mut u.xs, WuXs::None)
+    // A client unit's transfer leaves it here; with a discipline's own done, its extension
+    // too, in this one section (the C's `sd_scsi_done` reads both through the unit).
+    let client = flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == 0;
+    let (xs, ext) = if client {
+        let ext = if done_fn.is_some() {
+            u.ext.take()
+        } else {
+            None
+        };
+        (mem::replace(&mut u.xs, WuXs::None), ext)
     } else {
-        WuXs::None
+        (WuXs::None, None)
     };
     drop(st);
     sr_start_ccbs(sd, starts);
@@ -2532,7 +2694,7 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
     // If a discipline provides its own sd_scsi_done function, then it is responsible for
     // calling sr_scsi_done() once I/O is complete.
     match done_fn {
-        Some(f) => f(sd, w),
+        Some(f) => f(sd, w, xs, ext),
         None if flags & SR_WUF_DISCIPLINE != 0 => sr_scsi_wu_put(sd, w),
         None if flags & SR_WUF_REBUILD == 0 => match xs {
             WuXs::Scsi(xs) => sr_scsi_done(sd, xs),
@@ -2550,6 +2712,12 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
 /// `"sr_rebuild"`): its place in the discipline's array, fixed while the units exist.
 pub fn sr_wu_chan(st: &mut SdState, w: WuId) -> *const Workunit {
     ptr::from_ref::<Workunit>(st.unit(w))
+}
+
+/// Unit `w`'s extension back (`ext`, taken by the done callback for the discipline's
+/// `sd_scsi_done`), before the unit goes back to its pool: one section of the lock.
+pub fn sr_wu_set_ext(sd: &Discipline, w: WuId, ext: Option<Box<dyn Any + Send>>) {
+    sd.state.lock().unit(w).ext = ext;
 }
 
 /// The `scsi_io` of unit `w` (`xs->io`): its index plus one, never 0.
@@ -2765,7 +2933,15 @@ fn sr_close<G: ProcGlue>(vn: &'static Vnode<G>, p: Option<&Thread<G>>) {
 /// partition `vn` (`None`: the ioctl failed).
 fn sr_getlabel<G: ProcGlue>(vn: &'static Vnode<G>, p: &Thread<G>) -> Option<MBox<Disklabel>> {
     let mut label = MBox::new(M_DEVBUF, M_WAITOK, zeroed::<Disklabel>())?;
-    vop_ioctl(vn, DIOCGDINFO, label.as_bytes_mut(), FREAD, Cred::NOCRED, p).ok()?;
+    vop_ioctl(
+        vn,
+        DIOCGDINFO,
+        bytes_of_mut(slice::from_mut(&mut *label)),
+        FREAD,
+        Cred::NOCRED,
+        p,
+    )
+    .ok()?;
     Some(label)
 }
 
@@ -2861,7 +3037,7 @@ pub fn sr_hotspare<G: ProcGlue>(
                 strlcpy(&mut i.scm_devname, &devname);
                 i.scm_uuid = uuid;
             }
-            hm.scm_checksum = sr_checksum(hm.scmi().as_bytes());
+            hm.scm_checksum = sr_checksum(bytes_of(slice::from_ref(hm.scmi())));
             hm.scm_status = BIOC_SDHOTSPARE as u32;
 
             // Create and populate our own discipline and metadata.
@@ -3228,7 +3404,7 @@ pub fn sr_rebuild_init<G: ProcGlue>(
                 i.scm_coerced_size = csize;
                 i.scm_uuid = uuid;
             }
-            meta.scm_checksum = sr_checksum(meta.scmi().as_bytes());
+            meta.scm_checksum = sr_checksum(bytes_of(slice::from_ref(meta.scmi())));
 
             // The I/O path's half of the chunk follows, its state then set (the C's
             // `sv_chunks[cid]` is the chunk).
@@ -3373,6 +3549,8 @@ pub fn sr_discipline_free(sd: &SdRef, ss: &mut ScState) {
     {
         let mut m = sd.meta.write();
         m.chunks.clear();
+        // A key disk's item holds its mask key in the clear: wiped before it is freed.
+        sr_meta_opt_wipe(&mut m.opt);
         m.opt.clear();
         m.retired.clear();
     }
@@ -3473,8 +3651,8 @@ pub fn sr_discipline_shutdown<G: ProcGlue>(
 /// for a level softraid does not know. The tasks are set once the volume is shared
 /// ([`sr_discipline_tasks`]).
 ///
-/// CRYPTO and RAID 1C are `bsd`'s until N8, reached through the factory part D adds;
-/// until then their levels are refused here.
+/// CRYPTO and RAID 1C are `bsd`'s until N8, made by the factory its glue registers
+/// ([`SrLegacyDisciplines`]); without one their levels are unknown (the C's `goto bad`).
 pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
     match level {
         0 => Some(sr_raid0_discipline_init()),
@@ -3482,8 +3660,15 @@ pub fn sr_discipline_init(level: i32) -> Option<DisciplineKind> {
         5 => Some(sr_raid5_discipline_init()),
         6 => Some(sr_raid6_discipline_init()),
         l if l == i32::from(b'c') => Some(sr_concat_discipline_init()),
+        l if l == i32::from(b'C') || l == 0x1C => LEGACY.get().and_then(|f| f.make(l)),
         _ => None,
     }
+}
+
+/// Registers `bsd`'s factory of the CRYPTO and RAID 1C disciplines (the first
+/// registration is kept).
+pub fn sr_legacy_disciplines(f: &'static dyn SrLegacyDisciplines) {
+    let _ = LEGACY.set(f);
 }
 
 /// The midlayer's transfer of unit `w`; `panic(9)` for a unit without one (the C's
@@ -4207,7 +4392,7 @@ fn sr_rebuild_xfer(
     _lto4b(lbasz, &mut c.length);
     _lto8b(lba, &mut c.addr);
     let mut cmd = ScsiGeneric::default();
-    let _ = pod::put(cmd.as_bytes_mut(), 0, &c);
+    let _ = pod::put(bytes_of_mut(slice::from_mut(&mut cmd)), 0, &c);
     SrXfer {
         flags,
         cmd,
@@ -4978,7 +5163,7 @@ pub fn sr_ioctl_createraid<G: ProcGlue>(
     sc_dev: &DevRef,
     sc: &SrSoftc,
     ss: &mut ScState,
-    bc: &BiocCreateraid,
+    bc: &mut BiocCreateraid,
     boot: Option<(&[Dev], Option<&[u8]>)>,
 ) -> Result<(), Errno> {
     // user input
@@ -5667,6 +5852,9 @@ pub fn sr_hotplug_unregister(sd: &Discipline) {
 /// of softraid0 that registered for it ([`sr_disk_hotplug`]); nothing before softraid0
 /// attaches.
 pub fn sr_disk_attach(dk: &DiskRef, action: i32) {
+    if !SR_DISK_ATTACH.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(node) = SOFTRAID0.get() {
         sr_disk_hotplug(&sr_softc(node), dk, action);
     }
@@ -5696,8 +5884,8 @@ pub fn sr_match() -> i32 {
 
 /// `sr_attach`: softraid `dev` made `softraid0` if it is the first, registered with bio(4)
 /// and the sensors, its scsibus attached over its adapter ([`SrAdapter`]), the disks'
-/// attach hook set (`softraid_disk_attach`, with `sr_map_root` and `sr_quiesce`), the
-/// volumes on the disks assembled and the boot key wiped.
+/// attach hook switched on (`softraid_disk_attach = sr_disk_attach`), the volumes on the
+/// disks assembled and the boot key wiped.
 pub fn sr_attach<G: ProcGlue>(dev: &DevRef) {
     let sc = sr_softc(dev);
 
@@ -5732,7 +5920,7 @@ pub fn sr_attach<G: ProcGlue>(dev: &DevRef) {
     };
     sc.set_scsibus(config_found(dev, &Aux::Typed(&saa), Some(&scsiprint)));
 
-    softraid_hooks(sr_disk_attach, sr_map_root, sr_quiesce::<G>);
+    SR_DISK_ATTACH.store(true, Ordering::Relaxed);
 
     sr_boot_assembly::<G>(dev, &sc);
 
@@ -5749,7 +5937,7 @@ pub fn sr_attach<G: ProcGlue>(dev: &DevRef) {
 pub fn sr_detach<G: ProcGlue>(dev: &DevRef, flags: i32) -> Result<(), Errno> {
     let sc = sr_softc(dev);
 
-    softraid_hooks_off();
+    SR_DISK_ATTACH.store(false, Ordering::Relaxed);
 
     sr_shutdown::<G>(false);
 
@@ -5766,6 +5954,38 @@ pub fn sr_detach<G: ProcGlue>(dev: &DevRef, flags: i32) -> Result<(), Errno> {
     }
 
     Ok(())
+}
+
+impl<G: ProcGlue> Driver for SoftraidDriver<G> {
+    const NAME: &'static [u8] = b"softraid";
+    const CLASS: Devclass = DV_DULL;
+    const MODE: i32 = CD_COCOVM;
+    type Bus = SoftraidRoot;
+    type Softc = SrSoftc;
+
+    fn units() -> &'static UnitTable {
+        &SR_UNITS
+    }
+
+    /// `sizeof(struct sr_softc)`, zeroed: the softc [`sr_attach`] fills.
+    fn softc(_id: &Ident<'_>) -> SrSoftc {
+        SrSoftc::new()
+    }
+
+    /// `sr_match`.
+    fn probe(_parent: Option<&DevRef>, _m: &Match, _args: &()) -> i32 {
+        sr_match()
+    }
+
+    /// `sr_attach`.
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &SrSoftc, _args: &()) {
+        sr_attach::<G>(dev);
+    }
+
+    /// `sr_detach`.
+    fn detach(dev: &DevRef, _sc: &SrSoftc, flags: i32) -> Result<(), Errno> {
+        sr_detach::<G>(dev, flags)
+    }
 }
 
 /// What the disciplines' host tests share with the core's: softraid's node and its `srdis`
@@ -6715,7 +6935,7 @@ mod tests {
             assert_eq!(s.scm_uuid, uuid);
             assert_eq!(s.scm_devname, c.devname);
             // [sic] the first 16 bytes of the chunk's metadata, as the C.
-            let sum = sr_checksum(&c.meta.as_bytes()[..MD5_DIGEST_LENGTH]);
+            let sum = sr_checksum(&bytes_of(slice::from_ref(&c.meta))[..MD5_DIGEST_LENGTH]);
             assert_eq!(c.meta.scm_checksum, sum);
         }
         assert_eq!(&i.ssd_vendor[..8], b"OPENBSD\0");
@@ -6759,12 +6979,15 @@ mod tests {
         // The first chunk's header: chunk 0's id and checksum.
         let mut want = m.md;
         want.ssdi_mut().ssd_chunk_id = 0;
-        want.ssd_checksum = sr_checksum(want.ssdi().as_bytes());
-        assert_eq!(r.md.as_bytes(), want.as_bytes());
+        want.ssd_checksum = sr_checksum(bytes_of(slice::from_ref(want.ssdi())));
+        assert_eq!(
+            bytes_of(slice::from_ref(&r.md)),
+            bytes_of(slice::from_ref(&want))
+        );
         for (a, b) in r.chunks.iter().zip(&m.chunks) {
             assert_eq!(
-                a.meta.as_bytes(),
-                b.meta.as_bytes(),
+                bytes_of(slice::from_ref(&a.meta)),
+                bytes_of(slice::from_ref(&b.meta)),
                 "each chunk's own entry"
             );
         }
@@ -6941,6 +7164,26 @@ mod tests {
         let mut som = alloc::vec::Vec::new();
         assert_eq!(sr_meta_opt_load(test, &a, &mut som), Ok(()));
         assert_eq!(&som[0][..], &good[..]);
+    }
+
+    #[test]
+    fn optional_items_are_wiped_in_place_before_they_are_freed() {
+        // A key disk's `SR_OPT_KEYDISK` item holds the mask key in the clear
+        // (docs/OPENBSD_BUGS.md): `sr_discipline_free` and `sr_meta_opt_load`'s refusals
+        // free the items only after this has zeroed each of them, header and body. The
+        // frees themselves cannot be observed; the wipe can.
+        crate::testutil::install();
+        let mut key = var_item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>(), 0x5a);
+        sr_meta_opt_seal(&mut key).expect("sealed");
+        let mut items = std::vec![key, var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 0xa5)];
+        let lens: StdVec<usize> = items.iter().map(|om| om.len()).collect();
+        assert!(items.iter().all(|om| om.iter().any(|&b| b != 0)));
+        sr_meta_opt_wipe(&mut items);
+        assert_eq!(items.iter().map(|om| om.len()).collect::<StdVec<_>>(), lens);
+        assert!(
+            items.iter().all(|om| om.iter().all(|&b| b == 0)),
+            "every byte zeroed"
+        );
     }
 
     #[test]
@@ -7148,7 +7391,10 @@ mod tests {
                 (m.md.ssdi().ssd_size, m.md.ssd_ondisk)
             );
             for (a, b) in r.chunks.iter().zip(&m.chunks) {
-                assert_eq!(a.meta.as_bytes(), b.meta.as_bytes());
+                assert_eq!(
+                    bytes_of(slice::from_ref(&a.meta)),
+                    bytes_of(slice::from_ref(&b.meta))
+                );
             }
             let back: StdVec<&[u8]> = r.opt.iter().rev().map(|o| &o[..]).collect();
             let sent: StdVec<&[u8]> = m.opt.iter().map(|o| &o[..]).collect();
@@ -7630,10 +7876,43 @@ mod tests {
             let kind = sr_discipline_init(level).expect("a discipline");
             assert_eq!(kind.name, name, "level {level}");
         }
-        // CRYPTO and RAID 1C come with the factory of part D.
-        for level in [i32::from(b'C'), 0x1C, 2, -1, i32::from(b'x')] {
+        for level in [2, -1, i32::from(b'x')] {
             assert!(sr_discipline_init(level).is_none(), "level {level}");
         }
+    }
+
+    /// The tests' factory of `bsd`'s levels: `'C'` a CONCAT under CRYPTO's name, `0x1C`
+    /// refused, and a count, per test thread, of the levels it was asked for.
+    struct TestLegacy;
+
+    std::thread_local! {
+        static LEGACY_ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    impl SrLegacyDisciplines for TestLegacy {
+        fn make(&self, level: i32) -> Option<DisciplineKind> {
+            LEGACY_ASKED.set(LEGACY_ASKED.get() + 1);
+            (level == i32::from(b'C')).then(|| DisciplineKind {
+                name: "CRYPTO",
+                ..sr_concat_discipline_init()
+            })
+        }
+    }
+
+    static TEST_LEGACY: TestLegacy = TestLegacy;
+
+    /// CRYPTO and RAID 1C are the registered factory's (the C's `goto bad` for a level it
+    /// does not make, as for one softraid does not know); the other levels never ask it.
+    #[test]
+    fn crypto_and_raid1c_come_from_the_registered_factory() {
+        sr_legacy_disciplines(&TEST_LEGACY);
+        let before = LEGACY_ASKED.get();
+        let kind = sr_discipline_init(i32::from(b'C')).expect("the factory's CRYPTO");
+        assert_eq!(kind.name, "CRYPTO");
+        assert!(sr_discipline_init(0x1C).is_none());
+        assert!(sr_discipline_init(1).is_some());
+        assert!(sr_discipline_init(2).is_none());
+        assert_eq!(LEGACY_ASKED.get() - before, 2);
     }
 
     #[test]
@@ -7864,7 +8143,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .create(&sd, &mut ss, &mut zeroed(), 2, 1000)
             .expect("created");
         ready(&sd);
         assert_eq!(sd.state.lock().vol_status, BIOC_SVREBUILD);
@@ -8038,7 +8317,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .create(&sd, &mut ss, &mut zeroed(), 2, 1000)
             .expect("created");
         ready(&sd);
         assert_eq!(sd.state.lock().vol_status, BIOC_SVDEGRADED);
@@ -8598,11 +8877,11 @@ mod tests {
 
         // Too long a list, and a list that cannot be copied in: no message.
         assert_eq!(
-            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &bc(1, 1028), None),
+            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &mut bc(1, 1028), None),
             Err(Errno::EINVAL)
         );
         assert_eq!(
-            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &bc(1, 4), None),
+            sr_ioctl_createraid::<TestGlue>(&node, &sc, &mut ss, &mut bc(1, 4), None),
             Err(Errno::EINVAL),
             "the list's address is 0"
         );
@@ -8613,7 +8892,7 @@ mod tests {
                 &node,
                 &sc,
                 ss,
-                &bc(level, list.len() * 4),
+                &mut bc(level, list.len() * 4),
                 Some((list, None)),
             )
         };
@@ -9298,7 +9577,10 @@ mod tests {
         );
         assert_eq!({ s.scm_uuid }.sui_id, [b'h'; SR_UUID_MAX]);
         assert_eq!({ ch.meta.scm_status }, BIOC_SDHOTSPARE as u32);
-        assert_eq!({ ch.meta.scm_checksum }, sr_checksum(s.as_bytes()));
+        assert_eq!(
+            { ch.meta.scm_checksum },
+            sr_checksum(bytes_of(slice::from_ref(s)))
+        );
     }
 
     #[test]

@@ -30,6 +30,7 @@ where it fails today.
 | `sys/arch/arm64/dev/simplebus.c` | `sys/kernel/dev/arm64/simplebus.rs` (under `#[cfg(target_arch = "aarch64")]`) |
 | `sys/scsi/sd.c` (a driver directory outside `sys/dev/`) | `sys/kernel/dev/scsi/sd.rs` |
 | `sys/dev/audio.c` (a midlayer; its drivers' interface `audio_if.h` beside it) | `sys/kernel/dev/audio.rs` (with `sys/kernel/dev/audio_if.rs`) |
+| `sys/dev/softraid.c` (a pseudo-device at `root`; its disciplines `softraid_raid*.c`, `softraid_concat.c` and `softraidvar.h` beside it) and `sys/dev/bio.c` (the `bio(4)` registry its ioctls reach) | `sys/kernel/dev/softraid.rs` (with `softraid_raid0.rs` .. `softraid_raid6.rs`, `softraid_concat.rs`, `softraidvar.rs`) and `sys/kernel/dev/bio.rs`; CRYPTO and RAID 1C implement `SrDiscipline` from `bsd` until N8 |
 
 A chip on several buses is one type in `ic/` and one `impl Driver` per bus front end, in the
 bus's directory, as the C splits `ic/` from `pci/`. The file is declared in its directory's

@@ -220,10 +220,10 @@
 //!   starts the transfer and waits for it (`(*strat)(bp); biowait(bp)`); its drop is the C's
 //!   `B_INVAL` and `brelse`. No `&'static Buf` and no `unsafe` view of `b_data`: the bytes are
 //!   the token's. `bsd`'s drivers make the closure out of their strategy routine (the shim).
-//! - `softraid_disk_attach` (softraid callback, do not use!) is a registered `fn`
-//!   ([`softraid_hooks`]), with `sr_map_root` beside it (and, N7.boot9, `sr_quiesce`, for
-//!   the kernel's `vfs_shutdown`), instead of a `bsd` import: the kernel names nothing of
-//!   `bsd`.
+//! - `softraid_disk_attach` (softraid callback, do not use!) is a direct call of
+//!   `softraid::sr_disk_attach`, which does nothing until `sr_attach` sets its flag (the C's
+//!   pointer set and cleared), and `setroot` calls `softraid::sr_map_root` (N7.7f: softraid
+//!   is the kernel's; from N7.1d to N7.7f they were `fn`s `bsd`'s softraid registered).
 //! - The root choice (`setroot`, `dk_mountroot`) is the kernel's with `swapgeneric.c`'s
 //!   statics: `rootdev`, `dumpdev`, `swdevt[]` atomics, `mountroot` a [`Mountroot`] (the C's
 //!   function pointer compared with `nfs_mountroot`'s address), `bootduid`/`rootduid` one word
@@ -237,7 +237,7 @@
 
 use core::fmt::{self, Write as _};
 use core::mem::offset_of;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 use hal::sysbytes::DisklabelBytes;
 use hal::user::AbiBytes;
 
@@ -247,7 +247,6 @@ use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::random::{arc4random_buf, enqueue_randomness};
 use hal::sync::mutex::Mutexed;
-use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{RW_INTR, RawRwlock, WriteWitness};
 use hal::sync::sleep::tsleep_nsec;
 use hal::sync::slot::ReadMostly;
@@ -804,19 +803,6 @@ pub struct Nam2blk {
     pub maj: i32,
 }
 
-/// The softraid(4) callbacks (`softraid_disk_attach`, `sr_map_root` and `sr_quiesce`),
-/// registered by `bsd`'s `sr_attach` (the module's redesign).
-#[derive(Clone, Copy)]
-struct SoftraidHooks {
-    /// `softraid_disk_attach(dk, action)`: `1` on attach, `-1` on detach.
-    attach: fn(&DiskRef, i32),
-    /// `sr_map_root()`: the root disk's DUID mapped to its volume's.
-    map_root: fn(),
-    /// `sr_quiesce()`: the volumes' metadata saved and their I/O drained, on the way down
-    /// (`vfs_shutdown`).
-    quiesce: fn(),
-}
-
 /// The witness of `disklist`, `disk_count` and the disks' list handles (the C's kernel lock,
 /// the module's redesign): held for one list step at a time.
 static DISKS: Mutexed<()> = Mutexed::new(IPL_NONE, ());
@@ -831,58 +817,6 @@ pub static DISK_COUNT: AtomicI32 = AtomicI32::new(0);
 /// `disk_change`: set if a disk has been attached/detached since last we looked at this
 /// variable. This is reset by `hw_sysctl()`.
 pub static DISK_CHANGE: AtomicI32 = AtomicI32::new(0);
-
-/// `softraid_disk_attach` (softraid callback, do not use!), `sr_map_root` and `sr_quiesce`.
-static SOFTRAID: OnceStatic<SoftraidHooks> = OnceStatic::new();
-
-/// `softraid_disk_attach != NULL`: set by `sr_attach`, cleared by `sr_detach`.
-static SOFTRAID_ON: AtomicBool = AtomicBool::new(false);
-
-/// `softraid_disk_attach = sr_disk_attach` (`sr_attach`): softraid(4)'s callbacks registered
-/// (the first registration's are kept: there is one softraid) and the attach hook switched
-/// on.
-pub fn softraid_hooks(attach: fn(&DiskRef, i32), map_root: fn(), quiesce: fn()) {
-    let _ = SOFTRAID.set(SoftraidHooks {
-        attach,
-        map_root,
-        quiesce,
-    });
-    SOFTRAID_ON.store(true, Ordering::Relaxed);
-}
-
-/// `softraid_disk_attach = NULL` (`sr_detach`).
-pub fn softraid_hooks_off() {
-    SOFTRAID_ON.store(false, Ordering::Relaxed);
-}
-
-/// `softraid_disk_attach`, when it is set.
-fn softraid_attach_hook() -> Option<fn(&DiskRef, i32)> {
-    if SOFTRAID_ON.load(Ordering::Relaxed) {
-        SOFTRAID.get().map(|h| h.attach)
-    } else {
-        None
-    }
-}
-
-/// `sr_map_root()`, when softraid(4) registered it (`setroot`'s `NSOFTRAID > 0`).
-pub fn sr_map_root() {
-    if let Some(h) = SOFTRAID.get() {
-        (h.map_root)();
-    }
-}
-
-/// `sr_quiesce()`, when softraid(4) registered it (`vfs_shutdown`'s `NSOFTRAID > 0`):
-/// nothing before a registration, as with no softraid0 attached.
-pub fn sr_quiesce() {
-    sr_quiesce_of(&SOFTRAID);
-}
-
-/// [`sr_quiesce`] over the registration `hooks` (the process's, or a host test's own).
-fn sr_quiesce_of(hooks: &OnceStatic<SoftraidHooks>) {
-    if let Some(h) = hooks.get() {
-        (h.quiesce)();
-    }
-}
 
 /// Compute checksum for disk label.
 pub fn dkcksum(lp: &Disklabel) -> u16 {
@@ -1842,9 +1776,7 @@ fn attach<G: ProcGlue>(dv: Option<&DevRef>, ident: Option<(&[u8], i32)>, dk: &Di
         }
     }
 
-    if let Some(attach) = softraid_attach_hook() {
-        attach(dk, 1);
-    }
+    crate::dev::softraid::sr_disk_attach(dk, 1);
 }
 
 /// `disk_attach_callback`: reads the label of a newly attached disk (from `systq`), so
@@ -1872,9 +1804,7 @@ fn disk_attach_callback<G: ProcGlue>(a: &AnyArc) {
 pub fn disk_detach(dk: &DiskRef) {
     hal::sync::klock::kernel_assert_locked();
 
-    if let Some(attach) = softraid_attach_hook() {
-        attach(dk, -1);
-    }
+    crate::dev::softraid::sr_disk_attach(dk, -1);
 
     // Free the space used by the disklabel structures: they are the block's, freed with it.
 
@@ -2464,7 +2394,7 @@ pub fn setroot<G: ProcGlue>(bootdv: Option<DevRef>, part: u32, exitflags: i32) {
     set_rootduid(bduid);
 
     // NSOFTRAID > 0
-    sr_map_root();
+    crate::dev::softraid::sr_map_root();
     let rduid = rootduid();
 
     // If `swap generic' and we couldn't determine boot device, ask the user.
@@ -2624,7 +2554,7 @@ const _: () = {
 
 /// Host tests: the list emptied and the counters zeroed (`testing.md`: the disks' blocks
 /// are an earlier test's memory, their handles forgotten, never dropped into the next
-/// test's), the softraid hooks left as registered (a `OnceStatic`).
+/// test's).
 #[cfg(any(test, feature = "doubles"))]
 pub fn disk_test_reset() {
     let mut w = DISKS.lock();
@@ -3401,34 +3331,6 @@ mod tests {
             crate::testutil::printf_count("disk_unbusy: wd7: dk_busy < 0") - before,
             1
         );
-    }
-
-    static QUIESCES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-    fn no_attach(_dk: &DiskRef, _action: i32) {}
-
-    fn no_map_root() {}
-
-    fn count_quiesce() {
-        QUIESCES.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// `sr_quiesce` (`vfs_shutdown`'s `NSOFTRAID > 0`) calls nothing before softraid(4)
-    /// registered, and the registered function once per call after: over a registration of
-    /// the test's own, so the process's stays as softraid-less as every other test expects.
-    #[test]
-    fn sr_quiesce_is_nothing_before_a_registration_and_the_hook_after() {
-        let hooks: OnceStatic<SoftraidHooks> = OnceStatic::new();
-        let before = QUIESCES.load(Ordering::Relaxed);
-        sr_quiesce_of(&hooks);
-        assert_eq!(QUIESCES.load(Ordering::Relaxed), before);
-        let _ = hooks.set(SoftraidHooks {
-            attach: no_attach,
-            map_root: no_map_root,
-            quiesce: count_quiesce,
-        });
-        sr_quiesce_of(&hooks);
-        assert_eq!(QUIESCES.load(Ordering::Relaxed), before + 1);
     }
 }
 /* </TESTS> */

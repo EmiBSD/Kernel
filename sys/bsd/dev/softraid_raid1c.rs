@@ -41,57 +41,89 @@
 //! discipline's encryption: every chunk holds the same AES-XTS encrypted data. Writes are
 //! encrypted once into the work unit's buffer, which is written to every working chunk;
 //! reads are interleaved over the chunks and decrypted when done. The chunk and volume
-//! state machines and the completion of work units are RAID 1's (`softraid_raid1.rs`); the
-//! keys, metadata and ioctls are CRYPTO's (`softraid_crypto.rs`), on the `sr1c_crypto` half
-//! of the discipline's `mdd_raid1c`.
+//! state machines and the completion of work units are RAID 1's (the kernel's
+//! `softraid_raid1.rs`); the keys, metadata and ioctls are CRYPTO's (`softraid_crypto.rs`),
+//! on the `sr1c_crypto` half of the discipline.
 //!
 //! Upstream: sys/dev/softraid_raid1c.c @ 3ce1f3f79392
+//! LZ: sys/dev/softraid_raid1c.rs@e8249449d905
 //!
 //! A rebuild (`SR_WUF_REBUILD`) copies the encrypted sectors from a working chunk to the
 //! one being rebuilt: its writes are not encrypted again and its reads not decrypted.
 //!
+//! Since N7.7f part D the discipline is an implementer of the kernel's
+//! [`kernel::dev::softraidvar::SrDiscipline`] ([`Raid1c`], `mdd_raid1c`), made by `bsd`'s
+//! factory (`softraid.rs`, the `SrLegacyDisciplines` bridge) until crypto(9) moves (N8).
+//!
 //! ## Deviations
-//! - The work units are `softraid_crypto.rs`'s [`SrCryptoWuReq`] (`struct sr_crypto_wu`,
-//!   see that file).
+//! - The work units' extensions are `softraid_crypto.rs`'s (`struct sr_crypto_wu`, see that
+//!   file), made by `sr_crypto_alloc_resources_internal`.
 //! - `sr_raid1c_rw`: a failed encryption fails the transfer by the error return alone, once,
 //!   and writes nothing (the C completes it, writes anyway, and returns the error: see
 //!   `softraid_crypto.rs`).
 //! - The choice of the chunk a read goes to and what a write does to a chunk are pure
 //!   functions ([`raid1c_read_chunk`], [`raid1c_write_action`]) that the host tests walk
-//!   through; RAID 1's helpers are private to `softraid_raid1.rs`, and RAID 1C's write rule
-//!   differs anyway (a rebuild skips the chunks that are online).
+//!   through; RAID 1's helpers are private to its module, and RAID 1C's write rule differs
+//!   anyway (a rebuild skips the chunks that are online).
 //! - `sr_raid1c_add_offline_chunks` with no chunk present (`no_chunk == 0`), where the C
-//!   reads `chunks[-1]`, is `EINVAL`. The old `sv_chunks` array is freed by
-//!   `SrVolume::sv_chunks_alloc`, which knows its size (the C passes `no_chunk` pointers).
-//! - Hooks return `Result<(), Errno>`, the C's 1 being `Err(EIO)`; `DNPRINTF` calls are
-//!   comments.
+//!   reads `chunks[-1]` (`docs/OPENBSD_BUGS.md` row 398), is `EINVAL`. It grows the
+//!   volume's chunk list in place (the C copies the array into a larger one and frees the
+//!   old).
+//! - A read of a volume with no chunk in its I/O view (`ssd_chunk_no` 0, which no
+//!   assembled volume has) finds the volume offline, where the C divides by zero
+//!   (`sr1_counter++ % no_chunk`, `docs/OPENBSD_BUGS.md` row 399).
+//! - Hooks return `Result<(), Errno>`, the C's 1 being `Err(EIO)` (the discipline ioctl's
+//!   `EPERM` is CRYPTO's, `sr_crypto_ioctl_internal`); `DNPRINTF` calls are comments.
+//!
+//! ## Redesign
+//! - LZ's RAID 1C was free functions over `bsd`'s `&'static SrDiscipline`, its
+//!   `mdd_raid1c` (RAID 1's read counter in a `Cell` and CRYPTO's `struct sr_crypto`) in
+//!   the discipline's union. N7.7f part D makes it [`Raid1c`], an implementer of the
+//!   kernel's `SrDiscipline`: its read counter an `AtomicU32`, its crypto half CRYPTO's
+//!   [`crate::dev::softraid_crypto::SrCrypto`]; `sr_raid1c_ioctl`,
+//!   `sr_raid1c_alloc_resources`, `sr_raid1c_free_resources` and
+//!   `sr_raid1c_meta_opt_handler` are its trait methods over CRYPTO's `*_internal`, and
+//!   `sr_raid1c_done` is CRYPTO's `sr_crypto_done`, its `scsi_done`.
+//! - RAID 1's chunk and volume state machines and its work unit completion are the
+//!   kernel's (`softraid_raid1`), reached through the trait's defaults and the kernel's
+//!   functions; the read's chunk and the write's action per chunk are pure functions over
+//!   the states ([`raid1c_read_chunk`], [`raid1c_write_action`]). LZ's 7 `unsafe` are gone
+//!   and the module is `forbid`.
 
-use alloc::vec::Vec;
+use alloc::boxed::Box;
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::crypto::crypto::crypto_invoke;
-use crate::dev::biovar::{
-    BIOC_SDHOTSPARE, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SDREBUILD, BIOC_SDSCRUB, BiocCreateraid,
-    BiocDiscipline,
+use hal::sync::mutex::MutexedGuard;
+use kernel::base::prf::Str;
+use kernel::dev::disk::DiskRef;
+use kernel::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
+use kernel::dev::softraid::{
+    sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_wu_enqueue_ccb,
 };
-use crate::dev::softraid::{
-    sr_ccb_rw, sr_error, sr_schedule_wu, sr_strlcpy_cell, sr_validate_io, sr_wu_enqueue_ccb,
-};
-use crate::dev::softraid_crypto::{
-    SrCryptoWuReq, ccb_write_crypted, sr_crypto_alloc_resources_internal, sr_crypto_done_internal,
-    sr_crypto_free_resources_internal, sr_crypto_ioctl_internal, sr_crypto_meta_create,
-    sr_crypto_meta_opt_handler_internal, sr_crypto_prepare, sr_crypto_set_key,
-};
-use crate::dev::softraid_raid1::{
+use kernel::dev::softraid_raid1::{
     sr_raid1_assemble, sr_raid1_init, sr_raid1_set_chunk_state, sr_raid1_set_vol_state,
     sr_raid1_wu_done,
 };
-use crate::dev::softraidvar::*;
+use kernel::dev::softraidvar::{
+    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
+    SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_MD_RAID1C, SR_RAID1C_NOWU,
+    SR_WUF_REBUILD, ScState, ScsiDoneFn, SdMeta, SdRef, SdState, SrDiscipline, WuId, XferInfo,
+};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::types::Daddr;
+use sysdefs::dev::biovar::{
+    BIOC_SDHOTSPARE, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SDREBUILD, BIOC_SDSCRUB, BiocCreateraid,
+    BiocDiscipline,
+};
+
+use crate::dev::softraid_crypto::{
+    SrCrypto, sr_crypto_alloc_resources_internal, sr_crypto_done,
+    sr_crypto_free_resources_internal, sr_crypto_hotplug, sr_crypto_ioctl_internal,
+    sr_crypto_meta_create, sr_crypto_meta_opt_handler_internal, sr_crypto_read_prepare,
+    sr_crypto_set_key, sr_crypto_write_prepare,
+};
 use crate::kern::subr_prf::printf;
-use crate::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
-use crate::sys::errno::Errno;
-use crate::sys::malloc::M_WAITOK;
 use crate::sys::param::NODEV;
-use crate::sys::queue::SlistHead;
 
 /// What a RAID 1C write does to a chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,93 +136,72 @@ enum Raid1cWrite {
     Bad,
 }
 
-/// `sr_raid1c_discipline_init`: discipline initialisation.
-pub fn sr_raid1c_discipline_init(sd: &'static SrDiscipline) {
-    // Fill out discipline members.
-    sd.set_wu_type::<SrCryptoWuReq>();
-    sd.sd_type.set(SR_MD_RAID1C);
-    sr_strlcpy_cell(&sd.sd_name, b"RAID 1C");
-    sd.sd_capabilities
-        .set(SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE | SR_CAP_REBUILD | SR_CAP_REDUNDANT);
-    sd.sd_max_wu.set(SR_RAID1C_NOWU);
+/// The RAID 1C discipline (`mdd_raid1c`).
+pub struct Raid1c {
+    /// `sr1c_raid1.sr1_counter`: the next read's chunk, interleaving the reads.
+    counter: AtomicU32,
+    /// `sr1c_crypto`.
+    crypto: SrCrypto,
+}
 
-    for sid in &sd.mds().mdd_raid1c.sr1c_crypto.scr_sid {
-        sid.set(u64::MAX);
+/// `sr_raid1c_discipline_init`: RAID 1C's functions and words.
+pub fn sr_raid1c_discipline_init() -> DisciplineKind {
+    DisciplineKind {
+        dis: Box::new(Raid1c {
+            counter: AtomicU32::new(0),
+            crypto: SrCrypto::new(),
+        }),
+        name: "RAID 1C",
+        r#type: SR_MD_RAID1C,
+        capabilities: SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE | SR_CAP_REBUILD | SR_CAP_REDUNDANT,
+        max_wu: SR_RAID1C_NOWU,
     }
-
-    // Setup discipline specific function pointers.
-    sd.sd_alloc_resources.set(Some(sr_raid1c_alloc_resources));
-    sd.sd_assemble.set(Some(sr_raid1c_assemble));
-    sd.sd_create.set(Some(sr_raid1c_create));
-    sd.sd_free_resources.set(Some(sr_raid1c_free_resources));
-    sd.sd_ioctl_handler.set(Some(sr_raid1c_ioctl));
-    sd.sd_meta_opt_handler.set(Some(sr_raid1c_meta_opt_handler));
-    sd.sd_scsi_rw.set(Some(sr_raid1c_rw));
-    sd.sd_scsi_done.set(Some(sr_raid1c_done));
-    sd.sd_scsi_wu_done.set(Some(sr_raid1_wu_done));
-    sd.sd_set_chunk_state.set(Some(sr_raid1_set_chunk_state));
-    sd.sd_set_vol_state.set(Some(sr_raid1_set_vol_state));
 }
 
 /// `sr_raid1c_create`: a new RAID 1C volume of `no_chunk` (two or more) chunks of
 /// `coerced_size` blocks, with CRYPTO's metadata and keys.
 pub fn sr_raid1c_create(
-    sd: &'static SrDiscipline,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     bc: &mut BiocCreateraid,
-    no_chunk: i32,
+    no_chunk: usize,
     coerced_size: i64,
 ) -> Result<(), Errno> {
     if no_chunk < 2 {
         sr_error(
-            sd.sd_sc(),
+            ss,
             format_args!("{} requires two or more chunks", sd.name()),
         );
         return Err(Errno::EINVAL);
     }
 
-    sd.sd_meta().ssdi().ssd_size.set(coerced_size);
+    {
+        let mut m = sd.meta.write();
+        m.md.ssdi_mut().ssd_size = coerced_size;
+        sr_raid1_init(sd, &m.md)?;
+    }
 
-    sr_raid1_init(sd)?;
-
-    sr_crypto_meta_create(sd, &sd.mds().mdd_raid1c.sr1c_crypto, bc)
+    sr_crypto_meta_create(sd, ss, crypto, bc)
 }
 
-/// `sr_raid1c_add_offline_chunks`: grows `sv_chunks` from the `no_chunk` chunks found to the
-/// volume's `ssd_chunk_no`, the missing ones offline place-holders (`NODEV`) linked after the
-/// last chunk found.
-pub fn sr_raid1c_add_offline_chunks(sd: &'static SrDiscipline, no_chunk: i32) -> Result<(), Errno> {
-    let chunk_no = sd.sd_meta().ssdi().ssd_chunk_no.get() as usize;
-    let no_chunk = usize::try_from(no_chunk).map_err(|_| Errno::EINVAL)?;
+/// `sr_raid1c_add_offline_chunks`: grows the chunks of the volume's metadata `m` from the
+/// `no_chunk` found to its `ssd_chunk_no`, the missing ones offline place-holders (`NODEV`)
+/// after the last chunk found.
+pub fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(), Errno> {
+    let chunk_no = m.md.ssdi().ssd_chunk_no as usize;
     if no_chunk == 0 || no_chunk > chunk_no {
         return Err(Errno::EINVAL);
     }
 
-    let mut chunks: Vec<Option<&'static SrChunk>> = Vec::new();
-    chunks
-        .try_reserve_exact(no_chunk)
+    let have = m.chunks.len();
+    m.chunks
+        .try_reserve_exact(chunk_no.saturating_sub(have))
         .map_err(|_| Errno::ENOMEM)?;
-    chunks.extend((0..no_chunk).map(|c| sd.sd_vol.sv_chunk_opt(c)));
-
-    // free(sd->sd_vol.sv_chunks); sd->sd_vol.sv_chunks = chunks (mallocarray'd)
-    sd.sd_vol.sv_chunks_alloc(chunk_no, M_WAITOK)?;
-    for (c, ch) in chunks.into_iter().enumerate() {
-        sd.sd_vol.set_sv_chunk(c, ch);
-    }
-
-    for c in no_chunk..chunk_no {
-        let ch_prev = sd.sd_vol.sv_chunk(c - 1);
-        let Some(p) = sr_malloc::<SrChunk>(M_WAITOK) else {
-            return Err(Errno::ENOMEM);
-        };
-        // SAFETY: a zeroed chunk (`SrZeroed`); the volume owns it like the chunks found
-        // (`sr_chunks_unwind` frees it).
-        let ch_entry: &'static SrChunk = unsafe { p.as_ref() };
-        ch_entry.src_meta.scm_status.set(BIOC_SDOFFLINE as u32);
-        ch_entry.src_dev_mm.set(NODEV);
-        // SAFETY: `ch_prev` is on the volume's `sv_chunk_list` (a chunk found, or the
-        // place-holder linked just before); `ch_entry` is new and on no list.
-        unsafe { SlistHead::<SrChunkLink>::insert_after(ch_prev, ch_entry) };
-        sd.sd_vol.set_sv_chunk(c, Some(ch_entry));
+    for _ in have..chunk_no {
+        let mut ch_entry = Chunk::new(NODEV);
+        ch_entry.meta.scm_status = BIOC_SDOFFLINE as u32;
+        m.chunks.push(ch_entry);
     }
 
     Ok(())
@@ -199,50 +210,39 @@ pub fn sr_raid1c_add_offline_chunks(sd: &'static SrDiscipline, no_chunk: i32) ->
 /// `sr_raid1c_assemble`: brings up an existing volume, with place-holders for the chunks
 /// that are missing, once its mask key is known.
 pub fn sr_raid1c_assemble(
-    sd: &'static SrDiscipline,
+    sd: &SdRef,
+    ss: &mut ScState,
+    crypto: &SrCrypto,
     bc: &mut BiocCreateraid,
-    no_chunk: i32,
+    no_chunk: usize,
     data: Option<&[u8]>,
 ) -> Result<(), Errno> {
     // Create NODEV place-holders for missing chunks.
-    if no_chunk < sd.sd_meta().ssdi().ssd_chunk_no.get() as i32 {
-        sr_raid1c_add_offline_chunks(sd, no_chunk)?;
+    {
+        let mut m = sd.meta.write();
+        if no_chunk < m.md.ssdi().ssd_chunk_no as usize {
+            sr_raid1c_add_offline_chunks(&mut m, no_chunk)?;
+        }
     }
 
-    sr_raid1_assemble(sd, bc, no_chunk, None)?;
+    sr_raid1_assemble(sd)?;
 
-    sr_crypto_set_key(sd, &sd.mds().mdd_raid1c.sr1c_crypto, bc, no_chunk, data)
-}
-
-/// `sr_raid1c_ioctl`.
-pub fn sr_raid1c_ioctl(sd: &'static SrDiscipline, bd: &mut BiocDiscipline) -> Result<(), Errno> {
-    sr_crypto_ioctl_internal(sd, &sd.mds().mdd_raid1c.sr1c_crypto, bd)
-}
-
-/// `sr_raid1c_alloc_resources`.
-pub fn sr_raid1c_alloc_resources(sd: &'static SrDiscipline) -> Result<(), Errno> {
-    sr_crypto_alloc_resources_internal(sd, &sd.mds().mdd_raid1c.sr1c_crypto)
-}
-
-/// `sr_raid1c_free_resources`.
-pub fn sr_raid1c_free_resources(sd: &'static SrDiscipline) {
-    sr_crypto_free_resources_internal(sd, &sd.mds().mdd_raid1c.sr1c_crypto);
+    sr_crypto_set_key(sd, ss, crypto, bc, data)
 }
 
 /// The chunk a read goes to: the next of the interleave (`sr1_counter`, which wraps) that is
 /// online or scrubbing, trying past offline, rebuilding and hotspare chunks at most
 /// `no_chunk` times; `None` when the volume is offline.
 fn raid1c_read_chunk(
-    counter: &core::cell::Cell<u32>,
+    counter: &AtomicU32,
     no_chunk: u32,
     status: impl Fn(usize) -> i32,
 ) -> Option<usize> {
     let mut rt = 0;
     loop {
         // interleave reads
-        let n = counter.get();
-        counter.set(n.wrapping_add(1));
-        let chunk = (n % no_chunk) as usize;
+        let n = counter.fetch_add(1, Ordering::Relaxed);
+        let chunk = n.checked_rem(no_chunk)? as usize;
         match status(chunk) {
             BIOC_SDONLINE | BIOC_SDSCRUB => return Some(chunk),
             BIOC_SDOFFLINE | BIOC_SDREBUILD | BIOC_SDHOTSPARE => {
@@ -272,35 +272,34 @@ fn raid1c_write_action(status: i32, rebuild: bool) -> Raid1cWrite {
     }
 }
 
-/// `sr_raid1c_dev_rw`: a read is one ccb on the next readable chunk, a write one ccb on
-/// every working chunk, all writing `crwu`'s encrypted buffer (a rebuild writes the data it
-/// read, as it is); the work unit is then scheduled.
+/// `sr_raid1c_dev_rw`: in the caller's section of the state's lock (`st`), a read is one
+/// ccb on the next readable chunk, a write one ccb on every working chunk, all moving the
+/// bytes at `data` (a read's transfer; a write's encrypted buffer, or the data a rebuild
+/// read, as it is); unit `w` is then scheduled.
 pub fn sr_raid1c_dev_rw(
-    wu: &'static SrWorkunit,
-    crwu: Option<&'static SrCryptoWuReq>,
+    sd: &SdRef,
+    mut st: MutexedGuard<'_, SdState>,
+    counter: &AtomicU32,
+    w: WuId,
+    x: &XferInfo,
+    blkno: Daddr,
+    data: usize,
 ) -> Result<(), Errno> {
-    let sd = wu.dis();
-    let xs = wu.xs();
-    let mdd_raid1c = &sd.mds().mdd_raid1c;
-
-    let blkno = wu.swu_blk_start.get();
-    let no_chunk = sd.sd_meta().ssdi().ssd_chunk_no.get();
-    let read = xs.flags.get() & SCSI_DATA_IN != 0;
-    let rebuild = wu.swu_flags.get() & SR_WUF_REBUILD != 0;
+    let no_chunk = st.io.chunk_no;
+    let read = x.flags & SCSI_DATA_IN != 0;
+    let rebuild = st.unit(w).flags & SR_WUF_REBUILD != 0;
 
     let ios = if read { 1 } else { no_chunk };
 
     for i in 0..ios {
         let chunk = if read {
-            let Some(chunk) =
-                raid1c_read_chunk(&mdd_raid1c.sr1c_raid1.sr1_counter, no_chunk, |c| {
-                    sd.sd_vol.sv_chunk(c).src_meta.scm_status.get() as i32
-                })
-            else {
+            let status = |c: usize| st.io.chunks.get(c).map_or(-1, |ch| ch.status);
+            let Some(chunk) = raid1c_read_chunk(counter, no_chunk, status) else {
                 // volume offline
+                drop(st);
                 printf(format_args!(
                     "{}: is offline, cannot read\n",
-                    DEVNAME(sd.sd_sc())
+                    sd.sc().xname()
                 ));
                 return Err(Errno::EINVAL);
             };
@@ -308,83 +307,176 @@ pub fn sr_raid1c_dev_rw(
         } else {
             // writes go on all working disks
             let chunk = i as usize;
-            let scp = sd.sd_vol.sv_chunk(chunk);
-            match raid1c_write_action(scp.src_meta.scm_status.get() as i32, rebuild) {
+            let status = st.io.chunks.get(chunk).map_or(-1, |c| c.status);
+            match raid1c_write_action(status, rebuild) {
                 Raid1cWrite::Write => chunk,
                 Raid1cWrite::Skip => continue,
                 Raid1cWrite::Bad => return Err(Errno::EINVAL),
             }
         };
 
-        // SAFETY: `xs.data()` is valid and reserved for the transfer until it completes
-        // (`ScsiXfer::set_data`), after all of its ccbs; every ccb reads or writes the whole
-        // of it, as the C does (a write only reads its buffer; a read has one ccb).
-        let ccb = unsafe {
-            sr_ccb_rw(
-                sd,
-                chunk,
-                blkno,
-                i64::from(xs.datalen()),
-                xs.data(),
-                xs.flags.get(),
-                0,
-            )
-        };
+        let ccb = sr_ccb_rw(
+            sd,
+            &mut st,
+            chunk,
+            blkno,
+            x.datalen as i64,
+            CcbData::Addr(data),
+            x.flags,
+            0,
+        );
         let Some(ccb) = ccb else {
             // should never happen but handle more gracefully
+            let devname = st.io.devname;
+            drop(st);
             printf(format_args!(
                 "{}: {}: too many ccbs queued\n",
-                DEVNAME(sd.sd_sc()),
-                Name(sd.sd_meta().ssd_devname.get())
+                sd.sc().xname(),
+                Str(&devname)
             ));
             return Err(Errno::EINVAL);
         };
         if !read && !rebuild {
-            ccb_write_crypted(ccb, crwu);
+            // The write's buffer is the unit's (`ccb_opaque = crwu`).
+            st.ccb_mut(ccb).opaque = CcbOpaque::Word(w.0);
         }
-        sr_wu_enqueue_ccb(wu, ccb);
+        sr_wu_enqueue_ccb(sd, &mut st, w, ccb);
     }
 
-    sr_schedule_wu(wu);
+    sr_schedule_wu(sd, st, w);
 
     Ok(())
 }
 
-/// `sr_raid1c_meta_opt_handler`.
-pub fn sr_raid1c_meta_opt_handler(
-    sd: &'static SrDiscipline,
-    omi: &'static SrMetaOptItem,
-) -> Result<(), Errno> {
-    sr_crypto_meta_opt_handler_internal(sd, &sd.mds().mdd_raid1c.sr1c_crypto, omi)
-}
-
 /// `sr_raid1c_rw`: a write (other than a rebuild's) is encrypted into the work unit's buffer
 /// first; see [`sr_raid1c_dev_rw`].
-pub fn sr_raid1c_rw(wu: &'static SrWorkunit) -> Result<(), Errno> {
+pub fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_raid1c_rw wu %p\n")
 
-    sr_validate_io(wu, "sr_raid1c_rw")?;
+    let mut st = sd.state.lock();
+    let blkno = match sr_validate_io(sd, &mut st, w, "sr_raid1c_rw") {
+        Ok(b) => b,
+        Err(inv) => {
+            drop(st);
+            inv.report(sd);
+            return Err(Errno::EIO);
+        }
+    };
+    let Some(x) = st.xfer(w) else {
+        return Err(Errno::EIO);
+    };
+    let rebuild = st.unit(w).flags & SR_WUF_REBUILD != 0;
 
-    if wu.xs().flags.get() & SCSI_DATA_OUT != 0 && wu.swu_flags.get() & SR_WUF_REBUILD == 0 {
-        let mdd_raid1c = &wu.dis().mds().mdd_raid1c;
-        let (crwu, rv) = sr_crypto_prepare(wu, &mdd_raid1c.sr1c_crypto, true, crypto_invoke);
+    if x.flags & SCSI_DATA_OUT != 0 && !rebuild {
+        let (st, rv) = sr_crypto_write_prepare(sd, st, w, blkno);
 
         // DNPRINTF(SR_D_INTR, "%s: sr_raid1c_rw: wu %p xs: %p\n")
 
-        if rv.is_err() {
+        let Ok(data) = rv else {
             // fail io (once: see the deviations)
             return Err(Errno::EIO);
-        }
-
-        sr_raid1c_dev_rw(wu, Some(crwu))
+        };
+        sr_raid1c_dev_rw(sd, st, counter, w, &x, blkno, data)
     } else {
-        sr_raid1c_dev_rw(wu, None)
+        if x.flags & SCSI_DATA_IN != 0 {
+            sr_crypto_read_prepare(&mut st, w, blkno);
+        }
+        let Some(data) = x.data_addr() else {
+            return Err(Errno::EIO);
+        };
+        sr_raid1c_dev_rw(sd, st, counter, w, &x, blkno, data)
     }
 }
 
-/// `sr_raid1c_done`.
-pub fn sr_raid1c_done(wu: &'static SrWorkunit) {
-    sr_crypto_done_internal(wu, &wu.dis().mds().mdd_raid1c.sr1c_crypto);
+impl SrDiscipline for Raid1c {
+    /// `sr_raid1c_create`.
+    fn create(
+        &self,
+        sd: &SdRef,
+        ss: &mut ScState,
+        bc: &mut BiocCreateraid,
+        no_chunk: usize,
+        coerced_size: i64,
+    ) -> Result<(), Errno> {
+        sr_raid1c_create(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
+    }
+
+    /// `sr_raid1c_assemble`.
+    fn assemble(
+        &self,
+        sd: &SdRef,
+        ss: &mut ScState,
+        bc: &mut BiocCreateraid,
+        no_chunk: usize,
+        data: Option<&[u8]>,
+    ) -> Result<(), Errno> {
+        sr_raid1c_assemble(sd, ss, &self.crypto, bc, no_chunk, data)
+    }
+
+    /// `sr_raid1c_alloc_resources`.
+    fn alloc_resources(&self, sd: &SdRef, ss: &mut ScState) -> Result<(), Errno> {
+        sr_crypto_alloc_resources_internal(sd, ss, &self.crypto)
+    }
+
+    /// `sr_raid1c_free_resources`.
+    fn free_resources(&self, sd: &SdRef) {
+        sr_crypto_free_resources_internal(sd, &self.crypto);
+    }
+
+    /// `sr_raid1c_ioctl`.
+    fn ioctl_handler(
+        &self,
+        sd: &SdRef,
+        ss: &mut ScState,
+        bd: &mut BiocDiscipline,
+    ) -> Result<(), Errno> {
+        sr_crypto_ioctl_internal(sd, ss, &self.crypto, bd)
+    }
+
+    /// `sr_raid1_set_chunk_state`.
+    fn set_chunk_state(&self, sd: &Discipline, st: &mut SdState, c: usize, new_state: i32) {
+        sr_raid1_set_chunk_state(sd, st, c, new_state);
+    }
+
+    /// `sr_raid1_set_vol_state`.
+    fn set_vol_state(&self, sd: &Discipline, st: &mut SdState) {
+        sr_raid1_set_vol_state(sd, st);
+    }
+
+    /// `sr_raid1c_meta_opt_handler`.
+    fn meta_opt_handler(&self, _sd: &SdRef, om: &[u8]) -> bool {
+        sr_crypto_meta_opt_handler_internal(om)
+    }
+
+    /// `sr_raid1c_rw`.
+    fn scsi_rw(&self, sd: &SdRef, wu: WuId) -> Result<(), Errno> {
+        sr_raid1c_rw(sd, &self.counter, wu)
+    }
+
+    /// `sr_raid1_wu_done`.
+    fn scsi_wu_done<'a>(
+        &self,
+        sd: &'a SdRef,
+        st: MutexedGuard<'a, SdState>,
+        wu: WuId,
+    ) -> Option<MutexedGuard<'a, SdState>> {
+        sr_raid1_wu_done(sd, st, wu)
+    }
+
+    /// `sr_raid1c_done`: CRYPTO's.
+    fn scsi_done(&self) -> Option<ScsiDoneFn> {
+        Some(sr_crypto_done)
+    }
+
+    /// `mdd_raid1c.sr1c_crypto.key_disk`.
+    fn key_disk(&self) -> Option<KeyDisk> {
+        self.crypto.key_disk()
+    }
+
+    /// `sr_crypto_hotplug`, which `sr_crypto_alloc_resources_internal` registers.
+    fn hotplug(&self, sd: &SdRef, dk: &DiskRef, action: i32) {
+        sr_crypto_hotplug(sd, dk, action);
+    }
 }
 /* </CODE> */
 
@@ -392,17 +484,15 @@ pub fn sr_raid1c_done(wu: &'static SrWorkunit) {
 #[cfg(test)]
 mod tests {
     // Tests of RAID 1C: the read interleave and the write rule over every chunk state, the
-    // place-holders for missing chunks, and the hooks the discipline installs.
+    // place-holders for missing chunks, and the functions the discipline is made of.
 
     use super::*;
 
     extern crate std;
-    use core::cell::Cell;
-    use std::boxed::Box;
     use std::vec::Vec;
 
-    use crate::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED};
-    use crate::dev::softraid::SR_META_BYTES;
+    use sysdefs::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED};
+
     use crate::kern::subr_pool::tests::setup_real_memory;
 
     const SD_STATES: [i32; 8] = [
@@ -416,43 +506,9 @@ mod tests {
         7,
     ];
 
-    /// A discipline with in-memory metadata of `chunk_no` chunks, the first `present` of them
-    /// online, in `sv_chunks` and on `sv_chunk_list` (leaked).
-    fn volume(chunk_no: usize, present: usize) -> &'static SrDiscipline {
-        // SAFETY: `SrSoftc` is a `Softc`: all-zero bytes are a valid value of it.
-        let sc: &'static SrSoftc = Box::leak(Box::new(unsafe { core::mem::zeroed::<SrSoftc>() }));
-        // SAFETY: a zeroed discipline (`SrZeroed`), never freed in the tests.
-        let sd: &'static SrDiscipline =
-            unsafe { sr_malloc::<SrDiscipline>(M_WAITOK).unwrap().as_ref() };
-        sd.sd_sc.set(sc);
-        sd.sd_meta.set(Some(
-            sr_malloc_size::<SrMetadata>(SR_META_BYTES, M_WAITOK).unwrap(),
-        ));
-        sd.sd_meta().ssdi().ssd_chunk_no.set(chunk_no as u32);
-        sd.sd_vol.sv_chunks_alloc(present, M_WAITOK).unwrap();
-        sd.sd_vol.sv_chunk_list.init();
-        let mut prev: Option<&'static SrChunk> = None;
-        for i in 0..present {
-            // SAFETY: a zeroed chunk (`SrZeroed`), leaked.
-            let c: &'static SrChunk = unsafe { sr_malloc::<SrChunk>(M_WAITOK).unwrap().as_ref() };
-            c.src_meta.scm_status.set(BIOC_SDONLINE as u32);
-            c.src_dev_mm.set(0x0400 + i as i32);
-            // SAFETY: new chunks on no other list; `p` is on this one.
-            unsafe {
-                match prev {
-                    None => sd.sd_vol.sv_chunk_list.insert_head(c),
-                    Some(p) => SlistHead::<SrChunkLink>::insert_after(p, c),
-                }
-            }
-            prev = Some(c);
-            sd.sd_vol.set_sv_chunk(i, Some(c));
-        }
-        sd
-    }
-
     #[test]
     fn reads_interleave_over_readable_chunks() {
-        let counter = Cell::new(0u32);
+        let counter = AtomicU32::new(0);
         let all_online = |_| BIOC_SDONLINE;
         let picks: Vec<_> = (0..5)
             .map(|_| raid1c_read_chunk(&counter, 3, all_online))
@@ -461,26 +517,29 @@ mod tests {
 
         // offline, rebuilding and hotspare chunks are passed over
         for skipped in [BIOC_SDOFFLINE, BIOC_SDREBUILD, BIOC_SDHOTSPARE] {
-            let counter = Cell::new(0u32);
+            let counter = AtomicU32::new(0);
             let st = |c: usize| if c == 0 { skipped } else { BIOC_SDSCRUB };
             assert_eq!(raid1c_read_chunk(&counter, 2, st), Some(1));
             assert_eq!(raid1c_read_chunk(&counter, 2, st), Some(1));
-            assert_eq!(counter.get(), 4);
+            assert_eq!(counter.load(Ordering::Relaxed), 4);
         }
 
         // with none readable, the volume is offline after no_chunk retries
-        let counter = Cell::new(0u32);
+        let counter = AtomicU32::new(0);
         assert_eq!(raid1c_read_chunk(&counter, 3, |_| BIOC_SDOFFLINE), None);
-        assert_eq!(counter.get(), 4);
+        assert_eq!(counter.load(Ordering::Relaxed), 4);
         // an unknown state stops at once
-        let counter = Cell::new(0u32);
+        let counter = AtomicU32::new(0);
         assert_eq!(raid1c_read_chunk(&counter, 3, |_| BIOC_SDINVALID), None);
-        assert_eq!(counter.get(), 1);
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
 
         // the counter wraps
-        let counter = Cell::new(u32::MAX);
+        let counter = AtomicU32::new(u32::MAX);
         assert_eq!(raid1c_read_chunk(&counter, 2, all_online), Some(1));
-        assert_eq!(counter.get(), 0);
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
+
+        // no chunk: no read (the C divides by zero)
+        assert_eq!(raid1c_read_chunk(&counter, 0, all_online), None);
     }
 
     #[test]
@@ -502,75 +561,57 @@ mod tests {
         }
     }
 
+    /// The metadata of a volume of `chunk_no` chunks, the first `present` of them found and
+    /// online.
+    fn volume(chunk_no: u32, present: usize) -> SdMeta {
+        let mut m = SdMeta::new();
+        m.md.ssdi_mut().ssd_chunk_no = chunk_no;
+        for i in 0..present {
+            let mut c = Chunk::new(0x0400 + i as i32);
+            c.meta.scm_status = BIOC_SDONLINE as u32;
+            m.chunks.push(c);
+        }
+        m
+    }
+
     #[test]
     fn missing_chunks_become_offline_place_holders() {
         let _g = setup_real_memory();
-        let sd = volume(3, 1);
-        let first = sd.sd_vol.sv_chunk(0);
-        sr_raid1c_add_offline_chunks(sd, 1).unwrap();
+        let mut m = volume(3, 1);
+        sr_raid1c_add_offline_chunks(&mut m, 1).unwrap();
 
-        assert_eq!(sd.sd_vol.sv_nchunks(), 3);
-        assert!(core::ptr::eq(sd.sd_vol.sv_chunk(0), first));
-        let list: Vec<&SrChunk> = sd.sd_vol.sv_chunk_list.iter().collect();
-        assert_eq!(list.len(), 3);
-        for (c, &linked) in list.iter().enumerate().skip(1) {
-            let ch = sd.sd_vol.sv_chunk(c);
-            assert_eq!(ch.src_meta.scm_status.get(), BIOC_SDOFFLINE as u32);
-            assert_eq!(ch.src_dev_mm.get(), NODEV);
-            assert!(
-                core::ptr::eq(linked, ch),
-                "linked in order after the last found"
-            );
+        assert_eq!(m.chunks.len(), 3);
+        assert_eq!(m.chunks[0].dev, 0x0400, "the chunk found stays first");
+        for ch in &m.chunks[1..] {
+            assert_eq!({ ch.meta.scm_status }, BIOC_SDOFFLINE as u32);
+            assert_eq!(ch.dev, NODEV);
+            assert!(ch.vn.is_none());
+            // the I/O path's copy is offline too
+            assert_eq!(ch.io().status, BIOC_SDOFFLINE);
         }
 
         // nothing found, or more than the volume has, is refused
-        let sd = volume(2, 0);
-        assert_eq!(sr_raid1c_add_offline_chunks(sd, 0), Err(Errno::EINVAL));
-        let sd = volume(2, 2);
-        assert_eq!(sr_raid1c_add_offline_chunks(sd, 3), Err(Errno::EINVAL));
+        let mut m = volume(2, 0);
+        assert_eq!(sr_raid1c_add_offline_chunks(&mut m, 0), Err(Errno::EINVAL));
+        let mut m = volume(2, 2);
+        assert_eq!(sr_raid1c_add_offline_chunks(&mut m, 3), Err(Errno::EINVAL));
+        assert_eq!(m.chunks.len(), 2);
     }
 
     #[test]
     fn discipline_init_combines_raid1_and_crypto() {
-        let _g = setup_real_memory();
-        let sd = volume(2, 2);
-        sr_raid1c_discipline_init(sd);
-        assert_eq!(sd.sd_type.get(), SR_MD_RAID1C);
-        assert_eq!(&sd.sd_name.get()[..8], b"RAID 1C\0");
+        let k = sr_raid1c_discipline_init();
+        assert_eq!(k.r#type, SR_MD_RAID1C);
+        assert_eq!(k.name, "RAID 1C");
         assert_eq!(
-            sd.sd_capabilities.get(),
+            k.capabilities,
             SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE | SR_CAP_REBUILD | SR_CAP_REDUNDANT
         );
-        assert_eq!(sd.sd_max_wu.get(), SR_RAID1C_NOWU);
-        assert_eq!(sd.sd_wu_size(), size_of::<SrCryptoWuReq>());
-        assert!(
-            sd.mds()
-                .mdd_raid1c
-                .sr1c_crypto
-                .scr_sid
-                .iter()
-                .all(|s| s.get() == u64::MAX)
-        );
-        let f = |a: Option<SdScsiWuDoneFn>| a.map(|f| f as usize);
-        assert_eq!(
-            f(sd.sd_scsi_wu_done.get()),
-            f(Some(sr_raid1_wu_done as SdScsiWuDoneFn))
-        );
-        assert!(sd.sd_set_chunk_state.get().is_some() && sd.sd_set_vol_state.get().is_some());
-        assert!(sd.sd_scsi_rw.get().is_some() && sd.sd_scsi_done.get().is_some());
-        assert!(sd.sd_meta_opt_handler.get().is_some() && sd.sd_ioctl_handler.get().is_some());
-    }
-
-    #[test]
-    fn meta_opt_handler_fills_the_crypto_half() {
-        let _g = setup_real_memory();
-        let sd = volume(2, 2);
-        sr_raid1c_discipline_init(sd);
-        let omi = SrMetaOptItem::alloc(size_of::<SrMetaCrypto>(), M_WAITOK).unwrap();
-        omi.omi_som().som_type.set(SR_OPT_CRYPTO);
-        sr_raid1c_meta_opt_handler(sd, omi).unwrap();
-        assert!(sd.mds().mdd_raid1c.sr1c_crypto.scr_meta().is_some());
-        assert!(sd.mds().mdd_crypto.scr_meta().is_none());
+        assert_eq!(k.max_wu, SR_RAID1C_NOWU);
+        // CRYPTO's completion, and its extensions made with the resources
+        assert!(k.dis.scsi_done().is_some());
+        assert!(k.dis.wu_ext().is_none());
+        assert!(k.dis.key_disk().is_none());
     }
 }
 /* </TESTS> */

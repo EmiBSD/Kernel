@@ -78,9 +78,9 @@
 //! at N7 (D-N5.1-1, the user's decision of 2026-10-28: option (a)).
 //!
 //! ## Deviations
-//! - `b_error` is `Option<Errno>`: `None` is the C's 0. `b_iodone` is an `Iodone` (a
-//!   driver's `fn(&'static Buf)` is `Iodone::Legacy`). `b_flags` is an `i64` (the C's
-//!   `volatile long`), the `B_*` flags `i64` constants.
+//! - `b_error` is `Option<Errno>`: `None` is the C's 0. `b_iodone` is the kernel's `Iodone`
+//!   (no `bsd` driver sets one since `bsd`'s softraid went, N7.7f part D). `b_flags` is an
+//!   `i64` (the C's `volatile long`), the `B_*` flags `i64` constants.
 //! - `incore` answers whether the block is cached, not with the buffer (its callers only
 //!   test it); `clrbuf` is safe (the token's view clears the bytes).
 //! - `bufinit` takes the machine's `physmem` from `sys/systm.rs`.
@@ -89,8 +89,7 @@ use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::ds::owned::{OwnedList, SecondaryRef};
-use hal::mem::pool::PR_WAITOK;
+use hal::ds::owned::SecondaryRef;
 use hal::sync::slot::ReadMostly;
 use kernel::fs::bio;
 
@@ -166,8 +165,8 @@ impl Default for BufqSlot {
 }
 
 /// The members `bsd`'s drivers and file systems reach as the C's pointers (`b_data`,
-/// `b_saveaddr`, `b_proc`), as `bsd`'s vnode (`b_vp`) or as a driver's callback (`b_iodone`),
-/// over the kernel's buffer header, whose words they are.
+/// `b_saveaddr`, `b_proc`) or as `bsd`'s vnode (`b_vp`), over the kernel's buffer header,
+/// whose words they are.
 pub trait BufLegacy {
     /// `bp->b_data`: the address of the buffer's bytes, NULL when it is not mapped.
     fn data_ptr(&self) -> *mut u8;
@@ -183,11 +182,6 @@ pub trait BufLegacy {
     fn set_proc_ptr(&self, p: *const Proc);
     /// `bp->b_vp`: the vnode the buffer belongs to.
     fn vp(&self) -> Option<&'static Vnode>;
-    /// `bp->b_vp = vp` of a buffer the cache keeps on no vnode list (a driver's own:
-    /// `softraid`'s), without a hold.
-    fn set_vp(&self, vp: Option<&'static Vnode>);
-    /// `bp->b_iodone = f` (a driver's callback, `B_CALL`).
-    fn set_iodone_fn(&self, f: Option<fn(&'static Buf)>);
     /// The buffer's data: `b_bcount` bytes at `b_data`.
     ///
     /// # Safety
@@ -233,14 +227,6 @@ impl BufLegacy for Buf {
         }
     }
 
-    fn set_vp(&self, vp: Option<&'static Vnode>) {
-        Buf::set_vp_unheld(self, vp.map(|vp| &vp.bufs));
-    }
-
-    fn set_iodone_fn(&self, f: Option<fn(&'static Buf)>) {
-        self.set_iodone(f.map(Iodone::Legacy));
-    }
-
     unsafe fn data(&self) -> &mut [u8] {
         let len = usize::try_from(self.bcount()).unwrap_or(0);
         // SAFETY: this is the legacy hole N7 closes (D-N5.1-1), not a proof. What holds: for
@@ -266,8 +252,9 @@ impl BufLegacy for Buf {
 fn legacy_ref(bp: &Buf) -> &'static Buf {
     let p: *const Buf = bp;
     // SAFETY: `bp` is busy and its token is the caller's or parked in it (each caller's own
-    // state, above). Either `bp` is a `bufpl` item an owning list keeps (`bufhead`, or
-    // physio's or `with_private_buf`'s own) and that token holds a counted link to it: the
+    // state, above). Either `bp` is a `bufpl` item an owning list keeps (`bufhead`,
+    // physio's own, or the kernel softraid's: a discipline's list of its ccbs' headers and
+    // `sr_rw`'s own) and that token holds a counted link to it: the
     // owner refuses to free a counted element (`hal::ds::owned`'s I4) and a pool item never
     // moves, so the item stays at this address, initialised, while the token lives, parked
     // or held. Or no list owns it, and then it is a buffer a driver embeds, which is
@@ -300,39 +287,6 @@ pub fn token_of(bp: &'static Buf) -> BufRef {
         Some(t) => t,
         None => BufRef::foreign(bp),
     }
-}
-
-/// A buffer of the caller's own for the length of `f` (`softraid`'s `sr_rw`, the C's `struct
-/// buf b` on the stack, as physio's): a `bufpl` item on a list of its own (never `bufhead`),
-/// lent busy to `f` with its token parked, freed when `f` returns (its token must be parked
-/// in it again: `biowait` leaves it so).
-pub fn with_private_buf<R>(f: impl FnOnce(&'static Buf) -> R) -> R {
-    let mut own: OwnedList<ByBufhead> = OwnedList::new();
-    let Some(b) = BUFPL.get(PR_WAITOK, Buf::new) else {
-        panic(format_args!("with_private_buf: pool_get"));
-    };
-    own.push(b);
-    let mut r = SecondaryRef::new();
-    r.set(own.last());
-    // The token first: the cache's guard must be gone before lend parks it (which takes the
-    // lock again).
-    let t = BufRef::acquire(&mut bio::CACHE.lock(), r);
-    let bp = lend(t);
-    let rv = f(bp);
-    let Some(t) = bp.take_parked() else {
-        panic(format_args!(
-            "with_private_buf: buffer {:p} not given back",
-            bp
-        ));
-    };
-    if t.buf().vnode_bufs().is_some() {
-        t.buf().set_vp_unheld(None);
-    }
-    let Some(r) = t.into_counted(&mut bio::CACHE.lock()) else {
-        panic(format_args!("with_private_buf: a driver's buffer"));
-    };
-    drop(own.take(r));
-    rv
 }
 
 /// `bufinit()`: the cache over the machine's memory (`physmem`).
@@ -565,28 +519,6 @@ mod tests {
         assert!(!bp.is_parked());
         t.release_unlocked();
         assert!(!bp.is_held());
-    }
-
-    /// `with_private_buf` (softraid's `sr_rw`): a `bufpl` item of its own, lent busy with its
-    /// token parked, the token taken and parked again by the caller's I/O (here by hand),
-    /// and the item freed when the closure returns.
-    #[test]
-    fn a_private_buffer_is_lent_parked_and_freed() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
-        kernel::fs::bio::bio_test_reset();
-        kernel::fs::bufq::bufq_test_reset();
-        bufinit();
-        let before = BUFPL.nout();
-        let rv = with_private_buf(|bp| {
-            assert!(bp.is_parked() && bp.is_held() && bp.is_owned());
-            assert_eq!(BUFPL.nout(), before + 1);
-            let t = token_of(bp);
-            assert!(!bp.is_parked() && bp.is_held());
-            lend(t);
-            7
-        });
-        assert_eq!(rv, 7);
-        assert_eq!(BUFPL.nout(), before);
     }
 
     /// The legacy pointers are the header's words.

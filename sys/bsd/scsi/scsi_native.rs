@@ -166,7 +166,7 @@
 /* <CODE> */
 //! The legacy adapter edge: LZ's SCSI midlayer API, kept under LZ's paths
 //! (`scsi::scsiconf`, `scsi::scsi_base`, `scsi::scsi_all`, re-exported by `scsi/mod.rs`) for
-//! the host bus adapters still in `bsd` (sdmmc, softraid),
+//! the host bus adapters still in `bsd` (sdmmc),
 //! over the kernel's midlayer (`kernel::dev::scsi`). An adapter
 //! keeps its table of functions, its pool's `io_get`/`io_put` and its `&'static` transfers
 //! and links; the bus, the links, the pools and the transfers are the kernel's, and this
@@ -174,8 +174,9 @@
 //! leaves it in its own slice (N7.4c vioblk and vioscsi, N7.10c umass and N7.7a nvme, done;
 //! N7.7c mpi, done, whose io handlers and hotplug calls were the last users of the edge's
 //! `scsi_ioh_*`, `scsi_activate`, `scsi_probe_target`, `scsi_detach_target` and
-//! `scsi_req_*`, gone with it; N7.7b ahci and atascsi, done; N7.7d,f sdmmc, softraid), and
-//! the file goes with the last.
+//! `scsi_req_*`, gone with it; N7.7b ahci and atascsi, done; N7.7f softraid, done, whose
+//! rebuild's own transfers were the last users of `scsi_xs_standalone`, gone with it; N7.7d
+//! sdmmc), and the file goes with the last.
 //!
 //! Upstream: sys/scsi/scsiconf.h @ 3ce1f3f79392
 //! Upstream: sys/scsi/scsiconf.c @ 3ce1f3f79392
@@ -228,11 +229,10 @@
 //! ## Deviations
 //! - A shadow transfer's `bp` is `NULL` (no adapter of the arm64 kernel reads it; vmwpvs,
 //!   gated to N10, does) and its `stimeout` is the shadow's own.
-//! - The memory of a legacy pool that a bus was not given at its attach (softraid's
-//!   per-link pools; atascsi's until N7.7b) is not given back: those adapters never destroy
-//!   a pool (no `scsi_iopool_destroy` in the tree), and the kernel's pool, the record and the
-//!   shadows of a deleted softraid volume stay allocated (a few hundred bytes per volume)
-//!   until N7.7f. The bus's own pool goes with the bus ([`bus_detached`]).
+//! - The memory of a legacy pool that a bus was not given at its attach is not given back:
+//!   no adapter left in `bsd` destroys a pool (no `scsi_iopool_destroy` in the tree; atascsi's
+//!   per-link pools until N7.7b, softraid's until N7.7f). The bus's own pool goes with the
+//!   bus ([`bus_detached`]).
 //! - A legacy pool's `io_get` runs while the kernel lock is held, as LZ's; the kernel lock
 //!   is recursive and an `IPL_BIO` completion on the same CPU may pop and push inside
 //!   another's pop, so a pop takes the whole free list first ([`ShadowList::take`]): while
@@ -746,7 +746,7 @@ impl ScsibusSoftc {
 }
 
 /// `struct scsi_xfer` as an adapter reads and writes it: a shadow of a kernel transfer
-/// (or an adapter's own, softraid's), valid all zero.
+/// (or an adapter's own), valid all zero.
 pub struct ScsiXfer {
     /// `flags`.
     pub flags: Cell<i32>,
@@ -1664,8 +1664,8 @@ pub fn scsi_copy_internal_data(xs: &ScsiXfer, data: &[u8]) {
 }
 
 /// `scsi_done`: the adapter is done with `xs`. A shadow hands the kernel's transfer its
-/// residue, error, status and sense and finishes it; an adapter's own transfer (softraid's)
-/// has its `done` called under the kernel lock, as LZ's.
+/// residue, error, status and sense and finishes it; an adapter's own transfer has its
+/// `done` called under the kernel lock, as LZ's.
 pub fn scsi_done(xs: &'static ScsiXfer) {
     if let Some(mut k) = xs.parked.take() {
         k.resid = xs.resid.get();
@@ -1691,21 +1691,6 @@ pub fn scsi_done(xs: &'static ScsiXfer) {
         )),
     }
     kernel_unlock();
-}
-
-/// A transfer for an adapter's own commands (softraid's rebuild), zeroed; given back with
-/// [`scsi_xs_standalone_free`].
-pub fn scsi_xs_standalone() -> Option<(NonNull<u8>, &'static ScsiXfer)> {
-    let p = record_new(ScsiXfer::new(), M_WAITOK)?;
-    Some((p.cast::<u8>(), Legacy(p).get()))
-}
-
-/// Gives back a [`scsi_xs_standalone`] transfer.
-pub fn scsi_xs_standalone_free(mem: NonNull<u8>) {
-    // SAFETY: `mem` is the address `scsi_xs_standalone` returned beside the transfer, which
-    // its caller gives up with this call (softraid's `sr_xs_free`, after the transfer is
-    // done).
-    unsafe { record_free(mem.cast::<ScsiXfer>()) };
 }
 
 /// Forgets the edge's single shadows, never freeing them (`testing.md`): they are records

@@ -229,7 +229,7 @@ impl SrDiscipline for Raid0 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
@@ -254,7 +254,7 @@ impl SrDiscipline for Raid0 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
@@ -503,7 +503,7 @@ mod tests {
     fn create_sets_the_strip_size_and_the_ccb_budget() {
         let (sd, _) = disc(sr_raid0_discipline_init(), &[(BIOC_SDONLINE, 1000); 3]);
         let mut ss = status();
-        assert_eq!(sd.dis.create(&sd, &mut ss, &zeroed(), 3, 1000), Ok(()));
+        assert_eq!(sd.dis.create(&sd, &mut ss, &mut zeroed(), 3, 1000), Ok(()));
         let m = sd.meta.read();
         let i = m.md.ssdi();
         assert_eq!({ i.ssd_strip_size }, MAXPHYS as u32);
@@ -519,7 +519,7 @@ mod tests {
         let (sd, _) = disc(sr_raid0_discipline_init(), &[(BIOC_SDONLINE, 1000)]);
         let mut ss = status();
         assert_eq!(
-            sd.dis.create(&sd, &mut ss, &zeroed(), 1, 1000),
+            sd.dis.create(&sd, &mut ss, &mut zeroed(), 1, 1000),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "RAID 0 requires two or more chunks");
@@ -531,13 +531,16 @@ mod tests {
         let (sd, _) = disc(sr_raid0_discipline_init(), &[(BIOC_SDONLINE, 1000); 2]);
         let mut ss = status();
         sd.meta.write().md.ssdi_mut().ssd_strip_size = 32 * 1024;
-        assert_eq!(sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None), Ok(()));
+        assert_eq!(
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
+            Ok(())
+        );
         assert_eq!(sd.max_ccb_per_wu(), 3 * SR_RAID0_NOWU * 2);
         // 0 (the C's endless loop), not a multiple of 512, not a power of two
         for bad in [0, 1000, 3 * 512, 512 + 1] {
             sd.meta.write().md.ssdi_mut().ssd_strip_size = bad;
             assert_eq!(
-                sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None),
+                sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
                 Err(Errno::EINVAL),
                 "strip size {bad}"
             );
@@ -550,7 +553,7 @@ mod tests {
         let (sd, dbl) = disc(sr_raid0_discipline_init(), &[(BIOC_SDONLINE, 1000); 3]);
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 3, 1000)
+            .create(&sd, &mut ss, &mut zeroed(), 3, 1000)
             .expect("created");
         ready(&sd);
         // The last block of strip 0 (chunk 0), strips 1 and 2 (chunks 1 and 2), then 1 KB of
@@ -592,7 +595,7 @@ mod tests {
         );
         let mut ss = status();
         sd.dis
-            .create(&sd, &mut ss, &zeroed(), 2, 1000)
+            .create(&sd, &mut ss, &mut zeroed(), 2, 1000)
             .expect("created");
         ready(&sd);
         // The volume is offline: sr_validate_io refuses it.

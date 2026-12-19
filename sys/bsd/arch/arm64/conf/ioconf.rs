@@ -93,7 +93,7 @@ use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::rd::rdattach;
 use crate::dev::sdmmc::sdhc::SDHC_CD;
 use crate::dev::sdmmc::sdmmc::{SDMMC_CA, SDMMC_CD};
-use crate::dev::softraid::{SOFTRAID_CA, SOFTRAID_CD};
+use crate::dev::softraid::{SOFTRAID, SOFTRAID_CD};
 use crate::dev::usb::ucom::{UCOM, UCOM_CD};
 use crate::dev::usb::uftdi::{UFTDI, UFTDI_CD};
 use crate::dev::usb::ugen::{UGEN, UGEN_CD};
@@ -705,9 +705,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&SD),
-    // 11: softraid0 at root
+    // 11: softraid0 at root (the kernel's driver, N7.7f)
     Cfdata::new(
-        &SOFTRAID_CA,
+        &CFATTACH_NATIVE,
         &SOFTRAID_CD,
         0,
         FSTATE_NOTFOUND,
@@ -716,7 +716,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         &[],
         0,
         0,
-    ),
+    )
+    .native(&SOFTRAID),
     // 12: simplebus* at fdt? (the kernel's driver, N7.2b1b)
     Cfdata::new(
         &CFATTACH_NATIVE,

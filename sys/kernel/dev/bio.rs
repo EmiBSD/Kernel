@@ -68,20 +68,20 @@
 //!
 //! ## Redesign
 //! - N7.7f (U201, U215): LZ's `bios` was `bsd`'s `RbtHead` of `malloc(9)`ed `BioMapping`s,
-//!   intrusive and with no lock of its own (the kernel lock), behind an `unsafe impl Sync`
-//!   and three `unsafe` blocks (the allocation's write, the insert and the remove), the device a `&'static
-//!   Device`, and the scsibus reached it through the `Bio` bridge. Here the registry is
-//!   [`BIOS`], a `Mutexed<Vec<Mapping>>` that owns its mappings, each holding a counted handle
-//!   of its device (`DevRef`: the device lives while it is registered, as the C's caller
+//!   intrusive and with no lock of its own (the kernel lock), behind an `unsafe impl Sync` and
+//!   three `unsafe` blocks (the allocation's write, the insert and the remove), the device a
+//!   `&'static Device`, and the scsibus reached it through the `Bio` bridge. Here the registry
+//!   is [`BIOS`], a `Mutexed<Vec<Mapping>>` that owns its mappings, each holding a counted
+//!   handle of its device (`DevRef`: the device lives while it is registered, as the C's caller
 //!   guarantees by unregistering at detach), kept sorted by cookie, descending: the C's RBT
 //!   order, so `bio_lookup`'s walk finds the same controller first and `bio_validate` is a
-//!   binary search, O(log n) as the C's `RBT_FIND`. A registration is an insert into the
-//!   sorted vector, O(n) where the C's is O(log n): n is the number of controllers (a handful,
-//!   at autoconfiguration), so the vector's locality is the cheaper shape. The registry's
-//!   mutex is a leaf (`IPL_NONE`) the kernel crate takes where the C relies on the kernel
-//!   lock: one acquire per bio ioctl and per registration, none held across the controller's
-//!   function, which [`bioioctl`] calls with a handle cloned out of the lock (a controller's
-//!   ioctl sleeps). The scsibus calls [`bio_register`] directly: the bridge is gone.
+//!   binary search, O(log n) as the C's `RBT_FIND`. A registration is an insert into the sorted
+//!   vector, O(n) where the C's is O(log n): n is the number of controllers (a handful, at
+//!   autoconfiguration), so the vector's locality is the cheaper shape. The registry's mutex is
+//!   a leaf (`IPL_NONE`) the kernel crate takes where the C relies on the kernel lock: one
+//!   acquire per bio ioctl and per registration, none held across the controller's function,
+//!   which [`bioioctl`] calls with a handle cloned out of the lock (a controller's ioctl
+//!   sleeps). The scsibus calls [`bio_register`] directly: the bridge is gone.
 
 use alloc::vec::Vec;
 use core::fmt::Arguments;

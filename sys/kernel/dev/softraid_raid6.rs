@@ -78,9 +78,14 @@
 //! - A transfer whose data the kernel holds only as an address it has not mapped is refused
 //!   (`EIO`), as RAID 5's.
 //! - `DNPRINTF` calls are left out (`SR_DEBUG` is not configured).
-//! - Kept as the C (RAID 5's row, docs/OPENBSD_BUGS.md): each strip of a write has its own
-//!   parity writes, which overlap on the P and Q chunks only on a volume whose strip is
-//!   smaller than the transfer (never one `sr_raid6_create` makes).
+//! - A write's P and Q are planned per row (RAID 5's [`ParityPlan`], docs/OPENBSD_BUGS.md):
+//!   the C gives each strip its own P and Q writes, made from the old P and Q and its own
+//!   change, so the strips of one row that overlap on the P and Q chunks (a strip smaller
+//!   than the transfer, never one `sr_raid6_create` makes) each wrote a P and Q with only
+//!   their own change, and the last one won. Here they share one P and one Q block, into
+//!   which each strip's old data folds at its place; with `MAXPHYS` strips every plan is
+//!   one strip, the C's I/O. A strip that does not end on a block (`SCIOCCOMMAND`'s
+//!   transfer of a length that is not whole blocks) keeps its own plan, as the C.
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` filled by `sr_raid6_discipline_init`,
@@ -128,9 +133,9 @@ use crate::dev::softraid::{
 };
 use crate::dev::softraid_raid1::raid1_vol_transition_ok;
 use crate::dev::softraid_raid5::{
-    Guard, StripWalk, fold_read, no_opaque, parity_blocks, parity_volume_size, sr_parity_addio,
-    sr_parity_copyout, sr_parity_failed, sr_parity_intr, sr_parity_reads, sr_parity_schedule,
-    sr_raid5_set_chunk_state,
+    Guard, ParityPlan, Strip, StripWalk, fold_read, no_opaque, parity_volume_size, plan_data,
+    sr_parity_addio, sr_parity_copyout, sr_parity_failed, sr_parity_intr, sr_parity_reads,
+    sr_parity_schedule, sr_raid5_set_chunk_state,
 };
 use crate::dev::softraidvar::{
     CcbData, CcbId, CcbOpaque, Discipline, DisciplineKind, Printed, SR_CAP_AUTO_ASSEMBLE,
@@ -376,11 +381,13 @@ impl Raid6 {
             sd.state.lock().unit(w).xs = xs;
             return Err(Errno::EIO);
         }
-        let mut bufs = pq_blocks(&xs, g, walk.clone());
+        let (strips, plans) = walk.plans();
+        let mut bufs = pq_blocks(&xs, g, &strips, &plans);
         let mut st = sd.state.lock();
         st.unit(w).xs = xs;
         let rd = sr_parity_reads(&mut st, w, requeue, fresh);
-        if raid6_build_write(sd, &mut st, w, rd.r, g, walk, &mut bufs, x, data).is_none() {
+        let built = raid6_build_write(sd, &mut st, w, rd.r, g, &strips, &plans, &mut bufs, x, data);
+        if built.is_none() {
             drop(st);
             // wu is unwound by sr_wu_put
             if let Some(r) = fresh {
@@ -482,40 +489,52 @@ fn raid6_fail(st: &SdState, g: Raid6Geom, strip_no: i64) -> (i32, Option<usize>)
     (fail, fchunk)
 }
 
-/// The new P and Q blocks of a write, per strip of `walk`: `P = Dn`, the strip's new data
-/// copied from transfer `xs` with no lock held, and `Q = gn * Dn`; `None` for a strip whose
-/// blocks could not be had (no memory, data the kernel cannot read), which fails the write.
-fn pq_blocks(xs: &WuXs, g: Raid6Geom, walk: StripWalk) -> Vec<Option<(MArray<u8>, MArray<u8>)>> {
-    let strips: Vec<i64> = walk.clone().map(|s| s.no).collect();
-    parity_blocks(xs, walk)
-        .into_iter()
-        .zip(strips)
-        .map(|(p, no)| {
-            let p = p?;
-            let mut q = sr_block_get(p.len())?;
-            // Calculate P = Dn; Q = gn * Dn
-            sr_raid6_xorq(&mut q, &p, gf_g(g.chunks(no).0));
-            Some((p, q))
+/// The new P and Q blocks of a write, per parity plan of `plans`: `P = Dn`, its strips' new
+/// data copied from transfer `xs` with no lock held (XORed at their places), and `Q = gn *
+/// Dn`, each strip's data times its chunk's factor; `None` for a plan whose blocks could
+/// not be had (no memory, data the kernel cannot read), which fails the write.
+fn pq_blocks(
+    xs: &WuXs,
+    g: Raid6Geom,
+    strips: &[Strip],
+    plans: &[ParityPlan],
+) -> Vec<Option<(MArray<u8>, MArray<u8>)>> {
+    plans
+        .iter()
+        .map(|pl| {
+            let mut q = sr_block_get(pl.len)?;
+            let mut lost = false;
+            // Calculate P = Dn; Q = gn * Dn (a plan of more strips: each strip's)
+            let p = plan_data(xs, strips, pl, |at, s, d| match q.get_mut(at..) {
+                Some(q) => sr_raid6_xorq(q, d, gf_g(g.chunks(s.no).0)),
+                None => lost = true,
+            })?;
+            if let [s] = pl.of(strips) {
+                sr_raid6_xorq(&mut q, &p, gf_g(g.chunks(s.no).0));
+            }
+            (!lost).then_some((p, q))
         })
         .collect()
 }
 
 /// A read folded into the write's P block (`p`) and, for the old data, into its Q block
-/// with factor `gn`.
-fn pq_into(p: CcbId, q: Option<(CcbId, u8)>) -> CcbOpaque {
+/// with factor `gn`, from byte `at` of the blocks.
+fn pq_into(p: CcbId, q: Option<(CcbId, u8)>, at: usize) -> CcbOpaque {
     CcbOpaque::Xor(XorOpaque {
         p: Some(XorTo::Data(p)),
         q: q.map(|(c, _)| XorTo::Data(c)),
         gn: q.map_or(0, |(_, gn)| gn),
-        at: 0,
+        at,
         acc: None,
     })
 }
 
-/// `sr_raid6_rw`'s write for each strip of `walk`: the new P and Q of strip `k` (from
-/// `bufs`) written with the reads that make them folded in (the old data into both, the
-/// old P into P, the old Q into Q) onto the second unit `r`, then the new data. `None`: a
-/// strip's data, P or Q chunk is missing, or no memory or ccb.
+/// `sr_raid6_rw`'s write for each parity plan of `plans` (a plan per strip in the C): the
+/// new P and Q of plan `k` (from `bufs`) written over the plan's range with the reads that
+/// make them folded in (each strip's old data into both at its place, the old P into P,
+/// the old Q into Q) onto the second unit `r`, then the new data of each strip. `None`: a
+/// strip's data, P or Q chunk is missing, or no memory or ccb. A plan of one strip is the
+/// C's I/O.
 #[allow(
     clippy::too_many_arguments,
     reason = "sr_raid6_rw's locals, with the state's section of the lock"
@@ -526,17 +545,22 @@ fn raid6_build_write(
     w: WuId,
     r: Option<WuId>,
     g: Raid6Geom,
-    walk: StripWalk,
+    strips: &[Strip],
+    plans: &[ParityPlan],
     bufs: &mut [Option<(MArray<u8>, MArray<u8>)>],
     x: XferInfo,
     data: usize,
 ) -> Option<()> {
-    for (k, s) in walk.enumerate() {
-        let (chunk, pchunk, qchunk) = g.chunks(s.no);
+    for (k, pl) in plans.iter().enumerate() {
+        let mine = pl.of(strips);
         // XXX handle writes to failed/offline disk?
-        if raid6_fail(st, g, s.no).0 & (SR_FAILX | SR_FAILQ | SR_FAILP) != 0 {
+        if mine
+            .iter()
+            .any(|s| raid6_fail(st, g, s.no).0 & (SR_FAILX | SR_FAILQ | SR_FAILP) != 0)
+        {
             return None;
         }
+        let (_, pchunk, qchunk) = g.chunks(mine.first()?.no);
         let (pbuf, qbuf) = bufs.get_mut(k)?.take()?;
         let r = r?;
         // write new xor-parity, then new q-parity (their reads fold into them first)
@@ -545,8 +569,8 @@ fn raid6_build_write(
             st,
             w,
             pchunk,
-            s.lba,
-            s.len,
+            pl.lba,
+            pl.len,
             Some(CcbData::Owned(pbuf)),
             x.flags,
             SR_CCBF_FREEBUF,
@@ -557,36 +581,43 @@ fn raid6_build_write(
             st,
             w,
             qchunk,
-            s.lba,
-            s.len,
+            pl.lba,
+            pl.len,
             Some(CcbData::Owned(qbuf)),
             x.flags,
             SR_CCBF_FREEBUF,
             no_opaque,
         )?;
-        let read = |st: &mut SdState, i: usize, o: CcbOpaque| {
-            sr_parity_addio(sd, st, r, i, s.lba, s.len, None, SCSI_DATA_IN, 0, |_| o)
+        let read = |st: &mut SdState, i: usize, lba, len, o: CcbOpaque| {
+            sr_parity_addio(sd, st, r, i, lba, len, None, SCSI_DATA_IN, 0, |_| o)
         };
-        // Read old data: P ^= Dn' ; Q ^= (gn * Dn')
-        read(st, chunk, pq_into(wp, Some((wq, gf_g(chunk)))))?;
+        for s in mine {
+            let (chunk, _, _) = g.chunks(s.no);
+            // Read old data: P ^= Dn' ; Q ^= (gn * Dn')
+            let o = pq_into(wp, Some((wq, gf_g(chunk))), pl.at(s));
+            read(st, chunk, s.lba, s.len, o)?;
+        }
         // Read old xor-parity: P ^= P'
-        read(st, pchunk, pq_into(wp, None))?;
+        read(st, pchunk, pl.lba, pl.len, pq_into(wp, None, 0))?;
         // Read old q-parity: Q ^= Q'
-        read(st, qchunk, pq_into(wq, None))?;
+        read(st, qchunk, pl.lba, pl.len, pq_into(wq, None, 0))?;
         // write new data
-        let a = data.checked_add(s.off)?;
-        sr_parity_addio(
-            sd,
-            st,
-            w,
-            chunk,
-            s.lba,
-            s.len,
-            Some(CcbData::Addr(a)),
-            x.flags,
-            0,
-            no_opaque,
-        )?;
+        for s in mine {
+            let (chunk, _, _) = g.chunks(s.no);
+            let a = data.checked_add(s.off)?;
+            sr_parity_addio(
+                sd,
+                st,
+                w,
+                chunk,
+                s.lba,
+                s.len,
+                Some(CcbData::Addr(a)),
+                x.flags,
+                0,
+                no_opaque,
+            )?;
+        }
     }
     Some(())
 }
@@ -647,7 +678,7 @@ impl SrDiscipline for Raid6 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
@@ -672,7 +703,7 @@ impl SrDiscipline for Raid6 {
         &self,
         sd: &SdRef,
         ss: &mut ScState,
-        _bc: &BiocCreateraid,
+        _bc: &mut BiocCreateraid,
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
@@ -820,14 +851,19 @@ mod tests {
 
     /// Every row's P is the XOR of its data strips and its Q the sum of `g^i` times each.
     fn assert_pq(a: &Array) {
+        assert_pq_strips(a, STRIP);
+    }
+
+    /// [`assert_pq`] for strips of `strip` bytes.
+    fn assert_pq_strips(a: &Array, strip: usize) {
         let n = a.disk.len();
         let g = Raid6Geom {
-            strip_bits: STRIP.trailing_zeros(),
+            strip_bits: strip.trailing_zeros(),
             no_chunk: n as i64 - 2,
         };
-        for row in 0..(BLOCKS as usize * 512 / STRIP) {
+        for row in 0..(BLOCKS as usize * 512 / strip) {
             let (_, p, q) = g.chunks(row as i64 * g.no_chunk);
-            for off in row * STRIP..(row + 1) * STRIP {
+            for off in row * strip..(row + 1) * strip {
                 let (mut ps, mut qs) = (0u8, 0u8);
                 for (i, d) in a.disk.iter().enumerate().filter(|&(i, _)| i != p && i != q) {
                     ps ^= d[off];
@@ -939,7 +975,7 @@ mod tests {
     fn volume_size_create_and_words() {
         let (sd, _) = disc(sr_raid6_discipline_init(), &[(BIOC_SDONLINE, 1000); 4]);
         let mut ss = status();
-        assert_eq!(sd.dis.create(&sd, &mut ss, &zeroed(), 4, 1000), Ok(()));
+        assert_eq!(sd.dis.create(&sd, &mut ss, &mut zeroed(), 4, 1000), Ok(()));
         {
             let m = sd.meta.read();
             assert_eq!({ m.md.ssdi().ssd_strip_size }, MAXPHYS as u32);
@@ -952,7 +988,7 @@ mod tests {
         assert_eq!(sd.max_ccb_per_wu(), 8, "2 * chunks");
         assert_eq!(sd.dis.openings(&sd), Some(8), "16 >> 1: two units per I/O");
         assert_eq!(
-            sd.dis.create(&sd, &mut ss, &zeroed(), 3, 1000),
+            sd.dis.create(&sd, &mut ss, &mut zeroed(), 3, 1000),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "RAID 6 requires four or more chunks");
@@ -961,12 +997,15 @@ mod tests {
         let (sd, _) = disc(sr_raid6_discipline_init(), &[(BIOC_SDONLINE, 1000); 2]);
         sd.meta.write().md.ssdi_mut().ssd_strip_size = 1000;
         assert_eq!(
-            sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None),
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
             Err(Errno::EINVAL)
         );
         assert_eq!(last_msg(&ss), "invalid strip size");
         sd.meta.write().md.ssdi_mut().ssd_strip_size = 4096;
-        assert_eq!(sd.dis.assemble(&sd, &mut ss, &zeroed(), 2, None), Ok(()));
+        assert_eq!(
+            sd.dis.assemble(&sd, &mut ss, &mut zeroed(), 2, None),
+            Ok(())
+        );
         assert_eq!(sd.max_ccb_per_wu(), 6);
 
         assert_eq!(sd.name(), "RAID 6");
@@ -1045,6 +1084,72 @@ mod tests {
         }
         let off = STRIP * 5 - 1536;
         assert_eq!(a.read(off, 4096), model[off..off + 4096]);
+    }
+
+    #[test]
+    fn writes_over_strips_of_one_row_keep_p_and_q() {
+        // docs/OPENBSD_BUGS.md, row 344, RAID 6's half: 4 KB strips, so a transfer's strips
+        // share rows and overlap on their P and Q chunks; each strip's P and Q made alone
+        // leave only the last strip's change in them.
+        let mut a = array(5);
+        a.restripe(4096);
+        let size = a.size();
+        let mut model = vec![0u8; size];
+        let data = bytes(1, 3 * 4096);
+        a.write(2048, &data);
+        model[2048..2048 + data.len()].copy_from_slice(&data);
+        assert_pq_strips(&a, 4096);
+        let mut rng = Rng(0x6344);
+        for i in 0..16 {
+            let len = (1 + rng.below(32 * 1024 / 512) as usize) * 512;
+            let off = rng.below(((size - len) / 512) as u64) as usize * 512;
+            let data = bytes(10 + i, len);
+            a.write(off, &data);
+            model[off..off + len].copy_from_slice(&data);
+            assert_pq_strips(&a, 4096);
+        }
+        for off in (0..size).step_by(STRIP) {
+            assert_eq!(a.read(off, STRIP), model[off..off + STRIP], "at {off}");
+        }
+    }
+
+    #[test]
+    fn writes_over_strips_of_one_row_with_a_data_chunk_gone_keep_p_and_q() {
+        // Row 344 with another data chunk failed (FAILY): 4 KB strips over 5 chunks, row 0's
+        // data on 0, 1, 2, P on 3, Q on 4. Chunk 2 gone, transfers over chunks 0 and 1 of
+        // row 0, the first two of them one plan of two strips: P and Q are made from the old
+        // P and Q and the old data of the strips, chunk 2 neither read nor written, and stay
+        // right for it.
+        let mut a = array(5);
+        a.restripe(4096);
+        let size = a.size();
+        let mut model = bytes(41, size);
+        for off in (0..size).step_by(STRIP) {
+            a.write(off, &model[off..off + STRIP]);
+        }
+        a.set(2, BIOC_SDOFFLINE);
+        a.fail[2] = true;
+        let transfers = [(1024, 5 * 1024), (0, 8192), (512, 4096), (3584, 1024)];
+        for (i, &(off, len)) in transfers.iter().enumerate() {
+            let walk = StripWalk::new(12, 3, (off / 512) as i64, len).expect("a walk");
+            let (_, plans) = walk.plans();
+            if i < 2 {
+                assert_eq!(
+                    (plans.len(), plans[0].strips.len()),
+                    (1, 2),
+                    "one plan of two"
+                );
+            }
+            let data = bytes(42 + i as u64, len);
+            a.write(off, &data);
+            model[off..off + len].copy_from_slice(&data);
+        }
+        a.fail[2] = false;
+        a.set(2, BIOC_SDONLINE);
+        assert_pq_strips(&a, 4096);
+        for off in (0..size).step_by(STRIP) {
+            assert_eq!(a.read(off, STRIP), model[off..off + STRIP], "at {off}");
+        }
     }
 
     #[test]

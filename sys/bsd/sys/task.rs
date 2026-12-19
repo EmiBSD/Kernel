@@ -45,17 +45,12 @@
 //! ## Deviations
 //! - `struct taskq` is the kernel crate's ([`Taskq`], re-exported), and `taskq_create` hands
 //!   out its counted handle ([`TaskqRef`]): `taskq_destroy` takes it and the queue's memory (a
-//!   `taskqpl` item) goes with its last handle, as the C's `free`. Three callers keep LZ's
-//!   `&'static Taskq` in a `Cell` that readers running beside the destroyer copy with `get()`
-//!   (the softnets of `if_.rs`, destroyed once at boot by `softnet_percpu`; softraid's
-//!   `sd_taskq`; wsdisplay's `sc_taskq`): no safe cell lends a handle to such readers and
-//!   gives it up to a destroyer, so they leak the handle (`TaskqRef::leak`) and destroy with
-//!   [`taskq_destroy_leaked`], whose queue's threads are stopped and waited for as the C's
-//!   but whose memory stays. What stays: the softnets past `softnet_count()`, `NET_TASKQ`
-//!   (8) less one per CPU, once per boot (six `taskqpl` items on two CPUs, four on four);
-//!   one item per softraid discipline torn down (a volume created and detached by
-//!   `bioctl`); one item per wsdisplay detached. A deviation of those three callers, until
-//!   they hold a `TaskqRef` (N6, N7).
+//!   `taskqpl` item) goes with its last handle, as the C's `free`. The callers that kept
+//!   LZ's `&'static Taskq` and destroyed it with `taskq_destroy_leaked` (the softnets, the
+//!   kernel's `if_.rs` since N6; softraid's `sd_taskq`, the kernel's since N7.7f, which holds
+//!   a `TaskqRef`; wsdisplay's, the kernel's since N7.9b) are all the kernel's: that form
+//!   is `kernel::base::task`'s, and `bsd`'s wrapper went with `bsd`'s softraid (N7.7f
+//!   part D).
 //! - `struct task` keeps its fields for the code that links tasks on lists of its own and runs
 //!   them (`if_.rs`'s hooks, `ifq.rs`'s serializer: `t_entry`, `t_func`, `t_arg`, `t_flags`),
 //!   and carries the kernel's task (`t_node`), which is what a task queue links. `task_set`
@@ -162,12 +157,6 @@ pub fn taskq_create(name: &'static [u8], nthreads: u32, ipl: i32, flags: u32) ->
 /// last handle.
 pub fn taskq_destroy(tq: TaskqRef) {
     kernel::base::task::taskq_destroy(tq);
-}
-
-/// `taskq_destroy(tq)` of a queue whose handle was given up for a `&'static Taskq` (the
-/// module's deviations): its threads stopped and waited for; its memory stays.
-pub fn taskq_destroy_leaked(tq: &'static Taskq) {
-    kernel::base::task::taskq_destroy_leaked(tq);
 }
 
 /// `taskq_barrier(tq)`.

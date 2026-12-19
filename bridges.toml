@@ -840,11 +840,11 @@ paid_by = "N7"
 # bsd: a SCSI host adapter (struct scsi_adapter: scsi_cmd, dev_minphys, dev_probe, dev_free,
 # ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
 # flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
-# legacy front's struct scsi_adapter, for the five arm64 HBA fronts that are still bsd's
-# (ahci through atascsi, sdmmc, softraid; vioblk and vioscsi implement it in the
-# kernel since N7.4c, umass since N7.10c, mpi since N7.7c, nvme since N7.7a, ahci through
-# the kernel's atascsi since N7.7b, which leaves sdmmc and softraid). The trait
-# stays as API; the row goes with the last legacy HBA (N7.7b,d,f).
+# legacy front's struct scsi_adapter, for the one arm64 HBA front that is still bsd's
+# (sdmmc; vioblk and vioscsi implement it in the kernel since N7.4c, umass since N7.10c,
+# mpi since N7.7c, nvme since N7.7a, ahci through the kernel's atascsi since N7.7b,
+# softraid since N7.7f). The trait stays as API; the row goes with the last legacy HBA
+# (N7.7d).
 # kernel::dev::scsi::scsiconf::ScsiAdapter
 [[bridge]]
 trait = "ScsiAdapter"
@@ -854,12 +854,25 @@ paid_by = "N7"
 # bsd: a SCSI I/O pool's source (struct scsi_iopool's io_get and io_put), received by the
 # kernel's iopool as a value (N7.4a1). Since the flip (N7.4f) bsd's SCSI edge
 # (scsi/scsi_native.rs, LegacyIo) implements it over a legacy front's scsi_iopool_init
-# callbacks, handing the kernel a shadow transfer's address as the io word (the five fronts
+# callbacks, handing the kernel a shadow transfer's address as the io word (the fronts
 # left; vioblk's and vioscsi's io pools are the kernel's since N7.4c, mpi's since N7.7c,
-# nvme's since N7.7a, ahci's through atascsi since N7.7b). The trait stays as API; the
-# row goes with the last legacy HBA (N7.7b,d,f).
+# nvme's since N7.7a, ahci's through atascsi since N7.7b, softraid's since N7.7f). The trait
+# stays as API; the row goes with the last legacy HBA (N7.7d).
 # kernel::dev::scsi::scsiconf::IoSource
 [[bridge]]
 trait = "IoSource"
 for = ["sys/kernel/dev/scsi/scsi_base.rs"]
 paid_by = "N7"
+
+# bsd: the factory of the softraid(4) disciplines that are still bsd's, CRYPTO ('C') and
+# RAID 1C (0x1C), whose sr_crypto_discipline_init and sr_raid1c_discipline_init make
+# implementers of the kernel's SrDiscipline (N7.7f): sr_discipline_init's arms for those
+# levels call it, unset or None being the C's `goto bad`. Implemented by sys/bsd/dev/softraid.rs
+# (bsd's glue, BsdSrDisciplines over softraid_crypto.rs and softraid_raid1c.rs) and
+# registered by its softraid_init before autoconfiguration. Paid when crypto(9) and the two
+# disciplines move into the kernel (N8).
+# kernel::dev::softraid::SrLegacyDisciplines
+[[bridge]]
+trait = "SrLegacyDisciplines"
+for = ["sys/kernel/dev/softraid.rs"]
+paid_by = "N8"

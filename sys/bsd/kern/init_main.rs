@@ -120,9 +120,7 @@ use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
 use crate::kern::pipe_glue::pipe_init;
 use crate::kern::proc_glue::{BsdProcGlue, chgproccnt, proc_tables, procinit};
 use crate::kern::sched_bsd::scheduler_start;
-use crate::kern::subr_autoconf::{
-    CONFIG_PENDING, config_init, config_process_deferred_mountroot, config_rootfound,
-};
+use crate::kern::subr_autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
 use crate::kern::subr_prf::{Str, panic};
 use crate::kern::tty::tty_init;
 use crate::kern::uipc_domain::domaininit;
@@ -140,6 +138,7 @@ use crate::sys::buf::buf_daemon;
 use crate::sys::lockf::lf_init;
 use crate::sys::namei::{namei, ndinit};
 use crate::sys::vnode::{vref, vrele};
+use kernel::dev::device::Aux;
 use kernel::dev::disk::disk_init;
 
 use crate::kern::vm_bsd::uvm_init;
@@ -547,8 +546,10 @@ pub fn main() -> ! {
     let _ = unported!("dostartuphooks");
 
     // NVSCSI: not configured.
-    // NSOFTRAID > 0
-    let _ = config_rootfound(b"softraid", ptr::null_mut());
+    // NSOFTRAID > 0: the kernel's softraid(4), `bsd`'s disciplines (CRYPTO, RAID 1C)
+    // registered with it first.
+    crate::dev::softraid::softraid_init();
+    let _ = kernel::dev::autoconf::config_rootfound(b"softraid", &Aux::Typed(&()));
 
     // Configure root/swap devices
     crate::machine::autoconf::diskconf();
