@@ -133,6 +133,17 @@
 //! - `rnd.arc4random_buf.256`: 256 bytes, `getentropy(2)`'s largest request, under one pair.
 //! - `rnd.enqueue`: `enqueue_randomness` warm: `cpu_rnd_messybits` (the counter read and its
 //!   bit reversal), the ring's slot, the timeout's pending test.
+//!
+//! The interrupt handler's call (N7.14a, decision 43: every device interrupt goes through
+//! it), `kernel::dev::intr::IntrHandler::call` as a controller's dispatch makes it, the
+//! handler a trivial one so the row reads the call's own cost: the match on the arm, the
+//! indirect call, the argument. Written in the commit before N7.14a deletes the `Raw` arm (a
+//! three-arm match becomes a two-arm one), so the close reads them against that commit
+//! (decision 50, measured at the close):
+//! - `intr.call.shared`: a `Shared` handler that names its softc back by its type
+//!   (`AnyArc::downcast_ref`), as `ampintc`'s IPI handler and every native driver's do.
+//! - `intr.call.frame`: a `Frame` handler that reads the frame (`ClockFrame::pc`), as the
+//!   generic timer's does.
 
 #![forbid(unsafe_code)]
 
@@ -142,14 +153,17 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use hal::cpu::intr::IPL_NET;
+use hal::cpu::clock::ClockFrame;
+use hal::cpu::intr::{IPL_NET, InIrq};
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
 use hal::dev::fb::FrameBuf;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
+use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG;
 use kernel::dev::bus_dma::{Dir, FakeDma, FakeDmaTag, MapReq, MbufMap, XsMap};
 use kernel::dev::device::{ConfigRow, DriverOps};
+use kernel::dev::intr::IntrHandler;
 use kernel::dev::pci::virtio_pci::VirtioPciBench;
 use kernel::dev::pv::if_vio::{
     VIO, VIRTIO_NET_F_CSUM, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, vio_device_use, vio_init,
@@ -912,6 +926,47 @@ fn rasops_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f
     }
 }
 
+/// The names of the interrupt handler's rows.
+const INTR_ROWS: [&str; 2] = ["intr.call.shared", "intr.call.frame"];
+
+/// A shared handler: its softc named back by its type, nonzero when it is the device's.
+fn intr_by_softc(arg: &AnyArc, _irq: &InIrq) -> i32 {
+    match arg.downcast_ref::<u64>() {
+        Some(v) => i32::from(*v != 0),
+        None => 0,
+    }
+}
+
+/// A frame handler: it reads the interrupted pc, as the clock's does.
+fn intr_by_frame(frame: &ClockFrame) -> i32 {
+    i32::from(black_box(frame.pc()) == 0)
+}
+
+/// The interrupt handler's rows (the module's documentation), each as `report` prints it.
+fn intr_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    if !INTR_ROWS.iter().any(|n| wanted(n)) {
+        return;
+    }
+    let frame = ClockFrame::default();
+    let irq = InIrq::host();
+    let softc = MArc::erase(MArc::new(M_DEVBUF, M_NOWAIT, 1u64).expect("a softc"));
+    let shared = IntrHandler::Shared(intr_by_softc, softc);
+    let by_frame = IntrHandler::Frame(intr_by_frame);
+    let benches: [(&str, &dyn Fn()); 2] = [
+        (INTR_ROWS[0], &|| {
+            black_box(black_box(&shared).call(&frame, &irq));
+        }),
+        (INTR_ROWS[1], &|| {
+            black_box(black_box(&by_frame).call(&frame, &irq));
+        }),
+    ];
+    for (name, f) in benches {
+        if wanted(name) {
+            report(name, measure(f, 7, Duration::from_millis(300)));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
@@ -1025,6 +1080,9 @@ fn main() {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     rnd_rows(&wanted, &|name, (min, med, max)| {
+        println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
+    });
+    intr_rows(&wanted, &|name, (min, med, max)| {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     std::process::exit(0);
