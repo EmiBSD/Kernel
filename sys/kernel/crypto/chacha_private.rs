@@ -46,6 +46,8 @@ Public domain.
 //!   (128-bit key used twice, `tau`), which take the key as an array of exactly the bytes the
 //!   C reads (LZ: a slice and `kbits`, any value other than 256 meaning 128). A fresh context
 //!   has a zero counter and IV, which is what every C caller's context holds when it is keyed.
+//!   [`ChachaCtx::keysetup`] is the 256-bit case on a context where it lives (rnd(4) keys its
+//!   generators in place, as the C, so no keyed copy is moved and left behind; N7.13).
 //! - `chacha_ivsetup` is [`ChachaCtx::ivsetup`], with the IV and counter as `&[u8; 8]`;
 //!   `hchacha20` returns its eight words (LZ: an `&mut [u32; 8]` out parameter).
 //! - [`ChachaCtx`] zeroes its state (key words included) when dropped (`docs/IDIOMS.md`), so it
@@ -96,9 +98,16 @@ impl ChachaCtx {
     /// counter and IV zero.
     pub fn new(k: &[u8; 32]) -> Self {
         let mut x = Self::default();
-        load_words(&mut x.input[..4], SIGMA);
-        load_words(&mut x.input[4..12], k);
+        x.keysetup(k);
         x
+    }
+
+    /// `chacha_keysetup(x, k, 256)` on a context where it lives: the constants and the
+    /// 32-byte key written over its first twelve words, the counter and IV left as they are
+    /// (the C's; `dev/rnd.c` keys its generators in place, so no copy of the key is moved).
+    pub fn keysetup(&mut self, k: &[u8; 32]) {
+        load_words(&mut self.input[..4], SIGMA);
+        load_words(&mut self.input[4..12], k);
     }
 
     /// `chacha_keysetup(x, k, 128)`: a context with the constants and the 16-byte key, used
@@ -459,6 +468,17 @@ mod tests {
         let mut x = ChachaCtx::new(&key32());
         x.zeroize();
         assert_eq!(x.input, [0; 16]);
+    }
+
+    #[test]
+    fn keysetup_in_place_rewrites_the_key_and_keeps_counter_and_iv() {
+        // A keyed context, its counter and IV set, keyed again where it lives: the constants
+        // and key words are the new key's (as `new` makes them), the last four words stay.
+        let mut x = rfc8439_2_4_2_ctx();
+        let tail = [x.input[12], x.input[13], x.input[14], x.input[15]];
+        x.keysetup(&[0x5a; 32]);
+        assert_eq!(x.input[..12], ChachaCtx::new(&[0x5a; 32]).input[..12]);
+        assert_eq!(x.input[12..], tail);
     }
 }
 /* </TESTS> */

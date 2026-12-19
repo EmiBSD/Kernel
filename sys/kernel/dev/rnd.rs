@@ -105,13 +105,16 @@
 //!   generator in 64-byte pieces under that one hold and one `_rs_stir_if_needed`: the C's one
 //!   `arc4random_buf` of the pool, byte for byte. `subr_suspend.c` is not ported, so nothing
 //!   calls either yet (LZ's deviations, kept).
-//! - `arc4random_ctx_new` returns the context by value, its 64 bytes wiped by
-//!   `ChachaCtx`'s `Drop`, where the C `malloc`s it (`M_TEMP`) and `arc4random_ctx_free`
-//!   wipes and frees it: the same stream and the same wipe; `vmstat -m`'s `temp` row no longer
-//!   counts the 64 bytes while a context lives (`randomread` past 2 KB, `exec`'s stack
-//!   randomisation). `malloc(9)` with `M_WAITOK` does not fail, so neither `arc4random_ctx_new`
-//!   nor `randomread`/`randomwrite` can (LZ answered `ENOMEM` on a failure the C never sees;
-//!   the kernel's buffer panics instead, as `ifmedia_ioctl`'s).
+//! - `arc4random_ctx_new` keys the context in a slot of the caller's (`Option<Arc4randomCtx>`,
+//!   in `randomread`'s or `vmcmd_randomize`'s frame) where the C `malloc`s it (`M_TEMP`), and
+//!   `arc4random_ctx_free` wipes it there (`ChachaCtx`'s `Drop`, run in place) where the C
+//!   wipes and frees it: the same stream and the same wipe, and the key is never moved. So
+//!   `vmstat -m`'s `temp` row never counts a context (a `randomread` past 2 KB,
+//!   `vmcmd_randomize` of a segment of 512 bytes or more): its `Requests` grows by one less
+//!   per such read or segment than the C's, and `InUse`/`MemUse` leave out the 64 bytes while
+//!   it lives. `malloc(9)` with `M_WAITOK` does not fail, so neither `arc4random_ctx_new` nor
+//!   `randomread`/`randomwrite` can (LZ answered `ENOMEM` on a failure the C never sees; the
+//!   kernel's buffer panics instead, as `ifmedia_ioctl`'s).
 //! - `sys_getentropy` wipes its buffer on every return: the C returns a failing `copyout`'s
 //!   error before its `explicit_bzero`, leaving up to 256 bytes of output on the kernel stack
 //!   (docs/OPENBSD_BUGS.md row 1980). Userland sees the same results.
@@ -142,9 +145,12 @@
 //!   and the pool's operations are methods of `EntropyPool` over a ring given to them
 //!   (`dequeue_from`, `extract`), so the host tests mix, dequeue and extract on instances of
 //!   their own; the kernel has the one `RING`, `ENTROPY_POOL` and `EXTRACT_POOL`.
-//! - `_rs_init` takes the key and IV as `&[u8; EBUFSIZE]` and returns the keyed context: the
-//!   C's `KASSERT(n >= KEYSZ + IVSZ)` is the type. `arc4random_ctx_new` keys its context with
-//!   it (the C's same `chacha_keysetup` and `chacha_ivsetup`).
+//! - `_rs_init` takes the key and IV as `&[u8; EBUFSIZE]` (the C's `KASSERT(n >= KEYSZ +
+//!   IVSZ)` is the type) and keys the context it is given where that lives (`ChachaCtx::
+//!   keysetup` and `ivsetup`), as the C keys `rs` and the `malloc`ed context: no keyed context
+//!   is returned by value, so no moved-from copy of a key is left in a frame.
+//!   `arc4random_ctx_new` keys its context with it, in the caller's `Option` slot, and
+//!   `arc4random_ctx_free` empties the slot, wiping the context in place.
 //! - Secrets the C wipes with `explicit_bzero` before returning (`_rs_stir`'s and
 //!   `arc4random_ctx_new`'s key buffers, `extract_entropy`'s digest, `sys_getentropy`'s
 //!   output, the read and write buffers) live in a `Wiped` array, whose `Drop` wipes it, so
@@ -519,7 +525,7 @@ impl RsState {
             }
         }
         // immediately reinit for backtracking resistance
-        self.rs = _rs_init(seed_of(&self.rs_buf));
+        _rs_init(&mut self.rs, seed_of(&self.rs_buf));
         self.rs_buf[..EBUFSIZE].fill(0);
         self.rs_have = RSBUFSZ - EBUFSIZE;
     }
@@ -703,15 +709,15 @@ fn seed_of(buf: &[u8; RSBUFSZ]) -> &[u8; EBUFSIZE] {
     }
 }
 
-/// `_rs_init(buf, n)`: a ChaCha20 context keyed from the first `KEYSZ` bytes of `buf`, the
-/// next `IVSZ` its IV.
-fn _rs_init(buf: &[u8; EBUFSIZE]) -> ChachaCtx {
+/// `_rs_init(buf, n)`: keys the ChaCha20 context `rs` where it lives from the first `KEYSZ`
+/// bytes of `buf`, the next `IVSZ` its IV (the C's `chacha_keysetup` and `chacha_ivsetup` on
+/// `&rs` or on the `malloc`ed context): no copy of the key is built elsewhere and moved in.
+fn _rs_init(rs: &mut ChachaCtx, buf: &[u8; EBUFSIZE]) {
     let (key, iv) = buf.split_at(KEYSZ);
     match (key.first_chunk::<KEYSZ>(), iv.first_chunk::<IVSZ>()) {
         (Some(key), Some(iv)) => {
-            let mut rs = ChachaCtx::new(key);
+            rs.keysetup(key);
             rs.ivsetup(iv, None);
-            rs
         }
         _ => kpanic(format_args!("rnd: EBUFSIZE is not KEYSZ + IVSZ")),
     }
@@ -750,7 +756,7 @@ fn boot_seed(rs: &mut RsState, pool: &EntropyPool) {
     }
     randomdata::rs_seed(&mut rs.rs_buf);
     // seeds cannot be cleaned yet, random_start() will do so
-    rs.rs = _rs_init(seed_of(&rs.rs_buf));
+    _rs_init(&mut rs.rs, seed_of(&rs.rs_buf));
     rs.rs_count = 1024 * 1024 * 1024; // until main() runs
     rs.rs_initialized = true;
 }
@@ -797,18 +803,23 @@ pub fn arc4random_buf(buf: &mut [u8]) {
     _rs_random_buf(&mut RS.lock(), buf);
 }
 
-/// `arc4random_ctx_new`: a new ChaCha20 generator for the caller, keyed from the main one.
-pub fn arc4random_ctx_new() -> Arc4randomCtx {
+/// `arc4random_ctx_new`: a new ChaCha20 generator for the caller, keyed from the main one in
+/// `slot`, the caller's storage (the C's `malloc`ed context): the slot takes an unkeyed
+/// context and the key is written there, so no copy of it is moved (a context the slot held
+/// is wiped first, as its `Drop`).
+pub fn arc4random_ctx_new(slot: &mut Option<Arc4randomCtx>) -> &mut Arc4randomCtx {
     let mut keybuf = Wiped([0u8; KEYSZ + IVSZ]);
 
     arc4random_buf(&mut keybuf);
-    Arc4randomCtx(_rs_init(&keybuf.0))
+    let ctx = slot.insert(Arc4randomCtx(ChachaCtx::default()));
+    _rs_init(&mut ctx.0, &keybuf.0);
+    ctx
 }
 
-/// `arc4random_ctx_free`: a context from [`arc4random_ctx_new`] wiped and given back (its
-/// `Drop`).
-pub fn arc4random_ctx_free(ctx: Arc4randomCtx) {
-    drop(ctx);
+/// `arc4random_ctx_free`: the context in `slot` wiped where it lives (its `Drop`, which the
+/// assignment runs in place) and the slot emptied, the C's `explicit_bzero` and `free`.
+pub fn arc4random_ctx_free(slot: &mut Option<Arc4randomCtx>) {
+    *slot = None;
 }
 
 /// `arc4random_ctx_buf`: fills `buf` from the caller's own generator.
@@ -950,7 +961,10 @@ fn read_into(uio: &mut dyn UioMove, mut pause: impl FnMut()) -> Result<(), Errno
     }
 
     let mut buf = Wiped(PoolBuf::new());
-    let mut lctx = (total > RND_MAIN_MAX_BYTES).then(arc4random_ctx_new);
+    let mut lctx = None;
+    if total > RND_MAIN_MAX_BYTES {
+        arc4random_ctx_new(&mut lctx);
+    }
 
     let mut ret = Ok(());
     while ret.is_ok() && uio.resid() > 0 {
@@ -966,9 +980,7 @@ fn read_into(uio: &mut dyn UioMove, mut pause: impl FnMut()) -> Result<(), Errno
             pause();
         }
     }
-    if let Some(ctx) = lctx {
-        arc4random_ctx_free(ctx);
-    }
+    arc4random_ctx_free(&mut lctx);
     ret
 }
 
@@ -1150,7 +1162,7 @@ mod tests {
     /// A generator keyed from `seed`, its boot seed taken, its reseed far away.
     fn seeded(seed: &[u8; EBUFSIZE]) -> RsState {
         let mut rs = RsState::new();
-        rs.rs = _rs_init(seed);
+        _rs_init(&mut rs.rs, seed);
         rs.rs_initialized = true;
         rs.rs_count = usize::MAX;
         rs
@@ -1203,11 +1215,15 @@ mod tests {
         rs._rs_rekey(None);
 
         // The first 40 bytes of the keystream became the key and the IV, and were wiped.
-        let want = _rs_init(seed_of(&{
-            let mut b = [0u8; RSBUFSZ];
-            b[..64].copy_from_slice(&ZERO_KEYSTREAM);
-            b
-        }));
+        let mut want = ChachaCtx::default();
+        _rs_init(
+            &mut want,
+            seed_of(&{
+                let mut b = [0u8; RSBUFSZ];
+                b[..64].copy_from_slice(&ZERO_KEYSTREAM);
+                b
+            }),
+        );
         assert_eq!(rs.rs.input, want.input);
         assert!(rs.rs_buf[..EBUFSIZE].iter().all(|&b| b == 0));
         assert_eq!(rs.rs_have, RSBUFSZ - EBUFSIZE);
@@ -1448,18 +1464,39 @@ mod tests {
     #[test]
     fn contexts_stream_on_their_own() {
         testutil::install();
-        let mut a = arc4random_ctx_new();
-        let mut b = arc4random_ctx_new();
+        let (mut sa, mut sb) = (None, None);
         let (mut x, mut y) = ([0u8; 64], [0u8; 64]);
-        arc4random_ctx_buf(&mut a, &mut x);
-        arc4random_ctx_buf(&mut b, &mut y);
+        arc4random_ctx_buf(arc4random_ctx_new(&mut sa), &mut x);
+        arc4random_ctx_buf(arc4random_ctx_new(&mut sb), &mut y);
         assert_ne!(x, y);
         // The stream goes on: the next block differs from the first.
         let mut z = [0u8; 64];
-        arc4random_ctx_buf(&mut a, &mut z);
+        if let Some(a) = sa.as_mut() {
+            arc4random_ctx_buf(a, &mut z);
+        }
         assert_ne!(x, z);
-        arc4random_ctx_free(a);
-        arc4random_ctx_free(b);
+        arc4random_ctx_free(&mut sa);
+        arc4random_ctx_free(&mut sb);
+    }
+
+    #[test]
+    fn contexts_are_keyed_and_freed_in_their_slot() {
+        testutil::install();
+        let mut slot = None;
+        // The reference handed back is the slot's own context: it was keyed there, not
+        // built elsewhere and moved in (the key words are not all zero any more).
+        let at = core::ptr::from_ref(arc4random_ctx_new(&mut slot));
+        let held = slot.as_ref().map(core::ptr::from_ref);
+        assert_eq!(held, Some(at));
+        assert!(slot.as_ref().is_some_and(|c| c.0.input[4..12] != [0; 8]));
+        // A second key in the same slot replaces the first (wiped by its `Drop` in place).
+        let first = slot.as_ref().map(|c| c.0.input);
+        arc4random_ctx_new(&mut slot);
+        assert_ne!(slot.as_ref().map(|c| c.0.input), first);
+        // Freed: the slot is empty; what it held was wiped where it lay (`ChachaCtx`'s `Drop`,
+        // `zeroize_clears_the_state` in `crypto::chacha_private`).
+        arc4random_ctx_free(&mut slot);
+        assert!(slot.is_none());
     }
 
     /// A uio of `room` bytes: reads collect what moves, writes hand out `src`.

@@ -398,11 +398,12 @@ pub fn vmcmd_randomize(_p: &Proc, cmd: &mut ExecVmcmd<'_>) -> Result<(), Errno> 
         hal::mem::explicit_bzero(&mut buf[..len]);
         e
     } else {
-        let mut ctx = arc4random_ctx_new();
+        let mut slot = None;
+        let ctx = arc4random_ctx_new(&mut slot);
         let mut e;
         loop {
             let sublen = len.min(PAGE_SIZE);
-            arc4random_ctx_buf(&mut ctx, &mut buf[..sublen]);
+            arc4random_ctx_buf(ctx, &mut buf[..sublen]);
             e = copyout(&buf[..sublen], cmd.ev_addr + off);
             if e.is_err() {
                 break;
@@ -414,7 +415,7 @@ pub fn vmcmd_randomize(_p: &Proc, cmd: &mut ExecVmcmd<'_>) -> Result<(), Errno> 
                 break;
             }
         }
-        arc4random_ctx_free(ctx);
+        arc4random_ctx_free(&mut slot);
         hal::mem::explicit_bzero(buf);
         e
     };

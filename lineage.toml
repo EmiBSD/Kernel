@@ -2633,7 +2633,7 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chacha_private.rs::chacha_keysetup"
-native = ["ChachaCtx::new", "ChachaCtx::new_128"]
+native = ["ChachaCtx::keysetup", "ChachaCtx::new", "ChachaCtx::new_128"]
 kind = "split"
 
 [[module.fn]]
@@ -4927,7 +4927,7 @@ rust = "sys/kernel/dev/rnd.rs"
 crate = "kernel"
 lz = ["sys/dev/rnd.rs"]
 status = "redesigned"
-notes = "N7.13: rnd(4) written for the kernel from rnd.c with LZ's shape as reference: the generator's state one RsState inside RS (Mutexed at IPL_HIGH; StaticCell, rs_state, rndlock_enter/leave and the host spin flag gone; _rs_stir takes Option<&mut RsState>), the input ring one Ring and the pool an EntropyPool of atomics (Relaxed: the C's lock-free races), their methods over instances the tests make; secrets in Wiped (explicit_bzero on drop, every return path), the read/write buffer a PoolBuf (MArray M_TEMP, M_WAITOK panics on failure as ifmedia_ioctl); arc4random_ctx_new by value (Arc4randomCtx, ChachaCtx wiped on drop); boot seed, guard and text through hal::mem::randomdata (no unsafe); cpu_rnd_messybits through hal::cpu::timer::readcnt64 (N12 row); getentropy's buffer wiped on every return (OPENBSD_BUGS row 1980); RandomRead/RandomWrite Filter<G> with RndFiltops<G>::READ/WRITE; KernelRandom implements hal::random::Random (RANDOM)"
+notes = "N7.13: rnd(4) written for the kernel from rnd.c with LZ's shape as reference: the generator's state one RsState inside RS (Mutexed at IPL_HIGH; StaticCell, rs_state, rndlock_enter/leave and the host spin flag gone; _rs_stir takes Option<&mut RsState>), the input ring one Ring and the pool an EntropyPool of atomics (Relaxed: the C's lock-free races), their methods over instances the tests make; secrets in Wiped (explicit_bzero on drop, every return path), the read/write buffer a PoolBuf (MArray M_TEMP, M_WAITOK panics on failure as ifmedia_ioctl); arc4random_ctx_new keys its Arc4randomCtx in the caller's Option slot and arc4random_ctx_free wipes it there (ChachaCtx's Drop in place; _rs_init keys every context in place through ChachaCtx::keysetup, no key moved); boot seed, guard and text through hal::mem::randomdata (no unsafe); cpu_rnd_messybits through hal::cpu::timer::readcnt64 (N12 row); getentropy's buffer wiped on every return (OPENBSD_BUGS row 1980); RandomRead/RandomWrite Filter<G> with RndFiltops<G>::READ/WRITE; KernelRandom implements hal::random::Random (RANDOM)"
 [[module.fn]]
 lz = "sys/dev/rnd.rs::RND_EVENT_SPACE"
 native = ["RING"]
