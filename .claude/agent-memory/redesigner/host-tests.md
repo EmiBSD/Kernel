@@ -420,3 +420,4 @@ metadata:
 - A test helper named like the witness binding (`fn w(x: u16)`, an AML WordConst encoder) is shadowed by `let (_g, mut w) = fresh();`: name encoders apart (`wd`) (N7.11a B).
 - Bind a test fixture as `let (_g, mut w) = fresh();` (guard first): locals drop in reverse, so the witness goes before the test-serialising guard (N7.11a B).
 - An AML string converted from an integer keeps the C's length 20 (its snprintf buffer) with NULs after the text: compare `v_string` (up to the NUL) and `length` apart, never the raw bytes (N7.11a B).
+- Once a top-level evaluation releases the mutexes it kept, a contention test cannot hold one from the main thread across evaluations: the holder is a second thread running a method that Acquires, Sleeps and Releases, and the main thread polls the mutex's owner before contending (N7.11a B review).
