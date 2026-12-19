@@ -59,9 +59,9 @@
 //!   `SMC_CAPS_SINGLE_ONLY`; the C hands the host the data's address. A transfer the kernel
 //!   maps is moved in place, as the C's.
 //! - The dead `wakeup(cmd)` of `sdmmc_mmc_command` goes: nothing sleeps on a command.
-//! - The memory card's SCSI emulation is attached by `sdmmc_scsi.rs` from the next commit
-//!   of the series on (N7.7d commit 5); until then a memory card is identified and
-//!   initialized, and no `scsibus` attaches over it. The stack is not wired before part C.
+//! - The memory card's `scsibus` detaches after the card is powered down and its functions
+//!   freed, once the bus lock is released (`sdmmc_scsi.rs`, bug 1805); the C detaches it
+//!   first, under the lock.
 //! - Not configured, as in GENERIC: `SDMMC_IOCTL` (`sdmmc_ioctl` and its `bio_register` are
 //!   not written, U369) and `SDMMC_DEBUG` (`sdmmc_dump_command`, the `DPRINTF`s).
 //!
@@ -109,6 +109,9 @@ use crate::dev::sdmmc::sdmmc_io::{
     sdmmc_io_scan,
 };
 use crate::dev::sdmmc::sdmmc_mem::{sdmmc_mem_enable, sdmmc_mem_init, sdmmc_mem_scan};
+use crate::dev::sdmmc::sdmmc_scsi::{
+    SdmmcScsiSoftc, sdmmc_scsi_attach, sdmmc_scsi_detach, sdmmc_scsi_free, sdmmc_scsi_task,
+};
 use crate::dev::sdmmc::sdmmcchip::{
     SDMMC_SDCLK_400KHZ, SDMMC_SDCLK_OFF, SDMMC_TIMING_LEGACY, Sdmmcbus, SdmmcbusAttachArgs,
 };
@@ -287,6 +290,7 @@ pub fn sdmmc_attach(dev: &DevRef, sc: &SdmmcSoftc, saa: &SdmmcbusAttachArgs) {
                 st: BusState::new(saa.flags),
                 dmap: LoanSlot::new(dmap),
                 bounce,
+                scbus: None,
             },
         ),
         tasks: Mutexed::new(IPL_SDMMC, TaskState::new()),
@@ -424,8 +428,8 @@ fn sdmmc_task_thread(arg: AnyArc) {
         drop(g);
 
         if core.present.load(Ordering::Relaxed) {
-            let mut b = core.bus.write();
-            sdmmc_card_detach(core, &mut b, DETACH_FORCE);
+            let scsi = sdmmc_card_detach(core, &mut core.bus.write(), DETACH_FORCE);
+            sdmmc_scsi_free(scsi);
         }
 
         // During a suspend, the card is detached since we do not know if it is the same
@@ -446,6 +450,7 @@ fn sdmmc_run_task(t: &SdmmcThread, task: Task) {
     match task {
         Task::Discover => sdmmc_discover_task(&t.core, &t.dev),
         Task::Intr => sdmmc_intr_task(&t.core),
+        Task::Xs(slot) => sdmmc_scsi_task(&t.core, usize::from(slot)),
     }
 }
 
@@ -481,8 +486,8 @@ pub fn sdmmc_discover_task(core: &MArc<SdmmcCore>, dev: &DevRef) {
         }
     } else if core.present.load(Ordering::Relaxed) {
         core.present.store(false, Ordering::Relaxed);
-        let mut b = core.bus.write();
-        sdmmc_card_detach(core, &mut b, DETACH_FORCE);
+        let scsi = sdmmc_card_detach(core, &mut core.bus.write(), DETACH_FORCE);
+        sdmmc_scsi_free(scsi);
     }
 
     if core.config_pending.swap(false, Ordering::Relaxed) {
@@ -513,6 +518,10 @@ pub fn sdmmc_card_attach(core: &MArc<SdmmcCore>, dev: &DevRef) {
             printf(format_args!("{}: init failed\n", core.name));
             break 'attach false;
         }
+        // Attach SCSI emulation for memory cards.
+        if bus.st.has_flag(SMF_MEM_MODE) {
+            sdmmc_scsi_attach(core, dev, bus);
+        }
         // Attach I/O function drivers.
         if bus.st.has_flag(SMF_IO_MODE) {
             sdmmc_io_attach(core, dev, &mut bus.st);
@@ -522,21 +531,35 @@ pub fn sdmmc_card_attach(core: &MArc<SdmmcCore>, dev: &DevRef) {
     if ok {
         bus.st.flags |= SMF_CARD_ATTACHED;
     } else {
-        sdmmc_card_detach(core, bus, DETACH_FORCE);
+        let scsi = sdmmc_card_detach(core, bus, DETACH_FORCE);
+        drop(b);
+        sdmmc_scsi_free(scsi);
     }
 }
 
 /// `sdmmc_card_detach`: called from process context with `DETACH_*` flags when cards are
-/// gone: the children detached, the card powered down, the functions freed.
-pub fn sdmmc_card_detach(core: &SdmmcCore, bus: &mut SdmmcBus, _flags: i32) {
-    let st = &mut bus.st;
-    if st.has_flag(SMF_CARD_ATTACHED) {
+/// gone: the children detached, the card powered down, the functions freed. The SCSI
+/// emulation comes back to the caller, whose [`sdmmc_scsi_free`] detaches its `scsibus`
+/// once the bus lock is released.
+#[must_use = "the scsibus detaches in sdmmc_scsi_free, once the bus lock is released"]
+pub fn sdmmc_card_detach(
+    core: &SdmmcCore,
+    bus: &mut SdmmcBus,
+    _flags: i32,
+) -> Option<MArc<SdmmcScsiSoftc>> {
+    let mut scsi = None;
+    if bus.st.has_flag(SMF_CARD_ATTACHED) {
         // Detach I/O function drivers.
-        if st.has_flag(SMF_IO_MODE) {
-            sdmmc_io_detach(core, st);
+        if bus.st.has_flag(SMF_IO_MODE) {
+            sdmmc_io_detach(core, &mut bus.st);
         }
-        st.flags &= !SMF_CARD_ATTACHED;
+        // Detach the SCSI emulation for memory cards.
+        if bus.st.has_flag(SMF_MEM_MODE) {
+            scsi = sdmmc_scsi_detach(bus);
+        }
+        bus.st.flags &= !SMF_CARD_ATTACHED;
     }
+    let st = &mut bus.st;
 
     // Power down.
     sdmmc_disable(core, st);
@@ -545,6 +568,7 @@ pub fn sdmmc_card_detach(core: &SdmmcCore, bus: &mut SdmmcBus, _flags: i32) {
     st.fns.clear();
     st.function_count = 0;
     st.fn0 = None;
+    scsi
 }
 
 /// `sdmmc_enable`: the card powered at the host's voltages and the lowest clock, then its
@@ -811,9 +835,18 @@ fn die_chan(core: &SdmmcCore) -> *const SdmmcCore {
 /// inject.
 #[cfg(test)]
 pub(crate) mod fake {
+    use alloc::boxed::Box;
     use alloc::collections::BTreeMap;
     use alloc::vec::Vec;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::dev::autoconf::config_rootfound;
+    use crate::dev::autoconf::tests::setup_root;
+    use crate::dev::bus_dma::DmaRef;
+    use crate::dev::device::{Aux, ConfigRow, Device, DriverOps};
+    use crate::dev::pv::virtio::test_node;
 
     use sysdefs::base::errno::Errno;
 
@@ -1202,6 +1235,141 @@ pub(crate) mod fake {
         }
         cmd.resp[0] = MMC_R1_READY_FOR_DATA;
     }
+
+    /// A `sdmmc* at sdhc?` row.
+    pub(crate) struct Row;
+
+    impl ConfigRow for Row {
+        fn driver(&'static self) -> &'static dyn DriverOps {
+            &SDMMC
+        }
+        fn parents(&self) -> &'static [i16] {
+            &[]
+        }
+        fn starunit1(&self) -> i16 {
+            0
+        }
+        fn unit(&self) -> i16 {
+            0
+        }
+        fn set_unit(&self, _unit: i16) {}
+        fn fstate(&self) -> i16 {
+            0
+        }
+        fn set_fstate(&self, _fstate: i16) {}
+        fn flags(&self) -> i32 {
+            0
+        }
+    }
+
+    pub(crate) static ROW: Row = Row;
+
+    /// `f` true within ten seconds, polled.
+    pub(crate) fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+        let t0 = Instant::now();
+        while !f() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A bus attached by hand over a fake slot, the machine's lock held; its detach (the
+    /// task thread finished and waited for) at the drop.
+    pub(crate) struct Bus {
+        pub(crate) dev: DevRef,
+        pub(crate) core: Option<MArc<SdmmcCore>>,
+        pub(crate) _mem: MutexGuard<'static, ()>,
+    }
+
+    impl Bus {
+        pub(crate) fn core(&self) -> &MArc<SdmmcCore> {
+            self.core.as_ref().expect("a bus")
+        }
+
+        pub(crate) fn sc(&self) -> &SdmmcSoftc {
+            self.dev
+                .softc()
+                .downcast_ref::<SdmmcSoftc>()
+                .expect("sdmmc")
+        }
+
+        /// The functions once the first discovery ran.
+        pub(crate) fn settled(&self) -> Vec<Function> {
+            let core = self.core();
+            wait_until("the first discovery", || {
+                !core.config_pending.load(Ordering::Relaxed)
+            });
+            sdmmc_functions(core)
+        }
+    }
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            sdmmc_detach(self.sc());
+        }
+    }
+
+    /// `sdmmc_attach` of the node `name` over `slot` with the host's `caps` and `flags`.
+    pub(crate) fn attach(
+        name: &str,
+        slot: &Arc<Slot>,
+        caps: u32,
+        flags: i32,
+        dmat: Option<DmaRef>,
+    ) -> Bus {
+        let mem = setup_root(&SDMMC);
+        let parent = test_node(&ROW, "sdhc0");
+        let mut xname = [0u8; 16];
+        xname[..name.len()].copy_from_slice(name.as_bytes());
+        let id = Ident {
+            class: DV_DULL,
+            unit: 0,
+            xname: &xname,
+            row: &ROW,
+            parent: Some(&parent),
+        };
+        let dev = Device::new(&id, 0, SDMMC.make_softc(&id));
+        let saa = SdmmcbusAttachArgs {
+            busname: b"sdmmc",
+            chip: LoanSlot::new(Some(Box::new(FakeChip(slot.clone())))),
+            dmat,
+            flags,
+            caps,
+            max_seg: 0,
+            max_xfer: 0,
+            dma_boundary: 0,
+        };
+        SDMMC.attach(Some(&parent), &dev, &Aux::Typed(&saa));
+        let core = sdmmc_core(&dev);
+        Bus {
+            dev,
+            core,
+            _mem: mem,
+        }
+    }
+
+    /// `sdmmc0` attached at the root over `slot` (a node of the device list, which
+    /// `config_activate_children` walks), with the host's `caps`.
+    pub(crate) fn attach_root(slot: &Arc<Slot>, caps: u32) -> Bus {
+        let mem = setup_root(&SDMMC);
+        let saa = SdmmcbusAttachArgs {
+            busname: b"sdmmc",
+            chip: LoanSlot::new(Some(Box::new(FakeChip(slot.clone())))),
+            dmat: None,
+            flags: 0,
+            caps,
+            max_seg: 0,
+            max_xfer: 0,
+            dma_boundary: 0,
+        };
+        let dev = config_rootfound(b"sdmmc", &Aux::Typed(&saa)).expect("sdmmc0");
+        let core = sdmmc_core(&dev);
+        Bus {
+            dev,
+            core,
+            _mem: mem,
+        }
+    }
 }
 /* </CODE> */
 
@@ -1212,16 +1380,11 @@ mod tests {
     use alloc::vec::Vec;
     use core::sync::atomic::AtomicUsize;
     use std::string::String;
-    use std::sync::{Arc, MutexGuard, PoisonError};
-    use std::time::{Duration, Instant};
+    use std::sync::PoisonError;
 
-    use super::fake::{FakeChip, Kind, RCA, SECTORS, Slot};
+    use super::fake::{Bus, Kind, RCA, SECTORS, Slot, attach, attach_root, wait_until};
     use super::*;
-    use crate::dev::autoconf::config_rootfound;
-    use crate::dev::autoconf::tests::setup_root;
     use crate::dev::bus_dma::{DmaRef, FakeDmaTag};
-    use crate::dev::device::{Aux, ConfigRow, Device, DriverOps};
-    use crate::dev::pv::virtio::test_node;
     use crate::dev::scsi::scsi_base::tests::link_with;
     use crate::dev::scsi::scsi_base::{scsi_xs_get, scsi_xs_put};
     use crate::dev::scsi::scsiconf::{LinkRef, SCSI_NOSLEEP, ScsiAdapter, XsBox, XsData};
@@ -1292,135 +1455,6 @@ mod tests {
             ),
             ": 8-bit, sdr50, sdr104, mmc high-speed, ddr52, hs200"
         );
-    }
-
-    /// A `sdmmc* at sdhc?` row.
-    struct Row;
-
-    impl ConfigRow for Row {
-        fn driver(&'static self) -> &'static dyn DriverOps {
-            &SDMMC
-        }
-        fn parents(&self) -> &'static [i16] {
-            &[]
-        }
-        fn starunit1(&self) -> i16 {
-            0
-        }
-        fn unit(&self) -> i16 {
-            0
-        }
-        fn set_unit(&self, _unit: i16) {}
-        fn fstate(&self) -> i16 {
-            0
-        }
-        fn set_fstate(&self, _fstate: i16) {}
-        fn flags(&self) -> i32 {
-            0
-        }
-    }
-
-    static ROW: Row = Row;
-
-    /// `f` true within ten seconds, polled.
-    fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
-        let t0 = Instant::now();
-        while !f() {
-            assert!(t0.elapsed() < Duration::from_secs(10), "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// A bus attached by hand over a fake slot, the machine's lock held; its detach (the
-    /// task thread finished and waited for) at the drop.
-    struct Bus {
-        dev: DevRef,
-        core: Option<MArc<SdmmcCore>>,
-        _mem: MutexGuard<'static, ()>,
-    }
-
-    impl Bus {
-        fn core(&self) -> &MArc<SdmmcCore> {
-            self.core.as_ref().expect("a bus")
-        }
-
-        fn sc(&self) -> &SdmmcSoftc {
-            self.dev
-                .softc()
-                .downcast_ref::<SdmmcSoftc>()
-                .expect("sdmmc")
-        }
-
-        /// The functions once the first discovery ran.
-        fn settled(&self) -> Vec<Function> {
-            let core = self.core();
-            wait_until("the first discovery", || {
-                !core.config_pending.load(Ordering::Relaxed)
-            });
-            sdmmc_functions(core)
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            sdmmc_detach(self.sc());
-        }
-    }
-
-    /// `sdmmc_attach` of the node `name` over `slot` with the host's `caps` and `flags`.
-    fn attach(name: &str, slot: &Arc<Slot>, caps: u32, flags: i32, dmat: Option<DmaRef>) -> Bus {
-        let mem = setup_root(&SDMMC);
-        let parent = test_node(&ROW, "sdhc0");
-        let mut xname = [0u8; 16];
-        xname[..name.len()].copy_from_slice(name.as_bytes());
-        let id = Ident {
-            class: DV_DULL,
-            unit: 0,
-            xname: &xname,
-            row: &ROW,
-            parent: Some(&parent),
-        };
-        let dev = Device::new(&id, 0, SDMMC.make_softc(&id));
-        let saa = SdmmcbusAttachArgs {
-            busname: b"sdmmc",
-            chip: LoanSlot::new(Some(Box::new(FakeChip(slot.clone())))),
-            dmat,
-            flags,
-            caps,
-            max_seg: 0,
-            max_xfer: 0,
-            dma_boundary: 0,
-        };
-        SDMMC.attach(Some(&parent), &dev, &Aux::Typed(&saa));
-        let core = sdmmc_core(&dev);
-        Bus {
-            dev,
-            core,
-            _mem: mem,
-        }
-    }
-
-    /// `sdmmc0` attached at the root over `slot` (a node of the device list, which
-    /// `config_activate_children` walks), with the host's `caps`.
-    fn attach_root(slot: &Arc<Slot>, caps: u32) -> Bus {
-        let mem = setup_root(&SDMMC);
-        let saa = SdmmcbusAttachArgs {
-            busname: b"sdmmc",
-            chip: LoanSlot::new(Some(Box::new(FakeChip(slot.clone())))),
-            dmat: None,
-            flags: 0,
-            caps,
-            max_seg: 0,
-            max_xfer: 0,
-            dma_boundary: 0,
-        };
-        let dev = config_rootfound(b"sdmmc", &Aux::Typed(&saa)).expect("sdmmc0");
-        let core = sdmmc_core(&dev);
-        Bus {
-            dev,
-            core,
-            _mem: mem,
-        }
     }
 
     /// An adapter that is never called: the tests hand the transfers to the bus.
