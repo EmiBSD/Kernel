@@ -433,3 +433,4 @@ metadata:
 - ahci's `FakePort.hang` counts CI writes: code under test that issues an extra command (a started pending one) shifts every scripted hang after it (N7.7g).
 - ahci's `FakePort.st_gate` drops CI writes made with CMD.ST clear; do not turn it on for a port multiplier recovery test, whose resets' commands go out with ST clear too (the first times out and `ahci_pmp_probe_timeout` restarts the port), which shifts every scripted hang (N7.7g).
 - Two fixes asked together but one commit each: rebuild the intermediate file from `git show HEAD:` plus the first fix's pieces (python, by anchors), commit, then restore the full version; check the tests zone is identical to the full one with diff (N7.7g).
+- When the hardware's behaviour is unspecified (a CI write with ST clear: kept or dropped), the scripted double must model both and each test must run both; a fake with only the variant the fix targets hid a double issue that the review caught (N7.7g, bug 443).
