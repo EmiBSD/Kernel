@@ -150,9 +150,12 @@
 //!   through a registers' double.
 //! - A command no longer carries its data pointer: `ipmi_cmd` and its callers take the
 //!   command ([`IpmiCmd`]) and a slice. A queued command copies both into a block of its own
-//!   (`CmdWait`), which the task holds a count of while it is queued or running; the
-//!   issuer copies the answer back once `done` is set, and clears the task's count after
-//!   `task_del` (the C's command lives on the issuer's stack).
+//!   (`CmdWait`, made whole before it is shared), which the task holds a count of while it
+//!   is queued or running; the task runs the command and sets the block's flag under the
+//!   block's one mutex, and the issuer, sleeping under it, copies the answer back before
+//!   letting go, then clears the task's count after `task_del` (the C's command lives on
+//!   the issuer's stack). Its cost against the C: one allocation and two lock pairs per
+//!   queued command.
 //! - A sensor (`IpmiSensor`) copies the first `SDRTYPE1_NAME` bytes of its record (all a
 //!   sensor reads lies before the name) instead of pointing into the record's allocation;
 //!   the SDR itself is read into the stack (at most 260 bytes, where the C mallocs).
@@ -1218,11 +1221,10 @@ struct CmdWait {
     task: Task,
     /// The core the command goes to.
     core: MArc<IpmiCore>,
-    /// Set by the task once the command is done; the issuer sleeps on it.
-    done: Mutexed<bool>,
-    /// The command and its data, the task's while it runs (the issuer reads it after
-    /// `done`).
-    work: Mutexed<CmdWork>,
+    /// The command and its data, and whether the task is done with them: the task runs the
+    /// command and sets the flag under this one lock, the issuer sleeps under it until the
+    /// flag is set and copies the answer out before it lets go.
+    st: Mutexed<(CmdWork, bool)>,
 }
 
 /// A queued command's copy of the issuer's command and data.
@@ -1259,8 +1261,10 @@ pub fn ipmi_cmd_poll(core: &IpmiCore, c: &mut IpmiCmd, data: &mut [u8]) {
 
 /// `ipmi_cmd_wait(c)`: runs the command on the core's command task queue and sleeps until it
 /// is done. The command and its data are copied into a block the task holds a count of; the
-/// task sets `done` under its mutex and wakes the issuer, which sleeps under the same mutex,
-/// so a command done before the issuer sleeps is not missed (`docs/OPENBSD_BUGS.md` 1700).
+/// task runs the command and sets the block's flag under its one mutex and wakes the issuer,
+/// which sleeps under the same mutex, so a command done before the issuer sleeps is not
+/// missed (`docs/OPENBSD_BUGS.md` 1700). One lock and unlock on each side: two per command
+/// where the C's `tsleep_nsec` and `wakeup` take none, the price of 1700's fix.
 /// Without a queue (`taskq_create` failed, 1708), or without the memory for the block, the
 /// command is polled.
 pub fn ipmi_cmd_wait(core: &MArc<IpmiCore>, c: &mut IpmiCmd, data: &mut [u8]) {
@@ -1269,58 +1273,51 @@ pub fn ipmi_cmd_wait(core: &MArc<IpmiCore>, c: &mut IpmiCmd, data: &mut [u8]) {
         ipmi_cmd_poll(core, c, data);
         return;
     };
+    // The block is made whole, the issuer's data in it, before it is shared.
+    let mut work = CmdWork {
+        c: *c,
+        len,
+        data: [0; IPMI_MAX_RX],
+    };
+    work.data[..len].copy_from_slice(&data[..len]);
     let w = CmdWait {
         task: Task::unset(),
         core: core.clone(),
-        done: Mutexed::new(IPL_NONE, false),
-        work: Mutexed::new(
-            IPL_NONE,
-            CmdWork {
-                c: *c,
-                len,
-                data: [0; IPMI_MAX_RX],
-            },
-        ),
+        st: Mutexed::new(IPL_NONE, (work, false)),
     };
     let Some(w) = MArc::new(M_DEVBUF, M_WAITOK, w) else {
         ipmi_cmd_poll(core, c, data);
         return;
     };
-    w.work.lock().data[..len].copy_from_slice(&data[..len]);
     w.task.set_shared(ipmi_cmd_wait_cb, MArc::erase(w.clone()));
 
     let res = task_add(tq, project(w.as_pin(), |w| &w.task));
     kassert!(res);
     {
-        let mut done = w.done.lock();
-        while !*done {
-            let _ = done.sleep(chan(ptr::from_ref(&w.done)), PWAIT, "ipmicmd");
+        let mut st = w.st.lock();
+        while !st.1 {
+            let _ = st.sleep(chan(ptr::from_ref(&w.st)), PWAIT, "ipmicmd");
         }
+        *c = st.0.c;
+        data[..len].copy_from_slice(&st.0.data[..len]);
     }
     let res = task_del(tq, &w.task);
     kassert!(!res);
     // The task's count of the block goes: it ran and is off the queue.
     w.task.clear();
-
-    let work = w.work.lock();
-    *c = work.c;
-    data[..len].copy_from_slice(&work.data[..len]);
 }
 
-/// `ipmi_cmd_wait_cb(arg)`: the command task: polls the command, then wakes its issuer.
+/// `ipmi_cmd_wait_cb(arg)`: the command task: polls the command, then wakes its issuer, both
+/// under the block's lock.
 fn ipmi_cmd_wait_cb(arg: &AnyArc) {
     let Some(w) = arg.downcast_ref::<CmdWait>() else {
         return;
     };
-    {
-        let mut work = w.work.lock();
-        let CmdWork { c, len, data } = &mut *work;
-        ipmi_cmd_poll(&w.core, c, &mut data[..*len]);
-    }
-
-    let mut done = w.done.lock();
+    let mut st = w.st.lock();
+    let (CmdWork { c, len, data }, done) = &mut *st;
+    ipmi_cmd_poll(&w.core, c, &mut data[..*len]);
     *done = true;
-    wakeup(chan(ptr::from_ref(&w.done)));
+    wakeup(chan(ptr::from_ref(&w.st)));
 }
 
 /// `get_sdr_partial(sc, recordId, reserveId, offset, length, buffer, nxtRecordId)`: reads
