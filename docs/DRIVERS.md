@@ -31,6 +31,7 @@ where it fails today.
 | `sys/scsi/sd.c` (a driver directory outside `sys/dev/`) | `sys/kernel/dev/scsi/sd.rs` |
 | `sys/dev/audio.c` (a midlayer; its drivers' interface `audio_if.h` beside it) | `sys/kernel/dev/audio.rs` (with `sys/kernel/dev/audio_if.rs`) |
 | `sys/dev/softraid.c` (a pseudo-device at `root`; its disciplines `softraid_raid*.c`, `softraid_concat.c` and `softraidvar.h` beside it) and `sys/dev/bio.c` (the `bio(4)` registry its ioctls reach) | `sys/kernel/dev/softraid.rs` (with `softraid_raid0.rs` .. `softraid_raid6.rs`, `softraid_concat.rs`, `softraidvar.rs`) and `sys/kernel/dev/bio.rs`; CRYPTO and RAID 1C implement `SrDiscipline` from `bsd` until N8 |
+| `sys/dev/rd.c` and `sys/dev/vnd.c` (pseudo-devices: disks whose data the CPU copies, from the kernel image or through a vnode) | `sys/kernel/dev/rd.rs` and `sys/kernel/dev/vnd.rs`; their device switch entry points stay `bsd`'s thunks until N8 |
 
 A chip on several buses is one type in `ic/` and one `impl Driver` per bus front end, in the
 bus's directory, as the C splits `ic/` from `pci/`. The file is declared in its directory's
@@ -338,6 +339,11 @@ named, nothing else of their modules:
   (`kernel::dev::scsi::scsiconf`), which every adapter reaches through `ScsiXfer::data_read`
   and `ScsiXfer::data_write`, never the token itself.
 
+A disk driver that copies a buffer's data with the CPU (rd(4), vnd(4)) adds nothing to this
+list: it reaches the bytes through `BufRef::data_read` and `BufRef::data_write`, whatever gave
+the buffer its data, and `hal::user::BufKcopyToken` is held by `kernel::fs::buf` alone (the
+user's F1, 2026-12-19, N7.12b).
+
 Never:
 
 - `hal`'s internals (`hal::arch`, `hal::vm`, a pmap, a register block's raw address);
@@ -380,7 +386,10 @@ names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that
    is, so its `static X: Typed<D<BsdProcGlue>>` is `bsd`'s (sd(4), cd(4): `sys/bsd/scsi/`);
    the kernel cannot name `bsd` (section 6). The checker accepts such a static under
    `sys/bsd/` only for a generic `impl Driver` (`docs/SCAFFOLDING.md`, paid with the glue
-   parameter at N8/N9);
+   parameter at N8/N9). A pseudo-device the C attaches by hand with a fake `cfdata` (rd(4)'s
+   `rdattach`, N7.12b) has no table row: its row is that `static Cfdata` in the glue file,
+   `Cfdata::new(..).native(&X)` naming the file's own `Typed<D<BsdProcGlue>>`, which the
+   checker reads as the driver's row and lists `by hand`;
 2. more hand-written `impl DriverOps` than the ratchet allows (18 at N7.6, falling to 0 at
    N7.14): a new driver is a `Driver`;
 3. a driver file outside the directory of its source's name (section 2);

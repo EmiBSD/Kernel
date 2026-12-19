@@ -837,7 +837,9 @@ pub fn sr_rw<G: ProcGlue>(
         bp.set_dev(dev);
         bp.set_error(None);
         bp.set_blkno(blkno);
-        bp.set_data_addr(dma_buf.as_ptr().addr());
+        // A mutable pointer's exposed provenance: a read transfer writes through it (vnd's
+        // bounce, a disk's `data_write`), as `bsd`'s `BufLegacy::set_data_ptr` stores it.
+        bp.set_data_addr(dma_buf.as_mut_ptr().expose_provenance());
         bp.set_bcount(bufsize as i64);
         bp.set_bufsize(bufsize as i64);
         bp.set_resid(bufsize);

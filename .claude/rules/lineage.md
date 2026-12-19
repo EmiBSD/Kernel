@@ -82,7 +82,9 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   `unsafe` of the file's code (tests apart) is covered by a listed item (the `fn` or `static`
   it sits in, the `unsafe fn` it introduces, the `type` alias or the `struct`/`union`/`enum`
   body that holds an `unsafe fn(..)` pointer type, an `unsafe impl`, or an `unsafe { .. }`
-  block that names a free item; N7.9b5; since N7.4f also the `unsafe trait` it declares,
+  block that names a free item; N7.9b5; since N7.12b also an outer `#[unsafe(..)]`
+  attribute, `export_name` or `no_mangle`, part of the item it decorates as Rust's grammar
+  has it (a method's by its `Type::method`, never by a free item of the same name); since N7.4f also the `unsafe trait` it declares,
   with its default methods' blocks, and the `macro_rules!` whose body holds it, such as the
   `unsafe impl` it writes per type), every listed item is defined in the file and still
   covers one, and `paid_by` is a ROADMAP row. An item is named as the file defines it: a

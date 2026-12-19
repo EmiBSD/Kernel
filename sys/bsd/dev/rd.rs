@@ -33,82 +33,49 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! rd(4): the RAM disk, a disk whose sectors are the bytes of a file system image the kernel
-//! carries (OpenBSD's install and rescue kernels boot from one, `bsd.rd`).
+//! rd(4)'s `bsd` side, `dev/rd.c`: the image `rdsetroot(8)` fills, under the C's symbol
+//! names, `rdattach` (`pdevinit[]`) and the names the device switch (`bdevsw[17]`,
+//! `cdevsw[47]`) knows, bound to the kernel's driver (`kernel::dev::rd`, N7.12b part E).
 //!
 //! Upstream: sys/dev/rd.c @ 3ce1f3f79392
-//!
-//! `rdattach` (a pseudo-device in `pdevinit[]`) attaches `rd0`; its block (`bdevsw[17]`) and
-//! character (`cdevsw[47]`) entries open, read and write the image through
-//! [`rdstrategy`], with the label `rdgetdisklabel` spoofs and `readdisklabel` reads from
-//! sector 1 of the image (`disklabel(5)`'s `rdroot` type: partition `a` holds the root file
-//! system). `rd0a` is the root device of a RAMDISK kernel (`config bsd root on rd0a`).
+//! LZ: sys/dev/rd.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The image is not the array `rd_root_image[ROOTBYTES]` that `rdsetroot(8)` patches into
-//!   the kernel file: it is the Limine module `/ramdisk.ffs` (made by `makefs(8)` from the
-//!   userland build), which `stand` hands over with [`rd_root_image_set`] before `main`. The
-//!   bootloader loads it into "executable and modules" memory that is never reclaimed and maps
-//!   it writable in its direct map, so the C's writes to the image still work. Without a
-//!   module the image is empty (`rd_root_size` 0) and `rd0` still attaches, as the C always
-//!   attaches one; it then has no label to read: `rdgetdisklabel` returns the spoofed label
-//!   (initialised, DUID zero) without calling `readdisklabel` (M14c). The C never runs
-//!   with an empty image; there the read of sector 1 hits the end of the disk, ends with
-//!   no error and nothing transferred, and the label check looks at the stale contents of
-//!   the buffer, which on an installed arm64 system sometimes were the root disk's label,
-//!   so `rd0` got the root's DUID and opendev(3) refused the duplicate (`fsck` failed).
-//! - `MINIROOTSIZE` is the cargo feature `miniroot` (M14c, `bsd.rd`): the kernel then holds
-//!   the C's `rd_root_image[ROOTBYTES]` and `rd_root_size`, under those symbol names so that
-//!   `rdsetroot` (`cargo xtask rdsetroot`, `tools/xtask/src/rdsetroot.rs`) finds them
-//!   in the ELF and copies the miniroot file system in, as `usr.sbin/rdsetroot` does. The
-//!   size is the build-time number `EMIBSD_MINIROOTSIZE` (sectors; the C takes `option
+//! - None of its own; the driver's are the kernel module's. `MINIROOTSIZE` is the cargo
+//!   feature `miniroot` (M14c, `bsd.rd`): the kernel then holds the C's
+//!   `rd_root_image[ROOTBYTES]` and `rd_root_size`, under those symbol names so that
+//!   `rdsetroot` (`cargo xtask rdsetroot`, `tools/xtask/src/rdsetroot.rs`) finds them in the
+//!   ELF and copies the miniroot file system in, as `usr.sbin/rdsetroot` does. The size is
+//!   the build-time number `EMIBSD_MINIROOTSIZE` (sectors; the C takes `option
 //!   MINIROOTSIZE=n` from the kernel configuration), 512 by default. The kernel then roots
 //!   on `rd0a` by itself (`rdattach` calls `swapconf_rdroot`, the C's `config bsd root on
-//!   rd0a`), unless a module already did. A module (Limine's `ramdisk.ffs`) still overrides
-//!   the compiled-in image.
-//! - `rdgetdisklabel` writes the label being read into a local, not into the in-core label
-//!   `rdstrategy` checks transfers against (a Rust `&mut` may not alias what the strategy
-//!   reads): when no partition is open it first publishes the initialised label
-//!   (`initdisklabel` of the spoofed one, which is what the C's in-core label holds while
-//!   `readdisklabel` reads: the raw partition, the sector size and the geometry do not change
-//!   during the read), and `rdopen` installs the result. `DIOCWDINFO` writes a copy of the
-//!   in-core label for the same reason.
-//! - The fake `cfdata` of `rdattach` is a `static` [`Cfdata`] instead of a function-local
-//!   `static struct cfdata`.
+//!   rd0a`). Without the feature the image is empty and `rd0` still attaches.
+//!
+//! ## Redesign
+//! - N7.12b part E (the flip): the driver, its softc, the strategy, the label and the
+//!   ioctls are the kernel's (`kernel::dev::rd`'s documentation has the shape); LZ's softc,
+//!   `cfattach`, raw image pointer and their `unsafe` are gone. What stays is what the
+//!   device switch (N8) and `pdevinit[]` (N9) name, in sd's shape (`scsi/sd.rs`), and the
+//!   image itself: [`ROOT_IMAGE`] is `[AtomicU64; ROOTBYTES / 8]` (no `UnsafeCell`, no
+//!   `unsafe impl Sync`, no pointer), its banner in its first words (`from_ne_bytes`, the
+//!   same file bytes on both machines), lent to the kernel as a slice; the two
+//!   `export_name`s are this file's only `unsafe` (`unsafe_left`, N9: their home is the
+//!   kernel binary's crate).
 
-use core::ffi::c_void;
-use core::mem::size_of;
-use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
-use hal::sysbytes::DisklabelBytes;
-use hal::user::AbiBytes;
+use core::sync::atomic::AtomicU32;
+#[cfg(feature = "miniroot")]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use kernel::dev::autoconf::config_attach_by_hand;
-use kernel::dev::device::Aux;
+use kernel::dev::device::{Aux, Typed};
+use kernel::dev::rd as krd;
+use kernel::dev::rd::RdDriver;
 
-use crate::kern::subr_autoconf::device_unref;
-use crate::machine::intr::{splbio, splx};
-use crate::sys::buf::BufLegacy;
-use crate::sys::buf::biodone;
-use crate::sys::buf::{B_ERROR, B_READ, B_WRITE, Buf};
-use crate::sys::buf::{minphys, physio};
-use crate::sys::device::{
-    CfMatch, Cfattach, Cfdata, Cfdriver, DV_DISK, Device, FSTATE_NOTFOUND, Softc,
-};
-use crate::sys::disk::DiskSlot;
-use crate::sys::disk::{LabelGeom, readdisklabel, writedisklabel};
-use crate::sys::disk::{
-    bounds_check_with_label, disk_attach, disk_closepart, disk_detach, disk_gone, disk_lookup,
-    disk_openpart, dkcksum, initdisklabel, setdisklabel,
-};
-use crate::sys::disklabel::{
-    DISKLABEL_SIZE, DISKMAGIC, DTYPE_SCSI, Disklabel, Partinfo, disklabeldev, diskpart, diskunit,
-    dl_setdsize,
-};
-use crate::sys::dkio::{DIOCGDINFO, DIOCGPART, DIOCGPDINFO, DIOCRLDINFO, DIOCSDINFO, DIOCWDINFO};
+use crate::kern::proc_glue::BsdProcGlue;
+use crate::sys::buf::{Buf, token_of};
+use crate::sys::device::{CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DISK, FSTATE_NOTFOUND};
 use crate::sys::errno::Errno;
-use crate::sys::fcntl::FWRITE;
-use crate::sys::param::{DEV_BSHIFT, DEV_BSIZE};
+use crate::sys::param::DEV_BSHIFT;
 use crate::sys::proc::Proc;
 use crate::sys::types::{Daddr, Dev};
 use crate::sys::uio::Uio;
@@ -144,111 +111,77 @@ pub const ROOTBYTES: usize = MINIROOTSIZE << DEV_BSHIFT;
 /// `NRD`: rd(4) units (`pseudo-device rd 1`).
 pub const NRD: i32 = 1;
 
-/// `struct rd_softc`.
-#[repr(C)]
-pub struct RdSoftc {
-    /// `sc_dev`.
-    pub sc_dev: Device,
-    /// `sc_dk`.
-    pub sc_dk: DiskSlot,
-}
-
-// SAFETY: `#[repr(C)]` with the device first; the disk is all-zero valid (`sys/disk.rs`).
-unsafe impl Softc for RdSoftc {}
+/// The image's words: `ROOTBYTES` is a whole number of sectors, so of words.
+#[cfg(feature = "miniroot")]
+const ROOTWORDS: usize = ROOTBYTES / 8;
 
 /// `rd_root_image[ROOTBYTES]` (feature `miniroot`): the compiled-in image, `rdsetroot`'s
 /// target, under the C's symbol name. Not all zero, so it is file contents in the ELF's data
-/// segment (the C's `"|This is the root ramdisk!\n"`).
-#[cfg(feature = "miniroot")]
-#[repr(transparent)]
-struct RootImage(core::cell::UnsafeCell<[u8; ROOTBYTES]>);
-
-// SAFETY: rd(4) alone touches the array, through `RD_ROOT_IMAGE`, and (like the C) as one
-// disk with its own serialisation (`rdstrategy` at splbio / the disk queue).
-#[cfg(feature = "miniroot")]
-unsafe impl Sync for RootImage {}
-
+/// segment (the C's `"|This is the root ramdisk!\n"`, in its first words).
 #[cfg(feature = "miniroot")]
 #[unsafe(export_name = "rd_root_image")]
-static ROOT_IMAGE: RootImage = RootImage({
+static ROOT_IMAGE: [AtomicU64; ROOTWORDS] = {
     let banner = b"|This is the root ramdisk!\n";
-    let mut image = [0u8; ROOTBYTES];
-    let mut i = 0;
-    while i < banner.len() {
-        image[i] = banner[i];
-        i += 1;
+    let mut image = [const { AtomicU64::new(0) }; ROOTWORDS];
+    let mut w = 0;
+    while w * 8 < banner.len() {
+        let mut bytes = [0u8; 8];
+        let mut i = 0;
+        while i < 8 && w * 8 + i < banner.len() {
+            bytes[i] = banner[w * 8 + i];
+            i += 1;
+        }
+        image[w] = AtomicU64::new(u64::from_ne_bytes(bytes));
+        w += 1;
     }
-    core::cell::UnsafeCell::new(image)
-});
+    image
+};
 
-/// `rd_root_image`: the file system image (the Limine module, see the module's
-/// deviations, or the compiled-in array with feature `miniroot`); NULL without either.
-#[cfg(feature = "miniroot")]
-static RD_ROOT_IMAGE: AtomicPtr<u8> = AtomicPtr::new(ROOT_IMAGE.0.get().cast::<u8>());
-#[cfg(not(feature = "miniroot"))]
-static RD_ROOT_IMAGE: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
-
-/// `rd_root_size`: the image's size in bytes (`ROOTBYTES` with feature `miniroot`: the
-/// symbol `rdsetroot` reads).
+/// `rd_root_size` (feature `miniroot`): the image's size in bytes, `ROOTBYTES`, the symbol
+/// `rdsetroot` reads.
 #[cfg(feature = "miniroot")]
 #[unsafe(export_name = "rd_root_size")]
 static RD_ROOT_SIZE: AtomicU32 = AtomicU32::new(ROOTBYTES as u32);
+
+/// `rd_root_size` without the feature: no image.
 #[cfg(not(feature = "miniroot"))]
 static RD_ROOT_SIZE: AtomicU32 = AtomicU32::new(0);
 
-/// `rd_ca`.
-pub static RD_CA: Cfattach = Cfattach {
-    ca_devsize: size_of::<RdSoftc>(),
-    ca_match: Some(rd_match),
-    ca_attach: rd_attach,
-    ca_detach: Some(rd_detach),
-    ca_activate: None,
-};
-
-/// `rd_cd`.
+/// `rd_cd`'s name, which `rdattach`'s row prints (UKC); the row's driver is the kernel's
+/// ([`RD`], `Cfdata::native`).
 pub static RD_CD: Cfdriver = Cfdriver::new(b"rd", DV_DISK, 0);
 
+/// rd(4), the kernel's driver over `bsd`'s glue: the attachment of `rdattach`'s row.
+pub static RD: Typed<RdDriver<BsdProcGlue>> = Typed::NEW;
+
 /// `rdattach`'s fake `cf`.
-static RD_CF: Cfdata = Cfdata::new(&RD_CA, &RD_CD, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0);
+static RD_CF: Cfdata = Cfdata::new(
+    &CFATTACH_NATIVE,
+    &RD_CD,
+    0,
+    FSTATE_NOTFOUND,
+    &[],
+    0,
+    &[],
+    0,
+    0,
+)
+.native(&RD);
 
-/// Hands the root image to the driver: the boot glue's module, `size` bytes at `image`.
-///
-/// # Safety
-///
-/// Called once, before `main` attaches the pseudo-devices. `image` points to `size` bytes
-/// that are readable and writable for the kernel's lifetime and that nothing else uses (the
-/// caller does not read the module through another reference afterwards).
-pub unsafe fn rd_root_image_set(image: *mut u8, size: usize) {
-    RD_ROOT_IMAGE.store(image, Ordering::Relaxed);
-    RD_ROOT_SIZE.store(u32::try_from(size).unwrap_or(u32::MAX), Ordering::Relaxed);
-}
-
-/// `rd_root_size`: the image's size in bytes, 0 without a module.
+/// `rd_root_size`: the image's size in bytes, 0 without one (the selftest's `rd0: no
+/// image`).
 pub fn rd_root_size() -> u32 {
-    RD_ROOT_SIZE.load(Ordering::Relaxed)
+    RD_ROOT_SIZE.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// `rdlookup(unit)`: the attached unit, referenced (`disk_lookup`).
-fn rdlookup(unit: u32) -> Option<NonNull<Device>> {
-    disk_lookup(&RD_CD, i32::try_from(unit).ok()?, |dv| &rd_softc(dv).sc_dk)
-}
-
-/// The softc of a unit `rdlookup` returned.
-fn rd_softc(dv: NonNull<Device>) -> &'static RdSoftc {
-    // SAFETY: every `rd` device is an `RdSoftc` allocated by `rdattach`, which is never freed
-    // while the reference `rdlookup` took is held (or, for `rd_attach`, while attached).
-    unsafe { dv.as_ref().softc::<RdSoftc>() }
-}
-
-/// `rdattach(num)`: attaches the one unit there is.
+/// `rdattach(num)`: lends the kernel's driver the image and attaches the one unit there is.
 pub fn rdattach(_num: i32) {
     // Feature `miniroot`: the compiled-in image makes this kernel `bsd.rd`, rooted on rd0a
-    // (`config bsd root on rd0a swap on rd0b`); a module's image already did it.
+    // (`config bsd root on rd0a swap on rd0b`).
     #[cfg(feature = "miniroot")]
-    if RD_ROOT_IMAGE.load(Ordering::Relaxed) == ROOT_IMAGE.0.get().cast::<u8>() {
-        // SAFETY: `main` attaches the pseudo-devices on the boot CPU alone, before it
-        // configures the root device and reads `mountroot`.
-        unsafe { crate::conf::swapgeneric::swapconf_rdroot() };
+    {
+        krd::rd_root_image_set(&ROOT_IMAGE, RD_ROOT_SIZE.load(Ordering::Relaxed) as usize);
+        crate::conf::swapgeneric::swapconf_rdroot();
     }
     // There's only one rd_root_image, so only attach one rd.
     let num = 1i32;
@@ -258,416 +191,48 @@ pub fn rdattach(_num: i32) {
     for i in 0..num {
         // Allocate the softc and initialize it, attach it to the device tree (rd_cd's array
         // of exactly `num` units, alldevs), and finish initializing (rd_attach, no parent):
-        // the kernel's attach by hand (N7.1a), in the C's order.
-        let _ = config_attach_by_hand(&RD_CF, i, &Aux::Legacy(0));
+        // the kernel's attach by hand, in the C's order.
+        let _ = config_attach_by_hand(&RD_CF, i, &Aux::Typed(&()));
     }
-}
-
-/// `rd_match`: rd never attaches through autoconfiguration.
-pub fn rd_match(_parent: Option<&Device>, _match: &CfMatch, _aux: *mut c_void) -> i32 {
-    0
-}
-
-/// `rd_attach`: attaches the disk.
-pub fn rd_attach(_parent: Option<&Device>, self_: &Device, _aux: *mut c_void) {
-    let sc = rd_softc(NonNull::from(self_));
-
-    // Attach disk.
-    let mut name = [0u8; 16];
-    let xname = sc.sc_dev.xname().as_bytes();
-    let n = xname.len().min(name.len());
-    name[..n].copy_from_slice(&xname[..n]);
-    sc.sc_dk.construct(&name, 0);
-    disk_attach(Some(&sc.sc_dev), &sc.sc_dk);
-}
-
-/// `rd_detach`.
-pub fn rd_detach(self_: &Device, _flags: i32) -> Result<(), Errno> {
-    let sc = rd_softc(NonNull::from(self_));
-
-    disk_gone(rdopen, self_.dv_unit.get() as u32);
-
-    // Detach disk.
-    disk_detach(&sc.sc_dk);
-
-    Ok(())
 }
 
 /// `rdopen`.
-pub fn rdopen(dev: Dev, _flag: i32, fmt: i32, _p: &Proc) -> Result<(), Errno> {
-    let unit = diskunit(dev);
-    let part = diskpart(dev);
-
-    let dv = rdlookup(unit).ok_or(Errno::ENXIO)?;
-    let sc = rd_softc(dv);
-
-    let dk = sc.sc_dk.get();
-    let result = dk.lock().and_then(|lock| {
-        let result = (|| {
-            if sc.sc_dk.openmask() == 0 {
-                // Load the partition info if not already loaded.
-                let mut lp = Disklabel::zeroed();
-                rdgetdisklabel(dev, sc, &mut lp, false)?;
-                sc.sc_dk.label_store(&lp);
-            }
-
-            disk_openpart(&sc.sc_dk, part, fmt, true)
-        })();
-        drop(lock);
-        result
-    });
-
-    // SAFETY: the reference `rdlookup` took.
-    unsafe { device_unref(dv) };
-    result
+pub fn rdopen(dev: Dev, flag: i32, fmt: i32, _p: &Proc) -> Result<(), Errno> {
+    krd::rdopen::<BsdProcGlue>(dev, flag, fmt)
 }
 
 /// `rdclose`.
-pub fn rdclose(dev: Dev, _flag: i32, fmt: i32, _p: Option<&Proc>) -> Result<(), Errno> {
-    let unit = diskunit(dev);
-    let part = diskpart(dev);
-
-    let dv = rdlookup(unit).ok_or(Errno::ENXIO)?;
-    let sc = rd_softc(dv);
-
-    let dk = sc.sc_dk.get();
-    let lock = dk.lock_nointr();
-
-    disk_closepart(&sc.sc_dk, part, fmt);
-
-    drop(lock);
-    // SAFETY: the reference `rdlookup` took.
-    unsafe { device_unref(dv) };
-    Ok(())
+pub fn rdclose(dev: Dev, flag: i32, fmt: i32, _p: Option<&Proc>) -> Result<(), Errno> {
+    krd::rdclose(dev, flag, fmt)
 }
 
-/// `rdstrategy`: copies between the buffer and the image.
+/// `rdstrategy`: the buffer goes to the kernel as its counted token.
 pub fn rdstrategy(bp: &'static Buf) {
-    let dv = rdlookup(diskunit(bp.dev()));
-    let geom = dv.map(|dv| rd_softc(dv).sc_dk.geom(diskpart(bp.dev())));
-
-    match geom {
-        None => {
-            bp.set_error(Some(Errno::ENXIO));
-            // bad:
-            bp.set(B_ERROR);
-            bp.set_resid(usize::try_from(bp.bcount()).unwrap_or(0));
-        }
-        Some(g) => {
-            // Validate the request.
-            if bounds_check_with_label(bp, &g) {
-                rd_transfer(bp, &g);
-            }
-        }
-    }
-
-    // done:
-    let s = splbio();
-    biodone(bp);
-    splx(s);
-    if let Some(dv) = dv {
-        // SAFETY: the reference `rdlookup` took.
-        unsafe { device_unref(dv) };
-    }
+    krd::rdstrategy(token_of(bp));
 }
 
-/// The transfer of `rdstrategy`, once the request is validated.
-fn rd_transfer(bp: &Buf, g: &LabelGeom) {
-    // XXX: Worry about overflow when computing off?
-    let size = rd_root_size() as u64;
-    let mut off = g.poffset * u64::from(g.secsize) + (bp.blkno() as u64) * DEV_BSIZE as u64;
-    if off > size {
-        off = size;
-    }
-    let bcount = usize::try_from(bp.bcount()).unwrap_or(0);
-    let xfer = bcount.min((size - off) as usize);
-    let image = RD_ROOT_IMAGE.load(Ordering::Relaxed);
-    if xfer > 0 && !image.is_null() {
-        // SAFETY: `off + xfer <= rd_root_size`, the image's length (`rd_root_image_set`'s
-        // contract); `b_data` is the busy buffer's mapping of at least `b_bcount >= xfer`
-        // bytes; the image and a buffer never overlap.
-        unsafe {
-            let addr = image.add(off as usize);
-            if bp.isset(B_READ) {
-                ptr::copy_nonoverlapping(addr, bp.data_ptr(), xfer);
-            } else {
-                ptr::copy_nonoverlapping(bp.data_ptr(), addr, xfer);
-            }
-        }
-    }
-    bp.set_resid(bcount - xfer);
+/// `rdread`.
+pub fn rdread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
+    krd::rdread(dev, uio, ioflag)
+}
+
+/// `rdwrite`.
+pub fn rdwrite(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
+    krd::rdwrite(dev, uio, ioflag)
 }
 
 /// `rdioctl`.
 pub fn rdioctl(dev: Dev, cmd: u64, data: &mut [u8], fflag: i32, _p: &Proc) -> Result<(), Errno> {
-    let dv = rdlookup(diskunit(dev)).ok_or(Errno::ENXIO)?;
-    let sc = rd_softc(dv);
-
-    let result = match cmd {
-        DIOCRLDINFO => {
-            let mut lp = Disklabel::zeroed();
-            let _ = rdgetdisklabel(dev, sc, &mut lp, false);
-            sc.sc_dk.label_store(&lp);
-            Ok(())
-        }
-
-        DIOCGPDINFO => {
-            let mut lp = Disklabel::zeroed();
-            let _ = rdgetdisklabel(dev, sc, &mut lp, true);
-            copyout_label(&lp, data);
-            Ok(())
-        }
-
-        DIOCGDINFO => {
-            copyout_label(&sc.sc_dk.label(), data);
-            Ok(())
-        }
-
-        DIOCGPART => {
-            let pi = Partinfo {
-                disklab: sc.sc_dk.label_ptr(),
-                part: sc.sc_dk.partition_ptr(diskpart(dev)),
-            };
-            pi.store(data);
-            Ok(())
-        }
-
-        DIOCWDINFO | DIOCSDINFO => {
-            if fflag & FWRITE == 0 {
-                Err(Errno::EBADF)
-            } else {
-                let dk = sc.sc_dk.get();
-                dk.lock().and_then(|lock| {
-                    let mut nlp = Disklabel::from_bytes(data);
-                    let mut olp = sc.sc_dk.label();
-                    let result = setdisklabel(&mut olp, &mut nlp, sc.sc_dk.openmask());
-                    if result.is_ok() {
-                        sc.sc_dk.label_store(&olp);
-                    }
-                    let result = result.and_then(|()| {
-                        if cmd == DIOCWDINFO {
-                            let mut lp = sc.sc_dk.label();
-                            writedisklabel(disklabeldev(dev), rdstrategy, &mut lp)
-                        } else {
-                            Ok(())
-                        }
-                    });
-                    drop(lock);
-                    result
-                })
-            }
-        }
-
-        _ => Ok(()),
-    };
-
-    // SAFETY: the reference `rdlookup` took.
-    unsafe { device_unref(dv) };
-    result
+    krd::rdioctl::<BsdProcGlue>(dev, cmd, data, fflag)
 }
 
-/// `*(struct disklabel *)data = *lp`: the label into an `ioctl` buffer.
-fn copyout_label(lp: &Disklabel, data: &mut [u8]) {
-    let n = data.len().min(DISKLABEL_SIZE);
-    data[..n].copy_from_slice(&lp.as_bytes()[..n]);
-}
-
-/// `rdgetdisklabel`: spoofs a label for the whole image and reads the one it carries.
-pub fn rdgetdisklabel(
-    dev: Dev,
-    sc: &RdSoftc,
-    lp: &mut Disklabel,
-    spoofonly: bool,
-) -> Result<(), Errno> {
-    let rd_root_size = rd_root_size();
-    *lp = Disklabel::zeroed();
-
-    lp.d_secsize = DEV_BSIZE as u32;
-    lp.d_ntracks = 1;
-    lp.d_nsectors = rd_root_size >> DEV_BSHIFT;
-    lp.d_ncylinders = 1;
-    lp.d_secpercyl = lp.d_nsectors;
-    if lp.d_secpercyl == 0 {
-        lp.d_secpercyl = 100;
-        // as long as it's not 0 - readdisklabel divides by it
-    }
-
-    strncpy(&mut lp.d_typename, b"RAM disk");
-    lp.d_type = DTYPE_SCSI;
-    strncpy(&mut lp.d_packname, b"fictitious");
-    dl_setdsize(lp, u64::from(lp.d_nsectors));
-    lp.d_version = 1;
-
-    lp.d_magic = DISKMAGIC;
-    lp.d_magic2 = DISKMAGIC;
-    lp.d_checksum = dkcksum(lp);
-
-    // The label rdstrategy checks the reads below against (see the module's deviations).
-    if sc.sc_dk.openmask() == 0 {
-        let mut incore = *lp;
-        if initdisklabel(&mut incore).is_ok() {
-            sc.sc_dk.label_store(&incore);
-        }
-    }
-
-    // No image (see the module's deviations): there is no label to read, and a read of the
-    // empty disk ends at once with nothing transferred, which would leave readdisklabel
-    // looking at whatever its buffer held before (another disk's label, its DUID with it).
-    if rd_root_size == 0 {
-        return initdisklabel(lp);
-    }
-
-    // Call the generic disklabel extraction routine.
-    readdisklabel(disklabeldev(dev), rdstrategy, lp, spoofonly)
-}
-
-/// `strncpy(dst, src, sizeof(dst))`: `src`, then NULs to the end of `dst`.
-fn strncpy(dst: &mut [u8], src: &[u8]) {
-    let n = src.len().min(dst.len());
-    dst[..n].copy_from_slice(&src[..n]);
-    dst[n..].fill(0);
-}
-
-/// `rdread`: the raw device's read, straight into the user's buffer (physio(9)).
-pub fn rdread(dev: Dev, uio: &mut Uio<'_>, _ioflag: i32) -> Result<(), Errno> {
-    physio(rdstrategy, dev, B_READ, minphys, uio)
-}
-
-/// `rdwrite`: the raw device's write, straight from the user's buffer (physio(9)).
-pub fn rdwrite(dev: Dev, uio: &mut Uio<'_>, _ioflag: i32) -> Result<(), Errno> {
-    physio(rdstrategy, dev, B_WRITE, minphys, uio)
-}
-
-/// `rddump`.
-pub fn rddump(_dev: Dev, _blkno: Daddr, _va: *mut u8, _size: usize) -> Result<(), Errno> {
-    Err(Errno::ENXIO)
+/// `rddump`: the dump's address as a number.
+pub fn rddump(dev: Dev, blkno: Daddr, va: *mut u8, size: usize) -> Result<(), Errno> {
+    krd::rddump(dev, blkno, va.expose_provenance(), size)
 }
 
 /// `rdsize`.
-pub fn rdsize(_dev: Dev) -> Daddr {
-    -1
+pub fn rdsize(dev: Dev) -> Daddr {
+    krd::rdsize(dev)
 }
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    // Host tests for rd(4): attach, the spoofed label, and `rdstrategy`'s reads, writes, end of
-    // disk and missing unit, over an image in test memory.
-
-    use std::boxed::Box;
-    use std::sync::Once;
-    use std::vec::Vec;
-    use std::{assert, assert_eq, vec};
-
-    use super::*;
-    use crate::kern::vfs_subr::tests::setup;
-    use crate::sys::buf::{B_BUSY, B_DONE, B_WRITE};
-    use crate::sys::disklabel::{RAW_PART, dl_getpsize, makediskdev};
-    use hal::sysbytes::DisklabelBytes;
-
-    /// Image sectors.
-    const SECTORS: usize = 64;
-
-    static ATTACH: Once = Once::new();
-
-    /// A busy buffer of `len` bytes for `dev`, at `blkno`, reading or writing.
-    fn buf(dev: Dev, blkno: Daddr, len: usize, read: bool) -> &'static Buf {
-        let data: &'static mut Vec<u8> = Box::leak(Box::new(vec![0xeeu8; len]));
-        let bp: &'static Buf = Box::leak(Box::new(Buf::new()));
-        bp.set_data_ptr(data.as_mut_ptr());
-        bp.set_dev(dev);
-        bp.set_blkno(blkno);
-        bp.set_bcount(len as i64);
-        bp.set(B_BUSY | if read { B_READ } else { B_WRITE });
-        bp
-    }
-
-    #[test]
-    fn rd_reads_and_writes_its_image() {
-        let (_g, p) = setup();
-
-        // Sector i holds the byte i.
-        let image: &'static mut Vec<u8> = Box::leak(Box::new(vec![0u8; SECTORS * DEV_BSIZE]));
-        for (i, s) in image.chunks_mut(DEV_BSIZE).enumerate() {
-            s.fill(i as u8);
-        }
-        // SAFETY: a leaked buffer, used by rd alone from here on.
-        unsafe { rd_root_image_set(image.as_mut_ptr(), image.len()) };
-        assert_eq!(rd_root_size() as usize, SECTORS * DEV_BSIZE);
-
-        ATTACH.call_once(|| rdattach(NRD));
-        let dv = rdlookup(0).expect("rd0 attached");
-        let sc = rd_softc(dv);
-        assert_eq!(sc.sc_dev.xname(), "rd0");
-        assert_eq!(sc.sc_dk.get().name(), b"rd0");
-        // SAFETY: the reference `rdlookup` took.
-        unsafe { device_unref(dv) };
-        assert!(rdlookup(1).is_none());
-
-        // The label rdstrategy checks the label read against is the spoofed
-        // one, published before the read.
-        let raw = makediskdev(17, 0, RAW_PART);
-        let mut lp = Disklabel::zeroed();
-        // The label read runs on the host now (the kernel's readdisklabel, N7.1d): a fresh
-        // buffer cache for its geteblk.
-        kernel::fs::bio::bio_test_reset();
-        kernel::fs::bufq::bufq_test_reset();
-        crate::sys::buf::bufinit();
-        // The image (sector i holds the byte i) has no label, MBR, ISO 9660 or UDF volume.
-        assert!(rdgetdisklabel(raw, sc, &mut lp, false).is_err());
-        assert_eq!(&lp.d_typename[..8], b"RAM disk");
-        assert_eq!(lp.d_nsectors as usize, SECTORS);
-        let incore = sc.sc_dk.label();
-        assert_eq!(
-            dl_getpsize(&incore.d_partitions[RAW_PART as usize]),
-            SECTORS as u64
-        );
-
-        // Read sector 2 through rd0c.
-        let bp = buf(raw, 2, DEV_BSIZE, true);
-        rdstrategy(bp);
-        assert!(bp.isset(B_DONE));
-        assert!(!bp.isset(B_ERROR));
-        assert_eq!(bp.resid(), 0);
-        // SAFETY: the test's own buffer.
-        assert!(unsafe { bp.data() }.iter().all(|&b| b == 2));
-
-        // Write sector 3.
-        let bp = buf(raw, 3, DEV_BSIZE, false);
-        rdstrategy(bp);
-        assert!(!bp.isset(B_ERROR));
-        assert!(
-            image[3 * DEV_BSIZE..4 * DEV_BSIZE]
-                .iter()
-                .all(|&b| b == 0xee)
-        );
-
-        // Past the end: truncated, then end of disk.
-        let bp = buf(raw, SECTORS as Daddr - 1, 2 * DEV_BSIZE, true);
-        rdstrategy(bp);
-        assert_eq!(bp.bcount(), DEV_BSIZE as i64);
-        assert_eq!(bp.resid(), 0);
-        let bp = buf(raw, SECTORS as Daddr, DEV_BSIZE, true);
-        rdstrategy(bp);
-        assert!(!bp.isset(B_ERROR));
-        assert_eq!(bp.resid(), DEV_BSIZE);
-
-        // No unit 1.
-        let bp = buf(makediskdev(17, 1, RAW_PART), 0, DEV_BSIZE, true);
-        rdstrategy(bp);
-        assert!(bp.isset(B_ERROR));
-        assert_eq!(bp.error(), Some(Errno::ENXIO));
-
-        // DIOCGDINFO copies the in-core label out.
-        let mut data = vec![0u8; DISKLABEL_SIZE];
-        assert_eq!(rdioctl(raw, DIOCGDINFO, &mut data, 0, p), Ok(()));
-        assert_eq!(Disklabel::from_bytes(&data), incore);
-        // DIOCSDINFO needs the device open for writing.
-        assert_eq!(rdioctl(raw, DIOCSDINFO, &mut data, 0, p), Err(Errno::EBADF));
-
-        assert_eq!(rddump(raw, 0, ptr::null_mut(), 0), Err(Errno::ENXIO));
-        assert_eq!(rdsize(raw), -1);
-    }
-}
-/* </TESTS> */

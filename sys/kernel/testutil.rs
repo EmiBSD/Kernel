@@ -1059,6 +1059,8 @@ pub fn install() {
         crate::file::uio::window_kcopy_take();
         // The SCSI data token (N7.10c, the user's F1), as bsd's boot takes it.
         crate::dev::scsi::scsiconf::xs_kcopy_take();
+        // The buffer data token (N7.12b, the user's F1), as bsd's boot takes it.
+        crate::fs::buf::buf_kcopy_take();
     });
 }
 

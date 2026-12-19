@@ -62,6 +62,7 @@ pub mod ofw;
 pub mod pci;
 pub mod pv;
 pub mod rasops;
+pub mod rd;
 pub mod scsi;
 pub mod sdmmc;
 pub mod sensors;
@@ -75,6 +76,7 @@ pub mod softraidvar;
 pub mod usb;
 #[cfg(feature = "boot_config")]
 pub mod userconf;
+pub mod vnd;
 pub mod watchdog;
 pub mod wscons;
 pub mod wsfont;

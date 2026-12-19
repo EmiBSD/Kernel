@@ -6780,8 +6780,12 @@ notes = "M16d: the whole file: virtio_console_control(_resize), viocon_ca/cd, ma
 [[module]]
 rust = "sys/bsd/dev/rd.rs"
 lz = ["sys/dev/rd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/dev/autoconf.rs", "sys/kernel/dev/disk.rs"]
+status = "redesigned"
+notes = "N7.12b part E: the glue over the kernel's rd(4) (kernel::dev::rd): the image rdsetroot(8) fills under the C's symbol names (ROOT_IMAGE, [AtomicU64; ROOTBYTES / 8] with its banner, and RD_ROOT_SIZE, under miniroot), rdattach (the image lent, swapconf_rdroot, config_attach_by_hand on RD_CF, the fake cfdata naming RD), the stub name RD_CD, RD (the Typed<RdDriver<BsdProcGlue>>), rd_root_size for the selftest, and the device switch's entry points under LZ's names over the kernel's; docs/SCAFFOLDING.md"
+unsafe_left = [
+    { item = "ROOT_IMAGE", paid_by = "N9" },
+    { item = "RD_ROOT_SIZE", paid_by = "N9" },
+]
 
 [[module]]
 rust = "sys/bsd/dev/rnd.rs"
@@ -10474,16 +10478,8 @@ kind = "renamed"
 [[module]]
 rust = "sys/bsd/dev/vnd.rs"
 lz = ["sys/dev/vnd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/crypto/blf.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/disk.rs"]
-notes = "N5.3: vnd_rdwr, a private vn_rdwr over b_data's address (vfs_vnops.c:308-340 but the unused aresid == NULL leg), no unsafe: the kernel's vn_rdwr takes a slice and vndstrategy has only the buffer's address; accepted by the main session (D-N5.3-10, review 1 S4); N7 removes it with vnd's redesign"
-
-[[module]]
-rust = "sys/bsd/dev/vndioctl.rs"
-lz = ["sys/dev/vndioctl.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/vndioctl.rs"]
-notes = "N7.12b A: a re-export of sysdefs::dev::vndioctl until vnd(4) moves (part E)"
+status = "redesigned"
+notes = "N7.12b part E: the glue over the kernel's vnd(4) (kernel::dev::vnd): NVND, vndattach and the device switch's entry points under LZ's names over the kernel's, 0 unsafe; LZ's softcs, vnd_rdwr and vndbdevsize's pointer read are gone; docs/SCAFFOLDING.md"
 
 [[module]]
 rust = "sys/bsd/dev/wscons/wsdisplay.rs"
@@ -21100,7 +21096,7 @@ reason = "hal runtime, written new: the trust boundary of the memory bridges (al
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's)"
+reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1)"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -33394,6 +33390,83 @@ lz = "sys/scsi/scsiconf.rs::devid_free"
 native = []
 kind = "dropped"
 reason = "a devid is a counted value (DevidRef): devid_free is the drop of its last handle"
+
+[[module]]
+rust = "sys/kernel/dev/rd.rs"
+crate = "kernel"
+lz = ["sys/dev/rd.rs"]
+status = "redesigned"
+notes = "N7.12b part E (N7.7e): rd.c in the kernel: RdDriver<G> attached by hand (ByHand, no parent), RdSoftc owning its DiskRef and the image lent by bsd's rdattach (&'static [AtomicU64], copied by words), the strategy over BufRef (a view, or by address through BufRef::data_read/data_write and a stack sector), the label over the label code's strategy closure, the ioctls as sd's; the empty-image deviation kept"
+[[module.fn]]
+lz = "sys/dev/rd.rs::RootImage"
+native = ["sys/bsd/dev/rd.rs::ROOT_IMAGE"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rd.rs::RD_ROOT_IMAGE"
+native = ["RdSoftc", "RD_IMAGE"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::RD_CA"
+native = ["RdDriver", "ByHand"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_softc"
+native = ["softc_of"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_match"
+native = ["RdDriver::probe"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_attach"
+native = ["RdDriver::softc", "RdDriver::attach"]
+kind = "split"
+lines = "L301-L312"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_detach"
+native = ["RdDriver::detach", "disk_gone"]
+kind = "split"
+lines = "L314-L324"
+[[module.fn]]
+lz = "sys/dev/rd.rs::copyout_label"
+native = ["ioctl_ret"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/vnd.rs"
+crate = "kernel"
+lz = ["sys/dev/vnd.rs"]
+status = "redesigned"
+notes = "N7.12b part E (N7.7e): vnd.c in the kernel: VndUnit (name, DiskRef, VndState under its Mutexed) in a table vndattach fills once (OnceStatic<MArray>), the file as its vnode's VnodeBufs, the credentials a CredRef, the key a counted schedule (MArc<MBox<BlfCtx>>, wiped on drop); the strategy over BufRef (vn_rdwr over the view, or a bounce and BufRef::data_read/data_write by address); vndbdevsize by VOP_IOCTL(DIOCGDINFO); bugs 451 (rounding by division), 452 (key dropped with the configuration), 453 (VNDIOCGET under the unit's disk lock), 454 (the key copy wiped on failure)"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::VndSoftc"
+native = ["VndUnit", "VndState"]
+kind = "split"
+lines = "L159-L186"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::VND_SOFTC"
+native = ["VND"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::NUMVND"
+native = ["VND"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::vnd_softc"
+native = ["vnd_unit"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::vndrw"
+native = ["VndState::rw"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::vndencryptbuf"
+native = ["vnd_transfer", "vnd_bounce"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::copyout_label"
+native = ["ioctl_ret"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/sd.rs"

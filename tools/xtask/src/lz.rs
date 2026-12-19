@@ -1713,6 +1713,50 @@ fn item_names(toks: &[Tok]) -> HashSet<String> {
     names
 }
 
+/// The name of the item an outer attribute decorates when the `unsafe` at `i` opens that
+/// attribute's argument (`#[unsafe(no_mangle)]`, `#[unsafe(export_name = "..")]`): past its
+/// `]`, any further attributes and the visibility, the keyword and its name; a method of an
+/// `impl` block as `Type::method`, as [`enclosing_item`] names it, so a free item of the
+/// same name never covers it.
+fn attributed_item(toks: &[Tok], i: usize) -> Option<String> {
+    if i < 2 || toks[i - 1] != Tok::Punct('[') || toks[i - 2] != Tok::Punct('#') {
+        return None;
+    }
+    let mut k = crate::unsafereport::matching(toks, i - 1)? + 1;
+    loop {
+        match toks.get(k)? {
+            Tok::Punct('#') if toks.get(k + 1) == Some(&Tok::Punct('[')) => {
+                k = crate::unsafereport::matching(toks, k + 1)? + 1;
+            }
+            Tok::Ident(w) if w == "pub" => {
+                k += 1;
+                if toks.get(k) == Some(&Tok::Punct('(')) {
+                    k = crate::unsafereport::matching(toks, k)? + 1;
+                }
+            }
+            Tok::Ident(w) if matches!(w.as_str(), "unsafe" | "extern" | "mut") => k += 1,
+            Tok::Str(_) => k += 1,
+            Tok::Ident(kw)
+                if matches!(kw.as_str(), "static" | "fn" | "const" | "struct" | "enum") =>
+            {
+                let name = match toks.get(k + 1)? {
+                    Tok::Ident(name) if name == "mut" => match toks.get(k + 2)? {
+                        Tok::Ident(name) => name.clone(),
+                        _ => return None,
+                    },
+                    Tok::Ident(name) => name.clone(),
+                    _ => return None,
+                };
+                return match (kw.as_str(), impl_type_at(toks, k)) {
+                    ("fn", Some(ty)) => Some(format!("{ty}::{name}")),
+                    _ => Some(name),
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// U34 (the user, 2026-11-28): a `redesigned` module of `bsd` may keep `unsafe` when its row
 /// lists every item that still holds it, with the milestone that removes it. Errors when the
 /// row is on a module that may not carry one (not `bsd`, not `redesigned`, or `forbid`, which
@@ -1746,6 +1790,13 @@ fn unsafe_left_errors(
         }
         let mut covers: Vec<&str> = Vec::new();
         if let Some(item) = enclosing_item(toks, i)
+            && let Some(l) = listed.get(item.as_str())
+        {
+            covers.push(l);
+        }
+        // An outer attribute (`#[unsafe(export_name = ..)]`) is part of the item it
+        // decorates, as Rust's grammar has it: that item covers it.
+        if let Some(item) = attributed_item(toks, i)
             && let Some(l) = listed.get(item.as_str())
         {
             covers.push(l);
@@ -3301,6 +3352,84 @@ mod tests {
         );
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("not covered"), "{e:?}");
+    }
+
+    /// N7.12b: an outer `#[unsafe(..)]` attribute is covered by the item it decorates, as
+    /// the item's own `unsafe`; an unlisted one is not.
+    #[test]
+    fn unsafe_left_covers_an_items_unsafe_attribute() {
+        #[derive(Deserialize)]
+        struct L {
+            module: Vec<Module>,
+        }
+        let l: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/dev/x/legacy.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "ROOT_IMAGE", paid_by = "N9" },
+                { item = "entry", paid_by = "N9" },
+            ]
+        "#,
+        )
+        .unwrap();
+        let milestones = roadmap_milestones("| **N9 Delete bsd** | x |\n");
+        let src = r#"
+            /// The image.
+            #[cfg(feature = "miniroot")]
+            #[unsafe(export_name = "rd_root_image")]
+            static ROOT_IMAGE: [u64; 4] = [0; 4];
+            #[unsafe(no_mangle)]
+            #[inline(never)]
+            pub(crate) extern "C" fn entry() {}
+        "#;
+        let lexed = crate::unsafereport::lex_pos(src);
+        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
+        assert!(e.is_empty(), "{e:?}");
+        let more = format!("{src}\n#[unsafe(export_name = \"x\")]\nstatic OTHER: u32 = 0;\n");
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&more),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // A method's attribute is the method's, `Type::method`: the free `entry` listed
+        // above does not cover a method of the same name (N7.12b part E review).
+        let method = format!(
+            "{src}\nstruct S;\nimpl S {{\n    #[unsafe(no_mangle)]\n    extern \"C\" fn entry() {{}}\n}}\n"
+        );
+        let e = unsafe_left_errors(
+            &l.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&method),
+            &milestones,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("not covered"), "{e:?}");
+        // Listed as `S::entry`, the method covers its own attribute.
+        let with_method: L = toml::from_str(
+            r#"
+            [[module]]
+            rust = "sys/bsd/dev/x/legacy.rs"
+            status = "redesigned"
+            unsafe_left = [
+                { item = "ROOT_IMAGE", paid_by = "N9" },
+                { item = "entry", paid_by = "N9" },
+                { item = "S::entry", paid_by = "N9" },
+            ]
+        "#,
+        )
+        .unwrap();
+        let e = unsafe_left_errors(
+            &with_method.module[0],
+            false,
+            &crate::unsafereport::lex_pos(&method),
+            &milestones,
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     /// N7.4f: a listed `unsafe trait` covers its declaration and its default methods' blocks,

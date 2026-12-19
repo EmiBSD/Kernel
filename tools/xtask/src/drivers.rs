@@ -37,7 +37,10 @@
 //!    `sys/kernel/dev/`; a driver generic over the glue (`impl<G: ProcGlue> Driver for
 //!    D<G>`) is instantiated where its one glue is, so its `Typed<D<Glue>>` is a `static`
 //!    under [`GLUE_DIR`] (sd(4) and cd(4): `docs/DRIVERS.md` section 8,
-//!    `docs/SCAFFOLDING.md`, paid with the glue parameter at N8/N9);
+//!    `docs/SCAFFOLDING.md`, paid with the glue parameter at N8/N9). A pseudo-device the C
+//!    attaches by hand (rd(4)'s `rdattach`, with a fake `cfdata`) has its row in the glue
+//!    instead of a table: a `static NAME: Cfdata = Cfdata::new(..).native(&S)` under
+//!    [`GLUE_DIR`] whose `S` is that file's `Typed<D<Glue>>` ([`hand_rows`], N7.12b);
 //! 2. more hand-written `impl DriverOps` (outside `sys/kernel/dev/device.rs`, test code and
 //!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], a ratchet that only falls: the rest of
 //!    the native drivers move to `Driver` at N7.14 (U92), and a new driver is a `Driver`;
@@ -235,6 +238,8 @@ pub(crate) struct Report {
     pub(crate) attachments: BTreeMap<(String, usize), Attachment>,
     /// Per typed driver (its type), its attachment's statics.
     pub(crate) statics_of: BTreeMap<String, Vec<String>>,
+    /// Per driver name, the glue's row of a pseudo-device attached by hand (`file:line`).
+    pub(crate) by_hand: BTreeMap<String, String>,
     pub(crate) findings: Vec<String>,
     /// `--check`'s notes that fail nothing (the ratchet can fall).
     pub(crate) notes: Vec<String>,
@@ -568,6 +573,49 @@ pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
     rows
 }
 
+/// A glue file's rows written by hand (a pseudo-device's fake `cfdata`): each `static NAME:
+/// Cfdata = ..` of its code with the attachment of its `.native(&S)` or
+/// `.native_sized(&S, ..)`, and the line of the `static`.
+pub(crate) fn hand_rows(src: &str) -> Vec<(usize, String)> {
+    let code = code_only(src);
+    let mut rows = Vec::new();
+    let mut open: Option<(usize, String)> = None;
+    for (n, line) in code.lines().enumerate() {
+        let l = line.trim();
+        if open.is_none() {
+            let decl = l.strip_prefix("pub ").unwrap_or(l);
+            if decl.starts_with("static ") && decl.contains(": Cfdata") {
+                open = Some((n + 1, String::new()));
+            } else {
+                continue;
+            }
+        }
+        if let Some((at, text)) = open.as_mut() {
+            text.push_str(l);
+            if l.contains(';') {
+                let found = text
+                    .split_once(".native(&")
+                    .or_else(|| text.split_once(".native_sized(&"))
+                    .map(|(_, rest)| {
+                        rest.split([',', ')', ';'])
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    });
+                if let Some(native) = found {
+                    rows.push((*at, native));
+                }
+                open = None;
+            }
+        }
+    }
+    rows
+}
+
 /// The flattened `use` trees of a file: each imported name (its alias when renamed) and the
 /// path it names (`crate::dev::ic::pluart::PLUART`).
 pub(crate) fn use_map(src: &str) -> BTreeMap<String, String> {
@@ -787,6 +835,32 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
         }
     }
 
+    // Rule 1, the rows written by hand in the glue.
+    for (file, src) in &inputs.files {
+        if !file.starts_with(GLUE_DIR) || inputs.ioconfs.iter().any(|(_, p)| p == file) {
+            continue;
+        }
+        for (line, native) in hand_rows(src) {
+            let at = format!("{file}:{line}");
+            let found = statics
+                .get(file)
+                .and_then(|st| st.iter().find(|s| s.name == native));
+            match found {
+                Some(Static {
+                    typed: Some(t),
+                    instantiated: true,
+                    ..
+                }) if generic.contains(t.as_str()) => {
+                    r.by_hand
+                        .insert(typed_names[t.as_str()].to_string(), at);
+                }
+                _ => r.findings.push(format!(
+                    "{at}: a row written by hand names {native}, which is not this file's Typed<D<..>> of a driver generic over the glue"
+                )),
+            }
+        }
+    }
+
     // Rule 1.
     for (arch, path) in &inputs.ioconfs {
         let src = &inputs.files[path];
@@ -858,7 +932,9 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
                 t.ty, t.ty
             ));
         }
-        if !r.rows.values().flatten().any(|row| row.name == t.name) {
+        if !r.rows.values().flatten().any(|row| row.name == t.name)
+            && !r.by_hand.contains_key(&t.name)
+        {
             r.findings.push(format!(
                 "{at}: `{}` has no cfdata[] row in any ioconf.rs",
                 t.name
@@ -943,6 +1019,12 @@ pub(crate) fn listing(r: &Report) -> String {
                 t.file
             ));
         }
+    }
+    for (name, at) in &r.by_hand {
+        s.push_str(&format!(
+            "{:<6} {:<8} {:<8} {:<10} {:<9} {}\n",
+            "-", "-", "-", name, "by hand", at
+        ));
     }
     s.push_str(&format!(
         "hand-written DriverOps (to Driver at N7.14): {}\n",
@@ -1432,6 +1514,61 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
                 .iter()
                 .any(|f| f
                     .ends_with("has no `static ..: Typed<ViorndDriver>` under sys/kernel/dev/")),
+            "{:?}",
+            r.findings
+        );
+    }
+
+    /// rd(4): a driver generic over the glue whose row is written by hand in the glue.
+    const RD_SRC: &str = "pub struct RdDriver<G>(PhantomData<fn() -> G>);
+impl<G: ProcGlue> Driver for RdDriver<G> {
+    const NAME: &'static [u8] = b\"rd\";
+    type Bus = ByHand;
+}
+";
+
+    #[test]
+    fn a_pseudo_device_attached_by_hand_has_its_row_in_the_glue() {
+        let glue = "pub static RD: Typed<RdDriver<BsdProcGlue>> = Typed::NEW;
+static RD_CF: Cfdata =
+    Cfdata::new(&CFATTACH_NATIVE, &RD_CD, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0).native(&RD);
+";
+        assert_eq!(hand_rows(glue), vec![(2, "RD".to_string())]);
+        let with = |glue: &str| {
+            let mut i = inputs();
+            i.files
+                .insert("sys/kernel/dev/rd.rs".into(), RD_SRC.to_string());
+            i.files.insert("sys/bsd/dev/rd.rs".into(), glue.to_string());
+            i.sources
+                .insert("sys/kernel/dev/rd.rs".into(), vec!["sys/dev/rd.rs".into()]);
+            analyse(&i)
+        };
+        let r = with(glue);
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        assert_eq!(
+            r.by_hand.get("rd").map(String::as_str),
+            Some("sys/bsd/dev/rd.rs:2")
+        );
+        assert!(
+            listing(&r).contains("rd         by hand   sys/bsd/dev/rd.rs:2"),
+            "{}",
+            listing(&r)
+        );
+        // Without the row: no row anywhere.
+        let r = with("pub static RD: Typed<RdDriver<BsdProcGlue>> = Typed::NEW;\n");
+        assert!(
+            r.findings
+                .iter()
+                .any(|f| f.ends_with("`rd` has no cfdata[] row in any ioconf.rs")),
+            "{:?}",
+            r.findings
+        );
+        // A row by hand that names something else.
+        let r = with(&glue.replace(".native(&RD)", ".native(&OTHER)"));
+        assert!(
+            r.findings
+                .iter()
+                .any(|f| f.contains("a row written by hand names OTHER")),
             "{:?}",
             r.findings
         );

@@ -73,7 +73,7 @@ pub mod softraid_crypto;
 #[forbid(unsafe_code)]
 pub mod softraid_raid1c;
 pub mod usb;
+#[forbid(unsafe_code)]
 pub mod vnd;
-pub mod vndioctl;
 pub mod wscons;
 /* </CODE> */

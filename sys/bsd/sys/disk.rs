@@ -77,9 +77,6 @@
 //! to it (`sys::buf::lend`, `biowait`, `token_of`).
 //!
 //! ## Deviations
-//! - A pseudo-device's disk whose `struct device` its driver made by hand (vnd(4): no
-//!   `cfdata`, no node in the kernel's tree) attaches without a `dk_device`
-//!   (`disk_attach_unit`): its block device comes from its name and unit, as the C's.
 //! - `disk_busy` and `disk_unbusy` on an empty slot do nothing: a transfer that finishes
 //!   after its driver's detach destroyed the slot (wd's, N10) has no statistics left to
 //!   count, where the C's `struct disk` outlives the detach in the softc.
@@ -223,18 +220,8 @@ impl Default for DiskSlot {
 /// kernel node, `subr_autoconf`'s `node_of`).
 pub fn disk_attach(dv: Option<&Device>, sc_dk: &DiskSlot) {
     let dk = sc_dk.get();
-    match dv {
-        // A pseudo-device whose `struct device` its driver made by hand (vnd(4)): no node.
-        Some(d) if d.dv_cfdata.get().is_none() => {
-            let xname = d.dv_xname.get();
-            let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
-            kernel::dev::disk::disk_attach_unit::<BsdProcGlue>(&xname[..n], d.dv_unit.get(), &dk);
-        }
-        _ => {
-            let node = dv.map(node_of);
-            kernel::dev::disk::disk_attach::<BsdProcGlue>(node.as_ref(), &dk);
-        }
-    }
+    let node = dv.map(node_of);
+    kernel::dev::disk::disk_attach::<BsdProcGlue>(node.as_ref(), &dk);
 }
 
 /// `disk_detach(&sc->sc_dk)`.
