@@ -54,7 +54,8 @@
 //! - `cpu_sysctl` (M13, `machine::cpu::cpu_sysctl`) is ported whole. `CPU_LED_BLINK` does not
 //!   call `blink_led_timeout` when it turns on: with no `blink_led` registered (the LED
 //!   drivers and `blink_led_register` are not ported) the C returns from it at once.
-//!   `lid_action` is a static here that nothing reads until `aplsmc` is ported.
+//!   `lid_action` is the kernel's (`kernel::base::sysctl::LID_ACTION`, N7.12b), read by
+//!   gpiokeys(4); aplsmc(4), its other reader in the C, is not ported.
 //! - `locore0.S` (boot(8)'s entry; Limine did it until its removal, 2026-11-26) has set up
 //!   EL1, the MMU and the direct map before `initarm` runs, so the C's page-table work is done
 //!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory, which nothing
@@ -162,6 +163,8 @@
 //!   with the kernel map's token there (`pmap_bootstrap_bs_map`'s place) and nothing
 //!   remaps it at `pmap_init` (LZ's `pluartcn_remap` is gone). A `panic` before it reaches
 //!   the message buffer only, as in the C.
+//! - N7.12b: `lid_action` ([`LID_ACTION`]) is the kernel's (`kernel::base::sysctl`),
+//!   re-exported for this file's `machdep.lidaction` row: its reader, gpiokeys(4), moved.
 
 use core::arch::asm;
 use core::ffi::CStr;
@@ -316,8 +319,9 @@ static PROC0TF: StaticCell<Trapframe> = StaticCell::new(Trapframe::new());
 
 /// `cold`: if set, still working on cold-start.
 pub use crate::sys::systm::COLD;
-/// `lid_action`: what closing the lid does (`machdep.lidaction`).
-pub static LID_ACTION: AtomicI32 = AtomicI32::new(1);
+/// `lid_action`: what closing the lid does (`machdep.lidaction`): the kernel's, for
+/// gpiokeys(4) (N7.12b).
+pub use kernel::base::sysctl::LID_ACTION;
 /// `led_blink`: blink the LEDs (`machdep.led_blink`).
 pub static LED_BLINK: AtomicI32 = AtomicI32::new(1);
 /// Room for the relocated UEFI memory map (QEMU's has about 60 descriptors of 48 bytes).

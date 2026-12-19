@@ -133,8 +133,12 @@
 //!
 //! [`sys_reboot`] (`reboot(2)`: its `suser`, the secondary CPUs' stop, then `reboot`) is
 //! here since N4.8's a6, generic over the process glue; `powerbutton_event` and
-//! `do_powerdown` (a signal to init) and the `SYSCALL_DEBUG` printers stay `bsd`'s
-//! `kern_xxx.rs` until the system call entry moves (N4.8b).
+//! `do_powerdown` (a signal to init) since N7.12b, for gpiokeys(4); the `SYSCALL_DEBUG`
+//! printers stay `bsd`'s `kern_xxx.rs` until the system call entry moves (N4.8b).
+//!
+//! ## Deviations
+//! - `powerbutton_event`'s `SUSPEND` check, `resuming()` (`subr_suspend.c`, not ported), is
+//!   false: the machine never suspends, so it never resumes (LZ's deviation, kept).
 //!
 //! ## Redesign
 //! - `reboot` ends in the machine's `boot(9)`: on the arm64 target the kernel's own
@@ -163,8 +167,20 @@
 //!   both, and the C defines them in the machine-independent and machine files the kernel
 //!   now holds (`cold` is arm64's `machdep.c`'s and amd64's `autoconf.c`'s, so its home is
 //!   machine-independent).
+//! - N7.12b: `powerdown_task`, `do_powerdown` and `powerbutton_event` (LZ's in `bsd`'s
+//!   `kern_xxx.rs`, which keeps `powerbutton_event` as a one-line call for acpi(4)) are the
+//!   kernel's, generic over the process glue for init's signal. The task's function and
+//!   argument are a pair fixed once ([`Task::set_ref`]): [`powerdown_task`] for the glue, and
+//!   `allowpowerdown` ([`ALLOWPOWERDOWN`]) as its argument, where the C's
+//!   `TASK_INITIALIZER(do_powerdown, NULL)` names the global inside the function; a test
+//!   queues the same function on a knob of its own. `allowpowerdown`'s test and clear is one
+//!   `compare_exchange` (the C's two plain accesses under the kernel lock). The C's
+//!   `prsignal(initprocess, ..)` is skipped while init does not exist (`initprocess` is set
+//!   once `main` forked it; the C would follow a null pointer).
 
+use core::any::Any;
 use core::convert::Infallible;
+use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
@@ -175,10 +191,11 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::reboot::RB_NOSYNC;
+use sysdefs::sig::signal::SIGUSR2;
 
-use crate::assert::kassert;
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
-use crate::assert::kpanic;
+use crate::assert::{kassert, kpanic};
+use crate::base::sysctl::ALLOWPOWERDOWN;
+use crate::base::task::{SYSTQ, Task, Taskq, task_add};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::sched_stop_secondary_cpus;
 use crate::time::stop_periodic_resettodr;
@@ -210,6 +227,10 @@ static CPURESETFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
 /// `powerdownfn`: the function `boot(9)` calls to power the machine off, `None` until a
 /// driver (psci(4)'s `SYSTEM_OFF`) assigns one.
 static POWERDOWNFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
+
+/// `powerdown_task`: runs [`do_powerdown`] on the system task queue; its pair is fixed by the
+/// first [`powerbutton_event`].
+static POWERDOWN_TASK: Task = Task::unset();
 
 /// The machine's `boot(9)` where it is still `bsd`'s machdep (amd64's, until N10, and the
 /// host's double): the sync, the halt, power-down or reset `howto` asks for. The arm64
@@ -299,6 +320,50 @@ fn reboot_flagging(howto: i32, rebooting: &AtomicBool, boot: fn(i32) -> !) -> ! 
 
     boot(howto)
 }
+
+/// `do_powerdown`: the power button asks init to power the machine down (`SIGUSR2`, as
+/// `halt -p` would), once, if `allowpowerdown` (`allow`) lets it: the knob drops to 0 and
+/// `signal_init` runs.
+fn do_powerdown(allow: &AtomicI32, signal_init: impl FnOnce()) {
+    if allow
+        .compare_exchange(1, 0, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        signal_init();
+    }
+}
+
+/// `powerdown_task`'s function: [`do_powerdown`] of the knob the task was set with, and
+/// `SIGUSR2` to init's process if it exists.
+fn powerdown_task<G: ProcGlue>(allow: &'static (dyn Any + Send + Sync)) {
+    let Some(allow) = allow.downcast_ref::<AtomicI32>() else {
+        kpanic(format_args!("powerdown_task: not set with allowpowerdown"))
+    };
+    do_powerdown(allow, || {
+        if let Some(init) = G::tables().initprocess.get() {
+            crate::sig::prsignal::<G>(init, SIGUSR2);
+        }
+    });
+}
+
+/// `task_add(tq, &powerdown_task)` with `task`'s pair fixed to `powerdown_task::<G>` over
+/// `allow`: `false` when it was already pending.
+fn powerdown_queue<G: ProcGlue>(
+    tq: &Taskq,
+    task: &'static Task,
+    allow: &'static AtomicI32,
+) -> bool {
+    task.set_ref(powerdown_task::<G>, allow);
+    task_add(tq, Pin::static_ref(task))
+}
+
+/// `powerbutton_event`: the power button was pressed (gpiokeys(4)'s interrupt, acpi(4)'s
+/// `acpi_pbtn_task`): init is asked to power down, from the system task queue.
+pub fn powerbutton_event<G: ProcGlue>() {
+    // SUSPEND: if (resuming()) return; (never: the deviations)
+
+    let _ = powerdown_queue::<G>(&SYSTQ, &POWERDOWN_TASK, &ALLOWPOWERDOWN);
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -345,6 +410,50 @@ mod tests {
     }
 
     fn hook() {}
+
+    /// `do_powerdown` (kern_xxx.c:80-88): init is signalled once per `allowpowerdown`, and
+    /// only when the knob is exactly 1 (`machdep.allowpowerdown=0` keeps the machine up).
+    #[test]
+    fn do_powerdown_signals_init_once_per_allowpowerdown() {
+        let allow = AtomicI32::new(1);
+        let mut signals = 0;
+        do_powerdown(&allow, || signals += 1);
+        do_powerdown(&allow, || signals += 1);
+        assert_eq!((signals, allow.load(Ordering::Relaxed)), (1, 0));
+        allow.store(1, Ordering::Relaxed);
+        do_powerdown(&allow, || signals += 1);
+        assert_eq!(signals, 2);
+        for knob in [0, 2, -1] {
+            allow.store(knob, Ordering::Relaxed);
+            do_powerdown(&allow, || signals += 1);
+            assert_eq!((signals, allow.load(Ordering::Relaxed)), (2, knob));
+        }
+    }
+
+    crate::test_file_glue!(Rf, Rp);
+    crate::test_proc_glue!(Rp, Rf);
+
+    /// `powerbutton_event` (kern_xxx.c:92-101): the task is queued once while pending, and
+    /// its run clears the knob it was set with (no init in this glue: no signal to send).
+    #[test]
+    fn the_power_button_queues_the_powerdown_task_once() {
+        static TQ: Taskq = crate::base::task::taskq_unthreaded(b"pbtntest");
+        static TASK: Task = Task::unset();
+        static ALLOW: AtomicI32 = AtomicI32::new(1);
+        crate::base::task::run_by_hand(&TQ);
+
+        assert!(powerdown_queue::<Rp>(&TQ, &TASK, &ALLOW));
+        assert!(!powerdown_queue::<Rp>(&TQ, &TASK, &ALLOW));
+        assert_eq!(ALLOW.load(Ordering::Relaxed), 1);
+        crate::base::task::run_next_by_hand(&TQ);
+        assert!(crate::base::task::worklist_is_empty(&TQ));
+        assert_eq!(ALLOW.load(Ordering::Relaxed), 0);
+
+        // Pressed again: queued again (the same pair), and the knob stays down.
+        assert!(powerdown_queue::<Rp>(&TQ, &TASK, &ALLOW));
+        crate::base::task::run_next_by_hand(&TQ);
+        assert_eq!(ALLOW.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn a_driver_fills_the_reset_and_power_off_slots() {
