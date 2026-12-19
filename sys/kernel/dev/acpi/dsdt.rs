@@ -138,7 +138,11 @@
 //!   `AE_TIME` (-1) when the timeout expires; the C answers success at once without owning
 //!   it ("Wait for mutex", never written: row 425). A mutex's owner is the thread that
 //!   acquired it (ACPI's own rule), where the C records the scope: a thread acquiring a
-//!   mutex it owns, from any scope, gets it again as the C's same scope does.
+//!   mutex it owns, from any scope, gets it again as the C's same scope does. The mutexes a
+//!   thread acquired inside an [`aml_evalnode`] and still owns when its outermost one ends
+//!   are released then (ACPICA's rule), so a method that returns without `Release` cannot
+//!   leave another evaluator's `Acquire` asleep for ever; the C keeps them owned. Those
+//!   acquired by a table's own code at load time stay owned, as in C.
 //! - Visible gaps until the parts of N7.11a that own them land (`unported!`, in
 //!   [`super::acpi`]): `Load` from an operation region or a buffer finds no table to map
 //!   (`acpi_maptable`, part C); the PM1 write after a pending global lock release
@@ -169,6 +173,11 @@
 //!   with an [`AnyArc`] argument (LZ: a raw `void *`); a notification's task names the
 //!   node by its id (LZ leaked an `Rc::into_raw` when the task could not be queued).
 //! - `AmlGlobal` and the `Rc` helpers are dropped (`lineage.toml`).
+//! - Cost against the C: `aml_evalnode` finds its thread's record among the evaluators
+//!   (one a thread, so a handful) on entry and exit, and `Acquire` and `Release` keep the
+//!   owner's list of held mutexes (a push, a `retain` over those lists): the release at
+//!   the outermost evaluation's end needs them; the C has none of it. No lock or spl
+//!   transition is added: all of it is under the witness the evaluation holds.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -1096,6 +1105,20 @@ pub struct Namespace {
     /// `aml_lastscope`: the scope pushed last, or the parent of the one popped last, whose
     /// methods `aml_die` prints.
     last_scope: Option<ScopeRef>,
+    /// The threads inside an [`aml_evalnode`], with the AML mutexes each acquired there and
+    /// still owns (not in the C: row 425).
+    evaluators: Vec<Evaluator>,
+}
+
+/// One thread's evaluation: the depth of its nested [`aml_evalnode`] calls and the AML
+/// mutexes it acquired and has not released, which the outermost call's end releases.
+struct Evaluator {
+    /// The thread (`curproc_word`).
+    owner: usize,
+    /// Its `aml_evalnode` calls under way.
+    depth: u32,
+    /// The mutexes it owns.
+    held: Vec<AmlValueRef>,
 }
 
 impl Namespace {
@@ -1116,6 +1139,7 @@ impl Namespace {
             rs_handler,
             rs_cookie: [const { None }; 256],
             last_scope: None,
+            evaluators: Vec::new(),
         }
     }
 
@@ -3980,6 +4004,12 @@ pub fn acpi_mutex_acquire(
             if let AmlObj::Mutex(m) = mtx.obj_mut(w) {
                 m.owner = Some(me);
             }
+            // Within an evaluation, the end of the outermost releases it if the AML does not.
+            if owner.is_none()
+                && let Some(e) = ns_mut(w).evaluators.iter_mut().find(|e| e.owner == me)
+            {
+                e.held.push(mtx.clone());
+            }
             if aml_global_lock(w).is_some_and(|gl| MArc::ptr_eq(&gl, mtx)) {
                 acpi_glk_enter();
             }
@@ -4016,6 +4046,14 @@ pub fn acpi_mutex_acquire(
 
 /// `acpi_mutex_release(scope, mtx)`: `Release`; the threads waiting for `mtx` look again.
 pub fn acpi_mutex_release(w: &mut AmlLock, _scope: &ScopeRef, mtx: &AmlValueRef) {
+    for e in &mut ns_mut(w).evaluators {
+        e.held.retain(|m| !MArc::ptr_eq(m, mtx));
+    }
+    mutex_put(w, mtx);
+}
+
+/// Gives `mtx` up (leaving the firmware's global lock for `\_GL`) and wakes its waiters.
+fn mutex_put(w: &mut AmlLock, mtx: &AmlValueRef) {
     if aml_global_lock(w).is_some_and(|gl| MArc::ptr_eq(&gl, mtx)) {
         acpi_glk_leave();
     }
@@ -5284,6 +5322,8 @@ pub fn aml_evalnode(
 
     AML_ERROR.store(0, Ordering::Relaxed);
     let argv = if argv.is_empty() { None } else { Some(argv) };
+    let me = curproc_word();
+    eval_enter(w, me);
     let xres = aml_eval(
         w,
         None,
@@ -5295,11 +5335,47 @@ pub fn aml_evalnode(
     if let Some(xres) = xres {
         aml_copyvalue(w, &res, &xres);
     }
+    eval_leave(w, me);
     if AML_ERROR.load(Ordering::Relaxed) != 0 {
         kprintf!("error evaluating: {}\n", Str(&aml_nodename(w, Some(node))));
         return Err(Errno::EIO);
     }
     Ok(res)
+}
+
+/// Counts an [`aml_evalnode`] of thread `me` in.
+fn eval_enter(w: &mut AmlLock, me: usize) {
+    let ns = ns_mut(w);
+    if let Some(e) = ns.evaluators.iter_mut().find(|e| e.owner == me) {
+        e.depth += 1;
+    } else {
+        ns.evaluators.push(Evaluator {
+            owner: me,
+            depth: 1,
+            held: Vec::new(),
+        });
+    }
+}
+
+/// Counts it out: the outermost releases the AML mutexes `me` acquired and still owns, as
+/// ACPICA does when a thread's evaluation ends, so a method that returns without its
+/// `Release` leaves no waiter asleep for ever (the C keeps them owned: row 425).
+fn eval_leave(w: &mut AmlLock, me: usize) {
+    let ns = ns_mut(w);
+    let Some(i) = ns.evaluators.iter().position(|e| e.owner == me) else {
+        return;
+    };
+    ns.evaluators[i].depth -= 1;
+    if ns.evaluators[i].depth > 0 {
+        return;
+    }
+    let e = ns.evaluators.swap_remove(i);
+    for mtx in &e.held {
+        let mine = matches!(mtx.obj(w), AmlObj::Mutex(m) if m.owner == Some(me));
+        if mine {
+            mutex_put(w, mtx);
+        }
+    }
 }
 
 /// `aml_node_setval(sc, node, val)`: runs the method `node` with the one argument `val`;
@@ -6595,55 +6671,116 @@ mod tests {
         assert!(aml_node(&w, again).is_some_and(|n| n.name() == b"NEW_"));
     }
 
-    #[test]
-    fn a_contended_acquire_waits_or_times_out() {
-        let (_g, mut w) = fresh();
-        // Mutex(MTX0, 0)
+    /// The owner of the AML mutex `name`, if any.
+    fn mutex_owner(w: &AmlLock, name: &[u8]) -> Option<usize> {
+        aml_searchname(w, Some(aml_root()), name)
+            .and_then(|n| aml_nodevalue(w, n))
+            .and_then(|v| match v.obj(w) {
+                AmlObj::Mutex(m) => m.owner,
+                _ => None,
+            })
+    }
+
+    /// Waits until another thread's evaluation owns the AML mutex `name`.
+    fn wait_owned(name: &[u8]) {
+        loop {
+            let w = acpi_lock();
+            if mutex_owner(&w, name).is_some() {
+                return;
+            }
+            drop(w);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Mutex(MTX0, 0) and the methods the mutex tests run.
+    fn mutex_methods() -> Vec<u8> {
+        let acq = |t: [u8; 2]| cat(&[&[0x5B, 0x23], b"MTX0", &t]);
+        let sleep = |ms: u16| cat(&[&[0x5B, 0x22], &wd(ms)]);
         // Method(ACQF) { Return(Acquire(MTX0, 0xFFFF)) }
         // Method(ACQT) { Return(Acquire(MTX0, 100)) }
         // Method(ACQ0) { Return(Acquire(MTX0, 0)) }
-        // Method(REL_) { Release(MTX0) }
-        let aml = cat(&[
+        // Method(REC_) { Acquire(MTX0, 0xFFFF); Return(Acquire(MTX0, 0)) }
+        // Method(HOLD) { Acquire(MTX0, 0xFFFF); Sleep(1000); Release(MTX0) }
+        // Method(LEAK) { Acquire(MTX0, 0xFFFF); Sleep(300); Return(One) }
+        cat(&[
             &cat(&[&[0x5B, 0x01], b"MTX0", &[0x00]]),
+            &method(b"ACQF", 0, &ret(&acq([0xFF, 0xFF]))),
+            &method(b"ACQT", 0, &ret(&acq([100, 0]))),
+            &method(b"ACQ0", 0, &ret(&acq([0, 0]))),
+            &method(b"REC_", 0, &cat(&[&acq([0xFF, 0xFF]), &ret(&acq([0, 0]))])),
             &method(
-                b"ACQF",
+                b"HOLD",
                 0,
-                &ret(&cat(&[&[0x5B, 0x23], b"MTX0", &[0xFF, 0xFF]])),
+                &cat(&[&acq([0xFF, 0xFF]), &sleep(1000), &[0x5B, 0x27], b"MTX0"]),
             ),
-            &method(b"ACQT", 0, &ret(&cat(&[&[0x5B, 0x23], b"MTX0", &[100, 0]]))),
-            &method(b"ACQ0", 0, &ret(&cat(&[&[0x5B, 0x23], b"MTX0", &[0, 0]]))),
-            &method(b"REL_", 0, &cat(&[&[0x5B, 0x27], b"MTX0"])),
-        ]);
-        assert_eq!(load(&mut w, aml), 0);
-        // This thread owns it, and acquires it again (the owner is the thread).
-        assert_eq!(int(&mut w, b"ACQF", &[]), 0);
-        assert_eq!(int(&mut w, b"ACQ0", &[]), 0);
+            &method(
+                b"LEAK",
+                0,
+                &cat(&[&acq([0xFF, 0xFF]), &sleep(300), &ret(&[0x01])]),
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_contended_acquire_waits_or_times_out() {
+        let (_g, mut w) = fresh();
+        assert_eq!(load(&mut w, mutex_methods()), 0);
+        // An evaluation acquires a mutex it owns again (the owner is the thread).
+        assert_eq!(int(&mut w, b"REC_", &[]), 0);
         drop(w);
 
-        // Another evaluator: without a timeout it fails at once; with 100 ms it sleeps on the
-        // mutex, the witness released, and answers AE_TIME (Ones); the C answered success
-        // without owning the mutex (docs/OPENBSD_BUGS.md row 425).
-        let other = std::thread::spawn(|| {
+        // While another evaluation holds the mutex (asleep in its method, the witness
+        // released): without a timeout an Acquire fails at once; with 100 ms it sleeps on the
+        // mutex and answers AE_TIME (Ones); without one it waits for the Release and owns the
+        // mutex then. The C answered success at once without owning the mutex
+        // (docs/OPENBSD_BUGS.md row 425).
+        let holder = std::thread::spawn(|| {
             crate::testutil::install();
             let mut w = acpi_lock();
-            (int(&mut w, b"ACQ0", &[]), int(&mut w, b"ACQT", &[]))
+            aml_evalname(&mut w, Some(aml_root()), b"HOLD", &[]).is_ok()
         });
-        assert_eq!(other.join().expect("evaluator"), (-1, -1));
-
-        // A wait without a timeout ends when the owner releases the mutex; the waiter owns
-        // it then.
-        let other = std::thread::spawn(|| {
-            crate::testutil::install();
-            let mut w = acpi_lock();
-            int(&mut w, b"ACQF", &[])
-        });
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let mut w = acpi_lock();
-        assert!(aml_evalname(&mut w, Some(aml_root()), b"REL_", &[]).is_ok());
-        drop(w);
-        assert_eq!(other.join().expect("evaluator"), 0);
+        wait_owned(b"MTX0");
         let mut w = acpi_lock();
         assert_eq!(int(&mut w, b"ACQ0", &[]), -1);
+        assert_eq!(int(&mut w, b"ACQT", &[]), -1);
+        assert_eq!(int(&mut w, b"ACQF", &[]), 0);
+        drop(w);
+        assert!(holder.join().expect("holder"));
+        let w = acpi_lock();
+        assert_eq!(mutex_owner(&w, b"MTX0"), None);
+    }
+
+    #[test]
+    fn a_method_that_keeps_a_mutex_releases_it_at_its_end() {
+        let (_g, mut w) = fresh();
+        assert_eq!(load(&mut w, mutex_methods()), 0);
+        // ACQF returns owning the mutex: the end of its evaluation releases it (ACPICA's
+        // rule; the C kept it owned, and a waiter slept for ever).
+        assert_eq!(int(&mut w, b"ACQF", &[]), 0);
+        assert_eq!(mutex_owner(&w, b"MTX0"), None);
+        drop(w);
+        let other = std::thread::spawn(|| {
+            crate::testutil::install();
+            let mut w = acpi_lock();
+            int(&mut w, b"ACQ0", &[])
+        });
+        assert_eq!(other.join().expect("evaluator"), 0);
+
+        // A waiter without a timeout wakes when the holder's method returns without its
+        // Release, and owns the mutex then.
+        let holder = std::thread::spawn(|| {
+            crate::testutil::install();
+            let mut w = acpi_lock();
+            int(&mut w, b"LEAK", &[])
+        });
+        wait_owned(b"MTX0");
+        let mut w = acpi_lock();
+        assert_eq!(int(&mut w, b"ACQF", &[]), 0);
+        drop(w);
+        assert_eq!(holder.join().expect("holder"), 1);
+        let w = acpi_lock();
+        assert_eq!(mutex_owner(&w, b"MTX0"), None);
     }
 
     #[test]
