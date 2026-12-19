@@ -91,11 +91,11 @@
 //!
 //! ## Redesign
 //! - N7.10a flip: `usb.c` is the kernel's (`kernel::dev::usb::usb`: usb(4), the exploration
-//!   and task threads, `usb_tap`, the ioctls); what stays is the header's re-export and byte
-//!   views, which the class drivers of `bsd` read descriptors with, and the device switch's
-//!   shims, which drop the `struct proc *` the kernel's entries do not take (their C bodies
-//!   do not read it). Scaffolding (docs/SCAFFOLDING.md): the shims go when the device switch
-//!   is the kernel's (N8).
+//!   and task threads, `usb_tap`, the ioctls); what stayed was the header's re-export, the
+//!   byte views the class drivers of `bsd` read descriptors with (until N7.10e part Z,
+//!   below), and the device switch's shims, which drop the `struct proc *` the kernel's
+//!   entries do not take (their C bodies do not read it). Scaffolding (docs/SCAFFOLDING.md):
+//!   the shims go when the device switch is the kernel's (N8).
 //! - N7.10e part Z: the byte views (LZ's `unsafe trait UsbWire`, its blanket impl over
 //!   `sysdefs`'s `UsbPacked`, and `usb_wire_at`) went with the legacy edge, their last user;
 //!   the kernel reads the same structures through `hal::mem::pod`'s checked views. So did
@@ -142,13 +142,13 @@ mod tests {
     /// part Z): the same bounds and the same values.
     #[test]
     fn the_headers_structures_read_through_the_checked_views() {
-        use hal::mem::pod::{at, view_mut};
+        use hal::mem::pod::{view, view_mut};
         let bytes = [9u8, UDESC_CONFIG, 0x20, 0x00, 1, 1, 0, 0x80, 50, 0xff];
-        let cd = at::<UsbConfigDescriptor>(&bytes, 0).unwrap();
+        let cd = view::<UsbConfigDescriptor>(&bytes, 0).unwrap();
         assert_eq!(ugetw(cd.wTotalLength), 32);
         assert_eq!(cd.bMaxPower, 50);
-        assert!(at::<UsbConfigDescriptor>(&bytes, 2).is_none());
-        assert!(at::<UsbDescriptor>(&bytes, usize::MAX).is_none());
+        assert!(view::<UsbConfigDescriptor>(&bytes, 2).is_none());
+        assert!(view::<UsbDescriptor>(&bytes, usize::MAX).is_none());
         let mut raw = [0u8; core::mem::size_of::<UsbHubDescriptor>()];
         let hd = view_mut::<UsbHubDescriptor>(&mut raw, 0).unwrap();
         hd.DeviceRemovable[1] = 0x04;
