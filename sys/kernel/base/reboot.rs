@@ -170,7 +170,8 @@
 //! - N7.12b: `powerdown_task`, `do_powerdown` and `powerbutton_event` (LZ's in `bsd`'s
 //!   `kern_xxx.rs`, which keeps `powerbutton_event` as a one-line call for acpi(4)) are the
 //!   kernel's, generic over the process glue for init's signal. The task's function and
-//!   argument are a pair fixed once ([`Task::set_ref`]): [`powerdown_task`] for the glue, and
+//!   argument are a pair fixed once, by the first press ([`Task::set_ref`] while
+//!   [`Task::is_fixed`] says it is not): [`powerdown_task`] for the glue, and
 //!   `allowpowerdown` ([`ALLOWPOWERDOWN`]) as its argument, where the C's
 //!   `TASK_INITIALIZER(do_powerdown, NULL)` names the global inside the function; a test
 //!   queues the same function on a knob of its own. `allowpowerdown`'s test and clear is one
@@ -346,14 +347,17 @@ fn powerdown_task<G: ProcGlue>(allow: &'static (dyn Any + Send + Sync)) {
     });
 }
 
-/// `task_add(tq, &powerdown_task)` with `task`'s pair fixed to `powerdown_task::<G>` over
-/// `allow`: `false` when it was already pending.
+/// `task_add(tq, &powerdown_task)`, `task`'s pair fixed to `powerdown_task::<G>` over `allow`
+/// by the first press only (a later one queues it as it is, whatever instance of the
+/// function it names): `false` when it was already pending.
 fn powerdown_queue<G: ProcGlue>(
     tq: &Taskq,
     task: &'static Task,
     allow: &'static AtomicI32,
 ) -> bool {
-    task.set_ref(powerdown_task::<G>, allow);
+    if !task.is_fixed() {
+        task.set_ref(powerdown_task::<G>, allow);
+    }
     task_add(tq, Pin::static_ref(task))
 }
 
@@ -451,6 +455,15 @@ mod tests {
 
         // Pressed again: queued again (the same pair), and the knob stays down.
         assert!(powerdown_queue::<Rp>(&TQ, &TASK, &ALLOW));
+        crate::base::task::run_next_by_hand(&TQ);
+        assert_eq!(ALLOW.load(Ordering::Relaxed), 0);
+
+        // Pressed through another instance of the function: the pair fixed by the first
+        // press stays, no `task_set` panic, and the task runs as before.
+        crate::test_file_glue!(Of, Op);
+        crate::test_proc_glue!(Op, Of);
+        ALLOW.store(1, Ordering::Relaxed);
+        assert!(powerdown_queue::<Op>(&TQ, &TASK, &ALLOW));
         crate::base::task::run_next_by_hand(&TQ);
         assert_eq!(ALLOW.load(Ordering::Relaxed), 0);
     }
