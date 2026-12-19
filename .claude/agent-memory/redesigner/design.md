@@ -532,3 +532,5 @@ metadata:
 - One `struct cfdriver` with two attachments (pluart at fdt and at acpi) stays one typed driver whose probe and attach dispatch on the aux's type (`FdtArgs::of_aux`, then `downcast_ref::<AcpiAttachArgs>`); two fronts with distinct softcs share one `UnitTable` (ipmi) (N7.11a D, IDIOMS row).
 - The global allocator (Vec, Box) counts in M_TEMP; a C `malloc(M_DEVBUF)` kept for ever is `MBox::new(M_DEVBUF, ..)` + `MBox::leak`, or an `MArray` in a `OnceStatic`; a leaked slice of M_DEVBUF has no hal API yet (vmstat -m row differs: report it) (N7.11a D).
 - A typed driver's `const MODE` must copy the C cfdriver's `cd_mode` (acpimcfg is CD_COCOVM); the default 0 silently differs (N7.11a D).
+- A `dyn Trait`'s methods need no `use` of the trait: importing it only for calls on a `&dyn` reference is an unused-import warning (N7.11c).
+- A per-bus kernel object made once and kept for ever (a translating bus's DMA tag) is an `OnceStatic<&'static T>` field of the bus, the value an `MBox::leak` of M_DEVBUF: the C's malloc'd tag, no lookup table (N7.11c).

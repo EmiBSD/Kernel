@@ -694,3 +694,7 @@ metadata:
 - The pre-commit hook's `lz check` reads the working tree, not the index: a small separate commit fails while unstaged work still lacks its lineage rows; write the rows first (N7.11b part G).
 - Memory commits take the `agent-memory:` scope (main's convention), not `rules:`; a lineage.toml row fix rides with a code or docs commit, since `lineage:` is for moves only (N7.11b part G review).
 - An LZ struct that lives on under a new name (FdtAttachArgs -> FdtArgs) is a `renamed` row even when the legacy copy is deleted, not `dropped` (N7.11b part G review).
+- Deleting a bsd file whose LZ items still live under other modules: run `lz check` first, it names every LZ item that lost its home; rows go under a redesigned module whose `lz` list names that LZ file (hal's pmap/cpufunc.rs for cpufunc.rs), never on the adapted bsd row (N7.11c).
+- clippy `items_after_statements` fires on a local `type` alias after `let`s even in a cfg(feature) fn the host build skips: the arm64 clippy pass sees it (N7.11c).
+- OPENBSD_BUGS' last column for a slice's rows is "(N7.11c)" in parentheses, the slice not a hash (N7.11c).
+- Smoke logs in the scratchpad hold console bytes: `grep -a` or grep says nothing (N7.11c).

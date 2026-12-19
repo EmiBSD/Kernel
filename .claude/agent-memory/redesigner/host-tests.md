@@ -441,3 +441,5 @@ metadata:
 - A kernel test that registers a malloc(9) record (acpiiort_smmu_register) needs `crate::testutil::install()` first: run alone it panics "out of memory" with no malloc bridge (N7.11b part G).
 - `malloc_out(ty)`/`malloc_requests(ty)` deltas prove a kernel module allocates under the C's type (M_DEVBUF): count every MBox/MArray (record and leaked array are two requests each) (N7.11b part G).
 - A register write arm64 sends nowhere (acpi's GPE enables, no port space) is tested through a cfg(test) thread_local recorder in the writer plus a take_ helper, like FdtOffer's OFFERED (N7.11b part G review).
+- The host double never zeroes pages (hal host `zero_page` is a no-op): a boot self-test run as a host test must report "not zeroed" as its own failure and the test tolerate only that one (N7.11c).
+- hal-check D2 binds `sys/kernel/dev/` tests too: no `hal::vm` there even under cfg(test); go through `kernel::vm::km` (kernel_frame, dcache_*_range) (N7.11c).
