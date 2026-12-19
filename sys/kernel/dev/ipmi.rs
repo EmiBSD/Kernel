@@ -118,7 +118,10 @@
 //!   and the handle's address (LZ's). The registers are mapped by the front's map
 //!   ([`IpmiAttach::map`], its tags), which reads the whole last register (the C maps
 //!   `nregs * spacing` bytes and reads a word at the last register when `iosize` is 4); the
-//!   message prints the C's size.
+//!   message prints the C's size (its `int` product). A span the address space cannot hold
+//!   is a refused map, the front never asked, where the multiplication would have
+//!   overflowed. A sensor's reading wraps where the C's `long` arithmetic does (a BMC's
+//!   factors can overflow it), the same values as the C's on LP64.
 //! - A failed SDR scan keeps the registers mapped (1706: the C's thread unmaps them while
 //!   the watchdog and `/dev/ipmi` still use them) and the sensors it attached on the core.
 //! - The sensor list is the core's (1707: the C's `ipmi_sensor_list` is one global for every
@@ -1552,8 +1555,10 @@ pub fn ipmi_convert(v: u8, s1: &Sdrtype1<'_>, adj: i32) -> i64 {
     // Linearization function: y = f(x) 0 : y = x 1 : y = ln(x) 2 : y = log10(x) 3 : y =
     // log2(x) 4 : y = e^x 5 : y = 10^x 6 : y = 2^x 7 : y = 1/x 8 : y = x^2 9 : y = x^3 10 :
     // y = square root(x) 11 : y = cube root(x)
+    // The C's long arithmetic, which a BMC's factors can overflow: wrapping, as LP64's
+    // two's complement does.
     ipow(i64::from(m) * i64::from(v), i32::from(k2) + adj)
-        + ipow(i64::from(b), i32::from(k1) + i32::from(k2) + adj)
+        .wrapping_add(ipow(i64::from(b), i32::from(k1) + i32::from(k2) + adj))
 }
 
 /// `ipmi_sensor_status(sc, psensor, reading)`: converts the reading into the sensor's value
@@ -1566,7 +1571,7 @@ fn ipmi_sensor_status(psensor: &IpmiSensor, reading: [u8; 8]) -> SensorStatus {
     match sensor.r#type.get() {
         SENSOR_TEMP => sensor
             .value
-            .set(ipmi_convert(reading[0], &s1, 6) + 273_150_000),
+            .set(ipmi_convert(reading[0], &s1, 6).wrapping_add(273_150_000)),
 
         SENSOR_VOLTS_DC | SENSOR_VOLTS_AC | SENSOR_AMPS | SENSOR_WATTS => {
             sensor.value.set(ipmi_convert(reading[0], &s1, 6));
@@ -1576,7 +1581,7 @@ fn ipmi_sensor_status(psensor: &IpmiSensor, reading: [u8; 8]) -> SensorStatus {
             sensor.value.set(ipmi_convert(reading[0], &s1, 0));
             if (s1.units1() >> 3) & 0x7 == 0x3 {
                 // RPS -> RPM
-                sensor.value.set(sensor.value.get() * 60);
+                sensor.value.set(sensor.value.get().wrapping_mul(60));
             }
         }
         _ => {}
@@ -1843,16 +1848,28 @@ fn ipmi_map_regs(
     map: IpmiMapFn<'_>,
 ) -> Option<(&'static dyn IpmiIf, Regs)> {
     let ifp = ipmi_get_if(ia.iaa_if_type)?;
-    let size = ifp.nregs() * ia.iaa_if_iospacing;
+    let spacing = ia.iaa_if_iospacing;
     // The mapping covers the last register's whole word (the C maps nregs * spacing bytes
-    // and reads 4 at the last register when iosize is 4).
-    let span = (ifp.nregs().saturating_sub(1) * ia.iaa_if_iospacing + ia.iaa_if_iosize).max(size);
-    let Some(regs) = map(ia.iaa_if_iotype, ia.iaa_if_iobase, span) else {
+    // and reads 4 at the last register when iosize is 4). A node's spacing or width too
+    // large for the address space fails as a refused map, as the C's `bus_space_map` of
+    // its wrapped `int` size does.
+    let size = ifp.nregs().checked_mul(spacing);
+    let span = ifp
+        .nregs()
+        .saturating_sub(1)
+        .checked_mul(spacing)
+        .and_then(|last| last.checked_add(ia.iaa_if_iosize));
+    let regs = match (size, span) {
+        (Some(size), Some(span)) => map(ia.iaa_if_iotype, ia.iaa_if_iobase, span.max(size)),
+        _ => None,
+    };
+    let Some(regs) = regs else {
+        // The C prints its `int` product.
         printf(format_args!(
             "{}: bus_space_map({:x} {:x} 0) failed\n",
             Str(xname),
             ia.iaa_if_iobase,
-            size
+            (ifp.nregs() as u32).wrapping_mul(spacing as u32)
         ));
         return None;
     };
@@ -3072,6 +3089,44 @@ mod tests {
     }
 
     #[test]
+    fn a_bmcs_factors_wrap_as_the_cs_long() {
+        // M = 511, B = 13, K1 = K2 = 7: B * 10^20 overflows a long; the C's LP64 arithmetic
+        // wraps, and so does the reading here (a dev kernel's overflow check panicked).
+        let mut r = [0u8; SDRTYPE1_NAME];
+        r[24] = 0xff; // m
+        r[25] = 0x40; // m_tolerance: M's bits 9-8 = 01
+        r[26] = 13; // b
+        r[29] = 0x77; // rbexp
+        let wrap10 = |v: i64, n: u32| (0..n).fold(v, |v, _| v.wrapping_mul(10));
+        // adj 6 (degrees, volts, amps, watts in millionths): 10^13 and 10^20.
+        let y6 = wrap10(511 * 255, 13).wrapping_add(wrap10(13, 20));
+        assert_eq!(ipmi_convert(255, &Sdrtype1(&r), 6), y6);
+        assert_eq!(ipmi_convert(255, &Sdrtype1(&r), 0), 1_301_303_050_000_000);
+
+        // The temperature's offset wraps with it; the RPS fan's factor is the C's too.
+        let sensor = |typ, units1| {
+            let mut sdr = r;
+            sdr[20] = units1;
+            let s = IpmiSensor {
+                i_sdr: sdr,
+                i_num: 0,
+                stype: 1,
+                etype: 1,
+                i_sensor: Ksensor::new(),
+                list: OnceStatic::new(),
+            };
+            s.i_sensor.r#type.set(typ);
+            s
+        };
+        let t = sensor(SENSOR_TEMP, 0);
+        let _ = ipmi_sensor_status(&t, [255, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(t.i_sensor.value.get(), y6.wrapping_add(273_150_000));
+        let f = sensor(SENSOR_FANRPM, 0x3 << 3);
+        let _ = ipmi_sensor_status(&f, [255, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(f.i_sensor.value.get(), 1_301_303_050_000_000 * 60);
+    }
+
+    #[test]
     fn names_decode_from_every_encoding() {
         let mut name = [0xffu8; 64];
         let cstr = |n: &[u8]| n[..n.iter().position(|&b| b == 0).unwrap()].to_vec();
@@ -3138,6 +3193,60 @@ mod tests {
         assert_eq!(st(&p, 0x09), SENSOR_S_WARN);
         assert_eq!(st(&p, 0x10), SENSOR_S_CRIT);
         assert_eq!(p.i_sensor.value.get(), 0);
+    }
+
+    #[test]
+    fn a_register_span_too_wide_is_a_refused_map() {
+        use crate::testutil::printf_count_here;
+        use core::cell::Cell;
+        let _g = setup();
+        ipmi_test_reset();
+        let calls = Cell::new(Vec::new());
+        let map = |t: u8, base: u64, size: usize| {
+            let mut v = calls.take();
+            v.push((t, base, size));
+            calls.set(v);
+            None
+        };
+        let a = |ia| IpmiAttach {
+            unit: 4,
+            xname: *b"ipmi4\0\0\0\0\0\0\0\0\0\0\0",
+            ia,
+            map: &map,
+        };
+        let mem = IpmiAttachArgs {
+            iaa_if_type: IPMI_IF_KCS,
+            iaa_if_rev: 0x20,
+            iaa_if_irq: -1,
+            iaa_if_iosize: 4,
+            iaa_if_iospacing: 4,
+            iaa_if_iobase: 0x1e78_9000,
+            iaa_if_iotype: b'm',
+        };
+        // `reg-spacing = <0xffffffff>`: the front is asked for the span (the C's int product
+        // is -2, a size its bus_space_map refuses); refused, the C's line with that product.
+        let wide = IpmiAttachArgs {
+            iaa_if_iospacing: 0xffff_ffff,
+            iaa_if_iobase: 0x2000,
+            ..mem
+        };
+        assert!(ipmi_attach_common(&a(wide)).is_none());
+        assert_eq!(calls.take(), [(b'm', 0x2000, 0x1_ffff_fffe)]);
+        // A spacing whose span the address space cannot hold fails the same way, the front
+        // never asked, where the multiplication would have panicked.
+        let huge = IpmiAttachArgs {
+            iaa_if_iospacing: usize::MAX,
+            ..wide
+        };
+        assert!(ipmi_attach_common(&a(huge)).is_none());
+        assert!(calls.take().is_empty());
+        assert_eq!(
+            printf_count_here("ipmi4: bus_space_map(2000 fffffffe 0) failed\n"),
+            2
+        );
+        assert_eq!(printf_count_here(": unable to map interface type 1\n"), 2);
+
+        assert!(ipmi_core(4).is_none());
     }
 
     #[test]
