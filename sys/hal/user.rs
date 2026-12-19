@@ -580,8 +580,10 @@ fn vouched_kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
     // vouch that `kva` names a kernel buffer of at least `buf.len()` bytes that no Rust
     // object writes during the copy (a `UIO_SYSSPACE` iovec's buffer; a SCSI transfer's data,
     // which its issuer keeps mapped and unreferenced until `scsi_done`; a busy buffer's
-    // `b_data` range, which the buffer's issuer keeps mapped and unreferenced until
-    // `biodone`); the copy makes no reference of that range, and a page that is not mapped is
+    // `b_data` range, which `kernel::fs::buf` stays inside and whose memory the code that
+    // stored `b_data` (`Buf::set_data_addr`'s callers, listed in `BufKcopyToken`'s docs)
+    // keeps mapped and unreferenced until `biodone`); the copy makes no reference of that
+    // range, and a page that is not mapped is
     // `EFAULT` (`pcb_onfault`). `buf` is the caller's slice, borrowed exclusively for the
     // copy.
     let r = unsafe { machine::kcopy_in(kva, buf) };
@@ -602,7 +604,8 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
     // holder, who vouches (the tokens' contract) that `kva` names a kernel buffer of at least
     // `buf.len()` bytes which no Rust reference covers during the copy (nothing reads or
     // writes it through Rust meanwhile: a `UIO_SYSSPACE` iovec's buffer, a SCSI transfer's
-    // data until `scsi_done`, a busy buffer's `b_data` range until `biodone`); the copy writes
+    // data until `scsi_done`, a busy buffer's `b_data` range, kept so until `biodone` by the
+    // code that stored `b_data`, `BufKcopyToken`'s docs); the copy writes
     // through no reference, and a page that is not mapped is `EFAULT`.
     let r = unsafe { machine::kcopy_out(buf, kva) };
     #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
@@ -707,13 +710,21 @@ impl XsKcopyToken {
 /// the [`KcopyToken`]'s argument) and by the host tests' doubles' install; later takes get
 /// `None`, and its holder keeps it private (never `Clone`, never lent).
 ///
-/// The holder's contract (decision 30's documented trust, `sys/hal/mem/trust.rs`): every
-/// address it passes lies inside a busy buffer's data range (`b_data`, `b_bcount`) that has no
-/// view (a mapped buffer is copied as its slice), which the buffer's issuer keeps mapped, and
-/// names by no Rust reference, until `biodone` gives the buffer back (physio's window and
-/// bounce until `B_DONE`, softraid's transfer until `scsi_done`); nothing here can check it. A
-/// page that is not mapped is `EFAULT`. Gone when typed pages give `b_data` a type of its own
-/// (`MappedBytes`, STATUS's blocker).
+/// The contract (decision 30's documented trust, `sys/hal/mem/trust.rs`) has two halves.
+/// The holder, `kernel::fs::buf`, passes only an address inside a busy buffer's data range
+/// (`b_data` plus an offset, within `b_bcount`) of a buffer that has no view (a mapped buffer
+/// is copied as its slice). That this range is kernel memory, mapped and named by no Rust
+/// reference until `biodone` gives the buffer back, is upheld by whoever stores `b_data`
+/// with `Buf::set_data_addr` (`pub`, so it is trust, not a type): physio
+/// (`sys/kernel/fs/physio.rs:206`, the bounce, and `:211`, the window, both kept until the
+/// transfer's `biowait`; `:251` puts the user's address back once the transfer is done and
+/// the buffer no longer goes to a driver), softraid (`sys/kernel/dev/softraid.rs:840`, its
+/// own DMA buffer for a metadata transfer until its `biowait`; `:2341`, a SCSI transfer's
+/// data, which the transfer's issuer keeps until `scsi_done`) and `bsd`'s legacy drivers and
+/// file systems (`BufLegacy::set_data_ptr`, `sys/bsd/sys/buf.rs:202`, their own memory for
+/// the buffer's life). Nothing here can check either half. A page that is not mapped is
+/// `EFAULT`. Gone when typed pages give `b_data` a type of its own (`MappedBytes`, STATUS's
+/// blocker).
 pub struct BufKcopyToken {
     _private: (),
 }

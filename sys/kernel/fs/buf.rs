@@ -617,6 +617,9 @@ impl Buf {
     }
 
     /// `bp->b_data = addr` (physio's window, a driver's own memory: `bsd`'s legacy sites).
+    /// The caller upholds `hal::user::BufKcopyToken`'s contract: `addr` names kernel memory
+    /// of `b_bcount` bytes, mapped and named by no Rust reference until `biodone`, since
+    /// `data_read`/`data_write` copy through it (the callers are listed in that type's docs).
     #[inline]
     pub fn set_data_addr(&self, addr: usize) {
         self.b_data.store(addr, Mem::Relaxed);
