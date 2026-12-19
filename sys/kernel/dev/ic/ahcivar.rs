@@ -376,6 +376,8 @@ pub(crate) struct FakePort {
     pub(crate) present: bool,
     /// The `CI` writes, in order.
     pub(crate) issued: std::vec::Vec<u32>,
+    /// The indexes in `issued` of the `CI` writes left on the chip whatever `mode` says.
+    pub(crate) hang: std::vec::Vec<usize>,
 }
 
 /// Host tests: the scripted controller's registers.
@@ -417,6 +419,7 @@ impl FakeHba {
                 mode: FakeMode::Complete,
                 present: true,
                 issued: std::vec::Vec::new(),
+                hang: std::vec::Vec::new(),
             }
         });
         std::boxed::Box::leak(std::boxed::Box::new(FakeHba(std::sync::Mutex::new(
@@ -506,9 +509,14 @@ impl FakeHba {
                 }
                 AHCI_PREG_SACT => w[off / 4] |= v,
                 AHCI_PREG_CI => {
+                    let mode = if fp.hang.contains(&fp.issued.len()) {
+                        FakeMode::Hang
+                    } else {
+                        fp.mode
+                    };
                     fp.issued.push(v);
                     w[off / 4] |= v;
-                    match fp.mode {
+                    match mode {
                         FakeMode::Complete => {
                             let ncq = w[AHCI_PREG_SACT / 4] & v != 0;
                             w[off / 4] &= !v;
