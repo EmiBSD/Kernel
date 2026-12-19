@@ -28807,6 +28807,244 @@ status = "redesigned"
 notes = "N7.11b part S: smmureg.h's constants and field functions in the kernel crate for smmu(4)'s core, no change of shape (the hardware's layout); bsd's copy stays for smmu_acpi until N7.11a part D"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/smmu.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmu.rs"]
+status = "redesigned"
+notes = "N7.11b part S: smmu(4)'s core in the kernel, 0 unsafe (bsd's copy stays for smmu_acpi until N7.11a part D): the page tables over hal::mem::ptpool (the C's pools and item sizes), the domain's tag a DmaTag over its first caller's (maps and memory through the domain's IOVA), the domain list and the banks under one rwlock (bug 1951), the rollbacks of bugs 1952 and 1954, the EL1 forms without Hyp (bug 1957)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuMapState"
+native = ["SmmuMap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuVpTable"
+native = []
+kind = "dropped"
+reason = "the levels are hal::mem::ptpool PtTable and PtLeaf items, made zeroed in place by PtPool::get: no unsafe marker trait"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SMMU_CB"
+native = []
+kind = "dropped"
+reason = "a bank in use is a true of SmmuState::cb"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_vp_get"
+native = ["smmu_vp_enter", "smmu_domain_root"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_cells"
+native = ["smmu_array"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_pool"
+native = []
+kind = "dropped"
+reason = "the core owns its two PtPools (SmmuCore::vp_pool, vp3_pool)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_smr_slot"
+native = []
+kind = "dropped"
+reason = "SmmuState::smr, an M_DEVBUF array indexed under the state lock"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_cb_slot"
+native = []
+kind = "dropped"
+reason = "SmmuState::cb, an M_DEVBUF array indexed under the state lock"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx0"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx1"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx2"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx3"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_lx"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_table_entry"
+native = ["smmu_vp_pa"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_set_l1"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_set_l2"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_set_l3"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_next"
+native = []
+kind = "dropped"
+reason = "PtTable::next of hal::mem::ptpool reads a level's next table"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_pte_attr"
+native = ["smmu_pte_update"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_map_state"
+native = []
+kind = "dropped"
+reason = "a map of the domain's tag is an SmmuMap: its state is its fields"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_tag_domain"
+native = []
+kind = "dropped"
+reason = "SmmuTag holds its domain"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_create"
+native = ["SmmuTag::map_create", "smmu_iova_alloc"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_destroy"
+native = ["SmmuMap::drop"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load"
+native = ["SmmuMap::load"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_mbuf"
+native = ["SmmuMap::load_mbuf"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_raw"
+native = ["SmmuMap::load_raw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_common"
+native = ["SmmuMap::loaded"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_uio"
+native = []
+kind = "dropped"
+reason = "the kernel's DmaMap has no uio load: no driver of the kernel loads a uio"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_unload"
+native = ["SmmuMap::unload"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dma_dva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dma_kva64"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read and DmaBuf::write"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamem_free"
+native = []
+kind = "dropped"
+reason = "the DmaBuf's drop"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_domain_iovamap"
+native = ["smmu_iovamap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_remove"
+native = []
+kind = "dropped"
+reason = "empty in the C (TODO: garbage collect page tables, bug 1953): its per-page calls are not made"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_v3_attach_unwind"
+native = []
+kind = "dropped"
+reason = "the queues and the stream table are locals until the attach cannot fail: their drops free them"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_v3_q_sdm"
+native = []
+kind = "dropped"
+reason = "SmmuCmdq::buf and SmmuEvq::buf"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_v3_read_8"
+native = []
+kind = "dropped"
+reason = "no caller, in the C either"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/smmuvar.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmuvar.rs"]
+status = "redesigned"
+notes = "N7.11b part S: struct smmu_softc split by who writes it (SmmuCore's fields, SmmuCfg set once, SmmuState under one rwlock), the levels PtTable/PtLeaf types, the v3 queues in their owners (the command queue in its mutex); bsd's copy stays until N7.11a part D"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuCb"
+native = []
+kind = "dropped"
+reason = "the C's empty struct: a bank in use is a true of SmmuState::cb"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuCbIrq"
+native = ["sys/kernel/dev/arm64/smmu.rs::SmmuIrq"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDmamem"
+native = []
+kind = "dropped"
+reason = "hal's DmaBuf"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDomain::iovamap"
+native = []
+kind = "dropped"
+reason = "SmmuDomain::iova, set once at the creation"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDomainCreateFn"
+native = []
+kind = "dropped"
+reason = "a match on SmmuCore::v3 (smmu_domain_create)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDomainV3"
+native = ["SmmuDomain"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc"
+native = ["SmmuCore"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc::dmat"
+native = []
+kind = "dropped"
+reason = "SmmuCore::dmat, a field"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc::iot"
+native = []
+kind = "dropped"
+reason = "SmmuCore::regs, an Mmio"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc::ioh"
+native = []
+kind = "dropped"
+reason = "SmmuCore::regs, an Mmio"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftcV3"
+native = ["SmmuCfg", "SmmuState", "SmmuCore"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuTlbiVaFn"
+native = []
+kind = "dropped"
+reason = "a match on SmmuCore::v3 (smmu_tlbi_va, smmu_tlb_sync_context)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuV3Queue"
+native = ["SmmuCmdq", "SmmuEvq"]
+kind = "split"
+
+[[module]]
 rust = "sys/kernel/dev/ofw/ofw_misc.rs"
 crate = "kernel"
 lz = ["sys/dev/ofw/ofw_misc.rs"]

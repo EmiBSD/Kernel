@@ -35,5 +35,7 @@ pub mod intr;
 pub mod mainbus;
 pub mod pci_machdep;
 pub mod simplebus;
+pub mod smmu;
 pub mod smmureg;
+pub mod smmuvar;
 /* </CODE> */
