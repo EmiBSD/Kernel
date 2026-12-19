@@ -108,7 +108,7 @@
 /* <CODE> */
 //! The legacy edge of the kernel's PCI (N7.5d): pci(4), ppb(4) and pciecam are the kernel's
 //! (`kernel::dev::pci`, `kernel::dev::fdt::pciecam`), and the PCI drivers not moved yet (the
-//! "fronts": ahci, ehci, em, re, vmx, mpi, nvme, ohci, sdhc, uhci, virtio, xhci) and
+//! "fronts": ahci, ehci, em, re, vmx, mpi, nvme, ohci, sdhc (N7.7d), uhci, virtio, xhci) and
 //! the ACPI files keep LZ's names and types through this module, re-exported as
 //! `dev::pci::pci`, `dev::pci::pci_map` and, on arm64 and the host, `machine::pci_machdep`.
 //!
@@ -121,7 +121,7 @@
 //!
 //! Scaffolding (docs/SCAFFOLDING.md, "PCI's legacy edge"): each name goes with the last
 //! front that uses it (N7.3d virtio_pci, N7.4c ahci/mpi/nvme, N7.7f the USB host
-//! controllers, N7.8 em/re/vmx, N7.12 sdhc; azalia left at N7.12c) and the file with the last of
+//! controllers, N7.8 em/re/vmx, N7.7d sdhc; azalia left at N7.12c) and the file with the last of
 //! them.
 //!
 //! What it holds:

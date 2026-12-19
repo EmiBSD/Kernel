@@ -34,8 +34,8 @@
 //! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e);
 //! the USB controllers' front-ends are the kernel's (xHCI's since the N7.10a flip, EHCI's,
 //! OHCI's and UHCI's since N7.10a.e/o/u), and so is mpi(4)'s since N7.7c; `vmwpvs` VMware's paravirtual SCSI
-//! adapter (`vmwpvs* at pci?`, M16a); `sdhc_pci` the SD Host Controller front-end (`sdhc* at
-//! pci?`, M16a); `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
+//! adapter (`vmwpvs* at pci?`, M16a); the SD Host Controller front-end (`sdhc* at pci?`) is
+//! the kernel's since N7.7d; `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
 //! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
 //! (`cy82c693`, `cy82c693reg`, `cy82c693var`). The machine side
 //! (configuration access, tags, interrupts) is `machine::pci_machdep`.
@@ -137,7 +137,6 @@ pub mod puc;
 pub mod pucdata;
 #[cfg(machine_x86)]
 pub mod pucvar;
-pub mod sdhc_pci;
 #[cfg(machine_x86)]
 pub mod siop_pci;
 #[cfg(machine_x86)]

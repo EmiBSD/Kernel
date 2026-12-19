@@ -69,7 +69,6 @@ pub mod puc;
 pub mod pv;
 pub mod rd;
 pub mod rnd;
-pub mod sdmmc;
 #[forbid(unsafe_code)]
 pub mod softraid;
 pub mod softraid_crypto;

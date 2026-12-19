@@ -2003,7 +2003,10 @@ smoke-mpi: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # the card, writes a file and a copy of /bin/ksh, unmounts, mounts read-only and reads both
 # back (cmp(1)), and reads 1 MiB raw with dd(1). amd64: scsibus2, sd2 (the card attaches from
 # sdmmc0's thread, after vioblk's sd0 and ahci's sd1, the boot disk); arm64: scsibus2, sd2
-# (`virt`'s virtio-mmio disks attach first). Part of `smoke`.
+# (`virt`'s virtio-mmio disks attach first). N7.7d: arm64 boots once more with the same
+# controller's ADMA2 masked out of its capabilities (`--sdhci-pio`, `capareg`), so sdhc(4)
+# moves every block through its buffer data port: the same session and lines, but sdmmc0
+# attaches without `dma` (rejected). Part of `smoke`.
 smoke-sdmmc: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-sdmmc: no ramdisk image; run just userland first"; exit 1; }
@@ -2036,6 +2039,23 @@ smoke-sdmmc: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
         --expect "sdhc0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x0007 rev 0x00: irq" \
         --expect "sdhc0: SDHC 2.00, 52 MHz base clock" \
         --expect "sdmmc0 at sdhc0: 4-bit, sd high-speed, mmc high-speed, dma" \
+        --expect "scsibus2 at sdmmc0: 2 targets, initiator 0" \
+        --expect "sd2 at scsibus2 targ 1 lun 0: <SD/MMC, QEMU!, 0001> removable" \
+        --expect "sd2: 64MB, 512 bytes/sector, 131072 sectors" \
+        --expect '*3: A6' --expect '/dev/rsd2a: ' --expect "sdmmc-written-42" --expect "m16a-sdmmc-42" \
+        --expect "sdmmc-cmp-42" --expect "1048576 bytes transferred"
+    {{xtask}} smoke {{reject}} --reject "sdmmc0 at sdhc0: 4-bit, sd high-speed, mmc high-speed, dma" {{smp}} --arch arm64 --image tree --expect-root --until-seen \
+        --sdhci-pio sdhc-pio-arm64.img \
+        {{disk_login}} \
+        --send-after '# ' --send 'fdisk -iy -f /dev/rsd2c sd2 && fdisk -f /dev/rsd2c sd2\n' \
+        --send-after '# ' --send 'disklabel -w -A sd2 && disklabel sd2\n' \
+        --send-after '# ' --send 'newfs sd2a\n' \
+        --send-after '# ' --send 'mount /dev/sd2a /mnt && echo m16a-sdmmc-$((40+2)) >/mnt/sd.txt && cp /bin/ksh /mnt/ksh && umount /mnt && echo sdmmc-written-$((40+2))\n' \
+        --send-after '# ' --send 'mount -r /dev/sd2a /mnt && cat /mnt/sd.txt && cmp /bin/ksh /mnt/ksh && echo sdmmc-cmp-$((40+2)) && umount /mnt\n' \
+        --send-after '# ' --send 'dd if=/dev/rsd2c of=/dev/null bs=64k count=16\n' \
+        --expect "sdhc0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x0007 rev 0x00: irq" \
+        --expect "sdhc0: SDHC 2.00, 52 MHz base clock" \
+        --expect "sdmmc0 at sdhc0: 4-bit, sd high-speed, mmc high-speed" \
         --expect "scsibus2 at sdmmc0: 2 targets, initiator 0" \
         --expect "sd2 at scsibus2 targ 1 lun 0: <SD/MMC, QEMU!, 0001> removable" \
         --expect "sd2: 64MB, 512 bytes/sector, 131072 sectors" \

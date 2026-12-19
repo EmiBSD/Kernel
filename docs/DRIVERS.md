@@ -266,7 +266,31 @@ in `GENERIC`.
   (`sys/kernel/dev/mii/rlphy.rs`, `rgephy.rs`) and re(4)'s 8139C+ test of the PHY at address
   0 (`sys/kernel/dev/ic/re.rs`).
 
-A bus that is not in the table (i2c, acpi, sdmmc, ...) has no marker yet: its
+### sdmmcbus (`kernel::dev::sdmmc::sdmmcchip::Sdmmcbus`, `SdmmcbusAttachArgs`; N7.7d)
+
+- **The host**: an SD/MMC host controller (sdhc(4) is the model, `sys/kernel/dev/sdmmc/sdhc.rs`,
+  with its PCI front `sys/kernel/dev/pci/sdhc_pci.rs`) implements `SdmmcChip` over its own
+  counted host (`self` is the C's `sdmmc_chipset_handle_t`; an entry the C may leave `NULL`
+  is the trait's default, with `has_card_intr` beside the card interrupt pair) and hands it,
+  its DMA tag, `SMC_CAPS_*` and its limits in the arguments' `LoanSlot`, which sdmmc(4)'s
+  attach takes. After `config_found` the host reaches the bus's core with `sdmmc_core(&child)`
+  for its interrupt: `sdmmc_needs_discover` on a card change, `sdmmc_card_intr` on an SDIO
+  card interrupt.
+- **Tests**: sdhc's `Machine` fixture (`Regs::Fake`, a `FakeSdhc` of registers a test
+  scripts, rows `sdhc at root` and `sdmmc at sdhc`) in `sys/kernel/dev/sdmmc/sdhc.rs`.
+
+### sdmmc (`kernel::dev::sdmmc::sdmmcvar::Sdmmc`, `SdmmcAttachArgs`; N7.7d)
+
+- **Probe**: an SDIO function's driver is handed, for each function the bus found, the bus's
+  counted core, the function's handle (`FnId`) and its number; it reads the function's CIS
+  under the bus's lock. Memory cards are the bus's own (`sdmmc_scsi`, over the kernel's
+  scsibus). No driver attaches here yet: arm64's `GENERIC` has `bwfm* at sdmmc?`, which the
+  table leaves out (`sys/bsd/arch/arm64/conf/ioconf.rs`, its doc's list).
+- **The function**: the child calls `sdmmc_io_*` with the core and the function's handle,
+  holding the bus's lock (`&mut BusState`: the C's `rw_assert_wrlock`), and registers its
+  interrupt with `sdmmc_intr_establish`.
+
+A bus that is not in the table (i2c, acpi, ...) has no marker yet: its
 drivers wait for the bus (section 9).
 
 ## 5. Detach and activate: counted handles in tasks and timeouts
@@ -379,7 +403,7 @@ with no device node of its own and no IOMMU. It fails, and the driver waits, for
 |---|---|---|
 | A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | `bsd`'s `conf.rs` switch tables | N8 (`Devsw`, the roles `CharDevice`, `BlockDevice`) |
 | DMA behind an IOMMU (an fdt node with `iommus`, pci behind smmu(4)) | `bsd`'s smmu and `iommu_device_map`; `km::bus_dma_memory` maps no IOMMU | N7.11 (`Iommu`, with smmu) |
-| A bus not yet in the kernel (i2c, acpi, sdmmc, ...) | that bus's `bsd` module | the bus's N7 slice |
+| A bus not yet in the kernel (i2c, acpi, ...) | that bus's `bsd` module | the bus's N7 slice |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
 A BAR is not a case: `pci_mapreg_map` (section 4) maps it in one call since N7.10a.

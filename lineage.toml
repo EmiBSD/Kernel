@@ -6168,11 +6168,37 @@ lz = ["sys/dev/pci/pucvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/sdhc_pci.rs"
+rust = "sys/kernel/dev/pci/sdhc_pci.rs"
+crate = "kernel"
 lz = ["sys/dev/pci/sdhc_pci.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sdmmc/sdhcreg.rs"]
-notes = "M16a: the whole file: struct sdhc_pci_softc (repr(C), sdhc softc first), sdhc_pci_ca, match (class SYSTEM/SDHC, the Ricoh R5U822/823, not the RTS5209; sdhc_pci_match_ids host-tested), attach (TI takecontroller, ENE NOPWR0, Ricoh fix, GL9755 init, MSI else INTx at IPL_SDMMC, one sdhc_host_found per BAR of the slot info), activate, sdhc_pci_conf_write (byte merge host-tested), the GL9755 PLL/SSC hooks (cd/wp-inverted from the device tree where PCITAG_NODE is non-zero). sdhc* at pci? and sdmmc* at sdhc? on both archs; just smoke-sdmmc (QEMU sdhci-pci + 64 MB sd-card): sdhc0 at pci0 dev 4 (amd64, apic 0 int 20) / dev 1 (arm64, irq), SDHC 2.00 52 MHz, sdmmc0 4-bit sd/mmc high-speed dma (ADMA2), scsibus2 at sdmmc0: 2 targets, sd2 <SD/MMC, QEMU!, 0001> removable 64MB; fdisk/disklabel/newfs/mount/cp/cmp/dd as OpenBSD 8.0 on the same QEMU"
+status = "redesigned"
+notes = "N7.7d part C: sdhc(4)'s PCI front as a native Driver (SDHC_PCI, cfdata[74] on arm64 through Cfdata::native, sdmmc(4) at cfdata[75] beside it): the softc holds the controller (Sdhc) once attach makes it, the function (PciFunc: chipset, tag, id) and the interrupt; the chips' quirks are worked out before the controller exists (SdhcPciQuirks: flags, capability masks, the front), the GL9755's PLL hook is an SdhcFront over its PciFunc. MSI else INTx at IPL_SDMMC, establish arm64 only (amd64 at N10); one sdhc_host_found per BAR of the slot info. smoke-sdmmc: QEMU sdhci-pci with ADMA2 and with it masked (capareg). Bug 1811 kept (a failed host's BAR mapping is not given back)."
+
+[[module.fn]]
+lz = "sys/dev/pci/sdhc_pci.rs::SdhcPciSoftc"
+native = ["SdhcPci"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/sdhc_pci.rs::SdhcPciSoftc::pc"
+native = ["PciFunc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/sdhc_pci.rs::SDHC_PCI_CA"
+native = ["SdhcPciDriver", "SDHC_PCI"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/sdhc_pci.rs::sdhc_pci_softc"
+native = []
+kind = "dropped"
+reason = "the softc's cast from the device: the Driver trait hands attach and activate their typed softc (SdhcPci)"
+
+[[module.fn]]
+lz = "sys/dev/pci/sdhc_pci.rs::sdhc_pci_match_ids"
+native = ["sdhc_pci_match"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/dev/pci/siop_pci.rs"
@@ -6513,66 +6539,6 @@ lz = ["sys/dev/rnd.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/crypto/chacha_private.rs", "sys/kernel/crypto/sha2.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/types.rs", "sys/kernel/file/event.rs", "sys/kernel/base/log.rs"]
 notes = "M16d: the whole file: the entropy input ring (rand_event, rnd_event_space, rnd_event_prod/cons, add_event_data, enqueue_randomness with the rnd_cold path and rnd_timeout), add_entropy_words (twisted GFSR, twist_table), dequeue_randomness, extract_entropy (SHA-512 of the pool copy), suspend_randomness/resume_randomness (no caller: subr_suspend.c not ported), the ChaCha20 generator (_rs_init, _rs_seed, _rs_stir, _rs_stir_if_needed, _rs_rekey, _rs_random_buf, _rs_random_u32 under rndlock IPL_HIGH), _rs_clearseed (km_alloc kv_any/kp_none at kd_prefer, pmap_kenter_pa), arc4random, arc4random_buf, arc4random_ctx_new/free/buf (malloc M_TEMP), arc4random_uniform, rnd_init, rnd_reinit (rnd_task on systq, rndreinit_timeout 10 min), random_start (__guard_local warning, clearseed, msgbuf and etext words, good-seed lines), randomopen/close/read/write/kqfilter/ioctl and the filtops (cdevsw 45), sys_getentropy. entropy_pool0 and rs_buf0 in .openbsd.randomdata (PT_OPENBSD_RANDOMIZE in both kernel.ld), read volatile. Deviations: the C's lock-free shared words are Relaxed atomics; add_entropy_words' two statics live in EntropyPool with the pool; extract_entropy hashes block by block; the generator state is a StaticCell under rndlock, which suspend/resume_randomness also take; _rs_clearseed panics on an unmapped seed page; arc4random_ctx_new returns None (callers ENOMEM) if malloc fails. Boot seed: boot(8)/efiboot fills the segment (loadrandom, mdrandom, fwrandom; RB_GOODRANDOM) (Limine, which filled nothing, went on 2026-11-26). Licence BSD-3 with a GPL alternative, the BSD terms apply (block now verbatim from the pin); host tests (ChaCha keystream vector, rekey/fill, pool mixing, input ring, uniform bound)"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdhc.rs"
-lz = ["sys/dev/sdmmc/sdhc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sdmmc/sdhcreg.rs", "sys/kernel/dev/sdmmc/sdmmcreg.rs", "sys/kernel/dev/sdmmc/sdmmc_ioreg.rs"]
-notes = "M16a: the whole file but SDHC_DEBUG (sdhc_dump_regs not compiled, DPRINTFs comments); DIAGNOSTIC is feature diagnostic: the 32-bit-access read/write helpers with the shadow registers, sdhc_host_found (spec version, base clock, voltages, max block length, ADMA2 page via sdhc_adma_alloc, config_found of sdmmc; its 1 is EIO), sdhc_activate, sdhc_shutdown (takes the softc), the chip functions (host_reset, ocr, maxblklen, card_detect, bus_power with sdhc_select_vdd, bus_clock with sdhc_clock_divisor, bus_width, card_intr_mask/ack, signal_voltage, exec_command, hibernate_init (a Clone of the host)), start_command (transfer mode and command registers as host-tested helpers; ADMA2 descriptors written unaligned/volatile), transfer_data (DMA or PIO with unaligned words), soft_reset, wait_intr_cold/wait_intr, sdhc_intr, sdhc_needs_discover; an interrupt that needs the bus before config_found returns panics where the C passes NULL"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdhcvar.rs"
-lz = ["sys/dev/sdmmc/sdhcvar.rs"]
-status = "inherited"
-notes = "M16a: struct sdhc_softc (repr(C) Softc; sc_host the attachment's array of host pointers, read through SdhcSoftc::host; the hooks are Option<fn(&SdhcSoftc, ..)> type aliases), the SDHC_F_* flags; the prototypes live in sdhc.rs; reference-backed test"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdmmc.rs"
-lz = ["sys/dev/sdmmc/sdmmc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/disk.rs", "sys/kernel/dev/sdmmc/sdmmcreg.rs"]
-notes = "M16a: the whole file but SDMMC_IOCTL (not configured: sdmmc_ioctl and its bio_register not compiled) and SDMMC_DEBUG (sdmmc_dump_command not compiled, DPRINTFs comments): sdmmc_ca/cd, match/attach (kthread_create_deferred, config_pending)/detach/activate, sdmmc_holds_root_device, the task thread and queue (add/del/needs_discover/discover_task), card attach/detach, enable/disable, set_bus_power (lowest common voltage as sdmmc_lowest_ocr, host-tested), function alloc/free, scan, init, sdmmc_delay, app/mmc commands, go_idle_state, send_if_cond, set_relative_addr, select_card. 0/1 returns are Result<(), Errno> (EIO); the task thread's Proc is stored when kthread_create returns"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdmmc_cis.rs"
-lz = ["sys/dev/sdmmc/sdmmc_cis.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sdmmc/sdmmc_ioreg.rs", "sys/kernel/dev/sdmmc/sdmmcdevs.rs"]
-notes = "M16a: the whole file: sdmmc_cisptr, sdmmc_read_cis (the tuple walk as sdmmc_parse_cis over a read function, host-tested), sdmmc_print_cis, sdmmc_check_cis_quirks (Spectec SDW-820 strings as Cis1Info::Static); Result for the C's 0/1"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdmmc_io.rs"
-lz = ["sys/dev/sdmmc/sdmmc_io.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sdmmc/sdmmc_ioreg.rs"]
-notes = "M16a: the whole file: SDIO enable (CMD5), scan, init, function ready/enable/disable, attach of function drivers through config_found_sm with sdmmc_submatch (skips scsibus) and sdmmc_print, detach, CMD52/CMD53 (argument builders host-tested), the 1/2/4-byte, multi and region accesses (slices), xchg, reset, send_op_cond, card interrupt enable/disable/establish/disestablish, sdmmc_card_intr, sdmmc_intr_task, set_blocklen/bus_width/highspeed; sdmmc_verbose a static atomic (0). sdmmc_io_rw_direct releases sc_lock on a select failure as the C does (see M16a External bugs)"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdmmc_mem.rs"
-lz = ["sys/dev/sdmmc/sdmmc_mem.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sdmmc/sdmmcreg.rs"]
-notes = "M16a: the whole file but HIBERNATE (sdmmc_mem_hibernate_write not compiled) and SDMMC_DEBUG (sdmmc_print_cid not compiled, DPRINTFs comments): OCR negotiation (send_op_cond returns the OCR), 1.8 V switch, scan (CID/RCA/CSD), decode_csd/cid, SCR (send/decode, sdmmc_scr_response host-tested), cxd data, bus width, SD/MMC switch (sdmmc_switch_arg host-tested), be512_to_bitfield512, transfer mode, tuning, sd_init, mmc_init, set_blocklen, single/multi block reads and writes with or without DMA (unsafe: raw data pointer). sdmmc_mem_init drops select_card/set_blocklen's result as the C does (it overwrites error); mmc_init ignores the chip bus width's result as the C does (overwritten); scratch buffers malloc'ed M_NOWAIT as in C"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdmmc_scsi.rs"
-lz = ["sys/dev/sdmmc/sdmmc_scsi.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs"]
-notes = "M16a: the two prototypes, defined in sdmmc_scsi.rs (shared with sdmmc_scsi.c, one licence block: the two notices are the same); M16a: the whole file but HIBERNATE (sdmmc_scsi_hibernate_io not compiled) and SDMMC_DEBUG (DPRINTFs comments): sdmmc_switch (scsi_cmd, minphys), scsi_attach/detach (scsibus at sdmmc: target 0 the host, one target per card), CCBs (alloc/free, the iopool's io_get/io_put as unsafe fns), decode_rw, sdmmc_scsi_cmd (INQUIRY, READ CAPACITY, TUR/START_STOP/SYNC no-ops, READ/WRITE 6/10 queued on the slot thread or run at once when polled), sdmmc_inquiry (reply built by sdmmc_inquiry_data, host-tested: <SD/MMC, QEMU!, 0001> removable), start/complete/done_xs, stimeout. The target is bounds-checked before sc_tgt is indexed"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdmmcchip.rs"
-lz = ["sys/dev/sdmmc/sdmmcchip.rs"]
-status = "inherited"
-notes = "M16a: the whole header: struct sdmmc_chip_functions (the members a controller may leave NULL are Options; a call through a missing one panics where the C jumps to 0; Result<(), Errno> for 0/errno; card_detect a bool), the sdmmc_chip_* macros as functions, the clock/voltage/timing selectors, struct sdmmcbus_attach_args; reference-backed test"
-
-[[module]]
-rust = "sys/bsd/dev/sdmmc/sdmmcvar.rs"
-lz = ["sys/dev/sdmmc/sdmmcvar.rs"]
-status = "inherited"
-notes = "M16a: the whole header: struct sdmmc_csd/cid/scr, sdmmc_response, struct sdmmc_task (TAILQ via queue_adapter), struct sdmmc_command (plain, &mut to exec_command; c_error an Option<Errno>), struct sdmmc_cis (cis1_info[] as Cis1Info: an offset into cis1_info_buf or a static string, so the struct stays Copy), struct sdmmc_function (allocated whole; decoded registers in Cells under sc_lock), struct sdmmc_softc (repr(C) Softc; sc_scsibus the C's void *), struct sdmmc_attach_args (repr(C), scsibus args first), SCF_*/SFF_*/SMF_*/SMC_CAPS_*, IPL_SDMMC, the ioctl structs and numbers (from the C's LP64 sizes, unused: SDMMC_IOCTL not configured); the task/spl/assert macros as functions; reference-backed test"
 
 [[module]]
 rust = "sys/bsd/dev/softraid.rs"
@@ -34706,6 +34672,12 @@ kind = "dropped"
 reason = "the zeroed attach arguments: a host builds them whole with its chip (bzero then every field set, as the C's attach does); no caller is left"
 
 [[module.fn]]
+lz = "sys/dev/sdmmc/sdmmcchip.rs::SdmmcbusAttachArgs::default"
+native = []
+kind = "dropped"
+reason = "Default over the zeroed attach arguments (SdmmcbusAttachArgs::new, dropped): a host builds them whole with its chip; no caller is left"
+
+[[module.fn]]
 lz = "sys/dev/sdmmc/sdmmcchip.rs::sdmmc_chip_host_reset"
 native = ["SdmmcChip"]
 kind = "merged"
@@ -34771,6 +34743,11 @@ crate = "kernel"
 lz = ["sys/dev/sdmmc/sdhc.rs"]
 status = "redesigned"
 notes = "N7.7d: sdhc(4)'s core over Regs (Mmio or the tests' FakeSdhc): a counted SdhcHost whose capability fields are atomics set before the bus attaches and whose interrupt-shared state (intr_status, intr_error_status, the suspend registers, the ADMA2 DmaBuf) is HostState in a Mutexed at IPL_SDMMC; the bus's core a ReadMostly cell; SdhcChip(MArc<SdhcHost>) is sdhc_functions; the 32-bit access mode's shadows are one Hregs::command sequence; PIO data through slices; bugs 1800 (the page freed with a host whose bus does not attach), 1804 (block counts checked before narrowing, blklen 0 and blocks past 16 bits EINVAL), 1807 (no bus yet: card events dropped), 1810 (a cold wait's error is 0 after the soft reset); hibernate_init not written (N10); 0 unsafe"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdhc.rs::SDHC_CD"
+native = ["sys/kernel/dev/pci/sdhc_pci.rs::SDHC_PCI", "sys/kernel/dev/pci/sdhc_pci.rs::SDHC_UNITS"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/sdmmc/sdhc.rs::SdhcHost::devname"

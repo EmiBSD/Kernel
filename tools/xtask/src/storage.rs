@@ -38,6 +38,9 @@
 //!   (`ufs-lu`, LUN 0).
 //! - `--sdhci FILE`: QEMU's SD host controller on PCI (`sdhci-pci`), sdhc(4), with an
 //!   `sd-card` on its bus (QEMU needs a power-of-two card size; [`DISK_BYTES`] is one).
+//! - `--sdhci-pio FILE` (N7.7d): the same controller with ADMA2 masked out of its
+//!   capabilities register ([`SDHCI_PIO_CAPAREG`]), so sdhc(4) moves every block through
+//!   its buffer data port and sdmmc(4) attaches without `dma`.
 //! - `--floppy FILE` (amd64): a 3.5" 1.44 MB drive on the ISA floppy controller (`pc` has one
 //!   built in; on `q35` an `isa-fdc` is added on the LPC's ISA bus), fdc(4) and fd(4). The
 //!   drive is unit 1 (drive B): OpenBSD 8.0's fdprobe finds no drive 0 on QEMU's controller
@@ -169,6 +172,19 @@ const HBAS: &[Hba] = &[
         },
     },
     Hba {
+        opt: "--sdhci-pio",
+        arches: BOTH,
+        needs_pc: false,
+        devices: |d, _| {
+            vec![
+                "-device".into(),
+                format!("sdhci-pci,id=m16a-sdhcipio,capareg={SDHCI_PIO_CAPAREG:#x}"),
+                "-device".into(),
+                format!("sd-card,drive={d}"),
+            ]
+        },
+    },
+    Hba {
         opt: "--floppy",
         arches: AMD64,
         needs_pc: false,
@@ -184,6 +200,12 @@ const HBAS: &[Hba] = &[
         },
     },
 ];
+
+/// `--sdhci-pio`'s capabilities register: QEMU's default for `sdhci-pci`
+/// (`SDHC_CAPAB_REG_DEFAULT`, 0x057834b4: 3.3 and 1.8 V, SDMA, ADMA1 and ADMA2, high speed,
+/// 512-byte buffers, a 52 MHz base and timeout clock) without ADMA2 (bit 19), the only DMA
+/// sdhc(4) uses.
+const SDHCI_PIO_CAPAREG: u64 = 0x0570_34b4;
 
 /// The controllers this run attaches and their image paths (set once by `main`).
 static CHOSEN: OnceLock<Vec<(&'static Hba, PathBuf)>> = OnceLock::new();
