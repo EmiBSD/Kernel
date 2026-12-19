@@ -97,7 +97,7 @@
 //!   do not read it). Scaffolding (docs/SCAFFOLDING.md): the shims go when the device switch
 //!   is the kernel's (N8).
 //! - N7.10e part Z: the byte views (LZ's `unsafe trait UsbWire`, its blanket impl over
-//!   `sysdefs`'s `UsbPacked` and `usb_wire_at`) went with the legacy edge, their last user;
+//!   `sysdefs`'s `UsbPacked`, and `usb_wire_at`) went with the legacy edge, their last user;
 //!   the kernel reads the same structures through `hal::mem::pod`'s checked views. So did
 //!   the re-export of the edge's `usb_needs_reattach` (the kernel's `usb_needs_reattach` is
 //!   `kernel::dev::usb::usb`'s). The file holds no `unsafe` (`forbid`, `dev/usb/mod.rs`).

@@ -59,13 +59,13 @@
 //!
 //! ## Deviations
 //! - The `__packed` structures are `#[repr(C)]` of `u8`s and byte arrays ([`UWord`],
-//!   [`UDWord`]): alignment 1 as in C, read from descriptor bytes with [`UsbPacked`](super::usb::UsbPacked).
+//!   [`UDWord`]): alignment 1 as in C, read from descriptor bytes as `AbiPod`.
 //!   `bSlaveInterface[1]` is one entry, as in C; the others follow it in the descriptor.
 //!
 //! ## Redesign
 //! - N7.10a.d: moved unchanged from `bsd`'s `usbcdc.rs`; the structures are declared by
 //!   [`usb_wire!`](crate::usb_wire), so LZ's `unsafe impl UsbWire` for each of them is a
-//!   compile-time-checked `abi_pod!` and a safe [`UsbPacked`](super::usb::UsbPacked) (0 `unsafe`).
+//!   compile-time-checked `abi_pod!` with its alignment of 1 checked (0 `unsafe`).
 
 #![allow(non_snake_case)] // the USB specification's member names, as in C
 

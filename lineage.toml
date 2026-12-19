@@ -28734,7 +28734,7 @@ rust = "sys/lib/sysdefs/dev/usb/usb.rs"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod! and the safe UsbPacked marker, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stay in bsd, which implements UsbWire for every UsbPacked type (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path"
+notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod!, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stayed in bsd, which implemented UsbWire for every type of the safe UsbPacked marker (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path. N7.10e part Z: the byte views went with bsd's USB edge and UsbPacked with them (no reader left); the kernel reads the structures as AbiPod through hal::mem::pod's checked views"
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::usb_abi"
@@ -28744,7 +28744,7 @@ reason = "LZ's macro wrote 14 unsafe impl AbiPod; the ioctl structures are decla
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::UsbWire"
-native = ["UsbPacked", "sys/lib/sysdefs/base/pod.rs::AbiPod"]
+native = ["sys/lib/sysdefs/base/pod.rs::AbiPod", "usb_wire"]
 kind = "merged"
 
 [[module.fn]]
