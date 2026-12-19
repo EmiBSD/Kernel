@@ -307,7 +307,8 @@ fn aux_of(aux: *mut c_void) -> Aux<'static> {
 /// The one door through which a native bus's typed argument reaches a legacy driver: `f`
 /// gets the legacy argument (a `void *` valid for the call), once, and the answer is whether
 /// it ran. The machine's presenter is tried first (`machine::autoconf::present_aux`: the
-/// FDT's, arm64's `FdtArgs` as `FdtAttachArgs`, N7.2b1b); a machine-independent bus's
+/// host double's in the tests; arm64's, the FDT's from N7.2b1b, went with the last legacy
+/// FDT child, N7.11b part G); a machine-independent bus's
 /// presenter (virtio N7.3a until N7.3d, scsibus N7.4a, pci N7.5, usb N7.10a until N7.10e) is
 /// added here, after it, in the slice that makes that bus native, and leaves with that bus's
 /// last legacy child: a direct call, no registration, no list before its first entry.

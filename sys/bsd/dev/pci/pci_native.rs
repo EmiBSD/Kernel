@@ -651,7 +651,6 @@ pub(crate) mod tests {
     use std::sync::Mutex;
     use std::{assert, assert_eq};
 
-    use hal::sync::once::OnceStatic;
     use kernel::base::extent::Extent;
     use kernel::dev::device::DevRef;
     use kernel::dev::pci::pcivar::{PciBridge, PciChipset, PciIntrKind};
@@ -673,7 +672,6 @@ pub(crate) mod tests {
     pub(crate) struct TestChipset {
         regs: Mutex<BTreeMap<(u32, u32), [u32; 64]>>,
         bar0: BTreeMap<(u32, u32), u64>,
-        legacy: OnceStatic<AnyArc>,
     }
 
     impl TestChipset {
@@ -690,7 +688,6 @@ pub(crate) mod tests {
             Box::leak(Box::new(TestChipset {
                 regs: Mutex::new(regs),
                 bar0,
-                legacy: OnceStatic::new(),
             }))
         }
 
@@ -780,9 +777,6 @@ pub(crate) mod tests {
                 _ => Err(Errno::ENXIO),
             }
         }
-        fn legacy(&self) -> &OnceStatic<AnyArc> {
-            &self.legacy
-        }
     }
 
     /// The bus arguments of the host `pc`'s bus 0.
@@ -810,7 +804,6 @@ pub(crate) mod tests {
         let pc: PciChipsetRef = Box::leak(Box::new(TestChipset {
             regs: Mutex::new(BTreeMap::new()),
             bar0: BTreeMap::new(),
-            legacy: OnceStatic::new(),
         }));
         let tag = pci_make_tag(pc, bus, dev, func);
         PciAttachArgs {

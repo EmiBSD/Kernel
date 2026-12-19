@@ -1243,8 +1243,6 @@ impl crate::machine::mpconfig::MpConfig for Machine {
 }
 
 impl crate::machine::fdt::Fdt for Machine {
-    type FdtAttachArgs<'a> = crate::machine::fdt::NoFdtAttachArgs<'a>;
-
     fn fdt_find_cons(_name: &[u8]) -> crate::dev::ofw::fdt::FdtNode {
         core::ptr::null()
     }
