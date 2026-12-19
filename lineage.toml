@@ -34507,7 +34507,7 @@ rust = "sys/kernel/dev/sdmmc/sdmmc.rs"
 crate = "kernel"
 lz = ["sys/dev/sdmmc/sdmmc.rs"]
 status = "redesigned"
-notes = "N7.7d: sdmmc(4), typed driver SDMMC over Sdmmcbus; the softc holds the bus (SdmmcCore, set once); the task thread a Start::Shared handed the core and the node (SdmmcThread); tasks a closed enum on an index queue under IPL_SDMMC (U362); sc_lock guards SdmmcBus and every function that asserts it takes &mut BusState (bug 1801); the functions owned by the list; the SCSI emulation attached by card_attach and its scsibus detached after card_detach, with the bus lock released (bug 1805); FakeChip and its fixtures (test-only) for the host tests; not wired before part C"
+notes = "N7.7d: sdmmc(4), typed driver SDMMC over Sdmmcbus; the softc holds the bus (SdmmcCore, set once); the task thread a Start::Shared handed the core and the node (SdmmcThread); tasks a closed enum on an index queue under IPL_SDMMC (U362); sc_lock guards SdmmcBus and every function that asserts it takes &mut BusState (bug 1801); the functions owned by the list; the SCSI emulation attached by card_attach and detached by card_detach in the C's order, the bus lock (taken by value) released around the scsibus detach (bug 1805); FakeChip and its fixtures (test-only) for the host tests; not wired before part C"
 
 [[module.fn]]
 lz = "sys/dev/sdmmc/sdmmc.rs::SDMMC_CA"

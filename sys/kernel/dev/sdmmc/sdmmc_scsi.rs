@@ -49,7 +49,7 @@
 //!   detach holds, never leaves it, and the C's detach spins for ever. Here the detach walks
 //!   the run queue once: every transfer still in its ccb (its runner, which takes it only
 //!   under the bus lock, has not started) ends `XS_DRIVER_STUFFUP` at once, and the
-//!   `scsibus` is detached once the bus lock is released ([`sdmmc_scsi_free`]), so a
+//!   `scsibus` is detached with the bus lock released ([`sdmmc_scsi_free`]), so a
 //!   polled caller that waited for the lock returns and gives its opening back before the
 //!   midlayer's detach waits for it. A command that arrives after the walk ends
 //!   `XS_DRIVER_STUFFUP`.
@@ -80,10 +80,9 @@
 //!   timeouts' arguments.
 //! - `sdmmc_scsi_detach` is two steps: [`sdmmc_scsi_detach`] under the bus lock (the walk
 //!   of bug 1805, the softc taken off the bus), then [`sdmmc_scsi_free`] with the lock
-//!   released (`config_detach` of the `scsibus`, the time-outs, the last handles). The
-//!   scsibus so detaches after the card is powered down and its functions freed, where the
-//!   C detaches it first: its drivers send nothing at detach, and a command between the two
-//!   steps ends `XS_DRIVER_STUFFUP`.
+//!   released (`config_detach` of the `scsibus`, the time-outs, the last handles);
+//!   `sdmmc_card_detach`, which holds the lock's guard by value, releases it between the two
+//!   and takes it again to power the card down, so the C's order holds.
 //! - Lock and spl transitions per READ or WRITE: the C's `sc_ccb_mtx` twice (alloc, free),
 //!   `splbio` three times (start, complete, free) and `sc_lock` once; here the ccbs' mutex
 //!   five times (alloc, start, the runner's take, the done's flags, free), the task mutex
@@ -388,7 +387,7 @@ pub fn sdmmc_scsi_saa(sc: &MArc<SdmmcScsiSoftc>) -> ScsibusAttachArgs {
 
 /// `sdmmc_scsi_detach`'s first half, the bus lock held: the emulation taken off the bus and
 /// its open transfers ended in one walk of the run queue (bug 1805); the caller hands it to
-/// [`sdmmc_scsi_free`] once the lock is released.
+/// [`sdmmc_scsi_free`] with the lock released.
 #[must_use = "the scsibus detaches in sdmmc_scsi_free, once the bus lock is released"]
 pub fn sdmmc_scsi_detach(bus: &mut SdmmcBus) -> Option<MArc<SdmmcScsiSoftc>> {
     let sc = bus.scbus.take()?;
@@ -798,7 +797,7 @@ impl IoSource for SdmmcIo {
 mod tests {
     use alloc::boxed::Box;
     use alloc::vec::Vec;
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use sysdefs::base::pod::AbiPod;
@@ -1279,10 +1278,20 @@ mod tests {
             ccb(&sc, polled) == (SdmmcCcbState::Queued, true, 0)
         });
 
-        let scsi = sdmmc_card_detach(&core, &mut g, DETACH_FORCE);
-        drop(g);
-        sdmmc_scsi_free(scsi);
+        // The C's order: the emulation is detached and freed (the bus's handle and the
+        // time-outs' arguments given back) before the card is powered down.
+        let at_power_off = std::sync::Arc::new(AtomicUsize::new(0));
+        let (n, s) = (at_power_off.clone(), sc.clone());
+        let before = MArc::count(&sc);
+        slot.st().on_power_off = Some(Box::new(move || {
+            n.store(MArc::count(&s), Ordering::Relaxed);
+        }));
+        sdmmc_card_detach(&core, g, DETACH_FORCE);
         runner.join().expect("the polled caller returned");
+        assert_eq!(
+            at_power_off.load(Ordering::Relaxed),
+            before - 1 - SDMMC_SCSI_MAXCMDS
+        );
 
         let back = done();
         assert_eq!(back.len(), 2);
