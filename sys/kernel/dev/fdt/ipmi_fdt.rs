@@ -117,7 +117,7 @@ pub fn ipmi_fdt_attach(unit: i32, xname: &[u8; 16], fa: &FdtArgs) -> Option<MArc
 
     let ia = ipmi_fdt_args(fa.node, reg.addr);
     let map = |_iotype: u8, addr: u64, size: usize| map(&fa.bus, addr, size);
-    ipmi_attach_common(IpmiAttach {
+    ipmi_attach_common(&IpmiAttach {
         unit,
         xname: *xname,
         ia,

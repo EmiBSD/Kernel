@@ -172,6 +172,7 @@
 //!   `Result<(), Errno>`; the C's `goto reset` is the switch's second result.
 
 use alloc::vec::Vec;
+use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use hal::cpu::intr::{IPL_MPFLOOR, IPL_NONE};
@@ -193,7 +194,16 @@ use sysdefs::dev::ipmi::{
     IPMICTL_SET_MY_ADDRESS_CMD, IPMICTL_SET_MY_LUN_CMD, IpmiRecv, IpmiReq,
 };
 
-use super::ipmivar::*;
+use super::ipmivar::{
+    APP_GET_WATCHDOG_TIMER, APP_NETFN, APP_RESET_WATCHDOG, APP_SET_WATCHDOG_TIMER,
+    IPMI_GET_WDOG_MAX, IPMI_IF_BT, IPMI_IF_BT_NREGS, IPMI_IF_KCS, IPMI_IF_KCS_NREGS, IPMI_IF_SMIC,
+    IPMI_IF_SMIC_NREGS, IPMI_MSG_CCODE, IPMI_MSG_CMD, IPMI_MSG_DATARCV, IPMI_MSG_DATASND,
+    IPMI_MSG_NFLN, IPMI_SET_WDOG_ACTION, IPMI_SET_WDOG_MAX, IPMI_SET_WDOG_TIMER,
+    IPMI_SET_WDOG_TIMOL, IPMI_WDOG_DISABLED, IPMI_WDOG_DONTSTOP, IPMI_WDOG_MASK, IPMI_WDOG_REBOOT,
+    IpmiCmd, IpmiIf, IpmiIowait, IpmiXfer, SDRHDR_SIZE, SDRTYPE1_NAME, SDRTYPE2_NAME,
+    SE_GET_SENSOR_READING, SE_NETFN, STORAGE_GET_SDR, STORAGE_NETFN, STORAGE_RESERVE_SDR, Sdrhdr,
+    Sdrtype1, Sdrtype2,
+};
 use crate::assert::kassert;
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
@@ -1284,7 +1294,7 @@ pub fn ipmi_cmd_wait(core: &MArc<IpmiCore>, c: &mut IpmiCmd, data: &mut [u8]) {
     {
         let mut done = w.done.lock();
         while !*done {
-            let _ = done.sleep(chan(&w.done), PWAIT, "ipmicmd");
+            let _ = done.sleep(chan(ptr::from_ref(&w.done)), PWAIT, "ipmicmd");
         }
     }
     let res = task_del(tq, &w.task);
@@ -1310,7 +1320,7 @@ fn ipmi_cmd_wait_cb(arg: &AnyArc) {
 
     let mut done = w.done.lock();
     *done = true;
-    wakeup(chan(&w.done));
+    wakeup(chan(ptr::from_ref(&w.done)));
 }
 
 /// `get_sdr_partial(sc, recordId, reserveId, offset, length, buffer, nxtRecordId)`: reads
@@ -1449,10 +1459,6 @@ pub fn ipmi_sensor_name(name: &mut [u8], typelen: u8, bits: &[u8]) -> bool {
 
     let mut slen = usize::from(typelen & 0x1F);
     match typelen >> 6 {
-        IPMI_NAME_UNICODE => {
-            // unicode
-        }
-
         IPMI_NAME_BCDPLUS => {
             // Characters are encoded in 4-bit BCDPLUS
             if len < slen * 2 + 1 {
@@ -1494,7 +1500,8 @@ pub fn ipmi_sensor_name(name: &mut [u8], typelen: u8, bits: &[u8]) -> bool {
             }
         }
 
-        _ => {}
+        // unicode (the rest cannot be: the encoding is two bits)
+        IPMI_NAME_UNICODE | 4..=u8::MAX => {}
     }
     put(name, 0);
 
@@ -1552,7 +1559,7 @@ pub fn ipmi_convert(v: u8, s1: &Sdrtype1<'_>, adj: i32) -> i64 {
 
 /// `ipmi_sensor_status(sc, psensor, reading)`: converts the reading into the sensor's value
 /// and returns its status.
-fn ipmi_sensor_status(psensor: &IpmiSensor, reading: &[u8; 8]) -> SensorStatus {
+fn ipmi_sensor_status(psensor: &IpmiSensor, reading: [u8; 8]) -> SensorStatus {
     let s1 = Sdrtype1(&psensor.i_sdr);
     let sensor = &psensor.i_sensor;
 
@@ -1649,7 +1656,7 @@ fn read_sensor(core: &MArc<IpmiCore>, psensor: &IpmiSensor) -> Result<(), Errno>
     if data[1] & IPMI_INVALID_SENSOR != 0 || (data[1] & IPMI_DISABLED_SENSOR == 0 && data[0] == 0) {
         sensor.flags.set(sensor.flags.get() | SENSOR_FINVALID);
     }
-    sensor.status.set(ipmi_sensor_status(psensor, &data));
+    sensor.status.set(ipmi_sensor_status(psensor, data));
     Ok(())
 }
 
@@ -1869,17 +1876,20 @@ fn ipmi_poll_thread(arg: AnyArc) {
     let mut head = None;
     let mut rec: u16 = 0;
     while rec != 0xFFFF {
-        match get_sdr(&core, rec, &mut head) {
-            Ok(next) => rec = next,
-            Err(_) => {
-                if let Some(h) = head {
-                    let _ = core.sensors.set(h);
-                }
-                printf(format_args!("{}: no SDRs IPMI disabled\n", core.xname()));
-                return;
+        let Ok(next) = get_sdr(&core, rec, &mut head) else {
+            if let Some(h) = head {
+                let _ = core.sensors.set(h);
             }
-        }
-        let _ = tsleep_nsec(chan(&*core), PWAIT, "ipmirun", MSEC_TO_NSEC_1);
+            printf(format_args!("{}: no SDRs IPMI disabled\n", core.xname()));
+            return;
+        };
+        rec = next;
+        let _ = tsleep_nsec(
+            chan(ptr::from_ref(&*core)),
+            PWAIT,
+            "ipmirun",
+            MSEC_TO_NSEC_1,
+        );
     }
 
     // initialize sensor list for thread
@@ -1898,7 +1908,7 @@ fn ipmi_poll_thread(arg: AnyArc) {
     while core.running.load(Ordering::Relaxed) {
         ipmi_refresh_sensors(&core, first, &mut current);
         let _ = tsleep_nsec(
-            chan(&core.running),
+            chan(ptr::from_ref(&core.running)),
             PWAIT,
             "ipmi_poll",
             sec_to_nsec(SENSOR_REFRESH_RATE),
@@ -1931,7 +1941,7 @@ fn ipmi_create_thread(arg: AnyArc) {
 /// The core is the units table's under the device's unit, and the front's (its softc's, for
 /// `ipmi_activate`). An unknown interface type or a failed map prints and stops
 /// (`docs/OPENBSD_BUGS.md` 1705): `None`.
-pub fn ipmi_attach_common(a: IpmiAttach<'_>) -> Option<MArc<IpmiCore>> {
+pub fn ipmi_attach_common(a: &IpmiAttach<'_>) -> Option<MArc<IpmiCore>> {
     // Map registers
     let Some((ifp, regs)) = ipmi_map_regs(&a.ia, &a.xname, a.map) else {
         printf(format_args!(
@@ -2322,6 +2332,7 @@ mod tests {
     // response longer than its buffers (docs/OPENBSD_BUGS.md 1701).
 
     use super::*;
+    use crate::dev::ipmivar::{APP_GET_DEVICE_ID, IPMI_IF_SSIF};
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::boxed::Box;
     use std::sync::Mutex;
@@ -3093,7 +3104,7 @@ mod tests {
             s.i_sensor.r#type.set(typ);
             s
         };
-        let st = |s: &IpmiSensor, b2: u8| ipmi_sensor_status(s, &[0, 0, b2, 0, 0, 0, 0, 0]);
+        let st = |s: &IpmiSensor, b2: u8| ipmi_sensor_status(s, [0, 0, b2, 0, 0, 0, 0, 0]);
         let t = s(1, 1, SENSOR_TEMP);
         assert_eq!(st(&t, 0), SENSOR_S_OK);
         assert_eq!(st(&t, 1 << 0), SENSOR_S_WARN);

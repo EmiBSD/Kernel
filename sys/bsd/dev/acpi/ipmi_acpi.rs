@@ -232,7 +232,7 @@ pub fn ipmi_acpi_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_voi
     };
 
     // The core is the kernel's units table's, which `ipmi_acpi_activate` reads.
-    let _ = ipmi_attach_common(IpmiAttach {
+    let _ = ipmi_attach_common(&IpmiAttach {
         unit: sc.sc_dev.dv_unit.get(),
         xname: sc.sc_dev.dv_xname.get(),
         ia,
