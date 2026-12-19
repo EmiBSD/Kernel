@@ -202,7 +202,11 @@ pub struct SdhcPci {
     core: OnceStatic<MArc<Sdhc>>,
     /// `sc_pc`, `sc_tag` and `sc_id`, set first by the attach.
     func: OnceStatic<PciFunc>,
-    /// `sc_ih`: the interrupt's cookie.
+    /// `sc_ih`: the interrupt's cookie, written once by the attach and never read (there is
+    /// no detach), held so that an MSI's doorbell map, which the cookie owns and destroys
+    /// when dropped, lives as long as the interrupt. A `Mutexed` and not a `OnceStatic`: the
+    /// map is a `Box<dyn DmaMap>`, `Send` but not `Sync`, and the lock makes the slot `Sync`
+    /// (xhci_pci's and nvme_pci's shape).
     ih: Mutexed<Option<PciEstablished>>,
 }
 
