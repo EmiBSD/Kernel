@@ -119,6 +119,10 @@ pub struct SmmuSmr {
 
 /// The numbers `smmu_v2_attach` or `smmu_v3_attach` reads from the ID registers, once.
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the flags mirror struct smmu_softc's sc_has_* and the bypass quirk, set once by the attach"
+)]
 pub struct SmmuCfg {
     /// `sc_has_s1`.
     pub has_s1: bool,
@@ -231,6 +235,10 @@ pub struct SmmuEvq {
 }
 
 /// `struct smmu_softc`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the flags mirror struct smmu_softc's quirks (sc_is_mmu500, sc_is_ap806, sc_is_qcom), sc_coherent and the version"
+)]
 pub struct SmmuCore {
     /// `sc_dev`: for its name.
     pub dev: DevRef,

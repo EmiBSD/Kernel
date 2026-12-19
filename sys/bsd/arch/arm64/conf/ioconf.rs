@@ -42,7 +42,10 @@
 //! arm64 ACPI (M14): `acpi0 at mainbus?` (the `acpi_fdt` attachment), `acpimcfg* at acpi?`,
 //! `acpiiort* at acpi?`, `acpipci* at acpi?`, `pci* at acpipci?` and `pluart* at acpi?`;
 //! M16f: `smmu* at acpiiort?`, `smmu* at fdt?`, `plgpio* at fdt? early 1`, `gpiokeys* at
-//! fdt?`, `agintc* at fdt? early 1` and `agintcmsi* at fdt? early 1`;
+//! fdt?`, `agintc* at fdt? early 1` and `agintcmsi* at fdt? early 1` (the `smmu* at fdt?`
+//! row's driver is the kernel's since N7.11b, `SMMU_FDT`, numbering from the kernel's
+//! `SMMU_UNITS` while the IORT row numbers from `SMMU_CD`'s: the two never attach on one
+//! boot);
 //! `ppb* at pci?` and `pci* at ppb?` (M16e); `ipmi* at acpi?` and `ipmi* at fdt?` (M16e;
 //! QEMU's `virt` has no IPMI device; `ipmi* at iic?` waits for `ipmi_i2c.c`, SSIF, and the
 //! iic(4) stack; the FDT row's driver is the kernel's since N7.12b, `IPMI_FDT`, numbering
@@ -79,7 +82,6 @@ use crate::arch::arm64::dev::acpiiort::{ACPIIORT_CA, ACPIIORT_CD};
 use crate::arch::arm64::dev::acpipci::{ACPIPCI_CA, ACPIPCI_CD};
 use crate::arch::arm64::dev::smmu::SMMU_CD;
 use crate::arch::arm64::dev::smmu_acpi::SMMU_ACPI_CA;
-use crate::arch::arm64::dev::smmu_fdt::SMMU_FDT_CA;
 use crate::dev::acpi::acpi::ACPI_CD;
 use crate::dev::acpi::acpimcfg::{ACPIMCFG_CA, ACPIMCFG_CD};
 use crate::dev::acpi::ipmi_acpi::IPMI_ACPI_CA;
@@ -126,6 +128,7 @@ use kernel::dev::arm64::cpu::CpuDriver;
 use kernel::dev::arm64::efi_machdep::EFI;
 use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
+use kernel::dev::arm64::smmu_fdt::SMMU_FDT;
 use kernel::dev::fdt::gpiokeys::GpiokeysDriver;
 use kernel::dev::fdt::ipmi_fdt::IPMI_FDT;
 use kernel::dev::fdt::pciecam::PCIECAM;
@@ -1206,9 +1209,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     ),
-    // 48: smmu* at fdt?
+    // 48: smmu* at fdt? (the kernel's driver, N7.11b; `smmu_cd` shared with row 47)
     Cfdata::new(
-        &SMMU_FDT_CA,
+        &CFATTACH_NATIVE,
         &SMMU_CD,
         0,
         FSTATE_STAR,
@@ -1217,7 +1220,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
+    )
+    .native(&SMMU_FDT),
     // 49: plgpio* at fdt? early 1 (the kernel's driver, N7.12b)
     Cfdata::new(
         &CFATTACH_NATIVE,

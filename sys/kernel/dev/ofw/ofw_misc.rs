@@ -305,7 +305,7 @@ pub fn iommus_lookup(
         if idx == 0 {
             let mut cells = [0u32; 2];
             let n = icells.min(cells.len());
-            cells[..n].copy_from_slice(&cell[1..1 + n]);
+            cells[..n].copy_from_slice(&cell[1..=n]);
             return Some((cell[0], cells));
         }
 

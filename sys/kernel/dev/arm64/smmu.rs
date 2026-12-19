@@ -82,7 +82,8 @@
 //!   counts) is `ENXIO`.
 //! - A table's physical address is `pmap_extract`'s, or the direct map's frame on a machine
 //!   that has one (amd64's `pmap_extract` answers it; arm64 has none; the host tests' pools
-//!   live there).
+//!   live there): `kernel::vm::km::kernel_frame`, and the write-back `km::dcache_wb_range`
+//!   (a device service reaches `hal::vm` and the machine only through `vm`, hal-check's D2).
 //! - `smmu_dmamap_load_uio` has no counterpart: the kernel's `DmaMap` loads no uio.
 //!
 //! ## Redesign
@@ -99,6 +100,9 @@
 //!   whose bus addresses are the same physical ones on arm64. Its memory half is the
 //!   parent's, mapped once at an IOVA of the domain (the C's driver does that with
 //!   `bus_dmamem_alloc` and a map through the SMMU tag): the block's segment is its IOVA.
+//!   A device's tag that is itself an SMMU domain's (a PCI function behind a bridge with a
+//!   stream of its own) is replaced by that tag's parent ([`SMMU_TAGS`], the tags' list):
+//!   the C's copy keeps the parent's entries of such a tag, so a buffer is translated once.
 //! - The page tables are `hal::mem::ptpool` items of the core's two pools, their entries
 //!   stored with one atomic store and the next level set once under the domain's
 //!   `levels` lock (`sd_pmap_mtx`), read without it, as the C; `smmu_vp_enter` takes the
@@ -113,13 +117,12 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use hal::dev::dma::{DmaBlock, DmaBuf, DmaMemory, DmaReq, DmaSeg, DmaSync};
-use hal::ds::list::ListEntry;
+use hal::ds::list::{List, ListEntry};
 use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, PR_NOWAIT, PR_WAITOK};
 use hal::mem::ptpool::PtTable;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
-use hal::vm::pmap::{PMAP_MD0, PMAP_MD1, PMAP_MD2};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Vaddr;
 use sysdefs::vm::mman::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
@@ -129,6 +132,10 @@ use crate::base::extent::{
     EX_CONFLICTOK, EX_NOCOALESCE, EX_NOWAIT, EX_WAITOK, Extent, ExtentRef, descr,
 };
 use crate::base::prf::printf;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "smmureg.h's registers, fields and commands, named as the C names them"
+)]
 use crate::dev::arm64::smmureg::*;
 use crate::dev::arm64::smmuvar::{
     SmmuCfg, SmmuCmdq, SmmuCore, SmmuDomain, SmmuEvq, SmmuRoot, SmmuSmr, SmmuState, SmmuVp1,
@@ -158,6 +165,15 @@ const SMMU_ATTR_WB: u64 = 3;
 /// See [`SMMU_ATTR_DEV_NGNRNE`].
 const SMMU_ATTR_WT: u64 = 4;
 
+/// A stream table entry's bytes: eight double words (`8 * sizeof(uint64_t)`).
+const STE_BYTES: usize = 64;
+
+/// `PMAP_MD0` (`uvm_pmap.h`).
+const PMAP_MD0: i32 = 0x40;
+/// `PMAP_MD1`.
+const PMAP_MD1: i32 = 0x80;
+/// `PMAP_MD2`.
+const PMAP_MD2: i32 = 0x100;
 /// `PMAP_CACHE_CI` (arm64's `pmap.h`).
 const PMAP_CACHE_CI: i32 = PMAP_MD0;
 /// `PMAP_CACHE_WT`.
@@ -228,13 +244,21 @@ const fn trunc_page(x: u64) -> u64 {
 pub struct SmmuTag {
     /// The domain (the C's tag cookie).
     dom: &'static SmmuDomain,
-    /// The tag the SMMU's maps are made from (the device's: its sync is kept).
+    /// The tag the SMMU's maps are made from (the device's: its sync is kept), never an
+    /// SMMU's own ([`smmu_tag_root`]).
     parent: DmaRef,
     /// What [`DmaMemory::alloc`] lent: the parent's block (its mapping's address, its
     /// segment and cookie) and the IOVA range it is mapped at. Found by address on free, the
     /// cold path.
     blocks: Mutexed<Vec<SmmuBlock>>,
+    /// The link in [`SMMU_TAGS`].
+    link: ListEntry<SmmuTag>,
 }
+
+hal::list_adapter!(
+    /// Every SMMU's domain tags, through [`SmmuTag::link`].
+    SmmuTagList: SmmuTag, link
+);
 
 /// A block of [`SmmuTag`]'s memory half.
 struct SmmuBlock {
@@ -274,6 +298,11 @@ struct SmmuIrq {
     /// `cbi_idx`.
     idx: usize,
 }
+
+/// \[`IPL_VM`\] every domain tag of every SMMU, leaked as their domains: how
+/// [`smmu_device_map`] knows a tag it is handed is one of an SMMU's (the C knows by the
+/// copied tag's entries).
+static SMMU_TAGS: Mutexed<List<SmmuTagList>> = Mutexed::new(hal::cpu::intr::IPL_VM, List::new());
 
 /// The core of an interrupt handler's cookie.
 fn irq_of(cookie: &AnyArc) -> &SmmuIrq {
@@ -653,8 +682,9 @@ pub fn smmu_device_map(core: &'static SmmuCore, sid: u32, dmat: DmaRef) -> DmaRe
     }
     let tag = SmmuTag {
         dom,
-        parent: dmat,
+        parent: smmu_tag_root(dmat),
         blocks: Mutexed::new(hal::cpu::intr::IPL_VM, Vec::new()),
+        link: ListEntry::new(),
     };
     let Some(tag) = MBox::new(M_DEVBUF, M_WAITOK, tag) else {
         kpanic(format_args!("smmu_device_map: out of memory"));
@@ -663,7 +693,20 @@ pub fn smmu_device_map(core: &'static SmmuCore, sid: u32, dmat: DmaRef) -> DmaRe
     if dom.tag.set(tag).is_err() {
         kpanic(format_args!("smmu_device_map: tag set twice"));
     }
+    SMMU_TAGS.lock().insert_tail(tag);
     tag
+}
+
+/// The tag a new domain's maps go through when a device's tag is `dmat`: `dmat`, or, when
+/// it is an SMMU domain's own (a function behind a bridge whose stream has one), that tag's
+/// parent. The C's copy of such a tag keeps the entries no SMMU replaces, which are its
+/// parent's, and replaces the rest with the new domain's: one translation, never two.
+fn smmu_tag_root(dmat: DmaRef) -> DmaRef {
+    SMMU_TAGS
+        .lock()
+        .iter()
+        .find(|t| core::ptr::addr_eq(core::ptr::from_ref(*t), core::ptr::from_ref(dmat)))
+        .map_or(dmat, |t| t.parent)
 }
 
 /// `smmu_domain_lookup(sc, sid)`: stream `sid`'s domain, made if there is none yet (bug
@@ -1067,11 +1110,7 @@ const fn vp_idx(va: u64, pos: u32) -> usize {
 /// function).
 fn smmu_vp_pa(func: &str, va: usize) -> u64 {
     let va_ = Vaddr::new(va);
-    // The direct map's addresses are the frames' own (amd64's `pmap_extract`; the host's).
-    let pa = hal::vm::pmap::kernel()
-        .extract(va_)
-        .or_else(|| hal::vm::pmap::direct_unmap(va_));
-    let Some(pa) = pa else {
+    let Some(pa) = crate::vm::km::kernel_frame(va_) else {
         kpanic(format_args!("{func}: unable to find vp pa mapping {va:#x}"));
     };
     let pa = pa.as_usize() as u64;
@@ -1084,18 +1123,10 @@ fn smmu_vp_pa(func: &str, va: usize) -> u64 {
 /// The store of a descriptor made visible to the SMMU: ordered after what it points to
 /// (`membar_producer`), and written back from the data cache when the SMMU does not snoop
 /// it.
-#[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(unused_variables, reason = "the host has no data cache to write back")
-)]
 fn smmu_pte_sync(core: &SmmuCore, entry: &AtomicU64) {
     fence(Ordering::Release);
     if !core.coherent {
-        #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-        hal::arch::current::cpufunc::cpu_dcache_wb_range(
-            core::ptr::from_ref(entry).addr(),
-            size_of::<u64>(),
-        );
+        crate::vm::km::dcache_wb_range(core::ptr::from_ref(entry).addr(), size_of::<u64>());
     }
 }
 
@@ -2174,13 +2205,13 @@ fn smmu_v3_domain_make(
             l1.write::<u64>(off, l2_addr | (8 /* split */ + 1));
             l1.sync(off, size_of::<u64>(), DmaSync::PREWRITE);
         }
-        ste_off = (sidx % 256) * 8 * size_of::<u64>();
+        ste_off = (sidx % 256) * STE_BYTES;
         match slot.as_deref_mut() {
             Some(l2) => l2,
             None => return Err(Errno::ENXIO),
         }
     } else {
-        ste_off = sidx * 8 * size_of::<u64>();
+        ste_off = sidx * STE_BYTES;
         match st.strtab_l1.as_mut() {
             Some(l1) => l1,
             None => return Err(Errno::ENXIO),
@@ -2207,7 +2238,7 @@ fn smmu_v3_domain_make(
         ste_off,
         SMMU_V3_STE_0_V | SMMU_V3_STE_0_CFG_S1_TRANS | SMMU_V3_STE_0_S1FMT_LINEAR | cd.seg().addr,
     );
-    ste.sync(ste_off, 8 * size_of::<u64>(), DmaSync::PREWRITE);
+    ste.sync(ste_off, STE_BYTES, DmaSync::PREWRITE);
     smmu_v3_cfgi_ste(core, sid);
 
     smmu_v3_tlbi_asid(core, asid);
@@ -2365,7 +2396,7 @@ fn smmu_v3_tlb_sync_context(dom: &SmmuDomain) {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // A core over host pages standing for its registers (a register reads what was last
     // written), the tables from its two pools over the host's direct map, a fake parent tag
     // under the domain's tag. Every test holds `testutil::MEMORY` through `pages_install`.
@@ -2422,7 +2453,7 @@ mod tests {
 
     /// The test's memory and a core (v2 with 4 KB register pages, one global page, eight
     /// banks), its pools made, over a fake parent tag.
-    fn machine(
+    pub(crate) fn machine(
         v3: bool,
     ) -> (
         MutexGuard<'static, ()>,
@@ -2491,6 +2522,7 @@ mod tests {
             dom,
             parent: p,
             blocks: Mutexed::new(hal::cpu::intr::IPL_VM, Vec::new()),
+            link: ListEntry::new(),
         }))
     }
 
@@ -2826,6 +2858,15 @@ mod tests {
             assert!(core::ptr::eq(got[0], got[1]));
         });
         assert_eq!(core.state.read().domains.iter().count(), 3);
+
+        // A function behind a bridge is handed the bridge's domain tag: its own domain's
+        // maps go through the bridge's parent, not through the bridge's domain.
+        let d = smmu_device_map(core, 0x34, a);
+        assert!(!core::ptr::addr_eq(a, d));
+        let d = smmu_domain_lookup(core, 0x34)
+            .and_then(|dom| dom.tag.get().copied())
+            .expect("a tag");
+        assert!(core::ptr::addr_eq(d.parent, p));
     }
 
     #[test]

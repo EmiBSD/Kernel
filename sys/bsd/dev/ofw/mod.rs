@@ -20,13 +20,13 @@
 //! Open Firmware and the flattened device tree: OpenBSD `sys/dev/ofw/`.
 //!
 //! `fdt` is LZ's names over the kernel's reader (`kernel::dev::ofw::fdt`, N7.2b0); `openfirm`
-//! the interface header; `ofw_misc` the provider registries (register maps, IOMMUs) (M16f).
-//! The pin controllers' registry is the kernel's (`kernel::dev::ofw::ofw_pinctrl`, N7.3c), and
-//! so is the GPIO controllers' (`kernel::dev::ofw::ofw_gpio`, N7.12b).
+//! the interface header. The pin controllers' registry is the kernel's
+//! (`kernel::dev::ofw::ofw_pinctrl`, N7.3c), so is the GPIO controllers'
+//! (`kernel::dev::ofw::ofw_gpio`, N7.12b), and so are the register maps and the IOMMUs
+//! (`kernel::dev::ofw::ofw_misc`, N7.11b).
 
 #[forbid(unsafe_code)]
 pub mod fdt;
-pub mod ofw_misc;
 #[forbid(unsafe_code)]
 pub mod openfirm;
 /* </CODE> */

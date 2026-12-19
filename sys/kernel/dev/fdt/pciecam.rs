@@ -63,14 +63,12 @@
 //!   mapping and faults.
 //! - `pciecam_intr_map` fills the handle's DMA tag with the function's, which the C leaves
 //!   unset for INTx (only an MSI reads it).
-//! - An MSI or MSI-X establish on a function with no DMA tag (`ih.dmat` `None`: no
-//!   [`PciOffer`] gave one) is refused, the controller's handle disestablished, where the C
-//!   would create the doorbell's map through a NULL tag.
-//! - The bus's DMA tag (`pba_dmat`, the C's `faa->fa_dmat`) is `None`: the kernel has no tag
-//!   of the device tree's buses yet (`bsd`'s legacy tag is the only one, `FdtArgs::legacy`);
-//!   each function gets its own from the probe hook's [`PciOffer`] (the C's
-//!   `iommu_device_map_pci` of the bus's tag, which `bsd` implements at N7.5d). Without a
-//!   registered offer a function keeps `None` and the hook reserves nothing (no IOMMU).
+//! - An MSI or MSI-X establish on a function with no DMA tag (`ih.dmat` `None`: the host's
+//!   node was offered without one) is refused, the controller's handle disestablished, where
+//!   the C would create the doorbell's map through a NULL tag.
+//! - The bus's DMA tag (`pba_dmat`, the C's `faa->fa_dmat`) is `FdtArgs::dmat`, `None` when
+//!   the node's offer made none (the host tests); a function with no tag keeps `None`
+//!   through the probe hook, which still reserves the windows.
 //!
 //! ## Redesign
 //! - N7.5b: `struct pciecam_softc` (LZ: a `#[repr(C)]` softc of `Cell`s, the bus space copy
@@ -102,12 +100,10 @@
 //!   controller's address) goes through the kernel's `DmaTag`/`DmaMap` (`load_raw`, N7.5a)
 //!   on the function's tag; a failure unwinds as the C: the map dropped (destroyed) and the
 //!   controller's handle disestablished.
-//! - `pciecam_probe_device_hook`'s calls into the IOMMU registry (`iommu_device_map_pci`,
-//!   `iommu_reserve_region_pci`, `bsd`'s `ofw_misc` until N7.11b) are the [`PciOffer`] bridge
-//!   (`bridges.toml`, scaffolding): one method each, the loop over the ranges (and its filter
-//!   of the configuration space's) here. N7.5d: the host keeps the node's legacy tags
-//!   (`FdtArgs::legacy`, copied into [`PciChipset::legacy`] at attach), from which `bsd`'s
-//!   offer makes each function's.
+//! - `pciecam_probe_device_hook` calls the kernel's IOMMU registry (`ofw_misc`, N7.11b):
+//!   the `PciOffer` bridge of N7.5d, through which `bsd`'s registry gave each function its
+//!   tag and its legacy tags, is gone with `bsd`'s last legacy PCI row on arm64 (N7.7d).
+//!   [`PciChipset::legacy`]'s slot is left empty (no legacy driver below a pciecam).
 //! - `pciecam_ca`/`pciecam_cd` -> [`PCIECAM`], a `DriverOps` (decision 46) whose probe reads
 //!   the bus's `FdtArgs`; the child bus gets typed arguments ([`PciBusArgs`] as
 //!   `Aux::Typed`).
@@ -115,7 +111,6 @@
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 
-use hal::bridges::AlreadyRegistered;
 use hal::dev::dma::DmaSeg;
 use hal::dev::mmio::{DevCache, Mmio, Untyped};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
@@ -142,6 +137,7 @@ use crate::dev::device::{
 };
 use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::{OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible};
+use crate::dev::ofw::ofw_misc::{iommu_device_map_pci, iommu_reserve_region_pci};
 use crate::dev::pci::pci::{PCI_NDOMAINS, pci_requester_id};
 use crate::dev::pci::pcireg::PCIE_CONFIG_SPACE_SIZE;
 use crate::dev::pci::pcivar::{
@@ -222,8 +218,8 @@ pub struct PciecamHost {
     ioex_name: ([u8; 32], usize),
     /// `sc_memex_name`, its length.
     memex_name: ([u8; 32], usize),
-    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags for this host: the host
-    /// node's own (`FdtArgs::legacy`), copied at attach for `bsd`'s [`PciOffer`].
+    /// Scaffolding (docs/SCAFFOLDING.md): [`PciChipset::legacy`]'s slot, empty: no legacy
+    /// driver sits below a pciecam since N7.7d.
     legacy: OnceStatic<AnyArc>,
 }
 
@@ -305,31 +301,6 @@ pub static PCIECAM: PciecamDriver = PciecamDriver;
 
 /// `pciecam_cd`'s `cd_devs`.
 static PCIECAM_UNITS: UnitTable = UnitTable::new();
-
-/// The registered [`PciOffer`].
-static PCI_OFFER: OnceStatic<&'static dyn PciOffer> = OnceStatic::new();
-
-/// Scaffolding (docs/SCAFFOLDING.md, `bridges.toml`'s `PciOffer`): the IOMMU registry's look
-/// at a function below the host, from `pciecam_probe_device_hook`: `bsd`'s `ofw_misc` holds
-/// the registry until N7.11b. Its implementation gives the function its DMA tag and the
-/// legacy tags a legacy PCI driver maps through.
-pub trait PciOffer: Sync {
-    /// `pa->pa_dmat = iommu_device_map_pci(node, rid, pa->pa_dmat)`: the function's DMA tag
-    /// through the IOMMU its requester ID `rid` maps to below the host `node` (the bus's,
-    /// when none), set in `pa`.
-    fn device_map(&self, node: i32, rid: u32, pa: &mut PciArgs);
-    /// `iommu_reserve_region_pci(node, rid, addr, size)`: the host's window `[addr, addr +
-    /// size)` kept out of the function's IOMMU address space.
-    fn reserve_region(&self, node: i32, rid: u32, addr: u64, size: u64);
-}
-
-/// Registers `bsd`'s look at the functions below a pciecam, once; a second call keeps the
-/// first and names it.
-pub fn install_pci_offer(imp: &'static dyn PciOffer) -> Result<(), AlreadyRegistered> {
-    PCI_OFFER
-        .set(imp)
-        .map_err(|_| AlreadyRegistered("PciOffer"))
-}
 
 /// `pciecam_match`: a node compatible with `pci-host-ecam-generic` or `snps,dw-pcie-ecam`.
 pub fn pciecam_match(fa: &FdtArgs) -> i32 {
@@ -507,10 +478,6 @@ pub fn pciecam_attach(dev: &DevRef, fa: &FdtArgs) {
         memex_name: exname(format_args!("{xname} pcimem")),
         legacy: OnceStatic::new(),
     };
-    // Scaffolding: the node's legacy tags, which `bsd`'s offer maps each function's from.
-    if let Some(l) = fa.legacy().get() {
-        let _ = host.legacy.set(l.clone());
-    }
     let Some(host) = MBox::new(M_DEVBUF, M_WAITOK, host) else {
         kpanic(format_args!("pciecam_attach: out of memory"));
     };
@@ -524,7 +491,7 @@ pub fn pciecam_attach(dev: &DevRef, fa: &FdtArgs) {
 
     let mut pba = PciBusArgs {
         busname: b"pci",
-        dmat: None,
+        dmat: fa.dmat(),
         pc: host,
         flags: 0,
         ioex,
@@ -597,19 +564,18 @@ impl PciChipset for PciecamHost {
     }
 
     /// `pciecam_probe_device_hook`: the function's DMA tag through the IOMMU its requester
-    /// ID maps to, with the bridge's windows reserved in it ([`PciOffer`]).
+    /// ID maps to, with the bridge's windows reserved in it.
     fn probe_device_hook(&self, pa: &mut PciArgs) -> bool {
-        let Some(offer) = PCI_OFFER.get() else {
-            return false;
-        };
         let rid = u32::from(pci_requester_id(self, pa.tag));
-        offer.device_map(self.node, rid, pa);
+        pa.dmat = pa
+            .dmat
+            .map(|dmat| iommu_device_map_pci(self.node, rid, dmat));
 
         for r in self.ranges() {
             if r.space() == 0 {
                 continue;
             }
-            offer.reserve_region(self.node, rid, r.pci_base, r.size);
+            iommu_reserve_region_pci(self.node, rid, r.pci_base, r.size);
         }
 
         false
@@ -741,6 +707,7 @@ mod tests {
     use crate::dev::bus_dma::FakeDmaTag;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
+    use crate::dev::ofw::ofw_misc::{Iommu, iommu_device_register};
     use crate::dev::pci::pcireg::{
         PCI_CAP_MSI, PCI_CAPLISTPTR_REG, PCI_COMMAND_STATUS_REG, PCI_MSI_MA, PCI_MSI_MAU32,
         PCI_MSI_MC_C64, PCI_MSI_MC_MSIE, PCI_MSI_MD64, PCI_STATUS_CAPLIST_SUPPORT,
@@ -897,6 +864,16 @@ mod tests {
         let mem = testutil::pages_install(4 << 20);
         testutil::kernel_maps_install();
         testutil::install();
+        (mem, host_with(7, ranges, dw_quirk))
+    }
+
+    /// A second host on `node`, in the memory [`host`] set up.
+    fn host_at(node: i32, ranges: &[PciecamRange]) -> &'static PciecamHost {
+        host_with(node, ranges, false)
+    }
+
+    /// The host of [`host`] at `node`.
+    fn host_with(node: i32, ranges: &[PciecamRange], dw_quirk: bool) -> &'static PciecamHost {
         let Ok(ecam) = km::map_device::<Untyped>(ecam_frames(), 0x2000, DevCache::Device) else {
             panic!("the ECAM frames");
         };
@@ -904,7 +881,7 @@ mod tests {
             panic!("the ranges");
         };
         let host = PciecamHost {
-            node: 7,
+            node,
             ecam,
             bus: FdtBus::root(),
             ranges: r,
@@ -913,7 +890,7 @@ mod tests {
             memex_name: exname(format_args!("pciecam{} pcimem", 0)),
             legacy: OnceStatic::new(),
         };
-        (mem, Box::leak(Box::new(host)))
+        Box::leak(Box::new(host))
     }
 
     /// The arguments of `h`'s bus `bus`.
@@ -1138,23 +1115,23 @@ mod tests {
         assert_eq!(h.conf_read(tag, 0x50) & PCI_MSI_MC_MSIE, 0);
     }
 
-    /// The offer the probe hook calls in these tests: it records its calls and gives each
-    /// function its tag.
+    /// The IOMMU the probe hook reaches in these tests: it records its calls and gives each
+    /// stream its tag.
     struct Recorder {
-        calls: StdMutex<Vec<(i32, u32, Option<(u64, u64)>)>>,
+        calls: StdMutex<Vec<(u32, Option<(u64, u64)>)>>,
         dmat: OnceStatic<DmaRef>,
     }
 
-    impl PciOffer for Recorder {
-        fn device_map(&self, node: i32, rid: u32, pa: &mut PciArgs) {
-            self.calls.lock().unwrap().push((node, rid, None));
-            pa.dmat = self.dmat.get().copied();
+    impl Iommu for Recorder {
+        fn map(&'static self, cells: &[u32], _dmat: DmaRef) -> DmaRef {
+            self.calls.lock().unwrap().push((cells[0], None));
+            *self.dmat.get().expect("the recorder's tag")
         }
-        fn reserve_region(&self, node: i32, rid: u32, addr: u64, size: u64) {
+        fn reserve(&'static self, cells: &[u32], addr: u64, size: u64) {
             self.calls
                 .lock()
                 .unwrap()
-                .push((node, rid, Some((addr, size))));
+                .push((cells[0], Some((addr, size))));
         }
     }
 
@@ -1163,30 +1140,68 @@ mod tests {
         dmat: OnceStatic::new(),
     };
 
+    /// `/smmu` (phandle 0xb400, one cell) and `/pcie`, whose `iommu-map` gives requester IDs
+    /// from 0x100 on the streams from 0x2000 on.
+    fn iommu_tree() -> Vec<u8> {
+        let mut b = FdtBuilder::new();
+        b.begin(b"");
+        b.begin(b"smmu");
+        b.prop_cells(b"#iommu-cells", &[1]);
+        b.prop_cells(b"phandle", &[0xb400]);
+        b.end();
+        b.begin(b"pcie");
+        b.prop_cells(b"iommu-map", &[0x100, 0xb400, 0x2000, 0x100]);
+        b.end();
+        b.end();
+        b.finish()
+    }
+
     #[test]
-    fn the_probe_hook_gives_the_function_and_the_windows_to_the_offer() {
-        let (_mem, h) = host(&VIRT, false);
+    fn the_probe_hook_maps_the_function_and_reserves_the_windows_in_its_iommu() {
+        let (_mem, _) = host(&VIRT, false);
+        let _t = install(iommu_tree());
+        let h = host_at(OF_finddevice(b"/pcie"), &VIRT);
         let fake = FakeDmaTag::make();
-        let _ = RECORDER.dmat.set(Box::leak(Box::new(fake)));
-        let _ = install_pci_offer(&RECORDER);
+        let up: DmaRef = Box::leak(Box::new(fake));
+        let _ = RECORDER.dmat.set(Box::leak(Box::new(FakeDmaTag::make())));
+        iommu_device_register(OF_finddevice(b"/smmu"), &RECORDER);
         RECORDER.calls.lock().unwrap().clear();
 
-        let bus = bus_args(h, 1);
+        let mut bus = bus_args(h, 1);
+        bus.dmat = Some(up);
         let mut pa = PciArgs::new(&bus, 2, 1, h.make_tag(1, 2, 1));
+        assert_eq!(pa.dmat.map(addr), Some(addr(up)));
         assert!(!h.probe_device_hook(&mut pa));
-        assert!(pa.dmat.is_some());
-        // The requester ID 1:2.1; the I/O and the two memory windows reserved, not the
-        // configuration range.
-        let rid = (1 << 8) | (2 << 3) | 1;
+        assert_eq!(pa.dmat.map(addr), RECORDER.dmat.get().copied().map(addr));
+        // The requester ID 1:2.1 is stream 0x2000 + 0xa; the I/O and the two memory windows
+        // reserved, not the configuration range.
+        let sid = 0x2000 + ((1 << 8) | (2 << 3) | 1) - 0x100;
         assert_eq!(
             *RECORDER.calls.lock().unwrap(),
             [
-                (7, rid, None),
-                (7, rid, Some((0, 0x1_0000))),
-                (7, rid, Some((0x1000_0000, 0x2eff_0000))),
-                (7, rid, Some((0x80_0000_0000, 0x80_0000_0000))),
+                (sid, None),
+                (sid, Some((0, 0x1_0000))),
+                (sid, Some((0x1000_0000, 0x2eff_0000))),
+                (sid, Some((0x80_0000_0000, 0x80_0000_0000))),
             ]
         );
+
+        // A function the map does not name keeps its tag; one with none keeps none.
+        let bus0 = PciBusArgs {
+            dmat: Some(up),
+            ..bus_args(h, 0)
+        };
+        let mut pa = PciArgs::new(&bus0, 2, 1, h.make_tag(0, 2, 1));
+        assert!(!h.probe_device_hook(&mut pa));
+        assert_eq!(pa.dmat.map(addr), Some(addr(up)));
+        let mut pa = PciArgs::new(&bus_args(h, 1), 2, 1, h.make_tag(1, 2, 1));
+        assert!(!h.probe_device_hook(&mut pa));
+        assert!(pa.dmat.is_none());
+    }
+
+    /// A tag's address, to compare tags.
+    fn addr(d: DmaRef) -> usize {
+        core::ptr::from_ref(d).cast::<()>().addr()
     }
 }
 /* </TESTS> */
