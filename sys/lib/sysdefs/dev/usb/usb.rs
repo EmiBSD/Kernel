@@ -106,7 +106,7 @@
 //! - N7.10a.d: the header's half of `bsd`'s `usb.rs` (LZ's `usb.rs` shares the header and
 //!   `usb.c`), moved here unchanged so the kernel's USB core and `bsd`'s class drivers name
 //!   one set of wire types. LZ's `unsafe trait UsbWire` and `usb_wire_at` (the byte views)
-//!   stay in `bsd`; here the structures are marked by the safe [`UsbPacked`], which
+//!   stayed in `bsd` (gone with USB's legacy edge at N7.10e part Z); here the structures are marked by the safe [`UsbPacked`], which
 //!   [`usb_wire!`](crate::usb_wire) can only give to a structure it proved to have alignment 1
 //!   and no padding. LZ's 16 `unsafe impl UsbWire` and 14 `unsafe impl AbiPod` of this
 //!   header's types are now `abi_pod!`'s checked impls (0 `unsafe`).
@@ -175,7 +175,8 @@ pub const fn usetdw(w: &mut UDWord, v: u32) {
 
 /// A USB wire structure: a request or a descriptor, `__packed` in C: alignment 1, no
 /// padding, every bit pattern a valid value. Implemented only by [`usb_wire!`](crate::usb_wire),
-/// which checks it at compile time; the byte views that trust it are `bsd`'s `UsbWire`.
+/// which checks it at compile time. The byte views that trusted it, `bsd`'s `UsbWire`, went
+/// with USB's legacy edge (N7.10e part Z); the kernel reads these structures as [`AbiPod`].
 pub trait UsbPacked: AbiPod {}
 
 /// Declares the listed structures [`AbiPod`] (the fields tile each with no padding) and
