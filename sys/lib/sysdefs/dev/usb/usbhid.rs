@@ -62,7 +62,7 @@
 //! ## Redesign
 //! - N7.10a.d: moved unchanged from `bsd`'s `usbhid.rs`; the structures are declared by
 //!   [`usb_wire!`](crate::usb_wire), so LZ's `unsafe impl UsbWire` for each of them is a
-//!   compile-time-checked `abi_pod!` and a safe [`UsbPacked`](super::usb::UsbPacked) (0 `unsafe`).
+//!   compile-time-checked `abi_pod!` with its alignment of 1 checked (0 `unsafe`).
 
 #![allow(non_snake_case)] // the USB specification's member names, as in C
 

@@ -77,8 +77,8 @@
 //!   has `option DIAGNOSTIC`, so the same as the C there; `usbdi.rs`).
 //!
 //! ## Redesign
-//! - N7.10a.c1, written beside `bsd`'s copy (the class drivers keep LZ's until their slices,
-//!   through the legacy edge).
+//! - N7.10a.c1, written beside `bsd`'s copy (the class drivers kept LZ's until their slices,
+//!   through `bsd`'s legacy edge, gone with the last of them at N7.10e part Z).
 //! - Ownership: LZ's `&'static` objects handed around as the C's pointers, freed by `unsafe`
 //!   functions on the caller's word, become counted handles: the bus, the devices, the
 //!   configurations, the interfaces and their alternate settings, the endpoints and the pipes
@@ -86,8 +86,9 @@
 //!   breaks by freeing (a device and its default pipe, a pipe and its repeating transfer, a
 //!   configuration and its interfaces, a transfer and its caller's argument) are broken where
 //!   the C frees (`usbd_close_pipe`, `usbd_free_xfer`, `usb_free_device`).
-//! - N7.10a flip: [`UsbdDevice::legacy`], the slot of `bsd`'s legacy edge (the shadow device
-//!   its class drivers hold), emptied by `usb_free_device` (scaffolding, docs/SCAFFOLDING.md).
+//! - N7.10a flip: `UsbdDevice::legacy`, the slot of `bsd`'s legacy edge (the shadow device
+//!   its class drivers held), emptied by `usb_free_device`; scaffolding, gone with the edge
+//!   (N7.10e part Z).
 //! - The two method tables are traits (decision 46, `docs/ZERO_UNSAFE.md` 0.11): [`UsbBus`],
 //!   made by the controller and owned by its bus, and [`UsbPipe`], made by the controller's
 //!   `open_pipe` and owned by the pipe. LZ's casts from the core's head to the controller's
@@ -534,13 +535,6 @@ pub struct UsbdDevice {
     pub ndevs: AtomicCell<i32>,
     /// `serial`, `vendor`, `product`.
     pub strings: Mutexed<DeviceStrings>,
-    /// The legacy edge's shadow of this device (`bsd`'s `dev/usb/usb_native.rs`), made the
-    /// first time a driver of `bsd` is offered the device and dropped by
-    /// [`usb_free_device`](crate::dev::usb::usb_subr::usb_free_device), where the C frees
-    /// the device: the shadow holds the device, so the slot is emptied there to give it
-    /// back. Scaffolding
-    /// (docs/SCAFFOLDING.md) until the last class driver of `bsd` is the kernel's.
-    pub legacy: ReadMostly<Option<AnyArc>>,
 }
 
 impl UsbdDevice {
@@ -573,7 +567,6 @@ impl UsbdDevice {
                 subdevs: Mutexed::new(IPL_SOFTUSB, None),
                 ndevs: AtomicCell::new(),
                 strings: Mutexed::new(IPL_SOFTUSB, DeviceStrings::default()),
-                legacy: ReadMostly::new(None),
             },
         )
     }

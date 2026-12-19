@@ -315,9 +315,10 @@ fn aux_of(aux: *mut c_void) -> Aux<'static> {
 /// gets the legacy argument (a `void *` valid for the call), once, and the answer is whether
 /// it ran. The machine's presenter is tried first (`machine::autoconf::present_aux`: the
 /// FDT's, arm64's `FdtArgs` as `FdtAttachArgs`, N7.2b1b); a machine-independent bus's
-/// presenter (virtio N7.3a until N7.3d, scsibus N7.4a, pci N7.5, usb N7.10a) is added here, after it, in
-/// the slice that makes that bus native: a direct call, no registration, no list before its
-/// first entry. Scaffolding (docs/SCAFFOLDING.md).
+/// presenter (virtio N7.3a until N7.3d, scsibus N7.4a, pci N7.5, usb N7.10a until N7.10e) is
+/// added here, after it, in the slice that makes that bus native, and leaves with that bus's
+/// last legacy child: a direct call, no registration, no list before its first entry.
+/// Scaffolding (docs/SCAFFOLDING.md).
 fn present_aux(aux: &(dyn Any + Send + Sync), f: &mut dyn FnMut(*mut c_void)) -> bool {
     let mut ran = false;
     machine_present_aux(aux, &mut |a| {
@@ -327,10 +328,7 @@ fn present_aux(aux: &(dyn Any + Send + Sync), f: &mut dyn FnMut(*mut c_void)) ->
         }
     });
     // pci (N7.5d): a kernel `PciArgs`, lent as a `struct pci_attach_args`.
-    // usb (N7.10a): a kernel `UsbAttachArg`, lent as a `struct usb_attach_arg` over the
-    // device's shadow.
     ran || crate::dev::pci::pci_native::present(aux, f)
-        || crate::dev::usb::usb_native::present(aux, f)
 }
 
 /// The kernel's `aux` lent to a legacy driver's function as its `void *`: a legacy bus's

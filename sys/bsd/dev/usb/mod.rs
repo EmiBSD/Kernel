@@ -20,15 +20,15 @@
 //! The USB stack: OpenBSD `sys/dev/usb/`.
 //!
 //! The machine-independent core is the kernel's since N7.10a (`kernel::dev::usb`: usb(4),
-//! uhub(4), the driver interface, enumeration, DMA memory, and xhci(4)); the class drivers
-//! still here (`ugen`, `ucom`, `uftdi`, `cdce`) reach it through the
-//! legacy edge `usb_native`, re-exported under LZ's module names (`usbdi`, `usbdivar`,
-//! `usbdi_util`, `usb_subr`, `usb_mem`); `usb` keeps the wire definitions' byte views and
-//! `/dev/usb*`'s device switch entries. uhidev(4) and its children (`uhid`, `ukbd`, `ums`,
-//! `uwacom`) are the kernel's since N7.10b; their modules here hold only what the device
-//! switch and `cfdata[]` name.
-//! ucom(4) and uftdi(4) are the kernel's since N7.10e (`kernel::dev::usb::{ucom, uftdi}`, with
-//! `ucomvar` and `uftdireg`); `ucom` and `uftdi` here are the same kind of shim.
+//! uhub(4), the driver interface, enumeration, DMA memory, and xhci(4)), and so is every class
+//! driver: no driver of `bsd` reaches the core, and the legacy edge that stood for LZ's
+//! driver interface (`usb_native`) went with the last of them (N7.10e part Z). `usb` keeps
+//! `/dev/usb*`'s device switch entries and the header's old path. uhidev(4) and its children
+//! (`uhid`, `ukbd`, `ums`, `uwacom`) are the kernel's since N7.10b; their modules here hold
+//! only what the device switch and `cfdata[]` name.
+//! ucom(4), uftdi(4) and ugen(4) are the kernel's since N7.10e (`kernel::dev::usb::{ucom,
+//! uftdi, ugen}`, with `ucomvar` and `uftdireg`); `ucom`, `uftdi` and `ugen` here are the same
+//! kind of shim, and cdce(4) has none (`cfdata[]` names the kernel's).
 //! umass(4) is the kernel's since N7.10c (`kernel::dev::usb::{umass, umass_scsi, umassvar,
 //! umass_quirks}`); nothing of it is left here.
 //!
@@ -48,20 +48,13 @@ pub mod ukbd;
 #[forbid(unsafe_code)]
 pub mod ums;
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/usb/usb.c
+#[forbid(unsafe_code)]
 pub mod usb;
 pub use kernel::dev::usb::usb_quirks; // moved into the kernel (N7.10a.d)
-pub mod usb_native;
 pub use kernel::dev::usb::usbdevs;
 pub use kernel::dev::usb::usbpcap;
 pub use sysdefs::dev::usb::usbcdc; // moved into the kernel (N7.10a.d)
 pub use sysdefs::dev::usb::usbhid; // moved into the kernel (N7.10a.d)
-// The legacy edge under LZ's names of the core it stands for (N7.10a flip; scaffolding,
-// docs/SCAFFOLDING.md, until the last class driver moves).
-pub use usb_native as usb_mem;
-pub use usb_native as usb_subr;
-pub use usb_native as usbdi;
-pub use usb_native as usbdi_util;
-pub use usb_native as usbdivar;
 #[forbid(unsafe_code)]
 pub mod uwacom;
 /* </CODE> */
