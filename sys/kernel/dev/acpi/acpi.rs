@@ -69,6 +69,13 @@
 //!   configured), so it answers "EC not initialized" as the C does then. `GAS_SYSTEM_IOSPACE`
 //!   has no tag on arm64 (`acpi_fdt_attach` sets only `sc_memt`): "unable to map iospace"
 //!   and -1, where the C calls through the NULL tag; amd64's port I/O is N10's.
+//! - `pci_lookup_segment` is arm64's acpipci's (`acpipci.c:788-800`, N7.11a part D); until
+//!   then it is a visible gap (`unported!`) that answers no chipset. `acpi_gasio` on PCI
+//!   configuration space then fails (-1, `buffer` untouched), where the C's answer for a
+//!   segment no MCFG window covers, `acpipci_dummy_chipset` (`acpipci.c:767-786`), reads
+//!   all ones and returns 0. With no chipset `acpi_getpci` records no device and
+//!   `acpi_pci_notify` writes nothing, as the C does with that one (an invalid vendor, no
+//!   power management capability).
 //! - The fixed registers are not mapped on arm64: the C maps them through `sc_iot`, NULL
 //!   there, whatever the FADT's address space (`docs/OPENBSD_BUGS.md` row 438). A register
 //!   reads 0 and a write goes nowhere, as in LZ; hardware-reduced ACPI (QEMU's arm64 `virt`
@@ -91,6 +98,10 @@
 //!   three lists, `acpi_batcount` and `acpi_apminfo` come with them. `acpi_record_event`
 //!   returns 1 while `SCFLAG_OPEN` is never set (no `acpiopen`); its `knote_locked` is
 //!   reported.
+//! - `acpi_powerdown` takes `acpilk` to run `_PTS` and `_GTS` (the interpreter's state is
+//!   the lock's), where the C (`acpi.c:2704`) takes none and evaluates in whatever state the
+//!   acpi thread left (its own XXX): here it waits for the thread to let the lock go. No
+//!   arm64 code calls it; amd64's `boot` does (N10).
 //! - `acpi_pciroots_attach` reserves no bus numbers (`extent_alloc_region` on `pba_busex`)
 //!   and reports it, as in LZ (U430); only amd64's mainbus calls it.
 //! - `aml_intlen` stays 64: `acpi.c` at the pin never sets it to 32 for a revision-1 DSDT.
