@@ -628,8 +628,8 @@ pub struct EmCore {
     tag: Pcitag,
     /// `sc_dmat`.
     dmat: DmaRef,
-    /// `sc_dmaflags & BUS_DMA_64BIT`: set by the attach on PCI Express.
-    dma64: AtomicBool,
+    /// `sc_dmaflags & BUS_DMA_64BIT`: set by the attach on PCI Express, fixed.
+    dma64: bool,
     /// The registers for the MP-safe paths: `hw`'s `osdep` and `mac_type`, fixed.
     regs: EmHw,
     /// `hw.mac_type`, fixed by `em_identify_hardware`.
@@ -734,7 +734,7 @@ impl EmCore {
 
     /// `sc->sc_dmaflags & BUS_DMA_64BIT`.
     fn dma64(&self) -> bool {
-        self.dma64.load(Ordering::Relaxed)
+        self.dma64
     }
 
     /// A hardware section: `hw` locked, `f` run on it, the TBI view stored after it.
@@ -1339,7 +1339,7 @@ fn em_core_new(a: EmCoreArgs) -> &'static EmCore {
             pc: a.pc,
             tag: a.tag,
             dmat: a.dmat,
-            dma64: AtomicBool::new(a.dma64),
+            dma64: a.dma64,
             mac_type: a.hw.mac_type,
             regs,
             hw: Mutexed::new(IPL_NET, a.hw),
@@ -2579,7 +2579,7 @@ fn em_allocate_pci_resources(
     // Only one queue for the moment.
     let plan = match em_allocate_msix(dev, psc, pa, hw, msi_ok, name) {
         Some(plan) => plan,
-        None => em_allocate_legacy(dev, psc, pa, msi_ok)?,
+        None => em_allocate_legacy(dev, psc, pa, msi_ok, name)?,
     };
 
     // the ICP_xxxx device has multiple, duplicate register sets for use when it is being
@@ -4127,6 +4127,7 @@ fn em_allocate_legacy(
     psc: &EmSoftc,
     pa: &PciArgs,
     msi_ok: bool,
+    name: &'static str,
 ) -> Result<EmIntrPlan, Errno> {
     let pc = pa.pc;
     let mut legacy_irq = false;
@@ -4145,7 +4146,6 @@ fn em_allocate_legacy(
     };
 
     let intrstr = pc.intr_string(ih);
-    let name = em_leak_name(format_args!("{}", dev.xname()));
     let Some(cookie) = em_establish(dev, pc, ih, em_intr_handler, name) else {
         printf(format_args!(
             ": couldn't establish interrupt at {intrstr}\n"
