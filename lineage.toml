@@ -3350,7 +3350,7 @@ rust = "sys/kernel/dev/acpi/acpivar.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpivar.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list). N7.11a part C: the softc (AcpiSoftc, its members inside the interpreter's lock or atomics, set once by the attach), the attach arguments (AcpiAttachArgs, AcpiId, AcpiSpace and AcpiAttachArgs::map), the Acpi bus, the GPE blocks and handlers (GpeBlock, GpeHandler, GpeArg), the wakeup and sleep records; the task queue's item AcpiTaskq (an acpiwqpl BoxPool item whose SlistLink owns the next task, the work an acpi.rs AcpiTask; the user's F2)"
+notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list). N7.11a part C: the softc (AcpiSoftc, its members inside the interpreter's lock or atomics, set once by the attach), the attach arguments (AcpiAttachArgs, AcpiId, AcpiSpace and AcpiAttachArgs::map), the Acpi bus, the GPE blocks and handlers (GpeBlock, GpeHandler, GpeArg), the wakeup and sleep records; the task queue's item AcpiTaskq (an acpiwqpl BoxPool item whose SlistLink owns the next task, the work an acpi.rs AcpiTask, padded to the C's 32 bytes so vmstat -m's row is OpenBSD's; the user's F2)"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpivar.rs::AcpiMemMap"

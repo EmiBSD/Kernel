@@ -86,7 +86,9 @@
 //! - `struct acpi_taskq` is [`AcpiTaskq`], a `BoxPool` item of the C's `acpiwqpl` pool whose
 //!   `next` link owns the task queued after it (`hal::ds::owned::SlistLink`) and whose
 //!   handler and arguments are one `acpi.rs` `AcpiTask`, where LZ kept the C's function
-//!   pointer and `void *` in a `VecDeque` element whose link was unused.
+//!   pointer and `void *` in a `VecDeque` element whose link was unused. It is padded to the
+//!   C's 32 bytes, so `vmstat -m`'s `acpiwqpl` row is OpenBSD's (the session's decision on
+//!   part C's review); a compile-time check keeps it there.
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -350,14 +352,25 @@ impl Default for AcpiAttachArgs {
     }
 }
 
+/// `sizeof(struct acpi_taskq)` on LP64: the link, the handler, `arg0`, `arg1` and the
+/// padding after it. [`AcpiTaskq`] is this size, so `vmstat -m` shows `acpiwqpl`'s items as
+/// OpenBSD's.
+const ACPI_TASKQ_SIZE: usize = 32;
+
+/// The bytes [`AcpiTaskq`] adds after its link (a pointer) and its task to reach
+/// [`ACPI_TASKQ_SIZE`]; a task that outgrows the C's item does not compile.
+const ACPI_TASKQ_PAD: usize = ACPI_TASKQ_SIZE - size_of::<usize>() - size_of::<AcpiTask>();
+
 /// `struct acpi_taskq`: a task queued for the acpi thread, an item of the `acpiwqpl` pool
 /// ([`ACPIWQPOOL`]) that the queue (`acpi.rs`'s `ACPI_TASKQ`) owns until `acpi_dotask` has
-/// run it.
+/// run it. Padded to the C's size ([`ACPI_TASKQ_SIZE`]).
 pub struct AcpiTaskq {
     /// `next`: the task queued after this one, owned through this link.
     next: SlistLink<AcpiTaskq>,
     /// `handler(arg0, arg1)`: the work, as data.
     pub task: AcpiTask,
+    /// The rest of the C's item, never read.
+    _pad: [u8; ACPI_TASKQ_PAD],
 }
 
 impl AcpiTaskq {
@@ -366,6 +379,7 @@ impl AcpiTaskq {
         Self {
             next: SlistLink::new(),
             task,
+            _pad: [0; ACPI_TASKQ_PAD],
         }
     }
 }
@@ -628,6 +642,8 @@ impl AcpiSoftc {
         self.gpe_table.get().map_or(&[], Vec::as_slice)
     }
 }
+
+const _: () = assert!(size_of::<AcpiTaskq>() == ACPI_TASKQ_SIZE);
 /* </CODE> */
 
 /* <TESTS> */

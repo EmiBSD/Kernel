@@ -130,9 +130,8 @@
 //!   [`AcpiTaskq`] per task from [`ACPIWQPOOL`] (`IPL_BIO`, `PR_NOWAIT`, low-water mark 16),
 //!   owned by [`ACPI_TASKQ`], a `SIMPLEQ` (`OwnedSlist`: tail insert and head removal O(1))
 //!   inside a mutex at `IPL_BIO`, where the C raises `splbio` and leans on the kernel lock.
-//!   LZ's `VecDeque` grew from the global allocator inside an interrupt. The item is 24
-//!   bytes where the C's is 32: `vmstat -m` shows the row under the C's name, its size a
-//!   diagnostic-only detail (the coordinator's decision of 2026-11-08, item 16).
+//!   LZ's `VecDeque` grew from the global allocator inside an interrupt. The item is padded
+//!   to the C's 32 bytes, so `vmstat -m`'s `acpiwqpl` row equals OpenBSD's.
 //! - The acpi thread is a kernel thread made by `kthread_create_deferred`'s kernel side
 //!   with a counted [`AcpiThread`]; it holds the witness and lets it go while it sleeps, as
 //!   the C holds `sc_lck` and drops it around its `tsleep`. The C closes the window between
@@ -3993,9 +3992,8 @@ mod tests {
         let mut m = machine();
         acpiwqpool_init();
         // The C's struct acpi_taskq is 32 bytes on LP64 (a link, a function, a pointer and
-        // an int); the item here is smaller (the work as data).
-        assert_eq!(ACPIWQPOOL.item_size(), Some(size_of::<AcpiTaskq>()));
-        assert_eq!(size_of::<AcpiTaskq>(), 24);
+        // an int): vmstat -m shows the same item size.
+        assert_eq!(ACPIWQPOOL.item_size(), Some(32));
         HEARD.lock().unwrap_or_else(PoisonError::into_inner).clear();
         let root = aml_root();
         let sb = aml_searchname(&m.w, Some(root), b"_SB_").expect("_SB_");
