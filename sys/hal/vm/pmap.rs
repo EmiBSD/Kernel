@@ -1054,11 +1054,23 @@ pub(crate) trait PmapBackend {
     /// [`Pmap::fault_fixup`].
     #[cfg(target_arch = "aarch64")]
     fn fault_fixup(pmap: &Pmap, va: Vaddr, ftype: VmProt) -> bool;
+    /// [`kernel_text`]: the image's text as the bootstrap recorded it, `None` on a machine
+    /// that keeps no record of its image (the host, amd64 until N10) or before the bootstrap.
+    fn kernel_text() -> Option<(Vaddr, Vaddr)> {
+        None
+    }
 }
 
 /// `pmap_kernel()`: the kernel's pmap.
 pub fn kernel() -> &'static Pmap {
     Backend::kernel()
+}
+
+/// The kernel text, `[__text_start, _etext)` (`KernelImage::start` and `text_end`), mapped
+/// readable for the kernel's run: what `hal::mem::randomdata::text_sample` reads (`rnd.c`'s
+/// `etext`). `None` where the backend keeps no record of the image.
+pub(crate) fn kernel_text() -> Option<(Vaddr, Vaddr)> {
+    Backend::kernel_text()
 }
 
 /// `pmap_bootstrap`: adopts the page tables the boot loader left (amd64 `%cr3`'s PML4 and its

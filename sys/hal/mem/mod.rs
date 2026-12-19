@@ -41,6 +41,13 @@ pub mod explicit_bzero;
 pub mod fdtblob;
 pub mod overlay;
 pub mod pod;
+// The boot loader's random data in the image (N7.13): wherever the pmap is.
+#[cfg(any(
+    not(target_os = "none"),
+    target_arch = "x86_64",
+    target_arch = "aarch64"
+))]
+pub mod randomdata;
 pub(crate) mod trust;
 
 pub use explicit_bzero::explicit_bzero;

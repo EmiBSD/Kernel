@@ -116,9 +116,9 @@
 //!   `rndlock` hold and one `_rs_stir_if_needed`: the C's one `arc4random_buf` of the pool,
 //!   byte for byte. `subr_suspend.c` is not ported, so nothing calls it or
 //!   `resume_randomness` yet.
-//! - `__guard_local` is `init_main.rs`'s `GUARD_LOCAL` (`!NO_PROPOLICE`: the variable
-//!   exists; Rust code has no stack protector reading it). Booted by Limine, which fills no
-//!   `PT_OPENBSD_RANDOMIZE` segment, it stays 0 and `random_start` prints the C's "warning: no
+//! - `__guard_local` is `hal::mem::randomdata`'s, asked through `guard_filled`
+//!   (`!NO_PROPOLICE`: the variable exists; Rust code has no stack protector reading it).
+//!   Booted by Limine, which fills no `PT_OPENBSD_RANDOMIZE` segment, it stays 0 and `random_start` prints the C's "warning: no
 //!   entropy supplied by boot loader"; the boot glue reports that gap (`sys/stand/mod.rs`).
 //! - `random_start` reads the 8 KB of kernel text below `etext` word by word with
 //!   `read_unaligned`. The C casts `etext` (a `char[]`) to `u_int32_t *`, which is misaligned
@@ -138,7 +138,6 @@ use hal::mem::explicit_bzero;
 use crate::crypto::chacha_private::ChachaCtx;
 use crate::crypto::sha2::{SHA512_BLOCK_LENGTH, SHA512_DIGEST_LENGTH, Sha512Ctx};
 use crate::kassert;
-use crate::kern::init_main::GUARD_LOCAL;
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_subr::uiomove;
@@ -861,9 +860,7 @@ pub fn rnd_reinit(_v: *mut c_void) {
 /// `boothowto & RB_GOODRANDOM`.
 pub fn random_start(goodseed: bool) {
     // !NO_PROPOLICE
-    // SAFETY: a read of a static the boot loader may have written; volatile so the compiler
-    // never assumes its initial value.
-    if unsafe { ptr::read_volatile(&GUARD_LOCAL) } == 0 {
+    if !hal::mem::randomdata::guard_filled() {
         printf(format_args!(
             "warning: no entropy supplied by boot loader\n"
         ));
