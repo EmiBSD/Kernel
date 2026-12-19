@@ -249,7 +249,9 @@ fn legacy_bus_dmat(bus: &FdtBusRef) -> &'static bus::BusDmaTag {
         ..*own
     }));
     let mut g = BUS_TAGS.lock();
-    // Autoconfiguration is serial: no other look made one for this bus meanwhile.
+    // The lock was not held while the tag was made (the parent's look takes it): should
+    // another look have made this bus's meanwhile, the first one kept wins and this one
+    // stays leaked, unused (autoconfiguration is serial, so none does today).
     if let Some(&(_, t)) = g.iter().find(|(b, _)| MArc::ptr_eq(b, bus)) {
         return t;
     }

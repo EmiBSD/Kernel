@@ -29827,13 +29827,12 @@ rust = "sys/kernel/dev/arm64/fdt.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/fdt.rs"]
 status = "redesigned"
-notes = "N7.11b: of_node applies the node's IOMMU through the kernel's registry (iommu_device_lookup, then iommu_device_do_map of the offer's dma_tag), kept as FdtArgs::iommu_dmat, which dmat() answers first; FdtOffer::offered no longer maps it; N7.2b1b: struct fdt_attach_args as FdtArgs, owned and 'static under Aux::Typed (reg and interrupts MArrays of M_DEVBUF, freed when the bus drops it after config_found_sm; dma_coherent for the coherent tag copy; a set-once legacy slot for bsd's presenter, scaffolding); fa_iot/fa_dmat as one immutable counted chain FdtBus/FdtBusRef (root(); child() reads a simplebus node's cells, ranges, dma-ranges and the bcm2709 fallback; step/mmap_step/dma_step are simplebus_bs_map's, _bs_mmap's and one segment of _dmamap_load_*'s walks, translate every level's step, map = translate then km::map_device; a set-once legacy slot for bsd's tags of a native simplebus); EarlyNodes (sc_early_nodes[64]); the fdt_intr_* aliases are kernel::dev::arm64::intr's. bsd's include/fdt.rs keeps LZ's FdtAttachArgs for the legacy children and is the legacy edge (adapted)"
+notes = "N7.11b: of_node applies the node's IOMMU through the kernel's registry (iommu_device_lookup, then iommu_device_do_map of the offer's dma_tag), kept as FdtArgs::iommu_dmat, which dmat() answers first; FdtOffer::offered no longer maps it; N7.2b1b: struct fdt_attach_args as FdtArgs, owned and 'static under Aux::Typed (reg and interrupts MArrays of M_DEVBUF, freed when the bus drops it after config_found_sm; dma_coherent for the coherent tag copy; until N7.11b part G a set-once legacy slot for bsd's presenter); fa_iot/fa_dmat as one immutable counted chain FdtBus/FdtBusRef (root(); child() reads a simplebus node's cells, ranges, dma-ranges and the bcm2709 fallback; step/mmap_step/dma_step are simplebus_bs_map's, _bs_mmap's and one segment of _dmamap_load_*'s walks, translate every level's step, map = translate then km::map_device; until N7.11b part G a set-once legacy slot for bsd's tags of a native simplebus, now bsd's BUS_TAGS); EarlyNodes (sc_early_nodes[64]); the fdt_intr_* aliases are kernel::dev::arm64::intr's. N7.11b part G: the legacy slots go with the last legacy FDT child (FdtArgs::legacy, FdtBus::legacy) and FdtOffer keeps dma_tag alone; bsd's include/fdt.rs (adapted) keeps only the fdt_intr_* names and the DMA half of a native bus's legacy tag, and LZ's FdtAttachArgs lives on as FdtArgs (amd64's frozen tree keeps its own, gated machine_x86)"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/fdt.rs::FdtAttachArgs"
-native = []
-kind = "dropped"
-reason = "N7.11b part G: every arm64 FDT child is the kernel's (cfdata's .native rows), which attaches with kernel::dev::arm64::fdt::FdtArgs; the stack copy the presenter lent to a legacy child had no caller left. amd64's frozen tree keeps its own (machine::fdt's alias, gated machine_x86)"
+native = ["FdtArgs"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/mainbus.rs"
