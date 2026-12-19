@@ -18,10 +18,13 @@ ENTRY(__start_phys)
 PHDRS
 {
     text    PT_LOAD;
-    rodata  PT_LOAD;
+    /* FLAGS(4) (PF_R): `.openbsd.randomdata`'s statics are atomics (hal::mem::randomdata,
+     * N7.13), so the compiler marks their section writable; the segments stay read-only, as
+     * OpenBSD's, and the image maps them so (the wipe goes through the direct map). */
+    rodata  PT_LOAD FLAGS(4);
     data    PT_LOAD;
     /* boot(8) fills this segment with random data (loadfile_elf's PT_OPENBSD_RANDOMIZE). */
-    openbsd_randomize PT_OPENBSD_RANDOMIZE;
+    openbsd_randomize PT_OPENBSD_RANDOMIZE FLAGS(4);
 }
 
 __kernel_base = 0xffffffff80000000;

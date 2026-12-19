@@ -681,6 +681,7 @@ adds an operation the C's switch lacks.
 | `struct sdmmc_task` (`func`, `arg`, `dev/sdmmc/sdmmcvar.h`) | `dev/sdmmc/sdmmcvar.h` | not a trait: the closed enum `Task` (`sdmmc_discover_task`, `sdmmc_intr_task`, `sdmmc_complete_xs`: all in the stack), run from an index queue | N7.7d | done, `sys/kernel/dev/sdmmc/sdmmcvar.rs` (`Task::Discover`, `Intr`, `Xs(slot)`) |
 | `struct sdmmc_intr_handler` (`fun`, `arg`, `dev/sdmmc/sdmmcvar.h`) | `dev/sdmmc/sdmmcvar.h` | not a trait: one function and its counted argument, as `IntrHandler::Shared` | N7.7d | done, `sys/kernel/dev/sdmmc/sdmmc_io.rs` (`sdmmc_intr_establish(.., fn(&AnyArc) -> i32, AnyArc, ..)`) |
 | `sdmmc_switch` (the SCSI adapter table of the SD memory card, `dev/sdmmc/sdmmc_scsi.c`) | `dev/sdmmc/sdmmc_scsi.c` | `ScsiAdapter`'s row (`ScsiAdapter` implemented in `kernel::dev::sdmmc::sdmmc_scsi`) | N7.7d | done, `SdmmcAdapter` in `sys/kernel/dev/sdmmc/sdmmc_scsi.rs` |
+| rnd(4)'s `randomread_filtops` and `randomwrite_filtops`, and `cdevsw[45]` | `sys/event.h`, `sys/conf.h` | `Filter<G>` (`RandomRead`, `RandomWrite`; the tables `RndFiltops<G>::READ` and `WRITE`); the switch's row stays `bsd`'s thunks until N8's `CharDevice` | N7.13 | done (the switch's row at N8) |
 
 Not traits: the per-architecture backends of `hal` (the pmaps, `bus_space`, `cpu_switch`) are
 `cfg`, one implementation per machine; only the host double needs a trait, and `MachineExec`,
@@ -1456,8 +1457,8 @@ recommended, under the user's standing order):
     `diff-openbsd` is unchanged. xtask's userland check (`tools/xtask/src/userland.rs`)
     accepts `.note.emibsd.ident` beside `.note.openbsd.ident`. The kernel reads no other
     name of a user binary by text (program-header types and the note only; the
-    `.openbsd.randomdata` of `kernel.ld` and `rnd.rs` is the kernel's own section, which
-    the boot loader fills). It is a deliberate exception to "what userland sees never
+    `.openbsd.randomdata` of `kernel.ld` and `hal::mem::randomdata` (`rnd.rs`'s until
+    N7.13) is the kernel's own section, which the boot loader fills). It is a deliberate exception to "what userland sees never
     changes" and to "ABI additions arrive only through `lz-sync:`" (CLAUDE.md): an addition
     that refuses nothing OpenBSD's userland does, limited to this one name; any further
     rename (section names, the `.openbsd.*` segments DevTools' lld maps, sysctl text) is a

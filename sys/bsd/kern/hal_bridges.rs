@@ -307,23 +307,6 @@ impl hal::vm::pmap::TlbCpus for BsdTlbCpus {
     }
 }
 
-/// `arc4random(9)` of `sys/dev/rnd.rs` (`hal::vm::pmap::Random`).
-struct BsdRandom;
-
-impl hal::vm::pmap::Random for BsdRandom {
-    fn random_u32(&self) -> u32 {
-        crate::dev::rnd::arc4random()
-    }
-
-    fn random_buf(&self, buf: &mut [u8]) {
-        crate::dev::rnd::arc4random_buf(buf);
-    }
-
-    fn enqueue_randomness(&self, val: u32) {
-        crate::dev::rnd::enqueue_randomness(val);
-    }
-}
-
 /// `printf(9)` of `sys/kern/subr_prf.rs`.
 struct BsdPrintf;
 
@@ -360,7 +343,6 @@ static KERNEL_TRAP: kernel::trap::KernelTrap<crate::kern::proc_glue::BsdProcGlue
 static BSD_PRINTF: BsdPrintf = BsdPrintf;
 #[cfg(all(machine_x86, feature = "multiprocessor"))]
 static BSD_TLB_CPUS: BsdTlbCpus = BsdTlbCpus;
-static BSD_RANDOM: BsdRandom = BsdRandom;
 
 /// The machine's clock hardware where `bsd`'s machine code is the clock
 /// (`crate::machine::cpu`'s `cpu_initclocks`, `cpu_startclock`, `setstatclockrate` and
@@ -465,7 +447,9 @@ pub fn hal_bridges_register() {
     // attach code selects; `bsd` only registers it while the kernel cannot (N9).
     let _ = hal::bridges::register_console(&kernel::dev::cons::CONSOLE);
     let _ = hal::bridges::register_printf(&BSD_PRINTF);
-    let _ = hal::bridges::register_random(&BSD_RANDOM);
+    // `arc4random(9)` (N7.13): the kernel's generator, which `hal`'s own users (the ASID
+    // allocator) reach through the slot; `bsd` only registers it while the kernel cannot (N9).
+    let _ = hal::bridges::register_random(&kernel::dev::rnd::RANDOM);
     // The start of every new thread and the kernel's own threads: `kernel::proc::fork` (N4.6a),
     // with what `fork` returns in a child, the ABI's constant (decision 56, E1).
     let _ = kernel::proc::fork::init::<crate::kern::proc_glue::BsdProcGlue>(

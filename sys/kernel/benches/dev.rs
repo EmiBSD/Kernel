@@ -104,6 +104,18 @@
 //!   row in the cell store (14,320 cells, `Cells::copy_within`), nothing drawn. On the host
 //!   the twin moves `bsd`'s store with the Mac's libc `memmove`, which the kernel never had
 //!   on arm64 (libkern's byte loop): that row's "before" is not the target's.
+//!
+//! rnd(4)'s rows (N7.13; `random(4)` is not on decision 43's list, but `arc4random` and
+//! `enqueue_randomness` sit under exec, fork, the network and every driver's interrupt), over
+//! the kernel's own generator (`kernel::dev::rnd`, not the tests' `hal::random` double) after
+//! `cold` (the first sample stirs, the others take the warm path). No "before" row exists:
+//! LZ's rnd has no host harness; these rows are the baseline for N12's messybits:
+//! - `rnd.arc4random`: one word: `rndlock`'s `Mutexed` pair at `IPL_HIGH`, the reseed count,
+//!   four bytes of the buffered keystream copied and wiped (a rekey, one ChaCha20 refill of
+//!   1 KB, every 246 words).
+//! - `rnd.arc4random_buf.256`: 256 bytes, `getentropy(2)`'s largest request, under one pair.
+//! - `rnd.enqueue`: `enqueue_randomness` warm: `cpu_rnd_messybits` (the counter read and its
+//!   bit reversal), the ring's slot, the timeout's pending test.
 
 #![forbid(unsafe_code)]
 
@@ -133,6 +145,7 @@ use kernel::dev::pv::virtioreg::{VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT
 use kernel::dev::rasops::rasops::{
     RI_VCONS, RasopsCfg, RasopsInfo, rasops_alloc_screen, rasops_init,
 };
+use kernel::dev::rnd;
 use kernel::dev::scsi::scsi_base::{scsi_xs_exec, scsi_xs_get, scsi_xs_put};
 use kernel::dev::scsi::scsi_disk::{READ_10, ScsiRw10};
 use kernel::dev::scsi::scsiconf::{Done, SCSI_DATA_IN, SCSI_NOSLEEP, XsBox, XsData};
@@ -655,6 +668,35 @@ fn event_put_read(ev: &Wseventvar<BenchGlue>, sink: &mut Sink) {
     black_box(ev.wsevent_read(sink, 0).is_ok());
 }
 
+/// The names of rnd(4)'s rows.
+const RND_ROWS: [&str; 3] = ["rnd.arc4random", "rnd.arc4random_buf.256", "rnd.enqueue"];
+
+/// rnd(4)'s rows (the module's documentation), each as `report` prints it.
+fn rnd_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    if !RND_ROWS.iter().any(|n| wanted(n)) {
+        return;
+    }
+    // After `cold`: the first sample stirs and leaves `rnd_cold`, the rest are the warm path.
+    kernel::base::reboot::COLD.store(false, std::sync::atomic::Ordering::Relaxed);
+    rnd::enqueue_randomness(0);
+    let buf = RefCell::new([0u8; 256]);
+    let benches: [(&str, &dyn Fn()); 3] = [
+        (RND_ROWS[0], &|| {
+            black_box(rnd::arc4random());
+        }),
+        (RND_ROWS[1], &|| {
+            rnd::arc4random_buf(&mut buf.borrow_mut()[..]);
+            black_box(&buf);
+        }),
+        (RND_ROWS[2], &|| rnd::enqueue_randomness(black_box(0x5eed))),
+    ];
+    for (name, f) in benches {
+        if wanted(name) {
+            report(name, measure(f, 7, Duration::from_millis(300)));
+        }
+    }
+}
+
 /// The names of rasops's rows.
 const RASOPS_ROWS: [&str; 3] = [
     "rasops.putchar32",
@@ -824,6 +866,9 @@ fn main() {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     rasops_rows(&wanted, &|name, (min, med, max)| {
+        println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
+    });
+    rnd_rows(&wanted, &|name, (min, med, max)| {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     std::process::exit(0);

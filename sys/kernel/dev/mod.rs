@@ -63,6 +63,7 @@ pub mod pci;
 pub mod pv;
 pub mod rasops;
 pub mod rd;
+pub mod rnd;
 pub mod scsi;
 pub mod sdmmc;
 pub mod sensors;

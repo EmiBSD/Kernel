@@ -25,6 +25,7 @@ where it fails today.
 |---|---|
 | `sys/dev/pv/viornd.c` | `sys/kernel/dev/pv/viornd.rs` |
 | `sys/dev/pci/ppb.c` | `sys/kernel/dev/pci/ppb.rs` |
+| `sys/dev/rnd.c` (a pseudo-device: `cdevsw[45]`, with `getentropy(2)` and the kernel's generator) | `sys/kernel/dev/rnd.rs` |
 | `sys/dev/fdt/plrtc.c` | `sys/kernel/dev/fdt/plrtc.rs` |
 | `sys/dev/ic/pluart.c` (the chip) | `sys/kernel/dev/ic/pluart.rs` |
 | `sys/arch/arm64/dev/simplebus.c` | `sys/kernel/dev/arm64/simplebus.rs` (under `#[cfg(target_arch = "aarch64")]`) |

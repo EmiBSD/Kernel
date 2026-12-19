@@ -2298,8 +2298,8 @@ re_session := "--send-after 'login:' --send 'root\\n' --send-after 'Password:' -
 # --boot-manual`: the session types at `boot> `; its fstab root is the DUID, `454649424f4f5430.a`,
 # and its /bsd has no debug sections); amd64's `efiboot-disk` line waits for N10. M16d: boot(8)
 # fills the kernel's PT_OPENBSD_RANDOMIZE segment from /etc/random.seed (RB_GOODRANDOM), so
-# random_start says "random: good seed from bootblocks" and not the Limine boot's no-entropy
-# warning. `machine dtb` is arm64's machine command (it has no `machine memory`). Part of
+# random_start (kernel::dev::rnd, N7.13) says "random: good seed from bootblocks" and not
+# "warning: no entropy supplied by boot loader" (an unfilled __guard_local). `machine dtb` is arm64's machine command (it has no `machine memory`). Part of
 # `smoke`.
 smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-amd64 efiboot-arm64 efiboot-images-arm64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
@@ -3659,7 +3659,7 @@ smoke-tpm: (build-amd64 "--features qemu") build-init-amd64
 # there before the disks, so the virtioN numbers differ per arch). viornd asks for 16 bytes one
 # tick after its attach and gets one interrupt (as OpenBSD 8.0: `irq69/viornd0:1 1` on amd64;
 # the next request is 15 << 5 s away); its words go to enqueue_randomness, rnd(4)'s entropy
-# input ring (dev/rnd.rs; OpenBSD shows no count of them to userland); the shell reads 8 KB of
+# input ring (kernel::dev::rnd; OpenBSD shows no count of them to userland); the shell reads 8 KB of
 # /dev/random (rnd(4)'s randomread, past 2048 bytes from a ChaCha20 context of its own). The
 # balloon is driven from QEMU's monitor (`--monitor-after`): `balloon 384` of the smokes'
 # 512 MB, then `balloon 512`; ten seconds after each,

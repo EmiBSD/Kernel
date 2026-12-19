@@ -306,14 +306,6 @@ pub fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
     ci
 }
 
-/// `etext` (`conf/kernel.ld`): the address of the end of the kernel text.
-pub fn etext() -> usize {
-    unsafe extern "C" {
-        /// `etext` (`conf/kernel.ld`, `PROVIDE(etext = .)` after `.text`).
-        static etext: [u8; 0];
-    }
-    core::ptr::addr_of!(etext) as usize
-}
 /// `proc0tf`: dummy trapframe for proc0.
 static PROC0TF: StaticCell<Trapframe> = StaticCell::new(Trapframe::new());
 
@@ -441,7 +433,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
         first_avail: Paddr::new(0),
         image: Some(KernelImage {
             start: Vaddr::new(ptr::addr_of!(__text_start) as usize),
-            text_end: Vaddr::new(etext()),
+            text_end: Vaddr::new(ptr::addr_of!(_etext) as usize),
             rodata_start: Vaddr::new(ptr::addr_of!(__rodata_start) as usize),
             rodata_end: Vaddr::new(ptr::addr_of!(_erodata) as usize),
             data_start: Vaddr::new(ptr::addr_of!(__data_start) as usize),
@@ -579,6 +571,9 @@ unsafe extern "C" {
     static _end: [u8; 0];
     /// `__text_start` (`conf/kernel.ld`): the first address of the kernel text, the image's.
     static __text_start: [u8; 0];
+    /// `_etext` (`conf/kernel.ld`): the end of the kernel text (`etext`, which `random_start`
+    /// samples through the pmap's record of the image, `hal::mem::randomdata::text_sample`).
+    static _etext: [u8; 0];
     /// `__rodata_start` (`conf/kernel.ld`): the first address of the read-only data.
     static __rodata_start: [u8; 0];
     /// `_erodata` (`conf/kernel.ld`): the end of the read-only data, page-aligned.

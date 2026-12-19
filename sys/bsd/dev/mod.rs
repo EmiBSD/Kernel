@@ -71,6 +71,7 @@ pub mod pckbc;
 pub mod puc;
 pub mod pv;
 pub mod rd;
+#[forbid(unsafe_code)]
 pub mod rnd;
 #[forbid(unsafe_code)]
 pub mod softraid;

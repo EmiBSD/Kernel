@@ -46,18 +46,25 @@ Public domain.
 //!   (128-bit key used twice, `tau`), which take the key as an array of exactly the bytes the
 //!   C reads (LZ: a slice and `kbits`, any value other than 256 meaning 128). A fresh context
 //!   has a zero counter and IV, which is what every C caller's context holds when it is keyed.
+//!   [`ChachaCtx::keysetup`] is the 256-bit case on a context where it lives (rnd(4) keys its
+//!   generators in place, as the C, so no keyed copy is moved and left behind; N7.13).
 //! - `chacha_ivsetup` is [`ChachaCtx::ivsetup`], with the IV and counter as `&[u8; 8]`;
 //!   `hchacha20` returns its eight words (LZ: an `&mut [u32; 8]` out parameter).
 //! - [`ChachaCtx`] zeroes its state (key words included) when dropped (`docs/IDIOMS.md`), so it
 //!   is no longer `Copy` or `PartialEq`; `chachapoly.c`'s `explicit_bzero` of its contexts
-//!   happens as they drop.
+//!   happens as they drop. Its `Debug` prints `ChachaCtx { .. }` (LZ derived it, printing
+//!   the sixteen words, key included, wherever a holder was formatted: rnd(4)'s generator
+//!   state among them).
 //! - Constant time: the rounds are additions, xors and fixed rotations on the state words; the
 //!   loops run over the round count and the message length (public), as in the C.
 
+use core::fmt;
+
 use super::wipe;
 
-/// `chacha_ctx`: the sixteen-word state (constants, key, counter, IV). Zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+/// `chacha_ctx`: the sixteen-word state (constants, key, counter, IV). Zeroed when dropped;
+/// its `Debug` prints no word of it.
+#[derive(Clone, Default)]
 pub struct ChachaCtx {
     /// `input`: the state words.
     pub input: [u32; 16],
@@ -67,6 +74,14 @@ impl Drop for ChachaCtx {
     /// Wipes the state (`docs/IDIOMS.md`: a key schedule is zeroed when dropped).
     fn drop(&mut self) {
         self.zeroize();
+    }
+}
+
+impl fmt::Debug for ChachaCtx {
+    /// `ChachaCtx { .. }`: the state holds the key, so neither `{:?}` of a value that holds a
+    /// context nor a failed assertion's message shows it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChachaCtx").finish_non_exhaustive()
     }
 }
 
@@ -83,9 +98,16 @@ impl ChachaCtx {
     /// counter and IV zero.
     pub fn new(k: &[u8; 32]) -> Self {
         let mut x = Self::default();
-        load_words(&mut x.input[..4], SIGMA);
-        load_words(&mut x.input[4..12], k);
+        x.keysetup(k);
         x
+    }
+
+    /// `chacha_keysetup(x, k, 256)` on a context where it lives: the constants and the
+    /// 32-byte key written over its first twelve words, the counter and IV left as they are
+    /// (the C's; `dev/rnd.c` keys its generators in place, so no copy of the key is moved).
+    pub fn keysetup(&mut self, k: &[u8; 32]) {
+        load_words(&mut self.input[..4], SIGMA);
+        load_words(&mut self.input[4..12], k);
     }
 
     /// `chacha_keysetup(x, k, 128)`: a context with the constants and the 16-byte key, used
@@ -232,6 +254,21 @@ mod tests {
             *b = i as u8;
         }
         k
+    }
+
+    #[test]
+    fn debug_prints_no_state_word() {
+        let x = ChachaCtx::new(&[0xab; 32]);
+        let shown = std::format!("{x:?}");
+        assert_eq!(shown, "ChachaCtx { .. }");
+        // A holder's derived `Debug` goes through it too.
+        #[derive(Debug)]
+        struct Holder {
+            _rs: ChachaCtx,
+        }
+        let held = std::format!("{:?}", Holder { _rs: x });
+        assert!(!held.contains("2880154539"), "{held}");
+        assert!(held.contains("ChachaCtx { .. }"));
     }
 
     const SUNSCREEN: &[u8] = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
@@ -431,6 +468,17 @@ mod tests {
         let mut x = ChachaCtx::new(&key32());
         x.zeroize();
         assert_eq!(x.input, [0; 16]);
+    }
+
+    #[test]
+    fn keysetup_in_place_rewrites_the_key_and_keeps_counter_and_iv() {
+        // A keyed context, its counter and IV set, keyed again where it lives: the constants
+        // and key words are the new key's (as `new` makes them), the last four words stay.
+        let mut x = rfc8439_2_4_2_ctx();
+        let tail = [x.input[12], x.input[13], x.input[14], x.input[15]];
+        x.keysetup(&[0x5a; 32]);
+        assert_eq!(x.input[..12], ChachaCtx::new(&[0x5a; 32]).input[..12]);
+        assert_eq!(x.input[12..], tail);
     }
 }
 /* </TESTS> */

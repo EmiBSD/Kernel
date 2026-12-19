@@ -511,6 +511,16 @@ N7.3d: the virtio transports are the kernel's, and the transport half of `bsd`'s
 | rd's exported statics `ROOT_IMAGE` (`rd_root_image`) and `RD_ROOT_SIZE` (`rd_root_size`), and `rdattach`, which lends the image to the kernel's rd | `sys/bsd/dev/rd.rs:123`, `:144`, `:178` (the statics in `unsafe_left`) | `rdsetroot(8)` patches the kernel image by those symbols' names; the image is memory every CPU reads with no lock, lent to the kernel as `[AtomicU64]` | N9 |
 | `RD_CD`, a name-only `Cfdriver`, and `RD_CF`, the fake `cfdata` `config_attach_by_hand` attaches rd0 with | `sys/bsd/dev/rd.rs:158` | the machine's `cfdata[]` and `cd_units` are `bsd`'s | N9.1 (the machine's table) |
 
+## rnd(4)'s legacy edge (N7.13)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The generator's functions re-exported under LZ's path (`arc4random`, `arc4random_buf`, `arc4random_uniform`, `enqueue_randomness`, `Arc4randomCtx` and the `arc4random_ctx_*` three, `random_start`, `suspend_randomness`, `resume_randomness`) | `sys/bsd/dev/rnd.rs:93` | `bsd`'s callers (pf, wg, IPsec, exec, malloc, pool, `main`, amd64's frozen files) name `crate::dev::rnd` | N9 |
+| rnd(4)'s device switch entry points `randomopen` .. `randomkqfilter` under LZ's names over the kernel's (`BsdProcGlue`, `TtyUio`) | `sys/bsd/dev/rnd.rs:100` | the machine's `cdevsw[]` is `bsd`'s (`conf.rs`'s `cdev_random_init` row 45) | N8 (`Devsw`, `CharDevice`) |
+| `getentropy(2)`'s row function `sys_getentropy(p, v, retval)`, which decodes `SysGetentropyArgs` for the kernel's `sys_getentropy(buf, nbyte)` | `sys/bsd/dev/rnd.rs:131` | the system call's row is `bsd`'s `sysent[]` (the `LegacySyscalls` hop) | N9 |
+| `bsd`'s registration of the kernel's `RANDOM` in `hal::bridges::RANDOM` (the slot `hal`'s ASID allocator and `hal::random` draw from; not a bridge, decision 39) | `sys/bsd/kern/hal_bridges.rs:448` | `hal_bridges_register` is the boot's one registration point; the kernel cannot register itself while its boot is `bsd`'s | N9 |
+| `G: ProcGlue` on `randomread`, `randomwrite` and `randomkqfilter`, only for `yield()` and the knote's type | `sys/kernel/dev/rnd.rs:935` | the scheduler's `yield` and `Knote<G>` are generic over the glue | with `ProcGlue` |
+
 ## Arriving
 
 Nothing announced.

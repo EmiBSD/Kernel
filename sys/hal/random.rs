@@ -64,10 +64,11 @@
 //! Upstream: sys/dev/rnd.c @ 3ce1f3f79392
 //! LZ: sys/dev/rnd.rs@3c62ede68802
 //!
-//! The generator (`rnd.c`'s ChaCha20 state, its entropy pool and its stirring) stays in `bsd`
-//! (`sys/dev/rnd.rs`, N7), so a word arrives through the [`Random`] bridge that `bsd`
-//! registers before `main()` on every machine (`hal_bridges_register`; bridges.toml, paid by
-//! N7). [`arc4random_uniform`] is `rnd.c`'s own function, written here over that word.
+//! The generator (`rnd.c`'s ChaCha20 state, its entropy pool and its stirring) is the
+//! kernel's (`kernel::dev::rnd`, N7.13), which `hal` cannot name, so a word arrives through
+//! the [`Random`] slot (`hal::bridges::RANDOM`), filled with the kernel's `RANDOM` before
+//! `main()` on every machine (`bsd`'s `hal_bridges_register` until N9).
+//! [`arc4random_uniform`] is `rnd.c`'s own function, written here over that word.
 //!
 //! **Before registration** there is no generator to draw from: [`arc4random`] is `panic(9)`
 //! (`"arc4random: before rnd is registered"`), never a fixed value that would turn the
@@ -77,8 +78,8 @@
 //! - `rnd.c`'s `arc4random` is reached through the existing `Random` bridge (arm64's ASID
 //!   allocator's): its reader was `hal`'s alone; this module is its public face.
 //! - `arc4random_uniform` is re-expressed over [`arc4random`] with the C's rejection of the
-//!   low `2**32 % upper_bound` values, so the result is unbiased; `bsd`'s copy in
-//!   `sys/dev/rnd.rs` stays for its legacy callers.
+//!   low `2**32 % upper_bound` values, so the result is unbiased; the kernel's own
+//!   (`kernel::dev::rnd`) serves `bsd`'s legacy callers.
 //! - N4.7b: [`enqueue_randomness`], the bridge's second member, for the terminal's
 //!   per-character call (`ttyinput`).
 //! - N6.6a0: [`arc4random_buf`], the bridge's third member (`Random::random_buf`, `rnd.c`'s

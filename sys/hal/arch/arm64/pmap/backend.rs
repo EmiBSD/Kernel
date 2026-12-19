@@ -439,9 +439,9 @@ static PMAP_VIRTUAL_SPACE_CALLED: AtomicBool = AtomicBool::new(false);
 /// `device_va` steals nothing from `virtual_avail` (the C's `pmap_bootstrap_bs_map` is the
 /// bus's map only around `consinit`).
 static VIRTUAL_AVAIL_HANDED: AtomicBool = AtomicBool::new(false);
-/// The kernel image's first virtual address, its end and its physical-minus-virtual offset
-/// (`BootstrapParams::image`, see the deviations).
-static IMAGE: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+/// The kernel image's first virtual address, its end, its physical-minus-virtual offset and
+/// the end of its text (`BootstrapParams::image`, see the deviations).
+static IMAGE: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 /// `mappings_allocated`: vp tables allocated for the kernel.
 static MAPPINGS_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 /// `pted_allocated`: pages of descriptors allocated for the kernel.
@@ -815,8 +815,8 @@ pub fn switch_mmu_kernel_table() {
     //   `tlbi vmalle1is` dropping the global entries cached before it. So the return address, the
     //   code after the block, the stack and every Rust reference stay mapped; only the image's
     //   permissions change, tighter: no Rust code writes the text or the read-only data (the
-    //   boot seed in `.openbsd.randomdata` is wiped through another mapping), and nothing
-    //   executes from the data.
+    //   boot seed in `.openbsd.randomdata` is wiped through the direct map,
+    //   `hal::mem::randomdata::clear_seeds`), and nothing executes from the data.
     // - Registers: `x0` carries `ttbr1` and the routine leaves it; `blr` clobbers `x30`; the
     //   routine touches no other register, no stack and no condition flag. Memory is a
     //   clobber: the translations change.
@@ -1735,6 +1735,7 @@ impl PmapBackend for Backend {
         IMAGE[0].store(img.start.as_usize(), Ordering::Relaxed);
         IMAGE[1].store(img.end.as_usize(), Ordering::Relaxed);
         IMAGE[2].store(img.phys_off, Ordering::Relaxed);
+        IMAGE[3].store(img.text_end.as_usize(), Ordering::Relaxed);
         let pages = KERNEL_PMAP.pages();
 
         let (tcr, ttbr1, mmfr0): (u64, u64, u64);
@@ -2331,6 +2332,16 @@ impl PmapBackend for Backend {
             IMAGE[2].load(Ordering::Relaxed),
         );
         (start.wrapping_add(off)..end.wrapping_add(off)).contains(&pa.as_usize())
+    }
+
+    /// The text's bounds the bootstrap recorded (`image_layout_ok` checked `start < text_end`),
+    /// none before it.
+    fn kernel_text() -> Option<(Vaddr, Vaddr)> {
+        let (start, text_end) = (
+            IMAGE[0].load(Ordering::Relaxed),
+            IMAGE[3].load(Ordering::Relaxed),
+        );
+        (start != 0).then(|| (Vaddr::new(start), Vaddr::new(text_end)))
     }
 
     /// `pmap_fault_fixup`: this function exists to do software referenced/modified emulation.
