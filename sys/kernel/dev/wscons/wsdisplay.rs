@@ -328,7 +328,7 @@ use crate::base::prf::printf;
 use crate::base::task::{Task, TaskqRef, task_add, taskq_create, taskq_del_barrier, taskq_destroy};
 use crate::dev::cons::{CN_LOWPRI, ConsDev, ConsReg, cn_is, cn_register, cn_select, cn_tab};
 use crate::dev::device::{
-    Aux, DV_TTY, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    Aux, Bus, DV_TTY, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
 };
 #[cfg(feature = "wsdisplay_compat_usl")]
 use crate::dev::wscons::wsdisplay_compat_usl::{
@@ -550,6 +550,15 @@ impl WsDisplayArgs {
             Aux::Legacy(_) => None,
         }
     }
+}
+
+/// config(8)'s `wsemuldisplaydev` attribute: the bus a display driver offers its wsdisplay on, for its
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus`; its arguments are [`WsDisplayArgs`].
+pub struct WsEmulDisplayDev;
+
+impl Bus for WsEmulDisplayDev {
+    type Args = WsDisplayArgs;
+    const MISS: &'static str = "not a display";
 }
 
 /// `wsdisplay_console_conf`: the console screen's text operations, type, emulation and

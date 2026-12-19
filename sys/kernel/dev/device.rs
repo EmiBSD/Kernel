@@ -116,6 +116,10 @@
 //!   probe of 0, and at attach the bus's own panic, [`Bus::MISS`]) and the downcast of the
 //!   softc, lent to `attach`, `detach` and `activate` as the C's first line casts `self`. A
 //!   driver on the wrong bus does not compile; `docs/DRIVERS.md` is the guide.
+//! - N7.14b: [`Root`], the bus of `config_rootfound(name, NULL)` (mainbus(4), softraid(4)),
+//!   whose arguments are `()`; every native driver is a [`Driver`] since, and a hand-written
+//!   [`DriverOps`] outside this file and the tests is refused (`cargo xtask drivers
+//!   --check`, U92).
 
 use core::any::Any;
 use core::marker::PhantomData;
@@ -671,6 +675,16 @@ pub trait Bus: 'static {
     /// The end of the panic of an attach handed another bus's arguments,
     /// `"<xname>: <MISS>"` (autoconfiguration never does: the probe answered 0).
     const MISS: &'static str;
+}
+
+/// The root of the device tree (`config_rootfound(name, NULL)`): the bus of a driver attached
+/// at the root, `mainbus0 at root`, `softraid0 at root`. It hands its child no arguments, so
+/// the root's caller passes `Aux::Typed(&())`.
+pub struct Root;
+
+impl Bus for Root {
+    type Args = ();
+    const MISS: &'static str = "not attached at the root";
 }
 
 /// A driver: the C's `struct cfattach` with its `struct cfdriver`, typed by its bus and its

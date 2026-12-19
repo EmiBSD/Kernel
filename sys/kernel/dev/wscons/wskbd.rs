@@ -323,8 +323,8 @@ use crate::base::log::LOG_WARNING;
 use crate::base::prf::{printf, unported};
 use crate::base::task::{SYSTQ, Task, task_add, taskq_del_barrier};
 use crate::dev::device::{
-    Aux, ConfigRow, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match,
-    UNCONF, UnitTable,
+    Aux, Bus, ConfigRow, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, DriverOps, Ident, M_DEVBUF,
+    Match, UNCONF, UnitTable,
 };
 use crate::dev::wscons::wsdisplay::{
     WSDISPLAY_SCROLL_BACKWARD, WSDISPLAY_SCROLL_FORWARD, WSDISPLAY_SCROLL_RESET, WsConsKbd,
@@ -748,6 +748,15 @@ impl WsKbdArgs {
             Aux::Legacy(_) => None,
         }
     }
+}
+
+/// config(8)'s `wskbddev` attribute: the bus a keyboard driver offers its wskbd on, for its
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus`; its arguments are [`WsKbdArgs`].
+pub struct WsKbdDev;
+
+impl Bus for WsKbdDev {
+    type Args = WsKbdArgs;
+    const MISS: &'static str = "not a keyboard";
 }
 
 /// The driver: `wskbd_cd` (`"wskbd"`, `DV_TTY`) with `wskbd_ca`, for the glue `G`.

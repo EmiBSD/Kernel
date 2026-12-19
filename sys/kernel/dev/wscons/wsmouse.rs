@@ -294,8 +294,8 @@ use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::dev::device::{
-    Aux, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UNCONF,
-    UnitTable,
+    Aux, Bus, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match,
+    UNCONF, UnitTable,
 };
 use crate::dev::wscons::wsevent::{Wseventvar, wsevent_kqfilter};
 use crate::dev::wscons::wsmouseinput::{
@@ -459,6 +459,15 @@ impl WsMouseArgs {
             Aux::Legacy(_) => None,
         }
     }
+}
+
+/// config(8)'s `wsmousedev` attribute: the bus a pointer driver offers its wsmouse on, for its
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus`; its arguments are [`WsMouseArgs`].
+pub struct WsMouseDev;
+
+impl Bus for WsMouseDev {
+    type Args = WsMouseArgs;
+    const MISS: &'static str = "not a mouse";
 }
 
 /// The memory of the multitouch slots, made outside the input's lock ([`mt_alloc`]) and
