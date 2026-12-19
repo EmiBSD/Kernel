@@ -3380,21 +3380,9 @@ adapted_by = ["sys/kernel/dev/diskmap.rs"]
 notes = "N7.1d: diskmap(4) is the kernel's (sys/kernel/dev/diskmap.rs); this file is rewritten as five wrappers, the cdevsw entry points as concrete functions over BsdProcGlue with LZ's names and signatures, so that cdevsw[90].d_ioctl and kern_pledge.rs's DIOCMAP comparison name one function's address. adapted, not an [[extra]]: it is LZ's module, whose items keep their names and signatures and only reach the redesigned kernel module (docs/SCAFFOLDING.md, N7.3c)"
 
 [[module]]
-rust = "sys/bsd/dev/fdt/gpiokeys.rs"
-lz = ["sys/dev/fdt/gpiokeys.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/sensors.rs", "sys/kernel/dev/ofw/ofw_pinctrl.rs", "sys/kernel/dev/fdt/simplefb.rs"]
-
-[[module]]
 rust = "sys/bsd/dev/fdt/ipmi_fdt.rs"
 lz = ["sys/dev/fdt/ipmi_fdt.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/dev/fdt/plgpio.rs"
-lz = ["sys/dev/fdt/plgpio.rs"]
-status = "inherited"
-
 
 [[module]]
 rust = "sys/bsd/dev/firmload.rs"
@@ -4914,11 +4902,6 @@ crate = "hal"
 lz = ["sys/dev/ofw/fdt.rs"]
 status = "redesigned"
 notes = "N7.2b0: the bootloader's device tree as bytes, the raw reads of LZ's fdt.rs (be32, cstr, the header's fields, a property's value) replaced by one view: probe(p) records the first pointer (another later, or a first one after fdtblob::seal, is panic(9)) and answers fh_size when the magic is FDT's; adopt() makes the &'static [u8] of the whole blob once (OnceStatic); one unsafe (bytes), the boot's word a paragraph of sys/hal/mem/trust.rs; review fixes: with_boot_mut (the boot's one mutable view, before adopt, refused after it or after the seal, no probe/adopt while it lives, a refused adopt leaving LENT in place; with_bytes_mut, the second unsafe) for boot(8)'s wipe of the softraid boot UUID and key, probe takes the pointer (its provenance kept, stand's FDT_COPY named in the SAFETY), seal() called first by hal_bridges_register instead of reading the KcopyToken"
-
-[[module]]
-rust = "sys/bsd/dev/ofw/ofw_gpio.rs"
-lz = ["sys/dev/ofw/ofw_gpio.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/ofw/ofw_misc.rs"
@@ -30768,6 +30751,34 @@ kind = "dropped"
 reason = "not in the C: LZ mapped the early console on the boot glue's identity block and moved it into the kernel half at pmap_init; the console is mapped in the kernel half from pmap_bootstrap on (pluartcnattach through kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), so nothing remaps it"
 
 [[module]]
+rust = "sys/kernel/dev/fdt/gpiokeys.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/gpiokeys.rs"]
+status = "redesigned"
+notes = "N7.12b part C: gpiokeys(4) as a kernel Driver on the Fdt bus, generic over the process glue for powerbutton_event::<G> (row 50's Cfdata::native over BsdProcGlue with the stub GPIOKEYS_CD); struct gpiokeys_softc as GpiokeysCore (the sensor device, the name, the keys in an MArray in the tree's order, walked backwards for the C's SLIST order), leaked once, the softc empty (GpiokeysDev); struct gpiokeys_key as Key (key_func an Option<KeyFunc>, the pin ofw_gpio's Cells in place, the label in place, key_ih the attach's local), counted; the interrupt and the sensor task over the key's AnyArc (IntrHandler::Shared, sensor_task_register_shared), the word-form sensor_task_register gone; LID_ACTION the kernel's sysctl; a polled power key registers gpiokeys_update_key as the C (bug 1713 kept, F5); bsd's six unsafe gone"
+[[module.fn]]
+lz = "sys/dev/fdt/gpiokeys.rs::GpiokeysKey"
+native = ["Key"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/gpiokeys.rs::GpiokeysSoftc"
+native = ["GpiokeysCore", "GpiokeysDev"]
+kind = "split"
+lines = "L128-L141"
+[[module.fn]]
+lz = "sys/dev/fdt/gpiokeys.rs::GPIOKEYS_CA"
+native = ["GpiokeysDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::GPIOKEYS"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/gpiokeys.rs::GPIOKEYS_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::GPIOKEYS_CD", "GPIOKEYS_UNITS"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/fdt/gpiokeys.rs::desc"
+native = ["gpiokeys_key"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/fdt/pciecam.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pciecam.rs"]
@@ -31108,6 +31119,48 @@ kind = "split"
 lz = "sys/dev/fdt/simplefb.rs::simplefb_init_cons"
 native = ["simplefb_cnattach", "sys/bsd/arch/arm64/arm64/machdep.rs::simplefb_init_cons"]
 kind = "split"
+
+[[module]]
+rust = "sys/kernel/dev/fdt/plgpio.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/plgpio.rs"]
+status = "redesigned"
+notes = "N7.12b part C: plgpio(4) as a kernel Driver on the Fdt bus (PLGPIO, row 49's Cfdata::native with the stub PLGPIO_CD); struct plgpio_softc as Plgpio (the Mmio<Pl061> mapping), counted and handed to ofw_gpio's registry as the controller's AnyArc cookie, the softc empty (PlgpioDev); HREAD1/HWRITE1/HSET1/HCLR1 as Mmio reads and writes (GPIODIR a Reg, GPIODATA(pin) a computed offset); the pin cells ofw_gpio's Cells (a missing flags cell reads 0, bug 1711); bsd's six unsafe gone"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::PlgpioSoftc"
+native = ["Plgpio", "PlgpioDev"]
+kind = "split"
+lines = "L76-L93"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::PlgpioSoftc::hread1"
+native = []
+kind = "dropped"
+reason = "HREAD1: the chip's Mmio<Pl061>::read/read_at, called where the C reads (a controller whose registers did not map never registers, so LZ's 0-on-unmapped path has no case)"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::PlgpioSoftc::hwrite1"
+native = []
+kind = "dropped"
+reason = "HWRITE1: the chip's Mmio<Pl061>::write/write_at, called where the C writes (plgpio_set_pin)"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::PlgpioSoftc::hset1"
+native = ["Plgpio::set_dir"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::PlgpioSoftc::hclr1"
+native = ["Plgpio::set_dir"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::PLGPIO_CA"
+native = ["PLGPIO", "PlgpioDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::PLGPIO_CD"
+native = ["sys/bsd/arch/arm64/conf/ioconf.rs::PLGPIO_CD", "PLGPIO_UNITS"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/fdt/plgpio.rs::softc"
+native = ["chip"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/fdt/plrtc.rs"
@@ -32961,6 +33014,10 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/sys/sensors.rs::KsensorsHead"
 native = ["Ksensordev"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_sensors.rs::sensor_task_register"
+native = ["sensor_task_register_shared"]
 kind = "merged"
 
 [[module]]

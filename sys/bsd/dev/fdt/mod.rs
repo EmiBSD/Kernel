@@ -27,11 +27,10 @@
 //! the firmware's frame buffer, `simplefb* at fdt?` (M13), since N7.9a/c; `pciecam`, the
 //! generic ECAM PCIe host bridge (`pciecam* at fdt?`, M12), is the kernel's since N7.5d
 //! (`kernel::dev::fdt::pciecam`);
-//! `plgpio` is the PL061 GPIO controller (`plgpio* at fdt? early 1`) and `gpiokeys` the keys
-//! on GPIO pins (`gpiokeys* at fdt?`, M16f).
+//! `plgpio`, the PL061 GPIO controller (`plgpio* at fdt? early 1`), and `gpiokeys`, the keys
+//! on GPIO pins (`gpiokeys* at fdt?`, M16f), are the kernel's since N7.12b
+//! (`kernel::dev::fdt::plgpio`, `kernel::dev::fdt::gpiokeys`).
 //! `ipmi_fdt` is ipmi(4) on an `ipmi-kcs` node (`ipmi* at fdt?`, M16e).
 
-pub mod gpiokeys;
 pub mod ipmi_fdt;
-pub mod plgpio;
 /* </CODE> */

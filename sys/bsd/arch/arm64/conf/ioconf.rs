@@ -84,9 +84,7 @@ use crate::dev::acpi::ipmi_acpi::IPMI_ACPI_CA;
 use crate::dev::acpi::pluart_acpi::PLUART_ACPI_CA;
 use crate::dev::audio::{AUDIO, AUDIO_CD};
 use crate::dev::bio::bioattach;
-use crate::dev::fdt::gpiokeys::{GPIOKEYS_CA, GPIOKEYS_CD};
 use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
-use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ipmi::IPMI_CD;
 use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
@@ -130,7 +128,9 @@ use kernel::dev::arm64::cpu::CpuDriver;
 use kernel::dev::arm64::efi_machdep::EFI;
 use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
+use kernel::dev::fdt::gpiokeys::GpiokeysDriver;
 use kernel::dev::fdt::pciecam::PCIECAM;
+use kernel::dev::fdt::plgpio::PLGPIO;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
 use kernel::dev::fdt::simplefb::SimplefbDriver;
@@ -262,6 +262,21 @@ pub static VIOGPU_CD: Cfdriver = Cfdriver::new(b"viogpu", DV_DULL, 0);
 
 /// The kernel's viogpu over `bsd`'s glue, as [`SIMPLEFB`].
 static VIOGPU: ViogpuDriver<crate::kern::proc_glue::BsdProcGlue> = ViogpuDriver::new();
+
+/// `plgpio_cd`: the name `cfdata[49]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::fdt::plgpio::PLGPIO`, the row's `Cfdata::native`, N7.12b). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static PLGPIO_CD: Cfdriver = Cfdriver::new(b"plgpio", DV_DULL, 0);
+
+/// `gpiokeys_cd`: the name `cfdata[50]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::fdt::gpiokeys::GpiokeysDriver`, the row's `Cfdata::native`, N7.12b).
+/// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static GPIOKEYS_CD: Cfdriver = Cfdriver::new(b"gpiokeys", DV_DULL, 0);
+
+/// The kernel's gpiokeys(4) over `bsd`'s glue (the power button's signal to init):
+/// scaffolding until the process glue is the kernel's (docs/SCAFFOLDING.md).
+static GPIOKEYS: kernel::dev::device::Typed<GpiokeysDriver<BsdProcGlue>> =
+    kernel::dev::device::Typed::NEW;
 
 /// `agintc_cd` and `agintcmsi_cd`: the names `cfdata[51]` and `cfdata[52]` print in UKC's
 /// listings; the drivers are the kernel's (`kernel::dev::arm64::agintc`, the rows'
@@ -1192,9 +1207,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_FDT,
         0,
     ),
-    // 49: plgpio* at fdt? early 1
+    // 49: plgpio* at fdt? early 1 (the kernel's driver, N7.12b)
     Cfdata::new(
-        &PLGPIO_CA,
+        &CFATTACH_NATIVE,
         &PLGPIO_CD,
         0,
         FSTATE_STAR,
@@ -1203,10 +1218,11 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
-    // 50: gpiokeys* at fdt?
+    )
+    .native(&PLGPIO),
+    // 50: gpiokeys* at fdt? (the kernel's driver, N7.12b)
     Cfdata::new(
-        &GPIOKEYS_CA,
+        &CFATTACH_NATIVE,
         &GPIOKEYS_CD,
         0,
         FSTATE_STAR,
@@ -1215,7 +1231,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
+    )
+    .native(&GPIOKEYS),
     // 51: agintc* at fdt? early 1 (the kernel's driver, N7.2a3)
     Cfdata::new(
         &CFATTACH_NATIVE,
