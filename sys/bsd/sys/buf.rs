@@ -252,8 +252,9 @@ impl BufLegacy for Buf {
 fn legacy_ref(bp: &Buf) -> &'static Buf {
     let p: *const Buf = bp;
     // SAFETY: `bp` is busy and its token is the caller's or parked in it (each caller's own
-    // state, above). Either `bp` is a `bufpl` item an owning list keeps (`bufhead`, or
-    // physio's own) and that token holds a counted link to it: the
+    // state, above). Either `bp` is a `bufpl` item an owning list keeps (`bufhead`,
+    // physio's own, or the kernel softraid's: a discipline's list of its ccbs' headers and
+    // `sr_rw`'s own) and that token holds a counted link to it: the
     // owner refuses to free a counted element (`hal::ds::owned`'s I4) and a pool item never
     // moves, so the item stays at this address, initialised, while the token lives, parked
     // or held. Or no list owns it, and then it is a buffer a driver embeds, which is
