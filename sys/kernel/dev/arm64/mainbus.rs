@@ -45,9 +45,13 @@
 //! LZ: sys/arch/arm64/dev/mainbus.rs@e8249449d905
 //!
 //! ## Redesign
-//! - `mainbus_ca`/`mainbus_cd` -> [`MAINBUS`], a [`DriverOps`] (decision 46): its probe is
+//! - `mainbus_ca`/`mainbus_cd` -> [`MAINBUS`], a `DriverOps` (decision 46): its probe is
 //!   `mainbus_match`'s 1, its attach [`mainbus_attach`]; `cfdata[]`'s row 0 names it
 //!   (`Cfdata::native`) with a stub `Cfdriver` of the name (`bsd`'s `conf/ioconf.rs`).
+//!   N7.14b (U92, U494): a [`Driver`] on the device tree's [`Root`], whose arguments are `()`,
+//!   the C's `config_rootfound("mainbus", NULL)`: `cpu_configure` hands the kernel's
+//!   `config_rootfound` `Aux::Typed(&())` (the shim's null `void *`, `Aux::Legacy(0)`, and the
+//!   legacy header made for `mainbus0` went), and a probe given anything else answers 0.
 //! - `struct mainbus_softc` (a zeroed softc LZ wrote through `Cell`s: the root node, the two
 //!   tags, the cells of the pass, the root's `ranges`, the pass under way and the early nodes)
 //!   -> attach locals ([`Attach`], lent by `&mut` to the passes) and a softc, [`Mainbus`],
@@ -84,7 +88,7 @@
 
 use core::sync::atomic::Ordering;
 
-use hal::mem::malloc::{M_NOWAIT, MArc, MArray, MBox};
+use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use libkern::string::strlcpy::strlcpy;
@@ -97,8 +101,8 @@ use crate::dev::arm64::fdt::{EarlyNodes, FdtArgs, FdtBus, FdtBusRef};
 use crate::dev::arm64::intr::arm_intr_init_fdt;
 use crate::dev::autoconf::{Print, config_found, config_found_sm, config_mountroot};
 use crate::dev::device::{
-    Aux, DV_DULL, Deferred, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, QUIET, UNCONF,
-    UnitTable,
+    Aux, DV_DULL, Deferred, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, QUIET, Root, Typed,
+    UNCONF, UnitTable,
 };
 use crate::dev::ofw::fdt::{
     OF_child, OF_finddevice, OF_getprop, OF_getpropint, OF_getproplen, OF_is_compatible,
@@ -153,7 +157,7 @@ pub struct Attach {
 pub struct MainbusDriver;
 
 /// The driver `cfdata[]`'s `mainbus0 at root` row names (`Cfdata::native`).
-pub static MAINBUS: MainbusDriver = MainbusDriver;
+pub static MAINBUS: Typed<MainbusDriver> = Typed::NEW;
 
 /// `mainbus_cd`'s `cd_devs`.
 static MAINBUS_UNITS: UnitTable = UnitTable::new();
@@ -168,35 +172,25 @@ pub fn mainbus_match() -> i32 {
     1
 }
 
-impl DriverOps for MainbusDriver {
-    fn name(&self) -> &'static [u8] {
-        b"mainbus"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for MainbusDriver {
+    const NAME: &'static [u8] = b"mainbus";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Root;
+    type Softc = Mainbus;
+
+    fn units() -> &'static UnitTable {
         &MAINBUS_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        let sc = Mainbus {
+    fn softc(_id: &Ident<'_>) -> Mainbus {
+        Mainbus {
             bus: FdtBus::root(),
             done: OnceStatic::new(),
-        };
-        match MArc::new(M_DEVBUF, M_NOWAIT, sc) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, _aux: &Aux<'_>) -> i32 {
+    fn probe(_parent: Option<&DevRef>, _m: &Match, _args: &()) -> i32 {
         mainbus_match()
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, _aux: &Aux<'_>) {
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &Mainbus, _args: &()) {
         mainbus_attach(dev);
     }
 }
@@ -544,12 +538,14 @@ pub(crate) mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, format};
 
+    use hal::mem::malloc::MArc;
+
     use super::*;
     use crate::dev::arm64::simplebus::SIMPLEBUS;
     use crate::dev::autoconf::config_process_deferred_mountroot;
     use crate::dev::autoconf::config_rootfound;
     use crate::dev::autoconf::tests::{add_row, row_loc, setup_root};
-    use crate::dev::device::FSTATE_STAR;
+    use crate::dev::device::{DriverOps, FSTATE_STAR};
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use crate::testutil;
 
@@ -600,7 +596,7 @@ pub(crate) mod tests {
             MArc::erase(MArc::new(M_DEVBUF, M_NOWAIT, ()).expect("softc"))
         }
         fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-            let Some(fa) = FdtArgs::of_aux(aux) else {
+            let Some(fa) = aux.downcast_ref::<FdtArgs>() else {
                 return 0;
             };
             let mut buf = [0u8; 16];
@@ -616,7 +612,7 @@ pub(crate) mod tests {
             i32::from(yes)
         }
         fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-            let fa = FdtArgs::of_aux(aux).expect("an FDT child");
+            let fa = aux.downcast_ref::<FdtArgs>().expect("an FDT child");
             assert!(MArc::ptr_eq(&fa.bus, softc_bus(dev)) || fa.bus.parent().is_some());
             printf(format_args!("\n"));
             LOG.lock()
@@ -767,7 +763,7 @@ pub(crate) mod tests {
             "\"off\" at",
         ];
         let before: Vec<usize> = lines.iter().map(|l| count(l)).collect();
-        let root = config_rootfound(b"mainbus", &Aux::Legacy(0)).expect("mainbus0");
+        let root = config_rootfound(b"mainbus", &Aux::Typed(&())).expect("mainbus0");
         assert_eq!(root.xname(), "mainbus0");
         assert_eq!(testutil::printf_count(": b1b,test-board\n"), printed + 1);
         let want = [
@@ -811,7 +807,7 @@ pub(crate) mod tests {
         let _t = tree(true, true);
         hal::cpu::set_hwid(1);
         let _ = take_offers();
-        let _root = config_rootfound(b"mainbus", &Aux::Legacy(0)).expect("mainbus0");
+        let _root = config_rootfound(b"mainbus", &Aux::Typed(&())).expect("mainbus0");
         config_process_deferred_mountroot();
         let offers = take_offers();
         let count = |path: &[u8]| offers.iter().filter(|&&n| n == node(path)).count();
@@ -850,7 +846,7 @@ pub(crate) mod tests {
         let _t = tree(false, false);
         hal::cpu::set_hwid(0x100);
         let unknown = testutil::printf_count(": unknown model\n");
-        let _root = config_rootfound(b"mainbus", &Aux::Legacy(0)).expect("mainbus0");
+        let _root = config_rootfound(b"mainbus", &Aux::Typed(&())).expect("mainbus0");
         assert_eq!(testutil::printf_count(": unknown model\n"), unknown + 1);
         let log = take_log();
         assert!(!log.iter().any(|l| l.starts_with("efi")), "{log:?}");
@@ -883,6 +879,23 @@ pub(crate) mod tests {
             testutil::printf_count("node 777777 at b1bbus0"),
             numbered + 1
         );
+    }
+
+    #[test]
+    fn mainbus_is_found_with_the_roots_arguments_only() {
+        // N7.14b (U494): `Root`'s arguments are `()`; the shim's null `void *`
+        // (`Aux::Legacy(0)`) and another bus's arguments are a probe of 0, so the root is not
+        // configured and nothing attaches; with `()` it is mainbus0.
+        let _m = machine();
+        let _t = tree(true, true);
+        let not = "root device mainbus not configured\n";
+        let before = testutil::printf_count_here(not);
+        assert!(config_rootfound(b"mainbus", &Aux::Legacy(0)).is_none());
+        assert!(config_rootfound(b"mainbus", &Aux::Typed(&0u32)).is_none());
+        assert_eq!(testutil::printf_count_here(not), before + 2);
+        assert!(MAINBUS_UNITS.get(0).is_none(), "no mainbus0 attached");
+        let root = config_rootfound(b"mainbus", &Aux::Typed(&())).expect("mainbus0");
+        assert_eq!(root.xname(), "mainbus0");
     }
 }
 /* </TESTS> */

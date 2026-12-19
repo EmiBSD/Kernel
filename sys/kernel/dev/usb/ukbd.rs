@@ -829,7 +829,7 @@ mod tests {
     use sysdefs::dev::wscons::ksym::KB_SV;
 
     static UKBD: Typed<UkbdDriver<Kg>> = Typed::NEW;
-    static WSKBD: WskbdDriver<Kg> = WskbdDriver::new();
+    static WSKBD: Typed<WskbdDriver<Kg>> = Typed::NEW;
 
     /// The keyboard's device with ukbd attached under uhidev, the console keyboard when
     /// `console` (`ukbd_cnattach` before it), with a `wskbd` child when `wskbd`: `hidkbd`'s

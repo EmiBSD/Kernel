@@ -364,7 +364,8 @@
 //!   sensors' task out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
 //!   [`sr_detach`] are [`SoftraidDriver`]'s, generic over the process glue as sd's
 //!   (`bsd`'s glue file holds its `Typed` static for `cfdata[]`); it attaches below
-//!   [`SoftraidRoot`], `config_rootfound("softraid")`'s bus of no arguments.
+//!   [`Root`], `config_rootfound("softraid")`'s bus of no arguments (N7.14b: the device
+//!   tree's one root marker, which mainbus(4) shares; it was `SoftraidRoot` here).
 //! - Part D (the door for N8, U204): `sr_discipline_init`'s `'C'` and `0x1C` arms ask the
 //!   factory `bsd`'s glue registers ([`SrLegacyDisciplines`], a bridge until N8), whose
 //!   CRYPTO and RAID 1C implement [`SrDiscipline`] like the kernel's. For them the trait's
@@ -441,8 +442,8 @@ use crate::crypto::md5::Md5Ctx;
 use crate::dev::autoconf::{config_detach, config_found, config_suspend};
 use crate::dev::bio::{bio_error, bio_register, bio_status_init};
 use crate::dev::device::{
-    Aux, Bus, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DevRef, Devclass, Device, Driver,
-    Ident, Match, UnitTable,
+    Aux, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DevRef, Devclass, Device, Driver,
+    Ident, Match, Root, UnitTable,
 };
 use crate::dev::disk::{
     DiskRef, blktochr, disk_next, duid_iszero, findblkname, rootduid, set_rootduid,
@@ -631,15 +632,6 @@ impl SrAdapter {
 /// being the opening. It holds the volume, which holds the pool:
 /// [`Discipline::take_iopool`] at `sr_discipline_free` breaks the cycle.
 pub struct SrIo(SdRef);
-
-/// The root softraid attaches at (`softraid0 at root`, `config_rootfound("softraid")`):
-/// it hands its child no arguments.
-pub struct SoftraidRoot;
-
-impl Bus for SoftraidRoot {
-    type Args = ();
-    const MISS: &'static str = "not softraid's root";
-}
 
 /// softraid(4)'s driver (`softraid_ca`, `softraid_cd`) over the process glue `G`; `bsd`'s
 /// glue names it in `cfdata[]` through its `Typed` static.
@@ -5962,7 +5954,7 @@ impl<G: ProcGlue> Driver for SoftraidDriver<G> {
     const NAME: &'static [u8] = b"softraid";
     const CLASS: Devclass = DV_DULL;
     const MODE: i32 = CD_COCOVM;
-    type Bus = SoftraidRoot;
+    type Bus = Root;
     type Softc = SrSoftc;
 
     fn units() -> &'static UnitTable {

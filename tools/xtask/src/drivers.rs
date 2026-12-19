@@ -42,14 +42,15 @@
 //!    instead of a table: a `static NAME: Cfdata = Cfdata::new(..).native(&S)` under
 //!    [`GLUE_DIR`] whose `S` is that file's `Typed<D<Glue>>` ([`hand_rows`], N7.12b);
 //! 2. more hand-written `impl DriverOps` (outside `sys/kernel/dev/device.rs`, test code and
-//!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], a ratchet that only falls: the rest of
-//!    the native drivers move to `Driver` at N7.14 (U92), and a new driver is a `Driver`;
+//!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], 0 since N7.14 moved the last eighteen
+//!    native drivers to `Driver` (U92): a driver is a `Driver`;
 //! 3. a driver file outside the directory of its sources' name: `sys/kernel/dev/<dir>/` is
 //!    LZ's (or, for an `[[extra]]` with `upstream`, the C's) `sys/dev/<dir>/`,
 //!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1)), and a driver
 //!    directory of the C outside `sys/dev/` ([`TOP_DIRS`]: `sys/scsi/`) is
 //!    `sys/kernel/dev/<its name>/`;
-//! 4. a driver file that names `bsd`, or of `hal` anything but [`HAL_ALLOWED`].
+//! 4. a driver file that names `bsd`, or of `hal` anything but [`HAL_ALLOWED`] and, for the
+//!    machine's own drivers alone, what [`MACHINE_ALLOWED`] gives that file.
 //!
 //! `--untested`: every driver name of a table that no smoke recipe's `--expect` names as a
 //! unit (`name` and a digit), the list N7's close carries (docs/ZERO_UNSAFE.md 0.8).
@@ -88,10 +89,10 @@ const IOCONFS: [(&str, &str); 2] = [
     ("arm64", "sys/bsd/arch/arm64/conf/ioconf.rs"),
 ];
 
-/// The hand-written `impl DriverOps` left (N7.6: eighteen, the native drivers before the typed
-/// model that U92 leaves to N7.14's sweep, simplefb and viogpu of N7.9ac4 among them). Only
-/// falls; `--check` says when it can.
-const DRIVEROPS_CEILING: usize = 18;
+/// The hand-written `impl DriverOps` allowed: none since N7.14 (N7.6 counted eighteen, the
+/// native drivers before the typed model, which U92 left to N7.14's sweep). A ratchet at its
+/// floor: every one is a finding.
+const DRIVEROPS_CEILING: usize = 0;
 
 /// What of `hal` a driver file may name (rule 4), each a module or an item with what is
 /// under it: registers, DMA memory, locks, allocation and handles, the lists and pins, the
@@ -104,8 +105,10 @@ const DRIVEROPS_CEILING: usize = 18;
 /// establishes as the C's `softintr_establish` (usb(4)); and, by the user's decision of
 /// 2026-12-17 (N7.10b, F1), `hal::cpu::trap::console_break`, ukbd(4)'s debugger key; and, by the user's F1 of 2026-12-17
 /// (N7.10c), `hal::user::XsKcopyToken`, the copy of a SCSI transfer's data the kernel has
-/// only as an address, which the midlayer (`sys/kernel/dev/scsi/scsiconf.rs`) holds.
-const HAL_ALLOWED: [&str; 21] = [
+/// only as an address, which the midlayer (`sys/kernel/dev/scsi/scsiconf.rs`) holds; and, by
+/// the user's F2 of 2026-12-19 (N7.14b), four names each one driver's C needs: `hal`'s frame
+/// buffer type, the console's `ncpus` and the two debugger entries of the wscons layer.
+const HAL_ALLOWED: [&str; 25] = [
     "dev::mmio",
     "dev::dma",
     "sync",
@@ -127,6 +130,35 @@ const HAL_ALLOWED: [&str; 21] = [
     "cpu::softintr::establish_shared",
     "cpu::trap::console_break",
     "user::XsKcopyToken",
+    // simplefb(4) and viogpu(4): the frame buffer `hal` maps for the console (`FrameBuf`).
+    "dev::fb",
+    // vio(4): the C's `ncpus > 1` before it asks for a queue per CPU (`if_vio.c:666`).
+    "cpu::ncpus",
+    // wskbd(4): the debugger key's `db_console` check (`wskbd.c`'s `#ifdef DDB`).
+    "cpu::trap::db_console",
+    // wsdisplay(4): ddb's screen size on a console resize (`wsdisplay.c`'s `db_resize`).
+    "cpu::trap::db_resize",
+];
+
+/// What of `hal` the machine's own drivers may name besides [`HAL_ALLOWED`] (rule 4), per
+/// file: the interrupt controllers, the CPU, the timer, the firmware's runtime services and
+/// the root implement `hal`'s hardware traits and cannot be written without them (the user's
+/// F1 of 2026-12-19, N7.14b). A closed table keyed by path: no other file gains a name, and
+/// N10 adds amd64's rows (its `lapic`, `ioapic`, cpu and mainbus) beside these.
+const MACHINE_ALLOWED: [(&str, &[&str]); 7] = [
+    ("sys/kernel/dev/arm64/agintc.rs", &["cpu"]),
+    ("sys/kernel/dev/arm64/ampintc.rs", &["cpu"]),
+    ("sys/kernel/dev/arm64/cpu.rs", &["cpu"]),
+    (
+        "sys/kernel/dev/arm64/agtimer.rs",
+        &["cpu::clock", "cpu::cpu_number", "cpu::timer"],
+    ),
+    ("sys/kernel/dev/arm64/efi_machdep.rs", &["cpu::efi"]),
+    (
+        "sys/kernel/dev/arm64/mainbus.rs",
+        &["cpu::hwid", "cpu::smccc::seal_psci_0_1"],
+    ),
+    ("sys/kernel/dev/fdt/psci.rs", &["cpu::smccc"]),
 ];
 
 /// The role traits a driver's file may implement, with the role's name (the roles of decision
@@ -241,8 +273,6 @@ pub(crate) struct Report {
     /// Per driver name, the glue's row of a pseudo-device attached by hand (`file:line`).
     pub(crate) by_hand: BTreeMap<String, String>,
     pub(crate) findings: Vec<String>,
-    /// `--check`'s notes that fail nothing (the ratchet can fall).
-    pub(crate) notes: Vec<String>,
 }
 
 /// `cargo xtask drivers`.
@@ -262,9 +292,6 @@ pub(crate) fn drivers(root: &Path, args: &[&str]) -> Result<()> {
         print!("{}", untested_listing(&report, &inputs.justfile));
     }
     if check {
-        for n in &report.notes {
-            println!("note: {n}");
-        }
         for f in &report.findings {
             println!("error: {f}");
         }
@@ -272,7 +299,7 @@ pub(crate) fn drivers(root: &Path, args: &[&str]) -> Result<()> {
             return Err(format!("drivers --check: {} finding(s)", report.findings.len()).into());
         }
         println!(
-            "drivers --check: {} typed drivers, {} hand-written DriverOps <= {DRIVEROPS_CEILING}; rows, directories and the hal allow-list hold",
+            "drivers --check: {} typed drivers, {} hand-written DriverOps (ceiling {DRIVEROPS_CEILING}); rows, directories and the hal allow-list hold",
             report.typed.len(),
             report.hand.len()
         );
@@ -647,7 +674,7 @@ fn use_tree(
                 if let Some(Tok::Ident(alias)) = toks.get(*j + 1)
                     && prefix.len() > depth
                 {
-                    out.insert(plain(alias).to_string(), prefix.join("::"));
+                    out.insert(plain(alias).to_string(), leaf_path(prefix));
                     prefix.truncate(depth);
                 }
                 *j += 2;
@@ -673,12 +700,17 @@ fn use_tree(
                 return;
             }
             Tok::Punct(',' | '}' | ';') => {
-                if prefix.len() > depth
-                    && let Some(last) = prefix.last()
-                    && last != "self"
-                    && last != "*"
-                {
-                    out.insert(last.clone(), prefix.join("::"));
+                if prefix.len() > depth {
+                    // `{self}` imports the prefix itself, under its last segment's name
+                    // (`use hal::cpu::trap::{self}` names `trap`, the path `hal::cpu::trap`).
+                    let name = match prefix.as_slice() {
+                        [.., parent, last] if last == "self" => Some(parent),
+                        [.., last] if last != "self" => Some(last),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        out.insert(name.clone(), leaf_path(prefix));
+                    }
                 }
                 prefix.truncate(depth);
                 return;
@@ -686,6 +718,14 @@ fn use_tree(
             _ => {}
         }
         *j += 1;
+    }
+}
+
+/// The path a `use` leaf names: the prefix, without a last `self` (`a::b::{self}` is `a::b`).
+fn leaf_path(prefix: &[String]) -> String {
+    match prefix {
+        [head @ .., last] if last == "self" => head.join("::"),
+        _ => prefix.join("::"),
     }
 }
 
@@ -768,14 +808,24 @@ pub(crate) fn check_paths(rel: &str, src: &str) -> Vec<String> {
             k = j + 1;
         }
     }
+    let machine: &[&str] = MACHINE_ALLOWED
+        .iter()
+        .find(|(f, _)| *f == rel)
+        .map_or(&[], |(_, names)| names);
     for (line, p) in paths {
         if let Some(rest) = p.strip_prefix("hal::") {
             let ok = HAL_ALLOWED
                 .iter()
+                .chain(machine)
                 .any(|a| rest == *a || rest.starts_with(&format!("{a}::")));
             if !ok {
+                let extra = if machine.is_empty() {
+                    String::new()
+                } else {
+                    format!(" and, as a machine driver, {}", machine.join(", "))
+                };
                 out.push(format!(
-                    "{rel}:{line}: names `{p}`; a driver names of hal only {} (docs/DRIVERS.md, section 6)",
+                    "{rel}:{line}: names `{p}`; a driver names of hal only {}{extra} (docs/DRIVERS.md, section 6)",
                     HAL_ALLOWED.join(", ")
                 ));
             }
@@ -946,11 +996,6 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
             "{} hand-written impl DriverOps, above the ceiling {DRIVEROPS_CEILING}: a driver implements Driver and its row names its Typed attachment (docs/DRIVERS.md)",
             r.hand.len()
         ));
-    } else if r.hand.len() < DRIVEROPS_CEILING {
-        r.notes.push(format!(
-            "{} hand-written impl DriverOps: lower DRIVEROPS_CEILING in tools/xtask/src/drivers.rs from {DRIVEROPS_CEILING}",
-            r.hand.len()
-        ));
     }
 
     // Rules 3 and 4, over the files with an impl Driver.
@@ -1025,7 +1070,7 @@ pub(crate) fn listing(r: &Report) -> String {
         ));
     }
     s.push_str(&format!(
-        "hand-written DriverOps (to Driver at N7.14): {}\n",
+        "hand-written DriverOps (none allowed since N7.14): {}\n",
         r.hand.len()
     ));
     for h in &r.hand {
@@ -1172,6 +1217,15 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
 ]);
 ";
 
+    /// The findings of `r` but rule 2's: [`inputs`] is a tree of before N7.14, whose two
+    /// hand-written impls (`PSCI`, `CPU`) keep the hand-written paths tested.
+    fn but_rule_2(r: &Report) -> Vec<&String> {
+        r.findings
+            .iter()
+            .filter(|f| !f.contains("hand-written impl DriverOps, above the ceiling"))
+            .collect()
+    }
+
     fn inputs() -> Inputs {
         let mut i = Inputs::default();
         for (p, s) in [
@@ -1251,17 +1305,23 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
     }
 
     #[test]
-    fn the_tree_as_it_should_be_passes_and_lists() {
+    fn the_tree_lists_its_rows_and_refuses_only_its_hand_written_impls() {
         let r = analyse(&inputs());
-        // The ceiling note aside (the fixture has two hand-written impls).
-        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        // The fixture is a tree of before N7.14: its rows hold, its two hand-written impls
+        // are rule 2's one finding.
+        assert_eq!(
+            r.findings,
+            [
+                "2 hand-written impl DriverOps, above the ceiling 0: a driver implements Driver and its row names its Typed attachment (docs/DRIVERS.md)"
+            ],
+        );
         let list = listing(&r);
         assert!(
             list.contains("arm64  Virtio   -        viornd     native"),
             "{list}"
         );
         assert!(
-            list.contains("hand-written DriverOps (to Driver at N7.14): 2"),
+            list.contains("hand-written DriverOps (none allowed since N7.14): 2"),
             "{list}"
         );
         assert!(
@@ -1330,26 +1390,21 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
     }
 
     #[test]
-    fn rule_2_the_ratchet_only_falls() {
-        let mut i = inputs();
-        let mut more = String::new();
-        for k in 0..DRIVEROPS_CEILING {
-            more.push_str(&format!("impl DriverOps for Extra{k} {{}}\n"));
-        }
-        i.files.insert("sys/kernel/dev/ic/extra.rs".into(), more);
+    fn rule_2_one_hand_written_impl_is_refused_at_ceiling_0() {
+        assert_eq!(DRIVEROPS_CEILING, 0);
+        let mut i = Inputs::default();
+        assert!(analyse(&i).findings.is_empty());
+        i.files.insert(
+            "sys/kernel/dev/ic/extra.rs".into(),
+            "pub struct Extra;\nimpl DriverOps for Extra {}\n".into(),
+        );
         let r = analyse(&i);
         assert!(
-            r.findings.iter().any(|f| f.contains("above the ceiling")),
+            r.findings
+                .iter()
+                .any(|f| f.starts_with("1 hand-written impl DriverOps, above the ceiling 0")),
             "{:?}",
             r.findings
-        );
-        let r = analyse(&inputs());
-        assert!(
-            r.notes
-                .iter()
-                .any(|n| n.contains("lower DRIVEROPS_CEILING")),
-            "{:?}",
-            r.notes
         );
     }
 
@@ -1477,7 +1532,7 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
         let (typed, _, _) = scan_file("sys/kernel/dev/scsi/sd.rs", SD_SRC);
         assert!(typed[0].generic, "{typed:?}");
         let r = analyse(&scsi_inputs(SD_GLUE));
-        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        assert!(but_rule_2(&r).is_empty(), "{:?}", r.findings);
         let list = listing(&r);
         assert!(
             list.contains(
@@ -1542,7 +1597,7 @@ static RD_CF: Cfdata =
             analyse(&i)
         };
         let r = with(glue);
-        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        assert!(but_rule_2(&r).is_empty(), "{:?}", r.findings);
         assert_eq!(
             r.by_hand.get("rd").map(String::as_str),
             Some("sys/bsd/dev/rd.rs:2")
@@ -1613,6 +1668,130 @@ hal::pin_adapter_unsealed!(X);\n";
             );
         }
         assert_eq!(f.len(), 6, "{f:?}");
+    }
+
+    #[test]
+    fn rule_4_the_four_names_the_user_allowed_on_2026_12_19() {
+        let rel = "sys/kernel/dev/pv/x.rs";
+        let ok = "use hal::dev::fb::FrameBuf;\n\
+fn f() { if hal::cpu::ncpus() > 1 {} hal::cpu::trap::db_console(); hal::cpu::trap::db_resize(80, 25); }\n";
+        assert!(
+            check_paths(rel, ok).is_empty(),
+            "{:?}",
+            check_paths(rel, ok)
+        );
+        // Their neighbours stay refused for every driver.
+        let bad = "fn f() { hal::cpu::ncpus_found(); hal::cpu::trap::db_enter(); hal::dev::fbx::X; hal::cpu::cpu_number(); }\n";
+        let f = check_paths(rel, bad);
+        for name in [
+            "hal::cpu::ncpus_found",
+            "hal::cpu::trap::db_enter",
+            "hal::dev::fbx::X",
+            "hal::cpu::cpu_number",
+        ] {
+            assert!(
+                f.iter().any(|m| m.contains(&format!("names `{name}`;"))),
+                "{name}: {f:?}"
+            );
+        }
+        assert_eq!(f.len(), 4, "{f:?}");
+    }
+
+    #[test]
+    fn rule_4_a_self_import_names_its_prefix() {
+        // `{self}` imports the module itself: the prefix is what the file names, so a
+        // plain driver's `trap::db_enter()` after `use hal::cpu::trap::{self}` is refused.
+        let plain = "sys/kernel/dev/pv/x.rs";
+        for src in [
+            "use hal::cpu::trap::{self};\nfn f() { trap::db_enter(); }\n",
+            "use hal::cpu::trap::{self, db_console};\nfn f() { trap::db_enter(); }\n",
+            "use hal::cpu::trap::{self as t};\nfn f() { t::db_enter(); }\n",
+            "use hal::cpu::{self};\nfn f() { cpu::smccc::Conduit; }\n",
+        ] {
+            let f = check_paths(plain, src);
+            assert!(
+                f.iter()
+                    .any(|m| m.contains("names `hal::cpu::trap`;")
+                        || m.contains("names `hal::cpu`;")),
+                "{src}: {f:?}"
+            );
+            assert!(f.iter().all(|m| !m.contains("self")), "{src}: {f:?}");
+        }
+        // The F2 name beside it is still allowed alone.
+        assert_eq!(
+            check_paths(plain, "use hal::cpu::trap::{self, db_console};\n").len(),
+            1
+        );
+        // agintc.rs's table entry is `cpu`: the module itself is allowed there.
+        let agintc = "sys/kernel/dev/arm64/agintc.rs";
+        let src = "use hal::cpu::{self};\nfn f() { cpu::icc::read_iar(); }\n";
+        assert!(
+            check_paths(agintc, src).is_empty(),
+            "{:?}",
+            check_paths(agintc, src)
+        );
+        // And the map names the module under its own name.
+        let uses = use_map("use hal::cpu::trap::{self, db_console};\nuse a::b::{self as c};\n");
+        assert_eq!(uses["trap"], "hal::cpu::trap");
+        assert_eq!(uses["db_console"], "hal::cpu::trap::db_console");
+        assert_eq!(uses["c"], "a::b");
+    }
+
+    #[test]
+    fn rule_4_the_machine_drivers_table_is_per_file() {
+        // Each entry of the table: a name it gives its own file, refused in any other driver,
+        // and a neighbour its own file is still refused.
+        for (file, own, refused) in [
+            (
+                "sys/kernel/dev/arm64/agintc.rs",
+                "hal::cpu::icc::read_iar()",
+                "hal::vm::pmap::Pmap",
+            ),
+            (
+                "sys/kernel/dev/arm64/ampintc.rs",
+                "hal::cpu::trap::db_enter()",
+                "hal::user::copyin()",
+            ),
+            (
+                "sys/kernel/dev/arm64/cpu.rs",
+                "hal::cpu::start::start_secondary()",
+                "hal::prf::log()",
+            ),
+            (
+                "sys/kernel/dev/arm64/agtimer.rs",
+                "hal::cpu::timer::cntv_ctl()",
+                "hal::cpu::start::STACK",
+            ),
+            (
+                "sys/kernel/dev/arm64/efi_machdep.rs",
+                "hal::cpu::efi::EfiRuntime",
+                "hal::cpu::smccc::Conduit",
+            ),
+            (
+                "sys/kernel/dev/arm64/mainbus.rs",
+                "hal::cpu::smccc::seal_psci_0_1()",
+                "hal::cpu::smccc::Conduit",
+            ),
+            (
+                "sys/kernel/dev/fdt/psci.rs",
+                "hal::cpu::smccc::Conduit",
+                "hal::cpu::hwid()",
+            ),
+        ] {
+            let src = format!("fn f() {{ {own}; }}\n");
+            assert!(
+                check_paths(file, &src).is_empty(),
+                "{file}: {:?}",
+                check_paths(file, &src)
+            );
+            let other = "sys/kernel/dev/fdt/pciecam.rs";
+            let f = check_paths(other, &src);
+            assert_eq!(f.len(), 1, "{own} outside {file}: {f:?}");
+            let src = format!("fn f() {{ {refused}; }}\n");
+            let f = check_paths(file, &src);
+            assert_eq!(f.len(), 1, "{refused} in {file}: {f:?}");
+            assert!(f[0].contains("as a machine driver"), "{f:?}");
+        }
     }
 
     #[test]

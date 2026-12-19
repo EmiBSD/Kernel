@@ -58,12 +58,16 @@
 //!   and so is the FDT attachment (`kernel::dev::fdt::pluart_fdt`); LZ's seventeen `unsafe`
 //!   here are gone. What stays is what the device switch (N8), the console table (N7.9b) and
 //!   `consinit` (machdep, N9) name: the switch's entry points over the kernel's with
-//!   [`PLUART`] (the `tty_pty.rs` shape), `pluartdev`, `pluart_cd` (the name `cfdata[]`'s two
+//!   the port's unit (the `tty_pty.rs` shape), `pluartdev`, `pluart_cd` (the name `cfdata[]`'s two
 //!   rows print) and `pluart_init_cons`. N7.9b1: `pluartcons`, its three `fn(Dev)` routines
 //!   and the empty `pluartcnprobe`/`pluartcninit` are the kernel's (`PLUARTCONS`, a
 //!   `kernel::dev::cons::ConsDev`), entered in the kernel's console table.
 //!   `pluartcn_remap` is gone: the console is mapped in the kernel half from `pmap_bootstrap`
 //!   on, as the C's (`pmap_bootstrap_bs_map`).
+//! - N7.14b (U92): `PLUART` (the kernel's `PluartDriver`, its chain of ports) is gone with the
+//!   hand-written `DriverOps`: `cfdata[]`'s two rows name the kernel's typed attachments here,
+//!   [`PLUART_FDT`] and [`PLUART_ACPI`], and the switch's entry points find the port by unit in
+//!   the kernel's `PLUART_UNITS`.
 
 use core::ptr;
 
@@ -87,16 +91,23 @@ use crate::sys::types::{Dev, makedev};
 use crate::sys::uio::Uio;
 use kernel::dev::cons::{CN_MIDPRI, cn_entry, cn_register, cn_select};
 
-pub use kernel::dev::ic::pluart::{Hw, Pl011, Pluart, PluartDriver};
+pub use kernel::dev::ic::pluart::{Hw, Pl011, Pluart};
 
-/// `pluart_cd`'s name, which `cfdata[]`'s two `pluart*` rows print (UKC); the FDT row's
-/// driver is the kernel's ([`PLUART`], `Cfdata::native`), the ACPI row's units this table's
-/// (N7.11).
+/// `pluart_cd`'s name, which `cfdata[]`'s two `pluart*` rows print (UKC); their drivers are
+/// the kernel's ([`PLUART_FDT`], [`PLUART_ACPI`], `Cfdata::native`).
 pub static PLUART_CD: Cfdriver = Cfdriver::new(b"pluart", DV_TTY, 0);
 
-/// The kernel's pluart(4) over `bsd`'s glue: `cfdata[]`'s FDT row and the switch's entry
-/// points name it; the ACPI attachment's ports join its chain.
-pub static PLUART: PluartDriver<BsdProcGlue> = PluartDriver::new();
+/// The kernel's pluart(4) on the device tree over `bsd`'s glue: `cfdata[]`'s `pluart* at
+/// fdt?` row names it.
+pub static PLUART_FDT: kernel::dev::device::Typed<
+    kernel::dev::fdt::pluart_fdt::PluartFdt<BsdProcGlue>,
+> = kernel::dev::device::Typed::NEW;
+
+/// The kernel's pluart(4) on ACPI over `bsd`'s glue: `cfdata[]`'s `pluart* at acpi?` row
+/// names it.
+pub static PLUART_ACPI: kernel::dev::device::Typed<
+    kernel::dev::acpi::pluart_acpi::PluartAcpi<BsdProcGlue>,
+> = kernel::dev::device::Typed::NEW;
 
 /// `pluartdev`: `cdev_tty_init(3/*XXX NUART */ ,pluart)`, the character device the console
 /// installs in com's slot.
@@ -113,27 +124,27 @@ pub const PLUARTDEV: Cdevsw = cdev_tty_init(
 
 /// `pluartopen`: open a port (the kernel's).
 pub fn pluartopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
-    kpluart::pluartopen(&PLUART, dev, flag, mode, p)
+    kpluart::pluartopen(dev, flag, mode, p)
 }
 
 /// `pluartclose`.
 pub fn pluartclose(dev: Dev, flag: i32, mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    kpluart::pluartclose(&PLUART, dev, flag, mode, p)
+    kpluart::pluartclose(dev, flag, mode, p)
 }
 
 /// `pluartread`.
 pub fn pluartread(dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kpluart::pluartread(&PLUART, dev, &mut TtyUio { uio }, flag)
+    kpluart::pluartread::<BsdProcGlue>(dev, &mut TtyUio { uio }, flag)
 }
 
 /// `pluartwrite`.
 pub fn pluartwrite(dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kpluart::pluartwrite(&PLUART, dev, &mut TtyUio { uio }, flag)
+    kpluart::pluartwrite::<BsdProcGlue>(dev, &mut TtyUio { uio }, flag)
 }
 
 /// `pluartioctl`.
 pub fn pluartioctl(dev: Dev, cmd: u64, data: &mut [u8], flag: i32, p: &Proc) -> Result<(), Errno> {
-    kpluart::pluartioctl(&PLUART, dev, cmd, data, flag, p)
+    kpluart::pluartioctl(dev, cmd, data, flag, p)
 }
 
 /// `pluartstop`.
@@ -143,7 +154,7 @@ pub fn pluartstop(tp: &Tty, flag: i32) -> Result<(), Errno> {
 
 /// `pluarttty`.
 pub fn pluarttty(dev: Dev) -> Option<&'static Tty> {
-    kpluart::pluarttty(&PLUART, dev)
+    kpluart::pluarttty::<BsdProcGlue>(dev)
 }
 
 /// `pluart_init_cons` (`pluart_fdt.c`) with `pluartcnattach`'s half that is the console

@@ -107,6 +107,7 @@
 //!   N7.9ac4 and find and attach the kernel's wsdisplay themselves.
 
 use hal::mem::pool::PoolArc;
+use kernel::dev::device::Typed;
 use kernel::dev::wscons::wsdisplay as kwsdisplay;
 use kernel::dev::wscons::wsdisplay::WsdisplayDriver;
 use sysdefs::base::types::Paddr;
@@ -126,7 +127,7 @@ use crate::sys::uio::Uio;
 pub static WSDISPLAY_CD: Cfdriver = Cfdriver::new(b"wsdisplay", DV_TTY, 0);
 
 /// The kernel's wsdisplay(4) over `bsd`'s glue: `cfdata[]`'s row names it.
-pub static WSDISPLAY: WsdisplayDriver<BsdProcGlue> = WsdisplayDriver::new();
+pub static WSDISPLAY: Typed<WsdisplayDriver<BsdProcGlue>> = Typed::NEW;
 
 /// `wsdisplayopen`: open a screen (the kernel's).
 pub fn wsdisplayopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {

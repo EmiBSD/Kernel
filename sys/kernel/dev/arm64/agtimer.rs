@@ -125,23 +125,22 @@
 //!   feature `qemu`) is switched on by `bsd`'s `cpu_configure`, before the first clock starts.
 //! - The `armreg.h` bits the driver writes are private constants of this module (the kernel
 //!   names no machine header; `mainbus`'s `MPIDR_AFF` is the precedent).
+//! - N7.14b (U92): `agtimer_ca` is a `Driver` on the `Fdt` bus behind the `Typed` static
+//!   [`AGTIMER`] instead of a hand-written `DriverOps`; `Typed` allocates its softc as
+//!   `config_make_softc` does.
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::{IPL_CLOCK, IPL_MPSAFE};
 use hal::cpu::timer;
-use hal::mem::malloc::{M_NOWAIT, MArc};
-use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::FdtArgs;
+use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::arm64::intr::{IntrHandle, arm_intr_establish_fdt_idx, arm_intr_route};
-use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
-};
+use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
 use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::{OF_getindex, OF_getpropbool, OF_getpropint, OF_is_compatible};
 use crate::time::clock::{
@@ -316,7 +315,7 @@ pub struct AgtimerDev;
 pub struct AgtimerDriver;
 
 /// The driver `cfdata[]`'s `agtimer* at fdt?` row names (`Cfdata::native`).
-pub static AGTIMER: AgtimerDriver = AgtimerDriver;
+pub static AGTIMER: Typed<AgtimerDriver> = Typed::NEW;
 
 /// `agtimer_cd`'s `cd_devs`.
 static AGTIMER_UNITS: UnitTable = UnitTable::new();
@@ -370,34 +369,22 @@ pub fn agtimer_match(fa: &FdtArgs) -> i32 {
     )
 }
 
-impl DriverOps for AgtimerDriver {
-    fn name(&self) -> &'static [u8] {
-        b"agtimer"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for AgtimerDriver {
+    const NAME: &'static [u8] = b"agtimer";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = AgtimerDev;
+
+    fn units() -> &'static UnitTable {
         &AGTIMER_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, AgtimerDev) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> AgtimerDev {
+        AgtimerDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, agtimer_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        agtimer_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, _dev: &DevRef, _sc: &AgtimerDev, fa: &FdtArgs) {
         agtimer_attach(fa);
     }
 }

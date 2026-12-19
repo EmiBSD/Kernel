@@ -150,6 +150,9 @@
 //!   `viomb_config_change` its `VirtioChild::config_change`, `viomb_worker` a shared task
 //!   function; `viomb_inflate`, `viomb_deflate`, `viomb_read_config` and `viomb_vq_dequeue`
 //!   the core's methods over the locked state.
+//! - N7.14b (U92): `viomb_ca` is a `Driver` on the `Virtio` bus behind the `Typed` static
+//!   [`VIOMB`] instead of a hand-written `DriverOps`; `Typed` allocates [`Viomb`] as
+//!   `config_make_softc` does.
 
 use alloc::boxed::Box;
 
@@ -168,11 +171,11 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::base::task::{Task, TaskqRef, task_add, taskq_create};
 use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    Bus, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::pv::virtio::{
-    ChildRef, Features, QueueSetup, VIRTIO_DEBUG, VirtioArgs, VirtioChild, VirtioFeatureName,
-    VirtioTransport, Virtqueue, virtio_attach_finish,
+    ChildRef, Features, QueueSetup, VIRTIO_DEBUG, Virtio, VirtioArgs, VirtioChild,
+    VirtioFeatureName, VirtioTransport, Virtqueue, virtio_attach_finish,
 };
 use crate::dev::pv::virtioreg::{PCI_PRODUCT_VIRTIO_BALLOON, VIRTIO_PAGE_SIZE};
 use crate::dev::sensors::{Ksensor, Ksensordev, sensor_attach, sensordev_install};
@@ -578,7 +581,7 @@ static VIOMB_UNITS: UnitTable = UnitTable::new();
 pub struct ViombDriver;
 
 /// The driver `cfdata[]`'s `viomb* at virtio?` row names (`Cfdata::native`).
-pub static VIOMB: ViombDriver = ViombDriver;
+pub static VIOMB: Typed<ViombDriver> = Typed::NEW;
 
 impl VirtioChild for ViombCore {
     const CONFIG_CHANGE: bool = true;
@@ -828,39 +831,26 @@ fn viomb_read_config(t: &dyn VirtioTransport, xname: &str) -> (u32, u32) {
     (npages, actual)
 }
 
-impl DriverOps for ViombDriver {
-    fn name(&self) -> &'static [u8] {
-        b"viomb"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for ViombDriver {
+    const NAME: &'static [u8] = b"viomb";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Virtio;
+    type Softc = Viomb;
+
+    fn units() -> &'static UnitTable {
         &VIOMB_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(
-            M_DEVBUF,
-            M_NOWAIT,
-            Viomb {
-                core: OnceStatic::new(),
-            },
-        ) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
+    fn softc(_id: &Ident<'_>) -> Viomb {
+        Viomb {
+            core: OnceStatic::new(),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        VirtioArgs::of_aux(aux).map_or(0, viomb_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, va: &VirtioArgs) -> i32 {
+        viomb_match(va)
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let (Some(parent), Some(va)) = (parent, VirtioArgs::of_aux(aux)) else {
-            kpanic(format_args!("{}: not a virtio device", dev.xname()));
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, _sc: &Viomb, va: &VirtioArgs) {
+        let Some(parent) = parent else {
+            kpanic(format_args!("{}: {}", dev.xname(), Virtio::MISS));
         };
         viomb_attach(parent, dev, va);
     }
@@ -885,7 +875,7 @@ mod tests {
 
     use super::*;
     use crate::base::task::taskq_barrier;
-    use crate::dev::device::{ConfigRow, Device};
+    use crate::dev::device::{Aux, ConfigRow, Device, DriverOps};
     use crate::dev::pv::virtio::{FakeEvent, FakeTransport, fake_transport, test_node};
     use crate::dev::pv::virtioreg::{VIRTIO_CONFIG_DEVICE_STATUS_DRIVER_OK, VRING_DESC_F_WRITE};
     use crate::testutil;

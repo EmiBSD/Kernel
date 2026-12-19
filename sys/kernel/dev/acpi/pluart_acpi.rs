@@ -41,12 +41,11 @@
 //! Upstream: sys/dev/acpi/pluart_acpi.c @ 3ce1f3f79392
 //! LZ: sys/dev/acpi/pluart_acpi.rs@e8249449d905
 //!
-//! The attachment is a second face of [`PluartDriver`] (`cfdata[]`'s `pluart* at acpi?`
-//! names the same driver as `pluart* at fdt?`, `Cfdata::native`): its `DriverOps`
-//! (`dev::fdt::pluart_fdt`) read the bus's arguments back by type and call
-//! [`pluart_acpi_match`] and [`pluart_acpi_attach`] for acpi0's [`AcpiAttachArgs`]. The
-//! units are the one `pluart_cd`'s (`PLUART_UNITS`), as in the C, where both attachments
-//! share the driver.
+//! The attachment is [`PluartAcpi`] (`cfdata[]`'s `pluart* at acpi?`, `Cfdata::native`), a
+//! typed driver on acpi0's [`AcpiAttachArgs`] over [`pluart_acpi_match`] and
+//! [`pluart_acpi_attach`]. The units are the one `pluart_cd`'s ([`PLUART_UNITS`]), shared
+//! with the FDT attachment (`PluartFdt`), as in the C, where both `cfattach` name the one
+//! driver.
 //!
 //! ## Deviations
 //! - None in what is printed or attached: the lines and their order are the C's.
@@ -62,22 +61,35 @@
 //!   ([`Pluart::set_irq`]) and the handler is `pluart_intr` over the port's counted handle
 //!   (`IntrHandler::Shared`), as the FDT attachment's. The SPCR is read through a
 //!   `sysdefs::abi_pod!` layout (`hal::user::pod_from_bytes`).
+//! - N7.14b (U92): `pluart_acpi_ca` is the typed `Driver` [`PluartAcpi`] (`type Bus = Acpi`,
+//!   the softc pluart(4)'s `PluartDev`, the units `PLUART_UNITS`), where N7.11a part D had the
+//!   FDT attachment's hand-written `DriverOps` (`PluartDriver`) dispatch on the arguments'
+//!   type; its attach names the port in the device's softc.
+
+use core::marker::PhantomData;
 
 use hal::cpu::intr::IPL_TTY;
+use hal::sync::once::OnceStatic;
 use hal::user::pod_from_bytes;
 
 use crate::base::prf::{Str, printf};
 use crate::dev::acpi::acpi::{acpi_lock, acpi_matchhids, acpi_softc};
 use crate::dev::acpi::acpireg::{AcpiGas, AcpiSpcr, AcpiTableHeader, GAS_SYSTEM_MEMORY, SPCR_SIG};
-use crate::dev::acpi::acpivar::AcpiAttachArgs;
+use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
 use crate::dev::acpi::dsdt::{aml_node, cstr};
 use crate::dev::arm64::acpi_machdep::acpi_intr_establish;
-use crate::dev::ic::pluart::{Hw, Pl011, Pluart, PluartDriver, pluart_intr};
+use crate::dev::device::{DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
+use crate::dev::ic::pluart::{Hw, PLUART_UNITS, Pl011, Pluart, PluartDev, pluart_intr};
 use crate::dev::intr::IntrHandler;
 use crate::proc::ProcGlue;
 
 /// `pluart_hids[]`.
 pub const PLUART_HIDS: [&str; 1] = ["ARMH0011"];
+
+/// `pluart_acpi_ca` with `pluart_cd`: pluart(4) on ACPI, over `G`'s processes (the tty's).
+/// `bsd`'s `conf/ioconf.rs` names its one `Typed<PluartAcpi<..>>` (`sys/bsd/dev/ic/pluart.rs`'s
+/// `PLUART_ACPI`).
+pub struct PluartAcpi<G>(PhantomData<fn() -> G>);
 
 sysdefs::abi_pod!(AcpiSpcr {
     hdr: AcpiTableHeader,
@@ -115,7 +127,6 @@ pub fn pluart_acpi_match(aaa: &AcpiAttachArgs) -> i32 {
 /// the device's softc), `None` when the registers cannot be mapped or the interrupt
 /// established (the C's early returns).
 pub fn pluart_acpi_attach<G: ProcGlue>(
-    drv: &PluartDriver<G>,
     xname: &[u8; 16],
     unit: i32,
     aaa: &AcpiAttachArgs,
@@ -140,7 +151,6 @@ pub fn pluart_acpi_attach<G: ProcGlue>(
     // `sc->sc.sc_hwflags |= COM_HW_SBSA`, which the C sets after the establishment: the
     // port is made with its facts, and nothing reads them in between.
     let sc = Pluart::new(
-        drv,
         xname,
         unit,
         regs,
@@ -164,6 +174,30 @@ pub fn pluart_acpi_attach<G: ProcGlue>(
 
     sc.attach_common(pluart_acpi_is_console(aaa.addr[0]));
     Some(sc)
+}
+
+impl<G: ProcGlue> Driver for PluartAcpi<G> {
+    const NAME: &'static [u8] = b"pluart";
+    const CLASS: Devclass = DV_TTY;
+    type Bus = Acpi;
+    type Softc = PluartDev<G>;
+
+    fn units() -> &'static UnitTable {
+        &PLUART_UNITS
+    }
+    fn softc(_id: &Ident<'_>) -> PluartDev<G> {
+        PluartDev {
+            port: OnceStatic::new(),
+        }
+    }
+    fn probe(_parent: Option<&DevRef>, _m: &Match, aaa: &AcpiAttachArgs) -> i32 {
+        pluart_acpi_match(aaa)
+    }
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &PluartDev<G>, aaa: &AcpiAttachArgs) {
+        if let Some(port) = pluart_acpi_attach::<G>(dev.xname_bytes(), dev.unit(), aaa) {
+            let _ = sc.port.set(port);
+        }
+    }
 }
 
 /// Whether the SPCR `table` names system memory at `addr`.

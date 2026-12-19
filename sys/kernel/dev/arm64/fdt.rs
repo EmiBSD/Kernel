@@ -106,8 +106,6 @@
 //!   which nothing in the C reads, is not made); `efi` and `apm` get the root's bus where the
 //!   C gives `apm` no tags at all, since the typed form has no null, as LZ.
 
-use core::any::Any;
-
 use hal::dev::mmio::{DevCache, Mmio, RegBlock};
 use hal::mem::malloc::{M_WAITOK, MArc, MArray};
 use hal::sync::once::OnceStatic;
@@ -117,7 +115,7 @@ use sysdefs::base::types::Paddr;
 use crate::assert::kpanic;
 use crate::dev::arm64::bus_dma::BusDmaTag;
 use crate::dev::bus_dma::DmaRef;
-use crate::dev::device::{Aux, Bus, M_DEVBUF};
+use crate::dev::device::{Bus, M_DEVBUF};
 use crate::dev::ofw::fdt::{
     OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible, OF_parent,
 };
@@ -235,18 +233,6 @@ impl FdtArgs {
         let mut fa = FdtArgs::named(name, bus);
         fa.reg = MArray::new(M_DEVBUF, M_WAITOK, 1, |_| reg);
         fa
-    }
-
-    /// The `FdtArgs` a bus handed as `aux`, `None` for another bus's (or a legacy) argument:
-    /// how an FDT child's probe tells its bus.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a FdtArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<FdtArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
     }
 
     /// `fa_reg[0 .. fa_nreg]`.
@@ -777,6 +763,7 @@ mod tests {
 
     use super::*;
     use crate::dev::bus_dma::FakeDmaTag;
+    use crate::dev::device::Aux;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use crate::testutil;
@@ -844,9 +831,13 @@ mod tests {
         assert_eq!((efi.node, efi.reg().len(), efi.intr().len()), (0, 0, 0));
         assert!(!efi.dma_coherent);
         // Typed arguments read back, a legacy one is no FDT bus's.
-        assert!(FdtArgs::of_aux(&Aux::Typed(&efi)).is_some_and(|a| a.name == b"efi"));
-        assert!(FdtArgs::of_aux(&Aux::Typed(&7u32)).is_none());
-        assert!(FdtArgs::of_aux(&Aux::Legacy(0)).is_none());
+        assert!(
+            Aux::Typed(&efi)
+                .downcast_ref::<FdtArgs>()
+                .is_some_and(|a| a.name == b"efi")
+        );
+        assert!(Aux::Typed(&7u32).downcast_ref::<FdtArgs>().is_none());
+        assert!(Aux::Legacy(0).downcast_ref::<FdtArgs>().is_none());
     }
 
     #[test]

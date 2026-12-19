@@ -503,7 +503,7 @@ mod tests {
     use sysdefs::dev::wscons::io::WSMOUSE_TYPE_TPANEL;
 
     static UMS: Typed<UmsDriver<Kg>> = Typed::NEW;
-    static WSMOUSE: WsmouseDriver<Kg> = WsmouseDriver::THIS;
+    static WSMOUSE: Typed<WsmouseDriver<Kg>> = Typed::NEW;
 
     /// A descriptor of Elecom's shape (`ums_fix_elecom_descriptor`'s fragment at 12, the
     /// padding's report size 3 at 30): five buttons, three bits of padding, X and Y.

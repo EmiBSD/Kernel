@@ -262,9 +262,13 @@
 //!   description, and a driver fills it with [`wsmouse_set_hw`], a closure run under the
 //!   input's lock: the C's pointer, kept by its drivers across `wsmouse_configure`, would
 //!   be a guard of that lock held into the configuration and the driver's own code.
+//! - N7.14b (U92, U493): `wsmouse_ca` is a [`Driver`] on the `wsmousedev` attribute's bus,
+//!   [`WsMouseDev`], whose arguments are [`WsMouseArgs`]; its `Typed` static is the glue's
+//!   (`bsd`'s shim), which both `wsmouse` rows name. The softc's own `M_NOWAIT` blocks are made
+//!   in `softc()`, which panics with `config_make_softc`'s text when one fails, then `Typed`'s
+//!   block, as the hand-written `make_softc` did.
 
 use alloc::boxed::Box;
-use core::any::Any;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -294,7 +298,7 @@ use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::dev::device::{
-    Aux, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UNCONF,
+    Aux, Bus, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UNCONF,
     UnitTable,
 };
 use crate::dev::wscons::wsevent::{Wseventvar, wsevent_kqfilter};
@@ -448,17 +452,13 @@ pub struct WsMouseArgs {
     pub ops: fn(&DevRef) -> Box<dyn WsMouse>,
 }
 
-impl WsMouseArgs {
-    /// The bus's arguments, when they are a mouse's.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a WsMouseArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<WsMouseArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
-    }
+/// config(8)'s `wsmousedev` attribute: the bus a pointer driver offers its wsmouse on, for its
+/// [`Driver`](crate::dev::device::Driver)'s `type Bus`; its arguments are [`WsMouseArgs`].
+pub struct WsMouseDev;
+
+impl Bus for WsMouseDev {
+    type Args = WsMouseArgs;
+    const MISS: &'static str = "not a mouse";
 }
 
 /// The memory of the multitouch slots, made outside the input's lock ([`mt_alloc`]) and
@@ -600,11 +600,6 @@ impl<G: ProcGlue> WsmouseSoftc<G> {
 
 /// `wsmouse_cd` with `wsmouse_ca`: the driver.
 pub struct WsmouseDriver<G: ProcGlue>(PhantomData<fn() -> G>);
-
-impl<G: ProcGlue> WsmouseDriver<G> {
-    /// The driver, for the configuration table.
-    pub const THIS: Self = Self(PhantomData);
-}
 
 /// `wsmouse_cd`'s `cd_devs`: the attached mice, as autoconf keeps them.
 pub static WSMOUSE_UNITS: UnitTable = UnitTable::new();
@@ -2342,42 +2337,33 @@ impl<G: ProcGlue> WsSource<G> for WsmouseSoftc<G> {
     }
 }
 
-impl<G: ProcGlue> DriverOps for WsmouseDriver<G> {
-    fn name(&self) -> &'static [u8] {
-        b"wsmouse"
-    }
-    fn class(&self) -> Devclass {
-        DV_TTY
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl<G: ProcGlue> Driver for WsmouseDriver<G> {
+    const NAME: &'static [u8] = b"wsmouse";
+    const CLASS: Devclass = DV_TTY;
+    type Bus = WsMouseDev;
+    type Softc = WsmouseSoftc<G>;
+
+    fn units() -> &'static UnitTable {
         &WSMOUSE_UNITS
     }
-    fn make_softc(&self, id: &Ident<'_>) -> AnyArc {
-        match WsmouseSoftc::<G>::new(*id.xname, id.unit, M_NOWAIT)
-            .and_then(|sc| MArc::new(M_DEVBUF, M_NOWAIT, sc))
-        {
-            Some(sc) => MArc::erase(sc),
+    fn softc(id: &Ident<'_>) -> WsmouseSoftc<G> {
+        match WsmouseSoftc::<G>::new(*id.xname, id.unit, M_NOWAIT) {
+            Some(sc) => sc,
             None => kpanic(format_args!(
                 "config_make_softc: allocation for device softc failed"
             )),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        WsMouseArgs::of_aux(aux).map_or(0, |_| wsmouse_match())
+    fn probe(_parent: Option<&DevRef>, _m: &Match, _ap: &WsMouseArgs) -> i32 {
+        wsmouse_match()
     }
-    fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(ap) = WsMouseArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a mouse", dev.xname()));
-        };
+    fn attach(parent: Option<&DevRef>, dev: &DevRef, _sc: &WsmouseSoftc<G>, ap: &WsMouseArgs) {
         wsmouse_attach::<G>(parent, dev, ap);
     }
-    fn detach(&self, dev: &DevRef, flags: i32) -> Result<(), Errno> {
+    fn detach(dev: &DevRef, _sc: &WsmouseSoftc<G>, flags: i32) -> Result<(), Errno> {
         wsmouse_detach::<G>(dev, flags)
     }
-    fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
+    fn activate(dev: &DevRef, _sc: &WsmouseSoftc<G>, act: i32) -> Option<Result<(), Errno>> {
         Some(wsmouse_activate::<G>(dev, act))
     }
 }
@@ -2419,7 +2405,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::dev::autoconf::tests::row_loc;
-    use crate::dev::device::{ConfigRow, Device, FSTATE_NOTFOUND};
+    use crate::dev::device::{ConfigRow, Device, DriverOps, FSTATE_NOTFOUND, Typed};
     use crate::dev::pv::virtio::test_node;
     use crate::dev::wscons::wsevent::WSEVENT_QSIZE;
     use crate::dev::wscons::wsmux::{wsmux_do_close, wsmux_do_ioctl, wsmux_do_open};
@@ -3400,7 +3386,7 @@ pub(crate) mod tests {
         wsmouse_test_reset();
         // `config_attach`'s part, by hand (no autoconf glue in this test): the node and its
         // softc made by the driver, entered in its unit table, then the driver's attach.
-        static THIS: WsmouseDriver<Kg> = WsmouseDriver(PhantomData);
+        static THIS: Typed<WsmouseDriver<Kg>> = Typed::NEW;
         let row = row_loc(&THIS, &[], &[0], 30, FSTATE_NOTFOUND, 0);
         let parent = test_node(&NO_ROW, "tms0");
         let mut xname = [0u8; 16];

@@ -111,10 +111,15 @@
 //!   `pluart_cd.cd_devs[DEVUNIT(tp->t_dev)]` at each call (`:300`, `:410`); LZ's eleven
 //!   `unsafe` (the softc from a `void *` in the interrupt, the soft interrupt and the timeout,
 //!   the tty pointer at each entry, the softc lookup) are gone.
-//! - `pluart_cd.cd_devs[unit]` (`pluart_sc`) -> the driver's chain of ports ([`PluartDriver`],
-//!   set-once links, no lock), walked by unit at the device entry points: O(ports) where the
-//!   C indexes (one port on every machine this runs on); it serves `bsd`'s ACPI attachment
-//!   too, whose units are its own table's until N7.11.
+//! - `pluart_cd.cd_devs[unit]` (`pluart_sc`) -> [`pluart_sc`] over the one unit table
+//!   both attachments share ([`PLUART_UNITS`]): the node of `DEVUNIT(dev)`, its softc
+//!   ([`PluartDev`]) and the port it names, set once by the attach. N7.14b (U92, the user's F3
+//!   of 2026-12-19): the lookup takes autoconf's lock (an `IPL_NONE` mutex) at each open,
+//!   close, read, write, ioctl and `d_tty`, all process context, where the C indexes
+//!   `cd_devs` unlocked; the chain of ports N7.3c walked by unit (`PluartDriver`, its set-once
+//!   links) is gone with the hand-written `DriverOps`: the attachments are two typed
+//!   `Driver`s, `PluartFdt` (`kernel::dev::fdt::pluart_fdt`) and `PluartAcpi`
+//!   (`kernel::dev::acpi::pluart_acpi`), as the C's `pluart_fdt_ca` and `pluart_acpi_ca`.
 //! - The interrupt, the soft interrupt and the two timeouts hold the port's counted handle
 //!   ([`AnyArc`] of a [`PortRef`]), named back by its type (`IntrHandler::Shared`,
 //!   `hal::cpu::softintr::establish_shared`, `Timeout::set_shared`): the C's `void *` softc.
@@ -418,62 +423,6 @@ pub struct Hw {
     pub clkfreq: u32,
 }
 
-/// The driver: `pluart_cd` (`"pluart"`, `DV_TTY`) and the chain of its ports, `cd_devs`.
-/// `bsd`'s `cfdata[]` names one instance (`Cfdata::native`, the FDT attachment's
-/// `DriverOps`, `kernel::dev::fdt::pluart_fdt`); `bsd`'s ACPI attachment links its ports
-/// here too.
-pub struct PluartDriver<G: ProcGlue> {
-    /// The first port; each port links the next ([`Pluart::new`]).
-    first: OnceStatic<&'static Pluart<G>>,
-}
-
-impl<G: ProcGlue> PluartDriver<G> {
-    /// No port yet.
-    pub const fn new() -> Self {
-        Self {
-            first: OnceStatic::new(),
-        }
-    }
-
-    /// `pluart_sc(dev)`: the port of `DEVUNIT(dev)`.
-    pub fn port(&self, dev: Dev) -> Option<&'static Pluart<G>> {
-        let unit = devunit(dev);
-        let mut p = self.first.get().copied();
-        while let Some(port) = p {
-            if port.unit == unit {
-                return Some(port);
-            }
-            p = port.next.get().copied();
-        }
-        None
-    }
-
-    /// `pluart_cd.cd_devs[unit] = sc`: `port` at the chain's end; a unit attached twice is
-    /// `panic(9)` (each attachment numbers its own units, and only one attaches in a boot).
-    fn link(&self, port: &'static Pluart<G>) {
-        let mut slot = &self.first;
-        loop {
-            match slot.get().copied() {
-                Some(p) => {
-                    if p.unit == port.unit {
-                        kpanic(format_args!(
-                            "{}: unit {} attached twice",
-                            port.xname(),
-                            port.unit
-                        ));
-                    }
-                    slot = &p.next;
-                }
-                None => {
-                    if slot.set(port).is_ok() {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// The device's softc: the attachment's port, once attached (the state is the port's).
 pub struct PluartDev<G: ProcGlue> {
     /// The port.
@@ -495,8 +444,6 @@ pub struct Pluart<G: ProcGlue> {
     unit: i32,
     /// What the attachment found.
     hw: Hw,
-    /// The next port of the driver's chain.
-    next: OnceStatic<&'static Pluart<G>>,
     /// The port's own counted handle (a [`PortRef`]), cloned for the interrupt, the soft
     /// interrupt and the timeouts: the port holds itself, the C's never-freed softc.
     me: OnceStatic<AnyArc>,
@@ -539,15 +486,10 @@ pub struct Pluart<G: ProcGlue> {
 }
 
 impl<G: ProcGlue> Pluart<G> {
-    /// The port of unit `unit` named `xname` over `regs`, leaked and linked into `drv`'s
-    /// chain (a unit twice is `panic(9)`); its registers untouched.
-    pub fn new(
-        drv: &PluartDriver<G>,
-        xname: &[u8; 16],
-        unit: i32,
-        regs: Mmio<Pl011>,
-        hw: Hw,
-    ) -> &'static Self {
+    /// The port of unit `unit` named `xname` over `regs`, leaked; its registers untouched.
+    /// The attachment names it in its device's softc ([`PluartDev`]), where [`pluart_sc`]
+    /// finds it.
+    pub fn new(xname: &[u8; 16], unit: i32, regs: Mmio<Pl011>, hw: Hw) -> &'static Self {
         let Some(port) = MBox::new(
             M_DEVBUF,
             M_NOWAIT,
@@ -556,7 +498,6 @@ impl<G: ProcGlue> Pluart<G> {
                 xname: *xname,
                 unit,
                 hw,
-                next: OnceStatic::new(),
                 me: OnceStatic::new(),
                 tty: OnceStatic::new(),
                 si: OnceStatic::new(),
@@ -589,7 +530,6 @@ impl<G: ProcGlue> Pluart<G> {
             ));
         };
         let _ = port.me.set(MArc::erase(me));
-        drv.link(port);
         port
     }
 
@@ -851,7 +791,7 @@ pub enum RxStep {
     },
 }
 
-/// The unit table of `pluart_cd` (the FDT attachment's `UnitTable`).
+/// The unit table of `pluart_cd`, both attachments' (`PluartFdt`, `PluartAcpi`).
 pub static PLUART_UNITS: UnitTable = UnitTable::new();
 
 /// `pluartdefaultrate`: the speed a port opens at.
@@ -868,12 +808,6 @@ pub static PLUARTCONSCFLAG: AtomicU32 = AtomicU32::new(TTYDEF_CFLAG);
 /// The device tree node [`pluartcnattach`] was given (machdep's `stdout_node`, as the
 /// attachment compares it).
 static PLUARTCONSNODE: AtomicI32 = AtomicI32::new(0);
-
-impl<G: ProcGlue> Default for PluartDriver<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 impl<G: ProcGlue> TtyDriver<G> for Pluart<G> {
     /// `pluart_start`: fill the transmit FIFO from the output queue and enable its interrupt,
@@ -1024,13 +958,12 @@ fn pluart_raisedtr<G: ProcGlue>(_arg: &AnyArc) {}
 /// `pluartopen`: open a port; the first open gives it a tty, its termios (the console's rate
 /// and `c_cflag` for the console, 38400 otherwise) and the line's parameters.
 pub fn pluartopen<G: ProcGlue>(
-    drv: &PluartDriver<G>,
     dev: Dev,
     flag: i32,
     _mode: i32,
     p: &Thread<G>,
 ) -> Result<(), Errno> {
-    let Some(sc) = drv.port(dev) else {
+    let Some(sc) = pluart_sc::<G>(dev) else {
         return Err(Errno::ENXIO);
     };
 
@@ -1140,13 +1073,12 @@ pub fn pluartopen<G: ProcGlue>(
 
 /// `pluartclose`.
 pub fn pluartclose<G: ProcGlue>(
-    drv: &PluartDriver<G>,
     dev: Dev,
     flag: i32,
     _mode: i32,
     p: Option<&Thread<G>>,
 ) -> Result<(), Errno> {
-    let Some(sc) = drv.port(dev) else {
+    let Some(sc) = pluart_sc::<G>(dev) else {
         return Err(Errno::ENXIO);
     };
     let Some(tp) = sc.tty() else {
@@ -1174,13 +1106,8 @@ pub fn pluartclose<G: ProcGlue>(
 }
 
 /// `pluartread`.
-pub fn pluartread<G: ProcGlue>(
-    drv: &PluartDriver<G>,
-    dev: Dev,
-    uio: &mut dyn UioMove,
-    flag: i32,
-) -> Result<(), Errno> {
-    let Some(tp) = pluarttty(drv, dev) else {
+pub fn pluartread<G: ProcGlue>(dev: Dev, uio: &mut dyn UioMove, flag: i32) -> Result<(), Errno> {
+    let Some(tp) = pluarttty::<G>(dev) else {
         return Err(Errno::ENODEV);
     };
 
@@ -1188,13 +1115,8 @@ pub fn pluartread<G: ProcGlue>(
 }
 
 /// `pluartwrite`.
-pub fn pluartwrite<G: ProcGlue>(
-    drv: &PluartDriver<G>,
-    dev: Dev,
-    uio: &mut dyn UioMove,
-    flag: i32,
-) -> Result<(), Errno> {
-    let Some(tp) = pluarttty(drv, dev) else {
+pub fn pluartwrite<G: ProcGlue>(dev: Dev, uio: &mut dyn UioMove, flag: i32) -> Result<(), Errno> {
+    let Some(tp) = pluarttty::<G>(dev) else {
         return Err(Errno::ENODEV);
     };
 
@@ -1204,14 +1126,13 @@ pub fn pluartwrite<G: ProcGlue>(
 /// `pluartioctl`: the line discipline's and the terminal's ioctls, then the modem ioctls,
 /// accepted and ignored; `TIOCSFLAGS` needs the privilege (`EPERM`), the rest are `ENOTTY`.
 pub fn pluartioctl<G: ProcGlue>(
-    drv: &PluartDriver<G>,
     dev: Dev,
     cmd: u64,
     data: &mut [u8],
     flag: i32,
     p: &Thread<G>,
 ) -> Result<(), Errno> {
-    let Some(sc) = drv.port(dev) else {
+    let Some(sc) = pluart_sc::<G>(dev) else {
         return Err(Errno::ENODEV);
     };
     let Some(tp) = sc.tty() else {
@@ -1246,8 +1167,18 @@ pub fn pluartstop<G: ProcGlue>(_tp: &Tty<G>, _flag: i32) -> Result<(), Errno> {
 }
 
 /// `pluarttty`: the tty of the port `dev` names, once opened.
-pub fn pluarttty<G: ProcGlue>(drv: &PluartDriver<G>, dev: Dev) -> Option<&'static Tty<G>> {
-    drv.port(dev)?.tty()
+pub fn pluarttty<G: ProcGlue>(dev: Dev) -> Option<&'static Tty<G>> {
+    pluart_sc::<G>(dev)?.tty()
+}
+
+/// `pluart_sc(dev)`: the port of `DEVUNIT(dev)`, `None` past the units, for an empty slot or
+/// a device whose attach made no port (no registers, no interrupt). Process context only: the
+/// unit table is read under autoconf's lock (`IPL_NONE`), where the C indexes `cd_devs`.
+pub fn pluart_sc<G: ProcGlue>(dev: Dev) -> Option<&'static Pluart<G>> {
+    let dv = PLUART_UNITS.get(devunit(dev))?;
+    dv.softc()
+        .downcast_ref::<PluartDev<G>>()
+        .and_then(|sc| sc.port.get().copied())
 }
 
 // serial console
@@ -1361,14 +1292,85 @@ mod tests {
     use sysdefs::base::types::makedev;
 
     use super::*;
+    use crate::dev::autoconf::{TREE, autoconf_test_reset, config_attach_by_hand};
+    use crate::dev::device::{
+        Aux, Bus, ConfigRow, DV_TTY, DevRef, Devclass, Driver, DriverOps, Ident, Match, Typed,
+    };
     use crate::file::event::tests::{Kg, T, setup, thread_of};
     use crate::testutil;
     use crate::tty::termios::{B115200, TTYDEF_CFLAG};
 
     const PAGE: usize = 4096;
 
-    /// The ports of these tests; each test takes units of its own.
-    static DRV: PluartDriver<Kg> = PluartDriver::new();
+    /// A bus that hands its child the port to name (an attachment's `Pluart::new`, made by
+    /// the test), or none (an attach that made no port).
+    struct Ports;
+
+    impl Bus for Ports {
+        type Args = Option<&'static Pluart<Kg>>;
+        const MISS: &'static str = "not a test port";
+    }
+
+    /// pluart(4) attached by hand at the tests' units, in the one unit table
+    /// ([`PLUART_UNITS`]) the attachments share; its attach names the port in the softc, as
+    /// theirs does.
+    struct ByHand;
+
+    impl Driver for ByHand {
+        const NAME: &'static [u8] = b"pluart";
+        const CLASS: Devclass = DV_TTY;
+        type Bus = Ports;
+        type Softc = PluartDev<Kg>;
+
+        fn units() -> &'static UnitTable {
+            &PLUART_UNITS
+        }
+        fn softc(_id: &Ident<'_>) -> PluartDev<Kg> {
+            PluartDev {
+                port: OnceStatic::new(),
+            }
+        }
+        fn probe(_parent: Option<&DevRef>, _m: &Match, _port: &Option<&'static Pluart<Kg>>) -> i32 {
+            1
+        }
+        fn attach(
+            _parent: Option<&DevRef>,
+            _dev: &DevRef,
+            sc: &PluartDev<Kg>,
+            port: &Option<&'static Pluart<Kg>>,
+        ) {
+            if let Some(port) = port {
+                let _ = sc.port.set(port);
+            }
+        }
+    }
+
+    static BY_HAND: Typed<ByHand> = Typed::NEW;
+
+    /// The fake `cfdata` row of [`BY_HAND`].
+    struct Row;
+
+    impl ConfigRow for Row {
+        fn driver(&'static self) -> &'static dyn DriverOps {
+            &BY_HAND
+        }
+        fn parents(&self) -> &'static [i16] {
+            &[]
+        }
+        fn starunit1(&self) -> i16 {
+            0
+        }
+        fn unit(&self) -> i16 {
+            0
+        }
+        fn set_unit(&self, _unit: i16) {}
+        fn fstate(&self) -> i16 {
+            0
+        }
+        fn set_fstate(&self, _fstate: i16) {}
+    }
+
+    static ROW: Row = Row;
 
     fn device_frame() -> Paddr {
         #[repr(C, align(4096))]
@@ -1377,9 +1379,13 @@ mod tests {
         Paddr::new(p.expose_provenance())
     }
 
+    /// Fresh memory, no device in the tree and no pluart unit: an earlier test's nodes and
+    /// unit array are its memory, forgotten (testing.md).
     fn memory() -> MutexGuard<'static, ()> {
         let g = testutil::pages_install(4 << 20);
         testutil::kernel_maps_install();
+        autoconf_test_reset();
+        PLUART_UNITS.forget(&mut TREE.lock());
         g
     }
 
@@ -1393,11 +1399,14 @@ mod tests {
         n
     }
 
-    /// A port of `unit` over a fresh page, the transmitter empty (`FR.TXFE`).
+    /// A port of `unit` over a fresh page, the transmitter empty (`FR.TXFE`), its device
+    /// attached at that unit.
     fn port(unit: i32, hw: Hw) -> &'static Pluart<Kg> {
         let r = regs();
         r.write(UART_FR, UART_FR_TXFE);
-        Pluart::new(&DRV, &name(&std::format!("pluartt{unit}")), unit, r, hw)
+        let p = Pluart::new(&name(&std::format!("pluartt{unit}")), unit, r, hw);
+        let _dv = config_attach_by_hand(&ROW, unit, &Aux::Typed(&Some(p)));
+        p
     }
 
     fn tty_dev(unit: i32) -> Dev {
@@ -1449,29 +1458,30 @@ mod tests {
     }
 
     #[test]
-    fn the_chain_finds_each_unit_and_answers_enxio_for_a_missing_one() {
+    fn the_unit_table_finds_each_port_and_answers_enxio_for_a_missing_one() {
         let _g = memory();
         let a = port(20, Hw::default());
         let b = port(21, Hw::default());
-        assert!(ptr::eq(DRV.port(tty_dev(20)).unwrap(), a));
-        assert!(ptr::eq(DRV.port(cua_dev(21)).unwrap(), b));
-        assert!(DRV.port(tty_dev(22)).is_none());
+        // A node whose attach made no port (the attachments' early returns).
+        let _empty = config_attach_by_hand(&ROW, 23, &Aux::Typed(&None::<&'static Pluart<Kg>>));
+        assert!(ptr::eq(pluart_sc::<Kg>(tty_dev(20)).unwrap(), a));
+        assert!(ptr::eq(pluart_sc::<Kg>(cua_dev(21)).unwrap(), b));
+        // An empty slot, a node without a port, past the units.
+        for unit in [22, 23, 24] {
+            assert!(pluart_sc::<Kg>(tty_dev(unit)).is_none(), "unit {unit}");
+        }
         let p: T = setup(4201);
-        assert_eq!(pluartopen(&DRV, tty_dev(22), 0, 0, p), Err(Errno::ENXIO));
-        assert_eq!(
-            pluartclose(&DRV, tty_dev(22), 0, 0, Some(p)),
-            Err(Errno::ENXIO)
-        );
-        assert!(pluarttty(&DRV, tty_dev(20)).is_none());
-    }
-
-    #[test]
-    #[should_panic(expected = "attached twice")]
-    fn a_unit_attached_twice_panics() {
-        static TWICE: PluartDriver<Kg> = PluartDriver::new();
-        let _g = memory();
-        let _ = Pluart::new(&TWICE, &name("pluart0"), 0, regs(), Hw::default());
-        let _ = Pluart::new(&TWICE, &name("pluart0"), 0, regs(), Hw::default());
+        for unit in [22, 23] {
+            assert_eq!(pluartopen(tty_dev(unit), 0, 0, p), Err(Errno::ENXIO));
+            assert_eq!(pluartclose(tty_dev(unit), 0, 0, Some(p)), Err(Errno::ENXIO));
+            let mut word = [0u8; 4];
+            assert_eq!(
+                pluartioctl(tty_dev(unit), TIOCMGET, &mut word, 0, p),
+                Err(Errno::ENODEV)
+            );
+        }
+        // Attached, not opened: no tty yet.
+        assert!(pluarttty::<Kg>(tty_dev(20)).is_none());
     }
 
     #[test]
@@ -1658,8 +1668,8 @@ mod tests {
         let _g = memory();
         let p = setup(4203);
         let sc = port(28, Hw::default());
-        assert_eq!(pluartopen(&DRV, tty_dev(28), 0, 0, p), Ok(()));
-        let tp = pluarttty(&DRV, tty_dev(28)).unwrap();
+        assert_eq!(pluartopen(tty_dev(28), 0, 0, p), Ok(()));
+        let tp = pluarttty::<Kg>(tty_dev(28)).unwrap();
         assert!(tp.t_state_isset(TS_ISOPEN | TS_CARR_ON));
         assert_eq!(tp.t_ospeed(), B38400 as i32);
         assert_eq!(tp.t_cflag(), TTYDEF_CFLAG);
@@ -1667,7 +1677,7 @@ mod tests {
 
         // The cua while the tty is open: EBUSY, and the tty keeps its name (the C's slip at
         // pluart.c:579, fixed: the deviations).
-        assert_eq!(pluartopen(&DRV, cua_dev(28), 0, 0, p), Err(Errno::EBUSY));
+        assert_eq!(pluartopen(cua_dev(28), 0, 0, p), Err(Errno::EBUSY));
         assert_eq!(tp.t_dev.get(), tty_dev(28));
         assert!(!sc.cua.load(Ordering::Relaxed));
 
@@ -1681,45 +1691,39 @@ mod tests {
                 .set_ucred(crate::proc::cred::CredRef::new(ids)),
         );
         drop(user.set_cred(user.process().ucred()));
-        assert_eq!(pluartopen(&DRV, tty_dev(28), 0, 0, user), Err(Errno::EBUSY));
+        assert_eq!(pluartopen(tty_dev(28), 0, 0, user), Err(Errno::EBUSY));
         assert_eq!(tp.t_dev.get(), tty_dev(28));
         tp.t_state_clr(TS_XCLUDE);
 
         // The ioctls: the modem ones accepted and ignored, TIOCSFLAGS the superuser's.
         let mut word = [0u8; 4];
+        assert_eq!(pluartioctl(tty_dev(28), TIOCMGET, &mut word, 0, p), Ok(()));
         assert_eq!(
-            pluartioctl(&DRV, tty_dev(28), TIOCMGET, &mut word, 0, p),
+            pluartioctl(tty_dev(28), TIOCSFLAGS, &mut word, 0, p),
             Ok(())
         );
         assert_eq!(
-            pluartioctl(&DRV, tty_dev(28), TIOCSFLAGS, &mut word, 0, p),
-            Ok(())
-        );
-        assert_eq!(
-            pluartioctl(&DRV, tty_dev(28), TIOCSFLAGS, &mut word, 0, user),
+            pluartioctl(tty_dev(28), TIOCSFLAGS, &mut word, 0, user),
             Err(Errno::EPERM)
         );
         assert_eq!(
-            pluartioctl(&DRV, tty_dev(28), 0x2000_7a00, &mut word, 0, p),
+            pluartioctl(tty_dev(28), 0x2000_7a00, &mut word, 0, p),
             Err(Errno::ENOTTY)
         );
 
-        assert_eq!(pluartclose(&DRV, tty_dev(28), 0, 0, Some(p)), Ok(()));
+        assert_eq!(pluartclose(tty_dev(28), 0, 0, Some(p)), Ok(()));
         assert!(!tp.t_state_isset(TS_ISOPEN));
 
         // The cua alone, then the tty non-blocking while the cua is busy: EBUSY.
-        assert_eq!(pluartopen(&DRV, cua_dev(28), 0, 0, p), Ok(()));
+        assert_eq!(pluartopen(cua_dev(28), 0, 0, p), Ok(()));
         assert_eq!(tp.t_dev.get(), cua_dev(28));
-        assert_eq!(
-            pluartopen(&DRV, tty_dev(28), O_NONBLOCK, 0, p),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(pluartopen(tty_dev(28), O_NONBLOCK, 0, p), Err(Errno::EBUSY));
         assert_eq!(
             tp.t_dev.get(),
             cua_dev(28),
             "a refused tty open renames nothing"
         );
-        assert_eq!(pluartclose(&DRV, cua_dev(28), 0, 0, Some(p)), Ok(()));
+        assert_eq!(pluartclose(cua_dev(28), 0, 0, Some(p)), Ok(()));
     }
 
     #[test]
@@ -1752,11 +1756,11 @@ mod tests {
         // A console port opens at the console's rate and c_cflag.
         let sc = port(29, Hw::default());
         sc.console.store(true, Ordering::Relaxed);
-        assert_eq!(pluartopen(&DRV, tty_dev(29), 0, 0, p), Ok(()));
+        assert_eq!(pluartopen(tty_dev(29), 0, 0, p), Ok(()));
         let tp = sc.tty().unwrap();
         assert_eq!(tp.t_ospeed(), B115200 as i32);
         assert_eq!(tp.t_cflag(), TTYDEF_CFLAG);
-        assert_eq!(pluartclose(&DRV, tty_dev(29), 0, 0, Some(p)), Ok(()));
+        assert_eq!(pluartclose(tty_dev(29), 0, 0, Some(p)), Ok(()));
     }
 }
 /* </TESTS> */

@@ -108,14 +108,17 @@
 //! - `pciecam_ca`/`pciecam_cd` -> [`PCIECAM`], a `DriverOps` (decision 46) whose probe reads
 //!   the bus's `FdtArgs`; the child bus gets typed arguments ([`PciBusArgs`] as
 //!   `Aux::Typed`).
+//! - N7.14b (U92): `pciecam_ca` is a `Driver` on the `Fdt` bus behind the `Typed` static
+//!   [`PCIECAM`] instead of a hand-written `DriverOps`; `Typed` allocates [`PciecamSoftc`] as
+//!   `config_make_softc` does, and its attach still takes the node's softc through `dev`, as
+//!   the bus methods do.
 
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 
 use hal::dev::dma::DmaSeg;
 use hal::dev::mmio::{DevCache, Mmio, Untyped};
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
-use hal::mem::pool::AnyArc;
+use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Paddr;
@@ -124,7 +127,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_FILLED, EX_NOWAIT, Extent};
 use crate::base::log::snprintf;
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::{FdtArgs, FdtBusRef};
+use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::{
     arm_intr_disestablish_fdt, arm_intr_establish_fdt_imap_cpu, arm_intr_establish_fdt_msi_cpu,
 };
@@ -134,7 +137,7 @@ use crate::dev::arm64::pci_machdep::{
 use crate::dev::autoconf::config_found;
 use crate::dev::bus_dma::{DmaMap, MapReq};
 use crate::dev::device::{
-    Aux, DV_DULL, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    Aux, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::{OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible};
@@ -295,7 +298,7 @@ impl PciecamSoftc {
 pub struct PciecamDriver;
 
 /// The driver a `pciecam* at fdt?` row names (N7.5d).
-pub static PCIECAM: PciecamDriver = PciecamDriver;
+pub static PCIECAM: Typed<PciecamDriver> = Typed::NEW;
 
 /// `pciecam_cd`'s `cd_devs`.
 static PCIECAM_UNITS: UnitTable = UnitTable::new();
@@ -308,37 +311,24 @@ pub fn pciecam_match(fa: &FdtArgs) -> i32 {
     )
 }
 
-impl DriverOps for PciecamDriver {
-    fn name(&self) -> &'static [u8] {
-        b"pciecam"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl Driver for PciecamDriver {
+    const NAME: &'static [u8] = b"pciecam";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = PciecamSoftc;
+
+    fn units() -> &'static UnitTable {
         &PCIECAM_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        let sc = PciecamSoftc {
+    fn softc(_id: &Ident<'_>) -> PciecamSoftc {
+        PciecamSoftc {
             host: OnceStatic::new(),
-        };
-        match MArc::new(M_DEVBUF, M_NOWAIT, sc) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, pciecam_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        pciecam_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &PciecamSoftc, fa: &FdtArgs) {
         pciecam_attach(dev, fa);
     }
 }

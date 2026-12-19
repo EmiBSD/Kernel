@@ -39,7 +39,8 @@
 //! Upstream: sys/dev/fdt/pluart_fdt.c @ 3ce1f3f79392
 //! LZ: sys/dev/fdt/pluart_fdt.rs@e8249449d905
 //!
-//! The FDT attachment of [`PluartDriver`] (`cfdata[]`'s `pluart* at fdt?`, `Cfdata::native`):
+//! The FDT attachment of pluart(4), [`PluartFdt`] (`cfdata[]`'s `pluart* at fdt?`,
+//! `Cfdata::native`):
 //! a node compatible with `arm,pl011` gets its registers mapped through its bus, its clock
 //! read (`uartclk`, for the divisor `pluart_param` programs), its interrupt established at
 //! `IPL_TTY` with the port's counted handle, its `default` pin state applied, and the
@@ -51,8 +52,9 @@
 //! ([`crate::dev::ofw::ofw_clock`]: `clock_enable_all`, `clock_get_frequency`). On QEMU's
 //! `virt` the PL011's `clocks` are the root's `apb-pclk`, a 24 MHz `fixed-clock`.
 //!
-//! The same [`DriverOps`] serve the ACPI attachment (`pluart* at acpi?`,
-//! [`crate::dev::acpi::pluart_acpi`], N7.11a part D): the arguments' type says which.
+//! The ACPI attachment (`pluart* at acpi?`, [`crate::dev::acpi::pluart_acpi`]) is a driver
+//! of its own, `PluartAcpi`, over the same units ([`PLUART_UNITS`]), as the C's two
+//! `cfattach` of one `pluart_cd`.
 //!
 //! ## Deviations
 //! - The registers are mapped before the interrupt is established (the C establishes first,
@@ -64,7 +66,9 @@
 //! ## Redesign
 //! - `pluart_fdt_ca` (LZ: a `Cfattach` over `PluartSoftc`, three `unsafe` for the aux and
 //!   the softc, one for the interrupt's `'static` name, one `bus_space_map`) -> the
-//!   [`DriverOps`] of [`PluartDriver`]: the bus's [`FdtArgs`] read back by type, the port
+//!   typed [`Driver`] [`PluartFdt`] (N7.14b, U92; N7.3c to N7.14a: a hand-written
+//!   `DriverOps` on the chain `PluartDriver`, which also served the ACPI attachment by the
+//!   arguments' type): the bus's [`FdtArgs`], the port
 //!   made by [`Pluart::new`] over the bus's mapping ([`FdtBusRef::map`]), the interrupt
 //!   `IntrHandler::Shared` over the port's handle, its name the port's own.
 //! - LZ's `unported!("pluart_fdt_attach: clock_enable_all, clock_get_frequency
@@ -73,20 +77,16 @@
 //!   16 byte fifo`. N7.3c wrote the part of `ofw_clock.c` it calls here; since N7.3e it is
 //!   the kernel's `ofw_clock` module, the whole file (its provider registry with it).
 
+use core::marker::PhantomData;
+
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::acpi::acpivar::AcpiAttachArgs;
-use crate::dev::acpi::pluart_acpi::{pluart_acpi_attach, pluart_acpi_match};
-use crate::dev::arm64::fdt::{FdtArgs, FdtBusRef};
+use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::arm_intr_establish_fdt;
-use crate::dev::device::{
-    Aux, DV_TTY, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
-};
-use crate::dev::ic::pluart::{
-    Hw, PLUART_UNITS, Pl011, Pluart, PluartDev, PluartDriver, cons_node, pluart_intr,
-};
+use crate::dev::device::{DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
+use crate::dev::ic::pluart::{Hw, PLUART_UNITS, Pl011, Pluart, PluartDev, cons_node, pluart_intr};
 use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::{OF_getpropint, OF_is_compatible};
 use crate::dev::ofw::ofw_clock::{clock_enable_all, clock_get_frequency};
@@ -94,64 +94,38 @@ use crate::dev::ofw::ofw_pinctrl::pinctrl_byname;
 use crate::proc::ProcGlue;
 use hal::cpu::intr::IPL_TTY;
 use hal::dev::mmio::DevCache;
-use hal::mem::malloc::{M_NOWAIT, MArc};
-use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
+
+/// `pluart_fdt_ca` with `pluart_cd`: pluart(4) on the device tree, over `G`'s processes (the
+/// tty's). `bsd`'s `conf/ioconf.rs` names its one `Typed<PluartFdt<..>>`
+/// (`sys/bsd/dev/ic/pluart.rs`'s `PLUART_FDT`).
+pub struct PluartFdt<G>(PhantomData<fn() -> G>);
 
 /// `pluart_fdt_match`: a node compatible with `arm,pl011`.
 pub fn pluart_fdt_match(fa: &FdtArgs) -> i32 {
     i32::from(OF_is_compatible(fa.node, b"arm,pl011"))
 }
 
-impl<G: ProcGlue> DriverOps for PluartDriver<G> {
-    fn name(&self) -> &'static [u8] {
-        b"pluart"
-    }
-    fn class(&self) -> Devclass {
-        DV_TTY
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl<G: ProcGlue> Driver for PluartFdt<G> {
+    const NAME: &'static [u8] = b"pluart";
+    const CLASS: Devclass = DV_TTY;
+    type Bus = Fdt;
+    type Softc = PluartDev<G>;
+
+    fn units() -> &'static UnitTable {
         &PLUART_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(
-            M_DEVBUF,
-            M_NOWAIT,
-            PluartDev::<G> {
-                port: OnceStatic::new(),
-            },
-        ) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
+    fn softc(_id: &Ident<'_>) -> PluartDev<G> {
+        PluartDev {
+            port: OnceStatic::new(),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        if let Some(fa) = FdtArgs::of_aux(aux) {
-            return pluart_fdt_match(fa);
-        }
-        aux.downcast_ref::<AcpiAttachArgs>()
-            .map_or(0, pluart_acpi_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        pluart_fdt_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let sc = if let Some(fa) = FdtArgs::of_aux(aux) {
-            pluart_fdt_attach(self, dev.xname_bytes(), dev.unit(), fa)
-        } else if let Some(aaa) = aux.downcast_ref::<AcpiAttachArgs>() {
-            pluart_acpi_attach(self, dev.xname_bytes(), dev.unit(), aaa)
-        } else {
-            kpanic(format_args!(
-                "{}: neither a device-tree node nor an ACPI device",
-                dev.xname()
-            ));
-        };
-        if let Some(sc) = sc
-            && let Some(d) = dev.softc().downcast_ref::<PluartDev<G>>()
-        {
-            let _ = d.port.set(sc);
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &PluartDev<G>, fa: &FdtArgs) {
+        if let Some(port) = pluart_fdt_attach::<G>(dev.xname_bytes(), dev.unit(), fa) {
+            let _ = sc.port.set(port);
         }
     }
 }
@@ -179,7 +153,6 @@ pub fn pluart_fdt_hw(node: i32) -> Hw {
 /// The device `xname`, unit `unit`; its port (for the device's softc), `None` when the node
 /// has no registers.
 pub fn pluart_fdt_attach<G: ProcGlue>(
-    drv: &PluartDriver<G>,
     xname: &[u8; 16],
     unit: i32,
     fa: &FdtArgs,
@@ -194,7 +167,7 @@ pub fn pluart_fdt_attach<G: ProcGlue>(
     let Ok(regs) = map(&fa.bus, reg.addr, reg.size) else {
         kpanic(format_args!("pluartattach: bus_space_map failed!"))
     };
-    let sc = Pluart::new(drv, xname, unit, regs, hw);
+    let sc = Pluart::new(xname, unit, regs, hw);
 
     if let Some(ih) = arm_intr_establish_fdt(
         fa.node,
@@ -341,12 +314,42 @@ mod tests {
 
     #[test]
     fn the_attach_maps_the_node_and_takes_the_console_by_cons_node() {
-        use crate::dev::ic::pluart::{CONS_NODE_LOCK, cons_node_test_set};
+        use crate::dev::autoconf::{TREE, autoconf_test_reset, config_attach_by_hand};
+        use crate::dev::device::{Aux, ConfigRow, DriverOps, Typed};
+        use crate::dev::ic::pluart::{CONS_NODE_LOCK, cons_node_test_set, pluart_sc};
         use crate::file::event::tests::Kg;
-        static DRV: PluartDriver<Kg> = PluartDriver::new();
+        use sysdefs::base::types::makedev;
+
+        /// The attachment, as `bsd`'s `conf/ioconf.rs` names it.
+        static FDT: Typed<PluartFdt<Kg>> = Typed::NEW;
+        /// Its fake `cfdata` row.
+        struct Row;
+        impl ConfigRow for Row {
+            fn driver(&'static self) -> &'static dyn DriverOps {
+                &FDT
+            }
+            fn parents(&self) -> &'static [i16] {
+                &[]
+            }
+            fn starunit1(&self) -> i16 {
+                0
+            }
+            fn unit(&self) -> i16 {
+                0
+            }
+            fn set_unit(&self, _unit: i16) {}
+            fn fstate(&self) -> i16 {
+                0
+            }
+            fn set_fstate(&self, _fstate: i16) {}
+        }
+        static ROW: Row = Row;
 
         let _g = crate::testutil::pages_install(4 << 20);
         crate::testutil::kernel_maps_install();
+        // No node of an earlier test, no pluart unit (their memory is forgotten).
+        autoconf_test_reset();
+        PLUART_UNITS.forget(&mut TREE.lock());
         let (a, b) = (device_page(), device_page());
         let mut t = FdtBuilder::new();
         t.begin(b"");
@@ -374,29 +377,31 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let was = cons_node();
 
-        // No registers: the C's line, no port.
+        // No registers: the C's line, a device without a port.
         let noreg = FdtArgs::of_node(OF_finddevice(b"/noreg"), &bus, 2, 2);
-        assert!(pluart_fdt_attach(&DRV, &name(b"pluartf0"), 40, &noreg).is_none());
+        assert!(pluart_fdt_attach::<Kg>(&name(b"pluartf0"), 39, &noreg).is_none());
         assert!(crate::testutil::printf_count(": no registers\n") >= 1);
-        assert!(DRV.port(sysdefs::base::types::makedev(8, 40)).is_none());
+        let _d40 = config_attach_by_hand(&ROW, 40, &Aux::Typed(&noreg));
+        assert!(pluart_sc::<Kg>(makedev(8, 40)).is_none());
 
         // The node `pluartcnattach` was given is the console; another one is not.
         let ua = FdtArgs::of_node(OF_finddevice(b"/uart@a"), &bus, 2, 2);
         let ub = FdtArgs::of_node(OF_finddevice(b"/uart@b"), &bus, 2, 2);
         cons_node_test_set(ua.node);
-        let pa = pluart_fdt_attach(&DRV, &name(b"pluartf1"), 41, &ua).unwrap();
-        let pb = pluart_fdt_attach(&DRV, &name(b"pluartf2"), 42, &ub).unwrap();
+        // The typed driver's attach names its port in the device's softc, where the device
+        // entry points find it by unit.
+        let _d41 = config_attach_by_hand(&ROW, 41, &Aux::Typed(&ua));
+        let pa = pluart_sc::<Kg>(makedev(8, 41)).unwrap();
+        let pb = pluart_fdt_attach::<Kg>(&name(b"pluartf2"), 42, &ub).unwrap();
         cons_node_test_set(was);
         assert!(pa.is_console());
         assert!(!pb.is_console());
-        assert!(crate::testutil::printf_count("pluartf1: console\n") >= 1);
+        assert!(crate::testutil::printf_count("pluart41: console\n") >= 1);
         assert_eq!(crate::testutil::printf_count("pluartf2: console\n"), 0);
         // The port's registers are the node's: attach_common's writes landed there.
         assert_eq!(pa.regs().read(crate::dev::ic::pluart::UART_ICR), 0x7ff);
-        assert!(core::ptr::eq(
-            DRV.port(sysdefs::base::types::makedev(8, 41)).unwrap(),
-            pa
-        ));
+        // A port made outside a device is in no unit.
+        assert!(pluart_sc::<Kg>(makedev(8, 42)).is_none());
     }
 
     #[test]

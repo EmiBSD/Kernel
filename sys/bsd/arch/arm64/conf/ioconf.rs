@@ -41,8 +41,8 @@
 //! `vmx* at pci?` (M13); `wskbd* at ukbd? mux 1` and `pseudo-device wsmux 2` (M13);
 //! arm64 ACPI (M14): `acpi0 at mainbus?` (the `acpi_fdt` attachment), `acpimcfg* at acpi?`,
 //! `acpiiort* at acpi?`, `acpipci* at acpi?`, `pci* at acpipci?` and `pluart* at acpi?`
-//! (the kernel's drivers since N7.11a; `pluart* at acpi?` names row 6's `PLUART`, whose
-//! `DriverOps` read the bus's arguments by type);
+//! (the kernel's drivers since N7.11a; `pluart* at acpi?` named row 6's `PLUART` until
+//! N7.14b, which gave it a typed driver of its own, `PLUART_ACPI`, over the same units);
 //! M16f: `smmu* at acpiiort?`, `smmu* at fdt?`, `plgpio* at fdt? early 1`, `gpiokeys* at
 //! fdt?`, `agintc* at fdt? early 1` and `agintcmsi* at fdt? early 1` (the `smmu* at fdt?`
 //! row's driver is the kernel's since N7.11b, `SMMU_FDT`, the `smmu* at acpiiort?` row's
@@ -80,7 +80,7 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::dev::audio::{AUDIO, AUDIO_CD};
 use crate::dev::bio::bioattach;
-use crate::dev::ic::pluart::{PLUART, PLUART_CD};
+use crate::dev::ic::pluart::{PLUART_ACPI, PLUART_CD, PLUART_FDT};
 use crate::dev::ipmi::IPMI_CD;
 use crate::dev::rd::rdattach;
 use crate::dev::softraid::{SOFTRAID, SOFTRAID_CD};
@@ -205,9 +205,9 @@ pub static AGTIMER_CD: Cfdriver = Cfdriver::new(b"agtimer", DV_DULL, 0);
 /// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static CPU_CD: Cfdriver = Cfdriver::new(b"cpu", DV_DULL, 0);
 
-/// The kernel's `cpu(4)` over `bsd`'s glue (its `struct cpu_info` and scheduler state):
-/// scaffolding until N8/N9 (docs/SCAFFOLDING.md).
-static CPU: CpuDriver<crate::kern::proc_glue::BsdProcGlue> = CpuDriver::new();
+/// The kernel's `cpu(4)` over `bsd`'s glue (its `struct cpu_info` and scheduler state), the
+/// attachment both `cpu` rows name: scaffolding until N8/N9 (docs/SCAFFOLDING.md).
+static CPU: kernel::dev::device::Typed<CpuDriver<BsdProcGlue>> = kernel::dev::device::Typed::NEW;
 
 /// `psci_cd`: the name `cfdata[29]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::fdt::psci::PSCI`, the row's `Cfdata::native`, N7.2b2a). Scaffolding
@@ -260,7 +260,8 @@ pub static SIMPLEFB_CD: Cfdriver = Cfdriver::new(b"simplefb", DV_DULL, 0);
 
 /// The kernel's simplefb over `bsd`'s glue (the console's `wsdisplay_cnattach`): scaffolding
 /// until N8 (docs/SCAFFOLDING.md).
-static SIMPLEFB: SimplefbDriver<crate::kern::proc_glue::BsdProcGlue> = SimplefbDriver::new();
+static SIMPLEFB: kernel::dev::device::Typed<SimplefbDriver<BsdProcGlue>> =
+    kernel::dev::device::Typed::NEW;
 
 /// `viogpu_cd`: the name `cfdata[72]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::pv::viogpu::ViogpuDriver`, the row's `Cfdata::native`, N7.9a/c).
@@ -268,7 +269,8 @@ static SIMPLEFB: SimplefbDriver<crate::kern::proc_glue::BsdProcGlue> = SimplefbD
 pub static VIOGPU_CD: Cfdriver = Cfdriver::new(b"viogpu", DV_DULL, 0);
 
 /// The kernel's viogpu over `bsd`'s glue, as [`SIMPLEFB`].
-static VIOGPU: ViogpuDriver<crate::kern::proc_glue::BsdProcGlue> = ViogpuDriver::new();
+static VIOGPU: kernel::dev::device::Typed<ViogpuDriver<BsdProcGlue>> =
+    kernel::dev::device::Typed::NEW;
 
 /// `plgpio_cd`: the name `cfdata[49]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::fdt::plgpio::PLGPIO`, the row's `Cfdata::native`, N7.12b). Scaffolding
@@ -709,7 +711,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         LN_FDT,
         0,
     )
-    .native(&PLUART),
+    .native(&PLUART_FDT),
     // 7: plrtc* at fdt? (the kernel's driver, N7.2b2a)
     Cfdata::new(
         &CFATTACH_NATIVE,
@@ -1205,7 +1207,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&ACPIPCI),
-    // 45: pluart* at acpi? (the kernel's driver, row 6's, N7.11a)
+    // 45: pluart* at acpi? (the kernel's driver, N7.11a; its own since N7.14b)
     Cfdata::new(
         &CFATTACH_NATIVE,
         &PLUART_CD,
@@ -1217,7 +1219,7 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     )
-    .native(&PLUART),
+    .native(&PLUART_ACPI),
     // 46: pci* at acpipci?
     Cfdata::new(
         &CFATTACH_NATIVE,

@@ -307,6 +307,21 @@ in `GENERIC`.
 - The IORT's children attach on `kernel::dev::arm64::acpiiort::AcpiiortBus`
   (`AcpiiortAttachArgs`: the table and the node's offset).
 
+### root (`kernel::dev::device::Root`, `()`; N7.14b)
+
+- A driver at the root of the tree, found by `config_rootfound(name, &Aux::Typed(&()))`
+  (mainbus(4), `MainbusDriver`, from machdep's `cpu_configure`; softraid(4), from its
+  `config_rootfound` at the root): its probe and attach get the empty arguments. Any other
+  arguments are not the root's: the probe answers 0, and the C's "root device ... not
+  configured" follows.
+
+### wsdisplay, wskbd, wsmouse (`kernel::dev::wscons::{wsdisplay::WsEmulDisplayDev, wskbd::WsKbdDev, wsmouse::WsMouseDev}`; N7.14b)
+
+- The interface attributes of `wsemuldisplaydev`, `wskbddev` and `wsmousedev`: the
+  arguments the display, keyboard and mouse drivers offer (`WsDisplayArgs`, `WsKbdArgs`,
+  `WsMouseArgs`), on which wsdisplay(4), wskbd(4) and wsmouse(4) attach. Those three drivers
+  are generic over the glue; their `Typed` statics are `bsd`'s (section 8, rule 1).
+
 A bus that is not in the table (i2c, ...) has no marker yet: its drivers wait for the bus
 (section 9).
 
@@ -353,7 +368,25 @@ named, nothing else of their modules:
   transfer's data that the kernel has only as an address (raw-device I/O, a dump), the C's
   `memcpy` to and from `xs->data`; one per kernel, held by the midlayer
   (`kernel::dev::scsi::scsiconf`), which every adapter reaches through `ScsiXfer::data_read`
-  and `ScsiXfer::data_write`, never the token itself.
+  and `ScsiXfer::data_write`, never the token itself;
+- four names, each one driver's C dependency (the user's F2, 2026-12-19, N7.14b): `hal::dev::fb`
+  (the frame buffer `hal` maps for the console, simplefb(4) and viogpu(4)), `hal::cpu::ncpus`
+  (vio(4)'s `ncpus > 1` before a queue per CPU, `if_vio.c:666`), `hal::cpu::trap::db_console`
+  (wskbd(4)'s debugger key) and `hal::cpu::trap::db_resize` (wsdisplay(4)'s ddb screen size),
+  safe `pub fn`s and a type, on `console_break`'s precedent.
+
+The machine's own drivers implement `hal`'s hardware traits and name more of `hal::cpu`, each
+file by a closed table of `tools/xtask/src/drivers.rs`, `MACHINE_ALLOWED` (the user's F1,
+2026-12-19, N7.14b); no other file gains a name from it, and N10 adds amd64's rows:
+
+| File | Also allowed |
+|---|---|
+| `arm64/agintc.rs`, `arm64/ampintc.rs` | `hal::cpu` (the CPU interface, the interrupt mask, the current CPU, `db_enter`) |
+| `arm64/cpu.rs` | `hal::cpu` (identification, the AP start, the thread, the timer registers) |
+| `arm64/agtimer.rs` | `hal::cpu::clock`, `hal::cpu::cpu_number`, `hal::cpu::timer` |
+| `arm64/efi_machdep.rs` | `hal::cpu::efi` |
+| `arm64/mainbus.rs` | `hal::cpu::hwid`, `hal::cpu::smccc::seal_psci_0_1` |
+| `fdt/psci.rs` | `hal::cpu::smccc` |
 
 A disk driver that copies a buffer's data with the CPU (rd(4), vnd(4)) adds nothing to this
 list: it reaches the bytes through `BufRef::data_read` and `BufRef::data_write`, whatever gave
@@ -395,8 +428,7 @@ names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that
 
 1. an `impl Driver` with no `static X: Typed<D>` under `sys/kernel/dev/` or with no row of
    its name in any table; a native row (`.native(&X)`) whose attachment is not a `Typed<D>`
-   of a driver of the row's name (nor one of the hand-written `DriverOps` left from before
-   N7.6), or that cannot be found. One form is scaffolding: a
+   of a driver of the row's name, or that cannot be found. One form is scaffolding: a
    driver generic over the glue (`impl<G: ProcGlue> Driver for D<G>`, because `disk_attach`,
    `readdisklabel`, `physio` or `vdevgone` take the glue) is instantiated where its one glue
    is, so its `static X: Typed<D<BsdProcGlue>>` is `bsd`'s (sd(4), cd(4): `sys/bsd/scsi/`);
@@ -406,8 +438,8 @@ names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that
    `rdattach`, N7.12b) has no table row: its row is that `static Cfdata` in the glue file,
    `Cfdata::new(..).native(&X)` naming the file's own `Typed<D<BsdProcGlue>>`, which the
    checker reads as the driver's row and lists `by hand`;
-2. more hand-written `impl DriverOps` than the ratchet allows (18 at N7.6, falling to 0 at
-   N7.14): a new driver is a `Driver`;
+2. any hand-written `impl DriverOps` (the ratchet's ceiling, 18 at N7.6, is 0 since N7.14,
+   U92): a driver is a `Driver`;
 3. a driver file outside the directory of its source's name (section 2);
 4. a driver file that names `bsd`, or of `hal` anything outside section 6's list.
 

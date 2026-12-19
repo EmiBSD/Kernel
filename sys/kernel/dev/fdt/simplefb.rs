@@ -71,7 +71,7 @@
 //! ## Redesign
 //! - N7.9a/c: `simplefb_ca` (LZ: a `Cfattach` over a `#[repr(C)]` `SimplefbSoftc` with the
 //!   `struct device` first, its `Cell`s, the access cookie and the `ri_hw` back pointer, cast
-//!   back in every accessop; 11 `unsafe`) -> the [`DriverOps`] of [`SimplefbDriver`]: the
+//!   back in every accessop; 11 `unsafe`) -> the `DriverOps` of [`SimplefbDriver`]: the
 //!   bus's [`FdtArgs`] read by type, the frame buffer mapped by the bus
 //!   ([`FdtBusRef::map`](crate::dev::arm64::fdt::FdtBusRef::map)) and handed to the kernel's
 //!   rasops as a [`FrameBuf`]. The softc ([`Simplefb`]) holds a `&'static` [`SimplefbSc`]
@@ -98,6 +98,9 @@
 //!   is a [`OnceStatic`], read by gpiokeys through [`simplefb_burn`].
 //! - `simplefb_init` returns the layout ([`RasopsCfg`]) or the unknown format; the C fills
 //!   the `rasops_info` and returns the format string, NULL on success.
+//! - N7.14b (U92): `simplefb_ca` is a [`Driver`] on the `Fdt` bus, its `Typed` static the
+//!   glue's (`bsd`'s `ioconf.rs`); its softc [`Simplefb`] is allocated by `Typed` with the C's
+//!   `M_NOWAIT` and `config_make_softc`'s panic, where the hand-written one slept (`M_WAITOK`).
 
 use alloc::boxed::Box;
 use core::marker::PhantomData;
@@ -105,8 +108,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 use hal::dev::fb::FrameBuf;
 use hal::dev::mmio::{DevCache, Untyped};
-use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
-use hal::mem::pool::AnyArc;
+use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_MASK;
@@ -121,10 +123,10 @@ use sysdefs::dev::wscons::io::{
 
 use crate::assert::kpanic;
 use crate::base::prf::{printf, unported};
-use crate::dev::arm64::fdt::FdtArgs;
+use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::autoconf::{config_activate_children, config_found_sm};
 use crate::dev::device::{
-    Aux, DV_DULL, DVACT_WAKEUP, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    Aux, DV_DULL, DVACT_WAKEUP, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
 };
 use crate::dev::ofw::fdt::{FdtReg, OF_getprop, OF_getpropint, OF_is_compatible};
 use crate::dev::rasops::rasops::{
@@ -211,19 +213,6 @@ pub struct SimplefbDisplay(&'static SimplefbSc);
 /// `simplefb_ca` with `simplefb_cd`'s constants, for the glue `G` the console's
 /// `wsdisplay_cnattach` runs with.
 pub struct SimplefbDriver<G>(PhantomData<fn() -> G>);
-
-impl<G> SimplefbDriver<G> {
-    /// The driver.
-    pub const fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
-impl<G> Default for SimplefbDriver<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// Supported pixel formats. Layout omitted when it matches the rasops defaults.
 pub static SIMPLEFB_FORMATS: [SimplefbFormat; 10] = [
@@ -591,43 +580,27 @@ pub fn simplefb_cnattach<G: ProcGlue>(node: i32, reg: Option<FdtReg>) -> Result<
     Ok(())
 }
 
-impl<G: ProcGlue> DriverOps for SimplefbDriver<G> {
-    fn name(&self) -> &'static [u8] {
-        b"simplefb"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl<G: ProcGlue> Driver for SimplefbDriver<G> {
+    const NAME: &'static [u8] = b"simplefb";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = Simplefb;
+
+    fn units() -> &'static UnitTable {
         &SIMPLEFB_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(
-            M_DEVBUF,
-            M_WAITOK,
-            Simplefb {
-                sc: OnceStatic::new(),
-            },
-        ) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
+    fn softc(_id: &Ident<'_>) -> Simplefb {
+        Simplefb {
+            sc: OnceStatic::new(),
         }
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, |fa| simplefb_match_node(fa.node, fa.reg()))
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        simplefb_match_node(fa.node, fa.reg())
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &Simplefb, fa: &FdtArgs) {
         simplefb_attach::<G>(dev, fa);
     }
-    fn activate(&self, dev: &DevRef, act: i32) -> Option<Result<(), Errno>> {
+    fn activate(dev: &DevRef, _sc: &Simplefb, act: i32) -> Option<Result<(), Errno>> {
         Some(simplefb_activate(dev, act))
     }
 }
