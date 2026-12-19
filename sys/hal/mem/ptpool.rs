@@ -42,7 +42,7 @@
 
 use core::marker::PhantomData;
 use core::ptr;
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::current::param::PAGE_SIZE;
 use crate::ds::link::Link;
@@ -116,6 +116,9 @@ mod sealed {
 /// `static` or a field of a leaked softc (the C's pools are the softc's).
 pub struct PtPool<T: PtItem> {
     raw: OnceStatic<&'static dyn RawPool>,
+    /// Set by the first `init`, before its pool is made: a second, racing one cannot
+    /// register a second pool.
+    claimed: AtomicBool,
     _t: PhantomData<fn() -> T>,
 }
 
@@ -124,19 +127,26 @@ impl<T: PtItem> PtPool<T> {
     pub const fn new() -> Self {
         Self {
             raw: OnceStatic::new(),
+            claimed: AtomicBool::new(false),
             _t: PhantomData,
         }
     }
 
     /// `pool_init(9)`: items of `size_of::<T>()` bytes aligned to a page, at `ipl`, with
     /// `flags`, named `wchan` (the name `vmstat -m` shows). `ENOMEM` when the pool cannot be
-    /// made; `EBUSY` when it was already.
+    /// made (a later `init` may try again); `EBUSY` when another `init` came first, made or
+    /// making it.
     pub fn init(&'static self, ipl: i32, flags: i32, wchan: &'static str) -> Result<(), Errno> {
-        if self.raw.is_set() {
+        if self.claimed.swap(true, Ordering::AcqRel) {
             return Err(Errno::EBUSY);
         }
-        let raw = crate::mem::pool::make_pool(size_of::<T>(), PAGE_SIZE, ipl, flags, wchan, None)
-            .ok_or(Errno::ENOMEM)?;
+        let Some(raw) =
+            crate::mem::pool::make_pool(size_of::<T>(), PAGE_SIZE, ipl, flags, wchan, None)
+        else {
+            self.claimed.store(false, Ordering::Release);
+            return Err(Errno::ENOMEM);
+        };
+        // The claim makes this the only `set`.
         self.raw.set(raw).map_err(|_| Errno::EBUSY)
     }
 
@@ -209,9 +219,14 @@ fn zeroed<U: ZeroValid + 'static>(raw: &'static dyn RawPool, flags: i32) -> Opti
     // it is put back, and `check_block` above has checked it is aligned for `U` (a page, which
     // `U`'s alignment divides) and at least `size_of::<U>()` bytes long. `write_bytes` writes
     // every byte of it before any reference exists, and the result is a valid `U`: `U` is one
-    // of the types the private `ZeroValid` is implemented for, a `PtTable<C>` or a `PtLeaf`,
-    // made of `AtomicU64`s (any bits valid) and `Link`s (an `AtomicPtr`, whose zero bits are
-    // the null pointer, `None`), with no padding (`repr(C)` arrays of 8-byte words). The item
+    // of the types the private `ZeroValid` is implemented for (nothing outside this module can
+    // implement it): a `PtTable<C>` or a `PtLeaf`, whose fields are arrays of `AtomicU64`s
+    // (any bits valid) and of `Link`s (an `AtomicPtr`, whose zero bits are the null pointer,
+    // which `Link`'s invariant reads as `None`, beside a zero-sized `PhantomData`). `Link`
+    // has the default repr, so its layout is not this module's; zero-validity does not need
+    // it to be, since every byte of a `Link` is its pointer's or padding, and zeroes are valid
+    // for both. The const asserts after this function pin the sizes the pools' items are made
+    // for (the C's 8192 and 4096 bytes), whatever that layout is. The item
     // is never put back (nothing in this module calls `put`), so a `&'static U` outlives no
     // memory; shared references are all the API lends, and `U`'s fields mutate only through
     // atomics, so no `&mut` and no data race can come of it.
@@ -251,8 +266,9 @@ mod tests {
         assert_eq!(VP.init(0, 0, "testvp"), Ok(()));
         assert_eq!(VP3.init(0, 0, "testvp3"), Ok(()));
         assert_eq!(VP.init(0, 0, "testvp"), Err(Errno::EBUSY));
-        assert!(VP.size() >= 8192);
-        assert!(VP3.size() >= 4096);
+        // `vmstat -m` shows the C's `smmu_vp` and `smmu_vp3` item sizes.
+        assert_eq!(VP.size(), 8192);
+        assert_eq!(VP3.size(), 4096);
 
         // One pool serves two levels of different types.
         let root: &'static Root = VP.get(PR_NOWAIT).unwrap();
@@ -275,6 +291,24 @@ mod tests {
         let got = root.next(3).and_then(|m| m.next(7)).unwrap();
         assert_eq!(got.entry(9).load(Ordering::Relaxed), 0x4000_0703);
         assert!(root.next(4).is_none());
+    }
+
+    #[test]
+    fn two_racing_inits_make_one_pool() {
+        static P: PtPool<PtLeaf> = PtPool::new();
+        testutil::install();
+        let got: std::vec::Vec<_> = std::thread::scope(|s| {
+            let h: std::vec::Vec<_> = (0..4)
+                .map(|_| s.spawn(|| P.init(0, 0, "testrace")))
+                .collect();
+            h.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(got.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(
+            got.iter()
+                .filter(|r| r.is_err())
+                .all(|r| *r == Err(Errno::EBUSY))
+        );
     }
 
     #[test]
