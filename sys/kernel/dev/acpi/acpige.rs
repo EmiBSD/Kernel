@@ -57,6 +57,11 @@
 //! - An attach without a namespace node, which the probe never lets through (it answers 0
 //!   without one), ends its line and establishes nothing; the C would establish the
 //!   interrupts and its task would search `_EVT` from the root.
+//! - When the name's block cannot be had (out of memory only), the interrupts are named
+//!   `"acpige"`, as the PCI drivers' are; the C names them with `dv_xname` itself.
+//! - The handler answers 0 and queues nothing for an argument that is not acpige's record
+//!   (unreachable: the attach is the one establisher); the C casts its `void *` and
+//!   answers 1.
 //!
 //! ## Redesign
 //! - `struct acpige_softc` -> [`Acpige`]: `sc_dev` is the kernel's `Device` node, `sc_acpi`
@@ -125,7 +130,9 @@ impl Acpige {
         }
     }
 
-    /// `sc_irq[i].ai_ih`: the handle of the device's interrupt `i`, if it was established.
+    /// `sc_irq[i].ai_ih`: the handle of the device's interrupt `i`, if it was established
+    /// (for the tests: the C never reads `ai_ih` back).
+    #[cfg(test)]
     pub fn intr_handle(&self, i: usize) -> Option<IntrHandle> {
         self.ih.get(i).and_then(|s| s.get().copied())
     }
