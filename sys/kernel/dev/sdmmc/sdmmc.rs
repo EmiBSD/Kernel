@@ -422,7 +422,6 @@ fn sdmmc_task_thread(arg: AnyArc) {
             }
             let _ = g.sleep_nsec(&raw const core.tasks, PWAIT, "mmctsk", INFSLP);
         }
-        let dying = g.dying;
         drop(g);
 
         if core.present.load(Ordering::Relaxed) {
@@ -431,16 +430,18 @@ fn sdmmc_task_thread(arg: AnyArc) {
         }
 
         // During a suspend, the card is detached since we do not know if it is the same
-        // upon wakeup. Go re-discover the bus.
-        if dying == -1 {
+        // upon wakeup. Go re-discover the bus. `sc_dying` is read again: a host detach
+        // during the card's detach set it to 1, and its sleeper waits for this thread.
+        let mut g = core.tasks.lock();
+        if g.dying == -1 {
             core.present.store(false, Ordering::Relaxed);
-            core.tasks.lock().dying = 0;
+            g.dying = 0;
             continue;
         }
+        g.thread = false;
+        wakeup(die_chan(core));
         break;
     }
-    core.tasks.lock().thread = false;
-    wakeup(die_chan(core));
 }
 
 /// A task's function with its argument (`task->func(task->arg)`).
@@ -909,6 +910,9 @@ pub(crate) mod fake {
         pub widths: Vec<i32>,
         /// `bus_power` calls.
         pub powers: Vec<u32>,
+        /// Run once (no lock held) when the host powers the card down: what another
+        /// thread does meanwhile.
+        pub on_power_off: Option<Box<dyn FnOnce() + Send>>,
     }
 
     /// The slot, shared by the chip the bus owns and the test.
@@ -940,6 +944,7 @@ pub(crate) mod fake {
                 clocks: Vec::new(),
                 widths: Vec::new(),
                 powers: Vec::new(),
+                on_power_off: None,
             })))
         }
 
@@ -1054,7 +1059,18 @@ pub(crate) mod fake {
             self.0.st().present
         }
         fn bus_power(&self, ocr: u32) -> Result<(), Errno> {
-            self.0.st().powers.push(ocr);
+            let hook = {
+                let mut st = self.0.st();
+                st.powers.push(ocr);
+                if ocr == 0 {
+                    st.on_power_off.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
             Ok(())
         }
         fn bus_clock(&self, freq: i32, timing: i32) -> Result<(), Errno> {
@@ -1748,6 +1764,25 @@ mod tests {
         assert_eq!(bus.settled().len(), 1);
         assert_eq!(sdmmc_activate(&bus.dev, bus.sc(), DVACT_SUSPEND), Ok(()));
         assert_eq!(bus.core().tasks.lock().dying, 0);
+    }
+
+    #[test]
+    fn a_host_detach_during_a_suspends_card_detach_ends_the_thread() {
+        // The review's S1: the thread reads sc_dying again after the card's detach, as the
+        // C (sdmmc.c:269-272); a snapshot taken before it would reset a host detach's 1 to
+        // 0 and the detach would sleep on "mmcdie" for ever.
+        let slot = Slot::new(Kind::Sd);
+        let bus = attach_root(&slot, 0);
+        assert_eq!(bus.settled().len(), 1);
+        let core = bus.core().clone();
+        let c = core.clone();
+        slot.st().on_power_off = Some(Box::new(move || c.tasks.lock().dying = 1));
+
+        assert_eq!(sdmmc_activate(&bus.dev, bus.sc(), DVACT_SUSPEND), Ok(()));
+        assert_eq!(sdmmc_activate(&bus.dev, bus.sc(), DVACT_RESUME), Ok(()));
+        wait_until("the thread's exit", || !core.tasks.lock().thread);
+        assert_eq!(core.tasks.lock().dying, 1);
+        assert!(sdmmc_functions(&core).is_empty(), "no new discovery");
     }
 
     #[test]
