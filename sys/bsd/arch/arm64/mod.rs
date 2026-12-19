@@ -689,6 +689,13 @@ impl BusDma for Machine {
     fn bus_dma_tag_coherent(t: Self::DmaTag) -> bool {
         t._flags & bus::BUS_DMA_COHERENT != 0
     }
+
+    fn bus_dma_tag_coherent_copy(t: Self::DmaTag) -> Self::DmaTag {
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(bus::BusDmaTag {
+            _flags: t._flags | bus::BUS_DMA_COHERENT,
+            ..*t
+        }))
+    }
 }
 
 impl DbMachdep for Machine {

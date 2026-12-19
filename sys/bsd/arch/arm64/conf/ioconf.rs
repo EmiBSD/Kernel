@@ -119,6 +119,7 @@ use crate::sys::device::{
     CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
     FSTATE_NOTFOUND, FSTATE_STAR, Pdevinit,
 };
+use kernel::dev::arm64::acpi_machdep::AcpiFdtDriver;
 use kernel::dev::arm64::agintc::{AGINTC_CA, AGINTCMSI_CA};
 use kernel::dev::arm64::agtimer::AGTIMER;
 use kernel::dev::arm64::ampintc::{AMPINTC_CA, AMPINTCMSI_CA};
@@ -277,6 +278,13 @@ pub static GPIOKEYS_CD: Cfdriver = Cfdriver::new(b"gpiokeys", DV_DULL, 0);
 /// The kernel's gpiokeys(4) over `bsd`'s glue (the power button's signal to init):
 /// scaffolding until the process glue is the kernel's (docs/SCAFFOLDING.md).
 static GPIOKEYS: kernel::dev::device::Typed<GpiokeysDriver<BsdProcGlue>> =
+    kernel::dev::device::Typed::NEW;
+
+/// The kernel's acpi(4) attachment (`acpi_fdt`, N7.11a part C) over `bsd`'s glue (the acpi
+/// thread's `kthread_create_deferred`, the power button): `cfdata[41]` still names `bsd`'s
+/// `ACPI_FDT_CA` until N7.11a part D flips the row to it. Scaffolding until the process
+/// glue is the kernel's (docs/SCAFFOLDING.md).
+pub static ACPI_FDT: kernel::dev::device::Typed<AcpiFdtDriver<BsdProcGlue>> =
     kernel::dev::device::Typed::NEW;
 
 /// `agintc_cd` and `agintcmsi_cd`: the names `cfdata[51]` and `cfdata[52]` print in UKC's

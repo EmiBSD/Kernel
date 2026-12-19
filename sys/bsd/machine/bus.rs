@@ -620,6 +620,13 @@ pub trait BusDma {
     /// answers for amd64 (`true`, its tags have no `_flags` and its sync does no cache work;
     /// a SEV guest's bounce is N10's to answer).
     fn bus_dma_tag_coherent(t: Self::DmaTag) -> bool;
+
+    /// The copy of `t` with `BUS_DMA_COHERENT` set (arm64's `*copy = *t; copy->_flags |=
+    /// BUS_DMA_COHERENT`, `acpi_machdep.c:64-70`, `mainbus.c:266-271`), leaked as the C's
+    /// `malloc`'d copy, which nobody frees: the kernel's `DmaTag::coherent` of a legacy tag
+    /// (N7.11a). Required, so a machine cannot forget it: N10 answers for amd64 (`t`, whose
+    /// tags have no `_flags`).
+    fn bus_dma_tag_coherent_copy(t: Self::DmaTag) -> Self::DmaTag;
 }
 
 /// `bus_dmamap_create(9)` on the selected machine.
@@ -789,6 +796,12 @@ pub fn bus_dmamem_mmap(
 /// tag.
 pub fn bus_dma_tag_coherent(t: BusDmaTag) -> bool {
     Machine::bus_dma_tag_coherent(t)
+}
+
+/// [`BusDma::bus_dma_tag_coherent_copy`] on the selected machine: `t`'s copy with
+/// `BUS_DMA_COHERENT` set, leaked.
+pub fn bus_dma_tag_coherent_copy(t: BusDmaTag) -> BusDmaTag {
+    Machine::bus_dma_tag_coherent_copy(t)
 }
 
 /// The public members machine-independent code reads, by the names `bus_dma(9)` gives them:
