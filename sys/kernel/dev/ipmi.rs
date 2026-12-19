@@ -113,8 +113,10 @@
 //! - `ipmi_attach_common` prints and stops when the interface type is unknown or the
 //!   registers cannot be mapped (1705: the C goes on and dereferences the NULL interface;
 //!   LZ's message). `ipmi_map_regs`'s failure message prints the base and size, not the tag
-//!   and the handle's address (LZ's). arm64 maps memory space only: an I/O space front is
-//!   amd64's (N10), and its map fails here.
+//!   and the handle's address (LZ's). The registers are mapped by the front's map
+//!   ([`IpmiAttach::map`], its tags), which reads the whole last register (the C maps
+//!   `nregs * spacing` bytes and reads a word at the last register when `iosize` is 4); the
+//!   message prints the C's size.
 //! - A failed SDR scan keeps the registers mapped (1706: the C's thread unmaps them while
 //!   the watchdog and `/dev/ipmi` still use them) and the sensors it attached on the core.
 //! - The sensor list is the core's (1707: the C's `ipmi_sensor_list` is one global for every
@@ -161,6 +163,10 @@
 //!   tickle task is a block of its own so that the callback, which borrows the core, queues
 //!   it pinned without a clone. A tickle costs the C's `task_del` and `task_add` and no
 //!   lock of the driver's (the period is an atomic).
+//! - `ipmi_attach_common` takes the unit, the name, the attach arguments and the front's
+//!   map ([`IpmiAttach`]) instead of the softc and `struct ipmi_attach_args`'s tags, and
+//!   answers the core: the FDT front keeps it in its softc, the ACPI one (`bsd`'s, until
+//!   N7.11a) finds it by unit ([`ipmi_core`]).
 //! - `/dev/ipmi`'s ioctl takes the request's argument bytes (`ipmiioctl(dev, cmd, data)`,
 //!   decoded with `pod_from_bytes` and written back with `pod_to_bytes`) and returns
 //!   `Result<(), Errno>`; the C's `goto reset` is the switch's second result.
@@ -169,8 +175,6 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use hal::cpu::intr::{IPL_MPFLOOR, IPL_NONE};
-#[cfg(target_arch = "aarch64")]
-use hal::dev::mmio::DevCache;
 use hal::dev::mmio::{Mmio, Untyped};
 use hal::ds::pin::project;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc};
@@ -182,8 +186,6 @@ use hal::sync::sleep::{PWAIT, chan, cold, tsleep_nsec, wakeup};
 use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
-#[cfg(target_arch = "aarch64")]
-use sysdefs::base::types::Paddr;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::ipmi::{
     IPMI_MAX_RX, IPMI_RESPONSE_RECV_TYPE, IPMICTL_GET_MY_ADDRESS_CMD, IPMICTL_GET_MY_LUN_CMD,
@@ -196,7 +198,7 @@ use crate::assert::kassert;
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, TASKQ_MPSAFE, Task, TaskqRef, task_add, task_del, taskq_create};
-use crate::dev::device::{DVACT_POWERDOWN, DevRef, M_DEVBUF};
+use crate::dev::device::{DVACT_POWERDOWN, M_DEVBUF, UnitTable};
 use crate::dev::sensors::{
     Ksensor, Ksensordev, SENSOR_AMPS, SENSOR_FANRPM, SENSOR_FINVALID, SENSOR_INDICATOR,
     SENSOR_S_CRIT, SENSOR_S_OK, SENSOR_S_WARN, SENSOR_TEMP, SENSOR_VOLTS_AC, SENSOR_VOLTS_DC,
@@ -205,8 +207,6 @@ use crate::dev::sensors::{
 use crate::dev::watchdog::{wdog_register, wdog_shutdown};
 use crate::proc::thread::{self, Start};
 use crate::time::clock::{delay, sec_to_nsec};
-#[cfg(target_arch = "aarch64")]
-use crate::vm::km;
 
 /// `SENSOR_REFRESH_RATE`: seconds between two sensor reads.
 const SENSOR_REFRESH_RATE: u64 = 5;
@@ -1075,6 +1075,12 @@ pub static IPMI_ENABLED: AtomicI32 = AtomicI32::new(0);
 /// `maxsdrlen`: the bytes of a record one Get SDR asks for.
 pub static MAXSDRLEN: AtomicUsize = AtomicUsize::new(0x10);
 
+/// `ipmi_cd`'s `cd_devs`: the units of the device-tree attachment
+/// ([`crate::dev::fdt::ipmi_fdt::IPMI_FDT`]); the ACPI one, `bsd`'s until N7.11a, numbers
+/// from its legacy row's table, and the two never attach on one boot (ipmi_fdt.rs's
+/// `## Redesign`).
+pub static IPMI_CD_UNITS: UnitTable = UnitTable::new();
+
 /// The units `/dev/ipmiN` reaches (`ipmilookup`): a core by its device's unit, whichever front
 /// attached it (their softcs differ).
 static IPMI_UNITS: Mutexed<Vec<Option<MArc<IpmiCore>>>> = Mutexed::new(IPL_NONE, Vec::new());
@@ -1129,15 +1135,22 @@ pub struct IpmiAttachArgs {
     pub iaa_if_iotype: u8,
 }
 
-/// `ipmi_attach_common`'s arguments: the device that attaches, the attach arguments and the
-/// front's slot for the core.
+/// `bus_space_map(t, addr, size, 0, &ioh)` of a front's tag for the space `iotype` names
+/// (`'i'`: `iaa_iot`, `'m'`: `iaa_memt`): the registers, or `None` when the front has no such
+/// space or the map fails.
+pub type IpmiMapFn<'a> = &'a dyn Fn(u8, u64, usize) -> Option<Mmio<Untyped>>;
+
+/// `ipmi_attach_common`'s arguments: the device that attaches (`sc->sc_dev`), the attach
+/// arguments and the front's bus tags (`iaa_iot`, `iaa_memt`), as a map.
 pub struct IpmiAttach<'a> {
-    /// The device (`sc->sc_dev`): its unit and its name.
-    pub dev: &'a DevRef,
+    /// `sc_dev.dv_unit`.
+    pub unit: i32,
+    /// `sc_dev.dv_xname`, NUL-padded.
+    pub xname: [u8; 16],
     /// The attach arguments.
     pub ia: IpmiAttachArgs,
-    /// Where the front keeps the core (its softc's), for `ipmi_activate`.
-    pub cell: &'a OnceStatic<MArc<IpmiCore>>,
+    /// The front's `bus_space_map`.
+    pub map: IpmiMapFn<'a>,
 }
 
 /// `struct ipmi_softc`, `struct ipmi_thread` and `sc_ioctl`: one BMC, shared by its front's
@@ -1818,19 +1831,17 @@ fn ipmi_refresh_sensors<'a>(
 
 /// `ipmi_map_regs(sc, ia)`: picks the interface and maps its registers; `None` (with the
 /// C's message for a failed map) when the type is unknown or the map fails.
-fn ipmi_map_regs(ia: &IpmiAttachArgs, xname: &[u8; 16]) -> Option<(&'static dyn IpmiIf, Regs)> {
+fn ipmi_map_regs(
+    ia: &IpmiAttachArgs,
+    xname: &[u8; 16],
+    map: IpmiMapFn<'_>,
+) -> Option<(&'static dyn IpmiIf, Regs)> {
     let ifp = ipmi_get_if(ia.iaa_if_type)?;
     let size = ifp.nregs() * ia.iaa_if_iospacing;
     // The mapping covers the last register's whole word (the C maps nregs * spacing bytes
     // and reads 4 at the last register when iosize is 4).
     let span = (ifp.nregs().saturating_sub(1) * ia.iaa_if_iospacing + ia.iaa_if_iosize).max(size);
-    let mapped = if ia.iaa_if_iotype == b'm' {
-        map_regs(ia.iaa_if_iobase, span)
-    } else {
-        // No I/O space on arm64 (amd64's mainbus front is N10's).
-        None
-    };
-    let Some(regs) = mapped else {
+    let Some(regs) = map(ia.iaa_if_iotype, ia.iaa_if_iobase, span) else {
         printf(format_args!(
             "{}: bus_space_map({:x} {:x} 0) failed\n",
             Str(xname),
@@ -1843,19 +1854,6 @@ fn ipmi_map_regs(ia: &IpmiAttachArgs, xname: &[u8; 16]) -> Option<(&'static dyn 
         ifp,
         Regs::mem(regs, ia.iaa_if_iospacing, ia.iaa_if_iosize, xname),
     ))
-}
-
-/// `bus_space_map(memt, iobase, size, 0, &ioh)` of the BMC's registers.
-#[cfg(target_arch = "aarch64")]
-fn map_regs(iobase: u64, size: usize) -> Option<Mmio<Untyped>> {
-    let pa = Paddr::new(usize::try_from(iobase).ok()?);
-    km::map_device::<Untyped>(pa, size, DevCache::Device).ok()
-}
-
-/// `bus_space_map` on a machine whose map is not written yet (amd64, N10).
-#[cfg(not(target_arch = "aarch64"))]
-fn map_regs(_iobase: u64, _size: usize) -> Option<Mmio<Untyped>> {
-    None
 }
 
 /// `ipmi_poll_thread(arg)`: reads the SDRs and adds the sensors, then rereads one every
@@ -1930,21 +1928,19 @@ fn ipmi_create_thread(arg: AnyArc) {
 
 /// `ipmi_attach_common(sc, ia)`: maps the registers, starts the sensor thread, prints the
 /// interface, registers the watchdog and readies `/dev/ipmi` and the command task queue.
-/// The core goes in the front's `cell` and in the units table under the device's unit. An
-/// unknown interface type or a failed map prints and stops (`docs/OPENBSD_BUGS.md` 1705).
-pub fn ipmi_attach_common(a: IpmiAttach<'_>) {
-    let xname = *a.dev.xname_bytes();
+/// The core is the units table's under the device's unit, and the front's (its softc's, for
+/// `ipmi_activate`). An unknown interface type or a failed map prints and stops
+/// (`docs/OPENBSD_BUGS.md` 1705): `None`.
+pub fn ipmi_attach_common(a: IpmiAttach<'_>) -> Option<MArc<IpmiCore>> {
     // Map registers
-    let Some((ifp, regs)) = ipmi_map_regs(&a.ia, &xname) else {
+    let Some((ifp, regs)) = ipmi_map_regs(&a.ia, &a.xname, a.map) else {
         printf(format_args!(
             ": unable to map interface type {}\n",
             a.ia.iaa_if_type
         ));
-        return;
+        return None;
     };
-    if let Some(core) = ipmi_attach_core(a.dev.unit(), &xname, &a.ia, ifp, regs) {
-        let _ = a.cell.set(core);
-    }
+    ipmi_attach_core(a.unit, &a.xname, &a.ia, ifp, regs)
 }
 
 /// `ipmi_attach_common` once the registers are mapped: the core made and registered; `None`
@@ -2069,11 +2065,17 @@ pub fn ipmi_activate(core: &MArc<IpmiCore>, act: i32) -> Result<(), Errno> {
     Ok(())
 }
 
+/// The core attached as unit `unit` (`device_lookup(&ipmi_cd, unit)`'s softc), for a front
+/// whose softc does not keep it.
+pub fn ipmi_core(unit: i32) -> Option<MArc<IpmiCore>> {
+    let unit = usize::try_from(unit).ok()?;
+    IPMI_UNITS.lock().get(unit)?.clone()
+}
+
 /// `ipmilookup(dev)`: the core of `/dev/ipmiN`, counted (the C's `device_lookup` reference,
 /// which it never gives back: here the handle's drop, `docs/OPENBSD_BUGS.md` 1704).
 fn ipmilookup(dev: Dev) -> Option<MArc<IpmiCore>> {
-    let unit = minor(dev) as usize;
-    IPMI_UNITS.lock().get(unit)?.clone()
+    ipmi_core(i32::try_from(minor(dev)).ok()?)
 }
 
 /// `ipmiopen(dev, flags, mode, p)`.

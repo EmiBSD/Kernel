@@ -68,10 +68,10 @@ use crate::dev::i2c::i2c_io::{I2C_OP_READ_WITH_STOP, I2cAddr};
 use crate::dev::i2c::i2cvar::{
     I2cAttachArgs, I2cTag, I2cbusAttachArgs, iic_acquire_bus, iic_release_bus,
 };
-use crate::dev::ipmi::IPMI_ENABLED;
 use crate::kern::subr_autoconf::config_found;
 use crate::kern::subr_prf::printf;
 use crate::sys::device::Device;
+use kernel::dev::ipmi::IPMI_ENABLED;
 
 /// `MAX_IGNORE`: how many addresses `iic_ignore_addr` can remember.
 const MAX_IGNORE: usize = 8;

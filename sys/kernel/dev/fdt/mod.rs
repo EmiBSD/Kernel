@@ -20,9 +20,10 @@
 //! The machine-independent device-tree drivers in the kernel: OpenBSD's `sys/dev/fdt/`. psci(4)
 //! (`psci`, with `pscivar`) and plrtc(4) (`plrtc`) since N7.2b2a; the ECAM PCIe host bridge
 //! (`pciecam`, N7.5b); the firmware's frame buffer (`simplefb`, N7.9a/c); virtio(4)'s
-//! FDT transport (`virtio_mmio`, N7.3d). Built where the
+//! FDT transport (`virtio_mmio`, N7.3d); ipmi(4)'s attachment (`ipmi_fdt`, N7.12b). Built where the
 //! device tree's attach arguments are (`dev::arm64::fdt::FdtArgs`, arm64).
 
+pub mod ipmi_fdt;
 pub mod pciecam;
 pub mod plrtc;
 pub mod pluart_fdt;

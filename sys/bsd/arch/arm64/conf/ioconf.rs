@@ -45,7 +45,9 @@
 //! fdt?`, `agintc* at fdt? early 1` and `agintcmsi* at fdt? early 1`;
 //! `ppb* at pci?` and `pci* at ppb?` (M16e); `ipmi* at acpi?` and `ipmi* at fdt?` (M16e;
 //! QEMU's `virt` has no IPMI device; `ipmi* at iic?` waits for `ipmi_i2c.c`, SSIF, and the
-//! iic(4) stack);
+//! iic(4) stack; the FDT row's driver is the kernel's since N7.12b, `IPMI_FDT`, numbering
+//! from the kernel's `ipmi_cd` units while the ACPI row numbers from `IPMI_CD`'s: the two
+//! never attach on one boot, `kernel::dev::fdt::ipmi_fdt`'s `## Redesign`);
 //! M16b: `ehci* at pci?` and `usb* at ehci?`, `uhci* at pci?` and `usb* at uhci?`, `ohci* at pci?` and `usb* at ohci?`,
 //! `cdce* at uhub?`, `uftdi* at uhub?` and `ucom* at uftdi?`;
 //! M16d: `viomb* at virtio?`, `viornd* at virtio?`, `viogpu* at virtio?` and `wsdisplay* at
@@ -85,7 +87,6 @@ use crate::dev::acpi::pluart_acpi::PLUART_ACPI_CA;
 use crate::dev::audio::{AUDIO, AUDIO_CD};
 use crate::dev::bio::bioattach;
 use crate::dev::fdt::gpiokeys::{GPIOKEYS_CA, GPIOKEYS_CD};
-use crate::dev::fdt::ipmi_fdt::IPMI_FDT_CA;
 use crate::dev::fdt::plgpio::{PLGPIO_CA, PLGPIO_CD};
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ipmi::IPMI_CD;
@@ -130,6 +131,7 @@ use kernel::dev::arm64::cpu::CpuDriver;
 use kernel::dev::arm64::efi_machdep::EFI;
 use kernel::dev::arm64::mainbus::MAINBUS;
 use kernel::dev::arm64::simplebus::SIMPLEBUS;
+use kernel::dev::fdt::ipmi_fdt::IPMI_FDT;
 use kernel::dev::fdt::pciecam::PCIECAM;
 use kernel::dev::fdt::plrtc::PLRTC;
 use kernel::dev::fdt::psci::PSCI;
@@ -1280,9 +1282,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
         0,
     ),
-    // 56: ipmi* at fdt?
+    // 56: ipmi* at fdt? (the kernel's driver, N7.12b)
     Cfdata::new(
-        &IPMI_FDT_CA,
+        &CFATTACH_NATIVE,
         &IPMI_CD,
         0,
         FSTATE_STAR,
@@ -1291,7 +1293,8 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_FDT,
         LN_FDT,
         0,
-    ),
+    )
+    .native(&IPMI_FDT),
     // 57: ums* at uhidev? (the kernel's driver, N7.10b)
     Cfdata::new(
         &CFATTACH_NATIVE,

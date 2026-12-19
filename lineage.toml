@@ -3285,7 +3285,9 @@ adapted_by = ["sys/kernel/base/sysctl.rs"]
 [[module]]
 rust = "sys/bsd/dev/acpi/ipmi_acpi.rs"
 lz = ["sys/dev/acpi/ipmi_acpi.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ipmi.rs"]
+notes = "N7.12b B.4: the softc's header is the device alone (struct ipmi_softc is the kernel's core, found by unit for ipmi_activate); the attach calls the kernel's ipmi_attach_common with its IpmiAttachArgs and a map over acpi0's memory tag (km::map_device; arm64's acpi0 has no I/O tag). Stays in bsd until N7.11a's ACPI bus"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/pluart_acpi.rs"
@@ -3380,11 +3382,6 @@ rust = "sys/bsd/dev/fdt/gpiokeys.rs"
 lz = ["sys/dev/fdt/gpiokeys.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/sensors.rs", "sys/kernel/dev/ofw/ofw_pinctrl.rs", "sys/kernel/dev/fdt/simplefb.rs"]
-
-[[module]]
-rust = "sys/bsd/dev/fdt/ipmi_fdt.rs"
-lz = ["sys/dev/fdt/ipmi_fdt.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/dev/fdt/plgpio.rs"
@@ -3515,7 +3512,9 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/dev/i2c/i2c_scan.rs"
 lz = ["sys/dev/i2c/i2c_scan.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/ipmi.rs"]
+notes = "N7.12b: ipmi_enabled is the kernel's (kernel::dev::ipmi::IPMI_ENABLED)"
 
 [[module]]
 rust = "sys/bsd/dev/i2c/i2cvar.rs"
@@ -3824,13 +3823,8 @@ notes = "M16a: license: NetBSD Foundation BSD-2, kept whole; the whole header: s
 rust = "sys/bsd/dev/ipmi.rs"
 lz = ["sys/dev/ipmi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs"]
-notes = "N7.12b A: ipmi.h's constants and structures re-exported from sysdefs::dev::ipmi"
-
-[[module]]
-rust = "sys/bsd/dev/ipmivar.rs"
-lz = ["sys/dev/ipmivar.rs"]
-status = "inherited"
+adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs", "sys/kernel/dev/ipmi.rs"]
+notes = "N7.12b A: ipmi.h's constants and structures re-exported from sysdefs::dev::ipmi. N7.12b B.4: the driver is the kernel's (sys/kernel/dev/ipmi.rs); left here ipmi_cd (IPMI_CD, the name both arm64 rows print and the ACPI row's unit table), NIPMI, cdevsw[96]'s three thunks over the kernel's, the re-export, and amd64's mainbus attachment (ipmi_ca, ipmi_match, ipmi_attach, scan_sig, ipmi_smbios_probe, ipmi_probe, smbios_ipmi, dmd_ipmi) as LZ's text under cfg machine_x86, frozen (decision 44): it names LZ's core, which N10 points at the kernel's"
 
 [[module]]
 rust = "sys/bsd/dev/isa/com_isa.rs"
@@ -20077,7 +20071,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD; N7.12b: row 56 (ipmi* at fdt?) is the kernel's ipmi(4) (Cfdata::native of the kernel's IPMI_FDT)"
 
 [[extra]]
 rust = "sys/bsd/crypto/testutil.rs"
@@ -34533,9 +34527,191 @@ lz = ["sys/dev/ipmivar.rs"]
 status = "redesigned"
 notes = "N7.12b: ipmivar.h in the kernel, 0 unsafe: the interface layer as the trait IpmiIf over the registers and the exchange's bytes; IpmiCmd plain data by value (no c_sc, no c_data); the SDR layouts as bounded views over the record's bytes, the C's offsets checked by offset_of in the tests"
 
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiAttachArgs"
+native = ["sys/kernel/dev/ipmi.rs::IpmiAttachArgs"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiAttachArgs::zeroed"
+native = []
+kind = "dropped"
+reason = "each front builds its attach arguments whole (the bus tags are the front's map, IpmiAttach::map), so nothing is left zero to fill in"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiBmc"
+native = ["sys/kernel/dev/ipmi.rs::Regs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiIf::clone"
+native = []
+kind = "dropped"
+reason = "struct ipmi_if is the trait IpmiIf, whose implementers are unit types handed out as &'static dyn IpmiIf: nothing is copied"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiIoctlState"
+native = ["sys/kernel/dev/ipmi.rs::IoctlState"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiIoctl"
+native = ["sys/kernel/dev/ipmi.rs::IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiSoftc"
+native = ["sys/kernel/dev/ipmi.rs::IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::IpmiThread"
+native = ["sys/kernel/dev/ipmi.rs::IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::Sdrtype1::read"
+native = ["Sdrtype1"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::Sdrtype2::read"
+native = ["Sdrtype2"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::read_packed"
+native = ["sdr_members"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmivar.rs::_"
+native = []
+kind = "dropped"
+reason = "the packed records' sizes are pinned by the views' offset test against the C's layouts (views_read_at_the_c_offsets)"
+
 [[module]]
 rust = "sys/kernel/dev/ipmi.rs"
 crate = "kernel"
 lz = ["sys/dev/ipmi.rs"]
 status = "redesigned"
 notes = "N7.12b: ipmi(4) in the kernel, 0 unsafe. B.2: the KCS, SMIC and BT interfaces as IpmiIf implementers over Regs (Mmio<Untyped> or a host test double), every copy bounded (OPENBSD_BUGS 1701), ipmi_sendcmd/ipmi_recvcmd over the registers and an IpmiXfer. B.3: the core (IpmiCore: the softc, thread and ioctl state in one counted block; commands polled cold or queued with a done flag, OPENBSD_BUGS 1700/1708; SDRs and sensors per core, 1703/1707; the watchdog over its owner; /dev/ipmi by minor, 1704; attach stops on a failed map, 1705; a failed scan keeps the registers, 1706), not attached yet"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSensorsHead"
+native = ["IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IPMI_SENSOR_LIST"
+native = ["IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiCmdWait"
+native = ["CmdWait"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiIf::KCS"
+native = ["KCS_IF"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiIf::SMIC"
+native = ["SMIC_IF"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiIf::BT"
+native = ["BT_IF"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSoftc::bmc_read"
+native = ["Regs::bmc_read"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSoftc::bmc_write"
+native = ["Regs::bmc_write"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSoftc::devname"
+native = ["IpmiCore::xname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSoftc::sc_if"
+native = ["IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSoftc::sc_xfer"
+native = ["IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSoftc::sc_sensordev"
+native = ["IpmiCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::IpmiSoftc::ipmi_cmd_wait"
+native = ["ipmi_cmd_wait"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::bt_reset"
+native = ["Bt::reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::smic_reset"
+native = ["Smic::reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::kcs_reset"
+native = ["Kcs::reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::dumpb"
+native = []
+kind = "dropped"
+reason = "IPMI_DEBUG is not configured: dumpb's only callers are dbg_dump's, which compile to nothing in the C and here"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::cmd_txdata"
+native = ["ipmi_sendcmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::ipmi_unmap_regs"
+native = []
+kind = "dropped"
+reason = "the poll thread's failure path, its only caller on arm64, keeps the registers mapped (OPENBSD_BUGS 1706) and ipmi(4) never detaches; amd64's ipmi_match, frozen in bsd under machine_x86, still names it for N10"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::ioctl_arg"
+native = ["ipmiioctl_locked"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ipmi.rs::ioctl_put"
+native = ["put_int"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/fdt/ipmi_fdt.rs"
+crate = "kernel"
+lz = ["sys/dev/fdt/ipmi_fdt.rs"]
+status = "redesigned"
+notes = "N7.12b B.4: ipmi(4) on an ipmi-kcs node in the kernel, 0 unsafe: a Driver on the Fdt bus (IPMI_FDT, numbering from the core's IPMI_CD_UNITS; the ACPI row, bsd's, from IPMI_CD's, never on the same boot), the softc the core's cell, the registers mapped through the node's bus"
+
+[[module.fn]]
+lz = "sys/dev/fdt/ipmi_fdt.rs::IPMI_FDT_CA"
+native = ["IPMI_FDT"]
+kind = "renamed"
