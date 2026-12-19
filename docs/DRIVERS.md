@@ -483,6 +483,14 @@ the guide did not give.
   irq 41` where they printed `"ACPI0013" at acpi0 not configured`; OpenBSD 8.0 prints the
   same line on the same machine (`cargo xtask diff-openbsd --arch arm64 --acpi probe`).
   Every other line of both boots is as before.
+- The interrupt never fired on QEMU. The attach is checked there (the probe and the two
+  smokes); the handler, the task and `_EVT` (its event selector read through the kernel's
+  `SystemMemory` handler, and its `Notify` with no handler registered) only by host tests.
+  So an AML error line when `_EVT` runs, or a level-triggered interrupt storm, is
+  unmeasured. The powerdown check (`system_powerdown` on QEMU's monitor) is decided: it
+  moves to acpibtn(4)'s slice, where it expects the shutdown as OpenBSD's (the user's answer
+  to N7.14c's F3, 2026-12-19); OpenBSD powers off on the key through acpibtn(4), so its
+  `vmstat -i` row cannot be read, and smoke-acpi keeps the attach line only.
 - Verdict: passed as the user reads the test (F2 of N7.14c, 2026-12-19: under `sys/`, only
   `sys/kernel/dev/` and the registry row); read strictly (the driver's own file and its
   `mod` line), it failed at the acpi thread's task and the midlayer change fixed it.
