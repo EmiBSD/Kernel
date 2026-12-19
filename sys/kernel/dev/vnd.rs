@@ -96,7 +96,9 @@
 //!   last holder (a transfer in flight) lets it go.
 //! - `VNDIOCGET` reads the unit it names under that unit's disk lock, so a `VNDIOCCLR` of it
 //!   cannot close the file under its `VOP_GETATTR` (the C takes no lock: 1722); the wait
-//!   is uninterruptible, so `VNDIOCGET` never answers `EINTR`, as the C's.
+//!   is uninterruptible, so `VNDIOCGET` never answers `EINTR`, as the C's, but it may wait
+//!   behind another operation's file I/O on that unit, and `vndclose` behind its
+//!   `VOP_GETATTR`.
 //! - `VNDIOCSET`'s copy of the user's key is wiped on every path, a failed one included (the
 //!   C wipes it only once the schedule is made: 1723).
 //! - `vndbdevsize` asks the block device for its label (`VOP_IOCTL(DIOCGDINFO)`) and reads
