@@ -49,7 +49,8 @@
 //!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1)), and a driver
 //!    directory of the C outside `sys/dev/` ([`TOP_DIRS`]: `sys/scsi/`) is
 //!    `sys/kernel/dev/<its name>/`;
-//! 4. a driver file that names `bsd`, or of `hal` anything but [`HAL_ALLOWED`].
+//! 4. a driver file that names `bsd`, or of `hal` anything but [`HAL_ALLOWED`] and, for the
+//!    machine's own drivers alone, what [`MACHINE_ALLOWED`] gives that file.
 //!
 //! `--untested`: every driver name of a table that no smoke recipe's `--expect` names as a
 //! unit (`name` and a digit), the list N7's close carries (docs/ZERO_UNSAFE.md 0.8).
@@ -104,8 +105,10 @@ const DRIVEROPS_CEILING: usize = 18;
 /// establishes as the C's `softintr_establish` (usb(4)); and, by the user's decision of
 /// 2026-12-17 (N7.10b, F1), `hal::cpu::trap::console_break`, ukbd(4)'s debugger key; and, by the user's F1 of 2026-12-17
 /// (N7.10c), `hal::user::XsKcopyToken`, the copy of a SCSI transfer's data the kernel has
-/// only as an address, which the midlayer (`sys/kernel/dev/scsi/scsiconf.rs`) holds.
-const HAL_ALLOWED: [&str; 21] = [
+/// only as an address, which the midlayer (`sys/kernel/dev/scsi/scsiconf.rs`) holds; and, by
+/// the user's F2 of 2026-12-19 (N7.14b), four names each one driver's C needs: `hal`'s frame
+/// buffer type, the console's `ncpus` and the two debugger entries of the wscons layer.
+const HAL_ALLOWED: [&str; 25] = [
     "dev::mmio",
     "dev::dma",
     "sync",
@@ -127,6 +130,35 @@ const HAL_ALLOWED: [&str; 21] = [
     "cpu::softintr::establish_shared",
     "cpu::trap::console_break",
     "user::XsKcopyToken",
+    // simplefb(4) and viogpu(4): the frame buffer `hal` maps for the console (`FrameBuf`).
+    "dev::fb",
+    // vio(4): the C's `ncpus > 1` before it asks for a queue per CPU (`if_vio.c:666`).
+    "cpu::ncpus",
+    // wskbd(4): the debugger key's `db_console` check (`wskbd.c`'s `#ifdef DDB`).
+    "cpu::trap::db_console",
+    // wsdisplay(4): ddb's screen size on a console resize (`wsdisplay.c`'s `db_resize`).
+    "cpu::trap::db_resize",
+];
+
+/// What of `hal` the machine's own drivers may name besides [`HAL_ALLOWED`] (rule 4), per
+/// file: the interrupt controllers, the CPU, the timer, the firmware's runtime services and
+/// the root implement `hal`'s hardware traits and cannot be written without them (the user's
+/// F1 of 2026-12-19, N7.14b). A closed table keyed by path: no other file gains a name, and
+/// N10 adds amd64's rows (its `lapic`, `ioapic`, cpu and mainbus) beside these.
+const MACHINE_ALLOWED: [(&str, &[&str]); 7] = [
+    ("sys/kernel/dev/arm64/agintc.rs", &["cpu"]),
+    ("sys/kernel/dev/arm64/ampintc.rs", &["cpu"]),
+    ("sys/kernel/dev/arm64/cpu.rs", &["cpu"]),
+    (
+        "sys/kernel/dev/arm64/agtimer.rs",
+        &["cpu::clock", "cpu::cpu_number", "cpu::timer"],
+    ),
+    ("sys/kernel/dev/arm64/efi_machdep.rs", &["cpu::efi"]),
+    (
+        "sys/kernel/dev/arm64/mainbus.rs",
+        &["cpu::hwid", "cpu::smccc::seal_psci_0_1"],
+    ),
+    ("sys/kernel/dev/fdt/psci.rs", &["cpu::smccc"]),
 ];
 
 /// The role traits a driver's file may implement, with the role's name (the roles of decision
@@ -768,14 +800,24 @@ pub(crate) fn check_paths(rel: &str, src: &str) -> Vec<String> {
             k = j + 1;
         }
     }
+    let machine: &[&str] = MACHINE_ALLOWED
+        .iter()
+        .find(|(f, _)| *f == rel)
+        .map_or(&[], |(_, names)| names);
     for (line, p) in paths {
         if let Some(rest) = p.strip_prefix("hal::") {
             let ok = HAL_ALLOWED
                 .iter()
+                .chain(machine)
                 .any(|a| rest == *a || rest.starts_with(&format!("{a}::")));
             if !ok {
+                let extra = if machine.is_empty() {
+                    String::new()
+                } else {
+                    format!(" and, as a machine driver, {}", machine.join(", "))
+                };
                 out.push(format!(
-                    "{rel}:{line}: names `{p}`; a driver names of hal only {} (docs/DRIVERS.md, section 6)",
+                    "{rel}:{line}: names `{p}`; a driver names of hal only {}{extra} (docs/DRIVERS.md, section 6)",
                     HAL_ALLOWED.join(", ")
                 ));
             }
@@ -1613,6 +1655,90 @@ hal::pin_adapter_unsealed!(X);\n";
             );
         }
         assert_eq!(f.len(), 6, "{f:?}");
+    }
+
+    #[test]
+    fn rule_4_the_four_names_the_user_allowed_on_2026_12_19() {
+        let rel = "sys/kernel/dev/pv/x.rs";
+        let ok = "use hal::dev::fb::FrameBuf;\n\
+fn f() { if hal::cpu::ncpus() > 1 {} hal::cpu::trap::db_console(); hal::cpu::trap::db_resize(80, 25); }\n";
+        assert!(
+            check_paths(rel, ok).is_empty(),
+            "{:?}",
+            check_paths(rel, ok)
+        );
+        // Their neighbours stay refused for every driver.
+        let bad = "fn f() { hal::cpu::ncpus_found(); hal::cpu::trap::db_enter(); hal::dev::fbx::X; hal::cpu::cpu_number(); }\n";
+        let f = check_paths(rel, bad);
+        for name in [
+            "hal::cpu::ncpus_found",
+            "hal::cpu::trap::db_enter",
+            "hal::dev::fbx::X",
+            "hal::cpu::cpu_number",
+        ] {
+            assert!(
+                f.iter().any(|m| m.contains(&format!("names `{name}`;"))),
+                "{name}: {f:?}"
+            );
+        }
+        assert_eq!(f.len(), 4, "{f:?}");
+    }
+
+    #[test]
+    fn rule_4_the_machine_drivers_table_is_per_file() {
+        // Each entry of the table: a name it gives its own file, refused in any other driver,
+        // and a neighbour its own file is still refused.
+        for (file, own, refused) in [
+            (
+                "sys/kernel/dev/arm64/agintc.rs",
+                "hal::cpu::icc::read_iar()",
+                "hal::vm::pmap::Pmap",
+            ),
+            (
+                "sys/kernel/dev/arm64/ampintc.rs",
+                "hal::cpu::trap::db_enter()",
+                "hal::user::copyin()",
+            ),
+            (
+                "sys/kernel/dev/arm64/cpu.rs",
+                "hal::cpu::start::start_secondary()",
+                "hal::prf::log()",
+            ),
+            (
+                "sys/kernel/dev/arm64/agtimer.rs",
+                "hal::cpu::timer::cntv_ctl()",
+                "hal::cpu::start::STACK",
+            ),
+            (
+                "sys/kernel/dev/arm64/efi_machdep.rs",
+                "hal::cpu::efi::EfiRuntime",
+                "hal::cpu::smccc::Conduit",
+            ),
+            (
+                "sys/kernel/dev/arm64/mainbus.rs",
+                "hal::cpu::smccc::seal_psci_0_1()",
+                "hal::cpu::smccc::Conduit",
+            ),
+            (
+                "sys/kernel/dev/fdt/psci.rs",
+                "hal::cpu::smccc::Conduit",
+                "hal::cpu::hwid()",
+            ),
+        ] {
+            let src = format!("fn f() {{ {own}; }}\n");
+            assert!(
+                check_paths(file, &src).is_empty(),
+                "{file}: {:?}",
+                check_paths(file, &src)
+            );
+            let other = "sys/kernel/dev/fdt/pciecam.rs";
+            let f = check_paths(other, &src);
+            assert_eq!(f.len(), 1, "{own} outside {file}: {f:?}");
+            let src = format!("fn f() {{ {refused}; }}\n");
+            let f = check_paths(file, &src);
+            assert_eq!(f.len(), 1, "{refused} in {file}: {f:?}");
+            assert!(f[0].contains("as a machine driver"), "{f:?}");
+        }
     }
 
     #[test]
