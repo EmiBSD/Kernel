@@ -506,6 +506,16 @@ N7.3d: the virtio transports are the kernel's, and the transport half of `bsd`'s
 | `IPMI_UNITS`, the cores by unit (`ipmilookup`'s table for `/dev/ipmiN`, and `ipmi_core(unit)`, the core found back for ipmi_acpi's activate), and the front's map closure (`IpmiMapFn`, ipmi_acpi's `ipmi_acpi_map` over `km::map_device`) | `sys/kernel/dev/ipmi.rs:1104`, `:1159`, `:2102`; `sys/bsd/dev/acpi/ipmi_acpi.rs:138`, `:149` | ipmi_acpi's softc is `bsd`'s legacy header and cannot hold the kernel's `MArc<IpmiCore>`, and `/dev/ipmiN` reaches a core whichever front attached it (the C's `device_lookup` of `ipmi_cd`); acpi0's memory tag is `bsd`'s | N7.11a (both fronts the kernel's: `ipmilookup` reads the device's softc through `IPMI_CD_UNITS`, as the C, and the ACPI front keeps the core in its own softc) |
 | amd64's mainbus attachment (`ipmi_ca`, `ipmi_match`, `ipmi_attach`, the SMBIOS and DMI probes) left in `sys/bsd/dev/ipmi.rs` as LZ's text under `cfg(machine_x86)`, naming LZ's core that N7.12b deleted | `sys/bsd/dev/ipmi.rs:95` | Decision 44: nothing of amd64 is touched before N10 | N10 (re-pointed at the kernel's `ipmi_attach_common`) |
 
+## rnd(4)'s legacy edge (N7.13)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The generator's functions re-exported under LZ's path (`arc4random`, `arc4random_buf`, `arc4random_uniform`, `enqueue_randomness`, `Arc4randomCtx` and the `arc4random_ctx_*` three, `random_start`, `suspend_randomness`, `resume_randomness`) | `sys/bsd/dev/rnd.rs:93` | `bsd`'s callers (pf, wg, IPsec, exec, malloc, pool, `main`, amd64's frozen files) name `crate::dev::rnd` | N9 |
+| rnd(4)'s device switch entry points `randomopen` .. `randomkqfilter` under LZ's names over the kernel's (`BsdProcGlue`, `TtyUio`) | `sys/bsd/dev/rnd.rs:100` | the machine's `cdevsw[]` is `bsd`'s (`conf.rs`'s `cdev_random_init` row 45) | N8 (`Devsw`, `CharDevice`) |
+| `getentropy(2)`'s row function `sys_getentropy(p, v, retval)`, which decodes `SysGetentropyArgs` for the kernel's `sys_getentropy(buf, nbyte)` | `sys/bsd/dev/rnd.rs:131` | the system call's row is `bsd`'s `sysent[]` (the `LegacySyscalls` hop) | N9 |
+| `bsd`'s registration of the kernel's `RANDOM` in `hal::bridges::RANDOM` (the slot `hal`'s ASID allocator and `hal::random` draw from; not a bridge, decision 39) | `sys/bsd/kern/hal_bridges.rs:448` | `hal_bridges_register` is the boot's one registration point; the kernel cannot register itself while its boot is `bsd`'s | N9 |
+| `G: ProcGlue` on `randomread`, `randomwrite` and `randomkqfilter`, only for `yield()` and the knote's type | `sys/kernel/dev/rnd.rs:935` | the scheduler's `yield` and `Knote<G>` are generic over the glue | with `ProcGlue` |
+
 ## Arriving
 
 Nothing announced.

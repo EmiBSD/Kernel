@@ -97,7 +97,8 @@
 //!   loads and stores, the C's code); the C's two `atomic_*_int_nv` counters are `fetch_add`.
 //! - `extract_entropy` hashes its copy of the pool one SHA-512 block at a time (the words in
 //!   memory order, as the C's single `SHA512Update` over the array reads them): the same
-//!   digest.
+//!   digest, for 8 KB more copying per stir (the atomic words into a byte block;
+//!   docs/ROADMAP.md, N12).
 //! - `suspend_randomness` and `resume_randomness` take the generator's lock where the C
 //!   reaches `rs_count` and `_rs_seed` without it (one CPU runs at suspend and resume): the
 //!   same effect, the access sound. `suspend_randomness` fills the pool through the

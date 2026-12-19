@@ -165,14 +165,6 @@ impl Cpu for Machine {
         hal::cpu::thread::set_current_static(p.map(hal::ds::pin::pin_static));
     }
 
-    fn cpu_rnd_messybits() -> u32 {
-        include::cpu::cpu_rnd_messybits()
-    }
-
-    fn etext() -> usize {
-        arm64::machdep::etext()
-    }
-
     fn ci_idepth(ci: &include::cpu::CpuInfo) -> u32 {
         ci.core.idepth()
     }

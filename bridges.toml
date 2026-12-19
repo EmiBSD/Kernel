@@ -177,19 +177,6 @@ trait = "TlbCpus"
 for = ["sys/hal/arch/amd64/pmap/tlb.rs", "sys/hal/arch/amd64/pmap/backend.rs"]
 paid_by = "N10"
 
-# bsd: arc4random (sys/dev/rnd.rs), for arm64's ASID allocator (pmap_find_asid's random pick)
-# and, N3.5 S1, hal::random's arc4random/arc4random_uniform (the kernel map's randomisation),
-# implemented by sys/kern/hal_bridges.rs (BsdRandom). N4.7b: enqueue_randomness (the terminal's
-# every input character, tty.c's ttyinput), hal::random::enqueue_randomness; N4.8a: kernel::time::tc's
-# (the new counter's first readings, the clock steps). N6.6a0: random_buf (rnd.c's
-# arc4random_buf, one lock pair for the buffer), hal::random::arc4random_buf, for TCP's ISS
-# secret and the SYN cache's hash seeds (from 6a2).
-# hal::vm::pmap::Random
-[[bridge]]
-trait = "Random"
-for = ["sys/hal/arch/arm64/pmap/asid.rs", "sys/hal/random.rs"]
-paid_by = "N7"
-
 # bsd: the machine's clock hardware (crate::machine::cpu's cpu_initclocks, cpu_startclock,
 # setstatclockrate, delay), implemented by sys/kern/hal_bridges.rs (BsdClockHardware), for
 # kernel::time::clock's initclocks; registered only where Cpu::KERNEL_CLOCK is false. N10 (U14):

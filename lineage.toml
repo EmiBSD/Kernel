@@ -1870,6 +1870,11 @@ lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
 notes = "N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach; N7.7f part D: getbootinfo hands openbsd,sr-bootuuid and openbsd,sr-bootkey to the kernel's softraid (sr_set_bootuuid, sr_set_bootkey; the key's stack copy wiped with explicit_bzero), bsd's SR_BOOTUUID/SR_BOOTKEY StaticCells and their two unsafe blocks gone; N7.12b: LID_ACTION moved to kernel::base::sysctl (read by the kernel's gpiokeys(4)), re-exported here for machdep.lidaction"
 [[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::etext"
+native = []
+kind = "dropped"
+reason = "the end of the text is the linker's _etext in the bootstrap's KernelImage::text_end, the pmap's record that hal::mem::randomdata::text_sample reads for random_start (N7.13); rnd.c was its one reader"
+[[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::LID_ACTION"
 native = ["sys/kernel/base/sysctl.rs::LID_ACTION"]
 kind = "moved"
@@ -2137,7 +2142,7 @@ notes = "M2: struct bus_space with single-register accessors, map/unmap/subregio
 rust = "sys/bsd/arch/arm64/include/cpu.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs"]
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/rnd.rs"]
 notes = "M0: DAIF helpers (restore_daif, enable/disable_irq_daif[_ret], intr_enable/disable/restore); M4: struct cpu_info (the fields the exception and interrupt paths use, in C order), curcpu (tpidr_el1), cpu_number, cpu_info_primary, CPU_IS_PRIMARY/RUNNING, CPUF_*, CI_DDB_*; the topology fields, the scheduler state, CTL_MACHDEP and the cache helpers come with M4-b/M5; M5: ci_schedstate, ci_queue, MAXCPUS (1), CPU_INFO_UNIT (0 until struct device), struct clockframe = trapframe, CLKF_USERMODE/PC/INTR; M5-b1: ci_curproc/ci_curpcb typed; M7a-3b: PROC_PC/PROC_STACK through Cpu::proc_pc/proc_stack; M8: need_proftick (aston) behind machine::cpu; M11a: struct cpu_info complete (topology, PSCI idle state, opp table/idx/max, cpu supply, capacity, prev_sleep/last_itime; srp hazards, xcall and ci_uvm still out); fields other CPUs touch are atomics (ci_flags, ci_want_resched, ci_opp_idx/max, ci_ddb_paused) or CiPtr (ci_next, ci_curproc, ci_curpm); ci_dev is a *const Device; CPU_IS_RUNNING true without MULTIPROCESSOR, CPU_INFO_UNIT from ci_dev with it; CPU_BUSY_CYCLE; M16d: cpu_rnd_messybits (CNTVCT_EL0 XOR its bit reversal, low 32 bits), machine::Cpu::cpu_rnd_messybits; N4.8a: ci_queue leaves cpu_info (kernel::time::clockintr::CPUS); N7.2c c2: the members only cpu.c named (ci_dev, ci_node, ci_flags, the PSCI idle state, the operating points, ci_capacity, ci_cputype, ci_flush_bp, ci_serror, ci_trampoline_vectors) are the kernel's cpu(4) record, the start's (ci_self, ci_ttbr1, ci_el1_stkend, ci_mpidr, ci_midr) hal's; CPU_IS_RUNNING reads the kernel's flags, CPU_INFO_UNIT is ci_cpuid (the device's unit); OppTable's import goes"
 
 [[module]]
@@ -4912,6 +4917,10 @@ crate = "hal"
 lz = ["sys/dev/rnd.rs", "sys/kern/init_main.rs"]
 status = "redesigned"
 notes = "N7.13 (F1-F3, the user, 2026-12-19): the boot loader's random data in the image, out of bsd's dev/rnd.rs and kern/init_main.rs: entropy_pool0 (ENTROPY_POOL0, [AtomicU32; 2048]), rs_buf0 (RS_BUF0, [AtomicU8; 1024]) and __guard_local (GUARD_LOCAL, AtomicI64, export_name __guard_local) in .openbsd.randomdata, private, atomics so no volatile read is needed; pool_seed, rs_seed, guard_filled, clear_seeds (_rs_clearseed of both seeds: atomic stores through the direct map's view of each page, alias, where the C maps a temporary km_alloc page; panics _rs_clearseed on a page with no frame or outside the direct map, LZ's deviation) and text_sample (the words below etext from the pmap's record of the image, KernelImage::text_end in arm64's IMAGE[3], kernel_text, read as bytes: OPENBSD_BUGS row 29 kept); 6 unsafe (3 link_section, 1 export_name, alias, read_text); host: no section, alias the identity, text_sample false"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::_rs_clearseed"
+native = ["clear_seeds"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/rnd.rs"
@@ -4919,6 +4928,54 @@ crate = "kernel"
 lz = ["sys/dev/rnd.rs"]
 status = "redesigned"
 notes = "N7.13: rnd(4) written for the kernel from rnd.c with LZ's shape as reference: the generator's state one RsState inside RS (Mutexed at IPL_HIGH; StaticCell, rs_state, rndlock_enter/leave and the host spin flag gone; _rs_stir takes Option<&mut RsState>), the input ring one Ring and the pool an EntropyPool of atomics (Relaxed: the C's lock-free races), their methods over instances the tests make; secrets in Wiped (explicit_bzero on drop, every return path), the read/write buffer a PoolBuf (MArray M_TEMP, M_WAITOK panics on failure as ifmedia_ioctl); arc4random_ctx_new by value (Arc4randomCtx, ChachaCtx wiped on drop); boot seed, guard and text through hal::mem::randomdata (no unsafe); cpu_rnd_messybits through hal::cpu::timer::readcnt64 (N12 row); getentropy's buffer wiped on every return (OPENBSD_BUGS row 1980); RandomRead/RandomWrite Filter<G> with RndFiltops<G>::READ/WRITE; KernelRandom implements hal::random::Random (RANDOM)"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::RND_EVENT_SPACE"
+native = ["RING"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::RND_EVENT_PROD"
+native = ["RING"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::RND_EVENT_CONS"
+native = ["RING"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::RNDLOCK"
+native = ["RS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::HOST_RNDLOCK"
+native = []
+kind = "dropped"
+reason = "the host tests' spin flag beside LZ's uniprocessor mtx_enter: RS is a Mutexed, whose lock excludes on every target, the host included"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::rndlock_enter"
+native = []
+kind = "dropped"
+reason = "RS.lock(): the Mutexed's guard is the only way to the generator's state (mtx_enter(&rndlock))"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::rndlock_leave"
+native = []
+kind = "dropped"
+reason = "the drop of RS's guard (mtx_leave(&rndlock)), on every path out"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::rs_state"
+native = []
+kind = "dropped"
+reason = "the StaticCell's unsafe accessor: the generator's state is reached only through RS's guard"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::RANDOMREAD_FILTOPS"
+native = ["RndFiltops::READ"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::RANDOMWRITE_FILTOPS"
+native = ["RndFiltops::WRITE"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rnd.rs::poolbytes_buf"
+native = ["PoolBuf::new"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/dev/ofw/ofw_misc.rs"
@@ -6541,9 +6598,8 @@ adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/dev/au
 [[module]]
 rust = "sys/bsd/dev/rnd.rs"
 lz = ["sys/dev/rnd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/crypto/chacha_private.rs", "sys/kernel/crypto/sha2.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/types.rs", "sys/kernel/file/event.rs", "sys/kernel/base/log.rs", "sys/hal/mem/randomdata.rs"]
-notes = "M16d: the whole file: the entropy input ring (rand_event, rnd_event_space, rnd_event_prod/cons, add_event_data, enqueue_randomness with the rnd_cold path and rnd_timeout), add_entropy_words (twisted GFSR, twist_table), dequeue_randomness, extract_entropy (SHA-512 of the pool copy), suspend_randomness/resume_randomness (no caller: subr_suspend.c not ported), the ChaCha20 generator (_rs_init, _rs_seed, _rs_stir, _rs_stir_if_needed, _rs_rekey, _rs_random_buf, _rs_random_u32 under rndlock IPL_HIGH), _rs_clearseed (km_alloc kv_any/kp_none at kd_prefer, pmap_kenter_pa), arc4random, arc4random_buf, arc4random_ctx_new/free/buf (malloc M_TEMP), arc4random_uniform, rnd_init, rnd_reinit (rnd_task on systq, rndreinit_timeout 10 min), random_start (__guard_local warning, clearseed, msgbuf and etext words, good-seed lines), randomopen/close/read/write/kqfilter/ioctl and the filtops (cdevsw 45), sys_getentropy. entropy_pool0 and rs_buf0 in .openbsd.randomdata (PT_OPENBSD_RANDOMIZE in both kernel.ld), read volatile. Deviations: the C's lock-free shared words are Relaxed atomics; add_entropy_words' two statics live in EntropyPool with the pool; extract_entropy hashes block by block; the generator state is a StaticCell under rndlock, which suspend/resume_randomness also take; _rs_clearseed panics on an unmapped seed page; arc4random_ctx_new returns None (callers ENOMEM) if malloc fails. Boot seed: boot(8)/efiboot fills the segment (loadrandom, mdrandom, fwrandom; RB_GOODRANDOM) (Limine, which filled nothing, went on 2026-11-26). Licence BSD-3 with a GPL alternative, the BSD terms apply (block now verbatim from the pin); host tests (ChaCha keystream vector, rekey/fill, pool mixing, input ring, uniform bound)"
+status = "redesigned"
+notes = "N7.13 (the flip): the generator, /dev/random and getentropy are the kernel's (sys/kernel/dev/rnd.rs), the boot seed, __guard_local and the text sample hal::mem::randomdata's; this file keeps the generator's functions re-exported for bsd's callers (N9), cdevsw[45]'s entry points over the kernel's with BsdProcGlue and TtyUio (N8) and getentropy's row function (N9); 0 unsafe, forbid"
 
 [[module]]
 rust = "sys/bsd/dev/softraid.rs"
@@ -10823,7 +10879,7 @@ adapted_by = ["sys/kernel/proc/cred.rs", "sys/kernel/file/mod.rs", "sys/kernel/f
 rust = "sys/bsd/kern/exec_subr.rs"
 lz = ["sys/kern/exec_subr.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/object.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/types.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs"]
+adapted_by = ["sys/kernel/vm/object.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/types.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/rnd.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/init_main.rs"
@@ -20482,6 +20538,10 @@ crate = "hal"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "redesigned"
 notes = "N4.5a: curcpu()'s TPIDR_EL1 read as hal::cpu's arm64 backend (the core at the head of the cpu_info the register names), installed by set_current on the boot CPU (initarm), written by the entry code on a secondary CPU (the module's premise); N7.2c c2: cpu_wfi, hal::cpu::cpu_wfi's machine half"
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::cpu_rnd_messybits"
+native = ["sys/kernel/dev/rnd.rs::cpu_rnd_messybits"]
+kind = "moved"
 
 [[extra]]
 rust = "sys/hal/testutil.rs"

@@ -64,8 +64,8 @@
 //!   `pagedvn` maps anonymous memory, copies the bytes in with `copyout` (a segment that
 //!   extends past the image reads as zeroes) and lowers the protection as `readvn` does;
 //!   `readvn` copies them out where the C reads the vnode.
-//! - `vmcmd_randomize` fails with `ENOMEM` if `arc4random_ctx_new` gets no memory
-//!   (`malloc(M_WAITOK)` never fails in C), as it does when its own buffer cannot be had.
+//! - `vmcmd_randomize` fails with `ENOMEM` if its own buffer cannot be had
+//!   (`malloc(M_WAITOK)` never fails in C).
 //! - The 4-clause licence (advertising clause) was accepted by the user at M2 for this
 //!   project.
 
@@ -397,7 +397,8 @@ pub fn vmcmd_randomize(_p: &Proc, cmd: &mut ExecVmcmd<'_>) -> Result<(), Errno> 
         let e = copyout(&buf[..len], cmd.ev_addr);
         hal::mem::explicit_bzero(&mut buf[..len]);
         e
-    } else if let Some(mut ctx) = arc4random_ctx_new() {
+    } else {
+        let mut ctx = arc4random_ctx_new();
         let mut e;
         loop {
             let sublen = len.min(PAGE_SIZE);
@@ -416,9 +417,6 @@ pub fn vmcmd_randomize(_p: &Proc, cmd: &mut ExecVmcmd<'_>) -> Result<(), Errno> 
         arc4random_ctx_free(ctx);
         hal::mem::explicit_bzero(buf);
         e
-    } else {
-        // arc4random_ctx_new: no memory (see the module's deviations).
-        Err(Errno::ENOMEM)
     };
     free(NonNull::from(&mut *buf).cast::<u8>(), M_TEMP, PAGE_SIZE);
     error

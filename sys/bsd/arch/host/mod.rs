@@ -262,14 +262,6 @@ static HOST_CPU_INFO: HostCpuInfo = HostCpuInfo {
     ci_randseed: Cell::new(1),
 };
 
-/// The host's kernel text for `etext`: 128 KB plus a page, zeroed (`random_start` reads the
-/// 8 KB that start 128 KB before `etext`).
-static HOST_TEXT: [u8; 136 * 1024] = [0; 136 * 1024];
-
-/// The host's time origin for `cpu_rnd_messybits`.
-static HOST_EPOCH: std::sync::LazyLock<std::time::Instant> =
-    std::sync::LazyLock::new(std::time::Instant::now);
-
 /// The host's `struct mdproc`: nothing.
 #[derive(Default)]
 pub struct HostMdproc;
@@ -388,16 +380,6 @@ impl Cpu for Machine {
     /// The running thread's core's, as [`Cpu::ci_curproc`] reads it.
     fn set_curproc(_ci: &HostCpuInfo, p: Option<&'static Proc>) {
         hal::cpu::thread::set_current_static(p.map(hal::ds::pin::pin_static));
-    }
-
-    /// The host has no cycle counter to read; the monotonic clock's nanoseconds stand in.
-    fn cpu_rnd_messybits() -> u32 {
-        HOST_EPOCH.elapsed().as_nanos() as u32
-    }
-
-    /// The end of [`HOST_TEXT`], a zeroed stand-in for the kernel text `random_start` reads.
-    fn etext() -> usize {
-        HOST_TEXT.as_ptr() as usize + HOST_TEXT.len()
     }
 
     fn ci_idepth(_ci: &HostCpuInfo) -> u32 {

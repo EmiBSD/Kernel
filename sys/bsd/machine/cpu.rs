@@ -35,8 +35,10 @@
 //! `ci_cpuid`, `CPU_IS_RUNNING`, `intr_disable`/`intr_restore` (the kernel lock and the
 //! mutex's parking lots), `cpu_boot_secondary_processors` and the application processor's
 //! entry from the boot glue, `cpu_hatch`; and `ci_cputype`, `ci_smt_id`
-//! (`__HAVE_CPU_TOPOLOGY`, with defaults for machines without a topology probe). M16d adds
-//! `cpu_rnd_messybits` and the linker script's `etext`, both read by `dev/rnd.c`.
+//! (`__HAVE_CPU_TOPOLOGY`, with defaults for machines without a topology probe). M16d added
+//! `cpu_rnd_messybits` and the linker script's `etext`, both read by `dev/rnd.c`, which left
+//! the contract at N7.13 (the kernel's rnd(4) reads `hal::cpu::timer::readcnt64` and
+//! `hal::mem::randomdata::text_sample`; amd64's implementations go at N10, decision 44).
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -163,14 +165,6 @@ pub trait Cpu {
     /// `curproc = &proc0`, a test's thread), or none: `hal::cpu::thread::set_current_static` (the
     /// switch writes it itself).
     fn set_curproc(ci: &Self::CpuInfo, p: Option<&'static Proc>);
-
-    /// `cpu_rnd_messybits()` (`<machine/cpu.h>`): a cheap, fast-changing counter value (the
-    /// time stamp counter, the virtual counter) that `dev/rnd.c` adds to each entropy event.
-    fn cpu_rnd_messybits() -> u32;
-
-    /// `etext` (the linker script's symbol): the address of the end of the kernel text.
-    /// `random_start` hashes the 8 KB that start 128 KB before it.
-    fn etext() -> usize;
 
     /// `ci->ci_idepth`: the interrupt nesting depth.
     fn ci_idepth(ci: &Self::CpuInfo) -> u32;
@@ -392,16 +386,6 @@ pub const CPU_ID_AA64ISAR1: Option<i32> = <Machine as Cpu>::CPU_ID_AA64ISAR1;
 /// `curcpu()` on the selected machine.
 pub fn curcpu() -> &'static CpuInfo {
     Machine::curcpu()
-}
-
-/// `cpu_rnd_messybits()` on the selected machine.
-pub fn cpu_rnd_messybits() -> u32 {
-    Machine::cpu_rnd_messybits()
-}
-
-/// `etext` on the selected machine: the end of the kernel text.
-pub fn etext() -> usize {
-    Machine::etext()
 }
 
 /// `kbd_reset` on the selected machine (`None` but on amd64).
