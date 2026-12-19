@@ -55,6 +55,14 @@
 //!   the C's loop has no bound ("XXX time out") and a card that stays busy holds the thread
 //!   and the bus lock for ever (bug 415, docs/OPENBSD_BUGS.md; the user's answer of
 //!   2026-12-19). The C applies `xs.timeout` only while the command waits in the queue.
+//! - A card's `sector_size` is at most 512 bytes (`DEV_BSIZE`), its capacity counted in
+//!   those sectors, as the C does on a host whose longest block is 512: the SCSI
+//!   emulation's READ CAPACITY reports it, and its READ and WRITE count their blocks in 512
+//!   bytes and address a standard capacity card at `blkno << 9`. The C keeps the card's own
+//!   block length (1024 or 2048 on an SDSC card of 2 GB or more, on a host whose limit
+//!   allows it), so sd(4) saw a disk two or four times too large and its blocks at the
+//!   wrong offsets (bug 416, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19). CMD16
+//!   sets 512 then, the block length the SD specification requires of such cards.
 //! - A card whose `sector_size` is 0 (a host answering 0 to `host_maxblklen`) has its
 //!   capacity left as read and its transfers sent as single-block commands, where the C
 //!   divides by zero.
@@ -122,6 +130,7 @@ use crate::dev::sdmmc::sdmmcvar::{
     SMC_CAPS_UHS_SDR50, SMC_CAPS_UHS_SDR104, SMF_IO_MODE, SMF_MEM_MODE, SMF_SD_MODE,
     SMF_STOP_AFTER_MULTIPLE, SMF_UHS_MODE, SdmmcBus, SdmmcCommand, SdmmcCore, SdmmcResponse,
 };
+use crate::fs::bio::DEV_BSHIFT;
 use crate::time::clock::delay;
 use crate::time::tc::nsecuptime;
 
@@ -333,7 +342,8 @@ pub fn sdmmc_mem_scan(core: &SdmmcCore, st: &mut BusState) {
 }
 
 /// `sdmmc_decode_csd`: the CSD register of `sf` (SD in `sd` mode, else MMC), its sector
-/// size cut to the host's longest block and its capacity counted in those sectors.
+/// size cut to the host's longest block and to `DEV_BSIZE` (bug 416), and its capacity
+/// counted in those sectors.
 pub fn sdmmc_decode_csd(
     core: &SdmmcCore,
     sd: bool,
@@ -384,7 +394,9 @@ pub fn sdmmc_decode_csd(
 
     let bl = 1i32.wrapping_shl(csd.read_bl_len as u32);
     let maxblklen = i32::try_from(core.chip.host_maxblklen()).unwrap_or(i32::MAX);
-    csd.sector_size = bl.min(maxblklen);
+    // Never past DEV_BSIZE: the SCSI emulation's READ and WRITE count 512-byte blocks and
+    // address a standard capacity card at `blkno << 9` (bug 416, the C keeps 1024 or 2048).
+    csd.sector_size = bl.min(maxblklen).min(1 << DEV_BSHIFT);
     if csd.sector_size > 0 && csd.sector_size < bl {
         csd.capacity = csd.capacity.wrapping_mul(bl / csd.sector_size);
     }

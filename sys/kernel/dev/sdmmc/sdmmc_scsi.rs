@@ -55,9 +55,10 @@
 //!   `XS_DRIVER_STUFFUP`; INQUIRY, READ CAPACITY and the no-ops are still answered from the
 //!   targets' [`CardInfo`], copied at attach, until the `scsibus` is detached (the C, whose
 //!   detach holds the bus lock throughout, never sees one).
-//! - Bug 416 (the user's F1, kept as the C): READ CAPACITY reports the card's
-//!   `sector_size` (1024 or 2048 on a card whose block length and the host's limit allow
-//!   it, `sdmmc_mem.rs`) while READ and WRITE count their blocks in 512 bytes.
+//! - READ CAPACITY reports the card's `sector_size`, at most 512 bytes since the CSD's
+//!   decode cuts it there (`sdmmc_mem.rs`), so the capacity and the READ and WRITE block
+//!   counts (512 bytes) agree; the C reports the card's 1024 or 2048 on a host whose limit
+//!   allows it (bug 416, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
 //! - A target without a card in `sdmmc_minphys` gets `minphys` where the C dereferences NULL
 //!   (the midlayer sends it only for the cards' targets).
 //! - Not configured, as in GENERIC: `SDMMC_DEBUG` (the `DPRINTF`s) and `HIBERNATE`
