@@ -234,7 +234,8 @@ macro_rules! cache_handle_range {
         let (va, len): (usize, usize) = ($va, $len);
         // SAFETY: cache maintenance by virtual address changes no data: `dc civac` writes a
         // dirty line back before dropping it, `dc cvac` and `dc cvau` write back (no caller
-        // has a discarding operation: `dc ivac` stays `bsd`'s `unsafe fn`). An address that is not mapped faults like any kernel access (a
+        // has a discarding operation: `dc ivac` is `arch/arm64/cpufunc.rs`'s
+        // `cpu_dcache_inv_dma`, over a `DmaBuf`'s own lines). An address that is not mapped faults like any kernel access (a
         // trap, then a panic) and corrupts nothing. The loop's registers are the block's
         // own; memory is a clobber (not `nomem`), so the operation stays between the
         // accesses it orders.

@@ -55,11 +55,11 @@
 //! Every routine here is safe for any argument: a TLB invalidation only forces refetches,
 //! a cache operation by address writes back or drops clean copies (none discards a dirty
 //! line), an address that is not mapped faults as any kernel access does, and `wfi` waits.
-//! The operations that are not (`cpu_dcache_inv_range`'s `dc ivac`, which discards dirty
-//! lines; `cpu_setttb`; the firmware calls `smc`/`hvc` that hand over an address) stay
-//! `bsd`'s until their callers have typed ones; the firmware calls of values alone are
-//! [`super::smccc`]'s (N7.2b2a). The first typed one (N7.0): `cpu_dcache_inv_dma`, `dc ivac` over the
-//! bytes of a `hal::dev::dma::DmaBuf`, which no reference observes.
+//! The operations that are not have typed forms: `cpu_dcache_inv_range`'s `dc ivac`, which
+//! discards dirty lines, is `cpu_dcache_inv_dma` (N7.0), over the bytes of a
+//! `hal::dev::dma::DmaBuf`, which no reference observes (`bsd`'s `unsafe fn` over any address
+//! went at N7.11c with its last caller, `bsd`'s `bus_dma`); `cpu_setttb` is the pmap's
+//! (`pmap/cpufunc.rs`); the firmware calls of values alone are [`super::smccc`]'s (N7.2b2a).
 //!
 //! ## Deviations
 //! - The `CPTAG_REPEAT_TLBI` code patch is a flag, not a patch (N7.2c c0): the four TLB
@@ -74,9 +74,11 @@
 //!   names for its callers (re-exported) and the operations that stay its own. A zero length
 //!   now handles one line, as the C's `cache_handle_range` (LZ's loop handled none).
 //! - N7.0: `cpu_dcache_inv_range` (LZ: an `unsafe fn` over any address, `bsd`'s, which its
-//!   `bus_dma` keeps) has a safe twin for `hal::dev::dma::DmaBuf::sync`, `cpu_dcache_inv_dma`,
+//!   `bus_dma` kept until N7.11c) has a safe twin for `hal::dev::dma::DmaBuf::sync`, `cpu_dcache_inv_dma`,
 //!   whose argument is the buffer itself: the range is checked inside it, so the lines it
 //!   discards are the buffer's own.
+//! - N7.11c: `membar_sync` (`<machine/atomic.h>`'s `dmb sy`, which LZ wrote `fence(SeqCst)`, a
+//!   `dmb ish`: row 471) for `bus_dmamap_sync`'s barrier, `hal::dev::dma::membar_sync`.
 
 use core::arch::asm;
 
@@ -88,6 +90,19 @@ pub fn cpu_wfi() {
     // SAFETY: waiting for an interrupt changes no memory and no register; the barrier only
     // completes the CPU's pending accesses first. No stack, no flags.
     unsafe { asm!("dsb sy", "wfi", options(nomem, nostack, preserves_flags)) };
+}
+
+/// `membar_sync()` (`<machine/atomic.h>`: `__asm volatile("dmb sy" ::: "memory")`): orders
+/// every memory access before it before every one after it, for every observer of the system,
+/// a device outside the inner-shareable domain included (`dmb ish`, Rust's
+/// `fence(SeqCst)`, orders them for the CPUs alone). `bus_dmamap_sync`'s barrier.
+#[inline(always)]
+pub fn membar_sync() {
+    // SAFETY: a barrier writes no memory and no register: it only orders the CPU's own memory
+    // accesses, which this function neither makes nor changes. No stack, no flags. Memory is
+    // a clobber (no `nomem`), so the compiler keeps every access of the caller on the side of
+    // the barrier the program puts it, which is the ordering the caller asks for.
+    unsafe { asm!("dmb sy", options(nostack, preserves_flags)) };
 }
 
 /// `cpu_tlb_flush`: invalidates every TLB entry of the inner-shareable domain.

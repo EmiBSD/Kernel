@@ -2062,6 +2062,32 @@ pub(crate) fn dcache_wb_take() -> alloc::vec::Vec<(usize, usize)> {
     DCACHE_WB.with(|wb| core::mem::take(&mut *wb.borrow_mut()))
 }
 
+/// `cpu_dcache_wbinv_range(va, len)` for the kernel's DMA tag (`kernel::dev::arm64::bus_dma`,
+/// N7.11c; D2): the range written back and invalidated, `_dmamap_sync`'s `PREREAD` and, with
+/// its reason (row 463 of `docs/OPENBSD_BUGS.md`), its `POSTREAD`; nothing on the host.
+pub fn dcache_wbinv_range(va: usize, len: usize) {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    hal::arch::current::cpufunc::cpu_dcache_wbinv_range(va, len);
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    let _ = (va, len);
+    #[cfg(test)]
+    DCACHE_WBINV.with(|wb| wb.borrow_mut().push((va, len)));
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The ranges [`dcache_wbinv_range`] was asked for on this thread, in order (test code).
+    static DCACHE_WBINV: core::cell::RefCell<alloc::vec::Vec<(usize, usize)>> =
+        const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+}
+
+/// The ranges [`dcache_wbinv_range`] was asked for on this thread since the last call, in
+/// order (test code, as [`dcache_wb_take`]).
+#[cfg(test)]
+pub(crate) fn dcache_wbinv_take() -> alloc::vec::Vec<(usize, usize)> {
+    DCACHE_WBINV.with(|wb| core::mem::take(&mut *wb.borrow_mut()))
+}
+
 /// The host tests' window over the double's foreign memory (`testutil::FOREIGN_BASE`), which no
 /// extract filled: the copies of `vm::io` and `vm::mmap` tested without a map (and `uio`'s
 /// window leg over kernel-map space no entry holds). Test code only.

@@ -63,10 +63,12 @@
 //! N4.8b: `cpu_wfi`, the four TLB flushes and the cache operations that discard nothing
 //! (`cpu_dcache_wb_range`, `cpu_dcache_wbinv_range`, `cpu_icache_sync_range`,
 //! `cpu_idcache_wbinv_range`) are `hal`'s (`hal::arch::arm64::cpufunc`, over the pmap's own
-//! copies), re-exported here; this module keeps `cpu_setttb` and `cpu_dcache_inv_range`
-//! (`unsafe fn`: it discards dirty lines) until their callers have typed ones. N7.2c c1:
-//! `support.S`'s two firmware calls (the secondary start's `CPU_ON`) are gone into `hal`'s
-//! SMCCC trap, which `hal::cpu::start` uses with its own entry and record.
+//! copies), re-exported here. N7.2c c1: `support.S`'s two firmware calls (the secondary
+//! start's `CPU_ON`) are gone into `hal`'s SMCCC trap, which `hal::cpu::start` uses with its
+//! own entry and record. N7.11c: `cpu_dcache_inv_range` went with `bsd`'s `bus_dma` (the
+//! kernel's tag cleans and invalidates at POSTREAD, `hal`'s `cpu_dcache_wbinv_range`), and
+//! `cpu_setttb`, which nothing called (`hal`'s pmap switches the tables itself), with it;
+//! this module is the re-exports alone.
 //!
 //! ## Deviations
 //! - Each routine is an `asm!` block instead of a `.S` entry: they are a few instructions each
@@ -75,72 +77,8 @@
 //!   run time on affected cores) is `hal`'s flag: the four flushes re-exported here are the
 //!   pmap's (`hal::arch::arm64::pmap::cpufunc`, N7.2c c0), no text is patched.
 
-use core::arch::asm;
-
 pub use hal::arch::arm64::cpufunc::{
     cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_icache_sync_range, cpu_idcache_wbinv_range,
     cpu_tlb_flush, cpu_tlb_flush_all_asid, cpu_tlb_flush_asid, cpu_tlb_flush_asid_all, cpu_wfi,
 };
-
-/// `cpu_setttb(asid, pt0pa)`: switches `TTBR1_EL1`'s ASID and `TTBR0_EL1`.
-///
-/// # Safety
-///
-/// `pt0pa` must be the physical address of a level-0 table valid for the lower half, and
-/// `asid` an address space id the caller owns.
-pub unsafe fn cpu_setttb(asid: u64, pt0pa: u64) {
-    // SAFETY: the caller's guarantee; the `isb`s order the register writes before later
-    // translations.
-    unsafe {
-        asm!(
-            "mrs {tmp}, ttbr1_el1",
-            "bfi {tmp}, {asid}, #48, #16",
-            "msr ttbr1_el1, {tmp}",
-            "isb",
-            "msr ttbr0_el1, {pt0pa}",
-            "isb",
-            tmp = out(reg) _,
-            asid = in(reg) asid,
-            pt0pa = in(reg) pt0pa,
-            options(nostack, preserves_flags)
-        )
-    };
-}
-
-/// The smallest data cache line, `dcache_line_size`, from `CTR_EL0.DminLine` (log2 of words).
-fn dcache_line_size() -> usize {
-    let ctr: u64;
-    // SAFETY: `ctr_el0` is readable at EL1 and the read has no side effect.
-    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack, preserves_flags)) };
-    4usize << ((ctr >> 16) & 0xf)
-}
-
-/// `cache_handle_range dcop`: applies one `dc` operation to every line of `[va, va + len)`,
-/// then `dsb ish`.
-macro_rules! dcache_range {
-    ($op:literal, $va:expr, $len:expr) => {{
-        let line = dcache_line_size();
-        let end = $va + $len;
-        let mut addr = $va & !(line - 1);
-        while addr < end {
-            // SAFETY: cache maintenance by address on a range the caller has mapped; the
-            // caller's contract says whether discarding dirty lines is acceptable.
-            unsafe { asm!(concat!("dc ", $op, ", {}"), in(reg) addr, options(nostack, preserves_flags)) };
-            addr += line;
-        }
-        // SAFETY: a barrier.
-        unsafe { asm!("dsb ish", options(nostack, preserves_flags)) };
-    }};
-}
-
-/// `cpu_dcache_inv_range(va, len)`: invalidates the data cache lines of `[va, va+len)`
-/// without writing them back (`dc ivac`), so a device's writes to memory become visible.
-///
-/// # Safety
-///
-/// `[va, va+len)` is mapped and nothing the CPU wrote to it (or to the rest of its first and
-/// last cache lines) is still needed: dirty lines are discarded.
-pub unsafe fn cpu_dcache_inv_range(va: usize, len: usize) {
-    dcache_range!("ivac", va, len);
-}
 /* </CODE> */

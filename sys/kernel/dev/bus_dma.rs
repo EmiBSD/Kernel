@@ -75,17 +75,22 @@
 //! The entries come with their first users: `load_mbuf` with vio(4) (N7.3b); `_dmamap_load`
 //! ([`DmaMap::load`]) with vioblk's and vioscsi's `xs->data` (N7.4c), `load_raw` with
 //! pciecam's MSI doorbell (N7.5a: the entry, its user at N7.5b), `load_uio` and
-//! `_dmamem_mmap` with theirs. A tag of the kernel's is the second implementer (its
-//! streaming tag, N7.11: N7.3d's transports still take `bsd`'s, from `FdtOffer::dma_tag` and
-//! `PciArgs`); until then every tag is `bsd`'s (`dev/bus_dma_native.rs`, a `bridges.toml` row), whose load is a
-//! legacy `unsafe fn` behind this safe trait: the chain allocated until the unload is
-//! [`DmaMap`]'s documented contract (the trust boundary of decision 30's kind), which only
-//! [`MbufMap`] can call ([`Owner`]) and which it keeps by owning the chain.
+//! `_dmamem_mmap` with theirs. Every tag is the kernel's since N7.11c: arm64's
+//! (`kernel::dev::arm64::bus_dma::BusDmaTag`, mainbus's and simplebus's) and the IOMMU's that
+//! wraps one (`SmmuTag`); until then they were `bsd`'s, behind the `DmaTag`, `DmaMap` and
+//! `DmaMemory` bridges. The chain allocated until the unload is [`DmaMap`]'s documented
+//! contract (the trust boundary of decision 30's kind), which only [`MbufMap`] can call
+//! ([`Owner`]) and which it keeps by owning the chain.
 //!
 //! ## Deviations
-//! - A map's segments are copied out of the tag's map into the caller's array at the load
-//!   (`dm_segs`, `dm_nsegs`, `dm_mapsize` as [`MbufMap`]'s own members): one copy of at most
-//!   `nsegments` segments a load while the tag is `bsd`'s, none once it is the kernel's.
+//! - A map's segments live in the caller's array (`dm_segs`, `dm_nsegs`, `dm_mapsize` as
+//!   [`MbufMap`]'s own members), which the tag's load writes; the C's live in the tag's map.
+//!   `vmstat -m`: the C's map is one `devbuf` block (`bus_dma.c:177`, the map with its
+//!   `dm_segs`); here the tag's map charges that block (arm64's tag, its per-segment record,
+//!   F4 of N7.11c), the caller's copy of the segments one `temp` block, and the `Box<dyn
+//!   DmaMap>` the tag answers one `temp` block (the global allocator's type): `temp`'s
+//!   `InUse` and `Requests` count two blocks per [`MbufMap`] or [`XsMap`] and one per map a
+//!   caller keeps alone (pciecam's and acpipci's MSI doorbell), which the C does not have.
 //! - Stricter than the C: a tag whose load answers more segments than the map has, a segment
 //!   longer than `maxsegsz`, or lengths that do not sum to the packet's is `panic(9)` (the
 //!   kernel would tell the device memory it does not own), as `DmaBuf::alloc` checks its
@@ -205,8 +210,9 @@ pub trait DmaMap: Send {
     /// loaded for the device
     /// (`BUS_DMA_NOWAIT` with `nowait`); their bus addresses (an IOMMU's translation, or the
     /// same) written to `segs` (at least the map's `nsegments` long), their count the answer.
-    /// `EINVAL` when `raw` has more runs than the map has segments or `size` is larger than
-    /// the map, `EFBIG` when the load needs more segments; the map empty after an error.
+    /// `EINVAL` when `raw` has more runs than the map has segments, `size` is larger than
+    /// the map, or the load needs more segments (`bus_dma.c:496-497`; an IOMMU's tag may
+    /// answer its own errors); the map empty after an error.
     /// The contract: the memory stays the device's until [`DmaMap::unload`] (the runs are
     /// not Rust objects: what the device then reaches is protocol, the module's doc).
     ///
@@ -311,6 +317,9 @@ pub struct MbufMap {
     held: Held,
 }
 
+/// `M_TEMP` (`sys/malloc.h`): the caller's copy of the segments ([`MbufMap`], [`XsMap`]).
+const M_TEMP: i32 = 127;
+
 /// The first drop of a loaded map has said so (once for the kernel's life).
 static DROPPED_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -319,7 +328,7 @@ impl MbufMap {
     /// to `req.nsegments` segments; the tag's error, or `ENOMEM` for the segment array.
     pub fn create(tag: &dyn DmaTag, req: &MapReq) -> Result<MbufMap, Errno> {
         let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
-        let segs = MArray::new(M_DEVBUF, flags, req.nsegments, |_| DmaSeg::default())
+        let segs = MArray::new(M_TEMP, flags, req.nsegments, |_| DmaSeg::default())
             .ok_or(Errno::ENOMEM)?;
         let map = tag.map_create(req)?;
         Ok(MbufMap {
@@ -503,7 +512,7 @@ impl XsMap {
     /// up to `req.nsegments` segments; the tag's error, or `ENOMEM` for the segment array.
     pub fn create(tag: &dyn DmaTag, req: &MapReq) -> Result<XsMap, Errno> {
         let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
-        let segs = MArray::new(M_DEVBUF, flags, req.nsegments, |_| DmaSeg::default())
+        let segs = MArray::new(M_TEMP, flags, req.nsegments, |_| DmaSeg::default())
             .ok_or(Errno::ENOMEM)?;
         let map = tag.map_create(req)?;
         Ok(XsMap {
@@ -665,6 +674,235 @@ impl DmaMap for Forgotten {
     }
     fn unload(&mut self) {}
     fn sync(&self, _off: usize, _len: usize, _ops: DmaSync) {}
+}
+
+/// The boot's check of `bus_dma(9)` over the machine's own tag (arm64's `mainbus_dma_tag`,
+/// called by `cpu_configure` once it exists; `bsd`'s `selftest::bus_dma_check` stays amd64's
+/// until N10): four pages of DMA memory aligned to their size, loaded raw by maps of
+/// different shapes (coalesced into one segment, split at `maxsegsz` and at a boundary,
+/// refused when the map has too few segments); two pages of kernel memory from an odd
+/// offset through `_dmamap_load`, synced; an mbuf chain through an [`MbufMap`], synced; the
+/// coherent copy's map synced; the tag's memory and its coherent copy's, written and read
+/// back through each sync. Prints `selftest: bus_dma ok (..)` or the first failure.
+#[cfg(any(test, feature = "qemu"))]
+pub fn bus_dma_selftest(tag: DmaRef) {
+    use alloc::vec::Vec;
+    use hal::dev::dma::{DmaBuf, DmaReq};
+    use sysdefs::base::param::PAGE_SIZE;
+
+    use crate::net::mbuf::{M_DONTWAIT, MT_DATA, m_copyback, m_freem, m_gethdr};
+
+    /// A raw load's shape: `(maxsegsz, boundary, nsegments)` and its expected segments.
+    type Shape<'a> = (usize, usize, usize, &'a [(u64, usize)]);
+    const P: usize = PAGE_SIZE;
+    let size = 4 * P;
+    let mut failed: Option<&str> = None;
+    let mut fail = |what: &'static str| {
+        if failed.is_none() {
+            failed = Some(what);
+        }
+    };
+    let req = |maxsegsz: usize, boundary: usize, nsegments: usize| MapReq {
+        size,
+        nsegments,
+        maxsegsz,
+        boundary,
+        nowait: true,
+        ..MapReq::default()
+    };
+
+    let mem = DmaReq {
+        size,
+        align: size,
+        nowait: true,
+        zero: true,
+        ..DmaReq::default()
+    };
+    let Ok(buf) = DmaBuf::alloc(tag.memory(), &mem) else {
+        printf(format_args!(
+            "selftest: bus_dma FAILED (bus_dmamem_alloc)\n"
+        ));
+        return;
+    };
+    let seg = buf.seg();
+    if seg.len != size || seg.addr % size as u64 != 0 {
+        fail("bus_dmamem_alloc segments");
+    }
+
+    // Each shape: (maxsegsz, boundary, nsegments) and the segments the raw load must give,
+    // as (offset into the memory, length).
+    let shapes: [Shape<'_>; 3] = [
+        (size, 0, 4, &[(0, size)]),
+        (
+            P,
+            0,
+            4,
+            &[(0, P), (P as u64, P), (2 * P as u64, P), (3 * P as u64, P)],
+        ),
+        (size, 2 * P, 4, &[(0, 2 * P), (2 * P as u64, 2 * P)]),
+    ];
+    let mut segs = [DmaSeg::default(); 4];
+    let mut maps: Vec<Box<dyn DmaMap>> = Vec::new();
+    for (maxsegsz, boundary, nsegments, want) in shapes {
+        let Ok(mut map) = tag.map_create(&req(maxsegsz, boundary, nsegments)) else {
+            fail("bus_dmamap_create");
+            continue;
+        };
+        match map.load_raw(&[seg], size, true, &mut segs) {
+            Ok(n) => {
+                let got = segs[..n].iter().map(|s| (s.addr - seg.addr, s.len));
+                if !got.eq(want.iter().copied()) {
+                    fail("bus_dmamap_load_raw segments");
+                }
+            }
+            Err(_) => fail("bus_dmamap_load_raw"),
+        }
+        map.unload();
+        maps.push(map);
+    }
+
+    // A map with one segment of a page cannot take four pages.
+    match tag.map_create(&req(P, 0, 1)) {
+        Ok(mut small) => {
+            if small.load_raw(&[seg], size, true, &mut segs).is_ok() {
+                fail("bus_dmamap_load_raw overflow");
+            }
+            maps.push(small);
+        }
+        Err(_) => fail("bus_dmamap_create (small)"),
+    }
+
+    // Two pages of kernel memory from offset 100: one segment at most a page each through the
+    // paged map, the length whole; synced as a read and back; then through the coherent copy.
+    let by = Owner(());
+    match MArray::new(M_DEVBUF, M_NOWAIT, 2 * P + 100, |_| 0u8) {
+        Some(lin) => {
+            let addr = lin.as_ptr().addr() + 100;
+            let check = |r: Result<usize, Errno>, segs: &[DmaSeg], most: usize| {
+                r.is_ok_and(|n| {
+                    segs[..n].iter().all(|s| s.len <= most)
+                        && segs[..n].iter().map(|s| s.len).sum::<usize>() == 2 * P
+                })
+            };
+            if let Some(paged) = maps.get_mut(1) {
+                let r = paged.load(&by, addr, 2 * P, Dir::FromDevice, true, &mut segs);
+                if !check(r, &segs, P) {
+                    fail("bus_dmamap_load (maxsegsz)");
+                }
+                paged.sync(0, 2 * P, DmaSync::PREREAD | DmaSync::PREWRITE);
+                paged.sync(0, 2 * P, DmaSync::POSTREAD);
+                paged.unload();
+            }
+            match tag.coherent().map_create(&req(size, 0, 4)) {
+                Ok(mut c) => {
+                    let r = c.load(&by, addr, 2 * P, Dir::ToDevice, true, &mut segs);
+                    if !check(r, &segs, size) {
+                        fail("bus_dmamap_load (coherent)");
+                    }
+                    c.sync(0, 2 * P, DmaSync::PREWRITE);
+                    c.sync(0, 2 * P, DmaSync::POSTWRITE);
+                    c.unload();
+                }
+                Err(_) => fail("bus_dmamap_create (coherent)"),
+            }
+        }
+        None => fail("malloc"),
+    }
+
+    // An mbuf chain.
+    let data: Vec<u8> = (0..3000u32).map(|i| i as u8).collect();
+    match (
+        m_gethdr(M_DONTWAIT, MT_DATA),
+        MbufMap::create(tag, &req(size, 0, 8)),
+    ) {
+        (Some(mut m), Ok(mut mm)) => {
+            if m_copyback(&mut m, 0, &data, M_DONTWAIT).is_err() {
+                fail("m_copyback");
+            }
+            let m = match mm.load(m, Dir::ToDevice, true) {
+                Ok(()) => {
+                    let total: usize = mm.segs().iter().map(|s| s.len).sum();
+                    if mm.mapsize() != 3000 || total != 3000 {
+                        fail("bus_dmamap_load_mbuf");
+                    }
+                    mm.sync(DmaSync::PREWRITE);
+                    mm.sync(DmaSync::POSTWRITE);
+                    mm.unload()
+                }
+                Err((m, _)) => {
+                    fail("bus_dmamap_load_mbuf");
+                    Some(m)
+                }
+            };
+            let mut next = m;
+            while let Some(m) = next {
+                next = m_freem(m);
+            }
+        }
+        _ => fail("m_gethdr"),
+    }
+
+    let nmaps = maps.len();
+    drop(maps);
+    drop(buf);
+
+    // The tag's memory and its coherent copy's: two pages, zeroed, the first and last words
+    // and a copy across the page boundary written and read back through each sync.
+    let two = DmaReq {
+        size: 2 * P,
+        align: P,
+        nowait: true,
+        zero: true,
+        ..DmaReq::default()
+    };
+    for (mem, what, unzeroed) in [
+        (tag.memory(), "DmaBuf", "DmaBuf not zeroed"),
+        (
+            tag.coherent().memory(),
+            "DmaBuf (coherent)",
+            "DmaBuf (coherent) not zeroed",
+        ),
+    ] {
+        let Ok(mut b) = DmaBuf::alloc(mem, &two) else {
+            fail(what);
+            continue;
+        };
+        let last = b.len() - size_of::<u64>();
+        let zeroed = b.read::<u64>(8) == 0;
+        b.write::<u64>(0, 0x0123_4567_89ab_cdef);
+        b.write::<u64>(last, !0x0123_4567_89ab_cdef);
+        let pattern: [u8; 64] = core::array::from_fn(|i| i as u8 ^ 0xa5);
+        b.copy_in(P - 32, &pattern);
+        for ops in [
+            DmaSync::PREREAD | DmaSync::PREWRITE,
+            DmaSync::POSTREAD,
+            DmaSync::PREWRITE,
+            DmaSync::POSTWRITE,
+        ] {
+            b.sync(0, b.len(), ops);
+        }
+        let mut back = [0u8; 64];
+        b.copy_out(P - 32, &mut back);
+        if !zeroed {
+            fail(unzeroed);
+        }
+        if b.read::<u64>(0) != 0x0123_4567_89ab_cdef
+            || b.read::<u64>(last) != !0x0123_4567_89ab_cdef
+            || back != pattern
+        {
+            fail(what);
+        }
+    }
+
+    match failed {
+        None => printf(format_args!(
+            "selftest: bus_dma ok ({} maps, {} pages at {:#x})\n",
+            nmaps,
+            size / P,
+            seg.addr
+        )),
+        Some(what) => printf(format_args!("selftest: bus_dma FAILED ({what})\n")),
+    }
 }
 
 /// Host tests and benches: a tag whose maps load a chain as one segment per page of each
@@ -1654,6 +1892,22 @@ mod tests {
         assert!(!tag.coherent.load(Ordering::Relaxed));
         let copy = tag.copy.get().copied().expect("the copy");
         assert!(core::ptr::addr_eq(copy, c));
+    }
+
+    #[test]
+    fn the_boot_self_test_passes_over_mainbus_s_tag() {
+        // The host's frames are its addresses and its cache operations are records: the
+        // shapes, the loads and the memory round trips the boot checks, over the kernel's tag.
+        let _g = setup();
+        let ok = "selftest: bus_dma ok (4 maps, 4 pages at ";
+        let before = testutil::printf_count_here(ok);
+        bus_dma_selftest(&crate::dev::arm64::bus_dma::MAINBUS_DMA_TAG);
+        // The host double models no page contents (`hal`'s host `zero_page`), so the one
+        // check it cannot pass is the memory's zeroing, which the boot's run makes.
+        let failed = testutil::printf_count_here("selftest: bus_dma FAILED");
+        let unzeroed = testutil::printf_count_here(" not zeroed)\n");
+        assert_eq!(failed, unzeroed, "a failure other than the zeroing");
+        assert_eq!(testutil::printf_count_here(ok) + failed, before + 1);
     }
 }
 /* </TESTS> */

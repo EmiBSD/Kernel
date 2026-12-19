@@ -88,6 +88,10 @@
 //!   only the entry that points at a new table, never the new table's zeroed entries (nor
 //!   the root's before its address is programmed), so the SMMU could walk stale memory;
 //!   both are written back here ([`smmu_table_sync`]).
+//! - Bug 471, fixed: the C's `membar_sync()` before each queue index register write (the
+//!   event and PRI queues' consumer, the command queue's producer) is `dmb sy`, which the
+//!   port wrote `fence(SeqCst)` (`dmb ish`, ordered for the CPUs alone); it is
+//!   `hal::dev::dma::membar_sync`, the C's instruction, since N7.11c.
 //! - `smmu_dmamap_load_uio` has no counterpart: the kernel's `DmaMap` loads no uio.
 //! - The tag's memory half is loaded at an IOVA when it is lent (the C's `bus_dmamem_alloc`
 //!   gives the parent's frames, which a driver then loads): a block's segment is the
@@ -129,7 +133,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use hal::dev::dma::{DmaBlock, DmaBuf, DmaMemory, DmaReq, DmaSeg, DmaSync};
 use hal::ds::list::ListEntry;
-use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, PR_NOWAIT, PR_WAITOK};
 use hal::mem::ptpool::PtTable;
 use hal::sync::mutex::Mutexed;
@@ -291,6 +295,14 @@ pub struct SmmuMap {
     dom: &'static SmmuDomain,
     /// The parent's map.
     inner: Box<dyn DmaMap>,
+    /// `map->_dm_cookie`: the map's IOVA range, its own `M_DEVBUF` block as the C's.
+    sms: MBox<SmmuMapState>,
+}
+
+/// `struct smmu_map_state` (without `sms_er`: the extent keeps its own record): the IOVA
+/// range a map's segments are entered at.
+#[derive(Clone, Copy, Debug, Default)]
+struct SmmuMapState {
     /// `sms_dva`.
     dva: u64,
     /// `sms_len`.
@@ -1495,18 +1507,20 @@ impl DmaTag for SmmuTag {
     /// segment's pages (`round_page(size) + nsegments` pages) and its levels entered.
     fn map_create(&self, req: &MapReq) -> Result<Box<dyn DmaMap>, Errno> {
         let inner = self.parent.map_create(req)?;
+        // The parent's map is destroyed (dropped) on either failure below.
+        let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
+        let mut sms = MBox::new(M_DEVBUF, flags, SmmuMapState::default()).ok_or(Errno::ENOMEM)?;
 
         // Approximation of maximum pages needed.
         let len = round_page(req.size as u64) + req.nsegments as u64 * PAGE_SIZE;
         // Bug 444: a level that cannot be made fails the creation (the C asserts).
-        let dva = smmu_iova_alloc(self.dom, len, 64 * 1024, 0, None, req.nowait)?;
+        sms.dva = smmu_iova_alloc(self.dom, len, 64 * 1024, 0, None, req.nowait)?;
+        sms.len = len;
 
         Ok(Box::new(SmmuMap {
             dom: self.dom,
             inner,
-            dva,
-            len,
-            loaded: 0,
+            sms,
         }))
     }
 
@@ -1640,13 +1654,8 @@ impl SmmuMap {
     /// The tail of every load: the loaded segments mapped from the IOVA (the C's
     /// `smmu_load_map`, which cannot fail).
     fn loaded(&mut self, n: usize, segs: &mut [DmaSeg]) -> usize {
-        smmu_load_map(
-            self.dom,
-            self.dva,
-            self.len,
-            &mut self.loaded,
-            &mut segs[..n],
-        );
+        let sms = &mut *self.sms;
+        smmu_load_map(self.dom, sms.dva, sms.len, &mut sms.loaded, &mut segs[..n]);
         n
     }
 }
@@ -1694,7 +1703,8 @@ impl DmaMap for SmmuMap {
 
     /// `smmu_dmamap_unload`.
     fn unload(&mut self) {
-        smmu_unload_map(self.dom, self.dva, &mut self.loaded);
+        let sms = &mut *self.sms;
+        smmu_unload_map(self.dom, sms.dva, &mut sms.loaded);
         self.inner.unload();
     }
 
@@ -1708,13 +1718,13 @@ impl Drop for SmmuMap {
     /// `smmu_dmamap_destroy(t, map)`: unloaded if loaded, its IOVA given back, then the
     /// parent's map destroyed (the field's drop).
     fn drop(&mut self) {
-        if self.loaded != 0 {
+        if self.sms.loaded != 0 {
             self.unload();
         }
         let freed = self
             .dom
             .iova
-            .free(self.dva, self.len + PAGE_SIZE, EX_NOWAIT);
+            .free(self.sms.dva, self.sms.len + PAGE_SIZE, EX_NOWAIT);
         kassert!(freed.is_ok());
     }
 }
@@ -2073,7 +2083,7 @@ fn smmu_v3_q_drain(
         // Let HW know we consumed
         let cons = q_next(log2, cons);
         sq.cons.store(cons, Ordering::Relaxed);
-        fence(Ordering::SeqCst); // membar_sync()
+        hal::dev::dma::membar_sync(); // membar_sync(): dmb sy
         smmu_v3_write_4(core, cons_reg, cons);
 
         handled = 1;
@@ -2085,7 +2095,7 @@ fn smmu_v3_q_drain(
     if smmu_v3_q_ovf(prod) != smmu_v3_q_ovf(cons) {
         let cons = smmu_v3_q_ovf(prod) | smmu_v3_q_wrp(log2, cons) | smmu_v3_q_idx(log2, cons);
         sq.cons.store(cons, Ordering::Relaxed);
-        fence(Ordering::SeqCst); // membar_sync()
+        hal::dev::dma::membar_sync(); // membar_sync(): dmb sy
         smmu_v3_write_4(core, cons_reg, cons);
     }
 
@@ -2355,7 +2365,7 @@ fn smmu_v3_cmd_put(core: &SmmuCore, q: &mut SmmuCmdq, cmd0: u64, cmd1: u64) -> b
 
     // Let HW know we produced
     q.prod = q_next(log2, q.prod);
-    fence(Ordering::SeqCst); // membar_sync()
+    hal::dev::dma::membar_sync(); // membar_sync(): dmb sy
     smmu_v3_write_4(core, SMMU_V3_CMDQ_PROD, q.prod);
     true
 }

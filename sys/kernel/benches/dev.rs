@@ -105,6 +105,23 @@
 //!   the twin moves `bsd`'s store with the Mac's libc `memmove`, which the kernel never had
 //!   on arm64 (libkern's byte loop): that row's "before" is not the target's.
 //!
+//! The kernel's DMA tag's rows (N7.11c, decision 43: `bus_dmamap_sync` and the loads are on
+//! every I/O path), over mainbus0's tag (`kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG`, not
+//! coherent, so a sync walks its segments). On the host the pmap's direct map answers
+//! `kernel_frame` and the cache operations are empty, so a row measures the tag's own code:
+//! the page lookup and the coalescing test per page of a load, the walk of a sync.
+//! `mbufmap.cycle` over `FakeDmaTag` (no page lookup) is the floor the first row reads
+//! against. No "before" row exists on the host (`bsd`'s arm64 `bus_dma` never built there);
+//! the before and after of the real path are the close's QEMU `just bench` rows over vio
+//! and vioblk (measured at the N7 close):
+//! - `busdma.mbuf-cycle`: an `MbufMap` loaded with one cluster packet of 1,500 bytes for the
+//!   device to write, synced `PREREAD` and `POSTREAD`, unloaded.
+//! - `busdma.xs-64k`: a 64 KiB transfer's data loaded through an `XsMap` (vioblk's
+//!   `SEG_MAX` of 17 segments), synced `PREREAD` and `POSTREAD`, unloaded: vioblk's map
+//!   half of `vioblk.rw` alone.
+//! - `busdma.sync-walk`: one `PREREAD` sync of a loaded map of 16 segments of a page each
+//!   (64 KiB, `maxsegsz` one page): the walk and one cache call per segment.
+//!
 //! rnd(4)'s rows (N7.13; `random(4)` is not on decision 43's list, but `arc4random` and
 //! `enqueue_randomness` sit under exec, fork, the network and every driver's interrupt), over
 //! the kernel's own generator (`kernel::dev::rnd`, not the tests' `hal::random` double) after
@@ -130,7 +147,8 @@ use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
 use hal::dev::fb::FrameBuf;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::sync::mutex::Mutexed;
-use kernel::dev::bus_dma::{Dir, FakeDma, FakeDmaTag, MapReq, MbufMap};
+use kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG;
+use kernel::dev::bus_dma::{Dir, FakeDma, FakeDmaTag, MapReq, MbufMap, XsMap};
 use kernel::dev::device::{ConfigRow, DriverOps};
 use kernel::dev::pci::virtio_pci::VirtioPciBench;
 use kernel::dev::pv::if_vio::{
@@ -429,6 +447,141 @@ fn vioblk_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f
         ),
     );
     hal::sync::klock::kernel_unlock();
+}
+
+/// The names of the kernel's DMA tag's rows.
+const BUSDMA_ROWS: [&str; 3] = ["busdma.mbuf-cycle", "busdma.xs-64k", "busdma.sync-walk"];
+
+/// The kernel's DMA tag's rows (the module's documentation), each as `report` prints it.
+fn busdma_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    use hal::dev::dma::DmaSync;
+    use kernel::net::mbuf::{M_DONTWAIT, MCLBYTES, m_clget_hdr};
+
+    if !BUSDMA_ROWS.iter().any(|n| wanted(n)) {
+        return;
+    }
+    let _g = testutil::pages_install(64 << 20);
+    testutil::kernel_maps_install();
+    kernel::net::mbuf::mbinit(&BENCH_NMBCLUST);
+    let tag = &MAINBUS_DMA_TAG;
+
+    if wanted(BUSDMA_ROWS[0]) {
+        let req = MapReq {
+            size: MCLBYTES,
+            nsegments: 2,
+            maxsegsz: MCLBYTES,
+            nowait: true,
+            allocnow: true,
+            ..MapReq::default()
+        };
+        let map = RefCell::new(MbufMap::create(tag, &req).expect("a map"));
+        let held = RefCell::new(Some({
+            let m = m_clget_hdr(M_DONTWAIT, MCLBYTES as u32).expect("a cluster");
+            m.m_len().set(1500);
+            m.m_pkthdr().len.set(1500);
+            m
+        }));
+        report(
+            BUSDMA_ROWS[0],
+            measure(
+                || {
+                    let mut map = map.borrow_mut();
+                    let Some(m) = held.borrow_mut().take() else {
+                        return;
+                    };
+                    match map.load(m, Dir::FromDevice, true) {
+                        Ok(()) => {
+                            map.sync(DmaSync::PREREAD);
+                            map.sync(DmaSync::POSTREAD);
+                            *held.borrow_mut() = map.unload();
+                        }
+                        Err((m, _)) => *held.borrow_mut() = Some(m),
+                    }
+                },
+                7,
+                Duration::from_millis(300),
+            ),
+        );
+    }
+    if !wanted(BUSDMA_ROWS[1]) && !wanted(BUSDMA_ROWS[2]) {
+        return;
+    }
+
+    // A transfer needs a SCSI link: vioblk's, made as its row makes it.
+    let _t = FakeTransport::make(256, VIRTIO_F_RING_INDIRECT_DESC);
+    let parent = test_node(&BENCH_ROW, "virtio31");
+    let core = vioblk_test_attach(&parent, &VIOBLK_ROW).expect("vioblk ready");
+    let link = vioblk_test_link(&core).expect("a link");
+    let transfer = || {
+        let mut xs = scsi_xs_get(&link, SCSI_NOSLEEP).expect("a transfer");
+        let data = MArray::new(M_DEVBUF, M_NOWAIT, VIOBLK_RW_LEN, |_| 0u8).expect("the data");
+        xs.data = XsData::Owned(data);
+        xs.datalen = VIOBLK_RW_LEN;
+        xs
+    };
+    let page = sysdefs::base::param::PAGE_SIZE;
+
+    if wanted(BUSDMA_ROWS[1]) {
+        let req = MapReq {
+            size: VIOBLK_RW_LEN,
+            nsegments: VIOBLK_RW_LEN / page + 1,
+            maxsegsz: VIOBLK_RW_LEN,
+            nowait: true,
+            allocnow: true,
+            ..MapReq::default()
+        };
+        let map = RefCell::new(XsMap::create(tag, &req).expect("a map"));
+        let held = RefCell::new(Some(transfer()));
+        report(
+            BUSDMA_ROWS[1],
+            measure(
+                || {
+                    let mut map = map.borrow_mut();
+                    let Some(xs) = held.borrow_mut().take() else {
+                        return;
+                    };
+                    match map.load(xs, VIOBLK_RW_LEN, Dir::FromDevice) {
+                        Ok(()) => {
+                            map.sync(DmaSync::PREREAD);
+                            map.sync(DmaSync::POSTREAD);
+                            *held.borrow_mut() = map.unload();
+                        }
+                        Err((xs, _)) => *held.borrow_mut() = Some(xs),
+                    }
+                },
+                7,
+                Duration::from_millis(300),
+            ),
+        );
+        if let Some(xs) = held.borrow_mut().take() {
+            scsi_xs_put(xs);
+        }
+    }
+    if wanted(BUSDMA_ROWS[2]) {
+        let req = MapReq {
+            size: VIOBLK_RW_LEN,
+            nsegments: VIOBLK_RW_LEN / page,
+            maxsegsz: page,
+            nowait: true,
+            allocnow: true,
+            ..MapReq::default()
+        };
+        let mut map = XsMap::create(tag, &req).expect("a map");
+        if map
+            .load(transfer(), VIOBLK_RW_LEN, Dir::FromDevice)
+            .is_err()
+        {
+            return;
+        }
+        assert_eq!(map.segs().len(), VIOBLK_RW_LEN / page);
+        report(
+            BUSDMA_ROWS[2],
+            measure(|| map.sync(DmaSync::PREREAD), 7, Duration::from_millis(300)),
+        );
+        if let Some(xs) = map.unload() {
+            scsi_xs_put(xs);
+        }
+    }
 }
 
 /// The vio rows' `nmbclust`.
@@ -863,6 +1016,9 @@ fn main() {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     vioblk_rows(&wanted, &|name, (min, med, max)| {
+        println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
+    });
+    busdma_rows(&wanted, &|name, (min, med, max)| {
         println!("{name:<30} {min:>12.1} {med:>12.1} {max:>12.1}");
     });
     rasops_rows(&wanted, &|name, (min, med, max)| {

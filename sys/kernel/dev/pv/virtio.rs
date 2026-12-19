@@ -148,11 +148,14 @@
 //! Once attached, features are assumed not to change again.
 //!
 //! ## Deviations
-//! - The barriers (`virtio_membar_producer`, `_consumer`, `_sync`) are
-//!   `core::sync::atomic::fence(Release)`, `(Acquire)` and `(SeqCst)` (P35): on arm64 LLVM
-//!   emits `dmb ish`/`dmb ishld` where the C has `dmb st`/`dmb ld`/`dmb sy`, at least as
-//!   strong towards another CPU, which is where QEMU's device model runs (`DmaBuf::sync`
-//!   stands on the same choice); on amd64 nothing, nothing and `mfence`, as the C.
+//! - The barriers `virtio_membar_producer` and `_consumer` are
+//!   `core::sync::atomic::fence(Release)` and `(Acquire)` (P35): on arm64 LLVM emits
+//!   `dmb ish`/`dmb ishld` where the C has `dmb st`/`dmb ld`, at least as strong towards
+//!   another CPU, which is where QEMU's device model runs; on amd64 nothing, as the C.
+//! - Bug 471, fixed: `virtio_membar_sync` (`<machine/atomic.h>`'s `dmb sy`), which the port
+//!   wrote `fence(SeqCst)` (`dmb ish`, ordered for the CPUs alone), is
+//!   `hal::dev::dma::membar_sync` since N7.11c: `dmb sy` on arm64, `mfence` on amd64 as
+//!   before.
 //! - One `DmaBuf::alloc` stands for the C's `bus_dmamem_alloc_range`, `bus_dmamem_map`,
 //!   `bus_dmamap_create` and `bus_dmamap_load` (U13, the user's decision of 2026-11-28): the
 //!   four failure messages are the first, `virtqueue %d for %s allocation failed, error %d`,
@@ -873,7 +876,7 @@ impl Virtqueue {
                 let n = self.avail_idx;
                 self.publish_avail_idx();
 
-                fence(Ordering::SeqCst); // virtio_membar_sync
+                hal::dev::dma::membar_sync(); // virtio_membar_sync: dmb sy
                 self.sync_uring_avail_event(DmaSync::POSTREAD);
                 if vring_need_event(self.avail_event(), n, o) {
                     t.kick(self.index);
@@ -881,7 +884,7 @@ impl Virtqueue {
             } else {
                 self.publish_avail_idx();
 
-                fence(Ordering::SeqCst); // virtio_membar_sync
+                hal::dev::dma::membar_sync(); // virtio_membar_sync: dmb sy
                 self.sync_uring(DmaSync::POSTREAD);
                 let off = self.used_off as usize + VRING_USED_FLAGS;
                 if self.ring().read::<u16>(off) & VRING_USED_F_NO_NOTIFY == 0 {
@@ -990,7 +993,7 @@ impl Virtqueue {
 
         // set the new event index: avail_ring->used_event = idx
         self.set_used_event(idx);
-        fence(Ordering::SeqCst); // virtio_membar_sync
+        hal::dev::dma::membar_sync(); // virtio_membar_sync: dmb sy
 
         self.sync_aring_used_event(DmaSync::PREWRITE);
         self.queued += 1;
@@ -1044,7 +1047,7 @@ impl Virtqueue {
             self.sync_aring(DmaSync::PREWRITE);
         }
 
-        fence(Ordering::SeqCst); // virtio_membar_sync
+        hal::dev::dma::membar_sync(); // virtio_membar_sync: dmb sy
 
         self.queued += 1;
 
