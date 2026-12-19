@@ -127,7 +127,9 @@ pub trait Fdt {
     unsafe fn fdt_intr_disestablish(cookie: NonNull<c_void>);
 
     /// `lid_action` (`extern int lid_action`, `machdep.c`): what closing the lid does
-    /// (`machdep.lidaction`), which `gpiokeys` reads for a lid switch.
+    /// (`machdep.lidaction`). gpiokeys(4), its reader, reads the kernel's
+    /// (`kernel::base::sysctl::LID_ACTION`) since N7.12b; the method stays for amd64's
+    /// implementation (frozen until N10, decision 44).
     fn lid_action() -> i32;
 }
 

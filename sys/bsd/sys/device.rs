@@ -91,9 +91,10 @@
 //!   `cd_ndevs`, every `struct device` member) are `Cell`s: the C changes them under the
 //!   kernel lock, which a single CPU without preemption provides here.
 //! - The prototypes of the suspend/resume (`request_sleep`, `sleep_state`, ...), root-device
-//!   (`findblkmajor`, `setroot`, `parsedisk`, ...) and `loadfirmware` functions belong to files
-//!   that are not ported (`subr_suspend.c`, `kern/subr_disk.c`, `dev/firmload.c`); only their
-//!   types and constants are here.
+//!   (`findblkmajor`, `setroot`, `parsedisk`, ...) functions belong to files that are not
+//!   ported (`subr_suspend.c`, `kern/subr_disk.c`); only their types and constants are here.
+//!   `loadfirmware` is the kernel's (`kernel::dev::firmload`, N7.12b), and so is
+//!   `FIRMWARE_MAX`, re-exported.
 //! - N7.1a: the device tree is the kernel's (`kernel::dev`); this file is the legacy driver
 //!   interface over it. The constants and [`Devclass`] are the kernel's, re-exported. A
 //!   [`Device`] is the legacy header of a kernel node's softc: written once from the node when
@@ -131,8 +132,8 @@ pub const SLEEP_SUSPEND: i32 = 1;
 /// `SLEEP_HIBERNATE`.
 pub const SLEEP_HIBERNATE: i32 = 2;
 
-/// `FIRMWARE_MAX`: the largest file `loadfirmware` reads.
-pub const FIRMWARE_MAX: usize = 24 * 1024 * 1024;
+/// `FIRMWARE_MAX`: the largest file `loadfirmware` reads (the kernel's, N7.12b).
+pub use kernel::dev::device::FIRMWARE_MAX;
 
 /// `struct device`: what every softc starts with.
 ///

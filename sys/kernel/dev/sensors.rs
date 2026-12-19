@@ -97,9 +97,10 @@
 //! Hardware sensors: `kern/kern_sensors.c` and the kernel half of `<sys/sensors.h>`
 //! (`struct ksensor`, `struct ksensordev`), with the sysctl node `hw.sensors`. Drivers embed a
 //! [`Ksensordev`] and its [`Ksensor`]s, attach them ([`sensor_attach`],
-//! [`sensordev_install`]) and write the values; [`sensor_task_register`] runs a driver's
-//! refresh function every `period` seconds on the `sensors` task queue; `sysctl hw.sensors`
-//! copies a device or a sensor out as `struct sensordev` or `struct sensor`.
+//! [`sensordev_install`]) and write the values; [`sensor_task_register_shared`] runs a
+//! driver's refresh function every `period` seconds on the `sensors` task queue;
+//! `sysctl hw.sensors` copies a device or a sensor out as `struct sensordev` or
+//! `struct sensor`.
 //!
 //! Upstream: sys/kern/kern_sensors.c @ 3ce1f3f79392
 //! Upstream: sys/sys/sensors.h @ 3ce1f3f79392
@@ -145,19 +146,19 @@
 //!   finds the period 0 clears the timeout and the task, and the block goes with the last
 //!   handle (the runner's, or the driver's if it kept one). The tick and the run each take
 //!   one count on the block (a refcount pair) to pin it, where the C follows its pointer.
-//! - A legacy driver's function is `fn(*mut c_void)` and its argument a word, the pointer's
-//!   exposed address, handed back and never read through (`docs/IDIOMS.md`, a legacy
-//!   callback's `void *`). N7.7f: a kernel driver registers `fn(&AnyArc)` and its owner,
+//! - N7.7f: a kernel driver registers `fn(&AnyArc)` and its owner,
 //!   counted ([`sensor_task_register_shared`]), as `Task::set_shared` does; the owner sits
 //!   with the period under the task's lock and [`sensor_task_unregister`] takes it out, so an
 //!   owner holding the task's handle is no cycle once unregistered. Devices and sensors a
 //!   kernel driver owns are linked as `Pin<&T>` of where its counted softc keeps them
 //!   ([`sensordev_install_pin`], [`sensor_attach_pin`]): the lists already take any
 //!   `Pin<&T>` and an entry dropped while linked panics, so its detach unlinks them first.
+//!   N7.12b: the word form (`fn(*mut c_void)` and the argument's exposed address, LZ's
+//!   `sensor_task_register` for `bsd`'s drivers) went with its last caller, `bsd`'s
+//!   gpiokeys(4); `sensor_task_register` is [`sensor_task_register_shared`].
 //! - `hw.sensors` is the kernel's [`SensorsNode`] over `sysctl_sensors`, which comes from
 //!   `kern_sysctl.c` (LZ's `kern_sysctl.rs`, whose notice the licence zone carries).
 
-use core::ffi::c_void;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering};
 
@@ -403,8 +404,6 @@ pub struct SensorTask {
 
 /// What a refresh task calls (`func` and `arg`).
 enum SensorFn {
-    /// A legacy driver's function and its argument's exposed address.
-    Legacy(fn(*mut c_void), usize),
     /// A kernel driver's function and its owner, counted: the task holds the owner while it
     /// is registered, and [`sensor_task_unregister`] gives it back (the owner holding the
     /// task's handle makes a cycle until then).
@@ -643,17 +642,6 @@ fn sensors_taskq() -> &'static Taskq {
     }
 }
 
-/// `sensor_task_register` of a legacy driver: runs `func(arg)` now and then every `period`
-/// seconds on the `sensors` task queue; `arg` is the exposed address (`expose_provenance`) of
-/// what `func` is called with. `None` when the task cannot be allocated.
-pub fn sensor_task_register(
-    arg: usize,
-    func: fn(*mut c_void),
-    period: u32,
-) -> Option<SensorTaskRef> {
-    sensor_task_new(SensorFn::Legacy(func, arg), period)
-}
-
 /// `sensor_task_register` of a kernel driver: runs `func(&owner)` now and then every
 /// `period` seconds on the `sensors` task queue, the task holding `owner` (counted) until
 /// [`sensor_task_unregister`]. `None` when the task cannot be allocated.
@@ -766,7 +754,6 @@ fn sensor_task_work(arg: &AnyArc) {
         let c = st.call.write();
         if c.period > 0 && SENSORS_QUIESCED.load(Ordering::SeqCst) == 0 {
             match &c.func {
-                SensorFn::Legacy(f, arg) => f(core::ptr::with_exposed_provenance_mut(*arg)),
                 SensorFn::Shared(f, owner) => f(owner),
                 SensorFn::Gone => {}
             }
@@ -869,10 +856,11 @@ pub fn sensors_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // The device numbers and the sensors' order and numbers as the C's walks give them,
     // hw.sensors's two structures byte for byte and its refusals, the refresh task's runs,
-    // quiesce and end.
+    // quiesce and end. A driver's test that installs a device or waits for its refresh task
+    // takes the same lock through [`setup`] (gpiokeys(4)'s attach).
 
     use std::sync::{Mutex, MutexGuard};
     use std::vec::Vec;
@@ -882,9 +870,11 @@ mod tests {
     use super::*;
     use crate::testutil;
 
-    /// The tests share the process's one device list.
-    fn setup() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
+    /// The tests share the process's one device list and its quiesce flag.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    /// The device list empty and the sensors running, for the guard's life.
+    pub(crate) fn setup() -> MutexGuard<'static, ()> {
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         testutil::install();
         sensors_test_reset();
@@ -1118,13 +1108,13 @@ mod tests {
         sensor_detach(&SD, &S[1]);
     }
 
-    /// The runs of [`refresh`], by the argument's address.
+    /// The runs of [`refresh`], by the owner's value.
     static RUNS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-    fn refresh(arg: *mut c_void) {
+    fn refresh(owner: &AnyArc) {
         RUNS.lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(arg.addr());
+            .push(*owner.downcast_ref::<usize>().unwrap());
     }
 
     fn runs_of(arg: usize) -> usize {
@@ -1140,7 +1130,8 @@ mod tests {
         let _g = setup();
         // An hour's period: no other test's clock reaches the rearmed timeout.
         let arg = 0x5E50_0000usize;
-        let st = sensor_task_register(arg, refresh, 3600).unwrap();
+        let owner = MArc::new(M_DEVBUF, M_NOWAIT, arg).unwrap();
+        let st = sensor_task_register_shared(MArc::erase(owner), refresh, 3600).unwrap();
         // The first run is the queue thread's when the host runs one; otherwise the task is
         // taken off the queue (freed while queued, its entry would stop the test).
         let t0 = std::time::Instant::now();

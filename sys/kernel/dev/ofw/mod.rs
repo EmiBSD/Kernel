@@ -22,10 +22,14 @@
 //! header; `ofw_pinctrl`, the pin controllers' registry, with its first native reader,
 //! pluart(4) (N7.3c); `ofw_clock`, the clock and reset controllers' registry and readers,
 //! written from the C that LandingZone never ported (N7.3e; pluart(4) and arm64's
-//! `cpu_clockspeed` read it). `ofw_misc` and `ofw_gpio` follow with their readers.
+//! `cpu_clockspeed` read it); `ofw_gpio`, the GPIO controllers' registry (N7.12b; plgpio(4)
+//! registers in it, gpiokeys(4) reads it), built with the C's `fdt` option, whose interrupt
+//! handles are arm64's. `ofw_misc` follows with its readers.
 
 pub mod fdt;
 pub mod ofw_clock;
+#[cfg(target_arch = "aarch64")]
+pub mod ofw_gpio;
 pub mod ofw_pinctrl;
 pub mod openfirm;
 /* </CODE> */

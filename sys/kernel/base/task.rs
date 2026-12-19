@@ -281,6 +281,12 @@ impl Task {
         }
     }
 
+    /// Whether [`Task::set_ref`] fixed the task's pair: an owner that queues it from more
+    /// than one place fixes it once and leaves it alone afterwards.
+    pub fn is_fixed(&self) -> bool {
+        self.fixed.is_set()
+    }
+
     /// `panic(9)` for a task [`Task::set_ref`] fixed: its pair is read without the mutex.
     fn not_fixed(&self, what: &str) {
         if self.fixed.is_set() {

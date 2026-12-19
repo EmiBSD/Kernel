@@ -63,24 +63,19 @@
 //! ## Deviations
 //! - `KASSERT((howto & RB_NOSYNC) || curproc != NULL)`: `curproc` arrives with M5; the
 //!   assertion returns with it.
-//! - `powerbutton_event`'s `SUSPEND` check, `resuming()` (`subr_suspend.c`, not ported), is
-//!   false: the machine never suspends, so it never resumes.
+//! - `do_powerdown`, `powerdown_task` and `powerbutton_event` are the kernel's
+//!   (`kernel::base::reboot`, N7.12b, with the `SUSPEND` deviation); `powerbutton_event`
+//!   here is acpi(4)'s call to it.
 
 #[cfg(feature = "syscall_debug")]
-use core::sync::atomic::AtomicI32;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicI32, Ordering};
 
-use crate::kern::kern_sig::prsignal;
-use crate::kern::kern_sysctl::ALLOWPOWERDOWN;
-use crate::kern::kern_task::{SYSTQ, task_add};
 #[cfg(feature = "syscall_debug")]
 use crate::kern::subr_prf::printf;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::signal::SIGUSR2;
 use crate::sys::syscallargs::{SysRebootArgs, SysSysarchArgs};
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::task::Task;
 use crate::sys::types::Register;
 
 /// `rebooting`: the kernel's (`kernel::base::reboot`, N4.8a).
@@ -109,25 +104,10 @@ pub fn reboot(howto: i32) -> ! {
     kernel::base::reboot::reboot::<crate::kern::proc_glue::BsdProcGlue>(howto)
 }
 
-/// `powerdown_task`: runs `do_powerdown` on the system task queue.
-static POWERDOWN_TASK: Task = Task::new(do_powerdown, core::ptr::null_mut());
-
-/// `do_powerdown`: the power button asks init to power the machine down (`SIGUSR2`, as
-/// `halt -p` would), once, if `machdep.allowpowerdown` lets it.
-fn do_powerdown(_arg: *mut core::ffi::c_void) {
-    if ALLOWPOWERDOWN.load(Ordering::Relaxed) == 1 {
-        ALLOWPOWERDOWN.store(0, Ordering::Relaxed);
-        if let Some(init) = crate::kern::proc_glue::proc_tables().initprocess.get() {
-            prsignal(init, SIGUSR2);
-        }
-    }
-}
-
-/// `powerbutton_event`: the power button was pressed (acpi(4)'s `acpi_pbtn_task`).
+/// `powerbutton_event`: the kernel's (`kernel::base::reboot::powerbutton_event`), for
+/// acpi(4)'s `acpi_pbtn_task`.
 pub fn powerbutton_event() {
-    // SUSPEND: if (resuming()) return; (never, see the deviations)
-
-    let _ = task_add(SYSTQ, &POWERDOWN_TASK);
+    kernel::base::reboot::powerbutton_event::<crate::kern::proc_glue::BsdProcGlue>();
 }
 
 /// `SCDEBUG_CALLS`: show calls.
@@ -235,6 +215,7 @@ mod tests {
     // the real `pledge_fail` under "error" (`ENOSYS`, before any kill: a host thread is never
     // sent its `SIGABRT`).
 
+    use core::sync::atomic::Ordering;
     use std::assert_eq;
 
     use super::*;

@@ -147,6 +147,9 @@
 //! - `KERN_CPTIME` with no CPU online (which only a host double can produce) leaves the sums
 //!   at zero instead of dividing by zero (`bsd`'s node); an empty name (never from
 //!   `sys_sysctl`, which wants two components) is `EINVAL`.
+//! - N7.12b: `lid_action` ([`LID_ACTION`], arm64's `machdep.c` variable, LZ's static of
+//!   `bsd`'s arm64 `machdep.rs`, which re-exports it for its `machdep.lidaction` row) is
+//!   here beside `allowpowerdown`: its reader, gpiokeys(4), is the kernel's.
 
 use crate::time::clock::TimespecExt;
 use core::ptr;
@@ -597,6 +600,9 @@ pub static SECURELEVEL: AtomicI32 = AtomicI32::new(0);
 pub static ALLOWKMEM: AtomicI32 = AtomicI32::new(0);
 /// `allowpowerdown`: allow the power button to shut the machine down.
 pub static ALLOWPOWERDOWN: AtomicI32 = AtomicI32::new(1);
+/// `lid_action` (arm64's `machdep.c`, `machdep.lidaction`): what closing the lid does, read
+/// by gpiokeys(4): 0 blanks the frame buffer, 1 suspends, 2 hibernates; 1 at boot.
+pub static LID_ACTION: AtomicI32 = AtomicI32::new(1);
 /// `hw_power`: the machine has wall power.
 #[allow(non_upper_case_globals)] // the C's name; `HW_POWER` is the sysctl id
 pub static hw_power: AtomicI32 = AtomicI32::new(1);
