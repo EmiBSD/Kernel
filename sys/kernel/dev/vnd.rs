@@ -104,6 +104,10 @@
 //!   the transfer with the copy's error (`EFAULT`) and `B_ERROR`, nothing transferred. A
 //!   read copies back the bytes the file gave (`b_bcount - b_resid`); the C's buffer keeps
 //!   whatever its tail held.
+//! - Kept as the C (1724): an encrypted transfer whose length is not a multiple of
+//!   `DEV_BSIZE` (a unit configured with a sector size such as 768, `vnconfig -t`) leaves
+//!   its tail past the last whole `DEV_BSIZE` in plaintext on the file, as OpenBSD writes
+//!   it, so an image written by OpenBSD reads back the same here.
 //! - `VNDDEBUG`'s `DNPRINTF` tracing is not configured (it is off in GENERIC); the
 //!   `DIAGNOSTIC` "sloppy" message is behind the `diagnostic` feature.
 //!
@@ -124,9 +128,8 @@
 //!   buffer's view (LZ's `vnd_rdwr`, an iovec made from `b_data`'s address, is gone). A
 //!   buffer with no view goes through a bounce (`MArray<u8>`, `M_WAITOK`) and
 //!   `BufRef::data_read`/`data_write`: one more copy of at most `MAXPHYS` (N12's line,
-//!   until `b_data` is typed over typed pages). The encryption walks the buffer a sector
-//!   at a time and stops at its end (the C runs a whole `DEV_BSIZE` past a buffer shorter
-//!   than a sector multiple).
+//!   until `b_data` is typed over typed pages). The encryption walks the buffer's whole
+//!   `DEV_BSIZE` sectors as slices (`chunks_exact_mut`), the C's `size / bsize` loop.
 //! - The disk lock is a guard dropped on every path; `VNDIOCSET`'s `goto fail` is a
 //!   labelled block; the configuration is written inside the unit's mutex under the disk
 //!   lock, as the C writes it under `disk_lock`, and `vndclear` takes it out before it
@@ -299,10 +302,11 @@ fn vnode_of<G: ProcGlue>(bufs: &'static VnodeBufs) -> &'static Vnode<G> {
 }
 
 /// `vndencrypt`: encrypts (or decrypts) `addr`, the sectors from `off` on, a `DEV_BSIZE`
-/// sector at a time in CBC mode, each with the encrypted sector number as its IV; a short
-/// last sector is what is left of `addr`.
+/// sector at a time in CBC mode, each with the encrypted sector number as its IV. Only
+/// whole sectors are encrypted, as the C's `size / bsize` loop: a tail shorter than
+/// `DEV_BSIZE` stays as it is (OPENBSD_BUGS 1724, kept as the C).
 pub fn vndencrypt(ctx: &BlfCtx, addr: &mut [u8], off: Daddr, encrypt: bool) {
-    for (off, sector) in (off..).zip(addr.chunks_mut(DEV_BSIZE)) {
+    for (off, sector) in (off..).zip(addr.chunks_exact_mut(DEV_BSIZE)) {
         let mut iv = off.to_ne_bytes();
         ctx.ecb_encrypt(&mut iv);
         if encrypt {
@@ -1605,6 +1609,14 @@ mod tests {
         assert!(sector.iter().all(|&b| b == 0x5a));
         vndencrypt(&key, &mut sector, 1, true);
         assert_eq!(sector, on_disk[..DEV_BSIZE]);
+        // A 768-byte sector (1724, kept as the C): the first DEV_BSIZE is encrypted, the
+        // 256-byte tail stays plaintext, and decrypting gives the whole sector back.
+        let mut odd = vec![0x5au8; 768];
+        vndencrypt(&key, &mut odd, 1, true);
+        assert_eq!(odd[..DEV_BSIZE], on_disk[..DEV_BSIZE]);
+        assert!(odd[DEV_BSIZE..].iter().all(|&b| b == 0x5a));
+        vndencrypt(&key, &mut odd, 1, false);
+        assert!(odd.iter().all(|&b| b == 0x5a));
         drop(key);
 
         // An encrypted unit does not round: a sloppy request fails the bounds check.
