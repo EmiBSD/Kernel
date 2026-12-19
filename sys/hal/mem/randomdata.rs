@@ -275,7 +275,7 @@ fn page_words<T>(addr: usize) -> usize {
 /// wholly inside the direct map.
 #[cfg(target_os = "none")]
 fn alias<T: SeedWord>(seed: &'static [T]) -> &'static [T] {
-    let len = size_of::<T>() * seed.len();
+    let len = size_of_val(seed);
     let va = seed.as_ptr().addr();
     let Some(pa) = pmap::kernel().extract(Vaddr::new(va)) else {
         hal_panic(format_args!("_rs_clearseed"));
