@@ -1279,7 +1279,7 @@ mod tests {
         let core = bus.core().clone();
         let queued = queue_read(&link, 3);
 
-        let mut g = core.bus.write();
+        let g = core.bus.write();
         let w = rw10(WRITE_10, 9, 1);
         let mut xs = cmd(&link, SCSI_NOSLEEP, &w, 10, 512, SCSI_DATA_OUT | SCSI_POLL);
         xs.done = Done::Call(record);
