@@ -63,10 +63,13 @@
 //!   button's signal to init (`kernel::base::reboot::powerbutton_event`); `cfdata[]`'s row 50
 //!   names it over `bsd`'s glue with a stub `Cfdriver` (`bsd`'s arm64 `conf/ioconf.rs`).
 //! - `struct gpiokeys_softc` (LZ: `#[repr(C)]` with `Cell`s, an intrusive `SLIST` of leaked
-//!   `Box`es, a raw softc cast in the attach) -> [`GpiokeysCore`], leaked once: the sensor
-//!   device, the name the handlers are established under and the keys, counted ([`MArc`]) in
-//!   one array in the tree's order; the C's `SLIST_INSERT_HEAD` order (the newest first) is
-//!   the array walked backwards. The device's softc is empty ([`GpiokeysDev`]).
+//!   `Box`es, a raw softc cast in the attach) -> [`GpiokeysCore`], leaked once, after the
+//!   keys are read: the sensor device, the name the handlers are established under and the
+//!   keys, counted ([`MArc`]) in one array in the tree's order; the C's `SLIST_INSERT_HEAD`
+//!   order (the newest first) is the array walked backwards. The lid switch's sensor is
+//!   attached once the core holds the keys (the C attaches it while it reads them: nothing
+//!   sees a sensor before `sensordev_install`, so nothing changes). The device's softc is
+//!   empty ([`GpiokeysDev`]).
 //! - `struct gpiokeys_key`: `key_func` (a function pointer, `NULL` for an unknown key) ->
 //!   `Option<`[`KeyFunc`]`>`; `key_pin` (a `malloc`ed copy of `gpios`) -> `ofw_gpio`'s
 //!   [`Cells`] read in place from the device tree; the label is read in place too (no
@@ -87,7 +90,6 @@ use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, InIrq};
 use hal::ds::pin::project;
 use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
-use hal::sync::once::OnceStatic;
 use sysdefs::dev::sensors::SENSOR_INDICATOR;
 
 use crate::assert::kpanic;
@@ -161,7 +163,7 @@ pub struct GpiokeysCore {
     /// `DEVNAME(sc)`, NUL-padded: the name the keys' handlers are established under.
     xname: [u8; 16],
     /// `sc_keys`, in the tree's order (`None` for a child that is not a key).
-    keys: OnceStatic<MArray<Option<MArc<Key>>>>,
+    keys: MArray<Option<MArc<Key>>>,
 }
 
 impl GpiokeysCore {
@@ -250,19 +252,6 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
     let mut have_labels = false;
     let mut have_sensors = false;
 
-    let Some(sc) = MBox::new(
-        M_DEVBUF,
-        M_WAITOK,
-        GpiokeysCore {
-            sensordev: Ksensordev::new(),
-            xname: *dev.xname_bytes(),
-            keys: OnceStatic::new(),
-        },
-    ) else {
-        kpanic(format_args!("gpiokeys_attach: out of memory"));
-    };
-    let sc: &'static GpiokeysCore = MBox::leak(sc);
-
     pinctrl_byname(fa.node, b"default");
 
     let mut children = 0;
@@ -289,11 +278,6 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
             kpanic(format_args!("gpiokeys_attach: out of memory"));
         };
 
-        if key.func == Some(KeyFunc::Update) {
-            sensor_attach_pin(&sc.sensordev, project(key.as_pin(), |k| &k.sensor));
-            have_sensors = true;
-        }
-
         if let Some(label) = label {
             let text = label.split(|&c| c == 0).next().unwrap_or_default();
             printf(format_args!(
@@ -307,9 +291,31 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
         keys[slot] = Some(key);
         slot += 1;
     }
+
+    // The keys live as long as the device (the sensors attached below point into them).
+    let Some(sc) = MBox::new(
+        M_DEVBUF,
+        M_WAITOK,
+        GpiokeysCore {
+            sensordev: Ksensordev::new(),
+            xname: *dev.xname_bytes(),
+            keys,
+        },
+    ) else {
+        kpanic(format_args!("gpiokeys_attach: out of memory"));
+    };
+    let sc: &'static GpiokeysCore = MBox::leak(sc);
+
+    for key in sc.keys.iter().flatten() {
+        if key.func == Some(KeyFunc::Update) {
+            sensor_attach_pin(&sc.sensordev, project(key.as_pin(), |k| &k.sensor));
+            have_sensors = true;
+        }
+    }
+
     // SLIST_FOREACH: the newest key first.
     let polled = !OF_is_compatible(fa.node, b"gpio-keys");
-    for key in keys.iter().rev().flatten() {
+    for key in sc.keys.iter().rev().flatten() {
         if key.func.is_none() {
             continue;
         }
@@ -341,10 +347,6 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
     if have_sensors {
         sc.sensordev.xname.set(sc.xname);
         sensordev_install_pin(project(Pin::static_ref(sc), |c| &c.sensordev));
-    }
-    // The keys live as long as the device (the sensors attached above point into them).
-    if sc.keys.set(keys).is_err() {
-        kpanic(format_args!("gpiokeys_attach: the keys set twice"));
     }
 
     if slot == 0 {
