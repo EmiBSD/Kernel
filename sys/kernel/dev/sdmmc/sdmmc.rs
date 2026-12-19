@@ -59,9 +59,9 @@
 //!   `SMC_CAPS_SINGLE_ONLY`; the C hands the host the data's address. A transfer the kernel
 //!   maps is moved in place, as the C's.
 //! - The dead `wakeup(cmd)` of `sdmmc_mmc_command` goes: nothing sleeps on a command.
-//! - The memory card's `scsibus` detaches after the card is powered down and its functions
-//!   freed, once the bus lock is released (`sdmmc_scsi.rs`, bug 1805); the C detaches it
-//!   first, under the lock.
+//! - `sdmmc_card_detach` releases the bus lock while the memory card's `scsibus` detaches
+//!   and takes it again to power the card down (`sdmmc_scsi.rs`, bug 1805); the C holds
+//!   it throughout. The order of the steps is the C's.
 //! - Not configured, as in GENERIC: `SDMMC_IOCTL` (`sdmmc_ioctl` and its `bio_register` are
 //!   not written, U369) and `SDMMC_DEBUG` (`sdmmc_dump_command`, the `DPRINTF`s).
 //!
@@ -89,7 +89,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
-use hal::sync::rwlock::Rwlocked;
+use hal::sync::rwlock::{Rwlocked, WriteGuard};
 use hal::sync::sleep::{INFSLP, PWAIT, cold, tsleep_nsec, wakeup};
 use hal::sync::slot::LoanSlot;
 use sysdefs::base::errno::Errno;
@@ -109,7 +109,7 @@ use crate::dev::sdmmc::sdmmc_io::{
 };
 use crate::dev::sdmmc::sdmmc_mem::{sdmmc_mem_enable, sdmmc_mem_init, sdmmc_mem_scan};
 use crate::dev::sdmmc::sdmmc_scsi::{
-    SdmmcScsiSoftc, sdmmc_scsi_attach, sdmmc_scsi_detach, sdmmc_scsi_free, sdmmc_scsi_task,
+    sdmmc_scsi_attach, sdmmc_scsi_detach, sdmmc_scsi_free, sdmmc_scsi_task,
 };
 use crate::dev::sdmmc::sdmmcchip::{
     SDMMC_SDCLK_400KHZ, SDMMC_SDCLK_OFF, SDMMC_TIMING_LEGACY, Sdmmcbus, SdmmcbusAttachArgs,
@@ -422,25 +422,25 @@ fn sdmmc_task_thread(arg: AnyArc) {
             }
             let _ = g.sleep_nsec(&raw const core.tasks, PWAIT, "mmctsk", INFSLP);
         }
-        let dying = g.dying;
         drop(g);
 
         if core.present.load(Ordering::Relaxed) {
-            let scsi = sdmmc_card_detach(core, &mut core.bus.write(), DETACH_FORCE);
-            sdmmc_scsi_free(scsi);
+            sdmmc_card_detach(core, core.bus.write(), DETACH_FORCE);
         }
 
         // During a suspend, the card is detached since we do not know if it is the same
-        // upon wakeup. Go re-discover the bus.
-        if dying == -1 {
+        // upon wakeup. Go re-discover the bus. `sc_dying` is read again: a host detach
+        // during the card's detach set it to 1, and its sleeper waits for this thread.
+        let mut g = core.tasks.lock();
+        if g.dying == -1 {
             core.present.store(false, Ordering::Relaxed);
-            core.tasks.lock().dying = 0;
+            g.dying = 0;
             continue;
         }
+        g.thread = false;
+        wakeup(die_chan(core));
         break;
     }
-    core.tasks.lock().thread = false;
-    wakeup(die_chan(core));
 }
 
 /// A task's function with its argument (`task->func(task->arg)`).
@@ -484,8 +484,7 @@ pub fn sdmmc_discover_task(core: &MArc<SdmmcCore>, dev: &DevRef) {
         }
     } else if core.present.load(Ordering::Relaxed) {
         core.present.store(false, Ordering::Relaxed);
-        let scsi = sdmmc_card_detach(core, &mut core.bus.write(), DETACH_FORCE);
-        sdmmc_scsi_free(scsi);
+        sdmmc_card_detach(core, core.bus.write(), DETACH_FORCE);
     }
 
     if core.config_pending.swap(false, Ordering::Relaxed) {
@@ -529,35 +528,34 @@ pub fn sdmmc_card_attach(core: &MArc<SdmmcCore>, dev: &DevRef) {
     if ok {
         bus.st.flags |= SMF_CARD_ATTACHED;
     } else {
-        let scsi = sdmmc_card_detach(core, bus, DETACH_FORCE);
-        drop(b);
-        sdmmc_scsi_free(scsi);
+        sdmmc_card_detach(core, b, DETACH_FORCE);
     }
 }
 
 /// `sdmmc_card_detach`: called from process context with `DETACH_*` flags when cards are
-/// gone: the children detached, the card powered down, the functions freed. The SCSI
-/// emulation comes back to the caller, whose [`sdmmc_scsi_free`] detaches its `scsibus`
-/// once the bus lock is released.
-#[must_use = "the scsibus detaches in sdmmc_scsi_free, once the bus lock is released"]
-pub fn sdmmc_card_detach(
-    core: &SdmmcCore,
-    bus: &mut SdmmcBus,
-    _flags: i32,
-) -> Option<MArc<SdmmcScsiSoftc>> {
-    let mut scsi = None;
-    if bus.st.has_flag(SMF_CARD_ATTACHED) {
+/// gone: the children detached, the card powered down, the functions freed, in the C's
+/// order. The caller's bus lock is taken by value: it is released while the `scsibus`
+/// detaches ([`sdmmc_scsi_free`], bug 1805) and taken again to power the card down.
+pub fn sdmmc_card_detach<'a>(core: &'a SdmmcCore, mut b: WriteGuard<'a, SdmmcBus>, _flags: i32) {
+    if b.st.has_flag(SMF_CARD_ATTACHED) {
         // Detach I/O function drivers.
-        if bus.st.has_flag(SMF_IO_MODE) {
-            sdmmc_io_detach(core, &mut bus.st);
+        if b.st.has_flag(SMF_IO_MODE) {
+            sdmmc_io_detach(core, &mut b.st);
         }
-        // Detach the SCSI emulation for memory cards.
-        if bus.st.has_flag(SMF_MEM_MODE) {
-            scsi = sdmmc_scsi_detach(bus);
+        // Detach the SCSI emulation for memory cards. Only this thread and polled
+        // transfers take the bus lock, and the emulation turns the latter away once it is
+        // gone, so the lock is released while the scsibus waits for its openings.
+        if b.st.has_flag(SMF_MEM_MODE) {
+            let scsi = sdmmc_scsi_detach(&mut b);
+            if scsi.is_some() {
+                drop(b);
+                sdmmc_scsi_free(scsi);
+                b = core.bus.write();
+            }
         }
-        bus.st.flags &= !SMF_CARD_ATTACHED;
+        b.st.flags &= !SMF_CARD_ATTACHED;
     }
-    let st = &mut bus.st;
+    let st = &mut b.st;
 
     // Power down.
     sdmmc_disable(core, st);
@@ -566,7 +564,6 @@ pub fn sdmmc_card_detach(
     st.fns.clear();
     st.function_count = 0;
     st.fn0 = None;
-    scsi
 }
 
 /// `sdmmc_enable`: the card powered at the host's voltages and the lowest clock, then its
@@ -901,6 +898,8 @@ pub(crate) mod fake {
         pub regs: BTreeMap<(u32, u32), u8>,
         /// The card interrupt's mask (`card_intr_mask`).
         pub intr_mask: bool,
+        /// The length of `log` when the card interrupt was last masked.
+        pub masked_at: Option<usize>,
         /// `card_intr_ack` calls.
         pub acks: usize,
         /// `bus_clock` calls.
@@ -909,6 +908,9 @@ pub(crate) mod fake {
         pub widths: Vec<i32>,
         /// `bus_power` calls.
         pub powers: Vec<u32>,
+        /// Run once (no lock held) when the host powers the card down: what another
+        /// thread does meanwhile.
+        pub on_power_off: Option<Box<dyn FnOnce() + Send>>,
     }
 
     /// The slot, shared by the chip the bus owns and the test.
@@ -936,10 +938,12 @@ pub(crate) mod fake {
                 dma: Vec::new(),
                 regs,
                 intr_mask: false,
+                masked_at: None,
                 acks: 0,
                 clocks: Vec::new(),
                 widths: Vec::new(),
                 powers: Vec::new(),
+                on_power_off: None,
             })))
         }
 
@@ -1054,7 +1058,18 @@ pub(crate) mod fake {
             self.0.st().present
         }
         fn bus_power(&self, ocr: u32) -> Result<(), Errno> {
-            self.0.st().powers.push(ocr);
+            let hook = {
+                let mut st = self.0.st();
+                st.powers.push(ocr);
+                if ocr == 0 {
+                    st.on_power_off.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
             Ok(())
         }
         fn bus_clock(&self, freq: i32, timing: i32) -> Result<(), Errno> {
@@ -1089,7 +1104,11 @@ pub(crate) mod fake {
             matches!(self.0.st().kind, Kind::Sdio(_))
         }
         fn card_intr_mask(&self, enable: bool) {
-            self.0.st().intr_mask = enable;
+            let mut st = self.0.st();
+            st.intr_mask = enable;
+            if !enable {
+                st.masked_at = Some(st.log.len());
+            }
         }
         fn card_intr_ack(&self) {
             self.0.st().acks += 1;
@@ -1393,7 +1412,9 @@ mod tests {
         sdmmc_io_set_blocklen, sdmmc_io_set_bus_width, sdmmc_io_set_highspeed, sdmmc_io_write_1,
         sdmmc_io_write_4, sdmmc_io_write_multi_1, sdmmc_io_write_region_1, sdmmc_io_xchg,
     };
-    use crate::dev::sdmmc::sdmmc_ioreg::{SD_ARG_CMD52_READ, SD_IO_CCCR_INT_ENABLE};
+    use crate::dev::sdmmc::sdmmc_ioreg::{
+        SD_ARG_CMD52_READ, SD_IO_CCCR_INT_ENABLE, SD_IO_RW_DIRECT,
+    };
     use crate::dev::sdmmc::sdmmc_mem::{
         sdmmc_mem_execute_tuning, sdmmc_mem_read_block, sdmmc_mem_write_block,
     };
@@ -1751,6 +1772,25 @@ mod tests {
     }
 
     #[test]
+    fn a_host_detach_during_a_suspends_card_detach_ends_the_thread() {
+        // The review's S1: the thread reads sc_dying again after the card's detach, as the
+        // C (sdmmc.c:269-272); a snapshot taken before it would reset a host detach's 1 to
+        // 0 and the detach would sleep on "mmcdie" for ever.
+        let slot = Slot::new(Kind::Sd);
+        let bus = attach_root(&slot, 0);
+        assert_eq!(bus.settled().len(), 1);
+        let core = bus.core().clone();
+        let c = core.clone();
+        slot.st().on_power_off = Some(Box::new(move || c.tasks.lock().dying = 1));
+
+        assert_eq!(sdmmc_activate(&bus.dev, bus.sc(), DVACT_SUSPEND), Ok(()));
+        assert_eq!(sdmmc_activate(&bus.dev, bus.sc(), DVACT_RESUME), Ok(()));
+        wait_until("the thread's exit", || !core.tasks.lock().thread);
+        assert_eq!(core.tasks.lock().dying, 1);
+        assert!(sdmmc_functions(&core).is_empty(), "no new discovery");
+    }
+
+    #[test]
     fn a_card_that_needs_tuning_on_a_host_without_it_fails_its_init() {
         // Bug 1806: a UHS-I card at SDR104 needs the host's tuning, which this host lacks:
         // the C calls through its NULL entry; here the entry answers EINVAL.
@@ -1978,12 +2018,24 @@ mod tests {
         assert_eq!(z.runs.load(Ordering::Relaxed), 2);
         assert!(slot.st().intr_mask);
 
-        // The last one masks the interrupt and disables it on the card.
+        // The last one masks the interrupt on the host, then disables it on the card (its
+        // CMD52 read and write come after the mask, as the C's).
         {
             let mut b = core.bus.write();
             sdmmc_intr_disestablish(core, &mut b.st, idz.expect("a cookie"));
         }
         assert!(!slot.st().intr_mask);
+        {
+            let st = slot.st();
+            let at = st.masked_at.expect("masked");
+            assert_eq!(
+                st.log[at..]
+                    .iter()
+                    .filter(|(op, _)| *op == SD_IO_RW_DIRECT)
+                    .count(),
+                2
+            );
+        }
         assert_eq!(slot.reg(0, SD_IO_CCCR_INT_ENABLE as u32) & 1, 0);
         assert!(core.intrq.lock().is_none());
     }

@@ -287,13 +287,34 @@ pub fn sdmmc_io_function_enable(
     rv |= 1u8.wrapping_shl(number as u32);
     sdmmc_io_write_1(core, st, fn0, SD_IO_CCCR_FN_ENABLE, rv);
 
-    let mut retry = 5;
-    while !sdmmc_io_function_ready(core, st, sf) && retry > 0 {
+    sdmmc_io_wait_ready(
+        || sdmmc_io_function_ready(core, st, sf),
+        || {
+            let _ = tsleep_nsec(&raw const NOWAKE, PPAUSE, "pause", 1_000_000_000);
+        },
+    )
+}
+
+/// The C's `while (!ready && retry-- > 0) pause; return retry >= 0 ? 0 : ETIMEDOUT;` with
+/// `retry = 5`: at most six readiness tests and five pauses, `ETIMEDOUT` when the sixth
+/// test fails.
+fn sdmmc_io_wait_ready(
+    mut ready: impl FnMut() -> bool,
+    mut pause: impl FnMut(),
+) -> Result<(), Errno> {
+    let mut retry: i32 = 5;
+    loop {
+        if ready() {
+            break;
+        }
+        let left = retry;
         retry -= 1;
-        let _ = tsleep_nsec(&raw const NOWAKE, PPAUSE, "pause", 1_000_000_000);
+        if left <= 0 {
+            break;
+        }
+        pause();
     }
-    // The C's `retry-- > 0` leaves -1 after the last failed test.
-    if sdmmc_io_function_ready(core, st, sf) || retry > 0 {
+    if retry >= 0 {
         Ok(())
     } else {
         Err(Errno::ETIMEDOUT)
@@ -758,6 +779,10 @@ pub fn sdmmc_intr_establish(
 
 /// `sdmmc_intr_disestablish`: the handler `id` removed; the last one masks the card
 /// interrupt.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the handle is the caller's no more: disestablishing consumes it, as the C frees ih"
+)]
 pub fn sdmmc_intr_disestablish(core: &SdmmcCore, st: &mut BusState, id: IntrId) {
     let IntrId(ih) = id;
     if !core.chip.has_card_intr() {
@@ -783,9 +808,9 @@ pub fn sdmmc_intr_disestablish(core: &SdmmcCore, st: &mut BusState, id: IntrId) 
     let old = core::mem::replace(&mut *core.intrq.lock(), list);
     drop(old);
     if last {
+        core.chip.card_intr_mask(false);
         let fn0 = sdmmc_fn0(st);
         sdmmc_intr_disable(core, st, fn0);
-        core.chip.card_intr_mask(false);
     }
 }
 
@@ -865,6 +890,28 @@ mod tests {
     use super::*;
     use crate::dev::sdmmc::sdmmcvar::Cis1Info;
     use crate::testutil;
+
+    #[test]
+    fn a_function_gets_six_readiness_tests_and_five_pauses() {
+        // The review's S2: the C's `retry-- > 0` (sdmmc_io.c:253-255).
+        for ready_at in 1..=8u32 {
+            let (mut tests, mut pauses) = (0u32, 0u32);
+            let r = sdmmc_io_wait_ready(
+                || {
+                    tests += 1;
+                    tests >= ready_at
+                },
+                || pauses += 1,
+            );
+            if ready_at <= 6 {
+                assert_eq!(r, Ok(()), "ready at test {ready_at}");
+                assert_eq!((tests, pauses), (ready_at, ready_at - 1));
+            } else {
+                assert_eq!(r, Err(Errno::ETIMEDOUT), "ready at test {ready_at}");
+                assert_eq!((tests, pauses), (6, 5));
+            }
+        }
+    }
 
     #[test]
     fn cmd52_and_cmd53_arguments() {

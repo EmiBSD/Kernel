@@ -525,7 +525,8 @@ pub fn sdmmc_mem_sd_switch(
     .with_data(CmdData::Pio(&mut buf), 64);
     sdmmc_mmc_command(core, st, &mut cmd)?;
     let mut status = SdmmcBitfield512::default();
-    for (w, b) in status.bits.iter_mut().zip(buf.as_chunks::<4>().0) {
+    let (words, _) = buf.as_chunks::<4>();
+    for (w, b) in status.bits.iter_mut().zip(words) {
         *w = u32::from_ne_bytes(*b);
     }
     sdmmc_be512_to_bitfield512(&mut status);
