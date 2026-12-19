@@ -84,6 +84,10 @@
 //!   that has one (amd64's `pmap_extract` answers it; arm64 has none; the host tests' pools
 //!   live there): `kernel::vm::km::kernel_frame`, and the write-back `km::dcache_wb_range`
 //!   (a device service reaches `hal::vm` and the machine only through `vm`, hal-check's D2).
+//! - Bug 1958, fixed: on an SMMU that does not snoop the CPU's caches the C writes back
+//!   only the entry that points at a new table, never the new table's zeroed entries (nor
+//!   the root's before its address is programmed), so the SMMU could walk stale memory;
+//!   both are written back here ([`smmu_table_sync`]).
 //! - `smmu_dmamap_load_uio` has no counterpart: the kernel's `DmaMap` loads no uio.
 //! - The tag's memory half is loaded at an IOVA when it is lent (the C's `bus_dmamem_alloc`
 //!   gives the parent's frames, which a driver then loads): a block's segment is the
@@ -154,6 +158,9 @@ use crate::net::mbuf::Mbuf;
 
 /// `PAGE_SIZE`: the SMMU's tables are of 4 KB pages, as the CPU's.
 const PAGE_SIZE: u64 = 4096;
+
+/// The bytes of a table's entries the SMMU walks: 512 descriptors of 8 bytes.
+const VP_TABLE_BYTES: usize = 4096;
 /// `PAGE_SHIFT`.
 const PAGE_SHIFT: u32 = 12;
 
@@ -790,7 +797,7 @@ fn smmu_domain_new(
 /// of I/O space and more, else a 3-level one; `PR_WAITOK` until the pool gives one, as the
 /// C's loop.
 fn smmu_domain_root(core: &'static SmmuCore, iovabits: u32) -> SmmuRoot {
-    if iovabits >= 40 {
+    let root = if iovabits >= 40 {
         loop {
             if let Some(l0) = core.vp_pool.get::<SmmuVp1>(PR_WAITOK) {
                 break SmmuRoot::L0(l0);
@@ -802,17 +809,24 @@ fn smmu_domain_root(core: &'static SmmuCore, iovabits: u32) -> SmmuRoot {
                 break SmmuRoot::L1(l1);
             }
         }
+    };
+    // Bug 1958: the zeroed root reaches memory before its address is programmed.
+    smmu_table_sync(core, smmu_root_va(root));
+    root
+}
+
+/// The root table's first byte, its entries'.
+fn smmu_root_va(root: SmmuRoot) -> usize {
+    match root {
+        SmmuRoot::L0(l0) => core::ptr::from_ref(l0).addr(),
+        SmmuRoot::L1(l1) => core::ptr::from_ref(l1).addr(),
     }
 }
 
 /// The physical address of the root table (`pmap_extract` of `l0va`, the top level's
 /// entries).
 fn smmu_root_pa(root: SmmuRoot) -> u64 {
-    let va = match root {
-        SmmuRoot::L0(l0) => core::ptr::from_ref(l0).addr(),
-        SmmuRoot::L1(l1) => core::ptr::from_ref(l1).addr(),
-    };
-    smmu_vp_pa("smmu_domain_create", va)
+    smmu_vp_pa("smmu_domain_create", smmu_root_va(root))
 }
 
 /// The domain's extent of I/O virtual addresses, `[0, 2^iovabits - 1]`, named
@@ -1121,6 +1135,15 @@ fn smmu_pte_sync(core: &SmmuCore, entry: &AtomicU64) {
     }
 }
 
+/// A table's entries (the first `VP_TABLE_BYTES` of the item, `PtTable`'s and `PtLeaf`'s
+/// layout) written back from the data cache when the SMMU does not snoop it, before its
+/// address is given to the SMMU: the pool zeroed them through the cache (bug 1958).
+fn smmu_table_sync(core: &SmmuCore, va: usize) {
+    if !core.coherent {
+        crate::vm::km::dcache_wb_range(va, VP_TABLE_BYTES);
+    }
+}
+
 /// `smmu_set_l1`, `smmu_set_l2` and `smmu_set_l3`: `next` becomes entry `idx` of `table`,
 /// for the CPU's walks and (as a table descriptor) the SMMU's.
 fn smmu_set_lx<C: Sync + 'static>(
@@ -1130,7 +1153,10 @@ fn smmu_set_lx<C: Sync + 'static>(
     idx: usize,
     next: &'static C,
 ) {
-    let pa = smmu_vp_pa(func, core::ptr::from_ref(next).addr());
+    let va = core::ptr::from_ref(next).addr();
+    let pa = smmu_vp_pa(func, va);
+    // Bug 1958: the new table's zeroed entries reach memory before the SMMU can walk to it.
+    smmu_table_sync(dom.core, va);
     table.set_next(idx, next);
     let entry = table.entry(idx);
     entry.store(pa | LX_TYPE_PT, Ordering::Release);
@@ -2810,6 +2836,52 @@ pub(crate) mod tests {
         // The range is free again.
         let buf = DmaBuf::alloc(t.memory(), &req).expect("memory");
         assert_eq!(buf.seg().addr, dva);
+    }
+
+    #[test]
+    fn a_new_table_is_written_back_before_the_smmu_is_pointed_at_it() {
+        let (_g, core, _fake) = machine(false);
+        assert!(!core.coherent);
+        let _ = crate::vm::km::dcache_wb_take();
+        let dom = domain(core, 0x1a);
+        let SmmuRoot::L0(l0) = dom.root else {
+            panic!("48 bits: a level-0 root");
+        };
+        let at = |va: usize| (va, VP_TABLE_BYTES);
+        assert!(crate::vm::km::dcache_wb_take().contains(&at(smmu_root_va(dom.root))));
+
+        let va = 0x1234_5000;
+        smmu_vp_enter(dom, va).expect("the levels");
+        let wb = crate::vm::km::dcache_wb_take();
+        let vp1 = l0.next(vp_idx(va, VP_IDX0_POS)).expect("level 1");
+        let vp2 = vp1.next(vp_idx(va, VP_IDX1_POS)).expect("level 2");
+        let vp3 = vp2.next(vp_idx(va, VP_IDX2_POS)).expect("level 3");
+        let entry = |e: &AtomicU64| (core::ptr::from_ref(e).addr(), size_of::<u64>());
+        let steps = [
+            (
+                core::ptr::from_ref(vp1).addr(),
+                entry(l0.entry(vp_idx(va, VP_IDX0_POS))),
+            ),
+            (
+                core::ptr::from_ref(vp2).addr(),
+                entry(vp1.entry(vp_idx(va, VP_IDX1_POS))),
+            ),
+            (
+                core::ptr::from_ref(vp3).addr(),
+                entry(vp2.entry(vp_idx(va, VP_IDX2_POS))),
+            ),
+        ];
+        for (table, pointer) in steps {
+            let t = wb
+                .iter()
+                .position(|w| *w == at(table))
+                .expect("table written back");
+            let p = wb
+                .iter()
+                .position(|w| *w == pointer)
+                .expect("entry written back");
+            assert!(t < p, "the table before the entry that points at it");
+        }
     }
 
     #[test]

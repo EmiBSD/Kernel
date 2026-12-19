@@ -2044,6 +2044,22 @@ pub fn dcache_wb_range(va: usize, len: usize) {
     hal::arch::current::cpufunc::cpu_dcache_wb_range(va, len);
     #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
     let _ = (va, len);
+    #[cfg(test)]
+    DCACHE_WB.with(|wb| wb.borrow_mut().push((va, len)));
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The ranges [`dcache_wb_range`] was asked for on this thread, in order (test code).
+    static DCACHE_WB: core::cell::RefCell<alloc::vec::Vec<(usize, usize)>> =
+        const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+}
+
+/// The ranges [`dcache_wb_range`] was asked for on this thread since the last call, in order
+/// (test code: the host has no cache, so the request is what a test can see).
+#[cfg(test)]
+pub(crate) fn dcache_wb_take() -> alloc::vec::Vec<(usize, usize)> {
+    DCACHE_WB.with(|wb| core::mem::take(&mut *wb.borrow_mut()))
 }
 
 /// The host tests' window over the double's foreign memory (`testutil::FOREIGN_BASE`), which no
