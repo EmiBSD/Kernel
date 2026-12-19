@@ -101,6 +101,11 @@
 //!   success (its fatal end's `ci_saved & active` misses it): marked before the fatal end,
 //!   as the port multiplier port's give-up does (bug 444, docs/OPENBSD_BUGS.md; the user's
 //!   answer of 2026-12-19).
+//! - Kept, open for the user (bug 445, docs/OPENBSD_BUGS.md): a fail-all that is not fatal
+//!   and comes before the error path's `need_restart` (`CMD.CCS` naming a slot whose CI bit
+//!   is clear with two standard commands out, as the C; bug 384's slot past `sc_ncmds`, and
+//!   the IPMS quirk's) stops the port and nothing restarts it, so the commands its failures
+//!   start and every later one go to a stopped port and wait for their timeouts.
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign
