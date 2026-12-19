@@ -6521,8 +6521,12 @@ notes = "M16d: the whole file: virtio_console_control(_resize), viocon_ca/cd, ma
 [[module]]
 rust = "sys/bsd/dev/rd.rs"
 lz = ["sys/dev/rd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/dev/autoconf.rs", "sys/kernel/dev/disk.rs"]
+status = "redesigned"
+notes = "N7.12b part E: the glue over the kernel's rd(4) (kernel::dev::rd): the image rdsetroot(8) fills under the C's symbol names (ROOT_IMAGE, [AtomicU64; ROOTBYTES / 8] with its banner, and RD_ROOT_SIZE, under miniroot), rdattach (the image lent, swapconf_rdroot, config_attach_by_hand on RD_CF, the fake cfdata naming RD), the stub name RD_CD, RD (the Typed<RdDriver<BsdProcGlue>>), rd_root_size for the selftest, and the device switch's entry points under LZ's names over the kernel's; docs/SCAFFOLDING.md"
+unsafe_left = [
+    { item = "ROOT_IMAGE", paid_by = "N9" },
+    { item = "RD_ROOT_SIZE", paid_by = "N9" },
+]
 
 [[module]]
 rust = "sys/bsd/dev/rnd.rs"
@@ -32842,6 +32846,47 @@ lz = "sys/scsi/scsiconf.rs::devid_free"
 native = []
 kind = "dropped"
 reason = "a devid is a counted value (DevidRef): devid_free is the drop of its last handle"
+
+[[module]]
+rust = "sys/kernel/dev/rd.rs"
+crate = "kernel"
+lz = ["sys/dev/rd.rs"]
+status = "redesigned"
+notes = "N7.12b part E (N7.7e): rd.c in the kernel: RdDriver<G> attached by hand (ByHand, no parent), RdSoftc owning its DiskRef and the image lent by bsd's rdattach (&'static [AtomicU64], copied by words), the strategy over BufRef (a view, or by address through BufRef::data_read/data_write and a stack sector), the label over the label code's strategy closure, the ioctls as sd's; the empty-image deviation kept"
+[[module.fn]]
+lz = "sys/dev/rd.rs::RootImage"
+native = ["sys/bsd/dev/rd.rs::ROOT_IMAGE"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/rd.rs::RD_ROOT_IMAGE"
+native = ["RdSoftc", "RD_IMAGE"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::RD_CA"
+native = ["RdDriver", "ByHand"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_softc"
+native = ["softc_of"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_match"
+native = ["RdDriver::probe"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_attach"
+native = ["RdDriver::softc", "RdDriver::attach"]
+kind = "split"
+lines = "L301-L312"
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_detach"
+native = ["RdDriver::detach", "disk_gone"]
+kind = "split"
+lines = "L314-L324"
+[[module.fn]]
+lz = "sys/dev/rd.rs::copyout_label"
+native = ["ioctl_ret"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/sd.rs"
