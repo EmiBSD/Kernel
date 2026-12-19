@@ -3453,6 +3453,12 @@ native = []
 kind = "dropped"
 reason = "the FACS is the typed mapping ACPI_FACS of acpi.rs, which acpi_glk_enter and acpi_glk_leave pass to arm64's acpi_acquire_glk and acpi_release_glk; no raw pointer to the lock word"
 
+[[module.fn]]
+lz = "sys/dev/acpi/dsdt.rs::aml_hashopcodes"
+native = []
+kind = "dropped"
+reason = "the opcode hash AML_OPHASH is built at compile time, so the run-time builder had nothing left to do; acpi(4)'s attach in the kernel (N7.11a part C) does not call it"
+
 [[module]]
 rust = "sys/bsd/dev/acpi/ipmi_acpi.rs"
 lz = ["sys/dev/acpi/ipmi_acpi.rs"]

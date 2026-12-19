@@ -91,8 +91,8 @@
 //!   (`aml_compare`'s converted operand, `aml_createfield`'s converted buffer, a scope an
 //!   `If` pushed outside a term list) or keeps a dangling one, the value is dropped or kept
 //!   alive.
-//! - `aml_hashopcodes` has nothing left to do: the perfect hash of `aml_table[]` is built
-//!   at compile time (`AML_OPHASH`).
+//! - `aml_hashopcodes` is gone: the perfect hash of `aml_table[]` is built at compile time
+//!   (`AML_OPHASH`), so `acpi_attach_common`'s call has nothing to run (`lineage.toml`).
 //! - The static buffers the C returns (`aml_nodename`, `aml_getname`, `aml_mnem`,
 //!   `aml_eisaid`, `aml_val_to_string`) are returned by value.
 //! - Callbacks with a `void *arg` (`aml_find_node`, `aml_walknodes`, `aml_parse_resource`,
@@ -1381,10 +1381,6 @@ pub fn _aml_die(w: &AmlLock, func: &str, line: u32, args: fmt::Arguments<'_>) ->
     // XXX: don't panic (the C's own comment)
     kpanic(format_args!("aml_die {func}:{line}"));
 }
-
-/// `aml_hashopcodes()`: builds the opcode hash. `AML_OPHASH` is computed at compile time,
-/// so there is nothing left to do at run time; `acpi.c` still calls it.
-pub fn aml_hashopcodes() {}
 
 /// `aml_findopcode(opcode)`: the table entry of `opcode`.
 pub fn aml_findopcode(opcode: i32) -> Option<&'static AmlOpcode> {
