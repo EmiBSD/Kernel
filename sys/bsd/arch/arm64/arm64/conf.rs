@@ -58,8 +58,9 @@
 //!   writes the driver's initialiser with a count (`cdev_disk_init(NWD,wd)`): its entry points
 //!   answer `ENODEV` instead of the `ENXIO` a count of 0 would give, and `d_type` is 0. The
 //!   drivers present are `wd` (0 block, 3 character, M16a; `NWD` is 0 on arm64, and since
-//!   N7.7h wd(4) is not built here: its slots are the C's count-0 entries written without
-//!   its names, `bdev_disk_init_absent`), `cn` (0), `ctty` (1), `mm` (2), `pts`/`ptc` (5, 6), `com` (8),
+//!   N7.7h wd(4) is not built here: its slots are `bdev_disk_init(NWD, ..)` and
+//!   `cdev_disk_init(NWD, ..)` over stand-ins that answer `ENXIO`, which a count of 0 never
+//!   stores, as the C's macros never read the names they paste), `cn` (0), `ctty` (1), `mm` (2), `pts`/`ptc` (5, 6), `com` (8),
 //!   `wsdisplay` (12, M13), `wskbd` (67, M13), `wsmouse` (68, M13), `wsmux` (69, M13),
 //!   `filedesc` (22), `bpf` (23), `sd` (4 block, 13 character), `cd` (6 block, 15 character), `vnd` (14 block,
 //!   41 character), `rd` (17 block, 47 character), `audio` (42, M12), `usb` (61, M12), `uhid` (62, M16b), `ugen` (63, M16b), `ucom` (66, M16b), `pf` (73), `bio` (79), `ptm` (81), `diskmap` (90, M14), `fuse` (92, feature `fuse`; the kernel's `fs::fuse` since N5.9f2) and `ipmi` (96, M16e). `log` (7) waits for `subr_log.c`'s `logopen` ..
@@ -134,13 +135,13 @@ use crate::scsi::sd::{NSD, sdclose, sddump, sdioctl, sdopen, sdread, sdsize, sds
 #[cfg(feature = "fuse")]
 use crate::sys::conf::cdev_fuse_init;
 use crate::sys::conf::{
-    Bdevsw, Cdevsw, bdev_disk_init, bdev_disk_init_absent, bdev_notdef, cdev_audio_init,
-    cdev_bio_init, cdev_bpf_init, cdev_cn_init, cdev_ctty_init, cdev_disk_init,
-    cdev_disk_init_absent, cdev_fd_init, cdev_gpio_init, cdev_ipmi_init, cdev_log_init,
-    cdev_lpt_init, cdev_midi_init, cdev_mm_init, cdev_mouse_init, cdev_notdef, cdev_pf_init,
-    cdev_ptc_init, cdev_ptm_init, cdev_random_init, cdev_tty_init, cdev_usb_init, cdev_usbdev_init,
-    cdev_wsdisplay_init,
+    Bdevsw, Cdevsw, bdev_disk_init, bdev_notdef, cdev_audio_init, cdev_bio_init, cdev_bpf_init,
+    cdev_cn_init, cdev_ctty_init, cdev_disk_init, cdev_fd_init, cdev_gpio_init, cdev_ipmi_init,
+    cdev_log_init, cdev_lpt_init, cdev_midi_init, cdev_mm_init, cdev_mouse_init, cdev_notdef,
+    cdev_pf_init, cdev_ptc_init, cdev_ptm_init, cdev_random_init, cdev_tty_init, cdev_usb_init,
+    cdev_usbdev_init, cdev_wsdisplay_init,
 };
+use crate::sys::errno::Errno;
 use crate::sys::param::NODEV;
 use crate::sys::types::{Dev, major, makedev, minor};
 #[cfg(feature = "fuse")]
@@ -158,7 +159,8 @@ pub const NCOM: i32 = 1;
 pub const NWSDISPLAY: i32 = 1;
 
 /// `NWD`: config(8)'s count for `wd*` (`wd.h`): GENERIC has no `wd`: the entry points answer `ENXIO`, as the C's `NWD` of 0 makes them
-/// (`bdev_disk_init_absent`, `cdev_disk_init_absent`: wd(4) is built for `machine_x86` only since N7.7h).
+/// (wd(4) is built for `machine_x86` only since N7.7h: its slots pass stand-ins that answer `ENXIO`,
+/// which `bdev_disk_init`/`cdev_disk_init` never store with a count of 0).
 pub const NWD: i32 = 0;
 
 /// An empty block slot.
@@ -174,7 +176,15 @@ const fn cnotdef() -> Cell<Cdevsw> {
 /// `bdevsw[]`.
 pub static BDEVSW: Devsw<Bdevsw, 19> = Devsw([
     // 0: ST506/ESDI/IDE disk (`bdev_disk_init(NWD,wd)`, `NWD` 0: wd is not built)
-    Cell::new(bdev_disk_init_absent()),
+    Cell::new(bdev_disk_init(
+        NWD,
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_| {},
+        |_, _, _, _, _| Err(Errno::ENXIO),
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_| 0,
+    )),
     bnotdef(), // 1: swap pseudo-device (sw: uvm_swap.c, not ported)
     bnotdef(), // 2: was floppy diskette
     bnotdef(), // 3
@@ -233,7 +243,14 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
         1, mmopen, mmclose, mmrw, mmrw, mmioctl, mmmmap,
     )),
     // 3: ST506/ESDI/IDE disk (`cdev_disk_init(NWD,wd)`, `NWD` 0: wd is not built)
-    Cell::new(cdev_disk_init_absent()),
+    Cell::new(cdev_disk_init(
+        NWD,
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_, _, _| Err(Errno::ENXIO),
+        |_, _, _| Err(Errno::ENXIO),
+        |_, _, _, _, _| Err(Errno::ENXIO),
+    )),
     cnotdef(), // 4 was /dev/drum
     // 5: pseudo-tty slave
     Cell::new(cdev_tty_init(

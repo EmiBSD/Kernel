@@ -1682,7 +1682,7 @@ rust = "sys/bsd/arch/arm64/arm64/conf.rs"
 lz = ["sys/arch/arm64/arm64/conf.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/scsi/scsiconf.rs"]
-notes = "N7.7h: wd(4) is built for machine_x86 only (bsd's SCSI edge, whose pool wdc stood on, gone with its last arm64 user): bdevsw[0] and cdevsw[3] are the C's NWD 0 entries written without wd's names (sys/conf.rs's bdev_disk_init_absent, cdev_disk_init_absent), every entry point ENXIO as before"
+notes = "N7.7h: wd(4) is built for machine_x86 only (bsd's SCSI edge, whose pool wdc stood on, gone with its last arm64 user): bdevsw[0] and cdevsw[3] are bdev_disk_init(NWD, ..) and cdev_disk_init(NWD, ..) over non-capturing closures that answer ENXIO, which a count of 0 never stores (the C's macros never read the names they paste), every entry point ENXIO as before"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
@@ -14038,9 +14038,7 @@ notes = "N4.8a: the structures and constants are kernel::time::clockintr's (re-e
 [[module]]
 rust = "sys/bsd/sys/conf.rs"
 lz = ["sys/sys/conf.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/scsi/scsiconf.rs"]
-notes = "N7.7h: bdev_disk_init_absent and cdev_disk_init_absent, bdev_disk_init(0, n) and cdev_disk_init(0, n) for a disk driver that is not built (arm64's wd, NWD 0, once bsd's SCSI edge went: the kernel's midlayer is the only one), whose names the C's dev_init never reads with a count of 0"
+status = "inherited"
 
 [[module]]
 rust = "sys/bsd/sys/device.rs"
