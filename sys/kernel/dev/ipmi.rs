@@ -96,6 +96,8 @@
 //!   `bt_recvmsg` and `smic_recvmsg` stop at the end of `sc_buf` (the C's SMIC and BT loops
 //!   have no bound), `ipmi_recvcmd` copies at most its caller's buffer and reports the bytes
 //!   it copied, and a request longer than its data, or than `sc_buf`, fails to send (LZ's).
+//!   `bt_recvmsg` reads the bytes its length byte names and stops: the C's `u_int8_t`
+//!   counter never passes a length of 0xFF, so its loop never ends there (1701).
 //! - `IPMI_DEBUG` is not configured, so `dbg_printf` and `dbg_dump` compile to nothing as in
 //!   C. The `ipmi_request`, `ipmi_response`, `ipmi_bmc_request` and `ipmi_bmc_response`
 //!   structures and the `#if 0` IPMB code of `ipmi_sendcmd` are not used by the C and are
@@ -2841,6 +2843,28 @@ mod tests {
             };
             let _ = exchange(ifp, &r, &mut x, &mut c, &mut buf);
             assert!(c.c_rxlen <= x.sc_buf.len(), "{}", ifp.name());
+        }
+    }
+
+    #[test]
+    fn bt_reads_a_length_of_0xff_once() {
+        // The C's `u_int8_t i <= len` never ends for a length byte of 0xFF (1701): here the
+        // loop reads the 255 bytes the length names and stops, the copy bounded by sc_buf.
+        let bmc = Bmc {
+            long_id: Some(251),
+            ..Bmc::default()
+        };
+        let (ifp, f, r) = fake(IPMI_IF_BT, bmc);
+        let mut x = IpmiXfer::new();
+        let (cc, data) = get_device_id(ifp, &r, &mut x);
+        assert_eq!(cc, 0);
+        assert_eq!(data.len(), 32);
+        match &*f.wire.lock().unwrap() {
+            Wire::Bt { rbuf, pos, .. } => {
+                assert_eq!(rbuf[0], 0xff);
+                assert_eq!(*pos, 256, "the length byte and the 255 it names");
+            }
+            _ => unreachable!(),
         }
     }
 
