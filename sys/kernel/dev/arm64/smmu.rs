@@ -88,6 +88,10 @@
 //!   only the entry that points at a new table, never the new table's zeroed entries (nor
 //!   the root's before its address is programmed), so the SMMU could walk stale memory;
 //!   both are written back here ([`smmu_table_sync`]).
+//! - Bug 2008, fixed: the C's `membar_sync()` before each queue index register write (the
+//!   event and PRI queues' consumer, the command queue's producer) is `dmb sy`, which the
+//!   port wrote `fence(SeqCst)` (`dmb ish`, ordered for the CPUs alone); it is
+//!   `hal::dev::dma::membar_sync`, the C's instruction, since N7.11c.
 //! - `smmu_dmamap_load_uio` has no counterpart: the kernel's `DmaMap` loads no uio.
 //! - The tag's memory half is loaded at an IOVA when it is lent (the C's `bus_dmamem_alloc`
 //!   gives the parent's frames, which a driver then loads): a block's segment is the
@@ -2073,7 +2077,7 @@ fn smmu_v3_q_drain(
         // Let HW know we consumed
         let cons = q_next(log2, cons);
         sq.cons.store(cons, Ordering::Relaxed);
-        fence(Ordering::SeqCst); // membar_sync()
+        hal::dev::dma::membar_sync(); // membar_sync(): dmb sy
         smmu_v3_write_4(core, cons_reg, cons);
 
         handled = 1;
@@ -2085,7 +2089,7 @@ fn smmu_v3_q_drain(
     if smmu_v3_q_ovf(prod) != smmu_v3_q_ovf(cons) {
         let cons = smmu_v3_q_ovf(prod) | smmu_v3_q_wrp(log2, cons) | smmu_v3_q_idx(log2, cons);
         sq.cons.store(cons, Ordering::Relaxed);
-        fence(Ordering::SeqCst); // membar_sync()
+        hal::dev::dma::membar_sync(); // membar_sync(): dmb sy
         smmu_v3_write_4(core, cons_reg, cons);
     }
 
@@ -2355,7 +2359,7 @@ fn smmu_v3_cmd_put(core: &SmmuCore, q: &mut SmmuCmdq, cmd0: u64, cmd1: u64) -> b
 
     // Let HW know we produced
     q.prod = q_next(log2, q.prod);
-    fence(Ordering::SeqCst); // membar_sync()
+    hal::dev::dma::membar_sync(); // membar_sync(): dmb sy
     smmu_v3_write_4(core, SMMU_V3_CMDQ_PROD, q.prod);
     true
 }
