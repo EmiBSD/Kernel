@@ -46,8 +46,8 @@
 //! - `unmap_startup` (with its `codepatch_disable`) is reported; `cpu_identify_cleanup`
 //!   (`cpu.rs`) runs since M11a.
 //! - `diskconf`: `setroot` gets no boot device unless the boot MAC address ([`BOOTMAC`],
-//!   `bootmac` of `NFSCLIENT`, which the firmware hand-over would fill in and nothing does
-//!   under Limine) names an interface; `dumpconf` (`machdep.c`, crash dumps) is the
+//!   `bootmac` of `NFSCLIENT`: the device tree's `openbsd,bootmac`, which efiboot writes
+//!   after a PXE boot and `machdep.rs` reads) names an interface; `dumpconf` (`machdep.c`, crash dumps) is the
 //!   kernel's since N7.boot9 (`kernel::base::boot::dumpconf`); `HIBERNATE` is not
 //!   configured.
 
@@ -74,8 +74,8 @@ use crate::unported;
 #[cfg(feature = "nfsclient")]
 use kernel::dev::disk::parsedisk;
 
-/// `bootmac`: the MAC address the machine booted from over the network, handed over by the
-/// firmware (`None` under Limine).
+/// `bootmac`: the MAC address the machine booted from over the network, the device tree's
+/// `openbsd,bootmac` (efiboot's, after a PXE boot; `None` otherwise).
 #[cfg(feature = "nfsclient")]
 pub static BOOTMAC: StaticCell<Option<[u8; ETHER_ADDR_LEN]>> = StaticCell::new(None);
 
