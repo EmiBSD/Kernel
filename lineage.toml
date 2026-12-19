@@ -20264,6 +20264,11 @@ crate = "hal"
 reason = "hal runtime, written new: the bridge registry (one OnceStatic per trait, bridges.toml); docs/ZERO_UNSAFE.md 0.1"
 
 [[extra]]
+rust = "sys/hal/mem/ptpool.rs"
+crate = "hal"
+reason = "hal runtime, written new (N7.11b part S): PtTable<C> and PtLeaf, a device's translation tables (atomic descriptors and set-once next-level links, valid as all-zero bytes), and PtPool, a pool(9) of them lent zeroed in place and for good (smmu(4)'s smmu_vp and smmu_vp3: PR_ZERO items never put back, one pool for every level with a next one, the C's item sizes)"
+
+[[extra]]
 rust = "sys/hal/mem/overlay.rs"
 crate = "hal"
 reason = "hal runtime, written new (N6.1): Body, a pool item's tagged overlay (the C's struct mbuf unions, the tag bits M_PKTHDR and M_EXT in the flags word only its own methods set: the packet header and the cluster description lent while live, the bytes around them otherwise), and Bytes<N>, a cluster's bytes in an UnsafeCell, lent by borrow and by address to bsd's mtod (BoxPool::get_bytes hands one out unwritten, as pool_get does)"
