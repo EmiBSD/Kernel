@@ -3231,18 +3231,12 @@ rust = "sys/kernel/dev/acpi/acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpi.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (acpi_addtask, acpi_dotask, acpi_wakeup) stays a visible gap for the user's F2 and pci_lookup_segment for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it"
+notes = "N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (the user's F2, 2026-12-19: acpiwqpl back in vmstat -m) is the C's pool of AcpiTaskq items owned by ACPI_TASKQ (an OwnedSlist, the C's SIMPLEQ, in a Mutexed at IPL_BIO), the work a closed AcpiTask run by acpi_runtask, the thread's wait on sleep_setup before the flag; pci_lookup_segment stays a visible gap for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::ACPI_CD"
 native = ["ACPI_CD_UNITS", "sys/kernel/dev/arm64/acpi_machdep.rs::AcpiFdtDriver"]
 kind = "merged"
-
-[[module.fn]]
-lz = "sys/dev/acpi/acpi.rs::ACPI_TASKQ"
-native = []
-kind = "dropped"
-reason = "the task queue waits for the user's F2 (whether acpiwqpl comes back in vmstat -m): acpi_addtask keeps the gap visible (unported!) and AcpiTask is the queued work's shape"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::fadt"
@@ -3356,7 +3350,7 @@ rust = "sys/kernel/dev/acpi/acpivar.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpivar.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list). N7.11a part C: the softc (AcpiSoftc, its members inside the interpreter's lock or atomics, set once by the attach), the attach arguments (AcpiAttachArgs, AcpiId, AcpiSpace and AcpiAttachArgs::map), the Acpi bus, the GPE blocks and handlers (GpeBlock, GpeHandler, GpeArg), the wakeup and sleep records"
+notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list). N7.11a part C: the softc (AcpiSoftc, its members inside the interpreter's lock or atomics, set once by the attach), the attach arguments (AcpiAttachArgs, AcpiId, AcpiSpace and AcpiAttachArgs::map), the Acpi bus, the GPE blocks and handlers (GpeBlock, GpeHandler, GpeArg), the wakeup and sleep records; the task queue's item AcpiTaskq (an acpiwqpl BoxPool item whose SlistLink owns the next task, the work an acpi.rs AcpiTask; the user's F2)"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpivar.rs::AcpiMemMap"
@@ -3369,11 +3363,6 @@ lz = "sys/dev/acpi/acpivar.rs::AcpiQhead"
 native = []
 kind = "dropped"
 reason = "sc_tables is a VecDeque<AcpiQ> inside the interpreter's lock (AcpiSoftc::sc_tables)"
-
-[[module.fn]]
-lz = "sys/dev/acpi/acpivar.rs::AcpiTaskq"
-native = ["sys/kernel/dev/acpi/acpi.rs::AcpiTask"]
-kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpivar.rs::AcpiWakeqhead"
@@ -3482,7 +3471,7 @@ rust = "sys/kernel/dev/acpi/dsdt.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/dsdt.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the AML interpreter under acpi(4)'s lock: every entry point takes the write witness (AmlLock); the namespace a slab of ids in one Guarded cell with the interpreter's globals; scopes MArc handles with a Guarded state; AML Sleep, a contended Acquire and Wait sleep through the witness. Not wired: bsd's interpreter still runs the machine until part D's flip; the task queue waits for part C (F2)"
+notes = "N7.11a part B: the AML interpreter under acpi(4)'s lock: every entry point takes the write witness (AmlLock); the namespace a slab of ids in one Guarded cell with the interpreter's globals; scopes MArc handles with a Guarded state; AML Sleep, a contended Acquire and Wait sleep through the witness. Not wired: bsd's interpreter still runs the machine until part D's flip; the task queue is part C's (acpi.rs), which aml_test_reset forgets with the namespace"
 
 [[module.fn]]
 lz = "sys/dev/acpi/dsdt.rs::AmlRegionHandler"

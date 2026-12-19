@@ -58,6 +58,9 @@ Four tiers. Every change lands with the tier it belongs to.
    (`kernel::dev::acpi::dsdt`: the AML namespace's slab, its notify list, region handlers
    and last scope forgotten, not freed, and the parser's counters zeroed), called by dsdt's
    tests' `fresh` under their own lock (`NS_LOCK`) with the witness of acpi(4)'s lock;
+   since N7.11a part C it also calls the kernel's `acpi_taskq_test_reset`
+   (`kernel::dev::acpi::acpi`: the acpi thread's queued tasks, which name the namespace's
+   nodes, forgotten, their `acpiwqpl` items never given back);
    (N6.7a1)
    `softnet_test_install` (`kernel::net::if_`, called by every fixture below that has
    interfaces) also forgets the work an earlier test left on the softnets

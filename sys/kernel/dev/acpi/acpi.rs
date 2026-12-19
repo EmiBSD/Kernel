@@ -58,10 +58,6 @@
 //!   are not ported (`acpiec`, `acpitz`, ...) and the devices found by `_HID` with no driver
 //!   print "not configured" (or nothing, for the quiet ones), as an OpenBSD kernel without
 //!   them does.
-//! - The task queue (`acpi_addtask`, `acpi_dotask`, `acpi_wakeup`) waits for the user's F2
-//!   (whether `acpiwqpl` comes back in `vmstat -m`): until then a visible gap, every task
-//!   dropped (`unported!`), so the thread finds no work. What each task does is
-//!   [`acpi_runtask`]'s, ready for the queue.
 //! - `acpi_maptable` refuses a table shorter than its header, and `sc_fadt` is a copy
 //!   zero-filled past a short FADT (`docs/OPENBSD_BUGS.md` rows 435, 436; the C reads past
 //!   a short table). `acpi_loadtables` reads the XSDT's or the RSDT's entries from its copy,
@@ -127,12 +123,28 @@
 //!   established), so its interrupt handler reads no namespace: the C reads `node->gpio` in
 //!   the interrupt, which here would need the interpreter's lock.
 //! - The queued work is [`AcpiTask`], data naming the handler (`acpi_gpe_task`,
-//!   `acpi_pbtn_task`, ...), where the C queues a function and its `void *`.
+//!   `acpi_pbtn_task`, ...), where the C queues a function and its `void *`. The queue is
+//!   the C's again (the user's F2: `acpiwqpl` is a row of `vmstat -m`, as OpenBSD's): an
+//!   [`AcpiTaskq`] per task from [`ACPIWQPOOL`] (`IPL_BIO`, `PR_NOWAIT`, low-water mark 16),
+//!   owned by [`ACPI_TASKQ`], a `SIMPLEQ` (`OwnedSlist`: tail insert and head removal O(1))
+//!   inside a mutex at `IPL_BIO`, where the C raises `splbio` and leans on the kernel lock.
+//!   LZ's `VecDeque` grew from the global allocator inside an interrupt. The item is 24
+//!   bytes where the C's is 32: `vmstat -m` shows the row under the C's name, its size a
+//!   diagnostic-only detail (the coordinator's decision of 2026-11-08, item 16).
 //! - The acpi thread is a kernel thread made by `kthread_create_deferred`'s kernel side
-//!   with a counted [`AcpiThread`]; it holds the witness and sleeps through it, as the C
-//!   holds `sc_lck` and drops it around its `tsleep`.
+//!   with a counted [`AcpiThread`]; it holds the witness and lets it go while it sleeps, as
+//!   the C holds `sc_lck` and drops it around its `tsleep`. The C closes the window between
+//!   reading `sc_threadwaiting` and sleeping with `splbio` and the kernel lock, which the
+//!   SCI's `acpi_wakeup` also holds; here the thread is on the channel's sleep queue
+//!   (`sleep_setup`) before it reads the flag, so a wakeup after the read finds it there
+//!   (`acpi_thread_wait`, as `sensor_quiesce`).
 //! - `acpi_sleep_pm` keeps interrupts off with a guard held to its end: the C leaves them
 //!   off for its caller, and its only caller here (`acpi_powerdown`) never returns.
+//! - Cost against the C, the task queue: `acpi_addtask` takes the pool and one mutex pair
+//!   at `IPL_BIO` (the C's `splbio` pair), `acpi_dotask` one mutex pair and gives the item
+//!   back, `acpi_wakeup` stores the flag and wakes, as the C's; the thread's wait takes no
+//!   `spl` pair (the C's `splbio` around it) and lets the witness go once for the whole
+//!   wait, not per `tsleep`.
 //! - Cost against the C: one `acpilk` pair per evaluation from outside the acpi thread
 //!   (attach, a child), a namespace lookup per node a walk visits (the slab, O(1)); a
 //!   table's mapping takes device-window pages (`km::map_device`) that the kernel never
@@ -148,11 +160,13 @@ use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, splhigh, splraise};
 use hal::cpu::{intr_disable, ncpus};
 use hal::dev::mmio::{Mmio, Untyped};
+use hal::ds::owned::OwnedSlist;
 use hal::mem::malloc::{M_WAITOK, MArc};
-use hal::mem::pool::AnyArc;
+use hal::mem::pool::{AnyArc, BoxPool, PR_NOWAIT};
+use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Guarded, RawRwlock, WriteWitness};
-use hal::sync::sleep::{INFSLP, PWAIT};
+use hal::sync::sleep::{INFSLP, PWAIT, sleep_finish, sleep_setup, wakeup};
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::reboot::RB_POWERDOWN;
@@ -175,9 +189,9 @@ use super::acpivar::{
     ACPIREG_GPE1_EN, ACPIREG_GPE1_STS, ACPIREG_MAXREG, ACPIREG_PM1_CNT, ACPIREG_PM1_EN,
     ACPIREG_PM1_STS, ACPIREG_PM1A_CNT, ACPIREG_PM1A_EN, ACPIREG_PM1A_STS, ACPIREG_PM1B_CNT,
     ACPIREG_PM1B_EN, ACPIREG_PM1B_STS, ACPIREG_PM2_CNT, ACPIREG_SMICMD, AcpiAttachArgs, AcpiId,
-    AcpiPm, AcpiQ, AcpiRegMap, AcpiSleeptype, AcpiSoftc, AcpiSpace, AcpiThread, AcpiWakeq,
-    GPE_EDGE, GPE_LEVEL, GpeArg, GpeBlock, GpeHandler, SCFLAG_OPEN, WAKEGPE_GPIO, WAKEGPE_NONE,
-    WAKEGPE_PWRBTN, WAKEGPE_RTC, WAKEGPE_SLPBTN,
+    AcpiPm, AcpiQ, AcpiRegMap, AcpiSleeptype, AcpiSoftc, AcpiSpace, AcpiTaskq, AcpiTaskqList,
+    AcpiThread, AcpiWakeq, GPE_EDGE, GPE_LEVEL, GpeArg, GpeBlock, GpeHandler, SCFLAG_OPEN,
+    WAKEGPE_GPIO, WAKEGPE_NONE, WAKEGPE_PWRBTN, WAKEGPE_RTC, WAKEGPE_SLPBTN,
 };
 use super::amltypes::{
     AML_OBJTYPE_BUFFER, AML_OBJTYPE_DEVICE, AML_OBJTYPE_INTEGER, AML_OBJTYPE_NAMEREF,
@@ -351,6 +365,13 @@ pub static MOUSE_HAS_SOFTBTN: AtomicI32 = AtomicI32::new(0);
 pub static ACPI_FORCE_BM: AtomicU32 = AtomicU32::new(0);
 /// `acpi_evindex`: the index of the last event `acpi_record_event` composed.
 pub static ACPI_EVINDEX: AtomicI32 = AtomicI32::new(0);
+
+/// `acpiwqpool` (`"acpiwqpl"`): the queued tasks' pool, made by `acpi_attach_common`.
+pub static ACPIWQPOOL: BoxPool<AcpiTaskq> = BoxPool::new();
+
+/// `acpi_taskq`: the tasks queued for the acpi thread, the first queued first. Interrupts
+/// add to it (the SCI, a GPIO event): a mutex at `IPL_BIO`, the C's `splbio`.
+static ACPI_TASKQ: Mutexed<OwnedSlist<AcpiTaskqList>> = Mutexed::new(IPL_BIO, OwnedSlist::new());
 
 /// `acpi_pcidevs`: the PCI devices the namespace describes (`acpi_getpci`).
 static ACPI_PCIDEVS: Guarded<Vec<&'static AcpiPci>> = Guarded::new_static(&ACPI_LCK, Vec::new());
@@ -1232,7 +1253,7 @@ fn acpi_gpio_event(arg: &AnyArc) -> i32 {
 
     let pin = i32::from(ev.pin);
     acpi_addtask(AcpiTask::GpioEvent(ev, pin));
-    acpi_wakeup();
+    acpi_wakeup(sc);
 
     1
 }
@@ -1335,7 +1356,7 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
         return;
     };
 
-    // pool_init(&acpiwqpool, ...): the task queue waits for F2 (the module docs).
+    acpiwqpool_init();
 
     if acpi_loadtables(&mut w, sc, &rsdp) != 0 {
         kprintf!(": can't load tables\n");
@@ -1973,29 +1994,50 @@ pub fn acpi_enable(sc: &AcpiSoftc) -> Result<(), Errno> {
 
 // ACPI Workqueue support
 
-/// `acpi_addtask(sc, handler, arg0, arg1)`: queues `task` for the acpi thread. The queue
-/// waits for the user's F2 (whether `acpiwqpl` comes back in `vmstat -m`); until then a
-/// visible gap, the task dropped.
-pub fn acpi_addtask(_task: AcpiTask) {
-    let _ = unported!("acpi_addtask");
+/// `pool_init(&acpiwqpool, sizeof(struct acpi_taskq), 0, IPL_BIO, 0, "acpiwqpl", NULL)`
+/// and `pool_setlowat(&acpiwqpool, 16)`: `acpi_attach_common`'s. A second call finds the
+/// pool made (`EBUSY`) and only sets the mark again.
+fn acpiwqpool_init() {
+    let _ = ACPIWQPOOL.init(IPL_BIO, 0, "acpiwqpl");
+    ACPIWQPOOL.set_lowat(16);
 }
 
-/// `acpi_dotask(sc)`: runs the first queued task; `false` when there was none. A visible gap
-/// until the queue lands (F2): nothing is ever queued.
-pub fn acpi_dotask(_w: &mut AmlLock) -> bool {
-    false
+/// `acpi_addtask(sc, handler, arg0, arg1)`: queues `task` for the acpi thread, last. From
+/// an interrupt too: the item is taken without sleeping (`PR_NOWAIT`); when the pool has
+/// none, the task is dropped and "unable to create task" printed, as the C's.
+pub fn acpi_addtask(task: AcpiTask) {
+    let Some(wq) = ACPIWQPOOL.get(PR_NOWAIT, || AcpiTaskq::new(task)) else {
+        kprintf!("unable to create task");
+        return;
+    };
+    ACPI_TASKQ.lock().push_tail(wq);
+}
+
+/// `acpi_dotask(sc)`: runs the first queued task and gives its item back to the pool;
+/// `false` when there was none. The queue's lock is let go before the task runs, so a task
+/// may queue another.
+pub fn acpi_dotask(w: &mut AmlLock) -> bool {
+    let wq = ACPI_TASKQ.lock().pop_head();
+    let Some(wq) = wq else {
+        // we don't have anything to do
+        return false;
+    };
+    acpi_runtask(w, &wq.task);
+    // pool_put
+    drop(wq);
+    true
 }
 
 /// `wq->handler(wq->arg0, wq->arg1)`: what `acpi_dotask` runs for a task it took.
-pub fn acpi_runtask(w: &mut AmlLock, task: AcpiTask) {
-    match task {
+pub fn acpi_runtask(w: &mut AmlLock, task: &AcpiTask) {
+    match *task {
         AcpiTask::Notify(node, value) => aml_notify_task(w, node, value),
         AcpiTask::PollNotify => acpi_poll_notify_task(w),
         AcpiTask::Gpe(gpe) => acpi_gpe_task(w, gpe),
         AcpiTask::PowerButton => acpi_pbtn_task(),
         AcpiTask::SleepButton => acpi_sbtn_task(w),
         AcpiTask::Sleep(sleepmode) => acpi_sleep_task(sleepmode),
-        AcpiTask::GpioEvent(ev, pin) => acpi_gpio_event_task(w, &ev, pin),
+        AcpiTask::GpioEvent(ref ev, pin) => acpi_gpio_event_task(w, ev, pin),
     }
 }
 
@@ -2226,7 +2268,7 @@ pub fn acpi_interrupt(sc: &AcpiSoftc) -> i32 {
     }
 
     if processed != 0 {
-        acpi_wakeup();
+        acpi_wakeup(sc);
     }
 
     processed
@@ -2690,10 +2732,26 @@ pub fn acpi_map_address(
     }
 }
 
-/// `acpi_wakeup(sc)`: tells the acpi thread there is work (`sc_threadwaiting = 0;
-/// wakeup(sc)`). A visible gap until the queue lands (F2).
-pub fn acpi_wakeup() {
-    let _ = unported!("acpi_wakeup");
+/// `acpi_wakeup(sc)`: tells the acpi thread there is work. From an interrupt too: no lock
+/// (the thread's wait closes the window, `acpi_thread_wait`).
+pub fn acpi_wakeup(sc: &AcpiSoftc) {
+    sc.sc_threadwaiting.store(0, Ordering::SeqCst);
+    wakeup(ptr::from_ref(sc));
+}
+
+/// The acpi thread's `while (sc->sc_threadwaiting) tsleep_nsec(sc, PWAIT, "acpi0",
+/// INFSLP)`, with acpi(4)'s lock let go by the caller. The thread goes on `sc`'s sleep
+/// queue before it reads the flag: an `acpi_wakeup` whose store this read missed wakes it
+/// after, through that queue's lock, and one whose store it saw is not waited for.
+fn acpi_thread_wait(sc: &AcpiSoftc) {
+    loop {
+        sleep_setup(ptr::from_ref(sc), PWAIT, "acpi0");
+        let waiting = sc.sc_threadwaiting.load(Ordering::SeqCst) != 0;
+        let _ = sleep_finish(INFSLP, waiting);
+        if !waiting {
+            break;
+        }
+    }
 }
 
 /// `acpi_thread(thread)`: the acpi thread: enables the fixed button events and the runtime
@@ -2717,7 +2775,7 @@ fn acpi_thread<G: ProcGlue>(arg: AnyArc) {
     // changes in the ACPI registers, so let us enable some events we can forward to
     // userland
     if sc.sc_interrupt.load(Ordering::Relaxed) {
-        sc.sc_threadwaiting.store(1, Ordering::Relaxed);
+        sc.sc_threadwaiting.store(1, Ordering::SeqCst);
 
         // Enable Sleep/Power buttons if they exist
         let _s = splraise(IPL_BIO);
@@ -2736,14 +2794,10 @@ fn acpi_thread<G: ProcGlue>(arg: AnyArc) {
     }
 
     while th.running.load(Ordering::Relaxed) != 0 {
-        {
-            // At IPL_BIO against the SCI's acpi_wakeup, as the C.
-            let _s = splraise(IPL_BIO);
-            while sc.sc_threadwaiting.load(Ordering::Relaxed) != 0 {
-                let _ = w.sleep_nsec(ptr::from_ref(sc), PWAIT, "acpi0", INFSLP);
-            }
-            sc.sc_threadwaiting.store(1, Ordering::Relaxed);
+        if sc.sc_threadwaiting.load(Ordering::SeqCst) != 0 {
+            w.unlocked(|| acpi_thread_wait(sc));
         }
+        sc.sc_threadwaiting.store(1, Ordering::SeqCst);
         if AML_BUSY.load(Ordering::Relaxed) != 0 {
             kpanic(format_args!("thread woke up to find aml was busy"));
         }
@@ -3175,6 +3229,17 @@ pub fn acpi_record_event(sc: &AcpiSoftc, r#type: u32) -> i32 {
     let _ = r#type;
     let _ = unported!("acpi_record_event: knote_locked(sc_note) (acpi_apm.c)");
     0
+}
+
+/// Forgets the tasks queued for the acpi thread, for a host test that starts the
+/// interpreter afresh (`aml_test_reset`, which calls it): they name nodes of the namespace
+/// it forgets. The items are leaked, never given back (`testing.md`).
+#[cfg(any(test, feature = "doubles"))]
+pub fn acpi_taskq_test_reset() {
+    core::mem::forget(core::mem::replace(
+        &mut *ACPI_TASKQ.lock(),
+        OwnedSlist::new(),
+    ));
 }
 /* </CODE> */
 
@@ -3854,6 +3919,93 @@ mod tests {
         assert_eq!(acpi_noprint(&Aux::Typed(&aaa), Some(b"acpi0")), QUIET);
         // Not acpi0's arguments: quiet.
         assert_eq!(acpi_print(&Aux::Typed(&7u32), Some(b"acpi0")), QUIET);
+    }
+
+    /// What [`heard`] was told, in order: the node and the value.
+    static HEARD: std::sync::Mutex<Vec<(NodeId, i32)>> = std::sync::Mutex::new(Vec::new());
+
+    /// A notify callback that records what it hears and, told 0x81, queues one more task:
+    /// a task may queue another, the queue's lock being let go before it runs.
+    fn heard(_w: &mut AmlLock, node: NodeId, value: i32, _arg: &AnyArc) -> i32 {
+        HEARD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((node, value));
+        if value == 0x81 {
+            acpi_addtask(AcpiTask::Notify(node, 0x90));
+        }
+        0
+    }
+
+    #[test]
+    fn tasks_queued_from_an_interrupt_run_in_their_order() {
+        let mut m = machine();
+        acpiwqpool_init();
+        // The C's struct acpi_taskq is 32 bytes on LP64 (a link, a function, a pointer and
+        // an int); the item here is smaller (the work as data).
+        assert_eq!(ACPIWQPOOL.item_size(), Some(size_of::<AcpiTaskq>()));
+        assert_eq!(size_of::<AcpiTaskq>(), 24);
+        HEARD.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let root = aml_root();
+        let sb = aml_searchname(&m.w, Some(root), b"_SB_").expect("_SB_");
+        for node in [root, sb] {
+            let arg = MArc::erase(MArc::new(M_DEVBUF, M_WAITOK, ()).expect("arg"));
+            aml_register_notify(&mut m.w, node, None, heard, arg, 0);
+        }
+
+        // Queued at the SCI's level, as acpi_interrupt and acpi_gpio_intr do, and the
+        // thread told.
+        m.sc.sc_threadwaiting.store(1, Ordering::SeqCst);
+        {
+            let _s = splraise(IPL_BIO);
+            acpi_addtask(AcpiTask::Notify(sb, 0x80));
+            acpi_addtask(AcpiTask::Notify(root, 0x81));
+            acpi_addtask(AcpiTask::Notify(sb, 0x82));
+            acpi_wakeup(m.sc);
+        }
+        // Told, the thread does not wait.
+        assert_eq!(m.sc.sc_threadwaiting.load(Ordering::SeqCst), 0);
+        acpi_thread_wait(m.sc);
+
+        let mut ran = 0;
+        while acpi_dotask(&mut m.w) {
+            ran += 1;
+        }
+        assert_eq!(ran, 4);
+        assert_eq!(
+            *HEARD.lock().unwrap_or_else(PoisonError::into_inner),
+            [(sb, 0x80), (root, 0x81), (sb, 0x82), (root, 0x90)]
+        );
+        assert!(!acpi_dotask(&mut m.w));
+    }
+
+    #[test]
+    fn a_task_the_pool_cannot_hold_is_dropped_with_the_c_s_line() {
+        let mut m = machine();
+        acpiwqpool_init();
+        let line = "unable to create task";
+        let before = testutil::printf_count_here(line);
+        testutil::fail_pool("acpiwqpl", 1);
+        acpi_addtask(AcpiTask::Notify(aml_root(), 1));
+        testutil::fail_pool("acpiwqpl", 0);
+        assert_eq!(testutil::printf_count_here(line), before + 1);
+        assert!(!acpi_dotask(&mut m.w));
+
+        // The pool has items again: queued, run once, the queue empty after.
+        acpi_addtask(AcpiTask::Notify(aml_root(), 2));
+        assert_eq!(testutil::printf_count_here(line), before + 1);
+        assert!(acpi_dotask(&mut m.w));
+        assert!(!acpi_dotask(&mut m.w));
+    }
+
+    #[test]
+    fn the_queue_is_forgotten_with_the_namespace() {
+        let mut m = machine();
+        acpiwqpool_init();
+        acpi_addtask(AcpiTask::PollNotify);
+        acpi_addtask(AcpiTask::Notify(aml_root(), 3));
+        aml_test_reset(&mut m.w);
+        assert!(!acpi_dotask(&mut m.w));
     }
 }
 /* </TESTS> */

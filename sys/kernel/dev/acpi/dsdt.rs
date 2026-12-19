@@ -143,10 +143,9 @@
 //!   are released then (ACPICA's rule), so a method that returns without `Release` cannot
 //!   leave another evaluator's `Acquire` asleep for ever; the C keeps them owned. Those
 //!   acquired by a table's own code at load time stay owned, as in C.
-//! - Visible gaps until the parts of N7.11a that own them land (`unported!`, in
+//! - A visible gap until the part of N7.11a that owns it lands (`unported!`, in
 //!   [`super::acpi`]): a PCI configuration region's bus behind a bridge
-//!   (`pci_lookup_segment`, part D), and the acpi thread's task queue (the notifications
-//!   and the poll; the user's F2). The PM1 write after a pending global lock release goes
+//!   (`pci_lookup_segment`, part D). The PM1 write after a pending global lock release goes
 //!   to a register arm64 does not map (`acpi_write_pmreg`).
 //! - `aml_evalnode`'s `argv` is a slice (the C's `argc` is its length) and its result the
 //!   function's: [`aml_evalnode`], [`aml_evalname`] and [`aml_evalinteger`] answer
@@ -1473,7 +1472,7 @@ pub fn acpi_poll(_arg: *mut core::ffi::c_void) {
         return;
     };
     acpi_addtask(AcpiTask::PollNotify);
-    acpi_wakeup();
+    acpi_wakeup(sc);
     let _ = core::pin::Pin::static_ref(&sc.sc_dev_timeout).add_sec(10);
 }
 
@@ -5525,12 +5524,14 @@ const _: () = {
     assert!(AML_FIELD_ATTRIB == AML_FIELD_ATTR__);
 };
 
-/// Forgets the namespace, its notify list and its region handlers, and the parser's
-/// counters, for a host test that starts the interpreter afresh: the old records are
-/// leaked, never freed (`testing.md`). The caller holds the tests' own lock.
+/// Forgets the namespace, its notify list and its region handlers, the parser's counters
+/// and the acpi thread's queued tasks (which name the namespace's nodes), for a host test
+/// that starts the interpreter afresh: the old records are leaked, never freed
+/// (`testing.md`). The caller holds the tests' own lock.
 #[cfg(any(test, feature = "doubles"))]
 pub fn aml_test_reset(w: &mut AmlLock) {
     core::mem::forget(core::mem::replace(ns_mut(w), Namespace::new()));
+    super::acpi::acpi_taskq_test_reset();
     GLOBAL_LOCK_COUNT.store(0, Ordering::Relaxed);
     ACPI_MAX_OSI.store(OSI_UNKNOWN, Ordering::Relaxed);
     AML_ERROR.store(0, Ordering::Relaxed);

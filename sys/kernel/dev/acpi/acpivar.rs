@@ -83,21 +83,26 @@
 //!   range through [`AcpiAttachArgs::map`]; `aaa_table` is the table's bytes.
 //! - `struct gpe_block`'s handler is a function with an argument the C's `void *` was
 //!   ([`GpeHandler`]: `acpi.c`'s own method node, or a driver's counted handle).
+//! - `struct acpi_taskq` is [`AcpiTaskq`], a `BoxPool` item of the C's `acpiwqpl` pool whose
+//!   `next` link owns the task queued after it (`hal::ds::owned::SlistLink`) and whose
+//!   handler and arguments are one `acpi.rs` `AcpiTask`, where LZ kept the C's function
+//!   pointer and `void *` in a `VecDeque` element whose link was unused.
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32};
 
 use hal::dev::mmio::{DevCache, Mmio, RegBlock, Untyped};
+use hal::ds::owned::SlistLink;
 use hal::mem::malloc::MArc;
-use hal::mem::pool::AnyArc;
+use hal::mem::pool::{AnyArc, BoxPool, Pooled};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Paddr;
 
-use super::acpi::{ACPI_LCK, AmlLock};
+use super::acpi::{ACPI_LCK, ACPIWQPOOL, AcpiTask, AmlLock};
 use super::acpireg::AcpiFadt;
 use super::amltypes::{AmlValueRef, NodeId};
 use crate::dev::bus_dma::DmaRef;
@@ -345,6 +350,35 @@ impl Default for AcpiAttachArgs {
     }
 }
 
+/// `struct acpi_taskq`: a task queued for the acpi thread, an item of the `acpiwqpl` pool
+/// ([`ACPIWQPOOL`]) that the queue (`acpi.rs`'s `ACPI_TASKQ`) owns until `acpi_dotask` has
+/// run it.
+pub struct AcpiTaskq {
+    /// `next`: the task queued after this one, owned through this link.
+    next: SlistLink<AcpiTaskq>,
+    /// `handler(arg0, arg1)`: the work, as data.
+    pub task: AcpiTask,
+}
+
+impl AcpiTaskq {
+    /// A task on no queue yet.
+    pub fn new(task: AcpiTask) -> Self {
+        Self {
+            next: SlistLink::new(),
+            task,
+        }
+    }
+}
+
+impl Pooled for AcpiTaskq {
+    const POOL: &'static BoxPool<Self> = &ACPIWQPOOL;
+}
+
+hal::slist_adapter!(
+    /// `SIMPLEQ_ENTRY(acpi_taskq) next`: the queue's order, the first queued first.
+    pub AcpiTaskqList: AcpiTaskq, next
+);
+
 /// `struct acpi_wakeq`: a device that can wake the machine (`_PRW`).
 pub struct AcpiWakeq {
     /// `q_node`: the device.
@@ -495,7 +529,9 @@ pub struct AcpiSoftc {
     pub sc_wakegpio: AtomicI32,
     /// `gpe_table`: `sc_lastgpe` blocks.
     pub gpe_table: OnceStatic<Vec<GpeBlock>>,
-    /// `sc_threadwaiting`.
+    /// `sc_threadwaiting`: the acpi thread sleeps while it is set; `acpi_wakeup` clears it
+    /// before its `wakeup`. `SeqCst` on both sides: the thread is on the channel's sleep
+    /// queue before it reads the flag (`acpi.rs`, `acpi_thread_wait`).
     pub sc_threadwaiting: AtomicI32,
     /// `sc_gpe_sts`.
     pub sc_gpe_sts: AtomicU32,
