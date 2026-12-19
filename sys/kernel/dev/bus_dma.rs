@@ -683,6 +683,8 @@ pub fn bus_dma_selftest(tag: DmaRef) {
 
     use crate::net::mbuf::{M_DONTWAIT, MT_DATA, m_copyback, m_freem, m_gethdr};
 
+    /// A raw load's shape: `(maxsegsz, boundary, nsegments)` and its expected segments.
+    type Shape<'a> = (usize, usize, usize, &'a [(u64, usize)]);
     const P: usize = PAGE_SIZE;
     let size = 4 * P;
     let mut failed: Option<&str> = None;
@@ -720,7 +722,6 @@ pub fn bus_dma_selftest(tag: DmaRef) {
 
     // Each shape: (maxsegsz, boundary, nsegments) and the segments the raw load must give,
     // as (offset into the memory, length).
-    type Shape<'a> = (usize, usize, usize, &'a [(u64, usize)]);
     let shapes: [Shape<'_>; 3] = [
         (size, 0, 4, &[(0, size)]),
         (
