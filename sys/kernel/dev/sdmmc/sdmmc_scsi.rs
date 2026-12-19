@@ -286,13 +286,12 @@ pub fn sdmmc_scsi_attach(core: &MArc<SdmmcCore>, dev: &DevRef, bus: &mut SdmmcBu
     bus.scbus = Some(sc.clone());
 
     let saa = sdmmc_scsi_saa(&sc);
-    match config_found(dev, &Aux::Typed(&saa), Some(&scsiprint)) {
-        Some(child) => *sc.child.lock() = Some(child),
-        None => {
-            printf(format_args!("{}: can't attach scsibus\n", core.name));
-            bus.scbus = None;
-            sdmmc_scsi_free(Some(sc));
-        }
+    if let Some(child) = config_found(dev, &Aux::Typed(&saa), Some(&scsiprint)) {
+        *sc.child.lock() = Some(child);
+    } else {
+        printf(format_args!("{}: can't attach scsibus\n", core.name));
+        bus.scbus = None;
+        sdmmc_scsi_free(Some(sc));
     }
 }
 

@@ -22,6 +22,7 @@
 //! bus, the cards and the host controller follow with their drivers.
 
 pub mod sdhcreg;
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/sdmmc/sdmmc.c
 pub mod sdmmc;
 pub mod sdmmc_cis;
 pub mod sdmmc_io;

@@ -751,13 +751,17 @@ pub fn sdmmc_intr_establish(
         sdmmc_intr_enable(core, st, fn0);
         core.chip.card_intr_mask(true);
     }
-    let old = core::mem::replace(&mut *core.intrq.lock(), Some(list));
+    let old = core.intrq.lock().replace(list);
     drop(old);
     Some(IntrId(ih))
 }
 
 /// `sdmmc_intr_disestablish`: the handler `id` removed; the last one masks the card
 /// interrupt.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the handle is the caller's no more: disestablishing consumes it, as the C frees ih"
+)]
 pub fn sdmmc_intr_disestablish(core: &SdmmcCore, st: &mut BusState, id: IntrId) {
     if !core.chip.has_card_intr() {
         return;
