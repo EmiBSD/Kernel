@@ -149,9 +149,14 @@
 //! - The metadata buffers that can hold a key disk's `SR_OPT_KEYDISK` item, whose mask key
 //!   is in the clear, are wiped before they are freed: [`sr_meta_save`]'s scratch area
 //!   ([`sr_meta_save_chunks`]: the item `sr_crypto_create_key_disk`'s save writes), the
-//!   bounce of [`sr_rw`] (every metadata read and write, the key disk's included) and
+//!   bounce of [`sr_rw`] (every metadata read and write, the key disk's included),
 //!   [`sr_meta_native_bootprobe`]'s area (every `RAID` partition at boot, a key disk's
-//!   included). The C frees the three as they are (`docs/OPENBSD_BUGS.md`).
+//!   included), the areas of [`sr_meta_native_attach_with`] and [`sr_meta_read_with`] (a
+//!   key disk's partition named as a chunk at assembly: `bioctl -c 1 -l /dev/sdXd`), and the
+//!   optional items: those [`sr_meta_opt_load`] loaded before it refuses one, and a volume's
+//!   in [`sr_discipline_free`] (a key disk's item is the volume's when its partition was
+//!   assembled as a chunk and the level is refused). The C frees them as they are
+//!   (`docs/OPENBSD_BUGS.md`).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -1230,7 +1235,7 @@ pub fn sr_meta_read<G: ProcGlue>(sc: &DevRef, ss: &mut ScState, m: &mut SdMeta) 
 /// entry of the chunk table (by its place among the chunks: an offline or unreadable chunk
 /// counts, one without softraid's magic does not, as the C). Answers the chunks with
 /// metadata, or -1 for corrupt metadata on one of them: an invalid header, an optional item
-/// refused, or a chunk entry outside the table.
+/// refused, or a chunk entry outside the table. The area is wiped before it is freed.
 pub fn sr_meta_read_with(
     sc: &DevRef,
     ss: &mut ScState,
@@ -1240,6 +1245,21 @@ pub fn sr_meta_read_with(
     let Some(mut sm) = MArray::new(M_DEVBUF, M_WAITOK, SR_META_AREA, |_| 0u8) else {
         return 0;
     };
+    let no_disk = sr_meta_read_chunks(sc, ss, m, smd_read, &mut sm);
+    // The area held the first chunk's optional items in the clear (a key disk's mask key):
+    // wiped before it is freed (the C frees it as it is).
+    explicit_bzero(&mut sm);
+    no_disk
+}
+
+/// [`sr_meta_read_with`]'s loop over the chunks, each read into the area `sm`.
+fn sr_meta_read_chunks(
+    sc: &DevRef,
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    smd_read: SrMetaIo<'_>,
+    sm: &mut [u8],
+) -> i32 {
     let mut no_disk = 0;
     let mut got_meta = false;
     let mut cp = 0usize;
@@ -1251,7 +1271,7 @@ pub fn sr_meta_read_with(
             cp += 1; // adjust chunk pointer to match failure
             continue;
         }
-        if smd_read(dev, &mut sm).is_err() {
+        if smd_read(dev, &mut *sm).is_err() {
             // read and translate
             // XXX mark chunk offline, elsewhere!!
             m.chunks[idx].meta.scm_status = BIOC_SDOFFLINE as u32;
@@ -1259,7 +1279,7 @@ pub fn sr_meta_read_with(
             continue;
         }
 
-        let Some(hdr) = pod::view_mut::<SrMetadata>(&mut sm, 0) else {
+        let Some(hdr) = pod::view_mut::<SrMetadata>(sm, 0) else {
             return -1;
         };
         if hdr.ssdi().ssd_magic != SR_MAGIC {
@@ -1274,14 +1294,14 @@ pub fn sr_meta_read_with(
 
         // assume first chunk contains metadata
         if !got_meta {
-            if sr_meta_opt_load(sc, &sm, &mut m.opt).is_err() {
+            if sr_meta_opt_load(sc, sm, &mut m.opt).is_err() {
                 return -1;
             }
             m.md = hdr;
             got_meta = true;
         }
 
-        match SrMetaArea::new(&sm).and_then(|a| a.chunk_at(cp)) {
+        match SrMetaArea::new(sm).and_then(|a| a.chunk_at(cp)) {
             Ok(c) => m.chunks[idx].meta = *c,
             Err(_) => return -1,
         }
@@ -1295,7 +1315,9 @@ pub fn sr_meta_read_with(
 
 /// `sr_meta_opt_load`: the optional items of area `sm` (after its chunk table), each put at
 /// the head of `som` (the C's `SLIST_INSERT_HEAD`, so `som` holds them in reverse), an old
-/// fixed-length item converted to its type's item. Nothing is added unless every item loads.
+/// fixed-length item converted to its type's item. Nothing is added unless every item loads;
+/// the items loaded before a refused one, and the refused one, are wiped before they are freed
+/// (a key disk's `SR_OPT_KEYDISK` item holds its mask key in the clear).
 ///
 /// # Errors
 ///
@@ -1310,8 +1332,27 @@ pub fn sr_meta_opt_load(
     som: &mut Vec<MArray<u8>>,
 ) -> Result<(), SrMetaError> {
     let area = SrMetaArea::new(sm)?;
-    let hl = size_of::<SrMetaOptHdr>();
     let mut loaded = Vec::new();
+    if let Err(e) = sr_meta_opt_load_items(sc, &area, &mut loaded) {
+        // The C keeps what it loaded; refused here, the items go, wiped first.
+        sr_meta_opt_wipe(&mut loaded);
+        return Err(e);
+    }
+
+    for om in loaded {
+        som.insert(0, om);
+    }
+    Ok(())
+}
+
+/// [`sr_meta_opt_load`]'s loop: each optional item of `area` copied into `loaded`, in the
+/// area's order. An item refused for its checksum is wiped before it is freed.
+fn sr_meta_opt_load_items(
+    sc: &DevRef,
+    area: &SrMetaArea<'_>,
+    loaded: &mut Vec<MArray<u8>>,
+) -> Result<(), SrMetaError> {
+    let hl = size_of::<SrMetaOptHdr>();
 
     // Process optional metadata.
     for opt in area.opt_iter() {
@@ -1363,13 +1404,18 @@ pub fn sr_meta_opt_load(
 
                 // Validate checksum.
                 let checksum = pod::view::<SrMetaOptHdr>(&om, 0).map(|h| h.som_checksum);
-                sr_meta_opt_seal(&mut om)?;
+                let sealed = sr_meta_opt_seal(&mut om);
                 let sum = pod::view::<SrMetaOptHdr>(&om, 0).map(|h| h.som_checksum);
+                if let Err(e) = sealed {
+                    explicit_bzero(&mut om);
+                    return Err(e);
+                }
                 if checksum != sum {
                     printf(format_args!(
                         "{}: invalid optional metadata checksum\n",
                         sc.xname()
                     ));
+                    explicit_bzero(&mut om);
                     return Err(SrMetaError::OptChecksum);
                 }
                 om
@@ -1377,11 +1423,15 @@ pub fn sr_meta_opt_load(
         };
         loaded.push(om);
     }
-
-    for om in loaded {
-        som.insert(0, om);
-    }
     Ok(())
+}
+
+/// Optional items `opt` wiped in place: each may be a key disk's `SR_OPT_KEYDISK` item, whose
+/// mask key is in the clear (the C frees them as they are, `docs/OPENBSD_BUGS.md`).
+fn sr_meta_opt_wipe(opt: &mut [MArray<u8>]) {
+    for om in opt {
+        explicit_bzero(om);
+    }
 }
 
 /// `sr_meta_validate`: the header `sm` read from `dev` checked (softraid's magic, the
@@ -2005,7 +2055,7 @@ pub fn sr_meta_native_attach<G: ProcGlue>(
 /// with an older version, or whose second read fails, are marked offline; a missing chunk
 /// is offline already ([`sr_meta_probe`]) and is passed over (the C panics on it and
 /// judges a chunk whose second read failed by the previous chunk's buffer;
-/// `docs/OPENBSD_BUGS.md`).
+/// `docs/OPENBSD_BUGS.md`). The area is wiped before it is freed.
 ///
 /// # Errors
 ///
@@ -2020,6 +2070,21 @@ pub fn sr_meta_native_attach_with(
         sr_error(ss, format_args!("not enough memory for metadata buffer"));
         return Err(Errno::EIO);
     };
+    let rv = sr_meta_native_attach_reads(ss, m, force, smd_read, &mut md);
+    // The area held each chunk's metadata, a key disk's mask key among it when a key disk
+    // is named as a chunk: wiped before it is freed (the C frees it as it is).
+    explicit_bzero(&mut md);
+    rv
+}
+
+/// [`sr_meta_native_attach_with`]'s reads of every chunk's metadata into the area `md`.
+fn sr_meta_native_attach_reads(
+    ss: &mut ScState,
+    m: &mut SdMeta,
+    force: bool,
+    smd_read: SrMetaIo<'_>,
+    md: &mut [u8],
+) -> Result<(), Errno> {
     let mut uuid = SrUuid::default();
     let mut version: u64 = 0;
     let (mut sr, mut not_sr) = (0u32, 0u32);
@@ -2030,11 +2095,11 @@ pub fn sr_meta_native_attach_with(
         if ch.dev == NODEV {
             continue;
         }
-        if smd_read(ch.dev, &mut md).is_err() {
+        if smd_read(ch.dev, &mut *md).is_err() {
             sr_error(ss, format_args!("could not read native metadata"));
             return Err(Errno::EIO);
         }
-        let h = SrMetaArea::new(&md).map_err(|_| Errno::EIO)?.header();
+        let h = SrMetaArea::new(md).map_err(|_| Errno::EIO)?.header();
         if h.ssdi().ssd_magic == SR_MAGIC {
             sr += 1;
             ch.meta.scmi_mut().scm_chunk_id = h.ssdi().ssd_chunk_id;
@@ -2074,12 +2139,12 @@ pub fn sr_meta_native_attach_with(
             }
             // A chunk read again in vain is offline (the C goes on with the buffer of
             // the chunk before it).
-            let ondisk = if smd_read(ch.dev, &mut md).is_err() {
+            let ondisk = if smd_read(ch.dev, &mut *md).is_err() {
                 sr_warn(ss, format_args!("could not read native metadata"));
                 None
             } else {
                 Some(
-                    SrMetaArea::new(&md)
+                    SrMetaArea::new(md)
                         .map_err(|_| Errno::EIO)?
                         .header()
                         .ssd_ondisk,
@@ -3483,6 +3548,8 @@ pub fn sr_discipline_free(sd: &SdRef, ss: &mut ScState) {
     {
         let mut m = sd.meta.write();
         m.chunks.clear();
+        // A key disk's item holds its mask key in the clear: wiped before it is freed.
+        sr_meta_opt_wipe(&mut m.opt);
         m.opt.clear();
         m.retired.clear();
     }
@@ -7096,6 +7163,26 @@ mod tests {
         let mut som = alloc::vec::Vec::new();
         assert_eq!(sr_meta_opt_load(test, &a, &mut som), Ok(()));
         assert_eq!(&som[0][..], &good[..]);
+    }
+
+    #[test]
+    fn optional_items_are_wiped_in_place_before_they_are_freed() {
+        // A key disk's `SR_OPT_KEYDISK` item holds the mask key in the clear
+        // (docs/OPENBSD_BUGS.md): `sr_discipline_free` and `sr_meta_opt_load`'s refusals
+        // free the items only after this has zeroed each of them, header and body. The
+        // frees themselves cannot be observed; the wipe can.
+        crate::testutil::install();
+        let mut key = var_item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>(), 0x5a);
+        sr_meta_opt_seal(&mut key).expect("sealed");
+        let mut items = std::vec![key, var_item(SR_OPT_BOOT, size_of::<SrMetaBoot>(), 0xa5)];
+        let lens: StdVec<usize> = items.iter().map(|om| om.len()).collect();
+        assert!(items.iter().all(|om| om.iter().any(|&b| b != 0)));
+        sr_meta_opt_wipe(&mut items);
+        assert_eq!(items.iter().map(|om| om.len()).collect::<StdVec<_>>(), lens);
+        assert!(
+            items.iter().all(|om| om.iter().all(|&b| b == 0)),
+            "every byte zeroed"
+        );
     }
 
     #[test]
