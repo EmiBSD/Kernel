@@ -489,8 +489,10 @@ impl XsMap {
         })
     }
 
-    /// `bus_dmamap_load(t, map, xs->data, len, NULL, (dir) | BUS_DMA_NOWAIT)` (both callers
-    /// load without sleeping): the first `len` bytes of `xs`'s data loaded and `xs` kept
+    /// `bus_dmamap_load(t, map, xs->data, len, NULL, (dir) | BUS_DMA_NOWAIT)`, never sleeping:
+    /// vioblk(4) and vioscsi(4) load so in the C; mpi(4), nvme(4) and ahci(4) sleep in the C
+    /// unless the transfer says not to (`SCSI_NOSLEEP`, `ATA_F_NOWAIT`) and load here under
+    /// their `IPL_BIO` locks, a deviation of each: the first `len` bytes of `xs`'s data loaded and `xs` kept
     /// until [`XsMap::unload`]. `len` 0 keeps `xs` with nothing loaded (the module's
     /// deviations). `EINVAL` with the transfer back when it has no data or `len` is past it
     /// (stricter than the C, which trusts `datalen`); the tag's error with the transfer

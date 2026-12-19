@@ -60,6 +60,12 @@
 //!   did not stop (`Err("CR")`, `Err("FR")`) for the C's 1 and 2; `ahci_port_read_ncq_error`
 //!   returns the errored slot. `ahci_default_port_start` returns nothing: it cannot fail, so
 //!   the C's "failed to start" branches after it are not written.
+//! - A transfer's data map is always loaded without sleeping ([`XsMap::load`] is
+//!   `BUS_DMA_NOWAIT`), where the C sleeps unless `ATA_F_NOWAIT` (ahci.c:1778-1779): the
+//!   load runs under the port's `IPL_BIO` mutex, and a load short of resources fails the
+//!   command (`"error %d loading dmamap"`) instead of sleeping. No sleep is allowed under
+//!   that mutex, and each slot's map takes its resources when the port is allocated
+//!   (`ahci_port_alloc`'s `XsMap::create`, `BUS_DMA_ALLOCNOW`).
 //! - `ahci_ata_get_xfer` and `ahci_ata_cmd` on a port that is not there answer no slot and a
 //!   failed command where the C follows a `NULL` port.
 //! - Kept as the C (docs/OPENBSD_BUGS.md): `ahci_port_intr` reports "unable to softreset"
