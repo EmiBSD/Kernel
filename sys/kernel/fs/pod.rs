@@ -58,6 +58,7 @@ macro_rules! pod_view {
         const _: () = assert!(::core::mem::align_of::<$t>() == 1);
     };
 }
+#[cfg(any(feature = "msdosfs", feature = "cd9660", feature = "udf"))]
 pub(crate) use pod_view;
 /* </CODE> */
 

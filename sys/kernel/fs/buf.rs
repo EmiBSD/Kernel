@@ -1574,6 +1574,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "freed with a driver's callback pending")]
     fn a_buffer_is_not_freed_with_a_shared_callback_pending() {
+        crate::testutil::install();
         fn shared(_: &AnyArc, _: BufRef, _: u32) {}
         let owner = hal::mem::malloc::MArc::new(2, hal::mem::malloc::M_NOWAIT, 0u32);
         let owner = hal::mem::malloc::MArc::erase(owner.expect("memory"));

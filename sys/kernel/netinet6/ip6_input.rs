@@ -1457,7 +1457,7 @@ fn ip6_pullexthdr(m: &Mbuf, off: usize, nxt: i32) -> Option<MbufBox> {
         nxt,
         IPPROTO_DSTOPTS | IPPROTO_ROUTING | IPPROTO_HOPOPTS | IPPROTO_AH
     ) {
-        crate::printf::printf(format_args!("ip6_pullexthdr: invalid nxt={nxt}\n"));
+        crate::base::prf::printf(format_args!("ip6_pullexthdr: invalid nxt={nxt}\n"));
     }
 
     let pktlen = m.m_pkthdr().len.get().max(0) as usize;
