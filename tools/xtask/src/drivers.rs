@@ -674,7 +674,7 @@ fn use_tree(
                 if let Some(Tok::Ident(alias)) = toks.get(*j + 1)
                     && prefix.len() > depth
                 {
-                    out.insert(plain(alias).to_string(), prefix.join("::"));
+                    out.insert(plain(alias).to_string(), leaf_path(prefix));
                     prefix.truncate(depth);
                 }
                 *j += 2;
@@ -700,12 +700,17 @@ fn use_tree(
                 return;
             }
             Tok::Punct(',' | '}' | ';') => {
-                if prefix.len() > depth
-                    && let Some(last) = prefix.last()
-                    && last != "self"
-                    && last != "*"
-                {
-                    out.insert(last.clone(), prefix.join("::"));
+                if prefix.len() > depth {
+                    // `{self}` imports the prefix itself, under its last segment's name
+                    // (`use hal::cpu::trap::{self}` names `trap`, the path `hal::cpu::trap`).
+                    let name = match prefix.as_slice() {
+                        [.., parent, last] if last == "self" => Some(parent),
+                        [.., last] if last != "self" => Some(last),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        out.insert(name.clone(), leaf_path(prefix));
+                    }
                 }
                 prefix.truncate(depth);
                 return;
@@ -713,6 +718,14 @@ fn use_tree(
             _ => {}
         }
         *j += 1;
+    }
+}
+
+/// The path a `use` leaf names: the prefix, without a last `self` (`a::b::{self}` is `a::b`).
+fn leaf_path(prefix: &[String]) -> String {
+    match prefix {
+        [head @ .., last] if last == "self" => head.join("::"),
+        _ => prefix.join("::"),
     }
 }
 
@@ -1682,6 +1695,46 @@ fn f() { if hal::cpu::ncpus() > 1 {} hal::cpu::trap::db_console(); hal::cpu::tra
             );
         }
         assert_eq!(f.len(), 4, "{f:?}");
+    }
+
+    #[test]
+    fn rule_4_a_self_import_names_its_prefix() {
+        // `{self}` imports the module itself: the prefix is what the file names, so a
+        // plain driver's `trap::db_enter()` after `use hal::cpu::trap::{self}` is refused.
+        let plain = "sys/kernel/dev/pv/x.rs";
+        for src in [
+            "use hal::cpu::trap::{self};\nfn f() { trap::db_enter(); }\n",
+            "use hal::cpu::trap::{self, db_console};\nfn f() { trap::db_enter(); }\n",
+            "use hal::cpu::trap::{self as t};\nfn f() { t::db_enter(); }\n",
+            "use hal::cpu::{self};\nfn f() { cpu::smccc::Conduit; }\n",
+        ] {
+            let f = check_paths(plain, src);
+            assert!(
+                f.iter()
+                    .any(|m| m.contains("names `hal::cpu::trap`;")
+                        || m.contains("names `hal::cpu`;")),
+                "{src}: {f:?}"
+            );
+            assert!(f.iter().all(|m| !m.contains("self")), "{src}: {f:?}");
+        }
+        // The F2 name beside it is still allowed alone.
+        assert_eq!(
+            check_paths(plain, "use hal::cpu::trap::{self, db_console};\n").len(),
+            1
+        );
+        // agintc.rs's table entry is `cpu`: the module itself is allowed there.
+        let agintc = "sys/kernel/dev/arm64/agintc.rs";
+        let src = "use hal::cpu::{self};\nfn f() { cpu::icc::read_iar(); }\n";
+        assert!(
+            check_paths(agintc, src).is_empty(),
+            "{:?}",
+            check_paths(agintc, src)
+        );
+        // And the map names the module under its own name.
+        let uses = use_map("use hal::cpu::trap::{self, db_console};\nuse a::b::{self as c};\n");
+        assert_eq!(uses["trap"], "hal::cpu::trap");
+        assert_eq!(uses["db_console"], "hal::cpu::trap::db_console");
+        assert_eq!(uses["c"], "a::b");
     }
 
     #[test]
