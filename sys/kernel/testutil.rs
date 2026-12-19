@@ -605,7 +605,7 @@ pub const KTHREAD_CREATE_FAILS: &[u8] = b"tkthread-fails";
 impl TestKthread {
     /// `kthread_create` of a ticket: a host thread running `kernel::proc::thread::run`;
     /// [`KTHREAD_CREATE_FAILS`] fails as `fork1` can (`EAGAIN`), for the failure paths.
-    fn create(name: &'static [u8], ticket: usize) -> Result<(), Errno> {
+    fn create(name: &[u8], ticket: usize) -> Result<(), Errno> {
         if name == KTHREAD_CREATE_FAILS {
             return Err(Errno::EAGAIN);
         }
