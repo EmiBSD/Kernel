@@ -269,7 +269,6 @@
 //!   block, as the hand-written `make_softc` did.
 
 use alloc::boxed::Box;
-use core::any::Any;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -451,19 +450,6 @@ pub struct WsMouseArgs {
     /// `accessops` with `accesscookie`: the mouse's operations, made for the wsmouse that
     /// attaches, given the parent's node.
     pub ops: fn(&DevRef) -> Box<dyn WsMouse>,
-}
-
-impl WsMouseArgs {
-    /// The bus's arguments, when they are a mouse's.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a WsMouseArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<WsMouseArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
-    }
 }
 
 /// config(8)'s `wsmousedev` attribute: the bus a pointer driver offers its wsmouse on, for its

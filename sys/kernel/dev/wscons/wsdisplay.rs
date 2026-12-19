@@ -290,7 +290,6 @@
 //!   hand-written `make_softc` did.
 
 use alloc::boxed::Box;
-use core::any::Any;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -542,19 +541,6 @@ pub struct WsDisplayArgs {
     pub ops: fn(&DevRef) -> Box<dyn WsDisplay>,
     /// `defaultscreens`: screens to create (0: [`wsdisplay_defaultscreens`]).
     pub defaultscreens: u32,
-}
-
-impl WsDisplayArgs {
-    /// The bus's arguments, when they are a display's.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a WsDisplayArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<WsDisplayArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
-    }
 }
 
 /// config(8)'s `wsemuldisplaydev` attribute: the bus a display driver offers its wsdisplay on, for its

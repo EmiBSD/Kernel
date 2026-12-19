@@ -277,7 +277,6 @@
 //!   of `hal::prf::log`.
 
 use alloc::boxed::Box;
-use core::any::Any;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicUsize, Ordering};
@@ -741,19 +740,6 @@ pub struct WsKbdArgs {
     /// `audiocookie`: the audio device the volume keys control
     /// (`crate::dev::audio::wskbd_set_mixervolume_dev`).
     pub audiocookie: usize,
-}
-
-impl WsKbdArgs {
-    /// The bus's arguments, when they are a keyboard's.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a WsKbdArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<WsKbdArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
-    }
 }
 
 /// config(8)'s `wskbddev` attribute: the bus a keyboard driver offers its wskbd on, for its

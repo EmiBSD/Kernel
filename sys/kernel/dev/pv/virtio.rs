@@ -230,7 +230,6 @@
 //!   [`Virtqueue::dump`].
 
 use alloc::boxed::Box;
-use core::any::Any;
 use core::sync::atomic::{AtomicBool, Ordering, fence};
 
 use hal::dev::dma::{DmaBuf, DmaMemory, DmaReq, DmaSeg, DmaSync};
@@ -243,7 +242,7 @@ use crate::base::prf::printf;
 use crate::dev::bus_dma::DmaTag;
 #[cfg(any(test, feature = "doubles"))]
 use crate::dev::bus_dma::FakeDma;
-use crate::dev::device::{Aux, Bus, DevRef, M_DEVBUF, UnitTable};
+use crate::dev::device::{Bus, DevRef, M_DEVBUF, UnitTable};
 use crate::dev::pv::virtioreg::{
     VIRTIO_CONFIG_DEVICE_STATUS_ACK, VIRTIO_CONFIG_DEVICE_STATUS_DRIVER,
     VIRTIO_CONFIG_DEVICE_STATUS_DRIVER_OK, VIRTIO_CONFIG_DEVICE_STATUS_RESET,
@@ -288,19 +287,6 @@ pub struct VirtioArgs {
     /// `(struct virtio_softc *)parent`: the parent's transport, made for the child that
     /// attaches, given the parent's node.
     pub transport: fn(&DevRef) -> Box<dyn VirtioTransport>,
-}
-
-impl VirtioArgs {
-    /// The bus's arguments, when they are a virtio transport's.
-    pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a VirtioArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<VirtioArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
-    }
 }
 
 /// config(8)'s `virtio` attribute: the bus a virtio transport offers its child on, for a
@@ -2337,7 +2323,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::dev::device::{DV_DULL, Devclass, Driver, Ident, Match, Typed};
+    use crate::dev::device::{Aux, DV_DULL, Devclass, Driver, Ident, Match, Typed};
     use crate::dev::pv::virtioreg::VIRTIO_F_ANY_LAYOUT;
 
     /// Indirect descriptors and event indexes as the device offers them.
@@ -3113,10 +3099,10 @@ mod tests {
             transport: fake_transport,
         };
         let aux = Aux::Typed(&va);
-        let got = VirtioArgs::of_aux(&aux).expect("a virtio argument");
+        let got = aux.downcast_ref::<VirtioArgs>().expect("a virtio argument");
         assert_eq!((got.devid, got.nintr), (4, 1));
-        assert!(VirtioArgs::of_aux(&Aux::Legacy(0x1234)).is_none());
-        assert!(VirtioArgs::of_aux(&Aux::Typed(&5u32)).is_none());
+        assert!(Aux::Legacy(0x1234).downcast_ref::<VirtioArgs>().is_none());
+        assert!(Aux::Typed(&5u32).downcast_ref::<VirtioArgs>().is_none());
     }
 
     #[test]

@@ -29875,7 +29875,7 @@ kind = "moved"
 lz = "sys/arch/arm64/dev/mainbus.rs::fdt_args"
 native = []
 kind = "dropped"
-reason = "the void *aux cast: the bus hands a typed FdtArgs under Aux::Typed, read back with FdtArgs::of_aux"
+reason = "the void *aux cast: the bus hands a typed FdtArgs under Aux::Typed, read back with Aux::downcast_ref (Typed's, for a Driver on the Fdt bus; FdtArgs::of_aux until N7.14b)"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/mainbus.rs::cells_alloc"
 native = []
@@ -30364,8 +30364,8 @@ reason = "(struct simplebus_softc *)self: the kernel's softc (Simplebus) holds n
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/simplebus.rs::fdt_args"
-native = ["sys/kernel/dev/arm64/fdt.rs::FdtArgs::of_aux"]
-kind = "renamed"
+native = ["sys/kernel/dev/device.rs::Aux::downcast_ref"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/simplebus.rs::private_softc"

@@ -596,7 +596,7 @@ pub(crate) mod tests {
             MArc::erase(MArc::new(M_DEVBUF, M_NOWAIT, ()).expect("softc"))
         }
         fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-            let Some(fa) = FdtArgs::of_aux(aux) else {
+            let Some(fa) = aux.downcast_ref::<FdtArgs>() else {
                 return 0;
             };
             let mut buf = [0u8; 16];
@@ -612,7 +612,7 @@ pub(crate) mod tests {
             i32::from(yes)
         }
         fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-            let fa = FdtArgs::of_aux(aux).expect("an FDT child");
+            let fa = aux.downcast_ref::<FdtArgs>().expect("an FDT child");
             assert!(MArc::ptr_eq(&fa.bus, softc_bus(dev)) || fa.bus.parent().is_some());
             printf(format_args!("\n"));
             LOG.lock()
