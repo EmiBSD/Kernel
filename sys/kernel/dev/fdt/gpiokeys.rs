@@ -60,8 +60,9 @@
 //! ## Redesign
 //! - `gpiokeys_ca`/`gpiokeys_cd` -> [`GpiokeysDriver`], a [`Driver`] on the [`Fdt`] bus
 //!   (decision 45) handed the bus's [`FdtArgs`], generic over the process glue for the power
-//!   button's signal to init (`kernel::base::reboot::powerbutton_event`); `cfdata[]`'s row 50
-//!   names it over `bsd`'s glue with a stub `Cfdriver` (`bsd`'s arm64 `conf/ioconf.rs`).
+//!   button's signal to init (`kernel::base::reboot::powerbutton_event`), which it hands to
+//!   [`gpiokeys_attach`] as a plain function; `cfdata[]`'s row 50 names it over `bsd`'s glue
+//!   with a stub `Cfdriver` (`bsd`'s arm64 `conf/ioconf.rs`).
 //! - `struct gpiokeys_softc` (LZ: `#[repr(C)]` with `Cell`s, an intrusive `SLIST` of leaked
 //!   `Box`es, a raw softc cast in the attach) -> [`GpiokeysCore`], leaked once, after the
 //!   keys are read: the sensor device, the name the handlers are established under and the
@@ -74,7 +75,9 @@
 //!   `Option<`[`KeyFunc`]`>`; `key_pin` (a `malloc`ed copy of `gpios`) -> `ofw_gpio`'s
 //!   [`Cells`] read in place from the device tree; the label is read in place too (no
 //!   `M_TEMP` copy); `key_ih` is the attach's local (nothing else reads it); `key_state` an
-//!   atomic (the interrupt and the sensor task may both touch a key).
+//!   atomic (the interrupt and the sensor task may both touch a key); each key holds the
+//!   power-button event the attach was given (`event`), so its interrupt handler is one
+//!   function whatever the glue.
 //! - The `void *` callbacks (`gpiokeys_intr`, `gpiokeys_update_key` as a sensor task) ->
 //!   the kernel's [`IntrHandler::Shared`] and `sensor_task_register_shared` over the key's
 //!   counted handle, named back by its type (LZ: the word form of `sensor_task_register`
@@ -154,6 +157,8 @@ pub struct Key {
     func: Option<KeyFunc>,
     /// `key_wakeup`: the key may wake the machine from suspend.
     wakeup: bool,
+    /// What a release of the power key calls: `powerbutton_event` for the glue.
+    event: fn(),
 }
 
 /// `struct gpiokeys_softc`, leaked once per attach.
@@ -205,13 +210,14 @@ impl<G: ProcGlue> Driver for GpiokeysDriver<G> {
         gpiokeys_match(fa)
     }
     fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &GpiokeysDev, fa: &FdtArgs) {
-        gpiokeys_attach::<G>(dev, fa);
+        let _ = gpiokeys_attach(dev.xname_bytes(), fa, powerbutton_event::<G>);
     }
 }
 
 /// One child of `gpiokeys_attach`'s first loop: the key at `node` and its label, or `None`
-/// for a child with no `linux,code` or no `gpios`. A lid switch's sensor is described.
-fn gpiokeys_key(node: i32) -> Option<(Key, Option<&'static [u8]>)> {
+/// for a child with no `linux,code` or no `gpios`. A lid switch's sensor is described; a
+/// power key's release calls `event`.
+fn gpiokeys_key(node: i32, event: fn()) -> Option<(Key, Option<&'static [u8]>)> {
     let code = OF_getpropint(node, b"linux,code", u32::MAX);
     if code == u32::MAX {
         return None;
@@ -230,6 +236,7 @@ fn gpiokeys_key(node: i32) -> Option<(Key, Option<&'static [u8]>)> {
         sensor: Ksensor::new(),
         func: None,
         wakeup: false,
+        event,
     };
     match (input_type, code) {
         (GPIOKEYS_EV_SW, GPIOKEYS_SW_LID) => {
@@ -246,9 +253,10 @@ fn gpiokeys_key(node: i32) -> Option<(Key, Option<&'static [u8]>)> {
     Some((key, label))
 }
 
-/// `gpiokeys_attach`: one key per child node with a `linux,code` and `gpios`, each key
-/// with a function started on its interrupt or polled by the sensor task.
-pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
+/// `gpiokeys_attach` of the device named `xname`: one key per child node with a `linux,code`
+/// and `gpios`, each key with a function started on its interrupt or polled by the sensor
+/// task; a power key's release calls `event`. The device's state, leaked, is returned.
+pub fn gpiokeys_attach(xname: &[u8; 16], fa: &FdtArgs, event: fn()) -> &'static GpiokeysCore {
     let mut have_labels = false;
     let mut have_sensors = false;
 
@@ -270,7 +278,7 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
         let this = node;
         node = OF_peer(node);
 
-        let Some((key, label)) = gpiokeys_key(this) else {
+        let Some((key, label)) = gpiokeys_key(this, event) else {
             continue;
         };
         gpio_controller_config_pin(key.pin, GPIO_CONFIG_INPUT);
@@ -298,7 +306,7 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
         M_WAITOK,
         GpiokeysCore {
             sensordev: Ksensordev::new(),
-            xname: *dev.xname_bytes(),
+            xname: *xname,
             keys,
         },
     ) else {
@@ -328,7 +336,7 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
                 key.pin,
                 IPL_BIO | wakeup,
                 None,
-                IntrHandler::Shared(gpiokeys_intr::<G>, MArc::erase(key.clone())),
+                IntrHandler::Shared(gpiokeys_intr, MArc::erase(key.clone())),
                 sc.xname(),
             )
         };
@@ -353,6 +361,7 @@ pub fn gpiokeys_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
         printf(format_args!(": no keys"));
     }
     printf(format_args!("\n"));
+    sc
 }
 
 /// The key a handler's or a task's handle names (`gpiokeys_attach` made it a [`Key`]).
@@ -396,27 +405,27 @@ fn gpiokeys_update_key(key: &Key) {
     }
 }
 
-/// `gpiokeys_power_button`: a release of the power key is a power-button event (`event`,
-/// `powerbutton_event` for the glue).
-fn gpiokeys_power_button(key: &Key, event: fn()) {
+/// `gpiokeys_power_button`: a release of the power key is a power-button event (the key's
+/// `event`, `powerbutton_event` for the glue).
+fn gpiokeys_power_button(key: &Key) {
     let state = gpio_controller_get_pin(key.pin);
 
     if state != key.state.load(Ordering::Relaxed) {
         /* Ignore presses, handle releases. */
         if state == 0 {
-            event();
+            (key.event)();
         }
         key.state.store(state, Ordering::Relaxed);
     }
 }
 
 /// `gpiokeys_intr`: a key's interrupt runs its function.
-fn gpiokeys_intr<G: ProcGlue>(arg: &AnyArc, _irq: &InIrq) -> i32 {
+fn gpiokeys_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     let key = key_of(arg);
 
     match key.func {
         Some(KeyFunc::Update) => gpiokeys_update_key(key),
-        Some(KeyFunc::PowerButton) => gpiokeys_power_button(key, powerbutton_event::<G>),
+        Some(KeyFunc::PowerButton) => gpiokeys_power_button(key),
         None => {}
     }
     1
@@ -431,23 +440,42 @@ mod tests {
     // `ofw_gpio`'s tests).
 
     use core::sync::atomic::AtomicUsize;
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
     use std::vec::Vec;
 
     use hal::mem::malloc::M_NOWAIT;
 
     use super::*;
+    use crate::dev::arm64::fdt::FdtBus;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, install};
     use crate::dev::ofw::ofw_gpio::{GpioController, gpio_controller_register};
+    use crate::dev::sensors::{sensor_find, sensordev_get, sensors_lock};
     use crate::testutil;
 
-    /// A controller's softc: the level each of its pins reads.
+    /// A controller's softc: the level each of its pins reads, and the pins read, in order.
     #[derive(Default)]
-    struct Levels([AtomicI32; 4]);
+    struct Levels([AtomicI32; 4], Mutex<Vec<u32>>);
+
+    impl Levels {
+        fn reads(&self) -> Vec<u32> {
+            self.1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+    }
 
     fn get(cookie: &AnyArc, spec: Cells<'_>) -> i32 {
         let levels = cookie.downcast_ref::<Levels>().unwrap();
-        levels.0[spec.get(0).unwrap() as usize].load(Ordering::Relaxed)
+        let pin = spec.get(0).unwrap();
+        levels
+            .1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(pin);
+        levels.0[pin as usize].load(Ordering::Relaxed)
     }
 
     /// The tree: the controller `/gpio` with phandle `ph` and two cells, and `/keys`
@@ -498,25 +526,42 @@ mod tests {
     }
 
     fn key(path: &[u8]) -> Key {
-        gpiokeys_key(OF_finddevice(path)).unwrap().0
+        gpiokeys_key(OF_finddevice(path), pressed).unwrap().0
+    }
+
+    /// The attach arguments of `/keys`.
+    fn keys_args() -> FdtArgs {
+        FdtArgs::of_node(OF_finddevice(b"/keys"), &FdtBus::root(), 2, 2)
+    }
+
+    fn xname(name: &[u8]) -> [u8; 16] {
+        let mut x = [0u8; 16];
+        x[..name.len()].copy_from_slice(name);
+        x
+    }
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
     fn the_keys_and_their_labels_are_read_from_the_tree() {
         testutil::install();
         let _t = install(tree(0xc100, b"gpio-keys\0"));
-        let keys = OF_finddevice(b"/keys");
-        let fa = FdtArgs::of_node(keys, &crate::dev::arm64::fdt::FdtBus::root(), 2, 2);
-        assert_eq!(gpiokeys_match(&fa), 1);
+        assert_eq!(gpiokeys_match(&keys_args()), 1);
 
-        let (lid, label) = gpiokeys_key(OF_finddevice(b"/keys/lid")).unwrap();
+        let (lid, label) = gpiokeys_key(OF_finddevice(b"/keys/lid"), pressed).unwrap();
         assert_eq!(label, Some(&b"Lid\0"[..]));
         assert_eq!((lid.func, lid.wakeup), (Some(KeyFunc::Update), true));
         assert_eq!(lid.sensor.r#type.get(), SENSOR_INDICATOR);
         assert_eq!(&lid.sensor.desc.get()[..9], b"lid open\0");
         assert_eq!((lid.pin.len(), lid.pin.get(1)), (3, Some(1)));
 
-        let (power, label) = gpiokeys_key(OF_finddevice(b"/keys/power")).unwrap();
+        let (power, label) = gpiokeys_key(OF_finddevice(b"/keys/power"), pressed).unwrap();
         assert_eq!(label, Some(&b"Power\0"[..]));
         assert_eq!((power.input_type, power.code), (GPIOKEYS_EV_KEY, 116));
         assert_eq!(
@@ -524,11 +569,11 @@ mod tests {
             (Some(KeyFunc::PowerButton), false)
         );
 
-        let (other, label) = gpiokeys_key(OF_finddevice(b"/keys/other")).unwrap();
+        let (other, label) = gpiokeys_key(OF_finddevice(b"/keys/other"), pressed).unwrap();
         assert_eq!((other.func, label), (None, None));
 
-        assert!(gpiokeys_key(OF_finddevice(b"/keys/nocode")).is_none());
-        assert!(gpiokeys_key(OF_finddevice(b"/keys/nogpios")).is_none());
+        assert!(gpiokeys_key(OF_finddevice(b"/keys/nocode"), pressed).is_none());
+        assert!(gpiokeys_key(OF_finddevice(b"/keys/nogpios"), pressed).is_none());
     }
 
     #[test]
@@ -566,7 +611,7 @@ mod tests {
         // Pressed: nothing; released: one event; the same level again: nothing.
         for (level, events) in [(1, 0), (0, 1), (0, 1), (1, 1), (0, 2)] {
             levels.0[2].store(level, Ordering::Relaxed);
-            gpiokeys_power_button(&power, pressed);
+            gpiokeys_power_button(&power);
             assert_eq!(
                 PRESSED.load(Ordering::Relaxed) - before,
                 events,
@@ -589,6 +634,106 @@ mod tests {
             assert_eq!(power.state.load(Ordering::Relaxed), 0);
             assert_eq!(power.sensor.value.get(), 0);
         }
+    }
+
+    /// This file's attach tests' power-button events (the other tests count `PRESSED`).
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+
+    fn released() {
+        RELEASED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The attach over QEMU `virt`'s shape: `gpio-keys` on a controller with no interrupts
+    /// (no `gc_intr_establish`), so each key with a function is handed to the sensor task,
+    /// the newest first. The power key's task is `gpiokeys_update_key`'s, which leaves it
+    /// alone: neither a press nor a release is a power-button event (gpiokeys.c:192-193,
+    /// bug 1713, kept).
+    #[test]
+    fn without_interrupts_the_keys_are_polled_and_the_power_key_does_nothing() {
+        let _s = crate::dev::sensors::tests::setup();
+        let _t = install(tree(0xc500, b"gpio-keys\0"));
+        // The clock moves only here while the test runs: a second's ticks of another test
+        // would run the tasks again between the checks.
+        let _c = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let levels = controller();
+        // The lid open (its pin clear), the power key pressed.
+        levels.0[1].store(0, Ordering::Relaxed);
+        levels.0[2].store(1, Ordering::Relaxed);
+
+        // The labels in the tree's order (`sensordev_install` may add its `hotplug` stub's
+        // line, once per process, before the attach's end of line).
+        let line = ": \"Lid\", \"Power\"";
+        let before = testutil::printf_count_here(line);
+        let sc = gpiokeys_attach(&xname(b"gpiokeys0"), &keys_args(), released);
+        assert_eq!(testutil::printf_count_here(line), before + 1);
+
+        // The keys in the tree's order; the children with no code or no pin are none.
+        let present: Vec<bool> = sc.keys.iter().map(Option::is_some).collect();
+        assert_eq!(present, [true, true, true, false, false]);
+        let (Some(lid), Some(power)) = (&sc.keys[0], &sc.keys[1]) else {
+            panic!("the lid switch and the power key");
+        };
+        // The keys and the sensor task each hold the power key and the lid switch; the key of
+        // another code has no function and nothing else holds it.
+        assert_eq!(MArc::count(power), 2);
+        assert_eq!(MArc::count(lid), 2);
+        assert_eq!(MArc::count(sc.keys[2].as_ref().unwrap()), 1);
+
+        // The lid switch's sensor device is installed under the device's name.
+        {
+            let w = sensors_lock();
+            let num = sc.sensordev.num.get();
+            let sd = sensordev_get(&w, num).unwrap();
+            assert!(core::ptr::eq(sd, &sc.sensordev));
+            assert_eq!(&sd.xname.get()[..10], b"gpiokeys0\0");
+            let s = sensor_find(&w, num, SENSOR_INDICATOR, 0).unwrap();
+            assert!(core::ptr::eq(s, &lid.sensor));
+        }
+
+        // The tasks' first runs, on the sensors' queue: the power key's first (it was
+        // registered first, the newest key first), then the lid switch's.
+        wait_until("the first runs", || lid.sensor.value.get() == 1);
+        assert_eq!(levels.reads(), [2, 1]);
+        assert_eq!(power.state.load(Ordering::Relaxed), 0);
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
+
+        // A second later the power key is released (and the lid closed, to see the runs).
+        levels.0[2].store(0, Ordering::Relaxed);
+        levels.0[1].store(1, Ordering::Relaxed);
+        for _ in 0..=100 {
+            crate::time::timeout::tick_once();
+        }
+        wait_until("the second runs", || lid.sensor.value.get() == 0);
+        assert_eq!(levels.reads(), [2, 1, 2, 1]);
+        assert_eq!(power.state.load(Ordering::Relaxed), 0);
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
+        // The lid open again: the later runs (other tests' ticks) do nothing.
+        levels.0[1].store(0, Ordering::Relaxed);
+    }
+
+    /// A node with no usable key: `: no keys`, and no sensor device.
+    #[test]
+    fn a_node_without_keys_says_so() {
+        let _s = crate::dev::sensors::tests::setup();
+        let mut b = FdtBuilder::new();
+        b.begin(b"");
+        b.begin(b"keys");
+        b.prop(b"compatible", b"gpio-keys\0");
+        b.begin(b"nocode");
+        b.prop_cells(b"gpios", &[0xc600, 0, 0]);
+        b.end();
+        b.end();
+        b.end();
+        let _t = install(b.finish());
+
+        let line = ": no keys\n";
+        let before = testutil::printf_count_here(line);
+        let sc = gpiokeys_attach(&xname(b"gpiokeys1"), &keys_args(), released);
+        assert_eq!(testutil::printf_count_here(line), before + 1);
+        assert!(sc.keys.iter().all(Option::is_none));
+        assert_eq!(sc.sensordev.xname.get(), [0; 16]);
     }
 }
 /* </TESTS> */

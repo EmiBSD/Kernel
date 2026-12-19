@@ -855,10 +855,11 @@ pub fn sensors_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // The device numbers and the sensors' order and numbers as the C's walks give them,
     // hw.sensors's two structures byte for byte and its refusals, the refresh task's runs,
-    // quiesce and end.
+    // quiesce and end. A driver's test that installs a device or waits for its refresh task
+    // takes the same lock through [`setup`] (gpiokeys(4)'s attach).
 
     use std::sync::{Mutex, MutexGuard};
     use std::vec::Vec;
@@ -868,9 +869,11 @@ mod tests {
     use super::*;
     use crate::testutil;
 
-    /// The tests share the process's one device list.
-    fn setup() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
+    /// The tests share the process's one device list and its quiesce flag.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    /// The device list empty and the sensors running, for the guard's life.
+    pub(crate) fn setup() -> MutexGuard<'static, ()> {
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         testutil::install();
         sensors_test_reset();
