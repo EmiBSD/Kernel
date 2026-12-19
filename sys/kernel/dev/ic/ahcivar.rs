@@ -376,6 +376,16 @@ pub(crate) struct FakePort {
     pub(crate) present: bool,
     /// The `CI` writes, in order.
     pub(crate) issued: std::vec::Vec<u32>,
+    /// The indexes in `issued` of the `CI` writes left on the chip whatever `mode` says.
+    pub(crate) hang: std::vec::Vec<usize>,
+    /// A `CI` write made while `CMD.ST` is clear is dropped, as a controller may (AHCI 1.3.1
+    /// leaves such a write unspecified: `PxCI` is valid only while `PxCMD.ST` is set); it is
+    /// still counted in `issued`. Otherwise the controller keeps its bits and runs them when
+    /// ST is set (`kept`).
+    pub(crate) st_gate: bool,
+    /// The `CI` bits written while `CMD.ST` was clear and kept, run (as `mode` says, when it
+    /// is `Complete`) when ST is set; forgotten when ST is cleared, with `CI`.
+    pub(crate) kept: u32,
 }
 
 /// Host tests: the scripted controller's registers.
@@ -417,6 +427,9 @@ impl FakeHba {
                 mode: FakeMode::Complete,
                 present: true,
                 issued: std::vec::Vec::new(),
+                hang: std::vec::Vec::new(),
+                st_gate: false,
+                kept: 0,
             }
         });
         std::boxed::Box::leak(std::boxed::Box::new(FakeHba(std::sync::Mutex::new(
@@ -486,9 +499,23 @@ impl FakeHba {
                         | FAKE_CCS);
                     if c & AHCI_PREG_CMD_ST != 0 {
                         c |= AHCI_PREG_CMD_CR;
+                        // The commands kept while ST was clear run now.
+                        let run = core::mem::take(&mut fp.kept);
+                        if run != 0 && w[off / 4] & AHCI_PREG_CMD_ST == 0 {
+                            let ncq = w[AHCI_PREG_SACT / 4] & run != 0;
+                            w[AHCI_PREG_CI / 4] &= !run;
+                            w[AHCI_PREG_SACT / 4] &= !run;
+                            w[AHCI_PREG_IS / 4] |= if ncq {
+                                AHCI_PREG_IS_SDBS
+                            } else {
+                                AHCI_PREG_IS_DHRS
+                            };
+                            raise = true;
+                        }
                     } else {
                         w[AHCI_PREG_CI / 4] = 0;
                         w[AHCI_PREG_SACT / 4] = 0;
+                        fp.kept = 0;
                     }
                     if c & AHCI_PREG_CMD_FRE != 0 {
                         c |= AHCI_PREG_CMD_FR;
@@ -505,10 +532,25 @@ impl FakeHba {
                     }
                 }
                 AHCI_PREG_SACT => w[off / 4] |= v,
+                AHCI_PREG_CI if w[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST == 0 => {
+                    let hung = fp.hang.contains(&fp.issued.len());
+                    fp.issued.push(v);
+                    if !fp.st_gate {
+                        w[off / 4] |= v;
+                        if !hung && fp.mode == FakeMode::Complete {
+                            fp.kept |= v;
+                        }
+                    }
+                }
                 AHCI_PREG_CI => {
+                    let mode = if fp.hang.contains(&fp.issued.len()) {
+                        FakeMode::Hang
+                    } else {
+                        fp.mode
+                    };
                     fp.issued.push(v);
                     w[off / 4] |= v;
-                    match fp.mode {
+                    match mode {
                         FakeMode::Complete => {
                             let ncq = w[AHCI_PREG_SACT / 4] & v != 0;
                             w[off / 4] &= !v;

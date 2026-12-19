@@ -51,9 +51,11 @@
 //!   corrupts the free list (bug 389, docs/OPENBSD_BUGS.md).
 //! - `ahci_pmp_identify` leaves the port count of a SiI3726 that reports none at 0 where the
 //!   C's decrement wraps to -1 (bug 386).
-//! - Kept as the C: `ahci_pmp_port_softreset` returns `EBUSY` when a retry succeeded after a
-//!   failed try (bug 388); `ahci_pmp_read` and `ahci_pmp_write` run on slot 1's command
-//!   header as the last command left it, as the C's.
+//! - `ahci_pmp_port_softreset` succeeds when a retry succeeds after a failed try, so a port
+//!   multiplier port that answers on the second try is probed; the C keeps the failed try's
+//!   `EBUSY` (bug 388, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
+//! - Kept as the C: `ahci_pmp_read` and `ahci_pmp_write` run on slot 1's command header as
+//!   the last command left it.
 //!
 //! ## Redesign
 //! - N7.7b: split out of `ahci.rs` (LZ's one file, 3,430 lines) so neither file passes the
@@ -95,8 +97,8 @@ use crate::dev::ic::ahcivar::{
 use crate::time::clock::delay;
 
 /// `ahci_pmp_port_softreset`: a soft reset of port multiplier port `pmp_port`, on slot 1,
-/// tried three times. `EBUSY` when a try failed, even if a later one succeeded (bug 388,
-/// kept).
+/// tried three times; `EBUSY` when the last try failed (a try that succeeds after a failed
+/// one succeeds: bug 388, the C keeps the earlier try's `EBUSY`).
 pub(super) fn ahci_pmp_port_softreset(
     sc: &Hba,
     ap: &Port,
@@ -112,7 +114,8 @@ pub(super) fn ahci_pmp_port_softreset(
     st.pmp_ignore_ifs = true;
 
     let mut count = 2;
-    let mut rc = Ok(());
+    // Every try sets it: `EBUSY` when it failed, success when it succeeded.
+    let mut rc;
     let mut ccb = None;
     loop {
         let done = 'body: {
@@ -157,6 +160,8 @@ pub(super) fn ahci_pmp_port_softreset(
                 break 'body false;
             }
             st.cmd_table.write::<u8>(slot * TBL + 15, 0);
+            // This try's result is the reset's, whatever an earlier one gave (bug 388).
+            rc = Ok(());
             true
         };
         if done || count == 0 {

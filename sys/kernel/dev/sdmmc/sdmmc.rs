@@ -993,7 +993,7 @@ pub(crate) mod fake {
     }
 
     /// `len` bits of `val` set at bit `start` of a response, as `MMC_RSP_BITS` reads them.
-    fn rsp_set(resp: &mut SdmmcResponse, start: u32, len: u32, val: u32) {
+    pub(crate) fn rsp_set(resp: &mut SdmmcResponse, start: u32, len: u32, val: u32) {
         let mut bytes = [0u8; 16];
         for (i, w) in resp.iter().enumerate() {
             bytes[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
@@ -1416,7 +1416,7 @@ mod tests {
         SD_ARG_CMD52_READ, SD_IO_CCCR_INT_ENABLE, SD_IO_RW_DIRECT,
     };
     use crate::dev::sdmmc::sdmmc_mem::{
-        sdmmc_mem_execute_tuning, sdmmc_mem_read_block, sdmmc_mem_write_block,
+        sdmmc_decode_csd, sdmmc_mem_execute_tuning, sdmmc_mem_read_block, sdmmc_mem_write_block,
     };
     use crate::dev::sdmmc::sdmmcchip::SDMMC_TIMING_HIGHSPEED;
     use crate::dev::sdmmc::sdmmcreg::{
@@ -1589,6 +1589,40 @@ mod tests {
     }
 
     #[test]
+    fn a_standard_capacity_card_is_counted_in_512_byte_sectors() {
+        // Bug 416: the C keeps the card's own block length (1024 or 2048) as the sector size
+        // when the host's limit allows it, while the SCSI emulation's READ and WRITE count
+        // 512-byte blocks. A CSD 1.0 of C_SIZE 4095 and C_SIZE_MULT 7 (2^21 blocks), by
+        // READ_BL_LEN and the host's longest block: the size in bytes is kept, in 512-byte
+        // sectors.
+        let slot = Slot::new(Kind::Sd);
+        let bus = attach("sdmmc47", &slot, SMC_CAPS_4BIT_MODE, 0, None);
+        let cases: [(u32, usize); 7] = [
+            (9, 512),
+            (10, 512),
+            (10, 1024),
+            (10, 2048),
+            (11, 512),
+            (11, 1024),
+            (11, 2048),
+        ];
+        for (bl_len, maxblklen) in cases {
+            slot.st().maxblklen = maxblklen;
+            let mut csd = [0; 4];
+            fake::rsp_set(&mut csd, 80, 4, bl_len);
+            fake::rsp_set(&mut csd, 62, 12, 4095);
+            fake::rsp_set(&mut csd, 47, 3, 7);
+            let mut f = Function::new(512);
+            assert!(sdmmc_decode_csd(bus.core(), true, &csd, &mut f).is_ok());
+            assert!(!f.has_flag(SFF_SDHC));
+            let bytes = (1u64 << 21) << bl_len;
+            let what = (bl_len, maxblklen);
+            assert_eq!(f.csd.sector_size, 512, "{what:?}");
+            assert_eq!(f.csd.capacity as u64 * 512, bytes, "{what:?}");
+        }
+    }
+
+    #[test]
     fn blocks_are_moved_by_pio_with_the_stop_the_host_wants() {
         let slot = Slot::new(Kind::Sd);
         let bus = attach(
@@ -1630,6 +1664,38 @@ mod tests {
         slot.st().fail = Some((18, Errno::EIO));
         assert_eq!(read(&bus, &link, 0, 1024).1, Err(Errno::EIO));
         slot.st().fail = None;
+    }
+
+    #[test]
+    fn a_card_that_stays_busy_fails_the_transfer_at_its_time_out() {
+        // Bug 415: the C asks CMD13 until the card is ready, with no bound. Here the
+        // transfer's own time-out (1 ms) ends the loop with the card still busy (far fewer
+        // answers than it would give), the transfer fails, and the slot works again after.
+        let slot = Slot::new(Kind::Sd);
+        let bus = attach("sdmmc46", &slot, SMC_CAPS_4BIT_MODE, 0, None);
+        assert_eq!(bus.settled().len(), 1);
+        let link = link();
+        const BUSY: u32 = 1_000_000;
+        for read in [false, true] {
+            slot.st().log.clear();
+            slot.st().busy = BUSY;
+            let mut xs = xfer(&link, &pattern(512, 4));
+            xs.timeout = 1;
+            let core = bus.core();
+            let mut b = core.bus.write();
+            let (xs, r) = if read {
+                sdmmc_mem_read_block(core, &mut b, FnId::new(0), 2, xs, 512)
+            } else {
+                sdmmc_mem_write_block(core, &mut b, FnId::new(0), 2, xs, 512)
+            };
+            drop(b);
+            scsi_xs_put(xs);
+            assert_eq!(r, Err(Errno::ETIMEDOUT), "read {read}");
+            let asked = slot.count(13);
+            assert!(asked >= 1 && asked < BUSY as usize, "read {read}: {asked}");
+            slot.st().busy = 0;
+            assert_eq!(write(&bus, &link, 2, &pattern(512, 5)), Ok(()));
+        }
     }
 
     #[test]
