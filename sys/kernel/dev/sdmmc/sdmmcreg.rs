@@ -37,6 +37,7 @@
 //! the layout of the CSD, CID, SCR and switch-function status registers.
 //!
 //! Upstream: sys/dev/sdmmc/sdmmcreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/sdmmc/sdmmcreg.rs@e8249449d905
 //!
 //! ## Deviations
 //! - The function-like macros are functions with the macros' names in lower case
@@ -48,6 +49,9 @@
 //! - The constants take the type of the field or argument they go into: command indices are
 //!   `u16` (`c_opcode`), OCR and R1 bits `u32`, `EXT_CSD` byte offsets and values `u8`, and
 //!   what is compared with a decoded register field `i32` (what `__bitfield` returns).
+//!
+//! ## Redesign
+//! - N7.7d: moved into the kernel as it was; the tests are the same.
 
 /* MMC commands */
 
@@ -750,10 +754,10 @@ pub fn __bitfield(src: &[u32], start: i32, len: i32) -> i32 {
     let mut start = start as usize;
     let mut len = len as u32;
     let mut dst: u32 = 0;
-    let mask = if !len.is_multiple_of(32) {
-        u32::MAX >> (32 - (len % 32))
-    } else {
+    let mask = if len.is_multiple_of(32) {
         u32::MAX
+    } else {
+        u32::MAX >> (32 - (len % 32))
     };
     let mut shift = 0u32;
 

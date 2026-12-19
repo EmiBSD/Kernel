@@ -166,8 +166,8 @@
 /* <CODE> */
 //! The legacy adapter edge: LZ's SCSI midlayer API, kept under LZ's paths
 //! (`scsi::scsiconf`, `scsi::scsi_base`, `scsi::scsi_all`, re-exported by `scsi/mod.rs`) for
-//! the host bus adapters still in `bsd` (sdmmc),
-//! over the kernel's midlayer (`kernel::dev::scsi`). An adapter
+//! the host bus adapters still in `bsd` (none on arm64 since N7.7d), over the kernel's
+//! midlayer (`kernel::dev::scsi`). An adapter
 //! keeps its table of functions, its pool's `io_get`/`io_put` and its `&'static` transfers
 //! and links; the bus, the links, the pools and the transfers are the kernel's, and this
 //! file translates between the two shapes. Scaffolding (docs/SCAFFOLDING.md): each adapter
@@ -176,7 +176,8 @@
 //! `scsi_ioh_*`, `scsi_activate`, `scsi_probe_target`, `scsi_detach_target` and
 //! `scsi_req_*`, gone with it; N7.7b ahci and atascsi, done; N7.7f softraid, done, whose
 //! rebuild's own transfers were the last users of `scsi_xs_standalone`, gone with it; N7.7d
-//! sdmmc), and the file goes with the last.
+//! sdmmc, the last arm64 front, done; wdc's pool and amd64's siop and vmwpvs still use the
+//! edge), and the file goes with the last.
 //!
 //! Upstream: sys/scsi/scsiconf.h @ 3ce1f3f79392
 //! Upstream: sys/scsi/scsiconf.c @ 3ce1f3f79392
@@ -1484,9 +1485,8 @@ fn io_unwrap(iopl: &ScsiIopool, io: kconf::ScsiIo) -> Option<ScsiIo> {
 /// `config_found(parent, &saa, scsiprint)` of an adapter in `bsd`: the kernel's `scsibus`
 /// attached with the adapter's arguments made the kernel's; its legacy header, filled.
 pub(crate) fn scsibus_config_found(parent: &Device, aux: *mut c_void) -> Option<NonNull<Device>> {
-    // SAFETY: an adapter passes `scsiprint` only with its `struct scsibus_attach_args` (or a
-    // `#[repr(C)]` structure that begins with one, sdmmc's `sdmmc_attach_args`), alive for the
-    // call; it is copied out at once.
+    // SAFETY: an adapter passes `scsiprint` only with its `struct scsibus_attach_args`, alive
+    // for the call; it is copied out at once.
     let saa = SaaCopy::new(unsafe { &*aux.cast::<ScsibusAttachArgs>() });
 
     let [quirks, flags, openings, buswidth, target] = saa.words;

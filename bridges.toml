@@ -719,10 +719,12 @@ paid_by = "N7"
 # ahci(4)'s command lists, tables, received FIS areas and error pages
 # (sys/kernel/dev/ic/ahci.rs), from its PCI front's pa.dmat.
 # N7.8b: em(4)'s descriptor rings (sys/kernel/dev/pci/if_em.rs), the same way.
+# N7.7d: sdhc(4)'s ADMA2 descriptor pages (sys/kernel/dev/sdmmc/sdhc.rs), from its PCI front's
+# pa.dmat.
 # hal::dev::dma::DmaMemory
 [[bridge]]
 trait = "DmaMemory"
-for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
+for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/bus_dma_native.rs (N7.3b): a legacy
@@ -741,10 +743,14 @@ paid_by = "N7"
 # ahci(4) holds its PCI front's (Hba::dmat, sys/kernel/dev/ic/ahcivar.rs) for its memory and
 # its slots' maps (XsMap).
 # N7.8b: em(4), the same.
+# N7.7d: sdmmc(4) holds its host's tag (SdmmcbusAttachArgs::dmat, SdmmcCore::dmat) for the
+# bus's map of a memory card's transfers (XsMap).
+# N7.7d: sdhc(4) holds its PCI front's (Sdhc::dmat, sys/kernel/dev/sdmmc/sdhcvar.rs) for its
+# descriptor pages and hands it to its bus.
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
+for = ["sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/sdmmc/sdhcvar.rs", "sys/kernel/dev/sdmmc/sdmmc.rs", "sys/kernel/dev/sdmmc/sdmmcchip.rs", "sys/kernel/dev/sdmmc/sdmmcvar.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/bus_dma_native.rs (N7.3b): a legacy tag's
@@ -840,11 +846,11 @@ paid_by = "N7"
 # bsd: a SCSI host adapter (struct scsi_adapter: scsi_cmd, dev_minphys, dev_probe, dev_free,
 # ioctl), received by the kernel's scsibus as a value (ScsibusAttachArgs, N7.4a1). Since the
 # flip (N7.4f) bsd's SCSI edge (scsi/scsi_native.rs, LegacyAdapter) implements it over a
-# legacy front's struct scsi_adapter, for the one arm64 HBA front that is still bsd's
-# (sdmmc; vioblk and vioscsi implement it in the kernel since N7.4c, umass since N7.10c,
-# mpi since N7.7c, nvme since N7.7a, ahci through the kernel's atascsi since N7.7b,
-# softraid since N7.7f). The trait stays as API; the row goes with the last legacy HBA
-# (N7.7d).
+# legacy front's struct scsi_adapter; no arm64 HBA front is bsd's since N7.7d (vioblk and
+# vioscsi implement it in the kernel since N7.4c, umass since N7.10c, mpi since N7.7c, nvme
+# since N7.7a, ahci through the kernel's atascsi since N7.7b, softraid since N7.7f, sdmmc
+# since N7.7d). The trait stays as API; the legacy implementers left are the edge's own,
+# for wdc's pool and amd64's siop and vmwpvs, and the row goes with the edge.
 # kernel::dev::scsi::scsiconf::ScsiAdapter
 [[bridge]]
 trait = "ScsiAdapter"
@@ -856,8 +862,9 @@ paid_by = "N7"
 # (scsi/scsi_native.rs, LegacyIo) implements it over a legacy front's scsi_iopool_init
 # callbacks, handing the kernel a shadow transfer's address as the io word (the fronts
 # left; vioblk's and vioscsi's io pools are the kernel's since N7.4c, mpi's since N7.7c,
-# nvme's since N7.7a, ahci's through atascsi since N7.7b, softraid's since N7.7f). The trait
-# stays as API; the row goes with the last legacy HBA (N7.7d).
+# nvme's since N7.7a, ahci's through atascsi since N7.7b, softraid's since N7.7f, sdmmc's
+# since N7.7d). The trait stays as API; the one arm64 implementer left is wdc's LegacyIo
+# (amd64's siop and vmwpvs compile against the edge too), and the row goes with the edge.
 # kernel::dev::scsi::scsiconf::IoSource
 [[bridge]]
 trait = "IoSource"

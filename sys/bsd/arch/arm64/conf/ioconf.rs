@@ -88,10 +88,7 @@ use crate::dev::audio::{AUDIO, AUDIO_CD};
 use crate::dev::bio::bioattach;
 use crate::dev::ic::pluart::{PLUART, PLUART_CD};
 use crate::dev::ipmi::IPMI_CD;
-use crate::dev::pci::sdhc_pci::SDHC_PCI_CA;
 use crate::dev::rd::rdattach;
-use crate::dev::sdmmc::sdhc::SDHC_CD;
-use crate::dev::sdmmc::sdmmc::{SDMMC_CA, SDMMC_CD};
 use crate::dev::softraid::{SOFTRAID, SOFTRAID_CD};
 use crate::dev::usb::ucom::{UCOM, UCOM_CD};
 use crate::dev::usb::uftdi::{UFTDI, UFTDI_CD};
@@ -151,6 +148,7 @@ use kernel::dev::pci::nvme_pci::NVME_PCI;
 use kernel::dev::pci::ohci_pci::OHCI;
 use kernel::dev::pci::pci::PCI;
 use kernel::dev::pci::ppb::PPB;
+use kernel::dev::pci::sdhc_pci::SDHC_PCI;
 use kernel::dev::pci::uhci_pci::UHCI;
 use kernel::dev::pci::virtio_pci::VIRTIO_PCI;
 use kernel::dev::pci::xhci_pci::XHCI;
@@ -161,6 +159,7 @@ use kernel::dev::pv::viomb::VIOMB;
 use kernel::dev::pv::viornd::VIORND;
 use kernel::dev::pv::vioscsi::VIOSCSI;
 use kernel::dev::scsi::scsiconf::SCSIBUS;
+use kernel::dev::sdmmc::sdmmc::SDMMC;
 use kernel::dev::usb::if_cdce::CDCE;
 use kernel::dev::usb::uaudio::UAUDIO;
 use kernel::dev::usb::uhidev::UHIDEV;
@@ -361,6 +360,16 @@ pub static UKPHY_CD: Cfdriver = Cfdriver::new(b"ukphy", DV_DULL, 0);
 /// (`kernel::dev::pci::mpi_pci::MPI`, the row's `Cfdata::native`, N7.7c). Scaffolding
 /// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static MPI_CD: Cfdriver = Cfdriver::new(b"mpi", DV_DULL, 0);
+
+/// `sdhc_cd`: the name `cfdata[74]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::pci::sdhc_pci::SDHC_PCI`, the row's `Cfdata::native`, N7.7d). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static SDHC_CD: Cfdriver = Cfdriver::new(b"sdhc", DV_DULL, 0);
+
+/// `sdmmc_cd`: the name `cfdata[75]` prints in UKC's listings; the driver is the kernel's
+/// (`kernel::dev::sdmmc::sdmmc::SDMMC`, the row's `Cfdata::native`, N7.7d). Scaffolding
+/// (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
+pub static SDMMC_CD: Cfdriver = Cfdriver::new(b"sdmmc", DV_DULL, 0);
 
 /// `usb_cd`: the name `cfdata[21]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::usb::usb::USB`, the row's `Cfdata::native`, N7.10a). Scaffolding
@@ -1533,9 +1542,9 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         0,
     )
     .native(&MPI),
-    // 74: sdhc* at pci? (M16a)
+    // 74: sdhc* at pci? (M16a; the kernel's driver, N7.7d)
     Cfdata::new(
-        &SDHC_PCI_CA,
+        &CFATTACH_NATIVE,
         &SDHC_CD,
         0,
         FSTATE_STAR,
@@ -1544,9 +1553,21 @@ pub static CFDATA: StaticCell<[Cfdata; NCFDATA + NFREE]> = StaticCell::new([
         PV_PCI,
         LN_PCI,
         0,
-    ),
-    // 75: sdmmc* at sdhc? (M16a)
-    Cfdata::new(&SDMMC_CA, &SDMMC_CD, 0, FSTATE_STAR, &[], 0, PV_SDHC, 0, 0),
+    )
+    .native(&SDHC_PCI),
+    // 75: sdmmc* at sdhc? (M16a; the kernel's driver, N7.7d)
+    Cfdata::new(
+        &CFATTACH_NATIVE,
+        &SDMMC_CD,
+        0,
+        FSTATE_STAR,
+        &[],
+        0,
+        PV_SDHC,
+        0,
+        0,
+    )
+    .native(&SDMMC),
     // 76: cpu* at mainbus? (GENERIC.MP; the kernel's driver, N7.2c c2)
     #[cfg(feature = "multiprocessor")]
     Cfdata::new(

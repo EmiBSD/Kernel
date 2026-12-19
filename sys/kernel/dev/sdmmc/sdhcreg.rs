@@ -37,9 +37,10 @@
 //! classes and the ADMA2 descriptors.
 //!
 //! Upstream: sys/dev/sdmmc/sdhcreg.h @ 3ce1f3f79392
+//! LZ: sys/dev/sdmmc/sdhcreg.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Register offsets are `BusSize`; a register's bits take the register's width (`u8` for
+//! - Register offsets are `usize`; a register's bits take the register's width (`u8` for
 //!   the 8-bit registers `HREAD1` reads, `u16` for the 16-bit ones, `u32` for the 32-bit
 //!   ones); shift counts are `u32`.
 //! - The function-like macros are functions with the macros' names in lower case
@@ -47,11 +48,13 @@
 //! - The `%b` format strings (`SDHC_*_BITS`) are byte strings; they serve the debug output
 //!   only (`SDHC_DEBUG`, not configured).
 //! - The ADMA2 descriptors are `#[repr(C, packed)]`, as the C's `__packed` structures.
+//!
+//! ## Redesign
+//! - N7.7d: moved into the kernel, with sdhc(4)'s host driver (`sdhc.rs`) to follow. The register offsets are `usize` (LZ's `usize`, `bus_space(9)`'s offset type, which the kernel's `Mmio::read_at` replaces); nothing else changed.
 
 #![allow(clippy::identity_op)] // the constants' `(value << 0)`, kept as the C writes them
 
 use crate::dev::pci::pcireg::{PCI_MAPREG_END, PCI_MAPREG_START};
-use crate::machine::bus::BusSize;
 
 /* PCI base address registers */
 
@@ -72,17 +75,17 @@ pub const SDHC_PCI_INTERFACE_VENDOR: u32 = 0x02;
 /* Host standard register set */
 
 /// `SDHC_DMA_ADDR`.
-pub const SDHC_DMA_ADDR: BusSize = 0x00;
+pub const SDHC_DMA_ADDR: usize = 0x00;
 /// `SDHC_BLOCK_SIZE`.
-pub const SDHC_BLOCK_SIZE: BusSize = 0x04;
+pub const SDHC_BLOCK_SIZE: usize = 0x04;
 /// `SDHC_BLOCK_COUNT`.
-pub const SDHC_BLOCK_COUNT: BusSize = 0x06;
+pub const SDHC_BLOCK_COUNT: usize = 0x06;
 /// `SDHC_BLOCK_COUNT_MAX`.
 pub const SDHC_BLOCK_COUNT_MAX: u16 = 512;
 /// `SDHC_ARGUMENT`.
-pub const SDHC_ARGUMENT: BusSize = 0x08;
+pub const SDHC_ARGUMENT: usize = 0x08;
 /// `SDHC_TRANSFER_MODE`.
-pub const SDHC_TRANSFER_MODE: BusSize = 0x0c;
+pub const SDHC_TRANSFER_MODE: usize = 0x0c;
 /// `SDHC_MULTI_BLOCK_MODE`.
 pub const SDHC_MULTI_BLOCK_MODE: u16 = 1 << 5;
 /// `SDHC_READ_MODE`.
@@ -94,7 +97,7 @@ pub const SDHC_BLOCK_COUNT_ENABLE: u16 = 1 << 1;
 /// `SDHC_DMA_ENABLE`.
 pub const SDHC_DMA_ENABLE: u16 = 1 << 0;
 /// `SDHC_COMMAND`.
-pub const SDHC_COMMAND: BusSize = 0x0e;
+pub const SDHC_COMMAND: usize = 0x0e;
 /* 14-15 reserved */
 /// `SDHC_COMMAND_INDEX_SHIFT`.
 pub const SDHC_COMMAND_INDEX_SHIFT: u32 = 8;
@@ -124,11 +127,11 @@ pub const SDHC_RESP_LEN_136: u16 = 1 << 0;
 /// `SDHC_NO_RESPONSE`.
 pub const SDHC_NO_RESPONSE: u16 = 0 << 0;
 /// `SDHC_RESPONSE`: 0x10 - 0x1f.
-pub const SDHC_RESPONSE: BusSize = 0x10;
+pub const SDHC_RESPONSE: usize = 0x10;
 /// `SDHC_DATA`.
-pub const SDHC_DATA: BusSize = 0x20;
+pub const SDHC_DATA: usize = 0x20;
 /// `SDHC_PRESENT_STATE`.
-pub const SDHC_PRESENT_STATE: BusSize = 0x24;
+pub const SDHC_PRESENT_STATE: usize = 0x24;
 /* 25-31 reserved */
 /// `SDHC_CMD_LINE_SIGNAL_LEVEL`.
 pub const SDHC_CMD_LINE_SIGNAL_LEVEL: u32 = 1 << 24;
@@ -167,7 +170,7 @@ pub const SDHC_CMD_INHIBIT_CMD: u32 = 1 << 0;
 /// `SDHC_CMD_INHIBIT_MASK`.
 pub const SDHC_CMD_INHIBIT_MASK: u32 = 0x0003;
 /// `SDHC_HOST_CTL`.
-pub const SDHC_HOST_CTL: BusSize = 0x28;
+pub const SDHC_HOST_CTL: usize = 0x28;
 /// `SDHC_8BIT_MODE`.
 pub const SDHC_8BIT_MODE: u8 = 1 << 5;
 /// `SDHC_DMA_SELECT`.
@@ -185,7 +188,7 @@ pub const SDHC_4BIT_MODE: u8 = 1 << 1;
 /// `SDHC_LED_ON`.
 pub const SDHC_LED_ON: u8 = 1 << 0;
 /// `SDHC_POWER_CTL`.
-pub const SDHC_POWER_CTL: BusSize = 0x29;
+pub const SDHC_POWER_CTL: usize = 0x29;
 /// `SDHC_VOLTAGE_SHIFT`.
 pub const SDHC_VOLTAGE_SHIFT: u32 = 1;
 /// `SDHC_VOLTAGE_MASK`.
@@ -199,11 +202,11 @@ pub const SDHC_VOLTAGE_1_8V: u8 = 0x05;
 /// `SDHC_BUS_POWER`.
 pub const SDHC_BUS_POWER: u8 = 1 << 0;
 /// `SDHC_BLOCK_GAP_CTL`.
-pub const SDHC_BLOCK_GAP_CTL: BusSize = 0x2a;
+pub const SDHC_BLOCK_GAP_CTL: usize = 0x2a;
 /// `SDHC_WAKEUP_CTL`.
-pub const SDHC_WAKEUP_CTL: BusSize = 0x2b;
+pub const SDHC_WAKEUP_CTL: usize = 0x2b;
 /// `SDHC_CLOCK_CTL`.
-pub const SDHC_CLOCK_CTL: BusSize = 0x2c;
+pub const SDHC_CLOCK_CTL: usize = 0x2c;
 /// `SDHC_SDCLK_DIV_SHIFT`.
 pub const SDHC_SDCLK_DIV_SHIFT: u32 = 8;
 /// `SDHC_SDCLK_DIV_MASK`.
@@ -219,11 +222,11 @@ pub const SDHC_INTCLK_STABLE: u16 = 1 << 1;
 /// `SDHC_INTCLK_ENABLE`.
 pub const SDHC_INTCLK_ENABLE: u16 = 1 << 0;
 /// `SDHC_TIMEOUT_CTL`.
-pub const SDHC_TIMEOUT_CTL: BusSize = 0x2e;
+pub const SDHC_TIMEOUT_CTL: usize = 0x2e;
 /// `SDHC_TIMEOUT_MAX`.
 pub const SDHC_TIMEOUT_MAX: u8 = 0x0e;
 /// `SDHC_SOFTWARE_RESET`.
-pub const SDHC_SOFTWARE_RESET: BusSize = 0x2f;
+pub const SDHC_SOFTWARE_RESET: usize = 0x2f;
 /// `SDHC_RESET_MASK`.
 pub const SDHC_RESET_MASK: u8 = 0x5;
 /// `SDHC_RESET_DAT`.
@@ -233,7 +236,7 @@ pub const SDHC_RESET_CMD: u8 = 1 << 1;
 /// `SDHC_RESET_ALL`.
 pub const SDHC_RESET_ALL: u8 = 1 << 0;
 /// `SDHC_NINTR_STATUS`.
-pub const SDHC_NINTR_STATUS: BusSize = 0x30;
+pub const SDHC_NINTR_STATUS: usize = 0x30;
 /// `SDHC_ERROR_INTERRUPT`.
 pub const SDHC_ERROR_INTERRUPT: u16 = 1 << 15;
 /// `SDHC_RETUNING_EVENT`.
@@ -259,7 +262,7 @@ pub const SDHC_COMMAND_COMPLETE: u16 = 1 << 0;
 /// `SDHC_NINTR_STATUS_MASK`.
 pub const SDHC_NINTR_STATUS_MASK: u16 = 0x91ff;
 /// `SDHC_EINTR_STATUS`.
-pub const SDHC_EINTR_STATUS: BusSize = 0x32;
+pub const SDHC_EINTR_STATUS: usize = 0x32;
 /// `SDHC_ADMA_ERROR`.
 pub const SDHC_ADMA_ERROR: u16 = 1 << 9;
 /// `SDHC_AUTO_CMD12_ERROR`.
@@ -283,21 +286,21 @@ pub const SDHC_CMD_TIMEOUT_ERROR: u16 = 1 << 0;
 /// `SDHC_EINTR_STATUS_MASK`: excluding vendor signals.
 pub const SDHC_EINTR_STATUS_MASK: u16 = 0x03ff;
 /// `SDHC_NINTR_STATUS_EN`.
-pub const SDHC_NINTR_STATUS_EN: BusSize = 0x34;
+pub const SDHC_NINTR_STATUS_EN: usize = 0x34;
 /// `SDHC_EINTR_STATUS_EN`.
-pub const SDHC_EINTR_STATUS_EN: BusSize = 0x36;
+pub const SDHC_EINTR_STATUS_EN: usize = 0x36;
 /// `SDHC_NINTR_SIGNAL_EN`.
-pub const SDHC_NINTR_SIGNAL_EN: BusSize = 0x38;
+pub const SDHC_NINTR_SIGNAL_EN: usize = 0x38;
 /// `SDHC_NINTR_SIGNAL_MASK`.
 pub const SDHC_NINTR_SIGNAL_MASK: u16 = 0x01ff;
 /// `SDHC_EINTR_SIGNAL_EN`.
-pub const SDHC_EINTR_SIGNAL_EN: BusSize = 0x3a;
+pub const SDHC_EINTR_SIGNAL_EN: usize = 0x3a;
 /// `SDHC_EINTR_SIGNAL_MASK`: excluding vendor signals.
 pub const SDHC_EINTR_SIGNAL_MASK: u16 = 0x03ff;
 /// `SDHC_CMD12_ERROR_STATUS`.
-pub const SDHC_CMD12_ERROR_STATUS: BusSize = 0x3c;
+pub const SDHC_CMD12_ERROR_STATUS: usize = 0x3c;
 /// `SDHC_HOST_CTL2`.
-pub const SDHC_HOST_CTL2: BusSize = 0x3e;
+pub const SDHC_HOST_CTL2: usize = 0x3e;
 /// `SDHC_SAMPLING_CLOCK_SEL`.
 pub const SDHC_SAMPLING_CLOCK_SEL: u16 = 1 << 7;
 /// `SDHC_EXECUTE_TUNING`.
@@ -319,7 +322,7 @@ pub const SDHC_UHS_MODE_SELECT_SDR104: u16 = 3;
 /// `SDHC_UHS_MODE_SELECT_DDR50`.
 pub const SDHC_UHS_MODE_SELECT_DDR50: u16 = 4;
 /// `SDHC_CAPABILITIES`.
-pub const SDHC_CAPABILITIES: BusSize = 0x40;
+pub const SDHC_CAPABILITIES: usize = 0x40;
 /// `SDHC_64BIT_DMA_SUPP`.
 pub const SDHC_64BIT_DMA_SUPP: u32 = 1 << 28;
 /// `SDHC_VOLTAGE_SUPP_1_8V`.
@@ -359,7 +362,7 @@ pub const SDHC_TIMEOUT_FREQ_SHIFT: u32 = 0;
 /// `SDHC_TIMEOUT_FREQ_MASK`.
 pub const SDHC_TIMEOUT_FREQ_MASK: u32 = 0x1f;
 /// `SDHC_CAPABILITIES2`.
-pub const SDHC_CAPABILITIES2: BusSize = 0x44;
+pub const SDHC_CAPABILITIES2: usize = 0x44;
 /// `SDHC_SDR50_SUPP`.
 pub const SDHC_SDR50_SUPP: u32 = 1 << 0;
 /// `SDHC_SDR104_SUPP`.
@@ -393,19 +396,19 @@ pub const SDHC_CLOCK_MULTIPLIER_SHIFT: u32 = 16;
 /// `SDHC_CLOCK_MULTIPLIER_MASK`.
 pub const SDHC_CLOCK_MULTIPLIER_MASK: u32 = 0xff;
 /// `SDHC_ADMA_ERROR_STATUS`.
-pub const SDHC_ADMA_ERROR_STATUS: BusSize = 0x54;
+pub const SDHC_ADMA_ERROR_STATUS: usize = 0x54;
 /// `SDHC_ADMA_LENGTH_MISMATCH`.
 pub const SDHC_ADMA_LENGTH_MISMATCH: u8 = 1 << 2;
 /// `SDHC_ADMA_ERROR_STATE`.
 pub const SDHC_ADMA_ERROR_STATE: u8 = 3 << 0;
 /// `SDHC_ADMA_SYSTEM_ADDR`.
-pub const SDHC_ADMA_SYSTEM_ADDR: BusSize = 0x58;
+pub const SDHC_ADMA_SYSTEM_ADDR: usize = 0x58;
 /// `SDHC_MAX_CAPABILITIES`.
-pub const SDHC_MAX_CAPABILITIES: BusSize = 0x48;
+pub const SDHC_MAX_CAPABILITIES: usize = 0x48;
 /// `SDHC_SLOT_INTR_STATUS`.
-pub const SDHC_SLOT_INTR_STATUS: BusSize = 0xfc;
+pub const SDHC_SLOT_INTR_STATUS: usize = 0xfc;
 /// `SDHC_HOST_CTL_VERSION`.
-pub const SDHC_HOST_CTL_VERSION: BusSize = 0xfe;
+pub const SDHC_HOST_CTL_VERSION: usize = 0xfe;
 /// `SDHC_SPEC_VERS_SHIFT`.
 pub const SDHC_SPEC_VERS_SHIFT: u32 = 0;
 /// `SDHC_SPEC_VERS_MASK`.
@@ -483,6 +486,19 @@ pub struct SdhcAdma2Descriptor64 {
     /// `address_hi`.
     pub address_hi: u32,
 }
+
+// The descriptors are written into the host's ADMA2 page (`DmaBuf::write`).
+sysdefs::abi_pod!(SdhcAdma2Descriptor32 {
+    attribute: u16,
+    length: u16,
+    address: u32,
+});
+sysdefs::abi_pod!(SdhcAdma2Descriptor64 {
+    attribute: u16,
+    length: u16,
+    address_lo: u32,
+    address_hi: u32,
+});
 
 /* SDHC_CLOCK_CTL encoding */
 

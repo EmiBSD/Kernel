@@ -62,6 +62,7 @@ pub mod pci;
 pub mod pv;
 pub mod rasops;
 pub mod scsi;
+pub mod sdmmc;
 pub mod sensors;
 pub mod softraid;
 pub mod softraid_concat;
