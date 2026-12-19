@@ -57,7 +57,10 @@
 //! - A slot whose driver is not ported holds `cdev_notdef()` (`bdev_notdef()`), where the C
 //!   writes the driver's initialiser with a count (`cdev_disk_init(NWD,wd)`): its entry points
 //!   answer `ENODEV` instead of the `ENXIO` a count of 0 would give, and `d_type` is 0. The
-//!   drivers present are `wd` (0 block, 3 character, M16a; `NWD` is 0 on arm64), `cn` (0), `ctty` (1), `mm` (2), `pts`/`ptc` (5, 6), `com` (8),
+//!   drivers present are `wd` (0 block, 3 character, M16a; `NWD` is 0 on arm64, and since
+//!   N7.7h wd(4) is not built here: its slots are `bdev_disk_init(NWD, ..)` and
+//!   `cdev_disk_init(NWD, ..)` over stand-ins that answer `ENXIO`, which a count of 0 never
+//!   stores, as the C's macros never read the names they paste), `cn` (0), `ctty` (1), `mm` (2), `pts`/`ptc` (5, 6), `com` (8),
 //!   `wsdisplay` (12, M13), `wskbd` (67, M13), `wsmouse` (68, M13), `wsmux` (69, M13),
 //!   `filedesc` (22), `bpf` (23), `sd` (4 block, 13 character), `cd` (6 block, 15 character), `vnd` (14 block,
 //!   41 character), `rd` (17 block, 47 character), `audio` (42, M12), `usb` (61, M12), `uhid` (62, M16b), `ugen` (63, M16b), `ucom` (66, M16b), `pf` (73), `bio` (79), `ptm` (81), `diskmap` (90, M14), `fuse` (92, feature `fuse`; the kernel's `fs::fuse` since N5.9f2) and `ipmi` (96, M16e). `log` (7) waits for `subr_log.c`'s `logopen` ..
@@ -74,7 +77,6 @@
 use core::cell::Cell;
 
 use crate::arch::arm64::arm64::mem::{mmclose, mmioctl, mmmmap, mmopen, mmrw};
-use crate::dev::ata::wd::{wdclose, wddump, wdioctl, wdopen, wdread, wdsize, wdstrategy, wdwrite};
 use crate::dev::audio::{
     NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
 };
@@ -139,6 +141,7 @@ use crate::sys::conf::{
     cdev_pf_init, cdev_ptc_init, cdev_ptm_init, cdev_random_init, cdev_tty_init, cdev_usb_init,
     cdev_usbdev_init, cdev_wsdisplay_init,
 };
+use crate::sys::errno::Errno;
 use crate::sys::param::NODEV;
 use crate::sys::types::{Dev, major, makedev, minor};
 #[cfg(feature = "fuse")]
@@ -155,7 +158,9 @@ pub const NCOM: i32 = 1;
 /// `NWSDISPLAY`: `wsdisplay* at simplefb?` in GENERIC (M13; its other lines wait for viogpu, the drm drivers, ssdfb and udl).
 pub const NWSDISPLAY: i32 = 1;
 
-/// `NWD`: config(8)'s count for `wd*` (`wd.h`): GENERIC has no `wd`: the entry points answer `ENXIO`, as the C's `NWD` of 0 makes them.
+/// `NWD`: config(8)'s count for `wd*` (`wd.h`): GENERIC has no `wd`: the entry points answer `ENXIO`, as the C's `NWD` of 0 makes them
+/// (wd(4) is built for `machine_x86` only since N7.7h: its slots pass stand-ins that answer `ENXIO`,
+/// which `bdev_disk_init`/`cdev_disk_init` never store with a count of 0).
 pub const NWD: i32 = 0;
 
 /// An empty block slot.
@@ -170,9 +175,15 @@ const fn cnotdef() -> Cell<Cdevsw> {
 
 /// `bdevsw[]`.
 pub static BDEVSW: Devsw<Bdevsw, 19> = Devsw([
-    // 0: ST506/ESDI/IDE disk
+    // 0: ST506/ESDI/IDE disk (`bdev_disk_init(NWD,wd)`, `NWD` 0: wd is not built)
     Cell::new(bdev_disk_init(
-        NWD, wdopen, wdclose, wdstrategy, wdioctl, wddump, wdsize,
+        NWD,
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_| {},
+        |_, _, _, _, _| Err(Errno::ENXIO),
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_| 0,
     )),
     bnotdef(), // 1: swap pseudo-device (sw: uvm_swap.c, not ported)
     bnotdef(), // 2: was floppy diskette
@@ -231,9 +242,14 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     Cell::new(cdev_mm_init(
         1, mmopen, mmclose, mmrw, mmrw, mmioctl, mmmmap,
     )),
-    // 3: ST506/ESDI/IDE disk
+    // 3: ST506/ESDI/IDE disk (`cdev_disk_init(NWD,wd)`, `NWD` 0: wd is not built)
     Cell::new(cdev_disk_init(
-        NWD, wdopen, wdclose, wdread, wdwrite, wdioctl,
+        NWD,
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_, _, _, _| Err(Errno::ENXIO),
+        |_, _, _| Err(Errno::ENXIO),
+        |_, _, _| Err(Errno::ENXIO),
+        |_, _, _, _, _| Err(Errno::ENXIO),
     )),
     cnotdef(), // 4 was /dev/drum
     // 5: pseudo-tty slave

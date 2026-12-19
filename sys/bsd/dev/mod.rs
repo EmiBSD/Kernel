@@ -31,8 +31,13 @@
 //! `puc(4)` (`com_puc`), `pv/` the paravirtual devices (`virtio(4)`); the raster operations
 //! frame buffers draw text with and their fonts are the kernel's since N7.9a/c
 //! (`kernel::dev::rasops`, `kernel::dev::wsfont`).
+//! `ata/` (wd(4) and the IDE side of `sys/dev/ata/`) is built for `machine_x86` only since
+//! N7.7h: no arm64 row attaches wdc(4), arm64's device switch writes wd's slots in the C's
+//! `NWD` 0 form, and wdc's pool stood on `bsd`'s SCSI edge, which went with its last arm64
+//! user; N10 writes them native.
 
 pub mod acpi;
+#[cfg(machine_x86)]
 pub mod ata;
 #[forbid(unsafe_code)]
 pub mod audio;

@@ -284,17 +284,8 @@ impl Cfdata {
     /// driver for UKC. In `ioconf.rs`:
     /// `Cfdata::new(&CFATTACH_NATIVE, &MAINBUS_CD, ..).native(&MAINBUS)`.
     pub const fn native(self, drv: &'static dyn DriverOps) -> Self {
-        self.native_sized(drv, &CFATTACH_NATIVE)
-    }
-
-    /// [`Cfdata::native`] with an attachment of the caller's whose `ca_devsize` is the size
-    /// of the shadow header legacy code casts the native node's header to (scsibus: the
-    /// `ScsibusSoftc` its adapters of `bsd` read, `scsi/scsi_native.rs`); its match answers
-    /// 0 and its attach is never called, as [`CFATTACH_NATIVE`]'s. Scaffolding
-    /// (docs/SCAFFOLDING.md) until the last legacy adapter is the kernel's.
-    pub const fn native_sized(self, drv: &'static dyn DriverOps, ca: &'static Cfattach) -> Self {
         let mut cf = self;
-        cf.cf_attach = ca;
+        cf.cf_attach = &CFATTACH_NATIVE;
         cf.cf_native = Some(drv);
         cf
     }

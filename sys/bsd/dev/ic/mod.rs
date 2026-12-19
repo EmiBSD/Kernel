@@ -23,9 +23,11 @@
 //! (`siop`, `siop_common`, `siopvar`, `siopvar_common`; N7.4's U106) are built for
 //! `machine_x86` only, as the display chips (`pcdisplay*`, `vga*`), `pckbc` and `ac97` (the
 //! codec layer of auich and eap, amd64's, N7.12a); `siopreg`
-//! names nothing and stays built. `wdc` stays built: `dev/ata`'s `wd` and `ata` call into it,
-//! and arm64's `conf.rs` names wd(4)'s switch entries. ahci(4) is the kernel's since N7.7b
-//! (`kernel::dev::ic::ahci`, its front `kernel::dev::pci::ahci_pci`). re(4) (`re`,
+//! names nothing and stays built. wdc(4) (`wdc`, `wdcevent`, `wdcreg`, `wdcvar`) is built for
+//! `machine_x86` only with `dev/ata` since N7.7h (no arm64 row attaches it, arm64's device
+//! switch writes wd's slots in the C's `NWD` 0 form, and its pool stood on `bsd`'s SCSI edge,
+//! which went with its last arm64 user), until N10 writes it native. ahci(4) is the kernel's
+//! since N7.7b (`kernel::dev::ic::ahci`, its front `kernel::dev::pci::ahci_pci`). re(4) (`re`,
 //! `rtl81x9reg`) is the kernel's since N7.8a; the chips whose PHYs or NE2000 core name its
 //! mii(4) (`dc`, `dcreg`, `fxp`, `fxpvar`, `dp8390`, `dp8390var`, `ne2000`, `ne2000var`,
 //! `rtl80x9`) have no arm64 attachment and are built for `machine_x86` only with them (N7.8a's
@@ -124,10 +126,14 @@ pub mod vga_subr;
 pub mod vgareg;
 #[cfg(machine_x86)]
 pub mod vgavar;
+#[cfg(machine_x86)]
 pub mod wdc;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod wdcevent;
+#[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod wdcreg;
+#[cfg(machine_x86)]
 pub mod wdcvar;
 /* </CODE> */
