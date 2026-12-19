@@ -103,8 +103,12 @@
 //!   left (lock order: the host's state is a leaf).
 //! - Cost against the C: a card event or an SDIO card interrupt reads the bus cell (one
 //!   `ReadMostly` reader count pair the C's plain pointer does not take); a command's path
-//!   takes the C's spl transitions or one fewer (above). The bus's PIO bounce is
-//!   `sdmmc_mem`'s. Both are N12's (`docs/ROADMAP.md`).
+//!   takes the C's spl transitions or one fewer (above). `sdhc_intr` takes the host's
+//!   state mutex once per host that reports command or error bits, where the C's
+//!   `hp->intr_status |=` relied on the kernel lock. [`Sdhc::host`] clones a handle (one
+//!   atomic count pair) per host and call in `sdhc_activate`, `sdhc_shutdown` and
+//!   `sdhc_needs_discover`, where the C reads `sc_host[n]`; none is a hot path. The bus's
+//!   PIO bounce is `sdmmc_mem`'s. All are N12's (`docs/ROADMAP.md`).
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
