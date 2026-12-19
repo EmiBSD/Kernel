@@ -83,6 +83,16 @@
 //!   the controller named neither its slot in `CMD.CCS` nor its CI bit (marked before the
 //!   fatal end, whose `ci_saved & active` misses it); the other command out runs again where
 //!   the recovery goes on (and fails with the port when it gives up); the `kassert!` holds.
+//! - Kept as the C, open for the user (bug 443): after a command error the errored
+//!   command's completion starts a waiting command (its CI bit written) while the port is
+//!   still stopped; the restart after the completion loop re-issues only the commands out
+//!   before the error, and the give-up never restarts the port. A controller that drops a
+//!   CI write made with ST clear (AHCI 1.3.1, 3.3.14) leaves that command unrun until its
+//!   timeout, whose last poll completes it as a success.
+//! - Kept as the C, open for the user (bug 444): the port's own give-up after an error whose
+//!   slot the controller named neither in `CMD.CCS` nor in CI completes the errored command
+//!   as a success (the fatal end's `ci_saved & active` misses it); the port multiplier
+//!   port's give-up marks it (bug 442).
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign
