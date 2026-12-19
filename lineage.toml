@@ -34507,7 +34507,7 @@ rust = "sys/kernel/dev/sdmmc/sdmmc.rs"
 crate = "kernel"
 lz = ["sys/dev/sdmmc/sdmmc.rs"]
 status = "redesigned"
-notes = "N7.7d: sdmmc(4), typed driver SDMMC over Sdmmcbus; the softc holds the bus (SdmmcCore, set once); the task thread a Start::Shared handed the core and the node (SdmmcThread); tasks a closed enum on an index queue under IPL_SDMMC (U362); sc_lock guards SdmmcBus and every function that asserts it takes &mut BusState (bug 1801); the functions owned by the list; the SCSI attach arrives with sdmmc_scsi (N7.7d commit 5); FakeChip (test-only) for the host tests; not wired before part C"
+notes = "N7.7d: sdmmc(4), typed driver SDMMC over Sdmmcbus; the softc holds the bus (SdmmcCore, set once); the task thread a Start::Shared handed the core and the node (SdmmcThread); tasks a closed enum on an index queue under IPL_SDMMC (U362); sc_lock guards SdmmcBus and every function that asserts it takes &mut BusState (bug 1801); the functions owned by the list; the SCSI emulation attached by card_attach and its scsibus detached after card_detach, with the bus lock released (bug 1805); FakeChip and its fixtures (test-only) for the host tests; not wired before part C"
 
 [[module.fn]]
 lz = "sys/dev/sdmmc/sdmmc.rs::SDMMC_CA"
@@ -34599,6 +34599,72 @@ kind = "merged"
 lz = "sys/dev/sdmmc/sdmmc_mem.rs::sdmmc_mem_single_write_block"
 native = ["sdmmc_mem_rw_block"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/sdmmc/sdmmc_scsi.rs"
+crate = "kernel"
+lz = ["sys/dev/sdmmc/sdmmc_scsi.rs"]
+status = "redesigned"
+notes = "N7.7d: the SCSI emulation of a memory card as a counted softc the bus (scbus, under the bus lock), the adapter and the io pool's source hold; targets copied from the functions at attach (CardInfo); ccbs under one mutex with free and run index queues, a ccb owning its transfer while queued; Task::Xs of the slot on the bus's task queue and a Timeout per slot (U365); detach in two steps, one walk of the run queue under the bus lock, then config_detach of the scsibus with the lock released (bug 1805 fixed); READ CAPACITY's sector_size kept (bug 1803, F1); HIBERNATE not written"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::SdmmcScsiTarget"
+native = ["CardInfo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::SdmmcCcb::xs"
+native = []
+kind = "dropped"
+reason = "the ccb owns its transfer while it is queued (Option<XsBox>), taken by whoever ends it; nothing to borrow"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::SdmmcScsiSoftc::tgt"
+native = ["SdmmcScsiSoftc::card"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::SDMMC_SWITCH"
+native = ["SdmmcAdapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::sdmmc_link_softc"
+native = []
+kind = "dropped"
+reason = "the adapter holds the emulation's handle (SdmmcAdapter), which holds the bus: scsi_cmd reaches both with no lookup through the link"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::sdmmc_scbus"
+native = []
+kind = "dropped"
+reason = "the adapter, the io pool's source and the time-outs hold the emulation's handle; the thread's task reads SdmmcBus::scbus under the bus lock"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::sdmmc_ccb_ref"
+native = ["sdmmc_ccb_slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::sdmmc_ccb_arg"
+native = ["sdmmc_stimeout_fn", "sdmmc_scsi_task"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::sdmmc_alloc_ccbs"
+native = ["sdmmc_scsi_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::sdmmc_free_ccbs"
+native = ["sdmmc_scsi_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/sdmmc/sdmmc_scsi.rs::sdmmc_scsi_detach"
+native = ["sdmmc_scsi_detach", "sdmmc_scsi_free"]
+kind = "split"
+lines = "L347-L384"
 
 [[module]]
 rust = "sys/kernel/dev/sdmmc/sdmmcchip.rs"

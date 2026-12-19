@@ -103,6 +103,7 @@ use crate::base::idxq::{IdxAdapter, IdxLink, IdxQueue};
 use crate::dev::bus_dma::{DmaRef, XsMap};
 use crate::dev::device::{Bus, DevRef};
 use crate::dev::sdmmc::sdmmc_io::IntrList;
+use crate::dev::sdmmc::sdmmc_scsi::{SDMMC_SCSI_MAXCMDS, SdmmcScsiSoftc};
 use crate::dev::sdmmc::sdmmcchip::SdmmcChip;
 use crate::fs::buf::MAXPHYS;
 
@@ -480,14 +481,17 @@ impl Function {
 }
 /// A job of the bus's task thread: `struct sdmmc_task`'s function and argument, of which
 /// the C has three (`sdmmc_discover_task`, `sdmmc_intr_task`, a SCSI transfer's
-/// `sdmmc_start_xs`), all the bus's own. Each has one node of [`TaskState`]'s queue, so a
-/// task is queued once at most, as the C's `onqueue` makes it.
+/// `sdmmc_complete_xs`), all the bus's own. Each has one node of [`TaskState`]'s queue, so
+/// a task is queued once at most, as the C's `onqueue` makes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Task {
     /// `sc_discover_task`: `sdmmc_discover_task(sc)`.
     Discover,
     /// `sc_intr_task`: `sdmmc_intr_task(sc)`.
     Intr,
+    /// `ccb->ccb_task`: `sdmmc_complete_xs(ccb)` of the SCSI emulation's ccb in this slot
+    /// (below [`SDMMC_SCSI_MAXCMDS`]).
+    Xs(u8),
 }
 
 impl Task {
@@ -496,6 +500,7 @@ impl Task {
         match self {
             Task::Discover => 0,
             Task::Intr => 1,
+            Task::Xs(slot) => 2 + slot as usize,
         }
     }
 
@@ -504,13 +509,14 @@ impl Task {
         match i {
             0 => Some(Task::Discover),
             1 => Some(Task::Intr),
+            i if i < SDMMC_TASK_NODES => u8::try_from(i - 2).ok().map(Task::Xs),
             _ => None,
         }
     }
 }
 
 /// The nodes of the task queue: one per [`Task`].
-pub const SDMMC_TASK_NODES: usize = 2;
+pub const SDMMC_TASK_NODES: usize = 2 + SDMMC_SCSI_MAXCMDS;
 
 /// A task's node: its link on the queue (`next`, and `onqueue` as whether it is linked).
 #[derive(Default)]
@@ -669,6 +675,8 @@ pub struct SdmmcBus {
     /// made at attach on a host without DMA (`MAXPHYS` bytes) or with `SMC_CAPS_SINGLE_ONLY`
     /// (one block, the host's longest).
     pub bounce: Option<MArray<u8>>,
+    /// `sc_scsibus`: the memory card's SCSI emulation, while it is attached.
+    pub scbus: Option<MArc<SdmmcScsiSoftc>>,
 }
 
 /// `struct sdmmc_softc`: one slot's bus.
