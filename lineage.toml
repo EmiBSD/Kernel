@@ -2227,7 +2227,7 @@ rust = "sys/bsd/arch/arm64/include/bus.rs"
 lz = ["sys/arch/arm64/include/bus.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/vm/page.rs", "sys/kernel/dev/bus_dma.rs"]
-notes = "M2: struct bus_space with single-register accessors, map/unmap/subregion/vaddr (fn pointers; _space_map is unsafe fn), BUS_SPACE_MAP_*, bus_space_barrier (dsb sy); raw-multi accessors, _space_mmap and bus_private come with their drivers; M7b: BUS_DMA_* (incl. BUS3/BUS4/FIXED), BUS_DMASYNC_*, bus_dma_segment_t, struct bus_dma_tag (Clone/Copy for the dma-coherent copy; _flags, _dmamap_load_buffer, _dma_mask), struct bus_dmamap (as amd64's: Cells, segments and bounce pages after the header); the prototypes are arm64/bus_dma.rs and arm64/bus_space.rs; M8: BusSpace compares by identity (PartialEq on the tag's address), for pluart_param's console check; ; M12: bus_private (*mut c_void; BusSpace is now Clone/Copy and unsafe impl Sync/Send) and _space_mmap (Option<Paddr>, None for -1) with bus_space_mmap, for the bridges that copy a tag (simplebus, pciecam)"
+notes = "M2: struct bus_space with single-register accessors, map/unmap/subregion/vaddr (fn pointers; _space_map is unsafe fn), BUS_SPACE_MAP_*, bus_space_barrier (dsb sy); raw-multi accessors, _space_mmap and bus_private come with their drivers; M8: BusSpace compares by identity (PartialEq on the tag's address), for pluart_param's console check; M12: bus_private (*mut c_void; BusSpace is now Clone/Copy and unsafe impl Sync/Send) and _space_mmap (Option<Paddr>, None for -1) with bus_space_mmap, for the bridges that copy a tag (simplebus, pciecam); N7.14a: the bus_dma half M7b added (BUS_DMA_*, BUS_DMASYNC_*, struct bus_dma_tag, struct bus_dmamap and the table's function types) is deleted: arm64's DMA is the kernel's (kernel::dev::bus_dma, kernel::dev::arm64::bus_dma, hal::dev::dma; the [[module.fn]] rows under sys/kernel/dev/bus_dma.rs), and what is left is the bus_space half"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/cpu.rs"
@@ -28956,37 +28956,37 @@ kind = "merged"
 lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS1"
 native = []
 kind = "dropped"
-reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS2"
 native = []
 kind = "dropped"
-reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS3"
 native = []
 kind = "dropped"
-reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS4"
 native = []
 kind = "dropped"
-reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_STREAMING"
 native = []
 kind = "dropped"
-reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+reason = "a hint (sequential, unidirectional) arm64's bus_dma.c never reads: the C's drivers that pass it on arm64 get the same mapping without it; of them, vmx (if_vmx.c:1546, :1555, vmx_load_mbuf) is the kernel's since N7.8c and mpi (mpi.c:1541) since N7.7c, and both load with only nowait and the transfer's Dir (DmaMap::load_mbuf, DmaMap::load: the kernel's map takes no hint), while igc (if_igc.c:946, :955) and the other PCI NICs that pass it are not ported here; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_FIXED"
 native = []
 kind = "dropped"
-reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+reason = "read by apldart(4) alone (apldart.c:871, :1071: a mapping placed at the dva the caller names), the Apple DART IOMMU, which is not ported or configured here (no arm64 ioconf row); arm64's bus_dma.c never reads it and no kernel driver passes it; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_READ"
@@ -29695,7 +29695,7 @@ rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/intr.rs"]
 status = "redesigned"
-notes = "N7.2a1: the machine-independent interrupt handler: IntrFn (int (*)(void *)) and IntrHandler, the handler and its argument as one value (Raw: a bsd handler and its void * as an exposed address; Frame for a native handler of the NULL argument and Shared for a native softc's counted handle since N7.2a2, raw_arg gone then), IntrHandler::call applying the controllers' NULL-argument rule (the frame instead) once for both machines"
+notes = "N7.14a: IntrHandler is two arms, Frame (a native handler of the C's NULL argument, which reads the frame) and Shared (a native handler and its softc's counted handle, named back by type, lent the dispatch's InIrq token, N7.2a3); IntrHandler::call is a two-arm match, the C's NULL-argument rule (the frame instead) read from the arm, once for both machines; IntrFn and Raw (a bsd handler and its void * as an exposed address, N7.2a1) went with their last maker, bsd's establish half; raw_arg went at N7.2a2"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/intr.rs::IntrFn"
