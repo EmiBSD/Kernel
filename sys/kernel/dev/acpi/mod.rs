@@ -17,12 +17,24 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! ACPI: OpenBSD `sys/dev/acpi/` (N7.11a). Part A moves the three files that hold data and
+//! ACPI: OpenBSD `sys/dev/acpi/` (N7.11a). Part A moved the three files that hold data and
 //! no logic: `acpireg`, the register and table layouts of `acpireg.h`; `acpidev`, the
 //! device constants and structures of `acpidev.h`; and `acpiutil`, the table checksum.
 //! `bsd` re-exports them under their old paths until the files that name them move too.
+//! Part B brings the AML interpreter: `amltypes` (`amltypes.h`), `dsdt` (`dsdt.c`), the
+//! types of `acpivar.h` it names, and the seed of `acpi` (`acpi.c`'s lock and the I/O
+//! the interpreter calls). The interpreter reaches the machine through arm64's
+//! `acpi_machdep`, so it is built where that is.
 
 pub mod acpidev;
 pub mod acpireg;
 pub mod acpiutil;
+pub mod acpivar;
+
+#[cfg(target_arch = "aarch64")]
+pub mod acpi;
+#[cfg(target_arch = "aarch64")]
+pub mod amltypes;
+#[cfg(target_arch = "aarch64")]
+pub mod dsdt;
 /* </CODE> */
