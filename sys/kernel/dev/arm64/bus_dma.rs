@@ -602,7 +602,8 @@ impl DmaTag for BusDmaTag {
     }
 
     /// Itself when coherent; mainbus's coherent static; or the translating tag's twin, made
-    /// once (a racing second maker keeps its own, as equal, and leaks nothing it could free).
+    /// at the first ask and stored: a racing second maker returns the stored twin and leaks
+    /// its own (an `M_DEVBUF` block never freed, as the C never frees a tag).
     fn coherent(&'static self) -> DmaRef {
         if self.coherent {
             return self;
@@ -843,7 +844,7 @@ mod tests {
         let big = 1 << 20;
         // (offset, length, maxsegsz, boundary, nsegments) -> segments or the error.
         type Want = Result<Vec<DmaSeg>, Errno>;
-        let cases: [(usize, usize, usize, usize, usize, Want); 9] = [
+        let cases: [(usize, usize, usize, usize, usize, Want); 10] = [
             // One page.
             (0, P, big, 0, 4, Ok(std::vec![seg(0x8000_0000, P)])),
             // Two contiguous pages coalesce.
@@ -874,6 +875,20 @@ mod tests {
                 0x1000,
                 4,
                 Ok(std::vec![seg(0x8000_0800, 0x800), seg(0x8000_1000, 0x800)]),
+            ),
+            // A boundary smaller than a page clips inside it, and the chunks on either side
+            // of each boundary line never coalesce (the C's `bmask` test).
+            (
+                0x200,
+                0x800,
+                big,
+                0x400,
+                4,
+                Ok(std::vec![
+                    seg(0x8000_0200, 0x200),
+                    seg(0x8000_0400, 0x400),
+                    seg(0x8000_0800, 0x200)
+                ]),
             ),
             // From offset 100: pages 0 and 1 in one segment, page 2's frame in another.
             (
@@ -1127,8 +1142,10 @@ mod tests {
 
     #[test]
     fn a_translating_tag_translates_each_segment_from_the_first_entry() {
-        // Row 2001: the first segment needs the second entry, the next the first; the C's
-        // carried `rlen` would leave the second untranslated.
+        // Row 2001: the first segment needs the second entry, the next the first, the third
+        // the second again. The C's `rlen`, carried from segment to segment while its walk
+        // restarts at the first entry, searches one entry fewer after the first segment: the
+        // second still finds the first entry, the third finds none and stays untranslated.
         let (_g, bus) = translating_tree();
         let tag = BusDmaTag::translating(bus, false);
         let mut m = tag
@@ -1138,12 +1155,12 @@ mod tests {
         let runs = [
             seg(0x6000_1000, P),
             seg(0x4000_1000, P),
-            seg(0x7000_0000, P),
+            seg(0x6000_2000, P),
         ];
         assert_eq!(m.load_runs(&runs, 3 * P, &mut segs), Ok(3));
         assert_eq!(
             &segs[..3],
-            &[seg(0x1000, P), seg(0x8000_1000, P), seg(0x7000_0000, P)]
+            &[seg(0x1000, P), seg(0x8000_1000, P), seg(0x2000, P)]
         );
     }
 

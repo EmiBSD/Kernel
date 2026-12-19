@@ -428,8 +428,10 @@ pub struct FdtBus {
     /// such an `fa_dmat`, which every child's tag starts from; `None` for a bus no IOMMU
     /// translates.
     iommu_dmat: Option<DmaRef>,
-    /// The bus or an enclosing one has `dma-ranges`: its children's DMA tag translates
-    /// (`simplebus.c:110-113` copies the tag only for a bus with `sc_dmaranges`).
+    /// The bus or an enclosing one has `dma-ranges`: its children's DMA tag translates.
+    /// `simplebus.c:110-113` copies the tag for every bus, and its two loads return the
+    /// parent's segments as they are when `sc_dmaranges` is NULL (`:406`, `:470`); a chain
+    /// without any is given mainbus's tag here, which loads the same segments.
     translates: bool,
     /// The translating tag ([`FdtBus::dma_tag`], simplebus's `sc_dma`), made at the first ask
     /// and kept for the bus's life; it holds a handle of the bus, so neither is freed, as
@@ -713,7 +715,9 @@ impl FdtBus {
     /// The DMA tag of the bus's children (`sc_dma`, `fa_dmat` before a node's own copy): the
     /// tag an IOMMU gave the bus; else mainbus's (or its coherent copy) when no bus of the
     /// chain has `dma-ranges`; else the bus's translating tag, made at the first ask
-    /// (`simplebus.c:110-113`) and leaked with it.
+    /// (`simplebus.c:110-113`) and leaked with it. Two racing first asks each make one: the
+    /// first stored is returned to both, and the other is leaked (an `M_DEVBUF` block never
+    /// freed, as the C never frees a tag).
     pub fn dma_tag(this: &FdtBusRef) -> DmaRef {
         if let Some(t) = this.iommu_dmat {
             return t;
@@ -1047,8 +1051,9 @@ mod tests {
             &[],
         );
         // A segment covered by the second entry, then one covered by the first, then one the
-        // second covers again: each walks every entry (the C's carried `rlen` would leave the
-        // second and third untranslated, row 2001).
+        // second covers again: each walks every entry. The C's `rlen`, carried while its walk
+        // restarts at the first entry, searches one entry fewer after the first segment: the
+        // second still finds the first entry, and only the third stays untranslated (row 2001).
         assert_eq!(bus.dma_step(0x6000_1000, 0x1000), 0x1000);
         assert_eq!(bus.dma_step(0x4000_1000, 0x1000), 0x8000_1000);
         assert_eq!(bus.dma_step(0x6000_2000, 0x1000), 0x2000);
