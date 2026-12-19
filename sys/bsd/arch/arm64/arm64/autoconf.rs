@@ -52,7 +52,6 @@
 //!   configured.
 
 use core::ffi::c_void;
-use core::ptr;
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "nfsclient")]
@@ -60,7 +59,6 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::machdep::COLD;
 use crate::kern::kern_softintr::softintr_init;
-use crate::kern::subr_autoconf::config_rootfound;
 use crate::machine::intr::{spl0, splhigh};
 #[cfg(feature = "nfsclient")]
 use crate::net::if_::IFNETLIST;
@@ -70,6 +68,7 @@ use crate::net::if_types::IFT_ETHER;
 use crate::netinet::if_ether::{ETHER_ADDR_LEN, arpcom_of};
 use crate::sys::device::{Device, Nam2blk};
 use crate::unported;
+use kernel::dev::device::Aux;
 #[cfg(feature = "nfsclient")]
 use kernel::dev::disk::parsedisk;
 
@@ -152,7 +151,9 @@ pub fn cpu_configure() {
     #[cfg(feature = "qemu")]
     kernel::dev::bus_dma::bus_dma_selftest(&kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG);
 
-    let _ = config_rootfound(b"mainbus", ptr::null_mut());
+    // The kernel's mainbus(4) attaches at the device tree's root, whose arguments are `()`
+    // (the C's NULL; N7.14b, U494).
+    let _ = kernel::dev::autoconf::config_rootfound(b"mainbus", &Aux::Typed(&()));
 
     let _ = unported!("unmap_startup (M6)");
 

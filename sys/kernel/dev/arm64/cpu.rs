@@ -145,7 +145,9 @@
 //!   -> a set-once slot. The `CpuHooks` bridge through which `hal`'s trap code reached LZ's
 //!   implementation goes (N7.2c c2's last commit).
 //! - `cpu_ca` -> [`CpuDriver`], a `DriverOps` (decision 46) whose probe and attach read the
-//!   bus's `FdtArgs` (`Aux::Typed`), named by `cfdata[]`'s two `cpu` rows (`Cfdata::native`).
+//!   bus's `FdtArgs` (`Aux::Typed`), named by `cfdata[]`'s two `cpu` rows (`Cfdata::native`);
+//!   since N7.14b (U92) a `Driver` on the `Fdt` bus, its `Typed` static in `bsd`'s
+//!   `ioconf.rs` (the glue's instance), the softc made by `Typed` as `config_make_softc`.
 //! - `cpu_model` -> `kernel::base::sysctl::set_cpu_model` (`hw.model` answers it, U31.4).
 //! - `cpu_identify` prints into a `fmt::Write` (the console in [`cpu_attach`] and
 //!   [`cpu_init_secondary`]), so the tests read its lines; the lines are the C's.
@@ -180,7 +182,7 @@ use hal::cpu::start::{
 use hal::cpu::{CpuCore, MAXCPUS};
 use hal::ds::link::SyncLink;
 use hal::mem::kmbuf::KmBuf;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
+use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::{PerCpu, PerCpuInit};
@@ -190,11 +192,11 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
 use crate::base::sysctl::{hw_prod, hw_vendor, register_cpuspeed, set_cpu_model};
 use crate::base::task::{SYSTQ, Task, task_add};
-use crate::dev::arm64::fdt::FdtArgs;
+use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::arm64::intr::{ARM_IPI_NOP, arm_intr_cpu_enable, intr_send_ipi_func};
 use crate::dev::autoconf::config_mountroot;
 use crate::dev::device::{
-    Aux, DV_DULL, Deferred, DevRef, Devclass, DriverOps, Ident, M_DEVBUF, Match, UnitTable,
+    DV_DULL, Deferred, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
 };
 use crate::dev::fdt::psci::{
     psci_can_suspend, psci_cpu_off, psci_cpu_on_call, psci_cpu_standby, psci_features,
@@ -623,21 +625,9 @@ impl Cpu {
 
 /// `cpu_ca` with `cpu_cd`'s constants, over the glue `G` that holds `bsd`'s `struct
 /// cpu_info` and the scheduler's per-CPU state (scaffolding, docs/SCAFFOLDING.md): `bsd`'s
-/// `conf/ioconf.rs` names one instance (`Cfdata::native`).
+/// `conf/ioconf.rs` holds its one `Typed<CpuDriver<..>>`, which both `cpu` rows name
+/// (`Cfdata::native`).
 pub struct CpuDriver<G>(PhantomData<fn() -> G>);
-
-impl<G> CpuDriver<G> {
-    /// The driver.
-    pub const fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
-impl<G> Default for CpuDriver<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// The device's softc: the state is the CPU's record's.
 pub struct CpuDev;
@@ -3074,34 +3064,22 @@ pub fn cputype(n: usize) -> i32 {
     CPUS.cpu(n).map_or(0, |c| c.cputype.load(Ordering::Relaxed))
 }
 
-impl<G: ProcGlue> DriverOps for CpuDriver<G> {
-    fn name(&self) -> &'static [u8] {
-        b"cpu"
-    }
-    fn class(&self) -> Devclass {
-        DV_DULL
-    }
-    fn mode(&self) -> i32 {
-        0
-    }
-    fn units(&self) -> &'static UnitTable {
+impl<G: ProcGlue> Driver for CpuDriver<G> {
+    const NAME: &'static [u8] = b"cpu";
+    const CLASS: Devclass = DV_DULL;
+    type Bus = Fdt;
+    type Softc = CpuDev;
+
+    fn units() -> &'static UnitTable {
         &CPU_UNITS
     }
-    fn make_softc(&self, _id: &Ident<'_>) -> AnyArc {
-        match MArc::new(M_DEVBUF, M_NOWAIT, CpuDev) {
-            Some(sc) => MArc::erase(sc),
-            None => kpanic(format_args!(
-                "config_make_softc: allocation for device softc failed"
-            )),
-        }
+    fn softc(_id: &Ident<'_>) -> CpuDev {
+        CpuDev
     }
-    fn probe(&self, _parent: Option<&DevRef>, _m: &Match, aux: &Aux<'_>) -> i32 {
-        FdtArgs::of_aux(aux).map_or(0, cpu_match)
+    fn probe(_parent: Option<&DevRef>, _m: &Match, fa: &FdtArgs) -> i32 {
+        cpu_match(fa)
     }
-    fn attach(&self, _parent: Option<&DevRef>, dev: &DevRef, aux: &Aux<'_>) {
-        let Some(fa) = FdtArgs::of_aux(aux) else {
-            kpanic(format_args!("{}: not a device-tree node", dev.xname()));
-        };
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &CpuDev, fa: &FdtArgs) {
         cpu_attach::<G>(dev, fa);
     }
 }

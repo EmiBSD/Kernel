@@ -205,9 +205,9 @@ pub static AGTIMER_CD: Cfdriver = Cfdriver::new(b"agtimer", DV_DULL, 0);
 /// Scaffolding (docs/SCAFFOLDING.md) until the machine's table is the kernel's (N9.1).
 pub static CPU_CD: Cfdriver = Cfdriver::new(b"cpu", DV_DULL, 0);
 
-/// The kernel's `cpu(4)` over `bsd`'s glue (its `struct cpu_info` and scheduler state):
-/// scaffolding until N8/N9 (docs/SCAFFOLDING.md).
-static CPU: CpuDriver<crate::kern::proc_glue::BsdProcGlue> = CpuDriver::new();
+/// The kernel's `cpu(4)` over `bsd`'s glue (its `struct cpu_info` and scheduler state), the
+/// attachment both `cpu` rows name: scaffolding until N8/N9 (docs/SCAFFOLDING.md).
+static CPU: kernel::dev::device::Typed<CpuDriver<BsdProcGlue>> = kernel::dev::device::Typed::NEW;
 
 /// `psci_cd`: the name `cfdata[29]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::fdt::psci::PSCI`, the row's `Cfdata::native`, N7.2b2a). Scaffolding
@@ -260,7 +260,8 @@ pub static SIMPLEFB_CD: Cfdriver = Cfdriver::new(b"simplefb", DV_DULL, 0);
 
 /// The kernel's simplefb over `bsd`'s glue (the console's `wsdisplay_cnattach`): scaffolding
 /// until N8 (docs/SCAFFOLDING.md).
-static SIMPLEFB: SimplefbDriver<crate::kern::proc_glue::BsdProcGlue> = SimplefbDriver::new();
+static SIMPLEFB: kernel::dev::device::Typed<SimplefbDriver<BsdProcGlue>> =
+    kernel::dev::device::Typed::NEW;
 
 /// `viogpu_cd`: the name `cfdata[72]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::pv::viogpu::ViogpuDriver`, the row's `Cfdata::native`, N7.9a/c).
