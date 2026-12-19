@@ -144,11 +144,10 @@
 //!   leave another evaluator's `Acquire` asleep for ever; the C keeps them owned. Those
 //!   acquired by a table's own code at load time stay owned, as in C.
 //! - Visible gaps until the parts of N7.11a that own them land (`unported!`, in
-//!   [`super::acpi`]): `Load` from an operation region or a buffer finds no table to map
-//!   (`acpi_maptable`, part C); the PM1 write after a pending global lock release
-//!   (`acpi_read_pmreg`, unreachable on arm64); a PCI configuration region's bus behind a
-//!   bridge (`pci_lookup_segment`, part D); and the acpi thread's task queue (the
-//!   notifications and the poll).
+//!   [`super::acpi`]): a PCI configuration region's bus behind a bridge
+//!   (`pci_lookup_segment`, part D), and the acpi thread's task queue (the notifications
+//!   and the poll; the user's F2). The PM1 write after a pending global lock release goes
+//!   to a register arm64 does not map (`acpi_write_pmreg`).
 //! - `aml_evalnode`'s `argv` is a slice (the C's `argc` is its length) and its result the
 //!   function's: [`aml_evalnode`], [`aml_evalname`] and [`aml_evalinteger`] answer
 //!   `Result`s, `ACPI_E_BADVALUE` being `EINVAL` (no node, or nothing to evaluate) and the
@@ -192,9 +191,8 @@ use hal::sync::sleep::{PWAIT, cold, curproc_word, wakeup};
 use sysdefs::base::errno::Errno;
 
 use super::acpi::{
-    ACPI_DEV_TIMEOUT, ACPI_FACS, ACPI_LCK, ACPI_POLL_ENABLED, ACPI_SOFTC, ACPI_WAKEUP, AcpiTask,
-    AmlLock, acpi_addtask, acpi_dotask, acpi_gasio, acpi_maptable, acpi_read_pmreg, acpi_wakeup,
-    acpi_write_pmreg, pci_lookup_segment,
+    ACPI_LCK, ACPI_POLL_ENABLED, AcpiTask, AmlLock, acpi_addtask, acpi_dotask, acpi_gasio,
+    acpi_maptable, acpi_read_pmreg, acpi_softc, acpi_wakeup, acpi_write_pmreg, pci_lookup_segment,
 };
 use super::acpidev::{ACPIDEV_POLL, ACPIDEV_WAKEUP};
 use super::acpireg::{
@@ -1471,12 +1469,12 @@ pub fn aml_setbit(pb: &mut [u8], bit: i32, val: bool) {
 /// `acpi_poll(arg)`: the `sc_dev_timeout` handler: queues a poll of the `ACPIDEV_POLL`
 /// devices for the acpi thread and comes back in ten seconds.
 pub fn acpi_poll(_arg: *mut core::ffi::c_void) {
-    if ACPI_SOFTC.get().is_none() {
+    let Some(sc) = acpi_softc() else {
         return;
-    }
+    };
     acpi_addtask(AcpiTask::PollNotify);
     acpi_wakeup();
-    let _ = core::pin::Pin::static_ref(&ACPI_DEV_TIMEOUT).add_sec(10);
+    let _ = core::pin::Pin::static_ref(&sc.sc_dev_timeout).add_sec(10);
 }
 
 /// The `i`th entry of `aml_notify_list` counted from its tail, as the callbacks need it:
@@ -1526,24 +1524,27 @@ pub fn aml_register_notify(
         flags,
     });
 
-    if flags & ACPIDEV_POLL != 0 && ACPI_POLL_ENABLED.load(Ordering::Relaxed) == 0 {
-        let _ = core::pin::Pin::static_ref(&ACPI_DEV_TIMEOUT).add_sec(10);
+    if flags & ACPIDEV_POLL != 0
+        && ACPI_POLL_ENABLED.load(Ordering::Relaxed) == 0
+        && let Some(sc) = acpi_softc()
+    {
+        let _ = core::pin::Pin::static_ref(&sc.sc_dev_timeout).add_sec(10);
     }
 }
 
 /// `aml_notify(node, notify_value)`: queues the callbacks of `node` for the acpi thread.
 pub fn aml_notify(w: &AmlLock, node: Option<NodeId>, notify_value: i32) {
     let Some(node) = node else { return };
-    if ACPI_SOFTC.get().is_none() {
+    let Some(sc) = acpi_softc() else {
         return;
-    }
+    };
 
     if ns(w)
         .notify
         .iter()
         .any(|e| e.node == node && e.flags & ACPIDEV_WAKEUP != 0)
     {
-        ACPI_WAKEUP.store(1, Ordering::Relaxed);
+        sc.sc_wakeup.store(1, Ordering::Relaxed);
     }
 
     acpi_addtask(AcpiTask::Notify(node, notify_value));
@@ -1766,7 +1767,7 @@ pub fn acpi_glk_enter() {
     }
 
     // Spin to acquire the lock.
-    while !acpi_acquire_glk(ACPI_FACS.get()) {
+    while !acpi_acquire_glk(acpi_softc().and_then(|sc| sc.sc_facs.get())) {
         // XXX - yield/delay?
     }
 }
@@ -1778,15 +1779,18 @@ pub fn acpi_glk_leave() {
         return;
     }
 
-    if !acpi_release_glk(ACPI_FACS.get()) {
+    let Some(sc) = acpi_softc() else {
+        return;
+    };
+    if !acpi_release_glk(sc.sc_facs.get()) {
         return;
     }
 
     // If pending, notify the BIOS that the lock was released by OSPM. No locking is
     // needed because nobody outside the ACPI thread is supposed to touch this register.
-    let mut x = acpi_read_pmreg(ACPIREG_PM1_CNT, 0);
+    let mut x = acpi_read_pmreg(sc, ACPIREG_PM1_CNT, 0);
     x |= i32::from(ACPI_PM1_GBL_RLS);
-    acpi_write_pmreg(ACPIREG_PM1_CNT, 0, x);
+    acpi_write_pmreg(sc, ACPIREG_PM1_CNT, 0, x);
 }
 
 /// `aml_lockfield(scope, field)`: takes the global lock for a field with `LockRule` on.
@@ -4474,12 +4478,14 @@ pub fn aml_loadtable(
         );
     }
 
-    let found = super::acpi::ACPI_TABLES.get(w).iter().find_map(|entry| {
-        let (ids, aml) = table_aml(entry)?;
-        (strneq(&ids.signature, signature, ids.signature.len())
-            && strneq(&ids.oemid, oemid, ids.oemid.len())
-            && strneq(&ids.oemtableid, oemtableid, ids.oemtableid.len()))
-        .then_some(aml)
+    let found = acpi_softc().and_then(|sc| {
+        sc.sc_tables.get(w).iter().find_map(|entry| {
+            let (ids, aml) = table_aml(entry)?;
+            (strneq(&ids.signature, signature, ids.signature.len())
+                && strneq(&ids.oemid, oemid, ids.oemid.len())
+                && strneq(&ids.oemtableid, oemtableid, ids.oemtableid.len()))
+            .then_some(aml)
+        })
     });
     if let Some(aml) = found {
         acpi_parse_aml(w, Some(rootpath), aml);
@@ -4503,12 +4509,15 @@ pub fn aml_load(
         let Some(r) = rgn.v_opregion(w) else {
             break 'load None;
         };
-        if i32::from(r.iospace) != GAS_SYSTEM_MEMORY || ACPI_SOFTC.get().is_none() {
+        if i32::from(r.iospace) != GAS_SYSTEM_MEMORY {
             break 'load None;
         }
+        let Some(sc) = acpi_softc() else {
+            break 'load None;
+        };
 
         // Load SSDT from memory
-        let Some(entry) = acpi_maptable(w, r.iobase, Some(b"SSDT"), None, None, 1) else {
+        let Some(entry) = acpi_maptable(w, sc, r.iobase, Some(b"SSDT"), None, None, 1) else {
             break 'load None;
         };
         drop(ddb.replace_obj(w, AmlObj::DdbHandle(i64::from(entry.q_id))));
@@ -4520,7 +4529,7 @@ pub fn aml_load(
         Some(aml_pushscope(w, Some(scope), &tmp, scope.node, AMLOP_LOAD))
     };
     if loaded.is_none() {
-        let xname = ACPI_SOFTC.get().map_or("acpi0", |sc| sc.xname());
+        let xname = acpi_softc().map_or("acpi0", |sc| sc.xname());
         kprintf!(
             "{}: unable to load {}\n",
             xname,
@@ -5529,6 +5538,12 @@ pub fn aml_test_reset(w: &mut AmlLock) {
     ODP.store(0, Ordering::Relaxed);
     MAXDP.store(0, Ordering::Relaxed);
 }
+
+/// The namespace is global: a host test that resets it or reads it holds this lock for its
+/// whole run, beside the witness, which an AML sleep releases (the interpreter's tests and
+/// acpi(4)'s).
+#[cfg(test)]
+pub(crate) static AML_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /* </CODE> */
 
 /* <TESTS> */
@@ -5545,9 +5560,8 @@ mod tests {
     use super::*;
     use crate::dev::acpi::acpi::acpi_lock;
 
-    /// The namespace is global: a test holds this lock for its whole run, beside the
-    /// witness, which an AML sleep releases.
-    static NS_LOCK: Mutex<()> = Mutex::new(());
+    /// The namespace's test lock, shared with acpi(4)'s tests.
+    use super::AML_TEST_LOCK as NS_LOCK;
 
     /// A fresh namespace (`aml_test_reset`, then `aml_create_defaultobjects`) and the
     /// witness, for the test's run.

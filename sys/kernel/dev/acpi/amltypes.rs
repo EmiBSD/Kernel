@@ -1073,8 +1073,8 @@ impl Default for AmlValue {
 /// `struct acpi_pci`: what `acpi.c` learns about a PCI device the namespace describes,
 /// filled before the record is shared (`acpi_getpci`) and then leaked: the C never frees one.
 pub struct AcpiPci {
-    /// `node`.
-    pub node: NodeId,
+    /// `node`; `None` for a host bridge's record (the C leaves it NULL).
+    pub node: Option<NodeId>,
     /// `device`: the attached driver, set once when there is one.
     pub device: OnceStatic<DevRef>,
     /// `sub`.
@@ -1292,6 +1292,10 @@ mod tests {
     #[test]
     fn values_under_the_lock() {
         crate::testutil::install();
+        // The witness's holder is the test's thread: one test at a time takes it.
+        let _ns = crate::dev::acpi::dsdt::AML_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut w = acpi_lock();
         let v = AmlValue::integer(7).into_ref();
         assert_eq!(

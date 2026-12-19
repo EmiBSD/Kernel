@@ -1639,7 +1639,7 @@ rust = "sys/kernel/dev/arm64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock); the rest of the file (the attach, the interrupts, the sleep states) comes with part C"
+notes = "N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock). N7.11a part C: acpi_map/acpi_unmap (a Cacheable window), pwr_action (PWR_ACTION), the #ifdef walks as ACPI_SECTWO/ACPI_PRT, acpi_attach_machdep (apm_setinfohook reported), acpi_iommu_device_map (acpiiort reported until part D) and acpi_proc_id_known (ci_acpi_proc_id, 0 on every arm64 CPU)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/autoconf.rs"
@@ -3226,7 +3226,61 @@ rust = "sys/kernel/dev/acpi/acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpi.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the seed the AML interpreter calls: acpi(4)'s lock (sc_lck, ACPI_LCK, its write witness AmlLock), acpi_gasio over the kernel's device mappings and the PCI chipset, the softc's tables, FACS, poll and wakeup flags as statics until part C brings the softc; acpi_maptable, acpi_read_pmreg/acpi_write_pmreg, pci_lookup_segment and the task queue (acpi_addtask, acpi_dotask, acpi_wakeup) are visible gaps (unported!) closed by parts C and D. bsd's acpi.rs still runs the machine"
+notes = "N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (acpi_addtask, acpi_dotask, acpi_wakeup) stays a visible gap for the user's F2 and pci_lookup_segment for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::ACPI_TASKQ"
+native = []
+kind = "dropped"
+reason = "the task queue waits for the user's F2 (whether acpiwqpl comes back in vmstat -m): acpi_addtask keeps the gap visible (unported!) and AcpiTask is the queued work's shape"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::fadt"
+native = ["sys/kernel/dev/acpi/acpivar.rs::AcpiSoftc::fadt"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::q_table_bytes"
+native = []
+kind = "dropped"
+reason = "AcpiQ::q_table is the table's bytes, a slice read directly (acpivar.rs)"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::aaa_str"
+native = []
+kind = "dropped"
+reason = "the attach arguments' ids are AcpiIds (AcpiId::as_bytes, acpivar.rs), not C strings behind pointers"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::aaa_name"
+native = []
+kind = "dropped"
+reason = "AcpiAttachArgs::name is the name's slice (acpivar.rs)"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::acpi_attach_args"
+native = ["sys/kernel/dev/acpi/acpivar.rs::AcpiAttachArgs::new"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::strlcpy"
+native = ["sys/kernel/dev/acpi/acpivar.rs::AcpiId::new"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::acpi_pci_new"
+native = ["acpi_pci_leak"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::pmreg_access"
+native = ["pmreg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpi.rs::gpe_table"
+native = ["sys/kernel/dev/acpi/acpivar.rs::AcpiSoftc::gpes"]
+kind = "moved"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/acpicpu_x86.rs"
@@ -3292,7 +3346,51 @@ rust = "sys/kernel/dev/acpi/acpivar.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpivar.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list); the softc and the attach arguments come with part C"
+notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list). N7.11a part C: the softc (AcpiSoftc, its members inside the interpreter's lock or atomics, set once by the attach), the attach arguments (AcpiAttachArgs, AcpiId, AcpiSpace and AcpiAttachArgs::map), the Acpi bus, the GPE blocks and handlers (GpeBlock, GpeHandler, GpeArg), the wakeup and sleep records"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::AcpiMemMap"
+native = []
+kind = "dropped"
+reason = "acpi_map's handle is the typed window Mmio<Untyped> (arm64's acpi_machdep); acpi_unmap takes it back"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::AcpiQhead"
+native = []
+kind = "dropped"
+reason = "sc_tables is a VecDeque<AcpiQ> inside the interpreter's lock (AcpiSoftc::sc_tables)"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::AcpiTaskq"
+native = ["sys/kernel/dev/acpi/acpi.rs::AcpiTask"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::AcpiWakeqhead"
+native = []
+kind = "dropped"
+reason = "sc_wakedevs is a Vec<AcpiWakeq> inside the interpreter's lock (AcpiSoftc::sc_wakedevs)"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::ACPI_MTX_MAXNAME"
+native = []
+kind = "dropped"
+reason = "struct acpi_mutex's name buffer: the AML mutex is the interpreter's AmlMtx (amltypes.rs), which keeps no name"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::AcpiMutex"
+native = ["sys/kernel/dev/acpi/amltypes.rs::AmlMtx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::ACPI_SOFTC"
+native = ["sys/kernel/dev/acpi/acpi.rs::ACPI_SOFTC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpivar.rs::acpi_softc"
+native = ["sys/kernel/dev/acpi/acpi.rs::acpi_softc"]
+kind = "moved"
 
 [[module]]
 rust = "sys/bsd/dev/acpi/amd_iommu.rs"
