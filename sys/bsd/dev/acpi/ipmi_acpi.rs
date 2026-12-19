@@ -40,6 +40,7 @@
 //! interrupts are ignored (the driver polls). The rest is `ipmi_attach_common`.
 //!
 //! Upstream: sys/dev/acpi/ipmi_acpi.c @ 3ce1f3f79392
+//! LZ: sys/dev/acpi/ipmi_acpi.rs@e8249449d905
 //!
 //! amd64's GENERIC has `ipmi0 at acpi? disable` (enabled with `boot -c`), arm64's `ipmi* at
 //! acpi?`. QEMU's `isa-ipmi-kcs` (amd64 `q35`) puts an `IPI0001` device in its DSDT, whose
@@ -52,6 +53,21 @@
 //! - The softc's own members are `Cell`s (autoconfiguration hands out zeroed softcs);
 //!   `sc_iotype` is a byte (`b'i'`, `b'm'`, 0 for none).
 //! - `_IFT` and `_SRV` are truncated to `int` as the C's assignments do.
+//! - An I/O space interface (`_CRS`'s first descriptor an I/O port) is a failed map on
+//!   arm64 (`ipmi_attach_common`'s `bus_space_map(..) failed` line and its stop), where the
+//!   C maps through acpi0's `sc_iot`, which arm64's `acpi_machdep.c` leaves NULL, and
+//!   crashes (`docs/OPENBSD_BUGS.md` 409). A memory one maps through the kernel's device mapping
+//!   (`kernel::vm::km::map_device`, arm64's only, hence the `target_arch` pair of
+//!   `map_mem`; amd64's acpi0 and its I/O ports are N10's).
+//!
+//! ## Redesign
+//! - `struct ipmi_acpi_softc`'s embedded `struct ipmi_softc` is the kernel's core
+//!   (`kernel::dev::ipmi::IpmiCore`, N7.12b): the softc keeps the device header, and the
+//!   attach hands the kernel's `ipmi_attach_common` its unit, name, `IpmiAttachArgs` and a
+//!   map over acpi0's tags (`ipmi_acpi_map`, the C's `iaa_iot`/`iaa_memt`); the activate
+//!   finds the core by the unit (`ipmi_core`). docs/SCAFFOLDING.md, until the ACPI bus is
+//!   the kernel's (N7.11a). The `unsafe` left (the zero-bits `Softc`, the match's and the
+//!   attach's aux and softc casts) is `lineage.toml`'s `unsafe_left`.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
@@ -65,17 +81,19 @@ use crate::dev::acpi::dsdt::{
     AcpiResource, LR_EXTIRQ, LR_MEM32FIXED, SR_IOPORT, SR_IRQ, aml_crstype, aml_evalinteger,
     aml_evalname, aml_freevalue, aml_parse_resource,
 };
-use crate::dev::ipmi::{ipmi_activate, ipmi_attach_common};
-use crate::dev::ipmivar::{IpmiAttachArgs, IpmiSoftc};
 use crate::kprintf;
 use crate::machine::bus::BusSize;
 use crate::sys::device::{CfMatch, Cfattach, Device, Softc};
+use crate::sys::errno::Errno;
+use hal::dev::mmio::{Mmio, Untyped};
+use kernel::dev::ipmi::{IpmiAttach, IpmiAttachArgs, ipmi_activate, ipmi_attach_common, ipmi_core};
 
 /// `struct ipmi_acpi_softc`.
 #[repr(C)]
 pub struct IpmiAcpiSoftc {
-    /// `sc`: the generic softc, first.
-    pub sc: IpmiSoftc,
+    /// `sc.sc_dev`: the device, first (the generic softc, `struct ipmi_softc`, is the
+    /// kernel's core, found by the unit).
+    pub sc_dev: Device,
 
     /// `sc_acpi`: acpi0.
     pub sc_acpi: Cell<*const AcpiSoftc>,
@@ -95,8 +113,8 @@ pub struct IpmiAcpiSoftc {
     pub sc_iotype: Cell<u8>,
 }
 
-// SAFETY: `#[repr(C)]` with the device first (inside `sc`, a `Softc` itself); the other
-// members are valid as zero bits: a null pointer, an unborrowed `RefCell` of `None`, zeros.
+// SAFETY: `#[repr(C)]` with the device first; the other members are valid as zero bits: a
+// null pointer, an unborrowed `RefCell` of `None`, zeros.
 unsafe impl Softc for IpmiAcpiSoftc {}
 
 /// `ipmi_acpi_ca`.
@@ -105,7 +123,7 @@ pub static IPMI_ACPI_CA: Cfattach = Cfattach {
     ca_match: Some(ipmi_acpi_match),
     ca_attach: ipmi_acpi_attach,
     ca_detach: None,
-    ca_activate: Some(ipmi_activate),
+    ca_activate: Some(ipmi_acpi_activate),
 };
 
 /// `ipmi_acpi_hids[]`.
@@ -113,7 +131,39 @@ pub const IPMI_ACPI_HIDS: [&str; 1] = [ACPI_DEV_IPMI];
 
 /// `DEVNAME(s)`: `s->sc.sc_dev.dv_xname`.
 fn devname(sc: &IpmiAcpiSoftc) -> &str {
-    sc.sc.sc_dev.xname()
+    sc.sc_dev.xname()
+}
+
+/// `ipmi_activate(self, act)` of the kernel's core attached as this device's unit.
+fn ipmi_acpi_activate(self_: &Device, act: i32) -> Result<(), Errno> {
+    match ipmi_core(self_.dv_unit.get()) {
+        Some(core) => ipmi_activate(&core, act),
+        None => Ok(()),
+    }
+}
+
+/// `bus_space_map(iaa_iot or iaa_memt, addr, size, 0, &ioh)`: acpi0's memory tag maps
+/// physical addresses as they are (arm64's `acpi_machdep.c` sets `sc_memt` to the device
+/// tree's root tag); arm64's acpi0 has no I/O tag (`sc_iot` is NULL), so an I/O space
+/// interface maps nothing (`docs/OPENBSD_BUGS.md` 409).
+fn ipmi_acpi_map(iotype: u8, addr: u64, size: usize) -> Option<Mmio<Untyped>> {
+    if iotype != b'm' {
+        return None;
+    }
+    map_mem(addr, size)
+}
+
+/// acpi0's memory tag: the kernel's device mapping of physical memory.
+#[cfg(target_arch = "aarch64")]
+fn map_mem(addr: u64, size: usize) -> Option<Mmio<Untyped>> {
+    let pa = crate::sys::types::Paddr::new(usize::try_from(addr).ok()?);
+    kernel::vm::km::map_device::<Untyped>(pa, size, hal::dev::mmio::DevCache::Device).ok()
+}
+
+/// acpi0's memory tag where the kernel's device mapping is not written yet (amd64, N10).
+#[cfg(not(target_arch = "aarch64"))]
+fn map_mem(_addr: u64, _size: usize) -> Option<Mmio<Untyped>> {
+    None
 }
 
 /// `ipmi_acpi_match(parent, match, aux)`: an `IPI0001` device.
@@ -188,20 +238,22 @@ pub fn ipmi_acpi_attach(parent: Option<&Device>, self_: &Device, aux: *mut c_voi
     }
 
     let ia = IpmiAttachArgs {
-        iaa_iot: acpi.sc_iot.get(),
-        iaa_memt: acpi.sc_memt.get(),
         iaa_if_type: sc.sc_ift.get(),
         iaa_if_rev: sc.sc_srv.get() >> 4,
         iaa_if_irq: -1,
-        iaa_if_irqlvl: 0,
         iaa_if_iosize: 1,
-        iaa_if_iospacing: sc.sc_iospacing.get(),
-        iaa_if_iobase: sc.sc_iobase.get(),
+        iaa_if_iospacing: sc.sc_iospacing.get().max(0) as usize,
+        iaa_if_iobase: sc.sc_iobase.get() as u64,
         iaa_if_iotype: sc.sc_iotype.get(),
-        ..IpmiAttachArgs::zeroed()
     };
 
-    ipmi_attach_common(&sc.sc, &ia);
+    // The core is the kernel's units table's, which `ipmi_acpi_activate` reads.
+    let _ = ipmi_attach_common(&IpmiAttach {
+        unit: sc.sc_dev.dv_unit.get(),
+        xname: sc.sc_dev.dv_xname.get(),
+        ia,
+        map: &ipmi_acpi_map,
+    });
 }
 
 /// `ipmi_acpi_parse_crs(crsidx, crs, arg)`: the base from the first I/O port or fixed

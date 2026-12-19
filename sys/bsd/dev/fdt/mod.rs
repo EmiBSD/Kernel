@@ -29,9 +29,9 @@
 //! (`kernel::dev::fdt::pciecam`);
 //! `plgpio` is the PL061 GPIO controller (`plgpio* at fdt? early 1`) and `gpiokeys` the keys
 //! on GPIO pins (`gpiokeys* at fdt?`, M16f).
-//! `ipmi_fdt` is ipmi(4) on an `ipmi-kcs` node (`ipmi* at fdt?`, M16e).
+//! ipmi(4) on an `ipmi-kcs` node (`ipmi* at fdt?`, M16e) is the kernel's since N7.12b
+//! (`kernel::dev::fdt::ipmi_fdt`).
 
 pub mod gpiokeys;
-pub mod ipmi_fdt;
 pub mod plgpio;
 /* </CODE> */

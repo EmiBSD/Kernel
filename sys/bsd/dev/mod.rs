@@ -53,7 +53,6 @@ pub mod gpio;
 pub mod i2c;
 pub mod ic;
 pub mod ipmi;
-pub mod ipmivar;
 pub mod isa;
 pub mod microcode;
 pub mod midi;

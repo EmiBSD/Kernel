@@ -181,7 +181,7 @@ fn take(t: usize) -> Option<Start> {
 
 /// `kthread_create(9)`: a kernel thread named `name` that runs `s`. `ENOMEM` when the ticket
 /// cannot be filed; `fork1`'s error otherwise (the start is dropped then).
-pub(crate) fn create(name: &'static [u8], s: Start) -> Result<(), Errno> {
+pub(crate) fn create(name: &[u8], s: Start) -> Result<(), Errno> {
     let t = ticket(s).map_err(|_| Errno::ENOMEM)?;
     (ops().create)(name, t).inspect_err(|_| drop(take(t)))
 }
@@ -306,7 +306,7 @@ pub(crate) fn install_test_ops(ops: Ops) {
 /// generic over the glue; these callers are not).
 pub(crate) struct Ops {
     /// `kthread_create(func, ticket, NULL, name)` of a ticket's start.
-    pub(crate) create: fn(&'static [u8], usize) -> Result<(), Errno>,
+    pub(crate) create: fn(&[u8], usize) -> Result<(), Errno>,
     /// `kthread_exit(ecode)`.
     pub(crate) exit: fn(i32) -> !,
     /// `sched_peg_curproc` of the primary CPU.
@@ -327,7 +327,7 @@ pub(crate) fn install_ops<G: crate::proc::ProcGlue>() {
 }
 
 /// [`Ops::create`]: a kernel thread whose start is the ticket `t` (`kernel::proc::fork::Start::Kernel`).
-fn create_ticket<G: crate::proc::ProcGlue>(name: &'static [u8], t: usize) -> Result<(), Errno> {
+fn create_ticket<G: crate::proc::ProcGlue>(name: &[u8], t: usize) -> Result<(), Errno> {
     kthread_create::<G>(name, crate::proc::fork::Start::Kernel(t)).map(drop)
 }
 

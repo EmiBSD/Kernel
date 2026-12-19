@@ -40,7 +40,11 @@ pub mod dkio;
 #[forbid(unsafe_code)]
 pub mod efi;
 #[forbid(unsafe_code)]
+pub mod gpio;
+#[forbid(unsafe_code)]
 pub mod intrmap;
+#[forbid(unsafe_code)]
+pub mod ipmi;
 #[forbid(unsafe_code)]
 pub mod mtio;
 #[forbid(unsafe_code)]
@@ -55,6 +59,8 @@ pub mod softintr;
 pub mod softraidvar;
 #[forbid(unsafe_code)]
 pub mod usb;
+#[forbid(unsafe_code)]
+pub mod vndioctl;
 #[forbid(unsafe_code)]
 pub mod wscons;
 /* </CODE> */
