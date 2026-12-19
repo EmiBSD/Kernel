@@ -110,8 +110,14 @@
 //! - The firmware's tables are copied once out of a `Cacheable` mapping (`acpi_map`, a
 //!   typed window given back after the copy) and kept as leaked byte slices; the RSDP, the
 //!   headers and the FADT are read through `sysdefs::abi_pod!` layouts
-//!   (`hal::user::pod_from_bytes`), the XSDT's entries as little-endian words. No pointer
-//!   into firmware memory is kept but the FACS's window, which the firmware writes.
+//!   (`hal::user::pod_from_bytes`), the XSDT's or the RSDT's entries as little-endian
+//!   words of 8 or 4 bytes (`sdt_entries`). No pointer into firmware memory is kept but the
+//!   FACS's window, which the firmware writes.
+//! - `acpi_attach_common` publishes acpi0, takes the lock, and runs its first half,
+//!   `acpi_attach_tables` (the tables through acpi0's "wakeup devices" line), which takes
+//!   any softc, published or not: the host tests drive it and compare acpi0's lines with
+//!   the C's byte for byte. The second half (the timer, the children, the thread) follows
+//!   it unchanged.
 //! - `struct acpi_attach_args`' strings are slices and [`AcpiId`]s; a child's range is a
 //!   space and an address, mapped by [`AcpiAttachArgs::map`] (`acpivar.rs`). `acpi_print`,
 //!   `acpi_noprint` and `acpi_submatch` read the [`Acpi`] bus's typed arguments.
@@ -1342,38 +1348,35 @@ pub fn acpi_register_gsb(w: &mut AmlLock, devnode: NodeId) {
     acpi_reg_space(w, devnode, ACPI_OPREG_GSB);
 }
 
-/// `acpi_attach_common(sc, base)`: acpi0's attachment, from the RSDP at physical address
-/// `base`; `sc` is published as `acpi_softc` first. The process glue `G` makes the acpi
-/// thread.
-pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
-    let _ = ACPI_SOFTC.set(sc);
-    let mut w = acpi_lock();
-    let root = aml_root();
-
+/// `acpi_attach_common`'s first half, for acpi0 `sc` (published or not): the tables from
+/// the RSDP at `base`, the FADT, the fixed registers, the FACS, the DSDT and the SSDTs
+/// parsed, the sleep states, the GPEs, and acpi0's own lines up to its wakeup devices;
+/// `false` when the attach stops there (the line printed says why).
+fn acpi_attach_tables(w: &mut AmlLock, sc: &AcpiSoftc, base: u64) -> bool {
     let Some(rsdp) =
         acpi_copy(base, size_of::<AcpiRsdp>()).and_then(|b| pod_from_bytes::<AcpiRsdp>(&b))
     else {
         kprintf!(": can't map memory\n");
-        return;
+        return false;
     };
 
     acpiwqpool_init();
 
-    if acpi_loadtables(&mut w, sc, &rsdp) != 0 {
+    if acpi_loadtables(w, sc, &rsdp) != 0 {
         kprintf!(": can't load tables\n");
-        return;
+        return false;
     }
 
     // Find the FADT
     let fadt = sc
         .sc_tables
-        .get(&w)
+        .get(w)
         .iter()
         .find(|q| q.q_table.starts_with(FADT_SIG))
         .and_then(|q| fadt_of(q.q_table));
     let Some(f) = fadt else {
         kprintf!(": no FADT\n");
-        return;
+        return false;
     };
     let _ = sc.sc_fadt.set(f);
 
@@ -1403,7 +1406,7 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
     {
         kprintf!(", ACPI control unavailable\n");
         acpi_unmap_pmregs(sc);
-        return;
+        return false;
     }
 
     // Set up a pointer to the firmware control structure
@@ -1423,7 +1426,7 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
     // Create opcode hashtable: built at compile time (dsdt.rs).
 
     // Create Default AML objects
-    aml_create_defaultobjects(&mut w);
+    aml_create_defaultobjects(w);
 
     // Load the DSDT from the FADT pointer -- use the extended (64-bit) pointer if it exists
     let dsdt = if f.hdr.revision < 3 || { f.x_dsdt } == 0 {
@@ -1431,35 +1434,35 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
     } else {
         f.x_dsdt
     };
-    match acpi_maptable(&mut w, sc, dsdt, None, None, None, -1) {
+    match acpi_maptable(w, sc, dsdt, None, None, None, -1) {
         None => kprintf!(" !DSDT"),
         Some(entry) => {
-            acpi_parse_aml(&mut w, None, table_aml(entry.q_table));
+            acpi_parse_aml(w, None, table_aml(entry.q_table));
         }
     }
 
     // Load SSDT's
     let mut i = 0;
-    while let Some(entry) = sc.sc_tables.get(&w).get(i).copied() {
+    while let Some(entry) = sc.sc_tables.get(w).get(i).copied() {
         if entry.q_table.starts_with(SSDT_SIG) {
-            acpi_parse_aml(&mut w, None, table_aml(entry.q_table));
+            acpi_parse_aml(w, None, table_aml(entry.q_table));
         }
         i += 1;
     }
 
     // Perform post-parsing fixups
-    aml_postparse(&mut w);
+    aml_postparse(w);
 
     // #if 0: acpi_legacy_free from FADT_LEGACY_DEVICES.
 
     // Find available sleeping states
-    acpi_init_states(&mut w, sc);
+    acpi_init_states(w, sc);
 
     // Find available sleep/resume related methods.
-    acpi_init_pm(&mut w, sc);
+    acpi_init_pm(w, sc);
 
     // Initialize GPE handlers (the C at splbio: the SCI is not established yet).
-    acpi_init_gpes(&mut w, sc);
+    acpi_init_gpes(w, sc);
 
     // some devices require periodic polling: sc_dev_timeout was set with the softc.
 
@@ -1472,11 +1475,11 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
     // This may prevent thermal control on some systems where that actually does work
     if pm1 & ACPI_PM1_SCI_EN == 0 && { f.smi_cmd } != 0 && acpi_enable(sc).is_err() {
         kprintf!(", can't enable ACPI\n");
-        return;
+        return false;
     }
 
     kprintf!("\n{}: tables", devname(sc));
-    for entry in sc.sc_tables.get(&w) {
+    for entry in sc.sc_tables.get(w) {
         kprintf!(" {}", Str(entry.q_table.get(..4).unwrap_or(&[])));
     }
     kprintf!("\n");
@@ -1484,11 +1487,11 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
     // Display wakeup devices and lowest S-state
     let mut wakeup_dev_ct = 0;
     kprintf!("{}: wakeup devices", devname(sc));
-    for wentry in sc.sc_wakedevs.get(&w) {
+    for wentry in sc.sc_wakedevs.get(w) {
         if wakeup_dev_ct < 16 {
             let name = wentry
                 .q_node
-                .and_then(|n| aml_node(&w, n))
+                .and_then(|n| aml_node(w, n))
                 .map(|n| n.name().to_vec())
                 .unwrap_or_default();
             kprintf!(" {}(S{})", Str(&name[..name.len().min(4)]), wentry.q_state);
@@ -1503,6 +1506,21 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
     if wakeup_dev_ct > 0 {
         let _ = unported!("device_register_wakeup (subr_suspend.c)");
     }
+
+    true
+}
+
+/// `acpi_attach_common(sc, base)`: acpi0's attachment, from the RSDP at physical address
+/// `base`; `sc` is published as `acpi_softc` first. The process glue `G` makes the acpi
+/// thread.
+pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
+    let _ = ACPI_SOFTC.set(sc);
+    let mut w = acpi_lock();
+    if !acpi_attach_tables(&mut w, sc, base) {
+        return;
+    }
+    let f = sc.fadt();
+    let root = aml_root();
 
     // ACPI is enabled now -- attach timer
     if sc.sc_hw_reduced.load(Ordering::Relaxed) == 0
@@ -1728,7 +1746,6 @@ pub fn acpi_maptable(
 /// `acpi_loadtables(sc, rsdp)`: copies every table the XSDT (or, for an ACPI 1.0 RSDP, the
 /// RSDT) lists into `sc_tables`; 0 or `ENOMEM`.
 pub fn acpi_loadtables(w: &mut AmlLock, sc: &AcpiSoftc, rsdp: &AcpiRsdp) -> i32 {
-    let hlen = size_of::<AcpiTableHeader>();
     let xsdt = { rsdp.rsdp_xsdt };
     let (sdt_addr, width, what) = if rsdp.rsdp1.revision == 2 && xsdt != 0 {
         (xsdt, 8, "xsdt")
@@ -1741,17 +1758,28 @@ pub fn acpi_loadtables(w: &mut AmlLock, sc: &AcpiSoftc, rsdp: &AcpiRsdp) -> i32 
         return Errno::ENOMEM as i32;
     };
 
-    // The entries after the header, as many whole ones as the copy holds.
-    for e in sdt.data.get(hlen..).unwrap_or(&[]).chunks_exact(width) {
-        let addr = if width == 8 {
-            u64::from_le_bytes([e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]])
-        } else {
-            u64::from(u32::from_le_bytes([e[0], e[1], e[2], e[3]]))
-        };
+    for addr in sdt_entries(&sdt.data, width) {
         let _ = acpi_maptable(w, sc, addr, None, None, None, 1);
     }
 
     0
+}
+
+/// The table addresses a root table lists (`table_offsets[]`): after its header, as many
+/// whole entries of `width` bytes (8 for the XSDT, 4 for the RSDT, zero-extended) as its
+/// copy holds, little-endian.
+fn sdt_entries(sdt: &[u8], width: usize) -> impl Iterator<Item = u64> + '_ {
+    let hlen = size_of::<AcpiTableHeader>();
+    sdt.get(hlen..)
+        .unwrap_or(&[])
+        .chunks_exact(width)
+        .map(move |e| {
+            if width == 8 {
+                u64::from_le_bytes([e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]])
+            } else {
+                u64::from(u32::from_le_bytes([e[0], e[1], e[2], e[3]]))
+            }
+        })
 }
 
 /// `sc->sc_pmregs[reg]`, or an unmapped register.
@@ -3570,6 +3598,185 @@ mod tests {
         none.rsdp_xsdt = 0;
         assert_eq!(acpi_loadtables(&mut m.w, m.sc, &none), Errno::ENOMEM as i32);
         assert_eq!(listed(&m).len(), 4);
+    }
+
+    /// An RSDP of revision `rev` naming the RSDT at `rsdt` and the XSDT at `xsdt`.
+    fn rsdp_bytes(rev: u8, rsdt: u32, xsdt: u64) -> Vec<u8> {
+        let mut r = vec![0u8; size_of::<AcpiRsdp>()];
+        r[..8].copy_from_slice(b"RSD PTR ");
+        r[offset_of!(AcpiRsdp1, revision)] = rev;
+        let at = offset_of!(AcpiRsdp1, rsdt);
+        r[at..at + 4].copy_from_slice(&rsdt.to_le_bytes());
+        let at = offset_of!(AcpiRsdp, rsdp_xsdt);
+        r[at..at + 8].copy_from_slice(&xsdt.to_le_bytes());
+        r
+    }
+
+    #[test]
+    fn the_rsdt_lists_four_byte_addresses() {
+        // An RSDT's entries are 32-bit (the C's `table_offsets[]` read as `uint32_t`):
+        // zero-extended, never sign-extended, the stray half entry left out. A host test
+        // cannot place tables below 4 GiB (the first 4 GiB of a 64-bit macOS process are
+        // its `__PAGEZERO`), so the RSDT's walk is tested over its bytes and its choice
+        // through acpi_loadtables below; the XSDT's walk over memory is the test above.
+        let mut body = Vec::new();
+        for a in [0x1000u32, 0, 0xffff_fff0, 0x8000_0000] {
+            body.extend_from_slice(&a.to_le_bytes());
+        }
+        body.extend_from_slice(&[0xaa, 0xbb]);
+        let rsdt = table(b"RSDT", 1, b"EMIBSD", b"EMIBSDRS", &body);
+        let rows: &[(&[u8], usize, &[u64])] = &[
+            (&rsdt, 4, &[0x1000, 0, 0xffff_fff0, 0x8000_0000]),
+            // The same bytes as an XSDT's: two whole 8-byte entries.
+            (&rsdt, 8, &[0x1000, 0x8000_0000_ffff_fff0]),
+            (&rsdt[..size_of::<AcpiTableHeader>() + 3], 4, &[]),
+            (&rsdt[..size_of::<AcpiTableHeader>()], 4, &[]),
+            (&rsdt[..10], 4, &[]),
+        ];
+        for &(sdt, width, want) in rows {
+            let got: Vec<u64> = sdt_entries(sdt, width).collect();
+            assert_eq!(got, want, "{} bytes, width {width}", sdt.len());
+        }
+
+        // An ACPI 1.0 RSDP (revision 0) walks its RSDT even with an XSDT address, as does
+        // a revision 2 one without an XSDT; only a revision 2 one with an XSDT takes it.
+        let mut m = machine();
+        let b = firmware();
+        poke(b + 0x100, &table(b"XSDT", 1, b"EMIBSD", b"EMIBSDXS", &[]));
+        // (revision, XSDT address, the RSDT's and the XSDT's "couldn't map" lines, result)
+        let rows: &[(u8, u64, (usize, usize), i32)] = &[
+            (0, b + 0x100, (1, 0), Errno::ENOMEM as i32),
+            (2, 0, (1, 0), Errno::ENOMEM as i32),
+            (2, b + 0x100, (0, 0), 0),
+        ];
+        let lines = || {
+            (
+                testutil::printf_count_here("couldn't map rsdt\n"),
+                testutil::printf_count_here("couldn't map xsdt\n"),
+            )
+        };
+        for &(rev, xsdt, printed, rc) in rows {
+            let r = pod_from_bytes::<AcpiRsdp>(&rsdp_bytes(rev, 0, xsdt)).expect("rsdp");
+            let before = lines();
+            assert_eq!(acpi_loadtables(&mut m.w, m.sc, &r), rc, "revision {rev}");
+            let after = lines();
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1),
+                printed,
+                "revision {rev}, xsdt {xsdt:#x}"
+            );
+            assert!(listed(&m).is_empty());
+        }
+    }
+
+    #[test]
+    fn acpi0_prints_the_c_s_attach_lines() {
+        let mut m = machine();
+        // acpi_attach_tables makes the default objects itself.
+        aml_test_reset(&mut m.w);
+        let b = firmware();
+
+        // An ACPI 6.3 machine: its FACS, a DSDT with `\_S5_` and one wakeup device, and an
+        // APIC, the FADT's extended pointers naming them.
+        let mut fb = FadtBody::new();
+        fb.put(offset_of!(AcpiFadt, fadt_minor), &[3])
+            .put(
+                offset_of!(AcpiFadt, x_firmware_ctl),
+                &(b + 0x800).to_le_bytes(),
+            )
+            .put(offset_of!(AcpiFadt, x_dsdt), &(b + 0x600).to_le_bytes());
+        poke(
+            b + 0x200,
+            &table(FADT_SIG, 6, b"EMIBSD", b"EMIBSDFA", &fb.0),
+        );
+        poke(
+            b + 0x400,
+            &table(b"APIC", 3, b"EMIBSD", b"EMIBSDTB", &[0; 8]),
+        );
+        // Name (_S5_, Package () { 5, 5 })
+        // Device (SLPB) { Name (_PRW, Package () { 0x0B, 3 }) }
+        let aml: &[u8] = &[
+            0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, 0x0a, 0x05, 0x0a, 0x05, 0x5b, 0x82,
+            0x11, b'S', b'L', b'P', b'B', 0x08, b'_', b'P', b'R', b'W', 0x12, 0x06, 0x02, 0x0a,
+            0x0b, 0x0a, 0x03,
+        ];
+        poke(b + 0x600, &table(b"DSDT", 2, b"EMIBSD", b"EMIBSDDS", aml));
+        let mut facs = vec![0u8; size_of::<crate::dev::acpi::acpireg::AcpiFacs>()];
+        facs[..4].copy_from_slice(b"FACS");
+        poke(b + 0x800, &facs);
+        let mut entries = Vec::new();
+        for a in [b + 0x200, b + 0x400] {
+            entries.extend_from_slice(&a.to_le_bytes());
+        }
+        poke(
+            b + 0x100,
+            &table(b"XSDT", 1, b"EMIBSD", b"EMIBSDXS", &entries),
+        );
+        poke(b, &rsdp_bytes(2, 0, b + 0x100));
+
+        // The C's lines, byte for byte: the DSDT first in the list (acpi_maptable's -1).
+        let lines = ": ACPI 6.3\nacpi0: sleep states S5\nacpi0: tables DSDT FACP APIC\n\
+                     acpi0: wakeup devices SLPB(S3)\n";
+        let before = testutil::printf_count_here(lines);
+        assert!(acpi_attach_tables(&mut m.w, m.sc, b));
+        ACPI_ENABLED.store(0, Ordering::Relaxed);
+        assert_eq!(testutil::printf_count_here(lines), before + 1);
+        assert!(m.sc.sc_facs.get().is_some());
+        assert_eq!(m.sc.sc_major.load(Ordering::Relaxed), 6);
+        assert_eq!(sleeptype(m.sc, 5).slp_typa, 5);
+        assert_eq!(sleeptype(m.sc, 3).slp_typa, -1);
+    }
+
+    #[test]
+    fn acpi0_says_what_it_could_not_find() {
+        let mut m = machine();
+        aml_test_reset(&mut m.w);
+        let b = firmware();
+
+        // No RSDP: the line of acpi_loadtables, then acpi0's.
+        let lines = "couldn't map rsdt\n: can't load tables\n";
+        let before = testutil::printf_count_here(lines);
+        poke(b, &rsdp_bytes(0, 0, 0));
+        assert!(!acpi_attach_tables(&mut m.w, m.sc, b));
+        assert_eq!(testutil::printf_count_here(lines), before + 1);
+
+        // An XSDT that lists no FADT.
+        poke(b + 0x100, &table(b"XSDT", 1, b"EMIBSD", b"EMIBSDXS", &[]));
+        poke(b, &rsdp_bytes(2, 0, b + 0x100));
+        let before = testutil::printf_count_here(": no FADT\n");
+        assert!(!acpi_attach_tables(&mut m.w, m.sc, b));
+        assert_eq!(testutil::printf_count_here(": no FADT\n"), before + 1);
+        assert!(m.sc.sc_fadt.get().is_none());
+
+        // A revision 3 FADT whose FACS cannot be mapped and with no DSDT: acpi0 attaches,
+        // and says so on its first line; no sleep state, no wakeup device.
+        let mut fb = FadtBody::new();
+        fb.put(
+            offset_of!(AcpiFadt, x_firmware_ctl),
+            &(u64::MAX - 8).to_le_bytes(),
+        );
+        poke(
+            b + 0x200,
+            &table(FADT_SIG, 3, b"EMIBSD", b"EMIBSDFA", &fb.0),
+        );
+        poke(
+            b + 0x100,
+            &table(
+                b"XSDT",
+                1,
+                b"EMIBSD",
+                b"EMIBSDXS",
+                &(b + 0x200).to_le_bytes(),
+            ),
+        );
+        let lines = ": ACPI 3.0 !FACS !DSDT\nacpi0: sleep states\nacpi0: tables FACP\n\
+                     acpi0: wakeup devices\n";
+        let before = testutil::printf_count_here(lines);
+        assert!(acpi_attach_tables(&mut m.w, m.sc, b));
+        ACPI_ENABLED.store(0, Ordering::Relaxed);
+        assert_eq!(testutil::printf_count_here(lines), before + 1);
+        assert!(m.sc.sc_facs.get().is_none());
+        assert_eq!(listed(&m), [*FADT_SIG]);
     }
 
     #[test]
