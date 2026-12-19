@@ -842,10 +842,19 @@ mod tests {
             Err(Errno::ENXIO)
         );
 
-        // An image without a label does not open (the C's `goto unlock`): ENOENT.
+        // An image without a label does not open (the C's `goto unlock`), with the error of
+        // the last attempt readdisklabel made: checkdisklabel's ENOENT when no spoof is
+        // configured, the EINVAL of iso_disklabelspoof (`option CD9660`) or of
+        // udf_disklabelspoof (`option UDF`) when one is, as arm64's GENERIC and RAMDISK and
+        // this kernel's build have both (disksubr.c's readdisklabel).
+        let unlabelled = if cfg!(any(feature = "cd9660", feature = "udf")) {
+            Errno::EINVAL
+        } else {
+            Errno::ENOENT
+        };
         assert_eq!(
             rdopen::<TestGlue>(raw, 0, sysdefs::file::stat::S_IFCHR as i32),
-            Err(Errno::ENOENT)
+            Err(unlabelled)
         );
 
         assert_eq!(rddump(raw, 0, 0, 0), Err(Errno::ENXIO));
