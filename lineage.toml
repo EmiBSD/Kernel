@@ -6182,7 +6182,7 @@ kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/pci/sdhc_pci.rs::SdhcPciSoftc::pc"
 native = ["PciFunc"]
-kind = "renamed"
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pci/sdhc_pci.rs::SDHC_PCI_CA"
