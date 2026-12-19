@@ -107,13 +107,17 @@
 //!   `Buffer(n){...}` with an initializer longer than `n` copies `n` bytes (the C overruns
 //!   the allocation). Shifts by 64 or more wrap the count, as the amd64 instruction does;
 //!   overflowing sums wrap, as C's unsigned arithmetic does; a remainder by zero (`Mod`,
-//!   whose divisor the C never checks) is 0. Bit copies into a buffer stop at its end.
+//!   whose divisor the C never checks) is 0. Bit copies into a buffer stop at its end, and
+//!   read zeros past their source's end (a buffer field past its buffer).
 //!   (`docs/OPENBSD_BUGS.md`, rows 426 to 431.)
 //! - A buffer field wider than an integer reads as a buffer and is written from a buffer
 //!   (the C copies its bits into and out of the 8-byte `v_integer`, past its end).
 //! - `AML_ARG_CONST` turns `Ones` (`0xFF`) into -1 through `(char)opcode`; that is amd64's
 //!   signed `char`. On arm64, where `char` is unsigned, the C makes 255; here both archs
-//!   make -1.
+//!   make -1 (row 432).
+//! - A write of a buffer or a string to an operation region field of 64 bits or less
+//!   writes the integer `aml_convert` made of it; the C writes the old value's union, its
+//!   heap address (`vbit` is taken before the conversion: row 433).
 //! - Paths that dereference NULL in C (no `acpi_softc` yet, a scope without a node, an
 //!   operand missing after a parse error) do nothing or use an uninitialised value
 //!   instead: `aml_notify` and `acpi_poll` need acpi0.
@@ -5894,6 +5898,17 @@ mod tests {
         assert!(aml_evalname(&mut w, Some(aml_root()), b"WRF1", &argv).is_ok());
         let m = *TESTMEM.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(&m[..4], &[0x5A, 0xEF, 0xBE, 0xF0]);
+
+        // A buffer and a string stored into the 16-bit field write the integers they
+        // convert to, never the old value's bits (docs/OPENBSD_BUGS.md row 433).
+        let argv = [AmlValue::buffer(&[0x22, 0x11]).into_ref()];
+        assert!(aml_evalname(&mut w, Some(aml_root()), b"WRF1", &argv).is_ok());
+        let m = *TESTMEM.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(&m[..3], &[0x5A, 0x22, 0x11]);
+        let argv = [AmlValue::string(b"4433").into_ref()];
+        assert!(aml_evalname(&mut w, Some(aml_root()), b"WRF1", &argv).is_ok());
+        let m = *TESTMEM.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(&m[..3], &[0x5A, 0x33, 0x44]);
     }
 
     #[test]
@@ -6618,6 +6633,8 @@ mod tests {
                 0xF0,
             ),
             ("NAnd(Ones, Ones)", vec![0x7C, 0xFF, 0xFF, NULLNAME], 0),
+            // Ones is all ones on both archs (row 432: 255 under arm64's unsigned char).
+            ("Ones", vec![0xFF], -1),
             ("NOr(Zero, Zero)", vec![0x7E, 0x00, 0x00, NULLNAME], -1),
             ("Not(Zero)", vec![0x80, 0x00, NULLNAME], -1),
             (
