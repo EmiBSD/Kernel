@@ -107,7 +107,8 @@
 //!   `Buffer(n){...}` with an initializer longer than `n` copies `n` bytes (the C overruns
 //!   the allocation). Shifts by 64 or more wrap the count, as the amd64 instruction does;
 //!   overflowing sums wrap, as C's unsigned arithmetic does; a remainder by zero (`Mod`,
-//!   whose divisor the C never checks) is 0. Bit copies into a buffer stop at its end, and
+//!   whose divisor the C never checks) is the dividend, what OpenBSD/arm64's division
+//!   computes, where amd64 traps (LZ's port answered 0). Bit copies into a buffer stop at its end, and
 //!   read zeros past their source's end (a buffer field past its buffer).
 //!   (`docs/OPENBSD_BUGS.md`, rows 426 to 431.)
 //! - A buffer field wider than an integer reads as a buffer and is written from a buffer
@@ -2133,9 +2134,11 @@ pub fn aml_evalexpr(lhs: u64, rhs: u64, opcode: i32) -> u64 {
         AMLOP_INCREMENT | AMLOP_ADD => lhs.wrapping_add(rhs),
         AMLOP_DECREMENT | AMLOP_SUBTRACT => lhs.wrapping_sub(rhs),
         AMLOP_MULTIPLY => lhs.wrapping_mul(rhs),
-        // A zero divisor traps in C; `aml_parse` checks Divide's, Mod's yields 0 here.
+        // A zero divisor is undefined in C: amd64 traps, arm64's `udiv` answers 0 and the
+        // remainder (`msub`) is then the dividend, which is what these give. `aml_parse`
+        // refuses Divide's zero divisor first, never Mod's (docs/OPENBSD_BUGS.md row 431).
         AMLOP_DIVIDE => lhs.checked_div(rhs).unwrap_or(0),
-        AMLOP_MOD => lhs.checked_rem(rhs).unwrap_or(0),
+        AMLOP_MOD => lhs.checked_rem(rhs).unwrap_or(lhs),
         AMLOP_SHL => lhs.wrapping_shl(rhs as u32),
         AMLOP_SHR => lhs.wrapping_shr(rhs as u32),
         AMLOP_AND => lhs & rhs,
@@ -5593,7 +5596,8 @@ mod tests {
         assert_eq!(aml_evalexpr(0x80, 0, AMLOP_FINDSETRIGHTBIT), 8);
         assert_eq!(aml_evalexpr(0x1234, 0, AMLOP_FROMBCD), 1234);
         assert_eq!(aml_evalexpr(1234, 0, AMLOP_TOBCD), 0x1234);
-        assert_eq!(aml_evalexpr(7, 0, AMLOP_MOD), 0);
+        // OpenBSD/arm64's remainder by zero (LZ answered 0; row 431).
+        assert_eq!(aml_evalexpr(7, 0, AMLOP_MOD), 7);
         assert_eq!(aml_hextoint(b"1fZ"), 0x1f);
 
         let mut dst = [0u8; 4];
@@ -6648,8 +6652,8 @@ mod tests {
                 42,
             ),
             ("Mod(17, 5)", cat(&[&[0x85], &b(17), &b(5), &[NULLNAME]]), 2),
-            // A remainder by zero is 0 (docs/OPENBSD_BUGS.md row 431).
-            ("Mod(7, Zero)", cat(&[&[0x85], &b(7), &[0x00, NULLNAME]]), 0),
+            // A remainder by zero is the dividend (docs/OPENBSD_BUGS.md row 431).
+            ("Mod(7, Zero)", cat(&[&[0x85], &b(7), &[0x00, NULLNAME]]), 7),
             // A shift count wraps modulo 64 (row 428).
             (
                 "ShiftRight(0x100, 68)",
