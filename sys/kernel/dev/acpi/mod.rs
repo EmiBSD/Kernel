@@ -32,6 +32,7 @@ pub mod acpiutil;
 pub mod acpivar;
 
 #[cfg(target_arch = "aarch64")]
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/acpi/acpi.c
 pub mod acpi;
 #[cfg(target_arch = "aarch64")]
 pub mod amltypes;

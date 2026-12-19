@@ -227,7 +227,7 @@ pub fn acpi_gasio(
                         (false, 1) => m.write_at::<u8>(reg, b[0]),
                         (false, 2) => m.write_at::<u16>(reg, u16::from_le_bytes([b[0], b[1]])),
                         (false, 4) => {
-                            m.write_at::<u32>(reg, u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                            m.write_at::<u32>(reg, u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
                         }
                         (read, _) => {
                             let what = if read { "rdio" } else { "wrio" };
@@ -286,14 +286,14 @@ pub fn acpi_gasio(
                     match (iodir == ACPI_IOREAD, access_size) {
                         (true, 1) => b[0] = acpi_pci_conf_read_1(pc, tag, r),
                         (true, 2) => {
-                            b.copy_from_slice(&acpi_pci_conf_read_2(pc, tag, r).to_le_bytes())
+                            b.copy_from_slice(&acpi_pci_conf_read_2(pc, tag, r).to_le_bytes());
                         }
                         (true, 4) => {
-                            b.copy_from_slice(&acpi_pci_conf_read_4(pc, tag, r).to_le_bytes())
+                            b.copy_from_slice(&acpi_pci_conf_read_4(pc, tag, r).to_le_bytes());
                         }
                         (false, 1) => acpi_pci_conf_write_1(pc, tag, r, b[0]),
                         (false, 2) => {
-                            acpi_pci_conf_write_2(pc, tag, r, u16::from_le_bytes([b[0], b[1]]))
+                            acpi_pci_conf_write_2(pc, tag, r, u16::from_le_bytes([b[0], b[1]]));
                         }
                         (false, 4) => acpi_pci_conf_write_4(
                             pc,
@@ -359,8 +359,7 @@ pub fn acpi_write_pmreg(_reg: i32, _offset: i32, _regval: i32) {
 /// `acpi_addtask(sc, handler, arg0, arg1)`: queues `task` for the acpi thread. The queue
 /// waits for the user's F2 (whether `acpiwqpl` comes back in `vmstat -m`); until then a
 /// visible gap, the task dropped.
-pub fn acpi_addtask(task: AcpiTask) {
-    drop(task);
+pub fn acpi_addtask(_task: AcpiTask) {
     let _ = unported!("acpi_addtask");
 }
 

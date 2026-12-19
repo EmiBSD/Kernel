@@ -1210,7 +1210,7 @@ pub const fn aml_bytelen(n: i32) -> i32 {
 
 /// `aml_bytealigned(x)`.
 pub const fn aml_bytealigned(x: i32) -> bool {
-    x & 0x7 == 0
+    x.trailing_zeros() >= 3
 }
 
 /// `AML_NO_TIMEOUT`: the `Acquire`/`Wait` timeout that never expires.

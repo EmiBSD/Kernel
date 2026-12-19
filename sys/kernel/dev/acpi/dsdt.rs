@@ -187,6 +187,10 @@ use super::acpireg::{
 use super::acpivar::{
     ACPI_IOREAD, ACPI_IOWRITE, ACPIREG_PM1_CNT, AcpiDevlist, AcpiDevlistHead, AcpiQ,
 };
+#[allow(
+    clippy::wildcard_imports,
+    reason = "amltypes.h's opcodes, object types, field flags and argument kinds, named as the C names them"
+)]
 use super::amltypes::*;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
@@ -1342,7 +1346,7 @@ pub fn _aml_die(w: &AmlLock, func: &str, line: u32, args: fmt::Arguments<'_>) ->
     }
 
     // XXX: don't panic (the C's own comment)
-    kpanic(format_args!("aml_die {}:{}", func, line));
+    kpanic(format_args!("aml_die {func}:{line}"));
 }
 
 /// `aml_hashopcodes()`: builds the opcode hash. `AML_OPHASH` is computed at compile time,
@@ -1383,9 +1387,10 @@ pub fn aml_mnem(opcode: i32, pos: Option<AmlPtr>) -> Vec<u8> {
                 s = alloc::format!("\"{}\"", Str(cstr(pos.tail()))).into_bytes();
             }
             AMLOP_BYTEPREFIX => s = alloc::format!("0x{:02x}", pos.get8()).into_bytes(),
-            AMLOP_WORDPREFIX => s = alloc::format!("0x{:04x}", pos.get16()).into_bytes(),
-            // The C prints a DWord's low 16 bits.
-            AMLOP_DWORDPREFIX => s = alloc::format!("0x{:04x}", pos.get16()).into_bytes(),
+            // The C prints a DWord's low 16 bits, as a Word's.
+            AMLOP_WORDPREFIX | AMLOP_DWORDPREFIX => {
+                s = alloc::format!("0x{:04x}", pos.get16()).into_bytes();
+            }
             AMLOP_NAMECHAR => s = aml_getname(pos.tail()),
             _ => {}
         }
@@ -1550,7 +1555,7 @@ pub fn cstr(s: &[u8]) -> &[u8] {
 }
 
 /// `strncmp(node->name, nameseg, AML_NAMESEG_LEN) == 0`.
-fn nameseg_eq(name: &[u8; 5], seg: &[u8]) -> bool {
+fn nameseg_eq(name: [u8; 5], seg: &[u8]) -> bool {
     for (i, &a) in name.iter().take(AML_NAMESEG_LEN).enumerate() {
         let b = seg.get(i).copied().unwrap_or(0);
         if a != b {
@@ -1569,7 +1574,7 @@ fn aml_child(w: &AmlLock, root: Option<NodeId>, nameseg: &[u8]) -> Option<NodeId
     let mut child = ns(w).node(root?)?.first_child;
     while let Some(c) = child {
         let node = ns(w).node(c)?;
-        if nameseg_eq(&node.name, nameseg) {
+        if nameseg_eq(node.name, nameseg) {
             return Some(c);
         }
         child = node.next;
@@ -2688,7 +2693,7 @@ pub fn aml_val_to_string(w: &AmlLock, val: &AmlValue) -> Vec<u8> {
     let s = match val.obj(w) {
         AmlObj::Buffer(b) => cstr(&b[..b.len().min(255)]).to_vec(),
         AmlObj::String(s) => cstr(&s[..s.len().min(255)]).to_vec(),
-        AmlObj::Integer(i) => alloc::format!("{:x}", i).into_bytes(),
+        AmlObj::Integer(i) => alloc::format!("{i:x}").into_bytes(),
         other => {
             alloc::format!("Failed to convert type {} to string!", other.r#type()).into_bytes()
         }
@@ -2816,7 +2821,10 @@ pub fn aml_popscope(w: &mut AmlLock, scope: ScopeRef) -> Option<ScopeRef> {
     aml_freevalue(w, locals.as_deref());
     let args = scope.state(w).args.take();
     aml_freevalue(w, args.as_deref());
-    ns_mut(w).last_scope = nscope.clone();
+    // The caller's handle ends here (the C's acpi_os_free); a scope a child or
+    // `last_scope` still names lives on until they let it go.
+    drop(scope);
+    ns_mut(w).last_scope.clone_from(&nscope);
 
     nscope
 }
@@ -2973,19 +2981,17 @@ pub fn aml_tryconv(
 
 /// `aml_convert(a, ctype, clen)`: [`aml_tryconv`], dying when it cannot.
 pub fn aml_convert(w: &mut AmlLock, a: &AmlValueRef, ctype: i32, clen: i32) -> AmlValueRef {
-    match aml_tryconv(w, a, ctype, clen) {
-        Some(c) => c,
-        None => {
-            aml_showvalue(w, Some(a));
-            aml_die!(
-                w,
-                "aml_convert",
-                "Could not convert {:x} to {:x}\n",
-                a.r#type(w),
-                ctype
-            )
-        }
+    if let Some(c) = aml_tryconv(w, a, ctype, clen) {
+        return c;
     }
+    aml_showvalue(w, Some(a));
+    aml_die!(
+        w,
+        "aml_convert",
+        "Could not convert {:x} to {:x}\n",
+        a.r#type(w),
+        ctype
+    )
 }
 
 /// `aml_compare(a1, a2, opcode)`: a logical comparison (`LEqual`, `LLess`, ...) of two
@@ -3215,11 +3221,10 @@ pub fn aml_rdpciaddr(w: &mut AmlLock, pcidev: NodeId, addr: &mut AmlpciT) -> i32
     // invert
     let mut path: Vec<NodeId> = Vec::with_capacity(10);
     let mut cur = Some(pcidev);
-    loop {
-        let Some(n) = cur else { break };
+    while let Some(n) = cur {
         cur = aml_parent(w, n);
         path.push(n);
-        if cur.is_none() || path.len() == 10 {
+        if path.len() == 10 {
             break;
         }
     }
@@ -4000,7 +4005,12 @@ pub fn acpi_event_wait(w: &mut AmlLock, _scope: &ScopeRef, evt: &AmlValueRef, ti
         if acpi_dotask(w) {
             continue;
         }
-        if !cold() {
+        if cold() {
+            delay(1000);
+            if timeout < AML_NO_TIMEOUT {
+                timeout -= 1;
+            }
+        } else {
             let r = w.sleep_nsec(
                 ptr::from_ref::<AmlValue>(evt),
                 PWAIT,
@@ -4009,11 +4019,6 @@ pub fn acpi_event_wait(w: &mut AmlLock, _scope: &ScopeRef, evt: &AmlValueRef, ti
             );
             if r == Err(Errno::EWOULDBLOCK) && timeout < AML_NO_TIMEOUT {
                 timeout -= 1000 / hz().max(1);
-            }
-        } else {
-            delay(1000);
-            if timeout < AML_NO_TIMEOUT {
-                timeout -= 1;
             }
         }
     }
@@ -4057,12 +4062,11 @@ pub fn aml_store(
         return;
     }
     let tmp = AmlValue::new().into_ref();
-    let mut rhs = match rhs {
-        Some(r) => r.clone(),
-        None => {
-            _aml_setvalue(w, &tmp, AML_OBJTYPE_INTEGER, ival, Bval::Null);
-            tmp.clone()
-        }
+    let mut rhs = if let Some(r) = rhs {
+        r.clone()
+    } else {
+        _aml_setvalue(w, &tmp, AML_OBJTYPE_INTEGER, ival, Bval::Null);
+        tmp.clone()
     };
     if matches!(
         rhs.r#type(w),
@@ -4176,24 +4180,21 @@ pub fn aml_eval(
                 let Some(sp) = aml_getstack(w, &ms, AMLOP_ARG0 + idx) else {
                     continue;
                 };
-                match argv {
-                    Some(argv) => {
-                        if let Some(a) = argv.get(idx as usize) {
-                            aml_copyvalue(w, &sp, a);
-                        }
+                if let Some(argv) = argv {
+                    if let Some(a) = argv.get(idx as usize) {
+                        aml_copyvalue(w, &sp, a);
                     }
-                    None => {
-                        _aml_setvalue(
-                            w,
-                            &sp,
-                            AML_OBJTYPE_OBJREF,
-                            i64::from(AMLOP_ARG0 + idx),
-                            Bval::Null,
-                        );
-                        let r = aml_parse(w, scope, b't', "ARGX");
-                        if let AmlObj::ObjRef(o) = sp.obj_mut(w) {
-                            o.r#ref = r;
-                        }
+                } else {
+                    _aml_setvalue(
+                        w,
+                        &sp,
+                        AML_OBJTYPE_OBJREF,
+                        i64::from(AMLOP_ARG0 + idx),
+                        Bval::Null,
+                    );
+                    let r = aml_parse(w, scope, b't', "ARGX");
+                    if let AmlObj::ObjRef(o) = sp.obj_mut(w) {
+                        o.r#ref = r;
                     }
                 }
             }
@@ -4438,18 +4439,15 @@ pub fn aml_load(
         let tmp = AmlValue::from_obj(AmlObj::Scope(AmlPtr::new(aml), aml.len() as i32));
         Some(aml_pushscope(w, Some(scope), &tmp, scope.node, AMLOP_LOAD))
     };
-    match loaded {
-        Some(s) => s,
-        None => {
-            let xname = ACPI_SOFTC.get().map_or("acpi0", |sc| sc.xname());
-            kprintf!(
-                "{}: unable to load {}\n",
-                xname,
-                Str(&aml_nodename(w, rgn.node(w)))
-            );
-            None
-        }
+    if loaded.is_none() {
+        let xname = ACPI_SOFTC.get().map_or("acpi0", |sc| sc.xname());
+        kprintf!(
+            "{}: unable to load {}\n",
+            xname,
+            Str(&aml_nodename(w, rgn.node(w)))
+        );
     }
+    loaded.flatten()
 }
 
 /// The argument strings of `aml_parse` that differ only in their letter.
