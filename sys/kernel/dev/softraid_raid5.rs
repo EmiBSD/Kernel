@@ -88,13 +88,16 @@
 //!   80-527), -4 in the metadata (16-79) and the loader, and -5 or lower below block 16 or
 //!   at a negative block number (docs/OPENBSD_BUGS.md). The "resuming rebuild" line is
 //!   printed as the C's.
-//! - Kept as the C: a write's strips are planned one by one, each with its own parity write
-//!   over its own range of the parity chunk. Two strips of one transfer in the same row
-//!   overlap on the parity chunk only when the strip is smaller than the transfer, which
-//!   `sr_raid5_create` never makes (its strip is `MAXPHYS`, the largest transfer) but an
-//!   assembled volume's metadata may claim; there the last parity write wins and the parity
-//!   of the overlap is wrong (docs/OPENBSD_BUGS.md; kept for part D, the fix, one parity
-//!   plan per row, is a follow-up slice after it).
+//! - A write's parity is planned per row, not per strip ([`ParityPlan`]): the C gives each
+//!   strip its own parity write over its own range of the parity chunk, made with the other
+//!   strips' old data, so two strips of one transfer in the same row, which overlap on the
+//!   parity chunk when the strip is smaller than the transfer, each wrote a wrong parity
+//!   there and the last one won (docs/OPENBSD_BUGS.md). Here the strips of a row whose
+//!   ranges overlap share one parity block, written once; its reads are chosen per piece of
+//!   its range by the C's four cases, the chunks written on the piece in the strip's place.
+//!   `sr_raid5_create` never makes such a volume (its strip is `MAXPHYS`, the largest
+//!   transfer); only an assembled volume's metadata can claim a smaller strip. With
+//!   `MAXPHYS` strips every plan is one strip, and the I/O is the C's.
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` whose `sd_*` cells
@@ -124,12 +127,21 @@
 //!   to a volume whose parity chunk is offline copies blocks the C skips (`goto
 //!   data_write`) and drops them. Moving them out needs the plan's chunk states before
 //!   the lock, which the C reads at each strip.
+//! - A plan of more than one strip (a strip smaller than the transfer, never one
+//!   `sr_raid5_create` makes) costs other I/O than the C's per strip: a row the transfer
+//!   covers whole reads nothing in case 1 (the C reads every other chunk per strip), and a
+//!   row it covers in part reads per piece of the plan's range, up to three pieces, where
+//!   the C reads per strip; each strip's data is copied once more to be XORed into the
+//!   block ([`plan_data`]). The strips and the plans are two vectors made before the lock
+//!   ([`StripWalk::plans`]); the pieces are found by a walk of the plan's strips per piece,
+//!   O(strips²) per plan with no allocation.
 //! - The strip arithmetic is [`StripWalk`] (shared with RAID 6) and [`Raid5Geom`]; the state
 //!   machines are pure functions the tests walk through, as RAID 1's; the volume's
 //!   transition table is RAID 1's ([`raid1_vol_transition_ok`]), which the C repeats.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use core::{mem, ptr};
 
@@ -278,6 +290,118 @@ impl Iterator for StripWalk {
         self.left -= length;
         self.off += s.len;
         Some(s)
+    }
+}
+
+impl StripWalk {
+    /// The transfer's strips and its parity plans, in order: a strip joins the plan before
+    /// it when its range on the chunks overlaps the plan's (which puts both in one row,
+    /// whose band of the chunks no other row shares); otherwise it starts a plan of its own.
+    /// The strips of a row are consecutive, the first from its offset to the strip's end,
+    /// the others from the strip's start: only two of them can miss each other, so the
+    /// plan before is the only one a strip can overlap.
+    pub(crate) fn plans(self) -> (Vec<Strip>, Vec<ParityPlan>) {
+        let strips: Vec<Strip> = self.collect();
+        let mut plans: Vec<ParityPlan> = Vec::new();
+        for (k, s) in strips.iter().enumerate() {
+            let (lo, hi) = byte_range(s.lba, s.len);
+            if let Some(p) = plans.last_mut() {
+                let (plo, phi) = byte_range(p.lba, p.len);
+                if lo < phi && plo < hi {
+                    let (lo, hi) = (lo.min(plo), hi.max(phi));
+                    p.lba = lo >> DEV_BSHIFT;
+                    p.len = usize::try_from(hi - lo).unwrap_or(usize::MAX);
+                    p.strips.end = k + 1;
+                    continue;
+                }
+            }
+            plans.push(ParityPlan {
+                lba: s.lba,
+                len: s.len,
+                strips: k..k + 1,
+            });
+        }
+        (strips, plans)
+    }
+}
+
+/// The bytes `len` from block `lba` of a chunk cover, as offsets on the chunk.
+fn byte_range(lba: Daddr, len: usize) -> (i64, i64) {
+    let lo = lba << DEV_BSHIFT;
+    (
+        lo,
+        lo.saturating_add(i64::try_from(len).unwrap_or(i64::MAX)),
+    )
+}
+
+/// One parity range of a write: the strips of one row whose ranges overlap on the row's
+/// parity chunk, and the range they cover there, whose parity is made once from all of
+/// them (docs/OPENBSD_BUGS.md: the C plans each strip alone, and two strips of one row
+/// overlap when the strip is smaller than the transfer). With `MAXPHYS` strips, every
+/// volume `sr_raid5_create` makes, a plan is one strip: the C's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParityPlan {
+    /// The range's first block on the chunks (relative to the data area).
+    pub(crate) lba: Daddr,
+    /// Its length in bytes.
+    pub(crate) len: usize,
+    /// Its strips, consecutive in the transfer: their indices among its strips.
+    pub(crate) strips: Range<usize>,
+}
+
+impl ParityPlan {
+    /// Where strip `s`, one of the plan's, starts in the plan's range (in bytes).
+    pub(crate) fn at(&self, s: &Strip) -> usize {
+        usize::try_from((s.lba - self.lba) << DEV_BSHIFT).unwrap_or(usize::MAX)
+    }
+
+    /// The plan's strips among the transfer's `strips`.
+    pub(crate) fn of<'a>(&self, strips: &'a [Strip]) -> &'a [Strip] {
+        strips.get(self.strips.clone()).unwrap_or_default()
+    }
+
+    /// The pieces of the plan's range between its strips' edges, in order, as offsets in
+    /// the range: on each piece every strip of the plan is written whole or not at all. An
+    /// edge is rounded up to a block (only a transfer whose length is not one can end
+    /// inside one), so a piece starts on a block of the chunks.
+    pub(crate) fn pieces<'a>(
+        &'a self,
+        strips: &'a [Strip],
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
+        let mine = self.of(strips);
+        let block = DEV_BSIZE as usize;
+        let mut u = 0;
+        core::iter::from_fn(move || {
+            if u >= self.len {
+                return None;
+            }
+            let v = mine
+                .iter()
+                .flat_map(|s| {
+                    let a = self.at(s);
+                    [a, a.saturating_add(s.len)]
+                })
+                .map(|e| e.div_ceil(block).saturating_mul(block))
+                .filter(|&e| e > u)
+                .min()
+                .unwrap_or(self.len)
+                .min(self.len);
+            let piece = (u, v);
+            u = v;
+            Some(piece)
+        })
+    }
+
+    /// The plan's strips written over piece `(u, v)` of [`ParityPlan::pieces`].
+    pub(crate) fn writes<'a>(
+        &'a self,
+        strips: &'a [Strip],
+        (u, v): (usize, usize),
+    ) -> impl Iterator<Item = &'a Strip> + 'a {
+        self.of(strips).iter().filter(move |s| {
+            let a = self.at(s);
+            a <= u && v <= a.saturating_add(s.len).div_ceil(DEV_BSIZE as usize) * DEV_BSIZE as usize
+        })
     }
 }
 
@@ -471,11 +595,13 @@ impl Raid5 {
             sd.state.lock().unit(w).xs = xs;
             return Err(Errno::EIO);
         }
-        let mut bufs = parity_blocks(&xs, walk.clone());
+        let (strips, plans) = walk.plans();
+        let mut bufs = parity_blocks(&xs, &strips, &plans);
         let mut st = sd.state.lock();
         st.unit(w).xs = xs;
         let rd = sr_parity_reads(&mut st, w, requeue, fresh);
-        if raid5_build_write(sd, &mut st, w, rd.r, g, walk, &mut bufs, x, data).is_none() {
+        let built = raid5_build_write(sd, &mut st, w, rd.r, g, &strips, &plans, &mut bufs, x, data);
+        if built.is_none() {
             drop(st);
             // wu is unwound by sr_wu_put
             if let Some(r) = fresh {
@@ -732,24 +858,60 @@ pub(crate) fn fold_read(
     .map(drop)
 }
 
-/// The parity blocks of a write: per strip of `walk`, a block holding the strip's new data
+/// The parity blocks of a write: per plan of `plans`, a block holding its strips' new data
 /// (`memcpy(xorbuf, data)`), copied from transfer `xs` with no lock held; `None` for a
-/// strip whose block could not be had (no memory, data the kernel cannot read), which fails
+/// plan whose block could not be had (no memory, data the kernel cannot read), which fails
 /// the write only if its parity is written.
-pub(crate) fn parity_blocks(xs: &WuXs, walk: StripWalk) -> Vec<Option<MArray<u8>>> {
-    walk.map(|s| {
-        let mut b = sr_block_get(s.len)?;
-        match xs {
-            WuXs::Scsi(x) => x.data_read(s.off, &mut b).ok().map(|()| b),
-            _ => None,
-        }
-    })
-    .collect()
+pub(crate) fn parity_blocks(
+    xs: &WuXs,
+    strips: &[Strip],
+    plans: &[ParityPlan],
+) -> Vec<Option<MArray<u8>>> {
+    plans
+        .iter()
+        .map(|p| plan_data(xs, strips, p, |_, _, _| ()))
+        .collect()
 }
 
-/// `sr_raid5_write` for each strip of `walk` (`sr_raid5_rw`'s loop): the parity block of
-/// strip `k` (from `bufs`) written with the reads that make it folded in, chosen as the C's
-/// four cases say, onto the second unit `r`; then the new data, if its chunk works.
+/// The new data of plan `p`'s strips, read from transfer `xs` with no lock held into a
+/// block of the plan's length: a plan of one strip is its bytes, read straight into the
+/// block (`memcpy(xorbuf, data)`); in a plan of more, each strip's bytes are read into a
+/// second block, XORed into the first at their place, and handed to `fold` with that place
+/// (RAID 6 folds them into its Q). `None`: no memory, or data the kernel cannot read.
+pub(crate) fn plan_data(
+    xs: &WuXs,
+    strips: &[Strip],
+    p: &ParityPlan,
+    mut fold: impl FnMut(usize, &Strip, &[u8]),
+) -> Option<MArray<u8>> {
+    let WuXs::Scsi(x) = xs else {
+        return None;
+    };
+    let mut b = sr_block_get(p.len)?;
+    let mine = p.of(strips);
+    if let [s] = mine {
+        x.data_read(s.off, &mut b).ok()?;
+        return Some(b);
+    }
+    let mut tmp = sr_block_get(p.len)?;
+    for s in mine {
+        let at = p.at(s);
+        let d = tmp.get_mut(..s.len)?;
+        x.data_read(s.off, d).ok()?;
+        sr_raid5_xor(b.get_mut(at..)?, d);
+        fold(at, s, d);
+    }
+    Some(b)
+}
+
+/// `sr_raid5_write` for each parity plan of `plans` (`sr_raid5_rw`'s loop, a plan per strip
+/// in the C): the plan's parity block `k` (from `bufs`) written with the reads that make it
+/// folded in, onto the second unit `r`; then the new data of each of its strips, if its
+/// chunk works. The reads are chosen piece by piece of the plan's range as the C's four
+/// cases say for a strip, the chunks written on the piece taking the strip's place: with
+/// every other data chunk online, the others' data (cases 1 and 3); else the old data of
+/// the chunks written there and the old parity (case 4); none when the parity chunk is
+/// missing (case 2). A plan of one strip is one piece: the C's reads.
 #[allow(
     clippy::too_many_arguments,
     reason = "sr_raid5_rw's locals, with the state's section of the lock"
@@ -760,24 +922,17 @@ fn raid5_build_write(
     w: WuId,
     r: Option<WuId>,
     g: Raid5Geom,
-    walk: StripWalk,
+    strips: &[Strip],
+    plans: &[ParityPlan],
     bufs: &mut [Option<MArray<u8>>],
     x: XferInfo,
     data: usize,
 ) -> Option<()> {
     let n = st.io.chunk_no as usize;
-    for (k, s) in walk.enumerate() {
-        let (chunk, parity) = g.chunks(s.no);
-        let (cs, ps) = (st.io.status(chunk), st.io.status(parity));
-        let (mut other_offline, mut other_rebuild) = (false, false);
-        for i in (0..n).filter(|&i| i != chunk && i != parity) {
-            let si = st.io.status(i);
-            if chunk_rebuild(si) {
-                other_rebuild = true;
-            } else if !chunk_online(si) {
-                other_offline = true;
-            }
-        }
+    for (k, p) in plans.iter().enumerate() {
+        let mine = p.of(strips);
+        let (_, parity) = g.chunks(mine.first()?.no);
+        let ps = st.io.status(parity);
         if chunk_online(ps) || chunk_rebuild(ps) {
             let xorbuf = bufs.get_mut(k)?.take()?;
             // Write new parity (its reads fold into it before it starts).
@@ -786,47 +941,64 @@ fn raid5_build_write(
                 st,
                 w,
                 parity,
-                s.lba,
-                s.len,
+                p.lba,
+                p.len,
                 Some(CcbData::Owned(xorbuf)),
                 x.flags,
                 SR_CCBF_FREEBUF,
                 no_opaque,
             )?;
             let r = r?;
-            let read = |st: &mut SdState, i: usize| {
-                sr_parity_addio(sd, st, r, i, s.lba, s.len, None, SCSI_DATA_IN, 0, |_| {
-                    xor_into(XorTo::Data(pw))
-                })
-            };
-            if other_offline || other_rebuild {
-                // XXX - If we can guarantee that this LBA has been scrubbed then we can
-                // also take this faster path.
-                // Read in existing data and existing parity.
-                read(st, chunk)?;
-                read(st, parity)?;
-            } else {
-                // Read in existing data from all other chunks.
-                for i in (0..n).filter(|&i| i != chunk && i != parity) {
-                    read(st, i)?;
+            for (u, v) in p.pieces(strips) {
+                let lba = p.lba + Daddr::try_from(u).ok()? / DEV_BSIZE;
+                let read = |st: &mut SdState, i: usize| {
+                    sr_parity_addio(sd, st, r, i, lba, v - u, None, SCSI_DATA_IN, 0, |_| {
+                        CcbOpaque::Xor(XorOpaque {
+                            p: Some(XorTo::Data(pw)),
+                            q: None,
+                            gn: 0,
+                            at: u,
+                            acc: None,
+                        })
+                    })
+                };
+                let written = |i: usize| p.writes(strips, (u, v)).any(|s| g.chunks(s.no).0 == i);
+                let others = || (0..n).filter(|&i| i != parity && !written(i));
+                if others().all(|i| chunk_online(st.io.status(i))) {
+                    // Read in existing data from all other chunks.
+                    for i in others() {
+                        read(st, i)?;
+                    }
+                } else {
+                    // XXX - If we can guarantee that this LBA has been scrubbed then we
+                    // can also take this faster path.
+                    // Read in existing data and existing parity.
+                    for s in p.writes(strips, (u, v)) {
+                        read(st, g.chunks(s.no).0)?;
+                    }
+                    read(st, parity)?;
                 }
             }
         }
         // Write new data.
-        if chunk_online(cs) || chunk_rebuild(cs) {
-            let a = data.checked_add(s.off)?;
-            sr_parity_addio(
-                sd,
-                st,
-                w,
-                chunk,
-                s.lba,
-                s.len,
-                Some(CcbData::Addr(a)),
-                x.flags,
-                0,
-                no_opaque,
-            )?;
+        for s in mine {
+            let (chunk, _) = g.chunks(s.no);
+            let cs = st.io.status(chunk);
+            if chunk_online(cs) || chunk_rebuild(cs) {
+                let a = data.checked_add(s.off)?;
+                sr_parity_addio(
+                    sd,
+                    st,
+                    w,
+                    chunk,
+                    s.lba,
+                    s.len,
+                    Some(CcbData::Addr(a)),
+                    x.flags,
+                    0,
+                    no_opaque,
+                )?;
+            }
         }
     }
     Some(())
@@ -1535,6 +1707,17 @@ pub(crate) mod testpar {
             }
         }
 
+        /// The volume assembled again with strips of `bytes` (only an assembled volume's
+        /// metadata can give a strip other than `MAXPHYS`: `create` always makes it).
+        pub(crate) fn restripe(&self, bytes: u32) {
+            self.sd.meta.write().md.ssdi_mut().ssd_strip_size = bytes;
+            let mut ss = status();
+            self.sd
+                .dis
+                .assemble(&self.sd, &mut ss, &mut zeroed(), self.disk.len(), None)
+                .expect("assembled");
+        }
+
         /// The volume's size in bytes.
         pub(crate) fn size(&self) -> usize {
             usize::try_from(self.sd.state.lock().io.size * 512).expect("small")
@@ -1926,6 +2109,114 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_plans_one_parity_range_per_overlap() {
+        // 4 KB strips over 3 data chunks: a row is 12 KB, 24 blocks.
+        let plans = |blkno, len| StripWalk::new(12, 3, blkno, len).expect("a walk").plans();
+        let plan = |lba, len, strips| ParityPlan { lba, len, strips };
+        // From 2 KB into row 0 to 2 KB into row 1: row 0's three strips overlap on its
+        // parity chunk ([2 KB, 4 KB), then [0, 4 KB) twice), one range; row 1's strip alone.
+        let (strips, p) = plans(4, 3 * 4096);
+        assert_eq!(p, [plan(0, 4096, 0..3), plan(8, 2048, 3..4)]);
+        assert_eq!(p[0].at(&strips[0]), 2048);
+        assert_eq!(p[0].at(&strips[2]), 0);
+        // Its pieces: on [0, 2 KB) strips 1 and 2 are written, on [2 KB, 4 KB) all three.
+        let pieces: Vec<_> = p[0].pieces(&strips).collect();
+        assert_eq!(pieces, [(0, 2048), (2048, 4096)]);
+        let written = |pl: &ParityPlan, strips: &[Strip], piece| -> Vec<i64> {
+            pl.writes(strips, piece).map(|s| s.no).collect()
+        };
+        assert_eq!(written(&p[0], &strips, (0, 2048)), [1, 2]);
+        assert_eq!(written(&p[0], &strips, (2048, 4096)), [0, 1, 2]);
+        assert_eq!(p[1].pieces(&strips).collect::<Vec<_>>(), [(0, 2048)]);
+
+        // Two strips of a row that miss each other on the parity chunk keep a range each.
+        let (_, p) = plans(4, 4096);
+        assert_eq!(p, [plan(4, 2048, 0..1), plan(0, 2048, 1..2)]);
+
+        // A length that is not whole blocks: the edge inside a block is rounded up to it.
+        let (strips, p) = plans(4, 4096 + 100);
+        assert_eq!(p, [plan(0, 4096, 0..2)]);
+        let pieces: Vec<_> = p[0].pieces(&strips).collect();
+        assert_eq!(pieces, [(0, 2048), (2048, 2560), (2560, 4096)]);
+        assert_eq!(written(&p[0], &strips, (2048, 2560)), [0, 1]);
+        assert_eq!(written(&p[0], &strips, (2560, 4096)), [0]);
+
+        // `MAXPHYS` strips, every volume `create` makes: a plan per strip, the C's.
+        let mut rng = Rng(0x0344);
+        for _ in 0..2000 {
+            let no_chunk = 1 + rng.below(8) as i64;
+            let blkno = rng.below(1 << 20) as i64;
+            let len = 1 + rng.below(MAXPHYS as u64) as usize;
+            let walk = StripWalk::new(16, no_chunk, blkno, len).expect("a walk");
+            let (strips, p) = walk.plans();
+            assert_eq!(p.len(), strips.len(), "{no_chunk} {blkno} {len}");
+            for (k, (pl, s)) in p.iter().zip(&strips).enumerate() {
+                assert_eq!(*pl, plan(s.lba, s.len, k..k + 1));
+                assert_eq!(pl.pieces(&strips).collect::<Vec<_>>(), [(0, s.len)]);
+            }
+        }
+    }
+
+    #[test]
+    fn writes_over_strips_of_one_row_keep_parity() {
+        // docs/OPENBSD_BUGS.md, row 344: 4 KB strips, so a transfer's strips share rows and
+        // overlap on their parity chunk. The C writes one parity per strip there, each made
+        // with the other strips' old data, and the last one wins.
+        let mut a = array(4);
+        a.restripe(4096);
+        let size = a.size();
+        let mut model = vec![0u8; size];
+        // Row 0 from 2 KB (three strips on one parity range), then a strip of row 1.
+        let data = bytes(1, 3 * 4096);
+        a.write(2048, &data);
+        model[2048..2048 + data.len()].copy_from_slice(&data);
+        assert_parity(&a);
+        let mut rng = Rng(0x344);
+        for i in 0..24 {
+            let len = (1 + rng.below(32 * 1024 / 512) as usize) * 512;
+            let off = rng.below(((size - len) / 512) as u64) as usize * 512;
+            let data = bytes(10 + i, len);
+            a.write(off, &data);
+            model[off..off + len].copy_from_slice(&data);
+            assert_parity(&a);
+        }
+        for off in (0..size).step_by(STRIP) {
+            assert_eq!(a.read(off, STRIP), model[off..off + STRIP], "at {off}");
+        }
+    }
+
+    #[test]
+    fn degraded_writes_over_strips_of_one_row_read_back() {
+        // Row 344 with a chunk missing: on a piece of a row the missing chunk writes, its
+        // parity is made from the others' data (cases 1 and 3); on a piece it does not, from
+        // the old parity and the old data of the chunks written there (case 4).
+        for missing in 0..4 {
+            let mut a = array(4);
+            a.restripe(4096);
+            let size = a.size();
+            let mut model = vec![0u8; size];
+            a.set(missing, BIOC_SDOFFLINE);
+            a.disk[missing] = bytes(99, BLOCKS as usize * 512);
+            a.fail[missing] = true;
+            let mut rng = Rng(0x3440 + missing as u64);
+            for i in 0..16 {
+                let len = (1 + rng.below(32 * 1024 / 512) as usize) * 512;
+                let off = rng.below(((size - len) / 512) as u64) as usize * 512;
+                let data = bytes(100 + i, len);
+                a.write(off, &data);
+                model[off..off + len].copy_from_slice(&data);
+            }
+            for off in (0..size).step_by(16 * 1024) {
+                assert_eq!(
+                    a.read(off, 16 * 1024),
+                    model[off..off + 16 * 1024],
+                    "chunk {missing} gone, at {off}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_transfer_across_row_0_collides_from_row_0() {
         // 2 data chunks of 64 KB strips: a row is 256 blocks. Two blocks across the end of
         // row 0 lock rows 0 and 1; the C's `swu_blk_start == 0` test gave row 1's start.
@@ -2082,8 +2373,8 @@ mod tests {
         let mut model = vec![0u8; size];
         let mut rng = Rng(0x5eed);
         for i in 0..24 {
-            // A transfer is at most MAXPHYS, a strip (see `## Deviations` on smaller
-            // strips).
+            // A transfer is at most MAXPHYS, a strip (smaller strips:
+            // `writes_over_strips_of_one_row_keep_parity`).
             let blocks = 1 + rng.below(STRIP as u64 / 512) as usize;
             let len = blocks * 512;
             let off = rng.below(((size - len) / 512) as u64) as usize * 512;
