@@ -1986,6 +1986,30 @@ fn ipmi_attach_core(
     // Setup threads
     thread::create_deferred(Start::Shared(ipmi_create_thread, MArc::erase(core.clone())));
 
+    ipmi_print_attach(ia, ifp);
+
+    // setup flag to exclude iic
+    IPMI_ENABLED.store(1, Ordering::Relaxed);
+
+    // Setup Watchdog timer
+    core.wdog_tickle_task
+        .set_shared(ipmi_watchdog_tickle, MArc::erase(core.clone()));
+    wdog_register(MArc::erase(core.clone()), ipmi_watchdog);
+
+    // (rw_init, msgid and c_ccode: the core's ioctl state was made so.)
+
+    // Commands polled without a queue (the C dereferences NULL, 1708).
+    if let Some(tq) = taskq_create(b"ipmicmd", 1, IPL_MPFLOOR, TASKQ_MPSAFE) {
+        let _ = core.cmd_taskq.set(tq);
+    }
+
+    ipmi_units_set(unit, &core);
+    Some(core)
+}
+
+/// `ipmi_attach_common`'s attach line: the revision, the interface, its registers' base,
+/// size and spacing when it has registers, and the interrupt when there is one.
+fn ipmi_print_attach(ia: &IpmiAttachArgs, ifp: &dyn IpmiIf) {
     printf(format_args!(
         ": version {}.{} interface {}",
         ia.iaa_if_rev >> 4,
@@ -2009,24 +2033,6 @@ fn ipmi_attach_core(
         printf(format_args!(" irq {}", ia.iaa_if_irq));
     }
     printf(format_args!("\n"));
-
-    // setup flag to exclude iic
-    IPMI_ENABLED.store(1, Ordering::Relaxed);
-
-    // Setup Watchdog timer
-    core.wdog_tickle_task
-        .set_shared(ipmi_watchdog_tickle, MArc::erase(core.clone()));
-    wdog_register(MArc::erase(core.clone()), ipmi_watchdog);
-
-    // (rw_init, msgid and c_ccode: the core's ioctl state was made so.)
-
-    // Commands polled without a queue (the C dereferences NULL, 1708).
-    if let Some(tq) = taskq_create(b"ipmicmd", 1, IPL_MPFLOOR, TASKQ_MPSAFE) {
-        let _ = core.cmd_taskq.set(tq);
-    }
-
-    ipmi_units_set(unit, &core);
-    Some(core)
 }
 
 /// The core of a BMC whose registers are `regs`: nothing started, nothing registered (the
@@ -3247,6 +3253,77 @@ mod tests {
         assert_eq!(printf_count_here(": unable to map interface type 1\n"), 2);
 
         assert!(ipmi_core(4).is_none());
+    }
+
+    #[test]
+    fn the_attach_line_and_the_attaches_that_stop() {
+        use crate::testutil::printf_count_here;
+        use core::cell::Cell;
+        let _g = setup();
+        ipmi_test_reset();
+
+        // The line: the C's revision, interface, base, size and spacing, the irq when set.
+        let kcs = ipmi_get_if(IPMI_IF_KCS).unwrap();
+        let mut ia = IpmiAttachArgs {
+            iaa_if_type: IPMI_IF_KCS,
+            iaa_if_rev: 0x20,
+            iaa_if_irq: -1,
+            iaa_if_iosize: 1,
+            iaa_if_iospacing: 1,
+            iaa_if_iobase: 0xca2,
+            iaa_if_iotype: b'i',
+        };
+        ipmi_print_attach(&ia, kcs);
+        assert_eq!(
+            printf_count_here(": version 2.0 interface KCS iobase 0xca2/2 spacing 1\n"),
+            1
+        );
+        let mem = IpmiAttachArgs {
+            iaa_if_rev: 0x15,
+            iaa_if_irq: 5,
+            iaa_if_iospacing: 4,
+            iaa_if_iosize: 4,
+            iaa_if_iobase: 0x1e78_9000,
+            iaa_if_iotype: b'm',
+            ..ia
+        };
+        ipmi_print_attach(&mem, kcs);
+        assert_eq!(
+            printf_count_here(": version 1.5 interface KCS membase 0x1e789000/8 spacing 4 irq 5\n"),
+            1
+        );
+
+        // 1705: an unknown interface stops before any map.
+        let calls = Cell::new(Vec::new());
+        let map = |t: u8, base: u64, size: usize| {
+            let mut v = calls.take();
+            v.push((t, base, size));
+            calls.set(v);
+            None
+        };
+        ia.iaa_if_type = 0;
+        let a = |ia| IpmiAttach {
+            unit: 3,
+            xname: *b"ipmi3\0\0\0\0\0\0\0\0\0\0\0",
+            ia,
+            map: &map,
+        };
+        assert!(ipmi_attach_common(&a(ia)).is_none());
+        assert_eq!(printf_count_here(": unable to map interface type 0\n"), 1);
+        assert!(calls.take().is_empty());
+
+        // A refused map: the C's failure line, then the stop; the front was asked for the
+        // last register's whole word.
+        assert!(ipmi_attach_common(&a(mem)).is_none());
+        assert_eq!(
+            printf_count_here("ipmi3: bus_space_map(1e789000 8 0) failed\n"),
+            1
+        );
+        assert_eq!(calls.take(), [(b'm', 0x1e78_9000, 8)]);
+
+        // Nothing was registered.
+        assert!(ipmi_core(3).is_none());
+        assert_eq!(IPMI_ENABLED.load(Ordering::Relaxed), 0);
     }
 
     #[test]
