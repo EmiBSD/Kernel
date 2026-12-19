@@ -25,8 +25,8 @@
 //! codec layer of auich and eap, amd64's, N7.12a); `siopreg`
 //! names nothing and stays built. wdc(4) (`wdc`, `wdcevent`, `wdcreg`, `wdcvar`) is built for
 //! `machine_x86` only with `dev/ata` since N7.7h (no arm64 row attaches it, arm64's device
-//! switch writes wd's slots in the C's `NWD` 0 form, and its pool stands on `bsd`'s SCSI edge,
-//! which goes with its last arm64 user), until N10 writes it native. ahci(4) is the kernel's
+//! switch writes wd's slots in the C's `NWD` 0 form, and its pool stood on `bsd`'s SCSI edge,
+//! which went with its last arm64 user), until N10 writes it native. ahci(4) is the kernel's
 //! since N7.7b (`kernel::dev::ic::ahci`, its front `kernel::dev::pci::ahci_pci`). re(4) (`re`,
 //! `rtl81x9reg`) is the kernel's since N7.8a; the chips whose PHYs or NE2000 core name its
 //! mii(4) (`dc`, `dcreg`, `fxp`, `fxpvar`, `dp8390`, `dp8390var`, `ne2000`, `ne2000var`,

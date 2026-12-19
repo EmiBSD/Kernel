@@ -33,7 +33,7 @@
 //! (`kernel::dev::rasops`, `kernel::dev::wsfont`).
 //! `ata/` (wd(4) and the IDE side of `sys/dev/ata/`) is built for `machine_x86` only since
 //! N7.7h: no arm64 row attaches wdc(4), arm64's device switch writes wd's slots in the C's
-//! `NWD` 0 form, and wdc's pool stands on `bsd`'s SCSI edge, which goes with its last arm64
+//! `NWD` 0 form, and wdc's pool stood on `bsd`'s SCSI edge, which went with its last arm64
 //! user; N10 writes them native.
 
 pub mod acpi;
