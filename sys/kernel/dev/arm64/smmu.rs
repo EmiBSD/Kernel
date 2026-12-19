@@ -85,6 +85,12 @@
 //!   live there): `kernel::vm::km::kernel_frame`, and the write-back `km::dcache_wb_range`
 //!   (a device service reaches `hal::vm` and the machine only through `vm`, hal-check's D2).
 //! - `smmu_dmamap_load_uio` has no counterpart: the kernel's `DmaMap` loads no uio.
+//! - The tag's memory half is loaded at an IOVA when it is lent (the C's `bus_dmamem_alloc`
+//!   gives the parent's frames, which a driver then loads): a block's segment is the
+//!   device's address; never load it again. `load_raw` takes the CPU's addresses, so a
+//!   block's segment loaded through a map would be entered as a frame; under `DIAGNOSTIC` a
+//!   run inside an IOVA range the domain lent is a failed assertion
+//!   ([`smmu_run_is_iova`]).
 //!
 //! ## Redesign
 //! - The softc is [`SmmuCore`] (`smmuvar.rs`): what the attachment knows, the ID registers'
@@ -1643,6 +1649,7 @@ impl DmaMap for SmmuMap {
         nowait: bool,
         segs: &mut [DmaSeg],
     ) -> Result<usize, Errno> {
+        kassert!(raw.iter().all(|run| !smmu_run_is_iova(self.dom, run)));
         let n = self.inner.load_raw(raw, size, nowait, segs)?;
         Ok(self.loaded(n, segs))
     }
@@ -1686,6 +1693,24 @@ impl Drop for SmmuMap {
             .free(self.dva, self.len + PAGE_SIZE, EX_NOWAIT);
         kassert!(freed.is_ok());
     }
+}
+
+/// Whether `run` overlaps an IOVA range the domain's tags lent with their memory
+/// ([`DmaMemory::alloc`]): a block's segment handed to a load as if it were the CPU's
+/// address, which would enter the IOVA as a frame.
+fn smmu_run_is_iova(dom: &SmmuDomain, run: &DmaSeg) -> bool {
+    let end = run.addr.saturating_add(run.len as u64);
+    let Some(tag) = dom.tag.get().copied() else {
+        return false;
+    };
+    core::iter::once(tag)
+        .chain(tag.coherent.get().copied())
+        .any(|t| {
+            t.blocks
+                .lock()
+                .iter()
+                .any(|b| run.addr < b.dva + b.len && b.dva < end)
+        })
 }
 
 /// `smmu_dmamem_alloc(sc->sc_dmat, size, align)`: zeroed memory of the SMMU's own tag for
@@ -2805,6 +2830,62 @@ pub(crate) mod tests {
         // The range is free again.
         let buf = DmaBuf::alloc(t.memory(), &req).expect("memory");
         assert_eq!(buf.seg().addr, dva);
+    }
+
+    #[test]
+    fn a_lent_blocks_segment_is_not_a_run_to_load() {
+        let (_g, core, fake) = machine(false);
+        let dom = domain(core, 0x18);
+        let t: &'static SmmuTag = tag(dom, fake);
+        assert!(dom.tag.set(t).is_ok());
+        let req = DmaReq {
+            size: 4096,
+            ..DmaReq::default()
+        };
+        let buf = DmaBuf::alloc(t.memory(), &req).expect("memory");
+        let seg = buf.seg();
+        // The block's segment (its IOVA) and a run inside it are the device's addresses.
+        assert!(smmu_run_is_iova(dom, &seg));
+        let inside = DmaSeg {
+            addr: seg.addr + 0x100,
+            len: 16,
+        };
+        assert!(smmu_run_is_iova(dom, &inside));
+        // A run of the CPU's addresses past it is not.
+        let cpu = DmaSeg {
+            addr: seg.addr + 4 * PAGE_SIZE,
+            len: 4096,
+        };
+        assert!(!smmu_run_is_iova(dom, &cpu));
+        drop(buf);
+        assert!(!smmu_run_is_iova(dom, &seg));
+    }
+
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    #[should_panic(expected = "smmu_run_is_iova")]
+    fn loading_a_lent_blocks_segment_fails_its_assertion() {
+        let (_g, core, fake) = machine(false);
+        let dom = domain(core, 0x19);
+        let t: &'static SmmuTag = tag(dom, fake);
+        assert!(dom.tag.set(t).is_ok());
+        let buf = DmaBuf::alloc(
+            t.memory(),
+            &DmaReq {
+                size: 4096,
+                ..DmaReq::default()
+            },
+        )
+        .expect("memory");
+        let req = MapReq {
+            size: 4096,
+            nsegments: 1,
+            maxsegsz: 4096,
+            ..MapReq::default()
+        };
+        let mut map = t.map_create(&req).expect("a map");
+        let mut segs = [DmaSeg::default(); 1];
+        let _ = map.load_raw(&[buf.seg()], 4096, true, &mut segs);
     }
 
     #[test]
