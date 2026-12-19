@@ -757,7 +757,10 @@ pub trait AtaHost: Send + Sync + 'static {
     /// [`AtaHost::ata_put_xfer`]; `None` when none is free.
     fn ata_get_xfer(&self, port: usize) -> Option<u8>;
 
-    /// `ata_put_xfer`: the slot back on the free list.
+    /// `ata_put_xfer`: the slot back on the free list. The caller is done with the transfer
+    /// (`atascsi_io_put` sets `ATA_S_COMPLETE` before it puts the transfer back), so the host
+    /// takes the slot as complete whatever state it was left in: `Setup` for a command
+    /// atascsi answered itself, never issued.
     fn ata_put_xfer(&self, port: usize, tag: u8);
 
     /// `ata_cmd`: issues `xa` on its slot (`xa.port`, `xa.tag`); a command not over when this

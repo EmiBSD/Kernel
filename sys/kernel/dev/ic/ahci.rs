@@ -2011,7 +2011,8 @@ fn ahci_get_ccb(st: &mut PortState) -> Option<usize> {
 
 /// `ahci_put_ccb`: slot `slot` back on the free list (`ATA_S_PUT`).
 fn ahci_put_ccb(sc: &Hba, st: &mut PortState, slot: usize) {
-    #[cfg(feature = "diagnostic")]
+    // `DIAGNOSTIC`'s check, also in the host tests, which count its line.
+    #[cfg(any(test, feature = "diagnostic"))]
     {
         let s = st.slots[slot].state;
         if s != AtaState::Complete && s != AtaState::Timeout && s != AtaState::Error {
@@ -2022,7 +2023,7 @@ fn ahci_put_ccb(sc: &Hba, st: &mut PortState, slot: usize) {
             ));
         }
     }
-    #[cfg(not(feature = "diagnostic"))]
+    #[cfg(not(any(test, feature = "diagnostic")))]
     let _ = sc;
     st.slots[slot].state = AtaState::Put;
     st.free.insert_tail(&mut st.slots, slot);
@@ -2270,13 +2271,18 @@ impl AtaHost for AhciHost {
         u8::try_from(slot).ok()
     }
 
-    /// `ahci_ata_put_xfer`.
+    /// `ahci_ata_put_xfer`, after `atascsi_io_put`'s `xa->state = ATA_S_COMPLETE`: the slot
+    /// is marked complete first, so a command atascsi answered itself (never issued, still
+    /// `Setup`) or a tag the NCQ log's drop loop gives back passes `ahci_put_ccb`'s check.
     fn ata_put_xfer(&self, port: usize, tag: u8) {
         let Some(cell) = ahci_port_cell(&self.0, port) else {
             return;
         };
         if let Some(ap) = cell.read().as_ref() {
-            ahci_put_ccb(&self.0.hba, &mut ap.st.lock(), usize::from(tag));
+            let mut st = ap.st.lock();
+            let slot = usize::from(tag);
+            st.slots[slot].state = AtaState::Complete;
+            ahci_put_ccb(&self.0.hba, &mut st, slot);
         }
     }
 
@@ -2764,6 +2770,26 @@ mod tests {
         }
         m.host().ata_put_xfer(0, tag);
         assert!(done().is_empty());
+    }
+
+    #[test]
+    fn a_slot_put_back_unissued_is_complete() {
+        // atascsi answers INQUIRY, READ CAPACITY, TUR, ... itself and puts the slot back
+        // still in Setup (`atascsi_io_put` marks it complete first in the C).
+        let m = attached(CAP8, 0);
+        let invalid = testutil::printf_count_here("invalid ata_xfer state");
+        let tag = m.host().ata_get_xfer(0).expect("a free slot");
+        let slot = usize::from(tag);
+        assert_eq!(m.port(0).st.lock().slots[slot].state, AtaState::Setup);
+        m.host().ata_put_xfer(0, tag);
+        let ap = m.port(0);
+        let st = ap.st.lock();
+        assert_eq!(st.slots[slot].state, AtaState::Put);
+        assert_eq!(st.free.last(), Some(slot));
+        assert_eq!(
+            testutil::printf_count_here("invalid ata_xfer state"),
+            invalid
+        );
     }
 
     #[test]
