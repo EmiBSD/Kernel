@@ -1457,8 +1457,8 @@ recommended, under the user's standing order):
     `diff-openbsd` is unchanged. xtask's userland check (`tools/xtask/src/userland.rs`)
     accepts `.note.emibsd.ident` beside `.note.openbsd.ident`. The kernel reads no other
     name of a user binary by text (program-header types and the note only; the
-    `.openbsd.randomdata` of `kernel.ld` and `rnd.rs` is the kernel's own section, which
-    the boot loader fills). It is a deliberate exception to "what userland sees never
+    `.openbsd.randomdata` of `kernel.ld` and `hal::mem::randomdata` (`rnd.rs`'s until
+    N7.13) is the kernel's own section, which the boot loader fills). It is a deliberate exception to "what userland sees never
     changes" and to "ABI additions arrive only through `lz-sync:`" (CLAUDE.md): an addition
     that refuses nothing OpenBSD's userland does, limited to this one name; any further
     rename (section names, the `.openbsd.*` segments DevTools' lld maps, sysctl text) is a

@@ -101,7 +101,7 @@ the `KernelApi` table, is no longer there: decision 52 deleted it (`abi` calls `
 | Group | Holds | Used by |
 |---|---|---|
 | `hal::sync` | mutex, rwlock, spinlock, seqlock, smr, refcnt, once, klock, netlock, sleep, percpu, slot | everything in `kernel` |
-| `hal::mem` | malloc, pool, kmbuf, mapped, bootmem, pod, overlay, trust | `kernel::fs`, `kernel::net`, `kernel::dev`, `kernel::vm` |
+| `hal::mem` | malloc, pool, kmbuf, mapped, bootmem, pod, overlay, trust, randomdata | `kernel::fs`, `kernel::net`, `kernel::dev`, `kernel::vm` |
 | `hal::ds` | list, pinlist, pin, link, tree, owned | `kernel::fs`, `kernel::net`, `kernel::dev` |
 | `hal::cpu` | the running CPU (`curcpu`), thread, trap, intr, softintr, clock, sig | proc, sched, signals; `kernel::dev` only for spl and interrupts |
 | `hal::vm` | the page arithmetic, uvmexp and the pmap | `kernel::vm` |
@@ -355,7 +355,12 @@ M16d: both scripts add OpenBSD's `openbsd_randomize` header (`PT_OPENBSD_RANDOMI
 `.openbsd.randomdata`, page-aligned inside the rodata segment, which boot(8)'s loadfile fills
 with its seed (`dev/rnd.c`'s `entropy_pool0`/`rs_buf0`, `__guard_local`); under Limine, which
 filled nothing there, the generator started from a zero seed (history, decision 57). arm64's
-script provides `etext` too.
+script provides `etext` too. N7.13: the section's statics are `hal::mem::randomdata`'s
+(`entropy_pool0`, `rs_buf0`, `__guard_local`) and are atomics, so the compiler marks the
+section `"aw"` and lld would make the rodata `PT_LOAD` and `PT_OPENBSD_RANDOMIZE` segments
+RW; arm64's `PHDRS` give both `FLAGS(4)` (`PF_R`), so they stay read-only as OpenBSD's
+(`llvm-readelf -lW`), the image maps them so, and `clear_seeds` wipes the seed through the
+direct map. amd64's script takes the same at N10.
 `sys/build.rs` passes it with `cargo:rustc-link-arg-bins` only when `target_os = "none"`.
 
 Per-target rustflags in `.cargo/config.toml`: `relocation-model=static` (non-PIE higher-half kernel)
