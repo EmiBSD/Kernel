@@ -662,3 +662,4 @@ metadata:
 - `git -C reference/emibsd-lz show <pin>:<path> > scratch` is refused by the guard (a redirection on a reference command); while part C has not deleted it, read LZ's copy in `sys/bsd/<path>` (inherited, identical) instead (N7.7d B).
 - A foreground Bash `sleep` past ~180 s is moved to the background and its output lost to the call: poll a lock with `sleep 170` steps, or wait on the background `until mkdir` task's notification (N7.7d C).
 - Two branches that answer the same clippy lint in one file merge with a conflict; keep the form of the agent whose file it is and say so in the merge body (N7.7d C, sdmmc_mem's `as_chunks`).
+- `bsd`'s arm64 drivers are not compiled on the host, so their `<TESTS>` may never have compiled: moving one into the kernel crate (compiled on Apple-silicon hosts) can surface a broken test (smmureg's reftest list held `fn` placeholders); check the kernel's `--tests` build after the move
