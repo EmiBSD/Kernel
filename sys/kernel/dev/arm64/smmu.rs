@@ -832,9 +832,14 @@ fn smmu_root_pa(root: SmmuRoot) -> u64 {
 /// The domain's extent of I/O virtual addresses, `[0, 2^iovabits - 1]`, named
 /// `"<smmu>:<sid>"` (`sd_exname`, 32 bytes with its NUL).
 fn smmu_iovamap(core: &SmmuCore, sid: u32, iovabits: u32) -> Option<ExtentRef> {
-    let mut name = alloc::format!("{}:{:x}", core.xname(), sid).into_bytes();
-    name.truncate(31);
-    let name: &'static [u8] = Box::leak(name.into_boxed_slice());
+    // `sd_exname[32]`, written as `snprintf` writes it and kept with the domain.
+    let mut buf = [0u8; 32];
+    let n = crate::base::log::snprintf(&mut buf, format_args!("{}:{:x}", core.xname(), sid))
+        .min(buf.len() - 1);
+    let Some(exname) = MBox::new(M_DEVBUF, M_WAITOK, buf) else {
+        kpanic(format_args!("smmu_iovamap: out of memory"));
+    };
+    let name: &'static [u8] = &MBox::leak(exname)[..n];
     Extent::create(
         name,
         0,
@@ -1573,7 +1578,18 @@ impl DmaMemory for SmmuTag {
         let mut loaded = 0;
         smmu_load_map(self.dom, dva, len, &mut loaded, &mut segs);
 
-        self.blocks.lock().push(SmmuBlock {
+        let mut blocks = self.blocks.lock();
+        if blocks.try_reserve(1).is_err() {
+            // No room to remember the block: the mapping and the IOVA undone, the memory
+            // given back.
+            drop(blocks);
+            smmu_unload_map(self.dom, dva, &mut loaded);
+            let freed = self.dom.iova.free(dva, len + PAGE_SIZE, EX_NOWAIT);
+            kassert!(freed.is_ok());
+            self.parent.memory().free(block);
+            return Err(Errno::ENOMEM);
+        }
+        blocks.push(SmmuBlock {
             va: block.va.addr().get(),
             seg: block.seg,
             cookie: block.cookie,
@@ -1581,6 +1597,7 @@ impl DmaMemory for SmmuTag {
             len,
             loaded,
         });
+        drop(blocks);
         Ok(DmaBlock {
             va: block.va,
             len: block.len,
@@ -1734,21 +1751,11 @@ fn smmu_dmamem_alloc(core: &SmmuCore, size: usize, align: usize) -> Option<DmaBu
     Some(buf)
 }
 
-/// `SMMU_V3_Q_IDX(sq, p)` of a queue of `2^log2` entries.
-fn q_idx(log2: u32, p: u32) -> u32 {
-    smmu_v3_q_idx(log2, p)
-}
-
-/// `SMMU_V3_Q_WRP(sq, p)`.
-fn q_wrp(log2: u32, p: u32) -> u32 {
-    smmu_v3_q_wrp(log2, p)
-}
-
 /// The producer index one past `p` (its wrap bit and index; the overflow flag kept from
 /// `p`).
 fn q_next(log2: u32, p: u32) -> u32 {
-    let next = (q_wrp(log2, p) | q_idx(log2, p)).wrapping_add(1);
-    smmu_v3_q_ovf(p) | q_wrp(log2, next) | q_idx(log2, next)
+    let next = (smmu_v3_q_wrp(log2, p) | smmu_v3_q_idx(log2, p)).wrapping_add(1);
+    smmu_v3_q_ovf(p) | smmu_v3_q_wrp(log2, next) | smmu_v3_q_idx(log2, next)
 }
 
 /// A queue of `2^log2` entries of `words` 64-bit words, aligned to its size.
@@ -2032,12 +2039,14 @@ fn smmu_v3_q_drain(
 
         // Stop if empty.
         let cons = sq.cons.load(Ordering::Relaxed);
-        if q_idx(log2, cons) == q_idx(log2, prod) && q_wrp(log2, cons) == q_wrp(log2, prod) {
+        if smmu_v3_q_idx(log2, cons) == smmu_v3_q_idx(log2, prod)
+            && smmu_v3_q_wrp(log2, cons) == smmu_v3_q_wrp(log2, prod)
+        {
             break;
         }
 
         // Print event information.
-        let off = q_idx(log2, cons) as usize * words * size_of::<u64>();
+        let off = smmu_v3_q_idx(log2, cons) as usize * words * size_of::<u64>();
         sq.buf
             .sync(off, words * size_of::<u64>(), DmaSync::POSTWRITE);
         let e = |i: usize| sq.buf.read::<u64>(off + i * size_of::<u64>());
@@ -2074,7 +2083,7 @@ fn smmu_v3_q_drain(
     let prod = sq.prod.load(Ordering::Relaxed);
     let cons = sq.cons.load(Ordering::Relaxed);
     if smmu_v3_q_ovf(prod) != smmu_v3_q_ovf(cons) {
-        let cons = smmu_v3_q_ovf(prod) | q_wrp(log2, cons) | q_idx(log2, cons);
+        let cons = smmu_v3_q_ovf(prod) | smmu_v3_q_wrp(log2, cons) | smmu_v3_q_idx(log2, cons);
         sq.cons.store(cons, Ordering::Relaxed);
         fence(Ordering::SeqCst); // membar_sync()
         smmu_v3_write_4(core, cons_reg, cons);
@@ -2115,7 +2124,7 @@ pub fn smmu_v3_gerr_irq(cookie: &AnyArc, _irq: &hal::cpu::intr::InIrq) -> i32 {
             "{}: cmdq error 0x{:x} on cmd idx {}\n",
             core.xname(),
             smmu_v3_cmdq_cons_err(cons),
-            q_idx(core.cfg().cmdq_log2, cons)
+            smmu_v3_q_idx(core.cfg().cmdq_log2, cons)
         ));
     } else {
         printf(format_args!("{}: gerror 0x{:x}\n", core.xname(), gerror));
@@ -2331,12 +2340,14 @@ fn smmu_v3_cmd_put(core: &SmmuCore, q: &mut SmmuCmdq, cmd0: u64, cmd1: u64) -> b
 
     // TODO: Handle this more properly.
     q.cons = smmu_v3_read_4(core, SMMU_V3_CMDQ_CONS);
-    if q_idx(log2, q.cons) == q_idx(log2, q.prod) && q_wrp(log2, q.cons) != q_wrp(log2, q.prod) {
+    if smmu_v3_q_idx(log2, q.cons) == smmu_v3_q_idx(log2, q.prod)
+        && smmu_v3_q_wrp(log2, q.cons) != smmu_v3_q_wrp(log2, q.prod)
+    {
         printf(format_args!("{}: CMDQ ran out of space\n", core.xname()));
         return false;
     }
 
-    let off = q_idx(log2, q.prod) as usize * 2 * size_of::<u64>();
+    let off = smmu_v3_q_idx(log2, q.prod) as usize * 2 * size_of::<u64>();
     q.buf.sync(off, 2 * size_of::<u64>(), DmaSync::POSTREAD);
     q.buf.write::<u64>(off, cmd0);
     q.buf.write::<u64>(off + size_of::<u64>(), cmd1);
@@ -2361,7 +2372,8 @@ fn smmu_v3_sync(core: &SmmuCore, q: &mut SmmuCmdq) -> Result<(), Errno> {
     for _ in 0..100_000 {
         // Wait until HW processing caught up with us.
         q.cons = smmu_v3_read_4(core, SMMU_V3_CMDQ_CONS);
-        if q_wrp(log2, q.cons) == q_wrp(log2, q.prod) && q_idx(log2, q.cons) == q_idx(log2, q.prod)
+        if smmu_v3_q_wrp(log2, q.cons) == smmu_v3_q_wrp(log2, q.prod)
+            && smmu_v3_q_idx(log2, q.cons) == smmu_v3_q_idx(log2, q.prod)
         {
             return Ok(());
         }
