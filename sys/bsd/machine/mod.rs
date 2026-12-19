@@ -21,20 +21,21 @@
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`], [`db_machdep`],
-//! [`fdt`], [`proc`], [`signal`], [`tcb`], [`pci_machdep`], [`isa_machdep`] (`<machine/atomic.h>`'s
+//! [`fdt`], [`proc`], [`signal`], [`tcb`], `pci_machdep`, [`isa_machdep`] (`<machine/atomic.h>`'s
 //! virtio barriers went with `bsd`'s virtio core at N7.3d: the kernel's core uses `core`'s fences);
 //! `acpi_machdep` is the machine half of `<dev/acpi/acpivar.h>` (each arch's `acpi_machdep.c`)
 //! for amd64's legacy ACPI files (cfg `machine_x86`, N10; arm64's acpi(4) is the kernel's
-//! since N7.11a, with its own `acpi_machdep`) and [`pciide_machdep`] that of `<dev/pci/pciidevar.h>` (each arch's `pciide_machdep.c`);
+//! since N7.11a, with its own `acpi_machdep`) and `pciide_machdep` that of `<dev/pci/pciidevar.h>` (each arch's `pciide_machdep.c`);
 //! [`autoconf`] is what `ioconf.c` and the machine's `autoconf.c` give `subr_autoconf.c`;
 //! [`conf`] is the device switch the machine's `conf.c` fills (`bdevsw[]`, `cdevsw[]`); [`bootinfo`]
 //! is the record the boot glue hands over), all re-exported here. `x86` (cfg `machine_x86`,
 //! amd64 only) is not a contract but the x86 items `dev/acpi/acpidmar.c` and
-//! `dev/acpi/acpicpu_x86.c` use directly, reached by its path. Since N7.5d [`pci_machdep`] is
-//! amd64's contract only (its frozen `impl PciMachdep`, N10): on arm64 and the host the bus
-//! is the kernel's and `pci_machdep` is `bsd`'s PCI edge (`dev/pci/pci_native.rs`); the
-//! machine's two ACPI entries (`pci_lookup_segment`, `pci_mcfg_init`) are arm64's acpipci(4)
-//! in the kernel since N7.11a.
+//! `dev/acpi/acpicpu_x86.c` use directly, reached by its path. Since N7.5d `pci_machdep` is
+//! amd64's contract only (its frozen `impl PciMachdep`, N10), and since N7.14a so is
+//! `pciide_machdep` (cfg `machine_x86`): on arm64 and the host the bus is the kernel's, and
+//! `bsd`'s PCI edge (`dev/pci/pci_native.rs`, the non-x86 `pci_machdep` until then) is gone;
+//! the machine's two ACPI entries (`pci_lookup_segment`, `pci_mcfg_init`) are arm64's
+//! acpipci(4) in the kernel since N7.11a.
 //! The selected
 //! architecture is re-exported as [`Machine`]; the block at the
 //! bottom proves at compile time that it implements every trait. Adding a trait method therefore
@@ -57,8 +58,7 @@ pub mod isa_machdep;
 pub mod mpconfig;
 #[cfg(machine_x86)]
 pub mod pci_machdep;
-#[cfg(not(machine_x86))]
-pub use crate::dev::pci::pci_native as pci_machdep;
+#[cfg(machine_x86)]
 pub mod pciide_machdep;
 pub mod pmap;
 pub mod proc;
@@ -84,7 +84,9 @@ pub use hal::machine::vmparam::*;
 pub use intr::*;
 pub use isa_machdep::*;
 pub use mpconfig::*;
+#[cfg(machine_x86)]
 pub use pci_machdep::*;
+#[cfg(machine_x86)]
 pub use pciide_machdep::*;
 pub use pmap::*;
 pub use proc::*;
@@ -107,7 +109,6 @@ const _: () = {
             + Conf
             + BusSpace
             + BusDma
-            + PciideMachdep
             + DbMachdep
             + Pmap
             + Intr
@@ -127,7 +128,7 @@ const _: () = {
 // amd64's PCI and ACPI contracts (N10); arm64's PCI and ACPI are the kernel's.
 #[cfg(machine_x86)]
 const _: () = {
-    const fn assert_pci<M: PciMachdep + AcpiMachdep>() {}
+    const fn assert_pci<M: PciMachdep + PciideMachdep + AcpiMachdep>() {}
     assert_pci::<Machine>();
 };
 
