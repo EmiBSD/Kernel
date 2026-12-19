@@ -74,9 +74,11 @@
 //!   docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
 //! - Kept as the C (bug 442, the user's to answer): that recovery soft-resets the port
 //!   multiplier port with the errored command still counted out, so the reset's first poll
-//!   runs its completion; given back after the lock, it comes back failed when the soft reset
-//!   succeeds and as a success, the C's, when the port gives up; `diagnostic`'s
-//!   `kassert!(state == Onchip)` after the reset fires.
+//!   runs its completion. Given back after the lock with the state the recovery left, it
+//!   comes back as an error whenever the recovery does not give up (the soft reset succeeds,
+//!   or it fails and the port reset succeeds; `diagnostic`'s `kassert!(state == Onchip)`
+//!   after the reset fires then), and as a success, as in the C, when it gives up (the
+//!   `Fatal` end leaves before that `kassert!`, as the C's `goto fatal`).
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign
@@ -2874,8 +2876,8 @@ mod tests {
             assert_eq!(fatal, reset_fails, "{hang:?}");
             // Bug 442, kept as the C: the soft reset's first command, issued with the errored
             // one still counted on the chip, runs that one's completion. It is given back
-            // after the lock with the state the recovery left: the error when the soft reset
-            // succeeded, a success (the C's, on both paths) when the port gave up.
+            // after the lock with the state the recovery left: an error whenever the recovery
+            // goes on, a success (the C's on every path) when the port gave up.
             let d = done();
             assert_eq!(d.len(), 1, "{hang:?}");
             let want = if reset_fails {
