@@ -28813,6 +28813,22 @@ native = ["gpio_pin"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/ofw/ofw_misc.rs"
+crate = "kernel"
+lz = ["sys/dev/ofw/ofw_misc.rs"]
+status = "redesigned"
+notes = "N7.11b part S: the register maps and the IOMMU registry in the kernel, 0 unsafe (LZ 4): struct iommu_device's cookie and id_map/id_mirror/id_reserve the trait Iommu (decision 46, one trait for iommu_device and acpiiort_smmu; mirror's default hands the tag back, bug 1950), the record IommuDevice (node, phandle, link) made by iommu_device_register(node, dev) and leaked into a hal::ds::list::List (LIST_INSERT_HEAD, a lockless walk, as the C); DMA tags the kernel's DmaRef; struct regmap over Mmio<Untyped>; arm64 only (the C's fdt option); bsd's copy stays until smmu_fdt moves (same part)"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_misc.rs::IommuMapFn"
+native = ["Iommu"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_misc.rs::ProviderList"
+native = []
+kind = "dropped"
+reason = "the Sync wrapper of LZ's static lists: the lists are hal::ds::list::Lists (atomic links), Sync themselves, the statics REGMAPS and IOMMU_DEVICES"
+
+[[module]]
 rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/intr.rs"]
