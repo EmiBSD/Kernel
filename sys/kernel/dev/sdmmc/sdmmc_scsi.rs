@@ -51,8 +51,10 @@
 //!   under the bus lock, has not started) ends `XS_DRIVER_STUFFUP` at once, and the
 //!   `scsibus` is detached with the bus lock released ([`sdmmc_scsi_free`]), so a
 //!   polled caller that waited for the lock returns and gives its opening back before the
-//!   midlayer's detach waits for it. A command that arrives after the walk ends
-//!   `XS_DRIVER_STUFFUP`.
+//!   midlayer's detach waits for it. A READ or WRITE that arrives after the walk ends
+//!   `XS_DRIVER_STUFFUP`; INQUIRY, READ CAPACITY and the no-ops are still answered from the
+//!   targets' [`CardInfo`], copied at attach, until the `scsibus` is detached (the C, whose
+//!   detach holds the bus lock throughout, never sees one).
 //! - Bug 1803 (the user's F1, kept as the C): READ CAPACITY reports the card's
 //!   `sector_size` (1024 or 2048 on a card whose block length and the host's limit allow
 //!   it, `sdmmc_mem.rs`) while READ and WRITE count their blocks in 512 bytes.
@@ -83,6 +85,13 @@
 //!   released (`config_detach` of the `scsibus`, the time-outs, the last handles);
 //!   `sdmmc_card_detach`, which holds the lock's guard by value, releases it between the two
 //!   and takes it again to power the card down, so the C's order holds.
+//! - [`sdmmc_start_xs`] arms the time-out and queues the task before it releases the ccbs'
+//!   mutex, where the C does both after its `splx`: the detach's walk, which takes that
+//!   mutex, so never falls between the transfer queued and its task, which would leave a
+//!   time-out or a task behind for a transfer the walk had already ended (a task that, past
+//!   a new card's attach, would run the new emulation's ccb of the same slot). No lock is
+//!   taken more often: the wheel's lock and the task mutex nest in the ccbs' mutex, in the
+//!   order the walk and [`sdmmc_stimeout`] already take them.
 //! - Lock and spl transitions per READ or WRITE: the C's `sc_ccb_mtx` twice (alloc, free),
 //!   `splbio` three times (start, complete, free) and `sc_lock` once; here the ccbs' mutex
 //!   five times (alloc, start, the runner's take, the done's flags, free), the task mutex
@@ -639,15 +648,16 @@ pub fn sdmmc_start_xs(
         ccb.blockcnt = blockcnt;
         ccb.state = SdmmcCcbState::Queued;
         c.runq.insert_tail(&mut c.ccb, slot);
+        if !poll {
+            // Under the mutex: the detach's walk sees the task it unqueues.
+            let _ = sc.tmo[slot].as_pin().add_msec(timeout);
+            sdmmc_add_task(&sc.core, Task::Xs(slot as u8));
+        }
     }
 
     if poll {
         sdmmc_complete_xs(sc, slot);
-        return;
     }
-
-    let _ = sc.tmo[slot].as_pin().add_msec(timeout);
-    sdmmc_add_task(&sc.core, Task::Xs(slot as u8));
 }
 
 /// `sdmmc_complete_xs`: a queued read or write run by its caller (a polled one), under the
