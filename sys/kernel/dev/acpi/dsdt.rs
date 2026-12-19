@@ -106,8 +106,9 @@
 //! - A read past the end of an AML table reads zeros (`AmlPtr`); the C reads past it.
 //!   `Buffer(n){...}` with an initializer longer than `n` copies `n` bytes (the C overruns
 //!   the allocation). Shifts by 64 or more wrap the count, as the amd64 instruction does;
-//!   overflowing sums wrap, as C's unsigned arithmetic does. Bit copies into a buffer stop
-//!   at its end. (`docs/OPENBSD_BUGS.md`, rows 426 to 430.)
+//!   overflowing sums wrap, as C's unsigned arithmetic does; a remainder by zero (`Mod`,
+//!   whose divisor the C never checks) is 0. Bit copies into a buffer stop at its end.
+//!   (`docs/OPENBSD_BUGS.md`, rows 426 to 431.)
 //! - A buffer field wider than an integer reads as a buffer and is written from a buffer
 //!   (the C copies its bits into and out of the 8-byte `v_integer`, past its end).
 //! - `AML_ARG_CONST` turns `Ones` (`0xFF`) into -1 through `(char)opcode`; that is amd64's
@@ -6632,6 +6633,14 @@ mod tests {
                 42,
             ),
             ("Mod(17, 5)", cat(&[&[0x85], &b(17), &b(5), &[NULLNAME]]), 2),
+            // A remainder by zero is 0 (docs/OPENBSD_BUGS.md row 431).
+            ("Mod(7, Zero)", cat(&[&[0x85], &b(7), &[0x00, NULLNAME]]), 0),
+            // A shift count wraps modulo 64 (row 428).
+            (
+                "ShiftRight(0x100, 68)",
+                cat(&[&[0x7A], &wd(0x100), &b(68), &[NULLNAME]]),
+                0x10,
+            ),
             (
                 "FindSetRightBit(0x18)",
                 cat(&[&[0x82], &b(0x18), &[NULLNAME]]),
@@ -6675,8 +6684,10 @@ mod tests {
     #[test]
     fn buffer_and_string_operators_table() {
         let (_g, mut w) = fresh();
-        // (ASL, its byte code, the result's type and bytes): Method(Bnnn) { Return(<term>) }.
-        let rows: &[(&str, Vec<u8>, i32, &[u8])] = &[
+        // (ASL, its byte code, the result's type, its contents (a string's up to its NUL), its
+        // length): Method(Bnnn) { Return(<term>) }. A string converted from an integer keeps the
+        // C's length, the 20 bytes of its snprintf buffer.
+        let rows: &[(&str, Vec<u8>, i32, &[u8], i32)] = &[
             (
                 "Mid(Buffer(4) {1, 2, 3, 4}, 1, 2)",
                 cat(&[
@@ -6688,6 +6699,7 @@ mod tests {
                 ]),
                 AML_OBJTYPE_BUFFER,
                 &[2, 3],
+                2,
             ),
             (
                 "Concatenate(Buffer(1) {1}, Buffer(1) {2})",
@@ -6699,24 +6711,51 @@ mod tests {
                 ]),
                 AML_OBJTYPE_BUFFER,
                 &[1, 2],
+                2,
             ),
             (
                 "ToBuffer(0x0102)",
                 cat(&[&[0x96], &wd(0x0102), &[NULLNAME]]),
                 AML_OBJTYPE_BUFFER,
                 &[2, 1, 0, 0, 0, 0, 0, 0],
+                8,
             ),
             (
                 "ToDecimalString(1234)",
                 cat(&[&[0x97], &wd(1234), &[NULLNAME]]),
                 AML_OBJTYPE_STRING,
                 b"1234",
+                20,
+            ),
+            (
+                "ToHexString(0x1A)",
+                cat(&[&[0x98], &b(0x1A), &[NULLNAME]]),
+                AML_OBJTYPE_STRING,
+                b"0x1a",
+                20,
             ),
             (
                 "Mid(\"abcdef\", 4, 10)",
                 cat(&[&[0x9E], &s("abcdef"), &b(4), &b(10), &[NULLNAME]]),
                 AML_OBJTYPE_STRING,
                 b"ef",
+                2,
+            ),
+            // An initializer longer than the declared size stops at it (row 427)...
+            (
+                "Buffer(2) {1, 2, 3, 4}",
+                buffer(&b(2), &[1, 2, 3, 4]),
+                AML_OBJTYPE_BUFFER,
+                &[1, 2],
+                2,
+            ),
+            // ... and a shorter one leaves the rest zero, as the C.
+            (
+                "Buffer(4) {1}",
+                buffer(&b(4), &[1]),
+                AML_OBJTYPE_BUFFER,
+                &[1, 0, 0, 0],
+                4,
             ),
         ];
         let names: Vec<[u8; 4]> = (0..rows.len())
@@ -6725,12 +6764,21 @@ mod tests {
         let aml: Vec<u8> = rows
             .iter()
             .zip(&names)
-            .flat_map(|((_, term, _, _), n)| method(n, 0, &ret(term)))
+            .flat_map(|((_, term, _, _, _), n)| method(n, 0, &ret(term)))
             .collect();
         assert_eq!(load(&mut w, aml), 0);
-        for ((asl, _, ty, bytes), n) in rows.iter().zip(&names) {
+        for ((asl, _, ty, contents, len), n) in rows.iter().zip(&names) {
             let v = eval(&mut w, n, &[]);
-            assert_eq!((v.r#type(&w), v.bytes(&w)), (*ty, *bytes), "{asl}");
+            let got = if *ty == AML_OBJTYPE_STRING {
+                v.v_string(&w)
+            } else {
+                v.bytes(&w).to_vec()
+            };
+            assert_eq!(
+                (v.r#type(&w), got.as_slice(), v.length(&w)),
+                (*ty, *contents, *len),
+                "{asl}"
+            );
         }
     }
 
