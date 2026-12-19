@@ -1315,7 +1315,9 @@ ufsopts_dirhash_mfs := disk_login + " " + \
 # the degraded RAID 1 rebuilt onto its freed chunk sd0e (`bioctl -R`, 14 MB), waited for
 # until its volume line reads Online (200 s at most, so the boot's limit is 300), and its file
 # read back (`wr`, not `r`: ksh(1) predefines `r` as an alias of `fc -s`, so `r() {..}` is a
-# syntax error and a bare `r` runs the previous command again). `v LEVEL` prints the sd unit
+# syntax error and a bare `r` runs the previous command again). Then sd2a, the RAID 1's other
+# chunk, is taken offline (`bioctl -O`) and the file read once more, from sd0e alone, so the
+# rebuild's copy is what is read. `v LEVEL` prints the sd unit
 # and status of the volume of that level (bioctl's volume line: name and number, status,
 # size, unit, level, then a rebuild's percentage or the cache mode). The volumes' sd units differ per arch
 # (arm64's boot disk is a vioblk too: sd4), so the scripts find them in `hw.disknames`. The
@@ -1398,14 +1400,17 @@ softraid_check := disk_login + " " + sr_pass + sr_cat + \
 softraid_degraded := disk_login + " --timeout 300 " + sr_cat + \
     "--send-after '# ' --send 'bioctl softraid0; sr_cat\\n' " + \
     "--send-after 'cat-done-42' --send 'v() { bioctl softraid0 | while read a b c d e f g; do [ \"$f\" = $1 ] && echo $e $c; done; }\\n' " + \
-    "--send-after '# ' --send 'c2() { mount -r /dev/$1a /mnt && echo \"rebuilt: $(cat /mnt/m10f.txt)\" && umount /mnt; }\\n' " + \
+    "--send-after '# ' --send 'c2() { mount -r /dev/$1a /mnt && echo \"$2: $(cat /mnt/m10f.txt)\" && umount /mnt; }\\n' " + \
     "--send-after '# ' --send 'w1() { set -- $(v RAID1); [ \"$2\" = Online ]; }\\n' " + \
     "--send-after '# ' --send 'wr() { i=0; until w1 || [ $i -ge 200 ]; do i=$((i+1)); sleep 1; done; }\\n' " + \
     "--send-after '# ' --send 'set -- $(v CONCAT); bioctl -d $1 && echo del-$((40+2))\\n' " + \
     "--send-after 'del-42' --send 'set -- $(v RAID1); bioctl -R /dev/sd0e $1 && echo rb-$((40+2))\\n' " + \
-    "--send-after 'rb-42' --send 'wr; set -- $(v RAID1); echo r1-$2-$((40+2)); c2 $1\\n' " + \
+    "--send-after 'rb-42' --send 'wr; set -- $(v RAID1); echo r1-$2-$((40+2)); c2 $1 rebuilt\\n' " + \
+    "--send-after 'rebuilt: m10f-raid1-42' --send 'set -- $(v RAID1); bioctl -O /dev/sd2a $1 && echo off-$((40+2))\\n' " + \
+    "--send-after 'off-42' --send 'set -- $(v RAID1); c2 $1 sd0e-alone\\n' " + \
     "--expect 'trying to bring up' --expect 'Degraded' --expect ': m10f-raid1-42' --expect ': m10f-raid6-42' --expect 'cat-done-42' " + \
     "--expect 'del-42' --expect 'rb-42' --expect 'r1-Online-42' --expect 'rebuilt: m10f-raid1-42' " + \
+    "--expect 'off-42' --expect 'sd0e-alone: m10f-raid1-42' " + \
     "--reject 'roaming device'"
 
 # M9+: IPv6 between the two VMs of `smoke-link` (option INET6, sys/netinet6). Bringing lo0
