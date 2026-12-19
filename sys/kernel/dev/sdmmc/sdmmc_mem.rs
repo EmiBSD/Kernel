@@ -49,9 +49,12 @@
 //! - The SCR, the switch status and the EXT_CSD are read into buffers on the thread's stack
 //!   (8, 64 and 512 bytes) the host moves by PIO, where the C `malloc`s the first two
 //!   (`M_NOWAIT`, `ENOMEM` on failure) and copies the third: no allocation can fail.
-//! - Bug 415 (docs/OPENBSD_BUGS.md), kept as the C (F2, the user's to answer): the CMD13
-//!   ready loop after a transfer has no bound, so a card that stays busy holds the thread
-//!   and the bus lock for ever ("XXX time out").
+//! - The CMD13 ready loop after a transfer gives up when the transfer's own time-out
+//!   (`xs.timeout`, from the loop's start) has passed with the card still busy, and the
+//!   transfer fails (`ETIMEDOUT`, so `XS_DRIVER_STUFFUP` and `EIO` to sd(4)'s caller), where
+//!   the C's loop has no bound ("XXX time out") and a card that stays busy holds the thread
+//!   and the bus lock for ever (bug 415, docs/OPENBSD_BUGS.md; the user's answer of
+//!   2026-12-19). The C applies `xs.timeout` only while the command waits in the queue.
 //! - A card whose `sector_size` is 0 (a host answering 0 to `host_maxblklen`) has its
 //!   capacity left as read and its transfers sent as single-block commands, where the C
 //!   divides by zero.
@@ -70,6 +73,8 @@
 //!   else the bus's bounce buffer, copied in before a write and out after a read.
 //! - The command's data is a [`CmdData`]: the bus map's segments or a slice, never an
 //!   address and a map side by side.
+//! - Cost against the C: the ready loop's bound (bug 415) reads the uptime from the counter
+//!   once before the loop and once per busy answer, beside a CMD13 round trip each.
 
 use hal::dev::dma::DmaSync;
 use sysdefs::base::errno::Errno;
@@ -118,6 +123,7 @@ use crate::dev::sdmmc::sdmmcvar::{
     SMF_STOP_AFTER_MULTIPLE, SMF_UHS_MODE, SdmmcBus, SdmmcCommand, SdmmcCore, SdmmcResponse,
 };
 use crate::time::clock::delay;
+use crate::time::tc::nsecuptime;
 
 /// `sdmmc_bitfield512_t`: the 512-bit switch function status, as `__bitfield` reads it.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -885,21 +891,33 @@ fn sdmmc_mem_blkarg(sf: &Function, blkno: u32) -> u32 {
     }
 }
 
-/// The CMD13 loop after a transfer: until the card says it is ready for data (bug 415:
-/// no bound, as the C's "XXX time out").
-fn sdmmc_mem_wait_ready(core: &SdmmcCore, st: &mut BusState, rca: u16) -> Result<(), Errno> {
+/// The CMD13 loop after a transfer: until the card says it is ready for data, for at most
+/// `timeout_ms` milliseconds, the transfer's own time-out (bug 415: the C's loop has no
+/// bound, "XXX time out"). `ETIMEDOUT` when the card is still busy then; it always asks
+/// once.
+fn sdmmc_mem_wait_ready(
+    core: &SdmmcCore,
+    st: &mut BusState,
+    rca: u16,
+    timeout_ms: u64,
+) -> Result<(), Errno> {
+    // The uptime from the counter itself: it moves before the clock interrupts run.
+    let deadline = nsecuptime().saturating_add(timeout_ms.saturating_mul(1_000_000));
     loop {
         let mut cmd = SdmmcCommand::new(MMC_SEND_STATUS, mmc_arg_rca(rca), SCF_CMD_AC | SCF_RSP_R1);
         sdmmc_mmc_command(core, st, &mut cmd)?;
         if mmc_r1(&cmd.resp) & MMC_R1_READY_FOR_DATA != 0 {
             return Ok(());
         }
+        if nsecuptime() >= deadline {
+            return Err(Errno::ETIMEDOUT);
+        }
     }
 }
 
 /// `sdmmc_mem_read_block_subr` (`read`) and `sdmmc_mem_write_block_subr`: one transfer
 /// command of `data` at block `blkno` of `sf`, the stop after a multiple-block one when the
-/// host wants it, then the ready loop.
+/// host wants it, then the ready loop, bounded by the transfer's time-out (`timeout_ms`).
 fn sdmmc_mem_rw_block_subr(
     core: &SdmmcCore,
     st: &mut BusState,
@@ -907,6 +925,7 @@ fn sdmmc_mem_rw_block_subr(
     blkno: u32,
     data: CmdData<'_>,
     read: bool,
+    timeout_ms: u64,
 ) -> Result<(), Errno> {
     sdmmc_select_card(core, st, Some(sf))?;
 
@@ -941,7 +960,7 @@ fn sdmmc_mem_rw_block_subr(
         sdmmc_mmc_command(core, st, &mut cmd)?;
     }
 
-    sdmmc_mem_wait_ready(core, st, rca)
+    sdmmc_mem_wait_ready(core, st, rca, timeout_ms)
 }
 
 /// `len` bytes of `xs`'s data from `off` handed to `f` as a slice the host moves by PIO:
@@ -978,8 +997,9 @@ fn sdmmc_mem_pio(
 
 /// `sdmmc_mem_read_block` (`read`) and `sdmmc_mem_write_block`: `len` bytes of `xs`'s data
 /// from block `blkno` of `sf`, with the bus lock held: one block at a time on a
-/// `SMC_CAPS_SINGLE_ONLY` host, by PIO on a host without DMA, else through the bus's map.
-/// The transfer comes back with the result.
+/// `SMC_CAPS_SINGLE_ONLY` host, by PIO on a host without DMA, else through the bus's map;
+/// each command's ready loop bounded by `xs.timeout`. The transfer comes back with the
+/// result.
 fn sdmmc_mem_rw_block(
     core: &SdmmcCore,
     bus: &mut SdmmcBus,
@@ -989,13 +1009,14 @@ fn sdmmc_mem_rw_block(
     len: usize,
     read: bool,
 ) -> (XsBox, Result<(), Errno>) {
+    let tmo = u64::try_from(xs.timeout).unwrap_or(0);
     if core.has_caps(SMC_CAPS_SINGLE_ONLY) {
         let ss = usize::try_from(bus.st.sf(sf).csd.sector_size).unwrap_or(0);
         let mut r = Ok(());
         for i in 0..len.checked_div(ss).unwrap_or(0) {
             let blk = blkno.wrapping_add(i as u32);
             r = sdmmc_mem_pio(bus, &mut xs, i * ss, ss, read, |st, buf| {
-                sdmmc_mem_rw_block_subr(core, st, sf, blk, CmdData::Pio(buf), read)
+                sdmmc_mem_rw_block_subr(core, st, sf, blk, CmdData::Pio(buf), read, tmo)
             });
             if r.is_err() {
                 break;
@@ -1006,7 +1027,7 @@ fn sdmmc_mem_rw_block(
 
     if !core.has_caps(SMC_CAPS_DMA) {
         let r = sdmmc_mem_pio(bus, &mut xs, 0, len, read, |st, buf| {
-            sdmmc_mem_rw_block_subr(core, st, sf, blkno, CmdData::Pio(buf), read)
+            sdmmc_mem_rw_block_subr(core, st, sf, blkno, CmdData::Pio(buf), read, tmo)
         });
         return (xs, r);
     }
@@ -1035,6 +1056,7 @@ fn sdmmc_mem_rw_block(
             len,
         },
         read,
+        tmo,
     );
     if r.is_ok() {
         map.sync(if read {

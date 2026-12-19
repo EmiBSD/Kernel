@@ -1633,6 +1633,38 @@ mod tests {
     }
 
     #[test]
+    fn a_card_that_stays_busy_fails_the_transfer_at_its_time_out() {
+        // Bug 415: the C asks CMD13 until the card is ready, with no bound. Here the
+        // transfer's own time-out (1 ms) ends the loop with the card still busy (far fewer
+        // answers than it would give), the transfer fails, and the slot works again after.
+        let slot = Slot::new(Kind::Sd);
+        let bus = attach("sdmmc46", &slot, SMC_CAPS_4BIT_MODE, 0, None);
+        assert_eq!(bus.settled().len(), 1);
+        let link = link();
+        const BUSY: u32 = 1_000_000;
+        for read in [false, true] {
+            slot.st().log.clear();
+            slot.st().busy = BUSY;
+            let mut xs = xfer(&link, &pattern(512, 4));
+            xs.timeout = 1;
+            let core = bus.core();
+            let mut b = core.bus.write();
+            let (xs, r) = if read {
+                sdmmc_mem_read_block(core, &mut b, FnId::new(0), 2, xs, 512)
+            } else {
+                sdmmc_mem_write_block(core, &mut b, FnId::new(0), 2, xs, 512)
+            };
+            drop(b);
+            scsi_xs_put(xs);
+            assert_eq!(r, Err(Errno::ETIMEDOUT), "read {read}");
+            let asked = slot.count(13);
+            assert!(asked >= 1 && asked < BUSY as usize, "read {read}: {asked}");
+            slot.st().busy = 0;
+            assert_eq!(write(&bus, &link, 2, &pattern(512, 5)), Ok(()));
+        }
+    }
+
+    #[test]
     fn a_single_only_host_moves_one_block_per_command() {
         let slot = Slot::new(Kind::Sd);
         let bus = attach("sdmmc42", &slot, SMC_CAPS_SINGLE_ONLY, 0, None);
