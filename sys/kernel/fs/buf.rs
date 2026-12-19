@@ -127,6 +127,13 @@
 //!   own section ([`Buf::take_bq_locked`]) and drops it after `bufq_done`, so a queue whose
 //!   owner is gone lives until the last I/O from it is done. No section of the lock is added
 //!   on the kernel's path; [`Buf::bq`] lends the queue for as long as the lock is held.
+//! - N7.12b (the user's F1, 2026-12-19): a driver that moves a buffer's bytes with the CPU
+//!   (rd(4), vnd(4): the C's `memcpy` to and from `bp->b_data`) reaches them through
+//!   [`BufRef::data_read`] and [`BufRef::data_write`], whatever gave the buffer its data: a
+//!   slice copy over the token's view when the buffer is mapped (the cache's), else a copy by
+//!   `b_data`'s address through `hal`'s one `BufKcopyToken` (physio's window or bounce,
+//!   softraid's chunk I/O, `bsd`'s foreign buffers), which this module alone holds
+//!   ([`buf_kcopy_take`], at boot), as the SCSI midlayer holds its transfer data's.
 
 use core::cmp::Ordering;
 use core::mem;
@@ -137,7 +144,9 @@ use hal::ds::link::Link;
 use hal::ds::owned::{OwnedEntry, SecondaryEntry, SecondaryRef};
 use hal::mem::mapped::MappedBytes;
 use hal::mem::pool::{AnyArc, BoxPool};
+use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
+use hal::user::BufKcopyToken;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Daddr, Dev, Off};
@@ -1150,6 +1159,53 @@ impl BufRef {
         }
     }
 
+    /// `memcpy(dst, (char *)bp->b_data + off, dst.len())`: `dst.len()` bytes of the buffer's
+    /// data from byte `off`, a slice copy when the buffer is mapped, else a copy from
+    /// `b_data`'s address through the module's `BufKcopyToken` (the data physio, softraid or
+    /// a `bsd` driver gave the buffer by address); `EINVAL` past `b_bcount` (or for a buffer
+    /// with no data, `b_data` NULL), `EFAULT` when a page of the address faults.
+    pub fn data_read(&self, off: usize, dst: &mut [u8]) -> Result<(), Errno> {
+        let end = self.data_end(off, dst.len())?;
+        if let Some(v) = &self.view {
+            dst.copy_from_slice(v.as_slice().get(off..end).ok_or(Errno::EINVAL)?);
+            return Ok(());
+        }
+        buf_kcopy().kcopy_in(self.data_kva(off)?, dst)
+    }
+
+    /// `memcpy((char *)bp->b_data + off, src, src.len())`: `src` into the buffer's data from
+    /// byte `off`, as [`BufRef::data_read`] the other way.
+    pub fn data_write(&mut self, off: usize, src: &[u8]) -> Result<(), Errno> {
+        let end = self.data_end(off, src.len())?;
+        if let Some(v) = &mut self.view {
+            v.as_slice_mut()
+                .get_mut(off..end)
+                .ok_or(Errno::EINVAL)?
+                .copy_from_slice(src);
+            return Ok(());
+        }
+        let kva = self.data_kva(off)?;
+        buf_kcopy().kcopy_out(src, kva)
+    }
+
+    /// The end of `n` bytes from `off` of the buffer's `b_bcount`; `EINVAL` past it.
+    fn data_end(&self, off: usize, n: usize) -> Result<usize, Errno> {
+        let bcount = usize::try_from(self.buf().bcount()).map_err(|_| Errno::EINVAL)?;
+        match off.checked_add(n) {
+            Some(end) if end <= bcount => Ok(end),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+
+    /// `b_data + off` of a buffer the kernel has by address only; `EINVAL` when it has none
+    /// (`b_data` NULL) or the sum would wrap.
+    fn data_kva(&self, off: usize) -> Result<usize, Errno> {
+        match self.buf().data_addr() {
+            0 => Err(Errno::EINVAL),
+            kva => kva.checked_add(off).ok_or(Errno::EINVAL),
+        }
+    }
+
     /// `clrbuf(bp)`: zeroes the buffer's data area and its residual count.
     pub fn clear(&mut self) {
         self.data().fill(0);
@@ -1215,6 +1271,41 @@ hal::secondary_adapter!(
 /// `bufpool`: buffer pool for I/O buffers (`vmstat -m`'s `bufpl`), set up by `bufinit`.
 pub static BUFPL: BoxPool<Buf> = BoxPool::new();
 
+/// `hal`'s one [`BufKcopyToken`], the copies of a busy buffer's data the kernel has only as an
+/// address ([`BufRef::data_read`], [`BufRef::data_write`]): taken at boot by
+/// [`buf_kcopy_take`], private to this module, never lent.
+static BUF_KCOPY: OnceStatic<&'static BufKcopyToken> = OnceStatic::new();
+
+/// Takes `hal`'s one [`BufKcopyToken`] for the copies of a busy buffer's address-only data:
+/// `bsd`'s boot calls it in `hal_bridges_register` beside the other tokens (before any user
+/// process runs, so no other module of any crate can take it first), the host tests' doubles
+/// in `testutil::install`; another call keeps what is held. `panic(9)` when the token is gone
+/// and was not stored here: someone else took it.
+pub fn buf_kcopy_take() {
+    if BUF_KCOPY.get().is_some() {
+        return;
+    }
+    match BufKcopyToken::take() {
+        Some(t) => {
+            let _ = BUF_KCOPY.set(t);
+        }
+        None => kpanic(format_args!(
+            "buf_kcopy_take: the buffer data kcopy token was taken by another"
+        )),
+    }
+}
+
+/// The token [`buf_kcopy_take`] stored; `panic(9)` when the boot did not take it (a driver
+/// copying a buffer's address-only data before `hal_bridges_register`, which nothing does).
+fn buf_kcopy() -> &'static BufKcopyToken {
+    match BUF_KCOPY.get() {
+        Some(t) => t,
+        None => kpanic(format_args!(
+            "BufRef: the buffer data kcopy token was not taken at boot"
+        )),
+    }
+}
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -1250,6 +1341,47 @@ mod tests {
         let mut r = SecondaryRef::new();
         r.set(l.first());
         r
+    }
+
+    #[test]
+    fn a_buffers_data_is_copied_by_view_or_by_address() {
+        let _g = crate::testutil::bufcache_install(4 << 20, 64);
+
+        // A cache buffer is mapped: the C's one copy, through the view.
+        let mut t = crate::fs::bio::geteblk(4096);
+        t.buf().set_bcount(1024);
+        t.data_write(1020, &[9, 8, 7, 6]).unwrap();
+        assert_eq!(t.bytes()[1020..], [9, 8, 7, 6]);
+        let mut four = [0u8; 4];
+        t.data_read(1020, &mut four).unwrap();
+        assert_eq!(four, [9, 8, 7, 6]);
+        // Bounded by b_bcount, not by the mapping.
+        assert_eq!(t.data_read(1021, &mut four), Err(Errno::EINVAL));
+        assert_eq!(t.data_write(1024, &[1]), Err(Errno::EINVAL));
+        assert_eq!(t.data_read(usize::MAX, &mut four), Err(Errno::EINVAL));
+        crate::fs::bio::brelse(t);
+
+        // A buffer with an address only (physio's window, softraid's chunk I/O, a foreign
+        // buffer): the token's copy.
+        let page: &'static mut [u8; 64] = Box::leak(Box::new([0u8; 64]));
+        let bp: &'static Buf = Box::leak(Box::new(Buf::new()));
+        bp.set_data_addr(page.as_mut_ptr().expose_provenance());
+        bp.set_bcount(64);
+        let mut t = BufRef::foreign(bp);
+        assert!(!t.is_mapped());
+        t.data_write(60, &[1, 2, 3, 4]).unwrap();
+        t.data_read(60, &mut four).unwrap();
+        assert_eq!(four, [1, 2, 3, 4]);
+        assert_eq!(t.data_write(61, &[1, 2, 3, 4]), Err(Errno::EINVAL));
+        // An address the kernel cannot reach faults.
+        bp.set_data_addr(0x1000);
+        assert_eq!(t.data_read(0, &mut four), Err(Errno::EFAULT));
+        assert_eq!(t.data_write(0, &four), Err(Errno::EFAULT));
+        // No data at all (b_data NULL).
+        bp.set_data_addr(0);
+        assert_eq!(t.data_read(0, &mut four), Err(Errno::EINVAL));
+        drop(t);
+        let _ = page;
     }
 
     #[test]

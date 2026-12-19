@@ -443,6 +443,10 @@ pub fn hal_bridges_register() {
     // the adapters' copies of a transfer's data the kernel has only as an address, taken
     // here for the same reason.
     kernel::dev::scsi::scsiconf::xs_kcopy_take();
+    // And the buffer layer its data token (hal::user::BufKcopyToken, N7.12b, the user's F1):
+    // a disk driver's copies of a busy buffer's data the kernel has only as an address
+    // (BufRef::data_read/data_write), taken here for the same reason.
+    kernel::fs::buf::buf_kcopy_take();
     // And the publisher of the interface addresses' storage (hal::ds::link::SaToken, N6.3a): the
     // kernel's interface layer copies what a link names, so only bsd's internet protocols,
     // which own that storage, may make one name it; taken here for the same reason.
