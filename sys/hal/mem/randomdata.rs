@@ -301,11 +301,14 @@ fn alias<T: SeedWord>(seed: &'static [T]) -> &'static [T] {
     // direct map, which the boot glue gave the pmap for the kernel's run (`BootstrapParams`,
     // decision 30's boot contract) and which maps every frame read-write and nothing unmaps.
     // The view has `seed`'s element type, length and alignment (`at` keeps the page offset,
-    // checked above), so it holds the same initialised atomics; every access through either
-    // address, here and in `pool_seed`, `rs_seed` and `clear`, is an atomic load or store of
-    // `T`'s width (`SeedWord` is implemented for `AtomicU32` and `AtomicU8` alone), so the two
-    // `&[T]` are two shared references to the same atomics, which Rust allows, and no access
-    // tears or races non-atomically. The statics live as long as the kernel, hence `'static`.
+    // checked above), so it holds the same initialised atomics. Soundness of the second view
+    // rests on every access to those statics being atomic: `T` is `AtomicU32` or `AtomicU8`
+    // (`SeedWord` is implemented for those alone), the statics are private to this module,
+    // and every access through either address (here, `pool_seed`, `rs_seed` and `clear`) is
+    // an atomic load or store of `T`'s width through a shared reference, never a plain read,
+    // write or `&mut`; so the two `&[T]` only ever meet in atomic operations on the same
+    // memory, none of which tears or races non-atomically. The statics live as long as the
+    // kernel, hence `'static`.
     unsafe { slice::from_raw_parts(ptr::with_exposed_provenance::<T>(at), seed.len()) }
 }
 
