@@ -34525,3 +34525,17 @@ kind = "renamed"
 lz = "sys/dev/pci/mpi_pci.rs::MPI_PCI_CA"
 native = ["MpiPciDriver", "MPI"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/ipmivar.rs"
+crate = "kernel"
+lz = ["sys/dev/ipmivar.rs"]
+status = "redesigned"
+notes = "N7.12b: ipmivar.h in the kernel, 0 unsafe: the interface layer as the trait IpmiIf over the registers and the exchange's bytes; IpmiCmd plain data by value (no c_sc, no c_data); the SDR layouts as bounded views over the record's bytes, the C's offsets checked by offset_of in the tests"
+
+[[module]]
+rust = "sys/kernel/dev/ipmi.rs"
+crate = "kernel"
+lz = ["sys/dev/ipmi.rs"]
+status = "redesigned"
+notes = "N7.12b: ipmi(4) in the kernel, 0 unsafe. B.2: the KCS, SMIC and BT interfaces as IpmiIf implementers over Regs (Mmio<Untyped> or a host test double), every copy bounded (OPENBSD_BUGS 1701), ipmi_sendcmd/ipmi_recvcmd over the registers and an IpmiXfer"

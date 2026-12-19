@@ -27,7 +27,8 @@
 //! (`audio_if`); mii(4) and its PHYs (`mii`, N7.8a); bio(4) (`bio`) and softraid(4)'s metadata area and types (`softraidvar`), core (`softraid`) and its
 //! RAID 0, RAID 1, RAID 5, RAID 6 and CONCAT disciplines (`softraid_raid0`, `softraid_raid1`,
 //! `softraid_raid5`, `softraid_raid6`, `softraid_concat`, N7.7f); the SATA port multiplier's registers
-//! and atascsi(4), the SCSI to ATA layer of the SATA host controllers (`ata`, N7.7b).
+//! and atascsi(4), the SCSI to ATA layer of the SATA host controllers (`ata`, N7.7b); ipmi(4)
+//! (`ipmi`, `ipmivar`, N7.12b).
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
@@ -51,6 +52,8 @@ pub mod hid;
 pub mod ic;
 pub mod intr;
 pub mod intrmap;
+pub mod ipmi;
+pub mod ipmivar;
 pub mod mii;
 pub mod mulaw;
 pub mod ofw;
