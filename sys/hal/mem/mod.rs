@@ -41,6 +41,8 @@ pub mod explicit_bzero;
 pub mod fdtblob;
 pub mod overlay;
 pub mod pod;
+// Translation tables a device walks, as pool items (N7.11b, smmu(4)).
+pub mod ptpool;
 pub(crate) mod trust;
 
 pub use explicit_bzero::explicit_bzero;

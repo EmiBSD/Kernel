@@ -73,11 +73,17 @@
 //! - Scaffolding (docs/SCAFFOLDING.md, "The FDT root's legacy edge"): [`FdtArgs::legacy`] and
 //!   [`FdtBus::legacy`] are set-once slots `bsd` fills with the legacy tags it lends a legacy
 //!   driver (`sys/bsd/arch/arm64/include/fdt.rs`); nothing here reads them. The node's are
-//!   made by the [`FdtOffer`] bridge, which [`FdtArgs::of_node`] calls once per offer, as the
-//!   C's buses call `iommu_device_map` once per offered node (`mainbus.c:273`,
-//!   `simplebus.c:258`), disabled nodes and every pass included. A native driver asks the
-//!   same bridge for the node's `fa_dmat` ([`FdtArgs::dmat`], `FdtOffer::dma_tag`, N7.3d:
-//!   virtio_mmio): the kernel's view of `bsd`'s tag, until the kernel's DMA tag (N7.11).
+//!   made by the [`FdtOffer`] bridge, which [`FdtArgs::of_node`] calls once per offer. A
+//!   native driver asks the same bridge for the node's `fa_dmat` ([`FdtArgs::dmat`],
+//!   `FdtOffer::dma_tag`, N7.3d: virtio_mmio): the kernel's view of `bsd`'s tag, until the
+//!   kernel's DMA tag (F1 of N7.11).
+//! - The C's buses call `iommu_device_map` once per offered node (`mainbus.c:273`,
+//!   `simplebus.c:258`), disabled nodes and every pass included: so does
+//!   [`FdtArgs::of_node`] (N7.11b), through the kernel's IOMMU registry (`ofw_misc`), and
+//!   keeps the IOMMU's tag in the arguments; the bus's tag is asked of the bridge only for a
+//!   node with an IOMMU entry. A bus whose node an IOMMU translates keeps that tag
+//!   ([`FdtBus::child_of`], the C's `sc_dma` copied from `fa_dmat`) and its children's start
+//!   from it (N7.11b).
 //!
 //! ## Deviations
 //! - A node whose `reg` lines would be zero cells long (`#address-cells` and `#size-cells`
@@ -117,6 +123,7 @@ use crate::dev::device::{Aux, Bus, M_DEVBUF};
 use crate::dev::ofw::fdt::{
     OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible, OF_parent,
 };
+use crate::dev::ofw::ofw_misc::{iommu_device_do_map, iommu_device_lookup};
 
 pub use crate::dev::ofw::fdt::FdtReg;
 
@@ -153,22 +160,29 @@ pub struct FdtArgs {
     reg: Option<MArray<FdtReg>>,
     /// `fa_intr`/`fa_nintr` (`M_DEVBUF`): the `interrupts` cells, `None` for none.
     intr: Option<MArray<u32>>,
+    /// `fa_dmat` after `iommu_device_map` (`mainbus.c:273`, `simplebus.c:258`): the tag the
+    /// node's IOMMU gave it (over its bus's tag), or the tag an IOMMU gave its bus
+    /// ([`FdtBus`]'s, the C's `sc_dma` copied from it, with the `dma-coherent` copy); `None`
+    /// when neither names a registered IOMMU (the tag is then its bus's,
+    /// [`FdtOffer::dma_tag`]).
+    iommu_dmat: Option<DmaRef>,
     /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags for this node, made when the
     /// node is offered ([`FdtOffer`]) and lent to every legacy look of the call.
     legacy: OnceStatic<AnyArc>,
 }
 
 /// Scaffolding (docs/SCAFFOLDING.md, `bridges.toml`'s `FdtOffer`): `bsd`'s look at every node
-/// a bus offers, before the candidates' probes: it makes the node's legacy tags, its
-/// `dma-coherent` copy and `iommu_device_map` (`mainbus.c:266-273`, `simplebus.c:251-258`)
-/// once per offer, as the C, and keeps them in [`FdtArgs::legacy`] for the legacy drivers'
-/// match and attach. Gone with the IOMMU registry's move (N7.11).
+/// a bus offers, before the candidates' probes: it makes the node's legacy tags and their
+/// `dma-coherent` copy (`mainbus.c:266-272`, `simplebus.c:251-257`) once per offer, as the
+/// C, and keeps them in [`FdtArgs::legacy`] for the legacy drivers' match and attach; the
+/// IOMMU's tag is the kernel's own registry's since N7.11b ([`FdtArgs::of_node`]).
 pub trait FdtOffer: Sync {
     /// `node` (the arguments [`FdtArgs::of_node`] made) is about to be offered.
     fn offered(&self, fa: &FdtArgs);
-    /// `fa_dmat` of an offered node: the kernel's view of the DMA tag its offer made (its
-    /// bus's, the `dma-coherent` copy, the IOMMU's), `None` when there is none. Asked once,
-    /// by a native driver's attach ([`FdtArgs::dmat`]; virtio_mmio, N7.3d).
+    /// `fa_dmat` of an offered node before its IOMMU: the kernel's view of the DMA tag its
+    /// offer made (its bus's, or the `dma-coherent` copy), `None` when there is none. Asked
+    /// by `of_node` for a node that names an IOMMU, and by a native driver's attach
+    /// ([`FdtArgs::dmat`]; virtio_mmio, N7.3d).
     fn dma_tag(&self, fa: &FdtArgs) -> Option<DmaRef>;
 }
 
@@ -185,11 +199,12 @@ impl FdtArgs {
     /// The arguments of `node` on `bus`, its `reg` read with `acells` and `scells` (the
     /// parent's), as `mainbus_attach_node` and `simplebus_attach_node` read them: `reg`
     /// parsed from its cells, `interrupts` copied, `dma-coherent` noted; then the
-    /// [`FdtOffer`] bridge's look (the C's `iommu_device_map`, once per offer). A bus calls
-    /// it once for each node it offers, right before `config_found_sm`.
+    /// [`FdtOffer`] bridge's look and, when the node names a registered IOMMU, its tag
+    /// through it (the C's `iommu_device_map`, once per offer). A bus calls it once for each
+    /// node it offers, right before `config_found_sm`.
     pub fn of_node(node: i32, bus: &FdtBusRef, acells: i32, scells: i32) -> FdtArgs {
         let own_coherent = OF_getproplen(node, b"dma-coherent") >= 0;
-        let fa = FdtArgs {
+        let mut fa = FdtArgs {
             name: b"",
             node,
             bus: bus.clone(),
@@ -199,10 +214,25 @@ impl FdtArgs {
             scells,
             reg: read_reg(node, acells, scells),
             intr: read_cells(node, b"interrupts", M_DEVBUF),
+            iommu_dmat: None,
             legacy: OnceStatic::new(),
         };
-        if let Some(h) = OFFER.get() {
+        let offer = OFFER.get();
+        if let Some(h) = offer {
             h.offered(&fa);
+        }
+        // A bus an IOMMU translates hands its tag on (`simplebus.c:110`'s `sc_dma`, copied
+        // from its `fa_dmat`), and a `dma-coherent` node gets its coherent copy
+        // (`simplebus.c:251-257`).
+        fa.iommu_dmat = bus
+            .iommu_dmat
+            .map(|t| if own_coherent { t.coherent() } else { t });
+        // `iommu_device_map(node, dmat)`: the tag asked of the offer only when there is an
+        // IOMMU entry to map it through and the bus is not translated already.
+        if let Some((phandle, cells)) = iommu_device_lookup(node)
+            && let Some(dmat) = fa.iommu_dmat.or_else(|| offer.and_then(|h| h.dma_tag(&fa)))
+        {
+            fa.iommu_dmat = Some(iommu_device_do_map(phandle, &cells, dmat));
         }
         fa
     }
@@ -220,6 +250,7 @@ impl FdtArgs {
             scells: 0,
             reg: None,
             intr: None,
+            iommu_dmat: None,
             legacy: OnceStatic::new(),
         }
     }
@@ -260,10 +291,12 @@ impl FdtArgs {
         self.own_coherent
     }
 
-    /// `fa_dmat`: the node's DMA tag, made by its offer ([`FdtOffer::dma_tag`]; `bsd`'s until
-    /// the kernel's own tag, N7.11); `None` when no offer is registered or it made none.
+    /// `fa_dmat`: the node's DMA tag, its IOMMU's when it names one, else its offer's
+    /// ([`FdtOffer::dma_tag`]; `bsd`'s until the kernel's own tag, F1 of N7.11); `None` when
+    /// no offer is registered or it made none.
     pub fn dmat(&self) -> Option<DmaRef> {
-        OFFER.get().and_then(|h| h.dma_tag(self))
+        self.iommu_dmat
+            .or_else(|| OFFER.get().and_then(|h| h.dma_tag(self)))
     }
 
     /// Scaffolding: the slot of `bsd`'s legacy tags for this node (its presenter's alone).
@@ -416,6 +449,10 @@ pub struct FdtBus {
     /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags of this bus, made at the first
     /// legacy child's look and kept for ever.
     legacy: OnceStatic<AnyArc>,
+    /// The tag an IOMMU gave the bus's node (or an enclosing bus's): `sc_dma` copied from
+    /// such an `fa_dmat`, which every child's tag starts from; `None` for a bus no IOMMU
+    /// translates.
+    iommu_dmat: Option<DmaRef>,
 }
 
 /// One cell of a property as a `u64`; 0 past its end (see the module's deviations).
@@ -447,6 +484,7 @@ impl FdtBus {
             dmaranges: None,
             coherent: false,
             legacy: OnceStatic::new(),
+            iommu_dmat: None,
         })
     }
 
@@ -455,6 +493,23 @@ impl FdtBus {
     /// `ranges`, `dma-ranges`, and the Raspberry Pi's missing `dma-ranges` supplied
     /// (`brcm,bcm2709`).
     pub fn child(parent: &FdtBusRef, node: i32, pacells: i32, pscells: i32) -> FdtBusRef {
+        Self::make_child(parent, node, pacells, pscells, parent.iommu_dmat)
+    }
+
+    /// [`FdtBus::child`] for the bus node `fa` offers, with the tag its IOMMU (or its bus's)
+    /// gave it: `simplebus_attach`'s `sc_dma`, copied from `fa_dmat`.
+    pub fn child_of(fa: &FdtArgs) -> FdtBusRef {
+        Self::make_child(&fa.bus, fa.node, fa.acells, fa.scells, fa.iommu_dmat)
+    }
+
+    /// The bus at `node` below `parent` whose children's tags start from `iommu_dmat`.
+    fn make_child(
+        parent: &FdtBusRef,
+        node: i32,
+        pacells: i32,
+        pscells: i32,
+        iommu_dmat: Option<DmaRef>,
+    ) -> FdtBusRef {
         let rangeslen = OF_getproplen(node, b"ranges");
         let mut dmaranges = read_cells(node, b"dma-ranges", M_TEMP);
         // The device tree provided by the Raspberry Pi firmware lacks a "dma-ranges" option.
@@ -478,6 +533,7 @@ impl FdtBus {
             dmaranges,
             coherent: parent.coherent || OF_getproplen(node, b"dma-coherent") >= 0,
             legacy: OnceStatic::new(),
+            iommu_dmat,
         })
     }
 
@@ -707,10 +763,12 @@ mod tests {
     // two and three parent cells, two levels, the mmap bound, the `rlen` carry and the Raspberry
     // Pi's missing `dma-ranges`). The tree is the process's: `install` serialises the tests.
 
+    use alloc::boxed::Box;
     use std::vec::Vec;
-    use std::{assert, assert_eq};
+    use std::{assert, assert_eq, assert_ne};
 
     use super::*;
+    use crate::dev::bus_dma::FakeDmaTag;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use crate::testutil;
@@ -1055,6 +1113,86 @@ mod tests {
         assert_eq!(rlen, 3);
         // pacells 1 + acells 1 + scells 1: child 0xc000_0000 <- parent 0, 0x3f00_0000 long.
         assert_eq!(bus.dma_step(0x1000, 0x1000, &mut rlen), 0xc000_1000);
+    }
+
+    /// An IOMMU that answers its own tag and records the tag each map was asked over.
+    struct Iommu1 {
+        tag: DmaRef,
+        over: std::sync::Mutex<Vec<(u32, usize)>>,
+    }
+
+    impl crate::dev::ofw::ofw_misc::Iommu for Iommu1 {
+        fn map(&'static self, cells: &[u32], dmat: DmaRef) -> DmaRef {
+            self.over
+                .lock()
+                .expect("the log")
+                .push((cells[0], core::ptr::from_ref(dmat).addr()));
+            self.tag
+        }
+
+        fn reserve(&'static self, _cells: &[u32], _addr: u64, _size: u64) {}
+    }
+
+    fn addr(t: DmaRef) -> usize {
+        core::ptr::from_ref(t).addr()
+    }
+
+    #[test]
+    fn a_bus_an_iommu_translates_hands_its_tag_to_its_children() {
+        testutil::install();
+        let mut b = FdtBuilder::new();
+        b.begin(b"");
+        b.begin(b"smmu");
+        b.prop_cells(b"#iommu-cells", &[1]);
+        b.prop_cells(b"phandle", &[0xb500]);
+        b.end();
+        b.begin(b"soc");
+        b.prop_cells(b"iommus", &[0xb500, 0x7]);
+        b.begin(b"a");
+        b.end();
+        b.begin(b"b");
+        b.prop_cells(b"iommus", &[0xb500, 0x9]);
+        b.end();
+        b.begin(b"c");
+        b.prop(b"dma-coherent", b"");
+        b.end();
+        b.end();
+        b.end();
+        let _t = install(b.finish());
+        let fake: &'static FakeDmaTag = FakeDmaTag::make();
+        let mapped: DmaRef = Box::leak(Box::new(fake));
+        let iommu: &'static Iommu1 = Box::leak(Box::new(Iommu1 {
+            tag: mapped,
+            over: std::sync::Mutex::new(Vec::new()),
+        }));
+        crate::dev::ofw::ofw_misc::iommu_device_register(OF_finddevice(b"/smmu"), iommu);
+
+        // The bus's own tag, as its IOMMU gave it to the bus node.
+        let bus_tag: DmaRef = Box::leak(Box::new(FakeDmaTag::make()));
+        let root = FdtBus::root();
+        let soc = FdtBus::make_child(&root, OF_finddevice(b"/soc"), 2, 2, Some(bus_tag));
+        assert_eq!(soc.iommu_dmat.map(addr), Some(addr(bus_tag)));
+        // A child naming no IOMMU gets the bus's tag, and so does a bus below it.
+        let a = FdtArgs::of_node(OF_finddevice(b"/soc/a"), &soc, 2, 2);
+        assert_eq!(a.dmat().map(addr), Some(addr(bus_tag)));
+        assert_eq!(
+            FdtBus::child_of(&a).iommu_dmat.map(addr),
+            Some(addr(bus_tag))
+        );
+        // A child naming its own is mapped over the bus's tag.
+        let b = FdtArgs::of_node(OF_finddevice(b"/soc/b"), &soc, 2, 2);
+        assert_eq!(b.dmat().map(addr), Some(addr(mapped)));
+        assert_eq!(*iommu.over.lock().expect("the log"), [(0x9, addr(bus_tag))]);
+        // A dma-coherent child gets the bus tag's coherent copy.
+        let c = FdtArgs::of_node(OF_finddevice(b"/soc/c"), &soc, 2, 2);
+        assert_eq!(c.dmat().map(addr), Some(addr(bus_tag.coherent())));
+        assert_ne!(addr(bus_tag.coherent()), addr(bus_tag));
+        // A bus no IOMMU translates hands nothing on.
+        assert!(
+            FdtBus::child(&root, OF_finddevice(b"/soc"), 2, 2)
+                .iommu_dmat
+                .is_none()
+        );
     }
 }
 /* </TESTS> */

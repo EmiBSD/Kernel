@@ -674,17 +674,19 @@ for = ["sys/kernel/dev/autoconf.rs"]
 paid_by = "N9"
 
 # bsd: the look at every node the kernel's FDT buses offer (mainbus, simplebus; N7.2b1b),
-# implemented by sys/arch/arm64/include/fdt.rs (BsdFdtOffer: the node's legacy tags, its
-# dma-coherent copy and iommu_device_map, once per offer as mainbus.c:273 and simplebus.c:258)
-# and registered by arm64's cpu_configure before config_rootfound("mainbus"). Paid by N7.11,
-# when the IOMMU registry and the kernel's DMA tag move (P25), or N7.14 with the last legacy
-# FDT child. N7.3d: also a node's DMA tag (dma_tag, FdtArgs::dmat: bsd's node_tags wrapped by
-# pci_native's dma_ref, the C's fa_dmat), for the kernel's virtio_mmio. N7.11a part C: the
-# kernel's acpi0 (AcpiFdtDriver) takes its node's tag the same way (sc_ci_dmat).
+# implemented by sys/arch/arm64/include/fdt.rs (BsdFdtOffer: the node's legacy tags and its
+# dma-coherent copy, once per offer as mainbus.c:266-272 and simplebus.c:251-257) and
+# registered by arm64's cpu_configure before config_rootfound("mainbus"). Paid by the
+# kernel's own DMA tag (F1 of N7.11) and N7.14 with the last legacy FDT child. N7.3d: also a
+# node's DMA tag (dma_tag, FdtArgs::dmat: bsd's node_tags wrapped by pci_native's dma_ref, the
+# C's fa_dmat), for the kernel's virtio_mmio. N7.11a part C: the kernel's acpi0
+# (AcpiFdtDriver) takes its node's tag the same way (sc_ci_dmat). N7.11b: the node's
+# iommu_device_map is the kernel's (FdtArgs::of_node over kernel::dev::ofw::ofw_misc), which
+# asks dma_tag for the tag it maps; smmu(4)'s attach and pciecam's take their fa_dmat from it.
 # kernel::dev::arm64::fdt::FdtOffer
 [[bridge]]
 trait = "FdtOffer"
-for = ["sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
+for = ["sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/smmu_fdt.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
 paid_by = "N7"
 
 # bsd: every legacy driver's attachment, `impl DriverOps for Cfdata` in
@@ -708,7 +710,8 @@ paid_by = "N7"
 # bus_dmamap_create and bus_dmamap_load of one segment, the device's address the loaded
 # map's), what a kernel virtio child's rings and buffers come from. The kernel implements the
 # trait itself (kernel::vm::km::bus_dma_memory); the row goes with the last legacy tag a kernel
-# driver takes (pci N7.5, the SMMU's N7.11b). N7.10a: the USB controllers' rings, contexts and
+# driver takes (pci N7.5, the kernel's own DMA tag, F1 of N7.11). N7.11b: smmu(4)'s domain tag
+# (sys/kernel/dev/arm64/smmu.rs, SmmuTag) maps its parent's memory at an IOVA. N7.10a: the USB controllers' rings, contexts and
 # fragments (usb_mem's DmaChunks) come from it too, reached through DmaTag::memory of the PCI
 # front's pa.dmat (their files join `for` with their slices). N7.7c: mpi(4)'s request and
 # reply frames, the same way. N7.7a: nvme(4)'s queues, PRP lists and identify pages
@@ -725,14 +728,16 @@ paid_by = "N7"
 # hal::dev::dma::DmaMemory
 [[bridge]]
 trait = "DmaMemory"
-for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
+for = ["sys/hal/dev/dma.rs", "sys/kernel/dev/arm64/smmu.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/pv/viogpu.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaTag for LegacyDmaMemory` in sys/dev/bus_dma_native.rs (N7.3b): a legacy
 # transport's sc_dmat, its map half: bus_dmamap_create of the tag, each map a LegacyMap. The
 # kernel's MbufMap (sys/kernel/dev/bus_dma.rs) makes its map through it (vio's packets). The
 # row goes with the last legacy tag a kernel driver takes (N7.3d's mainbus tag, pci N7.5,
-# the SMMU's N7.11b), when a tag of the kernel's implements it. N7.10a.h: DmaTag::memory, the
+# the kernel's own DMA tag, F1 of N7.11), when a tag of the kernel's implements it. N7.11b:
+# smmu(4)'s domain tag (SmmuTag, sys/kernel/dev/arm64/smmu.rs) implements it over its
+# parent's, the first kernel implementer outside the doubles. N7.10a.h: DmaTag::memory, the
 # same tag's memory half (LegacyDmaMemory answers itself), which the USB controllers' PCI
 # fronts ask (N7.10a; their files join `for` with their slices). N7.7c: mpi(4)'s slot maps
 # (XsMap) and its memory, through its PCI front's pa.dmat. N7.7a: nvme(4) asks it for its
@@ -757,7 +762,7 @@ paid_by = "N7"
 # kernel::dev::bus_dma::DmaTag
 [[bridge]]
 trait = "DmaTag"
-for = ["sys/kernel/dev/acpi/acpivar.rs", "sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/sdmmc/sdhcvar.rs", "sys/kernel/dev/sdmmc/sdmmc.rs", "sys/kernel/dev/sdmmc/sdmmcchip.rs", "sys/kernel/dev/sdmmc/sdmmcvar.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
+for = ["sys/kernel/dev/acpi/acpivar.rs", "sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/dev/arm64/smmu.rs", "sys/kernel/dev/ata/atascsi.rs", "sys/kernel/dev/ata/atascsi_host.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ic/ahci.rs", "sys/kernel/dev/ic/ahcivar.rs", "sys/kernel/dev/ic/mpi.rs", "sys/kernel/dev/ic/nvme.rs", "sys/kernel/dev/ic/re.rs", "sys/kernel/dev/pci/if_em.rs", "sys/kernel/dev/pci/if_vmx.rs", "sys/kernel/dev/pci/virtio_pci.rs", "sys/kernel/dev/sdmmc/sdhc.rs", "sys/kernel/dev/sdmmc/sdhcvar.rs", "sys/kernel/dev/sdmmc/sdmmc.rs", "sys/kernel/dev/sdmmc/sdmmcchip.rs", "sys/kernel/dev/sdmmc/sdmmcvar.rs", "sys/kernel/dev/usb/ehcivar.rs", "sys/kernel/dev/usb/ohci.rs", "sys/kernel/dev/usb/ohcivar.rs", "sys/kernel/dev/usb/uhci.rs", "sys/kernel/dev/usb/uhcivar.rs", "sys/kernel/dev/usb/usb_mem.rs", "sys/kernel/dev/usb/xhci.rs", "sys/kernel/dev/usb/xhcivar.rs"]
 paid_by = "N7"
 
 # bsd: `impl DmaMap for LegacyMap` in sys/dev/bus_dma_native.rs (N7.3b): a legacy tag's
@@ -769,11 +774,12 @@ paid_by = "N7"
 # bus_dmamap_sync through the segments' _ds_vaddr 0). N7.4c: DmaMap::load is bus_dmamap_load
 # of a SCSI transfer's data (the kernel's vioblk and vioscsi), whose contract (the range kept
 # until the unload) the kernel's XsMap keeps by holding the transfer (Owner). The row goes
-# with DmaTag's.
+# with DmaTag's. N7.11b: smmu(4)'s maps (SmmuMap) load, unload and sync through their
+# parent's map.
 # kernel::dev::bus_dma::DmaMap
 [[bridge]]
 trait = "DmaMap"
-for = ["sys/kernel/dev/bus_dma.rs"]
+for = ["sys/kernel/dev/arm64/smmu.rs", "sys/kernel/dev/bus_dma.rs"]
 paid_by = "N7"
 
 # bsd: `impl UkcTables for UkcIoconf` in sys/machine/autoconf.rs, handed to user_config by
@@ -824,19 +830,6 @@ paid_by = "N9"
 trait = "KernelFault"
 for = ["sys/hal/arch/arm64/trap.rs"]
 paid_by = "N9"
-
-# bsd: the IOMMU registry's look at a PCI function below the kernel's pciecam
-# (pciecam_probe_device_hook's iommu_device_map_pci and iommu_reserve_region_pci),
-# implemented by sys/arch/arm64/include/fdt.rs (BsdPciOffer, N7.5d) and installed by its
-# register_fdt_offer beside BsdFdtOffer, over ofw_misc's registry: the function's DMA tag (the
-# bus's, or the SMMU's per requester ID) set in its PciArgs with its legacy tags (bsd's PCI
-# edge, pci_native.rs's pci_legacy_offer), the host's windows reserved in it. Paid with the
-# registry, when the SMMU is the kernel's (N7.11b).
-# kernel::dev::fdt::pciecam::PciOffer
-[[bridge]]
-trait = "PciOffer"
-for = ["sys/kernel/dev/fdt/pciecam.rs"]
-paid_by = "N7"
 
 # bsd: a PCI host bridge's chipset (arm64's struct machine_pci_chipset: configuration access,
 # interrupt routing and establishment, the BARs' translation), received by the kernel's pci(4)

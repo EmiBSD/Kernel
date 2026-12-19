@@ -31,13 +31,14 @@
 //! M16f adds `agintc`, the GICv3 interrupt controller with its ITS (`agintcmsi`), the kernel's
 //! since N7.2a3 (`kernel::dev::arm64::agintc`), and `smmu` (the ARM System MMU,
 //! `smmureg`/`smmuvar` its headers) with its device-tree and IORT attachments `smmu_fdt` and
-//! `smmu_acpi`. The rest attach with their milestones.
+//! `smmu_acpi`; the device-tree attachment and an SMMU core of its own are the kernel's since
+//! N7.11b (`kernel::dev::arm64::smmu_fdt`), and this core serves the IORT's until N7.11a.
+//! The rest attach with their milestones.
 
 pub mod acpiiort;
 pub mod acpipci;
 pub mod smmu;
 pub mod smmu_acpi;
-pub mod smmu_fdt;
 pub mod smmureg;
 pub mod smmuvar;
 /* </CODE> */

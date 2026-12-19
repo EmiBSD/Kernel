@@ -199,8 +199,10 @@ pub trait DmaMap: Send {
     ) -> Result<usize, Errno>;
 
     /// `_dmamap_load_raw(t, map, raw, nsegs, size, flags)`: the first `size` bytes of the
-    /// runs `raw` (addresses as the CPU sees them; memory of `bus_dmamem_alloc`, or a
-    /// device's register such as an MSI controller's doorbell) loaded for the device
+    /// runs `raw` (addresses as the CPU sees them: the frames of memory the caller owns, or
+    /// a device's register such as an MSI controller's doorbell; never a lent
+    /// `DmaBlock::seg`, which is already the device's address, an IOVA behind an IOMMU)
+    /// loaded for the device
     /// (`BUS_DMA_NOWAIT` with `nowait`); their bus addresses (an IOMMU's translation, or the
     /// same) written to `segs` (at least the map's `nsegments` long), their count the answer.
     /// `EINVAL` when `raw` has more runs than the map has segments or `size` is larger than
@@ -272,6 +274,14 @@ pub trait DmaTag: Sync + 'static {
     /// frees; a tag that is coherent already may answer itself (setting the flag again
     /// changes nothing).
     fn coherent(&'static self) -> DmaRef;
+
+    /// For an IOMMU's tag, the tag it translates over (the entries the C's copy of a tag
+    /// keeps from the tag it copied); `None` for a tag that translates nothing. An IOMMU
+    /// handed one of its own kind's tags wraps that tag's parent instead, so a buffer is
+    /// translated once.
+    fn iommu_parent(&self) -> Option<DmaRef> {
+        None
+    }
 }
 
 /// What an [`MbufMap`] holds.

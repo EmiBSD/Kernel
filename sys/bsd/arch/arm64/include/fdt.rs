@@ -50,27 +50,18 @@
 //! (the root's `&arm64_bs_tag` and [`MAINBUS_DMA_TAG`], moved here from LZ's `mainbus.rs`; a
 //! native simplebus's, its node's own tag (its parent's, with the `dma-coherent` copy)
 //! copied with the four entries `simplebus_attach` replaces, calling the kernel's
-//! translation), and a node's `dma-coherent` copy and `iommu_device_map`, made for every
-//! offered node through the kernel's `FdtOffer` bridge ([`BSD_FDT_OFFER`], once per offer as
-//! the C's buses map them, `mainbus.c:273`, `simplebus.c:258`). Scaffolding
-//! (docs/SCAFFOLDING.md, "The FDT root's legacy edge"), gone with the last legacy FDT child
-//! (N7.14).
-//!
-//! Since N7.5d it is also the legacy half of the kernel's pciecam: `bsd`'s look at every
-//! function below one (the kernel's `PciOffer` bridge, [`BSD_PCI_OFFER`]): the function's
-//! DMA tag through `iommu_device_map_pci` of the host node's tag, the host's windows reserved
-//! in its IOMMU (`iommu_reserve_region_pci`), and the legacy tags a legacy PCI driver maps
-//! through (the root's bus space, which maps CPU addresses: the PCI edge translates a BAR
-//! through the host first). Scaffolding until the IOMMU registry moves (N7.11b).
+//! translation), and a node's `dma-coherent` copy, made for every offered node through the
+//! kernel's `FdtOffer` bridge ([`BSD_FDT_OFFER`], once per offer as the C's buses make it,
+//! `mainbus.c:266-272`, `simplebus.c:251-257`). Scaffolding (docs/SCAFFOLDING.md, "The FDT
+//! root's legacy edge"), gone with the last legacy FDT child (N7.14). Since N7.11b the
+//! node's `iommu_device_map` is the kernel's (`FdtArgs::of_node`, over the kernel's IOMMU
+//! registry), and so is pciecam's probe hook: the `PciOffer` bridge of N7.5d is gone.
 //!
 //! ## Deviations
 //! - `fa_reg`/`fa_nreg` and `fa_intr`/`fa_nintr` are slices; `fa_name` is a byte string.
-//! - A native `simple-bus` node's own `iommus` is not applied to the DMA tag its legacy
-//!   children's tags are copied from, where the C copies the bus node's mapped tag
-//!   (`simplebus.c:82,110`): an SMMU domain's tag keeps the outer bus's
-//!   `_dmamap_load_buffer` with the domain as its `_cookie` (`smmu.rs:669-679`), so an inner
-//!   bus forwarding to that tag would hand [`tag_cookie`] an `SmmuDomain` (the C has the same
-//!   latent confusion). The bus node's `dma-coherent` copy is applied, as the C's.
+//! - A legacy FDT child's tag is its bus's (or the `dma-coherent` copy), never an IOMMU's:
+//!   the IOMMU registry is the kernel's (N7.11b), whose tags are the kernel's `DmaTag`s. The
+//!   one legacy FDT child left (`acpi_fdt`, N7.11a) names no IOMMU.
 
 pub use crate::arch::arm64::arm64::intr::{
     arm_intr_disable as fdt_intr_disable, arm_intr_disestablish_fdt as fdt_intr_disestablish,
@@ -94,8 +85,6 @@ use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::mem::pool::AnyArc;
 use kernel::dev::arm64::fdt::{FdtArgs, FdtBus, FdtBusRef, FdtOffer, install_fdt_offer};
 use kernel::dev::bus_dma::DmaRef;
-use kernel::dev::fdt::pciecam::{PciOffer, install_pci_offer};
-use kernel::dev::pci::pcivar::PciArgs;
 
 use crate::arch::arm64::arm64::bus_dma::{
     _dmamap_create, _dmamap_destroy, _dmamap_load, _dmamap_load_buffer, _dmamap_load_mbuf,
@@ -105,11 +94,10 @@ use crate::arch::arm64::arm64::bus_dma::{
 use crate::arch::arm64::arm64::bus_space::ARM64_BS_TAG;
 use crate::arch::arm64::include::bus::{self, BUS_DMA_COHERENT, BusDmamap, BusSpace};
 use crate::dev::ofw::fdt::FdtReg;
-use crate::dev::ofw::ofw_misc::{iommu_device_map, iommu_device_map_pci, iommu_reserve_region_pci};
 use crate::dev::ofw::openfirm::OF_getproplen;
-use crate::dev::pci::pci_native::{PciLegacyTags, dma_ref, pci_legacy_dmat, pci_legacy_offer};
+use crate::dev::pci::pci_native::dma_ref;
 use crate::kern::subr_prf::panic;
-use crate::machine::bus::{BusAddr, BusDmaTag, BusSize, BusSpaceTag};
+use crate::machine::bus::{BusAddr, BusDmaTag, BusSpaceTag};
 use crate::sys::malloc::M_DEVBUF;
 
 /// `struct fdt_attach_args`: what a device-tree node's driver is attached with.
@@ -186,18 +174,17 @@ fn tag_cookie(p: *mut c_void) -> &'static TagCookie {
     // life, and only shared references to it are made (it holds a counted handle and two
     // `&'static` tables, all read-only). Every copier of an FDT tag in this tree, checked:
     // a child bus's copy (LZ's `simplebus_attach`, `simplebus.rs:177-200`, and this file's
-    // own) replaces all four entries with its own cookie; `pciecam`'s bus space
-    // (`pciecam.rs:474-477`) replaces `bus_private` with `_space_map` and `_space_mmap`, the
-    // only entries of the space that reach here; `acpi_machdep`'s and the `dma-coherent`
+    // own) replaces all four entries with its own cookie; `acpi_machdep`'s and the `dma-coherent`
     // copies (`acpi_machdep.rs:121-126`, `node_tags`) change `_flags` alone and keep this
     // cookie; smmu's domain tag (`smmu.rs:669-679`) replaces `_cookie` and keeps
     // `_dmamap_load_buffer`, but replaces `_dmamap_load_raw` and every entry that calls
     // `_dmamap_load_buffer` through its own tag (`_dmamap_load`, `_mbuf`, `_uio`, the
     // generic ones of `bus_dma.rs:374-495`) with ones that load through the SMMU device's own
     // tag (`smmu.rs:1656`, `sc.dmat()`), whose cookie, if it is one of these tables', is this
-    // file's; and no driver calls `_dmamap_load_buffer` itself. A native bus node's `iommus`
-    // is not applied (the module's deviations), so no table of this file is copied from an
-    // smmu domain's. The same premise LZ's `simplebus.rs` rests on (its `private_softc`).
+    // file's; and no driver calls `_dmamap_load_buffer` itself. No IOMMU's tag is applied to
+    // a node's legacy tags (the module's deviations: the kernel's registry maps the kernel's
+    // tags), so no table of this file is copied from an smmu domain's. The same premise LZ's
+    // `simplebus.rs` rests on (its `private_softc`).
     unsafe { &*p.cast_const().cast::<TagCookie>() }
 }
 
@@ -349,13 +336,13 @@ fn counted<T: Send + Sync + 'static>(v: T) -> AnyArc {
 }
 
 /// The legacy tags of one offered node (`FdtArgs::legacy`'s value): its bus's, or the
-/// `dma-coherent` copy of the DMA tag, after `iommu_device_map`.
+/// `dma-coherent` copy of the DMA tag.
 struct NodeTags(BusTags);
 
 /// The node's legacy tags, made once per offer by [`BSD_FDT_OFFER`] (the kernel calls it in
-/// `FdtArgs::of_node`): its bus's tags, the `dma-coherent` copy (leaked, as the C's: the
-/// child keeps it) and `iommu_device_map`, as in `mainbus_attach_node` and
-/// `simplebus_attach_node`; kept in `FdtArgs::legacy` for the legacy looks of the call.
+/// `FdtArgs::of_node`): its bus's tags and the `dma-coherent` copy (leaked, as the C's: the
+/// child keeps it), as in `mainbus_attach_node` and `simplebus_attach_node`; kept in
+/// `FdtArgs::legacy` for the legacy looks of the call. The kernel applies the node's IOMMU.
 fn make_node_tags(fa: &FdtArgs) {
     let bus = legacy_bus_tags(&fa.bus);
     let mut dmat = bus.dmat;
@@ -365,7 +352,6 @@ fn make_node_tags(fa: &FdtArgs) {
             ..*dmat
         }));
     }
-    let dmat = iommu_device_map(fa.node, dmat);
     let _ = fa
         .legacy()
         .set(counted(NodeTags(BusTags { iot: bus.iot, dmat })));
@@ -391,8 +377,9 @@ fn node_tags(fa: &FdtArgs) -> BusTags {
 }
 
 /// `bsd`'s look at every node the kernel's FDT buses offer (the kernel's `FdtOffer` bridge,
-/// `bridges.toml`): the node's legacy tags made once per offer, so `iommu_device_map` runs as
-/// often as the C's buses call it. Scaffolding until the IOMMU registry moves (N7.11).
+/// `bridges.toml`): the node's legacy tags made once per offer, as the C's buses make the
+/// `dma-coherent` copy. Scaffolding until the last legacy FDT child and the kernel's own DMA
+/// tag (N7.14, F1 of N7.11).
 struct BsdFdtOffer;
 
 impl FdtOffer for BsdFdtOffer {
@@ -400,9 +387,8 @@ impl FdtOffer for BsdFdtOffer {
         make_node_tags(fa);
     }
 
-    /// The node's legacy DMA tag (its offer's: the bus's, the `dma-coherent` copy, the
-    /// IOMMU's) seen by the kernel, the wrapper PCI's functions get (`pci_native`'s
-    /// `dma_ref`, keyed by the tag's address).
+    /// The node's legacy DMA tag (its offer's: the bus's or the `dma-coherent` copy) seen by
+    /// the kernel (`pci_native`'s `dma_ref`, keyed by the tag's address).
     fn dma_tag(&self, fa: &FdtArgs) -> Option<DmaRef> {
         let dmat = node_tags(fa).dmat;
         Some(dma_ref(dmat, ptr::from_ref(dmat).addr()))
@@ -412,54 +398,10 @@ impl FdtOffer for BsdFdtOffer {
 /// The implementation [`register_fdt_offer`] registers.
 static BSD_FDT_OFFER: BsdFdtOffer = BsdFdtOffer;
 
-/// `bsd`'s look at every function below a kernel pciecam (the kernel's `PciOffer` bridge,
-/// `bridges.toml`): `pciecam_probe_device_hook`'s calls into the IOMMU registry, and the
-/// function's legacy tags. Scaffolding until the IOMMU registry moves (N7.11b).
-struct BsdPciOffer;
-
-impl PciOffer for BsdPciOffer {
-    /// `pa->pa_dmat = iommu_device_map_pci(sc->sc_node, rid, pa->pa_dmat)`, `pa_dmat` being
-    /// the bus's tag: behind a bridge the bridge's function's (`pci_legacy_dmat`), on the
-    /// host's own bus the host node's (`faa->fa_dmat`, which the kernel's host keeps in its
-    /// legacy slot); the result is the function's legacy DMA tag, its kernel view `pa.dmat`, and
-    /// the root's bus space its `pa_iot` and `pa_memt`.
-    fn device_map(&self, node: i32, rid: u32, pa: &mut PciArgs) {
-        let Some(host) = pa
-            .pc
-            .legacy()
-            .get()
-            .and_then(|t| t.downcast_ref::<NodeTags>())
-        else {
-            panic(format_args!("pciecam: host {node} without its node's tags"));
-        };
-        // Behind a ppb(4) the incoming tag is the bridge's (perhaps an SMMU's), not the host's.
-        let up = pci_legacy_dmat(pa).unwrap_or(host.0.dmat);
-        let dmat = iommu_device_map_pci(node, rid, up);
-        pci_legacy_offer(
-            pa,
-            PciLegacyTags {
-                iot: &ARM64_BS_TAG,
-                memt: &ARM64_BS_TAG,
-                dmat,
-            },
-            ptr::from_ref(dmat).addr(),
-        );
-    }
-
-    /// `iommu_reserve_region_pci(sc->sc_node, rid, addr, size)`.
-    fn reserve_region(&self, node: i32, rid: u32, addr: u64, size: u64) {
-        iommu_reserve_region_pci(node, rid, addr as BusAddr, size as BusSize);
-    }
-}
-
-/// The implementation [`register_fdt_offer`] registers for PCI.
-static BSD_PCI_OFFER: BsdPciOffer = BsdPciOffer;
-
-/// Registers [`BSD_FDT_OFFER`] and [`BSD_PCI_OFFER`] with the kernel, once, before
-/// `config_rootfound("mainbus")` (arm64's `cpu_configure`).
+/// Registers [`BSD_FDT_OFFER`] with the kernel, once, before `config_rootfound("mainbus")`
+/// (arm64's `cpu_configure`).
 pub fn register_fdt_offer() {
     let _ = install_fdt_offer(&BSD_FDT_OFFER);
-    let _ = install_pci_offer(&BSD_PCI_OFFER);
 }
 
 /// The machine's presenter (`machine::autoconf::present_aux`, arm64's): a native FDT bus's

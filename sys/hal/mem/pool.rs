@@ -347,7 +347,7 @@ pub fn source_page(
 }
 
 /// `create` or `create_with` of the registered backend, as `source` asks.
-fn make_pool(
+pub(crate) fn make_pool(
     size: usize,
     align: usize,
     ipl: i32,

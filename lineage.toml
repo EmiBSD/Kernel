@@ -2107,11 +2107,6 @@ lz = ["sys/arch/arm64/dev/smmu_acpi.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/dev/smmu_fdt.rs"
-lz = ["sys/arch/arm64/dev/smmu_fdt.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/arch/arm64/dev/smmureg.rs"
 lz = ["sys/arch/arm64/dev/smmureg.rs"]
 status = "inherited"
@@ -2179,8 +2174,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/fdt.rs"
 lz = ["sys/arch/arm64/include/fdt.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/fdt/virtio_mmio.rs"]
-notes = "N7.3d: BsdFdtOffer::dma_tag, a node's DMA tag (node_tags' dmat wrapped by pci_native's dma_ref) for the kernel's virtio_mmio (FdtArgs::dmat); N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
+adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ofw/ofw_misc.rs"]
+notes = "N7.11b: BsdPciOffer and the legacy iommu_device_map of a node's tags gone (the kernel's IOMMU registry, ofw_misc, maps the kernel's tags in FdtArgs::of_node and pciecam's probe hook); N7.3d: BsdFdtOffer::dma_tag, a node's DMA tag (node_tags' dmat wrapped by pci_native's dma_ref) for the kernel's virtio_mmio (FdtArgs::dmat); N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/frame.rs"
@@ -5175,12 +5170,6 @@ crate = "hal"
 lz = ["sys/dev/ofw/fdt.rs"]
 status = "redesigned"
 notes = "N7.2b0: the bootloader's device tree as bytes, the raw reads of LZ's fdt.rs (be32, cstr, the header's fields, a property's value) replaced by one view: probe(p) records the first pointer (another later, or a first one after fdtblob::seal, is panic(9)) and answers fh_size when the magic is FDT's; adopt() makes the &'static [u8] of the whole blob once (OnceStatic); one unsafe (bytes), the boot's word a paragraph of sys/hal/mem/trust.rs; review fixes: with_boot_mut (the boot's one mutable view, before adopt, refused after it or after the seal, no probe/adopt while it lives, a refused adopt leaving LENT in place; with_bytes_mut, the second unsafe) for boot(8)'s wipe of the softraid boot UUID and key, probe takes the pointer (its provenance kept, stand's FDT_COPY named in the SAFETY), seal() called first by hal_bridges_register instead of reading the KcopyToken"
-
-[[module]]
-rust = "sys/bsd/dev/ofw/ofw_misc.rs"
-lz = ["sys/dev/ofw/ofw_misc.rs"]
-status = "inherited"
-notes = "M16f: register maps (regmap_register, regmap_bycompatible/bynode/byphandle, regmap_read_4/write_4; malloc'd regmaps leaked, never freed as in C) and the IOMMU half (iommu_devices, iommu_device_register (unsafe: the element is in no list), iommu_device_do_map, iommu_device_lookup_idx/lookup/lookup_pci returning Option<(phandle, cells)> instead of 0/1 and out parameters, with the property walks as pure iommus_lookup/iommu_map_lookup (host tests: widths, truncation, unknown phandle, rid ranges, iommu-map-mask), iommu_device_map_idx/map, iommu_device_mirror_idx (id_mirror an Option: smmu_fdt registers none and the C would call NULL), iommu_device_map_pci, iommu_device_do_reserve, iommu_reserve_region_pci); at most two IOMMU cells copied (the C's KASSERT bound). Left for the boards that use them (nothing calls them on QEMU virt): the interface, PHY, I2C, SFP, PWM, NVMEM, device port/endpoint/DAI, MII, mailbox and hwlock frameworks; M16f: struct regmap (opaque in the header, defined in the .c) and struct iommu_device (id_map/id_reserve fn pointers taking the cells as a slice, id_mirror an Option, id_phandle a Cell set at register), in ofw_misc.rs with the .c (same name and directory); the other frameworks' types wait with their functions"
 
 [[module]]
 rust = "sys/bsd/dev/ofw/openfirm.rs"
@@ -20534,6 +20523,11 @@ crate = "hal"
 reason = "hal runtime, written new: the bridge registry (one OnceStatic per trait, bridges.toml); docs/ZERO_UNSAFE.md 0.1"
 
 [[extra]]
+rust = "sys/hal/mem/ptpool.rs"
+crate = "hal"
+reason = "hal runtime, written new (N7.11b part S): PtTable<C> and PtLeaf, a device's translation tables (atomic descriptors and set-once next-level links, valid as all-zero bytes), and PtPool, a pool(9) of them lent zeroed in place and for good (smmu(4)'s smmu_vp and smmu_vp3: PR_ZERO items never put back, one pool for every level with a next one, the C's item sizes)"
+
+[[extra]]
 rust = "sys/hal/mem/overlay.rs"
 crate = "hal"
 reason = "hal runtime, written new (N6.1): Body, a pool item's tagged overlay (the C's struct mbuf unions, the tag bits M_PKTHDR and M_EXT in the flags word only its own methods set: the packet header and the cluster description lent while live, the bytes around them otherwise), and Bytes<N>, a cluster's bytes in an UnsafeCell, lent by borrow and by address to bsd's mtod (BoxPool::get_bytes hands one out unwritten, as pool_get does)"
@@ -29065,6 +29059,294 @@ native = ["gpio_pin"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/smmu_fdt.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmu_fdt.rs"]
+status = "redesigned"
+notes = "N7.11b part S: smmu(4)'s device-tree attachment in the kernel, 0 unsafe (LZ 8): a Driver over the fdt bus (cfdata row 48 native, SMMU_UNITS the C's smmu_cd units), the core a leaked SmmuCore made whole by the attach and registered as the node's Iommu (the trait implemented for SmmuCore over smmu_fdt_map/smmu_fdt_reserve), the v3 interrupt handles in the device's softc, the interrupts IntrHandler::Shared over counted cookies; bsd's copy deleted"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_fdt.rs::SmmuFdtSoftc"
+native = ["SmmuFdtDev", "sys/kernel/dev/arm64/smmuvar.rs::SmmuCore"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_fdt.rs::SmmuV3FdtSoftc"
+native = ["SmmuFdtDev"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_fdt.rs::SMMU_FDT_CA"
+native = ["SMMU_FDT", "SmmuFdtDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_fdt.rs::smmu_fdt_name"
+native = ["smmu_fdt_intrname"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu_fdt.rs::smmu_cookie"
+native = ["sys/kernel/dev/arm64/smmu.rs::smmu_irq_cookie"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/smmureg.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmureg.rs"]
+status = "redesigned"
+notes = "N7.11b part S: smmureg.h's constants and field functions in the kernel crate for smmu(4)'s core, no change of shape (the hardware's layout); bsd's copy stays for smmu_acpi until N7.11a part D"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/smmu.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmu.rs"]
+status = "redesigned"
+notes = "N7.11b part S (S4): a domain tag over another SMMU tag takes that tag's parent (DmaTag::iommu_parent; the C's copy keeps the parent's entries), the shared core fixture pub(crate); N7.11b part S: smmu(4)'s core in the kernel, 0 unsafe (bsd's copy stays for smmu_acpi until N7.11a part D): the page tables over hal::mem::ptpool (the C's pools and item sizes), the domain's tag a DmaTag over its first caller's (maps and memory through the domain's IOVA), the domain list and the banks under one rwlock (bug 443), the rollbacks of bugs 444 and 446, the EL1 forms without Hyp (bug 449)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuMapState"
+native = ["SmmuMap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SmmuVpTable"
+native = []
+kind = "dropped"
+reason = "the levels are hal::mem::ptpool PtTable and PtLeaf items, made zeroed in place by PtPool::get: no unsafe marker trait"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::SMMU_CB"
+native = []
+kind = "dropped"
+reason = "a bank in use is a true of SmmuState::cb"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_vp_get"
+native = ["smmu_vp_enter", "smmu_domain_root"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_cells"
+native = ["smmu_array"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_pool"
+native = []
+kind = "dropped"
+reason = "the core owns its two PtPools (SmmuCore::vp_pool, vp3_pool)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_smr_slot"
+native = []
+kind = "dropped"
+reason = "SmmuState::smr, an M_DEVBUF array indexed under the state lock"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_cb_slot"
+native = []
+kind = "dropped"
+reason = "SmmuState::cb, an M_DEVBUF array indexed under the state lock"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx0"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx1"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx2"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_idx3"
+native = ["vp_idx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_lx"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_table_entry"
+native = ["smmu_vp_pa"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_set_l1"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_set_l2"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_set_l3"
+native = ["smmu_set_lx"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::vp_next"
+native = []
+kind = "dropped"
+reason = "PtTable::next of hal::mem::ptpool reads a level's next table"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_pte_attr"
+native = ["smmu_pte_update"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_map_state"
+native = []
+kind = "dropped"
+reason = "a map of the domain's tag is an SmmuMap: its state is its fields"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_tag_domain"
+native = []
+kind = "dropped"
+reason = "SmmuTag holds its domain"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_create"
+native = ["SmmuTag::map_create", "smmu_iova_alloc"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_destroy"
+native = ["SmmuMap::drop"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load"
+native = ["SmmuMap::load"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_mbuf"
+native = ["SmmuMap::load_mbuf"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_raw"
+native = ["SmmuMap::load_raw"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_common"
+native = ["SmmuMap::loaded"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_load_uio"
+native = []
+kind = "dropped"
+reason = "the kernel's DmaMap has no uio load: no driver of the kernel loads a uio"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamap_unload"
+native = ["SmmuMap::unload"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dma_dva"
+native = []
+kind = "dropped"
+reason = "DmaBuf::seg"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dma_kva64"
+native = []
+kind = "dropped"
+reason = "DmaBuf::read and DmaBuf::write"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_dmamem_free"
+native = []
+kind = "dropped"
+reason = "the DmaBuf's drop"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_domain_iovamap"
+native = ["smmu_iovamap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_remove"
+native = []
+kind = "dropped"
+reason = "empty in the C (TODO: garbage collect page tables, bug 445): its per-page calls are not made"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_v3_attach_unwind"
+native = []
+kind = "dropped"
+reason = "the queues and the stream table are locals until the attach cannot fail: their drops free them"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_v3_q_sdm"
+native = []
+kind = "dropped"
+reason = "SmmuCmdq::buf and SmmuEvq::buf"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmu.rs::smmu_v3_read_8"
+native = []
+kind = "dropped"
+reason = "no caller, in the C either"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/smmuvar.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/dev/smmuvar.rs"]
+status = "redesigned"
+notes = "N7.11b part S: struct smmu_softc split by who writes it (SmmuCore's fields, SmmuCfg set once, SmmuState under one rwlock), the levels PtTable/PtLeaf types, the v3 queues in their owners (the command queue in its mutex); bsd's copy stays until N7.11a part D"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuCb"
+native = []
+kind = "dropped"
+reason = "the C's empty struct: a bank in use is a true of SmmuState::cb"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuCbIrq"
+native = ["sys/kernel/dev/arm64/smmu.rs::SmmuIrq"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDmamem"
+native = []
+kind = "dropped"
+reason = "hal's DmaBuf"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDomain::iovamap"
+native = []
+kind = "dropped"
+reason = "SmmuDomain::iova, set once at the creation"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDomainCreateFn"
+native = []
+kind = "dropped"
+reason = "a match on SmmuCore::v3 (smmu_domain_create)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuDomainV3"
+native = ["SmmuDomain"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc"
+native = ["SmmuCore"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc::dmat"
+native = []
+kind = "dropped"
+reason = "SmmuCore::dmat, a field"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc::iot"
+native = []
+kind = "dropped"
+reason = "SmmuCore::regs, an Mmio"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftc::ioh"
+native = []
+kind = "dropped"
+reason = "SmmuCore::regs, an Mmio"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuSoftcV3"
+native = ["SmmuCfg", "SmmuState", "SmmuCore"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuTlbiVaFn"
+native = []
+kind = "dropped"
+reason = "a match on SmmuCore::v3 (smmu_tlbi_va, smmu_tlb_sync_context)"
+[[module.fn]]
+lz = "sys/arch/arm64/dev/smmuvar.rs::SmmuV3Queue"
+native = ["SmmuCmdq", "SmmuEvq"]
+kind = "split"
+
+[[module]]
+rust = "sys/kernel/dev/ofw/ofw_misc.rs"
+crate = "kernel"
+lz = ["sys/dev/ofw/ofw_misc.rs"]
+status = "redesigned"
+notes = "N7.11b part S: the register maps and the IOMMU registry in the kernel, 0 unsafe (LZ 4): struct iommu_device's cookie and id_map/id_mirror/id_reserve the trait Iommu (decision 46, one trait for iommu_device and acpiiort_smmu; mirror's default hands the tag back, bug 442), the record IommuDevice (node, phandle, link) made by iommu_device_register(node, dev) and leaked into a hal::ds::list::List (LIST_INSERT_HEAD, a lockless walk, as the C); DMA tags the kernel's DmaRef; struct regmap over Mmio<Untyped>; arm64 only (the C's fdt option); bsd's copy deleted with smmu_fdt's (S4), FdtArgs::of_node and pciecam's probe hook its callers"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_misc.rs::IommuMapFn"
+native = ["Iommu"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/ofw/ofw_misc.rs::ProviderList"
+native = []
+kind = "dropped"
+reason = "the Sync wrapper of LZ's static lists: the lists are hal::ds::list::Lists (atomic links), Sync themselves, the statics REGMAPS and IOMMU_DEVICES"
+
+[[module]]
 rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/intr.rs"]
@@ -29374,7 +29656,7 @@ rust = "sys/kernel/dev/arm64/fdt.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/fdt.rs"]
 status = "redesigned"
-notes = "N7.2b1b: struct fdt_attach_args as FdtArgs, owned and 'static under Aux::Typed (reg and interrupts MArrays of M_DEVBUF, freed when the bus drops it after config_found_sm; dma_coherent for the coherent tag copy; a set-once legacy slot for bsd's presenter, scaffolding); fa_iot/fa_dmat as one immutable counted chain FdtBus/FdtBusRef (root(); child() reads a simplebus node's cells, ranges, dma-ranges and the bcm2709 fallback; step/mmap_step/dma_step are simplebus_bs_map's, _bs_mmap's and one segment of _dmamap_load_*'s walks, translate every level's step, map = translate then km::map_device; a set-once legacy slot for bsd's tags of a native simplebus); EarlyNodes (sc_early_nodes[64]); the fdt_intr_* aliases are kernel::dev::arm64::intr's. bsd's include/fdt.rs keeps LZ's FdtAttachArgs for the legacy children and is the legacy edge (adapted)"
+notes = "N7.11b: of_node applies the node's IOMMU through the kernel's registry (iommu_device_lookup, then iommu_device_do_map of the offer's dma_tag), kept as FdtArgs::iommu_dmat, which dmat() answers first; FdtOffer::offered no longer maps it; N7.2b1b: struct fdt_attach_args as FdtArgs, owned and 'static under Aux::Typed (reg and interrupts MArrays of M_DEVBUF, freed when the bus drops it after config_found_sm; dma_coherent for the coherent tag copy; a set-once legacy slot for bsd's presenter, scaffolding); fa_iot/fa_dmat as one immutable counted chain FdtBus/FdtBusRef (root(); child() reads a simplebus node's cells, ranges, dma-ranges and the bcm2709 fallback; step/mmap_step/dma_step are simplebus_bs_map's, _bs_mmap's and one segment of _dmamap_load_*'s walks, translate every level's step, map = translate then km::map_device; a set-once legacy slot for bsd's tags of a native simplebus); EarlyNodes (sc_early_nodes[64]); the fdt_intr_* aliases are kernel::dev::arm64::intr's. bsd's include/fdt.rs keeps LZ's FdtAttachArgs for the legacy children and is the legacy edge (adapted)"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/mainbus.rs"
@@ -30985,7 +31267,7 @@ rust = "sys/kernel/dev/fdt/pciecam.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pciecam.rs"]
 status = "redesigned"
-notes = "N7.5d: the image's pciecam (ioconf row 14 native); the attach copies its node's legacy slot into the host's; N7.5b: pciecam(4) beside bsd's (the image uses bsd's until N7.5d), 0 unsafe: PciecamHost, made whole at attach and leaked once, is the bus's PciChipset (the ECAM region a Mmio, conf_read/conf_write at PCIE_ADDR_OFFSET, the ranges an MArray; translate is pciecam_bs_map's and pciecam_bs_mmap's walk then the parent FdtBus's); the MSI doorbell mapped through the function's DmaTag with DmaMap::load_raw and kept in PciEstablished; the IOMMU look of the probe hook is the PciOffer bridge (bsd's registry until N7.11b); PCIECAM, PciecamDriver and PCIECAM_UNITS are pciecam_ca/pciecam_cd for the ioconf row of N7.5d"
+notes = "N7.11b: the probe hook calls the kernel's IOMMU registry (iommu_device_map_pci of pa.dmat, iommu_reserve_region_pci per window), the PciOffer bridge and install_pci_offer gone; the bus's tag is FdtArgs::dmat; the host's legacy slot is left empty; N7.5d: the image's pciecam (ioconf row 14 native); the attach copies its node's legacy slot into the host's; N7.5b: pciecam(4) beside bsd's (the image uses bsd's until N7.5d), 0 unsafe: PciecamHost, made whole at attach and leaked once, is the bus's PciChipset (the ECAM region a Mmio, conf_read/conf_write at PCIE_ADDR_OFFSET, the ranges an MArray; translate is pciecam_bs_map's and pciecam_bs_mmap's walk then the parent FdtBus's); the MSI doorbell mapped through the function's DmaTag with DmaMap::load_raw and kept in PciEstablished; the IOMMU look of the probe hook is the PciOffer bridge (bsd's registry until N7.11b); PCIECAM, PciecamDriver and PCIECAM_UNITS are pciecam_ca/pciecam_cd for the ioconf row of N7.5d"
 [[module.fn]]
 lz = "sys/dev/fdt/pciecam.rs::PciecamSoftc::regs"
 native = ["PciecamHost::hread4", "PciecamHost::hwrite4"]

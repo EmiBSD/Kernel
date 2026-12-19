@@ -24,12 +24,15 @@
 //! written from the C that LandingZone never ported (N7.3e; pluart(4) and arm64's
 //! `cpu_clockspeed` read it); `ofw_gpio`, the GPIO controllers' registry (N7.12b; plgpio(4)
 //! registers in it, gpiokeys(4) reads it), built with the C's `fdt` option, whose interrupt
-//! handles are arm64's. `ofw_misc` follows with its readers.
+//! handles are arm64's; `ofw_misc`, the register maps and the IOMMUs' registry (N7.11b; smmu(4)
+//! registers in it, the FDT buses and pciecam(4) read it), also the `fdt` option's.
 
 pub mod fdt;
 pub mod ofw_clock;
 #[cfg(target_arch = "aarch64")]
 pub mod ofw_gpio;
+#[cfg(target_arch = "aarch64")]
+pub mod ofw_misc;
 pub mod ofw_pinctrl;
 pub mod openfirm;
 /* </CODE> */

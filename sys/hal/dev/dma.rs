@@ -235,7 +235,9 @@ pub struct DmaBlock {
     pub va: NonNull<u8>,
     /// The mapping's length, whole pages.
     pub len: usize,
-    /// The segment of bus addresses the mapping's frames are.
+    /// The segment of bus addresses the mapping's frames are: the device's addresses (an
+    /// IOMMU's IOVA when the provider is one), not the CPU's; never loaded into a map again
+    /// (a map's raw load takes the CPU's addresses, and would enter an IOVA as a frame).
     pub seg: DmaSeg,
     /// The tag keeps DMA coherent (`BUS_DMA_COHERENT` in its `_flags`): a sync is a memory
     /// barrier.

@@ -23,7 +23,8 @@
 //! ITS (N7.2a3); efi(4)'s runtime services and time-of-day chip (`efi_machdep`, N7.2b2a);
 //! the generic timer, `agtimer(4)`, the machine's clock (N7.2b2b); the CPUs, `cpu(4)` (N7.2c
 //! c2); the PCI host bridges' MSI and MSI-X programming, `pci_machdep` (N7.5b); ACPI's
-//! machine half, `acpi_machdep` (the table mappings and the global lock, N7.11a).
+//! machine half, `acpi_machdep` (the table mappings and the global lock, N7.11a); the System
+//! MMU, `smmu(4)` with its registers, its state and its device-tree attachment (N7.11b).
 
 pub mod acpi_machdep;
 pub mod agintc;
@@ -36,4 +37,8 @@ pub mod intr;
 pub mod mainbus;
 pub mod pci_machdep;
 pub mod simplebus;
+pub mod smmu;
+pub mod smmu_fdt;
+pub mod smmureg;
+pub mod smmuvar;
 /* </CODE> */

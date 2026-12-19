@@ -2025,6 +2025,43 @@ pub const fn page_memory() -> &'static dyn PageMemory {
     &KM_PAGE_MEMORY
 }
 
+/// `pmap_extract(pmap_kernel(), va)` for a device service that hands its device the physical
+/// address of a table it built (smmu(4)'s levels, N7.11b; hal-check's D2 keeps `kernel::dev`
+/// out of `hal::vm`): the frame the kernel pmap maps at `va`, or the direct map's frame on a
+/// machine that has one (amd64's `pmap_extract` answers both; arm64 has none; the host tests'
+/// pool items live there).
+pub fn kernel_frame(va: Vaddr) -> Option<Paddr> {
+    hal::vm::pmap::kernel()
+        .extract(va)
+        .or_else(|| hal::vm::pmap::direct_unmap(va))
+}
+
+/// `cpu_dcache_wb_range(va, len)` for a device service whose device reads memory the CPU wrote
+/// without snooping the data cache (smmu(4)'s descriptors, N7.11b; D2): the range written
+/// back; nothing on the host, which has no cache to write back.
+pub fn dcache_wb_range(va: usize, len: usize) {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    hal::arch::current::cpufunc::cpu_dcache_wb_range(va, len);
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    let _ = (va, len);
+    #[cfg(test)]
+    DCACHE_WB.with(|wb| wb.borrow_mut().push((va, len)));
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The ranges [`dcache_wb_range`] was asked for on this thread, in order (test code).
+    static DCACHE_WB: core::cell::RefCell<alloc::vec::Vec<(usize, usize)>> =
+        const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+}
+
+/// The ranges [`dcache_wb_range`] was asked for on this thread since the last call, in order
+/// (test code: the host has no cache, so the request is what a test can see).
+#[cfg(test)]
+pub(crate) fn dcache_wb_take() -> alloc::vec::Vec<(usize, usize)> {
+    DCACHE_WB.with(|wb| core::mem::take(&mut *wb.borrow_mut()))
+}
+
 /// The host tests' window over the double's foreign memory (`testutil::FOREIGN_BASE`), which no
 /// extract filled: the copies of `vm::io` and `vm::mmap` tested without a map (and `uio`'s
 /// window leg over kernel-map space no entry holds). Test code only.
