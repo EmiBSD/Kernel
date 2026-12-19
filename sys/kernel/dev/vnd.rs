@@ -91,8 +91,8 @@
 //!   leaves the pointer until the next `VNDIOCSET`: 1721); the schedule is wiped when its
 //!   last holder (a transfer in flight) lets it go.
 //! - `VNDIOCGET` reads the unit it names under that unit's disk lock, so a `VNDIOCCLR` of it
-//!   cannot close the file under its `VOP_GETATTR` (the C takes no lock: 1722); an
-//!   interrupted wait for the lock answers `EINTR`.
+//!   cannot close the file under its `VOP_GETATTR` (the C takes no lock: 1722); the wait
+//!   is uninterruptible, so `VNDIOCGET` never answers `EINTR`, as the C's.
 //! - `VNDIOCSET`'s copy of the user's key is wiped on every path, a failed one included (the
 //!   C wipes it only once the schedule is made: 1723).
 //! - `vndbdevsize` asks the block device for its label (`VOP_IOCTL(DIOCGDINFO)`) and reads
@@ -750,8 +750,9 @@ pub fn vndioctl<G: ProcGlue>(
 
             let u = vnd_unit(vnu.vnu_unit as u32).ok_or(Errno::ENXIO)?;
 
-            // The named unit's disk lock keeps a VNDIOCCLR out (1722).
-            let _lock = u.dk.lock()?;
+            // The named unit's disk lock keeps a VNDIOCCLR out (1722); uninterruptible, as
+            // the C's VNDIOCGET never sleeps interruptibly.
+            let _lock = u.dk.lock_nointr();
             let (fl, vp) = {
                 let st = u.st.lock();
                 if st.flags & VNF_INITED != 0 {
