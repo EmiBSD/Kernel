@@ -97,19 +97,11 @@
 //! - `acpi_pciroots_attach` reserves no bus numbers (`extent_alloc_region` on `pba_busex`)
 //!   and reports it, as in LZ (U430); only amd64's mainbus calls it.
 //! - `aml_intlen` stays 64: `acpi.c` at the pin never sets it to 32 for a revision-1 DSDT.
-//! - vmstat -m counts acpi0's tables and lists in `M_TEMP` where the C counts `M_DEVBUF`,
-//!   inherited from LZ: [`acpi_copy`] copies each table into the global allocator's `Vec`
-//!   (`M_TEMP`), leaked into `sc_tables`, and copies the header the same way first, where the
-//!   C makes one `malloc(sizeof(*entry) + len, M_DEVBUF, M_NOWAIT)` per table and reads the
-//!   header from its mapping (`acpi.c:1451`); `sc_tables` and `sc_wakedevs`
-//!   (`acpivar.rs`) and [`ACPI_PCIDEVS`] and `ACPI_PCIROOTDEVS` grow as `VecDeque`/`Vec`
-//!   (`M_TEMP`), where the C links `M_DEVBUF` records. The tables need a `hal` way to keep an
-//!   `MArray` for good (`MArray::leak`, the user's decision); the four lists could become
-//!   `hal` `List`s of `MBox`-leaked records as acpipci's and acpiiort's are, with no `hal`
-//!   change, but that is some 25 sites and the wake records' in-place updates
-//!   (`acpi_toggle_wakedev` through `iter_mut`) need interior mutability: left for the
-//!   same slice.
-//!   The `acpi_pci` records and the GPE table are `M_DEVBUF` as in the C (N7.11a part D).
+//! - `vmstat -m` counts acpi0's tables in `M_DEVBUF`, as the C (`acpi.c:1451`), but in two
+//!   blocks per table where the C makes one (`malloc(sizeof(*entry) + len, M_DEVBUF,
+//!   M_NOWAIT)`): the [`AcpiQ`] record and the table's bytes (`acpivar.rs`, its module
+//!   docs), so the row's request count is twice the C's for them. Either failing is the C's
+//!   failed `malloc`: no entry, no id, the other block freed.
 //!
 //! ## Redesign
 //! - acpi0's softc is [`AcpiSoftc`] (`acpivar.rs`), leaked by its attachment and published
@@ -124,8 +116,12 @@
 //!   `config_found` runs with it released (the witness's `unlocked`), so a child's attach
 //!   may evaluate, and the namespace walks re-read the tree after each callback.
 //! - The firmware's tables are copied once out of a `Cacheable` mapping (`acpi_map`, a
-//!   typed window given back after the copy) and kept as leaked byte slices; the RSDP, the
-//!   headers and the FADT are read through `sysdefs::abi_pod!` layouts
+//!   typed window given back after the copy) into an `M_DEVBUF` `MArray` kept for good
+//!   (`MArray::leak`, N7.11b; LZ's copy was a `Vec` of the global allocator, `M_TEMP`); the
+//!   header and the RSDP are read from their mappings into a buffer on the stack, and the
+//!   checksum and the signature checks read the table's mapping, before the copy, as the
+//!   C's casts of `handle.va`; the RSDP, the headers and the FADT are read through
+//!   `sysdefs::abi_pod!` layouts
 //!   (`hal::user::pod_from_bytes`), the XSDT's or the RSDT's entries as little-endian
 //!   words of 8 or 4 bytes (`sdt_entries`). No pointer into firmware memory is kept but the
 //!   FACS's window, which the firmware writes.
@@ -137,9 +133,14 @@
 //! - `struct acpi_attach_args`' strings are slices and [`AcpiId`]s; a child's range is a
 //!   space and an address, mapped by [`AcpiAttachArgs::map`] (`acpivar.rs`). `acpi_print`,
 //!   `acpi_noprint` and `acpi_submatch` read the [`Acpi`] bus's typed arguments.
-//! - The PCI lists (`acpi_pcidevs`, `acpi_pcirootdevs`) are `Vec`s of the leaked
-//!   `struct acpi_pci` records under the interpreter's lock; a record is built whole before
-//!   it is shared. `acpi_pci_notify`'s argument is the record's handle.
+//! - The PCI lists (`acpi_pcidevs`, `acpi_pcirootdevs`), acpi0's tables (`sc_tables`) and
+//!   its wakeup devices (`sc_wakedevs`) are `hal` `List`s of leaked `M_DEVBUF` records
+//!   under the interpreter's lock, as the C's `TAILQ`s and `SIMPLEQ`s (N7.11b; `Vec`s and a
+//!   `VecDeque` of the global allocator, `M_TEMP`, before); a record is built whole before
+//!   it is shared, and a wakeup record's `q_enabled` is an atomic, the one member changed in
+//!   place. The walks that release the lock around a child's attach step with `next`, as
+//!   the C's `SIMPLEQ_FOREACH`, O(1) a step. `acpi_pci_notify`'s argument is the record's
+//!   handle.
 //! - `struct gpe_block`'s handler is a [`GpeHandler`] (a function and the C's `void *`, the
 //!   method's node or a driver's counted handle) in a cell of the lock; its `active` and
 //!   `flags`, which the SCI reads and writes, are atomics.
@@ -172,7 +173,8 @@
 //!   (attach, a child), a namespace lookup per node a walk visits (the slab, O(1)); a
 //!   table's mapping takes device-window pages (`km::map_device`) that the kernel never
 //!   reuses (two mappings per table, as the C's two `acpi_map`s); the DSDT goes to the head
-//!   of the table list in O(1) (a `VecDeque`). Boot and events only.
+//!   of the table list in O(1) (`insert_head`); two `malloc(9)` calls per table where the C
+//!   makes one (the deviations). Boot and events only.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -183,8 +185,9 @@ use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, splhigh, splraise};
 use hal::cpu::{intr_disable, ncpus};
 use hal::dev::mmio::{Mmio, Untyped};
+use hal::ds::list::{List, ListEntry};
 use hal::ds::owned::OwnedSlist;
-use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, BoxPool, PR_NOWAIT};
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -206,20 +209,20 @@ use super::acpireg::{
     GAS_SYSTEM_IOSPACE, GAS_SYSTEM_MEMORY, SSDT_SIG, acpi_adr_pcidev, acpi_adr_pcifun,
     acpi_pci_bus, acpi_pci_dev, acpi_pci_fn, acpi_pci_reg, acpi_pci_seg, acpi_pm1_slp_typx,
 };
-use super::acpiutil::acpi_checksum;
 use super::acpivar::{
     ACPI_IOREAD, ACPI_IOWRITE, ACPIREG_GPE_EN, ACPIREG_GPE_STS, ACPIREG_GPE0_EN, ACPIREG_GPE0_STS,
     ACPIREG_GPE1_EN, ACPIREG_GPE1_STS, ACPIREG_MAXREG, ACPIREG_PM1_CNT, ACPIREG_PM1_EN,
     ACPIREG_PM1_STS, ACPIREG_PM1A_CNT, ACPIREG_PM1A_EN, ACPIREG_PM1A_STS, ACPIREG_PM1B_CNT,
     ACPIREG_PM1B_EN, ACPIREG_PM1B_STS, ACPIREG_PM2_CNT, ACPIREG_SMICMD, AcpiAttachArgs, AcpiId,
-    AcpiPm, AcpiQ, AcpiRegMap, AcpiSleeptype, AcpiSoftc, AcpiSpace, AcpiTaskq, AcpiTaskqList,
-    AcpiThread, AcpiWakeq, GPE_EDGE, GPE_LEVEL, GpeArg, GpeBlock, GpeHandler, SCFLAG_OPEN,
-    WAKEGPE_GPIO, WAKEGPE_NONE, WAKEGPE_PWRBTN, WAKEGPE_RTC, WAKEGPE_SLPBTN,
+    AcpiPm, AcpiQ, AcpiQList, AcpiRegMap, AcpiSleeptype, AcpiSoftc, AcpiSpace, AcpiTaskq,
+    AcpiTaskqList, AcpiThread, AcpiWakeq, GPE_EDGE, GPE_LEVEL, GpeArg, GpeBlock, GpeHandler,
+    SCFLAG_OPEN, WAKEGPE_GPIO, WAKEGPE_NONE, WAKEGPE_PWRBTN, WAKEGPE_RTC, WAKEGPE_SLPBTN,
 };
 use super::amltypes::{
     AML_OBJTYPE_BUFFER, AML_OBJTYPE_DEVICE, AML_OBJTYPE_INTEGER, AML_OBJTYPE_NAMEREF,
     AML_OBJTYPE_OBJREF, AML_OBJTYPE_PACKAGE, AML_OBJTYPE_POWERRSRC, AML_OBJTYPE_PROCESSOR,
-    AML_OBJTYPE_STRING, AML_OBJTYPE_THERMZONE, AcpiGpio, AcpiPci, AmlValue, AmlValueRef, NodeId,
+    AML_OBJTYPE_STRING, AML_OBJTYPE_THERMZONE, AcpiGpio, AcpiPci, AcpiPciList, AmlValue,
+    AmlValueRef, NodeId,
 };
 use super::dsdt::{
     AML_BUSY, AML_WALK_PRE, AcpiResource, LR_DWORD, LR_EXTIRQ, LR_EXTIRQ_MODE, LR_EXTIRQ_POLARITY,
@@ -352,14 +355,6 @@ pub struct AcpiGpioEvent {
     pin: u16,
 }
 
-/// A table `acpi_maptable` validated and copied: its id and its bytes.
-struct TableCopy {
-    /// `q_id`.
-    id: i32,
-    /// `q_data`: the header's `length` bytes.
-    data: Vec<u8>,
-}
-
 /// `sc_lck` (`"acpilk"`): the lock of the AML interpreter's values and namespace, and of
 /// acpi0's lists.
 pub static ACPI_LCK: RawRwlock = RawRwlock::new("acpilk");
@@ -397,11 +392,11 @@ pub static ACPIWQPOOL: BoxPool<AcpiTaskq> = BoxPool::new();
 /// add to it (the SCI, a GPIO event): a mutex at `IPL_BIO`, the C's `splbio`.
 static ACPI_TASKQ: Mutexed<OwnedSlist<AcpiTaskqList>> = Mutexed::new(IPL_BIO, OwnedSlist::new());
 
-/// `acpi_pcidevs`: the PCI devices the namespace describes (`acpi_getpci`).
-static ACPI_PCIDEVS: Guarded<Vec<&'static AcpiPci>> = Guarded::new_static(&ACPI_LCK, Vec::new());
-/// `acpi_pcirootdevs`: the PCI host bridges.
-static ACPI_PCIROOTDEVS: Guarded<Vec<&'static AcpiPci>> =
-    Guarded::new_static(&ACPI_LCK, Vec::new());
+/// `acpi_pcidevs`: the PCI devices the namespace describes (`acpi_getpci`), their leaked
+/// `M_DEVBUF` records linked through `next`.
+static ACPI_PCIDEVS: Guarded<List<AcpiPciList>> = Guarded::new_static(&ACPI_LCK, List::new());
+/// `acpi_pcirootdevs`: the PCI host bridges, the same way.
+static ACPI_PCIROOTDEVS: Guarded<List<AcpiPciList>> = Guarded::new_static(&ACPI_LCK, List::new());
 
 /// `tblid` (`acpi_maptable`'s): the id of the last table copied.
 static TBLID: AtomicI32 = AtomicI32::new(0);
@@ -970,6 +965,7 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
             }
             // The host bridge's record names no node (the C leaves `pci->node` NULL).
             let pci = acpi_pci_leak(AcpiPci {
+                next: ListEntry::new(),
                 node: None,
                 device: OnceStatic::new(),
                 sub: bus,
@@ -987,7 +983,7 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
             if let Some(n) = aml_node_mut(w, node) {
                 n.pci = Some(pci);
             }
-            ACPI_PCIROOTDEVS.get_mut(w).push(pci);
+            ACPI_PCIROOTDEVS.get_mut(w).insert_tail(pci);
         }
         return 0;
     }
@@ -1034,6 +1030,7 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
         -1
     };
     let pci = acpi_pci_leak(AcpiPci {
+        next: ListEntry::new(),
         node: Some(node),
         device: OnceStatic::new(),
         sub,
@@ -1051,7 +1048,7 @@ fn acpi_getpci(w: &mut AmlLock, node: NodeId) -> i32 {
     if let Some(n) = aml_node_mut(w, node) {
         n.pci = Some(pci);
     }
-    ACPI_PCIDEVS.get_mut(w).push(pci);
+    ACPI_PCIDEVS.get_mut(w).insert_tail(pci);
 
     if bridge {
         // Continue scanning
@@ -1067,7 +1064,6 @@ fn acpi_pcidev(w: &AmlLock, bus: i32, dev: i32, fun: i32) -> Option<&'static Acp
     ACPI_PCIDEVS
         .get(w)
         .iter()
-        .copied()
         .find(|p| p.bus == bus && p.dev == dev && p.fun == fun)
 }
 
@@ -1202,14 +1198,14 @@ pub fn acpi_pciroots_attach(w: &mut AmlLock, dev: &DevRef, pba: &mut PciBusArgs,
     // EX_NOWAIT) before each bus: kept visible (the module docs).
     let _ = unported!("acpi_pciroots_attach: extent_alloc_region (pba_busex)");
 
-    let mut i = 0;
-    while let Some(pdev) = ACPI_PCIROOTDEVS.get(w).get(i).copied() {
+    let mut next = ACPI_PCIROOTDEVS.get(w).first();
+    while let Some(pdev) = next {
         pba.bus = pdev.bus as u32;
         let args: &PciBusArgs = pba;
         w.unlocked(|| {
             let _ = config_found(dev, &Aux::Typed(args), Some(pr));
         });
-        i += 1;
+        next = List::<AcpiPciList>::next(pdev);
     }
 }
 
@@ -1360,9 +1356,8 @@ pub fn acpi_register_gsb(w: &mut AmlLock, devnode: NodeId) {
 /// parsed, the sleep states, the GPEs, and acpi0's own lines up to its wakeup devices;
 /// `false` when the attach stops there (the line printed says why).
 fn acpi_attach_tables(w: &mut AmlLock, sc: &AcpiSoftc, base: u64) -> bool {
-    let Some(rsdp) =
-        acpi_copy(base, size_of::<AcpiRsdp>()).and_then(|b| pod_from_bytes::<AcpiRsdp>(&b))
-    else {
+    let mut b = [0u8; size_of::<AcpiRsdp>()];
+    let Some(rsdp) = acpi_read(base, &mut b).and_then(|()| pod_from_bytes::<AcpiRsdp>(&b)) else {
         kprintf!(": can't map memory\n");
         return false;
     };
@@ -1449,12 +1444,12 @@ fn acpi_attach_tables(w: &mut AmlLock, sc: &AcpiSoftc, base: u64) -> bool {
     }
 
     // Load SSDT's
-    let mut i = 0;
-    while let Some(entry) = sc.sc_tables.get(w).get(i).copied() {
+    let mut next = sc.sc_tables.get(w).first();
+    while let Some(entry) = next {
         if entry.q_table.starts_with(SSDT_SIG) {
             acpi_parse_aml(w, None, table_aml(entry.q_table));
         }
-        i += 1;
+        next = List::<AcpiQList>::next(entry);
     }
 
     // Perform post-parsing fixups
@@ -1539,8 +1534,8 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
     }
 
     // Attach table-defined devices
-    let mut i = 0;
-    while let Some(entry) = sc.sc_tables.get(&w).get(i).copied() {
+    let mut next = sc.sc_tables.get(&w).first();
+    while let Some(entry) = next {
         let mut aaa = AcpiAttachArgs::new();
         aaa.dmat = sc.sc_ci_dmat;
         aaa.table = Some(entry.q_table);
@@ -1552,7 +1547,7 @@ pub fn acpi_attach_common<G: ProcGlue>(sc: &'static AcpiSoftc, base: u64) {
                 Some(&acpi_submatch),
             );
         });
-        i += 1;
+        next = List::<AcpiQList>::next(entry);
     }
 
     // initialize runtime environment
@@ -1665,44 +1660,79 @@ pub fn acpi_print(aux: &Aux<'_>, pnp: Option<&[u8]>) -> i32 {
     UNCONF
 }
 
-/// `len` bytes of firmware memory at `pa`, copied out of `acpi_map`'s window; `None` when
-/// it cannot be mapped or the copy cannot be allocated.
-fn acpi_copy(pa: u64, len: usize) -> Option<Vec<u8>> {
-    let m = acpi_map(pa, len).ok()?;
-    let mut v = Vec::new();
-    let copied = v.try_reserve_exact(len).is_ok();
-    if copied {
-        v.extend((0..len).map(|i| m.read_at::<u8>(i)));
-    }
+/// `out.len()` bytes of firmware memory at `pa` read through `acpi_map`'s window into the
+/// caller's buffer (a header, the RSDP: read from the mapping, as the C's casts of
+/// `handle.va`); `None` when it cannot be mapped.
+fn acpi_read(pa: u64, out: &mut [u8]) -> Option<()> {
+    let m = acpi_map(pa, out.len()).ok()?;
+    mapped_read(&m, out);
     acpi_unmap(m);
-    copied.then_some(v)
+    Some(())
+}
+
+/// The first `out.len()` bytes of the mapping `m`.
+fn mapped_read(m: &Mmio<Untyped>, out: &mut [u8]) {
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = m.read_at::<u8>(i);
+    }
 }
 
 /// `acpi_maptable`'s mapping, validation and copy: the table at `addr` if its signature
-/// (and OEM ids, when given) match, numbered with the next `tblid`.
+/// (and OEM ids, when given) match, its header's `length` bytes copied into an `M_DEVBUF`
+/// block (`malloc(sizeof(*entry) + len, M_DEVBUF, M_NOWAIT)`'s `q_data`). The caller numbers
+/// it ([`next_tblid`]) once its entry exists.
 fn acpi_maptable_copy(
     sc: &AcpiSoftc,
     addr: u64,
     sig: Option<&[u8]>,
     oem: Option<&[u8]>,
     tbl: Option<&[u8]>,
-) -> Option<TableCopy> {
+) -> Option<MArray<u8>> {
     let hlen = size_of::<AcpiTableHeader>();
 
     // Check if we can map address
     if addr == 0 {
         return None;
     }
-    let hdr = acpi_copy(addr, hlen).and_then(|h| table_header(&h))?;
-    let len = hdr.length as usize;
+    let mut h = [0u8; size_of::<AcpiTableHeader>()];
+    acpi_read(addr, &mut h)?;
+    let len = table_header(&h)?.length as usize;
     if len < hlen {
         // Shorter than its own header (docs/OPENBSD_BUGS.md row 435).
         return None;
     }
 
     // Validate length/checksum
-    let data = acpi_copy(addr, len)?;
-    if acpi_checksum(&data) != 0 {
+    let m = acpi_map(addr, len).ok()?;
+    mapped_read(&m, &mut h);
+    let copy = table_check(sc, &m, len, &h, sig, oem, tbl).and_then(|()| {
+        // Allocate copy
+        MArray::new(M_DEVBUF, M_NOWAIT, len, |i| m.read_at::<u8>(i))
+    });
+    acpi_unmap(m);
+    copy
+}
+
+/// `++tblid`: the id of the next table copied.
+fn next_tblid() -> i32 {
+    TBLID.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The checks `acpi_maptable` makes on the table mapped at `m` (`len` bytes, its header
+/// `h` read from the same mapping): the checksum (a mismatch is printed, not refused) and
+/// the signature and OEM ids asked for; `None` when one of those differs.
+fn table_check(
+    sc: &AcpiSoftc,
+    m: &Mmio<Untyped>,
+    len: usize,
+    h: &[u8],
+    sig: Option<&[u8]>,
+    oem: Option<&[u8]>,
+    tbl: Option<&[u8]>,
+) -> Option<()> {
+    let hdr = table_header(h)?;
+    let sum = (0..len).fold(0u8, |s, i| s.wrapping_add(m.read_at::<u8>(i)));
+    if sum != 0 {
         kprintf!(
             "\n{}: {} checksum error",
             devname(sc),
@@ -1716,17 +1746,14 @@ fn acpi_maptable_copy(
     {
         return None;
     }
-
-    // Allocate copy
-    Some(TableCopy {
-        id: TBLID.fetch_add(1, Ordering::Relaxed) + 1,
-        data,
-    })
+    Some(())
 }
 
 /// `acpi_maptable(sc, addr, sig, oem, tbl, flag)`: copies the table at physical address
 /// `addr`, if its signature (and OEM ids, when given) match, into an entry that goes at
-/// the head of `sc_tables` (`flag` < 0), its tail (`flag` > 0), or nowhere.
+/// the head of `sc_tables` (`flag` < 0), its tail (`flag` > 0), or nowhere; the entry and
+/// its copy are `M_DEVBUF` blocks kept for good (with `flag` 0 too: the one caller that
+/// frees its copy, `acpi_loadtables`, uses [`acpi_maptable_copy`]).
 pub fn acpi_maptable(
     w: &mut AmlLock,
     sc: &AcpiSoftc,
@@ -1735,17 +1762,26 @@ pub fn acpi_maptable(
     oem: Option<&[u8]>,
     tbl: Option<&[u8]>,
     flag: i32,
-) -> Option<AcpiQ> {
-    let copy = acpi_maptable_copy(sc, addr, sig, oem, tbl)?;
-    let entry = AcpiQ {
-        q_id: copy.id,
-        q_table: copy.data.leak(),
-    };
+) -> Option<&'static AcpiQ> {
+    let data = acpi_maptable_copy(sc, addr, sig, oem, tbl)?;
+    // The record, then the bytes kept in it: no record frees the copy (`data` dropped).
+    let mut entry = MBox::new(
+        M_DEVBUF,
+        M_NOWAIT,
+        AcpiQ {
+            q_next: ListEntry::new(),
+            q_id: 0,
+            q_table: &[],
+        },
+    )?;
+    entry.q_id = next_tblid();
+    entry.q_table = MArray::leak(data);
+    let entry: &'static AcpiQ = MBox::leak(entry);
 
     if flag < 0 {
-        sc.sc_tables.get_mut(w).push_front(entry);
+        sc.sc_tables.get_mut(w).insert_head(entry);
     } else if flag > 0 {
-        sc.sc_tables.get_mut(w).push_back(entry);
+        sc.sc_tables.get_mut(w).insert_tail(entry);
     }
     Some(entry)
 }
@@ -1764,8 +1800,10 @@ pub fn acpi_loadtables(w: &mut AmlLock, sc: &AcpiSoftc, rsdp: &AcpiRsdp) -> i32 
         kprintf!("couldn't map {}\n", what);
         return Errno::ENOMEM as i32;
     };
+    // The C's `acpi_maptable(.., 0)` numbers the root table too.
+    let _ = next_tblid();
 
-    for addr in sdt_entries(&sdt.data, width) {
+    for addr in sdt_entries(&sdt, width) {
         let _ = acpi_maptable(w, sc, addr, None, None, None, 1);
     }
 
@@ -2393,7 +2431,7 @@ pub fn acpi_enable_rungpes(w: &AmlLock, sc: &AcpiSoftc) {
 /// from `state`.
 pub fn acpi_enable_wakegpes(w: &AmlLock, sc: &AcpiSoftc, state: i32) {
     for wentry in sc.sc_wakedevs.get(w) {
-        if wentry.q_enabled != 0 && state <= wentry.q_state {
+        if wentry.q_enabled.load(Ordering::Relaxed) != 0 && state <= wentry.q_state {
             acpi_enable_onegpe(sc, wentry.q_gpe);
         }
     }
@@ -2458,11 +2496,12 @@ fn acpi_foundprw(w: &mut AmlLock, sc: &AcpiSoftc, node: NodeId) -> i32 {
 
     let pkg = aml_evalnode(w, Some(node), &[]).ok();
     let mut wq = AcpiWakeq {
+        q_next: ListEntry::new(),
         q_node: parent,
         q_wakepkg: pkg.clone(),
         q_gpe: -1,
         q_state: 0,
-        q_enabled: 0,
+        q_enabled: AtomicI32::new(0),
     };
 
     // Get GPE of wakeup device, and lowest sleep level
@@ -2480,18 +2519,24 @@ fn acpi_foundprw(w: &mut AmlLock, sc: &AcpiSoftc, node: NodeId) -> i32 {
         {
             wq.q_state = v.v_integer(w) as i32;
         }
-        wq.q_enabled = 0;
+        *wq.q_enabled.get_mut() = 0;
     }
-    sc.sc_wakedevs.get_mut(w).push(wq);
+    // `malloc(sizeof(struct acpi_wakeq), M_DEVBUF, M_NOWAIT | M_ZERO)`: none, no record.
+    let Some(wq) = MBox::new(M_DEVBUF, M_NOWAIT, wq) else {
+        return 0;
+    };
+    sc.sc_wakedevs.get_mut(w).insert_tail(MBox::leak(wq));
     0
 }
 
 /// `acpi_toggle_wakedev(sc, node, enable)`: lets device `node` wake the machine, or not; 0,
 /// or -1 when it cannot wake it.
 pub fn acpi_toggle_wakedev(w: &mut AmlLock, sc: &AcpiSoftc, node: NodeId, enable: i32) -> i32 {
-    for wentry in sc.sc_wakedevs.get_mut(w).iter_mut() {
+    for wentry in sc.sc_wakedevs.get_mut(w).iter() {
         if wentry.q_node == Some(node) {
-            wentry.q_enabled = i32::from(enable != 0);
+            wentry
+                .q_enabled
+                .store(i32::from(enable != 0), Ordering::Relaxed);
             return 0;
         }
     }
@@ -3561,17 +3606,35 @@ mod tests {
         rsdp[at..at + 8].copy_from_slice(&(b + 0x100).to_le_bytes());
         poke(b, &rsdp);
 
-        let rsdp = acpi_copy(b, size_of::<AcpiRsdp>())
-            .and_then(|r| pod_from_bytes::<AcpiRsdp>(&r))
+        let mut r = [0u8; size_of::<AcpiRsdp>()];
+        let rsdp = acpi_read(b, &mut r)
+            .and_then(|()| pod_from_bytes::<AcpiRsdp>(&r))
             .expect("rsdp");
         let first = TBLID.load(Ordering::Relaxed);
+        let (out, (reqs, _)) = (
+            testutil::malloc_out(M_DEVBUF),
+            testutil::malloc_requests(M_DEVBUF),
+        );
         assert_eq!(acpi_loadtables(&mut m.w, m.sc, &rsdp), 0);
         assert_eq!(listed(&m), [*b"FACP", *b"SSDT", *b"APIC"]);
+        // The copies are M_DEVBUF, as the C's (acpi.c:1451): each kept table a record and
+        // its bytes, held for good; the XSDT's copy made and freed again (its free(9)).
+        let kept: usize =
+            m.sc.sc_tables
+                .get(&m.w)
+                .iter()
+                .map(|q| q.q_table.len())
+                .sum();
+        assert_eq!(
+            testutil::malloc_out(M_DEVBUF) - out,
+            (kept + 3 * size_of::<AcpiQ>()) as i64
+        );
+        assert_eq!(testutil::malloc_requests(M_DEVBUF).0 - reqs, 1 + 3 * 2);
         // Each copy takes the next id, the XSDT's (kept in no list) first.
         let ids: Vec<i32> = m.sc.sc_tables.get(&m.w).iter().map(|q| q.q_id).collect();
         assert_eq!(ids, [first + 2, first + 3, first + 4]);
         // A copy is the whole table, the header's length.
-        let apic = m.sc.sc_tables.get(&m.w)[2];
+        let apic = m.sc.sc_tables.get(&m.w).iter().nth(2).expect("APIC");
         assert_eq!(apic.q_table.len(), hlen as usize + 4);
         assert_eq!(table_aml(apic.q_table), &[1, 2, 3, 4]);
 

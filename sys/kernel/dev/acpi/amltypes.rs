@@ -84,6 +84,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use hal::ds::list::ListEntry;
 use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
@@ -1073,6 +1074,8 @@ impl Default for AmlValue {
 /// `struct acpi_pci`: what `acpi.c` learns about a PCI device the namespace describes,
 /// filled before the record is shared (`acpi_getpci`) and then leaked: the C never frees one.
 pub struct AcpiPci {
+    /// `next`: the link in `acpi_pcidevs` or `acpi_pcirootdevs` (`acpi.rs`).
+    pub next: ListEntry<AcpiPci>,
     /// `node`; `None` for a host bridge's record (the C leaves it NULL).
     pub node: Option<NodeId>,
     /// `device`: the attached driver, set once when there is one.
@@ -1100,6 +1103,11 @@ pub struct AcpiPci {
     /// `d3cold`.
     pub d3cold: i32,
 }
+
+hal::list_adapter!(
+    /// `TAILQ_HEAD(, acpi_pci)` through `next`: `acpi_pcidevs` and `acpi_pcirootdevs`.
+    pub AcpiPciList: AcpiPci, next
+);
 
 /// `struct aml_node`: a name in the ACPI namespace, in the interpreter's slab.
 pub struct AmlNode {

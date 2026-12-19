@@ -63,10 +63,17 @@
 //!   the lists are built by `acpi_getdevlist` and dropped by `acpi_freedevlist`, never
 //!   shared; a device is its node's [`NodeId`].
 //! - `struct acpi_q` is [`AcpiQ`], the table's id and its bytes (a `&'static [u8]` of its
-//!   header's length: the copy `acpi_maptable` makes is never freed, as in C), kept by value
-//!   in acpi0's table list ([`AcpiSoftc::sc_tables`], a `VecDeque` under the interpreter's
-//!   lock: the DSDT goes to its head, the rest to its tail, both O(1) as the C's
-//!   `SIMPLEQ`), where LZ linked a raw `q_table` pointer and a `SIMPLEQ` entry.
+//!   header's length: the copy `acpi_maptable` makes, an `M_DEVBUF` `MArray` leaked, as the
+//!   C never frees it), a record of its own (`M_DEVBUF`, leaked) linked on acpi0's table
+//!   list ([`AcpiSoftc::sc_tables`], a `hal` [`List`] under the interpreter's lock: the DSDT
+//!   goes to its head, the rest to its tail, both O(1) as the C's `SIMPLEQ`), where LZ
+//!   linked a raw `q_table` pointer and a `SIMPLEQ` entry (N7.11b: a `VecDeque` of `M_TEMP`
+//!   before). The C's one block per table (`sizeof(*entry) + len`) is two here, the record
+//!   and the bytes: a record with a tail of any length is not a Rust type.
+//! - `struct acpi_wakeq` is [`AcpiWakeq`], an `M_DEVBUF` record leaked on
+//!   [`AcpiSoftc::sc_wakedevs`] (a `hal` [`List`], N7.11b), whose `q_enabled`, the one
+//!   member `acpi_toggle_wakedev` changes in place, is an atomic (written under the
+//!   interpreter's lock, as the C's).
 //! - The softc holds each member inside what guards it: what the interpreter and the
 //!   thread read and write (the tables, the wakeup devices, the GPE handlers) in
 //!   [`Guarded`] cells of `ACPI_LCK` (the C's `sc_lck`), what attach computes once (the
@@ -89,11 +96,11 @@
 //!   C's 32 bytes, so `vmstat -m`'s `acpiwqpl` row is OpenBSD's (the session's decision on
 //!   part C's review); a compile-time check keeps it there.
 
-use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32};
 
 use hal::dev::mmio::{DevCache, Mmio, RegBlock, Untyped};
+use hal::ds::list::{List, ListEntry};
 use hal::ds::owned::SlistLink;
 use hal::mem::malloc::{MArc, MArray};
 use hal::mem::pool::{AnyArc, BoxPool, Pooled};
@@ -161,14 +168,22 @@ pub const GL_BIT_PENDING: u32 = 0x01;
 /// `GL_BIT_OWNED`.
 pub const GL_BIT_OWNED: u32 = 0x02;
 
-/// `struct acpi_q`: a table `acpi_maptable` copied, in acpi0's list (`sc_tables`).
-#[derive(Clone, Copy)]
+/// `struct acpi_q`: a table `acpi_maptable` copied, in acpi0's list (`sc_tables`); a
+/// leaked `M_DEVBUF` record.
 pub struct AcpiQ {
+    /// `q_next`: the link in `sc_tables`.
+    pub q_next: ListEntry<AcpiQ>,
     /// `q_id`: the table's index, also the DDB handle `Load` returns.
     pub q_id: i32,
-    /// `q_table`: the copy of the table (`struct acpi_table_header` first), for good.
+    /// `q_table`: the copy of the table (`struct acpi_table_header` first), for good (an
+    /// `M_DEVBUF` block, the C's `q_data`).
     pub q_table: &'static [u8],
 }
+
+hal::list_adapter!(
+    /// `SIMPLEQ_HEAD(, acpi_q)` through `q_next`: `sc_tables`.
+    pub AcpiQList: AcpiQ, q_next
+);
 
 /// `ACPI_TRAMPOLINE`: the page the wakeup code runs from (amd64's resume path, N10).
 pub const ACPI_TRAMPOLINE: usize = 19 * PAGE_SIZE;
@@ -392,8 +407,11 @@ hal::slist_adapter!(
     pub AcpiTaskqList: AcpiTaskq, next
 );
 
-/// `struct acpi_wakeq`: a device that can wake the machine (`_PRW`).
+/// `struct acpi_wakeq`: a device that can wake the machine (`_PRW`); a leaked `M_DEVBUF`
+/// record on `sc_wakedevs`.
 pub struct AcpiWakeq {
+    /// `q_next`: the link in `sc_wakedevs`.
+    pub q_next: ListEntry<AcpiWakeq>,
     /// `q_node`: the device.
     pub q_node: Option<NodeId>,
     /// `q_wakepkg`: its `_PRW` package.
@@ -402,9 +420,14 @@ pub struct AcpiWakeq {
     pub q_gpe: i32,
     /// `q_state`: the deepest sleep state it wakes the machine from.
     pub q_state: i32,
-    /// `q_enabled`.
-    pub q_enabled: i32,
+    /// `q_enabled`: changed in place by `acpi_toggle_wakedev`, under the interpreter's lock.
+    pub q_enabled: AtomicI32,
 }
+
+hal::list_adapter!(
+    /// `SIMPLEQ_HEAD(, acpi_wakeq)` through `q_next`: `sc_wakedevs`.
+    pub AcpiWakeqList: AcpiWakeq, q_next
+);
 
 /// `struct acpi_reg_map`: one fixed register the FADT names (without `ioh`: the module
 /// docs).
@@ -521,9 +544,9 @@ pub struct AcpiSoftc {
     /// `sc_fadt`: the FADT, copied (zero-filled past a short table).
     pub sc_fadt: OnceStatic<AcpiFadt>,
     /// `sc_tables`: every table loaded.
-    pub sc_tables: Guarded<VecDeque<AcpiQ>>,
+    pub sc_tables: Guarded<List<AcpiQList>>,
     /// `sc_wakedevs`.
-    pub sc_wakedevs: Guarded<Vec<AcpiWakeq>>,
+    pub sc_wakedevs: Guarded<List<AcpiWakeqList>>,
     /// `sc_hw_reduced`.
     pub sc_hw_reduced: AtomicI32,
     /// `sc_facs`: shared with the firmware.
@@ -593,8 +616,8 @@ impl AcpiSoftc {
             sc_cc_dmat,
             sc_ci_dmat,
             sc_fadt: OnceStatic::new(),
-            sc_tables: Guarded::new_static(&ACPI_LCK, VecDeque::new()),
-            sc_wakedevs: Guarded::new_static(&ACPI_LCK, Vec::new()),
+            sc_tables: Guarded::new_static(&ACPI_LCK, List::new()),
+            sc_wakedevs: Guarded::new_static(&ACPI_LCK, List::new()),
             sc_hw_reduced: AtomicI32::new(0),
             sc_facs: OnceStatic::new(),
             sc_pmregs: OnceStatic::new(),
