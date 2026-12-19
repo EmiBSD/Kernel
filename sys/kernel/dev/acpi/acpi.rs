@@ -74,7 +74,9 @@
 //!   reads 0 and a write goes nowhere, as in LZ; hardware-reduced ACPI (QEMU's arm64 `virt`
 //!   machine's FADT is) emulates `PM1A_STS`, `PM1A_CNT` and `PM1B_CNT` through `acpi_gasio`.
 //!   `acpi_map_pmregs` starts every register from address 0, where the C keeps the previous
-//!   register's for a block an ACPI 1.0 FADT leaves out (row 439).
+//!   register's for a block an ACPI 1.0 FADT leaves out (row 439); an extended block whose
+//!   access size no `int` shift can give (31 and up, undefined in the C) has no width (row
+//!   441).
 //! - `acpi_attach_common` with no DSDT prints " !DSDT" and parses nothing (the C dereferences
 //!   NULL, row 437).
 //! - The `#ifdef __arm64__` (`ECTC`, `acpisectwo`) and `#if defined(__amd64__) ||
@@ -1873,12 +1875,19 @@ pub fn acpi_write_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32, regval: i32) {
 }
 
 /// An `x_*_blk` register of the FADT: its address and access width (`1 << access_size`).
+/// A width the shift cannot give (`access_size` 31 and up, which the C's `int` shift leaves
+/// undefined) is 0: no width (`docs/OPENBSD_BUGS.md` row 441).
 fn gas_reg(g: AcpiGas) -> (u64, i32) {
-    ({ g.address }, 1 << g.access_size)
+    let access = 1i32
+        .checked_shl(u32::from(g.access_size))
+        .filter(|&a| a > 0)
+        .unwrap_or(0);
+    ({ g.address }, access)
 }
 
 /// `acpi_map_pmregs(sc)`: records the power-management registers the FADT names (their
-/// mapping through `sc_iot` is amd64's: the module docs).
+/// mapping through `sc_iot` is amd64's: the module docs). An enable register's address is
+/// its block's plus half the block, wrapping as the C's `bus_addr_t`.
 pub fn acpi_map_pmregs(sc: &AcpiSoftc) {
     let f = sc.fadt();
     let rev3 = f.hdr.revision >= 3;
@@ -1911,7 +1920,7 @@ pub fn acpi_map_pmregs(sc: &AcpiSoftc) {
                 size = i32::from(f.pm1_evt_len >> 1);
                 (addr, access) = blk(f.pm1a_evt_blk, f.x_pm1a_evt_blk, 2);
                 if reg == ACPIREG_PM1A_EN && addr != 0 {
-                    addr += size as u64;
+                    addr = addr.wrapping_add(size as u64);
                     name = "pm1a_en";
                 }
             }
@@ -1925,7 +1934,7 @@ pub fn acpi_map_pmregs(sc: &AcpiSoftc) {
                 size = i32::from(f.pm1_evt_len >> 1);
                 (addr, access) = blk(f.pm1b_evt_blk, f.x_pm1b_evt_blk, 2);
                 if reg == ACPIREG_PM1B_EN && addr != 0 {
-                    addr += size as u64;
+                    addr = addr.wrapping_add(size as u64);
                     name = "pm1b_en";
                 }
             }
@@ -1945,7 +1954,7 @@ pub fn acpi_map_pmregs(sc: &AcpiSoftc) {
                 size = i32::from(f.gpe0_blk_len >> 1);
                 (addr, access) = blk(f.gpe0_blk, f.x_gpe0_blk, 1);
                 if reg == ACPIREG_GPE0_EN && addr != 0 {
-                    addr += size as u64;
+                    addr = addr.wrapping_add(size as u64);
                     name = "gpe0_en";
                 }
             }
@@ -1954,7 +1963,7 @@ pub fn acpi_map_pmregs(sc: &AcpiSoftc) {
                 size = i32::from(f.gpe1_blk_len >> 1);
                 (addr, access) = blk(f.gpe1_blk, f.x_gpe1_blk, 1);
                 if reg == ACPIREG_GPE1_EN && addr != 0 {
-                    addr += size as u64;
+                    addr = addr.wrapping_add(size as u64);
                     name = "gpe1_en";
                 }
             }
@@ -3632,6 +3641,48 @@ mod tests {
         assert_eq!(acpi_read_pmreg(m.sc, ACPIREG_GPE_EN, 3), 0);
         assert_eq!(acpi_enable(m.sc), Err(Errno::ETIMEDOUT));
         assert_eq!(acpi_interrupt(m.sc), 0);
+        drop(m);
+
+        // A revision 3 FADT with the extended blocks only, as a firmware may write them: an
+        // access size no shift can give (row 441: no width, the C's int shift is undefined)
+        // and addresses at the top of the space (the enable halves wrap, as the C's
+        // bus_addr_t; the C's int addr keeps the low word).
+        let m = machine();
+        let gas = |access_size: u8, addr: u64| {
+            let mut g = [0u8; 12];
+            g[1] = 32;
+            g[3] = access_size;
+            g[4..].copy_from_slice(&addr.to_le_bytes());
+            g
+        };
+        let mut fb = FadtBody::new();
+        fb.put(offset_of!(AcpiFadt, pm1_evt_len), &[4])
+            .put(offset_of!(AcpiFadt, pm1_cnt_len), &[2])
+            .put(offset_of!(AcpiFadt, gpe0_blk_len), &[8])
+            .put(offset_of!(AcpiFadt, x_pm1a_evt_blk), &gas(0x40, u64::MAX))
+            .put(
+                offset_of!(AcpiFadt, x_pm1a_cnt_blk),
+                &gas(31, 0x1_0000_0404),
+            )
+            .put(offset_of!(AcpiFadt, x_gpe0_blk), &gas(2, u64::MAX - 1));
+        let _ = m.sc.sc_fadt.set(fb.fadt(3));
+        acpi_map_pmregs(m.sc);
+        // (the register, its address, size and width)
+        let rows: &[(i32, i32, i32, i32)] = &[
+            (ACPIREG_PM1A_STS, -1, 2, 0),
+            (ACPIREG_PM1A_EN, 1, 2, 0),
+            (ACPIREG_PM1A_CNT, 0x404, 2, 0),
+            (ACPIREG_GPE0_STS, -2, 4, 4),
+            (ACPIREG_GPE0_EN, 2, 4, 4),
+        ];
+        for &(reg, addr, size, access) in rows {
+            let r = pmreg(m.sc, reg);
+            assert_eq!(
+                (r.addr, r.size, r.access),
+                (addr, size, access),
+                "reg {reg}"
+            );
+        }
     }
 
     #[test]
