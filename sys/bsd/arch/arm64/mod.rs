@@ -953,7 +953,7 @@ impl crate::machine::mpconfig::MpConfig for Machine {
 }
 
 impl crate::machine::fdt::Fdt for Machine {
-    fn fdt_find_cons(name: &[u8]) -> crate::dev::ofw::fdt::FdtNode {
+    fn fdt_find_cons(name: &[u8]) -> Option<kernel::dev::ofw::fdt::FdtNode> {
         arm64::machdep::fdt_find_cons(name)
     }
 

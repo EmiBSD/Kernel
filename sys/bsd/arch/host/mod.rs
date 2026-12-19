@@ -1243,8 +1243,8 @@ impl crate::machine::mpconfig::MpConfig for Machine {
 }
 
 impl crate::machine::fdt::Fdt for Machine {
-    fn fdt_find_cons(_name: &[u8]) -> crate::dev::ofw::fdt::FdtNode {
-        core::ptr::null()
+    fn fdt_find_cons(_name: &[u8]) -> Option<kernel::dev::ofw::fdt::FdtNode> {
+        None
     }
 
     fn stdout_node() -> i32 {

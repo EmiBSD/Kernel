@@ -71,7 +71,6 @@ use kernel::dev::ic::pluart as kpluart;
 use sysdefs::base::types::Paddr;
 
 use crate::dev::ic::com::comopen;
-use crate::dev::ofw::fdt::{FdtReg, fdt_get_reg};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::tty::TtyUio;
 use crate::machine::conf::{cdevsw, cdevsw_set, nchrdev};
@@ -86,6 +85,7 @@ use crate::sys::ttydefaults::TTYDEF_CFLAG;
 use crate::sys::types::{Dev, makedev};
 use crate::sys::uio::Uio;
 use kernel::dev::cons::{CN_MIDPRI, cn_entry, cn_register, cn_select};
+use kernel::dev::ofw::fdt::fdt_get_reg;
 
 pub use kernel::dev::ic::pluart::{Hw, Pl011, Pluart, PluartDriver};
 
@@ -151,14 +151,12 @@ pub fn pluarttty(dev: Dev) -> Option<&'static Tty> {
 /// maps it), in com's character device slot. `ENOMEM` when its registers cannot be mapped,
 /// `ENXIO` when no `com` slot exists, as the C's.
 pub fn pluart_init_cons() -> Result<(), Errno> {
-    let node = fdt_find_cons(b"arm,pl011");
-    if node.is_null() {
+    let Some(node) = fdt_find_cons(b"arm,pl011") else {
         return Ok(());
-    }
-    let mut reg = FdtReg::default();
-    if fdt_get_reg(node, 0, &mut reg).is_err() {
+    };
+    let Ok(reg) = fdt_get_reg(Some(node), 0) else {
         return Ok(());
-    }
+    };
 
     kpluart::pluartcnattach(
         stdout_node(),

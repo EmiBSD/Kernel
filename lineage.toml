@@ -5259,13 +5259,6 @@ native = ["volume_key"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/dev/ofw/fdt.rs"
-lz = ["sys/dev/ofw/fdt.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/ofw/fdt.rs"]
-notes = "N7.2b0: an adapter with LZ's names and signatures over the kernel's reader (kernel::dev::ofw::fdt) and hal::mem::fdtblob, 0 unsafe, forbid on its mod line: the constants, FdtHead, FdtReg and the sixteen OF_* re-exported; FdtNode kept a *const u32 (the installed blob's address plus the kernel's offset, never dereferenced) and thirteen one-line wrappers that convert it (fdt_get_reg keeps its &mut FdtReg, written on success only); the boot trio over hal: fdt_get_size = probe (the magic only), fdt_init = probe, adopt, the kernel's fdt_init, fdt_check_head = probe then the kernel's check of the adopted bytes; its callers unchanged; the write side and the DEBUG printers stay unported (LZ's gap)"
-
-[[module]]
 rust = "sys/hal/mem/fdtblob.rs"
 crate = "hal"
 lz = ["sys/dev/ofw/fdt.rs"]
@@ -5337,12 +5330,6 @@ kind = "renamed"
 lz = "sys/dev/rnd.rs::poolbytes_buf"
 native = ["PoolBuf::new"]
 kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/ofw/openfirm.rs"
-lz = ["sys/dev/ofw/openfirm.rs"]
-status = "inherited"
-notes = "re-exports the OF_* functions fdt.c implements, and OFMAXPARAM; struct ofprobe/ofb_softc (autoconf, M5) and the real-OpenFirmware calls are for machines this kernel does not run on"
 
 [[module]]
 rust = "sys/bsd/dev/pci/auich.rs"

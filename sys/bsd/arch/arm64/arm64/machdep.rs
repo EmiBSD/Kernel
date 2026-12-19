@@ -165,6 +165,13 @@
 //!   the message buffer only, as in the C.
 //! - N7.12b: `lid_action` ([`LID_ACTION`]) is the kernel's (`kernel::base::sysctl`),
 //!   re-exported for this file's `machdep.lidaction` row: its reader, gpiokeys(4), moved.
+//! - N7.14a: the device tree is read through the kernel's reader directly
+//!   (`kernel::dev::ofw::fdt`): a node is `Option<FdtNode>`, `fdt_get_reg` answers the
+//!   `FdtReg`, and `fdt_find_cons` returns the kernel's node (`None` for the C's NULL).
+//!   `bsd`'s adapter (`dev/ofw/fdt.rs`, a node as a pointer into the blob, made and taken
+//!   apart by address arithmetic) is gone; its boot trio is `fdt_init_at` here (`hal`'s
+//!   `fdtblob::probe`, then `adopt`, then the kernel's `fdt_init`) and `fdtblob::probe` for
+//!   `fdt_get_size`.
 
 use core::arch::asm;
 use core::ffi::CStr;
@@ -195,12 +202,6 @@ use crate::arch::arm64::include::reg::Fpreg;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
 use crate::dev::ic::pluart::pluart_init_cons;
-use crate::dev::ofw::fdt::fdt_node_property_int;
-use crate::dev::ofw::fdt::{
-    FdtHead, FdtNode, FdtReg, fdt_child_node, fdt_find_node, fdt_get_reg, fdt_get_size, fdt_init,
-    fdt_is_compatible, fdt_next_node, fdt_node_property,
-};
-use crate::dev::ofw::openfirm::{OF_finddevice, OF_getprop, OF_getproplen};
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
 use crate::kern::kern_malloc::{kmeminit_nkmempages, nkmempages};
 use crate::kern::kern_sysctl::{sysctl_bounded_arr, sysctl_int, sysctl_rdquad, sysctl_rdstring};
@@ -229,7 +230,11 @@ use hal::vm::pmap::{BootstrapParams, KernelImage};
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::arm64::cpu;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
-use kernel::dev::ofw::fdt::fdt_take_property;
+use kernel::dev::ofw::fdt::{
+    FdtHead, FdtNode, FdtReg, OF_finddevice, OF_getprop, OF_getproplen, fdt_child_node,
+    fdt_find_node, fdt_get_reg, fdt_is_compatible, fdt_next_node, fdt_node_property,
+    fdt_node_property_int, fdt_take_property,
+};
 use kernel::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use kernel::vm::km::{KvMap, install_submap};
 use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
@@ -374,7 +379,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
         hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
 
     // The device tree efiboot hands over through `locore0.S` (the C's `config`).
-    if fdt_init(boot.dtb.map_or(ptr::null(), |p| p.as_ptr())) == 0 {
+    if fdt_init_at(boot.dtb.map_or(ptr::null(), |p| p.as_ptr())) == 0 {
         return Err("fdt_init: no device tree");
     }
 
@@ -453,7 +458,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     // rewrote for the frame buffer until 2026-11-26) is still checked below.
     if let Some(dtb) = boot.dtb {
         let va = dtb.as_ptr() as usize;
-        let len = fdt_get_size(dtb.as_ptr());
+        let len = fdtblob::probe(dtb.as_ptr());
         let (kvirt, kphys) = (boot.kernel_virt.as_usize(), boot.kernel_phys.as_usize());
         let image_end = ptr::addr_of!(_end) as usize;
         let ends_by = |end: usize| va.checked_add(len).is_some_and(|e| e <= end);
@@ -614,7 +619,7 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         return Err("getbootinfo: no FDT");
     }
     let fdt = (DIRECT_BASE + config as usize) as *const u8;
-    let size = fdt_get_size(fdt);
+    let size = fdtblob::probe(fdt);
     // SAFETY: as above.
     if size == 0 || !unsafe { bootarg_direct_map(config, config + size as u64) } {
         return Err("getbootinfo: no FDT");
@@ -637,7 +642,7 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     });
     // A blob `fdt_get_size` took by its magic and the kernel's reader refuses is still one
     // the boot cannot read: LZ's message (`fdt_get_size` checked the whole header there).
-    if fdt_init(fdt) == 0 {
+    if fdt_init_at(fdt) == 0 {
         return Err("getbootinfo: no FDT");
     }
 
@@ -648,11 +653,10 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     let mut mmap_desc_size = 0u32;
     let mut mmap_desc_ver = 0u32;
     let mut system_table = 0u64;
-    let node = fdt_find_node(b"/chosen");
-    if !node.is_null() {
+    if let Some(node) = fdt_find_node(b"/chosen") {
         let be32 = |p: &[u8]| u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
         let be64 = |p: &[u8]| u64::from_be_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]);
-        let prop = |name: &[u8]| fdt_node_property(node, name).unwrap_or(&[]);
+        let prop = |name: &[u8]| fdt_node_property(Some(node), name).unwrap_or(&[]);
 
         let p = prop(b"bootargs");
         if !p.is_empty() {
@@ -776,16 +780,14 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
             }
         }
     } else {
-        let node = fdt_find_node(b"/memory");
-        if node.is_null() {
+        let Some(node) = fdt_find_node(b"/memory") else {
             return Err("getbootinfo: no memory specified");
-        }
+        };
         let mut i = 0;
         while memreg.n < NMEMREG {
-            let mut reg = FdtReg::default();
-            if fdt_get_reg(node, i, &mut reg).is_err() {
+            let Ok(reg) = fdt_get_reg(Some(node), i) else {
                 break;
-            }
+            };
             i += 1;
             if reg.size == 0 {
                 continue;
@@ -795,13 +797,11 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     }
 
     // Remove reserved memory.
-    let node = fdt_find_node(b"/reserved-memory");
-    if !node.is_null() {
-        let mut node = fdt_child_node(node);
-        while !node.is_null() {
-            let mut reg = FdtReg::default();
+    if let Some(node) = fdt_find_node(b"/reserved-memory") {
+        let mut node = fdt_child_node(Some(node));
+        while node.is_some() {
             if fdt_node_property(node, b"no-map").is_some()
-                && fdt_get_reg(node, 0, &mut reg).is_ok()
+                && let Ok(reg) = fdt_get_reg(node, 0)
                 && reg.size != 0
             {
                 memreg_remove(&mut memreg, &reg);
@@ -962,17 +962,27 @@ unsafe fn bootarg_direct_map(start: u64, end: u64) -> bool {
     true
 }
 
+/// `fdt_init(fdt)`: the kernel's tree reader over the blob at `fdt`, which `hal` checks (the
+/// header's magic and size, `fdtblob::probe`) and adopts for the kernel's run first; the
+/// tree's version, 0 when `fdt` is null or not a blob (the reader then has no tree).
+fn fdt_init_at(fdt: *const u8) -> i32 {
+    if fdt.is_null() || fdtblob::probe(fdt) == 0 {
+        return kernel::dev::ofw::fdt::fdt_init(None);
+    }
+    kernel::dev::ofw::fdt::fdt_init(fdtblob::adopt())
+}
+
 /// The `reg` (the MPIDR affinity) of each `cpu` node of `/cpus` under boot(8), in tree
 /// order, `MAXCPUS` at most, to `f` with its index; their count.
 fn bootarg_cpus(mut f: impl FnMut(usize, u64)) -> usize {
     let cpus = fdt_find_node(b"/cpus");
-    if cpus.is_null() {
+    if cpus.is_none() {
         return 0;
     }
     let acells = fdt_node_property_int(cpus, b"#address-cells").unwrap_or(2) as usize;
     let mut n = 0;
     let mut node = fdt_child_node(cpus);
-    while !node.is_null() && n < MAXCPUS as usize {
+    while node.is_some() && n < MAXCPUS as usize {
         let is_cpu = fdt_node_property(node, b"device_type")
             .is_some_and(|t| t.starts_with(b"cpu\0") || t == b"cpu");
         if let Some(reg) = fdt_node_property(node, b"reg")
@@ -1251,13 +1261,11 @@ pub fn consinit() {
 /// (`kernel::dev::fdt::simplefb::simplefb_cnattach`, which draws the early console); then USB
 /// keyboards may become the console input device.
 fn simplefb_init_cons() {
-    let node = fdt_find_cons(b"simple-framebuffer");
-    if node.is_null() {
+    let Some(node) = fdt_find_cons(b"simple-framebuffer") else {
         return;
-    }
+    };
 
-    let mut reg = FdtReg::default();
-    let reg = fdt_get_reg(node, 0, &mut reg).ok().map(|()| reg);
+    let reg = fdt_get_reg(Some(node), 0).ok();
     let node = STDOUT_NODE.load(Ordering::Relaxed);
     if simplefb_cnattach::<crate::kern::proc_glue::BsdProcGlue>(node, reg).is_err() {
         return;
@@ -1273,15 +1281,15 @@ pub static STDOUT_NODE: AtomicI32 = AtomicI32::new(0);
 pub static STDOUT_SPEED: AtomicI32 = AtomicI32::new(0);
 
 /// `fdt_find_cons`: the node of the console `/chosen`'s `stdout-path` (or the `serial0`
-/// alias) names, if it is compatible with `name`.
-pub fn fdt_find_cons(name: &[u8]) -> FdtNode {
+/// alias) names, if it is compatible with `name`; `None` for the C's NULL.
+pub fn fdt_find_cons(name: &[u8]) -> Option<FdtNode> {
     let mut alias: &[u8] = b"serial0";
     let mut buf = [0u8; 128];
     let mut stdout: Option<&[u8]> = None;
 
     // First check if "stdout-path" is set.
     let node = fdt_find_node(b"/chosen");
-    if !node.is_null()
+    if node.is_some()
         && let Some(prop) = fdt_node_property(node, b"stdout-path")
         && !prop.is_empty()
     {
@@ -1305,7 +1313,7 @@ pub fn fdt_find_cons(name: &[u8]) -> FdtNode {
     let alias_buf;
     if stdout.is_none() {
         let node = fdt_find_node(b"/aliases");
-        if !node.is_null()
+        if node.is_some()
             && let Some(prop) = fdt_node_property(node, alias)
         {
             alias_buf = prop;
@@ -1321,12 +1329,12 @@ pub fn fdt_find_cons(name: &[u8]) -> FdtNode {
     // Lookup the physical address of the interface.
     if let Some(stdout) = stdout {
         let node = fdt_find_node(stdout);
-        if !node.is_null() && fdt_is_compatible(node, name) {
+        if node.is_some() && fdt_is_compatible(node, name) {
             STDOUT_NODE.store(OF_finddevice(stdout), Ordering::Relaxed);
             return node;
         }
     }
-    ptr::null()
+    None
 }
 
 /// `atoi` of the speed after the colon of `stdout-path`.
