@@ -30,7 +30,6 @@ pub mod db_machdep;
 pub use hal::arch::arm64::include::disklabel;
 pub use hal::arch::arm64::include::elf;
 pub mod exec;
-pub mod fdt;
 pub mod frame;
 pub mod hypervisor;
 pub mod intr;

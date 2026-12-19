@@ -1854,7 +1854,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `virtio_mmio`, a machine-independent driver, gets `struct fdt_attach_args` and
   `fdt_intr_establish` through `machine::fdt` (a generic associated type per machine; amd64
   and the host double have the members but never attach anything with them), and
-  `intr_barrier` joined `machine::intr`. The C's `#if defined(__amd64__)` around forcing MSI
+  `intr_barrier` joined `machine::intr` (both amd64's alone since N7.14a: arm64's drivers
+  establish through `kernel::dev::arm64::intr`). The C's `#if defined(__amd64__)` around forcing MSI
   for virtio is `machine::pci_machdep::PCI_MSI_PER_BRIDGE`. Interrupts: since M13 amd64's
   virtio devices take an MSI-X vector per queue (`msix per-VQ`); arm64's come from the node
   through `ampintc`.

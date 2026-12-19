@@ -32,12 +32,8 @@ pub mod include;
 use core::arch::asm;
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::ptr::NonNull;
-
-pub use self::arm64::intr::NativeIntrHandle;
 
 use crate::machine::bus::{BusAddr, BusSize, BusSpace};
-use crate::machine::cpu::CpuInfo;
 use crate::machine::db_machdep::{DbMachdep, PrFn};
 use crate::sys::proc::ProcExt;
 
@@ -641,10 +637,6 @@ impl Intr for Machine {
     fn splassert_check(wantipl: i32, func: &str) {
         arm64::intr::arm_splassert_check(wantipl, func)
     }
-
-    fn intr_barrier(cookie: NonNull<c_void>) {
-        arm64::intr::intr_barrier(cookie.cast())
-    }
 }
 
 /// No I/O APIC and no MP configuration tables: the x86 ACPI drivers (`acpimadt`,
@@ -749,51 +741,8 @@ impl crate::machine::fdt::Fdt for Machine {
         arm64::bus_space::FDT_CONS_BS_TAG
     }
 
-    fn fdt_intr_establish(
-        node: i32,
-        level: i32,
-        func: crate::machine::intr::IntrFn,
-        arg: *mut c_void,
-        name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        include::fdt::fdt_intr_establish(node, level, func, arg, name).map(NonNull::cast)
-    }
-
-    fn fdt_intr_establish_imap_cpu(
-        node: i32,
-        reg: &[u32],
-        level: i32,
-        ci: Option<&'static CpuInfo>,
-        func: crate::machine::intr::IntrFn,
-        arg: *mut c_void,
-        name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        include::fdt::fdt_intr_establish_imap_cpu(node, reg, level, ci, func, arg, name)
-            .map(NonNull::cast)
-    }
-
-    fn fdt_intr_establish_msi_cpu(
-        node: i32,
-        addr: &mut u64,
-        data: &mut u64,
-        level: i32,
-        ci: Option<&'static CpuInfo>,
-        func: crate::machine::intr::IntrFn,
-        arg: *mut c_void,
-        name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        include::fdt::fdt_intr_establish_msi_cpu(node, addr, data, level, ci, func, arg, name)
-            .map(NonNull::cast)
-    }
-
     fn lid_action() -> i32 {
         arm64::machdep::LID_ACTION.load(core::sync::atomic::Ordering::Relaxed)
-    }
-
-    unsafe fn fdt_intr_disestablish(cookie: NonNull<c_void>) {
-        // SAFETY: the caller's guarantee: the cookie is a `MachineIntrHandle` from
-        // `fdt_intr_establish*`.
-        unsafe { include::fdt::fdt_intr_disestablish(cookie.cast()) }
     }
 }
 

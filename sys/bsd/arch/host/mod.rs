@@ -39,7 +39,6 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::ptr::NonNull;
 use std::eprintln;
 use std::io::Write;
 
@@ -107,25 +106,6 @@ pub struct HostBusSpace;
 /// A host bus space handle: the address that was "mapped".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostBusSpaceHandle(usize);
-
-/// The host's [`NativeIntrHandle`](crate::machine::intr::NativeIntrHandle): the kernel's
-/// handle alone (the host's `intr_barrier` reads no cookie).
-#[repr(C)]
-pub struct NativeIntrHandle {
-    /// The kernel's handle.
-    ih: kernel::dev::arm64::intr::IntrHandle,
-}
-
-impl NativeIntrHandle {
-    /// The handle for the kernel's `ih`.
-    pub fn new(ih: kernel::dev::arm64::intr::IntrHandle) -> Self {
-        NativeIntrHandle { ih }
-    }
-    /// The kernel's handle.
-    pub fn handle(&self) -> kernel::dev::arm64::intr::IntrHandle {
-        self.ih
-    }
-}
 
 /// Where the host pretends kernel virtual space starts (amd64's `VM_MIN_KERNEL_ADDRESS`).
 const HOST_KVA_START: usize = 0xffff_8000_0000_0000;
@@ -729,8 +709,6 @@ impl Intr for Machine {
     }
 
     fn splassert_check(_wantipl: i32, _func: &str) {}
-
-    fn intr_barrier(_cookie: NonNull<c_void>) {}
 }
 
 /// The host's `ioconf`: empty until a test installs one with `Machine::set_ioconf`.
@@ -1025,47 +1003,10 @@ impl crate::machine::fdt::Fdt for Machine {
         HostBusSpace
     }
 
-    fn fdt_intr_establish(
-        _node: i32,
-        _level: i32,
-        _func: crate::machine::intr::IntrFn,
-        _arg: *mut c_void,
-        _name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        None
-    }
-
-    fn fdt_intr_establish_imap_cpu(
-        _node: i32,
-        _reg: &[u32],
-        _level: i32,
-        _ci: Option<&'static crate::machine::cpu::CpuInfo>,
-        _func: crate::machine::intr::IntrFn,
-        _arg: *mut c_void,
-        _name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        None
-    }
-
-    fn fdt_intr_establish_msi_cpu(
-        _node: i32,
-        _addr: &mut u64,
-        _data: &mut u64,
-        _level: i32,
-        _ci: Option<&'static crate::machine::cpu::CpuInfo>,
-        _func: crate::machine::intr::IntrFn,
-        _arg: *mut c_void,
-        _name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        None
-    }
-
     /// `lid_action`'s default in both `machdep.c`s: suspend.
     fn lid_action() -> i32 {
         1
     }
-
-    unsafe fn fdt_intr_disestablish(_cookie: NonNull<c_void>) {}
 }
 
 /// The host has no user mode: no handler is ever entered and there is no trampoline.

@@ -1466,6 +1466,8 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use hal::cpu::intr::{IPL_BIO, IPL_CLOCK, IPL_NET};
+    use hal::mem::malloc::{M_WAITOK, MArc};
+    use hal::mem::pool::AnyArc;
     use sysdefs::base::types::Paddr;
 
     use super::*;
@@ -1512,16 +1514,33 @@ mod tests {
     /// What the handler saw: its argument, the level, the mask, the EOI register.
     static SEEN: Mutex<Vec<(usize, i32, u32, u32)>> = Mutex::new(Vec::new());
 
-    fn record(arg: *mut core::ffi::c_void) -> i32 {
+    /// Records what a handler sees, with `arg` the address or the word it was handed.
+    fn seen(arg: usize) -> i32 {
         if let Some(sc) = *DISPATCHED.lock().unwrap() {
             SEEN.lock().unwrap().push((
-                arg.addr(),
+                arg,
                 hal::cpu::curcpu().cpl(),
                 sc.p.read(PMR),
                 sc.p.read(EOIR),
             ));
         }
         1
+    }
+
+    /// A handler of the C's `NULL` argument: it records the frame's address.
+    fn record(frame: &ClockFrame) -> i32 {
+        seen(core::ptr::from_ref(frame).addr())
+    }
+
+    /// A handler of a softc, here a word: it records the word.
+    fn record_softc(arg: &AnyArc, _irq: &InIrq) -> i32 {
+        seen(arg.downcast_ref::<usize>().copied().unwrap_or(usize::MAX))
+    }
+
+    /// `record_softc` with the softc `word`.
+    fn softc_handler(word: usize) -> IntrHandler {
+        let softc = MArc::new(crate::dev::device::M_DEVBUF, M_WAITOK, word).unwrap();
+        IntrHandler::Shared(record_softc, MArc::erase(softc))
     }
 
     fn establish(
@@ -1577,7 +1596,7 @@ mod tests {
             IST_EDGE_RISING,
             IPL_BIO,
             None,
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(record),
         )
         .unwrap();
         assert_eq!(ih.cpu, 0, "no CPU: the primary one, the attach's");
@@ -1597,15 +1616,7 @@ mod tests {
         assert_eq!(sc.d.read_at::<u32>(icd_isern(45)), 1 << irq_to_reg32bit(45));
         assert_eq!(sc.d.read_at::<u8>(icd_iptrn(45)), 1);
         // A second handler at another level: max and min span both.
-        let ih2 = establish(
-            sc,
-            45,
-            IST_LEVEL_HIGH,
-            IPL_NET,
-            Some(0),
-            IntrHandler::Raw(record, 8),
-        )
-        .unwrap();
+        let ih2 = establish(sc, 45, IST_LEVEL_HIGH, IPL_NET, Some(0), softc_handler(8)).unwrap();
         assert_eq!(iq.irq_max.load(Ordering::Relaxed), IPL_NET.max(IPL_BIO));
         assert_eq!(iq.irq_min.load(Ordering::Relaxed), IPL_NET.min(IPL_BIO));
         // On another CPU: refused, nothing linked.
@@ -1616,7 +1627,7 @@ mod tests {
                 IST_LEVEL_HIGH,
                 IPL_NET,
                 Some(1),
-                IntrHandler::Raw(record, 0)
+                IntrHandler::Frame(record)
             )
             .is_none()
         );
@@ -1629,7 +1640,7 @@ mod tests {
                 IST_EDGE_RISING,
                 IPL_CLOCK,
                 None,
-                IntrHandler::Raw(record, 0)
+                IntrHandler::Frame(record)
             )
             .is_some()
         );
@@ -1660,7 +1671,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             None,
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(record),
         )
         .unwrap();
         let _b = establish(
@@ -1669,7 +1680,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             None,
-            IntrHandler::Raw(record, softc_word),
+            softc_handler(softc_word),
         )
         .unwrap();
         let frame = ClockFrame::default();
@@ -1708,7 +1719,7 @@ mod tests {
 
     static LOCKED: Mutex<Vec<bool>> = Mutex::new(Vec::new());
 
-    fn lock_seen(_arg: *mut core::ffi::c_void) -> i32 {
+    fn lock_seen(_frame: &ClockFrame) -> i32 {
         LOCKED
             .lock()
             .unwrap()
@@ -1727,7 +1738,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             None,
-            IntrHandler::Raw(lock_seen, 0),
+            IntrHandler::Frame(lock_seen),
         )
         .unwrap();
         let safe = establish(
@@ -1736,7 +1747,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO | IPL_MPSAFE,
             None,
-            IntrHandler::Raw(lock_seen, 0),
+            IntrHandler::Frame(lock_seen),
         )
         .unwrap();
         let frame = ClockFrame::default();
@@ -1806,7 +1817,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             Some(1),
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(record),
         )
         .unwrap();
         let c = IcCookie::Rec(ih);
@@ -1926,7 +1937,7 @@ mod tests {
             &mut data,
             IPL_BIO,
             None,
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(record),
             "msi",
         )?;
         Some((c, addr, data))

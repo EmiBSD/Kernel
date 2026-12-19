@@ -75,7 +75,15 @@
 //! (`LegacyIc`, the adapter that made such a structure the kernel's `InterruptController`,
 //! `arm_intr_register_fdt` and `arm_intr_parent_establish_fdt`/`_disestablish_fdt`, which
 //! found a legacy controller's registration: none has a caller, the kernel's own are the
-//! drivers'). The legacy table type stays for the handles `pciecam` makes by hand.
+//! drivers'). N7.14a: the adapter's establish half went with its last callers (the legacy
+//! `fdt_intr_*` of `machine::fdt`, `include/fdt.rs`'s aliases and the PCI edge): the
+//! `arm_intr_establish_fdt*` family, `arm_intr_disestablish_fdt`, `arm_intr_enable`,
+//! `arm_intr_disable`, `arm_intr_route`, `intr_barrier`, `intr_set_wakeup`, the
+//! `NativeIntrHandle` they handed out and the re-exports of the kernel's
+//! `arm_intr_get_parent`, `arm_intr_map_msi`, `arm_intr_init_fdt`, `arm_intr_cpu_enable`,
+//! the wakeup functions and `MAX_INTERRUPT_CELLS` (every driver that establishes an
+//! interrupt is the kernel's and calls `kernel::dev::arm64::intr` itself). What stays is the
+//! `spl(9)` half `machine::intr` forwards to and `arm_send_ipi`, until N9.
 //!
 //! ## Deviations
 //! - `arm_intr_func` is `hal::cpu::intr::IntrHardware`, implemented by the controller in the
@@ -89,37 +97,17 @@
 //! - The `spl` functions (`splraise`, `spllower`, `splx`) and `arm_splassert_check`'s
 //!   `setipl` go through the installed controller (`hal::cpu::intr`): the controller's method,
 //!   one indirect call, as LZ's `arm_intr_func`.
-//! - Every handle is a native one since N7.5d: a null `ih_ic` and the kernel's `IntrHandle`
-//!   after it ([`NativeIntrHandle`]), made by [`new_handle`] (the `arm_intr_establish_fdt*`
-//!   family) or embedded first in a cookie of its own (the PCI edge's,
-//!   `dev/pci/pci_native.rs`); every handle function reads the kernel's handle from it. LZ's
-//!   other kind, `ih_ic` naming a driver's own `struct interrupt_controller` (bsd's
-//!   `pciecam`'s, the last since N7.2a3), went with bsd's pciecam (N7.5d).
-//! - `arm_intr_establish_fdt_imap*` take the child's four `reg` cells as a slice (the C's
-//!   `int *reg, int nreg`, `nreg` in bytes); `arm_intr_map_msi`'s `data` is a `&mut u64`.
 //! - `splassert` before a controller attaches: LZ's table was registered by `initarm`, so
 //!   the kernel's callers reached `arm_splassert_check` from the first `spl` on; since N7.2a2
 //!   `hal::cpu::intr::splassert` runs the same check itself until a controller installs
 //!   (`hal::cpu::intr::splassert_check`, the report through `bsd`'s `splassert_fail` by the
 //!   `Printf` bridge): main's behaviour kept, not a gap.
 
-use core::ffi::c_void;
-use core::ptr::{self, NonNull};
-
 use crate::arch::arm64::include::cpu::{CpuInfo, curcpu};
-use crate::arch::arm64::include::intr::{IPL_NONE, IntrFn, MachineIntrHandle};
-use crate::kern::kern_malloc::{free, malloc};
+use crate::arch::arm64::include::intr::IPL_NONE;
 use crate::kern::kern_sched::cpu_number_of;
-use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{panic, splassert_fail};
-use crate::sys::malloc::{M_DEVBUF, M_WAITOK};
-use kernel::dev::arm64::intr::{self as core_intr, IntrHandle};
-use kernel::dev::intr::IntrHandler;
-
-pub use kernel::dev::arm64::intr::{
-    MAX_INTERRUPT_CELLS, arm_intr_cpu_enable, arm_intr_get_parent, arm_intr_init_fdt,
-    arm_intr_map_msi, intr_disable_wakeup, intr_enable_wakeup,
-};
+use kernel::dev::arm64::intr as core_intr;
 
 /// `arm_smask[level]` (`hal::cpu::intr::smask`, the table's owner since N4.5c).
 #[inline]
@@ -195,236 +183,6 @@ pub fn arm_splassert_check(wantipl: i32, func: &str) {
     if wantipl == IPL_NONE && curcpu().core.idepth() != 0 {
         splassert_fail(-1, curcpu().core.idepth() as i32, func);
     }
-}
-
-/// `ci` as the kernel's CPU number.
-fn cpu_of(ci: Option<&CpuInfo>) -> Option<usize> {
-    ci.map(cpu_number_of)
-}
-
-/// A handler of `bsd`'s as the kernel's: the function and its argument's address.
-fn raw(func: IntrFn, arg: *mut c_void) -> IntrHandler {
-    IntrHandler::Raw(func, arg.expose_provenance())
-}
-
-/// A handle on a native controller: `ih_ic` null, the kernel's handle after it. A caller
-/// that makes its own handle around one embeds it first, by value (the PCI edge's cookie,
-/// `#[repr(C)]` with this first), so every handle function reads it as this one.
-#[repr(C)]
-pub struct NativeIntrHandle {
-    /// `ih_ic` and `ih_ih` both null (LZ's layout of a handle).
-    mih: MachineIntrHandle,
-    /// The kernel's handle.
-    ih: IntrHandle,
-}
-
-impl NativeIntrHandle {
-    /// The handle for the kernel's `ih` (scaffolding, docs/SCAFFOLDING.md: the constructor
-    /// the PCI edge embeds in its cookie, `machine::intr::NativeIntrHandle`; N7.11).
-    pub fn new(ih: IntrHandle) -> Self {
-        NativeIntrHandle {
-            mih: MachineIntrHandle {
-                ih_ic: ptr::null(),
-                ih_ih: ptr::null_mut(),
-            },
-            ih,
-        }
-    }
-}
-
-/// The kernel's handle `cookie` names.
-fn handle(cookie: NonNull<MachineIntrHandle>) -> IntrHandle {
-    // SAFETY: every handle a driver holds is a `NativeIntrHandle`, the block `new_handle`
-    // allocated whole, or a `#[repr(C)]` block whose first member is one (the PCI edge's
-    // cookie, `dev/pci/pci_native.rs`'s `PciCookie`): those are the only makers since N7.5d
-    // (LZ's hand-made pair around a driver's own controller went with bsd's pciecam), and
-    // `cookie` is that block's own pointer, live until its disestablish frees it (LZ's
-    // contract for every caller), so the bytes at it are a `NativeIntrHandle`, read here
-    // through a shared reference only.
-    unsafe { cookie.cast::<NativeIntrHandle>().as_ref() }.ih
-}
-
-/// `malloc(sizeof(v), M_DEVBUF, M_WAITOK)` holding `v`.
-fn alloc<T>(v: T) -> Option<NonNull<T>> {
-    let p = malloc(size_of::<T>(), M_DEVBUF, M_WAITOK)?.cast::<T>();
-    // SAFETY: a fresh block of `size_of::<T>()` bytes, aligned for every type of a handle
-    // (`malloc(9)`'s blocks are aligned to their power-of-two size, at least 16), written once
-    // before anything reads it.
-    unsafe { p.write(v) };
-    Some(p)
-}
-
-/// The handle a driver gets for the kernel's `ih`: a [`NativeIntrHandle`] (every registered
-/// controller is the kernel's since N7.2a3).
-fn new_handle(ih: IntrHandle) -> Option<NonNull<MachineIntrHandle>> {
-    alloc(NativeIntrHandle::new(ih)).map(NonNull::cast)
-}
-
-/// `arm_intr_establish_fdt`: the first interrupt of `node`.
-pub fn arm_intr_establish_fdt(
-    node: i32,
-    level: i32,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    arm_intr_establish_fdt_idx(node, 0, level, func, cookie, name)
-}
-
-/// `arm_intr_establish_fdt_cpu`.
-pub fn arm_intr_establish_fdt_cpu(
-    node: i32,
-    level: i32,
-    ci: Option<&'static CpuInfo>,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    arm_intr_establish_fdt_idx_cpu(node, 0, level, ci, func, cookie, name)
-}
-
-/// `arm_intr_establish_fdt_idx`: interrupt `idx` of `node`.
-pub fn arm_intr_establish_fdt_idx(
-    node: i32,
-    idx: usize,
-    level: i32,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    arm_intr_establish_fdt_idx_cpu(node, idx, level, None, func, cookie, name)
-}
-
-/// `arm_intr_establish_fdt_idx_cpu`: interrupt `idx` of `node` on `ci`, through the
-/// controller its `interrupts-extended` or `interrupts` property names (the kernel's walk).
-#[allow(clippy::too_many_arguments)] // the C's signature
-pub fn arm_intr_establish_fdt_idx_cpu(
-    node: i32,
-    idx: usize,
-    level: i32,
-    ci: Option<&'static CpuInfo>,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    let h = raw(func, cookie);
-    new_handle(core_intr::arm_intr_establish_fdt_idx_cpu(
-        node,
-        idx,
-        level,
-        cpu_of(ci),
-        h,
-        name,
-    )?)
-}
-
-/// `arm_intr_establish_fdt_imap`.
-pub fn arm_intr_establish_fdt_imap(
-    node: i32,
-    reg: &[u32],
-    level: i32,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    arm_intr_establish_fdt_imap_cpu(node, reg, level, None, func, cookie, name)
-}
-
-/// `arm_intr_establish_fdt_imap_cpu`: the interrupt that `node`'s `interrupt-map` routes the
-/// child unit address and pin `reg` (four cells: `phys.hi`, `phys.mid`, `phys.lo`, the pin)
-/// to, after `interrupt-map-mask` (the kernel's walk).
-pub fn arm_intr_establish_fdt_imap_cpu(
-    node: i32,
-    reg: &[u32],
-    level: i32,
-    ci: Option<&'static CpuInfo>,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    let h = raw(func, cookie);
-    new_handle(core_intr::arm_intr_establish_fdt_imap_cpu(
-        node,
-        reg,
-        level,
-        cpu_of(ci),
-        h,
-        name,
-    )?)
-}
-
-/// `arm_intr_establish_fdt_msi`.
-pub fn arm_intr_establish_fdt_msi(
-    node: i32,
-    addr: &mut u64,
-    data: &mut u64,
-    level: i32,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    arm_intr_establish_fdt_msi_cpu(node, addr, data, level, None, func, cookie, name)
-}
-
-/// `arm_intr_establish_fdt_msi_cpu`: an MSI through the controller `node`'s `msi-map` or
-/// `msi-parent` names; `addr` and `data` come back as what the device must write where.
-#[allow(clippy::too_many_arguments)] // the C's signature
-pub fn arm_intr_establish_fdt_msi_cpu(
-    node: i32,
-    addr: &mut u64,
-    data: &mut u64,
-    level: i32,
-    ci: Option<&'static CpuInfo>,
-    func: IntrFn,
-    cookie: *mut c_void,
-    name: &'static str,
-) -> Option<NonNull<MachineIntrHandle>> {
-    let h = raw(func, cookie);
-    new_handle(core_intr::arm_intr_establish_fdt_msi_cpu(
-        node,
-        addr,
-        data,
-        level,
-        cpu_of(ci),
-        h,
-        name,
-    )?)
-}
-
-/// `arm_intr_disestablish_fdt`.
-///
-/// # Safety
-///
-/// `cookie` must come from `arm_intr_establish_fdt*` or [`new_handle`] (a block of
-/// `M_DEVBUF` holding a [`NativeIntrHandle`] alone) and not be used afterwards.
-pub unsafe fn arm_intr_disestablish_fdt(cookie: NonNull<MachineIntrHandle>) {
-    core_intr::arm_intr_disestablish_fdt(handle(cookie));
-    free(cookie.cast(), M_DEVBUF, size_of::<NativeIntrHandle>());
-}
-
-/// `arm_intr_enable`.
-pub fn arm_intr_enable(cookie: NonNull<MachineIntrHandle>) {
-    core_intr::arm_intr_enable(handle(cookie));
-}
-
-/// `arm_intr_disable`.
-pub fn arm_intr_disable(cookie: NonNull<MachineIntrHandle>) {
-    core_intr::arm_intr_disable(handle(cookie));
-}
-
-/// `arm_intr_route`.
-pub fn arm_intr_route(cookie: NonNull<MachineIntrHandle>, enable: bool, ci: &CpuInfo) {
-    core_intr::arm_intr_route(handle(cookie), enable, cpu_number_of(ci));
-}
-
-/// `intr_barrier`: waits until no CPU runs the handler.
-pub fn intr_barrier(cookie: NonNull<MachineIntrHandle>) {
-    core_intr::intr_barrier::<BsdProcGlue>(handle(cookie));
-}
-
-/// `intr_set_wakeup`.
-pub fn intr_set_wakeup(cookie: NonNull<MachineIntrHandle>) {
-    core_intr::intr_set_wakeup(handle(cookie));
 }
 
 // IPI implementation (MULTIPROCESSOR)
