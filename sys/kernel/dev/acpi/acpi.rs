@@ -100,8 +100,17 @@
 //! - `vmstat -m` counts acpi0's tables in `M_DEVBUF`, as the C (`acpi.c:1451`), but in two
 //!   blocks per table where the C makes one (`malloc(sizeof(*entry) + len, M_DEVBUF,
 //!   M_NOWAIT)`): the [`AcpiQ`] record and the table's bytes (`acpivar.rs`, its module
-//!   docs), so the row's request count is twice the C's for them. Either failing is the C's
-//!   failed `malloc`: no entry, no id, the other block freed.
+//!   docs). So for them the row's `InUse` and `Requests` are twice the C's, and its
+//!   `MemUse` differs too: the record and the bytes are rounded to their own buckets, where
+//!   the C rounds `sizeof(*entry) + len` to one. Either failing is the C's failed `malloc`:
+//!   no entry, no id, the other block freed.
+//! - A wake device (`acpi_foundprw`) is one `M_DEVBUF` block here, the [`AcpiWakeq`]
+//!   record, where the C makes two (`acpi.c:2455`, the record, and `:2459`, the `struct
+//!   aml_value` `aml_evalnode` copies `_PRW`'s package into): `q_wakepkg` is the
+//!   interpreter's counted handle, and the package is counted wherever the interpreter
+//!   allocates it. So `M_DEVBUF`'s `InUse` and `Requests` have one block less per wake
+//!   device than the C's. The record is still allocated before `_PRW` is evaluated, as the
+//!   C, so a failed `M_NOWAIT` skips the evaluation as it does there.
 //!
 //! ## Redesign
 //! - acpi0's softc is [`AcpiSoftc`] (`acpivar.rs`), leaked by its attachment and published
@@ -2406,6 +2415,8 @@ pub fn acpi_enable_onegpe(sc: &AcpiSoftc, gpe: i32) {
     let mask = 1u8 << (gpe & 7);
     let en = acpi_read_pmreg(sc, ACPIREG_GPE_EN, gpe >> 3) as u8;
     acpi_write_pmreg(sc, ACPIREG_GPE_EN, gpe >> 3, i32::from(en | mask));
+    #[cfg(test)]
+    ENABLED_GPES.with(|e| e.borrow_mut().push(gpe));
 }
 
 /// `acpi_disable_allgpes(sc)`: clears all GPEs.
@@ -2494,15 +2505,25 @@ fn acpi_foundprw(w: &mut AmlLock, sc: &AcpiSoftc, node: NodeId) -> i32 {
         return 0;
     }
 
-    let pkg = aml_evalnode(w, Some(node), &[]).ok();
-    let mut wq = AcpiWakeq {
-        q_next: ListEntry::new(),
-        q_node: parent,
-        q_wakepkg: pkg.clone(),
-        q_gpe: -1,
-        q_state: 0,
-        q_enabled: AtomicI32::new(0),
+    // `malloc(sizeof(struct acpi_wakeq), M_DEVBUF, M_NOWAIT | M_ZERO)`, before `_PRW` is
+    // evaluated, as the C: none, no record and no evaluation.
+    let Some(mut wq) = MBox::new(
+        M_DEVBUF,
+        M_NOWAIT,
+        AcpiWakeq {
+            q_next: ListEntry::new(),
+            q_node: None,
+            q_wakepkg: None,
+            q_gpe: 0,
+            q_state: 0,
+            q_enabled: AtomicI32::new(0),
+        },
+    ) else {
+        return 0;
     };
+    let pkg = aml_evalnode(w, Some(node), &[]).ok();
+    wq.q_node = parent;
+    wq.q_gpe = -1;
 
     // Get GPE of wakeup device, and lowest sleep level
     if let Some(pkg) = &pkg
@@ -2521,10 +2542,7 @@ fn acpi_foundprw(w: &mut AmlLock, sc: &AcpiSoftc, node: NodeId) -> i32 {
         }
         *wq.q_enabled.get_mut() = 0;
     }
-    // `malloc(sizeof(struct acpi_wakeq), M_DEVBUF, M_NOWAIT | M_ZERO)`: none, no record.
-    let Some(wq) = MBox::new(M_DEVBUF, M_NOWAIT, wq) else {
-        return 0;
-    };
+    wq.q_wakepkg = pkg;
     sc.sc_wakedevs.get_mut(w).insert_tail(MBox::leak(wq));
     0
 }
@@ -3331,6 +3349,21 @@ pub fn acpi_taskq_test_reset() {
         OwnedSlist::new(),
     ));
 }
+
+#[cfg(test)]
+std::thread_local! {
+    /// The GPEs `acpi_enable_onegpe` enabled on this thread, oldest first: arm64 maps no
+    /// fixed register (the module docs), so the write goes nowhere and a test reads the
+    /// enables here.
+    static ENABLED_GPES: core::cell::RefCell<Vec<i32>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// The GPEs `acpi_enable_onegpe` enabled on this thread since the last call.
+#[cfg(test)]
+fn take_enabled_gpes() -> Vec<i32> {
+    ENABLED_GPES.with(|e| core::mem::take(&mut *e.borrow_mut()))
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -3741,15 +3774,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn acpi0_prints_the_c_s_attach_lines() {
-        let mut m = machine();
-        // acpi_attach_tables makes the default objects itself.
-        aml_test_reset(&mut m.w);
-        let b = firmware();
-
-        // An ACPI 6.3 machine: its FACS, a DSDT with `\_S5_` and one wakeup device, and an
-        // APIC, the FADT's extended pointers naming them.
+    /// An ACPI 6.3 machine's firmware at `b`: its FACS, a DSDT with `\_S5_` and one wakeup
+    /// device (`SLPB`, GPE 0x0B, S3), and an APIC, the FADT's extended pointers naming them.
+    fn slpb_firmware(b: u64) {
         let mut fb = FadtBody::new();
         fb.put(offset_of!(AcpiFadt, fadt_minor), &[3])
             .put(
@@ -3785,6 +3812,16 @@ mod tests {
             &table(b"XSDT", 1, b"EMIBSD", b"EMIBSDXS", &entries),
         );
         poke(b, &rsdp_bytes(2, 0, b + 0x100));
+    }
+
+    #[test]
+    fn acpi0_prints_the_c_s_attach_lines() {
+        let mut m = machine();
+        // acpi_attach_tables makes the default objects itself.
+        aml_test_reset(&mut m.w);
+        let b = firmware();
+
+        slpb_firmware(b);
 
         // The C's lines, byte for byte: the DSDT first in the list (acpi_maptable's -1).
         let lines = ": ACPI 6.3\nacpi0: sleep states S5\nacpi0: tables DSDT FACP APIC\n\
@@ -3797,6 +3834,57 @@ mod tests {
         assert_eq!(m.sc.sc_major.load(Ordering::Relaxed), 6);
         assert_eq!(sleeptype(m.sc, 5).slp_typa, 5);
         assert_eq!(sleeptype(m.sc, 3).slp_typa, -1);
+    }
+
+    #[test]
+    fn a_wake_device_is_toggled_in_place_and_enabled_for_its_states() {
+        let mut m = machine();
+        aml_test_reset(&mut m.w);
+        let b = firmware();
+        slpb_firmware(b);
+        assert!(acpi_attach_tables(&mut m.w, m.sc, b));
+        ACPI_ENABLED.store(0, Ordering::Relaxed);
+        let prw = aml_searchname(&m.w, Some(aml_root()), b"\\SLPB._PRW").expect("_PRW");
+        let slpb = aml_parent(&m.w, prw).expect("SLPB");
+
+        // _PRW's package: GPE 0x0B, S3; found disabled.
+        let wq = m.sc.sc_wakedevs.get(&m.w).first().expect("SLPB's record");
+        assert_eq!((wq.q_node, wq.q_gpe, wq.q_state), (Some(slpb), 0x0b, 3));
+        assert_eq!(wq.q_enabled.load(Ordering::Relaxed), 0);
+        let _ = take_enabled_gpes();
+        acpi_enable_wakegpes(&m.w, m.sc, 3);
+        assert!(take_enabled_gpes().is_empty());
+
+        // Enabled in place: its GPE for S3 and lighter, not for S4.
+        assert_eq!(acpi_toggle_wakedev(&mut m.w, m.sc, slpb, 1), 0);
+        assert_eq!(wq.q_enabled.load(Ordering::Relaxed), 1);
+        acpi_enable_wakegpes(&m.w, m.sc, 3);
+        assert_eq!(take_enabled_gpes(), [0x0b]);
+        acpi_enable_wakegpes(&m.w, m.sc, 1);
+        assert_eq!(take_enabled_gpes(), [0x0b]);
+        acpi_enable_wakegpes(&m.w, m.sc, 4);
+        assert!(take_enabled_gpes().is_empty());
+
+        // Any nonzero enables; 0 disables; a node with no record answers -1.
+        assert_eq!(acpi_toggle_wakedev(&mut m.w, m.sc, slpb, 0), 0);
+        acpi_enable_wakegpes(&m.w, m.sc, 3);
+        assert!(take_enabled_gpes().is_empty());
+        assert_eq!(acpi_toggle_wakedev(&mut m.w, m.sc, slpb, 7), 0);
+        assert_eq!(wq.q_enabled.load(Ordering::Relaxed), 1);
+        assert_eq!(acpi_toggle_wakedev(&mut m.w, m.sc, prw, 1), -1);
+
+        // The record is one M_DEVBUF block (the module docs, Deviations).
+        let (out, reqs) = (
+            testutil::malloc_out(M_DEVBUF),
+            testutil::malloc_requests(M_DEVBUF).0,
+        );
+        assert_eq!(acpi_foundprw(&mut m.w, m.sc, prw), 0);
+        assert_eq!(
+            testutil::malloc_out(M_DEVBUF) - out,
+            size_of::<AcpiWakeq>() as i64
+        );
+        assert_eq!(testutil::malloc_requests(M_DEVBUF).0 - reqs, 1);
+        assert_eq!(m.sc.sc_wakedevs.get(&m.w).iter().count(), 2);
     }
 
     #[test]
