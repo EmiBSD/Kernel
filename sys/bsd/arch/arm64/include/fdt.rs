@@ -37,10 +37,9 @@
 //!
 //! Upstream: sys/arch/arm64/include/fdt.h @ 3ce1f3f79392
 //!
-//! Status: `wip`. Milestone M4 ported `struct fdt_attach_args` and the `fdt_intr_*` aliases
-//! of the `arm_intr_*_fdt` functions that exist; `stdout_node`, `stdout_speed`,
-//! `fdt_cons_bs_tag` and `fdt_find_cons` are `arm64/machdep.rs` (and the `machine::fdt`
-//! contract). M12 adds the `imap`/`msi` aliases, with PCI.
+//! Status: this file holds the `fdt_intr_*` aliases of the `arm_intr_*_fdt` functions that
+//! exist, and nothing else; `stdout_node`, `stdout_speed`, `fdt_cons_bs_tag` and
+//! `fdt_find_cons` are `arm64/machdep.rs` (and the `machine::fdt` contract).
 //!
 //! Since N7.2b1b the root bus and the `simplebus*` row are the kernel's
 //! (`kernel::dev::arm64::{mainbus, simplebus}`), which hand their children a typed

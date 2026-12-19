@@ -1684,8 +1684,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   process, the driver's interrupt and soft interrupt and the clock (`docs/C_TO_RUST.md`).
   The console is a tty on both archs: amd64 attaches `isa0 at mainbus0` and `com0 at isa0`
   (`isa.c`, `com_isa.c`, the ISA machine hooks behind `machine::isa_machdep`), arm64
-  `pluart* at fdt?` (`pluart_fdt.c`, the attach arguments behind `machine::fdt`'s
-  `FdtAttachArgs`). Kernel `printf` stays polled (`cnputc`) unless `TIOCCONS` redirects it;
+  `pluart* at fdt?` (`pluart_fdt.c`, the kernel's `kernel::dev::fdt::pluart_fdt`, which
+  takes the typed `kernel::dev::arm64::fdt::FdtArgs` its simplebus parent hands it). Kernel `printf` stays polled (`cnputc`) unless `TIOCCONS` redirects it;
   tty output is interrupt driven (`comstart`/`pluart_start`). What needs `kern_event.c`
   (`ttkqfilter`, `ptckqfilter`, the `klist` of `struct selinfo`) is reported or left out, and
   `PTMGET`/`TIOCCONS` look their `/dev` nodes up with `namei`, which fails with `ENOENT` until
