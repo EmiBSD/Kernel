@@ -3220,7 +3220,8 @@ lz = ["sys/dev/acpi/acpicpu_x86.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpidev.rs"
+rust = "sys/kernel/dev/acpi/acpidev.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpidev.rs"]
 status = "inherited"
 
@@ -3251,7 +3252,8 @@ lz = ["sys/dev/acpi/acpiprt.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpireg.rs"
+rust = "sys/kernel/dev/acpi/acpireg.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpireg.rs"]
 status = "inherited"
 
@@ -3261,7 +3263,8 @@ lz = ["sys/dev/acpi/acpitimer.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/acpi/acpiutil.rs"
+rust = "sys/kernel/dev/acpi/acpiutil.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpiutil.rs"]
 status = "inherited"
 
