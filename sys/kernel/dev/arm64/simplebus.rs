@@ -71,12 +71,12 @@
 //!
 //! ## Deviations
 //! - A row without locators reads `early` 0, the locator's default, as LZ.
-//! - A `simple-bus` node's own `iommus` is not applied to the tags its legacy children get
-//!   (`bsd`'s legacy edge, `include/fdt.rs`): the C maps the bus node like any other and copies
-//!   the result (`simplebus.c:82,110`), but an SMMU domain's tag keeps the outer bus's
-//!   `_dmamap_load_buffer` with the domain as its cookie (`smmu.rs:669-679`), so an inner bus
-//!   forwarding to it would hand that entry a cookie of another type (the C has the same
-//!   latent confusion). No device tree this kernel boots puts `iommus` on a `simple-bus`.
+//! - A legacy child's tag is never an IOMMU's, its bus's included (`include/fdt.rs`'s
+//!   deviation: the IOMMU registry is the kernel's). A native child's starts, as the C's,
+//!   from the tag an IOMMU gave the bus (`simplebus.c:82,110`: `sc_dma` copied from the
+//!   bus's `fa_dmat`; [`FdtBus::child_of`]); with no cookie to replace, the C's latent
+//!   confusion (the copy's `_cookie` set to the softc under an SMMU domain's entries, which
+//!   read it as their domain) cannot arise.
 
 use crate::base::prf::{Str, printf};
 use crate::dev::arm64::fdt::{EarlyNodes, Fdt, FdtArgs, FdtBus, FdtBusRef};
@@ -160,7 +160,7 @@ pub fn simplebus_attach(dev: &DevRef, fa: &FdtArgs) -> FdtBusRef {
 
     printf(format_args!("\n"));
 
-    let bus = FdtBus::child(&fa.bus, fa.node, fa.acells, fa.scells);
+    let bus = FdtBus::child_of(fa);
 
     // Scan the whole tree.
     let mut early_nodes = EarlyNodes::new();
