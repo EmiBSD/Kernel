@@ -70,13 +70,12 @@
 //!   reaches every tag copied below a coherent `simple-bus` ([`FdtBus::dma_coherent`]:
 //!   `simplebus.c:82,110` copies the bus node's own, already coherent, tag); the node's own
 //!   bit is [`FdtArgs::node_coherent`].
-//! - Scaffolding (docs/SCAFFOLDING.md, "The FDT root's legacy edge"): [`FdtArgs::legacy`] and
-//!   [`FdtBus::legacy`] are set-once slots `bsd` fills with the legacy tags it lends a legacy
-//!   driver (`sys/bsd/arch/arm64/include/fdt.rs`); nothing here reads them. The node's are
-//!   made by the [`FdtOffer`] bridge, which [`FdtArgs::of_node`] calls once per offer. A
-//!   native driver asks the same bridge for the node's `fa_dmat` ([`FdtArgs::dmat`],
+//! - Scaffolding (docs/SCAFFOLDING.md, "The FDT root's legacy edge"): a native driver asks
+//!   the [`FdtOffer`] bridge for the node's `fa_dmat` ([`FdtArgs::dmat`],
 //!   `FdtOffer::dma_tag`, N7.3d: virtio_mmio): the kernel's view of `bsd`'s tag, until the
-//!   kernel's DMA tag (F1 of N7.11).
+//!   kernel's own DMA tag (F1 of N7.11). The legacy tags' slots of the arguments and the
+//!   buses (`FdtArgs::legacy`, `FdtBus::legacy`) and the bridge's look at every offer went
+//!   with the last legacy FDT child (N7.11b part G, after N7.11a part D).
 //! - The C's buses call `iommu_device_map` once per offered node (`mainbus.c:273`,
 //!   `simplebus.c:258`), disabled nodes and every pass included: so does
 //!   [`FdtArgs::of_node`] (N7.11b), through the kernel's IOMMU registry (`ofw_misc`), and
@@ -110,7 +109,6 @@ use core::any::Any;
 
 use hal::dev::mmio::{DevCache, Mmio, RegBlock};
 use hal::mem::malloc::{M_WAITOK, MArc, MArray};
-use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Paddr;
@@ -166,30 +164,30 @@ pub struct FdtArgs {
     /// when neither names a registered IOMMU (the tag is then its bus's,
     /// [`FdtOffer::dma_tag`]).
     iommu_dmat: Option<DmaRef>,
-    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags for this node, made when the
-    /// node is offered ([`FdtOffer`]) and lent to every legacy look of the call.
-    legacy: OnceStatic<AnyArc>,
 }
 
-/// Scaffolding (docs/SCAFFOLDING.md, `bridges.toml`'s `FdtOffer`): `bsd`'s look at every node
-/// a bus offers, before the candidates' probes: it makes the node's legacy tags and their
-/// `dma-coherent` copy (`mainbus.c:266-272`, `simplebus.c:251-257`) once per offer, as the
-/// C, and keeps them in [`FdtArgs::legacy`] for the legacy drivers' match and attach; the
-/// IOMMU's tag is the kernel's own registry's since N7.11b ([`FdtArgs::of_node`]).
+/// Scaffolding (docs/SCAFFOLDING.md, `bridges.toml`'s `FdtOffer`): `fa_dmat` of a node, the
+/// kernel's view of `bsd`'s tag until the kernel has its own (F1 of N7.11). The IOMMU's tag
+/// is the kernel's own registry's since N7.11b ([`FdtArgs::of_node`]).
 pub trait FdtOffer: Sync {
-    /// `node` (the arguments [`FdtArgs::of_node`] made) is about to be offered.
-    fn offered(&self, fa: &FdtArgs);
-    /// `fa_dmat` of an offered node before its IOMMU: the kernel's view of the DMA tag its
-    /// offer made (its bus's, or the `dma-coherent` copy), `None` when there is none. Asked
-    /// by `of_node` for a node that names an IOMMU, and by a native driver's attach
-    /// ([`FdtArgs::dmat`]; virtio_mmio, N7.3d).
+    /// `fa_dmat` of an offered node before its IOMMU: the kernel's view of its bus's DMA
+    /// tag, or of the `dma-coherent` copy of it (`mainbus.c:266-272`,
+    /// `simplebus.c:251-257`), `None` when there is none. Asked by `of_node` for a node that
+    /// names an IOMMU, and by a native driver's attach ([`FdtArgs::dmat`]; virtio_mmio,
+    /// N7.3d).
     fn dma_tag(&self, fa: &FdtArgs) -> Option<DmaRef>;
 }
 
 /// The registered [`FdtOffer`].
 static OFFER: OnceStatic<&'static dyn FdtOffer> = OnceStatic::new();
 
-/// Registers `bsd`'s look at the offered nodes, once; a second call keeps the first and
+/// The nodes [`FdtArgs::of_node`] offered, in order, for the tests that count the offers
+/// (each holds the tree's lock while it offers).
+#[cfg(test)]
+static OFFERED: std::sync::Mutex<alloc::vec::Vec<i32>> =
+    std::sync::Mutex::new(alloc::vec::Vec::new());
+
+/// Registers `bsd`'s view of the nodes' DMA tags, once; a second call keeps the first and
 /// names it.
 pub fn install_fdt_offer(imp: &'static dyn FdtOffer) -> Result<(), AlreadyRegistered> {
     OFFER.set(imp).map_err(|_| AlreadyRegistered("FdtOffer"))
@@ -198,10 +196,9 @@ pub fn install_fdt_offer(imp: &'static dyn FdtOffer) -> Result<(), AlreadyRegist
 impl FdtArgs {
     /// The arguments of `node` on `bus`, its `reg` read with `acells` and `scells` (the
     /// parent's), as `mainbus_attach_node` and `simplebus_attach_node` read them: `reg`
-    /// parsed from its cells, `interrupts` copied, `dma-coherent` noted; then the
-    /// [`FdtOffer`] bridge's look and, when the node names a registered IOMMU, its tag
-    /// through it (the C's `iommu_device_map`, once per offer). A bus calls it once for each
-    /// node it offers, right before `config_found_sm`.
+    /// parsed from its cells, `interrupts` copied, `dma-coherent` noted; then, when the node
+    /// names a registered IOMMU, its tag through it (the C's `iommu_device_map`, once per
+    /// offer). A bus calls it once for each node it offers, right before `config_found_sm`.
     pub fn of_node(node: i32, bus: &FdtBusRef, acells: i32, scells: i32) -> FdtArgs {
         let own_coherent = OF_getproplen(node, b"dma-coherent") >= 0;
         let mut fa = FdtArgs {
@@ -215,12 +212,13 @@ impl FdtArgs {
             reg: read_reg(node, acells, scells),
             intr: read_cells(node, b"interrupts", M_DEVBUF),
             iommu_dmat: None,
-            legacy: OnceStatic::new(),
         };
+        #[cfg(test)]
+        OFFERED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(node);
         let offer = OFFER.get();
-        if let Some(h) = offer {
-            h.offered(&fa);
-        }
         // A bus an IOMMU translates hands its tag on (`simplebus.c:110`'s `sc_dma`, copied
         // from its `fa_dmat`), and a `dma-coherent` node gets its coherent copy
         // (`simplebus.c:251-257`).
@@ -251,7 +249,6 @@ impl FdtArgs {
             reg: None,
             intr: None,
             iommu_dmat: None,
-            legacy: OnceStatic::new(),
         }
     }
 
@@ -297,11 +294,6 @@ impl FdtArgs {
     pub fn dmat(&self) -> Option<DmaRef> {
         self.iommu_dmat
             .or_else(|| OFFER.get().and_then(|h| h.dma_tag(self)))
-    }
-
-    /// Scaffolding: the slot of `bsd`'s legacy tags for this node (its presenter's alone).
-    pub fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
     }
 }
 
@@ -446,9 +438,6 @@ pub struct FdtBus {
     /// `BUS_DMA_COHERENT` in `sc_dma`: the bus's node or an enclosing bus's is
     /// `dma-coherent`.
     coherent: bool,
-    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags of this bus, made at the first
-    /// legacy child's look and kept for ever.
-    legacy: OnceStatic<AnyArc>,
     /// The tag an IOMMU gave the bus's node (or an enclosing bus's): `sc_dma` copied from
     /// such an `fa_dmat`, which every child's tag starts from; `None` for a bus no IOMMU
     /// translates.
@@ -483,7 +472,6 @@ impl FdtBus {
             ranges: None,
             dmaranges: None,
             coherent: false,
-            legacy: OnceStatic::new(),
             iommu_dmat: None,
         })
     }
@@ -532,7 +520,6 @@ impl FdtBus {
             ranges: read_cells(node, b"ranges", M_TEMP),
             dmaranges,
             coherent: parent.coherent || OF_getproplen(node, b"dma-coherent") >= 0,
-            legacy: OnceStatic::new(),
             iommu_dmat,
         })
     }
@@ -746,11 +733,17 @@ impl FdtBus {
         let size = usize::try_from(size).map_err(|_| Errno::EINVAL)?;
         crate::vm::km::map_device(pa, size, cache)
     }
+}
 
-    /// Scaffolding: the slot of `bsd`'s legacy tags of this bus (its presenter's alone).
-    pub fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
-    }
+/// The nodes [`FdtArgs::of_node`] offered since the last call, in order (the tests'
+/// count of the C's per-offer `iommu_device_map`).
+#[cfg(test)]
+pub(crate) fn take_offered() -> alloc::vec::Vec<i32> {
+    core::mem::take(
+        &mut *OFFERED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
 }
 /* </CODE> */
 

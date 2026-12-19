@@ -689,3 +689,8 @@ metadata:
 - `lz check` does not see a type made by `hal::list_adapter!` as an item: a `[[module.fn]]` row's `native` names the static list, never the macro-made adapter type (N7.11a D).
 - The worktree isolation refuses `git -C reference/emibsd-lz show`; an inherited bsd file equals LZ at the pin, so read LZ as `git show HEAD:sys/bsd/<path>` before deleting it (N7.11a D).
 - Deleting a bsd module's `[[module]]` row drops its old `[[module.fn]]` rows too: save them first, then re-add each under the kernel module that now lists the LZ file (N7.11a D).
+- In a worktree the harness refuses `git -C reference/emibsd-lz show`; read LZ with `GIT_DIR=$(readlink reference/emibsd-lz)/.git git show <pin>:<path>` (N7.11b part G).
+- `lz check` refuses `[[module.fn]]` rows on an `adapted` module: an LZ item deleted from an adapted bsd file gets its `dropped` row under the redesigned kernel module whose `lz` list names the same LZ file (N7.11b part G, include/fdt.rs::FdtAttachArgs).
+- The pre-commit hook's `lz check` reads the working tree, not the index: a small separate commit fails while unstaged work still lacks its lineage rows; write the rows first (N7.11b part G).
+- Memory commits take the `agent-memory:` scope (main's convention), not `rules:`; a lineage.toml row fix rides with a code or docs commit, since `lineage:` is for moves only (N7.11b part G review).
+- An LZ struct that lives on under a new name (FdtAttachArgs -> FdtArgs) is a `renamed` row even when the legacy copy is deleted, not `dropped` (N7.11b part G review).

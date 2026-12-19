@@ -953,8 +953,6 @@ impl crate::machine::mpconfig::MpConfig for Machine {
 }
 
 impl crate::machine::fdt::Fdt for Machine {
-    type FdtAttachArgs<'a> = include::fdt::FdtAttachArgs<'a>;
-
     fn fdt_find_cons(name: &[u8]) -> crate::dev::ofw::fdt::FdtNode {
         arm64::machdep::fdt_find_cons(name)
     }
@@ -1050,10 +1048,6 @@ impl crate::machine::autoconf::Autoconf for Machine {
 
     fn device_register(dev: &crate::sys::device::Device, aux: *mut c_void) {
         arm64::autoconf::device_register(dev, aux)
-    }
-
-    fn present_aux(aux: &(dyn core::any::Any + Send + Sync), f: &mut dyn FnMut(*mut c_void)) {
-        include::fdt::present_aux(aux, f)
     }
 
     fn pdevinit() -> &'static [crate::sys::device::Pdevinit] {

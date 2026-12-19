@@ -4517,7 +4517,7 @@ pub fn aml_load(
         };
         drop(ddb.replace_obj(w, AmlObj::DdbHandle(i64::from(entry.q_id))));
 
-        let Some((_, aml)) = table_aml(&entry) else {
+        let Some((_, aml)) = table_aml(entry) else {
             break 'load None;
         };
         let tmp = AmlValue::from_obj(AmlObj::Scope(AmlPtr::new(aml), aml.len() as i32));

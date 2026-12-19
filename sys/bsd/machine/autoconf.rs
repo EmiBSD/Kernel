@@ -97,9 +97,11 @@ pub trait Autoconf {
 
     /// Scaffolding (docs/SCAFFOLDING.md): the machine's presenter, a native machine bus's
     /// typed attach argument lent to a legacy driver as the machine's legacy one (arm64's
-    /// `FdtArgs` as LZ's `FdtAttachArgs`): `f` is called once with its `void *`, valid for
-    /// the call, when the machine knows the argument's type, and not at all otherwise (the
-    /// default: a machine with no native bus). Only the autoconf shim's door calls it
+    /// `FdtArgs` as LZ's `struct fdt_attach_args` from N7.2b1b to N7.11b part G; the host
+    /// double's `HostTypedArgs` in the tests): `f` is called once with its `void *`, valid
+    /// for the call, when the machine knows the argument's type, and not at all otherwise
+    /// (the default: a machine with no legacy child below a native bus of its own, arm64's
+    /// since N7.11b part G). Only the autoconf shim's door calls it
     /// (`kern/subr_autoconf.rs`'s `present_aux`), which tries it first; the presenters of
     /// machine-independent buses are the shim's, not the machine's.
     fn present_aux(_aux: &(dyn Any + Send + Sync), _f: &mut dyn FnMut(*mut c_void)) {}
