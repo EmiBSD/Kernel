@@ -106,6 +106,12 @@
 //! - A raw load records no CPU address (the C keeps the caller's `_ds_vaddr`, 0 unless
 //!   `_dmamem_map` set it, and a sync then runs cache operations at 0 plus the offset, row
 //!   2002): a raw map's sync is the barrier alone (`kernel::dev::bus_dma`'s trait contract).
+//! - On a tag that is not coherent, a raw load's chunks coalesce within one run and never
+//!   across runs, where the C joins two runs when `_dmamem_map` had set the segments'
+//!   `_ds_vaddr` and the second run's mapping follows the first's (`bus_dma.c:725` sets it,
+//!   `:492` tests it): a raw run carries no CPU address here, so the map may hold more
+//!   segments than the C's for the same runs (a gap of the raw path, not a bug; no caller
+//!   loads such runs today).
 //! - `POSTREAD` (with or without `POSTWRITE`) writes back and invalidates (`dc civac`) where
 //!   the C invalidates (`dc ivac`): the C's own premise is that the lines are clean, where the
 //!   two are the same; on a line the range shares with a neighbour that a CPU store dirtied,
@@ -131,10 +137,10 @@
 //!   `FdtBus` it holds) the generic load applies to each segment after the load, rather than
 //!   a table per bus level whose entries call each other.
 //! - The map's private per-segment members the device never sees (`_ds_vaddr`, the length
-//!   the sync walks) are an array the map owns ([`SyncSeg`], `M_DEVBUF`), made only for a tag
-//!   that is not coherent, the one whose sync reads it: a coherent tag's map allocates
-//!   nothing beside itself (F4: `vmstat -m` counts one `devbuf` allocation per map there, as
-//!   the C's one `malloc`). The segments the device is told are written straight into the
+//!   the sync walks) are an array the map owns ([`SyncSeg`], `M_DEVBUF`), made at every
+//!   create, whatever the tag: it is the C's one `malloc(mapsize, M_DEVBUF, ..)` of the map
+//!   (F4: `vmstat -m` counts one `devbuf` allocation per map, as the C, whoever loads it). A
+//!   coherent tag's sync never reads it. The segments the device is told are written straight into the
 //!   caller's array ([`crate::dev::bus_dma::MbufMap`]'s, [`crate::dev::bus_dma::XsMap`]'s), so
 //!   LZ's copy out of the tag's map is gone.
 //! - The C's in/out pointers of `_dmamap_load_buffer` (`segp`, `lastaddrp`, `first`, and the
@@ -208,21 +214,20 @@ impl BusDmaTag {
         }
     }
 
-    /// `_flags & BUS_DMA_COHERENT`.
-    pub fn is_coherent(&self) -> bool {
+    /// `_flags & BUS_DMA_COHERENT` (the tests' view of the tag).
+    #[cfg(test)]
+    fn is_coherent(&self) -> bool {
         self.coherent
     }
 
-    /// `_dmamap_create` without the bounce pages (F2): the map, and on a tag that is not
-    /// coherent its per-segment record (`M_DEVBUF`); `ENOMEM` without memory under `nowait`.
+    /// `_dmamap_create` without the bounce pages (F2): the map with its per-segment record,
+    /// the C's one `malloc(mapsize, M_DEVBUF, ..)` of the map and its `dm_segs` (F4: every
+    /// map charges `devbuf` one block, whatever the tag and whoever loads it); `ENOMEM`
+    /// without memory under `nowait`.
     fn new_map(&self, req: &MapReq) -> Result<BusDmaMap, Errno> {
         let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
-        let sync = if self.coherent {
-            None
-        } else {
-            let a = MArray::new(M_DEVBUF, flags, req.nsegments, |_| SyncSeg::default());
-            Some(a.ok_or(Errno::ENOMEM)?)
-        };
+        let sync = MArray::new(M_DEVBUF, flags, req.nsegments, |_| SyncSeg::default())
+            .ok_or(Errno::ENOMEM)?;
         // `map->_dm_flags &= ~BUS_DMA_64BIT; /* XXX */`: arm64 never reads `req.dma64`.
         Ok(BusDmaMap {
             size: req.size,
@@ -234,6 +239,7 @@ impl BusDmaTag {
                 .dma_constraint
                 .ucr_high
                 .as_usize() as u64,
+            coherent: self.coherent,
             sync,
             nsegs: 0,
             mapsize: 0,
@@ -251,8 +257,9 @@ struct SyncSeg {
     len: usize,
 }
 
-/// `struct bus_dmamap` of a [`BusDmaTag`]: the map's limits, what is loaded, and, on a tag
-/// that is not coherent, what its sync walks. Its drop is `_dmamap_destroy`.
+/// `struct bus_dmamap` of a [`BusDmaTag`]: the map's limits, what is loaded, and the CPU's
+/// side of each segment, which a sync on a tag that is not coherent walks. Its drop is
+/// `_dmamap_destroy`.
 struct BusDmaMap {
     /// `_dm_size`: the largest load.
     size: usize,
@@ -266,9 +273,13 @@ struct BusDmaMap {
     bus: Option<FdtBusRef>,
     /// `dma_constraint.ucr_high` at the create: a frame above it would bounce.
     high: u64,
-    /// The CPU's side of each segment, `nsegments` long; `None` on a coherent tag, whose sync
-    /// reads none (so `None` is the tag's `BUS_DMA_COHERENT`).
-    sync: Option<MArray<SyncSeg>>,
+    /// The tag's `BUS_DMA_COHERENT`: a sync is the barrier alone, and buffers coalesce where
+    /// their frames follow, whatever their CPU addresses.
+    coherent: bool,
+    /// The CPU's side of each segment (`dm_segs[i]._ds_vaddr`, `ds_len`), `nsegments` long,
+    /// written at every buffer load as the C's; a raw load writes none (`_ds_vaddr` is the
+    /// caller's, 0 here).
+    sync: MArray<SyncSeg>,
     /// `dm_nsegs`.
     nsegs: usize,
     /// `dm_mapsize`.
@@ -383,10 +394,8 @@ impl BusDmaMap {
             && (self.boundary == 0 || segs[n].addr & bmask == pa & bmask);
         if coalesce {
             segs[n].len += sgsize;
-            if let Some(s) = self.sync.as_deref_mut()
-                && va.is_some()
-            {
-                s[n].len += sgsize;
+            if va.is_some() {
+                self.sync[n].len += sgsize;
             }
         } else {
             let next = if c.first { n } else { n + 1 };
@@ -397,10 +406,8 @@ impl BusDmaMap {
                 addr: pa,
                 len: sgsize,
             };
-            if let Some(s) = self.sync.as_deref_mut()
-                && let Some(va) = va
-            {
-                s[next] = SyncSeg { va, len: sgsize };
+            if let Some(va) = va {
+                self.sync[next] = SyncSeg { va, len: sgsize };
             }
             c.seg = next;
             c.first = false;
@@ -433,11 +440,8 @@ impl BusDmaMap {
             let sgsize = self.chunk(vaddr & PAGE_MASK, pa, left);
             // On a tag that is not coherent the sync walks the CPU's addresses: a chunk joins
             // a segment only where they follow too (`_ds_vaddr + ds_len == vaddr`).
-            let contiguous = c.first
-                || self
-                    .sync
-                    .as_deref()
-                    .is_none_or(|s| s[c.seg].va + s[c.seg].len == vaddr);
+            let contiguous =
+                c.first || self.coherent || self.sync[c.seg].va + self.sync[c.seg].len == vaddr;
             if !self.add_chunk(segs, c, pa, sgsize, Some(vaddr), contiguous) {
                 break;
             }
@@ -508,7 +512,7 @@ impl BusDmaMap {
         if raw.len() > self.nsegments || size > self.size {
             return Err(Errno::EINVAL);
         }
-        let coherent = self.sync.is_none();
+        let coherent = self.coherent;
         let mut left = size;
         let mut c = Cursor::new();
         for run in raw {
@@ -690,11 +694,7 @@ impl DmaMap for BusDmaMap {
     /// of the segments over `[off, off + len)` with the operation's cache maintenance, and
     /// `panic(9)` when the range runs past the loaded segments.
     fn sync(&self, off: usize, len: usize, ops: DmaSync) {
-        let Some(sync) = self.sync.as_deref() else {
-            membar_sync();
-            return;
-        };
-        if self.raw {
+        if self.coherent || self.raw {
             membar_sync();
             return;
         }
@@ -702,7 +702,7 @@ impl DmaMap for BusDmaMap {
         let mut fenced = false;
         let mut addr = off;
         let mut size = len;
-        for s in &sync[..self.nsegs] {
+        for s in &self.sync[..self.nsegs] {
             if size == 0 {
                 break;
             }
@@ -980,6 +980,39 @@ mod tests {
         assert_eq!(small.load_chain(&m, &mut segs), Err(Errno::EINVAL));
         assert_eq!(small.nsegs, 0);
         free(m);
+    }
+
+    #[test]
+    fn every_map_charges_devbuf_one_block_as_the_c() {
+        // F4: the C's `_dmamap_create` is one `malloc(mapsize, M_DEVBUF, ..)` whatever the
+        // tag (`bus_dma.c:177`); a raw-only map whose caller keeps its segments on the stack
+        // (pciecam's MSI doorbell) charges it too, and an `MbufMap`'s own copy of the
+        // segments is `temp`, not a second `devbuf` block.
+        testutil::install();
+        for coherent in [true, false] {
+            let tag = BusDmaTag::mainbus(coherent);
+            let (out, (reqs, _)) = (
+                testutil::malloc_out(M_DEVBUF),
+                testutil::malloc_requests(M_DEVBUF),
+            );
+            let raw = tag
+                .map_create(&req(4, 1, 4, 0))
+                .unwrap_or_else(|e| std::panic!("create: {e:?}"));
+            assert_eq!(
+                testutil::malloc_requests(M_DEVBUF).0 - reqs,
+                1,
+                "a raw map, coherent {coherent}"
+            );
+            let mm = MbufMap::create(tag, &req(MCLBYTES, 2, MCLBYTES, 0))
+                .unwrap_or_else(|e| std::panic!("create: {e:?}"));
+            assert_eq!(
+                testutil::malloc_requests(M_DEVBUF).0 - reqs,
+                2,
+                "an MbufMap, coherent {coherent}"
+            );
+            drop((raw, mm));
+            assert_eq!(testutil::malloc_out(M_DEVBUF), out, "given back");
+        }
     }
 
     #[test]

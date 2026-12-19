@@ -85,6 +85,12 @@
 //! ## Deviations
 //! - A map's segments live in the caller's array (`dm_segs`, `dm_nsegs`, `dm_mapsize` as
 //!   [`MbufMap`]'s own members), which the tag's load writes; the C's live in the tag's map.
+//!   `vmstat -m`: the C's map is one `devbuf` block (`bus_dma.c:177`, the map with its
+//!   `dm_segs`); here the tag's map charges that block (arm64's tag, its per-segment record,
+//!   F4 of N7.11c), the caller's copy of the segments one `temp` block, and the `Box<dyn
+//!   DmaMap>` the tag answers one `temp` block (the global allocator's type): `temp`'s
+//!   `InUse` and `Requests` count two blocks per [`MbufMap`] or [`XsMap`] and one per map a
+//!   caller keeps alone (pciecam's and acpipci's MSI doorbell), which the C does not have.
 //! - Stricter than the C: a tag whose load answers more segments than the map has, a segment
 //!   longer than `maxsegsz`, or lengths that do not sum to the packet's is `panic(9)` (the
 //!   kernel would tell the device memory it does not own), as `DmaBuf::alloc` checks its
@@ -311,6 +317,9 @@ pub struct MbufMap {
     held: Held,
 }
 
+/// `M_TEMP` (`sys/malloc.h`): the caller's copy of the segments ([`MbufMap`], [`XsMap`]).
+const M_TEMP: i32 = 127;
+
 /// The first drop of a loaded map has said so (once for the kernel's life).
 static DROPPED_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -319,7 +328,7 @@ impl MbufMap {
     /// to `req.nsegments` segments; the tag's error, or `ENOMEM` for the segment array.
     pub fn create(tag: &dyn DmaTag, req: &MapReq) -> Result<MbufMap, Errno> {
         let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
-        let segs = MArray::new(M_DEVBUF, flags, req.nsegments, |_| DmaSeg::default())
+        let segs = MArray::new(M_TEMP, flags, req.nsegments, |_| DmaSeg::default())
             .ok_or(Errno::ENOMEM)?;
         let map = tag.map_create(req)?;
         Ok(MbufMap {
@@ -503,7 +512,7 @@ impl XsMap {
     /// up to `req.nsegments` segments; the tag's error, or `ENOMEM` for the segment array.
     pub fn create(tag: &dyn DmaTag, req: &MapReq) -> Result<XsMap, Errno> {
         let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
-        let segs = MArray::new(M_DEVBUF, flags, req.nsegments, |_| DmaSeg::default())
+        let segs = MArray::new(M_TEMP, flags, req.nsegments, |_| DmaSeg::default())
             .ok_or(Errno::ENOMEM)?;
         let map = tag.map_create(req)?;
         Ok(XsMap {
