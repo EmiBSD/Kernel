@@ -79,9 +79,10 @@
 //!   any other out as successes, no data moved, on every path, and its
 //!   `KASSERT(state == ATA_S_ONCHIP)` panics a `DIAGNOSTIC` kernel when the recovery goes on
 //!   (bug 442, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19). Here the errored
-//!   command comes back as an error (`EIO`) on every path, the giving up included; the other
-//!   command out runs again where the recovery goes on (and fails with the port when it
-//!   gives up); the `kassert!` holds.
+//!   command comes back as an error (`EIO`) on every path, the giving up included, also when
+//!   the controller named neither its slot in `CMD.CCS` nor its CI bit (marked before the
+//!   fatal end, whose `ci_saved & active` misses it); the other command out runs again where
+//!   the recovery goes on (and fails with the port when it gives up); the `kassert!` holds.
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign
@@ -1840,6 +1841,10 @@ fn ahci_port_intr(sc: &Hba, ap: &Port, st: &mut PortState, ci_mask: u32) -> u32 
                         printf(format_args!(
                             "{name}: failed to port  reset {pmp_port}, giving up on it\n"
                         ));
+                        // The errored command fails with the port also when its CI bit was
+                        // clear (the CCS fallback above), which the fatal end's
+                        // `ci_saved & active` misses (bug 442).
+                        st.slots[slot].state = AtaState::Error;
                         break 'err ErrEnd::Fatal;
                     }
                 } else {
@@ -2842,14 +2847,22 @@ mod tests {
         assert!(m.hba.ctl().ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST != 0);
     }
 
-    /// Three queued commands for port multiplier port 1 of port 0 (slot 1, which the port
-    /// multiplier's own commands need, left free): two left on the chip, the third waiting
-    /// behind them; then the first failed by the controller with the device busy
-    /// (`TFD.BSY`), as `ahci_port_intr` finds it. The commands issued from then on, counted
-    /// from that moment, that the controller leaves on the chip are `hang`; the port
-    /// multiplier's register reads answer `ssts` (the received D2H FIS's count, which the
-    /// scripted controller never writes). The three slots, in that order.
-    fn pmp_busy_error(m: &Machine, hang: &[usize], ssts: u8) -> [usize; 3] {
+    /// `cmds` queued commands for port multiplier port 1 of port 0 (slot 1, which the port
+    /// multiplier's own commands need, left free): the first two left on the chip, a third
+    /// waiting behind them; then the first failed by the controller with the device busy
+    /// (`TFD.BSY`), as `ahci_port_intr` finds it. With `fallback`, `CMD.CCS` names a free
+    /// slot and the failed command's CI bit is clear (the controller reported neither).
+    /// The commands issued from then on, counted from that moment, that the controller
+    /// leaves on the chip are `hang`; the port multiplier's register reads answer `ssts`
+    /// (the received D2H FIS's count, which the scripted controller never writes). The
+    /// slots, in that order.
+    fn pmp_busy_error(
+        m: &Machine,
+        hang: &[usize],
+        ssts: u8,
+        cmds: usize,
+        fallback: bool,
+    ) -> Vec<usize> {
         let ap = m.port(0);
         {
             let mut st = ap.st.lock();
@@ -2859,7 +2872,7 @@ mod tests {
         m.hba.ctl().ports[0].mode = FakeMode::Hang;
         let mut tags = Vec::new();
         let mut spare = Vec::new();
-        while tags.len() < 3 {
+        while tags.len() < cmds {
             let tag = m.host().ata_get_xfer(0).expect("a free slot");
             if tag == 1 {
                 spare.push(tag)
@@ -2886,17 +2899,19 @@ mod tests {
             let w = &mut fp.r;
             w[AHCI_PREG_IS / 4] |= AHCI_PREG_IS_TFES;
             w[AHCI_PREG_TFD / 4] = AHCI_PREG_TFD_STS_BSY | 0x50;
-            w[AHCI_PREG_CMD / 4] = (w[AHCI_PREG_CMD / 4] & !0x1f00) | (u32::from(tags[0]) << 8);
+            let mut ccs = u32::from(tags[0]);
+            if fallback {
+                let free = (2u8..7).find(|s| !tags.contains(s)).expect("a free slot");
+                ccs = u32::from(free);
+                w[AHCI_PREG_CI / 4] &= !(1u32 << tags[0]);
+            }
+            w[AHCI_PREG_CMD / 4] = (w[AHCI_PREG_CMD / 4] & !0x1f00) | (ccs << 8);
             c.glob[AHCI_REG_IS / 4] |= 1;
         }
         ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
             ahci_port_intr(hba, ap, st, AHCI_PREG_CI_ALL_SLOTS)
         });
-        [
-            usize::from(tags[0]),
-            usize::from(tags[1]),
-            usize::from(tags[2]),
-        ]
+        tags.iter().map(|&t| usize::from(t)).collect()
     }
 
     /// The transfers given back since the last look, as (slot, state), in slot order.
@@ -2935,7 +2950,9 @@ mod tests {
                 testutil::printf_count_here(unable),
                 testutil::printf_count_here(giving_up),
             );
-            let [x, y, z] = pmp_busy_error(&m, hang, ssts);
+            let [x, y, z] = pmp_busy_error(&m, hang, ssts, 3, false)[..] else {
+                panic!("three slots");
+            };
             let path = (hang, ssts);
             let n = usize::from(soft_fail);
             assert_eq!(testutil::printf_count_here(unable), u + n, "{path:?}");
@@ -2971,6 +2988,27 @@ mod tests {
             );
             assert!(st.pending.is_empty(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn pmp_port_give_up_fails_the_command_the_controller_did_not_name() {
+        // Bug 442's giving up when `CMD.CCS` names a slot whose CI bit is clear: the one
+        // command out is taken as the errored one, and its own CI bit is clear too, so the
+        // fatal end's `ci_saved & active` misses it; the C completes it as a success. Both
+        // resets fail (the soft reset's three tries left on the chip, the port found
+        // unplugged).
+        let giving_up = "ahci0: failed to port  reset 1, giving up on it\n";
+        let m = attached(CAP8, 0);
+        let g = testutil::printf_count_here(giving_up);
+        let [x] = pmp_busy_error(&m, &[3, 7, 11], 0, 1, true)[..] else {
+            panic!("one slot");
+        };
+        assert_eq!(testutil::printf_count_here(giving_up), g + 1);
+        let ap = m.port(0);
+        assert_eq!(ap.st.lock().state, AP_S_FATAL_ERROR);
+        assert_eq!(done_states(), [(x, AtaState::Error)]);
+        let st = ap.st.lock();
+        assert_eq!((st.active, st.active_cnt, st.sactive), (0, 0, 0));
     }
 
     #[test]
