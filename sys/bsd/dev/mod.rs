@@ -52,6 +52,7 @@ pub mod gpio;
 pub mod i2c;
 pub mod ic;
 pub mod ipmi;
+#[cfg(machine_x86)]
 pub mod isa;
 pub mod microcode;
 pub mod midi;

@@ -2226,7 +2226,7 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/bus.rs"
 lz = ["sys/arch/arm64/include/bus.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs"]
+adapted_by = ["sys/kernel/vm/page.rs", "sys/kernel/dev/bus_dma.rs"]
 notes = "M2: struct bus_space with single-register accessors, map/unmap/subregion/vaddr (fn pointers; _space_map is unsafe fn), BUS_SPACE_MAP_*, bus_space_barrier (dsb sy); raw-multi accessors, _space_mmap and bus_private come with their drivers; M7b: BUS_DMA_* (incl. BUS3/BUS4/FIXED), BUS_DMASYNC_*, bus_dma_segment_t, struct bus_dma_tag (Clone/Copy for the dma-coherent copy; _flags, _dmamap_load_buffer, _dma_mask), struct bus_dmamap (as amd64's: Cells, segments and bounce pages after the header); the prototypes are arm64/bus_dma.rs and arm64/bus_space.rs; M8: BusSpace compares by identity (PartialEq on the tag's address), for pluart_param's console check; ; M12: bus_private (*mut c_void; BusSpace is now Clone/Copy and unsafe impl Sync/Send) and _space_mmap (Option<Paddr>, None for -1) with bus_space_mmap, for the bridges that copy a tag (simplebus, pciecam)"
 
 [[module]]
@@ -28938,6 +28938,218 @@ crate = "kernel"
 lz = ["sys/arch/arm64/include/bus.rs"]
 status = "redesigned"
 notes = "N7.11c: bus_dma_selftest (feature qemu and the host tests), the boot's check over the machine's own tag, from bsd's selftest::bus_dma_check (which stays amd64's until N10), printing the same line; N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches; N7.10a.h: DmaTag::memory(&'static self) -> &'static dyn DmaMemory, the same tag's memory half (bus_dmamem_alloc(pa->pa_dmat, ..)): bsd's LegacyDmaMemory answers itself, FakeDmaTag a FakeDma it holds (FakeDma, the host DMA memory double, moved here from kernel::dev::pv::virtio beside FakeDmaTag); N7.11a: DmaTag::coherent(&'static self) -> DmaRef, the tag's copy with BUS_DMA_COHERENT (arm64 acpi_machdep.c:64-70's sc_cc_dmat): bsd's LegacyDmaMemory answers itself or the view of the machine's copy, FakeDmaTag one coherent copy made at the first call"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_WAITOK"
+native = ["MapReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_NOWAIT"
+native = ["MapReq", "sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_ALLOCNOW"
+native = ["MapReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_COHERENT"
+native = ["sys/hal/dev/dma.rs::DmaReq", "DmaTag"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS1"
+native = []
+kind = "dropped"
+reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS2"
+native = []
+kind = "dropped"
+reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS3"
+native = []
+kind = "dropped"
+reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS4"
+native = []
+kind = "dropped"
+reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_STREAMING"
+native = []
+kind = "dropped"
+reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_FIXED"
+native = []
+kind = "dropped"
+reason = "a placeholder or hint flag no arm64 driver of the kernel passes and the C's arm64 bus_dma.c never reads; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_READ"
+native = ["Dir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_WRITE"
+native = ["Dir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_ZERO"
+native = ["sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_NOCACHE"
+native = ["sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_64BIT"
+native = ["MapReq", "sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_POSTREAD"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_POSTWRITE"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_PREREAD"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_PREWRITE"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmaTagT"
+native = ["DmaRef"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamapT"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapCreateFn"
+native = ["DmaTag"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapDestroyFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadMbufFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadUioFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadRawFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadBufferFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapUnloadFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapSyncFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemAllocFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemAllocRangeFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemFreeFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemMapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemUnmapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemMmapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmaTag"
+native = ["sys/kernel/dev/arm64/bus_dma.rs::BusDmaTag"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap"
+native = ["sys/kernel/dev/arm64/bus_dma.rs::BusDmaMap"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap::dm_segs"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap::seg"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap::dm_page"
+native = []
+kind = "dropped"
+reason = "the bounce pages' slot: the kernel's arm64 tag has no bounce buffers (not ported, N7.11c's F2), so no map holds pages; amd64's legacy contract keeps its own under machine_x86 until N10"
 
 [[module]]
 rust = "sys/kernel/dev/autoconf.rs"

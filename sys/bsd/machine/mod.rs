@@ -21,7 +21,7 @@
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`], [`db_machdep`],
-//! [`fdt`], [`proc`], [`signal`], [`tcb`], `pci_machdep`, [`isa_machdep`] (`<machine/atomic.h>`'s
+//! [`fdt`], [`proc`], [`signal`], [`tcb`], `pci_machdep`, `isa_machdep` (`<machine/atomic.h>`'s
 //! virtio barriers went with `bsd`'s virtio core at N7.3d: the kernel's core uses `core`'s fences);
 //! `acpi_machdep` is the machine half of `<dev/acpi/acpivar.h>` (each arch's `acpi_machdep.c`)
 //! for amd64's legacy ACPI files (cfg `machine_x86`, N10; arm64's acpi(4) is the kernel's
@@ -35,7 +35,9 @@
 //! `pciide_machdep` (cfg `machine_x86`): on arm64 and the host the bus is the kernel's, and
 //! `bsd`'s PCI edge (`dev/pci/pci_native.rs`, the non-x86 `pci_machdep` until then) is gone;
 //! the machine's two ACPI entries (`pci_lookup_segment`, `pci_mcfg_init`) are arm64's
-//! acpipci(4) in the kernel since N7.11a.
+//! acpipci(4) in the kernel since N7.11a. N7.14a made `isa_machdep` and `bus`'s legacy
+//! `BusDma` amd64's alone too (cfg `machine_x86`; `dev/isa/` with them): arm64's DMA is the
+//! kernel's own tag since N7.11c and neither machine but amd64 has an ISA bus.
 //! The selected
 //! architecture is re-exported as [`Machine`]; the block at the
 //! bottom proves at compile time that it implements every trait. Adding a trait method therefore
@@ -54,6 +56,7 @@ pub mod db_machdep;
 pub use hal::machine::{exec, param, vmparam};
 pub mod fdt;
 pub mod intr;
+#[cfg(machine_x86)]
 pub mod isa_machdep;
 pub mod mpconfig;
 #[cfg(machine_x86)]
@@ -82,6 +85,7 @@ pub use hal::machine::exec::*;
 pub use hal::machine::param::*;
 pub use hal::machine::vmparam::*;
 pub use intr::*;
+#[cfg(machine_x86)]
 pub use isa_machdep::*;
 pub use mpconfig::*;
 #[cfg(machine_x86)]
@@ -108,12 +112,10 @@ const _: () = {
             + Exit
             + Conf
             + BusSpace
-            + BusDma
             + DbMachdep
             + Pmap
             + Intr
             + Fdt
-            + IsaMachdep
             + MpConfig
             + MachineProc
             + UserCopy
@@ -125,10 +127,10 @@ const _: () = {
     assert_impl::<Machine>();
 };
 
-// amd64's PCI and ACPI contracts (N10); arm64's PCI and ACPI are the kernel's.
+// amd64's PCI, ACPI, ISA and legacy `bus_dma` contracts (N10); arm64's are the kernel's.
 #[cfg(machine_x86)]
 const _: () = {
-    const fn assert_pci<M: PciMachdep + PciideMachdep + AcpiMachdep>() {}
+    const fn assert_pci<M: PciMachdep + PciideMachdep + AcpiMachdep + BusDma + IsaMachdep>() {}
     assert_pci::<Machine>();
 };
 

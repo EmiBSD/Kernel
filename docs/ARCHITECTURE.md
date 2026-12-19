@@ -1784,6 +1784,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   tested on the machines instead, by a boot self-test each `cpu_configure` runs on its own tag
   (`selftest: bus_dma ok`). Since `km_alloc` maps `kernel_map` space (`kp_none` gives virtual
   space only), `bus_dmamem_map` and the bounce maps work on both machines.
+  Since N7.14a `machine::bus`'s `BusDma` is amd64's alone (`machine_x86`, until N10): arm64's
+  DMA is the kernel's (`kernel::dev::bus_dma`'s traits, `kernel::dev::arm64::bus_dma`'s tag).
 - PCI (M7b): `dev/pci/pci.c`, `pci_map.c`, `pci_subr.c`, `pci_quirks.c` and the headers are
   OpenBSD's; the machine side is `machine::pci_machdep`. On amd64, without ACPI, mainbus
   attaches `pci0` for bus 0 (as the C does when `acpi_haspci` is false) and configuration

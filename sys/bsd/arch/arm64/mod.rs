@@ -34,11 +34,9 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
-use self::include::bus;
-
 pub use self::arm64::intr::NativeIntrHandle;
 
-use crate::machine::bus::{BusAddr, BusDma, BusSize, BusSpace};
+use crate::machine::bus::{BusAddr, BusSize, BusSpace};
 use crate::machine::cpu::CpuInfo;
 use crate::machine::db_machdep::{DbMachdep, PrFn};
 use crate::sys::proc::ProcExt;
@@ -52,14 +50,12 @@ use crate::machine::{BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo
 
 use crate::sys::errno::Errno;
 use crate::sys::exec::{ExecPackage, PsStrings};
-use crate::sys::mbuf::Mbuf;
 use crate::sys::proc::Proc;
 use crate::sys::sched::SchedstatePercpu;
 use crate::sys::siginfo::Siginfo;
 use crate::sys::signal::{Sig, Sigset};
 use crate::sys::systm::SysArgs;
-use crate::sys::types::{Off, Paddr, Register, Vaddr};
-use crate::sys::uio::Uio;
+use crate::sys::types::{Register, Vaddr};
 use kernel::vm::types::UvmConstraintRange;
 
 /// The arm64 implementation of the machine interface.
@@ -527,166 +523,6 @@ impl BusSpace for Machine {
     }
 }
 
-impl BusDma for Machine {
-    type DmaTag = &'static bus::BusDmaTag;
-    type Dmamap = bus::BusDmamap;
-    type DmaSegment = bus::BusDmaSegment;
-
-    const BUS_DMA_WAITOK: i32 = bus::BUS_DMA_WAITOK;
-    const BUS_DMA_NOWAIT: i32 = bus::BUS_DMA_NOWAIT;
-    const BUS_DMA_ALLOCNOW: i32 = bus::BUS_DMA_ALLOCNOW;
-    const BUS_DMA_COHERENT: i32 = bus::BUS_DMA_COHERENT;
-    const BUS_DMA_BUS1: i32 = bus::BUS_DMA_BUS1;
-    const BUS_DMA_BUS2: i32 = bus::BUS_DMA_BUS2;
-    const BUS_DMA_STREAMING: i32 = bus::BUS_DMA_STREAMING;
-    const BUS_DMA_READ: i32 = bus::BUS_DMA_READ;
-    const BUS_DMA_WRITE: i32 = bus::BUS_DMA_WRITE;
-    const BUS_DMA_NOCACHE: i32 = bus::BUS_DMA_NOCACHE;
-    const BUS_DMA_ZERO: i32 = bus::BUS_DMA_ZERO;
-    const BUS_DMA_64BIT: i32 = bus::BUS_DMA_64BIT;
-    const BUS_DMASYNC_PREREAD: i32 = bus::BUS_DMASYNC_PREREAD;
-    const BUS_DMASYNC_POSTREAD: i32 = bus::BUS_DMASYNC_POSTREAD;
-    const BUS_DMASYNC_PREWRITE: i32 = bus::BUS_DMASYNC_PREWRITE;
-    const BUS_DMASYNC_POSTWRITE: i32 = bus::BUS_DMASYNC_POSTWRITE;
-
-    fn bus_dmamap_create(
-        t: Self::DmaTag,
-        size: BusSize,
-        nsegments: i32,
-        maxsegsz: BusSize,
-        boundary: BusSize,
-        flags: i32,
-    ) -> Result<&'static Self::Dmamap, Errno> {
-        (t._dmamap_create)(t, size, nsegments, maxsegsz, boundary, flags)
-    }
-
-    unsafe fn bus_dmamap_destroy(t: Self::DmaTag, map: NonNull<Self::Dmamap>) {
-        // SAFETY: forwarded.
-        unsafe { (t._dmamap_destroy)(t, map) }
-    }
-
-    unsafe fn bus_dmamap_load(
-        t: Self::DmaTag,
-        map: &Self::Dmamap,
-        buf: *mut u8,
-        buflen: BusSize,
-        p: Option<&Proc>,
-        flags: i32,
-    ) -> Result<(), Errno> {
-        // SAFETY: forwarded.
-        unsafe { (t._dmamap_load)(t, map, buf, buflen, p, flags) }
-    }
-
-    unsafe fn bus_dmamap_load_mbuf(
-        t: Self::DmaTag,
-        map: &Self::Dmamap,
-        m: &Mbuf,
-        flags: i32,
-    ) -> Result<(), Errno> {
-        // SAFETY: forwarded.
-        unsafe { (t._dmamap_load_mbuf)(t, map, m, flags) }
-    }
-
-    unsafe fn bus_dmamap_load_uio(
-        t: Self::DmaTag,
-        map: &Self::Dmamap,
-        uio: &Uio<'_>,
-        flags: i32,
-    ) -> Result<(), Errno> {
-        // SAFETY: forwarded.
-        unsafe { (t._dmamap_load_uio)(t, map, uio, flags) }
-    }
-
-    unsafe fn bus_dmamap_load_raw(
-        t: Self::DmaTag,
-        map: &Self::Dmamap,
-        segs: &[Self::DmaSegment],
-        size: BusSize,
-        flags: i32,
-    ) -> Result<(), Errno> {
-        // SAFETY: forwarded.
-        unsafe { (t._dmamap_load_raw)(t, map, segs, size, flags) }
-    }
-
-    fn bus_dmamap_unload(t: Self::DmaTag, map: &Self::Dmamap) {
-        (t._dmamap_unload)(t, map)
-    }
-
-    fn bus_dmamap_sync(
-        t: Self::DmaTag,
-        map: &Self::Dmamap,
-        offset: BusAddr,
-        len: BusSize,
-        ops: i32,
-    ) {
-        (t._dmamap_sync)(t, map, offset, len, ops)
-    }
-
-    fn bus_dmamem_alloc(
-        t: Self::DmaTag,
-        size: BusSize,
-        alignment: BusSize,
-        boundary: BusSize,
-        segs: &mut [Self::DmaSegment],
-        flags: i32,
-    ) -> Result<usize, Errno> {
-        (t._dmamem_alloc)(t, size, alignment, boundary, segs, flags)
-    }
-
-    fn bus_dmamem_alloc_range(
-        t: Self::DmaTag,
-        size: BusSize,
-        alignment: BusSize,
-        boundary: BusSize,
-        segs: &mut [Self::DmaSegment],
-        flags: i32,
-        low: BusAddr,
-        high: BusAddr,
-    ) -> Result<usize, Errno> {
-        (t._dmamem_alloc_range)(t, size, alignment, boundary, segs, flags, low, high)
-    }
-
-    unsafe fn bus_dmamem_free(t: Self::DmaTag, segs: &[Self::DmaSegment]) {
-        // SAFETY: forwarded.
-        unsafe { (t._dmamem_free)(t, segs) }
-    }
-
-    fn bus_dmamem_map(
-        t: Self::DmaTag,
-        segs: &mut [Self::DmaSegment],
-        size: usize,
-        flags: i32,
-    ) -> Result<NonNull<u8>, Errno> {
-        (t._dmamem_map)(t, segs, size, flags)
-    }
-
-    unsafe fn bus_dmamem_unmap(t: Self::DmaTag, kva: NonNull<u8>, size: usize) {
-        // SAFETY: forwarded.
-        unsafe { (t._dmamem_unmap)(t, kva, size) }
-    }
-
-    fn bus_dmamem_mmap(
-        t: Self::DmaTag,
-        segs: &[Self::DmaSegment],
-        off: Off,
-        prot: i32,
-        flags: i32,
-    ) -> Option<Paddr> {
-        (t._dmamem_mmap)(t, segs, off, prot, flags)
-    }
-
-    fn bus_dma_tag_coherent(t: Self::DmaTag) -> bool {
-        t._flags & bus::BUS_DMA_COHERENT != 0
-    }
-
-    fn bus_dma_tag_coherent_copy(t: Self::DmaTag) -> Self::DmaTag {
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(bus::BusDmaTag {
-            _flags: t._flags | bus::BUS_DMA_COHERENT,
-            ..*t
-        }))
-    }
-}
-
 impl DbMachdep for Machine {
     fn db_stack_trace_print(addr: usize, have_addr: bool, count: usize, modif: &[u8], pr: PrFn) {
         arm64::db_trace::db_stack_trace_print(addr, have_addr, count, modif, pr)
@@ -808,38 +644,6 @@ impl Intr for Machine {
 
     fn intr_barrier(cookie: NonNull<c_void>) {
         arm64::intr::intr_barrier(cookie.cast())
-    }
-}
-
-/// arm64 has no ISA bus: no interrupt line is free and none can be established.
-impl crate::machine::isa_machdep::IsaMachdep for Machine {
-    type IsaChipsetTag = *const c_void;
-
-    const IST_NONE: i32 = 0;
-    const IST_PULSE: i32 = 1;
-    const IST_EDGE: i32 = 2;
-    const IST_LEVEL: i32 = 3;
-
-    fn isa_attach_hook(
-        _parent: Option<&crate::sys::device::Device>,
-        _self: &crate::sys::device::Device,
-    ) {
-    }
-
-    fn isa_intr_check(_ic: Self::IsaChipsetTag, _irq: i32, _type: i32) -> i32 {
-        0
-    }
-
-    fn isa_intr_establish(
-        _ic: Self::IsaChipsetTag,
-        _irq: i32,
-        _type: i32,
-        _level: i32,
-        _ih_fun: fn(*mut c_void) -> i32,
-        _ih_arg: *mut c_void,
-        _ih_what: &'static str,
-    ) -> Option<core::ptr::NonNull<c_void>> {
-        None
     }
 }
 
