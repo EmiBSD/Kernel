@@ -86,7 +86,8 @@
 //!   error).
 //! - The rounding of a sloppy request up to a multiple of `d_secsize` divides
 //!   ([`vnd_round`]); the C's mask is right only for a power of two, and `VNDIOCSET` takes
-//!   the sector size from the user (`docs/OPENBSD_BUGS.md`, 1720).
+//!   the sector size from the user (`vnconfig -t`'s disktype, `vnd_secsize`;
+//!   `docs/OPENBSD_BUGS.md`, 1720).
 //! - `VNDIOCCLR` drops the unit's key with its configuration (the C frees `sc_keyctx` and
 //!   leaves the pointer until the next `VNDIOCSET`: 1721); the schedule is wiped when its
 //!   last holder (a transfer in flight) lets it go.
@@ -1268,7 +1269,7 @@ mod tests {
     #[test]
     fn the_rounding_divides_by_any_sector_size() {
         // (bcount, secsize, rounded): the C's mask agrees for powers of two; 1000 is 1720's
-        // case, where the mask gives 1496 for 1500 and 1000 for 1001.
+        // case, where the mask gives 2048 for 1500 and 1040 for 1001 (checked below).
         let table: [(i64, i64, i64); 12] = [
             (0, 512, 0),
             (1, 512, 512),
@@ -1290,6 +1291,12 @@ mod tests {
             }
         }
         assert_eq!(vnd_round(7, 0), 7);
+        // The C's mask at 1000 (1720): neither a multiple of 1000 nor the division's answer.
+        let mask = |bcount: i64, secsize: i64| (bcount + secsize - 1) & !(secsize - 1);
+        assert_eq!(mask(1500, 1000), 2048);
+        assert_eq!(mask(1001, 1000), 1040);
+        assert_eq!(vnd_round(1500, 1000), 2000);
+        assert_eq!(vnd_round(1001, 1000), 2000);
     }
 
     #[test]
