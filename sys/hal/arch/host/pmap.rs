@@ -163,10 +163,10 @@ impl Backend {
     /// Removes the pages of `[sva, eva)` from `pmap`.
     fn remove_range(pmap: &Pmap, sva: Vaddr, eva: Vaddr) {
         let mut map = pmap.md.map();
-        // Both bounds as plain words before the walk, which visits every mapping of the pmap:
-        // `Vaddr::as_usize` lives in `sysdefs`, and a dev build (incremental) inlines no
-        // function of another crate that lacks `#[inline]`, so a call per mapping inside the
-        // closure was a third of `munmap.1024`'s added time in dev (N7 close).
+        // Both bounds as plain words, read once before the walk, which visits every mapping
+        // of the pmap: `Vaddr::as_usize` lives in `sysdefs`, and a dev build (incremental)
+        // inlines no function of another crate that lacks `#[inline]`, so the walk makes no
+        // call per mapping.
         let (from, to) = (sva.trunc_page().as_usize(), eva.as_usize());
         map.retain(|&va, _| va < from || va >= to);
         Self::account(pmap, &map);
