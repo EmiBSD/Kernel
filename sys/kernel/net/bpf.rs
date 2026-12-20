@@ -253,6 +253,12 @@
 //! - `bpfread` sleeps on the descriptor's address in its mutex (`MutexedGuard::sleep_nsec`,
 //!   the C's `msleep_nsec`, wmesg `"bpf"`); `bd_nreaders` counts the sleepers as the C's.
 //! - `bpf_validate`'s bound, `net.bpf.maxbufsize`, is read once by `bpf_setf` and passed.
+//! - The filter's loads (`bpf_mbuf_ldw`, `bpf_mbuf_ldh`, `bpf_mbuf_ldb`; the C and LZ copy the
+//!   word and the half-word through `bpf_mbuf_copy`) -> one `bpf_mbuf_load::<N>` for every
+//!   width: the walk to the segment that holds the offset and the N bytes read there in
+//!   place, as the C's `bpf_mbuf_ldb` reads its byte; only a load that straddles segments
+//!   copies through `bpf_mbuf_copy`. The results are the same; the copy's call and walk per
+//!   load are gone (N7 close: `bpf.filter.dns` release 38.8 -> 29.0 ns, dev 45.5 -> 33.7).
 
 use core::cmp::{max, min};
 use core::mem::size_of;
