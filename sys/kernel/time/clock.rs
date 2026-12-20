@@ -708,9 +708,14 @@ pub(crate) mod tests {
         started: core::sync::atomic::AtomicU32::new(0),
     };
 
-    /// The tests' clock hardware registered (a second call changes nothing).
+    /// The tests' clock hardware registered once per process, every test waiting until it is
+    /// visible (a second `OnceStatic::set` racing the first fails at once and may still read
+    /// `None`: abi's sysent tests failed so at the N7 close).
     pub(crate) fn install_test_hw() {
-        let _ = install_clock_hardware(&HW);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = install_clock_hardware(&HW);
+        });
     }
 
     impl ClockHardware for TestHw {
