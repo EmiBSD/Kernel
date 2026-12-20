@@ -36,6 +36,8 @@ pub mod if_wg;
 #[forbid(unsafe_code)]
 pub mod mbuf;
 #[forbid(unsafe_code)]
+pub mod pfkeyv2;
+#[forbid(unsafe_code)]
 pub mod route;
 #[forbid(unsafe_code)]
 pub mod socket;

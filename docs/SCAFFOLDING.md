@@ -501,6 +501,7 @@ userland is `sysdefs`'s since N8.0d, so the kernel's copies written beside `bsd`
 | What | Where | Why | Removed by |
 |---|---|---|---|
 | `sys/bsd/net/if_wg.rs`, a re-export of `sysdefs::net::if_wg` under LZ's path (`<net/if_wg.h>`'s constants, ioctls and structures), and `WgPeerEndpointStorage`, the trait that keeps `WgPeerEndpoint::as_storage` (it makes `bsd`'s own `SockaddrStorage`) | `sys/bsd/net/if_wg.rs:248` | the file's other half, the driver, is still `bsd`'s | N8.4b, with the file |
+| `sys/bsd/net/pfkeyv2.rs`, a re-export of `sysdefs::net::pfkeyv2` under LZ's path (`<net/pfkeyv2.h>`'s 23 structures and 127 constants) | `sys/bsd/net/pfkeyv2.rs:259` | the file's other half, the PF_KEY socket domain, is still `bsd`'s | N8.7, with the file |
 
 ## Arriving
 
