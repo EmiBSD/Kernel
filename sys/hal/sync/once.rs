@@ -40,6 +40,9 @@
 //! - The state is one atomic byte: `EMPTY`, `BUSY` while the winner of [`OnceStatic::set`]
 //!   writes, `READY` once it is visible. A concurrent second `set` fails instead of waiting;
 //!   a reader that races with the writer sees `None`, which is the documented "before set".
+//! - [`OnceStatic::get`] is `#[cfg_attr(debug_assertions, inline)]`: the interrupt controller's
+//!   slot is read twice per mutex enter and leave, and the dev profile left the call out of
+//!   line (N7 close; `hal::sync::mutex`'s note).
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -90,6 +93,7 @@ impl<T> OnceStatic<T> {
     }
 
     /// The value, once `set` has stored it; `None` before.
+    #[cfg_attr(debug_assertions, inline)]
     pub fn get(&self) -> Option<&T> {
         if self.state.load(Ordering::Acquire) != READY {
             return None;
