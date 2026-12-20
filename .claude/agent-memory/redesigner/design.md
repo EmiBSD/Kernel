@@ -538,3 +538,4 @@ metadata:
 - The C's `xx_cd.cd_devs[DEVUNIT(dev)]` for a driver whose softc names a set-once object made by the attach: `UNITS.get(unit)?`, `softc().downcast_ref::<Dev<G>>()`, its `OnceStatic` read; it takes autoconf's IPL_NONE lock, so check every caller is process context (pluart_sc, N7.14b, the user's F3).
 - `Typed<D>` allocates the softc M_NOWAIT, as the C's `config_make_softc`: a hand-written `make_softc` that used M_WAITOK goes back to the C's flag when it becomes a `Driver` (N7.14b).
 - Two `cfattach` of one `cfdriver` are two typed `Driver`s with the same `NAME` and `units()`, never one `DriverOps` dispatching on the arguments' type (pluart, ipmi; N7.14b).
+- A softc's fixed array of set-once slots (one interrupt handle per `_CRS` interrupt) is `[const { OnceStatic::new() }; N]`, walked zipped with the bus's arrays and `.take(nirq)`, so no index can go past either bound (N7.14c acpige).

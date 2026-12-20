@@ -2365,7 +2365,9 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
 # its multiqueue path (intrmap, the configuration, control and queue pair vectors it
 # establishes itself: virtio_pci prints `msix`, not `msix per-VQ`); QEMU's user network has
 # one pair, so the line still says `1 queue`, and the pair count goes over the control queue
-# before the root pings the host. Part of `smoke`.
+# before the root pings the host. N7.14c: acpige0, the Generic Event Device (ACPI0013) on
+# SPI 9, attaches as OpenBSD 8.0's on the same machine (`diff-openbsd --acpi probe`). Part
+# of `smoke`.
 smoke-acpi: (build-arm64 "--features qemu") efiboot-arm64 efiboot-images-arm64
     @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
         { echo "smoke-acpi: no arm64 makefs or staged root; run just userland first"; exit 1; }
@@ -2385,6 +2387,7 @@ smoke-acpi: (build-arm64 "--features qemu") efiboot-arm64 efiboot-images-arm64
         --expect "acpiiort0 at acpi0" \
         --expect "pluart0 at acpi0 COM0 addr 0x9000000/0x1000 irq 33" --expect "pluart0: console" \
         --expect "acpipci0 at acpi0 PCI0" --expect "pci0 at acpipci0" \
+        --expect "acpige0 at acpi0 irq 41" --reject '"ACPI0013" at acpi0 not configured' \
         --expect "virtio0 at pci0 dev 1 function 0 vendor 0x1af4 product 0x1001" \
         --expect "sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >" \
         --expect "vio0 at virtio1: 1 queue, address 52:54:00:12:34:56" --expect "virtio1: msix per-VQ" \

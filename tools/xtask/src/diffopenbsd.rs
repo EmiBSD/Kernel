@@ -26,7 +26,7 @@
 //!                           [--virtio-rng] [--balloon] [--virtio-gpu] [--virtio-mmio-modern]
 //!                           [--parallel FILE] [--pcspk]
 //!                           [--audio MODEL] [--sendkey-after LINE --sendkeys KEYS]...
-//!                           [--monitor-after LINE --monitor CMD]... [--machine pc]
+//!                           [--monitor-after LINE --monitor CMD]... [--machine pc] [--acpi]
 //!                           [--ide|--megasas|...|--floppy FILE]... [--sh CMD] probe
 //! ```
 //!
@@ -61,7 +61,10 @@
 //!   up; `devices.rs`: `--usb` and `--usb-hc xhci|ehci|uhci`,
 //!   the M12 stick on that controller, `openbsd-probe.usb` in the work directory; M16a:
 //!   `--machine pc`, the installed disk then on an AHCI controller added last as EmiBSD's
-//!   boot image is, and `storage.rs`'s controllers with their disks in the run directory),
+//!   boot image is, and `storage.rs`'s controllers with their disks in the run directory;
+//!   N7.14c: `--acpi`, arm64 only, smoke-acpi's machine, `virt,acpi=on` (with `--gic`'s
+//!   version) and the installed disk and the NIC as `virtio-*-pci` on its PCI bus, so EDK2
+//!   hands efiboot ACPI tables and no device tree),
 //!   logs in and runs `dmesg` and the shell command
 //!   `--sh` gives (`<run dir>/<arch>/openbsd-probe.log`). Each `--ukc CMD` makes it boot
 //!   with `boot -c` at efiboot's `boot>` prompt and send CMD at `UKC>`, then `quit`, as an
@@ -178,7 +181,8 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
             | "--usb-mouse"
             | "--usb-tablet"
             | "--usb-wacom-tablet"
-            | "--usb-ccid" => {}
+            | "--usb-ccid"
+            | "--acpi" => {}
             "--usb-hc" | "--nic" | "--audio" | "--parallel" | "--monitor-after" | "--monitor"
             | "--sendkey-after" | "--sendkeys" | "--machine" | "--scsi-cd" => {
                 it.next();
@@ -205,6 +209,7 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
         }
         arches = enabled;
     }
+    acpi_probe_only(what, &arches, args.contains(&"--acpi"))?;
     let script = ProbeScript::parse(args)?;
     let snap = load_snapshot(root)?;
     let mut failed = Vec::new();
@@ -245,6 +250,42 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
         Ok(())
     } else {
         Err(format!("diff-openbsd: differences on {}", failed.join(", ")).into())
+    }
+}
+
+/// `--acpi` (N7.14c) boots only `probe`'s VM, and only on arm64: the scenarios, the
+/// installer and `powerbtn` keep the device-tree machine they were written for, and amd64's
+/// `q35` always has ACPI.
+fn acpi_probe_only(what: &str, arches: &[Arch], acpi: bool) -> Result<()> {
+    if !acpi {
+        return Ok(());
+    }
+    if what != "probe" {
+        return Err(format!("diff-openbsd: --acpi is probe's, not {what}'s").into());
+    }
+    if arches.iter().any(|a| *a != Arch::Arm64) {
+        return Err("diff-openbsd: --acpi: arm64 only (amd64's q35 always has ACPI)".into());
+    }
+    Ok(())
+}
+
+/// The arm64 OpenBSD VM's `-M` value and its disk and NIC models: `virt` without ACPI and
+/// the devices on virtio-mmio, or, with `probe --acpi` (`acpi`), smoke-acpi's machine
+/// (`hwopts::virt_machine_for`: `virt,acpi=on`, `--gic`'s version) with the devices on PCI, the
+/// only bus OpenBSD reaches from the ACPI tables.
+fn arm64_board(acpi: bool) -> (String, &'static str, &'static str) {
+    if acpi {
+        (
+            crate::hwopts::virt_machine_for(true),
+            "virtio-blk-pci",
+            "virtio-net-pci",
+        )
+    } else {
+        (
+            String::from("virt,acpi=off"),
+            "virtio-blk-device",
+            "virtio-net-device",
+        )
     }
 }
 
@@ -473,9 +514,13 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
             // model: `probe` to see what OpenBSD itself does there, the scenarios to reach
             // what `cortex-a72` cannot (decision 56's E0: the EL0 ID register reads trap as
             // exception class 0x18 only on a CPU with FEAT_IDST).
+            // `probe --acpi` (N7.14c) boots smoke-acpi's machine; every other mode, and a
+            // probe without it, the device-tree `virt`.
             let cpu = crate::hwopts::arm64_cpu()?;
-            cmd.args(["-M", "virt,acpi=off", "-cpu", &cpu]);
-            ("virtio-blk-device", "virtio-net-device")
+            let acpi = matches!(mode, Boot::Probe(_)) && crate::hwopts::acpi();
+            let (machine, dev, net) = arm64_board(acpi);
+            cmd.args(["-M", &machine, "-cpu", &cpu]);
+            (dev, net)
         }
     };
     // `bench`'s link NIC: on arm64 `virt` the device added last is found first, so it goes
@@ -1283,6 +1328,36 @@ fn run(root: &Path, arch: Arch, kernel_dir: Option<&str>) -> Result<bool> {
 mod tests {
     use super::scenario::*;
     use super::*;
+
+    /// `--acpi` is `probe`'s on arm64 alone; without it nothing is refused.
+    #[test]
+    fn acpi_is_probe_s_on_arm64_alone() {
+        assert!(acpi_probe_only("probe", &[Arch::Arm64], true).is_ok());
+        assert!(acpi_probe_only("run", &[Arch::Arm64], false).is_ok());
+        assert!(acpi_probe_only("probe", &[Arch::Amd64], false).is_ok());
+        assert!(acpi_probe_only("run", &[Arch::Arm64], true).is_err());
+        assert!(acpi_probe_only("powerbtn", &[Arch::Arm64], true).is_err());
+        assert!(acpi_probe_only("install", &[Arch::Arm64], true).is_err());
+        assert!(acpi_probe_only("probe", &[Arch::Amd64], true).is_err());
+        assert!(acpi_probe_only("probe", &[Arch::Arm64, Arch::Amd64], true).is_err());
+    }
+
+    /// The arm64 VM is the device-tree `virt` with virtio-mmio devices unless `probe --acpi`
+    /// asks for smoke-acpi's machine, whose disk and NIC are on PCI.
+    #[test]
+    fn the_arm64_board_follows_acpi() {
+        assert_eq!(
+            arm64_board(false),
+            (
+                String::from("virt,acpi=off"),
+                "virtio-blk-device",
+                "virtio-net-device"
+            )
+        );
+        let (m, dev, net) = arm64_board(true);
+        assert!(m.starts_with("virt,acpi=on"), "{m}");
+        assert_eq!((dev, net), ("virtio-blk-pci", "virtio-net-pci"));
+    }
 
     /// A hang's dump finds each CPU's stack pointer in the monitor's register listing.
     #[test]

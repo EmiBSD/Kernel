@@ -29,7 +29,8 @@
 //! stay built everywhere: `bsd`'s re-export of them serves its legacy files on every
 //! target. Part D brings acpi(4)'s machine-independent children of arm64's kernel
 //! configuration: acpimcfg(4) (`acpimcfg`), ipmi(4)'s and pluart(4)'s ACPI attachments
-//! (`ipmi_acpi`, `pluart_acpi`).
+//! (`ipmi_acpi`, `pluart_acpi`). N7.14c adds acpige(4) (`acpige`), the Generic Event Device,
+//! which LZ never ported, written from the C.
 
 pub mod acpidev;
 pub mod acpireg;
@@ -38,6 +39,8 @@ pub mod acpiutil;
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/acpi/acpi.c
 pub mod acpi;
+#[cfg(target_arch = "aarch64")]
+pub mod acpige;
 #[cfg(target_arch = "aarch64")]
 pub mod acpimcfg;
 #[cfg(target_arch = "aarch64")]

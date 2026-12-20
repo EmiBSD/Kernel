@@ -91,10 +91,11 @@
 //!   ([`GpeHandler`]: `acpi.c`'s own method node, or a driver's counted handle).
 //! - `struct acpi_taskq` is [`AcpiTaskq`], a `BoxPool` item of the C's `acpiwqpl` pool whose
 //!   `next` link owns the task queued after it (`hal::ds::owned::SlistLink`) and whose
-//!   handler and arguments are one `acpi.rs` `AcpiTask`, where LZ kept the C's function
-//!   pointer and `void *` in a `VecDeque` element whose link was unused. It is padded to the
-//!   C's 32 bytes, so `vmstat -m`'s `acpiwqpl` row is OpenBSD's (the session's decision on
-//!   part C's review); a compile-time check keeps it there.
+//!   handler and arguments are one `acpi.rs` `AcpiTask` (acpi.c's own handlers as data, a
+//!   driver's as `AcpiTask::Node`: its function, its node and the integer), where LZ kept
+//!   the C's function pointer and `void *` in a `VecDeque` element whose link was unused.
+//!   It is padded to the C's 32 bytes, so `vmstat -m`'s `acpiwqpl` row is OpenBSD's (the
+//!   session's decision on part C's review); a compile-time check keeps it there.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32};
