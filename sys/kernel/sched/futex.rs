@@ -85,6 +85,11 @@
 //!   now".
 //! - The private key's process and the shared key's object and amap are addresses
 //!   (`usize`), as the C compares pointers it never follows.
+//! - [`Futex`]'s `new`, `waiting` and `ident` and `futex_get_slpque` are
+//!   `#[cfg_attr(debug_assertions, inline)]` (N8, decision 59's U12), with the bucket lock's
+//!   uncontended write path (`hal::sync::rwlock`'s note): in the dev profile they were calls
+//!   whose cost followed the code's placement (`futex.wait-eagain` 27.5 -> 33.6 ns after an
+//!   unrelated change, the same instructions executed). Release's machine code is unchanged.
 
 use core::pin::{Pin, pin};
 use core::ptr;
@@ -160,6 +165,7 @@ struct Futex {
 
 impl Futex {
     /// A futex of `key`, on no bucket yet, for bucket `fsq`.
+    #[cfg_attr(debug_assertions, inline)]
     fn new(key: FutexKey, fsq: usize) -> Self {
         Self {
             entry: PinEntry::new(),
@@ -193,11 +199,13 @@ impl Futex {
     /// `f->ft_proc != NULL`: whether the futex is still waiting (on a bucket). Read by its
     /// waiter without the lock, a snapshot: once it reads `false` no waker touches the futex
     /// again.
+    #[cfg_attr(debug_assertions, inline)]
     fn waiting(&self) -> bool {
         self.entry.is_linked()
     }
 
     /// The channel the waiter sleeps on: the futex's own address (`sleep_setup(&f, ..)`).
+    #[cfg_attr(debug_assertions, inline)]
     fn ident(&self) -> usize {
         ptr::from_ref(self).addr()
     }
@@ -323,6 +331,7 @@ pub fn futex_shared_key(map: &VmMap, uaddr: usize) -> FutexKey {
 }
 
 /// `futex_get_slpque`: the index in `futex_slpques` of the bucket of `key`.
+#[cfg_attr(debug_assertions, inline)]
 fn futex_get_slpque(key: &FutexKey) -> usize {
     let mut k = (key.off >> 3) as u32; // watevs
     k ^= k >> FUTEX_SLPQUES_BITS;
