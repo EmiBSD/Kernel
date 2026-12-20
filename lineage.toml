@@ -12476,7 +12476,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/bsd/sys/
 rust = "sys/bsd/net/if_pfsync.rs"
 lz = ["sys/net/if_pfsync.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/bsd/sys/timeout.rs", "sys/lib/sysdefs/net/if_pfsync.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_types.rs"
@@ -14341,6 +14341,12 @@ rust = "sys/lib/sysdefs/net/sockio.rs"
 lz = ["sys/sys/sockio.rs"]
 status = "redesigned"
 notes = "N6.2a: sockio.h's socket group (SIOCATMARK, SIOCSPGRP, SIOCGPGRP) moved into hal for kernel::net::file; N6.3a: the interface group ('i') followed, sized by hal::sys::net_if's images; bsd's sys/sys/sockio.rs re-exports it"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_pfsync.rs"
+lz = ["sys/net/if_pfsync.rs"]
+status = "redesigned"
+notes = "N8.0d: if_pfsync.h's wire records, action numbers and names, pfsyncstats, pfsyncreq and if_pfsync.c's subheader pairs, moved from bsd; bsd re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_pflow.rs"
