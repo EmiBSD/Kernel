@@ -273,6 +273,14 @@
 //!   hand out no witness, so no [`Guarded`] cell can be keyed to them: what they exclude is the
 //!   C's protocol (the file system's node, the mount's unmount), never a Rust reference; a
 //!   release the lock does not match is `panic(9)`, as the C's assertions make it.
+//! - N8 (decision 59's U12): the uncontended write path ([`RawRwlock::write`], `write_wait`,
+//!   `enter_write` up to its first attempt, `rw_self`, the witness's drop) is
+//!   `#[cfg_attr(debug_assertions, inline)]`, and what follows a failed first attempt is
+//!   `enter_write_held`. In the dev profile (opt-level 1) a crate's non-generic functions
+//!   reach another crate only as calls, so a futex wait made some 25 of them and its cost
+//!   followed where the linker put them: an unrelated change in `kernel::vm` moved `hal`'s
+//!   text and `futex.wait-eagain` rose from 27.5 to 33.6 ns with the same instructions
+//!   executed. Release (LTO) is unchanged, byte for byte.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -356,6 +364,7 @@ impl RawRwlock {
 
     /// `rw_enter_write(9)`: waits (sleeping, uninterruptibly) until the lock is free and takes
     /// it alone; the witness of it.
+    #[cfg_attr(debug_assertions, inline)]
     pub fn write(&self) -> WriteWitness<'_> {
         let me = self.write_wait();
         WriteWitness::new(self, me)
@@ -506,12 +515,19 @@ impl RawRwlock {
     }
 
     /// `rw_do_enter_write`: the word stored (this process as a writer).
+    #[cfg_attr(debug_assertions, inline)]
     fn enter_write(&self, flags: i32) -> Result<usize, Errno> {
         let me = rw_self();
         let seen = self.cas(0, me);
         if seen == 0 {
             return Ok(me);
         }
+        self.enter_write_held(me, seen, flags)
+    }
+
+    /// `rw_do_enter_write` past its first attempt, which found `seen` in the word: spins
+    /// while a writer runs, then sleeps (unless `RW_NOSLEEP`) until the word is stored.
+    fn enter_write_held(&self, me: usize, seen: usize, flags: i32) -> Result<usize, Errno> {
         if seen == me {
             self.panic(format_args!("enter write deadlock"));
         }
@@ -532,6 +548,7 @@ impl RawRwlock {
     }
 
     /// `rw_enter_write` without flags, which cannot fail.
+    #[cfg_attr(debug_assertions, inline)]
     pub(crate) fn write_wait(&self) -> usize {
         match self.enter_write(0) {
             Ok(me) => me,
@@ -1360,6 +1377,7 @@ impl<'a> WriteWitness<'a> {
 }
 
 impl Drop for WriteWitness<'_> {
+    #[cfg_attr(debug_assertions, inline)]
     fn drop(&mut self) {
         netlock::before_write_release(self.lock, "exit write");
         self.lock.exit_write(self.me);
@@ -2259,6 +2277,7 @@ pub fn init_shared() -> Result<(), Errno> {
 }
 
 /// `rw_self`: the running process as a writer word, `WRLOCK` set, so never 0.
+#[cfg_attr(debug_assertions, inline)]
 pub(crate) fn rw_self() -> usize {
     (sleep::curproc_word() & !RWLOCK_MASK) | RWLOCK_WRLOCK
 }
