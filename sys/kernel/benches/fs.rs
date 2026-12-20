@@ -35,6 +35,16 @@
 //!
 //! What an op is (`ROUNDS` of `BATCH` ops per timed sample):
 //! - `vref.vrele`: `vref` and `vrele` of a vnode in use (the count never reaches 0).
+//! - `vref.vrele.spread4` (control, run with `vref.vrele` and printed after it): the same
+//!   pair over four vnodes in use in turn, so no op reads the count the op before it wrote.
+//!   `vref.vrele` is one chain of stores and loads of a single word, and on the Apple M3
+//!   that chain is bimodal: about 1.5 ns per op (release) in some processes and 3.5-3.9 in
+//!   others, a state of the CPU's store-to-load forwarding, likelier under load, not of the
+//!   code's placement or addresses (N7 close: same addresses in both
+//!   modes, ASLR off all fast, a 40-line Rust loop with no kernel code bimodal too,
+//!   independent counters 0.9 ns in both). A rise of `vref.vrele` with the control flat is
+//!   that state, not the code. Both rows also print their `REPS` samples in time order
+//!   (`# <row> in time order: ...`), so a flip inside a run shows.
 //! - `vget.vput.nolock`: `vget(vp, 0)` and `vput` of a device vnode in use (`spec_vops`:
 //!   the lock operations are nullops).
 //! - `vget.vput.rrw`: `vget(vp, LK_EXCLUSIVE)` and `vput` of a file system's vnode in use
@@ -682,6 +692,20 @@ fn measure(mut f: impl FnMut() -> Duration) -> (f64, f64, f64) {
     (v[0], v[v.len() / 2], v[v.len() - 1])
 }
 
+/// [`measure`] with the samples also in the order they were taken (ns per op).
+fn measure_seq(mut f: impl FnMut() -> Duration) -> ((f64, f64, f64), Vec<f64>) {
+    black_box(f());
+    let seq: Vec<f64> = (0..REPS)
+        .map(|_| f().as_nanos() as f64 / (ROUNDS * BATCH) as f64)
+        .collect();
+    let mut v = seq.clone();
+    v.sort_by(f64::total_cmp);
+    ((v[0], v[v.len() / 2], v[v.len() - 1]), seq)
+}
+
+/// The control row printed with `vref.vrele` (not in `names`: it runs only beside it).
+const VREF_SPREAD: &str = "vref.vrele.spread4";
+
 /// `ROUNDS` batches of `BATCH` calls of `op`, each batch timed alone.
 fn rounds(mut op: impl FnMut()) -> Duration {
     let mut total = Duration::ZERO;
@@ -805,6 +829,7 @@ fn main() {
         for n in names {
             println!("{n}");
         }
+        println!("{VREF_SPREAD}");
         return;
     }
     let wanted = |n: &str| args.is_empty() || args.iter().any(|a| a == n);
@@ -840,16 +865,39 @@ fn main() {
         );
     };
 
-    if wanted(names[0]) {
-        report(
-            names[0],
-            measure(|| {
-                rounds(|| {
-                    vref(black_box(vp));
-                    black_box(vrele(vp));
-                })
-            }),
-        );
+    let in_order = |name: &str, seq: &[f64]| {
+        let v: Vec<String> = seq.iter().map(|x| format!("{x:.1}")).collect();
+        println!("# {name} in time order: {}", v.join(" "));
+    };
+    if wanted(names[0]) || wanted(VREF_SPREAD) {
+        // Four more vnodes in use for the control row, taken here, after `vp` and `dvp`, so
+        // the rows that use those two keep the addresses they had before the control; the
+        // vnodes later rows allocate (`getnewvnode.recycle`'s, the mounts') come four pool
+        // items later.
+        let spread: [&'static Vnode<TestGlue>; 4] = core::array::from_fn(|_| {
+            let v = need(getnewvnode(VT_TMPFS, Some(mp), &BENCH_VOPS), "getnewvnode");
+            v.set_vtype(VREG);
+            v
+        });
+        let (r, seq) = measure_seq(|| {
+            rounds(|| {
+                vref(black_box(vp));
+                black_box(vrele(vp));
+            })
+        });
+        report(names[0], r);
+        in_order(names[0], &seq);
+        let mut i = 0usize;
+        let (r, seq) = measure_seq(|| {
+            rounds(|| {
+                let v = spread[i & 3];
+                i = i.wrapping_add(1);
+                vref(black_box(v));
+                black_box(vrele(v));
+            })
+        });
+        report(VREF_SPREAD, r);
+        in_order(VREF_SPREAD, &seq);
     }
     if wanted(names[1]) {
         report(

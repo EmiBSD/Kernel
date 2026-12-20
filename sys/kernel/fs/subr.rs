@@ -179,6 +179,11 @@
 //!   a registered function of `kernel::dev::disk` until N7.7f), `panicstr == NULL` is `hal::cpu::panicking` (not `past_caring`:
 //!   ddb's `boot sync` syncs, as the C), the kernel lock's release around the wait
 //!   `hal::sync::klock`'s. The reverse walk is `mountlist_safe(true)`, O(1) a step.
+//! - N7 close: [`vrele`] is an inlined decrement whose last reference goes to a cold
+//!   `vrele_last` (the lock, `VOP_INACTIVE`, the free list): the common release of a vnode
+//!   in use no longer pays the slow half's frame (five register pairs saved and restored per
+//!   call in the host's release build). The C's one function; the order of the checks and
+//!   the result are its.
 
 use core::any::Any;
 use core::ptr;
@@ -1033,6 +1038,7 @@ pub fn vput<G: ProcGlue>(vp: &'static Vnode<G>) {
 
 /// Vnode release - use for active VNODES. If count drops to zero, call inactive routine and
 /// return to freelist. Returns `false` if it did not sleep.
+#[inline]
 pub fn vrele<G: ProcGlue>(vp: &'static Vnode<G>) -> bool {
     #[cfg(feature = "diagnostic")]
     if vp.usecount() == 0 {
@@ -1042,7 +1048,14 @@ pub fn vrele<G: ProcGlue>(vp: &'static Vnode<G>) -> bool {
     if vp.usecount_dec() > 0 {
         return false;
     }
+    vrele_last(vp)
+}
 
+/// [`vrele`]'s last reference: the vnode locked, `VOP_INACTIVE`, and back on the free list
+/// unless it was taken again meanwhile; `true` (it may have slept).
+#[cold]
+#[inline(never)]
+fn vrele_last<G: ProcGlue>(vp: &'static Vnode<G>) -> bool {
     #[cfg(feature = "diagnostic")]
     if vp.writecount() != 0 {
         vprint(Some("vrele: bad writecount"), vp);
@@ -2340,6 +2353,12 @@ mod tests {
         vput(vp);
         assert_eq!(vp.usecount(), 1);
         assert_eq!(vop_islocked(vp), 0);
+        assert_eq!(INACTIVE.load(Ordering::SeqCst), inactive);
+
+        // A vrele that leaves a reference neither sleeps nor deactivates (vrele's inlined half).
+        vref(vp);
+        assert!(!vrele(vp));
+        assert_eq!(vp.usecount(), 1);
         assert_eq!(INACTIVE.load(Ordering::SeqCst), inactive);
 
         // The last vrele locks, deactivates (which unlocks) and frees the vnode, which keeps
