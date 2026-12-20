@@ -131,7 +131,12 @@
 //!   readers: the generation, acquire fence, the fields, acquire fence, the generation
 //!   again). `th_next` is the ring's other index ([`TH`], [`ACTIVE`]); `th_counter` and
 //!   `timecounter` are `hal::ds::link::Link`s to `&'static` entries. `memcpy(th, tho, ...)` is a
-//!   field-by-field copy (`Timehands::copy_from`).
+//!   field-by-field copy (`Timehands::copy_from`). Each member is aligned to 128 bytes (the
+//!   C's struct has none): every CPU reads the timehands on every timestamp, so no other
+//!   static may share their lines and bounce them when written. 128, not the C's
+//!   `CACHELINESIZE` (64 on arm64, the kernel's convention elsewhere): Apple's cores, which
+//!   the host benches and HVF guests run on, have 128-byte lines, and 128 covers both. It
+//!   costs 112 bytes of padding per member, 2 x 112 for the ring.
 //! - `windup_mtx` is [`WINDUP`], a `Mutexed<Windup>` whose guard [`tc_windup`] takes: the C's
 //!   `MUTEX_ASSERT_LOCKED` becomes the parameter, and the `[W]` state the C keeps in statics
 //!   (`tc_update_timekeep`'s `last_tc`) lives in it. The `[T,W]` changes ([`tc_windup`]'s new
@@ -370,7 +375,11 @@ impl AtomicPair {
 
 /// `struct timehands`. Written only by [`tc_windup`] (under `windup_mtx`) and only into the
 /// ring's other member, whose generation is 0 meanwhile; read without a lock by the readers,
-/// which check the generation around their reads.
+/// which check the generation around their reads. Aligned to 128 bytes so that no other
+/// static shares a line with what every reader loads: 128 rather than `CACHELINESIZE` (64)
+/// because Apple's cores, where the host benches and HVF guests run, have 128-byte lines,
+/// and 128 covers both (2 x 112 bytes of padding; `## Redesign`).
+#[repr(align(128))]
 struct Timehands {
     /// \[W\] `th_counter` (the dummy while unset: `th1` before its first windup).
     counter: Link<TcEntry>,
