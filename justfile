@@ -4064,11 +4064,11 @@ cc_script := disk_login + " " + \
 
 # --- quality -----------------------------------------------------------------
 
-# host unit tests (libkern + libz + bsd through sys/bsd/arch/host, plus xtask's own), built
+# host unit tests (libkern + libz + sysdefs + bsd through sys/bsd/arch/host, plus xtask's own), built
 # MULTIPROCESSOR as every kernel is (decision 40); the kernel with the options bsd's default
 # features forward to it (QUOTA, UFS_DIRHASH, FFS2, MFS), so the modules they gate are tested
 test:
-    cargo test -p libkern -p libz -p bsd -p xtask
+    cargo test -p libkern -p libz -p sysdefs -p bsd -p xtask
     cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
     cargo test -p hal --features diagnostic
     # The boot self-tests' own tests (the selftest preset): `selftest` is feature `qemu`'s.
@@ -4078,7 +4078,7 @@ test:
 
 # tests that cross-check constants against the C reference tree
 test-ref:
-    OPENBSD_SRC={{justfile_directory()}}/reference/openbsd-src cargo test -p libkern -p libz -p hal -p kernel -p bsd -- --ignored
+    OPENBSD_SRC={{justfile_directory()}}/reference/openbsd-src cargo test -p libkern -p libz -p sysdefs -p hal -p kernel -p bsd -- --ignored
     OPENBSD_SRC={{justfile_directory()}}/reference/openbsd-src cargo test -p efiboot-arm64 -- --ignored
 
 # bare targets with `--features qemu`: a superset of the plain build, which `just build` covers;
