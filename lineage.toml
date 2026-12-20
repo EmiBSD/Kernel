@@ -16938,6 +16938,10 @@ kind = "renamed"
 lz = "sys/kern/vfs_subr.rs::VFS_STALL_LOCK"
 native = ["VfsTables"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/kern/vfs_subr.rs::vrele"
+native = ["vrele", "vrele_last"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/fs/sync.rs"

@@ -39,8 +39,8 @@
 //!   pair over four vnodes in use in turn, so no op reads the count the op before it wrote.
 //!   `vref.vrele` is one chain of stores and loads of a single word, and on the Apple M3
 //!   that chain is bimodal: about 1.5 ns per op (release) in some processes and 3.5-3.9 in
-//!   others, a state of the CPU's store-to-load forwarding that flips with the machine's
-//!   load, not with the code's placement or addresses (N7 close: same addresses in both
+//!   others, a state of the CPU's store-to-load forwarding, likelier under load, not of the
+//!   code's placement or addresses (N7 close: same addresses in both
 //!   modes, ASLR off all fast, a 40-line Rust loop with no kernel code bimodal too,
 //!   independent counters 0.9 ns in both). A rise of `vref.vrele` with the control flat is
 //!   that state, not the code. Both rows also print their `REPS` samples in time order
@@ -843,12 +843,6 @@ fn main() {
     let vp: &'static Vnode<TestGlue> =
         need(getnewvnode(VT_TMPFS, Some(mp), &BENCH_VOPS), "getnewvnode");
     vp.set_vtype(VREG);
-    // Four more vnodes in use for the control row of `vref.vrele`.
-    let spread: [&'static Vnode<TestGlue>; 4] = core::array::from_fn(|_| {
-        let v = need(getnewvnode(VT_TMPFS, Some(mp), &BENCH_VOPS), "getnewvnode");
-        v.set_vtype(VREG);
-        v
-    });
     // A device vnode in use.
     let dev = makedev(5, 1);
     let dvp = match cdevvp::<TestGlue>(dev) {
@@ -875,7 +869,16 @@ fn main() {
         let v: Vec<String> = seq.iter().map(|x| format!("{x:.1}")).collect();
         println!("# {name} in time order: {}", v.join(" "));
     };
-    if wanted(names[0]) {
+    if wanted(names[0]) || wanted(VREF_SPREAD) {
+        // Four more vnodes in use for the control row, taken here, after `vp` and `dvp`, so
+        // the rows that use those two keep the addresses they had before the control; the
+        // vnodes later rows allocate (`getnewvnode.recycle`'s, the mounts') come four pool
+        // items later.
+        let spread: [&'static Vnode<TestGlue>; 4] = core::array::from_fn(|_| {
+            let v = need(getnewvnode(VT_TMPFS, Some(mp), &BENCH_VOPS), "getnewvnode");
+            v.set_vtype(VREG);
+            v
+        });
         let (r, seq) = measure_seq(|| {
             rounds(|| {
                 vref(black_box(vp));

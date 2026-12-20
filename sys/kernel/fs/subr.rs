@@ -182,7 +182,8 @@
 //! - N7 close: [`vrele`] is an inlined decrement whose last reference goes to a cold
 //!   `vrele_last` (the lock, `VOP_INACTIVE`, the free list): the common release of a vnode
 //!   in use no longer pays the slow half's frame (five register pairs saved and restored per
-//!   call). The C's one function; the order of the checks and the result are its.
+//!   call in the host's release build). The C's one function; the order of the checks and
+//!   the result are its.
 
 use core::any::Any;
 use core::ptr;
@@ -2352,6 +2353,12 @@ mod tests {
         vput(vp);
         assert_eq!(vp.usecount(), 1);
         assert_eq!(vop_islocked(vp), 0);
+        assert_eq!(INACTIVE.load(Ordering::SeqCst), inactive);
+
+        // A vrele that leaves a reference neither sleeps nor deactivates (vrele's inlined half).
+        vref(vp);
+        assert!(!vrele(vp));
+        assert_eq!(vp.usecount(), 1);
         assert_eq!(INACTIVE.load(Ordering::SeqCst), inactive);
 
         // The last vrele locks, deactivates (which unlocks) and frees the vnode, which keeps
