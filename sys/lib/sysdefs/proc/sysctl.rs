@@ -116,6 +116,7 @@ impl Ctlname {
     };
 
     /// `{ name, type }`.
+    #[inline]
     pub const fn new(name: &'static [u8], ctl_type: i32) -> Self {
         Self {
             ctl_name: Some(name),
@@ -1405,6 +1406,7 @@ pub struct SysctlBoundedArgs {
 
 impl SysctlBoundedArgs {
     /// `{ mib, var, minimum, maximum }`.
+    #[inline]
     pub const fn new(mib: i32, var: &'static AtomicI32, minimum: i32, maximum: i32) -> Self {
         Self {
             mib,
@@ -1415,6 +1417,7 @@ impl SysctlBoundedArgs {
     }
 
     /// `{ mib, var, SYSCTL_INT_READONLY }`.
+    #[inline]
     pub const fn readonly(mib: i32, var: &'static AtomicI32) -> Self {
         Self::new(mib, var, SYSCTL_INT_READONLY.0, SYSCTL_INT_READONLY.1)
     }

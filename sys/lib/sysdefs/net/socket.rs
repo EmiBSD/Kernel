@@ -550,6 +550,7 @@ crate::abi_pod!(SockaddrStorage {
 
 impl SockaddrStorage {
     /// An all-zero `sockaddr_storage` (`AF_UNSPEC`, length 0).
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             ss_len: 0,
@@ -562,6 +563,7 @@ impl SockaddrStorage {
 }
 
 impl Default for SockaddrStorage {
+    #[inline]
     fn default() -> Self {
         Self::zeroed()
     }
@@ -681,21 +683,25 @@ crate::abi_pod!(Mmsghdr {
 const ALIGNBYTES: usize = size_of::<c_long>() - 1;
 
 /// `SA_LEN(x)`: the total length of a socket address.
+#[inline]
 pub const fn sa_len(sa: &Sockaddr) -> u8 {
     sa.sa_len
 }
 
 /// `CMSG_ALIGN(n)`: round len up to next alignment boundary (`_ALIGN`).
+#[inline]
 pub const fn cmsg_align(n: usize) -> usize {
     (n + ALIGNBYTES) & !ALIGNBYTES
 }
 
 /// `CMSG_LEN(len)`: length of the contents of a control message of length len.
+#[inline]
 pub const fn cmsg_len(len: usize) -> usize {
     cmsg_align(size_of::<Cmsghdr>()) + len
 }
 
 /// `CMSG_SPACE(len)`: length of the space taken up by a padded control message of length len.
+#[inline]
 pub const fn cmsg_space(len: usize) -> usize {
     cmsg_align(size_of::<Cmsghdr>()) + cmsg_align(len)
 }

@@ -62,6 +62,7 @@ pub type EfiVirtualAddress = u64;
 pub type EfiStatus = Uintn;
 
 /// `EFIERR(x)`: an error status, the top bit set.
+#[inline]
 pub const fn EFIERR(x: Uintn) -> EfiStatus {
     (1 << (Uintn::BITS - 1)) | x
 }

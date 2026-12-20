@@ -233,6 +233,7 @@ crate::abi_pod!(Ip6Hdr {
 
 impl Ip6Hdr {
     /// An all-zero header, usable in `const` contexts.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             ip6_flow: 0,

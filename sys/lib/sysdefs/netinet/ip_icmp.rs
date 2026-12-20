@@ -445,26 +445,31 @@ impl Icmp {
     }
 
     /// `icmp_pptr` (`icmp_hun.ih_pptr`): the parameter problem pointer.
+    #[inline]
     pub fn icmp_pptr(&self) -> u8 {
         self.icmp_hun[0]
     }
 
     /// Sets `icmp_pptr`.
+    #[inline]
     pub fn set_icmp_pptr(&mut self, v: u8) {
         self.icmp_hun[0] = v;
     }
 
     /// `icmp_length` (`icmp_hun.ih_exthdr.iex_length`): the RFC 4884 length.
+    #[inline]
     pub fn icmp_length(&self) -> u8 {
         self.icmp_hun[1]
     }
 
     /// Sets `icmp_length`.
+    #[inline]
     pub fn set_icmp_length(&mut self, v: u8) {
         self.icmp_hun[1] = v;
     }
 
     /// `icmp_gwaddr` (`icmp_hun.ih_gwaddr`): the redirect's gateway.
+    #[inline]
     pub fn icmp_gwaddr(&self) -> InAddr {
         InAddr {
             s_addr: u32::from_ne_bytes(self.icmp_hun),
@@ -472,96 +477,115 @@ impl Icmp {
     }
 
     /// Sets `icmp_gwaddr`.
+    #[inline]
     pub fn set_icmp_gwaddr(&mut self, v: InAddr) {
         self.icmp_hun = v.s_addr.to_ne_bytes();
     }
 
     /// `icmp_id` (`icmp_hun.ih_idseq.icd_id`): the echo identifier, network order.
+    #[inline]
     pub fn icmp_id(&self) -> u16 {
         self.hun16(0)
     }
 
     /// Sets `icmp_id`.
+    #[inline]
     pub fn set_icmp_id(&mut self, v: u16) {
         self.set_hun16(0, v);
     }
 
     /// `icmp_seq` (`icmp_hun.ih_idseq.icd_seq`): the echo sequence number, network order.
+    #[inline]
     pub fn icmp_seq(&self) -> u16 {
         self.hun16(2)
     }
 
     /// Sets `icmp_seq`.
+    #[inline]
     pub fn set_icmp_seq(&mut self, v: u16) {
         self.set_hun16(2, v);
     }
 
     /// `icmp_void` (`icmp_hun.ih_void`).
+    #[inline]
     pub fn icmp_void(&self) -> i32 {
         i32::from_ne_bytes(self.icmp_hun)
     }
 
     /// Sets `icmp_void`.
+    #[inline]
     pub fn set_icmp_void(&mut self, v: i32) {
         self.icmp_hun = v.to_ne_bytes();
     }
 
     /// `icmp_pmvoid` (`icmp_hun.ih_pmtu.ipm_void`).
+    #[inline]
     pub fn icmp_pmvoid(&self) -> u16 {
         self.hun16(0)
     }
 
     /// Sets `icmp_pmvoid`.
+    #[inline]
     pub fn set_icmp_pmvoid(&mut self, v: u16) {
         self.set_hun16(0, v);
     }
 
     /// `icmp_nextmtu` (`icmp_hun.ih_pmtu.ipm_nextmtu`): the next hop's MTU, network order.
+    #[inline]
     pub fn icmp_nextmtu(&self) -> u16 {
         self.hun16(2)
     }
 
     /// Sets `icmp_nextmtu`.
+    #[inline]
     pub fn set_icmp_nextmtu(&mut self, v: u16) {
         self.set_hun16(2, v);
     }
 
     /// `icmp_num_addrs` (`icmp_hun.ih_rtradv.irt_num_addrs`).
+    #[inline]
     pub fn icmp_num_addrs(&self) -> u8 {
         self.icmp_hun[0]
     }
 
     /// Sets `icmp_num_addrs`.
+    #[inline]
     pub fn set_icmp_num_addrs(&mut self, v: u8) {
         self.icmp_hun[0] = v;
     }
 
     /// `icmp_wpa` (`icmp_hun.ih_rtradv.irt_wpa`).
+    #[inline]
     pub fn icmp_wpa(&self) -> u8 {
         self.icmp_hun[1]
     }
 
     /// Sets `icmp_wpa`.
+    #[inline]
     pub fn set_icmp_wpa(&mut self, v: u8) {
         self.icmp_hun[1] = v;
     }
 
     /// `icmp_lifetime` (`icmp_hun.ih_rtradv.irt_lifetime`).
+    #[inline]
     pub fn icmp_lifetime(&self) -> u16 {
         self.hun16(2)
     }
 
     /// Sets `icmp_lifetime`.
+    #[inline]
     pub fn set_icmp_lifetime(&mut self, v: u16) {
         self.set_hun16(2, v);
     }
 
     /// `icmp_ip` (`icmp_dun.id_ip.idi_ip`): the returned IP header of an error message.
+    #[inline]
     pub fn icmp_ip(&self) -> &Ip {
         &self.icmp_dun
     }
 
     /// `icmp_ip`, to write it.
+    #[inline]
     pub fn icmp_ip_mut(&mut self) -> &mut Ip {
         &mut self.icmp_dun
     }
@@ -612,12 +636,14 @@ pub const ICMP_HUN_OFFSET: usize = core::mem::offset_of!(Icmp, icmp_hun);
 pub const ICMP_IP_OFFSET: usize = core::mem::offset_of!(Icmp, icmp_dun);
 
 /// `ICMP_V6ADVLEN(p)`: the length of an IPv6 transition error message for `p`.
+#[inline]
 pub const fn icmp_v6advlen(p: &Icmp) -> usize {
     8 + ((p.icmp_dun.ip_hl() as usize) << 2) + 40
 }
 
 /// `ICMP_ADVLEN(p)`: the length of an error message for `p`. N.B.: must separately check
 /// that `ip_hl >= 5`.
+#[inline]
 pub const fn icmp_advlen(p: &Icmp) -> usize {
     8 + ((p.icmp_dun.ip_hl() as usize) << 2) + 8
 }

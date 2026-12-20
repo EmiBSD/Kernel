@@ -213,11 +213,13 @@ crate::abi_pod!(Mldv2Report {
 
 impl Mldv2Report {
     /// `mld_numrecs` (`mld_icmp6_hdr.icmp6_data16[1]`), overlaid on the ICMPv6 header.
+    #[inline]
     pub fn mld_numrecs(&self) -> u16 {
         self.mld_icmp6_hdr.icmp6_data16(1)
     }
 
     /// `mld_numrecs = v`.
+    #[inline]
     pub fn set_mld_numrecs(&mut self, v: u16) {
         self.mld_icmp6_hdr.set_icmp6_data16(1, v);
     }

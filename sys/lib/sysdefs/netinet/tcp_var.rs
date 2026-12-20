@@ -505,6 +505,7 @@ crate::abi_pod!(TcpIdentMapping {
 
 impl TcpIdentMapping {
     /// An all-zero mapping.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             faddr: SockaddrStorage::zeroed(),

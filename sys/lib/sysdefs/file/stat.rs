@@ -104,6 +104,7 @@ impl Timespec {
     pub const ZERO: Timespec = Timespec::new(0, 0);
 
     /// `{ sec, nsec }`.
+    #[inline]
     pub const fn new(tv_sec: i64, tv_nsec: i64) -> Self {
         Self { tv_sec, tv_nsec }
     }
@@ -281,36 +282,43 @@ impl Stat {
 }
 
 /// `S_ISDIR(m)`: directory.
+#[inline]
 pub const fn s_isdir(m: Mode) -> bool {
     m & 0o170000 == 0o040000
 }
 
 /// `S_ISCHR(m)`: char special.
+#[inline]
 pub const fn s_ischr(m: Mode) -> bool {
     m & 0o170000 == 0o020000
 }
 
 /// `S_ISBLK(m)`: block special.
+#[inline]
 pub const fn s_isblk(m: Mode) -> bool {
     m & 0o170000 == 0o060000
 }
 
 /// `S_ISREG(m)`: regular file.
+#[inline]
 pub const fn s_isreg(m: Mode) -> bool {
     m & 0o170000 == 0o100000
 }
 
 /// `S_ISFIFO(m)`: fifo.
+#[inline]
 pub const fn s_isfifo(m: Mode) -> bool {
     m & 0o170000 == 0o010000
 }
 
 /// `S_ISLNK(m)`: symbolic link.
+#[inline]
 pub const fn s_islnk(m: Mode) -> bool {
     m & 0o170000 == 0o120000
 }
 
 /// `S_ISSOCK(m)`: socket.
+#[inline]
 pub const fn s_issock(m: Mode) -> bool {
     m & 0o170000 == 0o140000
 }

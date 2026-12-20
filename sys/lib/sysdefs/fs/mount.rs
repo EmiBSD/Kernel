@@ -339,6 +339,7 @@ impl Statfs {
 }
 
 impl Default for Statfs {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }

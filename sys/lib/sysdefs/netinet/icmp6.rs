@@ -442,6 +442,7 @@ crate::abi_pod!(Icmp6Hdr {
 
 impl Icmp6Hdr {
     /// An all-zero header, usable in `const` contexts.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             icmp6_type: 0,
@@ -1146,31 +1147,37 @@ crate::abi_pod!(Icmp6Filter {
 
 impl Icmp6Filter {
     /// `ICMP6_FILTER_SETPASSALL(filterp)`.
+    #[inline]
     pub fn setpassall(&mut self) {
         self.icmp6_filt = [0xffff_ffff; 8];
     }
 
     /// `ICMP6_FILTER_SETBLOCKALL(filterp)`.
+    #[inline]
     pub fn setblockall(&mut self) {
         self.icmp6_filt = [0; 8];
     }
 
     /// `ICMP6_FILTER_SETPASS(type, filterp)`.
+    #[inline]
     pub fn setpass(&mut self, type_: u8) {
         self.icmp6_filt[usize::from(type_ >> 5)] |= 1 << (type_ & 31);
     }
 
     /// `ICMP6_FILTER_SETBLOCK(type, filterp)`.
+    #[inline]
     pub fn setblock(&mut self, type_: u8) {
         self.icmp6_filt[usize::from(type_ >> 5)] &= !(1 << (type_ & 31));
     }
 
     /// `ICMP6_FILTER_WILLPASS(type, filterp)`.
+    #[inline]
     pub fn willpass(&self, type_: u8) -> bool {
         self.icmp6_filt[usize::from(type_ >> 5)] & (1 << (type_ & 31)) != 0
     }
 
     /// `ICMP6_FILTER_WILLBLOCK(type, filterp)`.
+    #[inline]
     pub fn willblock(&self, type_: u8) -> bool {
         self.icmp6_filt[usize::from(type_ >> 5)] & (1 << (type_ & 31)) == 0
     }
@@ -1356,31 +1363,37 @@ pub enum Icmp6statCounters {
 pub const ICP6S_NCOUNTERS: usize = Icmp6statCounters::Icp6sNcounters as usize;
 
 /// `ICMP6_FILTER_SETPASSALL(filterp)`.
+#[inline]
 pub fn icmp6_filter_setpassall(filterp: &mut Icmp6Filter) {
     filterp.setpassall();
 }
 
 /// `ICMP6_FILTER_SETBLOCKALL(filterp)`.
+#[inline]
 pub fn icmp6_filter_setblockall(filterp: &mut Icmp6Filter) {
     filterp.setblockall();
 }
 
 /// `ICMP6_FILTER_SETPASS(type, filterp)`.
+#[inline]
 pub fn icmp6_filter_setpass(type_: u8, filterp: &mut Icmp6Filter) {
     filterp.setpass(type_);
 }
 
 /// `ICMP6_FILTER_SETBLOCK(type, filterp)`.
+#[inline]
 pub fn icmp6_filter_setblock(type_: u8, filterp: &mut Icmp6Filter) {
     filterp.setblock(type_);
 }
 
 /// `ICMP6_FILTER_WILLPASS(type, filterp)`.
+#[inline]
 pub fn icmp6_filter_willpass(type_: u8, filterp: &Icmp6Filter) -> bool {
     filterp.willpass(type_)
 }
 
 /// `ICMP6_FILTER_WILLBLOCK(type, filterp)`.
+#[inline]
 pub fn icmp6_filter_willblock(type_: u8, filterp: &Icmp6Filter) -> bool {
     filterp.willblock(type_)
 }

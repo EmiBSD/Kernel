@@ -95,12 +95,14 @@ use crate::base::ioccom::{_io, _ior, _iowr};
 macro_rules! image {
     ($t:ident { $($f:ident : $ft:ty),+ $(,)? }) => {
         impl Image for $t {
+            #[inline]
             fn read(b: &[u8]) -> Self {
                 Self {
                     $($f: <$ft as Image>::read(&b[core::mem::offset_of!($t, $f)..]),)+
                 }
             }
 
+            #[inline]
             fn write(&self, b: &mut [u8]) {
                 $(self.$f.write(&mut b[core::mem::offset_of!($t, $f)..]);)+
             }
@@ -435,6 +437,7 @@ pub struct MixerDevinfoUn {
 
 impl MixerDevinfoUn {
     /// All zeros.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             bytes: [0; MIXER_DEVINFO_UN_SIZE],
@@ -442,31 +445,37 @@ impl MixerDevinfoUn {
     }
 
     /// `un.e`.
+    #[inline]
     pub fn e(&self) -> AudioMixerEnum {
         Image::read(&self.bytes)
     }
 
     /// `un.e = *v`.
+    #[inline]
     pub fn set_e(&mut self, v: &AudioMixerEnum) {
         v.write(&mut self.bytes);
     }
 
     /// `un.s`.
+    #[inline]
     pub fn s(&self) -> AudioMixerSet {
         Image::read(&self.bytes)
     }
 
     /// `un.s = *v`.
+    #[inline]
     pub fn set_s(&mut self, v: &AudioMixerSet) {
         v.write(&mut self.bytes);
     }
 
     /// `un.v`.
+    #[inline]
     pub fn v(&self) -> AudioMixerValue {
         Image::read(&self.bytes)
     }
 
     /// `un.v = *v`.
+    #[inline]
     pub fn set_v(&mut self, v: &AudioMixerValue) {
         v.write(&mut self.bytes);
     }
@@ -499,6 +508,7 @@ pub struct MixerDevinfo {
 
 impl MixerDevinfo {
     /// All zeros.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             index: 0,
@@ -539,6 +549,7 @@ pub struct MixerCtrlUn {
 
 impl MixerCtrlUn {
     /// All zeros.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             bytes: [0; MIXER_CTRL_UN_SIZE],
@@ -546,31 +557,37 @@ impl MixerCtrlUn {
     }
 
     /// `un.ord`: an enum control's value.
+    #[inline]
     pub fn ord(&self) -> i32 {
         Image::read(&self.bytes)
     }
 
     /// `un.ord = ord`.
+    #[inline]
     pub fn set_ord(&mut self, ord: i32) {
         ord.write(&mut self.bytes);
     }
 
     /// `un.mask`: a set control's value.
+    #[inline]
     pub fn mask(&self) -> i32 {
         Image::read(&self.bytes)
     }
 
     /// `un.mask = mask`.
+    #[inline]
     pub fn set_mask(&mut self, mask: i32) {
         mask.write(&mut self.bytes);
     }
 
     /// `un.value`: a value control's levels.
+    #[inline]
     pub fn value(&self) -> MixerLevel {
         Image::read(&self.bytes)
     }
 
     /// `un.value = *v`.
+    #[inline]
     pub fn set_value(&mut self, v: &MixerLevel) {
         v.write(&mut self.bytes);
     }
@@ -766,26 +783,31 @@ trait Image: Sized {
 }
 
 impl Image for u8 {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         b[0]
     }
 
+    #[inline]
     fn write(&self, b: &mut [u8]) {
         b[0] = *self;
     }
 }
 
 impl Image for i32 {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         i32::from_ne_bytes([b[0], b[1], b[2], b[3]])
     }
 
+    #[inline]
     fn write(&self, b: &mut [u8]) {
         b[..4].copy_from_slice(&self.to_ne_bytes());
     }
 }
 
 impl<T: Image, const N: usize> Image for [T; N] {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         let n = size_of::<T>();
         core::array::from_fn(|i| T::read(&b[i * n..]))

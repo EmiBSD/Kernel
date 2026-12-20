@@ -31,6 +31,7 @@ use std::string::{String, ToString};
 
 /// `$OPENBSD_SRC`, set by `just test-ref`. A relative path is taken from the workspace root,
 /// not from the package directory `cargo test` runs in.
+#[inline]
 pub(crate) fn openbsd_src() -> PathBuf {
     let dir = match std::env::var_os("OPENBSD_SRC") {
         Some(dir) => PathBuf::from(dir),
@@ -74,10 +75,12 @@ pub(crate) fn defines(rel: &str) -> BTreeMap<String, String> {
 
 /// The integer value of `name`, following aliases and evaluating the operators above; `None`
 /// when the define is absent or too complex.
+#[inline]
 pub(crate) fn int(defs: &BTreeMap<String, String>, name: &str) -> Option<i64> {
     eval(defs, defs.get(name)?, 0)
 }
 
+#[inline]
 fn strip_comment(s: &str) -> &str {
     match s.find("/*") {
         Some(i) => &s[..i],
@@ -180,6 +183,7 @@ fn split_last_additive(e: &str) -> Option<(&str, char, &str)> {
     Some((&e[..i], op, &e[i + 1..]))
 }
 
+#[inline]
 fn is_ident(e: &str) -> bool {
     let mut chars = e.chars();
     matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())

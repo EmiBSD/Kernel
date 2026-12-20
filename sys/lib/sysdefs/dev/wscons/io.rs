@@ -214,6 +214,7 @@ pub const WSCONS_EVENT_TOUCH_PRESSURE: u32 = WSCONS_EVENT_MOUSE_ABSOLUTE_Z;
 pub const WSCONS_EVENT_TOUCH_CONTACTS: u32 = WSCONS_EVENT_MOUSE_ABSOLUTE_W;
 
 /// `IS_MOTION_EVENT(type)`: whether `type` is a mouse motion event.
+#[inline]
 pub const fn is_motion_event(type_: u32) -> bool {
     type_ == WSCONS_EVENT_MOUSE_DELTA_X
         || type_ == WSCONS_EVENT_MOUSE_DELTA_Y
@@ -222,11 +223,13 @@ pub const fn is_motion_event(type_: u32) -> bool {
 }
 
 /// `IS_BUTTON_EVENT(type)`: whether `type` is a mouse button event.
+#[inline]
 pub const fn is_button_event(type_: u32) -> bool {
     type_ == WSCONS_EVENT_MOUSE_UP || type_ == WSCONS_EVENT_MOUSE_DOWN
 }
 
 /// `IS_CTRL_EVENT(type)`: whether `type` is a `wsmoused(8)` control event.
+#[inline]
 pub const fn is_ctrl_event(type_: u32) -> bool {
     type_ == WSCONS_EVENT_WSMOUSED_ON || type_ == WSCONS_EVENT_WSMOUSED_OFF
 }

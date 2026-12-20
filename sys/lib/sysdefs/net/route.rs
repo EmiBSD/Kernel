@@ -563,6 +563,7 @@ pub struct RtMsghdr {
 
 impl RtMsghdr {
     /// `rtm_use`: the no longer used `rtm_rmx.rmx_pksent`, overloaded.
+    #[inline]
     pub fn rtm_use(&self) -> u64 {
         self.rtm_rmx.rmx_pksent
     }
@@ -619,6 +620,7 @@ pub struct SockaddrRtdns {
 
 impl SockaddrRtdns {
     /// Every byte zero.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             sr_len: 0,
@@ -629,6 +631,7 @@ impl SockaddrRtdns {
 }
 
 impl Default for SockaddrRtdns {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }
@@ -654,6 +657,7 @@ pub struct SockaddrRtstatic {
 
 impl SockaddrRtstatic {
     /// Every byte zero.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             sr_len: 0,
@@ -664,6 +668,7 @@ impl SockaddrRtstatic {
 }
 
 impl Default for SockaddrRtstatic {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }
@@ -689,6 +694,7 @@ pub struct SockaddrRtsearch {
 
 impl SockaddrRtsearch {
     /// Every byte zero.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             sr_len: 0,
@@ -699,6 +705,7 @@ impl SockaddrRtsearch {
 }
 
 impl Default for SockaddrRtsearch {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }
@@ -711,6 +718,7 @@ crate::abi_pod!(SockaddrRtsearch {
 });
 
 /// `ROUTE_FILTER(m)`: the bit of message type `m` in a `ROUTE_MSGFILTER` mask.
+#[inline]
 pub const fn route_filter(m: u8) -> u32 {
     1 << m
 }

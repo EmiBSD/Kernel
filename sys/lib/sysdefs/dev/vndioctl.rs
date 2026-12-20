@@ -136,6 +136,7 @@ pub struct VndUser {
 
 impl VndUser {
     /// All zeros.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             vnu_file: [0; VNDNLEN],
@@ -147,6 +148,7 @@ impl VndUser {
 }
 
 impl Default for VndUser {
+    #[inline]
     fn default() -> Self {
         Self::zeroed()
     }

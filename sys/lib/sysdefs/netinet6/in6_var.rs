@@ -338,6 +338,7 @@ crate::abi_pod!(In6Ifreq {
 
 impl In6Ifreq {
     /// An all-zero request.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             ifr_name: [0; IFNAMSIZ],
@@ -347,6 +348,7 @@ impl In6Ifreq {
 }
 
 impl Default for In6Ifreq {
+    #[inline]
     fn default() -> Self {
         Self::zeroed()
     }

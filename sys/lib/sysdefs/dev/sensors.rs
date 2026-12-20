@@ -151,6 +151,7 @@ impl SensorType {
     ];
 
     /// The type whose C value is `v` (`(enum sensor_type)v`); `None` outside the enum.
+    #[inline]
     pub fn from_i32(v: i32) -> Option<Self> {
         usize::try_from(v)
             .ok()
@@ -209,6 +210,7 @@ impl SensorStatus {
     ];
 
     /// The state whose C value is `v`; `None` outside the enum.
+    #[inline]
     pub fn from_i32(v: i32) -> Option<Self> {
         usize::try_from(v)
             .ok()

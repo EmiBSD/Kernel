@@ -187,6 +187,7 @@ pub struct Sigaction {
 impl Sigaction {
     /// `sa_sigaction`: if `SA_SIGINFO` is set, `sa_sigaction` is to be used instead of
     /// `sa_handler`; both name the one union member.
+    #[inline]
     pub const fn sa_sigaction(&self) -> Sig {
         self.sa_handler
     }
@@ -242,6 +243,7 @@ pub const SV_RESETHAND: i32 = SA_RESETHAND;
 /// `sigmask(m)`: macro for converting signal number to a mask suitable for sigblock().
 /// The shift wraps as the hardware's does, so `sigmask(0)`, which the C computes on paths
 /// that then discard it, does not trap.
+#[inline]
 pub const fn sigmask(m: i32) -> Sigset {
     1u32.wrapping_shl((m - 1) as u32)
 }

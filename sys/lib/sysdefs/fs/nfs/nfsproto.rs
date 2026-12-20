@@ -237,6 +237,7 @@ pub const NFSX_V3FSINFO: usize = 48;
 pub const NFSX_V3PATHCONF: usize = 24;
 
 /// `NFSX_FH(v3)`: variants for both versions.
+#[inline]
 pub const fn nfsx_fh(v3: bool) -> usize {
     if v3 {
         NFSX_V3FHMAX + NFSX_UNSIGNED
@@ -246,26 +247,31 @@ pub const fn nfsx_fh(v3: bool) -> usize {
 }
 
 /// `NFSX_SRVFH(v3)`.
+#[inline]
 pub const fn nfsx_srvfh(v3: bool) -> usize {
     if v3 { NFSX_V3FH } else { NFSX_V2FH }
 }
 
 /// `NFSX_FATTR(v3)`.
+#[inline]
 pub const fn nfsx_fattr(v3: bool) -> usize {
     if v3 { NFSX_V3FATTR } else { NFSX_V2FATTR }
 }
 
 /// `NFSX_PREOPATTR(v3)`.
+#[inline]
 pub const fn nfsx_preopattr(v3: bool) -> usize {
     if v3 { 7 * NFSX_UNSIGNED } else { 0 }
 }
 
 /// `NFSX_POSTOPATTR(v3)`.
+#[inline]
 pub const fn nfsx_postopattr(v3: bool) -> usize {
     if v3 { NFSX_V3FATTR + NFSX_UNSIGNED } else { 0 }
 }
 
 /// `NFSX_POSTOPORFATTR(v3)`.
+#[inline]
 pub const fn nfsx_postoporfattr(v3: bool) -> usize {
     if v3 {
         NFSX_V3FATTR + NFSX_UNSIGNED
@@ -275,31 +281,37 @@ pub const fn nfsx_postoporfattr(v3: bool) -> usize {
 }
 
 /// `NFSX_WCCDATA(v3)`.
+#[inline]
 pub const fn nfsx_wccdata(v3: bool) -> usize {
     if v3 { NFSX_V3WCCDATA } else { 0 }
 }
 
 /// `NFSX_WCCORFATTR(v3)`.
+#[inline]
 pub const fn nfsx_wccorfattr(v3: bool) -> usize {
     if v3 { NFSX_V3WCCDATA } else { NFSX_V2FATTR }
 }
 
 /// `NFSX_SATTR(v3)`.
+#[inline]
 pub const fn nfsx_sattr(v3: bool) -> usize {
     if v3 { NFSX_V3SATTR } else { NFSX_V2SATTR }
 }
 
 /// `NFSX_COOKIEVERF(v3)`.
+#[inline]
 pub const fn nfsx_cookieverf(v3: bool) -> usize {
     if v3 { NFSX_V3COOKIEVERF } else { 0 }
 }
 
 /// `NFSX_WRITEVERF(v3)`.
+#[inline]
 pub const fn nfsx_writeverf(v3: bool) -> usize {
     if v3 { NFSX_V3WRITEVERF } else { 0 }
 }
 
 /// `NFSX_READDIR(v3)`.
+#[inline]
 pub const fn nfsx_readdir(v3: bool) -> usize {
     if v3 {
         5 * NFSX_UNSIGNED
@@ -309,6 +321,7 @@ pub const fn nfsx_readdir(v3: bool) -> usize {
 }
 
 /// `NFSX_STATFS(v3)`.
+#[inline]
 pub const fn nfsx_statfs(v3: bool) -> usize {
     if v3 { NFSX_V3STATFS } else { NFSX_V2STATFS }
 }
@@ -484,6 +497,7 @@ pub struct Nfsfh {
 
 impl Nfsfh {
     /// An all-zero handle.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             fh_bytes: [0; NFS_MAXFHSIZE],
@@ -492,6 +506,7 @@ impl Nfsfh {
 }
 
 impl Default for Nfsfh {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }
@@ -512,11 +527,13 @@ macro_rules! xdr_pair {
 
         impl $name {
             /// The structure made of two raw XDR words.
+            #[inline]
             pub const fn from_words(w: [u32; 2]) -> Self {
                 Self { $a: w[0], $b: w[1] }
             }
 
             /// The two raw XDR words.
+            #[inline]
             pub const fn words(&self) -> [u32; 2] {
                 [self.$a, self.$b]
             }
@@ -565,11 +582,13 @@ pub struct Nfsuint64 {
 
 impl Nfsuint64 {
     /// The structure made of two raw XDR words.
+    #[inline]
     pub const fn from_words(w: [u32; 2]) -> Self {
         Self { nfsuquad: w }
     }
 
     /// The two raw XDR words.
+    #[inline]
     pub const fn words(&self) -> [u32; 2] {
         self.nfsuquad
     }
