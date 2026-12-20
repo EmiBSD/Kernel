@@ -101,10 +101,7 @@ paid_by = "N9"
 
 # bsd: uiomove over a Uio (sys/kern/kern_subr.rs; the Uio itself is kernel::file::uio's since
 # N4.3, bsd's alias in sys/sys/uio.rs), passed down by the glue's fo_read/fo_write as
-# &mut dyn UioMove; N3.5 S1: uio_rw (is_write) for uvm_io (kern.proc_args). N4.3: paid by
-# N7, with the last UIO_SYSSPACE builder (uiomove's kernel-address leg copies to an
-# address its builder vouched for, which no safe hal function may do; VFS, net, the
-# drivers and crypto type theirs in their slices). N4.7b: set_resid (ttwrite's give-back of
+# &mut dyn UioMove; N3.5 S1: uio_rw (is_write) for uvm_io (kern.proc_args). N4.7b: set_resid (ttwrite's give-back of
 # what it copied in but did not queue) for the terminal's read and write paths.
 # Paid by N9: the implementers are bsd's kern glue (vm_bsd.rs, tty.rs, subr_log.rs,
 # pipe_glue.rs), which N9.1 deletes; kern_sig, kern_descrip, vfs_vops and rtsock build their
@@ -463,8 +460,7 @@ paid_by = "N8"
 # (if_rtrequest, kernel::net::route's rtrequest and rtrequest_delete; a default body, the C's
 # if_rtrequest_dummy) and output (if_output, the kernel's if_output_ml; a default that panics,
 # the C's NULL), which LegacyNetDriver answers from the table since N6.3b2 (the route lent for
-# the call through sys/net/route.rs's as_static). Paid when the drivers move (N7: NetDevice,
-# decision 45). N7.3b: the first native hardware implementer, vio(4)'s VioCore
+# the call through sys/net/route.rs's as_static). N7.3b: the first native hardware implementer, vio(4)'s VioCore
 # (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
 # CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
 # Paid by N10: arm64's last users, the pseudo-interfaces (pflog, pfsync, wg, pflow, enc),
@@ -538,7 +534,7 @@ paid_by = "N10"
 # N6.8's planning, so the row is not paid at N6.6b as once planned (N6.6a's inventory, G).
 # with_net_held stays on this row (D-6 of N6.6b: moving it onto the NetDriver bridge, as
 # planned once, would move a leg between two rows that both live and remove nothing); it goes
-# with NetDriver's output reshaped to carry the proof (N7), as docs/SCAFFOLDING.md's row says.
+# with NetDriver's output reshaped to carry the proof (N8), as docs/SCAFFOLDING.md's row says.
 # kernel::net::if_::Inet
 [[bridge]]
 trait = "Inet"
@@ -629,8 +625,7 @@ paid_by = "N8"
 # two functions: em, vmx, pcn, dc, dp8390/rtl80x9, fxp, re; vio's until N7.3b) and handed to
 # the kernel by ifmedia_init (N6.3a2, D-N6.3a-11). A value the kernel receives, a row while bsd
 # implements it (decision 39). N7.3b: vio(4)'s VioCore is the first native implementer outside
-# the tests (kernel::dev::pv::if_vio). Paid when the drivers move (N7: their NetDevice answers
-# both).
+# the tests (kernel::dev::pv::if_vio).
 # Paid by N10: LegacyMedia's callers are amd64's dc, fxp, pcn, dp8390/rtl80x9; arm64
 # compiles no implementer.
 # kernel::net::if_media::MediaCallbacks
@@ -654,8 +649,8 @@ paid_by = "N9"
 # bsd: every legacy driver's attachment, `impl DriverOps for Cfdata` in
 # sys/kern/subr_autoconf.rs (the shim: ca_match/ca_attach/ca_detach/ca_activate over the
 # legacy header, the zeroed softc of ca_devsize, the dv_flags and cd_devs mirrors). The trait
-# is API and stays; the row goes when the last legacy driver implements it natively (N7.14;
-# N10 for amd64's if U3 is taken). N7.2b1b: the first native implementers, the kernel's
+# is API and stays; the row goes when the last legacy driver implements it natively.
+# N7.2b1b: the first native implementers, the kernel's
 # mainbus and simplebus (kernel::dev::arm64), named by cfdata[] rows 0 and 12 (Cfdata::native).
 # N7.2b2a: psci(4) (kernel::dev::fdt::psci, row 29), efi(4) (kernel::dev::arm64::efi_machdep,
 # row 8). N7.3a: viornd(4) (kernel::dev::pv::viornd, row 71), the first child of a legacy bus,
