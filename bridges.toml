@@ -106,9 +106,9 @@ paid_by = "N9"
 # address its builder vouched for, which no safe hal function may do; VFS, net, the
 # drivers and crypto type theirs in their slices). N4.7b: set_resid (ttwrite's give-back of
 # what it copied in but did not queue) for the terminal's read and write paths.
-# N7 close (N7.14, C1): paid by N9, not N7: the implementers are bsd's kern glue (vm_bsd.rs,
-# tty.rs, subr_log.rs, pipe_glue.rs), which N9.1 deletes; kern_sig, kern_descrip, vfs_vops
-# and rtsock build their UIO_SYSSPACE until N9.
+# Paid by N9: the implementers are bsd's kern glue (vm_bsd.rs, tty.rs, subr_log.rs,
+# pipe_glue.rs), which N9.1 deletes; kern_sig, kern_descrip, vfs_vops and rtsock build their
+# UIO_SYSSPACE until N9.
 # kernel::file::uio::UioMove (re-exported by kernel::file::pipe)
 [[bridge]]
 trait = "UioMove"
@@ -467,13 +467,13 @@ paid_by = "N8"
 # decision 45). N7.3b: the first native hardware implementer, vio(4)'s VioCore
 # (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
 # CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
-# N7 close (N7.14, C1): paid by N8, not N7: LegacyNetDriver (sys/net/if_.rs) serves pflog,
-# pfsync, wg, pflow and enc, which move with the pseudo-interfaces (NetDevice).
+# Paid by N10: arm64's last users, the pseudo-interfaces (pflog, pfsync, wg, pflow, enc),
+# go at N8; amd64's dc, fxp, pcn, ne (IfnetLegacy/LegacyNetDriver, with LegacyMedia) at N10.
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"
 for = ["sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_var.rs"]
-paid_by = "N8"
+paid_by = "N10"
 
 # bsd: what if.c asks of the internet protocols (netinet, netinet6): arpintr, ipintr and
 # ip6intr for if_netisr, tcp_input_mlist for if_input_process, ipv4_input/ipv6_input and
@@ -631,8 +631,8 @@ paid_by = "N8"
 # implements it (decision 39). N7.3b: vio(4)'s VioCore is the first native implementer outside
 # the tests (kernel::dev::pv::if_vio). Paid when the drivers move (N7: their NetDevice answers
 # both).
-# N7 close (N7.14, C1): paid by N10, not N7: LegacyMedia's callers are amd64's dc, fxp, pcn,
-# dp8390/rtl80x9; arm64 compiles no implementer.
+# Paid by N10: LegacyMedia's callers are amd64's dc, fxp, pcn, dp8390/rtl80x9; arm64
+# compiles no implementer.
 # kernel::net::if_media::MediaCallbacks
 [[bridge]]
 trait = "MediaCallbacks"
@@ -661,8 +661,8 @@ paid_by = "N9"
 # row 8). N7.3a: viornd(4) (kernel::dev::pv::viornd, row 71), the first child of a legacy bus,
 # and viomb(4) (kernel::dev::pv::viomb, row 70). N7.3b: vio(4) (kernel::dev::pv::if_vio,
 # row 4).
-# N7 close (N7.14, C1): paid by N10, not N7: no legacy driver attaches on arm64 (`impl DriverOps
-# for Cfdata` serves 0 arm64 rows); it serves amd64's 106, homologated at N10.
+# Paid by N10: the last users are amd64's 106 legacy rows (`impl DriverOps for Cfdata`,
+# subr_autoconf.rs); the arm64 half, the shim itself, goes at N9 with subr_autoconf.rs.
 # kernel::dev::device::DriverOps
 [[bridge]]
 trait = "DriverOps"
