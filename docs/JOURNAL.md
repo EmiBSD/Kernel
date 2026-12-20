@@ -911,3 +911,97 @@ into `main`, one per slice, fix or LZ sync.
 - 2026-11-15, N6.5's question, $0.08.
 - Their claims and verdicts are in each slice's handoff and merge message; not restated here.
   The call of 2026-11-26 is N7's heads-up (7 of 7 claims held, $0.04).
+
+
+## N7 Devices
+
+Met 2026-12-20 (N7.0 merged 2026-11-26). Boundary: from `docs: close N6` (030d96aa, tag
+`n6-network`) to the `docs:` commit that marks N7 met. `git rev-list --count --no-merges
+030d96aa..3ae44c1d`: 1243 commits up to the close's last fix; `git log --oneline --merges
+--first-parent 030d96aa..3ae44c1d | wc -l`: 119 merges into `main`, one per slice, fix or
+decision.
+
+- What moved (merge subjects). The foundations: typed device registers and DMA memory in `hal`
+  (N7.0), the kernel's autoconf, evcount, sensors, watchdog, `clock_subr`, UKC and the disk layer
+  (N7.1), `sys/` regrouped in six directories and `sys/lib` by purpose, `sysdefs` (decisions 54,
+  55), `abi` owning the call convention (52, 53), the crate `entry` (56, 58), Limine removed and
+  every boot through boot(8)/efiboot (57). The arm64 platform: the device tree reader, mainbus and
+  simplebus, ampintc, agintc and their MSI, psci, efi, plrtc, agtimer, cpu(4) with the AP start,
+  boot(9), ddb on arm64 (N7.2), the CVE-2025-10263 repeat. Drivers: the virtio core and
+  transports, viornd, viomb, vio, vioblk, vioscsi, pluart, pinctrl, ofw_clock (N7.3, N7.4c); PCI,
+  pciecam, MSI and ppb (N7.5); the typed driver model (N7.6); the SCSI midlayer, sd, cd, nvme,
+  ahci, mpi, sdmmc and softraid's driver (N7.4, N7.7); re, mii, em, vmx and vlan (N7.8); wscons,
+  rasops, wsfont, simplefb and viogpu (N7.9); the USB stack, its controllers and class drivers
+  (N7.10); acpi, smmu and the DMA tag (N7.11); audio, ipmi, GPIO, rd, vnd and azalia (N7.12);
+  rnd (N7.13); and the removal of the legacy device edges, the last hand-written drivers on the
+  typed model and acpige(4) with `docs/DRIVERS.md`'s driver test (N7.14). Beside them the C bug
+  register (`docs/OPENBSD_BUGS.md`) and the pass that fixed the kept bugs.
+  `cargo xtask lz status`: 1344 modules (832 `forbid` of 1042 non-core, 302 core), 5513 function rows, 131 extras, 0 dropped. Crates: kernel 0 unsafe in 613 files, abi 0 in 13, entry 1, hal 273 in 151, lib 0 in 141, bsd 3353 in 598 (908 to move into hal), boot 574 in 126 (at N6's close: hal 227, bsd 7017, boot 621).
+- Decisions taken during N7. Decision 51 (2026-11-26): amd64-only drivers wait for N10, the LZ
+  pin stays frozen through N7, `Devsw` is paid at N8, the glue's logic goes into `kernel` and
+  only the hardware access into `hal`. Decisions 52 and 53 (`abi` calls `kernel::api`; `abi`
+  owns the convention), 54 and 55 (`sysdefs`, no `unsafe` in `sys/lib`), 56 and 58 (the crate
+  `entry`, `docs/ENTRY.md`), 57 (Limine gone). The user's answers of 2026-11-29 and 2026-12-19
+  (`DECISIONS-N7.md`): vlan(4) written here from the C, `hw.cpuspeed` implemented, pluart's
+  `t_dev` slip fixed, C-only files ported as their own modules, the C1 restatement of the exit
+  criterion (every file left in `bsd` named by the cell of the row that removes it), the SMMU
+  piece in `hal`. U-numbers are in the merge messages.
+- Went well. The typed driver model (N7.6) meant each later driver implemented `Driver`, `Bus`
+  and a role and touched `sys/kernel/dev/` and the registry row only; `docs/DRIVERS.md`'s test
+  passed with acpige(4). The compile-and-fix items (N7.14) were found by `cargo xtask drivers
+  --check` and fixed at the root.
+- Failed, and what fixed it. The close ran five passes. Pass 2 (67393a1e) found the dev profile's
+  `proc` mutex rows +2 ns and release `bpf.mtap.1.reject` +22 %; bisected to the sysdefs-inline
+  merge (code placement, instruction-identical code) and to the bpf merge (the interpreter grew
+  from 957 to 1415 lines with the loads inlined); fixed by ecf4db14 (the mutex's uncontended path
+  `#[cfg_attr(debug_assertions, inline)]`) and 2d10d789 (bpf's `ldw`/`ldh`/`ldb`
+  `#[inline(never)]`, one call each, as the C's `bpf_mbuf_ld*`). The user asked for `munmap.1024`,
+  `prim.getnanotime` and `vref.vrele` to be fixed at the close, not left to N12. `vref.vrele`:
+  the Apple M3's store-to-load forwarding makes a one-word store-then-load chain bimodal; `vrele`
+  was split into an inlined decrement and a cold `vrele_last` (5b416c19, 10498fc4), with a
+  control row `vref.vrele.spread4`. Pass 4 (906beb3a) first hung on a host-test race (two tests
+  making pools in parallel: "pools rwlock: enter write deadlock"; fixed in 2a67069f), then failed
+  `ci-full`'s `just test` on `OnceStatic` set races in test registration (ce31b83e, the abi
+  rows; 906beb3a, the clock hardware, now `std::sync::Once`). Its third attempt was all green,
+  but two dev rows rose: `prim.map-lock-read` 6.0 -> 7.6 and `route.ref.unref` 4.6 -> 6.7 (the
+  dev inlining of ecf4db14: `lock_read` carried the INTRSAFE arm's inlined mutex, and
+  `OnceStatic::get` was inlined into `PoolArc`'s rebuild); fixed by 32f22f77 (`get_inline` for
+  the interrupt slot alone) and 3ae44c1d (`lock_intr` out of line in dev). Pass 5 on 3ae44c1d:
+  all green (`just ci` rc=0 988 s, `just diff-openbsd` rc=0 73 s, ten extra smokes, the Neoverse-N2 `diff-openbsd`, `just ci-full` rc=0 1225 s, `just dist-arm64` rc=0 305 s; `smoke-mp-n2` rc=1 as expected, only the two "ARM Cortex-A72" lines not seen); the benches below. Each full pass took about 2 h 10 min (pass 4: 07:38 to 09:45). The lesson for the
+  next close: the host tests' registration races and the dev profile's code placement were found
+  only at the close, after four passes; both are checks to run before it, not at it.
+- Decision 43 at the close: rows over 10 % against the N7 start, with their reasons:
+  three, all dev, all of the futex bench, found by pass 5 after the last two fixes:
+  `futex.wait-eagain` 27.5 -> 34.8 ns (+26.5 %), `prim.futex-wait-wake` 36.1 -> 43.1 (+19.4 %),
+  `futex.wake-none` 8.7 -> 9.9 (+13.8 %); release unchanged. Bisected over two processes each:
+  906beb3a 27.1 / 37.1 / 9.0, 32f22f77 28.5 / 38.5 / 9.9, 3ae44c1d 33.8 / 43.8 / 9.9, so the wait
+  rows come from `lock_intr` (3ae44c1d) and `wake-none` from `get_inline` (32f22f77). Not
+  reverted (3ae44c1d puts `prim.map-lock-read` back from +27 % to 0 %), not fixed at the close
+  (no sixth pass, the user's limit of 2026-12-20): the first slice after the close. The rows
+  fixed at the close against the N7 start: `prim.mutexed` dev -26 %, `vref.vrele` -37 % release
+  and -36 % dev, `munmap.1024`, `prim.getnanotime`, `prim.map-lock-read` and `route.ref.unref`
+  at their base, `bpf.filter.dns` dev -21 %.
+- The exit criterion was restated at the close by the user's C1 (2026-12-19): no legacy driver
+  attaches on arm64, `cargo xtask drivers --check` green with `DRIVEROPS_CEILING` 0, and every
+  file left under `sys/bsd/dev/` and `sys/bsd/scsi/` named by the cell of the row that removes
+  it (N8, N9, N10).
+- Open: acpibtn(4) (the user's preference pending), the shared interrupt-name helper (U538),
+  the lineage form for files written from the C alone, N12's `nullsys` items.
+- Numbers at the close, arm64 (decision 44): `just ci` rc=0, 988 s; `just ci-full`
+  rc=0, 1225 s; `just diff-openbsd` rc=0, 73 s (and on Neoverse-N2, rc=0, 82 s); `just dist-arm64` rc=0, 305 s;
+  `cargo xtask lz check`: 1344 modules (340 inherited, 234 adapted, 770 redesigned), 5513 fn rows, 131 extras, 0 dropped, 34 bridges open (N8 12, N9 12, N10 10), 0 errors, 0 warnings; `cargo xtask unsafe-report`: kernel 0 unsafe in 613 files, abi 0 in 13, entry 1, hal 273 in 151, lib 0 in 141, bsd 3353 in 598 (908 to move into hal), boot 574 in 126 (at N6's close: hal 227, bsd 7017, boot 621).
+- Effort / Time: left for the user.
+
+### /insight calls of N7 (ledger.tsv)
+
+- 2026-11-26, the N7 heads-up, Gemini 4 Argon + GPT Sol: 7 of 7 claims held, $0.04.
+- 2026-12-20, a hot-path measurement at the close, `prim.getnanotime` (dev +73 %), same models:
+  7 claims, 4 held whole, 3 in part (the kclock count and `timecounter()` as a `OnceStatic` risk false); became work: `Timespec::new` inlined and the time hands aligned. $0.077.
+- 2026-12-20, `munmap.1024` (dev +45 %), same models: 10 claims, 7 held, 1 false (G2, a codegen-unit split, disproved by the disassembly), 1 in part, 1 not established; became work: the host
+  pmap double's `remove_range` hoists its bounds out of the closure. $0.096.
+- 2026-12-20, `vref.vrele`'s bimodal row on the Apple M3, same models: 7 claims, all held (the mechanism, the M3's store-to-load forwarding, is out of the program's control); became
+  work: `vrele` split into an inlined decrement and a cold `vrele_last`, and the control row. $0.082.
+- 2026-12-12, N7.4c (vioblk and vioscsi), same models, $0.126: the brief and the verdicts were
+  not kept (the scratchpad was cleared); the ledger has its two rows.
+- The ledger's rows for the four calls ride with this commit; the three close calls' claims and
+  verdicts are in each fix's merge message.
