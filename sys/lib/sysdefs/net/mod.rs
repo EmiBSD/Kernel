@@ -30,9 +30,21 @@ pub mod if_arp;
 #[forbid(unsafe_code)]
 pub mod if_media;
 #[forbid(unsafe_code)]
+pub mod if_pflog;
+#[forbid(unsafe_code)]
+pub mod if_pflow;
+#[forbid(unsafe_code)]
+pub mod if_pfsync;
+#[forbid(unsafe_code)]
 pub mod if_vlan_var;
 #[forbid(unsafe_code)]
+pub mod if_wg;
+#[forbid(unsafe_code)]
 pub mod mbuf;
+#[forbid(unsafe_code)]
+pub mod pfkeyv2;
+#[forbid(unsafe_code)]
+pub mod pfvar;
 #[forbid(unsafe_code)]
 pub mod route;
 #[forbid(unsafe_code)]

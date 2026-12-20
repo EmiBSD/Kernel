@@ -12464,19 +12464,19 @@ notes = "N6.3a2: an adapter: the media words re-exported from hal::sys::net_if_m
 rust = "sys/bsd/net/if_pflog.rs"
 lz = ["sys/net/if_pflog.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/net/if_pflog.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_pflow.rs"
 lz = ["sys/net/if_pflow.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/bsd/sys/timeout.rs", "sys/lib/sysdefs/net/if_pflow.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_pfsync.rs"
 lz = ["sys/net/if_pfsync.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/bsd/sys/timeout.rs", "sys/lib/sysdefs/net/if_pfsync.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_types.rs"
@@ -12494,7 +12494,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/if_wg.rs"
 lz = ["sys/net/if_wg.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/base/task.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/base/task.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_wg.rs"]
 notes = "one change of its own besides the call sites: wg_tag's t_done is an AtomicBool stored Release after t_mbuf and loaded Acquire by wg_queue_dequeue, the C's unordered plain int closed on the user's decision of 2026-11-08 ahead of N8's redesign"
 
 [[module]]
@@ -12560,7 +12560,7 @@ notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's r
 rust = "sys/bsd/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
@@ -12578,7 +12578,7 @@ adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
 rust = "sys/bsd/net/pfvar.rs"
 lz = ["sys/net/pfvar.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/tree.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/radix.rs"]
+adapted_by = ["sys/bsd/sys/tree.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfvar.rs"]
 notes = "N6.7b1: pfrke_node went with pf's tables' move onto the kernel's radix tree (PfrRadix); pfrkt_ip4/pfrkt_ip6 are Rwlocked<PfrRadix> (RefCell in the first cut, B1), the trees themselves"
 
 [[module]]
@@ -12681,13 +12681,13 @@ status = "inherited"
 rust = "sys/bsd/netinet/ip_ah.rs"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ah.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_esp.rs"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/bpf.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_esp.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
@@ -12705,19 +12705,19 @@ adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel
 rust = "sys/bsd/netinet/ip_ipcomp.rs"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ipcomp.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_ipip.rs"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet6/ip6_var.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/lib/sysdefs/netinet/ip_ipip.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/radix.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/netinet/ip_ipsp.rs"]
 notes = "N6.7b1: ipo_nodes went with the SPD's move onto the kernel's radix tree; ipo_addr_key and ipo_mask_key give the key's and the mask's bytes (copied into the tree) instead of pointers the tree kept"
 
 [[module]]
@@ -14341,6 +14341,78 @@ rust = "sys/lib/sysdefs/net/sockio.rs"
 lz = ["sys/sys/sockio.rs"]
 status = "redesigned"
 notes = "N6.2a: sockio.h's socket group (SIOCATMARK, SIOCSPGRP, SIOCGPGRP) moved into hal for kernel::net::file; N6.3a: the interface group ('i') followed, sized by hal::sys::net_if's images; bsd's sys/sys/sockio.rs re-exports it"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_pfsync.rs"
+lz = ["sys/net/if_pfsync.rs"]
+status = "redesigned"
+notes = "N8.0d: if_pfsync.h's wire records, action numbers and names, pfsyncstats, pfsyncreq and if_pfsync.c's subheader pairs, moved from bsd; bsd re-exports them"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_pflow.rs"
+lz = ["sys/net/if_pflow.rs"]
+status = "redesigned"
+notes = "N8.0d: if_pflow.h's wire records, headers, templates, pflowstats and constants, moved from bsd; bsd re-exports them"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_pflog.rs"
+lz = ["sys/net/if_pflog.rs"]
+status = "redesigned"
+notes = "N8.0d: <net/if_pflog.h>'s struct pfloghdr (abi_pod!, compile-time layout checks verified against the C header), PFLOG_RULESET_NAME_SIZE, PFLOG_HDRLEN, PFLOG_REAL_HDRLEN, PFLOG_OLD_HDRLEN moved from bsd's if_pflog.rs, which re-exports them"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/pfvar.rs"
+lz = ["sys/net/pfvar.rs"]
+status = "redesigned"
+notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a"
+
+[[module]]
+rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
+lz = ["sys/netinet/ip_ipsp.rs"]
+status = "redesigned"
+notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecLevel"
+native = ["sys/kernel/net/ipsec_hooks.rs::IpsecLevel"]
+kind = "moved"
+reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-exports it, and a re-export is no item once a sysdefs module lists the LZ file (N8.0d)"
+
+[[module]]
+rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
+lz = ["sys/netinet/ip_ipip.rs"]
+status = "redesigned"
+notes = "N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipipstat_counters, and its sysctl names IPIPCTL_*, moved from bsd's ip_ipip.rs, which re-exports them"
+
+[[module]]
+rust = "sys/lib/sysdefs/netinet/ip_ipcomp.rs"
+lz = ["sys/netinet/ip_ipcomp.rs"]
+status = "redesigned"
+notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them"
+
+[[module]]
+rust = "sys/lib/sysdefs/netinet/ip_ah.rs"
+lz = ["sys/netinet/ip_ah.rs"]
+status = "redesigned"
+notes = "N8.0d: <netinet/ip_ah.h>'s struct ahstat (abi_pod!, compile-time layout checks verified against the C header) and enum ahstat_counters, and its sysctl names AHCTL_*, moved from bsd's ip_ah.rs, which re-exports them"
+
+[[module]]
+rust = "sys/lib/sysdefs/netinet/ip_esp.rs"
+lz = ["sys/netinet/ip_esp.rs"]
+status = "redesigned"
+notes = "N8.0d: <netinet/ip_esp.h>'s struct espstat (abi_pod!, compile-time layout checks verified against the C header) and enum espstat_counters, and its sysctl names ESPCTL_*, moved from bsd's ip_esp.rs, which re-exports them"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/pfkeyv2.rs"
+lz = ["sys/net/pfkeyv2.rs"]
+status = "redesigned"
+notes = "N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland constants moved from bsd's pfkeyv2.rs, which re-exports them; every structure abi_pod! with compile-time layout checks (LP64 literals, verified against the C header); SADB_X_GETSPROTO and the _KERNEL PFKEYV2_* constants stay in bsd"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_wg.rs"
+lz = ["sys/net/if_wg.rs"]
+status = "redesigned"
+notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs, which re-exports it; abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage stays in bsd (WgPeerEndpointStorage)"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/un.rs"

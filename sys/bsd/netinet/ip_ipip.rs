@@ -170,73 +170,16 @@ enum InnerSrc {
     V6(In6Addr),
 }
 
-/// `struct ipipstat`: the IP-in-IP statistics as `net.inet.ipip.stats` returns them.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Ipipstat {
-    /// Total input packets.
-    pub ipips_ipackets: u64,
-    /// Total output packets.
-    pub ipips_opackets: u64,
-    /// Packet shorter than header shows.
-    pub ipips_hdrops: u64,
-    /// `ipips_qfull`.
-    pub ipips_qfull: u64,
-    /// `ipips_ibytes`.
-    pub ipips_ibytes: u64,
-    /// `ipips_obytes`.
-    pub ipips_obytes: u64,
-    /// Packet dropped due to policy.
-    pub ipips_pdrops: u64,
-    /// IP spoofing attempts.
-    pub ipips_spoof: u64,
-    /// Protocol family mismatch.
-    pub ipips_family: u64,
-    /// Missing tunnel endpoint address.
-    pub ipips_unspec: u64,
-}
+/// `<netinet/ip_ipip.h>`'s statistics, their counter indices and its sysctl names, `sysdefs`'s
+/// since N8.0d: one definition for `bsd`'s IPsec and the kernel's (N8.6).
+pub use sysdefs::netinet::ip_ipip::{
+    IPIPCTL_ALLOW, IPIPCTL_MAXID, IPIPCTL_STATS, Ipipstat, IpipstatCounters,
+};
 
 /// `IP4_DEFAULT_TTL`.
 pub const IP4_DEFAULT_TTL: i32 = 0;
 /// `IP4_SAME_TTL`.
 pub const IP4_SAME_TTL: i32 = -1;
-
-// Names for IPIP sysctl objects
-
-/// `IPIPCTL_ALLOW`: accept incoming IP4 packets.
-pub const IPIPCTL_ALLOW: i32 = 1;
-/// `IPIPCTL_STATS`: IPIP stats.
-pub const IPIPCTL_STATS: i32 = 2;
-/// `IPIPCTL_MAXID`.
-pub const IPIPCTL_MAXID: i32 = 3;
-
-/// `enum ipipstat_counters`: one per field of [`Ipipstat`], in the same order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum IpipstatCounters {
-    /// `ipips_ipackets`.
-    IpipsIpackets,
-    /// `ipips_opackets`.
-    IpipsOpackets,
-    /// `ipips_hdrops`.
-    IpipsHdrops,
-    /// `ipips_qfull`.
-    IpipsQfull,
-    /// `ipips_ibytes`.
-    IpipsIbytes,
-    /// `ipips_obytes`.
-    IpipsObytes,
-    /// `ipips_pdrops`.
-    IpipsPdrops,
-    /// `ipips_spoof`.
-    IpipsSpoof,
-    /// `ipips_family`.
-    IpipsFamily,
-    /// `ipips_unspec`.
-    IpipsUnspec,
-    /// `ipips_ncounters`.
-    IpipsNcounters,
-}
 
 /// `ipips_ncounters`.
 const IPIPS_NCOUNTERS: usize = IpipstatCounters::IpipsNcounters as usize;

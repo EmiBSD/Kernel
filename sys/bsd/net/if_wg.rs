@@ -161,7 +161,11 @@ use crate::kern::uipc_mbuf::{
 use crate::kern::uipc_mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::kern::uipc_socket::{sobind, soclose, socreate, sosend, sosetopt};
 use crate::kern::uipc_socket2::{sbcreatecontrol, solock, sounlock};
-use crate::machine::copy::{AbiPod, copyin_obj, copyout_obj};
+// The tests' byte images name it through `super::*`; the ioctl structures' impls are `sysdefs`'s
+// `abi_pod!` since N8.0d.
+#[cfg(test)]
+use crate::machine::copy::AbiPod;
+use crate::machine::copy::{copyin_obj, copyout_obj};
 use crate::machine::cpu::curproc;
 use crate::machine::intr::IPL_NET;
 use crate::net::art::{
@@ -212,7 +216,6 @@ use crate::netinet6::nd6::In6Ntop;
 use crate::queue_adapter;
 use crate::sys::endian::{htons, ntohs};
 use crate::sys::errno::Errno;
-use crate::sys::ioccom::_iowr;
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_RTABLE, M_ZERO};
 use crate::sys::mbuf::{
     M_BCAST, M_DONTWAIT, M_EXT, M_MAXLOOP, M_MCAST, M_WAIT, MHLEN, MT_DATA, MT_SONAME, MT_SOOPTS,
@@ -240,15 +243,15 @@ use hal::cpu::intr::IPL_NONE;
 use hal::sync::mutex::Mutexed;
 use libkern::hash::siphash::AtomicSiphashKey;
 
-/// `WG_KEY_LEN`.
-pub const WG_KEY_LEN: usize = 32;
-
-// These ioctls do not need a NETLOCK as they use their own locks to serialise access.
-
-/// `SIOCSWG`: configure the interface and its peers.
-pub const SIOCSWG: u64 = _iowr::<WgDataIo>(b'i', 210);
-/// `SIOCGWG`: read the configuration back.
-pub const SIOCGWG: u64 = _iowr::<WgDataIo>(b'i', 211);
+/// `<net/if_wg.h>`'s data, `sysdefs`'s since N8.0d: one definition for `bsd`'s `wg(4)` and the
+/// kernel's (N8.4b).
+pub use sysdefs::net::if_wg::{
+    SIOCGWG, SIOCSWG, WG_INTERFACE_HAS_PORT, WG_INTERFACE_HAS_PRIVATE, WG_INTERFACE_HAS_PUBLIC,
+    WG_INTERFACE_HAS_RTABLE, WG_INTERFACE_REPLACE_PEERS, WG_KEY_LEN, WG_PEER_HAS_ENDPOINT,
+    WG_PEER_HAS_PKA, WG_PEER_HAS_PSK, WG_PEER_HAS_PUBLIC, WG_PEER_REMOVE, WG_PEER_REPLACE_AIPS,
+    WG_PEER_SET_DESCRIPTION, WG_PEER_UPDATE, WgAipAddr, WgAipIo, WgDataIo, WgInterfaceIo,
+    WgPeerEndpoint, WgPeerIo,
+};
 
 /// `sizeof(struct in6_addr)`.
 const IN6_ADDR_LEN: usize = size_of::<In6Addr>();
@@ -257,271 +260,26 @@ const SOCKADDR_IN6_LEN: usize = size_of::<SockaddrIn6>();
 /// `sizeof(struct in6_pktinfo)`.
 const IN6_PKTINFO_LEN: usize = size_of::<In6Pktinfo>();
 
-/// `union wg_aip_addr`: `addr_bytes` (the first byte of the others), `addr_ipv4` (`struct
-/// in_addr`) and `addr_ipv6` (`struct in6_addr`), as the bytes of the longest.
-#[repr(C, align(4))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WgAipAddr {
-    /// The union's bytes, network order.
-    pub addr_bytes: [u8; IN6_ADDR_LEN],
-}
-
-impl WgAipAddr {
-    /// `a_ipv4` (`a_addr.addr_ipv4`).
-    pub fn addr_ipv4(&self) -> InAddr {
-        InAddr {
-            s_addr: u32::from_ne_bytes([
-                self.addr_bytes[0],
-                self.addr_bytes[1],
-                self.addr_bytes[2],
-                self.addr_bytes[3],
-            ]),
-        }
-    }
-
-    /// Stores `a_ipv4`.
-    pub fn set_addr_ipv4(&mut self, a: InAddr) {
-        self.addr_bytes[..4].copy_from_slice(&a.s_addr.to_ne_bytes());
-    }
-
-    /// `a_ipv6` (`a_addr.addr_ipv6`).
-    pub fn addr_ipv6(&self) -> In6Addr {
-        In6Addr::new(self.addr_bytes)
-    }
-
-    /// Stores `a_ipv6`.
-    pub fn set_addr_ipv6(&mut self, a: In6Addr) {
-        self.addr_bytes = a.s6_addr;
-    }
-}
-
-/// `struct wg_aip_io`: an allowed IP of a peer.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WgAipIo {
-    /// `a_af`.
-    pub a_af: SaFamily,
-    /// The C compiler's hole before `a_cidr`.
-    pub _pad0: [u8; 3],
-    /// `a_cidr`: the prefix length.
-    pub a_cidr: i32,
-    /// `a_addr`.
-    pub a_addr: WgAipAddr,
-}
-
-// SAFETY: `repr(C)`, integers and byte arrays only, the hole after `a_af` is a named field: no
-// implicit padding, and any bit pattern is a value.
-unsafe impl AbiPod for WgAipIo {}
-
-/// `WG_PEER_HAS_PUBLIC`.
-pub const WG_PEER_HAS_PUBLIC: i32 = 1 << 0;
-/// `WG_PEER_HAS_PSK`.
-pub const WG_PEER_HAS_PSK: i32 = 1 << 1;
-/// `WG_PEER_HAS_PKA`.
-pub const WG_PEER_HAS_PKA: i32 = 1 << 2;
-/// `WG_PEER_HAS_ENDPOINT`.
-pub const WG_PEER_HAS_ENDPOINT: i32 = 1 << 3;
-/// `WG_PEER_REPLACE_AIPS`.
-pub const WG_PEER_REPLACE_AIPS: i32 = 1 << 4;
-/// `WG_PEER_REMOVE`.
-pub const WG_PEER_REMOVE: i32 = 1 << 5;
-/// `WG_PEER_UPDATE`.
-pub const WG_PEER_UPDATE: i32 = 1 << 6;
-/// `WG_PEER_SET_DESCRIPTION`.
-pub const WG_PEER_SET_DESCRIPTION: i32 = 1 << 7;
-
-/// `union wg_peer_endpoint`: `sa_sa` (`struct sockaddr`), `sa_sin` (`struct sockaddr_in`) and
-/// `sa_sin6` (`struct sockaddr_in6`), as the bytes of the longest.
-#[repr(C, align(4))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WgPeerEndpoint {
-    /// The union's bytes.
-    pub sa_bytes: [u8; SOCKADDR_IN6_LEN],
-}
-
-impl WgPeerEndpoint {
-    /// `p_sa`: the `struct sockaddr` view.
-    pub fn sa_sa(&self) -> Sockaddr {
-        // SAFETY: the union is longer than a `sockaddr` (integers only); unaligned read.
-        unsafe { self.sa_bytes.as_ptr().cast::<Sockaddr>().read_unaligned() }
-    }
-
-    /// `p_sin`: the `struct sockaddr_in` view.
-    pub fn sa_sin(&self) -> SockaddrIn {
-        // SAFETY: the union is longer than a `sockaddr_in` (integers only); unaligned read.
-        unsafe { self.sa_bytes.as_ptr().cast::<SockaddrIn>().read_unaligned() }
-    }
-
-    /// Stores a `struct sockaddr_in` (`memcpy(&p_sin, ...)`), the rest unchanged.
-    pub fn set_sa_sin(&mut self, sin: &SockaddrIn) {
-        // SAFETY: the union is longer than a `sockaddr_in`; unaligned write of a `Copy` value.
-        unsafe {
-            self.sa_bytes
-                .as_mut_ptr()
-                .cast::<SockaddrIn>()
-                .write_unaligned(*sin)
-        };
-    }
-
-    /// `p_sin6`: the `struct sockaddr_in6` view.
-    pub fn sa_sin6(&self) -> SockaddrIn6 {
-        // SAFETY: the union is as long as a `sockaddr_in6` (integers and bytes only);
-        // unaligned read.
-        unsafe {
-            self.sa_bytes
-                .as_ptr()
-                .cast::<SockaddrIn6>()
-                .read_unaligned()
-        }
-    }
-
-    /// Stores a `struct sockaddr_in6`.
-    pub fn set_sa_sin6(&mut self, sin6: &SockaddrIn6) {
-        // SAFETY: the union is as long as a `sockaddr_in6`; unaligned write of a `Copy` value.
-        unsafe {
-            self.sa_bytes
-                .as_mut_ptr()
-                .cast::<SockaddrIn6>()
-                .write_unaligned(*sin6)
-        };
-    }
-
-    /// `p_sa.sa_len`.
-    pub const fn sa_len(&self) -> u8 {
-        self.sa_bytes[0]
-    }
-
-    /// `p_sa.sa_family`.
-    pub const fn sa_family(&self) -> SaFamily {
-        self.sa_bytes[1]
-    }
-
+/// `WgPeerEndpoint::as_storage`, kept in `bsd` when the union moved to `sysdefs` (N8.0d): it
+/// makes `bsd`'s own `struct sockaddr_storage`, the cookie functions' argument, which
+/// `sysdefs` cannot name.
+pub trait WgPeerEndpointStorage {
     /// The address as a `struct sockaddr_storage` (the source address of the cookie
     /// functions): the union's bytes, the rest zero.
-    pub fn as_storage(&self) -> SockaddrStorage {
+    fn as_storage(&self) -> SockaddrStorage;
+}
+
+impl WgPeerEndpointStorage for WgPeerEndpoint {
+    fn as_storage(&self) -> SockaddrStorage {
+        let b = &self.sa_bytes;
         let mut ss = SockaddrStorage::zeroed();
-        // SAFETY: a `sockaddr_storage` is longer than the union (asserted at the end of the
-        // file) and made of integers; the bytes are copied over its start.
-        unsafe {
-            ptr::copy_nonoverlapping(
-                self.sa_bytes.as_ptr(),
-                ptr::from_mut(&mut ss).cast::<u8>(),
-                SOCKADDR_IN6_LEN,
-            )
-        };
+        ss.ss_len = b[0];
+        ss.ss_family = b[1];
+        ss.__ss_pad1.copy_from_slice(&b[2..8]);
+        ss.__ss_pad2 = u64::from_ne_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+        ss.__ss_pad3[..SOCKADDR_IN6_LEN - 16].copy_from_slice(&b[16..SOCKADDR_IN6_LEN]);
         ss
     }
-}
-
-impl Default for WgPeerEndpoint {
-    fn default() -> Self {
-        Self {
-            sa_bytes: [0; SOCKADDR_IN6_LEN],
-        }
-    }
-}
-
-/// `struct wg_peer_io`: a peer, followed in memory by its `p_aips_count` allowed IPs.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WgPeerIo {
-    /// `p_flags`: `WG_PEER_*`.
-    pub p_flags: i32,
-    /// `p_protocol_version`.
-    pub p_protocol_version: i32,
-    /// `p_public`.
-    pub p_public: [u8; WG_KEY_LEN],
-    /// `p_psk`.
-    pub p_psk: [u8; WG_KEY_LEN],
-    /// `p_pka`: the persistent keepalive interval.
-    pub p_pka: u16,
-    /// The C compiler's hole before `p_endpoint`.
-    pub _pad0: [u8; 2],
-    /// `p_endpoint` (`p_sa`, `p_sin`, `p_sin6`).
-    pub p_endpoint: WgPeerEndpoint,
-    /// `p_txbytes`.
-    pub p_txbytes: u64,
-    /// `p_rxbytes`.
-    pub p_rxbytes: u64,
-    /// `p_last_handshake`: nanotime.
-    pub p_last_handshake: Timespec,
-    /// `p_description`.
-    pub p_description: [u8; IFDESCRSIZE],
-    /// `p_aips_count`.
-    pub p_aips_count: usize,
-    // p_aips[]: the allowed IPs follow.
-}
-
-impl Default for WgPeerIo {
-    fn default() -> Self {
-        Self {
-            p_flags: 0,
-            p_protocol_version: 0,
-            p_public: [0; WG_KEY_LEN],
-            p_psk: [0; WG_KEY_LEN],
-            p_pka: 0,
-            _pad0: [0; 2],
-            p_endpoint: WgPeerEndpoint::default(),
-            p_txbytes: 0,
-            p_rxbytes: 0,
-            p_last_handshake: Timespec::default(),
-            p_description: [0; IFDESCRSIZE],
-            p_aips_count: 0,
-        }
-    }
-}
-
-// SAFETY: `repr(C)`, integers, byte arrays, a `Timespec` (itself `AbiPod`) and the 4-aligned
-// union; the only hole (after `p_pka`) is a named field and the size is a multiple of 8: no
-// implicit padding, any bit pattern is a value (checked by the assertions at the end).
-unsafe impl AbiPod for WgPeerIo {}
-
-/// `WG_INTERFACE_HAS_PUBLIC`.
-pub const WG_INTERFACE_HAS_PUBLIC: u8 = 1 << 0;
-/// `WG_INTERFACE_HAS_PRIVATE`.
-pub const WG_INTERFACE_HAS_PRIVATE: u8 = 1 << 1;
-/// `WG_INTERFACE_HAS_PORT`.
-pub const WG_INTERFACE_HAS_PORT: u8 = 1 << 2;
-/// `WG_INTERFACE_HAS_RTABLE`.
-pub const WG_INTERFACE_HAS_RTABLE: u8 = 1 << 3;
-/// `WG_INTERFACE_REPLACE_PEERS`.
-pub const WG_INTERFACE_REPLACE_PEERS: u8 = 1 << 4;
-
-/// `struct wg_interface_io`: the interface, followed in memory by its `i_peers_count` peers.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WgInterfaceIo {
-    /// `i_flags`: `WG_INTERFACE_*`.
-    pub i_flags: u8,
-    /// The C compiler's hole before `i_port`.
-    pub _pad0: u8,
-    /// `i_port`: host order.
-    pub i_port: InPort,
-    /// `i_rtable`.
-    pub i_rtable: i32,
-    /// `i_public`.
-    pub i_public: [u8; WG_KEY_LEN],
-    /// `i_private`.
-    pub i_private: [u8; WG_KEY_LEN],
-    /// `i_peers_count`.
-    pub i_peers_count: usize,
-    // i_peers[]: the peers follow.
-}
-
-// SAFETY: `repr(C)`, integers and byte arrays, the one hole a named field, the size a multiple
-// of the alignment: no implicit padding, any bit pattern is a value.
-unsafe impl AbiPod for WgInterfaceIo {}
-
-/// `struct wg_data_io`: the argument of `SIOCSWG`/`SIOCGWG`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WgDataIo {
-    /// `wgd_name`: the interface.
-    pub wgd_name: [u8; IFNAMSIZ],
-    /// `wgd_size`: total size of the memory pointed to by `wgd_interface`.
-    pub wgd_size: usize,
-    /// `wgd_interface`: a user address (`struct wg_interface_io *`).
-    pub wgd_interface: usize,
 }
 
 /// `DEFAULT_MTU`.

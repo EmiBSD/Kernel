@@ -113,45 +113,11 @@ use crate::sys::socket::AF_INET;
 use crate::sys::socket::AF_INET6;
 use crate::sys::systm::{kernel_lock, kernel_unlock};
 
-/// `struct ipcompstat`: the IPComp statistics as `net.inet.ipcomp.stats` returns them.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Ipcompstat {
-    /// Packet shorter than header shows.
-    pub ipcomps_hdrops: u64,
-    /// Protocol family not supported.
-    pub ipcomps_nopf: u64,
-    /// `ipcomps_notdb`.
-    pub ipcomps_notdb: u64,
-    /// `ipcomps_badkcr`.
-    pub ipcomps_badkcr: u64,
-    /// `ipcomps_qfull`.
-    pub ipcomps_qfull: u64,
-    /// `ipcomps_noxform`.
-    pub ipcomps_noxform: u64,
-    /// `ipcomps_wrap`.
-    pub ipcomps_wrap: u64,
-    /// Input IPcomp packets.
-    pub ipcomps_input: u64,
-    /// Output IPcomp packets.
-    pub ipcomps_output: u64,
-    /// Trying to use an invalid TDB.
-    pub ipcomps_invalid: u64,
-    /// Input bytes.
-    pub ipcomps_ibytes: u64,
-    /// Output bytes.
-    pub ipcomps_obytes: u64,
-    /// Packet got larger than `IP_MAXPACKET`.
-    pub ipcomps_toobig: u64,
-    /// Packet blocked due to policy.
-    pub ipcomps_pdrops: u64,
-    /// "Crypto" processing failure.
-    pub ipcomps_crypto: u64,
-    /// Packets too short for compress.
-    pub ipcomps_minlen: u64,
-    /// Packet output failure.
-    pub ipcomps_outfail: u64,
-}
+/// `<netinet/ip_ipcomp.h>`'s statistics, their counter indices and its sysctl names, `sysdefs`'s
+/// since N8.0d: one definition for `bsd`'s IPsec and the kernel's (N8.6).
+pub use sysdefs::netinet::ip_ipcomp::{
+    IPCOMPCTL_ENABLE, IPCOMPCTL_MAXID, IPCOMPCTL_STATS, IpcompCounters, Ipcompstat,
+};
 
 /// `struct ipcomp`: the IPCOMP header.
 #[repr(C)]
@@ -167,57 +133,6 @@ pub struct Ipcomp {
 
 /// `IPCOMP_HLENGTH`: length of IPCOMP header.
 pub const IPCOMP_HLENGTH: usize = 4;
-
-// Names for IPCOMP sysctl objects
-
-/// `IPCOMPCTL_ENABLE`: enable COMP processing.
-pub const IPCOMPCTL_ENABLE: i32 = 1;
-/// `IPCOMPCTL_STATS`: COMP stats.
-pub const IPCOMPCTL_STATS: i32 = 2;
-/// `IPCOMPCTL_MAXID`.
-pub const IPCOMPCTL_MAXID: i32 = 3;
-
-/// `enum ipcomp_counters`: one per field of [`Ipcompstat`], in the same order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum IpcompCounters {
-    /// Packet shorter than header shows.
-    IpcompsHdrops,
-    /// Protocol family not supported.
-    IpcompsNopf,
-    /// `ipcomps_notdb`.
-    IpcompsNotdb,
-    /// `ipcomps_badkcr`.
-    IpcompsBadkcr,
-    /// `ipcomps_qfull`.
-    IpcompsQfull,
-    /// `ipcomps_noxform`.
-    IpcompsNoxform,
-    /// `ipcomps_wrap`.
-    IpcompsWrap,
-    /// Input IPcomp packets.
-    IpcompsInput,
-    /// Output IPcomp packets.
-    IpcompsOutput,
-    /// Trying to use an invalid TDB.
-    IpcompsInvalid,
-    /// Input bytes.
-    IpcompsIbytes,
-    /// Output bytes.
-    IpcompsObytes,
-    /// Packet got larger than `IP_MAXPACKET`.
-    IpcompsToobig,
-    /// Packet blocked due to policy.
-    IpcompsPdrops,
-    /// "Crypto" processing failure.
-    IpcompsCrypto,
-    /// Packets too short for compress.
-    IpcompsMinlen,
-    /// Packet output failure.
-    IpcompsOutfail,
-    /// `ipcomps_ncounters`.
-    IpcompsNcounters,
-}
 
 /// `ipcompstat_inc(c)`.
 pub fn ipcompstat_inc(c: IpcompCounters) {

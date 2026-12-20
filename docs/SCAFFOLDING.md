@@ -492,6 +492,26 @@ N7.3d: the virtio transports are the kernel's, and the transport half of `bsd`'s
 | `bsd`'s registration of the kernel's `RANDOM` in `hal::bridges::RANDOM` (the slot `hal`'s ASID allocator and `hal::random` draw from; not a bridge, decision 39) | `sys/bsd/kern/hal_bridges.rs:448` | `hal_bridges_register` is the boot's one registration point; the kernel cannot register itself while its boot is `bsd`'s | N9 |
 | `G: ProcGlue` on `randomread`, `randomwrite` and `randomkqfilter`, only for `yield()` and the knote's type | `sys/kernel/dev/rnd.rs:935` | the scheduler's `yield` and `Knote<G>` are generic over the glue | with `ProcGlue` |
 
+## The security subsystems' wire structures (N8.0d)
+
+The data `pf(4)`, `pfsync(4)`, `pflow(4)`, `pflog(4)`, `wg(4)`, PF_KEY and IPsec share with
+userland is `sysdefs`'s since N8.0d, so the kernel's copies written beside `bsd`'s (U8) and
+`bsd`'s speak one ABI; `bsd`'s files re-export it under LZ's paths until they go.
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `sys/bsd/net/if_wg.rs`, a re-export of `sysdefs::net::if_wg` under LZ's path (`<net/if_wg.h>`'s constants, ioctls and structures), and `WgPeerEndpointStorage`, the trait that keeps `WgPeerEndpoint::as_storage` (it makes `bsd`'s own `SockaddrStorage`) | `sys/bsd/net/if_wg.rs:248` | the file's other half, the driver, is still `bsd`'s | N8.4b, with the file |
+| `sys/bsd/net/pfkeyv2.rs`, a re-export of `sysdefs::net::pfkeyv2` under LZ's path (`<net/pfkeyv2.h>`'s 23 structures and 127 constants) | `sys/bsd/net/pfkeyv2.rs:259` | the file's other half, the PF_KEY socket domain, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/netinet/ip_esp.rs`, a re-export of `sysdefs::netinet::ip_esp` under LZ's path (`struct espstat`, `enum espstat_counters` and `ESPCTL_*`) | `sys/bsd/netinet/ip_esp.rs:185` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/netinet/ip_ah.rs`, a re-export of `sysdefs::netinet::ip_ah` under LZ's path (`struct ahstat`, `enum ahstat_counters` and `AHCTL_*`) | `sys/bsd/netinet/ip_ah.rs:184` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/netinet/ip_ipcomp.rs`, a re-export of `sysdefs::netinet::ip_ipcomp` under LZ's path (`struct ipcompstat`, `enum ipcomp_counters` and `IPCOMPCTL_*`) | `sys/bsd/netinet/ip_ipcomp.rs:118` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/netinet/ip_ipip.rs`, a re-export of `sysdefs::netinet::ip_ipip` under LZ's path (`struct ipipstat`, `enum ipipstat_counters` and `IPIPCTL_*`) | `sys/bsd/netinet/ip_ipip.rs:175` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/netinet/ip_ipsp.rs`, a re-export of `sysdefs::netinet::ip_ipsp` under LZ's path (`struct ipsecstat`, `enum ipsec_counters`) | `sys/bsd/netinet/ip_ipsp.rs:680` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/net/pfvar.rs`, a re-export of `sysdefs::net::pfvar` under LZ's path (the plain ioctl structures, the structures and constants they need, 41 `DIOC*` numbers) | `sys/bsd/net/pfvar.rs:427` | the file's other half, the `PfAbi` structures and pf's kernel objects, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/net/if_pflog.rs`, a re-export of `sysdefs::net::if_pflog` under LZ's path (`struct pfloghdr` and its sizes) | `sys/bsd/net/if_pflog.rs:128` | the file's other half, the pflog(4) interface, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/net/if_pflow.rs`, a re-export of `sysdefs::net::if_pflow` under LZ's path (the NetFlow and IPFIX records, headers and templates, `struct pflowstats`, their constants) | `sys/bsd/net/if_pflow.rs:162` | the file's other half, the pflow(4) interface and `struct pflowreq`, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/net/if_pfsync.rs`, a re-export of `sysdefs::net::if_pfsync` under LZ's path (the frame header, subheader, action records and names, `struct pfsyncstats`, `struct pfsyncreq`; the two subheader pairs privately) | `sys/bsd/net/if_pfsync.rs:256` | the file's other half, the pfsync(4) interface, is still `bsd`'s | N8.7, with the file |
+
 ## Arriving
 
 Nothing announced.

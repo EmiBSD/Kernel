@@ -101,13 +101,13 @@ use core::sync::atomic::{AtomicI32, AtomicU64};
 use alloc::boxed::Box;
 
 use crate::kassert;
-use crate::machine::copy::{AbiPod, copyin, copyout};
+use crate::machine::copy::{copyin, copyout};
 use crate::net::if_::IFNAMSIZ;
 use crate::net::if_var::{IfgGroup, Ifnet};
 use crate::net::route::RTLABEL_LEN;
-use crate::netinet::in_::{InAddr, SockaddrIn};
+use crate::netinet::in_::SockaddrIn;
 use crate::netinet::tcp_fsm::TCP_NSTATES;
-use crate::netinet6::in6::{In6Addr, SockaddrIn6};
+use crate::netinet6::in6::SockaddrIn6;
 use crate::sys::errno::Errno;
 use crate::sys::mbuf::Mbuf;
 use crate::sys::queue::{SlistEntry, SlistHead, TailqEntry, TailqHead};
@@ -420,85 +420,29 @@ pub const PF_LOG_FORCE: u8 = 0x08;
 /// `PF_LOG_MATCHES`.
 pub const PF_LOG_MATCHES: u8 = 0x10;
 
-/// `struct pf_addr`: a 128-bit address, IPv4 in the first word. The union of `v4`, `v6`,
-/// `addr8`, `addr16` and `addr32` is its 16 bytes; the views are methods. The bytes are in
-/// network order, as in C, so `addr16(i)`/`addr32(i)` are the native-endian reading of the
-/// bytes, exactly what the C's union members read. The C type is 4-byte aligned; this one is
-/// byte aligned (so that the `__packed` `pfsync_state` may contain it and a header in an mbuf
-/// may be read as one), and the structures that embed it name the holes the C alignment
-/// leaves, which the `layout` test checks.
-#[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct PfAddr {
-    /// `addr8`.
-    pub addr8: [u8; 16],
-}
-
-impl PfAddr {
-    /// The all-zero address.
-    pub const fn zeroed() -> Self {
-        Self { addr8: [0; 16] }
-    }
-
-    /// `addr32[i]`.
-    pub const fn addr32(&self, i: usize) -> u32 {
-        let b = &self.addr8;
-        u32::from_ne_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])
-    }
-
-    /// `addr32[i] = v`.
-    pub fn set_addr32(&mut self, i: usize, v: u32) {
-        self.addr8[4 * i..4 * i + 4].copy_from_slice(&v.to_ne_bytes());
-    }
-
-    /// `addr16[i]`.
-    pub const fn addr16(&self, i: usize) -> u16 {
-        let b = &self.addr8;
-        u16::from_ne_bytes([b[2 * i], b[2 * i + 1]])
-    }
-
-    /// `addr16[i] = v`.
-    pub fn set_addr16(&mut self, i: usize, v: u16) {
-        self.addr8[2 * i..2 * i + 2].copy_from_slice(&v.to_ne_bytes());
-    }
-
-    /// `v4`: the IPv4 address in the first word.
-    pub const fn v4(&self) -> InAddr {
-        InAddr {
-            s_addr: self.addr32(0),
-        }
-    }
-
-    /// `v4 = a`.
-    pub fn set_v4(&mut self, a: InAddr) {
-        self.set_addr32(0, a.s_addr);
-    }
-
-    /// An address whose first word is `a` and the rest zero (`pf_addr` of an IPv4 address).
-    pub fn from_v4(a: InAddr) -> Self {
-        let mut p = Self::zeroed();
-        p.set_v4(a);
-        p
-    }
-
-    /// `v6`: the IPv6 address, all 16 bytes.
-    pub const fn v6(&self) -> In6Addr {
-        In6Addr::new(self.addr8)
-    }
-
-    /// `v6 = a`.
-    pub fn set_v6(&mut self, a: In6Addr) {
-        self.addr8 = a.s6_addr;
-    }
-
-    /// The `pf_addr` of an IPv6 address.
-    pub const fn from_v6(a: In6Addr) -> Self {
-        Self { addr8: a.s6_addr }
-    }
-}
-
-/// `PF_TABLE_NAME_SIZE`.
-pub const PF_TABLE_NAME_SIZE: usize = 32;
+/// `<net/pfvar.h>`'s plain ioctl structures, the structures and constants they need and the
+/// `DIOC*` numbers whose argument is one of them (or none), `sysdefs`'s since N8.0d: one
+/// definition for `bsd`'s pf and the kernel's (N8.5). The structures that hold kernel
+/// objects (`PfAbi`) and their `DIOC*` numbers stay here until N8.5a.
+pub use sysdefs::net::pfvar::{
+    DIOCADDSOURCELIM, DIOCADDSTATE, DIOCADDSTATELIM, DIOCCLRIFFLAG, DIOCCLRSOURCE, DIOCCLRSRCNODES,
+    DIOCCLRSTATUS, DIOCGETLIMIT, DIOCGETNSOURCE, DIOCGETNSOURCELIM, DIOCGETNSTATELIM,
+    DIOCGETRULESET, DIOCGETRULESETS, DIOCGETSOURCE, DIOCGETSOURCELIM, DIOCGETSRCNODES,
+    DIOCGETSTATE, DIOCGETSTATELIM, DIOCGETSTATES, DIOCGETSYNFLWATS, DIOCGETTIMEOUT, DIOCIGETIFACES,
+    DIOCNATLOOK, DIOCOSFPADD, DIOCOSFPFLUSH, DIOCOSFPGET, DIOCSETDEBUG, DIOCSETHOSTID,
+    DIOCSETIFFLAG, DIOCSETLIMIT, DIOCSETREASS, DIOCSETSTATUSIF, DIOCSETSYNCOOKIES,
+    DIOCSETSYNFLWATS, DIOCSETTIMEOUT, DIOCSTART, DIOCSTOP, DIOCXBEGIN, DIOCXCOMMIT, DIOCXEND,
+    DIOCXROLLBACK, PF_ANCHOR_NAME_SIZE, PF_OSFP_LEN, PF_SOURCELIM_DESCR_LEN, PF_SOURCELIM_ID_MAX,
+    PF_SOURCELIM_ID_MIN, PF_SOURCELIM_ID_NONE, PF_SOURCELIM_NAME_LEN, PF_STATELIM_DESCR_LEN,
+    PF_STATELIM_ID_MAX, PF_STATELIM_ID_MIN, PF_STATELIM_ID_NONE, PF_STATELIM_LIMIT_MAX,
+    PF_STATELIM_LIMIT_MIN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE, PFR_DIR_IN, PFR_DIR_MAX,
+    PFR_DIR_OUT, PFR_OP_ADDR_MAX, PFR_OP_BLOCK, PFR_OP_MATCH, PFR_OP_PASS, PFR_OP_TABLE_MAX,
+    PFR_OP_XPASS, PfAddr, PfOsfp, PfOsfpIoctl, PfOsfpIoctlEntry, PfTcpopts, PfiocIface, PfiocLimit,
+    PfiocNatlook, PfiocRate, PfiocRuleset, PfiocSource, PfiocSourceEntry, PfiocSourceKill,
+    PfiocSourcelim, PfiocSrcNodes, PfiocState, PfiocStatelim, PfiocStates, PfiocSynflwats, PfiocTm,
+    PfiocTrans, PfiocTransE, PfrAddr, PfrAstats, PfsyncState, PfsyncStateKey, PfsyncStatePeer,
+    PfsyncStateScrub,
+};
 
 /// `PFI_AFLAG_NETWORK`.
 pub const PFI_AFLAG_NETWORK: u8 = 0x01;
@@ -926,8 +870,6 @@ impl PfPool {
     }
 }
 
-/// `pf_osfp_t`: a packed operating system description for fingerprinting.
-pub type PfOsfp = u32;
 /// `PF_OSFP_ANY`.
 pub const PF_OSFP_ANY: PfOsfp = 0;
 /// `PF_OSFP_UNKNOWN`.
@@ -941,8 +883,6 @@ pub const PF_OSFP_EXPANDED: i32 = 0x001;
 pub const PF_OSFP_GENERIC: i32 = 0x002;
 /// `PF_OSFP_NODETAIL`: no p0f details.
 pub const PF_OSFP_NODETAIL: i32 = 0x004;
-/// `PF_OSFP_LEN`.
-pub const PF_OSFP_LEN: usize = 32;
 
 /// `struct pf_osfp_entry`: one operating system a fingerprint matches.
 #[repr(C)]
@@ -996,9 +936,6 @@ pub const fn pf_osfp_pack(class: u32, version: u32, subtype: u32) -> PfOsfp {
         | ((version & ((1 << FP_VERSION_BITS) - 1)) << FP_SUBTYPE_BITS)
         | (subtype & ((1 << FP_SUBTYPE_BITS) - 1))
 }
-
-/// `pf_tcpopts_t`: packed TCP options.
-pub type PfTcpopts = u64;
 
 crate::queue_adapter!(
     /// `SLIST_HEAD(pf_osfp_enlist, pf_osfp_entry)`: the operating systems of a fingerprint.
@@ -1077,56 +1014,6 @@ pub const PF_OSFP_TCPOPT_BITS: u32 = 3;
 /// `PF_OSFP_MAX_OPTS`.
 pub const PF_OSFP_MAX_OPTS: usize = (PfTcpopts::BITS / PF_OSFP_TCPOPT_BITS) as usize;
 
-/// `struct pf_osfp_ioctl`: a fingerprint as `DIOCOSFPADD`/`DIOCOSFPGET` carry it.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct PfOsfpIoctl {
-    /// `fp_os`.
-    pub fp_os: PfOsfpIoctlEntry,
-    /// `fp_tcpopts`: packed TCP options.
-    pub fp_tcpopts: PfTcpopts,
-    /// `fp_wsize`: TCP window size.
-    pub fp_wsize: u16,
-    /// `fp_psize`: `ip->ip_len`.
-    pub fp_psize: u16,
-    /// `fp_mss`: TCP MSS.
-    pub fp_mss: u16,
-    /// `fp_flags`.
-    pub fp_flags: u16,
-    /// `fp_optcnt`: TCP option count.
-    pub fp_optcnt: u8,
-    /// `fp_wscale`: TCP window scaling.
-    pub fp_wscale: u8,
-    /// `fp_ttl`: IPv4 TTL.
-    pub fp_ttl: u8,
-    /// A hole the C compiler leaves.
-    pub _pad: u8,
-    /// `fp_getnum`: `DIOCOSFPGET` number.
-    pub fp_getnum: i32,
-}
-
-/// The `struct pf_osfp_entry` inside a `struct pf_osfp_ioctl`: the same layout with the list
-/// link as a plain word (user space neither reads nor writes it).
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct PfOsfpIoctlEntry {
-    /// `fp_entry`.
-    pub fp_entry: usize,
-    /// `fp_os`.
-    pub fp_os: PfOsfp,
-    /// `fp_enflags`.
-    pub fp_enflags: i32,
-    /// `fp_class_nm`.
-    pub fp_class_nm: [u8; PF_OSFP_LEN],
-    /// `fp_version_nm`.
-    pub fp_version_nm: [u8; PF_OSFP_LEN],
-    /// `fp_subtype_nm`.
-    pub fp_subtype_nm: [u8; PF_OSFP_LEN],
-}
-
-// SAFETY: integers and byte arrays, no implicit padding (`_pad` names the one hole).
-unsafe impl AbiPod for PfOsfpIoctl {}
-
 /// `struct pf_rule_actions`: what the matching rules ask of a packet.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -1197,8 +1084,6 @@ impl PfRulePtr {
 
 /// `PF_ANCHOR_STACK_MAX`.
 pub const PF_ANCHOR_STACK_MAX: usize = 64;
-/// `PF_ANCHOR_NAME_SIZE`.
-pub const PF_ANCHOR_NAME_SIZE: usize = 64;
 /// `PF_ANCHOR_MAXPATH`.
 pub const PF_ANCHOR_MAXPATH: usize = PATH_MAX - PF_ANCHOR_NAME_SIZE - 1;
 /// `PF_ANCHOR_HIWAT`.
@@ -1841,127 +1726,8 @@ pub const PFSTATE_SCRUBMASK: u16 = PFSTATE_NODF | PFSTATE_RANDOMID | PFSTATE_SCR
 /// `PFSTATE_SETMASK`.
 pub const PFSTATE_SETMASK: u16 = PFSTATE_SETTOS | PFSTATE_SETPRIO;
 
-/// `struct pfsync_state_scrub` (`__packed`).
-#[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
-pub struct PfsyncStateScrub {
-    /// `pfss_flags`.
-    pub pfss_flags: u16,
-    /// `pfss_ttl`: stashed TTL.
-    pub pfss_ttl: u8,
-    /// `scrub_flag`.
-    pub scrub_flag: u8,
-    /// `pfss_ts_mod`: timestamp modulation.
-    pub pfss_ts_mod: u32,
-}
-
 /// `PFSYNC_SCRUB_FLAG_VALID`.
 pub const PFSYNC_SCRUB_FLAG_VALID: u8 = 0x01;
-
-/// `struct pfsync_state_peer` (`__packed`): a state peer in network order.
-#[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
-pub struct PfsyncStatePeer {
-    /// `scrub`: the state is scrubbed.
-    pub scrub: PfsyncStateScrub,
-    /// `seqlo`: max sequence number sent.
-    pub seqlo: u32,
-    /// `seqhi`: max the other end ACKd + win.
-    pub seqhi: u32,
-    /// `seqdiff`: sequence number modulator.
-    pub seqdiff: u32,
-    /// `max_win`: largest window (pre scaling).
-    pub max_win: u16,
-    /// `mss`: maximum segment size option.
-    pub mss: u16,
-    /// `state`: active state level.
-    pub state: u8,
-    /// `wscale`: window scaling factor.
-    pub wscale: u8,
-    /// `pad[6]`.
-    pub pad: [u8; 6],
-}
-
-/// `struct pfsync_state_key`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct PfsyncStateKey {
-    /// `addr[2]`.
-    pub addr: [PfAddr; 2],
-    /// `port[2]`.
-    pub port: [u16; 2],
-    /// `rdomain`.
-    pub rdomain: u16,
-    /// `af`.
-    pub af: SaFamily,
-    /// `pad`.
-    pub pad: u8,
-}
-
-/// `struct pfsync_state` (`__packed`): a state as pfsync(4) and `DIOCGETSTATE(S)` carry it.
-#[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
-pub struct PfsyncState {
-    /// `id`.
-    pub id: u64,
-    /// `ifname`.
-    pub ifname: [u8; IFNAMSIZ],
-    /// `key[2]`.
-    pub key: [PfsyncStateKey; 2],
-    /// `src`.
-    pub src: PfsyncStatePeer,
-    /// `dst`.
-    pub dst: PfsyncStatePeer,
-    /// `rt_addr`.
-    pub rt_addr: PfAddr,
-    /// `rule`.
-    pub rule: u32,
-    /// `anchor`.
-    pub anchor: u32,
-    /// `nat_rule`.
-    pub nat_rule: u32,
-    /// `creation`.
-    pub creation: u32,
-    /// `expire`.
-    pub expire: u32,
-    /// `packets[2][2]`.
-    pub packets: [[u32; 2]; 2],
-    /// `bytes[2][2]`.
-    pub bytes: [[u32; 2]; 2],
-    /// `creatorid`.
-    pub creatorid: u32,
-    /// `rtableid[2]`.
-    pub rtableid: [i32; 2],
-    /// `max_mss`.
-    pub max_mss: u16,
-    /// `af`.
-    pub af: SaFamily,
-    /// `proto`.
-    pub proto: u8,
-    /// `direction`.
-    pub direction: u8,
-    /// `log`.
-    pub log: u8,
-    /// `rt`.
-    pub rt: u8,
-    /// `timeout`.
-    pub timeout: u8,
-    /// `sync_flags`.
-    pub sync_flags: u8,
-    /// `updates`.
-    pub updates: u8,
-    /// `min_ttl`.
-    pub min_ttl: u8,
-    /// `set_tos`.
-    pub set_tos: u8,
-    /// `state_flags`.
-    pub state_flags: u16,
-    /// `set_prio[2]`.
-    pub set_prio: [u8; 2],
-}
-
-// SAFETY: packed integers and arrays of integers: no padding, any bit pattern valid.
-unsafe impl AbiPod for PfsyncState {}
 
 /// `PFSYNC_FLAG_SRCNODE`.
 pub const PFSYNC_FLAG_SRCNODE: u8 = 0x04;
@@ -2204,87 +1970,6 @@ pub const PFR_FB_CONFLICT: u8 = 8;
 pub const PFR_FB_NOCOUNT: u8 = 9;
 /// `PFR_FB_MAX`.
 pub const PFR_FB_MAX: u8 = 10;
-
-/// `struct pfr_addr`: a table address as user space passes it.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfrAddr {
-    /// `pfra_u`: `pfra_ip4addr` or `pfra_ip6addr`, 16 bytes.
-    pub pfra_u: PfAddr,
-    /// `pfra_ifname`.
-    pub pfra_ifname: [u8; IFNAMSIZ],
-    /// `pfra_states`.
-    pub pfra_states: u32,
-    /// `pfra_weight`.
-    pub pfra_weight: u16,
-    /// `pfra_af`.
-    pub pfra_af: u8,
-    /// `pfra_net`.
-    pub pfra_net: u8,
-    /// `pfra_not`.
-    pub pfra_not: u8,
-    /// `pfra_fback`.
-    pub pfra_fback: u8,
-    /// `pfra_type`.
-    pub pfra_type: u8,
-    /// `pad[7]`.
-    pub pad: [u8; 7],
-    /// A hole the C compiler leaves.
-    pub _pad: [u8; 2],
-}
-
-// SAFETY: integers and byte arrays, the tail hole named `_pad`.
-unsafe impl AbiPod for PfrAddr {}
-
-impl PfrAddr {
-    /// `pfra_ip4addr`.
-    pub fn pfra_ip4addr(&self) -> InAddr {
-        self.pfra_u.v4()
-    }
-
-    /// `pfra_ip6addr`.
-    pub fn pfra_ip6addr(&self) -> In6Addr {
-        self.pfra_u.v6()
-    }
-}
-
-/// `PFR_DIR_IN`.
-pub const PFR_DIR_IN: usize = 0;
-/// `PFR_DIR_OUT`.
-pub const PFR_DIR_OUT: usize = 1;
-/// `PFR_DIR_MAX`.
-pub const PFR_DIR_MAX: usize = 2;
-/// `PFR_OP_BLOCK`.
-pub const PFR_OP_BLOCK: usize = 0;
-/// `PFR_OP_MATCH`.
-pub const PFR_OP_MATCH: usize = 1;
-/// `PFR_OP_PASS`.
-pub const PFR_OP_PASS: usize = 2;
-/// `PFR_OP_ADDR_MAX`.
-pub const PFR_OP_ADDR_MAX: usize = 3;
-/// `PFR_OP_TABLE_MAX`.
-pub const PFR_OP_TABLE_MAX: usize = 4;
-/// `PFR_OP_XPASS`.
-pub const PFR_OP_XPASS: usize = PFR_OP_ADDR_MAX;
-
-/// `struct pfr_astats`: an address with its counters.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfrAstats {
-    /// `pfras_a`.
-    pub pfras_a: PfrAddr,
-    /// A hole the C compiler leaves.
-    pub _pad: [u8; 4],
-    /// `pfras_packets[PFR_DIR_MAX][PFR_OP_ADDR_MAX]`.
-    pub pfras_packets: [[u64; PFR_OP_ADDR_MAX]; PFR_DIR_MAX],
-    /// `pfras_bytes[PFR_DIR_MAX][PFR_OP_ADDR_MAX]`.
-    pub pfras_bytes: [[u64; PFR_OP_ADDR_MAX]; PFR_DIR_MAX],
-    /// `pfras_tzero`.
-    pub pfras_tzero: Time,
-}
-
-// SAFETY: integers and arrays of them, the hole named `_pad`.
-unsafe impl AbiPod for PfrAstats {}
 
 /// `PFR_REFCNT_RULE`.
 pub const PFR_REFCNT_RULE: usize = 0;
@@ -3198,54 +2883,6 @@ pub struct PfiocRule {
 // SAFETY: `#[repr(C)]` integers, byte arrays and a `PfAbi` rule, the hole named `_pad`.
 unsafe impl PfAbi for PfiocRule {}
 
-/// `struct pfioc_natlook`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocNatlook {
-    /// `saddr`.
-    pub saddr: PfAddr,
-    /// `daddr`.
-    pub daddr: PfAddr,
-    /// `rsaddr`.
-    pub rsaddr: PfAddr,
-    /// `rdaddr`.
-    pub rdaddr: PfAddr,
-    /// `rdomain`.
-    pub rdomain: u16,
-    /// `rrdomain`.
-    pub rrdomain: u16,
-    /// `sport`.
-    pub sport: u16,
-    /// `dport`.
-    pub dport: u16,
-    /// `rsport`.
-    pub rsport: u16,
-    /// `rdport`.
-    pub rdport: u16,
-    /// `af`.
-    pub af: SaFamily,
-    /// `proto`.
-    pub proto: u8,
-    /// `direction`.
-    pub direction: u8,
-    /// A hole the C compiler leaves.
-    pub _pad: u8,
-}
-
-// SAFETY: integers, the hole named `_pad`.
-unsafe impl AbiPod for PfiocNatlook {}
-
-/// `struct pfioc_state`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct PfiocState {
-    /// `state`.
-    pub state: PfsyncState,
-}
-
-// SAFETY: a packed `AbiPod`.
-unsafe impl AbiPod for PfiocState {}
-
 /// `struct pfioc_src_node_kill`.
 #[repr(C)]
 pub struct PfiocSrcNodeKill {
@@ -3295,103 +2932,6 @@ pub struct PfiocStateKill {
 
 // SAFETY: `#[repr(C)]` integers, byte arrays and `PfAbi` operands, holes named.
 unsafe impl PfAbi for PfiocStateKill {}
-
-/// `struct pfioc_states`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocStates {
-    /// `ps_len`.
-    pub ps_len: usize,
-    /// `ps_buf` / `ps_states`: a user address.
-    pub ps_buf: usize,
-}
-
-// SAFETY: two words.
-unsafe impl AbiPod for PfiocStates {}
-
-/// `struct pfioc_src_nodes`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocSrcNodes {
-    /// `psn_len`.
-    pub psn_len: usize,
-    /// `psn_buf` / `psn_src_nodes`: a user address.
-    pub psn_buf: usize,
-}
-
-// SAFETY: two words.
-unsafe impl AbiPod for PfiocSrcNodes {}
-
-/// `struct pfioc_tm`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocTm {
-    /// `timeout`.
-    pub timeout: i32,
-    /// `seconds`.
-    pub seconds: i32,
-}
-
-// SAFETY: two ints.
-unsafe impl AbiPod for PfiocTm {}
-
-/// `struct pfioc_limit`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocLimit {
-    /// `index`.
-    pub index: i32,
-    /// `limit`.
-    pub limit: u32,
-}
-
-// SAFETY: two ints.
-unsafe impl AbiPod for PfiocLimit {}
-
-/// `struct pfioc_ruleset`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PfiocRuleset {
-    /// `nr`.
-    pub nr: u32,
-    /// `path`.
-    pub path: [u8; PATH_MAX],
-    /// `name`.
-    pub name: [u8; PF_ANCHOR_NAME_SIZE],
-}
-
-// SAFETY: an int and byte arrays, no hole (1092 bytes, alignment 4).
-unsafe impl AbiPod for PfiocRuleset {}
-
-/// `struct pfioc_trans`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocTrans {
-    /// `size`: number of elements.
-    pub size: i32,
-    /// `esize`: size of each element in bytes.
-    pub esize: i32,
-    /// `array`: a user address of `size` `struct pfioc_trans_e`.
-    pub array: usize,
-}
-
-// SAFETY: two ints and a word.
-unsafe impl AbiPod for PfiocTrans {}
-
-/// `struct pfioc_trans_e`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PfiocTransE {
-    /// `type`: `PF_TRANS_*`.
-    pub type_: i32,
-    /// `anchor`.
-    pub anchor: [u8; PATH_MAX],
-    /// `ticket`.
-    pub ticket: u32,
-}
-
-// SAFETY: ints and a byte array, no hole.
-unsafe impl AbiPod for PfiocTransE {}
 
 /// `struct pfioc_queue`.
 #[repr(C)]
@@ -3472,250 +3012,11 @@ pub struct PfiocTable {
 // SAFETY: a `PfAbi` table, a word and ints, no hole.
 unsafe impl PfAbi for PfiocTable {}
 
-/// `struct pfioc_iface`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocIface {
-    /// `pfiio_name`.
-    pub pfiio_name: [u8; IFNAMSIZ],
-    /// `pfiio_buffer`: a user address.
-    pub pfiio_buffer: usize,
-    /// `pfiio_esize`.
-    pub pfiio_esize: i32,
-    /// `pfiio_size`.
-    pub pfiio_size: i32,
-    /// `pfiio_nzero`.
-    pub pfiio_nzero: i32,
-    /// `pfiio_flags`.
-    pub pfiio_flags: i32,
-}
-
-// SAFETY: bytes, a word and ints, no hole.
-unsafe impl AbiPod for PfiocIface {}
-
-/// `struct pfioc_synflwats`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocSynflwats {
-    /// `hiwat`.
-    pub hiwat: u32,
-    /// `lowat`.
-    pub lowat: u32,
-}
-
-// SAFETY: two ints.
-unsafe impl AbiPod for PfiocSynflwats {}
-
-/// `PF_STATELIM_NAME_LEN`: kstat istr.
-pub const PF_STATELIM_NAME_LEN: usize = 16;
-/// `PF_STATELIM_DESCR_LEN`.
-pub const PF_STATELIM_DESCR_LEN: usize = 64;
-/// `PF_STATELIM_ID_NONE`.
-pub const PF_STATELIM_ID_NONE: u32 = 0;
-/// `PF_STATELIM_ID_MIN`.
-pub const PF_STATELIM_ID_MIN: u32 = 1;
-/// `PF_STATELIM_ID_MAX`: fits in pf_state's uint8_t.
-pub const PF_STATELIM_ID_MAX: u32 = 255;
-/// `PF_STATELIM_LIMIT_MIN`.
-pub const PF_STATELIM_LIMIT_MIN: u32 = 1;
-/// `PF_STATELIM_LIMIT_MAX`: pf is pretty scalable.
-pub const PF_STATELIM_LIMIT_MAX: u32 = 1 << 24;
-
-/// The `rate` member of the limiter ioctls.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocRate {
-    /// `limit`.
-    pub limit: u32,
-    /// `seconds`.
-    pub seconds: u32,
-}
-
-/// `struct pfioc_statelim`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PfiocStatelim {
-    /// `ticket`.
-    pub ticket: u32,
-    /// `name`.
-    pub name: [u8; PF_STATELIM_NAME_LEN],
-    /// `id`.
-    pub id: u32,
-    /// `limit`: limit on the total number of states.
-    pub limit: u32,
-    /// `rate`: rate limit on the creation of states.
-    pub rate: PfiocRate,
-    /// `description`.
-    pub description: [u8; PF_STATELIM_DESCR_LEN],
-    /// `inuse`: gauge (kernel state for GET ioctls).
-    pub inuse: u32,
-    /// `admitted`: counter.
-    pub admitted: u64,
-    /// `hardlimited`: counter.
-    pub hardlimited: u64,
-    /// `ratelimited`: counter.
-    pub ratelimited: u64,
-}
-
-// SAFETY: ints and byte arrays, no hole (128 bytes).
-unsafe impl AbiPod for PfiocStatelim {}
-
-/// `PF_SOURCELIM_NAME_LEN`: kstat istr.
-pub const PF_SOURCELIM_NAME_LEN: usize = 16;
-/// `PF_SOURCELIM_DESCR_LEN`.
-pub const PF_SOURCELIM_DESCR_LEN: usize = 64;
-/// `PF_SOURCELIM_ID_NONE`.
-pub const PF_SOURCELIM_ID_NONE: u32 = 0;
-/// `PF_SOURCELIM_ID_MIN`.
-pub const PF_SOURCELIM_ID_MIN: u32 = 1;
-/// `PF_SOURCELIM_ID_MAX`: fits in pf_state's uint8_t.
-pub const PF_SOURCELIM_ID_MAX: u32 = 255;
-
-/// `struct pfioc_sourcelim`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PfiocSourcelim {
-    /// `ticket`.
-    pub ticket: u32,
-    /// `name`.
-    pub name: [u8; PF_SOURCELIM_NAME_LEN],
-    /// `id`.
-    pub id: u32,
-    /// `entries`: limit on the total number of address entries.
-    pub entries: u32,
-    /// `limit`: limit on the number of states per address entry.
-    pub limit: u32,
-    /// `rate`: rate limit on the creation of states by an address entry.
-    pub rate: PfiocRate,
-    /// `overload_tblname`: when the number of states on an entry exceeds hwm, add the address
-    /// to this table; when it goes below lwm, remove it.
-    pub overload_tblname: [u8; PF_TABLE_NAME_SIZE],
-    /// `overload_hwm`.
-    pub overload_hwm: u32,
-    /// `overload_lwm`.
-    pub overload_lwm: u32,
-    /// `inet_prefix`: mask addresses before they're used for entries.
-    pub inet_prefix: u32,
-    /// `inet6_prefix`.
-    pub inet6_prefix: u32,
-    /// `description`.
-    pub description: [u8; PF_SOURCELIM_DESCR_LEN],
-    /// `nentries`: gauge.
-    pub nentries: u32,
-    /// `inuse`: gauge.
-    pub inuse: u32,
-    /// `addrallocs`: counter.
-    pub addrallocs: u64,
-    /// `addrnomem`: counter.
-    pub addrnomem: u64,
-    /// `admitted`: counter.
-    pub admitted: u64,
-    /// `addrlimited`: counter.
-    pub addrlimited: u64,
-    /// `hardlimited`: counter.
-    pub hardlimited: u64,
-    /// `ratelimited`: counter.
-    pub ratelimited: u64,
-}
-
-// SAFETY: ints and byte arrays, no hole (208 bytes).
-unsafe impl AbiPod for PfiocSourcelim {}
-
-/// `struct pfioc_source_entry`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocSourceEntry {
-    /// `af`.
-    pub af: SaFamily,
-    /// A hole the C compiler leaves.
-    pub _pad0: [u8; 3],
-    /// `rdomain`.
-    pub rdomain: u32,
-    /// `addr`.
-    pub addr: PfAddr,
-    /// `inuse`: gauge.
-    pub inuse: u32,
-    /// A hole the C compiler leaves.
-    pub _pad1: [u8; 4],
-    /// `admitted`: counter.
-    pub admitted: u64,
-    /// `hardlimited`: counter.
-    pub hardlimited: u64,
-    /// `ratelimited`: counter.
-    pub ratelimited: u64,
-}
-
-// SAFETY: ints and bytes, holes named.
-unsafe impl AbiPod for PfiocSourceEntry {}
-
-/// `struct pfioc_source`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocSource {
-    /// `name`.
-    pub name: [u8; PF_SOURCELIM_NAME_LEN],
-    /// `id`.
-    pub id: u32,
-    /// `inet_prefix`: copied from the parent source limiter.
-    pub inet_prefix: u32,
-    /// `inet6_prefix`.
-    pub inet6_prefix: u32,
-    /// `limit`.
-    pub limit: u32,
-    /// `entry_size`: `sizeof(struct pfioc_source_entry)`.
-    pub entry_size: usize,
-    /// `key`: a user address.
-    pub key: usize,
-    /// `entries`: a user address.
-    pub entries: usize,
-    /// `entrieslen`: bytes.
-    pub entrieslen: usize,
-}
-
-// SAFETY: ints, bytes and words, no hole.
-unsafe impl AbiPod for PfiocSource {}
-
-/// `struct pfioc_source_kill`.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PfiocSourceKill {
-    /// `name`.
-    pub name: [u8; PF_SOURCELIM_NAME_LEN],
-    /// `id`.
-    pub id: u32,
-    /// `rdomain`.
-    pub rdomain: u32,
-    /// `af`.
-    pub af: SaFamily,
-    /// A hole the C compiler leaves.
-    pub _pad: [u8; 3],
-    /// `addr`.
-    pub addr: PfAddr,
-    /// `rmstates`: kill the states too?
-    pub rmstates: u32,
-}
-
-// SAFETY: ints and bytes, the hole named.
-unsafe impl AbiPod for PfiocSourceKill {}
-
-// SAFETY: `#[repr(C)]`, 16 bytes of `u8`.
-unsafe impl AbiPod for PfAddr {}
-
-/// `_IO`, `_IOW` and `_IOWR` of the `'D'` group.
-const fn dio(n: u8) -> u64 {
-    crate::sys::ioccom::_io(b'D', n)
-}
+/// `_IOWR` of the `'D'` group (`_IO` and `_IOW` went with their numbers to `sysdefs`, N8.0d).
 const fn diowr<T>(n: u8) -> u64 {
     crate::sys::ioccom::_iowr::<T>(b'D', n)
 }
-const fn diow<T>(n: u8) -> u64 {
-    crate::sys::ioccom::_iow::<T>(b'D', n)
-}
 
-/// `DIOCSTART`.
-pub const DIOCSTART: u64 = dio(1);
-/// `DIOCSTOP`.
-pub const DIOCSTOP: u64 = dio(2);
 /// `DIOCADDRULE`.
 pub const DIOCADDRULE: u64 = diowr::<PfiocRule>(4);
 /// `DIOCGETRULES`.
@@ -3724,38 +3025,12 @@ pub const DIOCGETRULES: u64 = diowr::<PfiocRule>(6);
 pub const DIOCGETRULE: u64 = diowr::<PfiocRule>(7);
 /// `DIOCCLRSTATES`.
 pub const DIOCCLRSTATES: u64 = diowr::<PfiocStateKill>(18);
-/// `DIOCGETSTATE`.
-pub const DIOCGETSTATE: u64 = diowr::<PfiocState>(19);
-/// `DIOCSETSTATUSIF`.
-pub const DIOCSETSTATUSIF: u64 = diowr::<PfiocIface>(20);
 /// `DIOCGETSTATUS`.
 pub const DIOCGETSTATUS: u64 = diowr::<PfStatus>(21);
-/// `DIOCCLRSTATUS`.
-pub const DIOCCLRSTATUS: u64 = diowr::<PfiocIface>(22);
-/// `DIOCNATLOOK`.
-pub const DIOCNATLOOK: u64 = diowr::<PfiocNatlook>(23);
-/// `DIOCSETDEBUG`.
-pub const DIOCSETDEBUG: u64 = diowr::<u32>(24);
-/// `DIOCGETSTATES`.
-pub const DIOCGETSTATES: u64 = diowr::<PfiocStates>(25);
 /// `DIOCCHANGERULE`.
 pub const DIOCCHANGERULE: u64 = diowr::<PfiocRule>(26);
-/// `DIOCSETTIMEOUT`.
-pub const DIOCSETTIMEOUT: u64 = diowr::<PfiocTm>(29);
-/// `DIOCGETTIMEOUT`.
-pub const DIOCGETTIMEOUT: u64 = diowr::<PfiocTm>(30);
-/// `DIOCADDSTATE`.
-pub const DIOCADDSTATE: u64 = diowr::<PfiocState>(37);
-/// `DIOCGETLIMIT`.
-pub const DIOCGETLIMIT: u64 = diowr::<PfiocLimit>(39);
-/// `DIOCSETLIMIT`.
-pub const DIOCSETLIMIT: u64 = diowr::<PfiocLimit>(40);
 /// `DIOCKILLSTATES`.
 pub const DIOCKILLSTATES: u64 = diowr::<PfiocStateKill>(41);
-/// `DIOCGETRULESETS`.
-pub const DIOCGETRULESETS: u64 = diowr::<PfiocRuleset>(58);
-/// `DIOCGETRULESET`.
-pub const DIOCGETRULESET: u64 = diowr::<PfiocRuleset>(59);
 /// `DIOCRCLRTABLES`.
 pub const DIOCRCLRTABLES: u64 = diowr::<PfiocTable>(60);
 /// `DIOCRADDTABLES`.
@@ -3788,34 +3063,8 @@ pub const DIOCRTSTADDRS: u64 = diowr::<PfiocTable>(73);
 pub const DIOCRSETTFLAGS: u64 = diowr::<PfiocTable>(74);
 /// `DIOCRINADEFINE`.
 pub const DIOCRINADEFINE: u64 = diowr::<PfiocTable>(77);
-/// `DIOCOSFPFLUSH`.
-pub const DIOCOSFPFLUSH: u64 = dio(78);
-/// `DIOCOSFPADD`.
-pub const DIOCOSFPADD: u64 = diowr::<PfOsfpIoctl>(79);
-/// `DIOCOSFPGET`.
-pub const DIOCOSFPGET: u64 = diowr::<PfOsfpIoctl>(80);
-/// `DIOCXBEGIN`.
-pub const DIOCXBEGIN: u64 = diowr::<PfiocTrans>(81);
-/// `DIOCXCOMMIT`.
-pub const DIOCXCOMMIT: u64 = diowr::<PfiocTrans>(82);
-/// `DIOCXROLLBACK`.
-pub const DIOCXROLLBACK: u64 = diowr::<PfiocTrans>(83);
-/// `DIOCGETSRCNODES`.
-pub const DIOCGETSRCNODES: u64 = diowr::<PfiocSrcNodes>(84);
-/// `DIOCCLRSRCNODES`.
-pub const DIOCCLRSRCNODES: u64 = dio(85);
-/// `DIOCSETHOSTID`.
-pub const DIOCSETHOSTID: u64 = diowr::<u32>(86);
-/// `DIOCIGETIFACES`.
-pub const DIOCIGETIFACES: u64 = diowr::<PfiocIface>(87);
-/// `DIOCSETIFFLAG`.
-pub const DIOCSETIFFLAG: u64 = diowr::<PfiocIface>(89);
-/// `DIOCCLRIFFLAG`.
-pub const DIOCCLRIFFLAG: u64 = diowr::<PfiocIface>(90);
 /// `DIOCKILLSRCNODES`.
 pub const DIOCKILLSRCNODES: u64 = diowr::<PfiocSrcNodeKill>(91);
-/// `DIOCSETREASS`.
-pub const DIOCSETREASS: u64 = diowr::<u32>(92);
 /// `DIOCADDQUEUE`.
 pub const DIOCADDQUEUE: u64 = diowr::<PfiocQueue>(93);
 /// `DIOCGETQUEUES`.
@@ -3824,32 +3073,6 @@ pub const DIOCGETQUEUES: u64 = diowr::<PfiocQueue>(94);
 pub const DIOCGETQUEUE: u64 = diowr::<PfiocQueue>(95);
 /// `DIOCGETQSTATS`.
 pub const DIOCGETQSTATS: u64 = diowr::<PfiocQstats>(96);
-/// `DIOCSETSYNFLWATS`.
-pub const DIOCSETSYNFLWATS: u64 = diowr::<PfiocSynflwats>(97);
-/// `DIOCSETSYNCOOKIES`.
-pub const DIOCSETSYNCOOKIES: u64 = diowr::<u8>(98);
-/// `DIOCGETSYNFLWATS`.
-pub const DIOCGETSYNFLWATS: u64 = diowr::<PfiocSynflwats>(99);
-/// `DIOCXEND`.
-pub const DIOCXEND: u64 = diowr::<u32>(100);
-/// `DIOCADDSTATELIM`.
-pub const DIOCADDSTATELIM: u64 = diow::<PfiocStatelim>(101);
-/// `DIOCADDSOURCELIM`.
-pub const DIOCADDSOURCELIM: u64 = diow::<PfiocSourcelim>(102);
-/// `DIOCGETSTATELIM`.
-pub const DIOCGETSTATELIM: u64 = diowr::<PfiocStatelim>(103);
-/// `DIOCGETSOURCELIM`.
-pub const DIOCGETSOURCELIM: u64 = diowr::<PfiocSourcelim>(104);
-/// `DIOCGETSOURCE`.
-pub const DIOCGETSOURCE: u64 = diowr::<PfiocSource>(105);
-/// `DIOCGETNSTATELIM`.
-pub const DIOCGETNSTATELIM: u64 = diowr::<PfiocStatelim>(106);
-/// `DIOCGETNSOURCELIM`.
-pub const DIOCGETNSOURCELIM: u64 = diowr::<PfiocSourcelim>(107);
-/// `DIOCGETNSOURCE`.
-pub const DIOCGETNSOURCE: u64 = diowr::<PfiocSource>(108);
-/// `DIOCCLRSOURCE`.
-pub const DIOCCLRSOURCE: u64 = diowr::<PfiocSourceKill>(109);
 
 /// `struct pf_pool_limit`: a pool and its configured limit.
 pub struct PfPoolLimit {

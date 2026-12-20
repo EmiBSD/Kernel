@@ -179,49 +179,9 @@ use alloc::vec::Vec;
 use hal::mem::explicit_bzero;
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 
-/// `struct ahstat`: the AH statistics as `net.inet.ah.stats` returns them.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Ahstat {
-    /// Packet shorter than header shows.
-    pub ahs_hdrops: u64,
-    /// Protocol family not supported.
-    pub ahs_nopf: u64,
-    /// `ahs_notdb`.
-    pub ahs_notdb: u64,
-    /// `ahs_badkcr`.
-    pub ahs_badkcr: u64,
-    /// `ahs_badauth`.
-    pub ahs_badauth: u64,
-    /// `ahs_noxform`.
-    pub ahs_noxform: u64,
-    /// `ahs_qfull`.
-    pub ahs_qfull: u64,
-    /// `ahs_wrap`.
-    pub ahs_wrap: u64,
-    /// `ahs_replay`.
-    pub ahs_replay: u64,
-    /// Bad authenticator length.
-    pub ahs_badauthl: u64,
-    /// Input AH packets.
-    pub ahs_input: u64,
-    /// Output AH packets.
-    pub ahs_output: u64,
-    /// Trying to use an invalid TDB.
-    pub ahs_invalid: u64,
-    /// Input bytes.
-    pub ahs_ibytes: u64,
-    /// Output bytes.
-    pub ahs_obytes: u64,
-    /// Packet got larger than `IP_MAXPACKET`.
-    pub ahs_toobig: u64,
-    /// Packet blocked due to policy.
-    pub ahs_pdrops: u64,
-    /// Crypto processing failure.
-    pub ahs_crypto: u64,
-    /// Packet output failure.
-    pub ahs_outfail: u64,
-}
+/// `<netinet/ip_ah.h>`'s statistics, their counter indices and its sysctl names, `sysdefs`'s
+/// since N8.0d: one definition for `bsd`'s IPsec and the kernel's (N8.6).
+pub use sysdefs::netinet::ip_ah::{AHCTL_ENABLE, AHCTL_MAXID, AHCTL_STATS, Ahstat, AhstatCounters};
 
 /// `struct ah`: the AH header.
 #[repr(C)]
@@ -241,61 +201,6 @@ pub struct Ah {
 
 /// `AH_FLENGTH`: length of base AH header.
 pub const AH_FLENGTH: usize = 8;
-
-// Names for AH sysctl objects
-
-/// `AHCTL_ENABLE`: enable AH processing.
-pub const AHCTL_ENABLE: i32 = 1;
-/// `AHCTL_STATS`: AH stats.
-pub const AHCTL_STATS: i32 = 2;
-/// `AHCTL_MAXID`.
-pub const AHCTL_MAXID: i32 = 3;
-
-/// `enum ahstat_counters`: one per field of [`Ahstat`], in the same order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum AhstatCounters {
-    /// Packet shorter than header shows.
-    AhsHdrops,
-    /// Protocol family not supported.
-    AhsNopf,
-    /// `ahs_notdb`.
-    AhsNotdb,
-    /// `ahs_badkcr`.
-    AhsBadkcr,
-    /// `ahs_badauth`.
-    AhsBadauth,
-    /// `ahs_noxform`.
-    AhsNoxform,
-    /// `ahs_qfull`.
-    AhsQfull,
-    /// `ahs_wrap`.
-    AhsWrap,
-    /// `ahs_replay`.
-    AhsReplay,
-    /// Bad authenticator length.
-    AhsBadauthl,
-    /// Input AH packets.
-    AhsInput,
-    /// Output AH packets.
-    AhsOutput,
-    /// Trying to use an invalid TDB.
-    AhsInvalid,
-    /// Input bytes.
-    AhsIbytes,
-    /// Output bytes.
-    AhsObytes,
-    /// Packet got larger than `IP_MAXPACKET`.
-    AhsToobig,
-    /// Packet blocked due to policy.
-    AhsPdrops,
-    /// Crypto processing failure.
-    AhsCrypto,
-    /// Packet output failure.
-    AhsOutfail,
-    /// `ahs_ncounters`.
-    AhsNcounters,
-}
 
 /// `ahstat_inc(c)`.
 pub fn ahstat_inc(c: AhstatCounters) {
