@@ -40,9 +40,11 @@
 //! - The state is one atomic byte: `EMPTY`, `BUSY` while the winner of [`OnceStatic::set`]
 //!   writes, `READY` once it is visible. A concurrent second `set` fails instead of waiting;
 //!   a reader that races with the writer sees `None`, which is the documented "before set".
-//! - [`OnceStatic::get`] is `#[cfg_attr(debug_assertions, inline)]`: the interrupt controller's
-//!   slot is read once on a mutex's enter and once on its leave, and the dev profile left the
-//!   call out of line (N7 close; `hal::sync::mutex`'s note).
+//! - `OnceStatic::get_inline` is [`OnceStatic::get`] under `#[cfg_attr(debug_assertions,
+//!   inline)]`, for the interrupt controller's slot alone: it is read once on a mutex's enter
+//!   and once on its leave, and the dev profile left the call out of line. `get` itself keeps
+//!   the call: inlined everywhere, it made `PoolArc`'s rebuild slower in the dev profile
+//!   (N7 close; `hal::sync::mutex`'s note).
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -93,8 +95,16 @@ impl<T> OnceStatic<T> {
     }
 
     /// The value, once `set` has stored it; `None` before.
-    #[cfg_attr(debug_assertions, inline)]
     pub fn get(&self) -> Option<&T> {
+        self.get_inline()
+    }
+
+    /// [`OnceStatic::get`], inlined in the dev profile: for the interrupt controller's slot,
+    /// read on every mutex's enter and leave (`hal::cpu::intr::hardware`). The other readers
+    /// keep the call (N7 close: inlined into `PoolArc`'s rebuild, the read made
+    /// `route.ref.unref` 46 % slower in the dev profile).
+    #[cfg_attr(debug_assertions, inline)]
+    pub(crate) fn get_inline(&self) -> Option<&T> {
         if self.state.load(Ordering::Acquire) != READY {
             return None;
         }

@@ -396,7 +396,7 @@ pub fn install(hw: &'static dyn IntrHardware) -> Result<(), AlreadyRegistered> {
 /// `arm_dflt_*` entries).
 #[inline]
 pub fn hardware() -> Option<&'static dyn IntrHardware> {
-    HARDWARE.get().copied()
+    HARDWARE.get_inline().copied()
 }
 
 /// `intr_enable(); f(); intr_disable();`: the IRQ dispatch's pair around its handlers
