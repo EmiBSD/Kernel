@@ -41,8 +41,8 @@
 //!   writes, `READY` once it is visible. A concurrent second `set` fails instead of waiting;
 //!   a reader that races with the writer sees `None`, which is the documented "before set".
 //! - [`OnceStatic::get`] is `#[cfg_attr(debug_assertions, inline)]`: the interrupt controller's
-//!   slot is read twice per mutex enter and leave, and the dev profile left the call out of
-//!   line (N7 close; `hal::sync::mutex`'s note).
+//!   slot is read once on a mutex's enter and once on its leave, and the dev profile left the
+//!   call out of line (N7 close; `hal::sync::mutex`'s note).
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;

@@ -2316,8 +2316,9 @@ fn bpf_mbuf_load<const N: usize>(m: &BpfPkt<'_>, off: u32) -> Option<[u8; N]> {
 
 /// `bpf_mbuf_ops`: the loads `bpf_mfilter` runs a program with. Out of line: the interpreter
 /// is inlined into `_bpf_mtap`, and its loads' segment walks inlined there with it grew the
-/// tap by half and cost a rejecting listener 1.4 ns (`bpf.mtap.1.reject`, release); a call per
-/// load, as the C's `bpf_mbuf_ld*` are, keeps the tap compact and the load in place.
+/// tap by half and cost a rejecting listener 1.5 ns (`bpf.mtap.1.reject` 6.8 -> 8.3,
+/// release); a call per load, as the C's `bpf_mbuf_ld*` are, keeps the tap compact and the
+/// load in place.
 impl BpfOps for BpfPkt<'_> {
     /// `bpf_mbuf_ldw`: the 32-bit word at `k`, in host order.
     #[inline(never)]

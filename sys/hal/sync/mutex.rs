@@ -182,7 +182,9 @@
 //!   those calls stayed out of line and their cost moved with the code's placement (+2 ns on
 //!   every mutex row of `benches/proc.rs` after an unrelated change); with the hint they are
 //!   inlined (`prim.mutexed` 8.4 -> 6.2 ns). Release keeps no hint: there LTO inlines what
-//!   pays, and a plain `#[inline]` made it worse (`prim.mutexed` 3.3 -> 4.6 ns).
+//!   pays, and a plain `#[inline]` made it worse (`prim.mutexed` 3.3 -> 4.6 ns). `debug_assertions`
+//!   stands for the dev profile (Rust has no `cfg` for the opt-level); a profile that turned the
+//!   assertions on in an optimised build would bring that release cost back.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
