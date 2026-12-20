@@ -70,7 +70,6 @@ use core::ptr;
 use core::sync::atomic::Ordering;
 
 use crate::dev::audio::audioopen;
-use crate::dev::biovar::{BIOCDISK, BIOCINQ, BIOCINSTALLBOOT, BIOCVOL};
 use crate::dev::diskmap::diskmapioctl;
 use crate::kern::kern_prot::groupmember;
 use crate::kern::kern_sig::{sigabort, single_thread_clear, single_thread_set};
@@ -159,6 +158,7 @@ use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
     AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
 };
+use sysdefs::dev::biovar::{BIOCDISK, BIOCINQ, BIOCINSTALLBOOT, BIOCVOL};
 
 /// `pledgereq[]`: the promise names and their flags, sorted by name (`pledgereq_flags`
 /// searches it by bisection).

@@ -38,14 +38,16 @@
 //! the kernel's since N7.7d; `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
 //! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
 //! (`cy82c693`, `cy82c693reg`, `cy82c693var`). The machine side
-//! (configuration access, tags, interrupts) is `machine::pci_machdep`.
+//! (configuration access, tags, interrupts) is `machine::pci_machdep` (amd64's).
 //!
 //! Decision 51 (U1 = B) and N7.5's U90: the drivers that name the PCI API and that only
 //! amd64's GENERIC configures (auich, eap, ichiic, if_dc_pci, if_fxp_pci, if_ne_pci, if_pcn,
 //! pciide with cy82c693 and the chip headers that call into it, piixpm, puc with pucvar and
 //! pucdata, siop_pci, vmwpvs, vga_pci) are built for `machine_x86` only: arm64 configures
-//! none of them, and pci's move into the kernel (N7.5) then keeps a legacy edge for the 13
-//! arm64 front ends alone. They come back with amd64 at N10.
+//! none of them, and pci's move into the kernel (N7.5) then kept a legacy edge for the 13
+//! arm64 front ends alone, until they were all the kernel's: the edge (`pci_native`, `pcivar`
+//! and the `pci`/`pci_map` aliases) went at N7.14a. They come back with amd64 at N10,
+//! homologated against the kernel's `PciArgs`.
 
 #[cfg(machine_x86)]
 pub mod auich;
@@ -71,11 +73,6 @@ pub mod if_fxp_pci;
 pub mod if_ne_pci;
 #[cfg(machine_x86)]
 pub mod if_pcn;
-// pci(4) and its BAR decoding are the kernel's (N7.5a, the image's since N7.5d); the legacy
-// drivers reach them through the edge under LZ's module names.
-pub use pci_native as pci;
-pub use pci_native as pci_map;
-pub mod pci_native;
 pub use kernel::dev::pci::pci_quirks; // moved into the kernel (N7.5a)
 pub use kernel::dev::pci::pci_subr; // moved into the kernel (N7.5a)
 pub use kernel::dev::pci::pcidevs; // moved into the kernel (N7.5a)
@@ -124,7 +121,6 @@ pub mod pciidereg;
 #[cfg(machine_x86)]
 pub mod pciidevar;
 pub use kernel::dev::pci::pcireg; // moved into the kernel (N7.5a)
-pub mod pcivar;
 #[cfg(machine_x86)]
 pub mod piixpm;
 #[forbid(unsafe_code)]

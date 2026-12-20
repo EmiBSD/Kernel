@@ -1784,6 +1784,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   tested on the machines instead, by a boot self-test each `cpu_configure` runs on its own tag
   (`selftest: bus_dma ok`). Since `km_alloc` maps `kernel_map` space (`kp_none` gives virtual
   space only), `bus_dmamem_map` and the bounce maps work on both machines.
+  Since N7.14a `machine::bus`'s `BusDma` is amd64's alone (`machine_x86`, until N10): arm64's
+  DMA is the kernel's (`kernel::dev::bus_dma`'s traits, `kernel::dev::arm64::bus_dma`'s tag).
 - PCI (M7b): `dev/pci/pci.c`, `pci_map.c`, `pci_subr.c`, `pci_quirks.c` and the headers are
   OpenBSD's; the machine side is `machine::pci_machdep`. On amd64, without ACPI, mainbus
   attaches `pci0` for bus 0 (as the C does when `acpi_haspci` is false) and configuration
@@ -1852,7 +1854,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `virtio_mmio`, a machine-independent driver, gets `struct fdt_attach_args` and
   `fdt_intr_establish` through `machine::fdt` (a generic associated type per machine; amd64
   and the host double have the members but never attach anything with them), and
-  `intr_barrier` joined `machine::intr`. The C's `#if defined(__amd64__)` around forcing MSI
+  `intr_barrier` joined `machine::intr` (both amd64's alone since N7.14a: arm64's drivers
+  establish through `kernel::dev::arm64::intr`). The C's `#if defined(__amd64__)` around forcing MSI
   for virtio is `machine::pci_machdep::PCI_MSI_PER_BRIDGE`. Interrupts: since M13 amd64's
   virtio devices take an MSI-X vector per queue (`msix per-VQ`); arm64's come from the node
   through `ampintc`.

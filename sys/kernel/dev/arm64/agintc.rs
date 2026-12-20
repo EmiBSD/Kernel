@@ -3034,6 +3034,8 @@ mod tests {
 
     use hal::cpu::icc::IccRegs;
     use hal::cpu::intr::{IPL_BIO, IPL_CLOCK, IPL_NET};
+    use hal::mem::malloc::{M_WAITOK, MArc};
+    use hal::mem::pool::AnyArc;
     use sysdefs::base::types::Paddr;
 
     use super::*;
@@ -3114,14 +3116,23 @@ mod tests {
         MBox::leak(MBox::new(M_DEVBUF, M_WAITOK, new_softc(288, nlpi, mbi)).unwrap())
     }
 
-    /// What the handlers saw: their argument's address, the level, the priority mask.
+    /// What the handlers saw: the frame's address or the softc's word, the level, the
+    /// priority mask.
     static SEEN: Mutex<Vec<(usize, i32, u64)>> = Mutex::new(Vec::new());
 
-    fn record(arg: *mut core::ffi::c_void) -> i32 {
+    /// A handler of a softc, here a word: it records the word.
+    fn record_softc(arg: &AnyArc, _irq: &InIrq) -> i32 {
+        let word = arg.downcast_ref::<usize>().copied().unwrap_or(usize::MAX);
         SEEN.lock()
             .unwrap()
-            .push((arg.addr(), hal::cpu::curcpu().cpl(), icc::pmr()));
+            .push((word, hal::cpu::curcpu().cpl(), icc::pmr()));
         1
+    }
+
+    /// `record_softc` with the softc `word`.
+    fn softc_handler(word: usize) -> IntrHandler {
+        let softc = MArc::new(crate::dev::device::M_DEVBUF, M_WAITOK, word).unwrap();
+        IntrHandler::Shared(record_softc, MArc::erase(softc))
     }
 
     fn on_frame(frame: &ClockFrame) -> i32 {
@@ -3291,7 +3302,7 @@ mod tests {
             IST_EDGE_RISING,
             IPL_BIO,
             Some(1),
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(on_frame),
         )
         .unwrap();
         assert_eq!(ih.cpu, 1);
@@ -3320,7 +3331,7 @@ mod tests {
                 IST_LEVEL_HIGH,
                 IPL_NET,
                 Some(0),
-                IntrHandler::Raw(record, 0)
+                IntrHandler::Frame(on_frame)
             )
             .is_none()
         );
@@ -3334,7 +3345,7 @@ mod tests {
             IST_EDGE_RISING,
             IPL_CLOCK,
             None,
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(on_frame),
         )
         .unwrap();
         assert_eq!(ppi.cpu, 0);
@@ -3357,7 +3368,7 @@ mod tests {
                 IST_LEVEL_HIGH,
                 IPL_BIO,
                 None,
-                IntrHandler::Raw(record, 0),
+                IntrHandler::Frame(on_frame),
             )
         }));
         assert!(
@@ -3403,7 +3414,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             None,
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(on_frame),
         )
         .unwrap();
         hal::cpu::intr::init_smask();
@@ -3470,18 +3481,10 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             None,
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(on_frame),
         )
         .unwrap();
-        let _b = establish(
-            sc,
-            40,
-            IST_LEVEL_HIGH,
-            IPL_BIO,
-            None,
-            IntrHandler::Raw(record, word),
-        )
-        .unwrap();
+        let _b = establish(sc, 40, IST_LEVEL_HIGH, IPL_BIO, None, softc_handler(word)).unwrap();
         let _c = establish(
             sc,
             40,
@@ -3504,7 +3507,7 @@ mod tests {
         assert_eq!(
             seen,
             vec![(at, IPL_BIO, pmr), (word, IPL_BIO, pmr), (at, IPL_BIO, pmr)],
-            "a NULL argument and a native frame handler get the frame; all run raised, in order"
+            "a frame handler gets the frame, a softc handler its softc; all run raised, in order"
         );
         assert_eq!(icc::regs().eoir1, 40, "then the end of interrupt");
         assert_eq!(hal::cpu::curcpu().cpl(), before, "and the level restored");
@@ -3546,7 +3549,7 @@ mod tests {
             IST_EDGE_RISING,
             IPL_IPI | IPL_MPSAFE,
             None,
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(on_frame),
         )
         .unwrap();
         assert!(sc.ipi_irq.set(ipi).is_ok());
@@ -3606,7 +3609,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             Some(1),
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(on_frame),
         )
         .unwrap();
         let other = establish(
@@ -3615,7 +3618,7 @@ mod tests {
             IST_LEVEL_HIGH,
             IPL_BIO,
             Some(1),
-            IntrHandler::Raw(record, 0),
+            IntrHandler::Frame(on_frame),
         )
         .unwrap();
         let c = IcCookie::Rec(ih);
@@ -3670,7 +3673,7 @@ mod tests {
                 data,
                 IPL_NET,
                 None,
-                IntrHandler::Raw(record, 0),
+                IntrHandler::Frame(on_frame),
                 "msi",
             )
         };
@@ -3790,7 +3793,7 @@ mod tests {
         // The MSI: event 0 of device 0x10 on LPI 8192, then MAPTI and SYNC.
         its.m.write(SCREADR, 4 * GITS_CMD_SIZE as u64);
         let (mut addr, mut data) = (0, 0x10);
-        let c = msi(&mut addr, &mut data, IntrHandler::Raw(record, 0)).unwrap();
+        let c = msi(&mut addr, &mut data, IntrHandler::Frame(on_frame)).unwrap();
         assert_eq!((addr, data), (0x0808_0000 + GITS_TRANSLATER, 0));
         assert_eq!(
             queued(its, 2),
@@ -3812,7 +3815,7 @@ mod tests {
         assert_eq!(data, 1);
         assert_eq!(lpi_info(c2).ih.irq, LPI_BASE + 1);
         let (mut addr, mut data) = (1, 0x10);
-        assert!(msi(&mut addr, &mut data, IntrHandler::Raw(record, 0)).is_none());
+        assert!(msi(&mut addr, &mut data, IntrHandler::Frame(on_frame)).is_none());
         // The LPIs dispatch through their slots, the frame to the native handler.
         let frame = ClockFrame::default();
         icc_set(|r| r.iar1 = (LPI_BASE + 1) as u64);

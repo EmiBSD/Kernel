@@ -42,8 +42,6 @@ pub mod audio;
 #[forbid(unsafe_code)]
 pub mod bio;
 #[forbid(unsafe_code)]
-pub mod biovar;
-#[forbid(unsafe_code)]
 pub mod cons;
 #[forbid(unsafe_code)]
 pub mod consfile;
@@ -54,13 +52,13 @@ pub mod gpio;
 pub mod i2c;
 pub mod ic;
 pub mod ipmi;
+#[cfg(machine_x86)]
 pub mod isa;
 pub mod microcode;
 pub mod midi;
 pub mod midi_if;
 pub mod midivar;
 pub mod mii;
-pub mod ofw;
 pub mod pci;
 #[cfg(machine_x86)]
 pub mod pckbc;

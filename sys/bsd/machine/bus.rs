@@ -29,13 +29,15 @@
 //! driver owns, which is what the firmware tables (ACPI, FDT) or a configured address guarantee
 //! in OpenBSD. Reads and writes through a handle returned by it are safe.
 //!
-//! `bus_dma(9)` (M7b) is the [`BusDma`] trait: the tag, map and segment types are the
+//! `bus_dma(9)` (M7b) is the `BusDma` trait, amd64's alone since N7.14a (cfg `machine_x86`,
+//! frozen until N10, decision 44: arm64's DMA is the kernel's own tag since N7.11c,
+//! `kernel::dev::arm64::bus_dma`, and arm64's and the host's implementations are gone): the tag, map and segment types are the
 //! architecture's (`struct bus_dma_tag`, `struct bus_dmamap`, `bus_dma_segment_t` of its
 //! `<machine/bus.h>`), and the free functions with the C names dispatch through the tag's
 //! function table, as the C macros do. A machine-independent driver reads the public members
 //! of a map and a segment by name, exactly as in C: `map.dm_mapsize`, `map.dm_nsegs`,
 //! `map.dm_segs()`, `seg.ds_addr`, `seg.ds_len`. Every architecture defines them with these
-//! names and types; [`bus_dma_public_members`] makes the compiler check it. The flags whose
+//! names and types; `bus_dma_public_members` makes the compiler check it. The flags whose
 //! values differ between architectures (`BUS_DMA_COHERENT`, `BUS_DMASYNC_*`, ...) come from
 //! the trait's constants.
 //!
@@ -44,13 +46,18 @@
 //! buffers) or clean the caches over it; that is the C's contract too.
 
 use core::cell::Cell;
+#[cfg(machine_x86)]
 use core::ptr::NonNull;
 
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
+#[cfg(machine_x86)]
 use crate::sys::mbuf::Mbuf;
+#[cfg(machine_x86)]
 use crate::sys::proc::Proc;
+#[cfg(machine_x86)]
 use crate::sys::types::{Off, Paddr};
+#[cfg(machine_x86)]
 use crate::sys::uio::Uio;
 
 /// `bus_addr_t`: an address on the bus.
@@ -384,48 +391,68 @@ pub fn bus_space_barrier(
 }
 
 /// `bus_dma_tag_t`: the selected architecture's DMA tag (a pointer to its method table).
+#[cfg(machine_x86)]
 pub type BusDmaTag = <Machine as BusDma>::DmaTag;
 /// `struct bus_dmamap`: what a `bus_dmamap_t` points at.
+#[cfg(machine_x86)]
 pub type BusDmamap = <Machine as BusDma>::Dmamap;
 /// `bus_dma_segment_t`: one contiguous DMA transaction.
+#[cfg(machine_x86)]
 pub type BusDmaSegment = <Machine as BusDma>::DmaSegment;
 
 /// `BUS_DMA_WAITOK`: safe to sleep (pseudo-flag).
+#[cfg(machine_x86)]
 pub const BUS_DMA_WAITOK: i32 = <Machine as BusDma>::BUS_DMA_WAITOK;
 /// `BUS_DMA_NOWAIT`: not safe to sleep.
+#[cfg(machine_x86)]
 pub const BUS_DMA_NOWAIT: i32 = <Machine as BusDma>::BUS_DMA_NOWAIT;
 /// `BUS_DMA_ALLOCNOW`: perform resource allocation now.
+#[cfg(machine_x86)]
 pub const BUS_DMA_ALLOCNOW: i32 = <Machine as BusDma>::BUS_DMA_ALLOCNOW;
 /// `BUS_DMA_COHERENT`: hint: map memory DMA coherent.
+#[cfg(machine_x86)]
 pub const BUS_DMA_COHERENT: i32 = <Machine as BusDma>::BUS_DMA_COHERENT;
 /// `BUS_DMA_BUS1`: placeholder for bus functions.
+#[cfg(machine_x86)]
 pub const BUS_DMA_BUS1: i32 = <Machine as BusDma>::BUS_DMA_BUS1;
 /// `BUS_DMA_BUS2`: placeholder for bus functions.
+#[cfg(machine_x86)]
 pub const BUS_DMA_BUS2: i32 = <Machine as BusDma>::BUS_DMA_BUS2;
 /// `BUS_DMA_STREAMING`: hint: sequential, unidirectional.
+#[cfg(machine_x86)]
 pub const BUS_DMA_STREAMING: i32 = <Machine as BusDma>::BUS_DMA_STREAMING;
 /// `BUS_DMA_READ`: mapping is device -> memory only.
+#[cfg(machine_x86)]
 pub const BUS_DMA_READ: i32 = <Machine as BusDma>::BUS_DMA_READ;
 /// `BUS_DMA_WRITE`: mapping is memory -> device only.
+#[cfg(machine_x86)]
 pub const BUS_DMA_WRITE: i32 = <Machine as BusDma>::BUS_DMA_WRITE;
 /// `BUS_DMA_NOCACHE`: map memory uncached.
+#[cfg(machine_x86)]
 pub const BUS_DMA_NOCACHE: i32 = <Machine as BusDma>::BUS_DMA_NOCACHE;
 /// `BUS_DMA_ZERO`: zero memory in dmamem_alloc.
+#[cfg(machine_x86)]
 pub const BUS_DMA_ZERO: i32 = <Machine as BusDma>::BUS_DMA_ZERO;
 /// `BUS_DMA_64BIT`: device handles 64bit dva.
+#[cfg(machine_x86)]
 pub const BUS_DMA_64BIT: i32 = <Machine as BusDma>::BUS_DMA_64BIT;
 
 /// `BUS_DMASYNC_PREREAD`: before the device writes to memory.
+#[cfg(machine_x86)]
 pub const BUS_DMASYNC_PREREAD: i32 = <Machine as BusDma>::BUS_DMASYNC_PREREAD;
 /// `BUS_DMASYNC_POSTREAD`: after the device wrote to memory.
+#[cfg(machine_x86)]
 pub const BUS_DMASYNC_POSTREAD: i32 = <Machine as BusDma>::BUS_DMASYNC_POSTREAD;
 /// `BUS_DMASYNC_PREWRITE`: before the device reads from memory.
+#[cfg(machine_x86)]
 pub const BUS_DMASYNC_PREWRITE: i32 = <Machine as BusDma>::BUS_DMASYNC_PREWRITE;
 /// `BUS_DMASYNC_POSTWRITE`: after the device read from memory.
+#[cfg(machine_x86)]
 pub const BUS_DMASYNC_POSTWRITE: i32 = <Machine as BusDma>::BUS_DMASYNC_POSTWRITE;
 
 /// The `bus_dma(9)` operations: the macros of `<machine/bus.h>` that call through
 /// `struct bus_dma_tag`.
+#[cfg(machine_x86)]
 pub trait BusDma {
     /// `bus_dma_tag_t`.
     type DmaTag: Copy + 'static;
@@ -630,6 +657,7 @@ pub trait BusDma {
 }
 
 /// `bus_dmamap_create(9)` on the selected machine.
+#[cfg(machine_x86)]
 pub fn bus_dmamap_create(
     t: BusDmaTag,
     size: BusSize,
@@ -646,6 +674,7 @@ pub fn bus_dmamap_create(
 /// # Safety
 ///
 /// As for [`BusDma::bus_dmamap_destroy`].
+#[cfg(machine_x86)]
 pub unsafe fn bus_dmamap_destroy(t: BusDmaTag, map: NonNull<BusDmamap>) {
     // SAFETY: forwarded.
     unsafe { Machine::bus_dmamap_destroy(t, map) }
@@ -656,6 +685,7 @@ pub unsafe fn bus_dmamap_destroy(t: BusDmaTag, map: NonNull<BusDmamap>) {
 /// # Safety
 ///
 /// As for [`BusDma::bus_dmamap_load`].
+#[cfg(machine_x86)]
 pub unsafe fn bus_dmamap_load(
     t: BusDmaTag,
     map: &BusDmamap,
@@ -673,6 +703,7 @@ pub unsafe fn bus_dmamap_load(
 /// # Safety
 ///
 /// As for [`BusDma::bus_dmamap_load_mbuf`].
+#[cfg(machine_x86)]
 pub unsafe fn bus_dmamap_load_mbuf(
     t: BusDmaTag,
     map: &BusDmamap,
@@ -688,6 +719,7 @@ pub unsafe fn bus_dmamap_load_mbuf(
 /// # Safety
 ///
 /// As for [`BusDma::bus_dmamap_load_uio`].
+#[cfg(machine_x86)]
 pub unsafe fn bus_dmamap_load_uio(
     t: BusDmaTag,
     map: &BusDmamap,
@@ -703,6 +735,7 @@ pub unsafe fn bus_dmamap_load_uio(
 /// # Safety
 ///
 /// As for [`BusDma::bus_dmamap_load_raw`].
+#[cfg(machine_x86)]
 pub unsafe fn bus_dmamap_load_raw(
     t: BusDmaTag,
     map: &BusDmamap,
@@ -715,16 +748,19 @@ pub unsafe fn bus_dmamap_load_raw(
 }
 
 /// `bus_dmamap_unload(9)` on the selected machine.
+#[cfg(machine_x86)]
 pub fn bus_dmamap_unload(t: BusDmaTag, map: &BusDmamap) {
     Machine::bus_dmamap_unload(t, map)
 }
 
 /// `bus_dmamap_sync(9)` on the selected machine.
+#[cfg(machine_x86)]
 pub fn bus_dmamap_sync(t: BusDmaTag, map: &BusDmamap, offset: BusAddr, len: BusSize, ops: i32) {
     Machine::bus_dmamap_sync(t, map, offset, len, ops)
 }
 
 /// `bus_dmamem_alloc(9)` on the selected machine.
+#[cfg(machine_x86)]
 pub fn bus_dmamem_alloc(
     t: BusDmaTag,
     size: BusSize,
@@ -738,6 +774,7 @@ pub fn bus_dmamem_alloc(
 
 /// `bus_dmamem_alloc_range(9)` on the selected machine.
 #[allow(clippy::too_many_arguments)] // the C's signature
+#[cfg(machine_x86)]
 pub fn bus_dmamem_alloc_range(
     t: BusDmaTag,
     size: BusSize,
@@ -756,12 +793,14 @@ pub fn bus_dmamem_alloc_range(
 /// # Safety
 ///
 /// As for [`BusDma::bus_dmamem_free`].
+#[cfg(machine_x86)]
 pub unsafe fn bus_dmamem_free(t: BusDmaTag, segs: &[BusDmaSegment]) {
     // SAFETY: forwarded.
     unsafe { Machine::bus_dmamem_free(t, segs) }
 }
 
 /// `bus_dmamem_map(9)` on the selected machine.
+#[cfg(machine_x86)]
 pub fn bus_dmamem_map(
     t: BusDmaTag,
     segs: &mut [BusDmaSegment],
@@ -776,12 +815,14 @@ pub fn bus_dmamem_map(
 /// # Safety
 ///
 /// As for [`BusDma::bus_dmamem_unmap`].
+#[cfg(machine_x86)]
 pub unsafe fn bus_dmamem_unmap(t: BusDmaTag, kva: NonNull<u8>, size: usize) {
     // SAFETY: forwarded.
     unsafe { Machine::bus_dmamem_unmap(t, kva, size) }
 }
 
 /// `bus_dmamem_mmap(9)` on the selected machine.
+#[cfg(machine_x86)]
 pub fn bus_dmamem_mmap(
     t: BusDmaTag,
     segs: &[BusDmaSegment],
@@ -794,12 +835,14 @@ pub fn bus_dmamem_mmap(
 
 /// [`BusDma::bus_dma_tag_coherent`] on the selected machine: `t` is a cache-coherent bus's
 /// tag.
+#[cfg(machine_x86)]
 pub fn bus_dma_tag_coherent(t: BusDmaTag) -> bool {
     Machine::bus_dma_tag_coherent(t)
 }
 
 /// [`BusDma::bus_dma_tag_coherent_copy`] on the selected machine: `t`'s copy with
 /// `BUS_DMA_COHERENT` set, leaked.
+#[cfg(machine_x86)]
 pub fn bus_dma_tag_coherent_copy(t: BusDmaTag) -> BusDmaTag {
     Machine::bus_dma_tag_coherent_copy(t)
 }
@@ -807,6 +850,7 @@ pub fn bus_dma_tag_coherent_copy(t: BusDmaTag) -> BusDmaTag {
 /// The public members machine-independent code reads, by the names `bus_dma(9)` gives them:
 /// `(dm_mapsize, dm_nsegs, dm_segs[0].ds_addr, dm_segs[0].ds_len)`. Compiling it for every
 /// architecture checks that each defines them.
+#[cfg(machine_x86)]
 pub fn bus_dma_public_members(map: &BusDmamap) -> (BusSize, i32, BusAddr, BusSize) {
     let first: BusDmaSegment = map.dm_segs().first().map(|s| s.get()).unwrap_or_default();
     (

@@ -127,17 +127,14 @@
 //!   (`pba_iot`, `pba_memt`, `pa_iot`, `pa_memt`) are gone: a BAR's address is translated by
 //!   the host ([`PciChipset::translate`], the step its `_space_map` override took) and mapped
 //!   by the driver; the DMA tag is a [`DmaRef`].
-//! - Scaffolding (docs/SCAFFOLDING.md): [`PciArgs::legacy`] is a set-once slot for `bsd`'s
-//!   legacy tags (the bus spaces and the DMA tag a legacy PCI driver still maps through);
-//!   nothing here reads it. The host's slot, `PciChipset::legacy`, went at N7.11b part G
-//!   (no host had filled it since N7.11b part S), as the FDT's `FdtArgs::legacy`.
+//! - N7.14a: `PciArgs::legacy`, the set-once slot of `bsd`'s legacy tags (no host had filled
+//!   it since N7.11b), went with `bsd`'s PCI edge, its one reader; the host's
+//!   `PciChipset::legacy` had gone at N7.11b part G, as the FDT's `FdtArgs::legacy`.
 
 use alloc::boxed::Box;
 use core::any::Any;
 use core::fmt;
 
-use hal::mem::pool::AnyArc;
-use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Paddr;
 
@@ -408,7 +405,10 @@ impl Bus for Pcibus {
     const MISS: &'static str = "not a pci bus's arguments";
 }
 
-/// `struct pci_attach_args`: what pci(4) hands each function's drivers.
+/// `struct pci_attach_args`: what pci(4) hands each function's drivers. A clone counts its
+/// extents' handles again: what a driver keeps of the `pa` its attach was lent
+/// (virtio_pci's `vpa_pa`, for the interrupt maps its child's `attach_finish` makes later).
+#[derive(Clone)]
 pub struct PciArgs {
     /// `pa_dmat`: the function's DMA tag.
     pub dmat: Option<DmaRef>,
@@ -450,8 +450,6 @@ pub struct PciArgs {
     pub intrline: PciIntrLine,
     /// `pa_rawintrpin`: the pin the function reports.
     pub rawintrpin: PciIntrPin,
-    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy tags for this function.
-    legacy: OnceStatic<AnyArc>,
 }
 
 impl PciArgs {
@@ -480,7 +478,6 @@ impl PciArgs {
             intrpin: 0,
             intrline: 0,
             rawintrpin: 0,
-            legacy: OnceStatic::new(),
         }
     }
 
@@ -506,47 +503,6 @@ impl PciArgs {
                 a.downcast_ref::<PciArgs>()
             }
             Aux::Legacy(_) => None,
-        }
-    }
-
-    /// Scaffolding: the slot of `bsd`'s legacy tags for this function (its presenter's
-    /// alone).
-    pub fn legacy(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
-    }
-}
-
-/// A copy of a function's arguments, its extents' handles counted again and `bsd`'s legacy
-/// tags (scaffolding) shared: what a driver keeps of the `pa` its attach was lent (virtio_pci's
-/// `vpa_pa`, for the interrupt maps its child's `attach_finish` makes later).
-impl Clone for PciArgs {
-    fn clone(&self) -> Self {
-        let legacy = OnceStatic::new();
-        if let Some(l) = self.legacy.get() {
-            let _ = legacy.set(l.clone());
-        }
-        Self {
-            dmat: self.dmat,
-            pc: self.pc,
-            flags: self.flags,
-            ioex: self.ioex.clone(),
-            memex: self.memex.clone(),
-            pmemex: self.pmemex.clone(),
-            busex: self.busex.clone(),
-            domain: self.domain,
-            bus: self.bus,
-            device: self.device,
-            function: self.function,
-            tag: self.tag,
-            id: self.id,
-            class: self.class,
-            bridge: self.bridge,
-            intrswiz: self.intrswiz,
-            intrtag: self.intrtag,
-            intrpin: self.intrpin,
-            intrline: self.intrline,
-            rawintrpin: self.rawintrpin,
-            legacy,
         }
     }
 }
@@ -1000,7 +956,6 @@ mod tests {
         assert_eq!(pa.intrswiz, 1);
         assert_eq!(pa.flags, PCI_FLAGS_IO_ENABLED | PCI_FLAGS_MEM_ENABLED);
         assert_eq!(pa.bridge.map(|b| b.tag), Some(pc.make_tag(0, 1, 0)));
-        assert!(pa.legacy().get().is_none());
         let aux = Aux::Typed(&pa);
         assert!(PciArgs::of_aux(&aux).is_some());
         assert!(PciBusArgs::of_aux(&aux).is_none());
@@ -1032,7 +987,6 @@ mod tests {
             );
             assert_eq!((copy.id, copy.class, copy.tag), (pa.id, pa.class, tag));
             assert_eq!((copy.bus, copy.intrswiz, copy.intrtag), (1, 2, tag));
-            assert!(copy.legacy().get().is_none());
         }
         assert_eq!((pa.intrpin, pa.rawintrpin, pa.intrline), (1, 1, 9));
     }

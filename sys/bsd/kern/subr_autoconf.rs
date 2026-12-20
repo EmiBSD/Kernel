@@ -81,9 +81,10 @@
 //! shadow header: a legacy header written from the node, made the first time, held by the
 //! node ([`Node::legacy_shadow`]) as an owning `LegacySoftc`, so a legacy child's
 //! `dv_parent` and `node_of` work as for a legacy parent. A native bus's typed argument
-//! ([`Aux::Typed`]) reaches a legacy driver's match, attach and the machine's
-//! `device_register` through the machine's presenter (`machine::autoconf::present_aux`):
-//! a type no presenter knows matches no legacy row. All of it is scaffolding
+//! ([`Aux::Typed`]) matches no legacy row (its probe answers 0) and a legacy attach handed
+//! one panics: the presenters that lent such an argument as a legacy one (the shim's door
+//! `present_aux`, the machine's `Autoconf::present_aux`, `config_found_typed`) went at
+//! N7.14a with the last legacy child below a native bus. All of it is scaffolding
 //! (docs/SCAFFOLDING.md), gone with the last legacy driver.
 //!
 //! ## Deviations
@@ -125,11 +126,9 @@ use crate::kassert;
 use crate::kern::init_main::{BOOTHOWTO, rootvp};
 use crate::kern::kern_malloc::{free, malloc, mallocarray};
 use crate::kern::subr_prf::{Str, panic};
-use crate::machine::autoconf::{
-    cfdata, cfroots, device_register, mainbus_cd, present_aux as machine_present_aux,
-};
+use crate::machine::autoconf::{cfdata, cfroots, device_register, mainbus_cd};
 use crate::sys::device::{
-    CfMatch, Cfdata, Cfdriver, CfmatchT, CfprintT, CfscanT, DVF_ACTIVE, Devclass, Device, QUIET,
+    CfMatch, Cfdata, Cfdriver, CfmatchT, CfprintT, CfscanT, DVF_ACTIVE, Devclass, Device,
     SoftcMatch,
 };
 use crate::sys::errno::Errno;
@@ -304,50 +303,18 @@ fn aux_of(aux: *mut c_void) -> Aux<'static> {
     Aux::Legacy(aux.expose_provenance())
 }
 
-/// The one door through which a native bus's typed argument reaches a legacy driver: `f`
-/// gets the legacy argument (a `void *` valid for the call), once, and the answer is whether
-/// it ran. The machine's presenter is tried first (`machine::autoconf::present_aux`: the
-/// host double's in the tests; arm64's, the FDT's from N7.2b1b, went with the last legacy
-/// FDT child, N7.11b part G); a machine-independent bus's
-/// presenter (virtio N7.3a until N7.3d, scsibus N7.4a, pci N7.5, usb N7.10a until N7.10e) is
-/// added here, after it, in the slice that makes that bus native, and leaves with that bus's
-/// last legacy child: a direct call, no registration, no list before its first entry.
-/// Scaffolding (docs/SCAFFOLDING.md).
-fn present_aux(aux: &(dyn Any + Send + Sync), f: &mut dyn FnMut(*mut c_void)) -> bool {
-    let mut ran = false;
-    machine_present_aux(aux, &mut |a| {
-        if !ran {
-            ran = true;
-            f(a);
-        }
-    });
-    // pci (N7.5d): a kernel `PciArgs`, lent as a `struct pci_attach_args`.
-    ran || crate::dev::pci::pci_native::present(aux, f)
-}
-
 /// The kernel's `aux` lent to a legacy driver's function as its `void *`: a legacy bus's
-/// as it is, a native bus's typed argument through the shim's door ([`present_aux`]), valid
-/// for the call. `None` when no presenter lent it (the legacy row cannot be that bus's
-/// child).
+/// as it is, valid for the call. `None` for a native bus's typed argument: no presenter lends
+/// one as a legacy argument since N7.14a (the legacy row cannot be that bus's child).
 fn with_aux<R>(aux: &Aux<'_>, f: impl FnOnce(*mut c_void) -> R) -> Option<R> {
     match aux {
         Aux::Legacy(a) => Some(f(ptr::with_exposed_provenance_mut(*a))),
-        Aux::Typed(t) => {
-            let mut f = Some(f);
-            let mut out = None;
-            let lent = present_aux(*t, &mut |a| {
-                if let Some(f) = f.take() {
-                    out = Some(f(a));
-                }
-            });
-            if lent { out } else { None }
-        }
+        Aux::Typed(_) => None,
     }
 }
 
-/// A native bus's argument that no presenter knows, at a legacy driver's attach: chosen by
-/// the bus's own submatch (its probe answers 0 for such an argument), the driver cannot read
-/// it.
+/// A native bus's argument at a legacy driver's attach: chosen by the bus's own submatch
+/// (its probe answers 0 for such an argument), the driver cannot read it.
 fn unpresented(what: &str, name: &[u8]) -> ! {
     panic(format_args!(
         "autoconf: {what} of '{}': a native bus's arguments no presenter knows",
@@ -610,29 +577,6 @@ pub fn config_found(
     print: Option<CfprintT>,
 ) -> Option<NonNull<Device>> {
     config_found_sm(parent, aux, print, None)
-}
-
-/// `config_found` of a legacy bus that offers a kernel bus's typed argument (`Aux::Typed`):
-/// a kernel child reads it back by its type, a legacy child gets the `void *` the shim's door
-/// lends for it ([`present_aux`]), and so does `print`. acpipci's offer of the kernel's PCI
-/// bus (a legacy virtio transport's too from N7.3a until the transports became the kernel's,
-/// N7.3d); scaffolding (docs/SCAFFOLDING.md) until the bus is the kernel's.
-pub fn config_found_typed(
-    parent: &Device,
-    aux: &(dyn Any + Send + Sync),
-    print: Option<CfprintT>,
-) -> Option<NonNull<Device>> {
-    let p = node_of(parent);
-    let pr = print.map(|f| {
-        move |a: &Aux<'_>, pnp: Option<&[u8]>| with_aux(a, |raw| f(raw, pnp)).unwrap_or(QUIET)
-    });
-    let d = kac::config_found_sm(
-        &p,
-        &Aux::Typed(aux),
-        pr.as_ref().map(|f| f as kac::Print<'_>),
-        None,
-    )?;
-    Some(NonNull::from(legacy_device(&d)))
 }
 
 /// `config_rootfound`: as `config_found_sm`, but for root devices.
@@ -920,8 +864,8 @@ impl DriverOps for Cfdata {
                 Str(self.cf_driver.cd_name)
             ));
         };
-        // A typed argument no presenter knows is another bus's: no match, as the C's
-        // ca_match of a driver that does not attach there.
+        // A typed argument is a native bus's: no match, as the C's ca_match of a driver
+        // that does not attach there.
         with_aux(aux, |a| {
             ca_match(parent.map(|p| legacy_device(p)), &view(m), a)
         })
@@ -1043,10 +987,6 @@ mod tests {
     use crate::kern::init_main::set_rootvp;
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::machine::Machine;
-    // What the child's attach arguments say (whether to match, and at which level): the
-    // host presenter's legacy argument, so a native bus's typed one reaches the child as the
-    // same struct.
-    use crate::machine::autoconf::{HostLegacyArgs as ChildArgs, HostTypedArgs};
     use crate::sys::device::{
         CD_INDIRECT, CFATTACH_NATIVE, Cfattach, DETACH_QUIET, DV_DULL, DVACT_RESUME, DVACT_SUSPEND,
         FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, QUIET, UNCONF,
@@ -1209,6 +1149,13 @@ mod tests {
         // SAFETY: the tests only name attached devices.
         let n = unsafe { dev.as_ref() }.dv_xname.get();
         cstr(&n).to_vec()
+    }
+
+    /// What the child's attach arguments say: whether to match, and at which level.
+    #[repr(C)]
+    struct ChildArgs {
+        /// The match level the child's probe answers.
+        pri: i32,
     }
 
     fn aux(args: &mut ChildArgs) -> *mut c_void {
@@ -1641,35 +1588,8 @@ mod tests {
     }
 
     #[test]
-    fn a_native_bus_s_typed_argument_is_presented_to_a_legacy_driver() {
-        let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
-        let (table, drv, child_cd) = native_ioconf(root_cd);
-        let _g = setup_with(table);
-        config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        let node = drv.units.get(0).expect("troot0's node");
-
-        // The host's presenter lends HostTypedArgs as the legacy struct the child reads in
-        // its ca_match (the level) and its ca_attach.
-        let typed = HostTypedArgs { pri: 2 };
-        let found = kac::config_found(&node, &Aux::Typed(&typed), None).expect("tchild0");
-        assert_eq!(found.xname(), "tchild0");
-        assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 1);
-        assert_eq!(ATTACHED_PRI.load(Ordering::Relaxed), 2);
-        assert!(found.is_child_of(&node));
-        assert!(child_cd.cd_dev(0).is_some(), "the legacy child's mirror");
-        assert!(ptr::eq(
-            legacy_device(&found).parent().expect("a parent"),
-            legacy_device(&node)
-        ));
-        // A typed argument at level 0 matches nothing, as the legacy one would.
-        let nomatch = HostTypedArgs { pri: 0 };
-        assert!(kac::config_found(&node, &Aux::Typed(&nomatch), None).is_none());
-        assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn a_typed_argument_nobody_presents_matches_no_legacy_row() {
-        /// A native bus's argument no presenter knows.
+    fn a_native_bus_s_typed_argument_matches_no_legacy_row() {
+        /// A native bus's argument.
         struct Unknown;
 
         let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
@@ -1681,12 +1601,11 @@ mod tests {
         assert!(kac::config_found(&node, &Aux::Typed(&Unknown), None).is_none());
         assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 0);
         assert!(with_aux(&Aux::Typed(&Unknown), |_| ()).is_none());
-        let known = HostTypedArgs { pri: 5 };
-        // SAFETY: the host's presenter lends a `HostLegacyArgs` for a `HostTypedArgs`.
-        let pri = with_aux(&Aux::Typed(&known), |a| unsafe {
-            (*a.cast::<ChildArgs>()).pri
-        });
-        assert_eq!(pri, Some(5));
+        // A legacy argument is lent as it is.
+        let mut yes = ChildArgs { pri: 5 };
+        let raw = aux(&mut yes);
+        let lent = with_aux(&aux_of(raw), |a| a);
+        assert_eq!(lent, Some(raw));
     }
 
     #[test]

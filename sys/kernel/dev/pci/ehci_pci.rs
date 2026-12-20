@@ -89,7 +89,7 @@
 //! - The attach's `goto unmap_ret` / `goto disestablish_ret` -> early returns: the
 //!   `splhardusb()` level is a guard dropped on every path (the C's `splx(s)` at each
 //!   label), the cookie disestablished by [`ehci_pci_disestablish`].
-//! - `pci_find_device(NULL, ehci_sb700_match)` -> `pci_find_device(&ehci_sb700_match)`,
+//! - `pci_find_device(NULL, ehci_sb700_match)` -> `pci_find_device(ehci_sb700_match)`,
 //!   which answers the found function's arguments (unread here, as in the C).
 //! - The `PCI_USBREV` switch -> [`ehci_pci_usbrev`], the revision or `None` for the
 //!   pre-2.0 refusal. Only the refusal is used: the C's front end stores the revision in
@@ -264,7 +264,7 @@ fn ehci_pci_quirks(pa: &PciArgs) {
         PCI_VENDOR_ATI => {
             if pci_product(pa.id) == PCI_PRODUCT_ATI_SB600_EHCI
                 || (pci_product(pa.id) == PCI_PRODUCT_ATI_SB700_EHCI
-                    && pci_find_device(&ehci_sb700_match).is_some())
+                    && pci_find_device(ehci_sb700_match).is_some())
             {
                 // apply the ATI SB600/SB700 workaround
                 let value = pc.conf_read(tag, EHCI_SBX00_WORKAROUND_REG);

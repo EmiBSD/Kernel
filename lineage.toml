@@ -1863,8 +1863,8 @@ notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONC
 rust = "sys/bsd/arch/arm64/arm64/intr.rs"
 lz = ["sys/arch/arm64/arm64/intr.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/arm64/acpi_machdep.rs"]
-notes = "N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/dev/arm64/acpi_machdep.rs"]
+notes = "N7.14a: the establish half goes with its last callers (machine::fdt's legacy fdt_intr_*, include/fdt.rs, the PCI edge): raw, NativeIntrHandle, handle, alloc, new_handle, the arm_intr_establish_fdt* family, arm_intr_disestablish_fdt, arm_intr_enable/disable/route, intr_barrier, intr_set_wakeup and the re-exports of the kernel's functions; the spl half and arm_send_ipi stay (N9); N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/locore.rs"
@@ -2226,8 +2226,8 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/bus.rs"
 lz = ["sys/arch/arm64/include/bus.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs"]
-notes = "M2: struct bus_space with single-register accessors, map/unmap/subregion/vaddr (fn pointers; _space_map is unsafe fn), BUS_SPACE_MAP_*, bus_space_barrier (dsb sy); raw-multi accessors, _space_mmap and bus_private come with their drivers; M7b: BUS_DMA_* (incl. BUS3/BUS4/FIXED), BUS_DMASYNC_*, bus_dma_segment_t, struct bus_dma_tag (Clone/Copy for the dma-coherent copy; _flags, _dmamap_load_buffer, _dma_mask), struct bus_dmamap (as amd64's: Cells, segments and bounce pages after the header); the prototypes are arm64/bus_dma.rs and arm64/bus_space.rs; M8: BusSpace compares by identity (PartialEq on the tag's address), for pluart_param's console check; ; M12: bus_private (*mut c_void; BusSpace is now Clone/Copy and unsafe impl Sync/Send) and _space_mmap (Option<Paddr>, None for -1) with bus_space_mmap, for the bridges that copy a tag (simplebus, pciecam)"
+adapted_by = ["sys/kernel/vm/page.rs", "sys/kernel/dev/bus_dma.rs"]
+notes = "M2: struct bus_space with single-register accessors, map/unmap/subregion/vaddr (fn pointers; _space_map is unsafe fn), BUS_SPACE_MAP_*, bus_space_barrier (dsb sy); raw-multi accessors, _space_mmap and bus_private come with their drivers; M8: BusSpace compares by identity (PartialEq on the tag's address), for pluart_param's console check; M12: bus_private (*mut c_void; BusSpace is now Clone/Copy and unsafe impl Sync/Send) and _space_mmap (Option<Paddr>, None for -1) with bus_space_mmap, for the bridges that copy a tag (simplebus, pciecam); N7.14a: the bus_dma half M7b added (BUS_DMA_*, BUS_DMASYNC_*, struct bus_dma_tag, struct bus_dmamap and the table's function types) is deleted: arm64's DMA is the kernel's (kernel::dev::bus_dma, kernel::dev::arm64::bus_dma, hal::dev::dma; the [[module.fn]] rows under sys/kernel/dev/bus_dma.rs), and what is left is the bus_space half"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/cpu.rs"
@@ -2258,13 +2258,6 @@ status = "inherited"
 rust = "sys/bsd/arch/arm64/include/exec.rs"
 lz = ["sys/arch/arm64/include/exec.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/include/fdt.rs"
-lz = ["sys/arch/arm64/include/fdt.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/fdt.rs", "sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/arm64/simplebus.rs", "sys/kernel/dev/fdt/pciecam.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/fdt/virtio_mmio.rs", "sys/kernel/dev/ofw/ofw_misc.rs", "sys/kernel/dev/arm64/bus_dma.rs"]
-notes = "N7.11c: the DMA half deleted (MAINBUS_DMA_TAG, TagCookie, BUS_TAGS, tag_cookie, legacy_bus_dmat, dma_translate, BsdFdtOffer, BSD_FDT_OFFER, register_fdt_offer): a node's fa_dmat is the kernel's own tag (kernel::dev::arm64::bus_dma), so only the fdt_intr_* names are left; N7.11b part G: the presenter (FdtAttachArgs, present_aux), the node tags (NodeTags, node_tags, offered) and the legacy bus tags' bus-space half (_space_map, _space_mmap) gone, no arm64 FDT child being legacy; BsdFdtOffer::dma_tag only, its bus DMA tags cached in BUS_TAGS (FdtBus::legacy gone); N7.11b: BsdPciOffer and the legacy iommu_device_map of a node's tags gone (the kernel's IOMMU registry, ofw_misc, maps the kernel's tags in FdtArgs::of_node and pciecam's probe hook); N7.3d: BsdFdtOffer::dma_tag, a node's DMA tag (node_tags' dmat wrapped by pci_native's dma_ref) for the kernel's virtio_mmio (FdtArgs::dmat); N7.5d: BsdPciOffer, the kernel pciecam's PciOffer (installed by register_fdt_offer): a function's IOMMU tag (iommu_device_map_pci on the host's node tags) and its legacy tags (pci_legacy_offer, the root ARM64_BS_TAG for both spaces), the IOMMU's reserved windows; N7.2b1b: the legacy edge of the kernel's FDT buses (scaffolding, N7.14): the machine's presenter present_aux (an FdtArgs lent as a stack FdtAttachArgs), the legacy tags of a native bus (the root's ARM64_BS_TAG and MAINBUS_DMA_TAG, moved here from mainbus.rs; a native simplebus's, its parent's copied with _space_map, _space_mmap, _dmamap_load_buffer and _dmamap_load_raw calling FdtBus::step/mmap_step/dma_step, leaked once per bus into FdtBus::legacy), a node's dma-coherent copy and iommu_device_map once per offered node (FdtArgs::legacy); M4: struct fdt_attach_args (slices for fa_reg/fa_intr; M7b: fa_dmat) and the fdt_intr_* aliases that exist; stdout_node/stdout_speed/fdt_cons_bs_tag/fdt_find_cons are arm64/machdep.rs behind the machine::fdt contract; the imap/msi aliases come with PCI (M5); ; M12: the fdt_intr_establish_imap/_imap_cpu/_msi/_msi_cpu aliases (and the machine::fdt contract's fdt_intr_establish_imap_cpu/_msi_cpu, None on amd64 and host)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/frame.rs"
@@ -2298,7 +2291,7 @@ rust = "sys/bsd/arch/arm64/include/intr.rs"
 lz = ["sys/arch/arm64/include/intr.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/hal/cpu/intr.rs", "sys/kernel/dev/arm64/agintc.rs"]
-notes = "N7.2a3: struct arm_intr_func goes with the last legacy GIC (the controller implements hal::cpu::intr::IntrHardware). N7.2a1: the levels re-exported from hal::cpu::intr, the trigger types, IPI numbers and SOFTINTR_XCALL from kernel::dev::arm64::intr, IntrFn from kernel::dev::intr; the three legacy structs stay for the drivers in bsd. M3: the levels; M4: IST_* (with the arm64 extra trigger types), SOFTINTR_XCALL, struct machine_intr_handle, struct arm_intr_func, struct interrupt_controller (ic_establish's name is &str, the cookie a *const ()); the spl*() helpers are the machine::intr contract; ARM_IPI_* with MULTIPROCESSOR (M5); M11a: ARM_IPI_NOP/DDB/HALT/XCALL; ; M12: ic_establish_msi in struct interrupt_controller (IcEstablishMsiFn, addr/data as &mut u64)"
+notes = "N7.14a: MachineIntrHandle, IcEstablishFn, IcEstablishMsiFn, InterruptController and the IntrFn re-export go with the establish half (kernel::dev::arm64::intr's IntrHandle and InterruptController, kernel::dev::intr's IntrHandler); N7.2a3: struct arm_intr_func goes with the last legacy GIC (the controller implements hal::cpu::intr::IntrHardware). N7.2a1: the levels re-exported from hal::cpu::intr, the trigger types, IPI numbers and SOFTINTR_XCALL from kernel::dev::arm64::intr, IntrFn from kernel::dev::intr; the three legacy structs stay for the drivers in bsd. M3: the levels; M4: IST_* (with the arm64 extra trigger types), SOFTINTR_XCALL, struct machine_intr_handle, struct arm_intr_func, struct interrupt_controller (ic_establish's name is &str, the cookie a *const ()); the spl*() helpers are the machine::intr contract; ARM_IPI_* with MULTIPROCESSOR (M5); M11a: ARM_IPI_NOP/DDB/HALT/XCALL; ; M12: ic_establish_msi in struct interrupt_controller (IcEstablishMsiFn, addr/data as &mut u64)"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/mplock.rs"
@@ -3737,13 +3730,6 @@ rust = "sys/bsd/dev/bio.rs"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
 notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi and softraid (nvme's went at N7.7a) (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7c, N7.7f part D, N8); N7.7f part D: the legacy registration (bio_register, bio_unregister, BioIoctl, LEGACY, legacy_bioctl, bio_status_init) and the status messages' re-exports gone with bsd's softraid, their last user (mpi and nvme are the kernel's): cdevsw[79]'s entry points and bio_test_reset are left (N8)"
-
-[[module]]
-rust = "sys/bsd/dev/biovar.rs"
-lz = ["sys/dev/biovar.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/biovar.rs"]
-notes = "N7.7f A2: sysdefs::dev::biovar's constants, BioMsg, BioStatus and BiocDiskPatrol re-exported (the kernel's bio_status takes the one BioStatus); the twelve structures with a user pointer stay LZ's until softraid's crypto discipline moves (part D); N7.7f part D: every structure re-exported from sysdefs (crypto takes the kernel's), the file a re-export of no logic until N9 (kern_pledge's commands)"
 
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
@@ -5266,13 +5252,6 @@ native = ["volume_key"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/dev/ofw/fdt.rs"
-lz = ["sys/dev/ofw/fdt.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/ofw/fdt.rs"]
-notes = "N7.2b0: an adapter with LZ's names and signatures over the kernel's reader (kernel::dev::ofw::fdt) and hal::mem::fdtblob, 0 unsafe, forbid on its mod line: the constants, FdtHead, FdtReg and the sixteen OF_* re-exported; FdtNode kept a *const u32 (the installed blob's address plus the kernel's offset, never dereferenced) and thirteen one-line wrappers that convert it (fdt_get_reg keeps its &mut FdtReg, written on success only); the boot trio over hal: fdt_get_size = probe (the magic only), fdt_init = probe, adopt, the kernel's fdt_init, fdt_check_head = probe then the kernel's check of the adopted bytes; its callers unchanged; the write side and the DEBUG printers stay unported (LZ's gap)"
-
-[[module]]
 rust = "sys/hal/mem/fdtblob.rs"
 crate = "hal"
 lz = ["sys/dev/ofw/fdt.rs"]
@@ -5344,12 +5323,6 @@ kind = "renamed"
 lz = "sys/dev/rnd.rs::poolbytes_buf"
 native = ["PoolBuf::new"]
 kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/ofw/openfirm.rs"
-lz = ["sys/dev/ofw/openfirm.rs"]
-status = "inherited"
-notes = "re-exports the OF_* functions fdt.c implements, and OFMAXPARAM; struct ofprobe/ofb_softc (autoconf, M5) and the real-OpenFirmware calls are for machines this kernel does not run on"
 
 [[module]]
 rust = "sys/bsd/dev/pci/auich.rs"
@@ -6438,24 +6411,6 @@ rust = "sys/kernel/dev/pci/pcireg.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pcireg.rs"]
 status = "redesigned"
-
-[[module]]
-rust = "sys/bsd/dev/pci/pcivar.rs"
-lz = ["sys/dev/pci/pcivar.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/pci/pcivar.rs"]
-notes = "N7.5d: the legacy struct pci_attach_args only, what the edge lends a front (pa_dmaref, the kernel's DMA tag; the extents the kernel's handles; pa_bridge the kernel's PciBridge for pa_bridgetag and pa_bridgeih); struct pci_softc and its Softc impl gone with bsd's pci(4); PciMatchid the kernel's; PcibusAttachArgs kept for amd64 (N10)"
-
-[[module]]
-rust = "sys/bsd/dev/pci/pci_native.rs"
-lz = ["sys/dev/pci/pcivar.rs", "sys/dev/pci/pci.rs", "sys/dev/pci/pci_map.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "pci_mapreg_map", paid_by = "N7" },
-    { item = "pci_intr_establish_cpu", paid_by = "N7" },
-    { item = "pci_intr_disestablish", paid_by = "N7" },
-]
-notes = "N7.11c: DMA_REFS, dma_ref, coherent_dma_ref and pci_legacy_dmat gone with bsd's DMA edge (every PciArgs::dmat is a tag of the kernel's; pa_dmaref lends it as is); N7.11b part G: pci_legacy_offer, the slot's writer, gone (no caller but its tests; the tests fill PciArgs::legacy themselves); PciLegacyTags stays, the type legacy_args and pci_find_device read the slot as; N7.3d: dma_ref pub(crate), for BsdFdtOffer::dma_tag; N7.5d: bsd's legacy edge of the kernel's PCI (scaffolding, docs/SCAFFOLDING.md, until the last arm64 front and acpipci move: N7.3d, N7.4c, N7.7f, N7.8, N7.10, N7.11b, N7.12): the kernel's pci(4), ppb(4) and pciecam attach, and the 13 arm64 fronts keep the C's API (pci_conf_read, pci_mapreg_map, pci_intr_map*, pci_intr_establish*, ...) through wrappers over the kernel's PciChipset and functions; present lends the kernel's PciArgs as a stack PciAttachArgs (subr_autoconf's present_aux); pci_legacy_offer stores a function's legacy tags (PciLegacyTags) in PciArgs::legacy from a host's probe hook (BsdPciOffer for pciecam, acpipci's own); pci_mapreg_map is the kernel's pci_mapreg_assign, the host's translate and bus_space_map on the CPU tag; an interrupt cookie is an M_DEVBUF PciCookie (the machine's NativeIntrHandle first, then the kernel's PciEstablished); bsd's pci.rs, pci_map.rs, ppb.rs, dev/fdt/pciecam.rs, arch/arm64/dev/pci_machdep.rs, arch/arm64/include/pci_machdep.rs and machine/pci_chipset.rs deleted (their LZ files covered by the kernel's pci, pci_map, ppb, pcivar and pciecam); N7.11a: coherent_dma_ref, the view of a legacy tag's coherent copy (DmaTag::coherent of a tag that is not coherent, for acpi(4)'s _CCA: the machine's bus_dma_tag_coherent_copy, cached in DMA_REFS under the asking view's address with its low bit set, so pci_legacy_dmat finds it)"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pcivar.rs"
@@ -11308,7 +11263,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -11780,8 +11735,8 @@ kind = "renamed"
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/bsd/dev/pci/pci_native.rs", "sys/kernel/dev/arm64/fdt.rs"]
-notes = "N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's); N7.7h: config_found_sm's scsibus turn, config_detach's door and legacy_device_ptr gone with bsd's SCSI edge (scsi/scsi_native.rs, no arm64 user left)"
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/arm64/fdt.rs"]
+notes = "N7.14a: the presenter door goes (present_aux, machine::autoconf's present_aux, config_found_typed, the host's HostTypedArgs/HostLegacyArgs and the presenter's test): with_aux lends a legacy argument as it is and answers None for a typed one, so a native bus's argument probes 0 at a legacy row and panics at its attach; N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's); N7.7h: config_found_sm's scsibus turn, config_detach's door and legacy_device_ptr gone with bsd's SCSI edge (scsi/scsi_native.rs, no arm64 user left)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_log.rs"
@@ -28977,6 +28932,218 @@ lz = ["sys/arch/arm64/include/bus.rs"]
 status = "redesigned"
 notes = "N7.11c: bus_dma_selftest (feature qemu and the host tests), the boot's check over the machine's own tag, from bsd's selftest::bus_dma_check (which stays amd64's until N10), printing the same line; N7.3b b1: bus_dma(9)'s map half in the kernel, 0 unsafe (U36 = C): the traits DmaTag (map_create, _dmamap_create) and DmaMap (load_mbuf, unload, sync; its drop _dmamap_destroy) over struct machine_bus_dma_tag's streaming entries and struct bus_dmamap, with MapReq (the create's arguments, the flags named) and Dir (BUS_DMA_WRITE/READ); MbufMap, a map that owns the packet it loaded (a receive lends nothing until the unload, a transmit lends it for bpf), its segments copied out of the tag's map, the tag's answer checked (panic(9) for a lying tag), a second load panic(9), a loaded map dropped forgotten with its packet and said once. Owner: only MbufMap can call DmaMap::load_mbuf, whose contract is the chain kept until the unload. bsd's tags implement both until the first native tag (bridges.toml); load (vioblk N7.4c), load_uio, load_raw and _dmamem_mmap come with their first users. FakeDmaTag for the tests and benches; N7.10a.h: DmaTag::memory(&'static self) -> &'static dyn DmaMemory, the same tag's memory half (bus_dmamem_alloc(pa->pa_dmat, ..)): bsd's LegacyDmaMemory answers itself, FakeDmaTag a FakeDma it holds (FakeDma, the host DMA memory double, moved here from kernel::dev::pv::virtio beside FakeDmaTag); N7.11a: DmaTag::coherent(&'static self) -> DmaRef, the tag's copy with BUS_DMA_COHERENT (arm64 acpi_machdep.c:64-70's sc_cc_dmat): bsd's LegacyDmaMemory answers itself or the view of the machine's copy, FakeDmaTag one coherent copy made at the first call"
 
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_WAITOK"
+native = ["MapReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_NOWAIT"
+native = ["MapReq", "sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_ALLOCNOW"
+native = ["MapReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_COHERENT"
+native = ["sys/hal/dev/dma.rs::DmaReq", "DmaTag"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS1"
+native = []
+kind = "dropped"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS2"
+native = []
+kind = "dropped"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS3"
+native = []
+kind = "dropped"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_BUS4"
+native = []
+kind = "dropped"
+reason = "a placeholder for a bus's own flag (bus.h: placeholders for bus functions) that arm64's bus_dma.c never reads and no kernel driver passes; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_STREAMING"
+native = []
+kind = "dropped"
+reason = "a hint (sequential, unidirectional) arm64's bus_dma.c never reads: the C's drivers that pass it on arm64 get the same mapping without it; of them, vmx (if_vmx.c:1546, :1555, vmx_load_mbuf) is the kernel's since N7.8c and mpi (mpi.c:1541) since N7.7c, and both load with only nowait and the transfer's Dir (DmaMap::load_mbuf, DmaMap::load: the kernel's map takes no hint), while igc (if_igc.c:946, :955) and the other PCI NICs that pass it are not ported here; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_FIXED"
+native = []
+kind = "dropped"
+reason = "read by apldart(4) alone (apldart.c:871, :1071: a mapping placed at the dva the caller names), the Apple DART IOMMU, which is not ported or configured here (no arm64 ioconf row); arm64's bus_dma.c never reads it and no kernel driver passes it; amd64's legacy contract keeps its own copy under machine_x86 (N7.14a) until N10"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_READ"
+native = ["Dir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_WRITE"
+native = ["Dir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_ZERO"
+native = ["sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_NOCACHE"
+native = ["sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMA_64BIT"
+native = ["MapReq", "sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_POSTREAD"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_POSTWRITE"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_PREREAD"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_DMASYNC_PREWRITE"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmaTagT"
+native = ["DmaRef"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamapT"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapCreateFn"
+native = ["DmaTag"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapDestroyFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadMbufFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadUioFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadRawFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapLoadBufferFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapUnloadFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamapSyncFn"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemAllocFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemAllocRangeFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemFreeFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemMapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemUnmapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::DmamemMmapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmaTag"
+native = ["sys/kernel/dev/arm64/bus_dma.rs::BusDmaTag"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap"
+native = ["sys/kernel/dev/arm64/bus_dma.rs::BusDmaMap"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap::dm_segs"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap::seg"
+native = ["DmaMap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusDmamap::dm_page"
+native = []
+kind = "dropped"
+reason = "the bounce pages' slot: the kernel's arm64 tag has no bounce buffers (not ported, N7.11c's F2), so no map holds pages; amd64's legacy contract keeps its own under machine_x86 until N10"
+
 [[module]]
 rust = "sys/kernel/dev/autoconf.rs"
 crate = "kernel"
@@ -29528,7 +29695,12 @@ rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/intr.rs"]
 status = "redesigned"
-notes = "N7.2a1: the machine-independent interrupt handler: IntrFn (int (*)(void *)) and IntrHandler, the handler and its argument as one value (Raw: a bsd handler and its void * as an exposed address; Frame for a native handler of the NULL argument and Shared for a native softc's counted handle since N7.2a2, raw_arg gone then), IntrHandler::call applying the controllers' NULL-argument rule (the frame instead) once for both machines"
+notes = "N7.14a: IntrHandler is two arms, Frame (a native handler of the C's NULL argument, which reads the frame) and Shared (a native handler and its softc's counted handle, named back by type, lent the dispatch's InIrq token, N7.2a3); IntrHandler::call is a two-arm match, the C's NULL-argument rule (the frame instead) read from the arm, once for both machines; IntrFn and Raw (a bsd handler and its void * as an exposed address, N7.2a1) went with their last maker, bsd's establish half; raw_arg went at N7.2a2"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/intr.rs::IntrFn"
+native = ["IntrHandler"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/intrmap.rs"
@@ -29826,6 +29998,21 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/arch/arm64/include/intr.rs::ArmIntrFunc"
 native = ["sys/hal/cpu/intr.rs::IntrHardware"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/intr.rs::MachineIntrHandle"
+native = ["IntrHandle"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/intr.rs::IcEstablishFn"
+native = ["InterruptController"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/intr.rs::IcEstablishMsiFn"
+native = ["InterruptController"]
 kind = "merged"
 
 [[module]]

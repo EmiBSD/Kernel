@@ -70,6 +70,7 @@ use crate::kern::uipc_mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::kern::vm_bsd::uvm_pagealloc;
 use crate::kern::vm_bsd::{km_alloc, km_free};
 use crate::kprintf;
+#[cfg(machine_x86)]
 use crate::machine::bus::{
     BUS_DMA_NOWAIT, BUS_DMA_ZERO, BUS_DMASYNC_POSTREAD, BUS_DMASYNC_POSTWRITE, BUS_DMASYNC_PREREAD,
     BUS_DMASYNC_PREWRITE, BusDmaSegment, BusDmaTag, bus_dmamap_create, bus_dmamap_destroy,
@@ -113,13 +114,16 @@ use crate::sys::timeout::Timeout;
 use crate::sys::types::{Paddr, Vaddr, Vsize, major};
 use crate::sys::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::sys::vnode::IO_NDELAY;
+#[cfg(machine_x86)]
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::vm::pmap::PMAP_WIRED;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::cons::cn_tab;
 use kernel::proc::fork::NTHREADS;
 use kernel::vm::fault::{VM_FAULT_INVALID, uvm_fault};
-use kernel::vm::km::{KD_NOWAIT, KD_WAITOK, KP_NONE, KP_PAGEABLE, KV_ANY, bus_dma_memory};
+#[cfg(machine_x86)]
+use kernel::vm::km::bus_dma_memory;
+use kernel::vm::km::{KD_NOWAIT, KD_WAITOK, KP_NONE, KP_PAGEABLE, KV_ANY};
 use kernel::vm::map::Vmspace;
 use kernel::vm::map::{uvm_mapanon, uvm_unmap, uvmspace_alloc, uvmspace_free};
 use kernel::vm::page::{
@@ -781,11 +785,15 @@ pub fn mbuf_chains() {
     }
 }
 
-/// Exercises `bus_dma(9)` on the machine's own tag (amd64's `pci_bus_dma_tag`, arm64's
-/// `mainbus_dma_tag`), called by `cpu_configure` once the tag exists: allocates four pages of
-/// DMA memory and checks how maps of different shapes load them (coalesced into one segment,
-/// split at `maxsegsz` and at a boundary, refused when the map has too few segments), loads a
-/// linear buffer through the direct map and an mbuf chain, syncs, and gives everything back.
+/// Exercises `bus_dma(9)` on the machine's own tag (amd64's `pci_bus_dma_tag`), called by
+/// `cpu_configure` once the tag exists: allocates four pages of DMA memory and checks how maps
+/// of different shapes load them (coalesced into one segment, split at `maxsegsz` and at a
+/// boundary, refused when the map has too few segments), loads a linear buffer through the
+/// direct map and an mbuf chain, syncs, and gives everything back. amd64's alone (cfg
+/// `machine_x86`, N10): arm64's tag is the kernel's since N7.11c, checked by
+/// `kernel::dev::bus_dma::bus_dma_selftest`, and the legacy `BusDma` it exercises is amd64's
+/// contract only since N7.14a.
+#[cfg(machine_x86)]
 pub fn bus_dma_check(t: BusDmaTag) {
     let size = 4 * PAGE_SIZE;
     let mut failed: Option<&str> = None;

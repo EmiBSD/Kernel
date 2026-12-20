@@ -85,6 +85,8 @@
 //!   `explicit_bzero`s them in the tree; LZ's `bootarg_bzero` wrote through a shared slice of
 //!   the installed blob): the value is copied out when its length matches and zeroed whatever
 //!   it is, over the boot's mutable view, before `fdt_init` installs the blob.
+//! - N7.14a: `fdt_blob` (the installed blob, which only `bsd`'s pointer adapter read) went
+//!   with the adapter; `bsd`'s callers name this module's nodes and functions directly.
 
 #![allow(
     non_snake_case,
@@ -292,11 +294,6 @@ fn parse(b: &[u8]) -> Option<Fdt<'_>> {
             0
         },
     })
-}
-
-/// The blob [`fdt_init`] installed, `None` without a tree.
-pub fn fdt_blob() -> Option<&'static [u8]> {
-    tree().map(|t| t.blob)
 }
 
 /// `fdt_get_size`: return the size of the FDT, 0 if `blob` is not one.
@@ -1003,8 +1000,8 @@ pub fn fdt_take_property(blob: &mut [u8], path: &[u8], name: &[u8], out: &mut [u
 }
 
 /// A blob built by a test, the tree it installs, and the trees shaped like QEMU `virt`'s:
-/// the fixture of the reader's tests and of the drivers' that read the tree (`bsd`'s adapter,
-/// the interrupt core). The tree is process-wide, so an install holds a test lock until its
+/// the fixture of the reader's tests and of the drivers' that read the tree (the interrupt
+/// core). The tree is process-wide, so an install holds a test lock until its
 /// guard drops, which empties the tree again. The blobs are host memory, leaked, never kernel
 /// memory: `setup_real_memory` has nothing to reset; an install empties `ofw_misc`'s
 /// registries (`ofw_misc_test_reset`), whose records name an earlier tree's nodes.
@@ -1211,7 +1208,10 @@ mod tests {
         assert_eq!(fdt_get_size(&blob), blob.len());
         let g = install(blob);
         assert_eq!(g.version, 17);
-        assert_eq!(fdt_blob().map(<[u8]>::as_ptr), Some(g.blob.as_ptr()));
+        assert_eq!(
+            tree().map(|t| t.blob).map(<[u8]>::as_ptr),
+            Some(g.blob.as_ptr())
+        );
 
         let root = fdt_next_node(None);
         assert!(root.is_some());
@@ -1383,7 +1383,7 @@ mod tests {
     fn no_tree_answers_nothing() {
         let g = empty();
         assert_eq!(g.version, 0);
-        assert!(fdt_blob().is_none());
+        assert!(tree().map(|t| t.blob).is_none());
         assert!(fdt_next_node(None).is_none());
         assert!(fdt_find_node(b"/").is_none());
         assert!(fdt_find_phandle(1).is_none());
@@ -1470,7 +1470,7 @@ mod tests {
         assert_eq!(fdt_get_size(&with_header_word(0, 0)), 0);
         let g = install(with_header_word(0, 0));
         assert_eq!(g.version, 0);
-        assert!(fdt_blob().is_none());
+        assert!(tree().map(|t| t.blob).is_none());
     }
 
     #[test]

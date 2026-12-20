@@ -33,18 +33,32 @@
 //! legacy FDT child left at N7.11a part D, so arm64's `struct fdt_attach_args` and its
 //! presenter went; the host double had no child either. amd64's implementation names the
 //! type (frozen until N10, decision 44), whose homologation removes or keeps it.
+//!
+//! N7.14a: `bsd`'s adapter over the kernel's tree reader (`dev/ofw/fdt.rs`, a node as a
+//! pointer into the blob) is gone; on arm64 and the host `fdt_find_cons` answers the kernel's
+//! node (`kernel::dev::ofw::fdt::FdtNode`), and amd64's pointer form is declared under
+//! `machine_x86` as its frozen implementation has it. The `fdt_intr_*` methods and their
+//! wrappers are amd64's alone since N7.14a too (declared as its frozen implementation has
+//! them): arm64's legacy establish half and its handles went, every driver that establishes
+//! an interrupt being the kernel's (`kernel::dev::arm64::intr`).
 
+#[cfg(machine_x86)]
 use core::ffi::c_void;
+#[cfg(machine_x86)]
 use core::ptr::NonNull;
 
-use crate::dev::ofw::fdt::FdtNode;
+#[cfg(not(machine_x86))]
+use kernel::dev::ofw::fdt::FdtNode;
 #[cfg(machine_x86)]
-use crate::dev::ofw::fdt::FdtReg;
+use kernel::dev::ofw::fdt::FdtReg;
+
 use crate::machine::Machine;
 #[cfg(machine_x86)]
 use crate::machine::bus::BusDmaTag;
 use crate::machine::bus::BusSpaceTag;
+#[cfg(machine_x86)]
 use crate::machine::cpu::CpuInfo;
+#[cfg(machine_x86)]
 use crate::machine::intr::IntrFn;
 
 /// `struct fdt_attach_args` of the selected machine (amd64's, frozen until N10).
@@ -84,8 +98,16 @@ pub trait Fdt {
 
     /// `fdt_find_cons(name)`: the node of the console `/chosen`'s `stdout-path` (or the
     /// `serial0` alias) names, if it is compatible with `name`; sets `stdout_node` and
-    /// `stdout_speed` on the way.
-    fn fdt_find_cons(name: &[u8]) -> FdtNode;
+    /// `stdout_speed` on the way. amd64's form (frozen until N10, decision 44): a pointer
+    /// into the blob, null for none, as LZ's `bsd` adapter had it.
+    #[cfg(machine_x86)]
+    fn fdt_find_cons(name: &[u8]) -> *const u32;
+
+    /// `fdt_find_cons(name)`: the node of the console `/chosen`'s `stdout-path` (or the
+    /// `serial0` alias) names, if it is compatible with `name` (the kernel's node, `None` for
+    /// the C's NULL); sets `stdout_node` and `stdout_speed` on the way.
+    #[cfg(not(machine_x86))]
+    fn fdt_find_cons(name: &[u8]) -> Option<FdtNode>;
 
     /// `stdout_node`: the console's node handle, 0 before `fdt_find_cons` found it.
     fn stdout_node() -> i32;
@@ -96,6 +118,7 @@ pub trait Fdt {
     /// `fdt_intr_establish(node, level, func, arg, name)`: `func(arg)` for the first
     /// interrupt of `node`; the handle `intr_barrier` and `fdt_intr_disestablish` take, `None`
     /// for the C's NULL.
+    #[cfg(machine_x86)]
     fn fdt_intr_establish(
         node: i32,
         level: i32,
@@ -107,6 +130,7 @@ pub trait Fdt {
     /// `fdt_intr_establish_imap_cpu(node, reg, nreg, level, ci, func, arg, name)`: the
     /// interrupt `node`'s `interrupt-map` routes the child unit address and pin `reg` (four
     /// cells) to, on `ci` (any CPU when `None`); a handle as `fdt_intr_establish`'s.
+    #[cfg(machine_x86)]
     fn fdt_intr_establish_imap_cpu(
         node: i32,
         reg: &[u32],
@@ -120,6 +144,7 @@ pub trait Fdt {
     /// `fdt_intr_establish_msi_cpu(node, &addr, &data, level, ci, func, arg, name)`: an MSI
     /// through the controller `node`'s `msi-map` or `msi-parent` names; `data` goes in as
     /// the requester ID, and `addr` and `data` come back as the doorbell and the payload.
+    #[cfg(machine_x86)]
     #[allow(clippy::too_many_arguments)] // the C's signature
     fn fdt_intr_establish_msi_cpu(
         node: i32,
@@ -137,6 +162,7 @@ pub trait Fdt {
     /// # Safety
     ///
     /// `cookie` came from `fdt_intr_establish*` and is not used afterwards.
+    #[cfg(machine_x86)]
     unsafe fn fdt_intr_disestablish(cookie: NonNull<c_void>);
 
     /// `lid_action` (`extern int lid_action`, `machdep.c`): what closing the lid does
@@ -152,7 +178,14 @@ pub fn lid_action() -> i32 {
 }
 
 /// `fdt_find_cons` on the selected machine.
-pub fn fdt_find_cons(name: &[u8]) -> FdtNode {
+#[cfg(machine_x86)]
+pub fn fdt_find_cons(name: &[u8]) -> *const u32 {
+    Machine::fdt_find_cons(name)
+}
+
+/// `fdt_find_cons` on the selected machine.
+#[cfg(not(machine_x86))]
+pub fn fdt_find_cons(name: &[u8]) -> Option<FdtNode> {
     Machine::fdt_find_cons(name)
 }
 
@@ -167,6 +200,7 @@ pub fn fdt_cons_bs_tag() -> BusSpaceTag {
 }
 
 /// `fdt_intr_establish` on the selected machine.
+#[cfg(machine_x86)]
 pub fn fdt_intr_establish(
     node: i32,
     level: i32,
@@ -179,6 +213,7 @@ pub fn fdt_intr_establish(
 
 /// `fdt_intr_establish_imap` on the selected machine: as `fdt_intr_establish_imap_cpu` on
 /// any CPU.
+#[cfg(machine_x86)]
 pub fn fdt_intr_establish_imap(
     node: i32,
     reg: &[u32],
@@ -191,6 +226,7 @@ pub fn fdt_intr_establish_imap(
 }
 
 /// `fdt_intr_establish_imap_cpu` on the selected machine.
+#[cfg(machine_x86)]
 pub fn fdt_intr_establish_imap_cpu(
     node: i32,
     reg: &[u32],
@@ -205,6 +241,7 @@ pub fn fdt_intr_establish_imap_cpu(
 
 /// `fdt_intr_establish_msi` on the selected machine: as `fdt_intr_establish_msi_cpu` on any
 /// CPU.
+#[cfg(machine_x86)]
 pub fn fdt_intr_establish_msi(
     node: i32,
     addr: &mut u64,
@@ -218,6 +255,7 @@ pub fn fdt_intr_establish_msi(
 }
 
 /// `fdt_intr_establish_msi_cpu` on the selected machine.
+#[cfg(machine_x86)]
 #[allow(clippy::too_many_arguments)] // the C's signature
 pub fn fdt_intr_establish_msi_cpu(
     node: i32,
@@ -237,6 +275,7 @@ pub fn fdt_intr_establish_msi_cpu(
 /// # Safety
 ///
 /// As for [`Fdt::fdt_intr_disestablish`].
+#[cfg(machine_x86)]
 pub unsafe fn fdt_intr_disestablish(cookie: NonNull<c_void>) {
     // SAFETY: forwarded.
     unsafe { Machine::fdt_intr_disestablish(cookie) }

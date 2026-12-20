@@ -39,13 +39,12 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::ptr::NonNull;
 use std::eprintln;
 use std::io::Write;
 
 use crate::kern::vm_bsd::VM_PSTRAT_BIGFIRST;
 use crate::machine::autoconf::Autoconf;
-use crate::machine::bus::{BusAddr, BusDma, BusSize, BusSpace};
+use crate::machine::bus::{BusAddr, BusSize, BusSpace};
 use crate::machine::copy::UserCopy;
 use crate::machine::db_machdep::{DbMachdep, PrFn};
 use crate::machine::proc::MachineProc;
@@ -59,15 +58,13 @@ use crate::sys::device::{Cfdata, Cfdriver, DV_DULL, Device};
 use crate::sys::errno::Errno;
 use crate::sys::exec::{ExecPackage, PsStrings};
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
-use crate::sys::mbuf::Mbuf;
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
 use crate::sys::sched::SchedstatePercpu;
 use crate::sys::siginfo::Siginfo;
 use crate::sys::signal::{Sig, Sigset};
 use crate::sys::systm::SysArgs;
-use crate::sys::types::{Dev, Off, Paddr, Register, Vaddr};
-use crate::sys::uio::Uio;
+use crate::sys::types::{Dev, Paddr, Register, Vaddr};
 use kernel::vm::types::UvmConstraintRange;
 
 /// The host's `<machine/*.h>` types where generic code names them: amd64's.
@@ -109,57 +106,6 @@ pub struct HostBusSpace;
 /// A host bus space handle: the address that was "mapped".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostBusSpaceHandle(usize);
-
-/// The host's DMA tag. No host device does DMA: every `bus_dma` operation fails with
-/// `EOPNOTSUPP` (or does nothing), and `bus_dma` is exercised in QEMU by the boot self-test.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostBusDmaTag;
-
-/// The host's `bus_dma_segment_t`: the public members.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostBusDmaSegment {
-    /// `ds_addr`.
-    pub ds_addr: BusAddr,
-    /// `ds_len`.
-    pub ds_len: BusSize,
-}
-
-/// The host's `struct bus_dmamap`: the public members, so generic code compiles against
-/// the same names on every machine. The host never makes one.
-pub struct HostBusDmamap {
-    /// `dm_mapsize`.
-    pub dm_mapsize: Cell<BusSize>,
-    /// `dm_nsegs`.
-    pub dm_nsegs: Cell<i32>,
-    /// `dm_segs`.
-    pub segs: [Cell<HostBusDmaSegment>; 1],
-}
-
-impl HostBusDmamap {
-    /// `dm_segs`.
-    pub fn dm_segs(&self) -> &[Cell<HostBusDmaSegment>] {
-        &self.segs
-    }
-}
-
-/// The host's [`NativeIntrHandle`](crate::machine::intr::NativeIntrHandle): the kernel's
-/// handle alone (the host's `intr_barrier` reads no cookie).
-#[repr(C)]
-pub struct NativeIntrHandle {
-    /// The kernel's handle.
-    ih: kernel::dev::arm64::intr::IntrHandle,
-}
-
-impl NativeIntrHandle {
-    /// The handle for the kernel's `ih`.
-    pub fn new(ih: kernel::dev::arm64::intr::IntrHandle) -> Self {
-        NativeIntrHandle { ih }
-    }
-    /// The kernel's handle.
-    pub fn handle(&self) -> kernel::dev::arm64::intr::IntrHandle {
-        self.ih
-    }
-}
 
 /// Where the host pretends kernel virtual space starts (amd64's `VM_MIN_KERNEL_ADDRESS`).
 const HOST_KVA_START: usize = 0xffff_8000_0000_0000;
@@ -658,151 +604,6 @@ impl BusSpace for Machine {
     }
 }
 
-impl BusDma for Machine {
-    type DmaTag = HostBusDmaTag;
-    type Dmamap = HostBusDmamap;
-    type DmaSegment = HostBusDmaSegment;
-
-    // amd64's values, like the rest of the host's parameters.
-    const BUS_DMA_WAITOK: i32 = 0x0000;
-    const BUS_DMA_NOWAIT: i32 = 0x0001;
-    const BUS_DMA_ALLOCNOW: i32 = 0x0002;
-    const BUS_DMA_COHERENT: i32 = 0x0004;
-    const BUS_DMA_BUS1: i32 = 0x0010;
-    const BUS_DMA_BUS2: i32 = 0x0020;
-    const BUS_DMA_STREAMING: i32 = 0x0100;
-    const BUS_DMA_READ: i32 = 0x0200;
-    const BUS_DMA_WRITE: i32 = 0x0400;
-    const BUS_DMA_NOCACHE: i32 = 0x0800;
-    const BUS_DMA_ZERO: i32 = 0x1000;
-    const BUS_DMA_64BIT: i32 = 0x2000;
-    const BUS_DMASYNC_PREREAD: i32 = 0x01;
-    const BUS_DMASYNC_POSTREAD: i32 = 0x02;
-    const BUS_DMASYNC_PREWRITE: i32 = 0x04;
-    const BUS_DMASYNC_POSTWRITE: i32 = 0x08;
-
-    fn bus_dmamap_create(
-        _t: Self::DmaTag,
-        _size: BusSize,
-        _nsegments: i32,
-        _maxsegsz: BusSize,
-        _boundary: BusSize,
-        _flags: i32,
-    ) -> Result<&'static Self::Dmamap, Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    unsafe fn bus_dmamap_destroy(_t: Self::DmaTag, _map: NonNull<Self::Dmamap>) {}
-
-    unsafe fn bus_dmamap_load(
-        _t: Self::DmaTag,
-        _map: &Self::Dmamap,
-        _buf: *mut u8,
-        _buflen: BusSize,
-        _p: Option<&Proc>,
-        _flags: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    unsafe fn bus_dmamap_load_mbuf(
-        _t: Self::DmaTag,
-        _map: &Self::Dmamap,
-        _m: &Mbuf,
-        _flags: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    unsafe fn bus_dmamap_load_uio(
-        _t: Self::DmaTag,
-        _map: &Self::Dmamap,
-        _uio: &Uio<'_>,
-        _flags: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    unsafe fn bus_dmamap_load_raw(
-        _t: Self::DmaTag,
-        _map: &Self::Dmamap,
-        _segs: &[Self::DmaSegment],
-        _size: BusSize,
-        _flags: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    fn bus_dmamap_unload(_t: Self::DmaTag, _map: &Self::Dmamap) {}
-
-    fn bus_dmamap_sync(
-        _t: Self::DmaTag,
-        _map: &Self::Dmamap,
-        _offset: BusAddr,
-        _len: BusSize,
-        _ops: i32,
-    ) {
-    }
-
-    fn bus_dmamem_alloc(
-        _t: Self::DmaTag,
-        _size: BusSize,
-        _alignment: BusSize,
-        _boundary: BusSize,
-        _segs: &mut [Self::DmaSegment],
-        _flags: i32,
-    ) -> Result<usize, Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    fn bus_dmamem_alloc_range(
-        _t: Self::DmaTag,
-        _size: BusSize,
-        _alignment: BusSize,
-        _boundary: BusSize,
-        _segs: &mut [Self::DmaSegment],
-        _flags: i32,
-        _low: BusAddr,
-        _high: BusAddr,
-    ) -> Result<usize, Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    unsafe fn bus_dmamem_free(_t: Self::DmaTag, _segs: &[Self::DmaSegment]) {}
-
-    fn bus_dmamem_map(
-        _t: Self::DmaTag,
-        _segs: &mut [Self::DmaSegment],
-        _size: usize,
-        _flags: i32,
-    ) -> Result<NonNull<u8>, Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-
-    unsafe fn bus_dmamem_unmap(_t: Self::DmaTag, _kva: NonNull<u8>, _size: usize) {}
-
-    fn bus_dmamem_mmap(
-        _t: Self::DmaTag,
-        _segs: &[Self::DmaSegment],
-        _off: Off,
-        _prot: i32,
-        _flags: i32,
-    ) -> Option<Paddr> {
-        None
-    }
-
-    /// Not coherent: the host's tag maps nothing, and the paths its tests take answered not
-    /// coherent before the query existed.
-    fn bus_dma_tag_coherent(_t: Self::DmaTag) -> bool {
-        false
-    }
-
-    /// The tag itself: the host's tag carries no flags.
-    fn bus_dma_tag_coherent_copy(t: Self::DmaTag) -> Self::DmaTag {
-        t
-    }
-}
-
 impl DbMachdep for Machine {
     fn db_stack_trace_print(
         _addr: usize,
@@ -908,8 +709,6 @@ impl Intr for Machine {
     }
 
     fn splassert_check(_wantipl: i32, _func: &str) {}
-
-    fn intr_barrier(_cookie: NonNull<c_void>) {}
 }
 
 /// The host's `ioconf`: empty until a test installs one with `Machine::set_ioconf`.
@@ -918,23 +717,6 @@ static HOST_IOCONF: crate::sys::staticcell::StaticCell<(&'static [Cfdata], &'sta
 
 /// The host's `mainbus_cd`, for tests that attach a root named "mainbus".
 static HOST_MAINBUS_CD: Cfdriver = Cfdriver::new(b"mainbus", DV_DULL, 0);
-
-/// A native bus's typed attach argument the host's presenter knows: the tests' stand-in
-/// for arm64's `FdtArgs`.
-#[cfg(test)]
-pub struct HostTypedArgs {
-    /// The match level the legacy child's probe answers.
-    pub pri: i32,
-}
-
-/// The legacy attach argument the host's presenter lends for a [`HostTypedArgs`]: the
-/// tests' stand-in for LZ's `FdtAttachArgs`.
-#[cfg(test)]
-#[repr(C)]
-pub struct HostLegacyArgs {
-    /// The match level the legacy child's probe answers.
-    pub pri: i32,
-}
 
 /// The host's autoconfiguration tables are whatever the test installed; `device_register`
 /// does nothing, as on amd64 and arm64.
@@ -966,15 +748,6 @@ impl Autoconf for Machine {
     }
 
     fn device_register(_dev: &Device, _aux: *mut c_void) {}
-
-    /// The tests' presenter: a [`HostTypedArgs`] lent as a [`HostLegacyArgs`] on the stack.
-    #[cfg(test)]
-    fn present_aux(aux: &(dyn core::any::Any + Send + Sync), f: &mut dyn FnMut(*mut c_void)) {
-        if let Some(t) = aux.downcast_ref::<HostTypedArgs>() {
-            let mut legacy = HostLegacyArgs { pri: t.pri };
-            f(core::ptr::from_mut(&mut legacy).cast());
-        }
-    }
 
     fn pdevinit() -> &'static [crate::sys::device::Pdevinit] {
         &[]
@@ -1102,57 +875,6 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = 
     crate::machine::conf::Devsw(t)
 };
 
-/// The host has no ISA bus: a compatibility-mode PCI IDE channel gets no interrupt.
-impl crate::machine::pciide_machdep::PciideMachdep for Machine {
-    fn pciide_machdep_compat_intr_establish(
-        _dev: &'static crate::sys::device::Device,
-        _pa: &crate::dev::pci::pcivar::PciAttachArgs,
-        _chan: i32,
-        _func: fn(*mut c_void) -> i32,
-        _arg: *mut c_void,
-    ) -> Option<core::ptr::NonNull<c_void>> {
-        None
-    }
-
-    unsafe fn pciide_machdep_compat_intr_disestablish(
-        _pc: crate::machine::pci_machdep::PciChipsetTag,
-        _cookie: core::ptr::NonNull<c_void>,
-    ) {
-    }
-}
-
-/// The host has no ISA bus: no interrupt line is free and none can be established.
-impl crate::machine::isa_machdep::IsaMachdep for Machine {
-    type IsaChipsetTag = *const c_void;
-
-    const IST_NONE: i32 = 0;
-    const IST_PULSE: i32 = 1;
-    const IST_EDGE: i32 = 2;
-    const IST_LEVEL: i32 = 3;
-
-    fn isa_attach_hook(
-        _parent: Option<&crate::sys::device::Device>,
-        _self: &crate::sys::device::Device,
-    ) {
-    }
-
-    fn isa_intr_check(_ic: Self::IsaChipsetTag, _irq: i32, _type: i32) -> i32 {
-        0
-    }
-
-    fn isa_intr_establish(
-        _ic: Self::IsaChipsetTag,
-        _irq: i32,
-        _type: i32,
-        _level: i32,
-        _ih_fun: fn(*mut c_void) -> i32,
-        _ih_arg: *mut c_void,
-        _ih_what: &'static str,
-    ) -> Option<core::ptr::NonNull<c_void>> {
-        None
-    }
-}
-
 /// No I/O APIC and no MP configuration tables: the x86 ACPI drivers (`acpimadt`,
 /// `acpiprt`) are not configured here, so nothing calls this; it answers "none".
 impl crate::machine::mpconfig::MpConfig for Machine {
@@ -1243,8 +965,8 @@ impl crate::machine::mpconfig::MpConfig for Machine {
 }
 
 impl crate::machine::fdt::Fdt for Machine {
-    fn fdt_find_cons(_name: &[u8]) -> crate::dev::ofw::fdt::FdtNode {
-        core::ptr::null()
+    fn fdt_find_cons(_name: &[u8]) -> Option<kernel::dev::ofw::fdt::FdtNode> {
+        None
     }
 
     fn stdout_node() -> i32 {
@@ -1255,47 +977,10 @@ impl crate::machine::fdt::Fdt for Machine {
         HostBusSpace
     }
 
-    fn fdt_intr_establish(
-        _node: i32,
-        _level: i32,
-        _func: crate::machine::intr::IntrFn,
-        _arg: *mut c_void,
-        _name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        None
-    }
-
-    fn fdt_intr_establish_imap_cpu(
-        _node: i32,
-        _reg: &[u32],
-        _level: i32,
-        _ci: Option<&'static crate::machine::cpu::CpuInfo>,
-        _func: crate::machine::intr::IntrFn,
-        _arg: *mut c_void,
-        _name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        None
-    }
-
-    fn fdt_intr_establish_msi_cpu(
-        _node: i32,
-        _addr: &mut u64,
-        _data: &mut u64,
-        _level: i32,
-        _ci: Option<&'static crate::machine::cpu::CpuInfo>,
-        _func: crate::machine::intr::IntrFn,
-        _arg: *mut c_void,
-        _name: &'static str,
-    ) -> Option<NonNull<c_void>> {
-        None
-    }
-
     /// `lid_action`'s default in both `machdep.c`s: suspend.
     fn lid_action() -> i32 {
         1
     }
-
-    unsafe fn fdt_intr_disestablish(_cookie: NonNull<c_void>) {}
 }
 
 /// The host has no user mode: no handler is ever entered and there is no trampoline.

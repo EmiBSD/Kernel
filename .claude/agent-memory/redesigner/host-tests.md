@@ -444,3 +444,4 @@ metadata:
 - The host double never zeroes pages (hal host `zero_page` is a no-op): a boot self-test run as a host test must report "not zeroed" as its own failure and the test tolerate only that one (N7.11c).
 - hal-check D2 binds `sys/kernel/dev/` tests too: no `hal::vm` there even under cfg(test); go through `kernel::vm::km` (kernel_frame, dcache_*_range) (N7.11c).
 - To put a device in a static `UnitTable` from a test, attach it by hand (`config_attach_by_hand` with a fake `ConfigRow`) through a test `Driver` whose `Bus::Args` carries what the attach should name (`Option<&'static Pluart<Kg>>`); call `autoconf_test_reset()` and `UNITS.forget(&mut TREE.lock())` after `pages_install` first (pluart, N7.14b).
+- Rewriting a recorder handler shared by two `#[test]`s (one static both write) so one of them now asserts the recorded value races under the parallel harness: give the asserting test its own statics (N7.14a, kernel dev::intr).

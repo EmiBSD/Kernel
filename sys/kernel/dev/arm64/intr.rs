@@ -1124,6 +1124,10 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::cpu::intr::InIrq;
+    use hal::mem::malloc::MArc;
+    use hal::mem::pool::AnyArc;
+
     use super::*;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
@@ -1189,9 +1193,10 @@ mod tests {
             name: &'static str,
         ) -> Option<IcCookie> {
             let arg = match h {
-                IntrHandler::Raw(_, arg) => arg,
-                _ => usize::MAX,
-            };
+                IntrHandler::Shared(_, arg) => arg.downcast_ref::<usize>().copied(),
+                IntrHandler::Frame(_) => None,
+            }
+            .unwrap_or(usize::MAX);
             self.push(Call::Establish(cell.to_vec(), level, cpu, arg, name));
             self.answer()
         }
@@ -1229,13 +1234,16 @@ mod tests {
         }
     }
 
-    fn nop(_arg: *mut core::ffi::c_void) -> i32 {
+    fn nop(_arg: &AnyArc, _irq: &InIrq) -> i32 {
         0
     }
 
-    /// A handler whose argument is `arg`.
+    /// A handler whose softc is the word `arg` (what the fake controller records).
     fn h(arg: usize) -> IntrHandler {
-        IntrHandler::Raw(nop, arg)
+        IntrHandler::Shared(
+            nop,
+            MArc::erase(MArc::new(M_DEVBUF, M_WAITOK, arg).unwrap()),
+        )
     }
 
     /// The test tree: a GIC (phandle 1, three cells), three MSI frames (phandle 2 with one
