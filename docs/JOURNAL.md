@@ -1005,3 +1005,18 @@ decision.
   not kept (the scratchpad was cleared); the ledger has its two rows.
 - The ledger's rows for the four calls ride with this commit; the three close calls' claims and
   verdicts are in each fix's merge message.
+
+## N8 Security subsystems
+
+Under way. Planned on 2026-12-20 from five surveys (pf's core, pf's edges, IPsec, WireGuard and
+crypto, pledge/exec/the device switch) and a planner's plan; the decisions are decision 59 of
+`docs/PHASE2.md`.
+
+`/insight` calls (Gemini 4 Argon and GPT Sol, reasoning off; `ledger.tsv`):
+
+- 2026-12-20, heads-up at the milestone start, $0.093: seven watch-outs, six held against the
+  code and the C (one restated an existing rule); they shaped slice 0c (a "before" for N8's hot
+  paths) and the two-lock state list of 5a.
+- 2026-12-20, design fork of slice 5a (pinned pf objects: intrusive queues and trees in `hal`
+  against index-linked nodes), $0.098: both models favoured the pinned shape for the C's O(1)
+  removal; the brief's decision 5a-D1 records the verified points.

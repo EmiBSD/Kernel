@@ -65,3 +65,7 @@ date	brief	model	in_tokens	out_tokens	cost_usd	seconds	finish	file
 20261220	munmap/BRIEF.md	~openai/gpt-sol-latest	4565	1263	0.0240	18	stop	20261220-004219-openai_gpt-sol-latest.md
 20261220	vref/BRIEF.md	google/gemini-4-argon	4570	2096	0.0602	41	stop	20261220-013158-google_gemini-4-argon.md
 20261220	vref/BRIEF.md	~openai/gpt-sol-latest	3806	1209	0.0216	17	stop	20261220-013158-openai_gpt-sol-latest.md
+20261220	insight/BRIEF.md	google/gemini-4-argon	6186	2324	0.0712	34	stop	20261220-151923-google_gemini-4-argon.md
+20261220	insight/BRIEF.md	~openai/gpt-sol-latest	4956	976	0.0221	14	stop	20261220-151923-openai_gpt-sol-latest.md
+20261220	n8-5a/BRIEF.md	google/gemini-4-argon	6181	2112	0.0670	42	stop	20261220-165641-google_gemini-4-argon.md
+20261220	n8-5a/BRIEF.md	~openai/gpt-sol-latest	5017	1847	0.0310	26	stop	20261220-165641-openai_gpt-sol-latest.md
