@@ -277,10 +277,12 @@
 //!   `enter_write` up to its first attempt, `rw_self`, the witness's drop) is
 //!   `#[cfg_attr(debug_assertions, inline)]`, and what follows a failed first attempt is
 //!   `enter_write_held`. In the dev profile (opt-level 1) a crate's non-generic functions
-//!   reach another crate only as calls, so a futex wait made some 25 of them and its cost
+//!   reach another crate only as calls, so a futex wait entered 32 functions and its cost
 //!   followed where the linker put them: an unrelated change in `kernel::vm` moved `hal`'s
 //!   text and `futex.wait-eagain` rose from 27.5 to 33.6 ns with the same instructions
-//!   executed. Release (LTO) is unchanged, byte for byte.
+//!   executed. The hints shorten the path (594 to 536 instructions; it still enters 32
+//!   functions, the inlined ones' callees now being the calls), and moving `hal`'s text
+//!   again with them in leaves the row where it is. Release's machine code is unchanged.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;

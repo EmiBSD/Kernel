@@ -89,7 +89,7 @@
 //!   `#[cfg_attr(debug_assertions, inline)]` (N8, decision 59's U12), with the bucket lock's
 //!   uncontended write path (`hal::sync::rwlock`'s note): in the dev profile they were calls
 //!   whose cost followed the code's placement (`futex.wait-eagain` 27.5 -> 33.6 ns after an
-//!   unrelated change, the same instructions executed). Release is unchanged.
+//!   unrelated change, the same instructions executed). Release's machine code is unchanged.
 
 use core::pin::{Pin, pin};
 use core::ptr;
