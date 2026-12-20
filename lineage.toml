@@ -12554,7 +12554,7 @@ rust = "sys/bsd/net/pf_table.rs"
 lz = ["sys/net/pf_table.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/radix.rs"]
-notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's radix tree (PfrRadix in pfvar.rs, each route's value its entry), inline RefCell trees in the table, borrowed per lookup and per walk step (pfr_walk, the tree's cursor); PfrKtable is no PfPoolItem (pool_init/pool_put direct), pfr_create_ktable writes the trees into the zeroed item, pfr_destroy_ktable empties them before pool_put; rn2ke (the leaf-to-entry cast) went with the node pairs; ke_key gives the key's bytes, pfr_rnh lends a tree; pfr_walktree takes the entry"
+notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's radix tree (PfrRadix in pfvar.rs, each route's value its entry), inline trees in the table, each `Rwlocked<PfrRadix>` (B1, 2026-11-24; a `RefCell` in the first cut), locked shared per lookup and per walk step (pfr_walk, the tree's cursor); PfrKtable is no PfPoolItem (pool_init/pool_put direct), pfr_create_ktable writes the trees into the zeroed item, pfr_destroy_ktable empties them before pool_put; rn2ke (the leaf-to-entry cast) went with the node pairs; ke_key gives the key's bytes, pfr_rnh lends a tree; pfr_walktree takes the entry"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2.rs"
@@ -12579,7 +12579,7 @@ rust = "sys/bsd/net/pfvar.rs"
 lz = ["sys/net/pfvar.rs"]
 status = "adapted"
 adapted_by = ["sys/bsd/sys/tree.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/radix.rs"]
-notes = "N6.7b1: pfrke_node went with pf's tables' move onto the kernel's radix tree (PfrRadix); pfrkt_ip4/pfrkt_ip6 are RefCell<PfrRadix>, the trees themselves"
+notes = "N6.7b1: pfrke_node went with pf's tables' move onto the kernel's radix tree (PfrRadix); pfrkt_ip4/pfrkt_ip6 are Rwlocked<PfrRadix> (RefCell in the first cut, B1), the trees themselves"
 
 [[module]]
 rust = "sys/bsd/net/pfvar_priv.rs"

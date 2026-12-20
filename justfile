@@ -735,7 +735,7 @@ smoke-net: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # `-T delete` (DIOCRDELADDRS), the test missing and the ping through with the rule still
 # loaded; then `pfctl -d` (DIOCSTOP) and the ping through again. The echoes print computed
 # markers, and the rule names its table through a shell variable, so that the expected lines
-# are not matched by the typed commands. Not part of `smoke`.
+# are not matched by the typed commands. One of `smokes`, so `smoke` runs it.
 smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-pf: no ramdisk image; run just userland first"; exit 1; }
