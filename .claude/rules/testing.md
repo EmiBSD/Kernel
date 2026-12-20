@@ -210,6 +210,9 @@ Always:
 - Decision 50: a slice ends with `just build` and `cargo check -p bsd --tests` (plus `cargo
   check -p kernel --benches --features doubles` when it touches the benches); `just test`
   and `just clippy` run once per milestone, in the close's compile-and-fix pass.
+  One amendment, decision 59's 5a-D7 (the user, 2026-12-20): a slice whose code is built but
+  not wired into the booting kernel (N8's pf and IPsec before N8.7's flip) runs its own crates'
+  host tests (`just cargo test -p <crate> <module>`) at its end, since no smoke reaches it.
 - Decision 44 (the user, 2026-10-18): from N4 to N9 only arm64 is built, booted and measured.
   xtask's `smoke`, `smoke2`, `smoke-all`, `diff-openbsd` and `bench` and the justfile's `build`,
   `clippy` and `ci-full` read `EMIBSD_ARCHS` (default `arm64`; N4.0 lands the switch); an amd64
