@@ -469,6 +469,10 @@
 //!   report goes to the process's terminal with `kernel::tty::uprintf` (N4.8b), as the C's
 //!   `uprintf`, with the addresses in plain hexadecimal as `%lx` prints them (LZ printed it
 //!   on the console, with `0x` prefixes: no `uprintf`).
+//! - [`VmMap::lock_read`] takes an `INTRSAFE` map's mutex through `lock_intr`, out of line in
+//!   the dev profile (N7 close): with the mutex's uncontended path inlined there
+//!   (`hal::sync::mutex`), the read path of every other map carried its prologue and the
+//!   `prim.map-lock-read` row rose from 6.0 to 7.6 ns; the release build is unchanged.
 
 use core::cmp::Ordering;
 use core::marker::PhantomData;
@@ -1767,10 +1771,16 @@ impl VmMap {
         }))
     }
 
+    /// An `INTRSAFE` map's mutex, out of line in the dev profile.
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn lock_intr(&self) -> MutexedGuard<'_, ()> {
+        self.mtx.lock()
+    }
+
     /// `vm_map_lock_read(map)` (`vm_map_lock_read_ln`): readers pass a busy map.
     pub fn lock_read(&self) -> MapGuard<'_> {
         let w = if self.is_intrsafe() {
-            AnyWitness::Intr(self.mtx.lock())
+            AnyWitness::Intr(self.lock_intr())
         } else {
             AnyWitness::Rw(RwWitness::Read(self.lock.read()))
         };
