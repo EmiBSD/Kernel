@@ -38,6 +38,8 @@ pub mod mbuf;
 #[forbid(unsafe_code)]
 pub mod pfkeyv2;
 #[forbid(unsafe_code)]
+pub mod pfvar;
+#[forbid(unsafe_code)]
 pub mod route;
 #[forbid(unsafe_code)]
 pub mod socket;
