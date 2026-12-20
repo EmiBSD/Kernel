@@ -492,6 +492,16 @@ N7.3d: the virtio transports are the kernel's, and the transport half of `bsd`'s
 | `bsd`'s registration of the kernel's `RANDOM` in `hal::bridges::RANDOM` (the slot `hal`'s ASID allocator and `hal::random` draw from; not a bridge, decision 39) | `sys/bsd/kern/hal_bridges.rs:448` | `hal_bridges_register` is the boot's one registration point; the kernel cannot register itself while its boot is `bsd`'s | N9 |
 | `G: ProcGlue` on `randomread`, `randomwrite` and `randomkqfilter`, only for `yield()` and the knote's type | `sys/kernel/dev/rnd.rs:935` | the scheduler's `yield` and `Knote<G>` are generic over the glue | with `ProcGlue` |
 
+## The security subsystems' wire structures (N8.0d)
+
+The data `pf(4)`, `pfsync(4)`, `pflow(4)`, `pflog(4)`, `wg(4)`, PF_KEY and IPsec share with
+userland is `sysdefs`'s since N8.0d, so the kernel's copies written beside `bsd`'s (U8) and
+`bsd`'s speak one ABI; `bsd`'s files re-export it under LZ's paths until they go.
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `sys/bsd/net/if_wg.rs`, a re-export of `sysdefs::net::if_wg` under LZ's path (`<net/if_wg.h>`'s constants, ioctls and structures), and `WgPeerEndpointStorage`, the trait that keeps `WgPeerEndpoint::as_storage` (it makes `bsd`'s own `SockaddrStorage`) | `sys/bsd/net/if_wg.rs:248` | the file's other half, the driver, is still `bsd`'s | N8.4b, with the file |
+
 ## Arriving
 
 Nothing announced.

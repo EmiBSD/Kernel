@@ -32,6 +32,8 @@ pub mod if_media;
 #[forbid(unsafe_code)]
 pub mod if_vlan_var;
 #[forbid(unsafe_code)]
+pub mod if_wg;
+#[forbid(unsafe_code)]
 pub mod mbuf;
 #[forbid(unsafe_code)]
 pub mod route;
