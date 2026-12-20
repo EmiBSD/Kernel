@@ -29,22 +29,6 @@
 #             pays it, when one is meant, goes in the comment above the row
 # The comment above each row says what implements it today.
 
-# The interrupt controllers' trait (struct interrupt_controller: ic_establish,
-# ic_establish_msi, ic_disestablish, ic_enable, ic_disable, ic_route, ic_cpu_enable,
-# ic_barrier, ic_set_wakeup), received by the kernel as a value (IcDesc::ops, N7.2a1). No bsd
-# implementer since N7.2a3: bsd's LegacyIc (one per legacy struct that arm_intr_register_fdt
-# registered) went with bsd's agintc, the last driver that registered one. Its implementers
-# are the kernel's (PreregIc, ampintc and its GICv2m frames, agintc and its ITS); the trait
-# stays as API. pciecam's barrier-only table never registered and went with bsd's pciecam
-# (N7.5d, with the adapter's Handle::Legacy, whose only maker it was); acpipci never used
-# Handle::Legacy (its MSI handle embedded a native one, and since N7.5d its interrupts are the
-# kernel's PciEstablished), so nothing of bsd's is left behind this row.
-# kernel::dev::arm64::intr::InterruptController
-[[bridge]]
-trait = "InterruptController"
-for = ["sys/kernel/dev/arm64/intr.rs"]
-paid_by = "N7"
-
 # bsd: pool_init/pool_get/pool_put, pr_nout, pr_npages (RawPool::npages, N5.9f2: vfs.fuse's
 # fusefs_pool_pages), pool_sethiwat and pool_cache_init (RawPool's
 # set_hiwat/cache_init, N3.4a: uvm_anon_init, amap_init) of sys/kern/subr_pool.rs, one pool per
@@ -117,16 +101,16 @@ paid_by = "N9"
 
 # bsd: uiomove over a Uio (sys/kern/kern_subr.rs; the Uio itself is kernel::file::uio's since
 # N4.3, bsd's alias in sys/sys/uio.rs), passed down by the glue's fo_read/fo_write as
-# &mut dyn UioMove; N3.5 S1: uio_rw (is_write) for uvm_io (kern.proc_args). N4.3: paid by
-# N7, with the last UIO_SYSSPACE builder (uiomove's kernel-address leg copies to an
-# address its builder vouched for, which no safe hal function may do; VFS, net, the
-# drivers and crypto type theirs in their slices). N4.7b: set_resid (ttwrite's give-back of
+# &mut dyn UioMove; N3.5 S1: uio_rw (is_write) for uvm_io (kern.proc_args). N4.7b: set_resid (ttwrite's give-back of
 # what it copied in but did not queue) for the terminal's read and write paths.
+# Paid by N9: the implementers are bsd's kern glue (vm_bsd.rs, tty.rs, subr_log.rs,
+# pipe_glue.rs), which N9.1 deletes; kern_sig, kern_descrip, vfs_vops and rtsock build their
+# UIO_SYSSPACE until N9.
 # kernel::file::uio::UioMove (re-exported by kernel::file::pipe)
 [[bridge]]
 trait = "UioMove"
 for = ["sys/kernel/file/pipe.rs", "sys/kernel/vm/io.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/ic/pluart.rs"]
-paid_by = "N7"
+paid_by = "N9"
 
 # bsd: what a file is open on and the calls the descriptors make into the subsystems still in
 # bsd (sys/kern/kern_descrip.rs, BsdFileGlue, the glue kernel::file and kernel::file::descrip are
@@ -476,15 +460,16 @@ paid_by = "N8"
 # (if_rtrequest, kernel::net::route's rtrequest and rtrequest_delete; a default body, the C's
 # if_rtrequest_dummy) and output (if_output, the kernel's if_output_ml; a default that panics,
 # the C's NULL), which LegacyNetDriver answers from the table since N6.3b2 (the route lent for
-# the call through sys/net/route.rs's as_static). Paid when the drivers move (N7: NetDevice,
-# decision 45). N7.3b: the first native hardware implementer, vio(4)'s VioCore
+# the call through sys/net/route.rs's as_static). N7.3b: the first native hardware implementer, vio(4)'s VioCore
 # (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
 # CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
+# Paid by N10: arm64's last users, the pseudo-interfaces (pflog, pfsync, wg, pflow, enc),
+# go at N8; amd64's dc, fxp, pcn, ne (IfnetLegacy/LegacyNetDriver, with LegacyMedia) at N10.
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"
 for = ["sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_var.rs"]
-paid_by = "N7"
+paid_by = "N10"
 
 # bsd: what if.c asks of the internet protocols (netinet, netinet6): arpintr, ipintr and
 # ip6intr for if_netisr, tcp_input_mlist for if_input_process, ipv4_input/ipv6_input and
@@ -549,7 +534,7 @@ paid_by = "N7"
 # N6.8's planning, so the row is not paid at N6.6b as once planned (N6.6a's inventory, G).
 # with_net_held stays on this row (D-6 of N6.6b: moving it onto the NetDriver bridge, as
 # planned once, would move a leg between two rows that both live and remove nothing); it goes
-# with NetDriver's output reshaped to carry the proof (N7), as docs/SCAFFOLDING.md's row says.
+# with NetDriver's output reshaped to carry the proof (N8), as docs/SCAFFOLDING.md's row says.
 # kernel::net::if_::Inet
 [[bridge]]
 trait = "Inet"
@@ -640,13 +625,14 @@ paid_by = "N8"
 # two functions: em, vmx, pcn, dc, dp8390/rtl80x9, fxp, re; vio's until N7.3b) and handed to
 # the kernel by ifmedia_init (N6.3a2, D-N6.3a-11). A value the kernel receives, a row while bsd
 # implements it (decision 39). N7.3b: vio(4)'s VioCore is the first native implementer outside
-# the tests (kernel::dev::pv::if_vio). Paid when the drivers move (N7: their NetDevice answers
-# both).
+# the tests (kernel::dev::pv::if_vio).
+# Paid by N10: LegacyMedia's callers are amd64's dc, fxp, pcn, dp8390/rtl80x9; arm64
+# compiles no implementer.
 # kernel::net::if_media::MediaCallbacks
 [[bridge]]
 trait = "MediaCallbacks"
 for = ["sys/kernel/net/if_media.rs"]
-paid_by = "N7"
+paid_by = "N10"
 
 # bsd: the machine's cfdata[]/cfroots[]/mainbus_cd, its device_register, boothowto and rootvp
 # for the kernel's autoconfiguration (N7.1a), implemented by sys/kern/subr_autoconf.rs's
@@ -663,18 +649,20 @@ paid_by = "N9"
 # bsd: every legacy driver's attachment, `impl DriverOps for Cfdata` in
 # sys/kern/subr_autoconf.rs (the shim: ca_match/ca_attach/ca_detach/ca_activate over the
 # legacy header, the zeroed softc of ca_devsize, the dv_flags and cd_devs mirrors). The trait
-# is API and stays; the row goes when the last legacy driver implements it natively (N7.14;
-# N10 for amd64's if U3 is taken). N7.2b1b: the first native implementers, the kernel's
+# is API and stays; the row goes when the last legacy driver implements it natively.
+# N7.2b1b: the first native implementers, the kernel's
 # mainbus and simplebus (kernel::dev::arm64), named by cfdata[] rows 0 and 12 (Cfdata::native).
 # N7.2b2a: psci(4) (kernel::dev::fdt::psci, row 29), efi(4) (kernel::dev::arm64::efi_machdep,
 # row 8). N7.3a: viornd(4) (kernel::dev::pv::viornd, row 71), the first child of a legacy bus,
 # and viomb(4) (kernel::dev::pv::viomb, row 70). N7.3b: vio(4) (kernel::dev::pv::if_vio,
 # row 4).
+# Paid by N10: the last users are amd64's 106 legacy rows (`impl DriverOps for Cfdata`,
+# subr_autoconf.rs); the arm64 half, the shim itself, goes at N9 with subr_autoconf.rs.
 # kernel::dev::device::DriverOps
 [[bridge]]
 trait = "DriverOps"
 for = ["sys/kernel/dev/autoconf.rs"]
-paid_by = "N7"
+paid_by = "N10"
 
 # bsd: `impl UkcTables for UkcIoconf` in sys/machine/autoconf.rs, handed to user_config by
 # cpu_startup under `boot -c` (N7.1c): ioconf.c's cfdata[]/cfroots[]/pdevinit[] and names as
