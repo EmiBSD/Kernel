@@ -604,52 +604,62 @@ crate::abi_pod!(IpMreqn {
 });
 
 /// `IN_CLASSA(i)`: whether network-order address `i` is class A.
+#[inline]
 pub const fn in_classa(i: u32) -> bool {
     i & htonl(0x8000_0000) == htonl(0x0000_0000)
 }
 
 /// `IN_CLASSB(i)`: whether network-order address `i` is class B.
+#[inline]
 pub const fn in_classb(i: u32) -> bool {
     i & htonl(0xc000_0000) == htonl(0x8000_0000)
 }
 
 /// `IN_CLASSC(i)`: whether network-order address `i` is class C.
+#[inline]
 pub const fn in_classc(i: u32) -> bool {
     i & htonl(0xe000_0000) == htonl(0xc000_0000)
 }
 
 /// `IN_CLASSD(i)`: whether network-order address `i` is class D (multicast).
+#[inline]
 pub const fn in_classd(i: u32) -> bool {
     i & htonl(0xf000_0000) == htonl(0xe000_0000)
 }
 
 /// `IN_MULTICAST(i)`: whether network-order address `i` is multicast.
+#[inline]
 pub const fn in_multicast(i: u32) -> bool {
     in_classd(i)
 }
 
 /// `IN_RFC3021_SUBNET(n)`: whether netmask `n` is a /31.
+#[inline]
 pub const fn in_rfc3021_subnet(n: u32) -> bool {
     n & IN_RFC3021_NET == IN_RFC3021_NET
 }
 
 /// `IN_EXPERIMENTAL(i)`: whether network-order address `i` is in 240.0.0.0/4.
+#[inline]
 pub const fn in_experimental(i: u32) -> bool {
     i & htonl(0xf000_0000) == htonl(0xf000_0000)
 }
 
 /// `IN_BADCLASS(i)`: whether network-order address `i` is in 240.0.0.0/4.
+#[inline]
 pub const fn in_badclass(i: u32) -> bool {
     i & htonl(0xf000_0000) == htonl(0xf000_0000)
 }
 
 /// `IN_LOCAL_GROUP(i)`: whether network-order address `i` is in 224.0.0.0/24.
+#[inline]
 pub const fn in_local_group(i: u32) -> bool {
     i & htonl(0xffff_ff00) == htonl(0xe000_0000)
 }
 
 /// `IN_CLASSFULBROADCAST(i, b)`: whether `i` is the classful broadcast address of `b`, both
 /// network order.
+#[inline]
 pub const fn in_classfulbroadcast(i: u32, b: u32) -> bool {
     (in_classc(b) && (b | IN_CLASSC_HOST) == i)
         || (in_classb(b) && (b | IN_CLASSB_HOST) == i)
@@ -657,11 +667,13 @@ pub const fn in_classfulbroadcast(i: u32, b: u32) -> bool {
 }
 
 /// `in_hosteq(s, t)`: whether two addresses are equal.
+#[inline]
 pub const fn in_hosteq(s: InAddr, t: InAddr) -> bool {
     s.s_addr == t.s_addr
 }
 
 /// `in_nullhost(x)`: whether `x` is `INADDR_ANY`.
+#[inline]
 pub const fn in_nullhost(x: InAddr) -> bool {
     x.s_addr == INADDR_ANY
 }

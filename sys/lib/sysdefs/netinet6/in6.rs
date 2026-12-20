@@ -457,6 +457,7 @@ crate::abi_pod!(In6Addr { s6_addr: [u8; 16] });
 
 impl In6Addr {
     /// The address of the 16 bytes `b`.
+    #[inline]
     pub const fn new(b: [u8; 16]) -> Self {
         Self { s6_addr: b }
     }
@@ -538,6 +539,7 @@ crate::abi_pod!(SockaddrIn6 {
 
 impl SockaddrIn6 {
     /// An all-zero socket address, usable in `const` contexts.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             sin6_len: 0,
@@ -551,6 +553,7 @@ impl SockaddrIn6 {
 
     /// A socket address of `addr` with its length and family set, as the C code fills one
     /// (`sin6_len = sizeof(sin6); sin6_family = AF_INET6; sin6_addr = addr`).
+    #[inline]
     pub const fn with_addr(addr: In6Addr) -> Self {
         Self {
             sin6_len: size_of::<SockaddrIn6>() as u8,

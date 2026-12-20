@@ -72,21 +72,25 @@ pub struct Sigval(usize);
 
 impl Sigval {
     /// A `sigval` whose `sival_ptr` is `ptr` (a user address).
+    #[inline]
     pub const fn from_ptr(ptr: usize) -> Self {
         Self(ptr)
     }
 
     /// A `sigval` whose `sival_int` is `v`.
+    #[inline]
     pub const fn from_int(v: i32) -> Self {
         Self(v as u32 as usize)
     }
 
     /// `sival_ptr`: pointer value.
+    #[inline]
     pub const fn sival_ptr(self) -> usize {
         self.0
     }
 
     /// `sival_int`: integer value.
+    #[inline]
     pub const fn sival_int(self) -> i32 {
         self.0 as u32 as i32
     }
@@ -94,11 +98,13 @@ impl Sigval {
 
 /// `SI_FROMUSER(sip)`: negative signal codes are reserved for future use for user generated
 /// signals.
+#[inline]
 pub const fn si_fromuser(si: &Siginfo) -> bool {
     si.si_code <= 0
 }
 
 /// `SI_FROMKERNEL(sip)`.
+#[inline]
 pub const fn si_fromkernel(si: &Siginfo) -> bool {
     si.si_code > 0
 }
@@ -228,6 +234,7 @@ pub struct Siginfo {
 
 impl Siginfo {
     /// An all-zero `siginfo_t` (`memset(si, 0, sizeof(*si))`).
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             si_signo: 0,
@@ -239,107 +246,128 @@ impl Siginfo {
     }
 
     /// The low 32 bits of a union word, as the `int` the C stores there.
+    #[inline]
     const fn lo(&self, word: usize) -> i32 {
         self.data[word] as u32 as i32
     }
 
     /// The high 32 bits of a union word, as the `int` the C stores there.
+    #[inline]
     const fn hi(&self, word: usize) -> i32 {
         (self.data[word] >> 32) as u32 as i32
     }
 
     /// Stores `v` in the low 32 bits of a union word.
+    #[inline]
     const fn set_lo(&mut self, word: usize, v: i32) {
         self.data[word] = (self.data[word] & !0xffff_ffff) | (v as u32 as u64);
     }
 
     /// Stores `v` in the high 32 bits of a union word.
+    #[inline]
     const fn set_hi(&mut self, word: usize, v: i32) {
         self.data[word] = (self.data[word] & 0xffff_ffff) | ((v as u32 as u64) << 32);
     }
 
     /// `si_pid` (`_data._proc._pid`): process ID.
+    #[inline]
     pub const fn si_pid(&self) -> i32 {
         self.lo(0)
     }
 
     /// Sets `si_pid`.
+    #[inline]
     pub const fn set_si_pid(&mut self, pid: i32) {
         self.set_lo(0, pid);
     }
 
     /// `si_uid` (`_data._proc._uid`).
+    #[inline]
     pub const fn si_uid(&self) -> u32 {
         self.hi(0) as u32
     }
 
     /// Sets `si_uid`.
+    #[inline]
     pub const fn set_si_uid(&mut self, uid: u32) {
         self.set_hi(0, uid as i32);
     }
 
     /// `si_value` (`_data._proc._pdata._kill._value`).
+    #[inline]
     pub const fn si_value(&self) -> Sigval {
         Sigval::from_ptr(self.data[1] as usize)
     }
 
     /// Sets `si_value`.
+    #[inline]
     pub const fn set_si_value(&mut self, v: Sigval) {
         self.data[1] = v.sival_ptr() as u64;
     }
 
     /// `si_utime` (`_data._proc._pdata._cld._utime`).
+    #[inline]
     pub const fn si_utime(&self) -> i64 {
         self.data[1] as i64
     }
 
     /// Sets `si_utime`.
+    #[inline]
     pub const fn set_si_utime(&mut self, t: i64) {
         self.data[1] = t as u64;
     }
 
     /// `si_stime` (`_data._proc._pdata._cld._stime`).
+    #[inline]
     pub const fn si_stime(&self) -> i64 {
         self.data[2] as i64
     }
 
     /// Sets `si_stime`.
+    #[inline]
     pub const fn set_si_stime(&mut self, t: i64) {
         self.data[2] = t as u64;
     }
 
     /// `si_status` (`_data._proc._pdata._cld._status`).
+    #[inline]
     pub const fn si_status(&self) -> i32 {
         self.lo(3)
     }
 
     /// Sets `si_status`.
+    #[inline]
     pub const fn set_si_status(&mut self, status: i32) {
         self.set_lo(3, status);
     }
 
     /// `si_addr` (`_data._fault._addr`): faulting address.
+    #[inline]
     pub const fn si_addr(&self) -> usize {
         self.data[0] as usize
     }
 
     /// Sets `si_addr`.
+    #[inline]
     pub const fn set_si_addr(&mut self, addr: usize) {
         self.data[0] = addr as u64;
     }
 
     /// `si_trapno` (`_data._fault._trapno`): illegal trap number.
+    #[inline]
     pub const fn si_trapno(&self) -> i32 {
         self.lo(1)
     }
 
     /// Sets `si_trapno`.
+    #[inline]
     pub const fn set_si_trapno(&mut self, trapno: i32) {
         self.set_lo(1, trapno);
     }
 }
 
 impl Default for Siginfo {
+    #[inline]
     fn default() -> Self {
         Self::zeroed()
     }

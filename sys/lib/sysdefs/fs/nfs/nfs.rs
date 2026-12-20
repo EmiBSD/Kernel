@@ -324,6 +324,7 @@ impl Nfsstats {
 }
 
 impl Default for Nfsstats {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }

@@ -188,12 +188,14 @@ crate::abi_pod!(SrCryptoKdfinfo {
 impl SrCryptoKdfinfo {
     /// `genkdf` (`_kdfhint.generic`).
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn genkdf(&self) -> &SrCryptoGenkdf {
         &self._kdfhint.generic
     }
 
     /// `pbkdf` (`_kdfhint.pbkdf`).
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn pbkdf(&self) -> &SrCryptoPbkdf {
         &self._kdfhint
     }
@@ -368,12 +370,14 @@ crate::abi_pod!(SrMetadata {
 impl SrMetadata {
     /// `ssdi` (`_sdd_invariant`).
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn ssdi(&self) -> &SrMetaInvariant {
         &self._sdd_invariant
     }
 
     /// `ssdi` (`_sdd_invariant`), to change.
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn ssdi_mut(&mut self) -> &mut SrMetaInvariant {
         &mut self._sdd_invariant
     }
@@ -427,12 +431,14 @@ crate::abi_pod!(SrMetaChunk {
 impl SrMetaChunk {
     /// `scmi` (`_scm_invariant`).
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn scmi(&self) -> &SrMetaChunkInvariant {
         &self._scm_invariant
     }
 
     /// `scmi` (`_scm_invariant`), to change.
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn scmi_mut(&mut self) -> &mut SrMetaChunkInvariant {
         &mut self._scm_invariant
     }
@@ -542,6 +548,7 @@ crate::abi_pod!(SrMetaCrypto {
 impl SrMetaCrypto {
     /// `chk_hmac_sha1` (`_scm_chk.chk_hmac_sha1`), read.
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn chk_hmac_sha1(&self) -> SrCryptoChkHmacSha1 {
         let mut c = SrCryptoChkHmacSha1::default();
         c.sch_mac.copy_from_slice(&self._scm_chk[..20]);
@@ -551,6 +558,7 @@ impl SrMetaCrypto {
     /// `chk_hmac_sha1` (`_scm_chk.chk_hmac_sha1`), written; the union's other bytes are
     /// left as they are.
     #[allow(clippy::used_underscore_binding, reason = "the C's member name")]
+    #[inline]
     pub fn set_chk_hmac_sha1(&mut self, c: &SrCryptoChkHmacSha1) {
         self._scm_chk[..20].copy_from_slice(&c.sch_mac);
     }

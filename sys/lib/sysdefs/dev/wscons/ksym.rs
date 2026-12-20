@@ -1329,12 +1329,14 @@ pub const KB_COLEMAK: u32 = 0x02000000;
 pub const KB_DEFAULT: u32 = 0x80000000;
 
 /// `KS_KEYCODE(v)`: the keysym that stands for the raw key code `v`.
+#[inline]
 pub const fn ks_keycode(v: u32) -> u32 {
     v | 0xe000
 }
 
 /// `KS_GROUP(k)`: the group of keysym `k`: dead accents, ASCII, key codes, or one of the
 /// private groups (modifiers, keypad, function, command, internal).
+#[inline]
 pub const fn ks_group(k: u32) -> u32 {
     if k >= 0x0300 && k < 0x0370 {
         KS_GROUP_Dead
@@ -1348,6 +1350,7 @@ pub const fn ks_group(k: u32) -> u32 {
 }
 
 /// `KS_VALUE(k)`: the value of keysym `k` within its group.
+#[inline]
 pub const fn ks_value(k: u32) -> u32 {
     if k & 0xf000 == 0xe000 {
         k & 0x0fff
@@ -1359,11 +1362,13 @@ pub const fn ks_value(k: u32) -> u32 {
 }
 
 /// `KB_ENCODING(e)`: the encoding of layout `e`.
+#[inline]
 pub const fn kb_encoding(e: u32) -> u32 {
     e & 0x0000_ff00
 }
 
 /// `KB_VARIANT(e)`: the variant bits of layout `e`.
+#[inline]
 pub const fn kb_variant(e: u32) -> u32 {
     e & 0xffff_00ff
 }

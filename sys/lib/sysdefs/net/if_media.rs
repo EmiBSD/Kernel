@@ -837,43 +837,51 @@ pub static IFMEDIA_BAUDRATE_DESCRIPTIONS: [IfmediaBaudrate; 140] = [
 ];
 
 /// `IFM_TYPE(x)`: the network type of a media word.
+#[inline]
 pub const fn ifm_type(x: u64) -> u64 {
     x & IFM_NMASK
 }
 
 /// `IFM_SUBTYPE(x)`: the media sub-type of a media word.
+#[inline]
 pub const fn ifm_subtype(x: u64) -> u64 {
     x & IFM_TMASK
 }
 
 /// `IFM_INST(x)`: the instance of a media word.
+#[inline]
 pub const fn ifm_inst(x: u64) -> u64 {
     (x & IFM_IMASK) >> IFM_ISHIFT
 }
 
 /// `IFM_OPTIONS(x)`: the type-specific and global options of a media word.
+#[inline]
 pub const fn ifm_options(x: u64) -> u64 {
     x & (IFM_OMASK | IFM_GMASK)
 }
 
 /// `IFM_MODE(x)`: the mode of a media word.
+#[inline]
 pub const fn ifm_mode(x: u64) -> u64 {
     x & IFM_MMASK
 }
 
 /// `IFM_MAKEWORD(type, subtype, options, instance)`: a media word from its parts (the
 /// operating mode is not included, as in C).
+#[inline]
 pub const fn ifm_makeword(type_: u64, subtype: u64, options: u64, instance: u64) -> u64 {
     type_ | subtype | options | (instance << IFM_ISHIFT)
 }
 
 /// `IFM_TYPE_MATCH(dt, t)`: whether the description word `dt` applies to the network type of
 /// `t` (a description without a type applies to all).
+#[inline]
 pub const fn ifm_type_match(dt: u64, t: u64) -> bool {
     ifm_type(dt) == 0 || ifm_type(dt) == ifm_type(t)
 }
 
 /// `{ word, baudrate }` of `IFM_BAUDRATE_DESCRIPTIONS`.
+#[inline]
 const fn br(ifmb_word: u64, ifmb_baudrate: u64) -> IfmediaBaudrate {
     IfmediaBaudrate {
         ifmb_word,

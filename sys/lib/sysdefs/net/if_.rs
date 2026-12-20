@@ -882,26 +882,31 @@ pub const IFT_MBIM: u8 = 0xfa;
 pub const IFT_WIREGUARD: u8 = 0xfb;
 
 /// The `i16` at the start of a union's bytes.
+#[inline]
 const fn ru_i16(b: &[u8]) -> i16 {
     i16::from_ne_bytes([b[0], b[1]])
 }
 
 /// The `i32` at the start of a union's bytes.
+#[inline]
 const fn ru_i32(b: &[u8]) -> i32 {
     i32::from_ne_bytes([b[0], b[1], b[2], b[3]])
 }
 
 /// The `u32` at the start of a union's bytes.
+#[inline]
 const fn ru_u32(b: &[u8]) -> u32 {
     u32::from_ne_bytes([b[0], b[1], b[2], b[3]])
 }
 
 /// The `i64` at the start of a union's bytes.
+#[inline]
 const fn ru_i64(b: &[u8]) -> i64 {
     i64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
 /// The `u64` at the start of a union's bytes.
+#[inline]
 const fn ru_u64(b: &[u8]) -> u64 {
     u64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
@@ -922,6 +927,7 @@ const fn ru_sockaddr(b: &[u8]) -> Sockaddr {
 }
 
 /// `sa`'s 16 bytes written at the start of a union's bytes.
+#[inline]
 fn put_sockaddr(b: &mut [u8], sa: &Sockaddr) {
     b[0] = sa.sa_len;
     b[1] = sa.sa_family;
@@ -1327,11 +1333,13 @@ crate::abi_pod!(IfgReq {
 
 impl IfgReq {
     /// `ifgrq_group`.
+    #[inline]
     pub fn ifgrq_group(&self) -> &[u8; IFNAMSIZ] {
         &self.ifgrq_ifgrqu
     }
 
     /// `ifgrq_member`.
+    #[inline]
     pub fn ifgrq_member(&self) -> &[u8; IFNAMSIZ] {
         &self.ifgrq_ifgrqu
     }
@@ -1373,21 +1381,25 @@ crate::abi_pod!(Ifgroupreq {
 
 impl Ifgroupreq {
     /// `ifgr_group`.
+    #[inline]
     pub fn ifgr_group(&self) -> &[u8; IFNAMSIZ] {
         &self.ifgr_ifgru
     }
 
     /// `ifgr_group`, to write.
+    #[inline]
     pub fn ifgr_group_mut(&mut self) -> &mut [u8; IFNAMSIZ] {
         &mut self.ifgr_ifgru
     }
 
     /// `ifgr_groups`: the user address of the [`IfgReq`] array.
+    #[inline]
     pub fn ifgr_groups(&self) -> u64 {
         ru_u64(&self.ifgr_ifgru)
     }
 
     /// `ifgr_attrib`.
+    #[inline]
     pub fn ifgr_attrib(&self) -> IfgAttrib {
         IfgAttrib {
             ifg_carp_demoted: ru_i32(&self.ifgr_ifgru),
@@ -1395,6 +1407,7 @@ impl Ifgroupreq {
     }
 
     /// Sets `ifgr_attrib`.
+    #[inline]
     pub fn set_ifgr_attrib(&mut self, a: IfgAttrib) {
         self.ifgr_ifgru[..4].copy_from_slice(&a.ifg_carp_demoted.to_ne_bytes());
     }
@@ -1436,6 +1449,7 @@ crate::abi_pod!(Ifreq {
 
 impl Ifreq {
     /// An all-zero request.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             ifr_name: [0; IFNAMSIZ],
@@ -1444,31 +1458,37 @@ impl Ifreq {
     }
 
     /// `ifr_addr`: address.
+    #[inline]
     pub const fn ifr_addr(&self) -> Sockaddr {
         ru_sockaddr(&self.ifr_ifru)
     }
 
     /// Sets `ifr_addr`.
+    #[inline]
     pub fn set_ifr_addr(&mut self, sa: &Sockaddr) {
         put_sockaddr(&mut self.ifr_ifru, sa);
     }
 
     /// `ifr_dstaddr`: other end of p-to-p link.
+    #[inline]
     pub const fn ifr_dstaddr(&self) -> Sockaddr {
         ru_sockaddr(&self.ifr_ifru)
     }
 
     /// Sets `ifr_dstaddr`.
+    #[inline]
     pub fn set_ifr_dstaddr(&mut self, sa: &Sockaddr) {
         put_sockaddr(&mut self.ifr_ifru, sa);
     }
 
     /// `ifr_broadaddr`: broadcast address.
+    #[inline]
     pub const fn ifr_broadaddr(&self) -> Sockaddr {
         ru_sockaddr(&self.ifr_ifru)
     }
 
     /// Sets `ifr_broadaddr`.
+    #[inline]
     pub fn set_ifr_broadaddr(&mut self, sa: &Sockaddr) {
         put_sockaddr(&mut self.ifr_ifru, sa);
     }
@@ -1529,16 +1549,19 @@ crate::abi_pod!(Ifaliasreq {
 
 impl Ifaliasreq {
     /// `ifra_addr`.
+    #[inline]
     pub const fn ifra_addr(&self) -> Sockaddr {
         ru_sockaddr(&self.ifra_ifrau)
     }
 
     /// Sets `ifra_addr`.
+    #[inline]
     pub fn set_ifra_addr(&mut self, sa: &Sockaddr) {
         put_sockaddr(&mut self.ifra_ifrau, sa);
     }
 
     /// `ifra_broadaddr`: the `ifra_dstaddr` member.
+    #[inline]
     pub const fn ifra_broadaddr(&self) -> &Sockaddr {
         &self.ifra_dstaddr
     }
@@ -1616,11 +1639,13 @@ crate::abi_pod!(Ifconf {
 
 impl Ifconf {
     /// `ifc_buf`: buffer address.
+    #[inline]
     pub const fn ifc_buf(&self) -> u64 {
         self.ifc_ifcu
     }
 
     /// `ifc_req`: array of structures returned (the same address).
+    #[inline]
     pub const fn ifc_req(&self) -> u64 {
         self.ifc_ifcu
     }
@@ -1743,6 +1768,7 @@ pub const SDL_DATA_OFFSET: usize = core::mem::offset_of!(SockaddrDl, sdl_data);
 impl SockaddrDl {
     /// `LLADDR(s)`: the link-level address of the `sockaddr_dl` whose bytes `sdl` holds (its
     /// `sdl_alen` bytes after the name); `None` when `sdl` is shorter than the header says.
+    #[inline]
     pub fn lladdr(sdl: &[u8]) -> Option<&[u8]> {
         let nlen = usize::from(*sdl.get(5)?);
         let alen = usize::from(*sdl.get(6)?);
@@ -1751,6 +1777,7 @@ impl SockaddrDl {
     }
 
     /// `LLADDR(s)`, to write.
+    #[inline]
     pub fn lladdr_mut(sdl: &mut [u8]) -> Option<&mut [u8]> {
         let nlen = usize::from(*sdl.get(5)?);
         let alen = usize::from(*sdl.get(6)?);
@@ -1778,6 +1805,7 @@ pub const LINK_STATE_DESCRIPTIONS: &[IfStatusDescription] = &[
 ];
 
 /// One entry of [`LINK_STATE_DESCRIPTIONS`].
+#[inline]
 const fn lsd(ifs_type: u8, ifs_state: u8, ifs_string: &'static [u8]) -> IfStatusDescription {
     IfStatusDescription {
         ifs_type,
@@ -1787,37 +1815,44 @@ const fn lsd(ifs_type: u8, ifs_state: u8, ifs_string: &'static [u8]) -> IfStatus
 }
 
 /// `IFQ_PRIO2TOS(p)`: a queue priority as the precedence bits of an IP type of service.
+#[inline]
 pub const fn ifq_prio2tos(p: u32) -> u32 {
     p << 5
 }
 
 /// `IFQ_TOS2PRIO(t)`: the queue priority of an IP type of service.
+#[inline]
 pub const fn ifq_tos2prio(t: u32) -> u32 {
     t >> 5
 }
 
 /// `LINK_STATE_IS_UP(s)`: whether link state `s` counts as up (unknown does).
+#[inline]
 pub const fn link_state_is_up(s: u8) -> bool {
     s >= LINK_STATE_UP || s == LINK_STATE_UNKNOWN
 }
 
 /// `LINK_STATE_DESC_MATCH(ifs, t, s)`: whether description `ifs` applies to type `t` in state
 /// `s`.
+#[inline]
 pub const fn link_state_desc_match(ifs: &IfStatusDescription, t: u8, s: u8) -> bool {
     (ifs.ifs_type == t || ifs.ifs_type == 0) && ifs.ifs_state == s
 }
 
 /// `IF_Kbps(x)`: kilobits/sec.
+#[inline]
 pub const fn if_kbps(x: u64) -> u64 {
     x * 1000
 }
 
 /// `IF_Mbps(x)`: megabits/sec.
+#[inline]
 pub const fn if_mbps(x: u64) -> u64 {
     if_kbps(x * 1000)
 }
 
 /// `IF_Gbps(x)`: gigabits/sec.
+#[inline]
 pub const fn if_gbps(x: u64) -> u64 {
     if_mbps(x * 1000)
 }

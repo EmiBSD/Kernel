@@ -404,21 +404,25 @@ impl IpTimestamp {
     }
 
     /// `ipt_flg`: flags, see `IPOPT_TS_*`.
+    #[inline]
     pub const fn ipt_flg(&self) -> u8 {
         self.ipt_oflwflg & 0x0f
     }
 
     /// Sets `ipt_flg`.
+    #[inline]
     pub fn set_ipt_flg(&mut self, flg: u8) {
         self.ipt_oflwflg = (self.ipt_oflwflg & 0xf0) | (flg & 0x0f);
     }
 
     /// `ipt_oflw`: overflow counter.
+    #[inline]
     pub const fn ipt_oflw(&self) -> u8 {
         self.ipt_oflwflg >> 4
     }
 
     /// Sets `ipt_oflw`.
+    #[inline]
     pub fn set_ipt_oflw(&mut self, oflw: u8) {
         self.ipt_oflwflg = (self.ipt_oflwflg & 0x0f) | (oflw << 4);
     }
@@ -451,16 +455,19 @@ crate::abi_pod!(Ippseudo {
 });
 
 /// `IPOPT_COPIED(o)`: the option's copied flag.
+#[inline]
 pub const fn ipopt_copied(o: u8) -> u8 {
     o & 0x80
 }
 
 /// `IPOPT_CLASS(o)`: the option's class.
+#[inline]
 pub const fn ipopt_class(o: u8) -> u8 {
     o & 0x60
 }
 
 /// `IPOPT_NUMBER(o)`: the option's number.
+#[inline]
 pub const fn ipopt_number(o: u8) -> u8 {
     o & 0x1f
 }

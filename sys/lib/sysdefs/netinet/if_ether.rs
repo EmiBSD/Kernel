@@ -257,26 +257,31 @@ crate::abi_pod!(EtherArp {
 
 impl EtherArp {
     /// `arp_hrd`: format of hardware address, network order.
+    #[inline]
     pub const fn arp_hrd(&self) -> u16 {
         self.ea_hdr.ar_hrd
     }
 
     /// `arp_pro`: format of protocol address, network order.
+    #[inline]
     pub const fn arp_pro(&self) -> u16 {
         self.ea_hdr.ar_pro
     }
 
     /// `arp_hln`: length of hardware address.
+    #[inline]
     pub const fn arp_hln(&self) -> u8 {
         self.ea_hdr.ar_hln
     }
 
     /// `arp_pln`: length of protocol address.
+    #[inline]
     pub const fn arp_pln(&self) -> u8 {
         self.ea_hdr.ar_pln
     }
 
     /// `arp_op`: operation, network order.
+    #[inline]
     pub const fn arp_op(&self) -> u16 {
         self.ea_hdr.ar_op
     }
@@ -321,51 +326,61 @@ pub const RTF_USETRAILERS: u32 = RTF_PROTO1;
 pub const RTF_PERMANENT_ARP: u32 = RTF_PROTO3;
 
 /// `EVL_VLANOFTAG(tag)`: the VLAN id of a (host-order) tag.
+#[inline]
 pub const fn evl_vlanoftag(tag: u16) -> u16 {
     tag & EVL_VLID_MASK
 }
 
 /// `EVL_PRIOFTAG(tag)`: the priority of a (host-order) tag.
+#[inline]
 pub const fn evl_prioftag(tag: u16) -> u16 {
     (tag >> EVL_PRIO_BITS) & 7
 }
 
 /// `ETHER_IS_MULTICAST(addr)`: whether the address is multicast (or broadcast).
+#[inline]
 pub const fn ether_is_multicast(addr: &[u8; ETHER_ADDR_LEN]) -> bool {
     addr[0] & 0x01 != 0
 }
 
 /// `ETHER_IS_BROADCAST(addr)`: whether the address is ff:ff:ff:ff:ff:ff.
+#[inline]
 pub const fn ether_is_broadcast(addr: &[u8; ETHER_ADDR_LEN]) -> bool {
     (addr[0] & addr[1] & addr[2] & addr[3] & addr[4] & addr[5]) == 0xff
 }
 
 /// `ETHER_IS_ANYADDR(addr)`: whether the address is 00:00:00:00:00:00.
+#[inline]
 pub const fn ether_is_anyaddr(addr: &[u8; ETHER_ADDR_LEN]) -> bool {
     (addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0x00
 }
 
 /// `ETHER_IS_EQ(a1, a2)`: whether the two addresses are equal.
+#[inline]
 pub fn ether_is_eq(a1: &[u8; ETHER_ADDR_LEN], a2: &[u8; ETHER_ADDR_LEN]) -> bool {
     a1 == a2
 }
 
 /// `ETH64_IS_MULTICAST(e64)`: whether the address, as a 48-bit integer, is multicast.
+#[inline]
 pub const fn eth64_is_multicast(e64: u64) -> bool {
     e64 & 0x0100_0000_0000 != 0
 }
 
 /// `ETH64_IS_BROADCAST(e64)`.
+#[inline]
 pub const fn eth64_is_broadcast(e64: u64) -> bool {
     e64 == 0xffff_ffff_ffff
 }
 
 /// `ETH64_IS_ANYADDR(e64)`.
+#[inline]
 pub const fn eth64_is_anyaddr(e64: u64) -> bool {
     e64 == 0x0000_0000_0000
 }
 
 /// `ETH64_IS_8021_RSVD(e64)`: whether the address is in the IEEE 802.1 reserved range.
+#[inline]
 pub const fn eth64_is_8021_rsvd(e64: u64) -> bool {
     (e64 & ETH64_8021_RSVD_MASK) == ETH64_8021_RSVD_PREFIX
 }

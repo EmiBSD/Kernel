@@ -192,11 +192,13 @@ macro_rules! address_types {
 
         impl $addr {
             /// Wraps a raw address.
+            #[inline]
             pub const fn new(addr: usize) -> Self {
                 Self(addr)
             }
 
             /// The raw address.
+            #[inline]
             pub const fn as_usize(self) -> usize {
                 self.0
             }
@@ -204,11 +206,13 @@ macro_rules! address_types {
 
         impl $size {
             /// Wraps a raw byte count.
+            #[inline]
             pub const fn new(size: usize) -> Self {
                 Self(size)
             }
 
             /// The raw byte count.
+            #[inline]
             pub const fn as_usize(self) -> usize {
                 self.0
             }
@@ -217,6 +221,7 @@ macro_rules! address_types {
         impl core::ops::Add<$size> for $addr {
             type Output = $addr;
 
+            #[inline]
             fn add(self, rhs: $size) -> $addr {
                 $addr(self.0 + rhs.0)
             }
@@ -225,6 +230,7 @@ macro_rules! address_types {
         impl core::ops::Sub<$size> for $addr {
             type Output = $addr;
 
+            #[inline]
             fn sub(self, rhs: $size) -> $addr {
                 $addr(self.0 - rhs.0)
             }
@@ -233,6 +239,7 @@ macro_rules! address_types {
         impl core::ops::Sub<$addr> for $addr {
             type Output = $size;
 
+            #[inline]
             fn sub(self, rhs: $addr) -> $size {
                 $size(self.0 - rhs.0)
             }
@@ -241,6 +248,7 @@ macro_rules! address_types {
         impl core::ops::Add for $size {
             type Output = $size;
 
+            #[inline]
             fn add(self, rhs: $size) -> $size {
                 $size(self.0 + rhs.0)
             }
@@ -249,30 +257,35 @@ macro_rules! address_types {
         impl core::ops::Sub for $size {
             type Output = $size;
 
+            #[inline]
             fn sub(self, rhs: $size) -> $size {
                 $size(self.0 - rhs.0)
             }
         }
 
         impl core::fmt::Debug for $addr {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(f, "{}({:#x})", stringify!($addr), self.0)
             }
         }
 
         impl core::fmt::Debug for $size {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(f, "{}({:#x})", stringify!($size), self.0)
             }
         }
 
         impl core::fmt::LowerHex for $addr {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 core::fmt::LowerHex::fmt(&self.0, f)
             }
         }
 
         impl core::fmt::LowerHex for $size {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 core::fmt::LowerHex::fmt(&self.0, f)
             }
@@ -295,17 +308,20 @@ address_types! {
 }
 
 /// `major(x)`: the major number (8 bits) of a device number.
+#[inline]
 pub const fn major(dev: Dev) -> u32 {
     ((dev as u32) >> 8) & 0xff
 }
 
 /// `minor(x)`: the minor number (24 bits, stored around the major byte) of a device number.
+#[inline]
 pub const fn minor(dev: Dev) -> u32 {
     let x = dev as u32;
     (x & 0xff) | ((x & 0xffff_0000) >> 8)
 }
 
 /// `makedev(x, y)`: the device number with major `x` and minor `y`.
+#[inline]
 pub const fn makedev(major: u32, minor: u32) -> Dev {
     (((major & 0xff) << 8) | (minor & 0xff) | ((minor & 0x00ff_ff00) << 8)) as Dev
 }
@@ -314,23 +330,27 @@ pub const fn makedev(major: u32, minor: u32) -> Dev {
 // (`hal::vm::param` has the same on `usize` over the machine's, asserted equal).
 impl Paddr {
     /// `atop(pa)`: the page frame number of this address.
+    #[inline]
     pub const fn atop(self) -> usize {
         self.0 >> PAGE_SHIFT
     }
 
     /// `ptoa(pgno)`: the address of page frame `pgno`.
+    #[inline]
     pub const fn ptoa(pgno: usize) -> Paddr {
         Paddr(pgno << PAGE_SHIFT)
     }
 
     /// `round_page`.
     #[must_use]
+    #[inline]
     pub const fn round_page(self) -> Paddr {
         Paddr((self.0 + PAGE_MASK) & !PAGE_MASK)
     }
 
     /// `trunc_page`.
     #[must_use]
+    #[inline]
     pub const fn trunc_page(self) -> Paddr {
         Paddr(self.0 & !PAGE_MASK)
     }
@@ -339,12 +359,14 @@ impl Paddr {
 impl Vaddr {
     /// `round_page`.
     #[must_use]
+    #[inline]
     pub const fn round_page(self) -> Vaddr {
         Vaddr((self.0 + PAGE_MASK) & !PAGE_MASK)
     }
 
     /// `trunc_page`.
     #[must_use]
+    #[inline]
     pub const fn trunc_page(self) -> Vaddr {
         Vaddr(self.0 & !PAGE_MASK)
     }
@@ -353,11 +375,13 @@ impl Vaddr {
 impl Vsize {
     /// `round_page`.
     #[must_use]
+    #[inline]
     pub const fn round_page(self) -> Vsize {
         Vsize((self.0 + PAGE_MASK) & !PAGE_MASK)
     }
 
     /// `atop`.
+    #[inline]
     pub const fn atop(self) -> usize {
         self.0 >> PAGE_SHIFT
     }

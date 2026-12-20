@@ -122,6 +122,7 @@ pub struct UsbHidDescriptor {
 }
 
 /// `USB_HID_DESCRIPTOR_SIZE(n)`.
+#[inline]
 pub const fn usb_hid_descriptor_size(n: usize) -> usize {
     9 + n * 3
 }

@@ -122,6 +122,7 @@ impl Scsireq {
 }
 
 impl Default for Scsireq {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }

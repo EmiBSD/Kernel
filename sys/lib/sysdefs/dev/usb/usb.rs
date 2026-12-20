@@ -153,27 +153,32 @@ pub type UWord = [u8; 2];
 pub type UDWord = [u8; 4];
 
 /// `USETW2(w, h, l)`: stores the high byte `h` and the low byte `l`.
+#[inline]
 pub const fn usetw2(w: &mut UWord, h: u8, l: u8) {
     w[0] = l;
     w[1] = h;
 }
 
 /// `UGETW(w)`: the 16-bit value of `w`.
+#[inline]
 pub const fn ugetw(w: UWord) -> u16 {
     u16::from_le_bytes(w)
 }
 
 /// `USETW(w, v)`: stores the 16-bit value `v` (the C truncates an `int`; callers convert).
+#[inline]
 pub const fn usetw(w: &mut UWord, v: u16) {
     *w = v.to_le_bytes();
 }
 
 /// `UGETDW(w)`: the 32-bit value of `w`.
+#[inline]
 pub const fn ugetdw(w: UDWord) -> u32 {
     u32::from_le_bytes(w)
 }
 
 /// `USETDW(w, v)`: stores the 32-bit value `v`.
+#[inline]
 pub const fn usetdw(w: &mut UDWord, v: u32) {
     *w = v.to_le_bytes();
 }
@@ -516,10 +521,12 @@ pub struct UsbEndpointDescriptor {
 }
 
 /// `UE_GET_DIR(a)`.
+#[inline]
 pub const fn ue_get_dir(a: u8) -> u8 {
     a & 0x80
 }
 /// `UE_SET_DIR(a, d)`.
+#[inline]
 pub const fn ue_set_dir(a: u8, d: u8) -> u8 {
     a | ((d & 1) << 7)
 }
@@ -530,6 +537,7 @@ pub const UE_DIR_OUT: u8 = 0x00;
 /// `UE_ADDR`.
 pub const UE_ADDR: u8 = 0x0f;
 /// `UE_GET_ADDR(a)`.
+#[inline]
 pub const fn ue_get_addr(a: u8) -> u8 {
     a & UE_ADDR
 }
@@ -544,6 +552,7 @@ pub const UE_BULK: u8 = 0x02;
 /// `UE_INTERRUPT`.
 pub const UE_INTERRUPT: u8 = 0x03;
 /// `UE_GET_XFERTYPE(a)`.
+#[inline]
 pub const fn ue_get_xfertype(a: u8) -> u8 {
     a & UE_XFERTYPE
 }
@@ -556,14 +565,17 @@ pub const UE_ISO_ADAPT: u8 = 0x08;
 /// `UE_ISO_SYNC`.
 pub const UE_ISO_SYNC: u8 = 0x0c;
 /// `UE_GET_ISO_TYPE(a)`.
+#[inline]
 pub const fn ue_get_iso_type(a: u8) -> u8 {
     a & UE_ISO_TYPE
 }
 /// `UE_GET_TRANS(a)`: the additional transactions per microframe of `wMaxPacketSize`.
+#[inline]
 pub const fn ue_get_trans(a: u16) -> u16 {
     (a >> 11) & 0x3
 }
 /// `UE_GET_SIZE(a)`: the packet size of `wMaxPacketSize`.
+#[inline]
 pub const fn ue_get_size(a: u16) -> u16 {
     a & 0x7ff
 }
@@ -587,14 +599,17 @@ pub struct UsbEndpointSsCompDescriptor {
     pub wBytesPerInterval: UWord,
 }
 /// `UCE_BULK_MAX_STREAMS(a)`.
+#[inline]
 pub const fn uce_bulk_max_streams(a: u8) -> u8 {
     a
 }
 /// `UCE_ISOC_MULT(a)`.
+#[inline]
 pub const fn uce_isoc_mult(a: u8) -> u8 {
     a & 0x0c
 }
 /// `UCE_ISOC_SSP_ISO(a)`.
+#[inline]
 pub const fn uce_isoc_ssp_iso(a: u8) -> u8 {
     a & 0x80
 }
@@ -750,6 +765,7 @@ pub const UHD_PORT_IND: u16 = 0x0080;
 /// `UHD_PWRON_FACTOR`: `bPwrOn2PwrGood` units, in ms.
 pub const UHD_PWRON_FACTOR: i32 = 2;
 /// `UHD_NOT_REMOV(desc, i)`: whether the device on port `i` is not removable.
+#[inline]
 pub const fn uhd_not_remov(desc: &UsbHubDescriptor, i: usize) -> u8 {
     (desc.DeviceRemovable[i / 8] >> (i % 8)) & 1
 }
@@ -918,10 +934,12 @@ pub const UPS_PORT_LS_LOOPBACK: u16 = 0x0b;
 /// `UPS_PORT_LS_RESUME`.
 pub const UPS_PORT_LS_RESUME: u16 = 0x0f;
 /// `UPS_PORT_LS_GET(x)`.
+#[inline]
 pub const fn ups_port_ls_get(x: u16) -> u16 {
     (x >> 5) & 0xf
 }
 /// `UPS_PORT_LS_SET(x)`.
+#[inline]
 pub const fn ups_port_ls_set(x: u16) -> u16 {
     (x & 0xf) << 5
 }

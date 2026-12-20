@@ -67,12 +67,14 @@ macro_rules! image {
             reason = "the image copies the named holes too, so a member keeps the C's bytes"
         )]
         impl Image for $t {
+            #[inline]
             fn read(b: &[u8]) -> Self {
                 Self {
                     $($f: <$ft as Image>::read(&b[core::mem::offset_of!($t, $f)..]),)+
                 }
             }
 
+            #[inline]
             fn write(&self, b: &mut [u8]) {
                 $(self.$f.write(&mut b[core::mem::offset_of!($t, $f)..]);)+
             }
@@ -91,31 +93,37 @@ pub struct MsfLba {
 
 impl MsfLba {
     /// `msf.unused`.
+    #[inline]
     pub const fn unused(&self) -> u8 {
         self.addr[0]
     }
 
     /// `msf.minute`.
+    #[inline]
     pub const fn minute(&self) -> u8 {
         self.addr[1]
     }
 
     /// `msf.second`.
+    #[inline]
     pub const fn second(&self) -> u8 {
         self.addr[2]
     }
 
     /// `msf.frame`.
+    #[inline]
     pub const fn frame(&self) -> u8 {
         self.addr[3]
     }
 
     /// `lba`: the same four bytes as a `u_int32_t` in the CPU's byte order.
+    #[inline]
     pub const fn lba(&self) -> u32 {
         u32::from_ne_bytes(self.addr)
     }
 
     /// `lba = v`.
+    #[inline]
     pub const fn set_lba(&mut self, v: u32) {
         self.addr = v.to_ne_bytes();
     }
@@ -142,21 +150,25 @@ pub struct CdTocEntry {
 
 impl CdTocEntry {
     /// `control`.
+    #[inline]
     pub const fn control(&self) -> u8 {
         self.ac & 0x0f
     }
 
     /// `addr_type`.
+    #[inline]
     pub const fn addr_type(&self) -> u8 {
         self.ac >> 4
     }
 
     /// `control = v`.
+    #[inline]
     pub const fn set_control(&mut self, v: u8) {
         self.ac = (self.ac & 0xf0) | (v & 0x0f);
     }
 
     /// `addr_type = v`.
+    #[inline]
     pub const fn set_addr_type(&mut self, v: u8) {
         self.ac = (self.ac & 0x0f) | ((v & 0x0f) << 4);
     }
@@ -384,6 +396,7 @@ crate::abi_pod!(CdSubChannelInfo {
 
 impl CdSubChannelInfo {
     /// All zeros (`PR_ZERO`).
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             header: CdSubChannelHeader {
@@ -396,41 +409,49 @@ impl CdSubChannelInfo {
     }
 
     /// `what.q_data`.
+    #[inline]
     pub fn q_data(&self) -> CdSubChannelQData {
         Image::read(&self.what)
     }
 
     /// `what.q_data = v`.
+    #[inline]
     pub fn set_q_data(&mut self, v: &CdSubChannelQData) {
         v.write(&mut self.what);
     }
 
     /// `what.position`.
+    #[inline]
     pub fn position(&self) -> CdSubChannelPositionData {
         Image::read(&self.what)
     }
 
     /// `what.position = v`.
+    #[inline]
     pub fn set_position(&mut self, v: &CdSubChannelPositionData) {
         v.write(&mut self.what);
     }
 
     /// `what.media_catalog`.
+    #[inline]
     pub fn media_catalog(&self) -> CdSubChannelMediaCatalog {
         Image::read(&self.what)
     }
 
     /// `what.media_catalog = v`.
+    #[inline]
     pub fn set_media_catalog(&mut self, v: &CdSubChannelMediaCatalog) {
         v.write(&mut self.what);
     }
 
     /// `what.track_info`.
+    #[inline]
     pub fn track_info(&self) -> CdSubChannelTrackInfo {
         Image::read(&self.what)
     }
 
     /// `what.track_info = v`.
+    #[inline]
     pub fn set_track_info(&mut self, v: &CdSubChannelTrackInfo) {
         v.write(&mut self.what);
     }
@@ -946,6 +967,7 @@ crate::abi_pod!(DvdStruct {
 
 impl DvdStruct {
     /// All zeros.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             bytes: [0; DVD_STRUCT_SIZE],
@@ -953,61 +975,73 @@ impl DvdStruct {
     }
 
     /// `s->type`: the first byte of every member.
+    #[inline]
     pub const fn r#type(&self) -> u8 {
         self.bytes[0]
     }
 
     /// `s->type = v`.
+    #[inline]
     pub const fn set_type(&mut self, v: u8) {
         self.bytes[0] = v;
     }
 
     /// `s->physical`.
+    #[inline]
     pub fn physical(&self) -> DvdPhysical {
         Image::read(&self.bytes)
     }
 
     /// `s->physical = v`.
+    #[inline]
     pub fn set_physical(&mut self, v: &DvdPhysical) {
         v.write(&mut self.bytes);
     }
 
     /// `s->copyright`.
+    #[inline]
     pub fn copyright(&self) -> DvdCopyright {
         Image::read(&self.bytes)
     }
 
     /// `s->copyright = v`.
+    #[inline]
     pub fn set_copyright(&mut self, v: &DvdCopyright) {
         v.write(&mut self.bytes);
     }
 
     /// `s->disckey`.
+    #[inline]
     pub fn disckey(&self) -> DvdDisckey {
         Image::read(&self.bytes)
     }
 
     /// `s->disckey = v`.
+    #[inline]
     pub fn set_disckey(&mut self, v: &DvdDisckey) {
         v.write(&mut self.bytes);
     }
 
     /// `s->bca`.
+    #[inline]
     pub fn bca(&self) -> DvdBca {
         Image::read(&self.bytes)
     }
 
     /// `s->bca = v`.
+    #[inline]
     pub fn set_bca(&mut self, v: &DvdBca) {
         v.write(&mut self.bytes);
     }
 
     /// `s->manufact`.
+    #[inline]
     pub fn manufact(&self) -> DvdManufact {
         Image::read(&self.bytes)
     }
 
     /// `s->manufact = v`.
+    #[inline]
     pub fn set_manufact(&mut self, v: &DvdManufact) {
         v.write(&mut self.bytes);
     }
@@ -1320,6 +1354,7 @@ macro_rules! authinfo_member {
 
 impl DvdAuthinfo {
     /// All zeros.
+    #[inline]
     pub const fn zeroed() -> Self {
         Self {
             bytes: [0; DVD_AUTHINFO_SIZE],
@@ -1327,11 +1362,13 @@ impl DvdAuthinfo {
     }
 
     /// `a->type`: the first byte of every member.
+    #[inline]
     pub const fn r#type(&self) -> u8 {
         self.bytes[0]
     }
 
     /// `a->type = v`.
+    #[inline]
     pub const fn set_type(&mut self, v: u8) {
         self.bytes[0] = v;
     }
@@ -1369,36 +1406,43 @@ trait Image: Sized {
 }
 
 impl Image for u8 {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         b[0]
     }
 
+    #[inline]
     fn write(&self, b: &mut [u8]) {
         b[0] = *self;
     }
 }
 
 impl Image for i32 {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         i32::from_ne_bytes([b[0], b[1], b[2], b[3]])
     }
 
+    #[inline]
     fn write(&self, b: &mut [u8]) {
         b[..4].copy_from_slice(&self.to_ne_bytes());
     }
 }
 
 impl Image for u32 {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         u32::from_ne_bytes([b[0], b[1], b[2], b[3]])
     }
 
+    #[inline]
     fn write(&self, b: &mut [u8]) {
         b[..4].copy_from_slice(&self.to_ne_bytes());
     }
 }
 
 impl<T: Image, const N: usize> Image for [T; N] {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         let n = size_of::<T>();
         core::array::from_fn(|i| T::read(&b[i * n..]))
@@ -1413,12 +1457,14 @@ impl<T: Image, const N: usize> Image for [T; N] {
 }
 
 impl Image for MsfLba {
+    #[inline]
     fn read(b: &[u8]) -> Self {
         Self {
             addr: Image::read(b),
         }
     }
 
+    #[inline]
     fn write(&self, b: &mut [u8]) {
         self.addr.write(b);
     }

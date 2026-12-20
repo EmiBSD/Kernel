@@ -116,11 +116,13 @@ pub const MAXPARTITIONSUNIT: u32 = 64;
 pub const MAXPARTITIONS16: usize = 16;
 
 /// `DISKUNIT(dev)`: the disk unit of a device number.
+#[inline]
 pub const fn diskunit(dev: Dev) -> u32 {
     minor(dev) / MAXPARTITIONSUNIT
 }
 
 /// `DISKPART(dev)`: the partition of a device number.
+#[inline]
 pub const fn diskpart(dev: Dev) -> u32 {
     minor(dev) % MAXPARTITIONSUNIT
 }
@@ -129,16 +131,19 @@ pub const fn diskpart(dev: Dev) -> u32 {
 pub const RAW_PART: u32 = 2;
 
 /// `DISKMINOR(unit, part)`.
+#[inline]
 pub const fn diskminor(unit: u32, part: u32) -> u32 {
     unit * MAXPARTITIONSUNIT + part
 }
 
 /// `MAKEDISKDEV(maj, unit, part)`.
+#[inline]
 pub const fn makediskdev(maj: u32, unit: u32, part: u32) -> Dev {
     makedev(maj, diskminor(unit, part))
 }
 
 /// `DISKLABELDEV(dev)`: the raw partition of the disk `dev` is on.
+#[inline]
 pub const fn disklabeldev(dev: Dev) -> Dev {
     makediskdev(major(dev), diskunit(dev), RAW_PART)
 }
@@ -176,6 +181,7 @@ pub struct Partition {
 
 impl Partition {
     /// An unused partition (all zero).
+    #[inline]
     pub const fn new() -> Self {
         Self {
             p_size: 0,
@@ -316,6 +322,7 @@ impl Disklabel {
 }
 
 impl Default for Disklabel {
+    #[inline]
     fn default() -> Self {
         Self::zeroed()
     }
@@ -353,6 +360,7 @@ crate::abi_pod!(Disklabel {
 });
 
 /// `DISKLABELV1_FFS_FRAGBLOCK(fsize, frag)`: the encoded frag/block of a partition.
+#[inline]
 pub const fn disklabelv1_ffs_fragblock(fsize: u32, frag: u32) -> u8 {
     if fsize * frag == 0 {
         0
@@ -365,16 +373,19 @@ pub const fn disklabelv1_ffs_fragblock(fsize: u32, frag: u32) -> u8 {
 }
 
 /// `DISKLABELV1_FFS_BSIZE(i)`.
+#[inline]
 pub const fn disklabelv1_ffs_bsize(i: u8) -> u32 {
     if i == 0 { 0 } else { 1 << ((i >> 3) + 12) }
 }
 
 /// `DISKLABELV1_FFS_FRAG(i)`.
+#[inline]
 pub const fn disklabelv1_ffs_frag(i: u8) -> u32 {
     if i == 0 { 0 } else { 1 << ((i & 0x07) - 1) }
 }
 
 /// `DISKLABELV1_FFS_FSIZE(i)`.
+#[inline]
 pub const fn disklabelv1_ffs_fsize(i: u8) -> u32 {
     if disklabelv1_ffs_frag(i) == 0 {
         0
@@ -384,81 +395,96 @@ pub const fn disklabelv1_ffs_fsize(i: u8) -> u32 {
 }
 
 /// `DL_GETPSIZE(p)`.
+#[inline]
 pub const fn dl_getpsize(p: &Partition) -> u64 {
     ((p.p_sizeh as u64) << 32) + p.p_size as u64
 }
 
 /// `DL_SETPSIZE(p, n)`.
+#[inline]
 pub const fn dl_setpsize(p: &mut Partition, n: u64) {
     p.p_sizeh = (n >> 32) as u16;
     p.p_size = n as u32;
 }
 
 /// `DL_GETPOFFSET(p)`.
+#[inline]
 pub const fn dl_getpoffset(p: &Partition) -> u64 {
     ((p.p_offseth as u64) << 32) + p.p_offset as u64
 }
 
 /// `DL_SETPOFFSET(p, n)`.
+#[inline]
 pub const fn dl_setpoffset(p: &mut Partition, n: u64) {
     p.p_offseth = (n >> 32) as u16;
     p.p_offset = n as u32;
 }
 
 /// `DL_GETDSIZE(d)`.
+#[inline]
 pub const fn dl_getdsize(d: &Disklabel) -> u64 {
     ((d.d_secperunith as u64) << 32) + d.d_secperunit as u64
 }
 
 /// `DL_SETDSIZE(d, n)`.
+#[inline]
 pub const fn dl_setdsize(d: &mut Disklabel, n: u64) {
     d.d_secperunith = (n >> 32) as u16;
     d.d_secperunit = n as u32;
 }
 
 /// `DL_GETBSTART(d)`.
+#[inline]
 pub const fn dl_getbstart(d: &Disklabel) -> u64 {
     ((d.d_bstarth as u64) << 32) + d.d_bstart as u64
 }
 
 /// `DL_SETBSTART(d, n)`.
+#[inline]
 pub const fn dl_setbstart(d: &mut Disklabel, n: u64) {
     d.d_bstarth = (n >> 32) as u16;
     d.d_bstart = n as u32;
 }
 
 /// `DL_GETBEND(d)`.
+#[inline]
 pub const fn dl_getbend(d: &Disklabel) -> u64 {
     ((d.d_bendh as u64) << 32) + d.d_bend as u64
 }
 
 /// `DL_SETBEND(d, n)`.
+#[inline]
 pub const fn dl_setbend(d: &mut Disklabel, n: u64) {
     d.d_bendh = (n >> 32) as u16;
     d.d_bend = n as u32;
 }
 
 /// `DL_BLKSPERSEC(d)`: `DEV_BSIZE` blocks per sector.
+#[inline]
 pub const fn dl_blkspersec(d: &Disklabel) -> u64 {
     d.d_secsize as u64 / DEV_BSIZE as u64
 }
 
 /// `DL_SECTOBLK(d, n)`: sectors to `DEV_BSIZE` blocks.
+#[inline]
 pub const fn dl_sectoblk(d: &Disklabel, n: u64) -> u64 {
     n * dl_blkspersec(d)
 }
 
 /// `DL_BLKTOSEC(d, n)`: `DEV_BSIZE` blocks to sectors.
+#[inline]
 pub const fn dl_blktosec(d: &Disklabel, n: u64) -> u64 {
     n / dl_blkspersec(d)
 }
 
 /// `DL_BLKOFFSET(d, n)`: the byte offset of block `n` in its sector.
+#[inline]
 pub const fn dl_blkoffset(d: &Disklabel, n: u64) -> u64 {
     (n % dl_blkspersec(d)) * DEV_BSIZE as u64
 }
 
 /// `DL_PARTNUM2NAME(partnum)`: the letter of a partition, `None` where the C returns `-1`.
+#[inline]
 pub const fn dl_partnum2name(partnum: usize) -> Option<u8> {
     if partnum >= MAXPARTITIONS {
         return None;
@@ -473,6 +499,7 @@ pub const fn dl_partnum2name(partnum: usize) -> Option<u8> {
 }
 
 /// `DL_PARTNAME2NUM(partname)`: the partition of a letter, `None` where the C returns `-1`.
+#[inline]
 pub const fn dl_partname2num(partname: u8) -> Option<usize> {
     let partnum = if partname.is_ascii_lowercase() {
         (partname - b'a') as usize
@@ -740,6 +767,7 @@ pub struct GptPartition {
 
 impl GptPartition {
     /// The entry in the first `GPTMINPARTSIZE` bytes of `b`.
+    #[inline]
     pub fn from_bytes(b: &[u8; GPTMINPARTSIZE as usize]) -> Self {
         Self {
             gp_type: Uuid::from_bytes(ne(b, 0)),

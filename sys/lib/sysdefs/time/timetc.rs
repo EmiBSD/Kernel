@@ -113,6 +113,7 @@ pub struct AtomicTkBintime {
 
 impl AtomicTkBintime {
     /// Zero.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             sec: AtomicI64::new(0),
@@ -188,6 +189,7 @@ impl TimekeepAtomic {
 
     /// The page as a reader would see it now, field by field and without the generation
     /// check (the tests, the debugger).
+    #[inline]
     pub fn snapshot(&self) -> Timekeep {
         Timekeep {
             tk_version: self.tk_version.load(Ordering::Relaxed),

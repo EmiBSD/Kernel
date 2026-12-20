@@ -244,31 +244,37 @@ crate::abi_pod!(Tcphdr {
 
 impl Tcphdr {
     /// `th_off`: data offset (header length), in 32-bit words.
+    #[inline]
     pub const fn th_off(&self) -> u8 {
         self.th_x2_off >> 4
     }
 
     /// Sets `th_off` (the low four bits of `off`).
+    #[inline]
     pub fn set_th_off(&mut self, off: u8) {
         self.th_x2_off = (self.th_x2_off & 0x0f) | (off << 4);
     }
 
     /// `th_x2`: the four unused bits.
+    #[inline]
     pub const fn th_x2(&self) -> u8 {
         self.th_x2_off & 0x0f
     }
 
     /// Sets `th_x2` (the low four bits of `x2`).
+    #[inline]
     pub fn set_th_x2(&mut self, x2: u8) {
         self.th_x2_off = (self.th_x2_off & 0xf0) | (x2 & 0x0f);
     }
 
     /// `th_reseqlen`: the TCP data length for resequencing/reassembly, kept in `th_urp`.
+    #[inline]
     pub const fn th_reseqlen(&self) -> u16 {
         self.th_urp
     }
 
     /// Sets `th_reseqlen` (`th_urp`).
+    #[inline]
     pub fn set_th_reseqlen(&mut self, len: u16) {
         self.th_urp = len;
     }
