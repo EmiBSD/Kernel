@@ -176,6 +176,15 @@
 //!   for LZ's `Cell`s and their two `unsafe impl Sync`, `mtx_intr_state` a word only the
 //!   owner writes); `kern_lock.c`'s functions (`mtx_enter`, `mtx_leave`, `db_mtx_enter`, ...)
 //!   are their methods, `bsd`'s names forward to them.
+//! - N7 close: `Mutexed`'s uncontended path (`lock`, `enter`, `raise`, `swap_in`, `held`,
+//!   the guard's `deref`, `deref_mut` and `drop`, `leave`, `self_word`) is
+//!   `#[cfg_attr(debug_assertions, inline)]`: in the dev profile (opt-level 1, incremental)
+//!   those calls stayed out of line and their cost moved with the code's placement (+2 ns on
+//!   every mutex row of `benches/proc.rs` after an unrelated change); with the hint they are
+//!   inlined (`prim.mutexed` 8.4 -> 6.2 ns). Release keeps no hint: there LTO inlines what
+//!   pays, and a plain `#[inline]` made it worse (`prim.mutexed` 3.3 -> 4.6 ns). `debug_assertions`
+//!   stands for the dev profile (Rust has no `cfg` for the opt-level); a profile that turned the
+//!   assertions on in an optimised build would bring that release cost back.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -235,6 +244,7 @@ impl<T> Mutexed<T> {
 
     /// `mtx_enter(9)`: raises the level, then takes the mutex, spinning while another CPU
     /// holds it. Panics when this CPU holds it already ("locking against myself").
+    #[cfg_attr(debug_assertions, inline)]
     pub fn lock(&self) -> MutexedGuard<'_, T> {
         let restore = self.enter();
         self.held(restore)
@@ -242,6 +252,7 @@ impl<T> Mutexed<T> {
 
     /// `mtx_enter`'s work: the level raised, the owner word taken (spinning, then parking,
     /// while another CPU holds it); the level to restore.
+    #[cfg_attr(debug_assertions, inline)]
     fn enter(&self) -> Option<i32> {
         let restore = self.raise();
         let me = self_word();
@@ -276,6 +287,7 @@ impl<T> Mutexed<T> {
     /// `mtx_leave`'s work: `ci_mutex_level` uncounted, the owner word released (Release, so
     /// the next owner sees every write made under the mutex; a CPU parked on it woken), then
     /// the level `restore` says put back.
+    #[cfg_attr(debug_assertions, inline)]
     fn leave(&self, restore: Option<i32>) {
         #[cfg(feature = "diagnostic")]
         cpu::mutex_level(-1);
@@ -332,6 +344,7 @@ impl<T> Mutexed<T> {
 
     /// Raises to `__MUTEX_IPL(mtx_wantipl)` (`MULTIPROCESSOR`'s: at least `IPL_MPFLOOR`),
     /// read once, here; what [`intr::raise`] says to restore.
+    #[cfg_attr(debug_assertions, inline)]
     fn raise(&self) -> Option<i32> {
         let want = self.wantipl.max(intr::mpfloor());
         if want == IPL_NONE {
@@ -343,6 +356,7 @@ impl<T> Mutexed<T> {
 
     /// One attempt at the owner word, free to `me`; the value found (0 when taken). Acquire
     /// on success, so the data the previous owner wrote is visible.
+    #[cfg_attr(debug_assertions, inline)]
     fn swap_in(&self, me: usize) -> usize {
         match self
             .owner
@@ -364,6 +378,7 @@ impl<T> Mutexed<T> {
     }
 
     /// The owner word is ours: `ci_mutex_level` counted, the guard made with what to restore.
+    #[cfg_attr(debug_assertions, inline)]
     fn held(&self, restore: Option<i32>) -> MutexedGuard<'_, T> {
         #[cfg(feature = "diagnostic")]
         cpu::mutex_level(1);
@@ -492,6 +507,7 @@ impl<T> MutexedGuard<'_, T> {
 impl<T> Deref for MutexedGuard<'_, T> {
     type Target = T;
 
+    #[cfg_attr(debug_assertions, inline)]
     fn deref(&self) -> &T {
         // SAFETY: `&self` is a borrow of the guard outside its own `sleep_nsec` (which holds
         // it mutably borrowed while the mutex is released), so the guard's CPU holds the
@@ -502,6 +518,7 @@ impl<T> Deref for MutexedGuard<'_, T> {
 }
 
 impl<T> DerefMut for MutexedGuard<'_, T> {
+    #[cfg_attr(debug_assertions, inline)]
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: as for `deref`: the one guard of the held mutex, borrowed mutably, so this
         // is the only reference to the data while it lives (and `sleep_nsec` cannot run
@@ -512,12 +529,14 @@ impl<T> DerefMut for MutexedGuard<'_, T> {
 
 impl<T> Drop for MutexedGuard<'_, T> {
     /// `mtx_leave(9)`: the owner word released, then the level this guard raised put back.
+    #[cfg_attr(debug_assertions, inline)]
     fn drop(&mut self) {
         self.lock.leave(self.restore);
     }
 }
 
 /// `mtx_curcpu()` as the owner word: never 0.
+#[cfg_attr(debug_assertions, inline)]
 fn self_word() -> usize {
     cpu::curcpu_word() | MTX_OWNED
 }
