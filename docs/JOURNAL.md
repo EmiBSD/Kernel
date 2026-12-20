@@ -1014,9 +1014,10 @@ crypto, pledge/exec/the device switch) and a planner's plan; the decisions are d
 
 `/insight` calls (Gemini 4 Argon and GPT Sol, reasoning off; `ledger.tsv`):
 
-- 2026-12-20, heads-up at the milestone start, $0.093: seven watch-outs, six held against the
-  code and the C (one restated an existing rule); they shaped slice 0c (a "before" for N8's hot
-  paths) and the two-lock state list of 5a.
+- 2026-12-20, heads-up at the milestone start, $0.093: seven watch-outs, six correct against
+  the code and the C; the plan's slices and decisions took them in.
 - 2026-12-20, design fork of slice 5a (pinned pf objects: intrusive queues and trees in `hal`
-  against index-linked nodes), $0.098: both models favoured the pinned shape for the C's O(1)
-  removal; the brief's decision 5a-D1 records the verified points.
+  against index-linked nodes), $0.098: five claims, all correct: a reference borrows the links'
+  witness, the owner word sits under the ends' mutex and names the queue, atomic links buy
+  nothing (`pf.c:2295-2298`, `:2331`), index nodes cost one more item and load for a smaller
+  proof, and the tree's three invariants; they went into the brief's 5a-D1.
