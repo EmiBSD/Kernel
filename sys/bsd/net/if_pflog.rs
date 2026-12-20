@@ -110,7 +110,7 @@ use crate::net::if_types::IFT_PFLOG;
 use crate::net::if_var::IfnetLegacy;
 use crate::net::if_var::{IfClone, Ifnet};
 use crate::net::pf::{pf_addr_compare, pf_addrcpy, pf_socket_lookup};
-use crate::net::pfvar::{PF_DROP, PF_LOG_USER, PFRES_MATCH, PfAddr, PfRule, PfRuleset};
+use crate::net::pfvar::{PF_DROP, PF_LOG_USER, PFRES_MATCH, PfRule, PfRuleset};
 use crate::net::pfvar_priv::{PfGlobal, PfLoc, PfPdesc};
 use crate::net::route::Rtentry;
 use crate::sys::errno::Errno;
@@ -121,64 +121,13 @@ use crate::sys::queue::{ListEntry, ListHead};
 use crate::sys::socket::Sockaddr;
 use crate::sys::sockio::SIOCSIFFLAGS;
 use crate::sys::systm::{net_assert_locked, net_lock, net_unlock};
-use crate::sys::types::{Pid, SaFamily, Uid};
+use crate::sys::types::Uid;
 use libkern::string::strlcpy::strlcpy;
-
-/// `PFLOG_RULESET_NAME_SIZE`.
-pub const PFLOG_RULESET_NAME_SIZE: usize = 16;
-
-/// `struct pfloghdr`: what precedes a logged packet for `bpf(4)` (`DLT_PFLOG`).
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Pfloghdr {
-    /// `length`: `PFLOG_REAL_HDRLEN`.
-    pub length: u8,
-    /// `af`.
-    pub af: SaFamily,
-    /// `action`: `PF_PASS`, `PF_DROP`, ...
-    pub action: u8,
-    /// `reason`: `PFRES_*`.
-    pub reason: u8,
-    /// `ifname`.
-    pub ifname: [u8; IFNAMSIZ],
-    /// `ruleset`: the anchor of the rule.
-    pub ruleset: [u8; PFLOG_RULESET_NAME_SIZE],
-    /// `rulenr`: network order.
-    pub rulenr: u32,
-    /// `subrulenr`: network order, -1 when not in an anchor.
-    pub subrulenr: u32,
-    /// `uid`.
-    pub uid: Uid,
-    /// `pid`.
-    pub pid: Pid,
-    /// `rule_uid`.
-    pub rule_uid: Uid,
-    /// `rule_pid`.
-    pub rule_pid: Pid,
-    /// `dir`.
-    pub dir: u8,
-    /// `rewritten`.
-    pub rewritten: u8,
-    /// `naf`.
-    pub naf: SaFamily,
-    /// `pad[1]`.
-    pub pad: [u8; 1],
-    /// `saddr`.
-    pub saddr: PfAddr,
-    /// `daddr`.
-    pub daddr: PfAddr,
-    /// `sport`.
-    pub sport: u16,
-    /// `dport`.
-    pub dport: u16,
-}
-
-/// `PFLOG_HDRLEN`.
-pub const PFLOG_HDRLEN: usize = size_of::<Pfloghdr>();
-/// `PFLOG_REAL_HDRLEN`: used to be minus pad, also used as a signature.
-pub const PFLOG_REAL_HDRLEN: usize = PFLOG_HDRLEN;
-/// `PFLOG_OLD_HDRLEN`.
-pub const PFLOG_OLD_HDRLEN: usize = core::mem::offset_of!(Pfloghdr, pad);
+/// `<net/if_pflog.h>`'s header and its sizes, `sysdefs`'s since N8.0d: one definition for `bsd`'s
+/// pflog(4) and the kernel's (N8.5).
+pub use sysdefs::net::if_pflog::{
+    PFLOG_HDRLEN, PFLOG_OLD_HDRLEN, PFLOG_REAL_HDRLEN, PFLOG_RULESET_NAME_SIZE, Pfloghdr,
+};
 
 /// `struct pflog_softc`. The all-zero value is valid (`malloc(M_ZERO)`).
 pub struct PflogSoftc {

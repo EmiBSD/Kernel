@@ -12464,7 +12464,7 @@ notes = "N6.3a2: an adapter: the media words re-exported from hal::sys::net_if_m
 rust = "sys/bsd/net/if_pflog.rs"
 lz = ["sys/net/if_pflog.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/net/if_pflog.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_pflow.rs"
@@ -14341,6 +14341,12 @@ rust = "sys/lib/sysdefs/net/sockio.rs"
 lz = ["sys/sys/sockio.rs"]
 status = "redesigned"
 notes = "N6.2a: sockio.h's socket group (SIOCATMARK, SIOCSPGRP, SIOCGPGRP) moved into hal for kernel::net::file; N6.3a: the interface group ('i') followed, sized by hal::sys::net_if's images; bsd's sys/sys/sockio.rs re-exports it"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_pflog.rs"
+lz = ["sys/net/if_pflog.rs"]
+status = "redesigned"
+notes = "N8.0d: <net/if_pflog.h>'s struct pfloghdr (abi_pod!, compile-time layout checks verified against the C header), PFLOG_RULESET_NAME_SIZE, PFLOG_HDRLEN, PFLOG_REAL_HDRLEN, PFLOG_OLD_HDRLEN moved from bsd's if_pflog.rs, which re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/pfvar.rs"

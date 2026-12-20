@@ -508,6 +508,7 @@ userland is `sysdefs`'s since N8.0d, so the kernel's copies written beside `bsd`
 | `sys/bsd/netinet/ip_ipip.rs`, a re-export of `sysdefs::netinet::ip_ipip` under LZ's path (`struct ipipstat`, `enum ipipstat_counters` and `IPIPCTL_*`) | `sys/bsd/netinet/ip_ipip.rs:175` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
 | `sys/bsd/netinet/ip_ipsp.rs`, a re-export of `sysdefs::netinet::ip_ipsp` under LZ's path (`struct ipsecstat`, `enum ipsec_counters`) | `sys/bsd/netinet/ip_ipsp.rs:680` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
 | `sys/bsd/net/pfvar.rs`, a re-export of `sysdefs::net::pfvar` under LZ's path (the plain ioctl structures, the structures and constants they need, 41 `DIOC*` numbers) | `sys/bsd/net/pfvar.rs:427` | the file's other half, the `PfAbi` structures and pf's kernel objects, is still `bsd`'s | N8.7, with the file |
+| `sys/bsd/net/if_pflog.rs`, a re-export of `sysdefs::net::if_pflog` under LZ's path (`struct pfloghdr` and its sizes) | `sys/bsd/net/if_pflog.rs:128` | the file's other half, the pflog(4) interface, is still `bsd`'s | N8.7, with the file |
 
 ## Arriving
 

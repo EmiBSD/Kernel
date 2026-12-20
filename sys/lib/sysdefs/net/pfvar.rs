@@ -79,7 +79,7 @@
 //!   `rate`), the types `pf_osfp_t` and `pf_tcpopts_t`, the constants their members need (the
 //!   name sizes, `PFR_DIR_*`, `PFR_OP_*`, the state and source limiter bounds) and 41 `DIOC*`
 //!   numbers. Nothing was renamed and no size, offset or number changed. The 13 structures
-//!   that hold `Cell`s or kernel objects (`PfAbi`) and their 34 `DIOC*` numbers stay in `bsd`
+//!   that hold `Cell`s or kernel objects (`PfAbi`) and their 28 `DIOC*` numbers stay in `bsd`
 //!   until N8.5a types their payloads.
 //! - The 21 `unsafe impl AbiPod` are `abi_pod!`, which proves at compile time that the listed
 //!   fields tile each structure; the five embedded structures are `abi_pod!` too. Compile-time
