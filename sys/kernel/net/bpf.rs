@@ -259,6 +259,9 @@
 //!   place, as the C's `bpf_mbuf_ldb` reads its byte; only a load that straddles segments
 //!   copies through `bpf_mbuf_copy`. The results are the same; the copy's call and walk per
 //!   load are gone (N7 close: `bpf.filter.dns` release 38.8 -> 29.0 ns, dev 45.5 -> 33.7).
+//!   The three loads are `#[inline(never)]`, one call each as the C's: inlined into
+//!   `_bpf_mtap` they grew it by half and slowed a rejecting listener (N7 close, second pass:
+//!   `bpf.mtap.1.reject` release 6.8 -> 8.3 -> 7.1 ns, `bpf.filter.dns` 29.7).
 
 use core::cmp::{max, min};
 use core::mem::size_of;
@@ -2311,22 +2314,25 @@ fn bpf_mbuf_load<const N: usize>(m: &BpfPkt<'_>, off: u32) -> Option<[u8; N]> {
     bpf_mbuf_copy(m, off, &mut v).then_some(v)
 }
 
-/// `bpf_mbuf_ops`: the loads `bpf_mfilter` runs a program with.
+/// `bpf_mbuf_ops`: the loads `bpf_mfilter` runs a program with. Out of line: the interpreter
+/// is inlined into `_bpf_mtap`, and its loads' segment walks inlined there with it grew the
+/// tap by half and cost a rejecting listener 1.4 ns (`bpf.mtap.1.reject`, release); a call per
+/// load, as the C's `bpf_mbuf_ld*` are, keeps the tap compact and the load in place.
 impl BpfOps for BpfPkt<'_> {
     /// `bpf_mbuf_ldw`: the 32-bit word at `k`, in host order.
-    #[inline]
+    #[inline(never)]
     fn ldw(&self, k: u32) -> Option<u32> {
         bpf_mbuf_load::<4>(self, k).map(u32::from_be_bytes)
     }
 
     /// `bpf_mbuf_ldh`: the 16-bit half-word at `k`, in host order.
-    #[inline]
+    #[inline(never)]
     fn ldh(&self, k: u32) -> Option<u32> {
         bpf_mbuf_load::<2>(self, k).map(|v| u32::from(u16::from_be_bytes(v)))
     }
 
     /// `bpf_mbuf_ldb`: the byte at `k`.
-    #[inline]
+    #[inline(never)]
     fn ldb(&self, k: u32) -> Option<u32> {
         bpf_mbuf_load::<1>(self, k).map(|[v]| u32::from(v))
     }
