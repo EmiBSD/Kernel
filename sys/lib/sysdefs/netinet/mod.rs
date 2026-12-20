@@ -38,9 +38,19 @@ pub mod ip;
 #[forbid(unsafe_code)]
 pub mod ip6;
 #[forbid(unsafe_code)]
+pub mod ip_ah;
+#[forbid(unsafe_code)]
 pub mod ip_divert;
 #[forbid(unsafe_code)]
+pub mod ip_esp;
+#[forbid(unsafe_code)]
 pub mod ip_icmp;
+#[forbid(unsafe_code)]
+pub mod ip_ipcomp;
+#[forbid(unsafe_code)]
+pub mod ip_ipip;
+#[forbid(unsafe_code)]
+pub mod ip_ipsp;
 #[forbid(unsafe_code)]
 pub mod ip_mroute;
 #[forbid(unsafe_code)]

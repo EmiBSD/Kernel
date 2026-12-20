@@ -675,79 +675,13 @@ pub const IPSP_DIRECTION_IN: u8 = 0x1;
 /// `IPSP_DIRECTION_OUT`.
 pub const IPSP_DIRECTION_OUT: u8 = 0x2;
 
-/// `struct ipsecstat`: the IPsec statistics as `net.inet.ip.ipsec-stats` returns them.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Ipsecstat {
-    /// Number of active tunnels.
-    pub ipsec_tunnels: u64,
-    /// Past number of tunnels.
-    pub ipsec_prevtunnels: u64,
-    /// Input IPsec packets.
-    pub ipsec_ipackets: u64,
-    /// Output IPsec packets.
-    pub ipsec_opackets: u64,
-    /// Input bytes.
-    pub ipsec_ibytes: u64,
-    /// Output bytes.
-    pub ipsec_obytes: u64,
-    /// Input bytes, decompressed.
-    pub ipsec_idecompbytes: u64,
-    /// Output bytes, uncompressed.
-    pub ipsec_ouncompbytes: u64,
-    /// Dropped on input.
-    pub ipsec_idrops: u64,
-    /// Dropped on output.
-    pub ipsec_odrops: u64,
-    /// Crypto processing failure.
-    pub ipsec_crypto: u64,
-    /// No TDB was found.
-    pub ipsec_notdb: u64,
-    /// Crypto error.
-    pub ipsec_noxform: u64,
-    /// TDBs with hardlimit excess.
-    pub ipsec_exctdb: u64,
-}
+/// `<netinet/ip_ipsp.h>`'s statistics and their counter indices, `sysdefs`'s since N8.0d: one
+/// definition for `bsd`'s IPsec and the kernel's (N8.6).
+pub use sysdefs::netinet::ip_ipsp::{IpsecCounters, Ipsecstat};
 
 /// `struct ipsec_level`: the security levels of a socket, the kernel's since N6.4a (the
 /// argument its `ip_output` passes the `Ipsec` bridge, `kernel::net::ipsec_hooks`).
 pub use kernel::net::ipsec_hooks::IpsecLevel;
-
-/// `enum ipsec_counters`: one per field of [`Ipsecstat`], in the same order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum IpsecCounters {
-    /// `ipsec_tunnels`.
-    IpsecTunnels,
-    /// `ipsec_prevtunnels`.
-    IpsecPrevtunnels,
-    /// `ipsec_ipackets`.
-    IpsecIpackets,
-    /// `ipsec_opackets`.
-    IpsecOpackets,
-    /// `ipsec_ibytes`.
-    IpsecIbytes,
-    /// `ipsec_obytes`.
-    IpsecObytes,
-    /// `ipsec_idecompbytes`.
-    IpsecIdecompbytes,
-    /// `ipsec_ouncompbytes`.
-    IpsecOuncompbytes,
-    /// `ipsec_idrops`.
-    IpsecIdrops,
-    /// `ipsec_odrops`.
-    IpsecOdrops,
-    /// `ipsec_crypto`.
-    IpsecCrypto,
-    /// `ipsec_notdb`.
-    IpsecNotdb,
-    /// `ipsec_noxform`.
-    IpsecNoxform,
-    /// `ipsec_exctdb`.
-    IpsecExctdb,
-    /// `ipsec_ncounters`.
-    IpsecNcounters,
-}
 
 /// `ipsecstat_inc(c)`.
 pub fn ipsecstat_inc(c: IpsecCounters) {
