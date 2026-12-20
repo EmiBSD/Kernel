@@ -126,8 +126,13 @@ mod tests {
 
     static ROWS: Rows = Rows;
 
+    /// Registers [`ROWS`] once per process, every test waiting until it is visible (a second
+    /// `OnceStatic::set` racing the first fails at once and may still read `None`).
     fn rows() {
-        let _ = install_legacy_syscalls(&ROWS);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = install_legacy_syscalls(&ROWS);
+        });
     }
 
     /// Each group's functions run their own number's row with the arguments in

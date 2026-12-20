@@ -449,9 +449,14 @@ mod tests {
         dispatch(&SYSENT, nr, args, rval)
     }
 
-    /// Registers [`ROWS`] (once per process; a second call changes nothing).
+    /// Registers [`ROWS`] once per process, every test waiting until it is visible: a second
+    /// `OnceStatic::set` racing the first fails at once and its `get` may still see `None`
+    /// (the N7 close's `ci-full` saw `ENOSYS` from both tests that ran beside the first).
     fn rows() {
-        let _ = install_legacy_syscalls(&ROWS);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = install_legacy_syscalls(&ROWS);
+        });
     }
 
     /// What [`Rows`] answers for number `nr` given `1, 2, 3, 4, 5, 6` of which the call
