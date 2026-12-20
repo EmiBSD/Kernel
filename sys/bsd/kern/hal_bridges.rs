@@ -524,6 +524,10 @@ mod tests {
     /// the smaller alignment; a larger one is passed on and rounds the item to itself.
     #[test]
     fn create_passes_zero_for_an_alignment_of_eight_or_less() {
+        // pool_init takes the pool list's rwlock, whose owner is the same for every test
+        // thread on the host: under the page system's lock, as every other test that makes
+        // pools, or a pool made in parallel (dma_alloc's) panics "enter write deadlock".
+        let _g = crate::kern::subr_pool::tests::setup_real_memory();
         // The static pools may be gone (the test above takes them): the heap ones serve.
         hal_bridges_heap_ready();
         // (alignment asked, item size asked, item size the pool keeps)
