@@ -103,7 +103,10 @@ impl Timespec {
     /// Zero (`timespecclear`).
     pub const ZERO: Timespec = Timespec::new(0, 0);
 
-    /// `{ sec, nsec }`.
+    /// `{ sec, nsec }`. `#[inline]`: a non-generic function of another crate is never inlined
+    /// in an incremental (dev) build without it, and every time read (`getnanotime`, the
+    /// timeout wheel's clock arithmetic) builds its result here.
+    #[inline]
     pub const fn new(tv_sec: i64, tv_nsec: i64) -> Self {
         Self { tv_sec, tv_nsec }
     }
