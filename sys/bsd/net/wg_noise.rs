@@ -660,7 +660,7 @@ pub fn noise_create_initiation(
         noise_param_init(&mut hs.hs_ck, &mut hs.hs_hash, &r.r_public.get());
 
         // e
-        curve25519_generate_secret(&mut hs.hs_e);
+        curve25519_generate_secret(&mut hs.hs_e, crate::dev::rnd::arc4random_buf);
         if !curve25519_generate_public(ue, &hs.hs_e) {
             break 'error Err(Errno::EINVAL);
         }
@@ -811,7 +811,7 @@ pub fn noise_create_response(
         }
 
         // e
-        curve25519_generate_secret(&mut e);
+        curve25519_generate_secret(&mut e, crate::dev::rnd::arc4random_buf);
         if !curve25519_generate_public(ue, &e) {
             break 'error Err(Errno::EINVAL);
         }

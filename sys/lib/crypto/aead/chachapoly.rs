@@ -54,7 +54,8 @@
 //!   holds `src.len() + 16` bytes. WireGuard's `buf, buf` calls (the C allows `dst == src`)
 //!   are the `_inplace` functions, whose buffer holds the message and then its tag.
 //!   `chacha20poly1305_decrypt` returns `true` where the C returns 1 (authentic).
-//! - Secrets on the stack are wiped by assignment through `crate::crypto::wipe`.
+//! - Secrets on the stack are wiped in place: the ChaCha state by its own `zeroize`, the
+//!   derived key's words with `hal::mem::explicit_bzero_pod`.
 //!
 //! ## Redesign
 //! - The IPsec functions over a context are methods: `chacha20_setkey` is the constructor
@@ -79,13 +80,21 @@
 //! - Constant time: the tag comparison is `timingsafe_bcmp`, as in the C; the decryption
 //!   branches only on its result (whether the message is authentic, which the caller learns
 //!   anyway). The ChaCha and Poly1305 code is constant time in its own modules.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/aead/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::aead::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
 
-use hal::mem::explicit_bzero;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 
-use super::chacha_private::{ChachaCtx, hchacha20};
-use super::poly1305::{Poly1305State, poly1305_block_size};
-use super::wipe;
+use crate::cipher::chacha_private::{ChachaCtx, hchacha20};
+use crate::mac::poly1305::{Poly1305State, poly1305_block_size};
 use sysdefs::base::errno::Errno;
 
 /// `CHACHA20_KEYSIZE`.
@@ -317,7 +326,7 @@ pub fn chacha20poly1305_encrypt_inplace(
     chacha_ctx.encrypt_bytes_inplace(data);
     tag.copy_from_slice(&chacha20poly1305_mac(poly1305_ctx, ad, data));
 
-    wipe(&mut chacha_ctx);
+    chacha_ctx.zeroize();
 }
 
 /// `chacha20poly1305_decrypt`: checks the tag at the end of `src` and, when it is authentic,
@@ -345,7 +354,7 @@ pub fn chacha20poly1305_decrypt(
         chacha_ctx.encrypt_bytes_inplace(&mut dst[..dst_len]);
     }
 
-    wipe(&mut chacha_ctx);
+    chacha_ctx.zeroize();
     explicit_bzero(&mut mac);
 
     !ret
@@ -373,7 +382,7 @@ pub fn chacha20poly1305_decrypt_inplace(
         chacha_ctx.encrypt_bytes_inplace(&mut buf[..dst_len]);
     }
 
-    wipe(&mut chacha_ctx);
+    chacha_ctx.zeroize();
     explicit_bzero(&mut mac);
 
     !ret
@@ -397,7 +406,7 @@ fn xchacha20_derive(
     for (i, w) in derived_key.iter().enumerate() {
         derived[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
     }
-    wipe(&mut derived_key);
+    explicit_bzero_pod(&mut derived_key);
     (h_nonce, derived)
 }
 
@@ -444,7 +453,7 @@ mod tests {
     // computed with an independent reference built on RFC 8439's primitives.
 
     use super::*;
-    use crate::crypto::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn};
 
     extern crate std;
     use std::vec::Vec;

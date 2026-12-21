@@ -37,7 +37,7 @@
 //!   `F1`, `F2` or `F3` for `i % 3` and updates `l` when `i` is even, `r` when it is odd (in
 //!   the reverse order for decryption); the key schedule keeps the C's four-subkeys-at-a-time
 //!   structure, its byte selectors written out as in the C.
-//! - The workspace and the halves `l` and `r` are wiped with `crate::crypto::wipe`.
+//! - The workspace and the halves `l` and `r` are wiped with `hal::mem::explicit_bzero_pod`.
 //!
 //! ## Redesign
 //! - `cast_setkey` is the constructor [`CastKey::new`], which returns the expanded key (LZ:
@@ -51,10 +51,17 @@
 //!   word with `to_be_bytes` instead of shifts and `as` casts.
 //! - [`CastKey`] zeroes its subkeys when dropped (`docs/IDIOMS.md`), so it is no longer `Copy`
 //!   or `PartialEq`.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
 
-use hal::mem::explicit_bzero;
-
-use super::wipe;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
 /// `cast_key`: the expanded key. Built by [`CastKey::new`]; zeroed when dropped.
 #[derive(Clone, Debug, Default)]
@@ -73,10 +80,10 @@ impl Drop for CastKey {
 }
 
 impl CastKey {
-    /// Zeroes the subkeys, with stores the compiler keeps (`crate::crypto::wipe`).
+    /// Zeroes the subkeys, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
     pub(crate) fn zeroize(&mut self) {
-        self.xkey.iter_mut().for_each(wipe);
-        wipe(&mut self.rounds);
+        explicit_bzero_pod(&mut self.xkey);
+        explicit_bzero_pod(&mut self.rounds);
     }
 }
 
@@ -445,8 +452,8 @@ impl CastKey {
         // Put l,r into outblock
         let outblock = block(r, l);
         // Wipe clean
-        wipe(&mut l);
-        wipe(&mut r);
+        explicit_bzero_pod(&mut l);
+        explicit_bzero_pod(&mut r);
         outblock
     }
 
@@ -466,8 +473,8 @@ impl CastKey {
         // Put l,r into outblock
         let outblock = block(l, r);
         // Wipe clean
-        wipe(&mut l);
-        wipe(&mut r);
+        explicit_bzero_pod(&mut l);
+        explicit_bzero_pod(&mut r);
         outblock
     }
 
@@ -625,9 +632,9 @@ impl CastKey {
             }
         }
         // Wipe clean
-        wipe(&mut t);
-        wipe(&mut x);
-        wipe(&mut z);
+        explicit_bzero_pod(&mut t);
+        explicit_bzero_pod(&mut x);
+        explicit_bzero_pod(&mut z);
         key
     }
 }
@@ -642,7 +649,7 @@ mod tests {
     // `Drop` runs, and a reference-backed comparison of the eight S-boxes with the C file's.
 
     use super::*;
-    use crate::crypto::testutil::{c_table, hex, hexn};
+    use crate::base::testutil::{c_table, hex, hexn};
 
     const KEY: &str = "0123456712345678234567893456789a";
     const PT: &str = "0123456789abcdef";

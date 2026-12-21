@@ -1066,7 +1066,7 @@ mod tests {
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn tables_match_the_c_file() {
-        use crate::crypto::testutil::c_table;
+        use ::crypto::base::testutil::c_table;
         let rel = "sys/msdosfs/msdosfs_conv.c";
         for (name, ours) in [
             ("unix2dos", &UNIX2DOS),

@@ -64,7 +64,7 @@
 //! - The header and the file share this module.
 //! - `enum blake2s_lengths` is three constants.
 //! - The `KASSERT`s are `kassert!`; the stack buffers holding key material are wiped with
-//!   `explicit_bzero`, the state through `crate::crypto::wipe`.
+//!   `explicit_bzero`, the state's words through `hal::mem::explicit_bzero_pod`.
 //!
 //! ## Redesign
 //! - `struct blake2s_state` and its functions are a type with methods (`docs/IDIOMS.md`, "a
@@ -99,11 +99,22 @@
 //!   the key block itself in `buf` until the next block arrives), so the state is not `Copy`
 //!   and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash context"): a by-value pass or
 //!   a state dropped before `finalize` leaves no copy of it.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
+//! - The three `KASSERT`s use the crate's own `kassert!` (`base::assert`, `hal`'s shape:
+//!   active under feature `diagnostic`, which `kernel`'s and `bsd`'s features of that name
+//!   turn on), where they named `bsd`'s.
 
-use hal::mem::explicit_bzero;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
-use super::wipe;
-use crate::kassert;
+use crate::base::assert::kassert;
 
 /// `BLAKE2S_BLOCK_SIZE`: `enum blake2s_lengths`.
 pub const BLAKE2S_BLOCK_SIZE: usize = 64;
@@ -173,11 +184,11 @@ impl<const N: usize> Drop for Blake2sState<N> {
 impl<const N: usize> Blake2sState<N> {
     /// Zeroes every field in place: the state becomes the `Default` (wiped) value.
     pub(crate) fn zeroize(&mut self) {
-        wipe(&mut self.h);
-        wipe(&mut self.t);
-        wipe(&mut self.f);
+        explicit_bzero_pod(&mut self.h);
+        explicit_bzero_pod(&mut self.t);
+        explicit_bzero_pod(&mut self.f);
         explicit_bzero(&mut self.buf);
-        wipe(&mut self.buflen);
+        explicit_bzero_pod(&mut self.buflen);
     }
 
     /// `blake2s_set_lastblock`.
@@ -425,7 +436,7 @@ mod tests {
     // bytes) and random splits give the one-call hash, for 32- and 16-byte digests.
 
     use super::*;
-    use crate::crypto::testutil::{XorShift, c_table, hex};
+    use crate::base::testutil::{XorShift, c_table, hex};
 
     extern crate std;
     use std::vec::Vec;
@@ -667,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_state_is_not_copy() {
-        crate::crypto::testutil::assert_not_copy!(Blake2sState<32>, Blake2sState<16>);
+        crate::base::testutil::assert_not_copy!(Blake2sState<32>, Blake2sState<16>);
     }
 
     #[test]

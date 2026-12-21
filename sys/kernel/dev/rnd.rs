@@ -199,8 +199,6 @@ use crate::base::log::{Buf, msgbuf_header, msgbuf_read};
 use crate::base::prf::printf;
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add};
-use crate::crypto::chacha_private::ChachaCtx;
-use crate::crypto::sha2::{SHA512_BLOCK_LENGTH, SHA512_DIGEST_LENGTH, Sha512Ctx};
 use crate::file::event::{EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::UioMove;
 use crate::proc::ProcGlue;
@@ -208,6 +206,8 @@ use crate::sched::r#yield;
 use crate::time::clock::Timespec;
 use crate::time::tc::{getnanotime, nanotime};
 use crate::time::timeout::Timeout;
+use ::crypto::cipher::chacha_private::ChachaCtx;
+use ::crypto::hash::sha2::{SHA512_BLOCK_LENGTH, SHA512_DIGEST_LENGTH, Sha512Ctx};
 
 // Stirring polynomial over GF(2), used in add_entropy_words(). The polynomial terms are
 // chosen to be evenly spaced (minimum RMS distance from evenly spaced), except for the last
@@ -1150,10 +1150,10 @@ mod tests {
     use sysdefs::file::filio::FIONBIO;
 
     use super::*;
-    use crate::crypto::testutil::{hex, hexn};
     use crate::file::event::EVFILT_TIMER;
     use crate::file::event::tests::Kg;
     use crate::testutil::{self, USER_BASE, malloc_out, user_bytes};
+    use ::crypto::base::testutil::{hex, hexn};
 
     /// ChaCha20's keystream for the all-zero key and IV, block 0 (the published test vector
     /// of the original 64-bit-nonce construction).

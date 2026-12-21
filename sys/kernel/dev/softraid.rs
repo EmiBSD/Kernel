@@ -438,7 +438,6 @@ use crate::base::idxq::IdxQueue;
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, task_add, task_del, taskq_create, taskq_destroy};
-use crate::crypto::md5::Md5Ctx;
 use crate::dev::autoconf::{config_detach, config_found, config_suspend};
 use crate::dev::bio::{bio_error, bio_register, bio_status_init};
 use crate::dev::device::{
@@ -496,6 +495,7 @@ use crate::fs::vops::{Cred, IoBuf, vop_close, vop_ioctl, vop_open, vop_strategy}
 use crate::proc::thread;
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::MAXPRI;
+use ::crypto::hash::md5::Md5Ctx;
 
 /// `DEV_BSHIFT`.
 pub const DEV_BSHIFT: u32 = 9;

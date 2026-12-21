@@ -77,6 +77,10 @@
 //! ## Redesign
 //! - [`des_ecb3_encrypt`] returns the output block (LZ: an `&mut DesCblock` out parameter; the
 //!   C's `input` and `output` may be one buffer, which a returned value makes moot).
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
 
 use super::des_locl::{DesCblock, DesKeySchedule, c2l, fp, ip, l2c};
 
@@ -113,8 +117,8 @@ mod tests {
     // the tables with the C files'.
 
     use super::*;
-    use crate::crypto::podd::ODD_PARITY;
-    use crate::crypto::testutil::{c_table, hex, hexn};
+    use crate::base::testutil::{c_table, hex, hexn};
+    use crate::cipher::podd::ODD_PARITY;
 
     extern crate std;
     use std::vec::Vec;
@@ -223,8 +227,8 @@ mod tests {
     #[test]
     #[ignore = "reads the C tables from $OPENBSD_SRC (just test-ref)"]
     fn tables_match_the_c_files() {
-        use crate::crypto::sk::DES_SKB;
-        use crate::crypto::spr::DES_SPTRANS;
+        use crate::cipher::sk::DES_SKB;
+        use crate::cipher::spr::DES_SPTRANS;
 
         let skb: Vec<u64> = DES_SKB.iter().flatten().map(|w| u64::from(*w)).collect();
         assert_eq!(c_table("sys/crypto/sk.h", "des_skb"), skb);

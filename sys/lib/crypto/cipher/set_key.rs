@@ -90,11 +90,15 @@
 //! - `des_set_key` is the constructor [`DesKeySchedule::new`], which returns the schedule or
 //!   the error (LZ: it filled a `&mut [u32; 32]` and returned `Result<(), Errno>`), so no
 //!   half-built schedule can be used.
-//! - `des_check_key` is an `AtomicBool` (LZ: an `AtomicI32` read as a flag).
+//! - `des_check_key` is the constant [`DES_CHECK_KEY`], `false` (LZ: an `AtomicI32` read as a
+//!   flag; an `AtomicBool` until N8.1): nothing in the C writes it, and the leaf crate holds no
+//!   state. The branch on it stays, as the C's.
 //! - `HPERM_OP` returns the new word; the byte and table indices are widened with `From`
 //!   instead of `as`.
-
-use core::sync::atomic::{AtomicBool, Ordering};
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
 
 use super::des_locl::{DesCblock, DesKeySchedule, ITERATIONS, c2l, perm_op};
 use super::podd::ODD_PARITY;
@@ -104,8 +108,9 @@ use sysdefs::base::errno::Errno;
 /// `NUM_WEAK_KEY`.
 const NUM_WEAK_KEY: usize = 16;
 
-/// `des_check_key`: set, `DesKeySchedule::new` checks parity and weakness.
-pub static DES_CHECK_KEY: AtomicBool = AtomicBool::new(false);
+/// `des_check_key`: set, `DesKeySchedule::new` checks parity and weakness. The C never sets
+/// it (`set_key.c`), so it is the constant `false`.
+pub const DES_CHECK_KEY: bool = false;
 
 /// Weak and semi-weak keys as taken from
 /// %A D.W. Davies
@@ -164,7 +169,7 @@ impl DesKeySchedule {
     /// `des_set_key`: the key schedule of the 8-byte `key`. When `des_check_key` is set, an
     /// error for a key with a parity error (-1 in the C) or a weak key (-2).
     pub fn new(key: &DesCblock) -> Result<Self, Errno> {
-        Self::new_checked(*key, DES_CHECK_KEY.load(Ordering::Relaxed))
+        Self::new_checked(*key, DES_CHECK_KEY)
     }
 
     /// `des_set_key` with `des_check_key` given: `check` makes a parity error or a weak key
@@ -232,7 +237,7 @@ impl DesKeySchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::testutil::hexn;
+    use crate::base::testutil::hexn;
 
     #[test]
     fn odd_parity_table_and_check() {
@@ -272,7 +277,7 @@ mod tests {
         // `new` reads the global (false: nothing in the kernel sets it); the checked path is
         // exercised through `new_checked`, so no test flips the global under concurrent 3DES
         // tests.
-        assert!(!DES_CHECK_KEY.load(Ordering::Relaxed));
+        assert!(!DES_CHECK_KEY);
         assert!(DesKeySchedule::new(&weak).is_ok());
         assert!(DesKeySchedule::new(&bad_parity).is_ok());
         assert!(DesKeySchedule::new_checked(weak, false).is_ok());

@@ -19,6 +19,13 @@
 /* <CODE> */
 //! Host test helpers for `sys/crypto`: the known-answer vectors are written as hex strings,
 //! and the reference-backed tests read the constant tables of the C files.
+//!
+//! N8.1: the one copy (the kernel's and `bsd`'s byte-identical copies merged here). The
+//! crate's own tests reach it as `crate::base::testutil`; `kernel`'s and `bsd`'s through the
+//! feature `testutil` of their `[dev-dependencies]`, so the helpers are `pub` and
+//! `assert_not_copy!` is exported (`::crypto::assert_not_copy!`, also named here).
+//! `openbsd_src` is the reference tree for `c_table` and the `#[ignore]` tests (it was the
+//! crates' `reftest::openbsd_src`).
 
 extern crate std;
 
@@ -26,7 +33,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::vec::Vec;
 
 /// The bytes of a hex string; spaces and line breaks are ignored.
-pub(crate) fn hex(s: &str) -> Vec<u8> {
+pub fn hex(s: &str) -> Vec<u8> {
     let digits: Vec<u8> = s
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
@@ -42,7 +49,7 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
 }
 
 /// The bytes of a hex string as a fixed-size array.
-pub(crate) fn hexn<const N: usize>(s: &str) -> [u8; N] {
+pub fn hexn<const N: usize>(s: &str) -> [u8; N] {
     let v = hex(s);
     let mut a = [0u8; N];
     a.copy_from_slice(&v);
@@ -51,16 +58,16 @@ pub(crate) fn hexn<const N: usize>(s: &str) -> [u8; N] {
 
 /// A xorshift64* generator for the property tests: deterministic from its seed, so a failure
 /// reproduces, and no crate dependency.
-pub(crate) struct XorShift(u64);
+pub struct XorShift(u64);
 
 impl XorShift {
     /// A generator started at `seed` (a zero state would stay zero, so the low bit is set).
-    pub(crate) fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Self(seed | 1)
     }
 
     /// The next 64 random bits.
-    pub(crate) fn next_u64(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -70,18 +77,18 @@ impl XorShift {
     }
 
     /// A value in `0..n`; `n` is not zero.
-    pub(crate) fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next_u64() % n as u64) as usize
     }
 
     /// `n` random bytes.
-    pub(crate) fn bytes(&mut self, n: usize) -> Vec<u8> {
+    pub fn bytes(&mut self, n: usize) -> Vec<u8> {
         (0..n).map(|_| self.next_u64() as u8).collect()
     }
 
     /// `msg` cut at random points into consecutive pieces, some of them empty; their
     /// concatenation is `msg`.
-    pub(crate) fn split<'a>(&mut self, msg: &'a [u8]) -> Vec<&'a [u8]> {
+    pub fn split<'a>(&mut self, msg: &'a [u8]) -> Vec<&'a [u8]> {
         let mut pieces = Vec::new();
         let mut rest = msg;
         while !rest.is_empty() {
@@ -94,11 +101,27 @@ impl XorShift {
     }
 }
 
+/// `$OPENBSD_SRC`, set by `just test-ref`. A relative path is taken from the workspace root,
+/// not from the package directory `cargo test` runs in.
+pub fn openbsd_src() -> std::path::PathBuf {
+    let dir = match std::env::var_os("OPENBSD_SRC") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => panic!("OPENBSD_SRC is not set; run `just test-ref`"),
+    };
+    if dir.is_absolute() {
+        dir
+    } else {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join(dir)
+    }
+}
+
 /// The integers of the table `name` of the C file `rel` (below `$OPENBSD_SRC`): every number
 /// between the `{` that follows `name[` and the closing `};`, comments dropped, in order. For
 /// the reference-backed tests (`just test-ref`).
-pub(crate) fn c_table(rel: &str, name: &str) -> Vec<u64> {
-    let path = crate::reftest::openbsd_src().join(rel);
+pub fn c_table(rel: &str, name: &str) -> Vec<u64> {
+    let path = openbsd_src().join(rel);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 
     // Drop the comments.
@@ -134,7 +157,7 @@ pub(crate) fn c_table(rel: &str, name: &str) -> Vec<u64> {
 
 /// The crypto framework's tables (`crypto_drivers`, `swcr_sessions`) are global: the tests that
 /// touch them hold this lock, one at a time.
-pub(crate) fn serial() -> MutexGuard<'static, ()> {
+pub fn serial() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -145,6 +168,7 @@ pub(crate) fn serial() -> MutexGuard<'static, ()> {
 /// ambiguous impl: every type implements `AmbiguousIfCopy<()>`, a `Copy` type also
 /// `AmbiguousIfCopy<IsCopy>`, and naming the trait's item with its parameter left to inference
 /// compiles only when exactly one of the two applies.
+#[macro_export]
 macro_rules! assert_not_copy {
     ($($t:ty),+ $(,)?) => {{
         trait AmbiguousIfCopy<A> {
@@ -156,5 +180,5 @@ macro_rules! assert_not_copy {
         $(let _ = <$t as AmbiguousIfCopy<_>>::some_item;)+
     }};
 }
-pub(crate) use assert_not_copy;
+pub use crate::assert_not_copy;
 /* </CODE> */

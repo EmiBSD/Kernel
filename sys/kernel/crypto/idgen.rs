@@ -59,10 +59,13 @@
 //!   dropped (`docs/IDIOMS.md`, "a hash context"): no by-value copy of the key can be made by
 //!   accident, and `init` wipes the old key as it replaces the context. The generators live
 //!   in `static`s, which are never dropped, as the C's never freed `static` contexts.
+//! - N8.1 (decision 59): the context's words are wiped with `hal::mem::explicit_bzero_pod`
+//!   (volatile stores) where `kernel::crypto::wipe` (`*x = T::default()` and `black_box`, best
+//!   effort) did it; the key stays `hal::mem::explicit_bzero`. The module stays in the kernel
+//!   (it holds the generators' state and reads the clock), out of the `crypto` leaf crate.
 
-use hal::mem::explicit_bzero;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
-use super::wipe;
 use crate::time::tc::getuptime;
 use hal::random::{arc4random, arc4random_buf};
 use sysdefs::base::types::Time;
@@ -102,11 +105,11 @@ impl Drop for Idgen32Ctx {
 impl Idgen32Ctx {
     /// Zeroes every field in place: the context becomes [`Idgen32Ctx::zeroed`].
     pub(crate) fn zeroize(&mut self) {
-        wipe(&mut self.id32_counter);
-        wipe(&mut self.id32_offset);
-        wipe(&mut self.id32_hibit);
+        explicit_bzero_pod(&mut self.id32_counter);
+        explicit_bzero_pod(&mut self.id32_offset);
+        explicit_bzero_pod(&mut self.id32_hibit);
         explicit_bzero(&mut self.id32_key);
-        wipe(&mut self.id32_rekey_time);
+        explicit_bzero_pod(&mut self.id32_rekey_time);
     }
 
     /// An all-zero context (a C `static struct idgen32_ctx`), to be set up by
@@ -293,7 +296,7 @@ mod tests {
 
     #[test]
     fn the_context_is_not_copy() {
-        crate::crypto::testutil::assert_not_copy!(Idgen32Ctx);
+        ::crypto::assert_not_copy!(Idgen32Ctx);
     }
 
     #[test]

@@ -82,7 +82,8 @@
 //!   (`fe_mul_ttt(&t0, &t0, &t1)`), which a `&mut` and a `&` of one object cannot express.
 //! - `curve25519` and `curve25519_generate_public` return `bool`, `true` where the C returns
 //!   nonzero (the result is not the all-zero point); keys are `[u8; 32]`.
-//! - `explicit_bzero` of the temporaries is a wipe by assignment (`crate::crypto::wipe`).
+//! - `explicit_bzero` of the field-element temporaries is `hal::mem::explicit_bzero_pod` of
+//!   their limbs (`v`).
 //!
 //! ## Redesign
 //! - The field helpers that filled an out parameter return their value: `fe_frombytes` and
@@ -100,12 +101,24 @@
 //!   `cmovznz32` and the field arithmetic are unchanged; the loops run over the 255 scalar
 //!   bits and the ten limbs, whose positions are public, as in the C; the null-point checks
 //!   are `timingsafe_bcmp`.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/dh/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::dh::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
+//! - `curve25519_generate_secret` takes the generator as `random: impl FnOnce(&mut [u8])`
+//!   (LZ: it called `bsd`'s `arc4random_buf` itself): the leaf crate names no kernel
+//!   service, and the fill and the clamp stay one function so no caller can skip the clamp;
+//!   `wg_noise` passes `arc4random_buf`.
+//! - `Fe` and `FeLoose` stay `Copy` as LZ has them (values of the field arithmetic, returned
+//!   by every operation); their temporaries are wiped through their limbs.
 
-use hal::mem::explicit_bzero;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
-
-use super::wipe;
-use crate::dev::rnd::arc4random_buf;
 
 /// `CURVE25519_KEY_SIZE`.
 pub const CURVE25519_KEY_SIZE: usize = 32;
@@ -172,9 +185,14 @@ pub fn curve25519_clamp_secret(secret: &mut [u8; CURVE25519_KEY_SIZE]) {
     secret[31] = (secret[31] & 127) | 64;
 }
 
-/// `curve25519_generate_secret`: a random clamped secret key.
-pub fn curve25519_generate_secret(secret: &mut [u8; CURVE25519_KEY_SIZE]) {
-    arc4random_buf(secret);
+/// `curve25519_generate_secret`: a random clamped secret key, its bytes filled by `random`
+/// (the kernel's `arc4random_buf`) and then clamped, in one function so no caller can skip the
+/// clamp.
+pub fn curve25519_generate_secret(
+    secret: &mut [u8; CURVE25519_KEY_SIZE],
+    random: impl FnOnce(&mut [u8]),
+) {
+    random(secret);
     curve25519_clamp_secret(secret);
 }
 
@@ -446,10 +464,10 @@ fn fe_loose_invert(z: &FeLoose) -> Fe {
     }
     let out = fe_mul_ttt(&t1, &t0);
 
-    wipe(&mut t0);
-    wipe(&mut t1);
-    wipe(&mut t2);
-    wipe(&mut t3);
+    explicit_bzero_pod(&mut t0.v);
+    explicit_bzero_pod(&mut t1.v);
+    explicit_bzero_pod(&mut t2.v);
+    explicit_bzero_pod(&mut t3.v);
     out
 }
 
@@ -556,14 +574,14 @@ pub fn curve25519(
     x2 = fe_mul_ttt(&x2, &z2);
     *out = fe_tobytes(&x2);
 
-    wipe(&mut x1);
-    wipe(&mut x2);
-    wipe(&mut z2);
-    wipe(&mut x3);
-    wipe(&mut z3);
-    wipe(&mut x2l);
-    wipe(&mut z2l);
-    wipe(&mut x3l);
+    explicit_bzero_pod(&mut x1.v);
+    explicit_bzero_pod(&mut x2.v);
+    explicit_bzero_pod(&mut z2.v);
+    explicit_bzero_pod(&mut x3.v);
+    explicit_bzero_pod(&mut z3.v);
+    explicit_bzero_pod(&mut x2l.v);
+    explicit_bzero_pod(&mut z2l.v);
+    explicit_bzero_pod(&mut x3l.v);
     explicit_bzero(&mut e);
     timingsafe_bcmp(out, &NULL_POINT)
 }
@@ -577,7 +595,7 @@ mod tests {
     // section 6.1 (the Diffie-Hellman example), plus the properties of the field code.
 
     use super::*;
-    use crate::crypto::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn};
 
     fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
         let mut out = [0u8; 32];
@@ -797,6 +815,23 @@ mod tests {
             }
             assert_eq!(low32(r), r as u32);
         }
+    }
+
+    #[test]
+    fn generate_secret_fills_through_the_generator_then_clamps() {
+        // N8.1: the caller's generator fills the bytes once, and the clamp follows.
+        let mut secret = [0u8; CURVE25519_KEY_SIZE];
+        let mut calls = 0;
+        curve25519_generate_secret(&mut secret, |b| {
+            calls += 1;
+            assert_eq!(b.len(), CURVE25519_KEY_SIZE);
+            b.fill(0xff);
+        });
+        assert_eq!(calls, 1);
+        let mut want = [0xffu8; CURVE25519_KEY_SIZE];
+        want[0] = 0xf8;
+        want[31] = 0x7f;
+        assert_eq!(secret, want);
     }
 }
 /* </TESTS> */

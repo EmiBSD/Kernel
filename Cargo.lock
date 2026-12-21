@@ -28,6 +28,7 @@ name = "bsd"
 version = "0.0.1"
 dependencies = [
  "abi",
+ "crypto",
  "entry",
  "hal",
  "kernel",
@@ -136,6 +137,7 @@ name = "kernel"
 version = "0.0.1"
 dependencies = [
  "bitflags 2.13.2",
+ "crypto",
  "hal",
  "libkern",
  "libz",

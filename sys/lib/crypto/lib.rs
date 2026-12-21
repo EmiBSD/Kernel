@@ -49,4 +49,7 @@ pub mod dh;
 pub mod hash;
 #[forbid(unsafe_code)]
 pub mod mac;
+
+#[cfg(test)]
+extern crate std;
 /* </CODE> */

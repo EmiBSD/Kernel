@@ -223,7 +223,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::crypto::testutil::hex;
+    use ::crypto::base::testutil::hex;
 
     /// The input of the Python vector.
     fn sample() -> Vec<u8> {
