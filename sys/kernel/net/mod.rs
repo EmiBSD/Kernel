@@ -36,6 +36,7 @@ pub mod ipsec_hooks;
 pub mod mbuf;
 pub mod mbuf2;
 pub mod netisr;
+pub mod pf;
 pub mod pf_hooks;
 pub mod proto;
 pub mod radix;

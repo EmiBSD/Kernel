@@ -15221,6 +15221,65 @@ lz = "sys/net/rtable.rs::sa_equal"
 native = ["sys/kernel/net/route.rs::Rtentry::gateway_is"]
 kind = "moved"
 [[module]]
+rust = "sys/kernel/net/pf/pfvar_priv.rs"
+crate = "kernel"
+lz = ["sys/net/pfvar_priv.rs"]
+status = "redesigned"
+notes = "N8.5a: pf's kernel-private objects beside bsd's running pf, unwired until N8.7: the locks as statics and their witnesses (PfWrite from pf_lock, StWrite only from PfWrite::state_write, StRead), every member in a cell keyed to its C lock"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_unlock"
+native = []
+kind = "dropped"
+reason = "PfWrite's drop is PF_UNLOCK(): the witness pf_lock returns releases pf_lock when it goes"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_assert_locked"
+native = []
+kind = "dropped"
+reason = "a type: a function that needs pf_lock takes a PfWrite (or its witness), so the compiler checks what rw_status checked at run time"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_assert_unlocked"
+native = []
+kind = "dropped"
+reason = "a type: a function that must run without pf_lock takes no PfWrite; the lock's own recursion check (hal's rwlock) catches a second write"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_state_enter_read"
+native = ["pf_state_read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_state_exit_read"
+native = []
+kind = "dropped"
+reason = "StRead's drop is PF_STATE_EXIT_READ()"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_state_enter_write"
+native = ["PfWrite::state_write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_state_exit_write"
+native = []
+kind = "dropped"
+reason = "StWrite's drop is PF_STATE_EXIT_WRITE()"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_state_assert_locked"
+native = []
+kind = "dropped"
+reason = "a type: a function that needs the state lock exclusively takes an StWrite"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfGlobal"
+native = []
+kind = "dropped"
+reason = "no blanket Sync newtype: each of pf's statics is a cell on its lock (hal's Guarded, ExclGuarded, Mutexed), whose Sync rests on the witness"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]
