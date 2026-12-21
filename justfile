@@ -1635,14 +1635,15 @@ inet6_expects := "--a-expect 'inet6 ::1 prefixlen 128' --b-expect 'inet6 ::1 pre
 # 0x1202 back, hmac-sha2-256 and aes): the echoes go through ip6_output's IPsec leg
 # (ip6_output_ipsec_lookup, ipsp_process_packet, esp_output with an IPv6 outer header) and
 # come back through ipsec_common_input over IPv6. `w6s` waits, at most a minute, for the
-# other VM's SAs; then three pings, and the SAs' byte counters must have moved
-# (`ipsecctl -sa -v`, lifetime_cur).
+# other VM's SAs (`rt N CMD...` retries CMD every second, at most N times); then three
+# pings, and the SAs' byte counters must have moved (`ipsecctl -sa -v`, lifetime_cur).
 esp6_keys := "--send-after '# ' --send 'cd /tmp; umask 077\\n' " + \
     "--send-after '# ' --send 'k=0123456789abcdef; echo $k$k$k$k >ak; e=fedcba9876543210; echo $e$e >ek\\n'"
 esp6_sa := "--send-after '# ' --send 'a=\"esp tunnel from fd00:77::1 to fd00:77::2 spi 0x1201:0x1202\"\\n' " + \
     "--send-after '# ' --send 'b=\"auth hmac-sha2-256 enc aes authkey file ak:ak enckey file ek:ek\"\\n' " + \
     "--send-after '# ' --send 'echo $a $b >>ipsec.conf; ipsecctl -f ipsec.conf\\n' " + \
-    "--send-after '# ' --send 'w6s(){ i=0; until ping6 -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 60 ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'w6s(){ rt 60 ping6 -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; }\\n' " + \
     "--send-after '# ' --send 'c6(){ case $(ipsecctl -sa -v) in *bytes?[1-9]*) echo esp6-counted-$((6+6));; esac; }\\n'"
 esp6_a := replace(replace(esp6_keys, "--send-after", "--a-send-after"), "--send ", "--a-send ") + \
     " --a-send-after '# ' --a-send 'ifconfig lo1 create; ifconfig lo1 inet6 fd00:78::1/128 up\\n' " + \
