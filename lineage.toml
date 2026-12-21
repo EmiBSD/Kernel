@@ -12558,6 +12558,19 @@ status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
 
 [[module]]
+rust = "sys/kernel/net/pfkeyv2_parsemessage.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2_parsemessage.rs"]
+status = "redesigned"
+notes = "N8.6a: PF_KEY's parser beside bsd's running copy, unwired until N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); a seeded message generator (testmsg) shared with bsd's differential test"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2_parsemessage.rs::get"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe unaligned read of a header from the message is hal::mem::pod::at (bounds-checked copy, no alignment condition), called by Headers' getters and the parser"
+
+[[module]]
 rust = "sys/bsd/net/pfvar.rs"
 lz = ["sys/net/pfvar.rs"]
 status = "adapted"
