@@ -1244,6 +1244,31 @@ impl LockId {
     pub(crate) fn raw(self) -> usize {
         self.0
     }
+
+    /// Binds a container's lock word `key` (0 until its first use) to the lock whose raw
+    /// identity is `id`: `true` when `key` is, or now is, bound to it; `false` when it is
+    /// bound to another lock. Two first uses under one lock's shared witness may race, and
+    /// the loser of the compare-and-swap finds the winner's identity, the same lock: bound,
+    /// not refused (N8.5a0's review, F2). The pinned containers' binding (`PinList`,
+    /// `PinRing`, `PinQueue`, `PinTree`, `ArcSlot`).
+    #[inline]
+    pub(crate) fn bind_key(key: &AtomicUsize, id: usize) -> bool {
+        Self::bind_seen(key, key.load(Ordering::Relaxed), id)
+    }
+
+    /// [`LockId::bind_key`] after `seen` was loaded from `key`. Relaxed throughout: the word
+    /// holds a value compared under the lock, it publishes nothing.
+    #[inline]
+    fn bind_seen(key: &AtomicUsize, seen: usize, id: usize) -> bool {
+        if seen == id {
+            return true;
+        }
+        seen == 0
+            && match key.compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => true,
+                Err(cur) => cur == id,
+            }
+    }
 }
 
 /// The bit of a [`LockId`] that says a mutex (a lock's word is aligned to 8 bytes, so its
@@ -3370,6 +3395,24 @@ mod tests {
         });
         assert!(l.held_detached());
         l.exit_write_detached();
+    }
+
+    /// The binding of a container to its lock (N8.5a0's review, F2): a fresh word binds;
+    /// the loser of a race between two first uses of the same lock (it saw 0, the winner
+    /// stored the same identity before its compare-and-swap) is bound, not refused; a word
+    /// bound to another lock refuses, whether seen at the load or at the compare-and-swap.
+    #[test]
+    fn a_container_binds_to_its_first_lock_and_a_racing_first_use_agrees() {
+        let key = AtomicUsize::new(0);
+        assert!(LockId::bind_key(&key, 8));
+        assert_eq!(key.load(Ordering::Relaxed), 8);
+        assert!(LockId::bind_key(&key, 8));
+        assert!(!LockId::bind_key(&key, 16));
+        // The race's loser: it loaded 0, then the winner bound the word to the same lock.
+        assert!(LockId::bind_seen(&key, 0, 8), "the same lock won: bound");
+        // A loser whose winner was another lock.
+        assert!(!LockId::bind_seen(&key, 0, 16), "another lock won: refused");
+        assert_eq!(key.load(Ordering::Relaxed), 8);
     }
 }
 /* </TESTS> */

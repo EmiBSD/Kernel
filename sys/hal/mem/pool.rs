@@ -177,7 +177,7 @@ use crate::mem::kmbuf::{KmBuf, PageKind};
 use crate::mem::trust::check_block;
 use crate::sync::mutex::Mutexed;
 use crate::sync::once::OnceStatic;
-use crate::sync::rwlock::{Divisible, Witness};
+use crate::sync::rwlock::{Divisible, LockId, Witness};
 use crate::sync::smr::sealed::CountedSealed;
 use crate::sync::smr::{CountedArc, Seal, SmrCounted};
 use sysdefs::base::errno::Errno;
@@ -1232,19 +1232,11 @@ impl<T: Send + Sync + 'static> ArcSlot<T> {
     #[inline]
     fn bind<W: Witness + ?Sized>(&self, w: &W) {
         let id = w.lock_id().raw();
-        let k = self.key.load(Ordering::Relaxed);
-        if k == id {
-            return;
+        // Two first uses under one lock's shared witness may race (the C's `sk_reverse` race
+        // itself): the loser is bound too.
+        if !LockId::bind_key(&self.key, id) {
+            hal_panic(format_args!("ArcSlot: a witness of another lock"));
         }
-        if k == 0
-            && self
-                .key
-                .compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-        {
-            return;
-        }
-        hal_panic(format_args!("ArcSlot: a witness of another lock"));
     }
 
     /// `atomic_cas_ptr(&sk->sk_reverse, NULL, skrev)`: puts `v` in the empty slot, under any
@@ -3691,6 +3683,45 @@ mod tests {
         let slot: ArcSlot<Pair> = ArcSlot::new();
         assert!(slot.get(&a.lock()).is_none());
         let _ = slot.take(&mut b.lock());
+    }
+
+    /// Two readers make the first use of a fresh slot at once, as two packets of one
+    /// connection race to link its keys (N8.5a0's review, F2): both bind it, one sets it,
+    /// neither is refused. Many rounds, each with a fresh slot.
+    #[test]
+    fn two_first_readers_bind_a_fresh_arc_slot_without_a_refusal() {
+        static P: TypedPool<Pair> = TypedPool::new();
+        let pool = made(&P);
+        let rwl: &'static crate::sync::rwlock::RawRwlock = std::boxed::Box::leak(
+            std::boxed::Box::new(crate::sync::rwlock::RawRwlock::new("pfstate")),
+        );
+        let drops = Arc::new(AtomicU32::new(0));
+        for round in 0..300u64 {
+            let slot: ArcSlot<Pair> = ArcSlot::new();
+            let gate = std::sync::Barrier::new(2);
+            let wins = AtomicU32::new(0);
+            thread::scope(|sc| {
+                for i in 0..2u64 {
+                    let h = pool
+                        .get_shared(PR_WAITOK, || Pair {
+                            a: round * 2 + i,
+                            drops: drops.clone(),
+                        })
+                        .unwrap();
+                    let (slot, gate, wins) = (&slot, &gate, &wins);
+                    sc.spawn(move || {
+                        let r = rwl.read();
+                        gate.wait();
+                        if slot.set_if_none(&r, h).is_ok() {
+                            wins.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+            assert_eq!(wins.load(Ordering::Relaxed), 1, "round {round}");
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 600);
+        assert_eq!(pool.nout(), 0);
     }
 }
 /* </TESTS> */

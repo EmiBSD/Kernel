@@ -169,8 +169,6 @@
 //! lock's word is aligned to 8 and a mutex sets bit 0 alone), so no list or ring of this
 //! module accepts a queue's element and no queue accepts a list's.
 //!
-//! [`LockId`]: crate::sync::rwlock::LockId
-//!
 //! **The tree's adapter.** [`PinTreeAdapter`] (`crate::ds::pintree::PinTree`'s) is sealed
 //! with this module's seal, of the kind `sealed::Tree`, and declared here with its macro
 //! [`crate::pin_tree_adapter!`], since this is the one file `cargo xtask hal-check` lets name
@@ -211,7 +209,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::assert::hal_panic;
-use crate::sync::rwlock::{Divisible, Witness};
+use crate::sync::rwlock::{Divisible, LockId, Witness};
 
 /// The seal of [`PinAdapter`] (the module's I1): implemented by [`pin_adapter!`]'s expansion
 /// alone, through this hidden path; `cargo xtask hal-check` refuses any other impl. Its kind
@@ -709,18 +707,10 @@ fn linked_entry<'e, A: PinAdapter>(e: &'e A::Elem, id: usize, what: &str) -> &'e
 /// Binds a list to the lock `id` on first use; panics when it is bound to another (I2).
 #[inline]
 pub(super) fn bind(key: &AtomicUsize, id: usize, what: &str) {
-    let k = key.load(Ordering::Relaxed);
-    if k == id {
-        return;
+    // Two first uses under one lock's shared witness may race: the loser is bound too.
+    if !LockId::bind_key(key, id) {
+        another_lock(what);
     }
-    if k == 0
-        && key
-            .compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
-        return;
-    }
-    another_lock(what);
 }
 
 /// [`bind`]'s refusal, out of the operations' line.
@@ -2116,6 +2106,29 @@ mod tests {
         words.remove(&mut w, &b);
         names.remove(&mut w, &c);
         assert!(words.is_empty(&w) && names.is_empty(&w));
+    }
+
+    /// Two readers make the first use of a fresh list at once under one lock's shared
+    /// witness (N8.5a0's review, F2): both bind it to that lock, neither is refused. Many
+    /// rounds, each with a fresh list.
+    #[test]
+    fn two_first_readers_bind_a_fresh_list_without_a_refusal() {
+        testutil::install();
+        let rwl: &'static crate::sync::rwlock::RawRwlock =
+            Box::leak(Box::new(crate::sync::rwlock::RawRwlock::new("pinlist")));
+        for _ in 0..300 {
+            let l: PinList<ByE> = PinList::new();
+            let gate = std::sync::Barrier::new(2);
+            std::thread::scope(|sc| {
+                for _ in 0..2 {
+                    sc.spawn(|| {
+                        let r = rwl.read();
+                        gate.wait();
+                        assert!(l.is_empty(&r));
+                    });
+                }
+            });
+        }
     }
 }
 /* </TESTS> */

@@ -684,5 +684,26 @@ mod tests {
         }
         assert!(q.is_empty(&mtx.lock()));
     }
+
+    /// Two walkers make the first use of a fresh queue at once (N8.5a0's review, F2): both
+    /// bind its links lock under the shared witness, neither is refused. Many rounds, each
+    /// with a fresh queue.
+    #[test]
+    fn two_first_spans_bind_a_fresh_queue_without_a_refusal() {
+        let (rwl, mtx) = locks();
+        for _ in 0..300 {
+            let q: PinQueue<StateList> = PinQueue::new();
+            let gate = std::sync::Barrier::new(2);
+            thread::scope(|sc| {
+                for _ in 0..2 {
+                    sc.spawn(|| {
+                        let r = rwl.read();
+                        gate.wait();
+                        assert!(walk(q.span(&r, &mut mtx.lock())).is_empty());
+                    });
+                }
+            });
+        }
+    }
 }
 /* </TESTS> */

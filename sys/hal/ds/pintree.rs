@@ -92,7 +92,7 @@ pub use crate::ds::pinlist::PinTreeAdapter;
 
 use crate::assert::hal_panic;
 use crate::ds::owned::{BLACK, Rb, View, fresh_id, get, put, rb_link, rb_min, rb_next, rb_remove};
-use crate::sync::rwlock::{Divisible, Witness};
+use crate::sync::rwlock::{Divisible, LockId, Witness};
 
 /// An element's links on one tree of a family (`RBT_ENTRY(type) field`). Not `Unpin`: the
 /// element that holds it is pinned while it is linked.
@@ -197,19 +197,10 @@ impl<A: PinTreeAdapter> PinTree<A> {
     #[inline]
     fn bind<W: Witness + ?Sized>(&self, w: &W, what: &str) {
         let id = w.lock_id().raw();
-        let k = self.key.load(Mem::Relaxed);
-        if k == id {
-            return;
+        // Two first uses under one lock's shared witness may race: the loser is bound too.
+        if !LockId::bind_key(&self.key, id) {
+            another_lock(what);
         }
-        if k == 0
-            && self
-                .key
-                .compare_exchange(0, id, Mem::Relaxed, Mem::Relaxed)
-                .is_ok()
-        {
-            return;
-        }
-        another_lock(what);
     }
 
     /// `RBT_EMPTY`.
@@ -784,6 +775,28 @@ mod tests {
         let t: PinTree<ByKey> = PinTree::new();
         assert!(t.insert(&mut mtx.lock(), leaked(1)).is_none());
         drop(t);
+    }
+
+    /// Two readers make the first use of a fresh tree at once under one lock's shared
+    /// witness (N8.5a0's review, F2): both bind it, neither is refused. Many rounds, each
+    /// with a fresh tree.
+    #[test]
+    fn two_first_readers_bind_a_fresh_tree_without_a_refusal() {
+        testutil::install();
+        let rwl: &'static RawRwlock = Box::leak(Box::new(RawRwlock::new("pintree")));
+        for _ in 0..300 {
+            let t: PinTree<ByKey> = PinTree::new();
+            let gate = std::sync::Barrier::new(2);
+            std::thread::scope(|sc| {
+                for _ in 0..2 {
+                    sc.spawn(|| {
+                        let r = rwl.read();
+                        gate.wait();
+                        assert!(t.find(&r, &key(1)).is_none());
+                    });
+                }
+            });
+        }
     }
 }
 /* </TESTS> */
