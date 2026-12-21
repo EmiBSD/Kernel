@@ -3236,9 +3236,12 @@ pk_wait(int s, uint8_t type, uint32_t seq, char *buf, size_t size, int ms)
 	return 0;
 }
 
-/* Sends the message being built; prints the write's error or the reply's errno. */
+/*
+ * Sends the message being built; writes the write's error or the reply's
+ * errno, as pk_send prints it after the name, into `out`.
+ */
 static void
-pk_send(int s, const char *name)
+pk_result(int s, char *out, size_t size)
 {
 	struct sadb_msg *m = (struct sadb_msg *)pk.b;
 	struct sadb_msg *r;
@@ -3246,17 +3249,27 @@ pk_send(int s, const char *name)
 
 	m->sadb_msg_len = pk.len / 8;
 	if (write(s, pk.b, pk.len) == -1) {
-		printf("%s: -1 %s\n", name, ename(errno));
+		snprintf(out, size, "-1 %s", ename(errno));
 		return;
 	}
 	if (pk_wait(s, m->sadb_msg_type, m->sadb_msg_seq, buf, sizeof(buf),
 	    5000) == 0) {
-		printf("%s: no reply\n", name);
+		snprintf(out, size, "no reply");
 		return;
 	}
 	r = (struct sadb_msg *)buf;
-	printf("%s: reply errno %s\n", name, r->sadb_msg_errno == 0 ? "0" :
+	snprintf(out, size, "reply errno %s", r->sadb_msg_errno == 0 ? "0" :
 	    ename(r->sadb_msg_errno));
+}
+
+/* Sends the message being built; prints the write's error or the reply's errno. */
+static void
+pk_send(int s, const char *name)
+{
+	char out[64];
+
+	pk_result(s, out, sizeof(out));
+	printf("%s: %s\n", name, out);
 }
 
 /* Finds extension `type` in the message of `n` bytes at `buf`. */
@@ -3308,9 +3321,12 @@ pk_esp_sa(uint8_t type, uint32_t spi, int hard)
  * PF_KEY v2 (net/pfkeyv2.c, N8.0b, before IPsec moves): REGISTER for ESP,
  * GETSPI in a fixed range (the SPI printed only as in range or not), ADD of
  * an SA with a 2 s hard lifetime and the SADB_EXPIRE that follows, a second
- * ADD of the same SA (EEXIST in the reply), the two malformed writes
+ * ADD of an SA already there (EEXIST in the reply), the two malformed writes
  * pfkeyv2_parsemessage refuses (EINVAL from write(2)), and FLUSH. Only
- * errnos, types and flags are printed.
+ * errnos, types and flags are printed. The duplicate ADD is made first, on
+ * an SA of its own without a lifetime (0x3002), and printed after the timed
+ * ADD: made after it, a vCPU stalled past the 2 s would find the timed SA
+ * gone and its SADB_EXPIRE read and skipped while waiting for that reply.
  */
 static void
 t_pfkey(void)
@@ -3318,7 +3334,7 @@ t_pfkey(void)
 	struct sadb_spirange *sr;
 	struct sadb_sa *sa;
 	struct sadb_msg *m;
-	char buf[8192];
+	char buf[8192], first[64], again[64];
 	ssize_t n;
 	uint32_t spi;
 	int s;
@@ -3355,10 +3371,15 @@ t_pfkey(void)
 		    spi >= 0x4000 && spi <= 0x4fff ? "in range" : "out of range");
 	}
 
+	pk_esp_sa(SADB_ADD, 0x3002, 0);
+	pk_result(s, first, sizeof(first));
+	pk_esp_sa(SADB_ADD, 0x3002, 0);
+	pk_result(s, again, sizeof(again));
 	pk_esp_sa(SADB_ADD, 0x3001, 2);
 	pk_send(s, "SADB_ADD hard 2s");
-	pk_esp_sa(SADB_ADD, 0x3001, 0);
-	pk_send(s, "SADB_ADD again");
+	if (strcmp(first, "reply errno 0") != 0)
+		printf("SADB_ADD 0x3002: %s\n", first);
+	printf("SADB_ADD again: %s\n", again);
 	if ((n = pk_wait(s, SADB_EXPIRE, 0, buf, sizeof(buf), 10000)) == 0)
 		printf("SADB_EXPIRE: none in 10 s\n");
 	else {
@@ -3485,8 +3506,10 @@ t_pledgedev(void)
  * moves): argv and envp together may hold ARG_MAX bytes with their NULs
  * (one more is E2BIG), an interpreter line must end within MAXINTERP bytes
  * (ENOEXEC), and a script whose interpreter is a script fails (EXEC_INDIR:
- * ENOEXEC). Each execve in a child; the one that succeeds runs `sh -c :`.
- * In an empty, writable directory.
+ * ENOEXEC). The two ARG_MAX cases run in a child each (the one that
+ * succeeds runs `sh -c :`, envp empty); the three script cases call execve
+ * in the process itself, since each fails and returns. In an empty,
+ * writable directory.
  */
 static size_t el_fill;
 
