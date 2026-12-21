@@ -103,9 +103,20 @@
 //! - Constant time: every function on key or data is the C's branch-free, table-free circuit;
 //!   the loops run over round numbers and block counts, which are public, and nothing indexes
 //!   a table with a secret, as before.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
+//! - `zeroize` is `pub` (LZ: `pub(crate)`): `bsd`'s `xform` wipes the AES-CTR key through it
+//!   from another crate now.
 
-use super::wipe;
-use crate::sys::errno::Errno;
+use hal::mem::explicit_bzero_pod;
+use sysdefs::base::errno::Errno;
 
 /// `AES_MAXROUNDS`.
 pub const AES_MAXROUNDS: usize = 14;
@@ -144,13 +155,11 @@ impl Drop for AesCtx {
 }
 
 impl AesCtx {
-    /// Zeroes the subkeys, with stores the compiler keeps (`crate::crypto::wipe`).
-    pub(crate) fn zeroize(&mut self) {
-        self.sk
-            .iter_mut()
-            .chain(self.sk_exp.iter_mut().flatten())
-            .for_each(wipe);
-        wipe(&mut self.num_rounds);
+    /// Zeroes the subkeys, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
+    pub fn zeroize(&mut self) {
+        explicit_bzero_pod(&mut self.sk);
+        explicit_bzero_pod(&mut self.sk_exp);
+        explicit_bzero_pod(&mut self.num_rounds);
     }
 
     /// `AES_Setkey`: a context keyed with `key` of 16, 24 or 32 bytes (`EINVAL` otherwise).
@@ -797,8 +806,8 @@ mod tests {
     // `rijndael.rs`, the multi-block ECB paths, and the key schedules against `rijndael.rs`'s.
 
     use super::*;
-    use crate::crypto::rijndael::{RijndaelCtx, rijndaelKeySetupDec, rijndaelKeySetupEnc};
-    use crate::crypto::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn};
+    use crate::cipher::rijndael::{RijndaelCtx, rijndaelKeySetupDec, rijndaelKeySetupEnc};
 
     extern crate std;
     use std::vec::Vec;

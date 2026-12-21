@@ -45,6 +45,13 @@
 //! - Decision 55 (the user, 2026-11-26): moved from `libkern` into `hal::mem`, which is where the
 //!   crate's `unsafe` lives; every `sys/lib` crate of the kernel is `forbid(unsafe_code)`. The
 //!   function is safe to call, as before, and `libkern` re-exports nothing of it any more.
+//! - N8.1 (decision 59): [`explicit_bzero_pod`], the C's `explicit_bzero(&x, sizeof(x))` of one
+//!   plain value (an integer, an array of them, any `AbiPod`), for the crypto leaf crate's
+//!   contexts and scratch words. It is [`explicit_bzero`] over `crate::user::bytes_of_mut` of
+//!   the value, so it adds no `unsafe` of its own: an `AbiPod` has no padding and accepts
+//!   every bit pattern, zero included (that function's proof).
+
+use sysdefs::base::pod::AbiPod;
 
 /// Overwrites `buf` with zeros. The stores are volatile, so they survive even when the buffer is
 /// never read again (the usual case for a secret about to be freed).
@@ -63,6 +70,13 @@ pub fn explicit_bzero(buf: &mut [u8]) {
     }
     // Keep later code (a free, a reuse of the memory) from moving above the stores.
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// `explicit_bzero(&x, sizeof(x))` of one plain value: every byte of `x` is overwritten with
+/// zero by volatile stores, which the compiler may not remove. `T` is an integer, an array of
+/// integers or any other `AbiPod` type, whose all-zero pattern is a valid value.
+pub fn explicit_bzero_pod<T: AbiPod>(x: &mut T) {
+    explicit_bzero(crate::user::bytes_of_mut(core::slice::from_mut(x)));
 }
 /* </CODE> */
 
@@ -101,6 +115,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn explicit_bzero_pod_zeroes_the_whole_value() {
+        let mut word = 0xdead_beef_u32;
+        explicit_bzero_pod(&mut word);
+        assert_eq!(word, 0);
+
+        let mut wide = u64::MAX;
+        explicit_bzero_pod(&mut wide);
+        assert_eq!(wide, 0);
+
+        let mut schedule = [[0xa5a5_a5a5_u32; 256]; 4];
+        explicit_bzero_pod(&mut schedule);
+        assert!(schedule.iter().flatten().all(|&w| w == 0));
+
+        let mut signed = [-1i64; 5];
+        explicit_bzero_pod(&mut signed);
+        assert_eq!(signed, [0; 5]);
+
+        // Only the value lent is touched: its neighbours in a larger array keep their bytes.
+        let mut row = [[0xffu8; 3]; 3];
+        explicit_bzero_pod(&mut row[1]);
+        assert_eq!(row, [[0xff; 3], [0; 3], [0xff; 3]]);
     }
 }
 /* </TESTS> */

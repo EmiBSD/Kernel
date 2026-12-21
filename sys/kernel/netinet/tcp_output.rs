@@ -180,7 +180,6 @@ use sysdefs::netinet::tcp::{
 };
 
 use crate::assert::{kassert, kpanic};
-use crate::crypto::md5::MD5_DIGEST_LENGTH;
 use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, TdbHold, ipsec};
 use crate::net::mbuf::{
     M_DONTWAIT, M_FLOWID, M_PKTHDR, M_TCP_CSUM_OUT, M_TCP_TSO, MAX_LINKHDR, MAXMCLBYTES, MCLBYTES,
@@ -214,6 +213,7 @@ use crate::netinet6::in6_src::in6_selecthlim;
 use crate::netinet6::ip6_output::ip6_output;
 use crate::netinet6::ip6_var::Ip6Pktopts;
 use crate::proc::ProcGlue;
+use ::crypto::hash::md5::MD5_DIGEST_LENGTH;
 
 /// `AF_INET` as the `int` of `tp->pf`.
 const AF_INET_I32: i32 = AF_INET as i32;
@@ -1822,8 +1822,8 @@ mod tests {
 
     #[test]
     fn a_signed_segment_carries_the_md5_digest_of_its_own_bytes() {
-        use crate::crypto::md5::Md5Ctx;
         use crate::netinet::tcp_subr::testtcp::{SIG_KEY, SIG_NET};
+        use ::crypto::hash::md5::Md5Ctx;
         let (_g, _p) = testtcp::setup();
         let legs = testtcp::sig_legs();
         let (so, inp, d) = estab(b"toutb", SIG_NET);

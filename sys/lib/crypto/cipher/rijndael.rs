@@ -110,9 +110,21 @@
 //!   table indices are bytes widened with `From` instead of shifts and `as`.
 //! - [`RijndaelCtx`] zeroes its schedules when dropped (`docs/IDIOMS.md`), so it is no longer
 //!   `Copy` or `PartialEq`.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
+//! - `enc_only` is a `bool`, whether the decrypt schedule was built (no key material):
+//!   `zeroize` assigns it its initial `false`. `zeroize` is `pub` (LZ: `pub(crate)`):
+//!   `bsd`'s `xform` wipes the AES-XTS keys through it from another crate now.
 
-use super::wipe;
-use crate::sys::errno::Errno;
+use hal::mem::explicit_bzero_pod;
+use sysdefs::base::errno::Errno;
 
 /// `AES_MAXKEYBITS`.
 pub const AES_MAXKEYBITS: usize = 256;
@@ -275,11 +287,12 @@ impl Drop for RijndaelCtx {
 }
 
 impl RijndaelCtx {
-    /// Zeroes the key schedules, with stores the compiler keeps (`crate::crypto::wipe`).
-    pub(crate) fn zeroize(&mut self) {
-        self.ek.iter_mut().chain(self.dk.iter_mut()).for_each(wipe);
-        wipe(&mut self.nr);
-        wipe(&mut self.enc_only);
+    /// Zeroes the key schedules, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
+    pub fn zeroize(&mut self) {
+        explicit_bzero_pod(&mut self.ek);
+        explicit_bzero_pod(&mut self.dk);
+        explicit_bzero_pod(&mut self.nr);
+        self.enc_only = false;
     }
 
     /// `rijndael_set_key_enc_only`: a context for encryption only, for a key of 16, 24 or 32
@@ -491,7 +504,7 @@ mod tests {
     // reference-backed comparison of every table with the C file's.
 
     use super::*;
-    use crate::crypto::testutil::{c_table, hex, hexn};
+    use crate::base::testutil::{c_table, hex, hexn};
 
     extern crate std;
 
@@ -616,6 +629,16 @@ mod tests {
     fn zeroize_clears_the_schedules() {
         // What `Drop` runs.
         let mut ctx = RijndaelCtx::new(&key()).expect("AES key size");
+        ctx.zeroize();
+        assert!(ctx.ek.iter().chain(ctx.dk.iter()).all(|w| *w == 0));
+        assert_eq!((ctx.nr, ctx.enc_only), (0, false));
+    }
+
+    #[test]
+    fn zeroize_resets_an_encrypt_only_context() {
+        // N8.1: `enc_only`, a flag and no key material, is assigned its initial `false`.
+        let mut ctx = RijndaelCtx::new_enc_only(&key()).expect("AES key size");
+        assert!(ctx.enc_only);
         ctx.zeroize();
         assert!(ctx.ek.iter().chain(ctx.dk.iter()).all(|w| *w == 0));
         assert_eq!((ctx.nr, ctx.enc_only), (0, false));

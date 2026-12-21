@@ -17,35 +17,22 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The crypto primitives (ciphers, hashes, MACs and their constant tables), moved from
-//! `sys/crypto` (docs/ZERO_UNSAFE.md 0.8, step 5). `bsd` re-exports every module from here.
+//! The kernel's part of `sys/crypto`: `idgen` (the IDGEN32 generators, state and clock) and
+//! `xform_ipcomp` (deflate over `libz`). The primitives (ciphers, hashes, MACs, the AEAD and
+//! Curve25519) are the leaf crate `crypto` since N8.1 (decision 59), which every file of the
+//! kernel names directly (`::crypto::hash::sha2::..`): nothing of it is re-exported here.
 
-pub mod blf;
-pub mod cast;
-pub mod chacha_private;
-pub mod chachapoly;
-pub mod des_locl;
-pub mod ecb3_enc;
-pub mod ecb_enc;
-pub mod hmac;
 pub mod idgen;
-pub mod md5;
-pub mod podd;
-pub mod poly1305;
-pub mod rmd160;
-pub mod set_key;
-pub mod sha1;
-pub mod sha2;
-pub mod sk;
-pub mod spr;
-#[cfg(test)]
-#[allow(dead_code, unused_macros, unused_imports)]
-pub(crate) mod testutil;
 pub mod xform_ipcomp;
 
 /// `explicit_bzero(&x, sizeof(x))` for a context that is a plain value: overwrites it with its
 /// default (all zero) and keeps the compiler from proving the store dead, so the secret it held
 /// does not outlive the call. The byte buffers use `hal::mem::explicit_bzero`.
+///
+/// Best effort (`core::hint::black_box` promises nothing); scaffolding (docs/SCAFFOLDING.md):
+/// kept only for `bsd`'s `xform`, `cryptosoft`, `if_wg`, `wg_noise` and `wg_cookie` until they
+/// move (N8.2, N8.4b). The kernel and the `crypto` leaf crate wipe with
+/// `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero`.
 pub fn wipe<T: Default>(x: &mut T) {
     *x = T::default();
     core::hint::black_box(&*x);

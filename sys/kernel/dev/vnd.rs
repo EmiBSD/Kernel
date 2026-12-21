@@ -166,7 +166,6 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 use crate::assert::kpanic;
 use crate::base::log::snprintf;
 use crate::base::prf::printf;
-use crate::crypto::blf::{BLF_MAXUTILIZED, BlfCtx};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::disk::{
     Disk, DiskRef, LabelGeom, bounds_check_with_label, disk_attach_unit, disk_closepart,
@@ -184,6 +183,7 @@ use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
 use crate::fs::vops::{Cred, vop_getattr, vop_ioctl, vop_unlock};
 use crate::proc::cred::{CredRef, crdup};
 use crate::proc::{ProcGlue, Thread, suser};
+use ::crypto::cipher::blf::{BLF_MAXUTILIZED, BlfCtx};
 
 /// `DEV_BSIZE`.
 const DEV_BSIZE: usize = 512;

@@ -59,8 +59,19 @@
 //! - Constant time: the block function is the same multiply-and-carry chain, and the final
 //!   reduction still selects `h` or `h - p` with a mask from bit 63, without a branch; the
 //!   only branches test the public `final` flag and the lengths of the data.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/mac/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::mac::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
+//! - `final_` is a `bool`, the phase flag of the last padded block (no key material and no
+//!   byte of the message): `zeroize` assigns it its initial `false`.
 
-use super::wipe;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
 /// `poly1305_block_size`.
 #[allow(non_upper_case_globals)] // the C's lower-case macro name, verbatim
@@ -93,16 +104,14 @@ impl Drop for Poly1305State {
 }
 
 impl Poly1305State {
-    /// Zeroes the whole state, with stores the compiler keeps (`crate::crypto::wipe`).
+    /// Zeroes the whole state, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
     pub(crate) fn zeroize(&mut self) {
-        self.r
-            .iter_mut()
-            .chain(self.h.iter_mut())
-            .chain(self.pad.iter_mut())
-            .for_each(wipe);
-        self.buffer.iter_mut().for_each(wipe);
-        wipe(&mut self.leftover);
-        wipe(&mut self.final_);
+        explicit_bzero_pod(&mut self.r);
+        explicit_bzero_pod(&mut self.h);
+        explicit_bzero_pod(&mut self.pad);
+        explicit_bzero(&mut self.buffer);
+        explicit_bzero_pod(&mut self.leftover);
+        self.final_ = false;
     }
 
     /// `poly1305_init`: a MAC started under `key` (`r` clamped, the pad saved).
@@ -315,7 +324,7 @@ mod tests {
     // independent big-integer reference.
 
     use super::*;
-    use crate::crypto::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn};
 
     extern crate std;
 

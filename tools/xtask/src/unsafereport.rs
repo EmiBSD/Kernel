@@ -371,7 +371,7 @@ pub(crate) fn crate_of_file(rel: &str) -> Option<&'static str> {
         ["abi", ..] => "abi",
         ["entry", ..] => "entry",
         ["hal", ..] => "hal",
-        ["lib", "sysdefs" | "libkern" | "libz", ..] => "lib",
+        ["lib", "sysdefs" | "libkern" | "libz" | "crypto", ..] => "lib",
         _ => "bsd",
     })
 }
@@ -396,10 +396,14 @@ pub(crate) fn moves_to_hal(rel: &str) -> bool {
         )
 }
 
-/// A row that is a v2 crate (`kernel`, `abi`, `entry`, `hal`): no per-row budget,
+/// A row that is a v2 crate (`kernel`, `abi`, `entry`, `hal`, and the leaf crates made
+/// `forbid` at their roots from the start, `lib/sysdefs` and `lib/crypto`): no per-row budget,
 /// `crate_errors` and `hal_ceiling` bound it instead.
 pub(crate) fn is_crate_row(name: &str) -> bool {
-    matches!(name, "kernel" | "abi" | "entry" | "hal" | "lib/sysdefs")
+    matches!(
+        name,
+        "kernel" | "abi" | "entry" | "hal" | "lib/sysdefs" | "lib/crypto"
+    )
 }
 
 /// What `--check` says of the crates: `kernel`, `abi` and `lib` must be 0 (the compiler already
@@ -2838,6 +2842,7 @@ mod tests {
             ("sys/lib/libkern/lib.rs", Some("lib")),
             ("sys/lib/sysdefs/base/types.rs", Some("lib")),
             ("sys/lib/libz/inflate.rs", Some("lib")),
+            ("sys/lib/crypto/hash/sha2.rs", Some("lib")),
             ("sys/lib/libsa/staticcell.rs", Some("boot")),
             ("init/src/main.rs", Some("bsd")),
             ("tools/xtask/src/main.rs", None),
@@ -2988,10 +2993,17 @@ mod tests {
 
     #[test]
     fn crate_rows_have_no_row_budget() {
-        for n in ["kernel", "abi", "entry", "hal"] {
+        for n in ["kernel", "abi", "entry", "hal", "lib/sysdefs", "lib/crypto"] {
             assert!(is_crate_row(n));
         }
-        for n in ["kern", "arch/amd64", "halo", "(crate root)"] {
+        for n in [
+            "kern",
+            "arch/amd64",
+            "halo",
+            "(crate root)",
+            "crypto",
+            "lib/libkern",
+        ] {
             assert!(!is_crate_row(n));
         }
     }

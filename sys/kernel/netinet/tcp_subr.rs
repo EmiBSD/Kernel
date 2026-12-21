@@ -199,8 +199,6 @@ use sysdefs::netinet::tcp::{
 use sysdefs::netinet6::in6::{SA6_ANY, SockaddrIn6, in6_is_addr_unspecified, in6_is_addr_v4mapped};
 
 use crate::assert::{kassert, kpanic};
-use crate::crypto::md5::{MD5_DIGEST_LENGTH, Md5Ctx};
-use crate::crypto::sha2::{SHA512_DIGEST_LENGTH, Sha512Ctx};
 use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, TdbRef, ipsec};
 use crate::net::mbuf::{
     M_DONTWAIT, M_TCP_CSUM_OUT, M_WAIT, MAX_LINKHDR, Mbuf, MbufBox, m_apply, m_copydata, m_get,
@@ -246,6 +244,8 @@ use crate::netinet6::ip6_input::INET6CTLERRMAP;
 use crate::netinet6::ip6_output::ip6_output;
 use crate::netinet6::ip6_var::{IP6_DEFHLIM, Ip6Pktopts};
 use crate::proc::ProcGlue;
+use ::crypto::hash::md5::{MD5_DIGEST_LENGTH, Md5Ctx};
+use ::crypto::hash::sha2::{SHA512_DIGEST_LENGTH, Sha512Ctx};
 
 /// `AF_INET` as the `int` of `tp->pf` and of the functions' `af` arguments.
 const AF_INET_I32: i32 = AF_INET as i32;

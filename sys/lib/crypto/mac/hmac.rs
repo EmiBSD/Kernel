@@ -62,13 +62,21 @@
 //! - A context zeroes its key and inner hash when dropped (`docs/IDIOMS.md`, a key schedule
 //!   wiped on drop), so one that is freed without a `finalize` leaves no key either; the
 //!   contexts are therefore not `Copy`.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/mac/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::mac::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
 
-use hal::mem::explicit_bzero;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
-use super::md5::{MD5_BLOCK_LENGTH, MD5_DIGEST_LENGTH, Md5Ctx};
-use super::sha1::{SHA1_BLOCK_LENGTH, SHA1_DIGEST_LENGTH, Sha1Ctx};
-use super::sha2::{SHA256_BLOCK_LENGTH, SHA256_DIGEST_LENGTH, Sha256Ctx};
-use super::wipe;
+use crate::hash::md5::{MD5_BLOCK_LENGTH, MD5_DIGEST_LENGTH, Md5Ctx};
+use crate::hash::sha1::{SHA1_BLOCK_LENGTH, SHA1_DIGEST_LENGTH, Sha1Ctx};
+use crate::hash::sha2::{SHA256_BLOCK_LENGTH, SHA256_DIGEST_LENGTH, Sha256Ctx};
 
 /// Defines one HMAC family: the context type over a hash given by its context type and its
 /// block and digest lengths, with `new`, `update` and `finalize`.
@@ -109,8 +117,8 @@ macro_rules! hmac_family {
             /// Zeroes the key and the inner hash in place.
             pub(crate) fn zeroize(&mut self) {
                 explicit_bzero(&mut self.key);
-                wipe(&mut self.key_len);
-                wipe(&mut self.ctx);
+                explicit_bzero_pod(&mut self.key_len);
+                self.ctx.zeroize();
             }
         }
 
@@ -167,7 +175,7 @@ macro_rules! hmac_family {
 
                 explicit_bzero(&mut k_opad);
                 explicit_bzero(&mut inner);
-                wipe(self);
+                self.zeroize();
                 digest
             }
         }
@@ -208,7 +216,7 @@ mod tests {
     // than a block) and random splits of the data give the one-shot MAC.
 
     use super::*;
-    use crate::crypto::testutil::{XorShift, hex};
+    use crate::base::testutil::{XorShift, hex};
 
     extern crate std;
     use std::vec;
@@ -383,6 +391,15 @@ mod tests {
         assert_ne!(ctx, HmacSha1Ctx::default());
         ctx.zeroize();
         assert_eq!(ctx, HmacSha1Ctx::default());
+    }
+
+    #[test]
+    fn finalize_leaves_the_wiped_context() {
+        // N8.1: `finalize` wipes through `zeroize` (the key, its length and the inner hash).
+        let mut ctx = HmacSha256Ctx::new(b"a key");
+        ctx.update(b"data");
+        let _ = ctx.finalize();
+        assert_eq!(ctx, HmacSha256Ctx::default());
     }
 }
 /* </TESTS> */

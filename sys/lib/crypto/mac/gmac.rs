@@ -74,12 +74,20 @@
 //! - Constant time: `ghash_gfmul` keeps the C's masks (each bit of `x` turned into an all-ones
 //!   or all-zero word, the reduction by the low bit of `V` likewise), with no branch on the
 //!   data or the key; the loops run over the 128 bit positions and the data length.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/mac/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::mac::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
 
 use hal::mem::explicit_bzero;
 
-use super::aes::AesCtx;
-use super::wipe;
-use crate::sys::errno::Errno;
+use crate::cipher::aes::AesCtx;
+use sysdefs::base::errno::Errno;
 
 /// `GMAC_BLOCK_LEN`.
 pub const GMAC_BLOCK_LEN: usize = 16;
@@ -161,10 +169,10 @@ impl Drop for AesGmacCtx {
 impl AesGmacCtx {
     /// `AES_GMAC_Init`: clears the hash state and the counter block (not the key).
     pub fn init(&mut self) {
-        wipe(&mut self.ghash.h);
-        wipe(&mut self.ghash.s);
-        wipe(&mut self.ghash.z);
-        wipe(&mut self.j);
+        explicit_bzero(&mut self.ghash.h);
+        explicit_bzero(&mut self.ghash.s);
+        explicit_bzero(&mut self.ghash.z);
+        explicit_bzero(&mut self.j);
     }
 
     /// `AES_GMAC_Setkey`: the AES key (16, 24 or 32 bytes) followed by the 4-byte salt;
@@ -273,7 +281,7 @@ mod tests {
     // RFC 4543) come from an independent big-integer GHASH over `openssl`'s AES.
 
     use super::*;
-    use crate::crypto::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn};
 
     extern crate std;
     use std::vec::Vec;

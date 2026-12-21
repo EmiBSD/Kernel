@@ -2216,9 +2216,9 @@ mod tests {
     use hal::mem::malloc::MBox;
 
     use super::*;
-    use crate::crypto::testutil::XorShift;
     use crate::net::rtable::M_RTABLE;
     use crate::testutil;
+    use ::crypto::base::testutil::XorShift;
 
     /// `offsetof(struct sockaddr_in, sin_addr)`.
     const OFF: usize = 4;

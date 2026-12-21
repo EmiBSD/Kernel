@@ -57,10 +57,19 @@ Public domain.
 //!   state among them).
 //! - Constant time: the rounds are additions, xors and fixed rotations on the state words; the
 //!   loops run over the round count and the message length (public), as in the C.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
 
 use core::fmt;
 
-use super::wipe;
+use hal::mem::explicit_bzero_pod;
 
 /// `chacha_ctx`: the sixteen-word state (constants, key, counter, IV). Zeroed when dropped;
 /// its `Debug` prints no word of it.
@@ -89,9 +98,9 @@ const SIGMA: &[u8; 16] = b"expand 32-byte k";
 const TAU: &[u8; 16] = b"expand 16-byte k";
 
 impl ChachaCtx {
-    /// Zeroes the state, with stores the compiler keeps (`crate::crypto::wipe`).
+    /// Zeroes the state, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
     pub(crate) fn zeroize(&mut self) {
-        self.input.iter_mut().for_each(wipe);
+        explicit_bzero_pod(&mut self.input);
     }
 
     /// `chacha_keysetup(x, k, 256)`: a context with the constants and the 32-byte key, the
@@ -245,7 +254,7 @@ mod tests {
     // for the 128-bit key and the 64-bit counter carry.
 
     use super::*;
-    use crate::crypto::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn};
 
     /// Key `00 01 .. 1f`.
     fn key32() -> [u8; 32] {

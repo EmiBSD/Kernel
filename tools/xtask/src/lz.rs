@@ -469,8 +469,8 @@ fn rel_of(root: &Path, f: &Path) -> String {
 /// moved into a crate at N2 (`hal`, `kernel`) keeps the LZ file it came from at its old path;
 /// every other module has the same path in both trees. `sysdefs` is grouped by purpose
 /// (`sys/lib/sysdefs/<group>/<header>.rs`), and a header's LZ file is `sys/sys/<header>.rs`;
-/// `libkern` and `libz` are grouped the same way, their LZ files `sys/lib/<crate>/<file>.rs`.
-/// The legacy tree (`sys/bsd/`) and the boot loaders (`sys/boot/`) are LZ's paths under
+/// `libkern` and `libz` are grouped the same way, their LZ files `sys/lib/<crate>/<file>.rs`;
+/// so is `crypto` (decision 59), whose LZ files are `sys/crypto/<file>.rs`. The legacy tree (`sys/bsd/`) and the boot loaders (`sys/boot/`) are LZ's paths under
 /// directories of their own (`crate::lz_flat`).
 pub(crate) fn lz_home(rust: &str) -> String {
     let flat = crate::lz_flat(rust);
@@ -481,6 +481,13 @@ pub(crate) fn lz_home(rust: &str) -> String {
         && let Some((_group, file)) = rest.split_once('/')
     {
         return format!("sys/sys/{file}");
+    }
+    // The crypto leaf crate (decision 59): `sys/lib/crypto/<group>/<f>.rs` is LZ's
+    // `sys/crypto/<f>.rs`.
+    if let Some(rest) = rust.strip_prefix("sys/lib/crypto/")
+        && let Some((_group, file)) = rest.split_once('/')
+    {
+        return format!("sys/crypto/{file}");
     }
     for leaf in ["libkern", "libz"] {
         if let Some(rest) = rust.strip_prefix(&format!("sys/lib/{leaf}/"))
@@ -2826,6 +2833,11 @@ mod tests {
             "sys/arch/amd64/amd64/pmap.rs"
         );
         assert_eq!(lz_home("sys/kernel/crypto/sha2.rs"), "sys/crypto/sha2.rs");
+        assert_eq!(lz_home("sys/lib/crypto/hash/sha2.rs"), "sys/crypto/sha2.rs");
+        assert_eq!(
+            lz_home("sys/lib/crypto/dh/curve25519.rs"),
+            "sys/crypto/curve25519.rs"
+        );
         assert_eq!(
             lz_home("sys/kernel/dev/acpi/acpireg.rs"),
             "sys/dev/acpi/acpireg.rs"

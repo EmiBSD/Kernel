@@ -512,6 +512,17 @@ userland is `sysdefs`'s since N8.0d, so the kernel's copies written beside `bsd`
 | `sys/bsd/net/if_pflow.rs`, a re-export of `sysdefs::net::if_pflow` under LZ's path (the NetFlow and IPFIX records, headers and templates, `struct pflowstats`, their constants) | `sys/bsd/net/if_pflow.rs:162` | the file's other half, the pflow(4) interface and `struct pflowreq`, is still `bsd`'s | N8.7, with the file |
 | `sys/bsd/net/if_pfsync.rs`, a re-export of `sysdefs::net::if_pfsync` under LZ's path (the frame header, subheader, action records and names, `struct pfsyncstats`, `struct pfsyncreq`; the two subheader pairs privately) | `sys/bsd/net/if_pfsync.rs:256` | the file's other half, the pfsync(4) interface, is still `bsd`'s | N8.7, with the file |
 
+## The crypto primitives' legacy paths (N8.1)
+
+The primitives are the leaf crate `crypto` (`sys/lib/crypto/`, decision 59); what `bsd` still
+names of them goes through these until its users move.
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `sys/bsd/crypto/mod.rs`'s `pub use ::crypto::<group>::<x>` lines (aes, blf, cast, chacha_private, chachapoly, blake2s, curve25519, des_locl, ecb_enc, ecb3_enc, gmac, hmac, md5, podd, poly1305, rijndael, rmd160, set_key, sha1, sha2, sk, spr; and `testutil` for the tests) | `sys/bsd/crypto/mod.rs:27` | `bsd`'s framework (`crypto`, `cryptosoft`, `xform`, `criov`, `cryptodev`), IPsec, wg and softraid files name LZ's paths (`crate::crypto::sha2`, ...) | removed as those files go: N8.2 (the framework), N8.3 (IPsec), N8.4 (wg), N8.7 (softraid, the flip) |
+| `kernel::crypto::wipe`, the best-effort wipe (`*x = T::default(); black_box(&*x)`), and `bsd`'s `pub use kernel::crypto::wipe` | `sys/kernel/crypto/mod.rs:36`, `sys/bsd/crypto/mod.rs:62` | kept only for `bsd`'s `xform`, `cryptosoft`, `if_wg`, `wg_noise` and `wg_cookie`; the kernel (`idgen`) and the leaf crate wipe with `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero` since N8.1 | N8.2 (`xform`, `cryptosoft`) and N8.4b (wg) |
+| `serial()`, the lock of the crypto framework's global tables (`crypto_drivers`, `swcr_sessions`) for the tests, in the leaf's test helpers | `sys/lib/crypto/base/testutil.rs:162` | the framework is still `bsd`'s (`crypto`, `cryptosoft`) and its tests, `softraid_crypto`'s, `ip_esp`'s and `pfkeyv2`'s take it through `bsd`'s `crypto::testutil` re-export; the leaf crate itself holds no state | N8.2 (the framework moves into `kernel`, and `serial()` into the kernel's testutil) |
+
 ## Arriving
 
 Nothing announced.

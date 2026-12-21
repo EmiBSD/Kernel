@@ -72,10 +72,17 @@
 //! - The context is not `Copy` and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash
 //!   context"), so a by-value pass or a context dropped before `finalize` leaves no copy of
 //!   the message state behind; `Clone` stays for a caller that forks a prefixed hash.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
 
-use hal::mem::explicit_bzero;
-
-use super::wipe;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
 /// `MD5_BLOCK_LENGTH`.
 pub const MD5_BLOCK_LENGTH: usize = 64;
@@ -116,8 +123,8 @@ impl Drop for Md5Ctx {
 impl Md5Ctx {
     /// Zeroes every field in place: the context becomes the `Default` (wiped) value.
     pub(crate) fn zeroize(&mut self) {
-        wipe(&mut self.state);
-        wipe(&mut self.count);
+        explicit_bzero_pod(&mut self.state);
+        explicit_bzero_pod(&mut self.count);
         explicit_bzero(&mut self.buffer);
     }
 
@@ -278,7 +285,7 @@ mod tests {
     // property test that any split of a random message gives the one-shot digest.
 
     use super::*;
-    use crate::crypto::testutil::{XorShift, hex};
+    use crate::base::testutil::{XorShift, hex};
 
     extern crate std;
     use std::vec::Vec;
@@ -380,7 +387,7 @@ mod tests {
 
     #[test]
     fn the_context_is_not_copy() {
-        crate::crypto::testutil::assert_not_copy!(Md5Ctx);
+        crate::base::testutil::assert_not_copy!(Md5Ctx);
     }
 
     #[test]

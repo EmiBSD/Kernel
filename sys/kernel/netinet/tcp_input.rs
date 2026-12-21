@@ -221,7 +221,6 @@ use sysdefs::netinet6::in6::{
 };
 
 use crate::assert::{kassert, kpanic};
-use crate::crypto::md5::MD5_DIGEST_LENGTH;
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::Netstack;
 use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, TdbHold, ipsec};
@@ -282,6 +281,7 @@ use crate::proc::ProcGlue;
 use crate::time::clock::Timeval;
 use crate::time::timeout::hz;
 use crate::time::{PPSRATECHECK_MTX, ppsratecheck_held, ppsratecheck_locked};
+use ::crypto::hash::md5::MD5_DIGEST_LENGTH;
 
 /// `sizeof(struct tcphdr)`.
 const TCP_HDR_LEN: usize = size_of::<Tcphdr>();
@@ -3266,13 +3266,13 @@ mod tests {
     use sysdefs::netinet::in_::{IPPROTO_TCP, InAddr};
     use sysdefs::netinet::tcp::{TCPOLEN_SACK, TH_ACK};
 
-    use crate::crypto::md5::Md5Ctx;
     use crate::net::mbuf::{M_COPYALL, MT_DATA, MbufBox, m_clget, m_copym, m_gethdr};
     use crate::netinet::tcp_fsm::{
         TCPS_CLOSED, TCPS_ESTABLISHED, TCPS_SYN_RECEIVED, TCPS_SYN_SENT,
     };
     use crate::netinet::tcp_subr::testtcp::{SIG_KEY, SIG_NET, stat};
     use crate::netinet::tcp_var::{TCPOOB_HADDATA, TcpstatCounters as C};
+    use ::crypto::hash::md5::Md5Ctx;
 
     /// An IPv4 packet from `src` to `dst` carrying the TCP header `th` (network order, its
     /// `th_off` set here from `opts`), the options `opts` (a multiple of 4 bytes) and `data`,

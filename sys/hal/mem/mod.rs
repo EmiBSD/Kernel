@@ -52,5 +52,5 @@ pub mod ptpool;
 pub mod randomdata;
 pub(crate) mod trust;
 
-pub use explicit_bzero::explicit_bzero;
+pub use explicit_bzero::{explicit_bzero, explicit_bzero_pod};
 /* </CODE> */

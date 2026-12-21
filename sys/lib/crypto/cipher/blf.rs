@@ -115,8 +115,17 @@
 //! - [`BlfCtx`] is no longer `Copy` or `PartialEq`: it zeroes its words when dropped
 //!   (`docs/IDIOMS.md`), so a context freed by the crypto framework or `vnd(4)` does not leave
 //!   its key schedule behind.
+//! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
+//!   holds no state and allocates nothing; the module's paths are the crate's own
+//!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
+//!   wipes (`cargo xtask hal-check`, C1).
+//! - The wipes are guaranteed (N8.1): every word or array of words the C `explicit_bzero`s
+//!   goes through `hal::mem::explicit_bzero_pod`, every byte buffer through
+//!   `hal::mem::explicit_bzero`, and a nested context through its own `zeroize`, where
+//!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
+//!   before. No context is made `Copy` to be wiped whole.
 
-use super::wipe;
+use hal::mem::explicit_bzero_pod;
 
 /// `BLF_N`: number of subkeys.
 pub const BLF_N: usize = 16;
@@ -153,10 +162,10 @@ impl Drop for BlfCtx {
 }
 
 impl BlfCtx {
-    /// Zeroes the S-boxes and subkeys, with stores the compiler keeps (`crate::crypto::wipe`).
+    /// Zeroes the S-boxes and subkeys, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
     pub(crate) fn zeroize(&mut self) {
-        self.s.iter_mut().flatten().for_each(wipe);
-        self.p.iter_mut().for_each(wipe);
+        explicit_bzero_pod(&mut self.s);
+        explicit_bzero_pod(&mut self.p);
     }
 
     /// `Blowfish_encipher`: the encipherment of the two words `x`.
@@ -532,7 +541,7 @@ mod tests {
     // reference-backed comparison of the initial state with the C file's.
 
     use super::*;
-    use crate::crypto::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn};
 
     extern crate std;
     use std::vec::Vec;
@@ -728,7 +737,7 @@ mod tests {
     #[test]
     #[ignore = "reads the C table from $OPENBSD_SRC (just test-ref)"]
     fn initial_state_matches_the_c_file() {
-        let path = crate::reftest::openbsd_src().join("sys/crypto/blf.c");
+        let path = crate::base::testutil::openbsd_src().join("sys/crypto/blf.c");
         let text = std::fs::read_to_string(path).expect("blf.c");
         let a = text
             .find("static const blf_ctx initstate")

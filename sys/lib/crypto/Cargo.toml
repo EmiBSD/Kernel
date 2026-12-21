@@ -1,0 +1,30 @@
+[package]
+name = "crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The kernel's cryptographic primitives (OpenBSD sys/crypto): ciphers, hashes, MACs, the AEAD and the key exchange, with no state and no allocation (decision 59)"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[features]
+# `option DIAGNOSTIC` -> the primitives' KASSERT(9)s are active; `kernel`'s and `bsd`'s
+# `diagnostic` features turn it on.
+diagnostic = []
+# Host tests only, never a kernel image: the known-answer helpers (`base::testutil`: hex
+# vectors, the seeded xorshift, `c_table`, `assert_not_copy!`) for the tests of the crates that
+# use the primitives (`kernel`'s and `bsd`'s [dev-dependencies]), as libkern's `doubles`.
+testutil = []
+
+# A leaf under kernel and bsd: the data shapes, libkern's timingsafe_bcmp, and hal's two
+# guaranteed wipes (hal::mem::explicit_bzero and explicit_bzero_pod, held by hal-check's C1).
+[dependencies]
+sysdefs = { workspace = true }
+libkern = { workspace = true }
+hal = { path = "../../hal" }
+
+[lints]
+workspace = true

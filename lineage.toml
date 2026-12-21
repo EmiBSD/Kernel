@@ -2538,7 +2538,7 @@ lz = ["sys/conf/vers.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/bsd/crypto/aes.rs"
+rust = "sys/lib/crypto/cipher/aes.rs"
 lz = ["sys/crypto/aes.rs"]
 status = "redesigned"
 
@@ -2568,7 +2568,7 @@ native = ["AesCtx::decrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/crypto/blake2s.rs"
+rust = "sys/lib/crypto/hash/blake2s.rs"
 lz = ["sys/crypto/blake2s.rs"]
 status = "redesigned"
 
@@ -2623,8 +2623,7 @@ native = ["blake2s_hmac"]
 kind = "merged"
 
 [[module]]
-rust = "sys/kernel/crypto/blf.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/blf.rs"
 lz = ["sys/crypto/blf.rs"]
 status = "redesigned"
 
@@ -2689,8 +2688,7 @@ native = ["BlfCtx::cbc_decrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/cast.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/cast.rs"
 lz = ["sys/crypto/cast.rs"]
 status = "redesigned"
 
@@ -2710,8 +2708,7 @@ native = ["CastKey::decrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/chacha_private.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/chacha_private.rs"
 lz = ["sys/crypto/chacha_private.rs"]
 status = "redesigned"
 
@@ -2746,8 +2743,7 @@ native = ["load_words"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/chachapoly.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/aead/chachapoly.rs"
 lz = ["sys/crypto/chachapoly.rs"]
 status = "redesigned"
 
@@ -2811,28 +2807,25 @@ status = "inherited"
 rust = "sys/bsd/crypto/cryptosoft.rs"
 lz = ["sys/crypto/cryptosoft.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/crypto/aes.rs", "sys/kernel/net/mbuf.rs"]
+adapted_by = ["sys/lib/crypto/cipher/aes.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
-rust = "sys/bsd/crypto/curve25519.rs"
+rust = "sys/lib/crypto/dh/curve25519.rs"
 lz = ["sys/crypto/curve25519.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/kernel/crypto/des_locl.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/des_locl.rs"
 lz = ["sys/crypto/des_locl.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/kernel/crypto/ecb3_enc.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/ecb3_enc.rs"
 lz = ["sys/crypto/ecb3_enc.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/kernel/crypto/ecb_enc.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/ecb_enc.rs"
 lz = ["sys/crypto/ecb_enc.rs"]
 status = "redesigned"
 
@@ -2842,7 +2835,7 @@ native = ["DesKeySchedule::encrypt2"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/crypto/gmac.rs"
+rust = "sys/lib/crypto/mac/gmac.rs"
 lz = ["sys/crypto/gmac.rs"]
 status = "redesigned"
 
@@ -2882,8 +2875,7 @@ native = ["AesGmacCtx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/hmac.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/mac/hmac.rs"
 lz = ["sys/crypto/hmac.rs"]
 status = "redesigned"
 
@@ -2914,8 +2906,7 @@ native = ["Idgen32Ctx::rekey"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/md5.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/md5.rs"
 lz = ["sys/crypto/md5.rs"]
 status = "redesigned"
 
@@ -2935,14 +2926,12 @@ native = ["Md5Ctx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/podd.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/podd.rs"
 lz = ["sys/crypto/podd.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/kernel/crypto/poly1305.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/mac/poly1305.rs"
 lz = ["sys/crypto/poly1305.rs"]
 status = "redesigned"
 
@@ -2967,7 +2956,7 @@ native = ["Poly1305State::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/crypto/rijndael.rs"
+rust = "sys/lib/crypto/cipher/rijndael.rs"
 lz = ["sys/crypto/rijndael.rs"]
 status = "redesigned"
 
@@ -2997,8 +2986,7 @@ native = ["RijndaelCtx::encrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/rmd160.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/rmd160.rs"
 lz = ["sys/crypto/rmd160.rs"]
 status = "redesigned"
 
@@ -3018,8 +3006,7 @@ native = ["Rmd160Ctx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/set_key.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/set_key.rs"
 lz = ["sys/crypto/set_key.rs"]
 status = "redesigned"
 
@@ -3029,8 +3016,7 @@ native = ["DesKeySchedule::new"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/sha1.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/sha1.rs"
 lz = ["sys/crypto/sha1.rs"]
 status = "redesigned"
 
@@ -3050,8 +3036,7 @@ native = ["Sha1Ctx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/sha2.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/sha2.rs"
 lz = ["sys/crypto/sha2.rs"]
 status = "redesigned"
 
@@ -3202,14 +3187,12 @@ native = ["SiphashCtx::finalize"]
 kind = "merged"
 
 [[module]]
-rust = "sys/kernel/crypto/sk.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/sk.rs"
 lz = ["sys/crypto/sk.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/kernel/crypto/spr.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/spr.rs"
 lz = ["sys/crypto/spr.rs"]
 status = "inherited"
 
@@ -12507,7 +12490,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/pf.rs"
 lz = ["sys/net/pf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/crypto/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs"]
+adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_if.rs"
@@ -12519,7 +12502,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs"]
 rust = "sys/bsd/net/pf_ioctl.rs"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/crypto/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_lb.rs"
@@ -12609,13 +12592,13 @@ adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel
 rust = "sys/bsd/net/wg_cookie.rs"
 lz = ["sys/net/wg_cookie.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/crypto/blake2s.rs", "sys/lib/libkern/hash/siphash.rs"]
+adapted_by = ["sys/lib/crypto/hash/blake2s.rs", "sys/lib/libkern/hash/siphash.rs"]
 
 [[module]]
 rust = "sys/bsd/net/wg_noise.rs"
 lz = ["sys/net/wg_noise.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/crypto/blake2s.rs"]
+adapted_by = ["sys/lib/crypto/hash/blake2s.rs", "sys/lib/crypto/dh/curve25519.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/icmp6.rs"
@@ -20415,10 +20398,6 @@ rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
 reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD; N7.12b: row 56 (ipmi* at fdt?) is the kernel's ipmi(4) (Cfdata::native of the kernel's IPMI_FDT); N7.11a part C: ACPI_FDT, the kernel's acpi(4) attachment (a Typed<AcpiFdtDriver<BsdProcGlue>>), named by no row until N7.11a part D flips row 41 (acpi0 at mainbus?) from bsd's ACPI_FDT_CA; N7.14b: the last hand-written DriverOps go typed (Typed statics, same rows and order): rows 6 and 45 (pluart) name PLUART_FDT and PLUART_ACPI, the typed PluartFdt and PluartAcpi over BsdProcGlue"
 
 [[extra]]
-rust = "sys/bsd/crypto/testutil.rs"
-reason = "host test helper: hex decoding for the known-answer vectors of sys/crypto and a seeded xorshift generator for its property tests"
-
-[[extra]]
 rust = "sys/bsd/dev/consfile.rs"
 reason = "stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
 
@@ -21277,12 +21256,11 @@ reason = "copy of sys/reftest.rs so the inherited headers moved into hal keep th
 [[extra]]
 rust = "sys/kernel/reftest.rs"
 crate = "kernel"
-reason = "copy of sys/reftest.rs so the crypto tests moved into kernel keep crate::reftest byte-identical; the copies merge when the last reference test leaves bsd"
+reason = "copy of sys/reftest.rs so the #[ignore] reference-backed tests of the modules moved into kernel (termios, netisr, ifq, the device and file system headers, ...) keep crate::reftest byte-identical; the crypto tests no longer use it (the crypto leaf crate's base::testutil::openbsd_src, N8.1); the copies merge when the last reference test leaves bsd"
 
 [[extra]]
-rust = "sys/kernel/crypto/testutil.rs"
-crate = "kernel"
-reason = "copy of sys/crypto/testutil.rs (host test helper: hex vectors, seeded xorshift) so the crypto tests moved into kernel keep crate::crypto::testutil byte-identical; bsd keeps its own for the framework files that stay; the copies merge when those move"
+rust = "sys/lib/crypto/base/testutil.rs"
+reason = "host test helper of sys/crypto (LZ's sys/crypto/testutil.rs, a project helper): hex decoding for the known-answer vectors, a seeded xorshift for the property tests, c_table and openbsd_src for the reference-backed tests, serial for the framework's global tables, assert_not_copy!; N8.1: the kernel's and bsd's byte-identical copies merged into the crypto leaf crate's one, cfg(any(test, feature = \"testutil\")), which kernel's and bsd's [dev-dependencies] enable"
 
 [[extra]]
 rust = "sys/kernel/dev/rasops/fbtest.rs"
@@ -35381,6 +35359,10 @@ reason = "decision 54: the AbiPod marker and the abi_pod! macro of hal::user (N3
 [[extra]]
 rust = "sys/lib/sysdefs/base/reftest.rs"
 reason = "copy of sys/hal/reftest.rs (itself a copy of sys/reftest.rs) so the headers moved out of hal keep their #[ignore] reference-backed tests byte-identical (crate::reftest resolves inside sysdefs); the copies merge when bsd's last reference test moves"
+
+[[extra]]
+rust = "sys/lib/crypto/base/assert.rs"
+reason = "N8.1 (decision 59): the crypto leaf crate's KASSERT(9), hal's shape (sys/hal/assert.rs): under feature diagnostic a failed check panics with __assert's message, otherwise the expression is type-checked and not evaluated; blake2s's three checks, which named bsd's kassert! before the move"
 
 [[extra]]
 rust = "sys/kernel/dev/ofw/ofw_clock.rs"
