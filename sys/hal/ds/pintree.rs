@@ -33,7 +33,8 @@
 //! ([`PinTreeAdapter`], written by [`crate::pin_tree_adapter!`] alone), and is linked through
 //! `Pin<&T>`; the entry's drop panics while it is on a tree. Every operation takes a witness
 //! of the lock that keeps the tree: reads any witness ([`PinTree::find`], [`PinTree::nfind`],
-//! [`PinTree::min`], [`PinTree::next`], [`PinTree::iter`]), changes the whole exclusive one
+//! [`PinTree::find_by`], [`PinTree::nfind_by`], [`PinTree::min`], [`PinTree::next`],
+//! [`PinTree::iter`]), changes the whole exclusive one
 //! mutably ([`PinTree::insert`], [`PinTree::remove`]: `Divisible`, never a part, since a part
 //! may live beside a reference another part lent). A reference the tree lends borrows the
 //! tree and the witness, so no change runs while it lives. The tree binds at its first use
@@ -80,6 +81,17 @@
 //!   `rb_link` or `rb_remove`. A panic cannot
 //!   cut a change short but at the engine's `broken` (a tree changed outside this module,
 //!   which no code can) or a refused element, and a kernel panic does not return.
+//!
+//! [`PinTree::find_by`] and [`PinTree::nfind_by`] (N8.5a: a lookup by a key that is not an
+//! element, `pf_find_state_byid`'s id and creator) run the caller's closure in a read: T1
+//! and T2 are untouched (no link is written, and every node the descent visits is checked
+//! as `find`'s are, `Rb::view`); T3 constrains only changes, and the closure cannot reach
+//! one while it runs, since a change needs the lock's whole witness mutably and `w` is
+//! borrowed shared for the call and for the reference it returns; T4 holds for any
+//! closure: one inconsistent with the tree's order sends the descent the wrong way and
+//! loses the lookup (`None`, or an element it calls equal), never memory, since each step
+//! follows a checked link of the tree. [`PinTree::insert`] keeps the adapter's comparator:
+//! a caller's order never decides where an element is linked.
 //!
 //! ## Redesign
 //! - `RBT_ENTRY`/`RB_ENTRY` with raw links and `RBT_GENERATE`'s functions over `void *`
@@ -220,18 +232,7 @@ impl<A: PinTreeAdapter> PinTree<A> {
     /// `RBT_FIND(key)`: the element equal to `key` (an element built for the lookup, never
     /// linked: the C's key on the stack), under any witness of the tree's lock.
     pub fn find<'a, W: Witness + ?Sized>(&'a self, w: &'a W, key: &A::Elem) -> Option<&'a A::Elem> {
-        self.bind(w, "RBT_FIND");
-        let mut n = get(&self.root);
-        while let Some(x) = n {
-            let e = self.node(x);
-            let v = self.view(x);
-            n = match A::cmp(key, e) {
-                Ordering::Less => v.left(),
-                Ordering::Greater => v.right(),
-                Ordering::Equal => return Some(e),
-            };
-        }
-        None
+        self.descend(w, "RBT_FIND", false, |e| A::cmp(key, e))
     }
 
     /// `RBT_NFIND(key)`: the element equal to `key`, or else the least one after it.
@@ -240,15 +241,51 @@ impl<A: PinTreeAdapter> PinTree<A> {
         w: &'a W,
         key: &A::Elem,
     ) -> Option<&'a A::Elem> {
-        self.bind(w, "RBT_NFIND");
+        self.descend(w, "RBT_NFIND", true, |e| A::cmp(key, e))
+    }
+
+    /// `RBT_FIND` by a key that is not an element: `f(e)` is the key's order against `e`
+    /// (key first, as the adapter's `cmp(key, e)`), and must agree with the tree's order; a
+    /// closure that does not loses the lookup, never memory (the module's T4).
+    pub fn find_by<'a, W: Witness + ?Sized>(
+        &'a self,
+        w: &'a W,
+        f: impl FnMut(&A::Elem) -> Ordering,
+    ) -> Option<&'a A::Elem> {
+        self.descend(w, "RBT_FIND", false, f)
+    }
+
+    /// `RBT_NFIND` by a key that is not an element (as [`PinTree::find_by`]): the element
+    /// equal to the key, or else the least one after it.
+    pub fn nfind_by<'a, W: Witness + ?Sized>(
+        &'a self,
+        w: &'a W,
+        f: impl FnMut(&A::Elem) -> Ordering,
+    ) -> Option<&'a A::Elem> {
+        self.descend(w, "RBT_NFIND", true, f)
+    }
+
+    /// The descent of the four lookups: O(log n), one call of `f` per node visited. With
+    /// `nearest`, the least element after the key when none is equal (`RBT_NFIND`).
+    #[inline]
+    fn descend<'a, W: Witness + ?Sized>(
+        &'a self,
+        w: &'a W,
+        what: &str,
+        nearest: bool,
+        mut f: impl FnMut(&A::Elem) -> Ordering,
+    ) -> Option<&'a A::Elem> {
+        self.bind(w, what);
         let mut n = get(&self.root);
         let mut res = None;
         while let Some(x) = n {
             let e = self.node(x);
             let v = self.view(x);
-            n = match A::cmp(key, e) {
+            n = match f(e) {
                 Ordering::Less => {
-                    res = Some(e);
+                    if nearest {
+                        res = Some(e);
+                    }
                     v.left()
                 }
                 Ordering::Greater => v.right(),
@@ -634,6 +671,14 @@ mod tests {
                 let want_nfind = model.iter().copied().find(|&m| m >= probe);
                 assert_eq!(t.find(&g, &key(probe)).map(|e| e.key), want_find);
                 assert_eq!(t.nfind(&g, &key(probe)).map(|e| e.key), want_nfind);
+                assert_eq!(
+                    t.find_by(&g, |e| probe.cmp(&e.key)).map(|e| e.key),
+                    want_find
+                );
+                assert_eq!(
+                    t.nfind_by(&g, |e| probe.cmp(&e.key)).map(|e| e.key),
+                    want_nfind
+                );
                 let by_next: Vec<u32> = core::iter::successors(t.min(&g), |e| t.next(&g, e))
                     .map(|e| e.key)
                     .collect();
@@ -686,6 +731,70 @@ mod tests {
         assert_eq!(nf(40), Some(40));
         assert_eq!(nf(41), None);
         assert_eq!(t.find(&g, &key(25)).map(|e| e.key), None);
+        for e in &s {
+            t.remove(&mut g, e);
+        }
+    }
+
+    /// `find_by` and `nfind_by` with a key that is not an element (a bare number): found,
+    /// absent, at and between keys, before the first and past the last.
+    #[test]
+    fn find_by_a_key_that_is_not_an_element() {
+        let mtx = lock();
+        let t: PinTree<ByKey> = PinTree::new();
+        let s: Vec<_> = [10, 20, 30, 40].into_iter().map(leaked).collect();
+        let mut g = mtx.lock();
+        for e in &s {
+            assert!(t.insert(&mut g, *e).is_none());
+        }
+        let f = |k: u32| t.find_by(&g, |e| k.cmp(&e.key)).map(|e| e.key);
+        let nf = |k: u32| t.nfind_by(&g, |e| k.cmp(&e.key)).map(|e| e.key);
+        assert_eq!(f(30), Some(30));
+        assert_eq!(f(25), None);
+        assert_eq!(f(0), None);
+        assert_eq!(nf(20), Some(20));
+        assert_eq!(nf(21), Some(30));
+        assert_eq!(nf(0), Some(10));
+        assert_eq!(nf(41), None);
+        for e in &s {
+            t.remove(&mut g, e);
+        }
+    }
+
+    /// A closure inconsistent with the tree's order loses lookups (`None`, or an element it
+    /// calls equal), never memory: no panic, every answer an element of the tree, and the
+    /// tree intact afterwards.
+    #[test]
+    fn an_inconsistent_closure_loses_lookups_not_memory() {
+        let mtx = lock();
+        let t: PinTree<ByKey> = PinTree::new();
+        let s: Vec<_> = (0..64).map(leaked).collect();
+        let mut g = mtx.lock();
+        for e in &s {
+            assert!(t.insert(&mut g, *e).is_none());
+        }
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let mut calls = 0u32;
+        for _ in 0..200 {
+            let mut pick = || match rng.below(3) {
+                0 => Ordering::Less,
+                1 => Ordering::Greater,
+                _ => Ordering::Equal,
+            };
+            if let Some(e) = t.find_by(&g, |_| {
+                calls += 1;
+                pick()
+            }) {
+                assert!(e.key < 64 && s.iter().any(|x| ptr::eq(x.get_ref(), e)));
+            }
+            // Always "less": the descent goes left to the minimum and reports it as nearest.
+            assert_eq!(t.nfind_by(&g, |_| Ordering::Less).map(|e| e.key), Some(0));
+            // Always "greater": nothing is equal or after.
+            assert!(t.find_by(&g, |_| Ordering::Greater).is_none());
+            assert!(t.nfind_by(&g, |_| Ordering::Greater).is_none());
+        }
+        assert!(calls > 0);
+        assert_eq!(check(&t), (0..64).collect::<Vec<u32>>());
         for e in &s {
             t.remove(&mut g, e);
         }

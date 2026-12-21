@@ -117,6 +117,7 @@ before its links are read, where the C's `RBT_LEFT`/`RBT_RIGHT` read the link al
 | `new` | `RBT_INITIALIZER` | O(1) |
 | `is_empty(w)` | `RBT_EMPTY` | O(1) |
 | `find(w, key)`, `nfind(w, key)` | `RBT_FIND`, `RBT_NFIND` (a key element on the stack, as `pf_find_state`'s) | O(log n) |
+| `find_by(w, f)`, `nfind_by(w, f)` (N8.5a) | `RBT_FIND`, `RBT_NFIND` with a key that is not an element (`pf_find_state_byid`'s id and creator): `f(e)` is the key's order against `e` | O(log n), one call of `f` per node; the same descent as `find`, which is written through it; a closure inconsistent with the order loses the lookup, never memory |
 | `min(w)` | `RBT_MIN` | O(log n) |
 | `next(w, e)` | `RBT_NEXT` | O(log n) worst, O(1) amortised over a walk; never a `find` per step |
 | `iter(w)` | `RBT_FOREACH` | O(log n) to make, O(1) amortised a step, O(n) the walk |
