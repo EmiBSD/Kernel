@@ -447,6 +447,24 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
         self.init_with(ipl, flags, wchan, true, None, 0)
     }
 
+    /// [`TypedPool::init_recorded`] with the items aligned to `align` bytes, as
+    /// [`TypedPool::init_aligned`] aligns them: the item (the count, the pool and the value)
+    /// starts at an `align` boundary and its size rounds up to it, so two items never share
+    /// an `align`-byte line (pf's `pfstate` and `pfstkey` at `CACHELINESIZE`,
+    /// `pf_ioctl.c:209-212`). `EINVAL` when `align` is not a power of two.
+    pub fn init_recorded_aligned(
+        &'static self,
+        ipl: i32,
+        flags: i32,
+        wchan: &'static str,
+        align: usize,
+    ) -> Result<(), Errno> {
+        if !align.is_power_of_two() {
+            return Err(Errno::EINVAL);
+        }
+        self.init_with(ipl, flags, wchan, true, None, align)
+    }
+
     /// The pool made: `align` 0 for the item's own alignment.
     fn init_with(
         &'static self,
@@ -2695,6 +2713,34 @@ mod tests {
             let at = ptr::from_ref::<u64>(it).addr() - core::mem::offset_of!(Inner<u64>, value);
             assert_eq!(at % 64, 0, "the item at a 64-byte boundary");
         }
+    }
+
+    #[test]
+    fn an_aligned_recorded_pool_aligns_its_items_and_stays_recorded() {
+        static P: TypedPool<[u64; 9]> = TypedPool::new();
+        static BAD: TypedPool<u64> = TypedPool::new();
+        testutil::install();
+        assert_eq!(
+            BAD.init_recorded_aligned(0, PR_WAITOK, "testrecalignbad", 24),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            P.init_recorded_aligned(0, PR_WAITOK, "testrecalign", 64),
+            Ok(())
+        );
+        // A 72-byte value and the two-word header: 88 bytes, one line and a part, rounded to
+        // two lines; a value aligned to 64 itself would have taken 72 rounded to 128 plus a
+        // line of its own for the header.
+        assert_eq!(P.item_size(), Some(128));
+        let mut items: Vec<PoolArc<[u64; 9]>> = (0..4)
+            .map(|i| P.get_shared(PR_WAITOK, || [i; 9]).unwrap())
+            .collect();
+        for it in &items {
+            let at = ptr::from_ref::<[u64; 9]>(it).addr()
+                - core::mem::offset_of!(Inner<[u64; 9]>, value);
+            assert_eq!(at % 64, 0, "the item at a 64-byte boundary");
+        }
+        assert!(PoolArc::get_mut(&mut items[0]).is_none(), "still recorded");
     }
 
     #[test]
