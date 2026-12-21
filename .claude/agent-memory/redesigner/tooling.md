@@ -718,3 +718,4 @@ metadata:
 - `just cargo clippy -p hal --tests -- -D warnings` shows ~120 pre-existing pedantic errors in test code; the justfile's host form is without `--tests` (`-p hal -- -D warnings`, plus `--features diagnostic`): judge a slice by that one.
 - A kernel module built unwired beside its bsd twin (N8's pf): its renamed/moved/split `[[module.fn]]` rows also name bsd's item (`sys/bsd/net/<f>.rs::<item>`), else `lz trace` answers the unwired copy alone; dropped rows cannot, and the flip removes the bsd targets.
 - `cargo xtask lz trace` resolves a row's bare native name in the row's module; `"sys/<path>.rs::item"` names any other file, including `sysdefs` and `bsd`.
+- agent-guard refuses a Bash command holding both a file redirection (`>`) and a `reference/` path; pipe to `grep` instead, and never split the word to slip past (auto mode refuses that as evasion).

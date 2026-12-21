@@ -555,3 +555,6 @@ metadata:
 - `kernel::net::if_var::AtomicCell::new()` takes no value (zero only) and has no read-modify-write: a counter that starts non-zero or that the C changes with `atomic_inc/dec_int` is a plain `AtomicU32`/`AtomicU64` with `fetch_add`/`fetch_sub` (pf's `states_halfopen`).
 - `hal::owned_adapter!` elements must be `Sync`: a `Cell<i32>` member fails the adapter's bound; use `AtomicCell` (relaxed get/set) for members the C writes with no lock (N8.5a).
 - A pin-tree insert that returns the collider lends it under the shared witness: to keep it past the borrow take `PoolArc::from_ref(cur)` first (no count more than the C's `pf_state_key_ref(cur)`), end the borrow, then mutate with the `&mut` witness (N8.5a's collision path).
+- `ArcSlot::set_if_none` gives back the caller's own handle on `Err`: a `kassert!` on that value checks nothing; read the slot (`get(w)`) to check what the C's lost compare-and-swap found (N8.5a review F1).
+- `#[repr(align(64))]` on a pooled type aligns its `TypedPool` items (`init_with` takes `align_of` of the item with its header), so a recorded pool needs no aligned form for the C's `CACHELINESIZE` pools (N8.5a F6).
+- A witness that must lend another back (pf's `StWrite` holding `&mut PfWrite`) needs `split()` returning both `&mut`s for a call that changes cells of both locks in one statement (N8.5a F2).
