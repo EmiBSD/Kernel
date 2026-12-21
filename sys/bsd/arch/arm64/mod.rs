@@ -842,6 +842,12 @@ impl crate::machine::conf::Conf for Machine {
     fn getnulldev() -> crate::sys::types::Dev {
         arm64::conf::getnulldev()
     }
+
+    fn cdev_role(
+        maj: u32,
+    ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
+        arm64::conf::cdev_role(maj)
+    }
 }
 
 impl MachineProc for Machine {

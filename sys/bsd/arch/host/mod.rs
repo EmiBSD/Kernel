@@ -824,6 +824,17 @@ impl crate::machine::conf::Conf for Machine {
     fn getnulldev() -> crate::sys::types::Dev {
         crate::sys::types::makedev(2, 2)
     }
+
+    /// arm64's routing (`arch/arm64/arm64/conf.rs`'s `cdev_role`): audio(4)'s row (42) is
+    /// the kernel's, every other the legacy one.
+    fn cdev_role(
+        maj: u32,
+    ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
+        match maj {
+            42 if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
+            _ => crate::sys::specdev::legacy_cdev(maj),
+        }
+    }
 }
 
 /// The host's `bdevsw[]`: empty slots.
@@ -832,6 +843,9 @@ static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 4> =
 
 /// The host's `cdevsw[]`, amd64's numbering for the generic drivers.
 static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = {
+    use crate::dev::audio::{
+        NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
+    };
     use crate::dev::cons::{cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnstop, cnwrite};
     use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
     use crate::kern::kern_descrip::filedescopen;
@@ -871,6 +885,17 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = 
         1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
     ));
     t[22] = Cell::new(cdev_fd_init(1, filedescopen));
+    // 42: generic audio I/O, both machines' index (N8.8a: the row whose role is the
+    // kernel's, so the host's switch routes as arm64's)
+    t[42] = Cell::new(cdev_audio_init(
+        NAUDIO,
+        audioopen,
+        audioclose,
+        audioread,
+        audiowrite,
+        audioioctl,
+        audiokqfilter,
+    ));
     t[81] = Cell::new(cdev_ptm_init(NPTY, ptmopen, ptmclose, ptmioctl));
     crate::machine::conf::Devsw(t)
 };

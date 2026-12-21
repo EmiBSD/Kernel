@@ -1684,8 +1684,8 @@ notes = "N7.9ac0 (debugger, 2026-12-11): redesigned under U34: generic_space_map
 rust = "sys/bsd/arch/arm64/arm64/conf.rs"
 lz = ["sys/arch/arm64/arm64/conf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/scsi/scsiconf.rs"]
-notes = "N7.7h: wd(4) is built for machine_x86 only (bsd's SCSI edge, whose pool wdc stood on, gone with its last arm64 user): bdevsw[0] and cdevsw[3] are bdev_disk_init(NWD, ..) and cdev_disk_init(NWD, ..) over non-capturing closures that answer ENXIO, which a count of 0 never stores (the C's macros never read the names they paste), every entry point ENXIO as before"
+adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/scsi/scsiconf.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/audio.rs"]
+notes = "N7.7h: wd(4) is built for machine_x86 only (bsd's SCSI edge, whose pool wdc stood on, gone with its last arm64 user): bdevsw[0] and cdevsw[3] are bdev_disk_init(NWD, ..) and cdev_disk_init(NWD, ..) over non-capturing closures that answer ENXIO, which a count of 0 never stores (the C's macros never read the names they paste), every entry point ENXIO as before; N8.8a: cdev_role, the roles of the kernel's switch (the Conf override in arch/arm64/mod.rs): major 42 is audio(4)'s native row (dev::audio::AUDIO_ROW, NAUDIO > 0 as cdev_audio_init's count), every other the legacy row over CDEVSW; CDEVSW[42] stays for bsd's readers of the table (N8.8b)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
@@ -3706,7 +3706,7 @@ notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core l
 rust = "sys/bsd/dev/audio.rs"
 lz = ["sys/dev/audio.rs"]
 status = "redesigned"
-notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9)"
+notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9); N8.8a: AUDIO_ROW, the kernel's AudioDev over BsdProcGlue, audio(4)'s native row of the device switch (arm64's cdev_role for major 42); the six thunks serve cdevsw[42] alone"
 
 [[module]]
 rust = "sys/bsd/dev/bio.rs"
@@ -11246,7 +11246,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs", "sys/kernel/fs/spec.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/audio.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -16251,7 +16251,7 @@ rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/kernel/dev/usb/ucom.rs", "sys/bsd/dev/usb/ugen.rs", "sys/kernel/dev/conf.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md)"
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -22429,7 +22429,7 @@ rust = "sys/kernel/file/uio.rs"
 crate = "kernel"
 lz = ["sys/sys/uio.rs", "sys/kern/sys_generic.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there). uiomove and ureadc stay bsd's (kern_subr.rs) while UIO_SYSSPACE iovecs are raw kernel addresses; N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs"
+notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there). uiomove and ureadc stay bsd's (kern_subr.rs) while UIO_SYSSPACE iovecs are raw kernel addresses; N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove"
 
 [[module.fn]]
 lz = "sys/kern/sys_generic.rs::iovec_free"

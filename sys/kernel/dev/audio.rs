@@ -144,6 +144,12 @@
 //!   both; a hal piece, the user's).
 //! - `kern.audio` is [`AudioNode`], a node of `kern`'s table, over the two atomics
 //!   [`AUDIO_RECORD_ENABLE`] and [`AUDIO_KBDCONTROL_ENABLE`].
+//! - N8.8a: the six entries are the row [`AudioDev`], audio(4)'s role of the device switch
+//!   (`kernel::dev::conf::CharDevice`), the first row the kernel's switch dispatches to
+//!   without `bsd`'s table. The detach's search of the switch for its major (the C's loop
+//!   over `cdevsw[maj].d_open == audioopen`, B8's search of the switch by name until then) asks
+//!   for the row's type, `chr_major_of::<G, AudioDev<G>>()`: the first major whose row is
+//!   audio(4)'s, `None` without one, as the C's loop that ends at `nchrdev`.
 
 use alloc::boxed::Box;
 use core::marker::PhantomData;
@@ -186,6 +192,7 @@ use crate::dev::audio_if::{
     OwnRing, RingMem,
 };
 use crate::dev::autoconf::{config_found_sm, device_lookup};
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{
     Aux, DV_DULL, DVACT_QUIESCE, DVACT_WAKEUP, DVF_ACTIVE, DevRef, Devclass, Driver, Ident,
     M_DEVBUF, Match, UNCONF, UnitTable,
@@ -197,8 +204,8 @@ use crate::file::event::{
     EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist,
     Knote, knote_modify, knote_process,
 };
-use crate::file::uio::UioMove;
-use crate::fs::spec::try_devsw;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::chr_major_of;
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::proc::{ProcGlue, Thread, suser};
@@ -2362,6 +2369,57 @@ pub fn audiokqfilter<G: ProcGlue>(dev: Dev, kn: &Knote<G>) -> Result<(), Errno> 
     Ok(())
 }
 
+/// audio(4)'s row of the device switch (`cdev_audio_init`, `conf.h:294`): `open`, `close`,
+/// `read`, `write`, `ioctl` and `kqfilter` are the six `audio*` entries above; `stop` and
+/// `mmap` are the C's `enodev` (the role's defaults), no `tty`, type and flags 0. Its type
+/// is the row's identity: pledge(2)'s audio arm and the detach's search of the switch ask
+/// for it (`cdev_is`, `chr_major_of`), where the C compares `d_open` with `audioopen`.
+pub struct AudioDev<G>(PhantomData<fn() -> G>);
+
+impl<G> AudioDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for AudioDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        audioopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        audioclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        audioread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        audiowrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        audioioctl(dev, cmd, data, fflag, p)
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        audiokqfilter(dev, kn)
+    }
+}
+
 /// `audioread_filtops`.
 struct AudioRead;
 /// `audiowrite_filtops`.
@@ -3026,7 +3084,7 @@ fn audio_detach<G: ProcGlue>(dev: &DevRef, sc: &AudioSoftc<G>) {
 
     // Nuke the vnodes for any open instances, calls close but as close uses device_lookup,
     // it returns ENXIO and does nothing. B8: only with an audio row in the switch.
-    if let Some(maj) = try_devsw::<G>().and_then(|d| d.chr_major(b"audio")) {
+    if let Some(maj) = chr_major_of::<G, AudioDev<G>>() {
         let mn = dev.unit() as u32;
         vdevgone::<G>(maj, mn | AUDIO_DEV_AUDIO, mn | AUDIO_DEV_AUDIO, VCHR);
         vdevgone::<G>(maj, mn | AUDIO_DEV_AUDIOCTL, mn | AUDIO_DEV_AUDIOCTL, VCHR);
@@ -4494,7 +4552,8 @@ mod tests {
         config_detach(u.dev, 0).unwrap();
     }
 
-    /// A device switch with audio(4)'s character major `audio` (`u32::MAX`: no audio row).
+    /// A device switch whose row `audio` is audio(4)'s (`u32::MAX`: no audio row); the
+    /// names it was asked for by `chr_major`.
     struct Sw {
         audio: core::sync::atomic::AtomicU32,
         asked: Mutex<Vec<&'static [u8]>>,
@@ -4507,8 +4566,12 @@ mod tests {
         fn nblkdev(&self) -> u32 {
             0
         }
-        fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
-            &crate::dev::conf::NotDef
+        fn cdev(&self, maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
+            if maj == self.audio.load(Ordering::Relaxed) {
+                &AudioDev::<Kg>::NEW
+            } else {
+                &crate::dev::conf::NotDef
+            }
         }
         fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
             &crate::dev::conf::NotDef
@@ -4524,8 +4587,7 @@ mod tests {
         }
         fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
             self.asked.lock().unwrap().push(name);
-            let m = self.audio.load(Ordering::Relaxed);
-            (name == b"audio" && m != u32::MAX).then_some(m)
+            None
         }
     }
 
@@ -4545,7 +4607,8 @@ mod tests {
         let _vp = cdevvp::<Kg>(makedev(100, 0)).unwrap().unwrap();
         assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
         config_detach(u.dev, 0).unwrap();
-        assert_eq!(*sw.asked.lock().unwrap(), [b"audio"]);
+        // the row is found by its type, never by name
+        assert!(sw.asked.lock().unwrap().is_empty());
         assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
 
         // with the row: the unit's vnodes revoked
@@ -4555,6 +4618,44 @@ mod tests {
         assert!(vfinddev::<Kg>(makedev(42, 0), VCHR).is_some());
         config_detach(u.dev, 0).unwrap();
         assert!(vfinddev::<Kg>(makedev(42, 0), VCHR).is_none());
+        assert!(sw.asked.lock().unwrap().is_empty());
+    }
+
+    /// audio(4)'s row is the six `audio*` entries, the rest the C's `enodev`, type and
+    /// flags 0 (`cdev_audio_init`), and its type is the one the switch is searched for.
+    #[test]
+    fn the_audio_row_is_cdev_audio_init() {
+        use crate::dev::conf::{CharDevice, DevKind, NotDef};
+        let row = AudioDev::<Kg>::NEW;
+        assert_eq!(row.kind(), DevKind::Other);
+        assert_eq!(row.flags(), 0);
+        assert!(row.tty(makedev(42, 0)).is_none());
+        assert!(row.mmap(makedev(42, 0), 0, 0).is_none());
+        assert_eq!(
+            CharDevice::<Kg>::driver(&row),
+            core::any::TypeId::of::<AudioDev<Kg>>()
+        );
+        assert_ne!(
+            CharDevice::<Kg>::driver(&row),
+            CharDevice::<Kg>::driver(&NotDef)
+        );
+        // the entries are the driver's: a unit that is not there answers its ENXIO, not
+        // the role's ENODEV, and an attached one opens and closes
+        let _m = machine();
+        let t = thread_of_root();
+        let none = makedev(42, 7);
+        assert_eq!(row.open(none, FREAD, 0, t), Err(Errno::ENXIO));
+        assert_eq!(row.close(none, FREAD, 0, Some(t)), Err(Errno::ENXIO));
+        assert_eq!(
+            row.ioctl(none, AUDIO_GETPAR, &mut [], 0, t),
+            Err(Errno::ENXIO)
+        );
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 1);
+        row.open(u.dev_t(0), FWRITE, 0, t).unwrap();
+        assert_eq!(fake.args("open"), [FWRITE as usize]);
+        row.close(u.dev_t(0), FWRITE, 0, Some(t)).unwrap();
+        config_detach(u.dev, 0).unwrap();
     }
 
     /// The system queue's gate: [`blocker`] holds the queue's thread until it opens.

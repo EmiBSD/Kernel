@@ -368,8 +368,8 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
     /// `BsdCons::attached_unit` compared), for the drivers whose row is still legacy:
     /// pluart(4), the console's KLUDGE row, and the wscons devices' rows (N7.9b5), which the
     /// kernel's wsdisplay, wskbd and wsmouse name, uhid's (N7.10b), whose detach revokes its
-    /// nodes, ucom's and ugen's (N7.10e), whose detaches revoke their nodes, and audio(4)'s
-    /// (N7.12a), whose detach revokes its vnodes.
+    /// nodes, and ucom's and ugen's (N7.10e), whose detaches revoke their nodes. audio(4)'s
+    /// row is native since N8.8a, found by its type (`kernel::fs::spec::chr_major_of`).
     fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
         let open: DevTypeOpen = match name {
             b"pluart" => crate::dev::ic::pluart::pluartopen,
@@ -378,7 +378,6 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
             b"wsmouse" => crate::dev::wscons::wsmouse::wsmouseopen,
             b"sd" => crate::scsi::sd::sdopen,
             b"cd" => crate::scsi::cd::cdopen,
-            b"audio" => crate::dev::audio::audioopen,
             b"uhid" => crate::dev::usb::uhid::uhidopen,
             b"ucom" => crate::dev::usb::ucom::ucomopen,
             b"ugen" => crate::dev::usb::ugen::ugenopen,
@@ -392,6 +391,7 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::vec::Vec;
     use std::{assert, assert_eq};
 
     use core::any::TypeId;
@@ -464,6 +464,34 @@ mod tests {
         for maj in 0..nchrdev() {
             assert_eq!(sw.cdev(maj).driver(), cdev_role(maj).driver());
         }
+    }
+
+    /// N8.8a's exit 3: on every major, past the table too, the kernel's type test for
+    /// audio(4)'s row (`spec::cdev_is`, pledge's audio arm) agrees with the C's address
+    /// compare of the table row's `d_open` with `audioopen`, and one major is audio's: the
+    /// machine's roles route its table's audio row, and no other, to the kernel's.
+    #[test]
+    fn the_type_test_agrees_with_the_address_compare() {
+        use crate::dev::audio::audioopen;
+        use kernel::dev::audio::AudioDev;
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let mut audio = Vec::new();
+        for maj in 0..NMAJOR as u32 {
+            let by_type = spec::cdev_is::<BsdProcGlue, AudioDev<BsdProcGlue>>(maj);
+            let by_addr = ptr::fn_addr_eq(cdevsw(maj).d_open, audioopen as DevTypeOpen);
+            assert_eq!(by_type, by_addr, "cdevsw[{maj}]");
+            if by_type {
+                audio.push(maj);
+            }
+        }
+        assert_eq!(audio, [42]);
+        assert_eq!(
+            spec::chr_major_of::<BsdProcGlue, AudioDev<BsdProcGlue>>(),
+            Some(42)
+        );
+        // the legacy rows are not audio(4)'s, even the table's own row 42
+        assert!(!spec::cdev_is::<BsdProcGlue, LegacyCdev>(42));
+        assert_eq!(legacy_cdev(42).driver(), TypeId::of::<LegacyCdev>());
     }
 
     #[test]
