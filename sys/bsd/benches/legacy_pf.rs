@@ -86,15 +86,16 @@ use bsd::machine::cons::consinit;
 use bsd::machine::pmap::Pmap;
 use bsd::net::if_::{ifinit, softnet_init};
 use bsd::net::pf::{PF_PURGE_STATES_TO, PF_PURGE_TO, PF_STATUS, pf_purge_expired_states, pf_test};
-use bsd::net::pf_ioctl::{pfattach, pfioctl};
+use bsd::net::pf_ioctl::{PF_DEFAULT_RULE, pfattach, pfioctl};
 use bsd::net::pf_ruleset::pf_main_ruleset;
 use bsd::net::pf_table::{
     PFR_KTABLES, PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_lookup_table, pfr_match_addr,
 };
 use bsd::net::pfvar::{
-    DIOCADDRULE, DIOCSTART, DIOCXBEGIN, DIOCXCOMMIT, PF_ADDR_ADDRMASK, PF_ADDR_NONE, PF_IN,
-    PF_OP_EQ, PF_OUT, PF_PASS, PF_STATE_NORMAL, PF_TRANS_RULESET, PfAddr, PfiocRule, PfiocTrans,
-    PfiocTransE, PfrAddr, PfrTable, pf_abi_bytes, pf_abi_zeroed,
+    DIOCADDRULE, DIOCGETRULE, DIOCGETRULES, DIOCSTART, DIOCXBEGIN, DIOCXCOMMIT, DIOCXEND,
+    PF_ADDR_ADDRMASK, PF_ADDR_NONE, PF_IN, PF_OP_EQ, PF_OUT, PF_PASS, PF_STATE_NORMAL,
+    PF_TRANS_RULESET, PfAddr, PfiocRule, PfiocTrans, PfiocTransE, PfrAddr, PfrTable, pf_abi_bytes,
+    pf_abi_read, pf_abi_zeroed,
 };
 use bsd::net::rtable::rtable_init;
 use bsd::netinet::in_::InAddr;
@@ -122,7 +123,7 @@ const OPS: usize = 1_000_000;
 const OPS_TEST: usize = 200_000;
 
 /// Ops per measurement of the purge scan (a walk of 1,000 states per op).
-const OPS_PURGE: usize = 2_000;
+const OPS_PURGE: usize = 20_000;
 
 /// Repetitions per bench.
 const REPS: usize = 7;
@@ -273,6 +274,36 @@ fn load(rules: &mut [Box<PfiocRule>], p: &Proc) {
     let mut data = std::vec![0u8; size_of::<PfiocTrans>()];
     ioctl_ret(&mut data, &io);
     ioctl(DIOCXCOMMIT, &mut data, p);
+}
+
+/// The packet counters (`packets[in]`, `packets[out]`) of rule `nr` of the main ruleset, as
+/// `pfctl -vsr` reads them: `DIOCGETRULES` for the walk's ticket, `DIOCGETRULE` up to rule
+/// `nr`, `DIOCXEND`.
+fn rule_packets(nr: u32, p: &Proc) -> [u64; 2] {
+    let mut data = pf_abi_bytes(&*pf_abi_zeroed::<PfiocRule>()).to_vec();
+    ioctl(DIOCGETRULES, &mut data, p);
+    let walk = pf_abi_read::<PfiocRule>(&data);
+    if walk.nr <= nr {
+        fail(&std::format!("no rule {nr} in a ruleset of {}", walk.nr));
+    }
+    let mut got = pf_abi_zeroed::<PfiocRule>();
+    for _ in 0..=nr {
+        let mut d = pf_abi_bytes(&*walk).to_vec();
+        ioctl(DIOCGETRULE, &mut d, p);
+        got = pf_abi_read::<PfiocRule>(&d);
+    }
+    if got.nr != nr {
+        fail(&std::format!("DIOCGETRULE gave rule {}, not {nr}", got.nr));
+    }
+    let mut end = (walk.ticket as i32).to_ne_bytes();
+    ioctl(DIOCXEND, &mut end, p);
+    [got.rule.packets[0].get(), got.rule.packets[1].get()]
+}
+
+/// The default rule's packet counter of direction `dir`: it moves only when a packet
+/// matched no state and no rule (`pf_counters_inc` counts the rule that decided).
+fn default_packets(dir: u8) -> u64 {
+    PF_DEFAULT_RULE.packets[usize::from(dir == PF_OUT)].get()
 }
 
 /// The one's-complement sum of `b` as 16-bit big-endian words, folded.
@@ -485,8 +516,14 @@ fn main() {
         report(names[0], r);
     }
 
+    // Each pf_test op of the timed loops, counted on the rule that decided it: the warm-up
+    // call of `measure` and its `REPS`.
+    let tested = (OPS_TEST * (REPS + 1)) as u64;
     for (name, dir, pkt) in [(names[1], PF_IN, &ack_in), (names[2], PF_OUT, &ack_out)] {
         if wanted(name) {
+            // A state hit counts on the state's rule (rule 0); a miss would fall to the rule
+            // walk and, the ACK matching no `flags S/SA` rule, pass on the default rule.
+            let (def0, rule0) = (default_packets(dir), rule_packets(0, p));
             let r = measure(OPS_TEST, || {
                 let t = Instant::now();
                 for _ in 0..OPS_TEST {
@@ -494,18 +531,35 @@ fn main() {
                 }
                 t.elapsed()
             });
+            let d = usize::from(dir == PF_OUT);
+            if default_packets(dir) != def0 {
+                fail(&std::format!(
+                    "{name}: the default rule passed a packet: no state hit"
+                ));
+            }
+            if rule_packets(0, p)[d] - rule0[d] != tested {
+                fail(&std::format!("{name}: not every op hit the state"));
+            }
             report(name, r);
         }
     }
 
     if wanted(names[3]) {
+        // A whole walk from the head to the tail answers `STATES - 1` (the C's `scanned`,
+        // `pf.c:2312-2331`): a yield or a cursor left mid-list would shorten it.
+        let mut short = 0usize;
         let r = measure(OPS_PURGE, || {
             let t = Instant::now();
             for _ in 0..OPS_PURGE {
-                black_box(pf_purge_expired_states(black_box(1000), 64));
+                short += usize::from(
+                    pf_purge_expired_states(black_box(1000), 64) != u32::from(STATES - 1),
+                );
             }
             t.elapsed()
         });
+        if short != 0 {
+            fail(&std::format!("{short} purge walks were not whole"));
+        }
         if PF_STATUS.states.get() != u32::from(STATES) {
             fail("the purge took a live state");
         }
@@ -523,6 +577,11 @@ fn main() {
         if test4(PF_IN, lo0, &syn) != PF_PASS || PF_STATUS.states.get() != u32::from(STATES) {
             fail("the last rule did not pass the SYN without a state");
         }
+        // The last rule decides each op, never the default rule.
+        let (def0, last0) = (
+            default_packets(PF_IN),
+            rule_packets(u32::from(RULES) - 1, p),
+        );
         let r = measure(OPS_TEST, || {
             let t = Instant::now();
             for _ in 0..OPS_TEST {
@@ -530,6 +589,12 @@ fn main() {
             }
             t.elapsed()
         });
+        if default_packets(PF_IN) != def0 {
+            fail("pf.test.rules-32: the default rule passed a packet: no rule matched");
+        }
+        if rule_packets(u32::from(RULES) - 1, p)[0] - last0[0] != tested {
+            fail("pf.test.rules-32: not every op matched the last rule");
+        }
         report(names[4], r);
     }
 }
