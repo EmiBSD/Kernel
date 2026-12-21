@@ -27458,6 +27458,13 @@ kind = "dropped"
 reason = "the offset assertion of UvmVnode's #[repr(C)] first member: no cast, no layout to check"
 
 [[module]]
+rust = "sys/kernel/dev/conf.rs"
+crate = "kernel"
+lz = ["sys/sys/conf.rs"]
+status = "redesigned"
+notes = "N8.8a: struct cdevsw and struct bdevsw as the roles CharDevice<G> and BlockDevice<G> (one method per member, every default cdev_notdef()'s or bdev_notdef()'s entry, NotDef the empty row), d_type the DevKind enum, D_DISK/D_TTY/D_CLONE; a row's identity its driver's TypeId (CharDevice::driver), never a d_open address; d_tty a counted TtyRef, d_dump a slice, d_strategy an IoBuf. bsd's Cdevsw/Bdevsw and the cdev_*_init constructors stay in sys/bsd/sys/conf.rs (inherited) for the machine's tables until N9"
+
+[[module]]
 rust = "sys/kernel/dev/cons.rs"
 crate = "kernel"
 lz = ["sys/dev/cons.rs"]
