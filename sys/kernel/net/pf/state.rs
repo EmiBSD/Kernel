@@ -344,10 +344,9 @@ pub fn pf_state_list_remove(links: &mut WriteWitness<'_>, st: &PfState) -> Optio
 }
 
 /// `pf_update_state_timeout`: `st`'s timeout `to` under its `mtx`, unless it is unlinked
-/// ([`PfState::update_timeout`]).
+/// ([`PfStateMtx::update_timeout`](crate::net::pf::pfvar_priv::PfStateMtx::update_timeout)).
 pub fn pf_update_state_timeout(st: &PfState, to: u8) {
-    let held = st.mtx.lock();
-    st.update_timeout(&held, to);
+    st.mtx_enter().update_timeout(to);
 }
 
 /// Whether an existing state `sist` of a key `sk` collides with the new state `st` on the
@@ -1226,7 +1225,7 @@ mod tests {
         let st = testpf::state(&kif, PF_IN, 1);
         pf_update_state_timeout(&st, 3);
         assert_eq!(st.timeout(), 3);
-        assert!(st.set_unlinked(&st.mtx.lock()));
+        assert!(st.mtx_enter().set_unlinked());
         pf_update_state_timeout(&st, 3);
         assert_eq!(
             usize::from(st.timeout()),

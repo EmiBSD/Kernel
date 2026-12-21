@@ -112,9 +112,12 @@
 //!   `pf_state_key_attach` (`OnceStatic`: one load-acquire a read where the C's is a plain
 //!   load); `packets`, `bytes`, `expire` none; `timeout` and `state_flags` private relaxed
 //!   words read with no lock (a lock on every read would be above the C), given their first
-//!   values by the constructor, `timeout` changed only under the state's `mtx` (its guard
-//!   given to [`PfState::update_timeout`] and [`PfState::set_unlinked`], which never move a
-//!   state out of `PFTM_UNLINKED`) and `state_flags` only by [`PfState::or_state_flags`]
+//!   values by the constructor, `timeout` changed only under the state's own `mtx`, private
+//!   and entered only by [`PfState::mtx_enter`], whose guard ([`PfStateMtx`]) names its
+//!   state and alone has [`PfStateMtx::update_timeout`] and [`PfStateMtx::set_unlinked`],
+//!   which never move a state out of `PFTM_UNLINKED` (so a guard of another state's mutex
+//!   cannot reach the word: a type, not a `diagnostic` check) and `state_flags` only by
+//!   [`PfState::or_state_flags`]
 //!   (the deviation above); `refcnt` the handle's
 //!   count; `linkage` an owned list on PF; the pfsync members `sync` ([`PfStateSync`],
 //!   N8.5j's interior).
@@ -153,7 +156,7 @@ use hal::ds::pintree::{PinTree, PinTreeEntry};
 use hal::mem::pool::{AnyArc, ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
-use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, Witness, WriteWitness};
+use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitness};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
@@ -161,7 +164,6 @@ use sysdefs::net::pfvar::{
     PFTM_UNLINKED, PfAddr,
 };
 
-use crate::assert::kassert;
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfStatePeer, PfiKifRef, PfrKtableRef, cstr,
@@ -498,8 +500,9 @@ pub struct PfState {
     pub key: [OnceStatic<PfStateKeyRef>; 2],
     /// `kif` (`[I]`).
     pub kif: PfiKifRef,
-    /// `mtx` (`IPL_NET`): `timeout` and `state_flags`' writers.
-    pub mtx: Mutexed<()>,
+    /// `mtx` (`IPL_NET`): entered only through [`PfState::mtx_enter`], whose guard writes
+    /// `timeout`.
+    mtx: Mutexed<()>,
     /// `packets[2]` (none: `pf_counters_inc`).
     pub packets: [AtomicCell<u64>; 2],
     /// `bytes[2]` (none).
@@ -565,24 +568,13 @@ impl PfState {
         self.state_flags.get()
     }
 
-    /// `pf_update_state_timeout`'s body (`pf.c:745-752`, and pfsync's `if_pfsync.c:2961`):
-    /// `to`, unless the state is unlinked, for a holder of this state's `mtx` (`held`).
-    pub fn update_timeout(&self, held: &MutexedGuard<'_, ()>, to: u8) {
-        kassert!(Witness::lock_id(held) == self.mtx.id());
-        if self.timeout.get() != PFTM_UNLINKED_U8 {
-            self.timeout.set(to);
+    /// `mtx_enter(&st->mtx)`: this state's own mutex, at `IPL_NET`, held until the guard
+    /// drops (`mtx_leave`). The guard names this state, so what it writes is this state's.
+    pub fn mtx_enter(&self) -> PfStateMtx<'_> {
+        PfStateMtx {
+            st: self,
+            _held: self.mtx.lock(),
         }
-    }
-
-    /// `pf_remove_state`'s mark (`pf.c:2083-2089`): the state unlinked, for a holder of its
-    /// `mtx`; `false` when it already was, and its remover is another.
-    pub fn set_unlinked(&self, held: &MutexedGuard<'_, ()>) -> bool {
-        kassert!(Witness::lock_id(held) == self.mtx.id());
-        if self.timeout.get() == PFTM_UNLINKED_U8 {
-            return false;
-        }
-        self.timeout.set(PFTM_UNLINKED_U8);
-        true
     }
 
     /// `st->state_flags |= f` (`pf.c:2225`), under `PF_LOCK` and the state lock exclusive
@@ -590,6 +582,34 @@ impl PfState {
     /// (the module's `## Deviations`), so the load and store lose no update.
     pub fn or_state_flags(&self, _w: &StWrite<'_>, f: u16) {
         self.state_flags.set(self.state_flags.get() | f);
+    }
+}
+
+/// A state's own `mtx` held ([`PfState::mtx_enter`]): the only writer of its `timeout`.
+/// Made from the state it locks, so a guard of another state's mutex cannot write this one's
+/// word, in every kernel, not only under `diagnostic`.
+pub struct PfStateMtx<'a> {
+    st: &'a PfState,
+    _held: MutexedGuard<'a, ()>,
+}
+
+impl PfStateMtx<'_> {
+    /// `pf_update_state_timeout`'s body (`pf.c:745-752`, and pfsync's `if_pfsync.c:2961`):
+    /// `to`, unless the state is unlinked.
+    pub fn update_timeout(&self, to: u8) {
+        if self.st.timeout.get() != PFTM_UNLINKED_U8 {
+            self.st.timeout.set(to);
+        }
+    }
+
+    /// `pf_remove_state`'s mark (`pf.c:2083-2089`): the state unlinked; `false` when it
+    /// already was, and its remover is another.
+    pub fn set_unlinked(&self) -> bool {
+        if self.st.timeout.get() == PFTM_UNLINKED_U8 {
+            return false;
+        }
+        self.st.timeout.set(PFTM_UNLINKED_U8);
+        true
     }
 }
 
@@ -1336,18 +1356,26 @@ mod tests {
         let kif = testpf::kif("em0");
         let st = made_with(&kif, 4, 0);
         assert_eq!(st.timeout(), 4);
-        let g = st.mtx.lock();
-        st.update_timeout(&g, 2);
+        let g = st.mtx_enter();
+        g.update_timeout(2);
         assert_eq!(st.timeout(), 2);
-        assert!(st.set_unlinked(&g));
+        assert!(g.set_unlinked());
         assert_eq!(usize::from(st.timeout()), PFTM_UNLINKED);
-        st.update_timeout(&g, 2);
+        g.update_timeout(2);
         assert_eq!(
             usize::from(st.timeout()),
             PFTM_UNLINKED,
             "an unlinked state stays so"
         );
-        assert!(!st.set_unlinked(&g), "the second remover finds it unlinked");
+        assert!(!g.set_unlinked(), "the second remover finds it unlinked");
+        drop(g);
+        // Another state's guard writes that state only.
+        let other = made_with(&kif, 4, 0);
+        other.mtx_enter().update_timeout(1);
+        assert_eq!(
+            (other.timeout(), usize::from(st.timeout())),
+            (1, PFTM_UNLINKED)
+        );
     }
 
     /// `pf.c:2225`'s `|=` under the state lock exclusive keeps the creator's flags.
