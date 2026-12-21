@@ -129,6 +129,29 @@
 //!   answers `ENOBUFS` where its buffer ends and writes nothing past it; the size is the same
 //!   sequence run through [`ExtSizer`], so for a well-formed reply the bytes are the C's.
 //!
+//! - `import_flow` (`pfkeyv2_convert.c:421-513`) reads `ddst`, `ssrcmask` and `ddstmask`
+//!   whenever `ssrc` is there, and `ftype` for `AF_INET` and `AF_INET6`: `pfkeyv2_parsemessage`
+//!   lets `SADB_ADD` and `SADB_UPDATE` carry `SADB_X_EXT_SRC_FLOW` without the others, and the C
+//!   dereferences the missing ones' `NULL` (a kernel crash from any process that may open a
+//!   `PF_KEY` socket). Here such a message answers `EINVAL`; every message the C survives gets
+//!   the C's answer (`docs/OPENBSD_BUGS.md` row 489).
+//! - `import_address` (`:644-674`) copies `sa_len` bytes, up to 255 for a family-0 address of a
+//!   `SADB_X_SATYPE_TCPSIGNATURE` message (the parser's `default` case accepts any length that
+//!   fills the extension), into a `union sockaddr_union` of 28: a heap overflow of the TDB, and
+//!   `export_address` then copies `sa_len` bytes out of it (the TDB's next fields to the
+//!   process). Here the copy stops at the union and `sa_len` is kept as the C sets it, and
+//!   `export_address` writes the union's bytes and zeros up to `sa_len`: the reply has the C's
+//!   length and layout, its bytes past the union zero instead of kernel memory
+//!   (`docs/OPENBSD_BUGS.md` row 490).
+//! - `export_address` of an `sa_len` of 0 writes no byte past its 8-byte header, where the
+//!   C's `sa_family` store lands one byte into whatever follows (the next extension's length,
+//!   written over by it, or one byte past the buffer). Such an address is one never imported
+//!   (a family-0 address of `sa_len` 0 leaves the TDB's zeroed union as it was), so the C
+//!   stores a 0 there and the reply's bytes are the same. The parser refuses an `sa_len`
+//!   from 1 to 8, but the C's store for an `sa_len` of 1 is kept all the same.
+//! - `in6_embedscope`'s answer is ignored by `import_flow`, as the C's (`ENXIO` for a scope id
+//!   naming no interface leaves the address as the process sent it).
+//!
 //! ## Redesign
 //! - LZ's `export_*` took `&mut *mut u8` and wrote through `unsafe` (`put_adv`, `sadb_put`),
 //!   each caller sizing the buffer by a separate list. Here an export is a call on an
@@ -141,6 +164,14 @@
 //!   `explicit_bzero` then `free(.., M_PFKEY, ..)`, eight sites). Here the buffer is a type:
 //!   [`PfkeyBuf`], a zeroed `M_PFKEY` block whose `Drop` wipes it through
 //!   `hal::mem::explicit_bzero` before `free`; [`ExtWriter`] borrows only a `PfkeyBuf`.
+//! - The conversions are values in, values out. [`import_flow`] reads its six extensions
+//!   from the message's [`Headers`] (every caller in `pfkeyv2.c` passes the same six
+//!   `headers[]` slots) and answers the flow and its mask with the masked source and
+//!   destination: the C masks them in place in the message (`rt_maskedcopy` and
+//!   `in6_embedscope` over `src`, `dst`), and `pfkeyv2_sendmessage` echoes them, so N8.6d
+//!   writes the answered ones into the echo; the message itself stays borrowed shared.
+//!   [`import_address`] reads an [`AddressExt`]; [`export_address`], [`export_flow`] and
+//!   `export_encap` write through an [`ExtSink`].
 
 use core::ops::{Deref, DerefMut};
 
@@ -150,12 +181,31 @@ use hal::mem::pod;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
-use sysdefs::net::pfkeyv2::{SADB_EXT_MAX, SadbExt, SadbMsg};
+use sysdefs::net::pfkeyv2::{
+    SADB_EXT_MAX, SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE,
+    SADB_X_EXT_PROTOCOL, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK, SADB_X_FLOW_TYPE_ACQUIRE,
+    SADB_X_FLOW_TYPE_BYPASS, SADB_X_FLOW_TYPE_DENY, SADB_X_FLOW_TYPE_DONTACQ,
+    SADB_X_FLOW_TYPE_REQUIRE, SADB_X_FLOW_TYPE_USE, SadbAddress, SadbExt, SadbMsg, SadbProtocol,
+};
+use sysdefs::net::socket::{AF_INET, AF_INET6, PF_KEY};
+use sysdefs::netinet::in_::SockaddrIn;
+use sysdefs::netinet::ip_ipsp::{
+    IPSP_DENY, IPSP_IPSEC_ACQUIRE, IPSP_IPSEC_DONTACQ, IPSP_IPSEC_REQUIRE, IPSP_IPSEC_USE,
+    IPSP_PERMIT, SENT_IP4, SENT_IP6, SENT_LEN, SIZEOF_SOCKADDR_IN6, SockaddrEncap, SockaddrUnion,
+};
+use sysdefs::netinet6::in6::SockaddrIn6;
 
-use super::pfkeyv2_parsemessage::{Headers, PFKEYV2_MSG_MAXBYTES, Span, padup};
+use super::pfkeyv2_parsemessage::{
+    AddrSlot, AddressExt, Headers, PFKEYV2_MSG_MAXBYTES, ProtocolSlot, Span, padup,
+};
+use super::route::rt_maskedcopy;
+use crate::netinet6::in6_src::in6_embedscope;
 
 /// `M_PFKEY`: the malloc type of `PF_KEY`'s buffers (`sys/malloc.h`).
 const M_PFKEY: i32 = 74;
+
+/// Zeros for [`export_address`]'s bytes past the union, up to the largest `sa_len`.
+static ZEROS: [u8; 256] = [0; 256];
 
 /// The bit of extension type `t` in a seen bitmap.
 const fn bit(t: u16) -> u64 {
@@ -284,6 +334,22 @@ impl PfkeyBuf {
     }
 }
 
+/// A flow imported from a message ([`import_flow`]): the `sockaddr_encap` pair the C writes
+/// into `tdb_filter` and `tdb_filtermask` (or `encapdst` and `encapnetmask`), and the source
+/// and destination flows as the C leaves them in the message, masked (and, for `AF_INET6`,
+/// with their scope embedded).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flow {
+    /// The flow (`tdb_filter`, `encapdst`).
+    pub flow: SockaddrEncap,
+    /// Its mask (`tdb_filtermask`, `encapnetmask`).
+    pub flowmask: SockaddrEncap,
+    /// `SADB_X_EXT_SRC_FLOW`'s address after the C's in-place masking.
+    pub src: SockaddrUnion,
+    /// `SADB_X_EXT_DST_FLOW`'s address after the C's in-place masking.
+    pub dst: SockaddrUnion,
+}
+
 /// What an export writes into: one extension at a time, in the order the reply carries them.
 pub trait ExtSink {
     /// Extension `t`: `fixed`, its fixed header (whose `sadb_ext_len` and `sadb_ext_type`, its
@@ -360,6 +426,244 @@ impl Drop for PfkeyBuf {
     }
 }
 
+/// The socket address of an address extension as a `union sockaddr_union` (the C's
+/// `(union sockaddr_union *)(sadb_address + 1)`): its first bytes, at most the union's.
+fn sunion_of(a: &AddressExt<'_>) -> SockaddrUnion {
+    let mut u = SockaddrUnion::new();
+    let src = a.sockaddr();
+    let n = src.len().min(SIZEOF_SOCKADDR_IN6);
+    u.as_bytes_mut()[..n].copy_from_slice(&src[..n]);
+    u
+}
+
+/// `rt_maskedcopy(&sa->sa, &sa->sa, &mask->sa)`: `sa` masked in place.
+fn mask_in_place(sa: &mut SockaddrUnion, mask: &SockaddrUnion) {
+    let copy = *sa;
+    rt_maskedcopy(copy.as_bytes(), sa.as_bytes_mut(), mask.as_bytes());
+}
+
+/// `in6_embedscope(&sin6->sin6_addr, sin6, NULL, NULL)` on the `sockaddr_in6` of `sa`, its
+/// answer ignored as the C's.
+fn embed_scope(sa: &mut SockaddrUnion) {
+    let mut sin6 = sa.sin6();
+    let mut addr = sin6.sin6_addr;
+    let _ = in6_embedscope(&mut addr, &sin6, 0, 0);
+    sin6.sin6_addr = addr;
+    sa.set_sin6(&sin6);
+}
+
+/// `import_flow(flow, flowmask, ssrc, ssrcmask, ddst, ddstmask, sab, ftype)` over the six
+/// extensions of `h`: `Ok(None)` without `SADB_X_EXT_SRC_FLOW` (the C's "no information",
+/// its outputs untouched), `EINVAL` when the four addresses' families differ, and (where
+/// the C dereferences `NULL`, a deviation) when one of the other three addresses is missing,
+/// or the flow type for `AF_INET` and `AF_INET6`.
+pub fn import_flow(h: &Headers<'_>) -> Result<Option<Flow>, Errno> {
+    let Some(ssrc) = h.address(AddrSlot::SrcFlow) else {
+        return Ok(None);
+    };
+    let (Some(ddst), Some(ssrcmask), Some(ddstmask)) = (
+        h.address(AddrSlot::DstFlow),
+        h.address(AddrSlot::SrcMask),
+        h.address(AddrSlot::DstMask),
+    ) else {
+        return Err(Errno::EINVAL);
+    };
+    let mut src = sunion_of(&ssrc);
+    let mut dst = sunion_of(&ddst);
+    let srcmask = sunion_of(&ssrcmask);
+    let dstmask = sunion_of(&ddstmask);
+    let transproto = h
+        .protocol(ProtocolSlot::Protocol)
+        .map_or(0, |p| p.sadb_protocol_proto);
+
+    // The parser checked each family; here they must agree.
+    let family = src.sa_family();
+    if family != dst.sa_family() || family != srcmask.sa_family() || family != dstmask.sa_family() {
+        return Err(Errno::EINVAL);
+    }
+
+    // `sen_family` and `sen_len` say the pair is initialised.
+    let mut flow = SockaddrEncap::new();
+    let mut flowmask = SockaddrEncap::new();
+    for e in [&mut flow, &mut flowmask] {
+        e.set_sen_family(PF_KEY);
+        e.set_sen_len(SENT_LEN as u8);
+    }
+
+    match family {
+        AF_INET | AF_INET6 => {
+            let ftype = h.protocol(ProtocolSlot::FlowType).ok_or(Errno::EINVAL)?;
+            if family == AF_INET6 {
+                embed_scope(&mut src);
+                embed_scope(&mut dst);
+            }
+            mask_in_place(&mut src, &srcmask);
+            mask_in_place(&mut dst, &dstmask);
+            if family == AF_INET {
+                let (s, d, sm, dm) = (src.sin(), dst.sin(), srcmask.sin(), dstmask.sin());
+                flow.set_sen_type(SENT_IP4);
+                flow.set_sen_direction(ftype.sadb_protocol_direction);
+                flow.set_sen_ip_src(s.sin_addr);
+                flow.set_sen_ip_dst(d.sin_addr);
+                flow.set_sen_proto(transproto);
+                flow.set_sen_sport(s.sin_port);
+                flow.set_sen_dport(d.sin_port);
+
+                flowmask.set_sen_type(SENT_IP4);
+                flowmask.set_sen_direction(0xff);
+                flowmask.set_sen_ip_src(sm.sin_addr);
+                flowmask.set_sen_ip_dst(dm.sin_addr);
+                flowmask.set_sen_sport(sm.sin_port);
+                flowmask.set_sen_dport(dm.sin_port);
+                if transproto != 0 {
+                    flowmask.set_sen_proto(0xff);
+                }
+            } else {
+                let (s, d, sm, dm) = (src.sin6(), dst.sin6(), srcmask.sin6(), dstmask.sin6());
+                flow.set_sen_type(SENT_IP6);
+                flow.set_sen_ip6_direction(ftype.sadb_protocol_direction);
+                flow.set_sen_ip6_src(s.sin6_addr);
+                flow.set_sen_ip6_dst(d.sin6_addr);
+                flow.set_sen_ip6_proto(transproto);
+                flow.set_sen_ip6_sport(s.sin6_port);
+                flow.set_sen_ip6_dport(d.sin6_port);
+
+                flowmask.set_sen_type(SENT_IP6);
+                flowmask.set_sen_ip6_direction(0xff);
+                flowmask.set_sen_ip6_src(sm.sin6_addr);
+                flowmask.set_sen_ip6_dst(dm.sin6_addr);
+                flowmask.set_sen_ip6_sport(sm.sin6_port);
+                flowmask.set_sen_ip6_dport(dm.sin6_port);
+                if transproto != 0 {
+                    flowmask.set_sen_ip6_proto(0xff);
+                }
+            }
+        }
+        // Family 0 (a TCP signature's): the pair stays typeless, as the C's switch leaves it.
+        _ => {}
+    }
+
+    Ok(Some(Flow {
+        flow,
+        flowmask,
+        src,
+        dst,
+    }))
+}
+
+/// `export_encap(p, encap, type)`: address extension `t` from the source half (for
+/// `SADB_X_EXT_SRC_FLOW` and `SADB_X_EXT_SRC_MASK`) or the destination half of `encap`;
+/// `EINVAL` for a `sen_type` neither `SENT_IP4` nor `SENT_IP6`, which the C's size list
+/// refuses before (`pfkeyv2.c:800-814`).
+fn export_encap<S: ExtSink>(s: &mut S, encap: &SockaddrEncap, t: u16) -> Result<(), Errno> {
+    let src_half = t == SADB_X_EXT_SRC_FLOW || t == SADB_X_EXT_SRC_MASK;
+    let hdr = SadbAddress::default();
+    match encap.sen_type() {
+        SENT_IP4 => {
+            let mut sin = SockaddrIn {
+                sin_len: size_of::<SockaddrIn>() as u8,
+                sin_family: AF_INET,
+                ..SockaddrIn::default()
+            };
+            if src_half {
+                sin.sin_addr = encap.sen_ip_src();
+                sin.sin_port = encap.sen_sport();
+            } else {
+                sin.sin_addr = encap.sen_ip_dst();
+                sin.sin_port = encap.sen_dport();
+            }
+            put(s, t, &hdr, &[bytes_of(core::slice::from_ref(&sin))])
+        }
+        SENT_IP6 => {
+            let mut sin6 = SockaddrIn6 {
+                sin6_len: size_of::<SockaddrIn6>() as u8,
+                sin6_family: AF_INET6,
+                ..SockaddrIn6::default()
+            };
+            if src_half {
+                sin6.sin6_addr = encap.sen_ip6_src();
+                sin6.sin6_port = encap.sen_ip6_sport();
+            } else {
+                sin6.sin6_addr = encap.sen_ip6_dst();
+                sin6.sin6_port = encap.sen_ip6_dport();
+            }
+            put(s, t, &hdr, &[bytes_of(core::slice::from_ref(&sin6))])
+        }
+        _ => Err(Errno::EINVAL),
+    }
+}
+
+/// `export_flow(p, ftype, flow, flowmask, headers)`: the flow type (`ftype`, an `IPSP_*`
+/// policy type, as its `SADB_X_FLOW_TYPE_*`), the transport protocol and the four flow
+/// addresses, in the C's order.
+pub fn export_flow<S: ExtSink>(
+    s: &mut S,
+    ftype: u8,
+    flow: &SockaddrEncap,
+    flowmask: &SockaddrEncap,
+) -> Result<(), Errno> {
+    let proto = match ftype {
+        IPSP_IPSEC_USE => SADB_X_FLOW_TYPE_USE,
+        IPSP_IPSEC_ACQUIRE => SADB_X_FLOW_TYPE_ACQUIRE,
+        IPSP_IPSEC_REQUIRE => SADB_X_FLOW_TYPE_REQUIRE,
+        IPSP_DENY => SADB_X_FLOW_TYPE_DENY,
+        IPSP_PERMIT => SADB_X_FLOW_TYPE_BYPASS,
+        IPSP_IPSEC_DONTACQ => SADB_X_FLOW_TYPE_DONTACQ,
+        _ => 0,
+    };
+    let (direction, transproto) = match flow.sen_type() {
+        SENT_IP4 => (flow.sen_direction(), flow.sen_proto()),
+        SENT_IP6 => (flow.sen_ip6_direction(), flow.sen_ip6_proto()),
+        _ => (0, 0),
+    };
+    let ft = SadbProtocol {
+        sadb_protocol_proto: proto,
+        sadb_protocol_direction: direction,
+        ..SadbProtocol::default()
+    };
+    put(s, SADB_X_EXT_FLOW_TYPE, &ft, &[])?;
+    let p = SadbProtocol {
+        sadb_protocol_proto: transproto,
+        ..SadbProtocol::default()
+    };
+    put(s, SADB_X_EXT_PROTOCOL, &p, &[])?;
+    export_encap(s, flow, SADB_X_EXT_SRC_FLOW)?;
+    export_encap(s, flowmask, SADB_X_EXT_SRC_MASK)?;
+    export_encap(s, flow, SADB_X_EXT_DST_FLOW)?;
+    export_encap(s, flowmask, SADB_X_EXT_DST_MASK)
+}
+
+/// `import_address(sa, sadb_address)`: the extension's socket address copied over `sa`,
+/// `sa_len` bytes (or, for an `sa_len` of 0, the family's size), and `sa_len` set to that
+/// count; `sa` untouched for an `sa_len` of 0 and another family. The copy stops at the
+/// union's 28 bytes where the C's runs on (a deviation).
+pub fn import_address(sa: &mut SockaddrUnion, addr: &AddressExt<'_>) {
+    let salen = match (addr.sa_len(), addr.sa_family()) {
+        (0, AF_INET) => size_of::<SockaddrIn>() as u8,
+        (0, AF_INET6) => size_of::<SockaddrIn6>() as u8,
+        (0, _) => return,
+        (len, _) => len,
+    };
+    let src = addr.sockaddr();
+    let n = usize::from(salen).min(src.len()).min(SIZEOF_SOCKADDR_IN6);
+    sa.as_bytes_mut()[..n].copy_from_slice(&src[..n]);
+    sa.set_sa_len(salen);
+}
+
+/// `export_address(p, sa)`: address extension `t` holding `sa`'s `sa_len` bytes, padded; the
+/// bytes past the union (an `sa_len` above 28, see [`import_address`]) are zeros.
+pub fn export_address<S: ExtSink>(s: &mut S, t: u16, sa: &SockaddrUnion) -> Result<(), Errno> {
+    let len = usize::from(sa.sa_len());
+    // The C stores `sa_family` after the copy: for an `sa_len` of 1 it lands in the padding.
+    let bytes = if len == 1 {
+        &sa.as_bytes()[..2]
+    } else {
+        sa.sa_bytes()
+    };
+    let past = len.saturating_sub(bytes.len());
+    put(s, t, &SadbAddress::default(), &[bytes, &ZEROS[..past]])
+}
+
 /// `hdr` as extension `t`'s fixed header and `tail` after it: what each `export_*` writes.
 pub fn put<S: ExtSink, T: AbiPod>(s: &mut S, t: u16, hdr: &T, tail: &[&[u8]]) -> Result<(), Errno> {
     s.ext(t, bytes_of(core::slice::from_ref(hdr)), tail)
@@ -378,8 +682,15 @@ mod tests {
         SadbXTag,
     };
 
+    use sysdefs::net::pfkeyv2::{
+        PF_KEY_V2, SADB_ADD, SADB_DELETE, SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_FLUSH,
+        SADB_SASTATE_MATURE, SADB_SATYPE_ESP, SADB_UPDATE, SADB_X_ADDFLOW,
+        SADB_X_SATYPE_TCPSIGNATURE,
+    };
+    use sysdefs::netinet::ip_ipsp::{IPSP_DIRECTION_IN, IPSP_DIRECTION_OUT};
+
     use super::super::pfkeyv2_parsemessage::pfkeyv2_check;
-    use super::super::pfkeyv2_parsemessage::testmsg::{Rng, layout, valid};
+    use super::super::pfkeyv2_parsemessage::testmsg::{Builder, Rng, layout, pod_bytes, valid};
     use super::*;
     use crate::testutil;
 
@@ -594,6 +905,365 @@ mod tests {
         assert_eq!(got.sadb_sa_len, 2);
         assert_eq!(got.sadb_sa_exttype, SADB_EXT_SA);
         assert_eq!(h.spirange().unwrap().sadb_spirange_max, 2);
+    }
+
+    /// A `sockaddr_in` of `addr` (host order here, stored as network order) and `port`.
+    fn sin4(addr: u32, port: u16) -> Vec<u8> {
+        let mut sin = SockaddrIn {
+            sin_len: 16,
+            sin_family: AF_INET,
+            sin_port: port.to_be(),
+            ..SockaddrIn::default()
+        };
+        sin.sin_addr.s_addr = addr.to_be();
+        pod_bytes(&sin)
+    }
+
+    /// A global `sockaddr_in6` of `addr` and `port`.
+    fn sin6(addr: [u8; 16], port: u16) -> Vec<u8> {
+        let mut sin6 = SockaddrIn6 {
+            sin6_len: 28,
+            sin6_family: AF_INET6,
+            sin6_port: port.to_be(),
+            ..SockaddrIn6::default()
+        };
+        sin6.sin6_addr.s6_addr = addr;
+        pod_bytes(&sin6)
+    }
+
+    /// A message of type `ty` and SA type `satype` with the four flow addresses
+    /// `[src, srcmask, dst, dstmask]`, the protocol and the flow type when given.
+    fn flows(
+        ty: u8,
+        satype: u8,
+        addrs: [&[u8]; 4],
+        proto: Option<u8>,
+        ftype: Option<u8>,
+    ) -> Vec<u8> {
+        let a = SadbAddress::default();
+        let mut b = Builder::new(ty, satype, PID)
+            .ext(SADB_X_EXT_SRC_FLOW, &a, addrs[0])
+            .ext(SADB_X_EXT_SRC_MASK, &a, addrs[1])
+            .ext(SADB_X_EXT_DST_FLOW, &a, addrs[2])
+            .ext(SADB_X_EXT_DST_MASK, &a, addrs[3]);
+        if let Some(p) = proto {
+            let p = SadbProtocol {
+                sadb_protocol_proto: p,
+                ..SadbProtocol::default()
+            };
+            b = b.ext(SADB_X_EXT_PROTOCOL, &p, &[]);
+        }
+        if let Some(d) = ftype {
+            let f = SadbProtocol {
+                sadb_protocol_proto: SADB_X_FLOW_TYPE_REQUIRE,
+                sadb_protocol_direction: d,
+                ..SadbProtocol::default()
+            };
+            b = b.ext(SADB_X_EXT_FLOW_TYPE, &f, &[]);
+        }
+        b.build()
+    }
+
+    /// An `AF_INET` flow: the pair as the C fills it, the source and destination masked.
+    #[test]
+    fn import_flow_inet() {
+        let m = flows(
+            SADB_X_ADDFLOW,
+            SADB_SATYPE_ESP,
+            [
+                &sin4(0x0a01_02ff, 500),
+                &sin4(0xffff_ff00, 0xffff),
+                &sin4(0xc0a8_0105, 0),
+                &sin4(0xffff_0000, 0),
+            ],
+            Some(17),
+            Some(IPSP_DIRECTION_OUT),
+        );
+        let h = pfkeyv2_check(&m, PID).unwrap();
+        let f = import_flow(&h).unwrap().unwrap();
+        let (flow, mask) = (f.flow, f.flowmask);
+        assert_eq!((flow.sen_family(), flow.sen_len()), (PF_KEY, 48));
+        assert_eq!((mask.sen_family(), mask.sen_len()), (PF_KEY, 48));
+        assert_eq!(flow.sen_type(), SENT_IP4);
+        assert_eq!(flow.sen_direction(), IPSP_DIRECTION_OUT);
+        assert_eq!(flow.sen_ip_src().s_addr, 0x0a01_0200u32.to_be());
+        assert_eq!(flow.sen_ip_dst().s_addr, 0xc0a8_0000u32.to_be());
+        assert_eq!(flow.sen_proto(), 17);
+        assert_eq!(flow.sen_sport(), 500u16.to_be());
+        assert_eq!(flow.sen_dport(), 0);
+        assert_eq!(mask.sen_type(), SENT_IP4);
+        assert_eq!(mask.sen_direction(), 0xff);
+        assert_eq!(mask.sen_ip_src().s_addr, 0xffff_ff00u32.to_be());
+        assert_eq!(mask.sen_ip_dst().s_addr, 0xffff_0000u32.to_be());
+        assert_eq!(mask.sen_sport(), 0xffff);
+        assert_eq!(mask.sen_proto(), 0xff);
+        // The message's source as the C leaves it: masked, the port kept by the mask's.
+        assert_eq!(f.src.sin_addr().s_addr, 0x0a01_0200u32.to_be());
+        assert_eq!(f.src.sin().sin_port, 500u16.to_be());
+        assert_eq!(f.dst.sin_addr().s_addr, 0xc0a8_0000u32.to_be());
+    }
+
+    /// An `AF_INET6` flow without a protocol: the mask's protocol stays 0.
+    #[test]
+    fn import_flow_inet6() {
+        let mut addr = [0u8; 16];
+        addr[0] = 0x20;
+        addr[1] = 0x01;
+        addr[15] = 0x77;
+        let mut mask = [0xffu8; 16];
+        mask[8..].fill(0);
+        let m = flows(
+            SADB_X_ADDFLOW,
+            SADB_SATYPE_ESP,
+            [
+                &sin6(addr, 0),
+                &sin6(mask, 0),
+                &sin6(addr, 0),
+                &sin6([0xff; 16], 0),
+            ],
+            None,
+            Some(IPSP_DIRECTION_IN),
+        );
+        let h = pfkeyv2_check(&m, PID).unwrap();
+        let f = import_flow(&h).unwrap().unwrap();
+        assert_eq!(f.flow.sen_type(), SENT_IP6);
+        assert_eq!(f.flow.sen_ip6_direction(), IPSP_DIRECTION_IN);
+        let mut masked = addr;
+        masked[15] = 0;
+        assert_eq!(f.flow.sen_ip6_src().s6_addr, masked);
+        assert_eq!(f.flow.sen_ip6_dst().s6_addr, addr);
+        assert_eq!(f.flowmask.sen_ip6_src().s6_addr, mask);
+        assert_eq!(f.flowmask.sen_ip6_direction(), 0xff);
+        assert_eq!(f.flowmask.sen_ip6_proto(), 0);
+        assert_eq!(f.src.sin6_addr().s6_addr, masked);
+    }
+
+    /// The C's refusals and its "no information" answer.
+    #[test]
+    fn import_flow_refusals() {
+        // No source flow: nothing to import.
+        let m = Builder::new(SADB_FLUSH, 0, PID).build();
+        assert_eq!(import_flow(&pfkeyv2_check(&m, PID).unwrap()), Ok(None));
+        // The families differ.
+        let v6 = sin6([0x20; 16], 0);
+        let v4 = sin4(1, 0);
+        let m = flows(
+            SADB_X_ADDFLOW,
+            SADB_SATYPE_ESP,
+            [&v4, &v4, &v6, &v4],
+            None,
+            Some(1),
+        );
+        assert_eq!(
+            import_flow(&pfkeyv2_check(&m, PID).unwrap()),
+            Err(Errno::EINVAL)
+        );
+    }
+
+    /// Where the C dereferences `NULL` (OPENBSD_BUGS row 489): a source flow without the
+    /// other three addresses, or an `AF_INET` flow without a flow type, in a message the
+    /// parser accepts, answers `EINVAL`; a family-0 flow without a flow type is the C's.
+    #[test]
+    fn import_flow_missing_pieces() {
+        let a = SadbAddress::default();
+        let sa = SadbSa {
+            sadb_sa_state: SADB_SASTATE_MATURE,
+            ..SadbSa::default()
+        };
+        let m = Builder::new(SADB_ADD, SADB_SATYPE_ESP, PID)
+            .ext(SADB_EXT_SA, &sa, &[])
+            .ext(SADB_EXT_ADDRESS_DST, &a, &sin4(1, 0))
+            .ext(SADB_X_EXT_SRC_FLOW, &a, &sin4(2, 0))
+            .build();
+        let h = pfkeyv2_check(&m, PID).unwrap();
+        assert_eq!(import_flow(&h), Err(Errno::EINVAL));
+
+        let v4 = sin4(3, 0);
+        let b = Builder::new(SADB_UPDATE, SADB_SATYPE_ESP, PID)
+            .ext(SADB_EXT_SA, &sa, &[])
+            .ext(SADB_EXT_ADDRESS_SRC, &a, &v4)
+            .ext(SADB_EXT_ADDRESS_DST, &a, &v4);
+        let m = b
+            .ext(SADB_X_EXT_SRC_FLOW, &a, &v4)
+            .ext(SADB_X_EXT_SRC_MASK, &a, &v4)
+            .ext(SADB_X_EXT_DST_FLOW, &a, &v4)
+            .ext(SADB_X_EXT_DST_MASK, &a, &v4)
+            .build();
+        let h = pfkeyv2_check(&m, PID).unwrap();
+        assert_eq!(import_flow(&h), Err(Errno::EINVAL));
+
+        // Family 0, a TCP signature's: no flow type needed, the pair typeless.
+        let mut z = alloc::vec![0u8; 16];
+        z[0] = 16;
+        let tcp = |ty| {
+            let b = Builder::new(ty, SADB_X_SATYPE_TCPSIGNATURE, PID)
+                .ext(SADB_EXT_SA, &sa, &[])
+                .ext(SADB_EXT_ADDRESS_SRC, &a, &z)
+                .ext(SADB_EXT_ADDRESS_DST, &a, &z);
+            b.ext(SADB_X_EXT_SRC_FLOW, &a, &z)
+                .ext(SADB_X_EXT_SRC_MASK, &a, &z)
+                .ext(SADB_X_EXT_DST_FLOW, &a, &z)
+                .ext(SADB_X_EXT_DST_MASK, &a, &z)
+                .build()
+        };
+        let m = tcp(SADB_UPDATE);
+        let f = import_flow(&pfkeyv2_check(&m, PID).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(f.flow.sen_type(), 0);
+        assert_eq!((f.flow.sen_family(), f.flow.sen_len()), (PF_KEY, 48));
+        assert_eq!(f.src.as_bytes()[..16], z[..]);
+    }
+
+    /// `export_flow`'s flow type per policy type, the C's switch.
+    #[test]
+    fn export_flow_types() {
+        let mut flow = SockaddrEncap::new();
+        flow.set_sen_type(SENT_IP4);
+        flow.set_sen_direction(IPSP_DIRECTION_IN);
+        flow.set_sen_proto(6);
+        let table = [
+            (IPSP_IPSEC_USE, SADB_X_FLOW_TYPE_USE),
+            (IPSP_IPSEC_ACQUIRE, SADB_X_FLOW_TYPE_ACQUIRE),
+            (IPSP_IPSEC_REQUIRE, SADB_X_FLOW_TYPE_REQUIRE),
+            (IPSP_DENY, SADB_X_FLOW_TYPE_DENY),
+            (IPSP_PERMIT, SADB_X_FLOW_TYPE_BYPASS),
+            (IPSP_IPSEC_DONTACQ, SADB_X_FLOW_TYPE_DONTACQ),
+            (99, 0),
+        ];
+        for (ftype, want) in table {
+            let mut b = buf(256);
+            let mut w = ExtWriter::new(&mut b).unwrap();
+            export_flow(&mut w, ftype, &flow, &flow).unwrap();
+            let h = w.finish(&SadbMsg::default());
+            let ft = h.protocol(ProtocolSlot::FlowType).unwrap();
+            assert_eq!(ft.sadb_protocol_proto, want);
+            assert_eq!(ft.sadb_protocol_direction, IPSP_DIRECTION_IN);
+            assert_eq!(
+                h.protocol(ProtocolSlot::Protocol)
+                    .unwrap()
+                    .sadb_protocol_proto,
+                6
+            );
+        }
+        // An untyped pair: refused by both sinks, as the C's size list refuses it.
+        let none = SockaddrEncap::new();
+        let mut s = ExtSizer::new();
+        assert_eq!(
+            export_flow(&mut s, IPSP_IPSEC_USE, &none, &none),
+            Err(Errno::EINVAL)
+        );
+    }
+
+    /// A flow written by `export_flow` and parsed as `SADB_X_ADDFLOW` imports to the same pair.
+    #[test]
+    fn export_flow_round_trip() {
+        let m = flows(
+            SADB_X_ADDFLOW,
+            SADB_SATYPE_ESP,
+            [
+                &sin4(0x0a00_0000, 0),
+                &sin4(0xff00_0000, 0),
+                &sin4(0x0b00_0000, 80),
+                &sin4(0xff00_0000, 0xffff),
+            ],
+            Some(6),
+            Some(IPSP_DIRECTION_OUT),
+        );
+        let f = import_flow(&pfkeyv2_check(&m, PID).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut s = ExtSizer::new();
+        export_flow(&mut s, IPSP_IPSEC_REQUIRE, &f.flow, &f.flowmask).unwrap();
+        let mut b = buf(s.total());
+        let mut w = ExtWriter::new(&mut b).unwrap();
+        export_flow(&mut w, IPSP_IPSEC_REQUIRE, &f.flow, &f.flowmask).unwrap();
+        assert_eq!(w.written(), s.total());
+        let msg = SadbMsg {
+            sadb_msg_version: PF_KEY_V2,
+            sadb_msg_type: SADB_X_ADDFLOW,
+            sadb_msg_pid: PID.cast_unsigned(),
+            ..SadbMsg::default()
+        };
+        let h = w.finish(&msg);
+        let again = pfkeyv2_check(h.bytes(), PID).unwrap();
+        let g = import_flow(&again).unwrap().unwrap();
+        assert_eq!(g.flow, f.flow);
+        assert_eq!(g.flowmask, f.flowmask);
+        assert_eq!((g.src, g.dst), (f.src, f.dst));
+    }
+
+    /// `import_address`: the copy, the family fallback for `sa_len` 0 and its no-op, and the
+    /// union's bound (OPENBSD_BUGS row 490); `export_address` writes it back.
+    #[test]
+    fn address_import_and_export() {
+        let a = SadbAddress::default();
+        let tcpsig = |tail: &[u8]| {
+            let sa = SadbSa {
+                sadb_sa_state: SADB_SASTATE_MATURE,
+                ..SadbSa::default()
+            };
+            Builder::new(SADB_DELETE, SADB_X_SATYPE_TCPSIGNATURE, PID)
+                .ext(SADB_EXT_SA, &sa, &[])
+                .ext(SADB_EXT_ADDRESS_DST, &a, tail)
+                .build()
+        };
+        let dst = |m: &[u8]| {
+            let h = pfkeyv2_check(m, PID).unwrap();
+            let mut u = SockaddrUnion::new();
+            u.as_bytes_mut().fill(0xee);
+            import_address(&mut u, &h.address(AddrSlot::Dst).unwrap());
+            u
+        };
+
+        let v4 = sin4(0x7f00_0001, 0);
+        let u = dst(&tcpsig(&v4));
+        assert_eq!(u.as_bytes()[..16], v4[..]);
+        assert_eq!(u.as_bytes()[16], 0xee);
+
+        // Family 0, sa_len 0: untouched.
+        let u = dst(&tcpsig(&[0u8; 16]));
+        assert!(u.as_bytes().iter().all(|&b| b == 0xee));
+
+        // Family 0, sa_len 200: 28 bytes copied, sa_len kept.
+        let mut long: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
+        long[0] = 200;
+        long[1] = 0;
+        let u = dst(&tcpsig(&long));
+        assert_eq!(u.sa_len(), 200);
+        assert_eq!(u.as_bytes()[1..], long[1..28]);
+
+        // Exported: the C's length, the union's bytes, then zeros up to sa_len.
+        let mut b = buf(512);
+        let mut w = ExtWriter::new(&mut b).unwrap();
+        export_address(&mut w, SADB_EXT_ADDRESS_DST, &u).unwrap();
+        let h = w.finish(&SadbMsg::default());
+        let raw = h.raw(SADB_EXT_ADDRESS_DST).unwrap();
+        assert_eq!(raw.len(), 8 + 200);
+        assert_eq!(raw[8..36], u.as_bytes()[..]);
+        assert!(raw[36..].iter().all(|&b| b == 0));
+
+        // sa_len 1: the family lands in the padding, as the C's store.
+        let mut one = SockaddrUnion::new();
+        one.set_sa_len(1);
+        one.set_sa_family(AF_INET);
+        let mut b = buf(64);
+        let mut w = ExtWriter::new(&mut b).unwrap();
+        export_address(&mut w, SADB_EXT_ADDRESS_SRC, &one).unwrap();
+        let h = w.finish(&SadbMsg::default());
+        let raw = h.raw(SADB_EXT_ADDRESS_SRC).unwrap();
+        assert_eq!(raw.len(), 16);
+        assert_eq!(raw[8..], [1, AF_INET, 0, 0, 0, 0, 0, 0]);
+
+        // An AF_INET6 union exported parses back to the same bytes.
+        let v6 = sin6([0x20; 16], 0);
+        let mut u = SockaddrUnion::new();
+        u.as_bytes_mut().copy_from_slice(&v6);
+        let mut b = buf(64);
+        let mut w = ExtWriter::new(&mut b).unwrap();
+        export_address(&mut w, SADB_EXT_ADDRESS_SRC, &u).unwrap();
+        let h = w.finish(&SadbMsg::default());
+        assert_eq!(h.raw(SADB_EXT_ADDRESS_SRC).unwrap()[8..36], v6[..]);
     }
 
     /// The buffer is zeroed when made and `wipe` zeroes it again (its drop calls `wipe`; freed
