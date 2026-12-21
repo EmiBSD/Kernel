@@ -58,7 +58,7 @@ use super::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_alloc, vfs_u
 use super::namei::{
     CREATE, Componentname, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, PDIRUNLOCK, RENAME, SAVENAME,
 };
-use super::spec::{D_CLONE, D_DISK, D_TTY, Devsw, register_devsw};
+use super::spec::{D_CLONE, Devsw, register_devsw};
 use super::subr::{getnewvnode, vfs_test_reset, vget};
 use super::vnode::{
     LK_EXCLUSIVE, LK_NOWAIT, LK_RECURSEFAIL, LK_SHARED, VDIR, VREG, VROOT, VT_TMPFS, Vattr, Vnode,
@@ -66,6 +66,7 @@ use super::vnode::{
 };
 use super::vops::vop_unlock;
 use super::vops::{Cred, IoBuf, Nd, Vfs, Vnops};
+use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::file::event::Knote;
 use crate::file::uio::Uio;
 use crate::proc::Thread;
@@ -1239,8 +1240,9 @@ pub static TEST_CONF: [Vfsconf<TestGlue>; 1] = [Vfsconf::new(
 /// The test file system's `vfc_datasize`: the bytes `mount(2)` copies in.
 pub const TEST_DATASIZE: usize = 16;
 
-/// The device switch of the tests: majors 1 (a tty), 2 (a disk), 3 (a cloning device);
-/// opens and closes succeed and are counted.
+/// The device switch of the tests: majors 1 (a tty), 2 (a disk, character and block), 3 (a
+/// cloning device), every other major a plain row (also past `nchrdev`, as before the
+/// roles: the tests name majors freely); opens and closes succeed and are counted.
 pub struct TestDevsw;
 
 /// Opens the test device switch saw.
@@ -1248,37 +1250,40 @@ pub static OPENS: AtomicUsize = AtomicUsize::new(0);
 /// Closes the test device switch saw.
 pub static CLOSES: AtomicUsize = AtomicUsize::new(0);
 
-impl Devsw<TestGlue> for TestDevsw {
-    fn nchrdev(&self) -> u32 {
-        8
-    }
-    fn nblkdev(&self) -> u32 {
-        8
-    }
-    fn cdev_type(&self, maj: u32) -> u32 {
-        match maj {
-            1 => D_TTY,
-            2 => D_DISK,
-            _ => 0,
-        }
-    }
-    fn cdev_flags(&self, maj: u32) -> u32 {
-        if maj == 3 { D_CLONE } else { 0 }
-    }
-    fn bdev_type(&self, maj: u32) -> u32 {
-        if maj == 2 { D_DISK } else { 0 }
-    }
-    fn cdev_open(
-        &self,
-        _dev: Dev,
-        _oflags: i32,
-        _devtype: i32,
-        _p: &Thread<TestGlue>,
-    ) -> Result<(), Errno> {
+/// A character row of the test switch: opens and closes counted, reads and writes move
+/// nothing, ioctls `ENOTTY`, no `d_kqfilter` (`EOPNOTSUPP`).
+pub struct TestCdev {
+    kind: DevKind,
+    flags: u32,
+}
+
+/// Major 1's row: a tty.
+pub static TEST_TTY: TestCdev = TestCdev {
+    kind: DevKind::Tty,
+    flags: 0,
+};
+/// Major 2's character row: a disk.
+pub static TEST_DISK: TestCdev = TestCdev {
+    kind: DevKind::Disk,
+    flags: 0,
+};
+/// Major 3's row: a cloning device.
+pub static TEST_CLONE: TestCdev = TestCdev {
+    kind: DevKind::Other,
+    flags: D_CLONE,
+};
+/// Every other major's character row.
+pub static TEST_CDEV: TestCdev = TestCdev {
+    kind: DevKind::Other,
+    flags: 0,
+};
+
+impl CharDevice<TestGlue> for TestCdev {
+    fn open(&self, _dev: Dev, _o: i32, _t: i32, _p: &Thread<TestGlue>) -> Result<(), Errno> {
         OPENS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn cdev_close(
+    fn close(
         &self,
         _dev: Dev,
         _f: i32,
@@ -1288,23 +1293,13 @@ impl Devsw<TestGlue> for TestDevsw {
         CLOSES.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn cdev_read(
-        &self,
-        _dev: Dev,
-        _uio: &mut Uio<'_, TestGlue>,
-        _ioflag: i32,
-    ) -> Result<(), Errno> {
+    fn read(&self, _dev: Dev, _uio: &mut Uio<'_, TestGlue>, _ioflag: i32) -> Result<(), Errno> {
         Ok(())
     }
-    fn cdev_write(
-        &self,
-        _dev: Dev,
-        _uio: &mut Uio<'_, TestGlue>,
-        _ioflag: i32,
-    ) -> Result<(), Errno> {
+    fn write(&self, _dev: Dev, _uio: &mut Uio<'_, TestGlue>, _ioflag: i32) -> Result<(), Errno> {
         Ok(())
     }
-    fn cdev_ioctl(
+    fn ioctl(
         &self,
         _dev: Dev,
         _cmd: u64,
@@ -1314,14 +1309,38 @@ impl Devsw<TestGlue> for TestDevsw {
     ) -> Result<(), Errno> {
         Err(Errno::ENOTTY)
     }
-    fn cdev_kqfilter(&self, _dev: Dev, _kn: &Knote<TestGlue>) -> Option<Result<(), Errno>> {
-        None
+    fn kind(&self) -> DevKind {
+        self.kind
     }
-    fn bdev_open(&self, _dev: Dev, _o: i32, _t: i32, _p: &Thread<TestGlue>) -> Result<(), Errno> {
+    fn flags(&self) -> u32 {
+        self.flags
+    }
+    fn kqfilter(&self, _dev: Dev, _kn: &Knote<TestGlue>) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+}
+
+/// A block row of the test switch: opens and closes counted, the thread's ioctl, strategy
+/// and size doubles ([`set_bdev_ioctl`], [`set_bdev_strategy`], [`set_psize`]).
+pub struct TestBdev {
+    kind: DevKind,
+}
+
+/// Major 2's block row: a disk.
+pub static TEST_BDISK: TestBdev = TestBdev {
+    kind: DevKind::Disk,
+};
+/// Every other major's block row.
+pub static TEST_BDEV: TestBdev = TestBdev {
+    kind: DevKind::Other,
+};
+
+impl BlockDevice<TestGlue> for TestBdev {
+    fn open(&self, _dev: Dev, _o: i32, _t: i32, _p: &Thread<TestGlue>) -> Result<(), Errno> {
         OPENS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn bdev_close(
+    fn close(
         &self,
         _dev: Dev,
         _f: i32,
@@ -1332,7 +1351,7 @@ impl Devsw<TestGlue> for TestDevsw {
         Ok(())
     }
     /// This thread's [`set_bdev_ioctl`] double, `ENOTTY` without one.
-    fn bdev_ioctl(
+    fn ioctl(
         &self,
         dev: Dev,
         cmd: u64,
@@ -1345,7 +1364,7 @@ impl Devsw<TestGlue> for TestDevsw {
             None => Err(Errno::ENOTTY),
         }
     }
-    fn bdev_strategy(&self, bp: IoBuf) {
+    fn strategy(&self, bp: IoBuf) {
         if let Some(t) = bp.into_token() {
             match BDEV_STRATEGY.with(core::cell::Cell::get) {
                 Some(f) => f(t),
@@ -1354,8 +1373,31 @@ impl Devsw<TestGlue> for TestDevsw {
         }
     }
     /// This thread's [`set_psize`] answer, 0 without one.
-    fn bdev_psize(&self, _dev: Dev) -> Daddr {
+    fn psize(&self, _dev: Dev) -> Daddr {
         PSIZE.with(core::cell::Cell::get)
+    }
+    fn kind(&self) -> DevKind {
+        self.kind
+    }
+}
+
+impl Devsw<TestGlue> for TestDevsw {
+    fn nchrdev(&self) -> u32 {
+        8
+    }
+    fn nblkdev(&self) -> u32 {
+        8
+    }
+    fn cdev(&self, maj: u32) -> &dyn CharDevice<TestGlue> {
+        match maj {
+            1 => &TEST_TTY,
+            2 => &TEST_DISK,
+            3 => &TEST_CLONE,
+            _ => &TEST_CDEV,
+        }
+    }
+    fn bdev(&self, maj: u32) -> &dyn BlockDevice<TestGlue> {
+        if maj == 2 { &TEST_BDISK } else { &TEST_BDEV }
     }
     fn chrtoblk(&self, _dev: Dev) -> Dev {
         super::bio::NODEV

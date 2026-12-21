@@ -476,9 +476,7 @@ pub fn cnioctl<G: ProcGlue>(
 /// return `ENXIO`.
 pub fn cnkqfilter<G: ProcGlue>(_dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
     let dev = redirect::<G>()?;
-    devsw::<G>()
-        .cdev_kqfilter(dev, kn)
-        .unwrap_or(Err(Errno::EOPNOTSUPP))
+    devsw::<G>().cdev_kqfilter(dev, kn)
 }
 
 /// `cngetc`: reads one character from the console, blocking; 0 when there is no console.
@@ -788,43 +786,23 @@ mod tests {
         }
     }
 
-    impl crate::fs::spec::Devsw<Kg> for Calls {
-        fn nchrdev(&self) -> u32 {
-            256
-        }
-        fn nblkdev(&self) -> u32 {
-            0
-        }
-        fn cdev_type(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn cdev_flags(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn bdev_type(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn cdev_open(&self, dev: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+    /// The real console's row: every character entry the console passes on lands here.
+    impl crate::dev::conf::CharDevice<Kg> for Calls {
+        fn open(&self, dev: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
             self.seen.lock().unwrap().push(("open", dev));
             Ok(())
         }
-        fn cdev_close(
-            &self,
-            dev: Dev,
-            _: i32,
-            _: i32,
-            _: Option<&Thread<Kg>>,
-        ) -> Result<(), Errno> {
+        fn close(&self, dev: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
             self.seen.lock().unwrap().push(("close", dev));
             Ok(())
         }
-        fn cdev_read(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+        fn read(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
             Err(Errno::ENXIO)
         }
-        fn cdev_write(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+        fn write(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
             Err(Errno::ENXIO)
         }
-        fn cdev_ioctl(
+        fn ioctl(
             &self,
             dev: Dev,
             _: u64,
@@ -835,28 +813,23 @@ mod tests {
             self.seen.lock().unwrap().push(("ioctl", dev));
             Ok(())
         }
-        fn cdev_kqfilter(&self, _: Dev, _: &Knote<Kg>) -> Option<Result<(), Errno>> {
-            None
+        fn kqfilter(&self, _: Dev, _: &Knote<Kg>) -> Result<(), Errno> {
+            Err(Errno::EOPNOTSUPP)
         }
-        fn bdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
+    }
+
+    impl crate::fs::spec::Devsw<Kg> for Calls {
+        fn nchrdev(&self) -> u32 {
+            256
         }
-        fn bdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn bdev_ioctl(
-            &self,
-            _: Dev,
-            _: u64,
-            _: &mut [u8],
-            _: i32,
-            _: &Thread<Kg>,
-        ) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
-        fn bdev_psize(&self, _dev: Dev) -> i64 {
+        fn nblkdev(&self) -> u32 {
             0
+        }
+        fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
+            self
+        }
+        fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
+            &crate::dev::conf::NotDef
         }
         fn chrtoblk(&self, _dev: Dev) -> Dev {
             NODEV

@@ -523,6 +523,16 @@ names of them goes through these until its users move.
 | `kernel::crypto::wipe`, the best-effort wipe (`*x = T::default(); black_box(&*x)`), and `bsd`'s `pub use kernel::crypto::wipe` | `sys/kernel/crypto/mod.rs:36`, `sys/bsd/crypto/mod.rs:62` | kept only for `bsd`'s `xform`, `cryptosoft`, `if_wg`, `wg_noise` and `wg_cookie`; the kernel (`idgen`) and the leaf crate wipe with `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero` since N8.1 | N8.2 (`xform`, `cryptosoft`) and N8.4b (wg) |
 | `serial()`, the lock of the crypto framework's global tables (`crypto_drivers`, `swcr_sessions`) for the tests, in the leaf's test helpers | `sys/lib/crypto/base/testutil.rs:162` | the framework is still `bsd`'s (`crypto`, `cryptosoft`) and its tests, `softraid_crypto`'s, `ip_esp`'s and `pfkeyv2`'s take it through `bsd`'s `crypto::testutil` re-export; the leaf crate itself holds no state | N8.2 (the framework moves into `kernel`, and `serial()` into the kernel's testutil) |
 
+## The device switch's roles (N8.8a)
+
+The kernel dispatches every entry of the switch through a row of the roles `CharDevice<G>` and
+`BlockDevice<G>` (`kernel::dev::conf`); the machine's tables stay `bsd`'s until N9 (U3, U13).
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `LegacyCdev(maj)` and `LegacyBdev(maj)`, the roles over `bsd`'s `Cdevsw`/`Bdevsw` rows (each entry the old `fn` pointer, read from the machine's table per call), their two tables of 256 (`LEGACY_CDEV`, `LEGACY_BDEV`), `legacy_cdev`/`legacy_bdev`; `LegacyCdev::tty`'s `PoolArc::from_ref` of the `&'static Tty` a legacy `d_tty` returns | `sys/bsd/sys/specdev.rs:174`, `:207` | every row whose driver has no role yet: the shims' rows (wscons, uhid, ugen, ucom, rnd, bio, pf, bpf, the ptys, the console, sd, cd, vnd, ...) and the drivers still `bsd`'s (mem, com, lpt, gpio, midi, ipmi, rd: the seven odd devices of U3(d)); one indirect call over a native row | N8.8b (the shims' rows), N9 (the tables and `bsd`'s own drivers), N10 (amd64's) |
+| `Conf::cdev_role` and `Conf::bdev_role`'s default bodies (every major the legacy row) and their `machine::conf` wrappers | `sys/bsd/machine/conf.rs:118`, `:157` | amd64's `impl Conf` is frozen (decision 44): the defaults keep every amd64 row legacy without touching it; arm64 overrides `cdev_role` for its native rows | N9 (the tables are the kernel's), N10 for amd64 |
+
 ## Arriving
 
 Nothing announced.

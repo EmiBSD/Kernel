@@ -62,21 +62,27 @@
 //!   id); the `spec_*` functions here serve the file systems' own special-file tables.
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::conf::{bdevsw, cdevsw, iskmemdev, iszerodev, nblkdev, nchrdev};
+use crate::machine::conf::{
+    bdev_role, bdevsw, cdev_role, cdevsw, iskmemdev, iszerodev, nblkdev, nchrdev,
+};
 use crate::sys::buf::lend;
 use crate::sys::conf::DevTypeOpen;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
-use crate::sys::types::{Daddr, Dev, major};
+use crate::sys::tty::Tty;
+use crate::sys::types::{Daddr, Dev, Off, Paddr};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::{
     VopAccessArgs, VopAdvlockArgs, VopCloseArgs, VopFsyncArgs, VopGetattrArgs, VopInactiveArgs,
     VopIoctlArgs, VopKqfilterArgs, VopOpenArgs, VopPathconfArgs, VopPrintArgs, VopReadArgs,
     VopSetattrArgs, VopStrategyArgs, VopWriteArgs,
 };
+use hal::mem::pool::PoolArc;
+use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NotDef};
 use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
+use kernel::tty::TtyRef;
 
 pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
 
@@ -159,8 +165,171 @@ pub fn spec_advlock(ap: &mut VopAdvlockArgs<'_>) -> Result<(), Errno> {
     spec::spec_advlock(ap.a_vp, ap.a_id, ap.a_op, ap.a_fl, ap.a_flags)
 }
 
+/// `cdevsw[maj]` of `bsd`'s table as a row of the kernel's switch, for a row whose driver has
+/// no role yet: each entry is the old `fn` pointer, read from the machine's table at each call
+/// (a console driver may rewrite the slot at boot, `cdevsw_set`), with `BsdDevsw`'s
+/// conversions of before the roles (docs/SCAFFOLDING.md: N8.8b converts the shims' rows, N9 and
+/// N10 the rest).
+#[derive(Clone, Copy)]
+pub struct LegacyCdev(u32);
+
+/// `bdevsw[maj]` of `bsd`'s table as a row of the kernel's switch (as [`LegacyCdev`]).
+#[derive(Clone, Copy)]
+pub struct LegacyBdev(u32);
+
+/// Every major a device number can name (`major()` is eight bits).
+const NMAJOR: usize = 256;
+
+/// One legacy character row per major.
+static LEGACY_CDEV: [LegacyCdev; NMAJOR] = {
+    let mut t = [LegacyCdev(0); NMAJOR];
+    let mut maj = 0;
+    while maj < NMAJOR {
+        t[maj] = LegacyCdev(maj as u32);
+        maj += 1;
+    }
+    t
+};
+
+/// One legacy block row per major.
+static LEGACY_BDEV: [LegacyBdev; NMAJOR] = {
+    let mut t = [LegacyBdev(0); NMAJOR];
+    let mut maj = 0;
+    while maj < NMAJOR {
+        t[maj] = LegacyBdev(maj as u32);
+        maj += 1;
+    }
+    t
+};
+
+/// The legacy character row of `maj`: past the machine's table it reads `cdev_notdef()`
+/// (`machine::conf::cdevsw`'s answer), past every major the empty row itself.
+pub fn legacy_cdev(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
+    match LEGACY_CDEV.get(maj as usize) {
+        Some(row) => row,
+        None => &NotDef,
+    }
+}
+
+/// The legacy block row of `maj` (as [`legacy_cdev`]).
+pub fn legacy_bdev(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
+    match LEGACY_BDEV.get(maj as usize) {
+        Some(row) => row,
+        None => &NotDef,
+    }
+}
+
+impl CharDevice<BsdProcGlue> for LegacyCdev {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Proc) -> Result<(), Errno> {
+        (cdevsw(self.0).d_open)(dev, oflags, devtype, p)
+    }
+
+    fn close(&self, dev: Dev, fflag: i32, devtype: i32, p: Option<&Proc>) -> Result<(), Errno> {
+        (cdevsw(self.0).d_close)(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
+        (cdevsw(self.0).d_read)(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
+        (cdevsw(self.0).d_write)(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Proc,
+    ) -> Result<(), Errno> {
+        (cdevsw(self.0).d_ioctl)(dev, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty, rw: i32) -> Result<(), Errno> {
+        (cdevsw(self.0).d_stop)(tp, rw)
+    }
+
+    /// `d_tty`: the legacy function's tty, counted (`PoolArc::from_ref` of the pool item the
+    /// tty lives in; a count the function leaked stays its own, docs/SCAFFOLDING.md).
+    fn tty(&self, dev: Dev) -> Option<TtyRef<BsdProcGlue>> {
+        cdevsw(self.0)
+            .d_tty
+            .and_then(|f| f(dev))
+            .and_then(PoolArc::from_ref)
+    }
+
+    fn mmap(&self, dev: Dev, off: Off, prot: i32) -> Option<Paddr> {
+        (cdevsw(self.0).d_mmap)(dev, off, prot)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::of(cdevsw(self.0).d_type)
+    }
+
+    fn flags(&self) -> u32 {
+        cdevsw(self.0).d_flags
+    }
+
+    /// `d_kqfilter`; a NULL slot answers `EOPNOTSUPP` (`spec_kqfilter`'s answer for it).
+    fn kqfilter(&self, dev: Dev, kn: &Knote) -> Result<(), Errno> {
+        match cdevsw(self.0).d_kqfilter {
+            Some(f) => f(dev, kn),
+            None => Err(Errno::EOPNOTSUPP),
+        }
+    }
+}
+
+impl BlockDevice<BsdProcGlue> for LegacyBdev {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Proc) -> Result<(), Errno> {
+        (bdevsw(self.0).d_open)(dev, oflags, devtype, p)
+    }
+
+    fn close(&self, dev: Dev, fflag: i32, devtype: i32, p: Option<&Proc>) -> Result<(), Errno> {
+        (bdevsw(self.0).d_close)(dev, fflag, devtype, p)
+    }
+
+    fn strategy(&self, bp: IoBuf) {
+        // A driver's strategy takes the C's `struct buf *`: a lent buffer as it came, a token
+        // lent (parked in its buffer) for the driver's `biodone` to take back.
+        let bp = match bp {
+            IoBuf::Lent(bp) => bp,
+            IoBuf::Token(t) => lend(t),
+        };
+        (bdevsw(self.0).d_strategy)(bp);
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Proc,
+    ) -> Result<(), Errno> {
+        (bdevsw(self.0).d_ioctl)(dev, cmd, data, fflag, p)
+    }
+
+    /// `d_dump`: the C's address and length of the bytes, which the driver only reads.
+    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
+        (bdevsw(self.0).d_dump)(dev, blkno, data.as_ptr().cast_mut(), data.len())
+    }
+
+    fn psize(&self, dev: Dev) -> Daddr {
+        bdevsw(self.0).d_psize.map_or(0, |psize| psize(dev))
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::of(bdevsw(self.0).d_type)
+    }
+}
+
 /// `bsd`'s device switch, `machine::conf`'s tables, as the kernel's special files call it
-/// (bridges.toml `Devsw`; registered by `hal_bridges_register`).
+/// (bridges.toml `Devsw`; registered by `hal_bridges_register`): the machine's rows
+/// (`Conf::cdev_role`, `Conf::bdev_role`: a native row where the machine has one, else the
+/// legacy row of its table), the lengths and the memory device's rules. The entries are the
+/// kernel's provided methods.
 pub struct BsdDevsw;
 
 /// The one [`BsdDevsw`].
@@ -175,92 +344,12 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
         nblkdev()
     }
 
-    fn cdev_type(&self, maj: u32) -> u32 {
-        cdevsw(maj).d_type
+    fn cdev(&self, maj: u32) -> &dyn CharDevice<BsdProcGlue> {
+        cdev_role(maj)
     }
 
-    fn cdev_flags(&self, maj: u32) -> u32 {
-        cdevsw(maj).d_flags
-    }
-
-    fn bdev_type(&self, maj: u32) -> u32 {
-        bdevsw(maj).d_type
-    }
-
-    fn cdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Proc) -> Result<(), Errno> {
-        (cdevsw(major(dev)).d_open)(dev, oflags, devtype, p)
-    }
-
-    fn cdev_close(
-        &self,
-        dev: Dev,
-        fflag: i32,
-        devtype: i32,
-        p: Option<&Proc>,
-    ) -> Result<(), Errno> {
-        (cdevsw(major(dev)).d_close)(dev, fflag, devtype, p)
-    }
-
-    fn cdev_read(&self, dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-        (cdevsw(major(dev)).d_read)(dev, uio, ioflag)
-    }
-
-    fn cdev_write(&self, dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-        (cdevsw(major(dev)).d_write)(dev, uio, ioflag)
-    }
-
-    fn cdev_ioctl(
-        &self,
-        dev: Dev,
-        cmd: u64,
-        data: &mut [u8],
-        fflag: i32,
-        p: &Proc,
-    ) -> Result<(), Errno> {
-        (cdevsw(major(dev)).d_ioctl)(dev, cmd, data, fflag, p)
-    }
-
-    fn cdev_kqfilter(&self, dev: Dev, kn: &Knote) -> Option<Result<(), Errno>> {
-        cdevsw(major(dev)).d_kqfilter.map(|f| f(dev, kn))
-    }
-
-    fn bdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Proc) -> Result<(), Errno> {
-        (bdevsw(major(dev)).d_open)(dev, oflags, devtype, p)
-    }
-
-    fn bdev_close(
-        &self,
-        dev: Dev,
-        fflag: i32,
-        devtype: i32,
-        p: Option<&Proc>,
-    ) -> Result<(), Errno> {
-        (bdevsw(major(dev)).d_close)(dev, fflag, devtype, p)
-    }
-
-    fn bdev_ioctl(
-        &self,
-        dev: Dev,
-        cmd: u64,
-        data: &mut [u8],
-        fflag: i32,
-        p: &Proc,
-    ) -> Result<(), Errno> {
-        (bdevsw(major(dev)).d_ioctl)(dev, cmd, data, fflag, p)
-    }
-
-    fn bdev_strategy(&self, bp: IoBuf) {
-        // A driver's strategy takes the C's `struct buf *`: a lent buffer as it came, a token
-        // lent (parked in its buffer) for the driver's `biodone` to take back.
-        let bp = match bp {
-            IoBuf::Lent(bp) => bp,
-            IoBuf::Token(t) => lend(t),
-        };
-        (bdevsw(major(bp.dev())).d_strategy)(bp);
-    }
-
-    fn bdev_psize(&self, dev: Dev) -> Daddr {
-        bdevsw(major(dev)).d_psize.map_or(0, |psize| psize(dev))
+    fn bdev(&self, maj: u32) -> &dyn BlockDevice<BsdProcGlue> {
+        bdev_role(maj)
     }
 
     fn chrtoblk(&self, dev: Dev) -> Dev {
@@ -276,10 +365,11 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
     }
 
     /// The row whose `d_open` is the driver's (by address, as the C's loops and LZ's
-    /// `BsdCons::attached_unit` compared): pluart(4), the console's KLUDGE row, and the
-    /// wscons devices' rows (N7.9b5), which the kernel's wsdisplay, wskbd and wsmouse name,
-    /// audio(4)'s (N7.12a), whose detach revokes its vnodes, and uhid's (N7.10b), whose detach
-    /// revokes its nodes, and ugen's (N7.10e), whose detach revokes its endpoints' nodes.
+    /// `BsdCons::attached_unit` compared), for the drivers whose row is still legacy:
+    /// pluart(4), the console's KLUDGE row, and the wscons devices' rows (N7.9b5), which the
+    /// kernel's wsdisplay, wskbd and wsmouse name, uhid's (N7.10b), whose detach revokes its
+    /// nodes, ucom's and ugen's (N7.10e), whose detaches revoke their nodes, and audio(4)'s
+    /// (N7.12a), whose detach revokes its vnodes.
     fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
         let open: DevTypeOpen = match name {
             b"pluart" => crate::dev::ic::pluart::pluartopen,
@@ -303,6 +393,9 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
 #[cfg(test)]
 mod tests {
     use std::{assert, assert_eq};
+
+    use core::any::TypeId;
+    use core::ptr;
 
     use super::*;
     use crate::machine::conf::{chrtoblktbl, mem_no};
@@ -329,6 +422,47 @@ mod tests {
         for (maj, _) in chrtoblktbl().iter().enumerate() {
             let dev = makedev(maj as u32, 3);
             assert_eq!(sw.chrtoblk(dev), crate::kern::subr_xxx::chrtoblk(dev));
+        }
+    }
+
+    /// Every major's legacy row answers its table row's `d_type` and `d_flags`, and is the
+    /// adapter's type; past every major, the empty row.
+    #[test]
+    fn every_major_s_legacy_row_answers_its_table_row() {
+        assert!(nchrdev() as usize <= NMAJOR && nblkdev() as usize <= NMAJOR);
+        for maj in 0..NMAJOR as u32 {
+            let c = legacy_cdev(maj);
+            assert_eq!(c.kind() as u32, cdevsw(maj).d_type, "cdevsw[{maj}].d_type");
+            assert_eq!(c.flags(), cdevsw(maj).d_flags, "cdevsw[{maj}].d_flags");
+            assert_eq!(c.driver(), TypeId::of::<LegacyCdev>());
+            let b = legacy_bdev(maj);
+            assert_eq!(b.kind() as u32, bdevsw(maj).d_type, "bdevsw[{maj}].d_type");
+            assert_eq!(b.driver(), TypeId::of::<LegacyBdev>());
+        }
+        assert_eq!(legacy_cdev(NMAJOR as u32).driver(), TypeId::of::<NotDef>());
+        assert_eq!(legacy_bdev(u32::MAX).driver(), TypeId::of::<NotDef>());
+    }
+
+    /// The kernel's provided entries reach the legacy row's `fn` pointer: an empty slot
+    /// answers `cdev_notdef()`'s `ENODEV` through the switch.
+    #[test]
+    fn the_switch_s_entries_reach_the_legacy_rows() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let sw: &dyn Devsw<BsdProcGlue> = &BSD_DEVSW;
+        // The host's row 3 is empty (cdev_notdef()), every bdevsw[] row too.
+        assert!(ptr::fn_addr_eq(cdevsw(3).d_ioctl, cdevsw(200).d_ioctl));
+        let mut data = [0u8; 4];
+        assert_eq!(
+            sw.cdev_ioctl(makedev(3, 0), 0, &mut data, 0, p),
+            Err(Errno::ENODEV)
+        );
+        assert_eq!(sw.cdev_open(makedev(3, 0), 0, 0, p), Err(Errno::ENODEV));
+        assert_eq!(sw.cdev_close(makedev(3, 0), 0, 0, None), Err(Errno::ENODEV));
+        assert_eq!(sw.bdev_open(makedev(1, 0), 0, 0, p), Err(Errno::ENODEV));
+        assert_eq!(sw.bdev_psize(makedev(1, 0)), 0);
+        for maj in 0..nchrdev() {
+            assert_eq!(sw.cdev(maj).driver(), cdev_role(maj).driver());
         }
     }
 

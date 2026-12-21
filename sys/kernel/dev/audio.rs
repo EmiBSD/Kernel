@@ -4507,69 +4507,11 @@ mod tests {
         fn nblkdev(&self) -> u32 {
             0
         }
-        fn cdev_type(&self, _maj: u32) -> u32 {
-            0
+        fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
+            &crate::dev::conf::NotDef
         }
-        fn cdev_flags(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn bdev_type(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn cdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn cdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
-            Ok(())
-        }
-        fn cdev_read(
-            &self,
-            _: Dev,
-            _: &mut crate::file::uio::Uio<'_, Kg>,
-            _: i32,
-        ) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn cdev_write(
-            &self,
-            _: Dev,
-            _: &mut crate::file::uio::Uio<'_, Kg>,
-            _: i32,
-        ) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn cdev_ioctl(
-            &self,
-            _: Dev,
-            _: u64,
-            _: &mut [u8],
-            _: i32,
-            _: &Thread<Kg>,
-        ) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn cdev_kqfilter(&self, _: Dev, _: &Knote<Kg>) -> Option<Result<(), Errno>> {
-            None
-        }
-        fn bdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn bdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn bdev_ioctl(
-            &self,
-            _: Dev,
-            _: u64,
-            _: &mut [u8],
-            _: i32,
-            _: &Thread<Kg>,
-        ) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
-        fn bdev_psize(&self, _dev: Dev) -> i64 {
-            0
+        fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
+            &crate::dev::conf::NotDef
         }
         fn chrtoblk(&self, _dev: Dev) -> Dev {
             crate::fs::bio::NODEV

@@ -1856,32 +1856,18 @@ mod tests {
         seen: Mutex<Vec<(UioSeg, usize, Vec<u8>)>>,
     }
 
-    impl Devsw<Kg> for Console {
-        fn nchrdev(&self) -> u32 {
-            100
-        }
-        fn nblkdev(&self) -> u32 {
-            0
-        }
-        fn cdev_type(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn cdev_flags(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn bdev_type(&self, _maj: u32) -> u32 {
-            0
-        }
-        fn cdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
+    /// Every character row: only the redirected tty's `d_write` answers.
+    impl crate::dev::conf::CharDevice<Kg> for Console {
+        fn open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
             Err(Errno::ENXIO)
         }
-        fn cdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
+        fn close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
             Err(Errno::ENXIO)
         }
-        fn cdev_read(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+        fn read(&self, _: Dev, _: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
             Err(Errno::ENXIO)
         }
-        fn cdev_write(&self, dev: Dev, uio: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
+        fn write(&self, dev: Dev, uio: &mut Uio<'_, Kg>, _: i32) -> Result<(), Errno> {
             if dev != CONS_TTY {
                 return Err(Errno::ENXIO);
             }
@@ -1899,42 +1885,26 @@ mod tests {
             uio.uio_resid = 0;
             Ok(())
         }
-        fn cdev_ioctl(
-            &self,
-            _: Dev,
-            _: u64,
-            _: &mut [u8],
-            _: i32,
-            _: &Thread<Kg>,
-        ) -> Result<(), Errno> {
+        fn ioctl(&self, _: Dev, _: u64, _: &mut [u8], _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
             Err(Errno::ENXIO)
         }
-        fn cdev_kqfilter(
-            &self,
-            _: Dev,
-            _: &crate::file::event::Knote<Kg>,
-        ) -> Option<Result<(), Errno>> {
-            None
+        fn kqfilter(&self, _: Dev, _: &crate::file::event::Knote<Kg>) -> Result<(), Errno> {
+            Err(Errno::EOPNOTSUPP)
         }
-        fn bdev_open(&self, _: Dev, _: i32, _: i32, _: &Thread<Kg>) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
+    }
+
+    impl Devsw<Kg> for Console {
+        fn nchrdev(&self) -> u32 {
+            100
         }
-        fn bdev_close(&self, _: Dev, _: i32, _: i32, _: Option<&Thread<Kg>>) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn bdev_ioctl(
-            &self,
-            _: Dev,
-            _: u64,
-            _: &mut [u8],
-            _: i32,
-            _: &Thread<Kg>,
-        ) -> Result<(), Errno> {
-            Err(Errno::ENXIO)
-        }
-        fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
-        fn bdev_psize(&self, _dev: Dev) -> i64 {
+        fn nblkdev(&self) -> u32 {
             0
+        }
+        fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
+            self
+        }
+        fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
+            &crate::dev::conf::NotDef
         }
         fn chrtoblk(&self, _dev: Dev) -> Dev {
             crate::fs::bio::NODEV
