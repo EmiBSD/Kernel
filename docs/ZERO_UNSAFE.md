@@ -1282,7 +1282,14 @@ Taken by the user on 2026-10-18:
     and is never removed; a handle is lent (`&T`) instead of cloned when the lock already
     guarantees it lives. (3) The reviewer's checklist gains "does the hot path make more
     lookups, clones or recomputations than the C?", compared with the C and with LZ
-    (`.claude/agents/reviewer.md`).
+    (`.claude/agents/reviewer.md`). (4) N8 (U16, the user, 2026-12-20; decision 59): the
+    security subsystems' paths are hot paths too, measured by twelve host rows whose "before"
+    N8.0c records over `bsd`'s code (`sys/bsd/benches/legacy_{pf,ipsec,wg,sec}.rs`) and whose
+    "after" each lane writes under the same names in `sys/kernel/benches/`:
+    `pf.test.state-hit.in`, `pf.test.state-hit.out`, `pf.test.rules-32`, `pf.purge.scan-1k`,
+    `esp.out`, `esp.in`, `crypto.getreq-2`, `wg.encap`, `wg.decap`, `pledge.syscall-check`,
+    `namei.unveil-3` and `exec.args-64`; with them, at N8's close, a QEMU `tcpbench` row with
+    pf enabled.
 
 44. **arm64 first; amd64 is frozen until N10, which homologates it** (the user, 2026-10-18:
     "quiero que de aquí en adelante pruebes únicamente en arm64 y en un hito N10 homologues a

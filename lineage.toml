@@ -21876,7 +21876,19 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
-reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/bsd/benches/legacy_ipsec.rs"
+reason = "decision 43, U16, N8.0c: the host microbenchmarks of ESP and crypto(9)'s requests (esp.out: esp_output of a 1,400-byte packet with AES-256-GCM to the software driver's completion; esp.in: the matching esp_input; crypto.getreq-2: crypto_getreq(2) and crypto_freereq) over bsd's IPsec, crypto(9) and swcr on host memory and the kernel crate's doubles, with an interface of the file's own (a NetDriver that captures the packets), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/bsd/benches/legacy_wg.rs"
+reason = "decision 43, U16, N8.0c: the host microbenchmarks of WireGuard's transport data path (wg.encap: noise_remote_encrypt of a 1,400-byte packet; wg.decap: the matching noise_remote_decrypt with its counter check) over bsd's Noise, a session made by a handshake in memory with fixed keys, on host memory and the kernel crate's doubles, N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/bsd/benches/legacy_sec.rs"
+reason = "decision 43, U16, N8.0c: the host microbenchmarks of pledge(2)'s system call check (pledge.syscall-check: pledge_syscall of SYS_read under stdio rpath), unveil(2)'s checks of a lookup three components under an unveiled directory (namei.unveil-3) and exec's argument copy (exec.args-64: copyargs of 64 arguments and 16 environment strings) over bsd's kern_pledge, kern_unveil and kern_exec, the kernel's tmpfs as the root, on host memory and the kernel crate's doubles, N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/fs.rs"

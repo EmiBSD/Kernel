@@ -36,12 +36,39 @@ name = "legacy_sched"
 path = "benches/legacy_sched.rs"
 harness = false
 
-# Host microbenchmark of pf's table lookup (decision 43, D-13, N6.7b1; benches/legacy_pf.rs)
-# over bsd's pool(9) and malloc(9) on host memory and the kernel crate's doubles, never a
-# kernel image: `cargo bench -p bsd --bench legacy_pf [--profile dev]`.
+# Host microbenchmarks of pf's table lookup, pf_test and the state purge (decision 43, D-13,
+# N6.7b1; U16, N8.0c; benches/legacy_pf.rs) over bsd's pool(9), malloc(9) and mbufs on host
+# memory and the kernel crate's doubles, never a kernel image:
+# `cargo bench -p bsd --bench legacy_pf [--profile dev]`.
 [[bench]]
 name = "legacy_pf"
 path = "benches/legacy_pf.rs"
+harness = false
+
+# Host microbenchmarks of ESP and crypto(9)'s requests (decision 43; U16, N8.0c;
+# benches/legacy_ipsec.rs) over bsd's IPsec and software crypto driver on host memory and the
+# kernel crate's doubles, never a kernel image:
+# `cargo bench -p bsd --bench legacy_ipsec [--profile dev]`.
+[[bench]]
+name = "legacy_ipsec"
+path = "benches/legacy_ipsec.rs"
+harness = false
+
+# Host microbenchmarks of WireGuard's transport data path (decision 43; U16, N8.0c;
+# benches/legacy_wg.rs) over bsd's Noise on host memory and the kernel crate's doubles, never
+# a kernel image: `cargo bench -p bsd --bench legacy_wg [--profile dev]`.
+[[bench]]
+name = "legacy_wg"
+path = "benches/legacy_wg.rs"
+harness = false
+
+# Host microbenchmarks of pledge(2)'s system call check, unveil(2)'s checks of a lookup and
+# exec's copyargs (decision 43; U16, N8.0c; benches/legacy_sec.rs) over bsd's kern_pledge,
+# kern_unveil and kern_exec on the kernel's tmpfs, host memory and the kernel crate's doubles,
+# never a kernel image: `cargo bench -p bsd --bench legacy_sec [--profile dev]`.
+[[bench]]
+name = "legacy_sec"
+path = "benches/legacy_sec.rs"
 harness = false
 
 [features]
