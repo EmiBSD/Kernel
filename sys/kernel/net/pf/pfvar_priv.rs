@@ -67,9 +67,12 @@
 //!   not configured (`NKSTAT` 0), so they would always be NULL (LZ's deviation, kept). So is
 //!   their `pc_lock`, whose generation only `kstat`'s readers read: every writer of a
 //!   limiter's run state holds `PF_LOCK` (`pf.c:2122-2157, 4627-4747, 5304-5457`).
-//! - `pfstate` and `pfstkey` are made without the C's `CACHELINESIZE` alignment: a pool whose
-//!   values give back their handle (`init_recorded`) has no aligned form in `hal`. A cost of
-//!   false sharing, not of behaviour; measured at the close against `bsd`'s pf.
+//! - `state_flags` is `[M]` in the C's legend (`pfvar_priv.h:174`), but its one writer after
+//!   the state is shared, `pf_state_key_detach`'s `PFSTATE_INP_UNLINKED` (`pf.c:2225`), holds
+//!   `PF_LOCK` and the state lock exclusive, not `mtx`: kept as the C's.
+//!   [`PfState::or_state_flags`] takes that hold's witness ([`StWrite`]); every other write
+//!   is the creator's, before the state is shared (`pf.c:1829, 5163-5180`), through
+//!   [`PfState::new`].
 //! - `sk_inp`'s half on the pcb (`inp->inp_pf_sk`, cleared with it under `pf_inp_mtx`) joins
 //!   it at N8.5g2, when the flip settles the pcb's handle type (decision 59's D3). Until then
 //!   nothing links a pcb (`pf_state_key_link_inpcb` is 5g2's), so the key's half is the
@@ -106,9 +109,12 @@
 //!   (\[g\], [`PF_PURGE`]), `entry_id` a `PinTreeEntry` of [`TREE_ID`] (ST); `src`, `dst`
 //!   relaxed words (`pf_tcp_track` writes them under ST shared); `key[2]` set once each by
 //!   `pf_state_key_attach` (`OnceStatic`: one load-acquire a read where the C's is a plain
-//!   load); `packets`, `bytes`, `expire` none; `timeout` and `state_flags` relaxed words
-//!   whose setters take the guard of the state's `mtx` (the C writes them under it and reads
-//!   them with none: a lock on every read would be above the C); `refcnt` the handle's
+//!   load); `packets`, `bytes`, `expire` none; `timeout` and `state_flags` private relaxed
+//!   words read with no lock (a lock on every read would be above the C), given their first
+//!   values by the constructor, `timeout` changed only under the state's `mtx` (its guard
+//!   given to [`PfState::update_timeout`] and [`PfState::set_unlinked`], which never move a
+//!   state out of `PFTM_UNLINKED`) and `state_flags` only by [`PfState::or_state_flags`]
+//!   (the deviation above); `refcnt` the handle's
 //!   count; `linkage` an owned list on PF; the pfsync members `sync` ([`PfStateSync`],
 //!   N8.5j's interior).
 //! - `pf_state_key` ([`PfStateKey`]): the compare members plain (the tree's key, set before
@@ -147,7 +153,8 @@ use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, Witness, W
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
-    PF_LIMIT_STATES, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE, PfAddr,
+    PF_LIMIT_STATES, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE,
+    PFTM_UNLINKED, PfAddr,
 };
 
 use crate::assert::kassert;
@@ -298,7 +305,20 @@ hal::owned_adapter!(
 /// A counted handle of a state key (`pf_state_key_ref`).
 pub type PfStateKeyRef = PoolArc<PfStateKey>;
 
-/// `struct pf_state_key`: the states of one address and port quadruple.
+/// `CACHELINESIZE` (`sys/percpu.h:23`, machine-independent: neither arm64 nor amd64
+/// defines its own), the alignment of the `pfstate` and `pfstkey` pools. `repr(align)` takes
+/// a literal, so the types write 64 and a compile-time check below ties them to this.
+pub const CACHELINESIZE: usize = 64;
+
+/// `PFTM_UNLINKED` as a state's `timeout` holds it (`u_int8_t`).
+const PFTM_UNLINKED_U8: u8 = {
+    assert!(PFTM_UNLINKED <= u8::MAX as usize);
+    PFTM_UNLINKED as u8
+};
+
+/// `struct pf_state_key`: the states of one address and port quadruple. Aligned to
+/// [`CACHELINESIZE`], as the C's `pfstkey` pool (`pf_ioctl.c:211`).
+#[repr(align(64))]
 pub struct PfStateKey {
     home: PoolHome<PfStateKey>,
     /// `addr[2]` (`[I]` while the key is shared: the tree's key).
@@ -438,7 +458,9 @@ pub struct PfStateHandles {
 /// A counted handle of a state (`pf_state_ref`).
 pub type PfStateRef = PoolArc<PfState>;
 
-/// `struct pf_state`. The legend of its members is the module's `## Redesign`.
+/// `struct pf_state`. The legend of its members is the module's `## Redesign`. Aligned to
+/// [`CACHELINESIZE`], as the C's `pfstate` pool (`pf_ioctl.c:209`).
+#[repr(align(64))]
 pub struct PfState {
     home: PoolHome<PfState>,
     /// `id`: assigned by `pf_state_insert` before `tree_id` (`[I]` after).
@@ -482,11 +504,11 @@ pub struct PfState {
     pub bytes: [AtomicCell<u64>; 2],
     /// `expire` (none).
     pub expire: AtomicCell<i32>,
-    /// `timeout`: written under `mtx`, read with none ([`PfState::set_timeout`]).
-    pub timeout: AtomicCell<u8>,
-    /// `state_flags` (\[M\]): written under `mtx`, read with none
-    /// ([`PfState::set_state_flags`]).
-    pub state_flags: AtomicCell<u16>,
+    /// `timeout`: changed under `mtx`, read with none ([`PfState::timeout`]).
+    timeout: AtomicCell<u8>,
+    /// `state_flags`: or-ed under the state lock exclusive, read with none
+    /// ([`PfState::state_flags`]).
+    state_flags: AtomicCell<u16>,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -496,9 +518,11 @@ hal::pool_home!(PfState, home);
 
 impl PfState {
     /// A state of `conf` and `h`, linked nowhere, its counters zero, its `id` zero (for
-    /// `pf_state_insert` to assign) unless pfsync's import gives one.
-    pub fn new(conf: PfStateConf, h: PfStateHandles) -> Self {
-        Self {
+    /// `pf_state_insert` to assign) unless pfsync's import gives one; `timeout` and
+    /// `state_flags` its creator's (`pf_create_state`'s `PFTM_*_FIRST_PACKET` and rule flags,
+    /// `pf_state_import`'s wire values).
+    pub fn new(conf: PfStateConf, h: PfStateHandles, timeout: u8, state_flags: u16) -> Self {
+        let st = Self {
             home: PoolHome::new(),
             id: AtomicCell::new(),
             creatorid: AtomicCell::new(),
@@ -523,19 +547,47 @@ impl PfState {
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
+        };
+        st.timeout.set(timeout);
+        st.state_flags.set(state_flags);
+        st
+    }
+
+    /// `st->timeout`, read with no lock (the C's plain load).
+    pub fn timeout(&self) -> u8 {
+        self.timeout.get()
+    }
+
+    /// `st->state_flags`, read with no lock.
+    pub fn state_flags(&self) -> u16 {
+        self.state_flags.get()
+    }
+
+    /// `pf_update_state_timeout`'s body (`pf.c:745-752`, and pfsync's `if_pfsync.c:2961`):
+    /// `to`, unless the state is unlinked, for a holder of this state's `mtx` (`held`).
+    pub fn update_timeout(&self, held: &MutexedGuard<'_, ()>, to: u8) {
+        kassert!(Witness::lock_id(held) == self.mtx.id());
+        if self.timeout.get() != PFTM_UNLINKED_U8 {
+            self.timeout.set(to);
         }
     }
 
-    /// `st->timeout = to`, for a holder of this state's `mtx` (`held`, its guard).
-    pub fn set_timeout(&self, held: &MutexedGuard<'_, ()>, to: u8) {
+    /// `pf_remove_state`'s mark (`pf.c:2083-2089`): the state unlinked, for a holder of its
+    /// `mtx`; `false` when it already was, and its remover is another.
+    pub fn set_unlinked(&self, held: &MutexedGuard<'_, ()>) -> bool {
         kassert!(Witness::lock_id(held) == self.mtx.id());
-        self.timeout.set(to);
+        if self.timeout.get() == PFTM_UNLINKED_U8 {
+            return false;
+        }
+        self.timeout.set(PFTM_UNLINKED_U8);
+        true
     }
 
-    /// `st->state_flags = f`, for a holder of this state's `mtx`.
-    pub fn set_state_flags(&self, held: &MutexedGuard<'_, ()>, f: u16) {
-        kassert!(Witness::lock_id(held) == self.mtx.id());
-        self.state_flags.set(f);
+    /// `st->state_flags |= f` (`pf.c:2225`), under `PF_LOCK` and the state lock exclusive
+    /// (its witness), the C's hold, without `mtx`: the one writer after the state is shared
+    /// (the module's `## Deviations`), so the load and store lose no update.
+    pub fn or_state_flags(&self, _w: &StWrite<'_>, f: u16) {
+        self.state_flags.set(self.state_flags.get() | f);
     }
 }
 
@@ -1024,6 +1076,13 @@ pub fn pf_state_pools_init() -> Result<(), Errno> {
     pf_pool_limit_set(PF_LIMIT_STATES, &PF_STATE_PL);
     Ok(())
 }
+
+// The states and keys on their own cache lines, as the C's pools align them.
+const _: () = {
+    assert!(core::mem::align_of::<PfState>() == CACHELINESIZE);
+    assert!(core::mem::align_of::<PfStateKey>() == CACHELINESIZE);
+};
+
 /// The pf tests' fixtures: the pools made, a rule, a kif and a state to build on.
 #[cfg(test)]
 pub(crate) mod testpf {
@@ -1100,7 +1159,7 @@ pub(crate) mod testpf {
             src_nodes: OwnedList::new(),
         };
         let st = PF_STATE_PL
-            .get_homed(PR_NOWAIT, || PfState::new(conf, h))
+            .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))
             .unwrap();
         st.id.set(id);
         st
@@ -1126,6 +1185,7 @@ pub(crate) mod testpf {
 mod tests {
     use hal::mem::pool::PR_NOWAIT;
     use hal::sync::rwlock::{ExclGuarded, Guarded, Witness};
+    use sysdefs::net::pfvar::{PFSTATE_ALLOWOPTS, PFSTATE_INP_UNLINKED};
 
     use super::*;
 
@@ -1208,6 +1268,75 @@ mod tests {
         );
     }
 
+    /// A state with its creator's `timeout` and `state_flags`.
+    fn made_with(kif: &PfiKifRef, timeout: u8, state_flags: u16) -> PfStateRef {
+        let h = PfStateHandles {
+            rule: testpf::rule(),
+            anchor: None,
+            natrule: None,
+            kif: kif.clone(),
+            match_rules: OwnedList::new(),
+            src_nodes: OwnedList::new(),
+        };
+        PF_STATE_PL
+            .get_homed(PR_NOWAIT, || {
+                PfState::new(PfStateConf::default(), h, timeout, state_flags)
+            })
+            .unwrap()
+    }
+
+    /// `pf_update_state_timeout` and `pf_remove_state`'s mark: the creator's timeout, changed
+    /// under `mtx` until the state is unlinked, never after; the mark made once.
+    #[test]
+    fn the_timeout_never_leaves_unlinked() {
+        let _turn = testpf::setup();
+        let kif = testpf::kif("em0");
+        let st = made_with(&kif, 4, 0);
+        assert_eq!(st.timeout(), 4);
+        let g = st.mtx.lock();
+        st.update_timeout(&g, 2);
+        assert_eq!(st.timeout(), 2);
+        assert!(st.set_unlinked(&g));
+        assert_eq!(usize::from(st.timeout()), PFTM_UNLINKED);
+        st.update_timeout(&g, 2);
+        assert_eq!(
+            usize::from(st.timeout()),
+            PFTM_UNLINKED,
+            "an unlinked state stays so"
+        );
+        assert!(!st.set_unlinked(&g), "the second remover finds it unlinked");
+    }
+
+    /// `pf.c:2225`'s `|=` under the state lock exclusive keeps the creator's flags.
+    #[test]
+    fn state_flags_are_or_ed_under_the_state_lock() {
+        let _turn = testpf::setup();
+        let kif = testpf::kif("em0");
+        let st = made_with(&kif, 0, PFSTATE_ALLOWOPTS);
+        assert_eq!(st.state_flags(), PFSTATE_ALLOWOPTS);
+        let mut pf = pf_lock();
+        let w = pf.state_write();
+        st.or_state_flags(&w, PFSTATE_INP_UNLINKED);
+        st.or_state_flags(&w, PFSTATE_INP_UNLINKED);
+        assert_eq!(st.state_flags(), PFSTATE_ALLOWOPTS | PFSTATE_INP_UNLINKED);
+    }
+
+    /// The pools give states and keys on their own cache lines (`pf_ioctl.c:209-212`).
+    #[test]
+    fn states_and_keys_start_a_cache_line() {
+        let _turn = testpf::setup();
+        let kif = testpf::kif("em0");
+        let states: std::vec::Vec<PfStateRef> = (0..4).map(|i| testpf::state(&kif, 1, i)).collect();
+        let keys: std::vec::Vec<PfStateKeyRef> =
+            (0..4).map(|i| testpf::key(i, 1, 2, 3, 4)).collect();
+        for st in &states {
+            assert_eq!(PoolArc::as_ptr(st) as usize % CACHELINESIZE, 0);
+        }
+        for k in &keys {
+            assert_eq!(PoolArc::as_ptr(k) as usize % CACHELINESIZE, 0);
+        }
+    }
+
     #[test]
     fn a_state_is_made_linked_nowhere_and_freed_at_its_last_handle() {
         let _turn = testpf::setup();
@@ -1217,12 +1346,7 @@ mod tests {
         assert!(!st.entry_list.is_linked() && !st.entry_id.is_linked());
         assert!(st.key[0].get().is_none() && st.key[1].get().is_none());
         assert_eq!(PF_STATE_PL.nout(), before + 1);
-        {
-            let g = st.mtx.lock();
-            st.set_timeout(&g, 3);
-            st.set_state_flags(&g, 0x10);
-        }
-        assert_eq!((st.timeout.get(), st.state_flags.get()), (3, 0x10));
+        assert_eq!((st.timeout(), st.state_flags()), (0, 0));
         assert_eq!(PoolArc::count(&kif), 2, "the test's and the state's");
         drop(st);
         assert_eq!(PF_STATE_PL.nout(), before);

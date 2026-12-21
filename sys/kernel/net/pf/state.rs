@@ -53,7 +53,7 @@
 
 /* <CODE> */
 //! The state table's index primitives (`pf.c`, N8.5a): a state onto and off the state list,
-//! a state key into and out of `pf_statetbl` with the state's item on the key's list, a key's
+//! its timeout's update, a state key into and out of `pf_statetbl` with the state's item on the key's list, a key's
 //! reverse and pcb links, and the debug lines a key collision logs. The rest of `pf.c` comes
 //! with the slices that use it (`pf_state_insert` and `pf_remove_state` with N8.5e's state
 //! creation, the lookups with N8.5g2), over these.
@@ -341,6 +341,13 @@ pub fn pf_state_list_remove(links: &mut WriteWitness<'_>, st: &PfState) -> Optio
         PF_STATE_LIST.remove(links, &mut ends, st);
     }
     PoolArc::drop_parked(st)
+}
+
+/// `pf_update_state_timeout`: `st`'s timeout `to` under its `mtx`, unless it is unlinked
+/// ([`PfState::update_timeout`]).
+pub fn pf_update_state_timeout(st: &PfState, to: u8) {
+    let held = st.mtx.lock();
+    st.update_timeout(&held, to);
 }
 
 /// Whether an existing state `sist` of a key `sk` collides with the new state `st` on the
@@ -1206,6 +1213,23 @@ mod tests {
         assert_eq!(walk().len(), 400);
         let all: Vec<PfStateRef> = first.into_iter().chain(more).collect();
         empty_list(&all);
+    }
+
+    /// `pf_update_state_timeout` takes the state's `mtx` itself and leaves an unlinked state
+    /// unlinked.
+    #[test]
+    fn the_timeout_is_updated_under_the_states_mutex() {
+        let _turn = setup();
+        let kif = testpf::kif("em0");
+        let st = testpf::state(&kif, PF_IN, 1);
+        pf_update_state_timeout(&st, 3);
+        assert_eq!(st.timeout(), 3);
+        assert!(st.set_unlinked(&st.mtx.lock()));
+        pf_update_state_timeout(&st, 3);
+        assert_eq!(
+            usize::from(st.timeout()),
+            sysdefs::net::pfvar::PFTM_UNLINKED
+        );
     }
 
     #[test]
