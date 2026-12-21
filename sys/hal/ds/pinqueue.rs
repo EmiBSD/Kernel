@@ -55,9 +55,11 @@
 //! that module's I1 (pinning) and I3 (links) and, for the elements of a queue, on Q2-Q5 below
 //! in place of its I2:
 //! - Q1, pinning: an element is linked only through `Pin<&A::Elem>` by `pinlist`'s `link`
-//!   (its entry checked within the element, its adapter `pin_adapter!`'s, which refuses an
-//!   `Unpin` element), and [`PinEntry`]'s drop panics while it is linked (`pinlist`'s I1); a
-//!   queue dropped with elements on it panics too.
+//!   (its entry checked within the element), its adapter `pin_adapter!`'s, which refuses an
+//!   `Unpin` element and an entry field that is not exactly a `PinEntry` of the element's own
+//!   (a `ManuallyDrop` of one, a reference: N8.5a0's review, F1), so the element's drop runs
+//!   the entry's, and [`PinEntry`]'s drop panics while it is linked (`pinlist`'s I1); a queue
+//!   dropped with elements on it panics too.
 //! - Q2, the ends: the head's cells and the identity word of an element's entry are read and
 //!   written only under the ends lock, held exclusively ([`Exclusive`]). [`PinQueue::insert_tail`]
 //!   writes, under it alone, nothing but the head, the old last element's `next` and the new

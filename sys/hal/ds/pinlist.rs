@@ -116,8 +116,13 @@
 //! holds it) and the `Send`/`Sync` of [`PinEntry`] rest on these invariants, which every
 //! function here keeps:
 //! - I1, pinning: an element is linked only through `Pin<&T>`, its entry checked to lie within
-//!   the element's own bytes (so it is dropped with the element), and an element type is not
-//!   `Unpin` ([`pin_adapter!`] refuses one at compile time). By `Pin`'s drop guarantee the
+//!   the element's own bytes, the entry a field of the element's own whose type is exactly
+//!   [`PinEntry`] (so the element's drop runs the entry's), and an element type is not
+//!   `Unpin` ([`pin_adapter!`] refuses an `Unpin` element, a field reached through a `Deref`,
+//!   with `offset_of!`, and one that only derefs to the entry, with a raw pointer to it,
+//!   which no coercion changes, at compile time). The inside check alone did not make the
+//!   entry's drop run: a `ManuallyDrop<PinEntry>` field lies within the element and never
+//!   drops (N8.5a0's review, F1). By `Pin`'s drop guarantee the
 //!   element's memory is not invalidated or reused before its drop runs, and [`PinEntry`]'s
 //!   drop panics while the entry is linked (`panic(9)` in a kernel image, which never returns:
 //!   the memory is never given back), so a linked element is alive. A ring's head is pinned
@@ -158,7 +163,8 @@
 //! **The two-lock queue.** [`crate::ds::pinqueue::PinQueue`] (`pf_state_list`) links the same
 //! [`PinEntry`] through the same adapters, and is the one other caller of this module's
 //! `pub(super)` items (the fields, [`entry_at`], [`elem_of`], [`pinned_of`], [`link`],
-//! [`bind`]): its elements keep I1 and I3 as stated here, and I2 becomes its Q2-Q5. An entry
+//! [`bind`]; `pub(super)` makes them visible to all of `hal::ds`, and `pinqueue` is the only
+//! module there that names them): its elements keep I1 and I3 as stated here, and I2 becomes its Q2-Q5. An entry
 //! on a queue records the queue's identity, which has bit 2 set ([`LockId`]s never do: a
 //! lock's word is aligned to 8 and a mutex sets bit 0 alone), so no list or ring of this
 //! module accepts a queue's element and no queue accepts a list's.
@@ -244,6 +250,73 @@ pub trait PinAdapter: sealed::PinSealed {
 /// conditional on a bound the list does not imply would pass that check: `cargo xtask
 /// hal-check` refuses every `impl .. Unpin for` in `sys/kernel/` and `sys/abi/` (rule 6),
 /// the crates whose elements use this form.
+///
+/// Both forms also refuse a `$field` that is not the element's own `PinEntry<$elem>`: one
+/// reached through the element's `Deref`, or one that only derefs to the entry (N8.5a0's
+/// review, F1: the entry's drop is the panic that keeps a linked element alive, I1). Both
+/// forms compile with the entry itself:
+///
+/// ```
+/// use hal::ds::pinlist::PinEntry;
+/// struct Node {
+///     entry: PinEntry<Node>,
+/// }
+/// struct Gen<X: 'static> {
+///     entry: PinEntry<Gen<X>>,
+///     _x: core::marker::PhantomData<X>,
+/// }
+/// hal::pin_adapter!(ToList: Node, entry);
+/// hal::pin_adapter!(impl[X: Sync + 'static] GenList<X>: Gen<X>, entry);
+/// fn main() {}
+/// ```
+///
+/// A `ManuallyDrop` entry (its drop would never run):
+///
+/// ```compile_fail
+/// use core::mem::ManuallyDrop;
+/// use hal::ds::pinlist::PinEntry;
+/// struct Node {
+///     entry: ManuallyDrop<PinEntry<Node>>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(ToList: Node, entry);
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use core::mem::ManuallyDrop;
+/// use hal::ds::pinlist::PinEntry;
+/// struct Gen<X: 'static> {
+///     entry: ManuallyDrop<PinEntry<Gen<X>>>,
+///     _x: core::marker::PhantomData<X>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(impl[X: Sync + 'static] GenList<X>: Gen<X>, entry);
+/// fn main() {}
+/// ```
+///
+/// A reference to an entry elsewhere:
+///
+/// ```compile_fail
+/// use hal::ds::pinlist::PinEntry;
+/// struct Node {
+///     entry: &'static PinEntry<Node>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(ToList: Node, entry);
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use hal::ds::pinlist::PinEntry;
+/// struct Gen<X: 'static> {
+///     entry: &'static PinEntry<Gen<X>>,
+///     _x: core::marker::PhantomData<X>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(impl[X: Sync + 'static] GenList<X>: Gen<X>, entry);
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! pin_adapter {
     (
@@ -273,6 +346,12 @@ macro_rules! pin_adapter {
             #[allow(dead_code, reason = "a compile-time check, never called")]
             fn check<$($gen)*>() {
                 <$elem as NotUnpin<_>>::not_unpin();
+                // The field is `$elem`'s own (`offset_of!` goes through no `Deref`) and is a
+                // `PinEntry<$elem>` itself: a raw pointer has no deref coercion, so a field
+                // that only derefs to the entry (`ManuallyDrop`, a reference, a box) is refused.
+                let _ = ::core::mem::offset_of!($elem, $field);
+                let _: fn(&$elem) -> *const $crate::ds::pinlist::PinEntry<$elem> =
+                    |e| &raw const e.$field;
             }
         };
     };
@@ -288,6 +367,13 @@ macro_rules! pin_adapter {
                 &e.$field
             }
         }
+
+        // The field is `$elem`'s own (`offset_of!` goes through no `Deref`) and is a
+        // `PinEntry<$elem>` itself: a raw pointer has no deref coercion, so a field that only
+        // derefs to the entry (`ManuallyDrop`, a reference, a box) is refused.
+        const _: usize = ::core::mem::offset_of!($elem, $field);
+        const _: fn(&$elem) -> *const $crate::ds::pinlist::PinEntry<$elem> =
+            |e| &raw const e.$field;
 
         // An `Unpin` element makes the call below ambiguous (two impls apply): refused.
         const _: fn() = || {
@@ -372,6 +458,34 @@ pub trait PinTreeAdapter: sealed::PinSealed<sealed::Tree> {
 /// hal::pin_tree_adapter!(ByK: Outer, entry, |a: &Outer, b: &Outer| a.k.cmp(&b.k));
 /// fn main() {}
 /// ```
+///
+/// And so is a field that only derefs to the entry: a `ManuallyDrop` one (whose drop, the
+/// panic of a linked entry, would never run)
+///
+/// ```compile_fail
+/// use core::mem::ManuallyDrop;
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: ManuallyDrop<PinTreeEntry<Key>>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// or a reference (an entry outside the element, which the element's drop does not reach):
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: &'static PinTreeEntry<Key>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! pin_tree_adapter {
     ($(#[$meta:meta])* $vis:vis $name:ident: $elem:ty, $field:ident, $cmp:expr) => {
@@ -390,8 +504,12 @@ macro_rules! pin_tree_adapter {
             }
         }
 
-        // The field is `$elem`'s own: `offset_of!` does not go through a `Deref`.
+        // The field is `$elem`'s own (`offset_of!` goes through no `Deref`) and is a
+        // `PinTreeEntry<$elem>` itself: a raw pointer has no deref coercion, so a field that
+        // only derefs to the entry (`ManuallyDrop`, a reference, a box) is refused.
         const _: usize = ::core::mem::offset_of!($elem, $field);
+        const _: fn(&$elem) -> *const $crate::ds::pintree::PinTreeEntry<$elem> =
+            |e| &raw const e.$field;
 
         // An `Unpin` element makes the call below ambiguous (two impls apply): refused.
         const _: fn() = || {
