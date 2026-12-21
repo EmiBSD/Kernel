@@ -40,14 +40,20 @@
 //!
 //! What an op is, and its cost against the C:
 //! - `pledge.syscall-check`: `pledge_syscall(p, SYS_read, &mut tval)` for a process that
-//!   called `pledge("stdio rpath", NULL)` through `sys_pledge`. The C
+//!   called `pledge("stdio rpath", NULL)` through `sys_pledge`; `socket(2)`'s refusal
+//!   (`EPERM` through the mask) is checked once outside the loop. The C
 //!   (`kern_pledge.c:537-554`): one array index into `pledge_syscalls[]`, one read of
-//!   `ps_pledge` into `p_pledge` and a mask.
+//!   `ps_pledge` into `p_pledge` and a mask. The op is about a nanosecond, so the rows print
+//!   three decimals and the close compares this row in absolute ns, not in per cent.
 //! - `namei.unveil-3`: for the relative path `a/b/c` from `/u` (`c` a regular file), with
 //!   four unveils (`/x` "rw", `/y` "rwc", `/z` "x" and `/u` "r", in that order, made by
-//!   `sys_unveil`), what `namei` asks of unveil for a read: `unveil_start_relative` at `/u`,
-//!   `unveil_check_component` at `/u`, `/u/a` and `/u/a/b`, then `unveil_check_final` with
-//!   `c` and its directory. The vnodes are looked up once, before the unveils, outside the
+//!   `sys_unveil`), what `namei` asks of unveil for a read, in its order
+//!   (`vfs_lookup.c:221-222`, `:583`): `unveil_start_relative` at `/u` and the start
+//!   directory's `unveil_check_component` at `/u`, then one `unveil_check_component` per
+//!   component before its lookup (at `/u`, `/u/a` and `/u/a/b`: four checks in all, as the
+//!   kernel's lookup test counts three for `a/c`, `sys/kernel/fs/lookup.rs:1358-1367`; the
+//!   N8.0c brief's "three" missed the start's), then `unveil_check_final` with `c` and its
+//!   directory. The vnodes are looked up once, before the unveils, outside the
 //!   timed loop, and the `Nameidata` is made once (each op sets its match again). The C
 //!   (`kern_unveil.c`): `unveil_lookup` is a linear walk of the process's unveil array for a
 //!   vnode with unveils (`/u`, the fourth: four steps) and none for one without
@@ -100,7 +106,7 @@ use kernel::fs::vops::{VFS_ROOT, vop_unlock};
 use kernel::proc::cred::crget;
 use kernel::testutil::USER_BASE;
 use sysdefs::file::fcntl::{O_CREAT, O_RDWR};
-use sysdefs::proc::syscall::SYS_read;
+use sysdefs::proc::syscall::{SYS_read, SYS_socket};
 
 /// Ops per measurement.
 const OPS: usize = 1_000_000;
@@ -328,6 +334,12 @@ fn main() {
     if pledge_syscall(pp, SYS_read, &mut tval).is_err() {
         fail("read(2) refused under stdio");
     }
+    // The mask path refuses too: socket(2) needs inet, unix or dns.
+    if pledge_syscall(pp, SYS_socket, &mut tval) != Err(sysdefs::base::errno::Errno::EPERM)
+        || tval == 0
+    {
+        fail("socket(2) allowed under stdio rpath");
+    }
     Machine::set_curproc(Machine::curcpu(), Some(up));
 
     // One lookup's checks first: a/b/c is readable under /u's unveil.
@@ -336,7 +348,10 @@ fn main() {
     ni.ni_dvp = Some(b);
     ni.ni_vp = Some(c);
     let unveil_op = |ni: &mut bsd::sys::namei::Nameidata<'_>| {
+        // namei's order (`vfs_lookup.c:221-222`, `:583`): the start directory's component
+        // after the relative start, then one check per component before its VOP_LOOKUP.
         unveil_start_relative(up, ni, u);
+        unveil_check_component(up, ni, u);
         unveil_check_component(up, ni, u);
         unveil_check_component(up, ni, a);
         unveil_check_component(up, ni, b);
@@ -365,7 +380,7 @@ fn main() {
     println!("# bench min median max ns/op, spread (max-min)/median, reps {REPS}");
     let report = |name: &str, (min, med, max): (f64, f64, f64)| {
         println!(
-            "{:<30} {:>12.1} {:>12.1} {:>12.1} {:>6.1}%",
+            "{:<30} {:>12.3} {:>12.3} {:>12.3} {:>6.1}%",
             name,
             min,
             med,
