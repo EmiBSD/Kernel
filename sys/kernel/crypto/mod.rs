@@ -22,6 +22,8 @@
 //! Curve25519) are the leaf crate `crypto` since N8.1 (decision 59), which every file of the
 //! kernel names directly (`::crypto::hash::sha2::..`): nothing of it is re-exported here.
 
+pub mod criov;
+pub mod cryptodev;
 pub mod idgen;
 pub mod xform_ipcomp;
 

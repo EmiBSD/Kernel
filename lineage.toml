@@ -2793,6 +2793,62 @@ lz = ["sys/crypto/criov.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/crypto/criov.rs"
+crate = "kernel"
+lz = ["sys/crypto/criov.rs"]
+status = "redesigned"
+notes = "N8.2: cuio_* over Ciov, a list of lent kernel slices and its count (the C's uio_iov, uio_iovcnt): UIO_SYSSPACE is the type, the two unsafe slice makers go"
+
+[[module.fn]]
+lz = "sys/crypto/criov.rs::iov_run"
+native = []
+kind = "dropped"
+reason = "the slice of an iovec's address: a Ciov segment is the slice (Ciov::iov)"
+
+[[module.fn]]
+lz = "sys/crypto/criov.rs::iov_run_mut"
+native = []
+kind = "dropped"
+reason = "the writable slice of an iovec's address: a Ciov segment is the slice (Ciov::iov_mut)"
+
+[[module]]
+rust = "sys/kernel/crypto/cryptodev.rs"
+crate = "kernel"
+lz = ["sys/crypto/cryptodev.rs"]
+status = "redesigned"
+notes = "N8.2: a session is a slice of Cryptoini (cri_next gone), a request a 'static Cryptop of pointer-free descriptors with what it borrows lent per call (CrpData, CrpKey), cryptocap's three function members one trait, CryptoDriver, whose methods take the kernel lock's witness"
+
+[[module.fn]]
+lz = "sys/crypto/cryptodev.rs::CcNewsession"
+native = ["CryptoDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptodev.rs::CcProcess"
+native = ["CryptoDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptodev.rs::CcFreesession"
+native = ["CryptoDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptodev.rs::Cryptoini::cri_iv_mut"
+native = ["Cryptodesc::crd_iv_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptodev.rs::Cryptoini::cri_esn"
+native = ["Cryptodesc::crd_esn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptodev.rs::Cryptoini::set_cri_esn"
+native = ["Cryptodesc::set_crd_esn"]
+kind = "merged"
+
+[[module]]
 rust = "sys/bsd/crypto/crypto.rs"
 lz = ["sys/crypto/crypto.rs"]
 status = "adapted"
