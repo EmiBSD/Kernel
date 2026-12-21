@@ -122,9 +122,14 @@
 //! - The C's `void *headers[SADB_EXT_MAX + 1]` carries an unwritten contract: every non-NULL
 //!   entry points at a whole, checked extension inside the message. LZ kept it as raw
 //!   pointers read by `unsafe` accessors. Here the contract is a type: [`Headers`] borrows the
-//!   message and holds an offset and a length per extension type; only the parser (and
-//!   `ExtWriter::finish`, which writes what it records) makes one, and its getters read each
-//!   extension through its slot (`SaSlot`, `AddrSlot`, ...), so a getter asked for a slot of
+//!   message and holds an offset and a length per extension type, its fields private. Outside
+//!   `kernel::net` only the parser and `ExtWriter::finish` (which records what it writes)
+//!   make one; inside it `Headers::from_parts` is `pub(super)` (Rust cannot name the one
+//!   sibling module that calls it), so that a slot is a checked extension is the two makers'
+//!   contract, kept by review there. What makes the type sound is not the constructor's
+//!   privacy but its getters: each reads its span through `get` and `pod::at`, bounded by the
+//!   message, so a table made with any spans reads nothing outside the message and never
+//!   panics. The getters read each extension through its slot (`SaSlot`, `AddrSlot`, ...), so a getter asked for a slot of
 //!   another kind does not compile. A getter copies the fixed header out (`hal::mem::pod::at`,
 //!   no alignment condition on a process's bytes) and lends the bytes after it (an address, a
 //!   key, an identity, a tag name) with the message's lifetime; a key is never copied.
@@ -600,8 +605,10 @@ impl core::fmt::Debug for Headers<'_> {
 }
 
 impl<'m> Headers<'m> {
-    /// The table of `msg` from its parts, for `ExtWriter::finish` (the invariant above is the
-    /// caller's).
+    /// The table of `msg` from its parts, for `ExtWriter::finish`. `pub(super)`: any module of
+    /// `kernel::net` may call it, and that each span is a whole, checked extension is the
+    /// caller's to keep; memory safety does not rest on it, since every getter bounds its span
+    /// by the message.
     pub(super) const fn from_parts(
         msg: &'m [u8],
         ext: [ExtSpan; SADB_EXT_MAX + 1],
@@ -970,7 +977,9 @@ impl<'m> SupportedExt<'m> {
 
 /// Why a message was refused: one variant per check of `pfkeyv2_parsemessage`, in the C's
 /// order, each naming the line of `net/pfkeyv2_parsemessage.c` that makes it (`DPRINTF`'s
-/// message in the C). Every one is the C's `EINVAL`.
+/// message in the C). Every one is the C's `EINVAL`. `pub` because `testmsg::check_table`,
+/// which `bsd`'s differential test shares, names it; its producer, `pfkeyv2_check`, is
+/// `pub(crate)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// `:294` message too short (shorter than a `struct sadb_msg`).
@@ -1124,7 +1133,7 @@ pub fn pfkeyv2_parsemessage(p: &[u8], pid: Pid) -> Result<Headers<'_>, Errno> {
 }
 
 /// [`pfkeyv2_parsemessage`] with the check that refused the message named.
-pub fn pfkeyv2_check(p: &[u8], pid: Pid) -> Result<Headers<'_>, Refusal> {
+pub(crate) fn pfkeyv2_check(p: &[u8], pid: Pid) -> Result<Headers<'_>, Refusal> {
     let Some(msg) = pod::at::<SadbMsg>(p, 0) else {
         return Err(Refusal::MsgTooShort);
     };
