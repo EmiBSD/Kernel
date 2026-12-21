@@ -456,3 +456,5 @@ metadata:
 - A `use` needed only by a `#[cfg(any(test, feature = "doubles"))]` fn warns unused in the plain lib build: name the path inside that fn and import it in the tests' own `use` list.
 - `kernel::reftest::defines` parses `#define`s only: an `enum` of the header (pf's `PF_LIMIT_*`) needs its own read of the text for the order of its names (N8.5a).
 - A table test that must reach a limit of tens of thousands (pf's TAGID_MAX 50000) fills it in O(n) with a `#[cfg(test)]` method appending in order, then crosses the boundary through the public functions: 0.04 s against ~37 s.
+- Test data shared by the kernel's tests and `bsd`'s (a message generator, a check table) lives in the kernel file's CODE as `#[cfg(any(test, feature = "doubles"))] pub mod`; `bsd`'s tests see it through the kernel's `doubles` dev-dependency (N8.6a's differential test).
+- A seeded xorshift `Rng` method named `next` trips clippy's `should_implement_trait`: call it `next_u64` (N8.6a).

@@ -1099,3 +1099,96 @@ fn parse_extension(sadb_msg: &SadbMsg, t: u16, ext: &[u8]) -> Result<(), Errno> 
 
 const _: () = assert!(offset_of!(SadbExt, sadb_ext_type) == 2);
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    //! N8.6a's differential test: this parser (LZ's port, `PF_KEY`'s running one until N8.7)
+    //! and the kernel's (`kernel::net::pfkeyv2_parsemessage`) over the same messages, the
+    //! same verdict and, on `Ok`, the same offset for every extension. A difference is the C's
+    //! to decide. Deleted with this file at N8.7.
+
+    use alloc::vec::Vec;
+
+    use kernel::net::pfkeyv2_parsemessage as kp;
+    use kernel::net::pfkeyv2_parsemessage::testmsg;
+
+    use super::*;
+
+    /// The sender's pid this parser compares with: its own expression.
+    fn pid() -> i32 {
+        curproc().map_or(0, |cp| cp.process().ps_pid)
+    }
+
+    /// This parser's verdict on `m`: on `Ok`, `(type, offset)` of the header and of every
+    /// extension, in ascending type.
+    fn bsd(m: &[u8]) -> Result<Vec<(u16, usize)>, i32> {
+        let mut copy = m.to_vec();
+        let mut h = sadb_headers_new();
+        pfkeyv2_parsemessage(&mut copy, &mut h).map_err(|e| e as i32)?;
+        let base = copy.as_ptr().addr();
+        Ok(h.iter()
+            .enumerate()
+            .filter(|(_, p)| !p.is_null())
+            .map(|(t, p)| (t as u16, p.addr() - base))
+            .collect())
+    }
+
+    /// The kernel parser's verdict on `m`, in the same form.
+    fn kernel(m: &[u8], pid: i32) -> Result<Vec<(u16, usize)>, i32> {
+        kp::pfkeyv2_parsemessage(m, pid)
+            .map(|h| {
+                testmsg::layout(&h)
+                    .into_iter()
+                    .map(|(t, off, _)| (t, off))
+                    .collect()
+            })
+            .map_err(|e| e as i32)
+    }
+
+    /// 10,000 generated messages per run (random bytes, valid messages of every type,
+    /// mutations of them), two fixed seeds: the same verdict and the same offsets.
+    #[test]
+    fn same_verdicts_on_generated_messages() {
+        let pid = pid();
+        let (mut oks, mut refusals) = (0, 0);
+        for seed in [0x6a, 20_261_221] {
+            let mut r = testmsg::Rng(seed);
+            for n in 0..5_000 {
+                let m = testmsg::message(&mut r, pid);
+                let (b, k) = (bsd(&m), kernel(&m, pid));
+                assert_eq!(b, k, "seed {seed} message {n}: {m:02x?}");
+                if b.is_ok() {
+                    oks += 1;
+                } else {
+                    refusals += 1;
+                }
+            }
+        }
+        assert!(
+            oks > 1_000 && refusals > 1_000,
+            "{oks} accepted, {refusals} refused"
+        );
+    }
+
+    /// The kernel's check table (one message per check of the C): both parsers refuse each.
+    #[test]
+    fn same_verdicts_on_the_check_table() {
+        let pid = pid();
+        for (name, mut m, _) in testmsg::check_table() {
+            testmsg::repid(&mut m, pid);
+            assert_eq!(bsd(&m), kernel(&m, pid), "{name}");
+            assert_eq!(bsd(&m), Err(Errno::EINVAL as i32), "{name}");
+        }
+    }
+
+    /// The four tables are the same rows.
+    #[test]
+    fn same_tables() {
+        assert_eq!(SADB_EXTS_ALLOWED_IN, kp::SADB_EXTS_ALLOWED_IN);
+        assert_eq!(SADB_EXTS_REQUIRED_IN, kp::SADB_EXTS_REQUIRED_IN);
+        assert_eq!(SADB_EXTS_ALLOWED_OUT, kp::SADB_EXTS_ALLOWED_OUT);
+        assert_eq!(SADB_EXTS_REQUIRED_OUT, kp::SADB_EXTS_REQUIRED_OUT);
+    }
+}
+/* </TESTS> */

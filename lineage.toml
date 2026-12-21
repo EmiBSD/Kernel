@@ -12552,10 +12552,36 @@ status = "adapted"
 adapted_by = ["sys/kernel/net/route.rs"]
 
 [[module]]
+rust = "sys/kernel/net/pfkeyv2_convert.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2_convert.rs"]
+status = "redesigned"
+notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL where the C dereferences NULL, OPENBSD_BUGS 489), export_flow and export_encap through the sink, import_address bounded by the union and export_address zero past it (OPENBSD_BUGS 490); the SA-bound conversions are N8.6b's"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2_convert.rs::put_adv"
+native = ["ExtWriter::ext"]
+kind = "merged"
+
+[[module]]
 rust = "sys/bsd/net/pfkeyv2_parsemessage.rs"
 lz = ["sys/net/pfkeyv2_parsemessage.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/net/pfkeyv2_parsemessage.rs"]
+notes = "N8.6a: a <TESTS> zone of its own, the differential test against the kernel's parser (the same verdict and offsets over 10,000 generated messages and the check table, the same four tables); its code untouched; deleted with the file at N8.7"
+
+[[module]]
+rust = "sys/kernel/net/pfkeyv2_parsemessage.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2_parsemessage.rs"]
+status = "redesigned"
+notes = "N8.6a: PF_KEY's parser beside bsd's running copy, unwired until N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); a seeded message generator (testmsg) shared with bsd's differential test"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2_parsemessage.rs::get"
+native = []
+kind = "dropped"
+reason = "LZ's unsafe unaligned read of a header from the message is hal::mem::pod::at (bounds-checked copy, no alignment condition), called by Headers' getters and the parser"
 
 [[module]]
 rust = "sys/bsd/net/pfvar.rs"
@@ -14353,7 +14379,19 @@ notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_as
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::copy_from_sa"
+native = []
+kind = "dropped"
+reason = "an unsafe fn copying a socket address from a raw pointer, with no caller in the tree; sysdefs holds no unsafe, and its safe equivalent is a slice copy into SockaddrUnion::as_bytes_mut (N8.6a)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::as_sockaddr_mut_ptr"
+native = []
+kind = "dropped"
+reason = "the union as a writable raw struct sockaddr pointer, with no caller in LZ or here; a write into the union is a slice copy into SockaddrUnion::as_bytes_mut or one of its set_ views (N8.6a review)"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecLevel"

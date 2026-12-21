@@ -183,7 +183,7 @@ use crate::net::pf_ioctl::pf_tag_unref;
 use crate::net::pfkeyv2::{
     SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_SATYPE_UNSPEC, pfkeyv2_expire,
 };
-use crate::netinet::in_::{INADDR_ANY, IPPROTO_IPCOMP, InAddr, SockaddrIn};
+use crate::netinet::in_::{INADDR_ANY, IPPROTO_IPCOMP, SockaddrIn};
 use crate::netinet::ip_ah::{ah_attach, ah_init, ah_input, ah_output, ah_zeroize};
 use crate::netinet::ip_esp::{esp_attach, esp_init, esp_input, esp_output, esp_zeroize};
 use crate::netinet::ip_ipcomp::{
@@ -193,7 +193,6 @@ use crate::netinet::ip_ipip::{ipe4_attach, ipe4_init, ipe4_input, ipe4_zeroize};
 use crate::netinet::ipsec_input::{IPSEC_KEEP_INVALID, IPSECCOUNTERS};
 #[cfg(feature = "inet6")]
 use crate::netinet6::in6::in6_is_addr_unspecified;
-use crate::netinet6::in6::{In6Addr, SockaddrIn6};
 use crate::sys::endian::{htonl, ntohl, ntohs};
 use crate::sys::errno::Errno;
 use crate::sys::malloc::M_CREDENTIALS;
@@ -209,7 +208,6 @@ use crate::sys::staticcell::StaticCell;
 use crate::sys::systm::{net_assert_locked, net_assert_locked_exclusive, net_lock, net_unlock};
 use crate::sys::timeout::{KCLOCK_NONE, TIMEOUT_MPSAFE, TIMEOUT_PROC, Timeout};
 use crate::sys::tree::{RbtEntry, RbtHead};
-use crate::sys::types::SaFamily;
 use crate::{kassert, queue_adapter, tree_adapter};
 use libkern::hash::siphash::{SipHash24Ctx, SiphashKey};
 
@@ -242,155 +240,9 @@ macro_rules! ipsec_dprintf {
     };
 }
 
-/// `sizeof(struct sockaddr_in6)`, the largest member of `union sockaddr_union`.
-pub const SIZEOF_SOCKADDR_IN6: usize = size_of::<SockaddrIn6>();
-
-/// `union sockaddr_union`: a `struct sockaddr`, `struct sockaddr_in` or `struct
-/// sockaddr_in6`, as the bytes of the largest (see the deviations).
-#[repr(C, align(4))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct SockaddrUnion {
-    bytes: [u8; SIZEOF_SOCKADDR_IN6],
-}
-
-// A `#[repr(C)]` byte array: no holes (`sysdefs::abi_pod!` checks it), so `struct tdb_ident`
-// can be read out of a packet tag's bytes with `hal::mem::pod`.
-sysdefs::abi_pod!(SockaddrUnion {
-    bytes: [u8; SIZEOF_SOCKADDR_IN6]
-});
-
-impl SockaddrUnion {
-    /// An all-zero union (`memset(&su, 0, sizeof(su))`).
-    pub const fn new() -> Self {
-        Self {
-            bytes: [0; SIZEOF_SOCKADDR_IN6],
-        }
-    }
-
-    /// A union holding `sin` (the rest zero).
-    pub fn from_sin(sin: &SockaddrIn) -> Self {
-        let mut su = Self::new();
-        su.set_sin(sin);
-        su
-    }
-
-    /// The bytes of the union.
-    pub const fn as_bytes(&self) -> &[u8; SIZEOF_SOCKADDR_IN6] {
-        &self.bytes
-    }
-
-    /// The bytes of the union, writable.
-    pub fn as_bytes_mut(&mut self) -> &mut [u8; SIZEOF_SOCKADDR_IN6] {
-        &mut self.bytes
-    }
-
-    /// `sa.sa_len`.
-    pub const fn sa_len(&self) -> u8 {
-        self.bytes[0]
-    }
-
-    /// Sets `sa.sa_len`.
-    pub fn set_sa_len(&mut self, len: u8) {
-        self.bytes[0] = len;
-    }
-
-    /// `sa.sa_family`.
-    pub const fn sa_family(&self) -> SaFamily {
-        self.bytes[1]
-    }
-
-    /// Sets `sa.sa_family`.
-    pub fn set_sa_family(&mut self, family: SaFamily) {
-        self.bytes[1] = family;
-    }
-
-    /// The first `sa_len` bytes (at most the union's size), what the C's `memcmp(a, b,
-    /// b->sa.sa_len)` and `SipHash24_Update(.., dst, dst->sa.sa_len)` read.
-    pub fn sa_bytes(&self) -> &[u8] {
-        &self.bytes[..usize::from(self.sa_len()).min(SIZEOF_SOCKADDR_IN6)]
-    }
-
-    /// The `sa` member.
-    pub fn sa(&self) -> Sockaddr {
-        // SAFETY: the union is at least `size_of::<Sockaddr>()` bytes, all initialised; a
-        // `Sockaddr` is integers, valid for any bytes.
-        unsafe { ptr::read_unaligned(self.bytes.as_ptr().cast::<Sockaddr>()) }
-    }
-
-    /// The `sin` member.
-    pub fn sin(&self) -> SockaddrIn {
-        // SAFETY: as in `sa`; a `SockaddrIn` is integers too.
-        unsafe { ptr::read_unaligned(self.bytes.as_ptr().cast::<SockaddrIn>()) }
-    }
-
-    /// Writes the `sin` member.
-    pub fn set_sin(&mut self, sin: &SockaddrIn) {
-        // SAFETY: the union holds `size_of::<SockaddrIn>()` bytes; `SockaddrIn` has no
-        // padding (pinned below), so every byte written is initialised.
-        unsafe { ptr::write_unaligned(self.bytes.as_mut_ptr().cast::<SockaddrIn>(), *sin) };
-    }
-
-    /// `sin.sin_addr`.
-    pub fn sin_addr(&self) -> InAddr {
-        self.sin().sin_addr
-    }
-
-    /// A union holding `sin6`.
-    pub fn from_sin6(sin6: &SockaddrIn6) -> Self {
-        let mut su = Self::new();
-        su.set_sin6(sin6);
-        su
-    }
-
-    /// The `sin6` member.
-    pub fn sin6(&self) -> SockaddrIn6 {
-        // SAFETY: the union is `size_of::<SockaddrIn6>()` bytes, all initialised; a
-        // `SockaddrIn6` is integers and byte arrays, valid for any bytes.
-        unsafe { ptr::read_unaligned(self.bytes.as_ptr().cast::<SockaddrIn6>()) }
-    }
-
-    /// Writes the `sin6` member.
-    pub fn set_sin6(&mut self, sin6: &SockaddrIn6) {
-        // SAFETY: the union holds exactly `size_of::<SockaddrIn6>()` bytes; `SockaddrIn6`
-        // has no padding (28 bytes of integer fields, pinned by the size assertion).
-        unsafe { ptr::write_unaligned(self.bytes.as_mut_ptr().cast::<SockaddrIn6>(), *sin6) };
-    }
-
-    /// `sin6.sin6_addr`.
-    pub fn sin6_addr(&self) -> In6Addr {
-        self.sin6().sin6_addr
-    }
-
-    /// Copies the first `sa_len` bytes of the socket address at `sa` over the union
-    /// (`memcpy(&su.sa, sa, sa->sa_len)`), at most the union's size.
-    ///
-    /// # Safety
-    ///
-    /// `sa` points to a socket address readable for its `sa_len` bytes (or the union's size,
-    /// whichever is smaller).
-    pub unsafe fn copy_from_sa(&mut self, sa: *const Sockaddr) {
-        // SAFETY: the caller's contract.
-        let len = usize::from(unsafe { (*sa).sa_len }).min(SIZEOF_SOCKADDR_IN6);
-        // SAFETY: `len` bytes are readable (the caller's contract) and fit in the union.
-        unsafe { ptr::copy_nonoverlapping(sa.cast::<u8>(), self.bytes.as_mut_ptr(), len) };
-    }
-
-    /// The union as a `struct sockaddr *`, for the routing calls.
-    pub fn as_sockaddr_ptr(&self) -> *const Sockaddr {
-        self.bytes.as_ptr().cast()
-    }
-
-    /// The union as a writable `struct sockaddr *` (`&su.sa`).
-    pub fn as_sockaddr_mut_ptr(&mut self) -> *mut Sockaddr {
-        self.bytes.as_mut_ptr().cast()
-    }
-}
-
-impl Default for SockaddrUnion {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// `union sockaddr_union` and its size, `sysdefs`'s since N8.6a: one type for `bsd`'s IPsec and
+/// the kernel's PF_KEY conversions.
+pub use sysdefs::netinet::ip_ipsp::{SIZEOF_SOCKADDR_IN6, SockaddrUnion};
 
 /// `AH_HMAC_MAX_HASHLEN`: 256 bits of authenticator for SHA512.
 pub const AH_HMAC_MAX_HASHLEN: usize = 32;
@@ -467,213 +319,10 @@ pub const IPSEC_DEFAULT_EXPIRE_ACQUIRE: i32 = 30;
 /// `IPSEC_DEFAULT_DEF_COMP`.
 pub const IPSEC_DEFAULT_DEF_COMP: &[u8] = b"deflate";
 
-/// `SENT_LEN`: `sizeof(struct sockaddr_encap)`.
-pub const SENT_LEN: usize = 48;
-
-/// `struct sockaddr_encap`: the key of a flow in the SPD, `PF_KEY` family. The union `Sen`
-/// holds `Sip4` (`SENT_IP4`) or `Sip6` (`SENT_IP6`); the accessors below are the `sen_*`
-/// macros (see the deviations).
-#[repr(C, align(4))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct SockaddrEncap {
-    bytes: [u8; SENT_LEN],
-}
-
-/// Byte offsets inside `struct sockaddr_encap` (LP64, as the C compiler lays it out).
-mod sen_off {
-    pub const LEN: usize = 0;
-    pub const FAMILY: usize = 1;
-    pub const TYPE: usize = 2;
-    /// `Sen` starts at 4 (4-byte aligned: `struct in_addr`).
-    pub const SEN: usize = 4;
-    pub const DIRECTION: usize = SEN;
-    pub const IP_SRC: usize = SEN + 4;
-    pub const IP_DST: usize = SEN + 8;
-    pub const PROTO: usize = SEN + 12;
-    pub const SPORT: usize = SEN + 14;
-    pub const DPORT: usize = SEN + 16;
-    pub const IP6_SRC: usize = SEN + 4;
-    pub const IP6_DST: usize = SEN + 20;
-    pub const IP6_PROTO: usize = SEN + 36;
-    pub const IP6_SPORT: usize = SEN + 38;
-    pub const IP6_DPORT: usize = SEN + 40;
-}
-
-macro_rules! sen_u8 {
-    ($get:ident, $set:ident, $off:expr, $doc:literal) => {
-        #[doc = $doc]
-        pub const fn $get(&self) -> u8 {
-            self.bytes[$off]
-        }
-
-        #[doc = concat!("Sets ", $doc)]
-        pub fn $set(&mut self, v: u8) {
-            self.bytes[$off] = v;
-        }
-    };
-}
-
-macro_rules! sen_u16 {
-    ($get:ident, $set:ident, $off:expr, $doc:literal) => {
-        #[doc = $doc]
-        pub const fn $get(&self) -> u16 {
-            u16::from_ne_bytes([self.bytes[$off], self.bytes[$off + 1]])
-        }
-
-        #[doc = concat!("Sets ", $doc)]
-        pub fn $set(&mut self, v: u16) {
-            self.bytes[$off..$off + 2].copy_from_slice(&v.to_ne_bytes());
-        }
-    };
-}
-
-macro_rules! sen_in_addr {
-    ($get:ident, $set:ident, $off:expr, $doc:literal) => {
-        #[doc = $doc]
-        pub const fn $get(&self) -> InAddr {
-            InAddr {
-                s_addr: u32::from_ne_bytes([
-                    self.bytes[$off],
-                    self.bytes[$off + 1],
-                    self.bytes[$off + 2],
-                    self.bytes[$off + 3],
-                ]),
-            }
-        }
-
-        #[doc = concat!("Sets ", $doc)]
-        pub fn $set(&mut self, v: InAddr) {
-            self.bytes[$off..$off + 4].copy_from_slice(&v.s_addr.to_ne_bytes());
-        }
-    };
-}
-
-macro_rules! sen_in6_addr {
-    ($get:ident, $set:ident, $off:expr, $doc:literal) => {
-        #[doc = $doc]
-        pub fn $get(&self) -> In6Addr {
-            let mut a = [0u8; 16];
-            a.copy_from_slice(&self.bytes[$off..$off + 16]);
-            In6Addr::new(a)
-        }
-
-        #[doc = concat!("Sets ", $doc)]
-        pub fn $set(&mut self, v: In6Addr) {
-            self.bytes[$off..$off + 16].copy_from_slice(&v.s6_addr);
-        }
-    };
-}
-
-impl SockaddrEncap {
-    /// An all-zero `struct sockaddr_encap` (`bzero`).
-    pub const fn new() -> Self {
-        Self {
-            bytes: [0; SENT_LEN],
-        }
-    }
-
-    /// The structure's bytes: the radix key.
-    pub const fn as_bytes(&self) -> &[u8; SENT_LEN] {
-        &self.bytes
-    }
-
-    sen_u8!(sen_len, set_sen_len, sen_off::LEN, "`sen_len`: length.");
-    sen_u8!(
-        sen_family,
-        set_sen_family,
-        sen_off::FAMILY,
-        "`sen_family`: `PF_KEY`."
-    );
-    sen_u16!(
-        sen_type,
-        set_sen_type,
-        sen_off::TYPE,
-        "`sen_type`: see `SENT_*`."
-    );
-    sen_u8!(
-        sen_direction,
-        set_sen_direction,
-        sen_off::DIRECTION,
-        "`sen_direction` (`Sen.Sip4.Direction`)."
-    );
-    sen_in_addr!(
-        sen_ip_src,
-        set_sen_ip_src,
-        sen_off::IP_SRC,
-        "`sen_ip_src` (`Sen.Sip4.Src`)."
-    );
-    sen_in_addr!(
-        sen_ip_dst,
-        set_sen_ip_dst,
-        sen_off::IP_DST,
-        "`sen_ip_dst` (`Sen.Sip4.Dst`)."
-    );
-    sen_u8!(
-        sen_proto,
-        set_sen_proto,
-        sen_off::PROTO,
-        "`sen_proto` (`Sen.Sip4.Proto`)."
-    );
-    sen_u16!(
-        sen_sport,
-        set_sen_sport,
-        sen_off::SPORT,
-        "`sen_sport` (`Sen.Sip4.Sport`), network order."
-    );
-    sen_u16!(
-        sen_dport,
-        set_sen_dport,
-        sen_off::DPORT,
-        "`sen_dport` (`Sen.Sip4.Dport`), network order."
-    );
-    sen_u8!(
-        sen_ip6_direction,
-        set_sen_ip6_direction,
-        sen_off::DIRECTION,
-        "`sen_ip6_direction` (`Sen.Sip6.Direction`)."
-    );
-    sen_in6_addr!(
-        sen_ip6_src,
-        set_sen_ip6_src,
-        sen_off::IP6_SRC,
-        "`sen_ip6_src` (`Sen.Sip6.Src`)."
-    );
-    sen_in6_addr!(
-        sen_ip6_dst,
-        set_sen_ip6_dst,
-        sen_off::IP6_DST,
-        "`sen_ip6_dst` (`Sen.Sip6.Dst`)."
-    );
-    sen_u8!(
-        sen_ip6_proto,
-        set_sen_ip6_proto,
-        sen_off::IP6_PROTO,
-        "`sen_ip6_proto` (`Sen.Sip6.Proto`)."
-    );
-    sen_u16!(
-        sen_ip6_sport,
-        set_sen_ip6_sport,
-        sen_off::IP6_SPORT,
-        "`sen_ip6_sport` (`Sen.Sip6.Sport`)."
-    );
-    sen_u16!(
-        sen_ip6_dport,
-        set_sen_ip6_dport,
-        sen_off::IP6_DPORT,
-        "`sen_ip6_dport` (`Sen.Sip6.Dport`)."
-    );
-}
-
-impl Default for SockaddrEncap {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// `IPSP_DIRECTION_IN`.
-pub const IPSP_DIRECTION_IN: u8 = 0x1;
-/// `IPSP_DIRECTION_OUT`.
-pub const IPSP_DIRECTION_OUT: u8 = 0x2;
+/// `struct sockaddr_encap`, its size and directions, `sysdefs`'s since N8.6a.
+pub use sysdefs::netinet::ip_ipsp::{
+    IPSP_DIRECTION_IN, IPSP_DIRECTION_OUT, SENT_IP4, SENT_IP6, SENT_LEN, SockaddrEncap,
+};
 
 /// `<netinet/ip_ipsp.h>`'s statistics and their counter indices, `sysdefs`'s since N8.0d: one
 /// definition for `bsd`'s IPsec and the kernel's (N8.6).
@@ -703,14 +352,6 @@ pub fn ipsecstat_pkt(p: IpsecCounters, b: IpsecCounters, v: u64) {
     IPSECCOUNTERS[p as usize].fetch_add(1, Ordering::Relaxed);
     IPSECCOUNTERS[b as usize].fetch_add(v, Ordering::Relaxed);
 }
-
-/// `SENT_IP4`: data is two `struct in_addr`. The "type" is really part of the address as far
-/// as the routing system is concerned. By using only one bit in the type field for each type,
-/// we sort-of make sure that different types of encapsulation addresses won't be matched
-/// against the wrong type.
-pub const SENT_IP4: u16 = 0x0001;
-/// `SENT_IP6`.
-pub const SENT_IP6: u16 = 0x0002;
 
 /// `struct ipsec_id`: the header of an identity; `len` bytes of data follow it.
 #[repr(C)]
@@ -937,18 +578,11 @@ pub const IPSP_POLICY_NONE: u8 = 0x0000;
 /// `IPSP_POLICY_STATIC`: static policy.
 pub const IPSP_POLICY_STATIC: u8 = 0x0002;
 
-/// `IPSP_IPSEC_USE`: use if existing, don't acquire.
-pub const IPSP_IPSEC_USE: u8 = 0;
-/// `IPSP_IPSEC_ACQUIRE`: try acquire, let packet through.
-pub const IPSP_IPSEC_ACQUIRE: u8 = 1;
-/// `IPSP_IPSEC_REQUIRE`: require SA.
-pub const IPSP_IPSEC_REQUIRE: u8 = 2;
-/// `IPSP_PERMIT`: permit traffic through.
-pub const IPSP_PERMIT: u8 = 3;
-/// `IPSP_DENY`: deny traffic.
-pub const IPSP_DENY: u8 = 4;
-/// `IPSP_IPSEC_DONTACQ`: require, but don't acquire.
-pub const IPSP_IPSEC_DONTACQ: u8 = 5;
+/// The policy types (`ipo_type`), `sysdefs`'s since N8.6a.
+pub use sysdefs::netinet::ip_ipsp::{
+    IPSP_DENY, IPSP_IPSEC_ACQUIRE, IPSP_IPSEC_DONTACQ, IPSP_IPSEC_REQUIRE, IPSP_IPSEC_USE,
+    IPSP_PERMIT,
+};
 
 // Identity types
 
@@ -3058,6 +2692,7 @@ mod tests {
     use crate::kern::kern_malloc::malloc;
     use crate::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
     use crate::netinet::ip_input::tests::sin;
+    use crate::netinet6::in6::{In6Addr, SockaddrIn6};
     use crate::sys::endian::htons;
     use crate::sys::malloc::M_WAITOK;
 

@@ -719,3 +719,8 @@ metadata:
 - A kernel module built unwired beside its bsd twin (N8's pf): its renamed/moved/split `[[module.fn]]` rows also name bsd's item (`sys/bsd/net/<f>.rs::<item>`), else `lz trace` answers the unwired copy alone; dropped rows cannot, and the flip removes the bsd targets.
 - `cargo xtask lz trace` resolves a row's bare native name in the row's module; `"sys/<path>.rs::item"` names any other file, including `sysdefs` and `bsd`.
 - agent-guard refuses a Bash command holding both a file redirection (`>`) and a `reference/` path; pipe to `grep` instead, and never split the word to slip past (auto mode refuses that as evasion).
+- macOS `sed` knows no `\b`: `sed -i '' -E 's/\bX\b/Y/g'` replaces nothing and says nothing; rename words with `perl -pi -e 's/\bX\b/Y/g'` and count the hits after (N8.6a).
+- A kernel module written beside `bsd`'s running copy of the same LZ file needs no `[[module.fn]]` row for items `bsd`'s copy still defines (both rows list the LZ file); `lz check` takes a `dropped` or `merged` row for one all the same (N8.6a's `get`, `put_adv`).
+- agent-guard also refuses a command that edits in place (`sed -i`) anywhere when the same command reads a `reference/` path: read the C in its own command (N8.6a).
+- A worktree-isolated agent's `git -C reference/emibsd-lz ...` is refused (git outside the worktree): grep the clone's checked-out files instead, knowing they may differ from the pin (N8.6a review).
+- A doc line that defers to `docs/SCAFFOLDING.md` needs its row in the same commit; the reviewer counts the call sites (N8.6a review).
