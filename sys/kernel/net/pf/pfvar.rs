@@ -1,0 +1,1521 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Copyright (c) 2001 Daniel Hartmeier
+ * Copyright (c) 2002 - 2013 Henning Brauer <henning@openbsd.org>
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ *    - Redistributions of source code must retain the above copyright
+ *      notice, this list of conditions and the following disclaimer.
+ *    - Redistributions in binary form must reproduce the above
+ *      copyright notice, this list of conditions and the following
+ *      disclaimer in the documentation and/or other materials provided
+ *      with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+ * FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+ * COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+ * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
+/* </LICENSES> */
+/* <CODE> */
+//! `<net/pfvar.h>`'s kernel objects for the kernel's pf (N8.5a): the rule and its pools and
+//! address operands, the anchor and its ruleset, the interface (`pfi_kif`) and its dynamic
+//! addresses, the source node, the table, the queue, the status counters, the items that link
+//! a state to its rules and source nodes, the state's peers and scrub records, and the pools
+//! with their limits.
+//!
+//! Upstream: sys/net/pfvar.h @ 3ce1f3f79392
+//! LZ: sys/net/pfvar.rs@e8249449d905
+//!
+//! Every object a state or a rule can point at is a counted pool item (`PoolArc`, its home
+//! by `pool_home!`, an alias `Pf*Ref`), pinned, and an index it sits on (a tree, a list)
+//! holds one parked reference of it (`PoolArc::park` at insert, `PoolArc::drop_parked` at
+//! removal). The C's own counts (`states_cur`, `pfik_states`, `pfrkt_refcnt`, ...) stay the
+//! C's logic and what the ioctls show; the memory goes at the last handle, so an object off
+//! its index lives while something still names it, as the C's does (`pf_ioctl.c:384-386`: a
+//! rule off its queue lives while `states_cur > 0`).
+//!
+//! ## Deviations
+//! - The table's radix pair (`pfrkt_ip4`, `pfrkt_ip6`) and its entries are N8.5b's, which
+//!   adds them with the entries' type; the work queue link (`pfrkt_workq`) is a `PinEntry` of
+//!   the transactions' lists.
+//! - `pfi_kif` is a `pfikif` pool item (a counted handle needs a pool's home); the C
+//!   `malloc`s it as `M_PF`. Its pool is N8.5c's to initialise, and so is the choice it
+//!   makes visible (the name in `vmstat -m`, `M_PF`'s count).
+//! - A kif's image (`PfiKifWire`, `DIOCIGETIFACES`) carries zero where the C copies its
+//!   kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `docs/OPENBSD_BUGS.md` 485):
+//!   [`PfiKif`] keeps no wire image, so N8.5c's copy-out has no address to write.
+//!
+//! ## Redesign
+//! The legend: each member of the C's objects, its C lock, the cell here. `PF` is
+//! `PF_LOCK` (every C site exclusive: opened by `PfWrite`), "none" a member the C writes
+//! with no lock (a `Relaxed` load and store: the C's cost and its lost updates, never
+//! `fetch_add`; decision 59's rule), `[I]` immutable once the object is shared (set in the
+//! constructor, plain).
+//! - `pf_rule` ([`PfRule`]): the configuration (every member the ioctl gives) is `wire`, a
+//!   [`PfRuleWire`] never written after `DIOCADDRULE` (`[I]`; N8.5h's `from_wire`/`to_wire`
+//!   patch the counters and the pointer words on the way out); `entries` a `PinEntry` of its
+//!   ruleset's queue (PF); `skip[]` nine `ExclGuarded<Option<PfRuleRef>>` cells of `PF_LOCK`'s
+//!   part 1, so the rule walk (part 0) and `pf_calc_skip_steps` share one witness through
+//!   `split`, and a jump is one load with no count (the slot keeps the target); the pointers
+//!   `kif`, `rcv_kif`, `anchor`, `overload_tbl` and the operands' `p` (`PfAddrHandle`) are
+//!   typed handles `[I]`; `evaluations`, `states_cur`, `states_tot`, `src_nodes` and
+//!   `pktrate`'s count are `run`, cells of `PF_LOCK`'s part 0; `nr` (written under PF, read
+//!   by the state export without it), `packets[]`, `bytes[]` (none) and `exptime` relaxed
+//!   words; `rule_flag` an `AtomicU32` (the C's `atomic_cas_uint` on `PFRULE_EXPIRED`).
+//!   Invariant: unlinking a rule clears its `skip[]` (a detached rule is never walked, and a
+//!   chain of dead rules held by one state would otherwise drop recursively).
+//! - `pf_pool` ([`PfPool`]): the configuration in the rule's `wire` (`nat`, `rdr`, `route`),
+//!   `addr`'s operand and `kif` handles `[I]`, `counter`, `tblidx`, `states`, `curweight` in
+//!   `run` (PF: `pf_map_addr`).
+//! - `pf_addr_wrap`'s union `p` ([`PfAddrHandle`]): the dynamic address or the table the
+//!   operand names, `[I]`; the counts the C writes into the union on the way out are the
+//!   handle's to give.
+//! - `pf_anchor` ([`PfAnchor`]): two `PinTreeEntry`s (the global tree, its parent's children,
+//!   both PF), `parent`, `name`, `path` `[I]`, `children` a `PinTree` (PF), `refcnt` and
+//!   `match` in `run` (PF), `ref` the handle's count; its ruleset is a member, so the C's
+//!   `rs->anchor` back pointer is the anchor itself and the main ruleset is the main anchor's
+//!   (`PF_MAIN_ANCHOR`, a `OnceStatic<PfAnchorRef>`).
+//! - `pf_ruleset` ([`PfRuleset`]): `queues[2]` two `PinList`s on PF, `active` and `inactive`
+//!   indices 0/1 into them (the C's pointers), swapped as the C swaps; their counters,
+//!   `tticket`, `tables`, `topen` in `rules` (PF).
+//! - `pfi_kif` ([`PfiKif`]): `pfik_name` `[I]` (the tree key), `pfik_tree` (PF), the packet
+//!   and byte counters (none: `pf.c:8243`), `pfik_flags` (written under PF, read with none at
+//!   `pf.c:8334`) relaxed words; `pfik_tzero`, `pfik_flags_new` and the five counts in `run`
+//!   (PF); `pfik_ifp`, `pfik_group`, `pfik_ah_cookie` cells of PF (`pf_if.c:309-378`);
+//!   `pfik_dynaddrs` a `PinList` (PF).
+//! - `pfi_dynaddr` ([`PfiDynaddr`]): `entry` a `PinEntry` of its kif's list (PF), the
+//!   addresses and counts in `run` (PF: `pfi_dynaddr_update`), `pfid_kt`, `pfid_kif`,
+//!   `pfid_net`, `pfid_af`, `pfid_iflags` `[I]`, the hook a cell (PF).
+//! - `pf_src_node` ([`PfSrcNode`]): `entry` (PF), `addr`, `rule`, `kif`, `creation`, `af`,
+//!   `naf`, `type` `[I]`; `bytes`, `packets`, `conn_rate` (none) relaxed words; `conn` an
+//!   `AtomicU32` (the C's `atomic_inc_int_nv`); `raddr`, `states`, `expire` in `run` (PF).
+//! - `pfr_ktable` ([`PfrKtable`]): name, anchor `[I]` (the tree key), `pfrkt_flags`
+//!   (written under PF, read on the packet path) and the packet and byte counters (none) and
+//!   `match`/`nomatch` relaxed words; `pfrkt_shadow`, `pfrkt_root`, `pfrkt_rs`, the counts,
+//!   `larg`, `nflags`, `tzero` and the weights in `run` (PF).
+//! - `pf_queuespec` ([`PfQueuespec`]): `wire` `[I]`, `entries` a `PinEntry` (PF), `kif` `[I]`.
+//! - `pf_status` ([`PfStatus`], [`PF_STATUS`]): relaxed words (the C's counters race,
+//!   `REASON_SET`), `fcounters` per-CPU (`counters_alloc(FCNT_MAX)`), `ifname` and
+//!   `pf_chksum` relaxed byte words.
+//! - `pf_pool_limits` ([`PF_POOL_LIMITS`]): `pp` set once by the pool's owner (a
+//!   [`PfLimitedPool`], the pools being of different types), `limit` and `limit_new` relaxed
+//!   words (`if_pfsync.c:940` reads `limit` with no lock).
+//! - `pf_rule_item`, `pf_sn_item`: `PoolBox`es owned by their state's lists (`[I]`, built
+//!   before the state is inserted), each holding its rule's or source node's handle.
+//! - `pf_state_peer` ([`PfStatePeer`]): written on the packet path under the state lock
+//!   shared (`pf_tcp_track`), so relaxed words (the C's races); `scrub` set once
+//!   (`pf_normalize_tcp_init`, before the state is shared), its members relaxed words too.
+
+use core::cell::Cell;
+use core::cmp::Ordering as CmpOrdering;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use hal::cpu::intr::IPL_SOFTNET;
+use hal::ds::owned::OwnedEntry;
+use hal::ds::pinlist::{PinEntry, PinList};
+use hal::ds::pintree::{PinTree, PinTreeEntry};
+use hal::mem::malloc::MBox;
+use hal::mem::pool::{BoxPool, PoolArc, PoolBox, PoolHome, TypedPool};
+use hal::sync::once::OnceStatic;
+use hal::sync::percpu::Counters;
+use hal::sync::rwlock::{ExclGuarded, LockId};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::syslimits::PATH_MAX;
+use sysdefs::net::if_::IFNAMSIZ;
+use sysdefs::net::pfvar::*;
+use sysdefs::net::socket::{AF_INET, AF_INET6};
+
+use crate::base::task::Task;
+use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
+use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
+
+/// The part of `PF_LOCK`'s witness that opens a rule's `run` (the walk's).
+pub const PF_PART_RUN: u8 = 0;
+/// The part of `PF_LOCK`'s witness that opens a rule's `skip[]` (`pf_calc_skip_steps`').
+pub const PF_PART_SKIP: u8 = 1;
+
+/// A rule: `PoolArc` of the `pfrule` pool.
+pub type PfRuleRef = PoolArc<PfRule>;
+/// An anchor: `PoolArc` of the `pfanchor` pool.
+pub type PfAnchorRef = PoolArc<PfAnchor>;
+/// An interface: `PoolArc` of the kifs' pool.
+pub type PfiKifRef = PoolArc<PfiKif>;
+/// A dynamic address: `PoolArc` of the `pfiaddrpl` pool.
+pub type PfiDynaddrRef = PoolArc<PfiDynaddr>;
+/// A source node: `PoolArc` of the `pfsrctr` pool.
+pub type PfSrcNodeRef = PoolArc<PfSrcNode>;
+/// A table: `PoolArc` of the `pfrktable` pool.
+pub type PfrKtableRef = PoolArc<PfrKtable>;
+/// A queue: `PoolArc` of the `pfqueue` pool.
+pub type PfQueuespecRef = PoolArc<PfQueuespec>;
+
+/// `pf_addr_wrap`'s union `p` in the kernel: the object an operand names besides its wire
+/// image.
+pub enum PfAddrHandle {
+    /// An address, a mask, or a name of no object (`PF_ADDR_ADDRMASK`, `NOROUTE`,
+    /// `URPFFAILED`, `RANGE`, `NONE`, `RTLABEL`).
+    None,
+    /// `p.dyn` (`PF_ADDR_DYNIFTL`).
+    Dyn(PfiDynaddrRef),
+    /// `p.tbl` (`PF_ADDR_TABLE`).
+    Tbl(PfrKtableRef),
+}
+
+/// The members of a `pf_pool` that `pf_map_addr` and the state counts change (PF).
+#[derive(Default)]
+pub struct PfPoolRun {
+    /// `counter`.
+    pub counter: Cell<PfAddr>,
+    /// `tblidx`.
+    pub tblidx: Cell<i32>,
+    /// `states`.
+    pub states: Cell<u64>,
+    /// `curweight`.
+    pub curweight: Cell<u16>,
+}
+
+/// `struct pf_pool` in the kernel: its configuration is in the rule's wire image.
+pub struct PfPool {
+    /// `addr.p`.
+    pub addr: PfAddrHandle,
+    /// `kif`.
+    pub kif: Option<PfiKifRef>,
+    /// `counter`, `tblidx`, `states`, `curweight` (PF, part 0).
+    pub run: ExclGuarded<PfPoolRun>,
+}
+
+impl PfPool {
+    /// A pool naming `addr` and `kif`, its run state zero, its cells on `PF_LOCK`.
+    pub fn new(addr: PfAddrHandle, kif: Option<PfiKifRef>) -> Self {
+        Self {
+            addr,
+            kif,
+            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfPoolRun::default()),
+        }
+    }
+}
+
+/// The members of a rule `PF_LOCK` guards that change once the rule is on its queue.
+#[derive(Default)]
+pub struct PfRuleRun {
+    /// `evaluations`.
+    pub evaluations: Cell<u64>,
+    /// `states_cur`.
+    pub states_cur: Cell<u32>,
+    /// `states_tot`.
+    pub states_tot: Cell<u32>,
+    /// `src_nodes`.
+    pub src_nodes: Cell<u32>,
+    /// `pktrate.count`.
+    pub pktrate_count: Cell<u32>,
+    /// `pktrate.last`.
+    pub pktrate_last: Cell<u32>,
+}
+
+/// `struct pf_rule` in the kernel (the legend: this module's `## Redesign`).
+pub struct PfRule {
+    home: PoolHome<PfRule>,
+    /// Every member the ioctl gives, `[I]`.
+    pub wire: PfRuleWire,
+    /// `entries`: its ruleset's queue (PF).
+    pub entries: PinEntry<PfRule>,
+    /// `skip[]` (PF, part 1).
+    pub skip: [ExclGuarded<Option<PfRuleRef>>; PF_SKIP_COUNT],
+    /// `src.addr.p`.
+    pub src: PfAddrHandle,
+    /// `dst.addr.p`.
+    pub dst: PfAddrHandle,
+    /// `nat`.
+    pub nat: PfPool,
+    /// `rdr`.
+    pub rdr: PfPool,
+    /// `route`.
+    pub route: PfPool,
+    /// `kif`.
+    pub kif: Option<PfiKifRef>,
+    /// `rcv_kif`.
+    pub rcv_kif: Option<PfiKifRef>,
+    /// `anchor`.
+    pub anchor: Option<PfAnchorRef>,
+    /// `overload_tbl`.
+    pub overload_tbl: Option<PfrKtableRef>,
+    /// `evaluations`, `states_cur`, `states_tot`, `src_nodes`, `pktrate`'s run (PF, part 0).
+    pub run: ExclGuarded<PfRuleRun>,
+    /// `nr`: written under PF, read by the state export without it.
+    pub nr: AtomicCell<u32>,
+    /// `packets[2]` (none).
+    pub packets: [AtomicCell<u64>; 2],
+    /// `bytes[2]` (none).
+    pub bytes: [AtomicCell<u64>; 2],
+    /// `rule_flag`: `PFRULE_EXPIRED` set by a compare-and-swap.
+    pub rule_flag: AtomicU32,
+    /// `exptime`: written by the one that set `PFRULE_EXPIRED`, read by the purge.
+    pub exptime: AtomicCell<i64>,
+}
+
+hal::pool_home!(PfRule, home);
+
+/// What a rule names besides its wire image, all set before it is shared.
+pub struct PfRuleHandles {
+    /// `src.addr.p`.
+    pub src: PfAddrHandle,
+    /// `dst.addr.p`.
+    pub dst: PfAddrHandle,
+    /// `nat`.
+    pub nat: PfPool,
+    /// `rdr`.
+    pub rdr: PfPool,
+    /// `route`.
+    pub route: PfPool,
+    /// `kif`.
+    pub kif: Option<PfiKifRef>,
+    /// `rcv_kif`.
+    pub rcv_kif: Option<PfiKifRef>,
+    /// `anchor`.
+    pub anchor: Option<PfAnchorRef>,
+    /// `overload_tbl`.
+    pub overload_tbl: Option<PfrKtableRef>,
+}
+
+impl PfRule {
+    /// A rule from its wire image and its handles, its run state zero, its cells on
+    /// `PF_LOCK`: what `DIOCADDRULE` builds before the rule is shared.
+    pub fn new(wire: PfRuleWire, h: PfRuleHandles) -> Self {
+        let id = pf_lock_id();
+        let rule_flag = AtomicU32::new(wire.rule_flag);
+        let r = Self {
+            home: PoolHome::new(),
+            wire,
+            entries: PinEntry::new(),
+            skip: core::array::from_fn(|_| ExclGuarded::keyed(id, PF_PART_SKIP, None)),
+            src: h.src,
+            dst: h.dst,
+            nat: h.nat,
+            rdr: h.rdr,
+            route: h.route,
+            kif: h.kif,
+            rcv_kif: h.rcv_kif,
+            anchor: h.anchor,
+            overload_tbl: h.overload_tbl,
+            run: ExclGuarded::keyed(id, PF_PART_RUN, PfRuleRun::default()),
+            nr: AtomicCell::new(),
+            packets: [AtomicCell::new(), AtomicCell::new()],
+            bytes: [AtomicCell::new(), AtomicCell::new()],
+            rule_flag,
+            exptime: AtomicCell::new(),
+        };
+        r.nr.set(r.wire.nr);
+        r
+    }
+
+    /// `atomic_cas_uint(&r->rule_flag, flag, flag | PFRULE_EXPIRED)` (`pf.c:4779`): whether
+    /// this caller expired the rule (the one that then stamps `exptime`).
+    pub fn set_expired(&self) -> bool {
+        let flag = self.rule_flag.load(Ordering::Relaxed);
+        flag & PFRULE_EXPIRED == 0
+            && self
+                .rule_flag
+                .compare_exchange(
+                    flag,
+                    flag | PFRULE_EXPIRED,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+    }
+
+    /// `rule_flag & PFRULE_EXPIRED`.
+    pub fn is_expired(&self) -> bool {
+        self.rule_flag.load(Ordering::Relaxed) & PFRULE_EXPIRED != 0
+    }
+}
+
+hal::pin_adapter!(
+    /// `entries`: a ruleset's queue (`pf_rulequeue`, PF).
+    pub PfRuleEntries: PfRule, entries
+);
+
+/// The members of a ruleset's `rules.active` or `.inactive` besides the queue (PF).
+#[derive(Default)]
+pub struct PfRulesetQ {
+    /// `ptr`: the index of its queue in `queues[2]`.
+    pub ptr: Cell<u8>,
+    /// `rcount`.
+    pub rcount: Cell<u32>,
+    /// `version`.
+    pub version: Cell<u32>,
+    /// `open`.
+    pub open: Cell<i32>,
+}
+
+/// A ruleset's members `PF_LOCK` guards besides its queues.
+#[derive(Default)]
+pub struct PfRulesetRules {
+    /// `rules.active`.
+    pub active: PfRulesetQ,
+    /// `rules.inactive`.
+    pub inactive: PfRulesetQ,
+    /// `tticket`.
+    pub tticket: Cell<u32>,
+    /// `tables`.
+    pub tables: Cell<i32>,
+    /// `topen`.
+    pub topen: Cell<i32>,
+}
+
+/// `struct pf_ruleset`, a member of its anchor (the C's `anchor` back pointer is the anchor
+/// itself).
+pub struct PfRuleset {
+    /// `rules.queues[2]` (PF).
+    pub queues: [PinList<PfRuleEntries>; 2],
+    /// `rules.active`, `rules.inactive`, `tticket`, `tables`, `topen` (PF).
+    pub rules: ExclGuarded<PfRulesetRules>,
+}
+
+impl PfRuleset {
+    /// `pf_init_ruleset`: empty queues, `active` on queue 0 and `inactive` on queue 1.
+    pub fn new() -> Self {
+        let r = PfRulesetRules::default();
+        r.inactive.ptr.set(1);
+        Self {
+            queues: [PinList::new(), PinList::new()],
+            rules: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, r),
+        }
+    }
+}
+
+impl Default for PfRuleset {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// An anchor's members `PF_LOCK` guards.
+#[derive(Default)]
+pub struct PfAnchorRun {
+    /// `refcnt`: the anchor rules that name it.
+    pub refcnt: Cell<i32>,
+    /// `match`.
+    pub match_: Cell<i32>,
+}
+
+/// `struct pf_anchor`.
+pub struct PfAnchor {
+    home: PoolHome<PfAnchor>,
+    /// `entry_global`: `pf_anchors` (PF).
+    pub entry_global: PinTreeEntry<PfAnchor>,
+    /// `entry_node`: its parent's `children` (PF).
+    pub entry_node: PinTreeEntry<PfAnchor>,
+    /// `parent`.
+    pub parent: Option<PfAnchorRef>,
+    /// `children` (PF).
+    pub children: PinTree<PfAnchorNode>,
+    /// `name`.
+    pub name: [u8; PF_ANCHOR_NAME_SIZE],
+    /// `path`: the trees' key.
+    pub path: [u8; PATH_MAX],
+    /// `ruleset`.
+    pub ruleset: PfRuleset,
+    /// `refcnt`, `match` (PF).
+    pub run: ExclGuarded<PfAnchorRun>,
+}
+
+hal::pool_home!(PfAnchor, home);
+
+impl PfAnchor {
+    /// An anchor named `name` at `path` under `parent`, its ruleset empty.
+    pub fn new(
+        parent: Option<PfAnchorRef>,
+        name: [u8; PF_ANCHOR_NAME_SIZE],
+        path: [u8; PATH_MAX],
+    ) -> Self {
+        Self {
+            home: PoolHome::new(),
+            entry_global: PinTreeEntry::new(),
+            entry_node: PinTreeEntry::new(),
+            parent,
+            children: PinTree::new(),
+            name,
+            path,
+            ruleset: PfRuleset::new(),
+            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfAnchorRun::default()),
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pf_anchor_global` (`entry_global`), by path.
+    pub PfAnchorGlobal: PfAnchor, entry_global, pf_anchor_compare
+);
+
+hal::pin_tree_adapter!(
+    /// `pf_anchor_node` (`entry_node`), by path.
+    pub PfAnchorNode: PfAnchor, entry_node, pf_anchor_compare
+);
+
+/// A `pfi_kif`'s members `PF_LOCK` guards.
+#[derive(Default)]
+pub struct PfiKifRun {
+    /// `pfik_tzero`.
+    pub pfik_tzero: Cell<i64>,
+    /// `pfik_flags_new`.
+    pub pfik_flags_new: Cell<i32>,
+    /// `pfik_states`.
+    pub pfik_states: Cell<i32>,
+    /// `pfik_rules`.
+    pub pfik_rules: Cell<i32>,
+    /// `pfik_routes`.
+    pub pfik_routes: Cell<i32>,
+    /// `pfik_srcnodes`.
+    pub pfik_srcnodes: Cell<i32>,
+    /// `pfik_flagrefs`.
+    pub pfik_flagrefs: Cell<i32>,
+}
+
+/// `struct pfi_kif`.
+pub struct PfiKif {
+    home: PoolHome<PfiKif>,
+    /// `pfik_name`: the tree's key.
+    pub pfik_name: [u8; IFNAMSIZ],
+    /// `pfik_tree`: `pfi_ifs` (PF).
+    pub pfik_tree: PinTreeEntry<PfiKif>,
+    /// `pfik_packets[2][2][2]` (none).
+    pub pfik_packets: [[[AtomicCell<u64>; 2]; 2]; 2],
+    /// `pfik_bytes[2][2][2]` (none).
+    pub pfik_bytes: [[[AtomicCell<u64>; 2]; 2]; 2],
+    /// `pfik_flags`: written under PF, read on the packet path.
+    pub pfik_flags: AtomicCell<i32>,
+    /// `pfik_tzero`, `pfik_flags_new` and the five counts (PF).
+    pub run: ExclGuarded<PfiKifRun>,
+    /// `pfik_ah_cookie`: the address hook (PF).
+    pub pfik_ah_cookie: ExclGuarded<Option<MBox<Task>>>,
+    /// `pfik_ifp` (PF).
+    pub pfik_ifp: ExclGuarded<Option<&'static Ifnet>>,
+    /// `pfik_group` (PF).
+    pub pfik_group: ExclGuarded<Option<IfgRef>>,
+    /// `pfik_dynaddrs` (PF).
+    pub pfik_dynaddrs: PinList<PfiDynaddrEntry>,
+}
+
+hal::pool_home!(PfiKif, home);
+
+impl PfiKif {
+    /// A kif named `name`, its counters zero, its cells on `PF_LOCK` (`pfi_kif_alloc`).
+    pub fn new(name: [u8; IFNAMSIZ]) -> Self {
+        let id = pf_lock_id();
+        Self {
+            home: PoolHome::new(),
+            pfik_name: name,
+            pfik_tree: PinTreeEntry::new(),
+            pfik_packets: Default::default(),
+            pfik_bytes: Default::default(),
+            pfik_flags: AtomicCell::new(),
+            run: ExclGuarded::keyed(id, PF_PART_RUN, PfiKifRun::default()),
+            pfik_ah_cookie: ExclGuarded::keyed(id, PF_PART_RUN, None),
+            pfik_ifp: ExclGuarded::keyed(id, PF_PART_RUN, None),
+            pfik_group: ExclGuarded::keyed(id, PF_PART_RUN, None),
+            pfik_dynaddrs: PinList::new(),
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pfi_ifhead` (`pfik_tree`), by name (`pfi_if_compare`'s `strncmp`).
+    pub PfiIfs: PfiKif, pfik_tree, pfi_if_compare
+);
+
+/// A dynamic address's members `pfi_dynaddr_update` writes (PF).
+#[derive(Default)]
+pub struct PfiDynaddrRun {
+    /// `pfid_addr4`.
+    pub pfid_addr4: Cell<PfAddr>,
+    /// `pfid_mask4`.
+    pub pfid_mask4: Cell<PfAddr>,
+    /// `pfid_addr6`.
+    pub pfid_addr6: Cell<PfAddr>,
+    /// `pfid_mask6`.
+    pub pfid_mask6: Cell<PfAddr>,
+    /// `pfid_acnt4`.
+    pub pfid_acnt4: Cell<i32>,
+    /// `pfid_acnt6`.
+    pub pfid_acnt6: Cell<i32>,
+}
+
+/// `struct pfi_dynaddr`.
+pub struct PfiDynaddr {
+    home: PoolHome<PfiDynaddr>,
+    /// `entry`: its kif's `pfik_dynaddrs` (PF).
+    pub entry: PinEntry<PfiDynaddr>,
+    /// The addresses and their counts (PF).
+    pub run: ExclGuarded<PfiDynaddrRun>,
+    /// `pfid_kt`.
+    pub pfid_kt: PfrKtableRef,
+    /// `pfid_kif`.
+    pub pfid_kif: PfiKifRef,
+    /// `pfid_hook_cookie` (PF).
+    pub pfid_hook_cookie: ExclGuarded<Option<MBox<Task>>>,
+    /// `pfid_net`: the mask or 128.
+    pub pfid_net: i32,
+    /// `pfid_af`.
+    pub pfid_af: u8,
+    /// `pfid_iflags`.
+    pub pfid_iflags: u8,
+}
+
+hal::pool_home!(PfiDynaddr, home);
+
+impl PfiDynaddr {
+    /// A dynamic address over `kt` and `kif`, its addresses zero, its cells on `PF_LOCK`.
+    pub fn new(kt: PfrKtableRef, kif: PfiKifRef, net: i32, af: u8, iflags: u8) -> Self {
+        let id = pf_lock_id();
+        Self {
+            home: PoolHome::new(),
+            entry: PinEntry::new(),
+            run: ExclGuarded::keyed(id, PF_PART_RUN, PfiDynaddrRun::default()),
+            pfid_kt: kt,
+            pfid_kif: kif,
+            pfid_hook_cookie: ExclGuarded::keyed(id, PF_PART_RUN, None),
+            pfid_net: net,
+            pfid_af: af,
+            pfid_iflags: iflags,
+        }
+    }
+}
+
+hal::pin_adapter!(
+    /// `entry`: a kif's `pfik_dynaddrs` (PF).
+    pub PfiDynaddrEntry: PfiDynaddr, entry
+);
+
+/// A source node's members `PF_LOCK` guards.
+#[derive(Default)]
+pub struct PfSrcNodeRun {
+    /// `raddr`.
+    pub raddr: Cell<PfAddr>,
+    /// `states`.
+    pub states: Cell<u32>,
+    /// `expire`.
+    pub expire: Cell<i32>,
+}
+
+/// `struct pf_threshold` as a source node's `conn_rate` runs it: written with no lock
+/// (`pf_add_threshold` on the packet path), relaxed words.
+#[derive(Default)]
+pub struct PfThresholdCell {
+    /// `limit`.
+    pub limit: AtomicCell<u32>,
+    /// `seconds`.
+    pub seconds: AtomicCell<u32>,
+    /// `count`.
+    pub count: AtomicCell<u32>,
+    /// `last`.
+    pub last: AtomicCell<u32>,
+}
+
+/// `struct pf_src_node`.
+pub struct PfSrcNode {
+    home: PoolHome<PfSrcNode>,
+    /// `entry`: `tree_src_tracking` (PF).
+    pub entry: PinTreeEntry<PfSrcNode>,
+    /// `addr`: the tree's key with `rule`, `af`, `type`.
+    pub addr: PfAddr,
+    /// `rule`.
+    pub rule: PfRuleRef,
+    /// `kif`.
+    pub kif: Option<PfiKifRef>,
+    /// `bytes[2]` (none).
+    pub bytes: [AtomicCell<u64>; 2],
+    /// `packets[2]` (none).
+    pub packets: [AtomicCell<u64>; 2],
+    /// `conn`: the C's `atomic_inc_int_nv`.
+    pub conn: AtomicU32,
+    /// `conn_rate` (none).
+    pub conn_rate: PfThresholdCell,
+    /// `raddr`, `states`, `expire` (PF).
+    pub run: ExclGuarded<PfSrcNodeRun>,
+    /// `creation`.
+    pub creation: i32,
+    /// `af`.
+    pub af: u8,
+    /// `naf`.
+    pub naf: u8,
+    /// `type`.
+    pub type_: u8,
+}
+
+hal::pool_home!(PfSrcNode, home);
+
+/// A source node's key and identity, all set before it is shared.
+pub struct PfSrcNodeKey {
+    /// `addr`.
+    pub addr: PfAddr,
+    /// `rule`.
+    pub rule: PfRuleRef,
+    /// `kif`.
+    pub kif: Option<PfiKifRef>,
+    /// `creation`.
+    pub creation: i32,
+    /// `af`.
+    pub af: u8,
+    /// `naf`.
+    pub naf: u8,
+    /// `type`.
+    pub type_: u8,
+}
+
+impl PfSrcNode {
+    /// A source node from its key, its counts zero, its cells on `PF_LOCK`.
+    pub fn new(k: PfSrcNodeKey) -> Self {
+        Self {
+            home: PoolHome::new(),
+            entry: PinTreeEntry::new(),
+            addr: k.addr,
+            rule: k.rule,
+            kif: k.kif,
+            bytes: Default::default(),
+            packets: Default::default(),
+            conn: AtomicU32::new(0),
+            conn_rate: PfThresholdCell::default(),
+            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfSrcNodeRun::default()),
+            creation: k.creation,
+            af: k.af,
+            naf: k.naf,
+            type_: k.type_,
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pf_src_tree` (`entry`), in `pf_src_compare`'s order.
+    pub PfSrcTree: PfSrcNode, entry, pf_src_compare
+);
+
+/// A table's members `PF_LOCK` guards.
+#[derive(Default)]
+pub struct PfrKtableRun {
+    /// `pfrkt_shadow`.
+    pub pfrkt_shadow: Cell<Option<PfrKtableRef>>,
+    /// `pfrkt_root`.
+    pub pfrkt_root: Cell<Option<PfrKtableRef>>,
+    /// `pfrkt_rs`: the anchor whose ruleset it belongs to.
+    pub pfrkt_rs: Cell<Option<PfAnchorRef>>,
+    /// `pfrkt_cnt`.
+    pub pfrkt_cnt: Cell<i32>,
+    /// `pfrkt_refcnt[PFR_REFCNT_MAX]`.
+    pub pfrkt_refcnt: [Cell<i32>; PFR_REFCNT_MAX],
+    /// `pfrkt_tzero`.
+    pub pfrkt_tzero: Cell<i64>,
+    /// `pfrkt_larg`.
+    pub pfrkt_larg: Cell<i64>,
+    /// `pfrkt_nflags`.
+    pub pfrkt_nflags: Cell<i32>,
+    /// `pfrkt_refcntcost`.
+    pub pfrkt_refcntcost: Cell<u64>,
+    /// `pfrkt_gcdweight`.
+    pub pfrkt_gcdweight: Cell<u16>,
+    /// `pfrkt_maxweight`.
+    pub pfrkt_maxweight: Cell<u16>,
+}
+
+/// `struct pfr_ktable` (its radix pair and entries: N8.5b's).
+pub struct PfrKtable {
+    home: PoolHome<PfrKtable>,
+    /// `pfrkt_tree`: `pfr_ktables` (PF).
+    pub pfrkt_tree: PinTreeEntry<PfrKtable>,
+    /// `pfrkt_workq`: a transaction's work list.
+    pub pfrkt_workq: PinEntry<PfrKtable>,
+    /// `pfrkt_name`.
+    pub pfrkt_name: [u8; PF_TABLE_NAME_SIZE],
+    /// `pfrkt_anchor`.
+    pub pfrkt_anchor: [u8; PATH_MAX],
+    /// `pfrkt_flags`: written under PF, read on the packet path.
+    pub pfrkt_flags: AtomicCell<u32>,
+    /// `pfrkt_packets[PFR_DIR_MAX][PFR_OP_TABLE_MAX]` (none).
+    pub pfrkt_packets: [[AtomicCell<u64>; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    /// `pfrkt_bytes[PFR_DIR_MAX][PFR_OP_TABLE_MAX]` (none).
+    pub pfrkt_bytes: [[AtomicCell<u64>; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    /// `pfrkt_match` (none).
+    pub pfrkt_match: AtomicCell<u64>,
+    /// `pfrkt_nomatch` (none).
+    pub pfrkt_nomatch: AtomicCell<u64>,
+    /// The rest of the table's run state (PF).
+    pub run: ExclGuarded<PfrKtableRun>,
+}
+
+hal::pool_home!(PfrKtable, home);
+
+impl PfrKtable {
+    /// A table named `name` in `anchor`, empty, its cells on `PF_LOCK`.
+    pub fn new(name: [u8; PF_TABLE_NAME_SIZE], anchor: [u8; PATH_MAX]) -> Self {
+        Self {
+            home: PoolHome::new(),
+            pfrkt_tree: PinTreeEntry::new(),
+            pfrkt_workq: PinEntry::new(),
+            pfrkt_name: name,
+            pfrkt_anchor: anchor,
+            pfrkt_flags: AtomicCell::new(),
+            pfrkt_packets: Default::default(),
+            pfrkt_bytes: Default::default(),
+            pfrkt_match: AtomicCell::new(),
+            pfrkt_nomatch: AtomicCell::new(),
+            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfrKtableRun::default()),
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pfr_ktablehead` (`pfrkt_tree`): by name, then anchor (`pfr_ktable_compare`).
+    pub PfrKtables: PfrKtable, pfrkt_tree, pfr_ktable_compare
+);
+
+hal::pin_adapter!(
+    /// `pfrkt_workq`: a transaction's work list.
+    pub PfrKtableWorkq: PfrKtable, pfrkt_workq
+);
+
+/// `struct pf_queuespec`.
+pub struct PfQueuespec {
+    home: PoolHome<PfQueuespec>,
+    /// Every member the ioctl gives, `[I]`.
+    pub wire: PfQueuespecWire,
+    /// `entries`: `pf_queues[0]` or `[1]` (PF).
+    pub entries: PinEntry<PfQueuespec>,
+    /// `kif`.
+    pub kif: Option<PfiKifRef>,
+}
+
+hal::pool_home!(PfQueuespec, home);
+
+impl PfQueuespec {
+    /// A queue from its wire image and its interface.
+    pub fn new(wire: PfQueuespecWire, kif: Option<PfiKifRef>) -> Self {
+        Self {
+            home: PoolHome::new(),
+            wire,
+            entries: PinEntry::new(),
+            kif,
+        }
+    }
+}
+
+hal::pin_adapter!(
+    /// `entries`: `pf_queuehead`.
+    pub PfQueueEntries: PfQueuespec, entries
+);
+
+/// `struct pf_rule_item`: one of a state's matching rules, owned by its list.
+pub struct PfRuleItem {
+    /// `entry`.
+    pub entry: OwnedEntry<PfRuleItem>,
+    /// `r`.
+    pub r: PfRuleRef,
+}
+
+hal::owned_adapter!(
+    /// `pf_rule_slist`: a state's `match_rules` (a list: the order is unused).
+    pub PfRuleSlist: PfRuleItem,
+    entry,
+    |_a, _b| core::cmp::Ordering::Equal
+);
+
+/// `struct pf_sn_item`: one of a state's source nodes, owned by its list.
+pub struct PfSnItem {
+    /// `next`.
+    pub next: OwnedEntry<PfSnItem>,
+    /// `sn`.
+    pub sn: PfSrcNodeRef,
+}
+
+hal::owned_adapter!(
+    /// `pf_sn_head`: a state's `src_nodes` (a list: the order is unused).
+    pub PfSnHead: PfSnItem,
+    next,
+    |_a, _b| core::cmp::Ordering::Equal
+);
+
+/// `struct pf_state_scrub`: set once before its state is shared, written on the packet path
+/// under the state lock shared (`pf_normalize_tcp`), so relaxed words.
+#[derive(Default)]
+pub struct PfStateScrub {
+    /// `pfss_last.tv_sec`.
+    pub pfss_last_sec: AtomicCell<i64>,
+    /// `pfss_last.tv_usec`.
+    pub pfss_last_usec: AtomicCell<i64>,
+    /// `pfss_tsecr`.
+    pub pfss_tsecr: AtomicCell<u32>,
+    /// `pfss_tsval`.
+    pub pfss_tsval: AtomicCell<u32>,
+    /// `pfss_tsval0`.
+    pub pfss_tsval0: AtomicCell<u32>,
+    /// `pfss_flags`.
+    pub pfss_flags: AtomicCell<u16>,
+    /// `pfss_ttl`.
+    pub pfss_ttl: AtomicCell<u8>,
+    /// `pfss_ts_mod`.
+    pub pfss_ts_mod: AtomicCell<u32>,
+}
+
+/// `struct pf_state_peer`: written on the packet path under the state lock shared
+/// (`pf_tcp_track`), so relaxed words (the C's races).
+#[derive(Default)]
+pub struct PfStatePeer {
+    /// `scrub`: set once (`pf_normalize_tcp_init`), freed with the state.
+    pub scrub: OnceStatic<PoolBox<PfStateScrub>>,
+    /// `seqlo`.
+    pub seqlo: AtomicCell<u32>,
+    /// `seqhi`.
+    pub seqhi: AtomicCell<u32>,
+    /// `seqdiff`.
+    pub seqdiff: AtomicCell<u32>,
+    /// `max_win`.
+    pub max_win: AtomicCell<u16>,
+    /// `mss`.
+    pub mss: AtomicCell<u16>,
+    /// `state`.
+    pub state: AtomicCell<u8>,
+    /// `wscale`.
+    pub wscale: AtomicCell<u8>,
+    /// `tcp_est`.
+    pub tcp_est: AtomicCell<u8>,
+}
+
+/// `struct pf_status`: the global counters and settings.
+pub struct PfStatus {
+    /// `counters[PFRES_MAX]` (none: `REASON_SET`).
+    pub counters: [AtomicCell<u64>; PFRES_MAX],
+    /// `lcounters[LCNT_MAX]`.
+    pub lcounters: [AtomicCell<u64>; LCNT_MAX],
+    /// `fcounters[FCNT_MAX]`: per CPU (`pf_status_init`'s `counters_alloc`).
+    pub fcounters: Counters<FCNT_MAX>,
+    /// `scounters[SCNT_MAX]`.
+    pub scounters: [AtomicCell<u64>; SCNT_MAX],
+    /// `ncounters[NCNT_MAX]`.
+    pub ncounters: [AtomicCell<u64>; NCNT_MAX],
+    /// `pcounters[2][2][3]`.
+    pub pcounters: [[[AtomicCell<u64>; 3]; 2]; 2],
+    /// `bcounters[2][2]`.
+    pub bcounters: [[AtomicCell<u64>; 2]; 2],
+    /// `stateid`: written under `PF_LOCK` ([`PfStatus::stateid_next`],
+    /// [`PfStatus::set_stateid`]), read with none.
+    stateid: AtomicCell<u64>,
+    /// `syncookies_inflight[2]`.
+    pub syncookies_inflight: [AtomicCell<u64>; 2],
+    /// `since`.
+    pub since: AtomicCell<i64>,
+    /// `running`.
+    pub running: AtomicCell<u32>,
+    /// `states`: written under `PF_LOCK` ([`PfStatus::states_inc`], [`PfStatus::states_dec`]),
+    /// read with none (the purge's and the adaptive timeouts' loads, `pf.c:1914, 2029`).
+    states: AtomicCell<u32>,
+    /// `states_halfopen`: the C's `atomic_inc_int`/`atomic_dec_int`.
+    pub states_halfopen: AtomicU32,
+    /// `src_nodes`: written under `PF_LOCK` ([`PfStatus::src_nodes_inc`],
+    /// [`PfStatus::src_nodes_dec`]), read with none.
+    src_nodes: AtomicCell<u32>,
+    /// `fragments`.
+    pub fragments: AtomicCell<u32>,
+    /// `debug`.
+    pub debug: AtomicCell<u32>,
+    /// `hostid`.
+    pub hostid: AtomicCell<u32>,
+    /// `reass`.
+    pub reass: AtomicCell<u32>,
+    /// `syncookies_active`.
+    pub syncookies_active: AtomicCell<u8>,
+    /// `syncookies_mode`.
+    pub syncookies_mode: AtomicCell<u8>,
+    /// `ifname`.
+    pub ifname: AtomicBytes<IFNAMSIZ>,
+    /// `pf_chksum`.
+    pub pf_chksum: AtomicBytes<PF_MD5_DIGEST_LENGTH>,
+}
+
+impl PfStatus {
+    /// Every counter zero (the C's static `pf_status`).
+    pub const fn new() -> Self {
+        Self {
+            counters: [const { AtomicCell::new() }; PFRES_MAX],
+            lcounters: [const { AtomicCell::new() }; LCNT_MAX],
+            fcounters: Counters::new(),
+            scounters: [const { AtomicCell::new() }; SCNT_MAX],
+            ncounters: [const { AtomicCell::new() }; NCNT_MAX],
+            pcounters: [const { [const { [const { AtomicCell::new() }; 3] }; 2] }; 2],
+            bcounters: [const { [const { AtomicCell::new() }; 2] }; 2],
+            stateid: AtomicCell::new(),
+            syncookies_inflight: [const { AtomicCell::new() }; 2],
+            since: AtomicCell::new(),
+            running: AtomicCell::new(),
+            states: AtomicCell::new(),
+            states_halfopen: AtomicU32::new(0),
+            src_nodes: AtomicCell::new(),
+            fragments: AtomicCell::new(),
+            debug: AtomicCell::new(),
+            hostid: AtomicCell::new(),
+            reass: AtomicCell::new(),
+            syncookies_active: AtomicCell::new(),
+            syncookies_mode: AtomicCell::new(),
+            ifname: AtomicBytes::new(),
+            pf_chksum: AtomicBytes::new(),
+        }
+    }
+
+    /// `pf_status.stateid`.
+    pub fn stateid(&self) -> u64 {
+        self.stateid.get()
+    }
+
+    /// `pf_status.stateid++` (`pf_state_insert`, `pf.c:1338`): the id handed out, the next
+    /// one kept, under `PF_LOCK`; 64 bits wrap as the C's.
+    pub fn stateid_next(&self, _pf: &PfWrite) -> u64 {
+        let id = self.stateid.get();
+        self.stateid.set(id.wrapping_add(1));
+        id
+    }
+
+    /// `DIOCSTART`'s seed of the ids (`pf_ioctl.c:2074-2077`), under `PF_LOCK`.
+    pub fn set_stateid(&self, _pf: &PfWrite, id: u64) {
+        self.stateid.set(id);
+    }
+
+    /// `pf_status.states`.
+    pub fn states(&self) -> u32 {
+        self.states.get()
+    }
+
+    /// `pf_status.states++` (`pf_state_insert`, `pf.c:1354`), under `PF_LOCK`.
+    pub fn states_inc(&self, _pf: &PfWrite) {
+        self.states.set(self.states.get().wrapping_add(1));
+    }
+
+    /// `pf_status.states--` (`pf_free_state`, `pf.c:2270`), under `PF_LOCK`.
+    pub fn states_dec(&self, _pf: &PfWrite) {
+        self.states.set(self.states.get().wrapping_sub(1));
+    }
+
+    /// `pf_status.src_nodes`.
+    pub fn src_nodes(&self) -> u32 {
+        self.src_nodes.get()
+    }
+
+    /// `pf_status.src_nodes++` (`pf_insert_src_node`, `pf.c:912`), under `PF_LOCK`.
+    pub fn src_nodes_inc(&self, _pf: &PfWrite) {
+        self.src_nodes.set(self.src_nodes.get().wrapping_add(1));
+    }
+
+    /// `pf_status.src_nodes--` (`pf_remove_src_node`, `pf.c:935`), under `PF_LOCK`.
+    pub fn src_nodes_dec(&self, _pf: &PfWrite) {
+        self.src_nodes.set(self.src_nodes.get().wrapping_sub(1));
+    }
+}
+
+impl Default for PfStatus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `struct pf_pool_limit`.
+pub struct PfPoolLimit {
+    /// `pp`: set once by the pool's owner.
+    pub pp: OnceStatic<&'static dyn PfLimitedPool>,
+    /// `limit`: read with no lock by pfsync (`if_pfsync.c:940`).
+    pub limit: AtomicU32,
+    /// `limit_new`: a transaction's (PF).
+    pub limit_new: AtomicU32,
+}
+
+impl PfPoolLimit {
+    /// A limit of `n`, no pool yet.
+    pub const fn new(n: u32) -> Self {
+        Self {
+            pp: OnceStatic::new(),
+            limit: AtomicU32::new(n),
+            limit_new: AtomicU32::new(n),
+        }
+    }
+}
+
+/// `pf_rule_pl`.
+pub static PF_RULE_PL: TypedPool<PfRule> = TypedPool::new();
+/// `pf_src_tree_pl`.
+pub static PF_SRC_TREE_PL: TypedPool<PfSrcNode> = TypedPool::new();
+/// `pf_sn_item_pl`.
+pub static PF_SN_ITEM_PL: BoxPool<PfSnItem> = BoxPool::new();
+/// `pf_rule_item_pl`.
+pub static PF_RULE_ITEM_PL: BoxPool<PfRuleItem> = BoxPool::new();
+/// `pf_queue_pl`.
+pub static PF_QUEUE_PL: TypedPool<PfQueuespec> = TypedPool::new();
+/// `pf_anchor_pl`.
+pub static PF_ANCHOR_PL: TypedPool<PfAnchor> = TypedPool::new();
+/// The kifs' pool (the C `malloc`s them; N8.5c initialises it).
+pub static PFI_KIF_PL: TypedPool<PfiKif> = TypedPool::new();
+/// `pfi_addr_pl`.
+pub static PFI_ADDR_PL: TypedPool<PfiDynaddr> = TypedPool::new();
+/// `pfr_ktable_pl`.
+pub static PFR_KTABLE_PL: TypedPool<PfrKtable> = TypedPool::new();
+/// `pf_state_scrub_pl` (`pf_norm.c`).
+pub static PF_STATE_SCRUB_PL: BoxPool<PfStateScrub> = BoxPool::new();
+
+/// `pf_status`.
+pub static PF_STATUS: PfStatus = PfStatus::new();
+
+/// `pf_main_anchor`: the anchor whose ruleset is `pf_main_ruleset`, set once by `pfattach`.
+pub static PF_MAIN_ANCHOR: OnceStatic<PfAnchorRef> = OnceStatic::new();
+
+/// `pf_anchors`: every anchor but the main one, by path (PF).
+pub static PF_ANCHORS: PinTree<PfAnchorGlobal> = PinTree::new();
+
+/// `pfi_ifs`: the interfaces pf knows, by name (PF).
+pub static PFI_IFS: PinTree<PfiIfs> = PinTree::new();
+
+/// `pfi_all`: the kif of `all`, which floating states are bound to; set once by N8.5c's
+/// `pfi_initialize`.
+pub static PFI_ALL: OnceStatic<PfiKifRef> = OnceStatic::new();
+
+/// `tree_src_tracking`: the source nodes (PF).
+pub static TREE_SRC_TRACKING: PinTree<PfSrcTree> = PinTree::new();
+
+/// `pfr_ktables`: the tables (PF).
+pub static PFR_KTABLES: PinTree<PfrKtables> = PinTree::new();
+
+/// `pf_queues[2]`: the active and inactive queue lists (PF).
+pub static PF_QUEUES: [PinList<PfQueueEntries>; 2] = [PinList::new(), PinList::new()];
+
+/// `pf_pool_limits[PF_LIMIT_MAX]`: the pools' limits, the C's defaults (`pf.c:271-279`);
+/// the fragments' and the table entries' are set by [`pf_pool_limits_init`], from the
+/// machine's cluster count and memory, as `pfattach` does.
+pub static PF_POOL_LIMITS: [PfPoolLimit; PF_LIMIT_MAX] = [
+    PfPoolLimit::new(PFSTATE_HIWAT),
+    PfPoolLimit::new(PFSNODE_HIWAT),
+    PfPoolLimit::new(0),
+    PfPoolLimit::new(PFR_KTABLE_HIWAT),
+    PfPoolLimit::new(PFR_KENTRY_HIWAT),
+    PfPoolLimit::new(PF_PKTDELAY_MAXPKTS),
+    PfPoolLimit::new(PF_ANCHOR_HIWAT),
+];
+
+/// A pool `pf_pool_limits` names: `pool_sethardlimit` and `pr_nout`, what `DIOCSETLIMIT`
+/// and `pfattach` ask of it, over pools of different item types.
+pub trait PfLimitedPool: Sync {
+    /// `pool_sethardlimit(pp, n, NULL, 0)`.
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno>;
+    /// `pp->pr_nout`.
+    fn nout(&self) -> u64;
+}
+
+impl<T: Send + Sync + 'static> PfLimitedPool for TypedPool<T> {
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
+        TypedPool::set_hardlimit(self, n)
+    }
+
+    fn nout(&self) -> u64 {
+        TypedPool::nout(self)
+    }
+}
+
+impl<T: Send + 'static> PfLimitedPool for BoxPool<T> {
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
+        BoxPool::set_hardlimit(self, n)
+    }
+
+    fn nout(&self) -> u64 {
+        BoxPool::nout(self)
+    }
+}
+
+/// `PF_LOCK`'s identity, which every cell of a pf object is keyed to.
+fn pf_lock_id() -> LockId {
+    PF_LOCK.id()
+}
+
+/// The bytes of a NUL-terminated name, the whole array when it has no NUL.
+pub fn cstr(name: &[u8]) -> &[u8] {
+    match name.iter().position(|&b| b == 0) {
+        Some(n) => &name[..n],
+        None => name,
+    }
+}
+
+/// `pf_anchor_compare`: `strcmp` of the paths.
+pub fn pf_anchor_compare(a: &PfAnchor, b: &PfAnchor) -> CmpOrdering {
+    cstr(&a.path).cmp(cstr(&b.path))
+}
+
+/// `pfi_if_compare`: `strncmp` of the names over `IFNAMSIZ`.
+pub fn pfi_if_compare(a: &PfiKif, b: &PfiKif) -> CmpOrdering {
+    cstr(&a.pfik_name).cmp(cstr(&b.pfik_name))
+}
+
+/// `pfr_ktable_compare`: the names (`strncmp` over `PF_TABLE_NAME_SIZE`), then the anchors.
+pub fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
+    cstr(&a.pfrkt_name)
+        .cmp(cstr(&b.pfrkt_name))
+        .then_with(|| cstr(&a.pfrkt_anchor).cmp(cstr(&b.pfrkt_anchor)))
+}
+
+/// `pf_src_compare`: the rule (by address, as the C compares the pointers), the type, the
+/// family, then the address.
+pub fn pf_src_compare(a: &PfSrcNode, b: &PfSrcNode) -> CmpOrdering {
+    PoolArc::as_ptr(&a.rule)
+        .addr()
+        .cmp(&PoolArc::as_ptr(&b.rule).addr())
+        .then(a.type_.cmp(&b.type_))
+        .then(a.af.cmp(&b.af))
+        .then_with(|| pf_addr_compare(&a.addr, &b.addr, a.af))
+}
+
+/// `pf_addr_compare`: IPv4 by its word, IPv6 by its four words from the last, each an
+/// unsigned host word; another family compares equal.
+pub fn pf_addr_compare(a: &PfAddr, b: &PfAddr, af: u8) -> CmpOrdering {
+    let words: &[usize] = match af {
+        AF_INET => &[0],
+        AF_INET6 => &[3, 2, 1, 0],
+        _ => &[],
+    };
+    for &i in words {
+        let (x, y) = (a.addr32(i), b.addr32(i));
+        if x != y {
+            return x.cmp(&y);
+        }
+    }
+    CmpOrdering::Equal
+}
+
+/// `pfattach`'s part of the limits: the fragments' from the cluster count
+/// (`PFFRAG_FRENT_HIWAT`, `NMBCLUSTERS / 16`), and the table entries' lowered on a machine
+/// of 100 MB or less (`PFR_KENTRY_HIWAT_SMALL`).
+pub fn pf_pool_limits_init(nmbclusters: u32, small_memory: bool) {
+    let frags = &PF_POOL_LIMITS[PF_LIMIT_FRAGS];
+    frags.limit.store(nmbclusters / 16, Ordering::Relaxed);
+    frags.limit_new.store(nmbclusters / 16, Ordering::Relaxed);
+    if small_memory {
+        PF_POOL_LIMITS[PF_LIMIT_TABLE_ENTRIES]
+            .limit
+            .store(PFR_KENTRY_HIWAT_SMALL, Ordering::Relaxed);
+    }
+}
+
+/// `pf_rm_rule`'s and `DIOCADDRULE`'s index part: `r` at the tail of `q`, the queue's
+/// reference parked (the C's queue holds the rule's one pointer; one atomic add).
+pub fn pf_rule_link(pf: &mut PfWrite, q: &PinList<PfRuleEntries>, r: &PfRuleRef) {
+    PoolArc::park(r);
+    q.insert_tail(&mut **pf, r.as_pin());
+}
+
+/// `pf_rm_rule`'s unlink: `r` off `q` with its `skip[]` cleared (a detached rule is never
+/// walked, and a chain of detached rules held by one state never drops recursively), the
+/// queue's reference given back. The last handle when the queue's was the last, for the
+/// caller to drop once it no longer reads `r`. `r` is a handle the caller holds: a rule a
+/// borrow of `q` lends cannot be named across the witness's `&mut` (`PoolArc::from_ref`
+/// first, a count pair the C does not take).
+pub fn pf_rule_unlink(
+    pf: &mut PfWrite,
+    q: &PinList<PfRuleEntries>,
+    r: &PfRuleRef,
+) -> Option<PfRuleRef> {
+    for s in &r.skip {
+        drop(s.get_mut(&mut **pf).take());
+    }
+    q.remove(&mut **pf, r);
+    PoolArc::drop_parked(r)
+}
+
+/// `EBUSY` from a pool made already is a second call's (a test's): the pool stays.
+pub(crate) fn made(r: Result<(), Errno>) -> Result<(), Errno> {
+    match r {
+        Ok(()) | Err(Errno::EBUSY) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `pfattach`'s `pool_init`s of this file's pools (the state's are `pfvar_priv`'s, the
+/// tags' `tag`'s, the kifs' N8.5c's), each at `IPL_SOFTNET`, with `pfi_initialize`'s,
+/// `pfr_initialize`'s and `pf_normalize_init`'s that the objects here need. A second call
+/// leaves them as they are.
+pub fn pf_pools_init() -> Result<(), Errno> {
+    made(PF_RULE_PL.init_recorded(IPL_SOFTNET, 0, "pfrule"))?;
+    made(PF_SRC_TREE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrctr"))?;
+    made(PF_SN_ITEM_PL.init(IPL_SOFTNET, 0, "pfsnitem"))?;
+    made(PF_RULE_ITEM_PL.init(IPL_SOFTNET, 0, "pfruleitem"))?;
+    made(PF_QUEUE_PL.init_recorded(IPL_SOFTNET, 0, "pfqueue"))?;
+    made(PF_ANCHOR_PL.init_recorded(IPL_SOFTNET, 0, "pfanchor"))?;
+    made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"))?;
+    made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
+    made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
+    pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_TREE_PL);
+    pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
+    pf_pool_limit_set(PF_LIMIT_ANCHORS, &PF_ANCHOR_PL);
+    Ok(())
+}
+
+/// `pf_pool_limits[i].pp`, the C's static initialiser: set once by the pool's owner (this
+/// file's, `pfvar_priv`'s, and the fragments', table entries' and delays' slices); a second
+/// call keeps the first.
+pub fn pf_pool_limit_set(i: usize, pp: &'static dyn PfLimitedPool) {
+    if PF_POOL_LIMITS[i].pp.set(pp).is_err() {
+        // Set already, by an earlier `pfattach` of the tests: the same pool.
+    }
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::net::pf::pfvar_priv::pf_lock;
+    use crate::net::pf::pfvar_priv::testpf::{self, rule};
+
+    #[test]
+    fn the_limits_are_the_cs_defaults() {
+        let want = [
+            PFSTATE_HIWAT,
+            PFSNODE_HIWAT,
+            0,
+            PFR_KTABLE_HIWAT,
+            PFR_KENTRY_HIWAT,
+            PF_PKTDELAY_MAXPKTS,
+            PF_ANCHOR_HIWAT,
+        ];
+        for (l, w) in PF_POOL_LIMITS.iter().zip(want).skip(3) {
+            assert_eq!(l.limit.load(Ordering::Relaxed), w);
+            assert_eq!(l.limit_new.load(Ordering::Relaxed), w);
+        }
+        assert_eq!(
+            PF_POOL_LIMITS[PF_LIMIT_STATES]
+                .limit
+                .load(Ordering::Relaxed),
+            100_000
+        );
+        assert_eq!(
+            PF_POOL_LIMITS[PF_LIMIT_SRC_NODES]
+                .limit
+                .load(Ordering::Relaxed),
+            10_000
+        );
+        assert_eq!(
+            PF_POOL_LIMITS[PF_LIMIT_ANCHORS]
+                .limit
+                .load(Ordering::Relaxed),
+            512
+        );
+        pf_pool_limits_init(256 * 1024, false);
+        assert_eq!(
+            PF_POOL_LIMITS[PF_LIMIT_FRAGS].limit.load(Ordering::Relaxed),
+            16384
+        );
+        assert_eq!(
+            PF_POOL_LIMITS[PF_LIMIT_TABLE_ENTRIES]
+                .limit
+                .load(Ordering::Relaxed),
+            PFR_KENTRY_HIWAT
+        );
+    }
+
+    /// `pf_pool_limits`' defaults (`pf.c:271-279`) and indices, and the small-memory table
+    /// entries' limit (`pf_ioctl.c:246-248`), against `<net/pfvar.h>`. The fragments' is
+    /// `NMBCLUSTERS / 16`, the machine's, set by [`pf_pool_limits_init`].
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn pool_limit_defaults_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/net/pfvar.h");
+        let want = |name: &str| {
+            crate::reftest::int(&defs, name).unwrap_or_else(|| panic!("{name} not in pfvar.h"))
+        };
+        // The indices are an `enum` (`pfvar.h:136-138`), not `#define`s: their order.
+        let text =
+            std::fs::read_to_string(crate::reftest::openbsd_src().join("sys/net/pfvar.h")).unwrap();
+        let start = text.find("PF_LIMIT_STATES,").unwrap();
+        let end = start + text[start..].find('}').unwrap();
+        let order: Vec<&str> = text[start..end].split(',').map(str::trim).collect();
+        let want_idx = |name: &str| {
+            let i = order.iter().position(|n| *n == name);
+            i64::try_from(i.unwrap_or_else(|| panic!("{name} not in the enum"))).unwrap()
+        };
+        for (i, idx, name) in [
+            (PF_LIMIT_STATES, "PF_LIMIT_STATES", "PFSTATE_HIWAT"),
+            (PF_LIMIT_SRC_NODES, "PF_LIMIT_SRC_NODES", "PFSNODE_HIWAT"),
+            (PF_LIMIT_TABLES, "PF_LIMIT_TABLES", "PFR_KTABLE_HIWAT"),
+            (
+                PF_LIMIT_TABLE_ENTRIES,
+                "PF_LIMIT_TABLE_ENTRIES",
+                "PFR_KENTRY_HIWAT",
+            ),
+            (
+                PF_LIMIT_PKTDELAY_PKTS,
+                "PF_LIMIT_PKTDELAY_PKTS",
+                "PF_PKTDELAY_MAXPKTS",
+            ),
+            (PF_LIMIT_ANCHORS, "PF_LIMIT_ANCHORS", "PF_ANCHOR_HIWAT"),
+        ] {
+            assert_eq!(i64::try_from(i).unwrap(), want_idx(idx), "{idx}");
+            let l = &PF_POOL_LIMITS[i];
+            assert_eq!(
+                i64::from(l.limit_new.load(Ordering::Relaxed)),
+                want(name),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            i64::try_from(PF_LIMIT_FRAGS).unwrap(),
+            want_idx("PF_LIMIT_FRAGS")
+        );
+        assert_eq!(
+            i64::try_from(PF_LIMIT_MAX).unwrap(),
+            want_idx("PF_LIMIT_MAX")
+        );
+        assert_eq!(
+            i64::from(PFR_KENTRY_HIWAT_SMALL),
+            want("PFR_KENTRY_HIWAT_SMALL")
+        );
+    }
+
+    /// The status words pf writes under `PF_LOCK`: the ids handed out in order and wrapping
+    /// as the C's `u_int64_t`, the state and source node counts up and down.
+    #[test]
+    fn the_status_counts_change_under_pf_lock() {
+        let _turn = testpf::setup();
+        let pf = pf_lock();
+        let (id, states, nodes) = (
+            PF_STATUS.stateid(),
+            PF_STATUS.states(),
+            PF_STATUS.src_nodes(),
+        );
+        PF_STATUS.set_stateid(&pf, 5 << 32);
+        assert_eq!(PF_STATUS.stateid_next(&pf), 5 << 32);
+        assert_eq!(PF_STATUS.stateid_next(&pf), (5 << 32) + 1);
+        assert_eq!(PF_STATUS.stateid(), (5 << 32) + 2);
+        PF_STATUS.set_stateid(&pf, u64::MAX);
+        assert_eq!(PF_STATUS.stateid_next(&pf), u64::MAX);
+        assert_eq!(PF_STATUS.stateid(), 0);
+        PF_STATUS.set_stateid(&pf, id);
+        PF_STATUS.states_inc(&pf);
+        assert_eq!(PF_STATUS.states(), states.wrapping_add(1));
+        PF_STATUS.states_dec(&pf);
+        assert_eq!(PF_STATUS.states(), states);
+        PF_STATUS.src_nodes_inc(&pf);
+        assert_eq!(PF_STATUS.src_nodes(), nodes.wrapping_add(1));
+        PF_STATUS.src_nodes_dec(&pf);
+        assert_eq!(PF_STATUS.src_nodes(), nodes);
+    }
+
+    #[test]
+    fn a_rule_expires_once() {
+        let _turn = testpf::setup();
+        let r = rule();
+        assert!(!r.is_expired());
+        assert!(r.set_expired());
+        assert!(!r.set_expired(), "the CAS is won once");
+        assert!(r.is_expired());
+    }
+
+    #[test]
+    fn unlinking_a_rule_clears_its_skip_steps() {
+        let _turn = testpf::setup();
+        let rs = PfRuleset::new();
+        let q = &rs.queues[0];
+        let (a, b) = (rule(), rule());
+        let mut pf = pf_lock();
+        pf_rule_link(&mut pf, q, &a);
+        pf_rule_link(&mut pf, q, &b);
+        *a.skip[PF_SKIP_IFP].get_mut(&mut *pf) = Some(b.clone());
+        // The walk, as 5g1's: a jump is a load through the slot.
+        let first = q.first(&*pf).unwrap();
+        let jumped = first.skip[PF_SKIP_IFP].get(&*pf).as_deref().unwrap();
+        assert!(core::ptr::eq(jumped, &*b));
+        assert_eq!(PoolArc::count(&b), 3, "the test's, the queue's, a's skip");
+        assert!(pf_rule_unlink(&mut pf, q, &a).is_none(), "the test holds a");
+        assert!(a.skip[PF_SKIP_IFP].get(&*pf).is_none());
+        assert_eq!(PoolArc::count(&b), 2);
+        assert!(pf_rule_unlink(&mut pf, q, &b).is_none());
+        drop(pf);
+        assert_eq!(PoolArc::count(&a), 1);
+    }
+
+    #[test]
+    fn a_long_queue_torn_down_with_one_rule_held() {
+        let _turn = testpf::setup();
+        let rs = PfRuleset::new();
+        let q = &rs.queues[1];
+        let rules: Vec<PfRuleRef> = (0..10_000).map(|_| rule()).collect();
+        let before = PF_RULE_PL.nout();
+        let mut pf = pf_lock();
+        for r in &rules {
+            pf_rule_link(&mut pf, q, r);
+        }
+        // Every rule's skip steps chain to the next one, as pf_calc_skip_steps can.
+        for w in rules.windows(2) {
+            for s in &w[0].skip {
+                *s.get_mut(&mut *pf) = Some(w[1].clone());
+            }
+        }
+        drop(pf);
+        // A state holds one rule in the middle of the chain.
+        let held = rules[5000].clone();
+        drop(rules);
+        let mut pf = pf_lock();
+        while let Some(first) = q.first(&*pf) {
+            let r = PoolArc::from_ref(first).unwrap();
+            drop(pf_rule_unlink(&mut pf, q, &r));
+        }
+        drop(pf);
+        assert_eq!(
+            PF_RULE_PL.nout(),
+            before - 9_999,
+            "only the held rule is left"
+        );
+        assert!(held.skip.iter().all(|s| s.get(&*pf_lock()).is_none()));
+        drop(held);
+        assert_eq!(PF_RULE_PL.nout(), before - 10_000);
+    }
+
+    #[test]
+    fn the_trees_order_as_the_c() {
+        let mut a = PfAddr::default();
+        let mut b = PfAddr::default();
+        a.set_addr32(0, 1);
+        b.set_addr32(0, 2);
+        assert_eq!(pf_addr_compare(&a, &b, AF_INET), CmpOrdering::Less);
+        a.set_addr32(3, 9);
+        assert_eq!(
+            pf_addr_compare(&a, &b, AF_INET6),
+            CmpOrdering::Greater,
+            "word 3 first"
+        );
+        assert_eq!(pf_addr_compare(&a, &b, 0), CmpOrdering::Equal);
+        assert_eq!(cstr(b"em0\0\0"), b"em0");
+        assert_eq!(cstr(b"abc"), b"abc");
+    }
+}
+/* </TESTS> */

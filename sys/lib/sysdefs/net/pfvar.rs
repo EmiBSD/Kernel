@@ -54,7 +54,10 @@
 //! pfr_addr`, `struct pfr_astats`), the fingerprint (`struct pf_osfp_ioctl`), the state as
 //! `pfsync(4)` and `DIOCGETSTATE(S)` carry it (`struct pfsync_state` and its parts), the
 //! `struct pfioc_*` arguments whose members are integers, the constants their members need,
-//! and the `DIOC*` numbers whose argument is one of them, an integer or none. See `pf(4)`.
+//! and the `DIOC*` numbers whose argument is one of them, an integer or none; and (N8.5a) the
+//! header's constants and the wire images of the five structures that are also kernel objects
+//! (`struct pf_rule`, `pf_src_node`, `pfi_kif`, `pf_status`, `pf_queuespec`, with the parts
+//! they embed). See `pf(4)`.
 //!
 //! Upstream: sys/net/pfvar.h @ 3ce1f3f79392
 //! LZ: sys/net/pfvar.rs@e8249449d905
@@ -70,6 +73,13 @@
 //! - The `struct pf_osfp_entry` inside a `struct pf_osfp_ioctl` is [`PfOsfpIoctlEntry`], its
 //!   list link a plain word (user space neither reads nor writes it); the anonymous `rate`
 //!   member of the limiter ioctls is [`PfiocRate`].
+//! - The wire images name every kernel pointer of their C structure as a `u64` word. Inward
+//!   the words are ignored; outward they are zero, but `skip[i]` and `pf_src_node`'s `rule`,
+//!   which carry a rule's number as the C writes it into the union, and an address operand's
+//!   `p`, which carries its count. The C leaves the high half of a `skip[i]` word as the
+//!   pointer's when it writes the 32-bit `nr`; the image writes the whole word (LZ's choice,
+//!   kept). [`PfiKifWire`]'s pointer words are zero where the C copies the kernel's addresses
+//!   out (decision 59, 5a-D4; `docs/OPENBSD_BUGS.md`).
 //!
 //! ## Redesign
 //! - N8.0d: moved here from `bsd`'s `sys/bsd/net/pfvar.rs`, which re-exports them under LZ's
@@ -86,12 +96,24 @@
 //!   checks of every structure's size, alignment and field offsets and of the 41 numbers, the
 //!   literals of the C header on LP64 (checked against it with clang; the three alignments
 //!   above excepted, as the deviation says).
+//! - N8.5a: the constants of LZ's `sys/net/pfvar.rs` that `bsd` still defines move here, one
+//!   definition for both pfs (`bsd`'s copies stay until N8.7's flip; `bsd`'s `<TESTS>` checks
+//!   that each equals this one). The five structures that are both an ioctl payload and a
+//!   kernel object (`PfAbi`'s dual types) split: their wire images are plain structures here
+//!   (`PfRuleWire`, `PfSrcNodeWire`, `PfiKifWire`, `PfStatusWire`, `PfQueuespecWire`, and the
+//!   parts they embed: `PfAddrWrapWire`, `PfRuleAddrWire`, `PfPoolWire`, `PfThreshold`,
+//!   `PfRuleUid`, `PfRuleGid`, ...), `abi_pod!` with the C's sizes and offsets checked at
+//!   compile time; the kernel's objects (`kernel::net::pf`) hold one or translate to and from
+//!   it. The `struct pfioc_*` that carry them and their `DIOC*` numbers move with pf's ioctl
+//!   (N8.5b).
 
 use crate::base::ioccom::{_io, _iow, _iowr};
 use crate::base::syslimits::PATH_MAX;
-use crate::base::types::{SaFamily, Time};
+use crate::base::types::{Pid, SaFamily, Time, Uid};
 use crate::net::if_::IFNAMSIZ;
+use crate::net::route::RTLABEL_LEN;
 use crate::netinet::in_::InAddr;
+use crate::netinet::tcp_fsm::TCP_NSTATES;
 use crate::netinet6::in6::In6Addr;
 
 /// `struct pf_addr`: a 128-bit address, IPv4 in the first word. The union of `v4`, `v6`,
@@ -998,6 +1020,2273 @@ crate::abi_pod!(PfiocSourceKill {
     rmstates: u32,
 });
 
+/// `PF_TCPS_PROXY_SRC`: synproxy state, talking to the client.
+pub const PF_TCPS_PROXY_SRC: u8 = TCP_NSTATES as u8;
+
+/// `PF_TCPS_PROXY_DST`: synproxy state, talking to the server.
+pub const PF_TCPS_PROXY_DST: u8 = TCP_NSTATES as u8 + 1;
+
+/// `PF_MD5_DIGEST_LENGTH`: the ruleset checksum's length.
+pub const PF_MD5_DIGEST_LENGTH: usize = 16;
+
+/// `PF_INOUT`: both directions.
+pub const PF_INOUT: u8 = 0;
+
+/// `PF_IN`.
+pub const PF_IN: u8 = 1;
+
+/// `PF_OUT`.
+pub const PF_OUT: u8 = 2;
+
+/// `PF_FWD`: forwarded (`ip_output` of a routed packet).
+pub const PF_FWD: u8 = 3;
+
+/// `PF_PASS`.
+pub const PF_PASS: u8 = 0;
+
+/// `PF_DROP`.
+pub const PF_DROP: u8 = 1;
+
+/// `PF_SCRUB`.
+pub const PF_SCRUB: u8 = 2;
+
+/// `PF_NOSCRUB`.
+pub const PF_NOSCRUB: u8 = 3;
+
+/// `PF_NAT`.
+pub const PF_NAT: u8 = 4;
+
+/// `PF_NONAT`.
+pub const PF_NONAT: u8 = 5;
+
+/// `PF_BINAT`.
+pub const PF_BINAT: u8 = 6;
+
+/// `PF_NOBINAT`.
+pub const PF_NOBINAT: u8 = 7;
+
+/// `PF_RDR`.
+pub const PF_RDR: u8 = 8;
+
+/// `PF_NORDR`.
+pub const PF_NORDR: u8 = 9;
+
+/// `PF_SYNPROXY_DROP`.
+pub const PF_SYNPROXY_DROP: u8 = 10;
+
+/// `PF_DEFER`.
+pub const PF_DEFER: u8 = 11;
+
+/// `PF_MATCH`.
+pub const PF_MATCH: u8 = 12;
+
+/// `PF_DIVERT`.
+pub const PF_DIVERT: u8 = 13;
+
+/// `PF_RT`.
+pub const PF_RT: u8 = 14;
+
+/// `PF_AFRT`.
+pub const PF_AFRT: u8 = 15;
+
+/// `PF_TRANS_RULESET`: a `pfioc_trans_e` for a ruleset.
+pub const PF_TRANS_RULESET: i32 = 0;
+
+/// `PF_TRANS_TABLE`: a `pfioc_trans_e` for the tables.
+pub const PF_TRANS_TABLE: i32 = 1;
+
+/// `PF_OP_NONE`.
+pub const PF_OP_NONE: u8 = 0;
+
+/// `PF_OP_IRG`: inside the range, exclusive (`><`).
+pub const PF_OP_IRG: u8 = 1;
+
+/// `PF_OP_EQ`.
+pub const PF_OP_EQ: u8 = 2;
+
+/// `PF_OP_NE`.
+pub const PF_OP_NE: u8 = 3;
+
+/// `PF_OP_LT`.
+pub const PF_OP_LT: u8 = 4;
+
+/// `PF_OP_LE`.
+pub const PF_OP_LE: u8 = 5;
+
+/// `PF_OP_GT`.
+pub const PF_OP_GT: u8 = 6;
+
+/// `PF_OP_GE`.
+pub const PF_OP_GE: u8 = 7;
+
+/// `PF_OP_XRG`: outside the range (`<>`).
+pub const PF_OP_XRG: u8 = 8;
+
+/// `PF_OP_RRG`: inside the range, inclusive (`:`).
+pub const PF_OP_RRG: u8 = 9;
+
+/// `PF_CHANGE_NONE`.
+pub const PF_CHANGE_NONE: u32 = 0;
+
+/// `PF_CHANGE_ADD_HEAD`.
+pub const PF_CHANGE_ADD_HEAD: u32 = 1;
+
+/// `PF_CHANGE_ADD_TAIL`.
+pub const PF_CHANGE_ADD_TAIL: u32 = 2;
+
+/// `PF_CHANGE_ADD_BEFORE`.
+pub const PF_CHANGE_ADD_BEFORE: u32 = 3;
+
+/// `PF_CHANGE_ADD_AFTER`.
+pub const PF_CHANGE_ADD_AFTER: u32 = 4;
+
+/// `PF_CHANGE_REMOVE`.
+pub const PF_CHANGE_REMOVE: u32 = 5;
+
+/// `PF_CHANGE_GET_TICKET`.
+pub const PF_CHANGE_GET_TICKET: u32 = 6;
+
+/// `PF_GET_NONE`.
+pub const PF_GET_NONE: u32 = 0;
+
+/// `PF_GET_CLR_CNTR`: clear the rule's counters while reading it.
+pub const PF_GET_CLR_CNTR: u32 = 1;
+
+/// `PF_SK_WIRE`: the state key as seen on the wire.
+pub const PF_SK_WIRE: usize = 0;
+
+/// `PF_SK_STACK`: the state key as seen by the stack.
+pub const PF_SK_STACK: usize = 1;
+
+/// `PF_SK_BOTH`.
+pub const PF_SK_BOTH: usize = 2;
+
+/// `PF_PEER_SRC`.
+pub const PF_PEER_SRC: i32 = 0;
+
+/// `PF_PEER_DST`.
+pub const PF_PEER_DST: i32 = 1;
+
+/// `PF_PEER_BOTH`.
+pub const PF_PEER_BOTH: i32 = 2;
+
+// PFTM_*: real indices into pf_rule.timeout[] come before PFTM_MAX, special cases
+// afterwards. See pf_state_expires().
+/// `PFTM_TCP_FIRST_PACKET`.
+pub const PFTM_TCP_FIRST_PACKET: usize = 0;
+
+/// `PFTM_TCP_OPENING`.
+pub const PFTM_TCP_OPENING: usize = 1;
+
+/// `PFTM_TCP_ESTABLISHED`.
+pub const PFTM_TCP_ESTABLISHED: usize = 2;
+
+/// `PFTM_TCP_CLOSING`.
+pub const PFTM_TCP_CLOSING: usize = 3;
+
+/// `PFTM_TCP_FIN_WAIT`.
+pub const PFTM_TCP_FIN_WAIT: usize = 4;
+
+/// `PFTM_TCP_CLOSED`.
+pub const PFTM_TCP_CLOSED: usize = 5;
+
+/// `PFTM_UDP_FIRST_PACKET`.
+pub const PFTM_UDP_FIRST_PACKET: usize = 6;
+
+/// `PFTM_UDP_SINGLE`.
+pub const PFTM_UDP_SINGLE: usize = 7;
+
+/// `PFTM_UDP_MULTIPLE`.
+pub const PFTM_UDP_MULTIPLE: usize = 8;
+
+/// `PFTM_ICMP_FIRST_PACKET`.
+pub const PFTM_ICMP_FIRST_PACKET: usize = 9;
+
+/// `PFTM_ICMP_ERROR_REPLY`.
+pub const PFTM_ICMP_ERROR_REPLY: usize = 10;
+
+/// `PFTM_OTHER_FIRST_PACKET`.
+pub const PFTM_OTHER_FIRST_PACKET: usize = 11;
+
+/// `PFTM_OTHER_SINGLE`.
+pub const PFTM_OTHER_SINGLE: usize = 12;
+
+/// `PFTM_OTHER_MULTIPLE`.
+pub const PFTM_OTHER_MULTIPLE: usize = 13;
+
+/// `PFTM_FRAG`.
+pub const PFTM_FRAG: usize = 14;
+
+/// `PFTM_INTERVAL`.
+pub const PFTM_INTERVAL: usize = 15;
+
+/// `PFTM_ADAPTIVE_START`.
+pub const PFTM_ADAPTIVE_START: usize = 16;
+
+/// `PFTM_ADAPTIVE_END`.
+pub const PFTM_ADAPTIVE_END: usize = 17;
+
+/// `PFTM_SRC_NODE`.
+pub const PFTM_SRC_NODE: usize = 18;
+
+/// `PFTM_TS_DIFF`.
+pub const PFTM_TS_DIFF: usize = 19;
+
+/// `PFTM_MAX`: the number of real timeouts.
+pub const PFTM_MAX: usize = 20;
+
+/// `PFTM_PURGE`: the state is to be purged.
+pub const PFTM_PURGE: usize = 21;
+
+/// `PFTM_UNLINKED`: the state is unlinked from the trees.
+pub const PFTM_UNLINKED: usize = 22;
+
+/// `PFTM_TCP_FIRST_PACKET_VAL`: first TCP packet.
+pub const PFTM_TCP_FIRST_PACKET_VAL: u32 = 120;
+
+/// `PFTM_TCP_OPENING_VAL`: no response yet.
+pub const PFTM_TCP_OPENING_VAL: u32 = 30;
+
+/// `PFTM_TCP_ESTABLISHED_VAL`: established.
+pub const PFTM_TCP_ESTABLISHED_VAL: u32 = 24 * 60 * 60;
+
+/// `PFTM_TCP_CLOSING_VAL`: half closed.
+pub const PFTM_TCP_CLOSING_VAL: u32 = 15 * 60;
+
+/// `PFTM_TCP_FIN_WAIT_VAL`: got both FINs.
+pub const PFTM_TCP_FIN_WAIT_VAL: u32 = 45;
+
+/// `PFTM_TCP_CLOSED_VAL`: got a RST.
+pub const PFTM_TCP_CLOSED_VAL: u32 = 90;
+
+/// `PFTM_UDP_FIRST_PACKET_VAL`: first UDP packet.
+pub const PFTM_UDP_FIRST_PACKET_VAL: u32 = 60;
+
+/// `PFTM_UDP_SINGLE_VAL`: unidirectional.
+pub const PFTM_UDP_SINGLE_VAL: u32 = 30;
+
+/// `PFTM_UDP_MULTIPLE_VAL`: bidirectional.
+pub const PFTM_UDP_MULTIPLE_VAL: u32 = 60;
+
+/// `PFTM_ICMP_FIRST_PACKET_VAL`: first ICMP packet.
+pub const PFTM_ICMP_FIRST_PACKET_VAL: u32 = 20;
+
+/// `PFTM_ICMP_ERROR_REPLY_VAL`: got error response.
+pub const PFTM_ICMP_ERROR_REPLY_VAL: u32 = 10;
+
+/// `PFTM_OTHER_FIRST_PACKET_VAL`: first packet.
+pub const PFTM_OTHER_FIRST_PACKET_VAL: u32 = 60;
+
+/// `PFTM_OTHER_SINGLE_VAL`: unidirectional.
+pub const PFTM_OTHER_SINGLE_VAL: u32 = 30;
+
+/// `PFTM_OTHER_MULTIPLE_VAL`: bidirectional.
+pub const PFTM_OTHER_MULTIPLE_VAL: u32 = 60;
+
+/// `PFTM_FRAG_VAL`: fragment expire.
+pub const PFTM_FRAG_VAL: u32 = 60;
+
+/// `PFTM_INTERVAL_VAL`: expire interval.
+pub const PFTM_INTERVAL_VAL: u32 = 10;
+
+/// `PFTM_SRC_NODE_VAL`: source tracking.
+pub const PFTM_SRC_NODE_VAL: u32 = 0;
+
+/// `PFTM_TS_DIFF_VAL`: allowed TS diff.
+pub const PFTM_TS_DIFF_VAL: u32 = 30;
+
+/// `PF_FRAG_STALE`: for each connection (combination of proto, src, dst, af) the number of
+/// fragments is limited. Over the `PFTM_FRAG` interval the average rate must be less than
+/// `PF_FRAG_STALE` fragments per second; otherwise older fragments are considered stale and
+/// are dropped.
+pub const PF_FRAG_STALE: u32 = 200;
+
+/// `PF_FRAG_ENTRY_POINTS`: limit the length of the fragment queue traversal; remember search
+/// entry points based on the fragment offset.
+pub const PF_FRAG_ENTRY_POINTS: usize = 16;
+
+/// `PF_FRAG_ENTRY_LIMIT`: the number of entries in the fragment queue must be limited to
+/// avoid DoS by linear searching. Instead of a global limit, use a limit per entry point; for
+/// large packets these sum up.
+pub const PF_FRAG_ENTRY_LIMIT: u8 = 64;
+
+/// `PF_NOPFROUTE`.
+pub const PF_NOPFROUTE: u8 = 0;
+
+/// `PF_ROUTETO`.
+pub const PF_ROUTETO: u8 = 1;
+
+/// `PF_DUPTO`.
+pub const PF_DUPTO: u8 = 2;
+
+/// `PF_REPLYTO`.
+pub const PF_REPLYTO: u8 = 3;
+
+/// `PF_LIMIT_STATES`.
+pub const PF_LIMIT_STATES: usize = 0;
+
+/// `PF_LIMIT_SRC_NODES`.
+pub const PF_LIMIT_SRC_NODES: usize = 1;
+
+/// `PF_LIMIT_FRAGS`.
+pub const PF_LIMIT_FRAGS: usize = 2;
+
+/// `PF_LIMIT_TABLES`.
+pub const PF_LIMIT_TABLES: usize = 3;
+
+/// `PF_LIMIT_TABLE_ENTRIES`.
+pub const PF_LIMIT_TABLE_ENTRIES: usize = 4;
+
+/// `PF_LIMIT_PKTDELAY_PKTS`.
+pub const PF_LIMIT_PKTDELAY_PKTS: usize = 5;
+
+/// `PF_LIMIT_ANCHORS`.
+pub const PF_LIMIT_ANCHORS: usize = 6;
+
+/// `PF_LIMIT_MAX`.
+pub const PF_LIMIT_MAX: usize = 7;
+
+/// `PF_POOL_IDMASK`.
+pub const PF_POOL_IDMASK: u8 = 0x0f;
+
+/// `PF_POOL_NONE`.
+pub const PF_POOL_NONE: u8 = 0;
+
+/// `PF_POOL_BITMASK`.
+pub const PF_POOL_BITMASK: u8 = 1;
+
+/// `PF_POOL_RANDOM`.
+pub const PF_POOL_RANDOM: u8 = 2;
+
+/// `PF_POOL_SRCHASH`.
+pub const PF_POOL_SRCHASH: u8 = 3;
+
+/// `PF_POOL_ROUNDROBIN`.
+pub const PF_POOL_ROUNDROBIN: u8 = 4;
+
+/// `PF_POOL_LEASTSTATES`.
+pub const PF_POOL_LEASTSTATES: u8 = 5;
+
+/// `PF_ADDR_ADDRMASK`.
+pub const PF_ADDR_ADDRMASK: u8 = 0;
+
+/// `PF_ADDR_NOROUTE`.
+pub const PF_ADDR_NOROUTE: u8 = 1;
+
+/// `PF_ADDR_DYNIFTL`.
+pub const PF_ADDR_DYNIFTL: u8 = 2;
+
+/// `PF_ADDR_TABLE`.
+pub const PF_ADDR_TABLE: u8 = 3;
+
+/// `PF_ADDR_RTLABEL`.
+pub const PF_ADDR_RTLABEL: u8 = 4;
+
+/// `PF_ADDR_URPFFAILED`.
+pub const PF_ADDR_URPFFAILED: u8 = 5;
+
+/// `PF_ADDR_RANGE`.
+pub const PF_ADDR_RANGE: u8 = 6;
+
+/// `PF_ADDR_NONE`.
+pub const PF_ADDR_NONE: u8 = 7;
+
+/// `PF_POOL_TYPEMASK`.
+pub const PF_POOL_TYPEMASK: u8 = 0x0f;
+
+/// `PF_POOL_STICKYADDR`.
+pub const PF_POOL_STICKYADDR: u8 = 0x20;
+
+/// `PF_WSCALE_FLAG`.
+pub const PF_WSCALE_FLAG: u8 = 0x80;
+
+/// `PF_WSCALE_MASK`.
+pub const PF_WSCALE_MASK: u8 = 0x0f;
+
+/// `PF_LOG`.
+pub const PF_LOG: u8 = 0x01;
+
+/// `PF_LOG_ALL`.
+pub const PF_LOG_ALL: u8 = 0x02;
+
+/// `PF_LOG_USER`.
+pub const PF_LOG_USER: u8 = 0x04;
+
+/// `PF_LOG_FORCE`.
+pub const PF_LOG_FORCE: u8 = 0x08;
+
+/// `PF_LOG_MATCHES`.
+pub const PF_LOG_MATCHES: u8 = 0x10;
+
+/// `PFI_AFLAG_NETWORK`.
+pub const PFI_AFLAG_NETWORK: u8 = 0x01;
+
+/// `PFI_AFLAG_BROADCAST`.
+pub const PFI_AFLAG_BROADCAST: u8 = 0x02;
+
+/// `PFI_AFLAG_PEER`.
+pub const PFI_AFLAG_PEER: u8 = 0x04;
+
+/// `PFI_AFLAG_MODEMASK`.
+pub const PFI_AFLAG_MODEMASK: u8 = 0x07;
+
+/// `PFI_AFLAG_NOALIAS`.
+pub const PFI_AFLAG_NOALIAS: u8 = 0x08;
+
+/// `PF_DEBUGNAME`.
+pub const PF_DEBUGNAME: &str = "pf: ";
+
+/// `PF_THRESHOLD_MULT`.
+pub const PF_THRESHOLD_MULT: u32 = 1000;
+
+/// `PF_THRESHOLD_MAX`.
+pub const PF_THRESHOLD_MAX: u32 = 0xffff_ffff / PF_THRESHOLD_MULT;
+
+/// `PF_OSFP_ANY`.
+pub const PF_OSFP_ANY: PfOsfp = 0;
+
+/// `PF_OSFP_UNKNOWN`.
+pub const PF_OSFP_UNKNOWN: PfOsfp = -1i32 as u32;
+
+/// `PF_OSFP_NOMATCH`.
+pub const PF_OSFP_NOMATCH: PfOsfp = -2i32 as u32;
+
+/// `PF_OSFP_EXPANDED`: expanded entry.
+pub const PF_OSFP_EXPANDED: i32 = 0x001;
+
+/// `PF_OSFP_GENERIC`: generic signature.
+pub const PF_OSFP_GENERIC: i32 = 0x002;
+
+/// `PF_OSFP_NODETAIL`: no p0f details.
+pub const PF_OSFP_NODETAIL: i32 = 0x004;
+
+/// `_FP_RESERVED_BIT`: for the special negative values.
+pub const FP_RESERVED_BIT: u32 = 1;
+
+/// `_FP_UNUSED_BITS`.
+pub const FP_UNUSED_BITS: u32 = 1;
+
+/// `_FP_CLASS_BITS`: OS class (Windows, Linux).
+pub const FP_CLASS_BITS: u32 = 10;
+
+/// `_FP_VERSION_BITS`: OS version (95, 98, NT, 2.4.54, 3.2).
+pub const FP_VERSION_BITS: u32 = 10;
+
+/// `_FP_SUBTYPE_BITS`: patch level (NT SP4, SP3, ECN patch).
+pub const FP_SUBTYPE_BITS: u32 = 10;
+
+/// `PF_OSFP_WSIZE_MOD`: window modulus.
+pub const PF_OSFP_WSIZE_MOD: u16 = 0x0001;
+
+/// `PF_OSFP_WSIZE_DC`: window don't care.
+pub const PF_OSFP_WSIZE_DC: u16 = 0x0002;
+
+/// `PF_OSFP_WSIZE_MSS`: window multiple of MSS.
+pub const PF_OSFP_WSIZE_MSS: u16 = 0x0004;
+
+/// `PF_OSFP_WSIZE_MTU`: window multiple of MTU.
+pub const PF_OSFP_WSIZE_MTU: u16 = 0x0008;
+
+/// `PF_OSFP_PSIZE_MOD`: packet size modulus.
+pub const PF_OSFP_PSIZE_MOD: u16 = 0x0010;
+
+/// `PF_OSFP_PSIZE_DC`: packet size don't care.
+pub const PF_OSFP_PSIZE_DC: u16 = 0x0020;
+
+/// `PF_OSFP_WSCALE`: TCP window scaling.
+pub const PF_OSFP_WSCALE: u16 = 0x0040;
+
+/// `PF_OSFP_WSCALE_MOD`: TCP window scale modulus.
+pub const PF_OSFP_WSCALE_MOD: u16 = 0x0080;
+
+/// `PF_OSFP_WSCALE_DC`: TCP window scale don't care.
+pub const PF_OSFP_WSCALE_DC: u16 = 0x0100;
+
+/// `PF_OSFP_MSS`: TCP MSS.
+pub const PF_OSFP_MSS: u16 = 0x0200;
+
+/// `PF_OSFP_MSS_MOD`: TCP MSS modulus.
+pub const PF_OSFP_MSS_MOD: u16 = 0x0400;
+
+/// `PF_OSFP_MSS_DC`: TCP MSS don't care.
+pub const PF_OSFP_MSS_DC: u16 = 0x0800;
+
+/// `PF_OSFP_DF`: IPv4 don't fragment bit.
+pub const PF_OSFP_DF: u16 = 0x1000;
+
+/// `PF_OSFP_TS0`: zero timestamp.
+pub const PF_OSFP_TS0: u16 = 0x2000;
+
+/// `PF_OSFP_INET6`: IPv6.
+pub const PF_OSFP_INET6: u16 = 0x4000;
+
+/// `PF_OSFP_MAXTTL_OFFSET`.
+pub const PF_OSFP_MAXTTL_OFFSET: u8 = 40;
+
+/// `PF_OSFP_TCPOPT_NOP`: TCP NOP option.
+pub const PF_OSFP_TCPOPT_NOP: u64 = 0x0;
+
+/// `PF_OSFP_TCPOPT_WSCALE`: TCP window scaling option.
+pub const PF_OSFP_TCPOPT_WSCALE: u64 = 0x1;
+
+/// `PF_OSFP_TCPOPT_MSS`: TCP max segment size option.
+pub const PF_OSFP_TCPOPT_MSS: u64 = 0x2;
+
+/// `PF_OSFP_TCPOPT_SACK`: TCP SACK OK option.
+pub const PF_OSFP_TCPOPT_SACK: u64 = 0x3;
+
+/// `PF_OSFP_TCPOPT_TS`: TCP timestamp option.
+pub const PF_OSFP_TCPOPT_TS: u64 = 0x4;
+
+/// `PF_OSFP_TCPOPT_BITS`: bits used by each option.
+pub const PF_OSFP_TCPOPT_BITS: u32 = 3;
+
+/// `PF_OSFP_MAX_OPTS`.
+pub const PF_OSFP_MAX_OPTS: usize = (PfTcpopts::BITS / PF_OSFP_TCPOPT_BITS) as usize;
+
+/// `PF_ANCHOR_STACK_MAX`.
+pub const PF_ANCHOR_STACK_MAX: usize = 64;
+
+/// `PF_ANCHOR_MAXPATH`.
+pub const PF_ANCHOR_MAXPATH: usize = PATH_MAX - PF_ANCHOR_NAME_SIZE - 1;
+
+/// `PF_ANCHOR_HIWAT`.
+pub const PF_ANCHOR_HIWAT: u32 = 512;
+
+/// `PF_OPTIMIZER_TABLE_PFX`.
+pub const PF_OPTIMIZER_TABLE_PFX: &[u8] = b"__automatic_";
+
+/// `PF_LIMITER_NOMATCH`.
+pub const PF_LIMITER_NOMATCH: i32 = 0;
+
+/// `PF_LIMITER_BLOCK`.
+pub const PF_LIMITER_BLOCK: i32 = 1;
+
+/// `PF_LIMITER_DEFAULT`.
+pub const PF_LIMITER_DEFAULT: i32 = PF_LIMITER_BLOCK;
+
+/// `PF_SKIP_IFP`.
+pub const PF_SKIP_IFP: usize = 0;
+
+/// `PF_SKIP_DIR`.
+pub const PF_SKIP_DIR: usize = 1;
+
+/// `PF_SKIP_RDOM`.
+pub const PF_SKIP_RDOM: usize = 2;
+
+/// `PF_SKIP_AF`.
+pub const PF_SKIP_AF: usize = 3;
+
+/// `PF_SKIP_PROTO`.
+pub const PF_SKIP_PROTO: usize = 4;
+
+/// `PF_SKIP_SRC_ADDR`.
+pub const PF_SKIP_SRC_ADDR: usize = 5;
+
+/// `PF_SKIP_DST_ADDR`.
+pub const PF_SKIP_DST_ADDR: usize = 6;
+
+/// `PF_SKIP_SRC_PORT`.
+pub const PF_SKIP_SRC_PORT: usize = 7;
+
+/// `PF_SKIP_DST_PORT`.
+pub const PF_SKIP_DST_PORT: usize = 8;
+
+/// `PF_SKIP_COUNT`.
+pub const PF_SKIP_COUNT: usize = 9;
+
+/// `PF_RULE_LABEL_SIZE`.
+pub const PF_RULE_LABEL_SIZE: usize = 64;
+
+/// `PF_QNAME_SIZE`.
+pub const PF_QNAME_SIZE: usize = 64;
+
+/// `PF_TAG_NAME_SIZE`.
+pub const PF_TAG_NAME_SIZE: usize = 64;
+
+/// `PF_STATE_NORMAL`.
+pub const PF_STATE_NORMAL: u8 = 0x1;
+
+/// `PF_STATE_MODULATE`.
+pub const PF_STATE_MODULATE: u8 = 0x2;
+
+/// `PF_STATE_SYNPROXY`.
+pub const PF_STATE_SYNPROXY: u8 = 0x3;
+
+/// `PF_FLUSH`.
+pub const PF_FLUSH: u8 = 0x01;
+
+/// `PF_FLUSH_GLOBAL`.
+pub const PF_FLUSH_GLOBAL: u8 = 0x02;
+
+/// `PFRULE_DROP`.
+pub const PFRULE_DROP: u32 = 0x0000;
+
+/// `PFRULE_RETURNRST`.
+pub const PFRULE_RETURNRST: u32 = 0x0001;
+
+/// `PFRULE_FRAGMENT`.
+pub const PFRULE_FRAGMENT: u32 = 0x0002;
+
+/// `PFRULE_RETURNICMP`.
+pub const PFRULE_RETURNICMP: u32 = 0x0004;
+
+/// `PFRULE_RETURN`.
+pub const PFRULE_RETURN: u32 = 0x0008;
+
+/// `PFRULE_NOSYNC`.
+pub const PFRULE_NOSYNC: u32 = 0x0010;
+
+/// `PFRULE_SRCTRACK`: track source states.
+pub const PFRULE_SRCTRACK: u32 = 0x0020;
+
+/// `PFRULE_RULESRCTRACK`: per rule.
+pub const PFRULE_RULESRCTRACK: u32 = 0x0040;
+
+/// `PFRULE_SETDELAY`.
+pub const PFRULE_SETDELAY: u32 = 0x0080;
+
+/// `PFRULE_IFBOUND`: if-bound.
+pub const PFRULE_IFBOUND: u32 = 0x0001_0000;
+
+/// `PFRULE_STATESLOPPY`: sloppy state tracking.
+pub const PFRULE_STATESLOPPY: u32 = 0x0002_0000;
+
+/// `PFRULE_PFLOW`.
+pub const PFRULE_PFLOW: u32 = 0x0004_0000;
+
+/// `PFRULE_ONCE`: one shot rule.
+pub const PFRULE_ONCE: u32 = 0x0010_0000;
+
+/// `PFRULE_AFTO`: af-to rule.
+pub const PFRULE_AFTO: u32 = 0x0020_0000;
+
+/// `PFRULE_EXPIRED`: one shot rule hit by a packet.
+pub const PFRULE_EXPIRED: u32 = 0x0040_0000;
+
+/// `PFSTATE_HIWAT`: default state table size.
+pub const PFSTATE_HIWAT: u32 = 100_000;
+
+/// `PFSTATE_ADAPT_START`: default adaptive timeout start.
+pub const PFSTATE_ADAPT_START: u32 = 60_000;
+
+/// `PFSTATE_ADAPT_END`: default adaptive timeout end.
+pub const PFSTATE_ADAPT_END: u32 = 120_000;
+
+/// `PF_PKTDELAY_MAXPKTS`: max number of packets held in the delay queue.
+pub const PF_PKTDELAY_MAXPKTS: u32 = 10_000;
+
+/// `enum pf_sn_types`.
+pub type PfSnTypes = usize;
+
+/// `PF_SN_NONE`.
+pub const PF_SN_NONE: PfSnTypes = 0;
+
+/// `PF_SN_NAT`.
+pub const PF_SN_NAT: PfSnTypes = 1;
+
+/// `PF_SN_RDR`.
+pub const PF_SN_RDR: PfSnTypes = 2;
+
+/// `PF_SN_ROUTE`.
+pub const PF_SN_ROUTE: PfSnTypes = 3;
+
+/// `PF_SN_MAX`.
+pub const PF_SN_MAX: PfSnTypes = 4;
+
+/// `PFSNODE_HIWAT`: default source node table size.
+pub const PFSNODE_HIWAT: u32 = 10_000;
+
+/// `PFSS_TIMESTAMP`: modulate timestamp.
+pub const PFSS_TIMESTAMP: u16 = 0x0001;
+
+/// `PFSS_PAWS`: stricter PAWS checks.
+pub const PFSS_PAWS: u16 = 0x0010;
+
+/// `PFSS_PAWS_IDLED`: was idle too long, no PAWS.
+pub const PFSS_PAWS_IDLED: u16 = 0x0020;
+
+/// `PFSS_DATA_TS`: timestamp on data packets.
+pub const PFSS_DATA_TS: u16 = 0x0040;
+
+/// `PFSS_DATA_NOTS`: no timestamp on data packets.
+pub const PFSS_DATA_NOTS: u16 = 0x0080;
+
+/// `PFSTATE_ALLOWOPTS`.
+pub const PFSTATE_ALLOWOPTS: u16 = 0x0001;
+
+/// `PFSTATE_SLOPPY`.
+pub const PFSTATE_SLOPPY: u16 = 0x0002;
+
+/// `PFSTATE_PFLOW`.
+pub const PFSTATE_PFLOW: u16 = 0x0004;
+
+/// `PFSTATE_NOSYNC`.
+pub const PFSTATE_NOSYNC: u16 = 0x0008;
+
+/// `PFSTATE_ACK`.
+pub const PFSTATE_ACK: u16 = 0x0010;
+
+/// `PFSTATE_NODF`.
+pub const PFSTATE_NODF: u16 = 0x0020;
+
+/// `PFSTATE_SETTOS`.
+pub const PFSTATE_SETTOS: u16 = 0x0040;
+
+/// `PFSTATE_RANDOMID`.
+pub const PFSTATE_RANDOMID: u16 = 0x0080;
+
+/// `PFSTATE_SCRUB_TCP`.
+pub const PFSTATE_SCRUB_TCP: u16 = 0x0100;
+
+/// `PFSTATE_SETPRIO`.
+pub const PFSTATE_SETPRIO: u16 = 0x0200;
+
+/// `PFSTATE_INP_UNLINKED`.
+pub const PFSTATE_INP_UNLINKED: u16 = 0x0400;
+
+/// `PFSTATE_SCRUBMASK`.
+pub const PFSTATE_SCRUBMASK: u16 = PFSTATE_NODF | PFSTATE_RANDOMID | PFSTATE_SCRUB_TCP;
+
+/// `PFSTATE_SETMASK`.
+pub const PFSTATE_SETMASK: u16 = PFSTATE_SETTOS | PFSTATE_SETPRIO;
+
+/// `PFSYNC_SCRUB_FLAG_VALID`.
+pub const PFSYNC_SCRUB_FLAG_VALID: u8 = 0x01;
+
+/// `PFSYNC_FLAG_SRCNODE`.
+pub const PFSYNC_FLAG_SRCNODE: u8 = 0x04;
+
+/// `PFSYNC_FLAG_NATSRCNODE`.
+pub const PFSYNC_FLAG_NATSRCNODE: u8 = 0x08;
+
+/// `PF_RESERVED_ANCHOR`.
+pub const PF_RESERVED_ANCHOR: &[u8] = b"_pf";
+
+/// `PFR_TFLAG_PERSIST`.
+pub const PFR_TFLAG_PERSIST: u32 = 0x0000_0001;
+
+/// `PFR_TFLAG_CONST`.
+pub const PFR_TFLAG_CONST: u32 = 0x0000_0002;
+
+/// `PFR_TFLAG_ACTIVE`.
+pub const PFR_TFLAG_ACTIVE: u32 = 0x0000_0004;
+
+/// `PFR_TFLAG_INACTIVE`.
+pub const PFR_TFLAG_INACTIVE: u32 = 0x0000_0008;
+
+/// `PFR_TFLAG_REFERENCED`.
+pub const PFR_TFLAG_REFERENCED: u32 = 0x0000_0010;
+
+/// `PFR_TFLAG_REFDANCHOR`.
+pub const PFR_TFLAG_REFDANCHOR: u32 = 0x0000_0020;
+
+/// `PFR_TFLAG_COUNTERS`.
+pub const PFR_TFLAG_COUNTERS: u32 = 0x0000_0040;
+
+/// `PFR_TFLAG_USRMASK`.
+pub const PFR_TFLAG_USRMASK: u32 = 0x0000_0043;
+
+/// `PFR_TFLAG_SETMASK`.
+pub const PFR_TFLAG_SETMASK: u32 = 0x0000_003C;
+
+/// `PFR_TFLAG_ALLMASK`.
+pub const PFR_TFLAG_ALLMASK: u32 = 0x0000_007F;
+
+/// `PFR_FB_NONE`.
+pub const PFR_FB_NONE: u8 = 0;
+
+/// `PFR_FB_MATCH`.
+pub const PFR_FB_MATCH: u8 = 1;
+
+/// `PFR_FB_ADDED`.
+pub const PFR_FB_ADDED: u8 = 2;
+
+/// `PFR_FB_DELETED`.
+pub const PFR_FB_DELETED: u8 = 3;
+
+/// `PFR_FB_CHANGED`.
+pub const PFR_FB_CHANGED: u8 = 4;
+
+/// `PFR_FB_CLEARED`.
+pub const PFR_FB_CLEARED: u8 = 5;
+
+/// `PFR_FB_DUPLICATE`.
+pub const PFR_FB_DUPLICATE: u8 = 6;
+
+/// `PFR_FB_NOTMATCH`.
+pub const PFR_FB_NOTMATCH: u8 = 7;
+
+/// `PFR_FB_CONFLICT`.
+pub const PFR_FB_CONFLICT: u8 = 8;
+
+/// `PFR_FB_NOCOUNT`.
+pub const PFR_FB_NOCOUNT: u8 = 9;
+
+/// `PFR_FB_MAX`.
+pub const PFR_FB_MAX: u8 = 10;
+
+/// `PFR_REFCNT_RULE`.
+pub const PFR_REFCNT_RULE: usize = 0;
+
+/// `PFR_REFCNT_ANCHOR`.
+pub const PFR_REFCNT_ANCHOR: usize = 1;
+
+/// `PFR_REFCNT_MAX`.
+pub const PFR_REFCNT_MAX: usize = 2;
+
+/// `PFRKE_FLAG_NOT`.
+pub const PFRKE_FLAG_NOT: u8 = 0x01;
+
+/// `PFRKE_FLAG_MARK`.
+pub const PFRKE_FLAG_MARK: u8 = 0x02;
+
+/// `PFRKE_PLAIN`.
+pub const PFRKE_PLAIN: u8 = 0;
+
+/// `PFRKE_ROUTE`.
+pub const PFRKE_ROUTE: u8 = 1;
+
+/// `PFRKE_COST`.
+pub const PFRKE_COST: u8 = 2;
+
+/// `PFRKE_MAX`.
+pub const PFRKE_MAX: u8 = 3;
+
+/// `enum pfi_kif_refs`.
+pub type PfiKifRefs = i32;
+
+/// `PFI_KIF_REF_NONE`.
+pub const PFI_KIF_REF_NONE: PfiKifRefs = 0;
+
+/// `PFI_KIF_REF_STATE`.
+pub const PFI_KIF_REF_STATE: PfiKifRefs = 1;
+
+/// `PFI_KIF_REF_RULE`.
+pub const PFI_KIF_REF_RULE: PfiKifRefs = 2;
+
+/// `PFI_KIF_REF_ROUTE`.
+pub const PFI_KIF_REF_ROUTE: PfiKifRefs = 3;
+
+/// `PFI_KIF_REF_SRCNODE`.
+pub const PFI_KIF_REF_SRCNODE: PfiKifRefs = 4;
+
+/// `PFI_KIF_REF_FLAG`.
+pub const PFI_KIF_REF_FLAG: PfiKifRefs = 5;
+
+/// `PFI_IFLAG_SKIP`: skip filtering on interface.
+pub const PFI_IFLAG_SKIP: i32 = 0x0100;
+
+/// `PFI_IFLAG_ANY`: match any non-loopback interface.
+pub const PFI_IFLAG_ANY: i32 = 0x0200;
+
+/// `PF_DPORT_RANGE`: dest port uses range.
+pub const PF_DPORT_RANGE: u8 = 0x01;
+
+/// `PF_RPORT_RANGE`: RDR'ed port uses range.
+pub const PF_RPORT_RANGE: u8 = 0x02;
+
+/// `PFRES_MATCH`: explicit match of a rule.
+pub const PFRES_MATCH: u16 = 0;
+
+/// `PFRES_BADOFF`: bad offset for pull_hdr.
+pub const PFRES_BADOFF: u16 = 1;
+
+/// `PFRES_FRAG`: dropping following fragment.
+pub const PFRES_FRAG: u16 = 2;
+
+/// `PFRES_SHORT`: dropping short packet.
+pub const PFRES_SHORT: u16 = 3;
+
+/// `PFRES_NORM`: dropping by normalizer.
+pub const PFRES_NORM: u16 = 4;
+
+/// `PFRES_MEMORY`: dropped due to lacking mem.
+pub const PFRES_MEMORY: u16 = 5;
+
+/// `PFRES_TS`: bad TCP timestamp (RFC1323).
+pub const PFRES_TS: u16 = 6;
+
+/// `PFRES_CONGEST`: congestion.
+pub const PFRES_CONGEST: u16 = 7;
+
+/// `PFRES_IPOPTIONS`: IP option.
+pub const PFRES_IPOPTIONS: u16 = 8;
+
+/// `PFRES_PROTCKSUM`: protocol checksum invalid.
+pub const PFRES_PROTCKSUM: u16 = 9;
+
+/// `PFRES_BADSTATE`: state mismatch.
+pub const PFRES_BADSTATE: u16 = 10;
+
+/// `PFRES_STATEINS`: state insertion failure.
+pub const PFRES_STATEINS: u16 = 11;
+
+/// `PFRES_MAXSTATES`: state limit.
+pub const PFRES_MAXSTATES: u16 = 12;
+
+/// `PFRES_SRCLIMIT`: source node/conn limit.
+pub const PFRES_SRCLIMIT: u16 = 13;
+
+/// `PFRES_SYNPROXY`: SYN proxy.
+pub const PFRES_SYNPROXY: u16 = 14;
+
+/// `PFRES_TRANSLATE`: no translation address available.
+pub const PFRES_TRANSLATE: u16 = 15;
+
+/// `PFRES_NOROUTE`: no route found for PBR action.
+pub const PFRES_NOROUTE: u16 = 16;
+
+/// `PFRES_MAX`: total + 1.
+pub const PFRES_MAX: usize = 17;
+
+/// `PFRES_NAMES`.
+pub const PFRES_NAMES: [&str; PFRES_MAX] = [
+    "match",
+    "bad-offset",
+    "fragment",
+    "short",
+    "normalize",
+    "memory",
+    "bad-timestamp",
+    "congestion",
+    "ip-option",
+    "proto-cksum",
+    "state-mismatch",
+    "state-insert",
+    "state-limit",
+    "src-limit",
+    "synproxy",
+    "translate",
+    "no-route",
+];
+
+/// `LCNT_STATES`: states.
+pub const LCNT_STATES: usize = 0;
+
+/// `LCNT_SRCSTATES`: max-src-states.
+pub const LCNT_SRCSTATES: usize = 1;
+
+/// `LCNT_SRCNODES`: max-src-nodes.
+pub const LCNT_SRCNODES: usize = 2;
+
+/// `LCNT_SRCCONN`: max-src-conn.
+pub const LCNT_SRCCONN: usize = 3;
+
+/// `LCNT_SRCCONNRATE`: max-src-conn-rate.
+pub const LCNT_SRCCONNRATE: usize = 4;
+
+/// `LCNT_OVERLOAD_TABLE`: entry added to overload table.
+pub const LCNT_OVERLOAD_TABLE: usize = 5;
+
+/// `LCNT_OVERLOAD_FLUSH`: state entries flushed.
+pub const LCNT_OVERLOAD_FLUSH: usize = 6;
+
+/// `LCNT_SYNFLOODS`: synfloods detected.
+pub const LCNT_SYNFLOODS: usize = 7;
+
+/// `LCNT_SYNCOOKIES_SENT`: syncookies sent.
+pub const LCNT_SYNCOOKIES_SENT: usize = 8;
+
+/// `LCNT_SYNCOOKIES_VALID`: syncookies validated.
+pub const LCNT_SYNCOOKIES_VALID: usize = 9;
+
+/// `LCNT_MAX`: total + 1.
+pub const LCNT_MAX: usize = 10;
+
+/// `PFUDPS_NO_TRAFFIC`.
+pub const PFUDPS_NO_TRAFFIC: u8 = 0;
+
+/// `PFUDPS_SINGLE`.
+pub const PFUDPS_SINGLE: u8 = 1;
+
+/// `PFUDPS_MULTIPLE`.
+pub const PFUDPS_MULTIPLE: u8 = 2;
+
+/// `PFUDPS_NSTATES`: number of state levels.
+pub const PFUDPS_NSTATES: u8 = 3;
+
+/// `PFOTHERS_NO_TRAFFIC`.
+pub const PFOTHERS_NO_TRAFFIC: u8 = 0;
+
+/// `PFOTHERS_SINGLE`.
+pub const PFOTHERS_SINGLE: u8 = 1;
+
+/// `PFOTHERS_MULTIPLE`.
+pub const PFOTHERS_MULTIPLE: u8 = 2;
+
+/// `PFOTHERS_NSTATES`: number of state levels.
+pub const PFOTHERS_NSTATES: u8 = 3;
+
+/// `FCNT_STATE_SEARCH`.
+pub const FCNT_STATE_SEARCH: usize = 0;
+
+/// `FCNT_STATE_INSERT`.
+pub const FCNT_STATE_INSERT: usize = 1;
+
+/// `FCNT_STATE_REMOVALS`.
+pub const FCNT_STATE_REMOVALS: usize = 2;
+
+/// `FCNT_MAX`.
+pub const FCNT_MAX: usize = 3;
+
+/// `SCNT_SRC_NODE_SEARCH`.
+pub const SCNT_SRC_NODE_SEARCH: usize = 0;
+
+/// `SCNT_SRC_NODE_INSERT`.
+pub const SCNT_SRC_NODE_INSERT: usize = 1;
+
+/// `SCNT_SRC_NODE_REMOVALS`.
+pub const SCNT_SRC_NODE_REMOVALS: usize = 2;
+
+/// `SCNT_MAX`.
+pub const SCNT_MAX: usize = 3;
+
+/// `NCNT_FRAG_SEARCH`.
+pub const NCNT_FRAG_SEARCH: usize = 0;
+
+/// `NCNT_FRAG_INSERT`.
+pub const NCNT_FRAG_INSERT: usize = 1;
+
+/// `NCNT_FRAG_REMOVALS`.
+pub const NCNT_FRAG_REMOVALS: usize = 2;
+
+/// `NCNT_MAX`.
+pub const NCNT_MAX: usize = 3;
+
+/// `PF_REASS_ENABLED`.
+pub const PF_REASS_ENABLED: u32 = 0x01;
+
+/// `PF_REASS_NODF`.
+pub const PF_REASS_NODF: u32 = 0x02;
+
+/// `PF_SYNCOOKIES_NEVER`.
+pub const PF_SYNCOOKIES_NEVER: u8 = 0;
+
+/// `PF_SYNCOOKIES_ALWAYS`.
+pub const PF_SYNCOOKIES_ALWAYS: u8 = 1;
+
+/// `PF_SYNCOOKIES_ADAPTIVE`.
+pub const PF_SYNCOOKIES_ADAPTIVE: u8 = 2;
+
+/// `PF_SYNCOOKIES_MODE_MAX`.
+pub const PF_SYNCOOKIES_MODE_MAX: u8 = PF_SYNCOOKIES_ADAPTIVE;
+
+/// `PF_SYNCOOKIES_HIWATPCT`.
+pub const PF_SYNCOOKIES_HIWATPCT: u32 = 25;
+
+/// `PF_SYNCOOKIES_LOWATPCT`.
+pub const PF_SYNCOOKIES_LOWATPCT: u32 = PF_SYNCOOKIES_HIWATPCT / 2;
+
+/// `PF_PRIO_ZERO`: match "prio 0" packets.
+pub const PF_PRIO_ZERO: u8 = 0xff;
+
+/// `PFQS_FLOWQUEUE`.
+pub const PFQS_FLOWQUEUE: u32 = 0x0001;
+
+/// `PFQS_ROOTCLASS`.
+pub const PFQS_ROOTCLASS: u32 = 0x0002;
+
+/// `PFQS_DEFAULT`: maps to `HFSC_DEFAULTCLASS`.
+pub const PFQS_DEFAULT: u32 = 0x1000;
+
+/// `PF_DIVERT_NONE`.
+pub const PF_DIVERT_NONE: u8 = 0;
+
+/// `PF_DIVERT_TO`.
+pub const PF_DIVERT_TO: u8 = 1;
+
+/// `PF_DIVERT_REPLY`.
+pub const PF_DIVERT_REPLY: u8 = 2;
+
+/// `PF_DIVERT_PACKET`.
+pub const PF_DIVERT_PACKET: u8 = 3;
+
+/// `PFR_KTABLE_HIWAT`: number of tables.
+pub const PFR_KTABLE_HIWAT: u32 = 1000;
+
+/// `PFR_KENTRY_HIWAT`: number of table entries.
+pub const PFR_KENTRY_HIWAT: u32 = 200_000;
+
+/// `PFR_KENTRY_HIWAT_SMALL`: number of entries for tiny hosts.
+pub const PFR_KENTRY_HIWAT_SMALL: u32 = 100_000;
+
+/// `PFR_FLAG_DUMMY`.
+pub const PFR_FLAG_DUMMY: i32 = 0x0000_0002;
+
+/// `PFR_FLAG_FEEDBACK`.
+pub const PFR_FLAG_FEEDBACK: i32 = 0x0000_0004;
+
+/// `PFR_FLAG_CLSTATS`.
+pub const PFR_FLAG_CLSTATS: i32 = 0x0000_0008;
+
+/// `PFR_FLAG_ADDRSTOO`.
+pub const PFR_FLAG_ADDRSTOO: i32 = 0x0000_0010;
+
+/// `PFR_FLAG_REPLACE`.
+pub const PFR_FLAG_REPLACE: i32 = 0x0000_0020;
+
+/// `PFR_FLAG_ALLRSETS`.
+pub const PFR_FLAG_ALLRSETS: i32 = 0x0000_0040;
+
+/// `PFR_FLAG_ALLMASK`.
+pub const PFR_FLAG_ALLMASK: i32 = 0x0000_007F;
+
+/// `PFR_FLAG_USERIOCTL`.
+pub const PFR_FLAG_USERIOCTL: i32 = 0x1000_0000;
+
+/// `struct pf_addr_wrap`'s union `v`: an address and mask, an interface name, a table name, a
+/// route label name or a route label id, by the wrap's `type`. Its 32 bytes; the members are
+/// methods.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfAddrWrapV {
+    /// The union's bytes.
+    pub bytes: [u8; 32],
+}
+
+crate::abi_pod!(PfAddrWrapV { bytes: [u8; 32] });
+
+impl PfAddrWrapV {
+    /// `v.a.addr`.
+    pub fn addr(&self) -> PfAddr {
+        let mut a = PfAddr::zeroed();
+        a.addr8.copy_from_slice(&self.bytes[..16]);
+        a
+    }
+
+    /// `v.a.addr = a`.
+    pub fn set_addr(&mut self, a: &PfAddr) {
+        self.bytes[..16].copy_from_slice(&a.addr8);
+    }
+
+    /// `v.a.mask`.
+    pub fn mask(&self) -> PfAddr {
+        let mut a = PfAddr::zeroed();
+        a.addr8.copy_from_slice(&self.bytes[16..]);
+        a
+    }
+
+    /// `v.a.mask = a`.
+    pub fn set_mask(&mut self, a: &PfAddr) {
+        self.bytes[16..].copy_from_slice(&a.addr8);
+    }
+
+    /// `v.ifname`.
+    pub fn ifname(&self) -> &[u8] {
+        &self.bytes[..IFNAMSIZ]
+    }
+
+    /// `v.ifname`, writable.
+    pub fn ifname_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes[..IFNAMSIZ]
+    }
+
+    /// `v.tblname`.
+    pub fn tblname(&self) -> &[u8] {
+        &self.bytes[..PF_TABLE_NAME_SIZE]
+    }
+
+    /// `v.tblname`, writable.
+    pub fn tblname_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes[..PF_TABLE_NAME_SIZE]
+    }
+
+    /// `v.rtlabelname`.
+    pub fn rtlabelname(&self) -> &[u8] {
+        &self.bytes[..RTLABEL_LEN]
+    }
+
+    /// `v.rtlabelname`, writable.
+    pub fn rtlabelname_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes[..RTLABEL_LEN]
+    }
+
+    /// `v.rtlabel`.
+    pub fn rtlabel(&self) -> u32 {
+        u32::from_ne_bytes([self.bytes[0], self.bytes[1], self.bytes[2], self.bytes[3]])
+    }
+
+    /// `v.rtlabel = l`.
+    pub fn set_rtlabel(&mut self, l: u32) {
+        self.bytes[..4].copy_from_slice(&l.to_ne_bytes());
+    }
+}
+
+/// `struct pf_addr_wrap` as it crosses the ioctl boundary: an address operand of a rule or a
+/// pool. Its union `p` (`struct pfi_dynaddr *dyn`, `struct pfr_ktable *tbl`, `int dyncnt`,
+/// `int tblcnt`) is the word `p`: the kernel's object holds the operand's dynamic address or
+/// table as a typed handle beside its wire image, and the word it copies out carries the count
+/// alone, never an address.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfAddrWrapWire {
+    /// `v`: the operand, by `type_`.
+    pub v: PfAddrWrapV,
+    /// `p`: a count outward (`dyncnt`, `tblcnt`), ignored inward (the C's pointer).
+    pub p: u64,
+    /// `type`: `PF_ADDR_*`.
+    pub type_: u8,
+    /// `iflags`: `PFI_AFLAG_*`.
+    pub iflags: u8,
+    /// The hole the C compiler leaves.
+    pub _pad: [u8; 6],
+}
+
+crate::abi_pod!(PfAddrWrapWire {
+    v: PfAddrWrapV,
+    p: u64,
+    type_: u8,
+    iflags: u8,
+    _pad: [u8; 6],
+});
+
+impl PfAddrWrapWire {
+    /// `p.dyncnt` / `p.tblcnt`, the count a copy for user space carries.
+    pub const fn cnt(&self) -> i32 {
+        self.p as i32
+    }
+
+    /// `p.dyncnt = n` / `p.tblcnt = n`: the whole word, sign-extended, as LZ writes it (the C
+    /// stores the `int` over the low half of the pointer it copied and leaves the high half;
+    /// the image holds no pointer, so its word is the count alone).
+    pub const fn set_cnt(&mut self, n: i32) {
+        self.p = n as i64 as u64;
+    }
+}
+
+/// `struct pf_rule_uid`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfRuleUid {
+    /// `uid[2]`.
+    pub uid: [Uid; 2],
+    /// `op`: `PF_OP_*`.
+    pub op: u8,
+    /// The hole the C compiler leaves.
+    pub _pad: [u8; 3],
+}
+
+crate::abi_pod!(PfRuleUid {
+    uid: [Uid; 2],
+    op: u8,
+    _pad: [u8; 3],
+});
+
+/// `struct pf_rule_gid`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfRuleGid {
+    /// `gid[2]` (`uid_t` in the C, as written).
+    pub gid: [Uid; 2],
+    /// `op`: `PF_OP_*`.
+    pub op: u8,
+    /// The hole the C compiler leaves.
+    pub _pad: [u8; 3],
+}
+
+crate::abi_pod!(PfRuleGid {
+    gid: [Uid; 2],
+    op: u8,
+    _pad: [u8; 3],
+});
+
+/// `struct pf_rule_addr` as it crosses: an address operand and its ports.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfRuleAddrWire {
+    /// `addr`.
+    pub addr: PfAddrWrapWire,
+    /// `port[2]`.
+    pub port: [u16; 2],
+    /// `neg`.
+    pub neg: u8,
+    /// `port_op`: `PF_OP_*`.
+    pub port_op: u8,
+    /// `weight`.
+    pub weight: u16,
+}
+
+crate::abi_pod!(PfRuleAddrWire {
+    addr: PfAddrWrapWire,
+    port: [u16; 2],
+    neg: u8,
+    port_op: u8,
+    weight: u16,
+});
+
+/// `struct pf_threshold`: a rate (`limit` events in `seconds`), its running count scaled by
+/// [`PF_THRESHOLD_MULT`] and the time of the last event.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfThreshold {
+    /// `limit`.
+    pub limit: u32,
+    /// `seconds`.
+    pub seconds: u32,
+    /// `count`.
+    pub count: u32,
+    /// `last`.
+    pub last: u32,
+}
+
+crate::abi_pod!(PfThreshold {
+    limit: u32,
+    seconds: u32,
+    count: u32,
+    last: u32,
+});
+
+/// `struct pf_poolhashkey`: a 128-bit hash key; `key16` and `key32` are views of `key8`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfPoolhashkey {
+    /// `key8`.
+    pub key8: [u8; 16],
+}
+
+crate::abi_pod!(PfPoolhashkey { key8: [u8; 16] });
+
+impl PfPoolhashkey {
+    /// `key32[i]`.
+    pub const fn key32(&self, i: usize) -> u32 {
+        let b = &self.key8;
+        u32::from_ne_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])
+    }
+}
+
+/// `struct pf_pool` as it crosses: a translation or route-to pool of a rule. `kif` is a word
+/// zero outward and ignored inward; the running members (`counter`, `tblidx`, `states`,
+/// `curweight`) are a snapshot outward.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfPoolWire {
+    /// `addr`.
+    pub addr: PfAddrWrapWire,
+    /// `key`.
+    pub key: PfPoolhashkey,
+    /// `counter`.
+    pub counter: PfAddr,
+    /// `ifname`.
+    pub ifname: [u8; IFNAMSIZ],
+    /// `kif`: the C's `struct pfi_kif *`, zero here.
+    pub kif: u64,
+    /// `tblidx`.
+    pub tblidx: i32,
+    /// The hole the C compiler leaves.
+    pub _pad0: [u8; 4],
+    /// `states`.
+    pub states: u64,
+    /// `curweight`.
+    pub curweight: i32,
+    /// `weight`.
+    pub weight: u16,
+    /// `proxy_port[2]`.
+    pub proxy_port: [u16; 2],
+    /// `port_op`.
+    pub port_op: u8,
+    /// `opts`: `PF_POOL_*`.
+    pub opts: u8,
+    /// The hole at the end.
+    pub _pad1: [u8; 4],
+}
+
+crate::abi_pod!(PfPoolWire {
+    addr: PfAddrWrapWire,
+    key: PfPoolhashkey,
+    counter: PfAddr,
+    ifname: [u8; IFNAMSIZ],
+    kif: u64,
+    tblidx: i32,
+    _pad0: [u8; 4],
+    states: u64,
+    curweight: i32,
+    weight: u16,
+    proxy_port: [u16; 2],
+    port_op: u8,
+    opts: u8,
+    _pad1: [u8; 4],
+});
+
+/// `struct pf_rule`'s anonymous `max_src_conn_rate`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfRuleConnRate {
+    /// `limit`.
+    pub limit: u32,
+    /// `seconds`.
+    pub seconds: u32,
+}
+
+crate::abi_pod!(PfRuleConnRate {
+    limit: u32,
+    seconds: u32,
+});
+
+/// `struct pf_rule`'s anonymous `statelim` and `sourcelim`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfRuleLimiter {
+    /// `id`.
+    pub id: u8,
+    /// The hole the C compiler leaves.
+    pub _pad: [u8; 3],
+    /// `limiter_action`: `PF_LIMITER_*`.
+    pub limiter_action: i32,
+}
+
+crate::abi_pod!(PfRuleLimiter {
+    id: u8,
+    _pad: [u8; 3],
+    limiter_action: i32,
+});
+
+/// `struct pf_rule`'s anonymous `divert`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfRuleDivert {
+    /// `addr`.
+    pub addr: PfAddr,
+    /// `port`.
+    pub port: u16,
+    /// `type`: `PF_DIVERT_*`.
+    pub type_: u8,
+    /// The hole the C compiler leaves.
+    pub _pad: u8,
+}
+
+crate::abi_pod!(PfRuleDivert {
+    addr: PfAddr,
+    port: u16,
+    type_: u8,
+    _pad: u8,
+});
+
+/// `struct pf_rule` as it crosses the ioctl boundary (`struct pfioc_rule`'s `rule`), and the
+/// immutable part of the kernel's rule (`kernel::net::pf::pfvar::PfRule`): every member, its
+/// pointers (`skip[]`'s, `entries`, `kif`, `rcv_kif`, `anchor`, `overload_tbl`, the pools'
+/// `kif`) as words. Inward they are ignored; outward they are zero but `skip[i]`, which carries
+/// the target rule's number (`pf_ioctl.c`'s `DIOCGETRULE`), and the counters are the kernel
+/// object's at the copy.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PfRuleWire {
+    /// `src`.
+    pub src: PfRuleAddrWire,
+    /// `dst`.
+    pub dst: PfRuleAddrWire,
+    /// `skip[PF_SKIP_COUNT]` (`union pf_rule_ptr`: the next rule that differs, or its `nr`).
+    pub skip: [u64; PF_SKIP_COUNT],
+    /// `label`.
+    pub label: [u8; PF_RULE_LABEL_SIZE],
+    /// `ifname`.
+    pub ifname: [u8; IFNAMSIZ],
+    /// `rcv_ifname`.
+    pub rcv_ifname: [u8; IFNAMSIZ],
+    /// `qname`.
+    pub qname: [u8; PF_QNAME_SIZE],
+    /// `pqname`.
+    pub pqname: [u8; PF_QNAME_SIZE],
+    /// `tagname`.
+    pub tagname: [u8; PF_TAG_NAME_SIZE],
+    /// `match_tagname`.
+    pub match_tagname: [u8; PF_TAG_NAME_SIZE],
+    /// `overload_tblname`.
+    pub overload_tblname: [u8; PF_TABLE_NAME_SIZE],
+    /// `entries` (`TAILQ_ENTRY`: two pointers).
+    pub entries: [u64; 2],
+    /// `nat`.
+    pub nat: PfPoolWire,
+    /// `rdr`.
+    pub rdr: PfPoolWire,
+    /// `route`.
+    pub route: PfPoolWire,
+    /// `pktrate`.
+    pub pktrate: PfThreshold,
+    /// `evaluations`.
+    pub evaluations: u64,
+    /// `packets[2]`.
+    pub packets: [u64; 2],
+    /// `bytes[2]`.
+    pub bytes: [u64; 2],
+    /// `kif`.
+    pub kif: u64,
+    /// `rcv_kif`.
+    pub rcv_kif: u64,
+    /// `anchor`.
+    pub anchor: u64,
+    /// `overload_tbl`.
+    pub overload_tbl: u64,
+    /// `os_fingerprint`.
+    pub os_fingerprint: PfOsfp,
+    /// `rtableid`.
+    pub rtableid: i32,
+    /// `onrdomain`.
+    pub onrdomain: i32,
+    /// `timeout[PFTM_MAX]`.
+    pub timeout: [u32; PFTM_MAX],
+    /// `states_cur`.
+    pub states_cur: u32,
+    /// `states_tot`.
+    pub states_tot: u32,
+    /// `max_states`.
+    pub max_states: u32,
+    /// `src_nodes`.
+    pub src_nodes: u32,
+    /// `max_src_nodes`.
+    pub max_src_nodes: u32,
+    /// `max_src_states`.
+    pub max_src_states: u32,
+    /// `max_src_conn`.
+    pub max_src_conn: u32,
+    /// `max_src_conn_rate`.
+    pub max_src_conn_rate: PfRuleConnRate,
+    /// `qid`.
+    pub qid: u32,
+    /// `pqid`.
+    pub pqid: u32,
+    /// `rt_listid`.
+    pub rt_listid: u32,
+    /// `nr`.
+    pub nr: u32,
+    /// `prob`.
+    pub prob: u32,
+    /// `cuid`.
+    pub cuid: Uid,
+    /// `cpid`.
+    pub cpid: Pid,
+    /// `return_icmp`.
+    pub return_icmp: u16,
+    /// `return_icmp6`.
+    pub return_icmp6: u16,
+    /// `max_mss`.
+    pub max_mss: u16,
+    /// `tag`.
+    pub tag: u16,
+    /// `match_tag`.
+    pub match_tag: u16,
+    /// `scrub_flags`.
+    pub scrub_flags: u16,
+    /// `delay`.
+    pub delay: u16,
+    /// The hole the C compiler leaves.
+    pub _pad0: [u8; 2],
+    /// `uid`.
+    pub uid: PfRuleUid,
+    /// `gid`.
+    pub gid: PfRuleGid,
+    /// `rule_flag`: `PFRULE_*`.
+    pub rule_flag: u32,
+    /// `action`.
+    pub action: u8,
+    /// `direction`.
+    pub direction: u8,
+    /// `log`.
+    pub log: u8,
+    /// `logif`.
+    pub logif: u8,
+    /// `quick`.
+    pub quick: u8,
+    /// `ifnot`.
+    pub ifnot: u8,
+    /// `match_tag_not`.
+    pub match_tag_not: u8,
+    /// `keep_state`: `PF_STATE_*`.
+    pub keep_state: u8,
+    /// `af`.
+    pub af: SaFamily,
+    /// `proto`.
+    pub proto: u8,
+    /// `type`: aux. value 256 is legit.
+    pub type_: u16,
+    /// `code`: aux. value 256 is legit.
+    pub code: u16,
+    /// `flags`.
+    pub flags: u8,
+    /// `flagset`.
+    pub flagset: u8,
+    /// `min_ttl`.
+    pub min_ttl: u8,
+    /// `allow_opts`.
+    pub allow_opts: u8,
+    /// `rt`.
+    pub rt: u8,
+    /// `return_ttl`.
+    pub return_ttl: u8,
+    /// `tos`.
+    pub tos: u8,
+    /// `set_tos`.
+    pub set_tos: u8,
+    /// `anchor_relative`.
+    pub anchor_relative: u8,
+    /// `anchor_wildcard`.
+    pub anchor_wildcard: u8,
+    /// `flush`: `PF_FLUSH*`.
+    pub flush: u8,
+    /// `prio`.
+    pub prio: u8,
+    /// `set_prio[2]`.
+    pub set_prio: [u8; 2],
+    /// `naf`.
+    pub naf: SaFamily,
+    /// `rcvifnot`.
+    pub rcvifnot: u8,
+    /// The hole the C compiler leaves.
+    pub _pad1: [u8; 2],
+    /// `statelim`.
+    pub statelim: PfRuleLimiter,
+    /// `sourcelim`.
+    pub sourcelim: PfRuleLimiter,
+    /// `divert`.
+    pub divert: PfRuleDivert,
+    /// The hole the C compiler leaves.
+    pub _pad2: [u8; 4],
+    /// `exptime`.
+    pub exptime: Time,
+}
+
+crate::abi_pod!(PfRuleWire {
+    src: PfRuleAddrWire,
+    dst: PfRuleAddrWire,
+    skip: [u64; PF_SKIP_COUNT],
+    label: [u8; PF_RULE_LABEL_SIZE],
+    ifname: [u8; IFNAMSIZ],
+    rcv_ifname: [u8; IFNAMSIZ],
+    qname: [u8; PF_QNAME_SIZE],
+    pqname: [u8; PF_QNAME_SIZE],
+    tagname: [u8; PF_TAG_NAME_SIZE],
+    match_tagname: [u8; PF_TAG_NAME_SIZE],
+    overload_tblname: [u8; PF_TABLE_NAME_SIZE],
+    entries: [u64; 2],
+    nat: PfPoolWire,
+    rdr: PfPoolWire,
+    route: PfPoolWire,
+    pktrate: PfThreshold,
+    evaluations: u64,
+    packets: [u64; 2],
+    bytes: [u64; 2],
+    kif: u64,
+    rcv_kif: u64,
+    anchor: u64,
+    overload_tbl: u64,
+    os_fingerprint: PfOsfp,
+    rtableid: i32,
+    onrdomain: i32,
+    timeout: [u32; PFTM_MAX],
+    states_cur: u32,
+    states_tot: u32,
+    max_states: u32,
+    src_nodes: u32,
+    max_src_nodes: u32,
+    max_src_states: u32,
+    max_src_conn: u32,
+    max_src_conn_rate: PfRuleConnRate,
+    qid: u32,
+    pqid: u32,
+    rt_listid: u32,
+    nr: u32,
+    prob: u32,
+    cuid: Uid,
+    cpid: Pid,
+    return_icmp: u16,
+    return_icmp6: u16,
+    max_mss: u16,
+    tag: u16,
+    match_tag: u16,
+    scrub_flags: u16,
+    delay: u16,
+    _pad0: [u8; 2],
+    uid: PfRuleUid,
+    gid: PfRuleGid,
+    rule_flag: u32,
+    action: u8,
+    direction: u8,
+    log: u8,
+    logif: u8,
+    quick: u8,
+    ifnot: u8,
+    match_tag_not: u8,
+    keep_state: u8,
+    af: SaFamily,
+    proto: u8,
+    type_: u16,
+    code: u16,
+    flags: u8,
+    flagset: u8,
+    min_ttl: u8,
+    allow_opts: u8,
+    rt: u8,
+    return_ttl: u8,
+    tos: u8,
+    set_tos: u8,
+    anchor_relative: u8,
+    anchor_wildcard: u8,
+    flush: u8,
+    prio: u8,
+    set_prio: [u8; 2],
+    naf: SaFamily,
+    rcvifnot: u8,
+    _pad1: [u8; 2],
+    statelim: PfRuleLimiter,
+    sourcelim: PfRuleLimiter,
+    divert: PfRuleDivert,
+    _pad2: [u8; 4],
+    exptime: Time,
+});
+
+impl PfRuleWire {
+    /// The all-zero rule (`memset(rule, 0, sizeof(*rule))`, `PR_ZERO`).
+    pub const fn zeroed() -> Self {
+        let a = PfAddrWrapWire {
+            v: PfAddrWrapV { bytes: [0; 32] },
+            p: 0,
+            type_: 0,
+            iflags: 0,
+            _pad: [0; 6],
+        };
+        let ra = PfRuleAddrWire {
+            addr: a,
+            port: [0; 2],
+            neg: 0,
+            port_op: 0,
+            weight: 0,
+        };
+        let pool = PfPoolWire {
+            addr: a,
+            key: PfPoolhashkey { key8: [0; 16] },
+            counter: PfAddr::zeroed(),
+            ifname: [0; IFNAMSIZ],
+            kif: 0,
+            tblidx: 0,
+            _pad0: [0; 4],
+            states: 0,
+            curweight: 0,
+            weight: 0,
+            proxy_port: [0; 2],
+            port_op: 0,
+            opts: 0,
+            _pad1: [0; 4],
+        };
+        let lim = PfRuleLimiter {
+            id: 0,
+            _pad: [0; 3],
+            limiter_action: 0,
+        };
+        Self {
+            src: ra,
+            dst: ra,
+            skip: [0; PF_SKIP_COUNT],
+            label: [0; PF_RULE_LABEL_SIZE],
+            ifname: [0; IFNAMSIZ],
+            rcv_ifname: [0; IFNAMSIZ],
+            qname: [0; PF_QNAME_SIZE],
+            pqname: [0; PF_QNAME_SIZE],
+            tagname: [0; PF_TAG_NAME_SIZE],
+            match_tagname: [0; PF_TAG_NAME_SIZE],
+            overload_tblname: [0; PF_TABLE_NAME_SIZE],
+            entries: [0; 2],
+            nat: pool,
+            rdr: pool,
+            route: pool,
+            pktrate: PfThreshold {
+                limit: 0,
+                seconds: 0,
+                count: 0,
+                last: 0,
+            },
+            evaluations: 0,
+            packets: [0; 2],
+            bytes: [0; 2],
+            kif: 0,
+            rcv_kif: 0,
+            anchor: 0,
+            overload_tbl: 0,
+            os_fingerprint: 0,
+            rtableid: 0,
+            onrdomain: 0,
+            timeout: [0; PFTM_MAX],
+            states_cur: 0,
+            states_tot: 0,
+            max_states: 0,
+            src_nodes: 0,
+            max_src_nodes: 0,
+            max_src_states: 0,
+            max_src_conn: 0,
+            max_src_conn_rate: PfRuleConnRate {
+                limit: 0,
+                seconds: 0,
+            },
+            qid: 0,
+            pqid: 0,
+            rt_listid: 0,
+            nr: 0,
+            prob: 0,
+            cuid: 0,
+            cpid: 0,
+            return_icmp: 0,
+            return_icmp6: 0,
+            max_mss: 0,
+            tag: 0,
+            match_tag: 0,
+            scrub_flags: 0,
+            delay: 0,
+            _pad0: [0; 2],
+            uid: PfRuleUid {
+                uid: [0; 2],
+                op: 0,
+                _pad: [0; 3],
+            },
+            gid: PfRuleGid {
+                gid: [0; 2],
+                op: 0,
+                _pad: [0; 3],
+            },
+            rule_flag: 0,
+            action: 0,
+            direction: 0,
+            log: 0,
+            logif: 0,
+            quick: 0,
+            ifnot: 0,
+            match_tag_not: 0,
+            keep_state: 0,
+            af: 0,
+            proto: 0,
+            type_: 0,
+            code: 0,
+            flags: 0,
+            flagset: 0,
+            min_ttl: 0,
+            allow_opts: 0,
+            rt: 0,
+            return_ttl: 0,
+            tos: 0,
+            set_tos: 0,
+            anchor_relative: 0,
+            anchor_wildcard: 0,
+            flush: 0,
+            prio: 0,
+            set_prio: [0; 2],
+            naf: 0,
+            rcvifnot: 0,
+            _pad1: [0; 2],
+            statelim: lim,
+            sourcelim: lim,
+            divert: PfRuleDivert {
+                addr: PfAddr::zeroed(),
+                port: 0,
+                type_: 0,
+                _pad: 0,
+            },
+            _pad2: [0; 4],
+            exptime: 0,
+        }
+    }
+}
+
+impl Default for PfRuleWire {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+/// `struct pf_src_node` as `DIOCGETSRCNODES` copies it out: the tree entry, `rule` (a rule
+/// pointer the C leaves in the copy) and `kif` are words; the kernel's object
+/// (`kernel::net::pf::pfvar::PfSrcNode`) writes the rule's number into `rule` and zeroes the
+/// others.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfSrcNodeWire {
+    /// `entry` (`RB_ENTRY`: three pointers and the colour).
+    pub entry: [u64; 4],
+    /// `addr`.
+    pub addr: PfAddr,
+    /// `raddr`.
+    pub raddr: PfAddr,
+    /// `rule` (`union pf_rule_ptr`).
+    pub rule: u64,
+    /// `kif`.
+    pub kif: u64,
+    /// `bytes[2]`.
+    pub bytes: [u64; 2],
+    /// `packets[2]`.
+    pub packets: [u64; 2],
+    /// `states`.
+    pub states: u32,
+    /// `conn`.
+    pub conn: u32,
+    /// `conn_rate`.
+    pub conn_rate: PfThreshold,
+    /// `creation`.
+    pub creation: i32,
+    /// `expire`.
+    pub expire: i32,
+    /// `af`.
+    pub af: SaFamily,
+    /// `naf`.
+    pub naf: SaFamily,
+    /// `type`: `PF_SN_*`.
+    pub type_: u8,
+    /// The hole at the end.
+    pub _pad: [u8; 5],
+}
+
+crate::abi_pod!(PfSrcNodeWire {
+    entry: [u64; 4],
+    addr: PfAddr,
+    raddr: PfAddr,
+    rule: u64,
+    kif: u64,
+    bytes: [u64; 2],
+    packets: [u64; 2],
+    states: u32,
+    conn: u32,
+    conn_rate: PfThreshold,
+    creation: i32,
+    expire: i32,
+    af: SaFamily,
+    naf: SaFamily,
+    type_: u8,
+    _pad: [u8; 5],
+});
+
+/// `struct pfi_kif` as `DIOCIGETIFACES` copies it out (`pfi_get_ifaces`): the name, the
+/// counters and the counts. The C copies the kernel's object whole, its tree links, the
+/// interface, group and hook pointers and its list head included (`pf_if.c`'s
+/// `pfi_get_ifaces`); those words are zero here (decision 59, 5a-D4: no kernel address
+/// reaches user space; `docs/OPENBSD_BUGS.md`).
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfiKifWire {
+    /// `pfik_name`.
+    pub pfik_name: [u8; IFNAMSIZ],
+    /// `pfik_tree` (`RB_ENTRY`), zero.
+    pub pfik_tree: [u64; 4],
+    /// `pfik_packets[2][2][2]`: \[af\]\[in, out\]\[pass, block\].
+    pub pfik_packets: [[[u64; 2]; 2]; 2],
+    /// `pfik_bytes[2][2][2]`.
+    pub pfik_bytes: [[[u64; 2]; 2]; 2],
+    /// `pfik_tzero`.
+    pub pfik_tzero: Time,
+    /// `pfik_flags`.
+    pub pfik_flags: i32,
+    /// `pfik_flags_new`.
+    pub pfik_flags_new: i32,
+    /// `pfik_ah_cookie`, zero.
+    pub pfik_ah_cookie: u64,
+    /// `pfik_ifp`, zero.
+    pub pfik_ifp: u64,
+    /// `pfik_group`, zero.
+    pub pfik_group: u64,
+    /// `pfik_states`.
+    pub pfik_states: i32,
+    /// `pfik_rules`.
+    pub pfik_rules: i32,
+    /// `pfik_routes`.
+    pub pfik_routes: i32,
+    /// `pfik_srcnodes`.
+    pub pfik_srcnodes: i32,
+    /// `pfik_flagrefs`.
+    pub pfik_flagrefs: i32,
+    /// The hole the C compiler leaves.
+    pub _pad: [u8; 4],
+    /// `pfik_dynaddrs` (`TAILQ_HEAD`: two pointers), zero.
+    pub pfik_dynaddrs: [u64; 2],
+}
+
+crate::abi_pod!(PfiKifWire {
+    pfik_name: [u8; IFNAMSIZ],
+    pfik_tree: [u64; 4],
+    pfik_packets: [[[u64; 2]; 2]; 2],
+    pfik_bytes: [[[u64; 2]; 2]; 2],
+    pfik_tzero: Time,
+    pfik_flags: i32,
+    pfik_flags_new: i32,
+    pfik_ah_cookie: u64,
+    pfik_ifp: u64,
+    pfik_group: u64,
+    pfik_states: i32,
+    pfik_rules: i32,
+    pfik_routes: i32,
+    pfik_srcnodes: i32,
+    pfik_flagrefs: i32,
+    _pad: [u8; 4],
+    pfik_dynaddrs: [u64; 2],
+});
+
+/// `struct pf_status` as `DIOCGETSTATUS` copies it out (`pf_status_read`): the snapshot of
+/// the kernel's counters (`kernel::net::pf::pfvar::PfStatus`), which are atomics written as
+/// the C writes its members.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PfStatusWire {
+    /// `counters[PFRES_MAX]`.
+    pub counters: [u64; PFRES_MAX],
+    /// `lcounters[LCNT_MAX]`: limit counters.
+    pub lcounters: [u64; LCNT_MAX],
+    /// `fcounters[FCNT_MAX]`.
+    pub fcounters: [u64; FCNT_MAX],
+    /// `scounters[SCNT_MAX]`.
+    pub scounters: [u64; SCNT_MAX],
+    /// `ncounters[NCNT_MAX]`.
+    pub ncounters: [u64; NCNT_MAX],
+    /// `pcounters[2][2][3]`.
+    pub pcounters: [[[u64; 3]; 2]; 2],
+    /// `bcounters[2][2]`.
+    pub bcounters: [[u64; 2]; 2],
+    /// `stateid`.
+    pub stateid: u64,
+    /// `syncookies_inflight[2]`: unACKed SYNcookies.
+    pub syncookies_inflight: [u64; 2],
+    /// `since`.
+    pub since: Time,
+    /// `running`.
+    pub running: u32,
+    /// `states`.
+    pub states: u32,
+    /// `states_halfopen`.
+    pub states_halfopen: u32,
+    /// `src_nodes`.
+    pub src_nodes: u32,
+    /// `fragments`.
+    pub fragments: u32,
+    /// `debug`.
+    pub debug: u32,
+    /// `hostid`.
+    pub hostid: u32,
+    /// `reass`: reassembly.
+    pub reass: u32,
+    /// `syncookies_active`.
+    pub syncookies_active: u8,
+    /// `syncookies_mode`: never/always/adaptive.
+    pub syncookies_mode: u8,
+    /// `pad[2]`.
+    pub pad: [u8; 2],
+    /// `ifname`.
+    pub ifname: [u8; IFNAMSIZ],
+    /// `pf_chksum`.
+    pub pf_chksum: [u8; PF_MD5_DIGEST_LENGTH],
+    /// The hole at the end.
+    pub _pad: [u8; 4],
+}
+
+crate::abi_pod!(PfStatusWire {
+    counters: [u64; PFRES_MAX],
+    lcounters: [u64; LCNT_MAX],
+    fcounters: [u64; FCNT_MAX],
+    scounters: [u64; SCNT_MAX],
+    ncounters: [u64; NCNT_MAX],
+    pcounters: [[[u64; 3]; 2]; 2],
+    bcounters: [[u64; 2]; 2],
+    stateid: u64,
+    syncookies_inflight: [u64; 2],
+    since: Time,
+    running: u32,
+    states: u32,
+    states_halfopen: u32,
+    src_nodes: u32,
+    fragments: u32,
+    debug: u32,
+    hostid: u32,
+    reass: u32,
+    syncookies_active: u8,
+    syncookies_mode: u8,
+    pad: [u8; 2],
+    ifname: [u8; IFNAMSIZ],
+    pf_chksum: [u8; PF_MD5_DIGEST_LENGTH],
+    _pad: [u8; 4],
+});
+
+impl PfStatusWire {
+    /// All zero.
+    pub const fn zeroed() -> Self {
+        Self {
+            counters: [0; PFRES_MAX],
+            lcounters: [0; LCNT_MAX],
+            fcounters: [0; FCNT_MAX],
+            scounters: [0; SCNT_MAX],
+            ncounters: [0; NCNT_MAX],
+            pcounters: [[[0; 3]; 2]; 2],
+            bcounters: [[0; 2]; 2],
+            stateid: 0,
+            syncookies_inflight: [0; 2],
+            since: 0,
+            running: 0,
+            states: 0,
+            states_halfopen: 0,
+            src_nodes: 0,
+            fragments: 0,
+            debug: 0,
+            hostid: 0,
+            reass: 0,
+            syncookies_active: 0,
+            syncookies_mode: 0,
+            pad: [0; 2],
+            ifname: [0; IFNAMSIZ],
+            pf_chksum: [0; PF_MD5_DIGEST_LENGTH],
+            _pad: [0; 4],
+        }
+    }
+}
+
+impl Default for PfStatusWire {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+/// `struct pf_queue_bwspec`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfQueueBwspec {
+    /// `absolute`.
+    pub absolute: u64,
+    /// `percent`.
+    pub percent: u32,
+    /// The hole at the end.
+    pub _pad: [u8; 4],
+}
+
+crate::abi_pod!(PfQueueBwspec {
+    absolute: u64,
+    percent: u32,
+    _pad: [u8; 4],
+});
+
+/// `struct pf_queue_scspec`: a service curve.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfQueueScspec {
+    /// `m1`.
+    pub m1: PfQueueBwspec,
+    /// `m2`.
+    pub m2: PfQueueBwspec,
+    /// `d`.
+    pub d: u32,
+    /// The hole at the end.
+    pub _pad: [u8; 4],
+}
+
+crate::abi_pod!(PfQueueScspec {
+    m1: PfQueueBwspec,
+    m2: PfQueueBwspec,
+    d: u32,
+    _pad: [u8; 4],
+});
+
+/// `struct pf_queue_fqspec`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfQueueFqspec {
+    /// `flows`.
+    pub flows: u32,
+    /// `quantum`.
+    pub quantum: u32,
+    /// `target`.
+    pub target: u32,
+    /// `interval`.
+    pub interval: u32,
+}
+
+crate::abi_pod!(PfQueueFqspec {
+    flows: u32,
+    quantum: u32,
+    target: u32,
+    interval: u32,
+});
+
+/// `struct pf_queuespec` as it crosses (`struct pfioc_queue`'s `queue`): the list entry and
+/// `kif` are words, ignored inward and zero outward.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PfQueuespecWire {
+    /// `entries` (`TAILQ_ENTRY`: two pointers).
+    pub entries: [u64; 2],
+    /// `qname`.
+    pub qname: [u8; PF_QNAME_SIZE],
+    /// `parent`.
+    pub parent: [u8; PF_QNAME_SIZE],
+    /// `ifname`.
+    pub ifname: [u8; IFNAMSIZ],
+    /// `realtime`.
+    pub realtime: PfQueueScspec,
+    /// `linkshare`.
+    pub linkshare: PfQueueScspec,
+    /// `upperlimit`.
+    pub upperlimit: PfQueueScspec,
+    /// `flowqueue`.
+    pub flowqueue: PfQueueFqspec,
+    /// `kif`.
+    pub kif: u64,
+    /// `flags`: `PFQS_*`.
+    pub flags: u32,
+    /// `qlimit`.
+    pub qlimit: u32,
+    /// `qid`.
+    pub qid: u32,
+    /// `parent_qid`.
+    pub parent_qid: u32,
+}
+
+crate::abi_pod!(PfQueuespecWire {
+    entries: [u64; 2],
+    qname: [u8; PF_QNAME_SIZE],
+    parent: [u8; PF_QNAME_SIZE],
+    ifname: [u8; IFNAMSIZ],
+    realtime: PfQueueScspec,
+    linkshare: PfQueueScspec,
+    upperlimit: PfQueueScspec,
+    flowqueue: PfQueueFqspec,
+    kif: u64,
+    flags: u32,
+    qlimit: u32,
+    qid: u32,
+    parent_qid: u32,
+});
+
+impl PfQueuespecWire {
+    /// All zero.
+    pub const fn zeroed() -> Self {
+        let bw = PfQueueBwspec {
+            absolute: 0,
+            percent: 0,
+            _pad: [0; 4],
+        };
+        let sc = PfQueueScspec {
+            m1: bw,
+            m2: bw,
+            d: 0,
+            _pad: [0; 4],
+        };
+        Self {
+            entries: [0; 2],
+            qname: [0; PF_QNAME_SIZE],
+            parent: [0; PF_QNAME_SIZE],
+            ifname: [0; IFNAMSIZ],
+            realtime: sc,
+            linkshare: sc,
+            upperlimit: sc,
+            flowqueue: PfQueueFqspec {
+                flows: 0,
+                quantum: 0,
+                target: 0,
+                interval: 0,
+            },
+            kif: 0,
+            flags: 0,
+            qlimit: 0,
+            qid: 0,
+            parent_qid: 0,
+        }
+    }
+}
+
+impl Default for PfQueuespecWire {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
 /// `_IO('D', n)`.
 const fn dio(n: u8) -> u64 {
     _io(b'D', n)
@@ -1412,5 +3701,128 @@ const _: () = {
     assert!(DIOCGETNSOURCELIM == 0xc0d0446b);
     assert!(DIOCGETNSOURCE == 0xc040446c);
     assert!(DIOCCLRSOURCE == 0xc030446d);
+};
+// The wire images of the five structures that are also kernel objects (N8.5a), against the C
+// header on LP64 (the literals of `bsd`'s `layout` test, which clang computed for the C). They
+// are partial: sizes, alignments and the members a later one could shift. The complete check
+// is `bsd`'s `<TESTS>`, each image against its running type field by field, until N8.7; when
+// that test goes with `bsd`'s file, these asserts must become complete, every member's offset
+// (docs/SCAFFOLDING.md, N8.5a).
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+
+    assert!(size_of::<PfAddrWrapWire>() == 48 && align_of::<PfAddrWrapWire>() == 8);
+    assert!(offset_of!(PfAddrWrapWire, p) == 32);
+    assert!(offset_of!(PfAddrWrapWire, type_) == 40);
+    assert!(offset_of!(PfAddrWrapWire, iflags) == 41);
+    assert!(size_of::<PfRuleAddrWire>() == 56);
+    assert!(offset_of!(PfRuleAddrWire, port) == 48);
+    assert!(offset_of!(PfRuleAddrWire, neg) == 52);
+    assert!(offset_of!(PfRuleAddrWire, weight) == 54);
+    assert!(size_of::<PfThreshold>() == 16);
+    assert!(size_of::<PfRuleUid>() == 12 && size_of::<PfRuleGid>() == 12);
+    assert!(size_of::<PfPoolWire>() == 136);
+    assert!(offset_of!(PfPoolWire, key) == 48);
+    assert!(offset_of!(PfPoolWire, counter) == 64);
+    assert!(offset_of!(PfPoolWire, ifname) == 80);
+    assert!(offset_of!(PfPoolWire, kif) == 96);
+    assert!(offset_of!(PfPoolWire, tblidx) == 104);
+    assert!(offset_of!(PfPoolWire, states) == 112);
+    assert!(offset_of!(PfPoolWire, curweight) == 120);
+    assert!(offset_of!(PfPoolWire, weight) == 124);
+    assert!(offset_of!(PfPoolWire, proxy_port) == 126);
+    assert!(offset_of!(PfPoolWire, opts) == 131);
+
+    assert!(size_of::<PfRuleWire>() == 1360 && align_of::<PfRuleWire>() == 8);
+    assert!(offset_of!(PfRuleWire, dst) == 56);
+    assert!(offset_of!(PfRuleWire, skip) == 112);
+    assert!(offset_of!(PfRuleWire, label) == 184);
+    assert!(offset_of!(PfRuleWire, ifname) == 248);
+    assert!(offset_of!(PfRuleWire, qname) == 280);
+    assert!(offset_of!(PfRuleWire, tagname) == 408);
+    assert!(offset_of!(PfRuleWire, overload_tblname) == 536);
+    assert!(offset_of!(PfRuleWire, entries) == 568);
+    assert!(offset_of!(PfRuleWire, nat) == 584);
+    assert!(offset_of!(PfRuleWire, rdr) == 720);
+    assert!(offset_of!(PfRuleWire, route) == 856);
+    assert!(offset_of!(PfRuleWire, pktrate) == 992);
+    assert!(offset_of!(PfRuleWire, evaluations) == 1008);
+    assert!(offset_of!(PfRuleWire, packets) == 1016);
+    assert!(offset_of!(PfRuleWire, bytes) == 1032);
+    assert!(offset_of!(PfRuleWire, kif) == 1048);
+    assert!(offset_of!(PfRuleWire, overload_tbl) == 1072);
+    assert!(offset_of!(PfRuleWire, os_fingerprint) == 1080);
+    assert!(offset_of!(PfRuleWire, rtableid) == 1084);
+    assert!(offset_of!(PfRuleWire, timeout) == 1092);
+    assert!(offset_of!(PfRuleWire, states_cur) == 1172);
+    assert!(offset_of!(PfRuleWire, max_src_conn_rate) == 1200);
+    assert!(offset_of!(PfRuleWire, nr) == 1220);
+    assert!(offset_of!(PfRuleWire, cuid) == 1228);
+    assert!(offset_of!(PfRuleWire, return_icmp) == 1236);
+    assert!(offset_of!(PfRuleWire, uid) == 1252);
+    assert!(offset_of!(PfRuleWire, gid) == 1264);
+    assert!(offset_of!(PfRuleWire, rule_flag) == 1276);
+    assert!(offset_of!(PfRuleWire, action) == 1280);
+    assert!(offset_of!(PfRuleWire, af) == 1288);
+    assert!(offset_of!(PfRuleWire, type_) == 1290);
+    assert!(offset_of!(PfRuleWire, flags) == 1294);
+    assert!(offset_of!(PfRuleWire, flush) == 1304);
+    assert!(offset_of!(PfRuleWire, naf) == 1308);
+    assert!(offset_of!(PfRuleWire, rcvifnot) == 1309);
+    assert!(offset_of!(PfRuleWire, statelim) == 1312);
+    assert!(offset_of!(PfRuleWire, sourcelim) == 1320);
+    assert!(offset_of!(PfRuleWire, divert) == 1328);
+    assert!(offset_of!(PfRuleWire, exptime) == 1352);
+
+    assert!(size_of::<PfSrcNodeWire>() == 152 && align_of::<PfSrcNodeWire>() == 8);
+    assert!(offset_of!(PfSrcNodeWire, addr) == 32);
+    assert!(offset_of!(PfSrcNodeWire, raddr) == 48);
+    assert!(offset_of!(PfSrcNodeWire, rule) == 64);
+    assert!(offset_of!(PfSrcNodeWire, kif) == 72);
+    assert!(offset_of!(PfSrcNodeWire, bytes) == 80);
+    assert!(offset_of!(PfSrcNodeWire, packets) == 96);
+    assert!(offset_of!(PfSrcNodeWire, states) == 112);
+    assert!(offset_of!(PfSrcNodeWire, conn_rate) == 120);
+    assert!(offset_of!(PfSrcNodeWire, creation) == 136);
+    assert!(offset_of!(PfSrcNodeWire, af) == 144);
+    assert!(offset_of!(PfSrcNodeWire, type_) == 146);
+
+    assert!(size_of::<PfiKifWire>() == 256 && align_of::<PfiKifWire>() == 8);
+    assert!(offset_of!(PfiKifWire, pfik_tree) == 16);
+    assert!(offset_of!(PfiKifWire, pfik_packets) == 48);
+    assert!(offset_of!(PfiKifWire, pfik_bytes) == 112);
+    assert!(offset_of!(PfiKifWire, pfik_tzero) == 176);
+    assert!(offset_of!(PfiKifWire, pfik_flags) == 184);
+    assert!(offset_of!(PfiKifWire, pfik_ah_cookie) == 192);
+    assert!(offset_of!(PfiKifWire, pfik_ifp) == 200);
+    assert!(offset_of!(PfiKifWire, pfik_group) == 208);
+    assert!(offset_of!(PfiKifWire, pfik_states) == 216);
+    assert!(offset_of!(PfiKifWire, pfik_flagrefs) == 232);
+    assert!(offset_of!(PfiKifWire, pfik_dynaddrs) == 240);
+
+    assert!(size_of::<PfStatusWire>() == 520 && align_of::<PfStatusWire>() == 8);
+    assert!(offset_of!(PfStatusWire, lcounters) == 136);
+    assert!(offset_of!(PfStatusWire, pcounters) == 288);
+    assert!(offset_of!(PfStatusWire, stateid) == 416);
+    assert!(offset_of!(PfStatusWire, since) == 440);
+    assert!(offset_of!(PfStatusWire, running) == 448);
+    assert!(offset_of!(PfStatusWire, reass) == 476);
+    assert!(offset_of!(PfStatusWire, syncookies_active) == 480);
+    assert!(offset_of!(PfStatusWire, ifname) == 484);
+    assert!(offset_of!(PfStatusWire, pf_chksum) == 500);
+
+    assert!(size_of::<PfQueueBwspec>() == 16 && size_of::<PfQueueScspec>() == 40);
+    assert!(size_of::<PfQueueFqspec>() == 16);
+    assert!(size_of::<PfQueuespecWire>() == 320 && align_of::<PfQueuespecWire>() == 8);
+    assert!(offset_of!(PfQueuespecWire, qname) == 16);
+    assert!(offset_of!(PfQueuespecWire, parent) == 80);
+    assert!(offset_of!(PfQueuespecWire, ifname) == 144);
+    assert!(offset_of!(PfQueuespecWire, realtime) == 160);
+    assert!(offset_of!(PfQueuespecWire, linkshare) == 200);
+    assert!(offset_of!(PfQueuespecWire, upperlimit) == 240);
+    assert!(offset_of!(PfQueuespecWire, flowqueue) == 280);
+    assert!(offset_of!(PfQueuespecWire, kif) == 296);
+    assert!(offset_of!(PfQueuespecWire, flags) == 304);
+    assert!(offset_of!(PfQueuespecWire, qid) == 312);
 };
 /* </CODE> */
