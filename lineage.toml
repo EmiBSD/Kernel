@@ -21256,7 +21256,7 @@ reason = "copy of sys/reftest.rs so the inherited headers moved into hal keep th
 [[extra]]
 rust = "sys/kernel/reftest.rs"
 crate = "kernel"
-reason = "copy of sys/reftest.rs so the crypto tests moved into kernel keep crate::reftest byte-identical; the copies merge when the last reference test leaves bsd"
+reason = "copy of sys/reftest.rs so the #[ignore] reference-backed tests of the modules moved into kernel (termios, netisr, ifq, the device and file system headers, ...) keep crate::reftest byte-identical; the crypto tests no longer use it (the crypto leaf crate's base::testutil::openbsd_src, N8.1); the copies merge when the last reference test leaves bsd"
 
 [[extra]]
 rust = "sys/lib/crypto/base/testutil.rs"
