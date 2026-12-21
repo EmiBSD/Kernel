@@ -62,6 +62,15 @@ name = "legacy_wg"
 path = "benches/legacy_wg.rs"
 harness = false
 
+# Host microbenchmarks of pledge(2)'s system call check, unveil(2)'s checks of a lookup and
+# exec's copyargs (decision 43; U16, N8.0c; benches/legacy_sec.rs) over bsd's kern_pledge,
+# kern_unveil and kern_exec on the kernel's tmpfs, host memory and the kernel crate's doubles,
+# never a kernel image: `cargo bench -p bsd --bench legacy_sec [--profile dev]`.
+[[bench]]
+name = "legacy_sec"
+path = "benches/legacy_sec.rs"
+harness = false
+
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
 default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
