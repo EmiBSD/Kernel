@@ -14353,7 +14353,13 @@ notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_as
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::copy_from_sa"
+native = []
+kind = "dropped"
+reason = "an unsafe fn copying a socket address from a raw pointer, with no caller in the tree; sysdefs holds no unsafe, and its safe equivalent is a slice copy into SockaddrUnion::as_bytes_mut (N8.6a)"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecLevel"
