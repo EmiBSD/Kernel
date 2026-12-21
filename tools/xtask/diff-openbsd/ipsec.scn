@@ -1,0 +1,29 @@
+# diff-openbsd set `ipsec` (format: tools/xtask/src/diffopenbsd/scenario.rs; N8.0b): the
+# IPsec SPD and SADB as ipsecctl(8) and PF_KEY see them, recorded before N8 moves IPsec out of
+# `bsd`. A flow and a manual ESP SA pair (hmac-sha2-256, aes, keys in files under umask 077:
+# ipsecctl refuses a file others can read) loaded and listed, a file with a syntax error
+# refused, then difftest's `pfkey`: SADB_REGISTER, SADB_GETSPI in a range, SADB_ADD with a hard
+# lifetime of two seconds and its SADB_EXPIRE, a duplicate add, and the malformed messages
+# PF_KEY refuses on write(2). Last the SPD and SADB flushed and listed empty. Nothing is sent
+# through the SAs; no peer exists. The files are named relative to /tmp (an unquoted
+# ipsec.conf word cannot hold a `/`).
+
+## load
+! cd /tmp
+! umask 077
+! k=0123456789abcdef; echo $k$k$k$k >dtak; e=fedcba9876543210; echo $e$e >dtek
+! echo 'flow esp from 10.66.1.0/24 to 10.66.2.0/24 peer 192.0.2.2' >dt.ipsec
+! echo 'esp tunnel from 192.0.2.1 to 192.0.2.2 spi 0x2101:0x2102 auth hmac-sha2-256 enc aes authkey file dtak:dtak enckey file dtek:dtek' >>dt.ipsec
+$ ipsecctl -f dt.ipsec; echo rc=$?
+$ ipsecctl -sa
+$ echo 'flow esp from 10.66.1.0/24 to' >dt.bad; ipsecctl -nf dt.bad; echo rc=$?
+
+## pfkey
+$ difftest syscalls pfkey
+
+## flush
+$ ipsecctl -F; echo rc=$?
+$ ipsecctl -sa
+! rm -f dtak dtek dt.ipsec dt.bad
+! umask 022
+! cd /
