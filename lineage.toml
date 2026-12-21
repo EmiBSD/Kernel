@@ -15229,7 +15229,7 @@ notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, rulese
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRulePtr"
-native = ["PfRuleRef"]
+native = ["PfRuleRef", "sys/bsd/net/pfvar.rs::PfRulePtr"]
 kind = "renamed"
 
 [[module.fn]]
@@ -15240,47 +15240,47 @@ reason = "the ioctl objects are split into a kernel object and its wire image (s
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfAddrWrap"
-native = ["PfAddrHandle", "sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire"]
+native = ["PfAddrHandle", "sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire", "sys/bsd/net/pfvar.rs::PfAddrWrap"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRuleAddr"
-native = ["PfRuleHandles", "sys/lib/sysdefs/net/pfvar.rs::PfRuleAddrWire"]
+native = ["PfRuleHandles", "sys/lib/sysdefs/net/pfvar.rs::PfRuleAddrWire", "sys/bsd/net/pfvar.rs::PfRuleAddr"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfPool"
-native = ["PfPool", "sys/lib/sysdefs/net/pfvar.rs::PfPoolWire"]
+native = ["PfPool", "sys/lib/sysdefs/net/pfvar.rs::PfPoolWire", "sys/bsd/net/pfvar.rs::PfPool"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRule"
-native = ["PfRule", "sys/lib/sysdefs/net/pfvar.rs::PfRuleWire"]
+native = ["PfRule", "sys/lib/sysdefs/net/pfvar.rs::PfRuleWire", "sys/bsd/net/pfvar.rs::PfRule"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfSrcNode"
-native = ["PfSrcNode", "sys/lib/sysdefs/net/pfvar.rs::PfSrcNodeWire"]
+native = ["PfSrcNode", "sys/lib/sysdefs/net/pfvar.rs::PfSrcNodeWire", "sys/bsd/net/pfvar.rs::PfSrcNode"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfiKif"
-native = ["PfiKif", "sys/lib/sysdefs/net/pfvar.rs::PfiKifWire"]
+native = ["PfiKif", "sys/lib/sysdefs/net/pfvar.rs::PfiKifWire", "sys/bsd/net/pfvar.rs::PfiKif"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStatus"
-native = ["PfStatus", "sys/lib/sysdefs/net/pfvar.rs::PfStatusWire"]
+native = ["PfStatus", "sys/lib/sysdefs/net/pfvar.rs::PfStatusWire", "sys/bsd/net/pfvar.rs::PfStatus"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfQueuespec"
-native = ["PfQueuespec", "sys/lib/sysdefs/net/pfvar.rs::PfQueuespecWire"]
+native = ["PfQueuespec", "sys/lib/sysdefs/net/pfvar.rs::PfQueuespecWire", "sys/bsd/net/pfvar.rs::PfQueuespec"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfTagname"
-native = ["sys/kernel/net/pf/tag.rs::PfTagname"]
+native = ["sys/kernel/net/pf/tag.rs::PfTagname", "sys/bsd/net/pfvar.rs::PfTagname"]
 kind = "moved"
 
 [[module]]
@@ -15310,7 +15310,7 @@ reason = "a type: a function that must run without pf_lock takes no PfWrite; the
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::pf_state_enter_read"
-native = ["pf_state_read"]
+native = ["pf_state_read", "sys/bsd/net/pfvar_priv.rs::pf_state_enter_read"]
 kind = "renamed"
 
 [[module.fn]]
@@ -15321,7 +15321,7 @@ reason = "StRead's drop is PF_STATE_EXIT_READ()"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::pf_state_enter_write"
-native = ["PfWrite::state_write"]
+native = ["PfWrite::state_write", "sys/bsd/net/pfvar_priv.rs::pf_state_enter_write"]
 kind = "renamed"
 
 [[module.fn]]
@@ -15350,7 +15350,7 @@ reason = "hal::mem::pool::ArcSlot<PfStateKey> (PfStateKey::sk_reverse): the CAS 
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfStateList"
-native = ["PF_STATE_LIST", "PF_STATE_LIST_RWL", "PF_STATE_LIST_MTX"]
+native = ["PF_STATE_LIST", "PF_STATE_LIST_RWL", "PF_STATE_LIST_MTX", "sys/bsd/net/pfvar_priv.rs::PfStateList"]
 kind = "split"
 
 [[module.fn]]
@@ -15392,62 +15392,62 @@ notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_addr_compare"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_compare"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_compare", "sys/bsd/net/pf.rs::pf_addr_compare"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_src_compare"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_src_compare"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_src_compare", "sys/bsd/net/pf.rs::pf_src_compare"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_compare_key"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_key"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_key", "sys/bsd/net/pf.rs::pf_state_compare_key"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_compare_id"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_id"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_id", "sys/bsd/net/pf.rs::pf_state_compare_id"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_statelim_id_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_id_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_id_cmp", "sys/bsd/net/pf.rs::pf_statelim_id_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_statelim_nm_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_nm_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_nm_cmp", "sys/bsd/net/pf.rs::pf_statelim_nm_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_sourcelim_id_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_id_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_id_cmp", "sys/bsd/net/pf.rs::pf_sourcelim_id_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_sourcelim_nm_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_nm_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_nm_cmp", "sys/bsd/net/pf.rs::pf_sourcelim_nm_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_source_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_cmp", "sys/bsd/net/pf.rs::pf_source_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_source_ioc_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_ioc_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_ioc_cmp", "sys/bsd/net/pf.rs::pf_source_ioc_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_host"
-native = ["PfHost"]
+native = ["PfHost", "sys/bsd/net/pf.rs::pf_print_host"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_state_parts"
-native = ["PfStateParts"]
+native = ["PfStateParts", "sys/bsd/net/pf.rs::pf_print_state_parts"]
 kind = "renamed"
 
 [[module.fn]]
@@ -15483,17 +15483,17 @@ notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, 
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tagname2tag"
-native = ["PfTagTable::tagname2tag"]
+native = ["PfTagTable::tagname2tag", "sys/bsd/net/pf_ioctl.rs::tagname2tag"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tag2tagname"
-native = ["PfTagTable::tag2tagname"]
+native = ["PfTagTable::tag2tagname", "sys/bsd/net/pf_ioctl.rs::tag2tagname"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tag_unref"
-native = ["PfTagTable::tag_unref"]
+native = ["PfTagTable::tag_unref", "sys/bsd/net/pf_ioctl.rs::tag_unref"]
 kind = "renamed"
 
 [[module]]
