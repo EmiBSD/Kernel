@@ -558,3 +558,6 @@ metadata:
 - `ArcSlot::set_if_none` gives back the caller's own handle on `Err`: a `kassert!` on that value checks nothing; read the slot (`get(w)`) to check what the C's lost compare-and-swap found (N8.5a review F1).
 - `#[repr(align(64))]` on a pooled type aligns its `TypedPool` items (`init_with` takes `align_of` of the item with its header), so a recorded pool needs no aligned form for the C's `CACHELINESIZE` pools (N8.5a F6).
 - A witness that must lend another back (pf's `StWrite` holding `&mut PfWrite`) needs `split()` returning both `&mut`s for a call that changes cells of both locks in one statement (N8.5a F2).
+- A type that borrows a message holding secrets (`PF_KEY`'s `Headers`): no derived `PartialEq` or `Debug`, which compare and print the bytes; a hand-written `Debug` of the layout, and tests compare layouts (N8.6a).
+- A consumed writer that answers a view of its `&'b mut` buffer (`ExtWriter::finish -> Headers<'b>`): destructure `self` first, then `split_at_mut` the moved reference; through `self.buf` the borrow ends with `self` (N8.6a).
+- A C reply built by a size list then an unbounded fill: one export sequence against a sink trait run twice (sizer, bounded writer), `docs/IDIOMS.md` row (N8.6a).
