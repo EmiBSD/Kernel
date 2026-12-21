@@ -838,11 +838,12 @@ smoke-ipsec: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
 # (ipsp_process_packet, ipip_output, esp_output; esp_input, ipip_input on the other side).
 # Both are plain hosts (no net.inet.ip.forwarding): with bpf(4) configured, ipsec_input
 # moves a decapsulated packet to enc0, so its inner address on lo1 is not "the wrong
-# interface". Each VM ends with `ipsecctl -sa -v` (the SA counters). Part of `smoke`.
+# interface". Each VM then lists `ipsecctl -sa -v` (the SA counters) and loads a second
+# configuration, an AH tunnel and an ESP tunnel in UDP (N8.0b, `esp2_sa`). Part of `smoke`.
 smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-esp: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts \
         {{esp_both}} \
         --a-send-after "# " --a-send 'ifconfig vio1 inet 192.168.77.1/24\n' \
         --a-send-after "# " --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.1.1/32\n' \
@@ -850,9 +851,10 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
         --b-send-after "# " --b-send 'ifconfig vio1 inet 192.168.77.2/24\n' \
         --b-send-after "# " --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.2.1/32\n' \
         {{esp_b}} \
+        {{esp2_a}} {{esp2_b}} {{esp2_expect}} \
         --a-expect "bytes from 192.168.77.2" --a-expect "bytes from 10.77.2.1" \
         --b-expect "bytes from 192.168.77.1" --b-expect "bytes from 10.77.1.1"
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts \
         {{esp_both}} \
         --a-send-after "# " --a-send 'ifconfig vio1 inet 192.168.77.1/24\n' \
         --a-send-after "# " --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.1.1/32\n' \
@@ -860,6 +862,7 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
         --b-send-after "# " --b-send 'ifconfig vio1 inet 192.168.77.2/24\n' \
         --b-send-after "# " --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.2.1/32\n' \
         {{esp_b}} \
+        {{esp2_a}} {{esp2_b}} {{esp2_expect}} \
         --a-expect "bytes from 192.168.77.2" --a-expect "bytes from 10.77.2.1" \
         --b-expect "bytes from 192.168.77.1" --b-expect "bytes from 10.77.1.1"
 
@@ -925,6 +928,47 @@ esp_b := "--b-send-after '# ' --b-send 'echo flow esp from 10.77.2.0/24 to 10.77
 # arm64's pluart drops input past its buffer (`pluart0: ... ibuf overflow`).
 esp_keys := "--send-after '# ' --send 'k=0123456789abcdef; echo $k$k$k$k >ak; e=fedcba9876543210; echo $e$e >ek\\n'"
 esp_sa := "--send-after '# ' --send 'a=\"esp tunnel from 192.168.77.1 to 192.168.77.2\"\\n' --send-after '# ' --send 'b=\"spi 0x1001:0x1002 auth hmac-sha2-256 enc aes\"\\n' --send-after '# ' --send 'echo $a $b authkey file ak:ak enckey file ek:ek >>ipsec.conf\\n'"
+
+# N8.0b: `smoke-esp`'s second load, after the first tunnel's pings. Each VM adds two inner
+# networks (lo2: 10.78.x.1, lo3: 10.79.x.1) and a second address on vio1 (192.168.77.11 on A,
+# .12 on B), writes ipsec2.conf and loads it on top of the first: an `ah` flow and SA pair
+# (SPIs 0x1003:0x1004, hmac-sha2-256, ah_output and ah_input in tunnel mode) between the link
+# addresses, and an `esp` flow and SA pair with `udpencap port 4500` (0x1005:0x1006, ESP in
+# UDP: esp_output's encapsulation, udp_input's hand-off to ipsec_common_input) between the
+# second addresses, so that it is the only ESP SA towards its peer (gettdbbydst takes the
+# first SA of the destination and protocol). `w4` waits, at most a minute, until the other
+# VM has loaded its SAs (one ping gets an answer); `p` then pings twice from the inner
+# address. Each VM ends with `ipsecctl -sa -v` (the AH SAs, the udpencap extension).
+esp2_sa := "--send-after '# ' --send 'a=\"ah tunnel from 192.168.77.1 to 192.168.77.2 spi 0x1003:0x1004\"\\n' " + \
+    "--send-after '# ' --send 'echo $a auth hmac-sha2-256 authkey file ak:ak >>ipsec2.conf\\n' " + \
+    "--send-after '# ' --send 'a=\"esp tunnel from 192.168.77.11 to 192.168.77.12 spi 0x1005:0x1006\"\\n' " + \
+    "--send-after '# ' --send 'b=\"auth hmac-sha2-256 enc aes authkey file ak:ak enckey file ek:ek\"\\n' " + \
+    "--send-after '# ' --send 'echo $a udpencap port 4500 $b >>ipsec2.conf\\n' " + \
+    "--send-after '# ' --send 'ipsecctl -f ipsec2.conf\\n' " + \
+    "--send-after '# ' --send 'w4(){ i=0; until ping -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 60 ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'p(){ w4 $1 $2; ping -c 2 -I $1 $2; }\\n'"
+esp2_a := "--a-send-after '# ' --a-send 'ifconfig lo2 create; ifconfig lo2 inet 10.78.1.1/32\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig lo3 create; ifconfig lo3 inet 10.79.1.1/32\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.11/32 alias\\n' " + \
+    "--a-send-after '# ' --a-send 'echo flow ah from 10.78.1.0/24 to 10.78.2.0/24 peer 192.168.77.2 >ipsec2.conf\\n' " + \
+    "--a-send-after '# ' --a-send 'echo flow esp from 10.79.1.0/24 to 10.79.2.0/24 peer 192.168.77.12 >>ipsec2.conf\\n' " + \
+    replace(replace(esp2_sa, "--send-after", "--a-send-after"), "--send ", "--a-send ") + \
+    " --a-send-after '# ' --a-send 'p 10.78.1.1 10.78.2.1\\n' --a-send-after '# ' --a-send 'p 10.79.1.1 10.79.2.1\\n' " + \
+    "--a-send-after '# ' --a-send 'ipsecctl -sa -v\\n'"
+esp2_b := "--b-send-after '# ' --b-send 'ifconfig lo2 create; ifconfig lo2 inet 10.78.2.1/32\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig lo3 create; ifconfig lo3 inet 10.79.2.1/32\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.12/32 alias\\n' " + \
+    "--b-send-after '# ' --b-send 'echo flow ah from 10.78.2.0/24 to 10.78.1.0/24 peer 192.168.77.1 >ipsec2.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo flow esp from 10.79.2.0/24 to 10.79.1.0/24 peer 192.168.77.11 >>ipsec2.conf\\n' " + \
+    replace(replace(esp2_sa, "--send-after", "--b-send-after"), "--send ", "--b-send ") + \
+    " --b-send-after '# ' --b-send 'p 10.78.2.1 10.78.1.1\\n' --b-send-after '# ' --b-send 'p 10.79.2.1 10.79.1.1\\n' " + \
+    "--b-send-after '# ' --b-send 'ipsecctl -sa -v\\n'"
+esp2_expect := "--a-expect 'bytes from 10.78.2.1' --a-expect 'bytes from 10.79.2.1' " + \
+    "--b-expect 'bytes from 10.78.1.1' --b-expect 'bytes from 10.79.1.1' " + \
+    "--both-expect 'ah tunnel from 192.168.77.1 to 192.168.77.2 spi 0x00001003 auth hmac-sha2-256' " + \
+    "--both-expect 'ah tunnel from 192.168.77.2 to 192.168.77.1 spi 0x00001004 auth hmac-sha2-256' " + \
+    "--both-expect 'esp tunnel from 192.168.77.11 to 192.168.77.12 spi 0x00001005 auth hmac-sha2-256 enc aes' " + \
+    "--both-expect 'udpencap: udpencap port 4500'"
 
 # M9+: `smoke-esp` with IPComp. Each VM enables net.inet.ipcomp.enable and loads an `ipcomp`
 # flow between the inner networks with a bundle (ipsec.conf(5), `bundle`) of an IPComp SA in
