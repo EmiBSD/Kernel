@@ -17,6 +17,7 @@ which lock guards the links (`docs/IDIOMS.md`: the rows on the `'static` TAILQ/R
 | `hal::owned::OwnedTree`, `OwnedList` (+ `SecondaryTree`, `SecondaryList`, `Member`, `SecondaryRef`) | a `PoolBox` the container owns and gives back | `&mut self` | 2026-10-18 (N3) |
 | `hal::pinlist::PinList`, `PinRing` | pinned anywhere, a stack frame included | a witness of one lock, checked at every call | 2026-10-21 (N4) |
 | `hal::pinqueue::PinQueue` | pinned anywhere (pf's states: pool items), the same `PinEntry` | two: the ends' (a mutex) and the links' (a rwlock), both checked at every call | 2026-12-21 (N8.5a0) |
+| `hal::pintree::PinTree` | pinned anywhere, lent not owned (pf's keys, states, kifs, anchors, tables, sources) | a witness of one lock, checked at every call | 2026-12-21 (N8.5a0) |
 
 Every method of these containers does, besides what the table says, a constant number of
 checks: `List`/`Tree` an atomic claim of the entry on insert; `PinList`/`PinRing` one atomic
@@ -100,6 +101,29 @@ checks.
 The C's `pf_state_ref` at insert and `pf_state_unref` at removal are the caller's: N8.5a keeps
 the list's reference as a parked count of the state's `PoolArc` (`PoolArc::park` at insert,
 `PoolArc::drop_parked` at removal, one RMW each, the C's pair).
+
+## `hal::pintree::PinTree` (RBT, pinned elements the tree lends, one lock)
+
+On `hal::owned`'s red-black engine (the same `rb_link`, `rb_remove`, `rb_next` as
+`OwnedTree`). Each method does, besides the table, one load and compare of the lock's binding,
+and each node it visits one load and compare of its entry's tree identity (as `OwnedTree`'s
+`view`).
+
+| Method | C | Order |
+|---|---|---|
+| `new` | `RBT_INITIALIZER` | O(1) |
+| `is_empty(w)` | `RBT_EMPTY` | O(1) |
+| `find(w, key)`, `nfind(w, key)` | `RBT_FIND`, `RBT_NFIND` (a key element on the stack, as `pf_find_state`'s) | O(log n) |
+| `min(w)` | `RBT_MIN` | O(log n) |
+| `next(w, e)` | `RBT_NEXT` | O(log n) worst, O(1) amortised over a walk; never a `find` per step |
+| `iter(w)` | `RBT_FOREACH` | O(log n) to make, O(1) amortised a step, O(n) the walk |
+| `insert(w, e)` | `RBT_INSERT`: `None`, or the collider lent with the witness shared | O(log n): the search, one compare-and-swap of the entry's identity, the C's link and rebalance writes |
+| `remove(w, e)` | `RBT_REMOVE` | O(log n): the C's unlink and rebalance writes, then the entry's clear |
+
+No reference is counted: the tree holds none, as the C's `tree_id` holds none; a tree that
+keeps its element alive (`pf_statetbl`'s key) parks one in the element's `PoolArc` beside it
+(`PoolArc::park` at insert, `PoolArc::drop_parked` at remove, one RMW each, the C's
+`pf_state_key_ref`/`unref` pair).
 
 ## `hal::tree::Tree` (RBT, `&'static` elements)
 

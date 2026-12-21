@@ -27,6 +27,7 @@ pub mod pin;
 pub mod pinlist;
 #[forbid(unsafe_code)]
 pub mod pinqueue;
+pub mod pintree;
 #[forbid(unsafe_code)]
 pub mod tree;
 /* </CODE> */

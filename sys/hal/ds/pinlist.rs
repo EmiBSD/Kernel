@@ -165,6 +165,13 @@
 //!
 //! [`LockId`]: crate::sync::rwlock::LockId
 //!
+//! **The tree's adapter.** [`PinTreeAdapter`] (`crate::ds::pintree::PinTree`'s) is sealed
+//! with this module's seal, of the kind `sealed::Tree`, and declared here with its macro
+//! [`crate::pin_tree_adapter!`], since this is the one file `cargo xtask hal-check` lets name
+//! the seal: the same rule then keeps a hand-written tree adapter out, and the macro makes
+//! the same `Unpin` refusal as [`pin_adapter!`] plus an `offset_of!` of the entry's field,
+//! so the entry is the element's own field at every call.
+//!
 //! What stays a convention: an element is linked or unlinked by the owner of its memory
 //! before that memory goes, and a type whose values unlink themselves does it in its own
 //! `Drop` (which runs before its fields' drops) under the lock, as `kernel::time::timeout::Timeout`
@@ -201,11 +208,17 @@ use crate::assert::hal_panic;
 use crate::sync::rwlock::{Divisible, Witness};
 
 /// The seal of [`PinAdapter`] (the module's I1): implemented by [`pin_adapter!`]'s expansion
-/// alone, through this hidden path; `cargo xtask hal-check` refuses any other impl.
+/// alone, through this hidden path; `cargo xtask hal-check` refuses any other impl. Its kind
+/// parameter seals a second trait with the same rule: `PinSealed<Tree>`, [`PinTreeAdapter`]'s,
+/// which [`crate::pin_tree_adapter!`] alone implements (N8.5a0).
 #[doc(hidden)]
 pub mod sealed {
-    /// The supertrait only [`crate::pin_adapter!`] implements.
-    pub trait PinSealed {}
+    /// The supertrait only [`crate::pin_adapter!`] (kind `()`) and
+    /// [`crate::pin_tree_adapter!`] (kind [`Tree`]) implement.
+    pub trait PinSealed<K: ?Sized = ()> {}
+
+    /// The kind of [`super::PinTreeAdapter`]'s seal.
+    pub enum Tree {}
 }
 
 /// Names the [`PinEntry`] of an element for one family of lists (`TAILQ_ENTRY(type) field`).
@@ -275,6 +288,110 @@ macro_rules! pin_adapter {
                 &e.$field
             }
         }
+
+        // An `Unpin` element makes the call below ambiguous (two impls apply): refused.
+        const _: fn() = || {
+            trait NotUnpin<M> {
+                fn not_unpin() {}
+            }
+            impl<T: ?Sized> NotUnpin<()> for T {}
+            impl<T: ?Sized + ::core::marker::Unpin> NotUnpin<u8> for T {}
+            <$elem as NotUnpin<_>>::not_unpin();
+        };
+    };
+}
+
+/// Names the [`PinTreeEntry`] of an element for one family of trees and their order
+/// (`RBT_PROTOTYPE(name, type, field, cmp)`), for [`crate::ds::pintree::PinTree`].
+/// Implemented by [`crate::pin_tree_adapter!`] alone, which refuses an `Unpin` element and
+/// an entry that is not the element's own field: sealed with [`PinAdapter`]'s seal, so the
+/// trait is declared here, in the one file `cargo xtask hal-check` lets name it (rule 5).
+///
+/// [`PinTreeEntry`]: crate::ds::pintree::PinTreeEntry
+pub trait PinTreeAdapter: sealed::PinSealed<sealed::Tree> {
+    /// The element type: shared between CPUs through the trees, so `Sync`.
+    type Elem: Sync + 'static;
+    /// The element's entry for this family of trees: the element's own field, the same one
+    /// at every call (the macro's field access, no `Deref` on the way).
+    fn entry(e: &Self::Elem) -> &crate::ds::pintree::PinTreeEntry<Self::Elem>;
+    /// The order of the trees (`cmp(a, b)`: `a` before, equal to or after `b`). It reads
+    /// only what does not change while the element is on a tree (`pintree`'s T4).
+    fn cmp(a: &Self::Elem, b: &Self::Elem) -> core::cmp::Ordering;
+}
+
+/// Declares `$name`, the [`PinTreeAdapter`] of `$elem`'s field `$field` ordered by `$cmp`
+/// (a function or closure of two `&$elem`), and refuses at compile time an `$elem` that is
+/// `Unpin` (`pintree`'s T1, as [`pin_adapter!`] for I1) or whose `$field` is reached through a
+/// `Deref` rather than being its own (`offset_of!` names only a type's own fields): the entry
+/// is then the same bytes of the element at every call.
+/// `pin_tree_adapter!(pub StateKeyTree: PfStateKey, entry, pf_state_compare_key);`.
+///
+/// An element with its entry and an order:
+///
+/// ```
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// The same element made `Unpin` is refused (`Pin` would promise nothing for it):
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+/// }
+/// impl Unpin for Key {}
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// And so is an entry reached through a `Deref` rather than the element's own field:
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Inner {
+///     entry: PinTreeEntry<Outer>,
+/// }
+/// struct Outer {
+///     k: u32,
+///     inner: Inner,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// impl core::ops::Deref for Outer {
+///     type Target = Inner;
+///     fn deref(&self) -> &Inner {
+///         &self.inner
+///     }
+/// }
+/// hal::pin_tree_adapter!(ByK: Outer, entry, |a: &Outer, b: &Outer| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+#[macro_export]
+macro_rules! pin_tree_adapter {
+    ($(#[$meta:meta])* $vis:vis $name:ident: $elem:ty, $field:ident, $cmp:expr) => {
+        $(#[$meta])*
+        $vis struct $name;
+
+        impl $crate::ds::pinlist::sealed::PinSealed<$crate::ds::pinlist::sealed::Tree> for $name {}
+
+        impl $crate::ds::pinlist::PinTreeAdapter for $name {
+            type Elem = $elem;
+            fn entry(e: &$elem) -> &$crate::ds::pintree::PinTreeEntry<$elem> {
+                &e.$field
+            }
+            fn cmp(a: &$elem, b: &$elem) -> ::core::cmp::Ordering {
+                ($cmp)(a, b)
+            }
+        }
+
+        // The field is `$elem`'s own: `offset_of!` does not go through a `Deref`.
+        const _: usize = ::core::mem::offset_of!($elem, $field);
 
         // An `Unpin` element makes the call below ambiguous (two impls apply): refused.
         const _: fn() = || {

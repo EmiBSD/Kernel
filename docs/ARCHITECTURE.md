@@ -102,7 +102,7 @@ the `KernelApi` table, is no longer there: decision 52 deleted it (`abi` calls `
 |---|---|---|
 | `hal::sync` | mutex, rwlock, spinlock, seqlock, smr, refcnt, once, klock, netlock, sleep, percpu, slot | everything in `kernel` |
 | `hal::mem` | malloc, pool, kmbuf, mapped, bootmem, pod, overlay, trust, randomdata | `kernel::fs`, `kernel::net`, `kernel::dev`, `kernel::vm` |
-| `hal::ds` | list, pinlist, pinqueue, pin, link, tree, owned | `kernel::fs`, `kernel::net`, `kernel::dev` |
+| `hal::ds` | list, pinlist, pinqueue, pintree, pin, link, tree, owned | `kernel::fs`, `kernel::net`, `kernel::dev` |
 | `hal::cpu` | the running CPU (`curcpu`), thread, trap, intr, softintr, clock, sig | proc, sched, signals; `kernel::dev` only for spl and interrupts |
 | `hal::vm` | the page arithmetic, uvmexp and the pmap | `kernel::vm` |
 | `hal::dev` | mmio, dma: the only driver-facing group (N7 adds the GIC system registers and the SMCCC call) | `kernel::dev` and the drivers |
