@@ -15280,6 +15280,28 @@ kind = "dropped"
 reason = "no blanket Sync newtype: each of pf's statics is a cell on its lock (hal's Guarded, ExclGuarded, Mutexed), whose Sync rests on the witness"
 
 [[module]]
+rust = "sys/kernel/net/pf/tag.rs"
+crate = "kernel"
+lz = ["sys/net/pf_ioctl.rs"]
+status = "redesigned"
+notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, tag_unref and the pf_tag*/pf_q* wrappers) for the kernel's pf, IPsec and PF_KEY: each table an OwnedList of pf_tag_pl boxes sorted by id inside its own Mutexed at IPL_SOFTNET (5a-D5, the C's race fixed: OPENBSD_BUGS 484), the first free id and TAGID_MAX as the C"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::tagname2tag"
+native = ["PfTagTable::tagname2tag"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::tag2tagname"
+native = ["PfTagTable::tag2tagname"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::tag_unref"
+native = ["PfTagTable::tag_unref"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]

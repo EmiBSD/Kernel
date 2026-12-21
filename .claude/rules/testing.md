@@ -88,7 +88,10 @@ Four tiers. Every change lands with the tier it belongs to.
    devices' handles forgotten, the running slots cleared), called by uhub's `HubBus` fixture
    before its bus attaches; (N7.10e) the kernel's `ucom_test_reset`
    (`kernel::dev::usb::ucom`: the ports table `UCOM_PORTS` forgotten, its softcs' handles
-   not dropped), called by ucom's `Port` and uftdi's `Adapter` fixtures before a port attaches
+   not dropped), called by ucom's `Port` and uftdi's `Adapter` fixtures before a port attaches;
+   (N8.5a) the kernel's `pf_tag_test_reset` (`kernel::net::pf::tag`: the tag and queue-id
+   tables' lists forgotten, their `pf_tag_pl` items never given back), called by the tag
+   tests' `setup` and by `pf_test_reset` (`kernel::net::pf::state`, the pf tests' fixture)
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

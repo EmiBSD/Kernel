@@ -21,4 +21,5 @@
 //! (docs/SCAFFOLDING.md).
 
 pub mod pfvar_priv;
+pub mod tag;
 /* </CODE> */
