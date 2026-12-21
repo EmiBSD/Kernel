@@ -164,7 +164,8 @@
 //! [`PinEntry`] through the same adapters, and is the one other caller of this module's
 //! `pub(super)` items (the fields, [`entry_at`], [`elem_of`], [`pinned_of`], [`link`],
 //! [`bind`]; `pub(super)` makes them visible to all of `hal::ds`, and `pinqueue` is the only
-//! module there that names them): its elements keep I1 and I3 as stated here, and I2 becomes its Q2-Q5. An entry
+//! module there that uses them, `elem_of` through `pinned_of`): its elements keep I1 and I3
+//! as stated here, and I2 becomes its Q2-Q5. An entry
 //! on a queue records the queue's identity, which has bit 2 set ([`LockId`]s never do: a
 //! lock's word is aligned to 8 and a mutex sets bit 0 alone), so no list or ring of this
 //! module accepts a queue's element and no queue accepts a list's.
