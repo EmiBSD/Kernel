@@ -3262,7 +3262,7 @@ pub fn pf_strlcpy(dst: &mut [u8], src: &[u8]) -> usize {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{offset_of, size_of};
+    use core::mem::{align_of, offset_of, size_of};
 
     use super::*;
     use crate::reftest::assert_defines;
@@ -3551,6 +3551,898 @@ mod tests {
         assert_eq!(PFTM_TCP_ESTABLISHED_VAL, 24 * 60 * 60);
         assert_eq!(PFTM_TCP_CLOSING_VAL, 15 * 60);
         assert_eq!(PF_STATELIM_LIMIT_MAX, 1 << 24);
+    }
+
+    /// Every image's size, alignment and member offsets against `bsd`'s running structure
+    /// (N8.5a): the two pfs speak one ABI until N8.7's flip deletes this one.
+    macro_rules! same_layout {
+        ($bsd:ty, $wire:ty; $($f:ident),+ $(,)?) => {{
+            assert_eq!(size_of::<$bsd>(), size_of::<$wire>(), stringify!($wire));
+            assert_eq!(align_of::<$bsd>(), align_of::<$wire>(), stringify!($wire));
+            $(assert_eq!(
+                offset_of!($bsd, $f),
+                offset_of!($wire, $f),
+                concat!(stringify!($wire), ".", stringify!($f))
+            );)+
+        }};
+    }
+
+    #[test]
+    fn wire_images_match_the_running_types() {
+        use sysdefs::net::pfvar as wire;
+        same_layout!(PfRule, wire::PfRuleWire; src, dst, skip, label, ifname, rcv_ifname, qname, pqname, tagname, match_tagname, overload_tblname, entries, nat, rdr, route, pktrate, evaluations, packets, bytes, kif, rcv_kif, anchor, overload_tbl, os_fingerprint, rtableid, onrdomain, timeout, states_cur, states_tot, max_states, src_nodes, max_src_nodes, max_src_states, max_src_conn, max_src_conn_rate, qid, pqid, rt_listid, nr, prob, cuid, cpid, return_icmp, return_icmp6, max_mss, tag, match_tag, scrub_flags, delay, _pad0, uid, gid, rule_flag, action, direction, log, logif, quick, ifnot, match_tag_not, keep_state, af, proto, type_, code, flags, flagset, min_ttl, allow_opts, rt, return_ttl, tos, set_tos, anchor_relative, anchor_wildcard, flush, prio, set_prio, naf, rcvifnot, _pad1, statelim, sourcelim, divert, _pad2, exptime);
+        same_layout!(PfSrcNode, wire::PfSrcNodeWire; entry, addr, raddr, rule, kif, bytes, packets, states, conn, conn_rate, creation, expire, af, naf, type_, _pad);
+        same_layout!(PfiKif, wire::PfiKifWire; pfik_name, pfik_tree, pfik_packets, pfik_bytes, pfik_tzero, pfik_flags, pfik_flags_new, pfik_ah_cookie, pfik_ifp, pfik_group, pfik_states, pfik_rules, pfik_routes, pfik_srcnodes, pfik_flagrefs, _pad, pfik_dynaddrs);
+        same_layout!(PfStatus, wire::PfStatusWire; counters, lcounters, fcounters, scounters, ncounters, pcounters, bcounters, stateid, syncookies_inflight, since, running, states, states_halfopen, src_nodes, fragments, debug, hostid, reass, syncookies_active, syncookies_mode, pad, ifname, pf_chksum, _pad);
+        same_layout!(PfQueuespec, wire::PfQueuespecWire; entries, qname, parent, ifname, realtime, linkshare, upperlimit, flowqueue, kif, flags, qlimit, qid, parent_qid);
+        same_layout!(PfAddrWrap, wire::PfAddrWrapWire; v, p, type_, iflags, _pad);
+        same_layout!(PfPool, wire::PfPoolWire; addr, key, counter, ifname, kif, tblidx, _pad0, states, curweight, weight, proxy_port, port_op, opts, _pad1);
+        same_layout!(PfRuleAddr, wire::PfRuleAddrWire; addr, port, neg, port_op, weight);
+        same_layout!(PfThreshold, wire::PfThreshold; limit, seconds, count, last);
+        same_layout!(PfRuleUid, wire::PfRuleUid; uid, op, _pad);
+        same_layout!(PfRuleGid, wire::PfRuleGid; gid, op, _pad);
+        same_layout!(PfQueueBwspec, wire::PfQueueBwspec; absolute, percent, _pad);
+        same_layout!(PfQueueScspec, wire::PfQueueScspec; m1, m2, d, _pad);
+        same_layout!(PfQueueFqspec, wire::PfQueueFqspec; flows, quantum, target, interval);
+        same_layout!(PfPoolhashkey, wire::PfPoolhashkey; key8);
+        same_layout!(PfRuleConnRate, wire::PfRuleConnRate; limit, seconds);
+        same_layout!(PfRuleDivert, wire::PfRuleDivert; addr, port, type_, _pad);
+    }
+
+    /// `sysdefs` holds the header's constants for the kernel's pf since N8.5a; `bsd`'s copies,
+    /// which `values_match_the_c_header` checks against the C, must equal them until N8.7.
+    #[test]
+    fn constants_match_sysdefs() {
+        use sysdefs::net::pfvar as wire;
+        assert_eq!(
+            PF_TCPS_PROXY_SRC,
+            wire::PF_TCPS_PROXY_SRC,
+            "PF_TCPS_PROXY_SRC"
+        );
+        assert_eq!(
+            PF_TCPS_PROXY_DST,
+            wire::PF_TCPS_PROXY_DST,
+            "PF_TCPS_PROXY_DST"
+        );
+        assert_eq!(
+            PF_MD5_DIGEST_LENGTH,
+            wire::PF_MD5_DIGEST_LENGTH,
+            "PF_MD5_DIGEST_LENGTH"
+        );
+        assert_eq!(PF_INOUT, wire::PF_INOUT, "PF_INOUT");
+        assert_eq!(PF_IN, wire::PF_IN, "PF_IN");
+        assert_eq!(PF_OUT, wire::PF_OUT, "PF_OUT");
+        assert_eq!(PF_FWD, wire::PF_FWD, "PF_FWD");
+        assert_eq!(PF_PASS, wire::PF_PASS, "PF_PASS");
+        assert_eq!(PF_DROP, wire::PF_DROP, "PF_DROP");
+        assert_eq!(PF_SCRUB, wire::PF_SCRUB, "PF_SCRUB");
+        assert_eq!(PF_NOSCRUB, wire::PF_NOSCRUB, "PF_NOSCRUB");
+        assert_eq!(PF_NAT, wire::PF_NAT, "PF_NAT");
+        assert_eq!(PF_NONAT, wire::PF_NONAT, "PF_NONAT");
+        assert_eq!(PF_BINAT, wire::PF_BINAT, "PF_BINAT");
+        assert_eq!(PF_NOBINAT, wire::PF_NOBINAT, "PF_NOBINAT");
+        assert_eq!(PF_RDR, wire::PF_RDR, "PF_RDR");
+        assert_eq!(PF_NORDR, wire::PF_NORDR, "PF_NORDR");
+        assert_eq!(PF_SYNPROXY_DROP, wire::PF_SYNPROXY_DROP, "PF_SYNPROXY_DROP");
+        assert_eq!(PF_DEFER, wire::PF_DEFER, "PF_DEFER");
+        assert_eq!(PF_MATCH, wire::PF_MATCH, "PF_MATCH");
+        assert_eq!(PF_DIVERT, wire::PF_DIVERT, "PF_DIVERT");
+        assert_eq!(PF_RT, wire::PF_RT, "PF_RT");
+        assert_eq!(PF_AFRT, wire::PF_AFRT, "PF_AFRT");
+        assert_eq!(PF_TRANS_RULESET, wire::PF_TRANS_RULESET, "PF_TRANS_RULESET");
+        assert_eq!(PF_TRANS_TABLE, wire::PF_TRANS_TABLE, "PF_TRANS_TABLE");
+        assert_eq!(PF_OP_NONE, wire::PF_OP_NONE, "PF_OP_NONE");
+        assert_eq!(PF_OP_IRG, wire::PF_OP_IRG, "PF_OP_IRG");
+        assert_eq!(PF_OP_EQ, wire::PF_OP_EQ, "PF_OP_EQ");
+        assert_eq!(PF_OP_NE, wire::PF_OP_NE, "PF_OP_NE");
+        assert_eq!(PF_OP_LT, wire::PF_OP_LT, "PF_OP_LT");
+        assert_eq!(PF_OP_LE, wire::PF_OP_LE, "PF_OP_LE");
+        assert_eq!(PF_OP_GT, wire::PF_OP_GT, "PF_OP_GT");
+        assert_eq!(PF_OP_GE, wire::PF_OP_GE, "PF_OP_GE");
+        assert_eq!(PF_OP_XRG, wire::PF_OP_XRG, "PF_OP_XRG");
+        assert_eq!(PF_OP_RRG, wire::PF_OP_RRG, "PF_OP_RRG");
+        assert_eq!(PF_CHANGE_NONE, wire::PF_CHANGE_NONE, "PF_CHANGE_NONE");
+        assert_eq!(
+            PF_CHANGE_ADD_HEAD,
+            wire::PF_CHANGE_ADD_HEAD,
+            "PF_CHANGE_ADD_HEAD"
+        );
+        assert_eq!(
+            PF_CHANGE_ADD_TAIL,
+            wire::PF_CHANGE_ADD_TAIL,
+            "PF_CHANGE_ADD_TAIL"
+        );
+        assert_eq!(
+            PF_CHANGE_ADD_BEFORE,
+            wire::PF_CHANGE_ADD_BEFORE,
+            "PF_CHANGE_ADD_BEFORE"
+        );
+        assert_eq!(
+            PF_CHANGE_ADD_AFTER,
+            wire::PF_CHANGE_ADD_AFTER,
+            "PF_CHANGE_ADD_AFTER"
+        );
+        assert_eq!(PF_CHANGE_REMOVE, wire::PF_CHANGE_REMOVE, "PF_CHANGE_REMOVE");
+        assert_eq!(
+            PF_CHANGE_GET_TICKET,
+            wire::PF_CHANGE_GET_TICKET,
+            "PF_CHANGE_GET_TICKET"
+        );
+        assert_eq!(PF_GET_NONE, wire::PF_GET_NONE, "PF_GET_NONE");
+        assert_eq!(PF_GET_CLR_CNTR, wire::PF_GET_CLR_CNTR, "PF_GET_CLR_CNTR");
+        assert_eq!(PF_SK_WIRE, wire::PF_SK_WIRE, "PF_SK_WIRE");
+        assert_eq!(PF_SK_STACK, wire::PF_SK_STACK, "PF_SK_STACK");
+        assert_eq!(PF_SK_BOTH, wire::PF_SK_BOTH, "PF_SK_BOTH");
+        assert_eq!(PF_PEER_SRC, wire::PF_PEER_SRC, "PF_PEER_SRC");
+        assert_eq!(PF_PEER_DST, wire::PF_PEER_DST, "PF_PEER_DST");
+        assert_eq!(PF_PEER_BOTH, wire::PF_PEER_BOTH, "PF_PEER_BOTH");
+        assert_eq!(
+            PFTM_TCP_FIRST_PACKET,
+            wire::PFTM_TCP_FIRST_PACKET,
+            "PFTM_TCP_FIRST_PACKET"
+        );
+        assert_eq!(PFTM_TCP_OPENING, wire::PFTM_TCP_OPENING, "PFTM_TCP_OPENING");
+        assert_eq!(
+            PFTM_TCP_ESTABLISHED,
+            wire::PFTM_TCP_ESTABLISHED,
+            "PFTM_TCP_ESTABLISHED"
+        );
+        assert_eq!(PFTM_TCP_CLOSING, wire::PFTM_TCP_CLOSING, "PFTM_TCP_CLOSING");
+        assert_eq!(
+            PFTM_TCP_FIN_WAIT,
+            wire::PFTM_TCP_FIN_WAIT,
+            "PFTM_TCP_FIN_WAIT"
+        );
+        assert_eq!(PFTM_TCP_CLOSED, wire::PFTM_TCP_CLOSED, "PFTM_TCP_CLOSED");
+        assert_eq!(
+            PFTM_UDP_FIRST_PACKET,
+            wire::PFTM_UDP_FIRST_PACKET,
+            "PFTM_UDP_FIRST_PACKET"
+        );
+        assert_eq!(PFTM_UDP_SINGLE, wire::PFTM_UDP_SINGLE, "PFTM_UDP_SINGLE");
+        assert_eq!(
+            PFTM_UDP_MULTIPLE,
+            wire::PFTM_UDP_MULTIPLE,
+            "PFTM_UDP_MULTIPLE"
+        );
+        assert_eq!(
+            PFTM_ICMP_FIRST_PACKET,
+            wire::PFTM_ICMP_FIRST_PACKET,
+            "PFTM_ICMP_FIRST_PACKET"
+        );
+        assert_eq!(
+            PFTM_ICMP_ERROR_REPLY,
+            wire::PFTM_ICMP_ERROR_REPLY,
+            "PFTM_ICMP_ERROR_REPLY"
+        );
+        assert_eq!(
+            PFTM_OTHER_FIRST_PACKET,
+            wire::PFTM_OTHER_FIRST_PACKET,
+            "PFTM_OTHER_FIRST_PACKET"
+        );
+        assert_eq!(
+            PFTM_OTHER_SINGLE,
+            wire::PFTM_OTHER_SINGLE,
+            "PFTM_OTHER_SINGLE"
+        );
+        assert_eq!(
+            PFTM_OTHER_MULTIPLE,
+            wire::PFTM_OTHER_MULTIPLE,
+            "PFTM_OTHER_MULTIPLE"
+        );
+        assert_eq!(PFTM_FRAG, wire::PFTM_FRAG, "PFTM_FRAG");
+        assert_eq!(PFTM_INTERVAL, wire::PFTM_INTERVAL, "PFTM_INTERVAL");
+        assert_eq!(
+            PFTM_ADAPTIVE_START,
+            wire::PFTM_ADAPTIVE_START,
+            "PFTM_ADAPTIVE_START"
+        );
+        assert_eq!(
+            PFTM_ADAPTIVE_END,
+            wire::PFTM_ADAPTIVE_END,
+            "PFTM_ADAPTIVE_END"
+        );
+        assert_eq!(PFTM_SRC_NODE, wire::PFTM_SRC_NODE, "PFTM_SRC_NODE");
+        assert_eq!(PFTM_TS_DIFF, wire::PFTM_TS_DIFF, "PFTM_TS_DIFF");
+        assert_eq!(PFTM_MAX, wire::PFTM_MAX, "PFTM_MAX");
+        assert_eq!(PFTM_PURGE, wire::PFTM_PURGE, "PFTM_PURGE");
+        assert_eq!(PFTM_UNLINKED, wire::PFTM_UNLINKED, "PFTM_UNLINKED");
+        assert_eq!(
+            PFTM_TCP_FIRST_PACKET_VAL,
+            wire::PFTM_TCP_FIRST_PACKET_VAL,
+            "PFTM_TCP_FIRST_PACKET_VAL"
+        );
+        assert_eq!(
+            PFTM_TCP_OPENING_VAL,
+            wire::PFTM_TCP_OPENING_VAL,
+            "PFTM_TCP_OPENING_VAL"
+        );
+        assert_eq!(
+            PFTM_TCP_ESTABLISHED_VAL,
+            wire::PFTM_TCP_ESTABLISHED_VAL,
+            "PFTM_TCP_ESTABLISHED_VAL"
+        );
+        assert_eq!(
+            PFTM_TCP_CLOSING_VAL,
+            wire::PFTM_TCP_CLOSING_VAL,
+            "PFTM_TCP_CLOSING_VAL"
+        );
+        assert_eq!(
+            PFTM_TCP_FIN_WAIT_VAL,
+            wire::PFTM_TCP_FIN_WAIT_VAL,
+            "PFTM_TCP_FIN_WAIT_VAL"
+        );
+        assert_eq!(
+            PFTM_TCP_CLOSED_VAL,
+            wire::PFTM_TCP_CLOSED_VAL,
+            "PFTM_TCP_CLOSED_VAL"
+        );
+        assert_eq!(
+            PFTM_UDP_FIRST_PACKET_VAL,
+            wire::PFTM_UDP_FIRST_PACKET_VAL,
+            "PFTM_UDP_FIRST_PACKET_VAL"
+        );
+        assert_eq!(
+            PFTM_UDP_SINGLE_VAL,
+            wire::PFTM_UDP_SINGLE_VAL,
+            "PFTM_UDP_SINGLE_VAL"
+        );
+        assert_eq!(
+            PFTM_UDP_MULTIPLE_VAL,
+            wire::PFTM_UDP_MULTIPLE_VAL,
+            "PFTM_UDP_MULTIPLE_VAL"
+        );
+        assert_eq!(
+            PFTM_ICMP_FIRST_PACKET_VAL,
+            wire::PFTM_ICMP_FIRST_PACKET_VAL,
+            "PFTM_ICMP_FIRST_PACKET_VAL"
+        );
+        assert_eq!(
+            PFTM_ICMP_ERROR_REPLY_VAL,
+            wire::PFTM_ICMP_ERROR_REPLY_VAL,
+            "PFTM_ICMP_ERROR_REPLY_VAL"
+        );
+        assert_eq!(
+            PFTM_OTHER_FIRST_PACKET_VAL,
+            wire::PFTM_OTHER_FIRST_PACKET_VAL,
+            "PFTM_OTHER_FIRST_PACKET_VAL"
+        );
+        assert_eq!(
+            PFTM_OTHER_SINGLE_VAL,
+            wire::PFTM_OTHER_SINGLE_VAL,
+            "PFTM_OTHER_SINGLE_VAL"
+        );
+        assert_eq!(
+            PFTM_OTHER_MULTIPLE_VAL,
+            wire::PFTM_OTHER_MULTIPLE_VAL,
+            "PFTM_OTHER_MULTIPLE_VAL"
+        );
+        assert_eq!(PFTM_FRAG_VAL, wire::PFTM_FRAG_VAL, "PFTM_FRAG_VAL");
+        assert_eq!(
+            PFTM_INTERVAL_VAL,
+            wire::PFTM_INTERVAL_VAL,
+            "PFTM_INTERVAL_VAL"
+        );
+        assert_eq!(
+            PFTM_SRC_NODE_VAL,
+            wire::PFTM_SRC_NODE_VAL,
+            "PFTM_SRC_NODE_VAL"
+        );
+        assert_eq!(PFTM_TS_DIFF_VAL, wire::PFTM_TS_DIFF_VAL, "PFTM_TS_DIFF_VAL");
+        assert_eq!(PF_FRAG_STALE, wire::PF_FRAG_STALE, "PF_FRAG_STALE");
+        assert_eq!(
+            PF_FRAG_ENTRY_POINTS,
+            wire::PF_FRAG_ENTRY_POINTS,
+            "PF_FRAG_ENTRY_POINTS"
+        );
+        assert_eq!(
+            PF_FRAG_ENTRY_LIMIT,
+            wire::PF_FRAG_ENTRY_LIMIT,
+            "PF_FRAG_ENTRY_LIMIT"
+        );
+        assert_eq!(PF_NOPFROUTE, wire::PF_NOPFROUTE, "PF_NOPFROUTE");
+        assert_eq!(PF_ROUTETO, wire::PF_ROUTETO, "PF_ROUTETO");
+        assert_eq!(PF_DUPTO, wire::PF_DUPTO, "PF_DUPTO");
+        assert_eq!(PF_REPLYTO, wire::PF_REPLYTO, "PF_REPLYTO");
+        assert_eq!(PF_LIMIT_STATES, wire::PF_LIMIT_STATES, "PF_LIMIT_STATES");
+        assert_eq!(
+            PF_LIMIT_SRC_NODES,
+            wire::PF_LIMIT_SRC_NODES,
+            "PF_LIMIT_SRC_NODES"
+        );
+        assert_eq!(PF_LIMIT_FRAGS, wire::PF_LIMIT_FRAGS, "PF_LIMIT_FRAGS");
+        assert_eq!(PF_LIMIT_TABLES, wire::PF_LIMIT_TABLES, "PF_LIMIT_TABLES");
+        assert_eq!(
+            PF_LIMIT_TABLE_ENTRIES,
+            wire::PF_LIMIT_TABLE_ENTRIES,
+            "PF_LIMIT_TABLE_ENTRIES"
+        );
+        assert_eq!(
+            PF_LIMIT_PKTDELAY_PKTS,
+            wire::PF_LIMIT_PKTDELAY_PKTS,
+            "PF_LIMIT_PKTDELAY_PKTS"
+        );
+        assert_eq!(PF_LIMIT_ANCHORS, wire::PF_LIMIT_ANCHORS, "PF_LIMIT_ANCHORS");
+        assert_eq!(PF_LIMIT_MAX, wire::PF_LIMIT_MAX, "PF_LIMIT_MAX");
+        assert_eq!(PF_POOL_IDMASK, wire::PF_POOL_IDMASK, "PF_POOL_IDMASK");
+        assert_eq!(PF_POOL_NONE, wire::PF_POOL_NONE, "PF_POOL_NONE");
+        assert_eq!(PF_POOL_BITMASK, wire::PF_POOL_BITMASK, "PF_POOL_BITMASK");
+        assert_eq!(PF_POOL_RANDOM, wire::PF_POOL_RANDOM, "PF_POOL_RANDOM");
+        assert_eq!(PF_POOL_SRCHASH, wire::PF_POOL_SRCHASH, "PF_POOL_SRCHASH");
+        assert_eq!(
+            PF_POOL_ROUNDROBIN,
+            wire::PF_POOL_ROUNDROBIN,
+            "PF_POOL_ROUNDROBIN"
+        );
+        assert_eq!(
+            PF_POOL_LEASTSTATES,
+            wire::PF_POOL_LEASTSTATES,
+            "PF_POOL_LEASTSTATES"
+        );
+        assert_eq!(PF_ADDR_ADDRMASK, wire::PF_ADDR_ADDRMASK, "PF_ADDR_ADDRMASK");
+        assert_eq!(PF_ADDR_NOROUTE, wire::PF_ADDR_NOROUTE, "PF_ADDR_NOROUTE");
+        assert_eq!(PF_ADDR_DYNIFTL, wire::PF_ADDR_DYNIFTL, "PF_ADDR_DYNIFTL");
+        assert_eq!(PF_ADDR_TABLE, wire::PF_ADDR_TABLE, "PF_ADDR_TABLE");
+        assert_eq!(PF_ADDR_RTLABEL, wire::PF_ADDR_RTLABEL, "PF_ADDR_RTLABEL");
+        assert_eq!(
+            PF_ADDR_URPFFAILED,
+            wire::PF_ADDR_URPFFAILED,
+            "PF_ADDR_URPFFAILED"
+        );
+        assert_eq!(PF_ADDR_RANGE, wire::PF_ADDR_RANGE, "PF_ADDR_RANGE");
+        assert_eq!(PF_ADDR_NONE, wire::PF_ADDR_NONE, "PF_ADDR_NONE");
+        assert_eq!(PF_POOL_TYPEMASK, wire::PF_POOL_TYPEMASK, "PF_POOL_TYPEMASK");
+        assert_eq!(
+            PF_POOL_STICKYADDR,
+            wire::PF_POOL_STICKYADDR,
+            "PF_POOL_STICKYADDR"
+        );
+        assert_eq!(PF_WSCALE_FLAG, wire::PF_WSCALE_FLAG, "PF_WSCALE_FLAG");
+        assert_eq!(PF_WSCALE_MASK, wire::PF_WSCALE_MASK, "PF_WSCALE_MASK");
+        assert_eq!(PF_LOG, wire::PF_LOG, "PF_LOG");
+        assert_eq!(PF_LOG_ALL, wire::PF_LOG_ALL, "PF_LOG_ALL");
+        assert_eq!(PF_LOG_USER, wire::PF_LOG_USER, "PF_LOG_USER");
+        assert_eq!(PF_LOG_FORCE, wire::PF_LOG_FORCE, "PF_LOG_FORCE");
+        assert_eq!(PF_LOG_MATCHES, wire::PF_LOG_MATCHES, "PF_LOG_MATCHES");
+        assert_eq!(
+            PFI_AFLAG_NETWORK,
+            wire::PFI_AFLAG_NETWORK,
+            "PFI_AFLAG_NETWORK"
+        );
+        assert_eq!(
+            PFI_AFLAG_BROADCAST,
+            wire::PFI_AFLAG_BROADCAST,
+            "PFI_AFLAG_BROADCAST"
+        );
+        assert_eq!(PFI_AFLAG_PEER, wire::PFI_AFLAG_PEER, "PFI_AFLAG_PEER");
+        assert_eq!(
+            PFI_AFLAG_MODEMASK,
+            wire::PFI_AFLAG_MODEMASK,
+            "PFI_AFLAG_MODEMASK"
+        );
+        assert_eq!(
+            PFI_AFLAG_NOALIAS,
+            wire::PFI_AFLAG_NOALIAS,
+            "PFI_AFLAG_NOALIAS"
+        );
+        assert_eq!(PF_DEBUGNAME, wire::PF_DEBUGNAME, "PF_DEBUGNAME");
+        assert_eq!(
+            PF_THRESHOLD_MULT,
+            wire::PF_THRESHOLD_MULT,
+            "PF_THRESHOLD_MULT"
+        );
+        assert_eq!(PF_THRESHOLD_MAX, wire::PF_THRESHOLD_MAX, "PF_THRESHOLD_MAX");
+        assert_eq!(PF_OSFP_ANY, wire::PF_OSFP_ANY, "PF_OSFP_ANY");
+        assert_eq!(PF_OSFP_UNKNOWN, wire::PF_OSFP_UNKNOWN, "PF_OSFP_UNKNOWN");
+        assert_eq!(PF_OSFP_NOMATCH, wire::PF_OSFP_NOMATCH, "PF_OSFP_NOMATCH");
+        assert_eq!(PF_OSFP_EXPANDED, wire::PF_OSFP_EXPANDED, "PF_OSFP_EXPANDED");
+        assert_eq!(PF_OSFP_GENERIC, wire::PF_OSFP_GENERIC, "PF_OSFP_GENERIC");
+        assert_eq!(PF_OSFP_NODETAIL, wire::PF_OSFP_NODETAIL, "PF_OSFP_NODETAIL");
+        assert_eq!(FP_RESERVED_BIT, wire::FP_RESERVED_BIT, "FP_RESERVED_BIT");
+        assert_eq!(FP_UNUSED_BITS, wire::FP_UNUSED_BITS, "FP_UNUSED_BITS");
+        assert_eq!(FP_CLASS_BITS, wire::FP_CLASS_BITS, "FP_CLASS_BITS");
+        assert_eq!(FP_VERSION_BITS, wire::FP_VERSION_BITS, "FP_VERSION_BITS");
+        assert_eq!(FP_SUBTYPE_BITS, wire::FP_SUBTYPE_BITS, "FP_SUBTYPE_BITS");
+        assert_eq!(
+            PF_OSFP_WSIZE_MOD,
+            wire::PF_OSFP_WSIZE_MOD,
+            "PF_OSFP_WSIZE_MOD"
+        );
+        assert_eq!(PF_OSFP_WSIZE_DC, wire::PF_OSFP_WSIZE_DC, "PF_OSFP_WSIZE_DC");
+        assert_eq!(
+            PF_OSFP_WSIZE_MSS,
+            wire::PF_OSFP_WSIZE_MSS,
+            "PF_OSFP_WSIZE_MSS"
+        );
+        assert_eq!(
+            PF_OSFP_WSIZE_MTU,
+            wire::PF_OSFP_WSIZE_MTU,
+            "PF_OSFP_WSIZE_MTU"
+        );
+        assert_eq!(
+            PF_OSFP_PSIZE_MOD,
+            wire::PF_OSFP_PSIZE_MOD,
+            "PF_OSFP_PSIZE_MOD"
+        );
+        assert_eq!(PF_OSFP_PSIZE_DC, wire::PF_OSFP_PSIZE_DC, "PF_OSFP_PSIZE_DC");
+        assert_eq!(PF_OSFP_WSCALE, wire::PF_OSFP_WSCALE, "PF_OSFP_WSCALE");
+        assert_eq!(
+            PF_OSFP_WSCALE_MOD,
+            wire::PF_OSFP_WSCALE_MOD,
+            "PF_OSFP_WSCALE_MOD"
+        );
+        assert_eq!(
+            PF_OSFP_WSCALE_DC,
+            wire::PF_OSFP_WSCALE_DC,
+            "PF_OSFP_WSCALE_DC"
+        );
+        assert_eq!(PF_OSFP_MSS, wire::PF_OSFP_MSS, "PF_OSFP_MSS");
+        assert_eq!(PF_OSFP_MSS_MOD, wire::PF_OSFP_MSS_MOD, "PF_OSFP_MSS_MOD");
+        assert_eq!(PF_OSFP_MSS_DC, wire::PF_OSFP_MSS_DC, "PF_OSFP_MSS_DC");
+        assert_eq!(PF_OSFP_DF, wire::PF_OSFP_DF, "PF_OSFP_DF");
+        assert_eq!(PF_OSFP_TS0, wire::PF_OSFP_TS0, "PF_OSFP_TS0");
+        assert_eq!(PF_OSFP_INET6, wire::PF_OSFP_INET6, "PF_OSFP_INET6");
+        assert_eq!(
+            PF_OSFP_MAXTTL_OFFSET,
+            wire::PF_OSFP_MAXTTL_OFFSET,
+            "PF_OSFP_MAXTTL_OFFSET"
+        );
+        assert_eq!(
+            PF_OSFP_TCPOPT_NOP,
+            wire::PF_OSFP_TCPOPT_NOP,
+            "PF_OSFP_TCPOPT_NOP"
+        );
+        assert_eq!(
+            PF_OSFP_TCPOPT_WSCALE,
+            wire::PF_OSFP_TCPOPT_WSCALE,
+            "PF_OSFP_TCPOPT_WSCALE"
+        );
+        assert_eq!(
+            PF_OSFP_TCPOPT_MSS,
+            wire::PF_OSFP_TCPOPT_MSS,
+            "PF_OSFP_TCPOPT_MSS"
+        );
+        assert_eq!(
+            PF_OSFP_TCPOPT_SACK,
+            wire::PF_OSFP_TCPOPT_SACK,
+            "PF_OSFP_TCPOPT_SACK"
+        );
+        assert_eq!(
+            PF_OSFP_TCPOPT_TS,
+            wire::PF_OSFP_TCPOPT_TS,
+            "PF_OSFP_TCPOPT_TS"
+        );
+        assert_eq!(
+            PF_OSFP_TCPOPT_BITS,
+            wire::PF_OSFP_TCPOPT_BITS,
+            "PF_OSFP_TCPOPT_BITS"
+        );
+        assert_eq!(PF_OSFP_MAX_OPTS, wire::PF_OSFP_MAX_OPTS, "PF_OSFP_MAX_OPTS");
+        assert_eq!(
+            PF_ANCHOR_STACK_MAX,
+            wire::PF_ANCHOR_STACK_MAX,
+            "PF_ANCHOR_STACK_MAX"
+        );
+        assert_eq!(
+            PF_ANCHOR_MAXPATH,
+            wire::PF_ANCHOR_MAXPATH,
+            "PF_ANCHOR_MAXPATH"
+        );
+        assert_eq!(PF_ANCHOR_HIWAT, wire::PF_ANCHOR_HIWAT, "PF_ANCHOR_HIWAT");
+        assert_eq!(
+            PF_OPTIMIZER_TABLE_PFX,
+            wire::PF_OPTIMIZER_TABLE_PFX,
+            "PF_OPTIMIZER_TABLE_PFX"
+        );
+        assert_eq!(
+            PF_LIMITER_NOMATCH,
+            wire::PF_LIMITER_NOMATCH,
+            "PF_LIMITER_NOMATCH"
+        );
+        assert_eq!(PF_LIMITER_BLOCK, wire::PF_LIMITER_BLOCK, "PF_LIMITER_BLOCK");
+        assert_eq!(
+            PF_LIMITER_DEFAULT,
+            wire::PF_LIMITER_DEFAULT,
+            "PF_LIMITER_DEFAULT"
+        );
+        assert_eq!(PF_SKIP_IFP, wire::PF_SKIP_IFP, "PF_SKIP_IFP");
+        assert_eq!(PF_SKIP_DIR, wire::PF_SKIP_DIR, "PF_SKIP_DIR");
+        assert_eq!(PF_SKIP_RDOM, wire::PF_SKIP_RDOM, "PF_SKIP_RDOM");
+        assert_eq!(PF_SKIP_AF, wire::PF_SKIP_AF, "PF_SKIP_AF");
+        assert_eq!(PF_SKIP_PROTO, wire::PF_SKIP_PROTO, "PF_SKIP_PROTO");
+        assert_eq!(PF_SKIP_SRC_ADDR, wire::PF_SKIP_SRC_ADDR, "PF_SKIP_SRC_ADDR");
+        assert_eq!(PF_SKIP_DST_ADDR, wire::PF_SKIP_DST_ADDR, "PF_SKIP_DST_ADDR");
+        assert_eq!(PF_SKIP_SRC_PORT, wire::PF_SKIP_SRC_PORT, "PF_SKIP_SRC_PORT");
+        assert_eq!(PF_SKIP_DST_PORT, wire::PF_SKIP_DST_PORT, "PF_SKIP_DST_PORT");
+        assert_eq!(PF_SKIP_COUNT, wire::PF_SKIP_COUNT, "PF_SKIP_COUNT");
+        assert_eq!(
+            PF_RULE_LABEL_SIZE,
+            wire::PF_RULE_LABEL_SIZE,
+            "PF_RULE_LABEL_SIZE"
+        );
+        assert_eq!(PF_QNAME_SIZE, wire::PF_QNAME_SIZE, "PF_QNAME_SIZE");
+        assert_eq!(PF_TAG_NAME_SIZE, wire::PF_TAG_NAME_SIZE, "PF_TAG_NAME_SIZE");
+        assert_eq!(PF_STATE_NORMAL, wire::PF_STATE_NORMAL, "PF_STATE_NORMAL");
+        assert_eq!(
+            PF_STATE_MODULATE,
+            wire::PF_STATE_MODULATE,
+            "PF_STATE_MODULATE"
+        );
+        assert_eq!(
+            PF_STATE_SYNPROXY,
+            wire::PF_STATE_SYNPROXY,
+            "PF_STATE_SYNPROXY"
+        );
+        assert_eq!(PF_FLUSH, wire::PF_FLUSH, "PF_FLUSH");
+        assert_eq!(PF_FLUSH_GLOBAL, wire::PF_FLUSH_GLOBAL, "PF_FLUSH_GLOBAL");
+        assert_eq!(PFRULE_DROP, wire::PFRULE_DROP, "PFRULE_DROP");
+        assert_eq!(PFRULE_RETURNRST, wire::PFRULE_RETURNRST, "PFRULE_RETURNRST");
+        assert_eq!(PFRULE_FRAGMENT, wire::PFRULE_FRAGMENT, "PFRULE_FRAGMENT");
+        assert_eq!(
+            PFRULE_RETURNICMP,
+            wire::PFRULE_RETURNICMP,
+            "PFRULE_RETURNICMP"
+        );
+        assert_eq!(PFRULE_RETURN, wire::PFRULE_RETURN, "PFRULE_RETURN");
+        assert_eq!(PFRULE_NOSYNC, wire::PFRULE_NOSYNC, "PFRULE_NOSYNC");
+        assert_eq!(PFRULE_SRCTRACK, wire::PFRULE_SRCTRACK, "PFRULE_SRCTRACK");
+        assert_eq!(
+            PFRULE_RULESRCTRACK,
+            wire::PFRULE_RULESRCTRACK,
+            "PFRULE_RULESRCTRACK"
+        );
+        assert_eq!(PFRULE_SETDELAY, wire::PFRULE_SETDELAY, "PFRULE_SETDELAY");
+        assert_eq!(PFRULE_IFBOUND, wire::PFRULE_IFBOUND, "PFRULE_IFBOUND");
+        assert_eq!(
+            PFRULE_STATESLOPPY,
+            wire::PFRULE_STATESLOPPY,
+            "PFRULE_STATESLOPPY"
+        );
+        assert_eq!(PFRULE_PFLOW, wire::PFRULE_PFLOW, "PFRULE_PFLOW");
+        assert_eq!(PFRULE_ONCE, wire::PFRULE_ONCE, "PFRULE_ONCE");
+        assert_eq!(PFRULE_AFTO, wire::PFRULE_AFTO, "PFRULE_AFTO");
+        assert_eq!(PFRULE_EXPIRED, wire::PFRULE_EXPIRED, "PFRULE_EXPIRED");
+        assert_eq!(PFSTATE_HIWAT, wire::PFSTATE_HIWAT, "PFSTATE_HIWAT");
+        assert_eq!(
+            PFSTATE_ADAPT_START,
+            wire::PFSTATE_ADAPT_START,
+            "PFSTATE_ADAPT_START"
+        );
+        assert_eq!(
+            PFSTATE_ADAPT_END,
+            wire::PFSTATE_ADAPT_END,
+            "PFSTATE_ADAPT_END"
+        );
+        assert_eq!(
+            PF_PKTDELAY_MAXPKTS,
+            wire::PF_PKTDELAY_MAXPKTS,
+            "PF_PKTDELAY_MAXPKTS"
+        );
+        assert_eq!(PF_SN_NONE, wire::PF_SN_NONE, "PF_SN_NONE");
+        assert_eq!(PF_SN_NAT, wire::PF_SN_NAT, "PF_SN_NAT");
+        assert_eq!(PF_SN_RDR, wire::PF_SN_RDR, "PF_SN_RDR");
+        assert_eq!(PF_SN_ROUTE, wire::PF_SN_ROUTE, "PF_SN_ROUTE");
+        assert_eq!(PF_SN_MAX, wire::PF_SN_MAX, "PF_SN_MAX");
+        assert_eq!(PFSNODE_HIWAT, wire::PFSNODE_HIWAT, "PFSNODE_HIWAT");
+        assert_eq!(PFSS_TIMESTAMP, wire::PFSS_TIMESTAMP, "PFSS_TIMESTAMP");
+        assert_eq!(PFSS_PAWS, wire::PFSS_PAWS, "PFSS_PAWS");
+        assert_eq!(PFSS_PAWS_IDLED, wire::PFSS_PAWS_IDLED, "PFSS_PAWS_IDLED");
+        assert_eq!(PFSS_DATA_TS, wire::PFSS_DATA_TS, "PFSS_DATA_TS");
+        assert_eq!(PFSS_DATA_NOTS, wire::PFSS_DATA_NOTS, "PFSS_DATA_NOTS");
+        assert_eq!(
+            PFSTATE_ALLOWOPTS,
+            wire::PFSTATE_ALLOWOPTS,
+            "PFSTATE_ALLOWOPTS"
+        );
+        assert_eq!(PFSTATE_SLOPPY, wire::PFSTATE_SLOPPY, "PFSTATE_SLOPPY");
+        assert_eq!(PFSTATE_PFLOW, wire::PFSTATE_PFLOW, "PFSTATE_PFLOW");
+        assert_eq!(PFSTATE_NOSYNC, wire::PFSTATE_NOSYNC, "PFSTATE_NOSYNC");
+        assert_eq!(PFSTATE_ACK, wire::PFSTATE_ACK, "PFSTATE_ACK");
+        assert_eq!(PFSTATE_NODF, wire::PFSTATE_NODF, "PFSTATE_NODF");
+        assert_eq!(PFSTATE_SETTOS, wire::PFSTATE_SETTOS, "PFSTATE_SETTOS");
+        assert_eq!(PFSTATE_RANDOMID, wire::PFSTATE_RANDOMID, "PFSTATE_RANDOMID");
+        assert_eq!(
+            PFSTATE_SCRUB_TCP,
+            wire::PFSTATE_SCRUB_TCP,
+            "PFSTATE_SCRUB_TCP"
+        );
+        assert_eq!(PFSTATE_SETPRIO, wire::PFSTATE_SETPRIO, "PFSTATE_SETPRIO");
+        assert_eq!(
+            PFSTATE_INP_UNLINKED,
+            wire::PFSTATE_INP_UNLINKED,
+            "PFSTATE_INP_UNLINKED"
+        );
+        assert_eq!(
+            PFSTATE_SCRUBMASK,
+            wire::PFSTATE_SCRUBMASK,
+            "PFSTATE_SCRUBMASK"
+        );
+        assert_eq!(PFSTATE_SETMASK, wire::PFSTATE_SETMASK, "PFSTATE_SETMASK");
+        assert_eq!(
+            PFSYNC_SCRUB_FLAG_VALID,
+            wire::PFSYNC_SCRUB_FLAG_VALID,
+            "PFSYNC_SCRUB_FLAG_VALID"
+        );
+        assert_eq!(
+            PFSYNC_FLAG_SRCNODE,
+            wire::PFSYNC_FLAG_SRCNODE,
+            "PFSYNC_FLAG_SRCNODE"
+        );
+        assert_eq!(
+            PFSYNC_FLAG_NATSRCNODE,
+            wire::PFSYNC_FLAG_NATSRCNODE,
+            "PFSYNC_FLAG_NATSRCNODE"
+        );
+        assert_eq!(
+            PF_RESERVED_ANCHOR,
+            wire::PF_RESERVED_ANCHOR,
+            "PF_RESERVED_ANCHOR"
+        );
+        assert_eq!(
+            PFR_TFLAG_PERSIST,
+            wire::PFR_TFLAG_PERSIST,
+            "PFR_TFLAG_PERSIST"
+        );
+        assert_eq!(PFR_TFLAG_CONST, wire::PFR_TFLAG_CONST, "PFR_TFLAG_CONST");
+        assert_eq!(PFR_TFLAG_ACTIVE, wire::PFR_TFLAG_ACTIVE, "PFR_TFLAG_ACTIVE");
+        assert_eq!(
+            PFR_TFLAG_INACTIVE,
+            wire::PFR_TFLAG_INACTIVE,
+            "PFR_TFLAG_INACTIVE"
+        );
+        assert_eq!(
+            PFR_TFLAG_REFERENCED,
+            wire::PFR_TFLAG_REFERENCED,
+            "PFR_TFLAG_REFERENCED"
+        );
+        assert_eq!(
+            PFR_TFLAG_REFDANCHOR,
+            wire::PFR_TFLAG_REFDANCHOR,
+            "PFR_TFLAG_REFDANCHOR"
+        );
+        assert_eq!(
+            PFR_TFLAG_COUNTERS,
+            wire::PFR_TFLAG_COUNTERS,
+            "PFR_TFLAG_COUNTERS"
+        );
+        assert_eq!(
+            PFR_TFLAG_USRMASK,
+            wire::PFR_TFLAG_USRMASK,
+            "PFR_TFLAG_USRMASK"
+        );
+        assert_eq!(
+            PFR_TFLAG_SETMASK,
+            wire::PFR_TFLAG_SETMASK,
+            "PFR_TFLAG_SETMASK"
+        );
+        assert_eq!(
+            PFR_TFLAG_ALLMASK,
+            wire::PFR_TFLAG_ALLMASK,
+            "PFR_TFLAG_ALLMASK"
+        );
+        assert_eq!(PFR_FB_NONE, wire::PFR_FB_NONE, "PFR_FB_NONE");
+        assert_eq!(PFR_FB_MATCH, wire::PFR_FB_MATCH, "PFR_FB_MATCH");
+        assert_eq!(PFR_FB_ADDED, wire::PFR_FB_ADDED, "PFR_FB_ADDED");
+        assert_eq!(PFR_FB_DELETED, wire::PFR_FB_DELETED, "PFR_FB_DELETED");
+        assert_eq!(PFR_FB_CHANGED, wire::PFR_FB_CHANGED, "PFR_FB_CHANGED");
+        assert_eq!(PFR_FB_CLEARED, wire::PFR_FB_CLEARED, "PFR_FB_CLEARED");
+        assert_eq!(PFR_FB_DUPLICATE, wire::PFR_FB_DUPLICATE, "PFR_FB_DUPLICATE");
+        assert_eq!(PFR_FB_NOTMATCH, wire::PFR_FB_NOTMATCH, "PFR_FB_NOTMATCH");
+        assert_eq!(PFR_FB_CONFLICT, wire::PFR_FB_CONFLICT, "PFR_FB_CONFLICT");
+        assert_eq!(PFR_FB_NOCOUNT, wire::PFR_FB_NOCOUNT, "PFR_FB_NOCOUNT");
+        assert_eq!(PFR_FB_MAX, wire::PFR_FB_MAX, "PFR_FB_MAX");
+        assert_eq!(PFR_REFCNT_RULE, wire::PFR_REFCNT_RULE, "PFR_REFCNT_RULE");
+        assert_eq!(
+            PFR_REFCNT_ANCHOR,
+            wire::PFR_REFCNT_ANCHOR,
+            "PFR_REFCNT_ANCHOR"
+        );
+        assert_eq!(PFR_REFCNT_MAX, wire::PFR_REFCNT_MAX, "PFR_REFCNT_MAX");
+        assert_eq!(PFRKE_FLAG_NOT, wire::PFRKE_FLAG_NOT, "PFRKE_FLAG_NOT");
+        assert_eq!(PFRKE_FLAG_MARK, wire::PFRKE_FLAG_MARK, "PFRKE_FLAG_MARK");
+        assert_eq!(PFRKE_PLAIN, wire::PFRKE_PLAIN, "PFRKE_PLAIN");
+        assert_eq!(PFRKE_ROUTE, wire::PFRKE_ROUTE, "PFRKE_ROUTE");
+        assert_eq!(PFRKE_COST, wire::PFRKE_COST, "PFRKE_COST");
+        assert_eq!(PFRKE_MAX, wire::PFRKE_MAX, "PFRKE_MAX");
+        assert_eq!(PFI_KIF_REF_NONE, wire::PFI_KIF_REF_NONE, "PFI_KIF_REF_NONE");
+        assert_eq!(
+            PFI_KIF_REF_STATE,
+            wire::PFI_KIF_REF_STATE,
+            "PFI_KIF_REF_STATE"
+        );
+        assert_eq!(PFI_KIF_REF_RULE, wire::PFI_KIF_REF_RULE, "PFI_KIF_REF_RULE");
+        assert_eq!(
+            PFI_KIF_REF_ROUTE,
+            wire::PFI_KIF_REF_ROUTE,
+            "PFI_KIF_REF_ROUTE"
+        );
+        assert_eq!(
+            PFI_KIF_REF_SRCNODE,
+            wire::PFI_KIF_REF_SRCNODE,
+            "PFI_KIF_REF_SRCNODE"
+        );
+        assert_eq!(PFI_KIF_REF_FLAG, wire::PFI_KIF_REF_FLAG, "PFI_KIF_REF_FLAG");
+        assert_eq!(PFI_IFLAG_SKIP, wire::PFI_IFLAG_SKIP, "PFI_IFLAG_SKIP");
+        assert_eq!(PFI_IFLAG_ANY, wire::PFI_IFLAG_ANY, "PFI_IFLAG_ANY");
+        assert_eq!(PF_DPORT_RANGE, wire::PF_DPORT_RANGE, "PF_DPORT_RANGE");
+        assert_eq!(PF_RPORT_RANGE, wire::PF_RPORT_RANGE, "PF_RPORT_RANGE");
+        assert_eq!(PFRES_MATCH, wire::PFRES_MATCH, "PFRES_MATCH");
+        assert_eq!(PFRES_BADOFF, wire::PFRES_BADOFF, "PFRES_BADOFF");
+        assert_eq!(PFRES_FRAG, wire::PFRES_FRAG, "PFRES_FRAG");
+        assert_eq!(PFRES_SHORT, wire::PFRES_SHORT, "PFRES_SHORT");
+        assert_eq!(PFRES_NORM, wire::PFRES_NORM, "PFRES_NORM");
+        assert_eq!(PFRES_MEMORY, wire::PFRES_MEMORY, "PFRES_MEMORY");
+        assert_eq!(PFRES_TS, wire::PFRES_TS, "PFRES_TS");
+        assert_eq!(PFRES_CONGEST, wire::PFRES_CONGEST, "PFRES_CONGEST");
+        assert_eq!(PFRES_IPOPTIONS, wire::PFRES_IPOPTIONS, "PFRES_IPOPTIONS");
+        assert_eq!(PFRES_PROTCKSUM, wire::PFRES_PROTCKSUM, "PFRES_PROTCKSUM");
+        assert_eq!(PFRES_BADSTATE, wire::PFRES_BADSTATE, "PFRES_BADSTATE");
+        assert_eq!(PFRES_STATEINS, wire::PFRES_STATEINS, "PFRES_STATEINS");
+        assert_eq!(PFRES_MAXSTATES, wire::PFRES_MAXSTATES, "PFRES_MAXSTATES");
+        assert_eq!(PFRES_SRCLIMIT, wire::PFRES_SRCLIMIT, "PFRES_SRCLIMIT");
+        assert_eq!(PFRES_SYNPROXY, wire::PFRES_SYNPROXY, "PFRES_SYNPROXY");
+        assert_eq!(PFRES_TRANSLATE, wire::PFRES_TRANSLATE, "PFRES_TRANSLATE");
+        assert_eq!(PFRES_NOROUTE, wire::PFRES_NOROUTE, "PFRES_NOROUTE");
+        assert_eq!(PFRES_MAX, wire::PFRES_MAX, "PFRES_MAX");
+        assert_eq!(PFRES_NAMES, wire::PFRES_NAMES, "PFRES_NAMES");
+        assert_eq!(LCNT_STATES, wire::LCNT_STATES, "LCNT_STATES");
+        assert_eq!(LCNT_SRCSTATES, wire::LCNT_SRCSTATES, "LCNT_SRCSTATES");
+        assert_eq!(LCNT_SRCNODES, wire::LCNT_SRCNODES, "LCNT_SRCNODES");
+        assert_eq!(LCNT_SRCCONN, wire::LCNT_SRCCONN, "LCNT_SRCCONN");
+        assert_eq!(LCNT_SRCCONNRATE, wire::LCNT_SRCCONNRATE, "LCNT_SRCCONNRATE");
+        assert_eq!(
+            LCNT_OVERLOAD_TABLE,
+            wire::LCNT_OVERLOAD_TABLE,
+            "LCNT_OVERLOAD_TABLE"
+        );
+        assert_eq!(
+            LCNT_OVERLOAD_FLUSH,
+            wire::LCNT_OVERLOAD_FLUSH,
+            "LCNT_OVERLOAD_FLUSH"
+        );
+        assert_eq!(LCNT_SYNFLOODS, wire::LCNT_SYNFLOODS, "LCNT_SYNFLOODS");
+        assert_eq!(
+            LCNT_SYNCOOKIES_SENT,
+            wire::LCNT_SYNCOOKIES_SENT,
+            "LCNT_SYNCOOKIES_SENT"
+        );
+        assert_eq!(
+            LCNT_SYNCOOKIES_VALID,
+            wire::LCNT_SYNCOOKIES_VALID,
+            "LCNT_SYNCOOKIES_VALID"
+        );
+        assert_eq!(LCNT_MAX, wire::LCNT_MAX, "LCNT_MAX");
+        assert_eq!(
+            PFUDPS_NO_TRAFFIC,
+            wire::PFUDPS_NO_TRAFFIC,
+            "PFUDPS_NO_TRAFFIC"
+        );
+        assert_eq!(PFUDPS_SINGLE, wire::PFUDPS_SINGLE, "PFUDPS_SINGLE");
+        assert_eq!(PFUDPS_MULTIPLE, wire::PFUDPS_MULTIPLE, "PFUDPS_MULTIPLE");
+        assert_eq!(PFUDPS_NSTATES, wire::PFUDPS_NSTATES, "PFUDPS_NSTATES");
+        assert_eq!(
+            PFOTHERS_NO_TRAFFIC,
+            wire::PFOTHERS_NO_TRAFFIC,
+            "PFOTHERS_NO_TRAFFIC"
+        );
+        assert_eq!(PFOTHERS_SINGLE, wire::PFOTHERS_SINGLE, "PFOTHERS_SINGLE");
+        assert_eq!(
+            PFOTHERS_MULTIPLE,
+            wire::PFOTHERS_MULTIPLE,
+            "PFOTHERS_MULTIPLE"
+        );
+        assert_eq!(PFOTHERS_NSTATES, wire::PFOTHERS_NSTATES, "PFOTHERS_NSTATES");
+        assert_eq!(
+            FCNT_STATE_SEARCH,
+            wire::FCNT_STATE_SEARCH,
+            "FCNT_STATE_SEARCH"
+        );
+        assert_eq!(
+            FCNT_STATE_INSERT,
+            wire::FCNT_STATE_INSERT,
+            "FCNT_STATE_INSERT"
+        );
+        assert_eq!(
+            FCNT_STATE_REMOVALS,
+            wire::FCNT_STATE_REMOVALS,
+            "FCNT_STATE_REMOVALS"
+        );
+        assert_eq!(FCNT_MAX, wire::FCNT_MAX, "FCNT_MAX");
+        assert_eq!(
+            SCNT_SRC_NODE_SEARCH,
+            wire::SCNT_SRC_NODE_SEARCH,
+            "SCNT_SRC_NODE_SEARCH"
+        );
+        assert_eq!(
+            SCNT_SRC_NODE_INSERT,
+            wire::SCNT_SRC_NODE_INSERT,
+            "SCNT_SRC_NODE_INSERT"
+        );
+        assert_eq!(
+            SCNT_SRC_NODE_REMOVALS,
+            wire::SCNT_SRC_NODE_REMOVALS,
+            "SCNT_SRC_NODE_REMOVALS"
+        );
+        assert_eq!(SCNT_MAX, wire::SCNT_MAX, "SCNT_MAX");
+        assert_eq!(NCNT_FRAG_SEARCH, wire::NCNT_FRAG_SEARCH, "NCNT_FRAG_SEARCH");
+        assert_eq!(NCNT_FRAG_INSERT, wire::NCNT_FRAG_INSERT, "NCNT_FRAG_INSERT");
+        assert_eq!(
+            NCNT_FRAG_REMOVALS,
+            wire::NCNT_FRAG_REMOVALS,
+            "NCNT_FRAG_REMOVALS"
+        );
+        assert_eq!(NCNT_MAX, wire::NCNT_MAX, "NCNT_MAX");
+        assert_eq!(PF_REASS_ENABLED, wire::PF_REASS_ENABLED, "PF_REASS_ENABLED");
+        assert_eq!(PF_REASS_NODF, wire::PF_REASS_NODF, "PF_REASS_NODF");
+        assert_eq!(
+            PF_SYNCOOKIES_NEVER,
+            wire::PF_SYNCOOKIES_NEVER,
+            "PF_SYNCOOKIES_NEVER"
+        );
+        assert_eq!(
+            PF_SYNCOOKIES_ALWAYS,
+            wire::PF_SYNCOOKIES_ALWAYS,
+            "PF_SYNCOOKIES_ALWAYS"
+        );
+        assert_eq!(
+            PF_SYNCOOKIES_ADAPTIVE,
+            wire::PF_SYNCOOKIES_ADAPTIVE,
+            "PF_SYNCOOKIES_ADAPTIVE"
+        );
+        assert_eq!(
+            PF_SYNCOOKIES_MODE_MAX,
+            wire::PF_SYNCOOKIES_MODE_MAX,
+            "PF_SYNCOOKIES_MODE_MAX"
+        );
+        assert_eq!(
+            PF_SYNCOOKIES_HIWATPCT,
+            wire::PF_SYNCOOKIES_HIWATPCT,
+            "PF_SYNCOOKIES_HIWATPCT"
+        );
+        assert_eq!(
+            PF_SYNCOOKIES_LOWATPCT,
+            wire::PF_SYNCOOKIES_LOWATPCT,
+            "PF_SYNCOOKIES_LOWATPCT"
+        );
+        assert_eq!(PF_PRIO_ZERO, wire::PF_PRIO_ZERO, "PF_PRIO_ZERO");
+        assert_eq!(PFQS_FLOWQUEUE, wire::PFQS_FLOWQUEUE, "PFQS_FLOWQUEUE");
+        assert_eq!(PFQS_ROOTCLASS, wire::PFQS_ROOTCLASS, "PFQS_ROOTCLASS");
+        assert_eq!(PFQS_DEFAULT, wire::PFQS_DEFAULT, "PFQS_DEFAULT");
+        assert_eq!(PF_DIVERT_NONE, wire::PF_DIVERT_NONE, "PF_DIVERT_NONE");
+        assert_eq!(PF_DIVERT_TO, wire::PF_DIVERT_TO, "PF_DIVERT_TO");
+        assert_eq!(PF_DIVERT_REPLY, wire::PF_DIVERT_REPLY, "PF_DIVERT_REPLY");
+        assert_eq!(PF_DIVERT_PACKET, wire::PF_DIVERT_PACKET, "PF_DIVERT_PACKET");
+        assert_eq!(PFR_KTABLE_HIWAT, wire::PFR_KTABLE_HIWAT, "PFR_KTABLE_HIWAT");
+        assert_eq!(PFR_KENTRY_HIWAT, wire::PFR_KENTRY_HIWAT, "PFR_KENTRY_HIWAT");
+        assert_eq!(
+            PFR_KENTRY_HIWAT_SMALL,
+            wire::PFR_KENTRY_HIWAT_SMALL,
+            "PFR_KENTRY_HIWAT_SMALL"
+        );
+        assert_eq!(PFR_FLAG_DUMMY, wire::PFR_FLAG_DUMMY, "PFR_FLAG_DUMMY");
+        assert_eq!(
+            PFR_FLAG_FEEDBACK,
+            wire::PFR_FLAG_FEEDBACK,
+            "PFR_FLAG_FEEDBACK"
+        );
+        assert_eq!(PFR_FLAG_CLSTATS, wire::PFR_FLAG_CLSTATS, "PFR_FLAG_CLSTATS");
+        assert_eq!(
+            PFR_FLAG_ADDRSTOO,
+            wire::PFR_FLAG_ADDRSTOO,
+            "PFR_FLAG_ADDRSTOO"
+        );
+        assert_eq!(PFR_FLAG_REPLACE, wire::PFR_FLAG_REPLACE, "PFR_FLAG_REPLACE");
+        assert_eq!(
+            PFR_FLAG_ALLRSETS,
+            wire::PFR_FLAG_ALLRSETS,
+            "PFR_FLAG_ALLRSETS"
+        );
+        assert_eq!(PFR_FLAG_ALLMASK, wire::PFR_FLAG_ALLMASK, "PFR_FLAG_ALLMASK");
+        assert_eq!(
+            PFR_FLAG_USERIOCTL,
+            wire::PFR_FLAG_USERIOCTL,
+            "PFR_FLAG_USERIOCTL"
+        );
     }
 }
 /* </TESTS> */
