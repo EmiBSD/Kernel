@@ -803,6 +803,100 @@ mod tests {
         assert_eq!(PF_STATE_KEY_PL.nout(), keys);
     }
 
+    /// A state whose stack key is its wire key (`pf_state_insert`'s `same`) is detached from
+    /// it once: one item, and the key leaves the tree with its last state.
+    #[test]
+    fn a_key_shared_by_wire_and_stack_is_detached_once() {
+        let _turn = setup();
+        let kif = testpf::kif("em0");
+        let keys = PF_STATE_KEY_PL.nout();
+        let st = testpf::state(&kif, PF_IN, 1);
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            let k = testpf::key(0x0a00_0001, 53, 0x0a00_0002, 4000, 8);
+            let a = pf_state_key_attach(&mut w, k, &st, PF_SK_WIRE).unwrap();
+            let shared = a.sk.clone();
+            assert!(st.key[PF_SK_STACK].set(shared).is_ok());
+            let k = st.key[PF_SK_WIRE].get().unwrap();
+            assert_eq!(k.sk_states.get(&*w).iter().count(), 1);
+            assert_eq!(PoolArc::count(k), 3, "the tree's and the two slots'");
+        }
+        assert_eq!(PoolArc::count(&st), 2, "the test's and the one item's");
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            let items = pf_detach_state(&mut w, &st);
+            assert!(items[PF_SK_WIRE].is_some() && items[PF_SK_STACK].is_none());
+            let k = st.key[PF_SK_WIRE].get().unwrap();
+            assert!(!pf_state_key_isvalid(Some(k)));
+            assert!(PF_STATETBL.is_empty(&*w));
+        }
+        assert_eq!(PoolArc::count(&st), 1);
+        drop(st);
+        assert_eq!(PF_STATE_KEY_PL.nout(), keys);
+    }
+
+    /// No item for the state's place on the key (`PR_NOWAIT`): the attach fails, and a key
+    /// it had just inserted leaves the tree marked removed, the caller's reference with it.
+    #[test]
+    fn an_attach_without_an_item_takes_its_new_key_out() {
+        let _turn = setup();
+        let kif = testpf::kif("em0");
+        let keys = PF_STATE_KEY_PL.nout();
+        let st = testpf::state(&kif, PF_IN, 1);
+        let k = testpf::key(0x0a00_0001, 25, 0x0a00_0002, 6000, 9);
+        let held = k.clone();
+        let out = u32::try_from(PF_STATE_ITEM_PL.nout()).unwrap();
+        PF_STATE_ITEM_PL.set_hardlimit(out).unwrap();
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            let failed = pf_state_key_attach(&mut w, k, &st, PF_SK_WIRE).is_none();
+            PF_STATE_ITEM_PL.set_hardlimit(u32::MAX).unwrap();
+            assert!(failed);
+            assert!(PF_STATETBL.is_empty(&*w));
+        }
+        assert!(st.key[PF_SK_WIRE].get().is_none());
+        assert!(!pf_state_key_isvalid(Some(&held)));
+        assert_eq!(PoolArc::count(&held), 1, "only the test's handle is left");
+        drop((held, st));
+        assert_eq!(PF_STATE_KEY_PL.nout(), keys);
+    }
+
+    /// The line a refused attach logs at `LOG_NOTICE`, as `pf.c:1049-1062`'s `log` and
+    /// `pf_print_state_parts` write it, worked out by hand from the C's formats.
+    #[test]
+    fn a_collision_logs_the_c_line() {
+        let _turn = setup();
+        let kif = testpf::kif("em0");
+        let k = || {
+            testpf::key(
+                0x0a00_0001u32.to_be(),
+                22u16.to_be(),
+                0x0a00_0002u32.to_be(),
+                5000u16.to_be(),
+                10,
+            )
+        };
+        let (st1, st2) = (testpf::state(&kif, PF_IN, 1), testpf::state(&kif, PF_IN, 2));
+        let debug = PF_STATUS.debug.get();
+        PF_STATUS.debug.set(LOG_NOTICE as u32);
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            assert!(pf_state_key_attach(&mut w, k(), &st1, PF_SK_WIRE).is_some());
+            assert!(pf_state_key_attach(&mut w, k(), &st2, PF_SK_WIRE).is_none());
+        }
+        PF_STATUS.debug.set(debug);
+        let parts = "TCP in wire: (0) 10.0.0.1:22 10.0.0.2:5000 \
+                     [lo=0 high=0 win=0 modulator=0] [lo=0 high=0 win=0 modulator=0] 0:0 @0";
+        let line =
+            std::format!("<5>pf: wire key attach failed on em0: {parts}, existing: {parts}\n");
+        assert_eq!(crate::testutil::printf_count_here(&line), 1, "{line}");
+        detach(&st1);
+    }
+
     #[test]
     fn bound_states_come_before_floating_ones() {
         let _turn = setup();
@@ -1065,6 +1159,16 @@ mod tests {
             assert!(PF_STATE_LIST.span_from(&links, &mut ends, &cur).is_none());
         }
         assert_eq!(walk(), [1, 3, 4]);
+        // A cursor still listed resumes after another state's removal (state 2's above).
+        {
+            let links = PF_STATE_LIST_RWL.read();
+            let mut ends = PF_STATE_LIST_MTX.lock();
+            let span = PF_STATE_LIST
+                .span_from(&links, &mut ends, &states[2])
+                .unwrap();
+            drop(ends);
+            assert_eq!(span.map(|s| s.id.get()).collect::<Vec<_>>(), [3, 4]);
+        }
         empty_list(&[states[0].clone(), states[2].clone(), states[3].clone()]);
         assert!(states.iter().all(|s| PoolArc::count(s) == 1));
     }
