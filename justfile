@@ -880,10 +880,10 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 smoke-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-pfsync: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 400 \
-        {{pfsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}}
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --timeout 400 \
-        {{pfsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}}
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}}
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}}
 
 # `smoke-pfsync`'s sends and expectations.
 pfsync_both := "--both-send-after 'login:' --both-send 'root\\n' --both-send-after 'Password:' --both-send 'emibsd\\n'"
@@ -907,6 +907,28 @@ pfsync_expect := "--a-expect 'pfsync: syncdev: vio1' " + \
     "--a-expect 'pflow: sender: 192.168.77.1 receiver: 192.168.77.2:9995 version: 10' " + \
     "--b-expect 'pfsync-synced-14' --b-expect 'all icmp 192.168.77.1:' " + \
     "--b-expect 'pflow-seen-16' --b-expect 'all udp 192.168.77.2:9995 <- 192.168.77.1:'"
+
+# N8.0b: the TDB updates of pfsync(4) (pfsync_update_tdb, PFSYNC_ACT_TDB). Right after the
+# login both VMs load the same ESP SA pair towards a peer that does not exist (SPI 0x1003
+# from 192.168.77.1 to 192.168.77.9, 0x1004 back; `smoke-esp`'s keys), in subshells, so the
+# existing steps run as before. At the end A puts 10.77.1.1 on lo1, loads a flow from
+# 10.77.1.0/24 to 10.77.9.0/24 through .9 and pings 10.77.9.1 five times: esp_output counts
+# the bytes and the replay counter of SA 0x1003 and hands it to pfsync, which sends the
+# update over vio1 (nothing answers .9, so the packets themselves go nowhere). B, which never
+# sees that traffic, polls `ipsecctl -sa -v` until a byte counter of its own copy of the SA
+# is no longer 0 (pfsync_update_net_tdb took A's counters).
+tdbsync_both := "--both-send-after '# ' --both-send '(umask 077; cd /tmp; k=0123456789abcdef; echo $k$k$k$k >ak; e=fedcba9876543210; echo $e$e >ek)\\n' " + \
+    "--both-send-after '# ' --both-send 'a=\"esp tunnel from 192.168.77.1 to 192.168.77.9 spi 0x1003:0x1004\"\\n' " + \
+    "--both-send-after '# ' --both-send 'b=\"auth hmac-sha2-256 enc aes authkey file ak:ak enckey file ek:ek\"\\n' " + \
+    "--both-send-after '# ' --both-send '(umask 077; cd /tmp; echo $a $b >tdb.conf; ipsecctl -f tdb.conf)\\n'"
+tdbsync_a := "--a-send-after '# ' --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.1.1/32\\n' " + \
+    "--a-send-after '# ' --a-send 'cd /tmp; umask 077; echo flow esp from 10.77.1.0/24 to 10.77.9.0/24 peer 192.168.77.9 >f.conf\\n' " + \
+    "--a-send-after '# ' --a-send 'ipsecctl -f f.conf; ping -c 5 -w 1 -I 10.77.1.1 10.77.9.1\\n' " + \
+    "--a-send-after '# ' --a-send 'ipsecctl -sa -v; echo tdb-sent-$((9+0))\\n' --a-expect 'tdb-sent-9'"
+tdbsync_b := "--b-send-after '# ' --b-send 'v(){ until case $(ipsecctl -sa -v) in *bytes?[1-9]*):;;*)false;;esac;do sleep 1;done;}\\n' " + \
+    "--b-send-after '# ' --b-send 'v; ipsecctl -sa -v; echo tdb-synced-$((9+9))\\n' " + \
+    "--b-expect 'esp tunnel from 192.168.77.1 to 192.168.77.9 spi 0x00001003 auth hmac-sha2-256 enc aes' " + \
+    "--b-expect 'tdb-synced-18'"
 
 # `smoke-esp`'s sends: the login and the keys on both VMs, then each VM's ipsec.conf (its
 # flow, the SA pair), ipsecctl -f, a ping across the link, the ping through the tunnel and
