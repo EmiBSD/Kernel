@@ -174,25 +174,7 @@ impl<A: PinTreeAdapter> PinTree<A> {
     /// witness.
     #[inline]
     fn node(&self, p: NonNull<A::Elem>) -> &A::Elem {
-        // SAFETY: `p` names an element on this tree: a link of the tree names only such an
-        // element (T2: `insert` claims the entry before any link names the element, the
-        // engine moves links only among this tree's elements under the exclusive witness, and
-        // `remove` unlinks before it clears the identity), and an address taken from a
-        // caller's reference was checked to carry the tree's identity. Such an element is
-        // alive and in place (T1): it was linked through a `Pin<&T>` of a type that is not
-        // `Unpin`, whose maker promised that its memory is not invalidated or reused before
-        // its drop runs, and that drop panics while the entry (its own field, the macro's
-        // `offset_of!` check) carries an identity, which a kernel panic never returns from.
-        // Only shared references to elements exist: this module makes no other, and safe
-        // code gets no `&mut` to a value of a type that is not `Unpin` once it is pinned
-        // (`hal`'s boxes give `DerefMut` only for `Unpin` values). The reference borrows
-        // `self`; every public caller ties that borrow to its borrow of a witness of the
-        // tree's lock, and the only change that unlinks an element, `remove`, needs that
-        // lock's whole exclusive witness mutably, so it cannot run while the reference
-        // lives: the element stays on the tree, hence alive, for the reference's life. Every
-        // stored pointer was taken from the `Pin<&T>` it was linked through, with that shared
-        // reference's provenance over the whole element.
-        unsafe { p.as_ref() }
+        elem_ref(self, p)
     }
 
     /// `e`'s entry, checked to carry this tree's identity (T2); panics otherwise.
@@ -416,6 +398,31 @@ impl<'a, A: PinTreeAdapter> Iterator for Iter<'a, A> {
         self.next = rb_next(self.tree, x);
         Some(self.tree.node(x))
     }
+}
+
+/// [`PinTree::node`]'s deref: the element `p` names, borrowed for as long as the tree `_by`
+/// (a free function, as `owned.rs`'s `owned_ref`: the tree only lends its lifetime).
+#[inline]
+fn elem_ref<T, C>(_by: &C, p: NonNull<T>) -> &T {
+    // SAFETY: the one caller, `PinTree::node`, passes `_by` the tree and `p` an element on it
+    // (its own comment says which pointers): a link of the tree names only such an element
+    // (T2: `insert` claims the entry before any link names the element, the engine moves
+    // links only among the tree's elements under the exclusive witness, and `remove` unlinks
+    // before it clears the identity), and an address taken from a caller's reference was
+    // checked to carry the tree's identity. Such an element is alive and in place (T1): it
+    // was linked through a `Pin<&T>` of a type that is not `Unpin`, whose maker promised
+    // that its memory is not invalidated or reused before its drop runs, and that drop
+    // panics while the entry (its own field, the macro's `offset_of!` check) carries an
+    // identity, which a kernel panic never returns from. Only shared references to elements
+    // exist: this module makes no other, and safe code gets no `&mut` to a value of a type
+    // that is not `Unpin` once it is pinned (`hal`'s boxes give `DerefMut` only for `Unpin`
+    // values). The reference borrows the tree; every public caller of `node` ties that borrow
+    // to its borrow of a witness of the tree's lock, and the only change that unlinks an
+    // element, `remove`, needs that lock's whole exclusive witness mutably, so it cannot run
+    // while the reference lives: the element stays on the tree, hence alive, for the
+    // reference's life. Every stored pointer was taken from the `Pin<&T>` it was linked
+    // through, with that shared reference's provenance over the whole element.
+    unsafe { p.as_ref() }
 }
 
 /// T2's refusal of an element that is not on this tree.
