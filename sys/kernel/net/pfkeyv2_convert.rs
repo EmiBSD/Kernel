@@ -137,12 +137,23 @@
 //!   the C's answer (`docs/OPENBSD_BUGS.md` row 489).
 //! - `import_address` (`:644-674`) copies `sa_len` bytes, up to 255 for a family-0 address of a
 //!   `SADB_X_SATYPE_TCPSIGNATURE` message (the parser's `default` case accepts any length that
-//!   fills the extension), into a `union sockaddr_union` of 28: a heap overflow of the TDB, and
-//!   `export_address` then copies `sa_len` bytes out of it (the TDB's next fields to the
-//!   process). Here the copy stops at the union and `sa_len` is kept as the C sets it, and
-//!   `export_address` writes the union's bytes and zeros up to `sa_len`: the reply has the C's
-//!   length and layout, its bytes past the union zero instead of kernel memory
-//!   (`docs/OPENBSD_BUGS.md` row 490).
+//!   fills the extension), into a `union sockaddr_union` of 28: a heap overflow of the TDB.
+//!   `struct tdb` holds `tdb_dst`, then `tdb_src`, then `tdb_amxkey`, `tdb_emxkey`, `tdb_rpl`
+//!   and `tdb_seen` (`netinet/ip_ipsp.h:419-429`), and `pfkeyv2.c` imports the source before
+//!   the destination (`:1304-1307`, `:1484-1487`). So in the C an overlong destination
+//!   (`sa_len` 29 to 56) writes its bytes from 28 on over the source already imported, and
+//!   `pfkeyv2_get` then sizes and writes the source from them (`:783`, `:887`); an `sa_len`
+//!   past the union makes `export_address` copy the fields that follow it out to the process:
+//!   for the source, `tdb_amxkey` (after `tcp_signature_tdb_init`, the heap address of the
+//!   TCP-MD5 key), `tdb_emxkey`, `tdb_rpl` and the first bytes of `tdb_seen`; for the
+//!   destination, `tdb_src` first. Here the copy stops at the union and `sa_len` is kept as the
+//!   C sets it, and `export_address` writes the union's bytes and zeros up to `sa_len`. With
+//!   both addresses at most 28 bytes nothing differs. With only the source longer, the reply
+//!   has the C's length and layout, its bytes past the union zero instead of the TDB's fields.
+//!   With the destination longer, the destination keeps the C's length (zeros past the union
+//!   instead of `tdb_src` and what follows), and the source is reported as the process sent
+//!   it, where the C reports one made of the destination's tail, of another length when that
+//!   tail's first byte says so (`docs/OPENBSD_BUGS.md` row 490; the design is the user's).
 //! - `export_address` of an `sa_len` of 0 writes no byte past its 8-byte header, where the
 //!   C's `sa_family` store lands one byte into whatever follows (the next extension's length,
 //!   written over by it, or one byte past the buffer). Such an address is one never imported
@@ -338,6 +349,13 @@ impl PfkeyBuf {
 /// into `tdb_filter` and `tdb_filtermask` (or `encapdst` and `encapnetmask`), and the source
 /// and destination flows as the C leaves them in the message, masked (and, for `AF_INET6`,
 /// with their scope embedded).
+///
+/// `src` and `dst` are what N8.6d writes back into the echo, and only within the C's
+/// bounds: the C changes them in place only for `AF_INET` and `AF_INET6`, and only over the
+/// address's `sa_len` bytes, so the echo writes them back for those two families alone and
+/// `sa_len` bytes of each, never the whole union. A flow of family 0 (a TCP signature's) is
+/// left as sent, and its sockaddr can be shorter than the union (16 bytes in a 24-byte
+/// extension): its unused bytes here are zeros, not the message's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flow {
     /// The flow (`tdb_filter`, `encapdst`).
