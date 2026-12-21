@@ -43,7 +43,12 @@
 //!   pair's mutex, the checks of its age and counters, the send counter's increment,
 //!   ChaCha20-Poly1305 and the key's copy wiped. The buffer is encrypted again at each op (its
 //!   bytes do not change the cost). The C (`wg_noise.c`, `noise_remote_encrypt`): the same
-//!   steps, no allocation.
+//!   steps but the key's copy, no allocation: the C hands the key pair's own `kp_send` to the
+//!   transform (`wg_noise.c:586-587`), while `bsd` copies it out of its cell and wipes the
+//!   copy with `explicit_bzero` (`sys/bsd/net/wg_noise.rs`, `noise_remote_encrypt`; the same
+//!   for `kp_recv` in `noise_remote_decrypt`). A kernel version without that copy is faster
+//!   for a reason that is not N8's redesign, and the close reads the two rows with it in
+//!   mind.
 //! - `wg.decap`: `noise_remote_decrypt(bob, ..)` of one of those packets: the key pair found
 //!   by index under its mutex, ChaCha20-Poly1305's decryption and tag check, the replay
 //!   counter (`noise_counter_recv`). The counter is never reset: before each repetition's
