@@ -309,8 +309,8 @@ hal::owned_adapter!(
 pub type PfStateKeyRef = PoolArc<PfStateKey>;
 
 /// `CACHELINESIZE` (`sys/percpu.h:23`, machine-independent: neither arm64 nor amd64
-/// defines its own), the alignment of the `pfstate` and `pfstkey` pools. `repr(align)` takes
-/// a literal, so the types write 64 and a compile-time check below ties them to this.
+/// defines its own), the alignment of the `pfstate` and `pfstkey` pools' items
+/// (`pf_ioctl.c:209-212`).
 pub const CACHELINESIZE: usize = 64;
 
 /// `PFTM_UNLINKED` as a state's `timeout` holds it (`u_int8_t`).
@@ -319,9 +319,8 @@ const PFTM_UNLINKED_U8: u8 = {
     PFTM_UNLINKED as u8
 };
 
-/// `struct pf_state_key`: the states of one address and port quadruple. Aligned to
-/// [`CACHELINESIZE`], as the C's `pfstkey` pool (`pf_ioctl.c:211`).
-#[repr(align(64))]
+/// `struct pf_state_key`: the states of one address and port quadruple. Its pool's items are
+/// aligned to [`CACHELINESIZE`], as the C's `pfstkey` (`pf_ioctl.c:211`).
 pub struct PfStateKey {
     home: PoolHome<PfStateKey>,
     /// `addr[2]` (`[I]` while the key is shared: the tree's key).
@@ -462,8 +461,7 @@ pub struct PfStateHandles {
 pub type PfStateRef = PoolArc<PfState>;
 
 /// `struct pf_state`. The legend of its members is the module's `## Redesign`. Aligned to
-/// [`CACHELINESIZE`], as the C's `pfstate` pool (`pf_ioctl.c:209`).
-#[repr(align(64))]
+/// [`CACHELINESIZE`] by its pool, as the C's `pfstate` (`pf_ioctl.c:209`).
 pub struct PfState {
     home: PoolHome<PfState>,
     /// `id`: assigned by `pf_state_insert` before `tree_id` (`[I]` after).
@@ -1080,8 +1078,8 @@ pub fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
 /// `pfattach`'s `pool_init`s of the state's pools and the limiters' (`IPL_SOFTNET`), and
 /// the states' entry of `pf_pool_limits`. A second call leaves them as they are.
 pub fn pf_state_pools_init() -> Result<(), Errno> {
-    made(PF_STATE_PL.init_recorded(IPL_SOFTNET, 0, "pfstate"))?;
-    made(PF_STATE_KEY_PL.init_recorded(IPL_SOFTNET, 0, "pfstkey"))?;
+    made(PF_STATE_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstate", CACHELINESIZE))?;
+    made(PF_STATE_KEY_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstkey", CACHELINESIZE))?;
     made(PF_STATE_ITEM_PL.init(IPL_SOFTNET, 0, "pfstitem"))?;
     made(PF_STATE_LINK_PL.init(IPL_SOFTNET, 0, "pfslink"))?;
     made(PF_STATELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfstlim"))?;
@@ -1090,12 +1088,6 @@ pub fn pf_state_pools_init() -> Result<(), Errno> {
     pf_pool_limit_set(PF_LIMIT_STATES, &PF_STATE_PL);
     Ok(())
 }
-
-// The states and keys on their own cache lines, as the C's pools align them.
-const _: () = {
-    assert!(core::mem::align_of::<PfState>() == CACHELINESIZE);
-    assert!(core::mem::align_of::<PfStateKey>() == CACHELINESIZE);
-};
 
 /// The pf tests' fixtures: the pools made, a rule, a kif and a state to build on.
 #[cfg(test)]
@@ -1371,20 +1363,44 @@ mod tests {
         assert_eq!(st.state_flags(), PFSTATE_ALLOWOPTS | PFSTATE_INP_UNLINKED);
     }
 
-    /// The pools give states and keys on their own cache lines (`pf_ioctl.c:209-212`).
+    /// The cache lines `[first, last]` the value at `p` of `size` bytes touches.
+    fn lines(p: usize, size: usize) -> (usize, usize) {
+        (p / CACHELINESIZE, (p + size - 1) / CACHELINESIZE)
+    }
+
+    /// No two items of `values` share a cache line, every item starts one (the value sits at
+    /// the same offset of its first line in each), and the item is the C's
+    /// `roundup(size, CACHELINESIZE)` of the value and the pool's two-word header.
+    fn on_own_lines<T>(values: &[usize], item_size: Option<usize>) {
+        let size = core::mem::size_of::<T>();
+        let header = 2 * core::mem::size_of::<usize>();
+        assert_eq!(
+            item_size,
+            Some((size + header).next_multiple_of(CACHELINESIZE))
+        );
+        let offset = values[0] % CACHELINESIZE;
+        for (i, &a) in values.iter().enumerate() {
+            assert_eq!(a % CACHELINESIZE, offset, "every item starts a line");
+            for &b in &values[i + 1..] {
+                let ((a0, a1), (b0, b1)) = (lines(a, size), lines(b, size));
+                assert!(a1 < b0 || b1 < a0, "two items share a cache line");
+            }
+        }
+    }
+
+    /// The pools give states and keys on their own cache lines (`pf_ioctl.c:209-212`), with
+    /// no line more than the C's.
     #[test]
     fn states_and_keys_start_a_cache_line() {
         let _turn = testpf::setup();
         let kif = testpf::kif("em0");
-        let states: std::vec::Vec<PfStateRef> = (0..4).map(|i| testpf::state(&kif, 1, i)).collect();
+        let states: std::vec::Vec<PfStateRef> = (0..8).map(|i| testpf::state(&kif, 1, i)).collect();
         let keys: std::vec::Vec<PfStateKeyRef> =
-            (0..4).map(|i| testpf::key(i, 1, 2, 3, 4)).collect();
-        for st in &states {
-            assert_eq!(PoolArc::as_ptr(st) as usize % CACHELINESIZE, 0);
-        }
-        for k in &keys {
-            assert_eq!(PoolArc::as_ptr(k) as usize % CACHELINESIZE, 0);
-        }
+            (0..8).map(|i| testpf::key(i, 1, 2, 3, 4)).collect();
+        let st: std::vec::Vec<usize> = states.iter().map(|s| PoolArc::as_ptr(s) as usize).collect();
+        let sk: std::vec::Vec<usize> = keys.iter().map(|k| PoolArc::as_ptr(k) as usize).collect();
+        on_own_lines::<PfState>(&st, PF_STATE_PL.item_size());
+        on_own_lines::<PfStateKey>(&sk, PF_STATE_KEY_PL.item_size());
     }
 
     #[test]

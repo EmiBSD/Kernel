@@ -15288,7 +15288,7 @@ rust = "sys/kernel/net/pf/pfvar_priv.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar_priv.rs"]
 status = "redesigned"
-notes = "N8.5a: pf's kernel-private objects beside bsd's running pf, unwired until N8.7: the locks as statics and their witnesses (PfWrite from pf_lock, StWrite only from PfWrite::state_write, StRead), every member in a cell keyed to its C lock; the state, its keys, items and limiter links as counted pool items, the keys' tree, tree_id and the state list as pinned indices holding parked references (hal's PinTree, PinQueue), sk_reverse an ArcSlot, the limiters' configuration and run state one cell of PF each (no pc_lock: kstat absent); pfstate and pfstkey aligned to CACHELINESIZE as the C's pools (repr(align(64)))"
+notes = "N8.5a: pf's kernel-private objects beside bsd's running pf, unwired until N8.7: the locks as statics and their witnesses (PfWrite from pf_lock, StWrite only from PfWrite::state_write, StRead), every member in a cell keyed to its C lock; the state, its keys, items and limiter links as counted pool items, the keys' tree, tree_id and the state list as pinned indices holding parked references (hal's PinTree, PinQueue), sk_reverse an ArcSlot, the limiters' configuration and run state one cell of PF each (no pc_lock: kstat absent); pfstate and pfstkey items aligned to CACHELINESIZE by their pools as the C's (init_recorded_aligned)"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::pf_unlock"
