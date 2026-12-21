@@ -172,6 +172,15 @@ pub(crate) fn hal_check(root: &Path) -> Result<()> {
         findings.extend(check_leaf_layout(&rel));
         findings.extend(check_crypto_leaf(&rel, &src));
     }
+    // C1's manifest half: the crypto leaf crate's dependencies, none renamed.
+    let manifest = root.join(CRYPTO_LEAF_MANIFEST);
+    if manifest.is_file() {
+        let m =
+            fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+        let w =
+            fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?;
+        findings.extend(check_crypto_manifest(&m, &w));
+    }
     let ceiling = crate::unsafereport::load_budget(root)?
         .1
         .and_then(|r| r.hal_ceiling);
@@ -335,11 +344,21 @@ const CRYPTO_LEAF_DIR: &str = "sys/lib/crypto/";
 /// guaranteed wipes (decision 59).
 const C1_ALLOWED: [&str; 2] = ["explicit_bzero", "explicit_bzero_pod"];
 
+/// Rule C1: the crypto leaf crate's manifest, from the workspace root.
+const CRYPTO_LEAF_MANIFEST: &str = "sys/lib/crypto/Cargo.toml";
+
+/// Rule C1: the dependencies the crypto leaf crate's manifest may list, each under its own
+/// package name (decision 59).
+const C1_DEPENDENCIES: [&str; 3] = ["sysdefs", "libkern", "hal"];
+
 /// Rule C1 over one file's text (`rel` is its path from the workspace root): a file under
-/// `sys/lib/crypto/` names `hal::` only as `hal::mem::explicit_bzero`,
-/// `hal::mem::explicit_bzero_pod` or `hal::mem::{..}` of those two. Anything else (another
-/// group, `hal::mem` alone, `hal::mem::*`, a nested path or a rename into another item) is a
-/// finding on the line that names `hal`.
+/// `sys/lib/crypto/` names `hal` only as the head of `hal::mem::explicit_bzero`,
+/// `hal::mem::explicit_bzero_pod` or `hal::mem::{..}` of those two (with or without a
+/// leading `::`). Every other `hal` identifier of the code is a finding on its line: another
+/// group, `hal::mem` alone, `hal::mem::*`, a nested path, and any form this rule does not
+/// parse, which is refused rather than skipped (`use hal as h;`, `use ::hal as h;`,
+/// `extern crate hal as h;`, `#[macro_use] extern crate hal;`, `use hal::{self as h}`).
+/// A rename of the crate in Cargo is `check_crypto_manifest`'s.
 pub(crate) fn check_crypto_leaf(rel: &str, src: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     if !rel.starts_with(CRYPTO_LEAF_DIR) {
@@ -358,10 +377,12 @@ pub(crate) fn check_crypto_leaf(rel: &str, src: &str) -> Vec<Finding> {
     let item_ok = |i: usize| ident(i).is_some_and(|n| C1_ALLOWED.contains(&n)) && !colons(i + 1);
     for (i, t) in toks.iter().enumerate() {
         let Tok::Ident(w) = t else { continue };
-        if plain(w) != "hal" || !colons(i + 1) {
+        if plain(w) != "hal" {
             continue;
         }
-        let ok = ident(i + 3) == Some("mem")
+        // A bare `hal` (an alias, an `extern crate`, any form not parsed here) is refused.
+        let ok = colons(i + 1)
+            && ident(i + 3) == Some("mem")
             && colons(i + 4)
             && match toks.get(i + 6) {
                 Some(Tok::Punct('{')) => {
@@ -390,8 +411,67 @@ pub(crate) fn check_crypto_leaf(rel: &str, src: &str) -> Vec<Finding> {
             out.push(Finding {
                 path: rel.to_string(),
                 line: lexed.lines[i],
-                message: "C1: sys/lib/crypto/ names `hal::` beyond hal::mem::explicit_bzero and hal::mem::explicit_bzero_pod: the crypto leaf crate reaches hal for its guaranteed wipes only (decision 59)".to_string(),
+                message: "C1: sys/lib/crypto/ names `hal` other than as hal::mem::explicit_bzero or hal::mem::explicit_bzero_pod (an alias or a form C1 does not parse is refused): the crypto leaf crate reaches hal for its guaranteed wipes only (decision 59)".to_string(),
             });
+        }
+    }
+    out
+}
+
+/// Rule C1 over the crypto leaf crate's manifest (`manifest`) and the workspace root's
+/// (`workspace`): `[dependencies]` lists exactly `sysdefs`, `libkern` and `hal`, none renamed
+/// (no `package =`, there or in the `[workspace.dependencies]` entry a `workspace = true`
+/// line inherits), and no other dependency table exists (`[dev-dependencies]`,
+/// `[build-dependencies]`, `[target.*]`), so no alias of `hal` reaches the crate's code
+/// under another name.
+pub(crate) fn check_crypto_manifest(manifest: &str, workspace: &str) -> Vec<Finding> {
+    let finding = |message: String| Finding {
+        path: CRYPTO_LEAF_MANIFEST.to_string(),
+        line: 1,
+        message: format!("C1: {message} (decision 59)"),
+    };
+    let mut out = Vec::new();
+    let doc: toml::Table = match manifest.parse() {
+        Ok(t) => t,
+        Err(e) => return vec![finding(format!("the manifest does not parse: {e}"))],
+    };
+    let ws: toml::Table = workspace.parse().unwrap_or_default();
+    let ws_deps = ws
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(toml::Value::as_table);
+    for table in ["dev-dependencies", "build-dependencies", "target"] {
+        if doc.contains_key(table) {
+            out.push(finding(format!(
+                "the crypto leaf crate has a `[{table}]` table: its dependencies are `[dependencies]` alone"
+            )));
+        }
+    }
+    let Some(deps) = doc.get("dependencies").and_then(toml::Value::as_table) else {
+        out.push(finding(
+            "the crypto leaf crate has no `[dependencies]` table".to_string(),
+        ));
+        return out;
+    };
+    let mut names: Vec<&str> = deps.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let mut want = C1_DEPENDENCIES.to_vec();
+    want.sort_unstable();
+    if names != want {
+        out.push(finding(format!(
+            "the crypto leaf crate's [dependencies] are {names:?}, not exactly sysdefs, libkern and hal"
+        )));
+    }
+    for (name, spec) in deps {
+        let renamed = spec.get("package").is_some()
+            || (spec.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+                && ws_deps
+                    .and_then(|d| d.get(name))
+                    .is_some_and(|w| w.get("package").is_some()));
+        if renamed {
+            out.push(finding(format!(
+                "the dependency `{name}` of the crypto leaf crate is renamed (`package =`)"
+            )));
         }
     }
     out
@@ -735,6 +815,13 @@ mod tests {
             "use hal::sync::mutex::Mutexed;\n",
             "fn f() { hal::cpu::intr::splhigh(); }\n",
             "use r#hal::random::Random;\n",
+            // An alias or a form C1 does not parse is refused, not skipped.
+            "use hal as h;\nfn f(b: &mut [u8]) { h::user::bytes_of_mut(b); }\n",
+            "use ::hal as h;\n",
+            "extern crate hal as h;\n",
+            "#[macro_use] extern crate hal;\n",
+            "use hal::{self as h};\n",
+            "use hal;\n",
         ] {
             let f = check_crypto_leaf(c, src);
             assert_eq!(f.len(), 1, "{src}");
@@ -744,6 +831,41 @@ mod tests {
         // Only the crypto leaf crate is policed.
         assert!(check_crypto_leaf("sys/kernel/crypto/idgen.rs", "use hal::sync::x;\n").is_empty());
         assert!(check_crypto_leaf("sys/lib/libkern/mem/x.rs", "use hal::user::x;\n").is_empty());
+    }
+
+    #[test]
+    fn c1_keeps_the_crypto_leaf_manifest_on_its_three_dependencies() {
+        let ws = "[workspace.dependencies]\nsysdefs = { path = \"sys/lib/sysdefs\" }\n\
+                  libkern = { path = \"sys/lib/libkern\" }\n";
+        let good = "[package]\nname = \"crypto\"\n[features]\ndiagnostic = []\n\
+                    [dependencies]\nsysdefs = { workspace = true }\n\
+                    libkern = { workspace = true }\nhal = { path = \"../../hal\" }\n";
+        assert!(check_crypto_manifest(good, ws).is_empty());
+        for bad in [
+            // A rename of hal, or of another crate into hal's place.
+            "[dependencies]\nsysdefs = { workspace = true }\nlibkern = { workspace = true }\n\
+             h = { path = \"../../hal\", package = \"hal\" }\n",
+            "[dependencies]\nsysdefs = { workspace = true }\nlibkern = { workspace = true }\n\
+             hal = { path = \"../../kernel\", package = \"kernel\" }\n",
+            // A fourth dependency, or one missing.
+            "[dependencies]\nsysdefs = { workspace = true }\nlibkern = { workspace = true }\n\
+             hal = { path = \"../../hal\" }\nkernel = { path = \"../../kernel\" }\n",
+            "[dependencies]\nsysdefs = { workspace = true }\nhal = { path = \"../../hal\" }\n",
+            // Another dependency table.
+            "[dependencies]\nsysdefs = { workspace = true }\nlibkern = { workspace = true }\n\
+             hal = { path = \"../../hal\" }\n[dev-dependencies]\nh = { path = \"../../hal\", package = \"hal\" }\n",
+            "[dependencies]\nsysdefs = { workspace = true }\nlibkern = { workspace = true }\n\
+             hal = { path = \"../../hal\" }\n[target.'cfg(test)'.dependencies]\nh = { path = \"../../hal\" }\n",
+            "[package\n",
+        ] {
+            let f = check_crypto_manifest(bad, ws);
+            assert!(!f.is_empty(), "{bad}");
+            assert!(f.iter().all(|x| x.message.starts_with("C1")), "{bad}");
+        }
+        // A workspace entry renamed under the name the leaf inherits.
+        let ws_renamed = "[workspace.dependencies]\nsysdefs = { path = \"sys/hal\", package = \"hal\" }\n\
+                          libkern = { path = \"sys/lib/libkern\" }\n";
+        assert_eq!(check_crypto_manifest(good, ws_renamed).len(), 1);
     }
 
     fn lines_of(src: &str) -> Vec<usize> {
