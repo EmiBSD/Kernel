@@ -25,9 +25,10 @@
 //! Not an OpenBSD file: a `hal` type for one C mechanism, the pf state list
 //! (`pf_state_list_insert`, `pf_state_list_remove`, the walks of `pf_purge_expired_states`,
 //! `DIOCGETSTATES`, `DIOCCLRSTATES` and pfsync's bulk send). Its first user is the kernel's pf
-//! (N8.5a). The elements are linked through the [`PinEntry`] of a [`PinAdapter`]
-//! ([`crate::pin_adapter!`]), the same entry and adapter as [`crate::ds::pinlist::PinList`]'s:
-//! the element is pinned, and its entry's drop panics while it is linked.
+//! (N8.5a). The elements are linked through the [`PinEntry`] of a [`PinQueueAdapter`]
+//! ([`crate::pin_queue_adapter!`]: a [`crate::ds::pinlist::PinAdapter`], as
+//! [`crate::ds::pinlist::PinList`]'s, whose element has no `Drop` impl of its own): the
+//! element is pinned, and its entry's drop panics while it is linked.
 //!
 //! **The protocol.** The queue binds, at first use, two locks: the *links* lock (the C's
 //! `pfs_rwl`, a reader-writer lock) and the *ends* lock (`pfs_mtx`, a mutex), and checks every
@@ -54,12 +55,18 @@
 //! `hal::ds::pinlist`'s (`entry_at`, and `pinned_of` through `elem_of`), whose proofs rest on
 //! that module's I1 (pinning) and I3 (links) and, for the elements of a queue, on Q2-Q5 below
 //! in place of its I2:
-//! - Q1, pinning: an element is linked only through `Pin<&A::Elem>` by `pinlist`'s `link`
-//!   (its entry checked within the element), its adapter `pin_adapter!`'s, which refuses an
-//!   `Unpin` element and an entry field that is not exactly a `PinEntry` of the element's own
-//!   (a `ManuallyDrop` of one, a reference: N8.5a0's review, F1), so the element's drop runs
-//!   the entry's, and [`PinEntry`]'s drop panics while it is linked (`pinlist`'s I1); a queue
-//!   dropped with elements on it panics too.
+//! - Q1, pinning: an element is linked only through `Pin<&A::Elem>` by `pinlist`'s `link`,
+//!   which checks that its entry lies within the element's bytes. Its adapter is
+//!   `pin_queue_adapter!`'s (sealed, `hal-check` rule 5), which refuses at compile time an
+//!   `Unpin` element, an entry field that is not the element's own of the exact type
+//!   `PinEntry` (a `Deref`-reached field, a `ManuallyDrop` of one, a reference: N8.5a0's
+//!   review, F1), and an element with a `Drop` impl of its own (G1). So once the element is
+//!   pinned no code but the entry's own drop gets `&mut` of the entry, which therefore stays
+//!   the linked one, in place; by `Pin`'s drop guarantee the element's memory is not
+//!   invalidated or reused before its drop runs, which runs the entry's, and [`PinEntry`]'s
+//!   drop panics while it is linked (a kernel panic never returns). A thread that exits with
+//!   a linked element on its stack is `pinlist`'s convention, not a check. A queue dropped
+//!   with elements on it panics too.
 //! - Q2, the ends: the head's cells and the identity word of an element's entry are read and
 //!   written only under the ends lock, held exclusively ([`Exclusive`]). [`PinQueue::insert_tail`]
 //!   writes, under it alone, nothing but the head, the old last element's `next` and the new
@@ -96,9 +103,9 @@
 //!   (`rw_assert_wrlock` in `pf_state_list_remove`) is a [`Divisible`] witness the compiler
 //!   asks for.
 //! - The walk's `state != tail` loop over `TAILQ_NEXT` -> [`Span`], an iterator that stops at
-//!   its snapshot's tail: one plain load a step, the C's cost (the links are `Cell`s, as
-//!   [`PinEntry`]'s are; atomic links would cost a load-acquire a step for nothing: the locks
-//!   order every write a walk reads).
+//!   its snapshot's tail: two plain loads a step (the entry's `next` and its `this`), where the
+//!   C's macro is one (the links are `Cell`s, as [`PinEntry`]'s are; atomic links would cost
+//!   a load-acquire a step for nothing: the locks order every write a walk reads).
 //! - Purge's static `cur`, trusted to be on the list because only purge removes ->
 //!   [`PinQueue::span_from`], which checks it (`None` for an element no longer on the queue).
 
@@ -108,7 +115,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::assert::hal_panic;
-use crate::ds::pinlist::{PinAdapter, PinEntry, bind, entry_at, link, pinned_of};
+use crate::ds::pinlist::{PinEntry, PinQueueAdapter, bind, entry_at, link, pinned_of};
 use crate::sync::rwlock::{Divisible, Exclusive, Witness};
 
 /// The bit every queue identity sets and no lock identity has (Q4).
@@ -118,7 +125,7 @@ const QUEUE_SHIFT: u32 = 3;
 
 /// `struct pf_state_list`: a tail queue of pinned elements, its ends under one lock (a mutex)
 /// and its links under another (a reader-writer lock); see the module's docs.
-pub struct PinQueue<A: PinAdapter> {
+pub struct PinQueue<A: PinQueueAdapter> {
     /// `next` is the first element's entry, `prev` the last's (the C's `pfs_list`), under the
     /// ends lock (Q2); `this` and the identity unused.
     ends: PinEntry<A::Elem>,
@@ -132,7 +139,7 @@ pub struct PinQueue<A: PinAdapter> {
     _adapter: PhantomData<fn() -> A>,
 }
 
-impl<A: PinAdapter> PinQueue<A> {
+impl<A: PinQueueAdapter> PinQueue<A> {
     /// `TAILQ_HEAD_INITIALIZER`: an empty queue, bound to no lock yet.
     pub const fn new() -> Self {
         Self {
@@ -267,13 +274,13 @@ impl<A: PinAdapter> PinQueue<A> {
     }
 }
 
-impl<A: PinAdapter> Default for PinQueue<A> {
+impl<A: PinQueueAdapter> Default for PinQueue<A> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: PinAdapter> Drop for PinQueue<A> {
+impl<A: PinQueueAdapter> Drop for PinQueue<A> {
     /// A queue dropped with elements on it would strand them linked (their drops would panic
     /// later): refused now (Q1).
     fn drop(&mut self) {
@@ -287,7 +294,7 @@ impl<A: PinAdapter> Drop for PinQueue<A> {
 /// last ([`PinQueue::span`], [`PinQueue::span_from`]): `TAILQ_NEXT` until the C's
 /// `state == tail`, one plain load a step. It borrows the queue and the links witness, so every
 /// element it yields stays linked while the reference lives (Q5).
-pub struct Span<'a, A: PinAdapter> {
+pub struct Span<'a, A: PinQueueAdapter> {
     /// The element the next step yields; `None` once the snapshot's last was yielded.
     next: Option<NonNull<PinEntry<A::Elem>>>,
     /// The snapshot's last element: the walk ends with it (Q3: its `next` is never read).
@@ -295,7 +302,7 @@ pub struct Span<'a, A: PinAdapter> {
     _borrow: PhantomData<&'a A::Elem>,
 }
 
-impl<'a, A: PinAdapter> Iterator for Span<'a, A> {
+impl<'a, A: PinQueueAdapter> Iterator for Span<'a, A> {
     type Item = Pin<&'a A::Elem>;
 
     /// `TAILQ_NEXT`: the next element of the walk, pinned, or `None` past the snapshot's last.
@@ -371,7 +378,7 @@ mod tests {
         }
     }
 
-    crate::pin_adapter!(StateList: State, entry_list);
+    crate::pin_queue_adapter!(StateList: State, entry_list);
 
     /// The two locks of a queue (`pfs_rwl`, `pfs_mtx`), leaked so a panicking test leaves
     /// nothing dropped under them.
@@ -387,7 +394,7 @@ mod tests {
         pin_static(Box::leak(Box::new(State::new(v))))
     }
 
-    fn walk<A: PinAdapter<Elem = State>>(s: Span<'_, A>) -> Vec<u32> {
+    fn walk<A: PinQueueAdapter<Elem = State>>(s: Span<'_, A>) -> Vec<u32> {
         s.map(|e| e.v).collect()
     }
 
@@ -699,7 +706,7 @@ mod tests {
                     sc.spawn(|| {
                         let r = rwl.read();
                         gate.wait();
-                        assert!(walk(q.span(&r, &mut mtx.lock())).is_empty());
+                        assert_eq!(walk(q.span(&r, &mut mtx.lock())), Vec::<u32>::new());
                     });
                 }
             });

@@ -125,8 +125,15 @@
 //!   drops (N8.5a0's review, F1). By `Pin`'s drop guarantee the
 //!   element's memory is not invalidated or reused before its drop runs, and [`PinEntry`]'s
 //!   drop panics while the entry is linked (`panic(9)` in a kernel image, which never returns:
-//!   the memory is never given back), so a linked element is alive. A ring's head is pinned
-//!   likewise and its drop panics while the ring is not empty.
+//!   the memory is never given back), so a linked element is alive, provided the entry that
+//!   drops is the one that was linked. One more premise makes it so, and here it is a
+//!   convention, not a check: the element's own `Drop`, if it has one, gets `&mut` of the
+//!   entry and must not move it out (`mem::replace`, `swap`, `take` with a fresh entry, whose
+//!   drop does not panic, and the linked one forgotten). Nothing refuses that yet for
+//!   [`PinList`] and [`PinRing`] (N8.5a0's closing review, G1; `docs/ZERO_UNSAFE.md` 0.2
+//!   records the gap); [`PinQueueAdapter`] and [`PinTreeAdapter`] refuse an element with a
+//!   `Drop` impl at compile time. A ring's head is pinned likewise and its drop panics while
+//!   the ring is not empty.
 //!   The premise safe code could break is the element's `!Unpin`: an `Unpin` element pinned
 //!   with `Pin::new` and moved afterwards (`let m = n;`) would leave its list naming dead
 //!   memory. It holds by two means. [`PinAdapter`] is sealed behind a `#[doc(hidden)]`
@@ -174,13 +181,22 @@
 //! with this module's seal, of the kind `sealed::Tree`, and declared here with its macro
 //! [`crate::pin_tree_adapter!`], since this is the one file `cargo xtask hal-check` lets name
 //! the seal: the same rule then keeps a hand-written tree adapter out, and the macro makes
-//! the same `Unpin` refusal as [`pin_adapter!`] plus an `offset_of!` of the entry's field,
-//! so the entry is the element's own field at every call.
+//! the same refusals as [`pin_adapter!`] (an `Unpin` element, a field that is not the
+//! element's own of the exact entry type) plus the refusal of an element with a `Drop` impl
+//! of its own. [`PinQueueAdapter`], the queue's, is sealed the same way (kind
+//! `sealed::Queue`) and written by [`crate::pin_queue_adapter!`] alone: [`pin_adapter!`]'s
+//! simple form plus that `Drop` refusal.
 //!
 //! What stays a convention: an element is linked or unlinked by the owner of its memory
 //! before that memory goes, and a type whose values unlink themselves does it in its own
 //! `Drop` (which runs before its fields' drops) under the lock, as `kernel::time::timeout::Timeout`
-//! does; the panic of a forgotten unlink is the last line, not the protocol. A thread that
+//! does; the panic of a forgotten unlink is the last line, not the protocol. An element's own
+//! `Drop` must not move its entry out (replace, swap, take): nothing refuses it yet for a
+//! list or a ring (I1). The elements of lists with a `Drop` impl of their own were read at
+//! N8.5a0 and none moves its entry: `Timeout` (`del`, through the wheel's lock),
+//! `kernel::net::socket::Socket` (its buffers and klists, no entry touched),
+//! `kernel::net::bpf::BpfD` (`sigio_free`) and `kernel::base::extent::Extent`
+//! (`extent_unregister`, a `remove` through the list's lock). A thread that
 //! exits while a value pinned on its stack is linked breaks `Pin`'s guarantee in the exit
 //! primitive, not here: kernel code unlinks its stack nodes before calling it.
 //!
@@ -214,16 +230,20 @@ use crate::sync::rwlock::{Divisible, LockId, Witness};
 
 /// The seal of [`PinAdapter`] (the module's I1): implemented by [`pin_adapter!`]'s expansion
 /// alone, through this hidden path; `cargo xtask hal-check` refuses any other impl. Its kind
-/// parameter seals a second trait with the same rule: `PinSealed<Tree>`, [`PinTreeAdapter`]'s,
-/// which [`crate::pin_tree_adapter!`] alone implements (N8.5a0).
+/// parameter seals two more traits with the same rule: `PinSealed<Tree>`, [`PinTreeAdapter`]'s,
+/// which [`crate::pin_tree_adapter!`] alone implements, and `PinSealed<Queue>`,
+/// [`PinQueueAdapter`]'s, which [`crate::pin_queue_adapter!`] alone implements (N8.5a0).
 #[doc(hidden)]
 pub mod sealed {
-    /// The supertrait only [`crate::pin_adapter!`] (kind `()`) and
-    /// [`crate::pin_tree_adapter!`] (kind [`Tree`]) implement.
+    /// The supertrait only [`crate::pin_adapter!`] (kind `()`), [`crate::pin_tree_adapter!`]
+    /// (kind [`Tree`]) and [`crate::pin_queue_adapter!`] (kind [`Queue`]) implement.
     pub trait PinSealed<K: ?Sized = ()> {}
 
     /// The kind of [`super::PinTreeAdapter`]'s seal.
     pub enum Tree {}
+
+    /// The kind of [`super::PinQueueAdapter`]'s seal.
+    pub enum Queue {}
 }
 
 /// Names the [`PinEntry`] of an element for one family of lists (`TAILQ_ENTRY(type) field`).
@@ -386,10 +406,72 @@ macro_rules! pin_adapter {
     };
 }
 
+/// A [`PinAdapter`] whose element has no `Drop` impl of its own, for
+/// [`crate::ds::pinqueue::PinQueue`]: implemented by [`crate::pin_queue_adapter!`] alone
+/// (sealed with this module's seal, of the kind `sealed::Queue`), which refuses such an
+/// element at compile time. No code but the entry's own drop then runs with `&mut` of the
+/// entry once the element is pinned (`pinqueue`'s Q1).
+pub trait PinQueueAdapter: PinAdapter + sealed::PinSealed<sealed::Queue> {}
+
+/// Declares `$name`, the [`PinQueueAdapter`] (and so the [`PinAdapter`]) of `$elem`'s field
+/// `$field`: [`pin_adapter!`]'s simple form, with its refusals, plus the refusal of an
+/// `$elem` that implements `Drop` itself (its teardown goes in its fields' types, which cannot
+/// reach the entry). `pin_queue_adapter!(pub StateList: PfState, entry_list);`.
+///
+/// ```
+/// use hal::ds::pinlist::PinEntry;
+/// struct State {
+///     entry: PinEntry<State>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_queue_adapter!(StateList: State, entry);
+/// fn main() {}
+/// ```
+///
+/// An element with a `Drop` of its own (which could `mem::replace` the linked entry) is
+/// refused:
+///
+/// ```compile_fail
+/// use hal::ds::pinlist::PinEntry;
+/// struct State {
+///     entry: PinEntry<State>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// impl Drop for State {
+///     fn drop(&mut self) {}
+/// }
+/// hal::pin_queue_adapter!(StateList: State, entry);
+/// fn main() {}
+/// ```
+#[macro_export]
+macro_rules! pin_queue_adapter {
+    ($(#[$meta:meta])* $vis:vis $name:ident: $elem:ty, $field:ident) => {
+        $crate::pin_adapter!($(#[$meta])* $vis $name: $elem, $field);
+
+        impl $crate::ds::pinlist::sealed::PinSealed<$crate::ds::pinlist::sealed::Queue>
+            for $name
+        {
+        }
+
+        impl $crate::ds::pinlist::PinQueueAdapter for $name {}
+        // An element with a `Drop` impl of its own makes these two impls overlap: refused.
+        // Its `drop` would get `&mut` of the entry and could move it out of a linked element
+        // (`mem::replace`) before the element's memory goes (N8.5a0's review, G1).
+        const _: () = {
+            #[allow(dead_code, reason = "a compile-time check, never named")]
+            trait MustNotImplDrop {}
+            #[allow(drop_bounds, reason = "the bound is the check: an element with a Drop impl")]
+            impl<T: ::core::ops::Drop> MustNotImplDrop for T {}
+            impl MustNotImplDrop for $elem {}
+        };
+    };
+}
+
 /// Names the [`PinTreeEntry`] of an element for one family of trees and their order
 /// (`RBT_PROTOTYPE(name, type, field, cmp)`), for [`crate::ds::pintree::PinTree`].
-/// Implemented by [`crate::pin_tree_adapter!`] alone, which refuses an `Unpin` element and
-/// an entry that is not the element's own field: sealed with [`PinAdapter`]'s seal, so the
+/// Implemented by [`crate::pin_tree_adapter!`] alone, which refuses an `Unpin` element, an
+/// entry that is not the element's own field and an element with a `Drop` impl of its own:
+/// sealed with [`PinAdapter`]'s seal, so the
 /// trait is declared here, in the one file `cargo xtask hal-check` lets name it (rule 5).
 ///
 /// [`PinTreeEntry`]: crate::ds::pintree::PinTreeEntry
@@ -406,9 +488,11 @@ pub trait PinTreeAdapter: sealed::PinSealed<sealed::Tree> {
 
 /// Declares `$name`, the [`PinTreeAdapter`] of `$elem`'s field `$field` ordered by `$cmp`
 /// (a function or closure of two `&$elem`), and refuses at compile time an `$elem` that is
-/// `Unpin` (`pintree`'s T1, as [`pin_adapter!`] for I1) or whose `$field` is reached through a
-/// `Deref` rather than being its own (`offset_of!` names only a type's own fields): the entry
-/// is then the same bytes of the element at every call.
+/// `Unpin` (`pintree`'s T1, as [`pin_adapter!`] for I1), whose `$field` is reached through a
+/// `Deref` rather than being its own (`offset_of!` names only a type's own fields), or that
+/// implements `Drop` itself: the entry is then the same bytes of the element at every call,
+/// and only its own drop gets `&mut` of it once the element is pinned. `$elem` is a type of
+/// the invoking crate (the `Drop` refusal's overlap check needs it local).
 /// `pin_tree_adapter!(pub StateKeyTree: PfStateKey, entry, pf_state_compare_key);`.
 ///
 /// An element with its entry and an order:
@@ -485,6 +569,43 @@ pub trait PinTreeAdapter: sealed::PinSealed<sealed::Tree> {
 /// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
 /// fn main() {}
 /// ```
+///
+/// And so is an element with a `Drop` impl of its own, whose `drop` gets `&mut` of the entry
+/// and could move it out while it is linked (`mem::replace` with a fresh one, whose drop does
+/// not panic; N8.5a0's review, G1): its teardown goes in its fields' types.
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// impl Drop for Key {
+///     fn drop(&mut self) {
+///         core::mem::forget(core::mem::replace(&mut self.entry, PinTreeEntry::new()));
+///     }
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// A field of the element with a `Drop` of its own is fine: it cannot reach the entry.
+///
+/// ```
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Teardown;
+/// impl Drop for Teardown {
+///     fn drop(&mut self) {}
+/// }
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+///     _td: Teardown,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! pin_tree_adapter {
     ($(#[$meta:meta])* $vis:vis $name:ident: $elem:ty, $field:ident, $cmp:expr) => {
@@ -518,6 +639,16 @@ macro_rules! pin_tree_adapter {
             impl<T: ?Sized> NotUnpin<()> for T {}
             impl<T: ?Sized + ::core::marker::Unpin> NotUnpin<u8> for T {}
             <$elem as NotUnpin<_>>::not_unpin();
+        };
+        // An element with a `Drop` impl of its own makes these two impls overlap: refused.
+        // Its `drop` would get `&mut` of the entry and could move it out of a linked element
+        // (`mem::replace`) before the element's memory goes (N8.5a0's review, G1).
+        const _: () = {
+            #[allow(dead_code, reason = "a compile-time check, never named")]
+            trait MustNotImplDrop {}
+            #[allow(drop_bounds, reason = "the bound is the check: an element with a Drop impl")]
+            impl<T: ::core::ops::Drop> MustNotImplDrop for T {}
+            impl MustNotImplDrop for $elem {}
         };
     };
 }

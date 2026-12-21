@@ -48,16 +48,24 @@
 //! ## Soundness
 //!
 //! The one deref of this module (a link to the element it names) rests on:
-//! - T1, pinning and lock: as `pinlist`'s I1-I2. An element is linked only through
-//!   `Pin<&T>`; its type is not `Unpin`, and its entry is a field of the element's own whose
-//!   type is exactly [`PinTreeEntry`] (not a `ManuallyDrop` of one, a reference, or anything
-//!   else that only derefs to one): [`crate::pin_tree_adapter!`] refuses all of these at
-//!   compile time (the `Unpin` check, `offset_of!`, and a raw pointer to the field, which no
-//!   coercion can change), and the adapter is sealed with `pinlist`'s seal, which `cargo xtask
-//!   hal-check`'s rule 5 keeps to that macro. [`PinTree::insert`] also checks that the entry
-//!   lies within the element. So the entry is dropped with its element, and its drop panics
-//!   while it is linked: a linked element is alive and in place. Its cells are read and written only by holders of a witness of the tree's lock
-//!   (checked at every call); readers share it, a writer holds it whole and alone.
+//! - T1, pinning and lock: as `pinlist`'s I1-I2, each premise a check. An element is linked
+//!   only through `Pin<&T>`. [`crate::pin_tree_adapter!`], the one writer of the sealed
+//!   adapter (`cargo xtask hal-check`'s rule 5 keeps the seal to `pinlist.rs`), refuses at
+//!   compile time an element type that is `Unpin`, an entry field that is not the element's
+//!   own of the exact type [`PinTreeEntry`] (`offset_of!`, and a raw pointer to the field,
+//!   which no coercion changes: no `Deref`-reached field, `ManuallyDrop` or reference), and an
+//!   element type with a `Drop` impl of its own (N8.5a0's closing review, G1).
+//!   [`PinTree::insert`] checks at run time that the entry lies within the element's bytes.
+//!   So, once the element is pinned, no code but the entry's own drop gets `&mut` of the
+//!   entry (a pinned `!Unpin` value gives safe code no `&mut`, and the element's own `drop`,
+//!   the one place that would, does not exist): the entry that drops is the one linked, in
+//!   place. By `Pin`'s drop guarantee the element's memory is not invalidated or reused
+//!   before its drop runs, which runs the entry's, and the entry's drop panics while it
+//!   carries an identity (a kernel panic never returns): a linked element is alive and in
+//!   place. A thread that exits with a linked element on its stack is `pinlist`'s documented
+//!   convention, not a check. The entry's cells are read and written only by holders of a
+//!   witness of the tree's lock (checked at every call); readers share it, a writer holds it
+//!   whole and alone.
 //! - T2, links: every link of the tree (its root, and an entry's `left`, `right` and
 //!   `parent`) names an element whose entry carries this tree's identity, so an element on
 //!   this tree. [`PinTree::insert`] claims the entry (its identity, by a compare-and-swap)
@@ -419,16 +427,16 @@ fn elem_ref<T, C>(_by: &C, p: NonNull<T>) -> &T {
     // links only among the tree's elements under the exclusive witness, and `remove` unlinks
     // before it clears the identity), and an address taken from a caller's reference was
     // checked to carry the tree's identity. Such an element is alive and in place (T1): it
-    // was linked through a `Pin<&T>` of a type that is not `Unpin`, whose maker promised
-    // that its memory is not invalidated or reused before its drop runs; its entry is a
-    // field of the element's own whose type is exactly `PinTreeEntry` (the macro's
-    // `offset_of!` and raw-pointer checks: no `ManuallyDrop`, reference or other wrapper
-    // that would keep the entry's drop from running with the element's) and lies within it
-    // (checked at insert), so the element's drop runs the entry's, which panics while the
-    // entry carries an identity, and a kernel panic never returns. Only shared references to
-    // elements exist: this module makes no other, and safe code gets no `&mut` to a value of a type
-    // that is not `Unpin` once it is pinned (`hal`'s boxes give `DerefMut` only for `Unpin`
-    // values). The reference borrows the tree; every public caller of `node` ties that borrow
+    // was linked through a `Pin<&T>` of a type that is not `Unpin`, so its memory is not
+    // invalidated or reused before its drop runs (`Pin`'s drop guarantee); its entry is a
+    // field of the element's own of the exact type `PinTreeEntry` (the macro's `offset_of!`
+    // and raw-pointer checks) and lies within its bytes (checked at insert); the element
+    // type has no `Drop` impl of its own (the macro's overlap check), so no code but the
+    // entry's own drop gets `&mut` of the entry after the pinning, and the entry that drops
+    // with the element is the one linked; its drop panics while it carries an identity, and
+    // a kernel panic never returns. Only shared references to elements exist: this module
+    // makes no other, and safe code gets no `&mut` to a pinned value of a type that is not
+    // `Unpin` (`hal`'s boxes give `DerefMut` only for `Unpin` values). The reference borrows the tree; every public caller of `node` ties that borrow
     // to its borrow of a witness of the tree's lock, and the only change that unlinks an
     // element, `remove`, needs that lock's whole exclusive witness mutably, so it cannot run
     // while the reference lives: the element stays on the tree, hence alive, for the

@@ -143,6 +143,14 @@ and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -
   `kernel::trap`, and `hal`'s assembly names two symbols above it, `entry_user_trap` and `bsd`'s
   `pmap_setttb` (until N7-N9). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
 
+What it does not guarantee yet (`hal`'s known soundness gaps, one row each; a gap is safe
+code that could break a premise of `hal`'s `unsafe`, kept as a documented convention until a
+check closes it):
+
+| Gap | Premise it breaks | Kept by | Closed by | Milestone |
+|---|---|---|---|---|
+| An element of a `hal::ds::pinlist` `PinList` or `PinRing` whose own `Drop` moves its linked `PinEntry` out (`mem::replace`, `swap`, `take` with a fresh entry, the linked one forgotten): the fresh entry's drop does not panic, the element's memory goes, and the list still names it (N8.5a0's closing review, G1) | `pinlist`'s I1: the entry that drops with the element is the one linked | the convention in `pinlist.rs`'s I1 and "What stays a convention"; the four list elements with a `Drop` of their own (`Timeout`, `Socket`, `BpfD`, `Extent`) were read at N8.5a0 and none moves its entry. `PinQueue` and `PinTree` refuse an element with a `Drop` impl at compile time (`pin_queue_adapter!`, `pin_tree_adapter!`) | a pinned-drop hook in `hal` through which those elements unlink, or `pin_adapter!` refusing a `Drop` impl as the two others do once `Timeout`, `Socket`, `BpfD` and `Extent` do their unlink and teardown in such a hook or in their fields' types | to be scheduled by the user |
+
 ### 0.3 The migration mechanism
 
 1. **A subsystem moves, it is not patched.** The unit of work is still one owner module (or
