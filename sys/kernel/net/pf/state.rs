@@ -63,8 +63,13 @@
 //!
 //! ## Deviations
 //! - `pf_state_key_attach` does not call `pf_remove_state` on the state it reuses: it gives
-//!   the state back ([`PfAttached::oldst`]), and its caller (`pf_state_insert`, N8.5e)
-//!   removes it before it releases the state lock, as the C does at the end of the attach.
+//!   the state back ([`PfAttached::oldst`], `#[must_use]`), and its caller
+//!   (`pf_state_insert`, N8.5e) removes it at once, before any further attach and in the
+//!   same hold of the state lock, where the C removes it at the end of the attach
+//!   (`pf.c:1100`, so before the stack key's attach at `pf.c:1330`). Later is not the C's
+//!   behaviour: the wire attach has closed the old state's peers, so a stack attach that
+//!   meets it on the stack key finds it no longer reusable and refuses the new state, which
+//!   the C accepts (`a_reused_state_is_removed_before_the_next_attach`).
 //! - `pf_state_key_unlink_inpcb` clears the key's half of the pcb link; the pcb's half
 //!   (`inp->inp_pf_sk`, under the same `pf_inp_mtx`) and the key reference it holds join at
 //!   N8.5g2 with the pcb's handle type (decision 59's D3). Nothing links a pcb before then.
@@ -72,6 +77,13 @@
 //!   no place: a key has no drop of its own (`hal`'s pinned elements refuse one). The tree
 //!   holds a parked reference while the key is valid, and the reverse and pcb links are
 //!   handles inside the key, given back with it.
+//! - `pf_state_key_link_reverse` takes one handle per slot it fills. The C takes two
+//!   references whenever its first compare-and-swap wins, the second even when its second
+//!   compare-and-swap loses: two CPUs linking the same pair from both directions at once
+//!   (forwarded traffic) take four for two slots, and `pf_state_key_unlink_reverse` gives
+//!   back two, so both keys leak (`pf.c:8920-8944`; `docs/OPENBSD_BUGS.md`, fixed here). A
+//!   key that is its own reverse holds one handle in its one slot, where the C takes two and
+//!   gives back two.
 //! - A collision whose existing state has no stack key yet (its own `pf_state_insert` under
 //!   way) compares that key's family as absent where the C would read through NULL; the
 //!   C reaches that read only when the wire test fails, which it does not for such a state.
@@ -94,6 +106,10 @@
 //! - The functions that give back the last reference of what they unlink return it
 //!   (`Option<PfStateRef>`, the item's `PoolBox`) for the caller to drop once it no longer
 //!   reads the value, where the C's unref frees in place.
+//! - The reverse link fills each slot with `ArcSlot::set_if_none`, a compare-and-swap from
+//!   empty as the C's, with a handle cloned before the swap: a slot found full costs one
+//!   count pair (the clone and its drop) the C does not make, and the C's `KASSERT`s then
+//!   read the slot's value, which must name the key given (`kassert!`, under `diagnostic`).
 //! - `pf_print_host` and `pf_print_state_parts` are `Display` types ([`PfHost`],
 //!   [`PfStateParts`]): the C's `log` and `addlog` sequence is one `log(9)` line.
 
@@ -122,11 +138,13 @@ use crate::net::pf::pfvar_priv::{
 use crate::netinet::tcp_fsm::tcps_haveestablished;
 
 /// A key attached to a state ([`pf_state_key_attach`]).
+#[must_use = "a reused state (`oldst`) must be removed before any further attach"]
 pub struct PfAttached<'s> {
     /// The key the state now names (the given one, or the existing key it collided with).
     pub sk: &'s PfStateKeyRef,
     /// The state of that key whose TCP connection had closed and which the new state
-    /// replaces: the caller's `pf_remove_state`, before it releases the state lock.
+    /// replaces: the caller's `pf_remove_state`, at once, before any further attach (the
+    /// module's Deviations).
     pub oldst: Option<PfStateRef>,
 }
 
@@ -365,6 +383,7 @@ fn parts_with<'a>(st: &'a PfState, sk: &'a PfStateKey, idx: usize) -> PfStatePar
 /// released), or, when that state's TCP connection has closed on both sides, the state it
 /// replaces is returned in [`PfAttached::oldst`]. `None` too when no item can be had
 /// (`PR_NOWAIT`); a new key then leaves the tree.
+#[must_use = "a reused state (`oldst`) must be removed before any further attach"]
 pub fn pf_state_key_attach<'s>(
     w: &mut StWrite<'_>,
     sk: PfStateKeyRef,
@@ -513,38 +532,52 @@ pub fn pf_state_key_isvalid(sk: Option<&PfStateKey>) -> bool {
 
 /// `pf_state_key_link_reverse`: `sk` and `skrev`, the keys of a forwarded connection's two
 /// directions, linked to each other, each slot holding a handle of the other, under the
-/// state lock shared (`w`). A slot linked already keeps its key, which must be the same.
+/// state lock shared (`w`). A slot linked already keeps its key, which must be the one
+/// given (the C's `KASSERT(old_reverse == skrev)` and `== sk`, on the slot's value).
 pub fn pf_state_key_link_reverse<W: Witness + ?Sized>(
     w: &W,
     sk: &PfStateKeyRef,
     skrev: &PfStateKeyRef,
 ) {
-    // The handle is made only for a slot seen empty: the C's failed compare-and-swap costs
-    // no count, and neither does this one but for a lost race.
-    if let Some(old) = sk.sk_reverse.get(w) {
-        kassert!(core::ptr::eq(old, &**skrev));
-        return;
-    }
-    if let Err(lost) = sk.sk_reverse.set_if_none(w, skrev.clone()) {
-        kassert!(PoolArc::ptr_eq(&lost, skrev));
-        return;
-    }
-    if let Some(old) = skrev.sk_reverse.get(w) {
-        kassert!(core::ptr::eq(old, &**sk));
-        return;
-    }
-    if let Err(lost) = skrev.sk_reverse.set_if_none(w, sk.clone()) {
-        kassert!(PoolArc::ptr_eq(&lost, sk));
+    if pf_state_key_set_reverse(w, sk, skrev) {
+        pf_state_key_set_reverse(w, skrev, sk);
     }
 }
 
+/// One slot of [`pf_state_key_link_reverse`]: a handle of `to` into `sk`'s empty slot
+/// (`true`, the C's compare-and-swap won), or, when the slot is linked already (a packet of
+/// the other direction, or a racing CPU, was first), `false` with the slot's own key checked
+/// to be `to`. The handle given to a slot found full goes back at once: one count pair the
+/// C's failed compare-and-swap does not make, only when the slot is full (the C calls this
+/// only for a key whose reverse is not valid, `pf_find_state`).
+fn pf_state_key_set_reverse<W: Witness + ?Sized>(
+    w: &W,
+    sk: &PfStateKey,
+    to: &PfStateKeyRef,
+) -> bool {
+    if sk.sk_reverse.set_if_none(w, to.clone()).is_ok() {
+        return true;
+    }
+    kassert!(
+        sk.sk_reverse
+            .get(w)
+            .is_some_and(|old| core::ptr::eq(old, &**to))
+    );
+    false
+}
+
 /// `pf_state_key_unlink_reverse`: `sk` and its reverse key unlinked from each other under
-/// the state lock exclusive, their handles given back (`sk` may be its own reverse: one
-/// slot, one handle).
+/// the state lock exclusive, their handles given back. `sk` may be its own reverse: one
+/// slot, one handle, so the second slot read is the first, empty by then; any other reverse
+/// key's slot must name `sk` (the C's `KASSERT(skrev->sk_reverse == sk)`).
 pub fn pf_state_key_unlink_reverse(w: &mut StWrite<'_>, sk: &PfStateKey) {
     if let Some(skrev) = sk.sk_reverse.take(&mut **w) {
+        if core::ptr::eq(&*skrev, sk) {
+            drop(skrev);
+            return;
+        }
         let back = skrev.sk_reverse.take(&mut **w);
-        kassert!(back.as_ref().is_none_or(|b| core::ptr::eq(&**b, sk)));
+        kassert!(back.as_ref().is_some_and(|b| core::ptr::eq(&**b, sk)));
         drop(back);
         drop(skrev);
     }
@@ -610,7 +643,7 @@ mod tests {
 
     /// Detaches `st` from the keys it has and drops the items.
     fn detach(st: &PfStateRef) {
-        let pf = pf_lock();
+        let mut pf = pf_lock();
         let mut w = pf.state_write();
         for i in [PF_SK_WIRE, PF_SK_STACK] {
             drop(pf_state_key_detach(&mut w, st, i));
@@ -626,7 +659,7 @@ mod tests {
         let skw = testpf::key(0x0a00_0001, 80, 0x0a00_0002, 1000, 1);
         let sks = testpf::key(0x0a00_0001, 80, 0xc0a8_0002, 1000, 2);
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             let a = pf_state_key_attach(&mut w, skw, &st, PF_SK_WIRE).unwrap();
             assert!(a.oldst.is_none());
@@ -648,7 +681,7 @@ mod tests {
         }
         assert_eq!(PoolArc::count(&st), 3, "the test's and the two items'");
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             let items = pf_detach_state(&mut w, &st);
             assert!(items.iter().all(Option::is_some));
@@ -673,7 +706,7 @@ mod tests {
             testpf::state(&kif, PF_IN, 3),
         );
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             // the same key for the second side too, as pf_state_insert's `same`
             let a = pf_state_key_attach(&mut w, k(), &st1, PF_SK_WIRE).unwrap();
@@ -701,6 +734,75 @@ mod tests {
         assert_eq!(PF_STATE_KEY_PL.nout(), keys);
     }
 
+    /// The wire and stack keys of a TCP connection seen on `em0` as `st`'s, the wire key
+    /// first (the same connection each call, so a second state meets the first's keys).
+    fn wire_and_stack() -> (PfStateKeyRef, PfStateKeyRef) {
+        (
+            testpf::key(0x0a00_0001, 22, 0x0a00_0002, 5000, 6),
+            testpf::key(0x0a00_0001, 22, 0xc0a8_0002, 5000, 7),
+        )
+    }
+
+    /// `st`'s two keys attached, no state reused.
+    fn attach_both(st: &PfStateRef) {
+        let (kw, ks) = wire_and_stack();
+        let mut pf = pf_lock();
+        let mut w = pf.state_write();
+        assert!(pf_state_key_attach(&mut w, kw, st, PF_SK_WIRE).is_some_and(|a| a.oldst.is_none()));
+        assert!(
+            pf_state_key_attach(&mut w, ks, st, PF_SK_STACK).is_some_and(|a| a.oldst.is_none())
+        );
+    }
+
+    /// The contract of [`PfAttached::oldst`] (F3 of N8.5a's review): `pf_state_insert`
+    /// removes the reused state before the stack attach, as `pf.c:1100` does inside the wire
+    /// attach, and the stack attach is then accepted; without the removal it is refused, as
+    /// the wire attach closed the old state's peers.
+    #[test]
+    fn a_reused_state_is_removed_before_the_next_attach() {
+        let _turn = setup();
+        let kif = testpf::kif("em0");
+        let keys = PF_STATE_KEY_PL.nout();
+        for remove in [true, false] {
+            let old = testpf::state(&kif, PF_IN, 1);
+            let new = testpf::state(&kif, PF_IN, 2);
+            attach_both(&old);
+            old.src.state.set(TCPS_TIME_WAIT as u8);
+            old.dst.state.set(TCPS_TIME_WAIT as u8);
+            let (kw, ks) = wire_and_stack();
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            let oldst = pf_state_key_attach(&mut w, kw, &new, PF_SK_WIRE)
+                .and_then(|a| a.oldst)
+                .unwrap();
+            assert!(PoolArc::ptr_eq(&oldst, &old));
+            if remove {
+                // `pf_remove_state`'s part over the indices: the state off its keys.
+                drop(pf_detach_state(&mut w, &oldst));
+                drop(oldst);
+                let b = pf_state_key_attach(&mut w, ks, &new, PF_SK_STACK).unwrap();
+                assert!(b.oldst.is_none());
+                assert_eq!(b.sk.sk_states.get(&*w).iter().count(), 1);
+                drop(w);
+                drop(pf);
+            } else {
+                drop(oldst);
+                assert!(
+                    pf_state_key_attach(&mut w, ks, &new, PF_SK_STACK).is_none(),
+                    "the old state, closed and still on the stack key, collides"
+                );
+                assert!(new.key[PF_SK_STACK].get().is_none());
+                drop(w);
+                drop(pf);
+                detach(&old);
+            }
+            detach(&new);
+            assert_eq!(PoolArc::count(&old), 1);
+            assert_eq!(PoolArc::count(&new), 1);
+        }
+        assert_eq!(PF_STATE_KEY_PL.nout(), keys);
+    }
+
     #[test]
     fn bound_states_come_before_floating_ones() {
         let _turn = setup();
@@ -711,7 +813,7 @@ mod tests {
         let fl2 = testpf::state(&all, PF_OUT, 4);
         let k = || testpf::key(0x0a00_0001, 53, 0x0a00_0009, 999, 4);
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             for st in [&fl, &b1, &b2, &fl2] {
                 assert!(pf_state_key_attach(&mut w, k(), st, PF_SK_WIRE).is_some());
@@ -739,7 +841,7 @@ mod tests {
         let st = testpf::state(&kif, PF_IN, 1);
         let held;
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             let k = testpf::key(1, 1, 2, 2, 5);
             held = k.clone();
@@ -765,7 +867,7 @@ mod tests {
             testpf::state(&kif, PF_OUT, 2),
         );
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             assert!(pf_state_key_attach(&mut w, testpf::key(1, 1, 2, 2, 6), &s1, 0).is_some());
             assert!(pf_state_key_attach(&mut w, testpf::key(3, 3, 4, 4, 7), &s2, 0).is_some());
@@ -801,7 +903,7 @@ mod tests {
         let kif = testpf::kif("em0");
         let st = testpf::state(&kif, PF_IN, 1);
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             assert!(pf_state_key_attach(&mut w, testpf::key(5, 5, 5, 5, 8), &st, 0).is_some());
         }
@@ -814,6 +916,97 @@ mod tests {
         );
         detach(&st);
         assert_eq!(PoolArc::count(&k), 2);
+    }
+
+    /// Two keys on the tree, each on its own state (`seed` apart from other tests' keys).
+    fn two_keys(seed: u32) -> (PfStateRef, PfStateRef, PfStateKeyRef, PfStateKeyRef) {
+        let kif = testpf::kif("em0");
+        let (s1, s2) = (
+            testpf::state(&kif, PF_IN, 1),
+            testpf::state(&kif, PF_OUT, 2),
+        );
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            let k1 = testpf::key(seed, 1, seed + 1, 2, 6);
+            let k2 = testpf::key(seed + 2, 3, seed + 3, 4, 7);
+            assert!(pf_state_key_attach(&mut w, k1, &s1, 0).is_some());
+            assert!(pf_state_key_attach(&mut w, k2, &s2, 0).is_some());
+        }
+        let (a, b) = (
+            s1.key[0].get().unwrap().clone(),
+            s2.key[0].get().unwrap().clone(),
+        );
+        (s1, s2, a, b)
+    }
+
+    /// The compare-and-swap's loser (review 1's F1): `set_if_none` refused on a full slot,
+    /// the slot's own key checked against the one given, the handle given back; on the first
+    /// slot (a packet of the other direction first) and on the second (a racing CPU that
+    /// filled it). Under `diagnostic` the check is live; either way nothing changes.
+    #[test]
+    fn a_full_slot_keeps_its_key_and_takes_no_handle() {
+        let _turn = setup();
+        let (s1, s2, a, b) = two_keys(0x100);
+        pf_state_key_link_reverse(&*pf_state_read(), &a, &b);
+        assert_eq!((PoolArc::count(&a), PoolArc::count(&b)), (4, 4));
+        {
+            let r = pf_state_read();
+            // The first slot full: refused, the slot names `b`, nothing more is held.
+            assert!(!pf_state_key_set_reverse(&*r, &a, &b));
+            assert!(!pf_state_key_set_reverse(&*r, &b, &a));
+        }
+        assert_eq!((PoolArc::count(&a), PoolArc::count(&b)), (4, 4));
+        // Only `b`'s slot full, as a racing CPU leaves it: `a`'s is filled, `b`'s refused.
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            drop(a.sk_reverse.take(&mut *w));
+        }
+        assert_eq!(PoolArc::count(&b), 3);
+        pf_state_key_link_reverse(&*pf_state_read(), &a, &b);
+        assert_eq!((PoolArc::count(&a), PoolArc::count(&b)), (4, 4));
+        detach(&s1);
+        detach(&s2);
+        assert_eq!((PoolArc::count(&a), PoolArc::count(&b)), (2, 2));
+    }
+
+    /// A full slot that names another key than the one given is the C's
+    /// `KASSERT(old_reverse == skrev)`: a panic under `diagnostic` (the kernel's
+    /// `KASSERT(9)`s are compiled only with that feature, `kassert!`). The locks taken are
+    /// released as the panic unwinds (the witnesses' drops run), and the next test's
+    /// `setup` takes the poisoned turn. The keys are on no tree (the link does not need it),
+    /// so the panic leaves the state table as it found it; the keys leak.
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    #[should_panic(expected = "kernel diagnostic assertion")]
+    fn a_full_slot_that_names_another_key_is_refused() {
+        let _turn = setup();
+        let (a, b, c) = (
+            testpf::key(0x200, 1, 0x201, 2, 6),
+            testpf::key(0x202, 1, 0x203, 2, 6),
+            testpf::key(0x204, 1, 0x205, 2, 6),
+        );
+        pf_state_key_link_reverse(&*pf_state_read(), &a, &b);
+        pf_state_key_link_reverse(&*pf_state_read(), &a, &c);
+    }
+
+    /// The unlink of two distinct keys whose second slot does not name the first is the
+    /// C's `KASSERT(skrev->sk_reverse == sk)`: a panic under `diagnostic`.
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    #[should_panic(expected = "kernel diagnostic assertion")]
+    fn an_unlink_whose_reverse_does_not_name_the_key_is_refused() {
+        let _turn = setup();
+        let (a, b) = (
+            testpf::key(0x400, 1, 0x401, 2, 6),
+            testpf::key(0x402, 1, 0x403, 2, 6),
+        );
+        pf_state_key_link_reverse(&*pf_state_read(), &a, &b);
+        let mut pf = pf_lock();
+        let mut w = pf.state_write();
+        drop(b.sk_reverse.take(&mut *w));
+        pf_state_key_unlink_reverse(&mut w, &a);
     }
 
     /// The ids a walk of the state list yields.
@@ -917,7 +1110,7 @@ mod tests {
         let kif = testpf::kif("em0");
         let st = testpf::state(&kif, PF_IN, 1);
         {
-            let pf = pf_lock();
+            let mut pf = pf_lock();
             let mut w = pf.state_write();
             assert!(pf_state_key_attach(&mut w, testpf::key(1, 1, 9, 9, 9), &st, 0).is_some());
             assert!(pf_state_key_attach(&mut w, testpf::key(1, 1, 9, 8, 9), &st, 1).is_some());

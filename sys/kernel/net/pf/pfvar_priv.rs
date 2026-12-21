@@ -77,9 +77,12 @@
 //!
 //! ## Redesign
 //! - `PF_LOCK()`/`PF_UNLOCK()` are [`pf_lock`], which returns the witness [`PfWrite`]; its drop
-//!   is the unlock. `PF_STATE_ENTER_WRITE()` is [`PfWrite::state_write`], so the state lock is
-//!   taken exclusively only under `PF_LOCK` (every C site does: `pf.c:1315, 2203, 2345`,
-//!   `pf_ioctl.c:1853-1854`), and `PF_STATE_ENTER_READ()` is [`pf_state_read`]. The
+//!   is the unlock. `PF_STATE_ENTER_WRITE()` is [`PfWrite::state_write`], which borrows the
+//!   `PfWrite` mutably and lends it back ([`StWrite::pf_mut`], [`StWrite::split`]), so the
+//!   state lock is taken exclusively only under `PF_LOCK` (every C site does: `pf.c:1315,
+//!   2203, 2345`, `pf_ioctl.c:1853-1854`) and `PF_LOCK`'s cells still change in that hold
+//!   (`pf_remove_state`'s `linkage` and limiter lists, `pf.c:2108-2171`), and
+//!   `PF_STATE_ENTER_READ()` is [`pf_state_read`]. The
 //!   `PF_ASSERT_LOCKED()` family are the witnesses' types: a function that needs a lock takes
 //!   its witness, and the compiler makes the C's run-time assertion (`rw_status`) a type check.
 //! - LZ's `PfGlobal<T>` (a newtype with a blanket `Sync`, one per static) has no equivalent:
@@ -129,7 +132,6 @@
 
 use core::cell::Cell;
 use core::cmp::Ordering as CmpOrdering;
-use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::AtomicBool;
 
@@ -158,38 +160,63 @@ use crate::net::pf::pfvar::{
 /// The witness of `PF_LOCK()`: [`PF_LOCK`] held exclusively, as at every C site. Made by
 /// [`pf_lock`]; its drop is `PF_UNLOCK()`. Opens the cells of every member the C guards with
 /// `pf_lock` (it derefs to `hal`'s witness, which the cells check).
-pub struct PfWrite<'a>(WriteWitness<'a>);
+pub struct PfWrite(WriteWitness<'static>);
 
-impl PfWrite<'_> {
+impl PfWrite {
     /// `PF_STATE_ENTER_WRITE()`: the state lock, exclusive, under this `PF_LOCK`. The C takes
-    /// it exclusively only with `PF_LOCK` held; the borrow makes that the type's order.
-    pub fn state_write(&self) -> StWrite<'_> {
+    /// it exclusively only with `PF_LOCK` held; the borrow makes that the type's order, and
+    /// the [`StWrite`] lends this witness back mutably ([`StWrite::pf_mut`],
+    /// [`StWrite::split`]), so `PF_LOCK`'s cells change under both locks, as
+    /// `pf_remove_state` changes them (`pf.c:2108-2171`).
+    pub fn state_write(&mut self) -> StWrite<'_> {
         StWrite {
             w: PF_STATE_LOCK.write(),
-            _pf: PhantomData,
+            pf: self,
         }
     }
 }
 
-impl<'a> Deref for PfWrite<'a> {
-    type Target = WriteWitness<'a>;
+impl Deref for PfWrite {
+    type Target = WriteWitness<'static>;
 
-    fn deref(&self) -> &WriteWitness<'a> {
+    fn deref(&self) -> &WriteWitness<'static> {
         &self.0
     }
 }
 
-impl<'a> DerefMut for PfWrite<'a> {
-    fn deref_mut(&mut self) -> &mut WriteWitness<'a> {
+impl DerefMut for PfWrite {
+    fn deref_mut(&mut self) -> &mut WriteWitness<'static> {
         &mut self.0
     }
 }
 
 /// The witness of `PF_STATE_ENTER_WRITE()`, made only by [`PfWrite::state_write`] and living no
-/// longer than the `PfWrite` it borrows; its drop is `PF_STATE_EXIT_WRITE()`.
+/// longer than the `PfWrite` it borrows mutably; its drop is `PF_STATE_EXIT_WRITE()`. It
+/// derefs to the state lock's witness and lends `PF_LOCK`'s ([`StWrite::pf`],
+/// [`StWrite::pf_mut`], both at once by [`StWrite::split`]).
 pub struct StWrite<'p> {
     w: WriteWitness<'static>,
-    _pf: PhantomData<&'p ()>,
+    pf: &'p mut PfWrite,
+}
+
+impl StWrite<'_> {
+    /// `PF_LOCK`'s witness, shared: its cells open for reading.
+    pub fn pf(&self) -> &PfWrite {
+        self.pf
+    }
+
+    /// `PF_LOCK`'s witness, mutably: its cells open for writing (`PF_ASSERT_LOCKED()` under
+    /// the state lock).
+    pub fn pf_mut(&mut self) -> &mut PfWrite {
+        self.pf
+    }
+
+    /// Both witnesses mutably at once, the state lock's whole (its trees and queues change
+    /// through it) and `PF_LOCK`'s: `pf_remove_state` unlinks from `tree_id` and pops the
+    /// state's `linkage` in one hold.
+    pub fn split(&mut self) -> (&mut WriteWitness<'static>, &mut PfWrite) {
+        (&mut self.w, self.pf)
+    }
 }
 
 impl Deref for StWrite<'_> {
@@ -911,7 +938,7 @@ pub static PF_SOURCELIM_LIST_INACTIVE: PinList<PfSourcelimList> = PinList::new()
 pub static PF_SOURCE_GC: PinList<PfSourceList> = PinList::new();
 
 /// `PF_LOCK()`.
-pub fn pf_lock() -> PfWrite<'static> {
+pub fn pf_lock() -> PfWrite {
     PfWrite(PF_LOCK.write())
 }
 
@@ -1104,7 +1131,8 @@ mod tests {
 
     #[test]
     fn the_witnesses_open_their_own_locks_cells() {
-        let pf = pf_lock();
+        let _turn = testpf::setup();
+        let mut pf = pf_lock();
         assert_eq!(pf.lock_id(), PF_LOCK.id());
         let cell = ExclGuarded::new_keyed(&PF_LOCK, 7u32);
         assert_eq!(*cell.get(&*pf), 7);
@@ -1114,20 +1142,48 @@ mod tests {
             let st_cell = Guarded::new_keyed(&PF_STATE_LOCK, 1u32);
             *st_cell.get_mut(&mut *st) = 2;
             assert_eq!(*st_cell.get(&*st), 2);
+            // `PF_LOCK`'s witness, lent back by the state lock's.
+            assert_eq!(*cell.get(&**st.pf()), 7);
+            *cell.get_mut(&mut **st.pf_mut()) = 8;
         }
+        assert_eq!(*cell.get(&*pf), 8);
         drop(pf);
         let r = pf_state_read();
         assert_eq!(r.lock_id(), PF_STATE_LOCK.id());
     }
 
+    /// The state lock's witness does not open `PF_LOCK`'s cells. The panic unwinds through
+    /// both witnesses' drops, which release the locks (the host's locks are `hal`'s own, the
+    /// same code as the kernel's), and the turn it leaves poisoned is taken by the next
+    /// `setup`.
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "witness")]
     fn a_state_witness_does_not_open_a_pf_cell() {
-        let pf = pf_lock();
+        let _turn = testpf::setup();
+        let mut pf = pf_lock();
         let cell = ExclGuarded::new_keyed(&PF_LOCK, 7u32);
         let st = pf.state_write();
         let _ = cell.get(&*st);
     }
+
+    /// What `pf_remove_state` does in one hold of both locks (review 1's F2): a state off
+    /// `tree_id` (the state lock's whole witness) and its `linkage` changed (`PF_LOCK`'s),
+    /// in the same scope.
+    #[test]
+    fn a_state_hold_changes_pf_cells_and_state_trees_at_once() {
+        let _turn = testpf::setup();
+        let kif = testpf::kif("em0");
+        let st = testpf::state(&kif, sysdefs::net::pfvar::PF_IN, 9);
+        let mut pf = pf_lock();
+        let mut w = pf.state_write();
+        assert!(TREE_ID.insert(&mut *w, st.as_pin()).is_none());
+        let (stw, pfw) = w.split();
+        TREE_ID.remove(stw, &st);
+        assert!(st.linkage.get_mut(&mut **pfw).pop().is_none());
+        assert!(TREE_ID.is_empty(&*w));
+        assert!(st.linkage.get(&**w.pf()).is_empty());
+    }
+
     #[test]
     fn the_keys_order_as_the_c() {
         let _turn = testpf::setup();

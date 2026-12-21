@@ -1176,7 +1176,7 @@ pub fn pf_pool_limits_init(nmbclusters: u32, small_memory: bool) {
 
 /// `pf_rm_rule`'s and `DIOCADDRULE`'s index part: `r` at the tail of `q`, the queue's
 /// reference parked (the C's queue holds the rule's one pointer; one atomic add).
-pub fn pf_rule_link(pf: &mut PfWrite<'_>, q: &PinList<PfRuleEntries>, r: &PfRuleRef) {
+pub fn pf_rule_link(pf: &mut PfWrite, q: &PinList<PfRuleEntries>, r: &PfRuleRef) {
     PoolArc::park(r);
     q.insert_tail(&mut **pf, r.as_pin());
 }
@@ -1188,7 +1188,7 @@ pub fn pf_rule_link(pf: &mut PfWrite<'_>, q: &PinList<PfRuleEntries>, r: &PfRule
 /// borrow of `q` lends cannot be named across the witness's `&mut` (`PoolArc::from_ref`
 /// first, a count pair the C does not take).
 pub fn pf_rule_unlink(
-    pf: &mut PfWrite<'_>,
+    pf: &mut PfWrite,
     q: &PinList<PfRuleEntries>,
     r: &PfRuleRef,
 ) -> Option<PfRuleRef> {
