@@ -123,6 +123,15 @@ pub struct DesKeySchedule {
     pub(crate) ks: [[u32; 2]; ITERATIONS],
 }
 
+impl Default for DesKeySchedule {
+    /// Zeroed storage for a schedule not set yet, as the other ciphers' contexts have.
+    fn default() -> Self {
+        Self {
+            ks: [[0; 2]; ITERATIONS],
+        }
+    }
+}
+
 impl DesKeySchedule {
     /// Zeroes the subkeys, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
     pub(crate) fn zeroize(&mut self) {

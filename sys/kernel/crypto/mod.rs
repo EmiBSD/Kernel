@@ -25,6 +25,7 @@
 pub mod criov;
 pub mod cryptodev;
 pub mod idgen;
+pub mod xform;
 pub mod xform_ipcomp;
 
 /// `explicit_bzero(&x, sizeof(x))` for a context that is a plain value: overwrites it with its

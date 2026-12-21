@@ -3258,6 +3258,151 @@ lz = ["sys/crypto/xform.rs"]
 status = "redesigned"
 
 [[module]]
+rust = "sys/kernel/crypto/xform.rs"
+crate = "kernel"
+lz = ["sys/crypto/xform.rs"]
+status = "redesigned"
+notes = "N8.2: auth_hash's five functions and enc_xform's four are methods of AuthCtx and Kschedule, one exhaustive match each over the leaf crate's contexts; a row's only function makes its context, so none meets another row's; a schedule is one M_CRYPTO_DATA block of its own size; XTS's tweak carry without a branch, as the C"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::AuthSetkeyFn"
+native = ["AuthCtx::setkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::EncSetkeyFn"
+native = ["Kschedule::setkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::bad_ctx"
+native = []
+kind = "dropped"
+reason = "a context of the wrong kind cannot be built: the row makes it and its own methods run it"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::digest_out"
+native = ["AuthCtx::finalize"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::Kschedule::des3"
+native = []
+kind = "dropped"
+reason = "the variant check of a transform over the enum: each transform takes its own context, from the one match of Kschedule"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::Kschedule::blf"
+native = []
+kind = "dropped"
+reason = "the variant check of a transform over the enum: each transform takes its own context, from the one match of Kschedule"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::Kschedule::cast"
+native = []
+kind = "dropped"
+reason = "the variant check of a transform over the enum: each transform takes its own context, from the one match of Kschedule"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::Kschedule::aes"
+native = []
+kind = "dropped"
+reason = "the variant check of a transform over the enum: each transform takes its own context, from the one match of Kschedule"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::Kschedule::aes_ctr"
+native = []
+kind = "dropped"
+reason = "the variant check of a transform over the enum: each transform takes its own context, from the one match of Kschedule"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::Kschedule::aes_xts"
+native = []
+kind = "dropped"
+reason = "the variant check of a transform over the enum: each transform takes its own context, from the one match of Kschedule"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::Kschedule::chacha20"
+native = []
+kind = "dropped"
+reason = "the variant check of a transform over the enum: each transform takes its own context, from the one match of Kschedule"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::chacha20_setkey_ks"
+native = ["chacha20_setkey"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::chacha20_reinit_ks"
+native = ["Kschedule::reinit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::chacha20_crypt_ks"
+native = ["chacha20_crypt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::hash_wrappers"
+native = ["AuthCtx::update", "AuthCtx::finalize"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::rmd160_init"
+native = ["auth_hash_hmac_ripemd_160_96"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::RMD160Update_int"
+native = ["AuthCtx::update"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::rmd160_final"
+native = ["AuthCtx::finalize"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::gmac_setkey"
+native = ["AuthCtx::setkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::gmac_reinit"
+native = ["AuthCtx::reinit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::gmac_update"
+native = ["AuthCtx::update"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::gmac_final"
+native = ["AuthCtx::finalize"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::chachapoly_setkey"
+native = ["AuthCtx::setkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::chachapoly_reinit"
+native = ["AuthCtx::reinit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::chachapoly_update"
+native = ["AuthCtx::update"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/xform.rs::chachapoly_final"
+native = ["AuthCtx::finalize"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/crypto/xform_ipcomp.rs"
 crate = "kernel"
 lz = ["sys/crypto/xform_ipcomp.rs"]
