@@ -22,4 +22,7 @@
 
 #[forbid(unsafe_code)]
 pub(crate) mod assert;
+#[cfg(any(test, feature = "testutil"))]
+#[forbid(unsafe_code)]
+pub mod testutil;
 /* </CODE> */

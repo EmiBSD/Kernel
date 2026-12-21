@@ -18,4 +18,7 @@
 
 /* <CODE> */
 //! Group `dh` of `crypto`: the Diffie-Hellman key exchange.
+
+#[forbid(unsafe_code)]
+pub mod curve25519;
 /* </CODE> */

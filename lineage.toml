@@ -2538,7 +2538,7 @@ lz = ["sys/conf/vers.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/bsd/crypto/aes.rs"
+rust = "sys/lib/crypto/cipher/aes.rs"
 lz = ["sys/crypto/aes.rs"]
 status = "redesigned"
 
@@ -2568,7 +2568,7 @@ native = ["AesCtx::decrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/crypto/blake2s.rs"
+rust = "sys/lib/crypto/hash/blake2s.rs"
 lz = ["sys/crypto/blake2s.rs"]
 status = "redesigned"
 
@@ -2623,8 +2623,7 @@ native = ["blake2s_hmac"]
 kind = "merged"
 
 [[module]]
-rust = "sys/kernel/crypto/blf.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/blf.rs"
 lz = ["sys/crypto/blf.rs"]
 status = "redesigned"
 
@@ -2689,8 +2688,7 @@ native = ["BlfCtx::cbc_decrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/cast.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/cast.rs"
 lz = ["sys/crypto/cast.rs"]
 status = "redesigned"
 
@@ -2710,8 +2708,7 @@ native = ["CastKey::decrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/chacha_private.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/chacha_private.rs"
 lz = ["sys/crypto/chacha_private.rs"]
 status = "redesigned"
 
@@ -2746,8 +2743,7 @@ native = ["load_words"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/chachapoly.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/aead/chachapoly.rs"
 lz = ["sys/crypto/chachapoly.rs"]
 status = "redesigned"
 
@@ -2811,28 +2807,25 @@ status = "inherited"
 rust = "sys/bsd/crypto/cryptosoft.rs"
 lz = ["sys/crypto/cryptosoft.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/crypto/aes.rs", "sys/kernel/net/mbuf.rs"]
+adapted_by = ["sys/lib/crypto/cipher/aes.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
-rust = "sys/bsd/crypto/curve25519.rs"
+rust = "sys/lib/crypto/dh/curve25519.rs"
 lz = ["sys/crypto/curve25519.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/kernel/crypto/des_locl.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/des_locl.rs"
 lz = ["sys/crypto/des_locl.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/kernel/crypto/ecb3_enc.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/ecb3_enc.rs"
 lz = ["sys/crypto/ecb3_enc.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/kernel/crypto/ecb_enc.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/ecb_enc.rs"
 lz = ["sys/crypto/ecb_enc.rs"]
 status = "redesigned"
 
@@ -2842,7 +2835,7 @@ native = ["DesKeySchedule::encrypt2"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/crypto/gmac.rs"
+rust = "sys/lib/crypto/mac/gmac.rs"
 lz = ["sys/crypto/gmac.rs"]
 status = "redesigned"
 
@@ -2882,8 +2875,7 @@ native = ["AesGmacCtx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/hmac.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/mac/hmac.rs"
 lz = ["sys/crypto/hmac.rs"]
 status = "redesigned"
 
@@ -2914,8 +2906,7 @@ native = ["Idgen32Ctx::rekey"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/md5.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/md5.rs"
 lz = ["sys/crypto/md5.rs"]
 status = "redesigned"
 
@@ -2935,14 +2926,12 @@ native = ["Md5Ctx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/podd.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/podd.rs"
 lz = ["sys/crypto/podd.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/kernel/crypto/poly1305.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/mac/poly1305.rs"
 lz = ["sys/crypto/poly1305.rs"]
 status = "redesigned"
 
@@ -2967,7 +2956,7 @@ native = ["Poly1305State::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/crypto/rijndael.rs"
+rust = "sys/lib/crypto/cipher/rijndael.rs"
 lz = ["sys/crypto/rijndael.rs"]
 status = "redesigned"
 
@@ -2997,8 +2986,7 @@ native = ["RijndaelCtx::encrypt"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/rmd160.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/rmd160.rs"
 lz = ["sys/crypto/rmd160.rs"]
 status = "redesigned"
 
@@ -3018,8 +3006,7 @@ native = ["Rmd160Ctx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/set_key.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/set_key.rs"
 lz = ["sys/crypto/set_key.rs"]
 status = "redesigned"
 
@@ -3029,8 +3016,7 @@ native = ["DesKeySchedule::new"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/sha1.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/sha1.rs"
 lz = ["sys/crypto/sha1.rs"]
 status = "redesigned"
 
@@ -3050,8 +3036,7 @@ native = ["Sha1Ctx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/crypto/sha2.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/hash/sha2.rs"
 lz = ["sys/crypto/sha2.rs"]
 status = "redesigned"
 
@@ -3202,14 +3187,12 @@ native = ["SiphashCtx::finalize"]
 kind = "merged"
 
 [[module]]
-rust = "sys/kernel/crypto/sk.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/sk.rs"
 lz = ["sys/crypto/sk.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/kernel/crypto/spr.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/cipher/spr.rs"
 lz = ["sys/crypto/spr.rs"]
 status = "inherited"
 
@@ -12507,7 +12490,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/pf.rs"
 lz = ["sys/net/pf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/crypto/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs"]
+adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_if.rs"
@@ -12519,7 +12502,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs"]
 rust = "sys/bsd/net/pf_ioctl.rs"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/crypto/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_lb.rs"
@@ -12609,13 +12592,13 @@ adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel
 rust = "sys/bsd/net/wg_cookie.rs"
 lz = ["sys/net/wg_cookie.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/crypto/blake2s.rs", "sys/lib/libkern/hash/siphash.rs"]
+adapted_by = ["sys/lib/crypto/hash/blake2s.rs", "sys/lib/libkern/hash/siphash.rs"]
 
 [[module]]
 rust = "sys/bsd/net/wg_noise.rs"
 lz = ["sys/net/wg_noise.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/crypto/blake2s.rs"]
+adapted_by = ["sys/lib/crypto/hash/blake2s.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/icmp6.rs"
@@ -21280,8 +21263,7 @@ crate = "kernel"
 reason = "copy of sys/reftest.rs so the crypto tests moved into kernel keep crate::reftest byte-identical; the copies merge when the last reference test leaves bsd"
 
 [[extra]]
-rust = "sys/kernel/crypto/testutil.rs"
-crate = "kernel"
+rust = "sys/lib/crypto/base/testutil.rs"
 reason = "copy of sys/crypto/testutil.rs (host test helper: hex vectors, seeded xorshift) so the crypto tests moved into kernel keep crate::crypto::testutil byte-identical; bsd keeps its own for the framework files that stay; the copies merge when those move"
 
 [[extra]]

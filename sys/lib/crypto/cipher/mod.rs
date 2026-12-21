@@ -18,4 +18,29 @@
 
 /* <CODE> */
 //! Group `cipher` of `crypto`: the block and stream ciphers, their key schedules and tables.
+
+#[forbid(unsafe_code)]
+pub mod aes;
+#[forbid(unsafe_code)]
+pub mod blf;
+#[forbid(unsafe_code)]
+pub mod cast;
+#[forbid(unsafe_code)]
+pub mod chacha_private;
+#[forbid(unsafe_code)]
+pub mod des_locl;
+#[forbid(unsafe_code)]
+pub mod ecb3_enc;
+#[forbid(unsafe_code)]
+pub mod ecb_enc;
+#[forbid(unsafe_code)]
+pub mod podd;
+#[forbid(unsafe_code)]
+pub mod rijndael;
+#[forbid(unsafe_code)]
+pub mod set_key;
+#[forbid(unsafe_code)]
+pub mod sk;
+#[forbid(unsafe_code)]
+pub mod spr;
 /* </CODE> */

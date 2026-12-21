@@ -19,10 +19,6 @@
 /* <CODE> */
 //! `sys/crypto`: the kernel's cryptographic primitives and the crypto framework (`crypto(9)`).
 
-#[forbid(unsafe_code)]
-pub mod aes;
-#[forbid(unsafe_code)]
-pub mod blake2s;
 pub use kernel::crypto::blf;
 pub use kernel::crypto::cast;
 pub use kernel::crypto::chacha_private;
@@ -33,20 +29,14 @@ pub mod crypto;
 #[forbid(unsafe_code)]
 pub mod cryptodev;
 pub mod cryptosoft;
-#[forbid(unsafe_code)]
-pub mod curve25519;
 pub use kernel::crypto::des_locl;
 pub use kernel::crypto::ecb_enc;
 pub use kernel::crypto::ecb3_enc;
-#[forbid(unsafe_code)]
-pub mod gmac;
 pub use kernel::crypto::hmac;
 pub use kernel::crypto::idgen;
 pub use kernel::crypto::md5;
 pub use kernel::crypto::podd;
 pub use kernel::crypto::poly1305;
-#[forbid(unsafe_code)]
-pub mod rijndael;
 pub use kernel::crypto::rmd160;
 pub use kernel::crypto::set_key;
 pub use kernel::crypto::sha1;

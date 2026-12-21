@@ -18,4 +18,15 @@
 
 /* <CODE> */
 //! Group `hash` of `crypto`: the message digests.
+
+#[forbid(unsafe_code)]
+pub mod blake2s;
+#[forbid(unsafe_code)]
+pub mod md5;
+#[forbid(unsafe_code)]
+pub mod rmd160;
+#[forbid(unsafe_code)]
+pub mod sha1;
+#[forbid(unsafe_code)]
+pub mod sha2;
 /* </CODE> */

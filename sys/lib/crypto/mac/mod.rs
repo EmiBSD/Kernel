@@ -18,4 +18,11 @@
 
 /* <CODE> */
 //! Group `mac` of `crypto`: the message authentication codes.
+
+#[forbid(unsafe_code)]
+pub mod gmac;
+#[forbid(unsafe_code)]
+pub mod hmac;
+#[forbid(unsafe_code)]
+pub mod poly1305;
 /* </CODE> */

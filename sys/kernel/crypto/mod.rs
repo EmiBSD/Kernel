@@ -20,27 +20,7 @@
 //! The crypto primitives (ciphers, hashes, MACs and their constant tables), moved from
 //! `sys/crypto` (docs/ZERO_UNSAFE.md 0.8, step 5). `bsd` re-exports every module from here.
 
-pub mod blf;
-pub mod cast;
-pub mod chacha_private;
-pub mod chachapoly;
-pub mod des_locl;
-pub mod ecb3_enc;
-pub mod ecb_enc;
-pub mod hmac;
 pub mod idgen;
-pub mod md5;
-pub mod podd;
-pub mod poly1305;
-pub mod rmd160;
-pub mod set_key;
-pub mod sha1;
-pub mod sha2;
-pub mod sk;
-pub mod spr;
-#[cfg(test)]
-#[allow(dead_code, unused_macros, unused_imports)]
-pub(crate) mod testutil;
 pub mod xform_ipcomp;
 
 /// `explicit_bzero(&x, sizeof(x))` for a context that is a plain value: overwrites it with its

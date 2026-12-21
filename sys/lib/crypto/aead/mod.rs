@@ -18,4 +18,7 @@
 
 /* <CODE> */
 //! Group `aead` of `crypto`: authenticated encryption with associated data.
+
+#[forbid(unsafe_code)]
+pub mod chachapoly;
 /* </CODE> */
