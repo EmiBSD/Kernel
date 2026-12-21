@@ -1480,12 +1480,14 @@ softraid_degraded := disk_login + " --timeout 300 " + sr_cat + \
 # on A and fd00:77::2 on B, and in6_ifattach its EUI-64 link-local address (B's MAC
 # 52:54:00:bb:00:02 makes fe80::5054:ff:febb:2). A pings B's global and link-local addresses
 # with ping6 (OpenBSD's ping, linked as ping6), B pings A's global one. ndp(8) is not in the
-# reference clone. Part of `smoke`.
+# reference clone. Then an ESP tunnel over IPv6 (N8.0b, `esp6_sa`). Part of `smoke`.
 smoke-inet6: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-inet6: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{inet6_sends}} {{inet6_expects}}
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree {{inet6_sends}} {{inet6_expects}}
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts {{inet6_sends}} {{inet6_expects}} \
+        {{esp6_a}} {{esp6_b}} {{esp6_expects}}
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts {{inet6_sends}} {{inet6_expects}} \
+        {{esp6_a}} {{esp6_b}} {{esp6_expects}}
 
 # `smoke-inet6`'s sends and expectations.
 inet6_sends := "--both-send-after login: --both-send 'root\\n' --both-send-after Password: --both-send 'emibsd\\n' " + \
@@ -1502,6 +1504,38 @@ inet6_expects := "--a-expect 'inet6 ::1 prefixlen 128' --b-expect 'inet6 ::1 pre
     "--a-expect 'inet6 fd00:77::1 prefixlen 64' --b-expect 'inet6 fd00:77::2 prefixlen 64' " + \
     "--a-expect 'bytes from fd00:77::2: icmp_seq=' --a-expect 'bytes from fe80::5054:ff:febb:2%vio1: icmp_seq=' " + \
     "--b-expect 'bytes from fd00:77::1: icmp_seq='"
+
+# N8.0b: an ESP tunnel over IPv6 after the pings. Each VM writes `smoke-esp`'s keys, puts
+# fd00:78::1 (A) or fd00:78::2 (B) on lo1, and loads a flow between the two inner addresses
+# through the other's fd00:77:: address with an SA pair (SPI 0x1201 from fd00:77::1 to ::2,
+# 0x1202 back, hmac-sha2-256 and aes): the echoes go through ip6_output's IPsec leg
+# (ip6_output_ipsec_lookup, ipsp_process_packet, esp_output with an IPv6 outer header) and
+# come back through ipsec_common_input over IPv6. `w6s` waits, at most a minute, for the
+# other VM's SAs; then three pings, and the SAs' byte counters must have moved
+# (`ipsecctl -sa -v`, lifetime_cur).
+esp6_keys := "--send-after '# ' --send 'cd /tmp; umask 077\\n' " + \
+    "--send-after '# ' --send 'k=0123456789abcdef; echo $k$k$k$k >ak; e=fedcba9876543210; echo $e$e >ek\\n'"
+esp6_sa := "--send-after '# ' --send 'a=\"esp tunnel from fd00:77::1 to fd00:77::2 spi 0x1201:0x1202\"\\n' " + \
+    "--send-after '# ' --send 'b=\"auth hmac-sha2-256 enc aes authkey file ak:ak enckey file ek:ek\"\\n' " + \
+    "--send-after '# ' --send 'echo $a $b >>ipsec.conf; ipsecctl -f ipsec.conf\\n' " + \
+    "--send-after '# ' --send 'w6s(){ i=0; until ping6 -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 60 ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'c6(){ case $(ipsecctl -sa -v) in *bytes?[1-9]*) echo esp6-counted-$((6+6));; esac; }\\n'"
+esp6_a := replace(replace(esp6_keys, "--send-after", "--a-send-after"), "--send ", "--a-send ") + \
+    " --a-send-after '# ' --a-send 'ifconfig lo1 create; ifconfig lo1 inet6 fd00:78::1/128 up\\n' " + \
+    "--a-send-after '# ' --a-send 'echo flow esp from fd00:78::1 to fd00:78::2 peer fd00:77::2 >ipsec.conf\\n' " + \
+    replace(replace(esp6_sa, "--send-after", "--a-send-after"), "--send ", "--a-send ") + \
+    " --a-send-after '# ' --a-send 'w6s fd00:78::1 fd00:78::2; ping6 -c 3 -I fd00:78::1 fd00:78::2\\n' " + \
+    "--a-send-after '# ' --a-send 'ipsecctl -sa -v; c6\\n'"
+esp6_b := replace(replace(esp6_keys, "--send-after", "--b-send-after"), "--send ", "--b-send ") + \
+    " --b-send-after '# ' --b-send 'ifconfig lo1 create; ifconfig lo1 inet6 fd00:78::2/128 up\\n' " + \
+    "--b-send-after '# ' --b-send 'echo flow esp from fd00:78::2 to fd00:78::1 peer fd00:77::1 >ipsec.conf\\n' " + \
+    replace(replace(esp6_sa, "--send-after", "--b-send-after"), "--send ", "--b-send ") + \
+    " --b-send-after '# ' --b-send 'w6s fd00:78::2 fd00:78::1; ping6 -c 3 -I fd00:78::2 fd00:78::1\\n' " + \
+    "--b-send-after '# ' --b-send 'ipsecctl -sa -v; c6\\n'"
+esp6_expects := "--a-expect 'bytes from fd00:78::2: icmp_seq=' --b-expect 'bytes from fd00:78::1: icmp_seq=' " + \
+    "--both-expect 'esp tunnel from fd00:77::1 to fd00:77::2 spi 0x00001201 auth hmac-sha2-256 enc aes' " + \
+    "--both-expect 'esp tunnel from fd00:77::2 to fd00:77::1 spi 0x00001202 auth hmac-sha2-256 enc aes' " + \
+    "--both-expect 'esp6-counted-12'"
 
 # M10c: the memory and removable file systems. Logs in as `smoke-login` does, mounts a
 # tmpfs(5) on /tmp and writes to it; attaches the ramdisk's test images (`/root/images`,
