@@ -91,7 +91,11 @@ Four tiers. Every change lands with the tier it belongs to.
    not dropped), called by ucom's `Port` and uftdi's `Adapter` fixtures before a port attaches;
    (N8.5a) the kernel's `pf_tag_test_reset` (`kernel::net::pf::tag`: the tag and queue-id
    tables' lists forgotten, their `pf_tag_pl` items never given back), called by the tag
-   tests' `setup` and by `pf_test_reset` (`kernel::net::pf::state`, the pf tests' fixture)
+   tests' `setup` under their own lock; (N8.5a) the kernel's `pf_test_reset`
+   (`kernel::net::pf::state`: the purge's cursor `PF_PURGE` forgotten, its state handle
+   never dropped), called by the state tests' `setup` after `pfvar_priv`'s `testpf::setup`
+   (which makes pf's pools afresh under the pf tests' lock, `testpf::TURN`); the state
+   tests leave the key tree, `tree_id` and the state list empty (the setup asserts the trees);
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

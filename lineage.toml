@@ -15384,6 +15384,97 @@ kind = "dropped"
 reason = "as pf_statelim_leave"
 
 [[module]]
+rust = "sys/kernel/net/pf/state.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); pf_remove_state, pf_state_insert, pf_state_key_setup and pf_print_state are 5e's"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_addr_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_src_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_src_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_compare_key"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_key"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_compare_id"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_id"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_statelim_id_cmp"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_id_cmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_statelim_nm_cmp"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_nm_cmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_sourcelim_id_cmp"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_id_cmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_sourcelim_nm_cmp"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_nm_cmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_source_cmp"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_cmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_source_ioc_cmp"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_ioc_cmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_print_host"
+native = ["PfHost"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_print_state_parts"
+native = ["PfStateParts"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_ref"
+native = []
+kind = "dropped"
+reason = "PfStateRef's clone (PoolArc): the count the C's refcnt_take raises"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_unref"
+native = []
+kind = "dropped"
+reason = "PfStateRef's drop (PoolArc): the last handle frees the state into pfstate, its handles to the rule, kif and match rules going with it"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_key_ref"
+native = []
+kind = "dropped"
+reason = "PfStateKeyRef's clone (PoolArc)"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_key_unref"
+native = []
+kind = "dropped"
+reason = "PfStateKeyRef's drop (PoolArc): the last handle frees the key; its KASSERTs (no reverse, no inpcb, removed) hold by construction: unlink_reverse and unlink_inpcb run in pf_state_key_detach before the tree's parked handle is dropped"
+
+[[module]]
 rust = "sys/kernel/net/pf/tag.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]

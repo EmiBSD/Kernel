@@ -935,8 +935,8 @@ pub struct PfStatus {
     pub running: AtomicCell<u32>,
     /// `states`.
     pub states: AtomicCell<u32>,
-    /// `states_halfopen`.
-    pub states_halfopen: AtomicCell<u32>,
+    /// `states_halfopen`: the C's `atomic_inc_int`/`atomic_dec_int`.
+    pub states_halfopen: AtomicU32,
     /// `src_nodes`.
     pub src_nodes: AtomicCell<u32>,
     /// `fragments`.
@@ -973,7 +973,7 @@ impl PfStatus {
             since: AtomicCell::new(),
             running: AtomicCell::new(),
             states: AtomicCell::new(),
-            states_halfopen: AtomicCell::new(),
+            states_halfopen: AtomicU32::new(0),
             src_nodes: AtomicCell::new(),
             fragments: AtomicCell::new(),
             debug: AtomicCell::new(),
@@ -1046,6 +1046,10 @@ pub static PF_ANCHORS: PinTree<PfAnchorGlobal> = PinTree::new();
 
 /// `pfi_ifs`: the interfaces pf knows, by name (PF).
 pub static PFI_IFS: PinTree<PfiIfs> = PinTree::new();
+
+/// `pfi_all`: the kif of `all`, which floating states are bound to; set once by N8.5c's
+/// `pfi_initialize`.
+pub static PFI_ALL: OnceStatic<PfiKifRef> = OnceStatic::new();
 
 /// `tree_src_tracking`: the source nodes (PF).
 pub static TREE_SRC_TRACKING: PinTree<PfSrcTree> = PinTree::new();
